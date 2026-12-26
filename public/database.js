@@ -43,7 +43,8 @@ function frozenColumns(widths, requested, available, gutter) {
   while (count < limit && used + widths[count] <= budget) used += widths[count++];
   return count;
 }
-function cellScrollLeft(metrics, index, left, viewport) {
+function cellScrollLeft(metrics, index, left, viewport, rowStart = false) {
+  if (rowStart && index === 0) return 0;
   if (index < metrics.frozenCount || index >= metrics.count) return left;
   const start = metrics.lefts[index], width2 = metrics.widths[index];
   const room = viewport - metrics.frozenWidth;
@@ -406,7 +407,7 @@ function stepCell(ctx, p, c, dy, dx, extend = false) {
   if (i < 0 || i >= active.drawn.length || j < 0 || j >= active.cols.length) return;
   const targetRow = active.drawn[i], targetCol = active.cols[j];
   const ctrl = controllers.get(active.b.id);
-  if (ctrl) ctrl.scrollToCell(targetRow.id, targetCol.id);
+  if (ctrl) ctrl.scrollToCell(targetRow.id, targetCol.id, dx > 0 && j === 0);
   const el = findCell(active.b.id, targetRow.id, targetCol.id);
   if (el) {
     if (!ctrl) el.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -492,7 +493,7 @@ function keydown(e, ctx, p, c, el) {
     stop(e);
     const first = ctx.drawn[0], col0 = ctx.cols[0];
     if (first && col0) {
-      controllers.get(ctx.b.id)?.scrollToCell(first.id, col0.id);
+      controllers.get(ctx.b.id)?.scrollToCell(first.id, col0.id, true);
       activateCell(findCell(ctx.b.id, first.id, col0.id), true, e.shiftKey);
     }
     return;
@@ -882,16 +883,27 @@ class VirtualTableController {
     this.onWindowResizeBound = () => {
       if (this.destroyed) return;
       const prevGutter = this.metrics?.gutterWidth ?? -1;
-      const prevFrozen = this.metrics?.frozenCount ?? -1;
       const prevBase = this.baseHeight;
+      const active = document.activeElement;
+      const cell2 = active?.matches(".db-cell") && this.body.contains(active) ? active : null;
+      const rowId = cell2?.closest("[data-row]")?.dataset.row;
+      const colId = cell2?.dataset.col;
       this.computeMetrics();
-      if (prevGutter !== this.metrics.gutterWidth || prevFrozen !== this.metrics.frozenCount || prevBase !== this.baseHeight) {
+      if (prevGutter !== this.metrics.gutterWidth || prevBase !== this.baseHeight) {
         this.updateData(this.ctx, false);
+        if (rowId && colId && document.activeElement === document.body) {
+          this.scrollToCell(rowId, colId);
+          findCell(this.ctx.b.id, rowId, colId)?.focus({ preventScroll: true });
+        }
         return;
       }
       this.head.style.width = this.metrics.totalWidth + "px";
       this.body.style.width = this.metrics.totalWidth + "px";
       this.updateLayoutClasses();
+      if (cell2 && colId) {
+        const x = Number(cell2.dataset.colIdx);
+        this.vscroll.scrollLeft = cellScrollLeft(this.metrics, x, this.vscroll.scrollLeft, this.getViewportSize().vw);
+      }
       this.renderWindow();
       if (this.wrapColumns.length) this.measureWrappedRows(this.mounted);
     };
@@ -1721,7 +1733,7 @@ class VirtualTableController {
     }
     this.measureWrappedRows(pairs);
   }
-  scrollToCell(rowId, colId) {
+  scrollToCell(rowId, colId, rowStart = false) {
     const flatIdx = this.rowIdToFlat.get(rowId);
     if (flatIdx === void 0) return;
     const { vh, vw } = this.getViewportSize();
@@ -1735,7 +1747,7 @@ class VirtualTableController {
       this.vscroll.scrollTop = toScrollTopForLogical(rowTop + rowH - vh + 8, vh, mapping);
     }
     const cIdx = this.ctx.cols.findIndex((c) => c.id === colId);
-    this.vscroll.scrollLeft = cellScrollLeft(this.metrics, cIdx, this.vscroll.scrollLeft, vw);
+    this.vscroll.scrollLeft = cellScrollLeft(this.metrics, cIdx, this.vscroll.scrollLeft, vw, rowStart);
     this.renderWindow();
   }
   /**

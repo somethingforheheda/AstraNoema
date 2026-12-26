@@ -614,11 +614,8 @@ class Team extends Sync {
   selectionMenu(args: Data) {
     return (!this.public || !args.el.isContentEditable) && this.ai.selection(args)
   }
-  matchSlash(q: string) {
-    return !this.public && this.ai.matchSlash(q)
-  }
-  slash(...args: any[]) {
-    if (!this.public) this.ai.slash(...args)
+  slash(p: Page, b: Block, typed: boolean) {
+    return this.public ? [] : this.ai.slash(p, b, typed)
   }
 }
 export const team = new Team()

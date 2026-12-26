@@ -411,42 +411,187 @@ function insertKind(p,b,type,opts: any = {}){
   }
   if(['divider','toc'].includes(type))addText(p,p.blocks.indexOf(next)+1)
 }
-function slashMenu(p,b,target,filter='',fromTyping=false){
-  const q=filter.toLowerCase().trim()
-  const r=pos(target)
-  const matches=Object.entries(blockTypes).filter(([id,meta])=>(id+' '+meta.join(' ')).toLowerCase().includes(q))
-  matches.sort((a,b)=>Number(b[0]===q||b[1][1]===q)-Number(a[0]===q||a[1][1]===q))
-  if(!matches.length&&fromTyping&&!S.team?.matchSlash(q)){dismiss();return}
-  const nodes=[]
-  const lookup=fromTyping?null:input('',L('查找内容块…','Find a block…'))
-  const list=div('slash-items')
-  const run=type=>{
-    const opts: any={replace:fromTyping,below:!fromTyping&&!!plain(b.html)}
-    if(type==='chart')opts.chart=chartTypeForQuery(lookup?.value??q)
-    insertKind(p,b,type,opts)
-  }
-  function populate(rows){
-    list.replaceChildren()
-    S.team?.slash(list,p,b,lookup?.value??q,fromTyping)
-    for(const [type,[ic,zh,en,hint]] of rows){
-      if(!q&&['text','database','image','toc'].includes(type)){
-        const sections={text:L('基础块','Basic blocks'),database:L('数据库','Database'),image:L('媒体','Media'),toc:L('高级块','Advanced')}
-        list.append(label(sections[type]))
-      }
-      const choice=item(div('block-type-icon',icon(ic,20)),div('slash-copy',span('',L(zh,en)),pref.lang==='zh'?span('sub',hint):null),()=>run(type),null,'slash-item')
-      choice.onpointermove=()=>{$$('.item.current',list).forEach(n=>n.classList.remove('current'));choice.classList.add('current')}
-      list.append(choice)
+type SlashChoice={
+  id:string,icon:string,zh:string,en:string,aliases:string,group:string,
+  shortcut?:string,run?:()=>void
+}
+const slashShortcuts={h1:'#',h2:'##',h3:'###',todo:'[]',bullet:'-',number:'1.',toggle:'>',quote:'"',callout:'!',divider:'---',code:'```'}
+const slashNames={h1:'标题 1',h2:'标题 2',h3:'标题 3',page:'页面'}
+const slashGroups={
+  suggestions:['建议','Suggestions'],basic:['基本区块','Basic blocks'],database:['数据库','Databases'],
+  media:['媒体','Media'],advanced:['高级区块','Advanced blocks'],ai:['AI','AI']
+}
+const builtins:SlashChoice[]=Object.entries(blockTypes).map(([id,[icon,zh,en,hint,other]])=>{
+  const group=(Object.hasOwn(layouts,id)&&id!=='table'||id==='database'||id==='linked')?'database':
+    mediaTypes.includes(id)||id==='bookmark'?'media':['toc','columns','columns3','date','link','code'].includes(id)?'advanced':'basic'
+  return {id,icon:id==='page'?'page':icon,zh:slashNames[id]||zh,en,aliases:[zh,hint,other].join(' '),group,shortcut:slashShortcuts[id]}
+})
+const commandTerm=(text:string)=>text.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,'')
+const recentCommands:string[]=[] // Only command names, scoped to this tab.
+export function slashChoices(filter:string,extras:SlashChoice[]=[],allowPage=true,recent:string[]=[]){
+  const choices=[...builtins,...extras].filter(c=>allowPage||c.id!=='page')
+  const q=commandTerm(filter)
+  if(q){
+    const rank=(c:SlashChoice)=>{
+      if(q==='ai')return c.group==='ai'?(c.id==='ai'?0:1):4
+      const names=[c.id,c.zh,c.en,c.shortcut||''].map(commandTerm)
+      if(names.includes(q))return 0
+      if(names.some(name=>name.startsWith(q)))return 1
+      if(names.some(name=>name.includes(q)))return 2
+      return commandTerm(c.aliases).includes(q)?3:4
     }
-    $('.item',list)?.classList.add('current')
+    const rows=choices.map(c=>({c,rank:rank(c)})).filter(row=>row.rank<4)
+      .sort((a,b)=>a.rank-b.rank).map(row=>row.c)
+    return rows.length?[{group:'matches',rows}]:[]
   }
-  populate(matches)
+  const lookup=new Map(choices.map(c=>[c.id,c]))
+  const suggested:SlashChoice[]=[]
+  for(const id of new Set([...recent,'meeting','bookmark','h2','page','todo','table','bullet'])){
+    const c=lookup.get(id)
+    if(c)suggested.push(c)
+    if(suggested.length===4)break
+  }
+  return Object.keys(slashGroups).map(group=>({
+    group,rows:group==='suggestions'?suggested:choices.filter(c=>c.group===group)
+  })).filter(g=>g.rows.length)
+}
+function slashAnchor(el){
+  const text=document.createTreeWalker(el,NodeFilter.SHOW_TEXT).nextNode()
+  if(!text?.textContent)return
+  // Anchor the menu to the slash, not to the width of a full paragraph.
+  const range=document.createRange()
+  range.setStart(text,0)
+  range.setEnd(text,1)
+  const rect=range.getBoundingClientRect()
+  if(rect.height)return rect
+}
+function slashMenu(p,b,target,filter='',fromTyping=false){
+  if(fromTyping&&slash?.el===target&&slash.update&&slash.box.isConnected){
+    slash.update(filter)
+    return
+  }
+  const lookup=fromTyping?null:input('',L('输入以搜索','Type to search'),null,{autocomplete:'off'})
+  const field=lookup||target
+  const extras=S.team?.slash(p,b,fromTyping)??[]
+  const choices=value=>slashChoices(value,extras,!S.team||!S.team.public&&S.team.canEdit(p),recentCommands)
+  const list=h('div',{id:'block-choices',class:'slash-items',role:'listbox','aria-label':L('插入区块','Insert block')})
+  const close=()=>{
+    dismiss('escape')
+    if(fromTyping&&target.isConnected)target.focus({preventScroll:true})
+  }
+  const footer=btn(null,[span('',L('关闭菜单','Close menu')),grow(),span('slash-key','esc')],close,'slash-close')
+  let box,query=filter,buttons=[],active=null
+  const fade=()=>list.classList.toggle('has-more',list.scrollTop+list.clientHeight+1<list.scrollHeight)
+  const sizeWatch=typeof ResizeObserver==='function'?new ResizeObserver(fade):null
+  list.onscroll=fade
+  function activate(node,scroll=false){
+    if(!node||node===active)return
+    active?.classList.remove('current')
+    active?.setAttribute('aria-selected','false')
+    active=node
+    active.classList.add('current')
+    active.setAttribute('aria-selected','true')
+    field.setAttribute('aria-activedescendant',active.id)
+    if(scroll)active.scrollIntoView({block:'nearest',inline:'nearest'})
+  }
+  function execute(c:SlashChoice){
+    const at=recentCommands.indexOf(c.id)
+    if(at>=0)recentCommands.splice(at,1)
+    recentCommands.unshift(c.id)
+    recentCommands.length=Math.min(recentCommands.length,4)
+    if(c.run)return c.run()
+    const opts:any={replace:fromTyping,below:!fromTyping&&!!plain(b.html)}
+    if(c.id==='chart')opts.chart=chartTypeForQuery(query)
+    insertKind(p,b,c.id,opts)
+  }
+  function populate(groups){
+    const nodes=document.createDocumentFragment()
+    buttons=[]
+    active=null
+    field.removeAttribute('aria-activedescendant')
+    for(const {group,rows} of groups){
+      const title=group==='matches'?'':L(...slashGroups[group])
+      const section=h('div',{class:'slash-group',role:'group','data-group':group,'aria-label':title||null})
+      if(title)section.append(label(title))
+      for(const c of rows){
+        const name=c.id==='meeting'&&group==='suggestions'?L('速记员','Meeting notes'):L(c.zh,c.en)
+        const glyph=icon(c.icon,18)
+        glyph.classList.add('block-type-icon')
+        const choice=item(glyph,name,()=>execute(c),c.shortcut?span('slash-key',c.shortcut):null,'slash-item')
+        choice.dataset.command=c.id
+        choice.id='block-choice-'+buttons.length
+        choice.setAttribute('role','option')
+        choice.setAttribute('aria-selected','false')
+        choice.tabIndex=-1
+        buttons.push(choice)
+        section.append(choice)
+      }
+      nodes.append(section)
+    }
+    if(!buttons.length)nodes.append(div('slash-empty',L('没有匹配的区块','No matching blocks')))
+    list.replaceChildren(nodes)
+    list.scrollTop=0
+    activate(buttons[0])
+  }
+  function hint(){
+    if(fromTyping&&!query&&/^[\/／]$/.test(target.textContent))target.dataset.slashHint=L('输入以搜索','Type to search')
+    else delete target.dataset.slashHint
+  }
+  function update(value){
+    if(value===query){hint();return}
+    query=value
+    const groups=choices(value)
+    if(!groups.length&&fromTyping){dismiss();return}
+    hint()
+    populate(groups)
+    box.reposition()
+    fade()
+  }
+  function keyboard(e){
+    if(e.isComposing||e.keyCode===229)return false
+    if(e.key==='Escape'){stop(e);close();return true}
+    if(!buttons.length)return false
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      stop(e)
+      const next=(buttons.indexOf(active)+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length
+      activate(buttons[next],true)
+    }else if(e.key==='Enter'||e.key==='Tab'&&fromTyping&&!e.shiftKey){
+      stop(e);active?.click()
+    }else return false
+    return true
+  }
+  const initial=choices(query)
+  if(!initial.length&&fromTyping){dismiss();return}
+  const nodes=[]
   if(lookup){
-    nodes.push(div('pad',lookup))
-    lookup.oninput=()=>populate(matches.filter(([id,m])=>(id+' '+m.join(' ')).toLowerCase().includes(lookup.value.toLowerCase())))
+    nodes.push(div('slash-search',icon('search',17),lookup))
+    lookup.oninput=e=>{if(!e.isComposing)update(lookup.value)}
+    lookup.oncompositionend=()=>update(lookup.value)
+    lookup.onkeydown=keyboard
   }
-  nodes.push(list)
-  const box=pop(r,nodes,{sheet:!fromTyping,cls:'slash-menu',width:294,focus:lookup,arrows:!fromTyping,close:()=>{slash=null}})
-  if(fromTyping)slash={el:target,box}
+  nodes.push(list,footer)
+  list.onpointermove=e=>{
+    if(e.pointerType!=='touch')activate(e.target.closest('.slash-item'))
+  }
+  // Keep the original range and input focus when a mouse chooses a row.
+  for(const el of [list,footer])el.onmousedown=e=>{if(e.target.closest('button'))e.preventDefault()}
+  populate(initial)
+  box=pop(target,nodes,{sheet:!fromTyping,cls:'slash-menu',width:326,focus:lookup,arrows:false,
+    vertical:true,anchorRect:fromTyping?()=>slashAnchor(target):undefined,
+    close:()=>{
+      sizeWatch?.disconnect()
+      delete target.dataset.slashHint
+      field.removeAttribute('aria-activedescendant')
+      field.removeAttribute('aria-controls')
+      if(slash?.box===box)slash=null
+    }})
+  sizeWatch?.observe(list)
+  fade()
+  box.setAttribute('aria-label',L('插入区块','Insert block'))
+  field.setAttribute('aria-controls',list.id)
+  if(active)field.setAttribute('aria-activedescendant',active.id)
+  hint()
+  if(fromTyping)slash={el:target,box,keyboard,update}
 }
 function mention(p,b,el,match){
   const q=match[1].toLowerCase()
@@ -477,6 +622,7 @@ function mention(p,b,el,match){
 }
 function commandKeys(e,el){
   if(!slash||slash.el!==el||!hasPop())return false
+  if(slash.keyboard)return slash.keyboard(e)
   const items=$$('.item',slash.box),chosen=$('.current',slash.box)||items[0]
   if(['ArrowDown','ArrowUp'].includes(e.key)){
     stop(e);const i=items.indexOf(chosen)
@@ -494,6 +640,7 @@ export function singleHeading(text){
   return match?{type:'h'+match[1].length,title:match[2]}:null
 }
 function editInput(e,p,b,el){
+  if(el.dataset.slashHint)delete el.dataset.slashHint
   const marks=typingMarks(el)
   const html=cleanHTML(el.innerHTML)
   const heading=!e.isComposing&&e.inputType==='insertText'&&b.type==='text'&&!b.html&&
@@ -722,6 +869,7 @@ function editable(p,b,first=false){
   const el=fillRich(h('div',{class:'rich'+(first?' first':'')+(b.checked&&b.type==='todo'?' done':''),
     contenteditable:!p.locked,role:'textbox','aria-multiline':'true','aria-label':placeholder,
     'data-placeholder':p.locked?'':placeholder,spellcheck:b.type!=='code',dir:'auto',
+    oncompositionstart:()=>{delete el.dataset.slashHint},
     oninput:e=>editInput(e,p,b,el),oncompositionend:e=>{if(el.isConnected)editInput(e,p,b,el)},
     onkeydown:e=>blockKey(e,p,b,el),onpaste:e=>pasteBlock(e,p,b,el),onblur:()=>{if(!el.textContent&&el.innerHTML==='<br>')el.replaceChildren()}
   }),b.html)

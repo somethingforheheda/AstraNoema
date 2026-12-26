@@ -14,7 +14,7 @@ function panelPosition(r, view, width, height, opts = {}) {
   const roomBelow = bottom - r.bottom - gap, roomAbove = r.top - gap - minY;
   const leftFits = r.left - gap - width >= minX, rightFits = r.right + gap + width <= right;
   const oversize = height > Math.max(roomBelow, roomAbove);
-  const side = !!opts.side || !!opts.beside && rightFits || !opts.over && oversize && (leftFits || rightFits);
+  const side = !!opts.side || !!opts.beside && rightFits || !opts.vertical && !opts.over && oversize && (leftFits || rightFits);
   let left = opts.align === "right" ? r.right - width : opts.align === "center" ? r.left + (r.width - width) / 2 : r.left;
   let top = r.bottom + gap;
   if (side) {
@@ -22,7 +22,8 @@ function panelPosition(r, view, width, height, opts = {}) {
     top = r.top + (opts.sideOffset || 0);
   } else if (opts.over) top = r.top;
   else {
-    if (oversize && opts.reserve && Math.max(roomBelow, roomAbove) >= 132) maxHeight = Math.min(maxHeight, Math.max(roomBelow, roomAbove));
+    const available = Math.max(roomBelow, roomAbove);
+    if (oversize && (opts.vertical || opts.reserve && available >= 132)) maxHeight = Math.min(maxHeight, Math.max(0, available));
     if (opts.above && height <= roomAbove || height > roomBelow && roomAbove > roomBelow)
       top = r.top - Math.min(height, maxHeight) - gap;
   }

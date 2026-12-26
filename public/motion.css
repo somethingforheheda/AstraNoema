@@ -60,8 +60,9 @@
   .item:not(:disabled):hover>.ic:first-child{color:var(--fg)}
   .submenu-trigger:hover>.i-right,.submenu-trigger[aria-expanded=true]>.i-right{transform:translateX(2.5px);color:var(--fg)}
   .bl-text-type:hover>svg:last-child{transform:translateX(2.5px);color:var(--fg)}
-  .block-type-icon{transition:transform 185ms var(--release),box-shadow 150ms ease,background-color 130ms ease,color 120ms ease}
-  .slash-item:hover .block-type-icon,.slash-item.current .block-type-icon{transform:scale(1.06);box-shadow:0 0 0 1px color-mix(in srgb,var(--text) 22%,var(--border2));color:var(--fg)}
+  .block-type-icon{transition:color 120ms ease}
+  .slash-item:hover .block-type-icon,.slash-item.current .block-type-icon{color:var(--fg)}
+  .slash-menu .slash-item,.slash-close{transition:background-color 90ms ease,color 120ms ease}
   .palette-sample{transition:transform 180ms var(--release),border-color 140ms ease}
   .palette-row:hover .palette-sample,.palette-row[aria-pressed=true] .palette-sample{transform:scale(1.09)}
   .font-btn{transition:background-color 120ms ease,color 120ms ease,scale 220ms var(--release)}

@@ -185,12 +185,13 @@ export function pop(target: any, children: any, opts: any = {}): any {
   trigger?.setAttribute('aria-expanded','true')
   onDismiss=opts.close
   let frame=0
-  let bounds=r
+  let bounds=r,above=opts.above
   const place=()=>{
     if(!box.isConnected||innerHeight<=1||innerWidth<=1)return
     const view=panelViewport()
     // Focusing a menu item can hide a hover-only opener while the pointer is down.
     if(anchor?.isConnected&&anchor.getClientRects().length)bounds=anchor.getBoundingClientRect()
+    if(opts.anchorRect)bounds=opts.anchorRect()||bounds
     const sheet=box.classList.contains('motion-sheet')
     const limit=Math.max(0,view.height-16)
     const css=box.style
@@ -203,7 +204,8 @@ export function pop(target: any, children: any, opts: any = {}): any {
     const beside=opener?.dataset.menuAction==='view-settings'
     const row=opts.alignRow
     const sideOffset=row?.offsetHeight?Math.round((bounds.height-row.offsetHeight)/2-row.offsetTop):0
-    const p=panelPosition(bounds,view,box.offsetWidth,box.offsetHeight,{...opts,beside,sideOffset,reserve:!!opener})
+    const p=panelPosition(bounds,view,box.offsetWidth,box.offsetHeight,{...opts,above,beside,sideOffset,reserve:!!opener})
+    if(opts.vertical)above=p.top<bounds.top
     css.setProperty('--menu-height',Math.floor(p.maxHeight)+'px')
     css.left=Math.round(p.left)+'px'
     css.top=Math.round(p.top)+'px'
@@ -244,7 +246,7 @@ export function pop(target: any, children: any, opts: any = {}): any {
     restore(opener)
   }
   place()
-  if(!updating)menuIn(box,r)
+  if(!updating)menuIn(box,bounds)
   if(opts.focus)focusSoon(opts.focus===true?$('input,textarea,[contenteditable]',box):opts.focus,opts.select)
   if(opts.arrows!==false)menuKeys(box,!!opts.active)
   box.reposition=place

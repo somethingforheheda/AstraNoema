@@ -452,50 +452,209 @@ function insertKind(p, b, type, opts = {}) {
   }
   if (["divider", "toc"].includes(type)) addText(p, p.blocks.indexOf(next) + 1);
 }
+const slashShortcuts = { h1: "#", h2: "##", h3: "###", todo: "[]", bullet: "-", number: "1.", toggle: ">", quote: '"', callout: "!", divider: "---", code: "```" };
+const slashNames = { h1: "\u6807\u9898 1", h2: "\u6807\u9898 2", h3: "\u6807\u9898 3", page: "\u9875\u9762" };
+const slashGroups = {
+  suggestions: ["\u5EFA\u8BAE", "Suggestions"],
+  basic: ["\u57FA\u672C\u533A\u5757", "Basic blocks"],
+  database: ["\u6570\u636E\u5E93", "Databases"],
+  media: ["\u5A92\u4F53", "Media"],
+  advanced: ["\u9AD8\u7EA7\u533A\u5757", "Advanced blocks"],
+  ai: ["AI", "AI"]
+};
+const builtins = Object.entries(blockTypes).map(([id, [icon2, zh, en, hint, other]]) => {
+  const group = Object.hasOwn(layouts, id) && id !== "table" || id === "database" || id === "linked" ? "database" : mediaTypes.includes(id) || id === "bookmark" ? "media" : ["toc", "columns", "columns3", "date", "link", "code"].includes(id) ? "advanced" : "basic";
+  return { id, icon: id === "page" ? "page" : icon2, zh: slashNames[id] || zh, en, aliases: [zh, hint, other].join(" "), group, shortcut: slashShortcuts[id] };
+});
+const commandTerm = (text) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, "");
+const recentCommands = [];
+function slashChoices(filter, extras = [], allowPage = true, recent = []) {
+  const choices = [...builtins, ...extras].filter((c) => allowPage || c.id !== "page");
+  const q = commandTerm(filter);
+  if (q) {
+    const rank = (c) => {
+      if (q === "ai") return c.group === "ai" ? c.id === "ai" ? 0 : 1 : 4;
+      const names = [c.id, c.zh, c.en, c.shortcut || ""].map(commandTerm);
+      if (names.includes(q)) return 0;
+      if (names.some((name) => name.startsWith(q))) return 1;
+      if (names.some((name) => name.includes(q))) return 2;
+      return commandTerm(c.aliases).includes(q) ? 3 : 4;
+    };
+    const rows = choices.map((c) => ({ c, rank: rank(c) })).filter((row) => row.rank < 4).sort((a, b) => a.rank - b.rank).map((row) => row.c);
+    return rows.length ? [{ group: "matches", rows }] : [];
+  }
+  const lookup = new Map(choices.map((c) => [c.id, c]));
+  const suggested = [];
+  for (const id of /* @__PURE__ */ new Set([...recent, "meeting", "bookmark", "h2", "page", "todo", "table", "bullet"])) {
+    const c = lookup.get(id);
+    if (c) suggested.push(c);
+    if (suggested.length === 4) break;
+  }
+  return Object.keys(slashGroups).map((group) => ({
+    group,
+    rows: group === "suggestions" ? suggested : choices.filter((c) => c.group === group)
+  })).filter((g) => g.rows.length);
+}
+function slashAnchor(el) {
+  const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+  if (!text?.textContent) return;
+  const range = document.createRange();
+  range.setStart(text, 0);
+  range.setEnd(text, 1);
+  const rect = range.getBoundingClientRect();
+  if (rect.height) return rect;
+}
 function slashMenu(p, b, target, filter = "", fromTyping = false) {
-  const q = filter.toLowerCase().trim();
-  const r = pos(target);
-  const matches = Object.entries(blockTypes).filter(([id, meta]) => (id + " " + meta.join(" ")).toLowerCase().includes(q));
-  matches.sort((a, b2) => Number(b2[0] === q || b2[1][1] === q) - Number(a[0] === q || a[1][1] === q));
-  if (!matches.length && fromTyping && !S.team?.matchSlash(q)) {
+  if (fromTyping && slash?.el === target && slash.update && slash.box.isConnected) {
+    slash.update(filter);
+    return;
+  }
+  const lookup = fromTyping ? null : input("", L("\u8F93\u5165\u4EE5\u641C\u7D22", "Type to search"), null, { autocomplete: "off" });
+  const field2 = lookup || target;
+  const extras = S.team?.slash(p, b, fromTyping) ?? [];
+  const choices = (value) => slashChoices(value, extras, !S.team || !S.team.public && S.team.canEdit(p), recentCommands);
+  const list = h("div", { id: "block-choices", class: "slash-items", role: "listbox", "aria-label": L("\u63D2\u5165\u533A\u5757", "Insert block") });
+  const close = () => {
+    dismiss("escape");
+    if (fromTyping && target.isConnected) target.focus({ preventScroll: true });
+  };
+  const footer = btn(null, [span("", L("\u5173\u95ED\u83DC\u5355", "Close menu")), grow(), span("slash-key", "esc")], close, "slash-close");
+  let box, query = filter, buttons = [], active = null;
+  const fade = () => list.classList.toggle("has-more", list.scrollTop + list.clientHeight + 1 < list.scrollHeight);
+  const sizeWatch = typeof ResizeObserver === "function" ? new ResizeObserver(fade) : null;
+  list.onscroll = fade;
+  function activate(node, scroll = false) {
+    if (!node || node === active) return;
+    active?.classList.remove("current");
+    active?.setAttribute("aria-selected", "false");
+    active = node;
+    active.classList.add("current");
+    active.setAttribute("aria-selected", "true");
+    field2.setAttribute("aria-activedescendant", active.id);
+    if (scroll) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  function execute(c) {
+    const at = recentCommands.indexOf(c.id);
+    if (at >= 0) recentCommands.splice(at, 1);
+    recentCommands.unshift(c.id);
+    recentCommands.length = Math.min(recentCommands.length, 4);
+    if (c.run) return c.run();
+    const opts = { replace: fromTyping, below: !fromTyping && !!plain(b.html) };
+    if (c.id === "chart") opts.chart = chartTypeForQuery(query);
+    insertKind(p, b, c.id, opts);
+  }
+  function populate(groups) {
+    const nodes2 = document.createDocumentFragment();
+    buttons = [];
+    active = null;
+    field2.removeAttribute("aria-activedescendant");
+    for (const { group, rows } of groups) {
+      const title2 = group === "matches" ? "" : L(...slashGroups[group]);
+      const section = h("div", { class: "slash-group", role: "group", "data-group": group, "aria-label": title2 || null });
+      if (title2) section.append(label(title2));
+      for (const c of rows) {
+        const name = c.id === "meeting" && group === "suggestions" ? L("\u901F\u8BB0\u5458", "Meeting notes") : L(c.zh, c.en);
+        const glyph = icon(c.icon, 18);
+        glyph.classList.add("block-type-icon");
+        const choice = item(glyph, name, () => execute(c), c.shortcut ? span("slash-key", c.shortcut) : null, "slash-item");
+        choice.dataset.command = c.id;
+        choice.id = "block-choice-" + buttons.length;
+        choice.setAttribute("role", "option");
+        choice.setAttribute("aria-selected", "false");
+        choice.tabIndex = -1;
+        buttons.push(choice);
+        section.append(choice);
+      }
+      nodes2.append(section);
+    }
+    if (!buttons.length) nodes2.append(div("slash-empty", L("\u6CA1\u6709\u5339\u914D\u7684\u533A\u5757", "No matching blocks")));
+    list.replaceChildren(nodes2);
+    list.scrollTop = 0;
+    activate(buttons[0]);
+  }
+  function hint() {
+    if (fromTyping && !query && /^[\/／]$/.test(target.textContent)) target.dataset.slashHint = L("\u8F93\u5165\u4EE5\u641C\u7D22", "Type to search");
+    else delete target.dataset.slashHint;
+  }
+  function update(value) {
+    if (value === query) {
+      hint();
+      return;
+    }
+    query = value;
+    const groups = choices(value);
+    if (!groups.length && fromTyping) {
+      dismiss();
+      return;
+    }
+    hint();
+    populate(groups);
+    box.reposition();
+    fade();
+  }
+  function keyboard(e) {
+    if (e.isComposing || e.keyCode === 229) return false;
+    if (e.key === "Escape") {
+      stop(e);
+      close();
+      return true;
+    }
+    if (!buttons.length) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      stop(e);
+      const next = (buttons.indexOf(active) + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+      activate(buttons[next], true);
+    } else if (e.key === "Enter" || e.key === "Tab" && fromTyping && !e.shiftKey) {
+      stop(e);
+      active?.click();
+    } else return false;
+    return true;
+  }
+  const initial = choices(query);
+  if (!initial.length && fromTyping) {
     dismiss();
     return;
   }
   const nodes = [];
-  const lookup = fromTyping ? null : input("", L("\u67E5\u627E\u5185\u5BB9\u5757\u2026", "Find a block\u2026"));
-  const list = div("slash-items");
-  const run = (type) => {
-    const opts = { replace: fromTyping, below: !fromTyping && !!plain(b.html) };
-    if (type === "chart") opts.chart = chartTypeForQuery(lookup?.value ?? q);
-    insertKind(p, b, type, opts);
-  };
-  function populate(rows) {
-    list.replaceChildren();
-    S.team?.slash(list, p, b, lookup?.value ?? q, fromTyping);
-    for (const [type, [ic, zh, en, hint]] of rows) {
-      if (!q && ["text", "database", "image", "toc"].includes(type)) {
-        const sections = { text: L("\u57FA\u7840\u5757", "Basic blocks"), database: L("\u6570\u636E\u5E93", "Database"), image: L("\u5A92\u4F53", "Media"), toc: L("\u9AD8\u7EA7\u5757", "Advanced") };
-        list.append(label(sections[type]));
-      }
-      const choice = item(div("block-type-icon", icon(ic, 20)), div("slash-copy", span("", L(zh, en)), pref.lang === "zh" ? span("sub", hint) : null), () => run(type), null, "slash-item");
-      choice.onpointermove = () => {
-        $$(".item.current", list).forEach((n) => n.classList.remove("current"));
-        choice.classList.add("current");
-      };
-      list.append(choice);
-    }
-    $(".item", list)?.classList.add("current");
-  }
-  populate(matches);
   if (lookup) {
-    nodes.push(div("pad", lookup));
-    lookup.oninput = () => populate(matches.filter(([id, m]) => (id + " " + m.join(" ")).toLowerCase().includes(lookup.value.toLowerCase())));
+    nodes.push(div("slash-search", icon("search", 17), lookup));
+    lookup.oninput = (e) => {
+      if (!e.isComposing) update(lookup.value);
+    };
+    lookup.oncompositionend = () => update(lookup.value);
+    lookup.onkeydown = keyboard;
   }
-  nodes.push(list);
-  const box = pop(r, nodes, { sheet: !fromTyping, cls: "slash-menu", width: 294, focus: lookup, arrows: !fromTyping, close: () => {
-    slash = null;
-  } });
-  if (fromTyping) slash = { el: target, box };
+  nodes.push(list, footer);
+  list.onpointermove = (e) => {
+    if (e.pointerType !== "touch") activate(e.target.closest(".slash-item"));
+  };
+  for (const el of [list, footer]) el.onmousedown = (e) => {
+    if (e.target.closest("button")) e.preventDefault();
+  };
+  populate(initial);
+  box = pop(target, nodes, {
+    sheet: !fromTyping,
+    cls: "slash-menu",
+    width: 326,
+    focus: lookup,
+    arrows: false,
+    vertical: true,
+    anchorRect: fromTyping ? () => slashAnchor(target) : void 0,
+    close: () => {
+      sizeWatch?.disconnect();
+      delete target.dataset.slashHint;
+      field2.removeAttribute("aria-activedescendant");
+      field2.removeAttribute("aria-controls");
+      if (slash?.box === box) slash = null;
+    }
+  });
+  sizeWatch?.observe(list);
+  fade();
+  box.setAttribute("aria-label", L("\u63D2\u5165\u533A\u5757", "Insert block"));
+  field2.setAttribute("aria-controls", list.id);
+  if (active) field2.setAttribute("aria-activedescendant", active.id);
+  hint();
+  if (fromTyping) slash = { el: target, box, keyboard, update };
 }
 function mention(p, b, el, match) {
   const q = match[1].toLowerCase();
@@ -532,6 +691,7 @@ function mention(p, b, el, match) {
 }
 function commandKeys(e, el) {
   if (!slash || slash.el !== el || !hasPop()) return false;
+  if (slash.keyboard) return slash.keyboard(e);
   const items = $$(".item", slash.box), chosen = $(".current", slash.box) || items[0];
   if (["ArrowDown", "ArrowUp"].includes(e.key)) {
     stop(e);
@@ -554,6 +714,7 @@ function singleHeading(text) {
   return match ? { type: "h" + match[1].length, title: match[2] } : null;
 }
 function editInput(e, p, b, el) {
+  if (el.dataset.slashHint) delete el.dataset.slashHint;
   const marks = typingMarks(el);
   const html = cleanHTML(el.innerHTML);
   const heading = !e.isComposing && e.inputType === "insertText" && b.type === "text" && !b.html && e.data === el.textContent && !el.children.length && singleHeading(e.data);
@@ -873,6 +1034,9 @@ function editable(p, b, first = false) {
     "data-placeholder": p.locked ? "" : placeholder,
     spellcheck: b.type !== "code",
     dir: "auto",
+    oncompositionstart: () => {
+      delete el.dataset.slashHint;
+    },
     oninput: (e) => editInput(e, p, b, el),
     oncompositionend: (e) => {
       if (el.isConnected) editInput(e, p, b, el);
@@ -1440,4 +1604,4 @@ function setupEditor() {
     insertMedia(p, p.blocks.length - 1, [...e.clipboardData.files]);
   });
 }
-export {chartTypeForQuery, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, renderBlocks, setupEditor, singleHeading}
+export {chartTypeForQuery, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, renderBlocks, setupEditor, singleHeading, slashChoices}

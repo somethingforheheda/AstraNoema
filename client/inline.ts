@@ -1052,62 +1052,45 @@ function removeCommand(p: Page, b: Block, el: HTMLElement, cut: number) {
   change('移除命令', () => (b.html = cleanHTML(tmp.innerHTML)), false, p)
   el.innerHTML = b.html
 }
+// The editor lays out and filters all commands together. Team-only actions
+// keep their permission checks and side effects here.
 const commands = [
-  ['ai', '使用 AI 写作'],
-  ['summarize', 'AI 摘要区块'],
-  ['todos', '提取待办区块'],
-  ['block', '自定义 AI 区块'],
-  ['agent', '添加代理对话'],
-  ['meeting', 'AI 会议速记'],
-  ['build', '用 AI 创建数据库'],
+  ['ai', '使用 AI 写作', 'Write with AI', 'pen', '写作 write'],
+  ['summarize', 'AI 摘要区块', 'AI summary', 'summary', '总结 概要 summary'],
+  ['todos', '提取待办区块', 'Extract action items', 'checkSquare', '任务 todos'],
+  ['block', '自定义 AI 区块', 'Custom AI block', 'sparkles', 'custom'],
+  ['agent', '添加代理对话', 'Agent chat', 'comment', '对话 助手 chat'],
+  ['meeting', 'AI 会议速记', 'AI Meeting Notes', 'meetingNotes', '会议记录 速记员 录音 meeting notes'],
+  ['build', '用 AI 创建数据库', 'Build a database with AI', 'database', '建库'],
 ]
-const mathCommands = [['equation', '行内公式', 'formula latex math 数学 公式']]
-const matching = (q: string) =>
-  commands.filter((c) => !q || c.join(' ').toLowerCase().includes(q.trim().toLowerCase()))
-const matchingMath = (q: string) =>
-  mathCommands.filter((c) => !q || c.join(' ').toLowerCase().includes(q.trim().toLowerCase()))
-export const matchSlash = (q: string) => !!(matching(q).length || matchingMath(q).length)
-export function slash(list: HTMLElement, p: Page, b: Block, q: string, typed: boolean) {
-  const mathItems = matchingMath(q)
-  if (mathItems.length) {
-    list.append(label('公式与数学'))
-    for (const [, name] of mathItems) {
-      list.append(
-        item('equation', name, () => {
-          if (typed) {
-            change('插入公式', () => (b.html = ''), true, p)
-          }
-          queueMicrotask(() => {
-            const el = document.querySelector<HTMLElement>(
-              '[data-doc="' + p.id + '"] .block[data-bid="' + b.id + '"] .rich',
-            )
-            if (!el || !el.isContentEditable) return
-            el.focus()
-            const range = document.createRange()
-            range.selectNodeContents(el)
-            range.collapse(false)
-            equation(el, range, '')
-          })
-        }),
-      )
-    }
+const mathCommands = [['equation', '行内公式', 'Inline equation', 'equation', 'formula latex math 数学 公式']]
+export function slash(p: Page, b: Block, typed: boolean) {
+  const choose = (id: string) => {
+    if (!S.team.canEdit(p) || S.doc.pages[p.id] !== p || !p.blocks.includes(b)) return
+    if (id !== 'equation' && S.team.info.aiBlocked[p.id]) return
+    if (typed) change(id === 'equation' ? '插入公式' : '输入 AI 命令', () => (b.html = ''), true, p)
+    if (id === 'equation') {
+      queueMicrotask(() => {
+        const el = document.querySelector<HTMLElement>(
+          '[data-doc="' + p.id + '"] .block[data-bid="' + b.id + '"] .rich',
+        )
+        if (!el?.isContentEditable) return
+        el.focus()
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        range.collapse(false)
+        equation(el, range, '')
+      })
+    } else if (id === 'ai') writer(selected(p, [b]))
+    else if (id === 'agent') S.team.ai.embed(p, b)
+    else if (id === 'meeting') S.team.ai.meeting(p)
+    else if (id === 'build') S.team.ai.build(p)
+    else aiBlock(p, b, id === 'todos' ? 'todos' : id === 'block' ? 'custom' : 'summary')
   }
-  const items = matching(q)
-  if (!items.length) return
-  list.append(label('AI'))
-  for (const [id, name] of items)
-    list.append(
-      item('bulb', name, () => {
-        if (typed) {
-          change('输入 AI 命令', () => (b.html = ''), true, p)
-        }
-        if (id === 'ai') writer(selected(p, [b]))
-        else if (id === 'agent') S.team.ai.embed(p, b)
-        else if (id === 'meeting') S.team.ai.meeting(p)
-        else if (id === 'build') S.team.ai.build(p)
-        else aiBlock(p, b, id === 'todos' ? 'todos' : id === 'block' ? 'custom' : 'summary')
-      }),
-    )
+  const available = S.team.info.aiBlocked[p.id] ? mathCommands : [...mathCommands, ...commands]
+  return available.map(([id, zh, en, icon, aliases]) => ({
+    id, zh, en, icon, aliases, group: id === 'equation' ? 'advanced' : 'ai', run: () => choose(id),
+  }))
 }
 export const emptyChoices = (p: Page) => [
   ['bulb', '使用 AI 写作', () => writer(selected(p, [p.blocks[0]]))],

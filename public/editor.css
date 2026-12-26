@@ -128,9 +128,59 @@
 .palette-sample.palette-bg{background:color-mix(in srgb,var(--tag,var(--bg)) 42%,var(--bg))}
 :is(.palette-pop.motion-sheet,.submenu-sheet)>.color-palette{width:min(420px,100%);align-self:center}
 :is(.palette-pop.motion-sheet,.submenu-sheet) .palette-row{min-height:35px}
-.slash-menu{padding:5px}.slash-menu>.pad{position:sticky;top:-5px;z-index:2;background:var(--pop)}
-.slash-item{min-height:47px;gap:11px}.block-type-icon{width:35px;height:35px;display:grid;place-items:center;border-radius:6px;box-shadow:0 0 0 1px var(--border2);background:var(--alt)}
-.slash-copy{display:flex;flex-direction:column;gap:4px;min-width:0}.slash-copy .sub{font-size:11.5px;color:var(--muted)}
+/* Keep keyboard focus in the editor. Only the command list scrolls. */
+.rich[data-slash-hint]::after{
+  content:attr(data-slash-hint);color:var(--hint);background:color-mix(in srgb,var(--text) 5%,transparent);
+  font-weight:400;letter-spacing:normal;white-space:nowrap;margin-inline-start:-.53em;
+  padding:.23em .38em .23em .58em;border-radius:6px;user-select:none;pointer-events:none
+}
+.popover.slash-menu{
+  display:flex;flex-direction:column;max-height:min(368px,var(--menu-height,calc(100dvh - 16px)));
+  padding:0;overflow:hidden;border:1px solid var(--border2);border-radius:11px;
+  background:var(--pop);box-shadow:0 8px 26px #00000015,0 2px 6px #0000000d
+}
+[data-theme=dark] .popover.slash-menu{box-shadow:0 9px 32px #0003,0 2px 9px #0002}
+.popover.slash-menu:has(>.slash-search){max-height:min(412px,var(--menu-height,calc(100dvh - 16px)))}
+.slash-search{
+  display:flex;align-items:center;gap:7px;margin:8px 8px 1px;padding-inline:8px;color:var(--muted);
+  flex:none;background:var(--hover);border:1px solid var(--border2);border-radius:7px
+}
+.slash-search:focus-within{border-color:var(--line-blue)}
+.slash-search>.input{padding-inline:0;min-height:31px;border:0;background:transparent;box-shadow:none;color:var(--text)}
+.slash-items{
+  min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding-block:5px;padding:4px;
+  scrollbar-width:thin;scrollbar-color:transparent transparent
+}
+.slash-items:hover{scrollbar-color:color-mix(in srgb,var(--muted) 38%,transparent) transparent}
+.slash-items.has-more{mask-image:linear-gradient(#000 calc(100% - 13px),transparent)}
+.slash-group+.slash-group::before{content:'';display:block;margin:8px 8px 3px;border-top:1px solid var(--border2)}
+.slash-group .menu-label{min-height:30px;padding:4px 8px 5px;color:var(--muted);font-size:12px;font-weight:600}
+.slash-menu .slash-item{
+  width:100%;height:32px;min-height:32px;gap:9px;padding:0 10px 0 9px;margin-bottom:1px;
+  border-radius:6px;font-size:14px;line-height:20px;font-weight:450;color:var(--fg);text-align:start
+}
+.slash-item>.block-type-icon.ic{flex:none;width:18px;height:18px;color:var(--text)}
+.slash-menu .slash-item:not(.current):hover{background:transparent}
+.slash-menu .slash-item.current{background:var(--hover)}
+.slash-menu .slash-item:active{background:var(--active)}
+.slash-key{flex:none;color:var(--hint);font:500 13px/1.25 var(--sans);font-variant-numeric:tabular-nums}
+.slash-empty{padding:16px 12px;color:var(--muted);font-size:13px;text-align:center}
+.slash-close{
+  flex:none;display:flex;align-items:center;gap:8px;height:41px;padding:0 13px;
+  border-top:1px solid var(--border2);color:var(--fg);font:500 14px/1.4 var(--sans);text-align:start
+}
+.slash-close:hover,.slash-close:focus-visible{background:var(--hover)}
+[data-contrast=high] .slash-key,[data-contrast=high] .rich[data-slash-hint]::after{color:var(--muted)}
+[data-contrast=high] .slash-menu .slash-item.current{box-shadow:inset 0 0 0 1px var(--muted)}
+@media(max-width:680px),(pointer:coarse){
+  .slash-menu .slash-item{min-height:40px;font-size:15px}
+  .slash-close{height:44px}
+  .slash-key{display:none}
+  .slash-search>.input{font-size:16px}
+}
+@media(max-width:680px){
+  .popover.slash-menu.motion-sheet{max-height:min(var(--menu-height,85dvh),75dvh);padding:0 6px env(safe-area-inset-bottom);border-radius:18px 18px 0 0}
+}
 .simple-table{position:relative;max-width:calc(100% + 40px);margin:-16px -22px -15px -18px;padding:22px 20px 22px 18px;overflow:auto}
 .simple-inner{position:relative;width:max-content}.simple-grid{table-layout:fixed;border-collapse:collapse}
 .simple-grid td{border:1px solid var(--border2);position:relative;padding:0;vertical-align:top}

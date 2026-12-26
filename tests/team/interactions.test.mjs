@@ -85,7 +85,8 @@ const app = await build({
       export { sidebarRange, sidebarShift, searchTerm, searchBatch } from './public/navigation.js'
       export { bindComposition, isComposingInput } from './public/ui.js'
       export { characterBoundary } from './public/rich.js'
-      export { singleHeading } from './public/editor.js'
+      export { singleHeading, slashChoices } from './public/editor.js'
+      export { panelPosition } from './public/panels.js'
       export { frozenColumns, cellScrollLeft } from './public/database.js'
       export { computeColumnMetrics } from './public/db-virtual.js'
       export { newView } from './public/model.js'
@@ -96,7 +97,7 @@ const app = await build({
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
 const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,bindComposition,isComposingInput,characterBoundary,
-  singleHeading,updateCounts,counts,
+  singleHeading,slashChoices,panelPosition,updateCounts,counts,
   frozenColumns,cellScrollLeft,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
@@ -222,6 +223,7 @@ test('wide-table keyboard navigation keeps the name and exposes both trailing to
   }
   assert.equal(offset+660,metrics.totalWidth)
   assert.equal(cellScrollLeft(metrics,0,offset,660),offset)
+  assert.equal(cellScrollLeft(metrics,0,offset,660,true),0)
   assert.equal(cellScrollLeft(metrics,1,offset,660),0)
 })
 
@@ -352,4 +354,44 @@ test('every code unit inside a composite character maps to an intact caret or se
   }
   assert.equal(characterBoundary('好',-2),0)
   assert.equal(characterBoundary('好',40),1)
+})
+
+test('block insert menu ranks compact aliases, hides unavailable actions and keeps one copy per search', () => {
+  const extras=[{id:'meeting',zh:'AI 会议速记',en:'Meeting notes',aliases:'速记员',group:'ai'}]
+  const list=slashChoices('',extras)
+  assert.deepEqual(list.map(s=>s.group),['suggestions','basic','database','media','advanced','ai'])
+  assert.deepEqual(list[0].rows.map(c=>c.id),['meeting','bookmark','h2','page'])
+  assert.deepEqual(list[1].rows.slice(0,4).map(c=>c.zh),['文本','标题 1','标题 2','标题 3'])
+  const ids=(q)=>slashChoices(q,extras).flatMap(s=>s.rows.map(c=>c.id))
+  for(const q of ['标题 2','标题２','二级标题','h2','##','HeaDing 2'])assert.equal(ids(q)[0],'h2',q)
+  assert.equal(ids('page')[0],'page')
+  assert.equal(ids('速记员')[0],'meeting')
+  assert.equal(ids('饼图')[0],'chart')
+  assert.deepEqual(ids('not-a-command'),[])
+  const found=ids('标题')
+  assert.equal(found.length,new Set(found).size)
+  const limited=slashChoices('',[],false,['meeting','gone','quote','quote','page'])
+  assert.equal(limited[0].rows[0].id,'quote')
+  assert.equal(new Set(limited[0].rows.map(c=>c.id)).size,4)
+  assert.ok(!limited.flatMap(s=>s.rows).some(c=>['meeting','gone','page'].includes(c.id)))
+})
+
+test('a compact command menu stays above or below its text even with room at the side', () => {
+  for(const [width,height] of [[1440,900],[850,510],[390,430],[315,291]]){
+    for(const top of [32,Math.floor(height/2),height-45]){
+      for(const left of [10,width-38]){
+        const view={top:0,left:0,width,height},r={top,left,right:left+6,bottom:top+21}
+        const m=panelPosition(r,view,326,368,{vertical:true})
+        assert.equal(m.left,Math.min(left,width-8-Math.min(326,width-16)))
+        assert.ok(m.top>=8)
+        const bottom=m.top+Math.min(368,m.maxHeight)
+        assert.ok(bottom<=height-8)
+        assert.ok(bottom<=top-5||m.top>=r.bottom+5)
+        if(m.top<top&&top>=140){
+          const short=panelPosition(r,view,326,92,{vertical:true,above:true})
+          assert.equal(short.top,top-97)
+        }
+      }
+    }
+  }
 })
