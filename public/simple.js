@@ -1,9 +1,9 @@
 // Auto-generated from web/simple.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, typing, title, canEditStructure} from './state.js'
-import {col, createDB, row, parseDelimited, delimited, clamp, colors} from './model.js'
+import {col, createDB, row, clamp, colors} from './model.js'
 import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, isComposingInput, submenu, closeFlyout, input, note, toast} from './ui.js'
 import {cleanHTML, fillRich, plain, caret, textHTML, colorList} from './rich.js'
-import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis, moveAxisBand} from './cells.js'
+import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis, moveAxisBand, serializeTableRange, parseTableClipboard, pasteTouches} from './cells.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis, tableHandles} from './table-drag.js'
 function simpleData(rows = 3, cols = 3) {
@@ -91,12 +91,13 @@ function simpleTable(p, b, locked) {
     }
   }
   function selectedText(r) {
-    return delimited(b.cells.slice(r.top, r.bottom + 1).map((cells) => cells.slice(r.left, r.right + 1).map(plain)), "	");
+    return serializeTableRange(b, r, plain);
   }
-  function clearText(r) {
+  function clearText(r, refocus = false) {
     flushActive();
     if (blocked((y, x) => intersects(r, rectangle(y, x)))) return;
     change(title(p), () => eachCell(r, (i, j) => b.cells[i][j] = ""), true, p);
+    if (refocus) focus(r.top, r.left);
   }
   function cellMenu(y, x, anchor) {
     if (locked) return;
@@ -175,10 +176,12 @@ function simpleTable(p, b, locked) {
     if (e.relatedTarget && !root.contains(e.relatedTarget) && !e.relatedTarget.closest?.("#pop,#format,#dialog")) clearHighlight();
   });
   for (const action of ["cut", "copy"]) root.addEventListener(action, (e) => {
-    if (!selection || !multipleCells(selection) || locked && action === "cut") return;
+    if (!selection || !multipleCells(selection)) return;
     stop(e);
+    if (!root.isConnected || !e.clipboardData || action === "cut" && (!interactive() || root.classList.contains("axis-dragging"))) return;
+    flushActive();
     e.clipboardData.setData("text/plain", selectedText(selection));
-    if (action === "cut") clearText(selection);
+    if (action === "cut") clearText(selection, true);
   });
   function tools(target) {
     const whole = (fn) => () => protectedCells.length ? warnProtected() : fn(p, b);
@@ -331,7 +334,9 @@ function simpleTable(p, b, locked) {
       else return;
     } else if (k === "Escape") {
       stop(event);
+      const panel = el.closest(".peek-panel");
       el.blur();
+      if (panel?.isConnected) panel.focus({ preventScroll: true });
       return;
     } else return;
     stop(event);
@@ -340,35 +345,71 @@ function simpleTable(p, b, locked) {
     if (get(yy, xx)) caret(get(yy, xx), "all");
   }
   function paste(e, y, x) {
-    if (locked) return;
     stop(e);
-    const text = e.clipboardData.getData("text/plain");
-    if (selection && multipleCells(selection)) {
+    if (!root.isConnected || !interactive() || root.classList.contains("axis-dragging") || !e.clipboardData) return;
+    const { types } = e.clipboardData, text = e.clipboardData.getData("text/plain");
+    if (!text && (!types || !Array.from(types).includes("text/plain"))) return;
+    const parsed = parseTableClipboard(text);
+    if (parsed.error) return toast(parsed.error === "nul" ? L("\u7C98\u8D34\u5185\u5BB9\u5305\u542B\u7A7A\u5B57\u7B26\uFF0C\u8868\u683C\u672A\u66F4\u6539", "The clipboard contains a null character. Table unchanged.") : L("\u7C98\u8D34\u5185\u5BB9\u7684\u5F15\u53F7\u683C\u5F0F\u4E0D\u5B8C\u6574\uFF0C\u8868\u683C\u672A\u66F4\u6539", "Check the quotation marks. Table unchanged."));
+    const { rows, cols } = parsed, one = rows.length === 1 && cols === 1;
+    const multi = selection && multipleCells(selection);
+    if (multi) {
       y = selection.top;
       x = selection.left;
-      if (!/[\t\n]/.test(text)) {
-        if (blocked((i, j) => intersects(selection, rectangle(i, j)))) return;
-        change(title(p), () => eachCell(selection, (i, j) => {
-          const span = spans.get(cellKey(i, j));
-          if (!span || span.top === i && span.left === j) b.cells[i][j] = textHTML(text);
-        }), true, p);
-        return;
-      }
     }
-    if (!/[\t\n]/.test(text)) return document.execCommand("insertText", false, text);
-    const grid = parseDelimited(text, "	");
-    if (!grid.length || blocked((i, j) => i >= y && i < y + grid.length && j >= x && j < x + grid[i - y].length)) return;
-    change(title(p), () => {
-      const cols = Math.max(n, x + Math.max(...grid.map((a) => a.length)));
-      unmergeCells(b, rectangle(y, x, y + grid.length - 1, x + Math.max(...grid.map((a) => a.length)) - 1));
-      while (b.widths.length < cols) b.widths.push(160);
-      while (b.cells.length < y + grid.length) b.cells.push([]);
-      b.cells.forEach((c) => {
-        while (c.length < cols) c.push("");
-      });
-      grid.forEach((a, j) => a.forEach((v, i) => b.cells[y + j][x + i] = textHTML(v)));
-    }, true, p);
-    focus(y, x);
+    const region = multi && one ? selection : rectangle(y, x, y + rows.length - 1, x + cols - 1);
+    const height = Math.max(m, region.bottom + 1), width = Math.max(n, region.right + 1);
+    const limit = S.team ? 64 << 20 : S.store?.config?.maxDocument;
+    if (limit) {
+      let copies = 1;
+      if (multi && one) {
+        copies = 0;
+        eachCell(region, (i, j) => {
+          const span = spans.get(cellKey(i, j));
+          if (!span || span.top === i && span.left === j) copies++;
+        });
+      }
+      let size = height * (3 * width + 2) + 1;
+      if (size <= limit && size + text.length * 6 * copies > limit) {
+        const encoder = new TextEncoder();
+        for (const line2 of rows) for (const value of line2) {
+          size += copies * (encoder.encode(JSON.stringify(textHTML(value))).length - 2);
+        }
+      }
+      if (size > limit) return toast(L("\u7C98\u8D34\u540E\u8868\u683C\u8D85\u8FC7\u4FDD\u5B58\u4E0A\u9650\uFF0C\u672A\u4FEE\u6539\u8868\u683C", "Paste exceeds the storage limit. Table unchanged."));
+    }
+    if (parsed.plain && !multi) return document.execCommand("insertText", false, text);
+    const touches = (box) => pasteTouches(region, rows, one, box);
+    if (blocked((i, j) => touches(spans.get(cellKey(i, j)) || rectangle(i, j)))) return;
+    flushActive();
+    const serial = S.editSerial, access = S.team?.access;
+    const apply = () => {
+      if (!root.isConnected || !interactive() || S.editSerial !== serial || S.team?.access !== access) return;
+      change(title(p), () => {
+        if (one) {
+          const value = textHTML(rows[0][0]);
+          eachCell(region, (i, j) => {
+            const span = spans.get(cellKey(i, j));
+            if (!span || span.top === i && span.left === j) b.cells[i][j] = value;
+          });
+          return;
+        }
+        if (b.merges) b.merges = b.merges.filter((span) => !touches(span));
+        while (b.widths.length < width) b.widths.push(160);
+        while (b.cells.length < height) b.cells.push([]);
+        for (const line2 of b.cells) while (line2.length < width) line2.push("");
+        rows.forEach((line2, i) => line2.forEach((value, j) => b.cells[y + i][x + j] = textHTML(value)));
+      }, true, p);
+      focus(y, x);
+    };
+    const added = height * width - m * n;
+    if (added > 5e3) return confirmAction(
+      L("\u6269\u5C55\u666E\u901A\u8868\u683C\uFF1F", "Expand simple table?"),
+      L("\u8FD9\u6B21\u7C98\u8D34\u5C06\u65B0\u589E " + added + " \u4E2A\u5355\u5143\u683C\uFF0C\u53EF\u80FD\u9700\u8981\u4E00\u4E9B\u65F6\u95F4\u3002", "Pasting adds " + added + " cells and may take a while."),
+      apply,
+      L("\u7EE7\u7EED\u7C98\u8D34", "Continue pasting")
+    );
+    apply();
   }
   const body = h("tbody");
   b.cells.forEach((r, y) => {

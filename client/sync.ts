@@ -41,7 +41,7 @@ const syncInfoFields = [
 ] as const
 const deltaFields = new Set<string>(['doc', 'versions', 'full', 'rev', 'access', ...syncInfoFields])
 type TypingMarks = { before: Data; after: Data; session?: number }
-type Pack = { a: Data; b: Data; group: string; time: number; ids?: string[]; marks?: TypingMarks }
+type Pack = { a: Data; b: Data; host?: string; group: string; time: number; ids?: string[]; marks?: TypingMarks }
 
 // Keep a bounded undo entry for changes that explicitly declare their entire
 // write set. A partial list of IDs never implies a workspace reorder.
@@ -546,6 +546,7 @@ export class Sync {
     const create = typeof scope === 'object' && scope?.create && !S.doc.pages[scope.create]
       && (!p || (!p.database && p === S.doc.pages[p.id])) ? scope.create : ''
     const ids = single ? [p!.id] : create ? (p ? [p.id, create] : [create]) : undefined
+    const host = S.peekId || S.pageId
     const before = clone(ids ? selectedPages(S.doc, ids) : S.doc)
     if (ids) {
       if (p && this.baseShallow && S.base?.pages?.[p.id] === p) S.base.pages[p.id] = before.pages[p.id]
@@ -577,6 +578,7 @@ export class Sync {
       } else if (
         group &&
         last?.group === group &&
+        last.host === host &&
         continuedInput(last.marks, marks, at - last.time < 900) &&
         same(last.ids, ids) &&
         // A sync or merged acknowledgement can change data between keystrokes.
@@ -586,7 +588,7 @@ export class Sync {
         last.b = b
         last.time = at
         if (last.marks && marks) last.marks = { ...marks, before: last.marks.before }
-      } else this.undoStack.push({ a, b, group, time: at, ids, marks })
+      } else this.undoStack.push({ a, b, host, group, time: at, ids, marks })
       if (this.undoStack.length > 70) this.undoStack.shift()
       this.redoStack = []
       if (ids) {
@@ -613,6 +615,44 @@ export class Sync {
   }
   canUndo(redo: boolean) {
     return !!(redo ? this.redoStack : this.undoStack).length
+  }
+  // A locked projection can contain a linked table whose records are writable.
+  // History must stay on its originating host and target only that live table.
+  canReplayRecords(host: Page, redo: boolean) {
+    const entry = (redo ? this.redoStack : this.undoStack).at(-1)
+    if (!entry || entry.host !== host.id || S.doc.pages[host.id] !== host || !this.role(host) ||
+        host.trash || host.locked && this.role(host) >= 4) return false
+    const {a, b} = entry
+    if ([...Object.keys(a), ...Object.keys(b)].some(k => !['pages', 'dbs', 'page_order'].includes(k))) return false
+    const rows = new Set([...Object.keys(a.pages || {}), ...Object.keys(b.pages || {})])
+    const sources = new Set([...Object.keys(a.dbs || {}), ...Object.keys(b.dbs || {})])
+    for (const id of rows) {
+      const record = S.doc.pages[id], prev = a.pages?.[id], next = b.pages?.[id]
+      const db = prev?.db || next?.db
+      if (!db || prev && prev.db !== db || next && next.db !== db || id === host.id) return false
+      if (record ? record.db !== db || !this.canEdit(record) : !redo || prev || this.versions.pages[id]) return false
+      if (this.info.roles[id] === 0 || (this.versions.pages[id] && this.info.roles[id] == null)) return false
+      for (const col of this.info.readOnly[db] || []) {
+        const value = (p?: Page) => col === 'title' ? p?.title : p?.props?.[col]
+        if (!same(value(prev), value(next))) return false
+      }
+      sources.add(db)
+    }
+    if (sources.size !== 1) return false
+    const [id] = sources, db = S.doc.dbs[id], role = this.info.dbRoles[id] ?? 0
+    if (!db || db.trash || role < 3 || !host.blocks.some(block => block.type === 'database' && block.linked && block.db === id)) return false
+    const source = S.doc.pages[db.page]
+    if (source?.locked && this.role(source) >= 4) return false
+    if (a.dbs?.[id] || b.dbs?.[id]) {
+      // Undoing a saved insertion moves its row to Trash. The source keeps
+      // its order and counter, so the inverse can omit the unchanged database.
+      if (!a.dbs?.[id] && b.dbs?.[id]) return rows.size > 0 && same(db, b.dbs[id])
+      if (db.locked && role < 5 || !a.dbs?.[id] || !b.dbs?.[id]) return false
+      // Reordering and creating rows can change order and the row counter, never schema.
+      const shape = (d: Data) => ({...d, order: [], seq: 0})
+      if (!same(shape(a.dbs[id]), shape(b.dbs[id]))) return false
+    }
+    return true
   }
   undo(redo = false, keyboard = false) {
     if (this.paused) return

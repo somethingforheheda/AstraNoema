@@ -56,6 +56,43 @@ function sample(size = 'daily') {
   return { doc, team, db, record, col, edit }
 }
 
+test('a read-only host replays only its own still-writable linked records', () => {
+  const { doc, team, db, record } = sample()
+  const link = {type: 'database', linked: true, db: db.id}
+  const host = doc.pages['linked-host'] = { id: 'linked-host', locked: true, blocks: [link] }
+  const other = doc.pages['other-host'] = { ...host, id: 'other-host' }
+  Object.assign(team.info.roles, { [host.id]: 1, [other.id]: 1, [record.id]: 3 })
+  team.info.dbRoles[db.id] = 3
+  Object.assign(S, {pageId: host.id, peekId: null})
+  try {
+    typing(record, record.id + '-title', () => (record.title = 'Edited from the linked view'))
+    assert.equal(team.canReplayRecords(host, false), true)
+    assert.equal(team.canReplayRecords(other, false), false)
+    assert.equal(team.canReplayRecords(host, true), false)
+    host.blocks = []
+    assert.equal(team.canReplayRecords(host, false), false)
+    host.blocks = [link]
+    record.locked = true
+    assert.equal(team.canReplayRecords(host, false), false)
+    record.locked = false
+    team.info.roles[record.id] = 1
+    assert.equal(team.canReplayRecords(host, false), false)
+    team.info.roles[record.id] = 3
+    team.info.dbRoles[db.id] = 1
+    assert.equal(team.canReplayRecords(host, false), false)
+    team.info.dbRoles[db.id] = 3
+    team.info.readOnly[db.id] = ['title']
+    assert.equal(team.canReplayRecords(host, false), false)
+    team.info.readOnly[db.id] = ['unrelated']
+    assert.equal(team.canReplayRecords(host, false), true)
+    team.undoStack.at(-1).b.name = 'unrelated workspace change'
+    assert.equal(team.canReplayRecords(host, false), false)
+  } finally {
+    team.ended = true
+    clearTimeout(team.timer)
+  }
+})
+
 for (const linked of [false, true]) {
   test(`team ${linked ? 'linked' : 'inline'} database title typing saves and undoes the whole rename`, async (t) => {
     const { doc, team, db } = sample()

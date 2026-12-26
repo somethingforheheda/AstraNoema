@@ -264,7 +264,7 @@ export function connections(
       a.name + ' 将无法继续访问笔记。',
       async () => {
         await send(legacy ? 'api-delete' : 'mcp-disconnect', { id: a.id })
-        await reload()
+        await refresh()
       },
       '断开',
       true,

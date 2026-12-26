@@ -1,6 +1,6 @@
 import { S, title, change, editing } from '../public/state.js'
 import { availableDatabase, availableSource } from './ai-sources'
-import { h, icon, div, span, grow, btn, item, input, toast, fail, closeModal, stop } from '../public/ui.js'
+import { h, icon, div, span, grow, btn, item, input, toast, fail, closeModal, stop, isComposingInput } from '../public/ui.js'
 import { parseCell, setCell, empty, display, column, readOnly, same, clone } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { functionNames, compileFormula } from '../public/formula.js'
@@ -490,15 +490,21 @@ function ready() {
   document.addEventListener(
     'keydown',
     (e) => {
-      if (e.isComposing || e.defaultPrevented) return
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'j') {
+      const shortcut = (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'j'
+      if (!shortcut && e.key !== 'Escape') return
+      if (e.isComposing || e.keyCode === 229 || isComposingInput(e.target) || e.defaultPrevented) return
+      if (document.querySelector('#dialog > *, #pop > *, .pick-layer:not(.pick-leaving)')) return
+      const inPeek = S.peekId && e.target instanceof Element && e.target.closest('#peek')
+      if (shortcut) {
+        if (e.ctrlKey && inPeek) return
         stop(e)
         const field = document.querySelector<HTMLElement>('.bl-pane:not(.bl-reading-link) .bl-prompt')
         if (field) field.focus()
         else openFromPage()
         return
       }
-      if (e.key === 'Escape' && !document.querySelector('#dialog>* ,#pop>*')) {
+      if (e.key === 'Escape') {
+        if (document.querySelector('.simple-table.axis-dragging, .db-vgrid.prop-moving, body.resizing')) return
         if (closeInlineWriter(true)) {
           stop(e)
           return
@@ -515,7 +521,7 @@ function ready() {
           document.querySelector('#format')?.replaceChildren()
           return
         }
-        if (document.querySelector('#workspace .bl-pane')) {
+        if (!inPeek && document.querySelector('#workspace .bl-pane')) {
           stop(e)
           if (inChatPage()) backToNote()
           else hide()

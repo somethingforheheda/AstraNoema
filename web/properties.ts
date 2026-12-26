@@ -1,5 +1,5 @@
 import {S,change,typing,title,page,editing} from './state.js'
-import {cell,value,display,calculate,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
+import {cell,value,display,calculate,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {compileFormula,functionNames,analyzeFormula,tokenizeFormula,functionCatalog,getFunctionMeta,inspectFormulaCaret} from './formula.js'
@@ -10,11 +10,96 @@ export const typeName=type=>L(...types[type])
 const glyphs=['page','text','star','pin','calendar','clock','status','checkSquare','person','mail','link','clip','hash','table','folder','flag','bulb','sparkles']
 export const typeIcon=(c,size=16)=>icon(glyphs.includes(c?.glyph)?c.glyph:types[typeof c==='string'?c:c.type]?.[2]||'text',size)
 export const labelFor=(c,name)=>tag(name,c?.options?.find(x=>x.name===name)?.color||'gray',c?.type==='status')
+function cleanOrder(db,v){
+  const ids=new Set(db.columns.map(c=>c.id))
+  if(v.columnOrder)v.columnOrder=[...new Set(v.columnOrder.filter(id=>ids.has(id)))]
+  ids.delete(db.columns.find(c=>c.type==='title')?.id)
+  v.hidden=[...new Set(v.hidden.filter(id=>ids.has(id)))]
+}
 export const viewChange=(ctx: any, fn: any, why?: any)=>change(why||ctx.db.title||title(ctx.p),()=>{
-  const schema=JSON.stringify(ctx.db.columns)
+  const schema=JSON.stringify(ctx.db.columns),order=ctx.v?.columnOrder,hidden=ctx.v?.hidden
   fn()
+  if(ctx.v&&(ctx.v.columnOrder!==order||ctx.v.hidden!==hidden))cleanOrder(ctx.db,ctx.v)
   if(schema!==JSON.stringify(ctx.db.columns))invalidateDB(ctx.db,S.doc)
 },'db:'+ctx.db.id,ctx.p)
+function canWritePage(p){
+  if(!p||p.locked)return false
+  if(!S.team)return true
+  if(S.team.info.roles[p.id]==null&&S.base?.pages[p.id])return false
+  return !S.team.public&&S.team.canEdit(p)
+}
+function canConfigure(db){
+  const source=S.doc.pages[db?.page]
+  if(!db||db.trash||db.locked||!canWritePage(source)||trashed(S.doc,source))return false
+  if(S.team&&S.team.info.dbRoles[db.id]==null&&S.base?.dbs[db.id])return false
+  const check={db,p:source,configLocked:false}
+  S.team?.configureDB(check)
+  return !check.configLocked&&(!S.team||S.team.role(source)>=4)
+}
+// A record editor may update properties but not the linked views in its body.
+// Never send a partial conversion of a column with protected values.
+function schemaScope(db,c,mode){
+  // In a restricted linked view, keep string equality filters intact for
+  // select-to-text conversions. Other type changes can invalidate its rules.
+  const pages=Object.create(null)
+  const replace=mode!=='insert'
+  if(replace&&c.mirror&&!canConfigure(S.doc.dbs[c.target]))return null
+  for(const p of Object.values<any>(S.doc.pages)){
+    const writable=canWritePage(p)
+    if(writable&&(!S.team||S.team.role(p)>=4)){
+      pages[p.id]=p
+      continue
+    }
+    if(p.db===db.id){
+      if(writable)pages[p.id]={...p,blocks:[]}
+      else if(replace&&p.props[c.id]!=null)return null
+    }
+    if(replace)for(const b of p.blocks){
+      if(b.db!==db.id)continue
+      for(const v of b.views||[]){
+        if([v.group,v.subGroup,v.date,v.chartValue,v.preview].includes(c.id)||v.sorts.some(s=>s.col===c.id))return null
+        const rules=[...filterLeaves(v.filters),...(v.colors||[])]
+        if(rules.some(f=>f.col===c.id&&!(mode==='text'&&['select','status'].includes(c.type)&&['eq','neq','empty','notEmpty'].includes(f.op))))return null
+      }
+    }
+  }
+  return {...S.doc,pages}
+}
+// A schema save can itself advance access. Recheck current permissions, the
+// mounted view and the target column instead of rejecting the new revision.
+function liveConfig(ctx,colId){
+  const p=S.doc.pages[ctx.p.id],db=S.doc.dbs[ctx.db.id]
+  if(!canWritePage(p)||trashed(S.doc,p)||!canConfigure(db))return null
+  if(ctx.detail){
+    if(p.db!==db.id||p.id!==S.pageId&&p.id!==S.peekId)return null
+  }else{
+    const current=S.context(ctx.b.id)
+    if(!current?.root.isConnected||current.p!==p||current.db!==db||current.v.id!==ctx.v.id||
+      current.filterUser!==ctx.filterUser||S.team&&S.team.role(p)<4)return null
+    ctx=current
+  }
+  const c=colId!=null?column(db,colId):null
+  if(colId!=null&&(!c||S.team?.columnLocked(ctx,c)))return null
+  return {ctx:{...ctx,p,db},c}
+}
+function runConfig(ctx,colId,fn,mode=''){
+  const resolved=liveConfig(ctx,colId),before=colId!=null?column(ctx.db,colId):null
+  if(!resolved||colId!=null&&(!before||['name','type','target','mirror','description','glyph'].some(k=>before[k]!==resolved.c[k]))){
+    toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
+    return null
+  }
+  const scoped=mode&&schemaScope(resolved.ctx.db,resolved.c,mode)
+  if(mode&&!scoped){
+    toast(L('无法完整更新此属性，请检查权限和视图设置','Check permissions and view settings before changing this property.'))
+    return null
+  }
+  viewChange(resolved.ctx,()=>fn(resolved.ctx,resolved.c,scoped))
+  return resolved
+}
+function insertColumnWritable(scoped,db,next,near,after=true){
+  for(const v of allViews(scoped,db))cleanOrder(db,v)
+  insertColumn(scoped,db,next,near,after)
+}
 // Only use for edits whose target is the source database or one of its
 // records. View configuration still goes through viewChange and the host.
 export function recordChange(ctx,source,order,fn){
@@ -536,18 +621,22 @@ export function aggOptions(c,rollup=false){
 export const aggLabel=id=>aggregations[id]?L(...aggregations[id]):''
 function calcOptions(ctx,c){
   const v=ctx.v
-  return [item('x',L('无','None'),()=>viewChange(ctx,()=>delete v.calc[c.id]),!v.calc[c.id]?icon('check',15):null),
-    ...aggOptions(c).map(([id,text])=>item('sigma',text,()=>viewChange(ctx,()=>v.calc[c.id]=id),v.calc[c.id]===id?icon('check',15):null))]
+  return [item('x',L('无','None'),()=>runConfig(ctx,c.id,(live,colItem)=>{delete live.v.calc[colItem.id]}),!v.calc[c.id]?icon('check',15):null),
+    ...aggOptions(c).map(([id,text])=>item('sigma',text,()=>runConfig(ctx,c.id,(live,colItem)=>{live.v.calc[colItem.id]=id}),v.calc[c.id]===id?icon('check',15):null))]
 }
 export function calcMenu(ctx,c,r){
+  if(!c||ctx.configLocked)return
   pop(r,[label(c.name),calcOptions(ctx,c)],{width:204,above:true})
 }
-function changeType(ctx,c,type,target){
-  if(type===c.type||c.type==='title')return
+function changeType(ctx,colItem,type,target){
+  if(!colItem||type===colItem.type||colItem.type==='title'||ctx.configLocked)return
+  const initial=liveConfig(ctx,colItem.id)
+  if(!initial)return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
   const run=()=>{
-    viewChange(ctx,()=>{
+    const resolved=runConfig(ctx,colItem.id,(live,c,scoped)=>{
+      if(type===c.type||c.type==='title')return
       const copy=col(type,c.name,c.width,{id:c.id})
-      const entries=Object.values(S.doc.pages).filter(p=>p.db===ctx.db.id).map(p=>[p,display(S.doc,p,c)])
+      const entries=Object.values<any>(S.doc.pages).filter(p=>p.db===live.db.id&&scoped.pages[p.id]).map(p=>[p,display(S.doc,p,c)])
       const orig=c.type
       if(tagTypes.includes(orig)&&tagTypes.includes(type))copy.options=clone(c.options)
       if(c.mirror&&column(S.doc.dbs[c.target],c.mirror))delete column(S.doc.dbs[c.target],c.mirror).mirror
@@ -557,19 +646,21 @@ function changeType(ctx,c,type,target){
         delete p.props[c.id]
         if(!readOnly.includes(type))setCell(S.doc,p,c,parseCell(S.doc,c,raw))
       }
-      for(const v of allViews(S.doc,ctx.db)){
+      for(const v of allViews(scoped,live.db)){
         delete v.calc[c.id]
         v.filters=pruneFilters(v.filters,c.id)
         if(v.colors)v.colors=v.colors.filter(f=>f.col!==c.id)
       }
-    })
-    propertySettings(ctx,c,target)
+    },type)
+    if(resolved)propertySettings(resolved.ctx,resolved.c,target)
   }
-  if(ctx.db.order.some(id=>!empty(cell(S.doc,S.doc.pages[id],c))))confirmAction(L('更改属性类型？','Change property type?'),
+  if(initial.ctx.db.order.some(id=>!empty(cell(S.doc,S.doc.pages[id],initial.c))))confirmAction(L('更改属性类型？','Change property type?'),
     L('无法转换的值将被清空。可用撤销恢复。','Incompatible values will be cleared. You can undo this.'),run,L('更改','Change'))
   else run()
 }
 export function chooseColumnType(ctx: any, target: any, c?: any, near?: any, after: any = true){
+  if(ctx.configLocked)return
+  if(!liveConfig(ctx,c?c.id:near??null))return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
   const r=pos(target)
   const list=div('menu-scroll')
   const q=input('',L('搜索属性类型…','Find a type…'),draw)
@@ -579,12 +670,16 @@ export function chooseColumnType(ctx: any, target: any, c?: any, near?: any, aft
       if(type==='title'||!info.join(' ').toLowerCase().includes(q.value.trim().toLowerCase()))continue
       list.append(item(typeIcon(type),typeName(type),()=>{
         if(c)return changeType(ctx,c,type,r)
-        const next=col(type,uniqueName(ctx.db,typeName(type)))
-        viewChange(ctx,()=>{
-          insertColumn(S.doc,ctx.db,next,near,after)
-          if(type==='status')for(const id of ctx.db.order)if(S.doc.pages[id])S.doc.pages[id].props[next.id]=next.options[0]?.name
-        })
-        propertySettings(ctx,next,r,true)
+        let next: any
+        const resolved=runConfig(ctx,near??null,(live,_,scoped)=>{
+          next=col(type,uniqueName(live.db,typeName(type)))
+          insertColumnWritable(scoped,live.db,next,near,after)
+          if(type==='status')for(const id of live.db.order){
+            const rec=scoped.pages[id]
+            if(!trashed(S.doc,rec))rec.props[next.id]=next.options[0]?.name
+          }
+        },'insert')
+        if(resolved&&next)propertySettings(resolved.ctx,next,r,true)
       },c?.type===type?icon('check',16):null))
     }
     $('.item',list)?.classList.add('current')
@@ -604,17 +699,17 @@ function addOption(ctx: any, c: any, target: any, back?: any){
 function updateName(ctx: any, c: any, desired: any, metadata?: any){
   const s=desired.trim()||c.name
   if(c.name===s&&(!metadata||Object.keys(metadata).every(k=>metadata[k]===(c[k]||''))))return
-  const next=uniqueName(ctx.db,s,c)
-  viewChange(ctx,()=>{
-    if(metadata)for(const [k,v] of Object.entries(metadata)){if(v)c[k]=v;else delete c[k]}
-    if(c.name===next)return
-    for(const f of ctx.db.columns.filter(o=>o.type==='formula'&&o.formula)){
+  runConfig(ctx,c.id,(live,liveCol)=>{
+    const next=uniqueName(live.db,s,liveCol)
+    if(metadata)for(const [k,v] of Object.entries(metadata)){if(v)liveCol[k]=v;else delete liveCol[k]}
+    if(liveCol.name===next)return
+    for(const f of live.db.columns.filter(o=>o.type==='formula'&&o.formula)){
       try{
         const toks=tokenizeFormula(f.formula)
         const edits: Array<{start:number;end:number;text:string}>=[]
         for(let i=0;i<toks.length;i++){
           // Match prop("oldName") with arbitrary whitespace inside parens
-          if(toks[i].raw==='prop'&&toks[i+1]?.raw==='('&&toks[i+2]?.kind==='string'&&toks[i+2].value===c.name&&toks[i+3]?.raw===')'){
+          if(toks[i].raw==='prop'&&toks[i+1]?.raw==='('&&toks[i+2]?.kind==='string'&&toks[i+2].value===liveCol.name&&toks[i+3]?.raw===')'){
             edits.push({start:toks[i+2].start,end:toks[i+2].end,text:JSON.stringify(next)})
           }
         }
@@ -626,12 +721,12 @@ function updateName(ctx: any, c: any, desired: any, metadata?: any){
           f.formula=updated
         }
       }catch{
-        for(const quoted of [JSON.stringify(c.name),"'"+c.name.replaceAll('\\','\\\\').replaceAll("'","\\'")+"'"]){
+        for(const quoted of [JSON.stringify(liveCol.name),"'"+liveCol.name.replaceAll('\\','\\\\').replaceAll("'","\\'")+"'"]){
           f.formula=f.formula.replaceAll('prop('+quoted+')',()=>'prop('+JSON.stringify(next)+')')
         }
       }
     }
-    c.name=next
+    liveCol.name=next
   })
 }
 function formulaDialog(ctx,c){
@@ -876,6 +971,9 @@ function rollupSettings(ctx: any, c: any, again?: any){
 }
 export function propertySettings(ctx,c,target,selectName=false){
   if(!c||ctx.configLocked)return
+  const resolved=liveConfig(ctx,c.id)
+  if(!resolved)return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
+  ctx=resolved.ctx;c=resolved.c
   const r=pos(target),again=()=>propertySettings(ctx,c,r)
   const name=input(c.name,L('属性名称','Property name'),null,{onkeydown:e=>{if(e.key==='Enter'){stop(e);dismiss()}}})
   const body=[div('row pad',typeIcon(c,20),name,ib('check',L('完成','Done'),()=>dismiss(),'tiny blue')),line(),
@@ -961,28 +1059,29 @@ export function columnMenu(ctx,c,target){
     order.some(s=>s.col===c.id)?item('x',L('移除排序','Remove sort'),()=>S.applySorts(ctx,order.filter(s=>s.col!==c.id))):null
   ]
   const group=()=>[
-    item(typeIcon(c),L('按「','Group by “')+c.name+L('」分组','”'),()=>viewChange(ctx,()=>{v.group=c.id;v.collapsed=[]}),checked(v.group===c.id)),
-    v.group?item('x',L('取消分组','Remove grouping'),()=>viewChange(ctx,()=>{v.group='';v.collapsed=[]})):null,
+    item(typeIcon(c),L('按「','Group by “')+c.name+L('」分组','”'),()=>runConfig(ctx,c.id,(live,liveCol)=>{live.v.group=liveCol.id;live.v.collapsed=[]}),checked(v.group===c.id)),
+    v.group?item('x',L('取消分组','Remove grouping'),()=>runConfig(ctx,null,live=>{live.v.group='';live.v.collapsed=[]})):null,
     line(),item('group',L('分组设置','Group settings'),()=>S.groups(ctx,r),icon('right',14))
   ]
+  const hiddenCount=ctx.detail?0:db.columns.filter(col=>col.type!=='title'&&v.hidden.includes(col.id)).length
   const viewOptions=ctx.detail||locked?[]:[
     line(),item('filter',L('筛选','Filter'),()=>S.filters(ctx,r,c)),
     submenu('sort',L('排序','Sort'),sorting),
     c.type!=='file'?submenu('group',L('群组','Group'),group):null,
     v.layout!=='table'?submenu('sigma',L('计算','Calculate'),()=>calcOptions(ctx,c)):null,
-    !primary?item('eye',L('隐藏','Hide'),()=>viewChange(ctx,()=>{if(!v.hidden.includes(c.id))v.hidden.push(c.id)})):null,
-    v.hidden?.length?item('eye',L('恢复已隐藏的列 ('+v.hidden.length+')','Restore hidden ('+v.hidden.length+')'),()=>viewChange(ctx,()=>v.hidden=[])):null,
-    item('wrap',L('内容换行显示','Wrap content'),()=>viewChange(ctx,()=>v.wrap[c.id]=!(v.wrap[c.id]??v.wrapAll)),checked(v.wrap[c.id]??v.wrapAll))
+    !primary?item('eye',L('隐藏','Hide'),()=>runConfig(ctx,c.id,(live,liveCol)=>{if(!live.v.hidden.includes(liveCol.id))live.v.hidden=[...live.v.hidden,liveCol.id]})):null,
+    hiddenCount?item('eye',L('恢复已隐藏的列 ('+hiddenCount+')','Restore hidden ('+hiddenCount+')'),()=>runConfig(ctx,null,live=>{live.v.hidden=[]})):null,
+    item('wrap',L('内容换行显示','Wrap content'),()=>runConfig(ctx,c.id,(live,liveCol)=>{live.v.wrap[liveCol.id]=!(live.v.wrap[liveCol.id]??live.v.wrapAll)}),checked(v.wrap[c.id]??v.wrapAll))
   ]
   const box=pop(r,[head,desc,choose,
     !ctx.detail&&!locked&&v.layout==='table'?[
-      item('pin',v.freeze===c.id?L('取消冻结','Unfreeze'):L('冻结至此列','Freeze up to here'),()=>viewChange(ctx,()=>v.freeze=v.freeze===c.id?'':c.id)),
+      item('pin',v.freeze===c.id?L('取消冻结','Unfreeze'):L('冻结至此列','Freeze up to here'),()=>runConfig(ctx,c.id,(live,liveCol)=>{live.v.freeze=live.v.freeze===liveCol.id?'':liveCol.id})),
       submenu('sigma',L('计算','Calculate'),()=>calcOptions(ctx,c)),
       line()
     ]:null,
     primary&&!locked&&!ctx.detail?toggle(L('显示页面图标','Show page icon'),v.showPageIcon!==false,on=>{
       dismiss()
-      viewChange(ctx,()=>v.showPageIcon=on)
+      runConfig(ctx,null,live=>{live.v.showPageIcon=on})
     },'smile'):null,
     !primary&&!locked?[item('settings',L('编辑属性','Edit property'),()=>propertySettings(ctx,c,r),icon('right',14)),
       item('refresh',L('更改类型','Change type'),()=>chooseColumnType(ctx,r,c),typeName(c.type))]:null,
@@ -990,13 +1089,17 @@ export function columnMenu(ctx,c,target){
     !locked?[viewOptions,line(),!ctx.detail?[
       item('insertLeft',L('在左侧插入','Insert left'),()=>chooseColumnType(ctx,r,null,c.id,false)),
       item('insertRight',L('在右侧插入','Insert right'),()=>chooseColumnType(ctx,r,null,c.id,true))]:null,
-      !primary?[item('duplicate',L('复制属性','Duplicate property'),()=>viewChange(ctx,()=>{
-        const next={...clone(c),id:uid(),name:uniqueName(db,c.name)}
+      !primary?[item('duplicate',L('复制属性','Duplicate property'),()=>runConfig(ctx,c.id,(live,liveCol,scoped)=>{
+        if(liveCol.type==='title')return
+        const next={...clone(liveCol),id:uid(),name:uniqueName(live.db,liveCol.name)}
         delete next.mirror
-        insertColumn(S.doc,db,next,c.id)
-        for(const p of Object.values(S.doc.pages))if(p.db===db.id&&p.props[c.id]!=null)p.props[next.id]=clone(p.props[c.id])
-      })),item('trash',L('删除属性','Delete property'),()=>confirmAction(L('删除属性？','Delete property?'),
-        L('所有视图都会移除「','All views will lose “')+c.name+L('」及该列中的内容。','” and its values.'),()=>viewChange(ctx,()=>removeColumn(S.doc,db,c)),L('删除','Delete'),true),null,'danger')]:null
+        insertColumnWritable(scoped,live.db,next,liveCol.id)
+        for(const p of Object.values<any>(scoped.pages))if(p.db===live.db.id&&p.props[liveCol.id]!=null)p.props[next.id]=clone(p.props[liveCol.id])
+      },'insert')),item('trash',L('删除属性','Delete property'),()=>confirmAction(L('删除属性？','Delete property?'),
+        L('所有视图都会移除「','All views will lose “')+c.name+L('」及该列中的内容。','” and its values.'),()=>runConfig(ctx,c.id,(live,liveCol,scoped)=>{
+          removeColumn(scoped,live.db,liveCol)
+          for(const v of allViews(scoped,live.db))cleanOrder(live.db,v)
+        },'remove'),L('删除','Delete'),true),null,'danger')]:null
     ]:note(L('数据库已锁定','Database locked'))],{
       width:248,cls:'column-menu',gap:1,sheet:true,focus:!locked&&!matchMedia('(max-width:680px), (pointer:coarse)').matches?name:null,select:true,
       close:reason=>{if(!locked&&reason!=='escape')updateName(ctx,c,name.value,{description:desc.value.trim(),glyph})}

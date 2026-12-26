@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {spanIndex,rectangle,mergeCells,unmergeCells,transformAxis,axisPlan,moveAxisBand,colorCells,includeSpans} from '../public/cells.js'
+import {spanIndex,rectangle,mergeCells,unmergeCells,transformAxis,axisPlan,moveAxisBand,colorCells,includeSpans,serializeTableRange,parseTableClipboard,pasteTouches} from '../public/cells.js'
 import {measure,showTableAxis} from '../public/table-drag.js'
 const fixture=(): any=>({cells:[['头','b','c'],['1','2','3'],['4','5','6']],widths:[100,200,180]})
 test('merge uses top left content, expands partial selections and restores editable cells',()=>{
@@ -149,4 +149,34 @@ test('showTableAxis preserves axis-open when switching directly between axis men
   release1?.()
   assert.equal(bands.length,0)
   assert.equal(classes.has('axis-open'),false)
+})
+
+test('ordinary table clipboard preserves embedded delimiters and a final empty record',()=>{
+  const copy=(cells:string[][])=>serializeTableRange({cells},rectangle(0,0,cells.length-1,cells[0].length-1),String)
+  for(const cells of [[['A\tB','说"你好"',''],['0','行一\n行二','  ']], [['A'],['']], [['a\nb']], [['\t']]]){
+    assert.deepEqual(parseTableClipboard(copy(cells)).rows,cells)
+  }
+  assert.equal(copy([['"字面"']]),'"字面"')
+  assert.deepEqual(parseTableClipboard('\uFEFF"A\rB"\t"C""D"\r\n0\r\n').rows,[['A\nB','C"D'],['0']])
+  assert.deepEqual(parseTableClipboard('12" 屏幕\t1\nA\t\nB').rows,[['12" 屏幕','1'],['A',''],['B']])
+  assert.equal(parseTableClipboard('"普通文字').plain,true)
+  for(const bad of ['A\t"未闭合','"已闭合"多余\t1','x\0y'])assert.ok(parseTableClipboard(bad).error)
+})
+test('ragged clipboard only touches written coordinates including explicit empties and intersected spans',()=>{
+  const rows=parseTableClipboard('1\t2\t3\n4\n5\t').rows
+  const target=rectangle(2,4,4,6),touches=span=>pasteTouches(target,rows,false,span)
+  assert.equal(touches(rectangle(3,5)),false)
+  assert.equal(touches(rectangle(4,5)),true)
+  assert.equal(touches(rectangle(3,6,4,7)),false)
+  assert.equal(touches(rectangle(3,5,4,6)),true)
+  assert.equal(touches(rectangle(1,3,2,4)),true)
+  assert.equal(touches(rectangle(1,1)),false)
+  assert.equal(pasteTouches(target,[['0']],true,rectangle(4,6)),true)
+})
+test('clipboard dimensions stay sparse and do not impose row or column truncation',()=>{
+  const data=parseTableClipboard('x\t'.repeat(300)+'\n'.repeat(2000)+'z')
+  assert.equal(data.cols,301)
+  assert.equal(data.rows.length,2001)
+  assert.deepEqual(data.rows.at(-1),['z'])
+  assert.equal(data.rows[1].length,1)
 })

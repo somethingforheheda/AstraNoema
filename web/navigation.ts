@@ -2,7 +2,7 @@ import {S,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,s
 import {pageHistory} from './history.js'
 import {recentTracker,moveRecent} from './recents.js'
 import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
-import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tag,tip,toggle,field,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,focusSoon,isComposingInput} from './ui.js'
+import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tag,tip,toggle,field,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,focusSoon,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 
 import {setupSideMotion,slideSidebar,pulse,flashCopied,positions,reorder,motionPreference,reveal,animateUI} from './motion.js'
@@ -205,13 +205,14 @@ function pageMenu(p,target,short=false){
     },'lock'):null,
     canTrashPage(p)?item('trash',L('移到回收站','Move to trash'),()=>trash(p),null,'danger'):null
   ])
+  const allowUndo=redo=>!locked&&(!S.team||S.team.canEdit(p))||S.team?.canReplayRecords(p,redo)
   const other=actions([
     !short?item('monitor',L('打印或另存为 PDF','Print or save as PDF'),()=>window.print()):null,
     item('star',fav(p)?L('取消收藏','Remove from favorites'):L('添加到收藏','Add to favorites'),()=>favorite(p)),
     !p.db&&S.doc.home!==p.id?item('home',L('设为主页','Set as home'),()=>change(title(p),()=>S.doc.home=p.id,'nav',null)):null,
     !short&&S.store.private?item('id',L('复制页面 ID','Copy page ID'),()=>copyText(p.id)):null,
     !short&&matchMedia('(max-width:680px)').matches?S.mobilePageActions(p,r):null,
-    !short?[item('undo',L('撤销','Undo'),()=>undo(false),'⌘ Z',canUndo()?'':'unavailable'),item('redo',L('重做','Redo'),()=>undo(true),'⌘ ⇧ Z',canRedo()?'':'unavailable')]:null
+    !short?[item('undo',L('撤销','Undo'),()=>undo(false),'⌘ Z',allowUndo(false)&&canUndo()?'':'unavailable'),item('redo',L('重做','Redo'),()=>undo(true),'⌘ ⇧ Z',allowUndo(true)&&canRedo()?'':'unavailable')]:null
   ])
   const body=div('page-menu-actions')
   const searchable=[...common,...appearance,...ai,...collaboration,...management,...other]
@@ -228,7 +229,7 @@ function pageMenu(p,target,short=false){
       const matches=searchable.filter(node=>
         [node.textContent,node.dataset.search,node.getAttribute('aria-label')].join(' ').toLowerCase().includes(query))
       append(body,matches.length?matches:note(L('没有找到操作','No matching actions')))
-      $('.item:not(.unavailable)',body)?.classList.add('current')
+      $('.item:not(:disabled):not(.unavailable):not([aria-disabled="true"])',body)?.classList.add('current')
     }else{
       append(body,common,
         appearance.length||ai.length?[line(),appearance.length?submenu('type',L('外观和布局','Appearance & layout'),()=>appearance):null,
@@ -658,7 +659,7 @@ export function search(initial='',opts: any = {}){
               return
             }
             closeModal()
-            if(opts.pick)opts.pick(live);else S.navigate(live)
+            if(opts.pick)opts.pick(live);else S.navigate(live,{focusPage:true})
           },prettyTime(p.updated),'search-item')
         row.dataset.hit=p.id
         fragment.append(row)
@@ -732,6 +733,8 @@ const tabPositions=new Map<string,number>()
 // Side pages and view buttons share one row height (base.css). Flatten just
 // the open branches so a single parent with thousands of children is bounded too.
 type SideSlot = { page:any, depth:number, parent:string, view?:any }
+type SideTarget = number|'last'|{page:string}
+const windowRows=new WeakMap<Element,(list:HTMLElement,target:SideTarget)=>HTMLElement|undefined>()
 let sidebarFrames: Array<(list:any)=>void> = []
 let releaseSidebar: (()=>void)|undefined
 let sidebarTargets: Array<(id:string,list:HTMLElement)=>void> = []
@@ -800,7 +803,7 @@ function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
     // control of a keyboard user and the anchor of an open popover.
     for(const [i,row] of rows){
       if(i>=from&&i<to||row.contains(document.activeElement)||
-         S.drag?.type==='page'&&S.drag.id===row.dataset.page||row.querySelector('[aria-expanded=true]'))continue
+         S.drag?.type==='page'&&S.drag.id===row.dataset.page||menuAnchoredIn(row))continue
       row.remove()
       rows.delete(i)
     }
@@ -824,14 +827,18 @@ function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
     }finally{activeChildIndex=previous}
   }
   sidebarFrames.push(update)
-  if(tree)sidebarTargets.push((id,list)=>{
+  function reveal(list:HTMLElement,target:SideTarget){
     if(!host.isConnected)return
-    const i=slots.findIndex(slot=>slot.page.id===id&&!slot.view)
-    if(i<0)return
+    const i=typeof target==='number'?target:target==='last'?slots.length-1:
+      slots.findIndex(slot=>slot.page.id===target.page&&!slot.view)
+    if(i<0||i>=slots.length)return
     const top=host.getBoundingClientRect().top-list.getBoundingClientRect().top+i*height
     list.scrollTop+=sidebarShift(top,top+height,list.clientHeight)
     update(list)
-  })
+    return rows.get(i)
+  }
+  windowRows.set(host,reveal)
+  if(tree)sidebarTargets.push((id,list)=>{reveal(list,{page:id})})
   return true
 }
 export function sidebarRange(total:number,top:number,visible:number,height:number){
@@ -989,6 +996,10 @@ function sidePage(p,section,depth=0,tree=section==='tree',parentKey='',one=false
       preferences();renderSidebar()
     },'side-ico',L('展开或收起','Toggle'))
     :h('span',{class:'side-ico','aria-hidden':'true'},pageIcon(p,18))
+  if(expandable)arrow.setAttribute('aria-expanded',String(isOpen))
+  const openBtn=btn(null,title(p),go,'page-open')
+  if(S.pageId===p.id&&!S.expanded)openBtn.setAttribute('aria-current','page')
+  const canAddSub=!p.locked&&!p.database&&(!S.team||(!S.team.public&&S.team.canEdit(p)))
   const movable=tree&&movablePage(p)
   const clearDrop=()=>row.classList.remove('drop-before','drop-after','drop-over')
   const dropSource=()=>{
@@ -1025,9 +1036,9 @@ function sidePage(p,section,depth=0,tree=section==='tree',parentKey='',one=false
         preferences()
       },true,source)
     }},
-    arrow,btn(null,title(p),go,'page-open'),
+    arrow,openBtn,
     div('side-actions',ib('more',L('更多操作','Actions'),(e,b)=>pageMenu(p,b,true),'tiny',16),
-      !p.locked&&!p.database?ib('plus',L('添加子页面','Add subpage'),()=>newNote(p),'tiny',16):null))
+      canAddSub?ib('plus',L('添加子页面','Add subpage'),()=>newNote(p),'tiny',16):null))
   if(one||!expandable||!isOpen)return row
   return [row,sub.map(child=>sidePage(child,section,depth+1,true,p.id)),
     viewList.map(v=>sideView(p,v,depth))]
@@ -1043,13 +1054,32 @@ export function markSectionToggle(kind:'section'|'space',key:string,opened:boole
 }
 function section(id,text,items,actions=[]){
   const shut=pref.sections[id]
-  return h('div',{class:'side-section','data-section':id},div('side-section-head',btn(null,[span('truncate',text),icon(shut?'right':'down',12)],()=>{markSectionToggle('section',id,!!shut);pref.sections[id]=!shut;preferences();renderSidebar()},'section-text'),grow(),actions),shut?null:items)
+  const toggleBtn=btn(null,[span('truncate',text),icon(shut?'right':'down',12)],()=>{markSectionToggle('section',id,!!shut);pref.sections[id]=!shut;preferences();renderSidebar()},'section-text')
+  toggleBtn.setAttribute('aria-expanded',String(!shut))
+  return h('div',{class:'side-section','data-section':id},div('side-section-head',toggleBtn,grow(),actions),shut?null:items)
 }
 export function sidebarClosed(value,instant=false){
   clearTimeout(S.hoverTimer)
-  slideSidebar(S.team?.public||value,small(),instant)
+  const closed=!!(S.team?.public||value)
+  const side=$('#sidebar')
+  const hadSidePop=menuAnchoredIn(side)
+  const wasInSidebar=side?.contains(document.activeElement)||hadSidePop&&$('#pop')?.contains(document.activeElement)
+  const wasOnOpenToggle=!!(document.activeElement instanceof Element&&document.activeElement.closest('#bar .side-open-toggle'))
+  slideSidebar(closed,small(),instant)
+  if(side){
+    side.inert=closed
+    if(closed)side.setAttribute('aria-hidden','true')
+    else side.removeAttribute('aria-hidden')
+  }
+  if(closed&&hadSidePop)dismiss('close')
   if(!small()&&!S.team?.public){pref.collapsed=value;preferences()}
   renderBar()
+  if(closed&&(wasInSidebar||(side&&side.contains(document.activeElement)))){
+    restoreFocus($('#bar .side-open-toggle'),{scope:'bar'},$('#bar'))
+  }else if(!closed&&wasOnOpenToggle){
+    const target=$('#sidebar .side-close-toggle')||$('#sidebar .side-search')||$('#sidebar .side-page.active .page-open')
+    restoreFocus(target,{scope:'sidebar'},side)
+  }
 }
 export function sidebarStructureKey(){
   if(!S.doc)return ''
@@ -1097,17 +1127,23 @@ export function syncSidebarActive(){
   }
   const targetId=S.expanded?null:S.pageId
   for(const row of $$('#sidebar .side-page.active')){
-    if(row.dataset.page!==targetId)row.classList.remove('active')
+    if(row.dataset.page!==targetId){
+      row.classList.remove('active')
+      row.querySelector('.page-open')?.removeAttribute('aria-current')
+    }
   }
   if(targetId){
     for(const row of $$('#sidebar .side-page[data-page="'+CSS.escape(targetId)+'"]')){
       row.classList.add('active')
+      row.querySelector('.page-open')?.setAttribute('aria-current','page')
     }
   }
   return true
 }
 export function renderSidebar(){
   const root=$('#sidebar'),previous=$('.side-list',root)
+  const sidebarVisible=!$('#workspace')?.classList.contains('closed')||$('#workspace')?.classList.contains('float')
+  const savedFocus=sidebarVisible&&root&&document.activeElement&&root.contains(document.activeElement)?captureFocusHint(document.activeElement):null
   for(const observer of observers)observer.disconnect()
   observers.clear()
   releaseSidebar?.()
@@ -1153,7 +1189,7 @@ export function renderSidebar(){
   const versions=ib('history',L('版本记录','Version history'),showHistory,'side-history',19)
   versions.hidden=!canManagePage(page())
   root.replaceChildren(...[
-    div('side-top',ib('panel',tip(L('收起侧边栏','Close sidebar'),'⌘ \\'),()=>sidebarClosed(true),'',19),S.team?.workspaceButton?S.team.workspaceButton():S.team?.profileButton(),grow(),custom?.inbox,versions,(!S.team||S.team.info?.canCreate)?ib('edit',L('新建页面','New page'),()=>newNote(),'',19):null),
+    div('side-top',ib('panel',tip(L('收起侧边栏','Close sidebar'),'⌘ \\'),()=>sidebarClosed(true),'side-close-toggle',19),S.team?.workspaceButton?S.team.workspaceButton():S.team?.profileButton(),grow(),custom?.inbox,versions,(!S.team||S.team.info?.canCreate)?ib('edit',L('新建页面','New page'),()=>newNote(),'',19):null),
     btn(null,[L('搜索','Search'),grow(),h('kbd','','⌘K')],()=>search(),'side-search'),
     custom?.tabs||div('side-mode',btn('home',L('主页','Home'),()=>S.navigate(S.doc.pages[S.doc.home]&&!trashed(S.doc,S.doc.pages[S.doc.home])?S.doc.pages[S.doc.home]:pages(S.doc,false)[0]),'btn','',19),
       ib('library',L('页面库','Library'),()=>search('',{library:true})),ib('star',L('收藏','Favorites'),()=>search('',{kind:'fav'}))),
@@ -1219,6 +1255,8 @@ export function renderSidebar(){
       kids.forEach((child,idx)=>animateUI(child,[{opacity:.25,translate:'0 -5px'},{opacity:1,translate:'0 0'}],165+idx*16))
     }
   }
+  rebindMenuIn(root)
+  if(savedFocus)restoreFocus(null,savedFocus,root)
 }
 export function topActions(p){
   if(!p)return []
@@ -1244,17 +1282,29 @@ export function renderBar(){
   })
   const db=S.doc.dbs[S.expanded?.db]
   if(db)crumbs.append(span('sep','/'),btn('table',db.title||L('数据库','Database'),()=>S.navigate(p),'btn crumb'))
-  const toggle=ib('panel',tip(L('打开侧边栏','Open sidebar'),'⌘ \\'),()=>sidebarClosed(false),'',19)
+  const toggle=ib('panel',tip(L('打开侧边栏','Open sidebar'),'⌘ \\'),()=>sidebarClosed(false),'side-open-toggle',19)
   toggle.onpointerenter=()=>{
-    if(!small()&&$('#workspace').classList.contains('closed'))S.hoverTimer=setTimeout(()=>{if(toggle.isConnected&&!$('#workspace').classList.contains('side-moving'))$('#workspace').classList.add('float')},270)
+    if(!small()&&$('#workspace').classList.contains('closed'))S.hoverTimer=setTimeout(()=>{
+      if(toggle.isConnected&&!$('#workspace').classList.contains('side-moving')){
+        $('#workspace').classList.add('float')
+        const side=$('#sidebar')
+        if(side){side.inert=false;side.removeAttribute('aria-hidden')}
+      }
+    },270)
   }
   toggle.onpointerleave=()=>clearTimeout(S.hoverTimer)
   const indicator=div('save-indicator')
   const back=history.state?.boundlessBack?ib('left',L('返回','Back'),()=>history.back(),'mobile-back'):null
-  $('#bar').replaceChildren(...[back,!S.team?.public&&$('#workspace').classList.contains('closed')?toggle:null,crumbs,S.team?.barScope?.(p),grow(),indicator,...topActions(p)].filter(Boolean))
+  const bar=$('#bar')
+  const hadBarFocus=!!(bar&&document.activeElement&&bar.contains(document.activeElement))
+  const wasOpenToggle=!!(document.activeElement instanceof Element&&document.activeElement.closest('.side-open-toggle'))
+  const barHint=hadBarFocus&&!wasOpenToggle?captureFocusHint(document.activeElement):null
+  bar.replaceChildren(...[back,!S.team?.public&&$('#workspace').classList.contains('closed')?toggle:null,crumbs,S.team?.barScope?.(p),grow(),indicator,...topActions(p)].filter(Boolean))
   updateStatus()
   S.team?.paint()
   syncWindowTitle(p)
+  rebindMenuIn(bar)
+  if(barHint)restoreFocus(null,barHint,bar)
 }
 function updateStatus(){
   const root=$('.save-indicator')
@@ -1273,10 +1323,89 @@ function updateStatus(){
 export function setupNav(){
   Object.assign(S,{search,newPage:newNote,trash,duplicate,pageMenu,rename,favorite,shortcuts:shortcutHelp,workspaceMenu,
     pickPage:(headline,pick,allow,root=false)=>search('',{title:headline,pick,allow,root})})
-  $('#workspace').classList.toggle('closed',!!S.team?.public||pref.collapsed||small())
+  const initClosed=!!S.team?.public||pref.collapsed||small()
+  $('#workspace').classList.toggle('closed',initClosed)
+  const side=$('#sidebar')
+  if(side){
+    side.inert=initClosed
+    if(initClosed)side.setAttribute('aria-hidden','true')
+    else side.removeAttribute('aria-hidden')
+    side.addEventListener('keydown',e=>{
+      if(e.defaultPrevented||e.isComposing||e.keyCode===229||isComposingInput(e.target)||e.metaKey||e.ctrlKey||e.altKey)return
+      const target=e.target instanceof Element?e.target:null
+      if(!target||target.matches('input,textarea,[contenteditable=true],[contenteditable=plaintext-only]'))return
+      const row=target.closest('.side-page,button.nav-btn[data-parent-id]') as HTMLElement|null
+      if(!row||target.closest('.side-actions'))return
+      const key=e.key
+      if(!['ArrowDown','ArrowUp','ArrowRight','ArrowLeft','Home','End'].includes(key))return
+      const list=row.closest<HTMLElement>('.side-list')
+      if(!list)return
+      const focusTarget=(el: HTMLElement)=>el.matches('.side-page')?el.querySelector<HTMLElement>('.page-open'):el
+      const rows=$$('.side-page,button.nav-btn[data-parent-id]',list).filter((el: HTMLElement)=>isFocusableVisible(focusTarget(el)))
+      const idx=rows.indexOf(row)
+      if(idx<0)return
+      // A retained focused row can be far outside the current virtual window.
+      const locate=(el:HTMLElement,at:SideTarget)=>windowRows.get(el.closest('.side-window'))?.(list,at)
+      const slot=Number(row.dataset.sideIndex)
+      if(key==='ArrowDown'||key==='ArrowUp'||key==='Home'||key==='End'){
+        stop(e)
+        const nextIdx=key==='Home'?0:key==='End'?rows.length-1:key==='ArrowDown'?Math.min(rows.length-1,idx+1):Math.max(0,idx-1)
+        const next=rows[nextIdx]
+        const mounted=key==='Home'||key==='End'?locate(next,key==='Home'?0:'last'):
+          locate(row,slot+(key==='ArrowDown'?1:-1))
+        const dest=focusTarget(mounted||next)
+        dest?.focus({preventScroll:true})
+        dest?.scrollIntoView({block:'nearest'})
+        return
+      }
+      const toggleBtn=row.matches('.side-page')?row.querySelector<HTMLButtonElement>('button.side-ico'):null
+      const expanded=toggleBtn?.getAttribute('aria-expanded')==='true'
+      const scope=row.closest('[data-section]')||list
+      if(key==='ArrowRight'&&toggleBtn){
+        stop(e)
+        if(!expanded){
+          toggleBtn.click()
+        }else{
+          const pid=row.dataset.page
+          const child=pid?locate(row,slot+1)||$$('[data-parent-id="'+CSS.escape(pid)+'"]',scope).find((el: HTMLElement)=>isFocusableVisible(focusTarget(el))):null
+          const dest=child?focusTarget(child):null
+          dest?.focus({preventScroll:true})
+          dest?.scrollIntoView({block:'nearest'})
+        }
+        return
+      }
+      if(key==='ArrowLeft'){
+        if(toggleBtn&&expanded){
+          stop(e)
+          toggleBtn.click()
+          return
+        }
+        const parentId=row.dataset.parentId
+        if(parentId){
+          const parentRow=locate(row,{page:parentId})||scope.querySelector<HTMLElement>('.side-page[data-page="'+CSS.escape(parentId)+'"]')
+          const dest=parentRow?focusTarget(parentRow):null
+          if(dest&&isFocusableVisible(dest)){
+            stop(e)
+            dest.focus({preventScroll:true})
+            dest.scrollIntoView({block:'nearest'})
+          }
+        }
+      }
+    })
+  }
   setupSideMotion(()=>sidebarClosed(true))
   $('#shade').onclick=()=>sidebarClosed(true)
-  $('#sidebar').onpointerleave=()=>$('#workspace').classList.remove('float')
+  $('#sidebar').onpointerleave=()=>{
+    const ws=$('#workspace')
+    if(!ws.classList.contains('float'))return
+    ws.classList.remove('float')
+    if(ws.classList.contains('closed')){
+      const s=$('#sidebar')
+      const hadFocus=!!(s&&document.activeElement&&s.contains(document.activeElement))
+      if(s){s.inert=true;s.setAttribute('aria-hidden','true')}
+      if(hadFocus)restoreFocus($('#bar .side-open-toggle'),{scope:'bar'},$('#bar'))
+    }
+  }
   document.addEventListener('ink:status',updateStatus)
   matchMedia('(max-width:760px)').addEventListener('change',()=>sidebarClosed(small()||pref.collapsed,true))
 }

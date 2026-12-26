@@ -1,6 +1,6 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title} from './state.js'
-import {cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {compileFormula, analyzeFormula, tokenizeFormula, functionCatalog, inspectFormulaCaret} from './formula.js'
@@ -10,11 +10,89 @@ const typeName = (type) => L(...types[type]);
 const glyphs = ["page", "text", "star", "pin", "calendar", "clock", "status", "checkSquare", "person", "mail", "link", "clip", "hash", "table", "folder", "flag", "bulb", "sparkles"];
 const typeIcon = (c, size = 16) => icon(glyphs.includes(c?.glyph) ? c.glyph : types[typeof c === "string" ? c : c.type]?.[2] || "text", size);
 const labelFor = (c, name) => tag(name, c?.options?.find((x) => x.name === name)?.color || "gray", c?.type === "status");
+function cleanOrder(db, v) {
+  const ids = new Set(db.columns.map((c) => c.id));
+  if (v.columnOrder) v.columnOrder = [...new Set(v.columnOrder.filter((id) => ids.has(id)))];
+  ids.delete(db.columns.find((c) => c.type === "title")?.id);
+  v.hidden = [...new Set(v.hidden.filter((id) => ids.has(id)))];
+}
 const viewChange = (ctx, fn, why) => change(why || ctx.db.title || title(ctx.p), () => {
-  const schema = JSON.stringify(ctx.db.columns);
+  const schema = JSON.stringify(ctx.db.columns), order = ctx.v?.columnOrder, hidden = ctx.v?.hidden;
   fn();
+  if (ctx.v && (ctx.v.columnOrder !== order || ctx.v.hidden !== hidden)) cleanOrder(ctx.db, ctx.v);
   if (schema !== JSON.stringify(ctx.db.columns)) invalidateDB(ctx.db, S.doc);
 }, "db:" + ctx.db.id, ctx.p);
+function canWritePage(p) {
+  if (!p || p.locked) return false;
+  if (!S.team) return true;
+  if (S.team.info.roles[p.id] == null && S.base?.pages[p.id]) return false;
+  return !S.team.public && S.team.canEdit(p);
+}
+function canConfigure(db) {
+  const source = S.doc.pages[db?.page];
+  if (!db || db.trash || db.locked || !canWritePage(source) || trashed(S.doc, source)) return false;
+  if (S.team && S.team.info.dbRoles[db.id] == null && S.base?.dbs[db.id]) return false;
+  const check = { db, p: source, configLocked: false };
+  S.team?.configureDB(check);
+  return !check.configLocked && (!S.team || S.team.role(source) >= 4);
+}
+function schemaScope(db, c, mode) {
+  const pages = /* @__PURE__ */ Object.create(null);
+  const replace = mode !== "insert";
+  if (replace && c.mirror && !canConfigure(S.doc.dbs[c.target])) return null;
+  for (const p of Object.values(S.doc.pages)) {
+    const writable = canWritePage(p);
+    if (writable && (!S.team || S.team.role(p) >= 4)) {
+      pages[p.id] = p;
+      continue;
+    }
+    if (p.db === db.id) {
+      if (writable) pages[p.id] = { ...p, blocks: [] };
+      else if (replace && p.props[c.id] != null) return null;
+    }
+    if (replace) for (const b of p.blocks) {
+      if (b.db !== db.id) continue;
+      for (const v of b.views || []) {
+        if ([v.group, v.subGroup, v.date, v.chartValue, v.preview].includes(c.id) || v.sorts.some((s) => s.col === c.id)) return null;
+        const rules = [...filterLeaves(v.filters), ...v.colors || []];
+        if (rules.some((f) => f.col === c.id && !(mode === "text" && ["select", "status"].includes(c.type) && ["eq", "neq", "empty", "notEmpty"].includes(f.op)))) return null;
+      }
+    }
+  }
+  return { ...S.doc, pages };
+}
+function liveConfig(ctx, colId) {
+  const p = S.doc.pages[ctx.p.id], db = S.doc.dbs[ctx.db.id];
+  if (!canWritePage(p) || trashed(S.doc, p) || !canConfigure(db)) return null;
+  if (ctx.detail) {
+    if (p.db !== db.id || p.id !== S.pageId && p.id !== S.peekId) return null;
+  } else {
+    const current = S.context(ctx.b.id);
+    if (!current?.root.isConnected || current.p !== p || current.db !== db || current.v.id !== ctx.v.id || current.filterUser !== ctx.filterUser || S.team && S.team.role(p) < 4) return null;
+    ctx = current;
+  }
+  const c = colId != null ? column(db, colId) : null;
+  if (colId != null && (!c || S.team?.columnLocked(ctx, c))) return null;
+  return { ctx: { ...ctx, p, db }, c };
+}
+function runConfig(ctx, colId, fn, mode = "") {
+  const resolved = liveConfig(ctx, colId), before = colId != null ? column(ctx.db, colId) : null;
+  if (!resolved || colId != null && (!before || ["name", "type", "target", "mirror", "description", "glyph"].some((k) => before[k] !== resolved.c[k]))) {
+    toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
+    return null;
+  }
+  const scoped = mode && schemaScope(resolved.ctx.db, resolved.c, mode);
+  if (mode && !scoped) {
+    toast(L("\u65E0\u6CD5\u5B8C\u6574\u66F4\u65B0\u6B64\u5C5E\u6027\uFF0C\u8BF7\u68C0\u67E5\u6743\u9650\u548C\u89C6\u56FE\u8BBE\u7F6E", "Check permissions and view settings before changing this property."));
+    return null;
+  }
+  viewChange(resolved.ctx, () => fn(resolved.ctx, resolved.c, scoped));
+  return resolved;
+}
+function insertColumnWritable(scoped, db, next, near, after = true) {
+  for (const v of allViews(scoped, db)) cleanOrder(db, v);
+  insertColumn(scoped, db, next, near, after);
+}
 function recordChange(ctx, source, order, fn) {
   const { db } = ctx;
   if (ctx.locked || S.doc?.dbs[db.id] !== db || db.trash || S.doc.pages[ctx.p.id] !== ctx.p) return;
@@ -679,19 +757,27 @@ const aggLabel = (id) => aggregations[id] ? L(...aggregations[id]) : "";
 function calcOptions(ctx, c) {
   const v = ctx.v;
   return [
-    item("x", L("\u65E0", "None"), () => viewChange(ctx, () => delete v.calc[c.id]), !v.calc[c.id] ? icon("check", 15) : null),
-    ...aggOptions(c).map(([id, text]) => item("sigma", text, () => viewChange(ctx, () => v.calc[c.id] = id), v.calc[c.id] === id ? icon("check", 15) : null))
+    item("x", L("\u65E0", "None"), () => runConfig(ctx, c.id, (live, colItem) => {
+      delete live.v.calc[colItem.id];
+    }), !v.calc[c.id] ? icon("check", 15) : null),
+    ...aggOptions(c).map(([id, text]) => item("sigma", text, () => runConfig(ctx, c.id, (live, colItem) => {
+      live.v.calc[colItem.id] = id;
+    }), v.calc[c.id] === id ? icon("check", 15) : null))
   ];
 }
 function calcMenu(ctx, c, r) {
+  if (!c || ctx.configLocked) return;
   pop(r, [label(c.name), calcOptions(ctx, c)], { width: 204, above: true });
 }
-function changeType(ctx, c, type, target) {
-  if (type === c.type || c.type === "title") return;
+function changeType(ctx, colItem, type, target) {
+  if (!colItem || type === colItem.type || colItem.type === "title" || ctx.configLocked) return;
+  const initial = liveConfig(ctx, colItem.id);
+  if (!initial) return toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
   const run = () => {
-    viewChange(ctx, () => {
+    const resolved = runConfig(ctx, colItem.id, (live, c, scoped) => {
+      if (type === c.type || c.type === "title") return;
       const copy = col(type, c.name, c.width, { id: c.id });
-      const entries = Object.values(S.doc.pages).filter((p) => p.db === ctx.db.id).map((p) => [p, display(S.doc, p, c)]);
+      const entries = Object.values(S.doc.pages).filter((p) => p.db === live.db.id && scoped.pages[p.id]).map((p) => [p, display(S.doc, p, c)]);
       const orig = c.type;
       if (tagTypes.includes(orig) && tagTypes.includes(type)) copy.options = clone(c.options);
       if (c.mirror && column(S.doc.dbs[c.target], c.mirror)) delete column(S.doc.dbs[c.target], c.mirror).mirror;
@@ -701,15 +787,15 @@ function changeType(ctx, c, type, target) {
         delete p.props[c.id];
         if (!readOnly.includes(type)) setCell(S.doc, p, c, parseCell(S.doc, c, raw));
       }
-      for (const v of allViews(S.doc, ctx.db)) {
+      for (const v of allViews(scoped, live.db)) {
         delete v.calc[c.id];
         v.filters = pruneFilters(v.filters, c.id);
         if (v.colors) v.colors = v.colors.filter((f) => f.col !== c.id);
       }
-    });
-    propertySettings(ctx, c, target);
+    }, type);
+    if (resolved) propertySettings(resolved.ctx, resolved.c, target);
   };
-  if (ctx.db.order.some((id) => !empty(cell(S.doc, S.doc.pages[id], c)))) confirmAction(
+  if (initial.ctx.db.order.some((id) => !empty(cell(S.doc, S.doc.pages[id], initial.c)))) confirmAction(
     L("\u66F4\u6539\u5C5E\u6027\u7C7B\u578B\uFF1F", "Change property type?"),
     L("\u65E0\u6CD5\u8F6C\u6362\u7684\u503C\u5C06\u88AB\u6E05\u7A7A\u3002\u53EF\u7528\u64A4\u9500\u6062\u590D\u3002", "Incompatible values will be cleared. You can undo this."),
     run,
@@ -718,6 +804,8 @@ function changeType(ctx, c, type, target) {
   else run();
 }
 function chooseColumnType(ctx, target, c, near, after = true) {
+  if (ctx.configLocked) return;
+  if (!liveConfig(ctx, c ? c.id : near ?? null)) return toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
   const r = pos(target);
   const list = div("menu-scroll");
   const q = input("", L("\u641C\u7D22\u5C5E\u6027\u7C7B\u578B\u2026", "Find a type\u2026"), draw);
@@ -727,14 +815,16 @@ function chooseColumnType(ctx, target, c, near, after = true) {
       if (type === "title" || !info.join(" ").toLowerCase().includes(q.value.trim().toLowerCase())) continue;
       list.append(item(typeIcon(type), typeName(type), () => {
         if (c) return changeType(ctx, c, type, r);
-        const next = col(type, uniqueName(ctx.db, typeName(type)));
-        viewChange(ctx, () => {
-          insertColumn(S.doc, ctx.db, next, near, after);
-          if (type === "status") {
-            for (const id of ctx.db.order) if (S.doc.pages[id]) S.doc.pages[id].props[next.id] = next.options[0]?.name;
+        let next;
+        const resolved = runConfig(ctx, near ?? null, (live, _, scoped) => {
+          next = col(type, uniqueName(live.db, typeName(type)));
+          insertColumnWritable(scoped, live.db, next, near, after);
+          if (type === "status") for (const id of live.db.order) {
+            const rec = scoped.pages[id];
+            if (!trashed(S.doc, rec)) rec.props[next.id] = next.options[0]?.name;
           }
-        });
-        propertySettings(ctx, next, r, true);
+        }, "insert");
+        if (resolved && next) propertySettings(resolved.ctx, next, r, true);
       }, c?.type === type ? icon("check", 16) : null));
     }
     $(".item", list)?.classList.add("current");
@@ -761,19 +851,19 @@ function addOption(ctx, c, target, back) {
 function updateName(ctx, c, desired, metadata) {
   const s = desired.trim() || c.name;
   if (c.name === s && (!metadata || Object.keys(metadata).every((k) => metadata[k] === (c[k] || "")))) return;
-  const next = uniqueName(ctx.db, s, c);
-  viewChange(ctx, () => {
+  runConfig(ctx, c.id, (live, liveCol) => {
+    const next = uniqueName(live.db, s, liveCol);
     if (metadata) for (const [k, v] of Object.entries(metadata)) {
-      if (v) c[k] = v;
-      else delete c[k];
+      if (v) liveCol[k] = v;
+      else delete liveCol[k];
     }
-    if (c.name === next) return;
-    for (const f of ctx.db.columns.filter((o) => o.type === "formula" && o.formula)) {
+    if (liveCol.name === next) return;
+    for (const f of live.db.columns.filter((o) => o.type === "formula" && o.formula)) {
       try {
         const toks = tokenizeFormula(f.formula);
         const edits = [];
         for (let i = 0; i < toks.length; i++) {
-          if (toks[i].raw === "prop" && toks[i + 1]?.raw === "(" && toks[i + 2]?.kind === "string" && toks[i + 2].value === c.name && toks[i + 3]?.raw === ")") {
+          if (toks[i].raw === "prop" && toks[i + 1]?.raw === "(" && toks[i + 2]?.kind === "string" && toks[i + 2].value === liveCol.name && toks[i + 3]?.raw === ")") {
             edits.push({ start: toks[i + 2].start, end: toks[i + 2].end, text: JSON.stringify(next) });
           }
         }
@@ -785,12 +875,12 @@ function updateName(ctx, c, desired, metadata) {
           f.formula = updated;
         }
       } catch {
-        for (const quoted of [JSON.stringify(c.name), "'" + c.name.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'"]) {
+        for (const quoted of [JSON.stringify(liveCol.name), "'" + liveCol.name.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'"]) {
           f.formula = f.formula.replaceAll("prop(" + quoted + ")", () => "prop(" + JSON.stringify(next) + ")");
         }
       }
     }
-    c.name = next;
+    liveCol.name = next;
   });
 }
 function formulaDialog(ctx, c) {
@@ -1116,6 +1206,10 @@ function rollupSettings(ctx, c, again) {
 }
 function propertySettings(ctx, c, target, selectName = false) {
   if (!c || ctx.configLocked) return;
+  const resolved = liveConfig(ctx, c.id);
+  if (!resolved) return toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
+  ctx = resolved.ctx;
+  c = resolved.c;
   const r = pos(target), again = () => propertySettings(ctx, c, r);
   const name = input(c.name, L("\u5C5E\u6027\u540D\u79F0", "Property name"), null, { onkeydown: (e) => {
     if (e.key === "Enter") {
@@ -1233,41 +1327,50 @@ function columnMenu(ctx, c, target) {
     order.some((s) => s.col === c.id) ? item("x", L("\u79FB\u9664\u6392\u5E8F", "Remove sort"), () => S.applySorts(ctx, order.filter((s) => s.col !== c.id))) : null
   ];
   const group = () => [
-    item(typeIcon(c), L("\u6309\u300C", "Group by \u201C") + c.name + L("\u300D\u5206\u7EC4", "\u201D"), () => viewChange(ctx, () => {
-      v.group = c.id;
-      v.collapsed = [];
+    item(typeIcon(c), L("\u6309\u300C", "Group by \u201C") + c.name + L("\u300D\u5206\u7EC4", "\u201D"), () => runConfig(ctx, c.id, (live, liveCol) => {
+      live.v.group = liveCol.id;
+      live.v.collapsed = [];
     }), checked(v.group === c.id)),
-    v.group ? item("x", L("\u53D6\u6D88\u5206\u7EC4", "Remove grouping"), () => viewChange(ctx, () => {
-      v.group = "";
-      v.collapsed = [];
+    v.group ? item("x", L("\u53D6\u6D88\u5206\u7EC4", "Remove grouping"), () => runConfig(ctx, null, (live) => {
+      live.v.group = "";
+      live.v.collapsed = [];
     })) : null,
     line(),
     item("group", L("\u5206\u7EC4\u8BBE\u7F6E", "Group settings"), () => S.groups(ctx, r), icon("right", 14))
   ];
+  const hiddenCount = ctx.detail ? 0 : db.columns.filter((col2) => col2.type !== "title" && v.hidden.includes(col2.id)).length;
   const viewOptions = ctx.detail || locked ? [] : [
     line(),
     item("filter", L("\u7B5B\u9009", "Filter"), () => S.filters(ctx, r, c)),
     submenu("sort", L("\u6392\u5E8F", "Sort"), sorting),
     c.type !== "file" ? submenu("group", L("\u7FA4\u7EC4", "Group"), group) : null,
     v.layout !== "table" ? submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(ctx, c)) : null,
-    !primary ? item("eye", L("\u9690\u85CF", "Hide"), () => viewChange(ctx, () => {
-      if (!v.hidden.includes(c.id)) v.hidden.push(c.id);
+    !primary ? item("eye", L("\u9690\u85CF", "Hide"), () => runConfig(ctx, c.id, (live, liveCol) => {
+      if (!live.v.hidden.includes(liveCol.id)) live.v.hidden = [...live.v.hidden, liveCol.id];
     })) : null,
-    v.hidden?.length ? item("eye", L("\u6062\u590D\u5DF2\u9690\u85CF\u7684\u5217 (" + v.hidden.length + ")", "Restore hidden (" + v.hidden.length + ")"), () => viewChange(ctx, () => v.hidden = [])) : null,
-    item("wrap", L("\u5185\u5BB9\u6362\u884C\u663E\u793A", "Wrap content"), () => viewChange(ctx, () => v.wrap[c.id] = !(v.wrap[c.id] ?? v.wrapAll)), checked(v.wrap[c.id] ?? v.wrapAll))
+    hiddenCount ? item("eye", L("\u6062\u590D\u5DF2\u9690\u85CF\u7684\u5217 (" + hiddenCount + ")", "Restore hidden (" + hiddenCount + ")"), () => runConfig(ctx, null, (live) => {
+      live.v.hidden = [];
+    })) : null,
+    item("wrap", L("\u5185\u5BB9\u6362\u884C\u663E\u793A", "Wrap content"), () => runConfig(ctx, c.id, (live, liveCol) => {
+      live.v.wrap[liveCol.id] = !(live.v.wrap[liveCol.id] ?? live.v.wrapAll);
+    }), checked(v.wrap[c.id] ?? v.wrapAll))
   ];
   const box = pop(r, [
     head,
     desc,
     choose,
     !ctx.detail && !locked && v.layout === "table" ? [
-      item("pin", v.freeze === c.id ? L("\u53D6\u6D88\u51BB\u7ED3", "Unfreeze") : L("\u51BB\u7ED3\u81F3\u6B64\u5217", "Freeze up to here"), () => viewChange(ctx, () => v.freeze = v.freeze === c.id ? "" : c.id)),
+      item("pin", v.freeze === c.id ? L("\u53D6\u6D88\u51BB\u7ED3", "Unfreeze") : L("\u51BB\u7ED3\u81F3\u6B64\u5217", "Freeze up to here"), () => runConfig(ctx, c.id, (live, liveCol) => {
+        live.v.freeze = live.v.freeze === liveCol.id ? "" : liveCol.id;
+      })),
       submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(ctx, c)),
       line()
     ] : null,
     primary && !locked && !ctx.detail ? toggle(L("\u663E\u793A\u9875\u9762\u56FE\u6807", "Show page icon"), v.showPageIcon !== false, (on) => {
       dismiss();
-      viewChange(ctx, () => v.showPageIcon = on);
+      runConfig(ctx, null, (live) => {
+        live.v.showPageIcon = on;
+      });
     }, "smile") : null,
     !primary && !locked ? [
       item("settings", L("\u7F16\u8F91\u5C5E\u6027", "Edit property"), () => propertySettings(ctx, c, r), icon("right", 14)),
@@ -1281,15 +1384,19 @@ function columnMenu(ctx, c, target) {
         item("insertLeft", L("\u5728\u5DE6\u4FA7\u63D2\u5165", "Insert left"), () => chooseColumnType(ctx, r, null, c.id, false)),
         item("insertRight", L("\u5728\u53F3\u4FA7\u63D2\u5165", "Insert right"), () => chooseColumnType(ctx, r, null, c.id, true))
       ] : null,
-      !primary ? [item("duplicate", L("\u590D\u5236\u5C5E\u6027", "Duplicate property"), () => viewChange(ctx, () => {
-        const next = { ...clone(c), id: uid(), name: uniqueName(db, c.name) };
+      !primary ? [item("duplicate", L("\u590D\u5236\u5C5E\u6027", "Duplicate property"), () => runConfig(ctx, c.id, (live, liveCol, scoped) => {
+        if (liveCol.type === "title") return;
+        const next = { ...clone(liveCol), id: uid(), name: uniqueName(live.db, liveCol.name) };
         delete next.mirror;
-        insertColumn(S.doc, db, next, c.id);
-        for (const p of Object.values(S.doc.pages)) if (p.db === db.id && p.props[c.id] != null) p.props[next.id] = clone(p.props[c.id]);
-      })), item("trash", L("\u5220\u9664\u5C5E\u6027", "Delete property"), () => confirmAction(
+        insertColumnWritable(scoped, live.db, next, liveCol.id);
+        for (const p of Object.values(scoped.pages)) if (p.db === live.db.id && p.props[liveCol.id] != null) p.props[next.id] = clone(p.props[liveCol.id]);
+      }, "insert")), item("trash", L("\u5220\u9664\u5C5E\u6027", "Delete property"), () => confirmAction(
         L("\u5220\u9664\u5C5E\u6027\uFF1F", "Delete property?"),
         L("\u6240\u6709\u89C6\u56FE\u90FD\u4F1A\u79FB\u9664\u300C", "All views will lose \u201C") + c.name + L("\u300D\u53CA\u8BE5\u5217\u4E2D\u7684\u5185\u5BB9\u3002", "\u201D and its values."),
-        () => viewChange(ctx, () => removeColumn(S.doc, db, c)),
+        () => runConfig(ctx, c.id, (live, liveCol, scoped) => {
+          removeColumn(scoped, live.db, liveCol);
+          for (const v2 of allViews(scoped, live.db)) cleanOrder(live.db, v2);
+        }, "remove"),
         L("\u5220\u9664", "Delete"),
         true
       ), null, "danger")] : null

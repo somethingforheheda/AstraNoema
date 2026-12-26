@@ -1,6 +1,6 @@
 import {S,initialize,change,title,page,editing,undo,flush,pageURL,locationFor,showHistory,exportAll} from './state.js'
 import {pages,trashed,ancestors,clamp} from './model.js'
-import {$,$$,h,div,span,btn,ib,icon,grow,pref,preferences,initUI,onBackdrop,toast,fail,copyText,modal,closeModal,isModal,hasPop,dismiss,stop,dragResize,tip,L} from './ui.js'
+import {$,$$,h,div,span,btn,ib,icon,grow,pref,preferences,initUI,onBackdrop,toast,fail,copyText,modal,closeModal,isModal,hasPop,dismiss,stop,dragResize,tip,L,captureFocusHint,restoreFocus,isFocusableVisible,isComposingInput,rebindMenuIn} from './ui.js'
 import {setupNav,renderSidebar,syncSidebarActive,revealSidebarPage,renderBar,syncWindowTitle,topActions,sidebarClosed,search,recordVisit,hasPageAccess} from './navigation.js'
 import {setupDB,renderDatabase,refreshDatabase} from './database.js'
 import {setupEditor,documentView,jumpTo} from './editor.js'
@@ -102,7 +102,16 @@ function currentHome(): any {
   const active=S.doc.pages[S.doc.home]
   return isAccessible(active)?active:pages(S.doc,false).find(isAccessible)||null
 }
-let peekRevision=0,peekOrigin=null
+let peekRevision=0,peekOrigin=null,peekOriginHint=null
+function focusPageTarget(){
+  const scroll=$('#scroll')
+  if(!scroll)return
+  // Opening a page is navigation. Do not put a typing cursor in the title
+  // or summon the touch keyboard unless the caller explicitly asked to edit.
+  const target=($('[data-doc]',scroll) as HTMLElement|null)||scroll
+  if(target.tabIndex<0&&!target.hasAttribute('tabindex'))target.setAttribute('tabindex','-1')
+  target.focus({preventScroll:true})
+}
 function navigate(p,opts: any = {}){
   cancelReturn?.()
   leavePoint()
@@ -111,12 +120,13 @@ function navigate(p,opts: any = {}){
   S.releaseBlocks?.()
   if(S.pageId!==p?.id)S.store.release()
   dismiss()
-  if(isModal())closeModal()
+  while(isModal())closeModal()
   if(p){
     const live=Object.hasOwn(S.doc.pages,p.id)?S.doc.pages[p.id]:null
     p=isAccessible(live)?live:currentHome()
   }
   S.peekId=null;S.peekFrom=null;S.expanded=null;S.cell=null;S.rows.clear()
+  peekOrigin=null;peekOriginHint=null
   S.pageId=p?.id||null
   syncWindowTitle(p,false)
   S.team?.visit(p)
@@ -137,6 +147,9 @@ function navigate(p,opts: any = {}){
   if(p&&opts.focus)queueMicrotask(()=>{
     if(p.id===S.pageId&&!S.peekId)caret($('.page-title',$('#scroll')),'all')
   })
+  else if(p&&!opts.block&&(opts.focusPage||!document.activeElement||document.activeElement===document.body||!document.activeElement.isConnected)){
+    if(!$('#scroll').contains(document.activeElement))focusPageTarget()
+  }
   if(p&&opts.block&&!matched)requestAnimationFrame(()=>{if(S.pageId===p.id)jumpTo(p,opts.block)})
 }
 function expandDB(p,b){
@@ -148,22 +161,49 @@ function expandDB(p,b){
   history.pushState({boundlessBack:true},'',locationFor(p,{db:b.id}))
   S.render('reset')
 }
+function restorePeekOrigin(origin,hint){
+  // Linked tables may show the same record several times. Match the original
+  // table and column after a redraw, never another row's action button.
+  if(hint?.block&&hint.col&&hint.row){
+    const {block,db,row,col,doc}=hint
+    const table=doc===S.pageId&&$('#scroll .database[data-block="'+CSS.escape(block)+'"][data-db="'+CSS.escape(db)+'"]')
+    const cell=table&&isAccessible(S.doc.pages[row])&&$('.db-row[data-row="'+CSS.escape(row)+'"] .db-cell[data-col="'+CSS.escape(col)+'"]',table)
+    if(isFocusableVisible(cell))cell.focus({preventScroll:true})
+    else focusPageTarget()
+    return
+  }
+  restoreFocus(origin,hint)
+}
 function closePeek(){
   if(!S.peekId)return
-  dismiss()
+  dismiss('close')
+  const origin=peekOrigin,hint=peekOriginHint
+  peekOrigin=null;peekOriginHint=null
   S.peekId=null;S.peekFrom=null;S.cell=null
   S.team?.ai.contextChanged?.()
   peekOut($('#peek'))
   if(peekRevision!==S.editSerial)render()
   else $$('.db-cell.focused,.db-cell.in-range').forEach(el=>el.classList.remove('focused','in-range'))
-  if(peekOrigin?.isConnected)peekOrigin.focus({preventScroll:true})
-  peekOrigin=null
+  restorePeekOrigin(origin,hint)
 }
 function openRow(p,opts: any = {}){
-  if(!p||trashed(S.doc,p))return
-  dismiss()
+  if(!isAccessible(p))return
+  p=S.doc.pages[p.id]
+  dismiss('close')
   if(S.team?.ai.inChatPage()||opts.mode==='full'||p.id===S.pageId||!p.db)return navigate(p,opts)
-  if(!S.peekId){peekRevision=S.editSerial;peekOrigin=document.activeElement}
+  if(!S.peekId){
+    peekRevision=S.editSerial
+    peekOrigin=document.activeElement
+    peekOriginHint=captureFocusHint(peekOrigin)||{scope:'scroll'}
+    const cell=peekOrigin?.closest('.db-cell')
+    const table=cell?.closest('#scroll .database')
+    const ctx=opts.ctx
+    if(table&&peekOriginHint.row===p.id)
+      Object.assign(peekOriginHint,{doc:S.pageId,block:table.dataset.block,db:table.dataset.db,col:cell.dataset.col})
+    else if(ctx?.v.layout==='table'&&ctx.p.id===S.pageId)
+      Object.assign(peekOriginHint,{doc:S.pageId,block:ctx.b.id,db:ctx.db.id,col:ctx.cols.find(c=>c.type==='title')?.id,row:p.id})
+    if(!peekOriginHint.row)peekOriginHint.row=p.id
+  }
   S.peekId=p.id
   S.team?.ai.contextChanged?.()
   S.peekMode=opts.mode||S.peekMode||'side'
@@ -171,22 +211,41 @@ function openRow(p,opts: any = {}){
   S.cell=null
   renderPeek()
   if(opts.focus)queueMicrotask(()=>caret($('#peek .page-title'),'all'))
+  else if(!$('#peek').contains(document.activeElement))$('#peek .peek-panel')?.focus({preventScroll:true})
 }
 let peekDir=1
 function peekCandidates(p){
   const ctx=S.context(S.peekFrom)
-  return {ctx,candidates:ctx?.rows||S.doc.dbs[p.db]?.order.map(id=>S.doc.pages[id]).filter(x=>x&&!x.trash)||[]}
+  const rows=ctx?.rows,order=rows||S.doc.dbs[p.db]?.order||[]
+  const idx=rows?rows.findIndex(record=>record.id===p.id):order.indexOf(p.id)
+  const neighbor=(n:number)=>{
+    if(idx<0)return
+    for(let i=idx+n;i>=0&&i<order.length;i+=n){
+      const next=S.doc.pages[rows?rows[i].id:order[i]]
+      if(next?.db===p.db&&isAccessible(next))return next
+    }
+  }
+  return {ctx,neighbor}
 }
 function stepPeek(n){
   const p=S.doc.pages[S.peekId]
-  if(!p)return
-  const {ctx,candidates}=peekCandidates(p)
-  const i=candidates.indexOf(p)
-  if(i>=0&&candidates[i+n]){peekDir=n;openRow(candidates[i+n],{ctx,mode:S.peekMode})}
+  if(!isAccessible(p))return
+  const {ctx,neighbor}=peekCandidates(p),next=neighbor(n)
+  if(next){peekDir=n;openRow(next,{ctx,mode:S.peekMode})}
 }
 function renderPeek(){
   const root=$('#peek'),p=S.doc.pages[S.peekId]
-  if(!p||trashed(S.doc,p)){S.peekId=null;peekOut(root);return}
+  const hadPeekFocus=!!root?.contains(document.activeElement)
+  if(!isAccessible(p)){
+    const origin=peekOrigin,hint=peekOriginHint,unavailable=!!S.peekId
+    S.peekId=null;S.peekFrom=null;peekOrigin=null;peekOriginHint=null
+    peekOut(root,unavailable)
+    if(hadPeekFocus&&hint)restorePeekOrigin(origin,hint)
+    return
+  }
+  const activeInPeekBar=!!(root?.querySelector('.peek-bar')?.contains(document.activeElement))
+  const peekBarCls=activeInPeekBar?['.peek-mode','.peek-prev','.peek-next','.peek-close','.peek-close-x','.peek-expand','.favorite-action'].find(c=>(document.activeElement as Element)?.matches?.(c)):null
+  const peekBarHint=activeInPeekBar?captureFocusHint(document.activeElement):null
   const previous=$('.peek-scroll',root)
   const prevTop=previous?.querySelector('[data-doc]')?.dataset.doc===p.id?previous.scrollTop:0
   const center=S.peekMode==='center'
@@ -204,11 +263,11 @@ function renderPeek(){
     }
     morphSurface($('#main'),before,410)
   }
-  const {candidates}=peekCandidates(p),idx=candidates.indexOf(p)
+  const {neighbor}=peekCandidates(p)
   const prevBtn=ib('up',L('上一条','Previous page'),()=>stepPeek(-1),'desktop peek-prev',16)
   const nextBtn=ib('down',L('下一条','Next page'),()=>stepPeek(1),'desktop peek-next',16)
-  prevBtn.disabled=idx<=0
-  nextBtn.disabled=idx<0||idx>=candidates.length-1
+  prevBtn.disabled=!neighbor(-1)
+  nextBtn.disabled=!neighbor(1)
   const bar=div('peek-bar',
     ib(center?'x':'expand',tip(L('关闭','Close'),'Esc'),closePeek,center?'peek-close-x':'peek-close'),
     ib('maximize',L('整页打开','Open as full page'),expand,'peek-expand'),
@@ -221,12 +280,22 @@ function renderPeek(){
     dragResize(e,dx=>{pref.resizedPeek=true;pref.width=clamp(start-dx,380,Math.min(innerWidth*.95,1300));document.documentElement.style.setProperty('--peek',pref.width+'px')},preferences)
   }
   const panel=div('peek-panel',center?null:resize,bar,div('scroller peek-scroll',documentView(p,true)))
+  panel.setAttribute('role','dialog')
+  panel.setAttribute('aria-label',title(p))
+  panel.tabIndex=-1
+  if(center)panel.setAttribute('aria-modal','true')
   const overlay=div('peek-overlay'+(center?' center':''),panel)
   onBackdrop(overlay,closePeek)
   root.replaceChildren(overlay)
   if(prevTop)$('#peek .peek-scroll').scrollTop=prevTop
   const dir=peekDir;peekDir=1
   peekIn(overlay,center,p.id,closePeek,prior,dir)
+  rebindMenuIn(overlay)
+  if(activeInPeekBar){
+    const matched=peekBarCls?overlay.querySelector(peekBarCls):null
+    if(isFocusableVisible(matched))matched.focus({preventScroll:true})
+    else restoreFocus(null,peekBarHint,panel)
+  }else if(hadPeekFocus&&document.activeElement===document.body)panel.focus({preventScroll:true})
 }
 let titleObserver
 function followTitle(scroll){
@@ -309,9 +378,9 @@ function render(mode: any = true, target?: any){
   }
 }
 function keys(e){
-  if(!S.doc||e.defaultPrevented||e.isComposing||e.keyCode===229)return
-  if(isModal()||hasPop())return
-  const mod=e.metaKey||e.ctrlKey,key=e.key.toLowerCase()
+  if(!S.doc||e.defaultPrevented||e.isComposing||e.keyCode===229||isComposingInput(e.target))return
+  if(isModal()||hasPop()||$('.pick-layer:not(.pick-leaving)'))return
+  const mod=(e.metaKey||e.ctrlKey)&&!e.altKey,key=e.key.toLowerCase()
   if(key==='escape'){
     if(S.peekId){stop(e);closePeek()}
     else if(S.expanded){stop(e);navigate(page(),{block:S.expanded.id})}
@@ -327,9 +396,17 @@ function keys(e){
   if(S.team?.ai.inChatPage())return
   if(key==='l'&&e.shiftKey&&editing()){stop(e);copyText(pageURL(editing()));return}
   if(key==='/'&&e.shiftKey){stop(e);S.shortcuts();return}
-  if(e.target.closest('input,textarea,select,.picker,.bl-prompt'))return
-  if(key==='z'||key==='y'){stop(e);undo(e.shiftKey||key==='y',true)}
-  if(S.peekId&&e.ctrlKey&&e.shiftKey&&['k','j'].includes(key)){stop(e);stepPeek(key==='j'?1:-1)}
+  const targetEl=e.target instanceof Element?e.target:null
+  if(targetEl?.closest('input,textarea,select,.picker,.bl-prompt'))return
+  if(key==='z'||key==='y'){
+    const cur=editing()
+    const redo=e.shiftKey||key==='y'
+    if(cur&&(cur.locked||(S.team&&!S.team.canEdit(cur)))&&!S.team?.canReplayRecords(cur,redo))return
+    stop(e);undo(redo,true)
+  }
+  if(S.peekId&&e.ctrlKey&&e.shiftKey&&['k','j'].includes(key)&&targetEl?.closest('#peek')){
+    stop(e);stepPeek(key==='j'?1:-1)
+  }
 }
 async function start(){
   initUI()

@@ -133,3 +133,71 @@ function editAxis(b,axis,action,index,from,count){
   }
   b.merges=merges;b.cellColors=colors
 }
+
+// A single ordinary cell is plain text. Tabs and embedded line breaks need
+// TSV quoting even when the selection contains only one cell.
+export function serializeTableRange(b,r,toPlain){
+  const spans=spanIndex(b),lines=[]
+  const single=!multipleCells(r)
+  for(let y=r.top;y<=r.bottom;y++){
+    const fields=[]
+    for(let x=r.left;x<=r.right;x++){
+      const span=spans.get(cellKey(y,x))
+      const s=span&&(span.top!==y||span.left!==x)?'':toPlain(b.cells[y][x]).replace(/\r\n?/g,'\n')
+      // A final empty record must be distinguishable from an Excel line ending.
+      const trailing=!s&&!single&&y===r.bottom&&r.left===r.right
+      fields.push(trailing||/[\t\n]/.test(s)||!single&&s.includes('"')?'"'+s.replace(/"/g,'""')+'"':s)
+    }
+    lines.push(fields.join('\t'))
+  }
+  return lines.join('\r\n')
+}
+
+// Missing fields in a short row are outside the write set. Treat a merged
+// cell as a single target, even if the paste only touches its lower edge.
+export function pasteTouches(region,rows,fill,box){
+  if(!intersects(region,box))return false
+  if(fill)return true
+  const first=Math.max(region.top,box.top),last=Math.min(region.bottom,box.bottom)
+  for(let y=first;y<=last;y++)if(region.left+rows[y-region.top].length>box.left)return true
+  return false
+}
+
+// Keep ragged input sparse until the destination has been checked. In
+// particular, a missing field and an explicitly empty field are distinct.
+export function parseTableClipboard(raw:string){
+  if(raw.includes('\0'))return {error:'nul'}
+  if(!/[\t\r\n]/.test(raw))return {plain:true,rows:[[raw]],cols:1}
+  const text=raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
+  const rows:string[][]=[]
+  let fields:string[]=[],cols=0,i=0
+  while(i<text.length){
+    if(text[i]==='"'){
+      let value=''
+      i++
+      for(;;){
+        const end=text.indexOf('"',i)
+        if(end<0)return {error:'quote'}
+        value+=text.slice(i,end)
+        i=end+1
+        if(text[i]!=='"')break
+        value+='"'
+        i++
+      }
+      if(i<text.length&&text[i]!=='\t'&&text[i]!=='\n')return {error:'quote'}
+      fields.push(value)
+    }else{
+      const start=i
+      while(i<text.length&&text[i]!=='\t'&&text[i]!=='\n')i++
+      fields.push(text.slice(start,i))
+    }
+    if(text[i++]==='\t'){
+      if(i<text.length)continue
+      fields.push('')
+    }
+    rows.push(fields)
+    cols=Math.max(cols,fields.length)
+    fields=[]
+  }
+  return {plain:false,rows,cols}
+}

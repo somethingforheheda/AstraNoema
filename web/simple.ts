@@ -1,8 +1,8 @@
 import {S,change,typing,title,canEditStructure} from './state.js'
-import {col,createDB,row,parseDelimited,delimited,clamp,colors} from './model.js'
+import {col,createDB,row,clamp,colors} from './model.js'
 import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,isComposingInput,submenu,closeFlyout,input,note,toast} from './ui.js'
 import {cleanHTML,fillRich,plain,caret,textHTML,colorList} from './rich.js'
-import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand} from './cells.js'
+import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand,serializeTableRange,parseTableClipboard,pasteTouches} from './cells.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis,tableHandles} from './table-drag.js'
 export function simpleData(rows=3,cols=3){
@@ -91,12 +91,13 @@ export function simpleTable(p,b,locked){
     }
   }
   function selectedText(r){
-    return delimited(b.cells.slice(r.top,r.bottom+1).map(cells=>cells.slice(r.left,r.right+1).map(plain)),'\t')
+    return serializeTableRange(b,r,plain)
   }
-  function clearText(r){
+  function clearText(r,refocus=false){
     flushActive()
     if(blocked((y,x)=>intersects(r,rectangle(y,x))))return
     change(title(p),()=>eachCell(r,(i,j)=>b.cells[i][j]=''),true,p)
+    if(refocus)focus(r.top,r.left)
   }
   function cellMenu(y,x,anchor){
     if(locked)return
@@ -154,9 +155,12 @@ export function simpleTable(p,b,locked){
     if(e.relatedTarget&&!root.contains(e.relatedTarget)&&!e.relatedTarget.closest?.('#pop,#format,#dialog'))clearHighlight()
   })
   for(const action of ['cut','copy'])root.addEventListener(action,e=>{
-    if(!selection||!multipleCells(selection)||locked&&action==='cut')return
-    stop(e);e.clipboardData.setData('text/plain',selectedText(selection))
-    if(action==='cut')clearText(selection)
+    if(!selection||!multipleCells(selection))return
+    stop(e)
+    if(!root.isConnected||!e.clipboardData||action==='cut'&&(!interactive()||root.classList.contains('axis-dragging')))return
+    flushActive()
+    e.clipboardData.setData('text/plain',selectedText(selection))
+    if(action==='cut')clearText(selection,true)
   })
   function tools(target){
     const whole=fn=>()=>protectedCells.length?warnProtected():fn(p,b)
@@ -279,7 +283,13 @@ export function simpleTable(p,b,locked){
       if(k==='ArrowLeft'&&!r.toString())xx--
       else if(k==='ArrowRight'&&r.toString().length===el.textContent.length)xx=(region?.right??x)+1
       else return
-    }else if(k==='Escape'){stop(event);el.blur();return}
+    }else if(k==='Escape'){
+      stop(event)
+      const panel=el.closest('.peek-panel')
+      el.blur()
+      if(panel?.isConnected)panel.focus({preventScroll:true})
+      return
+    }
     else return
     stop(event)
     if(yy===m&&(k==='Tab'||k==='Enter'))return insert('row',m)
@@ -287,32 +297,69 @@ export function simpleTable(p,b,locked){
     if(get(yy,xx))caret(get(yy,xx),'all')
   }
   function paste(e,y,x){
-    if(locked)return
     stop(e)
-    const text=e.clipboardData.getData('text/plain')
-    if(selection&&multipleCells(selection)){
-      y=selection.top;x=selection.left
-      if(!/[\t\n]/.test(text)){
-        if(blocked((i,j)=>intersects(selection,rectangle(i,j))))return
-        change(title(p),()=>eachCell(selection,(i,j)=>{
+    if(!root.isConnected||!interactive()||root.classList.contains('axis-dragging')||!e.clipboardData)return
+    const {types}=e.clipboardData,text=e.clipboardData.getData('text/plain')
+    if(!text&&(!types||!Array.from(types).includes('text/plain')))return
+    const parsed=parseTableClipboard(text)
+    if(parsed.error)return toast(parsed.error==='nul'
+      ?L('粘贴内容包含空字符，表格未更改','The clipboard contains a null character. Table unchanged.')
+      :L('粘贴内容的引号格式不完整，表格未更改','Check the quotation marks. Table unchanged.'))
+    const {rows,cols}=parsed,one=rows.length===1&&cols===1
+    const multi=selection&&multipleCells(selection)
+    if(multi){y=selection.top;x=selection.left}
+    const region=multi&&one?selection:rectangle(y,x,y+rows.length-1,x+cols-1)
+    const height=Math.max(m,region.bottom+1),width=Math.max(n,region.right+1)
+    const limit=S.team?64<<20:S.store?.config?.maxDocument
+    // Even an empty JSON matrix needs two quotes and a delimiter per cell.
+    // Count a replicated value once per visible destination, not just once.
+    if(limit){
+      let copies=1
+      if(multi&&one){
+        copies=0
+        eachCell(region,(i,j)=>{
           const span=spans.get(cellKey(i,j))
-          if(!span||span.top===i&&span.left===j)b.cells[i][j]=textHTML(text)
-        }),true,p)
-        return
+          if(!span||span.top===i&&span.left===j)copies++
+        })
       }
+      let size=height*(3*width+2)+1
+      if(size<=limit&&size+text.length*6*copies>limit){
+        const encoder=new TextEncoder()
+        for(const line of rows)for(const value of line){
+          size+=copies*(encoder.encode(JSON.stringify(textHTML(value))).length-2)
+        }
+      }
+      if(size>limit)return toast(L('粘贴后表格超过保存上限，未修改表格','Paste exceeds the storage limit. Table unchanged.'))
     }
-    if(!/[\t\n]/.test(text))return document.execCommand('insertText',false,text)
-    const grid=parseDelimited(text,'\t')
-    if(!grid.length||blocked((i,j)=>i>=y&&i<y+grid.length&&j>=x&&j<x+grid[i-y].length))return
-    change(title(p),()=>{
-      const cols=Math.max(n,x+Math.max(...grid.map(a=>a.length)))
-      unmergeCells(b,rectangle(y,x,y+grid.length-1,x+Math.max(...grid.map(a=>a.length))-1))
-      while(b.widths.length<cols)b.widths.push(160)
-      while(b.cells.length<y+grid.length)b.cells.push([])
-      b.cells.forEach(c=>{while(c.length<cols)c.push('')})
-      grid.forEach((a,j)=>a.forEach((v,i)=>b.cells[y+j][x+i]=textHTML(v)))
-    },true,p)
-    focus(y,x)
+    if(parsed.plain&&!multi)return document.execCommand('insertText',false,text)
+    const touches=box=>pasteTouches(region,rows,one,box)
+    if(blocked((i,j)=>touches(spans.get(cellKey(i,j))||rectangle(i,j))))return
+    flushActive()
+    const serial=S.editSerial,access=S.team?.access
+    const apply=()=>{
+      if(!root.isConnected||!interactive()||S.editSerial!==serial||S.team?.access!==access)return
+      change(title(p),()=>{
+        if(one){
+          const value=textHTML(rows[0][0])
+          eachCell(region,(i,j)=>{
+            const span=spans.get(cellKey(i,j))
+            if(!span||span.top===i&&span.left===j)b.cells[i][j]=value
+          })
+          return
+        }
+        if(b.merges)b.merges=b.merges.filter(span=>!touches(span))
+        while(b.widths.length<width)b.widths.push(160)
+        while(b.cells.length<height)b.cells.push([])
+        for(const line of b.cells)while(line.length<width)line.push('')
+        rows.forEach((line,i)=>line.forEach((value,j)=>b.cells[y+i][x+j]=textHTML(value)))
+      },true,p)
+      focus(y,x)
+    }
+    const added=height*width-m*n
+    if(added>5000)return confirmAction(L('扩展普通表格？','Expand simple table?'),
+      L('这次粘贴将新增 '+added+' 个单元格，可能需要一些时间。','Pasting adds '+added+' cells and may take a while.'),
+      apply,L('继续粘贴','Continue pasting'))
+    apply()
   }
   const body=h('tbody')
   b.cells.forEach((r,y)=>{

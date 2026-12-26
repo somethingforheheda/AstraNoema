@@ -944,6 +944,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
   const dialog = modal([nav, main], {
     title: '设置',
     cls: 'bl-modal bl-settings-modal',
+    busyContent: body,
     focus: false,
     close: () => {
       closed = true

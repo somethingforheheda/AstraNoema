@@ -94,7 +94,7 @@ function btn(name, text, fn, cls = "btn", tooltip = "", size = 17) {
       "aria-label": aria,
       "data-tip": tooltip || null,
       onclick: (e) => {
-        if (b.disabled) return;
+        if (b.disabled || b.classList.contains("unavailable") || b.getAttribute("aria-disabled") === "true") return;
         e.stopPropagation();
         const prior = currentAction;
         currentAction = b;
@@ -112,10 +112,21 @@ function btn(name, text, fn, cls = "btn", tooltip = "", size = 17) {
 }
 const ib = (name, title, fn, cls = "", size = 18) => btn(name, null, fn, "icon-btn " + cls, title, size);
 const item = (name, text, fn, after, extra = "") => {
+  const keep = extra.includes("keep");
+  const unavailable = /\bunavailable\b/.test(extra);
   const el = btn(name, text, (e, b) => {
-    if (!extra.includes("keep")) dismiss();
+    if (b.disabled || b.classList.contains("unavailable") || b.getAttribute("aria-disabled") === "true") return;
+    const prevOpener = opener, prevHint = openerHint;
+    if (!keep) dismiss("select");
     fn?.(e, b);
+    if (!keep && (prevOpener || prevHint) && !hasPop() && !isModal() && (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected)) {
+      restoreFocus(prevOpener, prevHint);
+    }
   }, "item " + extra);
+  if (unavailable) {
+    el.disabled = true;
+    el.setAttribute("aria-disabled", "true");
+  }
   if (after) append(el, grow(), typeof after === "string" ? span("meta truncate", after) : after);
   return el;
 };
@@ -144,7 +155,7 @@ function input(value, placeholder = "", change, opts = {}) {
       oninput?.(event);
     },
     onkeydown: (event) => {
-      if (!event.isComposing) onkeydown?.(event);
+      if (!isIME(event)) onkeydown?.(event);
     }
   });
   return e;
@@ -172,33 +183,175 @@ const stop = (e) => {
   e.stopPropagation();
 };
 const rectSources = /* @__PURE__ */ new WeakMap();
+const contextOrigins = /* @__PURE__ */ new WeakMap();
+let contextOrigin = null;
 function pos(target) {
   if (target instanceof Element || target instanceof Range) {
     const rect = target.getBoundingClientRect();
     if (target instanceof Element) rectSources.set(rect, target);
     return rect;
   }
-  if (target && target.clientX != null) return { top: target.clientY, bottom: target.clientY, left: target.clientX, right: target.clientX, width: 0, height: 0 };
+  if (target && target.clientX != null) {
+    const r = { top: target.clientY, bottom: target.clientY, left: target.clientX, right: target.clientX, width: 0, height: 0 };
+    if (target.type === "contextmenu" && target.target instanceof Element) contextOrigins.set(r, target.target);
+    return r;
+  }
   return target || { top: innerHeight / 2, bottom: innerHeight / 2, left: innerWidth / 2, right: innerWidth / 2, width: 0, height: 0 };
 }
-let onDismiss = null, anchor = null, initialFocus = null, releaseMenu = null, releaseDialog = null, opener = null;
+const FOCUSABLE_SEL = 'button:not(:disabled):not(.unavailable):not([aria-disabled="true"]),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""],[tabindex]:not([tabindex="-1"])';
+const MENU_ITEM_SEL = '.item:not(:disabled):not(.unavailable):not([aria-disabled="true"])';
+const modalStack = [];
+let onDismiss = null, anchor = null, releaseMenu = null, opener = null, openerHint = null, popOwnsFocus = false;
+const isIME = (e) => !!(e?.isComposing || e?.keyCode === 229 || isComposingInput(e?.target));
+function isFocusableVisible(el) {
+  if (typeof HTMLElement === "undefined" || !(el instanceof HTMLElement) || !el.isConnected) return false;
+  if (el.hidden || el.disabled || el instanceof HTMLInputElement && el.type === "hidden" || el.classList.contains("unavailable") || el.getAttribute("aria-disabled") === "true") return false;
+  if (el.closest('[hidden],[inert],.leaving,[aria-hidden="true"],#workspace.closed:not(.float) #sidebar')) return false;
+  return el.offsetHeight > 0 || el.getClientRects().length > 0;
+}
+function focusableControls(root) {
+  if (!root) return [];
+  return $$(FOCUSABLE_SEL, root).filter((x) => x.tabIndex >= 0 && isFocusableVisible(x));
+}
+function firstMenuEntry(root) {
+  if (!root) return null;
+  const found = $$(MENU_ITEM_SEL, root).find((x) => isFocusableVisible(x));
+  return found || focusableControls(root)[0] || (root instanceof HTMLElement ? root : null);
+}
+function captureFocusHint(el) {
+  if (typeof HTMLElement === "undefined" || !(el instanceof HTMLElement)) return null;
+  const hint = {};
+  if (el.dataset.menuAction) hint.menuAction = el.dataset.menuAction;
+  const table = el.closest(".database[data-block]");
+  if (table) hint.table = { page: table.closest("[data-doc]")?.dataset.doc, db: table.dataset.db, block: table.dataset.block };
+  const aria = el.getAttribute("aria-label");
+  if (aria) hint.aria = aria;
+  if (el.closest("#dialog")) hint.scope = "dialog";
+  else if (el.closest("#peek")) hint.scope = "peek";
+  else if (el.closest("#bar")) hint.scope = "bar";
+  else if (el.closest("#sidebar")) hint.scope = "sidebar";
+  else if (el.closest("#scroll")) hint.scope = "scroll";
+  const sideRow = el.closest(".side-page");
+  if (sideRow) {
+    hint.page = sideRow.dataset.page || "";
+    hint.motionId = sideRow.dataset.motionId || "";
+    if (el.classList.contains("side-ico")) hint.cls = "side-ico";
+    else if (el.classList.contains("page-open")) hint.cls = "page-open";
+  }
+  const sec = el.closest("[data-section]");
+  if (sec && el.classList.contains("section-text")) hint.section = sec.dataset.section || "";
+  if (el.classList.contains("bl-nav-tab")) hint.navTab = true;
+  const dbRow = el.closest("[data-row]");
+  if (dbRow) hint.row = dbRow.dataset.row || "";
+  return hint;
+}
+function findByHint(root, hint) {
+  if (!root) return null;
+  if (hint.table) {
+    const { page, block, db } = hint.table;
+    const match = (el) => el.dataset.block === block && el.dataset.db === db && el.closest("[data-doc]")?.dataset.doc === page;
+    if (!root.matches(".database[data-block]") || !match(root))
+      root = $$(".database[data-block]", root).find(match);
+    if (!root) return null;
+  }
+  let found = null;
+  if (hint.motionId) {
+    const row = root.querySelector('.side-page[data-motion-id="' + CSS.escape(hint.motionId) + '"]');
+    if (row) {
+      if (hint.cls) found = row.querySelector("." + hint.cls);
+      else if (hint.aria) found = Array.from(row.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === hint.aria) || null;
+      if (!found) found = row.querySelector(".page-open");
+    }
+  }
+  if (!found && hint.page) {
+    const row = root.querySelector('.side-page[data-page="' + CSS.escape(hint.page) + '"]');
+    if (row) {
+      if (hint.cls) found = row.querySelector("." + hint.cls);
+      else if (hint.aria) found = Array.from(row.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === hint.aria) || null;
+      if (!found) found = row.querySelector(".page-open");
+    }
+  }
+  if (!found && hint.section) found = root.querySelector('[data-section="' + CSS.escape(hint.section) + '"] .section-text');
+  if (!found && hint.navTab) found = root.querySelector(".bl-nav-tab.active");
+  if (!found && hint.row) {
+    const row = root.querySelector('[data-row="' + CSS.escape(hint.row) + '"]');
+    if (row) found = row.querySelector(".db-cell,[tabindex],button");
+  }
+  if (!found && hint.menuAction) found = $$("[data-menu-action]", root).find((b) => b.dataset.menuAction === hint.menuAction) || null;
+  if (!found && hint.aria) {
+    found = Array.from(root.querySelectorAll('button,[role="button"]')).find((b) => b.getAttribute("aria-label") === hint.aria) || null;
+  }
+  return isFocusableVisible(found) ? found : null;
+}
+function focusFallback(preferContainer) {
+  const top = modalStack.at(-1);
+  const containers = [
+    preferContainer || null,
+    top?.box || null,
+    $("#peek .peek-overlay:not(.leaving) .peek-panel"),
+    $("#bar"),
+    $("#scroll"),
+    !$("#workspace")?.classList.contains("closed") ? $("#sidebar") : null
+  ];
+  for (const c of containers) {
+    if (!c || c.closest?.('[inert],.leaving,[hidden],[aria-hidden="true"]')) continue;
+    const first = focusableControls(c)[0];
+    if (first) {
+      first.focus({ preventScroll: true });
+      return first;
+    }
+    if (c instanceof HTMLElement && c.isConnected) {
+      if (c.tabIndex < 0 && !c.hasAttribute("tabindex")) c.setAttribute("tabindex", "-1");
+      c.focus({ preventScroll: true });
+      return c;
+    }
+  }
+  return null;
+}
+function restoreFocus(el, hint, preferContainer, fallback = true) {
+  if (isFocusableVisible(el)) {
+    el.focus({ preventScroll: true });
+    return el;
+  }
+  if (hint) {
+    let root = null;
+    if (hint.scope === "dialog") root = modalStack.at(-1)?.box || $("#dialog .modal");
+    else if (hint.scope === "peek") root = $("#peek .peek-overlay:not(.leaving) .peek-panel");
+    else if (hint.scope === "bar") root = $("#bar");
+    else if (hint.scope === "sidebar") root = !$("#workspace")?.classList.contains("closed") || $("#workspace")?.classList.contains("float") ? $("#sidebar") : null;
+    else if (hint.scope === "scroll") root = $("#scroll");
+    const relocated = findByHint(root, hint);
+    if (relocated) {
+      relocated.focus({ preventScroll: true });
+      return relocated;
+    }
+  }
+  return fallback ? focusFallback(preferContainer) : null;
+}
 function isOpener(e) {
-  return !!opener && opener.isConnected && opener.contains(e.target) && !e.target.closest("#pop,.pick-layer");
+  return !!opener && opener.isConnected && opener.contains(e.target) && !e.target?.closest?.("#pop,.pick-layer");
 }
 function dismiss(reason = "close") {
+  const popEl = $("#pop");
+  const hadFocus = !!(popEl && document.activeElement && popEl.contains(document.activeElement));
   closeFlyout(false, true);
   closePicker();
-  const cb = onDismiss, trigger = opener;
+  const cb = onDismiss, trigger = opener, hint = openerHint;
   onDismiss = null;
   releaseMenu?.();
   releaseMenu = null;
   anchor = null;
   opener = null;
-  if (reason === "replace") $("#pop").replaceChildren();
-  else retire($("#pop"), "menu");
-  if (reason === "escape" && trigger?.isConnected) trigger.focus({ preventScroll: true });
+  contextOrigin = null;
+  openerHint = null;
+  popOwnsFocus = false;
+  if (reason === "replace") popEl.replaceChildren();
+  else retire(popEl, "menu");
+  const restore = (trigger || hint) && (reason === "escape" || reason === "toggle" || reason === "select" || reason === "close" && hadFocus);
+  const returned = restore && restoreFocus(trigger, hint, null, false);
   hideTip();
   cb?.(reason);
+  if (restore && !returned && !hasPop() && document.activeElement === document.body) focusFallback();
 }
 function menuSource(rect) {
   const source = rectSources.get(rect);
@@ -214,18 +367,28 @@ function menuSource(rect) {
 function pop(target, children, opts = {}) {
   const r = pos(target);
   const prior = $("#pop").firstElementChild;
+  const priorOpener = opener, priorHint = openerHint;
+  const fromPop = !!currentAction?.closest?.("#pop");
+  const origin = contextOrigins.get(r) || (fromPop ? contextOrigin : null);
   const source = menuSource(r);
   const button = source?.closest("button,[role=button],[role=gridcell],[role=columnheader]") || currentAction;
-  const trigger = button?.isConnected && !button.closest("#pop,#format") ? button : null;
+  let trigger = button?.isConnected && !button.closest("#pop,#format") ? button : null;
+  if (!trigger && fromPop && priorOpener) trigger = priorOpener;
+  if (!trigger && source instanceof Element && !source.closest("#pop,#format")) {
+    trigger = source.querySelector?.(".page-open,button,[role=button]") || null;
+  }
   const updating = prior && prior.dataset.kind === (opts.cls || "") && source === anchor && (source?.matches("input,textarea,[contenteditable]") || opts.cls === "slash-menu" || opts.cls === "mention-menu");
   dismiss("replace");
   cancelRetired("menu");
   $("#format")?.replaceChildren();
   opener = trigger;
+  openerHint = trigger ? captureFocusHint(trigger) : fromPop ? priorHint : null;
   anchor = source;
+  contextOrigin = origin;
   const box = div("popover " + (opts.cls || ""), children);
   box.dataset.kind = opts.cls || "";
   box.setAttribute("role", opts.role || "dialog");
+  box.tabIndex = -1;
   if (opts.width) box.style.width = opts.width + "px";
   $("#pop").replaceChildren(box);
   const unlock = lockPanel($("#pop"));
@@ -291,6 +454,8 @@ function pop(target, children, opts = {}) {
     restore(opener);
     if (anchor) observer?.unobserve?.(anchor);
     opener = anchor = next;
+    contextOrigin = null;
+    openerHint = captureFocusHint(next);
     rectSources.set(r, next);
     previousExpanded = opener.getAttribute("aria-expanded");
     opener.setAttribute("aria-expanded", "true");
@@ -307,16 +472,29 @@ function pop(target, children, opts = {}) {
   };
   place();
   if (!updating) menuIn(box, bounds);
-  if (opts.focus) focusSoon(opts.focus === true ? $("input,textarea,[contenteditable]", box) : opts.focus, opts.select);
+  const keepTyping = opts.focus === false || opts.arrows === false && !opts.focus || !opts.focus && !trigger && source?.matches?.("input,textarea,[contenteditable]") && document.activeElement === source;
+  popOwnsFocus = !keepTyping && opts.role !== "listbox" && !/\b(?:slash-menu|mention-menu|bl-typeahead|block-menu)\b/.test(opts.cls || "");
+  if (opts.focus) {
+    focusSoon(opts.focus === true ? $("input,textarea,[contenteditable]", box) || firstMenuEntry(box) : opts.focus, opts.select);
+  } else if (!keepTyping) {
+    focusSoon(firstMenuEntry(box));
+  }
   if (opts.arrows !== false) menuKeys(box, !!opts.active);
   box.reposition = place;
   return box;
 }
-const hasPop = () => !!$("#pop").firstChild;
+const hasPop = () => !!$("#pop")?.firstChild;
+const menuAnchoredIn = (root) => !!(root && (opener && root.contains(opener) || anchor instanceof Element && root.contains(anchor) || contextOrigin && root.contains(contextOrigin)));
 function rebindMenu(previous, next) {
   if (!opener || !previous.contains(opener) || !opener.dataset.menuAction) return;
   const replacement = $$("[data-menu-action]", next).find((b) => b.dataset.menuAction === opener.dataset.menuAction);
   if (replacement) $("#pop").firstElementChild?.bindTrigger(replacement);
+}
+function rebindMenuIn(container) {
+  if (!container || !hasPop() || !openerHint) return;
+  if (opener?.isConnected && container.contains(opener)) return;
+  const replacement = findByHint(container, openerHint);
+  if (replacement) $("#pop").firstElementChild?.bindTrigger?.(replacement);
 }
 let flyout = null, flyoutId = 0;
 function closeFlyout(focus = false, immediate = false) {
@@ -333,10 +511,10 @@ function closeFlyout(focus = false, immediate = false) {
 function submenu(name, text, children, { mobileSheet = false } = {}) {
   let timer = 0;
   const clear = () => clearTimeout(timer);
-  const button = btn(name, text, () => {
+  const button = btn(name, text, (e) => {
     clear();
     if (flyout?.button === button) closeFlyout(true);
-    else open(false);
+    else open(e?.detail === 0);
   }, "item submenu-trigger");
   button.append(grow(), icon("right", 14));
   button.setAttribute("aria-expanded", "false");
@@ -345,7 +523,7 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     clear();
     if (!button.isConnected || !button.closest("#pop")) return;
     if (flyout?.button === button) {
-      if (focus) flyout.panel.querySelector("button")?.focus({ preventScroll: true });
+      if (focus) firstMenuEntry(flyout.panel)?.focus({ preventScroll: true });
       return;
     }
     closeFlyout(false, true);
@@ -357,6 +535,7 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     panel.id = "menu-options-" + ++flyoutId;
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", text);
+    panel.tabIndex = -1;
     button.setAttribute("aria-controls", panel.id);
     button.setAttribute("aria-expanded", "true");
     const backdrop = mobileSheet ? div("submenu-sheet-backdrop") : null;
@@ -443,12 +622,12 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     panel.onpointerleave = leave;
     menuKeys(panel);
     panel.onkeydown = (e) => {
-      if (e.key === "ArrowLeft" && !e.isComposing) {
+      if (e.key === "ArrowLeft" && !isIME(e) && !e.target?.matches?.("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) {
         stop(e);
         closeFlyout(true);
       }
     };
-    if (focus && mode !== "sheet") $("button", panel)?.focus({ preventScroll: true });
+    if (focus && mode !== "sheet") firstMenuEntry(panel)?.focus({ preventScroll: true });
   }
   function leave(e) {
     clear();
@@ -459,12 +638,13 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
   button.onpointerenter = (e) => {
     clear();
     if (e.pointerType === "mouse" && !matchMedia("(max-width:680px)").matches) timer = setTimeout(() => {
-      if (!matchMedia("(max-width:680px)").matches) open(false);
+      if (!matchMedia("(max-width:680px)").matches && !flyout?.panel.contains(document.activeElement)) open(false);
     }, 145);
   };
   button.onpointerleave = leave;
   button.onkeydown = (e) => {
-    if (e.key === "ArrowRight" && !e.isComposing) {
+    if (isIME(e)) return;
+    if (e.key === "ArrowRight") {
       stop(e);
       open(true);
     } else if (e.key === "ArrowLeft" && flyout?.button === button) {
@@ -475,50 +655,91 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
   return button;
 }
 function menuKeys(root, active = false) {
-  const controls = () => $$(".item:not(:disabled)", root).filter((x) => x.offsetHeight > 0 && !x.closest("[hidden],[inert]"));
+  const controls = () => $$(MENU_ITEM_SEL, root).filter((x) => isFocusableVisible(x));
   if (active) controls()[0]?.classList.add("current");
   root.addEventListener("focusin", (e) => {
-    if (e.target.closest("button")) $(".current", root)?.classList.remove("current");
+    if (e.target?.closest?.("button")) $(".current", root)?.classList.remove("current");
   });
   root.addEventListener("pointerover", (event) => {
-    if (event.pointerType !== "touch" && event.target.closest(".item")) $(".current", root)?.classList.remove("current");
+    if (root.contains(document.activeElement) && document.activeElement?.matches("input,[contenteditable]")) return;
+    if (event.pointerType !== "touch" && event.target?.closest?.(".item")) $(".current", root)?.classList.remove("current");
   });
   root.addEventListener("keydown", (event) => {
     if (root.classList.contains("submenu-inline")) return;
-    if (event.isComposing || event.defaultPrevented || event.target.matches(".picker,textarea,input[type=date],input[type=number]")) return;
-    const inInput = event.target.matches?.("input,[contenteditable=true],[contenteditable=plaintext-only]");
-    if (!["ArrowUp", "ArrowDown", "Enter"].includes(event.key) && !(!inInput && ["Home", "End"].includes(event.key))) return;
+    if (isIME(event) || event.defaultPrevented || event.target?.matches?.(".picker,textarea,input[type=date],input[type=number]")) return;
+    const inInput = !!event.target?.matches?.("input,[contenteditable=true],[contenteditable=plaintext-only]");
     const items = controls();
     if (!items.length) return;
     const last = $(".current", root);
-    if (event.key === "Enter") {
-      if (last && items.includes(last)) {
+    if (event.key === "ArrowRight" && last?.matches?.(".submenu-trigger") && items.includes(last)) {
+      if (!inInput || !event.target.value) {
         stop(event);
-        last.click();
+        last.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: false, cancelable: true }));
+        return;
+      }
+    }
+    if (!["ArrowUp", "ArrowDown", "Enter"].includes(event.key) && !(!inInput && ["Home", "End"].includes(event.key))) return;
+    if (event.key === "Enter") {
+      const focusedItem = !inInput ? event.target?.closest?.(".item") : null;
+      const chosen = last && items.includes(last) ? last : focusedItem && items.includes(focusedItem) ? focusedItem : null;
+      if (chosen) {
+        stop(event);
+        chosen.click();
       }
       return;
     }
     stop(event);
     last?.classList.remove("current");
-    const idx = items.indexOf(last || event.target.closest(".item"));
+    const idx = items.indexOf(last || event.target?.closest?.(".item"));
     const nextIdx = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : idx === -1 ? event.key === "ArrowDown" ? 0 : items.length - 1 : (idx + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
     const current = items[nextIdx];
+    if (!inInput) current.focus({ preventScroll: true });
     current.classList.add("current");
     current.scrollIntoView({ block: "nearest" });
   });
 }
-const isModal = () => !!$("#dialog").firstChild;
-let afterModal = null;
-function closeModal() {
-  dismiss();
-  const cb = afterModal;
-  afterModal = null;
-  releaseDialog?.();
-  releaseDialog = null;
-  retire($("#dialog"), "modal");
-  if (initialFocus?.isConnected) initialFocus.focus({ preventScroll: true });
-  initialFocus = null;
-  cb?.();
+const isModal = () => !!$("#dialog")?.firstChild;
+function pruneModals(end = false) {
+  if (!modalStack.length) return;
+  const host = $("#dialog");
+  const first = end ? 0 : modalStack.findIndex(({ dim, box }) => !host || dim.parentElement !== host || box.parentElement !== dim);
+  if (first < 0) return;
+  const lost = modalStack.splice(first).reverse();
+  for (const entry of lost) {
+    entry.dim.remove();
+    entry.releaseDialog?.();
+  }
+  const parent = modalStack.at(-1);
+  if (parent) {
+    parent.dim.inert = false;
+    parent.dim.removeAttribute("aria-hidden");
+  }
+  for (const entry of lost) entry.afterModal?.();
+}
+const pickerValues = /* @__PURE__ */ new WeakMap();
+function closeModal(replacing) {
+  const isReplacing = replacing === true;
+  pruneModals();
+  if (!$("#dialog")) return;
+  dismiss(isReplacing ? "replace" : "close");
+  const top = modalStack.pop();
+  if (!top) {
+    if ($("#dialog")?.firstChild) retire($("#dialog"), "modal");
+    return;
+  }
+  top.releaseDialog?.();
+  const beneath = modalStack.at(-1);
+  if (beneath) {
+    top.dim.remove();
+    beneath.dim.inert = false;
+    beneath.dim.removeAttribute("aria-hidden");
+    if (!isReplacing) restoreFocus(top.initialFocus, top.initialFocusHint, beneath.box);
+  } else {
+    if (isReplacing) top.dim.remove();
+    else retire($("#dialog"), "modal");
+    if (!isReplacing) restoreFocus(top.initialFocus, top.initialFocusHint);
+  }
+  top.afterModal?.();
 }
 let pointerKind = "mouse";
 let lastOutside = null;
@@ -571,43 +792,122 @@ function onBackdrop(layer, close) {
   });
 }
 function modal(children, opts = {}) {
-  const prior = isModal() ? surfaceState($("#dialog .modal")) : null;
-  if (isModal()) closeModal();
-  dismiss();
+  pruneModals();
+  const stack = !!opts.stack && modalStack.length > 0;
+  const topBefore = modalStack.at(-1);
+  const prior = !stack && topBefore ? surfaceState(topBefore.box) : null;
+  let inheritedFocus = null;
+  let inheritedHint = null;
+  if (!stack && modalStack.length) {
+    inheritedFocus = modalStack[0].initialFocus;
+    inheritedHint = modalStack[0].initialFocusHint;
+    while (modalStack.length) closeModal(true);
+  }
+  dismiss("close");
   $("#format")?.replaceChildren();
-  initialFocus = document.activeElement;
+  const savedFocus = stack ? topBefore.box.contains(currentAction) ? currentAction : topBefore.box.contains(document.activeElement) ? document.activeElement : topBefore.box : inheritedFocus && !$("#dialog").contains(inheritedFocus) ? inheritedFocus : document.activeElement;
+  const savedHint = stack ? captureFocusHint(savedFocus) : inheritedFocus && savedFocus === inheritedFocus ? inheritedHint : captureFocusHint(savedFocus);
   const box = h("div", { class: "modal " + (opts.cls || ""), role: "dialog", "aria-modal": "true", "aria-label": opts.title || L("\u5DE5\u4F5C\u533A", "Workspace"), tabindex: -1 }, children);
   if (opts.width) box.style.width = opts.width + "px";
   const dim = div("dim", box);
-  if (!opts.strict) onBackdrop(dim, closeModal);
+  const live = () => box.parentElement === dim && dim.isConnected && dim.parentElement === $("#dialog") && modalStack.at(-1)?.box === box;
+  for (const event of ["click", "keydown", "submit", "change", "drop"]) box.addEventListener(event, (e) => {
+    if (!live() || e.target.closest?.("[inert]")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  for (const event of ["focusin", "change"]) box.addEventListener(event, (e) => {
+    const field2 = e.target;
+    if (field2.matches(".picker")) pickerValues.set(field2, field2.value);
+  });
+  if (stack) dim.style.zIndex = String(50 + modalStack.length);
+  if (!opts.strict) onBackdrop(dim, () => {
+    if (live()) closeModal();
+  });
   cancelRetired("modal");
   if (!opts.strict && !opts.focus && !opts.cls && !box.querySelector("input,textarea")) {
-    box.reposition = () => bindSheet(box, closeModal);
+    box.reposition = () => bindSheet(box, () => {
+      if (live()) closeModal();
+    });
     box.reposition();
   }
-  $("#dialog").replaceChildren(dim);
-  releaseDialog = lockPanel(box);
+  if (stack && topBefore) {
+    topBefore.dim.inert = true;
+    topBefore.dim.setAttribute("aria-hidden", "true");
+    $("#dialog").append(dim);
+  } else {
+    $("#dialog").replaceChildren(dim);
+  }
+  const release = lockPanel(box);
+  const observer = new MutationObserver(() => pruneModals());
+  for (const node of [dim, dim.parentElement, document.body]) observer.observe(node, { childList: true });
+  modalStack.push({
+    dim,
+    box,
+    releaseDialog: () => {
+      observer.disconnect();
+      release();
+    },
+    afterModal: opts.close || null,
+    busyContent: opts.busyContent,
+    initialFocus: savedFocus,
+    initialFocusHint: savedHint,
+    strict: !!opts.strict || /\bstrict\b/.test(opts.cls || "")
+  });
   modalIn(dim, box, prior);
-  afterModal = opts.close;
   const dest = opts.focus === false ? box : opts.focus || $("input,textarea", box) || box;
   focusSoon(dest, opts.select);
   if (opts.arrows) menuKeys(box, opts.active);
   return box;
 }
-const modalHead = (title) => div("modal-head", h("h2", "", title), grow(), ib("x", L("\u5173\u95ED", "Close"), closeModal));
+const modalHead = (title) => div("modal-head", h("h2", "", title), grow(), ib("x", L("\u5173\u95ED", "Close"), () => closeModal()));
 function confirmAction(title, body, run, ok = L("\u786E\u8BA4", "Confirm"), danger = false, cancel = null) {
+  const parent = modalStack.at(-1), picker = document.activeElement;
+  const previous = currentAction ? void 0 : pickerValues.get(picker);
+  const restoreChoice = () => {
+    if (previous !== void 0 && parent?.box.contains(picker)) {
+      picker.value = previous;
+      pickerValues.set(picker, previous);
+    }
+  };
   let confirmed = false;
   const submit = btn(null, ok, () => {
+    if (confirmed) return;
     confirmed = true;
-    closeModal();
-    const task = run();
-    if (task?.catch) task.catch(fail);
+    const finishParent = parent && !parent.strict;
+    closeModal(finishParent);
+    try {
+      let task = run();
+      const content = parent?.busyContent;
+      if (content && task?.finally && modalStack.at(-1) === parent) {
+        const prior = content.hasAttribute("inert");
+        content.setAttribute("inert", "");
+        parent.box.setAttribute("aria-busy", "true");
+        task = task.finally(() => {
+          content.toggleAttribute("inert", prior);
+          parent.box.removeAttribute("aria-busy");
+        });
+      }
+      if (task?.catch) task.catch((error) => {
+        if (parent && modalStack.at(-1) === parent) restoreChoice();
+        fail(error);
+      });
+    } finally {
+      if (finishParent && modalStack.at(-1) === parent) {
+        if (parent.box.getAttribute("aria-busy") === "true") parent.box.focus({ preventScroll: true });
+        else closeModal();
+      }
+    }
   }, danger ? "btn danger-fill" : "btn primary");
-  modal([modalHead(title), div("modal-body", body), div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), submit)], { width: 410, title, focus: false, close: () => {
-    if (!confirmed && cancel) queueMicrotask(() => {
-      if (!isModal()) cancel();
+  const close = () => {
+    if (confirmed) return;
+    restoreChoice();
+    if (!parent && cancel) queueMicrotask(() => {
+      if (!isModal() && $("#dialog")) cancel();
     });
-  } });
+  };
+  modal([modalHead(title), div("modal-body", body), div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), () => closeModal(), "btn border"), submit)], { width: 410, title, focus: false, stack: true, close });
 }
 function promptText(title, initial, save, placeholder = "", multiline = false) {
   const field2 = multiline ? h("textarea", { class: "input", value: initial, rows: 5, placeholder }) : input(initial, placeholder);
@@ -618,17 +918,17 @@ function promptText(title, initial, save, placeholder = "", multiline = false) {
     if (task?.catch) task.catch(fail);
   };
   field2.addEventListener("keydown", (e) => {
-    if (!e.isComposing && e.key === "Enter" && (!multiline || e.metaKey || e.ctrlKey)) {
+    if (!isIME(e) && e.key === "Enter" && (!multiline || e.metaKey || e.ctrlKey)) {
       stop(e);
       go();
     }
   });
-  modal([modalHead(title), div("modal-body", field2), div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), btn(null, L("\u5B8C\u6210", "Done"), go, "btn primary"))], { width: 420, title, select: true });
+  modal([modalHead(title), div("modal-body", field2), div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), () => closeModal(), "btn border"), btn(null, L("\u5B8C\u6210", "Done"), go, "btn primary"))], { width: 420, title, select: true, stack: true });
 }
 function focusSoon(e, select2 = false) {
   if (!e) return;
   queueMicrotask(() => {
-    if (!e.isConnected || e.closest?.("[inert],.leaving,[aria-hidden=true]")) return;
+    if (!e.isConnected || e.disabled || e.closest?.("[inert],.leaving,[aria-hidden=true]")) return;
     e.focus({ preventScroll: true });
     if (select2) e.select?.();
   });
@@ -789,16 +1089,17 @@ function bindComposition(root) {
 }
 function initUI() {
   bindComposition(window);
+  window.addEventListener("bl:end", () => pruneModals(true));
   initMotion(pref);
   preferences();
   matchMedia("(prefers-color-scheme:dark)").addEventListener("change", preferences);
   window.addEventListener("resize", () => {
-    if (isModal()) $("#dialog .modal")?.reposition?.();
+    if (isModal()) (modalStack.at(-1)?.box || $("#dialog .modal"))?.reposition?.();
     if (hasPop()) $("#pop").firstChild.reposition?.();
   });
-  const outsideMenu = (e) => hasPop() && !e.target.closest("#pop .popover,#pop .submenu-sheet-backdrop,.pick-layer");
+  const outsideMenu = (e) => hasPop() && !e.target?.closest?.("#pop .popover,#pop .submenu-sheet-backdrop,.pick-layer");
   window.addEventListener("focusin", (e) => {
-    if (e.target instanceof Element && outsideMenu(e) && $("#pop > .block-menu")) dismiss();
+    if (e.target instanceof Element && outsideMenu(e) && $("#pop > .block-menu")) dismiss("outside");
   }, true);
   window.addEventListener("pointerdown", (e) => {
     hideTip();
@@ -807,7 +1108,7 @@ function initUI() {
       stop(e);
       return;
     }
-    if (e.target.closest(".pick-layer")) return;
+    if (e.target?.closest?.(".pick-layer")) return;
     if (outsideMenu(e)) {
       stop(e);
       return;
@@ -857,34 +1158,46 @@ function initUI() {
   document.addEventListener("pointerout", (e) => {
     if (tipNode && !tipNode.contains(e.relatedTarget)) hideTip();
   });
+  function trapTab(e, container) {
+    const controls = focusableControls(container);
+    if (!controls.length) {
+      stop(e);
+      container.focus?.({ preventScroll: true });
+      return;
+    }
+    const active = document.activeElement;
+    const idx = active ? controls.indexOf(active) : -1;
+    const inDialog = idx >= 0;
+    if (!inDialog) {
+      stop(e);
+      (e.shiftKey ? controls.at(-1) : controls[0])?.focus({ preventScroll: true });
+    } else if (e.shiftKey && idx === 0) {
+      stop(e);
+      controls.at(-1)?.focus({ preventScroll: true });
+    } else if (!e.shiftKey && idx === controls.length - 1) {
+      stop(e);
+      controls[0]?.focus({ preventScroll: true });
+    }
+  }
   document.addEventListener("keydown", (e) => {
     hideTip();
-    if (e.isComposing || e.defaultPrevented) return;
+    if (isIME(e) || e.defaultPrevented) return;
     if (e.key === "Escape" && (hasPop() || isModal())) {
       stop(e);
       if (flyout) closeFlyout(true);
       else if (hasPop()) dismiss("escape");
-      else if (!$("#dialog .strict")) closeModal();
-    } else if (e.key === "Tab" && isModal() && !hasPop()) {
-      const dialog = $("#dialog");
-      const controls = $$('button:not(:disabled),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[contenteditable="true"],[tabindex]:not([tabindex="-1"])', dialog).filter((x) => x.offsetHeight && !x.closest("[inert]"));
-      if (!controls.length) {
-        stop(e);
-        return;
+      else {
+        const top = modalStack.at(-1);
+        if (top ? !top.strict && !top.box.classList.contains("strict") : !$("#dialog .strict")) closeModal();
       }
-      const active = document.activeElement;
-      const inDialog = active && dialog.contains(active) && active !== $(".modal", dialog);
-      if (!inDialog) {
-        stop(e);
-        (e.shiftKey ? controls.at(-1) : controls[0])?.focus();
-      } else if (e.shiftKey && controls[0] === active) {
-        stop(e);
-        controls.at(-1)?.focus();
-      } else if (!e.shiftKey && controls.at(-1) === active) {
-        stop(e);
-        controls[0]?.focus();
-      }
+    } else if (e.key === "Tab") {
+      let container = null;
+      if (flyout && flyout.panel.contains(document.activeElement) && !flyout.panel.classList.contains("submenu-inline")) container = flyout.panel;
+      else if (hasPop() && popOwnsFocus) container = $("#pop > .popover");
+      else if (isModal()) container = modalStack.at(-1)?.box || $("#dialog .modal");
+      else container = $("#peek .peek-overlay.center:not(.leaving) .peek-panel");
+      if (container) trapTab(e, container);
     }
   });
 }
-export {$, $$, L, append, bindComposition, btn, checkbox, closeFlyout, closeModal, confirmAction, copyText, dismiss, div, download, dragResize, fail, field, fileInput, focusSoon, grow, h, hasPop, ib, icon, initUI, input, inputSession, isComposingInput, isModal, item, label, line, menuKeys, modal, modalHead, note, onBackdrop, pageIcon, pickFiles, pop, pos, pref, preferences, prettyTime, promptText, rebindMenu, select, sizeText, span, stop, submenu, tag, tip, toast, toggle}
+export {$, $$, L, append, bindComposition, btn, captureFocusHint, checkbox, closeFlyout, closeModal, confirmAction, copyText, dismiss, div, download, dragResize, fail, field, fileInput, focusFallback, focusSoon, focusableControls, grow, h, hasPop, ib, icon, initUI, input, inputSession, isComposingInput, isFocusableVisible, isModal, item, label, line, menuAnchoredIn, menuKeys, modal, modalHead, note, onBackdrop, pageIcon, pickFiles, pop, pos, pref, preferences, prettyTime, promptText, rebindMenu, rebindMenuIn, restoreFocus, select, sizeText, span, stop, submenu, tag, tip, toast, toggle}

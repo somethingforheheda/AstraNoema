@@ -144,4 +144,62 @@ function editAxis(b, axis, action, index, from, count) {
   b.merges = merges;
   b.cellColors = colors;
 }
-export {axisPlan, cellKey, colorCells, eachCell, includeSpans, intersects, mergeCells, moveAxisBand, multipleCells, rectangle, spanIndex, transformAxis, unmergeCells}
+function serializeTableRange(b, r, toPlain) {
+  const spans = spanIndex(b), lines = [];
+  const single = !multipleCells(r);
+  for (let y = r.top; y <= r.bottom; y++) {
+    const fields = [];
+    for (let x = r.left; x <= r.right; x++) {
+      const span = spans.get(cellKey(y, x));
+      const s = span && (span.top !== y || span.left !== x) ? "" : toPlain(b.cells[y][x]).replace(/\r\n?/g, "\n");
+      const trailing = !s && !single && y === r.bottom && r.left === r.right;
+      fields.push(trailing || /[\t\n]/.test(s) || !single && s.includes('"') ? '"' + s.replace(/"/g, '""') + '"' : s);
+    }
+    lines.push(fields.join("	"));
+  }
+  return lines.join("\r\n");
+}
+function pasteTouches(region, rows, fill, box) {
+  if (!intersects(region, box)) return false;
+  if (fill) return true;
+  const first = Math.max(region.top, box.top), last = Math.min(region.bottom, box.bottom);
+  for (let y = first; y <= last; y++) if (region.left + rows[y - region.top].length > box.left) return true;
+  return false;
+}
+function parseTableClipboard(raw) {
+  if (raw.includes("\0")) return { error: "nul" };
+  if (!/[\t\r\n]/.test(raw)) return { plain: true, rows: [[raw]], cols: 1 };
+  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const rows = [];
+  let fields = [], cols = 0, i = 0;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      let value = "";
+      i++;
+      for (; ; ) {
+        const end = text.indexOf('"', i);
+        if (end < 0) return { error: "quote" };
+        value += text.slice(i, end);
+        i = end + 1;
+        if (text[i] !== '"') break;
+        value += '"';
+        i++;
+      }
+      if (i < text.length && text[i] !== "	" && text[i] !== "\n") return { error: "quote" };
+      fields.push(value);
+    } else {
+      const start = i;
+      while (i < text.length && text[i] !== "	" && text[i] !== "\n") i++;
+      fields.push(text.slice(start, i));
+    }
+    if (text[i++] === "	") {
+      if (i < text.length) continue;
+      fields.push("");
+    }
+    rows.push(fields);
+    cols = Math.max(cols, fields.length);
+    fields = [];
+  }
+  return { plain: false, rows, cols };
+}
+export {axisPlan, cellKey, colorCells, eachCell, includeSpans, intersects, mergeCells, moveAxisBand, multipleCells, parseTableClipboard, pasteTouches, rectangle, serializeTableRange, spanIndex, transformAxis, unmergeCells}

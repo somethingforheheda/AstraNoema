@@ -2179,7 +2179,10 @@ test('Button motion craft 10-round suite: tactile physics, asymmetric star, emer
   assert.match(layoutsTs, /pop\(target,\[label\(L\('图表类型'/)
 
   // R7: directional peek stepping with disabled bounds + collision-free inline database collapse
-  assert.match(appTs, /prevBtn\.disabled=idx<=0/)
+  assert.match(appTs, /prevBtn\.disabled=!neighbor\(-1\)/)
+  assert.match(appTs, /nextBtn\.disabled=!neighbor\(1\)/)
+  assert.match(appTs, /if\(idx<0\)return\s+for\(let i=idx\+n;i>=0&&i<order\.length;i\+=n\)/)
+  assert.match(appTs, /next\?\.db===p\.db&&isAccessible\(next\)/)
   assert.match(motionTs, /dir<0\?-10:10/)
   assert.match(motionTs, /if\(!expand\)\{[\s\S]*peers\.slice\(0,18\)/)
 
