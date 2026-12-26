@@ -2,9 +2,9 @@ import {S,change,typing,title,undo,editing,pageURL} from './state.js'
 import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,calculateColumn,getCachedColumnAggregate,setCachedColumnAggregate,empty,types,tagTypes,col,clamp,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,readOnly,matches,trashed,uid,recordTree,setRecordParent,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,isModal,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
-import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uploadCellFiles,uniqueName} from './properties.js'
+import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,recordChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uploadCellFiles,uniqueName} from './properties.js'
 import {toolbar,settings,setupViews,openSource,renderRules} from './views.js'
-import {renderLayout,groupLabel,destroyLayout} from './layouts.js'
+import {renderLayout,groupLabel,destroyLayout,groupLocked,isRegroup,groupDropInfo,applyRegroup,toastReadOnlyGroup,toastSortOrder} from './layouts.js'
 import {viewBefore,viewAfter,touchMove,markEdge,animateUI,moving} from './motion.js'
 import {attachFilters,filteredView} from './view-filters.js'
 import {AdaptiveVirtualizer,computeColumnMetrics,computeVisibleColumns,toScrollTopForLogical,toVisualTop} from './db-virtual.js'
@@ -120,12 +120,12 @@ function updateSelected(ctx){
   const trashBtn=!S.team?.public?ib('trash',L('移到回收站','Move to trash'),()=>removeRows(ctx,available),'',16):null
   if(trashBtn)trashBtn.disabled=!available.length
   bar.append(div('bulk-bar',span('bulk-count',L('已选 ','')+picked.length+L(' 条',' selected')),
-    editPropBtn,copyBtn,ib('duplicate',L('复制所选行','Duplicate selected'),()=>duplicateRows(ctx,picked),'',16),
+    editPropBtn,copyBtn,!ctx.orderLocked?ib('duplicate',L('复制所选行','Duplicate selected'),()=>duplicateRows(ctx,picked),'',16):null,
     trashBtn,ib('x',L('取消选择','Deselect'),()=>{set.clear();updateSelected(ctx)},'',16)))
 }
 function duplicateRows(ctx,rows){
-  if(ctx.locked)return
-  viewChange(ctx,()=>{
+  if(ctx.locked||ctx.orderLocked)return
+  recordChange(ctx,null,true,()=>{
     const picked=new Set(rows.map(p=>p.id))
     for(const p of rows){
       if(ancestors(S.doc,p.parent).some(a=>picked.has(a.id)))continue
@@ -180,18 +180,18 @@ function rowMenu(ctx,p,r){
     item('duplicate',L('复制表格内容','Copy cells'),()=>copyText(delimited(selection.map(rec=>ctx.cols.map(c=>display(S.doc,rec,c))),'\t'))),
     !ctx.locked&&!p.locked?item('pen',L('编辑标题','Edit title'),()=>editCell(ctx,p,ctx.db.columns.find(c=>c.type==='title'),r)):null,
     !ctx.locked?[line(),item('checkSquare',selected(ctx).has(p.id)?L('取消选择此行','Deselect row'):L('选择记录','Select row'),()=>ctx.select(p)),
-      item('plus',L('在下方插入','Insert below'),()=>ctx.add({after:p,inline:true})),
+      !ctx.orderLocked?item('plus',L('在下方插入','Insert below'),()=>ctx.add({after:p,inline:true})):null,
       subitemTools(ctx,p,r),
-      item('duplicate',L('创建副本','Duplicate'),()=>duplicateRows(ctx,selection)),
+      !ctx.orderLocked?item('duplicate',L('创建副本','Duplicate'),()=>duplicateRows(ctx,selection)):null,
       !p.locked&&!S.team?.public?item('trash',L('移到回收站','Move to trash'),()=>removeRows(ctx,selection),null,'danger'):null]:null],{width:230,sheet:true})
 }
 export function addRow(ctx,options: any = {}){
-  if(!ctx?.db||ctx.locked)return
+  if(!ctx?.db||ctx.locked||ctx.orderLocked)return
   const {db,v}=ctx
   const template=options.template===null?null:options.template||S.doc.pages[db.default]
   const seed=seedForView(S.doc,db,filteredView(ctx),options.group,options.day)
   let p
-  viewChange(ctx,()=>{
+  recordChange(ctx,null,true,()=>{
     if(template?.template&&!template.trash&&template.db===db.id&&db.templates.includes(template.id)){
       p=copyPage(S.doc,template,{title:'',template:false,locked:false,props:{...clone(template.props),...seed,...options.props}})
     }else p=row(S.doc,db,options.title||'',{...seed,...options.props})
@@ -205,6 +205,7 @@ export function addRow(ctx,options: any = {}){
     if(!options.keepSearch)delete S.query[ctx.b.id]
     selected(ctx).clear()
   })
+  if(!p||S.doc.pages[p.id]!==p)return
   if(options.silent)return p
   if(options.inline&&v.layout==='table'){
     const ctrl=controllers.get(ctx.b.id)
@@ -665,11 +666,11 @@ function dragRow(ctx: any, p: any, grip: any, el?: any){
     e.dataTransfer.effectAllowed='move'
     if(el)e.dataTransfer.setDragImage(el,10,10)
   }
-  grip.ondragend=()=>{S.drag=null;$$('.drop-before,.drop-after',ctx.root).forEach(x=>x.classList.remove('drop-before','drop-after'))}
+  grip.ondragend=()=>{S.drag=null;$$('.drop-before,.drop-after,.drop-over',ctx.root).forEach(x=>x.classList.remove('drop-before','drop-after','drop-over'))}
 }
 // Tables recycle row elements. Resolve the live record, group and view at
 // interaction time so controls never act on a previous occupant of the row.
-function rowTools(ctx: any, p: any, el: any, groupKey?: any){
+function rowTools(ctx: any, p: any, el: any, groupKey: ()=>string|undefined, subKey?: ()=>string|undefined){
   const live=()=>contexts.get(ctx.b.id)||ctx
   const record=()=>S.doc.pages[el.dataset.row]
   const add=ib('plus',L('在下方插入','Insert below'),()=>{
@@ -681,13 +682,44 @@ function rowTools(ctx: any, p: any, el: any, groupKey?: any){
   check.addEventListener('click',e=>live().shiftSelecting=e.shiftKey)
   dragRow(ctx,p,grip,el)
   const accepts=()=>S.drag?.type==='dbrow'&&S.drag.db===ctx.db.id&&!live().locked
+  const dropInfo=(current,source)=>{
+    const key=subKey?.()
+    const subCol=key==null?null:column(current.db,current.v.subGroup)
+    return groupDropInfo(current,source,column(current.db,current.v.group),groupKey(),subCol,key)
+  }
   const below=e=>{const r=pos(el);return e.clientY>=r.top+r.height/2}
   el.ondragover=e=>{
     if(!accepts())return
+    const current=live(),source=S.doc.pages[S.drag.row]
+    if(!source||source.locked)return
+    const sec=el.closest('.card-section')
+    if(!e.altKey||current.configLocked||record()?.locked){
+      const info=dropInfo(current,source)
+      if(info.locked){
+        stop(e)
+        markEdge(el)
+        el.classList.remove('drop-over')
+        sec?.classList.remove('drop-over')
+        return
+      }
+      if(info.fixedOrder){
+        stop(e)
+        markEdge(el)
+        if(sec){
+          el.classList.remove('drop-over')
+          sec.classList.toggle('drop-over',info.regroup)
+        }else{
+          el.classList.toggle('drop-over',info.regroup)
+        }
+        return
+      }
+    }
     stop(e)
+    el.classList.remove('drop-over')
+    sec?.classList.remove('drop-over')
     markEdge(el,S.drag.row===el.dataset.row?null:below(e)?'after':'before')
   }
-  el.ondragleave=e=>{if(!el.contains(e.relatedTarget))markEdge(el)}
+  el.ondragleave=e=>{if(!el.contains(e.relatedTarget)){markEdge(el);el.classList.remove('drop-over')}}
   el.ondrop=e=>{
     if(!accepts())return
     stop(e)
@@ -695,6 +727,8 @@ function rowTools(ctx: any, p: any, el: any, groupKey?: any){
     const after=el.classList.contains('drop-after')||(!el.classList.contains('drop-before')&&below(e))
     S.drag=null
     markEdge(el)
+    el.classList.remove('drop-over')
+    el.closest('.card-section')?.classList.remove('drop-over')
     if(!source||source.locked||!target||source===target)return
     if(e.altKey&&!current.configLocked&&!target.locked){
       viewChange(current,()=>{
@@ -703,25 +737,23 @@ function rowTools(ctx: any, p: any, el: any, groupKey?: any){
       })
       return
     }
-    const group=column(current.db,current.v.group),key=groupKey()
-    const regroup=group&&key!=null&&!groupBy(S.doc,[source],group).some(([k])=>k===key)
-    if(regroup&&(readOnly.includes(group.type)||group.type==='title'||S.team?.columnLocked(current,group)))return
-    const sorted=filteredView(current).sorts.length>0
-    if(sorted&&!regroup)return toast(L('请先移除排序，再手动调整行顺序。','Remove sorts before manually reordering.'))
-    viewChange(current,()=>{
-      if(!sorted){
+    const info=dropInfo(current,source)
+    if(info.locked)return toastReadOnlyGroup()
+    if(info.fixedOrder&&!info.regroup)return toastSortOrder(current)
+    recordChange(current,source,!info.fixedOrder,()=>{
+      if(!info.fixedOrder){
         moveTo(current.db.order,source.id,target.id,after)
         invalidateDB(current.db)
       }
-      if(regroup)moveGroup(current,source,key)
+      applyRegroup(current,source,info)
     })
   }
-  return div('row-tools',add,grip,h('label','row-selector',check))
+  return div('row-tools',ctx.orderLocked?null:add,grip,h('label','row-selector',check))
 }
-function moveGroup(ctx,p,key){
-  const c=column(ctx.db,ctx.v.group)
-  if(!c||readOnly.includes(c.type)||c.type==='title'||p.locked||S.team?.columnLocked(ctx,c))return
-  const val=c.type==='person'?(key?[String(key)]:[]):parseCell(S.doc,c,key)
+function moveGroup(ctx,p,key,c=column(ctx.db,ctx.v.group)){
+  if(!c||p.locked||groupLocked(ctx,c)||!isRegroup(p,c,key))return
+  // A group key names one existing option, even when the label contains commas.
+  const val=c.type==='person'||c.type==='multi'?(key?[String(key)]:[]):parseCell(S.doc,c,key,{add:false})
   setCell(S.doc,p,c,val)
 }
 
@@ -973,7 +1005,7 @@ class VirtualTableController{
 
     // The query already includes any requested empty groups. A generic add row
     // must not invent an unassigned group or override a filter's initial value.
-    if(!buckets.length&&!ctx.locked)items.push({kind:'add',key:'add'})
+    if(!buckets.length&&!ctx.locked&&!ctx.orderLocked)items.push({kind:'add',key:'add'})
     for(const {key,rows,subGroups} of buckets){
       const closed=prop&&S.collapsed.has(v.id+':'+key)
       if(prop){
@@ -990,7 +1022,7 @@ class VirtualTableController{
       }else{
         pushRowList(rows,key)
       }
-      if(!ctx.locked){
+      if(!ctx.locked&&!ctx.orderLocked){
         // Pure visual guides. No blank records in counts, filters, exports or sync.
         if(!db.order.length&&!ctx.p.database&&!ctx.expanded&&!ctx.b.linked&&!prop&&
            !S.query[ctx.b.id]&&!filteredView(ctx).filters.length){
@@ -1295,16 +1327,25 @@ class VirtualTableController{
       },'btn group-label','',14)
       lbl.dataset.groupKey=groupUid
       lbl.setAttribute('aria-expanded',String(!item.closed))
-      el.append(div('group-heading',lbl,!ctx.locked?ib('plus',L('在此组新建','New page in group'),()=>ctx.add({group:item.groupKey,inline:true}),'tiny',16):null))
-      if(!ctx.locked&&item.prop&&!readOnly.includes(item.prop.type)){
-        el.ondragover=e=>{if(S.drag?.type==='dbrow'&&S.drag.db===db.id){stop(e);el.classList.add('drop-over')}}
+      el.append(div('group-heading',lbl,!ctx.locked&&!ctx.orderLocked?ib('plus',L('在此组新建','New page in group'),()=>ctx.add({group:item.groupKey,inline:true}),'tiny',16):null))
+      if(!ctx.locked&&item.prop){
+        el.ondragover=e=>{
+          if(S.drag?.type!=='dbrow'||S.drag.db!==db.id)return
+          const liveCtx=contexts.get(ctx.b.id)||ctx,source=S.doc.pages[S.drag.row]
+          if(!source||source.locked)return
+          stop(e)
+          const regroup=isRegroup(source,item.prop,item.groupKey)
+          el.classList.toggle('drop-over',regroup&&!groupLocked(liveCtx,item.prop))
+        }
         el.ondragleave=e=>{if(!el.contains(e.relatedTarget))el.classList.remove('drop-over')}
         el.ondrop=e=>{
           if(S.drag?.type!=='dbrow'||S.drag.db!==db.id)return
           stop(e);el.classList.remove('drop-over')
-          const source=S.doc.pages[S.drag.row];S.drag=null
+          const liveCtx=contexts.get(ctx.b.id)||ctx,source=S.doc.pages[S.drag.row];S.drag=null
           if(!source||source.locked)return
-          viewChange(ctx,()=>moveGroup(ctx,source,item.groupKey))
+          if(!isRegroup(source,item.prop,item.groupKey))return
+          if(groupLocked(liveCtx,item.prop))return toastReadOnlyGroup()
+          recordChange(liveCtx,source,false,()=>moveGroup(liveCtx,source,item.groupKey))
         }
       }
       return {el,itemKey:item.key,item,colMap:null}
@@ -1392,7 +1433,8 @@ class VirtualTableController{
       const gutter=div('db-v-gutter frozen')
       gutter.style.width=metrics.gutterWidth+'px'
       if(!ctx.locked){
-        const tools=rowTools(ctx,p,el,()=>this.flatItems[Number(el.dataset.flatIdx)]?.groupKey)
+        const liveItem=()=>this.flatItems[Number(el.dataset.flatIdx)]
+        const tools=rowTools(ctx,p,el,()=>liveItem()?.groupKey,()=>liveItem()?.subKey)
         checkEl=$('.row-selector input',tools)
         gutter.append(tools)
       }
@@ -1808,7 +1850,7 @@ function databaseTitle(ctx){
       db.title=name.textContent.replace(/\n/g,'')
       if(S.doc.pages[db.page]?.database)S.doc.pages[db.page].title=db.title
     },'workspace'),
-    onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){stop(e);name.blur();if(!ctx.locked&&!db.order.length)ctx.add({inline:true})}},
+    onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){stop(e);name.blur();if(!ctx.locked&&!ctx.orderLocked&&!db.order.length)ctx.add({inline:true})}},
     onblur:()=>{if(!name.textContent)name.replaceChildren()}},db.title)
   const tools=ib('more',L('数据库操作','Database options'),(e,t)=>settings(ctx,t),'db-name-more tiny')
   tools.dataset.menuAction='db-title'
@@ -1879,7 +1921,7 @@ function buildContext(p: any, b: any, v: any, db: any, root: any, expanded?: any
   ctx.open=(record,options: any = {})=>S.openRow(record,{ctx,mode:v.peek||'side',...options})
   ctx.add=options=>addRow(ctx,options)
   ctx.menu=(rec,r)=>rowMenu(ctx,rec,r)
-  ctx.move=(rec,k)=>moveGroup(ctx,rec,k)
+  ctx.move=(rec,k,c?)=>moveGroup(ctx,rec,k,c)
   ctx.drag=(rec,t)=>dragRow(ctx,rec,t)
   ctx.rowTools=(rec,el,key)=>rowTools(ctx,rec,el,()=>key)
   ctx.select=rec=>selectRow(ctx,rec,!selected(ctx).has(rec.id))

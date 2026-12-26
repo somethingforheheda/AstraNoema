@@ -1293,7 +1293,7 @@ function toolbar(ctx, inlineTitle = null) {
   if (S.query[b.id] == null) actions.append(search);
   if (!p.database) actions.append(ib(ctx.expanded ? "minimize" : "maximize", ctx.expanded ? L("\u8FD4\u56DE\u9875\u9762", "Back to page") : L("\u5C55\u5F00\u4E3A\u6574\u9875", "Expand as full page"), () => S.expandDB(p, b), "expand-action", 17));
   actions.append(ib(ctx.configLocked ? "lock" : "settings", L("\u89C6\u56FE\u8BBE\u7F6E", "View settings"), (e, t) => settings(ctx, t), "view-settings", 18));
-  if (!ctx.locked && v.layout !== "form") {
+  if (!ctx.locked && !ctx.orderLocked && v.layout !== "form") {
     actions.append(div("new-split", btn("plus", L("\u65B0\u5EFA", "New"), () => ctx.add(), "new-record"), ib("down", L("\u66F4\u591A\u65B0\u5EFA\u9009\u9879", "More add options"), (e, t) => newOptions(ctx, t), "new-arrow", 15)));
   }
   const picker = btn(viewIcon(v), v.name, (e, t) => mobileViews(ctx, t), "mobile-view");

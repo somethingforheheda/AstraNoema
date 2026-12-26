@@ -2,7 +2,7 @@
 import {S, title} from './state.js'
 import {cell, column, empty, groupBy, dayKey, dayRange, plusDays, clamp, tagTypes, col, newView, readOnly, row, setCell, parseCell, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
-import {viewChange, cellContent, editCell, calendarGrid, weekLabels, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
+import {viewChange, recordChange, cellContent, editCell, calendarGrid, weekLabels, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
 import {plain} from './rich.js'
 import {filteredView} from './view-filters.js'
@@ -211,6 +211,30 @@ class VirtualLayoutHost {
     this.clearMounted();
   }
 }
+function groupLocked(ctx, c) {
+  return !!c && (readOnly.includes(c.type) || c.type === "title" || !!S.team?.columnLocked(ctx, c));
+}
+function isRegroup(p, c, key) {
+  return !!c && key != null && !groupBy(S.doc, [p], c).some(([k]) => k === key);
+}
+function toastReadOnlyGroup() {
+  toast(L("\u8BE5\u5206\u7EC4\u5C5E\u6027\u4E3A\u53EA\u8BFB\uFF0C\u65E0\u6CD5\u901A\u8FC7\u62D6\u52A8\u4FEE\u6539\u3002", "This grouping property is read-only and cannot be changed by dragging."));
+}
+function toastSortOrder(ctx) {
+  if (ctx.orderLocked) return toast(L("\u6570\u636E\u5E93\u5DF2\u9501\u5B9A\uFF0C\u65E0\u6CD5\u8C03\u6574\u884C\u987A\u5E8F\u3002", "The database is locked for reordering."));
+  toast(L("\u8BF7\u5148\u79FB\u9664\u6392\u5E8F\uFF0C\u518D\u624B\u52A8\u8C03\u6574\u884C\u987A\u5E8F\u3002", "Remove sorts before manually reordering."));
+}
+function groupDropInfo(ctx, source, c, key, subCol, subKey) {
+  const regroupPrimary = isRegroup(source, c, key);
+  const regroupSub = isRegroup(source, subCol, subKey);
+  const locked = regroupPrimary && groupLocked(ctx, c) || regroupSub && groupLocked(ctx, subCol);
+  const fixedOrder = ctx.orderLocked || filteredView(ctx).sorts.length > 0;
+  return { key, subCol, subKey, regroupPrimary, regroupSub, regroup: regroupPrimary || regroupSub, locked, fixedOrder };
+}
+function applyRegroup(ctx, source, info) {
+  if (info.regroupPrimary) ctx.move(source, info.key);
+  if (info.regroupSub) ctx.move(source, info.subKey, info.subCol);
+}
 function groupLabel(ctx, c, key) {
   if (!c) return span("muted", L("\u672A\u5206\u7EC4", "Ungrouped"));
   if (!key) return span("muted", L("\u65E0", "No ") + c.name);
@@ -237,7 +261,7 @@ function groupHeader(ctx, c, key, rows, extraAddProps) {
     "group-heading",
     lbl,
     grow(),
-    !ctx.locked ? ib("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: key, ...extraAddProps ? { props: extraAddProps } : {} }), "tiny", 17) : null
+    !ctx.locked && !ctx.orderLocked ? ib("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: key, ...extraAddProps ? { props: extraAddProps } : {} }), "tiny", 17) : null
   );
 }
 function preview(ctx, p) {
@@ -263,7 +287,7 @@ function preview(ctx, p) {
   } else if (p.cover) append(area, S.coverView(p, true));
   return area;
 }
-function card(ctx, p, kind = "card", extraCls = "") {
+function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
   const list = kind === "list", banner = kind === "calendar";
   const color = ctx.v.colors?.find((f) => matches(S.doc, p, column(ctx.db, f.col), f));
   const node = h("div", {
@@ -313,8 +337,33 @@ function card(ctx, p, kind = "card", extraCls = "") {
       tools.prepend(grip);
       touchMove(grip, node, "card", () => S.drag = { type: "dbrow", db: ctx.db.id, row: p.id }, () => S.drag = null, ".card-section", (t) => ctx.menu(p, t));
       node.addEventListener("dragover", (e) => {
-        if (S.drag?.type !== "dbrow" || S.drag.db !== ctx.db.id || S.drag.row === p.id) return;
+        if (S.drag?.type !== "dbrow" || S.drag.db !== ctx.db.id) return;
+        const source = S.doc.pages[S.drag.row];
+        if (!source || source.locked) return;
+        const sec = node.closest(".card-section");
+        if (boardGroup) {
+          const info = groupDropInfo(ctx, source, boardGroup.c, boardGroup.key, boardGroup.subCol, boardGroup.subKey);
+          if (info.locked) {
+            stop(e);
+            markEdge(node);
+            sec?.classList.remove("drop-over");
+            return;
+          }
+          if (info.fixedOrder) {
+            stop(e);
+            markEdge(node);
+            sec?.classList.toggle("drop-over", info.regroup);
+            return;
+          }
+        }
+        if (S.drag.row === p.id) {
+          stop(e);
+          markEdge(node);
+          sec?.classList.remove("drop-over");
+          return;
+        }
         stop(e);
+        sec?.classList.remove("drop-over");
         const r = pos(node);
         markEdge(node, e.clientY < r.top + r.height / 2 ? "before" : "after");
       });
@@ -348,6 +397,58 @@ function dropTarget(ctx, el, move) {
     viewChange(ctx, () => move(source, e));
   });
 }
+function groupDropTarget(ctx, el, opts) {
+  if (ctx.locked) return;
+  const { db } = ctx;
+  const { c, key, subCol, subKey, itemSelector } = opts;
+  el.addEventListener("dragover", (e) => {
+    if (S.drag?.type !== "dbrow" || S.drag.db !== db.id) return;
+    const source = S.doc.pages[S.drag.row];
+    if (!source || source.locked) return;
+    stop(e);
+    const info = groupDropInfo(ctx, source, c, key, subCol, subKey);
+    if (info.locked) {
+      el.classList.remove("drop-over");
+      return;
+    }
+    const target = itemSelector ? e.target?.closest?.(itemSelector) : null;
+    const canReorder = !info.fixedOrder && !!target && target.dataset.row !== source.id;
+    el.classList.toggle("drop-over", info.regroup || canReorder);
+  });
+  el.addEventListener("dragleave", (e) => {
+    if (!el.contains(e.relatedTarget)) el.classList.remove("drop-over");
+  });
+  el.addEventListener("drop", (e) => {
+    if (S.drag?.type !== "dbrow" || S.drag.db !== db.id) return;
+    stop(e);
+    el.classList.remove("drop-over");
+    const target = itemSelector ? e.target?.closest?.(itemSelector) : null;
+    const after = target ? target.classList.contains("drop-after") || !target.classList.contains("drop-before") && e.clientY >= pos(target).top + pos(target).height / 2 : false;
+    if (target) markEdge(target);
+    const source = S.doc.pages[S.drag.row];
+    S.drag = null;
+    if (!source || source.locked) return;
+    const info = groupDropInfo(ctx, source, c, key, subCol, subKey);
+    if (info.locked) {
+      toastReadOnlyGroup();
+      return;
+    }
+    if (target && target.dataset.row === source.id && !info.regroup) return;
+    if (info.fixedOrder && !info.regroup) {
+      if (itemSelector) toastSortOrder(ctx);
+      return;
+    }
+    const reorder = !info.fixedOrder && !!target && target.dataset.row !== source.id;
+    if (!info.regroup && !reorder) return;
+    recordChange(ctx, source, reorder, () => {
+      applyRegroup(ctx, source, info);
+      if (reorder && target) {
+        moveTo(db.order, source.id, target.dataset.row, after);
+        invalidateDB(db);
+      }
+    });
+  });
+}
 function estimateCardHeight(ctx, isGallery) {
   const v = ctx.v;
   const mode = v.preview ?? (isGallery ? "content" : "none");
@@ -375,7 +476,7 @@ function emptyCardSection(ctx) {
   return div(
     "card-section",
     filteredView(ctx).filters.length || S.query[ctx.b.id] ? div("db-empty-hint", L("\u6CA1\u6709\u7B26\u5408\u5F53\u524D\u7B5B\u9009\u6216\u641C\u7D22\u6761\u4EF6\u7684\u8BB0\u5F55", "No pages match the current filters or search")) : null,
-    !ctx.locked ? btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add(), "card-add") : null
+    !ctx.locked && !ctx.orderLocked ? btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add(), "card-add") : null
   );
 }
 function renderListView(ctx) {
@@ -392,7 +493,7 @@ function renderListView(ctx) {
     if (!closed) {
       const visible = nested ? recordTree(items, (p) => S.collapsed.has(keyFor(p))) : items;
       for (let i = 0; i < visible.length; i++) flat.push({ kind: "row", entry: visible[i], groupKey: key });
-      if (!ctx.locked) flat.push({ kind: "add", groupKey: key });
+      if (!ctx.locked && !ctx.orderLocked) flat.push({ kind: "add", groupKey: key });
     }
   }
   const fullPage = !!(ctx.p.database || ctx.expanded);
@@ -406,16 +507,9 @@ function renderListView(ctx) {
         const contents = div("cards");
         const visible = nested ? recordTree(items, (p) => S.collapsed.has(keyFor(p))) : items;
         for (const entry of visible) contents.append(renderListItemNode(ctx, entry, nested, keyFor, key));
-        if (!ctx.locked) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
+        if (!ctx.locked && !ctx.orderLocked) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
         section.append(contents);
-        if (c && !readOnly.includes(c.type)) dropTarget(ctx, section, (p, e) => {
-          const target = e.target.closest(".record-list");
-          ctx.move(p, key);
-          if (target) {
-            moveTo(db.order, p.id, target.dataset.row, e.clientY > pos(target).top + pos(target).height / 2);
-            invalidateDB(db);
-          }
-        });
+        if (c) groupDropTarget(ctx, section, { c, key, itemSelector: ".record-list" });
       }
       root.append(section);
     }
@@ -441,7 +535,7 @@ function renderListView(ctx) {
       const it = flat[idx];
       if (it.kind === "group") {
         const hdr = groupHeader(ctx, c, it.key, it.items);
-        if (c && !readOnly.includes(c.type)) dropTarget(ctx, hdr, (p) => ctx.move(p, it.key));
+        if (c) groupDropTarget(ctx, hdr, { c, key: it.key });
         return hdr;
       }
       if (it.kind === "add") {
@@ -468,16 +562,9 @@ function renderGalleryView(ctx) {
       if (!closed) {
         const contents = div("cards");
         for (const p of items) contents.append(card(ctx, p, "card"));
-        if (!ctx.locked) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
+        if (!ctx.locked && !ctx.orderLocked) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
         section.append(contents);
-        if (c && !readOnly.includes(c.type)) dropTarget(ctx, section, (p, e) => {
-          const target = e.target.closest(".record-card");
-          ctx.move(p, key);
-          if (target) {
-            moveTo(db.order, p.id, target.dataset.row, e.clientY > pos(target).top + pos(target).height / 2);
-            invalidateDB(db);
-          }
-        });
+        if (c) groupDropTarget(ctx, section, { c, key, itemSelector: ".record-card" });
       }
       root.append(section);
     }
@@ -501,7 +588,7 @@ function renderGalleryView(ctx) {
         for (let i = 0; i < items.length; i += cols) {
           out.push({ kind: "gridRow", items: items.slice(i, i + cols), cols, groupKey: key });
         }
-        if (!ctx.locked) out.push({ kind: "add", groupKey: key });
+        if (!ctx.locked && !ctx.orderLocked) out.push({ kind: "add", groupKey: key });
       }
     }
     return out;
@@ -519,7 +606,7 @@ function renderGalleryView(ctx) {
     const it = flat[idx];
     if (it.kind === "group") {
       const hdr = groupHeader(ctx, c, it.key, it.items);
-      if (c && !readOnly.includes(c.type)) dropTarget(ctx, hdr, (p) => ctx.move(p, it.key));
+      if (c) groupDropTarget(ctx, hdr, { c, key: it.key });
       return hdr;
     }
     if (it.kind === "add") {
@@ -528,14 +615,7 @@ function renderGalleryView(ctx) {
     const rowEl = div("vgallery-row");
     rowEl.style.gridTemplateColumns = "repeat(" + it.cols + ",minmax(0,1fr))";
     for (let j = 0; j < it.items.length; j++) rowEl.append(card(ctx, it.items[j], "card"));
-    if (c && !readOnly.includes(c.type)) dropTarget(ctx, rowEl, (p, e) => {
-      const target = e.target.closest(".record-card");
-      ctx.move(p, it.groupKey);
-      if (target) {
-        moveTo(db.order, p.id, target.dataset.row, e.clientY > pos(target).top + pos(target).height / 2);
-        invalidateDB(db);
-      }
-    });
+    if (c) groupDropTarget(ctx, rowEl, { c, key: it.groupKey, itemSelector: ".record-card" });
     return rowEl;
   };
   const host = new VirtualLayoutHost({
@@ -563,21 +643,17 @@ function renderGalleryView(ctx) {
   });
   return scroller;
 }
-function setBoardSubValue(ctx, p, subCol, subKey) {
-  if (!subCol || readOnly.includes(subCol.type) || subCol.type === "title" || p.locked || S.team?.columnLocked(ctx, subCol)) return;
-  const val = subCol.type === "person" ? subKey ? [String(subKey)] : [] : parseCell(S.doc, subCol, subKey);
-  setCell(S.doc, p, subCol, val);
-}
 function renderBoardColumn(ctx, c, key, items, subCol, subKey) {
-  const { db, v } = ctx;
+  const { v } = ctx;
   const closed = !subCol && c && S.collapsed.has(v.id + ":" + key);
   const section = div("card-section" + (closed ? " folded" : ""));
   const extraProps = subCol && subKey !== void 0 && !readOnly.includes(subCol.type) && subCol.type !== "title" ? { [subCol.id]: subCol.type === "person" ? subKey ? [String(subKey)] : [] : parseCell(S.doc, subCol, subKey) } : void 0;
   if (c && !subCol) section.append(groupHeader(ctx, c, key, items));
   if (!closed) {
+    const boardGroup = { c, key, subCol, subKey };
     const contents = div("cards board-cards-scroll");
     if (items.length <= VIRTUAL_BOARD_THRESHOLD) {
-      for (let i = 0; i < items.length; i++) contents.append(card(ctx, items[i], "card"));
+      for (let i = 0; i < items.length; i++) contents.append(card(ctx, items[i], "card", "", boardGroup));
     } else {
       const gap = 7;
       const estH = estimateCardHeight(ctx, false) + gap;
@@ -595,24 +671,14 @@ function renderBoardColumn(ctx, c, key, items, subCol, subKey) {
         measureDynamic: true,
         fallbackHeight: Math.max(360, (window.innerHeight || 900) - 260),
         scrollKey: "board:" + ctx.b.id + ":" + v.id + ":" + key + ":" + (subKey || ""),
-        renderOne: (idx) => card(ctx, items[idx], "card")
+        renderOne: (idx) => card(ctx, items[idx], "card", "", boardGroup)
       });
     }
     section.append(contents);
-    if (!ctx.locked) {
+    if (!ctx.locked && !ctx.orderLocked) {
       section.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0, ...extraProps ? { props: extraProps } : {} }), "card-add"));
     }
-    const canMovePrimary = c && !readOnly.includes(c.type) && !S.team?.columnLocked(ctx, c);
-    const canMoveSub = subCol && !readOnly.includes(subCol.type) && subCol.type !== "title" && !S.team?.columnLocked(ctx, subCol);
-    if (canMovePrimary || canMoveSub) dropTarget(ctx, section, (p, e) => {
-      const target = e.target.closest(".record-card");
-      if (canMovePrimary) ctx.move(p, key);
-      if (canMoveSub) setBoardSubValue(ctx, p, subCol, subKey || "");
-      if (target) {
-        moveTo(db.order, p.id, target.dataset.row, e.clientY > pos(target).top + pos(target).height / 2);
-        invalidateDB(db);
-      }
-    });
+    groupDropTarget(ctx, section, { c, key, subCol, subKey, itemSelector: ".record-card" });
   }
   return section;
 }
@@ -835,7 +901,7 @@ function calendar(ctx, timeline = false) {
       const key = dayKeys[i];
       const dayNum = key.slice(8);
       const labelText = dayNum === "01" || i === 0 ? key.slice(5) : String(Number(dayNum));
-      axis.append(btn(null, labelText, () => !ctx.locked && ctx.add({ day: key }), "time-day" + (key === todayStr2 ? " current-day" : ""), key));
+      axis.append(btn(null, labelText, () => !ctx.locked && !ctx.orderLocked && ctx.add({ day: key }), "time-day" + (key === todayStr2 ? " current-day" : ""), key));
     }
     if (visibleRows.length <= VIRTUAL_TIMELINE_THRESHOLD && !fullPage) {
       const grid2 = div("timeline-grid");
@@ -866,7 +932,7 @@ function calendar(ctx, timeline = false) {
       });
       root.append(scroller);
     }
-    if (!ctx.locked) root.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ day: first }), "btn subtle"));
+    if (!ctx.locked && !ctx.orderLocked) root.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ day: first }), "btn subtle"));
     return root;
   }
   const grid = div("calendar-grid", weekLabels(weekStart).map((l) => div("calendar-week", l)));
@@ -892,7 +958,7 @@ function calendar(ctx, timeline = false) {
     const here = buckets[idx];
     const cellDiv = div(
       "month-cell" + (other ? " adjacent" : "") + (todayStr === key ? " current-day" : ""),
-      div("date-number", !ctx.locked ? ib("plus", L("\u5728\u6B64\u65E5\u671F\u65B0\u5EFA", "New on this date"), () => ctx.add({ day: key }), "tiny", 15) : null, grow(), span("", d.getDate() === 1 ? L(d.getMonth() + 1 + "\u67081\u65E5", d.toLocaleDateString("en", { month: "short", day: "numeric" })) : d.getDate()))
+      div("date-number", !ctx.locked && !ctx.orderLocked ? ib("plus", L("\u5728\u6B64\u65E5\u671F\u65B0\u5EFA", "New on this date"), () => ctx.add({ day: key }), "tiny", 15) : null, grow(), span("", d.getDate() === 1 ? L(d.getMonth() + 1 + "\u67081\u65E5", d.toLocaleDateString("en", { month: "short", day: "numeric" })) : d.getDate()))
     );
     cellDiv.dataset.day = key;
     for (const entry of here.slice(0, 4)) {
@@ -903,7 +969,7 @@ function calendar(ctx, timeline = false) {
       cellDiv.append(el);
     }
     if (here.length > 4) cellDiv.append(btn(null, "+" + (here.length - 4) + L(" \u6761", " more"), (e, t) => pop(t, here.slice(0, 100).map((x) => item(pageIcon(x.p), title(x.p), () => ctx.open(x.p)))), "btn small subtle"));
-    if (!ctx.locked) cellDiv.ondblclick = (e) => {
+    if (!ctx.locked && !ctx.orderLocked) cellDiv.ondblclick = (e) => {
       if (e.target === cellDiv) ctx.add({ day: key });
     };
     dropTarget(ctx, cellDiv, (p) => setCell(S.doc, p, c, dateShift(cell(S.doc, p, c), key)));
@@ -1284,4 +1350,4 @@ function renderLayout(ctx) {
       return cards(ctx);
   }
 }
-export {destroyLayout, groupLabel, renderLayout}
+export {applyRegroup, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, renderLayout, toastReadOnlyGroup, toastSortOrder}

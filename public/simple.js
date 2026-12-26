@@ -1,10 +1,11 @@
 // Auto-generated from web/simple.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, typing, title, canEditStructure} from './state.js'
 import {col, createDB, row, parseDelimited, delimited, clamp, colors} from './model.js'
-import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText} from './ui.js'
+import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, submenu, closeFlyout, input, note} from './ui.js'
 import {cleanHTML, fillRich, plain, caret, textHTML, colorList} from './rich.js'
-import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis} from './cells.js'
-import {tableEdit, touchMove} from './motion.js'
+import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis, moveAxisBand} from './cells.js'
+import {tableEdit} from './motion.js'
+import {showTableAxis, tableHandles} from './table-drag.js'
 function simpleData(rows = 3, cols = 3) {
   return { cells: Array.from({ length: rows }, () => Array(cols).fill("")), widths: Array(cols).fill(Math.floor(690 / cols)), header: false, first: false };
 }
@@ -88,8 +89,8 @@ function simpleTable(p, b, locked) {
       confirmAction(L("\u5408\u5E76\u5355\u5143\u683C\uFF1F", "Merge cells?"), L("\u5C06\u4FDD\u7559\u5DE6\u4E0A\u89D2\u5355\u5143\u683C\u7684\u5185\u5BB9\uFF0C\u6E05\u7A7A\u5176\u4F59\u6240\u9009\u5355\u5143\u683C\u3002\u53EF\u4EE5\u64A4\u9500\u3002", "Keep the top-left cell and clear the other selected values. You can undo this."), apply, L("\u5408\u5E76", "Merge"));
     }
     const tint = () => {
-      const current = b.cellColors?.[cellKey(r.top, r.left)];
-      const active = multipleCells(r) ? void 0 : { fg: current?.fg || "", bg: current?.bg || "" };
+      const current2 = b.cellColors?.[cellKey(r.top, r.left)];
+      const active = multipleCells(r) ? void 0 : { fg: current2?.fg || "", bg: current2?.bg || "" };
       pop(
         anchor,
         colorList((color, bg) => change(title(p), () => colorCells(b, r, color, bg), true, p), active),
@@ -159,32 +160,55 @@ function simpleTable(p, b, locked) {
       item("trash", L("\u5220\u9664\u8868\u683C", "Delete table"), () => S.removeBlock(p, b), null, "danger")
     ]);
   }
+  const current = () => S.doc?.pages[p.id] === p && p.blocks.includes(b) && !locked && !p.locked && (!S.team || S.team.canEdit(p));
   function axisMenu(target, axis, i) {
-    const row2 = axis === "row";
-    pop(target, [
-      item("plus", row2 ? L("\u5728\u4E0A\u65B9\u63D2\u5165", "Insert above") : L("\u5728\u5DE6\u4FA7\u63D2\u5165", "Insert left"), () => insert(axis, i)),
-      item("plus", row2 ? L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below") : L("\u5728\u53F3\u4FA7\u63D2\u5165", "Insert right"), () => insert(axis, i + 1)),
-      item("duplicate", row2 ? L("\u590D\u5236\u884C", "Duplicate row") : L("\u590D\u5236\u5217", "Duplicate column"), () => insert(axis, i + 1, i)),
-      line(),
-      item("x", L("\u6E05\u7A7A\u5185\u5BB9", "Clear contents"), () => change(title(p), () => {
-        if (row2) b.cells[i].fill("");
-        else b.cells.forEach((a) => a[i] = "");
-      }, true, p)),
-      item("trash", row2 ? L("\u5220\u9664\u884C", "Delete row") : L("\u5220\u9664\u5217", "Delete column"), () => remove(axis, i), null, "danger")
-    ], { width: 180 });
+    if (!current() || !root.isConnected) return;
+    clearHighlight();
+    const row2 = axis === "row", header = row2 ? "header" : "first";
+    const range = row2 ? rectangle(i, 0, i, n - 1) : rectangle(0, i, m - 1, i);
+    const act = (fn) => () => {
+      if (root.isConnected && current()) fn();
+    };
+    const choices = [
+      i === 0 ? toggle(row2 ? L("\u6807\u9898\u884C", "Header row") : L("\u6807\u9898\u5217", "Header column"), b[header], (v) => {
+        dismiss();
+        if (root.isConnected && current()) change(title(p), () => b[header] = v, true, p);
+      }, row2 ? "table" : "panel") : null,
+      submenu("paint", L("\u989C\u8272", "Color"), () => colorList((color, bg) => {
+        if (root.isConnected && current()) change(title(p), () => colorCells(b, range, color, bg), true, p);
+      }), { mobileSheet: true }),
+      item(row2 ? "up" : "insertLeft", row2 ? L("\u5728\u4E0A\u65B9\u63D2\u5165", "Insert above") : L("\u5728\u5DE6\u4FA7\u63D2\u5165", "Insert left"), act(() => insert(axis, i))),
+      item(row2 ? "down" : "insertRight", row2 ? L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below") : L("\u5728\u53F3\u4FA7\u63D2\u5165", "Insert right"), act(() => insert(axis, i + 1))),
+      item("duplicate", row2 ? L("\u590D\u5236\u884C", "Duplicate row") : L("\u590D\u5236\u5217", "Duplicate column"), act(() => insert(axis, i + 1, i))),
+      item("x", L("\u6E05\u7A7A\u5185\u5BB9", "Clear contents"), act(() => clearText(range))),
+      item("trash", row2 ? L("\u5220\u9664\u884C", "Delete row") : L("\u5220\u9664\u5217", "Delete column"), act(() => remove(axis, i)), null, "danger")
+    ].filter(Boolean);
+    const body2 = div("axis-actions", choices);
+    const search = input("", L("\u641C\u7D22\u64CD\u4F5C\u2026", "Search actions\u2026"), (value) => {
+      closeFlyout(false, true);
+      const q = value.trim().toLowerCase();
+      const matches = choices.filter((node) => node.textContent.toLowerCase().includes(q));
+      for (const choice of choices) choice.classList.remove("current");
+      if (q) matches[0]?.classList.add("current");
+      body2.replaceChildren(...matches.length ? matches : [note(L("\u6CA1\u6709\u627E\u5230\u64CD\u4F5C", "No matching actions"))]);
+      panel.reposition();
+    }, { autocomplete: "off" });
+    const release = showTableAxis(table, b, target);
+    const panel = pop(
+      target,
+      [div("page-menu-search", search), body2],
+      { width: 238, sheet: true, cls: "axis-menu", focus: matchMedia("(hover:hover)").matches ? search : null, close: release }
+    );
   }
   function handle(axis, i) {
     const el = ib("grip", axis === "row" ? L("\u884C\u64CD\u4F5C", "Row actions") : L("\u5217\u64CD\u4F5C", "Column actions"), (e, t) => axisMenu(t, axis, i), "simple-grip " + axis, 14);
-    el.draggable = true;
-    touchMove(el, root, "simple", () => S.drag = { type: "simple", id: b.id, axis, index: i }, () => S.drag = null, "td[data-at]");
-    el.ondragstart = (e) => {
-      e.stopPropagation();
-      S.drag = { type: "simple", id: b.id, axis, index: i };
-      e.dataTransfer.setData("text/plain", String(i));
-    };
-    el.ondragend = () => {
-      S.drag = null;
-    };
+    el.dataset.track = String(i);
+    el.setAttribute("aria-description", axis === "col" ? L("\u7B2C " + (i + 1) + " \u5217\uFF0C\u62D6\u52A8\u8C03\u6574\u987A\u5E8F", "Column " + (i + 1) + ", drag to reorder") : L("\u7B2C " + (i + 1) + " \u884C\uFF0C\u62D6\u52A8\u8C03\u6574\u987A\u5E8F", "Row " + (i + 1) + ", drag to reorder"));
+    el.classList.add("touch-grip");
+    el.setAttribute("aria-haspopup", "dialog");
+    el.setAttribute("aria-expanded", "false");
+    el.draggable = false;
+    el.oncontextmenu = stop;
     return el;
   }
   function key(event, y, x, el) {
@@ -336,21 +360,6 @@ function simpleTable(p, b, locked) {
           }, () => change(title(p), () => b.widths[col2] = next, false, p));
         };
         td.append(grip);
-        td.ondragover = (e) => {
-          if (S.drag?.type === "simple" && S.drag.id === b.id) {
-            stop(e);
-            td.classList.add("drop-over");
-          }
-        };
-        td.ondragleave = () => td.classList.remove("drop-over");
-        td.ondrop = (e) => {
-          const d = S.drag;
-          if (d?.type !== "simple" || d.id !== b.id) return;
-          stop(e);
-          S.drag = null;
-          const dest = d.axis === "row" ? y : x;
-          if (d.index !== dest) tableEdit(root, d.axis, "move", dest, d.index, () => change(title(p), () => transformAxis(b, d.axis, "move", dest, d.index), true, p));
-        };
       }
       tr.append(td);
     });
@@ -364,6 +373,12 @@ function simpleTable(p, b, locked) {
     !locked ? ib("plus", L("\u6DFB\u52A0\u884C", "Add row"), () => insert("row", m), "simple-add-row", 14) : null
   ));
   if (!locked) root.append(ib("more", L("\u8868\u683C\u9009\u9879", "Table options"), (e, t) => tools(t), "simple-tools", 16));
+  if (!locked) tableHandles(root, table, b, {
+    current: () => current() && !isModal() && !hasPop() && !root.closest(".leaving,[inert]"),
+    move(axis, from, end2, to) {
+      tableEdit(root, axis, "move", to, from, () => change(title(p), () => moveAxisBand(b, axis, from, end2, to), true, p), end2 - from + 1);
+    }
+  });
   return root;
 }
 export {simpleData, simpleTable}

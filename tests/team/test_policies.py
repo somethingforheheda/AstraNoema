@@ -879,3 +879,136 @@ def test_editor_removing_an_incomplete_table_must_keep_the_source_and_hidden_row
     # The previous author matters, even for an identical block.
     commit(owner, post(owner, "sync"), {pid: pruned})
     commit(editor, post(editor, "sync"), {pid: page}, status=403)
+
+
+def linked_drag_fixture(server):
+    app, owner, _ = server
+    editor = add(app, owner, "linked-editor")
+    user = post(editor, "me")["user"]["id"]
+    source, did, a, b = group_db(owner, user)
+    state = post(owner, "sync")
+    pages = state["doc"]["pages"]
+    view = dict(pages[source]["blocks"][-1]["views"][0], id=uid(), group="body")
+    host = make_page("Dashboard")
+    host["blocks"] = [make_block("database", db=did, linked=True, views=[view])]
+    pages[b]["props"]["body"] = "Done"
+    commit(owner, state, {host["id"]: host, b: pages[b]})
+    return owner, editor, user, host["id"], source, did, a, b
+
+
+def test_linked_record_drag_does_not_write_the_view_host(server):
+    owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
+    for host_role, db_role in [(1, 3), (2, 4), (1, 5)]:
+        post(owner, "grant", page=host, target=user, role=host_role)
+        post(owner, "grant", page=source, target=user, role=db_role)
+        state = post(editor, "sync")
+        pages = state["doc"]["pages"]
+        table = state["doc"]["dbs"][did]
+        assert state["dbRoles"][did] == db_role and state["roles"][host] == host_role
+        assert pages[host]["locked"] and pages[host]["blocks"][0]["db"] == did
+        assert table["order"] == [a, b]
+        reverse = dict(table, order=[b, a])
+        # Marking the host as updated rejects even a valid change of order.
+        touched = dict(pages[host], updated=pages[host]["updated"] + 1)
+        commit(editor, state, {host: touched}, {did: reverse}, status=403)
+        assert post(owner, "sync")["doc"]["dbs"][did]["order"] == [a, b]
+        commit(editor, state, dbs={did: reverse})
+        moved = post(editor, "sync")
+        assert moved["doc"]["dbs"][did]["order"] == [b, a]
+        # Dragging back across a group boundary changes the record and the order together.
+        row = moved["doc"]["pages"][a]
+        group = "Open" if row["props"]["body"] == "Done" else "Done"
+        commit(editor, moved, {a: dict(row, props=dict(row["props"], body=group))}, {did: table})
+        after = post(editor, "sync")
+        assert after["doc"]["dbs"][did]["order"] == [a, b]
+        assert after["doc"]["pages"][a]["props"]["body"] == group
+        for pid in (host, source, b):
+            assert after["versions"]["pages"][pid] == state["versions"]["pages"][pid]
+
+
+def test_linked_record_drag_respects_database_and_field_permissions(server):
+    owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
+    post(owner, "grant", page=host, target=user, role=4)
+    post(owner, "grant", page=source, target=user, role=2)
+    state = post(editor, "sync")
+    reverse = dict(state["doc"]["dbs"][did], order=[b, a])
+    commit(editor, state, dbs={did: reverse}, status=403)
+
+    post(owner, "grant", page=source, target=user, role=4)
+    post(owner, "rules", page=source, db=did, rules={"columns": {"body": {"default": 1}}})
+    state = post(editor, "sync")
+    assert "body" in state["readOnly"][did]
+    row = state["doc"]["pages"][a]
+    regroup = dict(row, props=dict(row["props"], body="Done"))
+    commit(editor, state, {a: regroup}, {did: reverse}, status=403)
+    saved = post(owner, "sync")["doc"]
+    assert saved["dbs"][did]["order"] == [a, b] and saved["pages"][a] == row
+    commit(editor, state, dbs={did: reverse})
+    state = post(owner, "sync")
+    assert state["doc"]["dbs"][did]["order"] == [b, a]
+    commit(owner, state, dbs={did: dict(state["doc"]["dbs"][did], locked=True)})
+    state = post(editor, "sync")
+    commit(editor, state, dbs={did: dict(state["doc"]["dbs"][did], order=[a, b])}, status=403)
+    assert post(owner, "sync")["doc"]["dbs"][did]["order"] == [b, a]
+
+
+def test_content_host_skips_only_updated_and_cannot_change_view(server):
+    owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
+    post(owner, "grant", page=host, target=user, role=3)
+    post(owner, "grant", page=source, target=user, role=3)
+    state = post(editor, "sync")
+    host_page = state["doc"]["pages"][host]
+    assert host_page["locked"] and state["doc"]["pages"][source]["locked"]
+    touched = dict(host_page, updated=host_page["updated"] + 1)
+    reverse = dict(state["doc"]["dbs"][did], order=[b, a])
+    commit(editor, state, {host: touched}, {did: reverse})
+    after = post(editor, "sync")
+    assert after["doc"]["dbs"][did]["order"] == [b, a]
+    assert after["versions"]["pages"][host] == state["versions"]["pages"][host]
+    touched["blocks"][0]["views"][0]["name"] = "Renamed"
+    commit(editor, after, {host: touched}, status=403)
+
+
+def test_locked_database_allows_row_only_change_but_locked_record_does_not(server):
+    owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
+    post(owner, "grant", page=host, target=user, role=1)
+    post(owner, "grant", page=source, target=user, role=4)
+    state = post(owner, "sync")
+    commit(owner, state, dbs={did: dict(state["doc"]["dbs"][did], locked=True)})
+    state = post(editor, "sync")
+    row = state["doc"]["pages"][a]
+    regroup = dict(row, props=dict(row["props"], body="Done"))
+    reverse = dict(state["doc"]["dbs"][did], order=[b, a])
+    commit(editor, state, {a: regroup}, {did: reverse}, status=403)
+    saved = post(owner, "sync")["doc"]
+    assert saved["dbs"][did]["order"] == [a, b] and saved["pages"][a] == row
+    commit(editor, state, {a: regroup})
+    state = post(owner, "sync")
+    assert state["doc"]["pages"][a]["props"]["body"] == "Done"
+    commit(owner, state, {a: dict(state["doc"]["pages"][a], locked=True)},
+           {did: dict(state["doc"]["dbs"][did], locked=False)})
+    state = post(editor, "sync")
+    row = state["doc"]["pages"][a]
+    reverse = dict(state["doc"]["dbs"][did], order=[b, a])
+    commit(editor, state, {a: dict(row, props=dict(row["props"], body="Open"))}, {did: reverse}, status=403)
+    commit(editor, state, dbs={did: reverse})
+    saved = post(owner, "sync")["doc"]
+    assert saved["dbs"][did]["order"] == [b, a] and saved["pages"][a] == row
+
+
+def test_individual_record_edit_does_not_grant_ordering(server):
+    owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
+    post(owner, "grant", page=host, target=user, role=1)
+    post(owner, "grant", page=source, target=user, role=2)
+    post(owner, "grant", page=a, target=user, role=3)
+    state = post(editor, "sync")
+    assert state["dbRoles"][did] == 2 and state["roles"][a] == 3
+    row = state["doc"]["pages"][a]
+    regroup = dict(row, props=dict(row["props"], body="Done"))
+    reverse = dict(state["doc"]["dbs"][did], order=[b, a])
+    commit(editor, state, {a: regroup}, {did: reverse}, status=403)
+    assert post(owner, "sync")["doc"]["pages"][a] == row
+    commit(editor, state, {a: regroup})
+    saved = post(owner, "sync")["doc"]
+    assert saved["dbs"][did]["order"] == [a, b]
+    assert saved["pages"][a]["props"]["body"] == "Done"

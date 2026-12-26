@@ -3,9 +3,9 @@ import {S, change, typing, title, undo, pageURL} from './state.js'
 import {query, visibleCols, groupBy, groupByNested, column, cell, display, calculate, calculateColumn, getCachedColumnAggregate, setCachedColumnAggregate, tagTypes, col, clamp, parseCell, setCell, parseDelimited, delimited, row, moveTo, copyPage, clone, trashPage, seedForView, readOnly, matches, trashed, recordTree, setRecordParent, ancestors, invalidateDB, consumeCellEdits, needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
 import {$, $$, h, div, span, append, icon, btn, ib, item, label, line, note, pop, pos, dismiss, hasPop, isModal, checkbox, pref, L, toast, copyText, stop, dragResize, fail, rebindMenu, input} from './ui.js'
-import {cellContent, editCell, columnMenu, chooseColumnType, viewChange, typeIcon, calcMenu, aggLabel, formatNumber, rowProperties, fileDrop, uploadCellFiles, uniqueName} from './properties.js'
+import {cellContent, editCell, columnMenu, chooseColumnType, viewChange, recordChange, typeIcon, calcMenu, aggLabel, formatNumber, rowProperties, fileDrop, uploadCellFiles, uniqueName} from './properties.js'
 import {toolbar, settings, setupViews, openSource, renderRules} from './views.js'
-import {renderLayout, groupLabel, destroyLayout} from './layouts.js'
+import {renderLayout, groupLabel, destroyLayout, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {viewBefore, viewAfter, touchMove, markEdge, animateUI, moving} from './motion.js'
 import {attachFilters, filteredView} from './view-filters.js'
 import {AdaptiveVirtualizer, computeColumnMetrics, computeVisibleColumns, toScrollTopForLogical, toVisualTop} from './db-virtual.js'
@@ -121,7 +121,7 @@ function updateSelected(ctx) {
     span("bulk-count", L("\u5DF2\u9009 ", "") + picked.length + L(" \u6761", " selected")),
     editPropBtn,
     copyBtn,
-    ib("duplicate", L("\u590D\u5236\u6240\u9009\u884C", "Duplicate selected"), () => duplicateRows(ctx, picked), "", 16),
+    !ctx.orderLocked ? ib("duplicate", L("\u590D\u5236\u6240\u9009\u884C", "Duplicate selected"), () => duplicateRows(ctx, picked), "", 16) : null,
     trashBtn,
     ib("x", L("\u53D6\u6D88\u9009\u62E9", "Deselect"), () => {
       set.clear();
@@ -130,8 +130,8 @@ function updateSelected(ctx) {
   ));
 }
 function duplicateRows(ctx, rows) {
-  if (ctx.locked) return;
-  viewChange(ctx, () => {
+  if (ctx.locked || ctx.orderLocked) return;
+  recordChange(ctx, null, true, () => {
     const picked = new Set(rows.map((p) => p.id));
     for (const p of rows) {
       if (ancestors(S.doc, p.parent).some((a) => picked.has(a.id))) continue;
@@ -203,20 +203,20 @@ function rowMenu(ctx, p, r) {
     !ctx.locked ? [
       line(),
       item("checkSquare", selected(ctx).has(p.id) ? L("\u53D6\u6D88\u9009\u62E9\u6B64\u884C", "Deselect row") : L("\u9009\u62E9\u8BB0\u5F55", "Select row"), () => ctx.select(p)),
-      item("plus", L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below"), () => ctx.add({ after: p, inline: true })),
+      !ctx.orderLocked ? item("plus", L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below"), () => ctx.add({ after: p, inline: true })) : null,
       subitemTools(ctx, p, r),
-      item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => duplicateRows(ctx, selection)),
+      !ctx.orderLocked ? item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => duplicateRows(ctx, selection)) : null,
       !p.locked && !S.team?.public ? item("trash", L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => removeRows(ctx, selection), null, "danger") : null
     ] : null
   ], { width: 230, sheet: true });
 }
 function addRow(ctx, options = {}) {
-  if (!ctx?.db || ctx.locked) return;
+  if (!ctx?.db || ctx.locked || ctx.orderLocked) return;
   const { db, v } = ctx;
   const template = options.template === null ? null : options.template || S.doc.pages[db.default];
   const seed = seedForView(S.doc, db, filteredView(ctx), options.group, options.day);
   let p;
-  viewChange(ctx, () => {
+  recordChange(ctx, null, true, () => {
     if (template?.template && !template.trash && template.db === db.id && db.templates.includes(template.id)) {
       p = copyPage(S.doc, template, { title: "", template: false, locked: false, props: { ...clone(template.props), ...seed, ...options.props } });
     } else p = row(S.doc, db, options.title || "", { ...seed, ...options.props });
@@ -233,6 +233,7 @@ function addRow(ctx, options = {}) {
     if (!options.keepSearch) delete S.query[ctx.b.id];
     selected(ctx).clear();
   });
+  if (!p || S.doc.pages[p.id] !== p) return;
   if (options.silent) return p;
   if (options.inline && v.layout === "table") {
     const ctrl = controllers.get(ctx.b.id);
@@ -763,10 +764,10 @@ function dragRow(ctx, p, grip, el) {
   };
   grip.ondragend = () => {
     S.drag = null;
-    $$(".drop-before,.drop-after", ctx.root).forEach((x) => x.classList.remove("drop-before", "drop-after"));
+    $$(".drop-before,.drop-after,.drop-over", ctx.root).forEach((x) => x.classList.remove("drop-before", "drop-after", "drop-over"));
   };
 }
-function rowTools(ctx, p, el, groupKey) {
+function rowTools(ctx, p, el, groupKey, subKey) {
   const live = () => contexts.get(ctx.b.id) || ctx;
   const record = () => S.doc.pages[el.dataset.row];
   const add = ib("plus", L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below"), () => {
@@ -778,17 +779,51 @@ function rowTools(ctx, p, el, groupKey) {
   check.addEventListener("click", (e) => live().shiftSelecting = e.shiftKey);
   dragRow(ctx, p, grip, el);
   const accepts = () => S.drag?.type === "dbrow" && S.drag.db === ctx.db.id && !live().locked;
+  const dropInfo = (current, source) => {
+    const key = subKey?.();
+    const subCol = key == null ? null : column(current.db, current.v.subGroup);
+    return groupDropInfo(current, source, column(current.db, current.v.group), groupKey(), subCol, key);
+  };
   const below = (e) => {
     const r = pos(el);
     return e.clientY >= r.top + r.height / 2;
   };
   el.ondragover = (e) => {
     if (!accepts()) return;
+    const current = live(), source = S.doc.pages[S.drag.row];
+    if (!source || source.locked) return;
+    const sec = el.closest(".card-section");
+    if (!e.altKey || current.configLocked || record()?.locked) {
+      const info = dropInfo(current, source);
+      if (info.locked) {
+        stop(e);
+        markEdge(el);
+        el.classList.remove("drop-over");
+        sec?.classList.remove("drop-over");
+        return;
+      }
+      if (info.fixedOrder) {
+        stop(e);
+        markEdge(el);
+        if (sec) {
+          el.classList.remove("drop-over");
+          sec.classList.toggle("drop-over", info.regroup);
+        } else {
+          el.classList.toggle("drop-over", info.regroup);
+        }
+        return;
+      }
+    }
     stop(e);
+    el.classList.remove("drop-over");
+    sec?.classList.remove("drop-over");
     markEdge(el, S.drag.row === el.dataset.row ? null : below(e) ? "after" : "before");
   };
   el.ondragleave = (e) => {
-    if (!el.contains(e.relatedTarget)) markEdge(el);
+    if (!el.contains(e.relatedTarget)) {
+      markEdge(el);
+      el.classList.remove("drop-over");
+    }
   };
   el.ondrop = (e) => {
     if (!accepts()) return;
@@ -797,6 +832,8 @@ function rowTools(ctx, p, el, groupKey) {
     const after = el.classList.contains("drop-after") || !el.classList.contains("drop-before") && below(e);
     S.drag = null;
     markEdge(el);
+    el.classList.remove("drop-over");
+    el.closest(".card-section")?.classList.remove("drop-over");
     if (!source || source.locked || !target || source === target) return;
     if (e.altKey && !current.configLocked && !target.locked) {
       viewChange(current, () => {
@@ -805,25 +842,22 @@ function rowTools(ctx, p, el, groupKey) {
       });
       return;
     }
-    const group = column(current.db, current.v.group), key = groupKey();
-    const regroup = group && key != null && !groupBy(S.doc, [source], group).some(([k]) => k === key);
-    if (regroup && (readOnly.includes(group.type) || group.type === "title" || S.team?.columnLocked(current, group))) return;
-    const sorted = filteredView(current).sorts.length > 0;
-    if (sorted && !regroup) return toast(L("\u8BF7\u5148\u79FB\u9664\u6392\u5E8F\uFF0C\u518D\u624B\u52A8\u8C03\u6574\u884C\u987A\u5E8F\u3002", "Remove sorts before manually reordering."));
-    viewChange(current, () => {
-      if (!sorted) {
+    const info = dropInfo(current, source);
+    if (info.locked) return toastReadOnlyGroup();
+    if (info.fixedOrder && !info.regroup) return toastSortOrder(current);
+    recordChange(current, source, !info.fixedOrder, () => {
+      if (!info.fixedOrder) {
         moveTo(current.db.order, source.id, target.id, after);
         invalidateDB(current.db);
       }
-      if (regroup) moveGroup(current, source, key);
+      applyRegroup(current, source, info);
     });
   };
-  return div("row-tools", add, grip, h("label", "row-selector", check));
+  return div("row-tools", ctx.orderLocked ? null : add, grip, h("label", "row-selector", check));
 }
-function moveGroup(ctx, p, key) {
-  const c = column(ctx.db, ctx.v.group);
-  if (!c || readOnly.includes(c.type) || c.type === "title" || p.locked || S.team?.columnLocked(ctx, c)) return;
-  const val = c.type === "person" ? key ? [String(key)] : [] : parseCell(S.doc, c, key);
+function moveGroup(ctx, p, key, c = column(ctx.db, ctx.v.group)) {
+  if (!c || p.locked || groupLocked(ctx, c) || !isRegroup(p, c, key)) return;
+  const val = c.type === "person" || c.type === "multi" ? key ? [String(key)] : [] : parseCell(S.doc, c, key, { add: false });
   setCell(S.doc, p, c, val);
 }
 function columnAffectsView(ctx, colId) {
@@ -1047,7 +1081,7 @@ class VirtualTableController {
         items.push({ kind: "row", key: "r:" + p.id + ":" + groupKey + (subKey !== void 0 ? ":" + subKey : ""), p, rowNo: rowCounter++, drawnIdx: dIdx, groupKey, subKey, tree: nested ? entry : null });
       }
     };
-    if (!buckets.length && !ctx.locked) items.push({ kind: "add", key: "add" });
+    if (!buckets.length && !ctx.locked && !ctx.orderLocked) items.push({ kind: "add", key: "add" });
     for (const { key, rows, subGroups } of buckets) {
       const closed = prop && S.collapsed.has(v.id + ":" + key);
       if (prop) {
@@ -1064,7 +1098,7 @@ class VirtualTableController {
       } else {
         pushRowList(rows, key);
       }
-      if (!ctx.locked) {
+      if (!ctx.locked && !ctx.orderLocked) {
         if (!db.order.length && !ctx.p.database && !ctx.expanded && !ctx.b.linked && !prop && !S.query[ctx.b.id] && !filteredView(ctx).filters.length) {
           for (let i = 0; i < 3; i++) items.push({ kind: "guide", key: "guide:" + i });
         }
@@ -1370,13 +1404,15 @@ class VirtualTableController {
       }, "btn group-label", "", 14);
       lbl.dataset.groupKey = groupUid;
       lbl.setAttribute("aria-expanded", String(!item2.closed));
-      el2.append(div("group-heading", lbl, !ctx.locked ? ib("plus", L("\u5728\u6B64\u7EC4\u65B0\u5EFA", "New page in group"), () => ctx.add({ group: item2.groupKey, inline: true }), "tiny", 16) : null));
-      if (!ctx.locked && item2.prop && !readOnly.includes(item2.prop.type)) {
+      el2.append(div("group-heading", lbl, !ctx.locked && !ctx.orderLocked ? ib("plus", L("\u5728\u6B64\u7EC4\u65B0\u5EFA", "New page in group"), () => ctx.add({ group: item2.groupKey, inline: true }), "tiny", 16) : null));
+      if (!ctx.locked && item2.prop) {
         el2.ondragover = (e) => {
-          if (S.drag?.type === "dbrow" && S.drag.db === db.id) {
-            stop(e);
-            el2.classList.add("drop-over");
-          }
+          if (S.drag?.type !== "dbrow" || S.drag.db !== db.id) return;
+          const liveCtx = contexts.get(ctx.b.id) || ctx, source = S.doc.pages[S.drag.row];
+          if (!source || source.locked) return;
+          stop(e);
+          const regroup = isRegroup(source, item2.prop, item2.groupKey);
+          el2.classList.toggle("drop-over", regroup && !groupLocked(liveCtx, item2.prop));
         };
         el2.ondragleave = (e) => {
           if (!el2.contains(e.relatedTarget)) el2.classList.remove("drop-over");
@@ -1385,10 +1421,12 @@ class VirtualTableController {
           if (S.drag?.type !== "dbrow" || S.drag.db !== db.id) return;
           stop(e);
           el2.classList.remove("drop-over");
-          const source = S.doc.pages[S.drag.row];
+          const liveCtx = contexts.get(ctx.b.id) || ctx, source = S.doc.pages[S.drag.row];
           S.drag = null;
           if (!source || source.locked) return;
-          viewChange(ctx, () => moveGroup(ctx, source, item2.groupKey));
+          if (!isRegroup(source, item2.prop, item2.groupKey)) return;
+          if (groupLocked(liveCtx, item2.prop)) return toastReadOnlyGroup();
+          recordChange(liveCtx, source, false, () => moveGroup(liveCtx, source, item2.groupKey));
         };
       }
       return { el: el2, itemKey: item2.key, item: item2, colMap: null };
@@ -1478,7 +1516,8 @@ class VirtualTableController {
       const gutter = div("db-v-gutter frozen");
       gutter.style.width = metrics.gutterWidth + "px";
       if (!ctx.locked) {
-        const tools = rowTools(ctx, p, el, () => this.flatItems[Number(el.dataset.flatIdx)]?.groupKey);
+        const liveItem = () => this.flatItems[Number(el.dataset.flatIdx)];
+        const tools = rowTools(ctx, p, el, () => liveItem()?.groupKey, () => liveItem()?.subKey);
         checkEl = $(".row-selector input", tools);
         gutter.append(tools);
       }
@@ -1898,7 +1937,7 @@ function databaseTitle(ctx) {
       if (e.key === "Enter" && !e.isComposing) {
         stop(e);
         name.blur();
-        if (!ctx.locked && !db.order.length) ctx.add({ inline: true });
+        if (!ctx.locked && !ctx.orderLocked && !db.order.length) ctx.add({ inline: true });
       }
     },
     onblur: () => {
@@ -1981,7 +2020,7 @@ function buildContext(p, b, v, db, root, expanded) {
   ctx.open = (record, options = {}) => S.openRow(record, { ctx, mode: v.peek || "side", ...options });
   ctx.add = (options) => addRow(ctx, options);
   ctx.menu = (rec, r) => rowMenu(ctx, rec, r);
-  ctx.move = (rec, k) => moveGroup(ctx, rec, k);
+  ctx.move = (rec, k, c) => moveGroup(ctx, rec, k, c);
   ctx.drag = (rec, t) => dragRow(ctx, rec, t);
   ctx.rowTools = (rec, el, key) => rowTools(ctx, rec, el, () => key);
   ctx.select = (rec) => selectRow(ctx, rec, !selected(ctx).has(rec.id));

@@ -15,6 +15,18 @@ const viewChange = (ctx, fn, why) => change(why || ctx.db.title || title(ctx.p),
   fn();
   if (schema !== JSON.stringify(ctx.db.columns)) invalidateDB(ctx.db, S.doc);
 }, "db:" + ctx.db.id, ctx.p);
+function recordChange(ctx, source, order, fn) {
+  const { db } = ctx;
+  if (ctx.locked || S.doc?.dbs[db.id] !== db || db.trash || S.doc.pages[ctx.p.id] !== ctx.p) return;
+  if (source && (S.doc.pages[source.id] !== source || source.db !== db.id || source.locked || source.trash)) return;
+  if (S.team) {
+    const role = S.team.info.dbRoles[db.id] ?? (S.team.public ? 0 : 5);
+    if (ctx.access !== S.team.access || role < 3 || S.team.role(ctx.p) < 1 || source && !S.team.canEdit(source))
+      return toast(L("\u5F53\u524D\u6743\u9650\u65E0\u6CD5\u4FEE\u6539\u8BB0\u5F55", "You cannot edit this record"));
+    if (order && db.locked && role < 5) return toast(L("\u6570\u636E\u5E93\u5DF2\u9501\u5B9A", "Database is locked"));
+  }
+  change(db.title || title(ctx.p), fn, "db:" + db.id, null);
+}
 function uniqueName(db, desired, ignore) {
   let s = desired, n = 2;
   while (db.columns.some((c) => c !== ignore && c.name === s)) s = desired + " " + n++;
@@ -1352,4 +1364,4 @@ function rowProperties(p, db) {
   if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }
-export {aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, weekLabels}
+export {aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, weekLabels}

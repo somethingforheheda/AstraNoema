@@ -977,7 +977,7 @@ export function toolbar(ctx,inlineTitle=null){
   if(S.query[b.id]==null)actions.append(search)
   if(!p.database)actions.append(ib(ctx.expanded?'minimize':'maximize',ctx.expanded?L('返回页面','Back to page'):L('展开为整页','Expand as full page'),()=>S.expandDB(p,b),'expand-action',17))
   actions.append(ib(ctx.configLocked?'lock':'settings',L('视图设置','View settings'),(e,t)=>settings(ctx,t),'view-settings',18))
-  if(!ctx.locked&&v.layout!=='form'){
+  if(!ctx.locked&&!ctx.orderLocked&&v.layout!=='form'){
     actions.append(div('new-split',btn('plus',L('新建','New'),()=>ctx.add(),'new-record'),ib('down',L('更多新建选项','More add options'),(e,t)=>newOptions(ctx,t),'new-arrow',15)))
   }
   const picker=btn(viewIcon(v),v.name,(e,t)=>mobileViews(ctx,t),'mobile-view')

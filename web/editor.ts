@@ -1182,7 +1182,7 @@ function dragBlock(p,b,el,grip){
 function blockContents(p,b,i,num){
   if(richTypes.includes(b.type))return renderRich(p,b,i,num)
   if(b.type==='divider')return div('divider-block',h('hr'))
-  if(b.type==='table')return simpleTable(p,b,!!p.locked)
+  if(b.type==='table')return simpleTable(p,b,!!readingOnly(p))
   if(b.type==='database')return S.database(p,b)
   if(mediaTypes.includes(b.type))return mediaBlock(p,b,p.locked)
   if(['page','link'].includes(b.type)){

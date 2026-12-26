@@ -602,9 +602,17 @@ class Team extends Sync {
   }
   configureDB(ctx: Data) {
     const role = this.info.dbRoles[ctx.db.id] ?? 5
-    if (role === 3 && !ctx.db.locked) ctx.locked = false
+    // Read-only hosts are projected with locked=true. A linked view stores
+    // its layout on the host, but its rows and manual order at the source.
+    const hostReadOnly = ctx.b?.linked && this.role(ctx.p) < 4
     if (role < 3) ctx.locked = true
-    if (role < 4 || this.public || this.info.schemaLocked[ctx.db.id]) ctx.configLocked = true
+    else if (hostReadOnly || role === 3) {
+      const source = S.doc.pages[ctx.db.page]
+      ctx.locked = !!source?.locked && this.role(source) >= 4
+    }
+    // A database lock can protect order without locking editable records.
+    ctx.orderLocked = !!ctx.db.locked && role < 5
+    if (hostReadOnly || role < 4 || this.public || this.info.schemaLocked[ctx.db.id]) ctx.configLocked = true
   }
   columnLocked(ctx: Data, c: Data) {
     return !!this.info.readOnly[ctx.db.id]?.includes(c.id)

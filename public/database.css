@@ -352,7 +352,7 @@
   .data-form{padding:12px}.add-view{opacity:1}
 }
 @media (max-width:560px){.rule{grid-template-columns:41px minmax(0,1fr) minmax(0,1fr) 21px}.rule>*:nth-child(4):not(.icon-btn){grid-column:2/4;grid-row:2}.rule>.icon-btn{grid-column:4;grid-row:1}.date-pop input,.cell-input{font-size:16px}.rule .input,.rule .stack{min-width:0;max-width:100%}.nested-rules{padding:5px}}
-@media(hover:none){.row-tools,.add-view,.db-name-more,.simple-grip{opacity:1}.open-row{display:none!important}.col-resize{width:10px}}
+@media(hover:none){.row-tools,.add-view,.db-name-more{opacity:1}.open-row{display:none!important}.col-resize{width:10px}}
 @media print{.db-canvas,.db-grid,.database,.b-database{overflow:visible!important;max-width:none!important;width:100%!important}.row-tools,.open-row,.add-row,.col-resize,.db-tail,.db-name-more,.card-actions{display:none!important}.grid-line{display:flex;min-width:0;break-inside:avoid}.db-cell,.head-cell{flex:1;white-space:normal;overflow-wrap:anywhere;padding:3px;font-size:10px}.cell-text{white-space:normal}.db-segment{width:100%}}
 
 .record-card .card-fields .cell-text{white-space:normal;overflow-wrap:anywhere}.db-grid,.head-name{font-weight:460}.db-cell.type-title{font-weight:570}.b-database{--overshoot:max(0px,calc((100cqw - var(--measure))/2 - 18px))}

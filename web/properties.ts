@@ -15,6 +15,22 @@ export const viewChange=(ctx: any, fn: any, why?: any)=>change(why||ctx.db.title
   fn()
   if(schema!==JSON.stringify(ctx.db.columns))invalidateDB(ctx.db,S.doc)
 },'db:'+ctx.db.id,ctx.p)
+// Only use for edits whose target is the source database or one of its
+// records. View configuration still goes through viewChange and the host.
+export function recordChange(ctx,source,order,fn){
+  const {db}=ctx
+  if(ctx.locked||S.doc?.dbs[db.id]!==db||db.trash||S.doc.pages[ctx.p.id]!==ctx.p)return
+  if(source&&(S.doc.pages[source.id]!==source||source.db!==db.id||source.locked||source.trash))return
+  if(S.team){
+    const role=S.team.info.dbRoles[db.id]??(S.team.public?0:5)
+    if(ctx.access!==S.team.access||role<3||S.team.role(ctx.p)<1||source&&!S.team.canEdit(source))
+      return toast(L('当前权限无法修改记录','You cannot edit this record'))
+    if(order&&db.locked&&role<5)return toast(L('数据库已锁定','Database is locked'))
+  }
+  // Passing the host as the write target stamps its updated time even if
+  // only a source record changed. The normal diff, undo and server checks stay in force.
+  change(db.title||title(ctx.p),fn,'db:'+db.id,null)
+}
 export function uniqueName(db: any, desired: any, ignore?: any){
   let s=desired,n=2
   while(db.columns.some(c=>c!==ignore&&c.name===s))s=desired+' '+n++

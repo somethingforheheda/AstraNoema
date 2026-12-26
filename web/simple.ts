@@ -1,9 +1,10 @@
 import {S,change,typing,title,canEditStructure} from './state.js'
 import {col,createDB,row,parseDelimited,delimited,clamp,colors} from './model.js'
-import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss} from './ui.js'
+import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,submenu,closeFlyout,input,note} from './ui.js'
 import {cleanHTML,fillRich,plain,caret,textHTML,colorList} from './rich.js'
-import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis} from './cells.js'
-import {tableEdit,touchMove} from './motion.js'
+import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand} from './cells.js'
+import {tableEdit} from './motion.js'
+import {showTableAxis,tableHandles} from './table-drag.js'
 export function simpleData(rows=3,cols=3){
   return {cells:Array.from({length:rows},()=>Array(cols).fill('')),widths:Array(cols).fill(Math.floor(690/cols)),header:false,first:false}
 }
@@ -130,20 +131,50 @@ export function simpleTable(p,b,locked){
       item('duplicate',L('创建副本','Duplicate'),()=>S.duplicateBlock(p,b)),
       item('trash',L('删除表格','Delete table'),()=>S.removeBlock(p,b),null,'danger')])
   }
+  const current=()=>S.doc?.pages[p.id]===p&&p.blocks.includes(b)&&!locked&&!p.locked&&(!S.team||S.team.canEdit(p))
   function axisMenu(target,axis,i){
-    const row=axis==='row'
-    pop(target,[item('plus',row?L('在上方插入','Insert above'):L('在左侧插入','Insert left'),()=>insert(axis,i)),
-      item('plus',row?L('在下方插入','Insert below'):L('在右侧插入','Insert right'),()=>insert(axis,i+1)),
-      item('duplicate',row?L('复制行','Duplicate row'):L('复制列','Duplicate column'),()=>insert(axis,i+1,i)),
-      line(),item('x',L('清空内容','Clear contents'),()=>change(title(p),()=>{if(row)b.cells[i].fill('');else b.cells.forEach(a=>a[i]='')},true,p)),
-      item('trash',row?L('删除行','Delete row'):L('删除列','Delete column'),()=>remove(axis,i),null,'danger')],{width:180})
+    if(!current()||!root.isConnected)return
+    clearHighlight()
+    const row=axis==='row',header=row?'header':'first'
+    const range=row?rectangle(i,0,i,n-1):rectangle(0,i,m-1,i)
+    const act=fn=>()=>{if(root.isConnected&&current())fn()}
+    const choices=[
+      i===0?toggle(row?L('标题行','Header row'):L('标题列','Header column'),b[header],v=>{
+        dismiss()
+        if(root.isConnected&&current())change(title(p),()=>b[header]=v,true,p)
+      },row?'table':'panel'):null,
+      submenu('paint',L('颜色','Color'),()=>colorList((color,bg)=>{
+        if(root.isConnected&&current())change(title(p),()=>colorCells(b,range,color,bg),true,p)
+      }),{mobileSheet:true}),
+      item(row?'up':'insertLeft',row?L('在上方插入','Insert above'):L('在左侧插入','Insert left'),act(()=>insert(axis,i))),
+      item(row?'down':'insertRight',row?L('在下方插入','Insert below'):L('在右侧插入','Insert right'),act(()=>insert(axis,i+1))),
+      item('duplicate',row?L('复制行','Duplicate row'):L('复制列','Duplicate column'),act(()=>insert(axis,i+1,i))),
+      item('x',L('清空内容','Clear contents'),act(()=>clearText(range))),
+      item('trash',row?L('删除行','Delete row'):L('删除列','Delete column'),act(()=>remove(axis,i)),null,'danger')
+    ].filter(Boolean)
+    const body=div('axis-actions',choices)
+    const search=input('',L('搜索操作…','Search actions…'),value=>{
+      closeFlyout(false,true)
+      const q=value.trim().toLowerCase()
+      const matches=choices.filter(node=>node.textContent.toLowerCase().includes(q))
+      for(const choice of choices)choice.classList.remove('current')
+      if(q)matches[0]?.classList.add('current')
+      body.replaceChildren(...(matches.length?matches:[note(L('没有找到操作','No matching actions'))]))
+      panel.reposition()
+    },{autocomplete:'off'})
+    const release=showTableAxis(table,b,target)
+    const panel=pop(target,[div('page-menu-search',search),body],
+      {width:238,sheet:true,cls:'axis-menu',focus:matchMedia('(hover:hover)').matches?search:null,close:release})
   }
   function handle(axis,i){
     const el=ib('grip',axis==='row'?L('行操作','Row actions'):L('列操作','Column actions'),(e,t)=>axisMenu(t,axis,i),'simple-grip '+axis,14)
-    el.draggable=true
-    touchMove(el,root,'simple',()=>S.drag={type:'simple',id:b.id,axis,index:i},()=>S.drag=null,'td[data-at]')
-    el.ondragstart=e=>{e.stopPropagation();S.drag={type:'simple',id:b.id,axis,index:i};e.dataTransfer.setData('text/plain',String(i))}
-    el.ondragend=()=>{S.drag=null}
+    el.dataset.track=String(i)
+    el.setAttribute('aria-description',axis==='col'?L('第 '+(i+1)+' 列，拖动调整顺序','Column '+(i+1)+', drag to reorder'):L('第 '+(i+1)+' 行，拖动调整顺序','Row '+(i+1)+', drag to reorder'))
+    el.classList.add('touch-grip')
+    el.setAttribute('aria-haspopup','dialog')
+    el.setAttribute('aria-expanded','false')
+    el.draggable=false
+    el.oncontextmenu=stop
     return el
   }
   function key(event,y,x,el){
@@ -252,15 +283,6 @@ export function simpleTable(p,b,locked){
           },()=>change(title(p),()=>b.widths[col]=next,false,p))
         }
         td.append(grip)
-        td.ondragover=e=>{if(S.drag?.type==='simple'&&S.drag.id===b.id){stop(e);td.classList.add('drop-over')}}
-        td.ondragleave=()=>td.classList.remove('drop-over')
-        td.ondrop=e=>{
-          const d=S.drag
-          if(d?.type!=='simple'||d.id!==b.id)return
-          stop(e);S.drag=null
-          const dest=d.axis==='row'?y:x
-          if(d.index!==dest)tableEdit(root,d.axis,'move',dest,d.index,()=>change(title(p),()=>transformAxis(b,d.axis,'move',dest,d.index),true,p))
-        }
       }
       tr.append(td)
     })
@@ -270,5 +292,11 @@ export function simpleTable(p,b,locked){
   root.append(div('simple-inner',table,!locked?ib('plus',L('添加列','Add column'),()=>insert('col',n),'simple-add-col',14):null,
     !locked?ib('plus',L('添加行','Add row'),()=>insert('row',m),'simple-add-row',14):null))
   if(!locked)root.append(ib('more',L('表格选项','Table options'),(e,t)=>tools(t),'simple-tools',16))
+  if(!locked)tableHandles(root,table,b,{
+    current:()=>current()&&!isModal()&&!hasPop()&&!root.closest('.leaving,[inert]'),
+    move(axis,from,end,to){
+      tableEdit(root,axis,'move',to,from,()=>change(title(p),()=>moveAxisBand(b,axis,from,end,to),true,p),end-from+1)
+    }
+  })
   return root
 }

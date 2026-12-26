@@ -56,18 +56,50 @@ export function colorCells(b,box,color,bg=false){
     else (b.cellColors[key]??={})[bg?'bg':'fg']=color
   })
 }
-// Apply the same coordinate transformation to cells, colors, widths and ranges.
+const axisLength=(b,axis)=>axis==='row'?b.cells.length:b.cells[0].length
+// A span ties all indices it covers together, even if the next span is in a different column or row.
+export function axisPlan(b,axis): Array<{start:number,end:number}>{
+  const row=axis==='row',ends=Array.from({length:axisLength(b,axis)},(_,i)=>i)
+  for(const span of b.merges||[]){
+    const start=row?span.top:span.left
+    ends[start]=Math.max(ends[start],row?span.bottom:span.right)
+  }
+  const plan=[]
+  let start=0,end=0
+  for(let i=0;i<ends.length;i++){
+    end=Math.max(end,ends[i])
+    if(i===end){plan.push({start,end});start=i+1}
+  }
+  return plan
+}
+// Source endpoints are inclusive. The destination is the first index after removal.
+export function moveAxisBand(b,axis,fromStart,fromEnd,destStart){
+  if((axis!=='row'&&axis!=='col')||![fromStart,fromEnd,destStart].every(Number.isSafeInteger))return false
+  const length=axisLength(b,axis),count=fromEnd-fromStart+1
+  if(fromStart<0||count<1||fromEnd>=length||destStart<0||destStart>length-count||destStart===fromStart)return false
+  const plan=axisPlan(b,axis)
+  const boundary=i=>i===length||plan.some(group=>group.start===i)
+  const before=destStart>fromStart?destStart+count:destStart
+  if(!boundary(fromStart)||!boundary(fromEnd+1)||!boundary(before))return false
+  editAxis(b,axis,'move',destStart,fromStart,count)
+  return true
+}
 export function transformAxis(b,axis,action,index,from=-1){
+  editAxis(b,axis,action,index,from,1)
+}
+// Apply the same coordinate transformation to cells, colors, widths and ranges.
+function editAxis(b,axis,action,index,from,count){
   const row=axis==='row',lo=row?'top':'left',hi=row?'bottom':'right'
-  const m=b.cells.length,n=b.cells[0].length,length=row?m:n
-  const indices=Array.from({length},(_,i)=>i)
+  const n=b.cells[0].length,length=axisLength(b,axis)
+  let indices=Array.from({length},(_,i)=>i)
   const duplicate=action==='insert'&&from>=0
   if(action==='insert')indices.splice(index,0,-1)
   else if(action==='delete'){
     if(length<=1)throw Error('表格至少保留一个单元格')
     indices.splice(index,1)
   }else if(action==='move'){
-    indices.splice(index,0,indices.splice(from,1)[0])
+    const moved=indices.splice(from,count)
+    indices=indices.slice(0,index).concat(moved,indices.slice(index))
   }else throw Error('未知表格操作')
   const map=Array(length).fill(-1)
   indices.forEach((old,i)=>{if(old>=0)map[old]=i})

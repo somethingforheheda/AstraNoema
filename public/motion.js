@@ -940,11 +940,10 @@ function touchMove(handle, source, kind, start, stop, selector, menu) {
     if (mark !== next) clear();
     last = hit;
     if (!next || next === source || !next.isConnected || next.closest(".leaving")) return;
-    if (kind === "simple" && next.closest(".simple-table") !== source) return;
     if (kind === "block" && next.closest("[data-doc]") !== source.closest("[data-doc]")) return;
     if (kind !== "block" && next.closest(".database") !== source.closest(".database")) return;
     mark = next;
-    if (kind === "card" || kind === "simple") mark.classList.add("drop-over");
+    if (kind === "card") mark.classList.add("drop-over");
     else {
       const r = mark.getBoundingClientRect();
       const before = e.clientY < r.top + r.height / 2;
@@ -980,16 +979,18 @@ function touchMove(handle, source, kind, start, stop, selector, menu) {
     return dragged;
   }, release, finish, menu);
 }
-function tableEdit(root, axis, action, index, from, apply) {
-  const area = root.closest("[data-doc]");
-  if (!area || !moving()) return apply();
-  const host = root.closest("[data-bid]"), id = host?.dataset.bid;
-  const container = area.closest(".scroller");
-  if (!id || !container || root.querySelectorAll("td").length > 500) return apply();
-  const cells = positions(root, "td[data-at]", "at");
+function tableEdit(root, axis, action, index, from, apply, count = 1) {
+  const container = root.closest(".scroller") || root.closest("[data-doc]");
+  const id = root.closest("[data-bid]")?.dataset.bid;
+  if (!container || !id) return apply();
+  const scrollX = root.scrollLeft;
+  const cells = moving() && root.querySelectorAll("td").length <= 500 ? positions(root, "td[data-at]", "at") : null;
   apply();
   const target = [...container.querySelectorAll(".block[data-bid]")].find((el) => el.dataset.bid === id);
-  if (!target || !cells) return;
+  if (!target) return;
+  const table = target.querySelector(".simple-table");
+  if (table && scrollX) table.scrollLeft = scrollX;
+  if (!cells) return;
   const mapped = /* @__PURE__ */ new Map();
   for (const [key, data] of cells) {
     let [y, x] = key.split(":").map(Number);
@@ -998,9 +999,9 @@ function tableEdit(root, axis, action, index, from, apply) {
     if (action === "insert" && i >= index) i++;
     else if (action === "delete" && i > index) i--;
     else if (action === "move") {
-      if (i === from) i = index;
-      else if (i > from && i <= index) i--;
-      else if (i >= index && i < from) i++;
+      if (i >= from && i < from + count) i = index + (i - from);
+      else if (i >= from + count && i < index + count) i -= count;
+      else if (i >= index && i < from) i += count;
     }
     mapped.set(axis === "row" ? i + ":" + x : y + ":" + i, data);
   }
