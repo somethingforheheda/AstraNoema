@@ -552,7 +552,44 @@ export function sizeText(n){
 }
 let tipTimer,tipNode
 function hideTip(){clearTimeout(tipTimer);$('#tooltip').hidden=true;tipNode=null}
+// While a candidate window is open, navigation/commit keys belong to the IME.
+// Some engines send the commit Enter after compositionend with only code 229.
+let imeTarget:EventTarget|null=null,imeId=0
+export const isComposingInput=(target?:EventTarget)=>!!imeTarget&&(!target||imeTarget===target)
+export const inputSession=(target:EventTarget)=>isComposingInput(target)?imeId:0
+export function bindComposition(root:Window){
+  let watcher:MutationObserver|undefined
+  const finish=(target:EventTarget)=>{
+    if(!target||target!==imeTarget)return
+    imeTarget=null
+    watcher?.disconnect()
+    watcher=undefined
+    root.dispatchEvent(new Event('ink:composition-finished'))
+  }
+  root.addEventListener('compositionstart',e=>{
+    finish(imeTarget)
+    imeTarget=e.target
+    imeId++
+    // A navigation or a closing overlay can detach an editor without firing
+    // compositionend or blur. Watch only its ancestors while the IME is active.
+    const field=e.target as Node
+    if(field.isConnected){
+      watcher=new MutationObserver(()=>{if(!field.isConnected)finish(field)})
+      for(let node=field.parentNode;node;node=node.parentNode)watcher.observe(node,{childList:true})
+    }
+  },true)
+  for(const name of ['compositionend','focusout']){
+    root.addEventListener(name,e=>finish(e.target),true)
+  }
+  root.addEventListener('keydown',e=>{
+    if(!(e.isComposing||e.keyCode===229||isComposingInput(e.target)))return
+    if(!(e.target as Element)?.closest?.('input,textarea,[contenteditable=true],[contenteditable=plaintext-only]'))return
+    // Suppress app shortcuts, keeping the browser's native composition intact.
+    e.stopPropagation()
+  },true)
+}
 export function initUI(){
+  bindComposition(window)
   initMotion(pref)
   preferences()
   matchMedia('(prefers-color-scheme:dark)').addEventListener('change',preferences)

@@ -276,7 +276,11 @@ function render(mode = true, target) {
     refreshDatabase(mode.db, mode);
     return;
   }
-  const mark = mode === "history" ? editorMark(document.activeElement, true) : void 0;
+  let mark = mode === "history" ? editorMark(document.activeElement, true) : void 0;
+  if (mark && target && mode === "history") {
+    const { from, to } = target;
+    if (to && from && to.page === mark.page && to.bid === mark.bid && to.peek === mark.peek && (to.anchor === to.focus || from.anchor === mark.anchor && from.focus === mark.focus)) mark = to;
+  }
   if (mode === "history") $("#format")?.replaceChildren();
   validPageOrParent();
   const p = page();

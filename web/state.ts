@@ -119,20 +119,33 @@ function applyDeltaEntry(entry){
   }
   return reverse
 }
-function checkpoint(group,deltaHint=null){
+export function historySelection(marks,redo){
+  if(marks)return redo?{from:marks.before,to:marks.after}:{from:marks.after,to:marks.before}
+}
+// Cursor movements and explicit selections start a separate undo group even
+// when both keystrokes are within the normal typing interval.
+export function continuedInput(last,marks,inTime){
+  if(last?.session&&last.session===marks?.session)return true
+  if(!inTime)return false
+  if(!last||!marks)return true
+  const a=last.after,b=marks.before
+  return a.page===b.page&&a.bid===b.bid&&a.peek===b.peek&&a.anchor===b.anchor&&a.focus===b.focus
+}
+function checkpoint(group,deltaHint=null,marks=undefined){
   const now=Date.now()
-  if(!group||group!==groupKey||now-groupTime>1000){
+  const prior=undoStack.at(-1)
+  if(!group||group!==groupKey||!continuedInput(prior?.marks,marks,now-groupTime<=1000)){
     const pageCount=Object.keys(S.doc.pages).length
     if(deltaHint&&pageCount>400){
       undoStack.push(captureDelta(deltaHint.pages,deltaHint.db))
       if(undoStack.length>60)undoStack.splice(0,undoStack.length-60)
     }else{
       const snapshot=JSON.stringify(S.doc)
-      undoStack.push({snapshot,page:S.pageId,peek:S.peekId})
+      undoStack.push({snapshot,page:S.pageId,peek:S.peekId,marks})
       const max=Math.max(3,Math.min(80,Math.floor(36000000/snapshot.length)))
       if(undoStack.length>max)undoStack.splice(0,undoStack.length-max)
     }
-  }
+  }else if(prior?.marks&&marks)prior.marks={...marks,before:prior.marks.before}
   groupKey=group;groupTime=now;redoStack=[]
 }
 function schedule(label){
@@ -149,7 +162,7 @@ function keepDraft(){
   if(Object.keys(S.doc?.pages||{}).length>1000)return
   S.store.draft({base:S.rev,doc:S.doc,label:reason}).catch(()=>{})
 }
-export function change(label: any, fn: () => any, refresh: any = true, p: any = editing(), group: any = '', scope: any = 'workspace'){
+export function change(label: any, fn: () => any, refresh: any = true, p: any = editing(), group: any = '', scope: any = 'workspace', marks?: any){
   if(p?.db&&refresh?.kind!=='cell'){
     const apply=fn,priorTitle=p.title
     fn=()=>{
@@ -157,7 +170,7 @@ export function change(label: any, fn: () => any, refresh: any = true, p: any = 
       if(p.title!==priorTitle)invalidateDB(S.doc.dbs[p.db],S.doc)
     }
   }
-  if(S.team)return S.team.change(label,fn,refresh,p,group,scope)
+  if(S.team)return S.team.change(label,fn,refresh,p,group,scope,marks)
   if(!S.doc||paused)return
   const isCellDelta=Boolean(refresh&&typeof refresh==='object'&&(refresh.delta||refresh.multiDelta)&&Array.isArray(refresh.rows)&&refresh.rows.length>0&&refresh.rows.length<=200)
   const isColWidth=Boolean(refresh&&typeof refresh==='object'&&refresh.type==='db'&&refresh.kind==='col-width')
@@ -180,7 +193,7 @@ export function change(label: any, fn: () => any, refresh: any = true, p: any = 
     dirtyFull=true
     ensureMaterializedBase()
   }
-  checkpoint(group,deltaHint)
+  checkpoint(group,deltaHint,marks)
   try{fn()}catch(err){
     const prior=undoStack.pop()
     if(prior){
@@ -193,8 +206,8 @@ export function change(label: any, fn: () => any, refresh: any = true, p: any = 
   schedule(label)
   if(refresh)S.render(refresh)
 }
-export function typing(p: any, key: any, fn: () => any, scope: any = 'page'){
-  change(title(p),fn,false,p,key,scope)
+export function typing(p: any, key: any, fn: () => any, scope: any = 'page', marks?: any){
+  change(title(p),fn,false,p,key,scope,marks)
 }
 // Upload completion belongs to the original insertion. Keep the current typing
 // group and resolve any snapshots restored by undo/redo while the file was in flight.
@@ -225,7 +238,7 @@ export function undo(redo=false,keyboard=false){
   }else{
     dirtyFull=true
     ensureMaterializedBase()
-    to.push({snapshot:JSON.stringify(S.doc),page:S.pageId,peek:S.peekId})
+    to.push({snapshot:JSON.stringify(S.doc),page:S.pageId,peek:S.peekId,marks:saved.marks})
     S.doc=JSON.parse(saved.snapshot)
   }
   applyUploads(S.doc,finishedUploads)
@@ -234,7 +247,7 @@ export function undo(redo=false,keyboard=false){
   S.rows.clear();S.cell=null;groupKey=''
   if(page())history.replaceState(null,'',locationFor(page()))
   schedule(redo?L('重做','Redo'):L('撤销','Undo'))
-  S.render('history')
+  S.render('history',historySelection(saved.marks,redo))
 }
 async function conflict(){
   const head=await S.store.load()

@@ -1,7 +1,7 @@
 // Auto-generated from web/rich.ts by ops/web-build.ts. Do not edit directly.
 import {S, title} from './state.js'
 import {block, escapeText, safeURL, colors} from './model.js'
-import {$, $$, h, div, span, btn, ib, icon, item, input, grow, pos, pop, dismiss, tip, L, pref, preferences, stop, toast, copyText} from './ui.js'
+import {$, $$, h, div, span, btn, ib, icon, item, input, grow, pos, pop, dismiss, tip, L, pref, preferences, stop, toast, copyText, inputSession} from './ui.js'
 const allowed = /* @__PURE__ */ new Set(["B", "I", "STRONG", "EM", "S", "DEL", "STRIKE", "U", "CODE", "MARK", "A", "SPAN", "BR", "SUB", "SUP", "FONT", "KBD"]);
 const skip = /* @__PURE__ */ new Set(["SCRIPT", "STYLE", "META", "FORM", "BUTTON", "OBJECT", "SVG", "IFRAME", "TEMPLATE", "LINK", "HEAD", "IMG", "VIDEO", "MATH", "NOSCRIPT"]);
 function cleanHTML(html) {
@@ -167,6 +167,22 @@ function offsetOf(el) {
   r.setEnd(s.anchorNode, s.anchorOffset);
   return r.toString().length;
 }
+const clusters = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(void 0, { granularity: "grapheme" }) : null;
+function characterBoundary(text, point, forward = false) {
+  if (point <= 0) return 0;
+  if (point >= text.length) return text.length;
+  if (text.charCodeAt(point - 1) < 128 && text.charCodeAt(point) < 128 && text[point] !== "\n") return point;
+  if (clusters) {
+    const part = clusters.segment(text).containing(point);
+    if (part && part.index !== point) return part.index + (forward ? part.segment.length : 0);
+    return point;
+  }
+  for (const match of text.matchAll(new RegExp("\\r\\n|\\p{Regional_Indicator}{2}|.(?:[\\p{Mark}\\p{Emoji_Modifier}\\u{E0020}-\\u{E007F}]|\\u200D.)*", "gsu"))) {
+    if (match.index >= point) break;
+    if (match.index + match[0].length > point) return match.index + (forward ? match[0].length : 0);
+  }
+  return point;
+}
 function caret(el, offset = "end") {
   if (!el) return;
   el.focus({ preventScroll: true });
@@ -176,7 +192,7 @@ function caret(el, offset = "end") {
   } else if (offset === "end") range.collapse(false);
   else {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let cur, rest = Math.max(0, Number(offset) || 0);
+    let cur, rest = characterBoundary(el.textContent || "", Number(offset) || 0);
     while (cur = walker.nextNode()) {
       if (rest <= cur.length) {
         range.setStart(cur, rest);
@@ -208,13 +224,21 @@ function editableText(root) {
   };
   return { prefix, all: () => prefix(root, root.childNodes.length) };
 }
+function pointOffset(root, node, offset) {
+  const width = (n) => n.nodeType === 3 ? n.length : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n.querySelectorAll?.("br").length || 0);
+  let count = node.nodeType === 3 ? offset : 0;
+  if (node.nodeType !== 3) for (let i = 0; i < offset; i++) count += width(node.childNodes[i]);
+  for (let cursor = node; cursor && cursor !== root; cursor = cursor.parentNode) {
+    for (let prev = cursor.previousSibling; prev; prev = prev.previousSibling) count += width(prev);
+  }
+  return count;
+}
 function editorMark(el = document.activeElement, withText = false) {
   if (!el?.matches?.(".rich[contenteditable],.page-title[contenteditable]") || !el.isContentEditable) return;
   const area = el.closest("[data-doc]");
   const s = getSelection();
   if (!area || !s?.rangeCount || !el.contains(s.anchorNode) || !el.contains(s.focusNode)) return;
-  const text = editableText(el);
-  const anchor = text.prefix(s.anchorNode, s.anchorOffset).length;
+  const anchor = pointOffset(el, s.anchorNode, s.anchorOffset);
   const block2 = el.closest("[data-bid]");
   return {
     page: area.dataset.doc,
@@ -223,9 +247,19 @@ function editorMark(el = document.activeElement, withText = false) {
     previous: block2?.previousElementSibling?.dataset.bid,
     next: block2?.nextElementSibling?.dataset.bid,
     anchor,
-    focus: s.isCollapsed ? anchor : text.prefix(s.focusNode, s.focusOffset).length,
-    text: withText ? text.all() : void 0
+    focus: s.isCollapsed ? anchor : pointOffset(el, s.focusNode, s.focusOffset),
+    anchorRight: s.anchorNode.nodeType === 3 && !s.anchorOffset,
+    focusRight: s.focusNode.nodeType === 3 && !s.focusOffset,
+    text: withText ? editableText(el).all() : void 0
   };
+}
+const beforeTyping = /* @__PURE__ */ new WeakMap();
+function typingMarks(el) {
+  const before = beforeTyping.get(el);
+  beforeTyping.delete(el);
+  if (!before) return;
+  const after = editorMark(el);
+  if (after && before.page === after.page && before.bid === after.bid && before.peek === after.peek) return { before, after, session: inputSession(el) };
 }
 function shiftedPoint(before, after, point) {
   if (before == null || before === after) return Math.min(point, after.length);
@@ -236,12 +270,12 @@ function shiftedPoint(before, after, point) {
   if (point >= before.length - right) return after.length - (before.length - point);
   return left;
 }
-function textPoint(root, at) {
+function textPoint(root, at, right = false) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.nodeType === 3) {
       const value = node.textContent || "";
-      if (at <= value.length) {
+      if (at < value.length || at === value.length && !right) {
         if (at > 0 && /[\uD800-\uDBFF]/.test(value[at - 1]) && /[\uDC00-\uDFFF]/.test(value[at])) at--;
         return [node, at];
       }
@@ -266,8 +300,10 @@ function restoreEditorMark(mark, historyEdit = false) {
   }
   if (!el?.isContentEditable || el.closest('[hidden],[inert],[aria-hidden="true"]')) return;
   const after = editableText(el).all();
-  const point = (n) => textPoint(el, shiftedPoint(mark.text, after, n));
-  const [start, a] = point(mark.anchor), [end, b] = point(mark.focus);
+  const anchor = shiftedPoint(mark.text, after, mark.anchor);
+  const focus = shiftedPoint(mark.text, after, mark.focus);
+  const [start, a] = textPoint(el, characterBoundary(after, anchor, anchor > focus), mark.anchorRight);
+  const [end, b] = textPoint(el, characterBoundary(after, focus, focus > anchor), mark.focusRight);
   el.focus({ preventScroll: true });
   const sel = getSelection();
   if (!sel) return;
@@ -505,6 +541,12 @@ function selectionUI() {
   bar.style.top = (rect.top > 50 ? rect.top - 43 : rect.bottom + 8) + "px";
 }
 function setupRich() {
+  document.addEventListener("beforeinput", (e) => {
+    const before = editorMark(e.target);
+    if (before && !e.defaultPrevented) beforeTyping.set(e.target, before);
+    else beforeTyping.delete(e.target);
+  });
+  document.addEventListener("focusout", (e) => beforeTyping.delete(e.target));
   let timer;
   document.addEventListener("selectionchange", () => {
     clearTimeout(timer);
@@ -546,4 +588,4 @@ function setupRich() {
     }
   });
 }
-export {caret, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, wrapRange}
+export {caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}

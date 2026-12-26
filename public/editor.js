@@ -2,7 +2,7 @@
 import {S, change, typing, title, editing, locationFor, pageURL} from './state.js'
 import {workspaceName, newPage, block, blockTrees, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, ancestors, trashed, copyPage, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, clamp, safeURL, colors} from './model.js'
 import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, submenu, closeFlyout, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, copyText, toast, tip, L, pref, preferences, stop, prettyTime} from './ui.js'
-import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, colorList, linkPrompt, setupRich} from './rich.js'
+import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, colorList, linkPrompt, setupRich, typingMarks} from './rich.js'
 import {simpleTable, simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
 import {setupSelection, removeBlocks} from './blocks.js'
@@ -554,6 +554,7 @@ function singleHeading(text) {
   return match ? { type: "h" + match[1].length, title: match[2] } : null;
 }
 function editInput(e, p, b, el) {
+  const marks = typingMarks(el);
   const html = cleanHTML(el.innerHTML);
   const heading = !e.isComposing && e.inputType === "insertText" && b.type === "text" && !b.html && e.data === el.textContent && !el.children.length && singleHeading(e.data);
   if (heading) {
@@ -564,7 +565,7 @@ function editInput(e, p, b, el) {
     focusBlock(p, b);
     return;
   }
-  typing(p, b.id, () => {
+  if (e.type !== "compositionend" || html !== b.html) typing(p, b.id, () => {
     if (p.notionLayout && b.type === "text" && !b.mediaCaption) {
       const prior = p.blocks[p.blocks.indexOf(b) - 1];
       if (importedCaption(prior, b) === "paragraph") {
@@ -573,7 +574,7 @@ function editInput(e, p, b, el) {
       }
     }
     b.html = html;
-  });
+  }, "page", marks);
   if (e.isComposing || b.type === "code") return;
   if (S.team?.onText(p, b, el)) return;
   const text = el.textContent || "", at = offsetOf(el);
@@ -873,8 +874,8 @@ function editable(p, b, first = false) {
     spellcheck: b.type !== "code",
     dir: "auto",
     oninput: (e) => editInput(e, p, b, el),
-    oncompositionend: () => {
-      if (el.isConnected) editInput({}, p, b, el);
+    oncompositionend: (e) => {
+      if (el.isConnected) editInput(e, p, b, el);
     },
     onkeydown: (e) => blockKey(e, p, b, el),
     onpaste: (e) => pasteBlock(e, p, b, el),
@@ -1304,7 +1305,7 @@ function pageHeader(p, options = {}) {
       typing(p, p.id + "-title", () => {
         p.title = titleEl.textContent.replace(/[\r\n]/g, "");
         if (p.database && S.doc.dbs[p.blocks[0]?.db]) S.doc.dbs[p.blocks[0].db].title = p.title;
-      });
+      }, "page", typingMarks(titleEl));
       $$('[data-page="' + p.id + '"] .page-open>.truncate').forEach((x) => {
         x.textContent = title(p);
         x.parentElement.setAttribute("aria-label", title(p));

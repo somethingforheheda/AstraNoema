@@ -241,7 +241,16 @@ function render(mode: any = true, target?: any){
   if(mode&&typeof mode==='object'&&mode.type==='db'){
     refreshDatabase(mode.db,mode);return
   }
-  const mark=mode==='history'?editorMark(document.activeElement,true):undefined
+  let mark=mode==='history'?editorMark(document.activeElement,true):undefined
+  // A remembered selection belongs only to this editor. A different active
+  // block, another page or an AI prompt must keep its own focus.
+  if(mark&&target&&mode==='history'){
+    const {from,to}=target
+    // If the user deliberately moved the caret after replacing a range,
+    // remap that new caret instead of reselecting text on their behalf.
+    if(to&&from&&to.page===mark.page&&to.bid===mark.bid&&to.peek===mark.peek&&
+      (to.anchor===to.focus||from.anchor===mark.anchor&&from.focus===mark.focus))mark=to
+  }
   if(mode==='history')$('#format')?.replaceChildren()
   validPageOrParent()
   const p=page()

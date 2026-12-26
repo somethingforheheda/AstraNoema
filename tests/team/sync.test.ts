@@ -360,3 +360,43 @@ for (const stored of [true, false]) {
     }
   })
 }
+
+test('typing groups remember both endpoints, split after caret moves and group a long IME session', (t) => {
+  const { team, record } = sample()
+  const start = record.title
+  const calls = []
+  S.render = (mode, selection) => calls.push({ mode, selection })
+  const point = (pos) => ({ page: record.id, bid: '', peek: false, anchor: pos, focus: pos })
+  let clock = Date.now()
+  t.mock.method(Date, 'now', () => clock)
+  const write = (text, a, b, session=0) => {
+    const current = S.doc.pages[record.id]
+    typing(current, record.id + '-title', () => { current.title = text }, 'page',
+      { before: point(a), after: point(b), session })
+  }
+  try {
+    write('等等', 1, 2)
+    write('等等等', 2, 3)
+    write('先等等等', 0, 1)
+    assert.equal(team.undoStack.length, 2)
+    team.undo()
+    assert.equal(S.doc.pages[record.id].title, '等等等')
+    assert.deepEqual(calls.at(-1), { mode: 'history', selection: { from: point(1), to: point(0) } })
+    team.undo()
+    assert.equal(S.doc.pages[record.id].title, start)
+    assert.deepEqual(calls.at(-1).selection, { from: point(3), to: point(1) })
+    team.undo(true)
+    assert.deepEqual(calls.at(-1).selection, { from: point(1), to: point(3) })
+    write('等等等ci', 3, 5, 92)
+    clock += 1800
+    write('等等等词', 3, 4, 92)
+    assert.equal(team.undoStack.length, 2)
+    assert.doesNotMatch(JSON.stringify(team.undoStack.at(-1).b), /"(marks|session|anchor|focus)":/)
+    team.undo()
+    assert.equal(S.doc.pages[record.id].title, '等等等')
+    assert.deepEqual(calls.at(-1).selection, { from: point(4), to: point(3) })
+  } finally {
+    team.ended = true
+    clearTimeout(team.timer)
+  }
+})

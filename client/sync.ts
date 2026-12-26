@@ -1,12 +1,12 @@
 import * as Y from 'yjs'
 import { WorkspaceSearch } from './search'
 import { softUndo } from './changes'
-import { S, editing } from '../public/state.js'
+import { S, editing, continuedInput, historySelection } from '../public/state.js'
 import { NotebookStore, workspaceDelta, mergeChanges } from '../public/storage.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
 import { applyUploads } from '../public/uploads.js'
 import { plain, offsetOf, caret, fillRich } from '../public/rich.js'
-import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, btn, download, isModal, confirmAction } from '../public/ui.js'
+import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar } from '../public/navigation.js'
 import {
   send,
@@ -35,7 +35,8 @@ function shallowDoc(doc: Data) {
 }
 
 const kinds = ['pages', 'dbs'] as const
-type Pack = { a: Data; b: Data; group: string; time: number; ids?: string[] }
+type TypingMarks = { before: Data; after: Data; session?: number }
+type Pack = { a: Data; b: Data; group: string; time: number; ids?: string[]; marks?: TypingMarks }
 
 // Keep a bounded undo entry for changes that explicitly declare their entire
 // write set. A partial list of IDs never implies a workspace reorder.
@@ -179,7 +180,7 @@ export class Sync {
   private paused = false
   private busy?: Promise<void>
   private extra = false
-  private compose = false
+  private get compose(): boolean { return isComposingInput() }
   private focusTimer = 0
   private timer = 0
   private reason = ''
@@ -414,9 +415,7 @@ export class Sync {
     window.addEventListener('pageshow', (e) => {
       if (e.persisted) location.reload()
     })
-    document.addEventListener('compositionstart', () => (this.compose = true))
-    document.addEventListener('compositionend', () => {
-      this.compose = false
+    window.addEventListener('ink:composition-finished', () => {
       setTimeout(() => this.refresh(), 50)
     })
     for (const ev of ['selectionchange', 'focusin', 'focusout', 'input'])
@@ -454,6 +453,7 @@ export class Sync {
     p?: Page,
     group = '',
     scope: 'page' | 'workspace' | { create: string } = 'workspace',
+    marks?: TypingMarks,
   ) {
     if (!S.doc || this.ended || this.paused) return
     if (
@@ -511,13 +511,14 @@ export class Sync {
       } else if (
         group &&
         last?.group === group &&
+        continuedInput(last.marks, marks, at - last.time < 900) &&
         same(last.ids, ids) &&
-        at - last.time < 900 &&
         same(Object.keys(last.b.pages || {}), Object.keys(b.pages || {}))
       ) {
         last.b = b
         last.time = at
-      } else this.undoStack.push({ a, b, group, time: at, ids })
+        if (last.marks && marks) last.marks = { ...marks, before: last.marks.before }
+      } else this.undoStack.push({ a, b, group, time: at, ids, marks })
       if (this.undoStack.length > 70) this.undoStack.shift()
       this.redoStack = []
       if (ids) {
@@ -606,7 +607,7 @@ export class Sync {
       e.group = ''
       this.noteWrite(e.ids)
       this.schedule(redo ? '重做' : '撤销')
-      S.render('history')
+      S.render('history', historySelection(e.marks, redo))
     } catch (err) {
       fail(err)
     }

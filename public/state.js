@@ -156,20 +156,31 @@ function applyDeltaEntry(entry) {
   }
   return reverse;
 }
-function checkpoint(group, deltaHint = null) {
+function historySelection(marks, redo) {
+  if (marks) return redo ? { from: marks.before, to: marks.after } : { from: marks.after, to: marks.before };
+}
+function continuedInput(last, marks, inTime) {
+  if (last?.session && last.session === marks?.session) return true;
+  if (!inTime) return false;
+  if (!last || !marks) return true;
+  const a = last.after, b = marks.before;
+  return a.page === b.page && a.bid === b.bid && a.peek === b.peek && a.anchor === b.anchor && a.focus === b.focus;
+}
+function checkpoint(group, deltaHint = null, marks = void 0) {
   const now = Date.now();
-  if (!group || group !== groupKey || now - groupTime > 1e3) {
+  const prior = undoStack.at(-1);
+  if (!group || group !== groupKey || !continuedInput(prior?.marks, marks, now - groupTime <= 1e3)) {
     const pageCount = Object.keys(S.doc.pages).length;
     if (deltaHint && pageCount > 400) {
       undoStack.push(captureDelta(deltaHint.pages, deltaHint.db));
       if (undoStack.length > 60) undoStack.splice(0, undoStack.length - 60);
     } else {
       const snapshot = JSON.stringify(S.doc);
-      undoStack.push({ snapshot, page: S.pageId, peek: S.peekId });
+      undoStack.push({ snapshot, page: S.pageId, peek: S.peekId, marks });
       const max = Math.max(3, Math.min(80, Math.floor(36e6 / snapshot.length)));
       if (undoStack.length > max) undoStack.splice(0, undoStack.length - max);
     }
-  }
+  } else if (prior?.marks && marks) prior.marks = { ...marks, before: prior.marks.before };
   groupKey = group;
   groupTime = now;
   redoStack = [];
@@ -191,7 +202,7 @@ function keepDraft() {
   S.store.draft({ base: S.rev, doc: S.doc, label: reason }).catch(() => {
   });
 }
-function change(label2, fn, refresh = true, p = editing(), group = "", scope = "workspace") {
+function change(label2, fn, refresh = true, p = editing(), group = "", scope = "workspace", marks) {
   if (p?.db && refresh?.kind !== "cell") {
     const apply = fn, priorTitle = p.title;
     fn = () => {
@@ -199,7 +210,7 @@ function change(label2, fn, refresh = true, p = editing(), group = "", scope = "
       if (p.title !== priorTitle) invalidateDB(S.doc.dbs[p.db], S.doc);
     };
   }
-  if (S.team) return S.team.change(label2, fn, refresh, p, group, scope);
+  if (S.team) return S.team.change(label2, fn, refresh, p, group, scope, marks);
   if (!S.doc || paused) return;
   const isCellDelta = Boolean(refresh && typeof refresh === "object" && (refresh.delta || refresh.multiDelta) && Array.isArray(refresh.rows) && refresh.rows.length > 0 && refresh.rows.length <= 200);
   const isColWidth = Boolean(refresh && typeof refresh === "object" && refresh.type === "db" && refresh.kind === "col-width");
@@ -222,7 +233,7 @@ function change(label2, fn, refresh = true, p = editing(), group = "", scope = "
     dirtyFull = true;
     ensureMaterializedBase();
   }
-  checkpoint(group, deltaHint);
+  checkpoint(group, deltaHint, marks);
   try {
     fn();
   } catch (err) {
@@ -240,8 +251,8 @@ function change(label2, fn, refresh = true, p = editing(), group = "", scope = "
   schedule(label2);
   if (refresh) S.render(refresh);
 }
-function typing(p, key, fn, scope = "page") {
-  change(title(p), fn, false, p, key, scope);
+function typing(p, key, fn, scope = "page", marks) {
+  change(title(p), fn, false, p, key, scope, marks);
 }
 function finishUpload(id, result) {
   finishedUploads.set(id, result);
@@ -270,7 +281,7 @@ function undo(redo = false, keyboard = false) {
   } else {
     dirtyFull = true;
     ensureMaterializedBase();
-    to.push({ snapshot: JSON.stringify(S.doc), page: S.pageId, peek: S.peekId });
+    to.push({ snapshot: JSON.stringify(S.doc), page: S.pageId, peek: S.peekId, marks: saved.marks });
     S.doc = JSON.parse(saved.snapshot);
   }
   applyUploads(S.doc, finishedUploads);
@@ -281,7 +292,7 @@ function undo(redo = false, keyboard = false) {
   groupKey = "";
   if (page()) history.replaceState(null, "", locationFor(page()));
   schedule(redo ? L("\u91CD\u505A", "Redo") : L("\u64A4\u9500", "Undo"));
-  S.render("history");
+  S.render("history", historySelection(saved.marks, redo));
 }
 async function conflict() {
   const head = await S.store.load();
@@ -593,4 +604,4 @@ async function showHistory() {
     fail(err);
   }
 }
-export {S, canRedo, canUndo, change, checkConnection, editing, exportAll, finishUpload, flush, initialize, locationFor, locked, page, pageURL, replaceWorkspace, showHistory, statusText, title, typing, undo}
+export {S, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, showHistory, statusText, title, typing, undo}

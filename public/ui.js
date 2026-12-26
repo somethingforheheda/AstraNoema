@@ -658,7 +658,41 @@ function hideTip() {
   $("#tooltip").hidden = true;
   tipNode = null;
 }
+let imeTarget = null, imeId = 0;
+const isComposingInput = (target) => !!imeTarget && (!target || imeTarget === target);
+const inputSession = (target) => isComposingInput(target) ? imeId : 0;
+function bindComposition(root) {
+  let watcher;
+  const finish = (target) => {
+    if (!target || target !== imeTarget) return;
+    imeTarget = null;
+    watcher?.disconnect();
+    watcher = void 0;
+    root.dispatchEvent(new Event("ink:composition-finished"));
+  };
+  root.addEventListener("compositionstart", (e) => {
+    finish(imeTarget);
+    imeTarget = e.target;
+    imeId++;
+    const field2 = e.target;
+    if (field2.isConnected) {
+      watcher = new MutationObserver(() => {
+        if (!field2.isConnected) finish(field2);
+      });
+      for (let node = field2.parentNode; node; node = node.parentNode) watcher.observe(node, { childList: true });
+    }
+  }, true);
+  for (const name of ["compositionend", "focusout"]) {
+    root.addEventListener(name, (e) => finish(e.target), true);
+  }
+  root.addEventListener("keydown", (e) => {
+    if (!(e.isComposing || e.keyCode === 229 || isComposingInput(e.target))) return;
+    if (!e.target?.closest?.("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
+    e.stopPropagation();
+  }, true);
+}
 function initUI() {
+  bindComposition(window);
   initMotion(pref);
   preferences();
   matchMedia("(prefers-color-scheme:dark)").addEventListener("change", preferences);
@@ -737,4 +771,4 @@ function initUI() {
     }
   });
 }
-export {$, $$, L, append, btn, checkbox, closeFlyout, closeModal, confirmAction, copyText, dismiss, div, download, dragResize, fail, field, fileInput, focusSoon, grow, h, hasPop, ib, icon, initUI, input, isModal, item, label, line, menuKeys, modal, modalHead, note, onBackdrop, pageIcon, pickFiles, pop, pos, pref, preferences, prettyTime, promptText, rebindMenu, select, sizeText, span, stop, submenu, tag, tip, toast, toggle}
+export {$, $$, L, append, bindComposition, btn, checkbox, closeFlyout, closeModal, confirmAction, copyText, dismiss, div, download, dragResize, fail, field, fileInput, focusSoon, grow, h, hasPop, ib, icon, initUI, input, inputSession, isComposingInput, isModal, item, label, line, menuKeys, modal, modalHead, note, onBackdrop, pageIcon, pickFiles, pop, pos, pref, preferences, prettyTime, promptText, rebindMenu, select, sizeText, span, stop, submenu, tag, tip, toast, toggle}

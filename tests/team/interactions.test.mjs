@@ -82,7 +82,9 @@ const app = await build({
   stdin: {
     contents:`export { S } from './public/state.js'
       export { WorkspaceSearch } from './client/search.ts'
-      export { sidebarRange, sidebarShift, searchTerm } from './public/navigation.js'
+      export { sidebarRange, sidebarShift, searchTerm, searchBatch } from './public/navigation.js'
+      export { bindComposition, isComposingInput } from './public/ui.js'
+      export { characterBoundary } from './public/rich.js'
       export { singleHeading } from './public/editor.js'
       export { frozenColumns, cellScrollLeft } from './public/database.js'
       export { computeColumnMetrics } from './public/db-virtual.js'
@@ -93,7 +95,8 @@ const app = await build({
   define: { __BL_SEARCH_MODULE__: '"/search.js"' },
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
-const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,singleHeading,updateCounts,counts,
+const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,bindComposition,isComposingInput,characterBoundary,
+  singleHeading,updateCounts,counts,
   frozenColumns,cellScrollLeft,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
@@ -266,4 +269,87 @@ test('splitter keeps focus and accumulates repeated arrows before the next layou
   assert.equal(prefs.aiPaneWidth,undefined)
   assert.equal(key('ArrowLeft',{isComposing:true}),true)
   pane.dispatchEvent(new Event('bl:closing'))
+})
+
+test('late body matches extend an expanded search without replacing or reordering the selected title', () => {
+  const titles=Array.from({length:182},(_,i)=>({id:'d'+i,title:'项目 '+i,updated:1000-i}))
+  const extra=[{id:'x',title:'别的页面',updated:3000},{id:'y',title:'内容',updated:6000}]
+  const recent=new Map([['d84',0],['y',1],['d120',2]])
+  for(const mode of ['edited','title','recent']){
+    const batch=searchBatch([...extra,...titles],'项目',recent,mode)
+    assert.equal(batch.matches.length,182)
+    const before=batch.matches.slice()
+    const expanded=before[84]
+    const seen=[]
+    batch.appendBody(p=>{seen.push(p.id);return 0})
+    assert.deepEqual(seen,['x','y'])
+    assert.equal(batch.matches.length,184)
+    assert.equal(batch.matches[84],expanded)
+    for(const [i,m] of before.entries())assert.equal(batch.matches[i],m)
+    assert.deepEqual(new Set(batch.matches.slice(-2).map(m=>m.p.id)),new Set(['x','y']))
+    batch.appendBody(()=>assert.fail('one response must not duplicate results'))
+    assert.equal(batch.matches.length,184)
+  }
+})
+test('prefix and substring titles precede recent body matches and unmatched pages stay absent', () => {
+  const pages=[
+    {id:'miss',title:'Miss',updated:9},
+    {id:'partial',title:'Read ABC',updated:6},
+    {id:'body',title:'Monday',updated:8},
+    {id:'exact',title:'Abc',updated:1},
+    {id:'prefix',title:'ABC notes',updated:2},
+  ]
+  const batch=searchBatch(pages,'abc',new Map([['body',0],['exact',1],['partial',2]]),'recent')
+  assert.equal(batch.exact,true)
+  batch.appendBody(p=>p.id==='body'?10:-1)
+  assert.deepEqual(batch.matches.map(m=>[m.p.id,m.at]),[['exact',-1],['prefix',-1],['partial',-1],['body',10]])
+  const all=searchBatch(pages,'',new Map(),'edited')
+  all.appendBody(()=>assert.fail('empty search never looks up body text'))
+  assert.deepEqual(all.matches.map(m=>m.p.id),['miss','body','partial','prefix','exact'])
+})
+
+test('a candidate confirmation cannot reach app commands or cancel native IME input', () => {
+  const listeners={}
+  const box={closest:()=>true}, other={closest:()=>true}, cell={closest:()=>null}
+  let finished=0
+  bindComposition({dispatchEvent(e){assert.equal(e.type,'ink:composition-finished');finished++},addEventListener(name,handler,capture){
+    assert.equal(capture,true)
+    listeners[name]=handler
+  }})
+  function blocked(target,props={}){
+    let stopped=false
+    listeners.keydown({target,key:'Enter',...props,stopPropagation(){stopped=true}})
+    return stopped
+  }
+  assert.equal(blocked(box),false)
+  assert.equal(blocked(box,{isComposing:true}),true)
+  listeners.compositionstart({target:box})
+  assert.equal(isComposingInput(box),true)
+  assert.equal(blocked(box,{key:'Escape'}),true)
+  assert.equal(blocked(other),false)
+  listeners.compositionend({target:box})
+  assert.equal(isComposingInput(box),false)
+  assert.equal(blocked(box,{keyCode:229,isComposing:false}),true)
+  assert.equal(blocked(box),false)
+  listeners.compositionstart({target:box})
+  listeners.focusout({target:box})
+  assert.equal(blocked(box),false)
+  assert.equal(blocked(cell,{keyCode:229}),false)
+  listeners.compositionend({target:box})
+  assert.equal(finished,2)
+})
+
+test('every code unit inside a composite character maps to an intact caret or selection edge', () => {
+  for (const unit of ['👩‍💻','👍🏽','🇨🇳','🧑🏽‍🚀','👨‍👩‍👧‍👦','e\u0301','\r\n','\u2708\ufe0f','1\ufe0f\u20e3']) {
+    const prefix='粗体\n前面 ', text=prefix+unit+' 结尾'
+    const start=prefix.length, end=start+unit.length
+    assert.equal(characterBoundary(text,start,true),start)
+    assert.equal(characterBoundary(text,end),end)
+    for (let i=start+1;i<end;i++) {
+      assert.equal(characterBoundary(text,i),start,unit+' start')
+      assert.equal(characterBoundary(text,i,true),end,unit+' end')
+    }
+  }
+  assert.equal(characterBoundary('好',-2),0)
+  assert.equal(characterBoundary('好',40),1)
 })

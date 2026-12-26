@@ -1,7 +1,7 @@
 import {S,change,typing,title,page,editing,locationFor,pageURL,locked} from './state.js'
 import {workspaceName,newPage,block,blockTrees,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,children,ancestors,trashed,copyPage,movePage,newView,createDB,col,layouts,sourceBlock,dayKey,plusDays,uid,clone,escapeText,clamp,safeURL,moveTo,colors} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,field,select,toggle,label,item,line,note,checkbox,pageIcon,pop,submenu,closeFlyout,hasPop,dismiss,pos,modal,modalHead,closeModal,confirmAction,promptText,copyText,toast,fail,tip,L,pref,preferences,stop,focusSoon,prettyTime} from './ui.js'
-import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,colorList,linkPrompt,setupRich} from './rich.js'
+import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,colorList,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable,simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
 import {setupSelection,removeBlocks} from './blocks.js'
@@ -494,6 +494,7 @@ export function singleHeading(text){
   return match?{type:'h'+match[1].length,title:match[2]}:null
 }
 function editInput(e,p,b,el){
+  const marks=typingMarks(el)
   const html=cleanHTML(el.innerHTML)
   const heading=!e.isComposing&&e.inputType==='insertText'&&b.type==='text'&&!b.html&&
     e.data===el.textContent&&!el.children.length&&singleHeading(e.data)
@@ -502,7 +503,7 @@ function editInput(e,p,b,el){
     focusBlock(p,b)
     return
   }
-  typing(p,b.id,()=>{
+  if(e.type!=='compositionend'||html!==b.html)typing(p,b.id,()=>{
     if(p.notionLayout&&b.type==='text'&&!b.mediaCaption){
       const prior=p.blocks[p.blocks.indexOf(b)-1]
       if(importedCaption(prior,b)==='paragraph'){
@@ -511,7 +512,7 @@ function editInput(e,p,b,el){
       }
     }
     b.html=html
-  })
+  },'page',marks)
   if(e.isComposing||b.type==='code')return
   if(S.team?.onText(p,b,el))return
   const text=el.textContent||'',at=offsetOf(el)
@@ -721,7 +722,7 @@ function editable(p,b,first=false){
   const el=fillRich(h('div',{class:'rich'+(first?' first':'')+(b.checked&&b.type==='todo'?' done':''),
     contenteditable:!p.locked,role:'textbox','aria-multiline':'true','aria-label':placeholder,
     'data-placeholder':p.locked?'':placeholder,spellcheck:b.type!=='code',dir:'auto',
-    oninput:e=>editInput(e,p,b,el),oncompositionend:()=>{if(el.isConnected)editInput({},p,b,el)},
+    oninput:e=>editInput(e,p,b,el),oncompositionend:e=>{if(el.isConnected)editInput(e,p,b,el)},
     onkeydown:e=>blockKey(e,p,b,el),onpaste:e=>pasteBlock(e,p,b,el),onblur:()=>{if(!el.textContent&&el.innerHTML==='<br>')el.replaceChildren()}
   }),b.html)
   return el
@@ -1004,7 +1005,7 @@ export function pageHeader(p,options: any = {}){
       typing(p,p.id+'-title',()=>{
         p.title=titleEl.textContent.replace(/[\r\n]/g,'')
         if(p.database&&S.doc.dbs[p.blocks[0]?.db])S.doc.dbs[p.blocks[0].db].title=p.title
-      })
+      },'page',typingMarks(titleEl))
       $$('[data-page="'+p.id+'"] .page-open>.truncate').forEach(x=>{x.textContent=title(p);x.parentElement.setAttribute('aria-label',title(p))})
       if(p.id===S.pageId){document.title=title(p)+' · '+workspaceName(S.doc);const last=$('.breadcrumb .crumb:last-child .truncate');if(last){last.textContent=title(p);last.parentElement.setAttribute('aria-label',title(p))}}
     },onblur:()=>{if(!titleEl.textContent)titleEl.replaceChildren()},

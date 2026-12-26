@@ -2,7 +2,7 @@ import {S,change,undo,canUndo,canRedo,title,editing,page,pageURL,showHistory,exp
 import {pageHistory} from './history.js'
 import {recentTracker,moveRecent} from './recents.js'
 import {workspaceName,pages,ancestors,children,trashed,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
-import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tag,tip,toggle,field,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,focusSoon} from './ui.js'
+import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tag,tip,toggle,field,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,focusSoon,isComposingInput} from './ui.js'
 import {plain} from './rich.js'
 
 import {setupSideMotion,slideSidebar,pulse,flashCopied,positions,reorder,motionPreference,reveal,animateUI} from './motion.js'
@@ -374,6 +374,37 @@ export function searchTerm(value){
   const quoted=term.match(/^(?:"(.+)"|“(.+)”)$/)
   return (quoted?(quoted[1]||quoted[2]).trim():term).toLowerCase()
 }
+// Title matches always rank ahead of body-only hits. Appending the second
+// group keeps any expanded batches, focused nodes and keyboard cursor intact.
+export function searchBatch(candidates,q,order,sort){
+  const matches=[],remaining=[]
+  const collator=sort==='title'?new Intl.Collator('zh'):null
+  function compare(a,b){
+    if(a.score!==b.score)return a.score-b.score
+    if(collator)return collator.compare(title(a.p),title(b.p))
+    if(sort==='recent'&&a.index!==b.index)return a.index-b.index
+    return b.p.updated-a.p.updated
+  }
+  const entry=(p,score,at=-1)=>({p,score,at,index:order.get(p.id)??9999})
+  let exact=false
+  for(const p of candidates){
+    const name=title(p).toLowerCase()
+    if(q&&!name.includes(q)){remaining.push(p);continue}
+    if(name===q)exact=true
+    matches.push(entry(p,q&&!name.startsWith(q)?1:0))
+  }
+  matches.sort(compare)
+  function appendBody(offset){
+    const tail=[]
+    for(const p of remaining){
+      const at=offset(p)
+      if(at>=0)tail.push(entry(p,2,at))
+    }
+    remaining.length=0
+    for(const result of tail.sort(compare))matches.push(result)
+  }
+  return {matches,exact,appendBody}
+}
 function contents(p){
   return pageSearchText(S.doc,p)
 }
@@ -422,9 +453,16 @@ export function search(initial='',opts: any = {}){
     {ic:'help',name:L('键盘快捷键','Keyboard shortcuts'),hint:'⌘ ⇧ /',keys:'快捷键 帮助 shortcuts help keyboard',run:()=>shortcutHelp()},
   ].filter(Boolean):[]
   const stale=()=>rev!==S.rev||edit!==S.editSerial
+  box.addEventListener('compositionstart',()=>draw())
   box.addEventListener('compositionend',()=>draw())
   box.addEventListener('keydown',e=>{
-    if(e.key==='Enter'&&!e.isComposing&&waiting&&!askAI?.classList.contains('current')&&!$('.current',results)){
+    if(e.isComposing||e.keyCode===229||!waiting||$('.search-item',results))return
+    // The AI action may be the only menu entry while the worker searches.
+    // Never let the first navigation key implicitly opt into a different action.
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      stop(e)
+      openWhenReady=0
+    }else if(e.key==='Enter'&&!askAI?.classList.contains('current')){
       stop(e)
       openWhenReady=sequence
     }
@@ -436,7 +474,7 @@ export function search(initial='',opts: any = {}){
     // keyboard navigation. A new query must never inherit that action.
     askAI?.classList.remove('current')
     $('.current',results)?.classList.remove('current')
-    if(event?.isComposing)return
+    if(event?.isComposing||isComposingInput(box))return
     results.scrollTop=0
     if(stale()){
       all=allowed()
@@ -445,47 +483,35 @@ export function search(initial='',opts: any = {}){
     }
     const rawQ=box.value.trim(), q=searchTerm(rawQ)
     const work=q&&S.team?.searchIndex?.find(q)
-    if(!work)return paint(rawQ,q)
-    // Keep title hits immediately usable while the worker scans the body.
-    waiting=true
-    paint(rawQ,q,new Map(),true)
-    void work.then(hits=>{
-      if(id!==sequence||!box.isConnected||S.team?.ended||searchTerm(box.value)!==q)return
-      if(stale())return draw()
-      waiting=false
-      const active=$('.current',results)?.dataset.hit
-      paint(rawQ,q,hits,false,active)
-      if(openWhenReady===id)$('.search-item.current',results)?.click()
+    const filter=kind.value
+    const favorites=filter==='fav'?new Set(S.doc.favorites):null
+    const candidates=filter==='all'?all:all.filter(p=>{
+      if(filter==='row')return !!p.db
+      if(filter==='notes')return !p.db
+      if(filter==='db')return p.blocks.some(b=>b.type==='database')
+      return !favorites||favorites.has(p.id)
     })
-  }
-  function paint(rawQ,q,hits?:Map<string,number>,pending=false,active=''){
+    const batch=searchBatch(candidates,q,order,sort.value)
+    const {matches}=batch
+    let count=0,limit=80
+    const heading=label('')
+    const more=btn(null,L('显示更多','Show more'),()=>{
+      limit+=80
+      appendRows()
+      box.focus({preventScroll:true})
+    },'btn subtle search-more')
+    more.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')e.stopPropagation()}
     results.replaceChildren()
-    results.setAttribute('aria-busy',String(pending))
     if(opts.root&&!q)results.append(item('home',workspaceName(S.doc),()=>{closeModal();opts.pick(null)}))
-    let matches=[]
-    for(const p of all){
-      if(kind.value==='row'&&!p.db||kind.value==='notes'&&p.db||kind.value==='db'&&!p.blocks.some(b=>b.type==='database')||kind.value==='fav'&&!fav(p))continue
-      const name=title(p).toLowerCase()
-      let score=0,at=-1
-      if(q&&!name.includes(q)){
-        if(hits)at=hits.get(p.id)??-1
-        else{
-          if(!textById.has(p.id))textById.set(p.id,contents(p))
-          at=textById.get(p.id).toLowerCase().indexOf(q)
-        }
-        if(at<0)continue
-        score=2
-      }else if(q&&!name.startsWith(q))score=1
-      matches.push({p,score,at,index:order.get(p.id)??9999})
-    }
-    matches.sort((a,b)=>a.score-b.score||(sort.value==='title'?title(a.p).localeCompare(title(b.p),'zh'):sort.value==='recent'?a.index-b.index||b.p.updated-a.p.updated:b.p.updated-a.p.updated))
-    const matchedActions=!pending&&q&&quickActions.length?quickActions.filter(a=>(a.name+' '+a.keys).toLowerCase().includes(q)).slice(0,5):[]
-    if(matches.length){
-      results.append(label(q?L('页面','Pages')+' · '+matches.length:sort.options[sort.selectedIndex].text))
-    }
-    let count=0
-    function more(){
-      for(const {p,at} of matches.slice(count,count+80)){
+    results.append(more)
+    function appendRows(){
+      if(matches.length){
+        if(!heading.parentNode)results.insertBefore(heading,more)
+        heading.textContent=q?L('页面','Pages')+' · '+matches.length:sort.options[sort.selectedIndex].text
+      }
+      const fragment=document.createDocumentFragment()
+      while(count<Math.min(limit,matches.length)){
+        const {p,at}=matches[count++]
         let detail=''
         if(at>=0){
           const s=textById.get(p.id)??contents(p)
@@ -502,25 +528,51 @@ export function search(initial='',opts: any = {}){
             if(opts.pick)opts.pick(p);else S.navigate(p)
           },prettyTime(p.updated),'search-item')
         row.dataset.hit=p.id
-        if(active===p.id)row.classList.add('current')
-        results.append(row)
+        fragment.append(row)
       }
-      count+=80
-      if(matches.length>count)results.append(btn(null,L('显示更多','Show more'),(e,b)=>{b.remove();more()},'btn subtle'))
+      if(fragment.childNodes.length)results.insertBefore(fragment,more)
+      more.hidden=count>=matches.length
     }
-    more()
-    if(matchedActions.length){
-      results.append(label(L('快捷操作','Quick actions')))
-      for(const a of matchedActions){
-        results.append(item(a.ic,span('truncate',highlightText(a.name,q)),()=>{closeModal();a.run()},a.hint||null,'search-action'))
+    function activateFirst(){
+      if(!askAI?.classList.contains('current')&&!$('.current',results))$('.item',results)?.classList.add('current')
+    }
+    function finish(hits?:Map<string,number>){
+      const initial=!waiting||!count
+      waiting=false
+      batch.appendBody(p=>{
+        if(hits)return hits.get(p.id)??-1
+        if(!textById.has(p.id))textById.set(p.id,contents(p))
+        return textById.get(p.id).toLowerCase().indexOf(q)
+      })
+      results.setAttribute('aria-busy','false')
+      appendRows()
+      const matchedActions=q&&quickActions.length?quickActions.filter(a=>(a.name+' '+a.keys).toLowerCase().includes(q)).slice(0,5):[]
+      if(matchedActions.length){
+        results.append(label(L('快捷操作','Quick actions')))
+        for(const a of matchedActions){
+          results.append(item(a.ic,span('truncate',highlightText(a.name,q)),()=>{closeModal();a.run()},a.hint||null,'search-action'))
+        }
       }
+      if(!opts.pick&&q&&canCreate&&!batch.exact){
+        results.append(item('plus',L('新建页面「'+rawQ+'」','Create page "'+rawQ+'"'),()=>{closeModal();newNote(null,false,'',rawQ)},L('新页面','New'),'search-create'))
+      }
+      if(!matches.length&&!matchedActions.length&&!opts.root&&!(q&&canCreate&&!opts.pick))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
+      if(initial)activateFirst()
+      if(openWhenReady===id)$('.search-item.current',results)?.click()
     }
-    if(pending)results.append(label(L('正在搜索正文…','Searching content…')))
-    if(!pending&&!opts.pick&&q&&canCreate&&!matches.some(m=>title(m.p).toLowerCase()===q)){
-      results.append(item('plus',L('新建页面「'+rawQ+'」','Create page "'+rawQ+'"'),()=>{closeModal();newNote(null,false,'',rawQ)},L('新页面','New'),'search-create'))
-    }
-    if(!pending&&!matches.length&&!matchedActions.length&&!opts.root&&!(q&&canCreate&&!opts.pick))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
-    if(!askAI?.classList.contains('current')&&!$('.current',results))$('.item',results)?.classList.add('current')
+    if(!work)return finish()
+    waiting=true
+    results.setAttribute('aria-busy','true')
+    appendRows()
+    activateFirst()
+    const busy=label(L('正在搜索正文…','Searching content…'))
+    results.append(busy)
+    void work.then(hits=>{
+      if(id!==sequence||!box.isConnected||S.team?.ended||searchTerm(box.value)!==q)return
+      if(stale())return draw()
+      busy.remove()
+      finish(hits)
+    })
   }
   draw()
   modal([div('search-line',icon('search',22),box,ib('x',L('关闭','Close'),closeModal)),
