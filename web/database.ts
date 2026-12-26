@@ -1,5 +1,5 @@
 import {S,change,typing,title,undo,editing,pageURL} from './state.js'
-import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,calculateColumn,getCachedColumnAggregate,setCachedColumnAggregate,empty,types,tagTypes,col,clamp,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,readOnly,matches,trashed,uid,recordTree,setRecordParent,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
+import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,calculateColumn,getCachedColumnAggregate,setCachedColumnAggregate,empty,types,tagTypes,col,clamp,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,groupValue,readOnly,matches,trashed,uid,recordTree,setRecordParent,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,isModal,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
 import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,recordChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uploadCellFiles,uniqueName} from './properties.js'
@@ -752,9 +752,7 @@ function rowTools(ctx: any, p: any, el: any, groupKey: ()=>string|undefined, sub
 }
 function moveGroup(ctx,p,key,c=column(ctx.db,ctx.v.group)){
   if(!c||p.locked||groupLocked(ctx,c)||!isRegroup(p,c,key))return
-  // A group key names one existing option, even when the label contains commas.
-  const val=c.type==='person'||c.type==='multi'?(key?[String(key)]:[]):parseCell(S.doc,c,key,{add:false})
-  setCell(S.doc,p,c,val)
+  setCell(S.doc,p,c,groupValue(S.doc,c,key))
 }
 
 function columnAffectsView(ctx,colId){

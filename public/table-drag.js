@@ -32,7 +32,12 @@ function showTableAxis(table, block, button) {
   const band = measure(table, block, axis).find((r) => r.start <= i && i <= r.end);
   if (!band) return;
   const overlay = frame(table, axis, band, "menu-band");
-  return () => overlay.remove();
+  const root = table.closest(".simple-table");
+  root?.classList.add("axis-open");
+  return () => {
+    overlay.remove();
+    root?.classList.remove("axis-open");
+  };
 }
 function tableHandles(root, table, block, actions) {
   const cols = /* @__PURE__ */ new Map(), rows = /* @__PURE__ */ new Map();
@@ -49,7 +54,7 @@ function tableHandles(root, table, block, actions) {
   }
   function hover(e) {
     if (pending || e.pointerType === "touch" || e.buttons) return;
-    if (root.querySelector(".menu-band")) return highlight();
+    if (root.classList.contains("axis-open")) return highlight();
     const target = e.target;
     const direct = target.closest(".simple-grip");
     if (direct) return highlight(direct);
@@ -83,12 +88,39 @@ function tableHandles(root, table, block, actions) {
   }
   root.addEventListener("pointermove", hover);
   root.addEventListener("pointerover", hover);
-  root.addEventListener("pointerleave", () => {
-    if (!pending) highlight();
+  root.addEventListener("pointerleave", (e) => {
+    if (!pending && e.pointerType !== "touch") highlight();
+  });
+  root.addEventListener("focusout", (e) => {
+    if (!pending && !root.contains(e.relatedTarget)) highlight();
+  });
+  let touchTarget = null;
+  root.addEventListener("click", () => {
+    if (touchTarget?.isConnected) highlight(touchTarget);
+    touchTarget = null;
+  }, true);
+  root.addEventListener("pointercancel", () => {
+    touchTarget = null;
   });
   root.addEventListener("pointerdown", (e) => {
+    touchTarget = null;
     const button = e.target.closest(".simple-grip");
-    if (!button || pending || e.button !== 0 || e.isPrimary === false || !actions.current()) return;
+    if (pending || e.button !== 0 || e.isPrimary === false) return;
+    if (!button) {
+      if (e.pointerType === "touch") {
+        const td = e.target.closest("td[data-at]");
+        if (!td) return highlight();
+        const [y, x] = td.dataset.at.split(":").map(Number);
+        const box = td.getBoundingClientRect();
+        if (e.clientX >= box.right - 28) return highlight();
+        const left = e.clientX - box.left, top = e.clientY - box.top;
+        if (y === 0 && (x !== 0 || left > top)) touchTarget = cols.get(x);
+        else if (x === 0) touchTarget = rows.get(y);
+        highlight();
+      }
+      return;
+    }
+    if (!actions.current()) return;
     e.stopPropagation();
     e.preventDefault();
     const axis = dirOf(button), col = axis === "col", index = indexOf(button);
@@ -156,6 +188,9 @@ function tableHandles(root, table, block, actions) {
       }
       try {
         if (apply && current()) {
+          const hit = document.elementFromPoint?.(point.clientX, point.clientY) || point.target;
+          const other = hit?.closest?.(".simple-table");
+          if (other && other !== root) return;
           const box = root.getBoundingClientRect();
           if (point.clientX >= box.left - 48 && point.clientX <= box.right + 48 && point.clientY >= box.top - 48 && point.clientY <= box.bottom + 48) {
             session.preview(delta());
@@ -182,6 +217,7 @@ function tableHandles(root, table, block, actions) {
         if (ev.pointerId === pointer) finish(false);
       }, opt);
     }
+    window.addEventListener("compositionstart", () => finish(false), opt);
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();

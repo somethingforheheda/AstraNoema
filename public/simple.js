@@ -1,7 +1,7 @@
 // Auto-generated from web/simple.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, typing, title, canEditStructure} from './state.js'
 import {col, createDB, row, parseDelimited, delimited, clamp, colors} from './model.js'
-import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, submenu, closeFlyout, input, note} from './ui.js'
+import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, isComposingInput, submenu, closeFlyout, input, note} from './ui.js'
 import {cleanHTML, fillRich, plain, caret, textHTML, colorList} from './rich.js'
 import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis, moveAxisBand} from './cells.js'
 import {tableEdit} from './motion.js'
@@ -193,11 +193,13 @@ function simpleTable(p, b, locked) {
       body2.replaceChildren(...matches.length ? matches : [note(L("\u6CA1\u6709\u627E\u5230\u64CD\u4F5C", "No matching actions"))]);
       panel.reposition();
     }, { autocomplete: "off" });
+    const desktop = matchMedia("(hover:hover)").matches;
+    if (!desktop) target.focus({ preventScroll: true });
     const release = showTableAxis(table, b, target);
     const panel = pop(
       target,
       [div("page-menu-search", search), body2],
-      { width: 238, sheet: true, cls: "axis-menu", focus: matchMedia("(hover:hover)").matches ? search : null, close: release }
+      { width: 238, sheet: true, cls: "axis-menu", focus: desktop ? search : null, close: release }
     );
   }
   function handle(axis, i) {
@@ -212,7 +214,7 @@ function simpleTable(p, b, locked) {
     return el;
   }
   function key(event, y, x, el) {
-    if (event.isComposing || locked) return;
+    if (event.isComposing || locked || hasPop() || isModal()) return;
     const d = event.shiftKey ? -1 : 1, k = event.key;
     if (event.shiftKey && k === "F10") {
       stop(event);
@@ -333,7 +335,9 @@ function simpleTable(p, b, locked) {
         "aria-label": L("\u7B2C " + (y + 1) + " \u884C\uFF0C\u7B2C " + (x + 1) + " \u5217", "Row " + (y + 1) + ", column " + (x + 1)),
         onkeydown: (e) => key(e, y, x, edit),
         onpaste: (e) => paste(e, y, x),
-        oninput: () => typing(p, b.id + "-" + y + "-" + x, () => b.cells[y][x] = cleanHTML(edit.innerHTML))
+        oninput: () => {
+          if (edit.isConnected && current()) typing(p, b.id + "-" + y + "-" + x, () => b.cells[y][x] = cleanHTML(edit.innerHTML));
+        }
       }), value);
       td.append(edit);
       if (!locked) {
@@ -374,7 +378,7 @@ function simpleTable(p, b, locked) {
   ));
   if (!locked) root.append(ib("more", L("\u8868\u683C\u9009\u9879", "Table options"), (e, t) => tools(t), "simple-tools", 16));
   if (!locked) tableHandles(root, table, b, {
-    current: () => current() && !isModal() && !hasPop() && !root.closest(".leaving,[inert]"),
+    current: () => current() && !isComposingInput() && !isModal() && !hasPop() && !root.closest(".leaving,[inert]"),
     move(axis, from, end2, to) {
       tableEdit(root, axis, "move", to, from, () => change(title(p), () => moveAxisBand(b, axis, from, end2, to), true, p), end2 - from + 1);
     }

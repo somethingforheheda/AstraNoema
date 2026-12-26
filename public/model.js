@@ -1272,6 +1272,10 @@ function groupByNested(doc, rows, c, subCol, showEmpty = false) {
   return groupRowsNested(doc, rows, c, subCol, queryEvaluator, showEmpty);
 }
 const relativeDay = (key) => key === "today" ? dayKey() : key === "tomorrow" ? plusDays(1) : key === "yesterday" ? plusDays(-1) : key;
+function groupValue(doc, c, key) {
+  if (c.type === "multi" || c.type === "person") return key ? [String(key)] : [];
+  return parseCell(doc, c, key, { add: false });
+}
 function seedForView(doc, db, v, group, day) {
   const props = {};
   function initial(group2) {
@@ -1283,14 +1287,14 @@ function seedForView(doc, db, v, group, day) {
     if (!c || readOnly.includes(c.type) || c.type === "title") continue;
     if (f.op === "checked") props[c.id] = true;
     if (f.op === "eq" || f.op === "contains" && ["multi", "relation", "person"].includes(c.type)) {
-      const parsed = c.type === "person" ? Array.isArray(f.value) ? f.value.filter(Boolean) : f.value ? [String(f.value)] : [] : parseCell(doc, c, c.type === "date" ? relativeDay(f.value) : f.value, { add: false });
+      const parsed = Array.isArray(f.value) && (c.type === "person" || c.type === "multi") ? f.value.filter(Boolean) : groupValue(doc, c, c.type === "date" ? relativeDay(f.value) : f.value);
       props[c.id] = Array.isArray(parsed) ? [.../* @__PURE__ */ new Set([...props[c.id] || [], ...parsed])] : parsed;
     }
   }
   if (v.group && group !== void 0) {
     const c = column(db, v.group);
     if (c && !readOnly.includes(c.type) && c.type !== "title") {
-      props[c.id] = c.type === "person" ? group ? [String(group)] : [] : parseCell(doc, c, group);
+      props[c.id] = groupValue(doc, c, group);
     }
   }
   if (v.date && day) props[v.date] = day;
@@ -1368,4 +1372,4 @@ function validateDoc(doc) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}

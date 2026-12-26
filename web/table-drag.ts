@@ -48,7 +48,9 @@ export function showTableAxis(table:HTMLTableElement,block,button:Grip){
   const band=measure(table,block,axis).find(r=>r.start<=i&&i<=r.end)
   if(!band)return
   const overlay=frame(table,axis,band,'menu-band')
-  return ()=>overlay.remove()
+  const root=table.closest('.simple-table')
+  root?.classList.add('axis-open')
+  return ()=>{overlay.remove();root?.classList.remove('axis-open')}
 }
 
 export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actions:Actions){
@@ -66,7 +68,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
   }
   function hover(e:PointerEvent){
     if(pending||e.pointerType==='touch'||e.buttons)return
-    if(root.querySelector('.menu-band'))return highlight()
+    if(root.classList.contains('axis-open'))return highlight()
     const target=e.target as Element
     const direct=target.closest<Grip>('.simple-grip')
     if(direct)return highlight(direct)
@@ -103,10 +105,38 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
   }
   root.addEventListener('pointermove',hover)
   root.addEventListener('pointerover',hover)
-  root.addEventListener('pointerleave',()=>{if(!pending)highlight()})
+  root.addEventListener('pointerleave',e=>{if(!pending&&e.pointerType!=='touch')highlight()})
+  root.addEventListener('focusout',e=>{
+    if(!pending&&!root.contains(e.relatedTarget as Node))highlight()
+  })
+  // Changing hit targets between touchstart and click can open the menu
+  // on a tap meant only to focus the cell. Expose the grip after that click.
+  let touchTarget:Grip=null
+  root.addEventListener('click',()=>{
+    if(touchTarget?.isConnected)highlight(touchTarget)
+    touchTarget=null
+  },true)
+  root.addEventListener('pointercancel',()=>{touchTarget=null})
   root.addEventListener('pointerdown',e=>{
+    touchTarget=null
     const button=(e.target as Element).closest<Grip>('.simple-grip')
-    if(!button||pending||e.button!==0||e.isPrimary===false||!actions.current())return
+    if(pending||e.button!==0||e.isPrimary===false)return
+    if(!button){
+      if(e.pointerType==='touch'){
+        const td=(e.target as Element).closest<HTMLTableCellElement>('td[data-at]')
+        if(!td)return highlight()
+        const [y,x]=td.dataset.at.split(':').map(Number)
+        const box=td.getBoundingClientRect()
+        // Both axes meet in the first cell. Choose the nearest heading edge.
+        if(e.clientX>=box.right-28)return highlight()
+        const left=e.clientX-box.left,top=e.clientY-box.top
+        if(y===0&&(x!==0||left>top))touchTarget=cols.get(x)
+        else if(x===0)touchTarget=rows.get(y)
+        highlight()
+      }
+      return
+    }
+    if(!actions.current())return
     e.stopPropagation()
     e.preventDefault()
     const axis=dirOf(button),col=axis==='col',index=indexOf(button)
@@ -174,7 +204,10 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
       if(!session){highlight();return}
       try{
         if(apply&&current()){
-          // Dropping on the far side of another table must not reorder this one.
+          // Pointer capture keeps the event target on the grip even over another table.
+          const hit=document.elementFromPoint?.(point.clientX,point.clientY)||point.target as Element
+          const other=hit?.closest?.('.simple-table')
+          if(other&&other!==root)return
           const box=root.getBoundingClientRect()
           if(point.clientX>=box.left-48&&point.clientX<=box.right+48&&point.clientY>=box.top-48&&point.clientY<=box.bottom+48){
             session.preview(delta())
@@ -196,6 +229,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
     for(const event of ['pointercancel','lostpointercapture']){
       window.addEventListener(event,(ev:PointerEvent)=>{if(ev.pointerId===pointer)finish(false)},opt)
     }
+    window.addEventListener('compositionstart',()=>finish(false),opt)
     window.addEventListener('keydown',ev=>{
       if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();finish(false)}
       else if(ev.key==='Tab'||ev.ctrlKey||ev.metaKey)finish(false)

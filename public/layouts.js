@@ -1,6 +1,6 @@
 // Auto-generated from web/layouts.ts by ops/web-build.ts. Do not edit directly.
 import {S, title} from './state.js'
-import {cell, column, empty, groupBy, dayKey, dayRange, plusDays, clamp, tagTypes, col, newView, readOnly, row, setCell, parseCell, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
+import {cell, column, empty, groupBy, dayKey, dayRange, plusDays, clamp, tagTypes, col, newView, readOnly, row, setCell, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
 import {viewChange, recordChange, cellContent, editCell, calendarGrid, weekLabels, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
@@ -647,7 +647,7 @@ function renderBoardColumn(ctx, c, key, items, subCol, subKey) {
   const { v } = ctx;
   const closed = !subCol && c && S.collapsed.has(v.id + ":" + key);
   const section = div("card-section" + (closed ? " folded" : ""));
-  const extraProps = subCol && subKey !== void 0 && !readOnly.includes(subCol.type) && subCol.type !== "title" ? { [subCol.id]: subCol.type === "person" ? subKey ? [String(subKey)] : [] : parseCell(S.doc, subCol, subKey) } : void 0;
+  const extraProps = subCol && subKey !== void 0 && !readOnly.includes(subCol.type) && subCol.type !== "title" ? { [subCol.id]: groupValue(S.doc, subCol, subKey) } : void 0;
   if (c && !subCol) section.append(groupHeader(ctx, c, key, items));
   if (!closed) {
     const boardGroup = { c, key, subCol, subKey };

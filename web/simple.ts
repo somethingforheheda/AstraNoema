@@ -1,6 +1,6 @@
 import {S,change,typing,title,canEditStructure} from './state.js'
 import {col,createDB,row,parseDelimited,delimited,clamp,colors} from './model.js'
-import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,submenu,closeFlyout,input,note} from './ui.js'
+import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,isComposingInput,submenu,closeFlyout,input,note} from './ui.js'
 import {cleanHTML,fillRich,plain,caret,textHTML,colorList} from './rich.js'
 import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand} from './cells.js'
 import {tableEdit} from './motion.js'
@@ -162,9 +162,11 @@ export function simpleTable(p,b,locked){
       body.replaceChildren(...(matches.length?matches:[note(L('没有找到操作','No matching actions'))]))
       panel.reposition()
     },{autocomplete:'off'})
+    const desktop=matchMedia('(hover:hover)').matches
+    if(!desktop)target.focus({preventScroll:true})
     const release=showTableAxis(table,b,target)
     const panel=pop(target,[div('page-menu-search',search),body],
-      {width:238,sheet:true,cls:'axis-menu',focus:matchMedia('(hover:hover)').matches?search:null,close:release})
+      {width:238,sheet:true,cls:'axis-menu',focus:desktop?search:null,close:release})
   }
   function handle(axis,i){
     const el=ib('grip',axis==='row'?L('行操作','Row actions'):L('列操作','Column actions'),(e,t)=>axisMenu(t,axis,i),'simple-grip '+axis,14)
@@ -178,7 +180,7 @@ export function simpleTable(p,b,locked){
     return el
   }
   function key(event,y,x,el){
-    if(event.isComposing||locked)return
+    if(event.isComposing||locked||hasPop()||isModal())return
     const d=event.shiftKey?-1:1,k=event.key
     if(event.shiftKey&&k==='F10'){stop(event);cellMenu(y,x,pos(el));return}
     if((event.metaKey||event.ctrlKey)&&!event.altKey&&k.toLowerCase()==='a'){
@@ -263,7 +265,10 @@ export function simpleTable(p,b,locked){
       if(colors.includes(tint?.bg))td.style.background='color-mix(in srgb,var(--'+tint.bg+(['red','blue'].includes(tint.bg)?'-tag':'')+') 48%,var(--bg))'
       const edit=fillRich(h('div',{class:'simple-edit','data-coord':y+'-'+x,contenteditable:!locked,role:'textbox','aria-label':L('第 '+(y+1)+' 行，第 '+(x+1)+' 列','Row '+(y+1)+', column '+(x+1)),
         onkeydown:e=>key(e,y,x,edit),onpaste:e=>paste(e,y,x),
-        oninput:()=>typing(p,b.id+'-'+y+'-'+x,()=>b.cells[y][x]=cleanHTML(edit.innerHTML))}),value)
+        oninput:()=>{
+          // A delayed IME input from a replaced grid no longer owns these coordinates.
+          if(edit.isConnected&&current())typing(p,b.id+'-'+y+'-'+x,()=>b.cells[y][x]=cleanHTML(edit.innerHTML))
+        }}),value)
       td.append(edit)
       if(!locked){
         td.onpointerdown=e=>begin(e,y,x)
@@ -293,7 +298,7 @@ export function simpleTable(p,b,locked){
     !locked?ib('plus',L('添加行','Add row'),()=>insert('row',m),'simple-add-row',14):null))
   if(!locked)root.append(ib('more',L('表格选项','Table options'),(e,t)=>tools(t),'simple-tools',16))
   if(!locked)tableHandles(root,table,b,{
-    current:()=>current()&&!isModal()&&!hasPop()&&!root.closest('.leaving,[inert]'),
+    current:()=>current()&&!isComposingInput()&&!isModal()&&!hasPop()&&!root.closest('.leaving,[inert]'),
     move(axis,from,end,to){
       tableEdit(root,axis,'move',to,from,()=>change(title(p),()=>moveAxisBand(b,axis,from,end,to),true,p),end-from+1)
     }

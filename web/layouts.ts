@@ -1,5 +1,5 @@
 import {S,change,title} from './state.js'
-import {cell,display,column,empty,groupBy,groupByNested,dayKey,dayRange,plusDays,clamp,types,tagTypes,col,newView,readOnly,row,setCell,parseCell,calculate,calculateColumn,colors,matches,moveTo,clone,recordTree,safeURL,invalidateDB} from './model.js'
+import {cell,display,column,empty,groupBy,groupByNested,dayKey,dayRange,plusDays,clamp,types,tagTypes,col,newView,readOnly,row,setCell,parseCell,groupValue,calculate,calculateColumn,colors,matches,moveTo,clone,recordTree,safeURL,invalidateDB} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,tag,icon,item,checkbox,pageIcon,label,input,field,select,line,note,pop,dismiss,pos,modal,modalHead,closeModal,toast,L,pref,preferences,stop,prettyTime} from './ui.js'
 import {viewChange,recordChange,cellContent,editCell,calendarGrid,weekLabels,monthText,labelFor,typeIcon,fileDrop,dateLabel,formatNumber} from './properties.js'
 import {mediaKind,previewNode,mediaPicker,fileList} from './media.js'
@@ -640,7 +640,7 @@ function renderBoardColumn(ctx: any, c: any, key: string, items: any[], subCol?:
   const closed=!subCol&&c&&S.collapsed.has(v.id+':'+key)
   const section=div('card-section'+(closed?' folded':''))
   const extraProps=subCol&&subKey!==undefined&&!readOnly.includes(subCol.type)&&subCol.type!=='title'
-    ?{[subCol.id]:subCol.type==='person'?(subKey?[String(subKey)]:[]):parseCell(S.doc,subCol,subKey)}
+    ?{[subCol.id]:groupValue(S.doc,subCol,subKey)}
     :undefined
   if(c&&!subCol)section.append(groupHeader(ctx,c,key,items))
   if(!closed){

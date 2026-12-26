@@ -1232,6 +1232,11 @@ export function groupByNested(doc: any, rows: any[], c: any, subCol?: any, showE
   return groupRowsNested(doc,rows,c,subCol,queryEvaluator,showEmpty)
 }
 const relativeDay=key=>key==='today'?dayKey():key==='tomorrow'?plusDays(1):key==='yesterday'?plusDays(-1):key
+// Group keys come from existing choices, not comma-delimited input.
+export function groupValue(doc,c,key){
+  if(c.type==='multi'||c.type==='person')return key?[String(key)]:[]
+  return parseCell(doc,c,key,{add:false})
+}
 export function seedForView(doc: any, db: any, v: any, group?: any, day?: any): any {
   const props={}
   function initial(group){
@@ -1243,16 +1248,16 @@ export function seedForView(doc: any, db: any, v: any, group?: any, day?: any): 
     if(!c||readOnly.includes(c.type)||c.type==='title')continue
     if(f.op==='checked')props[c.id]=true
     if(f.op==='eq'||f.op==='contains'&&['multi','relation','person'].includes(c.type)){
-      const parsed=c.type==='person'
-        ?(Array.isArray(f.value)?f.value.filter(Boolean):f.value?[String(f.value)]:[])
-        :parseCell(doc,c,c.type==='date'?relativeDay(f.value):f.value,{add:false})
+      const parsed=Array.isArray(f.value)&&(c.type==='person'||c.type==='multi')
+        ?f.value.filter(Boolean)
+        :groupValue(doc,c,c.type==='date'?relativeDay(f.value):f.value)
       props[c.id]=Array.isArray(parsed)?[...new Set([...(props[c.id]||[]),...parsed])]:parsed
     }
   }
   if(v.group&&group!==undefined){
     const c=column(db,v.group)
     if(c&&!readOnly.includes(c.type)&&c.type!=='title'){
-      props[c.id]=c.type==='person'?(group?[String(group)]:[]):parseCell(doc,c,group)
+      props[c.id]=groupValue(doc,c,group)
     }
   }
   if(v.date&&day)props[v.date]=day

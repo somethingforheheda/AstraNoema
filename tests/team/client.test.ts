@@ -1214,15 +1214,34 @@ test('Wave 6: unlimited private/shared/favorite/spaces sidebar defaults, person 
   assert.match(answerTs, /candidate\.protocol === 'http:' \|\| candidate\.protocol === 'https:'/)
 })
 
+test('group keys preserve full choices, people and checkbox values without changing options', async () => {
+  const { groupBy, groupValue, seedForView } = await import('../../public/model.js')
+  const names = ['Legal,Ops', '财务，审计']
+  const tags = { id: 'tags', type: 'multi', options: names.map(name => ({ name })) }
+  const person = { id: 'owner', type: 'person' }
+  const check = { id: 'done', type: 'check' }
+  const relation = { id: 'ref', type: 'relation', target: 'other' }
+  const db = { id: 'db', columns: [tags, person, check, relation] }
+  const doc = { dbs: { other: { order: ['target'] } }, pages: { target: { title: 'Target' } } }
+  for (const [column, key, expected] of [
+    [tags, names[0], [names[0]]], [tags, names[1], [names[1]]], [tags, '', []],
+    [person, 'member', ['member']], [person, '', []], [check, 'true', true], [check, 'false', false],
+    [relation, 'target', ['target']],
+  ] as const) {
+    const props = seedForView(doc, db, { group: column.id, filters: [] }, key)
+    assert.deepEqual(props[column.id], expected)
+    assert.deepEqual(groupValue(doc, column, key), expected)
+    assert.deepEqual(groupBy(doc, [{ props }], column).map(([label]) => label), [key])
+  }
+  const filters = ['tags', 'owner', 'ref'].map((col, i) => ({
+    col, op: 'contains', value: [names[0], 'member', 'target'][i],
+  }))
+  assert.deepEqual(seedForView(doc, db, { filters }), { tags: [names[0]], owner: ['member'], ref: ['target'] })
+  assert.deepEqual(tags.options, names.map(name => ({ name })))
+})
+
 test('Wave 7: person board/chart/form/drag support, timeline cancel cleanup, HTML columns/rich tables/equation export, rich link actions & inbox chat notifications', async () => {
   const { readFileSync } = await import('node:fs')
-  const modelTs = readFileSync('web/model.ts', 'utf8')
-  assert.match(modelTs, /\['multi','relation','person'\]/)
-  assert.match(modelTs, /props\[c\.id\]=c\.type==='person'/)
-
-  const dbTs = readFileSync('web/database.ts', 'utf8')
-  assert.match(dbTs, /const val=c\.type==='person'\?\(key\?\[String\(key\)\]:\[\]\):parseCell\(S\.doc,c,key\)/)
-
   const layoutsTs = readFileSync('web/layouts.ts', 'utf8')
   assert.match(layoutsTs, /if\(c\.type==='person'\)return span\('row',icon\('person',15\)/)
   assert.match(layoutsTs, /icon\(key==='true'\?'checkSquare':'square',16\)/)

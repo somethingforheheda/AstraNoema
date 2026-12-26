@@ -1,6 +1,6 @@
 // Auto-generated from web/database.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, typing, title, undo, pageURL} from './state.js'
-import {query, visibleCols, groupBy, groupByNested, column, cell, display, calculate, calculateColumn, getCachedColumnAggregate, setCachedColumnAggregate, tagTypes, col, clamp, parseCell, setCell, parseDelimited, delimited, row, moveTo, copyPage, clone, trashPage, seedForView, readOnly, matches, trashed, recordTree, setRecordParent, ancestors, invalidateDB, consumeCellEdits, needsTableRefresh} from './model.js'
+import {query, visibleCols, groupBy, groupByNested, column, cell, display, calculate, calculateColumn, getCachedColumnAggregate, setCachedColumnAggregate, tagTypes, col, clamp, parseCell, setCell, parseDelimited, delimited, row, moveTo, copyPage, clone, trashPage, seedForView, groupValue, readOnly, matches, trashed, recordTree, setRecordParent, ancestors, invalidateDB, consumeCellEdits, needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
 import {$, $$, h, div, span, append, icon, btn, ib, item, label, line, note, pop, pos, dismiss, hasPop, isModal, checkbox, pref, L, toast, copyText, stop, dragResize, fail, rebindMenu, input} from './ui.js'
 import {cellContent, editCell, columnMenu, chooseColumnType, viewChange, recordChange, typeIcon, calcMenu, aggLabel, formatNumber, rowProperties, fileDrop, uploadCellFiles, uniqueName} from './properties.js'
@@ -857,8 +857,7 @@ function rowTools(ctx, p, el, groupKey, subKey) {
 }
 function moveGroup(ctx, p, key, c = column(ctx.db, ctx.v.group)) {
   if (!c || p.locked || groupLocked(ctx, c) || !isRegroup(p, c, key)) return;
-  const val = c.type === "person" || c.type === "multi" ? key ? [String(key)] : [] : parseCell(S.doc, c, key, { add: false });
-  setCell(S.doc, p, c, val);
+  setCell(S.doc, p, c, groupValue(S.doc, c, key));
 }
 function columnAffectsView(ctx, colId) {
   const v = filteredView(ctx);
