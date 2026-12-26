@@ -1520,6 +1520,110 @@ export function evaluateFilterMatch(
   }
 }
 
+type TotalMode = 'sum' | 'avg' | 'midpoint'
+
+// The average is specified to four places. Match Math.round's ties toward
+// +Infinity, including negative half units, without overflowing before division.
+function roundedAverage(sum: bigint, divisor: bigint): number {
+  const numerator = sum * 10000n
+  const remainder = (numerator % divisor) * 2n
+  const units = numerator / divisor + (remainder >= divisor ? 1n : remainder < -divisor ? -1n : 0n)
+  if (units === 0n && sum < 0n) return -0
+  return Number(units + 'e-4')
+}
+
+// A high-precision outlier should not force a second pass over the table.
+// For these terms align the decimal spelling that survives a JSON round trip.
+class WideTotal {
+  private total = 0n
+  private places = 0
+
+  private append(coefficient: bigint, places: number) {
+    if (places > this.places) {
+      this.total *= 10n ** BigInt(places - this.places)
+      this.places = places
+    }
+    this.total += places === this.places ? coefficient : coefficient * 10n ** BigInt(this.places - places)
+  }
+
+  add(num: number) {
+    const text = String(num)
+    const exp = text.indexOf('e')
+    const digits = exp < 0 ? text : text.slice(0, exp)
+    const dot = digits.indexOf('.')
+    const places = (dot < 0 ? 0 : digits.length - dot - 1) - (exp < 0 ? 0 : Number(text.slice(exp + 1)))
+    this.append(BigInt(digits.replace('.', '')), places)
+  }
+
+  addScaled(total: number, scale: number) {
+    this.append(BigInt(total), String(scale).length - 1)
+  }
+
+  result(mode: TotalMode, count: number): number {
+    if (mode === 'avg') return roundedAverage(this.total, BigInt(count) * 10n ** BigInt(this.places))
+    if (mode === 'midpoint') return Number((this.total * 5n) + 'e-' + (this.places + 1))
+    return Number(this.total + 'e-' + this.places)
+  }
+}
+
+// Keep common values in a safe integer accumulator. The scale bound only
+// controls the fast path. Anything that cannot round-trip takes the wide path.
+function numericTotal(values: unknown[], mode: TotalMode): number | '' {
+  let total = 0, scale = 1, count = 0
+  let wide: WideTotal | undefined
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i]
+    if (isEmptyValue(v)) continue
+    const num = typeof v === 'number' ? v : Number(v)
+    if (!Number.isFinite(num)) continue
+    count++
+    let term = num * scale
+    if (!Number.isInteger(num)) {
+      let factor = scale
+      term = Math.round(term)
+      while (term / factor !== num && factor < 1e6) {
+        factor *= 10
+        term = Math.round(num * factor)
+      }
+      if (term / factor !== num || Math.abs(term) >= 1e15) {
+        wide ??= new WideTotal()
+        wide.add(num)
+        continue
+      }
+      if (factor !== scale) {
+        const adjusted = total * (factor / scale)
+        if (!Number.isSafeInteger(adjusted)) {
+          wide ??= new WideTotal()
+          wide.addScaled(total, scale)
+          total = 0
+        } else total = adjusted
+        scale = factor
+      }
+    } else if (!Number.isSafeInteger(term)) {
+      wide ??= new WideTotal()
+      wide.add(num)
+      continue
+    }
+    if (!Number.isSafeInteger(total + term)) {
+      wide ??= new WideTotal()
+      wide.addScaled(total, scale)
+      total = 0
+    }
+    total += term
+  }
+  if (wide) {
+    wide.addScaled(total, scale)
+    return wide.result(mode, count)
+  }
+  if (mode === 'sum') return total / scale
+  if (!count) return ''
+  if (mode === 'midpoint') return total / (scale * 2)
+  // Keep enough headroom for division to distinguish either side of a tie.
+  const units = total * 10000, divisor = count * scale
+  if (Math.abs(units) < 2 ** 51 && Number.isSafeInteger(divisor)) return Math.round(units / divisor) / 10000
+  return roundedAverage(BigInt(total), BigInt(count) * BigInt(scale))
+}
+
 export function aggregateValues(values: unknown[], mode = 'count'): unknown {
   const n = values.length
   if (mode === 'count') return n
@@ -1530,29 +1634,28 @@ export function aggregateValues(values: unknown[], mode = 'count'): unknown {
     if (mode === 'unchecked') return n - checked
     return n ? Math.round((checked * 1000) / n) / 10 + '%' : '—'
   }
-  // Zero-allocation fast path for numeric aggregations (hot inside rollups & 100k summaries)
-  if (mode === 'sum' || mode === 'avg' || mode === 'min' || mode === 'max' || mode === 'range') {
-    let sum = 0
-    let count = 0
-    let lo = Infinity
-    let hi = -Infinity
+  if (mode === 'sum' || mode === 'avg') return numericTotal(values, mode)
+  if (mode === 'min' || mode === 'max' || mode === 'range' || mode === 'median') {
+    const nums = mode === 'median' ? [] as number[] : null
+    let lo = Infinity, hi = -Infinity
     for (let i = 0; i < n; i++) {
       const v = values[i]
-      if (v == null || v === '' || (Array.isArray(v) && v.length === 0)) continue
+      if (isEmptyValue(v)) continue
       const num = typeof v === 'number' ? v : Number(v)
-      if (Number.isFinite(num)) {
-        count++
-        sum += num
-        if (num < lo) lo = num
-        if (num > hi) hi = num
-      }
+      if (!Number.isFinite(num)) continue
+      if (nums) nums.push(num)
+      if (num < lo) lo = num
+      if (num > hi) hi = num
     }
-    if (mode === 'sum') return Math.round(sum * 1e9) / 1e9
-    if (!count) return ''
-    if (mode === 'avg') return Math.round((sum / count) * 10000) / 10000
+    if (lo === Infinity) return ''
+    if (nums) {
+      nums.sort((a, b) => a - b)
+      const mid = Math.floor(nums.length / 2)
+      return nums.length % 2 ? nums[mid] : numericTotal([nums[mid - 1], nums[mid]], 'midpoint')
+    }
     if (mode === 'min') return lo
     if (mode === 'max') return hi
-    return hi - lo
+    return numericTotal([hi, -lo], 'sum')
   }
 
   const valid: unknown[] = []
@@ -1590,34 +1693,6 @@ export function aggregateValues(values: unknown[], mode = 'count'): unknown {
         if (d && (!best || d > best)) best = d
       }
       return best
-    }
-    case 'sum':
-    case 'avg':
-    case 'median':
-    case 'min':
-    case 'max':
-    case 'range': {
-      const nums: number[] = []
-      let sum = 0
-      let lo = Infinity
-      let hi = -Infinity
-      for (let i = 0; i < valid.length; i++) {
-        const num = Number(valid[i])
-        if (Number.isFinite(num)) {
-          nums.push(num)
-          sum += num
-          if (num < lo) lo = num
-          if (num > hi) hi = num
-        }
-      }
-      if (mode === 'sum') return Math.round(sum * 1e9) / 1e9
-      if (!nums.length) return ''
-      if (mode === 'avg') return Math.round((sum / nums.length) * 10000) / 10000
-      if (mode === 'min') return lo
-      if (mode === 'max') return hi
-      if (mode === 'range') return hi - lo
-      nums.sort((a, b) => a - b)
-      return (nums[Math.floor((nums.length - 1) / 2)] + nums[Math.floor(nums.length / 2)]) / 2
     }
     default:
       return ''

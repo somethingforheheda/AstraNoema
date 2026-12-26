@@ -341,6 +341,22 @@ def keep_hidden(original, visible, new, key=lambda x: x):
     return new
 
 
+def previous_database_blocks(s, pid):
+    """Allow the author to undo one removal without granting view configuration."""
+    row = s.db.execute(
+        """SELECT v.rev FROM pages p JOIN events e ON e.rev=p.rev
+           JOIN versions v ON v.id=p.id AND v.kind='pages' AND v.rev<p.rev
+           WHERE p.id=? AND e.uid=? ORDER BY v.rev DESC LIMIT 1""",
+        (pid, s.u.id),
+    ).fetchone()
+    if not row:
+        return {}
+    previous = historical(s.db, "pages", pid, row[0])
+    visible = project_page(s, copy.deepcopy(previous))
+    originals = {b["id"]: b for b in previous["blocks"] if b["type"] == "database"}
+    return {b["id"]: (b, originals[b["id"]]) for b in visible["blocks"] if b["id"] in originals}
+
+
 def overlay(s, kind, old, view, new, creating):
     pid = new["id"]
     if kind == "dbs":
@@ -357,6 +373,15 @@ def overlay(s, kind, old, view, new, creating):
             need(False, "数据库已锁定")
         if hidden or role < FULL and s.rules.get(did):
             need("columns" not in changed, "此数据库包含受保护属性")
+        if changed.intersection({"trash", "removed"}):
+            # A filtered projection cannot describe the complete set of rows
+            # for a database-wide trash or restore. Removing a block is distinct.
+            need(
+                not hidden
+                and (role == FULL or did not in s.rules)
+                and all(view[k] == old[k] for k in ("order", "templates")),
+                "当前权限仅可移除页面中的区块，不能回收或恢复整个数据库",
+            )
         for k in ("order", "templates"):
             keep_hidden(old[k], view[k], new[k])
         for k in set(old) | set(view):
@@ -432,16 +457,22 @@ def overlay(s, kind, old, view, new, creating):
     need(old.get("db") == new.get("db"))
     originals = {b["id"]: b for b in old["blocks"]}
     displayed = {b["id"]: b for b in view["blocks"]}
+    previous = None
     for i, b in enumerate(new["blocks"]):
         before = displayed.get(b["id"])
         if before == b:
             new["blocks"][i] = originals[b["id"]]
         elif b["type"] == "database" and b["db"] not in creating["dbs"]:
-            need(
-                not s.u.public
-                and s.db_role(b["db"]) >= EDIT
-                and (s.db_role(b["db"]) == FULL or not s.rules.get(b["db"]))
-            )
+            db_role = s.db_role(b["db"])
+            need(not s.u.public and db_role >= EDIT)
+            if db_role < FULL and s.rules.get(b["db"]):
+                need(role >= EDIT and b["id"] not in originals)
+                if previous is None:
+                    previous = previous_database_blocks(s, pid)
+                prior = previous.get(b["id"])
+                need(prior and prior[0] == b)
+                new["blocks"][i] = prior[1]
+                continue
         elif b["type"] in ("page", "link"):
             need(not s.u.public and (s.role(b["page"]) or b["page"] in creating["pages"]))
         if before != b:

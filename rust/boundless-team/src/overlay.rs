@@ -40,6 +40,38 @@ fn keep_hidden(all: &J, visible: &J, incoming: &mut J) -> Result<()> {
     new.extend(rest);
     Ok(())
 }
+// Only the author of the latest page edit can reinstate an unchanged
+// database block. Compare against what the account is allowed to see now.
+fn previous_database_blocks(s: &Scope, pid: &str) -> Result<HashMap<String, (J, J)>> {
+    let rev = maybe::<i64>(
+        s.db,
+        "SELECT v.rev FROM pages p JOIN events e ON e.rev=p.rev
+         JOIN versions v ON v.id=p.id AND v.kind='pages' AND v.rev<p.rev
+         WHERE p.id=? AND e.uid=? ORDER BY v.rev DESC LIMIT 1",
+        params![pid, s.u.id],
+    )?;
+    let Some(rev) = rev else {
+        return Ok(HashMap::new());
+    };
+    let old = crate::store::historical(s.db, "pages", pid, rev, 64 << 20)?;
+    let shown = crate::projection::project_page(s, old.clone())?;
+    let originals = old["blocks"]
+        .items()
+        .iter()
+        .filter(|b| b["type"] == "database")
+        .map(|b| (b["id"].s(), b))
+        .collect::<HashMap<_, _>>();
+    Ok(shown["blocks"]
+        .items()
+        .iter()
+        .filter_map(|b| {
+            let key = b["id"].s();
+            originals
+                .get(key)
+                .map(|prior| (key.to_owned(), (b.clone(), (*prior).clone())))
+        })
+        .collect())
+}
 pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J) -> Result<J> {
     let id = new["id"].s().to_owned();
     if kind == "dbs" {
@@ -62,10 +94,20 @@ pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J
             )?;
         }
         ensure(role == FULL || !old["locked"].yes(), 403, "数据库已锁定")?;
-        if view["columns"].items().len() != old["columns"].items().len()
-            || role < FULL && s.cat.rules.contains_key(&id)
-        {
+        let restricted = view["columns"].items().len() != old["columns"].items().len()
+            || role < FULL && s.cat.rules.contains_key(&id);
+        if restricted {
             ensure(!changed.contains("columns"), 403, "此数据库包含受保护属性")?;
+        }
+        // A partial projection must never leave hidden rows in a trashed database.
+        if changed.contains("trash") || changed.contains("removed") {
+            ensure(
+                !restricted
+                    && view["order"] == old["order"]
+                    && view["templates"] == old["templates"],
+                403,
+                "当前权限仅可移除页面中的区块，不能回收或恢复整个数据库",
+            )?;
         }
         for k in ["order", "templates"] {
             keep_hidden(&old[k], &view[k], &mut new[k])?;
@@ -165,6 +207,7 @@ pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J
         .iter()
         .map(|b| (b["id"].s(), b))
         .collect::<HashMap<_, _>>();
+    let mut previous = None;
     for block in new["blocks"].list_mut()? {
         let id = block["id"].s();
         let before = shown.get(id).copied().unwrap_or(&J::Null);
@@ -177,11 +220,21 @@ pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J
             "database" => {
                 let did = block["db"].s();
                 if !created["dbs"][did].yes() {
-                    need(
-                        !s.u.public()
-                            && s.db_role(did) >= EDIT
-                            && (s.db_role(did) == FULL || !s.cat.rules.contains_key(did)),
-                    )?;
+                    let db_role = s.db_role(did);
+                    need(!s.u.public() && db_role >= EDIT)?;
+                    if db_role < FULL && s.cat.rules.contains_key(did) {
+                        need(role >= EDIT && original.is_null())?;
+                        if previous.is_none() {
+                            previous = Some(previous_database_blocks(s, old["id"].s())?);
+                        }
+                        let (shown, prior) = previous
+                            .as_ref()
+                            .and_then(|all| all.get(id))
+                            .ok_or_else(|| err(403, "没有操作权限"))?;
+                        need(shown == block)?;
+                        *block = prior.clone();
+                        continue;
+                    }
                 }
             }
             "page" | "link" => {

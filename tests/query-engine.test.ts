@@ -26,8 +26,59 @@ import {
   invalidateDB,
   moveTo,
 } from '../public/model.js'
-import { QuerySession, getTableIndex } from '../public/db-query.js'
+import { QuerySession, getTableIndex, aggregateValues } from '../public/db-query.js'
 import { queryDatabase, evaluateFilterMatch, groupRows, localDayKey } from '../public/db-query.js'
+
+test('decimal aggregates keep grouped and reordered totals, including blank cells and negative values', () => {
+  const batch = [0, '', -0.2, 10000.12, 10000.12, -0.05, 10000.15, '', -50, 10.1]
+  const rows = Array.from({ length: 1000 }, (_, i) => batch[i % batch.length])
+  assert.equal(aggregateValues(rows, 'sum'), 2996024)
+  assert.equal(aggregateValues(rows, 'avg'), 3745.03)
+  assert.equal(aggregateValues([...rows].reverse(), 'sum'), 2996024)
+  const groups = [0, 1, 2, 3].map(k => aggregateValues(rows.filter((_, i) => i % 4 === k), 'sum'))
+  assert.deepEqual(groups, [997503.5, 500508.5, 997503.5, 500508.5])
+  assert.equal(aggregateValues([-0.2, 0, 10.1], 'range'), 10.3)
+  assert.equal(aggregateValues([0.2, 0.1], 'median'), 0.15)
+  assert.equal(aggregateValues([0.2, 0.3, 0.1], 'median'), 0.2)
+  assert.equal(aggregateValues([0.1, 0.2, -0.3], 'sum'), 0)
+  assert.equal(aggregateValues([0.1, 0.2, -0.3, 1e-12], 'sum'), 1e-12)
+})
+
+test('decimal aggregates preserve finite precision across scales, cancellation and overflow', () => {
+  const high = Number.MAX_VALUE, tiny = Number.MIN_VALUE
+  for (const x of [1e-12, 1e-31, tiny, 1.2345678901234567, 9.007199254740991, high]) {
+    assert.equal(aggregateValues([x], 'sum'), x)
+    assert.equal(aggregateValues([x, x], 'median'), x)
+    assert.equal(aggregateValues([0, x], 'range'), x)
+  }
+  for (const args of [[high, 1e-26, -high], [1e-26, high, -high], [1e16, 1e-26, -1e16]]) {
+    assert.equal(aggregateValues(args, 'sum'), 1e-26)
+  }
+  const limit = Number.MAX_SAFE_INTEGER
+  assert.equal(aggregateValues([limit, 1, -limit], 'sum'), 1)
+  assert.equal(aggregateValues([limit, 0.01, -limit], 'sum'), 0.01)
+  assert.equal(aggregateValues([high, high, -high], 'sum'), high)
+  assert.equal(aggregateValues([high, high], 'avg'), high)
+  assert.equal(aggregateValues([high, high], 'sum'), Infinity)
+  assert.equal(aggregateValues([1e16, 1, -1e16], 'avg'), 0.3333)
+  assert.equal(aggregateValues([1.0001, 1], 'avg'), 1.0001)
+  assert.equal(aggregateValues([-1.0001, -1], 'avg'), -1)
+  assert.equal(aggregateValues([high, 0.00015, -high], 'avg'), 0.0001)
+  assert.equal(aggregateValues([high, -0.00015, -high], 'avg'), -0)
+})
+
+test('numeric aggregates keep the existing empty, coercion and count semantics', () => {
+  const empty = ['', [], null, undefined, NaN, Infinity, -Infinity, 'oops']
+  assert.equal(aggregateValues(empty, 'sum'), 0)
+  assert.equal(aggregateValues(empty, 'count'), empty.length)
+  for (const mode of ['avg', 'min', 'max', 'median', 'range']) assert.equal(aggregateValues(empty, mode), '')
+  const mixed = [...empty, true, false, '0.15', [0.25]]
+  assert.equal(aggregateValues(mixed, 'sum'), 1.4)
+  assert.equal(aggregateValues(mixed, 'avg'), 0.35)
+  assert.equal(aggregateValues(mixed, 'median'), 0.2)
+  assert.equal(aggregateValues(mixed, 'min'), 0)
+  assert.equal(aggregateValues(mixed, 'max'), 1)
+})
 
 function makeFixtureDoc(count = 400) {
   const doc = workspace()

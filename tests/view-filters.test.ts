@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {exampleWorkspace} from '../public/seed.js'
-import {col,column,insertColumn,query,seedForView,validateDoc,visibleCols} from '../public/model.js'
+import {col,column,groupBy,groupByNested,insertColumn,query,seedForView,validateDoc,visibleCols} from '../public/model.js'
 import {attachFilters,choiceFilter,choiceValues,filteredView,filterKey,filterState,keepFilters,singleProperty} from '../public/view-filters.js'
 
 function fixture(){
@@ -151,4 +151,25 @@ test('seedForView preserves person filter values and person group keys instead o
   assert.deepEqual(seedForView(doc,db,v),{owner_col:['u_alice']})
   assert.deepEqual(seedForView(doc,db,v,'u_bob'),{owner_col:['u_bob']})
   assert.deepEqual(seedForView(doc,db,v,''),{owner_col:[]})
+})
+
+
+test('zero matches preserve explicit empty groups and the selected group seed for new records',()=>{
+  const {doc,db,ctx,v,status,rows}=fixture()
+  Object.assign(v,{layout:'table',group:status.id,subGroup:'priority',calc:{title:'count'}})
+  const saved=structuredClone(v)
+  attachFilters(ctx,'empty-group-test')
+  keepFilters(ctx,{filters:[choiceFilter(status,'eq',['进行中']),{col:'title',op:'eq',value:'no matching record'}]})
+  const matches=rows(),sub=column(db,v.subGroup)
+  assert.deepEqual(matches,[])
+  assert.deepEqual(groupBy(doc,matches,status),[])
+  assert.deepEqual(groupByNested(doc,matches,status,sub),[])
+  const labels=status.options.map(o=>o.name)
+  assert.deepEqual(groupBy(doc,matches,status,true),labels.map(key=>[key,[]]))
+  assert.deepEqual(groupByNested(doc,matches,status,sub,true),labels.map(key=>({key,rows:[],subGroups:[]})))
+  assert.equal(seedForView(doc,db,filteredView(ctx)).status,'进行中')
+  assert.equal(seedForView(doc,db,filteredView(ctx),'已完成').status,'已完成')
+  keepFilters(ctx,null)
+  assert.ok(rows().length)
+  assert.deepEqual(v,saved)
 })

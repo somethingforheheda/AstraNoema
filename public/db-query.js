@@ -1220,6 +1220,99 @@ function evaluateFilterMatch(raw, c, f, dayCtx = createDayContext()) {
   }
 }
 __name(evaluateFilterMatch, "evaluateFilterMatch");
+function roundedAverage(sum, divisor) {
+  const numerator = sum * 10000n;
+  const remainder = numerator % divisor * 2n;
+  const units = numerator / divisor + (remainder >= divisor ? 1n : remainder < -divisor ? -1n : 0n);
+  if (units === 0n && sum < 0n) return -0;
+  return Number(units + "e-4");
+}
+__name(roundedAverage, "roundedAverage");
+var WideTotal = class {
+  static {
+    __name(this, "WideTotal");
+  }
+  total = 0n;
+  places = 0;
+  append(coefficient, places) {
+    if (places > this.places) {
+      this.total *= 10n ** BigInt(places - this.places);
+      this.places = places;
+    }
+    this.total += places === this.places ? coefficient : coefficient * 10n ** BigInt(this.places - places);
+  }
+  add(num) {
+    const text = String(num);
+    const exp = text.indexOf("e");
+    const digits = exp < 0 ? text : text.slice(0, exp);
+    const dot = digits.indexOf(".");
+    const places = (dot < 0 ? 0 : digits.length - dot - 1) - (exp < 0 ? 0 : Number(text.slice(exp + 1)));
+    this.append(BigInt(digits.replace(".", "")), places);
+  }
+  addScaled(total, scale) {
+    this.append(BigInt(total), String(scale).length - 1);
+  }
+  result(mode, count) {
+    if (mode === "avg") return roundedAverage(this.total, BigInt(count) * 10n ** BigInt(this.places));
+    if (mode === "midpoint") return Number(this.total * 5n + "e-" + (this.places + 1));
+    return Number(this.total + "e-" + this.places);
+  }
+};
+function numericTotal(values, mode) {
+  let total = 0, scale = 1, count = 0;
+  let wide;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (isEmptyValue(v)) continue;
+    const num = typeof v === "number" ? v : Number(v);
+    if (!Number.isFinite(num)) continue;
+    count++;
+    let term = num * scale;
+    if (!Number.isInteger(num)) {
+      let factor = scale;
+      term = Math.round(term);
+      while (term / factor !== num && factor < 1e6) {
+        factor *= 10;
+        term = Math.round(num * factor);
+      }
+      if (term / factor !== num || Math.abs(term) >= 1e15) {
+        wide ??= new WideTotal();
+        wide.add(num);
+        continue;
+      }
+      if (factor !== scale) {
+        const adjusted = total * (factor / scale);
+        if (!Number.isSafeInteger(adjusted)) {
+          wide ??= new WideTotal();
+          wide.addScaled(total, scale);
+          total = 0;
+        } else total = adjusted;
+        scale = factor;
+      }
+    } else if (!Number.isSafeInteger(term)) {
+      wide ??= new WideTotal();
+      wide.add(num);
+      continue;
+    }
+    if (!Number.isSafeInteger(total + term)) {
+      wide ??= new WideTotal();
+      wide.addScaled(total, scale);
+      total = 0;
+    }
+    total += term;
+  }
+  if (wide) {
+    wide.addScaled(total, scale);
+    return wide.result(mode, count);
+  }
+  if (mode === "sum") return total / scale;
+  if (!count) return "";
+  if (mode === "midpoint") return total / (scale * 2);
+  const units = total * 1e4, divisor = count * scale;
+  if (Math.abs(units) < 2 ** 51 && Number.isSafeInteger(divisor)) return Math.round(units / divisor) / 1e4;
+  return roundedAverage(BigInt(total), BigInt(count) * BigInt(scale));
+}
+__name(numericTotal, "numericTotal");
 function aggregateValues(values, mode = "count") {
   const n = values.length;
   if (mode === "count") return n;
@@ -1230,28 +1323,28 @@ function aggregateValues(values, mode = "count") {
     if (mode === "unchecked") return n - checked;
     return n ? Math.round(checked * 1e3 / n) / 10 + "%" : "\u2014";
   }
-  if (mode === "sum" || mode === "avg" || mode === "min" || mode === "max" || mode === "range") {
-    let sum = 0;
-    let count = 0;
-    let lo = Infinity;
-    let hi = -Infinity;
+  if (mode === "sum" || mode === "avg") return numericTotal(values, mode);
+  if (mode === "min" || mode === "max" || mode === "range" || mode === "median") {
+    const nums = mode === "median" ? [] : null;
+    let lo = Infinity, hi = -Infinity;
     for (let i = 0; i < n; i++) {
       const v = values[i];
-      if (v == null || v === "" || Array.isArray(v) && v.length === 0) continue;
+      if (isEmptyValue(v)) continue;
       const num = typeof v === "number" ? v : Number(v);
-      if (Number.isFinite(num)) {
-        count++;
-        sum += num;
-        if (num < lo) lo = num;
-        if (num > hi) hi = num;
-      }
+      if (!Number.isFinite(num)) continue;
+      if (nums) nums.push(num);
+      if (num < lo) lo = num;
+      if (num > hi) hi = num;
     }
-    if (mode === "sum") return Math.round(sum * 1e9) / 1e9;
-    if (!count) return "";
-    if (mode === "avg") return Math.round(sum / count * 1e4) / 1e4;
+    if (lo === Infinity) return "";
+    if (nums) {
+      nums.sort((a, b) => a - b);
+      const mid = Math.floor(nums.length / 2);
+      return nums.length % 2 ? nums[mid] : numericTotal([nums[mid - 1], nums[mid]], "midpoint");
+    }
     if (mode === "min") return lo;
     if (mode === "max") return hi;
-    return hi - lo;
+    return numericTotal([hi, -lo], "sum");
   }
   const valid = [];
   for (let i = 0; i < n; i++) {
@@ -1293,34 +1386,6 @@ function aggregateValues(values, mode = "count") {
         if (d && (!best || d > best)) best = d;
       }
       return best;
-    }
-    case "sum":
-    case "avg":
-    case "median":
-    case "min":
-    case "max":
-    case "range": {
-      const nums = [];
-      let sum = 0;
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (let i = 0; i < valid.length; i++) {
-        const num = Number(valid[i]);
-        if (Number.isFinite(num)) {
-          nums.push(num);
-          sum += num;
-          if (num < lo) lo = num;
-          if (num > hi) hi = num;
-        }
-      }
-      if (mode === "sum") return Math.round(sum * 1e9) / 1e9;
-      if (!nums.length) return "";
-      if (mode === "avg") return Math.round(sum / nums.length * 1e4) / 1e4;
-      if (mode === "min") return lo;
-      if (mode === "max") return hi;
-      if (mode === "range") return hi - lo;
-      nums.sort((a, b) => a - b);
-      return (nums[Math.floor((nums.length - 1) / 2)] + nums[Math.floor(nums.length / 2)]) / 2;
     }
     default:
       return "";

@@ -34,7 +34,7 @@ function markdown(p, items) {
 function removeBlocks(p, roots, focus = false) {
   if (!roots.length || p.locked || p.database) return;
   const plan = blockRemoval(S.doc, p, roots);
-  const { items, children: pages, detached, sources: dbs } = plan;
+  const { items, children: pages, detached, sources } = plan;
   if (!items.length) return;
   const retainParent = () => !!S.team && S.team.info.areas?.[p.id] !== "mine";
   const keepParent = retainParent();
@@ -42,16 +42,21 @@ function removeBlocks(p, roots, focus = false) {
     release();
     return toast(L("\u9700\u8981\u5B50\u9875\u9762\u7684\u5B8C\u5168\u8BBF\u95EE\u6743\u9650\u624D\u80FD\u79FB\u9664\u6B64\u9875\u9762\u5757", "Full access to the subpage is required to remove this page block"));
   }
-  const eligible = (db) => {
-    const host = S.doc.pages[db.page];
-    return host && !host.locked && !db.locked && (!S.team || S.team.info.dbRoles?.[db.id] === 5 && S.team.canEdit(host));
+  const eligible = (db, source = false) => {
+    const host = db && S.doc.pages[db.page];
+    if (!host || host.locked || db.locked) return false;
+    if (!S.team) return true;
+    const role = S.team.info.dbRoles?.[db.id] ?? (!S.base?.dbs?.[db.id] ? S.team.role(host) : 0);
+    return role >= (source ? 4 : 5) && !S.team.info.schemaLocked?.[db.id] && S.team.canEdit(host);
   };
-  const orphans = plan.orphans.filter(eligible);
+  const dbs = sources.filter((b) => eligible(S.doc.dbs[b.db], true));
+  const orphans = plan.orphans.filter((db) => eligible(db));
+  const retained = sources.length > dbs.length || plan.orphans.length > orphans.length;
   const count = dbs.length + orphans.length;
   const chosen = new Set(items);
   const run2 = () => {
     const live = blockRemoval(S.doc, p, roots);
-    if (S.doc.pages[p.id] !== p || p.locked || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || Object.keys(plan).some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
+    if (S.doc.pages[p.id] !== p || p.locked || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || dbs.some((b) => !eligible(S.doc.dbs[b.db], true)) || Object.keys(plan).some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
       release();
       return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "The page changed. Select the blocks again."));
     }
@@ -71,7 +76,7 @@ function removeBlocks(p, roots, focus = false) {
     }, true, p);
     const prev = p.blocks[Math.max(0, index - 1)];
     if (focus && prev && !prev.html) S.focusBlock(p, prev);
-    toast(detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
+    toast(retained ? L("\u533A\u5757\u5DF2\u79FB\u9664\uFF0C\u53D7\u4FDD\u62A4\u7684\u6570\u636E\u5E93\u53CA\u8BB0\u5F55\u5DF2\u4FDD\u7559", "Block removed. Protected databases and records are retained.") : detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
   };
   if (!pages.length && !count) return run2();
   const detail = [

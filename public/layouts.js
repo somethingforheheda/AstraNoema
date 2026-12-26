@@ -5,6 +5,7 @@ import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, 
 import {viewChange, cellContent, editCell, calendarGrid, weekLabels, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
 import {plain} from './rich.js'
+import {filteredView} from './view-filters.js'
 import {touchMove, markEdge, animateUI} from './motion.js'
 import {AdaptiveVirtualizer, toVisualTop, computeGridMetrics} from './db-virtual.js'
 const VIRTUAL_LIST_THRESHOLD = 40;
@@ -370,11 +371,18 @@ function renderListItemNode(ctx, entry, nested, keyFor, groupKey) {
   if (!ctx.locked) node.prepend(ctx.rowTools(p, node, groupKey));
   return node;
 }
+function emptyCardSection(ctx) {
+  return div(
+    "card-section",
+    filteredView(ctx).filters.length || S.query[ctx.b.id] ? div("db-empty-hint", L("\u6CA1\u6709\u7B26\u5408\u5F53\u524D\u7B5B\u9009\u6216\u641C\u7D22\u6761\u4EF6\u7684\u8BB0\u5F55", "No pages match the current filters or search")) : null,
+    !ctx.locked ? btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add(), "card-add") : null
+  );
+}
 function renderListView(ctx) {
   const { db, v, rows } = ctx;
   const c = column(db, v.group);
   const groups = groupBy(S.doc, rows, c, !(v.hideEmpty ?? true));
-  if (!groups.length) groups.push(["", []]);
+  if (!groups.length) return div("cards-view list", emptyCardSection(ctx));
   const nested = db.subitems && (!v.subitems || v.subitems === "nested");
   const keyFor = (p) => "item:" + v.id + ":" + p.id;
   const flat = [];
@@ -448,7 +456,7 @@ function renderGalleryView(ctx) {
   const { db, v, rows } = ctx;
   const c = column(db, v.group);
   const groups = groupBy(S.doc, rows, c, !(v.hideEmpty ?? true));
-  if (!groups.length) groups.push(["", []]);
+  if (!groups.length) return div("cards-view gallery", emptyCardSection(ctx));
   const totalCount = groups.reduce((s, [, items]) => s + items.length, 0);
   const fullPage = !!(ctx.p.database || ctx.expanded);
   if (totalCount <= VIRTUAL_GALLERY_THRESHOLD && !fullPage) {
@@ -613,10 +621,8 @@ function renderBoardView(ctx) {
   const c = column(db, v.group);
   const subCol = v.subGroup && v.subGroup !== v.group ? column(db, v.subGroup) : null;
   const groups = groupBy(S.doc, rows, c, !(v.hideEmpty ?? false));
-  if (!groups.length) groups.push(["", []]);
-  if (subCol) {
+  if (subCol && rows.length) {
     const subGroups = groupBy(S.doc, rows, subCol, false);
-    if (!subGroups.length) subGroups.push(["", []]);
     const wrap = div("board-swimlanes size-" + (v.cardSize || "medium"));
     const colHead = div("cards-view board board-lane-headers");
     for (const [key, items] of groups) {
@@ -647,6 +653,7 @@ function renderBoardView(ctx) {
     return wrap;
   }
   const root = div("cards-view board size-" + (v.cardSize || "medium"));
+  if (!groups.length) root.append(emptyCardSection(ctx));
   for (const [key, items] of groups) {
     root.append(renderBoardColumn(ctx, c, key, items));
   }
@@ -1152,7 +1159,7 @@ function validateFormField(c, raw) {
   const s = String(raw ?? "").trim();
   if (c.type === "title" && !s) return L("\u8BF7\u8F93\u5165\u6807\u9898", "Title is required");
   if (!s) return "";
-  if (c.type === "number" && !Number.isFinite(Number(s.replace(/[,，¥￥$%]/g, "")))) return L("\u8BF7\u8F93\u5165\u6709\u6548\u6570\u5B57", "Enter a valid number");
+  if (c.type === "number" && parseCell(S.doc, c, s) === "") return L("\u8BF7\u8F93\u5165\u6709\u6548\u6570\u5B57", "Enter a valid number");
   if (c.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return L("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u7535\u5B50\u90AE\u7BB1", "Enter a valid email address");
   if (c.type === "url" && !safeURL(s)) return L("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u7F51\u5740\uFF08\u5982 https://\u2026\uFF09", "Enter a valid URL");
   return "";

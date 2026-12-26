@@ -407,14 +407,21 @@ function pasteGrid(ctx,p,c,text){
   if(start<0||left<0)return
   let cols=[...ctx.cols]
   const required=data.reduce((width,r)=>Math.max(width,r.length),0)+left
+  const fill=hasMulti&&data.length===1&&data[0].length===1
+  // A wholly invalid numeric paste must not create rows or an empty undo step.
+  const invalid=(prop,txt)=>prop?.type==='number'&&txt.trim()&&parseCell(S.doc,prop,txt)===''
+  let skipAll=data.every(line=>line.every((txt,j)=>invalid(cols[left+j],txt)))
+  if(skipAll&&fill)visitSelected(ctx,null,(_,prop)=>{if(prop?.type!=='number')skipAll=false})
+  if(skipAll)return toast(L('数字格式无效，已保留原值','Invalid number. Original values kept.'))
+  let skipped=0
   viewChange(ctx,()=>{
     const write=(record,prop,txt)=>{
       if(!record||!prop||readOnly.includes(prop.type)||prop.type==='file'||record.locked||S.team?.columnLocked(ctx,prop))return
       const v=parseCell(S.doc,prop,txt,{add:!ctx.configLocked,people:S.team?.info?.people||[]})
-      if(prop.type==='number'&&txt.trim()&&v==='')return
+      if(prop.type==='number'&&txt.trim()&&v===''){skipped++;return}
       setCell(S.doc,record,prop,v)
     }
-    if(hasMulti&&data.length===1&&data[0].length===1){
+    if(fill){
       visitSelected(ctx,null,(record,prop)=>write(record,prop,data[0][0]))
       return
     }
@@ -428,7 +435,10 @@ function pasteGrid(ctx,p,c,text){
       lineItems.forEach((value,j)=>write(record,cols[left+j],value))
     })
   },L('粘贴表格','Paste cells'))
-  toast(L('已粘贴 ','Pasted ')+data.length+L(' 行',' rows'),L('撤销','Undo'),()=>undo())
+  const message=skipped
+    ?L('已跳过 '+skipped+' 个无效数字，原值不变','Skipped '+skipped+' invalid numeric cells. Original values kept.')
+    :L('已粘贴 ','Pasted ')+data.length+L(' 行',' rows')
+  toast(message,L('撤销','Undo'),()=>undo())
 }
 // A single rectangle needs no per-cell coordinate array. The selection model
 // deduplicates overlapping multi-area selections for fill and explicit delete.
@@ -931,7 +941,6 @@ class VirtualTableController{
     const buckets=subProp
       ?groupByNested(S.doc,ctx.rows,prop,subProp,v.hideEmpty===false)
       :groupBy(S.doc,ctx.rows,prop,v.hideEmpty===false).map(([key,rows])=>({key,rows,subGroups:undefined}))
-    if(!buckets.length)buckets.push({key:'',rows:[],subGroups:undefined})
 
     this.footer?.el.remove()
     this.footer=null
@@ -957,6 +966,9 @@ class VirtualTableController{
       }
     }
 
+    // The query already includes any requested empty groups. A generic add row
+    // must not invent an unassigned group or override a filter's initial value.
+    if(!buckets.length&&!ctx.locked)items.push({kind:'add',key:'add'})
     for(const {key,rows,subGroups} of buckets){
       const closed=prop&&S.collapsed.has(v.id+':'+key)
       if(prop){

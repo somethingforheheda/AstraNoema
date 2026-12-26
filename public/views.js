@@ -185,6 +185,10 @@ function applyRules(ctx, next) {
   refreshResults(ctx);
   return true;
 }
+function focusFilter(ctx) {
+  const button = $(".db-toolbar .filter-action", currentView(ctx).root);
+  if (button?.isConnected && !button.disabled) button.focus({ preventScroll: true });
+}
 function publishRules(ctx) {
   ctx = currentView(ctx);
   if (!ctx.personalFilters || !canApply(ctx)) return;
@@ -431,16 +435,27 @@ function quickFilter(ctx, target, c, index) {
       const group = entry ? entry.filters ? { logic: entry.logic, filters: entry.filters } : { logic: "and", filters: [entry] } : { logic: "and", filters: [{ col: c.id, op: draft.op, value: "" }] };
       advancedFilters(ctx, r, null, "filters", false, next(group));
     }),
-    item("trash", L("\u5220\u9664\u7B5B\u9009", "Delete filter"), () => applyRules(ctx, next(null)))
+    item("trash", L("\u5220\u9664\u7B5B\u9009", "Delete filter"), () => {
+      if (applyRules(ctx, next(null))) focusFilter(ctx);
+    })
   );
   options.hidden = true;
   const header = div("head-row quick-head", typeIcon(c, 16), span("truncate", c.name), op, grow(), more);
   draw();
-  box = pop(r, [header, body, options], { width: 284, sheet: true, cls: "quick-pop", focus: search, arrows: isChoice || unary });
+  box = pop(r, [header, body, options], {
+    width: 284,
+    sheet: true,
+    cls: "quick-pop",
+    focus: search,
+    arrows: isChoice || unary,
+    close: (reason) => {
+      if (reason === "escape" && document.activeElement === document.body) focusFilter(ctx);
+    }
+  });
   box.addEventListener("keydown", (e) => {
     if (!e.isComposing && !e.defaultPrevented && e.key === "Enter" && e.target === search && !isChoice) {
       stop(e);
-      dismiss();
+      dismiss("escape");
     }
   });
 }
@@ -507,7 +522,7 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
     dismiss();
     const rules = activeFilters(root.filters);
     if (color) viewChange(ctx, () => v.colors = rules);
-    else applyRules(ctx, { filters: rules, logic: root.logic });
+    else if (applyRules(ctx, { filters: rules, logic: root.logic }) && !rules.length) focusFilter(ctx);
   }
   draw();
   box = pop(

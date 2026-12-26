@@ -54,7 +54,10 @@ export function formatNumber(v: any, c?: any){
   const opts: Intl.NumberFormatOptions = {maximumFractionDigits:4}
   if(fmt==='percent')opts.style='percent'
   if(['CNY','USD','EUR','JPY','GBP'].includes(fmt)){opts.style='currency';opts.currency=fmt}
-  return new Intl.NumberFormat(L('zh-CN','en-US'),opts).format(v)
+  const formatter=new Intl.NumberFormat(L('zh-CN','en-US'),opts)
+  const text=formatter.format(v===0?0:v)
+  // A small negative can also round to zero at the current display precision.
+  return v<0&&v>-1&&!/[1-9]/.test(text)?formatter.format(0):text
 }
 export function cellContent(ctx,p,c,options: any = {}){
   const v=options.hasVal?options.val:cell(S.doc,p,c)

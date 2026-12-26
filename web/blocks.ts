@@ -34,7 +34,7 @@ function markdown(p,items){
 export function removeBlocks(p,roots,focus=false){
   if(!roots.length||p.locked||p.database)return
   const plan=blockRemoval(S.doc,p,roots)
-  const {items,children:pages,detached,sources:dbs}=plan
+  const {items,children:pages,detached,sources}=plan
   if(!items.length)return
   // A child on a shared page can depend on the parent for its readers'
   // permissions. Removing a block must not revoke their access.
@@ -45,16 +45,22 @@ export function removeBlocks(p,roots,focus=false){
     release()
     return toast(L('需要子页面的完全访问权限才能移除此页面块','Full access to the subpage is required to remove this page block'))
   }
-  const eligible=db=>{
-    const host=S.doc.pages[db.page]
-    return host&&!host.locked&&!db.locked&&(!S.team||S.team.info.dbRoles?.[db.id]===5&&S.team.canEdit(host))
+  const eligible=(db,source=false)=>{
+    const host=db&&S.doc.pages[db.page]
+    if(!host||host.locked||db.locked)return false
+    if(!S.team)return true
+    const role=S.team.info.dbRoles?.[db.id]??(!S.base?.dbs?.[db.id]?S.team.role(host):0)
+    return role>=(source?4:5)&&!S.team.info.schemaLocked?.[db.id]&&S.team.canEdit(host)
   }
-  const orphans=plan.orphans.filter(eligible)
+  const dbs=sources.filter(b=>eligible(S.doc.dbs[b.db],true))
+  const orphans=plan.orphans.filter(db=>eligible(db))
+  const retained=sources.length>dbs.length||plan.orphans.length>orphans.length
   const count=dbs.length+orphans.length
   const chosen=new Set(items)
   const run=()=>{
     const live=blockRemoval(S.doc,p,roots)
-    if(S.doc.pages[p.id]!==p||p.locked||retainParent()!==keepParent||orphans.some(d=>!eligible(d))||Object.keys(plan).some(k=>
+    if(S.doc.pages[p.id]!==p||p.locked||retainParent()!==keepParent||orphans.some(d=>!eligible(d))||
+      dbs.some(b=>!eligible(S.doc.dbs[b.db],true))||Object.keys(plan).some(k=>
       live[k].length!==plan[k].length||live[k].some((b,i)=>b!==plan[k][i]))){
       release()
       return toast(L('页面已变化，请重新选择','The page changed. Select the blocks again.'))
@@ -75,7 +81,8 @@ export function removeBlocks(p,roots,focus=false){
     },true,p)
     const prev=p.blocks[Math.max(0,index-1)]
     if(focus&&prev&&!prev.html)S.focusBlock(p,prev)
-    toast(detached.length&&!pages.length&&!count
+    toast(retained?L('区块已移除，受保护的数据库及记录已保留','Block removed. Protected databases and records are retained.')
+      :detached.length&&!pages.length&&!count
       ?keepParent?L('已移除页面块，仍被引用的子页面保留原共享权限','Page block removed. Referenced subpages keep their shared access.')
         :L('已移除页面块，仍被引用的子页面已移到顶层保留','Page block removed. Referenced subpages moved to top level.')
       :L('内容块已删除','Blocks removed'),L('撤销','Undo'),()=>undo())

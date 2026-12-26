@@ -743,3 +743,51 @@ def test_sidebar_save_defaults_unlimited_for_private_and_shared_sections(server)
     assert opts["favorite"]["limit"] == 0
     assert opts["spaces"]["limit"] == 0
     assert opts["recent"]["limit"] == 10
+
+
+def test_editor_removing_an_incomplete_table_must_keep_the_source_and_hidden_rows(server):
+    """Removing a visible entry must not create a partially trashed database."""
+    app, owner, _ = server
+    editor = add(app, owner, "shared-editor")
+    user = post(editor, "me")["user"]["id"]
+    pid, did, yes, no = group_db(owner, user)
+    post(owner, "grant", page=pid, target=user, role=4)
+    post(owner, "rules", page=pid, db=did, rules=dict(person="@creator", onlyAssigned=True, assigned=3))
+    state = post(editor, "sync")
+    doc = state["doc"]
+    assert state["dbRoles"][did] == 4 and state["schemaLocked"][did]
+    assert doc["dbs"][did]["order"] == []
+    page = doc["pages"][pid]
+    block = next(b for b in page["blocks"] if b.get("db") == did)
+    pruned = dict(page, blocks=[b for b in page["blocks"] if b is not block])
+    removed = dict(block=block, index=0, rows=[])
+    table = dict(doc["dbs"][did], trash=555, removed=removed)
+    # An older client could submit a cascade based on this partial view.
+    denied = commit(editor, state, {pid: pruned}, {did: table}, status=403)
+    assert yes not in str(denied) and no not in str(denied)
+    unchanged = post(owner, "sync")["doc"]
+    assert any(b.get("db") == did for b in unchanged["pages"][pid]["blocks"])
+    assert not unchanged["dbs"][did].get("trash")
+    # Removing the visible block alone keeps all underlying data intact.
+    commit(editor, state, {pid: pruned})
+    after = post(owner, "sync")["doc"]
+    assert all(b.get("db") != did for b in after["pages"][pid]["blocks"])
+    assert after["dbs"][did]["order"] == [yes, no]
+    assert not after["dbs"][did].get("trash")
+    assert all(not after["pages"][key].get("trash") for key in (yes, no))
+    recovered = post(editor, "sync")
+    assert yes not in str(recovered["doc"]) and no not in str(recovered["doc"])
+    # The editor can undo the exact removal, without gaining permission to
+    # create a new view or modify an existing one under these rules.
+    from copy import deepcopy
+
+    changed = deepcopy(page)
+    next(b for b in changed["blocks"] if b.get("db") == did)["views"][0]["name"] = "Changed"
+    commit(editor, recovered, {pid: changed}, status=403)
+    commit(editor, recovered, {pid: page})
+    saved = post(owner, "sync")["doc"]
+    assert next(b for b in saved["pages"][pid]["blocks"] if b.get("db") == did) == block
+    assert saved["dbs"][did]["order"] == [yes, no]
+    # The previous author matters, even for an identical block.
+    commit(owner, post(owner, "sync"), {pid: pruned})
+    commit(editor, post(editor, "sync"), {pid: page}, status=403)

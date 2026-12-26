@@ -57,7 +57,9 @@ function formatNumber(v, c) {
     opts.style = "currency";
     opts.currency = fmt;
   }
-  return new Intl.NumberFormat(L("zh-CN", "en-US"), opts).format(v);
+  const formatter = new Intl.NumberFormat(L("zh-CN", "en-US"), opts);
+  const text = formatter.format(v === 0 ? 0 : v);
+  return v < 0 && v > -1 && !/[1-9]/.test(text) ? formatter.format(0) : text;
 }
 function cellContent(ctx, p, c, options = {}) {
   const v = options.hasVal ? options.val : cell(S.doc, p, c);

@@ -450,14 +450,25 @@ function pasteGrid(ctx, p, c, text) {
   if (start < 0 || left < 0) return;
   let cols = [...ctx.cols];
   const required = data.reduce((width2, r) => Math.max(width2, r.length), 0) + left;
+  const fill = hasMulti && data.length === 1 && data[0].length === 1;
+  const invalid = (prop, txt) => prop?.type === "number" && txt.trim() && parseCell(S.doc, prop, txt) === "";
+  let skipAll = data.every((line2) => line2.every((txt, j) => invalid(cols[left + j], txt)));
+  if (skipAll && fill) visitSelected(ctx, null, (_, prop) => {
+    if (prop?.type !== "number") skipAll = false;
+  });
+  if (skipAll) return toast(L("\u6570\u5B57\u683C\u5F0F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid number. Original values kept."));
+  let skipped = 0;
   viewChange(ctx, () => {
     const write = (record, prop, txt) => {
       if (!record || !prop || readOnly.includes(prop.type) || prop.type === "file" || record.locked || S.team?.columnLocked(ctx, prop)) return;
       const v = parseCell(S.doc, prop, txt, { add: !ctx.configLocked, people: S.team?.info?.people || [] });
-      if (prop.type === "number" && txt.trim() && v === "") return;
+      if (prop.type === "number" && txt.trim() && v === "") {
+        skipped++;
+        return;
+      }
       setCell(S.doc, record, prop, v);
     };
-    if (hasMulti && data.length === 1 && data[0].length === 1) {
+    if (fill) {
       visitSelected(ctx, null, (record, prop) => write(record, prop, data[0][0]));
       return;
     }
@@ -472,7 +483,8 @@ function pasteGrid(ctx, p, c, text) {
       lineItems.forEach((value, j) => write(record, cols[left + j], value));
     });
   }, L("\u7C98\u8D34\u8868\u683C", "Paste cells"));
-  toast(L("\u5DF2\u7C98\u8D34 ", "Pasted ") + data.length + L(" \u884C", " rows"), L("\u64A4\u9500", "Undo"), () => undo());
+  const message = skipped ? L("\u5DF2\u8DF3\u8FC7 " + skipped + " \u4E2A\u65E0\u6548\u6570\u5B57\uFF0C\u539F\u503C\u4E0D\u53D8", "Skipped " + skipped + " invalid numeric cells. Original values kept.") : L("\u5DF2\u7C98\u8D34 ", "Pasted ") + data.length + L(" \u884C", " rows");
+  toast(message, L("\u64A4\u9500", "Undo"), () => undo());
 }
 function visitSelected(ctx, rect, visit) {
   if (!rect && selections.get(ctx.b.id)?.ranges.length > 1) {
@@ -1012,7 +1024,6 @@ class VirtualTableController {
     const prop = column(db, v.group);
     const subProp = prop && v.subGroup && v.subGroup !== v.group ? column(db, v.subGroup) : null;
     const buckets = subProp ? groupByNested(S.doc, ctx.rows, prop, subProp, v.hideEmpty === false) : groupBy(S.doc, ctx.rows, prop, v.hideEmpty === false).map(([key, rows]) => ({ key, rows, subGroups: void 0 }));
-    if (!buckets.length) buckets.push({ key: "", rows: [], subGroups: void 0 });
     this.footer?.el.remove();
     this.footer = null;
     const items = [];
@@ -1035,6 +1046,7 @@ class VirtualTableController {
         items.push({ kind: "row", key: "r:" + p.id + ":" + groupKey + (subKey !== void 0 ? ":" + subKey : ""), p, rowNo: rowCounter++, drawnIdx: dIdx, groupKey, subKey, tree: nested ? entry : null });
       }
     };
+    if (!buckets.length && !ctx.locked) items.push({ kind: "add", key: "add" });
     for (const { key, rows, subGroups } of buckets) {
       const closed = prop && S.collapsed.has(v.id + ":" + key);
       if (prop) {

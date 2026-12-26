@@ -1079,13 +1079,27 @@ export function parsePersonCell(raw: any, people: any[] = []): string[] {
   }
   return out
 }
+// Accept the currency labels produced by the Chinese and English table views.
+// Keep signs and units at the edges so malformed numbers cannot be joined.
+const currencyPrefix=/^([+-]?)\s*(?:(?:CN|JP)?[¥￥]|(?:US)?\$|€|£|CNY|RMB|JPY|USD|EUR|GBP)\s*/i
+const decimalCell=/^([+-]?)((?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e([+-]?\d+))?(\s*%)?$/i
+function parseNumericCell(text:string){
+  const value=text.replace(/[０-９．＋－％，＄]/g,ch=>String.fromCharCode(ch.charCodeAt(0)-0xfee0)).replaceAll('−','-')
+  const prefix=currencyPrefix.exec(value)
+  const match=decimalCell.exec(prefix?value.slice(prefix[0].length):value)
+  if(!match)return ''
+  const [,sign,mantissa,exponent,percent]=match
+  if(prefix&&(percent||prefix[1]&&sign))return ''
+  // Shift the decimal exponent before rounding to a JS number (19.9% -> 0.199).
+  const power=Number(exponent||0)-(percent?2:0)
+  const n=Number((sign||prefix?.[1]||'')+mantissa.replaceAll(',','')+'e'+power)
+  if(!Number.isFinite(n)||n===0&&/[1-9]/.test(mantissa))return ''
+  return n===0?0:n
+}
 export function parseCell(doc: any, c: any, raw: any, {add=true,people=null}: any = {}): any {
   const s=stringify(raw).trim()
   if(empty(s))return ['multi','relation','file','person'].includes(c.type)?[]:c.type==='check'?false:''
-  if(c.type==='number'){
-    const n=Number(s.replace(/[,，¥￥$%]/g,''))
-    return Number.isFinite(n)?(s.endsWith('%')?n/100:n):''
-  }
+  if(c.type==='number')return parseNumericCell(s)
   if(c.type==='check')return /^(1|true|y|yes|x|✓|是|完成|已完成|已勾选|checked|✔|☑)$/i.test(s)
   if(c.type==='date'){
     const [start,end]=normalizeDateText(s).split(/\s*(?:→|～|至|\s-\s)\s*/).map(x=>x.replaceAll('/','-'))

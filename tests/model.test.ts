@@ -712,3 +712,43 @@ test('restoring a nested database cannot strand it in an outer database still in
   assert.equal(task.parent,parent.id)
   assert.equal(referencedTables(d,host).length,0)
 })
+
+test('numeric cells validate complete currency, grouped decimal and percentage inputs',()=>{
+  const parse=(raw,format='plain')=>parseCell(null,{type:'number',format},raw)
+  const samples=[
+    ['US$12.50',12.5],['-CN¥10.25',-10.25],['JP¥1,234',1234],['£56.75',56.75],['€34.50',34.5],
+    [' ￥１２，３４５．６７ ',12345.67],['－￥５．５０',-5.5],['USD\u00a0-1,234.56',-1234.56],
+    ['+1,000,000.25',1000000.25],['.25',.25],['1e-7',1e-7],['19.9%',.199],['-19.9%',-.199],
+    ['−２０．５％',-.205],['1.25e-1%',.00125],['0.199',.199],['-0',0],['-0%',0],['-¥0.00',0],
+  ]
+  for(const [text,value] of samples)assert.equal(parse(text),value,String(text))
+  assert.equal(parse('19.9','percent'),19.9,'plain clipboard values already use the stored scale')
+  for(const input of [
+    '', ' ', '$','¥','￥','€','£','US$','%','%%','1%2','20%%','¥10%','1$2','3¥4','10€','--5','-£-5',
+    '$¥123','EUR €5','1,2,3','1,,234','1,23.40','1,2345','1234,567','1.2,345','￥１２，３４','12 34',
+    '.',',','NaN','Infinity','0x10','0b11','2e','1e999','1e-999','10元','12abc',
+  ])assert.equal(parse(input),'',input)
+})
+
+test('table currency and percentage display round-trips in both languages and hides negative zero',async()=>{
+  const {formatNumber}=await import('../public/properties.js')
+  const {pref}=await import('../public/ui.js')
+  const lang=pref.lang
+  try{
+    for(const locale of ['zh','en']){
+      pref.lang=locale
+      for(const format of ['plain','comma','CNY','USD','EUR','JPY','GBP','percent']){
+        const c={type:'number',format}
+        assert.equal(formatNumber(-0,c),formatNumber(0,c),format)
+        if(format!=='plain'){
+          assert.equal(formatNumber(-1e-8,c),formatNumber(0,c),format)
+          assert.notEqual(formatNumber(-.0001,c),formatNumber(0,c),format)
+        }
+        for(const value of [-1234.5678,0,12.5,.199,-.199]){
+          const text=formatNumber(value,c)
+          assert.equal(parseCell(null,c,text),value,locale+' '+format+' '+text)
+        }
+      }
+    }
+  }finally{pref.lang=lang}
+})

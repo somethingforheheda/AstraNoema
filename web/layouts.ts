@@ -4,6 +4,7 @@ import {$,$$,h,div,span,grow,append,btn,ib,tag,icon,item,checkbox,pageIcon,label
 import {viewChange,cellContent,editCell,calendarGrid,weekLabels,monthText,labelFor,typeIcon,fileDrop,dateLabel,formatNumber} from './properties.js'
 import {mediaKind,previewNode,mediaPicker,fileList} from './media.js'
 import {plain} from './rich.js'
+import {filteredView} from './view-filters.js'
 import {touchMove,markEdge,animateUI} from './motion.js'
 import {AdaptiveVirtualizer,toVisualTop,computeGridMetrics} from './db-virtual.js'
 
@@ -362,11 +363,18 @@ function renderListItemNode(ctx: any, entry: any, nested: boolean, keyFor: (p: a
   return node
 }
 
+function emptyCardSection(ctx){
+  return div('card-section',
+    filteredView(ctx).filters.length||S.query[ctx.b.id]
+      ?div('db-empty-hint',L('没有符合当前筛选或搜索条件的记录','No pages match the current filters or search')):null,
+    !ctx.locked?btn('plus',L('新建页面','New page'),()=>ctx.add(),'card-add'):null)
+}
+
 function renderListView(ctx: any){
   const {db,v,rows}=ctx
   const c=column(db,v.group)
   const groups=groupBy(S.doc,rows,c,!(v.hideEmpty??true))
-  if(!groups.length)groups.push(['',[]])
+  if(!groups.length)return div('cards-view list',emptyCardSection(ctx))
   const nested=db.subitems&&(!v.subitems||v.subitems==='nested')
   const keyFor=p=>'item:'+v.id+':'+p.id
   const flat: any[]=[]
@@ -440,7 +448,7 @@ function renderGalleryView(ctx: any){
   const {db,v,rows}=ctx
   const c=column(db,v.group)
   const groups=groupBy(S.doc,rows,c,!(v.hideEmpty??true))
-  if(!groups.length)groups.push(['',[]])
+  if(!groups.length)return div('cards-view gallery',emptyCardSection(ctx))
   const totalCount=groups.reduce((s,[,items])=>s+items.length,0)
   const fullPage=!!(ctx.p.database||ctx.expanded)
   if(totalCount<=VIRTUAL_GALLERY_THRESHOLD&&!fullPage){
@@ -608,12 +616,10 @@ function renderBoardView(ctx: any){
   const c=column(db,v.group)
   const subCol=v.subGroup&&v.subGroup!==v.group?column(db,v.subGroup):null
   const groups=groupBy(S.doc,rows,c,!(v.hideEmpty??false))
-  if(!groups.length)groups.push(['',[]])
 
-  if(subCol){
+  if(subCol&&rows.length){
     // Board with horizontal collapsible swimlanes (Sub-group!)
     const subGroups=groupBy(S.doc,rows,subCol,false)
-    if(!subGroups.length)subGroups.push(['',[]])
     const wrap=div('board-swimlanes size-'+(v.cardSize||'medium'))
     // Shared sticky column header bar
     const colHead=div('cards-view board board-lane-headers')
@@ -646,6 +652,7 @@ function renderBoardView(ctx: any){
   }
 
   const root=div('cards-view board size-'+(v.cardSize||'medium'))
+  if(!groups.length)root.append(emptyCardSection(ctx))
   for(const [key,items] of groups){
     root.append(renderBoardColumn(ctx,c,key,items))
   }
@@ -1106,7 +1113,7 @@ function validateFormField(c,raw){
   const s=String(raw??'').trim()
   if(c.type==='title'&&!s)return L('请输入标题','Title is required')
   if(!s)return ''
-  if(c.type==='number'&&!Number.isFinite(Number(s.replace(/[,，¥￥$%]/g,''))))return L('请输入有效数字','Enter a valid number')
+  if(c.type==='number'&&parseCell(S.doc,c,s)==='')return L('请输入有效数字','Enter a valid number')
   if(c.type==='email'&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))return L('请输入有效的电子邮箱','Enter a valid email address')
   if(c.type==='url'&&!safeURL(s))return L('请输入有效的网址（如 https://…）','Enter a valid URL')
   return ''
