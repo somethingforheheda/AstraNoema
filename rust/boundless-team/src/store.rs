@@ -154,6 +154,7 @@ fn stage(s: &Scope, m: &J, strict: bool, created: &J) -> Result<(J, J, bool)> {
     let mut policy = false;
     let mut pending = json!({"pages":{},"dbs":{}});
     let mut before = json!({});
+    let layouts = crate::overlay::relation_layouts(s, &delta["dbs"]);
     for kind in ["pages", "dbs"] {
         let page = kind == "pages";
         for (id, data) in delta[kind].entries() {
@@ -235,7 +236,7 @@ fn stage(s: &Scope, m: &J, strict: bool, created: &J) -> Result<(J, J, bool)> {
                     d = crate::rich::merge(&prev, &d, &view)?;
                 }
                 schema::record(kind, &d)?;
-                d = crate::overlay::overlay(s, kind, &old, &view, d, created)?;
+                d = crate::overlay::overlay(s, kind, &old, &view, d, created, &layouts)?;
                 if page {
                     policy |= !equal_keys(&d, &old, &["parent", "trash", "db"]);
                     if let Some(rule) = s.cat.rules.get(d["db"].s()) {
@@ -378,6 +379,25 @@ fn validate_conversion(
     )
 }
 
+// Only used when a protected blank has outlived its original representation.
+// Allow an undo to return to the definition it had just before the column was deleted.
+fn previous_columns(db: &Db, did: &str) -> Result<HashMap<String, J>> {
+    let Some(rev) = maybe::<i64>(
+        db,
+        "SELECT rev FROM versions WHERE kind='dbs' AND id=? ORDER BY rev DESC LIMIT 1 OFFSET 1",
+        [did],
+    )?
+    else {
+        return Ok(HashMap::new());
+    };
+    let prev = historical(db, "dbs", did, rev, 64 << 20)?;
+    Ok(prev["columns"]
+        .items()
+        .iter()
+        .map(|c| (c["id"].s().to_owned(), c.clone()))
+        .collect())
+}
+
 fn validate_column_changes(s: &Scope, did: &str, d: &J, pages: &J, created: &J) -> Result<()> {
     let prev = s.columns(did)?;
     let next = d["columns"]
@@ -422,7 +442,8 @@ fn validate_column_changes(s: &Scope, did: &str, d: &J, pages: &J, created: &J) 
         return Ok(());
     }
 
-    let check_row = |rid: &str, before: &J, after: &J| -> Result<()> {
+    let mut previous = None;
+    let mut check_row = |rid: &str, before: &J, after: &J| -> Result<()> {
         let (old_props, props) = (&before["props"], &after["props"]);
         for &id in &removed {
             ensure(schema::empty_prop(&props[id]), 409, SCHEMA_VALUE_CONFLICT)?;
@@ -433,11 +454,18 @@ fn validate_column_changes(s: &Scope, did: &str, d: &J, pages: &J, created: &J) 
             if old.is_null() {
                 continue;
             }
-            ensure(
-                schema::empty_prop(old) && !schema::blank_for_other_type(col["type"].s(), old),
-                409,
-                SCHEMA_RESIDUE_CONFLICT,
-            )?;
+            ensure(schema::empty_prop(old), 409, SCHEMA_RESIDUE_CONFLICT)?;
+            if schema::blank_for_other_type(col["type"].s(), old) {
+                if previous.is_none() {
+                    previous = Some(previous_columns(s.db, did)?);
+                }
+                ensure(
+                    previous.as_ref().and_then(|p| p.get(id)) == Some(col),
+                    409,
+                    SCHEMA_RESIDUE_CONFLICT,
+                )?;
+                continue;
+            }
             if props[id] == *old {
                 validate_conversion(s, pages, created, col, old, false)?;
             }
@@ -456,11 +484,14 @@ fn validate_column_changes(s: &Scope, did: &str, d: &J, pages: &J, created: &J) 
                     SCHEMA_VALUE_CONFLICT,
                 )?;
                 if typ == "relation" {
-                    ensure(
-                        map_strings(old).all(|target| s.role(target) > 0),
-                        409,
-                        SCHEMA_VALUE_CONFLICT,
-                    )?;
+                    ensure(old.is_array(), 409, SCHEMA_VALUE_CONFLICT)?;
+                    for target in map_strings(old) {
+                        ensure(
+                            s.role(target) > 0 || crate::overlay::purged_target(s, did, target)?,
+                            409,
+                            SCHEMA_VALUE_CONFLICT,
+                        )?;
+                    }
                 }
                 if matches!(typ, "relation" | "person") && col["type"] != typ {
                     ensure(changed, 409, SCHEMA_VALUE_CONFLICT)?;
@@ -663,7 +694,7 @@ fn validate_pages(
                 )?;
             }
             for (key, v) in d["props"].entries() {
-                if !new && old["props"][key] == *v {
+                if !new && old["props"].get(key) == Some(v) {
                     continue;
                 }
                 let col = data["columns"]

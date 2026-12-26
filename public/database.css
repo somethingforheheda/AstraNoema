@@ -139,12 +139,13 @@
 .file-chip img,.file-chip video{height:23px;width:31px;object-fit:cover;border-radius:3px}
 .row-tools{position:absolute;right:100%;top:50%;transform:translateY(-50%);display:flex;align-items:center;opacity:0;user-select:none;z-index:4;justify-content:flex-end;width:70px;height:100%;padding-right:6px}
 /* The row owns its full left gutter, including the space between controls. */
-:is(.record-list,.db-row):hover .row-tools,.row-tools:has(:focus-visible),.row-tools:hover,:is(.db-head,.db-vhead):hover .check-all,.selected-row .row-tools,.check-all:has(:checked),.check-all:has(:indeterminate){opacity:1}
+:is(.record-list,.db-row):hover .row-tools,:root[data-grip-keys] .row-tools:focus-within,.row-tools:hover,:is(.db-head,.db-vhead):hover .check-all,.selected-row .row-tools,.check-all:has(:checked),.check-all:has(:indeterminate){opacity:1}
+:root[data-grip-keys] .database .row-tools:not(:focus-within) button{opacity:0;transition:none}
 .row-grip{cursor:grab}.row-grip:active{cursor:grabbing}
 .row-tools .icon-btn{color:var(--hint);width:20px}
 .row-tools .icon-btn:hover{color:var(--fg)}
 .row-selector{display:flex;align-items:center;justify-content:center;width:24px;height:24px;cursor:pointer}
-.selected-row:not(:hover) .row-tools:not(:focus-within) button{opacity:0}
+:root:not([data-grip-keys]) .selected-row:not(:hover) .row-tools button{opacity:0}
 .record-list.selected-row{background:var(--focus)}
 @media screen and (hover:hover) and (pointer:fine) and (min-width:681px){
   .database.layout-list{--bleed:70px}
@@ -296,7 +297,7 @@
     .type-title:not(:hover) .open-row,
     :is(.record-list,.record-card):not(:hover) .card-actions
   ){display:none}
-  :where(.doc,.database):has(:is(.block,.page-header,.cover,.db-row,.record-list,.record-card,.record-calendar):hover) :is(
+  :root:not([data-grip-keys]) :where(.doc,.database):has(:is(.block,.page-header,.cover,.db-row,.record-list,.record-card,.record-calendar):hover) :is(
     :is(.db-row,.record-list):not(:hover,.selected-row) .row-tools,
     :is(.db-row,.record-list):not(:hover) .row-tools button,
     .db-cell:not(:hover) .sub-leaf

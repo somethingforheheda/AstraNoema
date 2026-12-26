@@ -28,7 +28,7 @@ from .core import (
     text,
 )
 from .inline_refs import project_refs, restore_refs
-from .rich import merge
+from .rich import merge, same_json
 from .schema import cell, validate, validate_db, validate_page
 from .sidebar import visible_layout
 
@@ -40,11 +40,6 @@ ISO_SCHEMA_DATE = re.compile(
 )
 SCHEMA_VALUE_CONFLICT = "该属性仍有受保护或未同步的记录值，无法直接删除或更改"
 SCHEMA_RESIDUE_CONFLICT = "该属性标识存在未清理的历史记录值，请使用新属性"
-
-
-def _same_prop(left, right):
-    # A checkbox and a number are different values in JSON, including false and 0.
-    return isinstance(left, bool) == isinstance(right, bool) and left == right
 
 
 def _empty_prop(value):
@@ -113,6 +108,41 @@ def _validate_conversion(s, col, value, changed, page_db, created):
     need(valid, SCHEMA_VALUE_CONFLICT, 422 if changed else 409)
 
 
+def relation_layouts(s, dbs):
+    """Only the transaction's proposed column types can permit a non-list edit.
+    Schema and role checks still run on the final, merged database definition.
+    """
+    return {
+        did: {
+            col["id"]: col.get("target") for col in db["columns"]
+            if isinstance(col, dict) and col.get("type") == "relation" and ident(col.get("id"))
+        }
+        for did, db in dbs.items()
+        if isinstance(db, dict) and isinstance(db.get("columns"), list)
+        and did in s.dbs and not s.u.public and s.db_role(did) >= EDIT
+    }
+
+
+def _purged_target(s, did, pid):
+    # A hidden or trashed page still exists. Only a confirmed permanent
+    # deletion can release the obsolete link during an owner's schema edit.
+    return pid not in s.pages and s.db_role(did) == FULL and s.db.execute(
+        "SELECT 1 FROM versions WHERE kind='pages' AND id=? AND data IS NULL", (pid,)
+    ).fetchone() is not None
+
+
+def _previous_columns(db, did):
+    # Read once on the uncommon path where a converted blank survived column
+    # deletion on a protected row. Never use history to restore a nonblank value.
+    row = db.execute(
+        "SELECT rev FROM versions WHERE kind='dbs' AND id=? ORDER BY rev DESC LIMIT 1 OFFSET 1",
+        (did,),
+    ).fetchone()
+    if not row:
+        return {}
+    return {c["id"]: c for c in historical(db, "dbs", did, row[0])["columns"]}
+
+
 def _check_column_changes(s, db, did, old, d, pages, created, page_db):
     previous = {c["id"]: c for c in old["columns"]}
     current = {c["id"]: c for c in d["columns"]}
@@ -131,7 +161,10 @@ def _check_column_changes(s, db, did, old, d, pages, created, page_db):
     if not (removed or added or conversions or narrowed):
         return
 
+    prior_columns = None
+
     def check_row(row_id, before, after):
+        nonlocal prior_columns
         old_props, props = before.get("props", {}), after["props"]
         for cid in removed:
             need(_empty_prop(props.get(cid)), SCHEMA_VALUE_CONFLICT, 409)
@@ -141,15 +174,20 @@ def _check_column_changes(s, db, did, old, d, pages, created, page_db):
             if old_val is None:
                 continue
             col = current[cid]
-            need(_empty_prop(old_val) and not _blank_for_other_type(col["type"], old_val), SCHEMA_RESIDUE_CONFLICT, 409)
-            if _same_prop(props.get(cid), old_val):
+            need(_empty_prop(old_val), SCHEMA_RESIDUE_CONFLICT, 409)
+            if _blank_for_other_type(col["type"], old_val):
+                if prior_columns is None:
+                    prior_columns = _previous_columns(db, did)
+                need(prior_columns.get(cid) == col, SCHEMA_RESIDUE_CONFLICT, 409)
+                continue
+            if same_json(props.get(cid), old_val):
                 _validate_conversion(s, col, old_val, False, page_db, created)
         for cid in conversions:
             old_val, value = old_props.get(cid), props.get(cid)
             if old_val is None and value is None:
                 continue
             typ = previous[cid]["type"]
-            changed = not _same_prop(value, old_val)
+            changed = not same_json(value, old_val)
             if not changed and _empty_prop(old_val):
                 continue
             if not _empty_prop(old_val):
@@ -157,7 +195,10 @@ def _check_column_changes(s, db, did, old, d, pages, created, page_db):
                 locked = before.get("locked") and s.role(row_id) < FULL
                 need(writable and not locked, SCHEMA_VALUE_CONFLICT, 409)
                 if typ == "relation":
-                    need(all(s.role(i) for i in old_val), SCHEMA_VALUE_CONFLICT, 409)
+                    need(
+                        isinstance(old_val, list) and all(s.role(i) or _purged_target(s, did, i) for i in old_val),
+                        SCHEMA_VALUE_CONFLICT, 409,
+                    )
                 if typ in ("person", "relation") and current[cid]["type"] != typ:
                     need(changed, SCHEMA_VALUE_CONFLICT, 409)
             _validate_conversion(s, current[cid], value, changed, page_db, created)
@@ -288,7 +329,10 @@ def project_page(s, p):
                         or _blank_for_other_type(typ, v)):
                     p["props"].pop(k, None)
                 elif typ == "relation":
-                    p["props"][k] = [x for x in v if s.role(x)]
+                    if isinstance(v, list):
+                        p["props"][k] = [x for x in v if ident(x) and s.role(x)]
+                    else:
+                        p["props"].pop(k, None)
     p["blocks"] = [b for b in p["blocks"] if visible_block(s, b)]
     for b in p["blocks"]:
         project_refs(s, b)
@@ -504,7 +548,7 @@ def previous_database_blocks(s, pid):
     return {b["id"]: (b, originals[b["id"]]) for b in visible["blocks"] if b["id"] in originals}
 
 
-def overlay(s, kind, old, view, new, creating):
+def overlay(s, kind, old, view, new, creating, layouts=None):
     pid = new["id"]
     if kind == "dbs":
         did = pid
@@ -587,7 +631,10 @@ def overlay(s, kind, old, view, new, creating):
                 new["num"] = old["num"]
         else:
             for k in set(old["props"]) | set(new["props"]):
-                if _same_prop(view["props"].get(k), new["props"].get(k)):
+                if (
+                    (k not in new["props"] or k in view["props"])
+                    and same_json(view["props"].get(k), new["props"].get(k))
+                ):
                     if k in old["props"]:
                         new["props"][k] = old["props"][k]
                     continue
@@ -595,16 +642,18 @@ def overlay(s, kind, old, view, new, creating):
                 if s.u.public:
                     need(columns(s, did).get(k, {}).get("type") != "person")
                 if columns(s, did).get(k, {}).get("type") == "relation":
-                    # A simultaneous conversion can replace a relation with a scalar.
-                    # Never drop any targets missing from the caller's projection.
                     original = old["props"].get(k, [])
                     if not isinstance(original, list) and _empty_prop(original):
                         original = []
                     visible, incoming = view["props"].get(k, []), new["props"].get(k, [])
-                    if not isinstance(incoming, list):
-                        need(original == visible, SCHEMA_VALUE_CONFLICT, 409)
+                    if layouts and did in layouts and (
+                        k not in layouts[did] or layouts[did][k] != columns(s, did)[k].get("target")
+                    ):
+                        retained = [i for i in original if not _purged_target(s, did, i)]
+                        need(retained == visible, SCHEMA_VALUE_CONFLICT, 409)
                         continue
-                    need(all(isinstance(item, str) for item in incoming), "关联记录格式无效", 422)
+                    # Check the shape first, regardless of the hidden targets.
+                    need(isinstance(incoming, list) and all(ident(i) for i in incoming), "关联记录格式无效", 422)
                     restored = keep_hidden(original, visible, incoming)
                     if restored:
                         new["props"][k] = restored
@@ -793,6 +842,7 @@ def save(s, m, *, strict=False):
     pending = {k: {} for k in FIELDS}
     policy = False
     before = {}
+    layouts = relation_layouts(s, changes.get("dbs", {}))
     # Make changes against exactly the projection this user was allowed to see.
     for kind in FIELDS:
         for key, d in changes.get(kind, {}).items():
@@ -856,7 +906,7 @@ def save(s, m, *, strict=False):
                     validate_page(d)
                 else:
                     validate_db(d)
-                d = overlay(s, kind, old, view, d, creating)
+                d = overlay(s, kind, old, view, d, creating, layouts)
                 if kind == "pages":
                     if changed_attrs(d, old, ["parent", "trash", "db"]):
                         policy = True
@@ -864,9 +914,7 @@ def save(s, m, *, strict=False):
                         field = s.rules[d["db"]].get("person")
                         if field and d["props"].get(field) != old["props"].get(field):
                             policy = True
-                if d == old and (kind != "pages" or all(
-                    _same_prop(value, old["props"].get(k)) for k, value in d["props"].items()
-                )):
+                if same_json(d, old):
                     continue
             if kind == "pages":
                 validate_page(d)
@@ -973,7 +1021,7 @@ def save(s, m, *, strict=False):
                     and not u.public
                 )
             for k, v in d["props"].items():
-                if not new and _same_prop(old["props"].get(k), v):
+                if not new and k in old["props"] and same_json(old["props"][k], v):
                     continue
                 col = next((c for c in data["columns"] if c["id"] == k), None)
                 need(col and s.column(did, k) >= CONTENT, "没有权限修改这个字段")
@@ -991,12 +1039,14 @@ def save(s, m, *, strict=False):
                         )
                     )
                 if col["type"] == "relation":
+                    previous = old.get("props", {}).get(k)
+                    previous_ids = previous if isinstance(previous, list) else ()
                     need(
                         isinstance(v, list)
                         and all(
                             ident(i)
                             and (
-                                i in old.get("props", {}).get(k, [])
+                                i in previous_ids
                                 or (s.role(i) or i in creating["pages"])
                                 and page_db(i) == col.get("target")
                             )

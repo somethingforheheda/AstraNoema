@@ -184,13 +184,36 @@ def concurrent(base, local, remote, plain=False):
 MISSING = object()
 
 
+def _same_boolean_types(left, right):
+    """Python equality already established matching keys, lengths and values."""
+    if left is right or type(left) is str:
+        return True
+    if isinstance(left, dict):
+        for key, value in left.items():
+            if not _same_boolean_types(value, right[key]):
+                return False
+    elif isinstance(left, list):
+        for a, b in zip(left, right):
+            if not _same_boolean_types(a, b):
+                return False
+    else:
+        return (type(left) is bool) == (type(right) is bool)
+    return True
+
+
+def same_json(left, right):
+    # Reject ordinary changes in native code. Only equal subtrees need a check
+    # for 0 == False or 1 == True. Integers and floats remain JSON numbers.
+    return left is right or (left == right and _same_boolean_types(left, right))
+
+
 def merge(base, mine, theirs, path=()):
-    if mine == theirs or base == theirs:
+    if same_json(mine, theirs) or same_json(base, theirs):
         return mine
-    if mine == base:
+    if same_json(mine, base):
         return theirs
     key = path[-1] if path else ""
-    if key in ("updated", "seq") and isinstance(mine, int) and isinstance(theirs, int):
+    if key in ("updated", "seq") and type(base) is not bool and type(mine) is int and type(theirs) is int:
         return max(mine, theirs)
     if key in ("html", "title") and all(isinstance(x, str) for x in [base, mine, theirs]):
         return concurrent(base, mine, theirs, key == "title")
@@ -202,7 +225,11 @@ def merge(base, mine, theirs, path=()):
                 result[k] = v
         return result
     if all(isinstance(x, list) for x in [base, mine, theirs]):
-        if all(isinstance(z, dict) and "id" in z for a in [base, mine, theirs] for z in a):
+        if all(
+            isinstance(z, dict) and isinstance(z.get("id"), str)
+            for a in (base, mine, theirs)
+            for z in a
+        ):
             index = lambda a: {v["id"]: v for v in a}
             obj = merge(index(base), index(mine), index(theirs), (*path, "items"))
             order = order_merge(*[[v["id"] for v in arr if v["id"] in obj] for arr in (base, mine, theirs)])

@@ -403,7 +403,13 @@ def notify_edits(previous, pages, before):
             for key, col in columns(current, did).items():
                 if col["type"] != "person":
                     continue
-                for person in set(page["props"].get(key) or []) - set(old.get("props", {}).get(key) or []):
+                # A prior number, checkbox or file column is not a list of assignees.
+                current_ids = page["props"].get(key)
+                old_ids = old.get("props", {}).get(key)
+                if not isinstance(current_ids, list):
+                    continue
+                prior = {x for x in old_ids if isinstance(x, str)} if isinstance(old_ids, list) else set()
+                for person in set(current_ids) - prior:
                     ref.setdefault(person, set()).add(key)
         for tag in sorted(added | ref.keys())[:80]:
             if tag == previous.u.id:

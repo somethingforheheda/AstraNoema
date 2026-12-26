@@ -244,7 +244,9 @@ class Projection:
 
     def protect(self, initial, delta):
         """Expand the scoped mutation back to the user's projection, preserving hidden content."""
-        from .workspace import overlay
+        from .workspace import overlay, relation_layouts
+
+        layouts = relation_layouts(self, delta.get("dbs", {}))
 
         creating = {
             k: set(delta.get(k, {})) - getattr(self, k).keys() for k in ("pages", "dbs")
@@ -358,7 +360,7 @@ class Projection:
                         originals[c["id"]] if old.get(c["id"]) == c else c
                         for c in new["columns"]
                     ]
-                changed[k] = overlay(self, kind, user, before, new, creating)
+                changed[k] = overlay(self, kind, user, before, new, creating, layouts)
 
 
 def authorize_upload(scope, policy, pid):

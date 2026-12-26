@@ -1025,8 +1025,35 @@ export function bindComposition(root:Window){
     e.stopPropagation()
   },true)
 }
+// Escape restores focus to the opener. Keep that focus for keyboard users,
+// but let a real pointer movement transfer the visible grip to another
+// table, row or pane. No per-row listeners or pointer-time layout reads.
+function bindGripInput() {
+  const root=document.documentElement
+  const group='.simple-grip,.block-handle,.row-tools'
+  let keyboard=false
+  const set=(next:boolean)=>{
+    if(next===keyboard)return
+    keyboard=next
+    root.toggleAttribute('data-grip-keys',keyboard)
+  }
+  const focus=(e:FocusEvent)=>{
+    const el=e.target
+    set(el instanceof Element&&!!el.closest(group)&&el.matches(':focus-visible'))
+  }
+  const pointer=()=>set(false)
+  window.addEventListener('focusin',focus,true)
+  window.addEventListener('focusout',pointer,true)
+  window.addEventListener('keydown',e=>{
+    if(e.target instanceof Element&&e.target.closest(group))set(true)
+  },true)
+  window.addEventListener('pointermove',pointer,{capture:true,passive:true})
+  window.addEventListener('pointerdown',pointer,{capture:true,passive:true})
+  window.addEventListener('bl:end',pointer)
+}
 export function initUI(){
   bindComposition(window)
+  bindGripInput()
   window.addEventListener('bl:end',()=>pruneModals(true))
   initMotion(pref)
   preferences()

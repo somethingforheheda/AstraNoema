@@ -313,6 +313,7 @@ impl<'a> View<'a> {
                 created["dbs"][k] = true.into();
             }
         }
+        let layouts = overlay::relation_layouts(s, &delta["dbs"]);
         for kind in ["pages", "dbs"] {
             if !delta[kind].is_object() {
                 continue;
@@ -406,7 +407,7 @@ impl<'a> View<'a> {
                         }
                     }
                 }
-                *new = overlay::overlay(s, kind, &user, before, new.take(), &created)?;
+                *new = overlay::overlay(s, kind, &user, before, new.take(), &created, &layouts)?;
             }
             for k in unchanged {
                 delta[kind].drop_key(&k);

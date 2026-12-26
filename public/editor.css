@@ -36,7 +36,8 @@
 /* A text caret is independent of the pointer. Only keyboard focus on a
    handle itself should make that control visible outside the hovered row. */
 @media (hover:hover){.block:hover>.block-handle{opacity:1}}
-.block-handle:has(>button:focus-visible){opacity:1}
+:root[data-grip-keys] .doc .block>.block-handle:focus-within{opacity:1;translate:none}
+:root[data-grip-keys] .doc .block>.block-handle:not(:focus-within){opacity:0;transition:none}
 .block-handle .grip{cursor:grab}.block-handle:active .grip{cursor:grabbing}
 .block.drag-source{opacity:.34}
 /* Include the one-pixel margin between siblings in the lower block's hit area.
@@ -208,18 +209,19 @@
 .axis-menu .axis-actions .item{min-height:30px}
 .axis-menu .axis-actions .item>.ic:first-child{width:16px;height:16px}
 .simple-table .simple-grip.icon-btn:is(:hover,:active)>.ic{transform:none}
-.simple-table:has(.handle-hot) .simple-grip:not(.handle-hot,[aria-expanded=true]),.simple-table:has(.menu-band) .simple-grip[aria-expanded=false]{opacity:0;pointer-events:none}
-.simple-table .simple-grip:is(.handle-hot,:focus-visible,[aria-expanded=true]){opacity:1;pointer-events:auto}
+:root:not([data-grip-keys]) .simple-table:not(.axis-open) .simple-grip.handle-hot,
+:root[data-grip-keys] .simple-table .simple-grip:focus,
+.simple-table .simple-grip[aria-expanded=true]{opacity:1;pointer-events:auto}
 .simple-table .simple-grip:hover{color:var(--fg);background:var(--pop)}
 .simple-table .simple-grip:is(.handle-lift,[aria-expanded=true],:active){color:white;background:var(--blue);border-color:var(--blue)}
 .simple-table .simple-grip.handle-lift{cursor:grabbing}
-.simple-table .simple-grip:focus-visible{outline:2px solid var(--line-blue);outline-offset:1px}
+:root[data-grip-keys] .simple-table .simple-grip:focus{outline:2px solid var(--line-blue);outline-offset:1px}
 .simple-table .simple-tools{width:21px;height:16px;top:1px;left:1px}
 .simple-table :is(.simple-add-row,.simple-add-col,.simple-tools):is(:hover,:focus-visible){opacity:1}
 .simple-table .simple-cell-menu{pointer-events:none}
 .simple-table:not(.axis-dragging):not(:has(.handle-hot,.simple-band)) td:hover .simple-cell-menu,.simple-cell-menu:focus-visible{opacity:1;pointer-events:auto}
 :root .simple-table:is(.axis-dragging,:has(.simple-band,.handle-hot)) :is(.simple-cell-menu,.simple-add-row,.simple-add-col,.simple-tools){opacity:0;pointer-events:none;transition:none}
-.doc .b-table:has(.simple-table:hover,.simple-band,.handle-hot,.simple-grip:focus-visible)>.block-handle:not(:focus-within){opacity:0;pointer-events:none;transition:none}
+:root:not([data-grip-keys]) .doc .b-table:has(.simple-table:hover,.simple-band,.handle-hot)>.block-handle{opacity:0;pointer-events:none;transition:none}
 .simple-table.axis-dragging,.simple-table.axis-dragging *{cursor:grabbing!important;user-select:none}
 .simple-table.axis-dragging .simple-resize{visibility:hidden}
 .simple-table.axis-dragging .simple-edit:focus{box-shadow:none}
@@ -250,7 +252,7 @@
 /* A pointer moving to another editing target should hide the old target's
    temporary controls, without removing its caret or selection. */
 @media(hover:hover){
-  .doc:has(.block:hover) .block:not(:hover)>.block-handle,
+  :root:not([data-grip-keys]) .doc:has(.block:hover) .block:not(:hover)>.block-handle,
   .block:has(.block:hover)>.block-handle,
   .doc:has(:is(.block,.cover):hover) .page-header:not(:hover) .doc-options,
   .doc:has(:is(.block,.cover,.page-header):hover) .cover:not(:hover) .cover-actions,

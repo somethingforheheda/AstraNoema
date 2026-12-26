@@ -72,7 +72,51 @@ fn previous_database_blocks(s: &Scope, pid: &str) -> Result<HashMap<String, (J, 
         })
         .collect())
 }
-pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J) -> Result<J> {
+pub type RelationLayouts = HashMap<String, HashMap<String, String>>;
+
+// This only tells overlay which values are being converted. Authorization,
+// merging and validation of the final schema still happen in the transaction.
+pub fn relation_layouts(s: &Scope, dbs: &J) -> RelationLayouts {
+    if s.u.public() {
+        return HashMap::new();
+    }
+    dbs.entries()
+        .iter()
+        .filter(|(did, db)| db["columns"].is_array() && s.db_role(did) >= EDIT)
+        .map(|(did, db)| {
+            let relations = db["columns"]
+                .items()
+                .iter()
+                .filter(|col| col["type"] == "relation" && ident(col["id"].s()))
+                .map(|col| (col["id"].s().to_owned(), col["target"].s().to_owned()))
+                .collect();
+            (did.clone(), relations)
+        })
+        .collect()
+}
+
+// Unshared and trashed pages remain present in the catalogue. A tombstone
+// proves the target of an obsolete link was actually purged.
+pub fn purged_target(s: &Scope, did: &str, id: &str) -> Result<bool> {
+    if s.cat.pages.contains_key(id) || s.db_role(did) != FULL {
+        return Ok(false);
+    }
+    found(
+        s.db,
+        "SELECT 1 FROM versions WHERE kind='pages' AND id=? AND data IS NULL",
+        [id],
+    )
+}
+
+pub fn overlay(
+    s: &Scope,
+    kind: &str,
+    old: &J,
+    view: &J,
+    mut new: J,
+    created: &J,
+    layouts: &RelationLayouts,
+) -> Result<J> {
     let id = new["id"].s().to_owned();
     if kind == "dbs" {
         need(new["page"] == old["page"])?;
@@ -176,7 +220,9 @@ pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J
                 .collect::<HashSet<_>>();
             keys.extend(new["props"].entries().keys().cloned());
             for k in keys {
-                if view["props"][&k] == new["props"][&k] {
+                if (new["props"].get(&k).is_none() || view["props"].get(&k).is_some())
+                    && view["props"][&k] == new["props"][&k]
+                {
                     if let Some(v) = old["props"].get(&k) {
                         new["props"][&k] = v.clone();
                     }
@@ -187,18 +233,31 @@ pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J
                 need(!s.u.public() || typ != "person")?;
                 if typ == "relation" {
                     let mut restored = new["props"].get(&k).cloned().unwrap_or_else(|| json!([]));
-                    // A conversion may submit a scalar. The final schema validates it;
-                    // the previous projection must not hide any relation targets.
-                    if !restored.is_array() {
+                    let old_target = cols.get(&k).map(|c| c["target"].s());
+                    if layouts
+                        .get(did)
+                        .is_some_and(|new_cols| new_cols.get(&k).map(String::as_str) != old_target)
+                    {
+                        let mut visible = map_strings(&view["props"][&k]);
+                        for id in map_strings(&old["props"][&k]) {
+                            if purged_target(s, did, id)? {
+                                continue;
+                            }
+                            ensure(
+                                visible.next() == Some(id),
+                                409,
+                                crate::store::SCHEMA_VALUE_CONFLICT,
+                            )?;
+                        }
                         ensure(
-                            old["props"][&k].items() == view["props"][&k].items(),
+                            visible.next().is_none(),
                             409,
                             crate::store::SCHEMA_VALUE_CONFLICT,
                         )?;
                         continue;
                     }
                     ensure(
-                        restored.items().iter().all(J::is_string),
+                        restored.is_array() && map_strings(&restored).all(ident),
                         422,
                         "关联记录格式无效",
                     )?;

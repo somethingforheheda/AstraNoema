@@ -1451,3 +1451,182 @@ def test_column_contract_incompatible_date_residue(server, invalid):
     assert result.status_code == 409
     after = post(owner, "sync")
     assert after["rev"] == state["rev"] and after["doc"]["pages"][rid]["props"]["body"] == invalid
+
+
+@pytest.mark.parametrize(("kind", "blank", "target"), [
+    ("check", False, "text"),
+    ("multi", [], "text"),
+    ("date", {"start": "", "end": ""}, "text"),
+    ("text", "", "check"),
+])
+def test_column_blank_undo_restores_converted_schema(server, kind, blank, target):
+    owner, editor, did, rid = _column_fixture(server, kind, blank, protected=True)
+    initial = post(editor, "sync")
+    assert initial["roles"][rid] == 4 and initial["doc"]["pages"][rid]["locked"]
+    converted = _convert_column(initial, did, target)
+    commit(editor, initial, dbs=converted)
+
+    def check_blank(snapshot):
+        assert snapshot["doc"]["dbs"][did]["columns"] == converted[did]["columns"]
+        page = snapshot["doc"]["pages"][rid]
+        value = page["props"].get("body")
+        assert page["locked"] and (value is None or (value is False if target == "check" else value == ""))
+
+    before_delete = post(editor, "sync")
+    check_blank(before_delete)
+    saved = before_delete["doc"]["dbs"][did]
+    commit(editor, before_delete, dbs={did: dict(saved, columns=saved["columns"][:1])})
+    deleted = post(editor, "sync")
+    assert [col["id"] for col in deleted["doc"]["dbs"][did]["columns"]] == ["title"]
+    assert "body" not in deleted["doc"]["pages"][rid]["props"]
+    commit(editor, deleted, dbs={did: saved})
+    check_blank(post(editor, "sync"))
+    check_blank(post(owner, "sync"))
+
+
+def test_column_blank_rejects_unseen_replacement_type(server):
+    owner, editor, did, rid = _column_fixture(server, "check", False, protected=True)
+    original = post(editor, "sync")
+    db = original["doc"]["dbs"][did]
+    assert original["doc"]["pages"][rid]["props"]["body"] is False
+    commit(editor, original, dbs={did: dict(db, columns=db["columns"][:1])})
+    deleted = post(editor, "sync")
+    conflict = commit(editor, deleted, dbs=_convert_column(original, did, "text"), status=409)
+    assert rid not in str(conflict)
+    after = post(owner, "sync")
+    assert after["rev"] == deleted["rev"]
+    assert after["doc"]["dbs"][did]["columns"] == db["columns"][:1]
+    assert "body" not in after["doc"]["pages"][rid]["props"]
+
+
+@pytest.mark.parametrize("edit", ["title", "value"])
+def test_column_zero_false_stale_record_merge(server, edit):
+    owner, _, did, rid = _column_fixture(server, "number", 0)
+    editor = add(server[0], owner, "column-merge-editor")
+    source = post(owner, "sync")["doc"]["dbs"][did]["page"]
+    post(owner, "grant", page=source, target=post(editor, "me")["user"]["id"], role=4)
+    old = post(editor, "sync")
+    stale = old["doc"]["pages"][rid]
+    number = stale["props"]["body"]
+    assert type(number) is int and number == 0
+    initial = post(owner, "sync")
+    row = dict(initial["doc"]["pages"][rid], props={"body": False})
+    commit(owner, initial, {rid: row}, _convert_column(initial, did, "check"))
+    converted = post(owner, "sync")
+    assert converted["doc"]["pages"][rid]["props"]["body"] is False
+    if edit == "title":
+        commit(editor, old, {rid: dict(stale, title="Renamed")})
+    else:
+        commit(editor, old, {rid: dict(stale, props={"body": 1})}, status=409)
+    after = post(owner, "sync")
+    current = after["doc"]["pages"][rid]
+    assert current["props"]["body"] is False
+    assert current["title"] == ("Renamed" if edit == "title" else stale["title"])
+    assert after["doc"]["dbs"][did]["columns"][1]["type"] == "check"
+    if edit == "value":
+        assert after["rev"] == converted["rev"]
+
+
+def _link_record(owner, did, rid, tid, target):
+    state = post(owner, "sync")
+    linked = dict(state["doc"]["pages"][rid], props={"body": [target]})
+    commit(owner, state, {rid: linked}, _convert_column(state, did, "relation", target=tid))
+    after = post(owner, "sync")
+    assert after["doc"]["pages"][rid]["props"] == {"body": [target]}
+    return after
+
+
+@pytest.mark.parametrize(("kind", "value"), [("number", 42), ("text", None)])
+def test_relation_contract_undo_scalar(server, kind, value):
+    owner, _, did, rid = _column_fixture(server, "relation", [])
+    linked = _link_record(owner, did, rid, did, rid)
+    old = linked["doc"]["pages"][rid]
+    new = dict(old, props={"body": value}, updated=old["updated"] + 1)
+    changed = _convert_column(linked, did, kind)
+    changed[did]["columns"][1].pop("target")
+    commit(owner, linked, {rid: new}, changed)
+    after = post(owner, "sync")
+    assert after["doc"]["pages"][rid]["props"].get("body") == value
+    commit(owner, after, {rid: old}, {did: linked["doc"]["dbs"][did]})
+    assert post(owner, "sync")["doc"]["pages"][rid]["props"] == {"body": [rid]}
+
+
+def test_relation_contract_null_text_to_relation(server):
+    owner, _, did, rid = _column_fixture(server, "text", None)
+    state = post(owner, "sync")
+    commit(owner, state, dbs=_convert_column(state, did, "relation", target=did))
+    after = post(owner, "sync")
+    row = after["doc"]["pages"][rid]
+    assert row["props"].get("body", []) == []
+    commit(owner, after, {rid: dict(row, props={"body": [rid]})})
+    assert post(owner, "sync")["doc"]["pages"][rid]["props"] == {"body": [rid]}
+
+
+def _link_private_record(server, did, rid):
+    app, owner, site = server
+    peer = add(app, owner, "target-owner")
+    _, _, tid, target = _column_fixture((app, peer, site), "text", "Private target")
+    pid = post(peer, "sync")["doc"]["dbs"][tid]["page"]
+    user = post(owner, "me")["user"]["id"]
+    post(peer, "grant", page=pid, target=user, role=1)
+    _link_record(owner, did, rid, tid, target)
+    return peer, pid, user, tid, target
+
+
+@pytest.mark.parametrize("existing", ["empty", "missing", "hidden"])
+def test_relation_contract_reject_non_arrays(server, existing):
+    owner, _, did, rid = _column_fixture(server, "relation", [])
+    if existing == "missing":
+        state = post(owner, "sync")
+        commit(owner, state, {rid: dict(state["doc"]["pages"][rid], props={})})
+    elif existing == "hidden":
+        peer, pid, user, _, _ = _link_private_record(server, did, rid)
+        post(peer, "grant", page=pid, target=user, role=0)
+    before = post(owner, "sync")
+    row = before["doc"]["pages"][rid]
+    assert row["props"] == ({} if existing == "missing" else {"body": []})
+    for invalid in (42, "record", False, "", {}, None):
+        commit(owner, before, {rid: dict(row, props={"body": invalid})}, status=422)
+    after = post(owner, "sync")
+    assert after["rev"] == before["rev"] and after["doc"]["pages"][rid] == row
+
+
+@pytest.mark.parametrize("hidden", ["locked", "trash", "purged"])
+@pytest.mark.parametrize("change", ["remove", "text"])
+def test_relation_contract_hidden_target(server, hidden, change):
+    owner, _, did, rid = _column_fixture(server, "relation", [])
+    peer, pid, user, tid, target = _link_private_record(server, did, rid)
+    other = post(peer, "sync")
+    original = other["doc"]["pages"][target]
+    if hidden == "locked":
+        commit(peer, other, {target: dict(original, locked=True)})
+        post(peer, "grant", page=pid, target=user, role=0)
+    else:
+        commit(peer, other, {target: dict(original, trash=123)})
+        if hidden == "purged":
+            trashed = post(peer, "sync")
+            commit(peer, trashed, {target: None}, {tid: dict(trashed["doc"]["dbs"][tid], order=[])})
+            assert target not in post(peer, "sync")["doc"]["pages"]
+
+    before = post(owner, "sync")
+    row, db = before["doc"]["pages"][rid], before["doc"]["dbs"][did]
+    assert target not in before["doc"]["pages"] and row["props"].get("body", []) == []
+    if change == "remove":
+        schema, props = {did: dict(db, columns=db["columns"][:1])}, {}
+    else:
+        schema, props = _convert_column(before, did, "text"), {"body": "Replacement"}
+        schema[did]["columns"][1].pop("target", None)
+    updated = dict(row, props=props, updated=row["updated"] + 1)
+    result = commit(owner, before, {rid: updated}, schema, status=200 if hidden == "purged" else 409)
+    after = post(owner, "sync")
+    if hidden == "purged":
+        assert after["doc"]["dbs"][did]["columns"] == schema[did]["columns"]
+        assert after["doc"]["pages"][rid]["props"] == props
+        return
+    assert target not in str(result) and "Private target" not in str(result)
+    assert after["rev"] == before["rev"] and after["doc"]["dbs"][did] == db
+    if hidden == "locked":
+        post(peer, "grant", page=pid, target=user, role=1)
+    else:
+        commit(peer, post(peer, "sync"), {target: original})
+    assert post(owner, "sync")["doc"]["pages"][rid]["props"] == {"body": [target]}
