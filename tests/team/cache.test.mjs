@@ -98,6 +98,9 @@ test('unsent edits require a verified account, current access epoch and unchange
   const plan = (snapshot = draft, current = doc, tags = versions, actor = info) =>
     planDraft(snapshot, current, tags, actor, 8, 7)
   assert.deepEqual(plan(), {status:'ready',delta})
+  assert.deepEqual(plan({...draft,needsReview:true}), {status:'review',delta})
+  assert.equal(plan({...draft,needsReview:true},{...doc,pages:delta.pages}).status,'current')
+  assert.equal(plan({...draft,needsReview:true, access:1}).status,'discard')
   assert.equal(plan({...draft,at:Date.now()-lifetime-1}).status, 'discard')
   assert.equal(plan({...draft,rev:12}).status, 'discard')
   assert.equal(plan({...draft,access:8}).status, 'discard')

@@ -1,3 +1,4 @@
+import pytest
 from conftest import PW, add, commit, connect, post, public
 from starlette.testclient import TestClient
 
@@ -247,6 +248,120 @@ def test_block_deletion_rechecks_inbound_references_outside_user_scope(server):
     assert [result[b["id"]].get("parent") for b in children] == [None, None, root["id"]]
 
 
+@pytest.mark.parametrize(
+    "visible,private",
+    [("view", "view"), ("record", "mention"), ("view", "relation"), ("view", None)],
+)
+def test_last_database_reference_rechecks_private_pages(server, visible, private):
+    """A linked view may disappear in a later commit than the source block."""
+    app, owner, _ = server
+    state = post(owner, "sync")
+    doc = state["doc"]
+    host = doc["pages"][doc["home"]]
+    pid = host["id"]
+    host["blocks"] = [api.make_block("toggle", "Source group", closed=True)]
+    did = api.write_note(doc, "create_database", {"title": "Tasks", "page_id": pid}, None)["database_id"]
+    source = host["blocks"][-1]
+    source["depth"] = 1
+    tail = api.make_block("text", "Keep this sibling")
+    host["blocks"].append(tail)
+    row = api.write_note(doc, "create_record", {"database_id": did, "title": "Parent"}, None)["id"]
+    sub = api.write_note(
+        doc, "create_record", {"database_id": did, "title": "Child", "parent_record_id": row}, None
+    )["id"]
+    template = api.make_page("Template", pid, db=did, template=True)
+    doc["pages"][template["id"]] = template
+    doc["dbs"][did].update(templates=[template["id"]], default=template["id"])
+    records = [row, sub, template["id"]]
+
+    def linked():
+        view = dict(source["views"][0], id=api.new_id())
+        return api.make_block("database", db=did, linked=True, views=[view])
+
+    beta = api.make_page("Beta")
+    beta["blocks"] = [linked() if visible == "view" else api.make_block("link", page=sub)]
+    doc["pages"][beta["id"]] = beta
+    commit(owner, state, doc["pages"], doc["dbs"])
+
+    # The owner deletes the group, leaving Beta as the only visible entry point.
+    state = post(owner, "sync")
+    commit(owner, state, {pid: dict(state["doc"]["pages"][pid], blocks=[tail])})
+    state = post(owner, "sync")
+    assert state["doc"]["pages"][pid]["blocks"] == [tail]
+    assert not state["doc"]["dbs"][did].get("trash")
+    assert state["doc"]["pages"][beta["id"]]["blocks"] == beta["blocks"]
+
+    if private:
+        peer = add(app, owner, "private-reader")
+        post(owner, "grant", page=pid, target=post(peer, "me")["user"]["id"], role=1)
+        other = post(peer, "sync")
+        assert other["dbRoles"][did] == 1 and sub in other["doc"]["pages"]
+        gamma = api.make_page("Private Gamma")
+        gid = gamma["id"]
+        other["doc"]["pages"][gid] = gamma
+        tables = {}
+        if private == "relation":
+            spec = {
+                "title": "Projects",
+                "page_id": gid,
+                "columns": [{"name": "Task", "type": "relation", "target": did}],
+            }
+            ref = api.write_note(other["doc"], "create_database", spec, None)["database_id"]
+            tables[ref] = other["doc"]["dbs"][ref]
+        else:
+            gamma["blocks"] = [
+                linked() if private == "view" else api.make_block("text", f'<a href="#/{sub}">child</a>')
+            ]
+        commit(peer, other, {gid: gamma}, tables)
+
+    def remove_beta(stamp):
+        current = post(owner, "sync")
+        current_doc = current["doc"]
+        if private:
+            assert gid not in current_doc["pages"]
+        # The client can only propose a cascade for the last reference it sees.
+        removed = {"block": dict(source, depth=0), "index": 1, "rows": records}
+        trash = dict(current_doc["dbs"][did], trash=stamp, removed=removed)
+        pages = {k: dict(current_doc["pages"][k], trash=stamp) for k in records}
+        pages[beta["id"]] = dict(current_doc["pages"][beta["id"]], blocks=[api.make_block()])
+        reply = commit(owner, current, pages, {did: trash})
+        if private:
+            assert gid not in str(reply)
+        result = post(owner, "sync")
+        refreshed = result["doc"]
+        assert refreshed["pages"][pid]["blocks"] == [tail]
+        assert refreshed["pages"][beta["id"]]["blocks"] == pages[beta["id"]]["blocks"]
+        assert refreshed["pages"][sub]["parent"] == row
+        assert refreshed["pages"][template["id"]]["template"]
+        return result
+
+    if private:
+        saved = remove_beta(123)
+        kept = saved["doc"]
+        assert not kept["dbs"][did].get("trash") and "removed" not in kept["dbs"][did]
+        assert all(not kept["pages"][k].get("trash") for k in records)
+        other = post(peer, "sync")
+        assert other["doc"]["pages"][gid]["blocks"] == gamma["blocks"]
+        assert other["doc"]["pages"][sub]["parent"] == row
+        assert not other["doc"]["dbs"][did].get("trash")
+        # Put Beta back, then remove the private reference. Viewing Alpha does not grant deletion rights.
+        commit(owner, saved, {beta["id"]: beta})
+        other = post(peer, "sync")
+        commit(peer, other, {}, {did: dict(other["doc"]["dbs"][did], trash=234)}, status=403)
+        if private == "relation":
+            table = other["doc"]["dbs"][ref]
+            assert table["columns"][-1]["target"] == did
+            commit(peer, other, {}, {ref: dict(table, columns=table["columns"][:1])})
+        else:
+            commit(peer, other, {gid: dict(other["doc"]["pages"][gid], blocks=[api.make_block()])})
+        assert not post(owner, "sync")["doc"]["dbs"][did].get("trash")
+
+    gone = remove_beta(345)["doc"]
+    assert gone["dbs"][did]["trash"] == 345
+    assert gone["dbs"][did]["removed"]["rows"] == records
+    assert all(gone["pages"][k]["trash"] == 345 for k in records)
+
+
 def test_remove_tree_keeps_referenced_pages_and_database_records():
     doc = api.new_doc()
     root = api.make_page("root")
@@ -433,3 +548,284 @@ def test_sidebar_promoting_a_child_respects_its_requested_position_after_reload(
     # A malformed or incomplete list must not rearrange unrelated roots.
     commit(c, reordered, page_order=ids[:1] * 3)
     assert roots(post(c, "sync")) == ids
+
+
+def test_database_host_trash_refuses_hidden_usage_without_naming_the_other_page(server):
+    app, owner, _ = server
+    state = post(owner, "sync")
+    doc = state["doc"]
+    host = api.make_page("Host")
+    pid = host["id"]
+    doc["pages"][pid] = host
+    did = api.write_note(doc, "create_database", {"title": "Tasks", "page_id": pid}, None)["database_id"]
+    row = api.write_note(doc, "create_record", {"database_id": did, "title": "Item"}, None)["id"]
+    commit(owner, state, {pid: host, row: doc["pages"][row]}, {did: doc["dbs"][did]})
+    peer = add(app, owner, "host-observer")
+    post(owner, "grant", page=pid, target=post(peer, "me")["user"]["id"], role=1)
+    other = post(peer, "sync")
+    private = api.make_page("Private observer")
+    private["blocks"] = [api.make_block("link", page=row)]
+    commit(peer, other, {private["id"]: private})
+    state = post(owner, "sync")
+    assert private["id"] not in state["doc"]["pages"]
+    reply = commit(owner, state, {pid: dict(host, trash=123)}, status=409)
+    assert private["id"] not in str(reply) and private["title"] not in str(reply)
+    state = post(owner, "sync")
+    assert not state["doc"]["pages"][pid].get("trash")
+    other = post(peer, "sync")
+    assert other["doc"]["pages"][private["id"]]["blocks"] == private["blocks"]
+    commit(peer, other, {private["id"]: dict(private, blocks=[api.make_block()])})
+    commit(owner, post(owner, "sync"), {pid: dict(host, trash=234)})
+    assert post(owner, "sync")["doc"]["pages"][pid]["trash"] == 234
+
+
+def test_database_purge_preserves_references_restored_after_soft_delete(server):
+    _, owner, _ = server
+    state = post(owner, "sync")
+    doc = state["doc"]
+    host = api.make_page("Host")
+    pid = host["id"]
+    doc["pages"][pid] = host
+    did = api.write_note(doc, "create_database", {"title": "Tasks", "page_id": pid}, None)["database_id"]
+    row = api.write_note(doc, "create_record", {"database_id": did, "title": "Task"}, None)["id"]
+    other = api.make_page("Reference")
+    other["blocks"] = [api.make_block("link", page=row)]
+    oid = other["id"]
+    commit(owner, state, {pid: host, oid: other, row: doc["pages"][row]}, {did: doc["dbs"][did]})
+    commit(owner, post(owner, "sync"), {oid: dict(other, trash=111)})
+    state = post(owner, "sync")
+    saved = {"block": host["blocks"][-1], "index": 0, "rows": [row]}
+    commit(owner, state, {pid: dict(host, blocks=[api.make_block()]), row: dict(doc["pages"][row], trash=222)},
+           {did: dict(doc["dbs"][did], trash=222, removed=saved)})
+    assert post(owner, "sync")["doc"]["dbs"][did]["trash"] == 222
+    commit(owner, post(owner, "sync"), {oid: other})
+    commit(owner, post(owner, "sync"), {row: None}, {did: None}, status=409)
+    restored = post(owner, "sync")["doc"]
+    assert restored["dbs"][did]["removed"]["rows"] == [row] and row in restored["pages"]
+    commit(owner, post(owner, "sync"), {oid: dict(other, blocks=[api.make_block()])})
+    commit(owner, post(owner, "sync"), {row: None}, {did: None})
+    assert did not in post(owner, "sync")["doc"]["dbs"]
+
+
+def test_host_purge_requires_all_owned_tables_even_when_empty(server):
+    _, owner, _ = server
+    state = post(owner, "sync")
+    doc = state["doc"]
+    host = api.make_page("Host")
+    pid = host["id"]
+    doc["pages"][pid] = host
+    did = api.write_note(doc, "create_database", {"title": "Tasks", "page_id": pid}, None)["database_id"]
+    commit(owner, state, {pid: host}, {did: doc["dbs"][did]})
+    commit(owner, post(owner, "sync"), {pid: dict(host, trash=111)})
+    state = post(owner, "sync")
+    commit(owner, state, {pid: None}, status=422)
+    assert pid in post(owner, "sync")["doc"]["pages"]
+    commit(owner, state, {pid: None}, {did: None})
+    assert did not in post(owner, "sync")["doc"]["dbs"]
+
+
+def test_replayed_receipt_returns_current_projection_without_rolling_back_a_peer(server):
+    app, owner, _ = server
+    pid = post(owner, "sync")["doc"]["home"]
+    peer = add(app, owner, "parallel-editor", "guest", pid, 4)
+    state = post(owner, "sync")
+    edited = dict(state["doc"]["pages"][pid], title="First edit")
+    request = dict(
+        request=api.new_id(),
+        versions=state["versions"],
+        since=state["rev"],
+        access=state["access"],
+        delta={"pages": {pid: edited}},
+    )
+    first = post(owner, "commit", **request)
+    second = post(peer, "sync")
+    follow = dict(second["doc"]["pages"][pid], title="Second edit")
+    commit(peer, second, {pid: follow})
+    live = post(owner, "sync")
+    replay = post(owner, "commit", **request)
+    assert replay["duplicate"] and replay["commit"] == first["commit"] < live["rev"]
+    assert replay["rev"] == live["rev"]
+    assert replay["doc"]["pages"][pid]["title"] == "Second edit"
+    assert post(peer, "sync")["doc"]["pages"][pid]["title"] == "Second edit"
+
+
+@pytest.mark.parametrize("visibility", ["visible", "private", "none"])
+def test_nested_database_view_keeps_its_host_record_and_outer_database(server, visibility):
+    """One deletion proposes both tables. A live inner view needs its entire host chain."""
+    app, owner, _ = server
+    state = post(owner, "sync")
+    doc = state["doc"]
+    host = api.make_page("Alpha")
+    pid = host["id"]
+    doc["pages"][pid] = host
+
+    def create_table(page_id, title):
+        spec = {"title": title, "page_id": page_id}
+        did = api.write_note(doc, "create_database", spec, None)["database_id"]
+        args = {"database_id": did, "title": title + " row"}
+        rid = api.write_note(doc, "create_record", args, None)["id"]
+        return did, rid
+
+    outer, row = create_table(pid, "Projects")
+    inner, task = create_table(row, "Tasks")
+    outer_source = host["blocks"][-1]
+    inner_source = doc["pages"][row]["blocks"][-1]
+
+    def linked():
+        view = dict(inner_source["views"][0], id=api.new_id())
+        return api.make_block("database", db=inner, linked=True, views=[view])
+
+    tail = api.make_block("text", "Keep this sibling")
+    host["blocks"] = [
+        api.make_block("toggle", "Group", closed=True),
+        dict(outer_source, depth=1),
+        dict(linked(), depth=1),
+        tail,
+    ]
+    commit(owner, state, {k: doc["pages"][k] for k in (pid, row, task)}, doc["dbs"])
+    # Remove the inner source first. Alpha still links to it.
+    state = post(owner, "sync")
+    record = dict(state["doc"]["pages"][row], blocks=[api.make_block("text", "Project body")])
+    commit(owner, state, {row: record})
+    reader = owner
+    if visibility == "private":
+        reader = add(app, owner, "nested-reader")
+        post(owner, "grant", page=pid, target=post(reader, "me")["user"]["id"], role=1)
+    if visibility != "none":
+        gamma = api.make_page("Gamma")
+        gamma["blocks"] = [linked()]
+        commit(reader, post(reader, "sync"), {gamma["id"]: gamma})
+        read = post(reader, "sync")["doc"]
+        assert task in read["pages"] and read["pages"][gamma["id"]]["blocks"] == gamma["blocks"]
+
+    state = post(owner, "sync")
+    if visibility == "private":
+        assert gamma["id"] not in state["doc"]["pages"]
+    pages = {pid: dict(state["doc"]["pages"][pid], blocks=[tail])}
+    tables = {}
+    for did, rid, src in [(outer, row, outer_source), (inner, task, inner_source)]:
+        pages[rid] = dict(state["doc"]["pages"][rid], trash=123)
+        removed = {"block": src, "index": 0, "rows": [rid]}
+        tables[did] = dict(state["doc"]["dbs"][did], trash=123, removed=removed)
+    reply = commit(owner, state, pages, tables)
+    if visibility == "private":
+        assert gamma["id"] not in str(reply) and gamma["title"] not in str(reply)
+    saved = post(owner, "sync")["doc"]
+    assert saved["pages"][pid]["blocks"] == [tail]
+    assert saved["pages"][row]["blocks"] == record["blocks"]
+    assert saved["dbs"][inner]["page"] == row and saved["pages"][row]["db"] == outer
+    for did, rid in ((outer, row), (inner, task)):
+        assert bool(saved["dbs"][did].get("trash")) == (visibility == "none")
+        assert bool(saved["pages"][rid].get("trash")) == (visibility == "none")
+    if visibility != "none":
+        read = post(reader, "sync")["doc"]
+        assert read["pages"][gamma["id"]]["blocks"] == gamma["blocks"]
+        assert read["pages"][task]["db"] == inner and read["dbs"][inner]["page"] == row
+
+
+@pytest.mark.parametrize("reference", ["link", "mention"])
+def test_database_purge_rechecks_private_links_to_a_record_child_page(server, reference):
+    """A hidden reference to a child page still reaches the containing record's database."""
+    app, owner, _ = server
+    state = post(owner, "sync")
+    doc = state["doc"]
+    host = api.make_page("Projects")
+    pid = host["id"]
+    doc["pages"][pid] = host
+    did = api.write_note(doc, "create_database", {"title": "Tasks", "page_id": pid}, None)["database_id"]
+    row = api.write_note(doc, "create_record", {"database_id": did, "title": "Task"}, None)["id"]
+    child = api.make_page("Task notes", row)
+    cid = child["id"]
+    doc["pages"][row]["blocks"] = [api.make_block("page", page=cid)]
+    commit(owner, state, {pid: host, row: doc["pages"][row], cid: child}, doc["dbs"])
+
+    peer = add(app, owner, "private-note-reader")
+    post(owner, "grant", page=pid, target=post(peer, "me")["user"]["id"], role=1)
+    private = api.make_page("Gamma note")
+    gid = private["id"]
+    private["blocks"] = [
+        api.make_block("link", page=cid)
+        if reference == "link"
+        else api.make_block("text", f'<a href="#/{cid}" data-ref="{cid}">note</a>')
+    ]
+    commit(peer, post(peer, "sync"), {gid: private})
+    assert cid in post(peer, "sync")["doc"]["pages"]
+    commit(peer, post(peer, "sync"), {gid: dict(private, trash=111)})
+    state = post(owner, "sync")
+    assert gid not in state["doc"]["pages"]
+    removed = {"block": host["blocks"][-1], "index": 0, "rows": [row]}
+    pages = {pid: dict(host, blocks=[api.make_block()]), row: dict(doc["pages"][row], trash=222)}
+    commit(owner, state, pages, {did: dict(doc["dbs"][did], trash=222, removed=removed)})
+    assert post(owner, "sync")["doc"]["dbs"][did]["trash"] == 222
+
+    # Restore Gamma using only its projected data. The service retains inaccessible links.
+    state = post(peer, "sync")
+    restored = state["doc"]["pages"][gid]
+    restored.pop("trash")
+    commit(peer, state, {gid: restored})
+    assert cid not in post(peer, "sync")["doc"]["pages"]
+    reply = commit(owner, post(owner, "sync"), {row: None, cid: None}, {did: None}, status=409)
+    assert gid not in str(reply) and private["title"] not in str(reply)
+    saved = post(owner, "sync")["doc"]
+    assert saved["dbs"][did]["trash"] == 222
+    assert saved["pages"][cid]["parent"] == row and saved["pages"][row]["db"] == did
+    # A referring page in Trash is no longer a live root.
+    state = post(peer, "sync")
+    commit(peer, state, {gid: dict(state["doc"]["pages"][gid], trash=333)})
+    commit(owner, post(owner, "sync"), {row: None, cid: None}, {did: None})
+    saved = post(owner, "sync")["doc"]
+    assert did not in saved["dbs"] and cid not in saved["pages"] and row not in saved["pages"]
+
+
+
+@pytest.mark.parametrize("route", ["editor", "mcp-visible", "mcp-private"])
+def test_removing_shared_child_block_keeps_database_access_via_inherited_role(server, route):
+    app, owner, _ = server
+    state = post(owner, "sync")
+    doc = state["doc"]
+    folder = api.make_page("Folder")
+    fid = folder["id"]
+    host = api.make_page("Alpha", fid)
+    pid = host["id"]
+    section = api.make_block("toggle", "Section", closed=True)
+    remaining = [api.make_block("text", "Keep this sibling")]
+    folder["blocks"] = [section, api.make_block("page", page=pid, depth=1), *remaining]
+    doc["pages"][pid] = host
+    did = api.write_note(doc, "create_database", {"title": "Tasks", "page_id": pid}, None)["database_id"]
+    rid = api.write_note(doc, "create_record", {"database_id": did, "title": "Task"}, None)["id"]
+    commit(owner, state, {fid: folder, pid: host, rid: doc["pages"][rid]}, doc["dbs"])
+
+    peer = add(app, owner, "folder-observer")
+    post(owner, "grant", page=fid, target=post(peer, "me")["user"]["id"], role=1)
+    gamma = api.make_page("Private Gamma")
+    gid = gamma["id"]
+    gamma["blocks"] = [
+        api.make_block("database", db=did, linked=True, views=[dict(host["blocks"][0]["views"][0], id=api.new_id())])
+    ]
+    commit(peer, post(peer, "sync"), {gid: gamma})
+    before = post(peer, "sync")
+    assert before["dbRoles"][did] == 1 and rid in before["doc"]["pages"]
+    assert before["doc"]["pages"][gid]["blocks"] == gamma["blocks"]
+
+    state = post(owner, "sync")
+    assert gid not in state["doc"]["pages"]
+    if route == "editor":
+        reply = commit(owner, state, {fid: dict(folder, blocks=remaining), pid: dict(host, trash=111, removedAt=0)})
+    else:
+        from team.connections import RIGHTS
+        from test_remote_mcp import Remote
+
+        if route == "mcp-visible":
+            other = api.make_page("Other")
+            other["blocks"] = [api.make_block("link", page=pid)]
+            commit(owner, state, {other["id"]: other})
+        remote = Remote(app, owner, {"rights": list(RIGHTS), "all": True})
+        result = remote.tool("remove_block", page_id=fid, block_id=section["id"], if_revision=post(owner, "sync")["rev"])
+        reply = post(owner, "mcp-review", id=result["approvalId"], decision="approve")
+    assert gid not in str(reply)
+    saved = post(owner, "sync")["doc"]
+    assert saved["pages"][fid]["blocks"] == remaining
+    assert not saved["pages"][pid].get("trash") and not saved["dbs"][did].get("trash")
+    after = post(peer, "sync")
+    assert after["dbRoles"].get(did) == 1 and rid in after["doc"]["pages"]
+    assert after["doc"]["pages"][gid]["blocks"] == gamma["blocks"]

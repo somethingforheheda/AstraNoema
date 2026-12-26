@@ -20,7 +20,8 @@ import {
   closeModal,
 } from '../public/ui.js'
 import { cleanHTML, plain, inlineMarkdown, parseMarkdown, restoreRange } from '../public/rich.js'
-import { block } from '../public/model.js'
+import { block, blockSubtreeEnd } from '../public/model.js'
+import { readableSource } from './page-context'
 import { send, type Block, type Page, type Data, checkAiWrite } from './net'
 import {
   row,
@@ -47,6 +48,7 @@ export type Selection = {
   page: string
   blocks: string[]
   html: string[]
+  types: string[]
   text: string
   offset?: number
   prefix?: string
@@ -65,6 +67,7 @@ export function selected(p: Page, blocks?: Block[], el?: HTMLElement, range?: Ra
     page: p.id,
     blocks: items.map((b) => b.id),
     html: items.map((b) => b.html || ''),
+    types: items.map((b) => b.type),
     text: items.map((b) => plain(b.html)).join('\n'),
     all,
   }
@@ -108,24 +111,52 @@ export function selected(p: Page, blocks?: Block[], el?: HTMLElement, range?: Ra
   info.empty = items.length === 1 && !info.text
   return info
 }
-function extract(p: Page, sel: Selection) {
-  return sel.blocks.map((id, i) => {
-    const b = p.blocks.find((b) => b.id === id)
-    if (!b || (b.html || '') !== sel.html[i]) throw Error('原文已更新，请重新选择后再试。')
-    return b
-  })
+// A pending reply may outlive its page, a parent page or the database
+// containing the selected record. Resolve the live graph at each async boundary.
+function visibleSource(p?: Data) {
+  return !!p && p === S.doc.pages[p.id] && !S.team.public && S.team.role(p) >= 1 &&
+    readableSource(S.doc, S.team.info.aiBlocked, p.id)
 }
+export function availableDatabase(id: string) {
+  const db = S.doc.dbs[id]
+  return !!db && !db.trash && S.team.info.dbRoles[id] !== 0 && visibleSource(S.doc.pages[db.page])
+}
+export function availableSource(p?: Data) {
+  return visibleSource(p) && (!p?.db || availableDatabase(p.db))
+}
+function liveBlocks(p: Page, sel: Selection) {
+  const byId = new Map(p.blocks.map((b) => [b.id, b]))
+  const result: Block[] = []
+  for (const [i, id] of sel.blocks.entries()) {
+    const b = byId.get(id)
+    if (!b || b.type !== sel.types[i] || !supported.includes(b.type) || (b.html || '') !== sel.html[i]) return null
+    result.push(b)
+  }
+  return result
+}
+
+export function currentSelection(sel: Selection) {
+  const p = S.doc.pages[sel.page]
+  return availableSource(p) && !!liveBlocks(p, sel)
+}
+
 export async function applyResult(
   sel: Selection,
   result: string,
   mode: string,
   dismissWriter: () => void = () => {},
+  isCurrent: () => boolean = () => true,
 ) {
+  if (!isCurrent()) return
   await clean()
+  if (!isCurrent()) return
+  if (!currentSelection(sel)) throw Error('原文或权限已变化，请重新选择后再试。')
   if (mode !== 'suggest') await checkAiWrite(sel.page)
+  if (!isCurrent()) return
   const p: Page = S.doc.pages[sel.page]
-  if (!p || !(mode === 'suggest' ? S.team.role(p) >= 2 : S.team.canEdit(p))) throw Error('这页当前不可编辑')
-  const items = extract(p, sel)
+  if (!availableSource(p) || !(mode === 'suggest' ? S.team.role(p) >= 2 : S.team.canEdit(p))) throw Error('这页当前不可编辑')
+  const items = liveBlocks(p, sel)
+  if (!items) throw Error('原文已更新，请重新选择后再试。')
   if (!items.length) throw Error('未找到可编辑的文本')
   const first = items[0],
     last = items.at(-1)!
@@ -183,7 +214,7 @@ export async function applyResult(
           }
           if (last.depth) b.depth = (last.depth || 0) + (b.depth || 0)
         }
-        p.blocks.splice(p.blocks.indexOf(last) + 1, 0, ...formatted)
+        p.blocks.splice(blockSubtreeEnd(p.blocks, p.blocks.indexOf(last)), 0, ...formatted)
       }
     },
     true,
@@ -249,7 +280,7 @@ function showInline(
   const observer = new MutationObserver(() => {
     if (panel.isConnected) return
     const next = anchorFor(sel)
-    if (!next || !S.doc.pages[sel.page] || S.team.info.aiBlocked[sel.page]) return dispose(false)
+    if (!next || !availableSource(S.doc.pages[sel.page])) return dispose(false)
     anchor = next
     mount()
   })
@@ -327,6 +358,8 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
   const choices = div('bl-chiprow'),
     actions = div('bl-actions'),
     toolbar = row()
+  const live = () => ask.isConnected && (!anchor || (S.peekId || S.pageId) === sel.page)
+  let generation = 0
   let controller: AbortController | undefined,
     output = '',
     model = active('writing'),
@@ -436,11 +469,15 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
       )
     })
     const submit = busy
-      ? ib('x', '停止生成', () => controller?.abort(), 'bl-stop')
+      ? ib('x', '停止生成', (e: MouseEvent, b: HTMLElement) => {
+          if (b.isConnected && e.detail < 2) controller?.abort()
+        }, 'bl-stop')
       : ib(
           'arrow',
           output ? '继续修改' : '发送写作指令',
-          () => void generate(current, Boolean(output)),
+          (e: MouseEvent, b: HTMLElement) => {
+            if (b.isConnected && e.detail < 2) void generate(current, Boolean(output))
+          },
           'bl-submit',
         )
     for (const el of [reference, commands, more]) el.disabled = busy
@@ -471,6 +508,11 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
       )
     actions.replaceChildren()
     if (done && output && !busy) {
+      // A pending write check may finish after this writer was closed or
+      // a different revision was requested. Apply only the approved result.
+      const revision = generation, result = output
+      const apply = (mode: string) => applyResult(sel, result, mode, dismissWriter,
+        () => live() && done && !controller && revision === generation)
       const editable = S.team.canEdit(p)
       if (sel.text && current !== 'explain' && output !== sel.text) {
         let showing = false
@@ -494,17 +536,17 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
           actions.append(
             action(
               sel.empty ? '插入' : '替换选区',
-              () => applyResult(sel, output, 'replace', dismissWriter),
+              () => apply('replace'),
               'check',
             ),
           )
         if (!sel.empty)
           actions.append(
-            button('插入下方', () => applyResult(sel, output, 'below', dismissWriter), 'btn border', 'down'),
+            button('插入下方', () => apply('below'), 'btn border', 'down'),
           )
       }
       if (S.team.role(p) >= 2 && sel.text && sel.blocks.length === 1)
-        actions.append(quiet('作为建议', () => applyResult(sel, output, 'suggest', dismissWriter)))
+        actions.append(quiet('作为建议', () => apply('suggest')))
       actions.append(
         quiet('复制', () => copyText(output), 'duplicate'),
         quiet('重试', () => generate(current, false, true), 'refresh'),
@@ -514,7 +556,7 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
     choices.hidden = busy || done
   }
   async function generate(which: string, follow = false, retry = false) {
-    if (controller) return
+    if (controller || !live()) return
     if ((!which || (follow && which === current)) && !ask.value.trim() && !retry) {
       ask.focus()
       return
@@ -526,7 +568,8 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
       ask.focus()
       return
     }
-    const saved = { output, previous, current }
+    const saved = { output, previous, current, input: ask.value }
+    generation++
     previous = prompt
     current = which
     done = false
@@ -538,9 +581,14 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
     preview.textContent = ''
     preview.classList.remove('bl-diff')
     preview.classList.add('bl-thinking')
-    ask.value = ''
+    // Retrying the last request does not consume a newly typed follow-up.
+    if (!retry) ask.value = ''
     resizeField()
     try {
+      await clean()
+      if (controller.signal.aborted || !live()) throw new DOMException('已停止', 'AbortError')
+      if (!currentSelection(sel) || [...references].some((id) => !availableSource(S.doc.pages[id])))
+        throw Error('原文或参考页面已变化，请核对后再发送')
       const response = await stream(
         {
           ...model,
@@ -558,6 +606,7 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
           preview.scrollTop = preview.scrollHeight
         },
       )
+      if (controller.signal.aborted || !live()) throw new DOMException('已停止', 'AbortError')
       output = response.answer
       preview.textContent = output
       preview.scrollTop = 0
@@ -572,7 +621,7 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
       done = !!output
       preview.hidden = !done
       preview.textContent = output
-      ask.value = retry ? '' : question
+      ask.value = saved.input
     } finally {
       preview.classList.remove('bl-thinking')
       controller = undefined
@@ -621,9 +670,9 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
       if (ask.value === '/' || ask.value === '／') showSkills(ask)
     }
   ask.onkeydown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       stop(e)
-      void generate(current, Boolean(output))
+      if (!e.repeat) void generate(current, Boolean(output))
     }
   }
   controls()
@@ -919,42 +968,67 @@ export function decoration(p: Page, b: Block) {
     async () => {
       if (S.team.info.aiBlocked[p.id]) return toast('此页已关闭向第三方模型发送内容')
       if (!active('writing')) return settings()
-      const sel = selected(
-        p,
-        p.blocks.filter((x) => !x.aiSpec && !x.agentId),
-      )
-      const before = b.html
+      const body = (page: Page) =>
+        page.blocks.filter((x) => !x.aiSpec && !x.agentId && supported.includes(x.type))
+      const sel = selected(p, body(p))
+      const { id, type, html: before } = b
       const content = div('bl-preview')
       content.hidden = true
-      const spec = b.aiSpec
+      const spec = { ...b.aiSpec }
       const prompt = elText(spec.prompt || '', '说明想提取的内容', 2)
       let ctrl: AbortController | undefined
+      let closed = false
+      let preview: { prompt: string; answer: string } | undefined
+      function current() {
+        if (closed || ctrl?.signal.aborted) throw new DOMException('已停止生成', 'AbortError')
+        const live: Page = S.doc.pages[p.id]
+        if ((S.peekId || S.pageId) !== p.id || !currentSelection(sel) || !S.team.canEdit(live))
+          throw Error('页面或原文已变化，请重新打开区块')
+        // A page summary also depends on newly inserted paragraphs and their order.
+        const items = body(live)
+        if (items.length !== sel.blocks.length || items.some((x, i) => x.id !== sel.blocks[i]))
+          throw Error('原文已变化，请重新打开区块')
+        const target = live.blocks.find((x) => x.id === id)
+        if (!target?.aiSpec || target.agentId || target.type !== type || target.html !== before ||
+          target.aiSpec.kind !== spec.kind || target.aiSpec.prompt !== spec.prompt)
+          throw Error('区块已变化，请重新打开区块')
+        return { live, target }
+      }
       const cancel = quiet('停止', () => ctrl?.abort())
       cancel.hidden = true
       prompt.oninput = () => (submit.disabled = true)
       const run = action('生成预览', async () => {
-        if (ctrl) return
+        if (ctrl || closed) return
         if (!sel.text.trim() && !prompt.value.trim())
           throw Error(spec.kind === 'custom' ? '请填写生成要求' : '当前页面还没有可供 AI 处理的正文内容')
+        const instruction = prompt.value
         ctrl = new AbortController()
+        preview = undefined
         submit.disabled = true
         cancel.hidden = false
         prompt.disabled = true
         content.hidden = false
         content.textContent = ''
         try {
+          await clean()
+          current()
           const result = await stream(
             {
               ...active('writing'),
               mode: 'writing',
               originPage: p.id,
               selected: sel.text,
-              prompt: prompt.value,
+              prompt: instruction,
               skill: spec.kind === 'custom' ? '' : spec.kind,
             },
             ctrl.signal,
-            (full) => (content.textContent = full),
+            (full) => {
+              if (!closed && !ctrl?.signal.aborted) content.textContent = full
+            },
           )
+          current()
+          if (prompt.value !== instruction) return
+          preview = { prompt: instruction, answer: result.answer }
           submit.disabled = false
           content.textContent = result.answer
         } catch (err: any) {
@@ -967,23 +1041,27 @@ export function decoration(p: Page, b: Block) {
         }
       })
       const submit = button('更新区块', async () => {
-        await clean()
-        await checkAiWrite(p.id)
-        const live = S.doc.pages[p.id]
-        if (!live || !S.team.canEdit(live)) throw Error('页面不可编辑')
-        extract(live, sel)
-        const target = live.blocks.find((x: Block) => x.id === b.id)
-        if (!target || target.html !== before) throw Error('区块已变化，请重新生成')
-        closeModal()
-        change(
-          '更新 AI 区块',
-          () => {
-            target.aiSpec.prompt = prompt.value
-            target.html = inlineMarkdown(content.textContent).replaceAll('\n', '<br>')
-          },
-          true,
-          live,
-        )
+        const approved = preview
+        if (!approved || ctrl || closed || approved.prompt !== prompt.value) return
+        run.disabled = prompt.disabled = true
+        try {
+          await clean()
+          current()
+          await checkAiWrite(p.id)
+          const { live, target } = current()
+          closeModal()
+          change(
+            '更新 AI 区块',
+            () => {
+              target.aiSpec.prompt = approved.prompt
+              target.html = inlineMarkdown(approved.answer).replaceAll('\n', '<br>')
+            },
+            true,
+            live,
+          )
+        } finally {
+          run.disabled = prompt.disabled = false
+        }
       })
       submit.disabled = true
       box(
@@ -992,7 +1070,10 @@ export function decoration(p: Page, b: Block) {
         [cancel, grow(), submit, run],
         480,
         false,
-        () => ctrl?.abort(),
+        () => {
+          closed = true
+          ctrl?.abort()
+        },
       )
     },
     'btn small bl-block-action',

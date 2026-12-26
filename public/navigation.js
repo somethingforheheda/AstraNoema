@@ -2,7 +2,7 @@
 import {S, change, undo, canUndo, canRedo, title, editing, page, pageURL, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {recentTracker, moveRecent} from './recents.js'
-import {workspaceName, pages, ancestors, children, orderChildren, trashed, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText} from './model.js'
+import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput} from './ui.js'
 import {plain} from './rich.js'
 import {setupSideMotion, slideSidebar, pulse, flashCopied, positions, reorder, motionPreference, reveal, animateUI} from './motion.js'
@@ -64,8 +64,30 @@ function newNote(parent = null, database = false, kind = "", initialTitle = "") 
   }, false, parent, "", database ? "workspace" : { create: p.id });
   if (S.doc.pages[p.id] === p) S.navigate(p, { focus: true });
 }
+function protectTables(host, table = null) {
+  const ids = /* @__PURE__ */ new Set();
+  const kept = referencedTables(S.doc, host, table, ids);
+  if (!kept.length) return false;
+  const names = kept.map((d) => d.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database")).join("\u3001");
+  const links = [...ids].map((id) => S.doc.pages[id]).filter((p) => !trashed(S.doc, p) && !p.template);
+  const caption = L("\u6570\u636E\u5E93\u4ECD\u88AB\u5F15\u7528", "Database still in use");
+  modal([
+    modalHead(caption),
+    div("modal-body", div(
+      "stack",
+      note(L("\u300C" + names + "\u300D\u4ECD\u5728\u4F7F\u7528\u3002\u8BF7\u5148\u79FB\u9664\u5173\u8054\u89C6\u56FE\u3001\u94FE\u63A5\u6216\u6536\u85CF\uFF0C\u518D\u5220\u9664\u3002", names + " is still in use. Remove any linked views, links or favorites first.")),
+      links.map((p) => item("page", title(p), () => {
+        closeModal();
+        const target = S.doc.pages[p.id];
+        if (!trashed(S.doc, target)) S.navigate(target);
+      }))
+    )),
+    div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"))
+  ], { width: 420, title: caption });
+  return true;
+}
 function trash(p) {
-  if (!p || p.locked) return;
+  if (!p || p.locked || S.doc.pages[p.id] !== p || protectTables(p)) return;
   const parent = S.doc.pages[p.parent];
   change(L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => {
     trashPage(S.doc, p);
@@ -362,7 +384,13 @@ function trashView(initialQuery = "", initialKind = "all") {
   const foot = div("modal-foot trash-foot");
   let kind = initialKind;
   const searchBox = input(initialQuery, L("\u641C\u7D22\u56DE\u6536\u7AD9\u4E2D\u7684\u9875\u9762\u6216\u6570\u636E\u5E93\u2026", "Search pages or databases in trash\u2026"), render);
-  const canRestore = (p) => !S.team || !p || S.team.canEdit(p);
+  const canRestore = (p) => !!p && S.doc.pages[p.id] === p && !p.locked && (!S.team || S.team.canEdit(p) && ancestors(S.doc, p.id).every((a) => !a.trash || S.team.canEdit(a)));
+  const canRestoreDb = (db) => S.doc.dbs[db.id] === db && !!db.trash && !!db.removed && canRestore(S.doc.pages[db.page]) && (!S.team || S.team.info.dbRoles?.[db.id] >= (db.locked ? 5 : 4));
+  function blockedHint(parent) {
+    if (!parent) return null;
+    const name = parent.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database");
+    return div("trash-meta", L("\u8BF7\u5148\u6062\u590D\u4E0A\u5C42\u6570\u636E\u5E93\u300C" + name + "\u300D", "Restore the parent database \u201C" + name + "\u201D first"));
+  }
   const canPurgePage = (p) => !S.team || !p || !!S.team.info?.owners?.[p.id];
   const canPurgeDb = (db) => !S.team || S.team.info?.dbRoles?.[db.id] === 5;
   function originOf(p) {
@@ -394,7 +422,8 @@ function trashView(initialQuery = "", initialKind = "all") {
     const rows = [];
     for (const db of showDbs) {
       const host = S.doc.pages[db.page];
-      const restorable = canRestore(host);
+      const parentTable = blockingDatabase(S.doc, host);
+      const restorable = !parentTable && canRestoreDb(db);
       const purgeable = canPurgeDb(db);
       rows.push(div(
         "trash-row",
@@ -402,9 +431,11 @@ function trashView(initialQuery = "", initialKind = "all") {
         div(
           "grow",
           div("truncate", db.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database")),
-          div("trash-meta", span("", dbOriginOf(db)), span("", "\xB7"), span("", prettyTime(db.trash, true)))
+          div("trash-meta", span("", dbOriginOf(db)), span("", "\xB7"), span("", prettyTime(db.trash, true))),
+          blockedHint(parentTable)
         ),
         restorable ? ib("undo", L("\u6062\u590D\u6570\u636E\u5E93", "Restore database"), () => {
+          if (!canRestoreDb(db) || blockingDatabase(S.doc, S.doc.pages[db.page])) return render();
           change(L("\u6062\u590D\u6570\u636E\u5E93", "Restore database"), () => restoreDatabase(S.doc, db), true, S.doc.pages[db.page]);
           render();
         }) : null,
@@ -412,6 +443,7 @@ function trashView(initialQuery = "", initialKind = "all") {
           L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93\uFF1F", "Permanently delete database?"),
           (db.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database")) + L(" \u53CA\u5176\u5168\u90E8\u8BB0\u5F55\u5C06\u88AB\u5F7B\u5E95\u79FB\u9664\uFF0C\u65E0\u6CD5\u6062\u590D\u3002", " and all its records will be removed permanently."),
           () => {
+            if (S.doc.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) return;
             change(L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93", "Delete database permanently"), () => purgeDatabase(S.doc, db), true, null);
             trashView(searchBox.value, kind);
           },
@@ -422,7 +454,8 @@ function trashView(initialQuery = "", initialKind = "all") {
       ));
     }
     for (const p of showPages) {
-      const restorable = canRestore(p);
+      const parentTable = blockingDatabase(S.doc, p);
+      const restorable = !parentTable && canRestore(p);
       const purgeable = canPurgePage(p);
       rows.push(div(
         "trash-row",
@@ -430,12 +463,14 @@ function trashView(initialQuery = "", initialKind = "all") {
         div(
           "grow",
           div("truncate", title(p)),
-          div("trash-meta", span("", originOf(p)), span("", "\xB7"), span("", prettyTime(p.trash, true)))
+          div("trash-meta", span("", originOf(p)), span("", "\xB7"), span("", prettyTime(p.trash, true))),
+          blockedHint(parentTable)
         ),
         restorable ? ib("undo", L("\u6062\u590D", "Restore"), () => {
+          if (!canRestore(p) || !p.trash || blockingDatabase(S.doc, p)) return render();
           change(L("\u6062\u590D\u9875\u9762", "Restore page"), () => restorePage(S.doc, p), true, null);
           render();
-          toast(L("\u5DF2\u6062\u590D\u300C" + title(p) + "\u300D", 'Restored "' + title(p) + '"'), L("\u6253\u5F00", "Open"), () => {
+          if (!p.trash) toast(L("\u5DF2\u6062\u590D\u300C" + title(p) + "\u300D", 'Restored "' + title(p) + '"'), L("\u6253\u5F00", "Open"), () => {
             closeModal();
             S.navigate(p);
           });
@@ -444,6 +479,7 @@ function trashView(initialQuery = "", initialKind = "all") {
           L("\u6C38\u4E45\u5220\u9664\u9875\u9762\uFF1F", "Permanently delete?"),
           title(p) + L(" \u53CA\u5176\u5B50\u9875\u9762\u5C06\u4ECE\u5DE5\u4F5C\u533A\u5F7B\u5E95\u79FB\u9664\u3002", " and its subpages will be removed permanently."),
           () => {
+            if (S.doc.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p)) return;
             change(L("\u6C38\u4E45\u5220\u9664", "Delete permanently"), () => purgePage(S.doc, p), true, null);
             trashView(searchBox.value, kind);
           },
@@ -460,7 +496,7 @@ function trashView(initialQuery = "", initialKind = "all") {
         totalAll ? L("\u6CA1\u6709\u5339\u914D\u7684\u56DE\u6536\u7AD9\u9879\u76EE", "No matching items in trash") : L("\u56DE\u6536\u7AD9\u4E3A\u7A7A", "No pages in trash")
       ));
     } else list.replaceChildren(...rows);
-    const restorableDbs = showDbs.filter((db) => canRestore(S.doc.pages[db.page]));
+    const restorableDbs = showDbs.filter(canRestoreDb).sort((a, b) => ancestors(S.doc, a.page).length - ancestors(S.doc, b.page).length);
     const restorablePages = showPages.filter((p) => canRestore(p));
     const purgeableDbs = allDbs.filter((db) => canPurgeDb(db));
     const purgeablePages = allPages.filter((p) => canPurgePage(p));
@@ -468,19 +504,21 @@ function trashView(initialQuery = "", initialKind = "all") {
     const shownCount = rows.length;
     const summaryText = totalAll === shownCount ? L("\u5171 " + totalAll + " \u9879", "Total " + totalAll) : L("\u663E\u793A " + shownCount + " / " + totalAll + " \u9879", "Showing " + shownCount + " / " + totalAll);
     const restoreBtn = btn("undo", L("\u5168\u90E8\u6062\u590D", "Restore all"), () => {
+      let count = 0;
       change(L("\u6279\u91CF\u6062\u590D", "Restore all"), () => {
-        for (const db of restorableDbs) restoreDatabase(S.doc, db);
-        for (const p of restorablePages) restorePage(S.doc, p);
+        for (const db of restorableDbs) if (canRestoreDb(db) && restoreDatabase(S.doc, db)) count++;
+        for (const p of restorablePages) if (p.trash && canRestore(p) && restorePage(S.doc, p)) count++;
       }, true, null);
-      toast(L("\u5DF2\u6062\u590D ", "Restored ") + (restorableDbs.length + restorablePages.length) + L(" \u9879", " items"));
+      if (count) toast(L("\u5DF2\u6062\u590D ", "Restored ") + count + L(" \u9879", " items"));
       render();
     }, "btn border");
-    restoreBtn.disabled = restorableDbs.length + restorablePages.length === 0;
+    restoreBtn.disabled = !restorableDbs.some((db) => !blockingDatabase(S.doc, S.doc.pages[db.page])) && !restorablePages.some((p) => !blockingDatabase(S.doc, p));
     const skippedOthers = totalAll - purgeCount;
     const emptyBtn = btn("trash", L("\u6E05\u7A7A\u56DE\u6536\u7AD9", "Empty trash"), () => confirmAction(
       L("\u6E05\u7A7A\u56DE\u6536\u7AD9\uFF1F", "Empty trash?"),
       L("\u5C06\u6C38\u4E45\u5220\u9664\u56DE\u6536\u7AD9\u4E2D\u5C5E\u4E8E\u4F60\u7684 ", "Permanently delete your ") + purgeCount + L(" \u9879\u5185\u5BB9\uFF08\u542B\u5B50\u9875\u9762\u548C\u6570\u636E\u5E93\uFF09\uFF0C\u6B64\u64CD\u4F5C\u4E0D\u53EF\u64A4\u9500\u3002", " items (including subpages and databases). This cannot be undone.") + (skippedOthers > 0 ? L("\uFF08\u53E6\u6709 " + skippedOthers + " \u9879\u4ED6\u4EBA\u6240\u6709\u7684\u5171\u4EAB\u5185\u5BB9\u5C06\u88AB\u4FDD\u7559\uFF09", " (" + skippedOthers + " shared items owned by others will be kept.)") : ""),
       () => {
+        if (purgeableDbs.some((db) => S.doc.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) || purgeablePages.some((p) => S.doc.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p))) return;
         change(L("\u6E05\u7A7A\u56DE\u6536\u7AD9", "Empty trash"), () => {
           for (const db of purgeableDbs) purgeDatabase(S.doc, db);
           for (const p of purgeablePages) if (S.doc.pages[p.id]) purgePage(S.doc, p);

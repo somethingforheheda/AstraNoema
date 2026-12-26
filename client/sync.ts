@@ -3,13 +3,14 @@ import { WorkspaceSearch } from './search'
 import { softUndo } from './changes'
 import { S, editing, continuedInput, historySelection } from '../public/state.js'
 import { NotebookStore, workspaceDelta, mergeChanges } from '../public/storage.js'
-import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
+import { validateDoc, clone, same, uid, types, invalidateDB, blockSubtreeEnd } from '../public/model.js'
 import { applyUploads } from '../public/uploads.js'
 import { plain, offsetOf, caret, fillRich } from '../public/rich.js'
-import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
+import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar } from '../public/navigation.js'
 import {
   send,
+  expire,
   config,
   base,
   isPublicPath,
@@ -71,6 +72,15 @@ function minimalDiff(a: string, b: string) {
   if (r && /[\udc00-\udfff]/.test(a[a.length - r])) r--
   return { l, r }
 }
+// A prefix and a suffix can arrive in the same update. Prefer a unique
+// unchanged context around the caret over replacing the whole middle.
+function nearbyOffset(before: string, after: string, pos: number) {
+  const start = Math.max(0, pos - 10)
+  const context = before.slice(start, pos + 10)
+  if (!context || before.indexOf(context) !== start || before.lastIndexOf(context) !== start) return
+  const index = after.indexOf(context)
+  if (index >= 0 && index === after.lastIndexOf(context)) return index + pos - start
+}
 function restore(c?: Caret) {
   if (!c) return
   const el = $(
@@ -79,6 +89,8 @@ function restore(c?: Caret) {
   if (!el) return
   const after = el.textContent || ''
   if (c.before === after && document.activeElement === el && offsetOf(el) === c.index) return
+  const anchored = nearbyOffset(c.before, after, c.index)
+  if (anchored !== undefined) return caret(el, anchored)
   const doc = new Y.Doc(),
     t = doc.getText('body')
   t.insert(0, c.before)
@@ -89,6 +101,25 @@ function restore(c?: Caret) {
   const next = Y.createAbsolutePositionFromRelativePosition(rel, doc)?.index ?? c.index
   doc.destroy()
   caret(el, next)
+}
+// History positions refer to the text captured when the user typed. Move
+// both endpoints past independent edits without changing the saved marks.
+function rebaseMark(mark: Data, original: Data, live: Data) {
+  const field = (doc: Data) => {
+    const page = doc.pages[mark.page]
+    return mark.bid ? page?.blocks.find((b: Block) => b.id === mark.bid)?.html : page?.title
+  }
+  const a = field(original), b = field(live)
+  if (a === b || typeof a !== 'string' || typeof b !== 'string') return mark
+  const before = mark.bid ? plain(a) : a
+  const after = mark.bid ? plain(b) : b
+  const { l, r } = minimalDiff(before, after)
+  const shift = (pos: number) => {
+    const anchored = nearbyOffset(before, after, pos)
+    if (anchored !== undefined) return anchored
+    return pos < l ? pos : pos >= before.length - r ? pos + after.length - before.length : l
+  }
+  return { ...mark, anchor: shift(mark.anchor), focus: shift(mark.focus) }
 }
 function readableDraft(doc: Data) {
   if (!doc?.blocks) return JSON.stringify(doc, null, 2)
@@ -136,7 +167,7 @@ function rebaseText(from: string, to: string, current: string) {
   if (!match || offset < 0 || current.lastIndexOf(match) !== offset) return
   return current.slice(0, offset) + left + added + right + current.slice(offset + match.length)
 }
-function reconcile(from: Data, to: Data, cur: Data, throwOnConflict = true): Data {
+function reconcile(from: Data, to: Data, cur: Data, throwOnConflict = true, unresolved?: Set<string>): Data {
   const result = mergeChanges(from, to, cur)
   if (result.conflicts.length) {
     for (const path of result.conflicts) {
@@ -159,9 +190,48 @@ function reconcile(from: Data, to: Data, cur: Data, throwOnConflict = true): Dat
         }
       }
       if (throwOnConflict) throw Error('其他人也改动了这里，已保留共享内容。')
+      unresolved?.add(path)
     }
   }
   return result.doc
+}
+
+type ConflictChoices = { local: Data; remote: Data; both?: Data }
+
+function conflictChoices(k: string, previous: Data, live: Data, server: Data): ConflictChoices {
+  const whole = { local: live, remote: server }
+  if (k !== 'pages' || live.database || server.database) return whole
+  const base = { item: previous }, mine = { item: live }, theirs = { item: server }
+  const unresolved = new Set<string>()
+  const local = reconcile(base, mine, theirs, false, unresolved).item
+  if (!unresolved.size) return { local, remote: local }
+
+  // Duplicate only unresolved rich text. References, attachment ownership and
+  // competing structural edits require an explicit choice between versions.
+  if (Array.isArray(local.blocks) && Array.isArray(server.blocks)) {
+    const peer = new Map<string, Block>(server.blocks.map((b: Block) => [b.id, b]))
+    const ids = new Set(local.blocks.map((b: Block) => b.id))
+    const remote = { ...local, blocks: [...local.blocks] }
+    const both = { ...local, blocks: [...local.blocks] }
+    const rich = ['text', 'h1', 'h2', 'h3', 'todo', 'bullet', 'number', 'toggle', 'quote', 'callout', 'code']
+    // Walking backwards puts child copies inside the original subtree before
+    // inserting the parent's sibling. Existing comments keep their shared ID.
+    for (let i = local.blocks.length - 1; i >= 0; i--) {
+      const b: Block = local.blocks[i], shared = peer.get(b.id)
+      const path = 'item.blocks.items.' + b.id + '.html'
+      if (!unresolved.has(path) || shared?.type !== b.type || !rich.includes(b.type) ||
+          b.db || b.page || b.media || b.linked || b.views || b.cells ||
+          typeof b.html !== 'string' || typeof shared.html !== 'string') continue
+      unresolved.delete(path)
+      remote.blocks[i] = both.blocks[i] = { ...b, html: shared.html }
+      let id = uid()
+      while (ids.has(id)) id = uid()
+      ids.add(id)
+      both.blocks.splice(blockSubtreeEnd(both.blocks, i), 0, { ...b, id })
+    }
+    if (!unresolved.size) return { local, remote, both }
+  }
+  return whole
 }
 
 export class Sync {
@@ -176,7 +246,8 @@ export class Sync {
   private redoStack: Pack[] = []
   nextMeeting?: string
   private dirty = false
-  private pending?: { body: Data; serial: number }
+  private pending?: { body: Data; serial: number; acknowledged?: boolean }
+  private conflictQueue: { k: string; id: string; values: ConflictChoices }[] = []
   private paused = false
   private busy?: Promise<void>
   private extra = false
@@ -224,7 +295,8 @@ export class Sync {
       ? draftOf(delta, S.base, this.versions, S.rev, this.access, this.pendingAiWrite || !!sent?.aiWrite)
       : null
     this.hasDraft = !!edit
-    void this.cache.journalWrite(edit).then(ok => {
+    const journal = edit && this.paused ? { ...edit, needsReview: true } : edit
+    void this.cache.journalWrite(journal).then(ok => {
       if (!ok && this.hasDraft && S.disconnected && !this.draftWarning && !this.ended) {
         this.draftWarning = true
         toast('此设备无法保存离线草稿，请保留当前标签页', null, null, 8000)
@@ -513,7 +585,9 @@ export class Sync {
         last?.group === group &&
         continuedInput(last.marks, marks, at - last.time < 900) &&
         same(last.ids, ids) &&
-        same(Object.keys(last.b.pages || {}), Object.keys(b.pages || {}))
+        // A sync or merged acknowledgement can change data between keystrokes.
+        // Join only contiguous snapshots of the complete write set, including databases.
+        same(last.b, a)
       ) {
         last.b = b
         last.time = at
@@ -579,6 +653,11 @@ export class Sync {
           (kind, key) => !!(this.versions[kind][key] || this.pending?.body.delta[kind]?.[key]),
         )
       const result = reconcile(expected, desired, current)
+      const selection = historySelection(e.marks, redo)
+      if (selection) {
+        selection.from = rebaseMark(selection.from, expected, current)
+        selection.to = rebaseMark(selection.to, desired, result)
+      }
       if (e.ids) {
         // Merge and validate all touched records before publishing any of them.
         validateDoc({ schema: 1, favorites: [], ...result })
@@ -607,7 +686,7 @@ export class Sync {
       e.group = ''
       this.noteWrite(e.ids)
       this.schedule(redo ? '重做' : '撤销')
-      S.render('history', historySelection(e.marks, redo))
+      S.render('history', selection)
     } catch (err) {
       fail(err)
     }
@@ -632,6 +711,15 @@ export class Sync {
     this.dirty = true
     this.queueDraft()
     if (!was || !this.timer) this.timer = window.setTimeout(() => this.flush(), 155)
+  }
+  private acceptsSnapshot(snap: Snapshot) {
+    if (this.ended) return false
+    if ((snap.full && snap.user?.id !== this.info.user.id) ||
+        (snap.workspace && this.info.workspace && snap.workspace.id !== this.info.workspace.id)) {
+      expire('当前账号或工作区已切换', false)
+      return false
+    }
+    return true
   }
   private async request(pull: boolean) {
     const retry = this.pending
@@ -668,12 +756,22 @@ export class Sync {
     this.affected.clear()
     this.fullCheck = this.dirty
     try {
-      const snap = await send<Snapshot>(dirty ? 'commit' : 'sync', data)
+      // A cached acknowledgement can predate peer edits. Read from the original
+      // revision before publishing it or sending any typing queued during the outage.
+      const receipt = retry?.acknowledged ? null :
+        await send<Snapshot & { duplicate?: boolean; commit?: number }>(dirty ? 'commit' : 'sync', data)
       if (this.ended) return
+      let snap: Snapshot
+      if (!receipt || (receipt.duplicate && (receipt.commit == null || receipt.rev <= receipt.commit))) {
+        if (this.pending) this.pending.acknowledged = true
+        snap = await send<Snapshot>('sync', { since: data.since, access: data.access })
+        if (this.ended) return
+      } else snap = receipt
       this.pending = undefined
       if (this.compose) {
         while (this.compose && !this.ended) await new Promise((r) => setTimeout(r, 45))
       }
+      if (!this.acceptsSnapshot(snap)) return
       this.apply(snap, sent)
       if (S.disconnected) document.dispatchEvent(new CustomEvent('ink:reconnected'))
       S.disconnected = false
@@ -688,23 +786,35 @@ export class Sync {
       if (this.ended) return
       if (e.status === 403 || e.status === 422 || e.status === 409 || e.status === 400 || e.status === 413) {
         this.pending = undefined
-        this.paused = true
+        this.pendingAiWrite ||= !!data.aiWrite
         this.dirty = true
         this.fullCheck = true
         this.status('conflict')
-        const was = clone(S.doc)
+        // Keep recording input while fetching the current head. Only stop
+        // editing once a decision is actually on screen.
+        this.saveDraft()
         let head: Snapshot
         try {
           head = await send<Snapshot>('sync')
         } catch {
-          this.paused = false
+          if (this.ended) return
+          S.disconnected = true
+          this.extra = false
+          this.saveDraft()
           this.status('offline')
-          if (!this.ended) this.timer = window.setTimeout(() => this.refresh(), 3000)
+          clearTimeout(this.timer)
+          this.timer = window.setTimeout(() => this.refresh(), 3000)
           return
         }
+        if (!this.acceptsSnapshot(head)) return
+        while (this.compose && !this.ended) await new Promise((r) => setTimeout(r, 45))
+        if (this.ended) return
+        this.paused = true
+        const was = clone(S.doc)
         const forced = e.status === 403
         const reload = () => {
           this.acknowledgeDraft()
+          this.pendingAiWrite = false
           this.dirty = false
           this.paused = false
           S.doc = clone(head.doc)
@@ -752,30 +862,56 @@ export class Sync {
         }
         const changes = workspaceDelta(S.base, was)
         const ids = Object.keys(changes.pages || {})
-        const id = ids.length === 1 && !changes.dbs ? ids[0] : ''
-        const local = was.pages[id],
-          remote = head.doc.pages[id]
+        // A rejected batch is atomic. Rebase independent page edits against
+        // the new head, then ask about each conflicting page before retrying.
         if (
-          e.status === 409 &&
-          id &&
-          local &&
-          remote &&
-          S.base.pages[id] &&
-          head.roles[id] >= (remote.db ? 3 : 4)
+          e.status === 409 && ids.length && Object.keys(changes).every((k) => k === 'pages') &&
+          ids.every((id) => {
+            const remote = head.doc.pages[id]
+            return was.pages[id] && S.base.pages[id] && remote && !remote.locked && !remote.trash && !was.pages[id].trash &&
+              head.roles[id] >= (remote.db || head.records[id] ? 3 : 4)
+          })
         ) {
-          const merged = reconcile({ page: S.base.pages[id] }, { page: local }, { page: remote }, false).page
-          this.dirty = false
-          this.paused = false
-          S.doc = clone(head.doc)
-          this.setBaseDoc(S.doc)
-          this.apply(head, {}, true)
-          this.resolveConflict('pages', id, merged, remote)
-          return
+          const plans = ids.map((id) => {
+            const previous = S.base.pages[id], live = was.pages[id], server = head.doc.pages[id]
+            const result = mergeChanges({ page: previous }, { page: live }, { page: server })
+            return { id, previous, live, server, merged: result.doc.page,
+              review: result.conflicts.length > 0 }
+          })
+          // A missing historical revision can also produce a 409 without an
+          // overlapping edit. Retry only after the affected version advanced.
+          if (
+            !plans.some((p) => p.review) && !data.aiWrite && !this.pendingAiWrite && !data.meeting &&
+            ids.some((id) => head.versions.pages[id] > this.versions.pages[id])
+          ) {
+            this.paused = false
+            this.apply(head)
+            if (!this.paused) this.schedule('合并改动')
+            return
+          }
+          if (plans.some((p) => p.review)) {
+            this.noteWrite(ids)
+            this.saveDraft()
+            this.dirty = false
+            this.paused = false
+            S.doc = clone(head.doc)
+            this.setBaseDoc(S.doc)
+            this.apply(head, {}, true)
+            for (const p of plans) S.doc.pages[p.id] = p.merged
+            this.fullCheck = true
+            S.render()
+            for (const p of plans)
+              if (p.review) this.queueConflict('pages', p.id, p.previous, p.live, p.server)
+            return
+          }
         }
-        modal(
+        this.saveDraft()
+        const heading = '需要核对修改'
+        let resolved = false
+        const review = () => modal(
           [
-            modalHead('需要核对修改'),
-            div('modal-body', e.message, '。可以导出本次修改，再载入共享版本。'),
+            div('modal-head', h('h2', '', heading)),
+            div('modal-body', e.message, '。可以先导出本次修改。重新载入会丢弃未同步的修改。'),
             div(
               'modal-foot',
               btn(
@@ -788,6 +924,8 @@ export class Sync {
                 'refresh',
                 '重新载入',
                 () => {
+                  if (!this.paused || this.ended || resolved) return
+                  resolved = true
                   closeModal()
                   reload()
                 },
@@ -797,12 +935,14 @@ export class Sync {
           ],
           {
             strict: true,
+            title: heading,
             cls: 'strict',
-            close: () => {
-              if (this.paused) reload()
-            },
+            close: () => queueMicrotask(() => {
+              if (!resolved && this.paused && !this.ended) review()
+            }),
           },
         )
+        review()
         return
       }
       this.fullCheck = true
@@ -846,6 +986,7 @@ export class Sync {
         revoked.size > 0 ||
         restricted.size > 0)
     if (fullSync) {
+      this.conflictQueue = []
       this.undoStack = []
       this.redoStack = []
       if (reset) this.dirty = false
@@ -895,8 +1036,7 @@ export class Sync {
             this.status('conflict')
             this.dirty = true
             this.fullCheck = true
-            const merged = reconcile({ item: previous }, { item: live }, { item: server }, false).item
-            this.resolveConflict(k, id, merged, server)
+            this.queueConflict(k, id, previous, live, server)
             continue
           }
         }
@@ -979,51 +1119,65 @@ export class Sync {
     }
     if (fresh || data.rev !== prevRev) this.scheduleCacheWrite(fresh, fullSync)
   }
-  private resolveConflict(k: string, id: string, local: Data, remote: Data) {
+  private queueConflict(k: string, id: string, previous: Data, live: Data, server: Data) {
+    const values = conflictChoices(k, previous, live, server)
+    this.conflictQueue.push({ k, id, values })
+    if (this.conflictQueue.length === 1) this.resolveConflict()
+  }
+  private resolveConflict() {
+    const plan = this.conflictQueue[0]
+    if (!plan || this.ended) return
+    const { k, id, values: { local, remote, both } } = plan
     this.paused = true
     this.dirty = true
     this.status('conflict')
     const choose = (next: Data) => {
+      if (!this.paused || this.ended || this.conflictQueue[0] !== plan) return
+      this.conflictQueue.shift()
       S.doc[k][id] = clone(next)
-      this.paused = false
       this.fullCheck = true
       this.noteWrite()
+      this.paused = !!this.conflictQueue.length
       closeModal()
-      this.schedule('合并改动')
+      this.saveDraft()
+      if (this.paused) this.resolveConflict()
+      else this.schedule('合并改动')
       S.render()
     }
+    const note = both
+      ? '两边都改了同一段。保留两边会把你的版本放在共享段落及其子项后面。'
+      : '请对比两个版本，选择要保留的内容。你可以先下载草稿。'
+    const heading = '同一处内容有其他修改'
     modal(
       [
-        modalHead('同一处内容有其他修改'),
+        div('modal-head', h('h2', '', heading)),
         div(
           'modal-body',
-          div('bl-note', '请对比两份内容。确定前可以下载草稿。'),
+          div('bl-note', note),
           div(
             'bl-compare',
             ...[local, remote].map((p, i) =>
-              div('bl-conflict', i ? '共享版本' : '保留我的修改', div('bl-quote', readableDraft(p))),
+              div('bl-conflict', i ? '共享版本' : '我的版本', div('bl-quote', readableDraft(p))),
             ),
           ),
         ),
         div(
           'modal-foot',
-          btn(
-            'download',
-            '备份草稿',
-            () => download(new Blob([readableDraft(local)]), 'boundless-draft.txt'),
-            'btn border',
-          ),
+          btn('download', '备份草稿', () => download(new Blob([readableDraft(local)]), 'boundless-draft.txt'), 'btn border'),
+          both && btn(null, '保留两边内容', () => choose(both), 'btn border'),
           btn(null, '采用共享版本', () => choose(remote), 'btn border'),
           btn(null, '采用我的版本', () => choose(local), 'btn primary'),
         ),
       ],
       {
+        title: heading,
         strict: true,
-        cls: 'strict',
+        cls: 'strict bl-merge',
         width: 760,
-        close: () => {
-          if (this.paused) choose(remote)
-        },
+        // Closing or replacing a dialog is never a choice of the remote version.
+        close: () => queueMicrotask(() => {
+          if (this.paused && !this.ended && this.conflictQueue[0] === plan) this.resolveConflict()
+        }),
       },
     )
   }

@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import { TextIndex, IncomingLinks } from '../../client/search-core.ts'
+import { ChatDrafts, draftKey } from '../../client/chat-drafts.ts'
+import { requestScope, readableSource } from '../../client/page-context.ts'
 import { ReplyText, earlierMessages, promptFocus } from '../../client/chat-view.ts'
 
 test('search index preserves CJK substrings, offsets, mixed case and backspacing after edits', () => {
@@ -620,4 +622,66 @@ test('sidebar drops respect row edges, destination kind, permission changes and 
     S.doc=doc
     S.team=team
   }
+})
+
+test('only the original owner, workspace and chat can resume an in-memory draft', () => {
+  const drafts = new ChatDrafts()
+  const id = draftKey('first', 'owner', 'chat')
+  const draft = { parts: ['sample', { id: 'p1', name: 'same name' }], files: [] }
+  assert.equal(drafts.put(id, draft), true)
+  for (const other of [
+    draftKey('other', 'owner', 'chat'), draftKey('first', 'guest', 'chat'),
+    draftKey('first', 'owner', 'other'), draftKey('first', 'owner', ''),
+  ]) assert.equal(drafts.take(other), undefined)
+  assert.deepEqual(drafts.take(id), draft)
+  assert.equal(drafts.take(id), undefined)
+  drafts.put(id, draft)
+  drafts.clear()
+  assert.equal(drafts.has(id), false)
+})
+
+test('draft budgets count file handles, extracted text and prompt data and release space on replacement', () => {
+  const light = { parts: [], files: [] }
+  const image = (size, text = '') => ({ parts: [], files: [{ file: { size }, text }] })
+  const drafts = new ChatDrafts(2, 1024)
+  assert.equal(drafts.put('a', image(720)), true)
+  drafts.put('b', light)
+  drafts.put('a', light)
+  drafts.put('c', image(720))
+  assert.equal(drafts.has('a'), true)
+  assert.equal(drafts.has('b'), false)
+  assert.equal(drafts.put('a', image(160, '字'.repeat(130))), true)
+  assert.equal(drafts.has('c'), false)
+  assert.equal(drafts.put('too-large', image(1025)), false)
+  assert.equal(drafts.put('text', { parts: ['x'.repeat(600)], files: [] }), false)
+  drafts.clear()
+  assert.equal(drafts.put('d', image(950)), true)
+})
+
+test('AI sources respect parent and database changes in a projected document', () => {
+  const doc = {
+    pages: {
+      a: { id: 'a', blocks: [] },
+      b: { id: 'b', parent: 'a', blocks: [{ type: 'database', db: 't' }] },
+      child: { id: 'child', parent: 'b', db: 't', blocks: [] },
+      direct: { id: 'direct', parent: 'not-in-snapshot', blocks: [] },
+    },
+    dbs: { t: { page: 'b', order: ['child'] } },
+  }
+  const pages = (id) => requestScope(doc, {}, '', false, [id], []).pages
+  const dbs = () => requestScope(doc, {}, '', false, [], ['t']).dbs
+  assert.deepEqual(pages('direct'), ['direct'])
+  assert.deepEqual(pages('child'), ['child'])
+  assert.deepEqual(dbs(), ['t'])
+  assert.equal(readableSource(doc, { a: true }, 'child'), false)
+  doc.pages.a.trash = true
+  assert.throws(() => pages('b'), /不可用/)
+  assert.throws(() => dbs(), /不可用/)
+  delete doc.pages.a.trash
+  doc.dbs.t.trash = true
+  assert.throws(() => pages('child'), /不可用/)
+  delete doc.dbs.t.trash
+  doc.pages.a.parent = 'b'
+  assert.throws(() => pages('child'), /不可用/)
+  assert.throws(() => dbs(), /不可用/)
 })

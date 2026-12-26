@@ -116,6 +116,16 @@ impl Graph {
         }
     }
     pub fn live(mut self) -> HashSet<Node> {
+        // An externally referenced nested database needs its host to survive.
+        for did in &self.dbs {
+            if let Some(d) = self.tables.get(did) {
+                let src = Node::Db(did.clone());
+                let dst = self.owner(d["page"].s());
+                if !matches!(dst, Node::Root | Node::Dead) && src != dst {
+                    self.edges.entry(src).or_default().insert(dst);
+                }
+            }
+        }
         for (did, d) in &self.tables {
             if d["trash"].yes() {
                 continue;
@@ -152,12 +162,22 @@ pub fn preserve(s: &Scope, before: &J, pending: &mut J) -> Result<bool> {
         .entries()
         .values()
         .chain(dbs.entries().values())
-        .any(|p| p["trash"].yes())
+        .any(|p| p.is_null() || p["trash"].yes())
     {
         return Ok(false);
     }
     let mut graph = Graph::new(HashSet::new(), HashSet::new());
     let mut removed = HashMap::new();
+    // A second commit may remove the last visible view or row link long
+    // after the source block went away. Check all live external references.
+    for (did, item) in dbs.entries() {
+        if item["trash"].yes()
+            && s.cat.dbs.contains_key(did)
+            && !raw(s.db, "dbs", did)?["trash"].yes()
+        {
+            graph.dbs.insert(did.clone());
+        }
+    }
     for (pid, old) in before.entries() {
         let p = &pages[pid];
         if p.is_null() || p["trash"].yes() {
@@ -179,18 +199,49 @@ pub fn preserve(s: &Scope, before: &J, pending: &mut J) -> Result<bool> {
                 continue;
             }
             let id = b["page"].s();
-            let did = b["db"].s();
             if b["type"] == "page" && pages[id]["trash"].yes() {
                 graph.pages.insert(id.to_owned());
                 if !left.contains(id) {
                     removed.insert(id, pid);
                 }
             }
-            if b["type"] == "database" && dbs[did]["trash"].yes() {
-                graph.dbs.insert(did.to_owned());
+        }
+    }
+    // Reject deletion of a host or a permanent purge when keeping a live
+    // database would otherwise require changing its permission owner.
+    let hosts = pages
+        .entries()
+        .iter()
+        .filter_map(|(key, p)| {
+            let old = s.cat.pages.get(key)?;
+            (!graph.pages.contains(key)
+                && (p.is_null()
+                    || (p["trash"].yes() && !old.trash && !graph.dbs.contains(p["db"].s()))))
+            .then_some(key.as_str())
+        })
+        .collect::<HashSet<_>>();
+    let mut protected_hosts = dbs
+        .entries()
+        .iter()
+        .filter(|(_, d)| d.is_null())
+        .map(|(k, _)| k.clone())
+        .collect::<HashSet<_>>();
+    if !hosts.is_empty() {
+        for (did, table) in &s.cat.dbs {
+            let mut pid = table.page.as_str();
+            for _ in 0..=140 {
+                if hosts.contains(pid) {
+                    protected_hosts.insert(did.clone());
+                    break;
+                }
+                let Some(row) = s.cat.pages.get(pid) else {
+                    break;
+                };
+                pid = &row.parent;
             }
         }
     }
+    graph.dbs.extend(protected_hosts.iter().cloned());
     if graph.pages.is_empty() && graph.dbs.is_empty() {
         return Ok(false);
     }
@@ -201,7 +252,11 @@ pub fn preserve(s: &Scope, before: &J, pending: &mut J) -> Result<bool> {
     }
     for (k, p) in pages.entries() {
         if p.is_null() {
-            graph.tree.remove(k);
+            // Keep the path from a purged descendant to its table for
+            // incoming references. Outgoing edges are skipped below.
+            if let Some((_, _, trash)) = graph.tree.get_mut(k) {
+                *trash = false;
+            }
         } else if !graph.pages.contains(k) && !graph.dbs.contains(p["db"].s()) {
             graph.page(k, p);
         }
@@ -211,7 +266,9 @@ pub fn preserve(s: &Scope, before: &J, pending: &mut J) -> Result<bool> {
     }
     for (k, d) in dbs.entries() {
         if d.is_null() {
-            graph.tables.remove(k);
+            if let Some(prior) = graph.tables.get_mut(k) {
+                prior.drop_key("columns");
+            }
         } else if !graph.dbs.contains(k) {
             graph.table(k, d.clone());
         }
@@ -251,9 +308,10 @@ pub fn preserve(s: &Scope, before: &J, pending: &mut J) -> Result<bool> {
                 let p = &mut pending["pages"][&k];
                 p.drop_key("trash");
                 p.drop_key("removedAt");
+                p.drop_key("removedSlot");
                 if removed
                     .get(k.as_str())
-                    .is_some_and(|id| p["parent"] == id.as_str())
+                    .is_some_and(|id| p["parent"] == id.as_str() && s.area(id) == "mine")
                     && !p["db"].yes()
                     && s.u.member()
                     && s.role(&k) == FULL
@@ -263,6 +321,11 @@ pub fn preserve(s: &Scope, before: &J, pending: &mut J) -> Result<bool> {
                 }
             }
             Node::Db(k) => {
+                ensure(
+                    !protected_hosts.contains(&k),
+                    409,
+                    "数据库仍被引用，请先移除相关引用再删除",
+                )?;
                 let d = &mut pending["dbs"][&k];
                 let stamp = d["trash"].clone();
                 d.drop_key("trash");

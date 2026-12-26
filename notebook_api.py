@@ -852,6 +852,9 @@ def referenced_nodes(pages,dbs,candidate_pages,candidate_dbs,pins=()):
         elif isinstance(value,list):
             for part in value:links(src,part)
 
+    # A retained inner database still needs its owning page or record.
+    for did in candidate_dbs:
+        ref(('database',did),owner(dbs.get(did,{}).get('page')))
     for pid in pins:ref(None,owner(pid))
     for pid,p in pages.items():
         source=owner(pid)
@@ -881,7 +884,7 @@ def referenced_nodes(pages,dbs,candidate_pages,candidate_dbs,pins=()):
     return live
 
 
-def remove_tree(doc,p,index,stamp):
+def remove_tree(doc,p,index,stamp,keep_parent=False):
     entries=p['blocks']
     root=entries[index]
     require(root['type'] not in ('page','database'),'Cannot remove a page or database block')
@@ -898,7 +901,7 @@ def remove_tree(doc,p,index,stamp):
     remaining={b['page'] for b in entries if b['type']=='page' and b.get('page')}
     for key in children:
         if ('page',key) in kept:
-            if key not in remaining and not pages[key].get('trash'):
+            if not keep_parent and key not in remaining and not pages[key].get('trash'):
                 get_page(doc,key,write=True)['parent']=None
         elif not pages[key].get('trash'):
             get_page(doc,key,write=True).update(trash=stamp,removedAt=index)
@@ -1060,7 +1063,8 @@ def write_note(doc,name,a,store):
                 b['checked']=a['checked']
             result['block']=block_meta(doc,b)
         else:
-            result=remove_tree(doc,p,i,now)
+            keep_parent=getattr(store,'keep_child_parent',None)
+            result=remove_tree(doc,p,i,now,keep_parent and keep_parent(p['id']))
     elif name=='replace_text':
         result=replace_text(p,a)
     elif name=='attach_asset':

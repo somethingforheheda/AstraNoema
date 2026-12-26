@@ -1,6 +1,6 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, undo} from './state.js'
-import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, clamp} from './model.js'
+import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {colorList} from './rich.js'
 import {toMarkdown} from './transfer.js'
@@ -36,14 +36,22 @@ function removeBlocks(p, roots, focus = false) {
   const plan = blockRemoval(S.doc, p, roots);
   const { items, children: pages, detached, sources: dbs } = plan;
   if (!items.length) return;
-  if (S.team && (pages.some((page) => S.team.role(page) < 5) || detached.some((page) => !S.team.info.canCreate || S.team.role(page) < 5))) {
+  const retainParent = () => !!S.team && S.team.info.areas?.[p.id] !== "mine";
+  const keepParent = retainParent();
+  if (S.team && (pages.some((page) => S.team.role(page) < 5) || !keepParent && detached.some((page) => !S.team.info.canCreate || S.team.role(page) < 5))) {
     release();
     return toast(L("\u9700\u8981\u5B50\u9875\u9762\u7684\u5B8C\u5168\u8BBF\u95EE\u6743\u9650\u624D\u80FD\u79FB\u9664\u6B64\u9875\u9762\u5757", "Full access to the subpage is required to remove this page block"));
   }
+  const eligible = (db) => {
+    const host = S.doc.pages[db.page];
+    return host && !host.locked && !db.locked && (!S.team || S.team.info.dbRoles?.[db.id] === 5 && S.team.canEdit(host));
+  };
+  const orphans = plan.orphans.filter(eligible);
+  const count = dbs.length + orphans.length;
   const chosen = new Set(items);
   const run2 = () => {
     const live = blockRemoval(S.doc, p, roots);
-    if (S.doc.pages[p.id] !== p || p.locked || Object.keys(plan).some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
+    if (S.doc.pages[p.id] !== p || p.locked || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || Object.keys(plan).some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
       release();
       return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "The page changed. Select the blocks again."));
     }
@@ -54,24 +62,26 @@ function removeBlocks(p, roots, focus = false) {
         page.removedAt = index;
         trashPage(S.doc, page);
       }
-      for (const page of detached) page.parent = null;
+      if (!keepParent) for (const page of detached) page.parent = null;
       for (const b of dbs) trashDatabase(S.doc, p, b);
+      for (const db of orphans) trashDetachedTable(S.doc, db);
       p.blocks = p.blocks.filter((b) => !chosen.has(b));
       normalizeColumnGroups(p.blocks);
       if (!p.blocks.length) p.blocks.push(block());
     }, true, p);
     const prev = p.blocks[Math.max(0, index - 1)];
     if (focus && prev && !prev.html) S.focusBlock(p, prev);
-    toast(detached.length && !pages.length && !dbs.length ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed; referenced subpages moved to top level") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
+    toast(detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
   };
-  if (!pages.length && !dbs.length) return run2();
+  if (!pages.length && !count) return run2();
   const detail = [
     pages.length && L(pages.length + " \u4E2A\u5B50\u9875\u9762", pages.length + " subpages"),
-    dbs.length && L(dbs.length + " \u4E2A\u6570\u636E\u5E93\u53CA\u5176\u8BB0\u5F55", dbs.length + " databases and their records")
+    count && L(count + " \u4E2A\u6570\u636E\u5E93\u53CA\u5176\u8BB0\u5F55", count + " databases and their records")
   ].filter(Boolean).join(L("\u3001", " and "));
+  const last = orphans.length ? L("\u8FD9\u662F\u300C" + orphans.map((d) => d.title || "\u672A\u547D\u540D\u6570\u636E\u5E93").join("\u300D\u3001\u300C") + "\u300D\u6700\u540E\u53EF\u89C1\u7684\u5F15\u7528\u3002", "Last visible reference to " + orphans.map((d) => d.title || "Untitled database").join(", ") + ". ") : "";
   confirmAction(
     L("\u5220\u9664\u6240\u9009\u5185\u5BB9\uFF1F", "Remove selected blocks?"),
-    L(
+    last + L(
       detail + "\u5C06\u79FB\u5230\u56DE\u6536\u7AD9\u3002\u4ECD\u88AB\u5F15\u7528\u7684\u9875\u9762\u548C\u6570\u636E\u5E93\u4F1A\u4FDD\u7559" + (detached.length ? "\uFF0C\u5B50\u9875\u9762\u5C06\u79FB\u51FA\u5F53\u524D\u7236\u9875\u3002" : "\u3002"),
       detail + " will move to Trash. Referenced pages and databases will be kept" + (detached.length ? " (subpages will be moved to top level)." : ".")
     ),

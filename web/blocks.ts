@@ -1,5 +1,5 @@
 import {S,change,title,undo} from './state.js'
-import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,clamp} from './model.js'
+import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp} from './model.js'
 import {$,$$,div,span,btn,ib,line,icon,stop,toast,hasPop,isModal,dismiss,L,copyText,confirmAction,pop} from './ui.js'
 import {caret,plain,textHTML,cleanHTML,saveRange,restoreRange,colorList} from './rich.js'
 import {toMarkdown} from './transfer.js'
@@ -36,15 +36,25 @@ export function removeBlocks(p,roots,focus=false){
   const plan=blockRemoval(S.doc,p,roots)
   const {items,children:pages,detached,sources:dbs}=plan
   if(!items.length)return
+  // A child on a shared page can depend on the parent for its readers'
+  // permissions. Removing a block must not revoke their access.
+  const retainParent=()=>!!S.team&&S.team.info.areas?.[p.id]!=='mine'
+  const keepParent=retainParent()
   if(S.team&&(pages.some(page=>S.team.role(page)<5)||
-    detached.some(page=>!S.team.info.canCreate||S.team.role(page)<5))){
+    (!keepParent&&detached.some(page=>!S.team.info.canCreate||S.team.role(page)<5)))){
     release()
     return toast(L('需要子页面的完全访问权限才能移除此页面块','Full access to the subpage is required to remove this page block'))
   }
+  const eligible=db=>{
+    const host=S.doc.pages[db.page]
+    return host&&!host.locked&&!db.locked&&(!S.team||S.team.info.dbRoles?.[db.id]===5&&S.team.canEdit(host))
+  }
+  const orphans=plan.orphans.filter(eligible)
+  const count=dbs.length+orphans.length
   const chosen=new Set(items)
   const run=()=>{
     const live=blockRemoval(S.doc,p,roots)
-    if(S.doc.pages[p.id]!==p||p.locked||Object.keys(plan).some(k=>
+    if(S.doc.pages[p.id]!==p||p.locked||retainParent()!==keepParent||orphans.some(d=>!eligible(d))||Object.keys(plan).some(k=>
       live[k].length!==plan[k].length||live[k].some((b,i)=>b!==plan[k][i]))){
       release()
       return toast(L('页面已变化，请重新选择','The page changed. Select the blocks again.'))
@@ -56,25 +66,28 @@ export function removeBlocks(p,roots,focus=false){
         page.removedAt=index
         trashPage(S.doc,page)
       }
-      for(const page of detached)page.parent=null
+      if(!keepParent)for(const page of detached)page.parent=null
       for(const b of dbs)trashDatabase(S.doc,p,b)
+      for(const db of orphans)trashDetachedTable(S.doc,db)
       p.blocks=p.blocks.filter(b=>!chosen.has(b))
       normalizeColumnGroups(p.blocks)
       if(!p.blocks.length)p.blocks.push(block())
     },true,p)
     const prev=p.blocks[Math.max(0,index-1)]
     if(focus&&prev&&!prev.html)S.focusBlock(p,prev)
-    toast(detached.length&&!pages.length&&!dbs.length
-      ?L('已移除页面块，仍被引用的子页面已移到顶层保留','Page block removed; referenced subpages moved to top level')
+    toast(detached.length&&!pages.length&&!count
+      ?keepParent?L('已移除页面块，仍被引用的子页面保留原共享权限','Page block removed. Referenced subpages keep their shared access.')
+        :L('已移除页面块，仍被引用的子页面已移到顶层保留','Page block removed. Referenced subpages moved to top level.')
       :L('内容块已删除','Blocks removed'),L('撤销','Undo'),()=>undo())
   }
-  if(!pages.length&&!dbs.length)return run()
+  if(!pages.length&&!count)return run()
   const detail=[
     pages.length&&L(pages.length+' 个子页面',pages.length+' subpages'),
-    dbs.length&&L(dbs.length+' 个数据库及其记录',dbs.length+' databases and their records')
+    count&&L(count+' 个数据库及其记录',count+' databases and their records')
   ].filter(Boolean).join(L('、',' and '))
+  const last=orphans.length?L('这是「'+orphans.map(d=>d.title||'未命名数据库').join('」、「')+'」最后可见的引用。','Last visible reference to '+orphans.map(d=>d.title||'Untitled database').join(', ')+'. '):''
   confirmAction(L('删除所选内容？','Remove selected blocks?'),
-    L(detail+'将移到回收站。仍被引用的页面和数据库会保留'+(detached.length?'，子页面将移出当前父页。':'。'),
+    last+L(detail+'将移到回收站。仍被引用的页面和数据库会保留'+(detached.length?'，子页面将移出当前父页。':'。'),
       detail+' will move to Trash. Referenced pages and databases will be kept'+(detached.length?' (subpages will be moved to top level).':'.')),
     run,L('移到回收站','Move to trash'),true)
 }

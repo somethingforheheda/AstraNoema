@@ -50,7 +50,7 @@ http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py po
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
-team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts search-core.ts search-worker.ts search.ts
+team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
 codex-prompt.ts connections.css connections.ts ai-config.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()

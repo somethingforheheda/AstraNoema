@@ -73,7 +73,7 @@ fn move_to(doc: &mut J, id: &str, parent: &str) -> Result<()> {
 fn id_value(id: &str) -> J {
     J::from(id)
 }
-fn remove_tree(doc: &mut J, pid: &str, idx: usize, stamp: i64) -> Result<J> {
+fn remove_tree(doc: &mut J, pid: &str, idx: usize, stamp: i64, keep_parent: bool) -> Result<J> {
     let entries = doc["pages"][pid]["blocks"].list_mut()?;
     let depth = entries[idx]["depth"].n();
     require(
@@ -130,7 +130,7 @@ fn remove_tree(doc: &mut J, pid: &str, idx: usize, stamp: i64) -> Result<J> {
                 continue;
             }
             if kept.contains(&Node::Page(id.clone())) {
-                if !remaining.contains(&id) {
+                if !keep_parent && !remaining.contains(&id) {
                     page(doc, &id, true, false)?;
                     doc["pages"][id]["parent"] = J::Null;
                 }
@@ -487,7 +487,8 @@ pub fn write(doc: &mut J, name: &str, a: &J, view: &View, p: &J) -> Result<J> {
                 .ok_or_else(|| err(404, "Block not found"))?;
             let b = &mut doc["pages"][id]["blocks"][idx];
             if name == "remove_block" {
-                result = remove_tree(doc, id, idx, stamp)?;
+                let shared = view.scope.cat.pages.contains_key(id) && view.scope.area(id) != "mine";
+                result = remove_tree(doc, id, idx, stamp, shared)?;
             } else if name == "update_table" {
                 result = update_table(b, a)?;
             } else {

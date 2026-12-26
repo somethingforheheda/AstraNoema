@@ -1,7 +1,7 @@
 import {S,change,undo,canUndo,canRedo,title,editing,page,pageURL,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {recentTracker,moveRecent} from './recents.js'
-import {workspaceName,pages,ancestors,children,orderChildren,trashed,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
+import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tag,tip,toggle,field,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,focusSoon,isComposingInput} from './ui.js'
 import {plain} from './rich.js'
 
@@ -56,8 +56,28 @@ function newNote(parent=null,database=false,kind='',initialTitle=''){
   },false,parent,'',database?'workspace':{create:p.id})
   if(S.doc.pages[p.id]===p)S.navigate(p,{focus:true})
 }
+// A database is still owned by its host after the source block is removed.
+// Show only referrers already visible to this account. The server rechecks
+// other accounts' references before it accepts a cascade or permanent purge.
+function protectTables(host,table=null){
+  const ids=new Set<string>()
+  const kept=referencedTables(S.doc,host,table,ids)
+  if(!kept.length)return false
+  const names=kept.map(d=>d.title||L('未命名数据库','Untitled database')).join('、')
+  const links=[...ids].map(id=>S.doc.pages[id]).filter(p=>!trashed(S.doc,p)&&!p.template)
+  const caption=L('数据库仍被引用','Database still in use')
+  modal([modalHead(caption),div('modal-body',div('stack',
+    note(L('「'+names+'」仍在使用。请先移除关联视图、链接或收藏，再删除。',names+' is still in use. Remove any linked views, links or favorites first.')),
+    links.map(p=>item('page',title(p),()=>{
+      closeModal()
+      const target=S.doc.pages[p.id]
+      if(!trashed(S.doc,target))S.navigate(target)
+    })))),
+    div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'))],{width:420,title:caption})
+  return true
+}
 export function trash(p){
-  if(!p||p.locked)return
+  if(!p||p.locked||S.doc.pages[p.id]!==p||protectTables(p))return
   const parent=S.doc.pages[p.parent]
   change(L('移到回收站','Move to trash'),()=>{trashPage(S.doc,p)},false,p)
   if(S.peekId&&trashed(S.doc,S.doc.pages[S.peekId]))S.peekId=null
@@ -281,7 +301,15 @@ function trashView(initialQuery = '', initialKind = 'all'){
   const foot=div('modal-foot trash-foot')
   let kind=initialKind
   const searchBox=input(initialQuery,L('搜索回收站中的页面或数据库…','Search pages or databases in trash…'),render)
-  const canRestore=p=>!S.team||!p||S.team.canEdit(p)
+  const canRestore=p=>!!p&&S.doc.pages[p.id]===p&&!p.locked&&(!S.team||S.team.canEdit(p)&&
+    ancestors(S.doc,p.id).every(a=>!a.trash||S.team.canEdit(a)))
+  const canRestoreDb=db=>S.doc.dbs[db.id]===db&&!!db.trash&&!!db.removed&&canRestore(S.doc.pages[db.page])&&
+    (!S.team||S.team.info.dbRoles?.[db.id]>=(db.locked?5:4))
+  function blockedHint(parent){
+    if(!parent)return null
+    const name=parent.title||L('未命名数据库','Untitled database')
+    return div('trash-meta',L('请先恢复上层数据库「'+name+'」','Restore the parent database “'+name+'” first'))
+  }
   const canPurgePage=p=>!S.team||!p||!!S.team.info?.owners?.[p.id]
   const canPurgeDb=db=>!S.team||S.team.info?.dbRoles?.[db.id]===5
   function originOf(p){
@@ -312,34 +340,46 @@ function trashView(initialQuery = '', initialKind = 'all'){
     const rows=[]
     for(const db of showDbs){
       const host=S.doc.pages[db.page]
-      const restorable=canRestore(host)
+      const parentTable=blockingDatabase(S.doc,host)
+      const restorable=!parentTable&&canRestoreDb(db)
       const purgeable=canPurgeDb(db)
       rows.push(div('trash-row',icon('table',18),
         div('grow',
           div('truncate',db.title||L('未命名数据库','Untitled database')),
-          div('trash-meta',span('',dbOriginOf(db)),span('','·'),span('',prettyTime(db.trash,true)))),
+          div('trash-meta',span('',dbOriginOf(db)),span('','·'),span('',prettyTime(db.trash,true))),
+          blockedHint(parentTable)),
         restorable?ib('undo',L('恢复数据库','Restore database'),()=>{
+          if(!canRestoreDb(db)||blockingDatabase(S.doc,S.doc.pages[db.page]))return render()
           change(L('恢复数据库','Restore database'),()=>restoreDatabase(S.doc,db),true,S.doc.pages[db.page])
           render()
         }):null,
         purgeable?ib('trash',L('永久删除数据库','Delete database permanently'),()=>confirmAction(
           L('永久删除数据库？','Permanently delete database?'),
           (db.title||L('未命名数据库','Untitled database'))+L(' 及其全部记录将被彻底移除，无法恢复。',' and all its records will be removed permanently.'),
-          ()=>{change(L('永久删除数据库','Delete database permanently'),()=>purgeDatabase(S.doc,db),true,null);trashView(searchBox.value,kind)},
+          ()=>{if(S.doc.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))return
+            change(L('永久删除数据库','Delete database permanently'),()=>purgeDatabase(S.doc,db),true,null);trashView(searchBox.value,kind)},
           L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
     }
     for(const p of showPages){
-      const restorable=canRestore(p)
+      const parentTable=blockingDatabase(S.doc,p)
+      const restorable=!parentTable&&canRestore(p)
       const purgeable=canPurgePage(p)
       rows.push(div('trash-row',pageIcon(p),
         div('grow',
           div('truncate',title(p)),
-          div('trash-meta',span('',originOf(p)),span('','·'),span('',prettyTime(p.trash,true)))),
-        restorable?ib('undo',L('恢复','Restore'),()=>{change(L('恢复页面','Restore page'),()=>restorePage(S.doc,p),true,null);render();toast(L('已恢复「'+title(p)+'」','Restored "'+title(p)+'"'),L('打开','Open'),()=>{closeModal();S.navigate(p)})}):null,
+          div('trash-meta',span('',originOf(p)),span('','·'),span('',prettyTime(p.trash,true))),
+          blockedHint(parentTable)),
+        restorable?ib('undo',L('恢复','Restore'),()=>{
+          if(!canRestore(p)||!p.trash||blockingDatabase(S.doc,p))return render()
+          change(L('恢复页面','Restore page'),()=>restorePage(S.doc,p),true,null)
+          render()
+          if(!p.trash)toast(L('已恢复「'+title(p)+'」','Restored "'+title(p)+'"'),L('打开','Open'),()=>{closeModal();S.navigate(p)})
+        }):null,
         purgeable?ib('trash',L('永久删除','Delete permanently'),()=>confirmAction(
           L('永久删除页面？','Permanently delete?'),
           title(p)+L(' 及其子页面将从工作区彻底移除。',' and its subpages will be removed permanently.'),
-          ()=>{change(L('永久删除','Delete permanently'),()=>purgePage(S.doc,p),true,null);trashView(searchBox.value,kind)},
+          ()=>{if(S.doc.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p))return
+            change(L('永久删除','Delete permanently'),()=>purgePage(S.doc,p),true,null);trashView(searchBox.value,kind)},
           L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
     }
 
@@ -348,7 +388,10 @@ function trashView(initialQuery = '', initialKind = 'all'){
         totalAll?L('没有匹配的回收站项目','No matching items in trash'):L('回收站为空','No pages in trash')))
     }else list.replaceChildren(...rows)
 
-    const restorableDbs=showDbs.filter(db=>canRestore(S.doc.pages[db.page]))
+    // Restore containers first. A filtered list must never implicitly
+    // untrash an outer database just to show one of its nested tables.
+    const restorableDbs=showDbs.filter(canRestoreDb).sort((a,b)=>
+      ancestors(S.doc,a.page).length-ancestors(S.doc,b.page).length)
     const restorablePages=showPages.filter(p=>canRestore(p))
     const purgeableDbs=allDbs.filter(db=>canPurgeDb(db))
     const purgeablePages=allPages.filter(p=>canPurgePage(p))
@@ -358,20 +401,24 @@ function trashView(initialQuery = '', initialKind = 'all'){
       ?L('共 '+totalAll+' 项','Total '+totalAll)
       :L('显示 '+shownCount+' / '+totalAll+' 项','Showing '+shownCount+' / '+totalAll)
     const restoreBtn=btn('undo',L('全部恢复','Restore all'),()=>{
+      let count=0
       change(L('批量恢复','Restore all'),()=>{
-        for(const db of restorableDbs)restoreDatabase(S.doc,db)
-        for(const p of restorablePages)restorePage(S.doc,p)
+        for(const db of restorableDbs)if(canRestoreDb(db)&&restoreDatabase(S.doc,db))count++
+        for(const p of restorablePages)if(p.trash&&canRestore(p)&&restorePage(S.doc,p))count++
       },true,null)
-      toast(L('已恢复 ','Restored ')+(restorableDbs.length+restorablePages.length)+L(' 项',' items'))
+      if(count)toast(L('已恢复 ','Restored ')+count+L(' 项',' items'))
       render()
     },'btn border')
-    restoreBtn.disabled=restorableDbs.length+restorablePages.length===0
+    restoreBtn.disabled=!restorableDbs.some(db=>!blockingDatabase(S.doc,S.doc.pages[db.page]))&&
+      !restorablePages.some(p=>!blockingDatabase(S.doc,p))
     const skippedOthers=totalAll-purgeCount
     const emptyBtn=btn('trash',L('清空回收站','Empty trash'),()=>confirmAction(
       L('清空回收站？','Empty trash?'),
       L('将永久删除回收站中属于你的 ','Permanently delete your ')+purgeCount+L(' 项内容（含子页面和数据库），此操作不可撤销。',' items (including subpages and databases). This cannot be undone.')+
       (skippedOthers>0?L('（另有 '+skippedOthers+' 项他人所有的共享内容将被保留）',' ('+skippedOthers+' shared items owned by others will be kept.)'):''),
       ()=>{
+        if(purgeableDbs.some(db=>S.doc.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))||
+          purgeablePages.some(p=>S.doc.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p)))return
         change(L('清空回收站','Empty trash'),()=>{
           for(const db of purgeableDbs)purgeDatabase(S.doc,db)
           for(const p of purgeablePages)if(S.doc.pages[p.id])purgePage(S.doc,p)

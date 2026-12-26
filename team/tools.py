@@ -32,6 +32,10 @@ class ScopedStore:
         self.initial = copy.deepcopy(self.head["doc"])
         self.extra = {}
 
+    def keep_child_parent(self, pid):
+        # A live linked view may rely on permissions from its parent.
+        return pid in self.s.pages and self.s.area(pid) != "mine"
+
     def asset(self, key):
         return (
             self.site.store.asset(key)

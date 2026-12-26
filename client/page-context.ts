@@ -195,6 +195,26 @@ export function routineTime(input: string, now = new Date()) {
   return { requested, next: target.getTime(), interval: hour ? 60 : week || english ? 10080 : 1440, weekdays }
 }
 
+// A shared root can be visible without its parent. Examine every ancestor
+// actually present in this projection and refuse cycles or retired sources.
+export function readableSource(
+  doc: { pages?: Record<string, any>; dbs?: Record<string, any> } | undefined,
+  blocked: Record<string, any> | undefined,
+  id: string,
+) {
+  if (!doc?.pages?.[id]) return false
+  const seen = new Set<string>()
+  while (id) {
+    if (seen.has(id) || blocked?.[id]) return false
+    const page = doc.pages[id]
+    if (!page) break
+    if (page.trash || (page.db && (!doc.dbs?.[page.db] || doc.dbs[page.db].trash))) return false
+    seen.add(id)
+    id = page.parent
+  }
+  return true
+}
+
 export function ownedDatabasesForPages(
   doc: { pages?: Record<string, any>; dbs?: Record<string, any> } | undefined,
   aiBlocked: Record<string, any> | undefined,
@@ -208,7 +228,7 @@ export function ownedDatabasesForPages(
   for (const pid of pageIds) {
     if (result.size >= limit) break
     const page = doc.pages[pid]
-    if (!page || page.trash || aiBlocked?.[pid]) continue
+    if (!readableSource(doc, aiBlocked, pid)) continue
     for (const block of page.blocks || []) {
       if (result.size >= limit) break
       if (block?.type !== 'database' || block.linked || typeof block.db !== 'string') continue
@@ -232,14 +252,12 @@ export function expandPageSubtrees(
   const pagesSet = new Set<string>()
   for (const pid of existingPages) {
     if (pagesSet.size >= pageLimit) break
-    const p = doc?.pages?.[pid]
-    if (p && !p.trash && !aiBlocked?.[pid]) pagesSet.add(pid)
+    if (readableSource(doc, aiBlocked, pid)) pagesSet.add(pid)
   }
   const queue: string[] = []
   const visited = new Set<string>()
   for (const pid of rootPageIds) {
-    const p = doc?.pages?.[pid]
-    if (!p || p.trash || aiBlocked?.[pid]) continue
+    if (!readableSource(doc, aiBlocked, pid)) continue
     if (pagesSet.size < pageLimit) pagesSet.add(pid)
     if (pagesSet.has(pid) && !visited.has(pid)) {
       visited.add(pid)
@@ -312,11 +330,12 @@ export function requestScope(
   const dbs = new Set(databases)
   if (pages.size > 40 || dbs.size > 20)
     throw Error('最多可选择 40 个页面（含当前页）和 20 个数据库，请减少引用')
-  if ([...pages].some((id) => !doc.pages[id] || doc.pages[id].trash || blocked?.[id]))
+  if ([...pages].some((id) => !readableSource(doc, blocked, id)))
     throw Error('引用的页面已不可用，请重新选择')
   for (const id of dbs) {
     const table = doc.dbs[id]
-    if (!table || table.trash || blocked?.[table.page]) throw Error('引用的数据库已不可用，请重新选择')
+    if (!table || table.trash || !readableSource(doc, blocked, table.page))
+      throw Error('引用的数据库已不可用，请重新选择')
     if (table.order.length > 800) throw Error('单个数据库最多支持 800 条记录，请减少来源')
   }
   return expandPageSubtrees(doc, blocked, current && expand ? [current] : [], pages, dbs)

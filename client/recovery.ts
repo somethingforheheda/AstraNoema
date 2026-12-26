@@ -13,6 +13,7 @@ export type PendingEdit = {
   versions: Version
   before: Data
   ai: boolean
+  needsReview?: boolean
 }
 export type Recovery = PendingEdit & { tab: string; generation: string; key: string }
 export const lifetime = 7 * 24 * 3600 * 1000
@@ -39,7 +40,9 @@ export function planDraft(
   const reject = { status: 'discard' } as const
   if (info.public || edit.access !== access || edit.rev > rev || !edit.at ||
       Date.now() - edit.at > lifetime || !edit.delta || !edit.versions) return reject
-  let conflict = false
+  // An unresolved conflict is still a conflict after refreshing this tab,
+  // even when the latest shared revision already backs the local editor.
+  let conflict = edit.needsReview === true
   const delta: Data = {}
   for (const k of kinds) {
     for (const [id, value] of Object.entries(edit.delta[k] ?? {}) as [string, Data | null][]) {

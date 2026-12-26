@@ -1268,6 +1268,24 @@
   outline-offset: 2px;
   z-index: 2;
 }
+.bl-merge .modal-foot {
+  flex-wrap: wrap;
+}
+.bl-merge .modal-foot > :first-child {
+  margin-right: auto;
+}
+@media (max-width: 540px) {
+  .bl-merge .modal-foot {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bl-merge .modal-foot > :first-child {
+    margin-right: 0;
+  }
+  .bl-merge .modal-foot > :last-child:nth-child(3) {
+    grid-column: span 2;
+  }
+}
 .bl-compare {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

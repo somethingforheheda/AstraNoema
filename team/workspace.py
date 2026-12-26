@@ -485,9 +485,15 @@ def keep_referenced(s, before, pending):
     """Recheck block cascades against the whole workspace, including hidden inbound links."""
     db = s.db
     pages, dbs = pending["pages"], pending["dbs"]
-    if not any(v and v.get("trash") for group in (pages, dbs) for v in group.values()):
+    if not any(v is None or v.get("trash") for group in (pages, dbs) for v in group.values()):
         return False
-    pp, dd, removed_from = set(), set(), {}
+    # The source may have disappeared in a previous commit. A later removal
+    # of a view, record link or relation is still only a proposed cascade.
+    pp, removed_from = set(), {}
+    dd = {
+        did for did, item in dbs.items()
+        if item and item.get("trash") and did in s.dbs and not raw(db, "dbs", did).get("trash")
+    }
     for pid, old in before.items():
         new = pages.get(pid)
         if not new or new.get("trash"):
@@ -501,8 +507,26 @@ def keep_referenced(s, before, pending):
                 pp.add(b["page"])
                 if b["page"] not in remaining_pages:
                     removed_from[b["page"]] = pid
-            if b["type"] == "database" and (dbs.get(b["db"]) or {}).get("trash"):
-                dd.add(b["db"])
+    # Trashing the host or emptying Trash cannot detach an externally used
+    # database without changing its permission owner. Refuse that transaction.
+    hosts = {
+        key for key, p in pages.items()
+        if key not in pp and key in s.pages and (
+            p is None or (p.get("trash") and not s.pages[key]["trash"] and p.get("db") not in dd)
+        )
+    }
+    protected_hosts = {key for key, d in dbs.items() if d is None}
+    if hosts:
+        for did, table in s.dbs.items():
+            pid = table["page"]
+            seen = set()
+            while pid in s.pages and pid not in seen:
+                if pid in hosts:
+                    protected_hosts.add(did)
+                    break
+                seen.add(pid)
+                pid = s.pages[pid]["parent"]
+    dd.update(protected_hosts)
     if not pp and not dd:
         return False
     all_pages = {k: load(v) for k, v in db.execute("SELECT id,data FROM pages")}
@@ -510,26 +534,38 @@ def keep_referenced(s, before, pending):
     for key, v in pages.items():
         if v and key not in pp and v.get("db") not in dd:
             all_pages[key] = v
-        if v is None:
-            all_pages.pop(key, None)
+        if v is None and key in all_pages:
+            # A retained link can point several levels below a trashed row.
+            # Keep its path for incoming links, never its outgoing edges.
+            old = all_pages[key]
+            all_pages[key] = dict(parent=old.get("parent"), db=old.get("db"), blocks=[], props={})
     for key, v in dbs.items():
         if v and key not in dd:
             all_dbs[key] = v
-        if v is None:
-            all_dbs.pop(key, None)
+        if v is None and key in all_dbs:
+            all_dbs[key] = dict(page=all_dbs[key]["page"], columns=[])
     protected = referenced_nodes(all_pages, all_dbs, pp, dd, pinned_pages(db))
+    need(
+        not any(kind == "database" and key in protected_hosts for kind, key in protected),
+        "数据库仍被引用，请先移除相关引用再删除",
+        409,
+    )
     detached = False
     for kind, key in protected:
         if kind == "page":
             pages[key].pop("trash", None)
             pages[key].pop("removedAt", None)
+            pages[key].pop("removedSlot", None)
             if (
                 removed_from.get(key)
                 and pages[key].get("parent") == removed_from[key]
                 and not pages[key].get("db")
                 and s.u.member
                 and s.role(key) == FULL
+                and s.area(removed_from[key]) == "mine"
             ):
+                # On shared pages detaching a retained child would also
+                # remove access inherited by readers of its linked views.
                 pages[key]["parent"] = None
                 detached = True
         else:
@@ -715,6 +751,11 @@ def save(s, m, *, strict=False):
     for key, d in pending["pages"].items():
         if d is None:
             need(key not in parents.values(), "请同时处理所有子页面", 422)
+            need(
+                not any(t["page"] == key and pending["dbs"].get(did, {}) is not None for did, t in s.dbs.items()),
+                "请同时处理页面内的数据库",
+                422,
+            )
             continue
         parent = d.get("parent")
         new = key in creating["pages"]

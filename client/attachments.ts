@@ -209,16 +209,27 @@ export function attachFiles(
     stop(e)
     add(Array.from(e.clipboardData.files))
   })
-  pane.addEventListener(
-    'bl:closing',
-    () => {
-      closed = true
-      clear()
-    },
-    { once: true },
-  )
+  // Session expiry removes the document without the normal pane close event.
+  function dispose() {
+    closed = true
+    window.removeEventListener('bl:end', dispose)
+    pane.removeEventListener('bl:closing', dispose)
+    clear()
+  }
+  pane.addEventListener('bl:closing', dispose)
+  window.addEventListener('bl:end', dispose)
   return {
     tray,
+    draft() {
+      // Regenerate image previews from the local File on resume instead of retaining two copies.
+      return entries.map(({ file, pending, error, text, image }) => ({ file, pending: pending || !!image, error, text }))
+    },
+    resume(saved: Omit<Attachment, 'abort'>[]) {
+      if (closed || entries.length || !saved.length) return
+      entries = saved.map((item) => ({ ...item, abort: new AbortController() }))
+      for (const item of entries) if (item.pending) read(item)
+      draw()
+    },
     snapshot() {
       // A request owns this batch even after its composer has been cleared.
       const batch = entries.slice()

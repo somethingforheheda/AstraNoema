@@ -553,3 +553,162 @@ test('sidebar moves keep existing block anchors, prose and mixed column slots in
   assert.equal(left.blocks[0].columns,undefined)
   assert.equal(left.blocks[1],body)
 })
+
+test('only a newly unreachable table follows its final visible link to Trash',async()=>{
+  const {blockRemoval,trashDetachedTable,restoreDatabase,referencedTables}=await import('../public/model.js')
+  const d=workspace('t')
+  const host=newPage('Host'),other=newPage('Links'),extra=newPage('Spare')
+  for(const p of [host,other,extra])d.pages[p.id]=p
+  const source=createDB(d,host,'Tasks'),db=d.dbs[source.db],record=row(d,db,'A')
+  const spare=createDB(d,extra,'Already detached')
+  const link={...clone(source),linked:true,id:'view-1'}
+  host.blocks=[source]
+  other.blocks=[link]
+  assert.deepEqual(blockRemoval(d,host,[source]).sources,[])
+  host.blocks=[]
+  assert.deepEqual(referencedTables(d,host),[db])
+  const plan=()=>blockRemoval(d,other,[link]).orphans
+  assert.deepEqual(plan(),[db])
+  d.favorites=[record.id]
+  assert.deepEqual(plan(),[])
+  d.favorites=[]
+  d.home=record.id
+  assert.deepEqual(plan(),[])
+  d.home=null
+  const paths=[
+    {type:'link',page:record.id},
+    {type:'text',html:'<a href="#/'+record.id+'">Task</a>'},
+    {type:'table',cells:[['<span data-ref="'+record.id+'">Task</span>']]},
+  ]
+  for(const path of paths){
+    other.blocks=[link,path]
+    assert.deepEqual(plan(),[])
+    other.blocks=[path]
+    assert.deepEqual(blockRemoval(d,other,[path]).orphans,[db])
+  }
+  other.blocks=[]
+  trashDetachedTable(d,db)
+  assert.ok(db.trash&&d.pages[record.id].trash)
+  assert.equal(d.dbs[spare.db].trash,undefined)
+  restoreDatabase(d,db)
+  assert.equal(host.blocks.at(-1).db,db.id)
+  assert.equal(host.blocks.at(-1).linked,undefined)
+  assert.equal(d.pages[record.id].trash,undefined)
+})
+
+test('cross-database relations and explicit database pages stay live when a linked view goes away',async()=>{
+  const {blockRemoval,referencedTables}=await import('../public/model.js')
+  const d=workspace('demo'),host=newPage('Host'),peer=newPage('Peer'),ref=newPage('Ref')
+  for(const page of [host,peer,ref])d.pages[page.id]=page
+  const src=createDB(d,host),db=d.dbs[src.db],link={...src,id:'linked',linked:true}
+  const other=createDB(d,peer)
+  peer.blocks=[other]
+  ref.blocks=[link]
+  const rel=col('relation','Connection',140,{target:db.id})
+  d.dbs[other.db].columns.push(rel)
+  assert.deepEqual(blockRemoval(d,ref,[link]).orphans,[])
+  const inbound=new Set()
+  assert.deepEqual(referencedTables(d,host,null,inbound),[db])
+  assert.deepEqual(inbound,new Set([ref.id,peer.id]))
+  d.dbs[other.db].columns.pop()
+  assert.deepEqual(blockRemoval(d,ref,[link]).orphans,[db])
+  host.database=src.db
+  assert.deepEqual(blockRemoval(d,ref,[link]).orphans,[])
+  delete host.database
+  host.blocks=[src]
+  assert.deepEqual(blockRemoval(d,ref,[link]).orphans,[])
+  ref.blocks=[]
+  assert.deepEqual(referencedTables(d,host),[])
+})
+
+test('restoring a nested table uses its original parent when present, otherwise keeps unrelated folds intact',async()=>{
+  const {block,restoreDatabase}=await import('../public/model.js')
+  for(const sameParent of [true,false]){
+    const d=workspace('demo'),p=newPage('Host')
+    d.pages[p.id]=p
+    const toggle=block('toggle','Group',{closed:true})
+    const b={...createDB(d,p),depth:1},db=d.dbs[b.db]
+    const sibling=block('text','Other',{depth:1}),second=block('toggle','Group',{closed:true})
+    p.blocks=[toggle,b,sibling]
+    trashDatabase(d,p,b)
+    p.blocks=[sameParent?toggle:second,sibling]
+    restoreDatabase(d,db)
+    const restored=p.blocks.find(item=>item.id===b.id)
+    assert.equal(restored.depth||0,sameParent?1:0)
+    assert.equal(p.blocks.indexOf(restored),sameParent?1:2)
+    assert.equal(sibling.depth,1)
+  }
+})
+
+
+test('an external view of a detached nested table keeps the row that owns it live',async()=>{
+  const {block,blockRemoval,referencedTables}=await import('../public/model.js')
+  for(const outside of ['view','record','note','none']){
+    const d=workspace('nested'),host=newPage('Alpha'),gamma=newPage('Gamma')
+    for(const p of [host,gamma])d.pages[p.id]=p
+    const source=createDB(d,host,'Projects'),outer=d.dbs[source.db],project=row(d,outer,'Project')
+    const nested=createDB(d,project,'Tasks'),inner=d.dbs[nested.db],task=row(d,inner,'Task')
+    const note=newPage('Task notes',task.id)
+    d.pages[note.id]=note
+    task.blocks=[block('page','',{page:note.id})]
+    project.blocks=[block('text','Project body')]
+    const link=(id)=>({...clone(nested),id,linked:true,views:[newView()]})
+    const group=block('toggle','Source group',{closed:true}),tail=block('text','Sibling')
+    host.blocks=[group,{...source,depth:1},{...link('nested-view'),depth:1},tail]
+    if(outside==='view')gamma.blocks=[link('gamma-view')]
+    if(outside==='record')gamma.blocks=[block('link','',{page:task.id})]
+    if(outside==='note')gamma.blocks=[block('text','',{html:'<a href="#/'+note.id+'">detail</a>'})]
+    const plan=blockRemoval(d,host,[group])
+    assert.deepEqual(plan.items,host.blocks.slice(0,3))
+    assert.deepEqual(plan.sources,outside==='none'?[host.blocks[1]]:[],outside)
+    assert.deepEqual(plan.orphans,outside==='none'?[inner]:[],outside)
+    const refs=new Set()
+    assert.deepEqual(new Set(referencedTables(d,host,null,refs)),outside==='none'?new Set():new Set([inner,outer]))
+    assert.deepEqual(refs,outside==='none'?new Set():new Set([gamma.id]))
+  }
+})
+
+test('a cycle of linked tables needs an incoming root to survive removal',async()=>{
+  const {block,blockRemoval,referencedTables}=await import('../public/model.js')
+  const d=workspace('cycle'),host=newPage('Host'),peer=newPage('Peer')
+  for(const p of [host,peer])d.pages[p.id]=p
+  const a=createDB(d,host,'A'),b=createDB(d,host,'B')
+  d.dbs[a.db].columns.push(col('relation','To B',140,{target:b.db}))
+  d.dbs[b.db].columns.push(col('relation','To A',140,{target:a.db}))
+  const group=block('toggle','Group')
+  host.blocks=[group,{...a,depth:1},{...b,depth:1}]
+  const plan=()=>blockRemoval(d,host,[group])
+  assert.deepEqual(plan().sources,host.blocks.slice(1))
+  assert.deepEqual(referencedTables(d,host),[])
+  peer.blocks=[{...clone(a),id:'outside',linked:true,views:[newView()]}]
+  assert.deepEqual(plan().sources,[])
+  assert.deepEqual(new Set(referencedTables(d,host)),new Set([d.dbs[a.db],d.dbs[b.db]]))
+  peer.trash=123
+  assert.deepEqual(plan().sources,host.blocks.slice(1))
+})
+
+test('restoring a nested database cannot strand it in an outer database still in Trash',async()=>{
+  const {block,restoreDatabase,referencedTables}=await import('../public/model.js')
+  const d=workspace('nested restore'),host=newPage('Alpha')
+  d.pages[host.id]=host
+  const source=createDB(d,host,'Outer'),outer=d.dbs[source.db],parent=row(d,outer,'Parent')
+  const nested=createDB(d,parent,'Inner'),inner=d.dbs[nested.db],task=row(d,inner,'Task')
+  host.blocks=[source]
+  parent.blocks=[nested]
+  trashDatabase(d,parent,nested)
+  parent.blocks=[block()]
+  trashDatabase(d,host,source)
+  host.blocks=[block()]
+  restoreDatabase(d,inner)
+  // Restoring the ancestry or requiring the outer restore first are both safe.
+  if(inner.trash){
+    assert.ok(outer.trash&&parent.trash&&task.trash)
+    restoreDatabase(d,outer)
+    restoreDatabase(d,inner)
+  }
+  assert.ok(!outer.trash&&!parent.trash&&!inner.trash&&!task.trash)
+  assert.ok(host.blocks.some(b=>b.db===outer.id&&!b.linked))
+  assert.ok(parent.blocks.some(b=>b.db===inner.id&&!b.linked))
+  assert.equal(task.parent,parent.id)
+  assert.equal(referencedTables(d,host).length,0)
+})

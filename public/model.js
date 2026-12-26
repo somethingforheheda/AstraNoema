@@ -483,6 +483,79 @@ function blockTrees(blocks, roots) {
     return false;
   });
 }
+function liveTargets(doc, children2, databases, chosen, host = "", protect = false, referrers = null) {
+  const edges = /* @__PURE__ */ new Map();
+  let origin = "";
+  function owner(id, incoming = false) {
+    const seen = /* @__PURE__ */ new Set();
+    while (id && doc.pages[id] && !seen.has(id)) {
+      seen.add(id);
+      const target = doc.pages[id];
+      if (id === host) return false;
+      if (target.trash && !(protect && incoming)) return false;
+      if (children2.has(id)) return "p:" + id;
+      if (databases.has(target.db)) return "d:" + target.db;
+      id = target.parent;
+    }
+    return null;
+  }
+  const dbOwner = (id) => databases.has(id) ? "d:" + id : owner(doc.dbs[id]?.page);
+  function ref(src, dst) {
+    if (!dst || src === false || src === dst) return;
+    if (src === null && origin) referrers?.add(origin);
+    if (!edges.has(src)) edges.set(src, /* @__PURE__ */ new Set());
+    edges.get(src).add(dst);
+  }
+  function links(src, value2) {
+    if (Array.isArray(value2)) for (const part of value2) links(src, part);
+    else if (typeof value2 === "string") {
+      for (const m of value2.matchAll(/(?:#\/|data-ref\s*=\s*["'])([a-zA-Z0-9_-]+)/g)) ref(src, owner(m[1], true));
+    }
+  }
+  for (const id of [doc.home, ...doc.favorites || []]) ref(null, owner(id, true));
+  for (const id of databases) ref("d:" + id, owner(doc.dbs[id]?.page, true));
+  for (const page of Object.values(doc.pages)) {
+    const src = owner(page.id);
+    if (src === false) continue;
+    origin = page.id;
+    for (const b of page.blocks) {
+      if (chosen.has(b)) continue;
+      if (b.page) ref(src, owner(b.page, true));
+      if (b.db) ref(src, dbOwner(b.db));
+      for (const k of ["html", "cells", "url", "href"]) links(src, b[k]);
+    }
+    for (const c of doc.dbs[page.db]?.columns || []) {
+      const value2 = page.props?.[c.id];
+      if (c.type === "relation" && Array.isArray(value2)) for (const id of value2) ref(src, owner(id, true));
+      else links(src, value2);
+    }
+  }
+  for (const db of Object.values(doc.dbs)) if (!db.trash) {
+    origin = db.page;
+    for (const c of db.columns) if (c.type === "relation" && c.target) ref(dbOwner(db.id), dbOwner(c.target));
+  }
+  const live = /* @__PURE__ */ new Set([null]);
+  for (const src of live) for (const dst of edges.get(src) || []) live.add(dst);
+  return live;
+}
+function detachedTables(doc) {
+  const byHost = /* @__PURE__ */ new Map();
+  const ids = /* @__PURE__ */ new Set();
+  for (const db of Object.values(doc.dbs)) {
+    const p = doc.pages[db.page];
+    if (!p || p.database || db.trash || trashed(doc, p)) continue;
+    if (!byHost.has(p.id)) byHost.set(p.id, new Set(p.blocks.filter((b) => b.type === "database" && !b.linked).map((b) => b.db)));
+    if (!byHost.get(p.id).has(db.id)) ids.add(db.id);
+  }
+  return ids;
+}
+function referencedTables(doc, host, table = null, referrers = null) {
+  const candidates = Object.values(doc.dbs).filter((db) => table ? db.id === table.id || ancestors(doc, db.page).some((p) => p.db === table.id) : ancestors(doc, db.page).some((p) => p.id === host.id));
+  if (!candidates.length) return [];
+  const ids = new Set(candidates.map((d) => d.id));
+  const live = liveTargets(doc, /* @__PURE__ */ new Set(), ids, /* @__PURE__ */ new Set(), table ? "" : host.id, true, referrers);
+  return candidates.filter((d) => live.has("d:" + d.id));
+}
 function blockRemoval(doc, p, roots) {
   const items = blockTrees(p.blocks, roots), chosen = new Set(items);
   const children2 = /* @__PURE__ */ new Set(), sources = /* @__PURE__ */ new Map();
@@ -491,84 +564,122 @@ function blockRemoval(doc, p, roots) {
     if (b.type === "page" && doc.pages[b.page]?.parent === p.id && !doc.pages[b.page].trash) children2.add(b.page);
     if (b.type === "database" && doc.dbs[b.db]?.page === p.id && !doc.dbs[b.db].trash) sources.set(b.db, b);
   }
-  const result = { items, children: [], detached: [], sources: [] };
-  if (!children2.size && !sources.size) return result;
-  const edges = /* @__PURE__ */ new Map();
-  function owner(id) {
-    const seen = /* @__PURE__ */ new Set();
-    while (id && doc.pages[id] && !seen.has(id)) {
-      seen.add(id);
-      const target = doc.pages[id];
-      if (target.trash) return false;
-      if (children2.has(id)) return "p:" + id;
-      if (sources.has(target.db)) return "d:" + target.db;
-      id = target.parent;
-    }
-    return null;
-  }
-  const dbOwner = (id) => sources.has(id) ? "d:" + id : owner(doc.dbs[id]?.page);
-  function ref(src, dst) {
-    if (!dst || src === false || src === dst) return;
-    if (!edges.has(src)) edges.set(src, /* @__PURE__ */ new Set());
-    edges.get(src).add(dst);
-  }
-  function links(src, value2) {
-    if (Array.isArray(value2)) for (const part of value2) links(src, part);
-    else if (typeof value2 === "string") {
-      for (const m of value2.matchAll(/(?:#\/|data-ref\s*=\s*["'])([a-zA-Z0-9_-]+)/g)) ref(src, owner(m[1]));
-    }
-  }
-  for (const id of [doc.home, ...doc.favorites || []]) ref(null, owner(id));
-  for (const page of Object.values(doc.pages)) {
-    const src = owner(page.id);
-    if (src === false) continue;
-    for (const b of page.blocks) {
-      if (chosen.has(b)) continue;
-      if (b.page) ref(src, owner(b.page));
-      if (b.db) ref(src, dbOwner(b.db));
-      for (const k of ["html", "cells", "url", "href"]) links(src, b[k]);
-    }
-    for (const c of doc.dbs[page.db]?.columns || []) {
-      const value2 = page.props?.[c.id];
-      if (c.type === "relation" && Array.isArray(value2)) for (const id of value2) ref(src, owner(id));
-      else links(src, value2);
-    }
-  }
-  for (const db of Object.values(doc.dbs)) if (!db.trash) {
-    for (const c of db.columns) if (c.type === "relation" && c.target) ref(dbOwner(db.id), dbOwner(c.target));
-  }
-  const live = /* @__PURE__ */ new Set([null]);
-  for (const src of live) for (const dst of edges.get(src) || []) live.add(dst);
+  const result = { items, children: [], detached: [], sources: [], orphans: [] };
+  if (!children2.size && !sources.size && !items.some((b) => b.db || b.page || b.cells || [b.html, b.href, b.url].some((x) => typeof x === "string" && /#\/|data-ref/.test(x)))) return result;
+  const detached = detachedTables(doc);
+  const databases = /* @__PURE__ */ new Set([...sources.keys(), ...detached]);
+  if (!children2.size && !databases.size) return result;
+  const live = liveTargets(doc, children2, databases, chosen);
   result.children = [...children2].filter((id) => !live.has("p:" + id)).map((id) => doc.pages[id]);
   const remaining = new Set(p.blocks.filter((b) => !chosen.has(b) && b.type === "page").map((b) => b.page));
   result.detached = [...children2].filter((id) => live.has("p:" + id) && !remaining.has(id)).map((id) => doc.pages[id]);
   result.sources = [...sources.values()].filter((b) => !live.has("d:" + b.db));
+  const lost = [...detached].filter((id) => !live.has("d:" + id));
+  if (lost.length) {
+    const earlier = liveTargets(doc, children2, databases, /* @__PURE__ */ new Set());
+    result.orphans = lost.filter((id) => earlier.has("d:" + id)).map((id) => doc.dbs[id]);
+  }
   return result;
+}
+function removedSlot(blocks, index) {
+  const b = blocks[index];
+  if (!b) return;
+  const slot = atPageSlot({ id: b.id }, b), depth = b.depth || 0;
+  for (let i = index - 1; i >= 0 && sameBlockSlot(b, blocks[i]); i--) {
+    const level = blocks[i].depth || 0;
+    if (level < depth) {
+      slot.parent = blocks[i].id;
+      break;
+    }
+    if (level === depth && !slot.prev) slot.prev = blocks[i].id;
+    if (!depth && slot.prev) break;
+  }
+  const next = blocks[blockSubtreeEnd(blocks, index)];
+  if (sameBlockSlot(b, next) && (next.depth || 0) === depth) slot.next = next.id;
+  return slot;
+}
+function restoreAtSlot(doc, blocks, source, index, slot) {
+  const node = atPageSlot(source, slot);
+  if (blocks.some((b) => b.id === node.id)) node.id = uid();
+  const depth = node.depth || 0;
+  function locate(id) {
+    if (!id) return -1;
+    const i = blocks.findIndex((b2) => b2.id === id), b = blocks[i];
+    if (!sameBlockSlot(node, b) || b.trash) return -1;
+    if (b.type === "page" && trashed(doc, doc.pages[b.page])) return -1;
+    if (b.type === "database") {
+      const db = doc.dbs[b.db];
+      if (!db || db.trash || trashed(doc, doc.pages[db.page])) return -1;
+    }
+    return i;
+  }
+  const parent = depth ? locate(slot?.parent) : -1;
+  let at = -1;
+  if (!depth || parent >= 0 && (blocks[parent].depth || 0) === depth - 1) {
+    const end = parent < 0 ? blocks.length : blockSubtreeEnd(blocks, parent);
+    const sibling = (i) => i > parent && i < end && (blocks[i].depth || 0) === depth;
+    const next = locate(slot?.next), prev = locate(slot?.prev);
+    if (sibling(next)) at = next;
+    else if (sibling(prev)) at = blockSubtreeEnd(blocks, prev);
+    else if (parent >= 0) at = end;
+  }
+  if (at < 0) {
+    delete node.depth;
+    delete node.columns;
+    delete node.side;
+    delete node.columnRatio;
+    delete node.columnCount;
+    at = Number.isInteger(index) && index >= 0 ? Math.min(index, blocks.length) : blocks.length;
+    while (at < blocks.length && ((blocks[at].depth || 0) > 0 || blocks[at].columns && blocks[at].columns === blocks[at - 1]?.columns)) at++;
+  }
+  blocks.splice(at, 0, node);
 }
 function trashPage(doc, p) {
   if (!p) return;
+  if (!p.db && p.removedAt != null) {
+    const blocks = doc.pages[p.parent]?.blocks || [];
+    const index = blocks.findIndex((b) => b.type === "page" && b.page === p.id && !b.linked);
+    if (index >= 0) {
+      p.removedAt = index;
+      p.removedSlot = removedSlot(blocks, index);
+    }
+  }
   p.trash = Date.now();
   if (p.db) invalidateDB(doc.dbs[p.db], doc);
   for (const db of Object.values(doc.dbs)) if (db.page === p.id || db.subitems) invalidateDB(db, doc);
 }
+function blockingDatabase(doc, p) {
+  if (!p) return null;
+  for (const parent of ancestors(doc, p.id)) {
+    const table = parent.db && doc.dbs[parent.db];
+    if (table?.trash) return table;
+  }
+  return null;
+}
 function restorePage(doc, p) {
+  if (!p || doc.pages[p.id] !== p || blockingDatabase(doc, p)) return false;
   for (const a of ancestors(doc, p.id)) {
     delete a.trash;
     const parent = doc.pages[a.parent];
     if (parent && !a.db && !parent.blocks.some((b) => b.type === "page" && b.page === a.id)) {
-      parent.blocks.splice(a.removedAt ?? parent.blocks.length, 0, block("page", "", { page: a.id }));
+      const link = block("page", "", { page: a.id });
+      if (a.removedSlot?.id) link.id = a.removedSlot.id;
+      restoreAtSlot(doc, parent.blocks, link, a.removedAt, a.removedSlot);
     }
     delete a.removedAt;
+    delete a.removedSlot;
     if (a.db && doc.dbs[a.db]) invalidateDatabaseIndex(doc.dbs[a.db]);
   }
   for (const db of Object.values(doc.dbs)) invalidateDB(db);
+  return true;
 }
 function trashDatabase(doc, p, b) {
   const db = doc.dbs[b.db];
   if (!db || b.linked || db.page !== p.id) return;
   invalidateDB(db, doc);
   db.trash = Date.now();
-  db.removed = { block: clone(b), index: p.blocks.indexOf(b), rows: [] };
+  const index = p.blocks.indexOf(b);
+  db.removed = { block: clone(b), index, slot: removedSlot(p.blocks, index), rows: [] };
   for (const id of [...db.order, ...db.templates]) {
     const record = doc.pages[id];
     if (record && !record.trash) {
@@ -577,15 +688,28 @@ function trashDatabase(doc, p, b) {
     }
   }
 }
+function trashDetachedTable(doc, db) {
+  const host = doc.pages[db.page];
+  if (!host || host.database || db.trash || sourceBlock(doc, db)) return;
+  trashDatabase(doc, host, block("database", "", { db: db.id, views: [newView()] }));
+}
 function restoreDatabase(doc, db) {
   const p = doc.pages[db.page];
-  if (!p || !db.removed) return;
-  restorePage(doc, p);
-  const { block: source, index, rows } = db.removed;
-  if (!p.blocks.some((b) => b.id === source.id)) p.blocks.splice(Math.max(0, index), 0, source);
-  for (const id of rows) if (doc.pages[id]?.trash === db.trash) delete doc.pages[id].trash;
+  if (!p || doc.dbs[db.id] !== db || !db.removed || !restorePage(doc, p)) return false;
+  const { block: source, index, rows, slot } = db.removed;
+  if (!sourceBlock(doc, db)) {
+    const restored = clone(source);
+    if (restored.linked) delete restored.linked;
+    restoreAtSlot(doc, p.blocks, restored, index, slot);
+  }
+  for (const id of rows || []) {
+    const record = doc.pages[id];
+    if (record?.db === db.id && record.trash === db.trash) delete record.trash;
+  }
   delete db.trash;
   delete db.removed;
+  invalidateDB(db, doc);
+  return true;
 }
 function purgePage(doc, p, seen = /* @__PURE__ */ new Set()) {
   if (!p || seen.has(p.id)) return;
@@ -1233,4 +1357,4 @@ function validateDoc(doc) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}

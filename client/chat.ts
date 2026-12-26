@@ -27,6 +27,7 @@ import { pages, types, layouts, uid } from '../public/model.js'
 import { parseMarkdown, plain } from '../public/rich.js'
 import { ai, type Data, checkAiWrite } from './net'
 import { attachFiles } from './attachments'
+import { ChatDrafts, draftKey, type ChatDraft, type PromptParts } from './chat-drafts'
 import { face } from './agent-ui'
 import { blockAction, blockName, previewStage, tools as actionNames, type Stage, type Draft } from './draft'
 import { appendTarget } from './append-preview'
@@ -36,7 +37,7 @@ import { ReplyText, mountConversation, promptFocus } from './chat-view'
 import { cfg, update, chatSettings, settings, stream, active, picker, skills, needModel, effortPicker } from './ai-config'
 import { row, stack, quiet, badge, action, box, hide, flex, sub, check, clean } from './widgets'
 import { promptField } from './composer'
-import { type Selection, applyResult, closeInlineWriter } from './inline'
+import { type Selection, applyResult, availableDatabase, availableSource, closeInlineWriter, currentSelection } from './inline'
 
 import { sidebarClosed, renderBar } from '../public/navigation.js'
 import { sidebarClosedIfNeeded } from './widgets'
@@ -73,10 +74,8 @@ export function sourceChooser(
   const choices: Data[] = []
   for (const d of Object.values<Data>(S.doc.dbs)) {
     if (
-      d.trash ||
+      !availableDatabase(d.id) ||
       (grant?.fixed && !grant.dbs?.includes(d.id)) ||
-      !S.doc.pages[d.page] ||
-      S.team.info.aiBlocked[d.page] ||
       (ownedOnly && S.team.role(S.doc.pages[d.page]) !== 5)
     )
       continue
@@ -88,7 +87,7 @@ export function sourceChooser(
     })
   }
   for (const p of pages(S.doc))
-    if (agentCanRead(grant, p) && !S.team.info.aiBlocked[p.id] && (!ownedOnly || S.team.role(p) === 5))
+    if (agentCanRead(grant, p) && availableSource(p) && (!ownedOnly || S.team.role(p) === 5))
       choices.push({ title: (p.icon || '') + ' ' + title(p), set: next, id: p.id })
   if (ownedOnly || grant?.fixed) {
     const allowed = new Set(choices.map((entry) => entry.id))
@@ -142,8 +141,17 @@ export function sourceChooser(
     },
   )
 }
+const chatDrafts = new ChatDrafts()
+const chatKey = (id: string) => draftKey(S.team.info.workspace?.id, S.team.info.user.id, id)
+if (typeof window !== 'undefined') {
+  window.addEventListener('bl:end', () => chatDrafts.clear())
+  document.addEventListener('bl:clear-chat-drafts', () => chatDrafts.clear())
+}
+
 async function deleteChat(id: string) {
+  const key = chatKey(id)
   await update('delete-chat', { id })
+  chatDrafts.take(key)
   document.dispatchEvent(new CustomEvent('bl:chat-deleted', { detail: id }))
 }
 
@@ -754,7 +762,10 @@ export async function chat(sel?: Selection, options: Data = {}) {
   closeModal()
   dismiss()
   let full = !!options.full
-  const refresh = chatSettings().catch(fail)
+  const refresh = chatSettings().then(() => true, (error) => {
+    fail(error)
+    return false
+  })
   let agent = options.agent || '',
     chosenModel: Data | undefined = options.provider
       ? { provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort }
@@ -780,9 +791,17 @@ export async function chat(sel?: Selection, options: Data = {}) {
   let ctrl: AbortController | null = null
   let uncertain: { id: string; key: string } | undefined
   const caption = agent ? cfg.agents.find((a: Data) => a.id === agent)?.name || '代理' : '无界 AI'
+  const ownerKey = chatKey('')
+  // A new conversation is always blank. Previously unsent material is restored only on an explicit click.
+  const incomingKey = ownerKey + ':pending'
+  const parked = !chatId && options.restorePending ? chatDrafts.reserve(ownerKey, incomingKey) : undefined
+  const switching = !!document.querySelector('[data-pane="chat"]')
   const view = chatLayout(caption)
+  if (switching) S.releaseBlocks?.()
+  let ready = !chatId && !parked
   const onDeleted = (e: Event) => {
     if ((e as CustomEvent).detail !== chatId || !paneLive(view.pane)) return
+    ready = false
     ctrl?.abort()
     if (full) chatPage()
     else void chat().catch(fail)
@@ -868,6 +887,14 @@ export async function chat(sel?: Selection, options: Data = {}) {
     function drawList() {
       list.replaceChildren()
       const q = find.value.trim().toLowerCase()
+      if (!q && (chatDrafts.has(ownerKey) || chatDrafts.has(incomingKey))) {
+        list.append(item('pen', '恢复未发送草稿', () => {
+          dismiss()
+          if (!paneLive(view.pane)) return
+          if (full) chatPage('', false, { restorePending: true })
+          else void chat(undefined, { restorePending: true }).catch(fail)
+        }))
+      }
       const items = cfg.chats.filter((c: Data) => !q || (c.name || '').toLowerCase().includes(q))
       for (const c of items) {
         const edit = async (args: Data) => {
@@ -954,15 +981,17 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (!paneLive(view.pane) || full === wide) return
     const restore = prompt.save()
     if (wide && scope !== 'off') {
-      pinnedBlocks = S.blockSelection?.() || null
-      wholePage = wholePage || editing()?.id || ''
+      pinnedBlocks = scope === 'page' ? null : blockPick()
+      wholePage = pinnedBlocks?.page || wholePage || editing()?.id || ''
     } else if (!wide) {
       if (pinnedBlocks?.page === editing()?.id && !S.blockSelection?.()) {
         const p = editing(),
           bs = p.blocks.filter((b: Data) => pinnedBlocks!.ids.includes(b.id))
-        if (bs.length) S.selectBlocks(p, bs[0], bs.at(-1), pinnedBlocks!.ids)
+        if (bs.length && bs.length === pinnedBlocks!.ids.length) {
+          S.selectBlocks(p, bs[0], bs.at(-1), pinnedBlocks!.ids)
+          pinnedBlocks = null
+        }
       }
-      pinnedBlocks = null
     }
     dismiss()
     changePane(view.pane, () => {
@@ -1009,9 +1038,20 @@ export async function chat(sel?: Selection, options: Data = {}) {
   const prompt = promptFocus(ask, () => paneLive(view.pane) &&
     !view.pane.classList.contains('bl-reading-link') && !document.querySelector('#dialog > *'))
   function openMention(page: Data) {
-    if (!paneLive(view.pane)) return
+    if (!paneLive(view.pane) || !ready || ctrl) return
+    if (!availablePage(page)) return toast('此引用已不可用')
+    const selected = scope === 'blocks' || scope === 'follow' ? blockPick() : null
+    const pinned = scope === 'page' ? wholePage : selected?.page
+    const layout = layoutOnly
     if (full) movePane(false, true)
     S.navigate(page)
+    if (pinned && paneLive(view.pane)) {
+      wholePage = pinned
+      pinnedBlocks = selected
+      scope = selected ? 'blocks' : 'page'
+      layoutOnly = layout
+      draw()
+    }
     if (matchMedia('(max-width:980px)').matches) {
       view.pane.classList.add('bl-reading-link')
       const back = btn(
@@ -1045,13 +1085,68 @@ export async function chat(sel?: Selection, options: Data = {}) {
   const files = attachFiles(
     view.pane,
     ask,
-    () => !!ctrl,
+    () => !!ctrl || !ready,
     () => {
       sendState()
       warn()
     },
     prompt.resume,
   )
+  // Capture before the attachment tray cancels reads and clears its entries.
+  view.pane.addEventListener('bl:closing', () => {
+    if (!ready || S.team.ended || ownerKey !== chatKey('')) return
+    const parts = ask.snapshot()
+    const batch = files.draft()
+    const blocks = scope === 'follow' || scope === 'blocks' ? blockPick() : null
+    const hasInput = batch.length || parts.some((part) => typeof part !== 'string' || part.trim())
+    if (!hasInput && (!chatId || (!ctx?.text && !picks.size && !dbs.size && !blocks && !wholePage && scope === 'follow'))) return
+    const model = chosenModel || (hasInput ? active('agent') : null)
+    const saved = chatDrafts.put(chatKey(chatId), {
+      parts, files: batch, ctx: ctx && structuredClone(ctx), blocks: blocks && structuredClone(blocks),
+      scope: blocks ? 'blocks' : scope, wholePage: blocks?.page || wholePage,
+      picks: [...picks], dbs: [...dbs], search, layoutOnly, quickTask, skill, agent,
+      model: model && { provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort },
+      readonly: approval === 'readonly',
+    })
+    if (!saved) toast('附件和草稿合计超过 64 MiB，无法暂存这份草稿')
+  }, { capture: true, once: true })
+  function resumeDraft(draft?: ChatDraft) {
+    if (!draft) return
+    const source = draft.ctx
+    const persona = activePersona()
+    const allowed = (id: string) => availablePage(S.doc.pages[id])
+    const blocked = draft.agent !== agent || (!!agent && !persona) ||
+      (draft.wholePage && !allowed(draft.wholePage)) ||
+      draft.picks.some((id) => !allowed(id)) ||
+      draft.parts.some((part) => typeof part !== 'string' && !allowed(part.id)) ||
+      draft.dbs.some((id) => !availableDatabase(id) || (persona?.fixed && !persona.dbs?.includes(id))) ||
+      (draft.blocks && !validBlockPick(draft.blocks)) ||
+      (source && (!allowed(source.page) || !currentSelection(source)))
+    // Keep the chosen provider even when only the typed text can be recovered.
+    if (draft.model) chosenModel = draft.model
+    if (draft.readonly) approval = 'readonly'
+    if (blocked) {
+      detachPage()
+      picks.clear()
+      dbs.clear()
+      ask.restore(draft.parts.filter((part) => typeof part === 'string'))
+      toast('草稿的来源已变化，请重新选择材料')
+      return
+    }
+    ctx = source
+    pinnedBlocks = draft.blocks
+    wholePage = draft.wholePage
+    scope = draft.scope
+    picks = new Set(draft.picks)
+    dbs = new Set(draft.dbs)
+    search = draft.search
+    layoutOnly = draft.layoutOnly
+    quickTask = draft.quickTask
+    skill = draft.skill && cfg.skills.some((s: Data) => s.id === draft.skill) ? draft.skill : ''
+    ask.restore(draft.parts.map((part) =>
+      typeof part === 'string' ? part : { id: part.id, name: title(S.doc.pages[part.id]) }))
+    files.resume(draft.files)
+  }
   function useDatabaseAgent() {
     if (ctrl || lockedApproval() || policy() === 'readonly') return
     layoutOnly = false
@@ -1368,9 +1463,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     chips.append(b)
   }
   function availablePage(p?: Data) {
-    return (
-      !!p && !p.trash && !S.team.public && !S.team.info.aiBlocked[p.id] && agentCanRead(activePersona(), p)
-    )
+    return !!p && availableSource(p) && agentCanRead(activePersona(), p)
   }
   function canDesign(p?: Data) {
     return availablePage(p) && !lockedApproval() && policy() !== 'readonly' && S.team.canEdit(p)
@@ -1386,11 +1479,23 @@ export async function chat(sel?: Selection, options: Data = {}) {
     return availablePage(page) ? page : undefined
   }
   function blockPick(): BlockPick | null {
-    return full ? pinnedBlocks : S.blockSelection?.() || null
+    return pinnedBlocks || (!full ? S.blockSelection?.() : null) || null
+  }
+  function validBlockPick(pick: BlockPick) {
+    const page = S.doc.pages[pick.page]
+    if (!availablePage(page) || !pick.ids.length) return false
+    const ids = new Set(page.blocks.map((b: Data) => b.id))
+    return pick.ids.every((id) => ids.has(id))
   }
   function sourceFor(task: string) {
     const page = sourcePage()
-    return scopeFor(task, page?.id || '', blockPick(), scope)
+    const pick = blockPick()
+    const result = scopeFor(task, page?.id || '', pick, scope)
+    // Never fall back to the whole page when a pinned range disappears.
+    if (scope !== 'off' && ((wholePage && !page) ||
+        (scope !== 'page' && pinnedBlocks && (!page || pinnedBlocks.page !== page.id || !validBlockPick(pinnedBlocks)))))
+      return { ...result, missing: true }
+    return result
   }
   function attachPage(pid: string, design = false) {
     if (ctrl || !paneLive(view.pane)) return false
@@ -1404,6 +1509,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       return false
     }
     wholePage = pid
+    pinnedBlocks = null
     scope = 'page'
     picks.delete(pid)
     search = false
@@ -1448,7 +1554,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
   }
   function sourceMenu(t: HTMLElement) {
-    const p = sourcePage() || editing()
+    const p = full ? sourcePage() : editing()
     const page = availablePage(p) ? p : undefined
     const sel = blockPick()
     const count = page && sel?.page === page.id ? sel!.ids.length : 0
@@ -1469,8 +1575,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
               if (key === 'off') detachPage()
               else {
                 scope = key
+                if (key === 'page' || (key === 'follow' && !full)) pinnedBlocks = null
                 if (page) {
-                  wholePage = full || key === 'page' ? page.id : ''
+                  wholePage = full || key === 'page' || pinnedBlocks ? page.id : ''
                   picks.delete(page.id)
                 }
                 search = false
@@ -1497,8 +1604,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
   }
   function drawPage() {
-    if (full && wholePage && scope !== 'off') {
-      addChip(title(S.doc.pages[wholePage]), detachPage)
+    if (wholePage && scope !== 'off' && (full || wholePage !== editing()?.id)) {
+      addChip(availablePage(S.doc.pages[wholePage]) ? title(S.doc.pages[wholePage]) : '来源已失效', detachPage)
     }
     if (layoutOnly)
       addChip('仅排版', () => {
@@ -1511,6 +1618,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (!picked || picked.page !== editing()?.id || !availablePage(editing())) return
     if (full) movePane(false)
     ctx = undefined
+    pinnedBlocks = null
     scope = 'follow'
     wholePage = ''
     layoutOnly = false
@@ -1520,9 +1628,10 @@ export async function chat(sel?: Selection, options: Data = {}) {
     ask.focus({ preventScroll: true })
   })
   view.pane.addEventListener('bl:selection', () => {
-    if (full) return
+    if (full || ctrl || !ready) return
     const selection = S.blockSelection?.()
     if (selection && selection.page === editing()?.id && scope !== 'off') {
+      pinnedBlocks = null
       search = false
       chunks.querySelector('input').checked = false
       picks.delete(selection.page)
@@ -1534,16 +1643,16 @@ export async function chat(sel?: Selection, options: Data = {}) {
     warn()
   })
   view.pane.addEventListener('bl:page-change', () => {
-    const previous = wholePage
-    if (wholePage && editing()?.id !== wholePage) wholePage = ''
-    if (scope !== 'off' && (!wholePage || previous !== wholePage)) scope = 'follow'
-    pinnedBlocks = null
-    layoutOnly = false
+    // An explicit page or restored block selection stays bound while a reference is open.
+    if (scope === 'follow' && !pinnedBlocks && !full) {
+      wholePage = ''
+      layoutOnly = false
+    }
     draw()
   })
   function voice() {
     return S.team.ai.voice((s: string) => {
-      if (!s || !paneLive(view.pane)) return
+      if (!s || ctrl || ask.disabled || !paneLive(view.pane)) return
       ask.appendText(s)
       ask.dispatchEvent(new Event('input'))
     })
@@ -1551,11 +1660,13 @@ export async function chat(sel?: Selection, options: Data = {}) {
   function sendState() {
     const sendButton = tools.querySelector('.bl-submit')
     if (sendButton) {
-      sendButton.disabled = !!files.problem() || (!ask.value.trim() && !(ctx?.text && skill))
+      sendButton.disabled = !ready || !!files.problem() || (!ask.value.trim() && !(ctx?.text && skill))
       sendButton.dataset.tip = files.problem() || '发送消息'
     }
   }
   function draw() {
+    const busy = !ready || !!ctrl
+    if (ask.disabled !== busy) ask.disabled = busy
     if (!wholePage || policy() === 'readonly') layoutOnly = false
     view.pane.classList.toggle('bl-readonly', policy() === 'readonly')
     renderIdentity()
@@ -1591,18 +1702,22 @@ export async function chat(sel?: Selection, options: Data = {}) {
       grow(),
       selectors,
       ctrl
-        ? ib('x', '停止生成', () => ctrl?.abort(), 'bl-stop')
-        : ib('arrow', '发送消息', () => submit(), 'bl-submit'),
+        ? ib('x', '停止生成', (event: MouseEvent, button: HTMLElement) => {
+            if (button.isConnected && event.detail < 2) ctrl?.abort()
+          }, 'bl-stop')
+        : ib('arrow', '发送消息', (event: MouseEvent, button: HTMLElement) => {
+            if (button.isConnected && event.detail < 2) void submit()
+          }, 'bl-submit'),
     )
     chunks.hidden = !search && !picks.size && !dbs.size
     chunks.querySelector('input').checked = search
     for (const control of view.bottom.querySelectorAll(
       'button:not(.bl-stop,.bl-chat-mark,.bl-file-open),select,input',
     )) {
-      control.disabled = !!ctrl
+      control.disabled = busy
     }
     files.tray.querySelectorAll('.bl-file-open').forEach((b: HTMLButtonElement) => {
-      b.disabled = !!ctrl || !!b.closest('.failed,.reading')
+      b.disabled = busy || !!b.closest('.failed,.reading')
     })
     sendState()
     warn()
@@ -1686,26 +1801,49 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (ask.value === '/') skillsPop(ask)
   })
   ask.onkeydown = (e: KeyboardEvent) => {
-    if (e.isComposing || e.key !== 'Enter' || ctrl) return
+    if (e.isComposing || e.key !== 'Enter' || ctrl || ask.disabled) return
     const sendKey = pref.enterNewline ? (e.metaKey || e.ctrlKey) : !e.shiftKey
     if (sendKey) {
       stop(e)
-      void submit()
+      if (!e.repeat) void submit()
     }
   }
-  function recall(message: string) {
-    if (ctrl) return
+  // Live replies retain only the prompt and picker-issued IDs. History text
+  // and answer citations alone can never authorize a page or reopen a file.
+  function restorePrompt(parts: PromptParts) {
+    let removed = false
+    ask.restore(parts.map((part) => {
+      if (typeof part === 'string') return part
+      const page = S.doc.pages[part.id]
+      if (availablePage(page) && !page.template) return { id: part.id, name: title(page) }
+      removed = true
+      return '@' + part.name
+    }))
+    ask.atEnd()
+    if (removed) toast('部分页面引用已失效，仅保留文字，请重新核对来源')
+    return removed
+  }
+  function recall(message: string, parts: PromptParts = [message]) {
+    if (ctrl || ask.disabled || !paneLive(view.pane)) return
     const put = () => {
-      ask.value = message
+      if (ctrl || ask.disabled || !paneLive(view.pane)) return
+      const removed = restorePrompt(parts)
       ask.dispatchEvent(new Event('input'))
       ask.focus()
-      toast('已放回指令，请核对模型和附加材料后发送')
+      ask.atEnd()
+      if (!removed) toast('已放回指令，请核对模型和附加材料后发送')
     }
-    if (ask.value.trim() && ask.value !== message)
-      confirmAction('替换输入框里的草稿？', '保留当前选择的资料和模型，只替换指令。', put, '替换')
+    const count = files.names().length
+    if (count || (ask.value.trim() && JSON.stringify(ask.snapshot()) !== JSON.stringify(parts)))
+      confirmAction('替换输入框里的草稿？', count
+        ? '当前的 ' + count + ' 个附件会保留，并随下次提问发送。'
+        : '保留当前选择的资料和模型，只替换指令。', put, '替换')
     else put()
   }
-  function answerNode(entry: Data, prior: string, recent = false, draft?: Draft, history?: HTMLElement) {
+  function answerNode(
+    entry: Data, prior: string, recent = false, draft?: Draft, history?: HTMLElement,
+    origin?: { selection?: Selection; page?: string; parts?: PromptParts },
+  ) {
     const body = div('bl-message', history || previousTrace(entry, visit))
     if (entry.historyCompacted)
       body.append(sub('长对话已压缩 · 保留开头、近期问答及相关内容，原记录仍可查看'))
@@ -1810,26 +1948,34 @@ export async function chat(sel?: Selection, options: Data = {}) {
       'bl-actions',
       quiet('复制', () => copyText(entry.text), 'duplicate'),
     )
-    if (prior) actions.append(quiet('重新提问', () => recall(prior), 'refresh'))
+    if (prior) actions.append(quiet('重新提问', (button: HTMLElement, event: MouseEvent) => {
+      if (button.isConnected && event.detail < 2) recall(prior, origin?.parts)
+    }, 'refresh'))
     const writeActions = div('bl-actions bl-requires-write')
-    if (recent && ctx) {
-      const chosen = ctx
+    const canApply = () => paneLive(view.pane) && body.isConnected && ownerKey === chatKey('')
+    if (recent && origin?.selection) {
+      const chosen = origin.selection
       const p = S.doc.pages[chosen.page]
-      if (p && S.team.canEdit(p))
+      if (currentSelection(chosen) && S.team.canEdit(p))
         writeActions.append(
-          quiet('替换选区', () => applyResult(chosen, entry.text, 'replace')),
-          quiet('插入下方', () => applyResult(chosen, entry.text, 'below')),
+          quiet('替换选区', () => applyResult(chosen, entry.text, 'replace', undefined, canApply)),
+          quiet('插入下方', () => applyResult(chosen, entry.text, 'below', undefined, canApply)),
         )
     }
-    const canAppend = (p: Data) => p && !p.database && !p.trash && !p.locked && S.team.canEdit(p)
+    const canAppend = (p: Data) => availableSource(p) && !p.database && !p.locked && S.team.canEdit(p)
     const appendTo = (page: Data) => {
+      if (!canApply()) return
       if (!canAppend(page)) return toast('此页不可编辑')
       confirmAction(
         '插入「' + title(page) + '」？',
         '将在该页面末尾增加回复内容。能查看这页的人也能看到回复。',
         async () => {
+          await clean()
+          if (!canApply()) return
+          if (!canAppend(S.doc.pages[page.id])) return toast('此页不可编辑')
           await checkAiWrite(page.id)
           const target = S.doc.pages[page.id]
+          if (!canApply()) return
           if (!canAppend(target)) return toast('此页不可编辑')
           change('插入 AI 回复', () => target.blocks.push(...parseMarkdown(entry.text)), true, target)
         },
@@ -1840,13 +1986,17 @@ export async function chat(sel?: Selection, options: Data = {}) {
       writeActions.append(
         quiet('插入到页面', () => S.pickPage('选择要插入的页面', appendTo, canAppend), 'page'),
       )
-    else if (canAppend(editing())) writeActions.append(quiet('插入页尾', () => appendTo(editing())))
+    else {
+      const id = origin ? origin.page : editing()?.id
+      if (id && canAppend(S.doc.pages[id]))
+        writeActions.append(quiet('插入页尾', () => appendTo(S.doc.pages[id])))
+    }
     actions.append(writeActions)
     body.append(actions)
     return body
   }
   async function submit(forced: QuickTask = quickTask) {
-    if (ctrl) return
+    if (ctrl || !ready || ask.disabled || !paneLive(view.pane) || ownerKey !== chatKey('')) return
     if (files.problem()) return toast(files.problem())
     const task = ask.value.trim()
     if (!forced && !quickTask && S.team.info.canCreate && routineTime(task).requested) {
@@ -1870,7 +2020,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
         return
       }
       const batch = files.snapshot()
-      if (ctx?.text && !availablePage(S.doc.pages[ctx.page]))
+      const origin = { selection: ctx, page: ctx?.page || source.id || editing()?.id, parts: task ? parts : undefined }
+      if (ctx?.text && (!availablePage(S.doc.pages[ctx.page]) || !currentSelection(ctx)))
         throw Error('这段选区已不可用，请移除后再发送')
       const selected = [ctx?.text, ...batch.text].filter(Boolean).join('\n')
       if (selected.length > 180000) throw Error('所选材料超过 18 万字，请减少文件后再试')
@@ -1899,12 +2050,17 @@ export async function chat(sel?: Selection, options: Data = {}) {
       if (expanded.omitted)
         toast('已达范围上限，仅包含 ' + sentPages.length + ' 页和 ' + sentDbs.length + ' 个数据库')
       ctrl = new AbortController()
+      ask.disabled = true
       draw()
       await clean()
-      if (!paneLive(view.pane) || ctrl.signal.aborted) return
+      if (!paneLive(view.pane) || ctrl.signal.aborted || !ready || ownerKey !== chatKey('')) return
       const check = sourceFor(task)
       if (
         sentPages.some((id) => !availablePage(S.doc.pages[id])) ||
+        sentDbs.some((id) => !availableDatabase(id)) ||
+        ctx !== origin.selection ||
+        (ctx?.text && (!availablePage(S.doc.pages[ctx.page]) || !currentSelection(ctx))) ||
+        check.missing || (source.ids.length && !validBlockPick({ page: source.id, ids: source.ids })) ||
         source.id !== check.id ||
         source.ids.join(',') !== check.ids.join(',')
       )
@@ -1984,7 +2140,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
         dbs: sentDbs,
         explicitDbs: [...dbs],
         search: wantsSearch,
-        originPage: ctx?.page,
+        originPage: origin.selection?.page,
         remember: true,
         chat: chatId || undefined,
         agent: agent || undefined,
@@ -2081,7 +2237,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
         if (!response.plan) stage.cancel(draft)
         log.finish()
         progress.replaceWith(
-          answerNode({ ...response, text: response.answer }, message, true, draft, log.root),
+          answerNode({ ...response, text: response.answer }, message, true, draft, log.root, origin),
         )
         stage.update(draft)
         if (follow) feed.scrollTop = feed.scrollHeight
@@ -2095,19 +2251,22 @@ export async function chat(sel?: Selection, options: Data = {}) {
         open.hidden = true
         status.classList.remove('bl-chat-status')
         status.hidden = false
-        out.replaceChildren()
-        status.textContent = e.name === 'AbortError' ? '已停止生成' : e.message
-        if (!ask.value) {
-          ask.restore(parts)
+        if (draft.operations.length) out.replaceChildren()
+        const reason = e.name === 'AbortError' ? '已停止生成' : e.message
+        status.textContent = reason + (out.textContent ? ' · 以下回复未完成' : '')
+        if (!ask.value.trim()) {
+          restorePrompt(parts)
           batch.restore()
-          ask.atEnd()
         }
       }
     } catch (e: any) {
       fail(e)
     } finally {
       ctrl = null
-      if (paneLive(view.pane)) draw()
+      if (paneLive(view.pane)) {
+        ask.disabled = false
+        draw()
+      }
     }
   }
   view.pane.addEventListener('bl:models', draw)
@@ -2152,6 +2311,14 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
       draw()
   })
+  function canResume(refreshed: boolean) {
+    if (!paneLive(view.pane) || ownerKey !== chatKey('') || S.team.ended) return false
+    if (!refreshed) feed.append(quiet('重试', () => {
+      if (paneLive(view.pane) && ownerKey === chatKey('') && !S.team.ended)
+        return chat(sel, { ...options, full })
+    }, 'refresh'))
+    return refreshed
+  }
   if (chatId) {
     ask.disabled = true
     const loading = sub('正在打开对话…')
@@ -2167,8 +2334,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       }
       return
     }
-    if (!paneLive(view.pane)) return
-    ask.disabled = false
+    if (!canResume(true)) return
     loading.remove()
     identify(chatId)
     for (const [id, audience] of Object.entries(data.pageConsent || {})) consents.set(id, String(audience))
@@ -2176,10 +2342,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
     const profile = last?.agent
     approval = last?.readonly && !last?.transientReadOnly ? 'readonly' : 'ask'
     draw()
-    if (profile) {
-      await refresh
-      if (!paneLive(view.pane)) return
-      if (cfg.agents.some((a: Data) => a.id === profile)) {
+    if (profile || chatDrafts.has(chatKey(chatId))) {
+      if (!canResume(await refresh)) return
+      if (profile && cfg.agents.some((a: Data) => a.id === profile)) {
         agent = profile
         const persona = cfg.agents.find((a: Data) => a.id === agent)
         loadAgentScope(persona)
@@ -2192,9 +2357,23 @@ export async function chat(sel?: Selection, options: Data = {}) {
         draw()
       }
     }
+    const saved = chatDrafts.peek(chatKey(chatId))
+    ready = true
+    resumeDraft(saved)
+    draw()
+    if (saved) chatDrafts.take(chatKey(chatId), saved)
     const earlier = h('button', { class: 'btn small bl-earlier', type: 'button' }, '显示更早的消息')
     mountConversation(feed, data.messages, (m, prior) =>
       m.role === 'user' ? div('bl-bubble', m.text) : answerNode(m, prior), earlier)
+  } else if (parked) {
+    if (!canResume(await refresh)) return
+    ready = true
+    if (chatDrafts.peek(incomingKey) === parked) {
+      if (parked.agent && cfg.agents.some((a: Data) => a.id === parked.agent)) agent = parked.agent
+      resumeDraft(parked)
+      draw()
+      chatDrafts.take(incomingKey, parked)
+    } else draw()
   }
   function schedule() {
     if (!S.team.info.canCreate) return toast('定时任务仅限成员使用')

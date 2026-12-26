@@ -517,6 +517,7 @@ function ready() {
 function reset() {
   closeInlineWriter()
   hide(true)
+  document.dispatchEvent(new Event('bl:clear-chat-drafts'))
   document.querySelector('#format')?.replaceChildren()
 }
 export const assistant: Data = {

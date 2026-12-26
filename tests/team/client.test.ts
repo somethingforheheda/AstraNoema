@@ -1690,11 +1690,12 @@ test('Wave 18 (AI): stream() handles blank NDJSON keepalive lines & unterminated
 
   const chatTs = readFileSync('client/chat.ts', 'utf8')
   assert.match(chatTs, /consents\.set\(pid, prevConsent\)/)
-  assert.match(chatTs, /if \(!s \|\| !paneLive\(view\.pane\)\) return/)
+  assert.match(chatTs, /if \(!s \|\| ctrl \|\| ask\.disabled \|\| !paneLive\(view\.pane\)\) return/)
 
   const inlineTs = readFileSync('client/inline.ts', 'utf8')
   assert.match(inlineTs, /if \(S\.team\.info\.aiBlocked\[p\.id\]\) return toast\('此页已关闭向第三方模型发送内容'\)/)
-  assert.match(inlineTs, /if \(!live \|\| !S\.team\.canEdit\(live\)\) throw Error\('页面不可编辑'\)/)
+  assert.match(inlineTs, /!currentSelection\(sel\) \|\| !S\.team\.canEdit\(live\)/)
+  assert.match(inlineTs, /await checkAiWrite\(p\.id\)\s+const \{ live, target \} = current\(\)/)
 
   const tasksTs = readFileSync('client/tasks.ts', 'utf8')
   assert.match(tasksTs, /const audioModel = active\('audio'\)/)
