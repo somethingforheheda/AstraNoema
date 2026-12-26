@@ -87,7 +87,8 @@ const app = await build({
       export { characterBoundary } from './public/rich.js'
       export { singleHeading, slashChoices, bindCommandSearch, canInsertAt, placeBlocks } from './public/editor.js'
       export { panelPosition } from './public/panels.js'
-      export { frozenColumns, cellScrollLeft } from './public/database.js'
+      export { frozenColumns, cellScrollLeft, reconcileRange } from './public/database.js'
+      export { SelectionModel } from './public/db-interact.js'
       export { computeColumnMetrics } from './public/db-virtual.js'
       export { newView } from './public/model.js'
       export { installPaneResize } from './client/panels.ts'
@@ -98,7 +99,7 @@ const app = await build({
 })
 const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,bindComposition,isComposingInput,characterBoundary,
   singleHeading,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,panelPosition,updateCounts,counts,
-  frozenColumns,cellScrollLeft,computeColumnMetrics,newView,installPaneResize}=await import(
+  frozenColumns,cellScrollLeft,reconcileRange,SelectionModel,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
 test('sidebar window is bounded and covers the viewport at both mobile and desktop row heights', () => {
@@ -439,8 +440,8 @@ test('add-block search leaves text editing to the input and waits for the compos
 test('adding a sibling keeps folded descendants with their owner and never replaces a structural block', () => {
   for(const type of ['toggle','bookmark','database','divider','page']){
     const parent={id:'p',type,html:'',depth:1,columns:'two',side:1,columnRatio:0.4}
-    const child={id:'c',type:'text',depth:2}
-    const grand={id:'g',type:'text',depth:3}
+    const child={id:'c',type:'text',depth:2,columns:'two',side:1}
+    const grand={id:'g',type:'text',depth:3,columns:'two',side:1}
     const tail={id:'t',type:'text',depth:1}
     const rows=[parent,child,grand,tail]
     const added=[{id:'new',type:'divider'},{id:'blank',type:'text'}]
@@ -453,6 +454,14 @@ test('adding a sibling keeps folded descendants with their owner and never repla
     assert.ok(placeBlocks(rows,added[1],[next],{replace:true}))
     assert.equal(next.id,'blank')
     assert.equal(rows[4],next)
+  }
+  // A greater depth in another slot does not make a block a descendant.
+  const left={id:'l',type:'toggle',depth:1,columns:'cols',side:0}
+  for(const next of [{id:'r',depth:2,columns:'cols',side:1},{id:'out',depth:2}]){
+    const rows=[left,next]
+    assert.ok(placeBlocks(rows,left,[{id:'new',type:'text'}]))
+    assert.deepEqual(rows.map(x=>x.id),['l','new',next.id])
+    assert.equal(rows[1].side,0)
   }
   const anchor={id:'a',type:'toggle',html:''}
   const items=[{id:'l',columns:'layout',side:0},{id:'r',columns:'layout',side:1}]
@@ -555,4 +564,32 @@ test('chat commands restore the parked prompt range and scroll only when returni
   assert.equal(prompt.cursor,12)
   assert.equal(prompt.scrollTop,9)
   assert.equal(ranges,2)
+})
+
+test('ranges cannot follow numeric offsets across reorder, hidden columns or new controllers',()=>{
+  const rows=['a','b','c'].map(id=>({id})),cols=['price','memo'].map(id=>({id}))
+  const before={rows,cols},current={block:'tasks',p:'b',c:'memo',anchor:{p:'a',c:'price'}}
+  const compact={block:'tasks',p:'b',c:'memo'}
+  for(const [prev,order,shown,expected] of [
+    [before,rows,cols,'range'],
+    [before,rows.slice().reverse(),cols,'single'],
+    [before,[rows[1],rows[2]],cols,'single'],
+    [before,rows,cols.slice().reverse(),'single'],
+    [before,rows,cols.slice(0,1),'none'],
+    [before,[rows[0],rows[2]],cols,'none'],
+    [null,rows,cols,'single'],
+  ]){
+    const sel=new SelectionModel()
+    sel.selectSingle(0,0);sel.extendTo(1,1)
+    const index=new Map(order.map((r,i)=>[r.id,i]))
+    const result=reconcileRange(sel,current,prev,order,shown,index)
+    if(expected==='none'){
+      assert.equal(result,null)
+      assert.deepEqual(sel.ranges,[])
+    }else{
+      assert.deepEqual(result,expected==='single'?compact:current)
+      assert.equal(sel.allSelectedCells().length,expected==='single'?1:4)
+      assert.ok(sel.isActive(index.get('b'),shown.findIndex(c=>c.id==='memo')))
+    }
+  }
 })

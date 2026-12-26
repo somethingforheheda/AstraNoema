@@ -77,3 +77,18 @@ test('drop before a populated line respects indentation and column membership',(
   assert.equal(p.blocks[1],line)
   for(const b of p.blocks)assert.deepEqual([b.columns,b.side,b.depth],['pair',1,1])
 })
+
+test('uploading after a folded column preserves its hidden descendants and the next column',()=>{
+  const {p}=setup()
+  const root=block('toggle','Title',{columns:'group',side:0,closed:true})
+  const child=block('text','Hidden',{columns:'group',side:0,depth:1})
+  const next=block('text','Other column',{columns:'group',side:1,depth:2})
+  p.blocks=[root,child,next]
+  const job=video()
+  const line=placeUploads(p,0,[job])
+  assert.deepEqual(p.blocks.slice(0,2),[root,child])
+  assert.equal(p.blocks[2].upload.id,job.marker.id)
+  assert.equal(p.blocks[3],line)
+  assert.equal(p.blocks[4],next)
+  assert.equal(line.side,0)
+})

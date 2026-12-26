@@ -1,4 +1,4 @@
-import {block,uid,trashed} from './model.js'
+import {block,uid,trashed,blockSubtreeEnd} from './model.js'
 
 // File objects, blob URLs and changing percentages stay in memory, outside the notebook.
 export function placeUploads(page: any, at: any, entries: any, {target,before=false}: any = {}){
@@ -8,11 +8,12 @@ export function placeUploads(page: any, at: any, entries: any, {target,before=fa
   const style: any={depth:anchor?.depth||0}
   if(anchor?.columns)Object.assign(style,{columns:anchor.columns,side:anchor.side})
   const blank=b=>b?.type==='text'&&(!b.html||b.html==='<br>')
-  let cursor=at+Number(!before&&!blank(anchor))
+  const after=blockSubtreeEnd(blocks,at)
+  let cursor=before||blank(anchor)?at:after
   if(target){
     const resuming=!!anchor.upload
     anchor.upload=entries[0].marker
-    cursor=at+1
+    cursor=after
     if(anchor.media||resuming)return null
   }else{
     cursor=Math.max(0,Math.min(blocks.length,cursor))

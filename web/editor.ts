@@ -1,5 +1,5 @@
 import {S,change,typing,title,page,editing,locationFor,pageURL,locked} from './state.js'
-import {workspaceName,newPage,block,blockTrees,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,children,ancestors,trashed,copyPage,movePage,newView,createDB,col,layouts,sourceBlock,dayKey,plusDays,uid,clone,escapeText,clamp,safeURL,moveTo,colors} from './model.js'
+import {workspaceName,newPage,block,blockTrees,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,children,ancestors,trashed,blockSubtreeEnd,extractTrees,duplicateTrees,indentTrees,movePage,newView,createDB,col,layouts,sourceBlock,dayKey,plusDays,uid,clone,escapeText,clamp,safeURL,moveTo,colors} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,field,select,toggle,label,item,line,note,checkbox,pageIcon,pop,submenu,closeFlyout,hasPop,dismiss,pos,modal,modalHead,closeModal,confirmAction,promptText,copyText,toast,fail,tip,L,pref,preferences,stop,focusSoon,prettyTime,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,colorList,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable,simpleData} from './simple.js'
@@ -54,9 +54,8 @@ const element=(p,b)=>$('[data-doc="'+p.id+'"] .block[data-bid="'+(b?.id||b)+'"]'
 let slash=null
 function subtree(p,b){
   const i=p.blocks.indexOf(b)
-  let end=i+1
-  while(end<p.blocks.length&&(p.blocks[end].depth||0)>(b.depth||0))end++
-  return p.blocks.slice(i,end)
+  if(i<0)return []
+  return p.blocks.slice(i,blockSubtreeEnd(p.blocks,i))
 }
 export function focusBlock(p: any, b: any, at: any = 'end'){
   queueMicrotask(()=>{
@@ -77,36 +76,11 @@ function removeBlock(p,b){
   removeBlocks(p,[b],true)
 }
 const blockEditable=(p,b)=>S.doc?.pages[p.id]===p&&p.blocks.includes(b)&&!p.locked&&!p.database&&(!S.team||S.team.canEdit(p))
-function cloneBlocks(p,run){
-  const groups=new Map()
-  return run.map(x=>{
-      const other={...clone(x),id:uid()}
-      if(x.columns){
-        if(!groups.has(x.columns))groups.set(x.columns,uid())
-        other.columns=groups.get(x.columns)
-      }
-      if(x.type==='page'&&S.doc.pages[x.page])other.page=copyPage(S.doc,S.doc.pages[x.page],{parent:p.id}).id
-      if(x.type==='database'){
-        const db=S.doc.dbs[x.db]
-        other.views.forEach(v=>v.id=uid())
-        if(!x.linked&&db){
-          const dest={...clone(db),id:uid(),order:[],templates:[],seq:0,title:db.title+L(' 副本',' copy')}
-          S.doc.dbs[dest.id]=dest;other.db=dest.id
-          for(const id of [...db.order,...db.templates]){
-            const src=S.doc.pages[id]
-            if(src&&!src.trash)copyPage(S.doc,src,{db:dest.id,parent:p.id})
-          }
-        }
-      }
-      return other
-    })
-}
 function duplicateBlock(p,b){
   if(!blockEditable(p,b))return
   let copy
   change(title(p),()=>{
-    const run=subtree(p,b),copies=cloneBlocks(p,run)
-    copy=copies[0];p.blocks.splice(p.blocks.indexOf(b)+run.length,0,...copies)
+    copy=duplicateTrees(S.doc,p,subtree(p,b),L(' 副本',' copy'))[0]
   },true,p)
   focusBlock(p,copy)
 }
@@ -114,32 +88,31 @@ function moveBlocks(p,roots){
   const list=roots.filter(b=>blockEditable(p,b))
   if(!list.length)return
   const run=blockTrees(p.blocks,list)
-  const canMoveTo=dest=>dest&&S.doc.pages[dest.id]===dest&&!dest.locked&&!dest.database&&dest.id!==p.id&&
+  const canMoveTo=(dest,batch)=>dest&&S.doc.pages[dest.id]===dest&&!dest.locked&&!dest.database&&dest.id!==p.id&&
     (!S.team||S.team.canEdit(dest))&&!ancestors(S.doc,dest.id).some(x=>
-      run.some(y=>y.type==='page'&&y.page===x.id||y.type==='database'&&!y.linked&&y.db===x.db))
+      batch.some(y=>y.type==='page'&&y.page===x.id||y.type==='database'&&!y.linked&&y.db===x.db))
   S.pickPage(L('移动到','Move to'),dest=>{
-    const liveRoots=roots.filter(b=>blockEditable(p,b))
-    if(!liveRoots.length||!canMoveTo(dest))return
-    const liveRun=blockTrees(p.blocks,liveRoots),picked=new Set(liveRun)
+    if(!list.every(b=>blockEditable(p,b)))return
+    const liveRun=blockTrees(p.blocks,list)
+    if(!liveRun.length||!canMoveTo(dest,liveRun))return
     S.releaseBlocks?.()
     change(title(dest),()=>{
-      p.blocks=p.blocks.filter(x=>!picked.has(x))
-      if(!p.blocks.length)p.blocks.push(block())
+      extractTrees(p,liveRun,dest)
       for(const x of liveRun){
-        delete x.columns;delete x.side
-        if(x.type==='page'&&S.doc.pages[x.page])S.doc.pages[x.page].parent=dest.id
+        if(x.type==='page'&&S.doc.pages[x.page]?.parent===p.id)S.doc.pages[x.page].parent=dest.id
         if(x.type==='database'&&!x.linked){
           const db=S.doc.dbs[x.db]
-          if(db){
+          if(db?.page===p.id){
             for(const id of [...db.order,...db.templates])if(S.doc.pages[id]?.parent===db.page)S.doc.pages[id].parent=dest.id
             db.page=dest.id
           }
         }
       }
-      dest.blocks.push(...liveRun);p.updated=Date.now()
+      for(const b of liveRun)dest.blocks.push(b)
+      p.updated=Date.now()
     },true,dest)
     toast(L('已移动到「','Moved to “')+title(dest)+L('」','”'),L('打开','Open'),()=>S.navigate(dest))
-  },canMoveTo)
+  },dest=>canMoveTo(dest,run))
 }
 function moveBlock(p,b){moveBlocks(p,[b])}
 function turnIntoPage(p,b){
@@ -302,8 +275,7 @@ export function placeBlocks(blocks,b,items,opts: any = {}){
   const index=blocks.indexOf(b)
   if(index<0||!items.length)return false
   const depth=b.depth||0
-  let after=index+1
-  while(after<blocks.length&&(blocks[after].depth||0)>depth)after++
+  const after=blockSubtreeEnd(blocks,index)
   const replace=opts.replace||(!opts.below&&b.type==='text'&&after===index+1&&!plain(b.html))
   for(const node of items){
     node.depth=depth
@@ -741,9 +713,7 @@ function editInput(e,p,b,el){
 }
 function indentBlocks(p,b,direction){
   const run=subtree(p,b)
-  const current=b.depth||0,prev=p.blocks[p.blocks.indexOf(b)-1]
-  const target=clamp(current+direction,0,Math.min(8,prev?(prev.depth||0)+1:0))
-  change(title(p),()=>{for(const sub of run)sub.depth=clamp((sub.depth||0)+target-current,0,8)},true,p)
+  change(title(p),()=>indentTrees(p.blocks,run,direction),true,p)
   focusBlock(p,b)
 }
 function neighbor(p,b,direction){
@@ -808,7 +778,7 @@ function blockKey(e,p,b,el){
       return
     }
     const [before,after]=splitAt(el)
-    const nested=b.type==='toggle'&&!b.closed
+    const nested=b.type==='toggle'&&!b.closed&&(b.depth||0)<8
     const next=block(lists.includes(b.type)?b.type:'text','',{html:after,depth:(b.depth||0)+Number(nested)})
     if(b.columns){next.columns=b.columns;next.side=b.side}
     const at=b.type==='toggle'&&b.closed?index+subtree(p,b).length:index+1
@@ -829,7 +799,7 @@ function blockKey(e,p,b,el){
       const old=plain(prev.html).length
       change(title(p),()=>{prev.html+=b.html;p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)},true,p)
       focusBlock(p,prev,old)
-    }else if(prev&&!text&&(!b.columns||p.blocks.some(x=>x!==b&&x.columns===b.columns&&(x.side||0)===(b.side||0)))){removeBlock(p,b)}
+    }else if(prev&&!text&&blockSubtreeEnd(p.blocks,index)===index+1&&(!b.columns||p.blocks.some(x=>x!==b&&x.columns===b.columns&&(x.side||0)===(b.side||0)))){removeBlock(p,b)}
     else if(!prev)caret($('[data-doc="'+p.id+'"] .page-title'))
     return
   }
@@ -868,14 +838,18 @@ function pasteBlock(e,p,b,el){
   if(clip.files?.length){insertMedia(p,p.blocks.indexOf(b),[...clip.files]);return}
   const text=clip.getData('text/plain')||'',html=clip.getData('text/html')
   if(b.type==='code'){document.execCommand('insertText',false,text);return}
+  let pastedTable
   if(!el.textContent&&text.includes('\t')&&(text.includes('\n')||/<table[\s>]/i.test(html))){
     try{
       const cells=parseDelimited(text,'\t').map(r=>r.map(textHTML))
-      const n=Math.max(...cells.map(r=>r.length))
+      const n=cells.reduce((max,r)=>Math.max(max,r.length),0)
       if(n>1&&cells.length){
         for(const r of cells)while(r.length<n)r.push('')
-        putBlock(p,b,block('table','',{cells,widths:Array(n).fill(clamp(Math.floor(690/n),120,260)),header:true}),{replace:true})
-        return
+        pastedTable=block('table','',{cells,widths:Array(n).fill(clamp(Math.floor(690/n),120,260)),header:true})
+        if(b.type!=='toggle'){
+          putBlock(p,b,pastedTable,{replace:true})
+          return
+        }
       }
     }catch{}
   }
@@ -884,7 +858,7 @@ function pasteBlock(e,p,b,el){
     const sel=saveRange()
     if(!sel)return
     if(!sel.collapsed){wrapRange(el,sel,'a',{href:url,target:'_blank',rel:'noopener noreferrer'});return}
-    const startEmpty=!el.textContent
+    const startEmpty=!el.textContent&&b.type!=='toggle'
     wrapRange(el,sel,'a',{href:url,target:'_blank',rel:'noopener noreferrer'},text)
     if(startEmpty){
       const kind=embedURL(url)?'video':mediaKind({url})
@@ -894,7 +868,8 @@ function pasteBlock(e,p,b,el){
     }
     return
   }
-  if(!text.includes('\n')&&!text.includes('\r')){
+  const toggleMarkdown=b.type==='toggle'&&!el.textContent&&/^(?:#{1,6}\s+|[-*+]\s+|>\s?|```|(?:-{3,}|\*{3,})$)/.test(text)
+  if(!pastedTable&&!toggleMarkdown&&!text.includes('\n')&&!text.includes('\r')){
     // A plain heading copied from a web page often carries an HTML wrapper.
     // Keep explicit rich formatting, links and code intact.
     const heading=b.type==='text'&&!el.textContent&&singleHeading(text)
@@ -909,10 +884,18 @@ function pasteBlock(e,p,b,el){
     return
   }
   const [before,after]=splitAt(el)
-  const parsed=parseMarkdown(text)
+  const parsed=pastedTable?[pastedTable]:parseMarkdown(text)
   if(!parsed.length)return
   const blocks=splicePastedBlocks(b,before,after,parsed,richTypes)
-  change(title(p),()=>p.blocks.splice(p.blocks.indexOf(b),1,...blocks),true,p)
+  change(title(p),()=>{
+    const idx=p.blocks.indexOf(b)
+    if(b.type==='toggle'&&b.closed&&blocks.length>1){
+      const runLen=subtree(p,b).length
+      p.blocks=p.blocks.slice(0,idx).concat(blocks[0],p.blocks.slice(idx+1,idx+runLen),blocks.slice(1),p.blocks.slice(idx+runLen))
+    }else{
+      p.blocks=p.blocks.slice(0,idx).concat(blocks,p.blocks.slice(idx+1))
+    }
+  },true,p)
   const last=blocks.at(-1)
   focusBlock(p,last,richTypes.includes(last.type)?Math.max(0,plain(last.html).length-plain(after).length):0)
 }
@@ -989,20 +972,35 @@ function dragBlock(p,b,el,grip){
     if(S.drag?.type!=='block'||p.id!==S.drag.page)return
     stop(e)
     const source=byId(p,S.drag.id);S.drag=null
-    if(!source||subtree(p,source).includes(b))return
+    if(!source||!blockEditable(p,b))return
+    const items=subtree(p,source)
+    if(items.includes(b))return
+    const shift=(b.depth||0)-(source.depth||0)
+    if(items.some(x=>(x.depth||0)+shift>8)){
+      toast(L('此处缩进过深，已保留原位置','Too deeply nested. Blocks left in place.'))
+      return
+    }
     change(title(p),()=>{
-      const items=subtree(p,source)
+      const ratios=new Map<string,number>()
+      for(const x of p.blocks)if(x.columns&&Number.isFinite(x.columnRatio)&&!ratios.has(x.columns))ratios.set(x.columns,x.columnRatio)
       p.blocks.splice(p.blocks.indexOf(source),items.length)
+      const targetRun=subtree(p,b)
       const group=side?uid():b.columns
-      if(side){b.columns=group;b.side=side==='left'?1:0}
-      const shift=(b.depth||0)-(source.depth||0)
+      if(side){
+        for(const t of targetRun){t.columns=group;t.side=side==='left'?1:0}
+      }
       for(const x of items){
-        x.depth=clamp((x.depth||0)+shift,0,8)
+        x.depth=(x.depth||0)+shift
+        delete x.columnRatio
         if(group){x.columns=group;x.side=side?1-b.side:b.side}
         else{delete x.columns;delete x.side}
       }
-      p.blocks.splice(p.blocks.indexOf(b)+Number(side?side==='right':!before),0,...items)
-      normalizeColumnGroups(p.blocks)
+      const targetIdx=p.blocks.indexOf(b)
+      const insertAt=side
+        ?(side==='right'?targetIdx+targetRun.length:targetIdx)
+        :(before?targetIdx:targetIdx+targetRun.length)
+      p.blocks=p.blocks.slice(0,insertAt).concat(items,p.blocks.slice(insertAt))
+      normalizeColumnGroups(p.blocks,ratios)
     },true,p)
   }
 }
@@ -1054,24 +1052,29 @@ function renderBlock(p,b,i,num){
 }
 export function renderBlocks(p){
   const root=div('blocks')
-  let closedDepth=-1,group=null,columns=null
+  let closedDepth=-1,closedSlot='',group=null,columns=null
   const counters=[]
   p.blocks.forEach((b,i)=>{
     const depth=b.depth||0
-    if(closedDepth!==-1&&depth>closedDepth)return
+    const slot=(b.columns||'')+':'+(b.columns?(b.side||0):0)
+    if(closedDepth!==-1&&slot===closedSlot&&depth>closedDepth)return
     closedDepth=b.type==='toggle'&&b.closed?depth:-1
+    closedSlot=closedDepth!==-1?slot:''
     counters.length=depth+1
     counters[depth]=b.type==='number'?(counters[depth]||0)+1:0
     const el=renderBlock(p,b,i,counters[depth]);if(!el)return
     if(b.columns){
       if(group!==b.columns){
         group=b.columns
-        let maxSide=1
-        for(let j=i;j<p.blocks.length&&p.blocks[j].columns===group;j++)maxSide=Math.max(maxSide,p.blocks[j].side||0)
+        let maxSide=1,ratioHint=b.columnRatio
+        for(let j=i;j<p.blocks.length&&p.blocks[j].columns===group;j++){
+          maxSide=Math.max(maxSide,p.blocks[j].side||0)
+          if(!Number.isFinite(ratioHint))ratioHint=p.blocks[j].columnRatio
+        }
         const count=Math.min(3,Math.max(2,maxSide+1))
         columns=div('columns'+(count===3?' columns-3':''),...Array.from({length:count},()=>div('column')))
-        if(count===2&&Number.isFinite(b.columnRatio)){
-          const ratio=Math.min(80,Math.max(20,b.columnRatio))
+        if(count===2&&Number.isFinite(ratioHint)){
+          const ratio=Math.min(80,Math.max(20,ratioHint))
           columns.style.gridTemplateColumns='minmax(0,'+ratio+'fr) minmax(0,'+(100-ratio)+'fr)'
         }
         root.append(columns)
@@ -1288,7 +1291,7 @@ export function documentView(p,peek=false){
 export function setupEditor(){
   setupRich()
   setupSelection()
-  Object.assign(S,{convert,convertBlocks,turnBlocksType,moveBlocks,blockMenu,insertKind,putBlock,removeBlock,duplicateBlock,cloneBlocks,emoji,emojiPicker,comments,focusBlock,coverView,jumpTo,configureView,mobilePageActions,templates:templateGallery})
+  Object.assign(S,{convert,convertBlocks,turnBlocksType,moveBlocks,blockMenu,insertKind,putBlock,removeBlock,duplicateBlock,emoji,emojiPicker,comments,focusBlock,coverView,jumpTo,configureView,mobilePageActions,templates:templateGallery})
   document.addEventListener('paste',e=>{
     if(e.defaultPrevented||(e.target as any).closest('input,textarea,[contenteditable],#dialog,#pop,.db-cell')||!e.clipboardData?.files?.length)return
     const p=editing()

@@ -451,8 +451,11 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
   return button;
 }
 function menuKeys(root, active = false) {
-  const controls = () => $$(".item:not(:disabled)", root).filter((x) => x.offsetHeight > 0);
+  const controls = () => $$(".item:not(:disabled)", root).filter((x) => x.offsetHeight > 0 && !x.closest("[hidden],[inert]"));
   if (active) controls()[0]?.classList.add("current");
+  root.addEventListener("focusin", (e) => {
+    if (e.target.closest("button")) $(".current", root)?.classList.remove("current");
+  });
   root.addEventListener("pointerover", (event) => {
     if (event.pointerType !== "touch" && event.target.closest(".item")) $(".current", root)?.classList.remove("current");
   });
@@ -464,7 +467,7 @@ function menuKeys(root, active = false) {
     if (!items.length) return;
     const last = $(".current", root);
     if (event.key === "Enter") {
-      if (last) {
+      if (last && items.includes(last)) {
         stop(event);
         last.click();
       }
@@ -472,7 +475,7 @@ function menuKeys(root, active = false) {
     }
     stop(event);
     last?.classList.remove("current");
-    const idx = items.indexOf(last);
+    const idx = items.indexOf(last || event.target.closest(".item"));
     const nextIdx = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : idx === -1 ? event.key === "ArrowDown" ? 0 : items.length - 1 : (idx + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
     const current = items[nextIdx];
     current.classList.add("current");

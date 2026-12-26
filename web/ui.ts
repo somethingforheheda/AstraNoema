@@ -395,8 +395,13 @@ export function submenu(name: any, text: any, children: any, {mobileSheet=false}
   return button
 }
 export function menuKeys(root,active=false){
-  const controls=()=>$$('.item:not(:disabled)',root).filter(x=>x.offsetHeight>0)
+  const controls=()=>$$('.item:not(:disabled)',root).filter(x=>x.offsetHeight>0&&!x.closest('[hidden],[inert]'))
   if(active)controls()[0]?.classList.add('current')
+  // A Tab stop owns Enter. Never invoke a previous search hit or an item
+  // from a subpanel that has since been hidden.
+  root.addEventListener('focusin',e=>{
+    if(e.target.closest('button'))$('.current',root)?.classList.remove('current')
+  })
   root.addEventListener('pointerover',event=>{
     if(event.pointerType!=='touch'&&event.target.closest('.item'))$('.current',root)?.classList.remove('current')
   })
@@ -408,12 +413,12 @@ export function menuKeys(root,active=false){
     if(!items.length)return
     const last=$('.current',root)
     if(event.key==='Enter'){
-      if(last){stop(event);last.click()}
+      if(last&&items.includes(last)){stop(event);last.click()}
       return
     }
     stop(event)
     last?.classList.remove('current')
-    const idx=items.indexOf(last)
+    const idx=items.indexOf(last||event.target.closest('.item'))
     const nextIdx=event.key==='Home'?0:event.key==='End'?items.length-1:idx===-1?(event.key==='ArrowDown'?0:items.length-1):(idx+(event.key==='ArrowDown'?1:items.length-1))%items.length
     const current=items[nextIdx]
     current.classList.add('current');current.scrollIntoView({block:'nearest'})

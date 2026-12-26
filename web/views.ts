@@ -1,5 +1,5 @@
 import {S,change,title,pageURL} from './state.js'
-import {column,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,dayKey,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters} from './model.js'
+import {column,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,dayKey,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty} from './model.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,checkbox,item,line,label,note,pop,dismiss,pos,modal,modalHead,closeModal,tip,toast,fail,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu} from './ui.js'
 import {typeIcon,typeName,viewChange,propertySettings,chooseColumnType,aggOptions} from './properties.js'
 import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters} from './view-filters.js'
@@ -66,7 +66,7 @@ function ruleEditor(db: any, f: any, redraw: any, onChange?: any){
   const c=column(db,f.col)||db.columns[0]
   const fields=select(columnOptions(db),c.id,id=>{
     const next=column(db,id)
-    f.col=id;f.op=operators(next)[0];f.value='';redraw()
+    f.col=id;f.op=operators(next)[0];f.value='';delete f.valueEnd;redraw()
   },'input',{label:L('筛选属性','Filter property')})
   const op=select(operators(c).map(k=>[k,opText(k,c)]),f.op,next=>{f.op=next;redraw()},'input',{label:L('筛选条件','Condition')})
   let control
@@ -135,7 +135,6 @@ function showRules(ctx,visible){
   if(visible)animateUI($('.rule-chips',bar),[{opacity:0,transform:'translateY(-5px)'},{opacity:1,transform:'none'}],180)
 }
 function currentView(ctx){
-  if(ctx.root.isConnected)return ctx
   const live=S.context?.(ctx.b.id)
   return live&&['p','db','v','b','filterUser','access'].every(key=>live[key]===ctx[key])?live:ctx
 }
@@ -164,6 +163,7 @@ function applyRules(ctx,next){
   return true
 }
 function publishRules(ctx){
+  ctx=currentView(ctx)
   if(!ctx.personalFilters||!canApply(ctx))return
   const state=clone(ctx.personalFilters)
   keepFilters(ctx,null)
@@ -182,7 +182,7 @@ function ruleText(db,f){
   if(noValue.has(op))return c.name+' '+opText(op,c)
   if(op==='between'){
     const leaf=f.filters?f.filters[0]:f
-    return c.name+' '+opText('between',c)+' '+(leaf.value||'…')+' – '+(leaf.valueEnd||'…')
+    return c.name+' '+opText('between',c)+' '+(empty(leaf.value)?'…':leaf.value)+' – '+(empty(leaf.valueEnd)?'…':leaf.valueEnd)
   }
   const desc=names.join(L('、',', '))
   return c.name+(op==='eq'||op==='contains'&&(tagTypes.includes(c.type)||c.type==='person')?' · ':' '+opText(op,c)+' ')+desc
@@ -217,6 +217,7 @@ function filtersMenu(ctx,target){
     item('filter',L('高级筛选','Advanced filter'),()=>advancedFilters(ctx,r))],{width:302,align:'right',sheet:true})
 }
 function toggleFilters(ctx,target){
+  ctx=currentView(ctx)
   if(ctx.configLocked)return
   const hasRules=filteredView(ctx).filters.length||ctx.personalFilters
   if(!hasRules&&!filteredView(ctx).sorts.length){
@@ -243,7 +244,7 @@ function ruleButtons(ctx,state,chips=true){
     return b
   })
 }
-function renderRules(ctx,bar){
+export function renderRules(ctx,bar){
   const state=filterState(filteredView(ctx))
   const showing=rulesOpen(ctx)
   $('.sort-action',bar)?.classList.toggle('blue',!!state.sorts.length)
@@ -269,7 +270,7 @@ function renderRules(ctx,bar){
     controls.push(btn('plus',L('筛选','Filter'),(e,t)=>filterChoices(ctx,t),'btn small subtle filter-add',L('添加筛选条件','Add filter'),14))
     if(ctx.personalFilters){
       controls.push(div('filter-save-actions',
-        btn(null,L('重置','Reset'),()=>{keepFilters(ctx,null);refreshResults(ctx)},'btn small filter-reset',L('恢复已保存的筛选和排序','Restore saved filters and sorts')),
+        btn(null,L('重置','Reset'),()=>{const live=currentView(ctx);keepFilters(live,null);refreshResults(live)},'btn small filter-reset',L('恢复已保存的筛选和排序','Restore saved filters and sorts')),
         btn(null,L('为所有人保存','Save for everyone'),()=>publishRules(ctx),'btn small filter-publish',L('当前仅对你生效，点击后更新共享视图','Only you see these changes until you save'))))
     }
   }
@@ -378,13 +379,16 @@ function quickFilter(ctx: any, target: any, c: any, index?: any){
     options.hidden=!options.hidden
     more.setAttribute('aria-expanded',String(!options.hidden))
     body.hidden=!options.hidden
+    $('.current',box)?.classList.remove('current')
     box.reposition()
   },'tiny',16)
   more.setAttribute('aria-expanded','false')
   const options=div('quick-options',
     item('filter',L('添加到高级筛选','Add to advanced filter'),()=>{
       const entry=rule()
-      const group=entry?.filters?{logic:entry.logic,filters:entry.filters}:{logic:'and',filters:[entry]}
+      const group=entry
+        ?(entry.filters?{logic:entry.logic,filters:entry.filters}:{logic:'and',filters:[entry]})
+        :{logic:'and',filters:[{col:c.id,op:draft.op,value:''}]}
       advancedFilters(ctx,r,null,'filters',false,next(group))
     }),
     item('trash',L('删除筛选','Delete filter'),()=>applyRules(ctx,next(null))))
@@ -912,7 +916,16 @@ export function toolbar(ctx,inlineTitle=null){
   const actions=div('db-actions')
   const search=ib('search',L('搜索','Search'),()=>{S.query[b.id]='';S.render('db:'+db.id);queueMicrotask(()=>$('.database[data-block="'+b.id+'"] .db-search input')?.focus())},'search-action')
   if(S.query[b.id]!=null){
-    const close=()=>{searchSessionFor(b.id).cancel();delete S.query[b.id];S.render('db:'+db.id)}
+    const close=()=>{
+      searchSessionFor(b.id).cancel()
+      delete S.query[b.id]
+      S.render('db:'+db.id)
+      queueMicrotask(()=>{
+        const root=S.context?.(b.id)?.root
+        if(root?.isConnected&&(document.activeElement===document.body||root.contains(document.activeElement)))
+          $('.db-toolbar .search-action',root)?.focus({preventScroll:true})
+      })
+    }
     const field=input(S.query[b.id],L('搜索…','Search…'),txt=>{
       S.query[b.id]=txt
       const session=searchSessionFor(b.id)

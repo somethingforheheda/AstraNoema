@@ -1,5 +1,5 @@
 // Auto-generated from web/uploads.ts by ops/web-build.ts. Do not edit directly.
-import {block, uid, trashed} from './model.js'
+import {block, uid, trashed, blockSubtreeEnd} from './model.js'
 function placeUploads(page, at, entries, { target, before = false } = {}) {
   const blocks = page.blocks;
   const anchor = blocks[at];
@@ -7,11 +7,12 @@ function placeUploads(page, at, entries, { target, before = false } = {}) {
   const style = { depth: anchor?.depth || 0 };
   if (anchor?.columns) Object.assign(style, { columns: anchor.columns, side: anchor.side });
   const blank = (b) => b?.type === "text" && (!b.html || b.html === "<br>");
-  let cursor = at + Number(!before && !blank(anchor));
+  const after = blockSubtreeEnd(blocks, at);
+  let cursor = before || blank(anchor) ? at : after;
   if (target) {
     const resuming = !!anchor.upload;
     anchor.upload = entries[0].marker;
-    cursor = at + 1;
+    cursor = after;
     if (anchor.media || resuming) return null;
   } else {
     cursor = Math.max(0, Math.min(blocks.length, cursor));

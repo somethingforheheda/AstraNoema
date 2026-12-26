@@ -203,10 +203,28 @@ export function activeFilterNodes(rules: FilterNode[] | undefined): FilterNode[]
       if (nested.length) result.push({ ...f, filters: nested })
     } else if (f) {
       const leaf = f as FilterLeaf
-      if (UNARY_SET.has(leaf.op) || !isEmptyValue(leaf.value)) result.push(leaf)
+      const hasUpperBound = leaf.op === 'between' && !isEmptyValue(leaf.valueEnd)
+      if (UNARY_SET.has(leaf.op) || !isEmptyValue(leaf.value) || hasUpperBound) result.push(leaf)
     }
   }
   return result
+}
+
+// An omitted endpoint is unbounded. Compile once for large tables and keep
+// the same comparisons for direct matches, such as conditional coloring.
+function numericInterval(raw: unknown, low: number | null, high: number | null): boolean {
+  if (low == null && high == null) return true
+  if (isEmptyValue(raw)) return false
+  const n = Number(raw)
+  return Number.isFinite(n)
+    && (low == null || (Number.isFinite(low) && n >= low))
+    && (high == null || (Number.isFinite(high) && n <= high))
+}
+
+function overlapsDays(start: string, end: string, low: string, high: string): boolean {
+  if (!low && !high) return true
+  if (!start || (low && high && low > high)) return false
+  return (!low || end >= low) && (!high || start <= high)
 }
 
 interface DayContext {
@@ -320,8 +338,8 @@ function compileFilterNode(
     rawValue: leaf.value,
     strLower,
     strEndLower,
-    numValue: Number(strLower),
-    numEndValue: Number(strEndLower),
+    numValue: strLower === '' ? NaN : Number(strLower),
+    numEndValue: strEndLower === '' ? NaN : Number(strEndLower),
     isEmptyTarget: isEmptyValue(strLower),
   }
 }
@@ -1311,10 +1329,7 @@ export class TableIndex {
       if (op === 'thisMonth') return Boolean(rStart) && rEnd.slice(0, 7) >= dayCtx.thisMonth && rStart.slice(0, 7) <= dayCtx.thisMonth
       if (op === 'lastMonth') return Boolean(rStart) && rEnd.slice(0, 7) >= dayCtx.lastMonth && rStart.slice(0, 7) <= dayCtx.lastMonth
       if (op === 'thisWeek') return Boolean(rStart) && rEnd >= dayCtx.weekStart && rStart <= dayCtx.weekEnd
-      if (op === 'between') {
-        if (!rStart) return false
-        return rEnd >= leaf.strLower && rStart <= (leaf.strEndLower || leaf.strLower)
-      }
+      if (op === 'between') return overlapsDays(rStart, rEnd, leaf.strLower, leaf.strEndLower)
       if (leaf.isEmptyTarget) return true
       const b = leaf.strLower
       switch (op) {
@@ -1331,9 +1346,7 @@ export class TableIndex {
     }
 
     if (op === 'between') {
-      if (isEmptyValue(raw)) return false
-      const n = Number(raw)
-      return Number.isFinite(n) && Number.isFinite(leaf.numValue) && Number.isFinite(leaf.numEndValue) && n >= leaf.numValue && n <= leaf.numEndValue
+      return numericInterval(raw, leaf.isEmptyTarget ? null : leaf.numValue, leaf.strEndLower === '' ? null : leaf.numEndValue)
     }
 
     if (leaf.isEmptyTarget) return true
@@ -1462,9 +1475,8 @@ export function evaluateFilterMatch(
       case 'lastMonth': return Boolean(rStart) && rEnd.slice(0, 7) >= dayCtx.lastMonth && rStart.slice(0, 7) <= dayCtx.lastMonth
       case 'thisWeek': return Boolean(rStart) && rEnd >= dayCtx.weekStart && rStart <= dayCtx.weekEnd
       case 'between': {
-        if (!rStart) return false
         const endVal = resolveRelativeDay(stringifyValue(f.valueEnd).toLowerCase(), dayCtx.today, dayCtx.tomorrow, dayCtx.yesterday)
-        return rEnd >= target && rStart <= (endVal || target)
+        return overlapsDays(rStart, rEnd, target, endVal)
       }
     }
     if (isEmptyValue(target)) return true
@@ -1482,11 +1494,8 @@ export function evaluateFilterMatch(
   }
 
   if (f.op === 'between') {
-    if (isEmptyValue(raw)) return false
-    const n = Number(raw)
-    const lo = Number(b)
-    const hi = Number(stringifyValue(f.valueEnd).toLowerCase())
-    return Number.isFinite(n) && Number.isFinite(lo) && Number.isFinite(hi) && n >= lo && n <= hi
+    const high = stringifyValue(f.valueEnd)
+    return numericInterval(raw, b === '' ? null : Number(b), high === '' ? null : Number(high))
   }
 
   if (isEmptyValue(b)) return true

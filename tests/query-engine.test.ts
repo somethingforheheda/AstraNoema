@@ -518,3 +518,66 @@ test('inverted column index & filtered prefix search match legacy engine across 
   assert.deepEqual(afterEdit.map((r) => r.id), legacyQuery(doc, db, cases[0].v, '').map((r) => r.id))
   assert.ok(!afterEdit.some((r) => r.id === targetRec.id))
 })
+
+test('between preserves a zero endpoint and ignores only missing bounds in direct, nested and indexed searches', () => {
+  const doc = workspace()
+  const home = newPage('Numbers')
+  doc.pages[home.id] = home
+  const qty = col('number', 'Qty', 120, { id: 'n' })
+  const gate = col('check', 'Keep', 90, { id: 'keep' })
+  const source = createDB(doc, home, 'Rows', [col('title'), qty, gate])
+  home.blocks = [source]
+  const db = doc.dbs[source.db]
+  const samples = ['', -2, 0, '0', 1.5, 5, null]
+  const rows = Array.from({ length: 280 }, (_, i) =>
+    row(doc, db, String(i), { n: samples[i % samples.length], keep: i % 2 === 0 }),
+  )
+  const cases = [
+    [0, '', [2, 3, 4, 5]],
+    [undefined, 0, [1, 2, 3]],
+    ['0', 0, [2, 3]],
+    [null, -1, [1]],
+    [1.5, undefined, [4, 5]],
+    [2, -1, []],
+    ['', 'invalid', []],
+    ['', null, [0, 1, 2, 3, 4, 5, 6]],
+  ] as const
+  for (const [value, valueEnd, included] of cases) {
+    const targets = new Set<number>(included)
+    const rule = { col: 'n', op: 'between', value, valueEnd }
+    const rules = [{ col: 'keep', op: 'checked' }, { logic: 'or', filters: [rule] }]
+    const expected = rows.filter((_, i) => i % 2 === 0 && targets.has(i % samples.length))
+    assert.equal(activeFilters(rules).length, value === '' && valueEnd === null ? 1 : 2)
+    for (let i = 0; i < samples.length; i++)
+      assert.equal(evaluateFilterMatch(samples[i], qty, rule), targets.has(i))
+    const view = { ...source.views[0], filters: rules, logic: 'and' }
+    const actual = query(doc, db, view)
+    assert.deepEqual(actual.map((r) => r.id), expected.map((r) => r.id))
+    assert.deepEqual(query(doc, db, view).map((r) => r.id), expected.map((r) => r.id))
+  }
+})
+
+test('date intervals accept a single endpoint and reject a reversed window, including spanning records', () => {
+  const doc = workspace()
+  const home = newPage('Dates')
+  doc.pages[home.id] = home
+  const due = col('date', 'Due', 120, { id: 'day' })
+  const source = createDB(doc, home, 'Rows', [col('title'), due])
+  home.blocks = [source]
+  const db = doc.dbs[source.db]
+  const early = '2026-03-01', mid = '2026-03-02', late = '2026-03-03'
+  const samples = ['', early, mid, late, { start: early, end: late }]
+  samples.forEach((value, i) => row(doc, db, String(i), { day: value }))
+  for (const [value, valueEnd, ids] of [
+    [mid, '', [2, 3, 4]],
+    [undefined, mid, [1, 2, 4]],
+    [mid, mid, [2, 4]],
+    [late, early, []],
+    ['', '', [0, 1, 2, 3, 4]],
+  ] as const) {
+    const rule = { col: 'day', op: 'between', value, valueEnd }
+    const actual = query(doc, db, { ...source.views[0], filters: [rule] })
+    assert.deepEqual(actual.map((r) => Number(r.title)), ids)
+    assert.deepEqual(samples.flatMap((s, i) => evaluateFilterMatch(s, due, rule) ? [i] : []), ids)
+  }
+})

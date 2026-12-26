@@ -430,3 +430,96 @@ test('Iter 6: mergeChanges reports conflicts on opposite concurrent block reorde
   assert.deepEqual(clean.conflicts, [])
   assert.deepEqual(clean.doc.pages[p.id].blocks.map(b => b.id), ['b2', 'b1', 'b3', 'b4'])
 })
+
+test('moving selections respects parents, intact columns, relative order and depth limits',async()=>{
+  const {shiftSelectedBlocks,indentTrees,blockTrees,extractTrees}=await import('../public/model.js')
+  const p={id:'p'},a={id:'a',depth:1},b={id:'b',depth:1}
+  const left={id:'l',columns:'grid',side:0},right={id:'r',columns:'grid',side:1}
+  const q={id:'q'},blocks=[p,a,b,left,right,q]
+  assert.equal(shiftSelectedBlocks(blocks,[a,b],1),false)
+  assert.equal(shiftSelectedBlocks([p,a,b,q],[a,q],-1),false)
+  assert.equal(shiftSelectedBlocks(blocks,[left,right],1),true)
+  assert.deepEqual(blocks.map(x=>x.id),['p','a','b','q','l','r'])
+  assert.equal(indentTrees(blocks,[right],1),false)
+  const deep=[{depth:0},{depth:0},{depth:8}]
+  assert.equal(indentTrees(deep,deep.slice(1),1),false)
+  assert.deepEqual(deep.map(b=>b.depth),[0,0,8])
+  const page={blocks:[p,a,{depth:2},b,left,right,q]}
+  const tree=blockTrees(page.blocks,[a,left,right])
+  extractTrees(page,tree,{blocks:[{columns:'grid'}]})
+  assert.notEqual(tree[2].columns,'grid')
+  assert.equal(tree[2].columns,tree[3].columns)
+  assert.deepEqual(tree.map(x=>x.depth||0),[0,1,0,0])
+  assert.deepEqual(tree.slice(2).map(x=>x.side),[0,1])
+  assert.deepEqual(page.blocks,[p,b,q])
+})
+
+test('duplicated blocks retain their original parent and remap only internal references',async()=>{
+  const {duplicateTrees,blockTrees}=await import('../public/model.js')
+  const {d,p}=fixture()
+  const child=newPage('Child',p.id)
+  d.pages[child.id]=child
+  const nested={id:'nested',type:'text',depth:1}
+  const toggle={id:'folded',type:'toggle',closed:true}
+  p.blocks.push(nested,toggle,{id:'link',type:'link',depth:1,page:child.id},
+    {id:'sub',type:'page',depth:1,page:child.id},{id:'outside',type:'link',depth:1,page:'desk'})
+  const original=p.blocks.slice()
+  const copies=duplicateTrees(d,p,blockTrees(p.blocks,[nested,toggle]),' copy')
+  assert.equal(p.blocks.indexOf(copies[0]),p.blocks.indexOf(nested)+1)
+  assert.equal(p.blocks.indexOf(copies[1]),p.blocks.indexOf(original.at(-1))+1)
+  assert.notEqual(copies[2].page,child.id)
+  assert.equal(copies[2].page,copies[3].page)
+  assert.equal(d.pages[copies[2].page].parent,p.id)
+  assert.equal(copies[4].page,'desk')
+  assert.equal(original.at(-3).page,child.id)
+})
+
+test('a closed toggle keeps its identity before pasted headings or tables',()=>{
+  const toggle={id:'t',type:'toggle',closed:true,depth:1,columns:'g',side:1}
+  for(const first of [{type:'h2',html:'heading'},{type:'table',cells:[['1','2']]}]){
+    const next=splicePastedBlocks(toggle,'a','b',[first,{type:'text',html:'tail',depth:1}],['text','toggle','h2'])
+    assert.deepEqual(next[0],{...toggle,html:'a'})
+    assert.equal(next[1].type,first.type)
+    assert.equal(next[1].depth,1)
+    assert.equal(next[2].html,'tailb')
+    assert.ok(next.every(x=>x.columns==='g'&&x.side===1))
+  }
+})
+
+test('copying a database keeps templates, children, filters, mentions and relations in the correct database',()=>{
+  const doc=workspace(),p=newPage('Tasks')
+  doc.pages[p.id]=p
+  const src=createDB(doc,p),db=doc.dbs[src.db]
+  p.blocks=[src]
+  const people=createDB(doc,p),peopleDB=doc.dbs[people.db]
+  const person=row(doc,peopleDB,'Owner')
+  db.subitems=true
+  const own=col('relation','Task',120,{target:db.id})
+  const outside=col('relation','Owner',120,{target:peopleDB.id,mirror:'backlink'})
+  db.columns.push(own,outside)
+  const parent=row(doc,db,'Parent')
+  row(doc,db,'Child',{[own.id]:[parent.id],[outside.id]:[person.id]},{parent:parent.id})
+  const removed=row(doc,db,'Removed')
+  row(doc,db,'Hidden',{}, {parent:removed.id})
+  trashPage(doc,removed)
+  db.default=row(doc,db,'Template',{}, {template:true}).id
+  src.views[0].filters=[{filters:[{col:own.id,op:'contains',value:parent.id}]}]
+  const anchor='<a href="#/'+parent.id+'" data-ref="'+parent.id+'">Parent</a>'
+  const remote='<a href="https://example.invalid/#/'+parent.id+'">External</a>'
+  p.blocks.push({id:'txt',type:'text',html:anchor+remote},{id:'table',type:'table',cells:[[anchor]]})
+  const copied=copyPage(doc,p)
+  const copy=doc.dbs[copied.blocks[0].db]
+  assert.equal(copy.order.length,2)
+  assert.equal(copy.default,copy.templates[0])
+  assert.notEqual(copy.default,db.default)
+  const [newParent,newChild]=copy.order
+  assert.equal(doc.pages[newChild].parent,newParent)
+  assert.deepEqual(doc.pages[newChild].props[own.id],[newParent])
+  assert.deepEqual(doc.pages[newChild].props[outside.id],[person.id])
+  assert.equal(column(copy,outside.id).mirror,undefined)
+  assert.equal(outside.mirror,'backlink')
+  assert.equal(copied.blocks[0].views[0].filters[0].filters[0].value,newParent)
+  assert.equal(copied.blocks[1].html,anchor.replaceAll(parent.id,newParent)+remote)
+  assert.equal(copied.blocks[2].cells[0][0],anchor.replaceAll(parent.id,newParent))
+  assert.equal(p.blocks[1].html,anchor+remote)
+})

@@ -4,7 +4,7 @@ import {query, visibleCols, groupBy, groupByNested, column, cell, display, calcu
 import {getFormulaGraph} from './formula.js'
 import {$, $$, h, div, span, append, icon, btn, ib, item, label, line, note, pop, pos, dismiss, hasPop, checkbox, pref, L, toast, copyText, stop, dragResize, fail, rebindMenu, input} from './ui.js'
 import {cellContent, editCell, columnMenu, chooseColumnType, viewChange, typeIcon, calcMenu, aggLabel, formatNumber, rowProperties, fileDrop, uniqueName} from './properties.js'
-import {toolbar, settings, setupViews, openSource} from './views.js'
+import {toolbar, settings, setupViews, openSource, renderRules} from './views.js'
 import {renderLayout, groupLabel, destroyLayout} from './layouts.js'
 import {sendFiles} from './media.js'
 import {viewBefore, viewAfter, touchMove, markEdge, animateUI, moving} from './motion.js'
@@ -216,7 +216,7 @@ function addRow(ctx, options = {}) {
   const seed = seedForView(S.doc, db, filteredView(ctx), options.group, options.day);
   let p;
   viewChange(ctx, () => {
-    if (template && !template.trash) {
+    if (template?.template && !template.trash && template.db === db.id && db.templates.includes(template.id)) {
       p = copyPage(S.doc, template, { title: "", template: false, locked: false, props: { ...clone(template.props), ...seed, ...options.props } });
     } else p = row(S.doc, db, options.title || "", { ...seed, ...options.props });
     const parent = options.parent || (options.after && S.doc.pages[options.after.parent]?.db === db.id ? S.doc.pages[options.after.parent] : null);
@@ -256,6 +256,23 @@ function getDrawnIndex(ctx, rowId) {
   if (ctx.drawnIndex?.has(rowId)) return ctx.drawnIndex.get(rowId);
   return ctx.drawn.findIndex((p) => p.id === rowId);
 }
+function reconcileRange(sel, active, previous, rows, cols, rowIndex) {
+  if (!active) {
+    sel.clear();
+    return null;
+  }
+  const row2 = rowIndex.get(active.p), col2 = cols.findIndex((c) => c.id === active.c);
+  if (row2 === void 0 || col2 < 0) {
+    sel.clear();
+    return null;
+  }
+  const sameOrder = (a, b) => a.length === b.length && a.every((x, i) => x.id === b[i].id);
+  if (!previous || !sel.isActive(row2, col2) || !sameOrder(previous.rows, rows) || !sameOrder(previous.cols, cols)) {
+    sel.selectSingle(row2, col2);
+    return { block: active.block, p: active.p, c: active.c };
+  }
+  return active;
+}
 function bounds(ctx) {
   const sel = selectionFor(ctx.b.id);
   const rect = sel.primaryRange();
@@ -290,7 +307,7 @@ function attachFillHandle(el, ctx) {
     stop(e);
     const rect = selectionFor(ctx.b.id).primaryRange();
     if (!rect) return;
-    fillDrag = { block: ctx.b.id, source: { ...rect }, target: { ...rect }, axis: null, alt: e.altKey };
+    fillDrag = { block: ctx.b.id, drawn: ctx.drawn, cols: ctx.cols, source: { ...rect }, target: { ...rect }, axis: null, alt: e.altKey };
   };
   el.append(handle);
 }
@@ -339,7 +356,7 @@ function activateCell(el, focus = true, extend = false, addNewRange = false) {
 }
 function applyFillDrag(drag, altKey) {
   const ctx = contexts.get(drag.block);
-  if (!ctx || ctx.locked) return;
+  if (!ctx || ctx.locked || ctx.drawn !== drag.drawn || ctx.cols !== drag.cols) return;
   const s = drag.source, t = drag.target;
   const sameRect = s.top === t.top && s.bottom === t.bottom && s.left === t.left && s.right === t.right;
   if (sameRect) return;
@@ -383,12 +400,11 @@ function applyFillDrag(drag, altKey) {
         }
       }
     }
+    const sel = selectionFor(ctx.b.id);
+    sel.ranges = [{ ...t }];
+    sel.anchor = { row: t.top, col: t.left };
   }, L("\u586B\u5145\u5355\u5143\u683C", "Fill cells"));
-  const sel = selectionFor(ctx.b.id);
-  sel.ranges = [{ ...t }];
-  sel.anchor = { row: t.top, col: t.left };
-  sel.active = { row: t.bottom, col: t.right };
-  syncSelectionDOM(ctx);
+  syncSelectionDOM(contexts.get(drag.block));
   toast(L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), L("\u64A4\u9500", "Undo"), () => undo());
 }
 function stepCell(ctx, p, c, dy, dx, extend = false) {
@@ -415,7 +431,7 @@ function stepCell(ctx, p, c, dy, dx, extend = false) {
   }
 }
 function pasteGrid(ctx, p, c, text) {
-  if (ctx.locked || p.locked) return;
+  if (ctx.locked) return;
   let data;
   try {
     data = parseDelimited(text, "	");
@@ -424,12 +440,16 @@ function pasteGrid(ctx, p, c, text) {
     return;
   }
   if (!data.length) return;
-  const records = ctx.v.group || ctx.db.subitems ? ctx.drawn : ctx.rows;
-  const start = records.indexOf(p), left = ctx.cols.indexOf(c);
+  const records = ctx.drawn;
+  const sel = selectionFor(ctx.b.id);
+  const [x1, x2, y1, y2] = bounds(ctx);
+  const hasMulti = x1 >= 0 && y1 >= 0 && (sel.ranges.length > 1 || x1 !== x2 || y1 !== y2);
+  if (!hasMulti && p.locked) return;
+  const start = hasMulti ? y1 : getDrawnIndex(ctx, p.id);
+  const left = hasMulti ? x1 : ctx.cols.findIndex((prop) => prop.id === c.id);
   if (start < 0 || left < 0) return;
   let cols = [...ctx.cols];
-  const required = Math.max(...data.map((a) => a.length)) + left;
-  const area = S.cell?.anchor && S.cell.block === ctx.b.id ? bounds(ctx) : null;
+  const required = data.reduce((width2, r) => Math.max(width2, r.length), 0) + left;
   viewChange(ctx, () => {
     const write = (record, prop, txt) => {
       if (!record || !prop || readOnly.includes(prop.type) || prop.type === "file" || record.locked || S.team?.columnLocked(ctx, prop)) return;
@@ -437,13 +457,8 @@ function pasteGrid(ctx, p, c, text) {
       if (prop.type === "number" && txt.trim() && v === "") return;
       setCell(S.doc, record, prop, v);
     };
-    const selCoords = selectionFor(ctx.b.id).allSelectedCells();
-    if (data.length === 1 && data[0].length === 1 && (selCoords.length > 1 || area)) {
-      if (selCoords.length > 1) {
-        for (const { row: y, col: x } of selCoords) write(ctx.drawn[y], cols[x], data[0][0]);
-      } else if (area) {
-        for (let y = area[2]; y <= area[3]; y++) for (let x = area[0]; x <= area[1]; x++) write(ctx.drawn[y], cols[x], data[0][0]);
-      }
+    if (hasMulti && data.length === 1 && data[0].length === 1) {
+      visitSelected(ctx, null, (record, prop) => write(record, prop, data[0][0]));
       return;
     }
     while (!ctx.configLocked && cols.length < required) {
@@ -459,22 +474,21 @@ function pasteGrid(ctx, p, c, text) {
   }, L("\u7C98\u8D34\u8868\u683C", "Paste cells"));
   toast(L("\u5DF2\u7C98\u8D34 ", "Pasted ") + data.length + L(" \u884C", " rows"), L("\u64A4\u9500", "Undo"), () => undo());
 }
-function clearCells(ctx) {
-  if (!S.cell || ctx.locked) return;
-  const sel = selectionFor(ctx.b.id);
-  const coords = sel.ranges.length ? sel.allSelectedCells() : [];
-  if (!coords.length) {
-    const [left, right, top, bottom] = bounds(ctx);
-    if (left < 0 || top < 0) return;
-    for (let y = top; y <= bottom; y++) for (let x = left; x <= right; x++) coords.push({ row: y, col: x });
+function visitSelected(ctx, rect, visit) {
+  if (!rect && selections.get(ctx.b.id)?.ranges.length > 1) {
+    for (const { row: y, col: x } of selectionFor(ctx.b.id).allSelectedCells()) visit(ctx.drawn[y], ctx.cols[x]);
+    return;
   }
-  viewChange(ctx, () => {
-    for (const { row: y, col: x } of coords) {
-      const p = ctx.drawn[y], c = ctx.cols[x];
-      if (!p || p.locked || !c || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) continue;
-      setCell(S.doc, p, c, ["person", "relation", "multi", "file"].includes(c.type) ? [] : c.type === "check" ? false : "");
-    }
-  }, L("\u6E05\u7A7A\u5355\u5143\u683C", "Clear cells"));
+  const [left, right, top, bottom] = rect || bounds(ctx);
+  if (left < 0 || top < 0 || right >= ctx.cols.length || bottom >= ctx.drawn.length) return;
+  for (let y = top; y <= bottom; y++) for (let x = left; x <= right; x++) visit(ctx.drawn[y], ctx.cols[x]);
+}
+function clearCells(ctx, rect = null) {
+  if (S.cell?.block !== ctx.b.id || ctx.locked || contexts.get(ctx.b.id) !== ctx) return;
+  viewChange(ctx, () => visitSelected(ctx, rect, (p, c) => {
+    if (!p || p.locked || !c || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) return;
+    setCell(S.doc, p, c, ["person", "relation", "multi", "file"].includes(c.type) ? [] : c.type === "check" ? false : "");
+  }), L("\u6E05\u7A7A\u5355\u5143\u683C", "Clear cells"));
 }
 function keydown(e, ctx, p, c, el) {
   if (e.isComposing || e.target !== el) return;
@@ -665,7 +679,7 @@ function makeCellNode(ctx, p, c, x, tree, metrics, drawnIdx) {
     if (e.target === el && !e.relatedTarget?.closest?.("#pop") && !el.classList.contains("focused") && !live.shiftSelecting) activateCell(el, false);
   };
   el.onpointerdown = (e) => {
-    if (e.shiftKey) e.preventDefault();
+    if (e.shiftKey || e.ctrlKey || e.metaKey) e.preventDefault();
     if (e.pointerType === "mouse" && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.target.closest("input,button,a")) {
       rangeDrag = { el, block: ctx.b.id, x: e.clientX, y: e.clientY, moved: false };
     }
@@ -812,6 +826,7 @@ class VirtualTableController {
   virtualizer;
   flatItems;
   rowIdToFlat;
+  axes;
   heightCache;
   pendingMeasurements;
   observedContents;
@@ -844,6 +859,7 @@ class VirtualTableController {
     this.virtualizer = new AdaptiveVirtualizer(5, 14);
     this.flatItems = [];
     this.rowIdToFlat = /* @__PURE__ */ new Map();
+    this.axes = null;
     this.heightCache = /* @__PURE__ */ new Map();
     this.pendingMeasurements = /* @__PURE__ */ new Map();
     this.observedContents = /* @__PURE__ */ new Map();
@@ -1056,8 +1072,10 @@ class VirtualTableController {
     ctx.drawnIndex = drawnIndex;
     this.flatItems = items;
     this.rowIdToFlat = rowIdToFlat;
-    selectionFor(ctx.b.id).clampToBounds(drawn.length, ctx.cols.length);
-    if (S.cell?.block === ctx.b.id && !drawnIndex.has(S.cell.p)) S.cell = null;
+    const active = S.cell?.block === ctx.b.id ? S.cell : null;
+    const cursor = reconcileRange(selectionFor(ctx.b.id), active, this.axes, drawn, ctx.cols, drawnIndex);
+    if (active) S.cell = cursor;
+    this.axes = { rows: drawn, cols: ctx.cols };
     const baseH = baseRowHeight(ctx);
     const heights = new Int32Array(items.length);
     for (let i = 0; i < items.length; i++) {
@@ -2005,8 +2023,15 @@ function refreshOneDatabase(id, hint = null) {
       contexts.set(blockId, nextCtx);
       const oldBar = $(":scope > .db-toolbar", root);
       const oldTitle = $(":scope > .db-title-row", root);
-      const activeInBar = oldBar?.contains(document.activeElement) || oldTitle?.contains(document.activeElement);
-      if (!activeInBar && (!editingCell || editingCell.block !== blockId)) {
+      const active = document.activeElement;
+      const search = oldBar && $(".db-search input", oldBar);
+      const editingTitle = active?.matches(".db-title") && (oldTitle?.contains(active) || oldBar?.contains(active));
+      const sameFields = !!search === (S.query[b.id] != null);
+      const sameView = ["p", "b", "v", "db", "filterUser", "access", "configLocked"].every((key) => prevCtx[key] === nextCtx[key]);
+      const keepInput = sameView && sameFields && (editingTitle || search && search === active);
+      if (keepInput && oldBar) {
+        renderRules(nextCtx, oldBar);
+      } else if (!sameFields || !editingCell || editingCell.block !== blockId) {
         const hadSingle = root.classList.contains("single-toolbar");
         oldTitle?.remove();
         const heading = databaseHeading(nextCtx);
@@ -2090,9 +2115,11 @@ function setupDB() {
       const drag = fillDrag;
       fillDrag = null;
       $$(".db-cell.in-fill-preview").forEach((x) => x.classList.remove("in-fill-preview"));
-      applyFillDrag(drag, !!e?.altKey);
-      ignoreNextClick = true;
-      setTimeout(() => ignoreNextClick = false, 0);
+      if (e.type !== "pointercancel") {
+        applyFillDrag(drag, !!e.altKey);
+        ignoreNextClick = true;
+        setTimeout(() => ignoreNextClick = false, 0);
+      }
     }
     if (rangeDrag?.moved) {
       ignoreNextClick = true;
@@ -2129,6 +2156,10 @@ function setupDB() {
           controllers.delete(id);
         }
       }
+      for (const id of [...selections.keys()]) {
+        if (id !== keep) selections.delete(id);
+      }
+      if (S.cell && S.cell.block !== keep) S.cell = null;
       if (!keep) destroyLayout();
       else {
         for (const id of contexts.keys()) if (id !== keep) destroyLayout(id);
@@ -2159,15 +2190,18 @@ function setupDB() {
   }, true);
   function clipboard(e, cut) {
     const el = document.activeElement;
-    if (!S.cell || hasPop() || !el?.classList.contains("db-cell")) return;
+    if (!e.clipboardData || e.defaultPrevented || !S.cell || hasPop() || !el?.classList.contains("db-cell")) return;
+    if (el.closest(".database")?.getAttribute("data-block") !== S.cell.block || el.closest(".db-row")?.getAttribute("data-row") !== S.cell.p || el.getAttribute("data-col") !== S.cell.c) return;
     const ctx = contexts.get(S.cell.block);
     if (!ctx) return;
     const [x1, x2, y1, y2] = bounds(ctx);
-    if (x1 < 0 || y1 < 0) return;
+    if (x1 < 0 || y1 < 0 || x2 >= ctx.cols.length || y2 >= ctx.drawn.length) return;
     const values = ctx.drawn.slice(y1, y2 + 1).map((p) => ctx.cols.slice(x1, x2 + 1).map((c) => display(S.doc, p, c)));
     stop(e);
     e.clipboardData.setData("text/plain", delimited(values, "	"));
-    if (cut) clearCells(ctx);
+    const multiple = selectionFor(ctx.b.id).ranges.length > 1;
+    if (cut) clearCells(ctx, [x1, x2, y1, y2]);
+    if (multiple) toast(L("\u4EC5\u590D\u5236\u6700\u540E\u4E00\u4E2A\u9009\u533A\uFF0C\u5176\u4ED6\u533A\u57DF\u5DF2\u4FDD\u7559", "Only the last range was copied. Other cells were left intact."));
   }
   document.addEventListener("copy", (e) => clipboard(e, false));
   document.addEventListener("cut", (e) => clipboard(e, true));
@@ -2186,4 +2220,4 @@ function setupDB() {
     }
   });
 }
-export {addRow, cellScrollLeft, frozenColumns, refreshDatabase, renderDatabase, setupDB}
+export {addRow, cellScrollLeft, frozenColumns, reconcileRange, refreshDatabase, renderDatabase, setupDB}

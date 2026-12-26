@@ -3,7 +3,7 @@ import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,ca
 import {getFormulaGraph} from './formula.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
 import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uniqueName} from './properties.js'
-import {toolbar,settings,setupViews,openSource} from './views.js'
+import {toolbar,settings,setupViews,openSource,renderRules} from './views.js'
 import {renderLayout,groupLabel,destroyLayout} from './layouts.js'
 import {sendFiles} from './media.js'
 import {viewBefore,viewAfter,touchMove,markEdge,animateUI,moving} from './motion.js'
@@ -191,7 +191,7 @@ export function addRow(ctx,options: any = {}){
   const seed=seedForView(S.doc,db,filteredView(ctx),options.group,options.day)
   let p
   viewChange(ctx,()=>{
-    if(template&&!template.trash){
+    if(template?.template&&!template.trash&&template.db===db.id&&db.templates.includes(template.id)){
       p=copyPage(S.doc,template,{title:'',template:false,locked:false,props:{...clone(template.props),...seed,...options.props}})
     }else p=row(S.doc,db,options.title||'',{...seed,...options.props})
     const parent=options.parent||(options.after&&S.doc.pages[options.after.parent]?.db===db.id?S.doc.pages[options.after.parent]:null)
@@ -223,6 +223,19 @@ function findCell(id,r,c){return mounted(id)?.querySelector('.db-row[data-row="'
 function getDrawnIndex(ctx,rowId){
   if(ctx.drawnIndex?.has(rowId))return ctx.drawnIndex.get(rowId)
   return ctx.drawn.findIndex(p=>p.id===rowId)
+}
+// Numeric ranges are meaningful only in the view and order they came from.
+// A redraw may retain the same record, but move it to a different position.
+export function reconcileRange(sel,active,previous,rows,cols,rowIndex){
+  if(!active){sel.clear();return null}
+  const row=rowIndex.get(active.p),col=cols.findIndex(c=>c.id===active.c)
+  if(row===undefined||col<0){sel.clear();return null}
+  const sameOrder=(a,b)=>a.length===b.length&&a.every((x,i)=>x.id===b[i].id)
+  if(!previous||!sel.isActive(row,col)||!sameOrder(previous.rows,rows)||!sameOrder(previous.cols,cols)){
+    sel.selectSingle(row,col)
+    return {block:active.block,p:active.p,c:active.c}
+  }
+  return active
 }
 function bounds(ctx){
   const sel=selectionFor(ctx.b.id)
@@ -258,7 +271,7 @@ function attachFillHandle(el,ctx){
     stop(e)
     const rect=selectionFor(ctx.b.id).primaryRange()
     if(!rect)return
-    fillDrag={block:ctx.b.id,source:{...rect},target:{...rect},axis:null,alt:e.altKey}
+    fillDrag={block:ctx.b.id,drawn:ctx.drawn,cols:ctx.cols,source:{...rect},target:{...rect},axis:null,alt:e.altKey}
   }
   el.append(handle)
 }
@@ -307,7 +320,8 @@ function activateCell(el,focus=true,extend=false,addNewRange=false){
 }
 function applyFillDrag(drag,altKey){
   const ctx=contexts.get(drag.block)
-  if(!ctx||ctx.locked)return
+  // A history, filter or view refresh can replace the drag's coordinate space.
+  if(!ctx||ctx.locked||ctx.drawn!==drag.drawn||ctx.cols!==drag.cols)return
   const s=drag.source,t=drag.target
   const sameRect=s.top===t.top&&s.bottom===t.bottom&&s.left===t.left&&s.right===t.right
   if(sameRect)return
@@ -351,12 +365,14 @@ function applyFillDrag(drag,altKey){
         }
       }
     }
+    // Publish the expanded range before the redraw. If sorting or filtering
+    // moves its cells, the table can reconcile it against the active ID.
+    // Keep the keyboard cursor on the cell that still owns DOM focus.
+    const sel=selectionFor(ctx.b.id)
+    sel.ranges=[{...t}]
+    sel.anchor={row:t.top,col:t.left}
   },L('填充单元格','Fill cells'))
-  const sel=selectionFor(ctx.b.id)
-  sel.ranges=[{...t}]
-  sel.anchor={row:t.top,col:t.left}
-  sel.active={row:t.bottom,col:t.right}
-  syncSelectionDOM(ctx)
+  syncSelectionDOM(contexts.get(drag.block))
   toast(L('已填充序列','Filled series'),L('撤销','Undo'),()=>undo())
 }
 function stepCell(ctx,p,c,dy,dx,extend=false){
@@ -377,16 +393,20 @@ function stepCell(ctx,p,c,dy,dx,extend=false){
   }
 }
 function pasteGrid(ctx,p,c,text){
-  if(ctx.locked||p.locked)return
+  if(ctx.locked)return
   let data
   try{data=parseDelimited(text,'\t')}catch(e){fail(e);return}
   if(!data.length)return
-  const records=ctx.v.group||ctx.db.subitems?ctx.drawn:ctx.rows
-  const start=records.indexOf(p),left=ctx.cols.indexOf(c)
+  const records=ctx.drawn
+  const sel=selectionFor(ctx.b.id)
+  const [x1,x2,y1,y2]=bounds(ctx)
+  const hasMulti=x1>=0&&y1>=0&&(sel.ranges.length>1||x1!==x2||y1!==y2)
+  if(!hasMulti&&p.locked)return
+  const start=hasMulti?y1:getDrawnIndex(ctx,p.id)
+  const left=hasMulti?x1:ctx.cols.findIndex(prop=>prop.id===c.id)
   if(start<0||left<0)return
   let cols=[...ctx.cols]
-  const required=Math.max(...data.map(a=>a.length))+left
-  const area=S.cell?.anchor&&S.cell.block===ctx.b.id?bounds(ctx):null
+  const required=data.reduce((width,r)=>Math.max(width,r.length),0)+left
   viewChange(ctx,()=>{
     const write=(record,prop,txt)=>{
       if(!record||!prop||readOnly.includes(prop.type)||prop.type==='file'||record.locked||S.team?.columnLocked(ctx,prop))return
@@ -394,13 +414,8 @@ function pasteGrid(ctx,p,c,text){
       if(prop.type==='number'&&txt.trim()&&v==='')return
       setCell(S.doc,record,prop,v)
     }
-    const selCoords=selectionFor(ctx.b.id).allSelectedCells()
-    if(data.length===1&&data[0].length===1&&(selCoords.length>1||area)){
-      if(selCoords.length>1){
-        for(const {row:y,col:x} of selCoords)write(ctx.drawn[y],cols[x],data[0][0])
-      }else if(area){
-        for(let y=area[2];y<=area[3];y++)for(let x=area[0];x<=area[1];x++)write(ctx.drawn[y],cols[x],data[0][0])
-      }
+    if(hasMulti&&data.length===1&&data[0].length===1){
+      visitSelected(ctx,null,(record,prop)=>write(record,prop,data[0][0]))
       return
     }
     while(!ctx.configLocked&&cols.length<required){
@@ -415,22 +430,23 @@ function pasteGrid(ctx,p,c,text){
   },L('粘贴表格','Paste cells'))
   toast(L('已粘贴 ','Pasted ')+data.length+L(' 行',' rows'),L('撤销','Undo'),()=>undo())
 }
-function clearCells(ctx){
-  if(!S.cell||ctx.locked)return
-  const sel=selectionFor(ctx.b.id)
-  const coords=sel.ranges.length?sel.allSelectedCells():[]
-  if(!coords.length){
-    const [left,right,top,bottom]=bounds(ctx)
-    if(left<0||top<0)return
-    for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++)coords.push({row:y,col:x})
+// A single rectangle needs no per-cell coordinate array. The selection model
+// deduplicates overlapping multi-area selections for fill and explicit delete.
+function visitSelected(ctx,rect,visit){
+  if(!rect&&selections.get(ctx.b.id)?.ranges.length>1){
+    for(const {row:y,col:x} of selectionFor(ctx.b.id).allSelectedCells())visit(ctx.drawn[y],ctx.cols[x])
+    return
   }
-  viewChange(ctx,()=>{
-    for(const {row:y,col:x} of coords){
-      const p=ctx.drawn[y],c=ctx.cols[x]
-      if(!p||p.locked||!c||readOnly.includes(c.type)||S.team?.columnLocked(ctx,c))continue
-      setCell(S.doc,p,c,['person','relation','multi','file'].includes(c.type)?[]:c.type==='check'?false:'')
-    }
-  },L('清空单元格','Clear cells'))
+  const [left,right,top,bottom]=rect||bounds(ctx)
+  if(left<0||top<0||right>=ctx.cols.length||bottom>=ctx.drawn.length)return
+  for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++)visit(ctx.drawn[y],ctx.cols[x])
+}
+function clearCells(ctx,rect=null){
+  if(S.cell?.block!==ctx.b.id||ctx.locked||contexts.get(ctx.b.id)!==ctx)return
+  viewChange(ctx,()=>visitSelected(ctx,rect,(p,c)=>{
+    if(!p||p.locked||!c||readOnly.includes(c.type)||S.team?.columnLocked(ctx,c))return
+    setCell(S.doc,p,c,['person','relation','multi','file'].includes(c.type)?[]:c.type==='check'?false:'')
+  }),L('清空单元格','Clear cells'))
 }
 function keydown(e,ctx,p,c,el){
   if(e.isComposing||e.target!==el)return
@@ -573,7 +589,7 @@ function makeCellNode(ctx: any, p: any, c: any, x: any, tree?: any, metrics?: an
     if(e.target===el&&!e.relatedTarget?.closest?.('#pop')&&!el.classList.contains('focused')&&!live.shiftSelecting)activateCell(el,false)
   }
   el.onpointerdown=e=>{
-    if(e.shiftKey)e.preventDefault()
+    if(e.shiftKey||e.ctrlKey||e.metaKey)e.preventDefault()
     if(e.pointerType==='mouse'&&e.button===0&&!e.shiftKey&&!e.metaKey&&!e.ctrlKey&&!(e.target as any).closest('input,button,a')){
       rangeDrag={el,block:ctx.b.id,x:e.clientX,y:e.clientY,moved:false}
     }
@@ -711,6 +727,7 @@ class VirtualTableController{
   virtualizer: any
   flatItems: any[]
   rowIdToFlat: Map<any, any>
+  axes: {rows:any[],cols:any[]} | null
   heightCache: Map<any, any>
   pendingMeasurements: Map<any, any>
   observedContents: Map<any, any>
@@ -743,6 +760,7 @@ class VirtualTableController{
     this.virtualizer=new AdaptiveVirtualizer(5,14)
     this.flatItems=[]
     this.rowIdToFlat=new Map()
+    this.axes=null
     this.heightCache=new Map()
     this.pendingMeasurements=new Map()
     this.observedContents=new Map()
@@ -979,8 +997,10 @@ class VirtualTableController{
     ctx.drawnIndex=drawnIndex
     this.flatItems=items
     this.rowIdToFlat=rowIdToFlat
-    selectionFor(ctx.b.id).clampToBounds(drawn.length,ctx.cols.length)
-    if(S.cell?.block===ctx.b.id&&!drawnIndex.has(S.cell.p))S.cell=null
+    const active=S.cell?.block===ctx.b.id?S.cell:null
+    const cursor=reconcileRange(selectionFor(ctx.b.id),active,this.axes,drawn,ctx.cols,drawnIndex)
+    if(active)S.cell=cursor
+    this.axes={rows:drawn,cols:ctx.cols}
 
     const baseH=baseRowHeight(ctx)
     const heights=new Int32Array(items.length)
@@ -1900,8 +1920,17 @@ function refreshOneDatabase(id,hint=null){
       // Refresh toolbar if title/rules changed, without destroying .db-canvas / .db-vscroll
       const oldBar=$(':scope > .db-toolbar',root)
       const oldTitle=$(':scope > .db-title-row',root)
-      const activeInBar=oldBar?.contains(document.activeElement)||oldTitle?.contains(document.activeElement)
-      if(!activeInBar&&(!editingCell||editingCell.block!==blockId)){
+      const active=document.activeElement
+      const search=oldBar&&$('.db-search input',oldBar)
+      const editingTitle=active?.matches('.db-title')&&(oldTitle?.contains(active)||oldBar?.contains(active))
+      // Preserve only the field in use. Buttons must not pin an obsolete
+      // toolbar, and an open/close request must change its structure.
+      const sameFields=!!search===(S.query[b.id]!=null)
+      const sameView=['p','b','v','db','filterUser','access','configLocked'].every(key=>prevCtx[key]===nextCtx[key])
+      const keepInput=sameView&&sameFields&&(editingTitle||search&&search===active)
+      if(keepInput&&oldBar){
+        renderRules(nextCtx,oldBar)
+      }else if(!sameFields||!editingCell||editingCell.block!==blockId){
         const hadSingle=root.classList.contains('single-toolbar')
         oldTitle?.remove()
         const heading=databaseHeading(nextCtx)
@@ -1986,8 +2015,10 @@ export function setupDB(){
     if(fillDrag){
       const drag=fillDrag;fillDrag=null
       $$('.db-cell.in-fill-preview').forEach(x=>x.classList.remove('in-fill-preview'))
-      applyFillDrag(drag,!!e?.altKey)
-      ignoreNextClick=true;setTimeout(()=>ignoreNextClick=false,0)
+      if(e.type!=='pointercancel'){
+        applyFillDrag(drag,!!e.altKey)
+        ignoreNextClick=true;setTimeout(()=>ignoreNextClick=false,0)
+      }
     }
     if(rangeDrag?.moved){ignoreNextClick=true;setTimeout(()=>ignoreNextClick=false,0)}
     rangeDrag=null
@@ -2010,6 +2041,10 @@ export function setupDB(){
       for(const [id,ctrl] of controllers){
         if(id!==keep){ctrl.destroy();controllers.delete(id)}
       }
+      for(const id of [...selections.keys()]){
+        if(id!==keep)selections.delete(id)
+      }
+      if(S.cell&&S.cell.block!==keep)S.cell=null
       if(!keep)destroyLayout()
       else{
         for(const id of contexts.keys())if(id!==keep)destroyLayout(id)
@@ -2032,14 +2067,18 @@ export function setupDB(){
   },true)
   function clipboard(e,cut){
     const el=document.activeElement
-    if(!S.cell||hasPop()||!el?.classList.contains('db-cell'))return
+    if(!e.clipboardData||e.defaultPrevented||!S.cell||hasPop()||!el?.classList.contains('db-cell'))return
+    if(el.closest('.database')?.getAttribute('data-block')!==S.cell.block||
+      el.closest('.db-row')?.getAttribute('data-row')!==S.cell.p||el.getAttribute('data-col')!==S.cell.c)return
     const ctx=contexts.get(S.cell.block)
     if(!ctx)return
     const [x1,x2,y1,y2]=bounds(ctx)
-    if(x1<0||y1<0)return
+    if(x1<0||y1<0||x2>=ctx.cols.length||y2>=ctx.drawn.length)return
     const values=ctx.drawn.slice(y1,y2+1).map(p=>ctx.cols.slice(x1,x2+1).map(c=>display(S.doc,p,c)))
     stop(e);e.clipboardData.setData('text/plain',delimited(values,'\t'))
-    if(cut)clearCells(ctx)
+    const multiple=selectionFor(ctx.b.id).ranges.length>1
+    if(cut)clearCells(ctx,[x1,x2,y1,y2])
+    if(multiple)toast(L('仅复制最后一个选区，其他区域已保留','Only the last range was copied. Other cells were left intact.'))
   }
   document.addEventListener('copy',e=>clipboard(e,false))
   document.addEventListener('cut',e=>clipboard(e,true))

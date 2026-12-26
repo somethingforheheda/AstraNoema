@@ -1,6 +1,6 @@
 // Auto-generated from web/views.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, pageURL} from './state.js'
-import {column, col, types, visibleCols, tagTypes, colors, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters} from './model.js'
+import {column, col, types, visibleCols, tagTypes, colors, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty} from './model.js'
 import {$, $$, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu} from './ui.js'
 import {typeIcon, typeName, viewChange, propertySettings, chooseColumnType} from './properties.js'
 import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters} from './view-filters.js'
@@ -75,6 +75,7 @@ function ruleEditor(db, f, redraw, onChange) {
     f.col = id;
     f.op = operators(next)[0];
     f.value = "";
+    delete f.valueEnd;
     redraw();
   }, "input", { label: L("\u7B5B\u9009\u5C5E\u6027", "Filter property") });
   const op = select(operators(c).map((k) => [k, opText(k, c)]), f.op, (next) => {
@@ -158,7 +159,6 @@ function showRules(ctx, visible) {
   if (visible) animateUI($(".rule-chips", bar), [{ opacity: 0, transform: "translateY(-5px)" }, { opacity: 1, transform: "none" }], 180);
 }
 function currentView(ctx) {
-  if (ctx.root.isConnected) return ctx;
   const live = S.context?.(ctx.b.id);
   return live && ["p", "db", "v", "b", "filterUser", "access"].every((key) => live[key] === ctx[key]) ? live : ctx;
 }
@@ -186,6 +186,7 @@ function applyRules(ctx, next) {
   return true;
 }
 function publishRules(ctx) {
+  ctx = currentView(ctx);
   if (!ctx.personalFilters || !canApply(ctx)) return;
   const state = clone(ctx.personalFilters);
   keepFilters(ctx, null);
@@ -204,7 +205,7 @@ function ruleText(db, f) {
   if (noValue.has(op)) return c.name + " " + opText(op, c);
   if (op === "between") {
     const leaf = f.filters ? f.filters[0] : f;
-    return c.name + " " + opText("between", c) + " " + (leaf.value || "\u2026") + " \u2013 " + (leaf.valueEnd || "\u2026");
+    return c.name + " " + opText("between", c) + " " + (empty(leaf.value) ? "\u2026" : leaf.value) + " \u2013 " + (empty(leaf.valueEnd) ? "\u2026" : leaf.valueEnd);
   }
   const desc = names.join(L("\u3001", ", "));
   return c.name + (op === "eq" || op === "contains" && (tagTypes.includes(c.type) || c.type === "person") ? " \xB7 " : " " + opText(op, c) + " ") + desc;
@@ -246,6 +247,7 @@ function filtersMenu(ctx, target) {
   ], { width: 302, align: "right", sheet: true });
 }
 function toggleFilters(ctx, target) {
+  ctx = currentView(ctx);
   if (ctx.configLocked) return;
   const hasRules = filteredView(ctx).filters.length || ctx.personalFilters;
   if (!hasRules && !filteredView(ctx).sorts.length) {
@@ -303,8 +305,9 @@ function renderRules(ctx, bar) {
       controls.push(div(
         "filter-save-actions",
         btn(null, L("\u91CD\u7F6E", "Reset"), () => {
-          keepFilters(ctx, null);
-          refreshResults(ctx);
+          const live = currentView(ctx);
+          keepFilters(live, null);
+          refreshResults(live);
         }, "btn small filter-reset", L("\u6062\u590D\u5DF2\u4FDD\u5B58\u7684\u7B5B\u9009\u548C\u6392\u5E8F", "Restore saved filters and sorts")),
         btn(null, L("\u4E3A\u6240\u6709\u4EBA\u4FDD\u5B58", "Save for everyone"), () => publishRules(ctx), "btn small filter-publish", L("\u5F53\u524D\u4EC5\u5BF9\u4F60\u751F\u6548\uFF0C\u70B9\u51FB\u540E\u66F4\u65B0\u5171\u4EAB\u89C6\u56FE", "Only you see these changes until you save"))
       ));
@@ -417,6 +420,7 @@ function quickFilter(ctx, target, c, index) {
     options.hidden = !options.hidden;
     more.setAttribute("aria-expanded", String(!options.hidden));
     body.hidden = !options.hidden;
+    $(".current", box)?.classList.remove("current");
     box.reposition();
   }, "tiny", 16);
   more.setAttribute("aria-expanded", "false");
@@ -424,7 +428,7 @@ function quickFilter(ctx, target, c, index) {
     "quick-options",
     item("filter", L("\u6DFB\u52A0\u5230\u9AD8\u7EA7\u7B5B\u9009", "Add to advanced filter"), () => {
       const entry = rule();
-      const group = entry?.filters ? { logic: entry.logic, filters: entry.filters } : { logic: "and", filters: [entry] };
+      const group = entry ? entry.filters ? { logic: entry.logic, filters: entry.filters } : { logic: "and", filters: [entry] } : { logic: "and", filters: [{ col: c.id, op: draft.op, value: "" }] };
       advancedFilters(ctx, r, null, "filters", false, next(group));
     }),
     item("trash", L("\u5220\u9664\u7B5B\u9009", "Delete filter"), () => applyRules(ctx, next(null)))
@@ -1218,6 +1222,11 @@ function toolbar(ctx, inlineTitle = null) {
       searchSessionFor(b.id).cancel();
       delete S.query[b.id];
       S.render("db:" + db.id);
+      queueMicrotask(() => {
+        const root = S.context?.(b.id)?.root;
+        if (root?.isConnected && (document.activeElement === document.body || root.contains(document.activeElement)))
+          $(".db-toolbar .search-action", root)?.focus({ preventScroll: true });
+      });
     };
     const field2 = input(S.query[b.id], L("\u641C\u7D22\u2026", "Search\u2026"), (txt) => {
       S.query[b.id] = txt;
@@ -1277,4 +1286,4 @@ function toolbar(ctx, inlineTitle = null) {
 function setupViews() {
   Object.assign(S, { filters, sorts, applySorts: (ctx, sorts2) => applyRules(ctx, { sorts: sorts2 }), groups, properties, viewSettings: settings, addView: (ctx, t) => layoutsMenu(ctx, t, true) });
 }
-export {filters, newOptions, openSource, settings, setupViews, sorts, toolbar}
+export {filters, newOptions, openSource, renderRules, settings, setupViews, sorts, toolbar}

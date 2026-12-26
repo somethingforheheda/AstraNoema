@@ -2,6 +2,7 @@ export function queryDatabase(...args: any[]): any[]
 export function groupRows(...args: any[]): any[]
 export function groupRowsNested(...args: any[]): any[]
 export function aggregateValues(...args: any[]): any
+export function activeFilterNodes(rules?: any[]): any[]
 export function evaluateFilterMatch(...args: any[]): boolean
 export function getTableIndex(db: any): any
 export function invalidateDatabaseIndex(db?: any): void

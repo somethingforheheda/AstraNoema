@@ -1,7 +1,7 @@
 import type {NotebookDoc,Page,Database} from './types.js'
 import {compileFormula,executeBytecode,pageReference,getFormulaGraph,getCachedComputed,setCachedComputed,invalidateFormulaRecord,invalidateFormulaDatabase,invalidateCrossDatabaseDependents} from './formula.js'
 import {spanIndex} from './cells.js'
-import {queryDatabase,groupRows,groupRowsNested,aggregateValues,evaluateFilterMatch,getTableIndex,invalidateDatabaseIndex,invalidateRecordIndex} from './db-query.js'
+import {activeFilterNodes,UNARY_FILTERS,queryDatabase,groupRows,groupRowsNested,aggregateValues,evaluateFilterMatch,getTableIndex,invalidateDatabaseIndex,invalidateRecordIndex} from './db-query.js'
 
 export const uid=()=>[...crypto.getRandomValues(new Uint32Array(3))].map(n=>n.toString(36)).join('')
 export const clone=v=>v===undefined?undefined:structuredClone(v)
@@ -165,7 +165,6 @@ export function movePage(doc: any, p: any, to: any, before: any = null): any {
   }
   return true
 }
-// A selected root covers the following run of deeper blocks, including hidden ones.
 export function canMergeBlocks(a: any, b: any, richTypes: string[]): boolean {
   if(!a||!b)return false
   if(!richTypes.includes(a.type)||!richTypes.includes(b.type))return false
@@ -174,17 +173,19 @@ export function canMergeBlocks(a: any, b: any, richTypes: string[]): boolean {
   if(a.columns&&(a.side||0)!==(b.side||0))return false
   return true
 }
-export function normalizeColumnGroups(blocks: any[]): void {
+export function normalizeColumnGroups(blocks: any[],ratios: Map<string,number>=new Map()): void {
   const groups=new Map<string, any[]>()
   for(const b of blocks){
     if(b?.columns){
       let list=groups.get(b.columns)
       if(!list){list=[];groups.set(b.columns,list)}
+      if(Number.isFinite(b.columnRatio)&&!ratios.has(b.columns))ratios.set(b.columns,b.columnRatio)
       list.push(b)
     }
   }
-  for(const list of groups.values()){
+  for(const [id,list] of groups){
     const sides=[...new Set(list.map(x=>x.side||0))].sort((a,b)=>a-b)
+    if(sides.length===2&&ratios.has(id))list[0].columnRatio=ratios.get(id)
     if(sides.length<=1){
       for(const x of list){delete x.columns;delete x.side;delete x.columnRatio}
     }else if(sides.some((s,i)=>s!==i)){
@@ -193,40 +194,130 @@ export function normalizeColumnGroups(blocks: any[]): void {
     }
   }
 }
-export function shiftBlockSubtree(blocks: any[], index: number, direction: -1 | 1): boolean {
-  if(index<0||index>=blocks.length)return false
-  const b=blocks[index],baseDepth=b.depth||0
-  let end=index+1
-  while(end<blocks.length&&(blocks[end].depth||0)>baseDepth)end++
-  const run=blocks.slice(index,end)
-  const sameSlot=(x: any)=>!!x&&(x.columns||'')===(b.columns||'')&&(!b.columns||(x.side||0)===(b.side||0))
-  if(direction===1){
-    const nextIdx=index+run.length
-    if(nextIdx>=blocks.length||!sameSlot(blocks[nextIdx]))return false
-    const nextDepth=blocks[nextIdx].depth||0
-    let nextEnd=nextIdx+1
-    while(nextEnd<blocks.length&&(blocks[nextEnd].depth||0)>nextDepth&&sameSlot(blocks[nextEnd]))nextEnd++
-    const jump=nextEnd-nextIdx
-    blocks.splice(index,run.length)
-    blocks.splice(index+jump,0,...run)
-    return true
+export const sameBlockSlot=(a:any,b:any)=>!!a&&!!b&&(a.columns||'')===(b.columns||'')&&(!a.columns||(a.side||0)===(b.side||0))
+
+export function blockSubtreeEnd(blocks:any[],start:number){
+  const root=blocks[start]
+  if(!root)return start
+  let end=start+1
+  while(end<blocks.length&&sameBlockSlot(root,blocks[end])&&(blocks[end].depth||0)>(root.depth||0))end++
+  return end
+}
+
+export function indentTrees(blocks:any[],tree:any[],by:-1|1):boolean{
+  if(!tree.length)return false
+  const selection=new Set(tree)
+  // A range can start in one column and continue into the next. Validate
+  // every run before moving anything, including descendants at the depth limit.
+  for(let i=0;i<blocks.length;i++){
+    const b=blocks[i]
+    if(!selection.has(b))continue
+    const depth=b.depth||0,prev=blocks[i-1]
+    if(by<0){if(depth===0)return false;continue}
+    if(depth>=8||!sameBlockSlot(b,prev))return false
+    if(!selection.has(prev)&&depth>(prev.depth||0))return false
   }
-  if(index<=0||!sameSlot(blocks[index-1]))return false
-  let prevStart=index-1
-  while(prevStart>0&&(blocks[prevStart].depth||0)>baseDepth&&sameSlot(blocks[prevStart-1]))prevStart--
-  if(!sameSlot(blocks[prevStart]))return false
-  blocks.splice(index,run.length)
-  blocks.splice(prevStart,0,...run)
+  for(const b of tree)b.depth=(b.depth||0)+by
   return true
+}
+
+type MoveUnit={start:number;end:number;depth:number;group:boolean;whole:boolean;touched:boolean;fixed:boolean}
+
+function shiftUnits(blocks:any[],roots:any[],direction:-1|1,wholeGroups:boolean):boolean{
+  const n=blocks.length
+  if(n<2||!roots.length)return false
+  const selected=new Set(roots)
+  const ends=new Uint32Array(n)
+  // Jump over already measured children. Each direct child is visited once.
+  for(let i=n-1;i>=0;i--){
+    const b=blocks[i],depth=b.depth||0
+    let end=i+1
+    while(end<n&&sameBlockSlot(b,blocks[end])&&(blocks[end].depth||0)>depth)end=ends[end]
+    ends[i]=end
+  }
+  // Count covered blocks, including hidden descendants, in each interval.
+  const covered=new Uint32Array(n+1)
+  let until=0
+  for(let i=0;i<n;i++){
+    if(selected.has(blocks[i]))until=Math.max(until,ends[i])
+    covered[i+1]=covered[i]+Number(i<until)
+  }
+  if(!covered[n])return false
+
+  let moved=false
+  const result:any[]=[]
+  function emit(lo:number,hi:number,outer:boolean){
+    const units:MoveUnit[]=[]
+    for(let i=lo;i<hi;){
+      const b=blocks[i],group=outer&&!!b.columns
+      let end=ends[i]
+      if(group)while(end<hi&&blocks[end].columns===b.columns)end++
+      const count=covered[end]-covered[i]
+      // On legacy pages an indented paragraph can begin immediately after
+      // a grid. Keep that boundary in place so it cannot acquire a parent.
+      const fixed=group&&end<n&&!blocks[end].columns&&(blocks[end].depth||0)>0
+      units.push({start:i,end,depth:group?0:(b.depth||0),group,
+        whole:count===end-i&&(!group||wholeGroups),touched:count>0,fixed})
+      i=end
+    }
+    // Swap only siblings. A partially selected neighbor cannot be crossed:
+    // that would reverse the relative order of selected descendants.
+    for(let i=direction<0?1:units.length-2;i>=0&&i<units.length;i-=direction){
+      const a=units[i],b=units[i+direction]
+      if(!a.whole||b.touched||a.fixed||b.fixed||a.depth!==b.depth)continue
+      units[i]=b
+      units[i+direction]=a
+      moved=true
+    }
+    for(const u of units){
+      if(!u.touched||u.whole){
+        for(let i=u.start;i<u.end;i++)result.push(blocks[i])
+      }else if(u.group){
+        for(let i=u.start;i<u.end;){
+          let end=i+1
+          while(end<u.end&&sameBlockSlot(blocks[i],blocks[end]))end++
+          emit(i,end,false)
+          i=end
+        }
+      }else{
+        result.push(blocks[u.start])
+        emit(u.start+1,u.end,false)
+      }
+    }
+  }
+  emit(0,n,true)
+  // Commit only the complete permutation. Avoid variadic splice limits.
+  if(!moved||result.length!==n)return false
+  for(let i=0;i<n;i++)blocks[i]=result[i]
+  return true
+}
+
+export function shiftBlockSubtree(blocks:any[],index:number,direction:-1|1):boolean{
+  if(!Number.isInteger(index)||index<0||index>=blocks.length)return false
+  return shiftUnits(blocks,[blocks[index]],direction,false)
+}
+export function shiftSelectedBlocks(blocks:any[],roots:any[],direction:-1|1):boolean{
+  return shiftUnits(blocks,roots,direction,true)
 }
 export function splicePastedBlocks(target: any, before: string, after: string, parsed: any[], richTypes: string[]): any[] {
   if(!parsed.length)return []
   const inlineMergeable=(x: any)=>richTypes.includes(x.type)&&x.type!=='code'
   const out=[...parsed]
   let keptPrefix=false
-  if(inlineMergeable(out[0])){
+  const toggle=target.type==='toggle'
+  if(toggle){
+    // A heading or divider starts a new block. Keep the toggle and its existing children.
+    const head={...target,html:before}
+    if(out[0].type==='text')head.html+=out.shift().html||''
+    out.unshift(head)
+    keptPrefix=true
+  }else if(inlineMergeable(out[0])){
     out[0].html=before+(out[0].html||'')
-    if(out[0].type==='text'&&target.type!=='text')out[0].type=target.type
+    if(out[0].type==='text'&&target.type!=='text'){
+      out[0].type=target.type
+      if(target.type==='todo'&&target.checked)out[0].checked=true
+      if(target.type==='callout'&&target.emoji)out[0].emoji=target.emoji
+    }
     out[0].id=target.id
   }else if(before){
     out.unshift({...target,html:before})
@@ -239,9 +330,12 @@ export function splicePastedBlocks(target: any, before: string, after: string, p
     if(inlineMergeable(last))last.html=(last.html||'')+after
     else out.push(block('text',after))
   }
+  // Rebase the first inserted row as a sibling of a closed toggle or a child of an open one.
+  const base=(target.depth||0)+Number(toggle&&!target.closed)
+  const indent=toggle?(out[1]?.depth||0):0
   for(let i=0;i<out.length;i++){
     const x=out[i]
-    if(!(keptPrefix&&i===0))x.depth=clamp((x.depth||0)+(target.depth||0),0,8)
+    if(!(keptPrefix&&i===0))x.depth=clamp(base+Math.max(0,(x.depth||0)-indent),0,8)
     if(target.columns){x.columns=target.columns;x.side=target.side}
   }
   return out
@@ -290,14 +384,16 @@ export function pageSearchText(doc: any, p: any): string {
   if(p.db)fields.push(...(doc.dbs[p.db]?.columns||[]).map((c: any)=>display(doc,p,c)))
   return fields.join(' ').replace(/\s+/g,' ').trim()
 }
+// Selected roots include hidden children in their own column only.
 export function blockTrees(blocks,roots){
   const selected=new Set(roots)
-  let depth=null
+  let anchor=null,depth=null
   return blocks.filter(b=>{
     const level=b.depth||0
-    if(depth!==null&&level>depth)return true
-    depth=selected.has(b)?level:null
-    return depth!==null
+    if(depth!==null&&level>depth&&sameBlockSlot(anchor,b))return true
+    if(selected.has(b)){anchor=b;depth=level;return true}
+    anchor=null;depth=null
+    return false
   })
 }
 
@@ -435,8 +531,10 @@ export function purgeDatabase(doc: NotebookDoc, db: any): void {
   }
   delete doc.dbs[db.id]
 }
-export function copyPage(doc: NotebookDoc, source: any, extra: any = {}, withChildren: any = true): any {
-  const mapping=new Map(),dbmap=new Map(),made=[]
+// Copy one graph per action so references between multiple selected roots,
+// views, records and their children resolve within the same copy.
+function copyGraph(doc: NotebookDoc, withChildren: boolean){
+  const mapping=new Map(),dbmap=new Map(),copiedDbs=new Set(),made=[]
   function copy(original,override){
     const p={...clone(original),id:uid(),updated:Date.now(),created:Date.now(),...override}
     delete p.trash
@@ -450,41 +548,156 @@ export function copyPage(doc: NotebookDoc, source: any, extra: any = {}, withChi
         for(const child of nested)copy(child,{parent:p.id})
       }
     }
-    for(const b of p.blocks){
+    copyContents(original.id,p.id,p.blocks,'')
+    return p
+  }
+  function copyContents(sourceId,parent,blocks,suffix){
+    for(const b of blocks){
       b.id=uid()
       if(b.type==='page'&&doc.pages[b.page]&&withChildren&&!mapping.has(b.page)){
         const child=doc.pages[b.page]
-        if(child.parent===original.id&&!child.trash)b.page=copy(child,{parent:p.id}).id
+        if(child.parent===sourceId&&!child.trash)b.page=copy(child,{parent}).id
       }
       if(b.type==='database'){
         b.views.forEach(v=>v.id=uid())
         const src=doc.dbs[b.db]
-        if(src&&!b.linked&&src.page===original.id&&!dbmap.has(src.id)){
-          const db={...clone(src),id:uid(),page:p.id,order:[],templates:[],seq:0}
+        if(src&&!b.linked&&src.page===sourceId&&!dbmap.has(src.id)){
+          const db={...clone(src),id:uid(),page:parent,order:[],templates:[],seq:0}
+          if(suffix)db.title+=suffix
+          delete db.removed
           dbmap.set(src.id,db.id);doc.dbs[db.id]=db;b.db=db.id
           for(const id of [...src.order,...src.templates]){
             const r=doc.pages[id]
-            if(r&&!r.trash&&!mapping.has(id))copy(r,{db:db.id,parent:p.id})
+            if(!trashed(doc,r)&&!mapping.has(id))copy(r,{db:db.id,parent})
           }
         }
       }
     }
-    return p
   }
-  const result=copy(source,extra)
-  for(const [old,id] of mapping){
-    const p=doc.pages[old],parent=doc.pages[p.parent]
-    if(p.db&&parent?.db===p.db&&mapping.has(p.parent))doc.pages[id].parent=mapping.get(p.parent)
-  }
-  for(const p of made){
-    for(const b of p.blocks){
+  // Restrict rewriting to local page link attributes. Leave ordinary text,
+  // code, and remote URLs containing the same ID unchanged.
+  const remapLinks=(html:string)=>html.replace(/<a\b[^>]*>/gi,tag=>
+    tag.replace(/(\s(?:href\s*=\s*["']#\/|data-ref\s*=\s*["']))([\w-]+)(?=["'])/gi,
+      (_,prefix,id)=>prefix+(mapping.get(id)||id)))
+  function remap(blocks){
+    for(const b of blocks){
+      if(mapping.size){
+        if(typeof b.html==='string'&&b.html.includes('<'))b.html=remapLinks(b.html)
+        if(b.type==='table'&&Array.isArray(b.cells)){
+          for(const cells of b.cells)if(Array.isArray(cells)){
+            for(let i=0;i<cells.length;i++)if(typeof cells[i]==='string'&&cells[i].includes('<'))cells[i]=remapLinks(cells[i])
+          }
+        }
+      }
       if(mapping.has(b.page))b.page=mapping.get(b.page)
       if(dbmap.has(b.db))b.db=dbmap.get(b.db)
+      if(b.type!=='database'||!copiedDbs.has(b.db))continue
+      const db=doc.dbs[b.db]
+      for(const view of b.views){
+        for(const rule of [...filterLeaves(view.filters||[]),...filterLeaves(view.colors||[])]){
+          const c=column(db,rule.col)
+          if(c?.type!=='relation'||!copiedDbs.has(c.target))continue
+          const mapValue=id=>mapping.get(id)||id
+          rule.value=Array.isArray(rule.value)?rule.value.map(mapValue):mapValue(rule.value)
+        }
+      }
     }
-    for(const c of doc.dbs[p.db]?.columns||[])if(c.type==='relation'&&p.props[c.id])p.props[c.id]=p.props[c.id].map(id=>mapping.get(id)||id)
   }
-  for(const id of dbmap.values())for(const c of doc.dbs[id].columns)if(dbmap.has(c.target))c.target=dbmap.get(c.target)
+  function finish(){
+    for(const [old,id] of mapping){
+      const p=doc.pages[old],parent=doc.pages[p.parent]
+      if(p.db&&parent?.db===p.db&&mapping.has(p.parent))doc.pages[id].parent=mapping.get(p.parent)
+    }
+    for(const id of dbmap.values()){
+      copiedDbs.add(id)
+      const db=doc.dbs[id]
+      if(db.default){
+        const template=mapping.get(db.default)
+        db.default=db.templates.includes(template)?template:''
+      }
+      for(const c of db.columns){
+        if(dbmap.has(c.target))c.target=dbmap.get(c.target)
+        else if(c.type==='relation')delete c.mirror
+      }
+    }
+    for(const p of made){
+      remap(p.blocks)
+      for(const c of doc.dbs[p.db]?.columns||[]){
+        if(c.type!=='relation'||!Array.isArray(p.props[c.id]))continue
+        // A deleted target was skipped. Do not point the new database back into its source.
+        const values=p.props[c.id].map(id=>mapping.get(id)||id)
+        p.props[c.id]=copiedDbs.has(c.target)?values.filter(id=>doc.pages[id]?.db===c.target):values
+      }
+    }
+  }
+  return {copy,copyContents,remap,finish}
+}
+export function copyPage(doc: NotebookDoc, source: any, extra: any = {}, withChildren: any = true): any {
+  const graph=copyGraph(doc,withChildren)
+  const result=graph.copy(source,extra)
+  graph.finish()
   return result
+}
+function partialColumnGroups(blocks,selected){
+  const partial=new Set()
+  for(const b of blocks)if(b.columns&&!selected.has(b))partial.add(b.columns)
+  return partial
+}
+// Insert each partial selection next to its siblings, never under a
+// different parent. A complete grid instead gets a single new group ID.
+export function duplicateTrees(doc:NotebookDoc,page:any,tree:any[],suffix:string){
+  if(!tree.length)return []
+  const selected=new Set(tree),partial=partialColumnGroups(page.blocks,selected)
+  const groups=new Map(),copies=clone(tree)
+  const graph=copyGraph(doc,true)
+  graph.copyContents(page.id,page.id,copies,suffix)
+  graph.finish()
+  graph.remap(copies)
+  const out=[]
+  let anchor=null,first=0,next=0
+  const flush=()=>{
+    while(first<next)out.push(copies[first++])
+    anchor=null
+  }
+  for(const b of page.blocks){
+    const whole=b.columns&&!partial.has(b.columns)
+    if(anchor&&(!selected.has(b)||(whole
+      ?anchor.columns!==b.columns
+      :!sameBlockSlot(anchor,b)||(b.depth||0)<(anchor.depth||0))))flush()
+    out.push(b)
+    if(!selected.has(b))continue
+    if(!anchor)anchor=b
+    if(whole){
+      if(!groups.has(b.columns))groups.set(b.columns,uid())
+      copies[next].columns=groups.get(b.columns)
+    }
+    next++
+  }
+  flush()
+  page.blocks=out
+  return copies
+}
+export function extractTrees(page:any,tree:any[],destination?:any){
+  const selected=new Set(tree),partial=partialColumnGroups(page.blocks,selected)
+  const existing=new Set((destination?.blocks||[]).map(b=>b.columns).filter(Boolean))
+  const remap=new Map()
+  const ratios=new Map<string,number>()
+  let anchor=null
+  for(const b of page.blocks){
+    if(b.columns&&Number.isFinite(b.columnRatio)&&!ratios.has(b.columns))ratios.set(b.columns,b.columnRatio)
+    if(!selected.has(b)){anchor=null;continue}
+    const depth=b.depth||0
+    if(!sameBlockSlot(anchor,b)||depth<=anchor.depth)anchor={columns:b.columns,side:b.side,depth}
+    b.depth=depth-anchor.depth
+    if(partial.has(b.columns)){delete b.columns;delete b.side;delete b.columnRatio}
+    else if(existing.has(b.columns)){
+      if(!remap.has(b.columns))remap.set(b.columns,uid())
+      b.columns=remap.get(b.columns)
+    }
+  }
+  page.blocks=page.blocks.filter(x=>!selected.has(x))
+  normalizeColumnGroups(page.blocks,ratios)
+  if(!page.blocks.length)page.blocks.push(block())
 }
 export function stringify(v){
   if(v==null)return ''
@@ -764,17 +977,8 @@ export function pruneFilters(rules,id){
   }
   return result
 }
-export const unaryFilters=['empty','notEmpty','checked','unchecked','next7','last7','thisWeek','thisMonth','lastMonth']
-export function activeFilters(rules){
-  const result=[]
-  for(const f of rules){
-    if(f.filters){
-      const filters=activeFilters(f.filters)
-      if(filters.length)result.push({...f,filters})
-    }else if(unaryFilters.includes(f.op)||!empty(f.value))result.push(f)
-  }
-  return result
-}
+export const unaryFilters=[...UNARY_FILTERS]
+export const activeFilters=activeFilterNodes
 const queryEvaluator={cell,display,trashed}
 const dirtyEdits=new Map()
 function markDirtyFull(dbId){if(dbId)dirtyEdits.set(dbId,'full')}

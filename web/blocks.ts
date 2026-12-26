@@ -1,5 +1,5 @@
 import {S,change,title,undo} from './state.js'
-import {block,blockTrees,blockRemoval,normalizeColumnGroups,trashPage,trashDatabase,clamp} from './model.js'
+import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,clamp} from './model.js'
 import {$,$$,div,span,btn,ib,line,icon,stop,toast,hasPop,isModal,dismiss,L,copyText,confirmAction,pop} from './ui.js'
 import {caret,plain,textHTML,cleanHTML,saveRange,restoreRange,colorList} from './rich.js'
 import {toMarkdown} from './transfer.js'
@@ -80,39 +80,30 @@ export function removeBlocks(p,roots,focus=false){
 }
 function run(p,items,command){
   if(!items.length||p.database)return release()
-  const start=p.blocks.indexOf(items[0]),last=p.blocks.indexOf(items.at(-1))
+  const tree=blockTrees(p.blocks,items)
+  if(!tree.length)return release()
+  const start=p.blocks.indexOf(tree[0]),last=p.blocks.indexOf(tree.at(-1))
   if(start<0||last<0)return release()
-  if(command==='copy'){copyText(markdown(p,items));return}
+  if(command==='copy'){copyText(markdown(p,tree));return}
   if(p.locked)return
   if(command==='delete')return removeBlocks(p,items)
-  const chosen=new Set(items)
   release()
-  let after
+  let after,chosen=items
   change(title(p),()=>{
     if(command==='duplicate'){
-      const many=S.cloneBlocks(p,items)
-      p.blocks.splice(last+1,0,...many)
-      after=[many[0],many.at(-1)]
+      chosen=duplicateTrees(S.doc,p,tree,L(' 副本',' copy'))
+      after=[chosen[0],chosen.at(-1)]
     }else if(command==='indent'||command==='outdent'){
-      const depth=items[0].depth||0
-      const changeBy=command==='outdent'?depth>0?-1:0:start&&depth<=(p.blocks[start-1].depth||0)?1:0
-      for(const b of items)b.depth=clamp((b.depth||0)+changeBy,0,8)
+      indentTrees(p.blocks,tree,command==='outdent'?-1:1)
       after=[items[0],items.at(-1)]
     }else if(command==='up'||command==='down'){
-      const direction=command==='up'?-1:1
-      for(const item of direction===-1?items:[...items].reverse()){
-        const pos=p.blocks.indexOf(item),near=p.blocks[pos+direction]
-        if(near&&!chosen.has(near)){
-          p.blocks[pos]=near
-          p.blocks[pos+direction]=item
-        }
-      }
+      shiftSelectedBlocks(p.blocks,items,command==='up'?-1:1)
       after=[items[0],items.at(-1)]
     }else if(typeof command==='function'){
       for(const b of items)command(b)
     }
   },true,p)
-  if(after)selectBlocks(p,after[0],after[1],command==='duplicate'?null:items.map(b=>b.id))
+  if(after)selectBlocks(p,after[0],after[1],chosen.map(b=>b.id))
 }
 export function selectBlocks(p,first,last=first,ids=null){
   if(p.database||!first||!last)return
@@ -182,7 +173,11 @@ function editSelection(e){
     stop(e)
     const dir=key==='ArrowDown'?1:-1
     if(mod||e.altKey){run(p,items,dir===1?'down':'up');return}
-    const idx=p.blocks.findIndex(b=>b.id===current.end),next=p.blocks[idx+dir]
+    const visible=new Set(Array.from($$('[data-doc="'+p.id+'"] .block[data-bid]'),el=>el.dataset.bid))
+    let idx=p.blocks.findIndex(b=>b.id===current.end)
+    if(idx<0)return release()
+    do{idx+=dir}while(p.blocks[idx]&&!visible.has(p.blocks[idx].id))
+    const next=p.blocks[idx]
     if(!next)return
     if(e.shiftKey)extend(p,next)
     else selectBlocks(p,next)
@@ -206,7 +201,7 @@ export function setupSelection(){
     const p=active()
     if(!p||isModal()||hasPop()||(e.target as any).closest?.('.bl-pane,.bl-inline-writer,input,textarea,[contenteditable=true],[contenteditable=plaintext-only]'))return
     const items=selection(p)
-    if(!items.length)return
+    if(!items.length||!(e as ClipboardEvent).clipboardData)return
     stop(e);(e as ClipboardEvent).clipboardData.setData('text/plain',markdown(p,blockTrees(p.blocks,items)))
     if(event==='cut'&&!p.locked)run(p,items,'delete')
   })
