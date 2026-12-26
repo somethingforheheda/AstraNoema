@@ -32,9 +32,8 @@ function favorite(p){
 }
 function newNote(parent=null,database=false,kind='',initialTitle=''){
   if(S.team&&!S.team.canNew(parent))return
-  let p
+  const p=newPage(initialTitle,parent?.id||null)
   change(L('新建页面','New page'),()=>{
-    p=newPage(initialTitle,parent?.id||null)
     S.doc.pages[p.id]=p
     if(parent){
       parent.blocks.push(block('page','',{page:p.id}))
@@ -54,8 +53,8 @@ function newNote(parent=null,database=false,kind='',initialTitle=''){
       p.title=dayKey();p.icon='📔'
       p.blocks=[block('h2',L('今天的重点','Focus')),block('todo'),block('h2',L('随想','Thoughts')),block(),block('h2',L('今天的收获','Reflections')),block()]
     }
-  },false,parent)
-  S.navigate(p,{focus:true})
+  },false,parent,'',database?'workspace':{create:p.id})
+  if(S.doc.pages[p.id]===p)S.navigate(p,{focus:true})
 }
 export function trash(p){
   if(!p||p.locked)return
@@ -373,12 +372,13 @@ function highlightText(source, q){
 }
 export function search(initial='',opts: any = {}){
   const headline=opts.title|| (opts.library?L('页面库','Library'):L('搜索','Search'))
-  const all: any[]=pages(S.doc).filter(p=>opts.allow?opts.allow(p):true)
+  const allowed=()=>pages(S.doc).filter(p=>opts.allow?opts.allow(p):true)
+  let all: any[]=allowed(), rev=S.rev, edit=S.editSerial, sequence=0, waiting=false, openWhenReady=0
   const box=input(initial,opts.title||L('搜索页面、内容或快捷操作…','Search pages, content or actions…'),draw,{class:'search-box',autocomplete:'off'})
   const results=div('search-results')
   const sort=select([['recent',L('最近访问','Recently visited'),{icon:'history',menuOnly:true}],['edited',L('最后编辑','Last edited'),{icon:'clock',menuOnly:true}],['title',L('按名称','Name'),{icon:'type',menuOnly:true}]],opts.library?'edited':'recent',draw,'search-filter',{label:L('结果排序','Sort results')})
   const kind=select([['all',L('全部','All')],['notes',L('页面','Pages')],['db',L('含数据库','Databases')],['row',L('数据库条目','Database pages')],['fav',L('收藏','Favorites')]].map(([id,name],i)=>[id,name,{icon:['grid','page','table','list','star'][i],menuOnly:true}]),opts.kind||'all',draw,'search-filter',{label:L('内容类型','Content type')})
-  const order=recent().map(p=>p.id)
+  const order=new Map(recent().map((p,i)=>[p.id,i]))
   const textById=new Map()
   const canCreate=!S.team||!!S.team.info?.canCreate
   const quickActions=!opts.pick&&!opts.library?[
@@ -395,35 +395,76 @@ export function search(initial='',opts: any = {}){
     canCreate?{ic:'trash',name:L('打开回收站','Open trash'),hint:'',keys:'回收站 删除 trash deleted restore',run:()=>trashView()}:null,
     {ic:'help',name:L('键盘快捷键','Keyboard shortcuts'),hint:'⌘ ⇧ /',keys:'快捷键 帮助 shortcuts help keyboard',run:()=>shortcutHelp()},
   ].filter(Boolean):[]
-  function draw(){
-    results.replaceChildren()
+  const stale=()=>rev!==S.rev||edit!==S.editSerial
+  box.addEventListener('compositionend',()=>draw())
+  box.addEventListener('keydown',e=>{
+    if(e.key==='Enter'&&!e.isComposing&&waiting&&!$('.current',results)){
+      stop(e)
+      openWhenReady=sequence
+    }
+  })
+  function draw(_value?,event?){
+    const id=++sequence
+    waiting=false
+    if(event?.isComposing)return
+    if(stale()){
+      all=allowed()
+      rev=S.rev;edit=S.editSerial
+      textById.clear()
+    }
     const rawQ=box.value.trim(), q=rawQ.toLowerCase()
+    const work=q&&S.team?.searchIndex?.find(q)
+    if(!work)return paint(rawQ,q)
+    // Keep title hits immediately usable while the worker scans the body.
+    waiting=true
+    paint(rawQ,q,new Map(),true)
+    void work.then(hits=>{
+      if(id!==sequence||!box.isConnected||S.team?.ended||box.value.trim().toLowerCase()!==q)return
+      if(stale())return draw()
+      waiting=false
+      const active=$('.current',results)?.dataset.hit
+      paint(rawQ,q,hits,false,active)
+      if(openWhenReady===id)$('.search-item.current',results)?.click()
+    })
+  }
+  function paint(rawQ,q,hits?:Map<string,number>,pending=false,active=''){
+    results.replaceChildren()
+    results.setAttribute('aria-busy',String(pending))
     if(opts.root&&!q)results.append(item('home',workspaceName(S.doc),()=>{closeModal();opts.pick(null)}))
     let matches=[]
     for(const p of all){
       if(kind.value==='row'&&!p.db||kind.value==='notes'&&p.db||kind.value==='db'&&!p.blocks.some(b=>b.type==='database')||kind.value==='fav'&&!fav(p))continue
       const name=title(p).toLowerCase()
-      let score=0,detail=''
+      let score=0,at=-1
       if(q&&!name.includes(q)){
-        if(!textById.has(p.id))textById.set(p.id,contents(p))
-        const s=textById.get(p.id),at=s.toLowerCase().indexOf(q)
+        if(hits)at=hits.get(p.id)??-1
+        else{
+          if(!textById.has(p.id))textById.set(p.id,contents(p))
+          at=textById.get(p.id).toLowerCase().indexOf(q)
+        }
         if(at<0)continue
-        score=2;detail=(at>20?'…':'')+s.slice(Math.max(0,at-20),at+80)
+        score=2
       }else if(q&&!name.startsWith(q))score=1
-      const i=order.indexOf(p.id)
-      matches.push({p,score,detail,index:i<0?9999:i})
+      matches.push({p,score,at,index:order.get(p.id)??9999})
     }
     matches.sort((a,b)=>a.score-b.score||(sort.value==='title'?title(a.p).localeCompare(title(b.p),'zh'):sort.value==='recent'?a.index-b.index||b.p.updated-a.p.updated:b.p.updated-a.p.updated))
-    const matchedActions=q&&quickActions.length?quickActions.filter(a=>(a.name+' '+a.keys).toLowerCase().includes(q)).slice(0,5):[]
+    const matchedActions=!pending&&q&&quickActions.length?quickActions.filter(a=>(a.name+' '+a.keys).toLowerCase().includes(q)).slice(0,5):[]
     if(matches.length||!matchedActions.length){
       results.append(label(q?L('页面','Pages')+' · '+matches.length:sort.options[sort.selectedIndex].text))
     }
     let count=0
     function more(){
-      for(const {p,detail} of matches.slice(count,count+80)){
-        const trail=ancestors(S.doc,p.id).slice(0,-1).map(title).join(' / ')
+      for(const {p,at} of matches.slice(count,count+80)){
+        let detail=''
+        if(at>=0){
+          const s=textById.get(p.id)??contents(p)
+          detail=(at>20?'…':'')+s.slice(Math.max(0,at-20),at+80)
+        }
+        const trail=detail?'':ancestors(S.doc,p.id).slice(0,-1).map(title).join(' / ')
         const row=item(pageIcon(p,20),div('grow',div('truncate result-name',highlightText(title(p),q)),div('truncate result-sub',detail?highlightText(detail,q):(trail||workspaceName(S.doc)))),
           ()=>{closeModal();if(opts.pick)opts.pick(p);else S.navigate(p)},prettyTime(p.updated),'search-item')
+        row.dataset.hit=p.id
+        if(active===p.id)row.classList.add('current')
         results.append(row)
       }
       count+=80
@@ -436,11 +477,12 @@ export function search(initial='',opts: any = {}){
         results.append(item(a.ic,span('truncate',highlightText(a.name,q)),()=>{closeModal();a.run()},a.hint||null,'search-action'))
       }
     }
-    if(!opts.pick&&q&&canCreate&&!matches.some(m=>title(m.p).toLowerCase()===q)){
+    if(pending)results.append(label(L('正在搜索正文…','Searching content…')))
+    if(!pending&&!opts.pick&&q&&canCreate&&!matches.some(m=>title(m.p).toLowerCase()===q)){
       results.append(item('plus',L('新建页面「'+rawQ+'」','Create page "'+rawQ+'"'),()=>{closeModal();newNote(null,false,'',rawQ)},L('新页面','New'),'search-create'))
     }
-    if(!matches.length&&!matchedActions.length&&!opts.root&&!(q&&canCreate&&!opts.pick))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
-    $('.item',results)?.classList.add('current')
+    if(!pending&&!matches.length&&!matchedActions.length&&!opts.root&&!(q&&canCreate&&!opts.pick))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
+    if(!$('.current',results))$('.item',results)?.classList.add('current')
   }
   draw()
   modal([div('search-line',icon('search',22),box,ib('x',L('关闭','Close'),closeModal)),
@@ -459,7 +501,104 @@ const sidebarWindows=new Map<string,number>()
 const observers=new Set<IntersectionObserver>()
 const tabPositions=new Map<string,number>()
 
-export function appendSidebarPages(box,items,key,renderOne,afterChunk?){
+// Side pages and view buttons share one row height (base.css). Flatten just
+// the open branches so a single parent with thousands of children is bounded too.
+type SideSlot = { page:any, depth:number, parent:string, view?:any }
+let sidebarFrames: Array<(list:any)=>void> = []
+let releaseSidebar: (()=>void)|undefined
+function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
+  const index=activeChildIndex
+  if(!index||typeof ResizeObserver==='undefined'||key==='recent')return false
+  const limit=SIDEBAR_CHUNK*4
+  if(items.length<limit&&(!tree||!pref.open.length||!index.size&&!items.some(p=>p.database)))return false
+  const slots: SideSlot[]=[]
+  const open=new Set(pref.open)
+  function visit(p,depth=0,parent=''){
+    slots.push({page:p,depth,parent})
+    if(!tree||depth>12||!open.has(p.id))return
+    for(const child of index.get(p.id)||[])visit(child,depth+1,p.id)
+    if(p.database)for(const view of p.blocks[0]?.views||[])slots.push({page:p,depth,parent:p.id,view})
+  }
+  for(const p of items)visit(p)
+  if(slots.length<limit)return false
+  const host=div('side-window')
+  const rows=new Map<number,HTMLElement>()
+  let height=small()?38:31,from=-1,to=-1
+  host.style.position='relative'
+  host.style.height=(height*slots.length)+'px'
+  box.append(host)
+  function update(list){
+    if(!host.isConnected)return
+    const dy=list.getBoundingClientRect().top-host.getBoundingClientRect().top
+    const size=small()?38:31
+    const {start,end}=sidebarRange(slots.length,dy,list.clientHeight,size)
+    if(from===start&&to===end&&height===size)return
+    if(height!==size){
+      height=size
+      host.style.height=(height*slots.length)+'px'
+      for(const [i,row] of rows)row.style.top=(height*i)+'px'
+    }
+    from=start;to=end
+    // Preserve the source DOM node until dragend, as well as the active
+    // control of a keyboard user and the anchor of an open popover.
+    for(const [i,row] of rows){
+      if(i>=from&&i<to||row.contains(document.activeElement)||
+         S.drag?.type==='page'&&S.drag.id===row.dataset.page||row.querySelector('[aria-expanded=true]'))continue
+      row.remove()
+      rows.delete(i)
+    }
+    const previous=activeChildIndex
+    activeChildIndex=index
+    try{
+      let next=host.firstElementChild
+      for(let i=from;i<to;i++){
+        while(next&&Number((next as HTMLElement).dataset.sideIndex)<i)next=next.nextElementSibling
+        const current=rows.get(i)
+        if(current){next=current.nextElementSibling;continue}
+        const {page:p,depth,parent,view}=slots[i]
+        const row=view?sideView(p,view,depth):depth?sidePage(p,key,depth,true,parent,true):renderOne(p,true)
+        row.dataset.sideIndex=String(i)
+        row.style.position='absolute'
+        row.style.top=(height*i)+'px'
+        host.insertBefore(row,next)
+        rows.set(i,row)
+      }
+      afterChunk?.(host)
+    }finally{activeChildIndex=previous}
+  }
+  sidebarFrames.push(update)
+  return true
+}
+export function sidebarRange(total:number,top:number,visible:number,height:number){
+  // Update in small groups rather than replacing everything on every pixel.
+  const count=Math.min(total,Math.max(SIDEBAR_CHUNK,Math.ceil(visible/height)+80))
+  const start=Math.min(total-count,Math.max(0,Math.floor((top/height-32)/16)*16))
+  return {start,end:start+count}
+}
+function watchSidebar(list){
+  if(!sidebarFrames.length)return
+  const frames=sidebarFrames
+  let ticket=0
+  function draw(){
+    ticket=0
+    for(const update of frames)update(list)
+  }
+  function queue(){
+    if(!ticket)ticket=requestAnimationFrame(draw)
+  }
+  const observer=new ResizeObserver(queue)
+  observer.observe(list)
+  list.addEventListener('scroll',queue,{passive:true})
+  releaseSidebar=()=>{
+    observer.disconnect()
+    list.removeEventListener('scroll',queue)
+    cancelAnimationFrame(ticket)
+  }
+  draw()
+}
+
+export function appendSidebarPages(box,items,key,renderOne,afterChunk?,tree=false){
+  if(virtualSidebar(box,items,key,renderOne,afterChunk,tree))return
   if(items.length<=SIDEBAR_CHUNK){
     for(const item of items)append(box,renderOne(item))
     afterChunk?.(box)
@@ -539,13 +678,21 @@ function buildChildIndex(){
   }
   return map
 }
-function sidePage(p,section,depth=0,tree=section==='tree',parentKey=''){
+function sidePage(p,section,depth=0,tree=section==='tree',parentKey='',one=false){
   const isOpen=pref.open.includes(p.id)
   const sub=tree?(activeChildIndex?activeChildIndex.get(p.id)||[]:children(S.doc,p.id).filter(child=>!S.team||!S.team.info.areas[child.id]||
     S.team.info.areas[child.id]===S.team.info.areas[p.id])):[]
   const viewList=p.database?p.blocks[0]?.views||[]:[]
   const expandable=tree&&depth<=12&&(sub.length>0||viewList.length>0)
   const go=()=>S.navigate(p,{fromRecents:section==='recent'})
+  let warmTimer
+  const warm=()=>{
+    if(!S.team?.warmPage||S.pageId===p.id||(globalThis.navigator as any)?.connection?.saveData)return
+    clearTimeout(warmTimer)
+    warmTimer=setTimeout(()=>{
+      if(row.isConnected&&S.doc.pages[p.id]===p)S.team.warmPage(p)
+    },90)
+  }
   const arrow=expandable
     ?btn(null,[span('normal-icon',pageIcon(p,18)),span('hover-arrow',icon(isOpen?'down':'right',14))],()=>{
       toggledTree={id:p.id,key:section+':'+p.id,opened:!isOpen}
@@ -554,6 +701,7 @@ function sidePage(p,section,depth=0,tree=section==='tree',parentKey=''){
     },'side-ico',L('展开或收起','Toggle'))
     :h('span',{class:'side-ico','aria-hidden':'true'},pageIcon(p,18))
   const row=h('div',{class:'side-page'+(S.pageId===p.id&&!S.expanded?' active':'')+(expandable?' tree':''),style:{paddingLeft:'calc(var(--side-indent, 8px) + '+(depth*18)+'px)'},
+    onpointerenter:warm,onpointerleave:()=>clearTimeout(warmTimer),
     draggable:!p.db&&!p.locked,'data-page':p.id,'data-parent-id':parentKey||null,'data-motion-id':section+':'+p.id,oncontextmenu:e=>{stop(e);pageMenu(p,e,true)},onclick:go,
     ondragstart:e=>{S.drag={type:'page',id:p.id};e.dataTransfer.setData('text/plain',pageURL(p));e.dataTransfer.effectAllowed='move'},
     ondragend:()=>{S.drag=null;$$('.side-page.drop-before,.side-page.drop-over').forEach(el=>el.classList.remove('drop-before','drop-over'))},
@@ -585,11 +733,14 @@ function sidePage(p,section,depth=0,tree=section==='tree',parentKey=''){
     arrow,btn(null,title(p),go,'page-open'),
     div('side-actions',ib('more',L('更多操作','Actions'),(e,b)=>pageMenu(p,b,true),'tiny',16),
       !p.locked&&!p.database?ib('plus',L('添加子页面','Add subpage'),()=>newNote(p),'tiny',16):null))
-  if(!expandable||!isOpen)return row
+  if(one||!expandable||!isOpen)return row
   return [row,sub.map(child=>sidePage(child,section,depth+1,true,p.id)),
-    viewList.map(v=>h('button',{class:'nav-btn','data-parent-id':p.id,style:{paddingLeft:'calc(var(--side-indent, 8px) + '+(22+depth*18)+'px)'},onclick:()=>{
-      pref.views[p.blocks[0].id]=v.id;preferences();S.navigate(p)
-    }},icon('bullet',15),v.name))]
+    viewList.map(v=>sideView(p,v,depth))]
+}
+function sideView(p,v,depth){
+  return h('button',{class:'nav-btn','data-parent-id':p.id,style:{paddingLeft:'calc(var(--side-indent, 8px) + '+(22+depth*18)+'px)'},onclick:()=>{
+    pref.views[p.blocks[0].id]=v.id;preferences();S.navigate(p)
+  }},icon('bullet',15),v.name)
 }
 let toggledSection: {kind:'section'|'space',key:string,opened:boolean}|null=null
 export function markSectionToggle(kind:'section'|'space',key:string,opened:boolean){
@@ -662,6 +813,9 @@ export function renderSidebar(){
   const root=$('#sidebar'),previous=$('.side-list',root)
   for(const observer of observers)observer.disconnect()
   observers.clear()
+  releaseSidebar?.()
+  releaseSidebar=undefined
+  sidebarFrames=[]
   if(S.team?.public){root.replaceChildren();delete root.dataset.structKey;return}
   const prevTab=previous?.dataset.tab,prevScroll=previous?.scrollTop||0
   const sectionEvent=toggledSection;toggledSection=null
@@ -686,7 +840,7 @@ export function renderSidebar(){
   const custom=S.team?.sidebar({recent:recentPages,favorites,tree,sidePage,trashView})
   function renderChunkedTree(items){
     const box=div('side-tree-rows')
-    appendSidebarPages(box,items,'tree',p=>sidePage(p,'tree'))
+    appendSidebarPages(box,items,'tree',(p,one)=>sidePage(p,'tree',0,true,'',one),undefined,true)
     return box
   }
   const list=custom?.list||div('side-list',
@@ -711,7 +865,10 @@ export function renderSidebar(){
         :btn(null,[S.team?.workspaceLogo?.()||h('img',{class:'workspace-logo',src:$('link[rel="icon"][type="image/svg+xml"]')?.href||'/boundless.svg?v=2',alt:'',width:20,height:20}),span('truncate',workspaceName(S.doc)),icon('down',13)],(e,b)=>workspaceMenu(b),'btn'),
       ib('help',L('帮助和快捷键','Help & shortcuts'),shortcutHelp),ib('grid',L('工作区工具','Workspace tools'),(e,b)=>sidebarMore(b))),size].filter(Boolean))
   root.dataset.structKey=sidebarStructureKey()
-  if(previous)restoreSidebarScroll(list,tabPositions.get(list.dataset.tab||'')||0,prevTab===list.dataset.tab?anchor:null)
+  const offset=tabPositions.get(list.dataset.tab||'')||0
+  if(previous&&offset)list.scrollTop=offset
+  watchSidebar(list)
+  if(previous)restoreSidebarScroll(list,offset,prevTab===list.dataset.tab?anchor:null)
   if(previous&&prevTab&&list.dataset.tab&&prevTab!==list.dataset.tab){
     const tabs=[...root.querySelectorAll('.bl-nav-tab')]
     const activeTab=root.querySelector('.bl-nav-tab.active')

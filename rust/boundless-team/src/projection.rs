@@ -226,13 +226,8 @@ pub fn details(s: &Scope, reg: &Registry) -> Result<J> {
     }
     Ok(data)
 }
-pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Response> {
-    let rev = s.cat.rev;
-    let since = m["since"].n();
-    let full = since <= 0 || m["access"] != s.cat.epoch || since > rev;
-    let since = if full { 0 } else { since };
-    let settings = prefs(s.db, &s.u.id)?;
-    let home = if s.role(settings["home"].s()) > 0 && !s.hidden(settings["home"].s()) {
+fn visible_home(s: &Scope, settings: &J) -> J {
+    if s.role(settings["home"].s()) > 0 && !s.hidden(settings["home"].s()) {
         settings["home"].clone()
     } else {
         s.cat
@@ -240,7 +235,66 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
             .keys()
             .find(|k| s.role(k) > 0 && !s.hidden(k))
             .map_or(J::Null, |p| J::String(p.clone()))
+    }
+}
+
+// A short, non-interactive first paint from the same authorization snapshot.
+// Never return arbitrary block data, hidden references, properties or media.
+pub fn opening(s: &Scope, target: &str) -> Result<Option<J>> {
+    if s.u.public() {
+        return Ok(None);
+    }
+    let home;
+    let id = if target == "~home" {
+        home = visible_home(s, &prefs(s.db, &s.u.id)?);
+        home.s()
+    } else {
+        target
     };
+    if !ident(id) || s.hidden(id) || s.role(id) == 0 {
+        return Ok(None);
+    }
+    let Some(body) = maybe::<String>(
+        s.db,
+        "SELECT data FROM pages WHERE id=? AND length(CAST(data AS BLOB))<=262144",
+        [id],
+    )?
+    else {
+        return Ok(None);
+    };
+    let p = project_page(s, parse(&body)?)?;
+    if p["template"].yes() || p["cover"].yes() {
+        return Ok(None);
+    }
+    let mut lines = Vec::new();
+    for b in p["blocks"].items().iter().take(6) {
+        let kind = b["type"].s();
+        if !matches!(
+            kind,
+            "text" | "h1" | "h2" | "h3" | "quote" | "bullet" | "todo" | "number"
+        ) || b["depth"].n() > 0
+        {
+            break;
+        }
+        let plain: String = crate::rich::text_of(b["html"].s())
+            .chars()
+            .take(180)
+            .collect();
+        lines.push(json!([kind, plain]));
+    }
+    Ok(Some(
+        json!({"id":id,"title":p["title"].s().chars().take(140).collect::<String>(),
+        "icon":p["icon"].s().chars().take(16).collect::<String>(),"full":p["full"].yes(),"lines":lines}),
+    ))
+}
+
+pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Response> {
+    let rev = s.cat.rev;
+    let since = m["since"].n();
+    let full = since <= 0 || m["access"] != s.cat.epoch || since > rev;
+    let since = if full { 0 } else { since };
+    let settings = prefs(s.db, &s.u.id)?;
+    let home = visible_home(s, &settings);
     let favorites = settings["favorites"]
         .items()
         .iter()

@@ -67,7 +67,21 @@ class TestRelease(unittest.TestCase):
                 result = subprocess.run(['npm', 'run', build], cwd=root, text=True,
                                         capture_output=True, timeout=180)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertTrue((root / 'team/static/team.js').stat().st_size)
+            static = root / 'team/static'
+            self.assertTrue((static / 'team.js').stat().st_size)
+            spec = json.loads((static / 'chunks.json').read_text())
+            parts = set(spec['files'])
+            self.assertEqual(len(parts), len(spec['files']))
+            self.assertTrue(0 < len(parts) <= 64)
+            self.assertTrue(set(spec['preload']) < parts)
+            self.assertEqual(parts, {file.name for file in static.glob('bl-*.js')})
+            referenced = set()
+            for file in ['team.js', 'math.js', *parts]:
+                text = (static / file).read_text()
+                self.assertNotIn('__BOUNDLESS_EDITOR_PARTS__', text)
+                self.assertNotIn('__BL_SEARCH_MODULE__', text)
+                referenced.update(re.findall(r'bl-[A-Z0-9]{8}\.js', text))
+            self.assertEqual(referenced, parts)
 
     def test_unlisted_files_stay_private(self):
         expected=dict(manifest())

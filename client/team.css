@@ -2384,3 +2384,22 @@
   justify-content: flex-start;
   padding: 0 6px;
 }
+
+/* Privately projected first viewport, aligned with the editor that replaces it. */
+#boot.bl-opening {
+  display: block;
+  padding: var(--bar) 0 0 var(--sidebar);
+  color: var(--fg);
+  background: linear-gradient(to right, var(--side) var(--sidebar), var(--bg) var(--sidebar));
+  overflow: hidden;
+  pointer-events: none;
+}
+#boot.bl-opening .doc-options { display: block; }
+.bl-opening-line { min-height: 30px; padding: 3px 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bl-opening-line.heading { margin-top: 12px; font-size: 1.22em; font-weight: 650; }
+.bl-opening-state { position: absolute; top: 14px; right: 20px; font-size: 12px; color: var(--muted); }
+@media (max-width: 760px) {
+  #boot.bl-opening { padding-left: 0; background: var(--bg); }
+}
+
+.bl-db-loading { min-height: 96px; padding: 20px 8px; color: var(--muted); font-size: 14px; }

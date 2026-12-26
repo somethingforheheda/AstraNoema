@@ -6,7 +6,7 @@ import copy
 import re
 import zlib
 
-from notebook_api import make_page, referenced_nodes
+from notebook_api import make_page, referenced_nodes, text_of
 
 from .anchors import update_anchors
 from .core import (
@@ -157,6 +157,40 @@ def project(s, kind, data):
     return project_page(s, data) if kind == "pages" else project_db(s, data)
 
 
+def visible_home(s, info):
+    home = info.get("home")
+    if not s.role(home) or s.hidden(home):
+        return next((k for k in s.pages if s.role(k) and not s.hidden(k)), None)
+    return home
+
+
+def opening(s, target):
+    """Project one visible page, and only a bounded plain text excerpt."""
+    if s.u.public:
+        return None
+    if target == "~home":
+        prefs = load(s.db.execute("SELECT prefs FROM users WHERE id=?", (s.u.id,)).fetchone()[0])
+        target = visible_home(s, prefs)
+    if not ident(target) or s.hidden(target) or not s.role(target):
+        return None
+    row = s.db.execute(
+        "SELECT data FROM pages WHERE id=? AND length(CAST(data AS BLOB))<=262144", (target,)
+    ).fetchone()
+    if not row:
+        return None
+    page = project_page(s, load(row[0]))
+    if page.get("template") or page.get("cover"):
+        return None
+    lines = []
+    for block in page.get("blocks", [])[:6]:
+        kind = block["type"]
+        if kind not in {"text", "h1", "h2", "h3", "quote", "bullet", "todo", "number"} or block.get("depth"):
+            break
+        lines.append([kind, text_of(block.get("html", ""))[:180]])
+    return dict(id=target, title=page.get("title", "")[:140], icon=(page.get("icon") or "")[:16],
+                full=bool(page.get("full")), lines=lines)
+
+
 def snapshot(s, since=0, access=0):
     """The only browser sync interface. Never serve the legacy whole-workspace endpoints here."""
     db, u = s.db, s.u
@@ -165,9 +199,7 @@ def snapshot(s, since=0, access=0):
     if full:
         since = 0
     info = load(db.execute("SELECT prefs FROM users WHERE id=?", (u.id,)).fetchone()[0])
-    home = info.get("home")
-    if not s.role(home) or s.hidden(home):
-        home = next((k for k in s.pages if s.role(k) and not s.hidden(k)), None)
+    home = visible_home(s, info)
     data = dict(
         schema=1,
         name=meta(db, "name") if u.member else "无界笔记",

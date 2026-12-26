@@ -2,7 +2,6 @@ import { S, exportAll, page, showHistory } from '../public/state.js'
 import { workspaceName } from '../public/model.js'
 import { animateUI, motionPreference } from '../public/motion.js'
 import {
-  $,
   append,
   btn,
   closeModal,
@@ -53,6 +52,7 @@ import { invite, memberPanel, share } from './members'
 import { aiSettingsPanel, loadAiState } from './ai-config'
 import { customizeSidebar, sidebarOverview } from './sidebar'
 import { inbox, refresh as refreshSocial } from './social'
+import { workspaceGlyph } from './features'
 import './settings.css'
 
 export type SettingsTab =
@@ -93,17 +93,6 @@ const roleNames: Record<string, string> = {
   admin: '管理员',
   member: '成员',
   guest: '访客',
-}
-
-function defaultLogoUrl() {
-  return ($('link[rel="icon"][type="image/svg+xml"]') as HTMLLinkElement | null)?.href || '/boundless.svg?v=2'
-}
-
-export function workspaceGlyph(ws?: { icon?: string } | null, small = false) {
-  const cls = small ? 'bl-ws-badge bl-ws-badge-sm' : 'bl-ws-badge'
-  if (ws?.icon) return span(cls, ws.icon)
-  const size = small ? 18 : 22
-  return span(cls, h('img', { src: defaultLogoUrl(), alt: '', width: size, height: size }))
 }
 
 function setSection(heading: string, ...children: any[]) {

@@ -1,5 +1,5 @@
 import { openPortraitEditor } from './portrait-editor'
-import { openSettings } from './settings'
+import { openSettings } from './features'
 import { S, title, change, undo } from '../public/state.js'
 import { clone } from '../public/model.js'
 import { plain } from '../public/rich.js'

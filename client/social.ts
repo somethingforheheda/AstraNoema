@@ -56,10 +56,26 @@ const notices: Data = {
   assigned: '将记录分配给你',
 }
 export const counts = new Map<string, number>()
+export function updateCounts(p: Page, items: Data[]) {
+  const byBlock = new Map<string, number>()
+  for (const item of items) {
+    if (item.bid && !item.resolved && !item.parent)
+      byBlock.set(item.bid, (byBlock.get(item.bid) || 0) + 1)
+  }
+  for (const block of p.blocks) {
+    const key = p.id + '/' + block.id
+    if (byBlock.has(block.id)) counts.set(key, byBlock.get(block.id)!)
+    else counts.delete(key)
+  }
+  return byBlock
+}
 let liveRefresh: (() => Promise<void>) | undefined
+let feedRequest = 0
 export async function refresh() {
   if (!S.team.public) {
+    const request = ++feedRequest
     const data = await send('feed')
+    if (request !== feedRequest || S.team.ended) return
     S.team.info.inbox = data.inbox
     S.team.info.upcoming = data.upcoming
     S.team.refreshSidebar('upcoming')
@@ -528,13 +544,16 @@ export async function comments(
         quiet('全部拒绝', () => decide(false)),
       )
     }
-    for (const block of p.blocks) {
-      const count = current.filter((c: Data) => c.bid === block.id).length
-      counts.set(p.id + '/' + block.id, count)
+    updateCounts(p, current)
+    const replies = new Map<string, Data[]>()
+    for (const item of data.items) {
+      if (!item.parent) continue
+      if (!replies.has(item.parent)) replies.set(item.parent, [])
+      replies.get(item.parent)!.push(item)
     }
     for (const c of data.items.filter((x: Data) => !x.parent && !!x.resolved === (state === 'done'))) {
       list.append(entry(c))
-      for (const reply of data.items.filter((x: Data) => x.parent === c.id)) list.append(entry(reply))
+      for (const reply of replies.get(c.id) || []) list.append(entry(reply))
     }
     if (!list.children.length)
       list.append(

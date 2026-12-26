@@ -266,3 +266,88 @@ test('large workspace cache never samples unacknowledged typing or cell edits', 
     clearTimeout(team.timer)
   }
 })
+
+test('undo and redo a single record without walking 10k unrelated pages or clobbering remote fields', async () => {
+  const { doc, team, record } = sample('medium')
+  team.setBaseDoc(doc)
+  const before = record.title
+  const other = doc.pages.r_9000
+  let scans = 0
+  Object.defineProperty(doc.pages, other.id, {
+    enumerable: true,
+    get() {
+      scans++
+      return other
+    },
+  })
+  const commits = []
+  globalThis.fetch = async (_, init) => {
+    const body = JSON.parse(init.body)
+    commits.push(body.delta)
+    return Response.json({
+      rev: 3 + commits.length, full: false, versions: { pages: { [record.id]: 3 + commits.length }, dbs: {} },
+      doc: { pages: body.delta.pages, dbs: {}, home: doc.home, name: doc.name, favorites: [] },
+    })
+  }
+  try {
+    typing(record, 'title', () => (record.title = 'Revision'))
+    await team.flush()
+    const remote = structuredClone(S.doc.pages[record.id])
+    remote.props.c_qty = 193
+    S.doc.pages[record.id] = remote
+    S.base.pages[record.id] = structuredClone(remote)
+    team.undo()
+    assert.equal(S.doc.pages[record.id].title, before)
+    assert.equal(S.doc.pages[record.id].props.c_qty, 193)
+    assert.equal(S.base.pages[record.id].title, 'Revision')
+    await team.flush()
+    team.undo(true)
+    assert.equal(S.doc.pages[record.id].title, 'Revision')
+    assert.equal(S.doc.pages[record.id].props.c_qty, 193)
+    await team.flush()
+    assert.equal(scans, 0)
+    assert.equal(commits.length, 3)
+    for (const sent of commits) {
+      assert.deepEqual(Object.keys(sent), ['pages'])
+      assert.deepEqual(Object.keys(sent.pages), [record.id])
+    }
+  } finally {
+    team.ended = true
+    clearTimeout(team.timer)
+  }
+})
+
+for (const stored of [true, false]) {
+  test('new nested page history preserves its parent and the server baseline, stored=' + stored, () => {
+    const { doc, team } = sample('daily')
+    const parent: any = { id: 'parent', title: 'Parent', props: {}, blocks: [{id:'text',type:'text',html:'Note'}] }
+    doc.pages.parent = parent
+    team.setBaseDoc(doc)
+    const p = { id: 'created', parent: parent.id, title: 'Page', props: {}, blocks: [] }
+    try {
+      change('Add subpage', () => {
+        doc.pages[p.id] = p
+        parent.blocks.push({id:'link',type:'page',page:p.id})
+      }, false, parent, '', {create:p.id})
+      assert.equal(S.base.pages.parent.blocks.length, 1)
+      assert.equal(S.base.pages.created, undefined)
+      assert.equal(team.undoStack.at(-1).a.page_order, undefined)
+      if (stored) {
+        team.versions.pages.created = 2
+        S.base.pages.created = structuredClone(p)
+      }
+      team.undo()
+      assert.equal(S.doc.pages.parent.blocks.length, 1)
+      if (stored) assert.ok(S.doc.pages.created.trash)
+      else assert.equal(S.doc.pages.created, undefined)
+      team.undo(true)
+      assert.equal(S.doc.pages.created.title, 'Page')
+      assert.equal(S.doc.pages.created.trash, undefined)
+      assert.equal(S.doc.pages.parent.blocks[1].page, p.id)
+      assert.equal(team.fullCheck, false)
+    } finally {
+      team.ended = true
+      clearTimeout(team.timer)
+    }
+  })
+}

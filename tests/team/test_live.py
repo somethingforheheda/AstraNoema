@@ -180,3 +180,75 @@ def test_static_assets_use_etag_revalidation_while_api_stays_no_store(server):
     assert owner.get("/mode.json").headers["cache-control"] == "no-store"
     assert owner.get("/").headers["cache-control"] == "no-store"
     assert owner.post("/api/team", json={"action": "me"}).headers["cache-control"] == "no-store"
+
+
+def test_opening_excerpt_is_private_projected_bounded_and_revocable(server):
+    from conftest import connect
+
+    app, owner, _ = server
+    state = post(owner, "sync")
+    page = make_page("Opening title")
+    pid = page["id"]
+    page["blocks"] = [
+        {"id": uid(), "type": "text", "html": "<strong>Sample</strong> " + "x" * 220}
+        for _ in range(8)
+    ]
+    commit(owner, state, {pid: page})
+
+    def opening(client, start=pid, path=""):
+        res = client.get(path + "/mode.json", headers={"X-Boundless-Open": start})
+        assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+        return res.json().get("opening")
+
+    assert "opening" not in owner.get("/mode.json").json()
+    assert opening(owner, "~home")["id"] == state["doc"]["home"]
+    assert opening(owner, "missing") is None
+    view = opening(owner)
+    assert set(view) == {"title", "lines", "icon", "id", "full"}
+    assert view["id"] == pid and view["title"] == "Opening title"
+    assert len(view["lines"]) == 6
+    assert all(kind == "text" and len(line) == 180 and line.startswith("Sample ") for kind, line in view["lines"])
+    with connect(app) as anonymous:
+        assert opening(anonymous) is None
+    member = add(app, owner, "reader")
+    try:
+        tag = post(member, "sync")["user"]["id"]
+        assert opening(member) is None
+        post(owner, "grant", page=pid, target=tag, role=1)
+        assert opening(member) == view
+        post(owner, "grant", page=pid, target=tag, role=0)
+        assert opening(member) is None
+    finally:
+        member.close()
+    visitor, path, _ = public(app, owner, pid)
+    try:
+        assert opening(visitor, pid, path) is None
+    finally:
+        visitor.close()
+    latest = post(owner, "sync")
+    page = latest["doc"]["pages"][pid]
+    page["trash"] = 123
+    commit(owner, latest, {pid: page})
+    assert opening(owner) is None
+
+def test_team_route_serves_all_declared_chunks_and_only_public_assets(server):
+    import json
+    import re
+    from pathlib import Path
+
+    _, owner, _ = server
+    folder = Path(__file__).resolve().parents[2] / "team" / "static"
+    manifest = json.loads((folder / "chunks.json").read_bytes())
+    shell = owner.get("/").text
+    assert manifest["preload"] and manifest["files"]
+    for name in manifest["preload"]:
+        assert f'rel="modulepreload" href="/{name}"' in shell
+    for name in manifest["files"]:
+        assert re.fullmatch(r"bl-[A-Z0-9]{8}\.js", name)
+        part = owner.get("/" + name)
+        assert part.status_code == 200
+        assert "javascript" in part.headers["content-type"]
+        assert "immutable" in part.headers["cache-control"]
+        assert part.content == (folder / name).read_bytes()
+    for name in ["chunks.json", "team.js.map", "bl-INVALID0.js", "untracked.js"]:
+        assert owner.get("/" + name).status_code == 404

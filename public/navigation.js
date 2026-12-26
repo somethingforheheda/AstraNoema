@@ -34,9 +34,8 @@ function favorite(p) {
 }
 function newNote(parent = null, database = false, kind = "", initialTitle = "") {
   if (S.team && !S.team.canNew(parent)) return;
-  let p;
+  const p = newPage(initialTitle, parent?.id || null);
   change(L("\u65B0\u5EFA\u9875\u9762", "New page"), () => {
-    p = newPage(initialTitle, parent?.id || null);
     S.doc.pages[p.id] = p;
     if (parent) {
       parent.blocks.push(block("page", "", { page: p.id }));
@@ -62,8 +61,8 @@ function newNote(parent = null, database = false, kind = "", initialTitle = "") 
       p.icon = "\u{1F4D4}";
       p.blocks = [block("h2", L("\u4ECA\u5929\u7684\u91CD\u70B9", "Focus")), block("todo"), block("h2", L("\u968F\u60F3", "Thoughts")), block(), block("h2", L("\u4ECA\u5929\u7684\u6536\u83B7", "Reflections")), block()];
     }
-  }, false, parent);
-  S.navigate(p, { focus: true });
+  }, false, parent, "", database ? "workspace" : { create: p.id });
+  if (S.doc.pages[p.id] === p) S.navigate(p, { focus: true });
 }
 function trash(p) {
   if (!p || p.locked) return;
@@ -481,12 +480,13 @@ function highlightText(source, q) {
 }
 function search(initial = "", opts = {}) {
   const headline = opts.title || (opts.library ? L("\u9875\u9762\u5E93", "Library") : L("\u641C\u7D22", "Search"));
-  const all = pages(S.doc).filter((p) => opts.allow ? opts.allow(p) : true);
+  const allowed = () => pages(S.doc).filter((p) => opts.allow ? opts.allow(p) : true);
+  let all = allowed(), rev = S.rev, edit = S.editSerial, sequence = 0, waiting = false, openWhenReady = 0;
   const box = input(initial, opts.title || L("\u641C\u7D22\u9875\u9762\u3001\u5185\u5BB9\u6216\u5FEB\u6377\u64CD\u4F5C\u2026", "Search pages, content or actions\u2026"), draw, { class: "search-box", autocomplete: "off" });
   const results = div("search-results");
   const sort = select([["recent", L("\u6700\u8FD1\u8BBF\u95EE", "Recently visited"), { icon: "history", menuOnly: true }], ["edited", L("\u6700\u540E\u7F16\u8F91", "Last edited"), { icon: "clock", menuOnly: true }], ["title", L("\u6309\u540D\u79F0", "Name"), { icon: "type", menuOnly: true }]], opts.library ? "edited" : "recent", draw, "search-filter", { label: L("\u7ED3\u679C\u6392\u5E8F", "Sort results") });
   const kind = select([["all", L("\u5168\u90E8", "All")], ["notes", L("\u9875\u9762", "Pages")], ["db", L("\u542B\u6570\u636E\u5E93", "Databases")], ["row", L("\u6570\u636E\u5E93\u6761\u76EE", "Database pages")], ["fav", L("\u6536\u85CF", "Favorites")]].map(([id, name], i) => [id, name, { icon: ["grid", "page", "table", "list", "star"][i], menuOnly: true }]), opts.kind || "all", draw, "search-filter", { label: L("\u5185\u5BB9\u7C7B\u578B", "Content type") });
-  const order = recent().map((p) => p.id);
+  const order = new Map(recent().map((p, i) => [p.id, i]));
   const textById = /* @__PURE__ */ new Map();
   const canCreate = !S.team || !!S.team.info?.canCreate;
   const quickActions = !opts.pick && !opts.library ? [
@@ -506,9 +506,41 @@ function search(initial = "", opts = {}) {
     canCreate ? { ic: "trash", name: L("\u6253\u5F00\u56DE\u6536\u7AD9", "Open trash"), hint: "", keys: "\u56DE\u6536\u7AD9 \u5220\u9664 trash deleted restore", run: () => trashView() } : null,
     { ic: "help", name: L("\u952E\u76D8\u5FEB\u6377\u952E", "Keyboard shortcuts"), hint: "\u2318 \u21E7 /", keys: "\u5FEB\u6377\u952E \u5E2E\u52A9 shortcuts help keyboard", run: () => shortcutHelp() }
   ].filter(Boolean) : [];
-  function draw() {
-    results.replaceChildren();
+  const stale = () => rev !== S.rev || edit !== S.editSerial;
+  box.addEventListener("compositionend", () => draw());
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing && waiting && !$(".current", results)) {
+      stop(e);
+      openWhenReady = sequence;
+    }
+  });
+  function draw(_value, event) {
+    const id = ++sequence;
+    waiting = false;
+    if (event?.isComposing) return;
+    if (stale()) {
+      all = allowed();
+      rev = S.rev;
+      edit = S.editSerial;
+      textById.clear();
+    }
     const rawQ = box.value.trim(), q = rawQ.toLowerCase();
+    const work = q && S.team?.searchIndex?.find(q);
+    if (!work) return paint(rawQ, q);
+    waiting = true;
+    paint(rawQ, q, /* @__PURE__ */ new Map(), true);
+    void work.then((hits) => {
+      if (id !== sequence || !box.isConnected || S.team?.ended || box.value.trim().toLowerCase() !== q) return;
+      if (stale()) return draw();
+      waiting = false;
+      const active = $(".current", results)?.dataset.hit;
+      paint(rawQ, q, hits, false, active);
+      if (openWhenReady === id) $(".search-item.current", results)?.click();
+    });
+  }
+  function paint(rawQ, q, hits, pending = false, active = "") {
+    results.replaceChildren();
+    results.setAttribute("aria-busy", String(pending));
     if (opts.root && !q) results.append(item("home", workspaceName(S.doc), () => {
       closeModal();
       opts.pick(null);
@@ -517,26 +549,32 @@ function search(initial = "", opts = {}) {
     for (const p of all) {
       if (kind.value === "row" && !p.db || kind.value === "notes" && p.db || kind.value === "db" && !p.blocks.some((b) => b.type === "database") || kind.value === "fav" && !fav(p)) continue;
       const name = title(p).toLowerCase();
-      let score = 0, detail = "";
+      let score = 0, at = -1;
       if (q && !name.includes(q)) {
-        if (!textById.has(p.id)) textById.set(p.id, contents(p));
-        const s = textById.get(p.id), at = s.toLowerCase().indexOf(q);
+        if (hits) at = hits.get(p.id) ?? -1;
+        else {
+          if (!textById.has(p.id)) textById.set(p.id, contents(p));
+          at = textById.get(p.id).toLowerCase().indexOf(q);
+        }
         if (at < 0) continue;
         score = 2;
-        detail = (at > 20 ? "\u2026" : "") + s.slice(Math.max(0, at - 20), at + 80);
       } else if (q && !name.startsWith(q)) score = 1;
-      const i = order.indexOf(p.id);
-      matches.push({ p, score, detail, index: i < 0 ? 9999 : i });
+      matches.push({ p, score, at, index: order.get(p.id) ?? 9999 });
     }
     matches.sort((a, b) => a.score - b.score || (sort.value === "title" ? title(a.p).localeCompare(title(b.p), "zh") : sort.value === "recent" ? a.index - b.index || b.p.updated - a.p.updated : b.p.updated - a.p.updated));
-    const matchedActions = q && quickActions.length ? quickActions.filter((a) => (a.name + " " + a.keys).toLowerCase().includes(q)).slice(0, 5) : [];
+    const matchedActions = !pending && q && quickActions.length ? quickActions.filter((a) => (a.name + " " + a.keys).toLowerCase().includes(q)).slice(0, 5) : [];
     if (matches.length || !matchedActions.length) {
       results.append(label(q ? L("\u9875\u9762", "Pages") + " \xB7 " + matches.length : sort.options[sort.selectedIndex].text));
     }
     let count = 0;
     function more() {
-      for (const { p, detail } of matches.slice(count, count + 80)) {
-        const trail = ancestors(S.doc, p.id).slice(0, -1).map(title).join(" / ");
+      for (const { p, at } of matches.slice(count, count + 80)) {
+        let detail = "";
+        if (at >= 0) {
+          const s = textById.get(p.id) ?? contents(p);
+          detail = (at > 20 ? "\u2026" : "") + s.slice(Math.max(0, at - 20), at + 80);
+        }
+        const trail = detail ? "" : ancestors(S.doc, p.id).slice(0, -1).map(title).join(" / ");
         const row = item(
           pageIcon(p, 20),
           div("grow", div("truncate result-name", highlightText(title(p), q)), div("truncate result-sub", detail ? highlightText(detail, q) : trail || workspaceName(S.doc))),
@@ -548,6 +586,8 @@ function search(initial = "", opts = {}) {
           prettyTime(p.updated),
           "search-item"
         );
+        row.dataset.hit = p.id;
+        if (active === p.id) row.classList.add("current");
         results.append(row);
       }
       count += 80;
@@ -566,14 +606,15 @@ function search(initial = "", opts = {}) {
         }, a.hint || null, "search-action"));
       }
     }
-    if (!opts.pick && q && canCreate && !matches.some((m) => title(m.p).toLowerCase() === q)) {
+    if (pending) results.append(label(L("\u6B63\u5728\u641C\u7D22\u6B63\u6587\u2026", "Searching content\u2026")));
+    if (!pending && !opts.pick && q && canCreate && !matches.some((m) => title(m.p).toLowerCase() === q)) {
       results.append(item("plus", L("\u65B0\u5EFA\u9875\u9762\u300C" + rawQ + "\u300D", 'Create page "' + rawQ + '"'), () => {
         closeModal();
         newNote(null, false, "", rawQ);
       }, L("\u65B0\u9875\u9762", "New"), "search-create"));
     }
-    if (!matches.length && !matchedActions.length && !opts.root && !(q && canCreate && !opts.pick)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
-    $(".item", results)?.classList.add("current");
+    if (!pending && !matches.length && !matchedActions.length && !opts.root && !(q && canCreate && !opts.pick)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
+    if (!$(".current", results)) $(".item", results)?.classList.add("current");
   }
   draw();
   modal([
@@ -591,7 +632,102 @@ const SIDEBAR_CHUNK = 120;
 const sidebarWindows = /* @__PURE__ */ new Map();
 const observers = /* @__PURE__ */ new Set();
 const tabPositions = /* @__PURE__ */ new Map();
-function appendSidebarPages(box, items, key, renderOne, afterChunk) {
+let sidebarFrames = [];
+let releaseSidebar;
+function virtualSidebar(box, items, key, renderOne, afterChunk, tree) {
+  const index = activeChildIndex;
+  if (!index || typeof ResizeObserver === "undefined" || key === "recent") return false;
+  const limit = SIDEBAR_CHUNK * 4;
+  if (items.length < limit && (!tree || !pref.open.length || !index.size && !items.some((p) => p.database))) return false;
+  const slots = [];
+  const open = new Set(pref.open);
+  function visit(p, depth = 0, parent = "") {
+    slots.push({ page: p, depth, parent });
+    if (!tree || depth > 12 || !open.has(p.id)) return;
+    for (const child of index.get(p.id) || []) visit(child, depth + 1, p.id);
+    if (p.database) for (const view of p.blocks[0]?.views || []) slots.push({ page: p, depth, parent: p.id, view });
+  }
+  for (const p of items) visit(p);
+  if (slots.length < limit) return false;
+  const host = div("side-window");
+  const rows = /* @__PURE__ */ new Map();
+  let height = small() ? 38 : 31, from = -1, to = -1;
+  host.style.position = "relative";
+  host.style.height = height * slots.length + "px";
+  box.append(host);
+  function update(list) {
+    if (!host.isConnected) return;
+    const dy = list.getBoundingClientRect().top - host.getBoundingClientRect().top;
+    const size = small() ? 38 : 31;
+    const { start, end } = sidebarRange(slots.length, dy, list.clientHeight, size);
+    if (from === start && to === end && height === size) return;
+    if (height !== size) {
+      height = size;
+      host.style.height = height * slots.length + "px";
+      for (const [i, row] of rows) row.style.top = height * i + "px";
+    }
+    from = start;
+    to = end;
+    for (const [i, row] of rows) {
+      if (i >= from && i < to || row.contains(document.activeElement) || S.drag?.type === "page" && S.drag.id === row.dataset.page || row.querySelector("[aria-expanded=true]")) continue;
+      row.remove();
+      rows.delete(i);
+    }
+    const previous = activeChildIndex;
+    activeChildIndex = index;
+    try {
+      let next = host.firstElementChild;
+      for (let i = from; i < to; i++) {
+        while (next && Number(next.dataset.sideIndex) < i) next = next.nextElementSibling;
+        const current = rows.get(i);
+        if (current) {
+          next = current.nextElementSibling;
+          continue;
+        }
+        const { page: p, depth, parent, view } = slots[i];
+        const row = view ? sideView(p, view, depth) : depth ? sidePage(p, key, depth, true, parent, true) : renderOne(p, true);
+        row.dataset.sideIndex = String(i);
+        row.style.position = "absolute";
+        row.style.top = height * i + "px";
+        host.insertBefore(row, next);
+        rows.set(i, row);
+      }
+      afterChunk?.(host);
+    } finally {
+      activeChildIndex = previous;
+    }
+  }
+  sidebarFrames.push(update);
+  return true;
+}
+function sidebarRange(total, top, visible, height) {
+  const count = Math.min(total, Math.max(SIDEBAR_CHUNK, Math.ceil(visible / height) + 80));
+  const start = Math.min(total - count, Math.max(0, Math.floor((top / height - 32) / 16) * 16));
+  return { start, end: start + count };
+}
+function watchSidebar(list) {
+  if (!sidebarFrames.length) return;
+  const frames = sidebarFrames;
+  let ticket = 0;
+  function draw() {
+    ticket = 0;
+    for (const update of frames) update(list);
+  }
+  function queue() {
+    if (!ticket) ticket = requestAnimationFrame(draw);
+  }
+  const observer = new ResizeObserver(queue);
+  observer.observe(list);
+  list.addEventListener("scroll", queue, { passive: true });
+  releaseSidebar = () => {
+    observer.disconnect();
+    list.removeEventListener("scroll", queue);
+    cancelAnimationFrame(ticket);
+  };
+  draw();
+}
+function appendSidebarPages(box, items, key, renderOne, afterChunk, tree = false) {
+  if (virtualSidebar(box, items, key, renderOne, afterChunk, tree)) return;
   if (items.length <= SIDEBAR_CHUNK) {
     for (const item2 of items) append(box, renderOne(item2));
     afterChunk?.(box);
@@ -673,12 +809,20 @@ function buildChildIndex() {
   }
   return map;
 }
-function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey = "") {
+function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey = "", one = false) {
   const isOpen = pref.open.includes(p.id);
   const sub = tree ? activeChildIndex ? activeChildIndex.get(p.id) || [] : children(S.doc, p.id).filter((child) => !S.team || !S.team.info.areas[child.id] || S.team.info.areas[child.id] === S.team.info.areas[p.id]) : [];
   const viewList = p.database ? p.blocks[0]?.views || [] : [];
   const expandable = tree && depth <= 12 && (sub.length > 0 || viewList.length > 0);
   const go = () => S.navigate(p, { fromRecents: section2 === "recent" });
+  let warmTimer;
+  const warm = () => {
+    if (!S.team?.warmPage || S.pageId === p.id || globalThis.navigator?.connection?.saveData) return;
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      if (row.isConnected && S.doc.pages[p.id] === p) S.team.warmPage(p);
+    }, 90);
+  };
   const arrow = expandable ? btn(null, [span("normal-icon", pageIcon(p, 18)), span("hover-arrow", icon(isOpen ? "down" : "right", 14))], () => {
     toggledTree = { id: p.id, key: section2 + ":" + p.id, opened: !isOpen };
     pref.open = isOpen ? pref.open.filter((id) => id !== p.id) : [...pref.open, p.id];
@@ -690,6 +834,8 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
     {
       class: "side-page" + (S.pageId === p.id && !S.expanded ? " active" : "") + (expandable ? " tree" : ""),
       style: { paddingLeft: "calc(var(--side-indent, 8px) + " + depth * 18 + "px)" },
+      onpointerenter: warm,
+      onpointerleave: () => clearTimeout(warmTimer),
       draggable: !p.db && !p.locked,
       "data-page": p.id,
       "data-parent-id": parentKey || null,
@@ -745,16 +891,19 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
       !p.locked && !p.database ? ib("plus", L("\u6DFB\u52A0\u5B50\u9875\u9762", "Add subpage"), () => newNote(p), "tiny", 16) : null
     )
   );
-  if (!expandable || !isOpen) return row;
+  if (one || !expandable || !isOpen) return row;
   return [
     row,
     sub.map((child) => sidePage(child, section2, depth + 1, true, p.id)),
-    viewList.map((v) => h("button", { class: "nav-btn", "data-parent-id": p.id, style: { paddingLeft: "calc(var(--side-indent, 8px) + " + (22 + depth * 18) + "px)" }, onclick: () => {
-      pref.views[p.blocks[0].id] = v.id;
-      preferences();
-      S.navigate(p);
-    } }, icon("bullet", 15), v.name))
+    viewList.map((v) => sideView(p, v, depth))
   ];
+}
+function sideView(p, v, depth) {
+  return h("button", { class: "nav-btn", "data-parent-id": p.id, style: { paddingLeft: "calc(var(--side-indent, 8px) + " + (22 + depth * 18) + "px)" }, onclick: () => {
+    pref.views[p.blocks[0].id] = v.id;
+    preferences();
+    S.navigate(p);
+  } }, icon("bullet", 15), v.name);
 }
 let toggledSection = null;
 function markSectionToggle(kind, key, opened) {
@@ -835,6 +984,9 @@ function renderSidebar() {
   const root = $("#sidebar"), previous = $(".side-list", root);
   for (const observer of observers) observer.disconnect();
   observers.clear();
+  releaseSidebar?.();
+  releaseSidebar = void 0;
+  sidebarFrames = [];
   if (S.team?.public) {
     root.replaceChildren();
     delete root.dataset.structKey;
@@ -866,7 +1018,7 @@ function renderSidebar() {
   const custom = S.team?.sidebar({ recent: recentPages, favorites, tree, sidePage, trashView });
   function renderChunkedTree(items) {
     const box = div("side-tree-rows");
-    appendSidebarPages(box, items, "tree", (p) => sidePage(p, "tree"));
+    appendSidebarPages(box, items, "tree", (p, one) => sidePage(p, "tree", 0, true, "", one), void 0, true);
     return box;
   }
   const list = custom?.list || div(
@@ -901,7 +1053,10 @@ function renderSidebar() {
     size
   ].filter(Boolean));
   root.dataset.structKey = sidebarStructureKey();
-  if (previous) restoreSidebarScroll(list, tabPositions.get(list.dataset.tab || "") || 0, prevTab === list.dataset.tab ? anchor : null);
+  const offset = tabPositions.get(list.dataset.tab || "") || 0;
+  if (previous && offset) list.scrollTop = offset;
+  watchSidebar(list);
+  if (previous) restoreSidebarScroll(list, offset, prevTab === list.dataset.tab ? anchor : null);
   if (previous && prevTab && list.dataset.tab && prevTab !== list.dataset.tab) {
     const tabs = [...root.querySelectorAll(".bl-nav-tab")];
     const activeTab = root.querySelector(".bl-nav-tab.active");
@@ -1035,4 +1190,4 @@ function setupNav() {
   document.addEventListener("ink:status", updateStatus);
   matchMedia("(max-width:760px)").addEventListener("change", () => sidebarClosed(small() || pref.collapsed, true));
 }
-export {appendSidebarPages, markSectionToggle, recordVisit, renderBar, renderSidebar, search, setupNav, sidebarClosed, sidebarStructureKey, syncSidebarActive, topActions, trash}
+export {appendSidebarPages, markSectionToggle, recordVisit, renderBar, renderSidebar, search, setupNav, sidebarClosed, sidebarRange, sidebarStructureKey, syncSidebarActive, topActions, trash}

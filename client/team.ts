@@ -1,4 +1,5 @@
 import { Sync } from './sync'
+import { warmDatabase } from './lazy-database'
 import { paintMath } from './equations'
 import { privateCopy, describePageScope } from './changes'
 import { S, title, editing, pageURL, locationFor, change } from '../public/state.js'
@@ -27,8 +28,8 @@ import { uid, workspaceName } from '../public/model.js'
 import { send, config, workspaceBase, type Page, type Person, type Block, type Data } from './net'
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
 import { share, members, historyPage } from './members'
-import { openSettings, workspaceGlyph, workspaceSwitcherMenu, createWorkspaceDialog } from './settings'
-import { comments, reminder, refresh, counts, paintQuotes, inbox } from './social'
+import { openSettings, workspaceGlyph, workspaceSwitcherMenu, createWorkspaceDialog } from './features'
+import { comments, reminder, refresh, counts, updateCounts, paintQuotes, inbox } from './social'
 import { sidebar, pinViewItem, refreshSidebar, customizeSidebar } from './sidebar'
 import { assistant } from './assistant'
 import { cfg } from './ai-config'
@@ -97,6 +98,7 @@ class Team extends Sync {
   private lastEditCache?: { page: string; revision: number; request: Promise<Data | undefined> }
   private blockEditCache?: { page: string; block: string; revision: number; request: Promise<Data | undefined> }
   private countFlight?: { id: string; promise: Promise<void> }
+  private deferredSocial = false
   mentionItems(p: Page, q: string, select: (who: Data) => void) {
     if (this.public) return []
     const match = (s: string) => s.toLowerCase().includes(q)
@@ -183,7 +185,14 @@ class Team extends Sync {
       if (e.key === 'Escape') stopFollowing()
     })
     window.addEventListener('resize', () => this.paint())
-    if (!this.public) this.ai.ready()
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && this.deferredSocial) this.socialEvent()
+    })
+    if (!this.public) {
+      this.ai.ready()
+      this.searchIndex.start()
+      void this.checkDrafts().catch(fail)
+    }
     if (
       /^[\w-]+$/.test(requested) &&
       !Object.hasOwn(S.doc.pages, requested) &&
@@ -207,6 +216,9 @@ class Team extends Sync {
     this.signal()
     this.countCurrent()
   }
+  warmPage(p: Page) {
+    if (!this.ended && this.info.roles[p.id] && !p.trash) warmDatabase(p)
+  }
   visit(p: Page) {
     this.following = ''
     this.followedBlock = ''
@@ -219,6 +231,7 @@ class Team extends Sync {
   resetUI() {
     hide(true)
     counts.clear()
+    this.countFlight = undefined
     CSS.highlights?.delete('bl-discussion')
     this.collaborators.clear()
     this.online = []
@@ -229,22 +242,30 @@ class Team extends Sync {
     if (!p || !this.info || !this.info.roles[p.id] || this.ended) return
     const flight = this.countFlight
     if (!force && flight && flight.id === p.id) return flight.promise
-    const run = (async () => {
-      const data = await send('discussion', { page: p.id }).catch(() => null)
-      if (!data || editing()?.id !== p.id) return
-      this.collaborators.set(p.id, data.people)
-      paintQuotes(p, data.items)
-      for (const b of p.blocks) {
-        const n = data.items.filter((x: Data) => x.bid === b.id && !x.resolved && !x.parent).length
-        counts.set(p.id + '/' + b.id, n)
-        const node = $('[data-doc="' + p.id + '"] [data-bid="' + b.id + '"]')
-        if (node) {
-          const old = $('.block-comment', node)
-          if (old) old.remove()
-          if (n) node.append(btn('comment', String(n), () => comments(p, b), 'btn small block-comment'))
-        }
+    const run = send('discussion', { page: p.id }).catch(() => null).then(data => {
+      const current = editing()
+      if (!data || this.ended || this.countFlight?.promise !== run ||
+          current?.id !== p.id || !this.info.roles[p.id]) return
+      this.collaborators.set(current.id, data.people)
+      paintQuotes(current, data.items)
+      const byBlock = updateCounts(current, data.items)
+      const root = $('[data-doc="' + current.id + '"]')
+      if (!root) return
+      for (const badge of $$('.block-comment', root)) {
+        if (!byBlock.has(badge.closest('[data-bid]')?.dataset.bid)) badge.remove()
       }
-    })().finally(() => {
+      if (!byBlock.size) return
+      const blocks = new Map<string, Block>(current.blocks.map((b: Block) => [b.id, b]))
+      for (const node of $$('[data-bid]', root)) {
+        const b = blocks.get(node.dataset.bid)
+        if (!b || !byBlock.has(b.id)) continue
+        const n = String(byBlock.get(b.id))
+        const old = $('.block-comment', node)
+        if (old && old.textContent === n) continue
+        old?.remove()
+        node.append(btn('comment', n, () => comments(current, b), 'btn small block-comment'))
+      }
+    }).finally(() => {
       if (this.countFlight?.promise === run) this.countFlight = undefined
     })
     this.countFlight = { id: p.id, promise: run }
@@ -255,6 +276,10 @@ class Team extends Sync {
   }
   socialEvent() {
     if (this.ended) return
+    // Background tabs still pull all document and access updates immediately.
+    // Only defer inbox and discussion counters until this tab is visible.
+    this.deferredSocial = document.hidden
+    if (this.deferredSocial) return
     void refresh().catch(fail)
     void this.countCurrent(true)
   }

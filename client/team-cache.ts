@@ -1,10 +1,12 @@
 // Only server-confirmed pages are cached. Every read still needs a successful
 // sync and identity check before the document is handed to the editor.
 import type { Data, Notebook, Snapshot, State, Version } from './net'
+import { lifetime, type PendingEdit, type Recovery } from './recovery'
 
 const database = 'boundless-team-cache-v1'
 const sessionKey = 'boundless-team-session'
 const stores = ['meta', 'pages', 'dbs']
+const allStores = [...stores, 'drafts']
 const kinds = ['pages', 'dbs'] as const
 const requiredMaps = [
   'roles',
@@ -56,9 +58,10 @@ function active(token: string) {
 function openDb(): Promise<IDBDatabase | null> {
   if (connection) return connection
   connection = new Promise<IDBDatabase | null>((resolve) => {
-    const req = indexedDB.open(database, 1)
+    const req = indexedDB.open(database, 2)
     req.onupgradeneeded = () => {
-      for (const name of stores) req.result.createObjectStore(name)
+      for (const name of allStores)
+        if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name)
     }
     let abandoned = false
     const abandon = () => {
@@ -122,9 +125,9 @@ async function rotate(user = '') {
   try {
     const db = await openDb()
     if (!db || (stamp() !== token && stamp() !== null)) return ''
-    const tx = db.transaction(stores, 'readwrite')
+    const tx = db.transaction(allStores, 'readwrite')
     const ready = done(tx)
-    for (const name of stores) tx.objectStore(name).clear()
+    for (const name of allStores) tx.objectStore(name).clear()
     if ((await ready) && stamp() === token) return token
   } catch {
     // Unavailable storage must never prevent login or online editing.
@@ -210,16 +213,94 @@ export class TeamCache {
     try {
       const db = await openDb()
       if (!db || !active(this.token)) return
-      const tx = db.transaction(stores, 'readwrite')
-      const keys = await read(tx.objectStore('meta').getAllKeys())
+      const tx = db.transaction(allStores, 'readwrite')
+      const [keys, edits] = await Promise.all([
+        read(tx.objectStore('meta').getAllKeys()),
+        read(tx.objectStore('drafts').getAllKeys()),
+      ])
       if (!active(this.token)) return
       for (const key of keys) if (typeof key === 'string' && !valid.has(key)) removeScope(tx, key)
+      for (const key of edits) if (typeof key === 'string' && !valid.has(key.split('\0')[0]))
+        tx.objectStore('drafts').delete(key)
     } catch {
       /* A full sync still checks access before reading any scope. */
     }
   }
 
-  async load(): Promise<Cached | null> {
+  // Each live tab keeps a separate journal entry. A tab ID is a random
+  // document lifetime ID (duplicating tabs must not share a write key).
+  private journal = ''
+  private previous = ''
+  private readonly lock = 'boundless-draft:'
+
+  beginJournal(tab: string) {
+    if (!active(this.token)) return
+    this.journal = tab
+    try {
+      const marker = 'bl-edit:' + this.key
+      this.previous = sessionStorage.getItem(marker) || ''
+      sessionStorage.setItem(marker, tab)
+    } catch { /* sessionStorage is optional */ }
+    if (globalThis.navigator?.locks) {
+      let release!: () => void
+      const untilClosed = new Promise<void>((resolve) => { release = resolve })
+      window.addEventListener('pagehide', release, { once: true })
+      window.addEventListener('bl:cache-stop', release, { once: true })
+      void navigator.locks.request(this.lock + tab, () => untilClosed).catch(() => {})
+    }
+  }
+
+  valid() { return active(this.token) }
+
+  async journalWrite(edit: PendingEdit | null, remove?: Recovery) {
+    if (!this.journal || !active(this.token)) return false
+    try {
+      const db = await openDb()
+      if (!db || !active(this.token)) return false
+      const key = this.key + '\0' + (remove?.tab ?? this.journal)
+      const tx = db.transaction('drafts', 'readwrite')
+      const ready = done(tx)
+      const table = tx.objectStore('drafts')
+      if (edit) table.put({ ...edit, tab: this.journal, generation: this.token, key }, key)
+      else if (remove) {
+        const existing = await read(table.get(key))
+        if (existing?.at === remove.at && existing?.generation === this.token && active(this.token)) table.delete(key)
+      } else table.delete(key)
+      return await ready
+    } catch {
+      return false
+    }
+  }
+
+  async recoverable(access: number, rev: number): Promise<Recovery[]> {
+    if (!this.journal || !active(this.token)) return []
+    try {
+      const db = await openDb()
+      if (!db || !active(this.token)) return []
+      const table = db.transaction('drafts', 'readonly').objectStore('drafts')
+      const edits: Recovery[] = await read(table.getAll(prefixRange(this.key)))
+      if (!edits.length || !active(this.token)) return []
+      const leases = await globalThis.navigator?.locks?.query?.().catch(() => undefined)
+      const holding = new Set(leases?.held?.map(l => l.name))
+      const available = []
+      for (const d of edits) {
+        if (!active(this.token)) return []
+        if (!d?.tab || d.tab === this.journal || d.key !== this.key + '\0' + d.tab ||
+            d.generation !== this.token || d.rev > rev || d.access > access) continue
+        if (d.access !== access || Date.now() - d.at > lifetime) {
+          void this.journalWrite(null, d)
+          continue
+        }
+        if (leases ? holding.has(this.lock + d.tab) : d.tab !== this.previous && Date.now() - d.at < 30000) continue
+        available.push(d)
+      }
+      return available.sort((a, b) => b.at - a.at)
+    } catch {
+      return []
+    }
+  }
+
+  async load(onStamp?: (stamp: Stamp) => void): Promise<Cached | null> {
     try {
       if (!active(this.token)) return null
       const db = await openDb()
@@ -227,7 +308,14 @@ export class TeamCache {
       const tx = db.transaction(stores, 'readonly')
       const range = prefixRange(this.key)
       const [meta, pages, dbs]: [Manifest | undefined, Row[], Row[]] = await Promise.all([
-        read(tx.objectStore('meta').get(this.key)),
+        read(tx.objectStore('meta').get(this.key)).then((header: Manifest | undefined) => {
+          // Let the origin check the revision while IndexedDB is cloning page
+          // bodies. A failed integrity check still requires a new full sync.
+          if (header?.format === 2 && header.generation === this.token && header.scopeKey === this.key &&
+              Number.isSafeInteger(header.rev) && header.rev > 0 && Number.isSafeInteger(header.access) &&
+              active(this.token)) onStamp?.({rev: header.rev, access: header.access})
+          return header
+        }),
         read(tx.objectStore('pages').getAll(range)),
         read(tx.objectStore('dbs').getAll(range)),
       ])

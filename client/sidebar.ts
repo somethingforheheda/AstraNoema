@@ -31,7 +31,7 @@ type Navigation = {
   recent: Page[]
   favorites: Page[]
   tree: Page[]
-  sidePage: (page: Page, section: string, depth?: number, tree?: boolean) => HTMLElement | HTMLElement[]
+  sidePage: (page: Page, section: string, depth?: number, tree?: boolean, parent?: string, one?: boolean) => HTMLElement | HTMLElement[]
   trashView: () => void
 }
 type Choice = { name: string; glyph: string | HTMLElement; run: () => void }
@@ -441,7 +441,7 @@ async function newTeamPage(space: Space) {
     const p = newPage('')
     if (pref.defaultFull) p.full = true
     if (pref.defaultSmall) p.small = true
-    change('新建团队页面', () => (S.doc.pages[p.id] = p), false, null)
+    change('新建团队页面', () => (S.doc.pages[p.id] = p), false, null, '', { create: p.id })
     await clean()
     await write('move-space', { page: p.id, space: space.id })
     S.navigate(S.doc.pages[p.id], { focus: true })
@@ -473,7 +473,7 @@ function teamSpace(space: Space, nav: Navigation) {
     space.role >= 4 ? ib('plus', '在 ' + space.name + ' 新建页面', () => newTeamPage(space), 'tiny') : null))
   if (!closed) {
     if (contents.length) {
-      appendSidebarPages(box, contents, key, (p: Page) => nav.sidePage(p, key, 0, true), markPublished)
+      appendSidebarPages(box, contents, key, (p: Page, one?: boolean) => nav.sidePage(p, key, 0, true, '', one), markPublished, true)
     } else {
       box.append(div('side-empty', '暂无共享页面'))
     }
@@ -661,8 +661,8 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
   if (key === 'recent') body.dataset.limit = String(limit || 10)
   if (data.pages) {
     const items = limit ? data.pages.slice(0, limit) : data.pages
-    const renderOne = (p: Page) => {
-      const row = nav.sidePage(p, key, 0, !!data.tree)
+    const renderOne = (p: Page, one?: boolean) => {
+      const row = nav.sidePage(p, key, 0, !!data.tree, '', one)
       if (key === 'shared') {
         const entry = Array.isArray(row) ? row[0] : row
         const owner = S.team.info.owners[p.id]
@@ -673,7 +673,7 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
       }
       return row
     }
-    appendSidebarPages(body, items, key, renderOne)
+    appendSidebarPages(body, items, key, renderOne, undefined, !!data.tree)
   } else for (const row of data.entries!.slice(0, limit || count)) body.append(row())
   node.append(body)
   if (limit && count > limit) {

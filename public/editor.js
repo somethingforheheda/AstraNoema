@@ -1242,9 +1242,11 @@ function coverView(p, mini = false) {
   return wrap;
 }
 function backlinks(p) {
+  const indexed = S.team?.searchIndex?.incoming(p.id);
+  if (indexed) return indexed;
   return pages(S.doc).filter((other) => {
     if (other.id === p.id) return false;
-    if (other.blocks.some((b) => b.page === p.id || b.html?.includes("#/" + p.id) || b.html?.includes('data-ref="' + p.id + '"'))) return true;
+    if (other.blocks.some((b) => b.page === p.id || b.html?.includes("#/" + p.id) && [...b.html.matchAll(/#\/([\w-]+)/g)].some((hit) => hit[1] === p.id) || b.html?.includes('data-ref="' + p.id + '"'))) return true;
     return S.doc.dbs[other.db]?.columns.some((c) => c.type === "relation" && other.props[c.id]?.includes(p.id));
   });
 }

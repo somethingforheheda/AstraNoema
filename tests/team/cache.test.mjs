@@ -81,3 +81,39 @@ test('a stale, anonymous, mismatched or partial delta cannot be used to prime a 
   ])
     assert.throws(() => restoreSnapshot(state(), { ...changes(), ...patch }, user))
 })
+
+const recoveryBuild = await build({
+  entryPoints: ['client/recovery.ts'], bundle: true, write: false, format: 'esm'
+})
+const { draftOf, planDraft, lifetime } = await import(
+  'data:text/javascript;base64,' + Buffer.from(recoveryBuild.outputFiles[0].contents).toString('base64')
+)
+
+test('unsent edits require a verified account, current access epoch and unchanged target records', () => {
+  const { pages, dbs, versions } = state()
+  const doc = { pages, dbs, name: 'Home', favorites: [], home: 'a' }
+  const info = { ...user, roles: { a: 5, b: 5 }, dbRoles: {tasks: 4}, schemaLocked: {}, records: {}, aiBlocked: {}, canCreate: true }
+  const delta = {pages: {a: {id:'a', title:'Draft A'}}}
+  const draft = draftOf(delta, doc, versions, 4, 7, false)
+  const plan = (snapshot = draft, current = doc, tags = versions, actor = info) =>
+    planDraft(snapshot, current, tags, actor, 8, 7)
+  assert.deepEqual(plan(), {status:'ready',delta})
+  assert.equal(plan({...draft,at:Date.now()-lifetime-1}).status, 'discard')
+  assert.equal(plan({...draft,rev:12}).status, 'discard')
+  assert.equal(plan({...draft,access:8}).status, 'discard')
+  assert.equal(plan(draft,doc,versions,{...info,public:true}).status,'discard')
+  assert.equal(plan(draft,doc,versions,{...info,roles:{}}).status,'discard')
+  assert.equal(plan(draft,doc,versions,{...info,roles:{a:1}}).status,'review')
+  assert.equal(plan(draft,doc,{ ...versions,pages:{a:7,b:4}}).status, 'review')
+  assert.equal(plan(draft,doc,{ ...versions,pages:{a:3,b:7}}).status, 'ready')
+  assert.equal(plan(draft,{...doc,pages:delta.pages}).status,'current')
+  assert.equal(plan(draft,{...doc,pages:{}}).status,'discard')
+  assert.equal(plan({...draft,ai:true},doc,versions,{...info,aiBlocked:{a:true}}).status,'discard')
+  const added = draftOf({pages:{new:{id:'new',title:'Local'}}},doc,versions,4,7,false)
+  assert.equal(plan(added).status,'ready')
+  assert.equal(plan(added,doc,versions,{...info,canCreate:false}).status,'discard')
+  const schema = draftOf({dbs:{tasks:{id:'tasks',title:'New'}}},doc,versions,4,7,false)
+  assert.equal(plan(schema,doc,versions,{...info,schemaLocked:{tasks:true}}).status,'review')
+  assert.equal(plan(draftOf({pages:{a:null}},doc,versions,4,7,false)).status,'review')
+  assert.equal(plan(draftOf({home:'b'},doc,versions,4,7,false),{...doc,home:'c'}).status,'review')
+})

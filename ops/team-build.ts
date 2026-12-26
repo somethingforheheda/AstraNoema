@@ -1,17 +1,95 @@
 import { build } from 'esbuild'
+import { mkdir, writeFile, readdir, unlink } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-
-await build({
-  entryPoints: { team: resolve(root, 'client/entry.ts'), math: resolve(root, 'client/math.ts') },
-  outdir: resolve(root, 'team/static'),
+const outdir = resolve(root, 'team/static')
+const chunk = /^bl-[A-Z0-9]{8}\.js$/
+const index = await build({
+  absWorkingDir: root,
+  entryPoints: ['client/search-worker.ts'],
+  outdir,
+  entryNames: 'bl-[hash]',
+  bundle: true,
+  write: false,
+  format: 'esm',
+  target: ['es2022', 'safari16.4'],
+  minify: true,
+})
+const worker = index.outputFiles[0]
+const workerName = basename(worker.path)
+if (!chunk.test(workerName)) throw Error('Unexpected worker filename')
+const built = await build({
+  define: { __BL_SEARCH_MODULE__: JSON.stringify('/' + workerName) },
+  absWorkingDir: root,
+  entryPoints: { team: 'client/entry.ts', math: 'client/math.ts' },
+  outdir,
   external: ['/math.js'],
   bundle: true,
+  write: false,
+  metafile: true,
+  splitting: true,
+  chunkNames: 'bl-[hash]',
   format: 'esm',
   target: ['es2022', 'safari16.4'],
   legalComments: 'eof',
   minify: true,
-  logLevel: 'info',
+  plugins: [{
+    name: 'team-database-on-demand',
+    setup(builder) {
+      builder.onResolve({filter: /^\.\/database\.js$/}, args => {
+        if (args.importer === resolve(root, 'public/app.js'))
+          return { path: resolve(root, 'client/lazy-database.ts') }
+      })
+    },
+  }],
 })
+
+const files = built.metafile.outputs
+const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName).sort()
+function basenameOnly(key: string) { return basename(key) }
+function graph(entry: string) {
+  const visited = new Set<string>()
+  const visit = (key: string) => {
+    if (visited.has(key)) return
+    visited.add(key)
+    for (const dep of files[key].imports)
+      if (!dep.external && dep.kind === 'import-statement') visit(dep.path)
+  }
+  const key = Object.keys(files).find(name => files[name].entryPoint === entry && name.endsWith('.js'))
+  if (!key) throw Error('Missing team entry ' + entry)
+  visit(key)
+  return [...visited]
+}
+const entry = graph('client/entry.ts')
+const editor = graph('client/workspace.ts').filter(k => !entry.includes(k))
+const preload = entry.map(basenameOnly).filter(name => chunk.test(name)).sort()
+const editorParts = editor.map(k => '/' + basename(k)).sort()
+if (!editorParts.length || !parts.length || parts.length > 64) throw Error('Unexpected module graph')
+const css = files['team/static/team.css']
+for (const [name, info] of Object.entries(files)) {
+  if (!name.endsWith('.css')) continue
+  for (const key of Object.keys(info.inputs)) {
+    if (!(key in css.inputs)) throw Error('Missing shared style: ' + key)
+  }
+}
+await mkdir(outdir, {recursive:true})
+if (new Set(parts).size !== parts.length) throw Error('Duplicate module filename')
+await writeFile(worker.path, worker.contents)
+for (const output of built.outputFiles) {
+  const name = basename(output.path)
+  if (name === 'team.js') {
+    if (!output.text.includes('__BOUNDLESS_EDITOR_PARTS__')) throw Error('Missing module preloads')
+    await writeFile(output.path, output.text.replace('__BOUNDLESS_EDITOR_PARTS__', JSON.stringify(editorParts)))
+  } else if (['team.css','math.js'].includes(name) || chunk.test(name)) {
+    await writeFile(output.path, output.contents)
+  }
+}
+await writeFile(resolve(outdir,'chunks.json'), JSON.stringify({ files: parts, preload })+'\n')
+// Remove only our obsolete generated chunks. Never ship unrelated files.
+for (const name of await readdir(outdir)) {
+  if (chunk.test(name) && !parts.includes(name)) await unlink(resolve(outdir,name))
+}
+const bytes = (names: string[]) => names.reduce((total,k) => total + files[k].bytes,0)
+console.log('Team modules',parts.length,'bootstrap',bytes(entry),'editor',bytes(editor),'lazy',bytes(graph('client/chat.ts').filter(k=>!editor.includes(k)&&!entry.includes(k))))

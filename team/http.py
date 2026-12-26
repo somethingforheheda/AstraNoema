@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import replace
@@ -54,15 +55,35 @@ from .portraits import read_photo, save_portrait
 from .social import comments, get_notify_prefs, inbox, set_notify_prefs
 from .sidebar import save_layout, upcoming
 from .tools import call_tool
-from .workspace import block_last_edit, history, save, seed, snapshot
+from .workspace import block_last_edit, history, opening, save, seed, snapshot
 
 STATIC = Path(__file__).resolve().parent / "static"
+
+
+def _modules():
+    manifest = STATIC / "chunks.json"
+    if not manifest.is_file():  # Source-only commands also import the server.
+        return frozenset(), ""
+    if manifest.is_symlink():
+        raise RuntimeError("Unexpected team module manifest")
+    spec = json.loads(manifest.read_text())
+    entries = spec["files"]
+    if not 0 < len(entries) <= 64 or any(not re.fullmatch(r"bl-[A-Z0-9]{8}\.js", n) for n in entries):
+        raise RuntimeError("Unexpected team modules")
+    modules = frozenset(entries)
+    if len(modules) != len(entries) or not set(spec["preload"]).issubset(modules):
+        raise RuntimeError("Invalid team preloads")
+    links = "".join(f'<link rel="modulepreload" href="/{n}">' for n in spec["preload"])
+    return modules, links
+
+
+MODULES, PRELOAD = _modules()
 ENTRY = (
     (WEB / "index.html")
     .read_text()
     .replace("./", "/")
     .replace('src="/app.js"', 'src="/team.js"')
-    .replace("</head>", '<link rel="stylesheet" href="/team.css"></head>')
+    .replace("</head>", PRELOAD + '<link rel="stylesheet" href="/team.css"></head>')
 )
 AUTH = {"login", "join", "setup", "claim"}
 ADMIN = {
@@ -836,6 +857,12 @@ async def settings(r):
         elif ident(target):
             scope = Scope(db, user)
             result["pageAccess"] = bool(not scope.hidden(target) and scope.role(target))
+        elif not user.public and not r.headers.get("authorization"):
+            initial = r.headers.get("x-boundless-open", "")
+            if initial == "~home" or ident(initial):
+                first = opening(Scope(db, user), initial)
+                if first:
+                    result["opening"] = first
     return JSONResponse(result)
 
 
@@ -940,8 +967,9 @@ def _static_etag(path):
 
 async def static(r):
     name = r.path_params["file"]
-    if name in ("team.css", "team.js", "math.js"):
+    if name in ("team.css", "team.js", "math.js") or name in MODULES:
         path = STATIC / name
+        need(not path.is_symlink(), "不存在", 404)
     elif name in (
         "base.css",
         "editor.css",
@@ -956,7 +984,8 @@ async def static(r):
         raise Problem("不存在", 404)
     need(path.is_file(), "请先执行 npm run build:team", 404)
     etag = _static_etag(path)
-    headers = {"Cache-Control": "public, max-age=0, must-revalidate", "ETag": etag}
+    policy = "public, max-age=31536000, immutable" if name in MODULES else "public, max-age=0, must-revalidate"
+    headers = {"Cache-Control": policy, "ETag": etag}
     inm = r.headers.get("if-none-match", "")
     if any(t.strip().removeprefix("W/") == etag for t in inm.split(",")):
         return Response(status_code=304, headers=headers)

@@ -1,11 +1,12 @@
 import * as Y from 'yjs'
+import { WorkspaceSearch } from './search'
 import { softUndo } from './changes'
 import { S, editing } from '../public/state.js'
 import { NotebookStore, workspaceDelta, mergeChanges } from '../public/storage.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
 import { applyUploads } from '../public/uploads.js'
 import { plain, offsetOf, caret, fillRich } from '../public/rich.js'
-import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, btn, download } from '../public/ui.js'
+import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, btn, download, isModal, confirmAction } from '../public/ui.js'
 import { renderSidebar, renderBar } from '../public/navigation.js'
 import {
   send,
@@ -20,6 +21,7 @@ import {
   type Block,
 } from './net'
 import { TeamCache, restoreSnapshot } from './team-cache'
+import { draftOf, planDraft, type Recovery } from './recovery'
 
 function shallowDoc(doc: Data) {
   return {
@@ -33,7 +35,20 @@ function shallowDoc(doc: Data) {
 }
 
 const kinds = ['pages', 'dbs'] as const
-type Pack = { a: Data; b: Data; group: string; time: number }
+type Pack = { a: Data; b: Data; group: string; time: number; ids?: string[] }
+
+// Keep a bounded undo entry for changes that explicitly declare their entire
+// write set. A partial list of IDs never implies a workspace reorder.
+function selectedPages(doc: Data, ids: string[]) {
+  const pages: Data = {}
+  for (const id of ids) if (doc.pages[id]) pages[id] = doc.pages[id]
+  return { pages, dbs: {} }
+}
+function pagePatch(before: Data, after: Data) {
+  const delta = inverse(before, after)
+  delete delta.page_order
+  return delta
+}
 type Caret = { id: string; block: string; index: number; before: string }
 function capture(): Caret | undefined {
   const el = document.activeElement as HTMLElement
@@ -149,6 +164,7 @@ function reconcile(from: Data, to: Data, cur: Data, throwOnConflict = true): Dat
 }
 
 export class Sync {
+  readonly searchIndex = new WorkspaceSearch()
   info!: State
   access = 0
   versions: Version = { pages: {}, dbs: {} }
@@ -172,6 +188,120 @@ export class Sync {
   private fullCheck = false
   private baseShallow = false
   private cache?: TeamCache
+  private draftTimer = 0
+  private hasDraft = false
+  private journalIds = new Set<string>()
+  private journalAll = false
+  private draftWarning = false
+  private recovered?: Recovery
+
+  private noteWrite(ids?: string[]) {
+    this.searchIndex.invalidate(ids)
+    if (!ids) this.journalAll = true
+    else for (const id of ids) this.journalIds.add(id)
+  }
+
+  private queueDraft() {
+    if (!this.cache?.valid() || this.draftTimer || this.ended) return
+    this.draftTimer = window.setTimeout(() => this.saveDraft(), 70)
+  }
+
+  private saveDraft() {
+    clearTimeout(this.draftTimer)
+    this.draftTimer = 0
+    if (!this.cache?.valid() || this.ended || this.public || (!this.pending && !this.dirty)) return
+    // Include the unacknowledged request too. The network may fail after
+    // the server has already committed it. Recovery checks for that case.
+    const sent = this.pending?.body
+    const full = this.journalAll || !this.journalIds.size
+    const ids = [...this.journalIds]
+    const delta = full
+      ? workspaceDelta(S.base, S.doc)
+      : pagePatch(selectedPages(S.base, ids), selectedPages(S.doc, ids))
+    if (S.uploads) return
+    const edit = Object.keys(delta).length
+      ? draftOf(delta, S.base, this.versions, S.rev, this.access, this.pendingAiWrite || !!sent?.aiWrite)
+      : null
+    this.hasDraft = !!edit
+    void this.cache.journalWrite(edit).then(ok => {
+      if (!ok && this.hasDraft && S.disconnected && !this.draftWarning && !this.ended) {
+        this.draftWarning = true
+        toast('此设备无法保存离线草稿，请保留当前标签页', null, null, 8000)
+      }
+    })
+  }
+
+  private acknowledgeDraft() {
+    clearTimeout(this.draftTimer)
+    this.draftTimer = 0
+    if (this.hasDraft) void this.cache?.journalWrite(null)
+    if (this.recovered) void this.cache?.journalWrite(null, this.recovered)
+    this.hasDraft = false
+    this.journalAll = false
+    this.journalIds.clear()
+    this.recovered = undefined
+  }
+
+  async checkDrafts() {
+    const cache = this.cache
+    if (!cache?.valid() || this.public || this.ended) return
+    const drafts = await cache.recoverable(this.access, S.rev)
+    for (const edit of drafts) {
+      if (!cache.valid() || this.ended || this.dirty || this.pending || this.paused || isModal()) return
+      const plan = () => planDraft(edit, S.doc, this.versions, this.info, S.rev, this.access)
+      let candidate
+      try { candidate = plan() } catch { continue }
+      if (candidate.status === 'current' || candidate.status === 'discard') {
+        void cache.journalWrite(null, edit)
+        continue
+      }
+      const resume = async () => {
+        if (!cache.valid() || this.ended || this.paused) return
+        await this.refresh()
+        if (!cache.valid() || this.ended || this.paused || !dialog.isConnected || $('#dialog .modal') !== dialog) return
+        if (this.dirty || this.pending || S.disconnected) return toast('请在同步完成后重试')
+        const next = plan()
+        if (next.status !== 'ready') {
+          closeModal()
+          void this.checkDrafts()
+          return
+        }
+        // Validate a detached candidate before mutating live data.
+        const check = shallowDoc(S.doc)
+        patch(check, next.delta!)
+        try { validateDoc(check) } catch { return toast('草稿无法直接恢复，请先下载备份') }
+        closeModal()
+        this.recovered = edit
+        this.change('恢复本机草稿', () => patch(S.doc, next.delta!), true)
+        if (edit.ai) this.pendingAiWrite = true
+        if (this.dirty) this.saveDraft()
+      }
+      const discard = () => confirmAction('丢弃本机草稿？', '已同步的笔记将保持原样。', async () => {
+        if (await cache.journalWrite(null, edit)) void this.checkDrafts()
+      }, '丢弃草稿', true)
+      const count = Object.keys(candidate.delta!.pages ?? {}).length + Object.keys(candidate.delta!.dbs ?? {}).length
+      const ready = candidate.status === 'ready'
+      const dialog = modal([
+        modalHead('发现未同步的修改'),
+        div('modal-body stack',
+          div('bl-note', new Date(edit.at).toLocaleString() + (count ? ' · ' + count + ' 项内容' : ' · 工作区设置')),
+          div('', ready ? '恢复后将同步到当前工作区，共享页的修改也会对协作者可见。' :
+            '相关内容已变化，无法直接恢复。可以下载草稿，与当前版本对比。'),
+          div('bl-note', '本机草稿最多保留 7 天。退出账号或访问权限变化后会清除。')),
+        div('modal-foot',
+          btn(null, '丢弃', discard, 'btn danger'),
+          btn('download', '下载草稿', () => {
+            if (!cache.valid() || this.ended) return
+            const current = plan()
+            if (current.delta) download(new Blob([JSON.stringify(current.delta, null, 2)]), 'boundless-draft.json')
+          }, 'btn border'),
+          btn(null, '稍后', closeModal, 'btn border'),
+          ready ? btn(null, '恢复修改', () => void resume().catch(fail), 'btn primary') : null),
+      ], { width: 510, title: '发现未同步的修改', focus: false })
+      return
+    }
+  }
+
   private setBaseDoc(doc: Data) {
     const large = Object.keys(doc?.pages || {}).length > 400
     this.baseShallow = large
@@ -220,14 +350,17 @@ export class Sync {
     S.store.config = config
     const actor = !isPublicPath && !config.public && config.actor?.id
     if (actor) this.cache = new TeamCache(base, actor)
-    const cached = await this.cache?.load()
+    const fenced = this.cache?.valid()
+    let sync: Promise<[Snapshot, State]> | undefined
+    const cached = await this.cache?.load(({rev, access}) => {
+      sync = Promise.all([send<Snapshot>('sync', {since: rev, access}), send<State>('me')])
+      // A corrupt local entry will abandon this speculative response.
+      void sync.catch(() => {})
+    })
     let head: Snapshot | undefined
     let restored = false
-    if (cached) {
-      const [response, me] = await Promise.all([
-        send<Snapshot>('sync', { since: cached.rev, access: cached.access }),
-        send<State>('me'),
-      ])
+    if (cached && sync) {
+      const [response, me] = await sync
       if (me.user?.id !== actor || me.public) throw Error('工作区账号已改变')
       if (response.full) head = response
       else {
@@ -242,10 +375,11 @@ export class Sync {
       }
     }
     head ??= await send<Snapshot>('sync')
-    if (actor && head.user?.id !== actor) throw Error('工作区账号已改变')
+    if (actor && (head.user?.id !== actor || (fenced && !this.cache?.valid()))) throw Error('工作区账号已改变')
     S.doc = restored ? head.doc : validateDoc(head.doc)
     this.updateInfo(head)
     this.setBaseDoc(S.doc)
+    this.cache?.beginJournal(S.store.tab)
     void this.cache?.prune(head.workspaces)
     if (!restored || head.rev !== cached?.rev)
       this.scheduleCacheWrite(!restored, !!cached && !restored)
@@ -260,15 +394,20 @@ export class Sync {
     })
     window.addEventListener('beforeunload', (e) => {
       if (this.dirty || this.pending || S.uploads) {
+        this.saveDraft()
         e.preventDefault()
         e.returnValue = ''
       }
     })
     window.addEventListener('pagehide', () => {
+      this.saveDraft()
       if (this.dirty) void this.flush()
     })
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) void this.flush()
+      if (document.hidden) {
+        this.saveDraft()
+        void this.flush()
+      }
       else void this.refresh()
     })
     window.addEventListener('online', () => void this.refresh())
@@ -314,7 +453,7 @@ export class Sync {
     refresh: any,
     p?: Page,
     group = '',
-    scope: 'page' | 'workspace' = 'workspace',
+    scope: 'page' | 'workspace' | { create: string } = 'workspace',
   ) {
     if (!S.doc || this.ended || this.paused) return
     if (
@@ -338,26 +477,31 @@ export class Sync {
       p.db === refresh.db &&
       S.doc.dbs[p.db]?.columns.some((c: Data) => c.id === refresh.colId && c.type !== 'relation')
     const single = !!((scope === 'page' || cellOnly) && p && !p.database && p === S.doc.pages[p.id])
-    const snap = () => (single ? { pages: { [p!.id]: clone(p!) }, dbs: {} } : clone(S.doc))
-    const before = snap()
-    if (single) {
-      if (this.baseShallow && S.base?.pages?.[p!.id] === p) S.base.pages[p!.id] = clone(before.pages[p!.id])
+    const create = typeof scope === 'object' && scope?.create && !S.doc.pages[scope.create]
+      && (!p || (!p.database && p === S.doc.pages[p.id])) ? scope.create : ''
+    const ids = single ? [p!.id] : create ? (p ? [p.id, create] : [create]) : undefined
+    const before = clone(ids ? selectedPages(S.doc, ids) : S.doc)
+    if (ids) {
+      if (p && this.baseShallow && S.base?.pages?.[p.id] === p) S.base.pages[p.id] = before.pages[p.id]
     } else {
       this.materializeBase()
     }
     try {
       fn()
     } catch (err) {
-      if (single) copyRecord(p!, before.pages[p!.id])
-      else S.doc = before
+      if (ids) {
+        if (p) copyRecord(p, clone(before.pages[p.id]))
+        if (create) delete S.doc.pages[create]
+      } else S.doc = before
       S.render()
       fail(err)
       return
     }
     if (p && S.doc.pages[p.id] === p) p.updated = Date.now()
-    const after = single ? snap() : S.doc
-    const a = inverse(after, before),
-      b = inverse(before, after)
+    const after = ids ? selectedPages(S.doc, ids) : S.doc
+    const diff = ids ? pagePatch : inverse
+    const a = diff(after, before),
+      b = diff(before, after)
     if (Object.keys(b).length) {
       const at = Date.now(),
         last = this.undoStack.at(-1)
@@ -367,16 +511,19 @@ export class Sync {
       } else if (
         group &&
         last?.group === group &&
+        same(last.ids, ids) &&
         at - last.time < 900 &&
         same(Object.keys(last.b.pages || {}), Object.keys(b.pages || {}))
       ) {
         last.b = b
         last.time = at
-      } else this.undoStack.push({ a, b, group, time: at })
+      } else this.undoStack.push({ a, b, group, time: at, ids })
       if (this.undoStack.length > 70) this.undoStack.shift()
       this.redoStack = []
-      if (single) this.affected.add(p!.id)
-      else this.fullCheck = true
+      if (ids) {
+        for (const id of ids) this.affected.add(id)
+      } else this.fullCheck = true
+      this.noteWrite(ids)
       this.schedule(label)
     }
     if (refresh) S.render(refresh)
@@ -392,6 +539,7 @@ export class Sync {
             )
         }
     this.fullCheck = true
+    this.noteWrite()
     this.schedule('上传附件')
   }
   canUndo(redo: boolean) {
@@ -403,9 +551,10 @@ export class Sync {
     const stack = redo ? this.redoStack : this.undoStack
     const e = stack.at(-1)
     if (!e) return
-    this.materializeBase()
-    const expected = clone(S.doc),
-      desired = clone(S.doc)
+    if (!e.ids) this.materializeBase()
+    const current = e.ids ? selectedPages(S.doc, e.ids) : S.doc
+    const expected = clone(current),
+      desired = clone(current)
     patch(expected, redo ? e.a : e.b)
     patch(desired, redo ? e.b : e.a)
     try {
@@ -423,15 +572,34 @@ export class Sync {
           e.a,
           (kind, key) => !!(this.versions[kind][key] || this.pending?.body.delta[kind]?.[key]),
         )
-      const result = reconcile(expected, desired, S.doc)
-      if (!redo) e.a = inverse(expected, desired)
-      for (const k of kinds)
-        for (const id in result[k]) if (this.info.roles[id] === 0) throw Error('访问权限已变化')
-      S.doc = validateDoc(result)
+      const result = reconcile(expected, desired, current)
+      if (e.ids) {
+        // Merge and validate all touched records before publishing any of them.
+        validateDoc({ schema: 1, favorites: [], ...result })
+        for (const id of e.ids) {
+          const page = current.pages[id]
+          if (this.info.roles[id] === 0 || (page && !this.canEdit(page))) throw Error('访问权限已变化')
+          if (!page && result.pages[id] && this.versions.pages[id]) throw Error('页面已从工作区移除')
+        }
+        if (!redo) e.a = pagePatch(expected, desired)
+        for (const id of e.ids) {
+          const page = result.pages[id]
+          if (page) S.doc.pages[id] = page
+          else delete S.doc.pages[id]
+          this.affected.add(id)
+          if (page?.db) invalidateDB(S.doc.dbs[page.db], S.doc)
+        }
+      } else {
+        for (const k of kinds)
+          for (const id in result[k]) if (this.info.roles[id] === 0) throw Error('访问权限已变化')
+        S.doc = validateDoc(result)
+        if (!redo) e.a = inverse(expected, desired)
+        this.fullCheck = true
+      }
       stack.pop()
       ;(redo ? this.undoStack : this.redoStack).push(e)
       e.group = ''
-      this.fullCheck = true
+      this.noteWrite(e.ids)
       this.schedule(redo ? '重做' : '撤销')
       S.render()
     } catch (err) {
@@ -456,6 +624,7 @@ export class Sync {
     this.status('saving')
     const was = this.dirty
     this.dirty = true
+    this.queueDraft()
     if (!was || !this.timer) this.timer = window.setTimeout(() => this.flush(), 155)
   }
   private async request(pull: boolean) {
@@ -502,8 +671,13 @@ export class Sync {
       this.apply(snap, sent)
       if (S.disconnected) document.dispatchEvent(new CustomEvent('ink:reconnected'))
       S.disconnected = false
-      if (!this.dirty) this.status('saved')
-      else if (!this.paused) this.extra = true
+      if (!this.dirty && !this.paused) {
+        this.acknowledgeDraft()
+        this.status('saved')
+      } else if (!this.paused) {
+        this.queueDraft()
+        this.extra = true
+      }
     } catch (e: any) {
       if (this.ended) return
       if (e.status === 403 || e.status === 422 || e.status === 409 || e.status === 400 || e.status === 413) {
@@ -524,6 +698,7 @@ export class Sync {
         }
         const forced = e.status === 403
         const reload = () => {
+          this.acknowledgeDraft()
           this.dirty = false
           this.paused = false
           S.doc = clone(head.doc)
@@ -561,6 +736,7 @@ export class Sync {
           reload()
           if (Object.keys(carry).length) {
             Object.assign(S.doc.pages, carry)
+            this.noteWrite(Object.keys(carry))
             this.fullCheck = true
             this.schedule('恢复独立编辑')
             S.render()
@@ -626,6 +802,7 @@ export class Sync {
       this.fullCheck = true
       this.dirty = dirty || this.dirty
       S.disconnected = true
+      this.saveDraft()
       this.status('offline')
       this.extra = false
       clearTimeout(this.timer)
@@ -763,6 +940,8 @@ export class Sync {
     } else {
       for (const id of touchedDbs) invalidateDB(doc.dbs[id], doc)
     }
+    if (fresh || affected.size || touchedDbs.size)
+      this.searchIndex.invalidate(affected, fresh || Object.keys(data.doc.dbs || {}).length > 0)
     if (render) {
       const editingPop = !fullSync && document.querySelector('#pop .cell-input')
       const onlyDbPages =
@@ -783,7 +962,11 @@ export class Sync {
     }
     if (affected.size || render) restore(saved)
     if (this.online.length && (render || nav || affected.size)) S.team.paint()
-    if (fresh) S.team.updated()
+    if (fresh) {
+      S.team.updated()
+      void this.cache?.prune(data.workspaces)
+      void this.cache?.recoverable(this.access, S.rev)
+    }
     if (fresh || data.rev !== prevRev) this.scheduleCacheWrite(fresh, fullSync)
   }
   private resolveConflict(k: string, id: string, local: Data, remote: Data) {
@@ -794,6 +977,7 @@ export class Sync {
       S.doc[k][id] = clone(next)
       this.paused = false
       this.fullCheck = true
+      this.noteWrite()
       closeModal()
       this.schedule('合并改动')
       S.render()
@@ -927,6 +1111,7 @@ export class Sync {
             const changed = this.info.user.portrait !== user.portrait
             this.info.user = user
             this.info.people = people
+            this.searchIndex.invalidate()
             if (changed) S.render('nav')
             S.team.paint()
             S.team.socialEvent()

@@ -32,7 +32,8 @@ import { blockAction, blockName, previewStage, tools as actionNames, type Stage,
 import { appendTarget } from './append-preview'
 import { paneLive, changePane, enterPane, refreshPanelContent, installPaneResize } from './panels'
 import { previousTrace, trace } from './trace'
-import { cfg, update, settings, stream, active, picker, skills, needModel, effortPicker } from './ai-config'
+import { ReplyText, mountConversation } from './chat-view'
+import { cfg, update, chatSettings, settings, stream, active, picker, skills, needModel, effortPicker } from './ai-config'
 import { row, stack, quiet, badge, action, box, hide, flex, sub, check, clean } from './widgets'
 import { promptField } from './composer'
 import { type Selection, applyResult, closeInlineWriter } from './inline'
@@ -753,7 +754,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
   closeModal()
   dismiss()
   let full = !!options.full
-  const refresh = update().catch(fail)
+  const refresh = chatSettings().catch(fail)
   let agent = options.agent || '',
     chosenModel: Data | undefined = options.provider
       ? { provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort }
@@ -1985,6 +1986,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       if (signature && uncertain?.key === signature) modelRequest.runId = uncertain.id
       if (!chatId && locator) modelRequest.retryChat = locator
       try {
+        const reply = new ReplyText()
         let follow = true,
           frame = 0,
           answer = ''
@@ -1995,17 +1997,17 @@ export async function chat(sel?: Selection, options: Data = {}) {
         feed.addEventListener('scroll', scrolled, { passive: true })
         const paint = () => {
           frame = 0
-          if (answer) {
-            status.hidden = true
-            out.textContent = answer
-          }
+          if (!paneLive(view.pane)) return
+          if (answer) status.hidden = true
+          reply.paint(out)
           if (follow) feed.scrollTop = feed.scrollHeight
         }
         const response = await stream(
           modelRequest,
           ctrl.signal,
-          (s) => {
+          (s, fresh) => {
             answer = s
+            reply.push(s, fresh)
             if (!frame) frame = requestAnimationFrame(paint)
           },
           (step, event) => {
@@ -2014,7 +2016,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
               log.root.hidden = false
               if (event.kind !== 'review' && answer) {
                 answer = ''
-                out.textContent = ''
+                reply.push('', true)
               }
               log.step(event)
               if (event.draft) {
@@ -2024,7 +2026,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
               }
               status.hidden = true
             } else status.textContent = step
-            if (follow) feed.scrollTop = feed.scrollHeight
+            if (!frame) frame = requestAnimationFrame(paint)
           },
           identify,
         )
@@ -2181,12 +2183,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
         draw()
       }
     }
-    let previous = ''
-    for (const m of data.messages) {
-      if (m.role === 'user') previous = m.text
-      feed.append(m.role === 'user' ? div('bl-bubble', m.text) : answerNode(m, previous))
-    }
-    feed.scrollTop = feed.scrollHeight
+    const earlier = h('button', { class: 'btn small bl-earlier', type: 'button' }, '显示更早的消息')
+    mountConversation(feed, data.messages, (m, prior) =>
+      m.role === 'user' ? div('bl-bubble', m.text) : answerNode(m, prior), earlier)
   }
   function schedule() {
     if (!S.team.info.canCreate) return toast('定时任务仅限成员使用')

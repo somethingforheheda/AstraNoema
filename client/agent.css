@@ -1914,3 +1914,9 @@ body.resizing.bl-ai-resizing-height * {
   max-height: 38vh;
   overflow-y: auto;
 }
+
+.bl-pane-body > .bl-earlier {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+}

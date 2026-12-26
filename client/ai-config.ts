@@ -36,8 +36,24 @@ import {
 } from './widgets'
 
 export const cfg: Data = { providers: [], defaults: {}, skills: [], chats: [], agents: [] }
+// The workspace and a deep-linked AI conversation can start on the same
+// navigation. Share only this initial read, never a write or post-run refresh.
+let startup: Promise<void> | undefined
+let version = 0
+export function primeSettings() {
+  const first = startup = update()
+  const release = () => { if (startup === first) startup = undefined }
+  void first.then(() => window.setTimeout(release, 1500), release)
+  return first
+}
+export const chatSettings = () => startup ?? update()
+
 export async function update(action = 'settings', payload: Data = {}) {
-  Object.assign(cfg, await ai(action, payload))
+  startup = undefined
+  const id = ++version
+  const data = await ai(action, payload)
+  if (S.team?.ended || (action === 'settings' && id !== version)) return
+  Object.assign(cfg, data)
   S.team?.refreshSidebar?.('chats', 'agents')
   if (['prefs', 'provider', 'delete-provider', 'skill', 'delete-skill'].includes(action))
     document.querySelectorAll('[data-pane="chat"]').forEach((el) => el.dispatchEvent(new Event('bl:models')))
@@ -140,7 +156,7 @@ export function picker(kind: string, selected: Data | undefined, save: (v: Data)
 export async function stream(
   body: Data,
   signal: AbortSignal,
-  paint: (all: string) => void,
+  paint: (all: string, fresh: boolean) => void,
   step?: (t: string, activity?: Data) => void,
   onChatId?: (id: string) => void,
 ) {
@@ -158,6 +174,7 @@ export async function stream(
   let all = '',
     pending = '',
     partial = '',
+    preview = false,
     result: Data | undefined
   const consume = (line: string) => {
     const trimmed = line.trim()
@@ -166,11 +183,13 @@ export async function stream(
     if (chunk.error) throw Error(chunk.error)
     if (chunk.preview) {
       partial = (chunk.preview.fresh ? '' : partial) + chunk.preview.answerDelta
-      paint(partial)
+      paint(partial, !preview || !!chunk.preview.fresh)
+      preview = true
     }
     if (chunk.text) {
       all += chunk.text
-      paint(all)
+      paint(all, preview)
+      preview = false
     }
     if (chunk.progress) step?.(chunk.progress, chunk.activity)
     if (chunk.finished) result = chunk.finished

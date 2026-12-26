@@ -4,7 +4,7 @@ import { parseCell, setCell, empty, display, column, readOnly, same, clone } fro
 import { plain } from '../public/rich.js'
 import { functionNames, compileFormula } from '../public/formula.js'
 import { type Data, type Page, checkAiWrite } from './net'
-import { cfg, update, settings, stream, active, needModel } from './ai-config'
+import { cfg, primeSettings, settings, stream, active, needModel } from './ai-config'
 import {
   action,
   button,
@@ -20,8 +20,8 @@ import {
   elText,
   check,
 } from './widgets'
-import { chat, historyChat, chatPage, inChatPage, leaveChatPage, backToNote } from './chat'
-import { agents, embed, agentChat, agentEditor, meeting, voice } from './tasks'
+import { chat, historyChat, chatPage, inChatPage, leaveChatPage, backToNote,
+  agents, embed, agentChat, agentEditor, meeting, voice, warmChat } from './features'
 import {
   selection,
   closeInlineWriter,
@@ -449,7 +449,7 @@ function onVisit(p?: Page) {
   })
 }
 function ready() {
-  void update().catch(fail)
+  void primeSettings().catch(fail)
   const floating = btn(
     'boundlessAI',
     null,
@@ -461,6 +461,8 @@ function ready() {
     '与 AI 对话',
     36,
   )
+  floating.addEventListener('pointerenter', warmChat, { once: true })
+  floating.addEventListener('focus', warmChat, { once: true })
   floating.setAttribute('aria-label', '与 AI 对话')
   document.querySelector('#workspace')!.append(floating)
   document.addEventListener(

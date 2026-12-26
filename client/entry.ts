@@ -4,14 +4,71 @@ import './team.css'
 import './agent.css'
 import './portrait.css'
 
+declare const __BOUNDLESS_EDITOR_PARTS__: string[]
+
+// Plain text from /mode.json only. Do not show unverified cached text while
+// waiting for permissions, or mount any interactive controls on this preview.
+function showFirstPage(first: { title: string; icon: string; lines: string[][]; full: boolean }) {
+  const root = document.getElementById('boot')
+  if (!root || !first.title) return
+  const part = (cls: string, text = '') => {
+    const el = document.createElement('div')
+    el.className = cls
+    el.textContent = text
+    el.dir = 'auto'
+    return el
+  }
+  try {
+    const prefs = JSON.parse(localStorage.getItem(window.boundlessPref!) || '{}')
+    const appearance = JSON.parse(localStorage.getItem('boundless-appearance') || '{}')
+    const theme = appearance.theme ?? prefs.theme
+    if (theme === 'dark' || theme === 'light') document.documentElement.dataset.theme = theme
+    if (theme === 'system') document.documentElement.dataset.theme =
+      matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    if (prefs.collapsed) root.style.setProperty('--sidebar', '0px')
+    else if (Number.isFinite(prefs.sidebar)) root.style.setProperty('--sidebar', Math.max(180,Math.min(500,prefs.sidebar)) + 'px')
+  } catch { /* optional local preferences */ }
+  const page = part('doc' + (first.icon ? ' with-icon' : '') + (first.full ? ' full' : ''))
+  const body = part('page-content')
+  const head = part('page-header')
+  if (first.icon) head.append(part('page-emoji', first.icon))
+  head.append(part('doc-options'), part('page-title', first.title))
+  body.append(head)
+  for (const [kind, text] of first.lines)
+    body.append(part('bl-opening-line' + (['h1','h2','h3'].includes(kind) ? ' heading' : ''), text))
+  page.append(body)
+  root.classList.add('bl-opening')
+  root.setAttribute('aria-busy', 'true')
+  root.replaceChildren(page, part('bl-opening-state', '正在同步…'))
+  const clear = () => {
+    root.replaceChildren()
+    root.classList.remove('bl-opening')
+    root.removeAttribute('aria-busy')
+    root.style.removeProperty('--sidebar')
+    removeEventListener('hashchange', clear)
+    removeEventListener('bl:end', clear)
+    observer.disconnect()
+  }
+  const observer = new MutationObserver(() => { if (root.hidden) clear() })
+  observer.observe(root,{attributes:true,attributeFilter:['hidden']})
+  addEventListener('hashchange', clear)
+  addEventListener('bl:end', clear)
+}
+
 async function boot() {
   window.boundlessPath = base
   const [fragment, params] = location.hash.split('?')
   const page = fragment.match(/^#\/([\w-]+)$/)?.[1]
   const fromShare = !isPublicPath && page && new URLSearchParams(params).get('from') === 'share'
   const query = page && (isPublicPath || fromShare) ? '?' + new URLSearchParams({ page }) : ''
-  const res = await fetch(base + '/mode.json' + query, { cache: 'no-store' })
+  const firstRoute = location.hash
+  const open = !isPublicPath && !fromShare && (page || (!fragment || fragment === '#/' ? '~home' : ''))
+  const res = await fetch(base + '/mode.json' + query, {
+    cache: 'no-store', headers: open ? { 'X-Boundless-Open': open } : {},
+  })
   const cfg = await res.json()
+  const first = cfg.opening
+  delete cfg.opening
   if (!res.ok) return expire(cfg.error)
   if (isPublicPath && cfg.accountPage) {
     location.replace((workspaceBase || '') + '/' + (page === cfg.accountPage ? location.hash : '#/' + cfg.accountPage))
@@ -21,6 +78,8 @@ async function boot() {
   window.boundlessActor = cfg.actor?.id
   window.boundlessPref = 'boundless-view-' + (workspaceBase ? workspaceBase.slice(3) + '-' : '') + (cfg.actor?.id ?? 'start')
   if (!isPublicPath && cfg.actor && !cfg.public) {
+    if (open && first && (open === '~home' || open === first.id) && location.hash === firstRoute)
+      showFirstPage(first)
     await startTeamCache(cfg.actor.id, () => {
       // A logout from a different workspace may still leave this login valid.
       void fetch(base + '/mode.json', { cache: 'no-store' })
@@ -51,16 +110,14 @@ async function boot() {
     const { consent } = await import('./connections')
     return consent(cfg.actor, location.hash.slice(7))
   }
-  const { S } = await import('../public/state.js')
-  const { team } = await import('./team')
-  S.team = team
-  if (!isPublicPath)
-    window.addEventListener('hashchange', async () => {
-      if (location.hash.startsWith('#join=')) {
-        await team.flush()
-        if (S.status === 'saved') location.reload()
-      }
-    })
-  await import('../public/app.js')
+  // Start independent module requests together only after authentication.
+  const editorParts = __BOUNDLESS_EDITOR_PARTS__
+  for (const href of editorParts) {
+    const preload = document.createElement('link')
+    preload.rel = 'modulepreload'
+    preload.href = href
+    document.head.append(preload)
+  }
+  await import('./workspace')
 }
 boot().catch(() => expire('暂时无法连接无界笔记，请检查服务后重试。'))

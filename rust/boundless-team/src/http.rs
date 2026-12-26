@@ -36,7 +36,32 @@ pub async fn blocking<T: Send + 'static>(
 }
 impl App {
     pub fn init(cfg: Config, site: Site) -> Result<Arc<Self>> {
+        let manifest = cfg.base.join("team/static/chunks.json");
+        need(!manifest.is_symlink())?;
+        let modules: J = parse(&std::fs::read_to_string(manifest)?)?;
+        let names = modules["files"].items();
+        need(!names.is_empty() && names.len() <= 64)?;
+        let mut chunks = HashSet::new();
+        for name in names {
+            let file = name.s();
+            need(
+                file.len() == 14
+                    && file.starts_with("bl-")
+                    && file.ends_with(".js")
+                    && file.as_bytes()[3..11]
+                        .iter()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                    && chunks.insert(file),
+            )?;
+        }
+        let mut links = String::new();
+        for name in modules["preload"].items() {
+            let file = name.s();
+            need(chunks.contains(file))?;
+            links += &format!(r#"<link rel="modulepreload" href="/{file}">"#);
+        }
         let entry = std::fs::read_to_string(cfg.base.join("public/index.html"))?
+            .replace("</head>", &(links + "</head>"))
             .replace("./", "/")
             .replace("src=\"/app.js\"", "src=\"/team.js\"")
             .replace(
@@ -55,12 +80,16 @@ impl App {
             "boundless.svg",
             "favicon.ico",
             "apple-touch-icon.png",
-        ] {
-            let base = if matches!(file, "team.css" | "team.js" | "math.js") {
-                "team/static"
-            } else {
-                "public"
-            };
+        ]
+        .into_iter()
+        .chain(chunks.iter().copied())
+        {
+            let base =
+                if chunks.contains(file) || matches!(file, "team.css" | "team.js" | "math.js") {
+                    "team/static"
+                } else {
+                    "public"
+                };
             let path = cfg.base.join(base).join(file);
             need(!path.is_symlink())?;
             let data = Bytes::from(std::fs::read(&path)?);
@@ -116,10 +145,12 @@ impl App {
         let matches = hdr(h, "if-none-match")
             .split(',')
             .any(|v| v.trim().strip_prefix("W/").unwrap_or(v.trim()) == a.tag);
-        let head = [
-            ("etag", a.tag.as_str()),
-            ("cache-control", "public, max-age=0, must-revalidate"),
-        ];
+        let cache = if path.starts_with("/bl-") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=0, must-revalidate"
+        };
+        let head = [("etag", a.tag.as_str()), ("cache-control", cache)];
         Some(if matches {
             (StatusCode::NOT_MODIFIED, head).into_response()
         } else {

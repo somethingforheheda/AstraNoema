@@ -1,0 +1,176 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { build } from 'esbuild'
+import { TextIndex, IncomingLinks } from '../../client/search-core.ts'
+import { ReplyText, earlierMessages } from '../../client/chat-view.ts'
+
+test('search index preserves CJK substrings, offsets, mixed case and backspacing after edits', () => {
+  const index = new TextIndex()
+  index.set([['a','整理月报 日报'],['b','英文 Daily 日报'],['c','每日 规划']])
+  assert.deepEqual(index.search('日'),[['a',5],['b',9],['c',1]])
+  assert.deepEqual(index.search('日报'),[['a',5],['b',9]])
+  assert.deepEqual(index.search('daily'),[['b',3]])
+  assert.deepEqual(index.search('日'),[['a',5],['b',9],['c',1]])
+  index.set([['a',null],['b',''],['c','日报']])
+  assert.deepEqual(index.search('日报'),[['c',0]])
+  assert.deepEqual(index.search(''),[])
+})
+
+test('reverse index tracks page links, references, relation edits, removals and distinct IDs', () => {
+  const links = new IncomingLinks()
+  links.index('a',{blocks:[{page:'b'},{html:'<b data-ref="b"><a href="#/bc">'}]})
+  links.index('b',{blocks:[{page:'b'}]})
+  links.index('c',{blocks:[],props:{p:['b','d']}},{columns:[{type:'relation',id:'p'}]})
+  assert.deepEqual(links.get('b'),['a','c'])
+  assert.deepEqual(links.get('bc'),['a'])
+  links.index('a',{blocks:[{html:'<a href="#/b">link</a>'}]})
+  assert.deepEqual(links.get('b'),['a','c'])
+  assert.deepEqual(links.get('bc'),[])
+  links.index('c')
+  assert.deepEqual(links.get('b'),['a'])
+  assert.deepEqual(links.get('d'),[])
+})
+
+test('incremental AI reply only appends new text, resetting on preview switches and tool steps', () => {
+  const chunks=[]
+  const out={
+    set textContent(value) {
+      chunks.push(['reset',value])
+      this.firstChild=value?{nodeType:3,appendData:text=>chunks.push(['append',text])}:null
+    }
+  }
+  const progress=new ReplyText()
+  progress.push('读',true)
+  progress.push('读取',false)
+  progress.paint(out)
+  progress.push('读取中…',false)
+  progress.paint(out)
+  progress.paint(out)
+  progress.push('',true)
+  progress.paint(out)
+  progress.push('已完成。',false)
+  progress.paint(out)
+  progress.push('最终答复',true)
+  progress.paint(out)
+  assert.deepEqual(chunks,[['reset','读取'],['append','中…'],['reset',''],['reset','已完成。'],['reset','最终答复']])
+})
+
+test('history pagination keeps every prompt attached to the right retry action', () => {
+  const turns = Array.from({length:501},(_,n)=>({role:n%2?'assistant':'user',text:String(n)}))
+  const rendered=[]
+  for(let end=turns.length;end>0;){
+    let {start,previous}=earlierMessages(turns,end)
+    assert.ok(start<end && end-start<=25)
+    const rows=turns.slice(start,end)
+    for(const row of rows) {
+      if(row.role==='user') previous=row.text
+      else assert.equal(previous,String(Number(row.text)-1))
+    }
+    rendered.unshift(...rows)
+    end=start
+  }
+  assert.deepEqual(rendered,turns)
+  const sequence = [{role:'user',text:'test'},...Array(30).fill({role:'assistant',text:'reply'})]
+  assert.equal(earlierMessages(sequence,sequence.length).previous,'test')
+})
+
+globalThis.window = globalThis
+globalThis.location = {pathname:'/'}
+globalThis.document = {dispatchEvent(){},querySelector:()=>null}
+Object.defineProperty(globalThis,'localStorage',{value:{getItem:()=>null}})
+const app = await build({
+  stdin: {
+    contents:`export { S } from './public/state.js'
+      export { WorkspaceSearch } from './client/search.ts'
+      export { sidebarRange } from './public/navigation.js'
+      export { updateCounts, counts } from './client/social.ts'`, resolveDir:process.cwd(),
+  },
+  define: { __BL_SEARCH_MODULE__: '"/search.js"' },
+  loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
+})
+const {S,WorkspaceSearch,sidebarRange,updateCounts,counts}=await import(
+  'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
+
+test('sidebar window is bounded and covers the viewport at both mobile and desktop row heights', () => {
+  for(const height of [31,38]) for(const visible of [0,500,960,3300]) {
+    for(const total of [480,10000]) for(const index of [0,1,89,180,239,total-1,total]) {
+      const top = Math.max(0,Math.min(index*height,total*height-visible))
+      const {start,end} = sidebarRange(total,top,visible,height)
+      assert.ok(start>=0 && start*height<=top)
+      assert.ok(end<=total && end*height>=top+visible)
+      assert.ok(end-start<=Math.max(120,Math.ceil(visible/height)+80))
+      if(index===total) assert.equal(end,total)
+    }
+  }
+})
+
+test('summary counts only active top-level threads, dropping previously resolved markers', () => {
+  const page = {id:'demo',blocks:[{id:'a'},{id:'b'}]}
+  const thread = {id:'t',bid:'b'}
+  const result=updateCounts(page,[{bid:'a',resolved:true},thread,{bid:'b',parent:'t'},{id:'u',bid:'b'}])
+  assert.equal(result.get('b'),2)
+  assert.equal(counts.get('demo/b'),2)
+  assert.equal(counts.has('demo/a'),false)
+  updateCounts(page,[])
+  assert.equal(counts.has('demo/b'),false)
+})
+
+test('worker ignores late responses, updates one changed page and clears data after access loss',async()=>{
+  const sent=[],listeners={}
+  let worker
+  globalThis.addEventListener = (name,fn)=>{listeners[name]=fn}
+  globalThis.Worker=class {
+    constructor(url) {assert.equal(url,'/search.js');worker=this}
+    postMessage(message){sent.push(message)}
+    terminate(){this.stopped=true}
+  }
+  S.doc = {dbs:{},pages:Object.fromEntries(Array.from({length:401},(_,i)=>[
+    String(i),{id:String(i),blocks:[{html:'季度计划 '+i},{page:'destination'}],title:'Page '+i}
+  ]))}
+  S.team={public:true}
+  const index = new WorkspaceSearch()
+  index.start()
+  assert.equal(worker,undefined)
+  S.team.public=false
+  index.start()
+  assert.ok(worker)
+  try {
+    const waitForQuery = async (term, after=0) => {
+      for(let i=0;i<100;i++){
+        const m=sent.find(m=>m.query===term&&m.id>after)
+        if(m)return m.id
+        await new Promise(resolve=>setTimeout(resolve,3))
+      }
+      assert.fail('index never finished')
+    }
+    const first=index.find('季')
+    const id=await waitForQuery('季')
+    assert.equal(index.incoming('destination').length,401)
+    const second=index.find('季度')
+    const latest=await waitForQuery('季度')
+    assert.equal(await first,null)
+    worker.onmessage({data:{id,rows:[['1',2]]}})
+    worker.onmessage({data:{id:latest,rows:[['2',5]]}})
+    assert.deepEqual(await second,new Map([['2',5]]))
+    sent.length=0
+    const third=index.find('季度')
+    const initial=await waitForQuery('季度')
+    S.doc.pages['2'].blocks=[{html:'更新'}]
+    index.invalidate(['2'])
+    worker.onmessage({data:{id:initial,rows:[['2',0]]}})
+    const next=await waitForQuery('季度',initial)
+    worker.onmessage({data:{id:next,rows:[]}})
+    assert.deepEqual(await third,new Map())
+    assert.deepEqual(sent.filter(m=>m.rows).flatMap(m=>m.rows),[['2','更新']])
+    assert.equal(index.incoming('destination').length,400)
+    const pending=index.find('季度')
+    S.doc.pages={}
+    index.invalidate([],true)
+    assert.ok(sent.some(m=>m.clear))
+    assert.equal(index.incoming('destination'),undefined)
+    listeners['bl:end']()
+    assert.equal(await pending,null)
+    assert.ok(worker.stopped)
+    assert.equal(index.find('测试'),undefined)
+  } finally { index.stop() }
+})

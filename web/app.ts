@@ -267,5 +267,7 @@ async function start(){
 start().catch(err=>{
   console.error(err)
   $('#workspace').hidden=true
+  $('#boot').classList.remove('bl-opening')
+  $('#boot').removeAttribute('aria-busy')
   $('#boot').replaceChildren(icon('alert',30),span('',L('工作区未能打开','Unable to open workspace')),span('note',err.message),btn('refresh',L('重新加载','Reload'),()=>location.reload(),'btn border'))
 })

@@ -47,6 +47,14 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
         } else if ident(target) {
             let scope = Scope::new(&site, db, u)?;
             result["pageAccess"] = J::Bool(!scope.hidden(target) && scope.role(target) > 0);
+        } else if hdr(h, "authorization").is_empty() && !u.public() {
+            let open = hdr(h, "x-boundless-open");
+            if open == "~home" || ident(open) {
+                let scope = Scope::new(&site, db, u)?;
+                if let Some(page) = projection::opening(&scope, open)? {
+                    result["opening"] = page;
+                }
+            }
         }
         Ok(Json(result).into_response())
     })

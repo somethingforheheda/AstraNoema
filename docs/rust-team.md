@@ -50,7 +50,9 @@ Rust 启动和监管 Python 子进程，通过私有 Unix 套接字转发已认�
 
 登录后，浏览器会在 IndexedDB 缓存服务器已确认的页面和数据库，按账号和工作区分开存放。再次打开时先向服务器核对身份、权限和版本，再合并增量。数据不完整或本机存储不可用时会从服务器重新加载。退出账号时清理所有工作区的副本。公开链接下的访客不使用这份缓存。共用设备上请在用完后退出账号。
 
-侧栏按每批 120 项加载长列表，展开收起时保留滚动位置。切换页面时优先更新选中行和最近访问。刷新和切页仍需要网络连接来同步最新内容。
+服务器验证访问权限后，可以先显示当前页的标题和一小段纯文字，等待同步完成后再开放编辑。侧栏较长时分批加载，达到 480 个可见条目后只渲染视口附近的行。较大的工作区会在后台建立本次会话的正文搜索和反向链接索引。搜索、数据库、对话和设置按需加载。手动打包时请保留同一次构建生成的 `team/static/chunks.json` 和清单内的所有脚本。
+
+登录用户的未同步编辑会在此设备上单独暂存，最长保留 7 天。在同一浏览器内重新打开工作区后，系统会检查账号、工作区、权限和记录版本，再提示是否恢复。冲突内容可以下载核对。退出账号会清理本机副本。浏览器禁用存储、附件仍在上传或关闭发生在写入完成前时，最新输入可能没有保存。请等到显示已保存再关闭页面。
 
 ## 可复跑的验收
 
@@ -59,6 +61,7 @@ Rust 启动和监管 Python 子进程，通过私有 Unix 套接字转发已认�
 ```sh
 export BOUNDLESS_TEAM_BIN="$PWD/rust/target/release/boundless-team"
 cargo test --locked --manifest-path rust/Cargo.toml -p boundless-team
+node --expose-gc bench/team-interactions.mjs --check
 python tests/rust_team_compat.py
 python tests/rust_team_compat.py --ai
 python tests/rust_team_check.py
@@ -70,6 +73,7 @@ python lab/team_load.py --clients 6 --pages 10000 --rounds 30
 env -u BOUNDLESS_TEAM_BIN python lab/team_load.py --clients 6 --pages 10000 --rounds 30
 ```
 
+- 交互基准在一万行、二十列的模拟工作区中测量单页输入、撤销、重做、新建页面与搜索的逻辑耗时。它排除了界面绘制和网络传输。
 - 双后端对照会创建临时工作区，核对必测用例、响应字段、并发写入结果及重启后的内容。浏览器基准会核对 12 次切页的目标标题，并统计解码后的同步接口响应体字节数。切页耗时从点击算到渲染目标后的下一帧。
 - 可设置 `CHROME_PATH` 指向本机 Chromium 系浏览器。浏览器用例只允许访问示例站点。Linux 的进程恢复检查需要 `pgrep`。
 - 安装过 Codex CLI 时可单独用 `BOUNDLESS_TEST_CODEX=1 python -m pytest tests/team/test_oauth.py::test_codex_mcp_login` 检查两种授权存储方式。测试使用临时 HOME 与 CODEX_HOME。
