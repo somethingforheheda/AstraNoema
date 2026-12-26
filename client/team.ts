@@ -230,15 +230,18 @@ class Team extends Sync {
     this.ai.onVisit?.(p)
     queueMicrotask(() => this.countCurrent())
   }
-  resetUI() {
+  resetUI(keepChat = false) {
     cancelShareRead()
-    hide(true)
+    // Only an idle chat may survive a routine merge. Closing a running turn
+    // still aborts its controller and releases pending proposal previews.
+    const chat = keepChat && document.querySelector('#workspace .bl-pane[data-pane="chat"]')
+    if (!chat || chat.querySelector('.bl-stop')) hide(true)
     counts.clear()
     this.countFlight = undefined
     CSS.highlights?.delete('bl-discussion')
     this.collaborators.clear()
     this.online = []
-    this.ai.reset?.()
+    this.ai.reset?.(keepChat)
   }
   async countCurrent(batch?: DiscussionRead) {
     const p = editing()

@@ -795,6 +795,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
   // A new conversation is always blank. Previously unsent material is restored only on an explicit click.
   const incomingKey = ownerKey + ':pending'
   const parked = !chatId && options.restorePending ? chatDrafts.reserve(ownerKey, incomingKey) : undefined
+  let swappingDraft = false
   const switching = !!document.querySelector('[data-pane="chat"]')
   const view = chatLayout(caption)
   if (switching) S.releaseBlocks?.()
@@ -891,6 +892,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
         list.append(item('pen', '恢复未发送草稿', () => {
           dismiss()
           if (!paneLive(view.pane)) return
+          // Closing this blank pane parks its input behind the requested draft, even on retry.
+          swappingDraft = !chatId
           if (full) chatPage('', false, { restorePending: true })
           else void chat(undefined, { restorePending: true }).catch(fail)
         }))
@@ -1107,7 +1110,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       picks: [...picks], dbs: [...dbs], search, layoutOnly, quickTask, skill, agent,
       model: model && { provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort },
       readonly: approval === 'readonly',
-    })
+    }, swappingDraft)
     if (!saved) toast('附件和草稿合计超过 64 MiB，无法暂存这份草稿')
   }, { capture: true, once: true })
   function resumeDraft(draft?: ChatDraft) {
@@ -1272,48 +1275,36 @@ export async function chat(sel?: Selection, options: Data = {}) {
       field.select()
     })
   }
+  // A delayed redraw must leave the keyboard target and any open menu's trigger connected.
+  const avatarBtn = btn(null, null, () => {
+    if (!S.team.info.canCreate) return
+    const person = activePersona()
+    S.team.ai.agentEditor(person?.owner ? person : undefined, chooseAgent)
+  }, 'bl-head-avatar')
+  const headingLabel = span('truncate')
+  const titleBtn = btn(null, headingLabel, (_: Event, t: HTMLElement) => renameChatPop(t), 'btn bl-head-title')
+  const historyBtn = ib('down', '展开历史会话', (_: Event, t: HTMLElement) => historyMenu(t), 'bl-head-history', 14)
+  view.heading.replaceChildren(div('bl-head-group', avatarBtn, titleBtn, historyBtn))
   function renderIdentity() {
-    const person = cfg.agents.find((entry: Data) => entry.id === agent)
+    const person = activePersona()
     const name = person?.name || '无界 AI'
     const appearance = person ? person.avatar || 'classic' : 'dawn'
     const identity = appearance + String(full)
     if (mark.dataset.person !== identity) {
       mark.dataset.person = identity
       mark.replaceChildren(face(appearance, full ? 64 : 46))
+      avatarBtn.replaceChildren(face(appearance, 22))
     }
-    mark.disabled = !!ctrl || !S.team.info.canCreate
+    avatarBtn.disabled = mark.disabled = !!ctrl || !S.team.info.canCreate
     greeting.textContent = person ? name : '今日事，我来帮。'
     profileSummary.textContent = person?.description || ''
     const activeChat = chatId ? cfg.chats.find((c: Data) => c.id === chatId) : null
-    const headingLabel = activeChat?.name || (person ? name : '新的 AI 对话')
-    const avatarBtn = btn(
-      null,
-      face(appearance, 22),
-      () => {
-        if (!S.team.info.canCreate) return
-        S.team.ai.agentEditor(person?.owner ? person : undefined, chooseAgent)
-      },
-      'bl-head-avatar',
-      person?.owner ? '编辑当前代理' : '新建或编辑代理',
-    )
-    avatarBtn.disabled = !!ctrl || !S.team.info.canCreate
-    const titleBtn = btn(
-      null,
-      span('truncate', headingLabel),
-      (_: Event, t: HTMLElement) => renameChatPop(t),
-      'btn bl-head-title',
-      chatId ? '修改当前对话标题' : '首条消息送达后可修改标题',
-    )
-    titleBtn.disabled = !!ctrl
-    const historyBtn = ib(
-      'down',
-      '展开历史会话',
-      (_: Event, t: HTMLElement) => historyMenu(t),
-      'bl-head-history',
-      14,
-    )
-    historyBtn.disabled = !!ctrl
-    view.heading.replaceChildren(div('bl-head-group', avatarBtn, titleBtn, historyBtn))
+    headingLabel.textContent = activeChat?.name || (person ? name : '新的 AI 对话')
+    avatarBtn.dataset.tip = person?.owner ? '编辑当前代理' : '新建或编辑代理'
+    avatarBtn.setAttribute('aria-label', avatarBtn.dataset.tip)
+    titleBtn.dataset.tip = chatId ? '修改当前对话标题' : '首条消息送达后可修改标题'
+    titleBtn.setAttribute('aria-label', titleBtn.dataset.tip)
+    titleBtn.disabled = historyBtn.disabled = !!ctrl
   }
   let approval = 'ask'
   function activePersona() {
@@ -2311,6 +2302,22 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
       draw()
   })
+  // Opening history may wait for both the conversation and its settings.
+  // A later user action owns focus, even if its control has since disappeared.
+  let focusOnOpen = true
+  async function opening<T>(request: Promise<T>) {
+    if (!focusOnOpen) return request
+    const pending = new AbortController()
+    const cancel = () => { focusOnOpen = false; pending.abort() }
+    const options = { capture: true, signal: pending.signal }
+    for (const event of ['focusin', 'pointerdown', 'click', 'keydown', 'input', 'visibilitychange'])
+      document.addEventListener(event, cancel, options)
+    view.pane.addEventListener('bl:page-change', cancel, options)
+    view.pane.addEventListener('bl:closing', cancel, options)
+    window.addEventListener('blur', cancel, { signal: pending.signal })
+    window.addEventListener('bl:end', cancel, options)
+    try { return await request } finally { pending.abort() }
+  }
   function canResume(refreshed: boolean) {
     if (!paneLive(view.pane) || ownerKey !== chatKey('') || S.team.ended) return false
     if (!refreshed) feed.append(quiet('重试', () => {
@@ -2325,7 +2332,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     feed.append(loading)
     let data: Data
     try {
-      data = await ai('chat', { id: chatId })
+      data = await opening(ai('chat', { id: chatId }))
     } catch (error) {
       if (paneLive(view.pane)) {
         loading.textContent = '无法打开这段对话'
@@ -2343,7 +2350,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     approval = last?.readonly && !last?.transientReadOnly ? 'readonly' : 'ask'
     draw()
     if (profile || chatDrafts.has(chatKey(chatId))) {
-      if (!canResume(await refresh)) return
+      if (!canResume(await opening(refresh))) return
       if (profile && cfg.agents.some((a: Data) => a.id === profile)) {
         agent = profile
         const persona = cfg.agents.find((a: Data) => a.id === agent)
@@ -2366,7 +2373,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     mountConversation(feed, data.messages, (m, prior) =>
       m.role === 'user' ? div('bl-bubble', m.text) : answerNode(m, prior), earlier)
   } else if (parked) {
-    if (!canResume(await refresh)) return
+    if (!canResume(await opening(refresh))) return
     ready = true
     if (chatDrafts.peek(incomingKey) === parked) {
       if (parked.agent && cfg.agents.some((a: Data) => a.id === parked.agent)) agent = parked.agent
@@ -2484,6 +2491,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       ),
     )
   }
+  if (!focusOnOpen || document.hidden || document.querySelector('#dialog > *, #pop > *')) return
   if (options.search && !picks.size && !dbs.size) choose()
   else if (!matchMedia('(pointer:coarse)').matches) ask.focus({ preventScroll: true })
 }

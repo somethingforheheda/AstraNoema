@@ -640,6 +640,47 @@ test('only the original owner, workspace and chat can resume an in-memory draft'
   assert.equal(drafts.has(id), false)
 })
 
+test('new blank drafts outrank interrupted restores without losing the reserved attachment or crossing owners', () => {
+  const drafts = new ChatDrafts(2, 1024)
+  const key = draftKey('', 'owner', '')
+  const pending = key + ':pending'
+  const draft = (text) => ({
+    parts: [text],
+    files: [{ file: new File([text], 'same.txt', { lastModified: 8 }), text }],
+  })
+  const first = draft('first')
+  const newer = draft('later')
+  drafts.put(key, first)
+  assert.equal(drafts.reserve(key, pending), first)
+  for (const other of [draftKey('other', 'owner', ''), draftKey('', 'peer', ''), draftKey('', 'owner', 'chat')]) {
+    assert.equal(drafts.reserve(other, other + ':pending'), undefined)
+  }
+  drafts.put(key, newer)
+  assert.equal(drafts.reserve(key, pending), newer)
+  assert.equal(drafts.take(pending, first), undefined, 'an old completion cannot consume a later draft')
+  assert.equal(drafts.reserve(key, pending), newer, 'retry should not rotate the drafts')
+  assert.equal(drafts.take(pending, newer).files[0].file, newer.files[0].file)
+  assert.equal(drafts.reserve(key, pending), first)
+  assert.equal(drafts.peek(pending).files[0].text, 'first')
+  drafts.clear()
+  assert.equal(drafts.reserve(key, pending), undefined)
+})
+
+test('an explicit draft swap can retry the requested draft while parking the outgoing blank', () => {
+  const drafts = new ChatDrafts(2, 1024)
+  const first = { parts: ['first'], files: [] }
+  const outgoing = { parts: ['second'], files: [{ file: { size: 600 } }] }
+  drafts.put('owner', first)
+  drafts.reserve('owner', 'incoming')
+  drafts.put('owner', outgoing, true)
+  assert.equal(drafts.reserve('owner', 'incoming'), first)
+  assert.equal(drafts.put('owner', { parts: [], files: [{ file: { size: 1100 } }] }), false)
+  assert.equal(drafts.take('incoming', first), first)
+  assert.equal(drafts.reserve('owner', 'incoming'), outgoing)
+  assert.equal(drafts.take('incoming', outgoing), outgoing)
+  assert.equal(drafts.put('other', { parts: [], files: [{ file: { size: 950 } }] }), true)
+})
+
 test('draft budgets count file handles, extracted text and prompt data and release space on replacement', () => {
   const light = { parts: [], files: [] }
   const image = (size, text = '') => ({ parts: [], files: [{ file: { size }, text }] })

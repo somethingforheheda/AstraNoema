@@ -715,6 +715,38 @@ export class Sync {
     }
     return true
   }
+  private canRetainChat(head: Snapshot) {
+    const active = editing()?.id
+    if (!head.full || head.public || this.public || head.access !== this.access ||
+        !this.info.workspace || head.workspace?.id !== this.info.workspace.id ||
+        head.user?.id !== this.info.user.id || head.user.kind !== this.info.user.kind ||
+        (this.info.canCreate && !head.canCreate) || (this.info.upload && !head.upload) ||
+        !active || !head.doc.pages[active] || !head.roles[active] || head.aiBlocked[active] || head.doc.pages[active].trash) return false
+    // Check the previous projection BEFORE the merge installs its new base.
+    // Parked chats can reference pages and databases outside the current page.
+    for (const id in S.base.pages) {
+      const old = S.base.pages[id], next = head.doc.pages[id]
+      if (!next || (!old.trash && next.trash) || (!old.locked && next.locked) ||
+          old.parent !== next.parent || old.db !== next.db ||
+          this.info.areas[id] !== head.areas[id] || this.info.owners[id] !== head.owners[id] ||
+          this.info.records[id] !== head.records[id]) return false
+      if (old.blocks.length !== next.blocks.length || this.versions.pages[id] !== head.versions.pages[id]) {
+        const present = new Set(next.blocks.map(b => b.id))
+        if (old.blocks.some((b: Block) => !present.has(b.id))) return false
+      }
+    }
+    for (const id in S.base.dbs) {
+      const old = S.base.dbs[id], next = head.doc.dbs[id]
+      if (!next || (!old.trash && next.trash) || next.page !== old.page ||
+          this.info.schemaLocked[id] !== head.schemaLocked[id] ||
+          !same(this.info.rules[id], head.rules[id]) || !same(this.info.readOnly[id], head.readOnly[id])) return false
+      if (old.columns.length !== next.columns.length || this.versions.dbs[id] !== head.versions.dbs[id]) {
+        const visible = new Set(next.columns.map((c: Data) => c.id))
+        if (old.columns.some((c: Data) => !visible.has(c.id))) return false
+      }
+    }
+    return true
+  }
   private async request(pull: boolean) {
     const retry = this.pending
     const dirty = this.dirty || !!retry
@@ -888,9 +920,10 @@ export class Sync {
             this.saveDraft()
             this.dirty = false
             this.paused = false
+            const keepChat = this.canRetainChat(head)
             S.doc = clone(head.doc)
             this.setBaseDoc(S.doc)
-            this.apply(head, {}, true)
+            this.apply(head, {}, true, keepChat)
             for (const p of plans) S.doc.pages[p.id] = p.merged
             this.fullCheck = true
             S.render()
@@ -949,7 +982,7 @@ export class Sync {
       this.timer = window.setTimeout(() => this.refresh(), 3000)
     }
   }
-  apply(data: Snapshot, sent: Data = {}, reset = false) {
+  apply(data: Snapshot, sent: Data = {}, reset = false, keepChat = false) {
     const saved = capture(),
       doc = S.doc,
       old = S.base,
@@ -974,12 +1007,9 @@ export class Sync {
           restricted.add(id)
       }
     }
-    const fullSync =
-      fresh &&
-      (reset ||
-        Object.keys(data.aiBlocked).some((key) => !this.info.aiBlocked[key]) ||
-        revoked.size > 0 ||
-        restricted.size > 0)
+    const securityReset = fresh && (Object.keys(data.aiBlocked).some((key) => !this.info.aiBlocked[key]) ||
+      revoked.size > 0 || restricted.size > 0)
+    const fullSync = fresh && (reset || securityReset)
     if (fullSync) {
       this.conflictQueue = []
       this.undoStack = []
@@ -992,7 +1022,7 @@ export class Sync {
       S.expanded = null
       dismiss()
       closeModal()
-      S.team.resetUI()
+      S.team.resetUI(keepChat && !securityReset && !accessChanged)
     }
     // An edit outside this account's projection can advance the workspace
     // revision without changing any visible records. Never bless a stale tree.

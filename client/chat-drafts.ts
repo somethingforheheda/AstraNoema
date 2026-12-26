@@ -29,7 +29,7 @@ export function draftKey(workspace: string | undefined, user: string, id: string
 }
 
 export class ChatDrafts {
-  private drafts = new Map<string, { value: ChatDraft; size: number }>()
+  private drafts = new Map<string, { value: ChatDraft; size: number; fallback: boolean }>()
   private total = 0
   private readonly limit: number
   private readonly maxBytes: number
@@ -47,14 +47,17 @@ export class ChatDrafts {
     return this.drafts.get(key)?.value
   }
 
-  // Keep the incoming draft in the same budget while the outgoing blank
-  // conversation parks its own input. A cancelled restore can try again.
+  // A fresh blank draft outranks an interrupted restore. Keep the older one
+  // available for a later swap, without copying files or charging them twice.
   reserve(key: string, incoming: string) {
     const pending = this.drafts.get(incoming)
-    if (pending) return pending.value
     const saved = this.drafts.get(key)
-    if (!saved) return
+    if (!saved || (pending && saved.fallback)) return pending?.value
     this.drafts.delete(key)
+    if (pending) {
+      this.drafts.delete(incoming)
+      this.drafts.set(key, { ...pending, fallback: true })
+    }
     this.drafts.set(incoming, saved)
     return saved.value
   }
@@ -67,17 +70,17 @@ export class ChatDrafts {
     return saved.value
   }
 
-  put(key: string, value: ChatDraft) {
-    this.take(key)
+  put(key: string, value: ChatDraft, fallback = false) {
     const { files, ...metadata } = value
     const size = JSON.stringify(metadata).length * 2 + files.reduce(
       (n, item) => n + item.file.size + (item.text?.length || 0) * 2, 0,
     )
     if (size > this.maxBytes) return false
+    this.take(key)
     while (this.drafts.size && (this.drafts.size >= this.limit || this.total + size > this.maxBytes)) {
       this.take(this.drafts.keys().next().value!)
     }
-    this.drafts.set(key, { value, size })
+    this.drafts.set(key, { value, size, fallback })
     this.total += size
     return true
   }

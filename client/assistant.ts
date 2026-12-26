@@ -514,10 +514,12 @@ function ready() {
   )
   onVisit(editing())
 }
-function reset() {
+function reset(keepChat = false) {
   closeInlineWriter()
-  hide(true)
-  document.dispatchEvent(new Event('bl:clear-chat-drafts'))
+  if (!keepChat) {
+    hide(true)
+    document.dispatchEvent(new Event('bl:clear-chat-drafts'))
+  }
   document.querySelector('#format')?.replaceChildren()
 }
 export const assistant: Data = {
