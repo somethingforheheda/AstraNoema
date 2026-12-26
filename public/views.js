@@ -1004,7 +1004,7 @@ function extraSettings(ctx, r) {
     ] : null,
     S.team?.ai?.databaseItems?.(ctx),
     line(),
-    !ctx.configLocked ? item("upload", L("\u5408\u5E76 CSV", "Merge with CSV"), () => S.mergeCSV(ctx)) : null,
+    S.canMergeCSV?.(ctx) ? item("upload", L("\u5408\u5E76 CSV", "Merge with CSV"), () => S.mergeCSV(ctx)) : null,
     item("download", L("\u5BFC\u51FA CSV", "Export CSV"), () => S.exportCSV(ctx))
   ], { width: 286, sheet: true, align: "right" });
 }

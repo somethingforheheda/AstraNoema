@@ -781,7 +781,7 @@ function extraSettings(ctx,r){
       viewItem('list',L('子项目','Sub-items'),()=>subitems(ctx,r))
     ]:null,
     S.team?.ai?.databaseItems?.(ctx),line(),
-    !ctx.configLocked?item('upload',L('合并 CSV','Merge with CSV'),()=>S.mergeCSV(ctx)):null,
+    S.canMergeCSV?.(ctx)?item('upload',L('合并 CSV','Merge with CSV'),()=>S.mergeCSV(ctx)):null,
     item('download',L('导出 CSV','Export CSV'),()=>S.exportCSV(ctx))
   ],{width:286,sheet:true,align:'right'})
 }

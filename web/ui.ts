@@ -605,21 +605,35 @@ export async function copyText(text){
   }
   toast(L('已复制','Copied'))
 }
-export function dragResize(event: any, update: any, done?: any): any {
+export function dragResize(event: any, update: any, done?: any, rollback?:()=>void): any {
   stop(event)
-  const x=event.clientX,y=event.clientY
-  const move=e=>update(e.clientX-x,e.clientY-y,e)
-  const finish=e=>{
+  const x=event.clientX,y=event.clientY,id=event.pointerId
+  const ctrl=new AbortController()
+  const options={signal:ctrl.signal}
+  const matches=e=>id==null||e.pointerId==null||e.pointerId===id
+  const move=e=>{if(matches(e))update(e.clientX-x,e.clientY-y,e)}
+  const finish=(e,cancel=false)=>{
+    if(ctrl.signal.aborted||!matches(e))return
+    ctrl.abort()
     document.body.classList.remove('resizing')
-    window.removeEventListener('pointermove',move)
-    window.removeEventListener('pointerup',finish)
-    window.removeEventListener('pointercancel',finish)
-    done?.(e)
+    if(cancel&&rollback)rollback()
+    else done?.(e)
   }
+  const abort=()=>finish({},true)
   document.body.classList.add('resizing')
-  window.addEventListener('pointermove',move)
-  window.addEventListener('pointerup',finish)
-  window.addEventListener('pointercancel',finish)
+  window.addEventListener('pointermove',move,options)
+  window.addEventListener('pointerup',e=>finish(e),options)
+  window.addEventListener('pointercancel',e=>finish(e,true),options)
+  if(rollback){
+    window.addEventListener('blur',abort,options)
+    window.addEventListener('pointerdown',abort,{capture:true,...options})
+    window.addEventListener('bl:end',abort,options)
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)abort()},options)
+    window.addEventListener('keydown',e=>{
+      if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();abort()}
+    },{capture:true,...options})
+  }
+  return abort
 }
 export function prettyTime(stamp: any, clock: any = false): string {
   if(!stamp)return ''

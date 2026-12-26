@@ -1,4 +1,5 @@
 // Auto-generated from web/database.ts by ops/web-build.ts. Do not edit directly.
+import {beginColumnDrag} from './column-drag.js'
 import {S, change, typing, title, undo, pageURL} from './state.js'
 import {query, visibleCols, groupBy, groupByNested, column, cell, display, calculate, calculateColumn, getCachedColumnAggregate, setCachedColumnAggregate, tagTypes, col, clamp, parseCell, setCell, parseDelimited, delimited, row, moveTo, copyPage, clone, trashPage, seedForView, groupValue, readOnly, matches, trashed, recordTree, setRecordParent, ancestors, invalidateDB, consumeCellEdits, needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
@@ -8,7 +9,7 @@ import {toolbar, settings, setupViews, openSource, renderRules, recordTemplate} 
 import {renderLayout, groupLabel, destroyLayout, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {viewBefore, viewAfter, touchMove, markEdge, animateUI, moving} from './motion.js'
 import {attachFilters, filteredView} from './view-filters.js'
-import {AdaptiveVirtualizer, computeColumnMetrics, computeVisibleColumns, toScrollTopForLogical, toVisualTop} from './db-virtual.js'
+import {AdaptiveVirtualizer, computeColumnMetrics, computeScrollMapping, computeVisibleColumns, toScrollTopForLogical, toVisualTop} from './db-virtual.js'
 import {SelectionModel, computeFillSeries, EdgeAutoScroller} from './db-interact.js'
 const contexts = /* @__PURE__ */ new Map();
 const controllers = /* @__PURE__ */ new Map();
@@ -40,6 +41,20 @@ function frozenColumns(widths, requested, available, gutter) {
   const limit = Math.min(requested, widths.length);
   const budget = available - Math.min(220, Math.max(148, Math.round(available * 0.32)));
   while (count < limit && used + widths[count] <= budget) used += widths[count++];
+  return count;
+}
+function requestedFrozenCount(ctx) {
+  const freezeId = ctx.v.freeze;
+  if (!freezeId) return 0;
+  const direct = ctx.cols.findIndex((c) => c.id === freezeId);
+  if (direct >= 0) return direct + 1;
+  const dbCols = ctx.db.columns;
+  const ordered = ctx.v.columnOrder ? [...ctx.v.columnOrder.map((id) => dbCols.find((c) => c.id === id)).filter(Boolean), ...dbCols.filter((c) => !ctx.v.columnOrder.includes(c.id))] : dbCols;
+  const fullIdx = ordered.findIndex((c) => c.id === freezeId);
+  if (fullIdx < 0) return 0;
+  const visibleIds = new Set(ctx.cols.map((c) => c.id));
+  let count = 0;
+  for (let i = 0; i < fullIdx; i++) if (visibleIds.has(ordered[i].id)) count++;
   return count;
 }
 function cellScrollLeft(metrics, index, left, viewport, rowStart = false) {
@@ -420,7 +435,7 @@ function applyFillDrag(drag, altKey) {
 function stepCell(ctx, p, c, dy, dx, extend = false) {
   const active = contexts.get(ctx.b.id) || ctx;
   const curRow = typeof p === "string" ? getDrawnIndex(active, p) : getDrawnIndex(active, p.id);
-  const curCol = typeof c === "string" ? active.cols.findIndex((colItem) => colItem.id === c) : active.cols.indexOf(c);
+  const curCol = typeof c === "string" ? active.cols.findIndex((colItem) => colItem.id === c) : active.cols.findIndex((colItem) => colItem.id === c?.id);
   let i = curRow + dy, j = curCol + dx;
   if (j >= active.cols.length) {
     i++;
@@ -590,12 +605,14 @@ function keydown(e, ctx, p, c, el) {
   }
   if (["Enter", "F2", " "].includes(e.key)) {
     stop(e);
-    editCell(ctx, p, c, el, { select: e.key === "Enter" });
+    controllers.get(ctx.b.id)?.scrollToCell(p.id, c.id);
+    editCell(ctx, p, c, findCell(ctx.b.id, p.id, c.id) || el, { select: e.key === "Enter" });
     return;
   }
   if (e.key.length === 1 && c.type !== "check") {
     stop(e);
-    editCell(ctx, p, c, el, { initial: e.key });
+    controllers.get(ctx.b.id)?.scrollToCell(p.id, c.id);
+    editCell(ctx, p, c, findCell(ctx.b.id, p.id, c.id) || el, { initial: e.key });
   }
 }
 function positionColumnElement(el, metrics, x) {
@@ -603,6 +620,7 @@ function positionColumnElement(el, metrics, x) {
   el.style.width = metrics.widths[x] + "px";
   el.style.left = metrics.lefts[x] + "px";
   el.style.order = isFrozen ? String(x + 1) : "";
+  if (el.classList.contains("head-cell")) el.style.zIndex = isFrozen ? String(9 + metrics.frozenCount - x) : "";
   el.classList.toggle("frozen", isFrozen);
   el.classList.toggle("freeze-last", isFrozen && x === metrics.frozenCount - 1);
 }
@@ -699,7 +717,8 @@ function makeCellNode(ctx, p, c, x, tree, metrics, drawnIdx) {
     const curRow = S.doc.pages[el.closest(".db-row")?.dataset.row] || p;
     const curCol = column(live.db, el.dataset.col) || c;
     if (live.locked || curRow.locked || readOnly.includes(curCol.type) || curCol.type === "check") return;
-    editCell(live, curRow, curCol, el, { initial: "" });
+    controllers.get(live.b.id)?.scrollToCell(curRow.id, curCol.id);
+    editCell(live, curRow, curCol, findCell(live.b.id, curRow.id, curCol.id) || el, { initial: "" });
   });
   el.onfocus = (e) => {
     const live = contexts.get(ctx.b.id) || ctx;
@@ -900,6 +919,12 @@ class VirtualTableController {
   lastAnchorIndex;
   lastColKey;
   metrics;
+  columnMove = null;
+  previewWidths;
+  resizingColId;
+  cancelWidth = null;
+  wasHidden;
+  pendingScrollRestore;
   baseHeight = 36;
   heightSignature = "";
   destroyed;
@@ -933,6 +958,10 @@ class VirtualTableController {
     this.lastAnchorIndex = 0;
     this.lastColKey = "";
     this.metrics = null;
+    this.previewWidths = /* @__PURE__ */ new Map();
+    this.resizingColId = null;
+    this.wasHidden = false;
+    this.pendingScrollRestore = null;
     this.destroyed = false;
     this.resizeObs = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => this.onResize(entries)) : null;
     this.vscroll = div("db-vscroll");
@@ -944,10 +973,13 @@ class VirtualTableController {
     this.grid.append(this.head, this.body, this.emptyHint);
     this.vscroll.append(this.grid);
     this.onScrollBound = () => {
-      const mem = scrollMemory.get(this.ctx.b.id) || { top: 0, left: 0 };
-      mem.top = this.vscroll.scrollTop;
-      mem.left = this.vscroll.scrollLeft;
-      scrollMemory.set(this.ctx.b.id, mem);
+      if (this.vscroll.isConnected && this.vscroll.clientWidth > 0) {
+        this.pendingScrollRestore = null;
+        const mem = scrollMemory.get(this.ctx.b.id) || { top: 0, left: 0 };
+        mem.top = this.vscroll.scrollTop;
+        mem.left = this.vscroll.scrollLeft;
+        scrollMemory.set(this.ctx.b.id, mem);
+      }
       if (!this.scrollFrame) {
         this.scrollFrame = requestAnimationFrame(() => {
           this.scrollFrame = 0;
@@ -958,41 +990,82 @@ class VirtualTableController {
     this.vscroll.addEventListener("scroll", this.onScrollBound, { passive: true });
     this.onWindowResizeBound = () => {
       if (this.destroyed) return;
+      if (!this.vscroll.isConnected || !this.vscroll.clientWidth) {
+        this.wasHidden = true;
+        return;
+      }
+      const restoring = this.wasHidden || !!this.pendingScrollRestore;
+      const saved = this.pendingScrollRestore || (this.wasHidden ? scrollMemory.get(this.ctx.b.id) : null);
+      this.wasHidden = false;
+      this.pendingScrollRestore = null;
       const prevGutter = this.metrics?.gutterWidth ?? -1;
+      const prevFrozen = this.metrics?.frozenCount ?? 0;
       const prevBase = this.baseHeight;
       const active = document.activeElement;
       const cell2 = active?.matches(".db-cell") && this.body.contains(active) ? active : null;
       const rowId = cell2?.closest("[data-row]")?.dataset.row;
       const colId = cell2?.dataset.col;
+      const origin = $("#pop > .popover")?.cellOrigin;
+      const editor = origin ? { block: origin.block, rowId: origin.row, colId: origin.col } : editingCell;
       this.computeMetrics();
       if (prevGutter !== this.metrics.gutterWidth || prevBase !== this.baseHeight) {
+        if (restoring && saved) {
+          this.vscroll.scrollTop = saved.top;
+          this.vscroll.scrollLeft = saved.left;
+        }
         this.updateData(this.ctx, false);
         reconcileCellPicker(this.ctx);
         if (rowId && colId && document.activeElement === document.body) {
           this.scrollToCell(rowId, colId);
           findCell(this.ctx.b.id, rowId, colId)?.focus({ preventScroll: true });
+        } else if (editor?.block === this.ctx.b.id) {
+          this.scrollToCell(editor.rowId, editor.colId);
         }
+        repositionTablePopover(this.ctx);
         return;
       }
       this.head.style.width = this.metrics.totalWidth + "px";
       this.body.style.width = this.metrics.totalWidth + "px";
       this.updateLayoutClasses();
+      if (restoring && saved) {
+        this.vscroll.scrollTop = saved.top;
+        this.vscroll.scrollLeft = saved.left;
+      }
+      this.clampScroll();
       if (cell2 && colId) {
         const x = Number(cell2.dataset.colIdx);
         this.vscroll.scrollLeft = cellScrollLeft(this.metrics, x, this.vscroll.scrollLeft, this.getViewportSize().vw);
+      } else if (editor?.block === this.ctx.b.id && prevFrozen > this.metrics.frozenCount) {
+        const ex = this.ctx.cols.findIndex((c) => c.id === editor.colId);
+        if (ex >= this.metrics.frozenCount && ex < prevFrozen) {
+          this.vscroll.scrollLeft = cellScrollLeft(this.metrics, ex, this.vscroll.scrollLeft, this.getViewportSize().vw);
+        }
       }
       this.renderWindow();
+      repositionTablePopover(this.ctx);
       if (this.wrapColumns.length) this.measureWrappedRows(this.mounted);
     };
     window.addEventListener("resize", this.onWindowResizeBound, { passive: true });
     window.addEventListener("orientationchange", this.onWindowResizeBound, { passive: true });
+    window.addEventListener("bl:layout", this.onWindowResizeBound, { passive: true });
     window.visualViewport?.addEventListener("resize", this.onWindowResizeBound, { passive: true });
     this.viewportObs = typeof ResizeObserver === "function" ? new ResizeObserver(this.onWindowResizeBound) : null;
     this.viewportObs?.observe(this.vscroll);
     this.updateData(ctx, true);
+    if (!this.vscroll.isConnected) {
+      queueMicrotask(() => {
+        if (!this.destroyed && this.vscroll.isConnected && this.vscroll.clientWidth > 0) this.onWindowResizeBound();
+      });
+    }
+  }
+  cancelColumnMove() {
+    this.columnMove?.cancel();
+    if (S.drag?.type === "dbcol" && S.drag.owner === this) S.drag = null;
   }
   destroy() {
     this.destroyed = true;
+    this.cancelWidth?.();
+    this.cancelColumnMove();
     if (this.scrollFrame) cancelAnimationFrame(this.scrollFrame);
     if (this.measureFrame) cancelAnimationFrame(this.measureFrame);
     this.summaryToken++;
@@ -1001,22 +1074,41 @@ class VirtualTableController {
     this.vscroll.removeEventListener("scroll", this.onScrollBound);
     window.removeEventListener("resize", this.onWindowResizeBound);
     window.removeEventListener("orientationchange", this.onWindowResizeBound);
+    window.removeEventListener("bl:layout", this.onWindowResizeBound);
     window.visualViewport?.removeEventListener("resize", this.onWindowResizeBound);
     this.resizeObs?.disconnect();
     this.viewportObs?.disconnect();
     this.pendingMeasurements.clear();
     this.observedContents.clear();
     this.heightCache.clear();
+    this.previewWidths.clear();
+    this.resizingColId = null;
     this.mounted.clear();
     this.rowPool.length = 0;
     this.headCells.clear();
   }
+  clampScroll() {
+    if (!this.vscroll.isConnected || !this.vscroll.clientWidth) return;
+    const { vh, vw } = this.getViewportSize();
+    const maxLeft = Math.max(0, this.metrics.totalWidth - vw);
+    const nextLeft = clamp(this.vscroll.scrollLeft, 0, maxLeft);
+    if (nextLeft !== this.vscroll.scrollLeft) this.vscroll.scrollLeft = nextLeft;
+    const virtualH = computeScrollMapping(this.virtualizer.tree.total, vh).virtualHeight;
+    const maxTop = Math.max(0, virtualH - vh);
+    const nextTop = clamp(this.vscroll.scrollTop, 0, maxTop);
+    if (nextTop !== this.vscroll.scrollTop) this.vscroll.scrollTop = nextTop;
+    const mem = scrollMemory.get(this.ctx.b.id);
+    if (mem && (mem.left !== this.vscroll.scrollLeft || mem.top !== this.vscroll.scrollTop)) {
+      mem.left = this.vscroll.scrollLeft;
+      mem.top = this.vscroll.scrollTop;
+    }
+  }
   computeMetrics() {
     const ctx = this.ctx;
-    const widths = ctx.cols.map((c) => width(ctx, c));
+    const widths = ctx.cols.map((c) => this.previewWidths.get(c.id) ?? width(ctx, c));
     const gutter = gutterWidthFor(ctx);
     const available = this.vscroll.clientWidth;
-    if ((ctx.p.database || ctx.expanded) && available >= 560 && !Object.keys(ctx.v.widths).length) {
+    if ((ctx.p.database || ctx.expanded) && available >= 560 && !Object.keys(ctx.v.widths).length && !this.previewWidths.size) {
       const total = widths.reduce((sum, w) => sum + w, 0);
       const remaining = available - gutter - tableTail;
       if (total > remaining && remaining >= total * 0.76) {
@@ -1026,7 +1118,7 @@ class VirtualTableController {
         });
       }
     }
-    const requested = ctx.v.freeze ? ctx.cols.findIndex((c) => c.id === ctx.v.freeze) + 1 : 0;
+    const requested = requestedFrozenCount(ctx);
     const frozen = frozenColumns(widths, requested, available || ctx.root?.clientWidth || window.innerWidth, gutter);
     this.metrics = computeColumnMetrics(widths, frozen, gutter, tableTail);
     this.baseHeight = baseRowHeight(ctx);
@@ -1176,6 +1268,7 @@ class VirtualTableController {
     this.vscroll.classList.toggle("natural-vscroll", !fullPage && !inlineVirtual);
   }
   updateData(ctx, restoreScroll = false) {
+    this.cancelColumnMove();
     const canAnimate = !restoreScroll && moving() && this.mounted.size > 0 && this.mounted.size <= 120;
     const beforePos = canAnimate ? /* @__PURE__ */ new Map() : null;
     const prevFlatLen = this.flatItems.length;
@@ -1213,8 +1306,10 @@ class VirtualTableController {
       if (mem) {
         this.vscroll.scrollTop = mem.top;
         this.vscroll.scrollLeft = mem.left;
+        this.pendingScrollRestore = this.vscroll.isConnected && this.vscroll.clientWidth > 0 ? null : { top: mem.top, left: mem.left };
       }
     }
+    this.clampScroll();
     this.renderWindow();
     if (beforePos && beforePos.size) {
       const vh = this.getViewportSize().vh;
@@ -1264,18 +1359,22 @@ class VirtualTableController {
   }
   getPinnedIndices() {
     const pinnedRows = [], pinnedCols = [];
-    if (editingCell && editingCell.block === this.ctx.b.id) {
-      const rIdx = this.rowIdToFlat.get(editingCell.rowId);
-      const cIdx = this.ctx.cols.findIndex((c) => c.id === editingCell.colId);
-      if (rIdx !== void 0) pinnedRows.push(rIdx);
-      if (cIdx >= 0) pinnedCols.push(cIdx);
-    }
-    if (S.cell && S.cell.block === this.ctx.b.id) {
-      const rIdx = this.rowIdToFlat.get(S.cell.p);
-      const cIdx = this.ctx.cols.findIndex((c) => c.id === S.cell.c);
-      if (rIdx !== void 0) pinnedRows.push(rIdx);
-      if (cIdx >= 0) pinnedCols.push(cIdx);
-    }
+    const pin = (rowId, colId) => {
+      if (rowId) {
+        const rIdx = this.rowIdToFlat.get(rowId);
+        if (rIdx !== void 0) pinnedRows.push(rIdx);
+      }
+      if (colId) {
+        const cIdx = this.ctx.cols.findIndex((c) => c.id === colId);
+        if (cIdx >= 0) pinnedCols.push(cIdx);
+      }
+    };
+    if (editingCell && editingCell.block === this.ctx.b.id) pin(editingCell.rowId, editingCell.colId);
+    if (S.cell && S.cell.block === this.ctx.b.id) pin(S.cell.p, S.cell.c);
+    const origin = $("#pop > .popover")?.cellOrigin;
+    if (origin && origin.block === this.ctx.b.id) pin(origin.row, origin.col);
+    if (this.resizingColId) pin(null, this.resizingColId);
+    if (this.columnMove) pinnedCols.push(this.columnMove.from);
     return { pinnedRows, pinnedCols };
   }
   renderHeader(visibleCols2) {
@@ -1323,41 +1422,118 @@ class VirtualTableController {
       }
       el.append(name);
       if (!ctx.configLocked) {
+        const validLayout = () => {
+          const live = this.ctx, { p, b, db } = live;
+          if (this.destroyed || !this.vscroll.isConnected || live.v !== v || live.configLocked || p.locked || db.locked || db.trash || S.doc?.pages[p.id] !== p || S.doc.dbs[db.id] !== db || S.doc.pages[db.page]?.locked || !p.blocks.includes(b) || v !== (b.views.find((view) => view.id === pref.views[b.id]) || b.views[0])) return false;
+          if (S.team) {
+            const check = { db, p, b, configLocked: false };
+            S.team.configureDB(check);
+            if (check.configLocked || !S.team.canEdit(p)) return false;
+          }
+          return true;
+        };
         const size = div("col-resize");
         size.onpointerdown = (e) => {
-          const start = this.metrics.widths[x];
+          if (e.button !== 0 || this.resizingColId || this.columnMove || !validLayout()) return;
+          const { p, b, v: v2, db, cols: cols2, configLocked } = this.ctx;
+          const colIdx = cols2.findIndex((colItem) => colItem.id === c.id);
+          if (colIdx < 0 || configLocked) return;
+          const start = this.metrics.widths[colIdx], saved = v2.widths[c.id];
           let next = start;
-          dragResize(e, (dx) => {
+          const valid = () => validLayout() && this.ctx.p === p && this.ctx.b === b && this.ctx.db === db && this.ctx.v === v2 && v2.widths[c.id] === saved && this.ctx.cols.some((col2) => col2.id === c.id);
+          const reset = () => {
+            this.cancelWidth = null;
+            this.resizingColId = null;
+            this.previewWidths.delete(c.id);
+          };
+          const rollback = () => {
+            reset();
+            if (!this.destroyed && this.vscroll.isConnected) this.patchColumnWidth(c.id, start, false);
+          };
+          this.resizingColId = c.id;
+          this.cancelWidth = dragResize(e, (dx) => {
+            if (!valid()) return this.cancelWidth?.();
             next = clamp(Math.round(start + dx), 64, 1080);
-            this.patchColumnWidth(c.id, next);
+            this.patchColumnWidth(c.id, next, true);
           }, () => {
-            if (next !== start) {
-              change(ctx.db.title || title(ctx.p), () => v.widths[c.id] = next, { type: "db", db: ctx.db.id, kind: "col-width", colId: c.id, width: next }, ctx.p);
-            }
-          });
+            if (!valid() || next === start) return rollback();
+            reset();
+            change(db.title || title(p), () => v2.widths[c.id] = next, { type: "db", db: db.id, blockId: b.id, viewId: v2.id, kind: "col-width", colId: c.id, width: next }, p);
+            if (!this.destroyed && this.ctx.v.widths[c.id] !== next) this.patchColumnWidth(c.id, start, false);
+          }, rollback);
         };
         size.ondblclick = (e) => {
           stop(e);
-          const canvas = document.createElement("canvas").getContext("2d");
-          canvas.font = "14px " + getComputedStyle(el).fontFamily;
-          const max = Math.max(canvas.measureText(c.name).width + 25, ...rows.slice(0, 800).map((p) => canvas.measureText(display(S.doc, p, c)).width));
+          if (!validLayout()) return;
+          const liveCtx = this.ctx;
+          let canvas = null;
+          try {
+            canvas = document.createElement("canvas").getContext?.("2d") || null;
+          } catch {
+          }
+          if (canvas) canvas.font = "14px " + (getComputedStyle(el).fontFamily || "sans-serif");
+          const measure = (str) => {
+            if (canvas) return canvas.measureText(str).width;
+            let total = 0;
+            for (const ch of str) total += ch.charCodeAt(0) > 255 ? 14 : 8.2;
+            return total;
+          };
+          const max = Math.max(measure(c.name) + 25, ...liveCtx.rows.slice(0, 800).map((p) => measure(display(S.doc, p, c))));
           const nextW = clamp(Math.ceil(max + (c.type === "title" ? 66 : 34)), 82, 650);
-          change(ctx.db.title || title(ctx.p), () => v.widths[c.id] = nextW, { type: "db", db: ctx.db.id, kind: "col-width", colId: c.id, width: nextW }, ctx.p);
+          const colIdx = liveCtx.cols.findIndex((colItem) => colItem.id === c.id);
+          if (colIdx >= 0 && nextW === this.metrics.widths[colIdx] && liveCtx.v.widths[c.id] === nextW) return;
+          change(liveCtx.db.title || title(liveCtx.p), () => liveCtx.v.widths[c.id] = nextW, { type: "db", db: liveCtx.db.id, blockId: liveCtx.b.id, viewId: liveCtx.v.id, kind: "col-width", colId: c.id, width: nextW }, liveCtx.p);
+        };
+        const active = () => !this.resizingColId && validLayout() && !coveredCell(this.vscroll);
+        const reorder = (id, target, after) => {
+          if (!active() || id === target) return;
+          const cur = this.ctx;
+          const ids = cur.db.columns.map((prop) => prop.id);
+          if (!ids.includes(id) || !ids.includes(target)) return;
+          const order = (v.columnOrder || []).filter((key) => ids.includes(key));
+          for (const key of ids) if (!order.includes(key)) order.push(key);
+          const before = order.slice();
+          moveTo(order, id, target, after);
+          if (!before.some((key, i) => key !== order[i])) return;
+          viewChange(cur, () => v.columnOrder = order);
+          const next = controllers.get(cur.b.id);
+          if (next && !next.destroyed && next.ctx.v === v && next.ctx.p === cur.p) {
+            const index = next.ctx.cols.findIndex((col2) => col2.id === id);
+            const sc = next.vscroll;
+            const left = cellScrollLeft(next.metrics, index, sc.scrollLeft, sc.clientWidth);
+            if (sc.scrollLeft !== left) {
+              sc.scrollLeft = left;
+              next.renderWindow();
+            }
+          }
         };
         name.draggable = true;
+        name.setAttribute("aria-description", L("\u5355\u51FB\u8BBE\u7F6E\u5C5E\u6027\uFF0C\u62D6\u52A8\u8C03\u6574\u5217\u987A\u5E8F", "Click for property options or drag to reorder"));
+        name.onpointerdown = (e) => {
+          if (this.columnMove || !active()) return;
+          this.columnMove = beginColumnDrag(e, name, this, x, {
+            valid: active,
+            release: () => {
+              this.columnMove = null;
+            },
+            mounted: () => controllers.get(ctx.b.id)?.grid,
+            commit: (to) => reorder(c.id, cols[to].id, to > x)
+          }) || null;
+        };
         name.ondragstart = (e) => {
+          if (!active() || this.columnMove) return stop(e);
           e.stopPropagation();
-          S.drag = { type: "dbcol", block: ctx.b.id, col: c };
+          S.drag = { type: "dbcol", block: ctx.b.id, col: c, view: v.id, owner: this, source: name };
           e.dataTransfer.setData("text/plain", c.name);
           e.dataTransfer.effectAllowed = "move";
         };
         name.ondragend = () => {
-          S.drag = null;
+          if (S.drag?.source === name) S.drag = null;
           this.headCells.forEach((cellEl) => cellEl.classList.remove("before", "after"));
         };
+        const accepts = (d) => d?.type === "dbcol" && d.owner === this && d.source?.isConnected && d.block === ctx.b.id && d.view === v.id && d.col.id !== c.id && active();
         el.ondragover = (e) => {
-          const d = S.drag;
-          if (d?.type !== "dbcol" || d.block !== ctx.b.id || d.col === c) return;
+          if (!accepts(S.drag)) return;
           stop(e);
           el.classList.remove("before", "after");
           el.classList.add(e.clientX > pos(el).left + pos(el).width / 2 ? "after" : "before");
@@ -1366,20 +1542,12 @@ class VirtualTableController {
           if (!el.contains(e.relatedTarget)) el.classList.remove("before", "after");
         };
         el.ondrop = (e) => {
-          const d = S.drag;
-          const after = el.classList.contains("after");
+          const d = S.drag, after = el.classList.contains("after");
           this.headCells.forEach((cellEl) => cellEl.classList.remove("before", "after"));
-          if (d?.type !== "dbcol" || d.block !== ctx.b.id || d.col === c) return;
+          if (!accepts(d)) return;
           stop(e);
           S.drag = null;
-          viewChange(ctx, () => {
-            const allIds = ctx.db.columns.map((colItem) => colItem.id);
-            const valid = new Set(allIds);
-            const order = (v.columnOrder || []).filter((id) => valid.has(id));
-            for (const id of allIds) if (!order.includes(id)) order.push(id);
-            moveTo(order, d.col.id, c.id, after);
-            v.columnOrder = order;
-          });
+          reorder(d.col.id, c.id, after);
         };
         el.append(size);
       }
@@ -1606,7 +1774,11 @@ class VirtualTableController {
         node.setAttribute("aria-label", c.name + " \xB7 " + L("\u8BA1\u7B97", "Calculate"));
         node.dataset.col = c.id;
         node.dataset.colIdx = String(x);
-      } else node = div("db-vcell");
+      } else {
+        node = div("db-vcell");
+        node.dataset.col = c.id;
+        node.dataset.colIdx = String(x);
+      }
       positionColumnElement(node, metrics, x);
       colMap.set(x, node);
       el.append(node);
@@ -1667,6 +1839,7 @@ class VirtualTableController {
   }
   renderWindow() {
     if (this.destroyed) return;
+    if (this.vscroll.isConnected && this.vscroll.clientWidth > 0) this.clampScroll();
     const { vh, vw } = this.getViewportSize();
     const scrollTop = this.vscroll.scrollTop;
     const scrollLeft = this.vscroll.scrollLeft;
@@ -1718,6 +1891,7 @@ class VirtualTableController {
       entry.el.style.height = this.virtualizer.tree.get(idx) + "px";
     }
     if (frag.childNodes.length) this.body.append(frag);
+    this.columnMove?.mount();
     if (toMeasure.length || this.pendingMeasurements.size) this.measureWrappedRows(toMeasure);
   }
   measureWrappedRows(pairs) {
@@ -1836,12 +2010,15 @@ class VirtualTableController {
   }
   /**
    * Fine-grained column width update: zero row rebuilds.
+   * During active pointer drag (`preview=true`), updates ephemeral preview widths
+   * without mutating S.doc / S.base so undo diffs and server sync stay intact.
    */
-  patchColumnWidth(colId, nextWidth) {
+  patchColumnWidth(colId, nextWidth, preview = false) {
     const ctx = this.ctx;
     const x = ctx.cols.findIndex((c) => c.id === colId);
     if (x < 0) return;
-    ctx.v.widths[colId] = nextWidth;
+    if (preview) this.previewWidths.set(colId, nextWidth);
+    else this.previewWidths.delete(colId);
     this.computeMetrics();
     this.head.style.width = this.metrics.totalWidth + "px";
     this.body.style.width = this.metrics.totalWidth + "px";
@@ -1858,7 +2035,9 @@ class VirtualTableController {
       const tail = $(".db-tail", entry.el);
       if (tail) tail.style.left = this.metrics.totalWidth - this.metrics.tailWidth + "px";
     }
+    this.clampScroll();
     this.renderWindow();
+    repositionTablePopover(ctx);
   }
   /**
    * Fine-grained cell patch: updates only affected cells + dependent formulas + summary cells.
@@ -1963,18 +2142,33 @@ function databaseHeading(ctx) {
   if (single) return [toolbar(ctx, name)];
   return [name, toolbar(ctx)].filter(Boolean);
 }
+function repositionTablePopover(ctx) {
+  const panel = $("#pop > .popover");
+  if (!panel) return;
+  const origin = panel.cellOrigin;
+  const isEditing = editingCell && editingCell.block === ctx.b.id && panel.classList.contains("text-cell-pop");
+  if (origin && origin.block === ctx.b.id || isEditing) {
+    const rowId = origin ? origin.row : editingCell.rowId;
+    const colId = origin ? origin.col : editingCell.colId;
+    const el = findCell(ctx.b.id, rowId, colId);
+    if (el) panel.bindTrigger?.(el);
+    panel.reposition?.();
+  }
+}
 function reconcileCellPicker(ctx) {
   const panel = $("#pop > .popover");
-  const from = panel?.cellOrigin;
+  if (!panel) return;
+  const from = panel.cellOrigin || (editingCell && editingCell.block === ctx.b.id && panel.classList.contains("text-cell-pop") ? { block: editingCell.block, db: ctx.db.id, view: ctx.v.id, row: editingCell.rowId, col: editingCell.colId, type: null } : null);
   if (!from || from.block !== ctx.b.id) return;
   const c = ctx.cols.find((col2) => col2.id === from.col);
-  if (ctx.db.id !== from.db || ctx.v.id !== from.view || ctx.v.layout !== "table" || !ctx.drawnIndex.has(from.row) || !c || c.type !== from.type || ctx.locked || S.doc.pages[from.row]?.locked || S.team?.columnLocked(ctx, c)) {
+  if (ctx.db.id !== from.db || ctx.v.id !== from.view || ctx.v.layout !== "table" || !ctx.drawnIndex.has(from.row) || !c || from.type && c.type !== from.type || ctx.locked || S.doc.pages[from.row]?.locked || S.team?.columnLocked(ctx, c)) {
     dismiss("escape");
     return;
   }
   const bind = () => {
     const el = findCell(from.block, from.row, from.col);
-    if (el) panel.bindTrigger(el);
+    if (el) panel.bindTrigger?.(el);
+    else panel.reposition?.();
   };
   if (ctx.root.isConnected) bind();
   else queueMicrotask(bind);
@@ -2051,7 +2245,7 @@ function renderDatabase(p, b, expanded = false) {
     const ctrl = controllers.get(b.id);
     if (ctrl) {
       ctrl.updateLayoutClasses();
-      ctrl.renderWindow();
+      ctrl.onWindowResizeBound();
     }
     return live;
   }
@@ -2088,9 +2282,18 @@ function refreshOneDatabase(id, hint = null) {
     }
     const v = b.views.find((x2) => x2.id === pref.views[b.id]) || b.views[0];
     const ctrl = controllers.get(blockId);
-    if (hint?.kind === "col-width" && ctrl && !ctrl.destroyed && v.layout === "table" && prevCtx.v.id === v.id) {
-      ctrl.patchColumnWidth(hint.colId, hint.width);
-      continue;
+    if (hint?.kind === "col-width") {
+      if (hint.blockId && hint.blockId !== blockId) continue;
+      if (ctrl && !ctrl.destroyed && v.layout === "table" && prevCtx.v.id === v.id && (!hint.viewId || hint.viewId === v.id)) {
+        prevCtx.p = current;
+        prevCtx.b = b;
+        prevCtx.v = v;
+        prevCtx.db = db;
+        prevCtx.revision = S.rev;
+        prevCtx.serial = S.editSerial;
+        ctrl.patchColumnWidth(hint.colId, hint.width, false);
+        continue;
+      }
     }
     if (hint?.kind === "cell" && ctrl && !ctrl.destroyed && v.layout === "table" && prevCtx.v.id === v.id && prevCtx.cols.length === visibleCols(db, v).length) {
       prevCtx.revision = S.rev;

@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { columnPreview } from '../public/column-drag.js'
 import assert from 'node:assert/strict'
 import {
   FenwickTree,
@@ -80,6 +81,30 @@ test('AdaptiveVirtualizer expands overscan in scroll direction, anchors above-fo
   const below = v.updateHeight(55, 90, wFast.anchorIndex)
   assert.equal(below.delta, 50)
   assert.equal(below.scrollAdjust, 0)
+})
+
+test('Dragging a property uses the far edge, with a stable threshold for unequal columns', () => {
+  const m = computeColumnMetrics([175, 148, 126, 180], 0, 70, 72)
+  const drag = (dx: number, last=0) => columnPreview(m, 0, 0, 70+dx, 158+dx, last).target
+  assert.equal(drag(76),0)
+  assert.equal(drag(77),1)
+  assert.equal(drag(73,1),1)
+  assert.equal(drag(70,1),0)
+  assert.equal(drag(228),2)
+  assert.equal(drag(800),3)
+  assert.equal(columnPreview(m, 3, 0, 0, 0).target,0)
+})
+
+test('Scrolled properties under sticky headers cannot accept a drop through the header', () => {
+  const widths = [175, ...Array.from({ length: 15 }, (_,i) => i%2?126:148)]
+  const m = computeColumnMetrics(widths, 3, 70, 72)
+  assert.deepEqual(columnPreview(m, 0, 1227, 340, 428), { target: 2, offset: 270, pinned: true })
+  assert.equal(columnPreview(m, 15, 1227, 75, 148).target,0)
+  // The leading edge is at 723 or 753, on opposite sides of column 14's midpoint (736).
+  assert.equal(columnPreview(m, 0, 1227, 548, 636).target,12)
+  assert.equal(columnPreview(m, 0, 1227, 578, 666).target,13)
+  assert.equal(columnPreview(m, 4, 1227, 1100, 1148).target,15)
+  assert.equal(columnPreview(m, 12, 1227, 470, 520, 12, false).pinned,false)
 })
 
 test('ColumnMetrics and horizontal virtualization keep frozen columns & pinned editing column mounted', () => {

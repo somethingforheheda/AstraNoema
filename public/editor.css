@@ -187,6 +187,8 @@
   .popover.slash-menu.motion-sheet{max-height:min(var(--menu-height,85dvh),75dvh);padding:0 6px env(safe-area-inset-bottom);border-radius:18px 18px 0 0}
 }
 .simple-table{position:relative;max-width:calc(100% + 40px);margin:-16px -22px -15px -18px;padding:22px 20px 22px 18px;overflow:auto}
+.b-table+.b-table{margin-top:32px}
+.columns.columns-3 .simple-table{max-width:calc(100% + 30px);margin-left:-12px;margin-right:-18px;padding-left:12px;padding-right:18px}
 .simple-inner{position:relative;width:max-content}.simple-grid{table-layout:fixed;border-collapse:collapse}
 .simple-grid td{border:1px solid var(--border2);position:relative;padding:0;vertical-align:top}
 .has-header tr:first-child td,.has-first td[data-col="0"]{background:var(--hover);font-weight:600}
@@ -216,7 +218,7 @@
 .simple-table :is(.simple-add-row,.simple-add-col,.simple-tools):is(:hover,:focus-visible){opacity:1}
 .simple-table .simple-cell-menu{pointer-events:none}
 .simple-table:not(.axis-dragging):not(:has(.handle-hot,.simple-band)) td:hover .simple-cell-menu,.simple-cell-menu:focus-visible{opacity:1;pointer-events:auto}
-.simple-table:is(.axis-dragging,:has(.simple-band,.handle-hot)) :is(.simple-cell-menu,.simple-add-row,.simple-add-col,.simple-tools){opacity:0;pointer-events:none}
+:root .simple-table:is(.axis-dragging,:has(.simple-band,.handle-hot)) :is(.simple-cell-menu,.simple-add-row,.simple-add-col,.simple-tools){opacity:0;pointer-events:none;transition:none}
 .doc .b-table:has(.simple-table:hover,.simple-band,.handle-hot,.simple-grip:focus-visible)>.block-handle:not(:focus-within){opacity:0;pointer-events:none;transition:none}
 .simple-table.axis-dragging,.simple-table.axis-dragging *{cursor:grabbing!important;user-select:none}
 .simple-table.axis-dragging .simple-resize{visibility:hidden}
@@ -243,7 +245,7 @@
   .simple-table:focus-within:not(:has(.handle-hot,.simple-band)) :is(.simple-add-col,.simple-add-row){opacity:1}
 }
 .simple-add-row{bottom:-19px;left:0;width:100%;height:17px}.simple-add-col{top:0;right:-18px;height:100%;width:16px}
-.simple-resize{position:absolute;right:-3px;top:0;width:6px;height:100%;cursor:col-resize;z-index:3}
+.simple-resize{position:absolute;touch-action:none;right:-3px;top:0;width:6px;height:100%;cursor:col-resize;z-index:3}
 .simple-resize:hover{background:var(--line-blue)}
 /* A pointer moving to another editing target should hide the old target's
    temporary controls, without removing its caret or selection. */

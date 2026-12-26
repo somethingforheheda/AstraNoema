@@ -15,7 +15,7 @@ else:
 ROOT=Path(__file__).resolve().parents[1]
 # Keep release inputs explicit, even inside docs and tests.
 PUBLIC = """
-app.js archive.js base.css blocks.js cells.js database.css database.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
+app.js archive.js base.css blocks.js cells.js column-drag.js database.css database.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
 formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js motion.js motion.css migration.js model.js
 navigation.js panels.js picker.js properties.js recents.js rich.js seed.js simple.js table-drag.js state.js storage.js
 templates.js transfer.js ui.js uploads.js view-filters.js views.js
@@ -68,7 +68,7 @@ fake_provider.py qa_team.py team_process.py team_load.py team_mcp.py paint.ts pa
 agent-bench/package-lock.json agent-bench/package.json agent-bench/requirements.in agent-bench/vercel.ts
 """.split()
 WEB_TS = """
-access.ts app.ts archive.ts blocks.ts cells.ts database.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
+access.ts app.ts archive.ts blocks.ts cells.ts column-drag.ts database.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
 """.split()
 RUST_CORE = """
 Cargo.toml Cargo.lock

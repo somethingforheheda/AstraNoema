@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {readZip,writeZip,directoryFiles} from '../public/archive.js'
-import {resolveLink,relativePath,prepareMigration,saveMigration,exportEntries} from '../public/migration.js'
+import {resolveLink,relativePath,prepareMigration,saveMigration,exportEntries,parseCSVRows,parseCSVTable,inferCSVColumnType,formatSafeCSV,parseCSVCellValue} from '../public/migration.js'
 import {block,display,delimited,pages,validateDoc,importedCaption,workspace,newPage,createDB,col,row} from '../public/model.js'
 
 const parse=text=>text.split('\n').map(line=>block('text',line))
@@ -326,4 +326,73 @@ test('a workspace ZIP keeps Markdown and CSV uploads separate from pages and tab
   // Without an application manifest, a folder called "assets" can itself hold notes.
   const ordinary=await prepareMigration([{path:'assets/2025010101-会议.md',size:12,read:async()=>new Blob(['# Ordinary'])}],'External',parse)
   assert.equal(ordinary.notes,1)
+})
+
+test('CSV archive preserves multiline fields, identifiers and empty cells through repeated imports',async()=>{
+  const input=['名称;编号;长数字;"说明, ""详情""\r\n下一行";备注;金额;启用',
+    '甲;00123;9007199254740993;"第一行\r\n第二行"";""";;0;false',
+    '乙;00456;123456789012345678;"\r\n首行";"   ";-1e-7;true',
+    '丙;00789;987654321012345678;@test;null;1;'].join('\r\n')
+  const round=async data=>{
+    const {doc}=await stage([{path:'round.csv',data}])
+    const db=Object.values<any>(doc.dbs)[0]
+    assert.deepEqual(db.columns.map(c=>c.name),['名称','编号','长数字','说明, "详情"\n下一行','备注','金额','启用'])
+    const rows=db.order.map(id=>db.columns.slice(1).map(c=>doc.pages[id].props[c.id]))
+    assert.deepEqual(rows[0],['00123','9007199254740993','第一行\n第二行";"',undefined,0,false])
+    assert.deepEqual(rows[1],['00456','123456789012345678','\n首行','   ',-1e-7,true])
+    assert.equal(rows.length,3)
+    assert.equal(rows[2][3],'null')
+    assert.equal(rows[2][5],undefined)
+    return exportEntries(doc,pages(doc),()=>'',display,delimited,()=>null).find(e=>e.path.endsWith('.csv')).data
+  }
+  const csv=await round(input)
+  assert.ok(csv.includes("'@test"))
+  assert.equal(await round(csv),csv)
+})
+
+test('Restricted CSV merges preserve literal labels without creating select options',()=>{
+  const doc=workspace()
+  const c=col('multi','地区',160,{options:[{name:'East, West',color:'gray'}]})
+  const labels=structuredClone(c.options)
+  assert.deepEqual(parseCSVCellValue(doc,c,'East, West, 上海',{add:false}),['East, West','上海'])
+  assert.deepEqual(c.options,labels)
+  assert.deepEqual(parseCSVCellValue(doc,c,'East, West, 上海',{add:true}),['East, West','上海'])
+  assert.equal(c.options.length,2)
+  const safe=formatSafeCSV([['制表与空格','\tcmd'," '=SUM(1,1)"]])
+  const parsed=parseCSVRows(safe)
+  assert.deepEqual(parsed,[['制表与空格',"'\tcmd"," '=SUM(1,1)"]])
+  assert.equal(formatSafeCSV(parseCSVRows(formatSafeCSV(parsed))),safe)
+})
+
+test('CSV export escapes spreadsheet formulas once and keeps signed numbers and literal apostrophes',()=>{
+  const risky=['=SUM(1,2)','+text','-note','@name','  =1+1','\t@name','\n+1+2','-1e-7+2']
+  const literal=['-42','+1','-1e-7','\nline',"'=1+1","''user",'','0','false']
+  const csv=formatSafeCSV([[...risky,...literal]])
+  const cells=parseCSVRows(csv)
+  assert.deepEqual(cells,[[...risky.map(s=>"'"+s),...literal]])
+  assert.equal(formatSafeCSV(cells),csv)
+  assert.equal(delimited([['=1+1']],'\t'),'=1+1')
+})
+
+test('CSV inference keeps identifiers and unrepresentable numbers as text',()=>{
+  for(const value of ['00017','9007199254740993','123456789012345678','1e309','1e-500','9007199254740993e0','9e-324']){
+    assert.equal(inferCSVColumnType(null,[value]),'text',value)
+  }
+  assert.equal(inferCSVColumnType(null,['0','-42','-1e-7']),'number')
+})
+
+test('CSV keeps literal header delimiters and reserves every explicitly named property',()=>{
+  for(const top of [['Note;details'],['Title','Line\tItem']]){
+    const rows=[top.map((_,i)=>String(i))]
+    assert.deepEqual(parseCSVTable(formatSafeCSV([top,...rows])),{top,rows})
+  }
+  const duplicate=parseCSVTable('A,A,A 2\n1,2,3,"   "')
+  assert.deepEqual(duplicate.top,['A','A 3','A 2','列 4'])
+  assert.deepEqual(duplicate.rows,[['1','2','3','   ']])
+})
+
+test('CSV inference only converts dates that the date cell can represent in full',()=>{
+  for(const value of ['2026-05-05 → unknown','2026-05-05 10:30:45','2026-09-30T21:50:00.000Z','2026-02-31'])
+    assert.equal(inferCSVColumnType(null,[value]),'text',value)
+  assert.equal(inferCSVColumnType(null,['2026年5月1日 → 2026年5月2日','2026-05-02T14:30']),'date')
 })

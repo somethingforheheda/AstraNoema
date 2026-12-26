@@ -1,6 +1,6 @@
 import {S,change,typing,title,canEditStructure} from './state.js'
 import {col,createDB,row,parseDelimited,delimited,clamp,colors} from './model.js'
-import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,isComposingInput,submenu,closeFlyout,input,note} from './ui.js'
+import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,isComposingInput,submenu,closeFlyout,input,note,toast} from './ui.js'
 import {cleanHTML,fillRich,plain,caret,textHTML,colorList} from './rich.js'
 import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand} from './cells.js'
 import {tableEdit} from './motion.js'
@@ -23,8 +23,17 @@ function convert(p,b){
     p.blocks.splice(p.blocks.indexOf(b),1,next)
   },true,p)
 }
+// The team server restores these ordinals from the original cell at the same coordinates.
+function privateRefs(html:string){
+  if(!S.team||!html?.includes('data-bl-private'))return ''
+  return Array.from(html.matchAll(/<span\b[^>]*\sdata-bl-private="(\d+)"/gi),m=>m[1]).join(',')
+}
+function warnProtected(){
+  toast(L('受保护的引用需要保留在原单元格，未应用本次操作','Protected references must stay in their original cells. No changes made.'))
+}
 export function simpleTable(p,b,locked){
   const root=div('simple-table')
+  root.dataset.scrollKey='simple:'+p.id+':'+b.id
   const n=b.cells[0].length,m=b.cells.length
   const table=h('table',{class:'simple-grid'+(b.header?' has-header':'')+(b.first?' has-first':'')})
   const colgroup=h('colgroup')
@@ -32,19 +41,39 @@ export function simpleTable(p,b,locked){
   const resize=()=>table.style.width=b.widths.reduce((s,n)=>s+n,0)+'px'
   resize()
   const spans=spanIndex(b)
+  const protectedCells:Array<[number,number]>=[]
+  function blocked(touches:(y:number,x:number)=>boolean){
+    if(!protectedCells.some(([y,x])=>touches(y,x)))return false
+    warnProtected()
+    return true
+  }
   const get=(y,x)=>{
     const region=spans.get(cellKey(y,x))
     return $('.simple-edit[data-coord="'+(region?.top??y)+'-'+(region?.left??x)+'"]',root)
   }
   function focus(y,x,where='all'){
-    queueMicrotask(()=>caret($('.block[data-bid="'+b.id+'"] [data-coord="'+y+'-'+x+'"]'),where))
+    queueMicrotask(()=>caret($('[data-doc="'+p.id+'"] .block[data-bid="'+b.id+'"] [data-coord="'+y+'-'+x+'"]'),where))
   }
   function insert(axis,index,copy=-1){
+    flushActive()
+    if(blocked((y,x)=>{
+      const i=axis==='row'?y:x
+      return i>=index||i===copy
+    }))return
     tableEdit(root,axis,'insert',index,copy,()=>change(title(p),()=>transformAxis(b,axis,'insert',index,copy),true,p))
     focus(axis==='row'?index:0,axis==='col'?index:0)
   }
   function remove(axis,index){
-    if((axis==='row'?m:n)===1)return S.removeBlock(p,b)
+    flushActive()
+    const row=axis==='row'
+    if(blocked((y,x)=>{
+      const i=row?y:x
+      if(i!==index)return i>index
+      // Deleting the first row/column of a span keeps the anchor in place.
+      const span=spans.get(cellKey(y,x))
+      return !(span&&span.top===y&&span.left===x&&(row?span.bottom>y:span.right>x))
+    }))return
+    if((row?m:n)===1)return S.removeBlock(p,b)
     tableEdit(root,axis,'delete',index,-1,()=>change(title(p),()=>transformAxis(b,axis,'delete',index),true,p))
   }
   let selection=null,start=null,end=null
@@ -64,15 +93,21 @@ export function simpleTable(p,b,locked){
   function selectedText(r){
     return delimited(b.cells.slice(r.top,r.bottom+1).map(cells=>cells.slice(r.left,r.right+1).map(plain)),'\t')
   }
-  function clearText(r){change(title(p),()=>eachCell(r,(i,j)=>b.cells[i][j]=''),true,p)}
+  function clearText(r){
+    flushActive()
+    if(blocked((y,x)=>intersects(r,rectangle(y,x))))return
+    change(title(p),()=>eachCell(r,(i,j)=>b.cells[i][j]=''),true,p)
+  }
   function cellMenu(y,x,anchor){
     if(locked)return
+    flushActive()
     if(selection&&!intersects(selection,rectangle(y,x)))clearHighlight()
     const r=selection||includeSpans(b,rectangle(y,x))
     const merged=(b.merges||[]).some(span=>intersects(span,r))
     const sameSpan=spans.get(cellKey(y,x))
     const canMerge=multipleCells(r)&&(!sameSpan||Object.keys(r).some(k=>r[k]!==sameSpan[k]))
     function merge(){
+      if(blocked((i,j)=>(i!==r.top||j!==r.left)&&intersects(r,rectangle(i,j))))return
       let loss=false
       eachCell(r,(i,j)=>{if((i!==r.top||j!==r.left)&&plain(b.cells[i][j]).trim())loss=true})
       const apply=()=>{change(title(p),()=>mergeCells(b,r),true,p);focus(r.top,r.left,'end')}
@@ -124,16 +159,41 @@ export function simpleTable(p,b,locked){
     if(action==='cut')clearText(selection)
   })
   function tools(target){
+    const whole=fn=>()=>protectedCells.length?warnProtected():fn(p,b)
     pop(target,[toggle(L('标题行','Header row'),b.header,v=>change(title(p),()=>b.header=v,true,p),'table'),
       toggle(L('标题列','Header column'),b.first,v=>change(title(p),()=>b.first=v,true,p),'panel'),
       line(),item('maximize',L('适应页面宽度','Fit to page width'),()=>change(title(p),()=>b.widths.fill(Math.max(70,Math.floor((root.clientWidth-4)/n))),true,p)),
-      canEditStructure(p)?item('table',L('转换为数据库','Turn into database'),()=>convert(p,b)):null,
-      item('duplicate',L('创建副本','Duplicate'),()=>S.duplicateBlock(p,b)),
-      item('trash',L('删除表格','Delete table'),()=>S.removeBlock(p,b),null,'danger')])
+      canEditStructure(p)?item('table',L('转换为数据库','Turn into database'),whole(convert)):null,
+      item('duplicate',L('创建副本','Duplicate'),whole(S.duplicateBlock)),
+      item('trash',L('删除表格','Delete table'),whole(S.removeBlock),null,'danger')])
   }
   const current=()=>S.doc?.pages[p.id]===p&&p.blocks.includes(b)&&!locked&&!p.locked&&(!S.team||S.team.canEdit(p))
+  const interactive=()=>current()&&!isComposingInput()&&!isModal()&&!hasPop()&&!root.closest('.leaving,[inert]')
+  // fillRich resolves mention titles and normalizes markup. Only user edits are writes.
+  const rendered=new WeakMap<HTMLElement,string>()
+  function syncCell(edit,y,x){
+    if(!edit?.isConnected||!current()||isComposingInput(edit))return
+    const html=edit.innerHTML,original=b.cells[y]?.[x]
+    if(html===rendered.get(edit)||original==null)return
+    const next=cleanHTML(html)
+    if(privateRefs(original)!==privateRefs(next)){
+      fillRich(edit,original)
+      rendered.set(edit,edit.innerHTML)
+      return warnProtected()
+    }
+    rendered.set(edit,html)
+    if(original!==next)typing(p,b.id+'-'+y+'-'+x,()=>b.cells[y][x]=next)
+  }
+  function flushActive(){
+    const active=document.activeElement as HTMLElement|null
+    if(!active?.classList.contains('simple-edit')||isComposingInput(active))return
+    if(!root.contains(active))return active.blur()
+    const [y,x]=(active.dataset.coord||'').split('-').map(Number)
+    if(Number.isInteger(y)&&Number.isInteger(x))syncCell(active,y,x)
+  }
   function axisMenu(target,axis,i){
     if(!current()||!root.isConnected)return
+    flushActive()
     clearHighlight()
     const row=axis==='row',header=row?'header':'first'
     const range=row?rectangle(i,0,i,n-1):rectangle(0,i,m-1,i)
@@ -180,7 +240,7 @@ export function simpleTable(p,b,locked){
     return el
   }
   function key(event,y,x,el){
-    if(event.isComposing||locked||hasPop()||isModal())return
+    if(event.isComposing||locked||hasPop()||isModal()||root.classList.contains('axis-dragging'))return
     const d=event.shiftKey?-1:1,k=event.key
     if(event.shiftKey&&k==='F10'){stop(event);cellMenu(y,x,pos(el));return}
     if((event.metaKey||event.ctrlKey)&&!event.altKey&&k.toLowerCase()==='a'){
@@ -233,6 +293,7 @@ export function simpleTable(p,b,locked){
     if(selection&&multipleCells(selection)){
       y=selection.top;x=selection.left
       if(!/[\t\n]/.test(text)){
+        if(blocked((i,j)=>intersects(selection,rectangle(i,j))))return
         change(title(p),()=>eachCell(selection,(i,j)=>{
           const span=spans.get(cellKey(i,j))
           if(!span||span.top===i&&span.left===j)b.cells[i][j]=textHTML(text)
@@ -242,7 +303,7 @@ export function simpleTable(p,b,locked){
     }
     if(!/[\t\n]/.test(text))return document.execCommand('insertText',false,text)
     const grid=parseDelimited(text,'\t')
-    if(!grid.length)return
+    if(!grid.length||blocked((i,j)=>i>=y&&i<y+grid.length&&j>=x&&j<x+grid[i-y].length))return
     change(title(p),()=>{
       const cols=Math.max(n,x+Math.max(...grid.map(a=>a.length)))
       unmergeCells(b,rectangle(y,x,y+grid.length-1,x+Math.max(...grid.map(a=>a.length))-1))
@@ -257,6 +318,7 @@ export function simpleTable(p,b,locked){
   b.cells.forEach((r,y)=>{
     const tr=h('tr')
     r.forEach((value,x)=>{
+      if(privateRefs(value))protectedCells.push([y,x])
       const id=cellKey(y,x),region=spans.get(id),tint=b.cellColors?.[id]
       if(region&&(region.top!==y||region.left!==x))return
       const td=h('td',{'data-at':id,'data-col':x})
@@ -265,12 +327,11 @@ export function simpleTable(p,b,locked){
       if(colors.includes(tint?.bg))td.style.background='color-mix(in srgb,var(--'+tint.bg+(['red','blue'].includes(tint.bg)?'-tag':'')+') 48%,var(--bg))'
       const edit=fillRich(h('div',{class:'simple-edit','data-coord':y+'-'+x,contenteditable:!locked,role:'textbox','aria-label':L('第 '+(y+1)+' 行，第 '+(x+1)+' 列','Row '+(y+1)+', column '+(x+1)),
         onkeydown:e=>key(e,y,x,edit),onpaste:e=>paste(e,y,x),
-        oninput:()=>{
-          // A delayed IME input from a replaced grid no longer owns these coordinates.
-          if(edit.isConnected&&current())typing(p,b.id+'-'+y+'-'+x,()=>b.cells[y][x]=cleanHTML(edit.innerHTML))
-        }}),value)
+        onblur:()=>syncCell(edit,y,x),onfocusout:()=>syncCell(edit,y,x),
+        oncompositionend:()=>syncCell(edit,y,x),oninput:()=>syncCell(edit,y,x)}),value)
       td.append(edit)
       if(!locked){
+        rendered.set(edit,edit.innerHTML)
         td.onpointerdown=e=>begin(e,y,x)
         td.oncontextmenu=e=>{if(!getSelection()?.isCollapsed&&!selection)return;stop(e);cellMenu(y,x,pos(e))}
         const more=ib('more',L('单元格菜单','Cell options'),(e,button)=>cellMenu(y,x,pos(button)),'simple-cell-menu tiny',13)
@@ -280,12 +341,26 @@ export function simpleTable(p,b,locked){
         if(!x)td.append(handle('row',y))
         const grip=div('simple-resize')
         grip.onpointerdown=e=>{
-          const col=region?.right??x
-          const start=b.widths[col];let next=start
-          dragResize(e,dx=>{
-            next=clamp(start+dx,60,950);colgroup.children[col].style.width=next+'px'
-            table.style.width=(b.widths.reduce((s,w)=>s+w,0)+next-start)+'px'
-          },()=>change(title(p),()=>b.widths[col]=next,false,p))
+          if(e.button!==0||e.isPrimary===false||!interactive()||!root.isConnected)return
+          flushActive()
+          const col=region?.right??x,{cells,widths}=b,start=widths[col]
+          let next=start
+          const valid=()=>root.isConnected&&interactive()&&b.cells===cells&&b.widths===widths&&widths[col]===start
+          const reset=()=>{
+            if(!root.isConnected)return
+            colgroup.children[col].style.width=b.widths[col]+'px'
+            resize()
+          }
+          const cancel=dragResize(e,dx=>{
+            if(!valid())return cancel()
+            next=clamp(Math.round(start+dx),60,950)
+            colgroup.children[col].style.width=next+'px'
+            table.style.width=(widths.reduce((s,w)=>s+w,0)+next-start)+'px'
+          },()=>{
+            if(!valid()||next===start)return reset()
+            change(title(p),()=>widths[col]=next,false,p)
+            if(widths[col]!==next)reset()
+          },reset)
         }
         td.append(grip)
       }
@@ -298,8 +373,14 @@ export function simpleTable(p,b,locked){
     !locked?ib('plus',L('添加行','Add row'),()=>insert('row',m),'simple-add-row',14):null))
   if(!locked)root.append(ib('more',L('表格选项','Table options'),(e,t)=>tools(t),'simple-tools',16))
   if(!locked)tableHandles(root,table,b,{
-    current:()=>current()&&!isComposingInput()&&!isModal()&&!hasPop()&&!root.closest('.leaving,[inert]'),
+    current:interactive,
+    prepare(){flushActive();clearHighlight()},
     move(axis,from,end,to){
+      flushActive()
+      if(blocked((y,x)=>{
+        const i=axis==='row'?y:x
+        return i>=Math.min(from,to)&&i<=Math.max(end,to+end-from)
+      }))return
       tableEdit(root,axis,'move',to,from,()=>change(title(p),()=>moveAxisBand(b,axis,from,end,to),true,p),end-from+1)
     }
   })

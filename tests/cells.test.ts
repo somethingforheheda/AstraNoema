@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {spanIndex,rectangle,mergeCells,unmergeCells,transformAxis,axisPlan,moveAxisBand,colorCells,includeSpans} from '../public/cells.js'
+import {measure,showTableAxis} from '../public/table-drag.js'
 const fixture=(): any=>({cells:[['头','b','c'],['1','2','3'],['4','5','6']],widths:[100,200,180]})
 test('merge uses top left content, expands partial selections and restores editable cells',()=>{
   const t=fixture()
@@ -85,4 +86,67 @@ test('partial sources and drops inside another merged band leave the table untou
       assert.deepEqual(t,before)
     }
   }
+})
+test('measure handles zero-box <col> non-uniform widths and collapsed spanned rows',()=>{
+  const block:any={
+    cells:Array.from({length:4},(_,y)=>Array.from({length:3},(_,x)=>y+':'+x)),
+    widths:[60,320,90],
+    merges:[rectangle(0,0,1,2)]
+  }
+  const zeroRect=()=>({left:0,top:0,right:0,bottom:0,width:0,height:0})
+  const cols=block.widths.map(()=>({getBoundingClientRect:zeroRect}))
+  // Simulate row 0 absorbing the full 72px merged height while empty row 1 collapses to 0px.
+  const rows=[
+    {children:[{}],getBoundingClientRect:()=>({left:10,top:20,right:480,bottom:92,width:470,height:72})},
+    {children:[],getBoundingClientRect:()=>({left:10,top:92,right:480,bottom:92,width:470,height:0})},
+    {children:[{}],getBoundingClientRect:()=>({left:10,top:92,right:480,bottom:128,width:470,height:36})},
+    {children:[{}],getBoundingClientRect:()=>({left:10,top:128,right:480,bottom:164,width:470,height:36})},
+  ]
+  const table:any={
+    getBoundingClientRect:()=>({left:10,top:20,right:480,bottom:164,width:470,height:144}),
+    querySelectorAll:(sel:string)=>sel==='colgroup col'?cols:rows
+  }
+  assert.deepEqual(measure(table,block,'col'),[{start:0,end:2,lo:0,hi:470}])
+  assert.deepEqual(measure(table,block,'row'),[
+    {start:0,end:1,lo:0,hi:72},
+    {start:2,end:2,lo:72,hi:108},
+    {start:3,end:3,lo:108,hi:144},
+  ])
+})
+test('showTableAxis preserves axis-open when switching directly between axis menus',t=>{
+  const savedDoc=globalThis.document
+  t.after(()=>{globalThis.document=savedDoc})
+  const bands:any[]=[]
+  globalThis.document={
+    createElement:()=>{
+      const el:any={className:'',style:{},setAttribute(){},remove(){const i=bands.indexOf(el);if(i>=0)bands.splice(i,1)}}
+      return el
+    }
+  } as any
+  const classes=new Set<string>()
+  const root:any={
+    classList:{add:(c:string)=>classes.add(c),remove:(c:string)=>classes.delete(c),contains:(c:string)=>classes.has(c)},
+    querySelector:(sel:string)=>sel==='.menu-band'?bands[0]||null:null
+  }
+  const block=fixture()
+  const rows=block.cells.map((_,y)=>({
+    children:[{}],
+    getBoundingClientRect:()=>({left:0,top:y*36,right:480,bottom:(y+1)*36,width:480,height:36})
+  }))
+  const table:any={
+    parentElement:{append:(el:any)=>bands.push(el)},
+    closest:(sel:string)=>sel==='.simple-table'?root:null,
+    getBoundingClientRect:()=>({left:0,top:0,right:480,bottom:108,width:480,height:108}),
+    querySelectorAll:()=>rows
+  }
+  const grip=(i:number):any=>({dataset:{track:String(i)},classList:{contains:(c:string)=>c==='row'}})
+  const release0=showTableAxis(table,block,grip(0))
+  assert.equal(classes.has('axis-open'),true)
+  const release1=showTableAxis(table,block,grip(1))
+  release0?.()
+  assert.equal(bands.length,1)
+  assert.equal(classes.has('axis-open'),true)
+  release1?.()
+  assert.equal(bands.length,0)
+  assert.equal(classes.has('axis-open'),false)
 })

@@ -1,10 +1,10 @@
 import {S,title,change,replaceWorkspace,exportAll,flush,pageURL} from './state.js'
-import {workspaceName,clone,workspace,uid,col,createDB,block,newPage,row,types,readOnly,display,dayKey,visibleCols,parseDelimited,delimited,inferType,parseCell,setCell,query,trashed,safeURL,pages} from './model.js'
+import {workspaceName,clone,workspace,uid,col,createDB,block,newPage,row,types,readOnly,display,dayKey,visibleCols,delimited,setCell,query,trashed,safeURL,pages} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,append,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,confirmAction,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
 import {uniqueName,typeName} from './properties.js'
 import {readZip,writeZip,directoryFiles} from './archive.js'
-import {prepareMigration,saveMigration,exportEntries} from './migration.js'
+import {prepareMigration,saveMigration,exportEntries,parseCSVTable,inferCSVColumnType,parseCSVCellValue,formatSafeCSV} from './migration.js'
 
 export function safeFilename(name: any, fallback = 'Untitled'): string {
   const raw=String(name||'')
@@ -52,8 +52,26 @@ function mdTable(rows){
   const line=r=>'| '+r.map(v=>String(v||'').replace(/\|/g,'\\|').replaceAll('\n','<br>')).join(' | ')+' |'
   return [line(rows[0]),line(rows[0].map(()=>'---')),...rows.slice(1).map(line)].join('\n')
 }
+function exportCell(doc: any, p: any, c: any): string {
+  if (c.type === 'check' && p.props[c.id] == null) return ''
+  if (c?.type === 'relation') {
+    const ids = p.props?.[c.id]
+    return Array.isArray(ids)
+      ? ids.map((id: string) => doc.pages[id]).filter((x: any) => x && !trashed(doc, x)).map((x: any) => x.title || '').join(', ')
+      : ''
+  }
+  return display(doc, p, c)
+}
 function matrix(ctx){
-  return [ctx.cols.map(c=>c.name),...ctx.rows.map(p=>ctx.cols.map(c=>display(S.doc,p,c)))]
+  return [ctx.cols.map(c=>c.name),...ctx.rows.map(p=>ctx.cols.map(c=>exportCell(S.doc,p,c)))]
+}
+function liveContext(ctx){
+  const db=S.doc?.dbs?.[ctx?.db?.id]||ctx?.db
+  const p=ctx?.p?.id?S.doc?.pages?.[ctx.p.id]||ctx.p:ctx?.p
+  const b=p?.blocks?.find((x: any)=>x.id===ctx?.b?.id)||ctx?.b
+  const v=b?.views?.find((x: any)=>x.id===ctx?.v?.id)||ctx?.v||b?.views?.[0]
+  if(!db||!v||S.doc?.dbs?.[db.id]!==db)return ctx
+  return {...ctx,db,p,b,v,cols:visibleCols(db,v),rows:query(S.doc,db,v,ctx?.search||'')}
 }
 function contextFor(b){
   const db=S.doc.dbs[b.db],v=b.views[0]
@@ -236,7 +254,8 @@ function toMarkdownBundle(p,includeSubpages=false){
   return [toMarkdown(p),...subs.map(sub=>'---\n\n'+toMarkdown(sub))].join('\n\n')
 }
 function exportCSV(ctx){
-  saveText((ctx.db.title||'Database')+' - '+ctx.v.name+'.csv','\ufeff'+delimited(matrix(ctx),',',true),'text/csv')
+  const live=liveContext(ctx)
+  saveText((live.db.title||'Database')+' - '+live.v.name+'.csv','\ufeff'+formatSafeCSV(matrix(live),','),'text/csv')
 }
 function exportMenu(p){
   const dbs=p.blocks.filter(b=>b.type==='database'&&S.doc.dbs[b.db])
@@ -374,22 +393,62 @@ async function importBackup(file){
   }catch(e){fail(e)}
 }
 export function parseCSV(text,file){
-  const clean=String(text??'').replace(/^\uFEFF/,'')
-  const first=clean.split(/\r?\n/)[0]||''
-  const sep=/\.tsv$/i.test(file?.name||'')||first.includes('\t')?'\t':first.includes(';')&&!first.includes(',')?';':','
-  const rows=parseDelimited(clean,sep)
-  if(!rows.length||!rows[0].length)throw Error(L('表格为空','Empty table'))
-  const top=rows.shift().map((v,i)=>v.trim()||L('列 ','Column ')+(i+1))
-  return {top,rows:rows.filter(r=>r.some(v=>String(v||'').trim()))}
+  const parsed=parseCSVTable(text,file?.name||'',L('列 ','Column '),L('表格为空','Empty table'))
+  return {top:parsed.top,rows:parsed.rows.filter(r=>r.some(v=>String(v||'').trim()))}
 }
-function csvDialog(file: any, text: any, ctx?: any){
+// Merging writes new records and the source DB's index. A linked host
+// only provides the entry point; its own layout and timestamp stay untouched.
+function canMergeCSV({p,b,db}){
+  const {team,doc}=S,source=doc?.pages[db.page],host=doc?.pages[p.id]
+  const block=host?.blocks.find(item=>item.id===b.id)
+  if(!source||doc.dbs[db.id]!==db||db.trash||trashed(doc,source)||trashed(doc,host)||
+    block?.type!=='database'||block.db!==db.id||!!block.linked!==!!b.linked||(!block.linked&&source!==host))return false
+  if(!team)return !source.locked&&!db.locked
+  if(team.ended||team.paused||team.public||team.role(host)<1)return false
+  const role=team.info.dbRoles[db.id]??team.role(source)
+  // Content-only members get a locked page projection, yet may add records.
+  return (team.canEdit(source)||team.role(source)===3)&&role>=3&&(!db.locked||role===5)
+}
+function csvSchemaWritable(db){
+  return !db||!S.team||!db.locked&&(S.team.info.dbRoles[db.id]??S.team.role(S.doc.pages[db.page]))>=4&&
+    !S.team.info.schemaLocked[db.id]
+}
+function csvWritable(db,c){
+  return !!c&&!readOnly.includes(c.type)&&!['relation','file'].includes(c.type)&&
+    !S.team?.info.readOnly[db.id]?.includes(c.id)
+}
+function csvTarget(ctx?: any){
+  const {team,store,pageId,peekId,doc}=S,user=team?.info.user.id,workspace=team?.info.workspace?.id
+  const source=ctx&&doc.pages[ctx.db.page]
+  return ()=>{
+    if(S.team!==team||S.store!==store||S.doc!==doc||team?.ended||team?.paused||team?.public||
+      team?.info.user.id!==user||team?.info.workspace?.id!==workspace)return false
+    if(!ctx)return !team||team.info.canCreate
+    return S.pageId===pageId&&S.peekId===peekId&&source===doc.pages[ctx.db.page]&&canMergeCSV(ctx)
+  }
+}
+function csvDialog(file: any, text: any, ctx: any, current: ()=>boolean){
+  const stale=()=>toast(L('工作区、目标数据库或权限已变化，请重新导入。','The workspace, database or permissions changed. Reopen the import.'))
+  if(!current())return stale()
   const {top,rows}=parseCSV(text,file)
   const db=ctx?.db
   const people=S.team?.info?.people||[]
+  const allowNew=csvSchemaWritable(db)
+  const shapes=new Map(db?.columns.map(c=>[c.id,c.type])||[])
+  const editableCols=db?db.columns.filter(c=>csvWritable(db,c)):[]
+  const titleCol=editableCols.find(c=>c.type==='title')
+  const hasExplicitTitleMatch=!!(titleCol&&top.some(name=>name===titleCol.name))
+  const claimed=new Set<string>()
   const fields=top.map((name,i)=>{
-    const known=db?.columns.find(c=>c.name===name&&!readOnly.includes(c.type)&&!['relation','file'].includes(c.type))
-    const type=known?.type||(i?inferType(rows.slice(0,100).map(a=>a[i])):'title')
-    return {name,type,target:known?.id||(!i&&db?'title':'')}
+    const known=editableCols.find(c=>c.name===name&&!claimed.has(c.id))
+    let target=known?.id||''
+    if(!target&&db?.columns.some(c=>c.name===name&&!csvWritable(db,c)))target='skip'
+    if(!target&&!i&&db&&titleCol&&!hasExplicitTitleMatch&&!claimed.has(titleCol.id))target=titleCol.id
+    if(!target&&!allowNew)target='skip'
+    if(target&&target!=='skip')claimed.add(target)
+    const targetCol=target?editableCols.find(c=>c.id===target):null
+    const type=targetCol?.type||(!db&&!i?'title':inferCSVColumnType(S.doc,rows.map(a=>a[i]??'')))
+    return {name,type,target}
   })
   const typesList=Object.keys(types).filter(t=>!readOnly.includes(t)&&!['relation','file','title',...(people.length?[]:['person'])].includes(t))
   const controls=div('csv-fields')
@@ -397,15 +456,24 @@ function csvDialog(file: any, text: any, ctx?: any){
     controls.replaceChildren(...fields.map((f,i)=>{
       const name=input(f.name,L('名称','Name'),v=>f.name=v)
       const kind=select((!db&&!i?['title']:typesList).map(k=>[k,typeName(k),{icon:types[k]?.[2]}]),f.type,next=>f.type=next,'input',{label:L('列类型','Column type')+' · '+f.name})
-      const mapping=db?select([['',L('新建列','New property')],['skip',L('跳过','Skip')],...db.columns.filter(c=>!readOnly.includes(c.type)&&!['file','relation'].includes(c.type)).map(c=>[c.id,c.name,{icon:types[c.type]?.[2]}])],f.target,id=>{f.target=id;draw()},'input',{label:L('导入到','Import into')+' · '+f.name}):null
+      const mapping=db?select([...(allowNew?[['',L('新建列','New property')]]:[]),['skip',L('跳过','Skip')],...editableCols.map(c=>[c.id,c.name,{icon:types[c.type]?.[2]}])],f.target,id=>{f.target=id;draw()},'input',{label:L('导入到','Import into')+' · '+f.name}):null
       return div('row',name,mapping,!f.target?kind:null)
     }))
   }
   function run(){
-    if(!db&&S.team&&!S.team.canNew(null))return toast(L('当前账号没有新建页面权限','You do not have permission to create pages'))
-    if(db&&S.team&&!S.team.canEdit(ctx?.p?.id||db.page))return toast(L('当前页面为只读，无法导入数据','This page is read-only'))
-    closeModal()
-    let target
+    if($('#dialog .modal')!==dialog)return
+    if(!current())return stale()
+    const add=allowNew&&csvSchemaWritable(db)
+    if(db&&fields.some(f=>{
+      if(!f.target)return !add
+      if(f.target==='skip')return false
+      const col=db.columns.find(c=>c.id===f.target)
+      return !editableCols.includes(col)||!csvWritable(db,col)||shapes.get(f.target)!==col.type
+    }))return stale()
+    const mapped=fields.map(f=>f.target).filter(id=>id&&id!=='skip')
+    if(new Set(mapped).size!==mapped.length)return toast(L('请将各列映射到不同的属性','Choose a different property for each column'))
+    if(fields.every(f=>f.target==='skip'))return toast(L('请至少导入一列','Choose at least one column'))
+    let target,applied=false
     change(L('导入 CSV','Import CSV'),()=>{
       let table=db
       if(!table){
@@ -420,23 +488,33 @@ function csvDialog(file: any, text: any, ctx?: any){
         const newCol=col(!db&&!i?'title':f.type==='title'?'text':f.type,uniqueName(table,f.name||top[i]))
         table.columns.push(newCol);return newCol
       })
+      const protectedIds=db&&S.team?S.team.info.readOnly[db.id]||[]:[]
       for(const cells of rows){
         const p=row(S.doc,table)
-        cells.forEach((v,i)=>{if(mapping[i])setCell(S.doc,p,mapping[i],parseCell(S.doc,mapping[i],v,{people}))})
+        for(const id of protectedIds)delete p.props[id]
+        cells.forEach((v,i)=>{
+          if(!mapping[i])return
+          setCell(S.doc,p,mapping[i],parseCSVCellValue(S.doc,mapping[i],v,{people:S.team?.info.people||[],add}))
+        })
       }
-    },!!ctx,ctx?.p||null)
+      applied=true
+    },!!ctx,null)
+    if(!applied)return
+    closeModal()
     if(target)S.navigate(target)
     toast(L('导入了 ','Imported ')+rows.length+L(' 条记录',' pages'))
   }
   draw()
-  modal([modalHead((db?L('合并 CSV','Merge CSV'):L('导入数据库','Import database'))+' · '+rows.length+L(' 行',' rows')),
+  const dialog=modal([modalHead((db?L('合并 CSV','Merge CSV'):L('导入数据库','Import database'))+' · '+rows.length+L(' 行',' rows')),
     div('modal-body stack',note(L('第一行用作列名。检查列类型后导入。','First row is used for headers. Check each type before importing.')),controls),
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,L('导入','Import'),run,'btn primary'))],{width:540})
 }
 async function chooseCSV(ctx?: any){
+  const current=csvTarget(ctx)
+  if(!current())return toast(L('当前没有导入权限','Import is not available'))
   const [file]=await pickFiles('.csv,.tsv')
   if(!file)return
-  try{csvDialog(file,await file.text(),ctx)}catch(e){fail(e)}
+  try{csvDialog(file,await file.text(),ctx,current)}catch(e){fail(e)}
 }
 // File reads and native pickers can outlive the selected workspace.
 function importTarget(){
@@ -565,7 +643,7 @@ async function handleDroppedFiles(fileList: any){
   const ink=files.find(f=>/\.ink$/i.test(f.name))
   if(ink){closeModal();await importBackup(ink);return}
   const csv=files.find(f=>/\.(csv|tsv)$/i.test(f.name))
-  if(csv){closeModal();try{csvDialog(csv,await csv.text())}catch(e){fail(e)};return}
+  if(csv){closeModal();const current=csvTarget();try{csvDialog(csv,await csv.text(),null,current)}catch(e){fail(e)};return}
   const docs=files.filter(f=>/\.(md|markdown|txt)$/i.test(f.name))
   if(docs.length){closeModal();try{await filesToNotes(docs)}catch(e){fail(e)};return}
   toast(L('暂不支持该文件格式，请拖入 .md、.csv、.zip 或 .ink 文件','Unsupported file type. Drop .md, .csv, .zip or .ink files.'))
@@ -609,7 +687,7 @@ async function importKind(kind: string){
   if(kind==='any')return choose('.md,.markdown,.txt,.csv,.tsv,.zip,.ink',true,handleDroppedFiles)
 }
 export function setupTransfer(){
-  Object.assign(S,{export:exportMenu,exportCSV,exportReadable,toHTML,importFiles:importMenu,importDrop:handleDroppedFiles,importKind,mergeCSV:chooseCSV,copyMarkdown:p=>copyText(toMarkdown(p)),aiTools})
+  Object.assign(S,{export:exportMenu,exportCSV,exportReadable,toHTML,importFiles:importMenu,importDrop:handleDroppedFiles,importKind,canMergeCSV,mergeCSV:chooseCSV,copyMarkdown:p=>copyText(toMarkdown(p)),aiTools})
 }
 
 function aiTools(p){

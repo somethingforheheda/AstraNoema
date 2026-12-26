@@ -13,6 +13,9 @@ const read = (el: Element) => el.getBoundingClientRect()
 const valid = (r: Rect) => r.width > 0 && r.height > 0
 const enabled = () => moving() && innerHeight > 1 && innerWidth > 1
 const still = () => !enabled() || typeof Element.prototype.animate !== 'function'
+function notifyLayout() {
+  if (typeof window !== 'undefined') window.dispatchEvent?.(new Event('bl:layout'))
+}
 
 // Keep the same DOM node, IME, file queue and stream. Capture only a fixed
 // number of layout boundaries, independent of how long the conversation is.
@@ -201,6 +204,7 @@ export function changePane(pane: HTMLElement, change: () => void) {
     endPanelMotion(pane)
     change()
     pane.dispatchEvent?.(new Event('bl:geometry'))
+    notifyLayout()
     restore?.()
     const from = before?.get('pane')?.rect
     if (!from || !before || !pane.isConnected || still()) return
@@ -229,6 +233,7 @@ export function changePane(pane: HTMLElement, change: () => void) {
       sessions.delete(pane)
       pane.classList.remove('bl-moving-pane')
       session.disconnect()
+      notifyLayout()
     }
     sessions.set(pane, session)
     const width = innerWidth,
@@ -311,6 +316,7 @@ export function enterPane(pane: HTMLElement, mount: () => void) {
   const note = still() ? undefined : noteAnchor()
   mount()
   pane.dispatchEvent(new Event('bl:geometry'))
+  notifyLayout()
   if (still() || !pane.isConnected) return
   const full = pane.classList.contains('bl-chat-page')
   const overlay = !full && matchMedia('(max-width:980px)').matches
@@ -335,6 +341,7 @@ export function enterPane(pane: HTMLElement, mount: () => void) {
     surfaceEase,
     () => {
       if (sessions.get(pane)?.animations[0] === a) sessions.delete(pane)
+      notifyLayout()
     },
   )
   if (a) sessions.set(pane, { animations: [a], disconnect: () => {} })
@@ -433,12 +440,14 @@ export function exitPane(pane: HTMLElement, instant = false) {
   pane.dispatchEvent(new Event('bl:closing'))
   if (!animated || !valid(rect) || pane.querySelector('iframe, video, audio')) {
     pane.remove()
+    notifyLayout()
     return
   }
   leave(pane, rect, full ? 'full' : floating ? 'float' : overlay ? 'overlay' : 'side', dockWidth)
+  notifyLayout()
   if (main) {
     const width = Math.max(0, read(main).width - mainWidth)
-    dockExit = animateUI(main, [{ marginRight: width + 'px' }, { marginRight: '0px' }], dockExitDuration, exitEase)
+    dockExit = animateUI(main, [{ marginRight: width + 'px' }, { marginRight: '0px' }], dockExitDuration, exitEase, notifyLayout)
   } else shiftNote(note, 335)
 }
 // A positive pointer delta moves the left edge right, shrinking a right pane.
@@ -552,6 +561,7 @@ export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>,
     if (size == null) delete prefs[axis.key()]
     else prefs[axis.key()] = clampSize(size, axis.bounds())
     measure()
+    notifyLayout()
     restore?.()
     save()
   }
@@ -571,6 +581,7 @@ export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>,
       save()
     }
     measure()
+    notifyLayout()
     previous.anchor?.()
   }
   function move(e: PointerEvent) {

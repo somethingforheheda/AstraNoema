@@ -8,13 +8,27 @@ type Band = {start:number,end:number,lo:number,hi:number}
 type Grip = HTMLButtonElement
 type Actions = {
   current:()=>boolean
+  prepare?:()=>void
   move:(axis:Axis,a:number,b:number,to:number)=>void
 }
 const coord=(axis:Axis,e:PointerEvent)=>axis==='col'?e.clientX:e.clientY
 const indexOf=(button:Grip)=>Number(button.dataset.track)
 const dirOf=(button:Grip):Axis=>button.classList.contains('col')?'col':'row'
 
-function measure(table:HTMLTableElement,block,axis:Axis):Band[]{
+let activeHot:{root:HTMLElement,clear:()=>void}|null=null
+let outsideBound=false
+function bindOutsideClear(){
+  if(outsideBound||typeof window==='undefined')return
+  outsideBound=true
+  window.addEventListener('pointerdown',e=>{
+    if(!activeHot)return
+    const target=e.target as Node|null
+    if(!activeHot.root.isConnected||target&&!activeHot.root.contains(target))activeHot.clear()
+  },true)
+  window.addEventListener('bl:end',()=>activeHot?.clear(),true)
+}
+
+export function measure(table:HTMLTableElement,block,axis:Axis):Band[]{
   const col=axis==='col'
   const bounds=table.getBoundingClientRect()
   const tracks=Array.from(table.querySelectorAll(col?'colgroup col':'tbody > tr'))
@@ -22,9 +36,13 @@ function measure(table:HTMLTableElement,block,axis:Axis):Band[]{
   for(const [i,track] of tracks.entries()){
     const r=track.getBoundingClientRect()
     const end=col?r.right-bounds.left:r.bottom-bounds.top
-    // Some engines have no box for <col>. Use the rendered first row or
-    // the model widths without depending on any translated drop target.
-    const fallback=col?block.widths[i]:36
+    if(!col&&bounds.height>0&&!track.children.length&&r.height===0){
+      edges.push(edges[i])
+      continue
+    }
+    // Some engines expose no box for <col>. In that case use the model
+    // widths without depending on any translated drop target.
+    const fallback=col?(block.widths?.[i]||160):36
     edges.push(end>edges[i]&&(col?r.width:r.height)>0?end:edges[i]+fallback)
   }
   return axisPlan(block,axis).map(({start,end})=>({start,end,lo:edges[start],hi:edges[end+1]}))
@@ -47,28 +65,37 @@ export function showTableAxis(table:HTMLTableElement,block,button:Grip){
   const axis=dirOf(button),i=indexOf(button)
   const band=measure(table,block,axis).find(r=>r.start<=i&&i<=r.end)
   if(!band)return
+  activeHot?.clear()
   const overlay=frame(table,axis,band,'menu-band')
   const root=table.closest('.simple-table')
   root?.classList.add('axis-open')
-  return ()=>{overlay.remove();root?.classList.remove('axis-open')}
+  return ()=>{
+    overlay.remove()
+    if(!root?.querySelector('.menu-band'))root?.classList.remove('axis-open')
+  }
 }
 
 export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actions:Actions){
+  bindOutsideClear()
   const cols=new Map<number,Grip>(),rows=new Map<number,Grip>()
   for(const g of table.querySelectorAll<Grip>('.simple-grip')){
     const handles=dirOf(g)==='col'?cols:rows
     handles.set(indexOf(g),g)
   }
   let hot:Grip=null,pending=false
+  const clearHot=()=>highlight()
   function highlight(next?:Grip){
+    if(next&&activeHot&&activeHot.root!==root)activeHot.clear()
     if(next===hot)return
     hot?.classList.remove('handle-hot')
-    hot=next
+    hot=next||null
     hot?.classList.add('handle-hot')
+    if(hot)activeHot={root,clear:clearHot}
+    else if(activeHot?.root===root)activeHot=null
   }
   function hover(e:PointerEvent){
     if(pending||e.pointerType==='touch'||e.buttons)return
-    if(root.classList.contains('axis-open'))return highlight()
+    if(root.classList.contains('axis-open')||!actions.current())return highlight()
     const target=e.target as Element
     const direct=target.closest<Grip>('.simple-grip')
     if(direct)return highlight(direct)
@@ -89,16 +116,30 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
     const vertical=dx>=-16&&dx<=19&&dy>=0&&dy<=rect.height
     if(horizontal&&(!vertical||Math.abs(dy)<=Math.abs(dx))){
       if(x>=0)return highlight(cols.get(x))
+      for(const [,g] of cols){
+        const r=g.parentElement?.getBoundingClientRect()
+        if(r&&r.width>0&&e.clientX>=r.left&&e.clientX<=r.right)return highlight(g)
+      }
       const tracks=table.querySelectorAll('colgroup col')
       for(const [i,g] of cols){
-        const r=tracks[i].getBoundingClientRect()
-        if(e.clientX>=r.left&&e.clientX<=r.right)return highlight(g)
+        const r=tracks[i]?.getBoundingClientRect()
+        if(r&&r.width>0&&e.clientX>=r.left&&e.clientX<=r.right)return highlight(g)
+      }
+      for(const band of measure(table,block,'col')){
+        if(dx>=band.lo&&dx<=band.hi){
+          const g=cols.get(band.start)
+          if(g)return highlight(g)
+        }
       }
     }else if(vertical){
       if(y>=0)return highlight(rows.get(y))
+      for(const [,g] of rows){
+        const r=g.parentElement?.getBoundingClientRect()
+        if(r&&r.height>0&&e.clientY>=r.top&&e.clientY<=r.bottom)return highlight(g)
+      }
       for(const [i,g] of rows){
-        const r=table.rows[i].getBoundingClientRect()
-        if(e.clientY>=r.top&&e.clientY<=r.bottom)return highlight(g)
+        const r=table.rows[i]?.getBoundingClientRect()
+        if(r&&r.height>0&&e.clientY>=r.top&&e.clientY<=r.bottom)return highlight(g)
       }
     }
     highlight()
@@ -123,6 +164,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
     if(pending||e.button!==0||e.isPrimary===false)return
     if(!button){
       if(e.pointerType==='touch'){
+        if(!actions.current())return highlight()
         const td=(e.target as Element).closest<HTMLTableCellElement>('td[data-at]')
         if(!td)return highlight()
         const [y,x]=td.dataset.at.split(':').map(Number)
@@ -146,12 +188,18 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
     const scroll=()=>col?view.scrollLeft:view.scrollTop
     const origin=scroll()
     let session:ReturnType<typeof lift>,point=e,raf=0,lastTime=0
+    let detachObserver:MutationObserver|undefined
+    let resumeCell:HTMLElement|undefined,caret:Range|undefined
     const original=block.cells
     const current=()=>root.isConnected&&original===block.cells&&actions.current()
     const delta=()=>coord(axis,point)-start+scroll()-origin
     pending=true
     highlight(button)
     if(e.isTrusted)button.setPointerCapture?.(pointer)
+    if(typeof MutationObserver==='function'&&root.isConnected){
+      detachObserver=new MutationObserver(()=>{if(!root.isConnected)finish(false)})
+      for(let node=root.parentNode;node;node=node.parentNode)detachObserver.observe(node,{childList:true})
+    }
 
     function paint(now:number){
       raf=0
@@ -176,6 +224,18 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
       point=ev
       if(!session){
         if(Math.abs(delta())<(e.pointerType==='touch'?7:4))return
+        actions.prepare?.()
+        if(!current())return finish(false)
+        const sel=typeof getSelection==='function'?getSelection():null
+        const active=document.activeElement as HTMLElement|null
+        if(active?.classList.contains('simple-edit')&&root.contains(active)){
+          resumeCell=active
+          if(sel?.rangeCount&&sel.isCollapsed&&active.contains(sel.anchorNode))caret=sel.getRangeAt(0).cloneRange()
+        }
+        if(sel?.rangeCount&&root.contains(sel.anchorNode))sel.removeAllRanges()
+        const formatBar=document.getElementById?.('format')
+        if(formatBar?.firstChild)formatBar.replaceChildren()
+        if(active&&active!==button&&root.contains(active))active.blur()
         session=lift(root,table,block,axis,index,button)
         if(!session)return finish(false)
       }
@@ -187,20 +247,26 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
       if(!pending||ctrl.signal.aborted)return
       pending=false
       ctrl.abort()
+      detachObserver?.disconnect()
+      detachObserver=undefined
       cancelAnimationFrame(raf)
       if(button.hasPointerCapture?.(pointer))button.releasePointerCapture(pointer)
       if(!session&&apply)return
-      // Consume only the synthetic click following this drag, never a new
-      // press, keyboard activation, or the click on a different control.
-      const clickGuard=new AbortController()
-      const guard={capture:true,signal:clickGuard.signal}
-      window.addEventListener('pointerdown',()=>clickGuard.abort(),guard)
-      window.addEventListener('click',click=>{
-        clickGuard.abort()
-        if(!click.detail||('pointerId' in click&&click.pointerId!==pointer&&Number(click.pointerId)>0))return
-        click.preventDefault()
-        click.stopImmediatePropagation()
-      },guard)
+      if(root.isConnected){
+        // Consume only the synthetic click following this drag, never a new
+        // press, keyboard activation, or the click on a different control.
+        const clickGuard=new AbortController()
+        const guard={capture:true,signal:clickGuard.signal}
+        window.addEventListener('pointerdown',()=>clickGuard.abort(),guard)
+        // Escape may be pressed long before release. Keep this guard for
+        // that gesture only, until its click or another press.
+        window.addEventListener('click',click=>{
+          clickGuard.abort()
+          if(!click.detail||('pointerId' in click&&click.pointerId!==pointer&&Number(click.pointerId)>0))return
+          click.preventDefault()
+          click.stopImmediatePropagation()
+        },guard)
+      }
       if(!session){highlight();return}
       try{
         if(apply&&current()){
@@ -208,6 +274,9 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
           const hit=document.elementFromPoint?.(point.clientX,point.clientY)||point.target as Element
           const other=hit?.closest?.('.simple-table')
           if(other&&other!==root)return
+          const rootPeek=root.closest('.peek-panel')
+          const hitPeek=hit?.closest?.('.peek-panel')
+          if(rootPeek?hitPeek!==rootPeek:!!hit?.closest?.('#peek'))return
           const box=root.getBoundingClientRect()
           if(point.clientX>=box.left-48&&point.clientX<=box.right+48&&point.clientY>=box.top-48&&point.clientY<=box.bottom+48){
             session.preview(delta())
@@ -219,9 +288,15 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
         highlight()
       }
     }
+    view.addEventListener('scroll',()=>{
+      if(!session)return
+      if(!current())return finish(false)
+      session.preview(delta())
+    },{passive:true,signal:ctrl.signal})
     window.addEventListener('pointermove',move,opt)
     window.addEventListener('pointerup',ev=>{
       if(ev.pointerId!==pointer)return
+      if(!current())return finish(false)
       point=ev
       if(session){ev.stopPropagation();ev.preventDefault()}
       finish(true)
@@ -231,10 +306,22 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
     }
     window.addEventListener('compositionstart',()=>finish(false),opt)
     window.addEventListener('keydown',ev=>{
-      if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();finish(false)}
+      if(!current())return finish(false)
+      if(ev.key==='Escape'){
+        ev.preventDefault();ev.stopImmediatePropagation()
+        finish(false)
+        if(resumeCell?.isConnected&&current()&&document.activeElement===document.body){
+          resumeCell.focus({preventScroll:true})
+          if(caret&&resumeCell.contains(caret.startContainer)){
+            const sel=getSelection()
+            sel?.removeAllRanges()
+            sel?.addRange(caret)
+          }
+        }
+      }
       else if(ev.key==='Tab'||ev.ctrlKey||ev.metaKey)finish(false)
     },opt)
-    window.addEventListener('pointerdown',ev=>{if(ev.pointerId!==pointer)finish(false)},opt)
+    window.addEventListener('pointerdown',()=>finish(false),opt)
     window.addEventListener('blur',()=>finish(false),{signal:ctrl.signal})
     window.addEventListener('resize',()=>finish(false),opt)
     window.addEventListener('bl:end',()=>finish(false),opt)

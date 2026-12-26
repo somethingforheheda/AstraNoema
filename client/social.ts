@@ -1,4 +1,5 @@
-import { S, title } from '../public/state.js'
+import { S, title, editing } from '../public/state.js'
+import { trashed } from '../public/model.js'
 import {
   h,
   div,
@@ -62,19 +63,59 @@ export function updateCounts(p: Page, items: Data[]) {
     if (item.bid && !item.resolved && !item.parent)
       byBlock.set(item.bid, (byBlock.get(item.bid) || 0) + 1)
   }
+  const valid = new Set(p.blocks.map((b) => b.id))
+  const prefix = p.id + '/'
+  for (const key of Array.from(counts.keys())) {
+    if (key.startsWith(prefix)) {
+      const bid = key.slice(prefix.length)
+      if (!valid.has(bid) || !byBlock.has(bid)) counts.delete(key)
+    }
+  }
   for (const block of p.blocks) {
-    const key = p.id + '/' + block.id
+    const key = prefix + block.id
     if (byBlock.has(block.id)) counts.set(key, byBlock.get(block.id)!)
     else counts.delete(key)
   }
   return byBlock
 }
 export type DiscussionRead = { page: string; access: number; read: Promise<Data> }
+// Offsets refer to the last confirmed block. A prefix edit can leave the
+// same quote at the old offset, but belonging to another occurrence.
+const anchors = new WeakMap<Data, { index: number; html: string }>()
 export function readDiscussion(page: string): DiscussionRead {
-  return { page, access: S.team.access, read: send('discussion', { page }) }
+  const access = S.team.access
+  const read = send('discussion', { page }).then(data => {
+    const blocks: Block[] | undefined = S.base?.pages?.[page]?.blocks
+    if (blocks && access === S.team.access && data.items?.some((c: Data) => c.quote)) {
+      const indices = new Map(blocks.map((b, i) => [b.id, i]))
+      for (const c of data.items) {
+        const index = c.quote ? indices.get(c.bid) : undefined
+        if (index !== undefined) anchors.set(c, { index, html: blocks[index].html })
+      }
+    }
+    return data
+  })
+  return { page, access, read }
 }
-let liveRefresh: { page?: string; draw: (batch?: DiscussionRead) => Promise<void> } | undefined
+let liveRefresh:
+  | { page?: string; draw: (batch?: DiscussionRead) => Promise<void>; redraw?: () => void }
+  | undefined
 let feedRequest = 0
+let navSeq = 0
+export function cancelSocialNav() {
+  navSeq++
+}
+export function clearQuoteHighlights() {
+  if ('highlights' in CSS) {
+    CSS.highlights.delete('bl-discussion')
+    CSS.highlights.delete('bl-quote')
+  }
+}
+export function syncDiscussionPane(pageId: string, batch?: DiscussionRead) {
+  if (!liveRefresh || liveRefresh.page !== pageId) return
+  if (batch) void liveRefresh.draw(batch).catch(() => {})
+  else liveRefresh.redraw?.()
+}
 async function refreshFeed() {
   if (!S.team.public) {
     const request = ++feedRequest, access = S.team.access
@@ -94,7 +135,10 @@ export async function refresh(batch?: DiscussionRead) {
     // Begin the pane read before waiting for feed. A user action that starts
     // a later draw must keep precedence even if the feed returns last.
     await Promise.all([refreshFeed(), liveRefresh.draw(batch)])
-  } else if (await refreshFeed()) await liveRefresh?.draw()
+  } else {
+    const target = liveRefresh
+    if ((await refreshFeed()) && target && liveRefresh === target) await target.draw()
+  }
 }
 export function unread() {
   const count = S.team.info.inbox.filter((n: Data) => !n.seen && !n.archived).length
@@ -125,6 +169,7 @@ export async function inbox() {
     '收件箱筛选',
   )
   const list = stack()
+  const busyInbox = new Set<string>()
   function draw() {
     const rows = S.team.info.inbox.filter((n: Data) =>
       filter.value === 'archived'
@@ -140,19 +185,35 @@ export async function inbox() {
     for (const n of rows) {
       const p = n.pid ? S.doc.pages[n.pid] : undefined
       if (!p && !n.chat) continue
+      if (p && trashed(S.doc, p)) continue
       const open = async () => {
-        await send('inbox', { id: n.id })
-        if (n.chat) {
-          S.team.ai.chatPage(n.chat)
-          await refresh()
-          return
+        const seq = ++navSeq,
+          access = S.team.access
+        try {
+          await send('inbox', { id: n.id })
+          if (seq !== navSeq || S.team.ended || access !== S.team.access || !paneLive(view.pane)) {
+            void refreshFeed().catch(() => {})
+            return
+          }
+          if (n.chat) {
+            S.team.ai.chatPage(n.chat)
+            await refresh()
+            return
+          }
+          const target = n.pid ? S.doc.pages[n.pid] : undefined
+          if (!target || trashed(S.doc, target) || !S.team.role(target)) {
+            toast('页面已移除或无访问权限')
+            await refresh()
+            return
+          }
+          S.navigate(target)
+          if (n.kind === 'request') await share(target)
+          else if (n.cid) await comments(target, undefined, '', n.cid)
+          else hide()
+          await refreshFeed()
+        } catch (e) {
+          fail(e)
         }
-        if (!p) return
-        S.navigate(p)
-        if (n.kind === 'request') await share(p)
-        else if (n.cid) await comments(p, undefined, '', n.cid)
-        else hide()
-        await refresh()
       }
       list.append(
         div(
@@ -160,13 +221,35 @@ export async function inbox() {
           row(
             n.seen ? null : span('bl-dot'),
             flex(sub(n.name + ' ' + (notices[n.kind] || '有新动态'))),
-            ib(n.seen ? 'mail' : 'check', n.seen ? '标为未读' : '标为已读', async () => {
-              await send('inbox', { id: n.id, seen: !n.seen })
-              await refresh()
+            ib(n.seen ? 'mail' : 'check', n.seen ? '标为未读' : '标为已读', async (_: unknown, el: HTMLButtonElement) => {
+              const key = 'seen:' + n.id
+              if (busyInbox.has(key)) return
+              busyInbox.add(key)
+              el.disabled = true
+              try {
+                await send('inbox', { id: n.id, seen: !n.seen })
+                await refresh()
+              } catch (e) {
+                fail(e)
+              } finally {
+                busyInbox.delete(key)
+                el.disabled = false
+              }
             }),
-            ib(n.archived ? 'undo' : 'archive', n.archived ? '取消归档' : '归档', async () => {
-              await send('inbox', { id: n.id, archive: !n.archived })
-              await refresh()
+            ib(n.archived ? 'undo' : 'archive', n.archived ? '取消归档' : '归档', async (_: unknown, el: HTMLButtonElement) => {
+              const key = 'arch:' + n.id
+              if (busyInbox.has(key)) return
+              busyInbox.add(key)
+              el.disabled = true
+              try {
+                await send('inbox', { id: n.id, archive: !n.archived })
+                await refresh()
+              } catch (e) {
+                fail(e)
+              } finally {
+                busyInbox.delete(key)
+                el.disabled = false
+              }
             }),
           ),
           btn(
@@ -186,9 +269,13 @@ export async function inbox() {
   }
   view.content.append(filter, list)
   draw()
-  liveRefresh = { draw: async () => draw() }
-  view.pane.addEventListener('bl:closing', () => (liveRefresh = undefined))
-  await refresh()
+  const refreshEntry = { draw: async () => draw() }
+  liveRefresh = refreshEntry
+  view.pane.addEventListener('bl:closing', () => {
+    navSeq++
+    if (liveRefresh === refreshEntry) liveRefresh = undefined
+  })
+  await refresh().catch(fail)
 }
 export function reminder(p: Page) {
   const due = h('input', { class: 'input', type: 'datetime-local' }),
@@ -231,8 +318,24 @@ export function reminder(p: Page) {
     }),
   )
 }
-function quoteRange(block: Element, quote: string, offset?: number | null) {
+const cssEscape = (s: string) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : s)
+function blockNode(p: Page, id: string) {
+  const expr = '[data-doc="' + cssEscape(p.id) + '"] [data-bid="' + cssEscape(id) + '"]'
+  return (
+    (S.peekId === p.id ? document.querySelector<HTMLElement>('#peek ' + expr) : null) ||
+    document.querySelector<HTMLElement>('#scroll ' + expr) ||
+    document.querySelector<HTMLElement>(expr)
+  )
+}
+function quoteRange(block: Element, p: Page, thread: Data) {
+  const { quote, offset } = thread
   if (!quote || offset === null) return
+  const anchor = anchors.get(thread)
+  if (anchor) {
+    const saved = p.blocks[anchor.index]
+    const slot = saved?.id === thread.bid ? saved : p.blocks.find(b => b.id === thread.bid)
+    if (!slot || slot.html !== anchor.html) return
+  }
   const rich = block.querySelector('.rich')
   if (!rich) return
   const nodes: { node: Text; pos: number }[] = []
@@ -245,10 +348,17 @@ function quoteRange(block: Element, quote: string, offset?: number | null) {
       source += node.textContent || ''
     } else if (node.nodeName === 'BR') source += '\n'
   }
-  let start = offset === undefined ? -1 : Array.from(source).slice(0, offset).join('').length
-  if (start < 0 || source.slice(start, start + quote.length) !== quote) {
+  let start = -1
+  if (offset === undefined) {
     start = source.indexOf(quote)
     if (start < 0 || source.lastIndexOf(quote) !== start) return
+  } else {
+    if (!Number.isInteger(offset) || offset < 0) return
+    const chars = Array.from(source)
+    if (offset > chars.length) return
+    start = chars.slice(0, offset).join('').length
+    // Never guess another occurrence when an explicit numeric offset no longer matches.
+    if (source.slice(start, start + quote.length) !== quote) return
   }
   const end = start + quote.length
   const first = nodes.find(({ node, pos }) => start >= pos && start < pos + node.length)
@@ -261,35 +371,49 @@ function quoteRange(block: Element, quote: string, offset?: number | null) {
 }
 export function paintQuotes(p: Page, items: Data[]) {
   if (!('highlights' in CSS) || typeof Highlight === 'undefined') return
+  CSS.highlights.get('bl-quote')?.forEach(range => {
+    if (range.collapsed || !range.startContainer.isConnected || !range.endContainer.isConnected)
+      CSS.highlights.delete('bl-quote')
+  })
   const active = new Highlight()
   for (const thread of items) {
     if (thread.resolved || !thread.quote || thread.parent) continue
-    const block = document.querySelector('[data-doc="' + p.id + '"] [data-bid="' + thread.bid + '"]')
-    const range = block && quoteRange(block, thread.quote, thread.offset)
+    const block = blockNode(p, thread.bid)
+    const range = block && quoteRange(block, p, thread)
     if (range) active.add(range)
   }
   if (active.size) CSS.highlights.set('bl-discussion', active)
   else CSS.highlights.delete('bl-discussion')
 }
-function jump(p: Page, id: string, quote = '', offset?: number | null) {
+function jump(p: Page, thread: Data, notifyMissing = false) {
+  const { bid: id, quote } = thread
   if (!id) return
-  const block = document.querySelector<HTMLElement>('[data-doc="' + p.id + '"] [data-bid="' + id + '"]')
-  if (block) {
-    block.scrollIntoView({ behavior: pref.reduceMotion ? 'instant' : 'smooth', block: 'center' })
-    if (quote && 'highlights' in CSS && typeof Highlight !== 'undefined') {
-      const range = quoteRange(block, quote, offset)
-      if (range) {
-        const saved = new Highlight(range)
-        saved.priority = 1
-        CSS.highlights.set('bl-quote', saved)
-        window.setTimeout(() => {
-          if (CSS.highlights.get('bl-quote') === saved) CSS.highlights.delete('bl-quote')
-        }, 3000)
-      }
-    }
-    if (!pref.reduceMotion)
-      block.animate([{ background: 'var(--focus)' }, { background: 'transparent' }], { duration: 1300 })
+  const live = S.doc.pages[p.id] || p
+  if ('highlights' in CSS) CSS.highlights.delete('bl-quote')
+  let block = blockNode(live, id)
+  if (!block && live.blocks?.some((b: Block) => b.id === id) && typeof S.jumpTo === 'function') {
+    S.jumpTo(live, id, S.team.commentReveals)
+    S.team.repaintQuotes?.()
+    block = blockNode(live, id)
   }
+  if (!block) {
+    if (notifyMissing) toast('原内容块已移除或不可见')
+    return
+  }
+  block.scrollIntoView({ behavior: pref.reduceMotion ? 'instant' : 'smooth', block: 'center' })
+  if (quote && 'highlights' in CSS && typeof Highlight !== 'undefined') {
+    const range = quoteRange(block, live, thread)
+    if (range) {
+      const saved = new Highlight(range)
+      saved.priority = 1
+      CSS.highlights.set('bl-quote', saved)
+      window.setTimeout(() => {
+        if (CSS.highlights.get('bl-quote') === saved) CSS.highlights.delete('bl-quote')
+      }, 3000)
+    }
+  }
+  if (!pref.reduceMotion)
+    block.animate([{ background: 'var(--focus)' }, { background: 'transparent' }], { duration: 1300 })
 }
 export async function comments(
   p: Page,
@@ -299,13 +423,30 @@ export async function comments(
   suggest = false,
   offset?: number,
 ) {
-  await clean()
-  if (!p || !S.doc.pages[p.id]) return
-  const role = S.team.role(p)
+  const opening = ++navSeq,
+    openAccess = S.team.access
+  try {
+    await clean()
+  } catch (e) {
+    fail(e)
+    return
+  }
+  if (opening !== navSeq || S.team.ended || openAccess !== S.team.access) return
+  const initial = p ? S.doc.pages[p.id] : undefined
+  if (!initial || trashed(S.doc, initial) || !S.team.role(initial) || editing()?.id !== initial.id) return
+  const id = initial.id
+  const livePage = () => S.doc.pages[id]
+  const currentRole = () => {
+    const cur = livePage()
+    return cur && !trashed(S.doc, cur) ? S.team.role(cur) : 0
+  }
   const view = layout('comments', '讨论')
   let parent = '',
     state = 'open',
-    data: Data = {}
+    data: Data = {},
+    drawnRole = currentRole(),
+    posting = false
+  const busy = new Set<string>()
   const list = div('bl-comments')
   const message = elText('', '添加评论，输入 @ 提及协作者', 3)
   const replacement = elText(quote, '建议替换为…', 3)
@@ -313,32 +454,50 @@ export async function comments(
   const header = div('bl-tabs')
   const batch = div('bl-actions')
   const tools = div('bl-row')
-  const id = p.id
   function draft() {
+    const role = currentRole()
+    drawnRole = role
     picked.hidden = !picked.textContent
     replacement.hidden = !suggest
     message.placeholder = suggest ? '说明修改理由（可选）' : '添加评论，输入 @ 提及协作者'
     view.bottom.replaceChildren()
     if (role < 2) return view.bottom.append(sub('你可以阅读此页的讨论'))
     const post = action(suggest ? '提交建议' : '发送', async () => {
+      if (posting) return
       if (!message.value.trim() && !suggest) return
+      if (currentRole() < 2 || !paneLive(view.pane)) return
       const body = message.value.trim() || '建议修改'
-      await send('comment', {
+      const payload = {
         page: id,
         body,
         block: b?.id,
         quote,
-        offset,
+        offset: quote ? offset : undefined,
         parent,
         replacement: suggest ? replacement.value : undefined,
-      })
-      parent = ''
-      suggest = false
-      message.value = ''
-      quote = ''
-      b = undefined
-      state = 'open'
-      picked.textContent = ''
+      }
+      posting = true
+      message.disabled = true
+      replacement.disabled = true
+      for (const ctrl of tools.querySelectorAll('button')) (ctrl as HTMLButtonElement).disabled = true
+      try {
+        await send('comment', payload)
+        parent = ''
+        suggest = false
+        message.value = ''
+        replacement.value = ''
+        quote = ''
+        offset = undefined
+        b = undefined
+        state = 'open'
+        picked.textContent = ''
+      } finally {
+        posting = false
+        message.disabled = false
+        replacement.disabled = false
+        for (const ctrl of tools.querySelectorAll('button')) (ctrl as HTMLButtonElement).disabled = false
+      }
+      if (!paneLive(view.pane)) return
       draft()
       await draw()
       view.content.scrollTop = view.content.scrollHeight
@@ -375,8 +534,11 @@ export async function comments(
       if (!S.team.public && /(?:^|[^A-Za-z0-9._%+-])[@＠]$/.test(before)) mention()
     }
     const reset = () => {
+      if (posting) return
       parent = ''
       quote = ''
+      offset = undefined
+      replacement.value = ''
       b = undefined
       suggest = false
       picked.textContent = ''
@@ -387,6 +549,7 @@ export async function comments(
     if (quote && !parent && !S.team.public)
       tools.append(
         quiet(suggest ? '改为评论' : '建议编辑', () => {
+          if (posting) return
           suggest = !suggest
           draft()
         }),
@@ -397,21 +560,30 @@ export async function comments(
       view.bottom.append(sub('此讨论对持有当前公开链接的人可见。'))
     view.bottom.append(picked, replacement, message, tools)
   }
-  async function apply(action: string, c: Data, options: Data = {}) {
-    await send(action, { page: id, id: c.id, ...options })
-    if (action === 'review') await S.team.refresh()
-    await draw()
+  async function apply(actionName: string, c: Data, options: Data = {}) {
+    const key = c.id || '__batch__'
+    if (busy.has(key) || !paneLive(view.pane) || S.team.ended || currentRole() < 2) return
+    busy.add(key)
+    try {
+      await send(actionName, { page: id, id: c.id, ...options })
+      if (actionName === 'review') await S.team.refresh()
+      if (paneLive(view.pane)) await draw()
+    } finally {
+      busy.delete(key)
+    }
   }
   function entry(c: Data) {
+    const p = livePage()
+    const role = currentRole()
     const own = c.author === S.team.info.user.id
     const actions: any[] = []
-    if (own)
+    if (own && role >= 2)
       actions.push(
         item('pen', '编辑评论', () =>
           promptText('编辑评论', c.body, (body: string) => apply('edit-comment', c, { body }), '内容', true),
         ),
       )
-    if (own || role === 5)
+    if ((own && role >= 2) || role === 5)
       actions.push(
         item('trash', '删除评论', () =>
           confirmAction('删除评论？', '此操作会移除评论。', () => apply('delete-comment', c), '删除', true),
@@ -425,10 +597,18 @@ export async function comments(
         actions.length
           ? ib('more', '评论操作', (_: unknown, t: HTMLElement) => pop(t, actions, { width: 180 }))
           : null,
-        !c.parent && (own || (!S.team.public && S.team.canEdit(p))) && role >= 2
-          ? ib(c.resolved ? 'undo' : 'check', c.resolved ? '重新打开' : '解决讨论', () =>
-              apply('resolve', c, { done: !c.resolved }),
-            )
+        !c.parent && p && (own || (!S.team.public && S.team.canEdit(p))) && role >= 2
+          ? ib(c.resolved ? 'undo' : 'check', c.resolved ? '重新打开' : '解决讨论', async (_: unknown, el: HTMLButtonElement) => {
+              if (busy.has(c.id)) return
+              el.disabled = true
+              try {
+                await apply('resolve', c, { done: !c.resolved })
+              } catch (e) {
+                fail(e)
+              } finally {
+                el.disabled = false
+              }
+            })
           : null,
       ),
       c.published && !S.team.public ? badge('公开链接讨论') : null,
@@ -436,7 +616,7 @@ export async function comments(
         ? btn(
             null,
             c.quote,
-            () => jump(p, c.bid, c.quote, c.offset),
+            () => p && jump(p, c, true),
             'bl-quote' + (c.proposal ? ' bl-before' : ''),
           )
         : null,
@@ -448,7 +628,7 @@ export async function comments(
       const status = c.proposal.status
       container.append(div('bl-preview', c.proposal.text || '删除这段文字'))
       if (status !== 'pending') container.append(badge(status === 'accepted' ? '已接受' : '已拒绝'))
-      else if (!S.team.public && S.team.canEdit(p))
+      else if (p && !S.team.public && S.team.canEdit(p))
         container.append(
           row(
             c.offset === null ? null : button('接受', () => apply('review', c, { accept: true })),
@@ -458,7 +638,7 @@ export async function comments(
     }
     if (role >= 2) {
       const tools = row()
-      for (const [key, value] of Object.entries<any>(c.reactions))
+      for (const [key, value] of Object.entries<any>(c.reactions || {}))
         tools.append(reactionButton(key, () => apply('reaction', c, { emoji: key }), value.count, value.mine))
       tools.append(
         ib('smile', '回应', (_: unknown, t: HTMLElement) =>
@@ -481,8 +661,11 @@ export async function comments(
       if (!threadResolved)
         tools.append(
           quiet('回复', () => {
+            if (posting) return
             parent = c.parent || c.id
             quote = ''
+            offset = undefined
+            replacement.value = ''
             b = undefined
             suggest = false
             picked.textContent = '回复 ' + c.name
@@ -494,23 +677,20 @@ export async function comments(
     }
     return container
   }
-  let lastDraw = 0
-  async function draw(shared?: DiscussionRead) {
-    if (!paneLive(view.pane) || S.team.ended || !S.team.info.roles[id]) return
-    const request = ++lastDraw
-    const discussion = shared ?? readDiscussion(id)
-    if (!shared) void S.team.countCurrent(discussion)
-    const result = await discussion.read
-    if (!paneLive(view.pane) || request !== lastDraw || S.team.ended || S.team.access !== discussion.access) return
-    data = result
-    if (focusId) {
-      const target = data.items.find((c: Data) => c.id === focusId)
-      if (
-        target?.resolved ||
-        (target?.parent && data.items.find((item: Data) => item.id === target.parent)?.resolved)
-      )
-        state = 'done'
-      if (target?.bid) jump(p, target.bid, target.quote, target.offset)
+  function renderList() {
+    const p = livePage()
+    const role = currentRole()
+    if (!paneLive(view.pane) || S.team.ended || !p || trashed(S.doc, p) || !role || editing()?.id !== id) {
+      if (paneLive(view.pane)) hide()
+      return
+    }
+    const items: Data[] = data.items || []
+    if (!posting && parent && !items.some((x: Data) => x.id === parent && !x.parent && !x.resolved)) {
+      parent = ''
+      picked.textContent = ''
+      draft()
+    } else if (!posting && role !== drawnRole) {
+      draft()
     }
     header.replaceChildren(
       ...[
@@ -519,9 +699,15 @@ export async function comments(
       ].map(([key, txt]) =>
         button(
           txt,
-          () => {
+          async () => {
+            const prev = state
             state = key
-            return draw()
+            try {
+              await draw()
+            } catch (e) {
+              if (state === key) state = prev
+              throw e
+            }
           },
           'btn small ' + (state === key ? 'active' : ''),
         ),
@@ -543,7 +729,7 @@ export async function comments(
         ),
       )
     list.replaceChildren()
-    const current = data.items.filter((x: Data) => !x.parent && !x.resolved)
+    const current = items.filter((x: Data) => !x.parent && !x.resolved)
     batch.replaceChildren()
     const pending = current.filter((x: Data) => x.proposal?.status === 'pending' && x.offset !== null)
     if (!S.team.public && S.team.canEdit(p) && pending.length > 1 && state === 'open') {
@@ -563,12 +749,12 @@ export async function comments(
     }
     updateCounts(p, current)
     const replies = new Map<string, Data[]>()
-    for (const item of data.items) {
+    for (const item of items) {
       if (!item.parent) continue
       if (!replies.has(item.parent)) replies.set(item.parent, [])
       replies.get(item.parent)!.push(item)
     }
-    for (const c of data.items.filter((x: Data) => !x.parent && !!x.resolved === (state === 'done'))) {
+    for (const c of items.filter((x: Data) => !x.parent && !!x.resolved === (state === 'done'))) {
       list.append(entry(c))
       for (const reply of replies.get(c.id) || []) list.append(entry(reply))
     }
@@ -580,17 +766,66 @@ export async function comments(
           sub(state === 'done' ? '还没有解决的讨论' : '在这里开始第一条讨论'),
         ),
       )
+  }
+  let lastDraw = 0
+  async function draw(shared?: DiscussionRead) {
+    const cur = livePage()
+    if (!paneLive(view.pane) || S.team.ended || !S.team.info.roles[id] || !cur || trashed(S.doc, cur) || editing()?.id !== id)
+      return
+    const request = ++lastDraw
+    const discussion = shared ?? readDiscussion(id)
+    if (!shared) void S.team.countCurrent(discussion)
+    const result = await discussion.read
+    const p = livePage()
+    if (
+      !paneLive(view.pane) ||
+      request !== lastDraw ||
+      S.team.ended ||
+      S.team.access !== discussion.access ||
+      !p ||
+      trashed(S.doc, p) ||
+      !S.team.info.roles[id] ||
+      editing()?.id !== id
+    )
+      return
+    data = result
+    let pendingJump: Data | undefined
     if (focusId) {
-      list.querySelector('[data-comment="' + focusId + '"]')?.scrollIntoView({ block: 'center' })
+      const target = data.items.find((c: Data) => c.id === focusId)
+      const root = target?.parent ? data.items.find((item: Data) => item.id === target.parent) : target
+      if (target?.resolved || root?.resolved) state = 'done'
+      pendingJump = target?.quote ? target : root
+    }
+    renderList()
+    if (pendingJump?.bid) jump(p, pendingJump)
+    if (focusId) {
+      list.querySelector('[data-comment="' + cssEscape(focusId) + '"]')?.scrollIntoView({ block: 'center' })
       focusId = ''
     }
   }
   view.content.append(header, batch, list)
   draft()
-  liveRefresh = { page: id, draw }
+  const refreshEntry = {
+    page: id,
+    draw,
+    redraw: () => {
+      if (data.items) renderList()
+    },
+  }
+  liveRefresh = refreshEntry
   view.pane.addEventListener('bl:closing', () => {
-    liveRefresh = undefined
+    if (liveRefresh === refreshEntry) liveRefresh = undefined
   })
-  await draw()
-  if (role >= 2 && lastDraw === 1 && paneLive(view.pane)) (suggest ? replacement : message).focus()
+  try {
+    await draw()
+  } catch (e) {
+    if (paneLive(view.pane)) {
+      list.replaceChildren(
+        div('bl-empty', icon('comment', 30), sub('讨论加载失败'), button('重试', () => draw())),
+      )
+    }
+    fail(e)
+    return
+  }
+  if (currentRole() >= 2 && lastDraw === 1 && paneLive(view.pane)) (suggest ? replacement : message).focus()
 }

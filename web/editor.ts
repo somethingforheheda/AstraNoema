@@ -1107,6 +1107,7 @@ function editable(p,b,first=false){
 const readingToggles=new WeakMap<object,boolean>()
 const readingOnly=p=>p.locked||S.team&&!S.team.canEdit(p)
 function toggleClosed(p,b){
+  if(S.team?.commentReveals?.has(b))return false
   if(readingOnly(p))return readingToggles.get(b)??!!b.closed
   readingToggles.delete(b)
   return !!b.closed
@@ -1114,9 +1115,12 @@ function toggleClosed(p,b){
 function markClosed(p,b,trigger?: HTMLElement){
   if(trigger&&!trigger.isConnected||S.doc.pages[p.id]!==p||!p.blocks.includes(b)||S.team&&S.team.role(p)<1)return
   const host=trigger?.closest('#peek,#scroll')||document
-  const refocus=readingOnly(p)&&trigger===document.activeElement
+  const refocus=(readingOnly(p)||S.team?.commentReveals?.has(b))&&trigger===document.activeElement
   const opened=toggleClosed(p,b)
-  if(readingOnly(p)){
+  if(S.team?.commentReveals?.delete(b)){
+    S.render()
+    S.team.repaintQuotes?.()
+  }else if(readingOnly(p)){
     readingToggles.set(b,!opened)
     S.render()
   }else change(title(p),()=>b.closed=!opened,true,p)
@@ -1300,11 +1304,12 @@ export function renderBlocks(p){
   })
   return root
 }
-export function jumpTo(p,id){
+export function jumpTo(p,id,reveal?: WeakSet<object>){
   let target=element(p,id)
   if(!target&&byId(p,id)){
     for(const b of p.blocks)if(b.type==='toggle'&&toggleClosed(p,b)&&subtree(p,b).some(x=>x.id===id)){
-      if(readingOnly(p))readingToggles.set(b,false)
+      if(reveal)reveal.add(b)
+      else if(readingOnly(p))readingToggles.set(b,false)
       else b.closed=false
     }
     S.render();target=element(p,id)

@@ -24,12 +24,25 @@ import {
   $$,
 } from '../public/ui.js'
 import { sidebarClosed } from '../public/navigation.js'
-import { uid, workspaceName } from '../public/model.js'
-import { send, config, workspaceBase, type Page, type Person, type Block, type Data } from './net'
+import { uid, workspaceName, trashed } from '../public/model.js'
+import { send, config, workspaceBase, type Page, type Person, type Block, type Data, type Snapshot } from './net'
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
 import { share, members, historyPage, cancelShareRead } from './members'
 import { openSettings, workspaceGlyph, workspaceSwitcherMenu, createWorkspaceDialog } from './features'
-import { comments, reminder, refresh, counts, updateCounts, paintQuotes, inbox, readDiscussion, type DiscussionRead } from './social'
+import {
+  comments,
+  reminder,
+  refresh,
+  counts,
+  updateCounts,
+  paintQuotes,
+  inbox,
+  readDiscussion,
+  cancelSocialNav,
+  clearQuoteHighlights,
+  syncDiscussionPane,
+  type DiscussionRead,
+} from './social'
 import { sidebar, pinViewItem, refreshSidebar, customizeSidebar } from './sidebar'
 import { assistant } from './assistant'
 import { cfg } from './ai-config'
@@ -122,6 +135,9 @@ class Team extends Sync {
   private lastEditCache?: { page: string; revision: number; request: Promise<Data | undefined> }
   private blockEditCache?: { page: string; block: string; revision: number; request: Promise<Data | undefined> }
   private countFlight?: { id: string; access: number; promise: Promise<void> }
+  // Only comment jumps use these local reveals. A page visit or access reset retires them.
+  commentReveals = new WeakSet<Block>()
+  private discussionItems?: { page: string; access: number; items: Data[] }
   private deferredSocial = false
   mentionItems(p: Page, q: string, select: (who: Data) => void) {
     if (this.public) return []
@@ -246,6 +262,10 @@ class Team extends Sync {
   }
   visit(p: Page) {
     cancelShareRead()
+    cancelSocialNav()
+    this.commentReveals = new WeakSet<Block>()
+    clearQuoteHighlights()
+    if (!p || this.discussionItems?.page !== p.id) this.discussionItems = undefined
     this.following = ''
     this.followedBlock = ''
     this.online = []
@@ -256,20 +276,90 @@ class Team extends Sync {
   }
   resetUI(keepChat = false) {
     cancelShareRead()
+    cancelSocialNav()
+    this.commentReveals = new WeakSet<Block>()
     // Only an idle chat may survive a routine merge. Closing a running turn
     // still aborts its controller and releases pending proposal previews.
     const chat = keepChat && document.querySelector('#workspace .bl-pane[data-pane="chat"]')
     if (!chat || chat.querySelector('.bl-stop')) hide(true)
     counts.clear()
     this.countFlight = undefined
-    CSS.highlights?.delete('bl-discussion')
+    this.discussionItems = undefined
+    clearQuoteHighlights()
     this.collaborators.clear()
     this.online = []
     this.ai.reset?.(keepChat)
   }
+  repaintQuotes() {
+    const current = editing()
+    if (
+      !current ||
+      this.ended ||
+      !this.discussionItems ||
+      this.discussionItems.page !== current.id ||
+      this.discussionItems.access !== this.access
+    ) {
+      return
+    }
+    paintQuotes(current, this.discussionItems.items)
+  }
+  change(
+    label: string,
+    fn: () => void,
+    refresh: any,
+    p?: Page,
+    group = '',
+    scope: 'page' | 'workspace' | { create: string } = 'workspace',
+    marks?: any,
+  ) {
+    const active = editing()
+    const prevLocked = active?.locked
+    super.change(label, fn, refresh, p, group, scope, marks)
+    const current = editing()
+    if (!current || this.ended) return
+    this.repaintQuotes()
+    if (active && current.id === active.id && current.locked !== prevLocked) {
+      syncDiscussionPane(current.id)
+    }
+  }
+  undo(redo = false, keyboard = false) {
+    const active = editing()
+    const prevLocked = active?.locked
+    super.undo(redo, keyboard)
+    const current = editing()
+    if (!current || this.ended) return
+    this.repaintQuotes()
+    if (active && current.id === active.id && current.locked !== prevLocked) {
+      syncDiscussionPane(current.id)
+    }
+  }
+  apply(data: Snapshot, sent: Data = {}, reset = false, keepChat = false) {
+    const active = editing()
+    const activeId = active?.id
+    const prevVer = activeId ? this.versions.pages[activeId] : undefined
+    const prevLocked = active?.locked
+    super.apply(data, sent, reset, keepChat)
+    if (this.ended || data.full) return
+    const current = editing()
+    if (!current || !this.info?.roles[current.id]) return
+    const touched =
+      Object.hasOwn(data.doc?.pages || {}, current.id) ||
+      Object.hasOwn(sent?.pages || {}, current.id) ||
+      this.versions.pages[current.id] !== prevVer ||
+      (activeId === current.id && current.locked !== prevLocked)
+    if (touched) {
+      this.repaintQuotes()
+      const batch = readDiscussion(current.id)
+      void this.countCurrent(batch)
+      syncDiscussionPane(current.id, batch)
+    }
+  }
   async countCurrent(batch?: DiscussionRead) {
     const p = editing()
-    if (!p || !this.info || !this.info.roles[p.id] || this.ended) return
+    if (!p || !this.info || !this.info.roles[p.id] || this.ended) {
+      if (!this.ended) clearQuoteHighlights()
+      return
+    }
     const flight = this.countFlight, access = this.access
     // Collaborators and visible threads can change without a page role downgrade.
     if (batch && (batch.page !== p.id || batch.access !== access)) return
@@ -279,6 +369,7 @@ class Team extends Sync {
       if (!data || this.ended || this.access !== access || this.countFlight?.promise !== run ||
           current?.id !== p.id || !this.info.roles[p.id]) return
       this.collaborators.set(current.id, data.people)
+      this.discussionItems = { page: current.id, access, items: data.items }
       paintQuotes(current, data.items)
       const byBlock = updateCounts(current, data.items)
       const root = $('[data-doc="' + current.id + '"]')
@@ -295,7 +386,7 @@ class Team extends Sync {
         const old = $('.block-comment', node)
         if (old && old.textContent === n) continue
         old?.remove()
-        node.append(btn('comment', n, () => comments(current, b), 'btn small block-comment'))
+        node.append(btn('comment', n, () => comments(S.doc.pages[current.id] || current, b), 'btn small block-comment'))
       }
     }).finally(() => {
       if (this.countFlight?.promise === run) this.countFlight = undefined
@@ -641,7 +732,7 @@ class Team extends Sync {
   blockItems(p: Page, b: Block, selection?: Selection) {
     const text = selection?.text || ''
     const quote = text || (typeof b.html === 'string' ? plain(b.html) : '')
-    const collaboration = this.role(p) < 2 ? [] : [
+    const collaboration = this.role(p) < 2 || trashed(S.doc, p) ? [] : [
       item('comment', '评论', () => comments(p, b, text, '', false, selection?.offset)),
       ...(quote ? [item('pen', '编辑建议', () => comments(p, b, quote, '', true, selection?.offset ?? 0))] : []),
     ]

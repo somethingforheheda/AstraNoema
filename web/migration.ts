@@ -1,5 +1,5 @@
 import type {NotebookDoc} from './types.js'
-import {workspace,newPage,block,createDB,col,row,parseDelimited,inferType,normalizeDateText,parseCell,setCell,escapeText,validateDoc,uid,newView,colors,importedCaption} from './model.js'
+import {workspace,newPage,block,createDB,col,row,delimited,inferType,normalizeDateText,parseCell,setCell,escapeText,validateDoc,uid,newView,colors,importedCaption,trashed} from './model.js'
 import {filePath} from './archive.js'
 
 const directory=path=>path.slice(0,Math.max(0,path.lastIndexOf('/')))
@@ -39,7 +39,6 @@ function ensureActive(signal){
 }
 const notionId=path=>base(stem(path)).match(/(?:^|\s)([a-f0-9]{32})$/i)?.[1]
 const folderName=path=>stem(path).replace(/\s+[a-f0-9]{32}$/i,'')
-const dateValue=s=>normalizeDateText(s)
 
 function tableViews(db,settings){
   if(!Array.isArray(settings?.views))return []
@@ -63,17 +62,250 @@ function tableViews(db,settings){
     return view
   })
 }
-function importTable(doc,p,source,raw,getFile,settings){
-  const rows=parseDelimited(raw,ext(source.path)==='tsv'?'\t':',')
-  const names=rows.shift()||[]
-  if(!names.length)throw Error('表格没有列名 '+base(source.path))
-  const taken=new Set()
-  for(let i=0;i<names.length;i++){
-    const proposed=names[i].trim()||'列 '+(i+1)
-    let name=proposed,k=2
-    while(taken.has(name))name=proposed+' '+k++
-    taken.add(name);names[i]=name
+export function detectCSVDelimiter(text: any, filename = ''): string {
+  if (/\.tsv$/i.test(filename || '')) return '\t'
+  const src = String(text ?? '').replace(/^\uFEFF+/, '')
+  let i = 0
+  while (i < src.length) {
+    let j = i
+    while (j < src.length && src[j] === ' ') j++
+    if (j < src.length && (src[j] === '\r' || src[j] === '\n')) {
+      i = j + (src[j] === '\r' && src[j + 1] === '\n' ? 2 : 1)
+      continue
+    }
+    break
   }
+  let tabs = 0, commas = 0, semis = 0
+  let quotes = false, atStart = true
+  for (; i < src.length; i++) {
+    const ch = src[i]
+    if (quotes) {
+      if (ch === '"' && src[i + 1] === '"') { i++; continue }
+      if (ch === '"') quotes = false
+      continue
+    }
+    if (ch === '"' && atStart) { quotes = true; atStart = false; continue }
+    if (ch === '\r' || ch === '\n') break
+    if (ch === '\t') { tabs++; atStart = true }
+    else if (ch === ',') { commas++; atStart = true }
+    else if (ch === ';') { semis++; atStart = true }
+    else if (ch !== ' ') atStart = false
+  }
+  if (tabs > 0) return '\t'
+  if (semis > 0 && commas === 0) return ';'
+  return ','
+}
+
+export function parseCSVRows(text: any, sep = ','): string[][] {
+  const src = String(text ?? '').replace(/^\uFEFF+/, '')
+  const rows: string[][] = []
+  let line: string[] = []
+  let i = 0
+  const n = src.length
+  if (!n) return rows
+
+  const readQuoted = (start: number): { value: string; next: number; closed: boolean } => {
+    let j = start + 1
+    let out = ''
+    while (j < n) {
+      const ch = src[j]
+      if (ch === '"') {
+        if (src[j + 1] === '"') { out += '"'; j += 2; continue }
+        return { value: out, next: j + 1, closed: true }
+      }
+      if (ch === '\r') {
+        out += '\n'
+        j += src[j + 1] === '\n' ? 2 : 1
+        continue
+      }
+      out += ch
+      j++
+    }
+    return { value: out, next: j, closed: false }
+  }
+
+  const isFieldEnd = (idx: number) => idx >= n || src[idx] === sep || src[idx] === '\r' || src[idx] === '\n'
+
+  while (i < n) {
+    let cell = ''
+    let wsEnd = i
+    while (wsEnd < n && (src[wsEnd] === ' ' || (sep !== '\t' && src[wsEnd] === '\t'))) wsEnd++
+
+    let usedLenientQuote = false
+    if (wsEnd > i && src[wsEnd] === '"') {
+      const q = readQuoted(wsEnd)
+      if (q.closed) {
+        let after = q.next
+        while (after < n && (src[after] === ' ' || (sep !== '\t' && src[after] === '\t'))) after++
+        if (isFieldEnd(after)) {
+          cell = q.value
+          i = after
+          usedLenientQuote = true
+        }
+      }
+    }
+
+    if (!usedLenientQuote && src[i] === '"') {
+      const q = readQuoted(i)
+      if (!q.closed) throw Error('引号未闭合')
+      cell = q.value
+      i = q.next
+      let after = i
+      while (after < n && (src[after] === ' ' || (sep !== '\t' && src[after] === '\t'))) after++
+      if (isFieldEnd(after)) {
+        i = after
+      } else {
+        while (i < n && src[i] !== sep && src[i] !== '\r' && src[i] !== '\n') cell += src[i++]
+      }
+    } else if (!usedLenientQuote) {
+      while (i < n && src[i] !== sep && src[i] !== '\r' && src[i] !== '\n') cell += src[i++]
+    }
+
+    line.push(cell)
+    if (i < n && src[i] === sep) {
+      i++
+      if (i === n) {
+        line.push('')
+        rows.push(line)
+        line = []
+      }
+    } else if (i < n && (src[i] === '\r' || src[i] === '\n')) {
+      if (src[i] === '\r' && src[i + 1] === '\n') i += 2
+      else i++
+      rows.push(line)
+      line = []
+    } else {
+      rows.push(line)
+      line = []
+    }
+  }
+  return rows
+}
+
+export function parseCSVTable(text: any, filename = '', fallbackPrefix = '列 ', emptyMessage = '表格为空'): { top: string[]; rows: string[][] } {
+  const clean = String(text ?? '').replace(/^\uFEFF+/, '')
+  const sep = detectCSVDelimiter(clean, filename)
+  const parsed = parseCSVRows(clean, sep)
+  while (parsed.length && parsed[0].length === 1 && !parsed[0][0].trim()) parsed.shift()
+  if (!parsed.length || !parsed[0].length) throw Error(emptyMessage)
+  const rawHeader = parsed.shift()!
+  if (rawHeader.length) rawHeader[0] = rawHeader[0].replace(/^\uFEFF+/, '')
+  const dataRows = parsed.filter(r => r.some(v => String(v ?? '').trim()))
+  let width = rawHeader.length
+  for (const r of dataRows) {
+    for (let j = r.length - 1; j >= width; j--) {
+      if (r[j] !== '') { width = j + 1; break }
+    }
+  }
+  const trimmed = Array.from({ length: width }, (_, i) => (rawHeader[i] ?? '').trim())
+  const explicit = new Set(trimmed.filter(Boolean))
+  const taken = new Set<string>()
+  const top = trimmed.map((raw, i) => {
+    let proposed = raw
+    if (!proposed) {
+      let idx = i + 1
+      proposed = fallbackPrefix + idx
+      while (explicit.has(proposed) || taken.has(proposed)) proposed = fallbackPrefix + (++idx)
+    }
+    let name = proposed, k = 2
+    if (taken.has(name)) {
+      do { name = proposed + ' ' + k++ } while (taken.has(name) || explicit.has(name))
+    }
+    taken.add(name)
+    return name
+  })
+  const rows = dataRows.map(r => Array.from({ length: width }, (_, i) => (i < r.length ? String(r[i] ?? '') : '')))
+  return { top, rows }
+}
+
+const sciNumberPattern = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i
+
+// Compare decimal digits and decimal point position before accepting a rounded exponent.
+function decimalKey(value: string) {
+  const [base, power = '0'] = value.split(/[eE]/)
+  const [integer, fraction = ''] = base.replace(/^-/, '').split('.')
+  const digits = (integer + fraction).replace(/^0+/, '')
+  return digits ? digits.replace(/0+$/, '') + 'e' + (digits.length - fraction.length + Number(power)) : '0'
+}
+
+function csvDate(doc: any, value: string) {
+  if (/\d:\d{2}:\d{2}/.test(value)) return false
+  const parts = normalizeDateText(value).split(/\s*(?:→|～|至|\s-\s)\s*/)
+  return parts.length <= 2 && parts.every(part =>
+    /^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T ]\d{1,2}:\d{2})?$/.test(part) && parseCell(doc, { type: 'date' }, part))
+}
+
+export function inferCSVColumnType(doc: any, values: any[]): string {
+  const trimmed: string[] = []
+  for (const raw of values) {
+    const s = String(raw ?? '').trim()
+    if (s) trimmed.push(s)
+  }
+  if (!trimmed.length) return 'text'
+  let kind = inferType(trimmed.map(normalizeDateText))
+  if (kind === 'text' && trimmed.every(x => sciNumberPattern.test(x) &&
+      (/[eE]/.test(x) ? Number.isFinite(Number(x)) && decimalKey(x) === decimalKey(String(Number(x))) : x.length < 16))) {
+    kind = 'number'
+  }
+  if (kind === 'date' && !trimmed.every(v => csvDate(doc, v))) kind = 'text'
+  if (kind === 'number' && trimmed.some(v => typeof parseCell(doc, { type: 'number' }, v) !== 'number')) kind = 'text'
+  return kind
+}
+
+export function parseCSVCellValue(doc: any, c: any, raw: any, options?: any): any {
+  const text = raw == null ? '' : String(raw)
+  if (c.type === 'text' || c.type === 'title') return text
+  if (c.type === 'check' && !text.trim()) return ''
+  if (c.type === 'multi') {
+    const s = text.trim()
+    if (!s) return []
+    const commaOpts = (c.options || [])
+      .map((o: any) => o?.name)
+      .filter((name: any) => typeof name === 'string' && /[,，]/.test(name))
+      .sort((a: string, b: string) => b.length - a.length)
+    if (!commaOpts.length) return parseCell(doc, c, text, options)
+    const out: string[] = []
+    const pushItem = (item: string) => {
+      const t = item.trim()
+      if (!t || out.includes(t)) return
+      out.push(t)
+      if (options?.add !== false && !c.options.some((o: any) => o.name === t)) parseCell(doc, { ...c, type: 'select', options: c.options }, t, options)
+    }
+    let pos = 0
+    while (pos < s.length) {
+      while (pos < s.length && /[\s,，]/.test(s[pos])) pos++
+      if (pos >= s.length) break
+      const hit = commaOpts.find((opt: string) =>
+        s.startsWith(opt, pos) &&
+        (pos + opt.length === s.length || /^[\s]*[,，]/.test(s.slice(pos + opt.length)))
+      )
+      if (hit) {
+        pushItem(hit)
+        pos += hit.length
+        continue
+      }
+      let next = pos
+      while (next < s.length && s[next] !== ',' && s[next] !== '，') next++
+      pushItem(s.slice(pos, next))
+      pos = next + 1
+    }
+    return out
+  }
+  if (c.type === 'date') return parseCell(doc, c, normalizeDateText(text), options)
+  return parseCell(doc, c, text, options)
+}
+
+export function formatSafeCSV(rows: any[][], sep = ','): string {
+  return rows.map(r => r.map(cell => {
+    let s = cell == null ? '' : String(cell)
+    if (s.includes('\r')) s = s.replace(/\r\n?/g, '\n')
+    if (/^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s)) s = "'" + s
+    return s.includes(sep) || /[\n\r\t;"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+  }).join(sep)).join('\r\n')
+}
+
+function importTable(doc,p,source,raw,getFile,settings){
+  const {top:names,rows}=parseCSVTable(raw,source.path,'列 ','表格没有列名 '+base(source.path))
   const configured=names.findIndex(x=>settings?.schema?.[x]?.type==='title')
   const initial=configured>=0?configured:Math.max(0,names.findIndex(x=>/^(名称|名字|标题|姓名|name|title)$/i.test(x)))
   function attached(value){
@@ -83,14 +315,14 @@ function importTable(doc,p,source,raw,getFile,settings){
     if(i===initial)return col('title',name)
     const values=rows.map(r=>r[i]?.trim()).filter(Boolean)
     const spec=settings?.schema?.[name]
-    let kind=inferType(values.map(dateValue))
+    let kind=inferCSVColumnType(doc,values)
     if(values.length&&values.every(v=>attached(v).every(Boolean)))kind='file'
     else if(['text','url','select','multi_select','date'].includes(spec?.type))kind=spec.type==='multi_select'?'multi':spec.type
     else if(/^(状态|阶段|status)$/i.test(name))kind='status'
     else if(/^(标签|分类标签|tags|multi-select)$/i.test(name))kind='multi'
     else if(/^(类别|类型|type|category|select)$/i.test(name))kind='select'
     else if(kind==='text'&&values.length&&values.every(v=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)))kind='email'
-    if(kind==='date'&&values.some(v=>!parseCell(doc,{type:kind},dateValue(v))))kind='text'
+    if(kind==='date'&&!values.every(v=>csvDate(doc,v)))kind='text'
     const c=col(kind,name,undefined,kind==='status'?{options:[]}:undefined)
     if(['select','multi'].includes(kind)&&Array.isArray(spec?.options)){
       c.options=spec.options.filter(o=>typeof o.name==='string').map(o=>({name:o.name,color:colors.includes(o.color)?o.color:'gray'}))
@@ -107,8 +339,6 @@ function importTable(doc,p,source,raw,getFile,settings){
   const views=tableViews(db,settings)
   if(views.length)b.views=views
   for(const fields of rows){
-    if(!fields.some(Boolean))continue
-    if(fields.length>columns.length)throw Error(base(source.path)+' 有一行超出列数，请检查 CSV 文件。')
     const title=fields[initial]||''
     const record=row(doc,db,title)
     metadata.set(record.id,new Set(names.map((name,i)=>name+': '+(fields[i]||''))))
@@ -118,7 +348,7 @@ function importTable(doc,p,source,raw,getFile,settings){
       if(c.type==='file'){
         const files=attached(value).filter(Boolean).map(f=>getFile(source.path,relativePath(source.path,f.path),true))
         if(files.length)setCell(doc,record,c,files)
-      }else setCell(doc,record,c,parseCell(doc,c,c.type==='date'?dateValue(value):value))
+      }else setCell(doc,record,c,parseCSVCellValue(doc,c,value))
     })
     const key=title.normalize('NFC').trim()
     if(!records.has(key))records.set(key,[])
@@ -217,7 +447,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
     if(views.has(file.path))continue
     const key=stem(file.path),database=/\.(csv|tsv)$/i.test(file.path),name=displayName(base(key))
     if(database&&dbs.has(key)){pages.set(file.path,byStem.get(key));continue}
-    let text=(await (await file.read(signal)).text()).replace(/^\ufeff/,'').replace(/\r\n?/g,'\n')
+    let text=(await (await file.read(signal)).text()).replace(/^\uFEFF+/,'').replace(/\r\n?/g,'\n')
     const heading=!database&&text.match(/^# (.+)(?:\n|$)/)
     if(heading)text=text.slice(heading[0].length).replace(/^\n/,'')
     const label=(heading?.[1]?.trim()||name).normalize('NFC')
@@ -456,7 +686,7 @@ function suffix(id){
   for(const ch of id)n=(n*131n+BigInt(ch.codePointAt(0)))&((1n<<128n)-1n)
   return 'boundless-'+n.toString(16).padStart(32,'0')
 }
-export function exportEntries(doc,active,render,display,delimited,loadFile){
+export function exportEntries(doc,active,render,display,encodeRows,loadFile){
   const ids=new Set(active.map(p=>p.id)),paths=new Map(),tables=new Map(),assets=new Map(),assetNames: Record<string, string>={}
   function tablePath(db){
     if(tables.has(db.id))return tables.get(db.id)
@@ -507,9 +737,18 @@ export function exportEntries(doc,active,render,display,delimited,loadFile){
       if(!ids.has(id))continue
       const record=doc.pages[id]
       if(!record)continue
-      matrix.push(db.columns.map(c=>c.type==='file'?(record.props[c.id]||[]).map(m=>mediaPath(m,path)).join(', '):display(doc,record,c)))
+      matrix.push(db.columns.map(c=>{
+        if(c.type==='check'&&record.props[c.id]==null)return ''
+        if(c.type==='file')return (record.props[c.id]||[]).map(m=>mediaPath(m,path)).join(', ')
+        if(c.type==='relation'){
+          const relIds=record.props[c.id]
+          return Array.isArray(relIds)?relIds.map((rid: string)=>doc.pages[rid]).filter((x: any)=>x&&!trashed(doc,x)).map((x: any)=>x.title||'').join(', '):''
+        }
+        return display(doc,record,c)
+      }))
     }
-    out.push({path,data:'\ufeff'+delimited(matrix,',',true)})
+    const csvBody=encodeRows&&encodeRows!==delimited?encodeRows(matrix,',',true):formatSafeCSV(matrix,',')
+    out.push({path,data:'\ufeff'+csvBody})
   }
   for(const [id,path] of assets)out.push({path,data:signal=>loadFile(id,signal)})
   if(assets.size)out.push({path:'boundless-layout.json',data:JSON.stringify({format:'boundless-layout-v1',pages:{},assets:assetNames})})
