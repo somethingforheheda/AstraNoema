@@ -426,7 +426,23 @@ function advancedFilters(ctx: any, target: any, c?: any, mode: any = 'filters', 
   if(!root.filters.length)return colPicker(ctx,r,prop=>advancedFilters(ctx,r,prop,mode),()=>true,color?L('按属性着色','Color by'):L('按属性筛选','Filter by'))
   const list=div('rules-list')
   let box
-  const draw=()=>{list.replaceChildren();renderGroup(root,list,0);box?.reposition()}
+  const firstField=()=>$('.rule button.picker:not(:disabled)',list)||$('button:not(:disabled)',list)
+  const draw=()=>{
+    // A picker commits to the previous trigger just before the rule is rebuilt.
+    const active=document.activeElement as HTMLElement
+    const rule=list.contains(active)?active.closest('.rule'):null
+    const row=rule?$$('.rule',list).indexOf(rule):-1
+    const field=rule?$$('button.picker',rule).indexOf(active):-1
+    list.replaceChildren()
+    renderGroup(root,list,0)
+    box?.reposition()
+    if(row>=0&&box?.isConnected&&document.activeElement===document.body){
+      const next=$$('.rule',list)[row]
+      const control=next&&field>=0?$$('button.picker',next)[field]:null
+      const target=control&&!control.disabled?control:firstField()
+      target?.focus({preventScroll:true})
+    }
+  }
   function renderGroup(group,container,depth){
     const {logic,filters:rules}=group
     rules.forEach((f,i)=>{
@@ -462,7 +478,10 @@ function advancedFilters(ctx: any, target: any, c?: any, mode: any = 'filters', 
   draw()
   box=pop(r,[head(color?L('条件颜色','Conditional color'):L('高级筛选','Advanced filter')),list,line(),
     div('row pad',btn('trash',L('全部清除','Clear all'),()=>{root.filters.length=0;save()},'btn subtle small'),grow(),btn(null,L('取消','Cancel'),()=>dismiss(),'btn'),btn(null,L('完成','Done'),save,'btn primary'))],
-    {width:548,align:'right',arrows:false,cls:'rules-pop'})
+    {width:548,align:'right',arrows:false,cls:'rules-pop',focus:firstField(),
+      close:reason=>{
+        if(!color&&reason==='escape'&&document.activeElement===document.body)focusFilter(ctx)
+      }})
   box.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.tagName==='INPUT'){stop(e);save()}}
 }
 export function sorts(ctx: any, target: any, c?: any){

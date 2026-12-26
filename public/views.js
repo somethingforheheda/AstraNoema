@@ -475,10 +475,21 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
   if (!root.filters.length) return colPicker(ctx, r, (prop) => advancedFilters(ctx, r, prop, mode), () => true, color ? L("\u6309\u5C5E\u6027\u7740\u8272", "Color by") : L("\u6309\u5C5E\u6027\u7B5B\u9009", "Filter by"));
   const list = div("rules-list");
   let box;
+  const firstField = () => $(".rule button.picker:not(:disabled)", list) || $("button:not(:disabled)", list);
   const draw = () => {
+    const active = document.activeElement;
+    const rule = list.contains(active) ? active.closest(".rule") : null;
+    const row2 = rule ? $$(".rule", list).indexOf(rule) : -1;
+    const field2 = rule ? $$("button.picker", rule).indexOf(active) : -1;
     list.replaceChildren();
     renderGroup(root, list, 0);
     box?.reposition();
+    if (row2 >= 0 && box?.isConnected && document.activeElement === document.body) {
+      const next = $$(".rule", list)[row2];
+      const control = next && field2 >= 0 ? $$("button.picker", next)[field2] : null;
+      const target2 = control && !control.disabled ? control : firstField();
+      target2?.focus({ preventScroll: true });
+    }
   };
   function renderGroup(group, container, depth) {
     const { logic, filters: rules } = group;
@@ -536,7 +547,16 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
         save();
       }, "btn subtle small"), grow(), btn(null, L("\u53D6\u6D88", "Cancel"), () => dismiss(), "btn"), btn(null, L("\u5B8C\u6210", "Done"), save, "btn primary"))
     ],
-    { width: 548, align: "right", arrows: false, cls: "rules-pop" }
+    {
+      width: 548,
+      align: "right",
+      arrows: false,
+      cls: "rules-pop",
+      focus: firstField(),
+      close: (reason) => {
+        if (!color && reason === "escape" && document.activeElement === document.body) focusFilter(ctx);
+      }
+    }
   );
   box.onkeydown = (e) => {
     if (e.key === "Enter" && !e.isComposing && e.target.tagName === "INPUT") {

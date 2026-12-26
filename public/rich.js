@@ -374,7 +374,33 @@ function command(el, range, name, value = null) {
   }
   document.execCommand(name, false, value);
 }
-function linkPrompt(el, range, anchor) {
+function returnToSelection(el, range, p, b) {
+  const selection = getSelection();
+  if (!p || !b || !selection?.rangeCount || range.collapsed) return;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  const backwards = anchorNode === range.endContainer && anchorOffset === range.endOffset;
+  const html = el.innerHTML, text = range.toString(), source = b.html, kind = b.type;
+  return (reason) => {
+    const active = document.activeElement;
+    if (reason !== "escape" || active !== document.body && active !== el || isDetachedEditor()) return;
+    if (!el.isConnected || !el.isContentEditable || el.closest('[hidden],[inert],[aria-hidden="true"]') || (S.peekId || S.pageId) !== p.id || S.doc.pages[p.id] !== p || p.locked || p.trash || !p.blocks.includes(b) || b.type !== kind || b.html !== source || el.innerHTML !== html || range.collapsed || !el.contains(range.commonAncestorContainer) || range.toString() !== text) return;
+    const current = getSelection();
+    if (!current) return;
+    const node = current.anchorNode;
+    const owner = node?.nodeType === 1 ? node : node?.parentElement;
+    if (current.rangeCount && (!current.isCollapsed || owner?.closest("[contenteditable]")) && (node !== anchorNode || current.anchorOffset !== anchorOffset || current.focusNode !== focusNode || current.focusOffset !== focusOffset)) return;
+    el.focus({ preventScroll: true });
+    if (document.activeElement !== el) return;
+    if (backwards) current.setBaseAndExtent(range.endContainer, range.endOffset, range.startContainer, range.startOffset);
+    else restoreRange(range);
+  };
+}
+function linkPrompt(el, range, anchor, close) {
+  if (!anchor && !close) {
+    const p = S.doc.pages[el.closest("[data-doc]")?.dataset.doc];
+    const bid = el.closest("[data-bid]")?.dataset.bid;
+    close = returnToSelection(el, range, p, p?.blocks.find((x) => x.id === bid));
+  }
   const selected = range.toString(), r = anchor || pos(range);
   const old = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest("a");
   const save = () => {
@@ -401,7 +427,7 @@ function linkPrompt(el, range, anchor) {
     dismiss();
     old.replaceWith(...old.childNodes);
     el.dispatchEvent(new Event("input"));
-  }, "btn small"), grow(), btn("link", L("\u5B8C\u6210", "Done"), save, "btn primary")))], { focus: urlInput, width: 310 });
+  }, "btn small"), grow(), btn("link", L("\u5B8C\u6210", "Done"), save, "btn primary")))], { focus: urlInput, width: 310, close });
 }
 function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "Default color"), format = false } = {}) {
   const names = L(
@@ -484,10 +510,11 @@ function selectionUI() {
   bar.onmousedown = (e) => e.preventDefault();
   const pid = el.closest("[data-doc]")?.dataset.doc;
   const p = S.doc.pages[pid], b = p?.blocks.find((x) => x.id === el.closest("[data-bid]")?.dataset.bid);
+  const restoreBody = returnToSelection(el, range, p, b);
   if (b && b.type !== "table") bar.append(btn("paragraph", L("\u8F6C\u6362", "Turn into"), (e, t) => {
     const r = pos(t);
     root.replaceChildren();
-    S.convert(p, b, r);
+    S.convert(p, b, r, restoreBody);
   }, "btn small"));
   const anc = range.commonAncestorContainer;
   const inCode = !!(anc?.nodeType === 1 ? anc : anc?.parentElement)?.closest?.("code");
@@ -499,7 +526,7 @@ function selectionUI() {
     ib("link", tip(L("\u94FE\u63A5", "Link"), "\u2318 K"), (e, t) => {
       const r = pos(t);
       root.replaceChildren();
-      linkPrompt(el, range, r);
+      linkPrompt(el, range, r, restoreBody);
     }),
     ib("palette", L("\u989C\u8272", "Color"), (e, t) => {
       const r = pos(t);
@@ -517,7 +544,7 @@ function selectionUI() {
           }
           wrapRange(el, range, "span", { "data-mark": c, class: "color-" + c + " " + (bg ? "bg-mark" : "fg-mark") });
         }, { fg: mark("fg-mark"), bg: mark("bg-mark"), reset: L("\u6E05\u9664\u683C\u5F0F", "Clear formatting"), format: true }),
-        { width: 242, sheet: true, cls: "palette-pop" }
+        { width: 242, sheet: true, cls: "palette-pop", close: restoreBody }
       );
     }),
     b ? ib("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => {
@@ -525,15 +552,10 @@ function selectionUI() {
       S.comments(p, b, range.toString());
     }) : null
   );
-  if (S.team?.selectionMenu({ root, bar, p, b, el, range, rect }) || !el.isContentEditable) return;
+  if (S.team?.selectionMenu({ root, bar, p, b, el, range, rect, restoreBody }) || !el.isContentEditable) return;
   if (b) bar.append(ib("more", L("\u533A\u5757\u64CD\u4F5C", "Block actions"), (e, t) => S.blockMenu(p, b, t, {
     selection: { text: range.toString() },
-    close: (reason) => {
-      if (reason === "escape" && el.isConnected) {
-        el.focus({ preventScroll: true });
-        restoreRange(range);
-      }
-    }
+    close: restoreBody
   })));
   root.append(bar);
   const w = pos(bar).width;

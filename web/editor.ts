@@ -171,8 +171,8 @@ function typeActions(p,b){
     ...(!S.team||!S.team.public?[line(),item('addPage',L('子页面','Page'),()=>turnIntoPage(p,b),'⌘ ⌥ 9')]:[]),
   ]
 }
-function convert(p,b,target){
-  pop(target,[label(L('转换为','Turn into')),typeActions(p,b)],{width:228})
+function convert(p,b,target,close?: (reason:string)=>void){
+  pop(target,[label(L('转换为','Turn into')),typeActions(p,b)],{width:228,close})
 }
 function convertBlocks(p,items,target){
   const rich=items.filter(b=>richTypes.includes(b.type))

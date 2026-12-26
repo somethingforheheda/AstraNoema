@@ -325,7 +325,40 @@ function command(el,range,name,value=null){
   if(name==='code'){wrapRange(el,range,'code');return}
   document.execCommand(name,false,value)
 }
-export function linkPrompt(el: any, range: any, anchor?: any){
+// A format-bar trigger disappears when its popover opens. Only Escape
+// should restore the original selection, never a successful command.
+function returnToSelection(el,range,p,b){
+  const selection=getSelection()
+  if(!p||!b||!selection?.rangeCount||range.collapsed)return
+  const {anchorNode,anchorOffset,focusNode,focusOffset}=selection
+  const backwards=anchorNode===range.endContainer&&anchorOffset===range.endOffset
+  const html=el.innerHTML,text=range.toString(),source=b.html,kind=b.type
+  return reason=>{
+    const active=document.activeElement
+    if(reason!=='escape'||(active!==document.body&&active!==el)||isDetachedEditor())return
+    if(!el.isConnected||!el.isContentEditable||el.closest('[hidden],[inert],[aria-hidden="true"]')||
+       (S.peekId||S.pageId)!==p.id||S.doc.pages[p.id]!==p||p.locked||p.trash||!p.blocks.includes(b)||
+       b.type!==kind||b.html!==source||el.innerHTML!==html||range.collapsed||
+       !el.contains(range.commonAncestorContainer)||range.toString()!==text)return
+    const current=getSelection()
+    if(!current)return
+    const node=current.anchorNode
+    const owner=node?.nodeType===1?node as Element:node?.parentElement
+    if(current.rangeCount&&(!current.isCollapsed||owner?.closest('[contenteditable]'))&&
+       (node!==anchorNode||current.anchorOffset!==anchorOffset||
+        current.focusNode!==focusNode||current.focusOffset!==focusOffset))return
+    el.focus({preventScroll:true})
+    if(document.activeElement!==el)return
+    if(backwards)current.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset)
+    else restoreRange(range)
+  }
+}
+export function linkPrompt(el: any, range: any, anchor?: any, close?: (reason:string)=>void){
+  if(!anchor&&!close){
+    const p=S.doc.pages[el.closest('[data-doc]')?.dataset.doc]
+    const bid=el.closest('[data-bid]')?.dataset.bid
+    close=returnToSelection(el,range,p,p?.blocks.find(x=>x.id===bid))
+  }
   const selected=range.toString(),r=anchor||pos(range)
   const old=(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement)?.closest('a')
   const save=()=>{
@@ -340,7 +373,7 @@ export function linkPrompt(el: any, range: any, anchor?: any){
   const urlInput=input(old?.getAttribute('href')||'',L('粘贴网址','Paste link'),null,{onkeydown:e=>{if(e.key==='Enter'){stop(e);save()}}})
   pop(r,[div('pad stack',textField,urlInput,div('row',old&&btn('unlink',L('移除链接','Unlink'),()=>{
     dismiss();old.replaceWith(...old.childNodes);el.dispatchEvent(new Event('input'))
-  },'btn small'),grow(),btn('link',L('完成','Done'),save,'btn primary')))],{focus:urlInput,width:310})
+  },'btn small'),grow(),btn('link',L('完成','Done'),save,'btn primary')))],{focus:urlInput,width:310,close})
 }
 export function colorList(callback: any, {fg,bg,reset=L('默认颜色','Default color'),format=false}: any = {}){
   const names=L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'],
@@ -404,8 +437,9 @@ function selectionUI(){
   bar.onmousedown=e=>e.preventDefault()
   const pid=el.closest('[data-doc]')?.dataset.doc
   const p=S.doc.pages[pid],b=p?.blocks.find(x=>x.id===el.closest('[data-bid]')?.dataset.bid)
+  const restoreBody=returnToSelection(el,range,p,b)
   if(b&&b.type!=='table')bar.append(btn('paragraph',L('转换','Turn into'),(e,t)=>{
-    const r=pos(t);root.replaceChildren();S.convert(p,b,r)
+    const r=pos(t);root.replaceChildren();S.convert(p,b,r,restoreBody)
   },'btn small'))
   const anc: any=range.commonAncestorContainer
   const inCode=!!(anc?.nodeType===1?anc:anc?.parentElement)?.closest?.('code')
@@ -413,7 +447,7 @@ function selectionUI(){
     const on=name==='code'?inCode:document.queryCommandState(name)
     bar.append(ib(name,tip(caption,'⌘ '+key),()=>command(el,range,name),on?'blue':'',17))
   }
-  bar.append(ib('link',tip(L('链接','Link'),'⌘ K'),(e,t)=>{const r=pos(t);root.replaceChildren();linkPrompt(el,range,r)}),
+  bar.append(ib('link',tip(L('链接','Link'),'⌘ K'),(e,t)=>{const r=pos(t);root.replaceChildren();linkPrompt(el,range,r,restoreBody)}),
     ib('palette',L('颜色','Color'),(e,t)=>{
       const r=pos(t);root.replaceChildren()
       const node: any=range.startContainer
@@ -424,13 +458,13 @@ function selectionUI(){
         if(!c){command(el,range,'removeFormat');return}
         wrapRange(el,range,'span',{'data-mark':c,class:'color-'+c+' '+(bg?'bg-mark':'fg-mark')})
       },{fg:mark('fg-mark'),bg:mark('bg-mark'),reset:L('清除格式','Clear formatting'),format:true}),
-      {width:242,sheet:true,cls:'palette-pop'})
+      {width:242,sheet:true,cls:'palette-pop',close:restoreBody})
     }),
     b?ib('comment',L('添加评论','Comment'),()=>{root.replaceChildren();S.comments(p,b,range.toString())}):null)
-  if(S.team?.selectionMenu({root,bar,p,b,el,range,rect})||!el.isContentEditable)return
+  if(S.team?.selectionMenu({root,bar,p,b,el,range,rect,restoreBody})||!el.isContentEditable)return
   if(b)bar.append(ib('more',L('区块操作','Block actions'),(e,t)=>S.blockMenu(p,b,t,{
     selection:{text:range.toString()},
-    close:reason=>{if(reason==='escape'&&el.isConnected){el.focus({preventScroll:true});restoreRange(range)}}
+    close:restoreBody
   })))
   root.append(bar)
   const w=pos(bar).width

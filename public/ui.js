@@ -227,7 +227,6 @@ function pop(target, children, opts = {}) {
   box.dataset.kind = opts.cls || "";
   box.setAttribute("role", opts.role || "dialog");
   if (opts.width) box.style.width = opts.width + "px";
-  if (opts.sheet) bindSheet(box, dismiss);
   $("#pop").replaceChildren(box);
   const unlock = lockPanel($("#pop"));
   let previousExpanded = trigger?.getAttribute("aria-expanded");
@@ -236,11 +235,11 @@ function pop(target, children, opts = {}) {
   let frame = 0;
   let bounds = r, above = opts.above;
   const place = () => {
-    if (!box.isConnected || innerHeight <= 1 || innerWidth <= 1) return;
+    if (!box.isConnected || box !== $("#pop").firstElementChild || innerHeight <= 1 || innerWidth <= 1) return;
     const view = panelViewport();
     if (anchor?.isConnected && anchor.getClientRects().length) bounds = anchor.getBoundingClientRect();
     if (opts.anchorRect) bounds = opts.anchorRect() || bounds;
-    const sheet = box.classList.contains("motion-sheet");
+    const sheet = opts.sheet && bindSheet(box, dismiss);
     const limit = Math.max(0, view.height - 16);
     const fitRows = (height) => {
       if (!opts.minVertical) return;
@@ -252,9 +251,12 @@ function pop(target, children, opts = {}) {
     css.setProperty("--menu-height", Math.floor(limit) + "px");
     if (sheet) {
       fitRows(Math.min(limit, innerHeight * 0.75));
+      css.left = css.top = css.maxWidth = "";
       css.bottom = Math.max(0, innerHeight - view.top - view.height) + "px";
+      flyout?.reposition();
       return;
     }
+    css.bottom = "";
     css.maxWidth = Math.max(0, Math.floor(view.width - 16)) + "px";
     const beside = opener?.dataset.menuAction === "view-settings";
     const row = opts.alignRow;
@@ -265,6 +267,7 @@ function pop(target, children, opts = {}) {
     css.setProperty("--menu-height", Math.floor(p.maxHeight) + "px");
     css.left = Math.round(p.left) + "px";
     css.top = Math.round(p.top) + "px";
+    flyout?.reposition();
   };
   const adjust = () => {
     if (!frame) frame = requestAnimationFrame(() => {
@@ -347,30 +350,67 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     }
     closeFlyout(false, true);
     cancelRetired("flyout");
-    const phone = !!button.closest(".motion-sheet") || matchMedia("(max-width:680px)").matches;
-    const sheet = phone && mobileSheet;
-    const inline = phone && !sheet;
-    const back = sheet ? ib("left", L("\u8FD4\u56DE\u83DC\u5355", "Back to menu"), () => closeFlyout(true), "", 16) : null;
-    const panel = div(
-      sheet ? "popover submenu-sheet" : inline ? "submenu-inline" : "popover submenu-pop",
-      back ? div("submenu-sheet-head", back, span("", text)) : null,
-      children()
-    );
+    const root = button.closest(".popover");
+    const back = mobileSheet ? ib("left", L("\u8FD4\u56DE\u83DC\u5355", "Back to menu"), () => closeFlyout(true), "", 16) : null;
+    const header = back ? div("submenu-sheet-head", back, span("", text)) : null;
+    const panel = div("", children());
     panel.id = "menu-options-" + ++flyoutId;
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", text);
     button.setAttribute("aria-controls", panel.id);
     button.setAttribute("aria-expanded", "true");
-    const backdrop = sheet ? div("submenu-sheet-backdrop") : null;
+    const backdrop = mobileSheet ? div("submenu-sheet-backdrop") : null;
     if (backdrop) onBackdrop(backdrop, () => closeFlyout(true));
-    const layer = div(sheet ? "submenu-layer submenu-sheet-layer" : "submenu-layer", backdrop, panel);
-    if (inline) button.after(layer);
-    else $("#pop").append(layer);
+    const layer = div("submenu-layer", panel);
+    let mode = "", unlock = null, previousInert;
+    const releaseSheet = () => {
+      if (!unlock) return;
+      root.inert = previousInert;
+      unlock();
+      unlock = null;
+      backdrop.remove();
+      header.remove();
+    };
     const reposition = () => {
-      if (!button.isConnected || !panel.isConnected) return closeFlyout();
-      if (inline) return;
+      if (flyout?.panel !== panel) return;
+      if (!button.isConnected || mode && !panel.isConnected) return closeFlyout();
+      const phone = matchMedia("(max-width:680px)").matches;
+      const next = phone ? mobileSheet ? "sheet" : "inline" : "popup";
+      if (next !== mode) {
+        clear();
+        const active = document.activeElement;
+        const inPanel = panel.contains(active);
+        const sheet = next === "sheet", inline = next === "inline";
+        const focusBack = sheet && (!mode || root.contains(active));
+        mode = next;
+        releaseSheet();
+        layer.classList.toggle("submenu-sheet-layer", sheet);
+        panel.classList.toggle("popover", !inline);
+        panel.classList.toggle("submenu-pop", !phone);
+        panel.classList.toggle("submenu-inline", inline);
+        panel.style.left = panel.style.top = panel.style.maxWidth = panel.style.bottom = "";
+        panel.style.removeProperty("--menu-height");
+        const parent = inline ? button.parentElement : $("#pop");
+        if (layer.parentElement !== parent) {
+          const before = inline ? button.nextSibling : null;
+          if (layer.isConnected && parent.moveBefore) parent.moveBefore(layer, before);
+          else parent.insertBefore(layer, before);
+        }
+        if (sheet) {
+          layer.prepend(backdrop);
+          panel.prepend(header);
+          previousInert = root.inert;
+          root.inert = true;
+          unlock = lockPanel(layer);
+        }
+        if (mobileSheet) bindSheet(panel, () => closeFlyout(true), "submenu-sheet");
+        if (focusBack) back.focus({ preventScroll: true });
+        else if (inPanel && document.activeElement === document.body)
+          (active === back ? button : active).focus({ preventScroll: true });
+      }
+      if (mode === "inline") return;
       const view = panelViewport();
-      if (sheet) {
+      if (mode === "sheet") {
         const search = root.querySelector(".page-menu-search")?.getBoundingClientRect();
         const reserve = search ? clamp(search.bottom - view.top + 8, 56, Math.max(56, view.height * 0.3)) : 56;
         panel.style.setProperty("--menu-height", Math.max(0, view.height - reserve) + "px");
@@ -384,59 +424,43 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
       panel.style.left = Math.round(p.left) + "px";
       panel.style.top = Math.round(p.top) + "px";
     };
-    const root = button.closest(".popover");
-    const previousInert = root.inert;
-    const unlock = sheet ? lockPanel(layer) : null;
-    if (sheet) root.inert = true;
-    const viewport = window.visualViewport;
-    if (sheet) {
-      viewport?.addEventListener("resize", reposition);
-      viewport?.addEventListener("scroll", reposition);
-    }
     root.addEventListener("scroll", reposition);
-    window.addEventListener("resize", reposition);
-    flyout = { button, panel, layer, dispose() {
+    flyout = { button, panel, layer, reposition, dispose() {
       clear();
-      if (sheet) {
-        root.inert = previousInert;
-        unlock();
-        viewport?.removeEventListener("resize", reposition);
-        viewport?.removeEventListener("scroll", reposition);
-      }
+      releaseSheet();
       root.removeEventListener("scroll", reposition);
-      window.removeEventListener("resize", reposition);
     } };
-    if (inline) {
+    reposition();
+    if (mode === "inline") {
       reveal(panel, 0, -5);
       panel.scrollIntoView({ block: "nearest", inline: "nearest" });
-    } else if (sheet) {
-      reposition();
+    } else if (mode === "sheet") {
       reveal(panel, 0, 14, 180);
     } else {
-      reposition();
       menuIn(panel, pos(button));
-      panel.onpointerenter = clear;
-      panel.onpointerleave = leave;
-      menuKeys(panel);
     }
+    panel.onpointerenter = clear;
+    panel.onpointerleave = leave;
+    menuKeys(panel);
     panel.onkeydown = (e) => {
       if (e.key === "ArrowLeft" && !e.isComposing) {
         stop(e);
         closeFlyout(true);
       }
     };
-    if (sheet) back.focus({ preventScroll: true });
-    else if (focus) $("button", panel)?.focus({ preventScroll: true });
+    if (focus && mode !== "sheet") $("button", panel)?.focus({ preventScroll: true });
   }
   function leave(e) {
     clear();
-    if (e.pointerType === "mouse" && flyout?.button === button && !flyout.layer.matches(".submenu-sheet-layer")) timer = setTimeout(() => {
+    if (e.pointerType === "mouse" && flyout?.button === button && flyout.panel.matches(".submenu-pop")) timer = setTimeout(() => {
       if (flyout?.button === button && !flyout.panel.matches(":focus-within")) closeFlyout();
     }, 205);
   }
   button.onpointerenter = (e) => {
     clear();
-    if (e.pointerType === "mouse" && !button.closest(".motion-sheet")) timer = setTimeout(() => open(false), 145);
+    if (e.pointerType === "mouse" && !matchMedia("(max-width:680px)").matches) timer = setTimeout(() => {
+      if (!matchMedia("(max-width:680px)").matches) open(false);
+    }, 145);
   };
   button.onpointerleave = leave;
   button.onkeydown = (e) => {
@@ -460,6 +484,7 @@ function menuKeys(root, active = false) {
     if (event.pointerType !== "touch" && event.target.closest(".item")) $(".current", root)?.classList.remove("current");
   });
   root.addEventListener("keydown", (event) => {
+    if (root.classList.contains("submenu-inline")) return;
     if (event.isComposing || event.defaultPrevented || event.target.matches(".picker,textarea,input[type=date],input[type=number]")) return;
     const inInput = event.target.matches?.("input,[contenteditable=true],[contenteditable=plaintext-only]");
     if (!["ArrowUp", "ArrowDown", "Enter"].includes(event.key) && !(!inInput && ["Home", "End"].includes(event.key))) return;
@@ -556,7 +581,10 @@ function modal(children, opts = {}) {
   const dim = div("dim", box);
   if (!opts.strict) onBackdrop(dim, closeModal);
   cancelRetired("modal");
-  if (!opts.strict && !opts.focus && !opts.cls && !box.querySelector("input,textarea")) bindSheet(box, closeModal);
+  if (!opts.strict && !opts.focus && !opts.cls && !box.querySelector("input,textarea")) {
+    box.reposition = () => bindSheet(box, closeModal);
+    box.reposition();
+  }
   $("#dialog").replaceChildren(dim);
   releaseDialog = lockPanel(box);
   modalIn(dim, box, prior);
@@ -743,6 +771,7 @@ function initUI() {
   preferences();
   matchMedia("(prefers-color-scheme:dark)").addEventListener("change", preferences);
   window.addEventListener("resize", () => {
+    if (isModal()) $("#dialog .modal")?.reposition?.();
     if (hasPop()) $("#pop").firstChild.reposition?.();
   });
   const outsideMenu = (e) => hasPop() && !e.target.closest("#pop .popover,#pop .submenu-sheet-backdrop,.pick-layer");

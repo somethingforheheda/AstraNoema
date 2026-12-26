@@ -182,8 +182,8 @@ function typeActions(p, b) {
     ...!S.team || !S.team.public ? [line(), item("addPage", L("\u5B50\u9875\u9762", "Page"), () => turnIntoPage(p, b), "\u2318 \u2325 9")] : []
   ];
 }
-function convert(p, b, target) {
-  pop(target, [label(L("\u8F6C\u6362\u4E3A", "Turn into")), typeActions(p, b)], { width: 228 });
+function convert(p, b, target, close) {
+  pop(target, [label(L("\u8F6C\u6362\u4E3A", "Turn into")), typeActions(p, b)], { width: 228, close });
 }
 function convertBlocks(p, items, target) {
   const rich = items.filter((b) => richTypes.includes(b.type));

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {springStep,spring,motionPreference,surfaceFrames,databaseBefore,databaseAfter} from '../public/motion.js'
+import {springStep,spring,motionPreference,surfaceFrames,databaseBefore,databaseAfter,bindSheet} from '../public/motion.js'
 
 test('spring timing is frame-rate independent and settles without overshooting',()=>{
   for(const hz of [30,60,90,120,144]){
@@ -136,4 +136,56 @@ test('database round trip returns to the embedded block and preserves horizontal
       else globalThis[k]=v
     }
   }
+})
+
+test('crossing the sheet breakpoint detaches an active drag without closing the new panel',t=>{
+  const old={document:globalThis.document,matchMedia:globalThis.matchMedia}
+  t.after(()=>{
+    for(const [key,prior] of Object.entries(old)){
+      if(prior===undefined)delete globalThis[key]
+      else globalThis[key]=prior
+    }
+  })
+  let width=680,grip,closes=0
+  const classes=new Set()
+  const panel={
+    isConnected:true,offsetHeight:180,closest:()=>null,
+    style:{translate:'',removeProperty(){}},
+    classList:{contains:key=>classes.has(key),toggle:(key,on)=>on?classes.add(key):classes.delete(key)},
+    querySelector:()=>grip,
+    prepend(next){assert.equal(grip,undefined);grip=next;next.parentElement=this},
+  }
+  Object.assign(globalThis,{
+    matchMedia:query=>({matches:query==='(max-width:680px)'&&width<=680}),
+    document:{
+      hidden:false,
+      createElement:()=>Object.assign(new EventTarget(),{
+        setAttribute(){},
+        remove(){assert.equal(grip,this);this.parentElement=null;grip=undefined},
+      }),
+    },
+  })
+  const bind=()=>bindSheet(panel,()=>closes++)
+  const pointer=(target,type,y)=>target.dispatchEvent(Object.assign(new Event(type),{
+    isPrimary:true,pointerId:1,button:0,clientY:y,
+  }))
+  assert.ok(bind())
+  const first=grip
+  assert.ok(bind())
+  assert.equal(first,grip)
+  pointer(first,'pointerdown',0)
+  pointer(first,'pointermove',80)
+  width=681
+  assert.equal(bind(),false)
+  assert.equal(panel.style.translate,'')
+  assert.equal(grip,undefined)
+  width=390
+  assert.ok(bind())
+  assert.notEqual(grip,first)
+  pointer(first,'pointerup',90)
+  assert.equal(closes,0)
+  pointer(grip,'pointerdown',0)
+  pointer(grip,'pointermove',80)
+  pointer(grip,'pointerup',90)
+  assert.equal(closes,1)
 })

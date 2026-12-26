@@ -277,8 +277,10 @@ export function makePicker(h, L, options, value, change, cls, config) {
       // Chromium briefly reports a 1x1 layout while suspending or capturing
       // a tab. Wait for real geometry before deciding to close or re-anchor.
       if (innerWidth <= 1 || innerHeight <= 1) return
-      if (!button.getClientRects().length || button.disabled || mobile !== matchMedia('(max-width:680px)').matches)
+      if (!button.getClientRects().length || button.disabled || button.closest('[inert]'))
         return close(false, false)
+      if (mobile !== matchMedia('(max-width:680px)').matches)
+        return close(layer.contains(document.activeElement), false)
       const view = panelViewport()
       const r = button.getBoundingClientRect()
       if (mobile) {

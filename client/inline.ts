@@ -745,7 +745,7 @@ function placeSelection(root: HTMLElement, tools: HTMLElement, el: HTMLElement, 
   tools.style.top = Math.max(upper, Math.min(lower - height, top)) + 'px'
 }
 
-export function selection({ root, bar, p, b, el, range, rect }: Data) {
+export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Data) {
   if (!p || !b || !supported.includes(b.type)) return false
   if (!el.isContentEditable) {
     const canComment = S.team.role(p) >= 2
@@ -793,12 +793,7 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
   const more = ib('more', '区块操作', (_: unknown, target: HTMLElement) =>
     S.blockMenu(p, b, target, {
       selection: sel,
-      close: (reason: string) => {
-        if (reason === 'escape' && el.isConnected) {
-          el.focus({ preventScroll: true })
-          restoreRange(range)
-        }
-      },
+      close: restoreBody,
       format: [
         item('duplicate', '复制选区', () => copyText(sel.text)),
         item('clearFormat', '清除格式', () => cmd('removeFormat')),
@@ -826,7 +821,7 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
       options.length ? [line(), label('技能'), div('bl-skill-menu', options)] : null,
       line(),
       item('settings', '管理技能', () => settings('技能')),
-    ], { cls: 'bl-selection-skills', width: 230, sheet: true })
+    ], { cls: 'bl-selection-skills', width: 230, sheet: true, close: restoreBody })
   }
   const aiEdit = aiAllowed ? [
     btn(null, [span('bl-mini-ai', icon('sparkles', 14)), span('', 'AI 编辑')], () => {
@@ -842,6 +837,7 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
       row(
         ...reactions.slice(0, 6).map((key) =>
           reactionButton(key, async () => {
+            dismiss()
             reset()
             await clean()
             await send('comment', { page: p.id, block: b.id, quote: sel.text, offset: sel.offset, body: key })
@@ -849,7 +845,7 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
           }),
         ),
       ),
-      { width: 262 },
+      { width: 262, close: restoreBody },
     ),
   )
   const tools = div(

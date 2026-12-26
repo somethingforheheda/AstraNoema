@@ -305,12 +305,27 @@ export function modalIn(dim: any, box: any, prior?: any){
   animateUI(box,frames,sheet?260:220,'cubic-bezier(.2,.82,.22,1)')
 }
 export function bindSheet(el,close,cls='motion-sheet'){
-  if(!matchMedia('(max-width:680px)').matches)return
-  el.classList.add(cls)
+  const sheet=matchMedia('(max-width:680px)').matches
+  const wasSheet=el.classList.contains(cls)
+  if(!sheet&&!wasSheet)return false
+  if(wasSheet!==sheet){
+    // Finish a mode switch without inheriting a drag, snap-back or entrance.
+    el.getAnimations?.().forEach(a=>{if(active.has(a))a.cancel()})
+    el.style.translate=''
+    el.style.transformOrigin=''
+    el.style.removeProperty('--menu-exit')
+    el.classList.toggle(cls,sheet)
+  }
+  if(!sheet){
+    el.querySelector(':scope > .sheet-handle')?.remove()
+    return false
+  }
+  if(el.querySelector(':scope > .sheet-handle'))return true
   const grip=document.createElement('div')
   grip.className='sheet-handle';grip.setAttribute('aria-hidden','true')
   el.prepend(grip)
   dragAxis(grip,'y',()=>true,(pixels,velocity,final)=>{
+    if(grip.parentElement!==el||!el.isConnected||el.closest('.leaving'))return
     const delta=moving()?Math.max(0,pixels):0
     el.style.translate='0 '+delta+'px'
     if(!final)return
@@ -318,6 +333,7 @@ export function bindSheet(el,close,cls='motion-sheet'){
     el.style.translate=''
     animateUI(el,[{translate:'0 '+delta+'px'},{translate:'0 0'}],235)
   })
+  return true
 }
 // A gesture owns only its dedicated edge or handle. Scroll, media, drag
 // selection and IME interaction retain their native pointer paths.

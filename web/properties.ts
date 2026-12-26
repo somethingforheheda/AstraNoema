@@ -278,16 +278,22 @@ function datePicker(ctx,rows,c,target){
   let month=new Date((start||dayKey()).slice(0,10)+'T12:00')
   if(!Number.isFinite(+month))month=new Date()
   let modified=false
-  const dates=div('date-inputs'),cal=div('date-grid'),header=div('date-head')
+  const caption=span('grow'),cal=div('date-grid')
+  const header=div('date-head',caption,ib('left',L('上个月','Previous month'),()=>turn(-1),'tiny',15),
+    ib('bullet',L('本月','This month'),()=>{month=new Date();draw()},'tiny',14),ib('right',L('下个月','Next month'),()=>turn(1),'tiny',15))
+  const props={onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){stop(e);dismiss()}}}
+  const a=input('','',v=>{start=v;modified=true;draw()},props)
+  const b=input('','',v=>{end=v;modified=true;draw()},props)
+  a.onfocus=()=>endpoint=0
+  b.onfocus=()=>endpoint=1
+  const dates=div('date-inputs',a)
+  let shown: Date,days: {key:string,button:HTMLButtonElement}[]=[]
   function update(){
-    dates.replaceChildren()
-    const props={type:timed?'datetime-local':'date',onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){stop(e);dismiss()}}}
-    const a=input(start,'',v=>{start=v;modified=true;draw()},props)
-    a.onfocus=()=>endpoint=0;dates.append(a)
-    if(range){
-      const b=input(end,'',v=>{end=v;modified=true;draw()},props)
-      b.onfocus=()=>endpoint=1;dates.append(b)
-    }
+    const type=timed?'datetime-local':'date'
+    if(a.type!==type)a.type=b.type=type
+    a.value=start;b.value=end
+    if(!range)b.remove()
+    else if(!b.parentNode)dates.append(b)
     draw()
   }
   function turn(n){month=new Date(month.getFullYear(),month.getMonth()+n,1);draw()}
@@ -300,15 +306,23 @@ function datePicker(ctx,rows,c,target){
     else update()
   }
   function draw(){
-    header.replaceChildren(span('grow',monthText(month)),ib('left',L('上个月','Previous month'),()=>turn(-1),'tiny',15),
-      ib('bullet',L('本月','This month'),()=>{month=new Date();draw()},'tiny',14),ib('right',L('下个月','Next month'),()=>turn(1),'tiny',15))
-    const ws=pref.weekStart===0?0:1
-    cal.replaceChildren(...weekLabels(ws).map(x=>span('weekday',x)),...calendarGrid(month,(d,k,other)=>{
-      let cls='day'+(other?' muted-day':'')+(k===dayKey()?' today':'')
-      if(k===start.slice(0,10)||range&&k===end.slice(0,10))cls+=' selected'
-      else if(range&&k>start.slice(0,10)&&k<end.slice(0,10))cls+=' between'
-      return btn(null,String(d.getDate()),()=>pick(k),cls,k)
-    },ws))
+    // Only changing months needs a new grid. Editing a range keeps the
+    // selected button mounted without focusing a native date input.
+    if(shown!==month){
+      shown=month
+      caption.textContent=monthText(month)
+      const ws=pref.weekStart===0?0:1
+      days=calendarGrid(month,(d,key,other)=>({
+        key,button:btn(null,String(d.getDate()),()=>pick(key),other?'day muted-day':'day',key)
+      }),ws)
+      cal.replaceChildren(...weekLabels(ws).map(x=>span('weekday',x)),...days.map(day=>day.button))
+    }
+    const today=dayKey(),first=start.slice(0,10),last=end.slice(0,10)
+    for(const {key,button} of days){
+      button.classList.toggle('today',key===today)
+      button.classList.toggle('selected',key===first||range&&key===last)
+      button.classList.toggle('between',range&&key>first&&key<last)
+    }
   }
   const save=reason=>{
     if(reason==='escape'||!modified)return
@@ -325,6 +339,12 @@ function datePicker(ctx,rows,c,target){
       btn(null,L('今天','Today'),()=>pick(dayKey()),'btn subtle'),grow(),btn(null,L('完成','Done'),()=>dismiss(),'btn primary'))],
     {width:285,cls:'date-pop',arrows:false,focus:true,close:save,sheet:true})
   bindCellPicker(panel,ctx,rows,c)
+  // Some touch browsers blur the input without focusing the tapped button.
+  panel.addEventListener('click',e=>{
+    if(!e.detail||e.defaultPrevented||panel!==$('#pop > .popover'))return
+    const button=e.target.closest('button')
+    if(button&&button!==document.activeElement)button.focus({preventScroll:true})
+  },true)
 }
 // Resolve before the transfer and again when it completes. A page switch or
 // sync can replace the original row, and another upload can finish meanwhile.

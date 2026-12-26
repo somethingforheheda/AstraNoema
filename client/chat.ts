@@ -1061,9 +1061,11 @@ export async function chat(sel?: Selection, options: Data = {}) {
         'boundlessAI',
         '返回 AI 对话',
         () => {
+          if (!back.isConnected || !paneLive(view.pane)) return
           view.pane.classList.remove('bl-reading-link')
           back.remove()
           view.pane.dispatchEvent(new Event('bl:geometry'))
+          prompt.resume()
         },
         'btn bl-restore-chat',
       )
