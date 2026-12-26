@@ -2,7 +2,7 @@
 import {S, initialize, page, editing, undo, flush, pageURL, locationFor} from './state.js'
 import {pages, trashed, clamp} from './model.js'
 import {$, $$, h, div, span, btn, ib, icon, grow, pref, preferences, initUI, onBackdrop, fail, copyText, closeModal, isModal, hasPop, dismiss, stop, dragResize, tip, L} from './ui.js'
-import {setupNav, renderSidebar, syncSidebarActive, revealSidebarPage, renderBar, syncWindowTitle, topActions, sidebarClosed, search, recordVisit} from './navigation.js'
+import {setupNav, renderSidebar, syncSidebarActive, revealSidebarPage, renderBar, syncWindowTitle, topActions, sidebarClosed, search, recordVisit, hasPageAccess} from './navigation.js'
 import {setupDB, renderDatabase, refreshDatabase} from './database.js'
 import {setupEditor, documentView, jumpTo} from './editor.js'
 import {caret, editorMark, restoreEditorMark} from './rich.js'
@@ -49,12 +49,17 @@ function returnToPage(id, focusOnly = false) {
   cancelReturn = stop2;
   observer.observe(body);
 }
+function isAccessible(p) {
+  if (!p || !Object.hasOwn(S.doc.pages, p.id)) return false;
+  const live = S.doc.pages[p.id];
+  return !trashed(S.doc, live) && hasPageAccess(live);
+}
 function validPageOrParent() {
-  if (!trashed(S.doc, page())) return;
+  if (isAccessible(page())) return;
   const oldId = S.pageId;
   const parent = page()?.parent || lastPage?.id === oldId && lastPage.parent;
   const prior = parent && S.doc.pages[parent];
-  const next = prior && !trashed(S.doc, prior) ? prior : currentHome();
+  const next = isAccessible(prior) ? prior : currentHome();
   if (oldId === next?.id) return;
   returnPoints.delete(oldId);
   S.pageId = next?.id || null;
@@ -75,7 +80,7 @@ function route() {
   const args = new URLSearchParams(params);
   const p = Object.hasOwn(S.doc.pages, id) ? S.doc.pages[id] : null;
   const view = args.get("view"), block = args.get("block");
-  if (p && !trashed(S.doc, p)) {
+  if (isAccessible(p)) {
     if (S.team?.ai.inChatPage() && S.pageId === p.id && !params && !S.expanded) {
       S.team.ai.leaveChatPage();
       S.team.visit(p);
@@ -93,7 +98,7 @@ function route() {
 }
 function currentHome() {
   const active = S.doc.pages[S.doc.home];
-  return trashed(S.doc, active) ? pages(S.doc, false)[0] : active;
+  return isAccessible(active) ? active : pages(S.doc, false).find(isAccessible) || null;
 }
 let peekRevision = 0, peekOrigin = null;
 function navigate(p, opts = {}) {
@@ -105,7 +110,10 @@ function navigate(p, opts = {}) {
   if (S.pageId !== p?.id) S.store.release();
   dismiss();
   if (isModal()) closeModal();
-  if (p && trashed(S.doc, p)) p = currentHome();
+  if (p) {
+    const live = Object.hasOwn(S.doc.pages, p.id) ? S.doc.pages[p.id] : null;
+    p = isAccessible(live) ? live : currentHome();
+  }
   S.peekId = null;
   S.peekFrom = null;
   S.expanded = null;

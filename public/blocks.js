@@ -1,9 +1,10 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, undo, canEditStructure} from './state.js'
-import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp} from './model.js'
+import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
-import {colorList} from './rich.js'
+import {plain, textHTML, cleanHTML, attachmentURL, colorList} from './rich.js'
 import {toMarkdown} from './transfer.js'
+import {spanIndex} from './cells.js'
 let current = null;
 const active = () => current && S.doc.pages[current.page];
 const node = (p, b) => $('[data-doc="' + p.id + '"] .block[data-bid="' + b.id + '"]');
@@ -30,6 +31,259 @@ function release(silent = false) {
 }
 function markdown(p, items) {
   return toMarkdown({ ...p, title: "", db: null, blocks: items }).split("\n").slice(2).join("\n");
+}
+const BLOCK_CLIP = "application/x-boundless-blocks";
+const clipRichTypes = /* @__PURE__ */ new Set(["text", "h1", "h2", "h3", "todo", "bullet", "number", "toggle", "quote", "callout", "code"]);
+const clipMediaTypes = /* @__PURE__ */ new Set(["image", "video", "audio", "file"]);
+let lastOwnedCut = null;
+const assetKey = (p, key) => JSON.stringify([S.team.info.user.id, S.team.info.workspace?.id || "", p.id, key]);
+const validAsset = (key) => typeof key === "string" && (S.team ? /^[a-f0-9]{64}$/ : /^[a-z0-9]{10,80}$/i).test(key);
+const ownsHistory = (p) => !!p && !S.team?.public && S.team?.info.owners?.[p.id] && S.team.role(p) === 5;
+function copiedHTML(value, sameScope) {
+  const html = cleanHTML(typeof value === "string" ? value : "");
+  if (!/data-(?:bl-private|ref|person)=/.test(html)) return html;
+  const box = div("");
+  box.innerHTML = html;
+  for (const el of box.querySelectorAll("[data-bl-private],a[data-ref],[data-person]")) {
+    if (el.hasAttribute("data-bl-private") || !sameScope || el.dataset.ref && !Object.hasOwn(S.doc.pages, el.dataset.ref))
+      el.replaceWith(el.textContent);
+  }
+  return box.innerHTML;
+}
+const clipFields = [
+  "type",
+  "html",
+  "closed",
+  "checked",
+  "emoji",
+  "language",
+  "noWrap",
+  "color",
+  "bg",
+  "caption",
+  "width",
+  "align",
+  "alt",
+  "href",
+  "url",
+  "name",
+  "cells",
+  "widths",
+  "header",
+  "first",
+  "merges",
+  "cellColors",
+  "page",
+  "db",
+  "columns",
+  "side",
+  "columnRatio",
+  "columnCount",
+  "mediaCaption"
+];
+function clipFieldsOf(src, fields) {
+  const item = {};
+  for (const key of fields) if (Object.hasOwn(src, key)) item[key] = src[key];
+  return item;
+}
+const printable = (html) => /data-bl-private=/i.test(html) ? copiedHTML(html, true) : html;
+function serializeCopiedBlocks(p, tree, ticket) {
+  if (!tree.length) return "";
+  const selected = new Set(tree), partial = /* @__PURE__ */ new Set();
+  for (const x of p.blocks) if (x.columns && !selected.has(x)) partial.add(x.columns);
+  let anchor = null;
+  const blocks = [];
+  for (const b of tree) {
+    const depth = b.depth || 0;
+    if (!sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { columns: b.columns, side: b.side, depth };
+    const item = clipFieldsOf(b, clipFields);
+    if (item.html) item.html = printable(item.html);
+    if (b.type === "table") item.cells = b.cells.map((row) => row.map(printable));
+    if (b.media) item.media = clipFieldsOf(b.media, ["asset", "url", "name", "mime", "size", "width", "height", "ratio"]);
+    if (b.page) item.label = S.doc.pages[b.page]?.title;
+    if (b.db) {
+      item.label = S.doc.dbs[b.db]?.title;
+      item.view = b.views?.[0]?.id;
+    }
+    item.depth = clamp(depth - anchor.depth, 0, 8);
+    if (partial.has(item.columns)) {
+      delete item.columns;
+      delete item.side;
+      delete item.columnRatio;
+      delete item.columnCount;
+    }
+    blocks.push(item);
+  }
+  if (!blocks.length) return "";
+  return JSON.stringify({
+    v: 1,
+    ticket,
+    origin: typeof location !== "undefined" ? location.origin : "",
+    workspace: S.team?.info?.workspace?.id || "",
+    user: S.team?.info?.user?.id || "",
+    public: !!S.team?.public,
+    source: p.id,
+    private: !!S.store?.private,
+    blocks
+  });
+}
+function writeBlockClipboard(clip, p, tree, cut) {
+  lastOwnedCut = null;
+  clip.setData("text/plain", markdown(p, tree));
+  const assets = /* @__PURE__ */ new Set();
+  if (cut && ownsHistory(p)) {
+    for (const b of tree) if (b.media?.asset) assets.add(assetKey(p, b.media.asset));
+  }
+  const ticket = assets.size ? uid() : void 0;
+  const raw = serializeCopiedBlocks(p, tree, ticket);
+  if (!raw) return false;
+  try {
+    clip.setData(BLOCK_CLIP, raw);
+    if (!Array.from(clip.types || []).includes(BLOCK_CLIP) && clip.getData?.(BLOCK_CLIP) !== raw) return false;
+  } catch {
+    return false;
+  }
+  if (ticket) lastOwnedCut = { ticket, assets };
+  return true;
+}
+function readBlockClipboard(clip, p) {
+  if (!clip || !p) return null;
+  const raw = clip.getData?.(BLOCK_CLIP);
+  if (!raw) return null;
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!data || data.v !== 1 || !Array.isArray(data.blocks) || !data.blocks.length) return null;
+  const sameScope = data.origin === (typeof location !== "undefined" ? location.origin : "") && (data.workspace || "") === (S.team?.info?.workspace?.id || "") && (data.user || "") === (S.team?.info?.user?.id || "") && !!data.public === !!S.team?.public && !!data.private === !!S.store?.private;
+  const source = sameScope && typeof data.source === "string" && Object.hasOwn(S.doc.pages, data.source) ? S.doc.pages[data.source] : null;
+  const assets = new Set(source?.blocks.flatMap((b) => b.media?.asset ? [b.media.asset] : []));
+  const canUseAsset = (key) => sameScope && validAsset(key) && (!S.team || source && S.team.role(source) > 0 && (assets.has(key) || lastOwnedCut && data.ticket === lastOwnedCut.ticket && ownsHistory(source) && lastOwnedCut.assets.has(assetKey(source, key))));
+  let unavailable = false;
+  const usedIds = new Set((p.blocks || []).map((x) => x.id));
+  const nextId = () => {
+    let id = uid();
+    while (usedIds.has(id)) id = uid();
+    usedIds.add(id);
+    return id;
+  };
+  const colGroups = /* @__PURE__ */ new Map();
+  const out = [];
+  for (const rawBlock of data.blocks) {
+    if (!rawBlock || typeof rawBlock !== "object" || typeof rawBlock.type !== "string") continue;
+    const type = rawBlock.type;
+    const depth = clamp(Math.trunc(Number(rawBlock.depth)) || 0, 0, 8);
+    let next = null;
+    if (clipRichTypes.has(type)) {
+      const html = type === "code" ? textHTML(plain(rawBlock.html || "")) : copiedHTML(rawBlock.html, sameScope);
+      next = { id: nextId(), type, html, depth };
+      if (type === "text" && rawBlock.mediaCaption) next.mediaCaption = true;
+      if (type === "toggle") next.closed = !!rawBlock.closed;
+      if (type === "todo") next.checked = !!rawBlock.checked;
+      if (type === "callout") next.emoji = typeof rawBlock.emoji === "string" && rawBlock.emoji ? rawBlock.emoji.slice(0, 12) : "\u{1F4A1}";
+      if (type === "code") {
+        if (typeof rawBlock.language === "string" && rawBlock.language) next.language = rawBlock.language.slice(0, 40);
+        if (rawBlock.noWrap) next.noWrap = true;
+      }
+      if (colors.includes(rawBlock.color)) {
+        next.color = rawBlock.color;
+        if (rawBlock.bg) next.bg = true;
+      }
+    } else if (clipMediaTypes.has(type)) {
+      const src = rawBlock.media;
+      let media = null;
+      if (src && typeof src === "object") {
+        const m = {};
+        if (canUseAsset(src.asset)) m.asset = src.asset;
+        else if (!src.asset && typeof src.url === "string") {
+          const url = safeURL(src.url);
+          if (url && (type === "file" || url.startsWith("https:")) && !attachmentURL(url)) m.url = url;
+        }
+        if (m.asset || m.url) {
+          if (typeof src.name === "string") m.name = src.name.slice(0, 300);
+          if (typeof src.mime === "string") m.mime = src.mime.slice(0, 120);
+          if (Number.isFinite(src.size) && src.size >= 0) m.size = src.size;
+          if (Number.isFinite(src.width) && src.width > 0) m.width = src.width;
+          if (Number.isFinite(src.height) && src.height > 0) m.height = src.height;
+          if (Number.isFinite(src.ratio) && src.ratio > 0) m.ratio = src.ratio;
+          media = m;
+        }
+      }
+      if (!media) {
+        unavailable = true;
+        const label = rawBlock.caption || src?.name || L("\u9644\u4EF6\u4E0D\u53EF\u7528", "Attachment unavailable");
+        out.push({ id: nextId(), type: "text", html: textHTML(String(label)), depth });
+        continue;
+      }
+      next = { id: nextId(), type, html: "", depth, media };
+      if (typeof rawBlock.caption === "string" && rawBlock.caption) next.caption = rawBlock.caption;
+      if (Number.isFinite(+rawBlock.width) && +rawBlock.width > 0) next.width = clamp(+rawBlock.width, 12, 100);
+      if (["left", "center", "right"].includes(rawBlock.align)) next.align = rawBlock.align;
+      if (typeof rawBlock.alt === "string" && rawBlock.alt) next.alt = rawBlock.alt;
+      if (typeof rawBlock.href === "string") {
+        const href = safeURL(rawBlock.href);
+        if (href) next.href = href;
+      }
+    } else if (type === "divider" || type === "toc") {
+      next = { id: nextId(), type, html: "", depth };
+    } else if (type === "bookmark") {
+      const url = safeURL(rawBlock.url);
+      if (url) next = { id: nextId(), type, html: "", depth, url, name: typeof rawBlock.name === "string" && rawBlock.name ? rawBlock.name.slice(0, 300) : new URL(url).hostname };
+    } else if (type === "table") {
+      if (Array.isArray(rawBlock.cells) && rawBlock.cells.length && Array.isArray(rawBlock.widths) && rawBlock.widths.length) {
+        const cols = rawBlock.widths.length;
+        const cells = rawBlock.cells.filter((r) => Array.isArray(r) && r.length === cols).map((r) => r.map((v) => copiedHTML(v, sameScope)));
+        if (cells.length) {
+          next = { id: nextId(), type, html: "", depth, cells, widths: rawBlock.widths.map((w) => clamp(+w || 160, 60, 950)), header: !!rawBlock.header };
+          if (rawBlock.first) next.first = true;
+          if (Array.isArray(rawBlock.merges)) {
+            next.merges = rawBlock.merges.map((r) => ({ top: r?.top, left: r?.left, bottom: r?.bottom, right: r?.right }));
+            try {
+              spanIndex(next);
+            } catch {
+              delete next.merges;
+            }
+          }
+          for (const [key, tint] of Object.entries(rawBlock.cellColors || {})) {
+            if (!/^\d+:\d+$/.test(key)) continue;
+            const [y, x] = key.split(":").map(Number);
+            if (y >= cells.length || x >= cols) continue;
+            for (const name of ["fg", "bg"]) if (colors.includes(tint?.[name]))
+              ((next.cellColors ??= {})[key] ??= {})[name] = tint[name];
+          }
+        }
+      }
+    } else if ((type === "page" || type === "link") && sameScope && canEditStructure(p) && typeof rawBlock.page === "string" && Object.hasOwn(S.doc.pages, rawBlock.page)) {
+      next = { id: nextId(), type: "link", html: "", depth, page: rawBlock.page };
+    } else if (type === "database" && sameScope && canEditStructure(p) && typeof rawBlock.db === "string" && Object.hasOwn(S.doc.dbs, rawBlock.db) && (!S.team || S.team.info.dbRoles?.[rawBlock.db] >= 4 && !S.team.info.schemaLocked?.[rawBlock.db])) {
+      const original = source?.blocks.find((b) => b.db === rawBlock.db && b.views?.[0]?.id === (rawBlock.view || rawBlock.views?.[0]?.id));
+      const views = (original?.views?.length ? clone(original.views) : [newView()]).map((v) => ({ ...v, id: uid() }));
+      next = { id: nextId(), type: "database", html: "", depth, db: rawBlock.db, linked: true, views };
+    }
+    if (!next) {
+      unavailable = true;
+      next = { id: nextId(), type: "text", html: copiedHTML(rawBlock.html, sameScope) || textHTML(String(rawBlock.label || L("\u5185\u5BB9\u4E0D\u53EF\u7528", "Content unavailable"))), depth };
+    }
+    if (typeof rawBlock.columns === "string" && rawBlock.columns) {
+      let group = colGroups.get(rawBlock.columns);
+      if (!group) {
+        group = uid();
+        colGroups.set(rawBlock.columns, group);
+      }
+      next.columns = group;
+      next.side = clamp(Math.trunc(Number(rawBlock.side)) || 0, 0, 2);
+      if (rawBlock.columnCount === 2 || rawBlock.columnCount === 3) next.columnCount = rawBlock.columnCount;
+      if (Number.isFinite(rawBlock.columnRatio)) next.columnRatio = clamp(Number(rawBlock.columnRatio), 20, 80);
+    }
+    out.push(next);
+  }
+  if (!out.length) return null;
+  if (unavailable) toast(L("\u90E8\u5206\u5185\u5BB9\u65E0\u6CD5\u76F4\u63A5\u7C98\u8D34\uFF0C\u5DF2\u4FDD\u7559\u6587\u5B57\u8BF4\u660E", "Some items were pasted as text"));
+  normalizeColumnGroups(out);
+  for (const item of out) if (!item.columns) delete item.columnCount;
+  return out;
 }
 const protectedBlock = (b) => ["database", "page", "link"].includes(b.type);
 function canEditBlockTree(p, roots) {
@@ -255,7 +509,27 @@ function editSelection(e) {
     node(p, next)?.scrollIntoView({ block: "nearest" });
   }
 }
+function canCutTree(p, tree) {
+  const protectedRef = (b) => /data-bl-private=/i.test(b.html || "") || b.cells?.some((row) => row.some((cell) => /data-bl-private=/i.test(cell)));
+  const selected = new Set(tree);
+  const remains = S.team && !ownsHistory(p) ? new Set(p.blocks.filter((b) => !selected.has(b)).map((b) => b.media?.asset)) : null;
+  return tree.every((b) => {
+    if (b.upload || b.aiSpec || b.agentId || S.team && protectedRef(b)) return false;
+    if (clipMediaTypes.has(b.type)) {
+      const { asset, url } = b.media || {};
+      if (asset) return validAsset(asset) && (!remains || remains.has(asset));
+      const link = safeURL(url);
+      return !!link && !attachmentURL(link) && (b.type === "file" || link.startsWith("https:"));
+    }
+    if (b.type === "bookmark") return !!safeURL(b.url);
+    if (b.type === "link") return canEditStructure(p) && Object.hasOwn(S.doc.pages, b.page);
+    return clipRichTypes.has(b.type) || ["table", "divider", "toc"].includes(b.type);
+  });
+}
 function setupSelection() {
+  window.addEventListener("bl:end", () => {
+    lastOwnedCut = null;
+  });
   Object.assign(S, { selectBlocks, releaseBlocks: release, extendBlocks: extend, blockSelection: snapshot });
   document.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".block-toolbar,#pop,#dialog,.bl-pane,.pick-layer,.bl-floating-ai,.bl-draft-stage")) return;
@@ -276,8 +550,14 @@ function setupSelection() {
     const items = selection(p);
     if (!items.length || !e.clipboardData) return;
     stop(e);
-    e.clipboardData.setData("text/plain", markdown(p, blockTrees(p.blocks, items)));
-    if (event === "cut" && !p.locked) run(p, items, "delete");
+    const tree = blockTrees(p.blocks, items);
+    const cut = event === "cut" && !p.locked;
+    const remove = cut && canCutTree(p, tree);
+    const copied = writeBlockClipboard(e.clipboardData, p, tree, remove);
+    if (cut) {
+      if (!remove || !copied) return toast(L("\u90E8\u5206\u5185\u5BB9\u65E0\u6CD5\u5B8C\u6574\u526A\u5207\uFF0C\u5DF2\u4FDD\u7559\u539F\u533A\u5757", "Some items cannot be cut intact. The original blocks were kept."));
+      run(p, items, "delete");
+    }
   });
 }
 function blockHits(rows, x0, y0, x1, y1) {
@@ -311,9 +591,19 @@ function beginMarquee(e) {
   const localY = (sy) => sy - top + scroller.scrollTop;
   const anchor = y0 - top + base;
   function collect() {
+    const bodyRect = body.getBoundingClientRect();
     rows = $$(".block[data-bid]", body).flatMap((el) => {
       const r = el.getBoundingClientRect();
-      return r.height && r.width ? [{ el, id: el.dataset.bid, top: localY(r.top), bottom: localY(r.bottom), left: r.left, right: r.right }] : [];
+      if (!r.height || !r.width) return [];
+      const slot = el.closest(".column")?.getBoundingClientRect() || bodyRect;
+      return [{
+        el,
+        id: el.dataset.bid,
+        top: localY(r.top),
+        bottom: localY(r.bottom),
+        left: Math.min(r.left, slot.left),
+        right: Math.max(r.right, slot.right)
+      }];
     });
     dirty = false;
   }
@@ -399,7 +689,7 @@ function beginMarquee(e) {
     if (!apply || !doc.isConnected || !selected.length || S.doc.pages[p.id] !== p) return;
     const ids = selected.map((item) => item.id);
     const byId = new Map(p.blocks.map((item) => [item.id, item]));
-    const [a, b] = y < y0 ? [ids.at(-1), ids[0]] : [ids[0], ids.at(-1)];
+    const [a, b] = localY(y) < anchor ? [ids.at(-1), ids[0]] : [ids[0], ids.at(-1)];
     selectBlocks(p, byId.get(a), byId.get(b), ids);
   }
   cancelDrag = () => finish(false);
@@ -436,4 +726,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {blockHits, canEditBlockTree, removeBlocks, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockHits, canEditBlockTree, copiedHTML, readBlockClipboard, removeBlocks, selectBlocks, setupSelection}

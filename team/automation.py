@@ -9,7 +9,7 @@ from . import shared_agents
 from .access import Scope, account
 from .agents import Proposal, run_agent
 from .chat_trace import expire
-from .core import FULL, Problem, audit, dump, ident, load, need, now, text, uid
+from .core import FULL, Problem, audit, digest, dump, ident, load, need, now, text, uid
 from .portraits import RECIPE
 from .providers import gateway, reasoning_effort
 from .social import notify
@@ -40,7 +40,9 @@ def next_schedule(cfg, stamp):
         step = interval * 60000
         return when + ((stamp - when) // step + 1) * step
     zone = schedule_zone(cfg["timeZone"])
-    first = datetime.fromtimestamp(when / 1000, zone)
+    # A spring-forward gap may normalize 02:30 to 03:30 for one occurrence.
+    # Calculate later dates from the requested wall time, not that shifted run.
+    first = datetime.fromtimestamp(cfg.get("scheduleAnchor", when) / 1000, zone)
     today = datetime.fromtimestamp(stamp / 1000, zone)
     days = interval // 1440
     delta = max(0, (today.date() - first.date()).days // days)
@@ -80,16 +82,15 @@ def list_agents(db, u):
     return out
 
 
-def enqueue(db, key, stamp):
+def enqueue(db, key, stamp, *, coalesce=False):
+    if db.execute(
+        "SELECT 1 FROM jobs WHERE agent=? AND status IN ('queued','running')", (key,)
+    ).fetchone():
+        return coalesce
     recent = db.execute(
         "SELECT COUNT(*) FROM jobs WHERE agent=? AND created>?", (key, stamp - 3600000)
     ).fetchone()[0]
-    if (
-        recent >= 16
-        or db.execute(
-            "SELECT 1 FROM jobs WHERE agent=? AND status IN ('queued','running')", (key,)
-        ).fetchone()
-    ):
+    if recent >= 16:
         return False
     db.execute("INSERT INTO jobs VALUES(?,?,?,'queued','',NULL)", (uid(), key, stamp))
     return True
@@ -99,9 +100,41 @@ def manage(site, s, cmd, m):
     db, u = s.db, s.u
     need(u.member)
     key = m.get("id") or uid()
+    request = None
+    if cmd == "agent-save" and not m.get("id") and m.get("trigger") == "schedule" and "requestId" in m:
+        need(ident(m["requestId"]), "无效的任务创建标识", 422)
+        request = "schedule:" + m["requestId"]
+        fingerprint = digest(dump(dict(sorted(m.items()))))
+        receipt = db.execute(
+            "SELECT fingerprint,result FROM receipts WHERE uid=? AND request=?", (u.id, request)
+        ).fetchone()
+        if receipt:
+            need(receipt["fingerprint"] == fingerprint, "创建标识已用于其他任务，请重新打开任务列表", 409)
+            key = load(receipt["result"])["id"]
+            need(
+                db.execute("SELECT 1 FROM agents WHERE user=? AND id=?", (u.id, key)).fetchone(),
+                "该任务已删除，请重新创建",
+                409,
+            )
+            # Return the live list and original id. Never overwrite a later edit or pause.
+            cmd = "agents"
     if m.get("id"):
         r, old = available(db, u, key)
         need(r["user"] == u.id)
+        if cmd == "agent-save":
+            # A pickup changes next without changing version. A pause changes enabled.
+            for field, setting in (
+                ("expectedVersion", "version"),
+                ("expectedNext", "next"),
+                ("expectedEnabled", "enabled"),
+            ):
+                if field in m:
+                    current = old.get(setting)
+                    need(
+                        type(m[field]) is type(current) and m[field] == current,
+                        "任务已更新，请刷新后重新编辑",
+                        409,
+                    )
     if cmd in ("agent-run", "agent-delete", "agent-pause"):
         need(m.get("id"), "请指定代理", 422)
     if cmd == "agent-pause":
@@ -217,6 +250,19 @@ def manage(site, s, cmd, m):
                 cfg["weekdays"] = True
                 if datetime.fromtimestamp(schedule / 1000, tz).weekday() > 4:
                     cfg["next"] = next_schedule(cfg, schedule)
+        if trigger == "schedule" and m.get("id") and old["trigger"] == "schedule":
+            # An editor opened before pickup must not replay a consumed slot.
+            if enabled and schedule <= old.get("lastScheduled", 0):
+                raise Problem("该执行时间已处理，请刷新后重新设置", 409)
+            if (
+                "scheduleAnchor" in old
+                and cfg["next"] == old["next"]
+                and interval == old["interval"]
+                and cfg.get("timeZone") == old.get("timeZone")
+            ):
+                cfg["scheduleAnchor"] = old["scheduleAnchor"]
+            if "lastScheduled" in old:
+                cfg["lastScheduled"] = old["lastScheduled"]
         if enabled and trigger != "manual":
             need(
                 all(s.ai_ok(pid) for pid in pages) and all(s.ai_ok(s.dbs[did]["page"]) for did in dbs),
@@ -237,6 +283,13 @@ def manage(site, s, cmd, m):
             "INSERT OR REPLACE INTO agents VALUES(?,?,?,?,?)",
             (key, u.id, name, dump(cfg), max(now(), r["updated"] + 1) if m.get("id") else now()),
         )
+        if request:
+            db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (u.id, request, fingerprint, dump({"id": key})))
+            db.execute(
+                "DELETE FROM receipts WHERE uid=? AND request LIKE 'schedule:%' AND rowid NOT IN "
+                "(SELECT rowid FROM receipts WHERE uid=? AND request LIKE 'schedule:%' ORDER BY rowid DESC LIMIT 512)",
+                (u.id, u.id),
+            )
     if cmd == "agent-delete":
         db.execute("DELETE FROM agents WHERE user=? AND id=?", (u.id, key))
         db.execute("DELETE FROM jobs WHERE agent=?", (key,))
@@ -307,7 +360,12 @@ def pickup(site):
         for r in db.execute("SELECT * FROM agents"):
             cfg = load(r["settings"])
             if cfg["trigger"] == "schedule" and cfg["enabled"] and cfg["next"] <= stamp:
-                enqueue(db, r["id"], stamp)
+                # Keep an existing job coalesced, but leave a rate-limited time due.
+                if not enqueue(db, r["id"], stamp, coalesce=True):
+                    continue
+                cfg["lastScheduled"] = cfg["next"]
+                if cfg.get("timeZone") and cfg["interval"] in (1440, 10080):
+                    cfg.setdefault("scheduleAnchor", cfg["next"])
                 cfg["next"] = next_schedule(cfg, stamp)
                 db.execute("UPDATE agents SET settings=? WHERE id=?", (dump(cfg), r["id"]))
         job = db.execute("""SELECT j.id,j.agent,a.user,a.updated FROM jobs j JOIN agents a ON a.id=j.agent

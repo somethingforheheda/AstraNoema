@@ -1,7 +1,7 @@
 import {S,change,title,pageURL} from './state.js'
-import {column,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,dayKey,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty} from './model.js'
-import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,checkbox,item,line,label,note,pop,dismiss,pos,modal,modalHead,closeModal,tip,toast,fail,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu} from './ui.js'
-import {typeIcon,typeName,viewChange,propertySettings,chooseColumnType,aggOptions} from './properties.js'
+import {column,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,dayKey,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
+import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,checkbox,item,line,label,note,pop,dismiss,pos,modal,modalHead,closeModal,tip,toast,fail,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
+import {typeIcon,typeName,viewChange,recordChange,propertySettings,chooseColumnType,aggOptions} from './properties.js'
 import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters} from './view-filters.js'
 import {animateUI} from './motion.js'
 import {QuerySession} from './db-query.js'
@@ -875,24 +875,100 @@ function canLock(ctx){
   if(!S.team)return true
   return !S.team.public&&(S.team.info.dbRoles[db.id]??5)>=4&&!S.team.info.schemaLocked[db.id]
 }
+export function recordTemplate(db,id){
+  const p=S.doc.pages[id]
+  return p?.template&&p.db===db.id&&!trashed(S.doc,p)&&(!S.team||S.team.role(p)>0)?p:null
+}
+function templateSummary(db,p){
+  const parts=[]
+  for(const c of db.columns){
+    if(c.type==='title'||readOnly.includes(c.type))continue
+    const text=c.type==='check'?(p.props[c.id]?c.name:''):display(S.doc,p,c).trim()
+    if(text)parts.push(text.slice(0,24))
+    if(parts.length===2)break
+  }
+  if(parts.length)return parts.join(' · ')
+  for(const b of p.blocks||[]){
+    const text=stripHtmlToText(b.html||'').trim()||b.caption||b.media?.name||''
+    if(text)return text.slice(0,24)
+  }
+  return ''
+}
 export function newOptions(ctx,target){
+  ctx=currentView(ctx)
   const {db}=ctx,r=pos(target)
-  const templates=db.templates.map(id=>S.doc.pages[id]).filter(p=>p&&!p.trash)
-  const more=(p,t)=>pop(t,[
-    item('pen',L('编辑模板','Edit template'),()=>ctx.open(p)),
-    item('check',db.default===p.id?L('取消默认','Remove default'):L('设为默认','Set as default'),()=>viewChange(ctx,()=>db.default=db.default===p.id?'':p.id)),
-    item('duplicate',L('创建副本','Duplicate'),()=>viewChange(ctx,()=>copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy')}))),
-    item('trash',L('删除模板','Delete template'),()=>viewChange(ctx,()=>{trashPage(S.doc,p);if(db.default===p.id)db.default=''}),null,'danger')
-  ],{width:200,align:'right'})
+  const templates=db.templates.map(id=>recordTemplate(db,id)).filter(Boolean)
+  const titleCounts=new Map<string, number>()
+  for(const p of templates)titleCounts.set(title(p),(titleCounts.get(title(p))||0)+1)
+  const summaries=new Map<string, string>()
+  const summaryCounts=new Map<string, number>()
+  for(const p of templates){
+    const name=title(p)
+    if(titleCounts.get(name)<2)continue
+    const sum=templateSummary(db,p)
+    summaries.set(p.id,sum)
+    const key=name+'\0'+sum
+    summaryCounts.set(key,(summaryCounts.get(key)||0)+1)
+  }
+  const dupOrder=new Map<string, number>()
+  const manage=()=>{
+    const live=S.context(ctx.b.id)
+    if(live&&live.db===db&&live.p===ctx.p&&live.v===ctx.v&&!live.configLocked&&!live.locked&&!live.orderLocked&&
+      (!S.team||!S.team.public&&(S.team.info.dbRoles[db.id]??5)>=4))return live
+    toast(L('模板或权限已更新，请重新打开菜单','Templates or permissions changed. Reopen the menu.'))
+  }
+  const more=(p,t)=>{
+    const withTemplate=fn=>()=>{
+      const live=manage()
+      if(!live)return
+      if(!db.templates.includes(p.id)||recordTemplate(db,p.id)!==p)
+        return toast(L('模板已更新，请重新选择','Template changed. Choose it again.'))
+      fn(live)
+    }
+    pop(t,[
+      item('pen',L('编辑模板','Edit template'),withTemplate(live=>live.open(p))),
+      item('check',db.default===p.id?L('取消默认','Remove default'):L('设为默认','Set as default'),
+        withTemplate(live=>recordChange(live,null,true,()=>db.default=db.default===p.id?'':p.id))),
+      item('duplicate',L('创建副本','Duplicate'),withTemplate(live=>recordChange(live,null,true,
+        ()=>copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false})))),
+      !p.locked?item('trash',L('删除模板','Delete template'),withTemplate(live=>{
+        recordChange(live,p,true,()=>trashPage(S.doc,p))
+        if(p.trash&&S.peekId===p.id)S.closePeek?.()
+      }),null,'danger'):null
+    ],{width:200,align:'right'})
+  }
   pop(r,[label(L('新建记录','New page')),item('blank',L('空白页面','Empty page'),()=>ctx.add({template:null})),line(),
-    label(L('模板','Templates')),templates.map(p=>div('option-line',
-      item('page',title(p),()=>ctx.add({template:p}),p.id===db.default?L('默认','Default'):null),
-      !ctx.configLocked?ib('more',L('模板选项','Template options'),(e,t)=>more(p,t),'tiny',16):null)),
+    label(L('模板','Templates')),templates.map(p=>{
+      const name=title(p)
+      const duplicate=(titleCounts.get(name)||0)>1
+      const sum=summaries.get(p.id)||''
+      const key=name+'\0'+sum
+      let disambig=''
+      if(duplicate){
+        const ordinal=(dupOrder.get(name)||0)+1
+        dupOrder.set(name,ordinal)
+        disambig=sum&&summaryCounts.get(key)===1?sum:[sum,'#'+ordinal].filter(Boolean).join(' · ')
+      }
+      const meta=[disambig,p.id===db.default?L('默认','Default'):''].filter(Boolean).join(' · ')
+      const choose=item(pageIcon(p,16),name,()=>ctx.add({template:p.id}),meta||null)
+      choose.dataset.template=p.id
+      if(disambig){
+        choose.setAttribute('aria-label',name+' · '+disambig+(p.id===db.default?' · '+L('默认','Default'):''))
+        choose.dataset.tip=name+' · '+disambig
+      }
+      const actions=!ctx.configLocked?ib('more',L('模板选项','Template options'),(e,t)=>more(p,t),'tiny',16):null
+      if(actions)actions.dataset.template=p.id
+      const rowEl=div('option-line',choose,actions)
+      rowEl.dataset.template=p.id
+      return rowEl
+    }),
     !ctx.configLocked?item('plus',L('新建模板','New template'),()=>{
+      const live=manage()
+      if(!live)return
       let p
-      viewChange(ctx,()=>p=row(S.doc,db,'',{}, {template:true}))
-      ctx.open(p,{focus:true})
-    }):null],{width:265,sheet:true,align:'right'})
+      recordChange(live,null,true,()=>p=row(S.doc,db,'',{}, {template:true}))
+      if(p&&S.doc.pages[p.id]===p)live.open(p,{focus:true})
+    }):null],{width:280,sheet:true,align:'right'})
 }
 function selectView(ctx,view){
   pref.views[ctx.b.id]=view.id;preferences();S.cell=null;S.rows.delete(ctx.b.id)

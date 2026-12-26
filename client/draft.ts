@@ -459,6 +459,125 @@ export type Draft = {
   plan?: Data
 }
 
+export type PlanAction = 'approve' | 'discard' | 'undo'
+export type PlanRecord = {
+  busy?: PlanAction
+  status?: string
+  undoUntil?: number
+  rememberPage?: string
+  audience?: string
+  selected?: string[]
+  issue?: string
+}
+
+const PLAN_RANK: Record<string, number> = {
+  '': 0,
+  计划已过期: 1,
+  已执行: 2,
+  已放弃: 3,
+  已撤销: 4,
+}
+const planRecords = new Map<string, PlanRecord>()
+const planListeners = new Map<string, Set<() => void>>()
+
+function clearPlanStates() {
+  planRecords.clear()
+  planListeners.clear()
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('bl:end', clearPlanStates)
+  document.addEventListener('bl:clear-chat-drafts', clearPlanStates)
+}
+
+function planKey(id: string) {
+  return JSON.stringify([S.team?.info?.workspace?.id, S.team?.info?.user?.id, id])
+}
+
+function notifyPlan(key: string) {
+  const listeners = planListeners.get(key)
+  if (!listeners) return
+  for (const fn of [...listeners]) fn()
+}
+
+export function readPlanState(id?: string): PlanRecord | undefined {
+  return id ? planRecords.get(planKey(id)) : undefined
+}
+
+// The originating request can outlive its panel. Only its own live record
+// may finish an action, even after a reset and another request for the same ID.
+export function beginPlanAction(id: string, action: PlanAction) {
+  if (!id || S.team.ended) return
+  const key = planKey(id), team = S.team
+  const record = planRecords.get(key) || {}
+  if (record.busy) return
+  if (action === 'undo' ? record.status !== '已执行' : record.status && record.status !== '等待确认') return
+  const pending = { ...record, busy: action, issue: undefined }
+  planRecords.set(key, pending)
+  notifyPlan(key)
+  return () => S.team === team && !team.ended && key === planKey(id) && planRecords.get(key) === pending
+}
+
+export function finishPlanAction(id: string, patch: Partial<PlanRecord>) {
+  if (!id) return
+  const key = planKey(id)
+  const prev = planRecords.get(key) || {}
+  // A newer history response can arrive while the original receipt is in flight.
+  if (patch.status && (PLAN_RANK[prev.status || ''] || 0) > (PLAN_RANK[patch.status] || 0)) patch = {}
+  planRecords.set(key, { ...prev, ...patch, busy: undefined, issue: undefined })
+  notifyPlan(key)
+}
+
+export function failPlanAction(id: string, issue?: string) {
+  if (!id) return
+  const key = planKey(id)
+  const prev = planRecords.get(key) || {}
+  planRecords.set(key, { ...prev, busy: undefined, issue })
+  notifyPlan(key)
+}
+
+export function mergePlanState(plan?: Data) {
+  if (!plan?.id) return
+  const key = planKey(plan.id)
+  const saved = planRecords.get(key)
+  const incomingStatus = plan.status || ''
+  const savedStatus = saved?.status || ''
+  const incomingRank = PLAN_RANK[incomingStatus] ?? 0
+  const savedRank = PLAN_RANK[savedStatus] ?? 0
+  if (saved && savedRank > incomingRank) {
+    plan.status = saved.status
+    if (saved.undoUntil !== undefined) plan.undoUntil = saved.undoUntil
+    if (saved.status === '已执行' && plan.independent && saved.selected?.length) {
+      const keep = new Set(saved.selected)
+      const offered = new Set(plan.operations.map((op: Data) => op.record).filter(Boolean))
+      plan.operations = plan.operations.filter((op: Data) => keep.has(op.record))
+      plan.targets = (plan.targets || []).filter((t: Data) => !offered.has(t.id) || keep.has(t.id))
+    }
+  } else if (incomingRank > savedRank) {
+    const record = saved || {}
+    record.status = incomingStatus
+    record.undoUntil = plan.undoUntil ?? record.undoUntil
+    planRecords.set(key, record)
+    notifyPlan(key)
+  }
+}
+
+export function subscribePlan(id: string, fn: () => void, pane?: HTMLElement) {
+  if (!id) return () => {}
+  const key = planKey(id)
+  let set = planListeners.get(key)
+  if (!set) {
+    set = new Set()
+    planListeners.set(key, set)
+  }
+  set.add(fn)
+  const dispose = () => {
+    set?.delete(fn)
+    if (set && !set.size && planListeners.get(key) === set) planListeners.delete(key)
+  }
+  pane?.addEventListener('bl:closing', dispose, { once: true })
+  return dispose
+}
+
 export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Data) => void) {
   const main = document.querySelector<HTMLElement>('#main')!
   const isFull = () => pane.classList.contains('bl-chat-page')
@@ -469,7 +588,7 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
   const modes = new Map<string, number>()
   const footer = div('bl-draft-footer')
   let current: Draft | undefined
-  let dismissed: Draft | undefined
+  const dismissed = new WeakSet<Draft>()
   let frame = 0
   let returnFocus: HTMLElement | undefined
   const disabled = new Set<HTMLElement>()
@@ -483,7 +602,7 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
     (!isFull() && (matchMedia('(max-width:980px)').matches || pane.classList.contains('bl-floating')))
   const close = (instant = false) => {
     inline.clear()
-    dismissed = current
+    if (current) dismissed.add(current)
     cancelAnimationFrame(frame)
     frame = 0
     const detach = () => {
@@ -616,9 +735,17 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
   }
   function show(draft: Draft, manual = false) {
     if (!paneLive(pane) || !draft.operations.length) return
-    if (!manual && (dismissed === draft || (!isOpen() && single()))) return
+    const state = draft.plan?.status || draft.status
+    if (state === '已放弃' || state === '已撤销') {
+      if (current === draft) close(true)
+      return
+    }
+    // Late streaming chunks must not displace a preview the user just opened.
+    if (!manual && (dismissed.has(draft) || (!isOpen() && single()) ||
+      (current && current !== draft && (isOpen() || inline.active())))) return
     const pid = appendTarget(draft.operations)
     if (pid && draft.plan?.status === '已执行') {
+      if (current === draft) close(true)
       if (manual && !inline.saved(draft, true) && S.doc.pages[pid])
         visit(S.doc.pages[pid], { block: draft.operations[0].block })
       return
@@ -630,7 +757,7 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
       body.replaceChildren()
       current = draft
     }
-    if (manual) dismissed = undefined
+    if (manual) dismissed.delete(draft)
     if (pid && !isFull() && !single() && inline.show(draft, manual)) return
     inline.clear()
     place()
@@ -657,18 +784,43 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
   return {
     show,
     close,
+    dismiss: (draft: Draft) => {
+      dismissed.add(draft)
+      if (current === draft) close(true)
+    },
     isOpen: () => isOpen() || inline.active(),
     visit,
     settle: (draft: Draft) => {
+      if (!paneLive(pane)) return
+      if (current && current !== draft && (isOpen() || inline.active())) return
       const added = appendTarget(draft.operations)
       const present = inline.active(draft)
       if (current === draft) close(true)
       if (added) inline.saved(draft, !present)
     },
     update: (draft: Draft) => {
-      if (current === draft && (isOpen() || inline.active(draft))) show(draft)
+      if (!paneLive(pane)) return
+      if (current === draft && (isOpen() || inline.active(draft))) {
+        const state = draft.plan?.status || draft.status
+        if (state === '已放弃' || state === '已撤销') {
+          close(true)
+          return
+        }
+        if (appendTarget(draft.operations) && draft.plan?.status === '已执行') {
+          close(true)
+          return
+        }
+        if (isOpen() && (!appendTarget(draft.operations) || isFull() || single())) {
+          cancelAnimationFrame(frame)
+          frame = 0
+          render()
+          return
+        }
+        show(draft)
+      }
     },
     cancel: (draft: Draft) => {
+      if (!paneLive(pane)) return
       if (current === draft) close()
     },
   }

@@ -5,7 +5,7 @@ import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, 
 import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, colorList, linkPrompt, setupRich, typingMarks} from './rich.js'
 import {simpleTable, simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
-import {setupSelection, removeBlocks, canEditBlockTree} from './blocks.js'
+import {setupSelection, removeBlocks, canEditBlockTree, readBlockClipboard, copiedHTML} from './blocks.js'
 import {importedCaption} from './model.js'
 import {mediaBlock, mediaPicker, pickBlockMedia, previewNode, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {touchMove, moving, markEdge, animateUI, flashCopied} from './motion.js'
@@ -1161,9 +1161,57 @@ function pasteBlock(e, p, b, el) {
     insertMedia(p, p.blocks.indexOf(b), [...clip.files]);
     return;
   }
-  const text = clip.getData("text/plain") || "", html = clip.getData("text/html");
+  const text = clip.getData("text/plain") || "", pastedHTML = clip.getData("text/html");
+  const html = /data-bl-private=/i.test(pastedHTML) ? copiedHTML(pastedHTML, true) : pastedHTML;
   if (b.type === "code") {
     document.execCommand("insertText", false, text);
+    return;
+  }
+  const copied = readBlockClipboard(clip, p);
+  if (copied) {
+    const [before2, after2] = splitAt(el);
+    const toggle2 = b.type === "toggle";
+    const base = (b.depth || 0) + Number(toggle2 && !b.closed);
+    const retained = !toggle2 && !before2 && after2 ? after2 : before2;
+    const markers = (html2) => html2?.match(/data-bl-private=/gi)?.length || 0;
+    if (markers(b.html) !== markers(retained)) return toast(L("\u8BF7\u5728\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u540E\u7C98\u8D34", "Paste after the protected reference"));
+    const leafEmpty = !toggle2 && b.type === "text" && !before2 && !after2 && subtree(p, b).length === 1;
+    const keepGrid = leafEmpty && !b.columns && base === 0;
+    for (const x of copied) {
+      if (!keepGrid) {
+        delete x.columns;
+        delete x.side;
+        delete x.columnRatio;
+        delete x.columnCount;
+      }
+      x.depth = clamp(base + (x.depth || 0), 0, 8);
+      if (b.columns) {
+        x.columns = b.columns;
+        x.side = b.side;
+      }
+    }
+    const tail = after2 ? block("text", "", { html: after2, depth: base, ...b.columns ? { columns: b.columns, side: b.side } : {} }) : null;
+    change(title(p), () => {
+      const idx = p.blocks.indexOf(b);
+      if (idx < 0) return;
+      if (leafEmpty) {
+        p.blocks.splice(idx, 1, ...copied);
+      } else if (toggle2) {
+        b.html = before2;
+        const at = b.closed ? idx + subtree(p, b).length : idx + 1;
+        p.blocks.splice(at, 0, ...copied, ...tail ? [tail] : []);
+      } else if (!before2 && after2) {
+        b.html = after2;
+        p.blocks.splice(idx, 0, ...copied);
+      } else {
+        b.html = before2;
+        const at = idx + subtree(p, b).length;
+        p.blocks.splice(at, 0, ...copied, ...tail ? [tail] : []);
+      }
+      normalizeColumnGroups(p.blocks);
+    }, true, p);
+    const last2 = tail || copied.at(-1);
+    if (last2) focusBlock(p, last2, richTypes.includes(last2.type) ? tail ? 0 : "end" : 0);
     return;
   }
   let pastedTable;
@@ -1213,8 +1261,10 @@ function pasteBlock(e, p, b, el) {
         b.html = inlineMarkdown(heading.title);
       }, true, p, "", "page");
       focusBlock(p, b);
-    } else if (html) insertRich(html);
-    else if (!el.textContent && /^(#{1,3} |[-*] |>\s|```)/.test(text)) {
+    } else if (html) {
+      insertRich(html);
+      if (S.team && html.includes("data-bl-equation")) S.team.paintMath(el);
+    } else if (!el.textContent && /^(#{1,3} |[-*] |>\s|```|!\[[^\]]*\]\(https:\/\/)/.test(text)) {
       const entries = parseMarkdown(text);
       if (entries[0]) putBlock(p, b, entries[0], { replace: true });
     } else document.execCommand("insertText", false, text);
@@ -1879,11 +1929,46 @@ function setupEditor() {
   setupSelection();
   Object.assign(S, { convert, convertBlocks, turnBlocksType, moveBlocks, blockMenu, insertKind, putBlock, removeBlock, duplicateBlock, emoji, emojiPicker, comments, focusBlock, coverView, jumpTo, configureView, mobilePageActions, templates: templateGallery });
   document.addEventListener("paste", (e) => {
-    if (e.defaultPrevented || e.target.closest("input,textarea,[contenteditable],#dialog,#pop,.db-cell") || !e.clipboardData?.files?.length) return;
+    if (e.defaultPrevented || e.target.closest("input,textarea,[contenteditable],#dialog,#pop,.db-cell,.bl-pane,.bl-inline-writer")) return;
     const p = editing();
     if (!p || p.database || p.locked || S.cell) return;
+    if (e.clipboardData?.files?.length) {
+      stop(e);
+      insertMedia(p, p.blocks.length - 1, [...e.clipboardData.files]);
+      return;
+    }
+    const copied = readBlockClipboard(e.clipboardData, p);
+    if (!copied) return;
     stop(e);
-    insertMedia(p, p.blocks.length - 1, [...e.clipboardData.files]);
+    const picked = S.blockSelection?.();
+    const anchor = picked?.page === p.id && picked.ids?.length ? byId(p, picked.ids.at(-1)) : null;
+    S.releaseBlocks?.();
+    change(title(p), () => {
+      if (anchor && p.blocks.includes(anchor)) {
+        const idx = p.blocks.indexOf(anchor), after = blockSubtreeEnd(p.blocks, idx), depth = anchor.depth || 0;
+        if (depth || anchor.columns) {
+          for (const x of copied) {
+            delete x.columns;
+            delete x.side;
+            delete x.columnRatio;
+            delete x.columnCount;
+            x.depth = clamp(depth + (x.depth || 0), 0, 8);
+            if (anchor.columns) {
+              x.columns = anchor.columns;
+              x.side = anchor.side;
+            }
+          }
+        }
+        p.blocks.splice(after, 0, ...copied);
+      } else if (p.blocks.length === 1 && p.blocks[0].type === "text" && !plain(p.blocks[0].html) && !p.blocks[0].columns) {
+        p.blocks.splice(0, 1, ...copied);
+      } else {
+        p.blocks.push(...copied);
+      }
+      normalizeColumnGroups(p.blocks);
+    }, true, p);
+    const last = copied.at(-1);
+    if (last) focusBlock(p, last);
   });
 }
 export {bindCommandSearch, canInsertAt, chartTypeForQuery, columnPlacement, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, placeBlocks, renderBlocks, setupEditor, singleHeading, slashChoices}

@@ -598,10 +598,16 @@ function highlightText(source, q) {
   if (pos2 < text.length) parts.push(text.slice(pos2));
   return parts;
 }
+function hasPageAccess(p) {
+  if (!S.team) return true;
+  if (S.team.info.roles[p.id] != null) return S.team.role(p) > 0;
+  if (!S.base?.pages || Object.hasOwn(S.base.pages, p.id)) return false;
+  return !S.team.public || !!(p.db && S.team.info.dbRoles[p.db] >= 3);
+}
 function search(initial = "", opts = {}) {
   const headline = opts.title || (opts.library ? L("\u9875\u9762\u5E93", "Library") : L("\u641C\u7D22", "Search"));
-  const allowed = () => pages(S.doc).filter((p) => opts.allow ? opts.allow(p) : true);
-  let all = allowed(), rev = S.rev, edit = S.editSerial, sequence = 0, waiting = false, openWhenReady = 0;
+  const allowed = () => pages(S.doc).filter((p) => hasPageAccess(p) && (opts.allow ? opts.allow(p) : true));
+  let all = allowed(), rev = S.rev, edit = S.editSerial, access = S.team?.access || 0, sequence = 0, waiting = false, openWhenReady = 0, drawnKey = "";
   const box = input(initial, opts.title || L("\u641C\u7D22\u9875\u9762\u3001\u5185\u5BB9\u6216\u5FEB\u6377\u64CD\u4F5C\u2026", "Search pages, content or actions\u2026"), draw, { class: "search-box", autocomplete: "off" });
   const results = div("search-results");
   const askAI = S.team && !S.team.public && !opts.pick ? btn("bulb", "\u7528 AI \u67E5\u8BE2\u6240\u9009\u6765\u6E90", () => S.team.ai.chat(void 0, { prompt: box.value, search: true }), "item search-ai") : null;
@@ -627,8 +633,44 @@ function search(initial = "", opts = {}) {
     canCreate ? { ic: "trash", name: L("\u6253\u5F00\u56DE\u6536\u7AD9", "Open trash"), hint: "", keys: "\u56DE\u6536\u7AD9 \u5220\u9664 trash deleted restore", run: () => trashView() } : null,
     { ic: "help", name: L("\u952E\u76D8\u5FEB\u6377\u952E", "Keyboard shortcuts"), hint: "\u2318 \u21E7 /", keys: "\u5FEB\u6377\u952E \u5E2E\u52A9 shortcuts help keyboard", run: () => shortcutHelp() }
   ].filter(Boolean) : [];
-  const stale = () => rev !== S.rev || edit !== S.editSerial;
-  box.addEventListener("compositionstart", () => draw());
+  const stale = () => rev !== S.rev || edit !== S.editSerial || access !== (S.team?.access || 0);
+  function matchesKind(p, filter, favorites) {
+    if (filter === "all") return true;
+    if (filter === "row") return !!p.db;
+    if (filter === "notes") return !p.db;
+    if (filter === "db") return p.blocks.some((b) => b.type === "database");
+    return favorites ? favorites.has(p.id) : S.doc.favorites.includes(p.id);
+  }
+  function resolveHit(target) {
+    const live = Object.hasOwn(S.doc.pages, target.id) ? S.doc.pages[target.id] : null;
+    if (!live || !hasPageAccess(live)) {
+      toast(L("\u6CA1\u6709\u6B64\u9875\u6743\u9650\uFF0C\u6216\u9875\u9762\u5DF2\u88AB\u79FB\u9664", "Page is unavailable or access was revoked"));
+      draw(void 0, void 0, true);
+      return null;
+    }
+    if (trashed(S.doc, live)) {
+      toast(L("\u8BE5\u9875\u9762\u5DF2\u79FB\u5165\u56DE\u6536\u7AD9", "This page has been moved to trash"));
+      draw(void 0, void 0, true);
+      return null;
+    }
+    if (live.template || opts.allow && !opts.allow(live) || !matchesKind(live, kind.value)) {
+      toast(L("\u8BE5\u9875\u9762\u5DF2\u4E0D\u5728\u5F53\u524D\u8303\u56F4\u5185", "This page is no longer in the current scope"));
+      draw(void 0, void 0, true);
+      return null;
+    }
+    return live;
+  }
+  function pauseForComposition() {
+    sequence++;
+    waiting = false;
+    openWhenReady = 0;
+    drawnKey = "";
+    S.team?.searchIndex?.cancel?.();
+    results.setAttribute("aria-busy", "false");
+    results.replaceChildren();
+    askAI?.classList.remove("current");
+  }
+  box.addEventListener("compositionstart", pauseForComposition);
   box.addEventListener("compositionend", () => draw());
   box.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || isComposingInput(box)) return;
@@ -653,29 +695,33 @@ function search(initial = "", opts = {}) {
       openWhenReady = sequence;
     }
   });
-  function draw(_value, event) {
+  function draw(_value, event, force = false) {
+    if (event?.isComposing || isComposingInput(box)) {
+      pauseForComposition();
+      return;
+    }
+    const nextKey = [box.value, kind.value, sort.value, S.rev, S.editSerial, S.team?.access || 0].join("\0");
+    if (!force && event?.type === "input" && nextKey === drawnKey && !stale()) return;
+    drawnKey = nextKey;
     const id = ++sequence;
     waiting = false;
+    openWhenReady = 0;
     askAI?.classList.remove("current");
     $(".current", results)?.classList.remove("current");
-    if (event?.isComposing || isComposingInput(box)) return;
     results.scrollTop = 0;
-    if (stale()) {
+    if (force || stale()) {
       all = allowed();
       rev = S.rev;
       edit = S.editSerial;
+      access = S.team?.access || 0;
       textById.clear();
     }
     const rawQ = box.value.trim(), q = searchTerm(rawQ);
+    if (!q) S.team?.searchIndex?.cancel?.();
     const work = q && S.team?.searchIndex?.find(q);
     const filter = kind.value;
     const favorites = filter === "fav" ? new Set(S.doc.favorites) : null;
-    const candidates = filter === "all" ? all : all.filter((p) => {
-      if (filter === "row") return !!p.db;
-      if (filter === "notes") return !p.db;
-      if (filter === "db") return p.blocks.some((b) => b.type === "database");
-      return !favorites || favorites.has(p.id);
-    });
+    const candidates = filter === "all" ? all : all.filter((p) => matchesKind(p, filter, favorites));
     const batch = searchBatch(candidates, q, order, sort.value);
     const { matches } = batch;
     let count = 0, limit = 80;
@@ -707,18 +753,24 @@ function search(initial = "", opts = {}) {
           const s = textById.get(p.id) ?? contents(p);
           detail = (at > 20 ? "\u2026" : "") + s.slice(Math.max(0, at - 20), at + 80);
         }
-        const trail = detail ? "" : ancestors(S.doc, p.id).slice(0, -1).map(title).join(" / ");
+        const trailParts = ancestors(S.doc, p.id).slice(0, -1).filter(hasPageAccess).map(title);
+        if (p.db && S.doc.dbs[p.db]) trailParts.push(S.doc.dbs[p.db].title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database"));
+        const trail = trailParts.join(" / ");
+        const highlighted = detail ? highlightText(detail, q) : null;
+        const sub = detail ? trail ? [trail, " \xB7 ", highlighted] : highlighted : trail || workspaceName(S.doc);
         const row = item(
           pageIcon(p, 20),
-          div("grow", div("truncate result-name", highlightText(title(p), q)), div("truncate result-sub", detail ? highlightText(detail, q) : trail || workspaceName(S.doc))),
+          div("grow", div("truncate result-name", highlightText(title(p), q)), div("truncate result-sub", sub)),
           (e) => {
+            const live = resolveHit(p);
+            if (!live) return;
             if (!opts.pick && (e.ctrlKey || e.metaKey)) {
-              window.open(pageURL(p), "_blank", "noopener");
+              window.open(pageURL(live), "_blank", "noopener");
               return;
             }
             closeModal();
-            if (opts.pick) opts.pick(p);
-            else S.navigate(p);
+            if (opts.pick) opts.pick(live);
+            else S.navigate(live);
           },
           prettyTime(p.updated),
           "search-item"
@@ -752,13 +804,13 @@ function search(initial = "", opts = {}) {
           }, a.hint || null, "search-action"));
         }
       }
+      if (!matches.length && !matchedActions.length && !(opts.root && !q)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
       if (!opts.pick && q && canCreate && !batch.exact) {
         results.append(item("plus", L("\u65B0\u5EFA\u9875\u9762\u300C" + rawQ + "\u300D", 'Create page "' + rawQ + '"'), () => {
           closeModal();
           newNote(null, false, "", rawQ);
         }, L("\u65B0\u9875\u9762", "New"), "search-create"));
       }
-      if (!matches.length && !matchedActions.length && !opts.root && !(q && canCreate && !opts.pick)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
       if (initial2) activateFirst();
       if (openWhenReady === id) $(".search-item.current", results)?.click();
     }
@@ -767,11 +819,11 @@ function search(initial = "", opts = {}) {
     results.setAttribute("aria-busy", "true");
     appendRows();
     activateFirst();
-    const busy = label(L("\u6B63\u5728\u641C\u7D22\u6B63\u6587\u2026", "Searching content\u2026"));
+    const busy = div("menu-label search-busy", L("\u6B63\u5728\u641C\u7D22\u6B63\u6587\u2026", "Searching content\u2026"));
     results.append(busy);
     void work.then((hits) => {
       if (id !== sequence || !box.isConnected || S.team?.ended || searchTerm(box.value) !== q) return;
-      if (stale()) return draw();
+      if (stale()) return draw(void 0, void 0, true);
       busy.remove();
       finish(hits);
     });
@@ -783,7 +835,12 @@ function search(initial = "", opts = {}) {
     askAI,
     results,
     div("search-footer", span("", L("\u2191\u2193 \u9009\u62E9\u3000\u21B5 \u6253\u5F00\u3000Esc \u5173\u95ED", "\u2191\u2193 Select\u3000\u21B5 Open\u3000Esc Close")), grow(), icon("page", 15), workspaceName(S.doc))
-  ], { cls: "search-modal", width: 680, arrows: true, focus: box, title: headline });
+  ], { cls: "search-modal", width: 680, arrows: true, focus: box, title: headline, close: () => {
+    sequence++;
+    waiting = false;
+    openWhenReady = 0;
+    S.team?.searchIndex?.cancel?.();
+  } });
 }
 let toggledTree = null;
 let activeChildIndex = null;
@@ -1437,4 +1494,4 @@ function setupNav() {
   document.addEventListener("ink:status", updateStatus);
   matchMedia("(max-width:760px)").addEventListener("change", () => sidebarClosed(small() || pref.collapsed, true));
 }
-export {appendSidebarPages, canPlacePage, markSectionToggle, pageDropMode, recordVisit, renderBar, renderSidebar, revealSidebarPage, search, searchBatch, searchTerm, setupNav, sidebarClosed, sidebarRange, sidebarShift, sidebarStructureKey, syncSidebarActive, syncWindowTitle, topActions, trash}
+export {appendSidebarPages, canPlacePage, hasPageAccess, markSectionToggle, pageDropMode, recordVisit, renderBar, renderSidebar, revealSidebarPage, search, searchBatch, searchTerm, setupNav, sidebarClosed, sidebarRange, sidebarShift, sidebarStructureKey, syncSidebarActive, syncWindowTitle, topActions, trash}

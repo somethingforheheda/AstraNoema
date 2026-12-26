@@ -4,7 +4,7 @@ import {$,$$,h,div,span,grow,append,btn,ib,icon,input,field,select,toggle,label,
 import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,colorList,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable,simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
-import {setupSelection,removeBlocks,canEditBlockTree} from './blocks.js'
+import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML} from './blocks.js'
 import {importedCaption} from './model.js'
 import {mediaBlock,mediaPicker,pickBlockMedia,previewNode,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 
@@ -987,8 +987,49 @@ function pasteBlock(e,p,b,el){
   stop(e)
   const clip=e.clipboardData
   if(clip.files?.length){insertMedia(p,p.blocks.indexOf(b),[...clip.files]);return}
-  const text=clip.getData('text/plain')||'',html=clip.getData('text/html')
+  const text=clip.getData('text/plain')||'',pastedHTML=clip.getData('text/html')
+  const html=/data-bl-private=/i.test(pastedHTML)?copiedHTML(pastedHTML,true):pastedHTML
   if(b.type==='code'){document.execCommand('insertText',false,text);return}
+  const copied=readBlockClipboard(clip,p)
+  if(copied){
+    const [before,after]=splitAt(el)
+    const toggle=b.type==='toggle'
+    const base=(b.depth||0)+Number(toggle&&!b.closed)
+    // A protected reference must stay with its original block ID on save.
+    const retained=!toggle&&!before&&after?after:before
+    const markers=html=>html?.match(/data-bl-private=/gi)?.length||0
+    if(markers(b.html)!==markers(retained))return toast(L('请在受保护的引用后粘贴','Paste after the protected reference'))
+    const leafEmpty=!toggle&&b.type==='text'&&!before&&!after&&subtree(p,b).length===1
+    const keepGrid=leafEmpty&&!b.columns&&base===0
+    for(const x of copied){
+      if(!keepGrid){delete x.columns;delete x.side;delete x.columnRatio;delete x.columnCount}
+      x.depth=clamp(base+(x.depth||0),0,8)
+      if(b.columns){x.columns=b.columns;x.side=b.side}
+    }
+    const tail=after?block('text','',{html:after,depth:base,...(b.columns?{columns:b.columns,side:b.side}:{})}):null
+    change(title(p),()=>{
+      const idx=p.blocks.indexOf(b)
+      if(idx<0)return
+      if(leafEmpty){
+        p.blocks.splice(idx,1,...copied)
+      }else if(toggle){
+        b.html=before
+        const at=b.closed?idx+subtree(p,b).length:idx+1
+        p.blocks.splice(at,0,...copied,...(tail?[tail]:[]))
+      }else if(!before&&after){
+        b.html=after
+        p.blocks.splice(idx,0,...copied)
+      }else{
+        b.html=before
+        const at=idx+subtree(p,b).length
+        p.blocks.splice(at,0,...copied,...(tail?[tail]:[]))
+      }
+      normalizeColumnGroups(p.blocks)
+    },true,p)
+    const last=tail||copied.at(-1)
+    if(last)focusBlock(p,last,richTypes.includes(last.type)?(tail?0:'end'):0)
+    return
+  }
   let pastedTable
   if(!el.textContent&&text.includes('\t')&&(text.includes('\n')||/<table[\s>]/i.test(html))){
     try{
@@ -1027,8 +1068,8 @@ function pasteBlock(e,p,b,el){
     if(heading&&(!html||cleanHTML(html)===textHTML(text))){
       change(title(p),()=>{b.type=heading.type;b.html=inlineMarkdown(heading.title)},true,p,'','page')
       focusBlock(p,b)
-    }else if(html)insertRich(html)
-    else if(!el.textContent&&/^(#{1,3} |[-*] |>\s|```)/.test(text)){
+    }else if(html){insertRich(html);if(S.team&&html.includes('data-bl-equation'))S.team.paintMath(el)}
+    else if(!el.textContent&&/^(#{1,3} |[-*] |>\s|```|!\[[^\]]*\]\(https:\/\/)/.test(text)){
       const entries=parseMarkdown(text)
       if(entries[0])putBlock(p,b,entries[0],{replace:true})
     }else document.execCommand('insertText',false,text)
@@ -1505,9 +1546,35 @@ export function setupEditor(){
   setupSelection()
   Object.assign(S,{convert,convertBlocks,turnBlocksType,moveBlocks,blockMenu,insertKind,putBlock,removeBlock,duplicateBlock,emoji,emojiPicker,comments,focusBlock,coverView,jumpTo,configureView,mobilePageActions,templates:templateGallery})
   document.addEventListener('paste',e=>{
-    if(e.defaultPrevented||(e.target as any).closest('input,textarea,[contenteditable],#dialog,#pop,.db-cell')||!e.clipboardData?.files?.length)return
+    if(e.defaultPrevented||(e.target as any).closest('input,textarea,[contenteditable],#dialog,#pop,.db-cell,.bl-pane,.bl-inline-writer'))return
     const p=editing()
     if(!p||p.database||p.locked||S.cell)return
-    stop(e);insertMedia(p,p.blocks.length-1,[...e.clipboardData.files])
+    if(e.clipboardData?.files?.length){stop(e);insertMedia(p,p.blocks.length-1,[...e.clipboardData.files]);return}
+    const copied=readBlockClipboard(e.clipboardData,p)
+    if(!copied)return
+    stop(e)
+    const picked=S.blockSelection?.()
+    const anchor=picked?.page===p.id&&picked.ids?.length?byId(p,picked.ids.at(-1)):null
+    S.releaseBlocks?.()
+    change(title(p),()=>{
+      if(anchor&&p.blocks.includes(anchor)){
+        const idx=p.blocks.indexOf(anchor),after=blockSubtreeEnd(p.blocks,idx),depth=anchor.depth||0
+        if(depth||anchor.columns){
+          for(const x of copied){
+            delete x.columns;delete x.side;delete x.columnRatio;delete x.columnCount
+            x.depth=clamp(depth+(x.depth||0),0,8)
+            if(anchor.columns){x.columns=anchor.columns;x.side=anchor.side}
+          }
+        }
+        p.blocks.splice(after,0,...copied)
+      }else if(p.blocks.length===1&&p.blocks[0].type==='text'&&!plain(p.blocks[0].html)&&!p.blocks[0].columns){
+        p.blocks.splice(0,1,...copied)
+      }else{
+        p.blocks.push(...copied)
+      }
+      normalizeColumnGroups(p.blocks)
+    },true,p)
+    const last=copied.at(-1)
+    if(last)focusBlock(p,last)
   })
 }

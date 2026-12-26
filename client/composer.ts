@@ -1,6 +1,6 @@
 import { S, title } from '../public/state.js'
 import { h, div, span, icon, pop, dismiss, stop, toast, pref } from '../public/ui.js'
-import { pages } from '../public/model.js'
+import { ancestors, pages } from '../public/model.js'
 import { availableSource } from './ai-sources'
 import type { Data } from './net'
 import { sub } from './widgets'
@@ -14,6 +14,7 @@ type PromptField = HTMLDivElement & {
   restore: (parts: Parts) => void
   capture: () => () => void
   insertMention: () => void
+  syncRefs: () => void
   atEnd: () => void
   appendText: (value: string) => void
   replaceLead: (old: string, next: string) => void
@@ -26,9 +27,41 @@ export function pageQuery(text: string) {
   return match ? { length: match[1].length, term: match[2].trim().toLocaleLowerCase() } : null
 }
 
+function pageTrail(p: Data) {
+  const chain = ancestors(S.doc, p.id).slice(0, -1).map(title)
+  const dbName = p.db ? S.doc.dbs?.[p.db]?.title : ''
+  if (dbName && chain.at(-1) !== dbName) chain.push(dbName)
+  return chain.join(' / ')
+}
+
+// Resolve even identical sibling paths without consulting blocked pages.
+// The mention picker only computes paths for its visible results.
+export function sourceHints(items: Data[], showPath = false) {
+  const counts = new Map<string, number>()
+  const first = new Map<string, string>()
+  const hints = new Map<string, string>()
+  for (const p of items) counts.set(title(p), (counts.get(title(p)) || 0) + 1)
+  for (const p of items) {
+    const name = title(p), duplicate = counts.get(name)! > 1
+    if (!showPath && !duplicate) continue
+    const path = pageTrail(p) || (duplicate ? '顶层' : '')
+    const key = JSON.stringify([name, path])
+    const previous = first.get(key)
+    if (previous) hints.set(previous, path + ' · ' + previous)
+    else first.set(key, p.id)
+    hints.set(p.id, previous ? path + ' · ' + p.id : path)
+  }
+  return hints
+}
+
 // Only elements created from this session's page picker can authorize a
 // reference. Plain text, pasted DOM and similar-looking strings cannot.
-export function promptField(value: string, placeholder: string, visit: (p: Data) => void) {
+export function promptField(
+  value: string,
+  placeholder: string,
+  visit: (p: Data) => void,
+  allow: (p: Data) => boolean = availableSource,
+) {
   const field = h('div', {
     class: 'input bl-area bl-prompt',
     role: 'textbox',
@@ -76,7 +109,33 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
       }
     }
   }
+  function syncToken(node: HTMLElement, ref: Ref) {
+    const p = S.doc?.pages?.[ref.id]
+    if (!p || !allow(p)) return ref
+    const name = title(p)
+    const trail = pageTrail(p)
+    const aria = '打开引用 · ' + (trail ? name + ' · ' + trail : name)
+    const tip = '在左侧打开「' + (trail ? trail + ' / ' + name : name) + '」'
+    if (ref.name !== name) {
+      ref.name = name
+      const label = node.querySelector('.bl-ref-name')
+      if (label) label.textContent = name
+    }
+    if (node.getAttribute('aria-label') !== aria) node.setAttribute('aria-label', aria)
+    if (node.dataset.tip !== tip) node.dataset.tip = tip
+    return ref
+  }
+  function syncRefs() {
+    for (const node of field.querySelectorAll<HTMLElement>('.bl-page-ref')) {
+      const ref = tokens.get(node)
+      if (ref) syncToken(node, ref)
+    }
+  }
   function token(ref: Ref) {
+    const live = S.doc?.pages?.[ref.id]
+    const allowed = live && allow(live)
+    if (allowed) ref.name = title(live)
+    const trail = allowed ? pageTrail(live) : ''
     const node = h(
       'span',
       {
@@ -84,8 +143,8 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
         contenteditable: 'false',
         role: 'link',
         tabindex: 0,
-        'aria-label': '打开引用 · ' + ref.name,
-        'data-tip': '在左侧打开「' + ref.name + '」',
+        'aria-label': '打开引用 · ' + (trail ? ref.name + ' · ' + trail : ref.name),
+        'data-tip': '在左侧打开「' + (trail ? trail + ' / ' + ref.name : ref.name) + '」',
       },
       icon('pageRef', 16),
       span('bl-ref-name', ref.name),
@@ -93,7 +152,7 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
     tokens.set(node, ref)
     const open = () => {
       const p = S.doc.pages[ref.id]
-      if (!p || p.trash) return toast('此引用已不可用')
+      if (!p || !allow(p)) return toast('此引用已不可用')
       close()
       visit(p)
     }
@@ -122,6 +181,7 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
     function visitNode(node: Node) {
       const ref = tokens.get(node)
       if (ref) {
+        if (node instanceof HTMLElement) syncToken(node, ref)
         out.push(ref)
         return
       }
@@ -187,7 +247,7 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
   }
   function choose(range: Range, p: Data) {
     if (field.disabled || !field.isConnected || !field.contains(range.commonAncestorContainer)) return close()
-    if (!availableSource(p)) {
+    if (!allow(p)) {
       close()
       return toast('此页不允许引用')
     }
@@ -229,7 +289,7 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
     range.setStart(first, sel.anchorOffset - query.length)
     const recent = new Map<string, number>((pref.recent || []).map((id: string, i: number) => [id, i]))
     const ranked = (pages(S.doc) as Data[])
-      .filter((p) => availableSource(p))
+      .filter((p) => allow(p))
       .map((p) => ({
         p,
         name: title(p),
@@ -238,11 +298,15 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
       }))
       .filter((item) => item.pos !== -1)
       .sort((a, b) => a.pos - b.pos || a.recent - b.recent)
+    const visible = ranked.slice(0, 50)
+    const hints = sourceHints(visible.map(({ p }) => p), true)
     const list = div('bl-options')
     const header = div('menu-label', query.term ? '引用页面' : '最近与其他页面')
     index = 0
     field.removeAttribute('aria-activedescendant')
-    choices = ranked.slice(0, 50).map(({ p, name }, i) => {
+    choices = visible.map(({ p, name }, i) => {
+      const hint = hints.get(p.id)
+      const label = hint ? name + ' · ' + hint : name
       const control = h(
         'button',
         {
@@ -251,11 +315,12 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
           role: 'option',
           tabindex: -1,
           id: 'bl-ref-choice-' + i,
-          'aria-label': name,
+          'aria-label': label,
           'aria-selected': 'false',
         },
         p.icon ? span('bl-ref-icon', p.icon) : icon('page', 17),
         span('truncate', name),
+        hint ? span('meta truncate', hint) : null,
       )
       control.onmousedown = (e: MouseEvent) => e.preventDefault()
       control.onclick = (e: MouseEvent) => {
@@ -351,11 +416,25 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
     const type = (e as InputEvent).inputType
     if (type?.startsWith('format') || type === 'insertFromDrop') e.preventDefault()
   })
-  field.insertMention = () => {
-    field.focus({ preventScroll: true })
-    atEnd()
-    insertText((field.value && !/\s$/.test(field.value) ? ' ' : '') + '@')
+  function textBeforeCaret() {
+    const sel = getSelection()
+    if (!sel?.rangeCount || !field.contains(sel.anchorNode)) return ''
+    const range = sel.getRangeAt(0)
+    if (range.startContainer.nodeType === Node.TEXT_NODE) {
+      return (range.startContainer.textContent || '').slice(0, range.startOffset)
+    }
+    const prev = range.startContainer.childNodes[range.startOffset - 1]
+    return prev?.textContent || ''
   }
+  field.insertMention = () => {
+    const sel = getSelection()
+    const hadSelection = !!sel?.rangeCount && field.contains(sel.anchorNode) && field.contains(sel.focusNode)
+    field.focus({ preventScroll: true })
+    if (!hadSelection || !field.contains(getSelection()?.anchorNode || null)) atEnd()
+    const before = textBeforeCaret()
+    insertText((before && !/\s$/.test(before) ? ' ' : '') + '@')
+  }
+  field.syncRefs = syncRefs
   field.atEnd = atEnd
   field.capture = capture
   field.snapshot = snapshot

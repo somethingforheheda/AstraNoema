@@ -74,9 +74,12 @@ export function createDB(doc: any, page: any, title: any = '新数据库', colum
   doc.dbs[db.id]=db
   return block('database','',{db:db.id,views})
 }
+function statusDefaults(db,props){
+  for(const c of db.columns)if(c.type==='status'&&props[c.id]==null&&c.options.length)props[c.id]=c.options[0].name
+}
 export function row(doc: any, db: any, title: any = '', props: any = {}, extra: any = {}): any {
   const p=newPage(title,db.page,{db:db.id,props, ...extra})
-  for(const c of db.columns)if(c.type==='status'&&props[c.id]==null&&c.options.length)props[c.id]=c.options[0].name
+  statusDefaults(db,props)
   if(p.template)db.templates.push(p.id)
   else {p.num=++db.seq;db.order.push(p.id)}
   doc.pages[p.id]=p
@@ -624,7 +627,13 @@ export function trashPage(doc: NotebookDoc, p: any){
     if(index>=0){p.removedAt=index;p.removedSlot=removedSlot(blocks,index)}
   }
   p.trash=Date.now()
-  if(p.db)invalidateDB(doc.dbs[p.db],doc)
+  if(p.db){
+    const db=doc.dbs[p.db]
+    if(db){
+      if(p.template&&db.default===p.id)db.default=''
+      invalidateDB(db,doc)
+    }
+  }
   for(const db of Object.values(doc.dbs))if(db.page===p.id||db.subitems)invalidateDB(db,doc)
 }
 export function blockingDatabase(doc,p){
@@ -692,7 +701,10 @@ export function purgePage(doc: NotebookDoc, p: any, seen: any = new Set()): void
   seen.add(p.id)
   for(const child of Object.values(doc.pages))if(child.parent===p.id)purgePage(doc,child,seen)
   const db=doc.dbs[p.db]
-  if(db)for(const k of ['templates','order'])db[k]=db[k].filter(id=>id!==p.id)
+  if(db){
+    for(const k of ['templates','order'])db[k]=db[k].filter(id=>id!==p.id)
+    if(db.default===p.id)db.default=''
+  }
   for(const db of Object.values(doc.dbs))if(db.page===p.id)delete doc.dbs[db.id]
   for(const other of Object.values(doc.pages)){
     other.blocks=other.blocks.filter(b=>!(b.type==='page'&&b.page===p.id))
@@ -720,11 +732,12 @@ export function purgeDatabase(doc: NotebookDoc, db: any): void {
 }
 // Copy one graph per action so references between multiple selected roots,
 // views, records and their children resolve within the same copy.
-function copyGraph(doc: NotebookDoc, withChildren: boolean){
+function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false){
   const mapping=new Map(),dbmap=new Map(),copiedDbs=new Set(),made=[]
   function copy(original,override){
     const p={...clone(original),id:uid(),updated:Date.now(),created:Date.now(),...override}
     delete p.trash
+    if(fromTemplate)delete p.comments
     made.push(p);mapping.set(original.id,p.id);doc.pages[p.id]=p
     if(p.db){
       const db=doc.dbs[p.db]
@@ -820,7 +833,7 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean){
   return {copy,copyContents,remap,finish}
 }
 export function copyPage(doc: NotebookDoc, source: any, extra: any = {}, withChildren: any = true): any {
-  const graph=copyGraph(doc,withChildren)
+  const graph=copyGraph(doc,withChildren,!!source.template)
   const result=graph.copy(source,extra)
   graph.finish()
   return result
@@ -1237,21 +1250,69 @@ export function groupValue(doc,c,key){
   if(c.type==='multi'||c.type==='person')return key?[String(key)]:[]
   return parseCell(doc,c,key,{add:false})
 }
-export function seedForView(doc: any, db: any, v: any, group?: any, day?: any): any {
-  const props={}
-  function initial(group){
-    const list=group.logic==='or'?group.filters.slice(0,1):group.filters
-    return list.flatMap(f=>f.filters?initial(f):[f])
+export function seedForView(doc: any, db: any, v: any, group?: any, day?: any, baseProps?: any, title=''): any {
+  const hasBase=baseProps!=null
+  const props=hasBase?clone(baseProps):{}
+  if(hasBase)statusDefaults(db,props)
+  const cand={id:'',db:db.id,title,props}
+  const clearVal=(c: any)=>['multi','relation','file','person'].includes(c.type)?[]:c.type==='check'?false:''
+  const excludedByCol=new Map<string, Set<string>>()
+  const matchesNode=(node: any): boolean => {
+    if(node.filters){
+      return node.logic==='or'?node.filters.some(matchesNode):node.filters.every(matchesNode)
+    }
+    const c=column(db,node.col)
+    return !!c&&!readOnly.includes(c.type)&&matches(doc,cand,c,node)
   }
-  for(const f of initial({logic:v.logic,filters:activeFilters(v.filters)})){
-    const c=column(db,f.col)
-    if(!c||readOnly.includes(c.type)||c.type==='title')continue
-    if(f.op==='checked')props[c.id]=true
-    if(f.op==='eq'||f.op==='contains'&&['multi','relation','person'].includes(c.type)){
-      const parsed=Array.isArray(f.value)&&(c.type==='person'||c.type==='multi')
-        ?f.value.filter(Boolean)
-        :groupValue(doc,c,c.type==='date'?relativeDay(f.value):f.value)
-      props[c.id]=Array.isArray(parsed)?[...new Set([...(props[c.id]||[]),...parsed])]:parsed
+  function applyNode(node: any){
+    if(node.filters){
+      if(node.logic==='or'){
+        if(hasBase&&matchesNode(node))return
+        if(node.filters[0])applyNode(node.filters[0])
+        return
+      }
+      for(const child of node.filters)applyNode(child)
+      return
+    }
+    const c=column(db,node.col)
+    if(!c||readOnly.includes(c.type)||c.type==='title')return
+    if(node.op==='checked'){props[c.id]=true;return}
+    if(node.op==='unchecked'){
+      if(!hasBase||props[c.id])props[c.id]=false
+      return
+    }
+    if(node.op==='empty'){
+      if(!hasBase||!empty(props[c.id])||c.type==='status')props[c.id]=clearVal(c)
+      return
+    }
+    if(node.op==='excludes'&&['multi','relation','person'].includes(c.type)){
+      if(Array.isArray(props[c.id])){
+        const drop=new Set([node.value].flat().map(x=>String(x).toLowerCase()))
+        props[c.id]=props[c.id].filter(x=>!drop.has(String(x).toLowerCase()))
+      }
+      return
+    }
+    if(node.op==='neq'&&['status','select'].includes(c.type)){
+      if(!excludedByCol.has(c.id))excludedByCol.set(c.id,new Set())
+      excludedByCol.get(c.id).add(String(node.value).toLowerCase())
+      return
+    }
+    if(node.op==='eq'||node.op==='contains'&&['multi','relation','person'].includes(c.type)){
+      if(hasBase&&matches(doc,cand,c,node))return
+      const parsed=Array.isArray(node.value)&&(c.type==='person'||c.type==='multi')
+        ?node.value.filter(Boolean)
+        :groupValue(doc,c,c.type==='date'?relativeDay(node.value):node.value)
+      props[c.id]=Array.isArray(parsed)?[...new Set([...(Array.isArray(props[c.id])?props[c.id]:[]),...parsed])]:parsed
+    }
+  }
+  applyNode({logic:v.logic,filters:activeFilters(v.filters)})
+  for(const [colId,blocked] of excludedByCol){
+    const c=column(db,colId)
+    if(!c||!c.options?.length)continue
+    const current=props[colId]??(c.type==='status'?c.options[0]?.name:'')
+    if(current&&blocked.has(String(current).toLowerCase())){
+      const allowed=c.options.find((o: any)=>!blocked.has(o.name.toLowerCase()))
+      props[colId]=allowed?allowed.name:''
     }
   }
   if(v.group&&group!==undefined){

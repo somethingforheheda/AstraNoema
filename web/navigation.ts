@@ -494,10 +494,17 @@ function highlightText(source, q){
   if(pos<text.length)parts.push(text.slice(pos))
   return parts
 }
+export function hasPageAccess(p: any){
+  if(!S.team)return true
+  if(S.team.info.roles[p.id]!=null)return S.team.role(p)>0
+  // A new record may open before its first acknowledgement supplies a role.
+  if(!S.base?.pages||Object.hasOwn(S.base.pages,p.id))return false
+  return !S.team.public||!!(p.db&&S.team.info.dbRoles[p.db]>=3)
+}
 export function search(initial='',opts: any = {}){
   const headline=opts.title|| (opts.library?L('页面库','Library'):L('搜索','Search'))
-  const allowed=()=>pages(S.doc).filter(p=>opts.allow?opts.allow(p):true)
-  let all: any[]=allowed(), rev=S.rev, edit=S.editSerial, sequence=0, waiting=false, openWhenReady=0
+  const allowed=()=>pages(S.doc).filter(p=>hasPageAccess(p)&&(opts.allow?opts.allow(p):true))
+  let all: any[]=allowed(), rev=S.rev, edit=S.editSerial, access=S.team?.access||0, sequence=0, waiting=false, openWhenReady=0, drawnKey=''
   const box=input(initial,opts.title||L('搜索页面、内容或快捷操作…','Search pages, content or actions…'),draw,{class:'search-box',autocomplete:'off'})
   const results=div('search-results')
   const askAI=S.team&&!S.team.public&&!opts.pick?
@@ -521,8 +528,44 @@ export function search(initial='',opts: any = {}){
     canCreate?{ic:'trash',name:L('打开回收站','Open trash'),hint:'',keys:'回收站 删除 trash deleted restore',run:()=>trashView()}:null,
     {ic:'help',name:L('键盘快捷键','Keyboard shortcuts'),hint:'⌘ ⇧ /',keys:'快捷键 帮助 shortcuts help keyboard',run:()=>shortcutHelp()},
   ].filter(Boolean):[]
-  const stale=()=>rev!==S.rev||edit!==S.editSerial
-  box.addEventListener('compositionstart',()=>draw())
+  const stale=()=>rev!==S.rev||edit!==S.editSerial||access!==(S.team?.access||0)
+  function matchesKind(p: any, filter: string, favorites?: Set<string> | null){
+    if(filter==='all')return true
+    if(filter==='row')return !!p.db
+    if(filter==='notes')return !p.db
+    if(filter==='db')return p.blocks.some(b=>b.type==='database')
+    return favorites?favorites.has(p.id):S.doc.favorites.includes(p.id)
+  }
+  function resolveHit(target: any){
+    const live=Object.hasOwn(S.doc.pages,target.id)?S.doc.pages[target.id]:null
+    if(!live||!hasPageAccess(live)){
+      toast(L('没有此页权限，或页面已被移除','Page is unavailable or access was revoked'))
+      draw(undefined,undefined,true)
+      return null
+    }
+    if(trashed(S.doc,live)){
+      toast(L('该页面已移入回收站','This page has been moved to trash'))
+      draw(undefined,undefined,true)
+      return null
+    }
+    if(live.template||(opts.allow&&!opts.allow(live))||!matchesKind(live,kind.value)){
+      toast(L('该页面已不在当前范围内','This page is no longer in the current scope'))
+      draw(undefined,undefined,true)
+      return null
+    }
+    return live
+  }
+  function pauseForComposition(){
+    sequence++
+    waiting=false
+    openWhenReady=0
+    drawnKey=''
+    S.team?.searchIndex?.cancel?.()
+    results.setAttribute('aria-busy','false')
+    results.replaceChildren()
+    askAI?.classList.remove('current')
+  }
+  box.addEventListener('compositionstart',pauseForComposition)
   box.addEventListener('compositionend',()=>draw())
   box.addEventListener('keydown',e=>{
     if(e.isComposing||e.keyCode===229||e.defaultPrevented||isComposingInput(box))return
@@ -548,30 +591,33 @@ export function search(initial='',opts: any = {}){
       openWhenReady=sequence
     }
   })
-  function draw(_value?,event?){
+  function draw(_value?,event?,force=false){
+    if(event?.isComposing||isComposingInput(box)){
+      pauseForComposition()
+      return
+    }
+    const nextKey=[box.value,kind.value,sort.value,S.rev,S.editSerial,S.team?.access||0].join('\0')
+    if(!force&&event?.type==='input'&&nextKey===drawnKey&&!stale())return
+    drawnKey=nextKey
     const id=++sequence
     waiting=false
+    openWhenReady=0
     // The AI action sits outside the replaceable result list but shares its
     // keyboard navigation. A new query must never inherit that action.
     askAI?.classList.remove('current')
     $('.current',results)?.classList.remove('current')
-    if(event?.isComposing||isComposingInput(box))return
     results.scrollTop=0
-    if(stale()){
+    if(force||stale()){
       all=allowed()
-      rev=S.rev;edit=S.editSerial
+      rev=S.rev;edit=S.editSerial;access=S.team?.access||0
       textById.clear()
     }
     const rawQ=box.value.trim(), q=searchTerm(rawQ)
+    if(!q)S.team?.searchIndex?.cancel?.()
     const work=q&&S.team?.searchIndex?.find(q)
     const filter=kind.value
     const favorites=filter==='fav'?new Set(S.doc.favorites):null
-    const candidates=filter==='all'?all:all.filter(p=>{
-      if(filter==='row')return !!p.db
-      if(filter==='notes')return !p.db
-      if(filter==='db')return p.blocks.some(b=>b.type==='database')
-      return !favorites||favorites.has(p.id)
-    })
+    const candidates=filter==='all'?all:all.filter(p=>matchesKind(p,filter,favorites))
     const batch=searchBatch(candidates,q,order,sort.value)
     const {matches}=batch
     let count=0,limit=80
@@ -598,15 +644,21 @@ export function search(initial='',opts: any = {}){
           const s=textById.get(p.id)??contents(p)
           detail=(at>20?'…':'')+s.slice(Math.max(0,at-20),at+80)
         }
-        const trail=detail?'':ancestors(S.doc,p.id).slice(0,-1).map(title).join(' / ')
-        const row=item(pageIcon(p,20),div('grow',div('truncate result-name',highlightText(title(p),q)),div('truncate result-sub',detail?highlightText(detail,q):(trail||workspaceName(S.doc)))),
+        const trailParts=ancestors(S.doc,p.id).slice(0,-1).filter(hasPageAccess).map(title)
+        if(p.db&&S.doc.dbs[p.db])trailParts.push(S.doc.dbs[p.db].title||L('未命名数据库','Untitled database'))
+        const trail=trailParts.join(' / ')
+        const highlighted=detail?highlightText(detail,q):null
+        const sub=detail?(trail?[trail,' · ',highlighted]:highlighted):(trail||workspaceName(S.doc))
+        const row=item(pageIcon(p,20),div('grow',div('truncate result-name',highlightText(title(p),q)),div('truncate result-sub',sub)),
           e=>{
+            const live=resolveHit(p)
+            if(!live)return
             if(!opts.pick&&(e.ctrlKey||e.metaKey)){
-              window.open(pageURL(p),'_blank','noopener')
+              window.open(pageURL(live),'_blank','noopener')
               return
             }
             closeModal()
-            if(opts.pick)opts.pick(p);else S.navigate(p)
+            if(opts.pick)opts.pick(live);else S.navigate(live)
           },prettyTime(p.updated),'search-item')
         row.dataset.hit=p.id
         fragment.append(row)
@@ -634,10 +686,10 @@ export function search(initial='',opts: any = {}){
           results.append(item(a.ic,span('truncate',highlightText(a.name,q)),()=>{closeModal();a.run()},a.hint||null,'search-action'))
         }
       }
+      if(!matches.length&&!matchedActions.length&&!(opts.root&&!q))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
       if(!opts.pick&&q&&canCreate&&!batch.exact){
         results.append(item('plus',L('新建页面「'+rawQ+'」','Create page "'+rawQ+'"'),()=>{closeModal();newNote(null,false,'',rawQ)},L('新页面','New'),'search-create'))
       }
-      if(!matches.length&&!matchedActions.length&&!opts.root&&!(q&&canCreate&&!opts.pick))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
       if(initial)activateFirst()
       if(openWhenReady===id)$('.search-item.current',results)?.click()
     }
@@ -646,11 +698,11 @@ export function search(initial='',opts: any = {}){
     results.setAttribute('aria-busy','true')
     appendRows()
     activateFirst()
-    const busy=label(L('正在搜索正文…','Searching content…'))
+    const busy=div('menu-label search-busy',L('正在搜索正文…','Searching content…'))
     results.append(busy)
     void work.then(hits=>{
       if(id!==sequence||!box.isConnected||S.team?.ended||searchTerm(box.value)!==q)return
-      if(stale())return draw()
+      if(stale())return draw(undefined,undefined,true)
       busy.remove()
       finish(hits)
     })
@@ -660,7 +712,12 @@ export function search(initial='',opts: any = {}){
     div('search-options',kind,sort,grow(),span('meta',headline)),
     askAI,results,
     div('search-footer',span('',L('↑↓ 选择　↵ 打开　Esc 关闭','↑↓ Select　↵ Open　Esc Close')),grow(),icon('page',15),workspaceName(S.doc))
-  ],{cls:'search-modal',width:680,arrows:true,focus:box,title:headline})
+  ],{cls:'search-modal',width:680,arrows:true,focus:box,title:headline,close:()=>{
+    sequence++
+    waiting=false
+    openWhenReady=0
+    S.team?.searchIndex?.cancel?.()
+  }})
 }
 let toggledTree: {id: string, key:string, opened: boolean} | null = null
 let activeChildIndex: Map<string, any[]> | null = null

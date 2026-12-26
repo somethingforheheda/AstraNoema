@@ -3,7 +3,7 @@ import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,ca
 import {getFormulaGraph} from './formula.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,isModal,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
 import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,recordChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uploadCellFiles,uniqueName} from './properties.js'
-import {toolbar,settings,setupViews,openSource,renderRules} from './views.js'
+import {toolbar,settings,setupViews,openSource,renderRules,recordTemplate} from './views.js'
 import {renderLayout,groupLabel,destroyLayout,groupLocked,isRegroup,groupDropInfo,applyRegroup,toastReadOnlyGroup,toastSortOrder} from './layouts.js'
 import {viewBefore,viewAfter,touchMove,markEdge,animateUI,moving} from './motion.js'
 import {attachFilters,filteredView} from './view-filters.js'
@@ -188,13 +188,21 @@ function rowMenu(ctx,p,r){
 export function addRow(ctx,options: any = {}){
   if(!ctx?.db||ctx.locked||ctx.orderLocked)return
   const {db,v}=ctx
-  const template=options.template===null?null:options.template||S.doc.pages[db.default]
-  const seed=seedForView(S.doc,db,filteredView(ctx),options.group,options.day)
+  const requested=options.template
+  const id=requested===undefined?db.default:typeof requested==='string'?requested:requested?.id
+  const template=id&&db.templates.includes(id)?recordTemplate(db,id):null
+  if(requested&&!template)return toast(L('模板已不可用，请重新选择','Template unavailable. Choose another template.'))
   let p
   recordChange(ctx,null,true,()=>{
-    if(template?.template&&!template.trash&&template.db===db.id&&db.templates.includes(template.id)){
-      p=copyPage(S.doc,template,{title:'',template:false,locked:false,props:{...clone(template.props),...seed,...options.props}})
-    }else p=row(S.doc,db,options.title||'',{...seed,...options.props})
+    const name=options.title??template?.title??''
+    const props=seedForView(S.doc,db,filteredView(ctx),options.group,options.day,template?.props,name)
+    if(options.props)Object.assign(props,clone(options.props))
+    if(template){
+      p=copyPage(S.doc,template,{title:name,template:false,locked:false,props})
+      invalidateDB(db,S.doc)
+    }else p=row(S.doc,db,name,props)
+    // View seeds and template defaults cannot grant access to protected fields.
+    for(const c of db.columns)if(S.team?.columnLocked(ctx,c))delete p.props[c.id]
     const parent=options.parent||(options.after&&S.doc.pages[options.after.parent]?.db===db.id?S.doc.pages[options.after.parent]:null)
     if(parent&&!ctx.configLocked){
       if(!setRecordParent(S.doc,p,parent))throw Error(L('无法更改父项目','Unable to change the parent item'))
@@ -207,17 +215,18 @@ export function addRow(ctx,options: any = {}){
   })
   if(!p||S.doc.pages[p.id]!==p)return
   if(options.silent)return p
+  const live=contexts.get(ctx.b.id)||ctx
   if(options.inline&&v.layout==='table'){
     const ctrl=controllers.get(ctx.b.id)
     if(ctrl)ctrl.scrollToCell(p.id,'title')
     const target=findCell(ctx.b.id,p.id,'title')
     if(target){
       activateCell(target,false)
-      editCell(contexts.get(ctx.b.id)||ctx,p,column(db,'title'),target)
+      editCell(live,p,column(db,'title'),target,{select:true})
       return p
     }
   }
-  ctx.open(p,{focus:true})
+  live.open(p,{focus:true})
   return p
 }
 function mounted(id){return $('.database[data-block="'+id+'"]')}

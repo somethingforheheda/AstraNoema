@@ -99,9 +99,12 @@ function createDB(doc, page, title = "\u65B0\u6570\u636E\u5E93", columns = [col(
   doc.dbs[db.id] = db;
   return block("database", "", { db: db.id, views });
 }
+function statusDefaults(db, props) {
+  for (const c of db.columns) if (c.type === "status" && props[c.id] == null && c.options.length) props[c.id] = c.options[0].name;
+}
 function row(doc, db, title = "", props = {}, extra = {}) {
   const p = newPage(title, db.page, { db: db.id, props, ...extra });
-  for (const c of db.columns) if (c.type === "status" && props[c.id] == null && c.options.length) props[c.id] = c.options[0].name;
+  statusDefaults(db, props);
   if (p.template) db.templates.push(p.id);
   else {
     p.num = ++db.seq;
@@ -645,7 +648,13 @@ function trashPage(doc, p) {
     }
   }
   p.trash = Date.now();
-  if (p.db) invalidateDB(doc.dbs[p.db], doc);
+  if (p.db) {
+    const db = doc.dbs[p.db];
+    if (db) {
+      if (p.template && db.default === p.id) db.default = "";
+      invalidateDB(db, doc);
+    }
+  }
   for (const db of Object.values(doc.dbs)) if (db.page === p.id || db.subitems) invalidateDB(db, doc);
 }
 function blockingDatabase(doc, p) {
@@ -716,7 +725,10 @@ function purgePage(doc, p, seen = /* @__PURE__ */ new Set()) {
   seen.add(p.id);
   for (const child of Object.values(doc.pages)) if (child.parent === p.id) purgePage(doc, child, seen);
   const db = doc.dbs[p.db];
-  if (db) for (const k of ["templates", "order"]) db[k] = db[k].filter((id) => id !== p.id);
+  if (db) {
+    for (const k of ["templates", "order"]) db[k] = db[k].filter((id) => id !== p.id);
+    if (db.default === p.id) db.default = "";
+  }
   for (const db2 of Object.values(doc.dbs)) if (db2.page === p.id) delete doc.dbs[db2.id];
   for (const other of Object.values(doc.pages)) {
     other.blocks = other.blocks.filter((b) => !(b.type === "page" && b.page === p.id));
@@ -742,11 +754,12 @@ function purgeDatabase(doc, db) {
   }
   delete doc.dbs[db.id];
 }
-function copyGraph(doc, withChildren) {
+function copyGraph(doc, withChildren, fromTemplate = false) {
   const mapping = /* @__PURE__ */ new Map(), dbmap = /* @__PURE__ */ new Map(), copiedDbs = /* @__PURE__ */ new Set(), made = [];
   function copy(original, override) {
     const p = { ...clone(original), id: uid(), updated: Date.now(), created: Date.now(), ...override };
     delete p.trash;
+    if (fromTemplate) delete p.comments;
     made.push(p);
     mapping.set(original.id, p.id);
     doc.pages[p.id] = p;
@@ -847,7 +860,7 @@ function copyGraph(doc, withChildren) {
   return { copy, copyContents, remap, finish };
 }
 function copyPage(doc, source, extra = {}, withChildren = true) {
-  const graph = copyGraph(doc, withChildren);
+  const graph = copyGraph(doc, withChildren, !!source.template);
   const result = graph.copy(source, extra);
   graph.finish();
   return result;
@@ -1276,19 +1289,70 @@ function groupValue(doc, c, key) {
   if (c.type === "multi" || c.type === "person") return key ? [String(key)] : [];
   return parseCell(doc, c, key, { add: false });
 }
-function seedForView(doc, db, v, group, day) {
-  const props = {};
-  function initial(group2) {
-    const list = group2.logic === "or" ? group2.filters.slice(0, 1) : group2.filters;
-    return list.flatMap((f) => f.filters ? initial(f) : [f]);
+function seedForView(doc, db, v, group, day, baseProps, title = "") {
+  const hasBase = baseProps != null;
+  const props = hasBase ? clone(baseProps) : {};
+  if (hasBase) statusDefaults(db, props);
+  const cand = { id: "", db: db.id, title, props };
+  const clearVal = (c) => ["multi", "relation", "file", "person"].includes(c.type) ? [] : c.type === "check" ? false : "";
+  const excludedByCol = /* @__PURE__ */ new Map();
+  const matchesNode = (node) => {
+    if (node.filters) {
+      return node.logic === "or" ? node.filters.some(matchesNode) : node.filters.every(matchesNode);
+    }
+    const c = column(db, node.col);
+    return !!c && !readOnly.includes(c.type) && matches(doc, cand, c, node);
+  };
+  function applyNode(node) {
+    if (node.filters) {
+      if (node.logic === "or") {
+        if (hasBase && matchesNode(node)) return;
+        if (node.filters[0]) applyNode(node.filters[0]);
+        return;
+      }
+      for (const child of node.filters) applyNode(child);
+      return;
+    }
+    const c = column(db, node.col);
+    if (!c || readOnly.includes(c.type) || c.type === "title") return;
+    if (node.op === "checked") {
+      props[c.id] = true;
+      return;
+    }
+    if (node.op === "unchecked") {
+      if (!hasBase || props[c.id]) props[c.id] = false;
+      return;
+    }
+    if (node.op === "empty") {
+      if (!hasBase || !empty(props[c.id]) || c.type === "status") props[c.id] = clearVal(c);
+      return;
+    }
+    if (node.op === "excludes" && ["multi", "relation", "person"].includes(c.type)) {
+      if (Array.isArray(props[c.id])) {
+        const drop = new Set([node.value].flat().map((x) => String(x).toLowerCase()));
+        props[c.id] = props[c.id].filter((x) => !drop.has(String(x).toLowerCase()));
+      }
+      return;
+    }
+    if (node.op === "neq" && ["status", "select"].includes(c.type)) {
+      if (!excludedByCol.has(c.id)) excludedByCol.set(c.id, /* @__PURE__ */ new Set());
+      excludedByCol.get(c.id).add(String(node.value).toLowerCase());
+      return;
+    }
+    if (node.op === "eq" || node.op === "contains" && ["multi", "relation", "person"].includes(c.type)) {
+      if (hasBase && matches(doc, cand, c, node)) return;
+      const parsed = Array.isArray(node.value) && (c.type === "person" || c.type === "multi") ? node.value.filter(Boolean) : groupValue(doc, c, c.type === "date" ? relativeDay(node.value) : node.value);
+      props[c.id] = Array.isArray(parsed) ? [.../* @__PURE__ */ new Set([...Array.isArray(props[c.id]) ? props[c.id] : [], ...parsed])] : parsed;
+    }
   }
-  for (const f of initial({ logic: v.logic, filters: activeFilters(v.filters) })) {
-    const c = column(db, f.col);
-    if (!c || readOnly.includes(c.type) || c.type === "title") continue;
-    if (f.op === "checked") props[c.id] = true;
-    if (f.op === "eq" || f.op === "contains" && ["multi", "relation", "person"].includes(c.type)) {
-      const parsed = Array.isArray(f.value) && (c.type === "person" || c.type === "multi") ? f.value.filter(Boolean) : groupValue(doc, c, c.type === "date" ? relativeDay(f.value) : f.value);
-      props[c.id] = Array.isArray(parsed) ? [.../* @__PURE__ */ new Set([...props[c.id] || [], ...parsed])] : parsed;
+  applyNode({ logic: v.logic, filters: activeFilters(v.filters) });
+  for (const [colId, blocked] of excludedByCol) {
+    const c = column(db, colId);
+    if (!c || !c.options?.length) continue;
+    const current = props[colId] ?? (c.type === "status" ? c.options[0]?.name : "");
+    if (current && blocked.has(String(current).toLowerCase())) {
+      const allowed = c.options.find((o) => !blocked.has(o.name.toLowerCase()));
+      props[colId] = allowed ? allowed.name : "";
     }
   }
   if (v.group && group !== void 0) {

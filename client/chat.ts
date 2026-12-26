@@ -23,20 +23,33 @@ import {
   preferences,
   toggle,
 } from '../public/ui.js'
-import { pages, types, layouts, uid } from '../public/model.js'
+import { pages, trashed, types, layouts, uid } from '../public/model.js'
 import { parseMarkdown, plain } from '../public/rich.js'
 import { ai, type Data, checkAiWrite } from './net'
 import { attachFiles } from './attachments'
 import { ChatDrafts, draftKey, type ChatDraft, type PromptParts } from './chat-drafts'
 import { face } from './agent-ui'
-import { blockAction, blockName, previewStage, tools as actionNames, type Stage, type Draft } from './draft'
+import {
+  blockAction,
+  blockName,
+  previewStage,
+  tools as actionNames,
+  beginPlanAction,
+  failPlanAction,
+  finishPlanAction,
+  mergePlanState,
+  readPlanState,
+  subscribePlan,
+  type Stage,
+  type Draft,
+} from './draft'
 import { appendTarget } from './append-preview'
 import { paneLive, changePane, enterPane, refreshPanelContent, installPaneResize } from './panels'
 import { previousTrace, trace } from './trace'
 import { ReplyText, mountConversation, promptFocus } from './chat-view'
 import { cfg, update, chatSettings, settings, stream, active, picker, skills, needModel, effortPicker } from './ai-config'
 import { row, stack, quiet, badge, action, box, hide, flex, sub, check, clean } from './widgets'
-import { promptField } from './composer'
+import { promptField, sourceHints } from './composer'
 import { type Selection, applyResult, closeInlineWriter, currentSelection } from './inline'
 import { availableDatabase, availableSource } from './ai-sources'
 
@@ -87,9 +100,14 @@ export function sourceChooser(
       id: d.id,
     })
   }
-  for (const p of pages(S.doc))
-    if (agentCanRead(grant, p) && availableSource(p) && (!ownedOnly || S.team.role(p) === 5))
-      choices.push({ title: (p.icon || '') + ' ' + title(p), set: next, id: p.id })
+  const visiblePages = pages(S.doc).filter(
+    (p: Data) => agentCanRead(grant, p) && availableSource(p) && (!ownedOnly || S.team.role(p) === 5),
+  )
+  const hints = sourceHints(visiblePages)
+  for (const p of visiblePages) {
+    const hint = hints.get(p.id)
+    choices.push({ title: (p.icon || '') + ' ' + title(p) + (hint ? ' · ' + hint : ''), set: next, id: p.id })
+  }
   if (ownedOnly || grant?.fixed) {
     const allowed = new Set(choices.map((entry) => entry.id))
     for (const set of [next, tables]) for (const id of set) if (!allowed.has(id)) set.delete(id)
@@ -424,7 +442,9 @@ function explainAction(op: Data, operations: Data[]) {
   return body
 }
 async function refreshAfter(revision?: number) {
-  await S.team.refresh()
+  const team = S.team, owner = chatKey('')
+  await team.refresh()
+  if (team !== S.team || team.ended || owner !== chatKey('')) return false
   // A WebSocket refresh may still have been reading the revision from before this write.
   if (revision && S.rev < revision && !S.disconnected) await S.team.refresh()
   return !S.disconnected && !(revision && S.rev < revision)
@@ -434,20 +454,23 @@ function planNode(
   stage: Stage,
   draft: Draft = { operations: plan.operations },
   remember?: (pid: string, audience: string) => void,
+  pane?: HTMLElement,
 ) {
+  mergePlanState(plan)
   draft.operations = plan.operations
   draft.plan = plan
-  draft.status = '等待确认'
+  draft.status = plan.status || '等待确认'
   const el = div(
     'bl-plan',
     row(h('strong', '', '等待确认'), grow(), badge(plan.operations.length + ' 项修改')),
   )
+  if (plan.id) el.dataset.planId = plan.id
   const selection = new Set<string>(plan.independent ? plan.operations.map((op: Data) => op.record) : [])
   const choices = new Map<string, HTMLElement>()
   draft.control = el
   if (plan.independent && !plan.status) draft.selected = selection
   const append = appendTarget(plan.operations)
-  const openPreview = quiet('查看预览', () => stage.show(draft, true), 'eye')
+  const openPreview = quiet('查看预览', () => { if (isLive()) stage.show(draft, true) }, 'eye')
   const issue = sub()
   issue.setAttribute('role', 'status')
   issue.hidden = true
@@ -460,6 +483,25 @@ function planNode(
       sub(plan.usedPageConsent ? '已按本次对话的本页授权写入' : '为我审核 · 个人私有内容，已自动新增'),
     )
   if (!plan.status && plan.expires < Date.now()) plan.status = '计划已过期'
+  const owner = chatKey(''), team = S.team
+  const isLive = () => team === S.team && !team.ended && owner === chatKey('') &&
+    (!pane || paneLive(pane)) && el.isConnected
+  const planBtn = (txt: string, run: () => unknown, cls: string, ic?: string) =>
+    btn(
+      ic || null,
+      txt,
+      async () => {
+        if (!isLive()) return
+        try {
+          await run()
+        } catch (err) {
+          if (isLive()) fail(err)
+        } finally {
+          if (isLive()) syncState()
+        }
+      },
+      cls,
+    )
   for (const op of plan.operations) {
     const target = op.arguments.page_id
     const summary = [
@@ -485,11 +527,12 @@ function planNode(
     )
     if (plan.independent && !plan.status) {
       const tick = check('', true, (on: boolean) => {
+        if (readPlanState(plan.id)?.busy || plan.status) return
         if (on) selection.add(op.record)
         else selection.delete(op.record)
         stage.update(draft)
         count.textContent = '已选 ' + selection.size + ' / ' + plan.operations.length
-        availability()
+        syncState()
       })
       tick.querySelector('input').setAttribute('aria-label', '选择 ' + summary)
       const line = row(tick, flex(details))
@@ -505,17 +548,74 @@ function planNode(
   )
   const result = div('bl-actions'),
     hint = sub('写入前将再次核对权限与原文版本。计划 30 分钟后失效。')
+  let renderedStatus = ''
+  let undoBtn: HTMLButtonElement | null = null
+  let preparingRemove = false
+  let confirm: HTMLButtonElement | null = null
+  let once: HTMLButtonElement | null = null
+  let discardBtn: HTMLButtonElement | null = null
+
+  const liveAppendLine = () => {
+    if (!append || plan.operations.length !== 1) return null
+    const op = plan.operations[0]
+    const md = op.arguments?.markdown
+    if ((op.blocks && op.blocks.length !== 1) || !md || md.length > 2000 || /[\r\n]/.test(md)) return null
+    const page = S.doc.pages[append]
+    if (!page || page.trash || page.locked || page.db || page.database) return null
+    if (!S.team.canEdit(page) || !availableSource(page)) return null
+    const idx = page.blocks.findIndex(
+      (block: Data) => block.id === op.block && block.type === 'text' && !block.depth,
+    )
+    if (idx < 0) return null
+    const block = page.blocks[idx]
+    const expected = parseMarkdown(md)
+    if (expected.length !== 1 || expected[0].type !== 'text' || plain(block.html) !== plain(expected[0].html))
+      return null
+    if (idx + 1 < page.blocks.length && page.blocks[idx + 1].depth) return null
+    return { page, block }
+  }
+
+  function syncState() {
+    const rec = readPlanState(plan.id)
+    const busy = !!rec?.busy
+    if (confirm) {
+      const disabled =
+        busy ||
+        !!plan.status ||
+        !!(plan.independent && !selection.size) ||
+        !!(shared && !permission.querySelector('input').checked)
+      confirm.disabled = disabled
+      if (once) once.disabled = disabled
+    }
+    if (discardBtn) discardBtn.disabled = busy || !!plan.status
+    const permInput = permission.querySelector('input') as HTMLInputElement | null
+    if (permInput) permInput.disabled = busy || !!plan.status
+    for (const node of choices.values()) {
+      const box = node.querySelector<HTMLInputElement>('input[type="checkbox"]')
+      if (box) box.disabled = busy || !!plan.status
+    }
+    if (undoBtn) undoBtn.disabled = busy || preparingRemove || plan.status !== '已执行'
+    if (rec?.issue && plan.status === '已执行') {
+      issue.textContent = rec.issue
+      issue.hidden = false
+    }
+  }
+
   const finished = () => {
+    renderedStatus = plan.status
+    draft.status = plan.status
     manualReason.remove()
     hint.remove()
     el.querySelectorAll('details').forEach((d: HTMLDetailsElement) => (d.open = false))
     permission.remove()
     el.querySelector('.bl-readonly-info')?.remove()
     result.replaceChildren()
+    confirm = once = discardBtn = undoBtn = null
     if (plan.status === '已执行' && plan.independent && choices.size) {
-      count.textContent = selection.size + ' 项修改'
+      const kept = new Set(plan.operations.map((op: Data) => op.record))
+      count.textContent = kept.size + ' 项修改'
       for (const [key, node] of choices) {
-        if (!selection.has(key)) node.remove()
+        if (!kept.has(key)) node.remove()
         else node.querySelector('label')?.remove()
       }
     }
@@ -535,29 +635,19 @@ function planNode(
         if (page && !page.trash) result.append(quiet(title(page), () => stage.visit(page), 'page'))
       }
       const op = plan.operations[0]
-      const line =
-        append &&
-        plan.operations.length === 1 &&
-        (!op.blocks || op.blocks.length === 1) &&
-        op.arguments.markdown?.length <= 2000 &&
-        !/[\r\n]/.test(op.arguments.markdown) &&
-        S.doc.pages[append]?.blocks.find(
-          (block: Data) => block.id === op.block && block.type === 'text' && !block.depth,
-        )
-      const canRemove =
-        line &&
-        !S.doc.pages[append].db &&
-        !S.doc.pages[append].database &&
-        S.team.canEdit(S.doc.pages[append]) &&
-        !S.team.info.aiBlocked[append]
-      if (plan.undoUntil && (plan.undoUntil > Date.now() || canRemove)) {
-        let busy = false
+      const canOfferRemove = !!liveAppendLine()
+      if (plan.undoUntil && (plan.undoUntil > Date.now() || canOfferRemove)) {
         const rollback = async (revision?: number) => {
-          if (busy || plan.status !== '已执行') return
-          busy = true
+          if (!isLive() || plan.status !== '已执行') return
+          const pending = beginPlanAction(plan.id, 'undo')
+          if (!pending) return
           issue.hidden = true
           try {
             await clean()
+            if (!pending()) return
+            if (!isLive() || plan.status !== '已执行') return failPlanAction(plan.id)
+            if (revision !== undefined && (!liveAppendLine() || S.team.versions.pages[append] !== revision))
+              return failPlanAction(plan.id, '页面已变化，请重新核对这一行')
             const receipt =
               revision === undefined
                 ? await ai('undo', { id: plan.id })
@@ -568,53 +658,101 @@ function planNode(
                     revision,
                     confirmed: true,
                   })
-            plan.status = '已撤销'
-            finished()
+            if (!pending()) return
             const synced = await refreshAfter(receipt.rev).catch(() => false)
-            toast(synced ? '已撤销代理的修改' : '服务器已撤销，等待页面重新同步')
+            if (!pending()) return
+            finishPlanAction(plan.id, { status: '已撤销', undoUntil: 0 })
+            if (isLive()) toast(synced ? '已撤销代理的修改' : '服务器已撤销，等待页面重新同步')
           } catch (error: any) {
-            issue.textContent = error.message || '撤销未完成，请重试'
-            issue.hidden = false
-          } finally {
-            busy = false
+            if (pending()) failPlanAction(plan.id, error?.message || '撤销未完成，请重试')
           }
         }
-        const remove = () => {
+        const remove = async () => {
+          if (preparingRemove || readPlanState(plan.id)?.busy || plan.status !== '已执行') return
+          preparingRemove = true
+          issue.hidden = true
+          syncState()
+          try {
+            await clean()
+          } catch (error: any) {
+            issue.textContent = error?.message || '请等待更改保存完毕'
+            issue.hidden = false
+            return
+          } finally {
+            preparingRemove = false
+            syncState()
+          }
+          if (!isLive() || plan.status !== '已执行') return
+          const currentLine = liveAppendLine()
           const revision = S.team.versions?.pages[append]
-          if (!canRemove || !revision || !S.doc.pages[append]) return toast('撤销已过期，请在原页面核对')
+          if (!currentLine || !revision) {
+            const page = S.doc.pages[append]
+            const msg =
+              availableSource(page) && S.team.canEdit(page)
+                ? '新增的这一行已有改动或已移除，已保留当前内容'
+                : '撤销已过期，请在原页面核对'
+            issue.textContent = msg
+            issue.hidden = false
+            return
+          }
           // After the short undo period this is a fresh, explicitly confirmed edit.
           confirmAction(
             '移除当时追加的这一行？',
             div(
               '',
-              sub('只移除「' + title(S.doc.pages[append]) + '」中未被改动的原句。其他内容都会保留。'),
-              div('bl-saved-line', plain(line.html)),
+              sub('只移除「' + title(currentLine.page) + '」中未被改动的原句。其他内容都会保留。'),
+              div('bl-saved-line', plain(currentLine.block.html)),
             ),
             () => rollback(revision),
             '移除这一行',
             true,
           )
         }
-        result.append(
-          quiet(
-            plan.undoUntil > Date.now() ? '撤销修改' : '移除追加的一行',
-            () => {
-              if (plan.undoUntil <= Date.now()) return remove()
-              if (append) return rollback()
-              confirmAction(
-                '撤销这次代理修改？',
-                '只撤销本次计划。新增的页面会移入回收站。如有后续改动，将保留最新内容。',
-                () => rollback(),
-                '撤销',
-              )
-            },
-            'undo',
-          ),
+        undoBtn = planBtn(
+          plan.undoUntil > Date.now() ? '撤销修改' : '移除追加的一行',
+          () => {
+            if (readPlanState(plan.id)?.busy || preparingRemove || plan.status !== '已执行') return
+            if (plan.undoUntil <= Date.now()) return remove()
+            if (append) return rollback()
+            confirmAction(
+              '撤销这次代理修改？',
+              '只撤销本次计划。新增的页面会移入回收站。如有后续改动，将保留最新内容。',
+              () => rollback(),
+              '撤销',
+            )
+          },
+          'btn small',
+          'undo',
         )
+        result.append(undoBtn)
       }
     }
     el.append(result, issue)
+    syncState()
   }
+
+  subscribePlan(
+    plan.id,
+    () => {
+      if (!isLive()) return
+      const prevStatus = renderedStatus
+      const rec = readPlanState(plan.id)
+      mergePlanState(plan)
+      draft.operations = plan.operations
+      if (plan.status === '已执行' && plan.independent) draft.selected = undefined
+      if (plan.status && plan.status !== prevStatus) {
+        if (plan.status === '已执行') {
+          if (rec?.rememberPage) remember?.(rec.rememberPage, rec.audience || plan.audience)
+          stage.settle(draft)
+        }
+        finished()
+      } else {
+        syncState()
+      }
+    },
+    pane,
+  )
+
   if (plan.status) {
     finished()
     return el
@@ -624,57 +762,77 @@ function planNode(
   const approve = async (saveConsent = false) => {
     if (el.closest('.bl-readonly')) throw Error('代理当前只读，请先切换审批方式')
     if (Date.now() >= plan.expires) {
-      plan.status = '计划已过期'
-      finished()
+      finishPlanAction(plan.id, { status: '计划已过期', undoUntil: 0 })
       return
     }
-    await clean()
     if (plan.independent && !selection.size) throw Error('请选择至少一条要写入的记录')
     if (shared && !permission.querySelector('input').checked) throw Error('请先核对并勾选目标页面的共享范围')
-    const ack = await ai('approve', {
-      id: plan.id,
-      shared,
-      rememberPage: saveConsent && canRemember,
-      selected: plan.independent ? [...selection] : undefined,
-    })
-    if (plan.independent) {
-      plan.operations = plan.operations.filter((op: Data) => selection.has(op.record))
-      plan.targets = plan.targets.filter(
-        (target: Data) => !choices.has(target.id) || selection.has(target.id),
-      )
-      draft.operations = plan.operations
-      draft.selected = undefined
+    const pending = beginPlanAction(plan.id, 'approve')
+    if (!pending) return
+    const picked = plan.independent ? [...selection] : undefined
+    const access = team.access
+    try {
+      await clean()
+      if (!pending()) return
+      if (!isLive() || plan.status) return failPlanAction(plan.id)
+      if (team.access !== access || el.closest('.bl-readonly')) throw Error('权限已变化，请重新核对计划')
+      if (Date.now() >= plan.expires) return finishPlanAction(plan.id, { status: '计划已过期', undoUntil: 0 })
+      const ack = await ai('approve', {
+        id: plan.id,
+        shared,
+        rememberPage: saveConsent && canRemember,
+        selected: picked,
+      })
+      if (!pending()) return
+      const synced = await refreshAfter(ack.rev).catch(() => false)
+      if (!pending()) return
+      finishPlanAction(plan.id, {
+        status: '已执行',
+        undoUntil: ack.undoUntil,
+        rememberPage: ack.rememberPage || undefined,
+        audience: plan.audience,
+        selected: picked,
+      })
+      if (isLive() && plan.status === '已执行')
+        toast(synced ? '已写入笔记，可在这条对话中撤销' : '服务器已写入，等待页面重新同步')
+    } catch (err) {
+      if (!pending()) return
+      failPlanAction(plan.id)
+      throw err
     }
-    if (ack.rememberPage) remember?.(ack.rememberPage, plan.audience)
-    plan.undoUntil = ack.undoUntil
-    plan.status = '已执行'
-    const synced = await refreshAfter(ack.rev).catch(() => false)
-    stage.settle(draft)
-    finished()
-    toast(synced ? '已写入笔记，可在这条对话中撤销' : '服务器已写入，等待页面重新同步')
   }
-  const confirm = action(canRemember ? '确认并记住本页' : '确认执行', () => approve(canRemember), 'check')
-  const once = canRemember ? quiet('仅本次', () => approve(false)) : null
-  confirm.classList.add('bl-requires-write')
-  once?.classList.add('bl-requires-write')
-  function availability() {
-    confirm.disabled = !!(
-      (plan.independent && !selection.size) ||
-      (shared && !permission.querySelector('input').checked)
-    )
-    if (once) once.disabled = confirm.disabled
-  }
-  permission.addEventListener('change', availability)
-  availability()
-  result.append(confirm)
-  if (once) result.append(once)
-  result.append(
-    quiet('放弃', async () => {
-      await ai('discard', { id: plan.id })
-      plan.status = '已放弃'
-      finished()
-    }),
+  const confirmBtn = planBtn(
+    canRemember ? '确认并记住本页' : '确认执行',
+    () => approve(canRemember),
+    'btn primary',
+    'check',
   )
+  confirm = confirmBtn
+  once = canRemember ? planBtn('仅本次', () => approve(false), 'btn small') : null
+  confirmBtn.classList.add('bl-requires-write')
+  once?.classList.add('bl-requires-write')
+  const discardControl = planBtn(
+    '放弃',
+    async () => {
+      const pending = beginPlanAction(plan.id, 'discard')
+      if (!pending) return
+      try {
+        await ai('discard', { id: plan.id })
+        if (pending()) finishPlanAction(plan.id, { status: '已放弃', undoUntil: 0 })
+      } catch (err) {
+        if (!pending()) return
+        failPlanAction(plan.id)
+        throw err
+      }
+    },
+    'btn small',
+  )
+  discardBtn = discardControl
+  permission.addEventListener('change', syncState)
+  syncState()
+  result.append(confirmBtn)
+  if (once) result.append(once)
+  result.append(discardControl)
   el.append(hint, div('bl-readonly-info bl-sub', '当前为只读模式'))
   if (shared) el.append(permission)
   el.append(result)
@@ -682,8 +840,16 @@ function planNode(
 }
 export const inChatPage = () => !!document.querySelector('#main > .bl-chat-page')
 
+// Only the still-mounted conversation that created this pair of history
+// entries can resume. No draft or user data is stored in browser history.
+const visits = new WeakMap<Element, (id?: string) => boolean>()
+function resumeVisit(id?: string) {
+  const pane = document.querySelector('[data-pane="chat"]')
+  return pane && visits.get(pane)?.(id)
+}
+
 export function leaveChatPage() {
-  if (inChatPage()) hide()
+  if (inChatPage() && (location.hash.startsWith('#/ai/') || !resumeVisit())) hide()
 }
 
 export function backToNote() {
@@ -693,6 +859,7 @@ export function backToNote() {
 
 export function chatPage(id = '', fromHistory = false, options: Data = {}) {
   if (S.team.public) return
+  if (fromHistory && resumeVisit(id)) return
   const hash = '#/ai/' + id
   if (!fromHistory && location.hash !== hash) {
     if (inChatPage()) history.replaceState(history.state, '', hash)
@@ -995,7 +1162,11 @@ export async function chat(sel?: Selection, options: Data = {}) {
       pinnedBlocks = scope === 'page' ? null : blockPick()
       wholePage = pinnedBlocks?.page || wholePage || editing()?.id || ''
     } else if (!wide) {
-      if (pinnedBlocks?.page === editing()?.id && !S.blockSelection?.()) {
+      if (openSource) {
+        if (!wholePage && !pinnedBlocks) scope = 'off'
+        else if (wholePage && !pinnedBlocks && scope === 'follow') scope = 'page'
+      }
+      if (!openSource && pinnedBlocks?.page === editing()?.id && !S.blockSelection?.()) {
         const p = editing(),
           bs = p.blocks.filter((b: Data) => pinnedBlocks!.ids.includes(b.id))
         if (bs.length && bs.length === pinnedBlocks!.ids.length) {
@@ -1009,10 +1180,12 @@ export async function chat(sel?: Selection, options: Data = {}) {
       stage.close()
       if (wide) {
         const hash = '#/ai/' + chatId
-        if (history.state?.chatDocked)
-          history.replaceState({ boundlessBack: true, chatReturn: location.hash || '#/' }, '', hash)
-        else history.pushState({ boundlessBack: true, chatReturn: location.hash || '#/' }, '', hash)
-      } else {
+        if (location.hash !== hash) {
+          const state = { boundlessBack: true, chatReturn: location.hash || '#/' }
+          if (history.state?.chatDocked) history.replaceState(state, '', hash)
+          else history.pushState(state, '', hash)
+        }
+      } else if (!openSource) {
         const noteHash = S.pageId ? '#/' + S.pageId : '#/'
         const back = history.state?.chatReturn
         history.replaceState(
@@ -1028,14 +1201,33 @@ export async function chat(sel?: Selection, options: Data = {}) {
       if (!openSource) restore()
     })
   }
+  const visitKey = uid()
+  const markVisit = () => history.replaceState({ ...history.state, chatVisit: visitKey }, '')
+  function viewSource(page: Data, opts?: Data) {
+    const linked = full && !page.template
+    if (linked) markVisit()
+    if (full) movePane(false, !page.template)
+    S.navigate(page, opts)
+    if (linked && paneLive(view.pane)) markVisit()
+  }
+  visits.set(view.pane, (id) => {
+    const wide = id !== undefined
+    if (wide === full || (wide && id !== chatId) || history.state?.chatVisit !== visitKey ||
+        !paneLive(view.pane) || S.team.ended || ownerKey !== chatKey('')) return false
+    if (wide) leaveReading()
+    movePane(wide, !wide)
+    if (!wide) readOnMobile()
+    return true
+  })
   function visit(page: Data, opts?: Data) {
-    if (!page || !S.doc.pages[page.id] || S.doc.pages[page.id].trash) return toast('该页面已移除或不再可见')
+    const live = page && S.doc.pages[page.id]
+    if (!live || trashed(S.doc, live) || S.team.role(live) < 1) return toast('该页面已移除或不再可见')
     if (matchMedia('(min-width:981px)').matches) {
-      if (full) movePane(false, true)
-      else if (view.pane.classList.contains('bl-floating'))
+      if (full) return viewSource(live, opts)
+      if (view.pane.classList.contains('bl-floating'))
         changePane(view.pane, () => view.pane.classList.remove('bl-floating'))
     } else if (!full) hide()
-    S.navigate(S.doc.pages[page.id], opts)
+    S.navigate(live, opts)
   }
   view.pane.addEventListener('bl:closing', () => ctrl?.abort())
   const stage = previewStage(view.pane, visit)
@@ -1045,6 +1237,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     options.prompt || (layoutOnly ? designPrompt : ''),
     full ? '询问无界 AI' : '询问任何问题，输入 @ 引用页面',
     openMention,
+    availablePage,
   )
   const prompt = promptFocus(ask, () => paneLive(view.pane) &&
     !view.pane.classList.contains('bl-reading-link') && !document.querySelector('#dialog > *'))
@@ -1052,10 +1245,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (!paneLive(view.pane) || !ready || ctrl) return
     if (!availablePage(page)) return toast('此引用已不可用')
     const selected = scope === 'blocks' || scope === 'follow' ? blockPick() : null
-    const pinned = scope === 'page' ? wholePage : selected?.page
+    const pinned = scope === 'page' || (full && scope !== 'off' && wholePage) ? wholePage : selected?.page
     const layout = layoutOnly
-    if (full) movePane(false, true)
-    S.navigate(page)
+    viewSource(page)
     if (pinned && paneLive(view.pane)) {
       wholePage = pinned
       pinnedBlocks = selected
@@ -1063,22 +1255,31 @@ export async function chat(sel?: Selection, options: Data = {}) {
       layoutOnly = layout
       draw()
     }
-    if (matchMedia('(max-width:980px)').matches) {
+    readOnMobile()
+  }
+  let restoreLink: HTMLElement | undefined
+  function leaveReading() {
+    view.pane.classList.remove('bl-reading-link')
+    restoreLink?.remove()
+    restoreLink = undefined
+  }
+  view.pane.addEventListener('bl:closing', leaveReading, { once: true })
+  function readOnMobile() {
+    if (matchMedia('(max-width:980px)').matches && !restoreLink?.isConnected) {
       view.pane.classList.add('bl-reading-link')
       const back = btn(
         'boundlessAI',
         '返回 AI 对话',
         () => {
           if (!back.isConnected || !paneLive(view.pane)) return
-          view.pane.classList.remove('bl-reading-link')
-          back.remove()
+          leaveReading()
           view.pane.dispatchEvent(new Event('bl:geometry'))
           prompt.resume()
         },
         'btn bl-restore-chat',
       )
       document.querySelector('#workspace')!.append(back)
-      view.pane.addEventListener('bl:closing', () => back.remove(), { once: true })
+      restoreLink = back
     }
   }
   view.pane.addEventListener('bl:closing', () => ask.closeMenu(), { once: true })
@@ -1430,8 +1631,10 @@ export async function chat(sel?: Selection, options: Data = {}) {
     const detail =
       quickTask === 'research'
         ? '深度剖析 · 可调用只读子代理核对资料，按实际请求计费'
-        : src.missing
-          ? '请先在左侧拖选区块'
+        : src.unavailable
+          ? '已附带的页面已不可用，请移除或重新选择'
+          : src.missing
+            ? '请先在左侧拖选区块'
           : search && !src.ids.length
             ? '仅检索相关片段 · 此次只读'
             : quickTask === 'answer'
@@ -1495,11 +1698,18 @@ export async function chat(sel?: Selection, options: Data = {}) {
     const page = sourcePage()
     const pick = blockPick()
     const result = scopeFor(task, page?.id || '', pick, scope)
-    // Never fall back to the whole page when a pinned range disappears.
-    if (scope !== 'off' && ((wholePage && !page) ||
-        (scope !== 'page' && pinnedBlocks && (!page || pinnedBlocks.page !== page.id || !validBlockPick(pinnedBlocks)))))
-      return { ...result, missing: true }
-    return result
+    // Never fall back to the whole page when a pinned page or block range disappears.
+    if (scope !== 'off' && wholePage && !page) return { ...result, missing: false, unavailable: true }
+    if (
+      scope !== 'off' &&
+      scope !== 'page' &&
+      pinnedBlocks &&
+      (!page || pinnedBlocks.page !== page.id || !validBlockPick(pinnedBlocks))
+    ) {
+      const gone = !availablePage(S.doc.pages[pinnedBlocks.page])
+      return { ...result, missing: !gone, unavailable: gone }
+    }
+    return { ...result, unavailable: false }
   }
   function attachPage(pid: string, design = false) {
     if (ctrl || !paneLive(view.pane)) return false
@@ -1529,15 +1739,17 @@ export async function chat(sel?: Selection, options: Data = {}) {
   const sourceControl = btn(null, '', (_e: Event, t: HTMLElement) => sourceMenu(t), 'btn small bl-scope')
   function updateSource() {
     const target = sourceFor(ask.value)
-    const caption = target.missing
-      ? '未选区块'
-      : !target.id
-        ? '不附页'
-        : target.ids.length
-          ? target.ids.length + ' 块'
-          : search
-            ? '片段'
-            : '整页'
+    const caption = target.unavailable
+      ? '来源已失效'
+      : target.missing
+        ? '未选区块'
+        : !target.id
+          ? '不附页'
+          : target.ids.length
+            ? target.ids.length + ' 块'
+            : search
+              ? '片段'
+              : '整页'
     const name = target.id ? title(S.doc.pages[target.id]) : ''
     const detail = caption + (name ? ' · ' + name : '')
     if (sourceControl.dataset.state === detail) return
@@ -1545,12 +1757,14 @@ export async function chat(sel?: Selection, options: Data = {}) {
     sourceControl.setAttribute('aria-label', 'AI 范围 · ' + detail)
     sourceControl.setAttribute('aria-haspopup', 'dialog')
     sourceControl.dataset.tip =
-      (!target.id
-        ? '没有随附当前页'
-        : target.ids.length
-          ? '只发送选中区块 · ' + name
-          : '随消息发送整页 · ' + name) + '\n点击切换范围'
-    sourceControl.classList.toggle('narrowed', !!target.ids.length || target.missing)
+      (target.unavailable
+        ? '已附带的页面已不可用，请移除或重新选择'
+        : !target.id
+          ? '没有随附当前页'
+          : target.ids.length
+            ? '只发送选中区块 · ' + name
+            : '随消息发送整页 · ' + name) + '\n点击切换范围'
+    sourceControl.classList.toggle('narrowed', !!target.ids.length || target.missing || target.unavailable)
     sourceControl.replaceChildren(
       icon(target.ids.length ? 'checkSquare' : target.id ? 'page' : 'minus', 14),
       span('truncate', caption),
@@ -1608,7 +1822,11 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
   }
   function drawPage() {
-    if (wholePage && scope !== 'off' && (full || wholePage !== editing()?.id)) {
+    if (
+      wholePage &&
+      scope !== 'off' &&
+      (full || wholePage !== editing()?.id || !availablePage(S.doc.pages[wholePage]))
+    ) {
       addChip(availablePage(S.doc.pages[wholePage]) ? title(S.doc.pages[wholePage]) : '来源已失效', detachPage)
     }
     if (layoutOnly)
@@ -1668,9 +1886,34 @@ export async function chat(sel?: Selection, options: Data = {}) {
       sendButton.dataset.tip = files.problem() || '发送消息'
     }
   }
+  let lastSourceSig = ''
+  function sourceSignature() {
+    const ids = new Set<string>([
+      ...(wholePage ? [wholePage] : []),
+      ...picks,
+      ...(editing()?.id ? [editing()!.id] : []),
+    ])
+    return (
+      [...ids]
+        .map((id) => {
+          const p = S.doc.pages[id]
+          return id + ':' + (p ? title(p) + ':' + Number(availablePage(p)) : '-')
+        })
+        .join('\n') +
+      '|' +
+      [...dbs]
+        .map((id) => {
+          const db = S.doc.dbs[id]
+          return id + ':' + (db ? (db.title || '') + ':' + Number(availableDatabase(id)) : '-')
+        })
+        .join('\n')
+    )
+  }
   function draw() {
     const busy = !ready || !!ctrl
     if (ask.disabled !== busy) ask.disabled = busy
+    ask.syncRefs()
+    lastSourceSig = sourceSignature()
     if (!wholePage || policy() === 'readonly') layoutOnly = false
     view.pane.classList.toggle('bl-readonly', policy() === 'readonly')
     for (const action of feed.querySelectorAll('.bl-hello-page')) action.hidden = !availablePage(editing())
@@ -1758,7 +2001,10 @@ export async function chat(sel?: Selection, options: Data = {}) {
         !lockedApproval() && policy() !== 'readonly'
           ? item('table', '用代理创建数据库', () => useDatabaseAgent())
           : null,
-        item('at', '引用页面', () => ask.insertMention()),
+        item('at', '引用页面', () => {
+          prompt.resume()
+          ask.insertMention()
+        }),
         item('audio', '语音输入', voice),
         S.team.info.canCreate ? item('routine', '安排任务', () => schedule()) : null,
         item('clip', '添加文件或照片', files.pick),
@@ -1789,7 +2035,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
       { width: 224, above: true, sheet: true },
     )
   }
+  let promptEdits = 0
   ask.addEventListener('input', (e) => {
+    promptEdits++
     if ((e as InputEvent).isComposing) return
     updateSource()
     if (ctrl) return
@@ -1861,7 +2109,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       const cited = new Set<string>()
       for (const hit of entry.citations || []) {
         const page = S.doc.pages[hit.page]
-        if (page) {
+        if (page && !trashed(S.doc, page) && S.team.role(page) >= 1) {
           refs.append(
             quiet(
               '[' + hit.number + '] ' + title(page),
@@ -1877,7 +2125,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       for (const id of entry.sources || []) {
         if (cited.has(id)) continue
         const p = S.doc.pages[id]
-        if (p) refs.append(quiet(title(p), () => visit(p), 'page'))
+        if (p && !trashed(S.doc, p) && S.team.role(p) >= 1) refs.append(quiet(title(p), () => visit(p), 'page'))
       }
       if (refs.children.length) {
         const count = refs.children.length
@@ -1930,7 +2178,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     }
     if (entry.plan) {
       const plan = entry.plan
-      const card = planNode(plan, stage, draft, allowPage)
+      const card = planNode(plan, stage, draft, allowPage, view.pane)
       body.append(card)
       // Status text comes from the persisted result, even if a provider anticipated a second approval.
       if (
@@ -2001,7 +2249,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
     return body
   }
   async function submit(forced: QuickTask = quickTask) {
-    if (ctrl || !ready || ask.disabled || !paneLive(view.pane) || ownerKey !== chatKey('')) return
+    const liveTurn = () => paneLive(view.pane) && !S.team.ended && ownerKey === chatKey('')
+    if (ctrl || !ready || ask.disabled || !liveTurn()) return
     if (files.problem()) return toast(files.problem())
     const task = ask.value.trim()
     if (!forced && !quickTask && S.team.info.canCreate && routineTime(task).requested) {
@@ -2017,6 +2266,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       const references = parts.flatMap((part) => (typeof part === 'string' ? [] : [part.id]))
       const approved = new Set([...picks, ...references])
       const source = sourceFor(task)
+      if (source.unavailable) throw Error('已附带的页面已不可用，请移除或重新选择')
       if (source.missing) throw Error('尚未选中区块，请先在左侧拖选，或切换到整页')
       if (source.id) approved.add(source.id)
       const wantsSearch = search && !source.ids.length
@@ -2060,15 +2310,16 @@ export async function chat(sel?: Selection, options: Data = {}) {
       ask.disabled = true
       draw()
       await clean()
-      if (!paneLive(view.pane) || ctrl.signal.aborted || !ready || ownerKey !== chatKey('')) return
+      if (!liveTurn() || ctrl.signal.aborted || !ready) return
       const check = sourceFor(task)
       if (
         (turn.approval !== 'readonly' && policy() === 'readonly') ||
+        (references.length > 0 && ask.value.trim() !== task) ||
         sentPages.some((id) => !availablePage(S.doc.pages[id])) ||
         sentDbs.some((id) => !availableDatabase(id)) ||
         ctx !== origin.selection ||
         (ctx?.text && (!availablePage(S.doc.pages[ctx.page]) || !currentSelection(ctx))) ||
-        check.missing || (source.ids.length && !validBlockPick({ page: source.id, ids: source.ids })) ||
+        check.missing || check.unavailable || (source.ids.length && !validBlockPick({ page: source.id, ids: source.ids })) ||
         source.id !== check.id ||
         source.ids.join(',') !== check.ids.join(',')
       )
@@ -2086,12 +2337,15 @@ export async function chat(sel?: Selection, options: Data = {}) {
       }
       if (!chatId || stage.isOpen() || ask.offsetHeight > 60) changePane(view.pane, sent)
       else sent()
+      const submittedAt = promptEdits
       const message = task || cfg.skills.find((s: Data) => s.id === skill)?.name
       const status = sub('正在连接模型…'),
         out = div('bl-text')
       status.classList.add('bl-chat-status')
       status.setAttribute('role', 'status')
       const draft: Draft = { operations: [] }
+      const onLeavePage = () => stage.dismiss(draft)
+      view.pane.addEventListener('bl:page-change', onLeavePage)
       const log = trace(agent, undefined, visit)
       log.root.hidden = true
       const open = quiet('查看生成中的预览', () => stage.show(draft, true), 'eye')
@@ -2170,7 +2424,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
         feed.addEventListener('scroll', scrolled, { passive: true })
         const paint = () => {
           frame = 0
-          if (!paneLive(view.pane)) return
+          if (!liveTurn()) return
           if (answer) status.hidden = true
           reply.paint(out)
           if (follow) feed.scrollTop = feed.scrollHeight
@@ -2184,7 +2438,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
             if (!frame) frame = requestAnimationFrame(paint)
           },
           (step, event) => {
-            if (!paneLive(view.pane)) return
+            if (!liveTurn()) return
             if (event) {
               log.root.hidden = false
               if (event.kind !== 'review' && answer) {
@@ -2193,7 +2447,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
               }
               log.step(event)
               if (event.draft) {
-                draft.operations.push(event.draft)
+                if (typeof event.index === 'number' && event.index >= 0 && event.index < draft.operations.length)
+                  draft.operations[event.index] = event.draft
+                else draft.operations.push(event.draft)
                 open.hidden = false
                 stage.show(draft)
               }
@@ -2204,7 +2460,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
           identify,
         )
           .catch(async (error: unknown) => {
-            if (!signature || !paneLive(view.pane)) throw error
+            if (!signature || !liveTurn()) throw error
             // The commit and history record share one transaction. Recover that result
             // after a lost final packet without asking the provider to run a second time.
             uncertain = { id: modelRequest.runId, key: signature }
@@ -2222,38 +2478,62 @@ export async function chat(sel?: Selection, options: Data = {}) {
             cancelAnimationFrame(frame)
             paint()
             feed.removeEventListener('scroll', scrolled)
+            view.pane.removeEventListener('bl:page-change', onLeavePage)
           })
-        if (!paneLive(view.pane)) return
+        if (!liveTurn()) return
         uncertain = undefined
         chatId = response.chat
         identify(chatId)
         if (full && chatId) history.replaceState(history.state, '', '#/ai/' + chatId)
         void update().then(() => {
-          if (paneLive(view.pane)) renderIdentity()
-        })
+          if (liveTurn()) renderIdentity()
+        }).catch(() => {})
         if (response.forgetPage) {
           consents.delete(response.forgetPage)
           draw()
         }
-        if (response.plan?.automatic && response.plan.status === '已执行') {
+        if (response.plan) {
+          mergePlanState(response.plan)
           draft.operations = response.plan.operations
+          draft.plan = response.plan
+          draft.status = response.plan.status || '等待确认'
+        }
+        if (response.plan?.status === '已执行') {
+          stage.update(draft)
           const synced = await refreshAfter(response.plan.revision).catch(() => false)
-          if (!paneLive(view.pane)) return
+          if (!liveTurn()) return
           stage.settle(draft)
           toast(synced ? '已写入笔记，可在这条对话中撤销' : '服务器已写入，等待页面重新同步')
+        } else if (!response.plan || response.plan.status === '已放弃' || response.plan.status === '已撤销') {
+          stage.cancel(draft)
         }
-        if (!response.plan) stage.cancel(draft)
         log.finish()
-        progress.replaceWith(
-          answerNode({ ...response, text: response.answer }, message, true, draft, log.root, origin),
-        )
-        stage.update(draft)
+        const node = answerNode({ ...response, text: response.answer }, message, true, draft, log.root, origin)
+        const existing = response.plan?.id
+          ? (feed.querySelector(`.bl-plan[data-plan-id="${CSS.escape(response.plan.id)}"]`) as HTMLElement | null)
+          : null
+        if (existing) {
+          const prevMsg = existing.closest('.bl-message')
+          if (prevMsg) prevMsg.replaceWith(node)
+          else progress.replaceWith(node)
+          if (progress.isConnected) progress.remove()
+        } else {
+          progress.replaceWith(node)
+        }
+        if (
+          response.plan &&
+          response.plan.status !== '已执行' &&
+          response.plan.status !== '已放弃' &&
+          response.plan.status !== '已撤销'
+        ) {
+          stage.update(draft)
+        }
         if (follow) feed.scrollTop = feed.scrollHeight
         skill = ''
         quickTask = ''
         layoutOnly = false
       } catch (e: any) {
-        if (!paneLive(view.pane)) return
+        if (!liveTurn()) return
         stage.cancel(draft)
         log.finish(true)
         open.hidden = true
@@ -2262,7 +2542,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
         if (draft.operations.length) out.replaceChildren()
         const reason = e.name === 'AbortError' ? '已停止生成' : e.message
         status.textContent = reason + (out.textContent ? ' · 以下回复未完成' : '')
-        if (!ask.value.trim()) {
+        // Browsers may leave whitespace in a cleared contenteditable. Only
+        // an untouched prompt can recover the interrupted turn's attachments.
+        if (submittedAt === promptEdits && !ask.value.trim() && !files.names().length) {
           restorePrompt(parts)
           batch.restore()
         }
@@ -2271,7 +2553,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       fail(e)
     } finally {
       ctrl = null
-      if (paneLive(view.pane)) {
+      if (liveTurn()) {
         ask.disabled = false
         draw()
       }
@@ -2279,6 +2561,32 @@ export async function chat(sel?: Selection, options: Data = {}) {
   }
   view.pane.addEventListener('bl:models', draw)
   view.pane.addEventListener('bl:presence', draw)
+  let docSyncQueued = false
+  const syncDocumentChanges = () => {
+    if (docSyncQueued || !paneLive(view.pane)) return
+    docSyncQueued = true
+    queueMicrotask(() => {
+      docSyncQueued = false
+      if (!paneLive(view.pane)) return
+      ask.syncRefs()
+      const sig = sourceSignature()
+      if (sig === lastSourceSig) return
+      lastSourceSig = sig
+      if (!ctrl && !tools.contains(document.activeElement) && !document.querySelector('#pop > *')) draw()
+      else {
+        updateSource()
+        warn()
+      }
+    })
+  }
+  if (typeof MutationObserver !== 'undefined') {
+    const docObserver = new MutationObserver(syncDocumentChanges)
+    const barEl = document.querySelector('#bar')
+    const sideEl = document.querySelector('#sidebar')
+    if (barEl) docObserver.observe(barEl, { childList: true })
+    if (sideEl) docObserver.observe(sideEl, { childList: true, attributes: true, attributeFilter: ['data-struct-key'] })
+    view.pane.addEventListener('bl:closing', () => docObserver.disconnect(), { once: true })
+  }
   function composeLayout() {
     selectors.classList.toggle('bl-chat-selectors', full)
     tools.classList.toggle('bl-chat-tools', full)
@@ -2409,7 +2717,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     ])
     const page = sourceFor(text)
     // A selection must never silently become an entire page in a routine.
-    if (page.id && !page.ids.length && !page.missing) ids.add(page.id)
+    if (page.id && !page.ids.length && !page.missing && !page.unavailable) ids.add(page.id)
     const sources = [...ids].filter(
       (id) => availablePage(S.doc.pages[id]) && S.team.role(S.doc.pages[id]) === 5,
     )
@@ -2425,12 +2733,14 @@ export async function chat(sel?: Selection, options: Data = {}) {
       next: timing.next,
       weekdays: timing.weekdays,
       interval: timing.interval,
+      needsInterval: timing.needsInterval,
       enabled: false,
       pages: sources,
       dbs: tables,
       partialSource:
         !!page.ids.length ||
         page.missing ||
+        page.unavailable ||
         !!ctx?.text ||
         !!files.names().length ||
         ids.size > sources.length ||
@@ -2444,6 +2754,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       if (!availablePage(p)) return toast('当前页面不可用于 AI')
       const source = sourceFor('')
       const subset = source.ids.length > 0
+      if (source.unavailable) return toast('已附带的页面已不可用，请移除或重新选择')
       if (source.missing) return toast('请先拖选区块，或切换到当前整页')
       command = command.replace(/(?:当前)?所选(?:内容|材料)/g, subset ? '选中的区块' : '当前页面')
       const run = () => {

@@ -1,6 +1,7 @@
 import { S } from '../public/state.js'
 import { div } from '../public/ui.js'
 import { richAnswer } from './answer'
+import { paneLive } from './panels'
 import type { Data } from './net'
 import type { Draft } from './draft'
 
@@ -26,6 +27,10 @@ function scrollTo(node: HTMLElement) {
   })
 }
 
+function previewKey(ops: Data[]) {
+  return ops.map((op) => [op.target || '', op.block || '', op.arguments?.markdown || ''].join('\u001f')).join('\u001e')
+}
+
 // Preview nodes live beside the rendered blocks. They never enter the editable document,
 // undo stack, collaboration stream or the page text that is sent to the model.
 export function inlineAppend(pane: HTMLElement) {
@@ -33,7 +38,7 @@ export function inlineAppend(pane: HTMLElement) {
   let observer: MutationObserver | undefined
   let host: HTMLElement | undefined
   let animation = 0
-  let shown = 0
+  let shown = ''
   function clear() {
     observer?.disconnect()
     observer = undefined
@@ -42,18 +47,19 @@ export function inlineAppend(pane: HTMLElement) {
     host?.remove()
     host = undefined
     current = undefined
-    shown = 0
+    shown = ''
   }
   function draw(reveal: boolean) {
     const draft = current
-    if (!draft || !pane.isConnected) return clear()
+    if (!draft || !paneLive(pane)) return clear()
     const pid = appendTarget(draft.operations)
     const page = S.doc.pages[pid]
     const root = blocks(pid)
     if (!root || !page || page.trash || draft.plan?.status || pane.classList.contains('bl-chat-page'))
       return clear()
-    if (draft.operations.some((op) => page.blocks.some((b: Data) => b.id === op.block))) return clear()
-    if (host?.parentNode === root && shown === draft.operations.length) {
+    if (draft.operations.some((op) => op.block && page.blocks.some((b: Data) => b.id === op.block))) return clear()
+    const key = previewKey(draft.operations)
+    if (host?.parentNode === root && shown === key) {
       if (reveal) scrollTo(host)
       return
     }
@@ -70,7 +76,7 @@ export function inlineAppend(pane: HTMLElement) {
     const anchor =
       empty && root.lastElementChild?.getAttribute('data-bid') === last.id ? root.lastElementChild : null
     root.insertBefore(preview, anchor)
-    shown = draft.operations.length
+    shown = key
     host = preview
     if (reveal) {
       animation = requestAnimationFrame(() => {
@@ -81,7 +87,7 @@ export function inlineAppend(pane: HTMLElement) {
   }
   function show(draft: Draft, manual: boolean) {
     const pid = appendTarget(draft.operations)
-    if (!pid || !blocks(pid) || pane.classList.contains('bl-chat-page')) return false
+    if (!paneLive(pane) || !pid || !blocks(pid) || pane.classList.contains('bl-chat-page')) return false
     const first = current !== draft
     if (first) {
       clear()
@@ -94,11 +100,12 @@ export function inlineAppend(pane: HTMLElement) {
         observer.observe(container, { childList: true, subtree: true })
       }
     }
-    draw(first || manual || shown !== draft.operations.length)
-    return true
+    draw(first || manual || shown !== previewKey(draft.operations))
+    return !!host
   }
   function saved(draft: Draft, reveal = false) {
     if (current === draft) clear()
+    if (!paneLive(pane)) return false
     const pid = appendTarget(draft.operations)
     if (!pid || pane.classList.contains('bl-chat-page')) return false
     const root = blocks(pid)

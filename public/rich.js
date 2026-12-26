@@ -48,19 +48,19 @@ function cleanHTML(html) {
       if (["underline", "line-through"].includes(node.style?.textDecorationLine)) el.style.textDecorationLine = node.style.textDecorationLine;
       if (S.team && name === "SPAN" && node.dataset.blEquation === "1") {
         el.dataset.blEquation = "1";
-        el.contentEditable = "false";
+        el.setAttribute("contenteditable", "false");
         el.textContent = node.textContent;
         parent.append(el);
         return;
       }
       if (S.team && name === "SPAN" && /^\d+$/.test(node.dataset.blPrivate || "")) {
         el.dataset.blPrivate = node.dataset.blPrivate;
-        el.contentEditable = "false";
+        el.setAttribute("contenteditable", "false");
       }
       if (S.team && name === "SPAN" && /^[a-f0-9]{24}$/.test(node.dataset.person || "")) {
         el.dataset.person = node.dataset.person;
         el.className = "bl-user-mention";
-        el.contentEditable = "false";
+        el.setAttribute("contenteditable", "false");
       }
       if (name === "SPAN" && node.dataset.mark && colors.includes(node.dataset.mark)) {
         el.dataset.mark = node.dataset.mark;
@@ -99,6 +99,7 @@ function textHTML(text) {
 function inlineMarkdown(text) {
   return cleanHTML(escapeText(text).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/~~([^~]+)~~/g, "<s>$1</s>").replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>").replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>'));
 }
+const attachmentURL = (url) => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url);
 function parseMarkdown(source) {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const result = [];
@@ -126,12 +127,16 @@ function parseMarkdown(source) {
       result.push(block("table", "", { cells, widths: Array(n).fill(160), header: true }));
       continue;
     }
+    const depth = Math.min(8, Math.floor((line2.match(/^\s*/)[0] || "").replace(/\t/g, "  ").length / 2));
     const img = line2.trim().match(/^!\[([^\]]*)\]\((https:\/\/\S+)\)$/);
-    if (img && safeURL(img[2])) {
-      result.push(block("image", "", { media: { name: img[1] || "Image", url: safeURL(img[2]), mime: "image/*" }, alt: img[1] }));
+    if (img && attachmentURL(img[2])) {
+      result.push(block("text", "", { html: textHTML(img[1] || L("\u9644\u4EF6\u4E0D\u53EF\u7528", "Attachment unavailable")), depth }));
       continue;
     }
-    const depth = Math.min(8, Math.floor((line2.match(/^\s*/)[0] || "").replace(/\t/g, "  ").length / 2));
+    if (img && safeURL(img[2])) {
+      result.push(block("image", "", { media: { name: img[1] || "Image", url: safeURL(img[2]), mime: "image/*" }, alt: img[1], depth }));
+      continue;
+    }
     let txt = line2.trimStart(), type = "text", checked = false;
     const head = txt.match(/^(#{1,6})\s+/);
     if (head) {
@@ -191,17 +196,10 @@ function caret(el, offset = "end") {
   if (offset === "all") {
   } else if (offset === "end") range.collapse(false);
   else {
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let cur, rest = characterBoundary(el.textContent || "", Number(offset) || 0);
-    while (cur = walker.nextNode()) {
-      if (rest <= cur.length) {
-        range.setStart(cur, rest);
-        range.collapse(true);
-        break;
-      }
-      rest -= cur.length;
-    }
-    if (!cur) range.collapse(offset === 0);
+    const target = characterBoundary(el.textContent || "", Number(offset) || 0);
+    const [node, at] = textPoint(el, target);
+    range.setStart(node, at);
+    range.collapse(true);
   }
   s.removeAllRanges();
   s.addRange(range);
@@ -270,22 +268,35 @@ function shiftedPoint(before, after, point) {
   if (point >= before.length - right) return after.length - (before.length - point);
   return left;
 }
+const isAtomicSpan = (node) => node?.nodeType === 1 && (node.getAttribute?.("contenteditable") === "false" || node.dataset?.blEquation === "1" || !!node.dataset?.person || !!node.dataset?.blPrivate);
 function textPoint(root, at, right = false) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.nodeType === 3) {
-      const value = node.textContent || "";
-      if (at < value.length || at === value.length && !right) {
-        if (at > 0 && /[\uD800-\uDBFF]/.test(value[at - 1]) && /[\uDC00-\uDFFF]/.test(value[at])) at--;
-        return [node, at];
+  const walk = (parent) => {
+    for (let i = 0; i < parent.childNodes.length; i++) {
+      const node = parent.childNodes[i];
+      if (node.nodeType === 3) {
+        const value = node.textContent || "";
+        if (at < value.length || at === value.length && !right) {
+          if (at > 0 && /[\uD800-\uDBFF]/.test(value[at - 1]) && /[\uDC00-\uDFFF]/.test(value[at])) at--;
+          return [node, at];
+        }
+        at -= value.length;
+      } else if (node.nodeName === "BR") {
+        if (at === 0) return [parent, i];
+        at--;
+      } else if (node.nodeType === 1) {
+        if (isAtomicSpan(node)) {
+          const len = (node.textContent || "").length;
+          if (at < len || at === len && !right) return [parent, at === 0 ? i : i + 1];
+          at -= len;
+          continue;
+        }
+        const hit = walk(node);
+        if (hit) return hit;
       }
-      at -= value.length;
-    } else if (node.nodeName === "BR") {
-      if (at === 0) return [node.parentNode, Array.prototype.indexOf.call(node.parentNode.childNodes, node)];
-      at--;
     }
-  }
-  return [root, root.childNodes.length];
+    return null;
+  };
+  return walk(root) || [root, root.childNodes.length];
 }
 function restoreEditorMark(mark, historyEdit = false) {
   if (!mark || mark.page !== (mark.peek ? S.peekId : S.pageId) || isDetachedEditor()) return;
@@ -610,4 +621,4 @@ function setupRich() {
     }
   });
 }
-export {caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}
+export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}

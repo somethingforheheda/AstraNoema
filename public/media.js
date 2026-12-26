@@ -11,7 +11,7 @@ function mediaKind(m) {
   let type = m?.mime?.split("/")[0] || m?.type?.split("/")[0];
   if (["video", "image", "audio"].includes(type)) return type;
   const path = (m?.url || m?.name || "").split(/[?#]/)[0];
-  if (/\.(jpe?g|png|webp|gif|bmp|avif|heic)$/i.test(path)) return "image";
+  if (/\.(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(path)) return "image";
   if (/\.(webm|mp4|mov|m4v|ogv)$/i.test(path) || embedURL(path)) return "video";
   if (/\.(mp3|m4a|ogg|wav|aac|flac)$/i.test(path)) return "audio";
   return "file";
@@ -460,11 +460,15 @@ function mediaBlock(p, b, locked) {
       const handle = div("media-handle " + (side === 1 ? "right" : "left"));
       handle.onpointerdown = (e) => {
         const w = pos(figure).width, container = pos(view).width;
-        let next = b.width || 100;
+        if (!container) return;
+        const initial = b.width || 100;
+        let next = initial;
         dragResize(e, (dx) => {
           next = clamp(Math.round((w + dx * side * ((b.align || "center") === "center" ? 2 : 1)) * 100 / container), Math.min(100, 12e3 / container), 100);
           figure.style.width = next + "%";
-        }, () => change(title(p), () => b.width = next, false, p));
+        }, () => {
+          if (next !== initial) change(title(p), () => b.width = next, false, p);
+        });
       };
       handle.ondblclick = () => change(title(p), () => b.width = 100, true, p);
       figure.append(handle);

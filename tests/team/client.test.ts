@@ -437,6 +437,10 @@ test('a literal request prefills a local routine, questions and cancellations do
     ['每天 00:10 生成汇报', 26, 0, 10, 1440, false],
     ['每小时检查此页', 25, 18, 0, 60, false],
     ['每周五 17:12 复盘', 32, 17, 12, 10080, false],
+    ['每周二八点半汇总进度', 29, 8, 30, 10080, false],
+    ['每个星期四二十三点半生成摘要', 31, 23, 30, 10080, false],
+    ['每天早上八点检查晚上的任务', 26, 8, 0, 1440, false],
+    ['每周工作日零点15分整理记录', 28, 0, 15, 1440, true],
   ] as any[])) {
     const scheduled = routineTime(text, friday)
     assert.equal(scheduled.requested, true, text)
@@ -446,6 +450,10 @@ test('a literal request prefills a local routine, questions and cancellations do
       text,
     )
   }
+  for (const text of ['请安排任务每月1日9点提醒', '一次性定时任务，明天下午3点提醒', '每隔两天汇总进度']) {
+    assert.equal(routineTime(text, friday).needsInterval, true, text)
+  }
+  assert.equal(routineTime('每小时检查一次进度', friday).needsInterval, false)
   for (const text of [
     '怎么安排任务',
     '请暂停每天的提醒',

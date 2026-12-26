@@ -147,6 +147,31 @@ export function agentTurn(policy: string, quick: QuickTask = '', snippets = fals
   }
 }
 
+function parseChineseHour(token: string) {
+  if (/^\d+$/.test(token)) return Number(token)
+  const digits: Record<string, number> = {
+    零: 0,
+    〇: 0,
+    一: 1,
+    二: 2,
+    两: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+  }
+  if (token === '十') return 10
+  if (token.startsWith('十') && token.length === 2 && token[1] in digits) return 10 + digits[token[1]]
+  if (token.endsWith('十') && token.length === 2 && token[0] in digits) return digits[token[0]] * 10
+  if (token.length === 3 && token[1] === '十' && token[0] in digits && token[2] in digits)
+    return digits[token[0]] * 10 + digits[token[2]]
+  if (token.length === 1 && token in digits) return digits[token]
+  return -1
+}
+
 // A literal schedule in a user prompt opens an editable form. The form is
 // never submitted by recognition. Dates shown in the form are device local.
 export function routineTime(input: string, now = new Date()) {
@@ -156,23 +181,39 @@ export function routineTime(input: string, now = new Date()) {
   const day = /每(?:天|日|早|晚|周|星期)|工作日|daily|every day/i.test(input)
   const explicit =
     hour || week || english || day || /定时任务|安排任务|定期执行|schedule a (?:task|routine)/i.test(input)
+  const clockText = week?.[1] ? input.replace(week[0], ' ') : input
   const match =
-    /(?:(上午|早上|早晨|下午|晚上|中午|傍晚|夜里)\s*)?([0-2]?\d|[一二三四五六七八九十]{1,3})\s*(?:[:：]([0-5]\d)|[点时](半|[0-5]?\d分?)?)/.exec(
-      input,
+    /(?:(凌晨|午夜|上午|早上|早晨|下午|晚上|中午|傍晚|夜里)\s*)?([0-2]?\d|[零〇一二两三四五六七八九十]{1,3})\s*(?:[:：]([0-5]\d)|[点时](半|[0-5]?\d分?)?)/.exec(
+      clockText,
     )
-  const names = ['日', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二']
+  const names = ['日', '一', '二', '三', '四', '五', '六']
   const target = new Date(now)
   target.setSeconds(0, 0)
-  let h = match ? Number(match[2]) || names.indexOf(match[2]) : 9
-  if (match && /^0+$/.test(match[2])) h = 0
+  let h = match ? parseChineseHour(match[2]) : 9
   if (h < 0 || h > 23) h = 9
-  if (h < 12 && /(下午|晚上|傍晚|夜里|每晚)/.test(input)) h += 12
-  if (h === 12 && /(凌晨|午夜)/.test(input)) h = 0
+  const period = match?.[1] || ''
+  const eveningPeriod = /(下午|晚上|傍晚|夜里)/.test(period)
+  const morningPeriod = /(凌晨|午夜|上午|早上|早晨|中午)/.test(period)
+  if (
+    h > 0 &&
+    h < 12 &&
+    (eveningPeriod ||
+      (!morningPeriod && !match && /(下午|晚上|傍晚|夜里|每晚)/.test(input)) ||
+      (!morningPeriod && !period && /每晚/.test(input)))
+  )
+    h += 12
+  if (h === 12 && /(凌晨|午夜)/.test(period)) h = 0
   const mins = match?.[3] ? Number(match[3]) : match?.[4] === '半' ? 30 : parseInt(match?.[4] || '0', 10)
   target.setHours(h, mins)
-  const weekdays = /工作日/.test(input)
-  if (hour) target.setHours(now.getHours() + 1, 0)
-  else if (week || english) {
+  const hasWeekdays = /工作日/.test(input)
+  const specificWeek = Boolean(english || week?.[1])
+  const weekdays = !hour && hasWeekdays && !specificWeek
+  const isWeekly = !hour && !weekdays && Boolean(week || english)
+  if (hour) {
+    target.setTime(
+      now.getTime() + (60 - now.getMinutes()) * 60000 - now.getSeconds() * 1000 - now.getMilliseconds(),
+    )
+  } else if (isWeekly) {
     const weekday = english
       ? ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(english[1].toLowerCase().slice(0, 3))
       : week?.[1]
@@ -189,10 +230,13 @@ export function routineTime(input: string, now = new Date()) {
   const requested =
     !!explicit &&
     !/不要|别再|删除|取消|暂停|如何|怎么|为什么|什么是|[？?]|停止/.test(input) &&
-    /定时任务|安排任务|定期执行|提醒|每(?:天|周|日|早|晚|个?小时|星期|个?工作日).{0,18}(?:总结|整理|检查|汇总|复盘|生成|推送|分析|发送|执行|列出|记录|统计|提醒)|schedule a (?:task|routine)/i.test(
+    /定时任务|安排任务|定期执行|提醒|每(?:天|个?周|日|早|晚|个?小时|个?星期|礼拜|个?工作日).{0,18}(?:总结|整理|检查|汇总|复盘|生成|推送|分析|发送|执行|列出|记录|统计|提醒)|schedule a (?:task|routine)/i.test(
       input,
     )
-  return { requested, next: target.getTime(), interval: hour ? 60 : week || english ? 10080 : 1440, weekdays }
+  // Do not preselect daily for a one-off reminder or a calendar recurrence we can't run.
+  const needsInterval =
+    /一次性|仅(?:执行|提醒|发送)一次|只(?:运行|执行|提醒|发送)一次|不重复|每(?:个)?(?:月|季度|年)|每隔?\s*[二两三四五六七八九十\d]+\s*(?:小时|分钟|天|周|月)|\bonce[- ]only\b|\bmonthly\b|\byearly\b/i.test(input)
+  return { requested, next: target.getTime(), interval: hour ? 60 : isWeekly ? 10080 : 1440, weekdays, needsInterval }
 }
 
 // A shared root can be visible without its parent. Examine every ancestor
