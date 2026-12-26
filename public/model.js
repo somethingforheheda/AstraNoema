@@ -141,7 +141,26 @@ function recordTree(rows, collapsed = () => false) {
   return result;
 }
 const column = (db, id) => db?.columns.find((c) => c.id === id);
-const children = (doc, id) => Object.values(doc.pages).filter((p) => p.parent === id && !p.db && !p.trash);
+function orderChildren(parent, list) {
+  if (list.length < 2 || !parent?.blocks?.length) return list;
+  const pending = new Map(list.map((p) => [p.id, p]));
+  const ordered = [];
+  for (const b of parent.blocks) {
+    if (b.type !== "page") continue;
+    const p = pending.get(b.page);
+    if (p) {
+      ordered.push(p);
+      pending.delete(b.page);
+    }
+    if (!pending.size) break;
+  }
+  for (const p of pending.values()) ordered.push(p);
+  return ordered;
+}
+function children(doc, id) {
+  const list = Object.values(doc.pages).filter((p) => p.parent === id && !p.db && !p.trash && !p.template);
+  return orderChildren(id ? doc.pages[id] : null, list);
+}
 function ancestors(doc, id) {
   let items = [], seen = /* @__PURE__ */ new Set();
   while (id && has(doc.pages, id) && !seen.has(id)) {
@@ -181,20 +200,55 @@ function moveTo(arr, from, to, after = false) {
   const j = arr.indexOf(to);
   arr.splice(j < 0 ? arr.length : j + Number(after), 0, from);
 }
-function movePage(doc, p, to, before = null) {
-  if (p.db || ancestors(doc, to).some((a) => a.id === p.id) || to && (!doc.pages[to] || doc.pages[to].database)) return false;
-  const old = doc.pages[p.parent];
-  if (old) old.blocks = old.blocks.filter((b) => !(b.type === "page" && b.page === p.id));
-  p.parent = to || null;
-  if (to) {
-    const a = doc.pages[to].blocks, i = a.findIndex((b) => b.type === "page" && b.page === before);
-    a.splice(i < 0 ? a.length : i, 0, block("page", "", { page: p.id }));
+function atPageSlot(link, slot) {
+  const result = { ...link };
+  for (const key of ["columns", "side", "depth", "columnRatio"]) {
+    if (slot && Object.hasOwn(slot, key)) result[key] = slot[key];
+    else delete result[key];
   }
-  if (before) {
-    const ids = Object.keys(doc.pages);
-    moveTo(ids, p.id, before);
-    doc.pages = Object.fromEntries(ids.map((k) => [k, doc.pages[k]]));
+  return result;
+}
+function movePage(doc, p, to, sibling = null, after = false) {
+  if (!p || doc.pages[p.id] !== p || p.db || p.trash || p.locked) return false;
+  const old = doc.pages[p.parent], dest = doc.pages[to], target = doc.pages[sibling];
+  if (old?.locked || to && (!dest || dest.database || dest.locked || trashed(doc, dest) || ancestors(doc, to).some((a) => a.id === p.id))) return false;
+  if (sibling && (!target || target.id === p.id || target.db || target.trash || (target.parent || null) !== (to || null))) return false;
+  const same2 = (p.parent || null) === (to || null);
+  const link = old?.blocks.find((b) => b.type === "page" && b.page === p.id);
+  let placed = false;
+  if (same2) {
+    const peers = children(doc, to || null);
+    const index = peers.findIndex((x) => x.id === p.id);
+    if (index >= 0 && (sibling ? peers[index + (after ? -1 : 1)]?.id === sibling : index === peers.length - 1)) return true;
+    if (old && link) {
+      const links = old.blocks.filter((b) => b.type === "page" && doc.pages[b.page]?.parent === to);
+      const neighbor = sibling ? links.find((b) => b.page === sibling) : null;
+      if (!sibling || neighbor) {
+        const slots = new Set(links);
+        moveTo(links, link, neighbor, after);
+        let cursor = 0;
+        old.blocks = old.blocks.map((b) => slots.has(b) ? atPageSlot(links[cursor++], b) : b);
+        placed = true;
+      }
+    }
   }
+  if (!placed) {
+    if (old) {
+      old.blocks = old.blocks.filter((b) => !(b.type === "page" && b.page === p.id));
+      normalizeColumnGroups(old.blocks);
+    }
+    p.parent = to || null;
+    if (dest) {
+      const a = dest.blocks, i = sibling ? a.findIndex((b) => b.type === "page" && b.page === sibling) : -1;
+      const slot = i < 0 ? null : a[i];
+      const at = i < 0 ? a.length : after ? blockSubtreeEnd(a, i) : i;
+      const moved = link && !a.some((b) => b.id === link.id) ? link : block("page", "", { page: p.id });
+      a.splice(at, 0, atPageSlot(moved, slot));
+    }
+  }
+  const ids = Object.keys(doc.pages);
+  moveTo(ids, p.id, sibling, after);
+  doc.pages = Object.fromEntries(ids.map((k) => [k, doc.pages[k]]));
   return true;
 }
 function canMergeBlocks(a, b, richTypes) {
@@ -1179,4 +1233,4 @@ function validateDoc(doc) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}

@@ -165,7 +165,7 @@ export function pop(target: any, children: any, opts: any = {}): any {
   const r=pos(target)
   const prior=$('#pop').firstElementChild
   const source=menuSource(r)
-  const button=source?.closest('button,[role=button]')||currentAction
+  const button=source?.closest('button,[role=button],[role=gridcell],[role=columnheader]')||currentAction
   const trigger=button?.isConnected&&!button.closest('#pop,#format')?button:null
   // Refreshing typeahead results shouldn't run an entrance on every key.
   const updating=prior&&prior.dataset.kind===(opts.cls||'')&&source===anchor&&
@@ -435,6 +435,37 @@ export function closeModal(){
   initialFocus=null
   cb?.()
 }
+// The backdrop can disappear between presses. Match the position, not the
+// target: the second event can land on an SVG inside the newly exposed button.
+let pointerKind='mouse'
+let lastOutside:{x:number,y:number,kind:string,until:number,down:boolean,fading:boolean,blocked:boolean}|null=null
+function rememberOutside(e){
+  if(e.detail&&e.button===0)lastOutside={x:e.clientX,y:e.clientY,kind:e.pointerType||pointerKind,
+    until:performance.now()+320,down:false,fading:false,blocked:false}
+}
+function repeatsOutside(e){
+  const g=lastOutside
+  if(!g)return false
+  const down=e.type==='pointerdown'
+  const touch=g.kind==='touch'
+  if(hasPop()||isModal()||e.button!==0||(!down&&!e.detail)||(e.pointerType||pointerKind)!==g.kind||
+    (down&&g.blocked)||(!g.down||down)&&performance.now()>=g.until||
+    Math.hypot(e.clientX-g.x,e.clientY-g.y)>(touch?12:5)){
+    lastOutside=null
+    return false
+  }
+  if(down){
+    g.down=true
+    g.fading=!!document.querySelector('.popover.leaving,.dim.leaving')
+    return g.fading
+  }
+  // Touch taps can each report a click count of one. Only treat that as
+  // a repeat if this press started while the original overlay was leaving.
+  g.down=false
+  g.blocked=e.detail>=2||touch&&g.fading
+  if(!g.blocked||e.type==='dblclick')lastOutside=null
+  return g.blocked
+}
 // A drag starting inside the panel may also end in a click on its parent.
 export function onBackdrop(layer,close){
   let pressed=false
@@ -444,7 +475,11 @@ export function onBackdrop(layer,close){
   },true)
   layer.addEventListener('pointercancel',()=>{pressed=false})
   layer.addEventListener('click',e=>{
-    if(pressed&&e.target===layer){stop(e);close()}
+    if(pressed&&e.target===layer){
+      stop(e)
+      if(layer.parentElement===$('#dialog'))rememberOutside(e)
+      close()
+    }
     pressed=false
   })
 }
@@ -612,18 +647,29 @@ export function initUI(){
   // Close on click, after the whole gesture has landed on the backdrop.
   // Catch higher floating controls too, before document selection/drag handlers.
   const outsideMenu=e=>hasPop()&&!e.target.closest('#pop .popover,#pop .submenu-sheet-backdrop,.pick-layer')
+  // Tab can leave a block action menu without triggering a pointer event.
+  // Its desktop flyout is a sibling of the main panel under #pop.
+  window.addEventListener('focusin',e=>{
+    if(e.target instanceof Element&&outsideMenu(e)&&$('#pop > .block-menu'))dismiss()
+  },true)
   window.addEventListener('pointerdown',e=>{
     hideTip()
+    pointerKind=e.pointerType||'mouse'
+    if(repeatsOutside(e)){stop(e);return}
     if((e.target as any).closest('.pick-layer'))return
     if(outsideMenu(e)){stop(e);return}
     if(flyout&&!flyout.button.contains(e.target)&&!flyout.layer.contains(e.target))closeFlyout()
   },true)
+  window.addEventListener('pointercancel',()=>{lastOutside=null},true)
+  window.addEventListener('dblclick',e=>{if(repeatsOutside(e))stop(e)},true)
   window.addEventListener('click',e=>{
+    if(repeatsOutside(e)){stop(e);return}
     if(!outsideMenu(e))return
     const toggle=isOpener(e)
     // Keep keyboard and programmatic activations (e.g. file inputs) intact.
     if(!toggle&&e.target!==$('#pop')&&!e.detail)return
     stop(e)
+    if(!toggle)rememberOutside(e)
     dismiss(toggle?'toggle':'outside')
   },true)
   document.addEventListener('scroll',e=>{

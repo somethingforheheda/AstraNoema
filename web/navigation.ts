@@ -1,7 +1,7 @@
 import {S,change,undo,canUndo,canRedo,title,editing,page,pageURL,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {recentTracker,moveRecent} from './recents.js'
-import {workspaceName,pages,ancestors,children,trashed,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
+import {workspaceName,pages,ancestors,children,orderChildren,trashed,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tag,tip,toggle,field,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,focusSoon,isComposingInput} from './ui.js'
 import {plain} from './rich.js'
 
@@ -81,12 +81,28 @@ function duplicate(p){
   },false,null)
   if(copy)S.navigate(copy)
 }
+function movablePage(p){
+  if(!p||p.db||p.trash||p.locked||S.doc.pages[p.id]!==p)return false
+  const old=p.parent?S.doc.pages[p.parent]:null
+  return !old?.locked&&(!S.team||(!S.team.public&&S.team.canEdit(p)&&(!old||S.team.canEdit(old))))
+}
+export function pageDropMode(r,y,canNest){
+  if(!canNest)return y-r.top<r.height/2?'before':'after'
+  return y-r.top<7?'before':r.bottom-y<7?'after':'over'
+}
+export function canPlacePage(p,dest){
+  if(!movablePage(p))return false
+  if(S.team&&(p.parent||null)!==(dest?.id||null)&&S.team.role(p)<5)return false
+  if(!dest)return !S.team||S.team.info.canCreate
+  return dest===S.doc.pages[dest.id]&&!dest.locked&&!dest.database&&!trashed(S.doc,dest)
+    &&(!S.team||S.team.canEdit(dest))&&!ancestors(S.doc,dest.id).some(a=>a.id===p.id)
+}
 function chooseParent(p){
-  const canNestInto=dest=>!dest.locked&&!dest.database&&(!S.team||S.team.canEdit(dest))&&!ancestors(S.doc,dest.id).some(a=>a.id===p.id)
+  if(!movablePage(p))return
   S.pickPage(L('移动到','Move to'),dest=>{
-    if(dest&&!canNestInto(dest))return
+    if(!canPlacePage(p,dest))return
     change(L('移动页面','Move page'),()=>{movePage(S.doc,p,dest?.id||null)},true,p)
-  },canNestInto,true)
+  },dest=>canPlacePage(p,dest),!S.team||S.team.info.canCreate)
 }
 function rename(p,anchor?:any){
   const original=p.title||'',name=L('重命名','Rename')
@@ -154,7 +170,7 @@ function pageMenu(p,target,short=false){
     !short?item('code',L('复制页面内容','Copy page content'),()=>S.copyMarkdown(p),'Markdown'):null,
     short?renameItems:null,
     item('duplicate',L('创建副本','Duplicate'),()=>duplicate(p)),
-    !p.db&&!locked?item('corner',L('移动到','Move to'),()=>chooseParent(p)):null,
+    movablePage(p)&&(!S.team||S.team.role(p)>=5)?item('corner',L('移动到','Move to'),()=>chooseParent(p)):null,
     item('history',L('版本历史','Version history'),()=>S.team?S.team.history(p):pageHistory(p))
   ])
   const management=actions([
@@ -231,7 +247,7 @@ function workspaceMenu(target){
     item('archive',L('导出 Markdown 和附件','Export Markdown & media'),()=>S.exportReadable()),
     item('download',L('导出完整备份','Back up workspace'),()=>exportAll().catch(fail)),
     item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools(editing())),
-    item('history',L('工作区历史版本','Version history'),showHistory),item('trash',L('回收站','Trash'),trashView)
+    item('history',L('工作区历史版本','Version history'),showHistory),item('trash',L('回收站','Trash'),()=>trashView())
   ],{width:281,above:true,sheet:true})
 }
 function sidebarMore(target){
@@ -244,7 +260,7 @@ function sidebarMore(target){
     item('download',L('导出完整备份','Back up workspace'),()=>exportAll().catch(fail)),
     item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools(editing())),
     item('history',L('历史版本','Version history'),showHistory),
-    canCreate?item('trash',L('回收站','Trash'),trashView):null
+    canCreate?item('trash',L('回收站','Trash'),()=>trashView()):null
   ],{above:true})
 }
 function shortcutHelp(){
@@ -838,6 +854,7 @@ function buildChildIndex(){
     if(!list){list=[];map.set(child.parent,list)}
     list.push(child)
   }
+  for(const [pid,list] of map)if(list.length>1)map.set(pid,orderChildren(S.doc.pages[pid],list))
   return map
 }
 function sidePage(p,section,depth=0,tree=section==='tree',parentKey='',one=false){
@@ -862,33 +879,39 @@ function sidePage(p,section,depth=0,tree=section==='tree',parentKey='',one=false
       preferences();renderSidebar()
     },'side-ico',L('展开或收起','Toggle'))
     :h('span',{class:'side-ico','aria-hidden':'true'},pageIcon(p,18))
+  const movable=tree&&movablePage(p)
+  const clearDrop=()=>row.classList.remove('drop-before','drop-after','drop-over')
+  const dropSource=()=>{
+    if(!tree||S.drag?.type!=='page'||p.db||S.doc.pages[p.id]!==p||p.id===S.drag.id)return null
+    return S.doc.pages[S.drag.id]
+  }
   const row=h('div',{class:'side-page'+(S.pageId===p.id&&!S.expanded?' active':'')+(expandable?' tree':''),style:{paddingLeft:'calc(var(--side-indent, 8px) + '+(depth*18)+'px)'},
     onpointerenter:warm,onpointerleave:()=>clearTimeout(warmTimer),
-    draggable:!p.db&&!p.locked,'data-page':p.id,'data-parent-id':parentKey||null,'data-motion-id':section+':'+p.id,oncontextmenu:e=>{stop(e);pageMenu(p,e,true)},onclick:go,
-    ondragstart:e=>{S.drag={type:'page',id:p.id};e.dataTransfer.setData('text/plain',pageURL(p));e.dataTransfer.effectAllowed='move'},
-    ondragend:()=>{S.drag=null;$$('.side-page.drop-before,.side-page.drop-over').forEach(el=>el.classList.remove('drop-before','drop-over'))},
+    draggable:movable,'data-page':p.id,'data-parent-id':parentKey||null,'data-motion-id':section+':'+p.id,oncontextmenu:e=>{stop(e);pageMenu(p,e,true)},onclick:go,
+    ondragstart:e=>{if(!movable||!movablePage(p)){e.preventDefault();return}S.drag={type:'page',id:p.id};e.dataTransfer.setData('text/plain',pageURL(p));e.dataTransfer.effectAllowed='move'},
+    ondragend:()=>{S.drag=null;$$('.side-page.drop-before,.side-page.drop-after,.side-page.drop-over').forEach(el=>el.classList.remove('drop-before','drop-after','drop-over'))},
     ondragover:e=>{
-      if(!S.drag||S.drag.type!=='page'||p.db||S.drag.id===p.id||ancestors(S.doc,p.id).some(a=>a.id===S.drag.id))return
-      const r=pos(row),above=p.database||p.locked||(S.team&&!S.team.canEdit(p))||e.clientY-r.top<8
-      const destParent=above?(p.parent?S.doc.pages[p.parent]:null):p
-      if(destParent&&(destParent.locked||destParent.database||(S.team&&!S.team.canEdit(destParent))))return
-      stop(e);row.classList.remove('drop-before','drop-over')
-      row.classList.add(above?'drop-before':'drop-over')
-    },
-    ondragleave:e=>{if(!row.contains(e.relatedTarget))row.classList.remove('drop-before','drop-over')},
-    ondrop:e=>{
-      const above=row.classList.contains('drop-before')
-      row.classList.remove('drop-before','drop-over')
-      if(S.drag?.type!=='page'||p.db)return
+      const source=dropSource()
+      if(!source){clearDrop();return}
+      const r=pos(row),canNest=!p.database&&!p.locked&&(!S.team||S.team.canEdit(p))
+      const mode=pageDropMode(r,e.clientY,canNest)
+      const dest=mode==='over'?p:(p.parent?S.doc.pages[p.parent]:null)
+      if(!canPlacePage(source,dest)){clearDrop();return}
       stop(e)
-      const source=S.doc.pages[S.drag.id]
-      S.drag=null
-      if(!source||source.id===p.id||ancestors(S.doc,p.id).some(a=>a.id===source.id))return
-      const destParent=above?(p.parent?S.doc.pages[p.parent]:null):p
-      if(destParent&&(destParent.locked||destParent.database||(S.team&&!S.team.canEdit(destParent))))return
+      if(!row.classList.contains('drop-'+mode)){clearDrop();row.classList.add('drop-'+mode)}
+    },
+    ondragleave:e=>{if(!row.contains(e.relatedTarget))clearDrop()},
+    ondrop:e=>{
+      const mode=row.classList.contains('drop-before')?'before':row.classList.contains('drop-after')?'after':row.classList.contains('drop-over')?'over':''
+      const source=dropSource()
+      clearDrop()
+      if(!source||!mode)return
+      stop(e);S.drag=null
+      const dest=mode==='over'?p:(p.parent?S.doc.pages[p.parent]:null)
+      if(!canPlacePage(source,dest))return
       change(L('移动页面','Move page'),()=>{
-        if(!movePage(S.doc,source,above?p.parent:p.id,above?p.id:null))return
-        if(!above&&!pref.open.includes(p.id))pref.open.push(p.id)
+        if(!movePage(S.doc,source,mode==='over'?p.id:p.parent,mode==='over'?null:p.id,mode==='after'))return
+        if(mode==='over'&&!pref.open.includes(p.id))pref.open.push(p.id)
         preferences()
       },true,source)
     }},
@@ -1000,7 +1023,7 @@ export function renderSidebar(){
   activeChildIndex=buildChildIndex()
   const tree=areas?Object.values(S.doc.pages).filter(p=>!p.db&&!p.template&&!p.trash&&
     (!p.parent||areas[p.id]&&areas[p.parent]&&areas[p.id]!==areas[p.parent]&&!trashed(S.doc,p))):children(S.doc,null)
-  const custom=S.team?.sidebar({recent:recentPages,favorites,tree,sidePage,trashView})
+  const custom=S.team?.sidebar({recent:recentPages,favorites,tree,sidePage,trashView:()=>trashView()})
   function renderChunkedTree(items){
     const box=div('side-tree-rows')
     appendSidebarPages(box,items,'tree',(p,one)=>sidePage(p,'tree',0,true,'',one),undefined,true)
@@ -1013,7 +1036,7 @@ export function renderSidebar(){
     section('recent',L('最近访问','Recents'),[h('div',{class:'recent-pages','data-limit':'9'},recentPages.slice(0,9).map(p=>sidePage(p,'recent'))),btn('more',L('查看全部','View all'),()=>search(),'nav-btn dim-text')]),
     section('favorite',L('收藏','Favorites'),favorites.length?favorites.map(p=>sidePage(p,'favorite')):div('side-empty',L('点击页面右上角的星标收藏','Star a page to add it here'))),
     section('private',L('我的页面','Private'),renderChunkedTree(tree),[ib('plus',L('新建页面','New page'),()=>newNote(),'tiny')]),
-    div('spacer'),btn('trash',L('回收站','Trash'),trashView,'nav-btn'))
+    div('spacer'),btn('trash',L('回收站','Trash'),()=>trashView(),'nav-btn'))
   activeChildIndex=null
   root.replaceChildren(...[
     div('side-top',ib('panel',tip(L('收起侧边栏','Close sidebar'),'⌘ \\'),()=>sidebarClosed(true),'',19),S.team?.workspaceButton?S.team.workspaceButton():S.team?.profileButton(),grow(),custom?.inbox,ib('history',L('版本记录','Version history'),showHistory,'',19),(!S.team||S.team.info?.canCreate)?ib('edit',L('新建页面','New page'),()=>newNote(),'',19):null),

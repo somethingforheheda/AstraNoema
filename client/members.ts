@@ -1,7 +1,7 @@
 import { openPortraitEditor } from './portrait-editor'
 import { openSettings } from './features'
 import { S, title, change, undo } from '../public/state.js'
-import { clone } from '../public/model.js'
+import { clone, trashed } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { animateUI, flashCopied } from '../public/motion.js'
 import {
@@ -133,20 +133,55 @@ export function makePrivate(p: Page, access = S.team.access, cancel?: () => void
   )
 }
 
+let pendingShare: { key: string; active: () => boolean; cancel: () => void } | undefined
+
+export function cancelShareRead() {
+  pendingShare?.cancel()
+}
+
 export async function share(p: Page, selected = '', initial = '共享') {
+  // The sidebar can intentionally open another page. Track the current visit
+  // separately from the requested target, including a return to the same URL.
+  const page = p.id, team = S.team, origin = S.pageId, peek = S.peekId
+  const key = JSON.stringify([page, selected, initial])
+  if (pendingShare?.key === key && pendingShare.active()) return
+  cancelShareRead()
+  const controller = new AbortController()
+  const observer = new MutationObserver(cancel)
+  const task = { key, active, cancel }
+  function active(): boolean {
+    if (observer.takeRecords().length) cancel()
+    const target = S.doc?.pages[page]
+    return pendingShare === task && S.team === team && !team.ended &&
+      S.pageId === origin && S.peekId === peek && !!target && !trashed(S.doc, target)
+  }
+  function cancel() {
+    if (pendingShare === task) pendingShare = undefined
+    observer.disconnect()
+    controller.abort()
+  }
+  pendingShare = task
+  // Only observe changes of the dialog or peek itself, not typing within it.
+  for (const root of document.querySelectorAll('#dialog, #peek')) observer.observe(root, { childList: true })
   try {
-    await openShare(p, selected, initial)
+    await openShare(p, selected, initial, active, controller.signal)
   } catch (error) {
-    fail(error)
+    if (active()) fail(error)
+  } finally {
+    observer.disconnect()
+    if (pendingShare === task) pendingShare = undefined
   }
 }
 
-async function openShare(p: Page, selected: string, initial: string) {
+async function openShare(p: Page, selected: string, initial: string, activeRead: () => boolean, signal: AbortSignal) {
   await clean()
+  if (!activeRead()) return
+  p = S.doc.pages[p.id]
   const copy = button('复制内部链接', (b: HTMLElement) => { copyText(location.origin + workspaceBase + '/#/' + p.id); flashCopied(b) }, 'btn border', 'link')
   if (S.team.role(p) < 5 || !S.team.info.canCreate) {
-    const access = await send('my-access', { page: p.id })
-    if (!S.doc.pages[p.id]) return
+    const access = await send('my-access', { page: p.id }, undefined, signal)
+    if (!activeRead()) return
+    p = S.doc.pages[p.id]
     box('共享「' + title(p) + '」', [
       row(avatar(S.team.info.user), flex(S.team.info.user.name + '（我）'), badge(labels[access.role])),
       ...access.why.map(([why, level]: [string, number]) => row(flex(why), labels[level])),
@@ -162,8 +197,10 @@ async function openShare(p: Page, selected: string, initial: string) {
     return
   }
   const page = p.id,
-    meta = await send('sharing', { page })
-  if (!S.doc.pages[page]) return
+    meta = await send('sharing', { page }, undefined, signal)
+  if (!activeRead()) return
+  p = S.doc.pages[page]
+  if (S.team.role(p) < 5 || !S.team.info.canCreate) return
   const own = S.team.info.owners[page]
   const link = meta.public
   const people: Person[] = meta.people

@@ -485,6 +485,24 @@ function bindCommandSearch(field2, update, keyboard) {
   field2.addEventListener("compositionend", () => update(field2.value));
   field2.addEventListener("keydown", keyboard);
 }
+function guardSlashAccept(key) {
+  const clear = () => {
+    window.removeEventListener("keydown", guard, true);
+    window.removeEventListener("keyup", release, true);
+    window.removeEventListener("blur", clear);
+  };
+  const release = (e) => {
+    if (e.key === key) clear();
+  };
+  const guard = (e) => {
+    if (e.key !== key) return;
+    if (!e.repeat) return clear();
+    if (!e.isComposing && e.keyCode !== 229 && !isComposingInput(e.target)) stop(e);
+  };
+  window.addEventListener("keydown", guard, true);
+  window.addEventListener("keyup", release, true);
+  window.addEventListener("blur", clear);
+}
 function slashAnchor(el) {
   const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
   if (!text?.textContent) return;
@@ -613,7 +631,10 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
       activate(buttons[next], true);
     } else if (e.key === "Enter" || e.key === "Tab" && fromTyping && !e.shiftKey) {
       stop(e);
-      active?.click();
+      if (!e.repeat && active) {
+        guardSlashAccept(e.key);
+        active.click();
+      }
     } else return false;
     return true;
   }

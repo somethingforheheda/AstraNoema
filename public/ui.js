@@ -215,7 +215,7 @@ function pop(target, children, opts = {}) {
   const r = pos(target);
   const prior = $("#pop").firstElementChild;
   const source = menuSource(r);
-  const button = source?.closest("button,[role=button]") || currentAction;
+  const button = source?.closest("button,[role=button],[role=gridcell],[role=columnheader]") || currentAction;
   const trigger = button?.isConnected && !button.closest("#pop,#format") ? button : null;
   const updating = prior && prior.dataset.kind === (opts.cls || "") && source === anchor && (source?.matches("input,textarea,[contenteditable]") || opts.cls === "slash-menu" || opts.cls === "mention-menu");
   dismiss("replace");
@@ -495,6 +495,38 @@ function closeModal() {
   initialFocus = null;
   cb?.();
 }
+let pointerKind = "mouse";
+let lastOutside = null;
+function rememberOutside(e) {
+  if (e.detail && e.button === 0) lastOutside = {
+    x: e.clientX,
+    y: e.clientY,
+    kind: e.pointerType || pointerKind,
+    until: performance.now() + 320,
+    down: false,
+    fading: false,
+    blocked: false
+  };
+}
+function repeatsOutside(e) {
+  const g = lastOutside;
+  if (!g) return false;
+  const down = e.type === "pointerdown";
+  const touch = g.kind === "touch";
+  if (hasPop() || isModal() || e.button !== 0 || !down && !e.detail || (e.pointerType || pointerKind) !== g.kind || down && g.blocked || (!g.down || down) && performance.now() >= g.until || Math.hypot(e.clientX - g.x, e.clientY - g.y) > (touch ? 12 : 5)) {
+    lastOutside = null;
+    return false;
+  }
+  if (down) {
+    g.down = true;
+    g.fading = !!document.querySelector(".popover.leaving,.dim.leaving");
+    return g.fading;
+  }
+  g.down = false;
+  g.blocked = e.detail >= 2 || touch && g.fading;
+  if (!g.blocked || e.type === "dblclick") lastOutside = null;
+  return g.blocked;
+}
 function onBackdrop(layer, close) {
   let pressed = false;
   layer.addEventListener("pointerdown", (e) => {
@@ -507,6 +539,7 @@ function onBackdrop(layer, close) {
   layer.addEventListener("click", (e) => {
     if (pressed && e.target === layer) {
       stop(e);
+      if (layer.parentElement === $("#dialog")) rememberOutside(e);
       close();
     }
     pressed = false;
@@ -713,8 +746,16 @@ function initUI() {
     if (hasPop()) $("#pop").firstChild.reposition?.();
   });
   const outsideMenu = (e) => hasPop() && !e.target.closest("#pop .popover,#pop .submenu-sheet-backdrop,.pick-layer");
+  window.addEventListener("focusin", (e) => {
+    if (e.target instanceof Element && outsideMenu(e) && $("#pop > .block-menu")) dismiss();
+  }, true);
   window.addEventListener("pointerdown", (e) => {
     hideTip();
+    pointerKind = e.pointerType || "mouse";
+    if (repeatsOutside(e)) {
+      stop(e);
+      return;
+    }
     if (e.target.closest(".pick-layer")) return;
     if (outsideMenu(e)) {
       stop(e);
@@ -722,11 +763,22 @@ function initUI() {
     }
     if (flyout && !flyout.button.contains(e.target) && !flyout.layer.contains(e.target)) closeFlyout();
   }, true);
+  window.addEventListener("pointercancel", () => {
+    lastOutside = null;
+  }, true);
+  window.addEventListener("dblclick", (e) => {
+    if (repeatsOutside(e)) stop(e);
+  }, true);
   window.addEventListener("click", (e) => {
+    if (repeatsOutside(e)) {
+      stop(e);
+      return;
+    }
     if (!outsideMenu(e)) return;
     const toggle2 = isOpener(e);
     if (!toggle2 && e.target !== $("#pop") && !e.detail) return;
     stop(e);
+    if (!toggle2) rememberOutside(e);
     dismiss(toggle2 ? "toggle" : "outside");
   }, true);
   document.addEventListener("scroll", (e) => {

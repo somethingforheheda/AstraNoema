@@ -1,7 +1,7 @@
 import {S,change,typing,title,undo,editing,pageURL} from './state.js'
 import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,calculateColumn,getCachedColumnAggregate,setCachedColumnAggregate,empty,types,tagTypes,col,clamp,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,readOnly,matches,trashed,uid,recordTree,setRecordParent,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
-import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
+import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,isModal,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
 import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uniqueName} from './properties.js'
 import {toolbar,settings,setupViews,openSource,renderRules} from './views.js'
 import {renderLayout,groupLabel,destroyLayout} from './layouts.js'
@@ -448,8 +448,13 @@ function clearCells(ctx,rect=null){
     setCell(S.doc,p,c,['person','relation','multi','file'].includes(c.type)?[]:c.type==='check'?false:'')
   }),L('清空单元格','Clear cells'))
 }
+// An opening picker can leave native focus on the cell for a frame. Do not
+// send text, selection shortcuts or clipboard operations through its backdrop.
+function coveredCell(el){
+  return hasPop()||isModal()&&!el?.closest?.('#dialog .modal')||!!$('.pick-layer:not(.pick-leaving)')
+}
 function keydown(e,ctx,p,c,el){
-  if(e.isComposing||e.target!==el)return
+  if(e.isComposing||e.keyCode===229||e.target!==el||coveredCell(el))return
   const arrows={ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[-1,0],ArrowDown:[1,0]}
   if(arrows[e.key]){
     stop(e);stepCell(ctx,p,c,arrows[e.key][0],arrows[e.key][1],e.shiftKey);return
@@ -578,6 +583,7 @@ function makeCellNode(ctx: any, p: any, c: any, x: any, tree?: any, metrics?: an
     editCell(live,curRow,curCol,el)
   }
   el.addEventListener('compositionstart',()=>{
+    if(coveredCell(el))return
     const live=contexts.get(ctx.b.id)||ctx
     const curRow=S.doc.pages[el.closest('.db-row')?.dataset.row]||p
     const curCol=column(live.db,el.dataset.col)||c
@@ -616,8 +622,9 @@ function makeCellNode(ctx: any, p: any, c: any, x: any, tree?: any, metrics?: an
       line(),item('more',L('行操作','Row actions'),()=>rowMenu(live,curRow,r),icon('right',14))],{width:192})
   }
   el.onpaste=e=>{
-    const live=contexts.get(ctx.b.id)||ctx
-    if(live.locked)return
+    if(e.defaultPrevented||!e.clipboardData||e.target!==el||coveredCell(el))return
+    const live=contexts.get(ctx.b.id)
+    if(!live||live.locked||!el.isConnected)return
     const curRow=S.doc.pages[el.closest('.db-row')?.dataset.row]||p
     const curCol=column(live.db,el.dataset.col)||c
     const fixed=live.locked||curRow.locked||readOnly.includes(curCol.type)||!!S.team?.columnLocked(live,curCol)
@@ -814,6 +821,7 @@ class VirtualTableController{
       // cells so focus, selected ranges and attached editors stay alive.
       if(prevGutter!==this.metrics.gutterWidth||prevBase!==this.baseHeight){
         this.updateData(this.ctx,false)
+        reconcileCellPicker(this.ctx)
         // Row-height or gutter changes really do replace the rows. Only
         // restore focus if this exact cell held it before the layout change.
         if(rowId&&colId&&document.activeElement===document.body){
@@ -1797,6 +1805,26 @@ function databaseHeading(ctx){
   if(single)return [toolbar(ctx,name)]
   return [name,toolbar(ctx)].filter(Boolean)
 }
+function reconcileCellPicker(ctx){
+  const panel=$('#pop > .popover')
+  const from=panel?.cellOrigin
+  if(!from||from.block!==ctx.b.id)return
+  const c=ctx.cols.find(col=>col.id===from.col)
+  if(ctx.db.id!==from.db||ctx.v.id!==from.view||ctx.v.layout!=='table'||
+      !ctx.drawnIndex.has(from.row)||!c||c.type!==from.type||ctx.locked||
+      S.doc.pages[from.row]?.locked||S.team?.columnLocked(ctx,c)){
+    dismiss('escape')
+    return
+  }
+  // Missing DOM is normal during virtualization. Rebind only a mounted
+  // replacement. A filter, hidden column or changed view cancels the draft.
+  const bind=()=>{
+    const el=findCell(from.block,from.row,from.col)
+    if(el)panel.bindTrigger(el)
+  }
+  if(ctx.root.isConnected)bind()
+  else queueMicrotask(bind)
+}
 function redrawRows(ctx){
   ctx.rows=query(S.doc,ctx.db,filteredView(ctx),S.query[ctx.b.id]||'')
   ctx.drawn=ctx.rows
@@ -1823,6 +1851,7 @@ function redrawRows(ctx){
     view.scrollLeft=x
   }
   updateSelected(ctx)
+  reconcileCellPicker(ctx)
 }
 function buildContext(p: any, b: any, v: any, db: any, root: any, expanded?: any){
   const ctx: any={p,b,v,db,root,expanded,cols:visibleCols(db,v),locked:!!(p.locked||S.doc.pages[db.page]?.locked),
@@ -2067,7 +2096,7 @@ export function setupDB(){
   },true)
   function clipboard(e,cut){
     const el=document.activeElement
-    if(!e.clipboardData||e.defaultPrevented||!S.cell||hasPop()||!el?.classList.contains('db-cell'))return
+    if(!e.clipboardData||e.defaultPrevented||!S.cell||!el?.classList.contains('db-cell')||coveredCell(el))return
     if(el.closest('.database')?.getAttribute('data-block')!==S.cell.block||
       el.closest('.db-row')?.getAttribute('data-row')!==S.cell.p||el.getAttribute('data-col')!==S.cell.c)return
     const ctx=contexts.get(S.cell.block)
@@ -2083,7 +2112,7 @@ export function setupDB(){
   document.addEventListener('copy',e=>clipboard(e,false))
   document.addEventListener('cut',e=>clipboard(e,true))
   document.addEventListener('keydown',e=>{
-    if(e.defaultPrevented||e.isComposing||hasPop()||(e.target as any).closest('input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog'))return
+    if(e.defaultPrevented||e.isComposing||e.keyCode===229||coveredCell(e.target)||(e.target as any).closest('input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog'))return
     const ctx=[...contexts.values()].find(c=>c.root.isConnected&&S.rows.get(c.b.id)?.size)
     if(!ctx)return
     if(e.key==='Escape'){stop(e);selected(ctx).clear();updateSelected(ctx)}

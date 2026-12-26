@@ -118,7 +118,12 @@ function commit(ctx, rows, c, v, after) {
   }, hint, rows[0]);
 }
 function commitMulti(ctx, rows, c, added = [], removed = [], before) {
-  viewChange(ctx, () => {
+  const db = S.doc.dbs[ctx.db.id];
+  if (!db || db.trash || ctx.locked || S.doc.pages[db.page]?.locked || column(db, c.id)?.type !== c.type || S.team?.columnLocked(ctx, c)) return;
+  rows = rows.map((r) => S.doc.pages[r.id]);
+  if (rows.some((r) => !r || r.db !== db.id || trashed(S.doc, r))) return;
+  c = column(db, c.id);
+  viewChange({ ...ctx, db }, () => {
     before?.();
     for (const rec of rows) {
       if (rec.locked) continue;
@@ -159,6 +164,13 @@ function optionEdit(ctx, c, option, target, back) {
       back?.();
     }, L("\u5220\u9664", "Delete"), true), null, "danger")
   ], { width: 214, focus: name, select: true });
+}
+function bindCellPicker(panel, ctx, rows, c) {
+  if (!panel || ctx.v?.layout !== "table" || !ctx.b || rows.length !== 1) return;
+  panel.cellOrigin = { block: ctx.b.id, db: ctx.db.id, view: ctx.v.id, row: rows[0].id, col: c.id, type: c.type };
+  panel.addEventListener("click", (e) => {
+    if (panel !== $("#pop > .popover")) stop(e);
+  }, true);
 }
 function tagsPicker(ctx, rows, c, target, initial = "") {
   const r = pos(target), multi = c.type === "multi";
@@ -211,7 +223,8 @@ function tagsPicker(ctx, rows, c, target, initial = "") {
     $(".tag-option", results)?.classList.add("current");
   }
   draw();
-  pop(r, [div("tag-top", chips, text), results], { over: true, width: Math.max(260, Math.min(450, r.width + 25)), focus: text, cls: "tag-menu", sheet: true });
+  const panel = pop(r, [div("tag-top", chips, text), results], { over: true, width: Math.max(260, Math.min(450, r.width + 25)), focus: text, cls: "tag-menu", sheet: true });
+  bindCellPicker(panel, ctx, rows, c);
 }
 function relationPicker(ctx, rows, c, target) {
   const r = pos(target), dest = S.doc.dbs[c.target];
@@ -282,7 +295,8 @@ function relationPicker(ctx, rows, c, target) {
     $(".item", list)?.classList.add("current");
   }
   draw();
-  pop(r, [div("pad", query), list], { over: true, width: 310, focus: query, active: true, sheet: true });
+  const panel = pop(r, [div("pad", query), list], { over: true, width: 310, focus: query, active: true, sheet: true });
+  bindCellPicker(panel, ctx, rows, c);
 }
 function calendarGrid(date, render, weekStart = 1) {
   const first = new Date(date.getFullYear(), date.getMonth(), 1, 12);
@@ -376,7 +390,7 @@ function datePicker(ctx, rows, c, target) {
     commit(ctx, rows, c, range && end && start ? { start, end } : start);
   };
   update();
-  pop(
+  const panel = pop(
     target,
     [
       dates,
@@ -413,8 +427,9 @@ function datePicker(ctx, rows, c, target) {
         btn(null, L("\u5B8C\u6210", "Done"), () => dismiss(), "btn primary")
       )
     ],
-    { width: 285, cls: "date-pop", arrows: false, close: save, sheet: true }
+    { width: 285, cls: "date-pop", arrows: false, focus: true, close: save, sheet: true }
   );
+  bindCellPicker(panel, ctx, rows, c);
 }
 function filesPicker(ctx, rows, c, target) {
   const r = pos(target);
@@ -447,7 +462,7 @@ function filesPicker(ctx, rows, c, target) {
     line(),
     actions
   );
-  pop(r, [drop], { width: 352, over: true, sheet: true });
+  bindCellPicker(pop(r, [drop], { width: 352, over: true, sheet: true }), ctx, rows, c);
 }
 function fileDrop(el, ctx, p, c) {
   if (!c || p.locked || ctx.locked || S.team?.columnLocked(ctx, c)) return;
@@ -474,10 +489,13 @@ function editCell(ctx, p, c, target, options = {}) {
   }
   const v = cell(S.doc, p, c);
   const r = pos(target);
-  if (c.type === "person" && S.team) return S.team.personPicker(rows, c, r, (next) => {
-    if (next && !Array.isArray(next) && (next.add || next.remove)) commitMulti(ctx, rows, c, next.add || [], next.remove || []);
-    else commit(ctx, rows, c, next);
-  });
+  if (c.type === "person" && S.team) {
+    const panel = S.team.personPicker(rows, c, r, (next) => {
+      if (next && !Array.isArray(next) && (next.add || next.remove)) commitMulti(ctx, rows, c, next.add || [], next.remove || []);
+      else commit(ctx, rows, c, next);
+    });
+    return bindCellPicker(panel, ctx, rows, c);
+  }
   if (tagTypes.includes(c.type)) return tagsPicker(ctx, rows, c, r, options.initial);
   if (c.type === "date") return datePicker(ctx, rows, c, r);
   if (c.type === "check") return commit(ctx, rows, c, !v);
@@ -554,9 +572,11 @@ function editCell(ctx, p, c, target, options = {}) {
   const body = [control];
   if (["url", "email", "phone"].includes(c.type) && v) body.push(line(), div("row pad", linkNode(v, c.type), grow(), ib("duplicate", L("\u590D\u5236", "Copy"), () => copyText(v), "tiny", 16)));
   if (ctx.b?.id) S.setEditingCell?.({ block: ctx.b.id, rowId: p.id, colId: c.id });
-  pop(r, body, { over: true, width: clamp(Math.ceil(r.width) + 2, 200, 620), x: -1, y: -1, gap: 0, focus: control, select: !!options.select, cls: "text-cell-pop", arrows: false, close: save });
+  pop(r, body, { over: true, width: clamp(Math.ceil(r.width) + 2, 200, 620), x: -1, y: -1, gap: 0, cls: "text-cell-pop", arrows: false, close: save });
   resize();
-  if (!options.select) queueMicrotask(() => control.setSelectionRange(control.value.length, control.value.length));
+  control.focus({ preventScroll: true });
+  if (options.select) control.select();
+  else control.setSelectionRange(control.value.length, control.value.length);
 }
 const aggregations = { all: ["\u663E\u793A\u539F\u59CB\u503C", "Show original"], uniqueValues: ["\u663E\u793A\u552F\u4E00\u503C", "Show unique values"], count: ["\u5168\u90E8\u8BA1\u6570", "Count all"], filled: ["\u975E\u7A7A\u8BA1\u6570", "Count not empty"], empty: ["\u7A7A\u503C\u8BA1\u6570", "Count empty"], unique: ["\u552F\u4E00\u503C\u8BA1\u6570", "Count unique"], percent: ["\u975E\u7A7A\u767E\u5206\u6BD4", "Percent not empty"], percentEmpty: ["\u7A7A\u503C\u767E\u5206\u6BD4", "Percent empty"], sum: ["\u6C42\u548C", "Sum"], avg: ["\u5E73\u5747\u503C", "Average"], median: ["\u4E2D\u4F4D\u6570", "Median"], min: ["\u6700\u5C0F\u503C", "Min"], max: ["\u6700\u5927\u503C", "Max"], range: ["\u8303\u56F4", "Range"], checked: ["\u5DF2\u52FE\u9009", "Checked"], unchecked: ["\u672A\u52FE\u9009", "Unchecked"], percentChecked: ["\u52FE\u9009\u767E\u5206\u6BD4", "Percent checked"], earliest: ["\u6700\u65E9\u65E5\u671F", "Earliest date"], latest: ["\u6700\u665A\u65E5\u671F", "Latest date"] };
 function aggOptions(c, rollup = false) {

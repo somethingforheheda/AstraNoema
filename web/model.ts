@@ -110,7 +110,25 @@ export function recordTree(rows: any[], collapsed: any = () => false): any {
   return result
 }
 export const column=(db,id)=>db?.columns.find(c=>c.id===id)
-export const children=(doc: NotebookDoc, id: any): Page[] =>Object.values(doc.pages).filter(p=>p.parent===id&&!p.db&&!p.trash)
+// The server persists root order separately. Child links in the parent
+// are authoritative even if the records were loaded in creation order.
+export function orderChildren(parent:any,list:Page[]):Page[]{
+  if(list.length<2||!parent?.blocks?.length)return list
+  const pending=new Map(list.map(p=>[p.id,p]))
+  const ordered:Page[]=[]
+  for(const b of parent.blocks){
+    if(b.type!=='page')continue
+    const p=pending.get(b.page)
+    if(p){ordered.push(p);pending.delete(b.page)}
+    if(!pending.size)break
+  }
+  for(const p of pending.values())ordered.push(p)
+  return ordered
+}
+export function children(doc: NotebookDoc, id: any): Page[]{
+  const list=Object.values(doc.pages).filter(p=>p.parent===id&&!p.db&&!p.trash&&!p.template)
+  return orderChildren(id?doc.pages[id]:null,list)
+}
 export function ancestors(doc,id){
   let items=[],seen=new Set()
   while(id&&has(doc.pages,id)&&!seen.has(id)){
@@ -149,20 +167,57 @@ export function moveTo(arr,from,to,after=false){
   const j=arr.indexOf(to)
   arr.splice(j<0?arr.length:j+Number(after),0,from)
 }
-export function movePage(doc: any, p: any, to: any, before: any = null): any {
-  if(p.db||ancestors(doc,to).some(a=>a.id===p.id)||to&&(!doc.pages[to]||doc.pages[to].database))return false
-  const old=doc.pages[p.parent]
-  if(old)old.blocks=old.blocks.filter(b=>!(b.type==='page'&&b.page===p.id))
-  p.parent=to||null
-  if(to){
-    const a=doc.pages[to].blocks,i=a.findIndex(b=>b.type==='page'&&b.page===before)
-    a.splice(i<0?a.length:i,0,block('page','',{page:p.id}))
+// Preserve surrounding prose, grid positions and comment anchors when
+// rearranging page links within the same parent.
+function atPageSlot(link,slot){
+  const result={...link}
+  for(const key of ['columns','side','depth','columnRatio']){
+    if(slot&&Object.hasOwn(slot,key))result[key]=slot[key]
+    else delete result[key]
   }
-  if(before){
-    const ids=Object.keys(doc.pages)
-    moveTo(ids,p.id,before)
-    doc.pages=Object.fromEntries(ids.map(k=>[k,doc.pages[k]]))
+  return result
+}
+export function movePage(doc:any,p:any,to:any,sibling:any=null,after=false):boolean{
+  if(!p||doc.pages[p.id]!==p||p.db||p.trash||p.locked)return false
+  const old=doc.pages[p.parent],dest=doc.pages[to],target=doc.pages[sibling]
+  if(old?.locked||to&&(!dest||dest.database||dest.locked||trashed(doc,dest)||ancestors(doc,to).some(a=>a.id===p.id)))return false
+  if(sibling&&(!target||target.id===p.id||target.db||target.trash||(target.parent||null)!==(to||null)))return false
+  const same=(p.parent||null)===(to||null)
+  const link=old?.blocks.find(b=>b.type==='page'&&b.page===p.id)
+  let placed=false
+  if(same){
+    const peers=children(doc,to||null)
+    const index=peers.findIndex(x=>x.id===p.id)
+    if(index>=0&&(sibling?peers[index+(after?-1:1)]?.id===sibling:index===peers.length-1))return true
+    if(old&&link){
+      const links=old.blocks.filter(b=>b.type==='page'&&doc.pages[b.page]?.parent===to)
+      const neighbor=sibling?links.find(b=>b.page===sibling):null
+      if(!sibling||neighbor){
+        const slots=new Set(links)
+        moveTo(links,link,neighbor,after)
+        let cursor=0
+        old.blocks=old.blocks.map(b=>slots.has(b)?atPageSlot(links[cursor++],b):b)
+        placed=true
+      }
+    }
   }
+  if(!placed){
+    if(old){
+      old.blocks=old.blocks.filter(b=>!(b.type==='page'&&b.page===p.id))
+      normalizeColumnGroups(old.blocks)
+    }
+    p.parent=to||null
+    if(dest){
+      const a=dest.blocks,i=sibling?a.findIndex(b=>b.type==='page'&&b.page===sibling):-1
+      const slot=i<0?null:a[i]
+      const at=i<0?a.length:after?blockSubtreeEnd(a,i):i
+      const moved=link&&!a.some(b=>b.id===link.id)?link:block('page','',{page:p.id})
+      a.splice(at,0,atPageSlot(moved,slot))
+    }
+  }
+  const ids=Object.keys(doc.pages)
+  moveTo(ids,p.id,sibling,after)
+  doc.pages=Object.fromEntries(ids.map(k=>[k,doc.pages[k]]))
   return true
 }
 export function canMergeBlocks(a: any, b: any, richTypes: string[]): boolean {

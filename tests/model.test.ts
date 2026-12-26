@@ -523,3 +523,33 @@ test('copying a database keeps templates, children, filters, mentions and relati
   assert.equal(copied.blocks[2].cells[0][0],anchor.replaceAll(parent.id,newParent))
   assert.equal(p.blocks[1].html,anchor+remote)
 })
+
+test('sidebar moves keep existing block anchors, prose and mixed column slots intact',async()=>{
+  const {children}=await import('../public/model.js')
+  const doc=workspace(),left=newPage('A'),right=newPage('B')
+  const first=newPage('First',left.id),last=newPage('Last',left.id)
+  const nested=newPage('Nested',first.id)
+  for(const p of [right,last,left,nested,first])doc.pages[p.id]=p
+  const link=(id,child,side)=>({id,type:'page',page:child.id,columns:'pair',side,depth:side})
+  const body={id:'body',type:'text',html:'keep'}
+  left.blocks=[link('early',first,0),body,link('late',last,1)]
+  const ids=()=>children(doc,left.id).map(p=>p.id)
+  const before=structuredClone(left.blocks)
+  assert.deepEqual(ids(),[first.id,last.id])
+  assert.equal(movePage(doc,first,left.id,last.id),true)
+  assert.deepEqual(left.blocks,before)
+  assert.equal(movePage(doc,last,left.id,first.id),true)
+  assert.deepEqual(left.blocks,[link('late',last,0),body,link('early',first,1)])
+  assert.deepEqual(ids(),[last.id,first.id])
+  assert.equal(movePage(doc,first,nested.id),false)
+  left.locked=true
+  assert.equal(movePage(doc,first,right.id),false)
+  left.locked=false
+  assert.equal(movePage(doc,first,right.id),true)
+  assert.deepEqual(ids(),[last.id])
+  assert.equal(nested.parent,first.id)
+  assert.equal(right.blocks.at(-1).page,first.id)
+  assert.equal(right.blocks.at(-1).columns,undefined)
+  assert.equal(left.blocks[0].columns,undefined)
+  assert.equal(left.blocks[1],body)
+})

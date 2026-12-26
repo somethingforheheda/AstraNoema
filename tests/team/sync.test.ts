@@ -400,3 +400,26 @@ test('typing groups remember both endpoints, split after caret moves and group a
     clearTimeout(team.timer)
   }
 })
+
+test('a partial order acknowledgement updates the baseline while keeping a second local move',()=>{
+  const { doc, team } = sample()
+  S.pageId = 'no-active-page'
+  team.updated = () => {}
+  const keys = Object.keys(doc.pages)
+  const first = [...keys].reverse()
+  const later = [keys[1],keys[0],...keys.slice(2)]
+  doc.pages = Object.fromEntries(later.map(id=>[id,doc.pages[id]]))
+  const payload = {
+    ...team.info, full:false, rev:2, versions:{pages:{},dbs:{}},
+    doc:{pages:{},dbs:{},home:doc.home,favorites:doc.favorites,name:doc.name},
+  }
+  team.dirty=true
+  const existing=S.base.pages[keys[0]]
+  team.apply(payload,{page_order:first})
+  assert.deepEqual(Object.keys(S.base.pages),first)
+  assert.equal(S.base.pages[keys[0]],existing)
+  assert.deepEqual(Object.keys(S.doc.pages),later)
+  team.apply({...payload,rev:3},{page_order:later})
+  assert.deepEqual(Object.keys(S.base.pages),later)
+  assert.deepEqual(Object.keys(S.doc.pages),later)
+})

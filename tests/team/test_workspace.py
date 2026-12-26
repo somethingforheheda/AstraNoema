@@ -401,3 +401,35 @@ def test_iter9_comment_mentions_boundaries_delete_cleanup_and_pageless_agent_inb
 
     # Missing text on reminder / body on edit-comment return clean 422 instead of 500
     post(c, "reminder", 422, page=pid, due=2000000000000)
+
+
+def test_sidebar_promoting_a_child_respects_its_requested_position_after_reload(server):
+    """A moved child is already a root when the same transaction applies page_order."""
+    app, c, _ = server
+    state = post(c, "sync")
+    pages = state["doc"]["pages"]
+    home = pages[state["doc"]["home"]]
+    folder = api.make_page("Folder", home["id"])
+    child = api.make_page("Nested", folder["id"])
+    other = api.make_page("Other")
+    ids = [folder["id"], home["id"], other["id"]]
+    home["blocks"].append(api.make_block("page", page=folder["id"]))
+    folder["blocks"].append(api.make_block("page", page=child["id"]))
+    commit(c, state, {p["id"]: p for p in (home, other, folder, child)})
+
+    def roots(snapshot):
+        return [k for k, p in snapshot["doc"]["pages"].items() if not p.get("parent")]
+
+    saved = post(c, "sync")
+    assert roots(saved) == ids[1:]
+    home = saved["doc"]["pages"][home["id"]]
+    folder = saved["doc"]["pages"][folder["id"]]
+    home["blocks"].pop()
+    folder["parent"] = None
+    commit(c, saved, {p["id"]: p for p in (home, folder)}, page_order=ids + [child["id"]])
+    reordered = post(c, "sync")
+    assert roots(reordered) == ids
+    assert reordered["doc"]["pages"][child["id"]]["parent"] == folder["id"]
+    # A malformed or incomplete list must not rearrange unrelated roots.
+    commit(c, reordered, page_order=ids[:1] * 3)
+    assert roots(post(c, "sync")) == ids

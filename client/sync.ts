@@ -110,7 +110,7 @@ function patch(obj: Data, delta: Data) {
     } else if (k === 'page_order') {
       obj.pages = Object.fromEntries(
         [...new Set([...v, ...Object.keys(obj.pages)])]
-          .filter((id) => obj.pages[id])
+          .filter((id) => Object.hasOwn(obj.pages, id))
           .map((id) => [id, obj.pages[id]]),
       )
     } else obj[k] = clone(v)
@@ -929,6 +929,10 @@ export class Sync {
         if (!this.dirty && ids.length === Object.keys(doc.pages).length) {
           doc.pages = Object.fromEntries(ids.map((id) => [id, doc.pages[id]]))
         }
+      } else if (k === 'pages' && Array.isArray(sent.page_order) && sent.page_order.length) {
+        // The server may acknowledge a reorder without a full snapshot. Advance
+        // the confirmed order only and preserve newly arrived or unsent changes.
+        patch(old, { page_order: sent.page_order })
       }
     }
     for (const key of ['home', 'favorites', 'name']) {

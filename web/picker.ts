@@ -5,6 +5,7 @@ import { animateUI, bindSheet } from './motion.js'
 // A single choice control for the editor, team workspace and offline build.
 // Navigation and filtering only move the cursor. Only commit() writes a value.
 let active,
+  leavingLayer,
   serial = 0,
   opening = 0
 
@@ -135,6 +136,10 @@ export function makePicker(h, L, options, value, change, cls, config) {
   function open(firstKey?: any) {
     if (button.disabled || !items.length || !button.isConnected) return
     closePicker()
+    if (leavingLayer) {
+      leavingLayer.remove()
+      leavingLayer = null
+    }
     const title = button.getAttribute('aria-label') || L('选择一项', 'Choose an option')
     const mobile = matchMedia('(max-width:680px)').matches
     const searchable = config.search || items.length >= 8
@@ -244,15 +249,20 @@ export function makePicker(h, L, options, value, change, cls, config) {
       list.removeAttribute('id')
       if (!animate || !layer.isConnected) return layer.remove()
       const transform = getComputedStyle(panel).transform
-      panel.getAnimations().forEach((a) => a.cancel())
+      panel.getAnimations?.().forEach((a) => a.cancel())
       const duration = mobile ? 180 : 105
+      leavingLayer = layer
+      const done = () => {
+        layer.remove()
+        if (leavingLayer === layer) leavingLayer = null
+      }
       animateUI(
         panel,
         [{ transform }, { transform: mobile ? 'translateY(100%)' : 'scale(.98)' }],
         duration,
         'ease-in',
       )
-      animateUI(layer, [{ opacity: 1 }, { opacity: 0 }], duration, 'ease-out', () => layer.remove())
+      animateUI(layer, [{ opacity: 1 }, { opacity: 0 }], duration, 'ease-out', done)
     }
     function commit(item) {
       if (!button.isConnected || button.disabled || !item || controller.signal.aborted) return
@@ -486,12 +496,25 @@ export function makePicker(h, L, options, value, change, cls, config) {
       true,
     )
     listen(window, 'hashchange', () => close(false, false))
+    let backdropDown = false
+    listen(layer, 'pointerdown', (e) => {
+      backdropDown = e.target === layer
+      if (backdropDown) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }, true)
+    listen(layer, 'pointercancel', () => {
+      backdropDown = false
+    })
     listen(layer, 'mousedown', (e) => {
       if (e.target !== search) e.preventDefault()
     })
     listen(layer, 'click', (e) => {
       e.stopPropagation()
-      if (e.target !== layer) return
+      const pressed = backdropDown
+      backdropDown = false
+      if (e.target !== layer || (!pressed && e.detail)) return
       close()
     })
     listen(list, 'scroll', grow)

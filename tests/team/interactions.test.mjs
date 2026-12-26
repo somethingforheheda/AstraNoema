@@ -82,7 +82,7 @@ const app = await build({
   stdin: {
     contents:`export { S } from './public/state.js'
       export { WorkspaceSearch } from './client/search.ts'
-      export { sidebarRange, sidebarShift, searchTerm, searchBatch } from './public/navigation.js'
+      export { sidebarRange, sidebarShift, searchTerm, searchBatch, canPlacePage, pageDropMode } from './public/navigation.js'
       export { bindComposition, isComposingInput } from './public/ui.js'
       export { characterBoundary } from './public/rich.js'
       export { singleHeading, slashChoices, bindCommandSearch, canInsertAt, placeBlocks } from './public/editor.js'
@@ -97,7 +97,7 @@ const app = await build({
   define: { __BL_SEARCH_MODULE__: '"/search.js"' },
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
-const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,bindComposition,isComposingInput,characterBoundary,
+const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,canPlacePage,pageDropMode,bindComposition,isComposingInput,characterBoundary,
   singleHeading,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,panelPosition,updateCounts,counts,
   frozenColumns,cellScrollLeft,reconcileRange,SelectionModel,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
@@ -591,5 +591,33 @@ test('ranges cannot follow numeric offsets across reorder, hidden columns or new
       assert.equal(sel.allSelectedCells().length,expected==='single'?1:4)
       assert.ok(sel.isActive(index.get('b'),shown.findIndex(c=>c.id==='memo')))
     }
+  }
+})
+
+test('sidebar drops respect row edges, destination kind, permission changes and the source parent lock',()=>{
+  const bounds={top:80,bottom:111,height:31}
+  assert.deepEqual([80,96,110].map(y=>pageDropMode(bounds,y,true)),['before','over','after'])
+  assert.deepEqual([80,96,110].map(y=>pageDropMode(bounds,y,false)),['before','after','after'])
+  const doc=S.doc,team=S.team
+  const source={id:'folder',parent:'parent'},parent={id:'parent'},dest={id:'other'}
+  const nested={id:'nested',parent:'folder'},db={id:'db',database:true}
+  try{
+    S.doc={pages:{parent,folder:source,other:dest,nested,db}}
+    S.team={canEdit:p=>!p.locked,role:()=>5,info:{canCreate:true}}
+    assert.equal(canPlacePage(source,dest),true)
+    assert.equal(canPlacePage(source,null),true)
+    assert.equal(canPlacePage(source,db),false)
+    assert.equal(canPlacePage(source,nested),false)
+    parent.locked=true
+    assert.equal(canPlacePage(source,dest),false)
+    parent.locked=false
+    S.team.role=()=>4
+    assert.equal(canPlacePage(source,dest),false)
+    assert.equal(canPlacePage(source,parent),true)
+    S.team.public=true
+    assert.equal(canPlacePage(source,parent),false)
+  }finally{
+    S.doc=doc
+    S.team=team
   }
 })

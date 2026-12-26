@@ -576,15 +576,13 @@ fn preferences(s: &Scope, delta: &J, created: &J, parents: &Parents) -> Result<b
     let mut reorder = false;
     if let Some(order) = delta.get("page_order").filter(|_| u.member()) {
         need(order.is_array() && map_strings(order).all(ident))?;
+        // Promoting a child and placing it among roots is one operation.
+        // Only reorder existing pages that the member owns after the move.
         let roots = s
             .cat
             .pages
             .iter()
-            .filter(|(id, p)| {
-                p.owner == u.id
-                    && p.parent.is_empty()
-                    && parents.get(id).is_some_and(|x| x.is_empty())
-            })
+            .filter(|(id, p)| p.owner == u.id && parents.get(id).is_some_and(|x| x.is_empty()))
             .map(|(id, _)| id.as_str())
             .collect::<Vec<_>>();
         let mine = roots.iter().copied().collect::<HashSet<_>>();

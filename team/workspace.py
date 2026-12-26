@@ -843,15 +843,12 @@ def save(s, m, *, strict=False):
     if "page_order" in changes and u.member:
         order = changes["page_order"]
         need(isinstance(order, list) and all(ident(k) for k in order))
-        # Ignore the browser's incidental page_order when appending a record.
-        old_roots = [
-            k
-            for k, r in s.pages.items()
-            if r["owner"] == u.id and not r["parent"] and k in parents and not parents[k]
-        ]
-        mine = set(old_roots)
+        # A child can become a root in this same commit. Only include existing
+        # pages belonging to this user that are roots after the move.
+        roots = [k for k, r in s.pages.items() if r["owner"] == u.id and k in parents and not parents[k]]
+        mine = set(roots)
         requested = [p for p in order if p in mine]
-        if requested != old_roots and len(requested) == len(old_roots) and set(requested) == mine:
+        if requested != roots and len(requested) == len(roots) and set(requested) == mine:
             db.executemany(
                 "UPDATE pages SET sort=? WHERE id=? AND owner=? AND parent IS NULL",
                 [(i, p, u.id) for i, p in enumerate(requested)],

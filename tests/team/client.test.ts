@@ -1263,9 +1263,10 @@ test('Iter 4 (Wave 11): duplicate respects parent permissions, sidebar drag bloc
   const { readFileSync } = await import('node:fs')
   const navTs = readFileSync('web/navigation.ts', 'utf8')
   assert.match(navTs, /const canPlaceInParent=!!rawParent&&!rawParent\.locked&&!rawParent\.database/)
-  assert.match(navTs, /const canNestInto=dest=>!dest\.locked&&!dest\.database/)
+  // The actual permissions and drop regions are exercised in interactions.test.mjs.
+  assert.match(navTs, /if\(!canPlacePage\(source,dest\)\)return/)
   assert.match(navTs, /pageSearchText\(S\.doc,p\)/)
-  assert.match(navTs, /if\(!movePage\(S\.doc,source,above\?p\.parent:p\.id,above\?p\.id:null\)\)return/)
+  assert.match(navTs, /if\(!movePage\(S\.doc,source,.*mode==='after'\)\)return/)
   const histTs = readFileSync('web/history.ts', 'utf8')
   assert.match(histTs, /if\(!next\.length\)next\.push\(block\(\)\)/)
 })

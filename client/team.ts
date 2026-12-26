@@ -27,7 +27,7 @@ import { sidebarClosed } from '../public/navigation.js'
 import { uid, workspaceName } from '../public/model.js'
 import { send, config, workspaceBase, type Page, type Person, type Block, type Data } from './net'
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
-import { share, members, historyPage } from './members'
+import { share, members, historyPage, cancelShareRead } from './members'
 import { openSettings, workspaceGlyph, workspaceSwitcherMenu, createWorkspaceDialog } from './features'
 import { comments, reminder, refresh, counts, updateCounts, paintQuotes, inbox } from './social'
 import { sidebar, pinViewItem, refreshSidebar, customizeSidebar } from './sidebar'
@@ -220,6 +220,7 @@ class Team extends Sync {
     if (!this.ended && this.info.roles[p.id] && !p.trash) warmDatabase(p)
   }
   visit(p: Page) {
+    cancelShareRead()
     this.following = ''
     this.followedBlock = ''
     this.online = []
@@ -229,6 +230,7 @@ class Team extends Sync {
     queueMicrotask(() => this.countCurrent())
   }
   resetUI() {
+    cancelShareRead()
     hide(true)
     counts.clear()
     this.countFlight = undefined
@@ -574,7 +576,7 @@ class Team extends Sync {
   }
   personPicker(rows: Page[], c: Data, r: DOMRect, cb: Function) {
     const selected = rows[0].props[c.id] || []
-    pop(
+    return pop(
       r,
       [
         ...this.info.people

@@ -459,6 +459,25 @@ export function bindCommandSearch(field:HTMLInputElement,update:(text:string)=>v
   // property would also cancel native typing, editing and clipboard shortcuts.
   field.addEventListener('keydown',keyboard)
 }
+// The accepting key can still be held when focus enters a new block or
+// dialog. Ignore only its auto-repeat. Release on keyup, focus loss or
+// a new press if the platform missed keyup during a focus transition.
+function guardSlashAccept(key:string){
+  const clear=()=>{
+    window.removeEventListener('keydown',guard,true)
+    window.removeEventListener('keyup',release,true)
+    window.removeEventListener('blur',clear)
+  }
+  const release=(e:KeyboardEvent)=>{if(e.key===key)clear()}
+  const guard=(e:KeyboardEvent)=>{
+    if(e.key!==key)return
+    if(!e.repeat)return clear()
+    if(!e.isComposing&&e.keyCode!==229&&!isComposingInput(e.target))stop(e)
+  }
+  window.addEventListener('keydown',guard,true)
+  window.addEventListener('keyup',release,true)
+  window.addEventListener('blur',clear)
+}
 function slashAnchor(el){
   const text=document.createTreeWalker(el,NodeFilter.SHOW_TEXT).nextNode()
   if(!text?.textContent)return
@@ -577,7 +596,12 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
       const next=(buttons.indexOf(active)+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length
       activate(buttons[next],true)
     }else if(e.key==='Enter'||e.key==='Tab'&&fromTyping&&!e.shiftKey){
-      stop(e);active?.click()
+      stop(e)
+      // An IME commit or the key that opened the menu can still repeat.
+      if(!e.repeat&&active){
+        guardSlashAccept(e.key)
+        active.click()
+      }
     }else return false
     return true
   }

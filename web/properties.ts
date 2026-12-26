@@ -111,7 +111,12 @@ function commit(ctx: any, rows: any, c: any, v: any, after?: any){
   },hint,rows[0])
 }
 function commitMulti(ctx: any, rows: any[], c: any, added: any[] = [], removed: any[] = [], before?: any){
-  viewChange(ctx,()=>{
+  const db=S.doc.dbs[ctx.db.id]
+  if(!db||db.trash||ctx.locked||S.doc.pages[db.page]?.locked||column(db,c.id)?.type!==c.type||S.team?.columnLocked(ctx,c))return
+  rows=rows.map(r=>S.doc.pages[r.id])
+  if(rows.some(r=>!r||r.db!==db.id||trashed(S.doc,r)))return
+  c=column(db,c.id)
+  viewChange({...ctx,db},()=>{
     before?.()
     for(const rec of rows){
       if(rec.locked)continue
@@ -138,6 +143,14 @@ function optionEdit(ctx: any, c: any, option: any, target: any, back?: any){
     item('trash',L('删除选项','Delete option'),()=>confirmAction(L('删除选项？','Delete option?'),L('所有使用此选项的记录都会更新。','This will update every page using this option.'),()=>{
       viewChange(ctx,()=>renameOption(S.doc,ctx.db,c,option.name,''));back?.()
     },L('删除','Delete'),true),null,'danger')],{width:214,focus:name,select:true})
+}
+// Virtual rows are recycled. The picker belongs to a logical cell, never
+// to whichever record occupies its old screen position after a refresh.
+function bindCellPicker(panel,ctx,rows,c){
+  if(!panel||ctx.v?.layout!=='table'||!ctx.b||rows.length!==1)return
+  panel.cellOrigin={block:ctx.b.id,db:ctx.db.id,view:ctx.v.id,row:rows[0].id,col:c.id,type:c.type}
+  // A queued activation can arrive after the old panel has been retired.
+  panel.addEventListener('click',e=>{if(panel!==$('#pop > .popover'))stop(e)},true)
 }
 function tagsPicker(ctx,rows,c,target,initial=''){
   const r=pos(target),multi=c.type==='multi'
@@ -182,7 +195,8 @@ function tagsPicker(ctx,rows,c,target,initial=''){
     $('.tag-option',results)?.classList.add('current')
   }
   draw()
-  pop(r,[div('tag-top',chips,text),results],{over:true,width:Math.max(260,Math.min(450,r.width+25)),focus:text,cls:'tag-menu',sheet:true})
+  const panel=pop(r,[div('tag-top',chips,text),results],{over:true,width:Math.max(260,Math.min(450,r.width+25)),focus:text,cls:'tag-menu',sheet:true})
+  bindCellPicker(panel,ctx,rows,c)
 }
 function relationPicker(ctx,rows,c,target){
   const r=pos(target),dest=S.doc.dbs[c.target]
@@ -237,7 +251,9 @@ function relationPicker(ctx,rows,c,target){
     if(selected.length)list.append(item('x',L('清除关联','Clear relations'),()=>commit(ctx,rows,c,[])))
     $('.item',list)?.classList.add('current')
   }
-  draw();pop(r,[div('pad',query),list],{over:true,width:310,focus:query,active:true,sheet:true})
+  draw()
+  const panel=pop(r,[div('pad',query),list],{over:true,width:310,focus:query,active:true,sheet:true})
+  bindCellPicker(panel,ctx,rows,c)
 }
 export function calendarGrid(date,render,weekStart=1){
   const first=new Date(date.getFullYear(),date.getMonth(),1,12)
@@ -296,14 +312,15 @@ function datePicker(ctx,rows,c,target){
     commit(ctx,rows,c,range&&end&&start?{start,end}:start)
   }
   update()
-  pop(target,[dates,header,cal,line(),
+  const panel=pop(target,[dates,header,cal,line(),
     toggle(L('结束日期','End date'),range,v=>{range=v;if(range){start=start||(dayKey()+(timed?'T09:00':''));end=end||start;endpoint=1}modified=true;update()},'calendar'),
     toggle(L('包含时间','Include time'),timed,v=>{
       timed=v;const fmt=x=>v?(x.includes('T')?x.slice(0,16):x.slice(0,10)+'T09:00'):x.slice(0,10)
       start=fmt(start||dayKey());end=end?fmt(end):'';modified=true;update()
     },'clock'),line(),div('row',btn(null,L('清除','Clear'),()=>{dismiss('escape');commit(ctx,rows,c,'')},'btn subtle'),
       btn(null,L('今天','Today'),()=>pick(dayKey()),'btn subtle'),grow(),btn(null,L('完成','Done'),()=>dismiss(),'btn primary'))],
-    {width:285,cls:'date-pop',arrows:false,close:save,sheet:true})
+    {width:285,cls:'date-pop',arrows:false,focus:true,close:save,sheet:true})
+  bindCellPicker(panel,ctx,rows,c)
 }
 function filesPicker(ctx,rows,c,target){
   const r=pos(target)
@@ -315,7 +332,7 @@ function filesPicker(ctx,rows,c,target){
   const drop=h('div',{class:'file-drop',ondragover:e=>{stop(e);drop.classList.add('drop-over')},ondragleave:()=>drop.classList.remove('drop-over'),
     ondrop:e=>{stop(e);dismiss();sendFiles([...e.dataTransfer.files],add)}},
     files.length?fileList(files,next=>{commit(ctx,rows,c,next);filesPicker(ctx,rows,c,r)}):note(L('拖放文件，或点击下方按钮上传。','Drop files here or upload below.')),line(),actions)
-  pop(r,[drop],{width:352,over:true,sheet:true})
+  bindCellPicker(pop(r,[drop],{width:352,over:true,sheet:true}),ctx,rows,c)
 }
 export function fileDrop(el,ctx,p,c){
   if(!c||p.locked||ctx.locked||S.team?.columnLocked(ctx,c))return
@@ -339,10 +356,13 @@ export function editCell(ctx,p,c,target,options: any = {}){
   }
   const v=cell(S.doc,p,c)
   const r=pos(target)
-  if(c.type==='person'&&S.team)return S.team.personPicker(rows,c,r,next=>{
-    if(next&&!Array.isArray(next)&&(next.add||next.remove))commitMulti(ctx,rows,c,next.add||[],next.remove||[])
-    else commit(ctx,rows,c,next)
-  })
+  if(c.type==='person'&&S.team){
+    const panel=S.team.personPicker(rows,c,r,next=>{
+      if(next&&!Array.isArray(next)&&(next.add||next.remove))commitMulti(ctx,rows,c,next.add||[],next.remove||[])
+      else commit(ctx,rows,c,next)
+    })
+    return bindCellPicker(panel,ctx,rows,c)
+  }
   if(tagTypes.includes(c.type))return tagsPicker(ctx,rows,c,r,options.initial)
   if(c.type==='date')return datePicker(ctx,rows,c,r)
   if(c.type==='check')return commit(ctx,rows,c,!v)
@@ -397,9 +417,13 @@ export function editCell(ctx,p,c,target,options: any = {}){
   const body=[control]
   if(['url','email','phone'].includes(c.type)&&v)body.push(line(),div('row pad',linkNode(v,c.type),grow(),ib('duplicate',L('复制','Copy'),()=>copyText(v),'tiny',16)))
   if(ctx.b?.id)S.setEditingCell?.({block:ctx.b.id,rowId:p.id,colId:c.id})
-  pop(r,body,{over:true,width:clamp(Math.ceil(r.width)+2,200,620),x:-1,y:-1,gap:0,focus:control,select:!!options.select,cls:'text-cell-pop',arrows:false,close:save})
+  pop(r,body,{over:true,width:clamp(Math.ceil(r.width)+2,200,620),x:-1,y:-1,gap:0,cls:'text-cell-pop',arrows:false,close:save})
   resize()
-  if(!options.select)queueMicrotask(()=>control.setSelectionRange(control.value.length,control.value.length))
+  // A Tab keystroke can follow the open before the queued popover focus.
+  // Give the editor ownership now, so it handles the keystroke exactly once.
+  control.focus({preventScroll:true})
+  if(options.select)control.select()
+  else control.setSelectionRange(control.value.length,control.value.length)
 }
 const aggregations={all:['显示原始值','Show original'],uniqueValues:['显示唯一值','Show unique values'],count:['全部计数','Count all'],filled:['非空计数','Count not empty'],empty:['空值计数','Count empty'],unique:['唯一值计数','Count unique'],percent:['非空百分比','Percent not empty'],percentEmpty:['空值百分比','Percent empty'],sum:['求和','Sum'],avg:['平均值','Average'],median:['中位数','Median'],min:['最小值','Min'],max:['最大值','Max'],range:['范围','Range'],checked:['已勾选','Checked'],unchecked:['未勾选','Unchecked'],percentChecked:['勾选百分比','Percent checked'],earliest:['最早日期','Earliest date'],latest:['最晚日期','Latest date']}
 export function aggOptions(c,rollup=false){

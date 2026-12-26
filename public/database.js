@@ -2,7 +2,7 @@
 import {S, change, typing, title, undo, pageURL} from './state.js'
 import {query, visibleCols, groupBy, groupByNested, column, cell, display, calculate, calculateColumn, getCachedColumnAggregate, setCachedColumnAggregate, tagTypes, col, clamp, parseCell, setCell, parseDelimited, delimited, row, moveTo, copyPage, clone, trashPage, seedForView, readOnly, matches, trashed, recordTree, setRecordParent, ancestors, invalidateDB, consumeCellEdits, needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
-import {$, $$, h, div, span, append, icon, btn, ib, item, label, line, note, pop, pos, dismiss, hasPop, checkbox, pref, L, toast, copyText, stop, dragResize, fail, rebindMenu, input} from './ui.js'
+import {$, $$, h, div, span, append, icon, btn, ib, item, label, line, note, pop, pos, dismiss, hasPop, isModal, checkbox, pref, L, toast, copyText, stop, dragResize, fail, rebindMenu, input} from './ui.js'
 import {cellContent, editCell, columnMenu, chooseColumnType, viewChange, typeIcon, calcMenu, aggLabel, formatNumber, rowProperties, fileDrop, uniqueName} from './properties.js'
 import {toolbar, settings, setupViews, openSource, renderRules} from './views.js'
 import {renderLayout, groupLabel, destroyLayout} from './layouts.js'
@@ -490,8 +490,11 @@ function clearCells(ctx, rect = null) {
     setCell(S.doc, p, c, ["person", "relation", "multi", "file"].includes(c.type) ? [] : c.type === "check" ? false : "");
   }), L("\u6E05\u7A7A\u5355\u5143\u683C", "Clear cells"));
 }
+function coveredCell(el) {
+  return hasPop() || isModal() && !el?.closest?.("#dialog .modal") || !!$(".pick-layer:not(.pick-leaving)");
+}
 function keydown(e, ctx, p, c, el) {
-  if (e.isComposing || e.target !== el) return;
+  if (e.isComposing || e.keyCode === 229 || e.target !== el || coveredCell(el)) return;
   const arrows = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
   if (arrows[e.key]) {
     stop(e);
@@ -668,6 +671,7 @@ function makeCellNode(ctx, p, c, x, tree, metrics, drawnIdx) {
     editCell(live, curRow, curCol, el);
   };
   el.addEventListener("compositionstart", () => {
+    if (coveredCell(el)) return;
     const live = contexts.get(ctx.b.id) || ctx;
     const curRow = S.doc.pages[el.closest(".db-row")?.dataset.row] || p;
     const curCol = column(live.db, el.dataset.col) || c;
@@ -710,8 +714,9 @@ function makeCellNode(ctx, p, c, x, tree, metrics, drawnIdx) {
     ], { width: 192 });
   };
   el.onpaste = (e) => {
-    const live = contexts.get(ctx.b.id) || ctx;
-    if (live.locked) return;
+    if (e.defaultPrevented || !e.clipboardData || e.target !== el || coveredCell(el)) return;
+    const live = contexts.get(ctx.b.id);
+    if (!live || live.locked || !el.isConnected) return;
     const curRow = S.doc.pages[el.closest(".db-row")?.dataset.row] || p;
     const curCol = column(live.db, el.dataset.col) || c;
     const fixed = live.locked || curRow.locked || readOnly.includes(curCol.type) || !!S.team?.columnLocked(live, curCol);
@@ -908,6 +913,7 @@ class VirtualTableController {
       this.computeMetrics();
       if (prevGutter !== this.metrics.gutterWidth || prevBase !== this.baseHeight) {
         this.updateData(this.ctx, false);
+        reconcileCellPicker(this.ctx);
         if (rowId && colId && document.activeElement === document.body) {
           this.scrollToCell(rowId, colId);
           findCell(this.ctx.b.id, rowId, colId)?.focus({ preventScroll: true });
@@ -1898,6 +1904,22 @@ function databaseHeading(ctx) {
   if (single) return [toolbar(ctx, name)];
   return [name, toolbar(ctx)].filter(Boolean);
 }
+function reconcileCellPicker(ctx) {
+  const panel = $("#pop > .popover");
+  const from = panel?.cellOrigin;
+  if (!from || from.block !== ctx.b.id) return;
+  const c = ctx.cols.find((col2) => col2.id === from.col);
+  if (ctx.db.id !== from.db || ctx.v.id !== from.view || ctx.v.layout !== "table" || !ctx.drawnIndex.has(from.row) || !c || c.type !== from.type || ctx.locked || S.doc.pages[from.row]?.locked || S.team?.columnLocked(ctx, c)) {
+    dismiss("escape");
+    return;
+  }
+  const bind = () => {
+    const el = findCell(from.block, from.row, from.col);
+    if (el) panel.bindTrigger(el);
+  };
+  if (ctx.root.isConnected) bind();
+  else queueMicrotask(bind);
+}
 function redrawRows(ctx) {
   ctx.rows = query(S.doc, ctx.db, filteredView(ctx), S.query[ctx.b.id] || "");
   ctx.drawn = ctx.rows;
@@ -1924,6 +1946,7 @@ function redrawRows(ctx) {
     view.scrollLeft = x;
   }
   updateSelected(ctx);
+  reconcileCellPicker(ctx);
 }
 function buildContext(p, b, v, db, root, expanded) {
   const ctx = {
@@ -2190,7 +2213,7 @@ function setupDB() {
   }, true);
   function clipboard(e, cut) {
     const el = document.activeElement;
-    if (!e.clipboardData || e.defaultPrevented || !S.cell || hasPop() || !el?.classList.contains("db-cell")) return;
+    if (!e.clipboardData || e.defaultPrevented || !S.cell || !el?.classList.contains("db-cell") || coveredCell(el)) return;
     if (el.closest(".database")?.getAttribute("data-block") !== S.cell.block || el.closest(".db-row")?.getAttribute("data-row") !== S.cell.p || el.getAttribute("data-col") !== S.cell.c) return;
     const ctx = contexts.get(S.cell.block);
     if (!ctx) return;
@@ -2206,7 +2229,7 @@ function setupDB() {
   document.addEventListener("copy", (e) => clipboard(e, false));
   document.addEventListener("cut", (e) => clipboard(e, true));
   document.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.isComposing || hasPop() || e.target.closest("input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog")) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || coveredCell(e.target) || e.target.closest("input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog")) return;
     const ctx = [...contexts.values()].find((c) => c.root.isConnected && S.rows.get(c.b.id)?.size);
     if (!ctx) return;
     if (e.key === "Escape") {
