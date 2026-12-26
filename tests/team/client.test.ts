@@ -1573,6 +1573,7 @@ test('Sidebar scroll preservation: renderSidebar captures scrollTop before repla
   let activeTab = 'home'
   S.team = {
     public: false,
+    role: () => 5,
     info: { areas: { p1: 'private', p2: 'private' }, canCreate: true },
     workspaceButton: () => makeEl('button'),
     profileButton: () => makeEl('button'),
@@ -2073,7 +2074,7 @@ test('Motion craft wave 2: atomic theme swap, AI dock exit/morph geometry, colli
   // 4. Toggle & grouped table expand guard against downward-slide overlap + rotate chevrons smoothly
   assert.match(motionTs, /if\(y<-8\)openedDown=true/)
   assert.match(motionTs, /if\(removed\.length===1\)/)
-  assert.match(editorTs, /\.toggle-marker svg'\)[\s\S]*animateUI\(svg/)
+  assert.match(editorTs, /const marker=.*\.toggle-marker',host\)[\s\S]*const svg=marker\?\.querySelector\('svg'\)[\s\S]*animateUI\(svg/)
   assert.match(databaseTs, /if\(dy<-8\)openedDown=true/)
   assert.match(databaseTs, /entry\.item\.kind!=='add'/)
   assert.match(databaseTs, /data-group-key/)

@@ -1,10 +1,10 @@
-import {S,change,typing,title,page,editing,locationFor,pageURL,locked} from './state.js'
+import {S,change,typing,title,page,editing,locationFor,pageURL,locked,canEditStructure} from './state.js'
 import {workspaceName,newPage,block,blockTrees,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,children,ancestors,trashed,blockSubtreeEnd,extractTrees,duplicateTrees,indentTrees,movePage,newView,createDB,col,layouts,sourceBlock,dayKey,plusDays,uid,clone,escapeText,clamp,safeURL,moveTo,colors} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,field,select,toggle,label,item,line,note,checkbox,pageIcon,pop,submenu,closeFlyout,hasPop,dismiss,pos,modal,modalHead,closeModal,confirmAction,promptText,copyText,toast,fail,tip,L,pref,preferences,stop,focusSoon,prettyTime,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,colorList,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable,simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
-import {setupSelection,removeBlocks} from './blocks.js'
+import {setupSelection,removeBlocks,canEditBlockTree} from './blocks.js'
 import {importedCaption} from './model.js'
 import {mediaBlock,mediaPicker,pickBlockMedia,previewNode,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 
@@ -77,7 +77,7 @@ function removeBlock(p,b){
 }
 const blockEditable=(p,b)=>S.doc?.pages[p.id]===p&&p.blocks.includes(b)&&!p.locked&&!p.database&&(!S.team||S.team.canEdit(p))
 function duplicateBlock(p,b){
-  if(!blockEditable(p,b))return
+  if(!blockEditable(p,b)||!canEditBlockTree(p,[b]))return
   let copy
   change(title(p),()=>{
     copy=duplicateTrees(S.doc,p,subtree(p,b),L(' 副本',' copy'))[0]
@@ -87,12 +87,13 @@ function duplicateBlock(p,b){
 function moveBlocks(p,roots){
   const list=roots.filter(b=>blockEditable(p,b))
   if(!list.length)return
+  if(!canEditBlockTree(p,list))return
   const run=blockTrees(p.blocks,list)
   const canMoveTo=(dest,batch)=>dest&&S.doc.pages[dest.id]===dest&&!dest.locked&&!dest.database&&dest.id!==p.id&&
-    (!S.team||S.team.canEdit(dest))&&!ancestors(S.doc,dest.id).some(x=>
+    (!S.team||S.team.canEdit(dest))&&(canEditStructure(dest)||!batch.some(x=>structureCommand(x.type)))&&!ancestors(S.doc,dest.id).some(x=>
       batch.some(y=>y.type==='page'&&y.page===x.id||y.type==='database'&&!y.linked&&y.db===x.db))
   S.pickPage(L('移动到','Move to'),dest=>{
-    if(!list.every(b=>blockEditable(p,b)))return
+    if(!list.every(b=>blockEditable(p,b))||!canEditBlockTree(p,list))return
     const liveRun=blockTrees(p.blocks,list)
     if(!liveRun.length||!canMoveTo(dest,liveRun))return
     S.releaseBlocks?.()
@@ -116,7 +117,7 @@ function moveBlocks(p,roots){
 }
 function moveBlock(p,b){moveBlocks(p,[b])}
 function turnIntoPage(p,b){
-  if(!blockEditable(p,b)||!richTypes.includes(b.type))return
+  if(!blockEditable(p,b)||!richTypes.includes(b.type)||!canEditStructure(p))return
   if(S.team&&!S.team.canNew(p))return
   const run=subtree(p,b)
   const baseDepth=b.depth||0
@@ -168,7 +169,7 @@ function typeActions(p,b){
       const [ic,zh,en]=blockTypes[type]
       return item(ic,L(zh,en),()=>asType(p,b,type),b.type===type?icon('check',16):null)
     }),
-    ...(!S.team||!S.team.public?[line(),item('addPage',L('子页面','Page'),()=>turnIntoPage(p,b),'⌘ ⌥ 9')]:[]),
+    ...(canEditStructure(p)?[line(),item('addPage',L('子页面','Page'),()=>turnIntoPage(p,b),'⌘ ⌥ 9')]:[]),
   ]
 }
 function convert(p,b,target,close?: (reason:string)=>void){
@@ -185,6 +186,7 @@ function convertBlocks(p,items,target){
 }
 function blockMenu(p,b,target,options: any = {}){
   const editable=blockEditable(p,b)
+  const editTree=editable&&canEditBlockTree(p,[b])
   const text=plain(b.html||'')||(b.cells||[]).flat().map(plain).join(' ')
   const quoted=options.selection
   const team=S.team?.blockItems(p,b,quoted)
@@ -204,9 +206,9 @@ function blockMenu(p,b,target,options: any = {}){
       if(grip?.isConnected&&blockEditable(p,b))slashMenu(p,b,grip)
     }):null,
     item('link',L('复制区块链接','Copy block link'),()=>copyText(pageURL(p,{block:b.id}))),
-    editable?item('duplicate',L('创建副本','Duplicate'),()=>duplicateBlock(p,b)):null,
-    editable?item('corner',L('移动到','Move to'),()=>moveBlock(p,b)):null,
-    editable?item('trash',L('删除区块','Delete block'),()=>{if(blockEditable(p,b))removeBlock(p,b)},null,'danger'):null,
+    editTree?item('duplicate',L('创建副本','Duplicate'),()=>duplicateBlock(p,b)):null,
+    editTree?item('corner',L('移动到','Move to'),()=>moveBlock(p,b)):null,
+    editTree?item('trash',L('删除区块','Delete block'),()=>{if(blockEditable(p,b))removeBlock(p,b)},null,'danger'):null,
   ].filter(Boolean)
   const collaboration=team?.collaboration??[item('comment',L('添加评论','Comment'),()=>comments(p,b,quoted?.text))]
   const ai=team?.ai??[]
@@ -314,6 +316,7 @@ export function placeBlocks(blocks,b,items,opts: any = {}){
   return true
 }
 function putBlock(p,b,next,opts: any = {}){
+  if(structureCommand(next.type)&&!canEditStructure(p))return
   if(!canInsertAt(p,b,opts.source)){
     toast(L('请重新选择插入位置','Choose an insertion point again'))
     return
@@ -403,10 +406,12 @@ function linkDatabase(p,b,opts: any = {}){
     view.id=uid();putBlock(p,b,block('database','',{db:db.id,linked:true,views:[view]}),opts)
   },title(S.doc.pages[db.page]))):note(L('请先新建一个数据库。','Create a database first.')))],{width:470})
 }
+const databaseCommand=type=>type==='database'||Object.hasOwn(layouts,type)&&type!=='table'
+const structureCommand=type=>databaseCommand(type)||['linked','link','page'].includes(type)
 function insertKind(p,b,type,opts: any = {}){
   dismiss()
-  if(!blockEditable(p,b))return
-  if(type==='database'||Object.hasOwn(layouts,type)&&type!=='table')return newDatabase(p,b,type,opts)
+  if(!blockEditable(p,b)||structureCommand(type)&&!canEditStructure(p))return
+  if(databaseCommand(type))return newDatabase(p,b,type,opts)
   if(type==='linked')return linkDatabase(p,b,opts)
   if(type==='link')return S.pickPage(L('链接到页面','Link to page'),target=>putBlock(p,b,block('link','',{page:target.id}),opts),dest=>dest.id!==p.id)
   if(type==='page'){
@@ -456,7 +461,7 @@ const slashGroups={
   media:['媒体','Media'],advanced:['高级区块','Advanced blocks'],ai:['AI','AI']
 }
 const builtins:SlashChoice[]=Object.entries(blockTypes).map(([id,[icon,zh,en,hint,other]])=>{
-  const group=(Object.hasOwn(layouts,id)&&id!=='table'||id==='database'||id==='linked')?'database':
+  const group=(databaseCommand(id)||id==='linked')?'database':
     mediaTypes.includes(id)||id==='bookmark'?'media':['toc','columns','columns3','date','link','code'].includes(id)?'advanced':'basic'
   return {id,icon:id==='page'?'page':icon,zh:slashNames[id]||zh,en,aliases:[zh,hint,other].join(' '),group,shortcut:slashShortcuts[id]}
 })
@@ -523,8 +528,8 @@ function rememberCommand(id:string){
   recentCommands.unshift(id)
   recentCommands.length=Math.min(recentCommands.length,4)
 }
-export function slashChoices(filter:string,extras:SlashChoice[]=[],allowPage=true,recent:string[]=[]){
-  const choices=[...builtins,...extras].filter(c=>allowPage||c.id!=='page')
+export function slashChoices(filter:string,extras:SlashChoice[]=[],allowStructure=true,recent:string[]=[]){
+  const choices=[...builtins,...extras].filter(c=>allowStructure||!structureCommand(c.id))
   const q=commandQuery(filter)
   if(q){
     const rank=(c:SlashChoice)=>{
@@ -597,7 +602,7 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
   const lookup=fromTyping?null:input('',L('输入以搜索','Type to search'),null,{autocomplete:'off'})
   const field=lookup||target
   const extras=(S.team?.slash(p,b,fromTyping)??[]).filter(c=>c.id!=='equation'||richTypes.includes(b.type)&&b.type!=='code')
-  const choices=value=>slashChoices(value,extras,!S.team||!S.team.public&&S.team.canEdit(p),recentCommands)
+  const choices=value=>slashChoices(value,extras,canEditStructure(p),recentCommands)
   const list=h('div',{id:'block-choices',class:'slash-items',role:'listbox','aria-label':L('插入区块','Insert block')})
   const close=()=>{
     dismiss('escape')
@@ -854,6 +859,7 @@ function editInput(e,p,b,el){
   }
 }
 function indentBlocks(p,b,direction){
+  if(!canEditBlockTree(p,[b]))return
   const run=subtree(p,b)
   change(title(p),()=>indentTrees(p.blocks,run,direction),true,p)
   focusBlock(p,b)
@@ -882,7 +888,10 @@ function blockKey(e,p,b,el){
     if(lower==='e'&&!collapsed){stop(e);wrapRange(el,saveRange(),'code');return}
     if(lower==='s'&&e.shiftKey){stop(e);document.execCommand('strikeThrough');return}
     if(key==='Enter'&&['todo','toggle'].includes(b.type)){
-      stop(e);change(title(p),()=>{if(b.type==='todo')b.checked=!b.checked;else b.closed=!b.closed},true,p);focusBlock(p,b,offset);return
+      stop(e)
+      if(b.type==='toggle')markClosed(p,b)
+      else change(title(p),()=>b.checked=!b.checked,true,p)
+      focusBlock(p,b,offset);return
     }
     if(e.shiftKey&&['ArrowUp','ArrowDown'].includes(key)){
       stop(e)
@@ -1052,10 +1061,28 @@ function editable(p,b,first=false){
   }),b.html)
   return el
 }
-function markClosed(p,b){
-  const opened=!!b.closed
-  change(title(p),()=>b.closed=!b.closed,true,p)
-  const svg=document.querySelector('.block[data-bid="'+CSS.escape(b.id)+'"] .toggle-marker svg')
+// A reading override belongs to this block instance, outside snapshots, undo
+// and saves. Different pages may legitimately contain the same block ID.
+const readingToggles=new WeakMap<object,boolean>()
+const readingOnly=p=>p.locked||S.team&&!S.team.canEdit(p)
+function toggleClosed(p,b){
+  if(readingOnly(p))return readingToggles.get(b)??!!b.closed
+  readingToggles.delete(b)
+  return !!b.closed
+}
+function markClosed(p,b,trigger?: HTMLElement){
+  if(trigger&&!trigger.isConnected||S.doc.pages[p.id]!==p||!p.blocks.includes(b)||S.team&&S.team.role(p)<1)return
+  const host=trigger?.closest('#peek,#scroll')||document
+  const refocus=readingOnly(p)&&trigger===document.activeElement
+  const opened=toggleClosed(p,b)
+  if(readingOnly(p)){
+    readingToggles.set(b,!opened)
+    S.render()
+  }else change(title(p),()=>b.closed=!opened,true,p)
+  const marker=$('[data-doc="'+CSS.escape(p.id)+'"] .block[data-bid="'+CSS.escape(b.id)+'"] .toggle-marker',host)
+  if(refocus&&document.activeElement===document.body&&S.doc.pages[p.id]===p&&(!S.team||S.team.role(p)>=1))
+    marker?.focus({preventScroll:true})
+  const svg=marker?.querySelector('svg')
   if(svg)animateUI(svg,[{rotate:opened?'-90deg':'90deg'},{rotate:'0deg'}],170)
 }
 function renderRich(p,b,i,num){
@@ -1067,7 +1094,12 @@ function renderRich(p,b,i,num){
   }
   if(b.type==='bullet')return div('rich-wrap',span('marker bullet-marker',icon(['bullet','bulletRing','bulletSquare'][(b.depth||0)%3],16)),el)
   if(b.type==='number')return div('rich-wrap',span('marker number-marker',num+'.'),el)
-  if(b.type==='toggle')return div('rich-wrap',btn(b.closed?'right':'down',null,()=>markClosed(p,b),'marker toggle-marker',L('折叠或展开','Toggle'),15),el)
+  if(b.type==='toggle'){
+    const closed=toggleClosed(p,b)
+    const marker=btn(closed?'right':'down',null,(_,t)=>markClosed(p,b,t),'marker toggle-marker',L('折叠或展开','Toggle'),15)
+    marker.setAttribute('aria-expanded',String(!closed))
+    return div('rich-wrap',marker,el)
+  }
   if(b.type==='callout')return div('callout-wrap',btn(null,b.emoji==='✦'&&(b.aiSpec||b.agentId)?icon('sparkles',18):b.emoji||icon('bulb',18),(e,t)=>{if(!p.locked)emojiPicker(t,x=>change(title(p),()=>b.emoji=x,true,p))},'callout-icon'),el)
   if(b.type==='code'){
     const lang=btn(null,[span('truncate',b.language||'Plain text'),icon('down',12)],(e,t)=>!p.locked&&pop(t,['Plain text','JavaScript','TypeScript','Python','SQL','Shell','JSON','HTML','CSS','Go','Java','C','C++','Rust','Markdown','Formula'].map(name=>item('code',name,()=>change(title(p),()=>b.language=name,true,p)))), 'btn small subtle code-lang')
@@ -1201,7 +1233,7 @@ export function renderBlocks(p){
     const depth=b.depth||0
     const slot=(b.columns||'')+':'+(b.columns?(b.side||0):0)
     if(closedDepth!==-1&&slot===closedSlot&&depth>closedDepth)return
-    closedDepth=b.type==='toggle'&&b.closed?depth:-1
+    closedDepth=b.type==='toggle'&&toggleClosed(p,b)?depth:-1
     closedSlot=closedDepth!==-1?slot:''
     counters.length=depth+1
     counters[depth]=b.type==='number'?(counters[depth]||0)+1:0
@@ -1230,7 +1262,10 @@ export function renderBlocks(p){
 export function jumpTo(p,id){
   let target=element(p,id)
   if(!target&&byId(p,id)){
-    for(const b of p.blocks)if(b.closed&&subtree(p,b).some(x=>x.id===id))b.closed=false
+    for(const b of p.blocks)if(b.type==='toggle'&&toggleClosed(p,b)&&subtree(p,b).some(x=>x.id===id)){
+      if(readingOnly(p))readingToggles.set(b,false)
+      else b.closed=false
+    }
     S.render();target=element(p,id)
   }
   if(!target)return
@@ -1280,17 +1315,24 @@ function emojiPicker(target,apply,removable=false){
   pop(target,[div('row pad',custom,removable?btn(null,L('移除','Remove'),()=>{dismiss();apply('')},'btn subtle'):null),grid],
     {width:346,focus:custom,arrows:false})
 }
+const canStylePage=p=>!p.locked&&(!S.team||!S.team.public&&S.team.canEdit(p))
 function emoji(p,target){
-  if(p.locked)return
-  emojiPicker(target,value=>change(title(p),()=>p.icon=value,true,p),true)
+  if(!canStylePage(p))return
+  emojiPicker(target,value=>{
+    if(S.doc.pages[p.id]===p&&canStylePage(p))change(title(p),()=>p.icon=value,true,p)
+  },true)
 }
 const covers=['#34554e','#7b5360','#354560','#b89560','#58545d','#8d5541',
   'linear-gradient(130deg,#f5cf9b,#e58d70 53%,#af4e67)','linear-gradient(150deg,#dce5de,#729b9d 52%,#254252)',
   'linear-gradient(100deg,#6b5a86,#b098aa 50%,#e3cdbf)','linear-gradient(120deg,#203e3f,#3f7069,#a1ae89)',
   'linear-gradient(35deg,#19232a,#3e576d 60%,#b29a8c)','linear-gradient(160deg,#eae3da,#bfb5a9 45%,#75695e)']
 function coverMenu(p,target){
+  if(!canStylePage(p))return
   const r=pos(target)
-  const save=v=>{dismiss();change(title(p),()=>{p.cover=v;p.position=50},true,p)}
+  const save=v=>{
+    if(S.doc.pages[p.id]!==p||!canStylePage(p))return
+    dismiss();change(title(p),()=>{p.cover=v;p.position=50},true,p)
+  }
   pop(r,[div('row pad',btn('upload',L('上传图片','Upload image'),()=>mediaPicker(r,'image',([m])=>save(m)),'btn'),
     btn('link',L('链接','Link'),()=>mediaPicker(r,'image',([m])=>save(m),{tab:'url'}),'btn'),grow(),
     p.cover?btn(null,L('移除','Remove'),()=>save(null),'btn subtle'):null),
@@ -1312,7 +1354,8 @@ export function coverView(p,mini=false){
         dismiss();change(title(p),()=>p.position=Number(control.value),true,p)
       },'btn primary wide-btn')],{align:'center'})
     }
-    wrap.append(div('cover-actions',btn(null,L('更换封面','Change cover'),(e,b)=>coverMenu(p,b),'btn small'),p.cover.preset==null?btn(null,L('调整位置','Reposition'),adjust,'btn small'):null))
+    const replace=canStylePage(p)?btn(null,L('更换封面','Change cover'),(e,b)=>coverMenu(p,b),'btn small'):null
+    if(replace||p.cover.preset==null)wrap.append(div('cover-actions',replace,p.cover.preset==null?btn(null,L('调整位置','Reposition'),adjust,'btn small'):null))
   }
   return wrap
 }
@@ -1325,6 +1368,7 @@ function backlinks(p){
     return S.doc.dbs[other.db]?.columns.some(c=>c.type==='relation'&&other.props[c.id]?.includes(p.id))
   })
 }
+const commentLabel=p=>S.team&&S.team.role(p)<2?L('查看评论','View comments'):L('添加评论','Add comment')
 function mobilePageActions(p,r){
   const back=backlinks(p)
   return [
@@ -1332,25 +1376,25 @@ function mobilePageActions(p,r){
       label(L('链接到此页面','Links to this page')),
       back.map(dest=>item(pageIcon(dest),title(dest),()=>S.navigate(dest)))
     ],{sheet:true})):null,
-    !p.locked&&!p.cover?item('image',L('添加封面','Add cover'),()=>coverMenu(p,r)):null,
-    item('comment',L('添加评论','Add comment'),()=>comments(p))
+    canStylePage(p)&&!p.cover?item('image',L('添加封面','Add cover'),()=>coverMenu(p,r)):null,
+    !S.team?item('comment',commentLabel(p),()=>comments(p)):null
   ]
 }
 export function pageHeader(p,options: any = {}){
   const root=div('page-header')
-  if(p.icon)root.append(btn(null,p.icon,(e,t)=>emoji(p,t),'page-emoji',L('更换图标','Change icon')))
+  if(p.icon)root.append(canStylePage(p)?btn(null,p.icon,(e,t)=>emoji(p,t),'page-emoji',L('更换图标','Change icon')):span('page-emoji',p.icon))
   const back=backlinks(p)
   const buttons=div('doc-options',
     back.length?btn('arrowUpRight',back.length+L(' 个反向链接',' backlinks'),(e,b)=>pop(b,[label(L('链接到此页面','Links to this page')),back.map(dest=>item(pageIcon(dest),title(dest),()=>S.navigate(dest)))]),'btn small subtle'):null,
-    !p.locked&&!p.icon?btn('smile',L('添加图标','Add icon'),(e,t)=>emoji(p,t),'btn small subtle'):null,
-    !p.locked&&!p.cover?btn('image',L('添加封面','Add cover'),(e,t)=>coverMenu(p,t),'btn small subtle'):null,
-    btn('comment',L('添加评论','Add comment'),()=>comments(p),'btn small subtle'))
+    canStylePage(p)&&!p.icon?btn('smile',L('添加图标','Add icon'),(e,t)=>emoji(p,t),'btn small subtle'):null,
+    canStylePage(p)&&!p.cover?btn('image',L('添加封面','Add cover'),(e,t)=>coverMenu(p,t),'btn small subtle'):null,
+    btn('comment',commentLabel(p),()=>comments(p),'btn small subtle'))
   const placeholder=p.database?L('新数据库','New database'):L('未命名','New page')
   const titleEl=h('h1',{class:'page-title',role:'textbox','aria-label':L('页面标题','Page title'),dir:'auto',contenteditable:p.locked?'false':'plaintext-only','data-placeholder':placeholder,
     oninput:()=>{
       typing(p,p.id+'-title',()=>{
         p.title=titleEl.textContent.replace(/[\r\n]/g,'')
-        if(p.database&&S.doc.dbs[p.blocks[0]?.db])S.doc.dbs[p.blocks[0].db].title=p.title
+        if(p.database&&!S.team?.public&&S.doc.dbs[p.blocks[0]?.db])S.doc.dbs[p.blocks[0].db].title=p.title
       },'page',typingMarks(titleEl))
       $$('[data-page="'+p.id+'"] .page-open>.truncate').forEach(x=>{x.textContent=title(p);x.parentElement.setAttribute('aria-label',title(p))})
       if(p.id===S.pageId){document.title=title(p)+' · '+workspaceName(S.doc);const last=$('.breadcrumb .crumb:last-child .truncate');if(last){last.textContent=title(p);last.parentElement.setAttribute('aria-label',title(p))}}
@@ -1399,13 +1443,18 @@ export function pageHeader(p,options: any = {}){
 function emptyPageOptions(p){
   const choices=[
     ...(S.team?.emptyChoices(p)||[]),
-    ['table',L('数据库','Database'),()=>change(title(p),()=>{
-      p.database=true;p.full=true;p.blocks=[createDB(S.doc,p,p.title,[col('title',L('名称','Name')),col('multi',L('标签','Tags'))],[newView('table',L('表格','Table'))])]
-    },true,p)],
+    ...(canEditStructure(p)?[['table',L('数据库','Database'),()=>{
+      if(S.doc.pages[p.id]!==p||p.locked||!canEditStructure(p))return
+      change(title(p),()=>{
+        p.database=true;p.full=true;p.blocks=[createDB(S.doc,p,p.title,[col('title',L('名称','Name')),col('multi',L('标签','Tags'))],[newView('table',L('表格','Table'))])]
+      },true,p)
+    }]]:[]),
     ['image',L('图片','Image'),()=>insertKind(p,p.blocks[0],'image')],
     ['video',L('视频','Video'),()=>insertKind(p,p.blocks[0],'video')],
-    ['upload',L('导入','Import'),()=>S.importFiles(p)],
-    ['book',L('模板中心','Templates'),()=>templateGallery(p)]
+    ...(!S.team?.public?[
+      ['upload',L('导入','Import'),()=>S.importFiles(p)],
+      ['book',L('模板中心','Templates'),()=>templateGallery(p)]
+    ]:[])
   ]
   return div('starter',label(L('开始使用','Get started with')),div('cluster',choices.map(([ic,text,fn])=>btn(ic,text,fn,'btn starter-btn'))))
 }
@@ -1421,7 +1470,7 @@ export function documentView(p,peek=false){
     root.classList.add('record-doc')
     content.append(S.rowProperties(p,db))
     if(p.notionLayout)content.append(div('record-discussion',span('',L('讨论','Discussion')),
-      btn('comment',L('添加评论…','Add a comment…'),()=>comments(p),'btn subtle')))
+      btn('comment',commentLabel(p),()=>comments(p),'btn subtle')))
   }
   const body=renderBlocks(p)
   content.append(body)

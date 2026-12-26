@@ -1,4 +1,4 @@
-import { S, exportAll, page, showHistory } from '../public/state.js'
+import { S, exportAll, page, editing, canManagePage, showHistory } from '../public/state.js'
 import { workspaceName } from '../public/model.js'
 import { animateUI, motionPreference } from '../public/motion.js'
 import {
@@ -388,9 +388,9 @@ function generalPanel(refresh: TabRefresh): TabPanel {
         '导出完整工作区结构与附件副本，便于本地归档或迁移。',
         button('导出备份', () => exportAll().catch(fail), 'btn border', 'download'),
       ),
-      setRow(
-        '工作区历史版本',
-        '查看并恢复当前工作区的历史快照记录。',
+      canManagePage(editing()) ? setRow(
+        '当前页面的版本历史',
+        '查看当前页面的已保存版本，恢复前可先预览内容。',
         button(
           '打开版本记录',
           () => {
@@ -400,7 +400,7 @@ function generalPanel(refresh: TabRefresh): TabPanel {
           'btn border',
           'history',
         ),
-      ),
+      ) : null,
     ),
   ]
 

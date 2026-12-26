@@ -1,4 +1,4 @@
-import {S,change,title,undo} from './state.js'
+import {S,change,title,undo,canEditStructure} from './state.js'
 import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp} from './model.js'
 import {$,$$,div,span,btn,ib,line,icon,stop,toast,hasPop,isModal,dismiss,L,copyText,confirmAction,pop} from './ui.js'
 import {caret,plain,textHTML,cleanHTML,saveRange,restoreRange,colorList} from './rich.js'
@@ -31,11 +31,17 @@ function release(silent=false){
 function markdown(p,items){
   return toMarkdown({...p,title:'',db:null,blocks:items}).split('\n').slice(2).join('\n')
 }
+// A public or content-only editor must preserve database, page and link
+// blocks, including any nested under the selected roots.
+const protectedBlock=b=>['database','page','link'].includes(b.type)
+export function canEditBlockTree(p,roots){
+  return canEditStructure(p)||!blockTrees(p.blocks,roots).some(protectedBlock)
+}
 export function removeBlocks(p,roots,focus=false){
   if(!roots.length||p.locked||p.database)return
   const plan=blockRemoval(S.doc,p,roots)
   const {items,children:pages,detached,sources}=plan
-  if(!items.length)return
+  if(!items.length||!canEditStructure(p)&&items.some(protectedBlock))return
   // A child on a shared page can depend on the parent for its readers'
   // permissions. Removing a block must not revoke their access.
   const retainParent=()=>!!S.team&&S.team.info.areas?.[p.id]!=='mine'
@@ -59,7 +65,7 @@ export function removeBlocks(p,roots,focus=false){
   const chosen=new Set(items)
   const run=()=>{
     const live=blockRemoval(S.doc,p,roots)
-    if(S.doc.pages[p.id]!==p||p.locked||retainParent()!==keepParent||orphans.some(d=>!eligible(d))||
+    if(S.doc.pages[p.id]!==p||p.locked||!canEditBlockTree(p,roots)||retainParent()!==keepParent||orphans.some(d=>!eligible(d))||
       dbs.some(b=>!eligible(S.doc.dbs[b.db],true))||Object.keys(plan).some(k=>
       live[k].length!==plan[k].length||live[k].some((b,i)=>b!==plan[k][i]))){
       release()
@@ -106,6 +112,8 @@ function run(p,items,command){
   if(start<0||last<0)return release()
   if(command==='copy'){copyText(markdown(p,tree));return}
   if(p.locked)return
+  if(command!=='up'&&command!=='down'&&!canEditStructure(p)&&
+    (typeof command==='function'?items:tree).some(protectedBlock))return
   if(command==='delete')return removeBlocks(p,items)
   release()
   let after,chosen=items
@@ -136,21 +144,22 @@ export function selectBlocks(p,first,last=first,ids=null){
   if(!items.length)return release()
   const picked=new Set(items.map(b=>b.id))
   for(const el of $$('[data-doc="'+p.id+'"] .block[data-bid]'))if(picked.has(el.dataset.bid))el.classList.add('block-picked')
+  const editTree=!p.locked&&canEditBlockTree(p,items)
   const bar=div('block-toolbar format-bar',
     span('bulk-count',items.length+L(' 个内容块',' blocks')),
-    S.team&&!S.team.public&&!S.team.info.aiBlocked[p.id]?[
+    S.team?.ai?.availableSource(p)?[
       btn('boundlessAI','询问 AI',()=>{
         const panel=$('.bl-pane[data-pane="chat"]')
         if(panel)panel.dispatchEvent(new Event('bl:ask-selection'))
         else S.team.ai.chat().catch(err=>toast(err.message))
       },'btn small','在右侧询问这些区块',16),
-      ib('bulb','就地编辑所选文字',()=>S.team.ai.multi(p,items)),
+      S.team.canEdit(p)?ib('bulb','就地编辑所选文字',()=>S.team.ai.multi(p,items)):null,
     ]:null,
     p.locked||!items.some(b=>['text','h1','h2','h3','todo','bullet','number','toggle','quote','callout','code'].includes(b.type))?null:ib('refresh',L('转换为','Turn into'),(e,t)=>S.convertBlocks?.(p,items,t)),
-    p.locked?null:ib('corner',L('移动到','Move to'),()=>S.moveBlocks?.(p,items)),
-    p.locked?null:ib('duplicate',L('创建副本','Duplicate'),()=>run(p,items,'duplicate')),
+    !editTree?null:ib('corner',L('移动到','Move to'),()=>S.moveBlocks?.(p,items)),
+    !editTree?null:ib('duplicate',L('创建副本','Duplicate'),()=>run(p,items,'duplicate')),
     ib('code',L('复制为 Markdown','Copy as Markdown'),()=>run(p,items,'copy')),
-    p.locked?null:[ib('palette',L('颜色','Color'),(e,t)=>{
+    p.locked?null:[!canEditStructure(p)&&items.some(protectedBlock)?null:ib('palette',L('颜色','Color'),(e,t)=>{
       const first=items[0],same=items.every(b=>b.color===first.color&&!!b.bg===!!first.bg)
       const active=same?{fg:first.bg?'':first.color||'',bg:first.bg?first.color||'':''}:undefined
       pop(t,colorList((color,bg)=>run(p,items,b=>{b.color=color;b.bg=!!color&&bg}),active),
@@ -158,7 +167,7 @@ export function selectBlocks(p,first,last=first,ids=null){
     }),
     ib('sortUp',L('上移','Move up'),()=>run(p,items,'up')),
     ib('sortDown',L('下移','Move down'),()=>run(p,items,'down')),
-    ib('trash',L('删除','Delete'),()=>run(p,items,'delete'))],
+    editTree?ib('trash',L('删除','Delete'),()=>run(p,items,'delete')):null],
     ib('x',L('取消选择','Deselect'),release))
   document.body.append(bar)
   const rect=node(p,items[0])?.closest('.scroller')?.getBoundingClientRect()

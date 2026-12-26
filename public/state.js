@@ -46,6 +46,8 @@ const page = () => S.doc.pages[S.pageId];
 const editing = () => S.doc.pages[S.peekId] || page();
 const title = (p) => p?.title || L("\u672A\u547D\u540D", "Untitled");
 const locked = (p) => !!p?.locked;
+const canManagePage = (p) => !S.team || !!p && !S.team.public && S.team.role(p) === 5;
+const canEditStructure = (p) => !S.team || !!p && !S.team.public && S.team.role(p) >= 4;
 const locationFor = (p, params = {}) => "#/" + p.id + (Object.keys(params).length ? "?" + new URLSearchParams(params) : "");
 const pageURL = (p, params = {}) => (location.protocol === "file:" ? "" : location.origin + location.pathname) + locationFor(p, params);
 let undoStack = [], redoStack = [], groupKey = "", groupTime = 0;
@@ -570,7 +572,7 @@ function replaceWorkspace(doc, label2) {
   flush();
 }
 async function showHistory() {
-  if (S.team) return S.team.history(editing());
+  if (S.team) return canManagePage(editing()) ? S.team.history(editing()) : void 0;
   try {
     await flush();
     const list = await S.store.history();
@@ -604,4 +606,4 @@ async function showHistory() {
     fail(err);
   }
 }
-export {S, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, showHistory, statusText, title, typing, undo}
+export {S, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, showHistory, statusText, title, typing, undo}

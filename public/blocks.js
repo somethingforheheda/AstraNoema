@@ -1,5 +1,5 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title, undo} from './state.js'
+import {S, change, title, undo, canEditStructure} from './state.js'
 import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {colorList} from './rich.js'
@@ -31,11 +31,15 @@ function release(silent = false) {
 function markdown(p, items) {
   return toMarkdown({ ...p, title: "", db: null, blocks: items }).split("\n").slice(2).join("\n");
 }
+const protectedBlock = (b) => ["database", "page", "link"].includes(b.type);
+function canEditBlockTree(p, roots) {
+  return canEditStructure(p) || !blockTrees(p.blocks, roots).some(protectedBlock);
+}
 function removeBlocks(p, roots, focus = false) {
   if (!roots.length || p.locked || p.database) return;
   const plan = blockRemoval(S.doc, p, roots);
   const { items, children: pages, detached, sources } = plan;
-  if (!items.length) return;
+  if (!items.length || !canEditStructure(p) && items.some(protectedBlock)) return;
   const retainParent = () => !!S.team && S.team.info.areas?.[p.id] !== "mine";
   const keepParent = retainParent();
   if (S.team && (pages.some((page) => S.team.role(page) < 5) || !keepParent && detached.some((page) => !S.team.info.canCreate || S.team.role(page) < 5))) {
@@ -56,7 +60,7 @@ function removeBlocks(p, roots, focus = false) {
   const chosen = new Set(items);
   const run2 = () => {
     const live = blockRemoval(S.doc, p, roots);
-    if (S.doc.pages[p.id] !== p || p.locked || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || dbs.some((b) => !eligible(S.doc.dbs[b.db], true)) || Object.keys(plan).some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
+    if (S.doc.pages[p.id] !== p || p.locked || !canEditBlockTree(p, roots) || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || dbs.some((b) => !eligible(S.doc.dbs[b.db], true)) || Object.keys(plan).some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
       release();
       return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "The page changed. Select the blocks again."));
     }
@@ -106,6 +110,7 @@ function run(p, items, command) {
     return;
   }
   if (p.locked) return;
+  if (command !== "up" && command !== "down" && !canEditStructure(p) && (typeof command === "function" ? items : tree).some(protectedBlock)) return;
   if (command === "delete") return removeBlocks(p, items);
   release();
   let after, chosen = items;
@@ -136,23 +141,24 @@ function selectBlocks(p, first, last = first, ids = null) {
   if (!items.length) return release();
   const picked = new Set(items.map((b) => b.id));
   for (const el of $$('[data-doc="' + p.id + '"] .block[data-bid]')) if (picked.has(el.dataset.bid)) el.classList.add("block-picked");
+  const editTree = !p.locked && canEditBlockTree(p, items);
   const bar = div(
     "block-toolbar format-bar",
     span("bulk-count", items.length + L(" \u4E2A\u5185\u5BB9\u5757", " blocks")),
-    S.team && !S.team.public && !S.team.info.aiBlocked[p.id] ? [
+    S.team?.ai?.availableSource(p) ? [
       btn("boundlessAI", "\u8BE2\u95EE AI", () => {
         const panel = $('.bl-pane[data-pane="chat"]');
         if (panel) panel.dispatchEvent(new Event("bl:ask-selection"));
         else S.team.ai.chat().catch((err) => toast(err.message));
       }, "btn small", "\u5728\u53F3\u4FA7\u8BE2\u95EE\u8FD9\u4E9B\u533A\u5757", 16),
-      ib("bulb", "\u5C31\u5730\u7F16\u8F91\u6240\u9009\u6587\u5B57", () => S.team.ai.multi(p, items))
+      S.team.canEdit(p) ? ib("bulb", "\u5C31\u5730\u7F16\u8F91\u6240\u9009\u6587\u5B57", () => S.team.ai.multi(p, items)) : null
     ] : null,
     p.locked || !items.some((b) => ["text", "h1", "h2", "h3", "todo", "bullet", "number", "toggle", "quote", "callout", "code"].includes(b.type)) ? null : ib("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), (e, t) => S.convertBlocks?.(p, items, t)),
-    p.locked ? null : ib("corner", L("\u79FB\u52A8\u5230", "Move to"), () => S.moveBlocks?.(p, items)),
-    p.locked ? null : ib("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => run(p, items, "duplicate")),
+    !editTree ? null : ib("corner", L("\u79FB\u52A8\u5230", "Move to"), () => S.moveBlocks?.(p, items)),
+    !editTree ? null : ib("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => run(p, items, "duplicate")),
     ib("code", L("\u590D\u5236\u4E3A Markdown", "Copy as Markdown"), () => run(p, items, "copy")),
     p.locked ? null : [
-      ib("palette", L("\u989C\u8272", "Color"), (e, t) => {
+      !canEditStructure(p) && items.some(protectedBlock) ? null : ib("palette", L("\u989C\u8272", "Color"), (e, t) => {
         const first2 = items[0], same = items.every((b) => b.color === first2.color && !!b.bg === !!first2.bg);
         const active2 = same ? { fg: first2.bg ? "" : first2.color || "", bg: first2.bg ? first2.color || "" : "" } : void 0;
         pop(
@@ -166,7 +172,7 @@ function selectBlocks(p, first, last = first, ids = null) {
       }),
       ib("sortUp", L("\u4E0A\u79FB", "Move up"), () => run(p, items, "up")),
       ib("sortDown", L("\u4E0B\u79FB", "Move down"), () => run(p, items, "down")),
-      ib("trash", L("\u5220\u9664", "Delete"), () => run(p, items, "delete"))
+      editTree ? ib("trash", L("\u5220\u9664", "Delete"), () => run(p, items, "delete")) : null
     ],
     ib("x", L("\u53D6\u6D88\u9009\u62E9", "Deselect"), release)
   );
@@ -430,4 +436,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {blockHits, removeBlocks, selectBlocks, setupSelection}
+export {blockHits, canEditBlockTree, removeBlocks, selectBlocks, setupSelection}

@@ -1,5 +1,5 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, undo, canUndo, canRedo, title, editing, page, pageURL, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
+import {S, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {recentTracker, moveRecent} from './recents.js'
 import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText} from './model.js'
@@ -86,8 +86,11 @@ function protectTables(host, table = null) {
   ], { width: 420, title: caption });
   return true;
 }
+function canTrashPage(p) {
+  return !!p && !p.locked && (canManagePage(p) || !S.team.public && (p.db || S.team.info.records?.[p.id]) && S.team.canEdit(p));
+}
 function trash(p) {
-  if (!p || p.locked || S.doc.pages[p.id] !== p || protectTables(p)) return;
+  if (!canTrashPage(p) || S.doc.pages[p.id] !== p || protectTables(p)) return;
   const parent = S.doc.pages[p.parent];
   change(L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => {
     trashPage(S.doc, p);
@@ -146,7 +149,7 @@ function rename(p, anchor) {
     if ((current.title || "") !== original) return toast(L("\u6807\u9898\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u547D\u540D", "Title changed. Rename again."));
     change(title(current), () => {
       current.title = v.trim();
-      const db = current.database && S.doc.dbs[current.blocks[0]?.db];
+      const db = current.database && !S.team?.public && S.doc.dbs[current.blocks[0]?.db];
       if (db) db.title = current.title;
     }, true, current);
   }
@@ -223,16 +226,18 @@ function pageMenu(p, target, short = false) {
     short ? renameItems : null,
     item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => duplicate(p)),
     movablePage(p) && (!S.team || S.team.role(p) >= 5) ? item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => chooseParent(p)) : null,
-    item("history", L("\u7248\u672C\u5386\u53F2", "Version history"), () => S.team ? S.team.history(p) : pageHistory(p))
+    canManagePage(p) ? item("history", L("\u7248\u672C\u5386\u53F2", "Version history"), () => {
+      if (S.doc.pages[p.id] === p && canManagePage(p)) return S.team ? S.team.history(p) : pageHistory(p);
+    }) : null
   ]);
   const management = actions([
     !short ? item("upload", L("\u5BFC\u5165", "Import"), () => S.importFiles(p)) : null,
     item("download", L("\u5BFC\u51FA\u9875\u9762", "Export page"), () => S.export(p)),
-    toggle(L("\u9501\u5B9A\u9875\u9762", "Lock page"), locked, (v) => {
+    canManagePage(p) ? toggle(L("\u9501\u5B9A\u9875\u9762", "Lock page"), locked, (v) => {
       dismiss();
-      change(title(p), () => p.locked = v, true, p);
-    }, "lock"),
-    !locked ? item("trash", L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => trash(p), null, "danger") : null
+      if (S.doc.pages[p.id] === p && canManagePage(p)) change(title(p), () => p.locked = v, true, p);
+    }, "lock") : null,
+    canTrashPage(p) ? item("trash", L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => trash(p), null, "danger") : null
   ]);
   const other = actions([
     !short ? item("monitor", L("\u6253\u5370\u6216\u53E6\u5B58\u4E3A PDF", "Print or save as PDF"), () => window.print()) : null,
@@ -340,7 +345,7 @@ function workspaceMenu(target) {
     item("archive", L("\u5BFC\u51FA Markdown \u548C\u9644\u4EF6", "Export Markdown & media"), () => S.exportReadable()),
     item("download", L("\u5BFC\u51FA\u5B8C\u6574\u5907\u4EFD", "Back up workspace"), () => exportAll().catch(fail)),
     item("code", L("AI \u5DE5\u5177\u4E0E Markdown", "AI tools & Markdown"), () => S.aiTools(editing())),
-    item("history", L("\u5DE5\u4F5C\u533A\u5386\u53F2\u7248\u672C", "Version history"), showHistory),
+    canManagePage(editing()) ? item("history", L("\u5DE5\u4F5C\u533A\u5386\u53F2\u7248\u672C", "Version history"), showHistory) : null,
     item("trash", L("\u56DE\u6536\u7AD9", "Trash"), () => trashView())
   ], { width: 281, above: true, sheet: true });
 }
@@ -353,7 +358,7 @@ function sidebarMore(target) {
     canCreate ? item("upload", L("\u5BFC\u5165", "Import"), () => S.importFiles(page())) : null,
     item("download", L("\u5BFC\u51FA\u5B8C\u6574\u5907\u4EFD", "Back up workspace"), () => exportAll().catch(fail)),
     item("code", L("AI \u5DE5\u5177\u4E0E Markdown", "AI tools & Markdown"), () => S.aiTools(editing())),
-    item("history", L("\u5386\u53F2\u7248\u672C", "Version history"), showHistory),
+    canManagePage(editing()) ? item("history", L("\u5386\u53F2\u7248\u672C", "Version history"), showHistory) : null,
     canCreate ? item("trash", L("\u56DE\u6536\u7AD9", "Trash"), () => trashView()) : null
   ], { above: true });
 }
@@ -601,14 +606,14 @@ function search(initial = "", opts = {}) {
   const results = div("search-results");
   const askAI = S.team && !S.team.public && !opts.pick ? btn("bulb", "\u7528 AI \u67E5\u8BE2\u6240\u9009\u6765\u6E90", () => S.team.ai.chat(void 0, { prompt: box.value, search: true }), "item search-ai") : null;
   const sort = select([["recent", L("\u6700\u8FD1\u8BBF\u95EE", "Recently visited"), { icon: "history", menuOnly: true }], ["edited", L("\u6700\u540E\u7F16\u8F91", "Last edited"), { icon: "clock", menuOnly: true }], ["title", L("\u6309\u540D\u79F0", "Name"), { icon: "type", menuOnly: true }]], opts.library ? "edited" : "recent", draw, "search-filter", { label: L("\u7ED3\u679C\u6392\u5E8F", "Sort results") });
-  const kind = select([["all", L("\u5168\u90E8", "All")], ["notes", L("\u9875\u9762", "Pages")], ["db", L("\u542B\u6570\u636E\u5E93", "Databases")], ["row", L("\u6570\u636E\u5E93\u6761\u76EE", "Database pages")], ["fav", L("\u6536\u85CF", "Favorites")]].map(([id, name], i) => [id, name, { icon: ["grid", "page", "table", "list", "star"][i], menuOnly: true }]), opts.kind || "all", draw, "search-filter", { label: L("\u5185\u5BB9\u7C7B\u578B", "Content type") });
+  const kind = select([["all", L("\u5168\u90E8", "All")], ["notes", L("\u9875\u9762", "Pages")], ["db", L("\u542B\u6570\u636E\u5E93", "Databases")], ["row", L("\u6570\u636E\u5E93\u6761\u76EE", "Database pages")], ["fav", L("\u6536\u85CF", "Favorites")]].filter(([id]) => id !== "fav" || !S.team?.public).map(([id, name], i) => [id, name, { icon: ["grid", "page", "table", "list", "star"][i], menuOnly: true }]), opts.kind || "all", draw, "search-filter", { label: L("\u5185\u5BB9\u7C7B\u578B", "Content type") });
   const order = new Map(recent().map((p, i) => [p.id, i]));
   const textById = /* @__PURE__ */ new Map();
   const canCreate = !S.team || !!S.team.info?.canCreate;
   const quickActions = !opts.pick && !opts.library ? [
     canCreate ? { ic: "edit", name: L("\u65B0\u5EFA\u9875\u9762", "New page"), hint: "\u2318 N", keys: "\u65B0\u5EFA \u9875\u9762 new page create add", run: () => newNote() } : null,
     canCreate ? { ic: "table", name: L("\u65B0\u5EFA\u6570\u636E\u5E93", "New database"), hint: "", keys: "\u65B0\u5EFA \u6570\u636E\u5E93 \u8868\u683C new database table", run: () => newNote(null, true) } : null,
-    { ic: "book", name: L("\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Open templates"), hint: "", keys: "\u6A21\u677F \u4E2D\u5FC3 templates gallery", run: () => S.templates?.() },
+    !S.team?.public ? { ic: "book", name: L("\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Open templates"), hint: "", keys: "\u6A21\u677F \u4E2D\u5FC3 templates gallery", run: () => S.templates?.() } : null,
     S.team && !S.team.public ? { ic: "settings", name: L("\u6253\u5F00\u8BBE\u7F6E", "Open settings"), hint: "\u2318 ,", keys: "\u8BBE\u7F6E \u504F\u597D \u8D26\u53F7 \u6210\u5458 settings preferences", run: () => S.team.settings() } : null,
     S.team && !S.team.public ? { ic: "inbox", name: L("\u6253\u5F00\u6536\u4EF6\u7BB1", "Open inbox"), hint: "", keys: "\u6536\u4EF6\u7BB1 \u901A\u77E5 inbox notifications", run: () => S.team.openInbox?.() } : null,
     S.team && !S.team.public && canCreate ? { ic: "plus", name: L("\u65B0\u5EFA\u5DE5\u4F5C\u7A7A\u95F4", "New workspace"), hint: "", keys: "\u65B0\u5EFA \u5DE5\u4F5C\u7A7A\u95F4 workspace create", run: () => S.team.createWorkspace?.() } : null,
@@ -1153,8 +1158,8 @@ function section(id, text, items, actions = []) {
 }
 function sidebarClosed(value, instant = false) {
   clearTimeout(S.hoverTimer);
-  slideSidebar(value, small(), instant);
-  if (!small()) {
+  slideSidebar(S.team?.public || value, small(), instant);
+  if (!small() && !S.team?.public) {
     pref.collapsed = value;
     preferences();
   }
@@ -1182,6 +1187,8 @@ function syncSidebarActive() {
   const key = sidebarStructureKey();
   if (!key || root.dataset.structKey !== key) return false;
   if (!root.querySelector(".side-list")) return false;
+  const versions = $(".side-history", root);
+  if (versions) versions.hidden = !canManagePage(page());
   const recentSec = root.querySelector('[data-section="recent"]');
   const recentList = recentSec?.querySelector(".recent-pages");
   const newest = pref.recent[0];
@@ -1267,8 +1274,10 @@ function renderSidebar() {
     btn("trash", L("\u56DE\u6536\u7AD9", "Trash"), () => trashView(), "nav-btn")
   );
   activeChildIndex = null;
+  const versions = ib("history", L("\u7248\u672C\u8BB0\u5F55", "Version history"), showHistory, "side-history", 19);
+  versions.hidden = !canManagePage(page());
   root.replaceChildren(...[
-    div("side-top", ib("panel", tip(L("\u6536\u8D77\u4FA7\u8FB9\u680F", "Close sidebar"), "\u2318 \\"), () => sidebarClosed(true), "", 19), S.team?.workspaceButton ? S.team.workspaceButton() : S.team?.profileButton(), grow(), custom?.inbox, ib("history", L("\u7248\u672C\u8BB0\u5F55", "Version history"), showHistory, "", 19), !S.team || S.team.info?.canCreate ? ib("edit", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => newNote(), "", 19) : null),
+    div("side-top", ib("panel", tip(L("\u6536\u8D77\u4FA7\u8FB9\u680F", "Close sidebar"), "\u2318 \\"), () => sidebarClosed(true), "", 19), S.team?.workspaceButton ? S.team.workspaceButton() : S.team?.profileButton(), grow(), custom?.inbox, versions, !S.team || S.team.info?.canCreate ? ib("edit", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => newNote(), "", 19) : null),
     btn(null, [L("\u641C\u7D22", "Search"), grow(), h("kbd", "", "\u2318K")], () => search(), "side-search"),
     custom?.tabs || div(
       "side-mode",
@@ -1381,7 +1390,7 @@ function renderBar() {
   toggle2.onpointerleave = () => clearTimeout(S.hoverTimer);
   const indicator = div("save-indicator");
   const back = history.state?.boundlessBack ? ib("left", L("\u8FD4\u56DE", "Back"), () => history.back(), "mobile-back") : null;
-  $("#bar").replaceChildren(...[back, $("#workspace").classList.contains("closed") ? toggle2 : null, crumbs, S.team?.barScope?.(p), grow(), indicator, ...topActions(p)].filter(Boolean));
+  $("#bar").replaceChildren(...[back, !S.team?.public && $("#workspace").classList.contains("closed") ? toggle2 : null, crumbs, S.team?.barScope?.(p), grow(), indicator, ...topActions(p)].filter(Boolean));
   updateStatus();
   S.team?.paint();
   syncWindowTitle(p);
@@ -1403,7 +1412,7 @@ function updateStatus() {
       flush();
     }) : null,
     item("download", L("\u5BFC\u51FA\u5907\u4EFD", "Back up"), () => exportAll().catch(fail)),
-    item("history", L("\u5386\u53F2\u7248\u672C", "Version history"), showHistory)
+    canManagePage(editing()) ? item("history", L("\u5386\u53F2\u7248\u672C", "Version history"), showHistory) : null
   ], { align: "right" }), "btn edit-state" + (warn ? " warn" : ""), [statusText(), prettyTime(p?.updated, true)].filter(Boolean).join("\n"));
   root.replaceChildren(status);
   if (hadWarning !== warn) reveal(status, 0, -3, 155);
@@ -1421,7 +1430,7 @@ function setupNav() {
     workspaceMenu,
     pickPage: (headline, pick, allow, root = false) => search("", { title: headline, pick, allow, root })
   });
-  $("#workspace").classList.toggle("closed", pref.collapsed || small());
+  $("#workspace").classList.toggle("closed", !!S.team?.public || pref.collapsed || small());
   setupSideMotion(() => sidebarClosed(true));
   $("#shade").onclick = () => sidebarClosed(true);
   $("#sidebar").onpointerleave = () => $("#workspace").classList.remove("float");

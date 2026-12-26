@@ -100,6 +100,26 @@ def test_plan_outdated(models):
     assert not r[-1]["finished"]["plan"]
 
 
+def test_ai_policy_covers_database_and_its_records(models):
+    from test_policies import group_db
+
+    app, owner, site, _ = models
+    page, db, first, second = group_db(owner, post(owner, "sync")["user"]["id"])
+    reader = add(app, owner, "stats", "guest", page, 1)
+    post(owner, "ai-policy", page=page, deny=True)
+    for actor in [owner, reader]:
+        snapshot = post(actor, "sync")
+        assert db in snapshot["doc"]["dbs"]
+        assert all(snapshot["aiBlocked"][k] for k in (page, first, second))
+    for sources in ({"pages": [page]}, {"dbs": [db]}, {"pages": [first]}, {"dbs": [db], "pages": [page]}):
+        request(owner, "generate", 403, prompt="summary", mode="agent", **sources)
+    # ASGI records calls in the test process. The native worker has a separate mock.
+    assert not site.mock.calls
+    post(owner, "ai-policy", page=page, deny=False)
+    allowed = request(owner, "generate", dbs=[db], prompt="summary")
+    assert "finished" in allowed[-1]
+
+
 def test_sources_only(models):
     app, c, site, id = models
     other = add(app, c, "other")

@@ -1,4 +1,5 @@
 import { S, title, change, editing } from '../public/state.js'
+import { availableDatabase, availableSource } from './ai-sources'
 import { h, icon, div, span, grow, btn, item, input, toast, fail, closeModal, stop } from '../public/ui.js'
 import { parseCell, setCell, empty, display, column, readOnly, same, clone } from '../public/model.js'
 import { plain } from '../public/rich.js'
@@ -37,16 +38,26 @@ import {
 } from './inline'
 
 function build(p?: Page) {
+  if (p && (!availableSource(p) || !S.team.canEdit(p))) return toast('当前页面不可用于此操作')
   return chat(undefined, {
     prompt: p ? '请在当前页面创建一个数据库，包含' : '请创建一个独立的数据库，包含',
     pages: p ? [p.id] : [],
   })
 }
+// Both the source database and the page hosting a linked view must allow AI.
+function databaseAllowed(ctx: Data) {
+  return !!ctx.db && S.doc.dbs[ctx.db.id] === ctx.db && availableDatabase(ctx.db.id) && availableSource(ctx.p)
+}
+function canDesignView(ctx: Data) {
+  return databaseAllowed(ctx) && !ctx.configLocked && !ctx.locked && !ctx.db.locked &&
+    !S.team.info.schemaLocked[ctx.db.id] && (S.team.info.dbRoles[ctx.db.id] ?? 5) >= 4
+}
 function fill(ctx: Data, c: Data) {
+  if (!canFill(ctx, c)) return toast('数据库或权限已变化，请重新选择')
   const db = ctx.db,
     source = ctx.rows || db.order.map((id: string) => S.doc.pages[id])
   const pool: Page[] = source.filter(
-    (p: Page) => p && !p.trash && S.team.canEdit(p) && !S.team.info.aiBlocked[p.id],
+    (p: Page) => availableSource(p) && p.db === db.id && S.team.canEdit(p),
   )
   const stored = (p: Page) => (c.type === 'title' ? p.title : p.props[c.id])
   const selected = S.rows.get(ctx.b?.id)
@@ -192,6 +203,8 @@ function fill(ctx: Data, c: Data) {
     try {
       const choices = c.options?.map((x: Data) => x.name) || []
       for (const p of rows) {
+        if (!canFill(ctx, c) || !availableSource(p) || !S.team.canEdit(p))
+          throw Error('记录或权限已变化，请重新选择')
         const source = material(p)
         const result = await stream(
           {
@@ -236,7 +249,7 @@ function fill(ctx: Data, c: Data) {
     if (!rows.length) throw Error('请先生成选中行的预览')
     await checkAiWrite(db.page, ...rows.map((p) => p.id))
     const live = S.doc.dbs[db.id]
-    if (!same(column(live, c.id), c)) throw Error('字段已更新，请重新生成')
+    if (!canFill(ctx, c) || !same(column(live, c.id), c)) throw Error('字段或权限已更新，请重新生成')
     for (const p of rows) {
       const result = results.get(p.id)!,
         target = S.doc.pages[p.id]
@@ -245,7 +258,7 @@ function fill(ctx: Data, c: Data) {
         !S.team.canEdit(target) ||
         target.db !== db.id ||
         target.trash ||
-        S.team.info.aiBlocked[target.id] ||
+        !availableSource(target) ||
         S.team.columnLocked(ctx, c) ||
         !same(stored(target), result.old) ||
         result.source !== material(target)
@@ -294,10 +307,8 @@ function fill(ctx: Data, c: Data) {
 }
 function canFill(ctx: Data, c: Data) {
   return (
-    !S.team.public &&
-    !ctx.locked &&
-    !S.team.info.aiBlocked[ctx.db.page] &&
-    !S.team.info.aiBlocked[ctx.p.id] &&
+    databaseAllowed(ctx) &&
+    !ctx.locked && !ctx.db.locked && (S.team.info.dbRoles[ctx.db.id] ?? 5) >= 3 &&
     !S.team.columnLocked(ctx, c) &&
     !readOnly.includes(c.type) &&
     !['file', 'relation', 'person'].includes(c.type)
@@ -309,8 +320,7 @@ function columnItems(ctx: Data, c: Data) {
 }
 function databaseTools(ctx: Data) {
   const { db } = ctx
-  if (S.team.public || ctx.locked || S.team.info.aiBlocked[db.page] || S.team.info.aiBlocked[ctx.p.id])
-    return {}
+  if (!databaseAllowed(ctx) || ctx.locked) return {}
   const columns = db.columns.filter((c: Data) => canFill(ctx, c))
   const canAutomate = !ctx.configLocked && S.team.info.canCreate && S.team.info.dbRoles[db.id] === 5
   function automation() {
@@ -331,7 +341,7 @@ function databaseTools(ctx: Data) {
   }
 }
 function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Function) {
-  if (S.team.public) return null
+  if (!canDesignView(ctx)) return null
   const q = input('', '描述要计算的结果，例如「数量乘以单价」')
   const result = div('bl-text'),
     details = h(
@@ -340,6 +350,7 @@ function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Functio
       h('summary', '', icon('sparkles', 16), ' 使用 AI 生成、解释或修复公式'),
     )
   const apply = button('采用公式', () => {
+    if (!canDesignView(ctx)) return toast('数据库或权限已变化，请重新选择')
     control.value = result.textContent
     draw()
     control.focus()
@@ -352,6 +363,7 @@ function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Functio
   const fixButton = action('生成 / 修复', () => request())
   const request = async (explain = false) => {
     if (ctrl) return
+    if (!canDesignView(ctx)) return toast('数据库或权限已变化，请重新选择')
     const model = active('writing')
     if (!model) throw Error('请先在 AI 与模型中配置模型')
     apply.hidden = true
@@ -416,14 +428,14 @@ function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Functio
   return details
 }
 function databaseItems(ctx: Data) {
-  if (S.team.public) return []
+  if (!databaseAllowed(ctx)) return []
+  const ask = (design = false) => {
+    if (!databaseAllowed(ctx) || (design && !canDesignView(ctx))) return toast('数据库或权限已变化，请重新选择')
+    return chat(undefined, { dbs: [ctx.db.id], prompt: design ? '请为这个数据库设计一个新的视图，用于' : '' })
+  }
   return [
-    item('bulb', '向 AI 询问这个数据库', () => chat(undefined, { dbs: [ctx.db.id] })),
-    !ctx.configLocked
-      ? item('grid', '用 AI 设计视图', () =>
-          chat(undefined, { dbs: [ctx.db.id], prompt: '请为这个数据库设计一个新的视图，用于' }),
-        )
-      : null,
+    item('bulb', '向 AI 询问这个数据库', () => ask()),
+    canDesignView(ctx) ? item('grid', '用 AI 设计视图', () => ask(true)) : null,
   ]
 }
 function contextChanged() {
@@ -436,7 +448,7 @@ function onVisit(p?: Page) {
   document.querySelector('#bl-home-ai')?.remove()
   queueMicrotask(() => {
     if (
-      S.team.public ||
+      !availableSource(p) ||
       S.doc.home !== p.id ||
       S.pageId !== p.id ||
       p.database ||
@@ -540,6 +552,7 @@ export const assistant: Data = {
     multi,
     decoration,
   },
+  availableSource,
   agents,
   embed,
   agentChat,

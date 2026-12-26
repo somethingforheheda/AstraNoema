@@ -21,7 +21,7 @@ import {
 } from '../public/ui.js'
 import { cleanHTML, plain, inlineMarkdown, parseMarkdown, restoreRange } from '../public/rich.js'
 import { block, blockSubtreeEnd } from '../public/model.js'
-import { readableSource } from './page-context'
+import { availableSource } from './ai-sources'
 import { send, type Block, type Page, type Data, checkAiWrite } from './net'
 import {
   row,
@@ -110,19 +110,6 @@ export function selected(p: Page, blocks?: Block[], el?: HTMLElement, range?: Ra
   }
   info.empty = items.length === 1 && !info.text
   return info
-}
-// A pending reply may outlive its page, a parent page or the database
-// containing the selected record. Resolve the live graph at each async boundary.
-function visibleSource(p?: Data) {
-  return !!p && p === S.doc.pages[p.id] && !S.team.public && S.team.role(p) >= 1 &&
-    readableSource(S.doc, S.team.info.aiBlocked, p.id)
-}
-export function availableDatabase(id: string) {
-  const db = S.doc.dbs[id]
-  return !!db && !db.trash && S.team.info.dbRoles[id] !== 0 && visibleSource(S.doc.pages[db.page])
-}
-export function availableSource(p?: Data) {
-  return visibleSource(p) && (!p?.db || availableDatabase(p.db))
 }
 function liveBlocks(p: Page, sel: Selection) {
   const byId = new Map(p.blocks.map((b) => [b.id, b]))
@@ -321,6 +308,8 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
   const p: Page = S.doc.pages[sel.page]
   if (!p) return
   if (S.team.info.aiBlocked[p.id]) return toast('此页已关闭向第三方模型发送内容')
+  if (!currentSelection(sel)) return toast('原文或权限已变化，请重新选择')
+  if (!S.team.canEdit(p)) return void S.team.ai.chat(sel, { prompt: instruction })
   if (!active('writing')) return void settings()
   closeInlineWriter()
   const anchor = anchorFor(sel)
@@ -715,7 +704,7 @@ export function currentTextSelection(): Selection | undefined {
   const el = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('.rich')
   if (!el?.isConnected || !el.closest('#scroll,#peek') || el.closest('[inert],[hidden],[aria-hidden=true]')) return
   const id = el.closest<HTMLElement>('[data-doc]')?.dataset.doc
-  if (!id || id !== (S.peekId || S.pageId) || S.team.info.aiBlocked[id]) return
+  if (!id || id !== (S.peekId || S.pageId) || !availableSource(S.doc.pages[id])) return
   const p: Page = S.doc.pages[id]
   const bid = el.closest<HTMLElement>('[data-bid]')?.dataset.bid
   const b = p?.blocks?.find((item) => item.id === bid)
@@ -759,7 +748,7 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Dat
       ib('duplicate', '复制选区', () => copyText(sel.text)),
       canComment ? btn('comment', '评论', () => open(), 'btn small') : null,
       canComment ? btn('pen', '建议编辑', () => open(true), 'btn small') : null,
-      S.team.public || S.team.info.aiBlocked[p.id]
+      !availableSource(p)
         ? null
         : btn(
             'bulb',
@@ -804,7 +793,7 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Dat
       ],
     }),
   )
-  const aiAllowed = !S.team.public && !S.team.info.aiBlocked[p.id]
+  const aiAllowed = availableSource(p) && S.team.canEdit(p)
   const skillPicker = (_: MouseEvent, trigger: HTMLElement) => {
     const options = skills().map((skill) =>
       div(
@@ -887,11 +876,13 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Dat
   return true
 }
 export function blockItems(p: Page, b: Block, selection?: Selection) {
-  if (!supported.includes(b.type) || S.team.info.aiBlocked[p.id]) return []
+  if (!supported.includes(b.type) || !availableSource(p)) return []
   const source = selection ?? selected(p, [b])
+  const ask = item('boundlessAI', '问无界 AI', () => S.team.ai.chat(source))
+  if (!S.team.canEdit(p)) return [ask]
   const availableSkills = skills()
   return [
-    item('boundlessAI', '问无界 AI', () => S.team.ai.chat(source)),
+    ask,
     item('pen', '使用 AI 编辑', () => writer(source)),
     availableSkills.length
       ? submenu('grid', '技能', () =>
@@ -901,32 +892,32 @@ export function blockItems(p: Page, b: Block, selection?: Selection) {
   ].filter(Boolean)
 }
 export function multi(p: Page, items: Block[]) {
+  if (!availableSource(p) || !S.team.canEdit(p)) return toast('此页当前不可使用 AI 编辑')
   if (!items.some((b) => supported.includes(b.type))) return toast('请选择文字内容')
   const sel = selected(p, items)
   S.releaseBlocks()
   writer(sel)
 }
 export function pageItems(p: Page) {
+  if (!availableSource(p)) return []
+  const canDesign = () => S.team.canEdit(p) && S.team.info.canCreate && cfg.defaults.approval !== 'readonly'
+  const ask = (prompt = '', layoutOnly = false) => {
+    if (!availableSource(p) || (layoutOnly && !canDesign())) return toast('当前页面不可用于此操作')
+    return S.team.ai.chat(undefined, { wholePage: p.id, pages: [p.id], prompt, layoutOnly })
+  }
+  const read = (skill: string, instruction: string) =>
+    S.team.canEdit(p) ? writer(selected(p), skill, instruction) : ask(instruction || '请总结此页面')
   return [
-    item('bulb', '用 AI 总结本页', () => writer(selected(p), 'summary', '', false)),
-    item('language', '翻译此页面', () => writer(selected(p), 'translate', '翻译成英文')),
-    !S.team.info.aiBlocked[p.id]
-      ? item('panelRight', '向 AI 询问此页', () =>
-          S.team.ai.chat(undefined, { wholePage: p.id, pages: [p.id] }),
-        )
-      : null,
-    !S.team.info.aiBlocked[p.id] &&
-    S.team.canEdit(p) &&
-    S.team.info.canCreate &&
-    cfg.defaults.approval !== 'readonly'
-      ? item('palette', '美化整页', () =>
-          S.team.ai.chat(undefined, { wholePage: p.id, pages: [p.id], layoutOnly: true }),
-        )
-      : null,
+    item('bulb', '用 AI 总结本页', () => read('summary', '')),
+    item('language', '翻译此页面', () => read('translate', '翻译成英文')),
+    item('panelRight', '向 AI 询问此页', () => ask()),
+    canDesign() ? item('palette', '美化整页', () => ask('', true)) : null,
     S.team.canEdit(p) ? item('plus', '添加 AI 区块', () => aiBlock(p)) : null,
   ]
 }
 function aiBlock(p: Page, b?: Block, initial = 'summary', placement: Data = {}) {
+  const allowed = () => availableSource(p) && S.team.canEdit(p)
+  if (!allowed()) return toast('页面或权限已变化，无法插入 AI 区块')
   const kind = chooser(
     [
       ['summary', '本页摘要', { icon: 'text' }],
@@ -947,22 +938,21 @@ function aiBlock(p: Page, b?: Block, initial = 'summary', placement: Data = {}) 
         aiSpec: { kind: kind.value, prompt: prompt.value },
       })
       closeModal()
-      if (!S.team.canEdit(p) || S.doc.pages[p.id] !== p || S.team.info.aiBlocked[p.id]) return
+      if (!allowed()) return toast('页面或权限已变化，无法插入 AI 区块')
       if (b) S.putBlock(p, b, target, { ...placement, label: '添加 AI 区块' })
       else change('添加 AI 区块', () => p.blocks.push(target), true, p)
     }),
   )
 }
 export function decoration(p: Page, b: Block) {
-  if (!b.aiSpec && !b.agentId) return null
-  if (S.team.public) return null
+  if ((!b.aiSpec && !b.agentId) || !availableSource(p)) return null
   if (b.agentId)
     return button('与嵌入的代理对话', () => S.team.ai.agentChat(b.agentId), 'btn border small', 'comment')
   if (!S.team.canEdit(p)) return null
   return button(
     '生成',
     async () => {
-      if (S.team.info.aiBlocked[p.id]) return toast('此页已关闭向第三方模型发送内容')
+      if (!availableSource(p) || !S.team.canEdit(p)) return toast('原文或权限已变化，请重新选择')
       if (!active('writing')) return settings()
       const body = (page: Page) =>
         page.blocks.filter((x) => !x.aiSpec && !x.agentId && supported.includes(x.type))
@@ -1084,7 +1074,7 @@ export function onKey(e: KeyboardEvent, p: Page, b: Block, el: HTMLElement) {
     !e.metaKey &&
     !e.altKey &&
     !e.shiftKey &&
-    !(el.textContent || '').length
+    !(el.textContent || '').length && availableSource(p)
   ) {
     stop(e)
     writer(selected(p, [b]))
@@ -1094,12 +1084,13 @@ export function onKey(e: KeyboardEvent, p: Page, b: Block, el: HTMLElement) {
 }
 export function onText(p: Page, b: Block, el: HTMLElement) {
   const raw = el.textContent || ''
-  if (!raw.match(/.+[\/／](skill|技能)$/i)) return false
+  if (!raw.match(/.+[\/／](skill|技能)$/i) || !availableSource(p) || !S.team.canEdit(p)) return false
   const cut = raw.endsWith('技能') ? 3 : 6
   pop(
     el,
     skills().map((s) =>
       item('bulb', s.name, () => {
+        if (!availableSource(p) || !S.team.canEdit(p) || !p.blocks.includes(b)) return
         removeCommand(p, b, el, cut)
         writer(selected(p, [b]), s.id, '', true)
       }),
@@ -1138,7 +1129,7 @@ const mathCommands = [['equation', '行内公式', 'Inline equation', 'equation'
 export function slash(p: Page, b: Block, typed: boolean) {
   const choose = (id: string, onInserted?: () => void) => {
     if (!S.team.canEdit(p) || S.doc.pages[p.id] !== p || !p.blocks.includes(b)) return
-    if (id !== 'equation' && S.team.info.aiBlocked[p.id]) return
+    if (id !== 'equation' && !availableSource(p)) return
     // Keep the original block until the insertion dialog is confirmed.
     const placement = { replace: typed, source: { type: b.type, html: b.html }, onInserted }
     if (id === 'agent') return S.team.ai.embed(p, b, placement)
@@ -1165,12 +1156,12 @@ export function slash(p: Page, b: Block, typed: boolean) {
     else if (id === 'build') S.team.ai.build(p)
     onInserted?.()
   }
-  const available = S.team.info.aiBlocked[p.id] ? mathCommands : [...mathCommands, ...commands]
+  const available = availableSource(p) && S.team.canEdit(p) ? [...mathCommands, ...commands] : mathCommands
   return available.map(([id, zh, en, icon, aliases]) => ({
     id, zh, en, icon, aliases, group: id === 'equation' ? 'advanced' : 'ai', run: (onInserted?: () => void) => choose(id, onInserted),
   }))
 }
-export const emptyChoices = (p: Page) => [
+export const emptyChoices = (p: Page) => !availableSource(p) || !S.team.canEdit(p) ? [] : [
   ['bulb', '使用 AI 写作', () => writer(selected(p, [p.blocks[0]]))],
   ['table', '用 AI 创建数据库', () => S.team.ai.build(p)],
 ]

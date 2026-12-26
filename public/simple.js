@@ -1,5 +1,5 @@
 // Auto-generated from web/simple.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, typing, title} from './state.js'
+import {S, change, typing, title, canEditStructure} from './state.js'
 import {col, createDB, row, parseDelimited, delimited, clamp, colors} from './model.js'
 import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText} from './ui.js'
 import {cleanHTML, fillRich, plain, caret, textHTML, colorList} from './rich.js'
@@ -9,6 +9,7 @@ function simpleData(rows = 3, cols = 3) {
   return { cells: Array.from({ length: rows }, () => Array(cols).fill("")), widths: Array(cols).fill(Math.floor(690 / cols)), header: false, first: false };
 }
 function convert(p, b) {
+  if (S.doc.pages[p.id] !== p || p.locked || !p.blocks.includes(b) || !canEditStructure(p)) return;
   change(L("\u8F6C\u6362\u4E3A\u6570\u636E\u5E93", "Turn into database"), () => {
     const headers = b.header ? b.cells[0] : [];
     const cols = b.cells[0].map((x, i) => col(i ? "text" : "title", plain(headers[i]) || (i ? L("\u5217 ", "Column ") + (i + 1) : L("\u540D\u79F0", "Name")), b.widths[i]));
@@ -153,7 +154,7 @@ function simpleTable(p, b, locked) {
       toggle(L("\u6807\u9898\u5217", "Header column"), b.first, (v) => change(title(p), () => b.first = v, true, p), "panel"),
       line(),
       item("maximize", L("\u9002\u5E94\u9875\u9762\u5BBD\u5EA6", "Fit to page width"), () => change(title(p), () => b.widths.fill(Math.max(70, Math.floor((root.clientWidth - 4) / n))), true, p)),
-      item("table", L("\u8F6C\u6362\u4E3A\u6570\u636E\u5E93", "Turn into database"), () => convert(p, b)),
+      canEditStructure(p) ? item("table", L("\u8F6C\u6362\u4E3A\u6570\u636E\u5E93", "Turn into database"), () => convert(p, b)) : null,
       item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => S.duplicateBlock(p, b)),
       item("trash", L("\u5220\u9664\u8868\u683C", "Delete table"), () => S.removeBlock(p, b), null, "danger")
     ]);

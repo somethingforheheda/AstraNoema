@@ -1,6 +1,7 @@
 import { S, title } from '../public/state.js'
 import { h, div, span, icon, pop, dismiss, stop, toast, pref } from '../public/ui.js'
 import { pages } from '../public/model.js'
+import { availableSource } from './ai-sources'
 import type { Data } from './net'
 import { sub } from './widgets'
 
@@ -186,7 +187,7 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
   }
   function choose(range: Range, p: Data) {
     if (field.disabled || !field.isConnected || !field.contains(range.commonAncestorContainer)) return close()
-    if (!S.doc.pages[p.id] || S.doc.pages[p.id].trash || S.team.info.aiBlocked[p.id]) {
+    if (!availableSource(p)) {
       close()
       return toast('此页不允许引用')
     }
@@ -228,7 +229,7 @@ export function promptField(value: string, placeholder: string, visit: (p: Data)
     range.setStart(first, sel.anchorOffset - query.length)
     const recent = new Map<string, number>((pref.recent || []).map((id: string, i: number) => [id, i]))
     const ranked = (pages(S.doc) as Data[])
-      .filter((p) => !p.trash && !S.team.info.aiBlocked[p.id])
+      .filter((p) => availableSource(p))
       .map((p) => ({
         p,
         name: title(p),

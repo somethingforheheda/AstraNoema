@@ -356,7 +356,7 @@ function keys(e) {
     S.team.settings();
     return;
   }
-  if (key === "\\") {
+  if (key === "\\" && !S.team?.public) {
     stop(e);
     sidebarClosed(!$("#workspace").classList.contains("closed"));
     return;

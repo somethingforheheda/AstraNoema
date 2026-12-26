@@ -314,7 +314,7 @@ function keys(e){
   if(key==='p'&&!e.shiftKey||key==='k'&&!e.shiftKey){stop(e);search();return}
   if(key==='n'&&!e.shiftKey){stop(e);S.newPage();return}
   if(key===','&&!e.shiftKey&&S.team&&!S.team.public){stop(e);S.team.settings();return}
-  if(key==='\\'){stop(e);sidebarClosed(!$('#workspace').classList.contains('closed'));return}
+  if(key==='\\'&&!S.team?.public){stop(e);sidebarClosed(!$('#workspace').classList.contains('closed'));return}
   if(key==='s'&&!e.shiftKey){stop(e);flush();return}
   if(S.team?.ai.inChatPage())return
   if(key==='l'&&e.shiftKey&&editing()){stop(e);copyText(pageURL(editing()));return}

@@ -103,6 +103,94 @@ def test_space_roles_and_inheritance(server):
     assert pid not in post(m, "sync")["doc"]["pages"]
 
 
+def test_history_confirmation_reads_the_current_page_version(server):
+    app, owner, _ = server
+    initial = post(owner, "sync")
+    pid = initial["doc"]["home"]
+    page = initial["doc"]["pages"][pid]
+    page["title"] = "Draft"
+    other = make_page("Other")
+    commit(owner, initial, {pid: page, other["id"]: other})
+    editor = add(app, owner, "peer", "guest", pid, 4)
+    snapshot = post(owner, "sync")
+    revision = snapshot["versions"]["pages"][pid]
+
+    def latest():
+        entries = post(owner, "history", page=pid, latest=True)["history"]
+        assert len(entries) == 1
+        return entries[0]["rev"]
+
+    assert latest() == revision
+    assert post(owner, "history", page=pid, rev=revision)["history"]["title"] == "Draft"
+    assert post(owner, "sync")["rev"] == snapshot["rev"]
+    other["title"] = "Unrelated edit"
+    commit(owner, snapshot, {other["id"]: other})
+    assert latest() == revision
+
+    peer = post(editor, "sync")
+    updated = peer["doc"]["pages"][pid]
+    updated["title"] = "After preview"
+    commit(editor, peer, {pid: updated})
+    assert latest() > revision
+    assert latest() == post(owner, "sync")["versions"]["pages"][pid]
+    assert post(owner, "history", page=pid, rev=revision)["history"]["title"] == "Draft"
+    post(editor, "history", 403, page=pid, latest=True)
+
+
+def test_editor_and_public_menu_actions(server):
+    app, owner, _ = server
+    original = post(owner, "sync")
+    pid = original["doc"]["home"]
+    page = original["doc"]["pages"][pid]
+    page["blocks"].append(make_block("text", "shared text"))
+    commit(owner, original, {pid: page})
+    editor = add(app, owner, "editonly", "guest", pid, 4)
+    reader = add(app, owner, "readonly", "guest", pid, 1)
+    commenter = add(app, owner, "respond", "guest", pid, 2)
+    visitor, path, _ = public(app, owner, pid)
+
+    # A person who can read a discussion may still be unable to post a reply.
+    post(reader, "comment", 403, page=pid, body="draft")
+    post(commenter, "comment", page=pid, body="reply")
+    assert len(post(reader, "discussion", page=pid)["items"]) == 1
+    for account in (reader, commenter):
+        state = post(account, "sync")
+        changed = state["doc"]["pages"][pid]
+        changed["blocks"][-1]["html"] = "new"
+        commit(account, state, {pid: changed}, status=403)
+
+    assert "history" in post(owner, "history", page=pid)
+    for actor, prefix in ((editor, ""), (visitor, path)):
+        state = post(actor, "sync", path=prefix)
+        current = state["doc"]["pages"][pid]
+        assert state["roles"][pid] == 4
+        post(actor, "history", 403, path=prefix, page=pid)
+        for change in ({"locked": True}, {"trash": 123}):
+            commit(actor, state, {pid: dict(current, **change)}, path=prefix, status=403)
+        if prefix:
+            for change in ({"icon": "☀"}, {"cover": {"type": "color", "value": "blue"}}):
+                commit(actor, state, {pid: dict(current, **change)}, path=prefix, status=403)
+            did = uid()
+            column = dict(type="title", id="title", name="Title", width=200, options=[])
+            database = dict(
+                id=did, title="Sample", page=pid, seq=0, order=[], templates=[], columns=[column]
+            )
+            view = dict(
+                id=uid(), name="Table", layout="table", widths={}, wrap={}, calc={}, sorts=[], hidden=[], filters=[]
+            )
+            block = make_block("database", db=did, views=[view])
+            nested = dict(current, blocks=current["blocks"] + [block])
+            commit(actor, state, {pid: nested}, {did: database}, path=prefix, status=403)
+        assert post(actor, "sync", path=prefix)["doc"]["pages"][pid] == current
+        # Rejected actions leave the page unchanged and ordinary editing still works.
+        label = "guest body" if prefix else "account body"
+        current["blocks"][-1]["html"] = label
+        commit(actor, state, {pid: current}, path=prefix)
+        stored = post(owner, "sync")["doc"]
+        assert stored["pages"][pid]["blocks"][-1]["html"] == label
+        assert stored["dbs"] == original["doc"]["dbs"]
+
+
 def test_public_records_and_concurrent_inserts(server):
     app, c, _ = server
     pid, did, yes, no = group_db(c, post(c, "sync")["user"]["id"])

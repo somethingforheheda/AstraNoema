@@ -553,7 +553,7 @@ class Team extends Sync {
         item('monitor', '打印或另存为 PDF', () => window.print()),
         line(),
         this.public ? item('person', '用我的账号打开', () => this.openAsAccount(p)) : null,
-        item('comment', '查看讨论', () => comments(p)),
+        this.public ? item('comment', '查看讨论', () => comments(p)) : null,
         this.public ? item('pen', '设置访客昵称', () => this.nickname()) : this.pageItems(p, false),
         item('sun', '切换明暗外观', () => {
           pref.theme = pref.theme === 'dark' ? 'light' : 'dark'
@@ -570,7 +570,7 @@ class Team extends Sync {
     if (this.public) return []
     return [
       item('people', '分享与权限', () => share(p)),
-      item('comment', '讨论与通知', () => comments(p)),
+      item('comment', this.role(p) < 2 ? '查看讨论' : '讨论与通知', () => comments(p)),
       item('clock', '提醒我', () => reminder(p)),
       !short && this.ai.pageItems(p),
       line(),

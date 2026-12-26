@@ -37,7 +37,8 @@ import { ReplyText, mountConversation, promptFocus } from './chat-view'
 import { cfg, update, chatSettings, settings, stream, active, picker, skills, needModel, effortPicker } from './ai-config'
 import { row, stack, quiet, badge, action, box, hide, flex, sub, check, clean } from './widgets'
 import { promptField } from './composer'
-import { type Selection, applyResult, availableDatabase, availableSource, closeInlineWriter, currentSelection } from './inline'
+import { type Selection, applyResult, closeInlineWriter, currentSelection } from './inline'
+import { availableDatabase, availableSource } from './ai-sources'
 
 import { sidebarClosed, renderBar } from '../public/navigation.js'
 import { sidebarClosedIfNeeded } from './widgets'
@@ -758,7 +759,7 @@ function chatLayout(caption: string) {
 
 export async function chat(sel?: Selection, options: Data = {}) {
   if (S.team.public) return
-  if (sel && S.team.info.aiBlocked[sel.page]) return toast('此页已关闭向第三方模型发送内容')
+  if (sel && !currentSelection(sel)) return toast('原文或权限已变化，请重新选择')
   closeModal()
   dismiss()
   let full = !!options.full
@@ -774,13 +775,20 @@ export async function chat(sel?: Selection, options: Data = {}) {
     skill = '',
     ctx = sel,
     search = !!options.search
-  let picks = new Set<string>(options.pages || []),
-    dbs = new Set<string>(options.dbs || [])
+  // An entry point may have remained open across a permission update. Keep
+  // valid explicit sources without silently substituting the current page.
+  const requestedPages = new Set<string>(options.pages || [])
+  const requestedDbs = new Set<string>(options.dbs || [])
+  let picks = new Set([...requestedPages].filter(id => availableSource(S.doc.pages[id]))),
+    dbs = new Set([...requestedDbs].filter(availableDatabase))
+  const unavailable = picks.size !== requestedPages.size || dbs.size !== requestedDbs.size ||
+    !!(options.wholePage && !picks.has(options.wholePage))
+  if (unavailable) toast('已移除不可用的 AI 来源')
   let wholePage: string = options.wholePage && picks.has(options.wholePage) ? options.wholePage : ''
   if (wholePage) picks.delete(wholePage)
   let scope: ScopeChoice = wholePage
     ? 'page'
-    : sel?.text || agent || options.search || options.dbs?.length
+    : sel?.text || agent || options.search || options.dbs?.length || unavailable
       ? 'off'
       : 'follow'
   let pinnedBlocks: BlockPick | null = null
@@ -1163,10 +1171,10 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (!person?.fixed) return
     detachPage()
     ctx = undefined
-    picks = new Set(person.pages || [])
-    dbs = new Set(person.dbs || [])
+    picks = new Set((person.pages || []).filter((id: string) => availableSource(S.doc.pages[id])))
+    dbs = new Set((person.dbs || []).filter(availableDatabase))
     if (picks.size === 1) {
-      wholePage = person.pages[0]
+      wholePage = [...picks][0]
       picks.delete(wholePage)
       scope = 'page'
     }
@@ -1196,8 +1204,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
         ),
       )
     const current = cfg.agents.find((entry: Data) => entry.id === agent)
-    const sources =
-      (current?.owner || current?.fixed) && [...(current.pages || []), ...(current.dbs || [])].length
+    const agentPages = (current?.pages || []).filter((id: string) => availableSource(S.doc.pages[id]))
+    const agentDbs = (current?.dbs || []).filter(availableDatabase)
+    const sources = (current?.owner || current?.fixed) && (agentPages.length + agentDbs.length)
     pop(
       target,
       [
@@ -1206,8 +1215,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
           : null,
         sources
           ? item('book', '添加代理的 ' + sources + ' 个来源', () => {
-              const next = new Set<string>([...picks, ...current.pages]),
-                tables = new Set<string>([...dbs, ...current.dbs])
+              const next = new Set<string>([...picks, ...agentPages]),
+                tables = new Set<string>([...dbs, ...agentDbs])
               sourceChooser(
                 next,
                 tables,
@@ -1315,6 +1324,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
   const lockedApproval = () =>
     cfg.defaults.approval === 'readonly' ||
     activePersona()?.allowEdits === false ||
+    (scope === 'off' && !!ctx?.text && !picks.size && !dbs.size &&
+      (!availablePage(S.doc.pages[ctx.page]) || !S.team.canEdit(S.doc.pages[ctx.page]))) ||
     (scope !== 'off' && sourcePage() ? !S.team.canEdit(sourcePage()) : !S.team.info.canCreate)
   const consents = new Map<string, string>()
   const consentTarget = () => (scope === 'off' ? '' : sourcePage()?.id || '')
@@ -1662,6 +1673,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (ask.disabled !== busy) ask.disabled = busy
     if (!wholePage || policy() === 'readonly') layoutOnly = false
     view.pane.classList.toggle('bl-readonly', policy() === 'readonly')
+    for (const action of feed.querySelectorAll('.bl-hello-page')) action.hidden = !availablePage(editing())
     renderIdentity()
     chips.replaceChildren()
     drawPage()
@@ -1670,8 +1682,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
       const excerpt = sample.slice(0, 24).join('') + (sample.length > 24 || ctx.text.length > 96 ? '…' : '')
       addChip('选区 · ' + excerpt, () => (ctx = undefined), 'quote')
     }
-    for (const id of picks) if (id !== wholePage) addChip(title(S.doc.pages[id]), () => picks.delete(id))
-    for (const id of dbs) addChip(S.doc.dbs[id]?.title || '数据库', () => dbs.delete(id), 'table')
+    for (const id of picks) if (id !== wholePage) addChip(availablePage(S.doc.pages[id]) ? title(S.doc.pages[id]) : '来源已失效', () => picks.delete(id))
+    for (const id of dbs) addChip(availableDatabase(id) ? S.doc.dbs[id].title || '数据库' : '来源已失效', () => dbs.delete(id), 'table')
     if (quickTask)
       addChip(quickTask === 'research' ? '深度剖析' : '本次只读', () => {
         quickTask = ''
@@ -2027,6 +2039,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
           [...dbs].some((id) => !persona.dbs?.includes(id)))
       )
         throw Error('有来源不在当前代理的授权范围内，请移除后再发送')
+      if ([...approved].some(id => !availablePage(S.doc.pages[id])) || [...dbs].some(id => !availableDatabase(id)))
+        throw Error('来源或权限已变化，请重新选择')
       const profile = needModel('agent', chosenModel)
       const target = wantsSearch ? '' : source.id
       const design = !!target && turn.approval !== 'readonly' && layoutOnly
@@ -2049,6 +2063,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       if (!paneLive(view.pane) || ctrl.signal.aborted || !ready || ownerKey !== chatKey('')) return
       const check = sourceFor(task)
       if (
+        (turn.approval !== 'readonly' && policy() === 'readonly') ||
         sentPages.some((id) => !availablePage(S.doc.pages[id])) ||
         sentDbs.some((id) => !availableDatabase(id)) ||
         ctx !== origin.selection ||
@@ -2473,11 +2488,11 @@ export async function chat(sel?: Selection, options: Data = {}) {
           'summary',
           '总结此页面',
           () => use('请总结当前所选内容，概括要点、结论和待办，保留关键数据。'),
-          'item bl-hello-action',
+          'item bl-hello-action bl-hello-page',
           '',
           18,
         ),
-        btn('language', '翻译此页面', translate, 'item bl-hello-action', '', 18),
+        btn('language', '翻译此页面', translate, 'item bl-hello-action bl-hello-page', '', 18),
         btn(
           'analyze',
           '深度剖析',
@@ -2486,7 +2501,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
               '请深度剖析所选材料。先核对结构和关键证据，再分析相互联系、遗漏、风险与可执行的下一步。分别列出有依据的结论和待验证的推断，并标注来源。',
               'research',
             ),
-          'item bl-hello-action',
+          'item bl-hello-action bl-hello-page',
           '',
           18,
         ),

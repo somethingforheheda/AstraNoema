@@ -1035,8 +1035,16 @@ export class Sync {
     const sidebar = emptyPull ? $('#sidebar') : null
     const oldKey = sidebar?.dataset?.structKey
     const currentSidebar = oldKey && oldKey === sidebarStructureKey()
+    // A reader can gain discussion or table access with no page data change.
+    const visibleRoleChange = [S.pageId, S.peekId].some((id) => {
+      if (!id) return false
+      if (data.roles?.[id] != null && data.roles[id] !== this.info.roles[id]) return true
+      const p = doc.pages[id]
+      return p && Object.keys(data.dbRoles || {}).some((db) => data.dbRoles[db] !== this.info.dbRoles[db] &&
+        (p.db === db || p.blocks.some((b: Block) => b.db === db)))
+    })
     this.updateInfo(data)
-    let render = false,
+    let render = visibleRoleChange,
       nav = fresh
     for (const k of kinds) {
       const incoming = data.doc[k] as Data
@@ -1132,6 +1140,7 @@ export class Sync {
       const editingPop = !fullSync && document.querySelector('#pop .cell-input')
       const onlyDbPages =
         editingPop &&
+        !visibleRoleChange &&
         affected.size > 0 &&
         [...affected].every((id) => doc.pages[id]?.db) &&
         !affected.has(S.pageId || '') &&

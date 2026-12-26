@@ -73,6 +73,7 @@ function selectedRows(ctx){
   return ctx.rows.filter(p=>set.has(p.id))
 }
 function selectRow(ctx,p,yes,shift=false){
+  if(ctx.locked)return
   const set=selected(ctx)
   const list=ctx.drawn?.length?ctx.drawn:ctx.rows
   if(shift&&ctx.last){
@@ -84,6 +85,7 @@ function selectRow(ctx,p,yes,shift=false){
 }
 function updateSelected(ctx){
   const set=selected(ctx),root=ctx.root
+  if(ctx.locked)set.clear()
   for(const el of $$('.db-row,.record-list',root)){
     const active=set.has(el.dataset.row)
     el.classList.toggle('selected-row',active)
@@ -507,7 +509,11 @@ function keydown(e,ctx,p,c,el){
   }
   if(e.key==='Escape'){stop(e);S.cell=null;selectionFor(ctx.b.id).clear();el.blur();syncSelectionDOM(ctx);return}
   if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){stop(e);ctx.open(p);return}
-  if(e.key===' '&&e.shiftKey){stop(e);selectRow(ctx,p,!selected(ctx).has(p.id));return}
+  if(e.key===' '&&e.shiftKey){
+    stop(e)
+    if(!ctx.locked&&!p.locked&&(!S.team||S.team.canEdit(p)))selectRow(ctx,p,!selected(ctx).has(p.id))
+    return
+  }
   if(e.metaKey||e.ctrlKey||e.altKey||ctx.locked||p.locked)return
   if(['Backspace','Delete'].includes(e.key)){stop(e);clearCells(ctx);return}
   if(['Enter','F2',' '].includes(e.key)){stop(e);editCell(ctx,p,c,el,{select:e.key==='Enter'});return}

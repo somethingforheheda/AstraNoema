@@ -1,4 +1,4 @@
-import {S,change,typing,title} from './state.js'
+import {S,change,typing,title,canEditStructure} from './state.js'
 import {col,createDB,row,parseDelimited,delimited,clamp,colors} from './model.js'
 import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss} from './ui.js'
 import {cleanHTML,fillRich,plain,caret,textHTML,colorList} from './rich.js'
@@ -8,6 +8,7 @@ export function simpleData(rows=3,cols=3){
   return {cells:Array.from({length:rows},()=>Array(cols).fill('')),widths:Array(cols).fill(Math.floor(690/cols)),header:false,first:false}
 }
 function convert(p,b){
+  if(S.doc.pages[p.id]!==p||p.locked||!p.blocks.includes(b)||!canEditStructure(p))return
   change(L('转换为数据库','Turn into database'),()=>{
     const headers=b.header?b.cells[0]:[]
     const cols=b.cells[0].map((x,i)=>col(i?'text':'title',plain(headers[i])||(i?L('列 ','Column ')+(i+1):L('名称','Name')),b.widths[i]))
@@ -125,7 +126,7 @@ export function simpleTable(p,b,locked){
     pop(target,[toggle(L('标题行','Header row'),b.header,v=>change(title(p),()=>b.header=v,true,p),'table'),
       toggle(L('标题列','Header column'),b.first,v=>change(title(p),()=>b.first=v,true,p),'panel'),
       line(),item('maximize',L('适应页面宽度','Fit to page width'),()=>change(title(p),()=>b.widths.fill(Math.max(70,Math.floor((root.clientWidth-4)/n))),true,p)),
-      item('table',L('转换为数据库','Turn into database'),()=>convert(p,b)),
+      canEditStructure(p)?item('table',L('转换为数据库','Turn into database'),()=>convert(p,b)):null,
       item('duplicate',L('创建副本','Duplicate'),()=>S.duplicateBlock(p,b)),
       item('trash',L('删除表格','Delete table'),()=>S.removeBlock(p,b),null,'danger')])
   }

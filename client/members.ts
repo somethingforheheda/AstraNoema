@@ -1,7 +1,7 @@
 import { openPortraitEditor } from './portrait-editor'
 import { openSettings } from './features'
 import { S, title, change, undo } from '../public/state.js'
-import { clone, trashed } from '../public/model.js'
+import { clone, normalizeColumnGroups, same, sameBlockSlot, trashed, uid } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { animateUI, flashCopied } from '../public/motion.js'
 import {
@@ -16,6 +16,8 @@ import {
   modal,
   modalHead,
   closeModal,
+  isModal,
+  hasPop,
   field,
   input,
   note,
@@ -26,7 +28,7 @@ import {
   prettyTime,
   label,
 } from '../public/ui.js'
-import { send, workspaceBase, type Person, type Page, type Data, type Space } from './net'
+import { send, workspaceBase, type Person, type Page, type Block, type Data, type Space } from './net'
 import {
   row,
   stack,
@@ -135,7 +137,11 @@ export function makePrivate(p: Page, access = S.team.access, cancel?: () => void
 
 let pendingShare: { key: string; active: () => boolean; cancel: () => void } | undefined
 
+// Visit and session changes also invalidate sidebar history reads, even on A → B → A.
+let historyVisit = 0
+
 export function cancelShareRead() {
+  historyVisit++
   pendingShare?.cancel()
 }
 
@@ -1024,22 +1030,67 @@ function historyBlockLine(b: any, text: string) {
                 : null
   return name ? [icon(name, 16), ' ', text.slice(b.type === 'quote' ? 1 : 2)] : text
 }
-function restoreTeamPageSafe(live: Page, old: Data) {
-  const isContainer = (b: any) => b.type === 'database' || b.type === 'page'
-  const stillPresent = new Map((live.blocks || []).filter(isContainer).map((b: any) => [b.id, b]))
-  const nextBlocks: any[] = []
-  for (const b of old.blocks || []) {
-    if (isContainer(b)) {
-      const match = stillPresent.get(b.id)
-      if (match) {
-        nextBlocks.push(match)
-        stillPresent.delete(b.id)
+function restoredBlocks(current: Block[], history: Block[]) {
+  const container = (b: Block) => b.type === 'database' || b.type === 'page'
+  const stillPresent = new Map(current.filter(container).map((b) => [b.id, b]))
+  const used = new Set(stillPresent.keys())
+  const next: Block[] = []
+  const ratios = new Map<string, number>()
+  const ancestors: number[] = []
+  let previous: Block | undefined
+  for (const slot of history) {
+    // A removed parent ends its previous sibling's subtree even when it
+    // contributes no block. Count only retained ancestors in the same column.
+    if (!sameBlockSlot(previous, slot)) ancestors.length = 0
+    const depth = slot.depth || 0
+    while (ancestors.length && ancestors.at(-1)! >= depth) ancestors.pop()
+    previous = slot
+    if (slot.columns && Number.isFinite(slot.columnRatio) && !ratios.has(slot.columns))
+      ratios.set(slot.columns, slot.columnRatio)
+    let block: Block
+    if (container(slot)) {
+      const match = stillPresent.get(slot.id)
+      if (!match || match.type !== slot.type || match.db !== slot.db || match.page !== slot.page) continue
+      stillPresent.delete(slot.id)
+      // Restore the historical position, never the historical view or source.
+      block = clone(match)
+      for (const key of ['depth', 'columns', 'side', 'columnRatio', 'columnCount']) {
+        if (Object.hasOwn(slot, key)) block[key] = slot[key]
+        else delete block[key]
       }
     } else {
-      nextBlocks.push(clone(b))
+      block = clone(slot)
+      // An older paragraph may have been converted to a live subpage in place.
+      while (used.has(block.id)) block.id = uid()
+      used.add(block.id)
+    }
+    if (depth !== ancestors.length) block.depth = ancestors.length
+    ancestors.push(depth)
+    next.push(block)
+  }
+  normalizeColumnGroups(next, ratios)
+  // These live containers have no slot in the restored tree. Keep complete
+  // columns together, but never let them complete a historical column group.
+  const extras = Array.from(stillPresent.values(), (b): Block => clone(b))
+  const oldGroups = new Set(next.map((b) => b.columns).filter(Boolean))
+  const renamed = new Map<string, string>()
+  for (const b of extras) {
+    if (b.depth) b.depth = 0
+    if (b.columns && oldGroups.has(b.columns)) {
+      if (!renamed.has(b.columns)) renamed.set(b.columns, uid())
+      b.columns = renamed.get(b.columns)
     }
   }
-  nextBlocks.push(...stillPresent.values())
+  normalizeColumnGroups(extras)
+  for (const b of [...next, ...extras]) if (!b.columns) {
+    delete b.side
+    delete b.columnRatio
+    delete b.columnCount
+  }
+  return next.concat(extras)
+}
+function restoreTeamPageSafe(live: Page, old: Data) {
+  const nextBlocks = restoredBlocks(live.blocks || [], old.blocks || [])
   change(
     '恢复页面版本',
     () => {
@@ -1056,10 +1107,41 @@ function restoreTeamPageSafe(live: Page, old: Data) {
   toast('已恢复页面内容', '撤销', () => undo())
 }
 export async function historyPage(p: Page) {
-  if (!p || S.team.role(p) !== 5) return toast('页面历史仅向完全访问者开放')
-  await clean()
-  const data = await send('history', { page: p.id })
-  const revisions: Data[] = data.history || []
+  const team = S.team, id = p?.id
+  if (!id || !team || team.public || team.ended || team.info.roles[id] !== 5)
+    return toast('页面历史仅向完全访问者开放')
+  if (isModal() || hasPop()) return
+  cancelShareRead()
+  const visit = historyVisit, origin = S.pageId, peek = S.peekId
+  const access = team.access, user = team.info.user.id, workspace = team.info.workspace?.id
+  const version = team.versions.pages[id]
+  const current = () => historyVisit === visit && S.team === team && !team.ended && !team.public &&
+    team.access === access && team.info.user.id === user && team.info.workspace?.id === workspace &&
+    S.pageId === origin && S.peekId === peek
+  const showing = (panel: HTMLElement) => document.querySelector('#dialog .modal') === panel
+  function readable(): Page | undefined {
+    const live = S.doc?.pages[id]
+    if (current() && team.info.roles[id] === 5 && live && !trashed(S.doc, live)) return live
+  }
+  if (!readable()) return
+
+  // Listing and previewing only read saved versions. Never flush an editor draft here.
+  const controller = new AbortController()
+  const observer = new MutationObserver(() => controller.abort())
+  for (const root of document.querySelectorAll('#dialog, #peek, #pop')) observer.observe(root, { childList: true })
+  const superseded = () => controller.signal.aborted || observer.takeRecords().length || !current()
+  let revisions: Data[]
+  try {
+    const data = await send('history', { page: id }, undefined, controller.signal)
+    if (superseded() || !readable()) return
+    revisions = data.history || []
+    p = S.doc.pages[id]
+  } catch (err) {
+    if (!superseded()) fail(err)
+    return
+  } finally {
+    observer.disconnect()
+  }
   if (!revisions.length) {
     box(
       '版本历史 · ' + title(p),
@@ -1075,20 +1157,72 @@ export async function historyPage(p: Page) {
   const latestRev = revisions[0]?.rev
   let seq = 0
 
+  const updated = '页面已更新，请重新打开版本历史核对后再恢复'
+  function restorable(): Page | undefined {
+    const live = readable()
+    if (!live || live.locked || live.database) toast('页面已锁定、已移除或权限已变化，无法恢复')
+    else if (!version || version !== latestRev || team.versions.pages[id] !== version)
+      toast(updated)
+    else if (S.status !== 'saved' || !same(live, S.base?.pages[id]))
+      toast('有尚未保存的修改，请在保存完成后重新打开版本历史')
+    else return live
+  }
+
+  function confirmRestore(old: Data) {
+    if (!restorable()) return closeModal()
+    const heading = '恢复此版本？'
+    // Keep this particular confirmation open during verification so it can be
+    // cancelled. A detached button must never close a different dialog.
+    let confirmed = false
+    const active = () => current() && showing(prompt)
+    const submit = btn(null, '恢复', async () => {
+      if (!active() || !restorable()) return
+      submit.disabled = true
+      try {
+        // This also rechecks full access on the server before a delayed sync can arrive.
+        const result = await send('history', { page: id, latest: true })
+        if (!active()) return
+        if (result.history?.[0]?.rev !== version) return toast(updated)
+        confirmed = true
+        closeModal()
+        if (!current() || isModal()) return
+        const live = restorable()
+        if (live) restoreTeamPageSafe(live, old)
+      } catch (err) {
+        if (active() || (confirmed && current())) fail(err)
+      } finally {
+        submit.disabled = false
+      }
+    }, 'btn primary')
+    const prompt = modal([
+      modalHead(heading),
+      div('modal-body', '将恢复标题、封面、排版和正文内容，并保留当前已有的子页面、内联数据库、属性和评论。恢复前的内容仍可在版本历史中查看。'),
+      div('modal-foot', btn(null, '取消', () => { if (showing(prompt)) closeModal() }, 'btn border'), submit),
+    ], {
+      width: 410, title: heading, focus: false,
+      close: () => {
+        if (!confirmed) queueMicrotask(() => {
+          const live = readable()
+          if (live && !isModal() && !hasPop()) void historyPage(live)
+        })
+      },
+    })
+  }
+
   async function pick(r: Data, el: HTMLElement) {
+    if (!active() || !readable()) return
     const token = ++seq
-    const switching = preview.childElementCount > 0 && !preview.firstElementChild?.classList.contains('empty-note')
+    const selected = () => token === seq && active() && !!readable()
+    const switching = !!preview.querySelector('.version-title')
     for (const other of Array.from(list.children) as Element[]) other.classList.toggle('selected', other === el)
-    if (switching) {
-      preview.style.opacity = '0.6'
-      preview.setAttribute('aria-busy', 'true')
-    } else {
-      preview.replaceChildren(note('正在读取版本内容…'))
-      footer.replaceChildren()
-    }
+    footer.replaceChildren()
+    if (switching) preview.style.opacity = '0.6'
+    else preview.replaceChildren(note('正在读取版本内容…'))
+    preview.setAttribute('aria-busy', 'true')
     try {
-      const { history: old } = await send('history', { page: p.id, rev: r.rev })
-      if (token !== seq) return
+      const { history: old } = await send('history', { page: id, rev: r.rev })
+      if (!selected()) return
+      if (old?.id !== id) throw Error('历史版本不可用，请重新加载')
       preview.style.opacity = ''
       preview.removeAttribute('aria-busy')
       const entries = (old.blocks || []).map((b: any) => ({ b, text: historyBlockText(b) }))
@@ -1100,35 +1234,25 @@ export async function historyPage(p: Page) {
       )
       preview.scrollTop = 0
       if (switching) animateUI(preview, [{ opacity: 0.55, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], 165)
-      const canRestore = !p.locked && !p.database && r.rev !== latestRev
-      footer.replaceChildren()
+      const live = S.doc.pages[id]
+      const canRestore = !live.locked && !live.database && r.rev !== latestRev
       append(
         footer,
-        btn('duplicate', '复制纯文本', (_e: Event, t: HTMLElement) => { copyText([old.title || '无标题', ...entries.map((x: any) => x.text)].join('\n')); flashCopied(t) }, 'btn subtle'),
+        btn('duplicate', '复制纯文本', (_e: Event, t: HTMLElement) => {
+          if (!selected()) return
+          copyText([old.title || '无标题', ...entries.map((x: any) => x.text)].join('\n'))
+          flashCopied(t)
+        }, 'btn subtle'),
         grow(),
         r.rev === latestRev ? badge('当前最新版本') : null,
         canRestore
-          ? btn(
-              'undo',
-              '恢复此版本',
-              () =>
-                confirmAction(
-                  '恢复此版本？',
-                  '将恢复标题、封面、排版和正文内容，并保留当前已有的子页面、内联数据库、属性和评论。恢复前的内容仍可在版本历史中查看。',
-                  () => {
-                    const live = S.doc.pages[p.id]
-                    if (live) restoreTeamPageSafe(live, old)
-                  },
-                  '恢复',
-                  false,
-                  () => void historyPage(p),
-                ),
-              'btn primary',
-            )
+          ? btn('undo', '恢复此版本', () => {
+              if (token === seq && active()) confirmRestore(old)
+            }, 'btn primary')
           : null,
       )
     } catch (err) {
-      if (token === seq) {
+      if (selected()) {
         preview.style.opacity = ''
         preview.removeAttribute('aria-busy')
         preview.replaceChildren(note((err as Error)?.message || '读取版本失败'))
@@ -1149,6 +1273,7 @@ export async function historyPage(p: Page) {
     )
     list.append(el)
   }
-  modal([modalHead('版本历史 · ' + title(p)), div('history-browser', list, preview), footer], { width: 860 })
+  const dialog = modal([modalHead('版本历史 · ' + title(p)), div('history-browser', list, preview), footer], { width: 860 })
+  const active = () => current() && showing(dialog)
   await pick(revisions[0], list.firstChild as HTMLElement)
 }

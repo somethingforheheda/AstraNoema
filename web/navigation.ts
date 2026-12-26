@@ -1,4 +1,4 @@
-import {S,change,undo,canUndo,canRedo,title,editing,page,pageURL,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
+import {S,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {recentTracker,moveRecent} from './recents.js'
 import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
@@ -76,8 +76,11 @@ function protectTables(host,table=null){
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'))],{width:420,title:caption})
   return true
 }
+function canTrashPage(p){
+  return !!p&&!p.locked&&(canManagePage(p)||!S.team.public&&(p.db||S.team.info.records?.[p.id])&&S.team.canEdit(p))
+}
 export function trash(p){
-  if(!p||p.locked||S.doc.pages[p.id]!==p||protectTables(p))return
+  if(!canTrashPage(p)||S.doc.pages[p.id]!==p||protectTables(p))return
   const parent=S.doc.pages[p.parent]
   change(L('移到回收站','Move to trash'),()=>{trashPage(S.doc,p)},false,p)
   if(S.peekId&&trashed(S.doc,S.doc.pages[S.peekId]))S.peekId=null
@@ -133,7 +136,7 @@ function rename(p,anchor?:any){
     if((current.title||'')!==original)return toast(L('标题已更新，请重新命名','Title changed. Rename again.'))
     change(title(current),()=>{
       current.title=v.trim()
-      const db=current.database&&S.doc.dbs[current.blocks[0]?.db]
+      const db=current.database&&!S.team?.public&&S.doc.dbs[current.blocks[0]?.db]
       if(db)db.title=current.title
     },true,current)
   }
@@ -191,13 +194,16 @@ function pageMenu(p,target,short=false){
     short?renameItems:null,
     item('duplicate',L('创建副本','Duplicate'),()=>duplicate(p)),
     movablePage(p)&&(!S.team||S.team.role(p)>=5)?item('corner',L('移动到','Move to'),()=>chooseParent(p)):null,
-    item('history',L('版本历史','Version history'),()=>S.team?S.team.history(p):pageHistory(p))
+    canManagePage(p)?item('history',L('版本历史','Version history'),()=>{if(S.doc.pages[p.id]===p&&canManagePage(p))return S.team?S.team.history(p):pageHistory(p)}):null
   ])
   const management=actions([
     !short?item('upload',L('导入','Import'),()=>S.importFiles(p)):null,
     item('download',L('导出页面','Export page'),()=>S.export(p)),
-    toggle(L('锁定页面','Lock page'),locked,v=>{dismiss();change(title(p),()=>p.locked=v,true,p)},'lock'),
-    !locked?item('trash',L('移到回收站','Move to trash'),()=>trash(p),null,'danger'):null
+    canManagePage(p)?toggle(L('锁定页面','Lock page'),locked,v=>{
+      dismiss()
+      if(S.doc.pages[p.id]===p&&canManagePage(p))change(title(p),()=>p.locked=v,true,p)
+    },'lock'):null,
+    canTrashPage(p)?item('trash',L('移到回收站','Move to trash'),()=>trash(p),null,'danger'):null
   ])
   const other=actions([
     !short?item('monitor',L('打印或另存为 PDF','Print or save as PDF'),()=>window.print()):null,
@@ -267,7 +273,7 @@ function workspaceMenu(target){
     item('archive',L('导出 Markdown 和附件','Export Markdown & media'),()=>S.exportReadable()),
     item('download',L('导出完整备份','Back up workspace'),()=>exportAll().catch(fail)),
     item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools(editing())),
-    item('history',L('工作区历史版本','Version history'),showHistory),item('trash',L('回收站','Trash'),()=>trashView())
+    canManagePage(editing())?item('history',L('工作区历史版本','Version history'),showHistory):null,item('trash',L('回收站','Trash'),()=>trashView())
   ],{width:281,above:true,sheet:true})
 }
 function sidebarMore(target){
@@ -279,7 +285,7 @@ function sidebarMore(target){
     canCreate?item('upload',L('导入','Import'),()=>S.importFiles(page())):null,
     item('download',L('导出完整备份','Back up workspace'),()=>exportAll().catch(fail)),
     item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools(editing())),
-    item('history',L('历史版本','Version history'),showHistory),
+    canManagePage(editing())?item('history',L('历史版本','Version history'),showHistory):null,
     canCreate?item('trash',L('回收站','Trash'),()=>trashView()):null
   ],{above:true})
 }
@@ -497,14 +503,14 @@ export function search(initial='',opts: any = {}){
   const askAI=S.team&&!S.team.public&&!opts.pick?
     btn('bulb','用 AI 查询所选来源',()=>S.team.ai.chat(undefined,{prompt:box.value,search:true}),'item search-ai'):null
   const sort=select([['recent',L('最近访问','Recently visited'),{icon:'history',menuOnly:true}],['edited',L('最后编辑','Last edited'),{icon:'clock',menuOnly:true}],['title',L('按名称','Name'),{icon:'type',menuOnly:true}]],opts.library?'edited':'recent',draw,'search-filter',{label:L('结果排序','Sort results')})
-  const kind=select([['all',L('全部','All')],['notes',L('页面','Pages')],['db',L('含数据库','Databases')],['row',L('数据库条目','Database pages')],['fav',L('收藏','Favorites')]].map(([id,name],i)=>[id,name,{icon:['grid','page','table','list','star'][i],menuOnly:true}]),opts.kind||'all',draw,'search-filter',{label:L('内容类型','Content type')})
+  const kind=select([['all',L('全部','All')],['notes',L('页面','Pages')],['db',L('含数据库','Databases')],['row',L('数据库条目','Database pages')],['fav',L('收藏','Favorites')]].filter(([id])=>id!=='fav'||!S.team?.public).map(([id,name],i)=>[id,name,{icon:['grid','page','table','list','star'][i],menuOnly:true}]),opts.kind||'all',draw,'search-filter',{label:L('内容类型','Content type')})
   const order=new Map(recent().map((p,i)=>[p.id,i]))
   const textById=new Map()
   const canCreate=!S.team||!!S.team.info?.canCreate
   const quickActions=!opts.pick&&!opts.library?[
     canCreate?{ic:'edit',name:L('新建页面','New page'),hint:'⌘ N',keys:'新建 页面 new page create add',run:()=>newNote()}:null,
     canCreate?{ic:'table',name:L('新建数据库','New database'),hint:'',keys:'新建 数据库 表格 new database table',run:()=>newNote(null,true)}:null,
-    {ic:'book',name:L('打开模板中心','Open templates'),hint:'',keys:'模板 中心 templates gallery',run:()=>S.templates?.()},
+    !S.team?.public?{ic:'book',name:L('打开模板中心','Open templates'),hint:'',keys:'模板 中心 templates gallery',run:()=>S.templates?.()}:null,
     S.team&&!S.team.public?{ic:'settings',name:L('打开设置','Open settings'),hint:'⌘ ,',keys:'设置 偏好 账号 成员 settings preferences',run:()=>S.team.settings()}:null,
     S.team&&!S.team.public?{ic:'inbox',name:L('打开收件箱','Open inbox'),hint:'',keys:'收件箱 通知 inbox notifications',run:()=>S.team.openInbox?.()}:null,
     S.team&&!S.team.public&&canCreate?{ic:'plus',name:L('新建工作空间','New workspace'),hint:'',keys:'新建 工作空间 workspace create',run:()=>S.team.createWorkspace?.()}:null,
@@ -984,8 +990,8 @@ function section(id,text,items,actions=[]){
 }
 export function sidebarClosed(value,instant=false){
   clearTimeout(S.hoverTimer)
-  slideSidebar(value,small(),instant)
-  if(!small()){pref.collapsed=value;preferences()}
+  slideSidebar(S.team?.public||value,small(),instant)
+  if(!small()&&!S.team?.public){pref.collapsed=value;preferences()}
   renderBar()
 }
 export function sidebarStructureKey(){
@@ -1010,6 +1016,8 @@ export function syncSidebarActive(){
   const key=sidebarStructureKey()
   if(!key||root.dataset.structKey!==key)return false
   if(!root.querySelector('.side-list'))return false
+  const versions=$('.side-history',root)
+  if(versions)versions.hidden=!canManagePage(page())
   const recentSec=root.querySelector('[data-section="recent"]')
   const recentList=recentSec?.querySelector('.recent-pages') as HTMLElement|null
   const newest=pref.recent[0]
@@ -1085,8 +1093,10 @@ export function renderSidebar(){
     section('private',L('我的页面','Private'),renderChunkedTree(tree),[ib('plus',L('新建页面','New page'),()=>newNote(),'tiny')]),
     div('spacer'),btn('trash',L('回收站','Trash'),()=>trashView(),'nav-btn'))
   activeChildIndex=null
+  const versions=ib('history',L('版本记录','Version history'),showHistory,'side-history',19)
+  versions.hidden=!canManagePage(page())
   root.replaceChildren(...[
-    div('side-top',ib('panel',tip(L('收起侧边栏','Close sidebar'),'⌘ \\'),()=>sidebarClosed(true),'',19),S.team?.workspaceButton?S.team.workspaceButton():S.team?.profileButton(),grow(),custom?.inbox,ib('history',L('版本记录','Version history'),showHistory,'',19),(!S.team||S.team.info?.canCreate)?ib('edit',L('新建页面','New page'),()=>newNote(),'',19):null),
+    div('side-top',ib('panel',tip(L('收起侧边栏','Close sidebar'),'⌘ \\'),()=>sidebarClosed(true),'',19),S.team?.workspaceButton?S.team.workspaceButton():S.team?.profileButton(),grow(),custom?.inbox,versions,(!S.team||S.team.info?.canCreate)?ib('edit',L('新建页面','New page'),()=>newNote(),'',19):null),
     btn(null,[L('搜索','Search'),grow(),h('kbd','','⌘K')],()=>search(),'side-search'),
     custom?.tabs||div('side-mode',btn('home',L('主页','Home'),()=>S.navigate(S.doc.pages[S.doc.home]&&!trashed(S.doc,S.doc.pages[S.doc.home])?S.doc.pages[S.doc.home]:pages(S.doc,false)[0]),'btn','',19),
       ib('library',L('页面库','Library'),()=>search('',{library:true})),ib('star',L('收藏','Favorites'),()=>search('',{kind:'fav'}))),
@@ -1184,7 +1194,7 @@ export function renderBar(){
   toggle.onpointerleave=()=>clearTimeout(S.hoverTimer)
   const indicator=div('save-indicator')
   const back=history.state?.boundlessBack?ib('left',L('返回','Back'),()=>history.back(),'mobile-back'):null
-  $('#bar').replaceChildren(...[back,$('#workspace').classList.contains('closed')?toggle:null,crumbs,S.team?.barScope?.(p),grow(),indicator,...topActions(p)].filter(Boolean))
+  $('#bar').replaceChildren(...[back,!S.team?.public&&$('#workspace').classList.contains('closed')?toggle:null,crumbs,S.team?.barScope?.(p),grow(),indicator,...topActions(p)].filter(Boolean))
   updateStatus()
   S.team?.paint()
   syncWindowTitle(p)
@@ -1199,14 +1209,14 @@ function updateStatus(){
   const status=btn(null,name,(e,b)=>pop(b,[label(statusText()),S.error?note(S.error):null,
     S.disconnected&&S.store.config.authenticated?note(L('请检查网络或重新登录。','Check the connection or sign in again.')):
     S.disconnected?note(L('请检查 SSH 连接。连接恢复后会自动重试加载附件。','Check the SSH tunnel. Attachments retry on reconnect.')):note(S.store.private?L('仅此私有入口访问服务器数据。','Your workspace is saved through SSH.'):L('仅保存在当前浏览器。请定期导出备份。','Stored in this browser. Back up regularly.')),line(),
-    warn?item('refresh',L('立即重试','Retry now'),()=>{checkConnection();flush()}):null,item('download',L('导出备份','Back up'),()=>exportAll().catch(fail)),item('history',L('历史版本','Version history'),showHistory)],{align:'right'}),'btn edit-state'+(warn?' warn':''),[statusText(),prettyTime(p?.updated,true)].filter(Boolean).join('\n'))
+    warn?item('refresh',L('立即重试','Retry now'),()=>{checkConnection();flush()}):null,item('download',L('导出备份','Back up'),()=>exportAll().catch(fail)),canManagePage(editing())?item('history',L('历史版本','Version history'),showHistory):null],{align:'right'}),'btn edit-state'+(warn?' warn':''),[statusText(),prettyTime(p?.updated,true)].filter(Boolean).join('\n'))
   root.replaceChildren(status)
   if(hadWarning!==warn)reveal(status,0,-3,155)
 }
 export function setupNav(){
   Object.assign(S,{search,newPage:newNote,trash,duplicate,pageMenu,rename,favorite,shortcuts:shortcutHelp,workspaceMenu,
     pickPage:(headline,pick,allow,root=false)=>search('',{title:headline,pick,allow,root})})
-  $('#workspace').classList.toggle('closed',pref.collapsed||small())
+  $('#workspace').classList.toggle('closed',!!S.team?.public||pref.collapsed||small())
   setupSideMotion(()=>sidebarClosed(true))
   $('#shade').onclick=()=>sidebarClosed(true)
   $('#sidebar').onpointerleave=()=>$('#workspace').classList.remove('float')

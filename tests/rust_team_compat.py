@@ -212,6 +212,7 @@ if __name__ == "__main__":
             "tests/team/test_ai.py::test_model_visibility",
             "tests/team/test_ai.py::test_job_uses_own_authorized_pages_and_can_pause",
             "tests/team/test_ai.py::test_sources_only",
+            "tests/team/test_ai.py::test_ai_policy_covers_database_and_its_records",
         ]
     try:
         sys.exit(

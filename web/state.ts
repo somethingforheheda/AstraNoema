@@ -15,6 +15,10 @@ export const page=()=>S.doc.pages[S.pageId]
 export const editing=()=>S.doc.pages[S.peekId]||page()
 export const title=p=>p?.title||L('未命名','Untitled')
 export const locked=p=>!!p?.locked
+// Page history and locking require full access. Record content editors and
+// public editors can still write ordinary blocks without editing page links.
+export const canManagePage=p=>!S.team||!!p&&!S.team.public&&S.team.role(p)===5
+export const canEditStructure=p=>!S.team||!!p&&!S.team.public&&S.team.role(p)>=4
 export const locationFor=(p: any, params: Record<string, any> = {})=>'#/'+p.id+(Object.keys(params).length?'?'+new URLSearchParams(params):'')
 export const pageURL=(p: any, params: Record<string, any> = {})=>(location.protocol==='file:'?'':location.origin+location.pathname)+locationFor(p,params)
 let undoStack=[],redoStack=[],groupKey='',groupTime=0
@@ -438,7 +442,7 @@ export function replaceWorkspace(doc: any, label?: any){
   flush()
 }
 export async function showHistory(){
-  if(S.team)return S.team.history(editing())
+  if(S.team)return canManagePage(editing())?S.team.history(editing()):undefined
   try{
     await flush()
     const list=await S.store.history()
