@@ -938,7 +938,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       if (list.isConnected) drawList()
     })
   }
-  function arrange(floating = !!pref.aiFloat) {
+  function arrange(floating = pref.aiFloat === true) {
     const toolbar = [
       ib('edit', '开启新对话', () => (full ? chatPage() : void chat().catch(fail))),
       ib('more', '更多选项', (_: Event, t: HTMLElement) => moreMenu(t), 'bl-chat-more'),
@@ -1558,7 +1558,11 @@ export async function chat(sel?: Selection, options: Data = {}) {
     renderIdentity()
     chips.replaceChildren()
     drawPage()
-    if (ctx?.text) addChip('选区 · ' + ctx.text.length + ' 字', () => (ctx = undefined))
+    if (ctx?.text) {
+      const sample = Array.from(ctx.text.trim().slice(0, 96).replace(/\s+/g, ' '))
+      const excerpt = sample.slice(0, 24).join('') + (sample.length > 24 || ctx.text.length > 96 ? '…' : '')
+      addChip('选区 · ' + excerpt, () => (ctx = undefined), 'quote')
+    }
     for (const id of picks) if (id !== wholePage) addChip(title(S.doc.pages[id]), () => picks.delete(id))
     for (const id of dbs) addChip(S.doc.dbs[id]?.title || '数据库', () => dbs.delete(id), 'table')
     if (quickTask)
@@ -1863,6 +1867,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
         return
       }
       const batch = files.snapshot()
+      if (ctx?.text && !availablePage(S.doc.pages[ctx.page]))
+        throw Error('这段选区已不可用，请移除后再发送')
       const selected = [ctx?.text, ...batch.text].filter(Boolean).join('\n')
       if (selected.length > 180000) throw Error('所选材料超过 18 万字，请减少文件后再试')
       const turn = agentTurn(policy(), forced, wantsSearch)

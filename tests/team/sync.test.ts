@@ -336,12 +336,21 @@ for (const stored of [true, false]) {
         team.versions.pages.created = 2
         S.base.pages.created = structuredClone(p)
       }
-      team.undo()
+      S.pageId = p.id
+      team.undo(false, true)
+      assert.equal(S.doc.pages.created.id, p.id)
+      assert.equal(S.doc.pages.parent.blocks[1].page, p.id)
+      assert.equal(team.canUndo(false), true)
+      S.pageId = parent.id
+      team.undo(false, true)
       assert.equal(S.doc.pages.parent.blocks.length, 1)
       if (stored) assert.ok(S.doc.pages.created.trash)
       else assert.equal(S.doc.pages.created, undefined)
       team.undo(true)
       assert.equal(S.doc.pages.created.title, 'Page')
+      assert.equal(S.doc.pages.created.trash, undefined)
+      S.pageId = p.id
+      team.undo(false, true)
       assert.equal(S.doc.pages.created.trash, undefined)
       assert.equal(S.doc.pages.parent.blocks[1].page, p.id)
       assert.equal(team.fullCheck, false)

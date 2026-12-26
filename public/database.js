@@ -34,23 +34,24 @@ function baseRowHeight(ctx) {
 function width(ctx, c) {
   return ctx.v.widths[c.id] || c.width || 160;
 }
-function frozenCountFor(ctx) {
-  if (!ctx.v.freeze) return 0;
-  const idx = ctx.cols.findIndex((c) => c.id === ctx.v.freeze);
-  if (idx < 0) return 0;
-  const vw = typeof window !== "undefined" ? window.innerWidth || 1200 : 1200;
-  if (vw <= 680) {
-    let sum = gutterWidthFor(ctx), allowed = 0;
-    const cap = Math.max(150, Math.floor(vw * 0.52));
-    for (let i = 0; i <= idx; i++) {
-      const w = width(ctx, ctx.cols[i]);
-      if (allowed > 0 && sum + w > cap) break;
-      sum += w;
-      allowed++;
-    }
-    return Math.min(allowed, 1);
-  }
-  return idx + 1;
+const tableTail = 72;
+function frozenColumns(widths, requested, available, gutter) {
+  if (requested < 1) return 0;
+  let count = 0, used = gutter;
+  const limit = Math.min(requested, widths.length);
+  const budget = available - Math.min(220, Math.max(148, Math.round(available * 0.32)));
+  while (count < limit && used + widths[count] <= budget) used += widths[count++];
+  return count;
+}
+function cellScrollLeft(metrics, index, left, viewport) {
+  if (index < metrics.frozenCount || index >= metrics.count) return left;
+  const start = metrics.lefts[index], width2 = metrics.widths[index];
+  const room = viewport - metrics.frozenWidth;
+  const trailing = index === metrics.count - 1 ? metrics.tailWidth : 0;
+  const end = start + width2 + Math.min(trailing, Math.max(0, room - width2));
+  if (width2 > room || start < left + metrics.frozenWidth) return Math.max(0, start - metrics.frozenWidth);
+  if (end > left + viewport) return Math.max(0, end - viewport);
+  return left;
 }
 function gutterWidthFor(ctx) {
   const mobile = typeof matchMedia === "function" && matchMedia("(max-width:680px)").matches;
@@ -928,7 +929,7 @@ class VirtualTableController {
     const available = this.vscroll.clientWidth;
     if ((ctx.p.database || ctx.expanded) && available >= 560 && !Object.keys(ctx.v.widths).length) {
       const total = widths.reduce((sum, w) => sum + w, 0);
-      const remaining = available - gutter - 64;
+      const remaining = available - gutter - tableTail;
       if (total > remaining && remaining >= total * 0.76) {
         const factor = remaining / total;
         widths.forEach((w, i) => {
@@ -936,7 +937,9 @@ class VirtualTableController {
         });
       }
     }
-    this.metrics = computeColumnMetrics(widths, frozenCountFor(ctx), gutter, 64);
+    const requested = ctx.v.freeze ? ctx.cols.findIndex((c) => c.id === ctx.v.freeze) + 1 : 0;
+    const frozen = frozenColumns(widths, requested, available || ctx.root?.clientWidth || window.innerWidth, gutter);
+    this.metrics = computeColumnMetrics(widths, frozen, gutter, tableTail);
     this.baseHeight = baseRowHeight(ctx);
     const styleKey = JSON.stringify([this.baseHeight, !!ctx.v.compact, window.innerWidth, available, ctx.v.showPageIcon !== false]);
     this.wrapColumns = [];
@@ -1014,6 +1017,9 @@ class VirtualTableController {
         pushRowList(rows, key);
       }
       if (!ctx.locked) {
+        if (!db.order.length && !ctx.p.database && !ctx.expanded && !ctx.b.linked && !prop && !S.query[ctx.b.id] && !filteredView(ctx).filters.length) {
+          for (let i = 0; i < 3; i++) items.push({ kind: "guide", key: "guide:" + i });
+        }
         items.push({ kind: "add", key: "a:" + key, groupKey: key, prop });
       }
       if (hasSummary || !prop && !ctx.configLocked) {
@@ -1049,6 +1055,10 @@ class VirtualTableController {
       }
       if (it.kind === "subgroup") {
         heights[i] = 36;
+        continue;
+      }
+      if (it.kind === "guide") {
+        heights[i] = baseH;
         continue;
       }
       if (it.kind === "add") {
@@ -1157,7 +1167,7 @@ class VirtualTableController {
   getViewportSize() {
     const fullPage = !!(this.ctx.p.database || this.ctx.expanded);
     const height = this.vscroll.clientHeight || (fullPage ? Math.max(480, (window.innerHeight || 900) - 160) : Math.min(680, Math.max(320, this.virtualizer.tree.total + 36)));
-    const vh = Math.max(1, height - 36 - (this.footer?.hasCalc ? 34 : 0));
+    const vh = Math.max(1, height - 36 - (this.footer?.hasCalc ? 40 : 0));
     const vw = this.vscroll.clientWidth || this.ctx.root?.clientWidth || window.innerWidth || 1200;
     return { vh, vw };
   }
@@ -1211,6 +1221,10 @@ class VirtualTableController {
       name.setAttribute("aria-haspopup", "dialog");
       name.dataset.menuAction = "column:" + c.id;
       if (c.description) name.dataset.tip = c.description;
+      if (x === metrics.frozenCount - 1) {
+        name.append(icon("pin", 13));
+        name.dataset.tip = [c.description, L("\u5DF2\u51BB\u7ED3 \xB7 \u70B9\u51FB\u8C03\u6574", "Frozen \xB7 Click to adjust")].filter(Boolean).join("\n");
+      }
       const sort = filteredView(ctx).sorts.find((s) => s.col === c.id);
       if (sort) {
         el.setAttribute("aria-sort", sort.desc ? "descending" : "ascending");
@@ -1341,6 +1355,18 @@ class VirtualTableController {
       el2.append(div("group-heading sub-heading", lbl));
       return { el: el2, itemKey: item2.key, item: item2, colMap: null };
     }
+    if (item2.kind === "guide") {
+      const el2 = btn(null, null, () => ctx.add({ inline: true }), "db-vitem db-guide", L("\u65B0\u5EFA\u9875\u9762", "New page"));
+      el2.tabIndex = -1;
+      if (metrics.gutterWidth) {
+        const gutter = span("db-v-gutter");
+        gutter.style.width = metrics.gutterWidth + "px";
+        el2.append(gutter);
+      }
+      const entry = { el: el2, itemKey: item2.key, item: item2, colMap: /* @__PURE__ */ new Map() };
+      this.syncRowColumns(entry, visibleCols2);
+      return entry;
+    }
     if (item2.kind === "add") {
       const el2 = div("db-vitem db-vadd", btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: item2.prop ? item2.groupKey : void 0, inline: true }), "btn add-row"));
       return { el: el2, itemKey: item2.key, item: item2, colMap: null };
@@ -1445,6 +1471,13 @@ class VirtualTableController {
     }
     for (const x of visibleCols2.mountedIndices) {
       if (!colMap.has(x)) {
+        if (item2.kind === "guide") {
+          const mark = span("db-vcell");
+          positionColumnElement(mark, metrics, x);
+          colMap.set(x, mark);
+          el.append(mark);
+          continue;
+        }
         const cellEl = makeCellNode(ctx, item2.p, ctx.cols[x], x, item2.tree, metrics, item2.drawnIdx);
         colMap.set(x, cellEl);
         el.append(cellEl);
@@ -1457,7 +1490,7 @@ class VirtualTableController {
   }
   syncSummaryCells(el, colMap, item2, visibleCols2) {
     const ctx = this.ctx, metrics = this.metrics;
-    const showHoverCalc = el.classList.contains("hover-calc") && !ctx.configLocked;
+    const showHoverCalc = el.classList.contains("db-vfooter") && !ctx.configLocked;
     const visible = visibleCols2.mountedIndices.filter((x) => showHoverCalc || x < metrics.frozenCount || ctx.v.calc?.[ctx.cols[x].id]);
     const wanted = new Set(visible);
     for (const [x, node] of colMap) {
@@ -1473,7 +1506,8 @@ class VirtualTableController {
       let node;
       if (mode) node = this.buildSummaryCell(c, x, item2.rows, mode);
       else if (showHoverCalc) {
-        node = btn(null, span("agg-prompt", L("\u8BA1\u7B97", "Calculate") + " \u25BE"), (e, t) => calcMenu(ctx, c, t), "calc-cell calc-empty db-vcell");
+        node = btn(null, span("agg-prompt", L("\u8BA1\u7B97", "Calculate"), icon("down", 12)), (e, t) => calcMenu(ctx, c, t), "calc-cell calc-empty db-vcell");
+        node.setAttribute("aria-label", c.name + " \xB7 " + L("\u8BA1\u7B97", "Calculate"));
         node.dataset.col = c.id;
         node.dataset.colIdx = String(x);
       } else node = div("db-vcell");
@@ -1701,13 +1735,7 @@ class VirtualTableController {
       this.vscroll.scrollTop = toScrollTopForLogical(rowTop + rowH - vh + 8, vh, mapping);
     }
     const cIdx = this.ctx.cols.findIndex((c) => c.id === colId);
-    if (cIdx >= this.metrics.frozenCount) {
-      const left = this.metrics.lefts[cIdx], w = this.metrics.widths[cIdx];
-      const visLeft = this.vscroll.scrollLeft + this.metrics.frozenWidth;
-      const visRight = this.vscroll.scrollLeft + vw;
-      if (left < visLeft) this.vscroll.scrollLeft = Math.max(0, left - this.metrics.frozenWidth);
-      else if (left + w > visRight) this.vscroll.scrollLeft = Math.max(0, left + w - vw + 16);
-    }
+    this.vscroll.scrollLeft = cellScrollLeft(this.metrics, cIdx, this.vscroll.scrollLeft, vw);
     this.renderWindow();
   }
   /**
@@ -2145,4 +2173,4 @@ function setupDB() {
     }
   });
 }
-export {addRow, refreshDatabase, renderDatabase, setupDB}
+export {addRow, cellScrollLeft, frozenColumns, refreshDatabase, renderDatabase, setupDB}

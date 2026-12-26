@@ -65,7 +65,9 @@ export function col(type: any = 'text', name: any = types[type][0], width?: any,
     options:type==='status'?[{name:'未开始',color:'gray'},{name:'进行中',color:'blue'},{name:'已完成',color:'green'}]:[],...extra}
 }
 export function newView(layout: any = 'table', name: any = layouts[layout][0], options: any = {}): any {
-  return {id:uid(),name,layout,filters:[],sorts:[],hidden:[],widths:{},wrap:{},calc:{},...options}
+  // Only seed new table views. An existing view without a freeze setting
+  // (or a view where the user chose Unfreeze) keeps its original layout.
+  return {id:uid(),name,layout,filters:[],sorts:[],hidden:[],widths:{},wrap:{},calc:{},...(layout==='table'?{freeze:'title'}:{}),...options}
 }
 export function createDB(doc: any, page: any, title: any = '新数据库', columns: any = [col('title'),col('multi','标签')], views: any = [newView()]): any {
   const db={id:uid(),page:page.id,title,columns,order:[],seq:0,templates:[]}

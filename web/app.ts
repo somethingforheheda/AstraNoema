@@ -1,15 +1,75 @@
 import {S,initialize,change,title,page,editing,undo,flush,pageURL,locationFor,showHistory,exportAll} from './state.js'
 import {pages,trashed,ancestors,clamp} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,grow,pref,preferences,initUI,onBackdrop,toast,fail,copyText,modal,closeModal,isModal,hasPop,dismiss,stop,dragResize,tip,L} from './ui.js'
-import {setupNav,renderSidebar,syncSidebarActive,renderBar,topActions,sidebarClosed,search,recordVisit} from './navigation.js'
+import {setupNav,renderSidebar,syncSidebarActive,revealSidebarPage,renderBar,syncWindowTitle,topActions,sidebarClosed,search,recordVisit} from './navigation.js'
 import {setupDB,renderDatabase,refreshDatabase} from './database.js'
 import {setupEditor,documentView,jumpTo} from './editor.js'
-import {caret} from './rich.js'
+import {caret,editorMark,restoreEditorMark} from './rich.js'
 import {setupTransfer} from './transfer.js'
 import {reconcileUploads} from './media.js'
 
 import {peekIn,peekOut,reveal,editorPositions,editorMove,setupBack,surfaceState,morphSurface,databaseBefore,databaseAfter} from './motion.js'
 const small=()=>matchMedia('(max-width:760px)').matches
+// Navigation state is bounded and tab-local. Never store text or an actual
+// DOM node in history.state, localStorage, or the synchronized notebook.
+type ReturnPoint={top:number,mark?:ReturnType<typeof editorMark>}
+const returnPoints=new Map<string,ReturnPoint>()
+let cancelReturn: (()=>void)|undefined
+let lastPage: {id:string,parent?:string}|undefined
+function leavePoint(el:any=document.activeElement){
+  const id=S.pageId
+  if(!id||S.expanded)return
+  const scroll=$('#scroll')
+  if(!scroll||scroll.firstElementChild?.dataset.doc!==id)return
+  const mark=editorMark(el)
+  const prior=returnPoints.get(id)
+  returnPoints.delete(id)
+  returnPoints.set(id,{top:scroll.scrollTop,mark:mark?.page===id&&!mark.peek?mark:prior?.mark})
+  if(returnPoints.size>80)returnPoints.delete(returnPoints.keys().next().value)
+}
+function returnToPage(id:string,focusOnly=false){
+  const point=returnPoints.get(id)
+  if(!point||S.pageId!==id||S.expanded||S.peekId)return
+  const scroll=$('#scroll'),body=scroll.firstElementChild
+  if(body?.dataset.doc!==id)return
+  if(!focusOnly)scroll.scrollTop=point.top
+  if(!small())restoreEditorMark(point.mark)
+  if(focusOnly||scroll.scrollTop+1>=point.top||typeof ResizeObserver==='undefined')return
+  // A database or an image can finish loading after the first layout. Retry
+  // only while layout is short and the user hasn't started another gesture.
+  const stop=()=>{
+    observer.disconnect()
+    clearTimeout(timeout)
+    for(const event of gestures)document.removeEventListener(event,stop,true)
+    if(cancelReturn===stop)cancelReturn=undefined
+  }
+  const observer=new ResizeObserver(()=>{
+    if(!body.isConnected||id!==S.pageId)return stop()
+    scroll.scrollTop=point.top
+    if(scroll.scrollTop+1>=point.top)stop()
+  })
+  const timeout=setTimeout(stop,2500)
+  const gestures=['wheel','touchstart','pointerdown','keydown','beforeinput']
+  for(const event of gestures)document.addEventListener(event,stop,true)
+  cancelReturn=stop
+  observer.observe(body)
+}
+function validPageOrParent(){
+  if(!trashed(S.doc,page()))return
+  const oldId=S.pageId
+  const parent=page()?.parent||(lastPage?.id===oldId&&lastPage.parent)
+  const prior=parent&&S.doc.pages[parent]
+  const next=prior&&!trashed(S.doc,prior)?prior:currentHome()
+  if(oldId===next?.id)return
+  returnPoints.delete(oldId)
+  S.pageId=next?.id||null
+  S.expanded=null
+  S.cell=null
+  S.rows.clear()
+  if(oldId&&!S.team?.ai.inChatPage()&&location.hash.startsWith('#/'))
+    history.replaceState(history.state,'',next?locationFor(next):'#/')
+  S.team?.visit(next)
+}
 function route(){
   const [id,params]=location.hash.replace(/^#\/?/,'').split('?')
   if(S.team&&!S.team.public&&/^ai\/[a-zA-Z0-9_-]*$/.test(id)){
@@ -25,6 +85,7 @@ function route(){
       S.team.ai.leaveChatPage()
       S.team.visit(p)
       if(small())sidebarClosed(true)
+      returnToPage(p.id,true)
       reveal($('#scroll').firstElementChild,0,5,190)
       return
     }
@@ -38,6 +99,8 @@ function currentHome(): any {
 }
 let peekRevision=0,peekOrigin=null
 function navigate(p,opts: any = {}){
+  cancelReturn?.()
+  leavePoint()
   S.team?.ai.leaveChatPage()
   clearTimeout(S.hoverTimer)
   S.releaseBlocks?.()
@@ -47,6 +110,7 @@ function navigate(p,opts: any = {}){
   if(p&&trashed(S.doc,p))p=currentHome()
   S.peekId=null;S.peekFrom=null;S.expanded=null;S.cell=null;S.rows.clear()
   S.pageId=p?.id||null
+  syncWindowTitle(p,false)
   S.team?.visit(p)
   recordVisit(p&&!p.template&&opts.history!==false?p.id:null,opts.fromRecents)
   if(p){
@@ -60,11 +124,16 @@ function navigate(p,opts: any = {}){
   $('#workspace').classList.remove('float')
   if(small())sidebarClosed(true)
   const matched=S.render('reset',opts.block)
-  if(p&&opts.focus)queueMicrotask(()=>caret($('.page-title',$('#scroll')),'all'))
-  if(p&&opts.block&&!matched)requestAnimationFrame(()=>jumpTo(p,opts.block))
+  if(p&&!p.db&&!opts.expanded)revealSidebarPage(p.id,!!opts.focus)
+  if(p&&!opts.focus&&!opts.block&&!opts.expanded&&!matched)returnToPage(p.id)
+  if(p&&opts.focus)queueMicrotask(()=>{
+    if(p.id===S.pageId&&!S.peekId)caret($('.page-title',$('#scroll')),'all')
+  })
+  if(p&&opts.block&&!matched)requestAnimationFrame(()=>{if(S.pageId===p.id)jumpTo(p,opts.block)})
 }
 function expandDB(p,b){
   if(S.expanded){navigate(p,{block:b.id});return}
+  leavePoint()
   if(S.peekId)S.peekId=null
   S.pageId=p.id;S.expanded=b;S.cell=null
   S.team?.ai.contextChanged?.()
@@ -172,8 +241,11 @@ function render(mode: any = true, target?: any){
   if(mode&&typeof mode==='object'&&mode.type==='db'){
     refreshDatabase(mode.db,mode);return
   }
-  if(trashed(S.doc,page()))S.pageId=currentHome()?.id||null
+  const mark=mode==='history'?editorMark(document.activeElement,true):undefined
+  if(mode==='history')$('#format')?.replaceChildren()
+  validPageOrParent()
   const p=page()
+  lastPage=p?{id:p.id,parent:p.parent}:undefined
   const scroll=$('#scroll')
   const database=mode==='reset'?databaseBefore(scroll,p?.id,S.expanded?.id,target):null
   const current=database&&S.context(database.id)
@@ -207,6 +279,7 @@ function render(mode: any = true, target?: any){
   if(offsets)for(const el of $$('[data-scroll-key]'))el.scrollLeft=offsets.get(el.dataset.scrollKey)||0
   scroll.scrollTop=top
   followTitle(scroll)
+  if(mark)restoreEditorMark(mark,true)
   if(S.peekId&&$('#peek .peek-scroll'))$('#peek .peek-scroll').scrollTop=prev
   if(mode==='reset'){
     scroll.style.translate=''
@@ -238,7 +311,7 @@ function keys(e){
   if(key==='l'&&e.shiftKey&&editing()){stop(e);copyText(pageURL(editing()));return}
   if(key==='/'&&e.shiftKey){stop(e);S.shortcuts();return}
   if(e.target.closest('input,textarea,select,.picker,.bl-prompt'))return
-  if(key==='z'||key==='y'){stop(e);undo(e.shiftKey||key==='y')}
+  if(key==='z'||key==='y'){stop(e);undo(e.shiftKey||key==='y',true)}
   if(S.peekId&&e.ctrlKey&&e.shiftKey&&['k','j'].includes(key)){stop(e);stepPeek(key==='j'?1:-1)}
 }
 async function start(){
@@ -246,6 +319,10 @@ async function start(){
   Object.assign(S,{render,navigate,openRow,expandDB,closePeek})
   await initialize()
   setupNav();setupDB();setupEditor();setupTransfer()
+  $('#scroll').addEventListener('focusout',e=>{
+    if(e.target.closest('.rich,.page-title'))leavePoint(e.target)
+  })
+  window.addEventListener('bl:end',()=>{cancelReturn?.();returnPoints.clear()})
   setupBack(()=>history.state?.boundlessBack&&!S.peekId&&!hasPop()&&!isModal(),()=>history.back())
   $('#workspace').hidden=false
   const requested=location.hash.split('?')[0].slice(2)

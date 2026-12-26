@@ -2,14 +2,69 @@
 import {S, initialize, page, editing, undo, flush, pageURL, locationFor} from './state.js'
 import {pages, trashed, clamp} from './model.js'
 import {$, $$, h, div, span, btn, ib, icon, grow, pref, preferences, initUI, onBackdrop, fail, copyText, closeModal, isModal, hasPop, dismiss, stop, dragResize, tip, L} from './ui.js'
-import {setupNav, renderSidebar, syncSidebarActive, renderBar, topActions, sidebarClosed, search, recordVisit} from './navigation.js'
+import {setupNav, renderSidebar, syncSidebarActive, revealSidebarPage, renderBar, syncWindowTitle, topActions, sidebarClosed, search, recordVisit} from './navigation.js'
 import {setupDB, renderDatabase, refreshDatabase} from './database.js'
 import {setupEditor, documentView, jumpTo} from './editor.js'
-import {caret} from './rich.js'
+import {caret, editorMark, restoreEditorMark} from './rich.js'
 import {setupTransfer} from './transfer.js'
 import {reconcileUploads} from './media.js'
 import {peekIn, peekOut, reveal, editorPositions, editorMove, setupBack, surfaceState, morphSurface, databaseBefore, databaseAfter} from './motion.js'
 const small = () => matchMedia("(max-width:760px)").matches;
+const returnPoints = /* @__PURE__ */ new Map();
+let cancelReturn;
+let lastPage;
+function leavePoint(el = document.activeElement) {
+  const id = S.pageId;
+  if (!id || S.expanded) return;
+  const scroll = $("#scroll");
+  if (!scroll || scroll.firstElementChild?.dataset.doc !== id) return;
+  const mark = editorMark(el);
+  const prior = returnPoints.get(id);
+  returnPoints.delete(id);
+  returnPoints.set(id, { top: scroll.scrollTop, mark: mark?.page === id && !mark.peek ? mark : prior?.mark });
+  if (returnPoints.size > 80) returnPoints.delete(returnPoints.keys().next().value);
+}
+function returnToPage(id, focusOnly = false) {
+  const point = returnPoints.get(id);
+  if (!point || S.pageId !== id || S.expanded || S.peekId) return;
+  const scroll = $("#scroll"), body = scroll.firstElementChild;
+  if (body?.dataset.doc !== id) return;
+  if (!focusOnly) scroll.scrollTop = point.top;
+  if (!small()) restoreEditorMark(point.mark);
+  if (focusOnly || scroll.scrollTop + 1 >= point.top || typeof ResizeObserver === "undefined") return;
+  const stop2 = () => {
+    observer.disconnect();
+    clearTimeout(timeout);
+    for (const event of gestures) document.removeEventListener(event, stop2, true);
+    if (cancelReturn === stop2) cancelReturn = void 0;
+  };
+  const observer = new ResizeObserver(() => {
+    if (!body.isConnected || id !== S.pageId) return stop2();
+    scroll.scrollTop = point.top;
+    if (scroll.scrollTop + 1 >= point.top) stop2();
+  });
+  const timeout = setTimeout(stop2, 2500);
+  const gestures = ["wheel", "touchstart", "pointerdown", "keydown", "beforeinput"];
+  for (const event of gestures) document.addEventListener(event, stop2, true);
+  cancelReturn = stop2;
+  observer.observe(body);
+}
+function validPageOrParent() {
+  if (!trashed(S.doc, page())) return;
+  const oldId = S.pageId;
+  const parent = page()?.parent || lastPage?.id === oldId && lastPage.parent;
+  const prior = parent && S.doc.pages[parent];
+  const next = prior && !trashed(S.doc, prior) ? prior : currentHome();
+  if (oldId === next?.id) return;
+  returnPoints.delete(oldId);
+  S.pageId = next?.id || null;
+  S.expanded = null;
+  S.cell = null;
+  S.rows.clear();
+  if (oldId && !S.team?.ai.inChatPage() && location.hash.startsWith("#/"))
+    history.replaceState(history.state, "", next ? locationFor(next) : "#/");
+  S.team?.visit(next);
+}
 function route() {
   const [id, params] = location.hash.replace(/^#\/?/, "").split("?");
   if (S.team && !S.team.public && /^ai\/[a-zA-Z0-9_-]*$/.test(id)) {
@@ -25,6 +80,7 @@ function route() {
       S.team.ai.leaveChatPage();
       S.team.visit(p);
       if (small()) sidebarClosed(true);
+      returnToPage(p.id, true);
       reveal($("#scroll").firstElementChild, 0, 5, 190);
       return;
     }
@@ -41,6 +97,8 @@ function currentHome() {
 }
 let peekRevision = 0, peekOrigin = null;
 function navigate(p, opts = {}) {
+  cancelReturn?.();
+  leavePoint();
   S.team?.ai.leaveChatPage();
   clearTimeout(S.hoverTimer);
   S.releaseBlocks?.();
@@ -54,6 +112,7 @@ function navigate(p, opts = {}) {
   S.cell = null;
   S.rows.clear();
   S.pageId = p?.id || null;
+  syncWindowTitle(p, false);
   S.team?.visit(p);
   recordVisit(p && !p.template && opts.history !== false ? p.id : null, opts.fromRecents);
   if (p) {
@@ -67,14 +126,21 @@ function navigate(p, opts = {}) {
   $("#workspace").classList.remove("float");
   if (small()) sidebarClosed(true);
   const matched = S.render("reset", opts.block);
-  if (p && opts.focus) queueMicrotask(() => caret($(".page-title", $("#scroll")), "all"));
-  if (p && opts.block && !matched) requestAnimationFrame(() => jumpTo(p, opts.block));
+  if (p && !p.db && !opts.expanded) revealSidebarPage(p.id, !!opts.focus);
+  if (p && !opts.focus && !opts.block && !opts.expanded && !matched) returnToPage(p.id);
+  if (p && opts.focus) queueMicrotask(() => {
+    if (p.id === S.pageId && !S.peekId) caret($(".page-title", $("#scroll")), "all");
+  });
+  if (p && opts.block && !matched) requestAnimationFrame(() => {
+    if (S.pageId === p.id) jumpTo(p, opts.block);
+  });
 }
 function expandDB(p, b) {
   if (S.expanded) {
     navigate(p, { block: b.id });
     return;
   }
+  leavePoint();
   if (S.peekId) S.peekId = null;
   S.pageId = p.id;
   S.expanded = b;
@@ -210,8 +276,11 @@ function render(mode = true, target) {
     refreshDatabase(mode.db, mode);
     return;
   }
-  if (trashed(S.doc, page())) S.pageId = currentHome()?.id || null;
+  const mark = mode === "history" ? editorMark(document.activeElement, true) : void 0;
+  if (mode === "history") $("#format")?.replaceChildren();
+  validPageOrParent();
   const p = page();
+  lastPage = p ? { id: p.id, parent: p.parent } : void 0;
   const scroll = $("#scroll");
   const database = mode === "reset" ? databaseBefore(scroll, p?.id, S.expanded?.id, target) : null;
   const current = database && S.context(database.id);
@@ -242,6 +311,7 @@ function render(mode = true, target) {
   if (offsets) for (const el of $$("[data-scroll-key]")) el.scrollLeft = offsets.get(el.dataset.scrollKey) || 0;
   scroll.scrollTop = top;
   followTitle(scroll);
+  if (mark) restoreEditorMark(mark, true);
   if (S.peekId && $("#peek .peek-scroll")) $("#peek .peek-scroll").scrollTop = prev;
   if (mode === "reset") {
     scroll.style.translate = "";
@@ -306,7 +376,7 @@ function keys(e) {
   if (e.target.closest("input,textarea,select,.picker,.bl-prompt")) return;
   if (key === "z" || key === "y") {
     stop(e);
-    undo(e.shiftKey || key === "y");
+    undo(e.shiftKey || key === "y", true);
   }
   if (S.peekId && e.ctrlKey && e.shiftKey && ["k", "j"].includes(key)) {
     stop(e);
@@ -321,6 +391,13 @@ async function start() {
   setupDB();
   setupEditor();
   setupTransfer();
+  $("#scroll").addEventListener("focusout", (e) => {
+    if (e.target.closest(".rich,.page-title")) leavePoint(e.target);
+  });
+  window.addEventListener("bl:end", () => {
+    cancelReturn?.();
+    returnPoints.clear();
+  });
   setupBack(() => history.state?.boundlessBack && !S.peekId && !hasPop() && !isModal(), () => history.back());
   $("#workspace").hidden = false;
   const requested = location.hash.split("?")[0].slice(2);

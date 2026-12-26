@@ -88,8 +88,27 @@ function chooseParent(p){
     change(L('移动页面','Move page'),()=>{movePage(S.doc,p,dest?.id||null)},true,p)
   },canNestInto,true)
 }
-function rename(p){
-  promptText(L('重命名','Rename'),p.title,v=>change(title(p),()=>{p.title=v.trim();if(p.database&&S.doc.dbs[p.blocks[0]?.db])S.doc.dbs[p.blocks[0].db].title=p.title},true,p))
+function rename(p,anchor?:any){
+  const original=p.title||'',name=L('重命名','Rename')
+  function save(v){
+    if(v.trim()===original)return
+    const current=S.doc.pages[p.id]
+    if(!current||trashed(S.doc,current)||current.locked||(S.team&&!S.team.canEdit(current)))return
+    if((current.title||'')!==original)return toast(L('标题已更新，请重新命名','Title changed. Rename again.'))
+    change(title(current),()=>{
+      current.title=v.trim()
+      const db=current.database&&S.doc.dbs[current.blocks[0]?.db]
+      if(db)db.title=current.title
+    },true,current)
+  }
+  if(!anchor)return promptText(name,original,save)
+  const field=input(original,name,null,{autocomplete:'off',onkeydown:e=>{
+    if(e.key==='Enter'){stop(e);dismiss('save')}
+  }})
+  pop(anchor,[pageIcon(p,18),field,ib('check',L('完成','Done'),()=>dismiss('save'))],{
+    cls:'side-rename',width:320,focus:field,select:true,arrows:false,
+    close:reason=>{if(reason==='save'||reason==='outside')save(field.value)}
+  })
 }
 function editedTime(stamp){
   if(!stamp)return ''
@@ -125,7 +144,7 @@ function pageMenu(p,target,short=false){
   fontRow.dataset.search=L('字体','Font')
   const locked=!!p.locked
   const actions=nodes=>nodes.flat(Infinity).filter(n=>n instanceof HTMLElement&&!n.matches('.line'))
-  const renameItems=locked?[]:[item('pen',L('重命名','Rename'),()=>rename(p)),item('smile',L('更换图标','Change icon'),()=>S.emoji(p,r))]
+  const renameItems=locked?[]:[item('pen',L('重命名','Rename'),()=>rename(p,short?(target.closest?.('.side-page')||target.target?.closest?.('.side-page')||r):null)),item('smile',L('更换图标','Change icon'),()=>S.emoji(p,r))]
   const appearance=actions([!short&&!p.database&&!locked?[fontRow,toggle(L('小号文本','Small text'),p.small,v=>change(title(p),()=>p.small=v,true,p),'paragraph'),
       toggle(L('全宽','Full width'),p.full,v=>change(title(p),()=>p.full=v,true,p),'maximize')]:null,!short?renameItems:null])
   const ai=short?[]:actions([S.team?.ai.pageItems(p)])
@@ -350,6 +369,11 @@ function trashView(initialQuery = '', initialKind = 'all'){
   render()
   modal([modalHead(L('回收站','Trash')),div('modal-body stack',div('trash-toolbar',searchBox,filters),list),foot],{width:620})
 }
+export function searchTerm(value){
+  const term=value.trim()
+  const quoted=term.match(/^(?:"(.+)"|“(.+)”)$/)
+  return (quoted?(quoted[1]||quoted[2]).trim():term).toLowerCase()
+}
 function contents(p){
   return pageSearchText(S.doc,p)
 }
@@ -376,6 +400,8 @@ export function search(initial='',opts: any = {}){
   let all: any[]=allowed(), rev=S.rev, edit=S.editSerial, sequence=0, waiting=false, openWhenReady=0
   const box=input(initial,opts.title||L('搜索页面、内容或快捷操作…','Search pages, content or actions…'),draw,{class:'search-box',autocomplete:'off'})
   const results=div('search-results')
+  const askAI=S.team&&!S.team.public&&!opts.pick?
+    btn('bulb','用 AI 查询所选来源',()=>S.team.ai.chat(undefined,{prompt:box.value,search:true}),'item search-ai'):null
   const sort=select([['recent',L('最近访问','Recently visited'),{icon:'history',menuOnly:true}],['edited',L('最后编辑','Last edited'),{icon:'clock',menuOnly:true}],['title',L('按名称','Name'),{icon:'type',menuOnly:true}]],opts.library?'edited':'recent',draw,'search-filter',{label:L('结果排序','Sort results')})
   const kind=select([['all',L('全部','All')],['notes',L('页面','Pages')],['db',L('含数据库','Databases')],['row',L('数据库条目','Database pages')],['fav',L('收藏','Favorites')]].map(([id,name],i)=>[id,name,{icon:['grid','page','table','list','star'][i],menuOnly:true}]),opts.kind||'all',draw,'search-filter',{label:L('内容类型','Content type')})
   const order=new Map(recent().map((p,i)=>[p.id,i]))
@@ -398,7 +424,7 @@ export function search(initial='',opts: any = {}){
   const stale=()=>rev!==S.rev||edit!==S.editSerial
   box.addEventListener('compositionend',()=>draw())
   box.addEventListener('keydown',e=>{
-    if(e.key==='Enter'&&!e.isComposing&&waiting&&!$('.current',results)){
+    if(e.key==='Enter'&&!e.isComposing&&waiting&&!askAI?.classList.contains('current')&&!$('.current',results)){
       stop(e)
       openWhenReady=sequence
     }
@@ -406,20 +432,25 @@ export function search(initial='',opts: any = {}){
   function draw(_value?,event?){
     const id=++sequence
     waiting=false
+    // The AI action sits outside the replaceable result list but shares its
+    // keyboard navigation. A new query must never inherit that action.
+    askAI?.classList.remove('current')
+    $('.current',results)?.classList.remove('current')
     if(event?.isComposing)return
+    results.scrollTop=0
     if(stale()){
       all=allowed()
       rev=S.rev;edit=S.editSerial
       textById.clear()
     }
-    const rawQ=box.value.trim(), q=rawQ.toLowerCase()
+    const rawQ=box.value.trim(), q=searchTerm(rawQ)
     const work=q&&S.team?.searchIndex?.find(q)
     if(!work)return paint(rawQ,q)
     // Keep title hits immediately usable while the worker scans the body.
     waiting=true
     paint(rawQ,q,new Map(),true)
     void work.then(hits=>{
-      if(id!==sequence||!box.isConnected||S.team?.ended||box.value.trim().toLowerCase()!==q)return
+      if(id!==sequence||!box.isConnected||S.team?.ended||searchTerm(box.value)!==q)return
       if(stale())return draw()
       waiting=false
       const active=$('.current',results)?.dataset.hit
@@ -449,7 +480,7 @@ export function search(initial='',opts: any = {}){
     }
     matches.sort((a,b)=>a.score-b.score||(sort.value==='title'?title(a.p).localeCompare(title(b.p),'zh'):sort.value==='recent'?a.index-b.index||b.p.updated-a.p.updated:b.p.updated-a.p.updated))
     const matchedActions=!pending&&q&&quickActions.length?quickActions.filter(a=>(a.name+' '+a.keys).toLowerCase().includes(q)).slice(0,5):[]
-    if(matches.length||!matchedActions.length){
+    if(matches.length){
       results.append(label(q?L('页面','Pages')+' · '+matches.length:sort.options[sort.selectedIndex].text))
     }
     let count=0
@@ -462,7 +493,14 @@ export function search(initial='',opts: any = {}){
         }
         const trail=detail?'':ancestors(S.doc,p.id).slice(0,-1).map(title).join(' / ')
         const row=item(pageIcon(p,20),div('grow',div('truncate result-name',highlightText(title(p),q)),div('truncate result-sub',detail?highlightText(detail,q):(trail||workspaceName(S.doc)))),
-          ()=>{closeModal();if(opts.pick)opts.pick(p);else S.navigate(p)},prettyTime(p.updated),'search-item')
+          e=>{
+            if(!opts.pick&&(e.ctrlKey||e.metaKey)){
+              window.open(pageURL(p),'_blank','noopener')
+              return
+            }
+            closeModal()
+            if(opts.pick)opts.pick(p);else S.navigate(p)
+          },prettyTime(p.updated),'search-item')
         row.dataset.hit=p.id
         if(active===p.id)row.classList.add('current')
         results.append(row)
@@ -482,12 +520,12 @@ export function search(initial='',opts: any = {}){
       results.append(item('plus',L('新建页面「'+rawQ+'」','Create page "'+rawQ+'"'),()=>{closeModal();newNote(null,false,'',rawQ)},L('新页面','New'),'search-create'))
     }
     if(!pending&&!matches.length&&!matchedActions.length&&!opts.root&&!(q&&canCreate&&!opts.pick))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
-    if(!$('.current',results))$('.item',results)?.classList.add('current')
+    if(!askAI?.classList.contains('current')&&!$('.current',results))$('.item',results)?.classList.add('current')
   }
   draw()
   modal([div('search-line',icon('search',22),box,ib('x',L('关闭','Close'),closeModal)),
     div('search-options',kind,sort,grow(),span('meta',headline)),
-    S.team&&!S.team.public&&!opts.pick?btn('bulb','用 AI 查询所选来源',()=>S.team.ai.chat(undefined,{prompt:box.value,search:true}),'item'):null,results,
+    askAI,results,
     div('search-footer',span('',L('↑↓ 选择　↵ 打开　Esc 关闭','↑↓ Select　↵ Open　Esc Close')),grow(),icon('page',15),workspaceName(S.doc))
   ],{cls:'search-modal',width:680,arrows:true,focus:box,title:headline})
 }
@@ -506,6 +544,35 @@ const tabPositions=new Map<string,number>()
 type SideSlot = { page:any, depth:number, parent:string, view?:any }
 let sidebarFrames: Array<(list:any)=>void> = []
 let releaseSidebar: (()=>void)|undefined
+let sidebarTargets: Array<(id:string,list:HTMLElement)=>void> = []
+export function sidebarShift(top:number,bottom:number,height:number){
+  return top<0?top:Math.max(0,bottom-height)
+}
+// Reveal on intentional navigation only. A sync, tab switch or a collapse
+// must not pull the reader away from a different part of the sidebar.
+export function revealSidebarPage(id:string,created=false){
+  if(S.team?.public||small())return
+  const list=$('#sidebar .side-list')
+  if(!list?.clientHeight)return
+  const bounds=list.getBoundingClientRect()
+  const rows=()=>$$('.side-page[data-page="'+CSS.escape(id)+'"]',list)
+  const distance=row=>{
+    const r=row.getBoundingClientRect()
+    return sidebarShift(r.top-bounds.top,r.bottom-bounds.top,list.clientHeight)
+  }
+  const main=row=>!row.closest('[data-section="recent"],[data-section="favorite"]')
+  let found=rows()
+  if(!created&&found.some(row=>!distance(row)))return
+  if(!found.some(main)){
+    for(const reveal of sidebarTargets){
+      reveal(id,list)
+      found=rows()
+      if(found.some(main))break
+    }
+  }
+  const row=found.find(main)||found[0]
+  if(row)list.scrollTop+=distance(row)
+}
 function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
   const index=activeChildIndex
   if(!index||typeof ResizeObserver==='undefined'||key==='recent')return false
@@ -567,6 +634,14 @@ function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
     }finally{activeChildIndex=previous}
   }
   sidebarFrames.push(update)
+  if(tree)sidebarTargets.push((id,list)=>{
+    if(!host.isConnected)return
+    const i=slots.findIndex(slot=>slot.page.id===id&&!slot.view)
+    if(i<0)return
+    const top=host.getBoundingClientRect().top-list.getBoundingClientRect().top+i*height
+    list.scrollTop+=sidebarShift(top,top+height,list.clientHeight)
+    update(list)
+  })
   return true
 }
 export function sidebarRange(total:number,top:number,visible:number,height:number){
@@ -630,6 +705,12 @@ export function appendSidebarPages(box,items,key,renderOne,afterChunk?,tree=fals
     }
   }
   add(Math.max(sidebarWindows.get(scope)||0,SIDEBAR_CHUNK))
+  if(tree&&shown<items.length)sidebarTargets.push(id=>{
+    if(!more.isConnected)return
+    const path=new Set(ancestors(S.doc,id).map(p=>p.id))
+    const at=items.findIndex(p=>path.has(p.id))
+    if(at>=shown)add(at+1-shown)
+  })
   if(shown<items.length&&typeof IntersectionObserver!=='undefined'){
     // Observe only after the list is attached, using that list as the viewport.
     queueMicrotask(()=>{
@@ -661,7 +742,24 @@ function restoreSidebarScroll(list,top,anchor){
   list.scrollTop=top
   if(!anchor?.id)return
   const row=list.querySelector('[data-motion-id="'+CSS.escape(anchor.id)+'"]')
-  if(row)list.scrollTop+=row.getBoundingClientRect().top-list.getBoundingClientRect().top-anchor.offset
+  if(!row)return
+  const target=list.scrollTop+row.getBoundingClientRect().top-list.getBoundingClientRect().top-anchor.offset
+  // The bottom edge can clamp scrollTop before the anchor is restored.
+  // Compensate only for that missing space and release it on scrolling up.
+  const gap=Math.ceil(target+list.clientHeight-list.scrollHeight)
+  if(gap>0){
+    const pad=div('side-tail-space')
+    pad.setAttribute('aria-hidden','true')
+    pad.style.height=gap+'px'
+    list.append(pad)
+    const trim=()=>{
+      const needed=Math.ceil(list.scrollTop+list.clientHeight-list.scrollHeight+pad.offsetHeight)
+      if(needed<=0){list.removeEventListener('scroll',trim);pad.remove()}
+      else if(needed<pad.offsetHeight)pad.style.height=needed+'px'
+    }
+    list.addEventListener('scroll',trim,{passive:true})
+  }
+  list.scrollTop=target
 }
 
 function buildChildIndex(){
@@ -816,6 +914,7 @@ export function renderSidebar(){
   releaseSidebar?.()
   releaseSidebar=undefined
   sidebarFrames=[]
+  sidebarTargets=[]
   if(S.team?.public){root.replaceChildren();delete root.dataset.structKey;return}
   const prevTab=previous?.dataset.tab,prevScroll=previous?.scrollTop||0
   const sectionEvent=toggledSection;toggledSection=null
@@ -928,6 +1027,10 @@ export function topActions(p){
     ib('star',fav(p)?L('取消收藏','Unfavorite'):L('收藏','Favorite'),()=>favorite(p),'favorite-action'+(fav(p)?' fav':''),19),
     ib('more',L('更多操作','Actions'),(e,b)=>pageMenu(p,b),'',19)]
 }
+export function syncWindowTitle(p=page(),chat=!!S.team?.ai.inChatPage()){
+  const next=(chat?'无界 AI':title(p))+' · '+workspaceName(S.doc)
+  if(document.title!==next)document.title=next
+}
 export function renderBar(){
   const p=page()
   const trail=ancestors(S.doc,p?.id)
@@ -950,7 +1053,7 @@ export function renderBar(){
   $('#bar').replaceChildren(...[back,$('#workspace').classList.contains('closed')?toggle:null,crumbs,S.team?.barScope?.(p),grow(),indicator,...topActions(p)].filter(Boolean))
   updateStatus()
   S.team?.paint()
-  document.title=(S.team?.ai.inChatPage()?'无界 AI':title(p))+' · '+workspaceName(S.doc)
+  syncWindowTitle(p)
 }
 function updateStatus(){
   const root=$('.save-indicator')

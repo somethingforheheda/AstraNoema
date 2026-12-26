@@ -1,7 +1,7 @@
 import {S,change,typing,title,page,editing,locationFor,pageURL,locked} from './state.js'
 import {workspaceName,newPage,block,blockTrees,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,children,ancestors,trashed,copyPage,movePage,newView,createDB,col,layouts,sourceBlock,dayKey,plusDays,uid,clone,escapeText,clamp,safeURL,moveTo,colors} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,field,select,toggle,label,item,line,note,checkbox,pageIcon,pop,submenu,closeFlyout,hasPop,dismiss,pos,modal,modalHead,closeModal,confirmAction,promptText,copyText,toast,fail,tip,L,pref,preferences,stop,focusSoon,prettyTime} from './ui.js'
-import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,parseMarkdown,colorList,linkPrompt,setupRich} from './rich.js'
+import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,colorList,linkPrompt,setupRich} from './rich.js'
 import {simpleTable,simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
 import {setupSelection,removeBlocks} from './blocks.js'
@@ -488,8 +488,20 @@ function commandKeys(e,el){
   else return false
   return true
 }
+// Some IMEs and accessibility tools commit an entire line as a single input.
+export function singleHeading(text){
+  const match=typeof text==='string'&&/^(#{1,3})[ \t]+(\S[^\n\r]*)$/.exec(text)
+  return match?{type:'h'+match[1].length,title:match[2]}:null
+}
 function editInput(e,p,b,el){
   const html=cleanHTML(el.innerHTML)
+  const heading=!e.isComposing&&e.inputType==='insertText'&&b.type==='text'&&!b.html&&
+    e.data===el.textContent&&!el.children.length&&singleHeading(e.data)
+  if(heading){
+    change(title(p),()=>{b.type=heading.type;b.html=textHTML(heading.title)},true,p,'','page')
+    focusBlock(p,b)
+    return
+  }
   typing(p,b.id,()=>{
     if(p.notionLayout&&b.type==='text'&&!b.mediaCaption){
       const prior=p.blocks[p.blocks.indexOf(b)-1]
@@ -683,7 +695,13 @@ function pasteBlock(e,p,b,el){
     return
   }
   if(!text.includes('\n')&&!text.includes('\r')){
-    if(html)insertRich(html)
+    // A plain heading copied from a web page often carries an HTML wrapper.
+    // Keep explicit rich formatting, links and code intact.
+    const heading=b.type==='text'&&!el.textContent&&singleHeading(text)
+    if(heading&&(!html||cleanHTML(html)===textHTML(text))){
+      change(title(p),()=>{b.type=heading.type;b.html=inlineMarkdown(heading.title)},true,p,'','page')
+      focusBlock(p,b)
+    }else if(html)insertRich(html)
     else if(!el.textContent&&/^(#{1,3} |[-*] |>\s|```)/.test(text)){
       const entries=parseMarkdown(text)
       if(entries[0])putBlock(p,b,entries[0],{replace:true})

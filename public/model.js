@@ -92,7 +92,7 @@ function col(type = "text", name = types[type][0], width, extra = {}) {
   };
 }
 function newView(layout = "table", name = layouts[layout][0], options = {}) {
-  return { id: uid(), name, layout, filters: [], sorts: [], hidden: [], widths: {}, wrap: {}, calc: {}, ...options };
+  return { id: uid(), name, layout, filters: [], sorts: [], hidden: [], widths: {}, wrap: {}, calc: {}, ...layout === "table" ? { freeze: "title" } : {}, ...options };
 }
 function createDB(doc, page, title = "\u65B0\u6570\u636E\u5E93", columns = [col("title"), col("multi", "\u6807\u7B7E")], views = [newView()]) {
   const db = { id: uid(), page: page.id, title, columns, order: [], seq: 0, templates: [] };

@@ -197,6 +197,85 @@ function caret(el, offset = "end") {
     if (r.bottom > view.bottom - 22) scroller.scrollTop += r.bottom - view.bottom + 65;
   }
 }
+function editableText(root) {
+  const prefix = (node, offset) => {
+    const range = document.createRange();
+    range.setStart(root, 0);
+    range.setEnd(node, offset);
+    const part = range.cloneContents();
+    for (const br of part.querySelectorAll("br")) br.replaceWith("\n");
+    return part.textContent || "";
+  };
+  return { prefix, all: () => prefix(root, root.childNodes.length) };
+}
+function editorMark(el = document.activeElement, withText = false) {
+  if (!el?.matches?.(".rich[contenteditable],.page-title[contenteditable]") || !el.isContentEditable) return;
+  const area = el.closest("[data-doc]");
+  const s = getSelection();
+  if (!area || !s?.rangeCount || !el.contains(s.anchorNode) || !el.contains(s.focusNode)) return;
+  const text = editableText(el);
+  const anchor = text.prefix(s.anchorNode, s.anchorOffset).length;
+  const block2 = el.closest("[data-bid]");
+  return {
+    page: area.dataset.doc,
+    bid: block2?.dataset.bid || "",
+    peek: !!el.closest("#peek"),
+    previous: block2?.previousElementSibling?.dataset.bid,
+    next: block2?.nextElementSibling?.dataset.bid,
+    anchor,
+    focus: s.isCollapsed ? anchor : text.prefix(s.focusNode, s.focusOffset).length,
+    text: withText ? text.all() : void 0
+  };
+}
+function shiftedPoint(before, after, point) {
+  if (before == null || before === after) return Math.min(point, after.length);
+  let left = 0, right = 0;
+  while (left < before.length && left < after.length && before[left] === after[left]) left++;
+  while (right < before.length - left && right < after.length - left && before[before.length - 1 - right] === after[after.length - 1 - right]) right++;
+  if (point < left) return point;
+  if (point >= before.length - right) return after.length - (before.length - point);
+  return left;
+}
+function textPoint(root, at) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType === 3) {
+      const value = node.textContent || "";
+      if (at <= value.length) {
+        if (at > 0 && /[\uD800-\uDBFF]/.test(value[at - 1]) && /[\uDC00-\uDFFF]/.test(value[at])) at--;
+        return [node, at];
+      }
+      at -= value.length;
+    } else if (node.nodeName === "BR") {
+      if (at === 0) return [node.parentNode, Array.prototype.indexOf.call(node.parentNode.childNodes, node)];
+      at--;
+    }
+  }
+  return [root, root.childNodes.length];
+}
+function restoreEditorMark(mark, historyEdit = false) {
+  if (!mark || mark.page !== (mark.peek ? S.peekId : S.pageId) || isDetachedEditor()) return;
+  const area = $(mark.peek ? "#peek [data-doc]" : "#scroll [data-doc]");
+  if (area?.dataset.doc !== mark.page) return;
+  const find = (bid) => bid && $('[data-bid="' + CSS.escape(bid) + '"] .rich', area);
+  const el = mark.bid ? find(mark.bid) : $(".page-title", area);
+  if (!el && historyEdit) {
+    const prior = find(mark.previous), nearby = prior || find(mark.next);
+    if (nearby?.isContentEditable) caret(nearby, prior ? "end" : 0);
+    return;
+  }
+  if (!el?.isContentEditable || el.closest('[hidden],[inert],[aria-hidden="true"]')) return;
+  const after = editableText(el).all();
+  const point = (n) => textPoint(el, shiftedPoint(mark.text, after, n));
+  const [start, a] = point(mark.anchor), [end, b] = point(mark.focus);
+  el.focus({ preventScroll: true });
+  const sel = getSelection();
+  if (!sel) return;
+  sel.setBaseAndExtent(start, a, end, b);
+}
+function isDetachedEditor() {
+  return $("#dialog")?.firstElementChild || $("#pop")?.firstElementChild || S.team?.ai?.inChatPage?.() || document.activeElement?.closest(".bl-pane,.bl-inline-writer,.bl-prompt,textarea,input,select");
+}
 function splitAt(el) {
   const s = getSelection();
   const toHTML = (r2) => {
@@ -467,4 +546,4 @@ function setupRich() {
     }
   });
 }
-export {caret, cleanHTML, colorList, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreRange, saveRange, setupRich, splitAt, textHTML, wrapRange}
+export {caret, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, wrapRange}

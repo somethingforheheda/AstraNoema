@@ -84,7 +84,9 @@ textarea.input{resize:vertical}
 .side-mode{margin:12px 11px 10px;display:flex;align-items:center;gap:4px}
 .side-mode .btn{height:32px;border-radius:8px;padding:0 8px;gap:8px;color:var(--fg);font-weight:600;background:var(--hover)}
 .side-mode .icon-btn{height:32px;width:30px}
-.side-list{flex:1;overflow:hidden auto;scrollbar-width:thin;padding:0 8px 36px;overscroll-behavior:contain;scrollbar-color:transparent transparent}
+.side-rename{display:flex;align-items:center;gap:6px;padding-inline:8px}
+.side-rename .input{flex:1;min-width:0}
+.side-list{flex:1;overflow:hidden auto;overflow-anchor:none;scrollbar-width:thin;padding:0 8px 36px;overscroll-behavior:contain;scrollbar-color:transparent transparent}
 .side-list:hover{scrollbar-color:var(--border2) transparent}
 .nav-btn,.side-page{height:31px;line-height:1.25;display:flex;justify-content:flex-start;width:100%;min-width:0;padding:0 9px;gap:10px;font-weight:480;border-radius:6px;position:relative}
 .side-page{cursor:pointer;align-items:center;padding-right:5px;gap:7px}

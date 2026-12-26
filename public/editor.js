@@ -2,7 +2,7 @@
 import {S, change, typing, title, editing, locationFor, pageURL} from './state.js'
 import {workspaceName, newPage, block, blockTrees, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, ancestors, trashed, copyPage, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, clamp, safeURL, colors} from './model.js'
 import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, submenu, closeFlyout, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, copyText, toast, tip, L, pref, preferences, stop, prettyTime} from './ui.js'
-import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, parseMarkdown, colorList, linkPrompt, setupRich} from './rich.js'
+import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, colorList, linkPrompt, setupRich} from './rich.js'
 import {simpleTable, simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
 import {setupSelection, removeBlocks} from './blocks.js'
@@ -549,8 +549,21 @@ function commandKeys(e, el) {
   } else return false;
   return true;
 }
+function singleHeading(text) {
+  const match = typeof text === "string" && /^(#{1,3})[ \t]+(\S[^\n\r]*)$/.exec(text);
+  return match ? { type: "h" + match[1].length, title: match[2] } : null;
+}
 function editInput(e, p, b, el) {
   const html = cleanHTML(el.innerHTML);
+  const heading = !e.isComposing && e.inputType === "insertText" && b.type === "text" && !b.html && e.data === el.textContent && !el.children.length && singleHeading(e.data);
+  if (heading) {
+    change(title(p), () => {
+      b.type = heading.type;
+      b.html = textHTML(heading.title);
+    }, true, p, "", "page");
+    focusBlock(p, b);
+    return;
+  }
   typing(p, b.id, () => {
     if (p.notionLayout && b.type === "text" && !b.mediaCaption) {
       const prior = p.blocks[p.blocks.indexOf(b) - 1];
@@ -826,7 +839,14 @@ function pasteBlock(e, p, b, el) {
     return;
   }
   if (!text.includes("\n") && !text.includes("\r")) {
-    if (html) insertRich(html);
+    const heading = b.type === "text" && !el.textContent && singleHeading(text);
+    if (heading && (!html || cleanHTML(html) === textHTML(text))) {
+      change(title(p), () => {
+        b.type = heading.type;
+        b.html = inlineMarkdown(heading.title);
+      }, true, p, "", "page");
+      focusBlock(p, b);
+    } else if (html) insertRich(html);
     else if (!el.textContent && /^(#{1,3} |[-*] |>\s|```)/.test(text)) {
       const entries = parseMarkdown(text);
       if (entries[0]) putBlock(p, b, entries[0], { replace: true });
@@ -1419,4 +1439,4 @@ function setupEditor() {
     insertMedia(p, p.blocks.length - 1, [...e.clipboardData.files]);
   });
 }
-export {chartTypeForQuery, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, renderBlocks, setupEditor}
+export {chartTypeForQuery, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, renderBlocks, setupEditor, singleHeading}

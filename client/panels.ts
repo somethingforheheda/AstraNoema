@@ -477,7 +477,9 @@ export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>,
     handle.setAttribute('aria-label', '调整 ' + label)
     handle.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical')
     handle.setAttribute('aria-keyshortcuts', `${grow} ${shrink} Home End Enter`)
-    handle.dataset.tip = '拖动调整' + label + '，双击恢复默认'
+    const hint = (vertical ? '上下' : '左右') + '方向键微调，按住 Shift 加快，回车或双击恢复默认'
+    handle.dataset.tip = '拖动调整' + label + '\n' + hint
+    handle.setAttribute('aria-description', hint)
     pane.append(handle)
     return {
       handle,
@@ -543,11 +545,14 @@ export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>,
   }
   function commit(axis: Axis, size?: number) {
     if (drag) return
-    changePane(pane, () => {
-      if (size == null) delete prefs[axis.key()]
-      else prefs[axis.key()] = clampSize(size, axis.bounds())
-      measure()
-    })
+    // The view-mode transition hides the separator and drops keyboard focus.
+    // Resize in place so a held arrow key can keep targeting the same handle.
+    const restore = readingPosition(pane)
+    endPanelMotion(pane)
+    if (size == null) delete prefs[axis.key()]
+    else prefs[axis.key()] = clampSize(size, axis.bounds())
+    measure()
+    restore?.()
     save()
   }
   function finish(keep: boolean) {
@@ -586,6 +591,7 @@ export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>,
       e.preventDefault()
       e.stopPropagation()
       endPanelMotion(pane)
+      handle.focus({ preventScroll: true })
       const size = axis.size()
       const events = new AbortController()
       drag = {
@@ -633,14 +639,15 @@ export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>,
       commit(axis)
     })
     handle.addEventListener('keydown', (e) => {
-      if (e.altKey || e.ctrlKey || e.metaKey) return
+      if (drag || handle.hidden || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
       const step = e.shiftKey ? 60 : 16
-      switch (e.key) {
+      const current = parseFloat(pane.style.getPropertyValue(axis.property)) || axis.size()
+      switch (e.key && e.key !== 'Unidentified' ? e.key : e.code) {
         case axis.grow:
-          commit(axis, axis.size() + step)
+          commit(axis, current + step)
           break
         case axis.shrink:
-          commit(axis, axis.size() - step)
+          commit(axis, current - step)
           break
         case 'Home':
           commit(axis, axis.bounds().min)

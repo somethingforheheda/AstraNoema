@@ -545,12 +545,17 @@ export class Sync {
   canUndo(redo: boolean) {
     return !!(redo ? this.redoStack : this.undoStack).length
   }
-  undo(redo = false) {
+  undo(redo = false, keyboard = false) {
     if (this.paused) return
     dismiss()
     const stack = redo ? this.redoStack : this.undoStack
     const e = stack.at(-1)
     if (!e) return
+    // Inside a new child there is nothing local to undo yet. Its creation
+    // remains on the parent's stack, available when the user returns there.
+    const before = e.a.pages?.[S.pageId]
+    if (keyboard && !redo && !S.peekId && S.doc.pages[S.pageId]?.parent &&
+        (before === null || (before?.trash && !e.b.pages?.[S.pageId]?.trash))) return
     if (!e.ids) this.materializeBase()
     const current = e.ids ? selectedPages(S.doc, e.ids) : S.doc
     const expected = clone(current),
@@ -601,7 +606,7 @@ export class Sync {
       e.group = ''
       this.noteWrite(e.ids)
       this.schedule(redo ? '重做' : '撤销')
-      S.render()
+      S.render('history')
     } catch (err) {
       fail(err)
     }

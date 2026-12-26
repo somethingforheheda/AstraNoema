@@ -1141,8 +1141,7 @@ function columnMenu(ctx, c, target) {
     item("filter", L("\u7B5B\u9009", "Filter"), () => S.filters(ctx, r, c)),
     submenu("sort", L("\u6392\u5E8F", "Sort"), sorting),
     c.type !== "file" ? submenu("group", L("\u7FA4\u7EC4", "Group"), group) : null,
-    submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(ctx, c)),
-    item("pin", v.freeze === c.id ? L("\u53D6\u6D88\u51BB\u7ED3", "Unfreeze") : L("\u51BB\u7ED3\u81F3\u6B64\u5217", "Freeze up to here"), () => viewChange(ctx, () => v.freeze = v.freeze === c.id ? "" : c.id)),
+    v.layout !== "table" ? submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(ctx, c)) : null,
     !primary ? item("eye", L("\u9690\u85CF", "Hide"), () => viewChange(ctx, () => {
       if (!v.hidden.includes(c.id)) v.hidden.push(c.id);
     })) : null,
@@ -1153,6 +1152,11 @@ function columnMenu(ctx, c, target) {
     head,
     desc,
     choose,
+    !ctx.detail && !locked && v.layout === "table" ? [
+      item("pin", v.freeze === c.id ? L("\u53D6\u6D88\u51BB\u7ED3", "Unfreeze") : L("\u51BB\u7ED3\u81F3\u6B64\u5217", "Freeze up to here"), () => viewChange(ctx, () => v.freeze = v.freeze === c.id ? "" : c.id)),
+      submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(ctx, c)),
+      line()
+    ] : null,
     primary && !locked && !ctx.detail ? toggle(L("\u663E\u793A\u9875\u9762\u56FE\u6807", "Show page icon"), v.showPageIcon !== false, (on) => {
       dismiss();
       viewChange(ctx, () => v.showPageIcon = on);

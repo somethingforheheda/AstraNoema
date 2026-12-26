@@ -150,7 +150,8 @@ function refreshResults(ctx){
   S.limits[ctx.b.id]=100
   S.rows.delete(ctx.b.id)
   if(S.cell?.block===ctx.b.id)S.cell=null
-  showRules(ctx,true)
+  const state=filterState(filteredView(ctx))
+  showRules(ctx,!!(state.filters.length||state.sorts.length||ctx.v.showRules||ctx.personalFilters))
   S.redrawRows(ctx)
 }
 function applyRules(ctx,next){

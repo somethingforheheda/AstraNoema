@@ -24,6 +24,7 @@ import { chat, historyChat, chatPage, inChatPage, leaveChatPage, backToNote,
   agents, embed, agentChat, agentEditor, meeting, voice, warmChat } from './features'
 import {
   selection,
+  currentTextSelection,
   closeInlineWriter,
   multi,
   slash,
@@ -450,17 +451,27 @@ function onVisit(p?: Page) {
 }
 function ready() {
   void primeSettings().catch(fail)
+  const openFromPage = () => {
+    const sel = currentTextSelection()
+    document.querySelector('#format')?.replaceChildren()
+    void chat(sel)
+  }
   const floating = btn(
     'boundlessAI',
     null,
     () => {
       if (document.querySelector('[data-pane="chat"]')) hide()
-      else void chat()
+      else openFromPage()
     },
     'bl-floating-ai',
     '与 AI 对话',
     36,
   )
+  // Keep the live selection through click without keeping a second copy
+  // of the user's text when a drag or pointer cancellation aborts the click.
+  floating.addEventListener('pointerdown', (event: PointerEvent) => {
+    if (event.button === 0 && window.getSelection()?.isCollapsed === false) event.preventDefault()
+  })
   floating.addEventListener('pointerenter', warmChat, { once: true })
   floating.addEventListener('focus', warmChat, { once: true })
   floating.setAttribute('aria-label', '与 AI 对话')
@@ -473,7 +484,7 @@ function ready() {
         stop(e)
         const field = document.querySelector<HTMLElement>('.bl-pane:not(.bl-reading-link) .bl-prompt')
         if (field) field.focus()
-        else void chat()
+        else openFromPage()
         return
       }
       if (e.key === 'Escape' && !document.querySelector('#dialog>* ,#pop>*')) {

@@ -100,11 +100,36 @@ function chooseParent(p) {
     }, true, p);
   }, canNestInto, true);
 }
-function rename(p) {
-  promptText(L("\u91CD\u547D\u540D", "Rename"), p.title, (v) => change(title(p), () => {
-    p.title = v.trim();
-    if (p.database && S.doc.dbs[p.blocks[0]?.db]) S.doc.dbs[p.blocks[0].db].title = p.title;
-  }, true, p));
+function rename(p, anchor) {
+  const original = p.title || "", name = L("\u91CD\u547D\u540D", "Rename");
+  function save(v) {
+    if (v.trim() === original) return;
+    const current = S.doc.pages[p.id];
+    if (!current || trashed(S.doc, current) || current.locked || S.team && !S.team.canEdit(current)) return;
+    if ((current.title || "") !== original) return toast(L("\u6807\u9898\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u547D\u540D", "Title changed. Rename again."));
+    change(title(current), () => {
+      current.title = v.trim();
+      const db = current.database && S.doc.dbs[current.blocks[0]?.db];
+      if (db) db.title = current.title;
+    }, true, current);
+  }
+  if (!anchor) return promptText(name, original, save);
+  const field2 = input(original, name, null, { autocomplete: "off", onkeydown: (e) => {
+    if (e.key === "Enter") {
+      stop(e);
+      dismiss("save");
+    }
+  } });
+  pop(anchor, [pageIcon(p, 18), field2, ib("check", L("\u5B8C\u6210", "Done"), () => dismiss("save"))], {
+    cls: "side-rename",
+    width: 320,
+    focus: field2,
+    select: true,
+    arrows: false,
+    close: (reason) => {
+      if (reason === "save" || reason === "outside") save(field2.value);
+    }
+  });
 }
 function editedTime(stamp) {
   if (!stamp) return "";
@@ -147,7 +172,7 @@ function pageMenu(p, target, short = false) {
   fontRow.dataset.search = L("\u5B57\u4F53", "Font");
   const locked = !!p.locked;
   const actions = (nodes) => nodes.flat(Infinity).filter((n) => n instanceof HTMLElement && !n.matches(".line"));
-  const renameItems = locked ? [] : [item("pen", L("\u91CD\u547D\u540D", "Rename"), () => rename(p)), item("smile", L("\u66F4\u6362\u56FE\u6807", "Change icon"), () => S.emoji(p, r))];
+  const renameItems = locked ? [] : [item("pen", L("\u91CD\u547D\u540D", "Rename"), () => rename(p, short ? target.closest?.(".side-page") || target.target?.closest?.(".side-page") || r : null)), item("smile", L("\u66F4\u6362\u56FE\u6807", "Change icon"), () => S.emoji(p, r))];
   const appearance = actions([!short && !p.database && !locked ? [
     fontRow,
     toggle(L("\u5C0F\u53F7\u6587\u672C", "Small text"), p.small, (v) => change(title(p), () => p.small = v, true, p), "paragraph"),
@@ -458,6 +483,11 @@ function trashView(initialQuery = "", initialKind = "all") {
   render();
   modal([modalHead(L("\u56DE\u6536\u7AD9", "Trash")), div("modal-body stack", div("trash-toolbar", searchBox, filters), list), foot], { width: 620 });
 }
+function searchTerm(value) {
+  const term = value.trim();
+  const quoted = term.match(/^(?:"(.+)"|“(.+)”)$/);
+  return (quoted ? (quoted[1] || quoted[2]).trim() : term).toLowerCase();
+}
 function contents(p) {
   return pageSearchText(S.doc, p);
 }
@@ -484,6 +514,7 @@ function search(initial = "", opts = {}) {
   let all = allowed(), rev = S.rev, edit = S.editSerial, sequence = 0, waiting = false, openWhenReady = 0;
   const box = input(initial, opts.title || L("\u641C\u7D22\u9875\u9762\u3001\u5185\u5BB9\u6216\u5FEB\u6377\u64CD\u4F5C\u2026", "Search pages, content or actions\u2026"), draw, { class: "search-box", autocomplete: "off" });
   const results = div("search-results");
+  const askAI = S.team && !S.team.public && !opts.pick ? btn("bulb", "\u7528 AI \u67E5\u8BE2\u6240\u9009\u6765\u6E90", () => S.team.ai.chat(void 0, { prompt: box.value, search: true }), "item search-ai") : null;
   const sort = select([["recent", L("\u6700\u8FD1\u8BBF\u95EE", "Recently visited"), { icon: "history", menuOnly: true }], ["edited", L("\u6700\u540E\u7F16\u8F91", "Last edited"), { icon: "clock", menuOnly: true }], ["title", L("\u6309\u540D\u79F0", "Name"), { icon: "type", menuOnly: true }]], opts.library ? "edited" : "recent", draw, "search-filter", { label: L("\u7ED3\u679C\u6392\u5E8F", "Sort results") });
   const kind = select([["all", L("\u5168\u90E8", "All")], ["notes", L("\u9875\u9762", "Pages")], ["db", L("\u542B\u6570\u636E\u5E93", "Databases")], ["row", L("\u6570\u636E\u5E93\u6761\u76EE", "Database pages")], ["fav", L("\u6536\u85CF", "Favorites")]].map(([id, name], i) => [id, name, { icon: ["grid", "page", "table", "list", "star"][i], menuOnly: true }]), opts.kind || "all", draw, "search-filter", { label: L("\u5185\u5BB9\u7C7B\u578B", "Content type") });
   const order = new Map(recent().map((p, i) => [p.id, i]));
@@ -509,7 +540,7 @@ function search(initial = "", opts = {}) {
   const stale = () => rev !== S.rev || edit !== S.editSerial;
   box.addEventListener("compositionend", () => draw());
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing && waiting && !$(".current", results)) {
+    if (e.key === "Enter" && !e.isComposing && waiting && !askAI?.classList.contains("current") && !$(".current", results)) {
       stop(e);
       openWhenReady = sequence;
     }
@@ -517,20 +548,23 @@ function search(initial = "", opts = {}) {
   function draw(_value, event) {
     const id = ++sequence;
     waiting = false;
+    askAI?.classList.remove("current");
+    $(".current", results)?.classList.remove("current");
     if (event?.isComposing) return;
+    results.scrollTop = 0;
     if (stale()) {
       all = allowed();
       rev = S.rev;
       edit = S.editSerial;
       textById.clear();
     }
-    const rawQ = box.value.trim(), q = rawQ.toLowerCase();
+    const rawQ = box.value.trim(), q = searchTerm(rawQ);
     const work = q && S.team?.searchIndex?.find(q);
     if (!work) return paint(rawQ, q);
     waiting = true;
     paint(rawQ, q, /* @__PURE__ */ new Map(), true);
     void work.then((hits) => {
-      if (id !== sequence || !box.isConnected || S.team?.ended || box.value.trim().toLowerCase() !== q) return;
+      if (id !== sequence || !box.isConnected || S.team?.ended || searchTerm(box.value) !== q) return;
       if (stale()) return draw();
       waiting = false;
       const active = $(".current", results)?.dataset.hit;
@@ -563,7 +597,7 @@ function search(initial = "", opts = {}) {
     }
     matches.sort((a, b) => a.score - b.score || (sort.value === "title" ? title(a.p).localeCompare(title(b.p), "zh") : sort.value === "recent" ? a.index - b.index || b.p.updated - a.p.updated : b.p.updated - a.p.updated));
     const matchedActions = !pending && q && quickActions.length ? quickActions.filter((a) => (a.name + " " + a.keys).toLowerCase().includes(q)).slice(0, 5) : [];
-    if (matches.length || !matchedActions.length) {
+    if (matches.length) {
       results.append(label(q ? L("\u9875\u9762", "Pages") + " \xB7 " + matches.length : sort.options[sort.selectedIndex].text));
     }
     let count = 0;
@@ -578,7 +612,11 @@ function search(initial = "", opts = {}) {
         const row = item(
           pageIcon(p, 20),
           div("grow", div("truncate result-name", highlightText(title(p), q)), div("truncate result-sub", detail ? highlightText(detail, q) : trail || workspaceName(S.doc))),
-          () => {
+          (e) => {
+            if (!opts.pick && (e.ctrlKey || e.metaKey)) {
+              window.open(pageURL(p), "_blank", "noopener");
+              return;
+            }
             closeModal();
             if (opts.pick) opts.pick(p);
             else S.navigate(p);
@@ -614,13 +652,13 @@ function search(initial = "", opts = {}) {
       }, L("\u65B0\u9875\u9762", "New"), "search-create"));
     }
     if (!pending && !matches.length && !matchedActions.length && !opts.root && !(q && canCreate && !opts.pick)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
-    if (!$(".current", results)) $(".item", results)?.classList.add("current");
+    if (!askAI?.classList.contains("current") && !$(".current", results)) $(".item", results)?.classList.add("current");
   }
   draw();
   modal([
     div("search-line", icon("search", 22), box, ib("x", L("\u5173\u95ED", "Close"), closeModal)),
     div("search-options", kind, sort, grow(), span("meta", headline)),
-    S.team && !S.team.public && !opts.pick ? btn("bulb", "\u7528 AI \u67E5\u8BE2\u6240\u9009\u6765\u6E90", () => S.team.ai.chat(void 0, { prompt: box.value, search: true }), "item") : null,
+    askAI,
     results,
     div("search-footer", span("", L("\u2191\u2193 \u9009\u62E9\u3000\u21B5 \u6253\u5F00\u3000Esc \u5173\u95ED", "\u2191\u2193 Select\u3000\u21B5 Open\u3000Esc Close")), grow(), icon("page", 15), workspaceName(S.doc))
   ], { cls: "search-modal", width: 680, arrows: true, focus: box, title: headline });
@@ -634,6 +672,33 @@ const observers = /* @__PURE__ */ new Set();
 const tabPositions = /* @__PURE__ */ new Map();
 let sidebarFrames = [];
 let releaseSidebar;
+let sidebarTargets = [];
+function sidebarShift(top, bottom, height) {
+  return top < 0 ? top : Math.max(0, bottom - height);
+}
+function revealSidebarPage(id, created = false) {
+  if (S.team?.public || small()) return;
+  const list = $("#sidebar .side-list");
+  if (!list?.clientHeight) return;
+  const bounds = list.getBoundingClientRect();
+  const rows = () => $$('.side-page[data-page="' + CSS.escape(id) + '"]', list);
+  const distance = (row2) => {
+    const r = row2.getBoundingClientRect();
+    return sidebarShift(r.top - bounds.top, r.bottom - bounds.top, list.clientHeight);
+  };
+  const main = (row2) => !row2.closest('[data-section="recent"],[data-section="favorite"]');
+  let found = rows();
+  if (!created && found.some((row2) => !distance(row2))) return;
+  if (!found.some(main)) {
+    for (const reveal2 of sidebarTargets) {
+      reveal2(id, list);
+      found = rows();
+      if (found.some(main)) break;
+    }
+  }
+  const row = found.find(main) || found[0];
+  if (row) list.scrollTop += distance(row);
+}
 function virtualSidebar(box, items, key, renderOne, afterChunk, tree) {
   const index = activeChildIndex;
   if (!index || typeof ResizeObserver === "undefined" || key === "recent") return false;
@@ -698,6 +763,14 @@ function virtualSidebar(box, items, key, renderOne, afterChunk, tree) {
     }
   }
   sidebarFrames.push(update);
+  if (tree) sidebarTargets.push((id, list) => {
+    if (!host.isConnected) return;
+    const i = slots.findIndex((slot) => slot.page.id === id && !slot.view);
+    if (i < 0) return;
+    const top = host.getBoundingClientRect().top - list.getBoundingClientRect().top + i * height;
+    list.scrollTop += sidebarShift(top, top + height, list.clientHeight);
+    update(list);
+  });
   return true;
 }
 function sidebarRange(total, top, visible, height) {
@@ -761,6 +834,12 @@ function appendSidebarPages(box, items, key, renderOne, afterChunk, tree = false
     }
   }
   add(Math.max(sidebarWindows.get(scope) || 0, SIDEBAR_CHUNK));
+  if (tree && shown < items.length) sidebarTargets.push((id) => {
+    if (!more.isConnected) return;
+    const path = new Set(ancestors(S.doc, id).map((p) => p.id));
+    const at = items.findIndex((p) => path.has(p.id));
+    if (at >= shown) add(at + 1 - shown);
+  });
   if (shown < items.length && typeof IntersectionObserver !== "undefined") {
     queueMicrotask(() => {
       if (!more.isConnected) return;
@@ -790,7 +869,24 @@ function restoreSidebarScroll(list, top, anchor) {
   list.scrollTop = top;
   if (!anchor?.id) return;
   const row = list.querySelector('[data-motion-id="' + CSS.escape(anchor.id) + '"]');
-  if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.offset;
+  if (!row) return;
+  const target = list.scrollTop + row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.offset;
+  const gap = Math.ceil(target + list.clientHeight - list.scrollHeight);
+  if (gap > 0) {
+    const pad = div("side-tail-space");
+    pad.setAttribute("aria-hidden", "true");
+    pad.style.height = gap + "px";
+    list.append(pad);
+    const trim = () => {
+      const needed = Math.ceil(list.scrollTop + list.clientHeight - list.scrollHeight + pad.offsetHeight);
+      if (needed <= 0) {
+        list.removeEventListener("scroll", trim);
+        pad.remove();
+      } else if (needed < pad.offsetHeight) pad.style.height = needed + "px";
+    };
+    list.addEventListener("scroll", trim, { passive: true });
+  }
+  list.scrollTop = target;
 }
 function buildChildIndex() {
   const map = /* @__PURE__ */ new Map();
@@ -987,6 +1083,7 @@ function renderSidebar() {
   releaseSidebar?.();
   releaseSidebar = void 0;
   sidebarFrames = [];
+  sidebarTargets = [];
   if (S.team?.public) {
     root.replaceChildren();
     delete root.dataset.structKey;
@@ -1119,6 +1216,10 @@ function topActions(p) {
     ib("more", L("\u66F4\u591A\u64CD\u4F5C", "Actions"), (e, b) => pageMenu(p, b), "", 19)
   ];
 }
+function syncWindowTitle(p = page(), chat = !!S.team?.ai.inChatPage()) {
+  const next = (chat ? "\u65E0\u754C AI" : title(p)) + " \xB7 " + workspaceName(S.doc);
+  if (document.title !== next) document.title = next;
+}
 function renderBar() {
   const p = page();
   const trail = ancestors(S.doc, p?.id);
@@ -1146,7 +1247,7 @@ function renderBar() {
   $("#bar").replaceChildren(...[back, $("#workspace").classList.contains("closed") ? toggle2 : null, crumbs, S.team?.barScope?.(p), grow(), indicator, ...topActions(p)].filter(Boolean));
   updateStatus();
   S.team?.paint();
-  document.title = (S.team?.ai.inChatPage() ? "\u65E0\u754C AI" : title(p)) + " \xB7 " + workspaceName(S.doc);
+  syncWindowTitle(p);
 }
 function updateStatus() {
   const root = $(".save-indicator");
@@ -1190,4 +1291,4 @@ function setupNav() {
   document.addEventListener("ink:status", updateStatus);
   matchMedia("(max-width:760px)").addEventListener("change", () => sidebarClosed(small() || pref.collapsed, true));
 }
-export {appendSidebarPages, markSectionToggle, recordVisit, renderBar, renderSidebar, search, setupNav, sidebarClosed, sidebarRange, sidebarStructureKey, syncSidebarActive, topActions, trash}
+export {appendSidebarPages, markSectionToggle, recordVisit, renderBar, renderSidebar, revealSidebarPage, search, searchTerm, setupNav, sidebarClosed, sidebarRange, sidebarShift, sidebarStructureKey, syncSidebarActive, syncWindowTitle, topActions, trash}

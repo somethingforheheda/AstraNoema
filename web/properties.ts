@@ -846,13 +846,17 @@ export function columnMenu(ctx,c,target){
     line(),item('filter',L('筛选','Filter'),()=>S.filters(ctx,r,c)),
     submenu('sort',L('排序','Sort'),sorting),
     c.type!=='file'?submenu('group',L('群组','Group'),group):null,
-    submenu('sigma',L('计算','Calculate'),()=>calcOptions(ctx,c)),
-    item('pin',v.freeze===c.id?L('取消冻结','Unfreeze'):L('冻结至此列','Freeze up to here'),()=>viewChange(ctx,()=>v.freeze=v.freeze===c.id?'':c.id)),
+    v.layout!=='table'?submenu('sigma',L('计算','Calculate'),()=>calcOptions(ctx,c)):null,
     !primary?item('eye',L('隐藏','Hide'),()=>viewChange(ctx,()=>{if(!v.hidden.includes(c.id))v.hidden.push(c.id)})):null,
     v.hidden?.length?item('eye',L('恢复已隐藏的列 ('+v.hidden.length+')','Restore hidden ('+v.hidden.length+')'),()=>viewChange(ctx,()=>v.hidden=[])):null,
     item('wrap',L('内容换行显示','Wrap content'),()=>viewChange(ctx,()=>v.wrap[c.id]=!(v.wrap[c.id]??v.wrapAll)),checked(v.wrap[c.id]??v.wrapAll))
   ]
   const box=pop(r,[head,desc,choose,
+    !ctx.detail&&!locked&&v.layout==='table'?[
+      item('pin',v.freeze===c.id?L('取消冻结','Unfreeze'):L('冻结至此列','Freeze up to here'),()=>viewChange(ctx,()=>v.freeze=v.freeze===c.id?'':c.id)),
+      submenu('sigma',L('计算','Calculate'),()=>calcOptions(ctx,c)),
+      line()
+    ]:null,
     primary&&!locked&&!ctx.detail?toggle(L('显示页面图标','Show page icon'),v.showPageIcon!==false,on=>{
       dismiss()
       viewChange(ctx,()=>v.showPageIcon=on)

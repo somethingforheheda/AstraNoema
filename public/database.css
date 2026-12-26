@@ -448,7 +448,7 @@
 
 /* V3 Bidirectional Virtualized Table Engine */
 .db-canvas:has(>.db-vscroll){overflow:visible;margin-left:0;padding-left:0;width:calc(100% + var(--overshoot,0px))}
-.db-vscroll{position:relative;overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;border-radius:4px}
+.db-vscroll{position:relative;overflow:auto;scrollbar-color:color-mix(in srgb,var(--muted) 35%,transparent) transparent;overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;border-radius:4px}
 @media screen and (min-width:681px){
   .b-database .db-canvas:has(>.db-vscroll:not(.full-vscroll) .row-tools){
     --table-bleed:min(70px,max(0px,50cqw - 50%));
@@ -485,7 +485,13 @@
 .db-vscroll.natural-vscroll{overflow-x:auto;overflow-y:visible}
 .db-vgrid{width:max-content;min-width:100%;position:relative}
 .db-vhead{position:sticky;top:0;z-index:8;display:flex;align-items:stretch;height:36px;background:var(--bg);border-bottom:1px solid var(--border);box-sizing:border-box}
+.db-vhead>.db-tail{justify-content:center;padding:0 4px;gap:2px}
+.db-vhead>.db-tail .icon-btn{width:30px;min-width:0;height:30px}
+.db-vhead .head-name>.i-pin{margin-left:auto;opacity:.65}
 .db-vbody{position:relative;min-height:36px}
+.db-guide{display:flex;align-items:stretch;justify-content:flex-start;width:100%;border-radius:0;cursor:text}
+.db-guide>.db-vcell{border-bottom:1px solid var(--border);border-right:1px solid var(--border)}
+.db-guide:hover>.db-vcell{background:color-mix(in srgb,var(--muted) 5%,var(--bg))}
 .db-vitem{position:absolute;top:0;left:0;right:0;will-change:transform}
 .db-vrow{display:flex;align-items:stretch;border-bottom:1px solid var(--border);background:var(--row-color,var(--bg));box-sizing:border-box}
 .db-vsummary{display:flex;align-items:stretch;height:34px;border-top:1px solid var(--border);background:var(--bg);user-select:none}
@@ -496,10 +502,12 @@
 .db-vfooter{position:relative}
 .db-vfooter.hover-calc{height:30px;border-top-color:transparent;opacity:0;transition:opacity .14s ease}
 .db-vgrid:hover .db-vfooter.hover-calc,.db-vfooter.hover-calc:focus-within{opacity:1}
-.calc-cell.calc-empty{justify-content:flex-end;opacity:0;transition:opacity .12s ease}
-.calc-cell.calc-empty:hover,.calc-cell.calc-empty:focus-visible{opacity:1;color:var(--fg)}
-.agg-prompt{font-size:12px;color:var(--muted);white-space:nowrap}
-.db-vfooter.has-calc{position:sticky;bottom:0;z-index:7;border-top-color:var(--border2);box-shadow:0 -3px 8px #00000005}
+.calc-cell.calc-empty{justify-content:flex-end}
+.agg-prompt{display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--muted);white-space:nowrap;opacity:0;transition:opacity .12s ease}
+.db-vfooter.has-calc .agg-prompt{opacity:.78}
+.db-vfooter .calc-empty:is(:hover,:focus-visible) .agg-prompt{opacity:1;color:var(--fg)}
+@media (hover:none){.db-vfooter.hover-calc,.db-vfooter .agg-prompt{opacity:1}}
+.db-vfooter.has-calc{position:sticky;bottom:0;height:40px;padding-bottom:5px;z-index:7;border-top-color:var(--border2);box-shadow:0 -3px 8px #00000005}
 .db-vfooter.has-calc .calc-cell{color:var(--label)}
 .db-vfooter.has-calc .agg-value{font-weight:600}
 .db-vgroup{height:44px;display:flex;align-items:center}

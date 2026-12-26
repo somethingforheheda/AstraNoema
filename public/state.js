@@ -256,13 +256,15 @@ function finishUpload(id, result) {
 }
 const canUndo = () => S.team ? S.team.canUndo(false) : undoStack.length > 0;
 const canRedo = () => S.team ? S.team.canUndo(true) : redoStack.length > 0;
-function undo(redo = false) {
-  if (S.team) return S.team.undo(redo);
+function undo(redo = false, keyboard = false) {
+  if (S.team) return S.team.undo(redo, keyboard);
   if (paused) return;
   dismiss();
   const from = redo ? redoStack : undoStack, to = redo ? undoStack : redoStack;
   if (!from.length) return;
-  const saved = from.pop();
+  const saved = from.at(-1);
+  if (keyboard && !redo && !saved.delta && !S.peekId && page()?.parent && !JSON.parse(saved.snapshot).pages[S.pageId]) return;
+  from.pop();
   if (saved.delta) {
     to.push(applyDeltaEntry(saved));
   } else {
@@ -279,7 +281,7 @@ function undo(redo = false) {
   groupKey = "";
   if (page()) history.replaceState(null, "", locationFor(page()));
   schedule(redo ? L("\u91CD\u505A", "Redo") : L("\u64A4\u9500", "Undo"));
-  S.render();
+  S.render("history");
 }
 async function conflict() {
   const head = await S.store.load();

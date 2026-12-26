@@ -11,6 +11,7 @@ import {
   label,
   line,
   pop,
+  dismiss,
   submenu,
   stop,
   toast,
@@ -655,6 +656,46 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
   })
   if (auto) void generate(skill)
 }
+// Capture only a selection inside the visible document. Ranges from the
+// composer, page titles, other panels or stale documents are never attached.
+export function currentTextSelection(): Selection | undefined {
+  const s = window.getSelection()
+  if (!s || s.isCollapsed || !s.rangeCount || S.team.public) return
+  const range = s.getRangeAt(0)
+  const node = range.commonAncestorContainer
+  const el = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('.rich')
+  if (!el?.isConnected || !el.closest('#scroll,#peek') || el.closest('[inert],[hidden],[aria-hidden=true]')) return
+  const id = el.closest<HTMLElement>('[data-doc]')?.dataset.doc
+  if (!id || id !== (S.peekId || S.pageId) || S.team.info.aiBlocked[id]) return
+  const p: Page = S.doc.pages[id]
+  const bid = el.closest<HTMLElement>('[data-bid]')?.dataset.bid
+  const b = p?.blocks?.find((item) => item.id === bid)
+  if (!p || !b || !supported.includes(b.type) || p.trash || S.team.role(p) < 1) return
+  const selection = selected(p, [b], el, range)
+  if (selection.text.trim()) return selection
+}
+
+function placeSelection(root: HTMLElement, tools: HTMLElement, el: HTMLElement, rect: DOMRect) {
+  const bounds = el.closest('.scroller')?.getBoundingClientRect()
+  const vv = window.visualViewport
+  const screenLeft = (vv?.offsetLeft || 0) + 6
+  const screenTop = (vv?.offsetTop || 0) + 6
+  const screenRight = screenLeft + (vv?.width || innerWidth) - 12
+  const screenBottom = screenTop + (vv?.height || innerHeight) - 12
+  const left = bounds?.width ? Math.max(screenLeft, bounds.left + 6) : screenLeft
+  const right = bounds?.width ? Math.min(screenRight, bounds.right - 6) : screenRight
+  const upper = bounds?.height ? Math.max(screenTop, bounds.top + 4) : screenTop
+  const lower = bounds?.height ? Math.min(screenBottom, bounds.bottom - 4) : screenBottom
+  tools.style.maxWidth = Math.max(0, right - left) + 'px'
+  root.append(tools)
+  const width = tools.offsetWidth, height = tools.offsetHeight
+  const above = rect.top - height - 7
+  const below = rect.bottom + 7
+  const top = above >= upper || (below + height > lower && rect.top - upper > lower - rect.bottom) ? above : below
+  tools.style.left = Math.max(left, Math.min(right - width, rect.left + (rect.width - width) / 2)) + 'px'
+  tools.style.top = Math.max(upper, Math.min(lower - height, top)) + 'px'
+}
+
 export function selection({ root, bar, p, b, el, range, rect }: Data) {
   if (!p || !b || !supported.includes(b.type)) return false
   if (!el.isContentEditable) {
@@ -669,7 +710,7 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
       ib('duplicate', '复制选区', () => copyText(sel.text)),
       canComment ? btn('comment', '评论', () => open(), 'btn small') : null,
       canComment ? btn('pen', '建议编辑', () => open(true), 'btn small') : null,
-      S.team.public
+      S.team.public || S.team.info.aiBlocked[p.id]
         ? null
         : btn(
             'bulb',
@@ -683,11 +724,7 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
       ib('more', '区块操作', (_: unknown, target: HTMLElement) => S.blockMenu(p, b, target, { selection: sel })),
     )
     node.onmousedown = (e: MouseEvent) => e.preventDefault()
-    root.append(node)
-    Object.assign(node.style, {
-      left: Math.max(6, Math.min(innerWidth - 8 - node.offsetWidth, rect.left)) + 'px',
-      top: (rect.top > 50 ? rect.top - 42 : rect.bottom + 9) + 'px',
-    })
+    placeSelection(root, node, el, rect)
     return true
   }
   const sel = selected(p, [b], el, range)
@@ -715,65 +752,41 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
       },
       format: [
         item('duplicate', '复制选区', () => copyText(sel.text)),
+        item('clearFormat', '清除格式', () => cmd('removeFormat')),
+        item('equation', '行内公式', () => equation(el, range, sel.text)),
         item('superscript', '上标', () => cmd('superscript')),
         item('subscript', '下标', () => cmd('subscript')),
         item('unlink', '移除链接', () => cmd('unlink')),
       ],
     }),
   )
-  const format = div(
-    'bl-format-row',
-    color,
-    bold,
-    italic,
-    underline,
-    ib('clearFormat', '清除格式', () => cmd('removeFormat')),
-    link,
-    strike,
-    code,
-    ib('equation', '行内公式', () => {
-      reset()
-      equation(el, range, sel.text)
-    }),
-    more,
-  )
-  const skillList = div(
-    'bl-skill-menu',
-    skills().map((s) =>
+  const aiAllowed = !S.team.public && !S.team.info.aiBlocked[p.id]
+  const skillPicker = (_: MouseEvent, trigger: HTMLElement) => {
+    const options = skills().map((skill) =>
       div(
         'bl-skill-option',
-        btn(
-          null,
-          s.name,
-          () => {
-            reset()
-            writer(sel, s.id, '', true)
-          },
-          'item',
-        ),
-        ib(
-          'pen',
-          '自定义要求 · ' + s.name,
-          () => {
-            reset()
-            writer(sel, s.id)
-          },
-          'tiny',
-          15,
-        ),
+        item(null, skill.name, () => writer(sel, skill.id, '', true)),
+        ib('pen', '自定义要求 · ' + skill.name, () => {
+          dismiss()
+          writer(sel, skill.id)
+        }, 'tiny', 15),
       ),
-    ),
-  )
-  const bt = btn(
-    null,
-    [span('bl-mini-ai', icon('sparkles', 14)), span('', '使用 AI 编辑')],
-    () => {
+    )
+    pop(trigger, [
+      item('boundlessAI', '问无界 AI', () => S.team.ai.chat(sel)),
+      options.length ? [line(), label('技能'), div('bl-skill-menu', options)] : null,
+      line(),
+      item('settings', '管理技能', () => settings('技能')),
+    ], { cls: 'bl-selection-skills', width: 230, sheet: true })
+  }
+  const aiEdit = aiAllowed ? [
+    btn(null, [span('bl-mini-ai', icon('sparkles', 14)), span('', 'AI 编辑')], () => {
       reset()
       writer(sel)
-    },
-    'item bl-ai-edit',
-    '使用 AI 编辑',
-  )
+    }, 'btn small bl-ai-edit', '使用 AI 编辑'),
+    ib('down', 'AI 技能', skillPicker, 'bl-skill-picker', 14),
+    span('bl-format-divider'),
+  ] : null
   const reaction = ib('smile', '添加表情回应', (_: unknown, t: HTMLElement) =>
     pop(
       t,
@@ -791,41 +804,25 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
     ),
   )
   const tools = div(
-    'bl-format',
-    row(first),
-    line(),
-    format,
-    line(),
-    row(
-      btn(
-        'comment',
-        '评论',
-        () => {
-          reset()
-          comments(p, b, sel.text, '', false, sel.offset)
-        },
-        'btn small',
-      ),
-      grow(),
-      reaction,
-      ib('pen', '建议编辑', () => {
-        reset()
-        comments(p, b, sel.text, '', true, sel.offset)
-      }),
-    ),
-    line(),
-    row(
-      sub('技能'),
-      grow(),
-      ib('settings', '管理技能', () => settings('技能'), 'tiny'),
-    ),
-    skillList,
-    bt,
+    'format-bar bl-format bl-format-row',
+    aiEdit,
+    first,
+    span('bl-format-divider'),
+    bold, italic, underline, strike, code, link, color,
+    span('bl-format-divider'),
+    ib('comment', '评论', () => {
+      reset()
+      comments(p, b, sel.text, '', false, sel.offset)
+    }),
+    reaction,
+    more,
   )
+  tools.setAttribute('role', 'group')
+  tools.setAttribute('aria-label', '选区操作')
   const name = first.querySelector('.truncate')
   first.removeAttribute('data-tip')
-  first.className = 'btn bl-text-type'
-  first.append(grow(), icon('right', 16))
+  first.className = 'btn small bl-text-type'
+  first.append(icon('down', 13))
   if (name)
     name.textContent =
       (
@@ -841,22 +838,7 @@ export function selection({ root, bar, p, b, el, range, rect }: Data) {
         } as Data
       )[b.type] || '转换'
   tools.onmousedown = (e: MouseEvent) => e.preventDefault()
-  root.append(tools)
-  const w = tools.offsetWidth,
-    height = tools.offsetHeight
-  const right = rect.left + Math.min(rect.width * 0.66, 230),
-    top = rect.bottom + 8
-  Object.assign(tools.style, {
-    left: Math.max(6, Math.min(innerWidth - w - 8, right)) + 'px',
-    top:
-      Math.max(
-        8,
-        Math.min(
-          innerHeight - height - 8,
-          top + height < innerHeight ? top : rect.top > height + 10 ? rect.top - height - 7 : top,
-        ),
-      ) + 'px',
-  })
+  placeSelection(root, tools, el, rect)
   return true
 }
 export function blockItems(p: Page, b: Block, selection?: Selection) {

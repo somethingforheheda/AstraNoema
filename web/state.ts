@@ -211,13 +211,15 @@ export function finishUpload(id,result){
 }
 export const canUndo=()=>S.team?S.team.canUndo(false):undoStack.length>0
 export const canRedo=()=>S.team?S.team.canUndo(true):redoStack.length>0
-export function undo(redo=false){
-  if(S.team)return S.team.undo(redo)
+export function undo(redo=false,keyboard=false){
+  if(S.team)return S.team.undo(redo,keyboard)
   if(paused)return
   dismiss()
   const from=redo?redoStack:undoStack,to=redo?undoStack:redoStack
   if(!from.length)return
-  const saved=from.pop()
+  const saved=from.at(-1)
+  if(keyboard&&!redo&&!saved.delta&&!S.peekId&&page()?.parent&&!JSON.parse(saved.snapshot).pages[S.pageId])return
+  from.pop()
   if(saved.delta){
     to.push(applyDeltaEntry(saved))
   }else{
@@ -232,7 +234,7 @@ export function undo(redo=false){
   S.rows.clear();S.cell=null;groupKey=''
   if(page())history.replaceState(null,'',locationFor(page()))
   schedule(redo?L('重做','Redo'):L('撤销','Undo'))
-  S.render()
+  S.render('history')
 }
 async function conflict(){
   const head=await S.store.load()

@@ -76,19 +76,25 @@ test('history pagination keeps every prompt attached to the right retry action',
 
 globalThis.window = globalThis
 globalThis.location = {pathname:'/'}
-globalThis.document = {dispatchEvent(){},querySelector:()=>null}
+globalThis.document = {dispatchEvent(){},addEventListener(){},querySelector:()=>null}
 Object.defineProperty(globalThis,'localStorage',{value:{getItem:()=>null}})
 const app = await build({
   stdin: {
     contents:`export { S } from './public/state.js'
       export { WorkspaceSearch } from './client/search.ts'
-      export { sidebarRange } from './public/navigation.js'
+      export { sidebarRange, sidebarShift, searchTerm } from './public/navigation.js'
+      export { singleHeading } from './public/editor.js'
+      export { frozenColumns, cellScrollLeft } from './public/database.js'
+      export { computeColumnMetrics } from './public/db-virtual.js'
+      export { newView } from './public/model.js'
+      export { installPaneResize } from './client/panels.ts'
       export { updateCounts, counts } from './client/social.ts'`, resolveDir:process.cwd(),
   },
   define: { __BL_SEARCH_MODULE__: '"/search.js"' },
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
-const {S,WorkspaceSearch,sidebarRange,updateCounts,counts}=await import(
+const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,singleHeading,updateCounts,counts,
+  frozenColumns,cellScrollLeft,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
 test('sidebar window is bounded and covers the viewport at both mobile and desktop row heights', () => {
@@ -173,4 +179,91 @@ test('worker ignores late responses, updates one changed page and clears data af
     assert.ok(worker.stopped)
     assert.equal(index.find('测试'),undefined)
   } finally { index.stop() }
+})
+
+test('quoted page search and plain single-line headings are normalized without matching prose or code', () => {
+  assert.equal(searchTerm('  "Daily TEST"  '), 'daily test')
+  assert.equal(searchTerm('“项目进度 38”'), '项目进度 38')
+  assert.equal(searchTerm('"未闭合'), '"未闭合')
+  assert.deepEqual(singleHeading('# 标题'), {type:'h1',title:'标题'})
+  assert.deepEqual(singleHeading('## 示例 📌'), {type:'h2',title:'示例 📌'})
+  assert.deepEqual(singleHeading('###  test'), {type:'h3',title:'test'})
+  for(const word of ['### ', '#### too deep', '#x', '  # x', '中间 # 标题', '# a\nb', null])
+    assert.equal(singleHeading(word),null)
+})
+
+test('sidebar reveal is minimal and respects visible rows', () => {
+  assert.equal(sidebarShift(3,34,380),0)
+  assert.equal(sidebarShift(349,380,380),0)
+  assert.equal(sidebarShift(-30,1,380),-30)
+  assert.equal(sidebarShift(356,387,380),7)
+  assert.equal(sidebarShift(30000,30031,400),29631)
+})
+
+test('wide-table keyboard navigation keeps the name and exposes both trailing tools', () => {
+  const widths=[280,150,135,210,185,150,110]
+  assert.equal(newView().freeze,'title')
+  assert.equal(newView('table','Unfrozen',{freeze:''}).freeze,'')
+  assert.equal(newView('board').freeze,undefined)
+  assert.equal(frozenColumns(widths,0,880,70),0)
+  assert.equal(frozenColumns(widths,1,660,70),1)
+  assert.equal(frozenColumns(widths,3,660,70),1)
+  assert.equal(frozenColumns(widths,1,393,70),0)
+  assert.equal(frozenColumns(widths,3,1300,70),3)
+  const metrics=computeColumnMetrics(widths,1,70,72)
+  let offset=0
+  for(let i=1;i<widths.length;i++){
+    offset=cellScrollLeft(metrics,i,offset,660)
+    assert.ok(metrics.lefts[i]>=offset+metrics.frozenWidth)
+    assert.ok(metrics.lefts[i]+widths[i]<=offset+660)
+  }
+  assert.equal(offset+660,metrics.totalWidth)
+  assert.equal(cellScrollLeft(metrics,0,offset,660),offset)
+  assert.equal(cellScrollLeft(metrics,1,offset,660),0)
+})
+
+test('splitter keeps focus and accumulates repeated arrows before the next layout', t => {
+  const save={document:globalThis.document,ResizeObserver:globalThis.ResizeObserver,innerWidth:globalThis.innerWidth}
+  t.after(()=>Object.assign(globalThis,save))
+  globalThis.innerWidth=1200
+  globalThis.ResizeObserver=class { observe(){} disconnect(){} }
+  class Target extends EventTarget {
+    classList={contains:()=>false}
+    isConnected=true
+    style={setProperty:(k,v)=>this[k]=v,removeProperty:k=>delete this[k],getPropertyValue:k=>this[k]||''}
+    dataset={}
+    setAttribute(k,v){this[k]=v}
+    hasAttribute(k){return k==='data-pane'}
+    querySelector(){return null}
+    querySelectorAll(){return []}
+    get offsetWidth(){return parseInt(this['--bl-user-width'])||450}
+    getBoundingClientRect(){return {width:this.offsetWidth,height:720,top:0,left:0}}
+    remove(){}
+  }
+  const pane=new Target(),handles=[]
+  pane.append=node=>handles.push(node)
+  globalThis.document={
+    getElementById:id=>id==='workspace'?{clientWidth:1200,classList:{contains:()=>false}}:{offsetWidth:270},
+    createElement:()=>new Target(),
+  }
+  const prefs={}
+  installPaneResize(pane,prefs,()=>{})
+  pane.dispatchEvent(new Event('bl:geometry'))
+  const [splitter,vertical]=handles
+  assert.equal(splitter.hidden,false)
+  assert.equal(vertical.hidden,true)
+  const key=(key,opts={})=>splitter.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{key,...opts}))
+  for(let i=0;i<5;i++)assert.equal(key('ArrowLeft'),false)
+  assert.equal(prefs.aiPaneWidth,530)
+  assert.equal(splitter['aria-valuenow'],'530')
+  key('ArrowRight',{shiftKey:true})
+  assert.equal(prefs.aiPaneWidth,470)
+  key('Home')
+  assert.equal(prefs.aiPaneWidth,322)
+  key('End')
+  assert.equal(String(prefs.aiPaneWidth),splitter['aria-valuemax'])
+  key('Enter')
+  assert.equal(prefs.aiPaneWidth,undefined)
+  assert.equal(key('ArrowLeft',{isComposing:true}),true)
+  pane.dispatchEvent(new Event('bl:closing'))
 })
