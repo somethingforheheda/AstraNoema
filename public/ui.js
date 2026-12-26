@@ -242,9 +242,16 @@ function pop(target, children, opts = {}) {
     if (opts.anchorRect) bounds = opts.anchorRect() || bounds;
     const sheet = box.classList.contains("motion-sheet");
     const limit = Math.max(0, view.height - 16);
+    const fitRows = (height) => {
+      if (!opts.minVertical) return;
+      const room = height - (sheet ? 50 : 0);
+      box.classList.toggle("menu-compact", room < opts.minVertical);
+      box.classList.toggle("menu-tiny", room < opts.minVertical - 26);
+    };
     const css = box.style;
     css.setProperty("--menu-height", Math.floor(limit) + "px");
     if (sheet) {
+      fitRows(Math.min(limit, innerHeight * 0.75));
       css.bottom = Math.max(0, innerHeight - view.top - view.height) + "px";
       return;
     }
@@ -254,6 +261,7 @@ function pop(target, children, opts = {}) {
     const sideOffset = row?.offsetHeight ? Math.round((bounds.height - row.offsetHeight) / 2 - row.offsetTop) : 0;
     const p = panelPosition(bounds, view, box.offsetWidth, box.offsetHeight, { ...opts, above, beside, sideOffset, reserve: !!opener });
     if (opts.vertical) above = p.top < bounds.top;
+    fitRows(p.maxHeight);
     css.setProperty("--menu-height", Math.floor(p.maxHeight) + "px");
     css.left = Math.round(p.left) + "px";
     css.top = Math.round(p.top) + "px";

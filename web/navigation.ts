@@ -456,7 +456,19 @@ export function search(initial='',opts: any = {}){
   box.addEventListener('compositionstart',()=>draw())
   box.addEventListener('compositionend',()=>draw())
   box.addEventListener('keydown',e=>{
-    if(e.isComposing||e.keyCode===229||!waiting||$('.search-item',results))return
+    if(e.isComposing||e.keyCode===229||e.defaultPrevented||isComposingInput(box))return
+    const first=$('.search-item',results)
+    // Pointer hover clears the keyboard highlight. Enter in the search box
+    // should still open a title, without overriding a deliberate AI choice.
+    if(first){
+      if((e.key==='Enter'||e.key==='ArrowDown')&&!askAI?.classList.contains('current')&&!$('.current',results)){
+        stop(e)
+        if(e.key==='Enter')first.click()
+        else {first.classList.add('current');first.scrollIntoView({block:'nearest'})}
+      }
+      return
+    }
+    if(!waiting)return
     // The AI action may be the only menu entry while the worker searches.
     // Never let the first navigation key implicitly opt into a different action.
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){

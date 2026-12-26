@@ -881,7 +881,7 @@ export function pageItems(p: Page) {
     S.team.canEdit(p) ? item('plus', '添加 AI 区块', () => aiBlock(p)) : null,
   ]
 }
-function aiBlock(p: Page, b?: Block, initial = 'summary') {
+function aiBlock(p: Page, b?: Block, initial = 'summary', placement: Data = {}) {
   const kind = chooser(
     [
       ['summary', '本页摘要', { icon: 'text' }],
@@ -902,15 +902,9 @@ function aiBlock(p: Page, b?: Block, initial = 'summary') {
         aiSpec: { kind: kind.value, prompt: prompt.value },
       })
       closeModal()
-      change(
-        '添加 AI 区块',
-        () => {
-          if (b && !plain(b.html)) p.blocks.splice(p.blocks.indexOf(b), 1, target)
-          else p.blocks.splice(b ? p.blocks.indexOf(b) + 1 : p.blocks.length, 0, target)
-        },
-        true,
-        p,
-      )
+      if (!S.team.canEdit(p) || S.doc.pages[p.id] !== p || S.team.info.aiBlocked[p.id]) return
+      if (b) S.putBlock(p, b, target, { ...placement, label: '添加 AI 区块' })
+      else change('添加 AI 区块', () => p.blocks.push(target), true, p)
     }),
   )
 }
@@ -1068,6 +1062,11 @@ export function slash(p: Page, b: Block, typed: boolean) {
   const choose = (id: string) => {
     if (!S.team.canEdit(p) || S.doc.pages[p.id] !== p || !p.blocks.includes(b)) return
     if (id !== 'equation' && S.team.info.aiBlocked[p.id]) return
+    // Keep the original block until the insertion dialog is confirmed.
+    const placement = { replace: typed, source: { type: b.type, html: b.html } }
+    if (id === 'agent') return S.team.ai.embed(p, b, placement)
+    if (id === 'summarize' || id === 'todos' || id === 'block')
+      return aiBlock(p, b, id === 'todos' ? 'todos' : id === 'block' ? 'custom' : 'summary', placement)
     if (typed) change(id === 'equation' ? '插入公式' : '输入 AI 命令', () => (b.html = ''), true, p)
     if (id === 'equation') {
       queueMicrotask(() => {
@@ -1082,10 +1081,8 @@ export function slash(p: Page, b: Block, typed: boolean) {
         equation(el, range, '')
       })
     } else if (id === 'ai') writer(selected(p, [b]))
-    else if (id === 'agent') S.team.ai.embed(p, b)
     else if (id === 'meeting') S.team.ai.meeting(p)
     else if (id === 'build') S.team.ai.build(p)
-    else aiBlock(p, b, id === 'todos' ? 'todos' : id === 'block' ? 'custom' : 'summary')
   }
   const available = S.team.info.aiBlocked[p.id] ? mathCommands : [...mathCommands, ...commands]
   return available.map(([id, zh, en, icon, aliases]) => ({

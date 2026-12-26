@@ -223,7 +223,13 @@ function blockMenu(p,b,target,options: any = {}){
       change(title(p),()=>{b.color=c;b.bg=!!c&&bg},true,p)
     },{fg:b.bg?'':b.color||'',bg:b.bg?b.color||'':''}),{mobileSheet:true}),
   ]:[]
+  const docWidth=editable&&element(p,b)?.closest('.doc')?.clientWidth
+  const compact=matchMedia('(max-width:680px), (hover:none), (pointer:coarse)').matches||docWidth>0&&docWidth<=600
   const editingActions=[
+    editable&&compact?item('plus',L('添加内容块','Add a block'),()=>{
+      const grip=element(p,b)?.querySelector(':scope > .block-handle > .grip')
+      if(grip?.isConnected&&blockEditable(p,b))slashMenu(p,b,grip)
+    }):null,
     item('link',L('复制区块链接','Copy block link'),()=>copyText(pageURL(p,{block:b.id}))),
     editable?item('duplicate',L('创建副本','Duplicate'),()=>duplicateBlock(p,b)):null,
     editable?item('corner',L('移动到','Move to'),()=>moveBlock(p,b)):null,
@@ -290,21 +296,38 @@ function blockMenu(p,b,target,options: any = {}){
 export function canInsertAt(p,b,source?:{type:string,html?:string}){
   return blockEditable(p,b)&&(!source||b.type===source.type&&b.html===source.html)
 }
+// A new sibling follows the entire subtree. A bookmark or a database
+// can have no HTML at all and still contain data.
+export function placeBlocks(blocks,b,items,opts: any = {}){
+  const index=blocks.indexOf(b)
+  if(index<0||!items.length)return false
+  const depth=b.depth||0
+  let after=index+1
+  while(after<blocks.length&&(blocks[after].depth||0)>depth)after++
+  const replace=opts.replace||(!opts.below&&b.type==='text'&&after===index+1&&!plain(b.html))
+  for(const node of items){
+    node.depth=depth
+    if(b.columns&&!node.columns){
+      node.columns=b.columns
+      node.side=b.side
+      if(b.columnRatio!=null)node.columnRatio=b.columnRatio
+    }
+  }
+  if(replace&&items[0].type!=='page')items[0].id=b.id
+  blocks.splice(replace?index:after,replace?1:0,...items)
+  return true
+}
 function putBlock(p,b,next,opts: any = {}){
   if(!canInsertAt(p,b,opts.source)){
     toast(L('请重新选择插入位置','Choose an insertion point again'))
     return
   }
-  const replace=opts.replace||b.type==='text'&&!plain(b.html)&&!opts.below
-  change(title(p),()=>{
-    const index=p.blocks.indexOf(b)
-    if(replace){next.id=b.id;p.blocks.splice(index,1,next)}
-    else p.blocks.splice(index+1,0,next)
-    next.depth=b.depth||0
-    if(b.columns){next.columns=b.columns;next.side=b.side}
-    if(!richTypes.includes(next.type)&&!['divider','toc'].includes(next.type)&&p.blocks.at(-1)===next)p.blocks.push(block())
+  const tail=opts.followText?block():null
+  change(opts.label||title(p),()=>{
+    if(!placeBlocks(p.blocks,b,tail?[next,tail]:[next],opts))return
+    if(!richTypes.includes(next.type)&&p.blocks.at(-1)===next)p.blocks.push(block())
   },true,p)
-  focusBlock(p,next,opts.select?'all':'end')
+  focusBlock(p,tail||next,opts.select?'all':'end')
   return next
 }
 const chartTypeNames={bar:['条形图','Horizontal bar'],column:['柱状图','Vertical bar'],line:['折线图','Line chart'],donut:['环形图','Donut chart']}
@@ -358,10 +381,7 @@ function newDatabase(p,b,type,opts: any = {}){
     }else{
       next.views=[configureView(db,layout)]
     }
-    const i=p.blocks.indexOf(b)
-    const replace=opts.replace||b.type==='text'&&!plain(b.html)&&!opts.below
-    if(replace){next.id=b.id;p.blocks.splice(i,1,next)}
-    else p.blocks.splice(i+1,0,next)
+    placeBlocks(p.blocks,b,[next],opts)
     if(p.blocks.at(-1)===next)p.blocks.push(block())
   },true,p)
   focusBlock(p,next)
@@ -387,8 +407,7 @@ function insertKind(p,b,type,opts: any = {}){
     if(pref.defaultSmall)child.small=true
     change(title(p),()=>{
       S.doc.pages[child.id]=child
-      const i=p.blocks.indexOf(b),replace=opts.replace||!opts.below&&b.type==='text'&&!plain(b.html)
-      p.blocks.splice(i+Number(!replace),Number(replace),block('page','',{page:child.id}))
+      placeBlocks(p.blocks,b,[block('page','',{page:child.id})],opts)
       if(!pref.open.includes(p.id)){pref.open.push(p.id);preferences()}
     },false,p)
     S.navigate(child,{focus:true});return
@@ -397,8 +416,7 @@ function insertKind(p,b,type,opts: any = {}){
     const count=type==='columns3'?3:2
     const group=uid(),created=Array.from({length:count},(_,side)=>block('text','',{columns:group,side}))
     change(title(p),()=>{
-      const replace=opts.replace||!b.html&&b.type==='text'&&!opts.below
-      p.blocks.splice(p.blocks.indexOf(b)+Number(!replace),Number(replace),...created)
+      placeBlocks(p.blocks,b,created,opts)
     },true,p)
     focusBlock(p,created[0]);return
   }
@@ -409,7 +427,7 @@ function insertKind(p,b,type,opts: any = {}){
     },'https://')
   }
   const next=type==='date'?block('text',dayKey()):block(type,'',type==='table'?simpleData():type==='callout'?{emoji:'💡'}:type==='bookmark'?{url:opts.url,name:new URL(opts.url).hostname}:opts.media?{media:opts.media}:{})
-  putBlock(p,b,next,opts)
+  putBlock(p,b,next,{...opts,followText:type==='divider'||type==='toc'})
   if(mediaTypes.includes(type)&&!opts.media){
     queueMicrotask(()=>{
       const el=element(p,next)
@@ -417,7 +435,6 @@ function insertKind(p,b,type,opts: any = {}){
       pickBlockMedia(el,p,next)
     })
   }
-  if(['divider','toc'].includes(type))addText(p,p.blocks.indexOf(next)+1)
 }
 type SlashChoice={
   id:string,icon:string,zh:string,en:string,aliases:string,group:string,
@@ -487,7 +504,7 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
   }
   const lookup=fromTyping?null:input('',L('输入以搜索','Type to search'),null,{autocomplete:'off'})
   const field=lookup||target
-  const extras=S.team?.slash(p,b,fromTyping)??[]
+  const extras=(S.team?.slash(p,b,fromTyping)??[]).filter(c=>c.id!=='equation'||richTypes.includes(b.type)&&b.type!=='code')
   const choices=value=>slashChoices(value,extras,!S.team||!S.team.public&&S.team.canEdit(p),recentCommands)
   const list=h('div',{id:'block-choices',class:'slash-items',role:'listbox','aria-label':L('插入区块','Insert block')})
   const close=()=>{
@@ -607,7 +624,7 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
   for(const el of [list,footer])el.onmousedown=e=>{if(e.target.closest('button'))e.preventDefault()}
   populate(initial)
   box=pop(target,nodes,{sheet:!fromTyping,cls:'slash-menu',width:326,focus:lookup,arrows:false,
-    vertical:true,anchorRect:fromTyping?()=>slashAnchor(target):undefined,
+    vertical:true,minVertical:fromTyping?126:170,anchorRect:fromTyping?()=>slashAnchor(target):undefined,
     close:()=>{
       document.removeEventListener('focusin',checkFocus,true)
       document.removeEventListener('selectionchange',checkSelection)
@@ -694,7 +711,8 @@ function editInput(e,p,b,el){
     }
     b.html=html
   },'page',marks)
-  if(e.isComposing||b.type==='code')return
+  // A late IME commit still updates its original block, never the new menu.
+  if(e.isComposing||b.type==='code'||e.type==='compositionend'&&el!==document.activeElement)return
   if(S.team?.onText(p,b,el))return
   const text=el.textContent||'',at=offsetOf(el)
   if(at===text.length&&/^[/／][^/／\n]{0,25}$/.test(text)){
@@ -703,7 +721,7 @@ function editInput(e,p,b,el){
   }
   const match=text.slice(0,at).match(/[@＠]([^@＠\s]{0,36})$/)
   if(match){mention(p,b,el,match);return}
-  if(slash)dismiss()
+  if(slash?.el===el)dismiss()
   if(at===text.length&&b.type==='text'&&['---','```'].includes(text)){
     e?.preventDefault?.()
     insertKind(p,b,text==='---'?'divider':'code',{replace:true})
@@ -1270,7 +1288,7 @@ export function documentView(p,peek=false){
 export function setupEditor(){
   setupRich()
   setupSelection()
-  Object.assign(S,{convert,convertBlocks,turnBlocksType,moveBlocks,blockMenu,insertKind,removeBlock,duplicateBlock,cloneBlocks,emoji,emojiPicker,comments,focusBlock,coverView,jumpTo,configureView,mobilePageActions,templates:templateGallery})
+  Object.assign(S,{convert,convertBlocks,turnBlocksType,moveBlocks,blockMenu,insertKind,putBlock,removeBlock,duplicateBlock,cloneBlocks,emoji,emojiPicker,comments,focusBlock,coverView,jumpTo,configureView,mobilePageActions,templates:templateGallery})
   document.addEventListener('paste',e=>{
     if(e.defaultPrevented||(e.target as any).closest('input,textarea,[contenteditable],#dialog,#pop,.db-cell')||!e.clipboardData?.files?.length)return
     const p=editing()

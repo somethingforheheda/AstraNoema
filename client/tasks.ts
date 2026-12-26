@@ -15,7 +15,7 @@ import {
   confirmAction,
   prettyTime,
 } from '../public/ui.js'
-import { plain, parseMarkdown } from '../public/rich.js'
+import { parseMarkdown } from '../public/rich.js'
 import { ai, base, headers, receive, type Data, type Page, type Block, type Person, checkAiWrite } from './net'
 import {
   row,
@@ -622,19 +622,15 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
   }
   open()
 }
-export function embed(p: Page, b: Block) {
+export function embed(p: Page, b: Block, placement: Data = {}) {
   const entries = cfg.agents.map((agent: Data) =>
     button(
       agent.name,
       () => {
         const item = block('callout', agent.name, { emoji: '✦', agentId: agent.id })
         closeModal()
-        change(
-          '插入代理',
-          () => p.blocks.splice(p.blocks.indexOf(b) + (plain(b.html) ? 1 : 0), plain(b.html) ? 0 : 1, item),
-          true,
-          p,
-        )
+        if (S.team.info.aiBlocked[p.id]) return
+        S.putBlock(p, b, item, { ...placement, label: '插入代理' })
       },
       'item',
       'bulb',

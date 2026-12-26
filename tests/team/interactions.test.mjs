@@ -85,7 +85,7 @@ const app = await build({
       export { sidebarRange, sidebarShift, searchTerm, searchBatch } from './public/navigation.js'
       export { bindComposition, isComposingInput } from './public/ui.js'
       export { characterBoundary } from './public/rich.js'
-      export { singleHeading, slashChoices, bindCommandSearch, canInsertAt } from './public/editor.js'
+      export { singleHeading, slashChoices, bindCommandSearch, canInsertAt, placeBlocks } from './public/editor.js'
       export { panelPosition } from './public/panels.js'
       export { frozenColumns, cellScrollLeft } from './public/database.js'
       export { computeColumnMetrics } from './public/db-virtual.js'
@@ -97,7 +97,7 @@ const app = await build({
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
 const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,bindComposition,isComposingInput,characterBoundary,
-  singleHeading,slashChoices,bindCommandSearch,canInsertAt,panelPosition,updateCounts,counts,
+  singleHeading,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,panelPosition,updateCounts,counts,
   frozenColumns,cellScrollLeft,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
@@ -434,6 +434,54 @@ test('add-block search leaves text editing to the input and waits for the compos
   field.value=''
   dispatch('input')
   assert.deepEqual(values,['h','标题',''])
+})
+
+test('adding a sibling keeps folded descendants with their owner and never replaces a structural block', () => {
+  for(const type of ['toggle','bookmark','database','divider','page']){
+    const parent={id:'p',type,html:'',depth:1,columns:'two',side:1,columnRatio:0.4}
+    const child={id:'c',type:'text',depth:2}
+    const grand={id:'g',type:'text',depth:3}
+    const tail={id:'t',type:'text',depth:1}
+    const rows=[parent,child,grand,tail]
+    const added=[{id:'new',type:'divider'},{id:'blank',type:'text'}]
+    assert.ok(placeBlocks(rows,parent,added))
+    assert.deepEqual(rows.map(x=>x.id),['p','c','g','new','blank','t'])
+    assert.ok(added.every(x=>x.depth===1&&x.side===1&&x.columns==='two'&&x.columnRatio===0.4))
+    assert.equal(placeBlocks(rows,{...parent},added),false)
+    assert.equal(rows.at(-1),tail)
+    const next={id:'h',type:'h2'}
+    assert.ok(placeBlocks(rows,added[1],[next],{replace:true}))
+    assert.equal(next.id,'blank')
+    assert.equal(rows[4],next)
+  }
+  const anchor={id:'a',type:'toggle',html:''}
+  const items=[{id:'l',columns:'layout',side:0},{id:'r',columns:'layout',side:1}]
+  const list=[anchor,{id:'child',depth:1}]
+  assert.ok(placeBlocks(list,anchor,items))
+  assert.deepEqual(list.map(b=>b.id),['a','child','l','r'])
+  assert.equal(items[1].side,1)
+})
+
+test('a landscape keyboard leaves room for commands without moving the menu on each filter', () => {
+  for(const [width,height,minVertical] of [[844,180,126],[1024,290,170],[740,210,126]]){
+    const view={top:0,left:0,width,height}
+    for(const x of [32,width-45]){
+      const r={left:x,right:x+9,width:9,top:height/2-10,bottom:height/2+10}
+      const menu=panelPosition(r,view,326,368,{vertical:true,minVertical})
+      assert.ok(menu.left+326<=r.left-5||menu.left>=r.right+5)
+      assert.equal(menu.maxHeight,height-16)
+      assert.equal(panelPosition(r,view,326,49,{vertical:true,minVertical}).left,menu.left)
+      assert.ok(menu.top>=8&&menu.top+menu.maxHeight<=height-8)
+    }
+  }
+  const r={left:150,right:157,width:7,top:80,bottom:100}
+  const view={left:0,top:0,width:315,height:180}
+  for(const height of [368,52]){
+    const menu=panelPosition(r,view,326,height,{vertical:true,minVertical:126})
+    assert.equal(menu.maxHeight,67)
+    assert.equal(menu.left,8)
+    assert.ok(menu.top>=r.bottom+5)
+  }
 })
 
 test('a compact command menu stays above or below its text even with room at the side', () => {

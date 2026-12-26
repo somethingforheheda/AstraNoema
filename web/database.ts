@@ -489,6 +489,10 @@ function positionColumnElement(el,metrics,x){
   const isFrozen=x<metrics.frozenCount
   el.style.width=metrics.widths[x]+'px'
   el.style.left=metrics.lefts[x]+'px'
+  // Virtualized columns can remount after their right-hand neighbors.
+  // Sticky cells participate in flex layout. Keep the gutter first and
+  // restore column order without moving a focused node in the DOM.
+  el.style.order=isFrozen?String(x+1):''
   el.classList.toggle('frozen',isFrozen)
   el.classList.toggle('freeze-last',isFrozen&&x===metrics.frozenCount-1)
 }

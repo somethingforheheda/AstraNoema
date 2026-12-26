@@ -563,6 +563,7 @@ function positionColumnElement(el, metrics, x) {
   const isFrozen = x < metrics.frozenCount;
   el.style.width = metrics.widths[x] + "px";
   el.style.left = metrics.lefts[x] + "px";
+  el.style.order = isFrozen ? String(x + 1) : "";
   el.classList.toggle("frozen", isFrozen);
   el.classList.toggle("freeze-last", isFrozen && x === metrics.frozenCount - 1);
 }

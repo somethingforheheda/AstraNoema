@@ -573,7 +573,20 @@ function search(initial = "", opts = {}) {
   box.addEventListener("compositionstart", () => draw());
   box.addEventListener("compositionend", () => draw());
   box.addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229 || !waiting || $(".search-item", results)) return;
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || isComposingInput(box)) return;
+    const first = $(".search-item", results);
+    if (first) {
+      if ((e.key === "Enter" || e.key === "ArrowDown") && !askAI?.classList.contains("current") && !$(".current", results)) {
+        stop(e);
+        if (e.key === "Enter") first.click();
+        else {
+          first.classList.add("current");
+          first.scrollIntoView({ block: "nearest" });
+        }
+      }
+      return;
+    }
+    if (!waiting) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       stop(e);
       openWhenReady = 0;
