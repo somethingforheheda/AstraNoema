@@ -1603,6 +1603,13 @@ test('Sidebar scroll preservation: renderSidebar captures scrollTop before repla
   renderSidebar()
   const chatList = sidebarRoot.querySelector('.side-list')
   assert.equal(chatList.scrollTop, 0)
+  chatList.scrollTop = 23
+  activeTab = 'home'
+  renderSidebar()
+  assert.equal(sidebarRoot.querySelector('.side-list').scrollTop, 380)
+  activeTab = 'chat'
+  renderSidebar()
+  assert.equal(sidebarRoot.querySelector('.side-list').scrollTop, 23)
 
   // Standalone mode (no S.team, undefined dataset.tab) also preserves scrollTop
   S.team = null

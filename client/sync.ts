@@ -11,6 +11,7 @@ import {
   send,
   config,
   base,
+  isPublicPath,
   type State,
   type Data,
   type Snapshot,
@@ -18,6 +19,18 @@ import {
   type Page,
   type Block,
 } from './net'
+import { TeamCache, restoreSnapshot } from './team-cache'
+
+function shallowDoc(doc: Data) {
+  return {
+    schema: doc.schema || 1,
+    name: doc.name,
+    home: doc.home ?? null,
+    favorites: [...(doc.favorites || [])],
+    pages: { ...(doc.pages || {}) },
+    dbs: { ...(doc.dbs || {}) },
+  }
+}
 
 const kinds = ['pages', 'dbs'] as const
 type Pack = { a: Data; b: Data; group: string; time: number }
@@ -157,6 +170,27 @@ export class Sync {
   private pendingAiWrite = false
   private affected = new Set<string>()
   private fullCheck = false
+  private baseShallow = false
+  private cache?: TeamCache
+  private setBaseDoc(doc: Data) {
+    const large = Object.keys(doc?.pages || {}).length > 400
+    this.baseShallow = large
+    S.base = large ? shallowDoc(doc) : clone(doc)
+  }
+  private materializeBase() {
+    if (this.baseShallow && S.base) {
+      S.base = clone(S.base)
+      this.baseShallow = false
+    }
+  }
+  private scheduleCacheWrite(full = false, urgent = false) {
+    this.cache?.schedule(() => this.ended || !S.base || this.public ? null : {
+      rev: S.rev, access: this.access, doc: S.base, versions: this.versions, info: this.info,
+    }, full, urgent)
+  }
+  saveCacheMeta() {
+    this.scheduleCacheWrite()
+  }
   private status(value: string) {
     S.status = value
     document.dispatchEvent(new CustomEvent('ink:status'))
@@ -184,10 +218,37 @@ export class Sync {
     S.store.private = true
     S.store.tab = uid()
     S.store.config = config
-    const snapshot = await send<Snapshot>('sync')
-    this.updateInfo(snapshot)
-    S.doc = validateDoc(snapshot.doc)
-    S.base = clone(S.doc)
+    const actor = !isPublicPath && !config.public && config.actor?.id
+    if (actor) this.cache = new TeamCache(base, actor)
+    const cached = await this.cache?.load()
+    let head: Snapshot | undefined
+    let restored = false
+    if (cached) {
+      const [response, me] = await Promise.all([
+        send<Snapshot>('sync', { since: cached.rev, access: cached.access }),
+        send<State>('me'),
+      ])
+      if (me.user?.id !== actor || me.public) throw Error('工作区账号已改变')
+      if (response.full) head = response
+      else {
+        try {
+          const hydrated = restoreSnapshot(cached, response, me)
+          validateDoc(hydrated.doc)
+          head = hydrated
+          restored = true
+        } catch {
+          // A damaged snapshot is only a cache miss. Never expose it to the editor.
+        }
+      }
+    }
+    head ??= await send<Snapshot>('sync')
+    if (actor && head.user?.id !== actor) throw Error('工作区账号已改变')
+    S.doc = restored ? head.doc : validateDoc(head.doc)
+    this.updateInfo(head)
+    this.setBaseDoc(S.doc)
+    void this.cache?.prune(head.workspaces)
+    if (!restored || head.rev !== cached?.rev)
+      this.scheduleCacheWrite(!restored, !!cached && !restored)
     this.status('saved')
     document.body.classList.add('bl-team')
     if (this.public) document.body.classList.add('bl-anon')
@@ -279,6 +340,11 @@ export class Sync {
     const single = !!((scope === 'page' || cellOnly) && p && !p.database && p === S.doc.pages[p.id])
     const snap = () => (single ? { pages: { [p!.id]: clone(p!) }, dbs: {} } : clone(S.doc))
     const before = snap()
+    if (single) {
+      if (this.baseShallow && S.base?.pages?.[p!.id] === p) S.base.pages[p!.id] = clone(before.pages[p!.id])
+    } else {
+      this.materializeBase()
+    }
     try {
       fn()
     } catch (err) {
@@ -337,6 +403,7 @@ export class Sync {
     const stack = redo ? this.redoStack : this.undoStack
     const e = stack.at(-1)
     if (!e) return
+    this.materializeBase()
     const expected = clone(S.doc),
       desired = clone(S.doc)
     patch(expected, redo ? e.a : e.b)
@@ -460,7 +527,7 @@ export class Sync {
           this.dirty = false
           this.paused = false
           S.doc = clone(head.doc)
-          S.base = clone(head.doc)
+          this.setBaseDoc(S.doc)
           this.apply(head, {}, true)
           this.undoStack = []
           this.redoStack = []
@@ -518,7 +585,7 @@ export class Sync {
           this.dirty = false
           this.paused = false
           S.doc = clone(head.doc)
-          S.base = clone(head.doc)
+          this.setBaseDoc(S.doc)
           this.apply(head, {}, true)
           this.resolveConflict('pages', id, merged, remote)
           return
@@ -568,7 +635,8 @@ export class Sync {
   apply(data: Snapshot, sent: Data = {}, reset = false) {
     const saved = capture(),
       doc = S.doc,
-      old = S.base
+      old = S.base,
+      prevRev = S.rev
     const affected = new Set<string>()
     const touchedDbs = new Set<string>()
     const fresh = data.full
@@ -668,6 +736,17 @@ export class Sync {
           if (k === 'dbs' || id === S.pageId || id === S.peekId || next?.db) render = true
         }
       }
+      if (fresh && k === 'pages') {
+        // Use the same order in the editor and its confirmed baseline. Otherwise
+        // a later unrelated edit could send the old sidebar order back as a move.
+        const ids = Object.keys(incoming)
+        const ordered: Data = {}
+        for (const id of ids) ordered[id] = before[id]
+        old.pages = ordered
+        if (!this.dirty && ids.length === Object.keys(doc.pages).length) {
+          doc.pages = Object.fromEntries(ids.map((id) => [id, doc.pages[id]]))
+        }
+      }
     }
     for (const key of ['home', 'favorites', 'name']) {
       if (fullSync || same(doc[key], sent[key] ?? old[key]) || !this.dirty) {
@@ -705,6 +784,7 @@ export class Sync {
     if (affected.size || render) restore(saved)
     if (this.online.length && (render || nav || affected.size)) S.team.paint()
     if (fresh) S.team.updated()
+    if (fresh || data.rev !== prevRev) this.scheduleCacheWrite(fresh, fullSync)
   }
   private resolveConflict(k: string, id: string, local: Data, remote: Data) {
     this.paused = true

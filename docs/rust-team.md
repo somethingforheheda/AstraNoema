@@ -46,6 +46,12 @@ Rust 启动和监管 Python 子进程，通过私有 Unix 套接字转发已认�
 
 工作区之间只按服务端生成的相同账号 ID 关联。分别在两个工作区注册的同名账号各自登录。MCP 仍受账号权限、授权范围及页面 AI 策略限制。区块冲突、共享页面确认和撤销均在服务端检查。
 
+## 大工作区的刷新和切页
+
+登录后，浏览器会在 IndexedDB 缓存服务器已确认的页面和数据库，按账号和工作区分开存放。再次打开时先向服务器核对身份、权限和版本，再合并增量。数据不完整或本机存储不可用时会从服务器重新加载。退出账号时清理所有工作区的副本。公开链接下的访客不使用这份缓存。共用设备上请在用完后退出账号。
+
+侧栏按每批 120 项加载长列表，展开收起时保留滚动位置。切换页面时优先更新选中行和最近访问。刷新和切页仍需要网络连接来同步最新内容。
+
 ## 可复跑的验收
 
 使用 Python 开发环境和已构建的网页。以下命令在回环地址上使用一次性示例目录。模型测试使用本地模拟响应。
@@ -56,11 +62,15 @@ cargo test --locked --manifest-path rust/Cargo.toml -p boundless-team
 python tests/rust_team_compat.py
 python tests/rust_team_compat.py --ai
 python tests/rust_team_check.py
+python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --rounds 10
+node tests/parity/verify_cache_and_sidebar.mjs
+node tests/parity/bench_frontend.mjs --pages 5000 --roots 800
 node tests/browser-team-v3.ts
 python lab/team_load.py --clients 6 --pages 10000 --rounds 30
 env -u BOUNDLESS_TEAM_BIN python lab/team_load.py --clients 6 --pages 10000 --rounds 30
 ```
 
+- 双后端对照会创建临时工作区，核对必测用例、响应字段、并发写入结果及重启后的内容。浏览器基准会核对 12 次切页的目标标题，并统计解码后的同步接口响应体字节数。切页耗时从点击算到渲染目标后的下一帧。
 - 可设置 `CHROME_PATH` 指向本机 Chromium 系浏览器。浏览器用例只允许访问示例站点。Linux 的进程恢复检查需要 `pgrep`。
 - 安装过 Codex CLI 时可单独用 `BOUNDLESS_TEST_CODEX=1 python -m pytest tests/team/test_oauth.py::test_codex_mcp_login` 检查两种授权存储方式。测试使用临时 HOME 与 CODEX_HOME。
 - `tests/rust_team_compat.py` 复用 HTTP 和 WebSocket 用例。直接替换 Python 时钟、模型或内部对象的测试继续由原 Python 测试套件覆盖。独立进程补测见 `tests/team/rust_wire.py` 和 `tests/rust_team_check.py`。

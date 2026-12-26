@@ -1,9 +1,9 @@
 import { S, change, editing, title } from '../public/state.js'
 import { newPage, pages, query, trashed, uid } from '../public/model.js'
 import { attachFilters, filteredView } from '../public/view-filters.js'
-import { markSectionToggle, renderSidebar, search } from '../public/navigation.js'
+import { appendSidebarPages, markSectionToggle, renderSidebar, search } from '../public/navigation.js'
 import {
-  append, btn, confirmAction, div, fail, grow, h, ib, icon, item, line, pageIcon, pop, pref, preferences,
+  btn, confirmAction, div, fail, grow, h, ib, icon, item, line, pageIcon, pop, pref, preferences,
   prettyTime, promptText, span, stop, submenu, toast,
 } from '../public/ui.js'
 import { send, type Block, type Data, type Page, type Space } from './net'
@@ -113,6 +113,7 @@ async function save(tabs: Tab[]) {
       const base = draft ? Math.max(version, S.team.info.sidebar?.version || 0) : S.team.info.sidebar?.version || 0
       const saved = await send<Layout>('sidebar-save', { version: base, tabs: next })
       S.team.info.sidebar = saved
+      S.team.saveCacheMeta?.()
       version = saved.version
       if (next === pending) pending = undefined
       if (next === draft) {
@@ -451,7 +452,7 @@ function markPublished(box: HTMLElement) {
   if (!published) return
   const now = Date.now()
   for (const entry of box.querySelectorAll<HTMLElement>('.side-page[data-page]')) {
-    if (published[entry.dataset.page!] > now) {
+    if (published[entry.dataset.page!] > now && !entry.querySelector('.bl-share-mark')) {
       entry.querySelector('.page-open')?.append(h('span', { class: 'bl-share-mark', 'data-tip': '已发布到网络',
         'aria-label': '已发布到网络' }, icon('globe', 13)))
     }
@@ -469,9 +470,14 @@ function teamSpace(space: Space, nav: Navigation) {
   }, 'nav-btn', '', 14)
   toggle.setAttribute('aria-expanded', String(!closed))
   const box = h('div', { class: 'bl-space', 'data-space': space.id }, div('bl-row', toggle,
-    space.role >= 4 ? ib('plus', '在 ' + space.name + ' 新建页面', () => newTeamPage(space), 'tiny') : null),
-    closed ? null : contents.length ? contents.map(p => nav.sidePage(p, key, 0, true)) : div('side-empty', '暂无共享页面'))
-  if (!closed && contents.length) markPublished(box)
+    space.role >= 4 ? ib('plus', '在 ' + space.name + ' 新建页面', () => newTeamPage(space), 'tiny') : null))
+  if (!closed) {
+    if (contents.length) {
+      appendSidebarPages(box, contents, key, (p: Page) => nav.sidePage(p, key, 0, true), markPublished)
+    } else {
+      box.append(div('side-empty', '暂无共享页面'))
+    }
+  }
   return box
 }
 function sharedPages(nav: Navigation, options: Options) {
@@ -652,8 +658,10 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
     return node
   }
   const body = div(key === 'recent' ? 'recent-pages' : 'bl-section-rows')
+  if (key === 'recent') body.dataset.limit = String(limit || 10)
   if (data.pages) {
-    for (const p of data.pages.slice(0, limit || count)) {
+    const items = limit ? data.pages.slice(0, limit) : data.pages
+    const renderOne = (p: Page) => {
       const row = nav.sidePage(p, key, 0, !!data.tree)
       if (key === 'shared') {
         const entry = Array.isArray(row) ? row[0] : row
@@ -663,8 +671,9 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
         entry.querySelector('.page-open')?.append(h('span', { class: 'bl-share-mark', 'data-tip': label,
           'aria-label': label }, icon(published ? 'globe' : owner ? 'people' : 'arrowUpRight', 13)))
       }
-      append(body, row)
+      return row
     }
+    appendSidebarPages(body, items, key, renderOne)
   } else for (const row of data.entries!.slice(0, limit || count)) body.append(row())
   node.append(body)
   if (limit && count > limit) {

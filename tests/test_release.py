@@ -3,6 +3,8 @@ import io
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tarfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +25,11 @@ class TestRelease(unittest.TestCase):
             'rust/boundless-team/Cargo.toml', 'rust/boundless-team/src/main.rs',
             'rust/boundless-team/src/schema.sql', 'rust/boundless-team/src/tools.json',
             'team/worker.py', 'tests/rust_team_compat.py', 'tests/rust_team_check.py',
+            'client/team-cache.ts', 'tests/team/cache.test.mjs', 'tests/team/test_parity_harness.py',
+            'tests/parity/__init__.py', 'tests/parity/client.py', 'tests/parity/run_parity.py',
+            'tests/parity/stage1_core_auth_api.py', 'tests/parity/stage2_realtime_share_mcp.py',
+            'tests/parity/stage3_ai_service.py', 'tests/parity/stage4_load_benchmark.py',
+            'tests/parity/browser.mjs', 'tests/parity/bench_frontend.mjs', 'tests/parity/verify_cache_and_sidebar.mjs',
             'tests/team/rust_wire.py', 'lab/team_process.py', 'docs/rust-team.md',
             'rust/boundless-formula/examples/diff_eval.rs',
             'tests/formula_parity_check.mjs', 'tests/rust_core_check.py',
@@ -45,6 +52,22 @@ class TestRelease(unittest.TestCase):
             self.assertNotIn('data',rel.parts)
             self.assertNotIn('dist',rel.parts)
             self.assertNotIn(rel.suffix,{'.pyc','.command','.log','.sqlite','.sqlite3','.ink','.key','.pem','.part'})
+
+    def test_team_build_from_source_archive(self):
+        # A checkout can compile with files that are missing from the source bundle.
+        deps = Path(__file__).resolve().parents[1] / 'node_modules'
+        if not (deps / '.bin/tsc').is_file() or not shutil.which('npm'):
+            self.skipTest('Team build requires npm ci')
+        with TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(io.BytesIO(bundle(as_zip=True))) as archive:
+                archive.extractall(tmp)
+            root = Path(tmp) / 'boundless-notes'
+            (root / 'node_modules').symlink_to(deps.resolve(), target_is_directory=True)
+            for build in ('build:engine', 'build:team'):
+                result = subprocess.run(['npm', 'run', build], cwd=root, text=True,
+                                        capture_output=True, timeout=180)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((root / 'team/static/team.js').stat().st_size)
 
     def test_unlisted_files_stay_private(self):
         expected=dict(manifest())

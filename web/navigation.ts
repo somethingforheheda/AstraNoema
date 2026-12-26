@@ -449,17 +449,106 @@ export function search(initial='',opts: any = {}){
     div('search-footer',span('',L('↑↓ 选择　↵ 打开　Esc 关闭','↑↓ Select　↵ Open　Esc Close')),grow(),icon('page',15),workspaceName(S.doc))
   ],{cls:'search-modal',width:680,arrows:true,focus:box,title:headline})
 }
-let toggledTree: {id: string, opened: boolean} | null = null
+let toggledTree: {id: string, key:string, opened: boolean} | null = null
+let activeChildIndex: Map<string, any[]> | null = null
+const SIDEBAR_FLIP_MAX=120
+const SIDEBAR_CHUNK=120
+// A single navigation context owns these counts. Keep a separate window for
+// every tab and section so rebuilding around a folded row never truncates it.
+const sidebarWindows=new Map<string,number>()
+const observers=new Set<IntersectionObserver>()
+const tabPositions=new Map<string,number>()
+
+export function appendSidebarPages(box,items,key,renderOne,afterChunk?){
+  if(items.length<=SIDEBAR_CHUNK){
+    for(const item of items)append(box,renderOne(item))
+    afterChunk?.(box)
+    return
+  }
+  const scope=JSON.stringify([S.store?.tab,pref.sidebarTab,key])
+  let shown=0,observer:IntersectionObserver|undefined
+  const index=activeChildIndex
+  const more=btn('more','',()=>add(SIDEBAR_CHUNK),'nav-btn dim-text side-load-more','',15)
+  function add(count){
+    const end=Math.min(items.length,shown+count)
+    const frag=document.createDocumentFragment(),previous=activeChildIndex
+    activeChildIndex=index
+    try{
+      for(;shown<end;shown++)append(frag,renderOne(items[shown]))
+    }finally{activeChildIndex=previous}
+    sidebarWindows.set(scope,shown)
+    more.remove()
+    box.append(frag)
+    afterChunk?.(box)
+    if(shown<items.length){
+      const left=items.length-shown
+      more.textContent=L('显示更多（剩余 '+left+' 项）','Show more ('+left+' left)')
+      more.setAttribute('aria-label',more.textContent)
+      box.append(more)
+    }else if(observer){
+      observer.disconnect()
+      observers.delete(observer)
+    }
+  }
+  add(Math.max(sidebarWindows.get(scope)||0,SIDEBAR_CHUNK))
+  if(shown<items.length&&typeof IntersectionObserver!=='undefined'){
+    // Observe only after the list is attached, using that list as the viewport.
+    queueMicrotask(()=>{
+      if(!more.isConnected)return
+      observer=new IntersectionObserver(entries=>{
+        if(more.isConnected&&entries.some(e=>e.isIntersecting))add(SIDEBAR_CHUNK)
+      },{root:more.closest('.side-list'),rootMargin:'0px 0px 200px'})
+      observers.add(observer)
+      observer.observe(more)
+    })
+  }
+}
+
+function sidebarAnchor(list){
+  if(!list?.scrollTop||!list.getBoundingClientRect)return
+  const rect=list.getBoundingClientRect()
+  let row=toggledTree&&list.querySelector('[data-motion-id="'+CSS.escape(toggledTree.key)+'"]')
+  if(!row&&rect.width&&rect.height&&document.elementsFromPoint){
+    const stack=document.elementsFromPoint(rect.left+rect.width/2,rect.top+Math.min(50,rect.height/2))
+    row=stack.find(item=>item.classList.contains('side-page')&&list.contains(item))
+  }
+  if(!row)return
+  const top=row.getBoundingClientRect().top
+  if(top<rect.top-40||top>rect.bottom)return
+  return {id:row.dataset.motionId,offset:top-rect.top}
+}
+function restoreSidebarScroll(list,top,anchor){
+  if(!top)return
+  list.scrollTop=top
+  if(!anchor?.id)return
+  const row=list.querySelector('[data-motion-id="'+CSS.escape(anchor.id)+'"]')
+  if(row)list.scrollTop+=row.getBoundingClientRect().top-list.getBoundingClientRect().top-anchor.offset
+}
+
+function buildChildIndex(){
+  const map=new Map<string, any[]>()
+  const areas=S.team?.info?.areas
+  const all=Object.values(S.doc.pages)
+  for(let i=0;i<all.length;i++){
+    const child=all[i]
+    if(!child||child.db||child.trash||child.template||!child.parent)continue
+    if(areas&&areas[child.id]&&areas[child.id]!==areas[child.parent])continue
+    let list=map.get(child.parent)
+    if(!list){list=[];map.set(child.parent,list)}
+    list.push(child)
+  }
+  return map
+}
 function sidePage(p,section,depth=0,tree=section==='tree',parentKey=''){
   const isOpen=pref.open.includes(p.id)
-  const sub=tree?children(S.doc,p.id).filter(child=>!S.team||!S.team.info.areas[child.id]||
-    S.team.info.areas[child.id]===S.team.info.areas[p.id]):[]
+  const sub=tree?(activeChildIndex?activeChildIndex.get(p.id)||[]:children(S.doc,p.id).filter(child=>!S.team||!S.team.info.areas[child.id]||
+    S.team.info.areas[child.id]===S.team.info.areas[p.id])):[]
   const viewList=p.database?p.blocks[0]?.views||[]:[]
   const expandable=tree&&depth<=12&&(sub.length>0||viewList.length>0)
   const go=()=>S.navigate(p,{fromRecents:section==='recent'})
   const arrow=expandable
     ?btn(null,[span('normal-icon',pageIcon(p,18)),span('hover-arrow',icon(isOpen?'down':'right',14))],()=>{
-      toggledTree={id:p.id,opened:!isOpen}
+      toggledTree={id:p.id,key:section+':'+p.id,opened:!isOpen}
       pref.open=isOpen?pref.open.filter(id=>id!==p.id):[...pref.open,p.id]
       preferences();renderSidebar()
     },'side-ico',L('展开或收起','Toggle'))
@@ -516,12 +605,71 @@ export function sidebarClosed(value,instant=false){
   if(!small()){pref.collapsed=value;preferences()}
   renderBar()
 }
+export function sidebarStructureKey(){
+  if(!S.doc)return ''
+  return [
+    S.rev,
+    S.editSerial,
+    S.team?.access||0,
+    pref.sidebarTab||'',
+    pref.open.join(','),
+    JSON.stringify(pref.sections||{}),
+    pref.lang||'',
+    S.doc.name||'',
+    (S.doc.favorites||[]).join(','),
+    S.team?.info?.sidebar?.version||0,
+    S.team?.info?.user?.portrait||'',
+  ].join('|')
+}
+export function syncSidebarActive(){
+  const root=$('#sidebar')
+  if(!root||S.team?.public)return false
+  const key=sidebarStructureKey()
+  if(!key||root.dataset.structKey!==key)return false
+  if(!root.querySelector('.side-list'))return false
+  const recentSec=root.querySelector('[data-section="recent"]')
+  const recentList=recentSec?.querySelector('.recent-pages') as HTMLElement|null
+  const newest=pref.recent[0]
+  if(recentSec&&!pref.sections[pref.sidebarTab&&pref.sidebarTab!=='home'?pref.sidebarTab+':recent':'recent']){
+    if(newest&&!recentList&&S.doc.pages[newest]&&!trashed(S.doc,S.doc.pages[newest]))return false
+    if(newest&&recentList&&recentList.firstElementChild?.getAttribute('data-page')!==newest){
+      const existing=recentList.querySelector('.side-page[data-page="'+CSS.escape(newest)+'"]')
+      if(existing){
+        moveRecent(recentList,newest)
+      }else{
+        const targetPage=S.doc.pages[newest]
+        if(targetPage&&!targetPage.template&&!trashed(S.doc,targetPage)){
+          const row=sidePage(targetPage,'recent',0,false)
+          recentList.prepend(Array.isArray(row)?row[0]:row)
+          const cap=Number(recentList.dataset.limit)||10
+          while(recentList.children.length>cap)recentList.lastElementChild?.remove()
+        }
+      }
+    }
+  }
+  const targetId=S.expanded?null:S.pageId
+  for(const row of $$('#sidebar .side-page.active')){
+    if(row.dataset.page!==targetId)row.classList.remove('active')
+  }
+  if(targetId){
+    for(const row of $$('#sidebar .side-page[data-page="'+CSS.escape(targetId)+'"]')){
+      row.classList.add('active')
+    }
+  }
+  return true
+}
 export function renderSidebar(){
   const root=$('#sidebar'),previous=$('.side-list',root)
-  if(S.team?.public){root.replaceChildren();return}
+  for(const observer of observers)observer.disconnect()
+  observers.clear()
+  if(S.team?.public){root.replaceChildren();delete root.dataset.structKey;return}
   const prevTab=previous?.dataset.tab,prevScroll=previous?.scrollTop||0
   const sectionEvent=toggledSection;toggledSection=null
-  const oldRows=sectionEvent?null:positions(root,'.side-page','motionId')
+  const anchor=sectionEvent?null:sidebarAnchor(previous)
+  if(previous)tabPositions.set(prevTab||'',prevScroll)
+  const prevRowCount=root.querySelectorAll('.side-page').length
+  const allowFlip=prevRowCount<=SIDEBAR_FLIP_MAX
+  const oldRows=sectionEvent||!allowFlip?null:positions(root,'.side-page','motionId')
   const oldSections=sectionEvent?positions(root,'[data-section]','section'):null
   const oldSpaces=sectionEvent?.kind==='space'?positions(root,'.bl-space[data-space]','space'):null
   const size=div('sidebar-resize')
@@ -532,17 +680,24 @@ export function renderSidebar(){
   const favorites=S.doc.favorites.map(id=>S.doc.pages[id]).filter(p=>!trashed(S.doc,p))
   const recentPages=recent()
   const areas=S.team?.info.areas
+  activeChildIndex=buildChildIndex()
   const tree=areas?Object.values(S.doc.pages).filter(p=>!p.db&&!p.template&&!p.trash&&
     (!p.parent||areas[p.id]&&areas[p.parent]&&areas[p.id]!==areas[p.parent]&&!trashed(S.doc,p))):children(S.doc,null)
   const custom=S.team?.sidebar({recent:recentPages,favorites,tree,sidePage,trashView})
+  function renderChunkedTree(items){
+    const box=div('side-tree-rows')
+    appendSidebarPages(box,items,'tree',p=>sidePage(p,'tree'))
+    return box
+  }
   const list=custom?.list||div('side-list',
     btn('edit',L('新建页面','New page'),()=>newNote(),'nav-btn','',19),
     btn('table',L('新建数据库','New database'),()=>newNote(null,true),'nav-btn','',19),
     btn('library',L('页面库','Library'),()=>search('',{library:true}),'nav-btn','',19),
-    section('recent',L('最近访问','Recents'),[div('recent-pages',recentPages.slice(0,9).map(p=>sidePage(p,'recent'))),btn('more',L('查看全部','View all'),()=>search(),'nav-btn dim-text')]),
+    section('recent',L('最近访问','Recents'),[h('div',{class:'recent-pages','data-limit':'9'},recentPages.slice(0,9).map(p=>sidePage(p,'recent'))),btn('more',L('查看全部','View all'),()=>search(),'nav-btn dim-text')]),
     section('favorite',L('收藏','Favorites'),favorites.length?favorites.map(p=>sidePage(p,'favorite')):div('side-empty',L('点击页面右上角的星标收藏','Star a page to add it here'))),
-    section('private',L('我的页面','Private'),tree.map(p=>sidePage(p,'tree')),[ib('plus',L('新建页面','New page'),()=>newNote(),'tiny')]),
+    section('private',L('我的页面','Private'),renderChunkedTree(tree),[ib('plus',L('新建页面','New page'),()=>newNote(),'tiny')]),
     div('spacer'),btn('trash',L('回收站','Trash'),trashView,'nav-btn'))
+  activeChildIndex=null
   root.replaceChildren(...[
     div('side-top',ib('panel',tip(L('收起侧边栏','Close sidebar'),'⌘ \\'),()=>sidebarClosed(true),'',19),S.team?.workspaceButton?S.team.workspaceButton():S.team?.profileButton(),grow(),custom?.inbox,ib('history',L('版本记录','Version history'),showHistory,'',19),(!S.team||S.team.info?.canCreate)?ib('edit',L('新建页面','New page'),()=>newNote(),'',19):null),
     btn(null,[L('搜索','Search'),grow(),h('kbd','','⌘K')],()=>search(),'side-search'),
@@ -555,7 +710,8 @@ export function renderSidebar(){
         ?S.team.profileButton()
         :btn(null,[S.team?.workspaceLogo?.()||h('img',{class:'workspace-logo',src:$('link[rel="icon"][type="image/svg+xml"]')?.href||'/boundless.svg?v=2',alt:'',width:20,height:20}),span('truncate',workspaceName(S.doc)),icon('down',13)],(e,b)=>workspaceMenu(b),'btn'),
       ib('help',L('帮助和快捷键','Help & shortcuts'),shortcutHelp),ib('grid',L('工作区工具','Workspace tools'),(e,b)=>sidebarMore(b))),size].filter(Boolean))
-  if(previous&&prevTab===list.dataset.tab)list.scrollTop=prevScroll
+  root.dataset.structKey=sidebarStructureKey()
+  if(previous)restoreSidebarScroll(list,tabPositions.get(list.dataset.tab||'')||0,prevTab===list.dataset.tab?anchor:null)
   if(previous&&prevTab&&list.dataset.tab&&prevTab!==list.dataset.tab){
     const tabs=[...root.querySelectorAll('.bl-nav-tab')]
     const activeTab=root.querySelector('.bl-nav-tab.active')
@@ -593,12 +749,12 @@ export function renderSidebar(){
         {opacity:1,translate:'0 0'}
       ],205+Math.min(idx,4)*14))
     }
-  }else{
+  }else if(oldRows&&root.querySelectorAll('.side-page').length<=SIDEBAR_FLIP_MAX){
     reorder(oldRows,root,'.side-page','motionId',245)
   }
   const treeEvent=toggledTree;toggledTree=null
   if(treeEvent){
-    const parentRow=root.querySelector('.side-page[data-page="'+CSS.escape(treeEvent.id)+'"]')
+    const parentRow=root.querySelector('.side-page[data-motion-id="'+CSS.escape(treeEvent.key)+'"]')
     const arrowSvg=parentRow?.querySelector('.hover-arrow svg')
     if(arrowSvg)animateUI(arrowSvg,[{rotate:treeEvent.opened?'-90deg':'90deg'},{rotate:'0deg'}],170)
     if(treeEvent.opened){

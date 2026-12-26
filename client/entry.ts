@@ -1,4 +1,5 @@
 import { base, workspaceBase, isPublicPath, config, expire } from './net'
+import { clearTeamCache, startTeamCache } from './team-cache'
 import './team.css'
 import './agent.css'
 import './portrait.css'
@@ -19,11 +20,23 @@ async function boot() {
   Object.assign(config, cfg)
   window.boundlessActor = cfg.actor?.id
   window.boundlessPref = 'boundless-view-' + (workspaceBase ? workspaceBase.slice(3) + '-' : '') + (cfg.actor?.id ?? 'start')
+  if (!isPublicPath && cfg.actor && !cfg.public) {
+    await startTeamCache(cfg.actor.id, () => {
+      // A logout from a different workspace may still leave this login valid.
+      void fetch(base + '/mode.json', { cache: 'no-store' })
+        .then(r => r.ok ? r.json() : null)
+        .then(live => {
+          if (live?.actor?.id !== cfg.actor.id) expire('当前账号已退出或已切换', false)
+        })
+        .catch(() => expire('需要重新验证当前账号', false))
+    })
+  }
   if (!isPublicPath && cfg.actor && location.hash.startsWith('#join=')) {
     const { accept } = await import('./login')
     return accept(cfg)
   }
   if (!cfg.actor) {
+    if (!isPublicPath) await clearTeamCache()
     const { login } = await import('./login')
     return login(cfg)
   }

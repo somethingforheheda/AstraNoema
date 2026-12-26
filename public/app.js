@@ -2,7 +2,7 @@
 import {S, initialize, page, editing, undo, flush, pageURL, locationFor} from './state.js'
 import {pages, trashed, clamp} from './model.js'
 import {$, $$, h, div, span, btn, ib, icon, grow, pref, preferences, initUI, onBackdrop, fail, copyText, closeModal, isModal, hasPop, dismiss, stop, dragResize, tip, L} from './ui.js'
-import {setupNav, renderSidebar, renderBar, topActions, sidebarClosed, search, recordVisit} from './navigation.js'
+import {setupNav, renderSidebar, syncSidebarActive, renderBar, topActions, sidebarClosed, search, recordVisit} from './navigation.js'
 import {setupDB, renderDatabase, refreshDatabase} from './database.js'
 import {setupEditor, documentView, jumpTo} from './editor.js'
 import {caret} from './rich.js'
@@ -217,7 +217,7 @@ function render(mode = true, target) {
   const current = database && S.context(database.id);
   if (current && current.p === p && current.revision === S.rev && current.serial === S.editSerial && current.access === S.team?.access && (!pref.recent.length || $("#sidebar .recent-pages .side-page")?.dataset.page === pref.recent[0])) {
     for (const row of $$("#sidebar .side-page")) row.classList.toggle("active", row.dataset.page === p.id && !S.expanded);
-  } else renderSidebar();
+  } else if (mode !== "reset" || !syncSidebarActive()) renderSidebar();
   renderBar();
   if (mode === "nav") {
     if (S.peekId) renderPeek();

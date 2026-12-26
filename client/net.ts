@@ -1,3 +1,5 @@
+import { clearTeamCache } from './team-cache'
+
 export type Data = Record<string, any>
 export type IDMap<T> = Record<string, T>
 export type Person = {
@@ -107,9 +109,10 @@ export async function receive(response: Response) {
   return response
 }
 let expired = false
-export function expire(message = '登录已过期或分享已结束') {
+export function expire(message = '登录已过期或分享已结束', clear = true) {
   if (expired) return
   expired = true
+  if (clear && !isPublicPath) void clearTeamCache()
   document.body.replaceChildren()
   document.title = '无界笔记'
   const main = document.createElement('div')
@@ -134,7 +137,10 @@ export async function send<T = Data>(
     body: JSON.stringify({ ...body, action }),
     signal,
   })
-  return (await receive(result)).json()
+  const data = await (await receive(result)).json()
+  if (!isPublicPath && endpoint === '/api/team' &&
+    (action === 'logout' || action === 'workspace-delete' || action === 'password')) await clearTeamCache()
+  return data
 }
 export const ai = <T = Data>(action: string, data: Data = {}, signal?: AbortSignal) =>
   send<T>(action, data, '/api/ai', signal)

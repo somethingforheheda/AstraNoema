@@ -96,6 +96,7 @@ class Team extends Sync {
   private rosters = new WeakMap<HTMLElement, string>()
   private lastEditCache?: { page: string; revision: number; request: Promise<Data | undefined> }
   private blockEditCache?: { page: string; block: string; revision: number; request: Promise<Data | undefined> }
+  private countFlight?: { id: string; promise: Promise<void> }
   mentionItems(p: Page, q: string, select: (who: Data) => void) {
     if (this.public) return []
     const match = (s: string) => s.toLowerCase().includes(q)
@@ -223,23 +224,31 @@ class Team extends Sync {
     this.online = []
     this.ai.reset?.()
   }
-  async countCurrent() {
+  async countCurrent(force = false) {
     const p = editing()
     if (!p || !this.info || !this.info.roles[p.id] || this.ended) return
-    const data = await send('discussion', { page: p.id }).catch(() => null)
-    if (!data || editing()?.id !== p.id) return
-    this.collaborators.set(p.id, data.people)
-    paintQuotes(p, data.items)
-    for (const b of p.blocks) {
-      const n = data.items.filter((x: Data) => x.bid === b.id && !x.resolved && !x.parent).length
-      counts.set(p.id + '/' + b.id, n)
-      const node = $('[data-doc="' + p.id + '"] [data-bid="' + b.id + '"]')
-      if (node) {
-        const old = $('.block-comment', node)
-        if (old) old.remove()
-        if (n) node.append(btn('comment', String(n), () => comments(p, b), 'btn small block-comment'))
+    const flight = this.countFlight
+    if (!force && flight && flight.id === p.id) return flight.promise
+    const run = (async () => {
+      const data = await send('discussion', { page: p.id }).catch(() => null)
+      if (!data || editing()?.id !== p.id) return
+      this.collaborators.set(p.id, data.people)
+      paintQuotes(p, data.items)
+      for (const b of p.blocks) {
+        const n = data.items.filter((x: Data) => x.bid === b.id && !x.resolved && !x.parent).length
+        counts.set(p.id + '/' + b.id, n)
+        const node = $('[data-doc="' + p.id + '"] [data-bid="' + b.id + '"]')
+        if (node) {
+          const old = $('.block-comment', node)
+          if (old) old.remove()
+          if (n) node.append(btn('comment', String(n), () => comments(p, b), 'btn small block-comment'))
+        }
       }
-    }
+    })().finally(() => {
+      if (this.countFlight?.promise === run) this.countFlight = undefined
+    })
+    this.countFlight = { id: p.id, promise: run }
+    return run
   }
   commentCount(p: Page, b: Block) {
     return counts.get(p.id + '/' + b.id)
@@ -247,7 +256,7 @@ class Team extends Sync {
   socialEvent() {
     if (this.ended) return
     void refresh().catch(fail)
-    void this.countCurrent()
+    void this.countCurrent(true)
   }
   sidebar = sidebar
   pinViewItem = pinViewItem

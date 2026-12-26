@@ -426,13 +426,30 @@ class NotebookStore {
 }
 function workspaceDelta(previous, doc) {
   const delta = {};
-  for (const k of ["home", "name", "favorites"]) if (!same(previous[k], doc[k])) delta[k] = doc[k];
+  for (const k of ["home", "name", "favorites"]) if (previous[k] !== doc[k] && !same(previous[k], doc[k])) delta[k] = doc[k];
   for (const k of ["pages", "dbs"]) {
     const changes = {};
-    for (const id of Object.keys(previous[k])) if (!has(doc[k], id)) changes[id] = null;
-    for (const [id, next] of Object.entries(doc[k])) if (!same(previous[k][id], next)) changes[id] = next;
+    const prevMap = previous[k], nextMap = doc[k];
+    const prevKeys = Object.keys(prevMap), nextKeys = Object.keys(nextMap);
+    for (let i = 0; i < prevKeys.length; i++) {
+      const id = prevKeys[i];
+      if (!has(nextMap, id)) changes[id] = null;
+    }
+    for (let i = 0; i < nextKeys.length; i++) {
+      const id = nextKeys[i], next = nextMap[id], prev = prevMap[id];
+      if (prev !== next && !same(prev, next)) changes[id] = next;
+    }
     if (Object.keys(changes).length) delta[k] = changes;
-    if (k === "pages" && !same(Object.keys(previous[k]), Object.keys(doc[k]))) delta.page_order = Object.keys(doc[k]);
+    if (k === "pages") {
+      let orderSame = prevKeys.length === nextKeys.length;
+      if (orderSame) {
+        for (let i = 0; i < prevKeys.length; i++) if (prevKeys[i] !== nextKeys[i]) {
+          orderSame = false;
+          break;
+        }
+      }
+      if (!orderSame) delta.page_order = nextKeys;
+    }
   }
   return delta;
 }

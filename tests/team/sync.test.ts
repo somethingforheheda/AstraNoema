@@ -225,3 +225,44 @@ test('a remote edit refreshes dependent formulas and filtered rows', () => {
   assert.ok(query(doc, db, view).includes(record))
   assert.notEqual(cell(doc, record, col('c_score_f')), before)
 })
+
+test('full sync adopts remote page order without discarding an unsent local move', () => {
+  const { doc, team } = sample()
+  S.pageId = 'no-active-page'
+  team.updated = () => {}
+  const keys = Object.keys(doc.pages)
+  const original = doc.pages[keys[0]]
+  const remote = structuredClone(doc)
+  remote.pages = Object.fromEntries(Object.entries(remote.pages).reverse())
+  const payload = { ...team.info, full: true, rev: 2, doc: remote, versions: { pages: {}, dbs: {} } }
+  team.apply(payload)
+  assert.deepEqual(Object.keys(S.base.pages), [...keys].reverse())
+  assert.deepEqual(Object.keys(S.doc.pages), Object.keys(S.base.pages))
+  assert.equal(S.doc.pages[keys[0]], original)
+  team.dirty = true
+  doc.pages = Object.fromEntries(keys.map((id) => [id, doc.pages[id]]))
+  team.apply({ ...payload, rev: 3 })
+  assert.deepEqual(Object.keys(S.doc.pages), keys)
+  assert.deepEqual(Object.keys(S.base.pages), [...keys].reverse())
+})
+
+test('large workspace cache never samples unacknowledged typing or cell edits', () => {
+  const { doc, team, record, col, edit } = sample('medium')
+  team.setBaseDoc(doc)
+  const title = record.title
+  const other = doc.pages.r_2
+  const value = other.props.c_qty
+  assert.equal(team.baseShallow, true)
+  try {
+    typing(record, record.id + '-title', () => (record.title = 'Draft only'))
+    edit(other, col('c_qty'), 1234567)
+    assert.equal(S.base.pages[record.id].title, title)
+    assert.equal(S.base.pages[other.id].props.c_qty, value)
+    assert.equal(S.base.pages.r_9000, doc.pages.r_9000)
+    assert.equal(doc.pages[record.id].title, 'Draft only')
+    assert.equal(other.props.c_qty, 1234567)
+  } finally {
+    team.ended = true
+    clearTimeout(team.timer)
+  }
+})
