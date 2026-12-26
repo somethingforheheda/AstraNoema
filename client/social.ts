@@ -1,5 +1,6 @@
 import { S, title, editing } from '../public/state.js'
 import { trashed } from '../public/model.js'
+import { formatLocalDateTimeInput, parseLocalDateTime, validScheduleTime } from './page-context'
 import {
   h,
   div,
@@ -278,26 +279,37 @@ export async function inbox() {
   await refresh().catch(fail)
 }
 export function reminder(p: Page) {
-  const due = h('input', { class: 'input', type: 'datetime-local' }),
+  const due = h('input', { class: 'input', type: 'datetime-local', 'aria-label': '提醒时间' }),
     text = elText('', '提醒内容', 3)
-  const toLocal = (dt: Date) => new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+  let presetText = ''
+  let presetMs = NaN
+  let ctrl: AbortController | undefined
+  let saving = false
+  let disposed = false
   const setDate = (dt: Date) => {
-    due.value = toLocal(dt)
+    presetText = formatLocalDateTimeInput(dt.getTime())
+    presetMs = dt.getTime()
+    due.value = presetText
+  }
+  due.oninput = due.onchange = () => {
+    if (due.value !== presetText) {
+      presetText = ''
+      presetMs = NaN
+    }
   }
   setDate(new Date(Date.now() + 3600000))
   const atHour = (daysAhead: number, hour: number) => {
-    const dt = new Date()
-    dt.setDate(dt.getDate() + daysAhead)
-    dt.setHours(hour, 0, 0, 0)
-    if (dt.getTime() <= Date.now()) dt.setDate(dt.getDate() + 1)
+    const now = new Date()
+    let dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysAhead, hour, 0, 0, 0)
+    if (dt.getTime() <= now.getTime()) {
+      dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysAhead + 1, hour, 0, 0, 0)
+    }
     return dt
   }
   const nextMonday = () => {
-    const dt = new Date()
-    const diff = ((8 - dt.getDay()) % 7) || 7
-    dt.setDate(dt.getDate() + diff)
-    dt.setHours(9, 0, 0, 0)
-    return dt
+    const now = new Date()
+    const diff = ((8 - now.getDay()) % 7) || 7
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff, 9, 0, 0, 0)
   }
   const presets = div(
     'cluster',
@@ -310,12 +322,43 @@ export function reminder(p: Page) {
     '提醒我',
     [presets, due, text, sub('到时会出现在收件箱中，也可在侧边栏「日程」查看或取消。')],
     action('设置提醒', async () => {
-      if (!(Date.parse(due.value) > Date.now())) throw Error('请选择将来的时间')
-      await send('reminder', { page: p.id, due: Date.parse(due.value), text: text.value || title(p) })
+      if (saving || disposed) return
+      if (S.team.info.notifyPrefs?.reminders === false)
+        throw Error('日程与页面提醒已关闭，请先在通知设置中启用。')
+      const live = S.doc.pages[p.id]
+      if (S.team.ended || S.team.public || !live || trashed(S.doc, live) || !S.team.role(live)) throw Error('页面已移除或无访问权限')
+      const nowMs = Date.now()
+      const dueMs =
+        presetText && due.value === presetText && validScheduleTime(presetMs)
+          ? presetMs
+          : parseLocalDateTime(due.value, nowMs)
+      if (!Number.isFinite(dueMs)) throw Error('请选择有效的将来时间，留意夏令时切换')
+      if (!(dueMs > nowMs)) throw Error('请选择将来的时间')
+      const msg = text.value.trim() ? text.value : title(live)
+      if (Array.from(msg).length > 500) throw Error('提醒内容最多 500 个字符')
+      const activeCtrl = new AbortController()
+      ctrl = activeCtrl
+      saving = true
+      try {
+        await send('reminder', { page: live.id, due: dueMs, text: msg }, '/api/team', activeCtrl.signal)
+      } catch (e) {
+        if (activeCtrl.signal.aborted || disposed) return
+        throw e
+      } finally {
+        if (ctrl === activeCtrl) ctrl = undefined
+        saving = false
+      }
+      if (activeCtrl.signal.aborted || disposed) return
       closeModal()
       await refresh()
       toast('提醒已设置')
     }),
+    445,
+    false,
+    () => {
+      disposed = true
+      ctrl?.abort()
+    },
   )
 }
 const cssEscape = (s: string) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : s)

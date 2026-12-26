@@ -52,10 +52,18 @@ function schemaScope(db,c,mode){
     }
     if(p.db===db.id){
       if(writable)pages[p.id]={...p,blocks:[]}
-      else if(replace&&p.props[c.id]!=null)return null
+      else if(replace){
+        const value=p.props[c.id]
+        const blankDate=c.type==='date'&&typeof value==='object'&&!value?.start&&!value?.end
+        if(!empty(value)&&!blankDate&&!(c.type==='check'&&value===false))return null
+      }
     }
     if(replace)for(const b of p.blocks){
       if(b.db!==db.id)continue
+      // A reader can create their own linked view and share it back. Its
+      // private predicates cannot veto a legitimate source deletion. The
+      // view keeps the rule as unavailable; we never rewrite that host.
+      if(mode==='remove'&&b.linked&&S.team&&S.team.role(p)<4)continue
       for(const v of b.views||[]){
         if([v.group,v.subGroup,v.date,v.chartValue,v.preview].includes(c.id)||v.sorts.some(s=>s.col===c.id))return null
         const rules=[...filterLeaves(v.filters),...(v.colors||[])]
@@ -1096,7 +1104,7 @@ export function columnMenu(ctx,c,target){
         insertColumnWritable(scoped,live.db,next,liveCol.id)
         for(const p of Object.values<any>(scoped.pages))if(p.db===live.db.id&&p.props[liveCol.id]!=null)p.props[next.id]=clone(p.props[liveCol.id])
       },'insert')),item('trash',L('删除属性','Delete property'),()=>confirmAction(L('删除属性？','Delete property?'),
-        L('所有视图都会移除「','All views will lose “')+c.name+L('」及该列中的内容。','” and its values.'),()=>runConfig(ctx,c.id,(live,liveCol,scoped)=>{
+        L('所有视图都会移除「','All views will lose “')+c.name+L('」及该列中的内容。其他页面中依赖此列的筛选可能需要重新设置。','” and its values. Filters on other pages may need a new property.'),()=>runConfig(ctx,c.id,(live,liveCol,scoped)=>{
           removeColumn(scoped,live.db,liveCol)
           for(const v of allViews(scoped,live.db))cleanOrder(live.db,v)
         },'remove'),L('删除','Delete'),true),null,'danger')]:null

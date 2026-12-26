@@ -1311,7 +1311,9 @@ export class TableIndex {
     evaluator: CellEvaluator,
   ): boolean {
     const col = leaf.col
-    if (!col) return true
+    // A linked view can outlive a source column. A stale predicate must
+    // not broaden the result set, particularly inside an OR group.
+    if (!col) return false
     const raw = this.readCellFast(doc, pos, col, evaluator)
     const op = leaf.op
 
@@ -1449,7 +1451,7 @@ export function evaluateFilterMatch(
   f: FilterLeaf,
   dayCtx: DayContext = createDayContext(),
 ): boolean {
-  if (!c) return true
+  if (!c) return false
   const arr = Array.isArray(raw)
   let a: string | number =
     typeof raw === 'object' && raw !== null && (raw as DateRangeValue).start

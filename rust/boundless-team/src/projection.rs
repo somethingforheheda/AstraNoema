@@ -116,7 +116,10 @@ pub fn project_page(s: &Scope, mut p: J) -> Result<J> {
                 let Some(c) = cols.get(k) else {
                     return false;
                 };
-                if s.column(&did, k) == 0 || c["type"] == "person" && s.u.public() {
+                if s.column(&did, k) == 0
+                    || c["type"] == "person" && s.u.public()
+                    || crate::schema::blank_for_other_type(c["type"].s(), v)
+                {
                     return false;
                 }
                 if c["type"] == "relation" {

@@ -48,10 +48,15 @@ function schemaScope(db, c, mode) {
     }
     if (p.db === db.id) {
       if (writable) pages[p.id] = { ...p, blocks: [] };
-      else if (replace && p.props[c.id] != null) return null;
+      else if (replace) {
+        const value2 = p.props[c.id];
+        const blankDate = c.type === "date" && typeof value2 === "object" && !value2?.start && !value2?.end;
+        if (!empty(value2) && !blankDate && !(c.type === "check" && value2 === false)) return null;
+      }
     }
     if (replace) for (const b of p.blocks) {
       if (b.db !== db.id) continue;
+      if (mode === "remove" && b.linked && S.team && S.team.role(p) < 4) continue;
       for (const v of b.views || []) {
         if ([v.group, v.subGroup, v.date, v.chartValue, v.preview].includes(c.id) || v.sorts.some((s) => s.col === c.id)) return null;
         const rules = [...filterLeaves(v.filters), ...v.colors || []];
@@ -1392,7 +1397,7 @@ function columnMenu(ctx, c, target) {
         for (const p of Object.values(scoped.pages)) if (p.db === live.db.id && p.props[liveCol.id] != null) p.props[next.id] = clone(p.props[liveCol.id]);
       }, "insert")), item("trash", L("\u5220\u9664\u5C5E\u6027", "Delete property"), () => confirmAction(
         L("\u5220\u9664\u5C5E\u6027\uFF1F", "Delete property?"),
-        L("\u6240\u6709\u89C6\u56FE\u90FD\u4F1A\u79FB\u9664\u300C", "All views will lose \u201C") + c.name + L("\u300D\u53CA\u8BE5\u5217\u4E2D\u7684\u5185\u5BB9\u3002", "\u201D and its values."),
+        L("\u6240\u6709\u89C6\u56FE\u90FD\u4F1A\u79FB\u9664\u300C", "All views will lose \u201C") + c.name + L("\u300D\u53CA\u8BE5\u5217\u4E2D\u7684\u5185\u5BB9\u3002\u5176\u4ED6\u9875\u9762\u4E2D\u4F9D\u8D56\u6B64\u5217\u7684\u7B5B\u9009\u53EF\u80FD\u9700\u8981\u91CD\u65B0\u8BBE\u7F6E\u3002", "\u201D and its values. Filters on other pages may need a new property."),
         () => runConfig(ctx, c.id, (live, liveCol, scoped) => {
           removeColumn(scoped, live.db, liveCol);
           for (const v2 of allViews(scoped, live.db)) cleanOrder(live.db, v2);

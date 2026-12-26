@@ -49,6 +49,7 @@ function preferences() {
     requestAnimationFrame(() => rootEl.removeAttribute("data-theme-switching"));
   }
   document.documentElement.lang = L("zh-CN", "en");
+  $("#shade")?.setAttribute("aria-label", L("\u6536\u8D77\u4FA7\u8FB9\u680F", "Close sidebar"));
   document.documentElement.style.setProperty("--sidebar", clamp(pref.sidebar, 204, 480) + "px");
   document.documentElement.style.setProperty("--peek", pref.width === 720 && !pref.resizedPeek ? "clamp(440px,50vw,1300px)" : clamp(pref.width, 380, 1300) + "px");
 }
@@ -133,10 +134,10 @@ const item = (name, text, fn, after, extra = "") => {
 function toggle(text, active, fn, name = null) {
   const sw = span("switch" + (active ? " on" : ""), span("knob"));
   const b = item(name, text, () => {
-    active = !active;
-    sw.classList.toggle("on", active);
-    b.setAttribute("aria-checked", active);
-    fn(active);
+    const next = b.getAttribute("aria-checked") !== "true";
+    sw.classList.toggle("on", next);
+    b.setAttribute("aria-checked", String(next));
+    fn(next);
   }, sw, "keep");
   b.setAttribute("role", "switch");
   b.setAttribute("aria-checked", !!active);

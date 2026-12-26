@@ -1,8 +1,9 @@
 // Auto-generated from web/templates.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title} from './state.js'
-import {newPage, block, createDB, col, newView, row, setCell, dayKey, plusDays} from './model.js'
+import {newPage, block, createDB, col, newView, row, setCell, dayKey, plusDays, trashed} from './model.js'
 import {div, span, h, btn, icon, input, modal, modalHead, closeModal, toast, L, grow, pref} from './ui.js'
 import {animateUI} from './motion.js'
+import {plain} from './rich.js'
 const TEMPLATES = [
   {
     id: "daily",
@@ -15,8 +16,8 @@ const TEMPLATES = [
     descEn: "Focus, tasks and evening reflections in one clean daily sheet.",
     hasDb: false,
     preview: ["\u{1F4A1} \u4ECA\u65E5\u6700\u91CD\u8981\u7684\u4E00\u4EF6\u4E8B\uFF08MIT\uFF09", "\u2610 \u5B8C\u6210\u6838\u5FC3\u4EFB\u52A1 1 / 2 / 3", "\u2022 \u5DE5\u4F5C\u8FDB\u5C55\u4E0E\u7075\u611F\u968F\u8BB0", "\u2022 \u4ECA\u65E5\u6536\u83B7\u4E0E\u660E\u65E5\u6539\u8FDB"],
-    build(doc, p) {
-      p.title = p.title || dayKey() + " " + L("\u6BCF\u65E5\u8BA1\u5212", "Daily Plan");
+    build(doc, p, now = /* @__PURE__ */ new Date()) {
+      p.title = p.title || dayKey(now) + " " + L("\u6BCF\u65E5\u8BA1\u5212", "Daily Plan");
       p.icon = p.icon || "\u{1F4D4}";
       p.blocks = [
         block("callout", L("\u4ECA\u5929\u6700\u91CD\u8981\u7684\u4E00\u4EF6\u4E8B\uFF1A\u805A\u7126\u6838\u5FC3\u76EE\u6807\uFF0C\u51CF\u5C11\u4E0A\u4E0B\u6587\u5207\u6362\u3002", "Most important task today: stay focused on what matters most."), { emoji: "\u{1F3AF}" }),
@@ -43,11 +44,12 @@ const TEMPLATES = [
     descEn: "Structured agenda, decisions and owner-assigned action items.",
     hasDb: false,
     preview: ["\u{1F4CB} \u65F6\u95F4 / \u53C2\u4F1A\u4EBA / \u4F1A\u8BAE\u76EE\u6807", "\u2022 \u8BAE\u9898\u6E05\u5355\u4E0E\u80CC\u666F\u6750\u6599", "> \u5173\u952E\u5171\u8BC6\u4E0E\u6700\u7EC8\u51B3\u7B56", "\u2610 \u884C\u52A8\u9879 \xB7 \u8D1F\u8D23\u4EBA \xB7 \u622A\u6B62\u65F6\u95F4"],
-    build(doc, p) {
-      p.title = p.title || L("\u4F1A\u8BAE\u7EAA\u8981", "Meeting Notes") + " \xB7 " + dayKey();
+    build(doc, p, now = /* @__PURE__ */ new Date()) {
+      const today = dayKey(now);
+      p.title = p.title || L("\u4F1A\u8BAE\u7EAA\u8981", "Meeting Notes") + " \xB7 " + today;
       p.icon = p.icon || "\u{1F4DD}";
       p.blocks = [
-        block("callout", L("\u65E5\u671F\uFF1A" + dayKey() + " \uFF5C \u53C2\u4F1A\u4EBA\uFF1A@\u56E2\u961F\u6210\u5458 \uFF5C \u4F1A\u8BAE\u76EE\u6807\uFF1A\u5BF9\u9F50\u4E0B\u9636\u6BB5\u8BA1\u5212", "Date: " + dayKey() + " | Attendees: @team | Goal: Align next steps"), { emoji: "\u{1F4C5}" }),
+        block("callout", L("\u65E5\u671F\uFF1A" + today + " \uFF5C \u53C2\u4F1A\u4EBA\uFF1A@\u56E2\u961F\u6210\u5458 \uFF5C \u4F1A\u8BAE\u76EE\u6807\uFF1A\u5BF9\u9F50\u4E0B\u9636\u6BB5\u8BA1\u5212", "Date: " + today + " | Attendees: @team | Goal: Align next steps"), { emoji: "\u{1F4C5}" }),
         block("h2", L("\u8BAE\u9898\u6E05\u5355", "Agenda")),
         block("bullet", L("\u540C\u6B65\u5F53\u524D\u9879\u76EE\u72B6\u6001\u4E0E\u963B\u585E\u9879", "Review current status and blockers")),
         block("bullet", L("\u8BA8\u8BBA\u91CD\u70B9\u65B9\u6848\u4E0E\u8D44\u6E90\u5206\u914D", "Discuss key options and ownership")),
@@ -70,7 +72,7 @@ const TEMPLATES = [
     descEn: "Includes an inline milestone database with Table and Kanban Board views.",
     hasDb: true,
     preview: ["\u{1F3AF} \u5B63\u5EA6\u76EE\u6807\u4E0E\u5173\u952E\u91CC\u7A0B\u7891\u6982\u89C8", "\u{1F5C2}\uFE0F \u5185\u8054\u6570\u636E\u5E93\uFF1A\u91CC\u7A0B\u7891\u4E0E\u4EFB\u52A1\uFF08\u8868\u683C / \u72B6\u6001\u770B\u677F\uFF09", "\u2022 \u72B6\u6001\u3001\u4F18\u5148\u7EA7\u3001\u9636\u6BB5\u3001\u622A\u6B62\u65E5\u671F\u5B57\u6BB5\u5F00\u7BB1\u5373\u7528"],
-    build(doc, p) {
+    build(doc, p, now = /* @__PURE__ */ new Date()) {
       p.title = p.title || L("\u9879\u76EE\u8DEF\u7EBF\u56FE", "Project Roadmap");
       p.icon = p.icon || "\u{1F5FA}\uFE0F";
       p.full = true;
@@ -85,9 +87,9 @@ const TEMPLATES = [
       ]);
       const db = doc.dbs[dbBlock.db];
       const samples = [
-        [L("\u9700\u6C42\u8BC4\u5BA1\u4E0E\u65B9\u6848\u51BB\u7ED3", "Spec review & sign-off"), L("\u5DF2\u5B8C\u6210", "Done"), "P0", L("\u89C4\u5212", "Planning"), dayKey()],
-        [L("\u6838\u5FC3\u529F\u80FD\u5F00\u53D1\u4E0E\u8054\u8C03", "Core feature implementation"), L("\u8FDB\u884C\u4E2D", "In progress"), "P0", L("\u5F00\u53D1", "Build"), plusDays(7)],
-        [L("\u7070\u5EA6\u9A8C\u8BC1\u4E0E\u5168\u91CF\u53D1\u5E03", "Beta rollout & launch"), L("\u672A\u5F00\u59CB", "Not started"), "P1", L("\u53D1\u5E03", "Launch"), plusDays(14)]
+        [L("\u9700\u6C42\u8BC4\u5BA1\u4E0E\u65B9\u6848\u51BB\u7ED3", "Spec review & sign-off"), L("\u5DF2\u5B8C\u6210", "Done"), "P0", L("\u89C4\u5212", "Planning"), dayKey(now)],
+        [L("\u6838\u5FC3\u529F\u80FD\u5F00\u53D1\u4E0E\u8054\u8C03", "Core feature implementation"), L("\u8FDB\u884C\u4E2D", "In progress"), "P0", L("\u5F00\u53D1", "Build"), plusDays(7, now)],
+        [L("\u7070\u5EA6\u9A8C\u8BC1\u4E0E\u5168\u91CF\u53D1\u5E03", "Beta rollout & launch"), L("\u672A\u5F00\u59CB", "Not started"), "P1", L("\u53D1\u5E03", "Launch"), plusDays(14, now)]
       ];
       for (const [name, st, pr, ph, due] of samples) {
         const r = row(doc, db, name);
@@ -161,8 +163,8 @@ const TEMPLATES = [
     descEn: "Summarize wins, metrics, risks and next week's priorities.",
     hasDb: false,
     preview: ["\u{1F3C6} \u672C\u5468\u5173\u952E\u6210\u679C\uFF08\u9644\u7ED3\u679C\u4E0E\u6570\u636E\uFF09", "\u{1F504} \u8FDB\u884C\u4E2D\u7684\u91CD\u70B9\u5DE5\u4F5C", "\u26A0\uFE0F \u98CE\u9669\u4E0E\u9700\u8981\u534F\u52A9\u7684\u4E8B\u9879", "\u2610 \u4E0B\u5468 Top 3 \u76EE\u6807"],
-    build(doc, p) {
-      p.title = p.title || L("\u5468\u62A5", "Weekly Update") + " \xB7 " + dayKey();
+    build(doc, p, now = /* @__PURE__ */ new Date()) {
+      p.title = p.title || L("\u5468\u62A5", "Weekly Update") + " \xB7 " + dayKey(now);
       p.icon = p.icon || "\u{1F4CA}";
       p.blocks = [
         block("h2", L("\u672C\u5468\u6838\u5FC3\u6210\u679C", "Key Wins This Week")),
@@ -188,11 +190,11 @@ const TEMPLATES = [
     descEn: "Capture metadata, quotes, distilled insights and practical takeaways.",
     hasDb: false,
     preview: ["\u{1F4CA} \u4F5C\u8005 / \u6765\u6E90 / \u8BC4\u5206\u7B80\u8868", "> \u6700\u6253\u52A8\u4EBA\u7684\u4E00\u6BB5\u539F\u6587\u6458\u5F55", "\u2022 \u6838\u5FC3\u89C2\u70B9\u4E0E\u903B\u8F91\u6846\u67B6", "\u2610 \u8BFB\u5B8C\u540E\u7684\u5B9E\u8DF5\u884C\u52A8"],
-    build(doc, p) {
+    build(doc, p, now = /* @__PURE__ */ new Date()) {
       p.title = p.title || L("\u6DF1\u5EA6\u9605\u8BFB\u7B14\u8BB0", "Reading Notes");
       p.icon = p.icon || "\u{1F4D6}";
       p.blocks = [
-        block("table", "", { header: true, cells: [[L("\u4E66\u540D / \u6587\u7AE0", "Title"), L("\u4F5C\u8005 / \u6765\u6E90", "Author / Source"), L("\u9605\u8BFB\u65E5\u671F", "Date")], [L("\u586B\u5199\u540D\u79F0", "Enter title"), L("\u586B\u5199\u4F5C\u8005", "Enter author"), dayKey()]] }),
+        block("table", "", { header: true, cells: [[L("\u4E66\u540D / \u6587\u7AE0", "Title"), L("\u4F5C\u8005 / \u6765\u6E90", "Author / Source"), L("\u9605\u8BFB\u65E5\u671F", "Date")], [L("\u586B\u5199\u540D\u79F0", "Enter title"), L("\u586B\u5199\u4F5C\u8005", "Enter author"), dayKey(now)]] }),
         block("h2", L("\u6838\u5FC3\u91D1\u53E5", "Key Quote")),
         block("quote", L("\u6458\u5F55\u6700\u542F\u53D1\u4F60\u7684\u4E00\u53E5\u8BDD\u6216\u6838\u5FC3\u8BBA\u70B9\u3002", "Capture the most resonant quote or thesis.")),
         block("h2", L("\u7ED3\u6784\u5316\u6458\u8981", "Structured Summary")),
@@ -214,7 +216,7 @@ const TEMPLATES = [
     descEn: "Plan articles, videos and posts across channels with Table + Board views.",
     hasDb: true,
     preview: ["\u2728 \u9009\u9898\u65B9\u5411\u4E0E\u5185\u5BB9\u5B9A\u4F4D", "\u{1F5C2}\uFE0F \u5185\u8054\u6570\u636E\u5E93\uFF1A\u5185\u5BB9\u6392\u671F\uFF08\u8868\u683C / \u5236\u4F5C\u770B\u677F\uFF09", "\u2022 \u72B6\u6001\u3001\u6E20\u9053\u3001\u8BA1\u5212\u53D1\u5E03\u65E5\u671F"],
-    build(doc, p) {
+    build(doc, p, now = /* @__PURE__ */ new Date()) {
       p.title = p.title || L("\u5185\u5BB9\u521B\u4F5C\u65E5\u5386", "Content Calendar");
       p.icon = p.icon || "\u{1F5D3}\uFE0F";
       p.full = true;
@@ -236,8 +238,8 @@ const TEMPLATES = [
       ]);
       const db = doc.dbs[dbBlock.db];
       const samples = [
-        [L("\u6548\u7387\u5DE5\u5177\u6DF1\u5EA6\u8BC4\u6D4B\u4E0E\u5DE5\u4F5C\u6D41\u5206\u4EAB", "Productivity workflow deep dive"), L("\u64B0\u5199\u4E2D", "Drafting"), L("\u5C0F\u7EA2\u4E66", "Xiaohongshu"), plusDays(3)],
-        [L("\u5B63\u5EA6\u590D\u76D8\uFF1A\u4E2A\u4EBA\u77E5\u8BC6\u5E93\u642D\u5EFA\u6307\u5357", "Building a personal knowledge base"), L("\u9009\u9898", "Idea"), L("\u516C\u4F17\u53F7", "WeChat"), plusDays(10)]
+        [L("\u6548\u7387\u5DE5\u5177\u6DF1\u5EA6\u8BC4\u6D4B\u4E0E\u5DE5\u4F5C\u6D41\u5206\u4EAB", "Productivity workflow deep dive"), L("\u64B0\u5199\u4E2D", "Drafting"), L("\u5C0F\u7EA2\u4E66", "Xiaohongshu"), plusDays(3, now)],
+        [L("\u5B63\u5EA6\u590D\u76D8\uFF1A\u4E2A\u4EBA\u77E5\u8BC6\u5E93\u642D\u5EFA\u6307\u5357", "Building a personal knowledge base"), L("\u9009\u9898", "Idea"), L("\u516C\u4F17\u53F7", "WeChat"), plusDays(10, now)]
       ];
       for (const [name, st, ch, dt] of samples) {
         const r = row(doc, db, name);
@@ -254,21 +256,26 @@ const TEMPLATES = [
 ];
 function applyTemplate(doc, targetPage, tplId) {
   const tpl = TEMPLATES.find((t) => t.id === tplId) || TEMPLATES[0];
-  const page = targetPage || newPage("");
+  const now = /* @__PURE__ */ new Date();
+  const page = targetPage || newPage("", null, { created: now.getTime() });
   if (!targetPage) {
     if (pref.defaultFull) page.full = true;
     if (pref.defaultSmall) page.small = true;
     doc.pages[page.id] = page;
   }
-  tpl.build(doc, page);
-  page.updated = Date.now();
+  tpl.build(doc, page, now);
+  page.updated = now.getTime();
   return page;
 }
 function templateGallery(targetPage = null) {
   const categories = ["\u5168\u90E8", ...new Set(TEMPLATES.map((t) => t.category))];
   const catEn = Object.fromEntries(TEMPLATES.map((t) => [t.category, t.categoryEn]));
-  const canCreateNew = !S.team || !!S.team.info?.canCreate;
-  const canEditTarget = !targetPage || !S.team || S.team.canEdit(targetPage);
+  const { team, store, doc } = S, actor = team?.info.user.id, workspace = team?.info.workspace?.id;
+  const current = () => S.team === team && S.store === store && (!team ? S.doc === doc : !team.ended && !team.paused && !team.public && team.info.user.id === actor && team.info.workspace?.id === workspace);
+  const targetId = targetPage?.id;
+  const liveTarget = () => targetId ? S.doc?.pages[targetId] : null;
+  const canCreateNew = () => current() && (!team || !!team.info.canCreate);
+  const canEditTarget = (page) => current() && page && (S.peekId || S.pageId) === targetId && !trashed(S.doc, page) && !page.locked && !page.database && !page.db && (!team || team.canEdit(page)) && page.blocks.length === 1 && page.blocks[0].type === "text" && !plain(page.blocks[0].html);
   let activeCat = "\u5168\u90E8";
   let activeId = TEMPLATES[0].id;
   let renderedId = "";
@@ -282,19 +289,25 @@ function templateGallery(targetPage = null) {
   });
   function useTemplate(inPlace) {
     const tpl = TEMPLATES.find((t) => t.id === activeId);
-    if (!tpl) return;
-    if (inPlace && targetPage) {
-      if (!canEditTarget) {
-        toast(L("\u5F53\u524D\u8D26\u53F7\u65E0\u7F16\u8F91\u6B64\u9875\u9762\u7684\u6743\u9650", "No permission to edit this page"));
+    if (!tpl || !dialog.closest("#dialog") || dialog.closest("[inert],.leaving")) return;
+    if (!current()) return toast(L("\u5DE5\u4F5C\u533A\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Workspace or access changed. Reopen Templates."));
+    if (inPlace && targetId) {
+      const live = liveTarget();
+      if (!live || trashed(S.doc, live)) {
+        closeModal();
+        toast(L("\u76EE\u6807\u9875\u9762\u5DF2\u79FB\u9664\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00", "Target page is no longer available"));
         return;
       }
+      if (!canEditTarget(live)) return toast(L("\u9875\u9762\u5185\u5BB9\u6216\u7F16\u8F91\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Page contents or access changed. Reopen Templates."));
       closeModal();
+      let applied = false;
       change(L("\u5E94\u7528\u6A21\u677F \xB7 ", "Apply template \xB7 ") + L(tpl.name, tpl.nameEn), () => {
-        applyTemplate(S.doc, targetPage, tpl.id);
-      }, true, targetPage);
-      toast(L("\u5DF2\u5E94\u7528\u6A21\u677F\u300C" + tpl.name + "\u300D", 'Applied template "' + tpl.nameEn + '"'));
+        applyTemplate(S.doc, live, tpl.id);
+        applied = true;
+      }, true, live);
+      if (applied) toast(L("\u5DF2\u5E94\u7528\u6A21\u677F\u300C" + tpl.name + "\u300D", 'Applied template "' + tpl.nameEn + '"'));
     } else {
-      if (!canCreateNew) {
+      if (!canCreateNew()) {
         toast(L("\u5F53\u524D\u8D26\u53F7\u65E0\u65B0\u5EFA\u9875\u9762\u7684\u6743\u9650", "No permission to create new pages"));
         return;
       }
@@ -316,14 +329,17 @@ function templateGallery(targetPage = null) {
     }
     const items = tpl.preview.map((line) => div("tpl-preview-line", line));
     const actions = [];
-    if (targetPage) {
-      if (canCreateNew) actions.push(btn("plus", L("\u521B\u5EFA\u4E3A\u65B0\u9875\u9762", "Create as new page"), () => useTemplate(false), "btn border"));
+    const allowCreate = canCreateNew();
+    if (targetId) {
+      const live = liveTarget();
+      const allowEdit = canEditTarget(live);
+      if (allowCreate) actions.push(btn("plus", L("\u521B\u5EFA\u4E3A\u65B0\u9875\u9762", "Create as new page"), () => useTemplate(false), "btn border"));
       const applyBtn = btn("sparkles", L("\u5E94\u7528\u5230\u5F53\u524D\u9875\u9762", "Apply to current page"), () => useTemplate(true), "btn primary");
-      if (!canEditTarget) applyBtn.disabled = true;
+      if (!allowEdit) applyBtn.disabled = true;
       actions.push(applyBtn);
     } else {
-      const useBtn = btn("sparkles", L("\u4F7F\u7528\u6B64\u6A21\u677F", "Use template"), () => useTemplate(false), "btn primary", canCreateNew ? "" : L("\u5F53\u524D\u8D26\u53F7\u65E0\u65B0\u5EFA\u9875\u9762\u6743\u9650", "No permission to create pages"));
-      if (!canCreateNew) useBtn.disabled = true;
+      const useBtn = btn("sparkles", L("\u4F7F\u7528\u6B64\u6A21\u677F", "Use template"), () => useTemplate(false), "btn primary", allowCreate ? "" : L("\u5F53\u524D\u8D26\u53F7\u65E0\u65B0\u5EFA\u9875\u9762\u6743\u9650", "No permission to create pages"));
+      if (!allowCreate) useBtn.disabled = true;
       actions.push(useBtn);
     }
     previewEl.replaceChildren(
@@ -396,7 +412,7 @@ function templateGallery(targetPage = null) {
     drawPreview(filtered.find((t) => t.id === activeId) || filtered[0]);
   }
   draw();
-  modal([
+  const dialog = modal([
     modalHead(L("\u6A21\u677F\u4E2D\u5FC3", "Templates")),
     div(
       "tpl-shell",

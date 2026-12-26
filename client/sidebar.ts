@@ -3,7 +3,7 @@ import { newPage, pages, query, trashed, uid } from '../public/model.js'
 import { attachFilters, filteredView } from '../public/view-filters.js'
 import { appendSidebarPages, markSectionToggle, renderSidebar, search } from '../public/navigation.js'
 import {
-  btn, confirmAction, div, fail, grow, h, ib, icon, item, line, pageIcon, pop, pref, preferences,
+  btn, confirmAction, div, fail, grow, h, ib, icon, item, L, line, pageIcon, pop, pref, preferences,
   prettyTime, promptText, span, stop, submenu, toast,
 } from '../public/ui.js'
 import { send, type Block, type Data, type Page, type Space } from './net'
@@ -53,18 +53,32 @@ const presets: Record<string, Tab> = {
   chat: defaultTab('chat', '对话', ['chat', 'agent'], ['chats', 'agents']),
   agenda: defaultTab('agenda', '日程', ['meeting', 'remind'], ['upcoming', 'meetings']),
 }
+const presetNames: Record<string, [string, string]> = {
+  home: ['主页', 'Home'],
+  chat: ['对话', 'Chat'],
+  agenda: ['日程', 'Agenda'],
+}
+function tabLabel(tab: Tab) {
+  const pair = presetNames[tab.id]
+  if (pair && tab.name === pair[0]) return L(pair[0], pair[1])
+  return tab.name
+}
 const tabIcons: Record<string, string> = { home: 'home', chat: 'comment', agenda: 'calendar' }
-const labels: Record<string, [string, string]> = {
-  recent: ['最近访问', 'history'], favorite: ['收藏', 'star'], shared: ['共享', 'people'],
-  private: ['私人', 'lock'], spaces: ['团队空间', 'group'], chats: ['对话历史', 'comment'],
-  agents: ['代理', 'bulb'], upcoming: ['即将开始的活动', 'calendar'], meetings: ['会议记录', 'audio'],
+const sectionMeta: Record<string, [string, string, string]> = {
+  recent: ['最近访问', 'Recents', 'history'], favorite: ['收藏', 'Favorites', 'star'], shared: ['共享', 'Shared', 'people'],
+  private: ['私人', 'Private', 'lock'], spaces: ['团队空间', 'Teamspaces', 'group'], chats: ['对话历史', 'Chat history', 'comment'],
+  agents: ['代理', 'Agents', 'bulb'], upcoming: ['即将开始的活动', 'Upcoming', 'calendar'], meetings: ['会议记录', 'Meetings', 'audio'],
+}
+const sectionLabel = (key: string): [string, string] | undefined => {
+  const pair = sectionMeta[key]
+  return pair ? [L(pair[0], pair[1]), pair[2]] : undefined
 }
 const memberItems = new Set(['add', 'database', 'private', 'spaces'])
 const available = (key: string) => S.team.info.canCreate || !memberItems.has(key)
 const unlimitedSections = new Set(['private', 'shared', 'favorite', 'spaces'])
 export const defaultSectionLimit = (key: string) => (unlimitedSections.has(key) ? 0 : 10)
 const limitOptions = [5, 10, 15, 20, 0]
-const limitText = (n: number) => n ? n + ' 项' : '全部'
+const limitText = (n: number) => n ? n + L(' 项', ' items') : L('全部', 'All')
 let draft: Tab[] | undefined
 let pending: Tab[] | undefined
 let saving = false
@@ -83,7 +97,7 @@ function chooseTab(id: string) {
   renderSidebar()
 }
 function customize() {
-  if (saving) return toast('正在保存，请稍后再试')
+  if (saving) return toast(L('正在保存，请稍后再试', 'Saving, please try again shortly'))
   if (!draft) {
     version = S.team.info.sidebar?.version || 0
     draft = structuredClone(currentTabs())
@@ -96,7 +110,7 @@ export function customizeSidebar() {
 export function sidebarOverview() {
   const tabs = currentTabs()
   const active = currentTab(tabs)
-  return { tabs: tabs.length, names: tabs.map((t) => t.name), sections: active.sections.length }
+  return { tabs: tabs.length, names: tabs.map(tabLabel), sections: active.sections.length }
 }
 
 // Keep edits local until Done. Direct menu actions save without blocking navigation.
@@ -160,23 +174,23 @@ function home() {
 }
 function setReminder() {
   if (editing()) reminder(editing())
-  else toast('请先打开一个页面')
+  else toast(L('请先打开一个页面', 'Open a page first'))
 }
 function shortcuts(): Record<string, Choice> {
   const ai = S.team.ai
   return {
-    add: { name: '新建页面', glyph: 'edit', run: () => S.newPage() },
-    chat: { name: '新建对话', glyph: 'comment', run: () => ai.chatPage() },
-    library: { name: '页面库', glyph: 'library', run: () => search('', { library: true }) },
-    database: { name: '新建数据库', glyph: 'table', run: () => S.newPage(null, true) },
-    history: { name: '对话历史', glyph: 'history', run: () => ai.historyChat() },
-    meeting: { name: '会议速记', glyph: 'audio', run: () =>
-      editing() && S.team.canEdit(editing()) ? ai.meeting(editing()) : toast('请先打开可编辑的页面') },
-    agent: { name: '新建代理', glyph: 'bulb', run: () => ai.agentEditor() },
-    remind: { name: '添加提醒', glyph: 'clock', run: setReminder },
-    home: { name: '打开主页', glyph: 'home', run: home },
-    favorites: { name: '查看收藏', glyph: 'star', run: () => search('', { kind: 'fav' }) },
-    templates: { name: '模板中心', glyph: 'book', run: () => S.templates?.() },
+    add: { name: L('新建页面', 'New page'), glyph: 'edit', run: () => S.newPage() },
+    chat: { name: L('新建对话', 'New chat'), glyph: 'comment', run: () => ai.chatPage() },
+    library: { name: L('页面库', 'Library'), glyph: 'library', run: () => search('', { library: true }) },
+    database: { name: L('新建数据库', 'New database'), glyph: 'table', run: () => S.newPage(null, true) },
+    history: { name: L('对话历史', 'Chat history'), glyph: 'history', run: () => ai.historyChat() },
+    meeting: { name: L('会议速记', 'Meeting notes'), glyph: 'audio', run: () =>
+      editing() && S.team.canEdit(editing()) ? ai.meeting(editing()) : toast(L('请先打开可编辑的页面', 'Open an editable page first')) },
+    agent: { name: L('新建代理', 'New agent'), glyph: 'bulb', run: () => ai.agentEditor() },
+    remind: { name: L('添加提醒', 'Add reminder'), glyph: 'clock', run: setReminder },
+    home: { name: L('打开主页', 'Open home'), glyph: 'home', run: home },
+    favorites: { name: L('查看收藏', 'Favorites'), glyph: 'star', run: () => search('', { kind: 'fav' }) },
+    templates: { name: L('模板中心', 'Templates'), glyph: 'book', run: () => S.templates?.() },
   }
 }
 function shortcut(key: string, choices: Record<string, Choice>): Choice | undefined {
@@ -188,8 +202,8 @@ function shortcut(key: string, choices: Record<string, Choice>): Choice | undefi
 }
 function shortcutRow(key: string, choice: Choice) {
   const action = btn(choice.glyph, choice.name, choice.run, 'nav-btn' + (key === 'chat' ? ' bl-new-chat' : ''), '', 18)
-  const extra = key === 'chat' ? ib('history', '对话历史', () => S.team.ai.historyChat(), 'tiny')
-    : key === 'database' ? btn('sparkles', 'AI', () => S.team.ai.build(), 'btn small bl-ai-new', 'AI 创建数据库', 14) : null
+  const extra = key === 'chat' ? ib('history', L('对话历史', 'Chat history'), () => S.team.ai.historyChat(), 'tiny')
+    : key === 'database' ? btn('sparkles', 'AI', () => S.team.ai.build(), 'btn small bl-ai-new', L('AI 创建数据库', 'Create database with AI'), 14) : null
   return div('bl-row bl-shortcut', action, extra)
 }
 function savedView(key: string) {
@@ -209,14 +223,14 @@ function sectionInfo(key: string): [string, string] | undefined {
     if (ctx) return [(ctx.db.title || title(ctx.p)) + ' · ' + ctx.v.name, 'table']
     return
   }
-  return labels[key]
+  return sectionLabel(key)
 }
 function addKey(group: Group, key: string) {
   const tab = currentTab(currentTabs())
-  if (tab[group].includes(key)) return toast('当前选项卡已包含这一项')
-  if (tab[group].length >= 25) return toast('每个选项卡最多放置 25 个快捷方式或版块')
+  if (tab[group].includes(key)) return toast(L('当前选项卡已包含这一项', 'This tab already includes that item'))
+  if (tab[group].length >= 25) return toast(L('每个选项卡最多放置 25 个快捷方式或版块', 'Up to 25 shortcuts or sections per tab'))
   if (key.startsWith('view:') && tab.sections.filter(k => k.startsWith('view:')).length >= 3)
-    return toast('每个选项卡最多固定三个数据库视图')
+    return toast(L('每个选项卡最多固定三个数据库视图', 'Up to 3 pinned database views per tab'))
   edit(tab => tab[group].push(key))
 }
 function removeKey(tab: Tab, group: Group, key: string) {
@@ -227,11 +241,11 @@ export function pinViewItem(p: Page, b: Block, v: Data) {
   const key = ['view', p.id, b.id, v.id].join(':')
   const tab = currentTab(currentTabs())
   return tab.sections.includes(key)
-    ? item('x', '从侧边栏移除视图', () => edit(tab => removeKey(tab, 'sections', key)))
-    : item('pin', '固定到侧边栏', () => addKey('sections', key))
+    ? item('x', L('从侧边栏移除视图', 'Unpin view from sidebar'), () => edit(tab => removeKey(tab, 'sections', key)))
+    : item('pin', L('固定到侧边栏', 'Pin to sidebar'), () => addKey('sections', key))
 }
 function chooseView() {
-  S.pickPage('选择数据库所在页面', (p: Page) => {
+  S.pickPage(L('选择数据库所在页面', 'Choose a page with a database'), (p: Page) => {
     const options = p.blocks.filter(b => b.type === 'database' && S.doc.dbs[b.db])
     const views = options.flatMap(b => b.views.map((v: Data) => {
       const key = ['view', p.id, b.id, v.id].join(':')
@@ -244,17 +258,17 @@ function chooseView() {
 function addMenu(target: HTMLElement, tab: Tab, group: Group) {
   const actions = shortcuts()
   const shortcutsGroup = group === 'shortcuts'
-  const options = Object.keys(shortcutsGroup ? actions : labels)
+  const options = Object.keys(shortcutsGroup ? actions : sectionMeta)
     .filter(key => available(key) && !tab[group].includes(key))
     .map(key => {
-      const [name, glyph] = shortcutsGroup ? [actions[key].name, actions[key].glyph] : labels[key]
+      const [name, glyph] = shortcutsGroup ? [actions[key].name, actions[key].glyph] : sectionLabel(key)!
       return item(glyph, name, () => addKey(group, key))
     })
   const pin = shortcutsGroup
-    ? item('pageRef', '添加页面快捷方式', () =>
-        S.pickPage('选择要固定的页面', (p: Page) => addKey('shortcuts', 'page:' + p.id),
+    ? item('pageRef', L('添加页面快捷方式', 'Add page shortcut'), () =>
+        S.pickPage(L('选择要固定的页面', 'Choose a page to pin'), (p: Page) => addKey('shortcuts', 'page:' + p.id),
           (p: Page) => !tab.shortcuts.includes('page:' + p.id)))
-    : item('table', '固定数据库视图', chooseView)
+    : item('table', L('固定数据库视图', 'Pin database view'), chooseView)
   pop(target, [options, options.length ? line() : null, pin], { width: 220, sheet: true })
 }
 
@@ -268,9 +282,9 @@ function move(group: Group, key: string, to: number) {
   })
 }
 function moveToTab(group: Group, key: string, destination: Tab) {
-  if (destination[group].length >= 25 && !destination[group].includes(key)) return toast('目标选项卡已满')
+  if (destination[group].length >= 25 && !destination[group].includes(key)) return toast(L('目标选项卡已满', 'Target tab is full'))
   if (key.startsWith('view:') && !destination.sections.includes(key) &&
-      destination.sections.filter(k => k.startsWith('view:')).length >= 3) return toast('目标选项卡已固定三个视图')
+      destination.sections.filter(k => k.startsWith('view:')).length >= 3) return toast(L('目标选项卡已固定三个视图', 'Target tab already has 3 pinned views'))
   edit((current, tabs) => {
     const next = tabs.find(t => t.id === destination.id)!
     if (!next[group].includes(key)) {
@@ -284,16 +298,16 @@ function positionMenu(group: Group, key: string, tab: Tab) {
   const index = tab[group].indexOf(key)
   const others = currentTabs().filter(t => t.id !== tab.id)
   const entry = (direction: number) => {
-    const button = item(direction < 0 ? 'up' : 'down', direction < 0 ? '向上移动' : '向下移动',
+    const button = item(direction < 0 ? 'up' : 'down', direction < 0 ? L('向上移动', 'Move up') : L('向下移动', 'Move down'),
       () => move(group, key, index + direction))
     button.disabled = !tab[group][index + direction]
     return button
   }
   return [
     entry(-1), entry(1),
-    others.length ? submenu('corner', '移至选项卡', () =>
-      others.map(dest => item(tabIcons[dest.id] || 'folder', dest.name, () => moveToTab(group, key, dest)))) : null,
-    item('x', group === 'sections' ? '移除版块' : '移除快捷方式', () => edit(tab => removeKey(tab, group, key))),
+    others.length ? submenu('corner', L('移至选项卡', 'Move to tab'), () =>
+      others.map(dest => item(tabIcons[dest.id] || 'folder', tabLabel(dest), () => moveToTab(group, key, dest)))) : null,
+    item('x', group === 'sections' ? L('移除版块', 'Remove section') : L('移除快捷方式', 'Remove shortcut'), () => edit(tab => removeKey(tab, group, key))),
   ]
 }
 function sectionMenu(target: HTMLElement, tab: Tab, key: string) {
@@ -301,26 +315,26 @@ function sectionMenu(target: HTMLElement, tab: Tab, key: string) {
   const set = (next: Options) => edit(t => { t.options[key] = { ...(t.options[key] || {}), ...next } })
   const checked = (on: boolean) => on ? icon('check', 15) : null
   const limit = options.limit ?? defaultSectionLimit(key)
-  const count = submenu('hash', '显示', () =>
+  const count = submenu('hash', L('显示', 'Show'), () =>
     limitOptions.map(n => item(null, limitText(n), () => set({ limit: n }), checked(limit === n))))
-  count.insertBefore(span('meta', limit ? String(limit) : '全部'), count.lastChild)
-  const order = [['default', '默认顺序'], ['edited', '最后编辑时间'], ['title', '按名称']] as const
-  const source = [['all', '全部共享'], ['mine', '我共享的'], ['others', '与我共享']] as const
+  count.insertBefore(span('meta', limit ? String(limit) : L('全部', 'All')), count.lastChild)
+  const order = [['default', L('默认顺序', 'Default')], ['edited', L('最后编辑时间', 'Last edited')], ['title', L('按名称', 'Title')]] as const
+  const source = [['all', L('全部共享', 'All shared')], ['mine', L('我共享的', 'Shared by me')], ['others', L('与我共享', 'Shared with me')]] as const
   pop(target, [
     count,
     ['shared', 'private', 'favorite', 'meetings'].includes(key) ?
-      submenu('sort', '排序', () => order.map(([sort, name]) =>
+      submenu('sort', L('排序', 'Sort'), () => order.map(([sort, name]) =>
         item(null, name, () => set({ sort }), checked((options.sort || 'default') === sort)))) : null,
-    key === 'shared' ? submenu('people', '共享来源', () => source.map(([source, name]) =>
+    key === 'shared' ? submenu('people', L('共享来源', 'Shared by'), () => source.map(([source, name]) =>
       item(null, name, () => set({ source }), checked((options.source || 'all') === source)))) : null,
     line(), positionMenu('sections', key, tab),
-    line(), item('settings', '自定义侧边栏', customize),
+    line(), item('settings', L('自定义侧边栏', 'Customize sidebar'), customize),
   ], { width: 218, sheet: true })
 }
 
 // A handle owns just its own gesture. The rest of the list still scrolls on touch.
 function grip(group: Group, key: string, name: string, tab: Tab) {
-  const handle: HTMLButtonElement = ib('grip', '调整「' + name + '」顺序', null, 'tiny bl-sort-grip')
+  const handle: HTMLButtonElement = ib('grip', L('调整「' + name + '」顺序', 'Reorder "' + name + '"'), null, 'tiny bl-sort-grip')
   handle.onkeydown = event => {
     if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
     stop(event)
@@ -368,61 +382,64 @@ function editGroup(tab: Tab, group: Group) {
     const glyph = choice?.glyph || meta![1]
     return h('div', { class: 'bl-sort-row', 'data-sort-key': key },
       grip(group, key, name, tab), typeof glyph === 'string' ? icon(glyph, 17) : glyph, span('truncate', name),
-      grow(), ib('more', '管理「' + name + '」', (_: Event, t: HTMLElement) =>
+      grow(), ib('more', L('管理「' + name + '」', 'Manage "' + name + '"'), (_: Event, t: HTMLElement) =>
         pop(t, positionMenu(group, key, tab), { width: 205, sheet: true }), 'tiny'),
-      ib('minus', '移除「' + name + '」', () => edit(t => removeKey(t, group, key)), 'tiny'))
+      ib('minus', L('移除「' + name + '」', 'Remove "' + name + '"'), () => edit(t => removeKey(t, group, key)), 'tiny'))
   })
-  return div('bl-edit-group', children, btn('plus', group === 'sections' ? '添加版块' : '添加快捷方式',
+  return div('bl-edit-group', children, btn('plus', group === 'sections' ? L('添加版块', 'Add section') : L('添加快捷方式', 'Add shortcut'),
     (_: Event, t: HTMLElement) => addMenu(t, tab, group), 'nav-btn dim-text'))
 }
 
 function addTab(target: HTMLElement) {
   const tabs = currentTabs()
-  if (tabs.length >= 6) return toast('最多可以添加六个选项卡')
+  if (tabs.length >= 6) return toast(L('最多可以添加六个选项卡', 'Up to 6 tabs allowed'))
   const create = (next: Tab) => {
     edit((_, tabs) => tabs.push(structuredClone(next)))
     chooseTab(next.id)
   }
   pop(target, [
     ...Object.values(presets).filter(p => !tabs.some(tab => tab.id === p.id))
-      .map(p => item(tabIcons[p.id], p.name, () => create(p))),
-    item('plus', '新建选项卡', () => promptText('新建选项卡', '', (name: string) => {
+      .map(p => item(tabIcons[p.id], tabLabel(p), () => create(p))),
+    item('plus', L('新建选项卡', 'New tab'), () => promptText(L('新建选项卡', 'New tab'), '', (name: string) => {
       if (name.trim()) create(defaultTab(uid(), name.trim().slice(0, 32), [], []))
-    }, '选项卡名称')),
+    }, L('选项卡名称', 'Tab name'))),
   ], { width: 200, sheet: true })
 }
 function tabMenu(tab: Tab, target: HTMLElement | MouseEvent) {
   const tabs = currentTabs()
   const index = tabs.indexOf(tab)
+  const displayName = tabLabel(tab)
   const shift = (direction: number) => edit((_, tabs) => {
     tabs.splice(index + direction, 0, ...tabs.splice(index, 1))
   })
   pop(target, [
-    tab.id === 'home' ? item('home', '打开主页', home) : null,
-    !draft ? item('settings', '自定义侧边栏', customize) : null,
-    item('pen', '重命名选项卡', () => promptText('重命名选项卡', tab.name, (name: string) => {
-      if (name.trim()) edit(t => { t.name = name.trim().slice(0, 32) })
+    tab.id === 'home' ? item('home', L('打开主页', 'Open home'), home) : null,
+    !draft ? item('settings', L('自定义侧边栏', 'Customize sidebar'), customize) : null,
+    item('pen', L('重命名选项卡', 'Rename tab'), () => promptText(L('重命名选项卡', 'Rename tab'), displayName, (name: string) => {
+      const next = name.trim().slice(0, 32)
+      if (next && next !== displayName) edit(t => { t.name = next })
     })),
-    index > 0 ? item('left', '向左移动', () => shift(-1)) : null,
-    index < tabs.length - 1 ? item('right', '向右移动', () => shift(1)) : null,
+    index > 0 ? item('left', L('向左移动', 'Move left'), () => shift(-1)) : null,
+    index < tabs.length - 1 ? item('right', L('向右移动', 'Move right'), () => shift(1)) : null,
     line(),
-    item('refresh', '重置选项卡', () => confirmAction('重置「' + tab.name + '」？',
-      '快捷方式和版块将恢复为初始设置。', () => edit((t, all) => {
+    item('refresh', L('重置选项卡', 'Reset tab'), () => confirmAction(L('重置「' + displayName + '」？', 'Reset "' + displayName + '"?'),
+      L('快捷方式和版块将恢复为初始设置。', 'Shortcuts and sections will be restored to defaults.'), () => edit((t, all) => {
         all[index] = structuredClone(presets[t.id] || defaultTab(t.id, t.name, [], []))
-      }), '重置')),
-    tabs.length > 1 ? item('trash', '删除选项卡', () =>
-      confirmAction('删除「' + tab.name + '」？', '只移除该选项卡的布局，所有笔记仍可从页面库打开。',
-        () => edit((_, all) => all.splice(index, 1)), '删除选项卡', true), null, 'danger') : null,
+      }), L('重置', 'Reset'))),
+    tabs.length > 1 ? item('trash', L('删除选项卡', 'Delete tab'), () =>
+      confirmAction(L('删除「' + displayName + '」？', 'Delete "' + displayName + '"?'), L('只移除该选项卡的布局，所有笔记仍可从页面库打开。', 'Only this tab layout is removed. All notes remain in the library.'),
+        () => edit((_, all) => all.splice(index, 1)), L('删除选项卡', 'Delete tab'), true), null, 'danger') : null,
   ], { width: 219, sheet: true })
 }
 function tabStrip(tab: Tab) {
   const tabs = currentTabs()
   const buttons = tabs.map(t => {
     const active = t === tab
-    const node = btn(tabIcons[t.id] || 'folder', active ? t.name : null,
+    const name = tabLabel(t)
+    const node = btn(tabIcons[t.id] || 'folder', active ? name : null,
       (_: Event, trigger: HTMLElement) => active ? tabMenu(t, trigger) : chooseTab(t.id),
-      'bl-nav-tab' + (active ? ' active' : ''), t.name, 17)
-    node.setAttribute('aria-label', t.name)
+      'bl-nav-tab' + (active ? ' active' : ''), name, 17)
+    node.setAttribute('aria-label', name)
     node.setAttribute('aria-pressed', String(active))
     node.oncontextmenu = (e: MouseEvent) => {
       stop(e)
@@ -432,7 +449,7 @@ function tabStrip(tab: Tab) {
     return node
   })
   return div('bl-side-tabs' + (tabs.length > 4 ? ' crowded' : ''), buttons,
-    draft && tabs.length < 6 ? ib('plus', '添加选项卡', (_: Event, b: HTMLElement) => addTab(b), 'tiny') : null)
+    draft && tabs.length < 6 ? ib('plus', L('添加选项卡', 'Add tab'), (_: Event, b: HTMLElement) => addTab(b), 'tiny') : null)
 }
 
 async function newTeamPage(space: Space) {
@@ -451,10 +468,11 @@ function markPublished(box: HTMLElement) {
   const published = S.team.info.published
   if (!published) return
   const now = Date.now()
+  const tip = L('已发布到网络', 'Published to web')
   for (const entry of box.querySelectorAll<HTMLElement>('.side-page[data-page]')) {
     if (published[entry.dataset.page!] > now && !entry.querySelector('.bl-share-mark')) {
-      entry.querySelector('.page-open')?.append(h('span', { class: 'bl-share-mark', 'data-tip': '已发布到网络',
-        'aria-label': '已发布到网络' }, icon('globe', 13)))
+      entry.querySelector('.page-open')?.append(h('span', { class: 'bl-share-mark', 'data-tip': tip,
+        'aria-label': tip }, icon('globe', 13)))
     }
   }
 }
@@ -470,12 +488,12 @@ function teamSpace(space: Space, nav: Navigation) {
   }, 'nav-btn', '', 14)
   toggle.setAttribute('aria-expanded', String(!closed))
   const box = h('div', { class: 'bl-space', 'data-space': space.id }, div('bl-row', toggle,
-    space.role >= 4 ? ib('plus', '在 ' + space.name + ' 新建页面', () => newTeamPage(space), 'tiny') : null))
+    space.role >= 4 ? ib('plus', L('在 ' + space.name + ' 新建页面', 'New page in ' + space.name), () => newTeamPage(space), 'tiny') : null))
   if (!closed) {
     if (contents.length) {
       appendSidebarPages(box, contents, key, (p: Page, one?: boolean) => nav.sidePage(p, key, 0, true, '', one), markPublished, true)
     } else {
-      box.append(div('side-empty', '暂无共享页面'))
+      box.append(div('side-empty', L('暂无共享页面', 'No shared pages')))
     }
   }
   return box
@@ -507,7 +525,7 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
       break
     case 'favorite':
       section.pages = nav.favorites
-      section.empty = '点击页面右上角的星标即可收藏'
+      section.empty = L('点击页面右上角的星标即可收藏', 'Star a page in the top bar to save it here')
       break
     case 'shared': {
       section.pages = sharedPages(nav, options)
@@ -522,10 +540,10 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
         S.team.role(current) === 5 &&
         state.canCreate
       if (canShare) {
-        section.empty = '共享当前页面'
+        section.empty = L('共享当前页面', 'Share current page')
         section.emptyAction = () => void share(current).catch(fail)
       } else {
-        section.empty = '暂无共享页面'
+        section.empty = L('暂无共享页面', 'No shared pages')
       }
       break
     }
@@ -538,13 +556,13 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
       section.open = () => members('团队与群组')
       section.entries = state.spaces.filter((space: Space) => space.kind === 'space' && space.role)
         .map((space: Space) => () => teamSpace(space, nav))
-      section.empty = '加入或创建团队空间'
+      section.empty = L('加入或创建团队空间', 'Join or create a teamspace')
       break
     case 'chats':
       section.open = () => ai.historyChat()
       section.add = () => ai.chatPage()
       section.entries = cfg.chats.map((c: Data) => () =>
-        btn(c.pinned ? 'star' : 'comment', c.name || '新对话', () => ai.chatPage(c.id), 'nav-btn'))
+        btn(c.pinned ? 'star' : 'comment', c.name || L('新对话', 'New chat'), () => ai.chatPage(c.id), 'nav-btn'))
       break
     case 'agents':
       section.open = () => ai.agents()
@@ -560,7 +578,7 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
             try {
               await send('inbox', { id: a.id, archive: true })
               await refreshSocial()
-              toast('已取消提醒')
+              toast(L('已取消提醒', 'Reminder cancelled'))
             } catch (err) {
               fail(err)
             }
@@ -568,21 +586,21 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
           const openBtn = btn('clock', div('bl-agenda-copy', div('truncate', a.msg || title(S.doc.pages[a.pid])),
             div('truncate', prettyTime(a.due, true))), () => S.navigate(S.doc.pages[a.pid]), 'nav-btn bl-agenda-row')
           const wrap = div('bl-agenda-item', openBtn,
-            a.id ? ib('x', '取消提醒', () => void cancel(), 'tiny bl-agenda-cancel', 14) : null)
+            a.id ? ib('x', L('取消提醒', 'Cancel reminder'), () => void cancel(), 'tiny bl-agenda-cancel', 14) : null)
           wrap.oncontextmenu = (e: MouseEvent) => {
             stop(e)
             pop(e, [
-              item('arrowUpRight', '打开页面', () => S.navigate(S.doc.pages[a.pid])),
-              a.id ? item('trash', '取消提醒', () => void cancel(), null, 'danger') : null,
+              item('arrowUpRight', L('打开页面', 'Open page'), () => S.navigate(S.doc.pages[a.pid])),
+              a.id ? item('trash', L('取消提醒', 'Cancel reminder'), () => void cancel(), null, 'danger') : null,
             ], { width: 170 })
           }
           return wrap
         })
-      section.empty = '在当前页面添加提醒'
+      section.empty = L('在当前页面添加提醒', 'Add a reminder on this page')
       break
     case 'meetings':
       section.pages = pages(S.doc, false).filter((p: Page) =>
-        /会议记录|会议纪要|会议速记/.test(p.title) || p.blocks.some(b => b.type === 'h2' && /会议纪要|会议速记/.test(b.html)))
+        /会议记录|会议纪要|会议速记|meeting notes/i.test(p.title) || p.blocks.some(b => b.type === 'h2' && /会议纪要|会议速记|meeting notes/i.test(b.html)))
       section.add = state.canCreate ? () => S.newPage(null, false, 'meeting') : undefined
       break
     default: {
@@ -595,7 +613,12 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
     }
   }
   if (section.pages && options.sort === 'edited') section.pages = [...section.pages].sort((a, b) => b.updated - a.updated)
-  if (section.pages && options.sort === 'title') section.pages = [...section.pages].sort((a, b) => title(a).localeCompare(title(b), 'zh'))
+  if (section.pages && options.sort === 'title') {
+    // Sort before applying the user's limit. Changing the display language must
+    // not replace the first pages, including those without a stored title.
+    const keyOf = (p: Page) => p.title || '未命名'
+    section.pages = [...section.pages].sort((a, b) => keyOf(a).localeCompare(keyOf(b), 'zh'))
+  }
   if (section.pages && !section.open) {
     section.open = () => {
       const ids = new Set(section.pages!.map(p => p.id))
@@ -644,9 +667,9 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
   toggle.setAttribute('aria-label', name)
   toggle.setAttribute('aria-expanded', String(!closed))
   const head = div('side-section-head', toggle, grow(),
-    open ? ib('arrowUpRight', '打开「' + name + '」', open, 'tiny', 15) : null,
-    ib('more', name + '选项', (_: Event, t: HTMLElement) => sectionMenu(t, tab, key), 'tiny', 16),
-    add ? ib('plus', '添加到「' + name + '」', add, 'tiny', 16) : null)
+    open ? ib('arrowUpRight', L('打开「' + name + '」', 'Open "' + name + '"'), open, 'tiny', 15) : null,
+    ib('more', L(name + '选项', name + ' options'), (_: Event, t: HTMLElement) => sectionMenu(t, tab, key), 'tiny', 16),
+    add ? ib('plus', L('添加到「' + name + '」', 'Add to "' + name + '"'), add, 'tiny', 16) : null)
   if (key === 'private' || key === 'shared') sectionDrop(head, key)
   const node = h('section', { class: 'side-section', 'data-section': key, 'aria-label': name }, head)
   if (closed) return node
@@ -654,7 +677,7 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
   if (!count) {
     const action = data.emptyAction || add || (key === 'spaces' ? open : undefined)
     if (data.empty && action) node.append(btn('plus', data.empty, action, 'nav-btn dim-text', '', 15))
-    else node.append(div('side-empty', data.empty || '暂无' + name))
+    else node.append(div('side-empty', data.empty || L('暂无' + name, 'No items in ' + name)))
     return node
   }
   const body = div(key === 'recent' ? 'recent-pages' : 'bl-section-rows')
@@ -667,7 +690,7 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
         const entry = Array.isArray(row) ? row[0] : row
         const owner = S.team.info.owners[p.id]
         const published = S.team.info.published?.[p.id] > Date.now()
-        const label = owner ? (published ? '已发布到网络' : '我共享的') : '与我共享'
+        const label = owner ? (published ? L('已发布到网络', 'Published to web') : L('我共享的', 'Shared by me')) : L('与我共享', 'Shared with me')
         entry.querySelector('.page-open')?.append(h('span', { class: 'bl-share-mark', 'data-tip': label,
           'aria-label': label }, icon(published ? 'globe' : owner ? 'people' : 'arrowUpRight', 13)))
       }
@@ -678,7 +701,7 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
   node.append(body)
   if (limit && count > limit) {
     const expandInline = unlimitedSections.has(key)
-    node.append(btn('more', (expandInline ? '展开全部 ' : '查看全部 ') + count + ' 项',
+    node.append(btn('more', (expandInline ? L('展开全部 ', 'Expand all ') : L('查看全部 ', 'View all ')) + count + L(' 项', ' items'),
       expandInline
         ? () => { edit(tab => { tab.options[key] = { ...options, limit: 0 } }) }
         : (open || (() => { edit(tab => { tab.options[key] = { ...options, limit: 0 } }) })),
@@ -698,9 +721,9 @@ export function sidebar(nav: Navigation) {
   let footer
   if (draft) {
     list.append(editGroup(tab, 'shortcuts'), editGroup(tab, 'sections'))
-    const done = btn(null, saving ? '正在保存…' : '完成', finish, 'btn primary')
+    const done = btn(null, saving ? L('正在保存…', 'Saving…') : L('完成', 'Done'), finish, 'btn primary')
     done.disabled = saving
-    footer = div('bl-custom-end', btn(null, '取消', () => {
+    footer = div('bl-custom-end', btn(null, L('取消', 'Cancel'), () => {
       if (saving) return
       draft = undefined
       dirty = false
@@ -716,20 +739,20 @@ export function sidebar(nav: Navigation) {
       const section = showSection(tab, key, nav)
       if (section) list.append(section)
     }
-    if (!list.children.length) list.append(btn('plus', '添加快捷方式或版块', customize, 'nav-btn dim-text'))
+    if (!list.children.length) list.append(btn('plus', L('添加快捷方式或版块', 'Add shortcut or section'), customize, 'nav-btn dim-text'))
     list.append(h('div', { class: 'bl-side-utility', 'data-section': '__utility' },
-      btn('book', '模板中心', () => S.templates?.(), 'nav-btn bl-side-templates', '', 18),
-      btn('settings', '设置', () => members(), 'nav-btn bl-side-settings', '设置 · ⌘,', 18),
-      S.team.info.canCreate ? btn('trash', '回收站', nav.trashView, 'nav-btn bl-side-trash') : null,
-      btn('panel', '自定义侧边栏', customize, 'nav-btn bl-customize', '', 17)))
+      btn('book', L('模板中心', 'Templates'), () => S.templates?.(), 'nav-btn bl-side-templates', '', 18),
+      btn('settings', L('设置', 'Settings'), () => members(), 'nav-btn bl-side-settings', L('设置 · ⌘,', 'Settings · ⌘,'), 18),
+      S.team.info.canCreate ? btn('trash', L('回收站', 'Trash'), nav.trashView, 'nav-btn bl-side-trash') : null,
+      btn('panel', L('自定义侧边栏', 'Customize sidebar'), customize, 'nav-btn bl-customize', '', 17)))
     list.oncontextmenu = e => {
       if (e.defaultPrevented || (e.target as Element).closest('button,.side-page')) return
       stop(e)
-      pop(e, [item('settings', '自定义侧边栏', customize)], { width: 200 })
+      pop(e, [item('settings', L('自定义侧边栏', 'Customize sidebar'), customize)], { width: 200 })
     }
   }
   return {
     tabs: tabStrip(tab), list, footer,
-    inbox: btn('inbox', h('span', { id: 'bl-unread' }, unread()), () => inbox(), 'icon-btn bl-inbox', '收件箱', 18),
+    inbox: btn('inbox', h('span', { id: 'bl-unread' }, unread()), () => inbox(), 'icon-btn bl-inbox', L('收件箱', 'Inbox'), 18),
   }
 }

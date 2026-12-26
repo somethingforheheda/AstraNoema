@@ -187,7 +187,21 @@ pub fn overlay(s: &Scope, kind: &str, old: &J, view: &J, mut new: J, created: &J
                 need(!s.u.public() || typ != "person")?;
                 if typ == "relation" {
                     let mut restored = new["props"].get(&k).cloned().unwrap_or_else(|| json!([]));
-                    ensure(restored.is_array(), 422, "关联记录格式无效")?;
+                    // A conversion may submit a scalar. The final schema validates it;
+                    // the previous projection must not hide any relation targets.
+                    if !restored.is_array() {
+                        ensure(
+                            old["props"][&k].items() == view["props"][&k].items(),
+                            409,
+                            crate::store::SCHEMA_VALUE_CONFLICT,
+                        )?;
+                        continue;
+                    }
+                    ensure(
+                        restored.items().iter().all(J::is_string),
+                        422,
+                        "关联记录格式无效",
+                    )?;
                     keep_hidden(&old["props"][&k], &view["props"][&k], &mut restored)?;
                     if restored.yes() {
                         new["props"][&k] = restored;

@@ -30,6 +30,8 @@ mod tool_scope;
 mod tool_write;
 mod worker;
 mod workspaces;
+#[cfg(test)]
+mod column_guard_tests;
 
 use common::*;
 use site::{Config, Site};

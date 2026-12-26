@@ -205,6 +205,7 @@ export function describePageScope(
   pageId: string,
   now = Date.now(),
   pages?: Record<string, { parent?: string | null }>,
+  label: (zh: string, en: string) => string = zh => zh,
 ) {
   const published = (info?.published?.[pageId] || 0) > now
   let area = info?.areas?.[pageId]
@@ -228,8 +229,10 @@ export function describePageScope(
     return {
       pillIcon: 'globe',
       shareIcon: 'globe',
-      text: '已公开',
-      tip: space ? '已发布到网络（所属团队空间：' + space.name + '）· 点击管理分享' : '已发布到网络 · 点击管理分享',
+      text: label('已公开', 'Public'),
+      tip: space
+        ? label('已发布到网络（所属团队空间：' + space.name + '）· 点击管理分享', 'Published on the web · ' + space.name + ' · Manage sharing')
+        : label('已发布到网络 · 点击管理分享', 'Published on the web · Manage sharing'),
       published: true,
     }
   }
@@ -238,7 +241,7 @@ export function describePageScope(
       pillIcon: 'home',
       shareIcon: 'people',
       text: space.name,
-      tip: '所属团队空间：' + space.name + ' · 点击查看权限',
+      tip: label('所属团队空间：' + space.name + ' · 点击查看权限', 'Teamspace · ' + space.name + ' · View permissions'),
       published: false,
     }
   }
@@ -246,16 +249,16 @@ export function describePageScope(
     return {
       pillIcon: 'people',
       shareIcon: 'people',
-      text: '共享',
-      tip: '已与他人共享 · 点击管理分享',
+      text: label('共享', 'Shared'),
+      tip: label('已与他人共享 · 点击管理分享', 'Shared with others · Manage sharing'),
       published: false,
     }
   }
   return {
     pillIcon: 'lock',
     shareIcon: 'lock',
-    text: '私人',
-    tip: '仅自己可见 · 点击共享',
+    text: label('私人', 'Private'),
+    tip: label('仅自己可见 · 点击共享', 'Only you can access this page · Share'),
     published: false,
   }
 }

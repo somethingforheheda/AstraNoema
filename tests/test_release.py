@@ -23,6 +23,7 @@ class TestRelease(unittest.TestCase):
             'rust/Cargo.toml', 'rust/Cargo.lock',
             'rust/boundless-core/tests/merge_regression.rs',
             'rust/boundless-team/Cargo.toml', 'rust/boundless-team/src/main.rs',
+            'rust/boundless-team/src/column_guard_tests.rs',
             'rust/boundless-team/src/schema.sql', 'rust/boundless-team/src/tools.json',
             'team/worker.py', 'tests/rust_team_compat.py', 'tests/rust_team_check.py',
             'client/team-cache.ts', 'tests/team/cache.test.mjs', 'tests/team/test_parity_harness.py',

@@ -81,7 +81,7 @@ boundless-core/src/lib.rs boundless-core/src/main.rs boundless-core/src/server.r
 boundless-core/src/store.rs boundless-core/src/access.rs
 boundless-core/src/tools.rs boundless-core/src/ai_boundary.rs
 boundless-team/Cargo.toml boundless-team/src/admin.rs boundless-team/src/auth.rs
-boundless-team/src/common.rs boundless-team/src/dispatch.rs boundless-team/src/expired.html
+boundless-team/src/column_guard_tests.rs boundless-team/src/common.rs boundless-team/src/dispatch.rs boundless-team/src/expired.html
 boundless-team/src/files.rs boundless-team/src/grants.rs boundless-team/src/http.rs
 boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdown.rs
 boundless-team/src/mcp.rs boundless-team/src/missing.html boundless-team/src/oauth.rs

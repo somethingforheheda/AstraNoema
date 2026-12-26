@@ -985,7 +985,7 @@ var TableIndex = class {
   }
   evalCompiledLeaf(doc, pos, leaf, dayCtx, evaluator) {
     const col = leaf.col;
-    if (!col) return true;
+    if (!col) return false;
     const raw = this.readCellFast(doc, pos, col, evaluator);
     const op = leaf.op;
     if (op === "empty") return isEmptyValue(raw);
@@ -1132,7 +1132,7 @@ var TableIndex = class {
   }
 };
 function evaluateFilterMatch(raw, c, f, dayCtx = createDayContext()) {
-  if (!c) return true;
+  if (!c) return false;
   const arr = Array.isArray(raw);
   let a = typeof raw === "object" && raw !== null && raw.start ? String(raw.start) : stringifyValue(raw).toLowerCase();
   let b = stringifyValue(f.value).toLowerCase();

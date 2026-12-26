@@ -6,6 +6,7 @@ import {
   col,
   column,
   empty,
+  matches,
   stringify,
   dayKey,
   plusDays,
@@ -245,6 +246,23 @@ function legacyQuery(doc, db, v, search = '') {
   }
   return out
 }
+
+test('an unavailable filter column never widens a linked view or matches every row', () => {
+  const { doc, db, view } = makeFixtureDoc(480)
+  const absent = { col: 'removed', op: 'empty', value: '' }
+  const valid = { col: 'c_status', op: 'eq', value: '进行中' }
+  const ids = (filters, logic = 'and') => query(doc, db, { ...view, filters, logic }).map(r => r.id)
+  const original = ids([valid])
+  assert.ok(original.length > 0 && original.length < db.order.length)
+  assert.deepEqual(ids([absent]), [])
+  assert.deepEqual(ids([valid, absent]), [])
+  assert.deepEqual(ids([absent, valid], 'or'), original)
+  assert.deepEqual(ids([{filters: [valid, absent], logic: 'or'}]), original)
+  assert.deepEqual(ids([valid, {col: 'removed', op: 'eq', value: ''}]), original, 'blank drafts stay inactive')
+  assert.equal(matches(doc, doc.pages[original[0]], undefined, absent), false)
+  assert.equal(evaluateFilterMatch('', undefined, absent), false)
+  assert.deepEqual(ids([valid]), original)
+})
 
 test('differential test: new query engine matches legacy engine across complex nested filters, sorts, search and subitems', () => {
   const { doc, db, view: baseView } = makeFixtureDoc(420)

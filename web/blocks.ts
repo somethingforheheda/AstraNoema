@@ -348,12 +348,12 @@ export function selectBlocks(p,first,last=first,ids=null){
   const bar=div('block-toolbar format-bar',
     span('bulk-count',items.length+L(' 个内容块',' blocks')),
     S.team?.ai?.availableSource(p)?[
-      btn('boundlessAI','询问 AI',()=>{
+      btn('boundlessAI',L('询问 AI','Ask AI'),()=>{
         const panel=$('.bl-pane[data-pane="chat"]')
         if(panel)panel.dispatchEvent(new Event('bl:ask-selection'))
         else S.team.ai.chat().catch(err=>toast(err.message))
-      },'btn small','在右侧询问这些区块',16),
-      S.team.canEdit(p)?ib('bulb','就地编辑所选文字',()=>S.team.ai.multi(p,items)):null,
+      },'btn small',L('在右侧询问这些区块','Ask about these blocks in the side panel'),16),
+      S.team.canEdit(p)?ib('bulb',L('就地编辑所选文字','Edit selected text in place'),()=>S.team.ai.multi(p,items)):null,
     ]:null,
     p.locked||!items.some(b=>['text','h1','h2','h3','todo','bullet','number','toggle','quote','callout','code'].includes(b.type))?null:ib('refresh',L('转换为','Turn into'),(e,t)=>S.convertBlocks?.(p,items,t)),
     !editTree?null:ib('corner',L('移动到','Move to'),()=>S.moveBlocks?.(p,items)),

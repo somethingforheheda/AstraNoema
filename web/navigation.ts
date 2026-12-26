@@ -509,7 +509,7 @@ export function search(initial='',opts: any = {}){
   const box=input(initial,opts.title||L('搜索页面、内容或快捷操作…','Search pages, content or actions…'),draw,{class:'search-box',autocomplete:'off'})
   const results=div('search-results')
   const askAI=S.team&&!S.team.public&&!opts.pick?
-    btn('bulb','用 AI 查询所选来源',()=>S.team.ai.chat(undefined,{prompt:box.value,search:true}),'item search-ai'):null
+    btn('bulb',L('用 AI 查询所选来源','Ask AI about selected sources'),()=>S.team.ai.chat(undefined,{prompt:box.value,search:true}),'item search-ai'):null
   const sort=select([['recent',L('最近访问','Recently visited'),{icon:'history',menuOnly:true}],['edited',L('最后编辑','Last edited'),{icon:'clock',menuOnly:true}],['title',L('按名称','Name'),{icon:'type',menuOnly:true}]],opts.library?'edited':'recent',draw,'search-filter',{label:L('结果排序','Sort results')})
   const kind=select([['all',L('全部','All')],['notes',L('页面','Pages')],['db',L('含数据库','Databases')],['row',L('数据库条目','Database pages')],['fav',L('收藏','Favorites')]].filter(([id])=>id!=='fav'||!S.team?.public).map(([id,name],i)=>[id,name,{icon:['grid','page','table','list','star'][i],menuOnly:true}]),opts.kind||'all',draw,'search-filter',{label:L('内容类型','Content type')})
   const order=new Map(recent().map((p,i)=>[p.id,i]))
@@ -1267,7 +1267,7 @@ export function topActions(p){
     ib('more',L('更多操作','Actions'),(e,b)=>pageMenu(p,b),'',19)]
 }
 export function syncWindowTitle(p=page(),chat=!!S.team?.ai.inChatPage()){
-  const next=(chat?'无界 AI':title(p))+' · '+workspaceName(S.doc)
+  const next=(chat?L('无界 AI','Boundless AI'):title(p))+' · '+workspaceName(S.doc)
   if(document.title!==next)document.title=next
 }
 export function renderBar(){

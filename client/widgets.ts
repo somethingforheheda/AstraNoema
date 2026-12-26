@@ -16,17 +16,26 @@ import {
   input,
   fail,
   copyText,
+  L,
 } from '../public/ui.js'
 import { sidebarClosed } from '../public/navigation.js'
 import { clearDepartures, enterPane, exitPane } from './panels'
 import { send, type Person, type Data } from './net'
-export const labels = ['无权限', '仅查看', '可评论', '可编辑内容', '可编辑', '完全访问']
+// Resolve on read so language switches keep numeric permission IDs intact.
+export const labels: Readonly<Record<number, string>> = {
+  get 0() { return L('无权限', 'No access') },
+  get 1() { return L('仅查看', 'View only') },
+  get 2() { return L('可评论', 'Can comment') },
+  get 3() { return L('可编辑内容', 'Can edit content') },
+  get 4() { return L('可编辑', 'Can edit') },
+  get 5() { return L('完全访问', 'Full access') },
+}
 export const kinds: Record<string, string> = {
-  owner: '所有者',
-  admin: '管理员',
-  guest: '访客',
-  member: '成员',
-  anonymous: '匿名访客',
+  get owner() { return L('所有者', 'Owner') },
+  get admin() { return L('管理员', 'Admin') },
+  get guest() { return L('访客', 'Guest') },
+  get member() { return L('成员', 'Member') },
+  get anonymous() { return L('匿名访客', 'Anonymous guest') },
 }
 export const row = (...nodes: any[]) => div('bl-row', ...nodes)
 export const stack = (...nodes: any[]) => div('bl-stack', ...nodes)
@@ -85,7 +94,7 @@ function photoFor(u: Person) {
 
 export function avatar(u: Person) {
   const mark = u.portrait || ''
-  const label = u.name || '访客'
+  const label = u.name || L('访客', 'Guest')
   const host = h('span', {
     class: 'bl-avatar',
     style: { '--avatar': tone(u.id) },
@@ -159,6 +168,7 @@ export function tabBox(
   title: (tab: string) => string,
   render: (tab: string, refresh: TabRefresh, fresh: boolean) => TabPanel | Promise<TabPanel>,
   className = '',
+  tabLabel: (tab: string) => string = (name) => name,
 ) {
   let selected = initial,
     revision = 0,
@@ -170,7 +180,7 @@ export function tabBox(
   const buttons = names.map((name) =>
     btn(
       null,
-      name,
+      tabLabel(name),
       () => {
         if (selected !== name) void show(name)
       },
@@ -203,7 +213,7 @@ export function tabBox(
     }
     try {
       const result = render(tab, refresh, fresh)
-      if (result instanceof Promise) content.replaceChildren(sub('正在加载…'))
+      if (result instanceof Promise) content.replaceChildren(sub(L('正在加载…', 'Loading…')))
       const panel = await result
       if (closed || current !== revision) return
       content.replaceChildren()
@@ -214,7 +224,7 @@ export function tabBox(
       if (closed || current !== revision) return
       content.replaceChildren(
         sub(error instanceof Error ? error.message : String(error)),
-        button('重试', () => show(tab, true)),
+        button(L('重试', 'Retry'), () => show(tab, true)),
       )
     }
   }
@@ -232,7 +242,7 @@ export function personChoice(u: Person, group?: string) {
     },
   ] as const
 }
-export function chooser(opts: any[], value: any, fn: Function, desc = '选择权限', search?: string) {
+export function chooser(opts: any[], value: any, fn: Function, desc = L('选择权限', 'Select access'), search?: string) {
   let previous = String(value)
   const node = select(
     opts,
@@ -260,16 +270,16 @@ export function chooser(opts: any[], value: any, fn: Function, desc = '选择权
   )
   return node
 }
-const access = [
-  ['hidden', '移除这项授权，其他授权仍然有效'],
-  ['eye', '可以阅读内容，不能评论或修改'],
-  ['comment', '可以阅读、评论和回复'],
-  ['table', '可以编辑记录，不能修改数据库结构'],
-  ['pen', '可以修改内容和调整顺序'],
-  ['shield', '可以编辑内容和管理访问权限'],
+const access: readonly [string, string, string][] = [
+  ['hidden', '移除这项授权，其他授权仍然有效', 'Remove this grant. Other permissions still apply.'],
+  ['eye', '可以阅读内容，不能评论或修改', 'Can read content, cannot comment or edit'],
+  ['comment', '可以阅读、评论和回复', 'Can read, comment, and reply'],
+  ['table', '可以编辑记录，不能修改数据库结构', 'Can edit records, cannot change database schema'],
+  ['pen', '可以修改内容和调整顺序', 'Can edit content and reorder blocks'],
+  ['shield', '可以编辑内容和管理访问权限', 'Can edit content and manage access'],
 ]
 export const levels = (arr: number[]) =>
-  arr.map((i) => [String(i), labels[i], { icon: access[i][0], description: access[i][1] }])
+  arr.map((i) => [String(i), labels[i], { icon: access[i][0], description: L(access[i][1], access[i][2]) }])
 export function check(txt: string, value: boolean, run: Function = () => {}) {
   const field = h('input', { type: 'checkbox', checked: value })
   field.onchange = async () => {
@@ -282,7 +292,7 @@ export function check(txt: string, value: boolean, run: Function = () => {}) {
   }
   return h('label', 'bl-inline', field, txt)
 }
-export function clip(value: string, caption = '复制链接') {
+export function clip(value: string, caption = L('复制链接', 'Copy link')) {
   const out = input(value, caption, null, { readOnly: true })
   out.onclick = () => out.select()
   return row(
@@ -292,7 +302,7 @@ export function clip(value: string, caption = '复制链接') {
 }
 export async function clean() {
   await S.team.flush()
-  if (S.status !== 'saved') throw Error('请等待更改保存完毕')
+  if (S.status !== 'saved') throw Error(L('请等待更改保存完毕', 'Wait for changes to finish saving'))
 }
 export async function write(cmd: string, data: Data = {}) {
   await clean()
@@ -311,7 +321,7 @@ export function layout(track: string, caption: string, tools: any[] = []) {
   const pane = h(
     'aside',
     { class: 'bl-pane', 'data-pane': track },
-    row(heading, grow(), ...tools, ib('x', '关闭面板', hide)),
+    row(heading, grow(), ...tools, ib('x', L('关闭面板', 'Close panel'), hide)),
     content,
     bottom,
   )
@@ -327,18 +337,19 @@ export function sidebarClosedIfNeeded() {
   if (matchMedia('(max-width:760px)').matches) sidebarClosed(true)
 }
 
-const responses: Record<string, [string, string]> = {
-  '👍': ['thumbs', '赞同'],
-  '❤️': ['heart', '喜欢'],
-  '🎉': ['cheer', '庆祝'],
-  '👀': ['lens', '关注'],
-  '👏': ['clap', '鼓掌'],
-  '😊': ['smile', '微笑'],
-  '✅': ['checkSquare', '完成'],
+const responses: Record<string, [string, string, string]> = {
+  '👍': ['thumbs', '赞同', 'Approve'],
+  '❤️': ['heart', '喜欢', 'Love'],
+  '🎉': ['cheer', '庆祝', 'Celebrate'],
+  '👀': ['lens', '关注', 'Watching'],
+  '👏': ['clap', '鼓掌', 'Clap'],
+  '😊': ['smile', '微笑', 'Smile'],
+  '✅': ['checkSquare', '完成', 'Done'],
 }
 export const reactions = Object.keys(responses)
 export function reactionButton(value: string, run: Function, count?: number, mine = false) {
-  const [glyph, label] = responses[value] || ['smile', '回应']
+  const [glyph, zh, en] = responses[value] || ['smile', '回应', 'React']
+  const label = L(zh, en)
   const control = button(
     count ? String(count) : '',
     run,

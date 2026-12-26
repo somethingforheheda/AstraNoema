@@ -20,14 +20,31 @@ const safeURL = (value2, protocol = "https:") => {
     return "";
   }
 };
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+function validDay(key) {
+  const d = /* @__PURE__ */ new Date(key + "T00:00:00Z");
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === key;
+}
 const dayKey = (date = /* @__PURE__ */ new Date()) => {
-  let d = typeof date === "object" ? date : new Date(date);
-  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+  if (date == null) return "";
+  if (typeof date === "string") {
+    const value2 = date.trim(), key = value2.slice(0, 10);
+    if (ISO_DAY.test(key)) {
+      if (!validDay(key)) return "";
+      if (value2 === key) return key;
+    }
+  }
+  const d = date instanceof Date ? date : new Date(date);
+  if (!Number.isFinite(d.getTime())) return "";
+  return [String(d.getFullYear()).padStart(4, "0"), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
 };
 const plusDays = (n, day = /* @__PURE__ */ new Date()) => {
-  let d = new Date(day);
-  d.setDate(d.getDate() + n);
-  return dayKey(d);
+  if (!Number.isFinite(n)) return "";
+  const key = dayKey(day);
+  if (!key) return "";
+  const d = /* @__PURE__ */ new Date(key + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return Number.isFinite(d.getTime()) && d.getUTCFullYear() >= 0 && d.getUTCFullYear() <= 9999 ? d.toISOString().slice(0, 10) : "";
 };
 const dayRange = (v) => typeof v === "object" && v ? [v.start || "", v.end || ""] : [v || "", ""];
 const tagTypes = ["select", "status", "multi"];
@@ -1153,10 +1170,10 @@ function parseCell(doc, c, raw, { add = true, people = null } = {}) {
       const m = x.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::\d{2})?)?$/);
       if (m) {
         const [, y, mo, d, hh, mm] = m;
-        const yr = +y, mon = +mo, day = +d, hr = hh === void 0 ? 0 : +hh, min = mm === void 0 ? 0 : +mm;
-        const dt = new Date(yr, mon - 1, day, hr, min);
-        if (dt.getFullYear() !== yr || dt.getMonth() !== mon - 1 || dt.getDate() !== day || hr > 23 || min > 59) return "";
-        return `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}${hh !== void 0 ? `T${hh.padStart(2, "0")}:${mm}` : ""}`;
+        const hr = hh === void 0 ? 0 : +hh, min = mm === void 0 ? 0 : +mm;
+        const key = `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`;
+        if (!validDay(key) || hr > 23 || min > 59) return "";
+        return key + (hh !== void 0 ? `T${hh.padStart(2, "0")}:${mm}` : "");
       }
       if (Number.isNaN(Date.parse(x))) return "";
       return dayKey(new Date(x));
@@ -1263,7 +1280,7 @@ function invalidateDB(db, doc) {
   if (doc) invalidateRelated(doc, db.id);
 }
 function matches(doc, p, c, f) {
-  if (!c) return true;
+  if (!c) return false;
   return evaluateFilterMatch(cell(doc, p, c), c, f);
 }
 function query(doc, db, v, search = "", options = {}) {
@@ -1284,7 +1301,99 @@ function groupBy(doc, rows, c, showEmpty = false) {
 function groupByNested(doc, rows, c, subCol, showEmpty = false) {
   return groupRowsNested(doc, rows, c, subCol, queryEvaluator, showEmpty);
 }
-const relativeDay = (key) => key === "today" ? dayKey() : key === "tomorrow" ? plusDays(1) : key === "yesterday" ? plusDays(-1) : key;
+function seedCalendar() {
+  const now = /* @__PURE__ */ new Date(), today = dayKey(now), dow = now.getDay() || 7;
+  const month = (offset) => dayKey(new Date(now.getFullYear(), now.getMonth() + offset, 1, 12));
+  return {
+    today,
+    tomorrow: plusDays(1, now),
+    yesterday: plusDays(-1, now),
+    next7: plusDays(7, now),
+    last7: plusDays(-7, now),
+    weekStart: plusDays(1 - dow, now),
+    weekEnd: plusDays(7 - dow, now),
+    thisMonth: today.slice(0, 7),
+    lastMonth: month(-1).slice(0, 7),
+    nextMonth: month(1)
+  };
+}
+function seedDate(value2, c, rules, days) {
+  const accepts = (candidate) => rules.every((r) => evaluateFilterMatch(candidate, c, r, days));
+  if (accepts(value2)) return value2;
+  let lo = "", hi = "", required = false, blank = false;
+  const excluded = /* @__PURE__ */ new Set();
+  const bound = (value3) => {
+    const key = String(value3 ?? "").toLowerCase();
+    if (key === "today" || key === "tomorrow" || key === "yesterday") return days[key];
+    return ISO_DAY.test(key) && validDay(key) ? key : "";
+  };
+  for (const rule of rules) {
+    const { op } = rule;
+    if (op === "empty") {
+      blank = true;
+      continue;
+    }
+    let start = "", end = "";
+    if (op === "next7") {
+      start = days.today;
+      end = days.next7;
+    } else if (op === "last7") {
+      start = days.last7;
+      end = days.today;
+    } else if (op === "thisWeek") {
+      start = days.weekStart;
+      end = days.weekEnd;
+    } else if (op === "thisMonth") {
+      start = days.thisMonth + "-01";
+      end = plusDays(-1, days.nextMonth);
+    } else if (op === "lastMonth") {
+      start = days.lastMonth + "-01";
+      end = plusDays(-1, days.thisMonth + "-01");
+    } else if (op !== "notEmpty") {
+      const key = bound(rule.value);
+      if (!key && (op !== "between" || !empty(rule.value))) return;
+      if (op === "neq") {
+        excluded.add(key);
+        continue;
+      }
+      if (op === "between") {
+        start = key;
+        end = bound(rule.valueEnd);
+        if (!end && !empty(rule.valueEnd)) return;
+      } else if (op === "eq") start = end = key;
+      else if (op === "gte") start = key;
+      else if (op === "lte") end = key;
+      else if (op === "gt") start = plusDays(1, key);
+      else if (op === "lt") end = plusDays(-1, key);
+      else return;
+    }
+    required = true;
+    if (start && (!lo || start > lo)) lo = start;
+    if (end && (!hi || end < hi)) hi = end;
+  }
+  if (!required) return "";
+  if (blank || lo && hi && lo > hi) return;
+  const within = (d) => d && (!lo || lo <= d) && (!hi || d <= hi);
+  const from = within(days.today) ? days.today : lo || hi;
+  for (let i = 0; i <= excluded.size; i++) {
+    for (const d of i ? [plusDays(i, from), plusDays(-i, from)] : [from]) {
+      if (!within(d) || excluded.has(d)) continue;
+      if (!accepts(d)) return;
+      if (typeof value2 === "string" && value2[10] === "T") return d + value2.slice(10);
+      if (value2?.start) {
+        const moved = { ...value2, start: d + value2.start.slice(10) };
+        if (value2.end) {
+          const offset = (Date.parse(d) - Date.parse(value2.start.slice(0, 10))) / 864e5;
+          const end = plusDays(offset, value2.end.slice(0, 10));
+          if (!end) return d;
+          moved.end = end + value2.end.slice(10);
+        }
+        if (accepts(moved)) return moved;
+      }
+      return d;
+    }
+  }
+}
 function groupValue(doc, c, key) {
   if (c.type === "multi" || c.type === "person") return key ? [String(key)] : [];
   return parseCell(doc, c, key, { add: false });
@@ -1296,16 +1405,23 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
   const cand = { id: "", db: db.id, title, props };
   const clearVal = (c) => ["multi", "relation", "file", "person"].includes(c.type) ? [] : c.type === "check" ? false : "";
   const excludedByCol = /* @__PURE__ */ new Map();
+  const dateRules = /* @__PURE__ */ new Map(), alternatives = [];
+  let days;
   const matchesNode = (node) => {
     if (node.filters) {
       return node.logic === "or" ? node.filters.some(matchesNode) : node.filters.every(matchesNode);
     }
     const c = column(db, node.col);
+    if (c?.type === "date") return evaluateFilterMatch(props[c.id], c, node, days ??= seedCalendar());
     return !!c && !readOnly.includes(c.type) && matches(doc, cand, c, node);
   };
   function applyNode(node) {
     if (node.filters) {
       if (node.logic === "or") {
+        if (node.filters.every((f) => !f.filters) && node.filters.some((f) => column(db, f.col)?.type === "date")) {
+          alternatives.push(node);
+          return;
+        }
         if (hasBase && matchesNode(node)) return;
         if (node.filters[0]) applyNode(node.filters[0]);
         return;
@@ -1315,6 +1431,11 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
     }
     const c = column(db, node.col);
     if (!c || readOnly.includes(c.type) || c.type === "title") return;
+    if (c.type === "date") {
+      if (!dateRules.has(c)) dateRules.set(c, []);
+      dateRules.get(c).push(node);
+      return;
+    }
     if (node.op === "checked") {
       props[c.id] = true;
       return;
@@ -1341,11 +1462,32 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
     }
     if (node.op === "eq" || node.op === "contains" && ["multi", "relation", "person"].includes(c.type)) {
       if (hasBase && matches(doc, cand, c, node)) return;
-      const parsed = Array.isArray(node.value) && (c.type === "person" || c.type === "multi") ? node.value.filter(Boolean) : groupValue(doc, c, c.type === "date" ? relativeDay(node.value) : node.value);
+      const parsed = Array.isArray(node.value) && (c.type === "person" || c.type === "multi") ? node.value.filter(Boolean) : groupValue(doc, c, node.value);
       props[c.id] = Array.isArray(parsed) ? [.../* @__PURE__ */ new Set([...Array.isArray(props[c.id]) ? props[c.id] : [], ...parsed])] : parsed;
     }
   }
   applyNode({ logic: v.logic, filters: activeFilters(v.filters) });
+  for (const [c, rules] of dateRules) {
+    const candidate = seedDate(props[c.id], c, rules, days ??= seedCalendar());
+    if (candidate !== void 0) props[c.id] = candidate;
+  }
+  for (const node of alternatives) {
+    if (matchesNode(node)) continue;
+    for (const child of node.filters) {
+      const c = column(db, child.col);
+      if (!c || readOnly.includes(c.type) || c.type === "title") continue;
+      if (c.type !== "date") {
+        applyNode(child);
+        break;
+      }
+      const rules = [...dateRules.get(c) || [], child];
+      const candidate = seedDate(props[c.id], c, rules, days ??= seedCalendar());
+      if (candidate === void 0) continue;
+      props[c.id] = candidate;
+      dateRules.set(c, rules);
+      break;
+    }
+  }
   for (const [colId, blocked] of excludedByCol) {
     const c = column(db, colId);
     if (!c || !c.options?.length) continue;
@@ -1361,7 +1503,7 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
       props[c.id] = groupValue(doc, c, group);
     }
   }
-  if (v.date && day) props[v.date] = day;
+  if (v.date && day && column(db, v.date)?.type === "date") props[v.date] = day;
   return props;
 }
 function parseDelimited(text, delimiter = ",") {

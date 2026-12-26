@@ -298,6 +298,205 @@ fn db_of<'a>(s: &'a Scope, pages: &'a J, k: &str) -> &'a str {
         s.cat.pages.get(k).map_or("", |p| p.dbid.as_str())
     }
 }
+pub(crate) const SCHEMA_VALUE_CONFLICT: &str =
+    "该属性仍有受保护或未同步的记录值，无法直接删除或更改";
+const SCHEMA_RESIDUE_CONFLICT: &str = "该属性标识存在未清理的历史记录值，请使用新属性";
+
+fn valid_date_str(s: &str) -> bool {
+    static FORM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}",
+            r"(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?$"
+        ))
+        .unwrap()
+    });
+    FORM.is_match(s)
+        && !s.starts_with("0000")
+        && boundless_formula::date::parse_date_str(s, 0).is_ok()
+}
+
+// Check an existing value under its new meaning even if the JSON itself did not change.
+fn validate_conversion(
+    s: &Scope,
+    pages: &J,
+    created: &J,
+    col: &J,
+    value: &J,
+    changed: bool,
+) -> Result<()> {
+    let typ = col["type"].s();
+    if matches!(typ, "created" | "updated" | "id" | "formula" | "rollup") {
+        return ensure(value.is_null() || value == "", 409, SCHEMA_VALUE_CONFLICT);
+    }
+    if let Err(e) = schema::cell(col, value) {
+        return Err(if changed {
+            e
+        } else {
+            err(409, SCHEMA_VALUE_CONFLICT)
+        });
+    }
+    if schema::empty_prop(value) {
+        return Ok(());
+    }
+    let valid = match typ {
+        "date" if value.is_string() => valid_date_str(value.s()),
+        "date" => {
+            let (start, end) = (value["start"].s(), value["end"].s());
+            valid_date_str(start) && (end.is_empty() || valid_date_str(end) && start <= end)
+        }
+        "relation" => {
+            let target = col["target"].s();
+            !target.is_empty()
+                && map_strings(value).all(|id| {
+                    ident(id)
+                        && (s.role(id) > 0 || created["pages"][id].yes())
+                        && db_of(s, pages, id) == target
+                })
+        }
+        "person" => {
+            let mut ok = true;
+            for id in map_strings(value) {
+                if !ident(id)
+                    || !found(
+                        s.db,
+                        "SELECT 1 FROM users WHERE id=? AND disabled=0 AND kind!='anonymous'",
+                        [id],
+                    )?
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            ok
+        }
+        _ => true,
+    };
+    ensure(
+        valid,
+        if changed { 422 } else { 409 },
+        SCHEMA_VALUE_CONFLICT,
+    )
+}
+
+fn validate_column_changes(s: &Scope, did: &str, d: &J, pages: &J, created: &J) -> Result<()> {
+    let prev = s.columns(did)?;
+    let next = d["columns"]
+        .items()
+        .iter()
+        .map(|c| (c["id"].s(), c))
+        .collect::<HashMap<_, _>>();
+    let removed = prev
+        .keys()
+        .map(String::as_str)
+        .filter(|id| !next.contains_key(id))
+        .collect::<Vec<_>>();
+    let mut added = Vec::new();
+    let mut conversions = Vec::new();
+    let mut narrowed = Vec::new();
+    for (&id, &col) in &next {
+        let Some(old) = prev.get(id) else {
+            added.push((id, col));
+            continue;
+        };
+        let typ = col["type"].s();
+        if old["type"] != col["type"] || typ == "relation" && old["target"] != col["target"] {
+            conversions.push((id, old["type"].s(), col));
+        } else if matches!(typ, "select" | "status" | "multi") && old["options"] != col["options"] {
+            let keep = col["options"]
+                .items()
+                .iter()
+                .map(|o| o["name"].s())
+                .collect::<HashSet<_>>();
+            let dropped = old["options"]
+                .items()
+                .iter()
+                .map(|o| o["name"].s())
+                .filter(|name| !keep.contains(name))
+                .collect::<HashSet<_>>();
+            if !dropped.is_empty() {
+                narrowed.push((id, dropped));
+            }
+        }
+    }
+    if removed.is_empty() && added.is_empty() && conversions.is_empty() && narrowed.is_empty() {
+        return Ok(());
+    }
+
+    let check_row = |rid: &str, before: &J, after: &J| -> Result<()> {
+        let (old_props, props) = (&before["props"], &after["props"]);
+        for &id in &removed {
+            ensure(schema::empty_prop(&props[id]), 409, SCHEMA_VALUE_CONFLICT)?;
+        }
+        for &(id, col) in &added {
+            // ID reuse must never expose old values, including in a restored row.
+            let old = &old_props[id];
+            if old.is_null() {
+                continue;
+            }
+            ensure(
+                schema::empty_prop(old) && !schema::blank_for_other_type(col["type"].s(), old),
+                409,
+                SCHEMA_RESIDUE_CONFLICT,
+            )?;
+            if props[id] == *old {
+                validate_conversion(s, pages, created, col, old, false)?;
+            }
+        }
+        for &(id, typ, col) in &conversions {
+            let (old, value) = (&old_props[id], &props[id]);
+            let changed = old != value;
+            if !changed && schema::empty_prop(old) {
+                continue;
+            }
+            if !schema::empty_prop(old) {
+                let locked = before["locked"].yes() && s.role(rid) < FULL;
+                ensure(
+                    s.can_write(rid) && s.column(did, id) >= CONTENT && !locked,
+                    409,
+                    SCHEMA_VALUE_CONFLICT,
+                )?;
+                if typ == "relation" {
+                    ensure(
+                        map_strings(old).all(|target| s.role(target) > 0),
+                        409,
+                        SCHEMA_VALUE_CONFLICT,
+                    )?;
+                }
+                if matches!(typ, "relation" | "person") && col["type"] != typ {
+                    ensure(changed, 409, SCHEMA_VALUE_CONFLICT)?;
+                }
+            }
+            validate_conversion(s, pages, created, col, value, changed)?;
+        }
+        for (id, dropped) in &narrowed {
+            let value = &props[*id];
+            let still_used = value.as_str().is_some_and(|x| dropped.contains(x))
+                || map_strings(value).any(|x| dropped.contains(x));
+            ensure(!still_used, 409, SCHEMA_VALUE_CONFLICT)?;
+        }
+        Ok(())
+    };
+    // Read all source rows, including trash, in the same write transaction.
+    // Linked views on other people's pages cannot veto the source operation.
+    let mut st =
+        s.db.prepare_cached("SELECT id,data FROM pages WHERE dbid=?")?;
+    let mut rows = st.query([did])?;
+    while let Some(row) = rows.next()? {
+        let id = row.get::<_, String>(0)?;
+        let post = pages.get(&id);
+        if post.is_some_and(J::is_null) {
+            continue;
+        }
+        let old = parse(&row.get::<_, String>(1)?)?;
+        check_row(&id, &old, post.unwrap_or(&old))?;
+    }
+    for (id, row) in pages.entries() {
+        if created["pages"][id].yes() && row["db"] == did {
+            check_row(id, &J::Null, row)?;
+        }
+    }
+    Ok(())
+}
 fn validate_dbs(s: &Scope, pending: &mut J, created: &J, parents: &Parents) -> Result<bool> {
     let mut policy = false;
     let mut pages = pending["pages"].take();
@@ -366,35 +565,7 @@ fn validate_dbs(s: &Scope, pending: &mut J, created: &J, parents: &Parents) -> R
                         "需要先解除列权限规则",
                     )?;
                 }
-                let prev = s.columns(did)?;
-                let changed = d["columns"]
-                    .items()
-                    .iter()
-                    .filter(|c| {
-                        prev.get(c["id"].s())
-                            .is_some_and(|b| b["type"] != c["type"])
-                    })
-                    .collect::<Vec<_>>();
-                if !changed.is_empty() {
-                    let mut st =
-                        s.db.prepare_cached("SELECT id,data FROM pages WHERE dbid=?")?;
-                    let mut rows = st.query([did])?;
-                    while let Some(row) = rows.next()? {
-                        let id = row.get::<_, String>(0)?;
-                        let body;
-                        let p = if let Some(p) = pages.get(&id) {
-                            p
-                        } else {
-                            body = parse(&row.get::<_, String>(1)?)?;
-                            &body
-                        };
-                        if !p.is_null() {
-                            for col in &changed {
-                                schema::cell(col, &p["props"][col["id"].s()])?;
-                            }
-                        }
-                    }
-                }
+                validate_column_changes(s, did, d, &pages, created)?;
             }
         }
         ensure(assets(d).is_empty(), 422, "附件应放在实际页面或记录中")?;

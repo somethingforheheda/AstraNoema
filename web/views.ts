@@ -63,11 +63,15 @@ function personChoices(selected: any = null){
   return out
 }
 function ruleEditor(db: any, f: any, redraw: any, onChange?: any){
-  const c=column(db,f.col)||db.columns[0]
-  const fields=select(columnOptions(db),c.id,id=>{
+  const c=column(db,f.col)
+  const options=columnOptions(db)
+  if(!c)options.unshift(['',L('属性不可用','Property unavailable'),{placeholder:true}])
+  const fields=select(options,c?.id||'',id=>{
     const next=column(db,id)
+    if(!next)return
     f.col=id;f.op=operators(next)[0];f.value='';delete f.valueEnd;redraw()
   },'input',{label:L('筛选属性','Filter property')})
+  if(!c)return [fields,note(L('请选择其他属性或移除此条件','Choose another property or remove this rule'))]
   const op=select(operators(c).map(k=>[k,opText(k,c)]),f.op,next=>{f.op=next;redraw()},'input',{label:L('筛选条件','Condition')})
   let control
   const placeholder=L('值…','Value…')
@@ -117,8 +121,11 @@ function ruleEditor(db: any, f: any, redraw: any, onChange?: any){
 }
 // A view tab names a view. The filter button discloses its current predicates;
 // only the explicit add action creates a new condition.
+function unavailable(db,rules){
+  return filterLeaves(rules).some(f=>!column(db,f.col))
+}
 function rulesOpen(ctx){
-  return S.showFilters.get(filterKey(ctx))??!!(ctx.v.showRules||ctx.personalFilters)
+  return S.showFilters.get(filterKey(ctx))??!!(ctx.v.showRules||ctx.personalFilters||unavailable(ctx.db,activeFilters(ctx.v.filters)))
 }
 function showRules(ctx,visible){
   S.showFilters.set(filterKey(ctx),visible)
@@ -175,6 +182,7 @@ function publishRules(ctx){
 }
 function ruleText(db,f){
   const c=singleProperty(db,f)
+  if(!c&&unavailable(db,f.filters||[f]))return L('筛选属性不可用','Filter property unavailable')
   if(!c)return filterLeaves(f.filters||[f]).length+L(' 个条件',' rules')
   const op=f.filters?f.filters[0].op:f.op
   const names=choiceValues(f).map(v=>{

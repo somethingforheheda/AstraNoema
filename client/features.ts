@@ -1,4 +1,4 @@
-import { $, h, span, fail, toast } from '../public/ui.js'
+import { $, h, span, fail, toast, L } from '../public/ui.js'
 import { S } from '../public/state.js'
 import type { Data } from './net'
 
@@ -29,7 +29,7 @@ async function openFeature<T, R>(load: () => Promise<T>, show: (mod: T) => R) {
   try {
     mod = await load()
   } catch {
-    if (active()) toast('暂时无法加载此功能，请检查网络或刷新页面。')
+    if (active()) toast(L('暂时无法加载此功能，请检查网络或刷新页面。', 'Unable to load this feature. Check your connection or reload the page.'))
     return
   }
   if (!active()) return

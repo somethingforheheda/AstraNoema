@@ -219,6 +219,32 @@ pub fn database(d: &J) -> Result<()> {
     }
     Ok(())
 }
+/// Empty sentinels belong to a type. Zero is real data. A protected blank
+/// stays byte-for-byte intact and is projected as absent under another type.
+pub(crate) fn empty_prop(value: &J) -> bool {
+    match value {
+        J::Null | J::Bool(false) => true,
+        J::String(s) => s.is_empty(),
+        J::Array(a) => a.is_empty(),
+        J::Object(o) => {
+            o.keys().all(|k| matches!(k.as_str(), "start" | "end"))
+                && value["start"] == ""
+                && value.get("end").is_none_or(|v| v == "")
+        }
+        _ => false,
+    }
+}
+pub(crate) fn blank_for_other_type(typ: &str, value: &J) -> bool {
+    match value {
+        J::Bool(false) => typ != "check",
+        J::Array(a) if a.is_empty() => !matches!(typ, "multi" | "person" | "relation" | "file"),
+        J::Object(_) if empty_prop(value) => typ != "date",
+        J::String(s) if s.is_empty() => {
+            matches!(typ, "multi" | "check" | "person" | "relation" | "file")
+        }
+        _ => false,
+    }
+}
 pub fn cell(c: &J, v: &J) -> Result<()> {
     if v.is_null() {
         return Ok(());

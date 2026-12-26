@@ -828,6 +828,27 @@ test('Codex setup prompts use only the chosen store, include no credentials and 
 })
 
 
+test('switching the share labels leaves the effective role, inherited names and public expiry unchanged', () => {
+  const info = {
+    areas: { root: 'space', visible: 'shared', hidden: 'mine' },
+    spaces: [{ id: 'space', name: '研发组 / Design', kind: 'space' }],
+    published: { child: 5000, hidden: 1000 },
+  }
+  const pages = { child: { parent: 'root' } }
+  const snapshot = JSON.stringify({info, pages})
+  const en = (_zh, english) => english
+  for (const [id, label] of [['hidden', 'Private'], ['visible', 'Shared'], ['root', '研发组 / Design'], ['child', 'Public']]) {
+    const zhScope = describePageScope(info, id, 1000, pages)
+    const english = describePageScope(info, id, 1000, pages, en)
+    assert.equal(english.text, label)
+    assert.equal(english.published, zhScope.published)
+    assert.equal(english.shareIcon, zhScope.shareIcon)
+    if (id === 'root' || id === 'child') assert.ok(english.tip.includes('研发组 / Design'))
+  }
+  assert.equal(describePageScope(info, 'child', 5000, pages, en).text, '研发组 / Design')
+  assert.equal(JSON.stringify({info, pages}), snapshot)
+})
+
 test('describePageScope reflects private, shared, team space, and published states accurately', () => {
   const now = 100000
   const info = {
@@ -1154,7 +1175,9 @@ test('settings workspace sync, container-safe team history restore, Cmd+K quick 
   const viewsTs = readFileSync('web/views.ts', 'utf8')
   assert.match(viewsTs, /v\.sunday\?\?\(pref\.weekStart===0\)/)
   const tplTs = readFileSync('web/templates.ts', 'utf8')
-  assert.match(tplTs, /S\.team\.info\?\.canCreate/)
+  assert.match(tplTs, /canCreateNew\s*=\s*\(\)\s*=>\s*current\(\)\s*&&\s*\(!team\|\|!!team\.info\.canCreate\)/)
+  assert.match(tplTs, /if\(!canCreateNew\(\)\)/)
+  assert.match(tplTs, /if\(!canEditTarget\(live\)\)/)
 })
 
 

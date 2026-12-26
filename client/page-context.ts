@@ -147,6 +147,50 @@ export function agentTurn(policy: string, quick: QuickTask = '', snippets = fals
   }
 }
 
+// Both the reminder and agent endpoints use integer milliseconds with an exclusive upper bound.
+export const validScheduleTime = (ms: number) => Number.isSafeInteger(ms) && ms > 0 && ms < 253402300799000
+export function formatLocalDateTimeInput(ms: number) {
+  if (!validScheduleTime(ms)) return ''
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    d.getFullYear() +
+    '-' +
+    pad(d.getMonth() + 1) +
+    '-' +
+    pad(d.getDate()) +
+    'T' +
+    pad(d.getHours()) +
+    ':' +
+    pad(d.getMinutes())
+  )
+}
+
+// An explicitly entered wall time may have a second occurrence after a clock
+// change. Resolve to it only when the first occurrence has already passed.
+function nextOccurrence(dt: Date, now: number) {
+  if (dt.getTime() > now) return dt
+  const tomorrow = new Date(dt)
+  tomorrow.setDate(dt.getDate() + 1)
+  const repeat = tomorrow.getTimezoneOffset() - dt.getTimezoneOffset()
+  if (repeat > 0) {
+    const later = new Date(dt.getTime() + repeat * 60000)
+    if (later.getTime() > now && later.getTimezoneOffset() - dt.getTimezoneOffset() === repeat) return later
+  }
+  return dt
+}
+export function parseLocalDateTime(value: string, now = Date.now()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim())
+  if (!m) return NaN
+  const [year, month, day, hour, minute, second = 0] = m.slice(1).map(v => Number(v || 0))
+  const dt = new Date(year, month - 1, day, hour, minute, second)
+  // Reject normalization of invalid dates and missing spring-forward times.
+  if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day ||
+      dt.getHours() !== hour || dt.getMinutes() !== minute || dt.getSeconds() !== second) return NaN
+  const ms = nextOccurrence(dt, now).getTime()
+  return validScheduleTime(ms) ? ms : NaN
+}
+
 function parseChineseHour(token: string) {
   if (/^\d+$/.test(token)) return Number(token)
   const digits: Record<string, number> = {
@@ -183,14 +227,12 @@ export function routineTime(input: string, now = new Date()) {
     hour || week || english || day || /定时任务|安排任务|定期执行|schedule a (?:task|routine)/i.test(input)
   const clockText = week?.[1] ? input.replace(week[0], ' ') : input
   const match =
-    /(?:(凌晨|午夜|上午|早上|早晨|下午|晚上|中午|傍晚|夜里)\s*)?([0-2]?\d|[零〇一二两三四五六七八九十]{1,3})\s*(?:[:：]([0-5]\d)|[点时](半|[0-5]?\d分?)?)/.exec(
+    /(?<!\d)(?:(凌晨|午夜|上午|早上|早晨|下午|晚上|中午|傍晚|夜里)\s*)?(\d{1,3}|[零〇一二两三四五六七八九十]{1,3})\s*(?:[:：](\d{1,3})|[点时](半|\d{1,3}分?)?)/.exec(
       clockText,
     )
   const names = ['日', '一', '二', '三', '四', '五', '六']
-  const target = new Date(now)
-  target.setSeconds(0, 0)
   let h = match ? parseChineseHour(match[2]) : 9
-  if (h < 0 || h > 23) h = 9
+  const invalidHour = h < 0 || h > 23
   const period = match?.[1] || ''
   const eveningPeriod = /(下午|晚上|傍晚|夜里)/.test(period)
   const morningPeriod = /(凌晨|午夜|上午|早上|早晨|中午)/.test(period)
@@ -204,13 +246,18 @@ export function routineTime(input: string, now = new Date()) {
     h += 12
   if (h === 12 && /(凌晨|午夜)/.test(period)) h = 0
   const mins = match?.[3] ? Number(match[3]) : match?.[4] === '半' ? 30 : parseInt(match?.[4] || '0', 10)
-  target.setHours(h, mins)
   const hasWeekdays = /工作日/.test(input)
   const specificWeek = Boolean(english || week?.[1])
   const weekdays = !hour && hasWeekdays && !specificWeek
   const isWeekly = !hour && !weekdays && Boolean(week || english)
+  const localWall = (year: number, month: number, dayNum: number, hourNum: number, minuteNum: number) =>
+    nextOccurrence(new Date(year, month, dayNum, hourNum, minuteNum), now.getTime())
+  const baseY = now.getFullYear(),
+    baseM = now.getMonth(),
+    baseD = now.getDate()
+  let target: Date
   if (hour) {
-    target.setTime(
+    target = new Date(
       now.getTime() + (60 - now.getMinutes()) * 60000 - now.getSeconds() * 1000 - now.getMilliseconds(),
     )
   } else if (isWeekly) {
@@ -221,22 +268,35 @@ export function routineTime(input: string, now = new Date()) {
           ? 0
           : (Number(week[1]) || names.indexOf(week[1])) % 7
         : now.getDay()
-    target.setDate(target.getDate() + ((weekday - target.getDay() + 7) % 7))
-    if (target <= now) target.setDate(target.getDate() + 7)
+    const offset = (weekday - now.getDay() + 7) % 7
+    target = localWall(baseY, baseM, baseD + offset, h, mins)
+    if (target.getTime() <= now.getTime()) target = localWall(baseY, baseM, baseD + offset + 7, h, mins)
   } else {
-    if (target <= now || /明天/.test(input)) target.setDate(target.getDate() + 1)
-    if (weekdays) while ([0, 6].includes(target.getDay())) target.setDate(target.getDate() + 1)
+    let offset = /明天/.test(input) ? 1 : 0
+    target = localWall(baseY, baseM, baseD + offset, h, mins)
+    if (target.getTime() <= now.getTime()) {
+      offset += 1
+      target = localWall(baseY, baseM, baseD + offset, h, mins)
+    }
+    if (weekdays) {
+      while ([0, 6].includes(target.getDay())) {
+        offset += 1
+        target = localWall(baseY, baseM, baseD + offset, h, mins)
+      }
+    }
   }
   const requested =
     !!explicit &&
-    !/不要|别再|删除|取消|暂停|如何|怎么|为什么|什么是|[？?]|停止/.test(input) &&
+    !/不要|别再|删除|取消|暂停|如何|怎么|为什么|什么是|[？?]|停止|\b(?:do not|don't|cancel|stop|pause)\b/i.test(input) &&
     /定时任务|安排任务|定期执行|提醒|每(?:天|个?周|日|早|晚|个?小时|个?星期|礼拜|个?工作日).{0,18}(?:总结|整理|检查|汇总|复盘|生成|推送|分析|发送|执行|列出|记录|统计|提醒)|schedule a (?:task|routine)/i.test(
       input,
     )
   // Do not preselect daily for a one-off reminder or a calendar recurrence we can't run.
   const needsInterval =
+    (!hour && !isWeekly && !day && !!explicit) ||
     /一次性|仅(?:执行|提醒|发送)一次|只(?:运行|执行|提醒|发送)一次|不重复|每(?:个)?(?:月|季度|年)|每隔?\s*[二两三四五六七八九十\d]+\s*(?:小时|分钟|天|周|月)|\bonce[- ]only\b|\bmonthly\b|\byearly\b/i.test(input)
-  return { requested, next: target.getTime(), interval: hour ? 60 : isWeekly ? 10080 : 1440, weekdays, needsInterval }
+  const invalid = invalidHour || mins > 59 || (!hour && (target.getHours() !== h || target.getMinutes() !== mins))
+  return { requested, next: invalid ? NaN : target.getTime(), interval: hour ? 60 : isWeekly ? 10080 : 1440, weekdays, needsInterval }
 }
 
 // A shared root can be visible without its parent. Examine every ancestor

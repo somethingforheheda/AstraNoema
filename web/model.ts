@@ -19,11 +19,34 @@ export const safeURL=(value,protocol='https:')=>{
     return ['http:','https:'].includes(u.protocol)?u.href:''
   }catch{return ''}
 }
-export const dayKey=(date: any = new Date()): string => {
-  let d=typeof date==='object'?date:new Date(date)
-  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
+// A bare date is a calendar label. Only timestamps are converted to the
+// user's timezone. Reject overflow such as February 30 instead of rolling it.
+const ISO_DAY=/^\d{4}-\d{2}-\d{2}$/
+function validDay(key:string){
+  const d=new Date(key+'T00:00:00Z')
+  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===key
 }
-export const plusDays=(n: number, day: any = new Date()): string => {let d=new Date(day);d.setDate(d.getDate()+n);return dayKey(d)}
+export const dayKey=(date: any = new Date()): string => {
+  if(date==null)return ''
+  if(typeof date==='string'){
+    const value=date.trim(),key=value.slice(0,10)
+    if(ISO_DAY.test(key)){
+      if(!validDay(key))return ''
+      if(value===key)return key
+    }
+  }
+  const d=date instanceof Date?date:new Date(date)
+  if(!Number.isFinite(d.getTime()))return ''
+  return [String(d.getFullYear()).padStart(4,'0'),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
+}
+export const plusDays=(n: number, day: any = new Date()): string => {
+  if(!Number.isFinite(n))return ''
+  const key=dayKey(day)
+  if(!key)return ''
+  const d=new Date(key+'T00:00:00Z')
+  d.setUTCDate(d.getUTCDate()+n)
+  return Number.isFinite(d.getTime())&&d.getUTCFullYear()>=0&&d.getUTCFullYear()<=9999?d.toISOString().slice(0,10):''
+}
 export const dayRange=v=>typeof v==='object'&&v? [v.start||'',v.end||'']:[v||'','']
 export const tagTypes=['select','status','multi']
 export const readOnly=['formula','rollup','created','updated','id']
@@ -1121,10 +1144,10 @@ export function parseCell(doc: any, c: any, raw: any, {add=true,people=null}: an
       const m=x.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::\d{2})?)?$/)
       if(m){
         const [,y,mo,d,hh,mm]=m
-        const yr=+y,mon=+mo,day=+d,hr=hh===undefined?0:+hh,min=mm===undefined?0:+mm
-        const dt=new Date(yr,mon-1,day,hr,min)
-        if(dt.getFullYear()!==yr||dt.getMonth()!==mon-1||dt.getDate()!==day||hr>23||min>59)return ''
-        return `${y}-${mo.padStart(2,'0')}-${d.padStart(2,'0')}${hh!==undefined?`T${hh.padStart(2,'0')}:${mm}`:''}`
+        const hr=hh===undefined?0:+hh,min=mm===undefined?0:+mm
+        const key=`${y}-${mo.padStart(2,'0')}-${d.padStart(2,'0')}`
+        if(!validDay(key)||hr>23||min>59)return ''
+        return key+(hh!==undefined?`T${hh.padStart(2,'0')}:${mm}`:'')
       }
       if(Number.isNaN(Date.parse(x)))return ''
       return dayKey(new Date(x))
@@ -1223,7 +1246,7 @@ export function invalidateDB(db: any, doc?: any): void {
   if(doc)invalidateRelated(doc,db.id)
 }
 export function matches(doc,p,c,f){
-  if(!c)return true
+  if(!c)return false
   return evaluateFilterMatch(cell(doc,p,c),c,f)
 }
 export function query(doc: any, db: any, v: any, search: any = '', options: any = {}): any[] {
@@ -1244,7 +1267,79 @@ export function groupBy(doc: any, rows: any[], c: any, showEmpty: any = false): 
 export function groupByNested(doc: any, rows: any[], c: any, subCol?: any, showEmpty: any = false): any[] {
   return groupRowsNested(doc,rows,c,subCol,queryEvaluator,showEmpty)
 }
-const relativeDay=key=>key==='today'?dayKey():key==='tomorrow'?plusDays(1):key==='yesterday'?plusDays(-1):key
+// Use the same calendar snapshot for both matching and inferring defaults.
+function seedCalendar(){
+  const now=new Date(),today=dayKey(now),dow=now.getDay()||7
+  const month=(offset:number)=>dayKey(new Date(now.getFullYear(),now.getMonth()+offset,1,12))
+  return {
+    today,tomorrow:plusDays(1,now),yesterday:plusDays(-1,now),
+    next7:plusDays(7,now),last7:plusDays(-7,now),
+    weekStart:plusDays(1-dow,now),weekEnd:plusDays(7-dow,now),
+    thisMonth:today.slice(0,7),lastMonth:month(-1).slice(0,7),nextMonth:month(1)
+  }
+}
+function seedDate(value:any,c:any,rules:any[],days:ReturnType<typeof seedCalendar>){
+  const accepts=(candidate:any)=>rules.every(r=>evaluateFilterMatch(candidate,c,r,days))
+  if(accepts(value))return value
+  let lo='',hi='',required=false,blank=false
+  const excluded=new Set<string>()
+  const bound=(value:any)=>{
+    const key=String(value??'').toLowerCase()
+    if(key==='today'||key==='tomorrow'||key==='yesterday')return days[key]
+    return ISO_DAY.test(key)&&validDay(key)?key:''
+  }
+  for(const rule of rules){
+    const {op}=rule
+    if(op==='empty'){blank=true;continue}
+    let start='',end=''
+    if(op==='next7'){start=days.today;end=days.next7}
+    else if(op==='last7'){start=days.last7;end=days.today}
+    else if(op==='thisWeek'){start=days.weekStart;end=days.weekEnd}
+    else if(op==='thisMonth'){start=days.thisMonth+'-01';end=plusDays(-1,days.nextMonth)}
+    else if(op==='lastMonth'){start=days.lastMonth+'-01';end=plusDays(-1,days.thisMonth+'-01')}
+    else if(op!=='notEmpty'){
+      const key=bound(rule.value)
+      if(!key&&(op!=='between'||!empty(rule.value)))return
+      if(op==='neq'){excluded.add(key);continue}
+      if(op==='between'){
+        start=key;end=bound(rule.valueEnd)
+        if(!end&&!empty(rule.valueEnd))return
+      }else if(op==='eq')start=end=key
+      else if(op==='gte')start=key
+      else if(op==='lte')end=key
+      else if(op==='gt')start=plusDays(1,key)
+      else if(op==='lt')end=plusDays(-1,key)
+      else return
+    }
+    required=true
+    if(start&&(!lo||start>lo))lo=start
+    if(end&&(!hi||end<hi))hi=end
+  }
+  if(!required)return ''
+  if(blank||lo&&hi&&lo>hi)return
+  const within=(d:string)=>d&&(!lo||lo<=d)&&(!hi||d<=hi)
+  const from=within(days.today)?days.today:lo||hi
+  // At most one excluded day is passed per step. Impossible rules leave
+  // the template copy untouched, independent of the order of the filters.
+  for(let i=0;i<=excluded.size;i++){
+    for(const d of i?[plusDays(i,from),plusDays(-i,from)]:[from]){
+      if(!within(d)||excluded.has(d))continue
+      if(!accepts(d))return
+      if(typeof value==='string'&&value[10]==='T')return d+value.slice(10)
+      if(value?.start){
+        const moved={...value,start:d+value.start.slice(10)}
+        if(value.end){
+          const offset=(Date.parse(d)-Date.parse(value.start.slice(0,10)))/86400000
+          const end=plusDays(offset,value.end.slice(0,10))
+          if(!end)return d
+          moved.end=end+value.end.slice(10)
+        }
+        if(accepts(moved))return moved
+      }
+      return d
+    }
+  }
+}
 // Group keys come from existing choices, not comma-delimited input.
 export function groupValue(doc,c,key){
   if(c.type==='multi'||c.type==='person')return key?[String(key)]:[]
@@ -1257,16 +1352,24 @@ export function seedForView(doc: any, db: any, v: any, group?: any, day?: any, b
   const cand={id:'',db:db.id,title,props}
   const clearVal=(c: any)=>['multi','relation','file','person'].includes(c.type)?[]:c.type==='check'?false:''
   const excludedByCol=new Map<string, Set<string>>()
+  const dateRules=new Map<any,any[]>(),alternatives=[]
+  let days:ReturnType<typeof seedCalendar>
   const matchesNode=(node: any): boolean => {
     if(node.filters){
       return node.logic==='or'?node.filters.some(matchesNode):node.filters.every(matchesNode)
     }
     const c=column(db,node.col)
+    if(c?.type==='date')return evaluateFilterMatch(props[c.id],c,node,days??=seedCalendar())
     return !!c&&!readOnly.includes(c.type)&&matches(doc,cand,c,node)
   }
   function applyNode(node: any){
     if(node.filters){
       if(node.logic==='or'){
+        // Try date alternatives after the mandatory bounds are known.
+        if(node.filters.every(f=>!f.filters)&&node.filters.some(f=>column(db,f.col)?.type==='date')){
+          alternatives.push(node)
+          return
+        }
         if(hasBase&&matchesNode(node))return
         if(node.filters[0])applyNode(node.filters[0])
         return
@@ -1276,6 +1379,11 @@ export function seedForView(doc: any, db: any, v: any, group?: any, day?: any, b
     }
     const c=column(db,node.col)
     if(!c||readOnly.includes(c.type)||c.type==='title')return
+    if(c.type==='date'){
+      if(!dateRules.has(c))dateRules.set(c,[])
+      dateRules.get(c).push(node)
+      return
+    }
     if(node.op==='checked'){props[c.id]=true;return}
     if(node.op==='unchecked'){
       if(!hasBase||props[c.id])props[c.id]=false
@@ -1301,11 +1409,29 @@ export function seedForView(doc: any, db: any, v: any, group?: any, day?: any, b
       if(hasBase&&matches(doc,cand,c,node))return
       const parsed=Array.isArray(node.value)&&(c.type==='person'||c.type==='multi')
         ?node.value.filter(Boolean)
-        :groupValue(doc,c,c.type==='date'?relativeDay(node.value):node.value)
+        :groupValue(doc,c,node.value)
       props[c.id]=Array.isArray(parsed)?[...new Set([...(Array.isArray(props[c.id])?props[c.id]:[]),...parsed])]:parsed
     }
   }
   applyNode({logic:v.logic,filters:activeFilters(v.filters)})
+  for(const [c,rules] of dateRules){
+    const candidate=seedDate(props[c.id],c,rules,days??=seedCalendar())
+    if(candidate!==undefined)props[c.id]=candidate
+  }
+  for(const node of alternatives){
+    if(matchesNode(node))continue
+    for(const child of node.filters){
+      const c=column(db,child.col)
+      if(!c||readOnly.includes(c.type)||c.type==='title')continue
+      if(c.type!=='date'){applyNode(child);break}
+      const rules=[...(dateRules.get(c)||[]),child]
+      const candidate=seedDate(props[c.id],c,rules,days??=seedCalendar())
+      if(candidate===undefined)continue
+      props[c.id]=candidate
+      dateRules.set(c,rules)
+      break
+    }
+  }
   for(const [colId,blocked] of excludedByCol){
     const c=column(db,colId)
     if(!c||!c.options?.length)continue
@@ -1321,7 +1447,7 @@ export function seedForView(doc: any, db: any, v: any, group?: any, day?: any, b
       props[c.id]=groupValue(doc,c,group)
     }
   }
-  if(v.date&&day)props[v.date]=day
+  if(v.date&&day&&column(db,v.date)?.type==='date')props[v.date]=day
   return props
 }
 export function parseDelimited(text,delimiter=','){

@@ -69,15 +69,19 @@ function personChoices(selected = null) {
   return out;
 }
 function ruleEditor(db, f, redraw, onChange) {
-  const c = column(db, f.col) || db.columns[0];
-  const fields = select(columnOptions(db), c.id, (id) => {
+  const c = column(db, f.col);
+  const options = columnOptions(db);
+  if (!c) options.unshift(["", L("\u5C5E\u6027\u4E0D\u53EF\u7528", "Property unavailable"), { placeholder: true }]);
+  const fields = select(options, c?.id || "", (id) => {
     const next = column(db, id);
+    if (!next) return;
     f.col = id;
     f.op = operators(next)[0];
     f.value = "";
     delete f.valueEnd;
     redraw();
   }, "input", { label: L("\u7B5B\u9009\u5C5E\u6027", "Filter property") });
+  if (!c) return [fields, note(L("\u8BF7\u9009\u62E9\u5176\u4ED6\u5C5E\u6027\u6216\u79FB\u9664\u6B64\u6761\u4EF6", "Choose another property or remove this rule"))];
   const op = select(operators(c).map((k) => [k, opText(k, c)]), f.op, (next) => {
     f.op = next;
     redraw();
@@ -141,8 +145,11 @@ function ruleEditor(db, f, redraw, onChange) {
   }
   return [fields, op, control];
 }
+function unavailable(db, rules) {
+  return filterLeaves(rules).some((f) => !column(db, f.col));
+}
 function rulesOpen(ctx) {
-  return S.showFilters.get(filterKey(ctx)) ?? !!(ctx.v.showRules || ctx.personalFilters);
+  return S.showFilters.get(filterKey(ctx)) ?? !!(ctx.v.showRules || ctx.personalFilters || unavailable(ctx.db, activeFilters(ctx.v.filters)));
 }
 function showRules(ctx, visible) {
   S.showFilters.set(filterKey(ctx), visible);
@@ -198,6 +205,7 @@ function publishRules(ctx) {
 }
 function ruleText(db, f) {
   const c = singleProperty(db, f);
+  if (!c && unavailable(db, f.filters || [f])) return L("\u7B5B\u9009\u5C5E\u6027\u4E0D\u53EF\u7528", "Filter property unavailable");
   if (!c) return filterLeaves(f.filters || [f]).length + L(" \u4E2A\u6761\u4EF6", " rules");
   const op = f.filters ? f.filters[0].op : f.op;
   const names = choiceValues(f).map((v) => {

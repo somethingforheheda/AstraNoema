@@ -20,6 +20,7 @@ import {
   copyText,
   preferences,
   pref,
+  L,
   $,
   $$,
 } from '../public/ui.js'
@@ -91,20 +92,20 @@ class Team extends Sync {
     const user = this.info.user.id, workspace = this.info.workspace?.id
     const check = () => {
       if (S.team !== this || this.ended || this.info.user.id !== user || this.info.workspace?.id !== workspace)
-        throw Error('当前账号或工作区已切换，请重新选择备份')
-      if (this.public || !this.info.canCreate) throw Error('需要成员权限才能导入工作区')
+        throw Error(L('当前账号或工作区已切换，请重新选择备份', 'Your account or workspace changed. Choose the backup again.'))
+      if (this.public || !this.info.canCreate) throw Error(L('需要成员权限才能导入工作区', 'Only members can import a workspace.'))
     }
     check()
     // Remap before uploading. Broken database ownership must fail in the preview.
     const copy = privateCopy(doc, uid)
     const pages = Object.keys(copy.pages), dbs = Object.keys(copy.dbs)
-    if (!pages.length) throw Error('备份中没有可导入的页面')
+    if (!pages.length) throw Error(L('备份中没有可导入的页面', 'The backup contains no pages to import.'))
     const save = async () => {
       check()
       await clean()
       check()
       if (pages.some(id => S.doc.pages[id]) || dbs.some(id => S.doc.dbs[id]))
-        throw Error('工作区内容已变化，请重新选择备份')
+        throw Error(L('工作区内容已变化，请重新选择备份', 'The workspace changed. Choose the backup again.'))
       change(
         '导入工作区副本',
         () => {
@@ -119,9 +120,9 @@ class Team extends Sync {
       // A rejected commit can reload a clean server snapshot. Saved status
       // alone does not prove that the imported IDs were accepted.
       if (pages.some(id => !S.base?.pages[id]) || dbs.some(id => !S.base?.dbs[id]))
-        throw Error('未确认备份已导入，请检查同步状态')
+        throw Error(L('未确认备份已导入，请检查同步状态', 'Import unconfirmed. Check your sync status.'))
       if (copy.home && S.doc.pages[copy.home]) S.navigate(S.doc.pages[copy.home])
-      toast('已将备份导入为个人副本')
+      toast(L('已将备份导入为个人副本', 'Backup imported as a private copy.'))
     }
     return { doc: copy, save }
   }
@@ -146,7 +147,7 @@ class Team extends Sync {
     const agents = cfg.agents.filter((a: Data) => match(a.name)).slice(0, 5)
     const extra = []
     if (people.length)
-      extra.push(label('页面协作者'), ...people.map((u) => item(avatar(u), u.name, () => select(u))))
+      extra.push(label(L('页面协作者', 'Page collaborators')), ...people.map((u) => item(avatar(u), u.name, () => select(u))))
     if (q && this.role(p) === 5 && this.info.canCreate) {
       const unshared = this.info.people
         .filter(
@@ -160,18 +161,18 @@ class Team extends Sync {
         .slice(0, 4)
       if (unshared.length)
         extra.push(
-          label('需要先分享页面'),
+          label(L('需要先分享页面', 'Share the page first')),
           ...unshared.map((u) =>
-            item(avatar(u), u.name, () => select({ run: () => share(p, u.id) }), '分享…'),
+            item(avatar(u), u.name, () => select({ run: () => share(p, u.id) }), L('分享…', 'Share…')),
           ),
         )
     }
     const tools = [
       ...agents.map((a: Data) => item('bulb', a.name, () => select({ run: () => this.ai.agentChat(a.id) }))),
-      match('ai 询问助手') ? item('bulb', '询问 AI', () => select({ run: () => this.ai.chat() })) : null,
-      match('提醒 reminder') ? item('clock', '提醒我', () => select({ run: () => reminder(p) })) : null,
+      match('ai 询问助手 ask assistant') ? item('bulb', L('询问 AI', 'Ask AI'), () => select({ run: () => this.ai.chat() })) : null,
+      match('提醒 reminder') ? item('clock', L('提醒我', 'Remind me'), () => select({ run: () => reminder(p) })) : null,
     ].filter(Boolean)
-    if (tools.length) extra.push(label('代理与提醒'), ...tools)
+    if (tools.length) extra.push(label(L('代理与提醒', 'Agents and reminders')), ...tools)
     return extra
   }
   comments = comments
@@ -180,7 +181,7 @@ class Team extends Sync {
     if (this.public) return []
     return [
       item(avatar(this.info.user), this.info.user.name, () => openSettings('账号')),
-      item('settings', '设置', () => openSettings()),
+      item('settings', L('设置', 'Settings'), () => openSettings()),
       line(),
     ]
   }
@@ -204,7 +205,7 @@ class Team extends Sync {
   }
   async logout() {
     await clean()
-    if (S.uploads) throw Error('请先等待附件上传完成')
+    if (S.uploads) throw Error(L('请先等待附件上传完成', 'Wait for the attachments to finish uploading.'))
     await send('logout')
     this.ended = true
     this.socket?.close()
@@ -240,11 +241,11 @@ class Team extends Sync {
       !this.ai.inChatPage()
     ) {
       toast(
-        '没有此页权限，或页面已被移除',
-        '申请访问',
+        L('没有此页权限，或页面已被移除', 'You don’t have access, or this page was removed.'),
+        L('申请访问', 'Request access'),
         async () => {
           await send('request', { page: requested })
-          toast('如果页面存在，所有者将收到申请')
+          toast(L('如果页面存在，所有者将收到申请', 'If this page exists, its owner will receive your request.'))
         },
         7000,
       )
@@ -423,7 +424,7 @@ class Team extends Sync {
       [workspaceGlyph(ws, true), span('truncate', name), icon('down', 13)],
       (_e: Event, target: HTMLElement) => workspaceSwitcherMenu(target, false),
       'btn small bl-ws-top',
-      '切换工作空间与设置',
+      L('切换工作空间与设置', 'Switch workspaces and open settings'),
     )
   }
   profileButton() {
@@ -433,14 +434,14 @@ class Team extends Sync {
       span('truncate', self.name),
       () => this.settings('账号'),
       'btn small bl-self',
-      '账号与个人资料',
+      L('账号与个人资料', 'Account and profile'),
     )
   }
   profile() {
     return members('账号')
   }
   pageScope(p: Page) {
-    return describePageScope(this.info, p.id, Date.now(), S.doc?.pages)
+    return describePageScope(this.info, p.id, Date.now(), S.doc?.pages, L)
   }
   barScope(p?: Page) {
     if (!p || this.public || !this.info || this.ai.inChatPage()) return null
@@ -462,15 +463,15 @@ class Team extends Sync {
       elements.unshift(
         btn(
           null,
-          '示例',
+          L('示例', 'Demo'),
           () =>
-            box('本机示例', [
-              sub('这是临时演示数据，使用模拟模型。重启示例服务会清空内容。请勿输入个人资料。'),
-              sub(this.public ? '你正在以匿名访客身份访问分享页面。' : '当前账号 · ' + this.info.user.name),
-              this.public ? null : button('退出登录', () => this.logout()),
+            box(L('本机示例', 'Local demo'), [
+              sub(L('这是临时演示数据，使用模拟模型。重启示例服务会清空内容。请勿输入个人资料。', 'This demo uses sample data and a simulated model. Restarting the demo clears it. Avoid entering personal information.')),
+              sub(this.public ? L('你正在以匿名访客身份访问分享页面。', 'You are viewing a shared page as a guest.') : L('当前账号 · ', 'Account · ') + this.info.user.name),
+              this.public ? null : button(L('退出登录', 'Log out'), () => this.logout()),
             ]),
           'btn small bl-sample',
-          '仅供本地验收',
+          L('仅供本地验收', 'For local testing only'),
         ),
       )
     if (r < 4) elements.push(span('bl-permission', labels[r]))
@@ -479,7 +480,7 @@ class Team extends Sync {
       elements.push(
         btn(
           scope.shareIcon,
-          '分享',
+          L('分享', 'Share'),
           () => share(p),
           'btn bl-share' + (scope.published ? ' bl-share-public' : ''),
           scope.tip,
@@ -487,28 +488,28 @@ class Team extends Sync {
         ),
       )
     }
-    elements.push(ib('comment', '评论', () => comments(p)))
-    elements.push(ib('link', '复制链接', (_e: Event, t: HTMLElement) => { copyText(pageURL(p)); flashCopied(t) }, 'desktop'))
+    elements.push(ib('comment', L('评论', 'Comments'), () => comments(p)))
+    elements.push(ib('link', L('复制链接', 'Copy link'), (_e: Event, t: HTMLElement) => { copyText(pageURL(p)); flashCopied(t) }, 'desktop'))
     if (!this.public)
       elements.push(
         ib(
           'star',
-          S.doc.favorites.includes(p.id) ? '取消收藏' : '添加到收藏',
+          S.doc.favorites.includes(p.id) ? L('取消收藏', 'Remove from favorites') : L('添加到收藏', 'Add to favorites'),
           fav,
           'favorite-action' + (S.doc.favorites.includes(p.id) ? ' fav' : ''),
           19,
         ),
       )
     if (p.locked && r === 5)
-      elements.push(ib('lock', '解锁页面', () => change(title(p), () => (p.locked = false), true, p)))
+      elements.push(ib('lock', L('解锁页面', 'Unlock page'), () => change(title(p), () => (p.locked = false), true, p)))
     if (this.public)
       elements.push(
         btn(
           'login',
-          '用我的账号打开',
+          L('用我的账号打开', 'Open with my account'),
           () => this.openAsAccount(p),
           'btn small bl-open-account',
-          '在个人工作区打开，使用账号已有的页面权限和 AI 配置',
+          L('在个人工作区打开，使用账号已有的页面权限和 AI 配置', 'Open in your workspace with your account’s page permissions and AI settings'),
           16,
         ),
         btn(
@@ -516,10 +517,10 @@ class Team extends Sync {
           avatar(this.info.user),
           () => this.nickname(),
           'btn small bl-guest-badge',
-          '设置访客昵称 · ' + this.info.user.name,
+          L('设置访客昵称 · ', 'Set guest name · ') + this.info.user.name,
         ),
       )
-    elements.push(ib('more', '更多操作', (_: unknown, t: HTMLElement) => menu(t)))
+    elements.push(ib('more', L('更多操作', 'Actions'), (_: unknown, t: HTMLElement) => menu(t)))
     return elements
   }
   openAsAccount(p: Page) {
@@ -528,7 +529,7 @@ class Team extends Sync {
     window.open((workspaceBase || '') + '/' + locationFor(p, { from: 'share' }), '_blank', 'noopener,noreferrer')
   }
   nickname() {
-    promptText('访客昵称', this.info.user.name.replace(/^访客·?/, ''), async (name: string) => {
+    promptText(L('访客昵称', 'Guest name'), this.info.user.name.replace(/^访客·?/, ''), async (name: string) => {
       await send('nickname', { name })
       Object.assign(this.info, await send('me'))
       S.render('nav')
@@ -571,8 +572,8 @@ class Team extends Sync {
           this.following = selected ? '' : user.id
           this.followedBlock = ''
           if (!selected) toast(user.block
-            ? '正在跟随 ' + user.name + ' 的编辑位置，滚动或按 Esc 结束'
-            : '已跟随 ' + user.name + '，对方开始编辑时会显示光标')
+            ? L('正在跟随 ' + user.name + ' 的编辑位置，滚动或按 Esc 结束', 'Following ' + user.name + '. Scroll or press Esc to stop.')
+            : L('已跟随 ' + user.name + '，对方开始编辑时会显示光标', 'Following ' + user.name + '. Their cursor will appear when they start editing.'))
           this.paint()
         }
         const a = avatar(user as Person)
@@ -581,9 +582,9 @@ class Team extends Sync {
           a,
           follow,
           'btn bl-follow' + (selected ? ' bl-follow-on' : ''),
-          user.name + (selected ? ' · 停止跟随' : ' · 跟随编辑'),
+          user.name + (selected ? L(' · 停止跟随', ' · Stop following') : L(' · 跟随编辑', ' · Follow edits')),
         )
-        target.setAttribute('aria-label', (selected ? '停止跟随 ' : '跟随 ') + user.name)
+        target.setAttribute('aria-label', (selected ? L('停止跟随 ', 'Stop following ') : L('跟随 ', 'Follow ')) + user.name)
         target.setAttribute('aria-pressed', String(selected))
         bar.append(target)
       }
@@ -662,15 +663,15 @@ class Team extends Sync {
     pop(
       t,
       [
-        item('link', '复制链接', () => copyText(pageURL(p))),
-        item('code', '复制页面内容', () => S.copyMarkdown(p), 'Markdown'),
-        item('download', '导出页面', () => S.export(p)),
-        item('monitor', '打印或另存为 PDF', () => window.print()),
+        item('link', L('复制链接', 'Copy link'), () => copyText(pageURL(p))),
+        item('code', L('复制页面内容', 'Copy page content'), () => S.copyMarkdown(p), 'Markdown'),
+        item('download', L('导出页面', 'Export page'), () => S.export(p)),
+        item('monitor', L('打印或另存为 PDF', 'Print or save as PDF'), () => window.print()),
         line(),
-        this.public ? item('person', '用我的账号打开', () => this.openAsAccount(p)) : null,
-        this.public ? item('comment', '查看讨论', () => comments(p)) : null,
-        this.public ? item('pen', '设置访客昵称', () => this.nickname()) : this.pageItems(p, false),
-        item('sun', '切换明暗外观', () => {
+        this.public ? item('person', L('用我的账号打开', 'Open with my account'), () => this.openAsAccount(p)) : null,
+        this.public ? item('comment', L('查看讨论', 'View discussion'), () => comments(p)) : null,
+        this.public ? item('pen', L('设置访客昵称', 'Set guest name'), () => this.nickname()) : this.pageItems(p, false),
+        item('sun', L('切换明暗外观', 'Toggle light and dark modes'), () => {
           pref.theme = pref.theme === 'dark' ? 'light' : 'dark'
           preferences()
         }),
@@ -684,9 +685,9 @@ class Team extends Sync {
   pageItems(p: Page, short: boolean) {
     if (this.public) return []
     return [
-      item('people', '分享与权限', () => share(p)),
-      item('comment', this.role(p) < 2 ? '查看讨论' : '讨论与通知', () => comments(p)),
-      item('clock', '提醒我', () => reminder(p)),
+      item('people', L('分享与权限', 'Sharing and permissions'), () => share(p)),
+      item('comment', this.role(p) < 2 ? L('查看讨论', 'View discussion') : L('讨论与通知', 'Discussion and notifications'), () => comments(p)),
+      item('clock', L('提醒我', 'Remind me'), () => reminder(p)),
       !short && this.ai.pageItems(p),
       line(),
     ]
@@ -724,7 +725,7 @@ class Team extends Sync {
               has ? icon('check', 15) : null,
             )
           }),
-        item('x', '清空', () => cb([])),
+        item('x', L('清空', 'Clear'), () => cb([])),
       ],
       { sheet: true, width: 236 },
     )
@@ -733,8 +734,8 @@ class Team extends Sync {
     const text = selection?.text || ''
     const quote = text || (typeof b.html === 'string' ? plain(b.html) : '')
     const collaboration = this.role(p) < 2 || trashed(S.doc, p) ? [] : [
-      item('comment', '评论', () => comments(p, b, text, '', false, selection?.offset)),
-      ...(quote ? [item('pen', '编辑建议', () => comments(p, b, quote, '', true, selection?.offset ?? 0))] : []),
+      item('comment', L('评论', 'Comment'), () => comments(p, b, text, '', false, selection?.offset)),
+      ...(quote ? [item('pen', L('编辑建议', 'Suggest an edit'), () => comments(p, b, quote, '', true, selection?.offset ?? 0))] : []),
     ]
     return { collaboration, ai: this.public ? [] : this.ai.blockItems(p, b, selection) }
   }

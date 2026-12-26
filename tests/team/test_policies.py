@@ -3,6 +3,8 @@
 import hashlib
 import time
 
+import pytest
+
 from conftest import add, commit, post, public
 
 from notebook_api import make_block, make_page
@@ -1012,3 +1014,440 @@ def test_individual_record_edit_does_not_grant_ordering(server):
     saved = post(owner, "sync")["doc"]
     assert saved["dbs"][did]["order"] == [a, b]
     assert saved["pages"][a]["props"]["body"] == "Done"
+
+
+def _remove_body_delta(state, did):
+    doc = state["doc"]
+    table = doc["dbs"][did]
+    rows = {
+        k: dict(p, props={key: value for key, value in p["props"].items() if key != "body"})
+        for k, p in doc["pages"].items()
+        if p.get("db") == did and "body" in p["props"]
+    }
+    return dict(pages=rows, dbs={did: dict(table, columns=[c for c in table["columns"] if c["id"] != "body"])})
+
+
+def test_column_integrity_processed_dependencies_replay_and_undo(server):
+    """Check the transaction's final state, including a nested filter on a second page."""
+    from copy import deepcopy
+
+    owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
+    state = post(owner, "sync")
+    page = state["doc"]["pages"][host]
+    view = page["blocks"][0]["views"][0]
+    keep = dict(col="title", op="contains", value="公开")
+    view["filters"] = [dict(logic="and", filters=[keep, dict(col="body", op="eq", value="Done")])]
+    view["sorts"] = [dict(col="body", dir="asc")]
+    commit(owner, state, {host: page})
+    for pid in (source, host):
+        post(owner, "grant", page=pid, target=user, role=4)
+    before = post(editor, "sync")
+    original = before["doc"]
+    delta = _remove_body_delta(before, did)
+    updated = deepcopy(original["pages"][host])
+    view = updated["blocks"][0]["views"][0]
+    view.pop("group")
+    view["filters"][0]["filters"] = [keep]
+    view["sorts"] = []
+    delta["pages"][host] = updated
+    request = dict(request=uid(), delta=delta, versions=before["versions"], since=before["rev"], access=before["access"])
+    first = post(editor, "commit", **request)
+    after = post(editor, "sync")
+    assert after["doc"]["pages"][host] == updated
+    assert after["doc"]["dbs"][did] == delta["dbs"][did]
+    for pid in (a, b):
+        assert after["doc"]["pages"][pid] == delta["pages"][pid]
+    repeated = post(editor, "commit", **request)
+    assert repeated["duplicate"] and repeated["commit"] == first["commit"] == after["rev"]
+    # Apply the inverse just like a client undo. Retrying the original request
+    # must acknowledge the old write without deleting the restored column.
+    pages = {pid: original["pages"][pid] for pid in (a, b, host)}
+    commit(editor, after, pages, {did: original["dbs"][did]})
+    restored = post(editor, "sync")
+    replay = post(editor, "commit", **request)
+    assert replay["duplicate"] and replay["commit"] == first["commit"] < restored["rev"]
+    assert replay["rev"] == restored["rev"]
+    live = post(editor, "sync")["doc"]
+    assert live["dbs"][did] == original["dbs"][did]
+    for pid, page in pages.items():
+        assert live["pages"][pid] == page
+
+
+def test_column_integrity_readonly_host_rename_and_rejection(server):
+    owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
+    post(owner, "grant", page=source, target=user, role=4)
+    post(owner, "grant", page=host, target=user, role=1)
+    original = post(owner, "sync")
+    state = post(editor, "sync")
+    assert state["roles"][host] == 1 and state["dbRoles"][did] == 4
+    delta = _remove_body_delta(state, did)
+    delta["pages"][host] = dict(state["doc"]["pages"][host], blocks=[])
+    commit(editor, state, status=403, **delta)
+    assert post(owner, "sync")["doc"] == original["doc"]
+    table = state["doc"]["dbs"][did]
+    renamed = dict(table, columns=[dict(c, name="New name") if c["id"] == "body" else c for c in table["columns"]])
+    commit(editor, state, dbs={did: renamed})
+    current = post(owner, "sync")
+    assert current["doc"]["dbs"][did] == renamed
+    for pid in (host, source, a, b):
+        assert current["versions"]["pages"][pid] == original["versions"]["pages"][pid]
+        assert current["doc"]["pages"][pid] == original["doc"]["pages"][pid]
+
+
+@pytest.mark.parametrize("share_back", [False, True], ids=["private", "shared-readonly"])
+def test_column_integrity_reader_view_cannot_veto_source(server, share_back):
+    """A member can keep a personal linked view without editing the source."""
+    app, owner, _ = server
+    reader = add(app, owner, "personal-reader")
+    user = post(reader, "me")["user"]["id"]
+    source, did, yes, no = group_db(owner, user)
+    post(owner, "grant", page=source, target=user, role=1)
+    post(owner, "rules", page=source, db=did, rules=dict(
+        person="assignee", onlyAssigned=True, assigned=3, columns={"confidential": {"default": 0}},
+    ))
+    state = post(reader, "sync")
+    assert state["dbRoles"][did] == 1 and no not in state["doc"]["pages"]
+    host = make_page("Personal " + uid())
+    literal = "Filter " + uid()
+    view = dict(id=uid(), name="Personal", layout="table", hidden=[], widths={}, wrap={}, calc={}, sorts=[],
+                filters=[dict(logic="and", filters=[dict(col="body", op="eq", value=literal)])])
+    host["blocks"] = [make_block("database", db=did, linked=True, views=[view])]
+    commit(reader, state, {host["id"]: host})
+    if share_back:
+        post(reader, "grant", page=host["id"], target=post(owner, "me")["user"]["id"], role=1)
+    before = post(owner, "sync")
+    if share_back:
+        assert before["roles"][host["id"]] == 1
+    else:
+        assert host["id"] not in before["doc"]["pages"]
+    result = commit(owner, before, **_remove_body_delta(before, did))
+    after = post(owner, "sync")
+    if not share_back:
+        for secret in (host["id"], host["title"], view["id"], literal):
+            assert secret not in str(result) and secret not in str(after)
+    assert all(c["id"] != "body" for c in after["doc"]["dbs"][did]["columns"])
+    visible = post(reader, "sync")["doc"]
+    assert visible["dbs"][did]["order"] == [yes]
+    assert no not in str(visible)
+    assert "confidential" not in visible["pages"][yes]["props"]
+    assert visible["pages"][host["id"]]["title"] == host["title"]
+
+
+@pytest.mark.parametrize("case", ["retained-in-pending", "hidden-trash", "hidden-zero", "hidden-cleared"])
+def test_column_integrity_cannot_orphan_record_values(server, case):
+    """Validate final values, not just the presence of a page in the delta."""
+    app, owner, _ = server
+    editor = add(app, owner, "column-editor")
+    user = post(editor, "me")["user"]["id"]
+    source, did, visible, other = group_db(owner, user)
+    post(owner, "grant", page=source, target=user, role=4)
+    state = post(owner, "sync")
+    row = state["doc"]["pages"][other]
+    secret = "Value " + uid()
+    row.update(title="Record " + uid(), props=dict(row["props"], body=secret))
+    pages, tables = {other: row}, {}
+    if case.startswith("hidden-"):
+        row["trash"] = 123456789
+    if case == "hidden-cleared":
+        del row["props"]["body"]
+    if case == "hidden-zero":
+        table = tables[did] = state["doc"]["dbs"][did]
+        next(c for c in table["columns"] if c["id"] == "body")["type"] = "number"
+        pages[visible] = state["doc"]["pages"][visible]
+        pages[visible]["props"]["body"] = 1
+        row["props"]["body"] = 0
+    commit(owner, state, pages, tables)
+    before = post(owner, "sync")
+    current = post(editor, "sync")
+    delta = _remove_body_delta(current, did)
+    if case.startswith("hidden-"):
+        assert other not in current["doc"]["pages"] and current["doc"]["dbs"][did]["order"] == [visible]
+    else:
+        delta["pages"][other] = dict(current["doc"]["pages"][other], title="Unrelated edit")
+
+    cleared = case == "hidden-cleared"
+    result = commit(editor, current, status=200 if cleared else 409, **delta)
+    if case.startswith("hidden-"):
+        for value in (other, row["title"], secret):
+            assert value not in str(result)
+    after = post(owner, "sync")
+    if not cleared:
+        assert after["rev"] == before["rev"] and after["doc"] == before["doc"]
+    else:
+        table = after["doc"]["dbs"][did]
+        assert table["order"] == [visible, other] and all(c["id"] != "body" for c in table["columns"])
+        assert after["doc"]["pages"][other] == row
+        assert "body" not in after["doc"]["pages"][visible]["props"]
+
+
+def test_column_delete_and_type_change_protect_locked_trashed_and_hidden_records(server):
+    """Deleting or altering a source column must not leave residual values on protected/trashed rows."""
+    from copy import deepcopy
+
+    app, owner, site = server
+    editor = add(app, owner, "schema-editor")
+    ed_uid = post(editor, "me")["user"]["id"]
+    peer = add(app, owner, "schema-peer")
+    peer_uid = post(peer, "me")["user"]["id"]
+
+    source, did, row_a, row_b = group_db(owner, ed_uid)
+    post(owner, "grant", page=source, target=ed_uid, role=4)
+    post(owner, "grant", page=source, target=peer_uid, role=1)
+
+    # Add a select column, a temporary column, and lock row_b + trash a third record.
+    state = post(owner, "sync")
+    db = deepcopy(state["doc"]["dbs"][did])
+    db["columns"].extend([
+        {
+            "id": "level",
+            "type": "select",
+            "name": "密级",
+            "width": 140,
+            "options": [{"name": "公开", "color": "green"}, {"name": "绝密", "color": "red"}],
+        },
+        {"id": "temp", "type": "text", "name": "临时", "width": 140, "options": []},
+    ])
+    pa = deepcopy(state["doc"]["pages"][row_a])
+    pa["props"].update(level="公开", temp="临时A")
+    pb = deepcopy(state["doc"]["pages"][row_b])
+    pb["props"].update(level="绝密")
+    pb["locked"] = True
+    row_c = make_page("回收站机密记录", source, db=did, num=3, trash=222)
+    row_c["props"] = {"assignee": [ed_uid], "confidential": "回收站机密值", "body": "保留", "level": "绝密"}
+    db["order"].append(row_c["id"])
+    db["seq"] = 3
+    commit(owner, state, {row_a: pa, row_b: pb, row_c["id"]: row_c}, {did: db})
+
+    # Third-party pages (invisible with OR filter + visible read-only with AND filter)
+    # must NOT block source owner's legitimate column deletion or type change.
+    p_hidden = make_page("第三方私密OR页")
+    v_or = dict(
+        id=uid(),
+        name="公开或非空",
+        layout="table",
+        logic="or",
+        widths={},
+        wrap={},
+        calc={},
+        sorts=[],
+        hidden=[],
+        filters=[{"col": "temp", "op": "eq", "value": "临时A"}, {"col": "level", "op": "eq", "value": "公开"}],
+    )
+    p_hidden["blocks"] = [make_block("database", db=did, linked=True, views=[v_or])]
+    p_ro = make_page("第三方只读筛选页")
+    v_ro = dict(
+        id=uid(),
+        name="只读临时",
+        layout="table",
+        widths={},
+        wrap={},
+        calc={},
+        sorts=[],
+        hidden=[],
+        filters=[{"col": "temp", "op": "eq", "value": "临时A"}],
+    )
+    p_ro["blocks"] = [make_block("database", db=did, linked=True, views=[v_ro])]
+    commit(peer, post(peer, "sync"), {p_hidden["id"]: p_hidden, p_ro["id"]: p_ro})
+    post(peer, "grant", page=p_ro["id"], target=state["user"]["id"], role=1)
+
+    # 1) Editor cannot delete `confidential` (held by locked row_b and invisible trashed row_c).
+    ed_state = post(editor, "sync")
+    assert row_c["id"] not in ed_state["doc"]["pages"]
+    db_no_conf = deepcopy(ed_state["doc"]["dbs"][did])
+    db_no_conf["columns"] = [c for c in db_no_conf["columns"] if c["id"] != "confidential"]
+    pa_clean = deepcopy(ed_state["doc"]["pages"][row_a])
+    pa_clean["props"].pop("confidential", None)
+    denied = commit(editor, ed_state, {row_a: pa_clean}, {did: db_no_conf}, status=409)
+    assert row_b not in str(denied) and row_c["id"] not in str(denied)
+    assert "回收站机密" not in str(denied) and "保密" not in str(denied)
+
+    # 2) Editor cannot mutate `confidential` to formula/select/date or drop in-use option "绝密".
+    for patch_col in (
+        {"id": "confidential", "type": "formula", "formula": 'prop("title")'},
+        {"id": "confidential", "type": "select", "options": [{"name": "仅A", "color": "blue"}]},
+        {"id": "confidential", "type": "date", "options": []},
+    ):
+        db_mut = deepcopy(ed_state["doc"]["dbs"][did])
+        for c in db_mut["columns"]:
+            if c["id"] == patch_col["id"]:
+                c.update(patch_col)
+        reply = commit(editor, ed_state, {row_a: pa_clean}, {did: db_mut}, status=409)
+        assert row_b not in str(reply) and row_c["id"] not in str(reply)
+
+    db_drop_opt = deepcopy(ed_state["doc"]["dbs"][did])
+    for c in db_drop_opt["columns"]:
+        if c["id"] == "level":
+            c["options"] = [o for o in c["options"] if o["name"] != "绝密"]
+    commit(editor, ed_state, dbs={did: db_drop_opt}, status=409)
+
+    # 3) Column rename succeeds even when protected/trashed records hold values.
+    db_ren = deepcopy(ed_state["doc"]["dbs"][did])
+    for c in db_ren["columns"]:
+        if c["id"] == "confidential":
+            c["name"] = "内部备注"
+    commit(editor, ed_state, dbs={did: db_ren})
+
+    # 4) Ordinary deletion of `temp` (locked row_b & trashed row_c have no `temp` value;
+    #    third-party visible-RO & invisible pages filter on `temp`) MUST succeed and support Undo!
+    owner_state = post(owner, "sync")
+    assert p_hidden["id"] not in owner_state["doc"]["pages"]
+    assert owner_state["roles"][p_ro["id"]] == 1
+    db_no_temp = deepcopy(owner_state["doc"]["dbs"][did])
+    db_no_temp["columns"] = [c for c in db_no_temp["columns"] if c["id"] != "temp"]
+    pa_no_temp = deepcopy(owner_state["doc"]["pages"][row_a])
+    pa_no_temp["props"].pop("temp", None)
+    commit(owner, owner_state, {row_a: pa_no_temp}, {did: db_no_temp})
+    peer_after = post(peer, "sync")["doc"]
+    assert peer_after["pages"][p_hidden["id"]]["blocks"][0]["views"][0] == v_or
+    assert peer_after["pages"][p_ro["id"]]["blocks"][0]["views"][0] == v_ro
+
+    # Undo deleting `temp` with the original column ID restores original values cleanly.
+    owner_after = post(owner, "sync")
+    db_undo = deepcopy(owner_after["doc"]["dbs"][did])
+    db_undo["columns"].append({"id": "temp", "type": "text", "name": "临时", "width": 140, "options": []})
+    pa_undo = deepcopy(owner_after["doc"]["pages"][row_a])
+    pa_undo["props"]["temp"] = "临时A"
+    commit(owner, owner_after, {row_a: pa_undo}, {did: db_undo})
+    assert post(owner, "sync")["doc"]["pages"][row_a]["props"]["temp"] == "临时A"
+
+    # 5) Owner omitting trashed row_c when deleting `confidential` is rejected (409),
+    #    while cleaning all records (including locked row_b & trashed row_c) in the same commit succeeds.
+    owner_state = post(owner, "sync")
+    db_no_conf2 = deepcopy(owner_state["doc"]["dbs"][did])
+    db_no_conf2["columns"] = [c for c in db_no_conf2["columns"] if c["id"] != "confidential"]
+    pa_c2 = deepcopy(owner_state["doc"]["pages"][row_a])
+    pb_c2 = deepcopy(owner_state["doc"]["pages"][row_b])
+    pa_c2["props"].pop("confidential", None)
+    pb_c2["props"].pop("confidential", None)
+    commit(owner, owner_state, {row_a: pa_c2, row_b: pb_c2}, {did: db_no_conf2}, status=409)
+    pc_c2 = deepcopy(owner_state["doc"]["pages"][row_c["id"]])
+    pc_c2["props"].pop("confidential", None)
+    commit(owner, owner_state, {row_a: pa_c2, row_b: pb_c2, row_c["id"]: pc_c2}, {did: db_no_conf2})
+
+    # 6) Pre-existing legacy orphaned prop cannot resurface when adding a column with the same ID.
+    with site.db(True) as raw_db:
+        body = raw_db.execute("SELECT data FROM pages WHERE id=?", (row_b,)).fetchone()[0]
+        import json
+
+        parsed = json.loads(body)
+        parsed["props"]["legacy_col"] = "历史遗留残值"
+        raw_db.execute("UPDATE pages SET data=? WHERE id=?", (json.dumps(parsed, ensure_ascii=False), row_b))
+    owner_state = post(owner, "sync")
+    db_re = deepcopy(owner_state["doc"]["dbs"][did])
+    db_re["columns"].append({"id": "legacy_col", "type": "text", "name": "复用旧列", "width": 140, "options": []})
+    res = commit(owner, owner_state, dbs={did: db_re}, status=409)
+    assert "历史遗留残值" not in str(res) and row_b not in str(res)
+
+
+def _column_fixture(server, typ, value, *, protected=False):
+    app, owner, _ = server
+    editor = add(app, owner, "schema-editor") if protected else owner
+    s = post(owner, "sync")
+    source, did = s["doc"]["home"], uid()
+    host = s["doc"]["pages"][source]
+    view = dict(id=uid(), name="All", layout="table", widths={}, wrap={}, calc={}, sorts=[], hidden=[], filters=[])
+    host["blocks"].append(make_block("database", db=did, views=[view]))
+    row = make_page("Sample", source, db=did, num=1, locked=protected)
+    row["props"]["body"] = value
+    cols = [dict(type=t, id=k, width=140, name=k, options=[]) for t, k in (("title", "title"), (typ, "body"))]
+    table = dict(id=did, title="Isolated sample", page=source, seq=1, order=[row["id"]], templates=[], columns=cols)
+    commit(owner, s, {source: host, row["id"]: row}, {did: table})
+    if protected:
+        post(owner, "grant", page=source, target=post(editor, "me")["user"]["id"], role=4)
+    return owner, editor, did, row["id"]
+
+
+def _convert_column(snapshot, did, typ, **extra):
+    db = snapshot["doc"]["dbs"][did]
+    title, c = db["columns"]
+    return {did: dict(db, columns=[title, dict(c, type=typ, **extra)])}
+
+
+@pytest.mark.parametrize("number", [0, 1])
+def test_column_contract_convert_number_checkbox_and_undo(server, number):
+    owner, _, did, rid = _column_fixture(server, "number", number)
+    before = post(owner, "sync")
+    old = before["doc"]["pages"][rid]
+    row = dict(old, props={"body": bool(number)})
+    commit(owner, before, {rid: row}, _convert_column(before, did, "check"))
+    changed = post(owner, "sync")
+    assert changed["doc"]["pages"][rid]["props"]["body"] is bool(number)
+    commit(owner, changed, {rid: old}, {did: before["doc"]["dbs"][did]})
+    restored = post(owner, "sync")["doc"]["pages"][rid]["props"]["body"]
+    assert type(restored) is int and restored == number
+
+
+@pytest.mark.parametrize(("kind", "value"), [
+    ("select", "Unlisted tag"),
+    ("multi", ["Unlisted tag"]),
+    ("date", "2028-02-29T10:14:23Z"),
+])
+def test_column_contract_undo_existing_unregistered_value(server, kind, value):
+    owner, _, did, rid = _column_fixture(server, kind, value)
+    before = post(owner, "sync")
+    original = before["doc"]["pages"][rid]
+    text = value[0] if isinstance(value, list) else value
+    changed = dict(original, props={"body": text}, updated=original["updated"] + 1)
+    commit(owner, before, {rid: changed}, _convert_column(before, did, "text"))
+    state = post(owner, "sync")
+    commit(owner, state, {rid: original}, {did: before["doc"]["dbs"][did]})
+    assert post(owner, "sync")["doc"]["pages"][rid]["props"]["body"] == value
+
+
+@pytest.mark.parametrize(("kind", "blank"), [
+    ("check", False), ("multi", []), ("date", {"start": "", "end": ""}), ("text", ""),
+])
+def test_column_contract_blank_locked_remove_and_restore(server, kind, blank):
+    owner, editor, did, rid = _column_fixture(server, kind, blank, protected=True)
+    state = post(editor, "sync")
+    old = state["doc"]["dbs"][did]
+    assert state["roles"][rid] == 4 and state["doc"]["pages"][rid]["locked"]
+    commit(editor, state, dbs={did: dict(old, columns=old["columns"][:1])})
+    removed = post(editor, "sync")
+    assert "body" not in removed["doc"]["pages"][rid]["props"]
+    commit(editor, removed, dbs={did: old})
+    restored = post(owner, "sync")["doc"]["pages"][rid]["props"].get("body")
+    assert restored is None or (type(restored) is type(blank) and restored == blank)
+
+
+@pytest.mark.parametrize(("kind", "blank"), [
+    ("check", False), ("multi", []), ("date", {"start": "", "end": ""}),
+])
+def test_column_contract_blank_locked_conversion(server, kind, blank):
+    owner, editor, did, rid = _column_fixture(server, kind, blank, protected=True)
+    state = post(editor, "sync")
+    commit(editor, state, dbs=_convert_column(state, did, "text"))
+    current = post(owner, "sync")["doc"]["pages"][rid]
+    assert current["locked"] and current["props"].get("body") in (None, "")
+
+
+def test_column_contract_convert_visible_relation_and_undo(server):
+    owner, _, did, rid = _column_fixture(server, "relation", [])
+    initial = post(owner, "sync")
+    current = initial["doc"]["pages"][rid]
+    target = make_page("Peer record", current["parent"], db=did, num=2)
+    schema = _convert_column(initial, did, "relation", target=did)
+    schema[did].update(order=[rid, target["id"]], seq=2)
+    commit(owner, initial, {rid: dict(current, props={"body": [target["id"]]}), target["id"]: target}, schema)
+    linked = post(owner, "sync")
+    old = linked["doc"]["pages"][rid]
+    new = dict(old, props={"body": target["title"]}, updated=old["updated"] + 1)
+    changed = _convert_column(linked, did, "text")
+    changed[did]["columns"][1].pop("target")
+    commit(owner, linked, {rid: new}, changed)
+    after = post(owner, "sync")
+    assert after["doc"]["pages"][rid]["props"] == {"body": "Peer record"}
+    commit(owner, after, {rid: old}, {did: linked["doc"]["dbs"][did]})
+    assert post(owner, "sync")["doc"]["pages"][rid]["props"] == {"body": [target["id"]]}
+
+
+@pytest.mark.parametrize("invalid", ["2026-02-30", "2028-02-29T25:70"])
+def test_column_contract_incompatible_date_residue(server, invalid):
+    owner, _, did, rid = _column_fixture(server, "text", invalid)
+    state = post(owner, "sync")
+    payload = dict(action="commit", versions=state["versions"], since=state["rev"], access=state["access"],
+                   delta=dict(dbs=_convert_column(state, did, "date")))
+    result = owner.post("/api/team", json=payload)
+    assert result.status_code == 409
+    after = post(owner, "sync")
+    assert after["rev"] == state["rev"] and after["doc"]["pages"][rid]["props"]["body"] == invalid

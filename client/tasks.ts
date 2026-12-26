@@ -1,3 +1,4 @@
+import { formatLocalDateTimeInput, parseLocalDateTime, validScheduleTime, readableSource } from './page-context'
 import { S, title, change } from '../public/state.js'
 import { block, uid } from '../public/model.js'
 import {
@@ -74,59 +75,6 @@ function formatScheduleTime(ms: number, timeZone?: string) {
     return new Intl.DateTimeFormat('zh-CN', opts).format(ms)
   }
 }
-function formatLocalDateTimeInput(ms: number) {
-  const d = new Date(ms)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return (
-    d.getFullYear() +
-    '-' +
-    pad(d.getMonth() + 1) +
-    '-' +
-    pad(d.getDate()) +
-    'T' +
-    pad(d.getHours()) +
-    ':' +
-    pad(d.getMinutes())
-  )
-}
-function parseLocalDateTime(value: string) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim())
-  if (!m) return NaN
-  const year = Number(m[1]),
-    month = Number(m[2]),
-    day = Number(m[3]),
-    hour = Number(m[4]),
-    minute = Number(m[5]),
-    second = Number(m[6] || 0)
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return NaN
-  const check = new Date(Date.UTC(year, month - 1, day))
-  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day)
-    return NaN
-  const local = new Date(year, month - 1, day, hour, minute, second, 0)
-  // A clock change may skip an hour. Never silently schedule a different wall time.
-  if (local.getHours() !== hour || local.getMinutes() !== minute || local.getDate() !== day) return NaN
-  let ms = local.getTime()
-  const nowMs = Date.now()
-  if (ms <= nowMs) {
-    // On DST fall-back, the same local wall-clock occurs twice; resolve to the repeated future occurrence if present.
-    for (const shift of [30 * 60000, 60 * 60000]) {
-      const cand = new Date(ms + shift)
-      if (
-        cand.getFullYear() === year &&
-        cand.getMonth() === month - 1 &&
-        cand.getDate() === day &&
-        cand.getHours() === hour &&
-        cand.getMinutes() === minute &&
-        cand.getSeconds() === second &&
-        cand.getTime() > nowMs
-      ) {
-        ms = cand.getTime()
-        break
-      }
-    }
-  }
-  return ms
-}
 function zonedParts(ms: number, timeZone: string) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -150,15 +98,17 @@ function zonedParts(ms: number, timeZone: string) {
 }
 function zonedToUtc(year: number, month: number, day: number, hour: number, minute: number, timeZone: string) {
   const wall = Date.UTC(year, month - 1, day, hour, minute)
-  let guess = wall
-  for (let i = 0; i < 3; i++) {
-    const p = zonedParts(guess, timeZone)
-    const seen = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute)
-    const diff = wall - seen
-    if (diff === 0) break
-    guess += diff
+  const offset = (ms: number) => {
+    const p = zonedParts(ms, timeZone)
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - ms
   }
-  return guess
+  // The scheduler uses fold=0: pick the earlier occurrence in an overlap
+  // and the pre-transition offset in a spring gap.
+  const before = offset(wall - 86400000)
+  const first = wall - before
+  if (offset(first) === before) return first
+  const after = offset(wall + 86400000)
+  return offset(wall - after) === after ? wall - after : first
 }
 function skipWeekendInZone(ms: number, timeZone: string) {
   let p = zonedParts(ms, timeZone)
@@ -178,46 +128,90 @@ function skipWeekendInZone(ms: number, timeZone: string) {
     )
     p = zonedParts(curMs, timeZone)
   }
-  return curMs
+  return curMs + ms % 60000
+}
+const validInterval = (minutes: number) => Number.isInteger(minutes) && minutes >= 60 && minutes <= 525600
+function nextAlignedSchedule(entry: Data, nowMs: number, timeZone: string) {
+  const minutes = entry.weekdays ? 1440 : entry.interval
+  if (!validScheduleTime(entry.next) || !validInterval(minutes)) return NaN
+  if (!timeZone || (minutes !== 1440 && minutes !== 10080)) {
+    const step = minutes * 60000
+    return entry.next + Math.max(0, Math.floor((nowMs - entry.next) / step) + 1) * step
+  }
+  const anchor = entry.scheduleAnchor ?? entry.next
+  if (!validScheduleTime(anchor)) return NaN
+  const first = zonedParts(anchor, timeZone)
+  const today = zonedParts(nowMs, timeZone)
+  const daysStep = minutes / 1440
+  const firstUtcDay = Date.UTC(first.year, first.month - 1, first.day)
+  const todayUtcDay = Date.UTC(today.year, today.month - 1, today.day)
+  const dayDiff = Math.floor((todayUtcDay - firstUtcDay) / 86400000)
+  const delta = Math.max(0, Math.floor(dayDiff / daysStep))
+  const cursor = new Date(firstUtcDay)
+  cursor.setUTCDate(cursor.getUTCDate() + delta * daysStep)
+  for (let i = 0; i < 16; i++) {
+    const cand = zonedToUtc(
+      cursor.getUTCFullYear(),
+      cursor.getUTCMonth() + 1,
+      cursor.getUTCDate(),
+      first.hour,
+      first.minute,
+      timeZone,
+    ) + anchor % 60000
+    const parts = zonedParts(cand, timeZone)
+    const isWeekend = parts.weekday === 'Sat' || parts.weekday === 'Sun'
+    if (cand > nowMs && (!entry.weekdays || !isWeekend)) {
+      // A changed next value resets the server's anchor. Requiring an explicit
+      // choice in a clock gap avoids permanently moving a 02:30 task to 03:30.
+      return parts.hour === first.hour && parts.minute === first.minute ? cand : NaN
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + daysStep)
+  }
+  return NaN
+}
+function scheduleState(entry: Data) {
+  if (!entry.enabled) return '已暂停'
+  if (!validScheduleTime(entry.next)) return '执行时间无效，请重新设置'
+  const when = formatScheduleTime(entry.next, entry.timeZone)
+  const prefix = entry.next > 0 && entry.next <= Date.now() ? '已到期（待执行） · ' : '下次运行 · '
+  return prefix + when + (entry.timeZone ? ' · ' + entry.timeZone : '')
 }
 
 export function agents(result: Data, refresh: TabRefresh) {
-  cfg.agents = result.agents
-  const changeAgent = async (action: string, id: string) => {
-    Object.assign(result, await ai(action, { id }))
-    cfg.agents = result.agents
-    await refresh()
+  const team = S.team
+  const pending = new Map<string, string>()
+  const changeAgent = (action: 'agent-pause' | 'agent-run', id: string) => async (button: HTMLElement) => {
+    const current = () => team === S.team && !team.ended && button.isConnected && button.closest('#dialog > .dim:last-child .modal')
+    // A pause supersedes a pending run. Never start a run from an old tab.
+    if (!current() || pending.get(id) === action || pending.get(id) === 'agent-pause') return
+    pending.set(id, action)
+    try {
+      const updated = await ai(action, { id })
+      if (!current() || pending.get(id) !== action) return
+      Object.assign(result, updated)
+      cfg.agents = result.agents
+      if (action === 'agent-run') toast('已排队，稍后查看运行记录')
+      await refresh()
+    } catch (error) {
+      if (current() && pending.get(id) === action) throw error
+    } finally {
+      if (pending.get(id) === action) pending.delete(id)
+    }
   }
   const list = stack(),
     routines = stack()
+  // A late read can build a panel that the settings dialog has already discarded.
+  requestAnimationFrame(() => {
+    if (team === S.team && !team.ended && list.isConnected) cfg.agents = result.agents
+  })
   for (const entry of result.agents) {
     if (entry.routine) {
-      const when = entry.enabled ? formatScheduleTime(entry.next, entry.timeZone) : ''
       const rate = scheduleRate(entry)
-      const state = entry.enabled
-        ? '下次运行 · ' + when + (entry.timeZone ? ' · ' + entry.timeZone : '')
-        : '已暂停'
+      const state = scheduleState(entry)
       const card = row(
         flex(h('strong', '', entry.name), sub(rate + ' · ' + state)),
-        entry.enabled
-          ? quiet(
-              '暂停',
-              async () => {
-                await changeAgent('agent-pause', entry.id)
-              },
-              'pause',
-            )
-          : null,
-        entry.enabled
-          ? quiet(
-              '运行一次',
-              async () => {
-                await changeAgent('agent-run', entry.id)
-                toast('已排队，稍后查看运行记录')
-              },
-              'play',
-            )
-          : null,
+        entry.enabled ? quiet('暂停', changeAgent('agent-pause', entry.id), 'pause') : null,
+        entry.enabled ? quiet('运行一次', changeAgent('agent-run', entry.id), 'play') : null,
         quiet('编辑', () => agentEditor(entry), 'pen'),
       )
       card.classList.add('bl-routine-entry')
@@ -238,13 +232,7 @@ export function agents(result: Data, refresh: TabRefresh) {
           ),
           sub(
             entry.owner && entry.trigger === 'schedule'
-              ? (entry.enabled
-                  ? '下次运行 · ' +
-                    formatScheduleTime(entry.next, entry.timeZone) +
-                    (entry.timeZone ? ' · ' + entry.timeZone : '')
-                  : '已暂停') +
-                  ' · ' +
-                  scheduleRate(entry)
+              ? scheduleState(entry) + ' · ' + scheduleRate(entry)
               : entry.owner
                 ? entry.enabled && entry.trigger !== 'manual'
                   ? '自动运行中 · 使用创建者自己的模型'
@@ -256,15 +244,10 @@ export function agents(result: Data, refresh: TabRefresh) {
         ),
         entry.owner ? quiet('设置', () => agentEditor(entry)) : null,
         entry.owner && entry.enabled && entry.trigger !== 'manual'
-          ? quiet('暂停', async () => {
-              await changeAgent('agent-pause', entry.id)
-            })
+          ? quiet('暂停', changeAgent('agent-pause', entry.id))
           : null,
         entry.owner && entry.enabled && entry.trigger !== 'manual'
-          ? quiet('运行一次', async () => {
-              await changeAgent('agent-run', entry.id)
-              toast('已排队，稍后查看运行记录')
-            })
+          ? quiet('运行一次', changeAgent('agent-run', entry.id))
           : null,
         button('开始对话', () => agentChat(entry.id)),
       ),
@@ -344,9 +327,13 @@ export function agentChat(id: string) {
   })
 }
 export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
+  // A feed refresh can mutate the card in place while this editor remains open.
+  if (a) a = { ...a }
   const routine = a?.trigger === 'schedule' && (!a?.id || a.routine === true)
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   const repeatZone = a?.timeZone || zone
+  let zoneAvailable = true
+  try { new Intl.DateTimeFormat('en-US', { timeZone: repeatZone }) } catch { zoneAvailable = false }
   // Snapshot the editor's starting state. Another client or a scheduled run may advance it.
   const expected = a?.id
     ? { expectedVersion: a.version, expectedNext: a.next, expectedEnabled: a.enabled }
@@ -355,6 +342,7 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
   const description = input(a?.description || '', '一句话介绍擅长的任务')
   const instr = elText(a?.instruction || '', '任务、输出格式和边界', 3)
   let creationId: string | undefined
+  let uncertainCreation: string | undefined
   let saveCtrl: AbortController | undefined
   let saving = false
   let disposed = false
@@ -434,38 +422,46 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
         : []),
     ],
     a?.needsInterval ? 'choose' : a?.weekdays ? 'weekdays' : a?.interval || 1440,
-    () => nextRun(),
+    () => alignTime(),
     '频率',
   )
-  const nowMs = Date.now()
-  const pausedPast = a?.id && a.trigger === 'schedule' && a.enabled === false && a.next > 0 && a.next <= nowMs
-  const initialNext = pausedPast
-    ? a!.next
-    : a?.next > nowMs
-      ? Math.floor(a!.next / 60000) * 60000 > nowMs
-        ? a!.next
-        : Math.ceil(a!.next / 60000) * 60000
-      : nowMs + 3600000
-  const initialText = formatLocalDateTimeInput(initialNext)
+  const existing = a?.id && a.trigger === 'schedule'
+  // Legacy tasks without a zone repeat by elapsed minutes, even across DST.
+  const ruleZone = () => existing && !a?.timeZone && interval.value !== 'weekdays' ? '' : repeatZone
+  const originalNext = existing ? a?.next : a?.next ?? Math.floor((Date.now() + 3600000) / 60000) * 60000
+  let proposed = originalNext
+  let edited = false
   const next = h('input', {
     type: 'datetime-local',
     'aria-label': '首次执行时间',
     class: 'input',
-    value: initialText,
+    value: formatLocalDateTimeInput(originalNext),
   })
   const scheduleHint = sub()
   scheduleHint.setAttribute('aria-live', 'polite')
   function keepPausedTime() {
-    return pausedPast && next.value === initialText && !enabled.querySelector('input').checked
+    return existing && originalNext <= Date.now() && !enabled.querySelector('input').checked && !edited &&
+      proposed === originalNext && validScheduleTime(originalNext) && next.value === formatLocalDateTimeInput(originalNext)
+  }
+  function alignTime() {
+    if (trigger.value !== 'schedule') return
+    const now = Date.now()
+    if (zoneAvailable && existing && !edited && originalNext <= now) {
+      const weekdays = interval.value === 'weekdays'
+      const minutes = weekdays ? 1440 : Number(interval.value)
+      const standard = [60, 1440, 10080].includes(minutes)
+      proposed = enabled.querySelector('input').checked && (a?.enabled || standard)
+        ? nextAlignedSchedule({ ...a, interval: minutes, weekdays }, now, ruleZone())
+        : originalNext
+      next.value = formatLocalDateTimeInput(proposed)
+    }
+    nextRun()
   }
   function resolvedNext() {
-    if (keepPausedTime()) return initialNext
-    // The repeated hour of a fall-back can map to two instants. Keep an
-    // existing appointment exact when only its name or prompt changed.
-    const raw = next.value === initialText && initialNext === expected?.expectedNext && initialNext > Date.now()
-      ? initialNext
-      : parseLocalDateTime(next.value)
-    if (!Number.isFinite(raw) || raw <= Date.now()) return NaN
+    if (!zoneAvailable) return NaN
+    if (keepPausedTime()) return originalNext
+    const raw = !edited && next.value === formatLocalDateTimeInput(proposed) ? proposed : parseLocalDateTime(next.value)
+    if (!validScheduleTime(raw) || raw <= Date.now()) return NaN
     return interval.value === 'weekdays' ? skipWeekendInZone(raw, repeatZone) : raw
   }
   function nextRun() {
@@ -474,6 +470,10 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       return
     }
     const at = resolvedNext()
+    if (!zoneAvailable) {
+      scheduleHint.textContent = '此设备无法识别任务时区，请在支持该时区的设备核对。'
+      return
+    }
     if (keepPausedTime()) {
       scheduleHint.textContent = '已暂停 · 启用前请选择将来的执行时间'
       return
@@ -490,8 +490,10 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       (repeatZone !== zone ? ' · ' + repeatZone : '') +
       (weekdays ? ' · 自动跳过周末' : '')
   }
-  next.oninput = nextRun
-  next.onchange = nextRun
+  next.oninput = next.onchange = () => {
+    edited = next.value !== formatLocalDateTimeInput(proposed)
+    nextRun()
+  }
   const budget = h('input', {
     class: 'input',
     type: 'number',
@@ -512,8 +514,8 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
   }
   let pages = new Set<string>(a?.pages || []),
     dbs = new Set<string>(a?.dbs || []),
-    profile = a?.provider
-      ? { provider: a.provider, model: a.model, reasoningEffort: a.reasoningEffort }
+    profile = existing || a?.provider
+      ? { provider: a?.provider, model: a?.model, reasoningEffort: a?.reasoningEffort }
       : active('agent')
   const members = new Set<string>(a?.members || [])
   const editors = new Set<string>(a?.editors || (a?.fixed ? [] : a?.members || []))
@@ -595,14 +597,17 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       routine ? '删除定时任务？' : '删除代理？',
       '自动任务也将停止。',
       async () => {
+        const team = S.team, page = S.pageId, peek = S.peekId
         await ai('agent-delete', { id: a!.id })
+        if (team !== S.team || team.ended || page !== S.pageId || peek !== S.peekId ||
+            document.querySelector('#dialog > *,#pop > *')) return
         await settings('代理与任务')
       },
       '删除',
       true,
     )
   const save = async () => {
-    if (saving || disposed || submodal) return
+    if (saving || disposed || submodal || S.team.ended) return
     const when = trigger.value
     if (!name.value.trim() || !instr.value.trim()) return toast('请填写名称和任务指令')
     if (when === 'schedule' && interval.value === 'choose') {
@@ -610,8 +615,9 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       return toast('请先选择重复频率')
     }
     const scheduledNext = when === 'schedule' ? resolvedNext() : parseLocalDateTime(next.value)
-    if (when === 'schedule' || fixed) {
-      if (when === 'schedule' && !Number.isFinite(scheduledNext)) {
+    if (when !== 'manual' || fixed) {
+      if (when === 'schedule' && !zoneAvailable) return toast('此设备无法识别任务时区')
+      if (when === 'schedule' && !validScheduleTime(scheduledNext)) {
         if (!routine) modelSection.open = true
         next.focus()
         return toast('请选择将来的首次执行时间')
@@ -621,16 +627,16 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
         sources.querySelector('button')?.focus()
         return toast('请先选择任务来源')
       }
+      const blocked = fixed || when === 'schedule' || enabled.querySelector('input').checked ? S.team.info.aiBlocked : undefined
       if (
         [...pages].some(
-          (pid) => !S.doc.pages[pid] || S.team.role(S.doc.pages[pid]) !== 5 || S.team.info.aiBlocked[pid],
+          (pid) => !readableSource(S.doc, blocked, pid) || S.team.role(S.doc.pages[pid]) !== 5,
         ) ||
         [...dbs].some(
           (id) =>
-            !S.doc.dbs[id] ||
-            !S.doc.pages[S.doc.dbs[id].page] ||
-            S.team.info.dbRoles?.[id] !== 5 ||
-            S.team.info.aiBlocked[S.doc.dbs[id].page],
+            !S.doc.dbs[id] || S.doc.dbs[id].trash ||
+            !readableSource(S.doc, blocked, S.doc.dbs[id].page) ||
+            S.team.info.dbRoles?.[id] !== 5,
         )
       ) {
         if (!routine) sourceSection.open = true
@@ -644,42 +650,46 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       budget.focus()
       return toast('自动任务上限应为 1 至 10000 的整数')
     }
+    const intervalMinutes = interval.value === 'weekdays' ? 1440 : Number(interval.value)
+    if (when === 'schedule' && !validInterval(intervalMinutes)) return toast('重复频率应为 60 至 525600 分钟的整数')
     const ctrl = new AbortController()
     saveCtrl = ctrl
     saving = true
     let saved: Data
+    const payload = {
+      id: a?.id,
+      ...expected,
+      ...(!a?.id && when === 'schedule' ? { requestId: (creationId ??= uid()) } : {}),
+      name: name.value,
+      avatar: look.value(),
+      description: description.value,
+      instruction: instr.value,
+      pages: [...pages],
+      dbs: [...dbs],
+      members: [...members],
+      fixed,
+      allowEdits,
+      editors: allowEdits ? [...editors] : [],
+      events: when === 'manual' || routine ? [] : [...events].filter((id) => id !== when),
+      ...profile,
+      trigger: when,
+      routine,
+      dailyLimit,
+      interval: validInterval(intervalMinutes) ? intervalMinutes : 1440,
+      weekdays: interval.value === 'weekdays',
+      timeZone: ruleZone() || undefined,
+      next: Number.isFinite(scheduledNext) ? scheduledNext : undefined,
+      enabled: when !== 'manual' && enabled.querySelector('input').checked,
+    }
+    const body = JSON.stringify(payload)
     try {
-      saved = await ai(
-        'agent-save',
-        {
-          id: a?.id,
-          ...expected,
-          ...(!a?.id && when === 'schedule' ? { requestId: (creationId ??= uid()) } : {}),
-          name: name.value,
-          avatar: look.value(),
-          description: description.value,
-          instruction: instr.value,
-          pages: [...pages],
-          dbs: [...dbs],
-          members: [...members],
-          fixed,
-          allowEdits,
-          editors: allowEdits ? [...editors] : [],
-          events: when === 'manual' || routine ? [] : [...events].filter((id) => id !== when),
-          ...profile,
-          trigger: when,
-          routine,
-          dailyLimit,
-          interval: interval.value === 'weekdays' ? 1440 : +interval.value,
-          weekdays: interval.value === 'weekdays',
-          timeZone: repeatZone,
-          next: scheduledNext,
-          enabled: when !== 'manual' && enabled.querySelector('input').checked,
-        },
-        ctrl.signal,
-      )
+      if (uncertainCreation && body !== uncertainCreation) {
+        return toast('上次保存结果未确认。请先核对任务列表，或恢复原内容再重试。')
+      }
+      saved = await ai('agent-save', payload, ctrl.signal)
     } catch (error) {
       if (ctrl.signal.aborted || disposed) return
+      if (payload.requestId && (!(error as Data)?.status || (error as Data).status >= 500)) uncertainCreation = body
       throw error
     } finally {
       if (saveCtrl === ctrl) saveCtrl = undefined
@@ -688,11 +698,12 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
     if (ctrl.signal.aborted || disposed) return
     cfg.agents = saved.agents
     S.team?.refreshSidebar?.('agents')
-    if (routine)
-      toast(enabled.querySelector('input').checked ? '定时任务已启用' : '已保存，任务当前处于暂停状态')
+    const current = saved.agents.find((agent: Data) => agent.id === saved.id)
+    if (routine && current)
+      toast(current.enabled ? '定时任务已启用' : '已保存，任务当前处于暂停状态')
     if (activate) {
       closeModal()
-      activate(saved.agents.find((agent: Data) => agent.id === saved.id))
+      activate(current)
     } else await settings('代理与任务')
   }
   function draw() {
@@ -776,11 +787,12 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
   function open() {
     submodal = false
     disposed = false
+    alignTime()
     draw()
     drawPermissions()
     const submit = action(submitLabel(), save)
     enabled.onchange = () => {
-      if (trigger.value === 'schedule') nextRun()
+      alignTime()
       const label = submitLabel()
       const caption = submit.querySelector('.truncate')
       if (caption) caption.textContent = label

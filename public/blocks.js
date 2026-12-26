@@ -400,12 +400,12 @@ function selectBlocks(p, first, last = first, ids = null) {
     "block-toolbar format-bar",
     span("bulk-count", items.length + L(" \u4E2A\u5185\u5BB9\u5757", " blocks")),
     S.team?.ai?.availableSource(p) ? [
-      btn("boundlessAI", "\u8BE2\u95EE AI", () => {
+      btn("boundlessAI", L("\u8BE2\u95EE AI", "Ask AI"), () => {
         const panel = $('.bl-pane[data-pane="chat"]');
         if (panel) panel.dispatchEvent(new Event("bl:ask-selection"));
         else S.team.ai.chat().catch((err) => toast(err.message));
-      }, "btn small", "\u5728\u53F3\u4FA7\u8BE2\u95EE\u8FD9\u4E9B\u533A\u5757", 16),
-      S.team.canEdit(p) ? ib("bulb", "\u5C31\u5730\u7F16\u8F91\u6240\u9009\u6587\u5B57", () => S.team.ai.multi(p, items)) : null
+      }, "btn small", L("\u5728\u53F3\u4FA7\u8BE2\u95EE\u8FD9\u4E9B\u533A\u5757", "Ask about these blocks in the side panel"), 16),
+      S.team.canEdit(p) ? ib("bulb", L("\u5C31\u5730\u7F16\u8F91\u6240\u9009\u6587\u5B57", "Edit selected text in place"), () => S.team.ai.multi(p, items)) : null
     ] : null,
     p.locked || !items.some((b) => ["text", "h1", "h2", "h3", "todo", "bullet", "number", "toggle", "quote", "callout", "code"].includes(b.type)) ? null : ib("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), (e, t) => S.convertBlocks?.(p, items, t)),
     !editTree ? null : ib("corner", L("\u79FB\u52A8\u5230", "Move to"), () => S.moveBlocks?.(p, items)),
