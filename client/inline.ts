@@ -1140,17 +1140,17 @@ const commands = [
 ]
 const mathCommands = [['equation', '行内公式', 'Inline equation', 'equation', 'formula latex math 数学 公式']]
 export function slash(p: Page, b: Block, typed: boolean) {
-  const choose = (id: string) => {
+  const choose = (id: string, onInserted?: () => void) => {
     if (!S.team.canEdit(p) || S.doc.pages[p.id] !== p || !p.blocks.includes(b)) return
     if (id !== 'equation' && S.team.info.aiBlocked[p.id]) return
     // Keep the original block until the insertion dialog is confirmed.
-    const placement = { replace: typed, source: { type: b.type, html: b.html } }
+    const placement = { replace: typed, source: { type: b.type, html: b.html }, onInserted }
     if (id === 'agent') return S.team.ai.embed(p, b, placement)
     if (id === 'summarize' || id === 'todos' || id === 'block')
       return aiBlock(p, b, id === 'todos' ? 'todos' : id === 'block' ? 'custom' : 'summary', placement)
-    if (typed) change(id === 'equation' ? '插入公式' : '输入 AI 命令', () => (b.html = ''), true, p)
     if (id === 'equation') {
-      queueMicrotask(() => {
+      return queueMicrotask(() => {
+        if (S.doc.pages[p.id] !== p || !p.blocks.includes(b) || b.html !== placement.source.html) return
         const el = document.querySelector<HTMLElement>(
           '[data-doc="' + p.id + '"] .block[data-bid="' + b.id + '"] .rich',
         )
@@ -1158,16 +1158,20 @@ export function slash(p: Page, b: Block, typed: boolean) {
         el.focus()
         const range = document.createRange()
         range.selectNodeContents(el)
-        range.collapse(false)
-        equation(el, range, '')
+        // Keep a typed slash intact until the dialog replaces its range.
+        if (!typed) range.collapse(false)
+        equation(el, range, '', undefined, onInserted)
       })
-    } else if (id === 'ai') writer(selected(p, [b]))
+    }
+    if (typed) change('输入 AI 命令', () => (b.html = ''), true, p)
+    if (id === 'ai') writer(selected(p, [b]))
     else if (id === 'meeting') S.team.ai.meeting(p)
     else if (id === 'build') S.team.ai.build(p)
+    onInserted?.()
   }
   const available = S.team.info.aiBlocked[p.id] ? mathCommands : [...mathCommands, ...commands]
   return available.map(([id, zh, en, icon, aliases]) => ({
-    id, zh, en, icon, aliases, group: id === 'equation' ? 'advanced' : 'ai', run: () => choose(id),
+    id, zh, en, icon, aliases, group: id === 'equation' ? 'advanced' : 'ai', run: (onInserted?: () => void) => choose(id, onInserted),
   }))
 }
 export const emptyChoices = (p: Page) => [

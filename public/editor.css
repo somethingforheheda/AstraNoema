@@ -163,6 +163,7 @@
 .slash-menu .slash-item:not(.current):hover{background:transparent}
 .slash-menu .slash-item.current{background:var(--hover)}
 .slash-menu .slash-item:active{background:var(--active)}
+.slash-location{max-width:61%;color:var(--muted);font-size:12px;font-weight:400}
 .slash-key{flex:none;color:var(--hint);font:500 13px/1.25 var(--sans);font-variant-numeric:tabular-nums}
 .slash-empty{padding:16px 12px;color:var(--muted);font-size:13px;text-align:center}
 .slash-close{

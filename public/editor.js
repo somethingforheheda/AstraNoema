@@ -288,9 +288,30 @@ function blockMenu(p, b, target, options = {}) {
 function canInsertAt(p, b, source) {
   return blockEditable(p, b) && (!source || b.type === source.type && b.html === source.html);
 }
+function columnPlacement(blocks, b, index = blocks.indexOf(b)) {
+  if (index < 0 || blocks[index] !== b) return null;
+  let at = index + 1;
+  if (b.columns) {
+    while (at < blocks.length && blocks[at].columns === b.columns) at++;
+    return { kind: "columns", at };
+  }
+  while (at < blocks.length && !blocks[at].columns && (blocks[at].depth || 0) > 0) at++;
+  if (b.depth || at > index + 1) return { kind: "tree", at };
+  if (b.type === "toggle" || b.aiSpec || b.agentId) return { kind: "block", at };
+  return null;
+}
 function placeBlocks(blocks, b, items, opts = {}) {
   const index = blocks.indexOf(b);
   if (index < 0 || !items.length) return false;
+  const grid = items.length > 1 && items[0].columns && items.every((node) => node.columns === items[0].columns);
+  const placement = grid && columnPlacement(blocks, b, index);
+  if (placement) {
+    if (opts.replace) b.html = "";
+    for (const node of items) node.depth = 0;
+    blocks.splice(placement.at, 0, ...items);
+    opts.onInserted?.();
+    return true;
+  }
   const depth = b.depth || 0;
   const after = blockSubtreeEnd(blocks, index);
   const replace = opts.replace || !opts.below && b.type === "text" && after === index + 1 && !plain(b.html);
@@ -304,6 +325,7 @@ function placeBlocks(blocks, b, items, opts = {}) {
   }
   if (replace && items[0].type !== "page") items[0].id = b.id;
   blocks.splice(replace ? index : after, replace ? 1 : 0, ...items);
+  opts.onInserted?.();
   return true;
 }
 function putBlock(p, b, next, opts = {}) {
@@ -320,11 +342,23 @@ function putBlock(p, b, next, opts = {}) {
   return next;
 }
 const chartTypeNames = { bar: ["\u6761\u5F62\u56FE", "Horizontal bar"], column: ["\u67F1\u72B6\u56FE", "Vertical bar"], line: ["\u6298\u7EBF\u56FE", "Line chart"], donut: ["\u73AF\u5F62\u56FE", "Donut chart"] };
+const chartTerms = {
+  bar: ["\u6761\u5F62\u56FE", "\u957F\u6761\u56FE", "\u6A2A\u6761\u56FE", "tiaoxingtu", "changtiaotu", "hengtiaotu", "barchart", "horizontalbar"],
+  column: ["\u67F1\u72B6\u56FE", "zhuzhuangtu", "zzt", "columnchart", "verticalbar"],
+  line: ["\u6298\u7EBF\u56FE", "\u66F2\u7EBF\u56FE", "zhexiantu", "quxiantu", "zxt", "linechart"],
+  donut: ["\u73AF\u5F62\u56FE", "\u997C\u56FE", "\u5706\u997C\u56FE", "huanxingtu", "bingtu", "yuanbingtu", "hxt", "donutchart", "piechart"]
+};
 function chartTypeForQuery(q = "") {
-  const s = String(q || "").toLowerCase().trim();
-  if (s.includes("\u6298\u7EBF") || s.includes("\u66F2\u7EBF") || /\bline\b/.test(s)) return "line";
-  if (s.includes("\u73AF\u5F62") || s.includes("\u997C") || /\b(donut|pie)\b/.test(s)) return "donut";
-  if (s.includes("\u6761\u5F62") || s.includes("\u6A2A") || /\bbar\b/.test(s)) return "bar";
+  const raw = String(q || "").normalize("NFKC").toLowerCase().trim();
+  const s = commandQuery(raw);
+  if (s.length >= 2 && !"chart".startsWith(s)) {
+    for (const kind of Object.keys(chartTerms)) {
+      if (chartTerms[kind].some((term) => term.startsWith(s))) return kind;
+    }
+  }
+  if (s.includes("\u6298\u7EBF") || s.includes("\u66F2\u7EBF") || /\bline\b/.test(raw)) return "line";
+  if (s.includes("\u73AF\u5F62") || s.includes("\u997C") || /\b(donut|pie)\b/.test(raw)) return "donut";
+  if (s.includes("\u6761\u5F62") || s.includes("\u6A2A") || /\bbar\b/.test(raw)) return "bar";
   return "column";
 }
 function chartCategoryColumn() {
@@ -450,10 +484,136 @@ const builtins = Object.entries(blockTypes).map(([id, [icon2, zh, en, hint, othe
   return { id, icon: id === "page" ? "page" : icon2, zh: slashNames[id] || zh, en, aliases: [zh, hint, other].join(" "), group, shortcut: slashShortcuts[id] };
 });
 const commandTerm = (text) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, "");
+const commandChars = {
+  \u6A19: "\u6807",
+  \u984C: "\u9898",
+  \u7D1A: "\u7EA7",
+  \u78BC: "\u7801",
+  \u8FA6: "\u529E",
+  \u7121: "\u65E0",
+  \u647A: "\u6298",
+  \u758A: "\u53E0",
+  \u8A3B: "\u6CE8",
+  \u7C21: "\u7B80",
+  \u55AE: "\u5355",
+  \u6578: "\u6570",
+  \u64DA: "\u636E",
+  \u5EAB: "\u5E93",
+  \u8CC7: "\u8D44",
+  \u95DC: "\u5173",
+  \u806F: "\u8054",
+  \u5716: "\u56FE",
+  \u689D: "\u6761",
+  \u7DDA: "\u7EBF",
+  \u74B0: "\u73AF",
+  \u9905: "\u997C",
+  \u72C0: "\u72B6",
+  \u9577: "\u957F",
+  \u6A6B: "\u6A2A",
+  \u5713: "\u5706",
+  \u8996: "\u89C6",
+  \u983B: "\u9891",
+  \u8A0A: "\u8BAF",
+  \u66F8: "\u4E66",
+  \u7C64: "\u7B7E",
+  \u7C3D: "\u7B7E",
+  \u7DB2: "\u7F51",
+  \u9023: "\u8FDE",
+  \u7D50: "\u7ED3",
+  \u93C8: "\u94FE",
+  \u9304: "\u5F55",
+  \u5169: "\u4E24",
+  \u6B04: "\u680F",
+  \u9801: "\u9875",
+  \u6642: "\u65F6",
+  \u9593: "\u95F4",
+  \u756B: "\u753B",
+  \u66C6: "\u5386",
+  \u6703: "\u4F1A",
+  \u8B70: "\u8BAE",
+  \u7E3D: "\u603B",
+  \u5BEB: "\u5199",
+  \u5340: "\u533A",
+  \u584A: "\u5757",
+  \u54E1: "\u5458",
+  \u8A18: "\u8BB0",
+  \u5167: "\u5185",
+  \u5B78: "\u5B66",
+  \u8A71: "\u8BDD"
+};
+function commandQuery(text) {
+  return commandTerm(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[\u3400-\u9fff]/g, (ch) => commandChars[ch] || ch);
+}
+const commandPrefixes = {
+  text: ["wenben", "wb", "duanluo", "dl", "plainparagraph"],
+  h1: ["biaoti1", "bt1", "yijibiaoti", "yjbt", "dabiaoti"],
+  h2: ["biaoti2", "bt2", "erjibiaoti", "ejbt", "zhongbiaoti"],
+  h3: ["biaoti3", "bt3", "sanjibiaoti", "sjbt", "xiaobiaoti"],
+  page: ["yemian", "ym", "ziyemian", "zym"],
+  todo: ["daibanliebiao", "db", "renwu", "todolist"],
+  bullet: ["wuxuliebiao", "wxlb"],
+  number: ["youxuliebiao", "yxlb"],
+  toggle: ["zhedieliebiao", "zd"],
+  quote: ["yinyong", "yy"],
+  callout: ["biaozhu", "bz"],
+  divider: ["fengexian", "fgx"],
+  table: ["biaoge", "bg", "jiandanbiaoge", "jdbg"],
+  database: ["\u8D44\u6599\u5E93", "shujuku", "sjk", "ziliaoku", "zlk"],
+  linked: ["guanlianshujuku", "gl", "linkeddatabase"],
+  board: ["kanban", "kb"],
+  gallery: ["hualang", "hl"],
+  list: ["liebiao", "lb"],
+  calendar: ["rili", "rl"],
+  timeline: ["shijianxian", "sjx"],
+  form: ["biaodan", "bd"],
+  chart: ["tubiao", "tb", ...Object.values(chartTerms).flat()],
+  image: ["tupian", "tp"],
+  video: ["\u5F71\u7247", "\u89C6\u8BAF", "shipin", "sp", "yingpian"],
+  audio: ["\u97F3\u8BAF", "yinpin", "yp"],
+  file: ["wenjian", "wj", "fujian"],
+  bookmark: ["shuqian", "sq", "wangyeshuqian"],
+  code: ["\u7A0B\u5F0F\u7801", "daima", "dm", "chengshima"],
+  link: ["\u8FDE\u7ED3", "lianjie", "lj"],
+  toc: ["mulu", "ml"],
+  columns: ["fenlan", "fl", "lianglan", "ll"],
+  columns3: ["fenlan", "fl", "sanlan", "sl"],
+  date: ["riqi", "rq", "jintian", "jt"],
+  equation: ["gongshi", "gs", "hangneigongshi"],
+  ai: ["xiezuo", "xz"],
+  summarize: ["zongjie", "zj", "zhaiyao", "zy"],
+  meeting: ["huiyi", "hy", "suji"],
+  todos: ["tiqudaiban"],
+  block: ["zidingyi"],
+  agent: ["daili", "zhushou"],
+  build: ["jianku"]
+};
 const recentCommands = [];
+const literalSlashes = /* @__PURE__ */ new Set();
+const slashKey = (p, b) => p.id + "\0" + b.id;
+function markLiteralSlash(p, b) {
+  const key = slashKey(p, b);
+  literalSlashes.delete(key);
+  if (literalSlashes.size >= 512) literalSlashes.delete(literalSlashes.values().next().value);
+  literalSlashes.add(key);
+}
+function isLiteralSlash(e, p, b, text) {
+  if (!literalSlashes.size) return false;
+  const key = slashKey(p, b);
+  if (!literalSlashes.has(key)) return false;
+  const fresh = text.length === 1 && e.data === text && (e.type === "compositionend" || e.inputType?.startsWith("insert"));
+  if (/^[/／]/.test(text) && !fresh) return true;
+  literalSlashes.delete(key);
+  return false;
+}
+function rememberCommand(id) {
+  const at = recentCommands.indexOf(id);
+  if (at >= 0) recentCommands.splice(at, 1);
+  recentCommands.unshift(id);
+  recentCommands.length = Math.min(recentCommands.length, 4);
+}
 function slashChoices(filter, extras = [], allowPage = true, recent = []) {
   const choices = [...builtins, ...extras].filter((c) => allowPage || c.id !== "page");
-  const q = commandTerm(filter);
+  const q = commandQuery(filter);
   if (q) {
     const rank = (c) => {
       if (q === "ai") return c.group === "ai" ? c.id === "ai" ? 0 : 1 : 4;
@@ -461,7 +621,8 @@ function slashChoices(filter, extras = [], allowPage = true, recent = []) {
       if (names.includes(q)) return 0;
       if (names.some((name) => name.startsWith(q))) return 1;
       if (names.some((name) => name.includes(q))) return 2;
-      return commandTerm(c.aliases).includes(q) ? 3 : 4;
+      if (c.aliases.split(/\s+/).some((word) => commandTerm(word).includes(q))) return 3;
+      return commandPrefixes[c.id]?.some((word) => word.startsWith(q)) ? 3 : 4;
     };
     const rows = choices.map((c) => ({ c, rank: rank(c) })).filter((row) => row.rank < 4).sort((a, b) => a.rank - b.rank).map((row) => row.c);
     return rows.length ? [{ group: "matches", rows }] : [];
@@ -554,18 +715,21 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
     dismiss();
     if (!target.isConnected || !blockEditable(p, b) || leftQuery()) return;
     if (fromTyping && (!/^[\/／]/.test(target.textContent) || target.textContent.slice(1) !== query)) return;
-    const at = recentCommands.indexOf(c.id);
-    if (at >= 0) recentCommands.splice(at, 1);
-    recentCommands.unshift(c.id);
-    recentCommands.length = Math.min(recentCommands.length, 4);
-    if (c.run) return c.run();
-    const opts = { replace: fromTyping, below: !fromTyping && !!plain(b.html) };
+    if (fromTyping) markLiteralSlash(p, b);
+    const onInserted = () => {
+      if (fromTyping) literalSlashes.delete(slashKey(p, b));
+      rememberCommand(c.id);
+    };
+    if (c.run) return c.run(onInserted);
+    const opts = { replace: fromTyping, below: !fromTyping && !!plain(b.html), onInserted };
     if (fromTyping) opts.source = { type: b.type, html: b.html };
     if (c.id === "chart") opts.chart = chartTypeForQuery(query);
     insertKind(p, b, c.id, opts);
   }
   function populate(groups) {
     const nodes2 = document.createDocumentFragment();
+    const destination = groups.some((g) => g.rows.some((c) => c.id === "columns" || c.id === "columns3")) ? columnPlacement(p.blocks, b) : null;
+    const locationHint = !destination ? "" : destination.kind === "columns" ? L("\u5728\u5F53\u524D\u5206\u680F\u4E0B\u65B9", "Below these columns") : destination.kind === "tree" ? L("\u5728\u6574\u7EC4\u5185\u5BB9\u4E0B\u65B9", "Below this group") : L("\u5728\u5F53\u524D\u5757\u4E0B\u65B9", "Below this block");
     buttons = [];
     active = null;
     field2.removeAttribute("aria-activedescendant");
@@ -577,9 +741,15 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
         const name = c.id === "meeting" && group === "suggestions" ? L("\u901F\u8BB0\u5458", "Meeting notes") : L(c.zh, c.en);
         const glyph = icon(c.icon, 18);
         glyph.classList.add("block-type-icon");
-        const choice = item(glyph, name, (_e, node) => execute(c, node), c.shortcut ? span("slash-key", c.shortcut) : null, "slash-item keep");
+        const where = locationHint && (c.id === "columns" || c.id === "columns3") ? span("slash-location truncate", locationHint) : null;
+        const suffix = where || (c.shortcut ? span("slash-key", c.shortcut) : null);
+        const choice = item(glyph, name, (_e, node) => execute(c, node), suffix, "slash-item keep");
         choice.dataset.command = c.id;
         choice.id = "block-choice-" + buttons.length;
+        if (where) {
+          where.id = choice.id + "-destination";
+          choice.setAttribute("aria-describedby", where.id);
+        }
         choice.setAttribute("role", "option");
         choice.setAttribute("aria-selected", "false");
         choice.tabIndex = -1;
@@ -665,7 +835,8 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
     vertical: true,
     minVertical: fromTyping ? 126 : 170,
     anchorRect: fromTyping ? () => slashAnchor(target) : void 0,
-    close: () => {
+    close: (reason) => {
+      if (reason === "escape" && (fromTyping || /^[\/／]/.test(plain(b.html)))) markLiteralSlash(p, b);
       document.removeEventListener("focusin", checkFocus, true);
       document.removeEventListener("selectionchange", checkSelection);
       sizeWatch?.disconnect();
@@ -768,7 +939,7 @@ function editInput(e, p, b, el) {
   if (e.isComposing || b.type === "code" || e.type === "compositionend" && el !== document.activeElement) return;
   if (S.team?.onText(p, b, el)) return;
   const text = el.textContent || "", at = offsetOf(el);
-  if (at === text.length && /^[/／][^/／\n]{0,25}$/.test(text)) {
+  if (!isLiteralSlash(e, p, b, text) && at === text.length && /^[/／][^/／\n]{0,25}$/.test(text)) {
     slashMenu(p, b, el, text.slice(1), true);
     return;
   }
@@ -1660,4 +1831,4 @@ function setupEditor() {
     insertMedia(p, p.blocks.length - 1, [...e.clipboardData.files]);
   });
 }
-export {bindCommandSearch, canInsertAt, chartTypeForQuery, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, placeBlocks, renderBlocks, setupEditor, singleHeading, slashChoices}
+export {bindCommandSearch, canInsertAt, chartTypeForQuery, columnPlacement, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, placeBlocks, renderBlocks, setupEditor, singleHeading, slashChoices}

@@ -87,7 +87,7 @@ const app = await build({
       export { sidebarRange, sidebarShift, searchTerm, searchBatch, canPlacePage, pageDropMode } from './public/navigation.js'
       export { bindComposition, isComposingInput } from './public/ui.js'
       export { characterBoundary } from './public/rich.js'
-      export { singleHeading, slashChoices, bindCommandSearch, canInsertAt, placeBlocks } from './public/editor.js'
+      export { singleHeading, slashChoices, bindCommandSearch, canInsertAt, placeBlocks, columnPlacement } from './public/editor.js'
       export { panelPosition } from './public/panels.js'
       export { frozenColumns, cellScrollLeft, reconcileRange } from './public/database.js'
       export { SelectionModel } from './public/db-interact.js'
@@ -100,7 +100,7 @@ const app = await build({
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
 const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,canPlacePage,pageDropMode,bindComposition,isComposingInput,characterBoundary,
-  singleHeading,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,panelPosition,updateCounts,counts,
+  singleHeading,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,columnPlacement,panelPosition,updateCounts,counts,
   frozenColumns,cellScrollLeft,reconcileRange,SelectionModel,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
@@ -684,4 +684,119 @@ test('AI sources respect parent and database changes in a projected document', (
   doc.pages.a.parent = 'b'
   assert.throws(() => pages('child'), /不可用/)
   assert.throws(() => dbs(), /不可用/)
+})
+
+test('search treats aliases as separate terms and preserves keyboard and English ranking',()=>{
+  const extra={id:'meeting',zh:'AI 会议速记',en:'AI Meeting Notes',aliases:'会议记录 速记员 录音 meeting notes',group:'ai'}
+  const ids=q=>slashChoices(q,[extra]).flatMap(g=>g.rows.map(c=>c.id))
+  assert.deepEqual(ids('tp'),['image'])
+  for(const [q,wrong] of [['np','text'],['rc','chart'],['tp','chart'],['本普','text'],['员录','meeting'],['音m','meeting']]){
+    assert.ok(!ids(q).includes(wrong),q)
+  }
+  assert.deepEqual(ids('表格'),['database','table'])
+  assert.deepEqual(ids('table'),['table','database','toc'])
+  assert.deepEqual(ids('标题２'),['h2'])
+  assert.deepEqual(ids('標題 ２'),['h2'])
+  for(const [q,id] of [
+    ['plain paragraph','text'],['linked database','linked'],['HeaDing 2','h2'],['大标题','h1'],
+    ['普通段落','text'],['##','h2'],['[]','todo'],['---','divider'],['1.','number'],['速記員','meeting'],
+  ])assert.equal(ids(q)[0],id,q)
+})
+
+test('traditional names and pinyin prefixes select only available block commands',()=>{
+  const extras=[
+    ['meeting','AI 会议速记'],['summarize','AI 摘要区块'],['todos','提取待办区块'],
+    ['block','自定义 AI 区块'],['agent','添加代理对话'],['ai','使用 AI 写作'],['build','用 AI 创建数据库'],
+    ['equation','行内公式'],
+  ].map(([id,zh])=>({id,zh,en:id,aliases:id==='summarize'?'总结 概要':'',group:id==='equation'?'advanced':'ai'}))
+  const ids=(q,choices=extras,page=true)=>slashChoices(q,choices,page).flatMap(g=>g.rows.map(c=>c.id))
+  assert.deepEqual(ids('ＡＩ'),['ai','meeting','summarize','todos','block','agent','build'])
+  assert.deepEqual(ids('bt'),['h1','h2','h3'])
+  assert.deepEqual(ids('biāo tí ２'),['h2'])
+  for(const [q,id] of [
+    ['biaoti2','h2'],['二級標題','h2'],['標題','h1'],['程式碼','code'],['摺疊','toggle'],['折疊','toggle'],
+    ['待辦','todo'],['關聯','linked'],['資料庫','database'],['數據庫','database'],['連結','link'],
+    ['簡單表格','table'],['兩欄','columns'],['三欄','columns3'],['目錄','toc'],['書籤','bookmark'],
+    ['會議','meeting'],['總結','summarize'],['寫作','ai'],['db','todo'],['DAIMA','code'],['bg','table'],
+    ['shujuku','database'],['sjk','database'],['fl','columns'],['lianglan','columns'],['sanlan','columns3'],
+    ['mulu','toc'],['gongshi','equation'],['gs','equation'],['rq','date'],['jintian','date'],['huiyi','meeting'],
+  ]){
+    const hits=ids(q)
+    assert.equal(hits[0],id,q)
+    assert.equal(new Set(hits).size,hits.length,q)
+    for(let i=1;i<q.length;i++)assert.ok(ids(q.slice(0,i)).length,q.slice(0,i))
+  }
+  for(const q of ['ym','yemian','頁面'])assert.ok(!ids(q,extras,false).includes('page'))
+  for(const q of ['ai','會議','huiyi','zongjie','gongshi'])assert.deepEqual(ids(q,[]),[],q)
+})
+
+test('chart aliases select matching chart types after normalization',async()=>{
+  const {chartTypeForQuery}=await import('../../public/editor.js')
+  const types={
+    bar:['條形圖','長條圖','tiaoxingtu','tiáo xíng tú','bar chart'],
+    column:['圖表','柱狀圖','zhuzhuangtu','vertical bar'],
+    line:['折線圖','曲線圖','zhexiantu','zxt','line chart'],
+    donut:['環形圖','餅圖','huanxingtu','bingtu','donut chart','pie chart'],
+  }
+  for(const [type,terms] of Object.entries(types))for(const q of terms){
+    assert.equal(slashChoices(q)[0]?.rows[0]?.id,'chart',q)
+    assert.equal(chartTypeForQuery(q),type,q)
+  }
+  assert.equal(chartTypeForQuery('ch'),'column')
+  assert.equal(chartTypeForQuery('timeline'),'column')
+})
+
+
+
+test('inserting columns preserves the source grid, its ratio and all column IDs',()=>{
+  for(const count of [2,3])for(const side of [0,1,2])for(const typed of [true,false]){
+    const columns='original'
+    const anchor={id:'anchor',type:'text',html:typed?'/columns':'keep this',columns,side}
+    const rows=[{id:'before'},...[0,1,2].map(i=>i===side?anchor:{id:'old'+i,columns,side:i,html:'kept'}),
+      {id:'tail',columns:'neighbor',side:0},{id:'end',columns:'neighbor',side:1}]
+    rows[1].columnRatio=38
+    const original=structuredClone(rows)
+    if(typed)original[1+side].html=''
+    const inserted=Array.from({length:count},(_,side)=>({id:'added'+side,type:'text',columns:'new',side}))
+    assert.deepEqual(columnPlacement(rows,anchor),{kind:'columns',at:4})
+    assert.ok(placeBlocks(rows,anchor,inserted,{replace:typed,below:!typed}))
+    assert.deepEqual(rows.slice(0,4),original.slice(0,4))
+    assert.deepEqual(rows.slice(4+count),original.slice(4))
+    assert.deepEqual(rows.slice(4,4+count),Array.from({length:count},(_,side)=>({
+      id:'added'+side,type:'text',columns:'new',side,depth:0,
+    })))
+  }
+})
+
+test('a new grid follows the complete outer tree and never takes a toggle or child ID',()=>{
+  for(const index of [0,1,2,3,4])for(const typed of [true,false]){
+    const rows=[
+      {id:'root',type:'toggle',closed:false,html:'heading'},
+      {id:'parent',type:'text',depth:1,html:'parent'},
+      {id:'source',type:'text',depth:2,html:'leaf'},
+      {id:'nested',type:'toggle',closed:true,depth:1,html:'folded'},
+      {id:'child',type:'text',depth:2,html:'hidden'},
+      {id:'next',type:'text',html:'next root'},
+    ]
+    if(typed)rows[index].html='/columns3'
+    const before=structuredClone(rows)
+    if(typed)before[index].html=''
+    const inserted=[0,1,2].map(side=>({id:'new'+side,side,columns:'new'}))
+    assert.deepEqual(columnPlacement(rows,rows[index]),{kind:'tree',at:5})
+    assert.ok(placeBlocks(rows,rows[index],inserted,{replace:typed,below:!typed}))
+    assert.deepEqual(rows.map(x=>x.id),['root','parent','source','nested','child','new0','new1','new2','next'])
+    assert.deepEqual(rows.filter(x=>!x.columns),before)
+    assert.ok(inserted.every(x=>x.depth===0))
+  }
+  const target={id:'single',type:'text',html:'/columns'}
+  const rows=[target,{id:'after'}]
+  const layout=[{id:'a',columns:'g',side:0},{id:'b',columns:'g',side:1}]
+  assert.equal(columnPlacement(rows,target),null)
+  assert.equal(columnPlacement(rows,{...target}),null)
+  for(const extra of [{type:'toggle'}, {type:'callout',aiSpec:{kind:'summary'}}, {type:'callout',agentId:'agent'}]){
+    const owner={...target,...extra}
+    assert.deepEqual(columnPlacement([owner],owner),{kind:'block',at:1})
+  }
+  assert.ok(placeBlocks(rows,target,layout,{replace:true}))
+  assert.deepEqual(rows.map(x=>x.id),['single','b','after'])
 })

@@ -38,7 +38,7 @@ export function paintMath(el: HTMLElement) {
     })
   }
 }
-export function equation(el: HTMLElement, range: Range, source: string, span?: HTMLElement) {
+export function equation(el: HTMLElement, range: Range, source: string, span?: HTMLElement, onInserted?: () => void) {
   const original = cleanHTML(el.innerHTML)
   const input = elText(source, '输入 LaTeX，例如 \\sqrt{x^2+y^2}', 3)
   input.spellcheck = false
@@ -60,6 +60,7 @@ export function equation(el: HTMLElement, range: Range, source: string, span?: H
     if (input.value.trim() !== confirmed || !confirmed) throw Error('请先检查公式')
     closeModal()
     wrapRange(el, range, 'span', { 'data-bl-equation': '1', contenteditable: 'false' }, confirmed)
+    if (onInserted && cleanHTML(el.innerHTML) !== original) onInserted()
     paintMath(el)
   })
   const show = async () => {

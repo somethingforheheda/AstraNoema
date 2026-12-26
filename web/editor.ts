@@ -269,11 +269,34 @@ function blockMenu(p,b,target,options: any = {}){
 export function canInsertAt(p,b,source?:{type:string,html?:string}){
   return blockEditable(p,b)&&(!source||b.type===source.type&&b.html===source.html)
 }
+// Grids occupy contiguous top-level runs. The menu and the edit use the
+// same boundary. A null result keeps ordinary paragraph replacement rules.
+export function columnPlacement(blocks,b,index=blocks.indexOf(b)):{kind:'columns'|'tree'|'block',at:number}|null{
+  if(index<0||blocks[index]!==b)return null
+  let at=index+1
+  if(b.columns){
+    while(at<blocks.length&&blocks[at].columns===b.columns)at++
+    return {kind:'columns',at}
+  }
+  while(at<blocks.length&&!blocks[at].columns&&(blocks[at].depth||0)>0)at++
+  if(b.depth||at>index+1)return {kind:'tree',at}
+  if(b.type==='toggle'||b.aiSpec||b.agentId)return {kind:'block',at}
+  return null
+}
 // A new sibling follows the entire subtree. A bookmark or a database
 // can have no HTML at all and still contain data.
 export function placeBlocks(blocks,b,items,opts: any = {}){
   const index=blocks.indexOf(b)
   if(index<0||!items.length)return false
+  const grid=items.length>1&&items[0].columns&&items.every(node=>node.columns===items[0].columns)
+  const placement=grid&&columnPlacement(blocks,b,index)
+  if(placement){
+    if(opts.replace)b.html=''
+    for(const node of items)node.depth=0
+    blocks.splice(placement.at,0,...items)
+    opts.onInserted?.()
+    return true
+  }
   const depth=b.depth||0
   const after=blockSubtreeEnd(blocks,index)
   const replace=opts.replace||(!opts.below&&b.type==='text'&&after===index+1&&!plain(b.html))
@@ -287,6 +310,7 @@ export function placeBlocks(blocks,b,items,opts: any = {}){
   }
   if(replace&&items[0].type!=='page')items[0].id=b.id
   blocks.splice(replace?index:after,replace?1:0,...items)
+  opts.onInserted?.()
   return true
 }
 function putBlock(p,b,next,opts: any = {}){
@@ -303,11 +327,24 @@ function putBlock(p,b,next,opts: any = {}){
   return next
 }
 const chartTypeNames={bar:['条形图','Horizontal bar'],column:['柱状图','Vertical bar'],line:['折线图','Line chart'],donut:['环形图','Donut chart']}
+// Search and insertion share the same chart aliases.
+const chartTerms={
+  bar:['条形图','长条图','横条图','tiaoxingtu','changtiaotu','hengtiaotu','barchart','horizontalbar'],
+  column:['柱状图','zhuzhuangtu','zzt','columnchart','verticalbar'],
+  line:['折线图','曲线图','zhexiantu','quxiantu','zxt','linechart'],
+  donut:['环形图','饼图','圆饼图','huanxingtu','bingtu','yuanbingtu','hxt','donutchart','piechart'],
+}
 export function chartTypeForQuery(q: any = ''): 'bar'|'column'|'line'|'donut'{
-  const s=String(q||'').toLowerCase().trim()
-  if(s.includes('折线')||s.includes('曲线')||/\bline\b/.test(s))return 'line'
-  if(s.includes('环形')||s.includes('饼')||/\b(donut|pie)\b/.test(s))return 'donut'
-  if(s.includes('条形')||s.includes('横')||/\bbar\b/.test(s))return 'bar'
+  const raw=String(q||'').normalize('NFKC').toLowerCase().trim()
+  const s=commandQuery(raw)
+  if(s.length>=2&&!'chart'.startsWith(s)){
+    for(const kind of Object.keys(chartTerms) as (keyof typeof chartTerms)[]){
+      if(chartTerms[kind].some(term=>term.startsWith(s)))return kind
+    }
+  }
+  if(s.includes('折线')||s.includes('曲线')||/\bline\b/.test(raw))return 'line'
+  if(s.includes('环形')||s.includes('饼')||/\b(donut|pie)\b/.test(raw))return 'donut'
+  if(s.includes('条形')||s.includes('横')||/\bbar\b/.test(raw))return 'bar'
   return 'column'
 }
 function chartCategoryColumn(){
@@ -410,7 +447,7 @@ function insertKind(p,b,type,opts: any = {}){
 }
 type SlashChoice={
   id:string,icon:string,zh:string,en:string,aliases:string,group:string,
-  shortcut?:string,run?:()=>void
+  shortcut?:string,run?:(onInserted:()=>void)=>void
 }
 const slashShortcuts={h1:'#',h2:'##',h3:'###',todo:'[]',bullet:'-',number:'1.',toggle:'>',quote:'"',callout:'!',divider:'---',code:'```'}
 const slashNames={h1:'标题 1',h2:'标题 2',h3:'标题 3',page:'页面'}
@@ -424,10 +461,71 @@ const builtins:SlashChoice[]=Object.entries(blockTypes).map(([id,[icon,zh,en,hin
   return {id,icon:id==='page'?'page':icon,zh:slashNames[id]||zh,en,aliases:[zh,hint,other].join(' '),group,shortcut:slashShortcuts[id]}
 })
 const commandTerm=(text:string)=>text.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,'')
+// Fold just the characters used by command names. Editor content stays untouched.
+const commandChars:Record<string,string>={
+  標:'标',題:'题',級:'级',碼:'码',辦:'办',無:'无',摺:'折',疊:'叠',註:'注',簡:'简',單:'单',
+  數:'数',據:'据',庫:'库',資:'资',關:'关',聯:'联',圖:'图',條:'条',線:'线',環:'环',餅:'饼',
+  狀:'状',長:'长',橫:'横',圓:'圆',視:'视',頻:'频',訊:'讯',書:'书',籤:'签',簽:'签',網:'网',
+  連:'连',結:'结',鏈:'链',錄:'录',兩:'两',欄:'栏',頁:'页',時:'时',間:'间',畫:'画',曆:'历',
+  會:'会',議:'议',總:'总',寫:'写',區:'区',塊:'块',員:'员',記:'记',內:'内',學:'学',話:'话',
+}
+function commandQuery(text:string){
+  return commandTerm(text).normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/[\u3400-\u9fff]/g,ch=>commandChars[ch]||ch)
+}
+// Prefix-only readings let a slash menu stay open while the word is typed.
+// Keys refer to existing choices, including any permitted team-only actions.
+const commandPrefixes:Record<string,string[]>={
+  text:['wenben','wb','duanluo','dl','plainparagraph'],
+  h1:['biaoti1','bt1','yijibiaoti','yjbt','dabiaoti'],
+  h2:['biaoti2','bt2','erjibiaoti','ejbt','zhongbiaoti'],
+  h3:['biaoti3','bt3','sanjibiaoti','sjbt','xiaobiaoti'],
+  page:['yemian','ym','ziyemian','zym'],todo:['daibanliebiao','db','renwu','todolist'],
+  bullet:['wuxuliebiao','wxlb'],number:['youxuliebiao','yxlb'],
+  toggle:['zhedieliebiao','zd'],quote:['yinyong','yy'],callout:['biaozhu','bz'],
+  divider:['fengexian','fgx'],table:['biaoge','bg','jiandanbiaoge','jdbg'],
+  database:['资料库','shujuku','sjk','ziliaoku','zlk'],linked:['guanlianshujuku','gl','linkeddatabase'],
+  board:['kanban','kb'],gallery:['hualang','hl'],list:['liebiao','lb'],
+  calendar:['rili','rl'],timeline:['shijianxian','sjx'],form:['biaodan','bd'],
+  chart:['tubiao','tb',...Object.values(chartTerms).flat()],
+  image:['tupian','tp'],video:['影片','视讯','shipin','sp','yingpian'],audio:['音讯','yinpin','yp'],
+  file:['wenjian','wj','fujian'],bookmark:['shuqian','sq','wangyeshuqian'],
+  code:['程式码','daima','dm','chengshima'],link:['连结','lianjie','lj'],toc:['mulu','ml'],
+  columns:['fenlan','fl','lianglan','ll'],columns3:['fenlan','fl','sanlan','sl'],
+  date:['riqi','rq','jintian','jt'],equation:['gongshi','gs','hangneigongshi'],
+  ai:['xiezuo','xz'],summarize:['zongjie','zj','zhaiyao','zy'],meeting:['huiyi','hy','suji'],
+  todos:['tiqudaiban'],block:['zidingyi'],agent:['daili','zhushou'],build:['jianku'],
+}
 const recentCommands:string[]=[] // Only command names, scoped to this tab.
+// Undo can replace the page and block objects. Remember only their IDs.
+const literalSlashes=new Set<string>()
+const slashKey=(p,b)=>p.id+'\0'+b.id
+function markLiteralSlash(p,b){
+  const key=slashKey(p,b)
+  literalSlashes.delete(key)
+  if(literalSlashes.size>=512)literalSlashes.delete(literalSlashes.values().next().value)
+  literalSlashes.add(key)
+}
+function isLiteralSlash(e,p,b,text){
+  if(!literalSlashes.size)return false
+  const key=slashKey(p,b)
+  if(!literalSlashes.has(key))return false
+  // Backspacing a query to "/" retains the literal. Replacing the whole
+  // selection with a fresh slash starts another command.
+  const fresh=text.length===1&&e.data===text&&(e.type==='compositionend'||e.inputType?.startsWith('insert'))
+  if(/^[/／]/.test(text)&&!fresh)return true
+  literalSlashes.delete(key)
+  return false
+}
+function rememberCommand(id:string){
+  const at=recentCommands.indexOf(id)
+  if(at>=0)recentCommands.splice(at,1)
+  recentCommands.unshift(id)
+  recentCommands.length=Math.min(recentCommands.length,4)
+}
 export function slashChoices(filter:string,extras:SlashChoice[]=[],allowPage=true,recent:string[]=[]){
   const choices=[...builtins,...extras].filter(c=>allowPage||c.id!=='page')
-  const q=commandTerm(filter)
+  const q=commandQuery(filter)
   if(q){
     const rank=(c:SlashChoice)=>{
       if(q==='ai')return c.group==='ai'?(c.id==='ai'?0:1):4
@@ -435,7 +533,10 @@ export function slashChoices(filter:string,extras:SlashChoice[]=[],allowPage=tru
       if(names.includes(q))return 0
       if(names.some(name=>name.startsWith(q)))return 1
       if(names.some(name=>name.includes(q)))return 2
-      return commandTerm(c.aliases).includes(q)?3:4
+      // Spaces separate independent aliases. Never match the end of one
+      // alias plus the beginning of the next (e.g. "donut pie" matching "tp").
+      if(c.aliases.split(/\s+/).some(word=>commandTerm(word).includes(q)))return 3
+      return commandPrefixes[c.id]?.some(word=>word.startsWith(q))?3:4
     }
     const rows=choices.map(c=>({c,rank:rank(c)})).filter(row=>row.rank<4)
       .sort((a,b)=>a.rank-b.rank).map(row=>row.c)
@@ -533,18 +634,28 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
     dismiss()
     if(!target.isConnected||!blockEditable(p,b)||leftQuery())return
     if(fromTyping&&(!/^[\/／]/.test(target.textContent)||target.textContent.slice(1)!==query))return
-    const at=recentCommands.indexOf(c.id)
-    if(at>=0)recentCommands.splice(at,1)
-    recentCommands.unshift(c.id)
-    recentCommands.length=Math.min(recentCommands.length,4)
-    if(c.run)return c.run()
-    const opts:any={replace:fromTyping,below:!fromTyping&&!!plain(b.html)}
+    if(fromTyping)markLiteralSlash(p,b)
+    // A picker can be cancelled or its source can become stale. Only a
+    // successful insertion should displace one of the four recent choices.
+    const onInserted=()=>{
+      if(fromTyping)literalSlashes.delete(slashKey(p,b))
+      rememberCommand(c.id)
+    }
+    if(c.run)return c.run(onInserted)
+    const opts:any={replace:fromTyping,below:!fromTyping&&!!plain(b.html),onInserted}
     if(fromTyping)opts.source={type:b.type,html:b.html}
     if(c.id==='chart')opts.chart=chartTypeForQuery(query)
     insertKind(p,b,c.id,opts)
   }
   function populate(groups){
     const nodes=document.createDocumentFragment()
+    // The current block format supports one level of columns. State the
+    // destination before the user chooses a layout inside a tree or grid.
+    const destination=groups.some(g=>g.rows.some(c=>c.id==='columns'||c.id==='columns3'))
+      ?columnPlacement(p.blocks,b):null
+    const locationHint=!destination?'':destination.kind==='columns'
+      ?L('在当前分栏下方','Below these columns')
+      :destination.kind==='tree'?L('在整组内容下方','Below this group'):L('在当前块下方','Below this block')
     buttons=[]
     active=null
     field.removeAttribute('aria-activedescendant')
@@ -556,9 +667,15 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
         const name=c.id==='meeting'&&group==='suggestions'?L('速记员','Meeting notes'):L(c.zh,c.en)
         const glyph=icon(c.icon,18)
         glyph.classList.add('block-type-icon')
-        const choice=item(glyph,name,(_e,node)=>execute(c,node),c.shortcut?span('slash-key',c.shortcut):null,'slash-item keep')
+        const where=locationHint&&(c.id==='columns'||c.id==='columns3')?span('slash-location truncate',locationHint):null
+        const suffix=where||(c.shortcut?span('slash-key',c.shortcut):null)
+        const choice=item(glyph,name,(_e,node)=>execute(c,node),suffix,'slash-item keep')
         choice.dataset.command=c.id
         choice.id='block-choice-'+buttons.length
+        if(where){
+          where.id=choice.id+'-destination'
+          choice.setAttribute('aria-describedby',where.id)
+        }
         choice.setAttribute('role','option')
         choice.setAttribute('aria-selected','false')
         choice.tabIndex=-1
@@ -621,7 +738,8 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
   populate(initial)
   box=pop(target,nodes,{sheet:!fromTyping,cls:'slash-menu',width:326,focus:lookup,arrows:false,
     vertical:true,minVertical:fromTyping?126:170,anchorRect:fromTyping?()=>slashAnchor(target):undefined,
-    close:()=>{
+    close:reason=>{
+      if(reason==='escape'&&(fromTyping||/^[\/／]/.test(plain(b.html))))markLiteralSlash(p,b)
       document.removeEventListener('focusin',checkFocus,true)
       document.removeEventListener('selectionchange',checkSelection)
       sizeWatch?.disconnect()
@@ -711,7 +829,7 @@ function editInput(e,p,b,el){
   if(e.isComposing||b.type==='code'||e.type==='compositionend'&&el!==document.activeElement)return
   if(S.team?.onText(p,b,el))return
   const text=el.textContent||'',at=offsetOf(el)
-  if(at===text.length&&/^[/／][^/／\n]{0,25}$/.test(text)){
+  if(!isLiteralSlash(e,p,b,text)&&at===text.length&&/^[/／][^/／\n]{0,25}$/.test(text)){
     slashMenu(p,b,el,text.slice(1),true)
     return
   }
