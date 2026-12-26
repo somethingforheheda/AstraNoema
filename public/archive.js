@@ -101,17 +101,40 @@ async function readZip(file) {
   return validatePaths(files);
 }
 async function checksum(blob, signal) {
+  stopIfCancelled(signal);
   const reader = blob.stream().getReader();
+  const cancel = () => {
+    void reader.cancel().catch(() => {
+    });
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   let crc = 4294967295;
   try {
     while (true) {
       stopIfCancelled(signal);
       const { done, value } = await reader.read();
+      stopIfCancelled(signal);
       if (done) return (crc ^ 4294967295) >>> 0;
       crc = update(crc, value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
+  }
+}
+async function entryBlob(entry, signal) {
+  stopIfCancelled(signal);
+  if (typeof entry.data !== "function") return entry.data instanceof Blob ? entry.data : new Blob([entry.data]);
+  if (!signal) return entry.data();
+  let cancel;
+  const cancelled = new Promise((_, reject) => {
+    cancel = () => reject(new DOMException("\u5DF2\u53D6\u6D88", "AbortError"));
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+  try {
+    return await Promise.race([entry.data(signal), cancelled]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
   }
 }
 async function writeZip(entries, progress, signal) {
@@ -128,9 +151,10 @@ async function writeZip(entries, progress, signal) {
     ensure(name.length < 65535 && !seen.has(path), "\u91CD\u590D\u6216\u65E0\u6548\u7684\u6587\u4EF6\u540D " + path);
     seen.add(path);
     progress?.(i, entries.length, path);
-    const blob = typeof entry.data === "function" ? await entry.data() : entry.data instanceof Blob ? entry.data : new Blob([entry.data]);
+    const blob = await entryBlob(entry, signal);
     ensure(blob instanceof Blob && offset + 30 + name.length + blob.size < limit, large);
     const crc = await checksum(blob, signal);
+    stopIfCancelled(signal);
     const local = new DataView(new ArrayBuffer(30)), record = new DataView(new ArrayBuffer(46));
     local.setUint32(0, 67324752, true);
     local.setUint16(4, 20, true);

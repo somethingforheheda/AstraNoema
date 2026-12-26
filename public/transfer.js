@@ -2,7 +2,7 @@
 import {S, title, change, replaceWorkspace, exportAll, flush, pageURL} from './state.js'
 import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, parseDelimited, delimited, inferType, parseCell, setCell, query, trashed, safeURL, pages} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
-import {h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, confirmAction, promptText, pickFiles, toast, L, download, fail, grow, copyText, sizeText} from './ui.js'
+import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptText, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
 import {uniqueName, typeName} from './properties.js'
 import {readZip, writeZip, directoryFiles} from './archive.js'
 import {prepareMigration, saveMigration, exportEntries} from './migration.js'
@@ -74,7 +74,8 @@ function contextFor(b) {
   return { db, v, b, cols: visibleCols(db, v), rows: query(S.doc, db, v) };
 }
 function toMarkdown(p, options = {}) {
-  const out = ["# " + title(p), ""];
+  const out = ["# " + title(p)];
+  if (!options.archive) out.push("");
   const doc = options.doc || S.doc;
   if (p.db && !options.relativePage) for (const c of doc.dbs[p.db]?.columns.slice(1) || []) out.push("- **" + c.name + "** " + display(doc, p, c));
   let n = 0;
@@ -144,9 +145,13 @@ function toMarkdown(p, options = {}) {
         raw = "- " + txt;
         break;
     }
+    if (options.archive && b.type !== "code" && b.type !== "table") {
+      const prefix = b.type === "quote" || b.type === "callout" ? "> " : "";
+      raw = raw.replaceAll("\n", "\n" + pad + prefix);
+    }
     out.push(pad + raw);
   }
-  return out.join("\n");
+  return out.join(options.archive ? "\n\n" : "\n");
 }
 function collectSubpages(root, seen = /* @__PURE__ */ new Set()) {
   const out = [];
@@ -379,31 +384,78 @@ function exportMenu(p) {
 }
 async function importBackup(file) {
   try {
-    if (S.team && !S.team.info.canCreate) throw Error("\u9700\u8981\u6210\u5458\u6743\u9650\u624D\u80FD\u5BFC\u5165\u5DE5\u4F5C\u533A");
+    let check = function(transferring = false) {
+      current();
+      if (hasFiles && team && !team.info.upload) throw Error("\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
+      if (!team && (original !== S.doc || rev !== S.rev || serial !== S.editSerial)) throw changed();
+      if (S.status !== "saved" || S.disconnected || S.uploads > (transferring ? 1 : 0))
+        throw Error(L("\u8BF7\u7B49\u5F85\u5F53\u524D\u4FEE\u6539\u548C\u9644\u4EF6\u4FDD\u5B58\u5B8C\u6BD5\u3002", "Wait for pending changes and uploads to finish."));
+    };
+    const store = S.store, team = S.team, actor = team?.info.user.id, workspaceId = team?.info.workspace?.id;
+    const changed = () => Error(L("\u5DE5\u4F5C\u533A\u6216\u5185\u5BB9\u5DF2\u66F4\u6539\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5907\u4EFD\u3002", "The workspace or its contents changed. Select the backup again."));
+    const current = () => {
+      if (S.store !== store || S.team !== team || team?.ended || actor !== team?.info.user.id || workspaceId !== team?.info.workspace?.id) throw changed();
+      if (team && (team.public || !team.info.canCreate)) throw Error("\u9700\u8981\u6210\u5458\u6743\u9650\u624D\u80FD\u5BFC\u5165\u5DE5\u4F5C\u533A");
+    };
+    current();
     await flush();
-    const doc = await S.store.importBackup(file, (i, n) => toast(L("\u5BFC\u5165\u9644\u4EF6 ", "Importing files ") + (i + 1) + " / " + n));
-    const count = Object.values(doc.pages).filter((x) => !x.db && !x.trash).length;
-    if (S.team) return confirmAction(
-      "\u5C06\u5907\u4EFD\u5BFC\u5165\u4E2A\u4EBA\u7A7A\u95F4\uFF1F",
-      "\u5C06\u65B0\u589E " + count + " \u4E2A\u9875\u9762\u548C " + Object.keys(doc.dbs).length + " \u4E2A\u6570\u636E\u5E93\u3002\u539F\u6709\u7B14\u8BB0\u4FDD\u6301\u4E0D\u53D8\u3002\u4EBA\u5458\u548C\u5171\u4EAB\u6743\u9650\u9700\u5728\u5BFC\u5165\u540E\u91CD\u65B0\u6307\u5B9A\u3002",
-      () => S.team.importCopy(doc).catch(fail),
-      "\u5BFC\u5165\u526F\u672C"
+    current();
+    const original = S.doc, rev = S.rev, serial = S.editSerial;
+    let hasFiles = false;
+    check();
+    const plan = await store.prepareBackup(file);
+    hasFiles = !!plan.files.length;
+    check();
+    if ($("#dialog .modal")) return;
+    const copy = team?.prepareImportCopy(plan.doc);
+    if (copy) plan.doc = copy.doc;
+    const docs = Object.values(plan.doc.pages);
+    const records = docs.filter((p) => p.db).length, count = docs.length - records, tables = Object.keys(plan.doc.dbs).length;
+    const amount = sizeText(plan.mediaBytes);
+    const summary = L(
+      count + " \u4E2A\u9875\u9762\u3001" + tables + " \u4E2A\u6570\u636E\u5E93\u3001" + records + " \u6761\u8BB0\u5F55\u3001" + plan.files.length + " \u4E2A\u9644\u4EF6\uFF08" + amount + "\uFF09",
+      count + " pages, " + tables + " databases, " + records + " records, " + plan.files.length + " attachments (" + amount + ")"
     );
-    confirmAction(
-      L("\u7528\u5907\u4EFD\u66FF\u6362\u6B64\u5DE5\u4F5C\u533A\uFF1F", "Replace this workspace?"),
+    const heading = team ? "\u5C06\u5907\u4EFD\u5BFC\u5165\u4E2A\u4EBA\u7A7A\u95F4\uFF1F" : L("\u7528\u5907\u4EFD\u66FF\u6362\u6B64\u5DE5\u4F5C\u533A\uFF1F", "Replace this workspace?");
+    const restore = async () => {
+      check();
+      const write = async (signal, update) => {
+        const guard = () => check(true);
+        guard();
+        if (!team && await store.revision(signal) !== rev) throw changed();
+        const doc2 = await store.saveBackup(plan, update, signal, guard);
+        if (!team && plan.files.length && await store.revision(signal) !== rev) throw changed();
+        if (signal.aborted) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
+        return doc2;
+      };
+      const doc = await transferTask(L("\u6B63\u5728\u5BFC\u5165\u5907\u4EFD", "Importing backup"), write);
+      check();
+      if (copy) return copy.save();
+      replaceWorkspace(doc, L("\u5BFC\u5165\u5907\u4EFD", "Imported backup"));
+      const restored = S.doc;
+      await flush();
+      if (S.store !== store || restored === original || S.doc !== restored || S.status !== "saved" || S.rev <= rev)
+        throw Error(L("\u672A\u786E\u8BA4\u5907\u4EFD\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001\u3002", "Could not confirm the restore. Check the save status."));
+      const target = restored.pages[doc.home] || pages(restored, false)[0];
+      if (target) S.navigate(target);
+    };
+    const submit = btn(null, team ? "\u5BFC\u5165\u526F\u672C" : L("\u66FF\u6362", "Replace"), () => {
+      if ($("#dialog .modal") !== dialog || submit.disabled) return;
+      submit.disabled = true;
+      closeModal();
+      void restore().catch(fail);
+    }, team ? "btn primary" : "btn danger-fill");
+    const dialog = modal([
+      modalHead(heading),
       div(
-        "stack",
-        span("", L("\u5907\u4EFD\u5305\u542B ", "Backup contains ") + count + L(" \u4E2A\u9875\u9762\uFF0C", " pages, ") + Object.keys(doc.dbs).length + L(" \u4E2A\u6570\u636E\u5E93\u3002", " databases.")),
-        note(L("\u5F53\u524D\u5185\u5BB9\u4F1A\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u5386\u53F2\u7248\u672C\u4E2D\u3002\u4E5F\u53EF\u4EE5\u5148\u4E0B\u8F7D\u4E00\u4EFD\u5907\u4EFD\u3002", "The current workspace is kept in version history. You may also download it first.")),
-        btn("download", L("\u4E0B\u8F7D\u5F53\u524D\u5907\u4EFD", "Download current backup"), () => exportAll().catch(fail), "btn border")
+        "modal-body stack",
+        div("", summary),
+        note(team ? "\u539F\u6709\u7B14\u8BB0\u4FDD\u6301\u4E0D\u53D8\u3002\u4EBA\u5458\u548C\u5171\u4EAB\u6743\u9650\u9700\u5728\u5BFC\u5165\u540E\u91CD\u65B0\u6307\u5B9A\u3002" : L("\u5F53\u524D\u5185\u5BB9\u4F1A\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u5386\u53F2\u7248\u672C\u4E2D\u3002\u4E5F\u53EF\u4EE5\u5148\u4E0B\u8F7D\u4E00\u4EFD\u5907\u4EFD\u3002", "The current workspace is kept in version history. You may also download it first.")),
+        plan.files.length ? note(L("\u786E\u8BA4\u540E\u5F00\u59CB\u5199\u5165\u9644\u4EF6\u3002\u4E2D\u9014\u53D6\u6D88\u4F1A\u4FDD\u7559\u5DF2\u5199\u5165\u7684\u9644\u4EF6\u3002", "Files are written after confirmation. Cancelling keeps files already saved.")) : null,
+        !team ? btn("download", L("\u4E0B\u8F7D\u5F53\u524D\u5907\u4EFD", "Download current backup"), () => exportAll().catch(fail), "btn border") : null
       ),
-      () => {
-        replaceWorkspace(doc, L("\u5BFC\u5165\u5907\u4EFD", "Imported backup"));
-        S.navigate(S.doc.pages[doc.home] || Object.values(doc.pages).find((p) => !p.trash && !p.db));
-      },
-      L("\u66FF\u6362", "Replace"),
-      true
-    );
+      div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), submit)
+    ], { width: 430, title: heading, focus: false });
   } catch (e) {
     fail(e);
   }
@@ -486,51 +538,73 @@ async function chooseCSV(ctx) {
     fail(e);
   }
 }
+function importTarget() {
+  const team = S.team, store = S.store, actor = team?.info.user.id, workspace2 = team?.info.workspace?.id;
+  const check = () => {
+    if (store !== S.store || team !== S.team || team?.ended || team?.info.user.id !== actor || team?.info.workspace?.id !== workspace2)
+      throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
+    if (team?.public) throw Error(L("\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u65B0\u5EFA\u9875\u9762\u6743\u9650", "You do not have permission to create pages"));
+    if (S.team && !S.team.canNew(null)) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
+  };
+  check();
+  return check;
+}
 async function filesToNotes(files) {
-  if (S.team && !S.team.canNew(null)) return toast(L("\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u65B0\u5EFA\u9875\u9762\u6743\u9650", "You do not have permission to create pages"));
-  const data = await Promise.all(files.map(async (file) => [file, await file.text()]));
-  let next;
+  const check = importTarget();
+  const notes = await Promise.all(files.map(async (file) => {
+    const parsed = parseImportedNote(await file.text(), file.name);
+    const p = newPage(parsed.title, null, { full: !!pref.defaultFull, small: !!pref.defaultSmall });
+    p.blocks = parseMarkdown(parsed.body);
+    if (!p.blocks.length) p.blocks = [block()];
+    return p;
+  }));
+  if (!notes.length) return;
+  check();
   change(L("\u5BFC\u5165\u7B14\u8BB0", "Import notes"), () => {
-    for (const [file, text] of data) {
-      const parsed = parseImportedNote(text, file.name);
-      const p = newPage(parsed.title, null, { full: S.doc.pref.defaultFull, small: S.doc.pref.defaultSmall });
-      p.blocks = parseMarkdown(parsed.body);
-      if (!p.blocks.length) p.blocks = [block()];
-      S.doc.pages[p.id] = p;
-      next ??= p;
-    }
+    for (const p of notes) S.doc.pages[p.id] = p;
+    if (!S.doc.home) S.doc.home = notes[0].id;
   }, false, null);
-  if (next) S.navigate(next);
+  S.navigate(notes[0]);
+  await flush();
 }
 async function transferTask(caption, run) {
   const controller = new AbortController(), progress = h("progress", { class: "transfer-meter", max: 1, value: 0 });
   const count = span("meta", ""), current = span("truncate grow", "");
+  let active = true;
+  const abort = () => {
+    if (active) controller.abort();
+  };
   const cancel = btn(null, L("\u53D6\u6D88", "Cancel"), () => {
-    controller.abort();
+    abort();
     cancel.disabled = true;
   }, "btn border");
   const dlg = modal([
     div("modal-head", h("h2", "", caption)),
     div("modal-body stack", div("row", current, count), progress),
     div("modal-foot", cancel)
-  ], { width: 440, title: caption, strict: true, cls: "strict", focus: false });
+  ], { width: 440, title: caption, strict: true, cls: "strict", focus: false, close: abort });
   const update = (i, total, name, ratio = 0) => {
     progress.value = (i + ratio) / Math.max(total, 1);
     count.textContent = i + 1 + " / " + total;
     current.textContent = name;
   };
   S.uploads = (S.uploads || 0) + 1;
+  window.addEventListener("bl:end", abort);
   try {
-    return await run(controller.signal, update);
+    const result = await run(controller.signal, update);
+    if (controller.signal.aborted) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
+    return result;
   } finally {
+    active = false;
+    window.removeEventListener("bl:end", abort);
     S.uploads--;
-    if (dlg.isConnected) closeModal();
+    if ($("#dialog .modal") === dlg) closeModal();
   }
 }
 async function exportReadable() {
   try {
     const doc = clone(S.doc);
-    const entries = exportEntries(doc, pages(doc), toMarkdown, display, delimited, (id) => S.store.blob(id));
+    const entries = exportEntries(doc, pages(doc), toMarkdown, display, delimited, (id, signal) => S.store.blob(id, signal));
     if (!entries.length) return toast(L("\u6CA1\u6709\u53EF\u5BFC\u51FA\u7684\u9875\u9762", "No pages to export"));
     const zip = await transferTask(
       L("\u6B63\u5728\u6253\u5305 Markdown \u548C\u9644\u4EF6", "Exporting Markdown & attachments"),
@@ -545,28 +619,32 @@ async function exportReadable() {
 async function importExported(folder = false, presetFiles = null) {
   closeModal();
   try {
-    if (S.team && !S.team.canNew(null)) throw Error(L("\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u65B0\u5EFA\u9875\u9762\u6743\u9650", "You do not have permission to create pages"));
+    const check = importTarget();
     const chosen = presetFiles || await pickFiles(folder ? "" : ".zip", folder, folder);
     if (!chosen.length) return;
+    check();
     const label2 = folder ? chosen[0].webkitRelativePath.split("/")[0] : chosen[0].name.replace(/\.zip$/i, "");
     const plan = await transferTask(L("\u6B63\u5728\u8BFB\u53D6\u7B14\u8BB0\u548C\u8868\u683C", "Reading notes and tables"), async (signal, update) => {
       const src = folder ? directoryFiles(chosen) : await readZip(chosen[0]);
       return prepareMigration(src, label2, parseMarkdown, signal, (i, total, name2) => update(i - 1, total, name2, 1));
     });
+    check();
     const name = input(plan.root.title, L("\u5BFC\u5165\u9875\u9762\u540D\u79F0", "Import page title"));
     const max = S.store.config.maxDocument;
     if (max && new Blob([JSON.stringify(S.doc), JSON.stringify(plan.doc)]).size > max - 1024) {
       throw Error(L("\u6587\u5B57\u548C\u8868\u683C\u8D85\u8FC7\u5F53\u524D\u5DE5\u4F5C\u533A\u5BB9\u91CF\uFF0C\u8BF7\u62C6\u6210\u51E0\u6B21\u5BFC\u5165\u6216\u8C03\u6574\u5143\u6570\u636E\u4E0A\u9650\u3002", "The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection."));
     }
     const save = async () => {
+      if ($("#dialog .modal") !== dialog) return;
       closeModal();
       try {
+        check();
         plan.root.title = name.value.trim() || plan.root.title;
         if (plan.media.length) await transferTask(
           L("\u5BFC\u5165\u5F15\u7528\u7684\u9644\u4EF6", "Importing referenced files"),
           (signal, update) => saveMigration(plan, S.store, signal, update)
         );
-        if (S.team && !S.team.canNew(null)) throw Error(L("\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u65B0\u5EFA\u9875\u9762\u6743\u9650", "You do not have permission to create pages"));
+        check();
         if (S.status === "conflict") throw Error(L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
         change(L("\u5BFC\u5165\u5DE5\u4F5C\u533A", "Import pages"), () => {
           Object.assign(S.doc.pages, plan.doc.pages);
@@ -575,6 +653,9 @@ async function importExported(folder = false, presetFiles = null) {
         }, false, null);
         S.navigate(plan.root);
         await flush();
+        check();
+        if (S.status !== "saved" || !S.base?.pages[plan.root.id])
+          throw Error(L("\u5C1A\u672A\u786E\u8BA4\u5BFC\u5165\uFF0C\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001", "Import not confirmed. Check your sync status."));
         toast(L("\u5DF2\u6DFB\u52A0\u5230\u65B0\u9875\u9762\uFF0C\u53EF\u64A4\u9500\u672C\u6B21\u5BFC\u5165", "Added as a new page. You can undo this import."));
       } catch (e) {
         fail(e);
@@ -586,7 +667,7 @@ async function importExported(folder = false, presetFiles = null) {
       [L("\u8BB0\u5F55", "Records"), plan.rows],
       [L("\u5F15\u7528\u7684\u9644\u4EF6", "Referenced files"), plan.media.length + " \xB7 " + sizeText(plan.mediaBytes)]
     ];
-    modal([
+    const dialog = modal([
       modalHead(L("\u5BFC\u5165\u4E3A\u65B0\u9875\u9762", "Import as new page")),
       div(
         "modal-body stack",
@@ -703,7 +784,7 @@ function importMenu() {
     note(L("\u5BFC\u5165\u4E3A\u65B0\u7684\u6570\u636E\u5E93\u3002", "Import as a new database.")),
     line(),
     item("archive", L("\u6062\u590D .ink \u5DE5\u4F5C\u533A\u5907\u4EFD", "Restore .ink backup"), () => choose(".ink", false, ([file]) => importBackup(file))),
-    note(L("\u6062\u590D\u5907\u4EFD\u4F1A\u66FF\u6362\u6574\u4E2A\u5DE5\u4F5C\u533A\uFF0C\u5BFC\u5165\u524D\u4F1A\u518D\u6B21\u786E\u8BA4\u3002", "Restore replaces the workspace after confirmation."))
+    note(S.team ? "\u5C06\u5907\u4EFD\u5BFC\u5165\u4E3A\u4E2A\u4EBA\u526F\u672C\uFF0C\u786E\u8BA4\u540E\u5F00\u59CB\u5199\u5165\u3002" : L("\u6062\u590D\u5907\u4EFD\u4F1A\u66FF\u6362\u6574\u4E2A\u5DE5\u4F5C\u533A\uFF0C\u5BFC\u5165\u524D\u4F1A\u518D\u6B21\u786E\u8BA4\u3002", "Restore replaces the workspace after confirmation."))
   )], { width: 440 });
 }
 async function importKind(kind) {

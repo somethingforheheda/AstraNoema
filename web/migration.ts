@@ -5,9 +5,13 @@ import {filePath} from './archive.js'
 const directory=path=>path.slice(0,Math.max(0,path.lastIndexOf('/')))
 const base=path=>path.split('/').at(-1)
 const stem=path=>path.replace(/\.[^./]+$/,'').replace(/([a-f0-9]{32})_all$/i,'$1')
-const displayName=name=>name.replace(/(?:\s+|^)[a-f0-9]{32}(?:_all)?$/i,'').trim()||name
+const displayName=name=>name.replace(/(?:\s+|^)(?:boundless-)?[a-f0-9]{32}(?:_all)?$/i,'').trim()||name
+// The unprefixed 32-digit suffix belongs to the existing Notion importer.
+const isBoundlessExport=path=>/\sboundless-[a-f0-9]{32}$/i.test(base(stem(path)))
+const markdownDepth=line=>Math.min(8,Math.floor(line.match(/^\s*/)[0].replace(/\t/g,'  ').length/2))
 const ext=path=>path.split('.').at(-1).toLowerCase()
 const mediaTypes={
+  txt:'text/plain',md:'text/markdown',markdown:'text/markdown',csv:'text/csv',tsv:'text/tab-separated-values',
   png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',avif:'image/avif',
   mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm',ogv:'video/ogg',
   m4a:'audio/mp4',mp3:'audio/mpeg',aac:'audio/aac',wav:'audio/wav',ogg:'audio/ogg',flac:'audio/flac',pdf:'application/pdf'
@@ -135,7 +139,30 @@ export async function prepareMigration(sources,title,parse,signal,notify){
   doc.home=root.id;doc.pages[root.id]=root
   const all=new Map<string, any>(sources.map(f=>[f.path,f]))
   const pages=new Map(),byStem=new Map(),dbs=new Map(),attachments=new Map()
-  const documents=sources.filter(f=>/\.(md|markdown|csv|tsv)$/i.test(f.path))
+  let layout={}
+  const assetNames=new Map<string, string>()
+  const manifest=sources.find(f=>['boundless-layout.json','inkstone-layout.json'].includes(base(f.path)))
+  if(manifest&&manifest.size<=4*1024*1024){
+    const data=JSON.parse(await (await manifest.read(signal)).text())
+    if(['boundless-layout-v1','inkstone-layout-v1'].includes(data?.format)){
+      layout=data.pages||{}
+      if(data.assets&&typeof data.assets==='object'&&!Array.isArray(data.assets)){
+        const manifestDir=directory(manifest.path)
+        for(const [k,v] of Object.entries<any>(data.assets)){
+          if(typeof v!=='string'||!/^assets\/[a-z0-9]{10,80}-[^/]+$/i.test(k))continue
+          const clean=v.normalize('NFC').trim()
+          if(!clean||clean==='.'||clean==='..'||/[/\\\u0000-\u001f]/.test(clean)||clean.length>255)continue
+          try{
+            const path=filePath(manifestDir?manifestDir+'/'+k:k)
+            if(all.has(path))assetNames.set(path,clean)
+          }catch{}
+        }
+      }
+    }
+  }
+  // A Markdown or CSV attachment is still a file. Only a matching archive
+  // entry may exclude it from the page and database importers.
+  const documents=sources.filter(f=>!assetNames.has(f.path)&&/\.(md|markdown|csv|tsv)$/i.test(f.path))
   const tables=documents.filter(f=>/\.(csv|tsv)$/i.test(f.path))
   const notes=documents.filter(f=>/\.m(?:arkdown|d)$/i.test(f.path))
   if(!documents.length)throw Error('找不到 Markdown 或 CSV 文件。请导出 Markdown & CSV，如有内层 ZIP 请先解压。')
@@ -144,12 +171,6 @@ export async function prepareMigration(sources,title,parse,signal,notify){
   // Notion may keep the 32-character identifier on files only. Never
   // guess between different documents that share a shortened folder name.
   const aliases=new Map(),views=new Map()
-  let layout={}
-  const manifest=sources.find(f=>['boundless-layout.json','inkstone-layout.json'].includes(base(f.path)))
-  if(manifest&&manifest.size<=4*1024*1024){
-    const data=JSON.parse(await (await manifest.read(signal)).text())
-    if(['boundless-layout-v1','inkstone-layout-v1'].includes(data?.format))layout=data.pages||{}
-  }
   const settings=path=>layout[notionId(path)]||{}
   for(const f of documents){
     const key=stem(f.path),short=folderName(f.path)
@@ -183,7 +204,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
     if(!src||paths.has(src.path)||!src.size)return null
     if(!attach)return src
     if(!attachments.has(src.path)){
-      const media={name:base(src.path),mime:mediaTypes[ext(src.path)]||'application/octet-stream',size:src.size}
+      const media={name:assetNames.get(src.path)||base(src.path),mime:mediaTypes[ext(src.path)]||'application/octet-stream',size:src.size}
       attachments.set(src.path,{src,media})
     }
     return attachments.get(src.path).media
@@ -242,6 +263,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
   const inlines=[]
   for(const {p,file,text} of bodies){
     ensureActive(signal)
+    const boundless=isBoundlessExport(file.path)
     const out=[],pending=[]
     let inCode=false,aside=null
     const flush=()=>{
@@ -249,12 +271,27 @@ export async function prepareMigration(sources,title,parse,signal,notify){
       while(pending.at(-1)==='')pending.pop()
       if(!pending.length)return
       const blocks=parse(pending.join('\n'))
+      // Our writer separates blocks with a blank line. Keep hard breaks
+      // within one paragraph or quotation, including empty quoted lines.
+      if(boundless&&blocks.length){
+        const first=blocks[0]
+        first.depth??=markdownDepth(pending[0])
+        if(blocks.length>1&&['text','quote'].includes(first.type)&&blocks.every(b=>b.type===first.type)){
+          first.html=blocks.map(b=>b.html).join('<br>')
+          blocks.length=1
+        }
+      }
       let lastLine=null
+      const rewriteMentions=(html: string)=>html.replace(/\[([^\]<]+)\]\(([^)<]+)\)/g,(full,label,link)=>{
+        const target=pages.get(resolveLink(file.path,link.replaceAll('&amp;','&')))
+        return target?'<a href="#/'+target.id+'" class="mention" data-ref="'+target.id+'">'+label+'</a>':full
+      })
       for(const b of blocks){
-        if(b.type!=='code'&&b.html)b.html=b.html.replace(/\[([^\]<]+)\]\(([^)<]+)\)/g,(full,label,link)=>{
-          const target=pages.get(resolveLink(file.path,link.replaceAll('&amp;','&')))
-          return target?'<a href="#/'+target.id+'" class="mention" data-ref="'+target.id+'">'+label+'</a>':full
-        })
+        if(b.type==='table'&&Array.isArray(b.cells)){
+          b.cells=b.cells.map(row=>row.map(cell=>typeof cell==='string'&&cell?rewriteMentions(cell):cell))
+        }else if(b.type!=='code'&&b.html){
+          b.html=rewriteMentions(b.html)
+        }
         if(p.notionLayout&&b.type==='text'&&b.html&&lastLine&&lastLine.depth===b.depth){
           lastLine.html+='<br>'+b.html
         }else{
@@ -279,6 +316,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
         }
         continue
       }
+      if(boundless&&line===''){flush();continue}
       const match=line.trim().match(/^(!?)\[([^\]]*)\]\((.+)\)$/)
       if(match&&!/^(https?:|mailto:|#)/i.test(match[3])){
         const [,image,caption,link]=match
@@ -298,13 +336,16 @@ export async function prepareMigration(sources,title,parse,signal,notify){
             continue
           }
           const owned=target.parent===p.id&&!target.db&&!out.some(b=>b.type==='page'&&b.page===target.id)
-          out.push(block(owned?'page':'link','',{page:target.id}));continue
+          out.push(block(owned?'page':'link','',{page:target.id}))
+          if(boundless)out.at(-1).depth=markdownDepth(line)
+          continue
         }
         const media=fileFor(file.path,link,true)
         if(media){
           flush()
           const kind=media.mime.split('/')[0]
           out.push(block(['image','video','audio'].includes(kind)?kind:'file','',{media,alt:caption,caption:caption!==media.name?caption:''}))
+          if(boundless)out.at(-1).depth=markdownDepth(line)
           continue
         }
         unresolved++
@@ -413,10 +454,10 @@ function suffix(id){
   // A hexadecimal suffix keeps names unique and can be recognized by the importer's title parser.
   let n=0n
   for(const ch of id)n=(n*131n+BigInt(ch.codePointAt(0)))&((1n<<128n)-1n)
-  return n.toString(16).padStart(32,'0')
+  return 'boundless-'+n.toString(16).padStart(32,'0')
 }
 export function exportEntries(doc,active,render,display,delimited,loadFile){
-  const ids=new Set(active.map(p=>p.id)),paths=new Map(),tables=new Map(),assets=new Map()
+  const ids=new Set(active.map(p=>p.id)),paths=new Map(),tables=new Map(),assets=new Map(),assetNames: Record<string, string>={}
   function tablePath(db){
     if(tables.has(db.id))return tables.get(db.id)
     const owner=doc.pages[db.page]
@@ -441,7 +482,10 @@ export function exportEntries(doc,active,render,display,delimited,loadFile){
     if(!assets.has(m.asset)){
       const extension=/\.([a-zA-Z0-9]{1,12})$/.exec(m.name||'')?.[0]||''
       const filename=safePart(extension?m.name.slice(0,-extension.length):m.name,'File')+extension
-      assets.set(m.asset,'assets/'+m.asset+'-'+filename)
+      const target='assets/'+m.asset+'-'+filename
+      assets.set(m.asset,target)
+      const raw=String(m.name||'').normalize('NFC').replace(/[/\\\u0000-\u001f]/g,'-').trim()
+      assetNames[target]=raw&&raw.length<=255?raw:filename
     }
     return relativePath(from,assets.get(m.asset))
   }
@@ -449,7 +493,7 @@ export function exportEntries(doc,active,render,display,delimited,loadFile){
   for(const p of active){
     if(p.database)continue
     const path=notePath(p)
-    const opts={doc,relativePage:ref=>ids.has(ref.id)?relativePath(path,notePath(ref)):'',
+    const opts={doc,archive:true,relativePage:ref=>ids.has(ref.id)?relativePath(path,notePath(ref)):'',
       media:m=>mediaPath(m,path),database:db=>db&&ids.has(db.page)?relativePath(path,tablePath(db)):''}
     let data=render(p,opts)
     if(p.cover?.asset)data+='\n\n![Cover]('+mediaPath(p.cover,path)+')'
@@ -467,6 +511,7 @@ export function exportEntries(doc,active,render,display,delimited,loadFile){
     }
     out.push({path,data:'\ufeff'+delimited(matrix,',',true)})
   }
-  for(const [id,path] of assets)out.push({path,data:()=>loadFile(id)})
+  for(const [id,path] of assets)out.push({path,data:signal=>loadFile(id,signal)})
+  if(assets.size)out.push({path:'boundless-layout.json',data:JSON.stringify({format:'boundless-layout-v1',pages:{},assets:assetNames})})
   return out
 }

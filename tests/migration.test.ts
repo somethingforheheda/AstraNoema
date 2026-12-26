@@ -120,6 +120,29 @@ const fixture=[
   {path:article,data:'# 阅读\n\n类型: 文章\n日期: 2026年2月1日\n\n第一行\n第二行'}
 ]
 const stage=async entries=>prepareMigration(await readZip(await writeZip(entries)),'外层',parse)
+test('workspace ZIP paths distinguish same-name notes from Notion while keeping visible titles and nested links',async()=>{
+  const source=workspace()
+  const parent=newPage('同名页面',null,{id:'c'.repeat(32)})
+  const child=newPage('同名页面',parent.id,{id:'d'.repeat(32)})
+  source.pages[parent.id]=parent
+  source.pages[child.id]=child
+  source.home=parent.id
+  const entries=exportEntries(source,pages(source),(p,opts)=>{
+    const body=p===parent?'段一\n\n段二\n\n  [同名页面]('+opts.relativePage(child)+')':'子页面正文'
+    return '# '+p.title+'\n\n'+body
+  },display,delimited,()=>null)
+  const {doc}=await stage([...entries,{path:index,data:'# 外部来源\n\n第一行\n第二行'}])
+  const notes=Object.values<any>(doc.pages).filter(p=>p.title==='同名页面')
+  assert.equal(notes.length,2)
+  assert.ok(notes.every(p=>!p.notionLayout))
+  const top=notes.find(p=>p.blocks[0].html==='段一')
+  assert.deepEqual(top.blocks.map(b=>b.html),['段一','段二',''])
+  assert.equal(top.blocks[2].depth,1)
+  assert.equal(doc.pages[top.blocks[2].page].parent,top.id)
+  const legacy=Object.values<any>(doc.pages).find(p=>p.title==='外部来源')
+  assert.equal(legacy.notionLayout,true)
+  assert.equal(legacy.blocks[0].html,'第一行<br>第二行')
+})
 test('Notion duplicate figure captions keep the original paragraph, not a second generated label',async()=>{
   const entries=[{path:index,data:'# 图集\n\n![案例图 1](a.webp)\n\n案例图 1\n\n![image.png](image%201.png)\n\n正文\n\n[视频](clip.mp4)\n\n视频'},
     ...['a.webp','image 1.png','clip.mp4'].map(path=>({path,data:'data'}))]
@@ -218,4 +241,89 @@ test('Iter 5: Chinese datetime/range CSV columns infer as date and subset export
   const csvEntry = full.find(e => e.path.endsWith('.csv'))
   assert.ok(csvEntry)
   assert.match(String(csvEntry.data), /Row 1/)
+})
+
+test('cancelling a workspace ZIP stops the pending attachment fetch and allows retry',async t=>{
+  const {NotebookStore}=await import('../public/storage.js')
+  const store=new NotebookStore()
+  store.private=true
+  const controller=new AbortController()
+  let open
+  const started=new Promise(resolve=>{open=resolve})
+  const loads=[]
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    loads.push(url)
+    if(loads.length===1){
+      open(init.signal)
+      if(!init.signal)throw Error('Expected a cancellation signal')
+      return new Promise((_,reject)=>init.signal.addEventListener('abort',
+        ()=>reject(new DOMException('Cancelled','AbortError')),{once:true}))
+    }
+    return new Response(binary)
+  })
+  const render=(_page,opts)=>opts.media({asset:'filekey000001',name:'sample.bin'})
+  const entries=exportEntries({pages:{},dbs:{}},[{id:'a',title:'Note'}],render,null,null,
+    (id,signal)=>store.blob(id,signal))
+  const run=writeZip(entries,null,controller.signal)
+  assert.equal(await started,controller.signal)
+  controller.abort()
+  await assert.rejects(run,{name:'AbortError'})
+  assert.equal(loads.length,1)
+  const exported=await readZip(await writeZip(entries))
+  assert.equal(loads.length,2)
+  const file=exported.find(x=>x.path.startsWith('assets/'))
+  assert.deepEqual(new Uint8Array(await (await file.read()).arrayBuffer()),binary)
+})
+
+test('ZIP cancellation during checksum releases the stream and skips subsequent entries',async()=>{
+  const ac=new AbortController()
+  let ready,cancelled=false,next=false
+  const started=new Promise(resolve=>{ready=resolve})
+  const slow=new Blob([binary])
+  slow.stream=()=>new ReadableStream({pull(){ready()},cancel(){cancelled=true}})
+  const zip=writeZip([{path:'first',data:slow},{path:'second',data:()=>{next=true;return slow}}],null,ac.signal)
+  await started
+  ac.abort()
+  await assert.rejects(zip,{name:'AbortError'})
+  assert.equal(cancelled,true)
+  assert.equal(next,false)
+})
+
+test('ZIP releases non-cancellable readers without waiting or fetching the next entry',async()=>{
+  const ac=new AbortController()
+  let finish,second=false
+  const first={path:'first',data:signal=>{
+    assert.equal(signal,ac.signal)
+    return new Promise(resolve=>{finish=resolve})
+  }}
+  const job=writeZip([first,{path:'second',data:()=>{second=true;return new Blob()}}],null,ac.signal)
+  ac.abort()
+  await assert.rejects(job,{name:'AbortError'})
+  finish(new Blob([binary]))
+  await Promise.resolve()
+  assert.equal(second,false)
+})
+
+test('a workspace ZIP keeps Markdown and CSV uploads separate from pages and tables',async()=>{
+  const doc=workspace()
+  const p=newPage('Documents')
+  doc.pages[p.id]=p
+  doc.home=p.id
+  const uploads=[
+    {name:'会议.md',asset:'asset0000001',text:'# This is an attachment'},
+    {name:'数据.csv',asset:'asset0000002',text:'name,amount\nsource,12'},
+    {name:'数据.csv',asset:'asset0000003',text:'name,amount\nother,53'},
+  ]
+  const render=(_p,opts)=>'# Documents\n\n'+uploads.map(file=>'['+file.name+']('+opts.media(file)+')').join('\n\n')
+  const entries=exportEntries(doc,[p],render,null,null,key=>new Blob([uploads.find(f=>f.asset===key).text]))
+  const sources=await readZip(await writeZip(entries))
+  const plan=await prepareMigration(sources,'Documents',parse)
+  assert.equal(plan.notes,1)
+  assert.equal(plan.tables,0)
+  assert.equal(plan.media.length,3)
+  assert.deepEqual(plan.media.map(x=>x.media.name),uploads.map(x=>x.name))
+  assert.deepEqual(await Promise.all(plan.media.map(async x=>(await x.src.read()).text())),uploads.map(x=>x.text))
+  // Without an application manifest, a folder called "assets" can itself hold notes.
+  const ordinary=await prepareMigration([{path:'assets/2025010101-会议.md',size:12,read:async()=>new Blob(['# Ordinary'])}],'External',parse)
+  assert.equal(ordinary.notes,1)
 })

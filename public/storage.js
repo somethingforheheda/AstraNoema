@@ -32,12 +32,28 @@ async function api(path, options = {}) {
   if (!res.ok) throw Error("\u8BFB\u53D6\u6216\u4FDD\u5B58\u5931\u8D25 (" + res.status + ")");
   return res.json();
 }
-async function putLocal(db, store, key, value) {
+function checkUpload(signal) {
+  if (signal?.aborted) throw new DOMException("\u4E0A\u4F20\u5DF2\u53D6\u6D88", "AbortError");
+}
+async function putLocal(db, store, key, value, signal) {
+  checkUpload(signal);
   const tx = db.transaction(store, "readwrite");
   const end = finished(tx);
-  if (value == null) tx.objectStore(store).delete(key);
-  else tx.objectStore(store).put(value, key);
-  return end;
+  const abort = () => {
+    try {
+      tx.abort();
+    } catch {
+    }
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    if (value == null) tx.objectStore(store).delete(key);
+    else tx.objectStore(store).put(value, key);
+    await end;
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    checkUpload(signal);
+  }
 }
 function postBlob(file, progress, signal, part = null) {
   return new Promise((resolve, reject) => {
@@ -356,18 +372,20 @@ class NotebookStore {
     if (this.private) asset = await upload(file, progress, signal, this.config.partBytes);
     else {
       asset = uid();
-      await putLocal(this.local, "assets", asset, file);
+      await putLocal(this.local, "assets", asset, file, signal);
       progress?.(1);
     }
     return { asset, name: file.name || "\u6587\u4EF6", mime: file.type || "application/octet-stream", size: file.size };
   }
-  async blob(key) {
+  async blob(key, signal) {
+    if (signal?.aborted) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
     if (!/^[a-z0-9]{10,80}$/i.test(key)) throw Error("\u9644\u4EF6\u7F16\u53F7\u65E0\u6548");
     let blob;
     if (this.private) {
-      const r = await fetch(prefix() + "/api/assets/" + key, { headers });
+      const r = await fetch(prefix() + "/api/assets/" + key, { headers, signal });
       if (r.ok) blob = await r.blob();
     } else blob = await this.readStore("assets", key);
+    if (signal?.aborted) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
     if (!blob) throw Error("\u627E\u4E0D\u5230\u9644\u4EF6");
     return blob;
   }
@@ -402,26 +420,52 @@ class NotebookStore {
     const header = "INKSTONE1\n" + String(meta.size).padStart(10, "0") + "\n";
     return new Blob([header, meta, ...parts], { type: "application/octet-stream" });
   }
-  async importBackup(file, progress) {
+  // Preparing a preview must never write a blob, even if the final entry is invalid.
+  async prepareBackup(file) {
     const header = await file.slice(0, 21).text();
     if (!/^INKSTONE1\n\d{10}\n$/.test(header)) throw Error("\u8BF7\u4F7F\u7528\u65E0\u754C\u7B14\u8BB0\u5BFC\u51FA\u7684 .ink \u5907\u4EFD");
     const len = Number(header.slice(10, 20));
     if (this.config.maxDocument && len > this.config.maxDocument + 2097152 || len > file.size - 21) throw Error("\u5907\u4EFD\u6587\u4EF6\u65E0\u6548\u6216\u8FC7\u5927");
     const { format, doc, media } = JSON.parse(await file.slice(21, 21 + len).text());
-    if (format !== "inkstone-v1" || !Array.isArray(media)) throw Error("\u5907\u4EFD\u683C\u5F0F\u65E0\u6548");
+    const map = (value) => value && typeof value === "object" && !Array.isArray(value);
+    if (format !== "inkstone-v1" || !Array.isArray(media) || !map(doc?.pages) || !map(doc?.dbs)) throw Error("\u5907\u4EFD\u683C\u5F0F\u65E0\u6548");
     validateDoc(doc);
+    if (this.config.maxDocument && new Blob([JSON.stringify(doc)]).size > this.config.maxDocument) throw Error("\u5907\u4EFD\u4E2D\u7684\u5DE5\u4F5C\u533A\u8D85\u8FC7\u5927\u5C0F\u9650\u5236");
     const refs = collectMedia(doc);
+    const files = [];
     let offset = len + 21;
-    if (new Set(media.map((x) => x.key)).size !== refs.size || media.some((x) => !refs.has(x.key) || !Number.isSafeInteger(x.size) || x.size < 1 || this.config.maxFile && x.size > this.config.maxFile) || offset + media.reduce((s, x) => s + x.size, 0) !== file.size) throw Error("\u9644\u4EF6\u5217\u8868\u4E0D\u5B8C\u6574");
-    for (let i = 0; i < media.length; i++) {
-      const item = media[i];
-      progress?.(i, media.length);
-      const data = new File([file.slice(offset, offset + item.size)], item.name || "\u9644\u4EF6", { type: item.mime });
-      const result = await this.upload(data);
-      for (const ref of refs.get(item.key)) ref.asset = result.asset;
+    for (const item of media) {
+      if (!item || !refs.delete(item.key) || !Number.isSafeInteger(item.size) || item.size < 1 || item.size > file.size - offset || this.config.maxFile && item.size > this.config.maxFile || item.name != null && typeof item.name !== "string" || item.mime != null && typeof item.mime !== "string") throw Error("\u9644\u4EF6\u5217\u8868\u65E0\u6548");
+      const data = new File([file.slice(offset, offset + item.size)], item.name || "\u9644\u4EF6", { type: item.mime || "" });
+      files.push({ key: item.key, file: data });
       offset += item.size;
     }
+    if (refs.size || offset !== file.size) throw Error("\u9644\u4EF6\u5217\u8868\u4E0D\u5B8C\u6574");
+    if (files.length && this.config.team && !this.config.upload) throw Error("\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
+    return { doc, files, mediaBytes: file.size - 21 - len };
+  }
+  async saveBackup(plan, progress, signal, check) {
+    const { doc, files } = plan;
+    const refs = collectMedia(doc), saved = /* @__PURE__ */ new Map();
+    const keys = new Set(files.map((entry) => entry.key));
+    for (const key of refs.keys()) if (!keys.has(key)) throw Error("\u9644\u4EF6\u5217\u8868\u4E0D\u5B8C\u6574");
+    for (const [i, { key, file }] of files.entries()) {
+      checkUpload(signal);
+      check?.();
+      progress?.(i, files.length, file.name, 0);
+      checkUpload(signal);
+      const result = await this.upload(file, (n) => progress?.(i, files.length, file.name, n), signal);
+      checkUpload(signal);
+      if (typeof result?.asset !== "string" || !result.asset) throw Error("\u9644\u4EF6\u672A\u4FDD\u5B58");
+      saved.set(key, result.asset);
+    }
+    checkUpload(signal);
+    check?.();
+    for (const [key, items] of refs) for (const item of items) item.asset = saved.get(key);
     return doc;
+  }
+  async importBackup(file, progress, signal) {
+    return this.saveBackup(await this.prepareBackup(file), progress, signal);
   }
 }
 function workspaceDelta(previous, doc) {

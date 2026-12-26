@@ -1,7 +1,7 @@
 import {S,title,change,replaceWorkspace,exportAll,flush,pageURL} from './state.js'
 import {workspaceName,clone,workspace,uid,col,createDB,block,newPage,row,types,readOnly,display,dayKey,visibleCols,parseDelimited,delimited,inferType,parseCell,setCell,query,trashed,safeURL,pages} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
-import {$,h,div,span,append,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,confirmAction,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText} from './ui.js'
+import {$,h,div,span,append,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,confirmAction,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
 import {uniqueName,typeName} from './properties.js'
 import {readZip,writeZip,directoryFiles} from './archive.js'
 import {prepareMigration,saveMigration,exportEntries} from './migration.js'
@@ -60,7 +60,8 @@ function contextFor(b){
   return {db,v,b,cols:visibleCols(db,v),rows:query(S.doc,db,v)}
 }
 export function toMarkdown(p,options: any = {}){
-  const out=['# '+title(p),'']
+  const out=['# '+title(p)]
+  if(!options.archive)out.push('')
   const doc=options.doc||S.doc
   if(p.db&&!options.relativePage)for(const c of doc.dbs[p.db]?.columns.slice(1)||[])out.push('- **'+c.name+'** '+display(doc,p,c))
   let n=0
@@ -97,9 +98,13 @@ export function toMarkdown(p,options: any = {}){
       case 'table':raw=mdTable(b.cells.map(r=>r.map(v=>md(v,options))));break
       case 'toggle':raw='- '+txt;break
     }
+    if(options.archive&&b.type!=='code'&&b.type!=='table'){
+      const prefix=b.type==='quote'||b.type==='callout'?'> ':''
+      raw=raw.replaceAll('\n','\n'+pad+prefix)
+    }
     out.push(pad+raw)
   }
-  return out.join('\n')
+  return out.join(options.archive?'\n\n':'\n')
 }
 function collectSubpages(root,seen=new Set()){
   const out=[]
@@ -300,18 +305,72 @@ function exportMenu(p){
 }
 async function importBackup(file){
   try{
-    if(S.team&&!S.team.info.canCreate)throw Error('需要成员权限才能导入工作区')
+    const store=S.store,team=S.team,actor=team?.info.user.id,workspaceId=team?.info.workspace?.id
+    const changed=()=>Error(L('工作区或内容已更改，请重新选择备份。','The workspace or its contents changed. Select the backup again.'))
+    const current=()=>{
+      if(S.store!==store||S.team!==team||team?.ended||actor!==team?.info.user.id||workspaceId!==team?.info.workspace?.id)throw changed()
+      if(team&&(team.public||!team.info.canCreate))throw Error('需要成员权限才能导入工作区')
+    }
+    current()
     await flush()
-    const doc=await S.store.importBackup(file,(i,n)=>toast(L('导入附件 ','Importing files ')+(i+1)+' / '+n))
-    const count=(Object.values(doc.pages) as any[]).filter(x=>!x.db&&!x.trash).length
-    if(S.team)return confirmAction('将备份导入个人空间？',
-      '将新增 '+count+' 个页面和 '+Object.keys(doc.dbs).length+' 个数据库。原有笔记保持不变。人员和共享权限需在导入后重新指定。',
-      ()=>S.team.importCopy(doc).catch(fail),'导入副本')
-    confirmAction(L('用备份替换此工作区？','Replace this workspace?'),
-      div('stack',span('',L('备份包含 ','Backup contains ')+count+L(' 个页面，',' pages, ')+Object.keys(doc.dbs).length+L(' 个数据库。',' databases.')),
-        note(L('当前内容会保留在工作区历史版本中。也可以先下载一份备份。','The current workspace is kept in version history. You may also download it first.')),
-        btn('download',L('下载当前备份','Download current backup'),()=>exportAll().catch(fail),'btn border')),
-      ()=>{replaceWorkspace(doc,L('导入备份','Imported backup'));S.navigate(S.doc.pages[doc.home]||(Object.values(doc.pages) as any[]).find(p=>!p.trash&&!p.db))},L('替换','Replace'),true)
+    current()
+    const original=S.doc,rev=S.rev,serial=S.editSerial
+    let hasFiles=false
+    function check(transferring=false){
+      current()
+      if(hasFiles&&team&&!team.info.upload)throw Error('此页面未开放附件上传')
+      if(!team&&(original!==S.doc||rev!==S.rev||serial!==S.editSerial))throw changed()
+      if(S.status!=='saved'||S.disconnected||S.uploads>(transferring?1:0))
+        throw Error(L('请等待当前修改和附件保存完毕。','Wait for pending changes and uploads to finish.'))
+    }
+    check()
+    const plan=await store.prepareBackup(file)
+    hasFiles=!!plan.files.length
+    check()
+    if($('#dialog .modal'))return
+    const copy=team?.prepareImportCopy(plan.doc)
+    if(copy)plan.doc=copy.doc
+    const docs=Object.values<any>(plan.doc.pages)
+    const records=docs.filter(p=>p.db).length,count=docs.length-records,tables=Object.keys(plan.doc.dbs).length
+    const amount=sizeText(plan.mediaBytes)
+    const summary=L(count+' 个页面、'+tables+' 个数据库、'+records+' 条记录、'+plan.files.length+' 个附件（'+amount+'）',
+      count+' pages, '+tables+' databases, '+records+' records, '+plan.files.length+' attachments ('+amount+')')
+    const heading=team?'将备份导入个人空间？':L('用备份替换此工作区？','Replace this workspace?')
+    const restore=async()=>{
+      check()
+      const write=async(signal,update)=>{
+        const guard=()=>check(true)
+        guard()
+        // A second tab can save while the preview or upload dialog is open.
+        if(!team&&await store.revision(signal)!==rev)throw changed()
+        const doc=await store.saveBackup(plan,update,signal,guard)
+        if(!team&&plan.files.length&&await store.revision(signal)!==rev)throw changed()
+        if(signal.aborted)throw new DOMException('已取消','AbortError')
+        return doc
+      }
+      const doc=await transferTask(L('正在导入备份','Importing backup'),write)
+      check()
+      if(copy)return copy.save()
+      replaceWorkspace(doc,L('导入备份','Imported backup'))
+      const restored=S.doc
+      await flush()
+      if(S.store!==store||restored===original||S.doc!==restored||S.status!=='saved'||S.rev<=rev)
+        throw Error(L('未确认备份已保存，请检查同步状态。','Could not confirm the restore. Check the save status.'))
+      const target=restored.pages[doc.home]||pages(restored,false)[0]
+      if(target)S.navigate(target)
+    }
+    const submit=btn(null,team?'导入副本':L('替换','Replace'),()=>{
+      if($('#dialog .modal')!==dialog||submit.disabled)return
+      submit.disabled=true
+      closeModal()
+      void restore().catch(fail)
+    },team?'btn primary':'btn danger-fill')
+    const dialog=modal([modalHead(heading),div('modal-body stack',div('',summary),
+      note(team?'原有笔记保持不变。人员和共享权限需在导入后重新指定。':
+        L('当前内容会保留在工作区历史版本中。也可以先下载一份备份。','The current workspace is kept in version history. You may also download it first.')),
+      plan.files.length?note(L('确认后开始写入附件。中途取消会保留已写入的附件。','Files are written after confirmation. Cancelling keeps files already saved.')):null,
+      !team?btn('download',L('下载当前备份','Download current backup'),()=>exportAll().catch(fail),'btn border'):null),
+      div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),submit)],{width:430,title:heading,focus:false})
   }catch(e){fail(e)}
 }
 export function parseCSV(text,file){
@@ -379,40 +438,66 @@ async function chooseCSV(ctx?: any){
   if(!file)return
   try{csvDialog(file,await file.text(),ctx)}catch(e){fail(e)}
 }
+// File reads and native pickers can outlive the selected workspace.
+function importTarget(){
+  const team=S.team,store=S.store,actor=team?.info.user.id,workspace=team?.info.workspace?.id
+  const check=()=>{
+    if(store!==S.store||team!==S.team||team?.ended||team?.info.user.id!==actor||team?.info.workspace?.id!==workspace)
+      throw new DOMException('已取消','AbortError')
+    if(team?.public)throw Error(L('当前账号没有新建页面权限','You do not have permission to create pages'))
+    if(S.team&&!S.team.canNew(null))throw new DOMException('已取消','AbortError')
+  }
+  check()
+  return check
+}
 async function filesToNotes(files){
-  if(S.team&&!S.team.canNew(null))return toast(L('当前账号没有新建页面权限','You do not have permission to create pages'))
-  const data=await Promise.all(files.map(async file=>[file,await file.text()]))
-  let next
+  const check=importTarget()
+  const notes=await Promise.all(files.map(async file=>{
+    const parsed=parseImportedNote(await file.text(),file.name)
+    const p=newPage(parsed.title,null,{full:!!pref.defaultFull,small:!!pref.defaultSmall})
+    p.blocks=parseMarkdown(parsed.body)
+    if(!p.blocks.length)p.blocks=[block()]
+    return p
+  }))
+  if(!notes.length)return
+  check()
   change(L('导入笔记','Import notes'),()=>{
-    for(const [file,text] of data){
-      const parsed=parseImportedNote(text,file.name)
-      const p=newPage(parsed.title,null,{full:S.doc.pref.defaultFull,small:S.doc.pref.defaultSmall})
-      p.blocks=parseMarkdown(parsed.body)
-      if(!p.blocks.length)p.blocks=[block()]
-      S.doc.pages[p.id]=p
-      next??=p
-    }
+    for(const p of notes)S.doc.pages[p.id]=p
+    if(!S.doc.home)S.doc.home=notes[0].id
   },false,null)
-  if(next)S.navigate(next)
+  S.navigate(notes[0])
+  await flush()
 }
 async function transferTask(caption,run){
   const controller=new AbortController(),progress=h('progress',{class:'transfer-meter',max:1,value:0})
   const count=span('meta',''),current=span('truncate grow','')
-  const cancel=btn(null,L('取消','Cancel'),()=>{controller.abort();cancel.disabled=true},'btn border')
+  let active=true
+  const abort=()=>{if(active)controller.abort()}
+  const cancel=btn(null,L('取消','Cancel'),()=>{abort();cancel.disabled=true},'btn border')
   const dlg=modal([div('modal-head',h('h2','',caption)),div('modal-body stack',div('row',current,count),progress),
-    div('modal-foot',cancel)],{width:440,title:caption,strict:true,cls:'strict',focus:false})
+    div('modal-foot',cancel)],{width:440,title:caption,strict:true,cls:'strict',focus:false,close:abort})
   const update=(i,total,name,ratio=0)=>{
     progress.value=(i+ratio)/Math.max(total,1);count.textContent=(i+1)+' / '+total
     current.textContent=name
   }
   S.uploads=(S.uploads||0)+1
-  try{return await run(controller.signal,update)}
-  finally{S.uploads--;if(dlg.isConnected)closeModal()}
+  window.addEventListener('bl:end',abort)
+  try{
+    const result=await run(controller.signal,update)
+    if(controller.signal.aborted)throw new DOMException('已取消','AbortError')
+    return result
+  }
+  finally{
+    active=false
+    window.removeEventListener('bl:end',abort)
+    S.uploads--
+    if($('#dialog .modal')===dlg)closeModal()
+  }
 }
 async function exportReadable(){
   try{
     const doc=clone(S.doc)
-    const entries=exportEntries(doc,pages(doc),toMarkdown,display,delimited,id=>S.store.blob(id))
+    const entries=exportEntries(doc,pages(doc),toMarkdown,display,delimited,(id,signal)=>S.store.blob(id,signal))
     if(!entries.length)return toast(L('没有可导出的页面','No pages to export'))
     const zip=await transferTask(L('正在打包 Markdown 和附件','Exporting Markdown & attachments'),
       (signal,update)=>writeZip(entries,update,signal))
@@ -423,38 +508,45 @@ async function exportReadable(){
 async function importExported(folder: any = false, presetFiles: any = null){
   closeModal()
   try{
-    if(S.team&&!S.team.canNew(null))throw Error(L('当前账号没有新建页面权限','You do not have permission to create pages'))
+    const check=importTarget()
     const chosen=presetFiles||await pickFiles(folder?'':'.zip',folder,folder)
     if(!chosen.length)return
+    check()
     const label=folder?(chosen[0] as any).webkitRelativePath.split('/')[0]:chosen[0].name.replace(/\.zip$/i,'')
     const plan=await transferTask(L('正在读取笔记和表格','Reading notes and tables'),async(signal,update)=>{
       const src=folder?directoryFiles(chosen):await readZip(chosen[0])
       return prepareMigration(src,label,parseMarkdown,signal,(i,total,name)=>update(i-1,total,name,1))
     })
+    check()
     const name=input(plan.root.title,L('导入页面名称','Import page title'))
     const max=S.store.config.maxDocument
     if(max&&new Blob([JSON.stringify(S.doc),JSON.stringify(plan.doc)]).size>max-1024){
       throw Error(L('文字和表格超过当前工作区容量，请拆成几次导入或调整元数据上限。','The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection.'))
     }
     const save=async()=>{
+      if($('#dialog .modal')!==dialog)return
       closeModal()
       try{
+        check()
         plan.root.title=name.value.trim()||plan.root.title
         if(plan.media.length)await transferTask(L('导入引用的附件','Importing referenced files'),
           (signal,update)=>saveMigration(plan,S.store,signal,update))
-        if(S.team&&!S.team.canNew(null))throw Error(L('当前账号没有新建页面权限','You do not have permission to create pages'))
+        check()
         if(S.status==='conflict')throw Error(L('请先处理保存冲突','Resolve save conflicts first'))
         change(L('导入工作区','Import pages'),()=>{
           Object.assign(S.doc.pages,plan.doc.pages);Object.assign(S.doc.dbs,plan.doc.dbs)
           if(!S.doc.home)S.doc.home=plan.root.id
         },false,null)
         S.navigate(plan.root);await flush()
+        check()
+        if(S.status!=='saved'||!S.base?.pages[plan.root.id])
+          throw Error(L('尚未确认导入，请检查同步状态','Import not confirmed. Check your sync status.'))
         toast(L('已添加到新页面，可撤销本次导入','Added as a new page. You can undo this import.'))
       }catch(e){fail(e)}
     }
     const rows=[[L('Markdown 文件','Markdown files'),plan.notes],[L('数据库','Databases'),plan.tables],
       [L('记录','Records'),plan.rows],[L('引用的附件','Referenced files'),plan.media.length+' · '+sizeText(plan.mediaBytes)]]
-    modal([modalHead(L('导入为新页面','Import as new page')),div('modal-body stack',
+    const dialog=modal([modalHead(L('导入为新页面','Import as new page')),div('modal-body stack',
       field(L('页面名称','Page title'),name),line(),
       rows.map(([key,n])=>div('row',span('',key),grow(),span('meta',n))),
       plan.root.columnLayout?note(L('已读取分栏布局、页面图标和数据库视图。','Column layout, icons and database views loaded.')):
@@ -503,7 +595,7 @@ function importMenu(){
     item('page',L('Markdown 或纯文本','Markdown or plain text'),()=>choose('.md,.markdown,.txt',true,filesToNotes)),note(L('每个文件创建一个独立页面。','Each file becomes its own page.')),line(),
     item('table','CSV / TSV',()=>{closeModal();chooseCSV()}),note(L('导入为新的数据库。','Import as a new database.')),line(),
     item('archive',L('恢复 .ink 工作区备份','Restore .ink backup'),()=>choose('.ink',false,([file])=>importBackup(file))),
-    note(L('恢复备份会替换整个工作区，导入前会再次确认。','Restore replaces the workspace after confirmation.')))],{width:440})
+    note(S.team?'将备份导入为个人副本，确认后开始写入。':L('恢复备份会替换整个工作区，导入前会再次确认。','Restore replaces the workspace after confirmation.')))],{width:440})
 }
 async function importKind(kind: string){
   const choose=async(type: string, many: boolean, fn: any)=>{

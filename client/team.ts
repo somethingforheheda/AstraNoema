@@ -74,22 +74,46 @@ function cursorRects(field: HTMLElement, start: number, end: number) {
 class Team extends Sync {
   history = historyPage
   paintMath = paintMath
-  async importCopy(doc: Data) {
-    if (!this.info.canCreate) throw Error('需要成员权限才能导入工作区')
+  prepareImportCopy(doc: Data) {
+    const user = this.info.user.id, workspace = this.info.workspace?.id
+    const check = () => {
+      if (S.team !== this || this.ended || this.info.user.id !== user || this.info.workspace?.id !== workspace)
+        throw Error('当前账号或工作区已切换，请重新选择备份')
+      if (this.public || !this.info.canCreate) throw Error('需要成员权限才能导入工作区')
+    }
+    check()
+    // Remap before uploading. Broken database ownership must fail in the preview.
     const copy = privateCopy(doc, uid)
-    await clean()
-    change(
-      '导入工作区副本',
-      () => {
-        Object.assign(S.doc.pages, copy.pages)
-        Object.assign(S.doc.dbs, copy.dbs)
-      },
-      true,
-      null,
-    )
-    await clean()
-    if (copy.home && S.doc.pages[copy.home]) S.navigate(S.doc.pages[copy.home])
-    toast('已将备份导入为个人副本')
+    const pages = Object.keys(copy.pages), dbs = Object.keys(copy.dbs)
+    if (!pages.length) throw Error('备份中没有可导入的页面')
+    const save = async () => {
+      check()
+      await clean()
+      check()
+      if (pages.some(id => S.doc.pages[id]) || dbs.some(id => S.doc.dbs[id]))
+        throw Error('工作区内容已变化，请重新选择备份')
+      change(
+        '导入工作区副本',
+        () => {
+          Object.assign(S.doc.pages, copy.pages)
+          Object.assign(S.doc.dbs, copy.dbs)
+        },
+        true,
+        null,
+      )
+      await clean()
+      check()
+      // A rejected commit can reload a clean server snapshot. Saved status
+      // alone does not prove that the imported IDs were accepted.
+      if (pages.some(id => !S.base?.pages[id]) || dbs.some(id => !S.base?.dbs[id]))
+        throw Error('未确认备份已导入，请检查同步状态')
+      if (copy.home && S.doc.pages[copy.home]) S.navigate(S.doc.pages[copy.home])
+      toast('已将备份导入为个人副本')
+    }
+    return { doc: copy, save }
+  }
+  async importCopy(doc: Data) {
+    await this.prepareImportCopy(doc).save()
   }
   private collaborators = new Map<string, Person[]>()
   private following = ''

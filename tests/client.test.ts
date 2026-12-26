@@ -89,3 +89,44 @@ test('browser uploader resumes from acknowledged chunk, verifies public/private 
     globalThis.fetch=originalFetch
   }
 })
+
+test('backup preview checks the whole manifest before writing a single attachment',async()=>{
+  const store=new NotebookStore()
+  store.config={maxFile:10,maxDocument:1024}
+  const doc={schema:1,home:'p',favorites:[],dbs:{},pages:{p:{id:'p',title:'Note',props:{},blocks:[
+    {id:'one',type:'file',media:{asset:'file0000001'}},
+    {id:'two',type:'file',media:{asset:'file0000002'}},
+    {id:'again',type:'file',media:{asset:'file0000001'}},
+  ]}}}
+  const entries=[{key:'file0000001',size:1},{key:'file0000002',size:2}]
+  function archive(media:any[],bytes='abc'){
+    const meta=new Blob([JSON.stringify({format:'inkstone-v1',doc,media})])
+    return new Blob(['INKSTONE1\n'+String(meta.size).padStart(10,'0')+'\n',meta,bytes])
+  }
+  let writes=0
+  store.upload=async()=>({asset:'stored00000'+(++writes)})
+  const original=archive(entries)
+  const prepared=await store.prepareBackup(original)
+  assert.equal(prepared.mediaBytes,3)
+  assert.equal(prepared.files.length,2)
+  for(const malformed of [
+    archive([...entries,entries[0]],'abca'),archive(entries,'ab'),archive(entries,'abcd'),
+    archive([entries[0]],'a'),archive([entries[0],{...entries[1],size:11}],'abcdefghijkl'),
+    archive([entries[0],{...entries[1],key:'other0000000'}]),
+    archive([entries[0],{...entries[1],mime:42}]),
+  ])await assert.rejects(()=>store.importBackup(malformed))
+  assert.equal(writes,0)
+  const cancel=new AbortController()
+  store.upload=async(_blob,_,signal)=>{
+    assert.equal(signal,cancel.signal)
+    cancel.abort()
+    return {asset:'saved00000'+(++writes)}
+  }
+  await assert.rejects(()=>store.saveBackup(prepared,undefined,cancel.signal),{name:'AbortError'})
+  assert.equal(writes,1)
+  assert.deepEqual(prepared.doc,doc)
+  store.upload=async()=>({asset:'stored00000'+(++writes)})
+  const result=await store.saveBackup(prepared)
+  assert.equal(writes,3)
+  assert.deepEqual(result.pages.p.blocks.map(b=>b.media.asset),['stored000002','stored000003','stored000002'])
+})

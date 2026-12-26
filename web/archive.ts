@@ -99,16 +99,37 @@ export async function readZip(file){
   return validatePaths(files)
 }
 async function checksum(blob,signal){
+  stopIfCancelled(signal)
   const reader=blob.stream().getReader()
+  const cancel=()=>{void reader.cancel().catch(()=>{})}
+  signal?.addEventListener('abort',cancel,{once:true})
   let crc=0xffffffff
   try{
     while(true){
       stopIfCancelled(signal)
       const {done,value}=await reader.read()
+      stopIfCancelled(signal)
       if(done)return (crc^0xffffffff)>>>0
       crc=update(crc,value)
     }
-  }finally{reader.releaseLock()}
+  }finally{
+    signal?.removeEventListener('abort',cancel)
+    reader.releaseLock()
+  }
+}
+// A browser fetch receives the same signal. Local readers and custom loaders
+// can finish later, so cancellation must also release the export dialog now.
+async function entryBlob(entry,signal){
+  stopIfCancelled(signal)
+  if(typeof entry.data!=='function')return entry.data instanceof Blob?entry.data:new Blob([entry.data])
+  if(!signal)return entry.data()
+  let cancel
+  const cancelled=new Promise<never>((_,reject)=>{
+    cancel=()=>reject(new DOMException('已取消','AbortError'))
+    signal.addEventListener('abort',cancel,{once:true})
+  })
+  try{return await Promise.race([entry.data(signal),cancelled])}
+  finally{signal.removeEventListener('abort',cancel)}
 }
 // Use ZIP Store so media stays as zero-copy blob slices in supporting browsers.
 export async function writeZip(entries,progress,signal){
@@ -125,9 +146,10 @@ export async function writeZip(entries,progress,signal){
     ensure(name.length<65535&&!seen.has(path),'重复或无效的文件名 '+path)
     seen.add(path)
     progress?.(i,entries.length,path)
-    const blob=typeof entry.data==='function'?await entry.data():entry.data instanceof Blob?entry.data:new Blob([entry.data])
+    const blob=await entryBlob(entry,signal)
     ensure(blob instanceof Blob&&offset+30+name.length+blob.size<limit,large)
     const crc=await checksum(blob,signal)
+    stopIfCancelled(signal)
     const local=new DataView(new ArrayBuffer(30)),record=new DataView(new ArrayBuffer(46))
     local.setUint32(0,0x04034b50,true)
     local.setUint16(4,20,true)
