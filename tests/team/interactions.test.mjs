@@ -85,7 +85,7 @@ const app = await build({
       export { sidebarRange, sidebarShift, searchTerm, searchBatch } from './public/navigation.js'
       export { bindComposition, isComposingInput } from './public/ui.js'
       export { characterBoundary } from './public/rich.js'
-      export { singleHeading, slashChoices } from './public/editor.js'
+      export { singleHeading, slashChoices, bindCommandSearch, canInsertAt } from './public/editor.js'
       export { panelPosition } from './public/panels.js'
       export { frozenColumns, cellScrollLeft } from './public/database.js'
       export { computeColumnMetrics } from './public/db-virtual.js'
@@ -97,7 +97,7 @@ const app = await build({
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
 const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,bindComposition,isComposingInput,characterBoundary,
-  singleHeading,slashChoices,panelPosition,updateCounts,counts,
+  singleHeading,slashChoices,bindCommandSearch,canInsertAt,panelPosition,updateCounts,counts,
   frozenColumns,cellScrollLeft,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
@@ -374,6 +374,66 @@ test('block insert menu ranks compact aliases, hides unavailable actions and kee
   assert.equal(limited[0].rows[0].id,'quote')
   assert.equal(new Set(limited[0].rows.map(c=>c.id)).size,4)
   assert.ok(!limited.flatMap(s=>s.rows).some(c=>['meeting','gone','page'].includes(c.id)))
+})
+
+test('delayed block insertions cannot replace a deleted, edited or inaccessible source', () => {
+  const previous={doc:S.doc,team:S.team}
+  const target={id:'chosen',type:'text',html:'/bookmark'}
+  const tail={id:'last',type:'text',html:'keep me'}
+  const page={id:'p',blocks:[target,tail]}
+  const source={type:target.type,html:target.html}
+  try{
+    S.team={canEdit:()=>true}
+    S.doc={pages:{p:page}}
+    assert.ok(canInsertAt(page,target,source))
+    page.blocks.shift()
+    assert.equal(canInsertAt(page,target,source),false)
+    assert.equal(page.blocks[0],tail)
+    page.blocks.unshift({...target})
+    assert.equal(canInsertAt(page,target,source),false)
+    page.blocks[0]=target
+    target.html='a coworker wrote here'
+    assert.equal(canInsertAt(page,target,source),false)
+    target.html=source.html
+    target.type='h1'
+    assert.equal(canInsertAt(page,target,source),false)
+    target.type=source.type
+    S.team.canEdit=()=>false
+    assert.equal(canInsertAt(page,target),false)
+    S.team=null
+    page.locked=true
+    assert.equal(canInsertAt(page,target),false)
+    page.locked=false
+    S.doc.pages.p={...page}
+    assert.equal(canInsertAt(page,target),false)
+    S.doc=null
+    assert.equal(canInsertAt(page,target),false)
+  }finally{Object.assign(S,previous)}
+})
+
+test('add-block search leaves text editing to the input and waits for the composed value', () => {
+  const field=new EventTarget()
+  const values=[]
+  bindCommandSearch(field,text=>values.push(text),e=>{
+    if(e.key!=='ArrowDown')return false
+    e.preventDefault()
+    return true
+  })
+  const dispatch=(type,props={})=>field.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),props))
+  for(const key of ['h','2','Backspace','Delete','ArrowLeft','ArrowRight',' ']){
+    assert.equal(dispatch('keydown',{key}),true,key)
+  }
+  assert.equal(dispatch('keydown',{key:'v',metaKey:true}),true)
+  assert.equal(dispatch('keydown',{key:'ArrowDown'}),false)
+  field.value='h'
+  dispatch('input')
+  field.value='biaoti'
+  dispatch('input',{isComposing:true})
+  field.value='标题'
+  dispatch('compositionend')
+  field.value=''
+  dispatch('input')
+  assert.deepEqual(values,['h','标题',''])
 })
 
 test('a compact command menu stays above or below its text even with room at the side', () => {

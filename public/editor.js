@@ -1,7 +1,7 @@
 // Auto-generated from web/editor.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, typing, title, editing, locationFor, pageURL} from './state.js'
 import {workspaceName, newPage, block, blockTrees, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, ancestors, trashed, copyPage, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, clamp, safeURL, colors} from './model.js'
-import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, submenu, closeFlyout, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, copyText, toast, tip, L, pref, preferences, stop, prettyTime} from './ui.js'
+import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, submenu, closeFlyout, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, copyText, toast, tip, L, pref, preferences, stop, prettyTime, isComposingInput} from './ui.js'
 import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, colorList, linkPrompt, setupRich, typingMarks} from './rich.js'
 import {simpleTable, simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
@@ -79,7 +79,7 @@ function addText(p, idx, depth = 0) {
 function removeBlock(p, b) {
   removeBlocks(p, [b], true);
 }
-const blockEditable = (p, b) => S.doc.pages[p.id] === p && p.blocks.includes(b) && !p.locked && !p.database && (!S.team || S.team.canEdit(p));
+const blockEditable = (p, b) => S.doc?.pages[p.id] === p && p.blocks.includes(b) && !p.locked && !p.database && (!S.team || S.team.canEdit(p));
 function cloneBlocks(p, run) {
   const groups = /* @__PURE__ */ new Map();
   return run.map((x) => {
@@ -310,7 +310,14 @@ function blockMenu(p, b, target, options = {}) {
   ], { width: 278, align: "right", sheet: true, cls: "block-menu", focus: innerWidth > 680 ? searchBox : null, close: options.close });
   menu.setAttribute("aria-label", L("\u533A\u5757\u64CD\u4F5C", "Block actions"));
 }
+function canInsertAt(p, b, source) {
+  return blockEditable(p, b) && (!source || b.type === source.type && b.html === source.html);
+}
 function putBlock(p, b, next, opts = {}) {
+  if (!canInsertAt(p, b, opts.source)) {
+    toast(L("\u8BF7\u91CD\u65B0\u9009\u62E9\u63D2\u5165\u4F4D\u7F6E", "Choose an insertion point again"));
+    return;
+  }
   const replace = opts.replace || b.type === "text" && !plain(b.html) && !opts.below;
   change(title(p), () => {
     const index = p.blocks.indexOf(b);
@@ -404,7 +411,7 @@ function linkDatabase(p, b, opts = {}) {
 }
 function insertKind(p, b, type, opts = {}) {
   dismiss();
-  if (p.locked) return;
+  if (!blockEditable(p, b)) return;
   if (type === "database" || Object.hasOwn(layouts, type) && type !== "table") return newDatabase(p, b, type, opts);
   if (type === "linked") return linkDatabase(p, b, opts);
   if (type === "link") return S.pickPage(L("\u94FE\u63A5\u5230\u9875\u9762", "Link to page"), (target) => putBlock(p, b, block("link", "", { page: target.id }), opts), (dest) => dest.id !== p.id);
@@ -495,6 +502,13 @@ function slashChoices(filter, extras = [], allowPage = true, recent = []) {
     rows: group === "suggestions" ? suggested : choices.filter((c) => c.group === group)
   })).filter((g) => g.rows.length);
 }
+function bindCommandSearch(field2, update, keyboard) {
+  field2.addEventListener("input", (e) => {
+    if (!e.isComposing) update(field2.value);
+  });
+  field2.addEventListener("compositionend", () => update(field2.value));
+  field2.addEventListener("keydown", keyboard);
+}
 function slashAnchor(el) {
   const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
   if (!text?.textContent) return;
@@ -533,13 +547,26 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
     field2.setAttribute("aria-activedescendant", active.id);
     if (scroll) active.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-  function execute(c) {
+  const live = () => box && box === document.querySelector("#pop > .slash-menu");
+  const leftQuery = () => fromTyping && document.activeElement === target && (!getSelection()?.isCollapsed || offsetOf(target) !== target.textContent.length);
+  function checkSelection() {
+    if (live() && !isComposingInput(target) && leftQuery()) dismiss();
+  }
+  function checkFocus(e) {
+    if (live() && !target.contains(e.target) && !box.contains(e.target)) dismiss();
+  }
+  function execute(c, chosen) {
+    if (!live() || !list.contains(chosen) || isComposingInput(field2)) return;
+    dismiss();
+    if (!target.isConnected || !blockEditable(p, b) || leftQuery()) return;
+    if (fromTyping && (!/^[\/／]/.test(target.textContent) || target.textContent.slice(1) !== query)) return;
     const at = recentCommands.indexOf(c.id);
     if (at >= 0) recentCommands.splice(at, 1);
     recentCommands.unshift(c.id);
     recentCommands.length = Math.min(recentCommands.length, 4);
     if (c.run) return c.run();
     const opts = { replace: fromTyping, below: !fromTyping && !!plain(b.html) };
+    if (fromTyping) opts.source = { type: b.type, html: b.html };
     if (c.id === "chart") opts.chart = chartTypeForQuery(query);
     insertKind(p, b, c.id, opts);
   }
@@ -556,7 +583,7 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
         const name = c.id === "meeting" && group === "suggestions" ? L("\u901F\u8BB0\u5458", "Meeting notes") : L(c.zh, c.en);
         const glyph = icon(c.icon, 18);
         glyph.classList.add("block-type-icon");
-        const choice = item(glyph, name, () => execute(c), c.shortcut ? span("slash-key", c.shortcut) : null, "slash-item");
+        const choice = item(glyph, name, (_e, node) => execute(c, node), c.shortcut ? span("slash-key", c.shortcut) : null, "slash-item keep");
         choice.dataset.command = c.id;
         choice.id = "block-choice-" + buttons.length;
         choice.setAttribute("role", "option");
@@ -593,7 +620,11 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
     fade();
   }
   function keyboard(e) {
-    if (e.isComposing || e.keyCode === 229) return false;
+    if (!live() || e.isComposing || e.keyCode === 229) return false;
+    if (leftQuery()) {
+      dismiss();
+      return false;
+    }
     if (e.key === "Escape") {
       stop(e);
       close();
@@ -618,11 +649,7 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
   const nodes = [];
   if (lookup) {
     nodes.push(div("slash-search", icon("search", 17), lookup));
-    lookup.oninput = (e) => {
-      if (!e.isComposing) update(lookup.value);
-    };
-    lookup.oncompositionend = () => update(lookup.value);
-    lookup.onkeydown = keyboard;
+    bindCommandSearch(lookup, update, keyboard);
   }
   nodes.push(list, footer);
   list.onpointermove = (e) => {
@@ -641,6 +668,8 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
     vertical: true,
     anchorRect: fromTyping ? () => slashAnchor(target) : void 0,
     close: () => {
+      document.removeEventListener("focusin", checkFocus, true);
+      document.removeEventListener("selectionchange", checkSelection);
       sizeWatch?.disconnect();
       delete target.dataset.slashHint;
       field2.removeAttribute("aria-activedescendant");
@@ -648,6 +677,8 @@ function slashMenu(p, b, target, filter = "", fromTyping = false) {
       if (slash?.box === box) slash = null;
     }
   });
+  document.addEventListener("focusin", checkFocus, true);
+  if (fromTyping) document.addEventListener("selectionchange", checkSelection);
   sizeWatch?.observe(list);
   fade();
   box.setAttribute("aria-label", L("\u63D2\u5165\u533A\u5757", "Insert block"));
@@ -1604,4 +1635,4 @@ function setupEditor() {
     insertMedia(p, p.blocks.length - 1, [...e.clipboardData.files]);
   });
 }
-export {chartTypeForQuery, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, renderBlocks, setupEditor, singleHeading, slashChoices}
+export {bindCommandSearch, canInsertAt, chartTypeForQuery, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, renderBlocks, setupEditor, singleHeading, slashChoices}

@@ -1,6 +1,6 @@
 import {S,change,typing,title,page,editing,locationFor,pageURL,locked} from './state.js'
 import {workspaceName,newPage,block,blockTrees,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,children,ancestors,trashed,copyPage,movePage,newView,createDB,col,layouts,sourceBlock,dayKey,plusDays,uid,clone,escapeText,clamp,safeURL,moveTo,colors} from './model.js'
-import {$,$$,h,div,span,grow,append,btn,ib,icon,input,field,select,toggle,label,item,line,note,checkbox,pageIcon,pop,submenu,closeFlyout,hasPop,dismiss,pos,modal,modalHead,closeModal,confirmAction,promptText,copyText,toast,fail,tip,L,pref,preferences,stop,focusSoon,prettyTime} from './ui.js'
+import {$,$$,h,div,span,grow,append,btn,ib,icon,input,field,select,toggle,label,item,line,note,checkbox,pageIcon,pop,submenu,closeFlyout,hasPop,dismiss,pos,modal,modalHead,closeModal,confirmAction,promptText,copyText,toast,fail,tip,L,pref,preferences,stop,focusSoon,prettyTime,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,colorList,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable,simpleData} from './simple.js'
 import {parseDelimited} from './model.js'
@@ -76,7 +76,7 @@ function addText(p,idx,depth=0){
 function removeBlock(p,b){
   removeBlocks(p,[b],true)
 }
-const blockEditable=(p,b)=>S.doc.pages[p.id]===p&&p.blocks.includes(b)&&!p.locked&&!p.database&&(!S.team||S.team.canEdit(p))
+const blockEditable=(p,b)=>S.doc?.pages[p.id]===p&&p.blocks.includes(b)&&!p.locked&&!p.database&&(!S.team||S.team.canEdit(p))
 function cloneBlocks(p,run){
   const groups=new Map()
   return run.map(x=>{
@@ -286,7 +286,15 @@ function blockMenu(p,b,target,options: any = {}){
   ],{width:278,align:'right',sheet:true,cls:'block-menu',focus:innerWidth>680?searchBox:null,close:options.close})
   menu.setAttribute('aria-label',L('区块操作','Block actions'))
 }
+// Link and bookmark pickers can finish after their original block changed.
+export function canInsertAt(p,b,source?:{type:string,html?:string}){
+  return blockEditable(p,b)&&(!source||b.type===source.type&&b.html===source.html)
+}
 function putBlock(p,b,next,opts: any = {}){
+  if(!canInsertAt(p,b,opts.source)){
+    toast(L('请重新选择插入位置','Choose an insertion point again'))
+    return
+  }
   const replace=opts.replace||b.type==='text'&&!plain(b.html)&&!opts.below
   change(title(p),()=>{
     const index=p.blocks.indexOf(b)
@@ -368,7 +376,7 @@ function linkDatabase(p,b,opts: any = {}){
 }
 function insertKind(p,b,type,opts: any = {}){
   dismiss()
-  if(p.locked)return
+  if(!blockEditable(p,b))return
   if(type==='database'||Object.hasOwn(layouts,type)&&type!=='table')return newDatabase(p,b,type,opts)
   if(type==='linked')return linkDatabase(p,b,opts)
   if(type==='link')return S.pickPage(L('链接到页面','Link to page'),target=>putBlock(p,b,block('link','',{page:target.id}),opts),dest=>dest.id!==p.id)
@@ -455,6 +463,13 @@ export function slashChoices(filter:string,extras:SlashChoice[]=[],allowPage=tru
     group,rows:group==='suggestions'?suggested:choices.filter(c=>c.group===group)
   })).filter(g=>g.rows.length)
 }
+export function bindCommandSearch(field:HTMLInputElement,update:(text:string)=>void,keyboard:(e:KeyboardEvent)=>boolean){
+  field.addEventListener('input',e=>{if(!(e as InputEvent).isComposing)update(field.value)})
+  field.addEventListener('compositionend',()=>update(field.value))
+  // A false return means the editor did not handle the key. An onkeydown
+  // property would also cancel native typing, editing and clipboard shortcuts.
+  field.addEventListener('keydown',keyboard)
+}
 function slashAnchor(el){
   const text=document.createTreeWalker(el,NodeFilter.SHOW_TEXT).nextNode()
   if(!text?.textContent)return
@@ -494,13 +509,29 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
     field.setAttribute('aria-activedescendant',active.id)
     if(scroll)active.scrollIntoView({block:'nearest',inline:'nearest'})
   }
-  function execute(c:SlashChoice){
+  // A command belongs to one block. Retiring menus can outlive that block,
+  // and pressing a navigation key can leave the query before the next input.
+  const live=()=>box&&box===document.querySelector('#pop > .slash-menu')
+  const leftQuery=()=>fromTyping&&document.activeElement===target&&
+    (!getSelection()?.isCollapsed||offsetOf(target)!==target.textContent.length)
+  function checkSelection(){
+    if(live()&&!isComposingInput(target)&&leftQuery())dismiss()
+  }
+  function checkFocus(e){
+    if(live()&&!target.contains(e.target)&&!box.contains(e.target))dismiss()
+  }
+  function execute(c:SlashChoice,chosen:HTMLElement){
+    if(!live()||!list.contains(chosen)||isComposingInput(field))return
+    dismiss()
+    if(!target.isConnected||!blockEditable(p,b)||leftQuery())return
+    if(fromTyping&&(!/^[\/／]/.test(target.textContent)||target.textContent.slice(1)!==query))return
     const at=recentCommands.indexOf(c.id)
     if(at>=0)recentCommands.splice(at,1)
     recentCommands.unshift(c.id)
     recentCommands.length=Math.min(recentCommands.length,4)
     if(c.run)return c.run()
     const opts:any={replace:fromTyping,below:!fromTyping&&!!plain(b.html)}
+    if(fromTyping)opts.source={type:b.type,html:b.html}
     if(c.id==='chart')opts.chart=chartTypeForQuery(query)
     insertKind(p,b,c.id,opts)
   }
@@ -517,7 +548,7 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
         const name=c.id==='meeting'&&group==='suggestions'?L('速记员','Meeting notes'):L(c.zh,c.en)
         const glyph=icon(c.icon,18)
         glyph.classList.add('block-type-icon')
-        const choice=item(glyph,name,()=>execute(c),c.shortcut?span('slash-key',c.shortcut):null,'slash-item')
+        const choice=item(glyph,name,(_e,node)=>execute(c,node),c.shortcut?span('slash-key',c.shortcut):null,'slash-item keep')
         choice.dataset.command=c.id
         choice.id='block-choice-'+buttons.length
         choice.setAttribute('role','option')
@@ -548,7 +579,8 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
     fade()
   }
   function keyboard(e){
-    if(e.isComposing||e.keyCode===229)return false
+    if(!live()||e.isComposing||e.keyCode===229)return false
+    if(leftQuery()){dismiss();return false}
     if(e.key==='Escape'){stop(e);close();return true}
     if(!buttons.length)return false
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){
@@ -565,9 +597,7 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
   const nodes=[]
   if(lookup){
     nodes.push(div('slash-search',icon('search',17),lookup))
-    lookup.oninput=e=>{if(!e.isComposing)update(lookup.value)}
-    lookup.oncompositionend=()=>update(lookup.value)
-    lookup.onkeydown=keyboard
+    bindCommandSearch(lookup,update,keyboard)
   }
   nodes.push(list,footer)
   list.onpointermove=e=>{
@@ -579,12 +609,16 @@ function slashMenu(p,b,target,filter='',fromTyping=false){
   box=pop(target,nodes,{sheet:!fromTyping,cls:'slash-menu',width:326,focus:lookup,arrows:false,
     vertical:true,anchorRect:fromTyping?()=>slashAnchor(target):undefined,
     close:()=>{
+      document.removeEventListener('focusin',checkFocus,true)
+      document.removeEventListener('selectionchange',checkSelection)
       sizeWatch?.disconnect()
       delete target.dataset.slashHint
       field.removeAttribute('aria-activedescendant')
       field.removeAttribute('aria-controls')
       if(slash?.box===box)slash=null
     }})
+  document.addEventListener('focusin',checkFocus,true)
+  if(fromTyping)document.addEventListener('selectionchange',checkSelection)
   sizeWatch?.observe(list)
   fade()
   box.setAttribute('aria-label',L('插入区块','Insert block'))
