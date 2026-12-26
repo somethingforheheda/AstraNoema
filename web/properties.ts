@@ -1,5 +1,6 @@
 import {S,change,typing,title,page,editing} from './state.js'
 import {cell,value,display,calculate,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
+import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {compileFormula,functionNames,analyzeFormula,tokenizeFormula,functionCatalog,getFunctionMeta,inspectFormulaCaret} from './formula.js'
 import {$,$$,h,div,span,append,btn,ib,grow,icon,input,field,select,checkbox,pageIcon,tag,item,label,line,note,toggle,modal,modalHead,closeModal,pop,dismiss,pos,tip,confirmAction,promptText,toast,copyText,fail,L,pref,stop,focusSoon,prettyTime,submenu} from './ui.js'
@@ -325,30 +326,89 @@ function datePicker(ctx,rows,c,target){
     {width:285,cls:'date-pop',arrows:false,focus:true,close:save,sheet:true})
   bindCellPicker(panel,ctx,rows,c)
 }
+// Resolve before the transfer and again when it completes. A page switch or
+// sync can replace the original row, and another upload can finish meanwhile.
+function fileReceiver(ctx,rows,c){
+  const target={db:ctx.db.id,page:ctx.p.id,col:c.id,rows:rows.filter(r=>!r.locked).map(r=>r.id)}
+  const store=S.store,team=S.team,user=team?.info?.user?.id,workspace=team?.info?.workspace?.id
+  const resolve=()=>{
+    if(S.store!==store||S.team!==team||team?.ended||team?.info?.user?.id!==user||
+      team?.info?.workspace?.id!==workspace||S.status==='conflict')return
+    const slot=resolveFileDestination(S.doc,target)
+    if(!slot)return
+    const {db,p,c,rows,owner}=slot
+    const live={...ctx,db,p,locked:!!(p.locked||owner?.locked)}
+    team?.configureDB(live)
+    if(live.locked||team?.columnLocked(live,c)||(team&&rows.some(r=>!team.canEdit(r))))return
+    return {live,rows,c}
+  }
+  if(ctx.locked||!resolve())return
+  return (added,removed?: {file:any,occurrence:number})=>{
+    if(!added.length&&!removed)return
+    const slot=resolve()
+    if(!slot){
+      if(!team?.ended)toast(L('附件位置或权限已改变，未修改记录','Attachment destination or access changed. Record unchanged.'))
+      return
+    }
+    const {live,rows,c}=slot
+    // Only remove the selected occurrence. A file may have been attached twice.
+    const edits=[]
+    for(const r of rows){
+      const files=cell(S.doc,r,c)
+      if(!Array.isArray(files))return
+      if(!removed){edits.push([r,[...files,...clone(added)]]);continue}
+      let occurrence=removed.occurrence
+      const at=files.findIndex(f=>same(f,removed.file)&&occurrence--===0)
+      if(at>=0)edits.push([r,files.filter((_,i)=>i!==at)])
+    }
+    if(!edits.length)return
+    if(edits.length===1)return commit(live,[edits[0][0]],c,edits[0][1])
+    const hint={type:'db',db:live.db.id,kind:'cell',rows:edits.map(([r])=>r),colId:c.id,multiDelta:edits.length<=200}
+    change(c.name,()=>{for(const [r,value] of edits)setCell(S.doc,r,c,value)},hint,edits[0][0])
+  }
+}
+export function uploadCellFiles(ctx,p,c,files){
+  if(!p||c?.type!=='file'||!files.length)return
+  const add=fileReceiver(ctx,[p],c)
+  if(add)return sendFiles(files,add)
+}
 function filesPicker(ctx,rows,c,target){
   const r=pos(target)
   const files=cell(S.doc,rows[0],c)
-  const add=added=>rows.length>1?commitMulti(ctx,rows,c,added,[]):commit(ctx,rows,c,[...files,...added])
+  const add=fileReceiver(ctx,rows,c)
+  if(!add)return
   const actions=div('row',
     btn('upload',L('添加文件','Add files'),()=>mediaPicker(r,'file',add,{multiple:true}),'btn block-btn'),
     btn('link',L('链接','Link'),()=>mediaPicker(r,'file',add,{multiple:true,tab:'url'}),'btn'))
   const drop=h('div',{class:'file-drop',ondragover:e=>{stop(e);drop.classList.add('drop-over')},ondragleave:()=>drop.classList.remove('drop-over'),
     ondrop:e=>{stop(e);dismiss();sendFiles([...e.dataTransfer.files],add)}},
-    files.length?fileList(files,next=>{commit(ctx,rows,c,next);filesPicker(ctx,rows,c,r)}):note(L('拖放文件，或点击下方按钮上传。','Drop files here or upload below.')),line(),actions)
+    files.length?fileList(files,(_next,index)=>{
+      const file=files[index]
+      const occurrence=files.slice(0,index).filter(f=>same(f,file)).length
+      add([],{file,occurrence})
+      const current=rows.map(row=>S.doc.pages[row.id])
+      if(current.every(Boolean))filesPicker(ctx,current,c,r)
+    }):note(L('拖放文件，或点击下方按钮上传。','Drop files here or upload below.')),line(),actions)
   bindCellPicker(pop(r,[drop],{width:352,over:true,sheet:true}),ctx,rows,c)
 }
 export function fileDrop(el,ctx,p,c){
-  if(!c||p.locked||ctx.locked||S.team?.columnLocked(ctx,c))return
-  el.addEventListener('dragover',e=>{
-    if(!e.dataTransfer.types.includes('Files'))return
-    stop(e);el.classList.add('drop-over')
-  })
-  el.addEventListener('dragleave',()=>el.classList.remove('drop-over'))
-  el.addEventListener('drop',e=>{
+  // fillCellNode can mount the same element for another row, even a locked one.
+  if(c?.type!=='file'){
+    el.ondragover=el.ondragleave=el.ondrop=null
+    return
+  }
+  el.ondragover=e=>{
+    if(!e.dataTransfer?.types.includes('Files'))return
+    stop(e)
+    if(!ctx.locked&&!p.locked&&!S.team?.columnLocked(ctx,c))el.classList.add('drop-over')
+    else e.dataTransfer.dropEffect='none'
+  }
+  el.ondragleave=()=>el.classList.remove('drop-over')
+  el.ondrop=e=>{
     if(!e.dataTransfer?.files.length)return
     stop(e);el.classList.remove('drop-over')
-    sendFiles([...e.dataTransfer.files],files=>commit(ctx,[p],c,[...cell(S.doc,p,c),...files]))
-  })
+    if(el.isConnected)uploadCellFiles(ctx,p,c,[...e.dataTransfer.files])
+  }
 }
 export function editCell(ctx,p,c,target,options: any = {}){
   const rows=Array.isArray(p)?p:[p];p=rows[0]
@@ -927,7 +987,14 @@ export function rowProperties(p,db){
       onclick:e=>{if(!e.target.closest('a,button,input'))editCell(ctx,p,c,value)},
       onkeydown:e=>{if(e.key==='Enter'&&e.target===value){stop(e);editCell(ctx,p,c,value)}}},
       cellContent(ctx,p,c,{placeholder:true}))
-    if(c.type==='file')fileDrop(value,ctx,p,c)
+    if(c.type==='file'){
+      fileDrop(value,ctx,p,c)
+      value.onpaste=e=>{
+        if(e.defaultPrevented||!e.clipboardData?.files?.length)return
+        stop(e)
+        if(value.isConnected)uploadCellFiles(ctx,p,c,[...e.clipboardData.files])
+      }
+    }
     root.append(div('prop-pair',key,value))
   }
   if(!ctx.configLocked)root.append(btn('plus',L('添加属性','Add a property'),(e,t)=>chooseColumnType(ctx,t),'btn subtle add-prop'))

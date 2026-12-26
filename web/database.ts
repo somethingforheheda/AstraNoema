@@ -2,10 +2,9 @@ import {S,change,typing,title,undo,editing,pageURL} from './state.js'
 import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,calculateColumn,getCachedColumnAggregate,setCachedColumnAggregate,empty,types,tagTypes,col,clamp,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,readOnly,matches,trashed,uid,recordTree,setRecordParent,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,isModal,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
-import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uniqueName} from './properties.js'
+import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uploadCellFiles,uniqueName} from './properties.js'
 import {toolbar,settings,setupViews,openSource,renderRules} from './views.js'
 import {renderLayout,groupLabel,destroyLayout} from './layouts.js'
-import {sendFiles} from './media.js'
 import {viewBefore,viewAfter,touchMove,markEdge,animateUI,moving} from './motion.js'
 import {attachFilters,filteredView} from './view-filters.js'
 import {AdaptiveVirtualizer,computeColumnMetrics,computeVisibleColumns,toScrollTopForLogical,toVisualTop} from './db-virtual.js'
@@ -537,6 +536,7 @@ function fillCellNode(el: any, ctx: any, p: any, c: any, x: any, tree?: any, met
   el.setAttribute('aria-readonly',String(fixed))
   el.dataset.col=c.id
   el.dataset.colIdx=String(x)
+  if(c.type==='file'||el.ondrop)fileDrop(el,ctx,p,c)
   const rawVal=cell(S.doc,p,c)
   const ariaVal=c.type==='person'?(rawVal||[]).map((id: any)=>globalThis.boundlessName?.(id)||id).join(', '):c.type==='relation'?(rawVal||[]).map((id: any)=>S.doc.pages[id]?.title||'').join(', '):rawVal==null?'':Array.isArray(rawVal)?rawVal.join(', '):typeof rawVal==='object'?(rawVal.start?[rawVal.start,rawVal.end].filter(Boolean).join(' → '):rawVal.name||''):String(rawVal)
   el.setAttribute('aria-label',c.name+' '+ariaVal)
@@ -641,10 +641,9 @@ function makeCellNode(ctx: any, p: any, c: any, x: any, tree?: any, metrics?: an
     stop(e)
     if(curCol.type==='file'&&e.clipboardData.files.length){
       if(fixed)return
-      sendFiles([...e.clipboardData.files],files=>viewChange(live,()=>setCell(S.doc,curRow,curCol,[...cell(S.doc,curRow,curCol),...files])))
+      uploadCellFiles(live,curRow,curCol,[...e.clipboardData.files])
     }else pasteGrid(live,curRow,curCol,e.clipboardData.getData('text/plain'))
   }
-  if(c.type==='file')fileDrop(el,ctx,p,c)
   return el
 }
 function dragRow(ctx: any, p: any, grip: any, el?: any){

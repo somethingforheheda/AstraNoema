@@ -29,7 +29,7 @@ import { send, config, workspaceBase, type Page, type Person, type Block, type D
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
 import { share, members, historyPage, cancelShareRead } from './members'
 import { openSettings, workspaceGlyph, workspaceSwitcherMenu, createWorkspaceDialog } from './features'
-import { comments, reminder, refresh, counts, updateCounts, paintQuotes, inbox } from './social'
+import { comments, reminder, refresh, counts, updateCounts, paintQuotes, inbox, readDiscussion, type DiscussionRead } from './social'
 import { sidebar, pinViewItem, refreshSidebar, customizeSidebar } from './sidebar'
 import { assistant } from './assistant'
 import { cfg } from './ai-config'
@@ -97,7 +97,7 @@ class Team extends Sync {
   private rosters = new WeakMap<HTMLElement, string>()
   private lastEditCache?: { page: string; revision: number; request: Promise<Data | undefined> }
   private blockEditCache?: { page: string; block: string; revision: number; request: Promise<Data | undefined> }
-  private countFlight?: { id: string; promise: Promise<void> }
+  private countFlight?: { id: string; access: number; promise: Promise<void> }
   private deferredSocial = false
   mentionItems(p: Page, q: string, select: (who: Data) => void) {
     if (this.public) return []
@@ -211,10 +211,11 @@ class Team extends Sync {
     }
     this.countCurrent()
   }
-  updated() {
+  updated(refreshSocial = false) {
     document.body.classList.toggle('bl-limited', !this.info.canCreate)
     this.signal()
-    this.countCurrent()
+    if (refreshSocial) this.socialEvent()
+    else this.countCurrent()
   }
   warmPage(p: Page) {
     if (!this.ended && this.info.roles[p.id] && !p.trash) warmDatabase(p)
@@ -239,14 +240,16 @@ class Team extends Sync {
     this.online = []
     this.ai.reset?.()
   }
-  async countCurrent(force = false) {
+  async countCurrent(batch?: DiscussionRead) {
     const p = editing()
     if (!p || !this.info || !this.info.roles[p.id] || this.ended) return
-    const flight = this.countFlight
-    if (!force && flight && flight.id === p.id) return flight.promise
-    const run = send('discussion', { page: p.id }).catch(() => null).then(data => {
+    const flight = this.countFlight, access = this.access
+    // Collaborators and visible threads can change without a page role downgrade.
+    if (batch && (batch.page !== p.id || batch.access !== access)) return
+    if (!batch && flight && flight.id === p.id && flight.access === access) return flight.promise
+    const run = (batch ?? readDiscussion(p.id)).read.catch(() => null).then(data => {
       const current = editing()
-      if (!data || this.ended || this.countFlight?.promise !== run ||
+      if (!data || this.ended || this.access !== access || this.countFlight?.promise !== run ||
           current?.id !== p.id || !this.info.roles[p.id]) return
       this.collaborators.set(current.id, data.people)
       paintQuotes(current, data.items)
@@ -270,7 +273,7 @@ class Team extends Sync {
     }).finally(() => {
       if (this.countFlight?.promise === run) this.countFlight = undefined
     })
-    this.countFlight = { id: p.id, promise: run }
+    this.countFlight = { id: p.id, access, promise: run }
     return run
   }
   commentCount(p: Page, b: Block) {
@@ -282,8 +285,13 @@ class Team extends Sync {
     // Only defer inbox and discussion counters until this tab is visible.
     this.deferredSocial = document.hidden
     if (this.deferredSocial) return
-    void refresh().catch(fail)
-    void this.countCurrent(true)
+    // A single invalidation may update both the badge and the open pane.
+    // Never share a response between different notifications.
+    const p = editing()
+    if (!p || !this.info.roles[p.id]) return void refresh().catch(fail)
+    const batch = readDiscussion(p.id)
+    void this.countCurrent(batch)
+    void refresh(batch).catch(fail)
   }
   sidebar = sidebar
   pinViewItem = pinViewItem

@@ -16,6 +16,7 @@ const built = await build({
   stdin: {
     contents: `export {Sync} from './client/sync.ts'
       export {S, change, typing} from './public/state.js'
+      export {sidebarStructureKey} from './public/navigation.js'
       export {setCell, query, cell} from './public/model.js'`,
     resolveDir: process.cwd(),
   },
@@ -23,7 +24,7 @@ const built = await build({
   write: false,
   format: 'esm',
 })
-const { Sync, S, change, typing, setCell, query, cell } = await import(
+const { Sync, S, change, typing, sidebarStructureKey, setCell, query, cell } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
 )
 
@@ -422,4 +423,55 @@ test('a partial order acknowledgement updates the baseline while keeping a secon
   team.apply({...payload,rev:3},{page_order:later})
   assert.deepEqual(Object.keys(S.base.pages),later)
   assert.deepEqual(Object.keys(S.doc.pages),later)
+})
+
+test('an empty pull advances only a current sidebar key and cannot hide real changes', () => {
+  const { doc, team, record, db } = sample('small')
+  const priorRev = S.rev, priorSerial = S.editSerial
+  team.access = 7
+  S.rev = 10
+  const root = { dataset: { structKey: sidebarStructureKey() } }
+  surfaces['#sidebar'] = root
+  const pull = (extra = {}, sent = {}) => team.apply({
+    full: false, rev: S.rev + 1, access: 7, versions: { pages: {}, dbs: {} },
+    doc: { pages: {}, dbs: {}, home: doc.home, name: doc.name, favorites: doc.favorites },
+    ...extra,
+  }, sent)
+  const reject = (run) => {
+    const key = root.dataset.structKey = sidebarStructureKey()
+    run()
+    assert.equal(root.dataset.structKey, key)
+    assert.notEqual(root.dataset.structKey, sidebarStructureKey())
+  }
+  try {
+    const initial = root.dataset.structKey
+    pull()
+    assert.notEqual(root.dataset.structKey, initial)
+    assert.equal(root.dataset.structKey, sidebarStructureKey())
+    pull({ roles: {}, areas: {}, readOnly: {} })
+    assert.equal(root.dataset.structKey, sidebarStructureKey())
+
+    reject(() => { S.editSerial++; pull() })
+    const stale = root.dataset.structKey
+    pull()
+    assert.equal(root.dataset.structKey, stale, 'a second empty pull must not repair an obsolete tree')
+    reject(() => pull({ access: 8 }))
+    reject(() => pull({ roles: { [record.id]: 1 } }))
+    reject(() => pull({ areas: { [record.id]: 'shared' } }))
+    reject(() => pull({ readOnly: { [db.id]: ['title'] } }))
+    reject(() => pull({ sidebar: { version: 12 } }))
+    reject(() => pull({ versions: { pages: { [record.id]: S.rev + 1 }, dbs: {} } }))
+    reject(() => pull({}, { page_order: Object.keys(doc.pages) }))
+    for (const [kind, item] of [['pages', record], ['dbs', db]]) {
+      const incoming = { pages: {}, dbs: {}, home: doc.home, name: doc.name, favorites: doc.favorites }
+      incoming[kind][item.id] = structuredClone(item)
+      reject(() => pull({ doc: incoming }))
+    }
+    team.dirty = true
+    reject(() => pull())
+  } finally {
+    delete surfaces['#sidebar']
+    S.rev = priorRev
+    S.editSerial = priorSerial
+  }
 })

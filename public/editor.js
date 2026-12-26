@@ -1321,6 +1321,7 @@ function dragBlock(p, b, el, grip) {
       $$(".drop-before,.drop-after,.drop-left,.drop-right").forEach((n) => n.classList.remove("drop-before", "drop-after", "drop-left", "drop-right"));
     };
   }
+  if (p.database) return;
   const clear = () => markEdge(el);
   el.ondragover = (e) => {
     const file = e.dataTransfer.types.includes("Files");
@@ -1728,13 +1729,21 @@ function pageHeader(p, options = {}) {
       addText(p, 0);
     },
     onpaste: (e) => {
-      if (p.locked) return;
       stop(e);
-      if (e.clipboardData.files.length) {
-        insertMedia(p, 0, [...e.clipboardData.files], { before: true });
+      if (p.locked || !titleEl.isConnected || S.doc.pages[p.id] !== p) return;
+      const clip = e.clipboardData;
+      if (clip.files.length) {
+        if (!p.database) insertMedia(p, 0, [...clip.files], { before: true });
         return;
       }
-      const [first, ...tail] = e.clipboardData.getData("text/plain").split(/\r?\n/);
+      const text = clip.getData("text/plain");
+      if (p.database) {
+        const lines = text.split(/[\r\n\u2028\u2029]+/);
+        const name = lines.length > 1 ? lines.map((line2) => line2.trim()).filter(Boolean).join(" ") : text;
+        if (name) document.execCommand("insertText", false, name);
+        return;
+      }
+      const [first, ...tail] = text.split(/\r?\n/);
       document.execCommand("insertText", false, first);
       if (tail.length) {
         const more = parseMarkdown(tail.join("\n"));
@@ -1803,7 +1812,13 @@ function documentView(p, peek = false) {
     else addText(p, p.blocks.length);
   } });
   append(root, coverView(p), content, end);
-  if (!p.locked && !p.database) {
+  if (p.database) {
+    root.ondragover = root.ondrop = (e) => {
+      if (!e.dataTransfer?.types?.includes("Files") && !e.dataTransfer?.files?.length) return;
+      stop(e);
+      e.dataTransfer.dropEffect = "none";
+    };
+  } else if (!p.locked) {
     root.ondragover = (e) => {
       if (e.dataTransfer.types.includes("Files")) {
         stop(e);

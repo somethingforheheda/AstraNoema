@@ -1,4 +1,15 @@
-import {block,uid,trashed,blockSubtreeEnd} from './model.js'
+import {block,uid,trashed,blockSubtreeEnd,column} from './model.js'
+
+// Keep IDs, never a recycled cell or a pre-sync row, across an async transfer.
+export function resolveFileDestination(doc, target){
+  const db=doc?.dbs[target.db]
+  if(!db||db.trash)return
+  const p=doc.pages[target.page], c=column(db,target.col), owner=doc.pages[db.page]
+  if(trashed(doc,p)||owner&&trashed(doc,owner)||c?.type!=='file')return
+  const rows=target.rows.map(id=>doc.pages[id])
+  if(!rows.length||rows.some(r=>!r||r.db!==db.id||r.locked||trashed(doc,r)))return
+  return {db,p,c,rows,owner}
+}
 
 // File objects, blob URLs and changing percentages stay in memory, outside the notebook.
 export function placeUploads(page: any, at: any, entries: any, {target,before=false}: any = {}){

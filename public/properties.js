@@ -1,6 +1,7 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title} from './state.js'
 import {cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {compileFormula, analyzeFormula, tokenizeFormula, functionCatalog, inspectFormulaCaret} from './formula.js'
 import {$, h, div, span, btn, ib, grow, icon, input, field, select, checkbox, pageIcon, tag, item, label, line, note, toggle, modal, modalHead, closeModal, pop, dismiss, pos, confirmAction, toast, copyText, L, pref, stop, submenu} from './ui.js'
@@ -433,10 +434,58 @@ function datePicker(ctx, rows, c, target) {
   );
   bindCellPicker(panel, ctx, rows, c);
 }
+function fileReceiver(ctx, rows, c) {
+  const target = { db: ctx.db.id, page: ctx.p.id, col: c.id, rows: rows.filter((r) => !r.locked).map((r) => r.id) };
+  const store = S.store, team = S.team, user = team?.info?.user?.id, workspace = team?.info?.workspace?.id;
+  const resolve = () => {
+    if (S.store !== store || S.team !== team || team?.ended || team?.info?.user?.id !== user || team?.info?.workspace?.id !== workspace || S.status === "conflict") return;
+    const slot = resolveFileDestination(S.doc, target);
+    if (!slot) return;
+    const { db, p, c: c2, rows: rows2, owner } = slot;
+    const live = { ...ctx, db, p, locked: !!(p.locked || owner?.locked) };
+    team?.configureDB(live);
+    if (live.locked || team?.columnLocked(live, c2) || team && rows2.some((r) => !team.canEdit(r))) return;
+    return { live, rows: rows2, c: c2 };
+  };
+  if (ctx.locked || !resolve()) return;
+  return (added, removed) => {
+    if (!added.length && !removed) return;
+    const slot = resolve();
+    if (!slot) {
+      if (!team?.ended) toast(L("\u9644\u4EF6\u4F4D\u7F6E\u6216\u6743\u9650\u5DF2\u6539\u53D8\uFF0C\u672A\u4FEE\u6539\u8BB0\u5F55", "Attachment destination or access changed. Record unchanged."));
+      return;
+    }
+    const { live, rows: rows2, c: c2 } = slot;
+    const edits = [];
+    for (const r of rows2) {
+      const files = cell(S.doc, r, c2);
+      if (!Array.isArray(files)) return;
+      if (!removed) {
+        edits.push([r, [...files, ...clone(added)]]);
+        continue;
+      }
+      let occurrence = removed.occurrence;
+      const at = files.findIndex((f) => same(f, removed.file) && occurrence-- === 0);
+      if (at >= 0) edits.push([r, files.filter((_, i) => i !== at)]);
+    }
+    if (!edits.length) return;
+    if (edits.length === 1) return commit(live, [edits[0][0]], c2, edits[0][1]);
+    const hint = { type: "db", db: live.db.id, kind: "cell", rows: edits.map(([r]) => r), colId: c2.id, multiDelta: edits.length <= 200 };
+    change(c2.name, () => {
+      for (const [r, value2] of edits) setCell(S.doc, r, c2, value2);
+    }, hint, edits[0][0]);
+  };
+}
+function uploadCellFiles(ctx, p, c, files) {
+  if (!p || c?.type !== "file" || !files.length) return;
+  const add = fileReceiver(ctx, [p], c);
+  if (add) return sendFiles(files, add);
+}
 function filesPicker(ctx, rows, c, target) {
   const r = pos(target);
   const files = cell(S.doc, rows[0], c);
-  const add = (added) => rows.length > 1 ? commitMulti(ctx, rows, c, added, []) : commit(ctx, rows, c, [...files, ...added]);
+  const add = fileReceiver(ctx, rows, c);
+  if (!add) return;
   const actions = div(
     "row",
     btn("upload", L("\u6DFB\u52A0\u6587\u4EF6", "Add files"), () => mediaPicker(r, "file", add, { multiple: true }), "btn block-btn"),
@@ -457,9 +506,12 @@ function filesPicker(ctx, rows, c, target) {
         sendFiles([...e.dataTransfer.files], add);
       }
     },
-    files.length ? fileList(files, (next) => {
-      commit(ctx, rows, c, next);
-      filesPicker(ctx, rows, c, r);
+    files.length ? fileList(files, (_next, index) => {
+      const file = files[index];
+      const occurrence = files.slice(0, index).filter((f) => same(f, file)).length;
+      add([], { file, occurrence });
+      const current = rows.map((row2) => S.doc.pages[row2.id]);
+      if (current.every(Boolean)) filesPicker(ctx, current, c, r);
     }) : note(L("\u62D6\u653E\u6587\u4EF6\uFF0C\u6216\u70B9\u51FB\u4E0B\u65B9\u6309\u94AE\u4E0A\u4F20\u3002", "Drop files here or upload below.")),
     line(),
     actions
@@ -467,19 +519,23 @@ function filesPicker(ctx, rows, c, target) {
   bindCellPicker(pop(r, [drop], { width: 352, over: true, sheet: true }), ctx, rows, c);
 }
 function fileDrop(el, ctx, p, c) {
-  if (!c || p.locked || ctx.locked || S.team?.columnLocked(ctx, c)) return;
-  el.addEventListener("dragover", (e) => {
-    if (!e.dataTransfer.types.includes("Files")) return;
+  if (c?.type !== "file") {
+    el.ondragover = el.ondragleave = el.ondrop = null;
+    return;
+  }
+  el.ondragover = (e) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
     stop(e);
-    el.classList.add("drop-over");
-  });
-  el.addEventListener("dragleave", () => el.classList.remove("drop-over"));
-  el.addEventListener("drop", (e) => {
+    if (!ctx.locked && !p.locked && !S.team?.columnLocked(ctx, c)) el.classList.add("drop-over");
+    else e.dataTransfer.dropEffect = "none";
+  };
+  el.ondragleave = () => el.classList.remove("drop-over");
+  el.ondrop = (e) => {
     if (!e.dataTransfer?.files.length) return;
     stop(e);
     el.classList.remove("drop-over");
-    sendFiles([...e.dataTransfer.files], (files) => commit(ctx, [p], c, [...cell(S.doc, p, c), ...files]));
-  });
+    if (el.isConnected) uploadCellFiles(ctx, p, c, [...e.dataTransfer.files]);
+  };
 }
 function editCell(ctx, p, c, target, options = {}) {
   const rows = Array.isArray(p) ? p : [p];
@@ -1265,10 +1321,17 @@ function rowProperties(p, db) {
       },
       cellContent(ctx, p, c, { placeholder: true })
     );
-    if (c.type === "file") fileDrop(value2, ctx, p, c);
+    if (c.type === "file") {
+      fileDrop(value2, ctx, p, c);
+      value2.onpaste = (e) => {
+        if (e.defaultPrevented || !e.clipboardData?.files?.length) return;
+        stop(e);
+        if (value2.isConnected) uploadCellFiles(ctx, p, c, [...e.clipboardData.files]);
+      };
+    }
     root.append(div("prop-pair", key, value2));
   }
   if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }
-export {aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, rowProperties, typeIcon, typeName, uniqueName, viewChange, weekLabels}
+export {aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, weekLabels}

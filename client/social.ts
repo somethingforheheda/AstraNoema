@@ -69,20 +69,32 @@ export function updateCounts(p: Page, items: Data[]) {
   }
   return byBlock
 }
-let liveRefresh: (() => Promise<void>) | undefined
+export type DiscussionRead = { page: string; access: number; read: Promise<Data> }
+export function readDiscussion(page: string): DiscussionRead {
+  return { page, access: S.team.access, read: send('discussion', { page }) }
+}
+let liveRefresh: { page?: string; draw: (batch?: DiscussionRead) => Promise<void> } | undefined
 let feedRequest = 0
-export async function refresh() {
+async function refreshFeed() {
   if (!S.team.public) {
-    const request = ++feedRequest
+    const request = ++feedRequest, access = S.team.access
     const data = await send('feed')
-    if (request !== feedRequest || S.team.ended) return
+    // A background tab can receive new permissions while its next feed read is deferred.
+    if (request !== feedRequest || S.team.ended || access !== S.team.access) return
     S.team.info.inbox = data.inbox
     S.team.info.upcoming = data.upcoming
     S.team.refreshSidebar('upcoming')
     const el = document.querySelector('#bl-unread')
     if (el) el.textContent = unread()
   }
-  await liveRefresh?.()
+  return true
+}
+export async function refresh(batch?: DiscussionRead) {
+  if (batch && liveRefresh?.page === batch.page && S.team.access === batch.access) {
+    // Begin the pane read before waiting for feed. A user action that starts
+    // a later draw must keep precedence even if the feed returns last.
+    await Promise.all([refreshFeed(), liveRefresh.draw(batch)])
+  } else if (await refreshFeed()) await liveRefresh?.draw()
 }
 export function unread() {
   const count = S.team.info.inbox.filter((n: Data) => !n.seen && !n.archived).length
@@ -174,7 +186,7 @@ export async function inbox() {
   }
   view.content.append(filter, list)
   draw()
-  liveRefresh = async () => draw()
+  liveRefresh = { draw: async () => draw() }
   view.pane.addEventListener('bl:closing', () => (liveRefresh = undefined))
   await refresh()
 }
@@ -482,9 +494,14 @@ export async function comments(
     }
     return container
   }
-  async function draw() {
-    const result = await send('discussion', { page: id })
-    if (!paneLive(view.pane)) return
+  let lastDraw = 0
+  async function draw(shared?: DiscussionRead) {
+    if (!paneLive(view.pane) || S.team.ended || !S.team.info.roles[id]) return
+    const request = ++lastDraw
+    const discussion = shared ?? readDiscussion(id)
+    if (!shared) void S.team.countCurrent(discussion)
+    const result = await discussion.read
+    if (!paneLive(view.pane) || request !== lastDraw || S.team.ended || S.team.access !== discussion.access) return
     data = result
     if (focusId) {
       const target = data.items.find((c: Data) => c.id === focusId)
@@ -570,10 +587,10 @@ export async function comments(
   }
   view.content.append(header, batch, list)
   draft()
-  liveRefresh = draw
+  liveRefresh = { page: id, draw }
   view.pane.addEventListener('bl:closing', () => {
     liveRefresh = undefined
   })
   await draw()
-  if (role >= 2) (suggest ? replacement : message).focus()
+  if (role >= 2 && lastDraw === 1 && paneLive(view.pane)) (suggest ? replacement : message).focus()
 }

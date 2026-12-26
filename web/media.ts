@@ -53,7 +53,9 @@ export async function sendFiles(files,callback){
   const abort=new AbortController()
   const progress=h('progress',{max:1,value:0}),text=span('truncate',''),pct=span('meta','')
   const info=div('upload-progress',div('row',icon('upload',16),text,grow(),pct,ib('x',L('取消上传','Cancel upload'),()=>abort.abort(),'tiny',14)),progress)
-  document.body.append(info)
+  const holder=$('.upload-stack')||div('upload-stack')
+  if(!holder.isConnected)document.body.append(holder)
+  holder.append(info)
   S.uploads=(S.uploads||0)+1
   const result=[]
   try{
@@ -63,10 +65,11 @@ export async function sendFiles(files,callback){
       progress.value=0
       pct.textContent=sizeText(file.size)
       const saved=await S.store.upload(file,n=>{progress.value=n;pct.textContent=Math.round(n*100)+'%'},abort.signal)
+      if(abort.signal.aborted)break
       result.push(saved)
     }
-  }catch(e){fail(e)}
-  finally{info.remove();S.uploads--}
+  }catch(e){if(!abort.signal.aborted)fail(e)}
+  finally{info.remove();if(!holder.childElementCount)holder.remove();S.uploads--}
   if(result.length)callback(result)
 }
 export function mediaPicker(target,kind,callback,opts: any = {}){
@@ -244,7 +247,7 @@ export function fileList(media,changeList){
     const kind=mediaKind(m)
     return div('file-row',btn(null,[kind==='image'?previewNode(m,kind,{thumb:true}):icon(fileIcon(kind),18),span('truncate',m.name)],(e,t)=>lightbox(files,i,kind,$('img',t)),'file-name'),grow(),
       ib(m.url?'external':'download',L('下载','Download'),()=>saveMedia(m).catch(fail),'tiny',16),
-      changeList?ib('x',L('移除','Remove'),()=>changeList(files.filter((_,j)=>i!==j)),'tiny',16):null)
+      changeList?ib('x',L('移除','Remove'),()=>changeList(files.filter((_,j)=>i!==j),i),'tiny',16):null)
   }))
 }
 export function pickBlockMedia(target,p,b){
@@ -491,7 +494,7 @@ async function runUpload(job){
   for(const {p,b} of updated||[])refreshSlot(p,b,id)
 }
 export async function insertMedia(p,at,files,opts: any = {}){
-  if(p.locked||!files?.length||p!==S.doc.pages[p.id]||S.status==='conflict')return
+  if(p.database||p.locked||!files?.length||p!==S.doc.pages[p.id]||S.status==='conflict')return
   const anchor=p.blocks[at]
   const target=opts.target||(files.length===1&&anchor&&!anchor.media&&!anchor.upload&&Object.hasOwn(types,anchor.type)?anchor.id:null)
   const batch=Array.from(files,file=>{

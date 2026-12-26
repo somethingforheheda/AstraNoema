@@ -7,7 +7,7 @@ import { validateDoc, clone, same, uid, types, invalidateDB, blockSubtreeEnd } f
 import { applyUploads } from '../public/uploads.js'
 import { plain, offsetOf, caret, fillRich } from '../public/rich.js'
 import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
-import { renderSidebar, renderBar } from '../public/navigation.js'
+import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
   send,
   expire,
@@ -36,6 +36,10 @@ function shallowDoc(doc: Data) {
 }
 
 const kinds = ['pages', 'dbs'] as const
+const syncInfoFields = [
+  'roles', 'areas', 'owners', 'dbRoles', 'rules', 'schemaLocked', 'readOnly', 'records', 'aiBlocked',
+] as const
+const deltaFields = new Set<string>(['doc', 'versions', 'full', 'rev', 'access', ...syncInfoFields])
 type TypingMarks = { before: Data; after: Data; session?: number }
 type Pack = { a: Data; b: Data; group: string; time: number; ids?: string[]; marks?: TypingMarks }
 
@@ -251,6 +255,7 @@ export class Sync {
   private paused = false
   private busy?: Promise<void>
   private extra = false
+  private resumeSocial = false
   private get compose(): boolean { return isComposingInput() }
   private focusTimer = 0
   private timer = 0
@@ -504,18 +509,7 @@ export class Sync {
       config.upload = data.upload
     } else {
       for (const k of kinds) Object.assign(this.versions[k], data.versions[k])
-      for (const k of [
-        'roles',
-        'areas',
-        'owners',
-        'dbRoles',
-        'rules',
-        'schemaLocked',
-        'readOnly',
-        'records',
-        'aiBlocked',
-      ] as const)
-        Object.assign(this.info[k], data[k] || {})
+      for (const k of syncInfoFields) Object.assign(this.info[k], data[k] || {})
     }
   }
   change(
@@ -963,6 +957,7 @@ export class Sync {
     const affected = new Set<string>()
     const touchedDbs = new Set<string>()
     const fresh = data.full
+    const accessChanged = fresh && this.access !== data.access
     const revoked = new Set<string>(),
       restricted = new Set<string>()
     if (fresh) {
@@ -999,6 +994,17 @@ export class Sync {
       closeModal()
       S.team.resetUI()
     }
+    // An edit outside this account's projection can advance the workspace
+    // revision without changing any visible records. Never bless a stale tree.
+    const emptyPull =
+      fresh === false && !reset && !this.public && !this.dirty && !this.pending &&
+      data.rev > prevRev && data.access === this.access && !Object.keys(sent).length &&
+      kinds.every(k => !Object.keys(data.doc[k]).length && !Object.keys(data.versions[k]).length) &&
+      Object.keys(data).every(k => deltaFields.has(k)) &&
+      syncInfoFields.every(k => !Object.keys(data[k] || {}).length)
+    const sidebar = emptyPull ? $('#sidebar') : null
+    const oldKey = sidebar?.dataset?.structKey
+    const currentSidebar = oldKey && oldKey === sidebarStructureKey()
     this.updateInfo(data)
     let render = false,
       nav = fresh
@@ -1109,14 +1115,21 @@ export class Sync {
     } else if (nav) {
       renderSidebar()
       renderBar()
+    } else if (currentSidebar && sidebar.dataset.structKey === oldKey) {
+      // Home, favorites or workspace name changes already took the nav path.
+      sidebar.dataset.structKey = sidebarStructureKey()
     }
     if (affected.size || render) restore(saved)
     if (this.online.length && (render || nav || affected.size)) S.team.paint()
+    // Discussion events missed while disconnected do not advance document
+    // revisions. Refresh after applying current access, even for an empty delta.
+    const reconnected = this.resumeSocial || S.disconnected
+    this.resumeSocial = false
     if (fresh) {
-      S.team.updated()
+      S.team.updated(reconnected || accessChanged)
       void this.cache?.prune(data.workspaces)
       void this.cache?.recoverable(this.access, S.rev)
-    }
+    } else if (reconnected) S.team.socialEvent()
     if (fresh || data.rev !== prevRev) this.scheduleCacheWrite(fresh, fullSync)
   }
   private queueConflict(k: string, id: string, previous: Data, live: Data, server: Data) {
@@ -1260,8 +1273,11 @@ export class Sync {
   }
   connect() {
     if (this.ended) return
+    const reconnecting = !!this.socket
     const socket = (this.socket = new WebSocket(location.origin.replace(/^http/, 'ws') + base + '/live'))
     socket.onopen = () => {
+      if (this.ended || this.socket !== socket) return
+      if (reconnecting) this.resumeSocial = true
       this.signal()
       void this.refresh()
     }

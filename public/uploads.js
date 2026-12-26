@@ -1,5 +1,14 @@
 // Auto-generated from web/uploads.ts by ops/web-build.ts. Do not edit directly.
-import {block, uid, trashed, blockSubtreeEnd} from './model.js'
+import {block, uid, trashed, blockSubtreeEnd, column} from './model.js'
+function resolveFileDestination(doc, target) {
+  const db = doc?.dbs[target.db];
+  if (!db || db.trash) return;
+  const p = doc.pages[target.page], c = column(db, target.col), owner = doc.pages[db.page];
+  if (trashed(doc, p) || owner && trashed(doc, owner) || c?.type !== "file") return;
+  const rows = target.rows.map((id) => doc.pages[id]);
+  if (!rows.length || rows.some((r) => !r || r.db !== db.id || r.locked || trashed(doc, r))) return;
+  return { db, p, c, rows, owner };
+}
 function placeUploads(page, at, entries, { target, before = false } = {}) {
   const blocks = page.blocks;
   const anchor = blocks[at];
@@ -51,4 +60,4 @@ function applyUploads(doc, results) {
   }
   return updated;
 }
-export {applyUploads, findUploads, placeUploads, uploadEntry}
+export {applyUploads, findUploads, placeUploads, resolveFileDestination, uploadEntry}

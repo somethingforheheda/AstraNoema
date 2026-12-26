@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {workspace,newPage,block,clone,validateDoc} from '../public/model.js'
-import {findUploads,placeUploads,applyUploads,uploadEntry} from '../public/uploads.js'
+import {workspace,newPage,block,clone,validateDoc,createDB,col,row} from '../public/model.js'
+import {findUploads,placeUploads,applyUploads,uploadEntry,resolveFileDestination} from '../public/uploads.js'
 const video=(name='测试.mp4')=>uploadEntry(new File(['demo'],name,{type:'video/mp4'}),'video')
 const saved={media:{asset:'fixture0123456789',name:'测试.mp4',size:4,mime:'video/mp4'},kind:'video'}
 function setup(){
@@ -91,4 +91,46 @@ test('uploading after a folded column preserves its hidden descendants and the n
   assert.equal(p.blocks[3],line)
   assert.equal(p.blocks[4],next)
   assert.equal(line.side,0)
+})
+
+function fileCell(){
+  const {doc,p}=setup()
+  const c=col('file','附件')
+  const b=createDB(doc,p,'Files',[col('title','名称'),c])
+  p.blocks.push(b)
+  const db=doc.dbs[b.db]
+  const record=row(doc,db,'目标')
+  const target={db:b.db,page:p.id,col:c.id,rows:[record.id]}
+  return {doc,p,db,record,target}
+}
+test('attachment destination follows the current record ID across sync and row reorder',()=>{
+  const {doc,db,record,target}=fileCell()
+  const sibling=row(doc,db,'另一行')
+  const updated=clone(record)
+  updated.props[target.col]=[saved.media]
+  doc.pages[record.id]=updated
+  db.order.reverse()
+  const destination=resolveFileDestination(doc,target)
+  assert.equal(destination.rows[0],updated)
+  assert.notEqual(destination.rows[0],sibling)
+  assert.deepEqual(destination.rows[0].props[target.col],[saved.media])
+  assert.equal(destination.c.id,target.col)
+})
+test('attachments cannot land in removed, moved, locked or retyped cells',()=>{
+  for(const mutate of [
+    ({doc,p})=>delete doc.pages[p.id],
+    ({p})=>p.trash=true,
+    ({db})=>db.trash=true,
+    ({record})=>record.locked=true,
+    ({record})=>record.trash=true,
+    ({record})=>record.db='different',
+    ({doc,record})=>delete doc.pages[record.id],
+    ({db,target})=>db.columns.find(c=>c.id===target.col).type='text',
+    ({db,target})=>db.columns=db.columns.filter(c=>c.id!==target.col),
+    ({db,target,doc})=>target.rows.push(row(doc,db,'locked',{},{locked:true}).id),
+  ]){
+    const f=fileCell()
+    mutate(f)
+    assert.equal(resolveFileDestination(f.doc,f.target),undefined,mutate.toString())
+  }
 })
