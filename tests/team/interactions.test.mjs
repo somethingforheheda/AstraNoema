@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import { TextIndex, IncomingLinks } from '../../client/search-core.ts'
-import { ReplyText, earlierMessages } from '../../client/chat-view.ts'
+import { ReplyText, earlierMessages, promptFocus } from '../../client/chat-view.ts'
 
 test('search index preserves CJK substrings, offsets, mixed case and backspacing after edits', () => {
   const index = new TextIndex()
@@ -394,4 +394,57 @@ test('a compact command menu stays above or below its text even with room at the
       }
     }
   }
+})
+
+test('chat commands restore the parked prompt range and scroll only when returning to a live field', () => {
+  let enabled=true, ranges=0
+  class Prompt extends EventTarget {
+    ownerDocument={activeElement:this}
+    isConnected=true
+    disabled=false
+    cursor=7
+    scrollTop=65
+    capture() {
+      const cursor=this.cursor
+      return ()=>{this.cursor=cursor;ranges++}
+    }
+    blur(){
+      this.dispatchEvent(new Event('blur'))
+      this.ownerDocument.activeElement=null
+      this.cursor=-1
+      this.scrollTop=0
+    }
+    focus(opts){
+      assert.deepEqual(opts,{preventScroll:true})
+      this.ownerDocument.activeElement=this
+      this.dispatchEvent(new Event('focus'))
+    }
+  }
+  const prompt=new Prompt(), focus=promptFocus(prompt,()=>enabled)
+  prompt.blur()
+  assert.equal(ranges,0)
+  focus.resume()
+  assert.equal(prompt.cursor,7)
+  assert.equal(prompt.scrollTop,65)
+  const restore=focus.save()
+  prompt.blur()
+  enabled=false
+  restore()
+  assert.equal(prompt.ownerDocument.activeElement,null)
+  enabled=true
+  prompt.disabled=true
+  focus.resume()
+  assert.equal(ranges,1)
+  prompt.disabled=false
+  prompt.isConnected=false
+  focus.resume()
+  assert.equal(ranges,1)
+  prompt.isConnected=true
+  prompt.cursor=12
+  prompt.scrollTop=9
+  prompt.dispatchEvent(new Event('input'))
+  focus.resume()
+  assert.equal(prompt.cursor,12)
+  assert.equal(prompt.scrollTop,9)
+  assert.equal(ranges,2)
 })

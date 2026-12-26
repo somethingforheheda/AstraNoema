@@ -79,3 +79,31 @@ export function mountConversation(
     feed.addEventListener('scroll', onScroll, { passive: true })
   }
 }
+
+// A pointer or keyboard click can focus a toolbar button before its click
+// handler runs. Remember the prompt selection while focus is away, and only
+// put it back after an explicit action that returns to this conversation.
+type Prompt = HTMLElement & { disabled: boolean; capture(): () => void }
+export function promptFocus(field: Prompt, available: () => boolean) {
+  const mark = () => ({ restore: field.capture(), scroll: field.scrollTop })
+  let parked: ReturnType<typeof mark> | undefined
+  field.addEventListener('blur', () => { parked = mark() })
+  const clear = () => { parked = undefined }
+  field.addEventListener('focus', clear)
+  field.addEventListener('input', clear)
+  function save() {
+    const point = parked ?? mark()
+    return () => {
+      if (!field.isConnected || field.disabled || !available()) return
+      field.focus({ preventScroll: true })
+      if (field.ownerDocument.activeElement !== field) return
+      point.restore()
+      field.scrollTop = point.scroll
+    }
+  }
+  function resume() {
+    const restore = save()
+    restore()
+  }
+  return { save, resume }
+}

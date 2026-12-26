@@ -50,7 +50,9 @@ async function extract(file: File, signal: AbortSignal) {
   return { text }
 }
 
-export function attachFiles(pane: HTMLElement, ask: HTMLElement, busy: () => boolean, changed: () => void) {
+export function attachFiles(
+  pane: HTMLElement, ask: HTMLElement, busy: () => boolean, changed: () => void, removed: () => void,
+) {
   const tray = div('bl-files')
   const overlay = div(
     'bl-drop-target',
@@ -66,6 +68,7 @@ export function attachFiles(pane: HTMLElement, ask: HTMLElement, busy: () => boo
     item.abort.abort()
     entries = entries.filter((x) => x !== item)
     draw()
+    removed()
   }
   function read(entry: Attachment) {
     entry.abort.abort()

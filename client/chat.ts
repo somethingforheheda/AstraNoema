@@ -32,7 +32,7 @@ import { blockAction, blockName, previewStage, tools as actionNames, type Stage,
 import { appendTarget } from './append-preview'
 import { paneLive, changePane, enterPane, refreshPanelContent, installPaneResize } from './panels'
 import { previousTrace, trace } from './trace'
-import { ReplyText, mountConversation } from './chat-view'
+import { ReplyText, mountConversation, promptFocus } from './chat-view'
 import { cfg, update, chatSettings, settings, stream, active, picker, skills, needModel, effortPicker } from './ai-config'
 import { row, stack, quiet, badge, action, box, hide, flex, sub, check, clean } from './widgets'
 import { promptField } from './composer'
@@ -799,6 +799,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
   function setViewMode(mode: 'side' | 'float' | 'full') {
     if (mode === 'full') {
       if (!full) movePane(true)
+      else prompt.resume()
       return
     }
     const wantFloat = mode === 'float'
@@ -808,12 +809,14 @@ export async function chat(sel?: Selection, options: Data = {}) {
       movePane(false, false, wantFloat)
       return
     }
+    const restore = prompt.save()
     if (view.pane.classList.contains('bl-floating') !== wantFloat) {
       changePane(view.pane, () => {
         stage.close()
         view.pane.classList.toggle('bl-floating', wantFloat)
       })
     }
+    restore()
   }
   function moreMenu(target: HTMLElement) {
     const isFloating = !full && view.pane.classList.contains('bl-floating')
@@ -949,8 +952,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
   // Move the existing nodes. Draft text, file handles and the active request stay in this tab.
   function movePane(wide: boolean, openSource = false, floatAfter = false) {
     if (!paneLive(view.pane) || full === wide) return
-    const restoreCaret = ask.capture()
-    const scroll = ask.scrollTop
+    const restore = prompt.save()
     if (wide && scope !== 'off') {
       pinnedBlocks = S.blockSelection?.() || null
       wholePage = wholePage || editing()?.id || ''
@@ -983,11 +985,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       arrange(floatAfter)
       composeLayout()
       draw()
-      if (!openSource) {
-        ask.focus({ preventScroll: true })
-        restoreCaret()
-        ask.scrollTop = scroll
-      }
+      if (!openSource) restore()
     })
   }
   function visit(page: Data, opts?: Data) {
@@ -1008,6 +1006,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
     full ? '询问无界 AI' : '询问任何问题，输入 @ 引用页面',
     openMention,
   )
+  const prompt = promptFocus(ask, () => paneLive(view.pane) &&
+    !view.pane.classList.contains('bl-reading-link') && !document.querySelector('#dialog > *'))
   function openMention(page: Data) {
     if (!paneLive(view.pane)) return
     if (full) movePane(false, true)
@@ -1050,6 +1050,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       sendState()
       warn()
     },
+    prompt.resume,
   )
   function useDatabaseAgent() {
     if (ctrl || lockedApproval() || policy() === 'readonly') return
@@ -1356,8 +1357,10 @@ export async function chat(sel?: Selection, options: Data = {}) {
       null,
       [glyph ? icon(glyph, 15) : null, span('truncate', name), icon('x', 13)],
       () => {
+        const restore = prompt.save()
         erase()
         draw()
+        restore()
       },
       'btn small bl-chip',
       '移除 ' + name,
