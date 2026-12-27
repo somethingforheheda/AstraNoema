@@ -280,7 +280,7 @@ pub fn preserve(s: &Scope, before: &J, pending: &mut J) -> Result<bool> {
             graph.pin(id);
         }
     }
-    for r in all(s.db,"SELECT pid FROM links WHERE expires>? UNION SELECT a.pid FROM acl a WHERE a.role>0 AND (a.subject='members' OR EXISTS (SELECT 1 FROM users u WHERE u.id=a.subject AND u.disabled=0 AND u.kind!='anonymous') OR EXISTS (SELECT 1 FROM spaces s WHERE s.id=a.subject)) UNION SELECT pid FROM invites WHERE expires>?",[now(),now()])?{graph.pin(r["pid"].s());}
+    for r in all(s.db,"SELECT pid FROM access_links WHERE expires>? UNION SELECT a.pid FROM acl a WHERE a.role>0 AND (a.subject='members' OR EXISTS (SELECT 1 FROM users u WHERE u.id=a.subject AND u.disabled=0 AND u.kind!='anonymous') OR EXISTS (SELECT 1 FROM spaces s WHERE s.id=a.subject)) UNION SELECT pid FROM invites WHERE expires>?",[now(),now()])?{graph.pin(r["pid"].s());}
     let mut st = s.db.prepare_cached("SELECT id,data FROM pages")?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {

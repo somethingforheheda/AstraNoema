@@ -101,6 +101,8 @@ def test_team_backup_is_independent_and_revokes_capabilities(server, tmp_path):
     post(c, "invite", kind="member")
     post(c, "api-create", name="test", write=True)
     post(c, "link", page=pid, role=4)
+    preview = post(c, "public-preview", page=pid, role=1)
+    post(c, "web-link", page=pid, role=1, scopeHash=preview["scopeHash"])
     resp = c.post(
         "/api/ai",
         json=dict(action="provider", base="https://studio.example/v1", secret="demo-writing", name="demo"),
@@ -118,7 +120,7 @@ def test_team_backup_is_independent_and_revokes_capabilities(server, tmp_path):
     copy_site(out, restored, restore=True, vault=site.keyfile)
     restored_site = Site(restored, origin=ORIGIN)
     with restored_site.db() as db:
-        for table in ["links", "invites", "sessions", "apikeys"]:
+        for table in ["links", "web_links", "invites", "sessions", "apikeys"]:
             assert not db.execute("SELECT 1 FROM " + table).fetchone()
         assert (
             restored_site.open(db.execute("SELECT secret FROM providers").fetchone()[0]) == "demo-writing"
@@ -126,7 +128,8 @@ def test_team_backup_is_independent_and_revokes_capabilities(server, tmp_path):
     with connect(app_for(restored_site)) as test:
         post(test, "login", username="owner", password=PW)
         assert post(test, "sync")["doc"] == a["doc"]
-    assert post(c, "sharing", page=pid)["public"]
+    sharing = post(c, "sharing", page=pid)
+    assert sharing["public"] and sharing["general"]
     assert post(c, "members")["invites"]
 
 
@@ -142,6 +145,7 @@ def test_compatibility_worker_cannot_persist_note_or_issue_approval(tmp_path):
         for statement in (
             "DELETE FROM pages WHERE 0", "DELETE FROM versions WHERE 0",
             "DELETE FROM dbs WHERE 0", "DELETE FROM acl WHERE 0",
+            "DELETE FROM links WHERE 0", "DELETE FROM web_links WHERE 0",
             "DELETE FROM receipts WHERE 0", "DELETE FROM sessions WHERE 0",
             "UPDATE plans SET id=id WHERE 0", "UPDATE ai_undo SET id=id WHERE 0",
             "INSERT INTO ai_page_consent SELECT * FROM ai_page_consent WHERE 0",

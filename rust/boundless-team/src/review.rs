@@ -53,7 +53,7 @@ pub(crate) fn exposure(s: &Scope, delta: &J) -> Result<&'static str> {
         if let Some(r) = stored {
             if found(
                 s.db,
-                "SELECT 1 FROM links WHERE pid=? AND expires>?",
+                "SELECT 1 FROM access_links WHERE pid=? AND expires>?",
                 params![pid, now()],
             )? {
                 return Ok("public");

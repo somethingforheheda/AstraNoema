@@ -630,6 +630,17 @@ class Team extends Sync {
       }
     }
     if (updateBar && users.length > 10) bar.append(span('bl-badge', '+' + (users.length - 10)))
+    // A partially visible avatar can be selected after scrolling the roster.
+    // Reveal its outline without moving the document or the adjacent actions.
+    if (updateBar && this.following && bar.scrollWidth > bar.clientWidth) {
+      const active = bar.querySelector('.bl-follow-on')
+      if (active) {
+        const bounds = bar.getBoundingClientRect(), face = active.getBoundingClientRect()
+        const inset = parseFloat(getComputedStyle(bar).paddingInlineStart)
+        if (face.left < bounds.left + inset) bar.scrollLeft += Math.floor(face.left - bounds.left - inset)
+        else if (face.right > bounds.right - inset) bar.scrollLeft += Math.ceil(face.right - bounds.right + inset)
+      }
+    }
   }
   async lastEdit(p: Page) {
     if (this.public || this.role(p) !== 5 || S.status !== 'saved') return

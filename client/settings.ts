@@ -867,10 +867,10 @@ function publicPagesPanel(data: Data, refresh: TabRefresh, isAlive: () => boolea
             ? L(
                 '当前有 ' +
                   liveCount +
-                  ' 个正在公开访问的页面' +
+                  ' 个有效的共享链接' +
                   (items.length > liveCount ? '，' + (items.length - liveCount) + ' 个已过期。' : '。'),
                 liveCount +
-                  (liveCount === 1 ? ' public page live' : ' public pages live') +
+                  (liveCount === 1 ? ' public link active' : ' public links active') +
                   (items.length > liveCount ? ', ' + (items.length - liveCount) + ' expired.' : '.'),
               )
             : L(
@@ -890,8 +890,8 @@ function publicPagesPanel(data: Data, refresh: TabRefresh, isAlive: () => boolea
         div('bl-section', L('尚未发布任何页面', 'No published pages yet')),
         sub(
           L(
-            '打开任意页面，点击右上角「分享 → 发布」即可生成公开链接；发布后可在此集中查看、复制或一键停止公开。',
-            'Open any page and go to Share → Publish in the top-right bar to create a public link. Manage, copy, or unpublish links here.',
+            '在「分享」中设置通用访问权限，或在「发布」中生成单独的公开链接。',
+            'Choose general access in Share, or create a separate public link under Publish.',
           ),
         ),
       ),
@@ -901,13 +901,15 @@ function publicPagesPanel(data: Data, refresh: TabRefresh, isAlive: () => boolea
 
   for (const item of items) {
     const p = S.doc.pages[item.page]
-    const url = location.origin + workspaceBase + '/s/' + item.code + '/'
+    const url = location.origin + workspaceBase + (item.general ? '/#/' + item.page : '/s/' + item.code + '/')
+    const stopLabel = item.general ? L('关闭链接访问', 'Turn off link access') : L('停止公开', 'Unpublish')
     const expiresText = !item.live
       ? L('已过期', 'Expired')
       : item.expires < 253402300799000
         ? L('截止 ', 'Expires ') + prettyTime(item.expires, true)
         : L('长期有效', 'Never expires')
     const scopeNotes = [
+      item.general ? L('通用访问', 'General access') : L('发布', 'Publish'),
       labels[item.role] || L('可查看', 'Can view'),
       expiresText,
       item.children ? L('含子页', 'Subpages') : '',
@@ -940,27 +942,28 @@ function publicPagesPanel(data: Data, refresh: TabRefresh, isAlive: () => boolea
             ? quiet(
                 L('设置', 'Settings'),
                 () => {
-                  void share(p, '', '发布')
+                  void share(p, '', item.general ? '共享' : '发布')
                 },
               )
             : null,
           item.live && item.canManage
             ? button(
-                L('停止公开', 'Unpublish'),
+                stopLabel,
                 () =>
                   confirmAction(
-                    L('停止公开「' + item.title + '」？', 'Unpublish "' + item.title + '"?'),
+                    item.general ? L('关闭「' + item.title + '」的链接访问？', 'Turn off link access for “' + item.title + '”?') : L('停止公开「' + item.title + '」？', 'Unpublish "' + item.title + '"?'),
                     L(
-                      '持有原公开链接的访客将无法再用它访问此页。',
-                      'Visitors with the previous public link will no longer be able to access this page.',
+                      '此链接将停止对游客开放。其他共享和发布设置继续生效。',
+                      'Guest access through this link will stop. Other sharing and publishing settings are unchanged.',
                     ),
                     async () => {
-                      await send('link', { page: item.page, role: 0 })
+                      if (item.general) await send('web-link', { page: item.page, role: 0, access: data.access })
+                      else await send('link', { page: item.page, role: 0 })
                       await S.team.refresh()
-                      toast(L('已停止公开', 'Unpublished'))
+                      toast(item.general ? L('已关闭链接访问', 'Link access turned off') : L('已停止公开', 'Unpublished'))
                       if (isAlive()) await refresh(true)
                     },
-                    L('停止公开', 'Unpublish'),
+                    stopLabel,
                     true,
                   ),
                 'btn small danger',

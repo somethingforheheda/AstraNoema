@@ -354,3 +354,245 @@ def test_independent_invites_with_same_name_are_distinct(server):
     assert post(second, "me", path=prefix)["user"]["name"] == "Alex Two"
     post(connect(app), "login", path=prefix, username="alex", password="other-fixture-12")
     post(connect(app), "login", 401, path=prefix, username="alex", password="new-primary-fixture")
+
+
+def _enable_general(owner, pid, path="", **options):
+    from conftest import post
+
+    args = dict(page=pid, role=1, **options)
+    preview = post(owner, "public-preview", path=path, **args)
+    post(owner, "web-link", path=path, scopeHash=preview["scopeHash"], **args)
+    return post(owner, "sharing", path=path, page=pid)["general"]
+
+
+def _open_page(client, pid, path="", **params):
+    result = client.get(path + "/mode.json", headers={"X-Boundless-Open": pid}, params=params)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    return result.json()
+
+
+def test_general_web_access_is_independent_of_published_links(server):
+    from conftest import connect, post
+
+    app, owner, _ = server
+    pid = post(owner, "sync")["doc"]["home"]
+    visitor = connect(app)
+    post(owner, "link", page=pid, role=4, days=7, children=True, uploads=True)
+    published = post(owner, "sharing", page=pid)["public"]
+    assert "guestCode" not in _open_page(visitor, pid)
+    general = _enable_general(owner, pid, days=1)
+    assert set(general) == {"role", "records", "expires"} and general["role"] == 1
+    assert not general["records"] and general["expires"] < published["expires"]
+    assert post(owner, "sync")["published"][pid] == published["expires"]
+    overview = post(owner, "public-links")
+    assert overview["access"] == post(owner, "sharing", page=pid)["access"]
+    listed = overview["links"]
+    assert len(listed) == 2
+    assert next(item for item in listed if item["general"] is True)["code"] == ""
+    assert next(item for item in listed if item["general"] is False)["code"] == published["code"]
+    mode = _open_page(visitor, pid)
+    code = mode["guestCode"]
+    assert code and published["code"] not in str(mode) and "opening" not in mode
+    web, old = "/s/" + code, "/s/" + published["code"]
+    assert visitor.get(web + "/").status_code == visitor.get(old + "/").status_code == 200
+    state = post(visitor, "sync", path=web)
+    assert state["public"] and not state["upload"]
+    assert state["share"] == {"records": False, "children": False}
+    post(visitor, "comment", 403, path=web, page=pid, body="Read only")
+    assert "guestCode" not in _open_page(visitor, pid, path=old)
+    post(owner, "link", page=pid, role=0)
+    assert visitor.get(old + "/").status_code == 410
+    assert _open_page(visitor, pid)["guestCode"] == code and post(visitor, "sync", path=web)["public"]
+    assert post(owner, "sync")["published"][pid] == general["expires"]
+    post(owner, "link", page=pid, role=1)
+    published = post(owner, "sharing", page=pid)["public"]
+    post(owner, "web-link", page=pid, role=0, access=post(owner, "sync")["access"])
+    assert visitor.get(web + "/").status_code == 410
+    assert "guestCode" not in _open_page(visitor, pid)
+    assert visitor.get("/s/" + published["code"] + "/").status_code == 200
+    meta = post(owner, "sharing", page=pid)
+    assert meta["general"] is None and meta["public"] == published
+
+
+def test_general_web_access_requires_owner_preview_and_fresh_permissions(server):
+    from conftest import add, commit, connect, post
+
+    app, owner, _ = server
+    peer = add(app, owner, "web-peer")
+    uid = post(peer, "me")["user"]["id"]
+    pid = post(owner, "sync")["doc"]["home"]
+    visitor = connect(app)
+    args = {"page": pid, "role": 1}
+    post(owner, "web-link", 409, **args)
+    preview = post(owner, "public-preview", **args)["scopeHash"]
+    before = post(owner, "sync")
+    post(owner, "web-link", 409, **args, scopeHash=preview, access=before["access"] - 1)
+    post(owner, "web-link", 409, **args, scopeHash=preview, records=True)
+    for extra in ({"children": True}, {"uploads": True}, {"rotate": True}, {"role": 4}, {"role": 2}):
+        post(owner, "web-link", 422, **{**args, **extra}, scopeHash=preview)
+    page = before["doc"]["pages"][pid]
+    page["title"] = "Changed after preview"
+    commit(owner, before, {pid: page})
+    post(owner, "web-link", 409, **args, scopeHash=preview)
+    assert "guestCode" not in _open_page(visitor, pid)
+    _enable_general(owner, pid, access=post(owner, "sync")["access"])
+    post(owner, "web-link", 409, **args, records=True)
+    assert _open_page(visitor, pid)["guestCode"] == _open_page(peer, pid)["guestCode"]
+    assert "guestCode" not in _open_page(visitor, pid, page=pid)
+    assert "guestCode" not in _open_page(owner, pid)
+    assert "guestCode" not in _open_page(peer, pid, page=pid)
+    assert not _open_page(peer, pid, page=pid)["pageAccess"]
+    path = "/s/" + _open_page(peer, pid)["guestCode"]
+    assert peer.get(path + "/").status_code == 200
+    assert "accountPage" not in _open_page(peer, pid, path=path)
+    post(owner, "grant", page=pid, target=uid, role=5)
+    assert _open_page(peer, pid, path=path)["accountPage"] == pid
+    assert "guestCode" not in _open_page(peer, pid)
+    assert _open_page(peer, pid, page=pid)["pageAccess"]
+    assert post(peer, "sharing", page=pid).get("general") is None
+    access = post(owner, "sync")["access"]
+    post(peer, "web-link", 403, page=pid, role=0, access=access)
+    post(owner, "web-link", 409, page=pid, role=0)
+    post(owner, "web-link", 409, page=pid, role=0, access=access - 1)
+    post(owner, "web-link", page=pid, role=0, access=access)
+    assert "guestCode" not in _open_page(visitor, pid)
+
+
+def test_general_web_access_records_are_opt_in_and_children_stay_private(server):
+    from conftest import commit, connect, post
+    from test_policies import group_db
+
+    from notebook_api import make_page
+
+    app, owner, _ = server
+    pid, did, first, second = group_db(owner, post(owner, "me")["user"]["id"])
+    child = make_page("Private child", pid)
+    commit(owner, post(owner, "sync"), {child["id"]: child})
+    visitor = connect(app)
+    _enable_general(owner, pid)
+    path = "/s/" + _open_page(visitor, pid)["guestCode"]
+    assert visitor.get(path + "/").status_code == 200
+    initial = post(visitor, "sync", path=path)["doc"]
+    assert set(initial["pages"]) == {pid} and not initial["dbs"]
+    _enable_general(owner, pid, records=True, keepExpiry=True)
+    shared = post(visitor, "sync", path=path)["doc"]
+    assert set(shared["pages"]) == {pid, first, second} and set(shared["dbs"]) == {did}
+    for other in (first, second, child["id"]):
+        assert "guestCode" not in _open_page(visitor, other)
+    post(owner, "make-private", page=pid, access=post(owner, "sync")["access"])
+    assert "guestCode" not in _open_page(visitor, pid) and visitor.get(path + "/").status_code == 410
+
+
+def test_general_web_access_isolated_to_the_exact_workspace_and_browser(server):
+    from conftest import add, connect, post
+
+    app, owner, _ = server
+    peer = add(app, owner, "general-peer")
+    visitor = connect(app)
+    prefix = "/w/" + post(owner, "workspace-create", name="Web examples")["id"]
+    pid = post(owner, "sync", path=prefix)["doc"]["home"]
+    _enable_general(owner, pid, path=prefix)
+    code = _open_page(visitor, pid, path=prefix)["guestCode"]
+    assert "guestCode" not in _open_page(owner, pid, path=prefix)
+    assert "guestCode" not in _open_page(visitor, pid)
+    assert "guestCode" not in _open_page(visitor, "~home", path=prefix)
+    assert "guestCode" not in _open_page(visitor, pid, path=prefix, page=pid)
+    assert visitor.get(prefix + "/s/" + code + "/").status_code == 200
+    assert visitor.get("/s/" + code + "/").status_code == 410
+    assert post(owner, "public-links")["links"] == []
+    primary = post(owner, "sync")["doc"]["home"]
+    _enable_general(owner, primary)
+    token = post(peer, "api-create", name="Synthetic reader", write=False)["token"]
+    with TestClient(app, headers={"Authorization": "Bearer " + token, "X-Boundless": "1"}) as api:
+        assert "guestCode" not in _open_page(api, primary)
+
+
+def test_general_web_access_checks_expiry_hidden_ancestors_and_purge(server):
+    from conftest import commit, connect, post
+
+    from notebook_api import make_page
+
+    app, owner, site = server
+    visitor = connect(app)
+    state = post(owner, "sync")
+    parent = make_page("Temporary parent")
+    child = make_page("Temporary child", parent["id"])
+    pid = child["id"]
+    commit(owner, state, {parent["id"]: parent, pid: child})
+    post(owner, "link", page=pid, role=1)
+    old = post(owner, "sharing", page=pid)["public"]["code"]
+    _enable_general(owner, pid)
+    original = _open_page(visitor, pid)["guestCode"]
+    with site.db(True) as db:
+        db.execute("UPDATE web_links SET expires=1 WHERE pid=?", (pid,))
+    assert "guestCode" not in _open_page(visitor, pid)
+    assert visitor.get("/s/" + original + "/").status_code == 410
+    assert visitor.get("/s/" + old + "/").status_code == 200
+    _enable_general(owner, pid)
+    renewed = _open_page(visitor, pid)["guestCode"]
+    assert renewed not in (original, old)
+    assert visitor.get("/s/" + renewed + "/").status_code == 200
+    state = post(owner, "sync")
+    parent = state["doc"]["pages"][parent["id"]]
+    parent["trash"] = 123
+    commit(owner, state, {parent["id"]: parent})
+    assert "guestCode" not in _open_page(visitor, pid)
+    assert visitor.get("/s/" + renewed + "/").status_code == 410
+    commit(owner, post(owner, "sync"), {pid: None, parent["id"]: None})
+    with site.db() as db:
+        assert not db.execute("SELECT 1 FROM access_links WHERE pid=?", (pid,)).fetchone()
+
+
+def test_general_web_access_lost_on_transfer_or_author_deactivation(server):
+    from conftest import add, connect, post
+
+    app, owner, _ = server
+    visitor = connect(app)
+    for change in ("transfer", "disable", "role"):
+        author = add(app, owner, "web-author-" + change)
+        state = post(author, "sync")
+        pid = state["doc"]["home"]
+        post(author, "link", page=pid, role=1)
+        old = post(author, "sharing", page=pid)["public"]["code"]
+        _enable_general(author, pid)
+        code = _open_page(visitor, pid)["guestCode"]
+        for token in (code, old):
+            assert visitor.get("/s/" + token + "/").status_code == 200
+        if change == "transfer":
+            post(author, "transfer", page=pid, target=post(owner, "me")["user"]["id"])
+        elif change == "disable":
+            post(owner, "disable", user=state["user"]["id"], disabled=True)
+        else:
+            post(owner, "role", user=state["user"]["id"], kind="guest")
+        assert "guestCode" not in _open_page(visitor, pid)
+        for token in (code, old):
+            assert visitor.get("/s/" + token + "/").status_code == 410
+
+
+def test_general_web_access_honors_current_record_restrictions(server):
+    from conftest import connect, post
+    from test_policies import group_db
+
+    app, owner, _ = server
+    visitor = connect(app)
+    host, did, record, _ = group_db(owner, post(owner, "me")["user"]["id"])
+    _enable_general(owner, record)
+    assert _open_page(visitor, record)["guestCode"]
+    post(owner, "rules", page=host, db=did, rules={"person": "assignee", "onlyAssigned": True})
+    assert "guestCode" not in _open_page(visitor, record)
+
+
+def test_general_web_access_marks_mcp_edits_as_public(server):
+    from conftest import post
+    from test_tool_policy import connect
+
+    app, owner, _ = server
+    pid = post(owner, "sync")["doc"]["home"]
+    call = connect(app, owner, ("read", "update"), pages=[pid])
+    args = {"page_id": pid, "markdown": "Preview only", "dry_run": True}
+    assert not call("append_markdown", **args)["requiresApproval"]
+    _enable_general(owner, pid)
+    result = call("append_markdown", **args)
+    assert result["audience"] == "public" and result["requiresApproval"]
+    post(owner, "web-link", page=pid, role=0, access=post(owner, "public-links")["access"])
+    assert not call("append_markdown", **args)["requiresApproval"]

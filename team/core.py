@@ -124,6 +124,12 @@ CREATE TABLE IF NOT EXISTS acl (pid TEXT, subject TEXT, role INTEGER, PRIMARY KE
 CREATE TABLE IF NOT EXISTS links (
  id TEXT PRIMARY KEY, hash TEXT UNIQUE, creator TEXT, pid TEXT UNIQUE, role INTEGER,
  children INTEGER, records INTEGER, uploads INTEGER, expires INTEGER, created INTEGER, url BLOB);
+CREATE TABLE IF NOT EXISTS web_links (
+ id TEXT PRIMARY KEY, hash TEXT UNIQUE, creator TEXT, pid TEXT UNIQUE, role INTEGER NOT NULL CHECK(role=1),
+ children INTEGER NOT NULL CHECK(children=0), records INTEGER NOT NULL CHECK(records IN (0,1)),
+ uploads INTEGER NOT NULL CHECK(uploads=0), expires INTEGER, created INTEGER, url BLOB);
+CREATE VIEW IF NOT EXISTS access_links AS
+ SELECT *, 0 AS general FROM links UNION ALL SELECT *, 1 AS general FROM web_links;
 CREATE TABLE IF NOT EXISTS requests (pid TEXT,user TEXT,created INTEGER,PRIMARY KEY(pid,user));
 CREATE TABLE IF NOT EXISTS pages (
  id TEXT PRIMARY KEY, parent TEXT, dbid TEXT, owner TEXT, space TEXT, inherit INTEGER DEFAULT 1,
@@ -295,6 +301,7 @@ class Site:
                 ("providers", "secret"),
                 ("chats", "data"),
                 ("links", "url"),
+                ("web_links", "url"),
                 ("plans", "data"),
                 ("ai_undo", "data"),
                 ("mcp_actions", "data"),

@@ -9,6 +9,7 @@ from datetime import datetime
 
 from notebook_api import make_page, referenced_nodes, text_of
 
+from .access import revoke_links
 from .anchors import update_anchors
 from .core import (
     CONTENT,
@@ -703,7 +704,7 @@ def pinned_pages(db):
         yield prefs.get("home")
         yield from prefs.get("favorites", [])
     for r in db.execute(
-        """SELECT pid FROM links WHERE expires>?
+        """SELECT pid FROM access_links WHERE expires>?
            UNION SELECT a.pid FROM acl a WHERE a.role>0 AND (
                a.subject='members'
                OR EXISTS (SELECT 1 FROM users u WHERE u.id=a.subject AND u.disabled=0 AND u.kind!='anonymous')
@@ -1084,13 +1085,13 @@ def save(s, m, *, strict=False, inline_site=None):
             if d is None:
                 db.execute("DELETE FROM " + kind + " WHERE id=?", (k,))
                 if kind == "pages":
+                    revoke_links(db, page=k)
                     for table in (
                         "refs",
                         "version_refs",
                         "creators",
                         "ai_private",
                         "acl",
-                        "links",
                         "invites",
                         "watch",
                         "discussion",

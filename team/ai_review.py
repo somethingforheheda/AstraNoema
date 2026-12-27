@@ -135,7 +135,7 @@ def personal_only(s, sources):
         return True
     stamp = now()
     shared = s.db.execute(
-        "SELECT pid FROM acl UNION ALL SELECT pid FROM links WHERE expires>? "
+        "SELECT pid FROM acl UNION ALL SELECT pid FROM access_links WHERE expires>? "
         "UNION ALL SELECT pid FROM invites WHERE expires>?",
         (stamp, stamp),
     )

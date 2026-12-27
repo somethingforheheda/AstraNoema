@@ -121,7 +121,7 @@ def public_links(site, scope):
     stamp = now()
     rows = db.execute(
         """SELECT l.*, p.data AS pdata, p.owner AS powner, p.trash AS ptrash, u.name AS owner_name
-           FROM links l
+           FROM access_links l
            JOIN pages p ON p.id=l.pid
            LEFT JOIN users u ON u.id=p.owner
            ORDER BY l.created DESC"""
@@ -133,6 +133,8 @@ def public_links(site, scope):
         pid = row["pid"]
         if pid not in scope.pages:
             continue
+        if row["general"] and row["powner"] != u.id:
+            continue
         can_manage = row["powner"] == u.id or (u.admin and scope.role(pid) == FULL)
         if not can_manage and scope.role(pid) != FULL:
             continue
@@ -143,7 +145,8 @@ def public_links(site, scope):
                 "page": pid,
                 "title": pdata.get("title") or "未命名",
                 "icon": pdata.get("icon") or "",
-                "code": site.open(row["url"]),
+                "code": "" if row["general"] else site.open(row["url"]),
+                "general": bool(row["general"]),
                 "role": row["role"],
                 "expires": row["expires"],
                 "live": live,
@@ -155,12 +158,20 @@ def public_links(site, scope):
             }
         )
     items.sort(key=lambda item: (0 if item["live"] else 1, -item["expires"]))
-    return {"links": items}
+    return {"links": items, "access": scope.access}
+
+
+def revoke_links(db, *, page=None, creator=None):
+    """A change of owner or account access invalidates both kinds of visitor session."""
+    column, value = ("pid", page) if page is not None else ("creator", creator)
+    db.execute(f"DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE {column}=?)", (value,))
+    db.execute(f"DELETE FROM links WHERE {column}=?", (value,))
+    db.execute(f"DELETE FROM web_links WHERE {column}=?", (value,))
 
 
 def resolve_link(db, code):
     need(ident(code), "分享链接已关闭或过期", 410)
-    r = db.execute("SELECT * FROM links WHERE hash=? AND expires>?", (digest(code), now())).fetchone()
+    r = db.execute("SELECT * FROM access_links WHERE hash=? AND expires>?", (digest(code), now())).fetchone()
     need(r, "分享链接已关闭或过期", 410)
     return r
 
@@ -341,7 +352,7 @@ def manage(db, u, cmd, m):
             db.execute("DELETE FROM sessions WHERE user=?", (target,))
             db.execute("DELETE FROM invites WHERE creator=?", (target,))
             db.execute("DELETE FROM apikeys WHERE user=?", (target,))
-            db.execute("DELETE FROM links WHERE creator=?", (target,))
+            revoke_links(db, creator=target)
             if disabled:
                 db.execute("DELETE FROM acl WHERE subject=?", (target,))
                 db.execute("DELETE FROM requests WHERE user=?", (target,))
@@ -351,7 +362,7 @@ def manage(db, u, cmd, m):
             db.execute("UPDATE users SET kind=? WHERE id=?", (kind, target))
             if kind == "guest":
                 db.execute("DELETE FROM membership WHERE user=?", (target,))
-                db.execute("DELETE FROM links WHERE creator=?", (target,))
+                revoke_links(db, creator=target)
                 db.execute("DELETE FROM invites WHERE creator=?", (target,))
         if cmd=="disable" or m.get("kind")=="guest":
             for tbl in ("oauth_codes","oauth_tokens","mcp_grants","apikeys"):
@@ -510,7 +521,7 @@ class Scope:
         if u.public:
             self.link = (
                 public_preview
-                or db.execute("SELECT * FROM links WHERE id=? AND expires>?", (u.share, now())).fetchone()
+                or db.execute("SELECT * FROM access_links WHERE id=? AND expires>?", (u.share, now())).fetchone()
             )
             need(self.link, "分享链接已关闭或过期", 410)
             need(self.link["pid"] in self.pages and not self.hidden(self.link["pid"]), "页面已移除", 410)
@@ -636,8 +647,8 @@ class Scope:
         if not self.u.member:
             return {}
         return dict(self.db.execute(
-            """SELECT l.pid,l.expires FROM links l JOIN pages p ON p.id=l.pid
-               WHERE p.owner=? AND l.expires>?""", (self.u.id, now())
+            """SELECT l.pid,MAX(l.expires) FROM access_links l JOIN pages p ON p.id=l.pid
+               WHERE p.owner=? AND l.expires>? GROUP BY l.pid""", (self.u.id, now())
         ))
 
     def area(self, pid):
@@ -661,6 +672,27 @@ class Scope:
                 return "mine" if row["owner"] == self.u.id else "shared"
             cur = parent
         return "shared" if shared else "mine"
+
+
+def guest_code(site, db, pid, account_scope=None):
+    """Only the exact general-access root can bootstrap an anonymous read-only visit."""
+    if not ident(pid) or (account_scope is not None and account_scope.role(pid)):
+        return None
+    row = db.execute(
+        """SELECT w.* FROM web_links w JOIN pages p ON p.id=w.pid AND p.owner=w.creator
+           JOIN users a ON a.id=w.creator AND a.disabled=0 AND a.kind IN ('owner','admin','member')
+           WHERE w.pid=? AND w.expires>? AND w.role=1 AND w.children=0 AND w.uploads=0 AND p.trash=0""",
+        (pid, now()),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        guest = Scope(db, Actor("preview-anonymous", "访客", "anonymous"), account_scope, public_preview=row)
+    except Problem as error:
+        if error.status == 410:
+            return None
+        raise
+    return site.open(row["url"]) if guest.role(pid) else None
 
 
 def sharing(site, scope, cmd, m):
@@ -697,6 +729,11 @@ def sharing(site, scope, cmd, m):
                 code=site.open(link["url"]),
                 **{k: link[k] for k in ("role", "uploads", "children", "records", "expires")},
             )
+        general = None
+        if row["owner"] == u.id:
+            web = db.execute("SELECT role,records,expires FROM web_links WHERE pid=?", (pid,)).fetchone()
+            if web:
+                general = dict(role=web["role"], records=bool(web["records"]), expires=web["expires"])
         grants = dict(db.execute(
             """SELECT a.subject,a.role FROM acl a
                WHERE a.pid=? AND (
@@ -724,6 +761,7 @@ def sharing(site, scope, cmd, m):
             aiPrivate=pid in scope.ai_restricted,
             owner=row["owner"],
             public=public,
+            general=general,
             inherit=bool(row["inherit"]),
             space=row["space"],
             people=people,
@@ -741,8 +779,7 @@ def sharing(site, scope, cmd, m):
         db.execute("DELETE FROM acl WHERE pid=?", (pid,))
         db.execute("DELETE FROM invites WHERE pid=?", (pid,))
         db.execute("DELETE FROM requests WHERE pid=?", (pid,))
-        db.execute("DELETE FROM sessions WHERE share IN (SELECT id FROM links WHERE pid=?)", (pid,))
-        db.execute("DELETE FROM links WHERE pid=?", (pid,))
+        revoke_links(db, page=pid)
         if row["parent"]:
             db.execute("UPDATE pages SET inherit=0 WHERE id=?", (pid,))
     elif cmd == "grant":
@@ -781,17 +818,36 @@ def sharing(site, scope, cmd, m):
         if sid:
             need(db.execute("SELECT 1 FROM spaces WHERE id=? AND kind='space'", (sid,)).fetchone())
         db.execute("UPDATE pages SET space=? WHERE id=?", (sid, pid))
-    elif cmd == "link":
+    elif cmd in ("link", "web-link"):
         need(row["owner"] == u.id, "仅页面所有者可以发布公开链接", 403)
-        key = level(m.get("role"), EDIT)
+        general = cmd == "web-link"
+        table = "web_links" if general else "links"
+        key = level(m.get("role"), VIEW if general else EDIT)
         need(key in (0, 1, 2, 4), "请选择有效的公开权限", 422)
+        if general:
+            need(
+                all(m.get(k, False) is False for k in ("children", "uploads", "rotate")),
+                "通用访问仅支持查看当前页面",
+                422,
+            )
+            need(isinstance(m.get("records", False), bool), "请选择是否公开数据库记录", 422)
+            if not key or "access" in m:
+                need(
+                    type(m.get("access")) is int and m["access"] == scope.access,
+                    "权限已变化，请重新核对",
+                    409,
+                )
         if key:
             from .permissions import public_preview
 
             preview = public_preview(scope, m)
-            if "scopeHash" in m:
-                need(preview["scopeHash"] == m["scopeHash"], "分享范围或内容已经变化，请重新核对", 409)
-        old = db.execute("SELECT * FROM links WHERE pid=?", (pid,)).fetchone()
+            if general or "scopeHash" in m:
+                need(
+                    preview["scopeHash"] == m.get("scopeHash"),
+                    "分享范围或内容已经变化，请重新核对",
+                    409,
+                )
+        old = db.execute(f"SELECT * FROM {table} WHERE pid=?", (pid,)).fetchone()
         keep_expiry = key and m.get("keepExpiry")
         if keep_expiry:
             need(old and old["expires"] > now(), "链接已过期，请重新设置有效期", 409)
@@ -799,7 +855,7 @@ def sharing(site, scope, cmd, m):
         if not key or m.get("rotate") or (old and old["expires"] <= now()):
             if old:
                 db.execute("DELETE FROM sessions WHERE share=?", (old["id"],))
-            db.execute("DELETE FROM links WHERE pid=?", (pid,))
+            db.execute(f"DELETE FROM {table} WHERE pid=?", (pid,))
             old = None
         if key:
             need(not scope.hidden(pid))
@@ -808,7 +864,7 @@ def sharing(site, scope, cmd, m):
             code = site.open(old["url"]) if old else secrets.token_urlsafe(32)
             exp = expiry if keep_expiry else (now() + days * DAY if days else 253402300799000)
             db.execute(
-                "INSERT OR REPLACE INTO links VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                f"INSERT OR REPLACE INTO {table} VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     old["id"] if old else uid(),
                     digest(code),
@@ -828,7 +884,7 @@ def sharing(site, scope, cmd, m):
         need(u.id == row["owner"] and target.member and target.id != u.id and scope.role(pid) == FULL)
         db.execute("UPDATE pages SET owner=? WHERE id=?", (target.id, pid))
         db.execute("INSERT OR REPLACE INTO acl VALUES(?,?,?)", (pid, u.id, EDIT))
-        db.execute("DELETE FROM links WHERE pid=?", (pid,))
+        revoke_links(db, page=pid)
     elif cmd == "rules":
         did = m.get("db")
         need(did in scope.dbs and scope.dbs[did]["page"] == pid)

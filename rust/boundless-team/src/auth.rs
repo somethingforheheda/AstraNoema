@@ -69,7 +69,7 @@ pub fn resolve_link(db: &Db, code: &str) -> Result<J> {
     if !ident(code) {
         return Err(closed());
     }
-    one(db,"SELECT id,creator,pid,role,children,records,uploads,expires,created FROM links WHERE hash=? AND expires>?",params![digest(code),now()])?.ok_or_else(closed)
+    one(db,"SELECT id,creator,pid,role,children,records,uploads,expires,created FROM access_links WHERE hash=? AND expires>?",params![digest(code),now()])?.ok_or_else(closed)
 }
 pub fn identify(db: &Db, token: &str, link: &str) -> Result<Actor> {
     let shared = if link.is_empty() {

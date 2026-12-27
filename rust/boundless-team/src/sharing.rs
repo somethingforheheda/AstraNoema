@@ -179,30 +179,37 @@ fn public_preview(s: &Scope, pid: &str, m: &J) -> Result<J> {
         json!({"children":pages,"records":rows,"files":files.len(),"databases":dbs.len(),"missing":missing,"total":1+pages+rows,"scopeHash":fingerprint}),
     )
 }
-fn code(s: &Scope, pid: &str) -> Result<J> {
+fn code(s: &Scope, pid: &str, general: bool) -> Result<J> {
     s.site.decrypt(&scalar::<Vec<u8>>(
         s.db,
-        "SELECT url FROM links WHERE pid=?",
+        if general {
+            "SELECT url FROM web_links WHERE pid=?"
+        } else {
+            "SELECT url FROM links WHERE pid=?"
+        },
         [pid],
     )?)
 }
 pub fn links(s: &Scope) -> Result<J> {
     need(!s.u.public())?;
     let mut items = vec![];
-    for row in all(s.db,"SELECT l.pid,l.role,l.expires,l.children,l.records,l.uploads,p.data AS body,p.owner AS owner,u.name AS ownerName FROM links l JOIN pages p ON p.id=l.pid LEFT JOIN users u ON u.id=p.owner WHERE p.trash=0 ORDER BY l.created DESC",[])?{
- let id=row["pid"].s();let can=row["owner"]==s.u.id||s.u.admin()&&s.role(id)==FULL;
+    for row in all(s.db,"SELECT l.general,l.pid,l.role,l.expires,l.children,l.records,l.uploads,p.data AS body,p.owner AS owner,u.name AS ownerName FROM access_links l JOIN pages p ON p.id=l.pid LEFT JOIN users u ON u.id=p.owner WHERE p.trash=0 ORDER BY l.created DESC",[])?{
+ let id=row["pid"].s();let general=row["general"].yes();
+ if general&&row["owner"]!=s.u.id {continue;}
+ let can=row["owner"]==s.u.id||s.u.admin()&&s.role(id)==FULL;
  if !can&&s.role(id)!=FULL{continue;}
  let p=parse(row["body"].s())?;
- items.push(json!({"page":id,"title":if p["title"].yes(){p["title"].s()}else{"未命名"},"icon":p["icon"].s(),"code":code(s,id)?,
+ items.push(json!({"page":id,"title":if p["title"].yes(){p["title"].s()}else{"未命名"},"icon":p["icon"].s(),"general":general,"code":if general {J::from("")} else {code(s,id,false)?},
  "role":row["role"],"expires":row["expires"],"live":row["expires"].n()>now(),"children":row["children"].yes(),"records":row["records"].yes(),"uploads":row["uploads"].yes(),"ownerName":row["ownerName"].s(),"canManage":can}));
  }
     items.sort_by_key(|i| std::cmp::Reverse(i["expires"].n()));
-    Ok(json!({"links":items}))
+    Ok(json!({"links":items, "access":s.cat.epoch}))
 }
 fn settings(s: &Scope, pid: &str) -> Result<J> {
     let row = &s.cat.pages[pid];
     let db = s.db;
     let mut public = J::Null;
+    let mut general = J::Null;
     if row.owner == s.u.id {
         if let Some(v) = one(
             db,
@@ -210,8 +217,14 @@ fn settings(s: &Scope, pid: &str) -> Result<J> {
             [pid],
         )? {
             public = v;
-            public["code"] = code(s, pid)?;
+            public["code"] = code(s, pid, false)?;
         }
+        general = one(
+            db,
+            "SELECT role,records,expires FROM web_links WHERE pid=?",
+            [pid],
+        )?
+        .unwrap_or(J::Null);
     }
     let mut grants = json!({});
     for g in all(db,"SELECT a.subject,a.role FROM acl a WHERE a.pid=? AND (a.subject='members' OR EXISTS(SELECT 1 FROM users u WHERE u.id=a.subject AND u.disabled=0 AND u.kind!='anonymous') OR EXISTS(SELECT 1 FROM spaces t WHERE t.id=a.subject))",[pid])?{grants[g["subject"].s()]=g["role"].clone();}
@@ -225,10 +238,10 @@ fn settings(s: &Scope, pid: &str) -> Result<J> {
  }
     Ok(
         json!({"grants":grants,"hasInvites":found(db,"SELECT 1 FROM invites WHERE pid=? AND expires>?",params![pid,now()])?,
- "access":s.cat.epoch,"aiPrivate":s.cat.ai_private.contains(pid),"owner":row.owner,"public":public,"inherit":row.inherit,"space":if row.space.is_empty(){J::Null}else{J::from(row.space.as_str())},"people":people,"requests":requests,"editRequests":edits}),
+ "access":s.cat.epoch,"aiPrivate":s.cat.ai_private.contains(pid),"owner":row.owner,"public":public,"general":general,"inherit":row.inherit,"space":if row.space.is_empty(){J::Null}else{J::from(row.space.as_str())},"people":people,"requests":requests,"editRequests":edits}),
     )
 }
-fn publish(s: &Scope, pid: &str, m: &J) -> Result<()> {
+fn publish(s: &Scope, pid: &str, m: &J, general: bool) -> Result<()> {
     let u = &s.u;
     let db = s.db;
     ensure(
@@ -236,17 +249,35 @@ fn publish(s: &Scope, pid: &str, m: &J) -> Result<()> {
         403,
         "仅页面所有者可以发布公开链接",
     )?;
-    let role = level(&m["role"], EDIT)?;
+    let role = level(&m["role"], if general { VIEW } else { EDIT })?;
     ensure(matches!(role, 0 | 1 | 2 | 4), 403, "请选择有效的公开权限")?;
+    if general {
+        ensure(
+            ["children", "uploads", "rotate"]
+                .iter()
+                .all(|&k| m.get(k).is_none_or(|v| v == false))
+                && m.get("records").is_none_or(J::is_boolean),
+            422,
+            "通用访问仅支持只读页面和明确选择的记录",
+        )?;
+        if role == 0 || m.get("access").is_some() {
+            ensure(m["access"] == s.cat.epoch, 409, "权限已变化，请重新核对")?;
+        }
+    }
     if role > 0 {
         let check = public_preview(s, pid, m)?;
         ensure(
-            m.get("scopeHash").is_none_or(|x| x == &check["scopeHash"]),
+            (!general && m.get("scopeHash").is_none()) || m["scopeHash"] == check["scopeHash"],
             409,
             "分享范围或内容已经变化，请重新核对",
         )?;
     }
-    let mut old = one(db, "SELECT id,expires FROM links WHERE pid=?", [pid])?;
+    let table = if general { "web_links" } else { "links" };
+    let mut old = one(
+        db,
+        &format!("SELECT id,expires FROM {table} WHERE pid=?"),
+        [pid],
+    )?;
     let stamp = now();
     let keep = role > 0 && m["keepExpiry"].yes();
     let prev = old.as_ref().map_or(0, |v| v["expires"].n());
@@ -255,7 +286,7 @@ fn publish(s: &Scope, pid: &str, m: &J) -> Result<()> {
         if let Some(o) = old.take() {
             db.execute("DELETE FROM sessions WHERE share=?", [o["id"].s()])?;
         }
-        db.execute("DELETE FROM links WHERE pid=?", [pid])?;
+        db.execute(&format!("DELETE FROM {table} WHERE pid=?"), [pid])?;
     }
     if role > 0 {
         need(!s.hidden(pid))?;
@@ -265,7 +296,7 @@ fn publish(s: &Scope, pid: &str, m: &J) -> Result<()> {
             .ok_or_else(denied)?;
         need((0..=3650).contains(&days))?;
         let (id, key) = if let Some(o) = old {
-            (o["id"].s().to_owned(), code(s, pid)?)
+            (o["id"].s().to_owned(), code(s, pid, general)?)
         } else {
             (uid(), J::String(token(32)))
         };
@@ -277,7 +308,7 @@ fn publish(s: &Scope, pid: &str, m: &J) -> Result<()> {
             253402300799000
         };
         db.execute(
-            "INSERT OR REPLACE INTO links VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            &format!("INSERT OR REPLACE INTO {table} VALUES(?,?,?,?,?,?,?,?,?,?,?)"),
             params![
                 id,
                 digest(key.s()),
@@ -376,7 +407,8 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 "DELETE FROM acl WHERE pid=?",
                 "DELETE FROM invites WHERE pid=?",
                 "DELETE FROM requests WHERE pid=?",
-                "DELETE FROM sessions WHERE share IN (SELECT id FROM links WHERE pid=?)",
+                "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE pid=?)",
+                "DELETE FROM web_links WHERE pid=?",
                 "DELETE FROM links WHERE pid=?",
             ] {
                 db.execute(sql, [pid])?;
@@ -444,7 +476,7 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
             }
             db.execute("UPDATE pages SET space=? WHERE id=?", params![dest, pid])?;
         }
-        "link" => publish(s, pid, m)?,
+        "link" | "web-link" => publish(s, pid, m, cmd == "web-link")?,
         "transfer" => {
             need(row.owner == u.id && target != u.id && account(db, target)?.member())?;
             db.execute("UPDATE pages SET owner=? WHERE id=?", [target, pid])?;
@@ -452,6 +484,11 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 "INSERT OR REPLACE INTO acl VALUES(?,?,?)",
                 params![pid, u.id, EDIT],
             )?;
+            db.execute(
+                "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE pid=?)",
+                [pid],
+            )?;
+            db.execute("DELETE FROM web_links WHERE pid=?", [pid])?;
             db.execute("DELETE FROM links WHERE pid=?", [pid])?;
         }
         "rules" => set_rules(s, pid, m)?,

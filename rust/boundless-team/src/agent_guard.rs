@@ -621,7 +621,7 @@ fn private(s: &Scope, r: &J, d: &J) -> Result<bool> {
         }
     }
     if !visited.is_empty() {
-        let mut q=s.db.prepare("SELECT pid FROM acl UNION ALL SELECT pid FROM links WHERE expires>? UNION ALL SELECT pid FROM invites WHERE expires>?")?;
+        let mut q=s.db.prepare("SELECT pid FROM acl UNION ALL SELECT pid FROM access_links WHERE expires>? UNION ALL SELECT pid FROM invites WHERE expires>?")?;
         let mut rows = q.query([now(), now()])?;
         while let Some(row) = rows.next()? {
             if visited.contains(row.get::<_, String>(0)?.as_str()) {

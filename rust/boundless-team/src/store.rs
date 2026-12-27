@@ -129,6 +129,7 @@ fn purge(db: &Db, kind: &str, k: &str, rev: i64) -> Result<()> {
             "ai_private",
             "acl",
             "links",
+            "web_links",
             "invites",
             "watch",
             "discussion",

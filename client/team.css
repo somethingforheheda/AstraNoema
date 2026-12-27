@@ -249,7 +249,8 @@
 .bl-avatars {
   margin-right: 5px;
   min-width: 36px;
-  padding: 4px 2px 4px 7px;
+  /* The scrollport clips the 4px follow outline and the 2px hover lift. */
+  padding: 7px 5px;
   scroll-padding-inline: 13px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -258,12 +259,14 @@
   display: none;
 }
 .bl-avatars .btn.bl-follow {
-  margin-left: -5px;
   width: 25px;
   height: 25px;
   border-radius: 50%;
   box-shadow: 0 0 0 2px var(--bg);
   transition: transform 0.15s;
+}
+.bl-avatars .bl-follow + .bl-follow {
+  margin-left: -5px;
 }
 .bl-avatars .btn.bl-follow:hover {
   z-index: 2;
@@ -424,7 +427,43 @@
 }
 .bl-share-dialog {
   width: 520px;
-  height: min(490px, 92dvh);
+  height: min(514px, 92dvh);
+}
+@media (max-width: 480px) {
+  .bl-share-dialog {
+    height: min(650px, 92dvh);
+  }
+}
+.bl-general-access {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.bl-general-access .bl-row {
+  flex-wrap: nowrap;
+}
+.bl-general-access .bl-select.picker {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding-inline: 6px;
+  margin-left: -6px;
+  max-width: 100%;
+  width: fit-content;
+}
+.bl-general-access .bl-select.picker:hover {
+  background: var(--hover);
+}
+.bl-general-access .btn {
+  flex-shrink: 0;
+}
+@media (max-width: 440px) {
+  .bl-general-access .bl-row {
+    flex-wrap: wrap;
+  }
+  .bl-general-access .bl-grow {
+    flex-basis: 230px;
+  }
 }
 .bl-share-dialog[aria-busy=true] .modal-body {
   cursor: progress;
@@ -435,7 +474,7 @@
 }
 .bl-share-dialog .bl-tab-content > .bl-share-list {
   flex: 1 1 0;
-  min-height: 76px;
+  min-height: 42px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -742,7 +781,8 @@
 }
 @media (pointer: coarse) {
   .bl-avatars {
-    padding: 2px;
+    min-width: 42px;
+    padding-block: 6px;
     scroll-padding-inline: 16px;
   }
   .bl-avatars .btn.bl-follow {
@@ -1328,7 +1368,7 @@
 .bl-avatars .btn.bl-follow-on {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
-  z-index: 2;
+  z-index: 3;
 }
 .bl-merge .modal-foot {
   flex-wrap: wrap;

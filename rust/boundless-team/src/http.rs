@@ -366,12 +366,20 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
         .await;
     }
     if read && r.path == "/mode.json" {
-        let target = parts
-            .uri
-            .query()
-            .and_then(|q| form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "page"))
-            .map(|(_, s)| s.into_owned())
-            .unwrap_or_default();
+        let mut h = h;
+        let mut target = String::new();
+        if let Some(q) = parts.uri.query() {
+            for (k, v) in form_urlencoded::parse(q.as_bytes()) {
+                if k == "page" || (k == "from" && v == "share") {
+                    // An explicit request to use an account must not bounce to guest mode.
+                    h.remove("x-boundless-open");
+                }
+                if k == "page" {
+                    target = v.into_owned();
+                    break;
+                }
+            }
+        }
         let permit = db_lane(&app, false).await?;
         return blocking(move || {
             let _guard = permit;

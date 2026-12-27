@@ -109,6 +109,8 @@ impl Site {
         } else {
             connect(&file)?
         };
+        // Additive, also for existing workspaces. No page or publish grants are rewritten.
+        db.execute_batch(include_str!("general_access.sql"))?;
         let info = file.symlink_metadata()?;
         let site = Self {
             root,
@@ -123,6 +125,7 @@ impl Site {
             "SELECT secret FROM providers LIMIT 1",
             "SELECT data FROM chats LIMIT 1",
             "SELECT url FROM links LIMIT 1",
+            "SELECT url FROM web_links LIMIT 1",
             "SELECT data FROM plans LIMIT 1",
             "SELECT data FROM ai_undo LIMIT 1",
             "SELECT data FROM mcp_actions LIMIT 1",

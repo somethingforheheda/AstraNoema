@@ -1,3 +1,4 @@
+import { generalAccess } from './general-access'
 import { openPortraitEditor } from './portrait-editor'
 import { openSettings } from './features'
 import { S, title, change, undo } from '../public/state.js'
@@ -230,7 +231,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   await clean()
   if (!activeRead()) return
   p = S.doc.pages[p.id]
-  const copy = button(L('复制内部链接', 'Copy internal link'), (b: HTMLElement) => { copyText(location.origin + workspaceBase + '/#/' + p.id); flashCopied(b) }, 'btn border', 'link')
+  const copyPage = (web = false) => button(web ? L('复制链接', 'Copy link') : L('复制内部链接', 'Copy internal link'), (b: HTMLElement) => { copyText(location.origin + workspaceBase + '/#/' + p.id); flashCopied(b) }, 'btn border', 'link')
   if (S.team.role(p) < 5 || !S.team.info.canCreate) {
     const access = await send('my-access', { page: p.id }, undefined, signal)
     if (!activeRead()) return
@@ -248,7 +249,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
           toast(L('已向页面所有者申请编辑权限', 'Requested edit access from page owner'))
         },
       ) : null,
-      copy,
+      copyPage(),
     ])
     return
   }
@@ -387,6 +388,22 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   const publish = stack()
   let publicRevision = 0
   publish.addEventListener('change', () => { publicRevision++ })
+  const generalLive = meta.general?.expires > Date.now()
+  const general = own ? generalAccess({
+    page: p, grant: meta.general, access: meta.access,
+    alsoPublished: link?.expires > Date.now(),
+    grantedToWorkspace: !!(meta.grants.members || meta.space),
+    preview: (field, records) => {
+      const revision = ++publicRevision
+      const current = () => revision === publicRevision
+      return inDialog(field, async () => {
+        await clean()
+        if (current() && field.isConnected)
+          return send('public-preview', { page, role: 1, children: false, records, uploads: false })
+      }, current)
+    },
+    save: args => set('web-link', args),
+  }) : null
   if (p.parent && !p.db && own)
     common.append(check(L('继承父页面的访问权限', 'Inherit parent page access'), meta.inherit, (on: boolean) => set('inherit', { on })))
   if (own && !p.parent && !p.db && groups.some((g) => g.kind === 'space' && g.role >= 4)) {
@@ -542,7 +559,8 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     function stopSharing() {
       confirmAction(
         L('停止公开此页？', 'Unpublish this page?'),
-        L('持有原链接的访客将无法再用它访问此页。', 'Visitors with the previous link will no longer be able to access this page.'),
+        L('持有原链接的访客将无法再用它访问此页。', 'Visitors with the previous link will no longer be able to access this page.') +
+          (generalLive ? L('「共享」中的普通页面链接仍可免登录查看。', 'General access via the page link remains active.') : ''),
         () => set('link', { role: 0 }),
         L('停止公开', 'Unpublish'),
         true,
@@ -722,6 +740,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
         div('bl-section', L('有权访问的人员和群组', 'People & groups with access')),
         list,
         line(),
+        general,
         div('bl-row bl-access-row', icon('people', 18), flex(L('工作区全体成员', 'Everyone in workspace')), everyone),
         p.parent && meta.inherit ? sub(L('同时继承父页面的访问权限', 'Also inherits access from parent page')) : null,
         meta.space ? sub(L('可通过所属团队空间获得访问权限', 'Accessible through its teamspace')) : null,
@@ -736,12 +755,12 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       ], footer: [
         own && !meta.space && !p.db && (
           Object.keys(meta.grants).length ||
-          link?.expires > Date.now() ||
+          generalLive || link?.expires > Date.now() ||
           meta.hasInvites ||
           (p.parent && meta.inherit && S.team.info.areas[page] && S.team.info.areas[page] !== 'mine')
         ) ?
           button(L('停止共享', 'Stop sharing'), () => makePrivate(p, meta.access, back), 'btn danger') : null,
-        grow(), copy,
+        grow(), copyPage(generalLive),
       ] }
     },
     'bl-share-dialog',
@@ -1051,6 +1070,7 @@ export function memberPanel(
       'api-create': L('创建个人令牌', 'Created API token'),
       invite: L('创建邀请', 'Created invite'),
       link: L('调整公开链接', 'Updated public link'),
+      'web-link': L('更改通用访问权限', 'Updated general access'),
       membership: L('调整团队成员', 'Updated teamspace membership'),
       role: L('更改身份', 'Changed member role'),
       disable: L('更改成员状态', 'Changed account status'),

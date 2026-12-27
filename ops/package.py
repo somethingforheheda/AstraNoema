@@ -55,7 +55,7 @@ tools.py usage.py workspace.py workspaces.py
 TEAM_UI = """
 chat-requests.ts chat-session.ts chat-sources.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
 codex-prompt.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
-draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
+draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
 test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
@@ -93,7 +93,7 @@ boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdow
 boundless-team/src/mcp.rs boundless-team/src/missing.html boundless-team/src/oauth.rs
 boundless-team/src/overlay.rs boundless-team/src/preferences.rs boundless-team/src/projection.rs
 boundless-team/src/reach.rs boundless-team/src/refs.rs boundless-team/src/review.rs
-boundless-team/src/rich.rs boundless-team/src/schema.rs boundless-team/src/schema.sql
+boundless-team/src/rich.rs boundless-team/src/schema.rs boundless-team/src/schema.sql boundless-team/src/general_access.sql
 boundless-team/src/scope.rs boundless-team/src/sharing.rs boundless-team/src/site.rs
 boundless-team/src/social.rs boundless-team/src/store.rs boundless-team/src/tool_api.rs
 boundless-team/src/tool_db.rs boundless-team/src/tool_scope.rs boundless-team/src/tool_write.rs

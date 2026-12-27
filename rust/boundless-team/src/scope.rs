@@ -205,13 +205,13 @@ impl<'a> Scope<'a> {
             for r in db.prepare_cached(out)?.query_map([&u.id], |r| r.get(0))? {
                 outgoing.insert(r?);
             }
-            for r in db.prepare_cached("SELECT l.pid,l.expires FROM links l CROSS JOIN pages p ON p.id=l.pid WHERE p.owner=? AND l.expires>?")?.query_map(params![u.id,now()],|r|Ok((r.get(0)?,r.get(1)?)))?{let (k,v)=r?;published.insert(k,v);}
+            for r in db.prepare_cached("SELECT l.pid,max(l.expires) FROM access_links l CROSS JOIN pages p ON p.id=l.pid WHERE p.owner=? AND l.expires>? GROUP BY l.pid")?.query_map(params![u.id,now()],|r|Ok((r.get(0)?,r.get(1)?)))?{let (k,v)=r?;published.insert(k,v);}
         }
         let link = if u.public() {
             if let Some(link) = preview {
                 link
             } else {
-                one(db,"SELECT id,pid,role,children,records,uploads FROM links WHERE id=? AND expires>?",params![u.share,now()])?.ok_or_else(||err(410,"分享链接已关闭或过期"))?
+                one(db,"SELECT id,pid,role,children,records,uploads FROM access_links WHERE id=? AND expires>?",params![u.share,now()])?.ok_or_else(||err(410,"分享链接已关闭或过期"))?
             }
         } else {
             let mut q = db.prepare_cached("SELECT pid,subject,role FROM acl")?;

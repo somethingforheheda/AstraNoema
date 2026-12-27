@@ -34,7 +34,7 @@ class Presence:
         # A stale compatibility call must not silently acquire a second writer.
         protected = {
             "pages", "dbs", "versions", "events", "rich", "media", "refs", "version_refs",
-            "acl", "rules", "links", "membership", "ai_private", "users", "sessions", "receipts",
+            "acl", "rules", "links", "web_links", "membership", "ai_private", "users", "sessions", "receipts",
             "invites", "creators", "spaces", "requests", "space_requests", "apikeys", "mcp_actions",
             "anchors", "discussion", "public_discussions", "public_usage", "portrait_images",
         }

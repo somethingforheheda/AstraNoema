@@ -34,6 +34,7 @@ from .access import (
     directory,
     eligible,
     groups,
+    guest_code,
     identify,
     identify_federated,
     invite,
@@ -102,7 +103,7 @@ ADMIN = {
     "revoke-session",
 }
 SHARE = {
-    "sharing", "my-access", "ai-policy", "link", "grant", "inherit", "move-space", "transfer",
+    "sharing", "my-access", "ai-policy", "link", "web-link", "grant", "inherit", "move-space", "transfer",
     "rules", "request", "dismiss-request", "make-private",
 }
 SOCIAL = {
@@ -800,6 +801,15 @@ async def settings(r):
     ws = workspace_id(r)
     target = r.query_params.get("page")
     link = root(r)
+    initial = ""
+    if (
+        not link
+        and target is None
+        and r.query_params.get("from") != "share"
+        and "authorization" not in r.headers
+        and "x-actor" not in r.headers
+    ):
+        initial = r.headers.get("x-boundless-open", "")
     with site.db() as db:
         try:
             user = who(db, r)
@@ -809,15 +819,16 @@ async def settings(r):
             pending = db.execute(
                 "SELECT verifier IS NOT NULL FROM users WHERE id=(SELECT v FROM meta WHERE k='claim')"
             ).fetchone()
-            return JSONResponse(
-                dict(
-                    ready=not eligible(db),
-                    team=True,
-                    lab=site.lab,
-                    claim=bool(pending),
-                    hasPassword=bool(pending and pending[0]),
-                )
+            result = dict(
+                ready=not eligible(db),
+                team=True,
+                lab=site.lab,
+                claim=bool(pending),
+                hasPassword=bool(pending and pending[0]),
             )
+            if code := guest_code(site, db, initial):
+                result["guestCode"] = code
+            return JSONResponse(result)
         result = dict(
             app="boundless-notes",
             mode="private",
@@ -856,12 +867,13 @@ async def settings(r):
         elif ident(target):
             scope = Scope(db, user)
             result["pageAccess"] = bool(not scope.hidden(target) and scope.role(target))
-        elif not user.public and not r.headers.get("authorization"):
-            initial = r.headers.get("x-boundless-open", "")
-            if initial == "~home" or ident(initial):
-                first = opening(Scope(db, user), initial)
-                if first:
-                    result["opening"] = first
+        elif not user.public and (initial == "~home" or ident(initial)):
+            scope = Scope(db, user)
+            first = opening(scope, initial)
+            if first:
+                result["opening"] = first
+            elif code := guest_code(site, db, initial, scope):
+                result["guestCode"] = code
     return JSONResponse(result)
 
 

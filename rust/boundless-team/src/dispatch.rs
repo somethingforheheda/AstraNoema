@@ -10,15 +10,53 @@ use crate::{
     site::*,
     social, store, workspaces,
 };
+// Only the ordinary page grant can resolve an old bookmark. Never turn a
+// publish-only link into a guest credential for someone who knows a page ID.
+fn guest_page(site: &Site, db: &Db, id: &str, result: &mut J) -> Result<()> {
+    if !ident(id) {
+        return Ok(());
+    }
+    let Some(grant) = maybe::<String>(db,
+        "SELECT g.id FROM web_links g JOIN pages p ON p.id=g.pid JOIN users u ON u.id=g.creator
+         WHERE g.pid=? AND g.expires>? AND g.creator=p.owner AND p.trash=0 AND u.disabled=0 AND u.kind IN ('owner','admin','member')",
+        params![id,now()])? else {return Ok(());};
+    let visitor = auth::Actor {
+        id: "preview-anonymous".into(),
+        kind: "anonymous".into(),
+        share: grant.clone(),
+        ..Default::default()
+    };
+    let scope = match Scope::new(site, db, visitor) {
+        Ok(scope) => scope,
+        Err(Problem(410, _)) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !scope.hidden(id) && scope.role(id) == VIEW {
+        let url = scalar::<Vec<u8>>(db, "SELECT url FROM web_links WHERE id=?", [grant])?;
+        result["guestCode"] = site.decrypt(&url)?;
+    }
+    Ok(())
+}
+
 pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Response> {
     let site = app.reg.resolve(&r.ws)?;
     let cfg = &app.cfg;
     tx(&mut *site.db()?, false, |db| {
+        let open = hdr(h, "x-boundless-open");
+        let ordinary = target.is_empty()
+            && r.link.is_empty()
+            && hdr(h, "authorization").is_empty()
+            && hdr(h, "x-actor").is_empty()
+            && ident(open);
         let u = match who(cfg, &app.reg, r, h, db) {
             Ok(user) => user,
             Err(Problem(401 | 403, _)) if r.link.is_empty() => {
                 let pending=maybe::<bool>(db,"SELECT verifier IS NOT NULL FROM users WHERE id=(SELECT v FROM meta WHERE k='claim')",[])?;
-                return Ok(Json(json!({"ready":!auth::eligible(db)?,"team":true,"lab":cfg.lab,"claim":pending.is_some(),"hasPassword":pending.unwrap_or(false)})).into_response());
+                let mut result = json!({"ready":!auth::eligible(db)?,"team":true,"lab":cfg.lab,"claim":pending.is_some(),"hasPassword":pending.unwrap_or(false)});
+                if ordinary {
+                    guest_page(&site, db, open, &mut result)?;
+                }
+                return Ok(Json(result).into_response());
             }
             Err(e) => return Err(e),
         };
@@ -47,13 +85,15 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
         } else if ident(target) {
             let scope = Scope::new(&site, db, u)?;
             result["pageAccess"] = J::Bool(!scope.hidden(target) && scope.role(target) > 0);
-        } else if hdr(h, "authorization").is_empty() && !u.public() {
-            let open = hdr(h, "x-boundless-open");
-            if open == "~home" || ident(open) {
-                let scope = Scope::new(&site, db, u)?;
-                if let Some(page) = projection::opening(&scope, open)? {
-                    result["opening"] = page;
-                }
+        } else if hdr(h, "authorization").is_empty()
+            && !u.public()
+            && (open == "~home" || ident(open))
+        {
+            let scope = Scope::new(&site, db, u)?;
+            if let Some(page) = projection::opening(&scope, open)? {
+                result["opening"] = page;
+            } else if ordinary && (scope.hidden(open) || scope.role(open) == 0) {
+                guest_page(&site, db, open, &mut result)?;
             }
         }
         Ok(Json(result).into_response())
@@ -197,9 +237,11 @@ pub fn api(app: &App, r: &Route, h: &HeaderMap, m: J) -> Result<Response> {
             "invite" => auth::invite(&s, &m)?,
             "accept" => auth::accept(&s, &m)?,
             "public-links" => sharing::links(&s)?,
-            "sharing" | "my-access" | "ai-policy" | "link" | "grant" | "inherit" | "move-space"
-            | "transfer" | "rules" | "request" | "dismiss-request" | "make-private" | "preview"
-            | "public-preview" | "move-preview" => sharing::handle(&s, cmd, &m)?,
+            "sharing" | "my-access" | "ai-policy" | "link" | "web-link" | "grant" | "inherit"
+            | "move-space" | "transfer" | "rules" | "request" | "dismiss-request"
+            | "make-private" | "preview" | "public-preview" | "move-preview" => {
+                sharing::handle(&s, cmd, &m)?
+            }
             "members" => admin::members(&s)?,
             "activity" => {
                 need(u.admin())?;

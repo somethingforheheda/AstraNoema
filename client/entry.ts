@@ -70,6 +70,12 @@ async function boot() {
   const first = cfg.opening
   delete cfg.opening
   if (!res.ok) return expire(cfg.error)
+  if (page && !isPublicPath && !fromShare && typeof cfg.guestCode === 'string' && /^[\w-]{1,120}$/.test(cfg.guestCode)) {
+    if (!cfg.actor) await clearTeamCache()
+    if (location.hash === firstRoute) location.replace(workspaceBase + '/s/' + cfg.guestCode + '/' + firstRoute)
+    else location.reload()
+    return
+  }
   if (isPublicPath && cfg.accountPage) {
     location.replace((workspaceBase || '') + '/' + (page === cfg.accountPage ? location.hash : '#/' + cfg.accountPage))
     return

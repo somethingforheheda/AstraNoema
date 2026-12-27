@@ -100,7 +100,9 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 for sql in [
                     "DELETE FROM sessions WHERE user=?",
                     "DELETE FROM invites WHERE creator=?",
+                    "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE creator=?)",
                     "DELETE FROM links WHERE creator=?",
+                    "DELETE FROM web_links WHERE creator=?",
                 ] {
                     db.execute(sql, [target])?;
                 }
@@ -115,7 +117,9 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 if kind == "guest" {
                     for sql in [
                         "DELETE FROM membership WHERE user=?",
-                        "DELETE FROM links WHERE creator=?",
+                        "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE creator=?)",
+                    "DELETE FROM links WHERE creator=?",
+                    "DELETE FROM web_links WHERE creator=?",
                         "DELETE FROM invites WHERE creator=?",
                     ] {
                         db.execute(sql, [target])?;

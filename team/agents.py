@@ -1194,7 +1194,7 @@ def exposure(s, delta):
             ids.add(parent)
         if not record:
             continue
-        if s.db.execute("SELECT 1 FROM links WHERE pid=? AND expires>?", (pid, now())).fetchone():
+        if s.db.execute("SELECT 1 FROM access_links WHERE pid=? AND expires>?", (pid, now())).fetchone():
             return "public"
         if (
             record["space"]
