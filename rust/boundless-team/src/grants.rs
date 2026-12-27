@@ -1,4 +1,5 @@
-//! OAuth connections and local CLI API keys. A policy can only be narrowed.
+//! OAuth connections and local CLI API keys. Resource and tool grants can
+//! only narrow. Approval is an explicit, separate account-side decision.
 use crate::{auth::Actor, common::*, scope::Scope, site::Config};
 pub const RIGHTS: [&str; 6] = ["read", "search", "create", "update", "delete", "upload"];
 pub fn has(policy: &J, right: &str) -> bool {
@@ -8,6 +9,10 @@ pub fn writes(policy: &J) -> bool {
     RIGHTS[2..].iter().any(|r| has(policy, r))
 }
 pub fn normalize(s: &Scope, spec: &J) -> Result<J> {
+    normalize_grant(s, spec, None)
+}
+
+fn normalize_grant(s: &Scope, spec: &J, previous: Option<&J>) -> Result<J> {
     ensure(spec.is_object(), 422, "授权范围无效")?;
     let rights = string_set(&spec["rights"]);
     ensure(
@@ -16,7 +21,16 @@ pub fn normalize(s: &Scope, spec: &J) -> Result<J> {
         "请选择读取权限及需要的操作",
     )?;
     let approval = opt(spec, "approval", "review");
-    ensure(matches!(approval, "ask" | "review"), 422, "请选择审批方式")?;
+    ensure(
+        matches!(approval, "ask" | "review" | "trusted"),
+        422,
+        "请选择审批方式",
+    )?;
+    ensure(
+        approval != "trusted" || writes(spec),
+        422,
+        "只读连接无需免审批",
+    )?;
     let mut grant = json!({"rights":RIGHTS.iter().filter(|i|rights.contains(**i)).collect::<Vec<_>>(),"all":spec["all"]==true,"children":spec["children"]==true,"approval":approval});
     for k in ["pages", "dbs"] {
         let ids = &spec[k];
@@ -41,12 +55,20 @@ pub fn normalize(s: &Scope, spec: &J) -> Result<J> {
         422,
         "请至少选择一个页面或数据库",
     )?;
+    // A revoked source cannot prevent an owner from turning trust off.
+    // Only existing, explicitly selected IDs can be retained in a stricter mode.
+    let keep = previous.filter(|old| {
+        !old["all"].yes()
+            && (approval == "ask" || old["approval"] == "trusted" && approval == "review")
+    });
+    let retained =
+        |kind: &str, id: &str| keep.is_some_and(|old| map_strings(&old[kind]).any(|v| v == id));
     for p in map_strings(&grant["pages"]) {
-        ensure(s.ai_ok(p), 403, "页面不可授权")?;
+        ensure(retained("pages", p) || s.ai_ok(p), 403, "页面不可授权")?;
     }
     for d in map_strings(&grant["dbs"]) {
         ensure(
-            s.db_role(d) > 0 && s.ai_ok(&s.cat.dbs[d].page),
+            retained("dbs", d) || s.db_role(d) > 0 && s.ai_ok(&s.cat.dbs[d].page),
             403,
             "数据库不可授权",
         )?;
@@ -182,7 +204,12 @@ pub fn api_keys(s: &Scope, cmd: &str, m: &J) -> Result<J> {
 pub fn manage(cfg: &Config, s: &Scope, cmd: &str, m: &J) -> Result<J> {
     let db = s.db;
     let u = &s.u;
-    need(u.member() && !u.sid.starts_with("api:"))?;
+    need(
+        u.member()
+            && !u.sid.is_empty()
+            && !u.sid.starts_with("api:")
+            && !u.sid.starts_with("oauth:"),
+    )?;
     let key = m["id"].s();
     match cmd {
         "mcp-options" => {
@@ -220,10 +247,20 @@ pub fn manage(cfg: &Config, s: &Scope, cmd: &str, m: &J) -> Result<J> {
             Ok(json!({"ok":true}))
         }
         "mcp-restrict" => {
-            let old = policy(db, u, key, false)?
+            let mut old = policy(db, u, key, false)?
                 .filter(|p| p["id"] == key && !key.starts_with("pat:"))
                 .ok_or_else(denied)?;
-            let new = normalize(s, &m["grant"])?;
+            if old.get("approval").is_none() {
+                old["approval"] = "review".into();
+            }
+            let new = normalize_grant(s, &m["grant"], Some(&old))?;
+            // A stale form or an older client may not silently relax review.
+            let previous = m.get("previousApproval");
+            ensure(
+                previous.is_none_or(|value| value == &old["approval"]),
+                409,
+                "审批方式已变化，请刷新后重试",
+            )?;
             let sub = |k: &str| string_set(&new[k]).is_subset(&string_set(&old[k]));
             ensure(
                 sub("rights")
@@ -232,10 +269,22 @@ pub fn manage(cfg: &Config, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                             && (!new["children"].yes() || old["children"].yes())
                             && sub("pages")
                             && sub("dbs"))
-                    && (old["approval"] == "review" || new["approval"] == "ask"),
+                    && (previous.is_some()
+                        || new["approval"] == old["approval"]
+                        || new["approval"] == "ask"
+                        || old["approval"] == "trusted"),
                 403,
                 "扩大授权请重新连接",
             )?;
+            if old["approval"] != new["approval"] {
+                crate::review::expire_pending(s, key)?;
+                audit(
+                    db,
+                    &u.id,
+                    &format!("mcp-approval-{}", new["approval"].s()),
+                    key,
+                )?;
+            }
             db.execute(
                 "UPDATE mcp_grants SET grant_json=? WHERE id=? AND user=?",
                 params![dump(&new), key, u.id],

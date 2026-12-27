@@ -133,11 +133,16 @@ impl Site {
         }
         Ok(site)
     }
+    fn current(&self) -> bool {
+        self.root
+            .join("team.sqlite3")
+            .symlink_metadata()
+            .is_ok_and(|info| info.is_file() && (info.dev(), info.ino()) == self.identity)
+    }
     pub fn db(&self) -> Result<Lease> {
         let path = self.root.join("team.sqlite3");
-        let info = path.symlink_metadata().map_err(|_| missing())?;
         // Never serve an old handle following workspace deletion/replacement.
-        need(info.is_file() && (info.dev(), info.ino()) == self.identity)?;
+        ensure(self.current(), 404, "工作空间不存在")?;
         let open = self.idle.lock().map_err(|_| internal())?.pop();
         let db = if let Some(conn) = open {
             conn
@@ -206,7 +211,11 @@ impl Registry {
         }
         let mut map = self.children.lock().map_err(|_| internal())?;
         if let Some(s) = map.get(w) {
-            return Ok(s.clone());
+            if s.current() {
+                return Ok(s.clone());
+            }
+            map.remove(w);
+            return Err(missing());
         }
         let base = self.primary.root.join("workspaces");
         let path = base.join(w);
@@ -220,7 +229,17 @@ impl Registry {
         {
             return Err(missing());
         }
-        let child = Arc::new(Site::open(path, w.to_owned(), false)?);
+        let database = path.join("team.sqlite3");
+        if !database.is_file() || database.is_symlink() {
+            return Err(missing());
+        }
+        let child = Arc::new(Site::open(path, w.to_owned(), false).map_err(|e| {
+            if database.is_file() {
+                e
+            } else {
+                missing()
+            }
+        })?);
         map.insert(w.to_string(), child.clone());
         Ok(child)
     }

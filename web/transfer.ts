@@ -1,7 +1,7 @@
 import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types.js'
 import type {ArchiveSource,DirectoryFileLike,ZipEntry} from './archive.js'
 import {S,title,change,replaceWorkspace,exportAll,flush,pageURL} from './state.js'
-import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,has,validateDoc,escapeText} from './model.js'
+import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,has,validateDoc,escapeText,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
 import {uniqueName,typeName} from './properties.js'
@@ -37,9 +37,9 @@ export function parseImportedNote(text: unknown, filename = ''): { title: string
   const clean=String(text??'').replace(/^\uFEFF/,'')
   if(clean.includes('\u0000'))throw new TransferError('corrupt-source',L('笔记文件包含二进制控制字符，无法导入','Note contains binary null bytes'))
   const safeName=typeof filename==='string'?filename.replaceAll('\\','/').split('/').pop()?.replace(/[\u0000-\u001f\u007f]+/g,'').replace(/\.[^.]+$/,'').replace(/^[.\s]+|[.\s]+$/g,'')||'':''
-  const head=clean.match(/^# ([^\r\n]+)(?:\r?\n|$)/)
+  const head=clean.match(/^# ([^\r\n]+)(?:\r\n?|\n|$)/)
   const title=head?.[1]?.trim()||safeName||'Untitled'
-  const body=head?clean.slice(head[0].length).trimStart():clean
+  const body=head?clean.slice(head[0].length).replace(/^(?:[ \t]*(?:\r\n?|\n))+/,''):clean
   return {title,body}
 }
 function saveText(name,text,type='text/plain'){download(new Blob([text],{type:type+';charset=utf-8'}),safeFilename(name))}
@@ -105,7 +105,7 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
   if(!options.archive)out.push('')
   const doc=options.doc||S.doc
   if(p.db&&!options.relativePage)for(const c of doc.dbs[p.db]?.columns.slice(1)||[])out.push('- **'+c.name+'** '+display(doc,p,c))
-  let n=0
+  let n=0,previousText=false
   for(const b of p.blocks){
     const txt=md(b.html||'',options),pad='  '.repeat(b.depth||0)
     if(b.type!=='number')n=0
@@ -117,7 +117,16 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
       case 'number':raw=(++n)+'. '+txt;break
       case 'quote':case 'callout':raw='> '+(b.emoji?b.emoji+' ':'')+txt;break
       case 'divider':raw='---';break
-      case 'code':raw='```'+(b.language||'')+'\n'+plain(b.html)+'\n```';break
+      case 'code':{
+        const content=b.html==='<br>'?'\n':plain(b.html),language=String(b.language||'')
+        let marker=language.includes('`')?'~~~':'```'
+        for(const line of content.split('\n')){
+          const nested=markdownFence(line,marker)
+          if(nested)marker=nested+marker[0]
+        }
+        raw=marker+language+'\n'+content+'\n'+marker
+        break
+      }
       case 'page':case 'link':{
         const dest=doc.pages[b.page]
         const href=dest&&!trashed(doc,dest)?(options.relativePage?options.relativePage(dest):pageURL(dest)):''
@@ -142,11 +151,15 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
       case 'table':raw=mdTable(b.cells.map(r=>r.map(v=>md(v,options))));break
       case 'toggle':raw='- '+txt;break
     }
-    if(options.archive&&b.type!=='code'&&b.type!=='table'){
+    if((options.archive||b.type==='text')&&b.type!=='code'&&b.type!=='table'){
       const prefix=b.type==='quote'||b.type==='callout'?'> ':''
       raw=raw.replaceAll('\n','\n'+pad+prefix)
     }
+    // A single newline inside a paragraph represents a hard break.
+    const paragraph=b.type==='text'&&!!raw.trim()
+    if(!options.archive&&previousText&&paragraph)out.push('')
     out.push(pad+raw)
+    previousText=paragraph
   }
   return out.join(options.archive?'\n\n':'\n')
 }
@@ -591,7 +604,7 @@ async function filesToNotes(files: readonly File[]){
   const notes=await Promise.all(validated.map(async file=>{
     const parsed=parseImportedNote(await readUtf8Text(file,file.name||'',maxSingle),file.name||'')
     const p=newPage(parsed.title,null,{full:!!pref.defaultFull,small:!!pref.defaultSmall}) as Page
-    p.blocks=parseMarkdown(parsed.body)
+    p.blocks=parseMarkdown(parsed.body,/\.txt$/i.test(file.name)?'lines':'markdown')
     if(!p.blocks.length)p.blocks=[block()]
     return p
   }))
@@ -782,8 +795,8 @@ function aiTools(p){
     p?[item('duplicate',L('复制本页为 Markdown','Copy page as Markdown'),()=>S.copyMarkdown(p)),
       !p.database&&!p.locked?item('plus',L('将 Markdown 追加到本页','Append Markdown to page'),()=>{
         promptText(L('追加 Markdown','Append Markdown'),'',v=>{
-          if(!v.trim())return
           const blocks=parseMarkdown(v)
+          if(!blocks.length)return
           change(title(p),()=>{
             const last=p.blocks.at(-1)
             if(last?.type==='text'&&!last.html&&!last.columns)p.blocks.pop()

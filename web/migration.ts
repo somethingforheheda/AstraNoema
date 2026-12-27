@@ -1,5 +1,5 @@
 import type {NotebookDoc} from './types.js'
-import {workspace,newPage,block,createDB,col,row,delimited,inferType,normalizeDateText,parseCell,setCell,escapeText,validateDoc,uid,newView,colors,importedCaption,trashed} from './model.js'
+import {workspace,newPage,block,createDB,col,row,delimited,inferType,normalizeDateText,parseCell,setCell,escapeText,validateDoc,uid,newView,colors,importedCaption,trashed,markdownFence} from './model.js'
 import {filePath} from './archive.js'
 
 const directory=path=>path.slice(0,Math.max(0,path.lastIndexOf('/')))
@@ -513,10 +513,8 @@ export async function prepareMigration(sources,title,parse,signal,notify){
     ensureActive(signal)
     const boundless=isBoundlessExport(file.path)
     const out=[],pending=[]
-    let inCode=false,aside=null
+    let fence='',aside=null
     const flush=()=>{
-      while(pending[0]==='')pending.shift()
-      while(pending.at(-1)==='')pending.pop()
       if(!pending.length)return
       const blocks=parse(pending.join('\n'))
       // Our writer separates blocks with a blank line. Keep hard breaks
@@ -550,8 +548,9 @@ export async function prepareMigration(sources,title,parse,signal,notify){
       pending.length=0
     }
     for(const line of text.split('\n')){
-      if(/^\s*```/.test(line)){inCode=!inCode;pending.push(line);continue}
-      if(inCode){pending.push(line);continue}
+      const marker=markdownFence(line,fence)
+      if(marker)fence=fence?'':marker
+      if(marker||fence){pending.push(line);continue}
       if(/^\s*<aside[ >]/i.test(line)){flush();aside=[]}
       if(aside){
         aside.push(line.replace(/<[^>]*>/g,'').trim())
@@ -564,7 +563,8 @@ export async function prepareMigration(sources,title,parse,signal,notify){
         }
         continue
       }
-      if(boundless&&line===''){flush();continue}
+      // Keep Notion's same-paragraph line joining inside paragraph boundaries.
+      if(!line.trim()){flush();continue}
       const match=line.trim().match(/^(!?)\[([^\]]*)\]\((.+)\)$/)
       if(match&&!/^(https?:|mailto:|#)/i.test(match[3])){
         const [,image,caption,link]=match
@@ -598,7 +598,8 @@ export async function prepareMigration(sources,title,parse,signal,notify){
         }
         unresolved++
       }
-      pending.push(line)
+      if(match||/^\s*https?:\/\/\S+\s*$/i.test(line)){flush();pending.push(line);flush()}
+      else pending.push(line)
     }
     if(aside)pending.push(...aside)
     flush();p.blocks=out

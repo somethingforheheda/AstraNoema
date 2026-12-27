@@ -4,7 +4,7 @@ import {readZip,writeZip} from './archive.js'
 import {exportEntries,prepareMigration,saveMigration} from './migration.js'
 import {fileInput} from './ui.js'
 import {parseMarkdown} from './rich.js'
-import {toMarkdown} from './transfer.js'
+import {parseImportedNote,toMarkdown} from './transfer.js'
 import {sendFiles,previewNode} from './media.js'
 import {S} from './state.js'
 
@@ -14,6 +14,30 @@ function check(condition,description){
   if(!condition)throw Error(description)
   report.textContent+='PASS  '+description+'\n'
 }
+function checkMarkdown(){
+  check(!parseMarkdown('').length&&!parseMarkdown(' \r\n\t\n　').length,'empty Markdown yields no blocks')
+  const source='\nFirst\r\n**next**\r\n\r\n  \n\nLast\r\n'
+  const paragraphs=parseMarkdown(source)
+  check(paragraphs.length===2&&paragraphs[0].html==='First<br><strong>next</strong>'&&paragraphs[1].html==='Last',
+    'one line break stays inline and blank separators create no empty paragraphs')
+  const mixed=parseMarkdown('intro\n# Title\n- a\n  - b\n1. c\n- [x] done\n> quote\n---\n| X |\n| --- |\n| Y |\n![pic](https://example.org/p.png)\n[x](https://example.org/)\ntail')
+  check(mixed.map(b=>b.type).join(',')==='text,h1,bullet,bullet,number,todo,quote,divider,table,image,text,text'&&
+    mixed[3].depth===1&&mixed[5].checked&&mixed[10].html.includes('href="https://example.org/"'),
+    'headings, nested lists, tables, images and standalone links retain their block boundaries')
+  const guarded=parseMarkdown('![private](https://example.org/api/assets/'+'a'.repeat(64)+')\n[unsafe](javascript:alert(1))')
+  check(guarded.length===2&&guarded[0].type==='text'&&guarded[0].html==='private'&&!guarded[1].html.includes('href='),
+    'attachment and unsafe URL protections still apply')
+  check(parseMarkdown('one\ntwo\n\nthree','paste').map(b=>b.html).join('|')==='one|two||three'&&
+    parseMarkdown('one\ntwo\n\nthree','lines').length===4&&parseMarkdown('# Heading\n\none\ntwo','paste')[1].html==='one<br>two',
+    'plain text preserves editable lines and Markdown paste uses paragraphs')
+  const code=parseMarkdown('~~~js\n\nfirst\n\n```\n\n~~~\n\n```\nA\n\nB\n```')
+  check(code.length===2&&code[0].html==='<br>first<br><br>```<br>'&&code[1].html==='A<br><br>B',
+    'both code fences preserve blank lines and literal mismatched fences')
+  const page=newPage('Markdown',null,{blocks:[...paragraphs,...code,...parseMarkdown('```\n\n\n```')]})
+  const reread=parseMarkdown(parseImportedNote(toMarkdown(page)).body)
+  check(reread.length===page.blocks.length&&reread.every((b,i)=>b.type===page.blocks[i].type&&b.html===page.blocks[i].html),
+    'normal Markdown export and import preserve paragraph boundaries, hard breaks and nested fences')
+}
 start.onclick=async()=>{
   start.disabled=true
   try{
@@ -21,6 +45,7 @@ start.onclick=async()=>{
     const head=await store.load()
     report.textContent=store.config.mode+' · Browser file and workspace checks\n'
     if(head.doc&&head.doc.name!=='Boundless QA')throw Error('Existing workspace — choose another isolated test port')
+    checkMarkdown()
     const doc=workspace()
     doc.name='Boundless QA'
     const p=newPage('Browser test')
@@ -85,7 +110,7 @@ start.onclick=async()=>{
         images.forEach(node=>node.remove())
       }finally{store.url=url;store.revision=revision}
     }
-    p.blocks=[block('image','',{media:image}),block('file','',{media:file})]
+    p.blocks=[block('image','',{media:image}),block('file','',{media:file}),block(),block()]
     const saved=await store.commit(head.rev,doc,'QA initial save')
     check(saved.rev===head.rev+1,'initial workspace save')
     const restored=await store.load()
@@ -98,7 +123,9 @@ start.onclick=async()=>{
     check((await store.load(saved.rev)).doc.pages[p.id].title==='Browser test','version history')
     const archive=await store.backup(next)
     const imported=validateDoc(await store.importBackup(archive))
-    check(imported.pages[p.id].blocks.length===2,'portable .ink import')
+    const restoredBlocks=imported.pages[p.id].blocks
+    check(restoredBlocks.length===4&&restoredBlocks.slice(2).every((b,i)=>b.id===p.blocks[i+2].id&&b.type==='text'&&!b.html),
+      'portable .ink import preserves manually inserted empty blocks')
     const restoredBinary=await store.blob(imported.pages[p.id].blocks[1].media.asset)
     check(restoredBinary.size===binary.size,'attachment restored from .ink')
     const readable=exportEntries(next,pages(next),toMarkdown,display,delimited,key=>store.blob(key))

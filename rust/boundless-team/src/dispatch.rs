@@ -177,7 +177,7 @@ pub fn api(app: &App, r: &Route, h: &HeaderMap, m: J) -> Result<Response> {
             "history" => store::history(&s, &m)?,
             "workspace-create" => workspaces::create(reg, &s, &m)?,
             "workspace-update" => workspaces::update(reg, &s, &m)?,
-            "workspace-delete" => workspaces::remove(reg, &s, &m)?,
+            "workspace-delete" => workspaces::remove(reg, &app.runs, &s, &m)?,
             "portrait-save" | "portrait-photo" => preferences::portrait(reg, &s, cmd, &m)?,
             "notify-prefs" => {
                 let out = social::update_prefs(&s, &m)?;

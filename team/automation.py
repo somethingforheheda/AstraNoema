@@ -768,6 +768,10 @@ async def work(site, job):
                     "UPDATE jobs SET status='failed',done=?,info=? WHERE id=? AND status='running'",
                     (now(), str(e) if isinstance(e, Problem) else "执行失败，请检查模型和权限", job["id"]),
                 )
+        except Problem as exc:
+            if exc.status != 404:
+                raise
+            return
         except (OSError, sqlite3.Error):
             return
     if _site_active(target) and getattr(target, "live", None):

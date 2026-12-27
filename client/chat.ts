@@ -1999,7 +1999,9 @@ export async function chat(sel?: Selection, options: ChatOptions = {}) {
           const target = S.doc.pages[page.id]
           if (!canApply()) return
           if (!canAppend(target)) return toast('此页不可编辑')
-          change('插入 AI 回复', () => target.blocks.push(...parseMarkdown(entry.text)), true, target)
+          const blocks = parseMarkdown(entry.text)
+          if (!blocks.length) return toast('生成结果为空')
+          change('插入 AI 回复', () => target.blocks.push(...blocks), true, target)
         },
         '插入',
       )

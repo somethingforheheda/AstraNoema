@@ -462,6 +462,16 @@ def reviewed(db, u, key):
     ).fetchone()
 
 
+def _reply_access(scope, request):
+    # Deleting a different workspace invalidates the workspace picker, not
+    # the primary note's ACL. Only discount those paired bumps for chat.
+    # Session, actor, sources and any proposed writes are checked separately.
+    if request.get("mode") == "chat" and not scope.db.site.workspace_id:
+        row = scope.db.execute("SELECT v FROM meta WHERE k='registry_removals'").fetchone()
+        return scope.access - (int(row[0]) if row else 0)
+    return scope.access
+
+
 async def execute(
     site,
     r,
@@ -496,6 +506,10 @@ async def execute(
                     shared_agents.finish(db, agent_run, state)
                     if attempt:
                         attempt.finish(db, state, code=code, gw=gw, thread=thread, activity=activity, plan=plan)
+            except Problem as exc:
+                # The workspace can disappear during best-effort reporting.
+                if exc.status != 404:
+                    raise
             except (OSError, sqlite3.Error):
                 return
 
@@ -595,7 +609,7 @@ async def execute(
             binding = getattr(thread, "agent_binding", None)
             shared_agents.recheck(s, binding)
             if has_sources(m):
-                need(s.access == initial_access, "权限已变化，请重新核对来源", 409)
+                need(_reply_access(s, m) == initial_access, "权限已变化，请重新核对来源", 409)
             for pid in (m.get("wholePage"), m.get("originPage"), *(m.get("pages") or ()), *thread.sources):
                 if pid:
                     need(s.ai_ok(pid), "所选来源已不可用于 AI，请重新选择", 403)
@@ -739,9 +753,7 @@ async def execute(
                 shared_agents.finish(db, agent_run, "done", result)
                 if attempt:
                     attempt.finish(db, "done", gw=gw, thread=thread, activity=activity, plan=plan)
-            # The primary registry is separate from this SQLite transaction.
-            # A workspace may disappear while we wait for the child writer or
-            # prepare its reply. Roll back before publishing a success packet.
+            # Also cover the proposal path: it may stage no local SQL writes.
             if site.workspace_id:
                 need(_site_active(site), "工作空间不存在", 404)
         if pending is not None:
@@ -749,6 +761,10 @@ async def execute(
             result["plan"].update(ack["card"])
             if "chat" in ack:
                 result["chat"] = ack["chat"]
+        # Site.db rechecks the registry on commit. A subsequent detach
+        # (including while waiting for Rust) must not be reported as success.
+        if site.workspace_id:
+            need(_site_active(site), "工作空间不存在", 404)
         reported = True
         if applied:
             site.live.broadcast()
@@ -818,7 +834,7 @@ async def endpoint(r):
                         *args,
                         attempt=attempt,
                         agent_run=agent_run,
-                        initial_access=initial_scope.access,
+                        initial_access=_reply_access(initial_scope, m),
                     ),
                     media_type="application/x-ndjson",
                     headers={**headers, "X-Accel-Buffering": "no"},

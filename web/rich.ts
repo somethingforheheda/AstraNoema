@@ -1,5 +1,5 @@
 import {S,change,typing,title} from './state.js'
-import {block,escapeText,safeURL,colors,pages,uid} from './model.js'
+import {block,escapeText,safeURL,colors,pages,uid,markdownFence} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,item,input,grow,line,pos,pop,dismiss,tip,L,pref,preferences,stop,toast,pageIcon,append,promptText,copyText,inputSession} from './ui.js'
 
 const allowed=new Set(['B','I','STRONG','EM','S','DEL','STRIKE','U','CODE','MARK','A','SPAN','BR','SUB','SUP','FONT','KBD'])
@@ -83,7 +83,10 @@ export function textHTML(text){
   return escapeText(text).replace(/\r?\n/g,'<br>')
 }
 export function inlineMarkdown(text){
-  return cleanHTML(escapeText(text)
+  const escaped=escapeText(text)
+  // Literal lines need no temporary DOM. Keep markup and HTML normalization on the sanitizer path.
+  if(escaped===text&&!/[`*~\[\r\0\u00a0]/.test(text))return escaped
+  return cleanHTML(escaped
     .replace(/`([^`]+)`/g,'<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
     .replace(/~~([^~]+)~~/g,'<s>$1</s>')
@@ -92,18 +95,27 @@ export function inlineMarkdown(text){
 }
 // Markdown copied without the structured clipboard has no account or workspace identity.
 export const attachmentURL=url=>/\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url)
-export function parseMarkdown(source){
+export function parseMarkdown(source:string,mode:'markdown'|'paste'|'lines'='markdown'){
   const lines=source.replace(/\r\n?/g,'\n').split('\n')
+  // Plain clipboard text and .txt files keep one editable block per line.
+  const keepLines=mode==='lines'||mode==='paste'&&!lines.some(line=>
+    /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line))
+  if(!keepLines&&lines.at(-1)==='')lines.pop()
   const result=[]
-  let code=null
+  let code=null,paragraph=null,breakChars=0
   for(let i=0;i<lines.length;i++){
     const line=lines[i]
+    // Only consecutive prose at the same indentation can continue a paragraph.
+    const previous=paragraph
+    paragraph=null
+    const marker=markdownFence(line,code?.marker)
     if(code){
-      if(/^\s*```/.test(line)){result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n'))}));code=null}
+      if(marker){result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n'))}));code=null}
       else code.lines.push(line)
       continue
     }
-    if(/^\s*```/.test(line)){code={lang:line.trim().slice(3)||'Plain text',lines:[]};continue}
+    if(marker){code={marker,lang:line.trim().slice(marker.length).trim()||'Plain text',lines:[]};continue}
+    if(!keepLines&&!line.trim())continue
     if(/^\s*\|.+\|\s*$/.test(line)&&/^\s*\|[\s:|-]+\|\s*$/.test(lines[i+1]||'')){
       const parse=line=>line.trim().slice(1,-1).split(/(?<!\\)\|/).map(x=>x.trim().replaceAll('\\|','|').split(/<br\s*\/?>/i).map(inlineMarkdown).join('<br>'))
       const cells=[parse(line)];i++
@@ -119,12 +131,30 @@ export function parseMarkdown(source){
     let txt=line.trimStart(),type='text',checked=false
     const head=txt.match(/^(#{1,6})\s+/)
     if(head){type='h'+Math.min(3,head[1].length);txt=txt.slice(head[0].length)}
-    else if(/^([-*+] )?\[[ xX]\]\s*/.test(txt)){type='todo';checked=/\[[xX]\]/.test(txt);txt=txt.replace(/^([-*+] )?\[[ xX]\]\s*/,'')}
+    else if(/^([-*+] )?\[[ xX]\](?!\()/.test(txt)){type='todo';checked=/\[[xX]\]/.test(txt);txt=txt.replace(/^([-*+] )?\[[ xX]\]\s*/,'')}
     else if(/^[-*+]\s/.test(txt)){type='bullet';txt=txt.slice(2)}
     else if(/^\d+[.)]\s/.test(txt)){type='number';txt=txt.replace(/^\d+[.)]\s/,'')}
     else if(/^>\s?/.test(txt)){type='quote';txt=txt.replace(/^>\s?/,'')}
-    else if(/^(-{3,}|\*{3,})$/.test(txt)){type='divider';txt=''}
-    result.push(block(type,'',{html:inlineMarkdown(txt),depth,checked}))
+    else if(/^(-{3,}|\*{3,}|_{3,})\s*$/.test(txt)){type='divider';txt=''}
+    const html=inlineMarkdown(txt)
+    const prose=!keepLines&&type==='text'&&!/^(?:!?\[[^\]]*\]\(.+\)|https?:\/\/\S+)\s*$/i.test(txt)
+    if(prose&&previous?.depth===depth){
+      if(breakChars)previous.html=previous.html.slice(0,-breakChars)
+      previous.html+='<br>'+html
+      paragraph=previous
+    }else{
+      const entry=block(type,'',{html,depth,checked})
+      result.push(entry)
+      if(prose)paragraph=entry
+    }
+    // Strip Markdown hard-break markers only if the next line continues this paragraph.
+    breakChars=0
+    if(prose&&txt.endsWith('  '))breakChars=txt.length-txt.trimEnd().length
+    else if(prose&&txt.endsWith('\\')){
+      let n=0
+      while(txt[txt.length-1-n]==='\\')n++
+      breakChars=n%2
+    }
   }
   if(code)result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n'))}))
   return result

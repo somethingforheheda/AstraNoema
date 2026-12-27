@@ -9,12 +9,13 @@ import {
   readExportAsset, validateImportFile, readUtf8Text, preflightArchiveSources, sanitizeImportedDoc,
 } from '../public/transfer-checks.js'
 import { safeFilename, parseImportedNote, parseCSV, setupTransfer } from '../public/transfer.js'
+import { parseMarkdown } from '../public/rich.js'
 import { prepareMigration, saveMigration, exportEntries, relativePath } from '../public/migration.js'
 import { workspace, newPage, block, createDB, col, row, display, delimited, pages, validateDoc } from '../public/model.js'
 import { NotebookStore, validateInkEnvelope } from '../public/storage.js'
 import { S } from '../public/state.js'
 
-type TestPage = { title: string; blocks: {type:string; media?: {asset?:string}}[] }
+type TestPage = { title: string; blocks: {type:string; html?:string; media?: {asset?:string}}[] }
 function transferFailure(value: unknown): value is Error & {kind: string; status?: number; retryable: boolean} {
   return value instanceof TransferError
 }
@@ -42,6 +43,63 @@ function makeSimpleDocWithAttachment(assetKey = 'assetkey00001') {
 // ---------------------------------------------------------------------------
 // 1. Legitimate ZIP / Markdown / CSV / .ink Regression Preservation
 // ---------------------------------------------------------------------------
+
+test('Markdown joins prose inside paragraphs and keeps structured blocks separate across line endings', () => {
+  for (const eol of ['\n', '\r\n', '\r']) {
+    const source = [
+      '', 'First', 'next', '', ' \t', '', 'Last', '# Header', '- One', '  - Two', '1. Three', '- [x] Done',
+      '> Quote', '---', '| H |', '| --- |', '| V |', '![pic](https://example.org/p.png)', 'Tail', 'end', '',
+    ].join(eol)
+    const blocks = parseMarkdown(source)
+    assert.deepEqual(blocks.map(b => b.type), [
+      'text', 'text', 'h1', 'bullet', 'bullet', 'number', 'todo', 'quote', 'divider', 'table', 'image', 'text',
+    ])
+    assert.deepEqual(blocks.filter(b => b.type === 'text').map(b => b.html), ['First<br>next', 'Last', 'Tail<br>end'])
+    assert.equal(blocks[4].depth, 1)
+    assert.equal(blocks[6].checked, true)
+    assert.deepEqual(blocks[9].cells, [['H'], ['V']])
+  }
+  assert.equal(parseMarkdown('A  \nB\\\nC')[0].html, 'A<br>B<br>C')
+  assert.deepEqual(parseMarkdown('A\n___\nB').map(b => b.type), ['text','divider','text'])
+  const text = 'one\ntwo\n\nthree'
+  for (const mode of ['paste', 'lines']) assert.deepEqual(parseMarkdown(text, mode).map(b => b.html), text.split('\n'))
+  assert.deepEqual(parseMarkdown('# Title\n\n' + text, 'paste').map(b => b.html), ['Title', 'one<br>two', 'three'])
+})
+
+test('Markdown ignores empty paragraphs and preserves blank lines and literal markers in fenced code', () => {
+  for (const source of ['', '\n', '\r\n \t\r\n\n', '　\r\r']) assert.deepEqual(parseMarkdown(source), [])
+  for (const marker of ['```', '~~~']) {
+    const other = marker === '~~~' ? '```' : '~~~'
+    const body = ['', '  <a>&', '', ' ', marker, other, marker + marker[0] + 'info', '']
+    const source = ['', '  ', marker + marker[0] + ' js', ...body, marker.repeat(2), '', ''].join('\r\n')
+    const blocks = parseMarkdown(source)
+    assert.equal(blocks.length, 1)
+    assert.equal(blocks[0].type, 'code')
+    assert.equal(blocks[0].language, 'js')
+    assert.equal(blocks[0].html, body.join('<br>').replace('<a>&', '&lt;a&gt;&amp;'))
+    assert.equal(parseMarkdown(marker + '\nA\n\nB')[0].html, 'A<br><br>B')
+  }
+  assert.deepEqual(parseImportedNote('# Title\n\n  - Nested', 'note.md'), { title: 'Title', body: '  - Nested' })
+})
+
+test('ZIP import keeps apparent attachment links inside fences literal and a blank note editable', async () => {
+  const entries = [
+    { path: 'Code.md', data: '# Code\n\n~~~\n\n![literal](sample.png)\n```\n\n~~~\n\n![real](visible.png)\n' },
+    { path: 'Empty.md', data: '# Empty\n\n \t\n' },
+    { path: 'Paragraphs ' + 'a'.repeat(32) + '.md', data: '# Paragraphs\n\nFirst\nnext\n \t\nLast\n' },
+    { path: 'sample.png', data: new Uint8Array([1, 2, 3]) },
+    { path: 'visible.png', data: new Uint8Array([4, 5, 6]) },
+  ]
+  const plan = await prepareMigration(await readZip(await writeZip(entries)), 'Imported', parseMarkdown)
+  const notes = Object.values<TestPage>(plan.doc.pages)
+  const code = notes.find(p => p.title === 'Code')!
+  assert.deepEqual(code.blocks.map(b => b.type), ['code', 'image'])
+  assert.equal(code.blocks[0].html, '<br>![literal](sample.png)<br>```<br>')
+  assert.equal(plan.media.length, 1)
+  assert.equal(plan.media[0].media.name, 'visible.png')
+  assert.deepEqual(notes.find(p => p.title === 'Empty')!.blocks.map(b => b.type), ['text'])
+  assert.deepEqual(notes.find(p => p.title === 'Paragraphs')!.blocks.map(b => b.html), ['First<br>next', 'Last'])
+})
 
 test('legitimate ZIP (Store & Deflate), directoryFiles, Markdown, CSV and .ink round-trip cleanly', async () => {
   const binary = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
@@ -1096,6 +1154,16 @@ test('end-to-end importBackup preview cancel and corrupt drop leave S.doc untouc
     assert.ok(importedPage, 'valid notes should be imported after degraded manifest')
     const imgBlock = importedPage.blocks.find((b) => b.type === 'image')
     assert.equal(imgBlock?.media?.asset, 'uploadedok0001')
+
+    // 6) Dropping a mixed set of notes keeps .txt line breaks separate from Markdown paragraphs.
+    const lines = 'one\ntwo\n\nthree'
+    await S.importDrop([new File([lines], 'Paragraphs.md'), new File([lines], 'Lines.txt'), new File([], 'Empty.md')])
+    const notes = Object.values<TestPage>(S.doc.pages)
+    assert.deepEqual(notes.find(p => p.title === 'Paragraphs')!.blocks.map(b => b.html), ['one<br>two', 'three'])
+    assert.deepEqual(notes.find(p => p.title === 'Lines')!.blocks.map(b => b.html), lines.split('\n'))
+    assert.deepEqual(notes.find(p => p.title === 'Empty')!.blocks.map(b => b.html), [''])
+    assert.equal(uploadCalls, 2)
+    assert.equal(commitCalls, 2)
   } finally {
     for (const b of toastRoot.querySelectorAll('button')) b.click()
     ;(globalThis as unknown as Record<string, unknown>).document = prevDoc

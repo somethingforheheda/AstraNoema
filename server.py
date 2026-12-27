@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -92,17 +93,57 @@ def apply_delta(doc, delta):
     return doc
 
 
+class SQLiteFile:
+    """Bind all connections to the original file, including after a lock wait."""
+    def __init__(self, path, *, create):
+        self.path = path.absolute()
+        if create:
+            try:
+                self.path.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass
+        self.identity = self.path.lstat()
+        if not stat.S_ISREG(self.identity.st_mode):
+            raise OSError('Expected a regular database file')
+        # Never let a late read or write create a new database.
+        self.uri = self.path.as_uri() + '?mode=rw'
+
+    def current(self):
+        try:
+            return os.path.samestat(self.identity, self.path.lstat())
+        except OSError:
+            return False
+
+    def check(self):
+        if not self.current():
+            raise FileNotFoundError('Database removed or replaced')
+
+    @contextlib.contextmanager
+    def connect(self, **options):
+        self.check()
+        with contextlib.closing(sqlite3.connect(self.uri, uri=True, **options)) as db:
+            self.check()
+            yield db
+
+
 class Store:
     """Optimistic writes. Old versions are immutable, including before a restore."""
-    def __init__(self, folder):
-        folder.mkdir(parents=True, exist_ok=True)
+    def __init__(self, folder, *, create=True):
+        if create:
+            folder.mkdir(parents=True, exist_ok=True)
         self.upload_lock = threading.BoundedSemaphore(2)
         self.part_lock = threading.Lock()
         self.parts = folder / 'uploads'
         self.path = folder / 'notebook.sqlite3'
+        self.file = SQLiteFile(self.path, create=create)
         with self.connect() as con:
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='chunks'").fetchone():
                 raise ValueError('Legacy database. Run ops/backup.py restore DATA_DIR NEW_DIR before upgrading.')
+            if not create:
+                if any((folder / name).is_symlink() for name in media_store.FOLDERS):
+                    raise ValueError('Unexpected linked storage directory')
+                con.execute('SELECT 1 FROM versions, assets LIMIT 0')
+                return
             media_store.prepare(folder)
             con.executescript("""
             PRAGMA journal_mode=WAL;
@@ -121,12 +162,10 @@ class Store:
 
     @contextlib.contextmanager
     def connect(self):
-        con = sqlite3.connect(self.path, timeout=8)
-        try:
-            with con:
-                yield con
-        finally:
-            con.close()
+        with self.file.connect(timeout=8) as con, con:
+            yield con
+            if con.in_transaction:
+                self.file.check()
 
     def current(self):
         with self.connect() as con:

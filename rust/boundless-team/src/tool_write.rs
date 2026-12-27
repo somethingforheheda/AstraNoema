@@ -9,13 +9,17 @@ use crate::{
     tool_db,
     tool_scope::View,
 };
+pub fn empty_page(items: &[J]) -> bool {
+    matches!(items, [b] if b["type"] == "text"
+        && !b["html"].yes() && !b["depth"].yes()
+        && ensure_keys(b, &["id", "type", "html", "depth"]))
+}
+
 pub fn add(p: &mut J, blocks: Vec<J>, after: &str) -> Result<()> {
     let items = p["blocks"].list_mut()?;
     let at = if after.is_empty() {
-        if items
-            .last()
-            .is_some_and(|b| b["type"] == "text" && !b["html"].yes() && !b["columns"].yes())
-        {
+        // Preserve trailing paragraphs on populated pages, even if blank.
+        if empty_page(items) {
             items.pop();
         }
         items.len()

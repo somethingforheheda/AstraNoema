@@ -142,18 +142,7 @@ def worker_app(site, events, *, mock=False):
         from lab.fake_provider import Fake
 
         site.mock = Fake(step_delay=0.015)
-    app = app_for(site, live_factory=lambda ws: Presence(ws, events), ai_only=True)
-    # The original implementation caches workspace handles. Revalidate the
-    # registry for every child request because the Rust process owns deletion.
-    resolve = site.manager.resolve
-
-    def active(wid):
-        with site.db() as db:
-            need(db.execute("SELECT id FROM workspaces WHERE id=?", (wid,)).fetchone(), "工作空间不存在", 404)
-        return resolve(wid)
-
-    site.manager.resolve = active
-    return app
+    return app_for(site, live_factory=lambda ws: Presence(ws, events), ai_only=True)
 
 
 async def serve(args):

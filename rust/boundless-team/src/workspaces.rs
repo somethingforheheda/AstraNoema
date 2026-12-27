@@ -1,6 +1,7 @@
 //! Registry metadata lives in the primary database. Each workspace has its
 //! own sessions, page ACLs, attachments and encrypted credentials.
 use crate::{
+    agent_bridge::Runs,
     auth::{actor_by_id, Actor, Credentials},
     common::*,
     scope::Scope,
@@ -37,7 +38,10 @@ pub fn list(reg: &Registry, s: &Scope) -> Result<J> {
                 Err(Problem(404, _)) => continue,
                 other => other?,
             };
-            db = site.db()?;
+            db = match site.db() {
+                Err(Problem(404, _)) => continue,
+                other => other?,
+            };
             &db
         };
         if let Some(actor) = actor_by_id(c, &s.u.id)? {
@@ -221,7 +225,7 @@ pub fn update(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
     }
     Ok(json!({"id":wid,"name":name,"icon":icon}))
 }
-pub fn remove(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
+pub fn remove(reg: &Registry, runs: &Runs, s: &Scope, m: &J) -> Result<J> {
     let wid = &s.site.id;
     ensure(!wid.is_empty(), 400, "默认工作空间不可删除")?;
     ensure(s.u.kind == "owner", 403, "仅工作空间所有者可删除工作空间")?;
@@ -236,9 +240,16 @@ pub fn remove(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
     in_primary(reg, s, |p| {
         need(p.execute("DELETE FROM workspaces WHERE id=?", [wid])? == 1)?;
         bump(p)?;
+        // Refresh the workspace picker without invalidating an independent
+        // primary chat. Record exactly this non-ACL bump in the same transaction.
+        p.execute(
+            "INSERT INTO meta(k,v) VALUES('registry_removals','1') ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1",
+            [],
+        )?;
         audit(p, &s.u.id, "workspace-delete", wid)
     })?;
     reg.remove(wid)?;
+    runs.revoke_workspace(wid);
     // Drop only a registered, explicitly confirmed child. The main workspace
     // and an unrelated path can never enter this branch.
     std::fs::remove_dir_all(path)?;

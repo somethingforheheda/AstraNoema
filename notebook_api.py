@@ -270,60 +270,143 @@ def make_block(kind='text', content='', **fields):
     return {'id':new_id(), 'type':kind, 'html':content, **fields}
 
 
+_MD_TABLE_SEP = re.compile(r'^\s*\|[ :|\-]+\|\s*$')
+_MD_TASK = re.compile(r'^(?:[-*+] )?\[([ xX])\](?!\()\s*')
+_MD_HEADING = re.compile(r'^(#{1,6})\s+')
+_MD_NUMBERED = re.compile(r'^\d+[.)]\s+')
+_MD_DIVIDER = re.compile(r'^(?:-{3,}|\*{3,}|_{3,})\s*$')
+_MD_IMAGE_LINE = re.compile(r'''^!\[[^\]\n]*\]\((?:[^\s()\n]|\([^\s()\n]*\))+(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)\s*$''')
+
+
+def _md_lines(markdown):
+    normalized = markdown.replace('\r\n', '\n').replace('\r', '\n')
+    if not normalized:
+        return []
+    if normalized.endswith('\n'):
+        normalized = normalized[:-1]
+    return normalized.split('\n')
+
+
+def _fence_open(line):
+    if not line or line[0] not in ('`', '~'):
+        return None
+    ch = line[0]
+    count = len(line) - len(line.lstrip(ch))
+    if count < 3:
+        return None
+    info = line[count:]
+    if ch == '`' and '`' in info:
+        return None
+    return ch, count, info.strip()
+
+
+def _is_fence_close(raw, ch, count):
+    trimmed = raw.strip()
+    return len(trimmed) >= count and all(c == ch for c in trimmed)
+
+
+def _trim_paragraph_break(line):
+    if line.endswith('  '):
+        return line.rstrip(' ')
+    if line.endswith('\\'):
+        slashes = len(line) - len(line.rstrip('\\'))
+        if slashes % 2 == 1:
+            return line[:-1]
+    return line
+
+
 def markdown_blocks(markdown):
-    lines=markdown.splitlines()
-    blocks=[]
-    i=0
-    while i<len(lines):
-        original=lines[i].expandtabs(2)
-        line=original.lstrip()
-        depth=min(8,(len(original)-len(line))//2)
-        i+=1
-        if line.startswith('```'):
-            body=[]
-            while i<len(lines) and not lines[i].strip().startswith('```'):
+    lines = _md_lines(markdown)
+    blocks = []
+    para_lines = []
+    para_depth = 0
+
+    def flush_paragraph():
+        nonlocal para_depth
+        if not para_lines:
+            return
+        last = len(para_lines) - 1
+        parts = [
+            inline(_trim_paragraph_break(text) if idx < last else text)
+            for idx, text in enumerate(para_lines)
+        ]
+        blocks.append(make_block('text', '<br>'.join(parts), depth=para_depth))
+        para_lines.clear()
+        para_depth = 0
+
+    i = 0
+    while i < len(lines):
+        original = lines[i].expandtabs(2)
+        line = original.lstrip()
+        depth = min(8, (len(original) - len(line)) // 2)
+        i += 1
+        if not line:
+            flush_paragraph()
+            continue
+        fence = _fence_open(line)
+        if fence is not None:
+            flush_paragraph()
+            ch, count, info = fence
+            body = []
+            while i < len(lines) and not _is_fence_close(lines[i], ch, count):
                 body.append(lines[i])
-                i+=1
-            i+=1
-            blocks.append(make_block('code',escape('\n'.join(body)),language=line[3:].strip() or 'Plain text',depth=depth))
+                i += 1
+            if i < len(lines):
+                i += 1
+            blocks.append(make_block('code', escape('\n'.join(body)), language=info or 'Plain text', depth=depth))
             continue
-        if line.startswith('|') and i<len(lines) and re.fullmatch(r'\s*\|[ :|\-]+\|\s*',lines[i]):
-            rows=[line]
-            i+=1
-            while i<len(lines) and lines[i].lstrip().startswith('|'):
+        if line.startswith('|') and i < len(lines) and _MD_TABLE_SEP.fullmatch(lines[i]) and '-' in lines[i]:
+            flush_paragraph()
+            rows = [line]
+            i += 1
+            while i < len(lines) and lines[i].lstrip().startswith('|'):
                 rows.append(lines[i])
-                i+=1
-            cells=[[inline(c.strip()) for c in x.strip().strip('|').split('|')] for x in rows]
-            size=max(map(len,cells))
+                i += 1
+            cells = [[inline(c.strip()) for c in x.strip().strip('|').split('|')] for x in rows]
+            size = max(map(len, cells))
             for vals in cells:
-                vals.extend(['']*(size-len(vals)))
-            blocks.append(make_block('table',cells=cells,widths=[160]*size,header=True,first=False))
+                vals.extend([''] * (size - len(vals)))
+            blocks.append(make_block('table', cells=cells, widths=[160] * size, header=True, first=False))
             continue
-        task=re.match(r'^(?:[-*+] )?\[([ xX])\]\s*',line)
-        heading=re.match(r'^(#{1,6})\s+',line)
-        numbered=re.match(r'^\d+[.)]\s+',line)
-        kind='text'
-        extra={}
+        task = _MD_TASK.match(line)
+        heading = _MD_HEADING.match(line)
+        numbered = _MD_NUMBERED.match(line)
+        kind = None
+        content = line
+        extra = {}
         if task:
-            kind='todo'
-            extra['checked']=task[1].lower()=='x'
-            line=line[task.end():]
+            kind = 'todo'
+            extra['checked'] = task[1].lower() == 'x'
+            content = line[task.end():]
         elif heading:
-            kind='h'+str(min(3,len(heading[1])))
-            line=line[heading.end():]
+            kind = 'h' + str(min(3, len(heading[1])))
+            content = line[heading.end():]
         elif numbered:
-            kind='number'
-            line=line[numbered.end():]
-        elif line[:2] in ('- ','* ','+ '):
-            kind='bullet'
-            line=line[2:]
+            kind = 'number'
+            content = line[numbered.end():]
+        elif line[:2] in ('- ', '* ', '+ '):
+            kind = 'bullet'
+            content = line[2:]
         elif line.startswith('>'):
-            kind='quote'
-            line=line[1:].lstrip()
-        elif re.fullmatch(r'-{3,}|\*{3,}',line):
-            kind='divider'
-            line=''
-        blocks.append(make_block(kind,inline(line),depth=depth,**extra))
+            kind = 'quote'
+            content = line[1:].lstrip()
+        elif _MD_DIVIDER.fullmatch(line):
+            kind = 'divider'
+            content = ''
+        if kind is not None:
+            flush_paragraph()
+            blocks.append(make_block(kind, inline(content), depth=depth, **extra))
+            continue
+        if _MD_IMAGE_LINE.fullmatch(line):
+            flush_paragraph()
+            blocks.append(make_block('text', inline(line.rstrip()), depth=depth))
+            continue
+        if para_lines and para_depth != depth:
+            flush_paragraph()
+        if not para_lines:
+            para_depth = depth
+        para_lines.append(line)
+    flush_paragraph()
     return blocks
 
 
@@ -420,7 +503,12 @@ def block_md(doc,b):
             'callout':'> '+b.get('emoji','💡')+' ','toggle':'- ','divider':'---',
             'todo':'- [x] ' if b.get('checked') else '- [ ] '}.get(kind,'')
     if kind=='code':
-        return '```'+b.get('language','')+'\n'+text_of(b.get('html'))+'\n```'
+        body=text_of(b.get('html'))
+        language=b.get('language','')
+        char='~' if '`' in language else '`'
+        count=max((len(s.strip()) for s in body.split('\n') if not s.strip().strip(char)),default=0)
+        fence=char*max(3,count+1)
+        return fence+language+'\n'+body+'\n'+fence
     if kind=='table':
         data=['| '+' | '.join(text_of(x,True).replace('|','\\|').replace('\n','<br>') for x in cells)+' |' for cells in b['cells']]
         data.insert(1,'| '+' | '.join(['---']*len(b['cells'][0]))+' |')
@@ -468,7 +556,15 @@ def read_note(doc,name,args):
         if args.get('format')!='markdown':
             result['blocks']=[block_meta(doc,b) for b in blocks['results']]
         if args.get('format')!='blocks':
-            result['markdown']='\n'.join(block_md(doc,b) for b in blocks['results'])
+            parts=[]
+            previous_text=False
+            for b in blocks['results']:
+                # Adjacent paragraphs need a separator when Markdown is written back.
+                if previous_text and b['type']=='text':
+                    parts.append('')
+                parts.append(block_md(doc,b))
+                previous_text=b['type']=='text'
+            result['markdown']='\n'.join(parts)
         return result
     if name in ('list_pages','search_notes'):
         query=args.get('query','').strip().casefold()
@@ -638,9 +734,12 @@ def add_blocks(page,blocks,after=None):
         index=find_block(page,after)[0]+1
     else:
         index=len(entries)
-        if index and entries[-1]['type']=='text' and not entries[-1].get('html') and not entries[-1].get('columns'):
+        # Only an otherwise empty page has a replaceable insertion point.
+        # Trailing blank blocks on a populated page belong to the author.
+        if (index==1 and entries[0]['type']=='text' and not entries[0].get('html')
+                and not entries[0].get('depth') and set(entries[0]) <= {'id','type','html','depth'}):
             entries.pop()
-            index-=1
+            index=0
     entries[index:index]=blocks
     page['updated']=timestamp()
 

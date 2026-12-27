@@ -73,21 +73,24 @@ async fn event(app: Arc<App>, mut stream: UnixStream) -> Result<()> {
             // upload must not delay human commits or presence events.
             let _slot = http::permit(&app.proposals).await?;
             let key = v["run"].s();
-            app.runs.verify(key, ws)?;
-            let size = v["size"]
-                .as_u64()
-                .filter(|n| (1..=64 << 20).contains(n))
-                .ok_or_else(invalid)?;
-            // Never accept a notebook change from the network-facing router.
-            // The supervisor has already authenticated this single-use run.
-            let mut bytes = vec![0; size as usize];
-            timeout(Duration::from_secs(10), reader.read_exact(&mut bytes))
-                .await
-                .map_err(|_| down())??;
-            match agent_bridge::propose(app.clone(), key, ws, bytes).await {
-                Ok(result) => json!({"status":200,"result":result}),
-                Err(Problem(status, problem)) => {
-                    json!({"status":status,"error":problem["message"]})
+            if let Err(Problem(status, problem)) = app.runs.verify(key, ws) {
+                json!({"status":status,"error":problem["message"]})
+            } else {
+                let size = v["size"]
+                    .as_u64()
+                    .filter(|n| (1..=64 << 20).contains(n))
+                    .ok_or_else(invalid)?;
+                // Never accept a notebook change from the network-facing router.
+                // The supervisor has already authenticated this single-use run.
+                let mut bytes = vec![0; size as usize];
+                timeout(Duration::from_secs(10), reader.read_exact(&mut bytes))
+                    .await
+                    .map_err(|_| down())??;
+                match agent_bridge::propose(app.clone(), key, ws, bytes).await {
+                    Ok(result) => json!({"status":200,"result":result}),
+                    Err(Problem(status, problem)) => {
+                        json!({"status":status,"error":problem["message"]})
+                    }
                 }
             }
         }
@@ -319,3 +322,7 @@ pub async fn forward(
     out.body(agent_bridge::watch(result.into_body(), lease))
         .map_err(|_| internal())
 }
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;

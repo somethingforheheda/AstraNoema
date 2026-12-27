@@ -16,7 +16,7 @@ from threading import Lock
 
 from cryptography.fernet import Fernet
 
-from server import Store
+from server import SQLiteFile, Store
 
 VIEW, COMMENT, CONTENT, EDIT, FULL = range(1, 6)
 KEY = re.compile(r"^[a-zA-Z0-9_-]{1,120}$")
@@ -236,7 +236,7 @@ class Connection(sqlite3.Connection):
 
 
 class Site:
-    def __init__(self, folder: Path, *, origin: str, lab=False, master_key=None):
+    def __init__(self, folder: Path, *, origin: str, lab=False, master_key=None, create=True):
         self.origin = origin
         self.secure = origin.startswith("https://")
         self.lab = lab
@@ -250,7 +250,11 @@ class Site:
         self.root = folder
         self.catalog = None
         self.catalog_lock = Lock()
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._deleted = False
+        if create:
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        else:
+            need(folder.is_dir(), "工作空间不存在", 404)
         need(
             not folder.is_symlink()
             and not (folder / "BACKUP").exists()
@@ -267,12 +271,18 @@ class Site:
             "团队数据必须保存在独立目录中",
             400,
         )
+        self.file = SQLiteFile(self.path, create=create)
+        self.store = Store(folder / "files", create=create)
         with self.db() as db:
             from . import oauth, connections, shared_agents, tool_policy
 
+            if not create:
+                # Only migrate a known team database. Never turn an empty
+                # file left by an interrupted removal into a new workspace.
+                need(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone(),
+                     "工作空间不存在", 404)
             db.executescript(SCHEMA + oauth.SCHEMA + connections.SCHEMA + tool_policy.SCHEMA)
             shared_agents.init(db)
-        self.store = Store(folder / "files")
         # The local key is separate from the SQLite database. Deployments may supply a managed secret.
         self.key_lock = Lock()
         self.keyfile = folder / "vault.key"
@@ -298,7 +308,10 @@ class Site:
     def box(self):
         # A blank installation needs no secret until its first encrypted write.
         with self.key_lock:
+            need(not self._deleted, "工作空间不存在", 404)
             if self._box is None:
+                if self.workspace_id:
+                    need(self.manager.is_active(self), "工作空间不存在", 404)
                 # The Rust server may have created the workspace key after
                 # the AI worker started. First writes hold BEGIN IMMEDIATE
                 # in both processes. Never replace an existing vault key.
@@ -325,26 +338,47 @@ class Site:
                 self._box = Fernet(key)
             return self._box
 
+    def storage_current(self):
+        return (
+            not self._deleted
+            and not self.root.is_symlink()
+            and self.file.current()
+            and not self.store.path.parent.is_symlink()
+            and self.store.file.current()
+        )
+
     @contextmanager
     def db(self, write=False):
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None, factory=Connection)
-        db.site = self
-        db.pending = None
-        db.row_factory = sqlite3.Row
+        need(not self._deleted, "工作空间不存在", 404)
         try:
-            db.execute("PRAGMA foreign_keys=ON")
-            restrict = getattr(getattr(self, "live", None), "restrict_writes", None)
-            if restrict:
-                restrict(db)
-            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield db
-            db.commit()
-            if db.pending is not None and db.pending[0] == db.total_changes:
-                with self.catalog_lock:
-                    if self.catalog is None or self.catalog[0] < db.pending[1][0]:
-                        self.catalog = db.pending[1]
-        finally:
-            db.close()
+            with self.file.connect(timeout=10, isolation_level=None, factory=Connection) as db:
+                db.site = self
+                db.pending = None
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys=ON")
+                restrict = getattr(getattr(self, "live", None), "restrict_writes", None)
+                if restrict:
+                    restrict(db)
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                if write:
+                    # Another process may remove the file while we wait for the lock.
+                    self.file.check()
+                    need(not self._deleted, "工作空间不存在", 404)
+                yield db
+                need(not self._deleted, "工作空间不存在", 404)
+                if write or db.total_changes:
+                    self.file.check()
+                # A registry deletion may commit before unlinking the directory.
+                if self.workspace_id and db.total_changes:
+                    need(self.manager.is_active(self), "工作空间不存在", 404)
+                db.commit()
+                if db.pending is not None and db.pending[0] == db.total_changes:
+                    with self.catalog_lock:
+                        if self.catalog is None or self.catalog[0] < db.pending[1][0]:
+                            self.catalog = db.pending[1]
+        except (OSError, sqlite3.Error):
+            need(not self._deleted and self.file.current(), "工作空间不存在", 404)
+            raise
 
     def seal(self, value):
         return self.box.encrypt(dump(value).encode())

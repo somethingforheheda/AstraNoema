@@ -1,5 +1,5 @@
 // Auto-generated from web/migration.ts by ops/web-build.ts. Do not edit directly.
-import {workspace, newPage, block, createDB, col, row, delimited, inferType, normalizeDateText, parseCell, setCell, escapeText, validateDoc, uid, newView, colors, importedCaption, trashed} from './model.js'
+import {workspace, newPage, block, createDB, col, row, delimited, inferType, normalizeDateText, parseCell, setCell, escapeText, validateDoc, uid, newView, colors, importedCaption, trashed, markdownFence} from './model.js'
 import {filePath} from './archive.js'
 const directory = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const base = (path) => path.split("/").at(-1);
@@ -540,10 +540,8 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     ensureActive(signal);
     const boundless = isBoundlessExport(file.path);
     const out = [], pending = [];
-    let inCode = false, aside = null;
+    let fence = "", aside = null;
     const flush = () => {
-      while (pending[0] === "") pending.shift();
-      while (pending.at(-1) === "") pending.pop();
       if (!pending.length) return;
       const blocks = parse(pending.join("\n"));
       if (boundless && blocks.length) {
@@ -575,12 +573,9 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       pending.length = 0;
     };
     for (const line of text.split("\n")) {
-      if (/^\s*```/.test(line)) {
-        inCode = !inCode;
-        pending.push(line);
-        continue;
-      }
-      if (inCode) {
+      const marker = markdownFence(line, fence);
+      if (marker) fence = fence ? "" : marker;
+      if (marker || fence) {
         pending.push(line);
         continue;
       }
@@ -599,7 +594,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
         }
         continue;
       }
-      if (boundless && line === "") {
+      if (!line.trim()) {
         flush();
         continue;
       }
@@ -636,7 +631,11 @@ async function prepareMigration(sources, title, parse, signal, notify) {
         }
         unresolved++;
       }
-      pending.push(line);
+      if (match || /^\s*https?:\/\/\S+\s*$/i.test(line)) {
+        flush();
+        pending.push(line);
+        flush();
+      } else pending.push(line);
     }
     if (aside) pending.push(...aside);
     flush();

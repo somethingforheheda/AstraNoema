@@ -82,6 +82,13 @@ const layouts = {
 function block(type = "text", text = "", options = {}) {
   return { id: uid(), type, html: escapeText(text), ...options };
 }
+function markdownFence(line, open = "") {
+  const text = line.trim();
+  const marker = text.match(/^(`{3,}|~{3,})/)?.[0];
+  if (!marker) return "";
+  if (open) return marker === text && marker.startsWith(open) ? marker : "";
+  return marker[0] === "`" && text.includes("`", marker.length) ? "" : marker;
+}
 function importedCaption(b, next) {
   if (!b?.media || !b.caption || b.alt !== b.caption) return "";
   if (next?.type === "text" && next.html === escapeText(b.caption) && next.columns === b.columns && next.side === b.side) return "paragraph";
@@ -1578,4 +1585,4 @@ function validateDoc(doc) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}

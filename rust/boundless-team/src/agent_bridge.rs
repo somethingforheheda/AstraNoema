@@ -103,6 +103,18 @@ impl Runs {
         need(runs.get(key).is_some_and(|v| v.route.ws == ws))
     }
 
+    pub fn revoke_workspace(&self, ws: &str) -> usize {
+        if ws.is_empty() {
+            return 0;
+        }
+        let Ok(mut runs) = self.0.lock() else {
+            return 0;
+        };
+        let before = runs.len();
+        runs.retain(|_, v| v.route.ws != ws);
+        before - runs.len()
+    }
+
     fn lookup(&self, key: &str, ws: &str) -> Result<Arc<Run>> {
         let runs = self.0.lock().map_err(|_| internal())?;
         runs.get(key)
@@ -289,8 +301,13 @@ pub async fn propose(app: Arc<App>, key: &str, ws: &str, bytes: Vec<u8>) -> Resu
 mod tests {
     use super::*;
 
-    fn start(runs: &Arc<Runs>) -> Lease {
-        let route = Route::parse("/w/one/api/ai").unwrap();
+    fn start_ws(runs: &Arc<Runs>, ws: &str) -> Lease {
+        let path = if ws.is_empty() {
+            "/api/ai".to_string()
+        } else {
+            format!("/w/{ws}/api/ai")
+        };
+        let route = Route::parse(&path).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("x-ignored", "untrusted".parse().unwrap());
         runs.bind(
@@ -300,6 +317,10 @@ mod tests {
             json!({"mode":"agent","pages":["bound"],"images":["bytes"],"other":"ignored"}),
         )
         .unwrap()
+    }
+
+    fn start(runs: &Arc<Runs>) -> Lease {
+        start_ws(runs, "one")
     }
 
     #[test]
@@ -321,5 +342,57 @@ mod tests {
         assert!(run.request.get("other").is_none());
         assert!(!run.headers.contains_key("x-ignored"));
         assert!(runs.take(&first.key, "one").is_err());
+    }
+
+    #[test]
+    fn revoke_workspace_only_clears_target_frees_capacity_and_drop_is_idempotent() {
+        let runs = Arc::new(Runs::default());
+        let primary = start_ws(&runs, "");
+        let other = start_ws(&runs, "two");
+        let mut doomed: Vec<Lease> = (0..126).map(|_| start_ws(&runs, "one")).collect();
+        assert_eq!(runs.0.lock().unwrap().len(), 128);
+        let route_primary = Route::parse("/api/ai").unwrap();
+        assert_eq!(
+            runs.bind(
+                &route_primary,
+                &HeaderMap::new(),
+                ("actor".into(), "session".into()),
+                json!({"mode":"chat"})
+            )
+            .err()
+            .map(|e| e.0),
+            Some(429)
+        );
+        // Primary workspace must never be bulk-revoked.
+        assert_eq!(runs.revoke_workspace(""), 0);
+        assert_eq!(runs.0.lock().unwrap().len(), 128);
+        runs.verify(&primary.key, "").unwrap();
+
+        // Revoking "one" immediately removes all its permits and releases capacity.
+        assert_eq!(runs.revoke_workspace("one"), 126);
+        assert_eq!(runs.0.lock().unwrap().len(), 2);
+        for lease in &doomed {
+            assert_eq!(runs.verify(&lease.key, "one").unwrap_err().0, 403);
+            assert_eq!(runs.lookup(&lease.key, "one").err().map(|e| e.0), Some(403));
+            assert_eq!(runs.take(&lease.key, "one").err().map(|e| e.0), Some(403));
+        }
+        // Primary and unrelated secondary workspaces remain completely unaffected.
+        runs.verify(&primary.key, "").unwrap();
+        assert!(runs.lookup(&primary.key, "").is_ok());
+        runs.verify(&other.key, "two").unwrap();
+        assert!(runs.lookup(&other.key, "two").is_ok());
+
+        // Freed capacity is immediately reusable even before the revoked leases drop.
+        let replacement = start_ws(&runs, "two");
+        assert_eq!(runs.0.lock().unwrap().len(), 3);
+        runs.verify(&replacement.key, "two").unwrap();
+
+        // Dropping already-revoked leases is idempotent and does not disturb live permits.
+        doomed.clear();
+        assert_eq!(runs.revoke_workspace("one"), 0);
+        assert_eq!(runs.0.lock().unwrap().len(), 3);
+        runs.verify(&primary.key, "").unwrap();
+        runs.verify(&other.key, "two").unwrap();
+        runs.verify(&replacement.key, "two").unwrap();
     }
 }

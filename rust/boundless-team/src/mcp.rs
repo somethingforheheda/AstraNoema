@@ -226,7 +226,6 @@ fn call(app: &App, s: &Scope, p: &J, name: &str, a: &J) -> Result<J> {
         result = info;
     } else {
         let revision = review::apply(&app.live, s, &key, &msg, &append, review::Channel::Mcp)?;
-        info["details"] = "".into();
         review::register(s, p, name, "applied", &key, info)?;
         result.merge(json!({"activityId":key,"undoUntil":now()+review::TTL,"revision":revision}));
     }

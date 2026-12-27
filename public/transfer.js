@@ -1,6 +1,6 @@
 // Auto-generated from web/transfer.ts by ops/web-build.ts. Do not edit directly.
 import {S, title, change, replaceWorkspace, exportAll, flush, pageURL} from './state.js'
-import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc} from './model.js'
+import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
 import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptText, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
 import {uniqueName, typeName} from './properties.js'
@@ -31,9 +31,9 @@ function parseImportedNote(text, filename = "") {
   const clean = String(text ?? "").replace(/^\uFEFF/, "");
   if (clean.includes("\0")) throw new TransferError("corrupt-source", L("\u7B14\u8BB0\u6587\u4EF6\u5305\u542B\u4E8C\u8FDB\u5236\u63A7\u5236\u5B57\u7B26\uFF0C\u65E0\u6CD5\u5BFC\u5165", "Note contains binary null bytes"));
   const safeName = typeof filename === "string" ? filename.replaceAll("\\", "/").split("/").pop()?.replace(/[\u0000-\u001f\u007f]+/g, "").replace(/\.[^.]+$/, "").replace(/^[.\s]+|[.\s]+$/g, "") || "" : "";
-  const head = clean.match(/^# ([^\r\n]+)(?:\r?\n|$)/);
+  const head = clean.match(/^# ([^\r\n]+)(?:\r\n?|\n|$)/);
   const title2 = head?.[1]?.trim() || safeName || "Untitled";
-  const body = head ? clean.slice(head[0].length).trimStart() : clean;
+  const body = head ? clean.slice(head[0].length).replace(/^(?:[ \t]*(?:\r\n?|\n))+/, "") : clean;
   return { title: title2, body };
 }
 function saveText(name, text, type = "text/plain") {
@@ -111,7 +111,7 @@ function toMarkdown(p, options = {}) {
   if (!options.archive) out.push("");
   const doc = options.doc || S.doc;
   if (p.db && !options.relativePage) for (const c of doc.dbs[p.db]?.columns.slice(1) || []) out.push("- **" + c.name + "** " + display(doc, p, c));
-  let n = 0;
+  let n = 0, previousText = false;
   for (const b of p.blocks) {
     const txt = md(b.html || "", options), pad = "  ".repeat(b.depth || 0);
     if (b.type !== "number") n = 0;
@@ -138,9 +138,16 @@ function toMarkdown(p, options = {}) {
       case "divider":
         raw = "---";
         break;
-      case "code":
-        raw = "```" + (b.language || "") + "\n" + plain(b.html) + "\n```";
+      case "code": {
+        const content = b.html === "<br>" ? "\n" : plain(b.html), language = String(b.language || "");
+        let marker = language.includes("`") ? "~~~" : "```";
+        for (const line2 of content.split("\n")) {
+          const nested = markdownFence(line2, marker);
+          if (nested) marker = nested + marker[0];
+        }
+        raw = marker + language + "\n" + content + "\n" + marker;
         break;
+      }
       case "page":
       case "link": {
         const dest = doc.pages[b.page];
@@ -181,11 +188,14 @@ function toMarkdown(p, options = {}) {
         raw = "- " + txt;
         break;
     }
-    if (options.archive && b.type !== "code" && b.type !== "table") {
+    if ((options.archive || b.type === "text") && b.type !== "code" && b.type !== "table") {
       const prefix = b.type === "quote" || b.type === "callout" ? "> " : "";
       raw = raw.replaceAll("\n", "\n" + pad + prefix);
     }
+    const paragraph = b.type === "text" && !!raw.trim();
+    if (!options.archive && previousText && paragraph) out.push("");
     out.push(pad + raw);
+    previousText = paragraph;
   }
   return out.join(options.archive ? "\n\n" : "\n");
 }
@@ -673,7 +683,7 @@ async function filesToNotes(files) {
   const notes = await Promise.all(validated.map(async (file) => {
     const parsed = parseImportedNote(await readUtf8Text(file, file.name || "", maxSingle), file.name || "");
     const p = newPage(parsed.title, null, { full: !!pref.defaultFull, small: !!pref.defaultSmall });
-    p.blocks = parseMarkdown(parsed.body);
+    p.blocks = parseMarkdown(parsed.body, /\.txt$/i.test(file.name) ? "lines" : "markdown");
     if (!p.blocks.length) p.blocks = [block()];
     return p;
   }));
@@ -966,8 +976,8 @@ function aiTools(p) {
       item("duplicate", L("\u590D\u5236\u672C\u9875\u4E3A Markdown", "Copy page as Markdown"), () => S.copyMarkdown(p)),
       !p.database && !p.locked ? item("plus", L("\u5C06 Markdown \u8FFD\u52A0\u5230\u672C\u9875", "Append Markdown to page"), () => {
         promptText(L("\u8FFD\u52A0 Markdown", "Append Markdown"), "", (v) => {
-          if (!v.trim()) return;
           const blocks = parseMarkdown(v);
+          if (!blocks.length) return;
           change(title(p), () => {
             const last = p.blocks.at(-1);
             if (last?.type === "text" && !last.html && !last.columns) p.blocks.pop();

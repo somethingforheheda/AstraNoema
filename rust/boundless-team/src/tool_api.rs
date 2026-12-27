@@ -293,12 +293,19 @@ pub fn query(doc: &J, name: &str, a: &J) -> Result<J> {
                     J::Array(part.iter().map(|v| markdown::block_meta(doc, v)).collect());
             }
             if a["format"] != "blocks" {
-                out["markdown"] = part
-                    .iter()
-                    .map(|v| markdown::block_md(doc, v))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .into();
+                let mut md = String::new();
+                let mut previous_text = false;
+                for (index, b) in part.iter().enumerate() {
+                    if index > 0 {
+                        md.push('\n');
+                        if previous_text && b["type"] == "text" {
+                            md.push('\n');
+                        }
+                    }
+                    md.push_str(&markdown::block_md(doc, b));
+                    previous_text = b["type"] == "text";
+                }
+                out["markdown"] = md.into();
             }
             return Ok(out);
         }

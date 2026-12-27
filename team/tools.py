@@ -130,9 +130,8 @@ class ScopedStore:
             append = [
                 b["id"] for b in delta["pages"][page]["blocks"] if b["id"] not in before
             ]
-        review = not self.internal and (
-            info["audience"] != "private"
-            or policy_ops.review_required(self.policy, self.tool, self.args, delta)
+        review = not self.internal and policy_ops.review_required(
+            self.policy, self.tool, self.args, delta, audience=info["audience"]
         )
         db = self.s.db
         if review or self.args.get("dry_run"):
@@ -176,7 +175,7 @@ class ScopedStore:
                 self.tool,
                 "applied",
                 key,
-                dict(info, details=""),
+                info,
             )
             self.extra = {"activityId": key, "undoUntil": now() + policy_ops.TTL}
         if memo:

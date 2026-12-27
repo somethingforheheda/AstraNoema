@@ -140,6 +140,12 @@ curl -fsS -H 'X-Boundless: 1' -H 'Content-Type: application/json' \
 - 添加公式列时，使用 `{"type":"formula","name":"双倍","formula":"prop(\"页数\") * 2"}`。添加汇总列时，提供 `relation`、`property` 和 `aggregation`。公式的语法和计算结果在浏览器中检查。
 - 简单表格的 `merges` 使用 `[{"top":0,"left":0,"bottom":0,"right":2}]` 这种含首尾坐标的数组。示例表示第一行前三列。工具拒绝覆盖有内容的格子。保留左上角的值，在授权后明确清空其余格，或传入空数组取消全部合并。
 
+### Markdown 正文
+
+`create_page`、`create_record`、`append_markdown` 和批量内的同名操作共用同一套解析规则。普通段落之间用空行分隔，连续空行不会新增空白区块。同一段文字内换行保留为行内换行。代码围栏内的空行和缩进原样保留。读取 Markdown 时相邻普通段落也以空行分隔，便于再次写入。
+
+空页面会保留一个可编辑位置，追加内容不清理已有正文里的手工空段。请用 `get_page` 返回的区块 ID 精确编辑或删除。遇到含图片的正文，Markdown 链接保留为引用。要创建持久的附件块，请先上传文件再调用 `attach_asset`。
+
 ### 写入规则
 
 - 凡是修改、移除已有内容，先读最新版本。若返回 `409 revision_conflict`，重新读取后重新判断更改是否适用。

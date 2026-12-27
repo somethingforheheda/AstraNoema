@@ -63,6 +63,14 @@ export const layouts={table:['表格','Table'],board:['看板','Board'],list:['�
 export function block(type: any = 'text', text: any = '', options: any = {}): any {
   return {id:uid(),type,html:escapeText(text),...options}
 }
+// Archive link scanning and Markdown parsing must agree on where code ends.
+export function markdownFence(line:string,open=''):string{
+  const text=line.trim()
+  const marker=text.match(/^(`{3,}|~{3,})/)?.[0]
+  if(!marker)return ''
+  if(open)return marker===text&&marker.startsWith(open)?marker:''
+  return marker[0]==='`'&&text.includes('`',marker.length)?'':marker
+}
 // Notion can export the same caption as both image alt text and the next
 // paragraph. Keep that paragraph editable. Do not hide handwritten captions.
 export function importedCaption(b: any, next?: any): any {

@@ -70,6 +70,10 @@ pub(crate) fn exposure(s: &Scope, delta: &J) -> Result<&'static str> {
     Ok(out)
 }
 pub fn required(p: &J, tool: &str, a: &J, delta: &J, info: &J) -> bool {
+    // Trust only controls staging. Both modes still use the same checked apply.
+    if p["approval"] == "trusted" {
+        return false;
+    }
     info["audience"] != "private"
         || p["approval"] == "ask"
         || matches!(
@@ -102,6 +106,12 @@ pub fn describe(
 ) -> Result<J> {
     let mut targets = Vec::new();
     let mut edits = Vec::new();
+    let removed = args["operations"]
+        .items()
+        .iter()
+        .filter(|op| op["tool"] == "remove_block")
+        .filter_map(|op| op["arguments"]["block_id"].as_str())
+        .collect::<HashSet<_>>();
     for k in ["pages", "dbs"] {
         for (id, p) in delta[k].entries() {
             if k == "pages" && stubs.contains(id) {
@@ -139,14 +149,17 @@ pub fn describe(
                 }
                 let text = text_of(b["html"].s());
                 let text = text.trim();
-                if text.is_empty() {
-                    continue;
-                }
                 let prior = before
                     .get(bid)
                     .map(|v| text_of(v["html"].s()))
                     .unwrap_or_default();
                 let prior = prior.trim();
+                if text.is_empty() {
+                    if !prior.is_empty() && b["type"] == "text" {
+                        edits.push(format!("修改：{} → 空白段落", short(prior, 240)));
+                    }
+                    continue;
+                }
                 if prior != text {
                     edits.push(if prior.is_empty() {
                         format!("新增：{}", short(text, 2500))
@@ -162,6 +175,9 @@ pub fn describe(
                 let text = text_of(b["html"].s());
                 let text = text.trim();
                 if text.is_empty() && b["type"] == "text" {
+                    if tool == "remove_block" || tool == "batch" && removed.contains(bid) {
+                        edits.push("删除：空白段落".to_string());
+                    }
                     continue;
                 }
                 edits.push(format!(
@@ -225,7 +241,19 @@ pub fn describe(
     }
     Ok(json!({"targets":targets,"summary":summary,"details":rendered,"audience":audience}))
 }
+fn applied_details(data: &J) -> String {
+    // Never retain raw arguments in an applied action.
+    let text = data["details"].s();
+    short(
+        text.rsplit_once("\n\n操作参数\n")
+            .map_or(text, |(diff, _)| diff),
+        12000,
+    )
+}
 pub fn register(s: &Scope, p: &J, tool: &str, status: &str, id: &str, mut data: J) -> Result<()> {
+    if status == "applied" {
+        data["details"] = applied_details(&data).into();
+    }
     let stamp = now();
     let db = s.db;
     data.merge(json!({"connection":p["name"],"key":p["id"],"scope":grants::fingerprint(p),"access":meta(db,"access")?.parse::<i64>().map_err(|_|internal())?}));
@@ -244,7 +272,11 @@ pub fn register(s: &Scope, p: &J, tool: &str, status: &str, id: &str, mut data: 
         "INSERT INTO mcp_actions VALUES(?,?,?,?,?,?,?)",
         params![id, s.u.id, tool, status, stamp, stamp, s.site.seal(&data)?],
     )?;
-    db.execute("DELETE FROM mcp_actions WHERE user=? AND created<? AND id NOT IN (SELECT id FROM mcp_actions WHERE user=? ORDER BY created DESC LIMIT 400)",params![s.u.id,stamp-TTL,s.u.id])?;
+    db.execute(
+        "DELETE FROM mcp_actions WHERE user=? AND updated<? AND id NOT IN \
+         (SELECT id FROM mcp_actions WHERE user=? ORDER BY updated DESC,rowid DESC LIMIT 400)",
+        params![s.u.id, stamp - TTL, s.u.id],
+    )?;
     audit(db, &s.u.id, &format!("mcp-{status}"), id)
 }
 fn check_user(s: &Scope) -> Result<()> {
@@ -255,27 +287,61 @@ fn check_user(s: &Scope) -> Result<()> {
             && !s.u.sid.starts_with("oauth:"),
     )
 }
+/// Mode changes must not auto-apply or revive queued proposals.
+pub fn expire_pending(s: &Scope, key: &str) -> Result<()> {
+    let ids = {
+        let mut q = s.db.prepare_cached(
+            "SELECT id,data FROM mcp_actions WHERE user=? AND status='pending' AND created>?",
+        )?;
+        let mut rows = q.query(params![s.u.id, now() - TTL])?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next()? {
+            if s.site.decrypt(&row.get::<_, Vec<u8>>(1)?)?["key"] == key {
+                ids.push(row.get::<_, String>(0)?);
+            }
+        }
+        ids
+    };
+    for id in ids {
+        s.db.execute(
+            "UPDATE mcp_actions SET status='expired',updated=? WHERE id=?",
+            params![now(), id],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn activity(s: &Scope) -> Result<J> {
     check_user(s)?;
-    let mut q=s.db.prepare_cached("SELECT id,created,tool,status,updated,data FROM mcp_actions WHERE user=? ORDER BY (status='pending' AND created>?) DESC, created DESC,rowid DESC LIMIT 100")?;
-    let mut rows = q.query(params![s.u.id, now() - TTL])?;
+    let mut q = s.db.prepare_cached(
+        "SELECT id,created,tool,status,updated,data FROM mcp_actions WHERE user=? \
+         ORDER BY (status='pending' AND created>?) DESC, (status='applied' AND updated>?) DESC, \
+         updated DESC,rowid DESC LIMIT 100",
+    )?;
+    let cutoff = now() - TTL;
+    let mut rows = q.query(params![s.u.id, cutoff, cutoff])?;
     let mut items = vec![];
+    let mut scopes = HashMap::<String, Option<String>>::new();
+    let stamp = now();
     while let Some(row) = rows.next()? {
         let created: i64 = row.get(1)?;
         let mut status: String = row.get(3)?;
         let data = s.site.decrypt(&row.get::<_, Vec<u8>>(5)?)?;
         let valid = data["access"] == s.cat.epoch;
-        if status == "pending"
-            && (created + TTL <= now()
-                || !valid
-                || grants::policy(s.db, &s.u, data["key"].s(), false)?
-                    .is_none_or(|p| grants::fingerprint(&p) != data["scope"].s()))
-        {
+        let updated: i64 = row.get(4)?;
+        let key = data["key"].s();
+        if valid && !scopes.contains_key(key) {
+            let current = grants::policy(s.db, &s.u, key, false)?;
+            scopes.insert(key.to_owned(), current.as_ref().map(grants::fingerprint));
+        }
+        let visible = valid && scopes[key].as_deref() == Some(data["scope"].s());
+        if status == "pending" && (!visible || created + TTL <= stamp) {
             status = "expired".into();
         }
+        let show = visible && (status == "pending" || status == "applied" && updated + TTL > stamp);
         items.push(json!({"id":row.get::<_,String>(0)?,"created":created,"tool":row.get::<_,String>(2)?,"status":status,
- "connection":data["connection"],"targets":if valid{data["targets"].clone()}else{json!([])},"summary":data["summary"],
- "details":if valid&&status=="pending"{data["details"].s()}else{""},"expires":created+TTL,"undoUntil":if valid&&status=="applied"{row.get::<_,i64>(4)?+TTL}else{0}}));
+ "connection":data["connection"],"targets":if visible&&status!="expired"{data["targets"].clone()}else{json!([])},"summary":data["summary"],
+ "details":if show{data["details"].s()}else{""},"expires":created+TTL,"undoUntil":if valid&&status=="applied"{updated+TTL}else{0}}));
     }
     Ok(J::Array(items))
 }
@@ -654,7 +720,12 @@ pub fn resolve(hub: &Hub, s: &Scope, m: &J) -> Result<J> {
         data["targets"] = json!([]);
     }
     data.drop_key("message");
-    data["details"] = "".into();
+    data["details"] = if next == "applied" {
+        applied_details(&data)
+    } else {
+        String::new()
+    }
+    .into();
     data["access"] = meta(s.db, "access")?
         .parse::<i64>()
         .map_err(|_| internal())?

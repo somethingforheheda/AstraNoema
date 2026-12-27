@@ -492,13 +492,8 @@ fn only_blocks(p: &J, other: &J) -> bool {
 
 fn plain_addition(before: &J, after: &J) -> bool {
     let mut old = before["blocks"].items();
-    if old.last().is_some_and(|b| {
-        b["type"] == "text"
-            && !b["html"].yes()
-            && !b["depth"].yes()
-            && ensure_keys(b, &["id", "type", "html", "depth"])
-    }) {
-        old = &old[..old.len() - 1];
+    if crate::tool_write::empty_page(old) {
+        old = &[];
     }
     let Some(inserted) = after["blocks"].items().strip_prefix(old) else {
         return false;

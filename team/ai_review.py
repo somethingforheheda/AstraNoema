@@ -143,10 +143,10 @@ def personal_only(s, sources):
 
 
 def plain_addition(before, after):
-    # The editor treats a final unstyled blank paragraph as an empty insertion point.
+    # Only a sole, unstyled placeholder is displaced by an append.
     old = before["blocks"][:] if before else []
     if (
-        old
+        len(old) == 1
         and old[-1].get("type") == "text"
         and not old[-1].get("html")
         and not old[-1].get("depth")

@@ -476,14 +476,74 @@ def test_stream_cannot_save_after_revocation(tmp_path, change):
             (checkpoint / "revoked").touch()
             changed = True
     assert (checkpoint / "resumed").is_file(), "stream did not pass the explicit revocation checkpoint"
-    assert changed and "error" in packets[-1]
+    expected = {
+        "revoke": ("权限已变化，请重新核对来源", 409),
+        "deny": ("权限已变化，请重新核对来源", 409),
+        "delete-chat": ("对话已关闭或执行已结束", None),
+        "end-session": ("请重新登录", 401),
+        "delete-workspace": ("工作空间不存在", None),
+    }
+    message, code = expected[change]
+    assert changed and packets[-1].get("error") == message
     assert all("finished" not in packet for packet in packets)
     if change == "delete-workspace":
+        with contextlib.closing(sqlite3.connect((site.root / "team.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            assert not db.execute("SELECT 1 FROM workspaces WHERE id=?", (wid,)).fetchone()
+        _post(owner, "/api/team", "sync", prefix=prefix, status=404)
+        _post(owner, "/api/ai", "settings", prefix=prefix, status=404)
         assert not folder.exists(), "an interrupted request recreated the deleted workspace"
         assert _post(owner, "/api/team", "sync")["doc"]["home"]
     else:
         settings = _post(caller, "/api/ai", "settings", prefix=prefix)
         assert all(c["id"] != chat for c in settings["chats"])
+        with contextlib.closing(sqlite3.connect((folder / "team.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            assert not db.execute("SELECT 1 FROM chats WHERE id=?", (chat,)).fetchone()
+            assert not db.execute("SELECT 1 FROM plans").fetchone()
+            attempts = db.execute("SELECT status,summary FROM ai_attempts WHERE chat=?", (chat,)).fetchall()
+            assert [(status, json.loads(summary)["code"]) for status, summary in attempts] == (
+                [("error", code)] if code else []
+            )
+
+
+@pytest.mark.parametrize("permission_change", ["none", "before-delete", "after-delete"])
+def test_primary_reply_ignores_only_registry_removal(tmp_path, permission_change):
+    site, _, owner, _, prefix, *_ = _env(tmp_path)
+    _prov(owner)
+    checkpoint = getattr(site, "test_stream_checkpoint", tmp_path / "stream-checkpoint")
+    checkpoint.mkdir()
+    site.mock.stream_checkpoint = checkpoint
+    primary = _post(owner, "/api/team", "sync")
+    pid = primary["doc"]["home"]
+    body = dict(action="generate", mode="chat", selected="示例" * 40, prompt="总结", pages=[pid], remember=True)
+
+    def change_policy():
+        # Returning the policy to its initial value must not hide a real ACL change.
+        for deny in (True, False):
+            _post(owner, "/api/team", "ai-policy", page=pid, deny=deny)
+
+    packets = []
+    with owner.stream("POST", "/api/ai", json=body) as response:
+        assert response.status_code == 200
+        for raw in response.iter_lines():
+            if not raw:
+                continue
+            packet = json.loads(raw)
+            packets.append(packet)
+            if "text" not in packet or (checkpoint / "revoked").exists():
+                continue
+            if permission_change == "before-delete":
+                change_policy()
+            _post(owner, "/api/team", "workspace-delete", prefix=prefix, confirm="副空间")
+            if permission_change == "after-delete":
+                change_policy()
+            (checkpoint / "revoked").touch()
+    assert (checkpoint / "resumed").exists()
+    assert _post(owner, "/api/team", "sync")["access"] > primary["access"]
+    if permission_change == "none":
+        assert "finished" in packets[-1]
+    else:
+        assert packets[-1].get("error") == "权限已变化，请重新核对来源"
+        assert not any("finished" in p for p in packets)
 
 
 def test_detach_while_waiting_for_supervisor_stops_model_call(tmp_path, monkeypatch):
@@ -501,7 +561,8 @@ def test_detach_while_waiting_for_supervisor_stops_model_call(tmp_path, monkeypa
                     prompt="总结", pages=[page], remember=True)
     assert removed == [1] and "error" in packets[-1]
     assert not site.mock.calls, "detached workspace must not reach the provider"
-    with child.db() as db:
+    assert child._deleted and wid not in site.manager.sites
+    with contextlib.closing(sqlite3.connect(child.path.as_uri() + "?mode=ro", uri=True)) as db:
         assert not db.execute("SELECT 1 FROM model_usage").fetchone()
 
 

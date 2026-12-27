@@ -68,82 +68,86 @@ class WorkspaceManager:
         self._sync_runtime_attrs(child)
         return child
 
+    def _evict_locked(self, wid):
+        child = self.sites.pop(wid, None)
+        if child is not None:
+            child._deleted = True
+            child.catalog = None
+
+    def _registered_locked(self, wid):
+        if wid in self._deleting:
+            return False
+        with self.primary.db() as db:
+            return db.execute("SELECT 1 FROM workspaces WHERE id=?", (wid,)).fetchone() is not None
+
     def resolve(self, wid: str) -> Site:
         if not wid:
             return self.primary
         need(ident(wid), "工作空间不存在", 404)
         with self.lock:
-            need(wid not in self._deleting, "工作空间不存在", 404)
+            # Rust can detach a workspace independently of this process.
             cached = self.sites.get(wid)
+            if not self._registered_locked(wid) or (cached is not None and not cached.storage_current()):
+                self._evict_locked(wid)
+                raise Problem("工作空间不存在", 404)
             if cached is not None:
-                if getattr(cached, "_deleted", False):
-                    self.sites.pop(wid, None)
-                else:
-                    self._sync_runtime_attrs(cached)
-                    return cached
-            with self.primary.db() as pdb:
-                row = pdb.execute("SELECT id FROM workspaces WHERE id=?", (wid,)).fetchone()
-            need(row, "工作空间不存在", 404)
+                self._sync_runtime_attrs(cached)
+                return cached
             folder = self.primary.root / "workspaces" / wid
-            need(
-                folder.is_dir() and not folder.is_symlink()
-                and (folder / "team.sqlite3").is_file() and not (folder / "team.sqlite3").is_symlink(),
-                "工作空间不存在",
-                404,
-            )
-            child = Site(
-                folder,
-                origin=self.primary.origin,
-                lab=self.primary.lab,
-                master_key=self.primary._master_key,
-            )
+            need(folder.is_dir() and not folder.is_symlink(), "工作空间不存在", 404)
+            try:
+                child = Site(
+                    folder,
+                    origin=self.primary.origin,
+                    lab=self.primary.lab,
+                    master_key=self.primary._master_key,
+                    create=False,
+                )
+            except (FileNotFoundError, NotADirectoryError):
+                raise Problem("工作空间不存在", 404) from None
+            except (OSError, sqlite3.Error):
+                need(self._registered_locked(wid) and (folder / "team.sqlite3").is_file()
+                     and (folder / "files/notebook.sqlite3").is_file(), "工作空间不存在", 404)
+                raise
+            need(self._registered_locked(wid) and child.storage_current(), "工作空间不存在", 404)
             self._wire(child, wid)
             self.sites[wid] = child
             return child
 
     def loaded(self) -> list[Site]:
         with self.lock:
-            return list(self.sites.values())
+            return [self.sites[wid] for wid in self._ids_locked() if wid in self.sites]
+
+    def _ids_locked(self):
+        with self.primary.db() as db:
+            rows = db.execute("SELECT id FROM workspaces ORDER BY created ASC, id ASC").fetchall()
+        ids = [row["id"] for row in rows if ident(row["id"]) and row["id"] not in self._deleting]
+        for wid, child in list(self.sites.items()):
+            if wid not in ids or not child.storage_current():
+                self._evict_locked(wid)
+        return ids
 
     def workspace_ids(self) -> list[str]:
         """Return active secondary workspace ids in stable creation order."""
         with self.lock:
-            deleting = set(self._deleting)
-        with self.primary.db() as pdb:
-            rows = pdb.execute(
-                "SELECT id FROM workspaces ORDER BY created ASC, id ASC"
-            ).fetchall()
-        return [row["id"] for row in rows if ident(row["id"]) and row["id"] not in deleting]
+            return self._ids_locked()
 
     def is_active(self, site: Site) -> bool:
-        """Verify that a primary or secondary site still exists and is not being deleted."""
-        if getattr(site, "_deleted", False):
-            return False
-        wid = getattr(site, "workspace_id", "")
-        if not wid:
-            return bool(getattr(site, "path", None) and site.path.is_file())
-        if not ident(wid):
-            return False
+        """Confirm that the registered workspace still owns this handle."""
+        if site is self.primary:
+            return site.storage_current()
+        wid = site.workspace_id
         with self.lock:
-            if wid in self._deleting:
+            if self.sites.get(wid) is not site:
                 return False
-            cached = self.sites.get(wid)
-            if cached is not None and cached is not site:
+            try:
+                if self._registered_locked(wid) and site.storage_current():
+                    return True
+            except (OSError, sqlite3.Error, Problem):
+                # Fail closed on a transient registry error without evicting a live site.
                 return False
-        try:
-            with self.primary.db() as pdb:
-                row = pdb.execute("SELECT 1 FROM workspaces WHERE id=?", (wid,)).fetchone()
-        except (OSError, sqlite3.Error):
+            self._evict_locked(wid)
             return False
-        if not row:
-            return False
-        folder = self.primary.root / "workspaces" / wid
-        return (
-            folder.is_dir()
-            and not folder.is_symlink()
-            and site.path.is_file()
-            and not site.path.is_symlink()
-        )
 
     def all_sites(self) -> list[Site]:
         """Return [primary, *active_secondaries] safely, skipping deleted or unreadable workspaces."""
@@ -269,8 +273,6 @@ class WorkspaceManager:
             lab=self.primary.lab,
             master_key=self.primary._master_key,
         )
-        self._wire(child, wid)
-
         raw_prefs = load(creator["prefs"]) if creator["prefs"] else {}
         portable_prefs = {k: raw_prefs[k] for k in ("portrait", "notify") if k in raw_prefs}
         with child.db(True) as cdb:
@@ -318,6 +320,8 @@ class WorkspaceManager:
                 )
                 audit(pdb, u, "workspace-create", wid)
 
+        # Only published children participate in the registry check on writes.
+        self._wire(child, wid)
         with self.lock:
             self.sites[wid] = child
 
@@ -455,13 +459,16 @@ class WorkspaceManager:
     def finalize_delete(self, u: Actor, wid: str, folder) -> dict:
         with self.lock:
             self._deleting.add(wid)
-            child = self.sites.pop(wid, None)
-            if child is not None:
-                child._deleted = True
+            self._evict_locked(wid)
         try:
             with self.primary.db(True) as pdb:
                 pdb.execute("DELETE FROM workspaces WHERE id=?", (wid,))
                 access_changed(pdb)
+                # Paired with the same non-ACL bump in the Rust registry.
+                pdb.execute(
+                    "INSERT INTO meta(k,v) VALUES('registry_removals','1') "
+                    "ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1"
+                )
                 audit(pdb, u, "workspace-delete", wid)
             shutil.rmtree(folder, ignore_errors=True)
         finally:

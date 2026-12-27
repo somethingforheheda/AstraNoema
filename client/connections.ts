@@ -15,6 +15,13 @@ import {
 import { send, type Data } from './net'
 import { action, badge, box, button, check, clip, flex, quiet, row, stack, sub, write } from './widgets'
 import { codexPrompt, type CodexTarget } from './codex-prompt'
+import {
+  approvalBadge,
+  approvalGroup,
+  approvalSummary,
+  hasWriteRights,
+  normalizeApproval,
+} from './mcp-approval'
 import './connections.css'
 
 const rights: Record<string, string> = {
@@ -36,12 +43,11 @@ const states: Record<string, string> = {
 const pretty = (x: number) => prettyTime(x, true)
 function scopeForm(items: Data[], previous?: Data) {
   const active = new Set<string>(previous?.rights || ['read', 'search'])
-  const enabled = (r: string) => !previous || previous.rights.includes(r)
+  const enabled = (r: string) => !previous || (previous.rights || []).includes(r)
   const selected = new Set<string>()
   for (const kind of ['pages', 'dbs']) for (const id of previous?.[kind] || []) selected.add(kind + '/' + id)
   let all = previous?.all === true,
-    children = previous?.children === true,
-    ask = previous?.approval === 'ask'
+    children = previous?.children === true
   const buttons = div('mc-segment'),
     list = div('mc-targets'),
     count = span('bl-sub'),
@@ -53,7 +59,7 @@ function scopeForm(items: Data[], previous?: Data) {
     const term = query.value.trim().toLowerCase()
     const visible = items.filter(
       (x) =>
-        (!previous || previous.all || previous[x.kind].includes(x.id)) &&
+        (!previous || previous.all || (previous[x.kind] || []).includes(x.id)) &&
         (!term || x.title.toLowerCase().includes(term) || x.id.includes(term)),
     )
     list.replaceChildren()
@@ -94,6 +100,7 @@ function scopeForm(items: Data[], previous?: Data) {
   source.append(search, list, row(flex(kids), count))
   const allHint = sub('允许访问账号当前及以后可访问的内容，仍受页面 AI 限制。')
   function choose(value: boolean) {
+    if (value && previous && !previous.all) return
     all = value
     source.hidden = all
     allHint.hidden = !all
@@ -105,23 +112,23 @@ function scopeForm(items: Data[], previous?: Data) {
   choose(all)
   render()
   const perms = div('mc-perms')
-  const approval = check('每次写入前都由我确认', ask, (yes: boolean) => {
-    ask = yes
-  })
-  if (ask) approval.querySelector('input').disabled = true
-  function update() {
-    approval.hidden = ![...active].some((x) => !['read', 'search'].includes(x))
-  }
+  const approval = approvalGroup(
+    previous ? previous.approval : 'review',
+    () => hasWriteRights(active),
+    Boolean(previous),
+  )
   for (const [key, label] of Object.entries(rights)) {
     const field = check(label, active.has(key), (yes: boolean) => {
+      if (key === 'read' || !enabled(key)) return
       if (yes) active.add(key)
       else active.delete(key)
-      update()
+      approval.sync()
     })
+    field.dataset.right = key
     field.querySelector('input').disabled = key === 'read' || !enabled(key)
     perms.append(field)
   }
-  update()
+  approval.sync()
   const el = div(
     'mc-form',
     h('strong', '', '访问范围'),
@@ -131,22 +138,29 @@ function scopeForm(items: Data[], previous?: Data) {
     line(),
     h('strong', '', '允许的操作'),
     perms,
-    approval,
-    sub('删除、批量操作等高风险修改仍需确认。可以随时在「设置与成员 → MCP」里撤销授权。'),
+    line(),
+    approval.el,
   )
   return {
     el,
     value() {
-      if (!all && !selected.size) throw Error('请先选择一个页面或数据库')
-      const ids = (kind: string) =>
-        all ? [] : [...selected].filter((x) => x.startsWith(kind + '/')).map((x) => x.split('/')[1])
+      const nextAll = previous && !previous.all ? false : all
+      if (!nextAll && !selected.size) throw Error('请先选择一个页面或数据库')
+      const ids = (kind: string) => {
+        if (nextAll) return []
+        const picked = [...selected].filter((x) => x.startsWith(kind + '/')).map((x) => x.split('/')[1])
+        return previous && !previous.all ? picked.filter((id) => (previous[kind] || []).includes(id)) : picked
+      }
+      const nextRights = previous
+        ? [...active].filter((r) => (previous.rights || []).includes(r))
+        : [...active]
       return {
-        all,
-        children: !all && children,
+        all: nextAll,
+        children: !nextAll && children && (!previous || previous.all || previous.children === true),
         pages: ids('pages'),
         dbs: ids('dbs'),
-        rights: [...active],
-        approval: ask ? 'ask' : 'review',
+        rights: nextRights,
+        approval: approval.value(),
       }
     },
   }
@@ -234,7 +248,11 @@ export function connections(
     const save = async () => {
       const grant = form.value()
       if (prev) {
-        await send('mcp-restrict', { id: prev.id, grant })
+        await send('mcp-restrict', {
+          id: prev.id,
+          previousApproval: normalizeApproval(prev.grant?.approval),
+          grant,
+        })
         toast('已更新授权范围')
         await reload()
       } else {
@@ -253,7 +271,7 @@ export function connections(
     }
     box(
       prev ? '调整授权 · ' + prev.name : '创建个人令牌',
-      [prev ? sub('现有连接只能缩小权限。需要扩大范围时，请重新授权。') : name, form.el],
+      [prev ? sub('可随时更改审批模式。扩大访问范围或增加操作权限需重新授权。') : name, form.el],
       row(button('返回', reload), action(prev ? '保存' : '创建令牌', save)),
       540,
     )
@@ -309,8 +327,10 @@ export function connections(
           action('确认写入', () => review(a.id, 'approve')),
         ),
       )
-    } else if (a.undoUntil > Date.now())
+    } else if (a.undoUntil > Date.now()) {
+      if (a.details) body.append(h('div', 'mc-preview', a.details))
       body.append(button('撤销修改', () => review(a.id, 'undo'), 'btn border', 'undo'))
+    }
     item.append(body)
     return item
   }
@@ -328,12 +348,19 @@ export function connections(
   for (const a of data.connections) {
     const g = a.grant
     const where = g.all ? '全部可访问内容' : g.pages.length + ' 页 · ' + g.dbs.length + ' 个数据库'
+    const mode = normalizeApproval(g.approval)
+    const writable = hasWriteRights(g.rights)
     const destination = a.kind === 'pat' ? tokens : root
     destination.append(
       div(
-        'mc-link',
-        row(flex(h('strong', 'truncate', a.name)), badge(a.kind === 'pat' ? '个人令牌' : 'OAuth')),
+        'mc-link' + (mode === 'trusted' ? ' is-trusted' : ''),
+        row(
+          flex(h('strong', 'truncate', a.name)),
+          badge(a.kind === 'pat' ? '个人令牌' : 'OAuth'),
+          writable ? approvalBadge(mode) : badge('只读'),
+        ),
         sub(where + ' · ' + g.rights.map((x: string) => rights[x]).join('、')),
+        writable ? approvalSummary(mode) : null,
         sub(
           (a.used ? '最近使用 ' + pretty(a.used) : '尚未使用') +
             (a.expires ? ' · 到期 ' + pretty(a.expires) : ''),

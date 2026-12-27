@@ -19,7 +19,7 @@ RIGHTS = ("read", "search", "create", "update", "delete", "upload")
 WRITES = set(RIGHTS[2:])
 
 
-def normalize(s, spec):
+def normalize(s, spec, *, previous=None):
     need(isinstance(spec, dict), "授权范围无效", 422)
     rights = spec.get("rights", [])
     need(
@@ -28,7 +28,8 @@ def normalize(s, spec):
         422,
     )
     approval = spec.get("approval", "review")
-    need(approval in ("ask", "review"), "请选择审批方式", 422)
+    need(approval in ("ask", "review", "trusted"), "请选择审批方式", 422)
+    need(approval != "trusted" or WRITES.intersection(rights), "只读连接无需免审批", 422)
     grant = {
         "rights": [r for r in RIGHTS if r in rights],
         "all": spec.get("all") is True,
@@ -40,10 +41,17 @@ def normalize(s, spec):
         need(isinstance(ids, list) and len(ids) <= 500 and all(ident(i) for i in ids), "授权目标无效", 422)
         grant[kind] = [] if grant["all"] else list(dict.fromkeys(ids))
     need(grant["all"] or grant["pages"] or grant["dbs"], "请至少选择一个页面或数据库", 422)
+    # Users must be able to turn trust off after a source disappears.
+    # A stricter mode may retain old IDs but cannot add any new targets.
+    retaining = previous and not previous["all"] and (
+        approval == "ask" or previous["approval"] == "trusted" and approval == "review"
+    )
     for p in grant["pages"]:
-        need(p in s.pages and s.ai_ok(p), "页面不可授权")
+        if not retaining or p not in previous["pages"]:
+            need(p in s.pages and s.ai_ok(p), "页面不可授权")
     for d in grant["dbs"]:
-        need(d in s.dbs and s.db_role(d) and s.ai_ok(s.dbs[d]["page"]), "数据库不可授权")
+        if not retaining or d not in previous["dbs"]:
+            need(d in s.dbs and s.db_role(d) and s.ai_ok(s.dbs[d]["page"]), "数据库不可授权")
     return grant
 
 
@@ -137,10 +145,10 @@ def disconnect(db, u, key):
 
 
 def manage(site, s, cmd, m):
-    from .tool_policy import activity, resolve
+    from .tool_policy import activity, expire_pending, resolve
 
     u, db = s.u, s.db
-    need(u.member and not u.sid.startswith("api:"))
+    need(u.member and u.sid and not u.sid.startswith(("api:", "oauth:")))
     if cmd == "mcp-options":
         # Project only eligible titles, never page bodies, into the consent screen.
         items = []
@@ -167,7 +175,12 @@ def manage(site, s, cmd, m):
         key = m.get("id")
         old = policy(db, u, key)
         need(old and old["id"] == key and not key.startswith("pat:"))
-        new = normalize(s, m.get("grant"))
+        old.setdefault("approval", "review")
+        new = normalize(s, m.get("grant"), previous=old)
+        # Only the owner's settings form can relax approval. An old client
+        # may still narrow a grant, but never silently opt in to trust.
+        previous = m.get("previousApproval")
+        need("previousApproval" not in m or previous == old["approval"], "审批方式已变化，请刷新后重试", 409)
         need(
             set(new["rights"]) <= set(old["rights"])
             and (
@@ -178,10 +191,18 @@ def manage(site, s, cmd, m):
                     and all(set(new[k]) <= set(old[k]) for k in ("pages", "dbs"))
                 )
             )
-            and (old["approval"] == "review" or new["approval"] == "ask"),
+            and (
+                previous == old["approval"]
+                or new["approval"] == old["approval"]
+                or new["approval"] == "ask"
+                or old["approval"] == "trusted"
+            ),
             "扩大授权请重新连接",
             403,
         )
+        if new["approval"] != old["approval"]:
+            expire_pending(site, s, key)
+            audit(db, u, "mcp-approval-" + new["approval"], key)
         db.execute("UPDATE mcp_grants SET grant_json=? WHERE id=? AND user=?", (dump(new), key, u.id))
         audit(db, u, "mcp-restrict", key)
         return {"ok": True}

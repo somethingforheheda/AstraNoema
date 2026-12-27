@@ -54,14 +54,14 @@ tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
 chat-requests.ts chat-session.ts chat-sources.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
-codex-prompt.ts connections.css connections.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
+codex-prompt.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
 test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
-test_workspace_jobs.py test_workspace_usage.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
+test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
 test_schedule_contract.py chat.test.mjs test_parity_harness.py cache.test.mjs interactions.test.mjs
-client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
+client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
@@ -89,7 +89,7 @@ boundless-team/Cargo.toml boundless-team/src/admin.rs
 boundless-team/src/agent.rs boundless-team/src/agent_bridge.rs boundless-team/src/agent_guard.rs boundless-team/src/agent_history.rs boundless-team/src/agent_tests.rs boundless-team/src/auth.rs
 boundless-team/src/column_guard_tests.rs boundless-team/src/common.rs boundless-team/src/dispatch.rs boundless-team/src/expired.html
 boundless-team/src/files.rs boundless-team/src/grants.rs boundless-team/src/http.rs
-boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdown.rs
+boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdown.rs boundless-team/src/markdown_tests.rs
 boundless-team/src/mcp.rs boundless-team/src/missing.html boundless-team/src/oauth.rs
 boundless-team/src/overlay.rs boundless-team/src/preferences.rs boundless-team/src/projection.rs
 boundless-team/src/reach.rs boundless-team/src/refs.rs boundless-team/src/review.rs
@@ -97,7 +97,7 @@ boundless-team/src/rich.rs boundless-team/src/schema.rs boundless-team/src/schem
 boundless-team/src/scope.rs boundless-team/src/sharing.rs boundless-team/src/site.rs
 boundless-team/src/social.rs boundless-team/src/store.rs boundless-team/src/tool_api.rs
 boundless-team/src/tool_db.rs boundless-team/src/tool_scope.rs boundless-team/src/tool_write.rs
-boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/workspaces.rs
+boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/worker_tests.rs boundless-team/src/workspaces.rs
 """.split()
 SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
                'requirements-team.txt','requirements-team-dev.txt','docs/team.md','docs/team-validation.md'})

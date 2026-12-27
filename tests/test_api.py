@@ -109,7 +109,10 @@ class TestNoteAPI(unittest.TestCase):
         ops[1]=dict(tool='append_markdown',arguments=dict(page_id=pid,markdown='append'))
         reply=self.call('batch',operations=ops,if_revision=1)
         self.assertEqual(reply['revision'],2)
-        self.assertEqual(self.call('get_page',page_id=pid)['markdown'],'hello hello\nappend')
+        content=self.call('get_page',page_id=pid)['markdown']
+        self.assertEqual(content,'hello hello\n\nappend')
+        copy=self.call('create_page',title='Round trip',markdown=content)
+        self.assertEqual([b['text'] for b in self.call('get_page',page_id=copy['id'])['blocks']],['hello hello','append'])
 
     def test_record_types(self):
         meta=self.call('create_database',title='Library',title_column='标题',columns=[
@@ -310,8 +313,12 @@ class TestNoteAPI(unittest.TestCase):
         note=self.call('create_page',title='Safe',markdown='<img onerror="a">\n<script>bad()</script> [x](javascript:alert(1))')
         doc=json.loads(self.srv.store.read())['doc']
         p=doc['pages'][note['id']]
-        self.assertIn('&lt;img',p['blocks'][0]['html'])
-        self.assertNotIn('href=',p['blocks'][1]['html'])
+        self.assertEqual(len(p['blocks']),1)
+        html=p['blocks'][0]['html']
+        self.assertIn('&lt;img',html)
+        self.assertIn('<br>&lt;script',html)
+        self.assertNotIn('<script',html)
+        self.assertNotIn('href=',html)
         p['locked']=True
         self.srv.store.write(1,doc,'lock')
         self.assert_api_error('locked','update_page',page_id=p['id'],title='denied',if_revision=2)

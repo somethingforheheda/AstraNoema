@@ -987,7 +987,8 @@ function pasteBlock(e,p,b,el){
   stop(e)
   const clip=e.clipboardData
   if(clip.files?.length){insertMedia(p,p.blocks.indexOf(b),[...clip.files]);return}
-  const text=clip.getData('text/plain')||'',pastedHTML=clip.getData('text/html')
+  const markdown=clip.getData('text/markdown')
+  const text=clip.getData('text/plain')||markdown||'',pastedHTML=clip.getData('text/html')
   const html=/data-bl-private=/i.test(pastedHTML)?copiedHTML(pastedHTML,true):pastedHTML
   if(b.type==='code'){document.execCommand('insertText',false,text);return}
   const copied=readBlockClipboard(clip,p)
@@ -1076,7 +1077,7 @@ function pasteBlock(e,p,b,el){
     return
   }
   const [before,after]=splitAt(el)
-  const parsed=pastedTable?[pastedTable]:parseMarkdown(text)
+  const parsed=pastedTable?[pastedTable]:parseMarkdown(markdown||text,markdown?'markdown':'paste')
   if(!parsed.length)return
   const blocks=splicePastedBlocks(b,before,after,parsed,richTypes)
   change(title(p),()=>{
@@ -1089,7 +1090,8 @@ function pasteBlock(e,p,b,el){
     }
   },true,p)
   const last=blocks.at(-1)
-  focusBlock(p,last,richTypes.includes(last.type)?Math.max(0,plain(last.html).length-plain(after).length):0)
+  const at=after?Math.max(0,plain(last.html).length-plain(after).length):'end'
+  focusBlock(p,last,richTypes.includes(last.type)?at:0)
 }
 function editable(p,b,first=false){
   const placeholder=placeholders[b.type]?L(...placeholders[b.type]):L('输入「/」使用命令','Type ‘/’ for commands')
@@ -1461,7 +1463,8 @@ export function pageHeader(p,options: any = {}){
         if(!p.database)insertMedia(p,0,[...clip.files],{before:true})
         return
       }
-      const text=clip.getData('text/plain')
+      const markdown=clip.getData('text/markdown')
+      const text=clip.getData('text/plain')||markdown||''
       if(p.database){
         // The first block owns the database. Keep every pasted title line in the title.
         const lines=text.split(/[\r\n\u2028\u2029]+/)
@@ -1469,10 +1472,11 @@ export function pageHeader(p,options: any = {}){
         if(name)document.execCommand('insertText',false,name)
         return
       }
-      const [first,...tail]=text.split(/\r?\n/)
+      const [first,...tail]=(markdown||text).split(/\r\n?|\n/)
       document.execCommand('insertText',false,first)
       if(tail.length){
-        const more=parseMarkdown(tail.join('\n'))
+        const more=parseMarkdown(tail.join('\n'),markdown||/^#{1,6}\s/.test(first)?'markdown':'paste')
+        if(!more.length)return
         change(title(p),()=>p.blocks.unshift(...more),true,p);focusBlock(p,more.at(-1))
       }
     }},p.title)

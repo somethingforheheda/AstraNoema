@@ -395,8 +395,13 @@ def asset_allowed(view, key):
     )
 
 
-def review_required(policy, tool, args, delta):
-    if policy.get("approval") == "ask" or tool in DANGEROUS:
+def review_required(policy, tool, args, delta, *, audience):
+    # The connection grant is read from the database for this request.
+    # This decision controls staging only. ACLs, revisions and undo still
+    # run through the same apply path for all three modes.
+    if policy.get("approval") == "trusted":
+        return False
+    if policy.get("approval") == "ask" or audience != "private" or tool in DANGEROUS:
         return True
     if (
         tool == "update_page"
@@ -451,6 +456,10 @@ def describe(initial, delta, tool, args, stubs, scope):
         if k not in {"request_id", "dry_run", "if_revision"}
     }
     description = []
+    removed = {
+        op["arguments"]["block_id"] for op in args.get("operations", [])
+        if op["tool"] == "remove_block" and isinstance(op["arguments"].get("block_id"), str)
+    } if tool == "batch" else set()
     for pid, page in delta.get("pages", {}).items():
         if pid in stubs:
             continue
@@ -465,9 +474,11 @@ def describe(initial, delta, tool, args, stubs, scope):
             if b == previously.get(k):
                 continue
             text = api.text_of(b.get("html")).strip()
+            before = api.text_of(previously.get(k, {}).get("html")).strip()
+            if not text and before and b["type"] == "text":
+                description.append("修改：" + before[:240] + " → 空白段落")
             if not text:
                 continue
-            before = api.text_of(previously.get(k, {}).get("html")).strip()
             if before != text:
                 description.append(
                     ("修改：" + before[:240] + " → " if before else "新增：")
@@ -478,6 +489,8 @@ def describe(initial, delta, tool, args, stubs, scope):
                 continue
             text = api.text_of(b.get("html")).strip()
             if not text and b["type"] == "text":
+                if tool == "remove_block" or k in removed:
+                    description.append("删除：空白段落")
                 continue
             description.append("删除：" + (text or b["type"])[:180])
     if not description:
@@ -497,6 +510,11 @@ def describe(initial, delta, tool, args, stubs, scope):
     }
 
 
+def applied_details(data):
+    # Retain a bounded human-readable diff, never the operation arguments.
+    return data["details"].rsplit("\n\n操作参数\n", 1)[0][:12000]
+
+
 def register(site, s, policy, tool, status, key, data):
     db = s.db
     stamp = now()
@@ -508,6 +526,8 @@ def register(site, s, policy, tool, status, key, data):
         access=int(meta(db, "access")),
         **data,
     )
+    if status == "applied":
+        payload["details"] = applied_details(data)
     if status == "pending":
         count = db.execute(
             "SELECT COUNT(*) FROM mcp_actions WHERE user=? AND status='pending' AND created>?",
@@ -519,11 +539,22 @@ def register(site, s, policy, tool, status, key, data):
         (key, s.u.id, tool, status, stamp, stamp, site.seal(payload)),
     )
     db.execute(
-        "DELETE FROM mcp_actions WHERE user=? AND created<? AND id NOT IN "
-        "(SELECT id FROM mcp_actions WHERE user=? ORDER BY created DESC LIMIT 400)",
+        "DELETE FROM mcp_actions WHERE user=? AND updated<? AND id NOT IN "
+        "(SELECT id FROM mcp_actions WHERE user=? ORDER BY updated DESC,rowid DESC LIMIT 400)",
         (s.u.id, stamp - TTL, s.u.id),
     )
     audit(db, s.u, "mcp-" + status, key)
+
+
+def expire_pending(site, s, key):
+    """An approval mode change never applies or revives queued proposals."""
+    rows = s.db.execute(
+        "SELECT id,data FROM mcp_actions WHERE user=? AND status='pending' AND created>?",
+        (s.u.id, now() - TTL),
+    ).fetchall()
+    for row in rows:
+        if site.open(row["data"])["key"] == key:
+            s.db.execute("UPDATE mcp_actions SET status='expired',updated=? WHERE id=?", (now(), row["id"]))
 
 
 def activity(site, s):
@@ -531,23 +562,24 @@ def activity(site, s):
     from .connections import policy
 
     items = []
+    scopes = {}
+    stamp = now()
     for r in s.db.execute(
-        "SELECT * FROM mcp_actions WHERE user=? ORDER BY (status='pending' AND created>?) DESC, created DESC,rowid DESC LIMIT 100",
-        (s.u.id, now() - TTL),
+        "SELECT * FROM mcp_actions WHERE user=? ORDER BY (status='pending' AND created>?) DESC, "
+        "(status='applied' AND updated>?) DESC, updated DESC,rowid DESC LIMIT 100",
+        (s.u.id, stamp - TTL, stamp - TTL),
     ):
         d = site.open(r["data"])
         state = r["status"]
-        if state == "pending":
-            current = policy(s.db, s.u, d["key"])
-            if (
-                r["created"] + TTL <= now()
-                or s.access != d["access"]
-                or not current
-                or fingerprint(current) != d["scope"]
-            ):
-                state = "expired"
-        # Review metadata is private to this account. Never re-serve old content after ACL changes.
         valid = s.access == d["access"]
+        key = d["key"]
+        if valid and key not in scopes:
+            current = policy(s.db, s.u, key)
+            scopes[key] = fingerprint(current) if current else None
+        visible = valid and scopes[key] == d["scope"]
+        if state == "pending" and (not visible or r["created"] + TTL <= stamp):
+            state = "expired"
+        show = visible and (state == "pending" or state == "applied" and r["updated"] + TTL > stamp)
         items.append(
             {
                 "id": r["id"],
@@ -555,9 +587,9 @@ def activity(site, s):
                 "tool": r["tool"],
                 "status": state,
                 "connection": d["connection"],
-                "targets": d["targets"] if valid else [],
+                "targets": d["targets"] if visible and state != "expired" else [],
                 "summary": d["summary"],
-                "details": d["details"] if valid and state == "pending" else "",
+                "details": d["details"] if show else "",
                 "expires": r["created"] + TTL,
                 "undoUntil": r["updated"] + TTL if valid and state == "applied" else 0,
             }
@@ -668,7 +700,7 @@ def resolve(site, s, id, action, lookup):
     if s.access != data["access"]:
         data["targets"] = []
     data.pop("message", None)
-    data["details"] = ""
+    data["details"] = applied_details(data) if state == "applied" else ""
     data["access"] = int(meta(s.db, "access"))
     s.db.execute(
         "UPDATE mcp_actions SET status=?, updated=?, data=? WHERE id=? AND user=?",
