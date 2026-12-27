@@ -1,3 +1,4 @@
+import { startPreload } from './asset-bridge'
 import { AssetResponseError } from './asset-http'
 import type { AssetFile } from './asset-contract'
 
@@ -18,12 +19,13 @@ export async function streamViaWorker(
   onBytes: (count: number) => void,
 ): Promise<boolean> {
   check()
+  const pending = startPreload(signal)
   let response: Response
   try {
     response = await fetch(url, {
       method: 'GET',
       signal,
-      headers: { 'X-Boundless-Preload': '1' },
+      headers: { 'X-Boundless-Preload': '1', 'X-Boundless-Preload-Id': pending.token },
       mode: 'same-origin',
       credentials: 'same-origin',
       cache: 'no-store',
@@ -34,6 +36,8 @@ export async function streamViaWorker(
     signal.throwIfAborted()
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new AssetResponseError(0)
+  } finally {
+    pending.done()
   }
   try {
     check()

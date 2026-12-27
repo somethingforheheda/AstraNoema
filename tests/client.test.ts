@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto'
 import {NotebookStore,collectMedia} from '../public/storage.js'
 import {exampleWorkspace} from '../public/seed.js'
 import {block,validateDoc} from '../public/model.js'
+import {createPreloadQueue,preloadRootMargin,resolvePreloadMode,setMediaPreloadGate} from '../web/media-preload.ts'
 
 const digest=data=>createHash('sha256').update(data).digest('hex')
 
@@ -129,4 +130,43 @@ test('backup preview checks the whole manifest before writing a single attachmen
   const result=await store.saveBackup(prepared)
   assert.equal(writes,3)
   assert.deepEqual(result.pages.p.blocks.map(b=>b.media.asset),['stored000002','stored000003','stored000002'])
+})
+
+test('media preloading limits low-memory and low-core devices without bypassing the network gate',t=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'navigator')
+  t.after(()=>{
+    if(original)Object.defineProperty(globalThis,'navigator',original)
+    else Reflect.deleteProperty(globalThis,'navigator')
+    setMediaPreloadGate(()=>true)
+  })
+  function check(device:unknown,limit:1|2){
+    Object.defineProperty(globalThis,'navigator',{configurable:true,value:device})
+    assert.deepEqual(preloadRootMargin(),limit===1?{css:'0px 0px',px:0}:{css:'280px 0px',px:280})
+    const started:string[]=[]
+    const queue=createPreloadQueue<string>({
+      isConnected:()=>true,isQueued:()=>true,isVisibleNow:()=>true,isEager:()=>false,
+      resolveMode:()=>resolvePreloadMode({},'video',false),
+      onStart:item=>started.push(item),onDequeue(){},onDeferredNone(){assert.fail('unexpected network block')},
+    })
+    queue.enqueue('first')
+    queue.enqueue('second')
+    assert.equal(started.length,limit)
+    queue.release('first')
+    assert.deepEqual(started,['first','second'])
+  }
+  const blocked=()=>{throw Error('device hint unavailable')}
+  for(const device of [undefined,{},{deviceMemory:8,hardwareConcurrency:4},
+    {deviceMemory:NaN,hardwareConcurrency:1.5},{deviceMemory:'1',hardwareConcurrency:'2'},
+    {deviceMemory:0,hardwareConcurrency:-1},{deviceMemory:Infinity,hardwareConcurrency:0},
+    {get deviceMemory(){return blocked()},get hardwareConcurrency(){return blocked()}},
+    {deviceMemory:8,get hardwareConcurrency(){return blocked()}},
+    {get deviceMemory(){return blocked()},hardwareConcurrency:8},
+  ])check(device,2)
+  for(const device of [{deviceMemory:2,hardwareConcurrency:8},{deviceMemory:8,hardwareConcurrency:2},
+    {deviceMemory:0.5,get hardwareConcurrency(){return blocked()}},
+    {get deviceMemory(){return blocked()},hardwareConcurrency:1},
+  ])check(device,1)
+  setMediaPreloadGate(()=>false)
+  assert.equal(resolvePreloadMode({},'video',false),'none')
+  assert.equal(resolvePreloadMode({},'audio',true),'none')
 })

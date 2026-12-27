@@ -132,11 +132,26 @@ function resolvePreloadMode(media, kind, eager) {
   if (eager) return "metadata";
   return net.saveData || net.effectiveType === "slow-2g" || net.effectiveType === "2g" ? "none" : "metadata";
 }
+function reducePreloading() {
+  if (prefersReducedMotion()) return true;
+  if (typeof navigator === "undefined") return false;
+  try {
+    const gib = "deviceMemory" in navigator ? navigator.deviceMemory : void 0;
+    if (typeof gib === "number" && gib > 0 && gib <= 2) return true;
+  } catch {
+  }
+  try {
+    const cores = navigator.hardwareConcurrency;
+    return cores === 1 || cores === 2;
+  } catch {
+    return false;
+  }
+}
 function maxPreloadConcurrency() {
-  return prefersReducedMotion() ? REDUCED_PRELOAD_CONCURRENCY : NORMAL_PRELOAD_CONCURRENCY;
+  return reducePreloading() ? REDUCED_PRELOAD_CONCURRENCY : NORMAL_PRELOAD_CONCURRENCY;
 }
 function preloadRootMargin() {
-  return prefersReducedMotion() ? { css: REDUCED_ROOT_MARGIN, px: 0 } : { css: NORMAL_ROOT_MARGIN, px: NORMAL_ROOT_MARGIN_PX };
+  return reducePreloading() ? { css: REDUCED_ROOT_MARGIN, px: 0 } : { css: NORMAL_ROOT_MARGIN, px: NORMAL_ROOT_MARGIN_PX };
 }
 function createPreloadQueue(hooks) {
   const active = /* @__PURE__ */ new Set(), queue = [];

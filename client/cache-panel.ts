@@ -111,7 +111,17 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
     attributeFilter: ['inert'],
   })
   window.addEventListener('bl:end', dispose, { once: true, signal: lifetime.signal })
-  document.addEventListener('ink:status', check, { signal: lifetime.signal })
+  // Sync status can change while this dialog stays open. Only update the
+  // preload control so a reconnect cannot steal focus or unlock another job.
+  let updatePreload: (() => void) | undefined
+  function connectionChanged() {
+    check()
+    if (current() && !busy && !content.querySelector('.bl-cache-confirm')) updatePreload?.()
+  }
+  for (const event of ['ink:status', 'ink:reconnected'])
+    document.addEventListener(event, connectionChanged, { signal: lifetime.signal })
+  for (const event of ['online', 'offline'])
+    window.addEventListener(event, connectionChanged, { signal: lifetime.signal })
 
   const connection = 'connection' in navigator && navigator.connection
   const note = span({ 'aria-live': 'polite' })
@@ -142,6 +152,7 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
   }
 
   function failedRead(error: unknown) {
+    updatePreload = undefined
     showError(error)
     content.replaceChildren(btn(null, L('重试', 'Retry'), () => void run(), 'btn border'))
   }
@@ -283,6 +294,7 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
   }
 
   function draw() {
+    updatePreload = undefined
     const { available, settings, pages, current: page } = state
     if (!available) {
       content.replaceChildren(
@@ -374,20 +386,30 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
       },
       'btn border',
     )
-    prepare.disabled = !settings.enabled || !page || !!page.unavailable || state.budget <= 0
+    const hint = span({ 'aria-live': 'polite' })
+    updatePreload = () => {
+      const offline = control.offline()
+      prepare.disabled = !settings.enabled || !page || !!page.unavailable || state.budget <= 0 || offline
+      const text =
+        page?.unavailable ||
+        (offline
+          ? L('联网后可预缓存附件。', 'Connect to preload attachments.')
+          : settings.enabled && state.budget <= 0
+            ? L('当前没有可用的缓存空间。', 'No cache space is available.')
+            : L(
+                '固定此页的附件，打开时仍需联网验证权限。',
+                'Pin attachments for this page. Access is checked online when you open it.',
+              ))
+      if (hint.textContent !== text) hint.textContent = text
+    }
+    updatePreload()
     const progress = div('bl-cache-progress')
     const section = div(
       'bl-set-section',
       div('bl-set-section-title', L('按页预缓存', 'Page preloading')),
       row(
         page ? page.title || L('未命名', 'Untitled') : L('请先打开页面', 'Open a page first'),
-        page?.unavailable ||
-          (settings.enabled && state.budget <= 0
-            ? L('当前没有可用的缓存空间。', 'No cache space is available.')
-            : L(
-                '固定此页的附件，打开时仍需联网验证权限。',
-                'Pin attachments for this page. Access is checked online when you open it.',
-              )),
+        hint,
         pinned ? div('bl-cache-line', size(pinned.bytes), prepare, unpin(pinned)) : prepare,
       ),
       progress,

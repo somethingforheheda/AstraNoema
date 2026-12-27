@@ -195,7 +195,7 @@ async function beginMetadataLoad(c: MediaController, mode: 'metadata' | 'auto'):
   }
   c.el.preload = mode
   if (c.el.getAttribute('src') !== url) c.el.src = url
-  else if (c.el.readyState < 1) {
+  else if (c.el.error || c.el.readyState < 1) {
     try {
       c.el.load()
     } catch {}
@@ -326,6 +326,16 @@ function observeMedia(c: MediaController): void {
   bucket.observer.observe(c.el)
   c.observerKey = key
 }
+// A native poster fetch has no usable error callback. Keep the first
+// attempt pending while offline, including for on-demand videos.
+function showCover(c: MediaController) {
+  if (!c.showPoster || !c.nearViewport) return
+  const offline = S.disconnected || (typeof navigator !== 'undefined' && navigator.onLine === false)
+  if (offline && isHttpSource(c.media) && !/^data:/i.test(c.media.poster?.trim() || '')) return
+  const show = c.showPoster
+  c.showPoster = undefined
+  show()
+}
 function handleVisibility(c: MediaController, isNear: boolean): void {
   c.nearViewport = isNear
   if (c.leaveTimer !== undefined) {
@@ -334,11 +344,7 @@ function handleVisibility(c: MediaController, isNear: boolean): void {
   }
   if (isReleased(c) || !c.el.isConnected) return
   if (isNear) {
-    // Native poster requests ignore preload="none". Start the cover first,
-    // once per player, without requiring metadata or a playback gesture.
-    const show = c.showPoster
-    c.showPoster = undefined
-    show?.()
+    showCover(c)
     if (c.state === 'ready' || c.state === 'playing' || c.state === 'loading' || c.state === 'error') return
     if (resolvePreloadMode(c.media, c.kind, c.eager) === 'none') {
       if (isHttpSource(c.media)) {
@@ -393,7 +399,9 @@ function onPageChange(): void {
 function refreshAllMediaPolicies(): void {
   sweepDetachedMedia()
   for (const c of [...controllers]) {
-    if (isReleased(c) || !c.el.isConnected || c.previewRequested) continue
+    if (isReleased(c) || !c.el.isConnected) continue
+    showCover(c)
+    if (c.previewRequested) continue
     if (!c.eager) observeMedia(c)
     if (resolvePreloadMode(c.media, c.kind, c.eager) === 'none') {
       cancelInFlightMetadata(c)
@@ -413,6 +421,7 @@ function ensureGlobalHooks(): void {
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function')
     document.addEventListener('bl:page-change', onPageChange)
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', refreshAllMediaPolicies)
     window.addEventListener('bl:end', releaseAllMedia)
     window.addEventListener('pagehide', releaseAllMedia)
     window.addEventListener('bl:page-change', onPageChange)
@@ -434,6 +443,7 @@ function teardownGlobalHooks(): void {
   if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function')
     document.removeEventListener('bl:page-change', onPageChange)
   if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('online', refreshAllMediaPolicies)
     window.removeEventListener('bl:end', releaseAllMedia)
     window.removeEventListener('pagehide', releaseAllMedia)
     window.removeEventListener('bl:page-change', onPageChange)
@@ -533,8 +543,10 @@ export function activateMediaPlayback(el: HTMLMediaElement): void {
   releaseSlot(c)
   const playNow = (url: string) => {
     c.el.preload = 'auto'
-    if (c.el.getAttribute('src') !== url) c.el.src = url
-    setMediaState(c, c.el.readyState >= 2 ? 'playing' : 'loading')
+    // A failed decoder retains its error for the same src. Setting src
+    // again starts a new load and keeps play() in the user's gesture.
+    if (c.el.error || c.el.getAttribute('src') !== url) c.el.src = url
+    setMediaState(c, c.el.readyState >= 2 && !c.el.error ? 'playing' : 'loading')
     try {
       const p = c.el.play()
       if (p && typeof p.catch === 'function')
@@ -566,6 +578,8 @@ export function retryMedia(el: HTMLMediaElement): void {
   c.urlPromise = null
   c.mounted = true
   setMediaState(c, 'idle')
+  if (!c.eager) observeMedia(c)
+  showCover(c)
   if (c.userActivated) activateMediaPlayback(el)
   else if (c.previewRequested) requestVideoPreview(el)
   else enqueueMedia(c)
@@ -652,6 +666,7 @@ export function mountMedia(
     'error',
     () => {
       if (!isReleased(c) && c.state !== 'idle' && el.getAttribute('src')) {
+        restoredProgress = false
         releaseSlot(c)
         setMediaState(c, 'error')
         c.onUnavailable()

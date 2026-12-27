@@ -2,6 +2,7 @@
 // Kept separate from TeamCache / sync-contract / recovery so the pre-auth
 // bootstrap chunk only loads session fencing and cache clearing.
 import { clearMediaOnSignOut } from './asset-bridge'
+import { localDatabase } from './indexed-db'
 const database = 'boundless-team-cache-v1'
 const sessionKey = 'boundless-team-session'
 export const stores = ['meta', 'pages', 'dbs']
@@ -32,9 +33,11 @@ export function active(token: string): boolean {
 }
 
 export function openDb(): Promise<IDBDatabase | null> {
+  const factory = localDatabase()
+  if (!factory) return Promise.resolve(null)
   if (connection) return connection
   connection = new Promise<IDBDatabase | null>((resolve) => {
-    const req = indexedDB.open(database, 2)
+    const req = factory.open(database, 2)
     req.onupgradeneeded = () => {
       for (const name of allStores)
         if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name)
@@ -108,7 +111,7 @@ export async function clearTeamCache(): Promise<void> {
 }
 
 export async function startTeamCache(user: string, onChange: () => void): Promise<void> {
-  if (initial === null || typeof indexedDB === 'undefined') return
+  if (initial === null || !localDatabase()) return
   const current = stamp()
   if (current !== initial && !current?.startsWith(user + '|')) {
     stopped = true

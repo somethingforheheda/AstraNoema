@@ -57,6 +57,7 @@ const { outputFiles } = await build({
       }
       app.reset = reset
       window.control = {
+        offline: () => !!app.offline,
         async read() {
           if (app.holdRead) {
             app.holdRead = false
@@ -114,7 +115,11 @@ const { outputFiles } = await build({
 })
 const browser = await launchIsolated()
 try {
-  const context = await browser.newContext({ offline: true, serviceWorkers: 'block', reducedMotion: 'reduce' })
+  const context = await browser.newContext({
+    offline: true,
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  })
   const page = await context.newPage()
   page.setDefaultTimeout(4500)
   const errors = []
@@ -138,6 +143,11 @@ try {
       navigator.connection.type = type
       navigator.connection.dispatchEvent(new Event('change'))
     }, type)
+  const syncOffline = (value) =>
+    page.evaluate((offline) => {
+      window.app.offline = offline
+      document.dispatchEvent(new CustomEvent(offline ? 'ink:status' : 'ink:reconnected'))
+    }, value)
   const open = (...args) => page.evaluate((args) => window.app.open(...args), args)
   const pick = async (name, option) => {
     await picker(name).click()
@@ -166,6 +176,12 @@ try {
   assert.match(await panel.textContent(), /无法确认 Wi-Fi 连接，仅按需加载/)
   assert.deepEqual((await calls()).at(-1), ['configure', { enabled: true, limit: 5 * 1024 ** 3, preload: 'wifi' }])
   await picker('预加载').focus()
+  await syncOffline(true)
+  assert.ok(await button('预缓存此页').isDisabled())
+  assert.match(await panel.textContent(), /联网后可预缓存附件/)
+  await syncOffline(false)
+  assert.ok(await button('预缓存此页').isEnabled())
+  assert.doesNotMatch(await panel.textContent(), /联网后可预缓存附件/)
   await changeNetwork('cellular')
   assert.match(await panel.textContent(), /当前未连接 Wi-Fi，仅按需加载/)
   assert.ok(await picker('预加载').evaluate((el) => document.activeElement === el))
@@ -201,6 +217,9 @@ try {
   assert.deepEqual((await calls()).at(-1), ['remove', 'local'])
   await button('清理本机缓存').click()
   assert.ok(await refresh.isDisabled())
+  await syncOffline(true)
+  await syncOffline(false)
+  assert.ok(await button('预缓存此页').isDisabled())
   assert.match(await panel.textContent(), /原附件和未同步草稿会保留/)
   await button('取消').click()
   assert.equal((await calls()).filter(([name]) => name === 'clear').length, 0)

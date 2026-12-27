@@ -15,9 +15,10 @@ function toMediaKind(type) {
 function mediaKind(m) {
   const type = m?.mime?.split("/")[0] || m?.type?.split("/")[0];
   if (type === "video" || type === "image" || type === "audio") return type;
-  const path = (m?.url || m?.name || "").split(/[?#]/)[0];
+  const source = m?.url || m?.name || "";
+  const path = source.split(/[?#]/)[0];
   if (/\.(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(path)) return "image";
-  if (/\.(webm|mp4|mov|m4v|ogv)$/i.test(path) || embedURL(path)) return "video";
+  if (/\.(webm|mp4|mov|m4v|ogv)$/i.test(path) || embedURL(source)) return "video";
   if (/\.(mp3|m4a|ogg|wav|aac|flac)$/i.test(path)) return "audio";
   return "file";
 }
@@ -273,6 +274,21 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
   const alt = options.alt || m.name || "";
   const external = kind === "video" && embedURL(m.url);
   if (external && !options.thumb) {
+    if (S.team) {
+      const host = new URL(external).hostname;
+      const site = host === "www.youtube-nocookie.com" ? "YouTube" : host === "player.vimeo.com" ? "Vimeo" : L("\u54D4\u54E9\u54D4\u54E9", "Bilibili");
+      return h(
+        "a",
+        { class: "bookmark video-link", href: safeURL(m.url), title: m.name, target: "_blank", rel: "noopener noreferrer", referrerpolicy: "no-referrer" },
+        icon("video", 21),
+        div(
+          "grow",
+          div("truncate bookmark-title", L("\u5728 " + site + " \u89C2\u770B", "Watch on " + site)),
+          m.name && div("truncate muted", m.name)
+        ),
+        icon("external", 16)
+      );
+    }
     return h("iframe", { class: "video-embed", loading: "lazy", src: external, title: alt, allow: "fullscreen; picture-in-picture; encrypted-media", allowfullscreen: "", referrerpolicy: "no-referrer", sandbox: "allow-scripts allow-same-origin allow-presentation" });
   }
   if (kind === "file" || external) return btn(fileIcon(kind), m.name || L("\u9644\u4EF6", "Attachment"), () => saveMedia(m).catch(fail), "file-preview");

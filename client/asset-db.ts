@@ -9,6 +9,7 @@ import {
   type AssetUsage,
   type Piece,
 } from './asset-contract'
+import { localDatabase } from './indexed-db'
 
 const database = 'boundless-media-v1'
 const stores = ['scopes', 'files', 'parts']
@@ -17,6 +18,7 @@ type Scope = AssetLease & {
   total: number
   clock: number
   writeRevision?: number
+  removals?: { revision: number; floor: number; records: [string, number][] }
   sourceRevision?: number
   lastWrite?: number
   pressureUntil?: number
@@ -37,6 +39,8 @@ const partition = (lease: AssetLease) => [lease.scope, lease.access, lease.gener
 const fileKey = (lease: AssetLease, file: AssetFile) => [...partition(lease), file.id, file.etag]
 // Every remaining component is a number or string, both ordered before array keys.
 const prefix = (key: IDBValidKey[]) => IDBKeyRange.bound(key, [...key, []])
+const quotaError = (error: unknown) =>
+  !!error && typeof error === 'object' && 'name' in error && error.name === 'QuotaExceededError'
 const invalid = () => new DOMException('Media cache is unavailable or retired', 'InvalidStateError')
 const budgetExceeded = () => new Error('Media cache budget exceeded')
 const totalMarker = (scope: AssetLease) => [scope.scope, scope.generation]
@@ -108,9 +112,9 @@ async function entries(store: IDBObjectStore, scope: Scope, key: IDBValidKey[], 
   }
 }
 
-function connect(retire: () => void): Promise<IDBDatabase> {
+function connect(factory: IDBFactory, retire: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(database, 1)
+    const request = factory.open(database, 1)
     let abandoned = false
     const fail = () => {
       abandoned = true
@@ -281,12 +285,46 @@ async function evict({ files, parts }: Tables, scope: Scope, limit: number, keep
 // means that a delete-only transaction reclaimed files since the last put.
 // Only a successful payload commit can re-arm pressure eviction across tabs.
 async function reconcileTotal({ scopes, files }: Tables, scope: Scope) {
-  if (!scope.lastWrite || (await result(scopes.getKey(totalMarker(scope))))) return false
+  if ((!scope.lastWrite && !scope.total) || (await result(scopes.getKey(totalMarker(scope))))) return false
   scope.total = 0
   await entries(files, scope, partition(scope), (row) => {
     scope.total += row.stored
   })
   return true
+}
+
+// A stream can span a sync that removed a different attachment. Keep a
+// bounded record of the last committed removals, in the same transaction as
+// their bytes. Unknown history (including older workers) always fails closed.
+const MAX_REMOVED_FILES = 64
+function recordRemovals(scope: Scope, removed: ReadonlySet<string> | undefined) {
+  const previous = scope.writeRevision ?? 0
+  const revision = previous + 1
+  scope.writeRevision = revision
+  if (!removed || !removed.size || removed.size > MAX_REMOVED_FILES) {
+    delete scope.removals
+    return
+  }
+  const history = scope.removals?.revision === previous ? scope.removals : undefined
+  const records = history?.records.filter(([id]) => !removed.has(id)) ?? []
+  const count = Math.max(0, records.length + removed.size - MAX_REMOVED_FILES)
+  const floor = records[count - 1]?.[1] ?? history?.floor ?? previous
+  records.splice(0, count)
+  for (const id of removed) records.push([id, revision])
+  scope.removals = { revision, floor, records }
+}
+
+function mayCommit(scope: Scope, id: string, started: number) {
+  const current = scope.writeRevision ?? 0
+  if (started === current) return true
+  const changes = scope.removals
+  return (
+    !!changes &&
+    changes.revision === current &&
+    started >= changes.floor &&
+    started < current &&
+    !changes.records.some(([file, revision]) => file === id && revision > started)
+  )
 }
 
 export function createAssetRepository(): AssetRepository {
@@ -297,12 +335,13 @@ export function createAssetRepository(): AssetRepository {
   // Every payload change and its accounting update or invalidation commit
   // with the owning scope check in one transaction.
   async function run<T>(write: boolean, work: (tables: Tables) => Promise<T>): Promise<T> {
-    if (closed || typeof indexedDB === 'undefined') throw invalid()
+    const factory = localDatabase()
+    if (closed || !factory) throw invalid()
     if (!connection) {
       const retireConnection = () => {
         if (connection === opening) connection = undefined
       }
-      const opening = connect(retireConnection)
+      const opening = connect(factory, retireConnection)
       opening.catch(retireConnection)
       connection = opening
     }
@@ -381,7 +420,7 @@ export function createAssetRepository(): AssetRepository {
       if (
         !scope.lastWrite ||
         scope.clock !== clock ||
-        (scope.writeRevision ?? 0) !== revision ||
+        !mayCommit(scope, file.id, revision) ||
         !applies(scope, source) ||
         (scope.pressureUntil ?? 0) > Date.now()
       )
@@ -450,9 +489,11 @@ export function createAssetRepository(): AssetRepository {
         flush()
       }
       if (!applies(scope, source)) throw invalid()
-      // Explicit removal must also retire a download with no committed bytes.
-      if (id === undefined && scope.total === before) return
-      scope.writeRevision = (scope.writeRevision ?? 0) + 1
+      // The first range of a removed file may still be in flight, with
+      // nothing in the catalog. Invalidate only the affected writers.
+      if (observed && keep) for (const key of keep) observed.delete(key)
+      if (id === undefined && scope.total === before && !observed?.size) return
+      recordRemovals(scope, id !== undefined ? new Set([id]) : observed)
       tables.scopes.put(scope)
     })
   }
@@ -594,7 +635,7 @@ export function createAssetRepository(): AssetRepository {
       const write = () =>
         leased(expected, true, false, async (tables, scope) => {
           if (!applies(scope, source)) return false
-          if (writeRevision !== undefined && writeRevision !== (scope.writeRevision ?? 0)) return false
+          if (writeRevision !== undefined && !mayCommit(scope, file.id, writeRevision)) return false
           const { scopes, files, parts } = tables
           const key = fileKey(scope, file)
           const [old, correcting] = await Promise.all([
@@ -634,15 +675,7 @@ export function createAssetRepository(): AssetRepository {
       try {
         return await write()
       } catch (error) {
-        if (
-          clock === undefined ||
-          writeRevision === undefined ||
-          !error ||
-          typeof error !== 'object' ||
-          !('name' in error) ||
-          error.name !== 'QuotaExceededError'
-        )
-          return false
+        if (clock === undefined || writeRevision === undefined || !quotaError(error)) return false
         if (!(await releasePressure(expected, file, clock, writeRevision, source).catch(() => false))) return false
         return write().catch(() => false)
       }
@@ -675,15 +708,28 @@ export function createAssetRepository(): AssetRepository {
         return usage
       })
     },
-    trim(lease, budget) {
-      return leased(lease, true, 0, async (tables, scope) => {
-        if (!Number.isSafeInteger(budget) || budget < 0) throw invalid()
-        const before = scope.total
-        await reconcileTotal(tables, scope)
-        await evict(tables, scope, budget)
-        if (before !== scope.total) tables.scopes.put(scope)
-        return scope.total
-      })
+    async trim(lease, budget) {
+      if (!Number.isSafeInteger(budget) || budget < 0) throw invalid()
+      const expected = leaseOf(lease)
+      const trim = (deletesOnly: boolean) =>
+        leased(expected, true, 0, async (tables, scope) => {
+          const before = scope.total
+          await reconcileTotal(tables, scope)
+          await evict(tables, scope, budget)
+          if (before !== scope.total) {
+            if (deletesOnly) tables.scopes.delete(totalMarker(scope))
+            else tables.scopes.put(scope)
+          }
+          return scope.total
+        })
+      try {
+        return await trim(false)
+      } catch (error) {
+        if (!quotaError(error)) throw error
+        // A counter write can roll back every eviction. Delete the marker
+        // instead so the next successful write counts the surviving files.
+        return trim(true)
+      }
     },
     pin(lease, page, files, source) {
       const requested = files.map(descriptor)

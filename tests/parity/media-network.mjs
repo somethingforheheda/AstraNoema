@@ -36,7 +36,12 @@ await withWorkspace(async (base, browser) => {
     body: clip,
   })
   assert.equal(upload.status, 200)
-  const media = { asset: (await upload.json()).id, name: 'colors.webm', mime: 'video/webm', size: clip.length }
+  const media = {
+    asset: (await upload.json()).id,
+    name: 'colors.webm',
+    mime: 'video/webm',
+    size: clip.length,
+  }
   const asset = base + '/api/assets/' + media.asset
   const { rev: since, access } = await send('sync')
   const note = (id, title, block) => ({
@@ -47,6 +52,35 @@ await withWorkspace(async (base, browser) => {
     updated: 1,
     parent: null,
     blocks: [block],
+  })
+  const external = [
+    ['youtube', 'Sample A', 'https://www.youtube.com/watch?v=sample00001&t=35'],
+    ['bili', 'Sample B', 'https://www.bilibili.com/video/BV1local0001/?p=3'],
+    ['vimeo', 'Sample C', 'https://vimeo.com/123456781'],
+  ]
+  const start = note('start', 'Start', { id: 'text', type: 'text', html: 'Local browser test' })
+  for (const [id, name, url] of external)
+    start.blocks.push({ id, type: 'video', media: { name, url, mime: 'video/*' } })
+  // A gallery file imported as a plain URL can have no MIME hint. The
+  // identifying watch?v= query must survive extension detection.
+  start.blocks.push({
+    id: 'cards',
+    type: 'database',
+    db: 'library',
+    views: [
+      {
+        id: 'clips',
+        name: 'Clips',
+        layout: 'gallery',
+        preview: 'source',
+        filters: [],
+        sorts: [],
+        hidden: [],
+        widths: {},
+        wrap: {},
+        calc: {},
+      },
+    ],
   })
   const poster = '/synthetic-poster.svg'
   const reel = note('below', 'Below the fold', {
@@ -62,9 +96,32 @@ await withWorkspace(async (base, browser) => {
     request: randomUUID(),
     delta: {
       pages: {
-        start: note('start', 'Start', { id: 'text', type: 'text', html: 'Local browser test' }),
+        start,
         movie: note('movie', 'Color reel', { id: 'clip', type: 'video', media }),
         below: reel,
+        sample: {
+          ...note('sample', 'Imported URL', { id: 'row_text', type: 'text', html: '' }),
+          parent: 'start',
+          db: 'library',
+          num: 1,
+          props: { source: [{ url: external[0][2], name: 'Without MIME' }] },
+        },
+      },
+      dbs: {
+        library: {
+          id: 'library',
+          page: 'start',
+          title: 'Clips',
+          description: '',
+          locked: false,
+          order: ['sample'],
+          seq: 1,
+          templates: [],
+          columns: [
+            { id: 'title', type: 'title', name: 'Name', width: 180, options: [] },
+            { id: 'source', type: 'file', name: 'Source', width: 180, options: [] },
+          ],
+        },
       },
     },
   })
@@ -139,6 +196,18 @@ await withWorkspace(async (base, browser) => {
     await waitForEditor(tab, id)
     await tab.waitForFunction(() => !!navigator.serviceWorker.controller)
   }
+  async function disconnect() {
+    offline = true
+    await context.setOffline(true)
+    // Returning to a tab forces a real sync even if an old websocket remains open.
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await page.locator('.edit-state.warn').first().waitFor({ state: 'attached', timeout: 10000 })
+  }
+  async function reconnect() {
+    offline = false
+    await context.setOffline(false)
+    await page.locator('.edit-state.warn').first().waitFor({ state: 'detached', timeout: 12000 })
+  }
   const video = (tab) => tab.locator('#scroll video.media-object')
   async function coldRefresh(policy) {
     requests.length = 0
@@ -185,9 +254,18 @@ await withWorkspace(async (base, browser) => {
     await button(box, '关闭').click()
     await box.waitFor({ state: 'hidden' })
   }
-  async function play(tab, cold) {
+  async function play(tab, cold, retry = false) {
     requests.length = 0
+    dropHead = retry
     await button(tab, '播放视频 colors.webm').click()
+    if (retry) {
+      const again = button(tab.locator('#scroll .media-error'), '重试')
+      await again.waitFor({ timeout: 6000 })
+      assert.deepEqual(requests, [{ worker: true, marked: true, method: 'HEAD' }])
+      requests.length = 0
+      dropHead = false
+      await again.click()
+    }
     await tab.waitForFunction(() => {
       const v = document.querySelector('#scroll video.media-object')
       return v?.videoWidth === 32 && v.currentTime > 0
@@ -216,6 +294,26 @@ await withWorkspace(async (base, browser) => {
   }
 
   await visit(page, 'start')
+  const card = page.locator('[data-bid="cards"] [data-row="sample"] .card-preview')
+  assert.equal(await card.locator('.file-preview').textContent(), 'Without MIME')
+  assert.equal(await card.locator('iframe,video').count(), 0)
+  // Team cannot frame third-party players. Both views must keep working without contacting them.
+  for (const [id, name, url] of external) {
+    const block = page.locator('#scroll [data-bid="' + id + '"]')
+    const link = block.getByRole('link', { name: new RegExp(name) })
+    assert.ok(await link.isVisible())
+    assert.equal(await link.getAttribute('href'), url)
+    assert.equal(await link.getAttribute('target'), '_blank')
+    assert.match(await link.getAttribute('rel'), /noreferrer/)
+    assert.equal(await block.locator('iframe,video').count(), 0)
+  }
+  await button(page.locator('#scroll [data-bid="youtube"]'), '查看').click()
+  const box = page.locator('#dialog .lightbox')
+  assert.equal(await box.getByRole('link', { name: /YouTube/ }).getAttribute('href'), external[0][2])
+  assert.equal(await box.locator('iframe,video').count(), 0)
+  await button(box, '关闭').click()
+  await box.waitFor({ state: 'hidden' })
+  assert.deepEqual(failures, [])
   await settings(page, '按需')
   await close(page)
   // Even a native poster can start its own image request on a distant block.
@@ -226,8 +324,13 @@ await withWorkspace(async (base, browser) => {
   assert.ok(await far.evaluate((v) => v.getBoundingClientRect().top > innerHeight + 280))
   assert.equal(await far.getAttribute('poster'), null)
   assert.equal(posters, 0)
-  const posterResponse = page.waitForResponse((r) => r.url() === base + poster)
+  await disconnect()
   await far.scrollIntoViewIfNeeded()
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.equal(posters, 0, 'a placeholder scrolled into view offline must not consume its only poster attempt')
+  assert.equal(await far.getAttribute('poster'), null)
+  const posterResponse = page.waitForResponse((r) => r.url() === base + poster)
+  await reconnect()
   assert.equal((await posterResponse).status(), 200)
   assert.equal(await far.getAttribute('poster'), poster)
   assert.equal(posters, 1)
@@ -240,12 +343,24 @@ await withWorkspace(async (base, browser) => {
   await settings(page)
   await clearCache()
   await close(page)
-  await play(page, true)
+  await play(page, true, true)
   await settings(page, '仅 Wi-Fi')
   await clearCache()
   await close(page)
   await coldRefresh('仅 Wi-Fi')
-  await button(panel(page), '预缓存此页').click()
+  await close(page)
+  await disconnect()
+  await settings(page)
+  const pin = button(panel(page), '预缓存此页')
+  assert.ok(await pin.isDisabled())
+  assert.match(await panel(page).textContent(), /联网后可预缓存附件/)
+  const focus = await picker(page).elementHandle()
+  await focus.focus()
+  await reconnect()
+  assert.ok(await pin.isEnabled(), 'the open panel must recover without being re-opened')
+  assert.doesNotMatch(await panel(page).textContent(), /联网后可预缓存附件/)
+  assert.ok(await focus.evaluate((el) => document.activeElement === el))
+  await pin.click()
   await button(panel(page), '取消固定 · Color reel').waitFor()
   assert.ok(
     requests.some((r) => r.worker && r.marked && r.method === 'GET'),

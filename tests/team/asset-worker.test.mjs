@@ -126,6 +126,7 @@ function setup({ head = () => new Response(null, { headers }), get, read, handsh
       headers: {
         ...(range === null ? {} : { Range: range }),
         ...(preload ? { 'X-Boundless-Preload': '1' } : {}),
+        ...(typeof preload === 'string' ? { 'X-Boundless-Preload-Id': preload } : {}),
       },
     })
     Object.defineProperty(request, 'destination', { value: destination })
@@ -467,4 +468,73 @@ test('worker coalesced HEAD preserves legacy no-store fallback and 404 denial fo
   assert.equal(dr1.status, 404)
   assert.equal(dr2.status, 404)
   assert.ok(f.calls.includes('remove ' + id))
+})
+
+test('a delayed preload cancellation is scoped to the originating window and attempt', async () => {
+  const gate = Promise.withResolvers()
+  const f = setup({
+    head(init) {
+      assert.equal(init.headers.has('X-Boundless-Preload-Id'), false)
+      return gate.promise
+    },
+    get(init) {
+      assert.equal(init.headers.has('X-Boundless-Preload-Id'), false)
+      return new Response(new Uint8Array(8), {
+        status: 206,
+        headers: { ...headers, 'Content-Range': 'bytes 0-7/8' },
+      })
+    },
+  })
+  const cancel = { type: 'bn-media:cancel-preload', token: 'first' }
+  const old = f.start(lease, { preload: 'first' })
+  const retry = f.start(lease, { preload: 'next' })
+  const other = f.start(lease, { preload: 'first', clientId: 'other-window' })
+  const direct = f.start()
+  await f.entered(4)
+  f.cancel(cancel)
+  assert.equal((await old).type, 'error')
+  f.cancel(cancel)
+  gate.resolve(new Response(null, { headers }))
+  for (const response of await Promise.all([retry, other, direct]))
+    assert.equal((await response.arrayBuffer()).byteLength, 8)
+  assert.equal(f.calls.filter((call) => call === 'HEAD').length, 1)
+  assert.equal(f.calls.filter((call) => call.startsWith('GET ')).length, 1)
+})
+
+for (const phase of ['HEAD', 'GET']) {
+  test('cancelling a sole preload while waiting for ' + phase + ' headers stops its transport', async () => {
+    const started = Promise.withResolvers()
+    const pending = Promise.withResolvers()
+    const wait = ({ signal }) => {
+      started.resolve(signal)
+      return pending.promise
+    }
+    const f = setup(phase === 'HEAD' ? { head: wait } : { get: wait })
+    const request = f.start(lease, { preload: 'one' })
+    const signal = await started.promise
+    f.cancel({ type: 'bn-media:cancel-preload', token: 'one' })
+    assert.ok(signal.aborted)
+    pending.resolve(new Response(null, { headers }))
+    assert.equal((await request).type, 'error')
+    assert.deepEqual(f.calls, phase === 'HEAD' ? ['HEAD'] : ['HEAD', 'read 0', 'GET bytes=0-7'])
+  })
+}
+
+test('a tab removed during preload authorization may lose its final cancellation message', async () => {
+  const gate = Promise.withResolvers()
+  let disappear
+  const f = setup({
+    handshake(port, close) {
+      disappear = close
+      port.postMessage({ lease, budget: 1024 })
+      port.close()
+    },
+    head: () => gate.promise,
+  })
+  const request = f.start(lease, { preload: 'reload' })
+  await f.entered(1)
+  disappear()
+  gate.resolve(new Response(null, { headers }))
+  assert.equal((await request).type, 'error')
+  assert.deepEqual(f.calls, ['HEAD'])
 })

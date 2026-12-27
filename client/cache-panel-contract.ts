@@ -16,6 +16,7 @@ export type CachePanelState = {
   current?: { id: string; title: string; unavailable?: string }
 }
 export interface CacheSettingsControl {
+  offline(): boolean
   read(): Promise<CachePanelState>
   configure(settings: AssetSettings): Promise<void>
   clear(): Promise<void>

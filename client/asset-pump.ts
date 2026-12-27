@@ -15,6 +15,7 @@ export type AssetStreamRequest = {
 }
 
 const CONCURRENCY = 4
+const VIDEO_START = 192 * 1024
 const cancelled = () => new DOMException('Asset stream cancelled', 'AbortError')
 export const sameLease = (a: AssetLease, b: AssetLease) =>
   a.scope === b.scope && a.access === b.access && a.generation === b.generation
@@ -113,6 +114,12 @@ export function createAssetPump(repo: AssetRepository) {
     // Keep the first fence across all subsequent pulls, including cache hits.
     if (request.writeRevision === undefined) request.writeRevision = piece ? (piece.writeRevision ?? 0) : null
     if (piece) shorten(part, piece.hit ? start + piece.bytes.length : piece.end)
+    // Give the decoder a smaller first verified block. Keep seeks, cached
+    // bytes and explicit page preloads on the regular read path.
+    if (!piece?.hit && request.media && file.kind === 'video' && request.start === 0 && request.end > PART_SIZE) {
+      if (start === 0 && part.end === PART_SIZE) shorten(part, VIDEO_START)
+      else if (start === VIDEO_START && part.end > PART_SIZE) shorten(part, PART_SIZE)
+    }
     if (!part.demands.size) throw cancelled()
     const available = await current(part)
     if (piece?.hit && available) return piece.bytes

@@ -130,7 +130,7 @@ async function beginMetadataLoad(c, mode) {
   }
   c.el.preload = mode;
   if (c.el.getAttribute("src") !== url) c.el.src = url;
-  else if (c.el.readyState < 1) {
+  else if (c.el.error || c.el.readyState < 1) {
     try {
       c.el.load();
     } catch {
@@ -250,6 +250,14 @@ function observeMedia(c) {
   bucket.observer.observe(c.el);
   c.observerKey = key;
 }
+function showCover(c) {
+  if (!c.showPoster || !c.nearViewport) return;
+  const offline = S.disconnected || typeof navigator !== "undefined" && navigator.onLine === false;
+  if (offline && isHttpSource(c.media) && !/^data:/i.test(c.media.poster?.trim() || "")) return;
+  const show = c.showPoster;
+  c.showPoster = void 0;
+  show();
+}
 function handleVisibility(c, isNear) {
   c.nearViewport = isNear;
   if (c.leaveTimer !== void 0) {
@@ -258,9 +266,7 @@ function handleVisibility(c, isNear) {
   }
   if (isReleased(c) || !c.el.isConnected) return;
   if (isNear) {
-    const show = c.showPoster;
-    c.showPoster = void 0;
-    show?.();
+    showCover(c);
     if (c.state === "ready" || c.state === "playing" || c.state === "loading" || c.state === "error") return;
     if (resolvePreloadMode(c.media, c.kind, c.eager) === "none") {
       if (isHttpSource(c.media)) {
@@ -314,7 +320,9 @@ function onPageChange() {
 function refreshAllMediaPolicies() {
   sweepDetachedMedia();
   for (const c of [...controllers]) {
-    if (isReleased(c) || !c.el.isConnected || c.previewRequested) continue;
+    if (isReleased(c) || !c.el.isConnected) continue;
+    showCover(c);
+    if (c.previewRequested) continue;
     if (!c.eager) observeMedia(c);
     if (resolvePreloadMode(c.media, c.kind, c.eager) === "none") {
       cancelInFlightMetadata(c);
@@ -334,6 +342,7 @@ function ensureGlobalHooks() {
   if (typeof document !== "undefined" && typeof document.addEventListener === "function")
     document.addEventListener("bl:page-change", onPageChange);
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("online", refreshAllMediaPolicies);
     window.addEventListener("bl:end", releaseAllMedia);
     window.addEventListener("pagehide", releaseAllMedia);
     window.addEventListener("bl:page-change", onPageChange);
@@ -355,6 +364,7 @@ function teardownGlobalHooks() {
   if (typeof document !== "undefined" && typeof document.removeEventListener === "function")
     document.removeEventListener("bl:page-change", onPageChange);
   if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+    window.removeEventListener("online", refreshAllMediaPolicies);
     window.removeEventListener("bl:end", releaseAllMedia);
     window.removeEventListener("pagehide", releaseAllMedia);
     window.removeEventListener("bl:page-change", onPageChange);
@@ -452,8 +462,8 @@ function activateMediaPlayback(el) {
   releaseSlot(c);
   const playNow = (url) => {
     c.el.preload = "auto";
-    if (c.el.getAttribute("src") !== url) c.el.src = url;
-    setMediaState(c, c.el.readyState >= 2 ? "playing" : "loading");
+    if (c.el.error || c.el.getAttribute("src") !== url) c.el.src = url;
+    setMediaState(c, c.el.readyState >= 2 && !c.el.error ? "playing" : "loading");
     try {
       const p = c.el.play();
       if (p && typeof p.catch === "function")
@@ -486,6 +496,8 @@ function retryMedia(el) {
   c.urlPromise = null;
   c.mounted = true;
   setMediaState(c, "idle");
+  if (!c.eager) observeMedia(c);
+  showCover(c);
   if (c.userActivated) activateMediaPlayback(el);
   else if (c.previewRequested) requestVideoPreview(el);
   else enqueueMedia(c);
@@ -567,6 +579,7 @@ function mountMedia(el, media, kind, opts) {
     "error",
     () => {
       if (!isReleased(c) && c.state !== "idle" && el.getAttribute("src")) {
+        restoredProgress = false;
         releaseSlot(c);
         setMediaState(c, "error");
         c.onUnavailable();

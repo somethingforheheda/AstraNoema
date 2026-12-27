@@ -756,7 +756,7 @@ test(
   async (t) => {
     const [page, owner] = await fixture(t, 2)
     const lease = await owner.evaluate(() => repo.activate('a', 9))
-    for (const action of ['remove', 'retain', 'clear']) {
+    for (const action of ['remove', 'retain', 'pending', 'clear']) {
       if (action === 'retain') {
         await owner.evaluate(
           (lease) => repo.put(lease, file('movie', PART_SIZE + 1), 3, Uint8Array.of(1), 16),
@@ -824,6 +824,12 @@ test(
         async ({ action, lease }) => {
           if (action === 'remove') await repo.remove(lease, 'movie')
           if (action === 'retain') await repo.retain(lease, [])
+          if (action === 'pending') {
+            // The first part has not yet created a catalog entry. Only the
+            // confirmed page delta identifies this lost source across tabs.
+            if ((await repo.catalog(lease)).length) throw Error('expected an empty catalog')
+            await repo.retain(lease, [], ['movie'], { revision: 10, current: () => true })
+          }
           if (action === 'clear') await repo.clear(lease.scope)
         },
         { action, lease },
@@ -910,3 +916,89 @@ test(
     assert.ok(!ids.includes('queued') && !ids.includes('partial'))
   },
 )
+
+test('a hard quota still permits trimming unpinned parts and accounting for the next write', async (t) => {
+  const [page] = await fixture(t)
+  const cdp = await page.context().newCDPSession(page)
+  const quota = (quotaSize) => cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize })
+  // Bound Chromium's initial reservation. The failed part exhausts it before trim.
+  await quota(256 * 1024)
+  const lease = await page.evaluate(async () => {
+    const lease = await repo.activate('trim', 4)
+    for (const id of ['fixed', 'old'])
+      if (!(await repo.put(lease, file(id, 1), 0, Uint8Array.of(7), 2))) throw Error('seed failed')
+    if (!(await repo.pin(lease, 'page', [file('fixed', 1)]))) throw Error('pin failed')
+    return lease
+  })
+  try {
+    await quota(1)
+    const result = await page.evaluate(async (lease) => {
+      const saved = await repo.put(lease, file('large', PART_SIZE), 0, new Uint8Array(PART_SIZE), PART_SIZE + 2)
+      const db = await request(indexedDB.open('boundless-media-v1'))
+      try {
+        // Prove that even rewriting the same counter aborts the native transaction.
+        const tx = db.transaction('scopes', 'readwrite')
+        const outcome = new Promise((resolve) => {
+          tx.onabort = () => resolve(tx.error?.name)
+          tx.oncomplete = () => resolve('committed')
+        })
+        const scopes = tx.objectStore('scopes')
+        scopes.put(await request(scopes.get(lease.scope)))
+        const error = await outcome
+        const kept = await repo.trim(lease, 0)
+        const parts = await request(db.transaction('parts').objectStore('parts').count())
+        const peek = (id) => read(lease, file(id, 1), 0, 1)
+        return [saved, error, kept, parts, await peek('fixed'), await peek('old')]
+      } finally {
+        db.close()
+      }
+    }, lease)
+    assert.deepEqual(result, [false, 'QuotaExceededError', 1, 1, [7], { gap: 1 }])
+  } finally {
+    await quota()
+  }
+  await page.reload()
+  const restored = await page.evaluate(async (lease) => {
+    // Exactly enough room for the pinned byte and the next two bytes.
+    const saved = await repo.put(lease, file('fresh', 2), 0, Uint8Array.of(8, 9), 3)
+    const { total, files, pinned } = await repo.usage(lease)
+    return [saved, total, files, pinned, await repo.trim(lease, 3), await read(lease, file('fresh', 2), 0, 2)]
+  }, lease)
+  assert.deepEqual(restored, [true, 3, 2, 1, 3, [8, 9]])
+})
+test('an unrelated deletion cannot cancel another file, and expired write history cannot restore old bytes', async (t) => {
+  const [reader, owner] = await fixture(t, 2)
+  const lease = await reader.evaluate(() => repo.activate('gallery', 17))
+  const ticket = (id) =>
+    reader.evaluate(async ([lease, id]) => (await repo.read(lease, file(id, 1), 0, 1)).writeRevision, [lease, id])
+  const commit = (id, revision) =>
+    reader.evaluate(
+      ([lease, id, revision]) => repo.put(lease, file(id, 1), 0, Uint8Array.of(42), 127, revision),
+      [lease, id, revision],
+    )
+  const removed = await ticket('gone')
+  const live = await ticket('live')
+  await owner.evaluate(async (lease) => {
+    await repo.remove(lease, 'gone')
+    await repo.retain(lease, ['live'], ['gone', 'live', 'earlier'], { revision: 9, current: () => true })
+    await repo.remove(lease, 'other')
+  }, lease)
+  assert.equal(await commit('gone', removed), false)
+  assert.equal(await commit('live', live), true)
+  const fresh = await ticket('gone')
+  assert.equal(await commit('gone', fresh), true)
+  const latest = await ticket('later')
+  await owner.evaluate(async (lease) => {
+    await repo.remove(lease, 'gone')
+    for (let n = 0; n < 70; n++) await repo.remove(lease, 'removed' + n)
+  }, lease)
+  // A stream older than all remaining records must restart. Reading a
+  // fresh gap still admits new data and never resurrects a cached hit.
+  assert.equal(await commit('later', latest), false)
+  assert.equal(await commit('gone', fresh), false)
+  assert.equal(await commit('later', await ticket('later')), true)
+  assert.deepEqual(
+    await owner.evaluate(async (lease) => (await repo.catalog(lease)).map((row) => row.file.id).sort(), lease),
+    ['later', 'live'],
+  )
+})

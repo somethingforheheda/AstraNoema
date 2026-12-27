@@ -179,11 +179,26 @@ export function resolvePreloadMode(media: MediaRef, kind: 'video' | 'audio', eag
   if (eager) return 'metadata'
   return net.saveData || net.effectiveType === 'slow-2g' || net.effectiveType === '2g' ? 'none' : 'metadata'
 }
+function reducePreloading(): boolean {
+  if (prefersReducedMotion()) return true
+  if (typeof navigator === 'undefined') return false
+  // Browsers can withhold either hardware hint independently.
+  try {
+    const gib = 'deviceMemory' in navigator ? navigator.deviceMemory : undefined
+    if (typeof gib === 'number' && gib > 0 && gib <= 2) return true
+  } catch {}
+  try {
+    const cores = navigator.hardwareConcurrency
+    return cores === 1 || cores === 2
+  } catch {
+    return false
+  }
+}
 export function maxPreloadConcurrency(): number {
-  return prefersReducedMotion() ? REDUCED_PRELOAD_CONCURRENCY : NORMAL_PRELOAD_CONCURRENCY
+  return reducePreloading() ? REDUCED_PRELOAD_CONCURRENCY : NORMAL_PRELOAD_CONCURRENCY
 }
 export function preloadRootMargin(): { css: string; px: number } {
-  return prefersReducedMotion()
+  return reducePreloading()
     ? { css: REDUCED_ROOT_MARGIN, px: 0 }
     : { css: NORMAL_ROOT_MARGIN, px: NORMAL_ROOT_MARGIN_PX }
 }

@@ -1,4 +1,5 @@
 import type { AssetLease } from './asset-contract'
+import { localDatabase } from './indexed-db'
 import type { Snapshot } from './sync-contract'
 import type { Notebook } from './net'
 
@@ -31,6 +32,31 @@ export function stopReads(lease?: AssetLease, id?: string) {
   const sw = container()?.controller
   if (ours(sw))
     sw?.postMessage({ type: 'bn-media:cancel', scope: lease?.scope, id, lease, mediaOnly: !lease && !!id })
+}
+
+// Chromium can delay aborting an intercepted fetch until its response
+// headers arrive. Track only this window's pending preload handshakes.
+const preloads = new Set<string>()
+export function startPreload(signal: AbortSignal) {
+  const worker = container()?.controller
+  const token = crypto.randomUUID()
+  const cancel = () => {
+    preloads.delete(token)
+    try {
+      if (ours(worker)) worker?.postMessage({ type: 'bn-media:cancel-preload', token })
+    } catch {
+      // A controller replaced during an update may have stopped already.
+    }
+  }
+  preloads.add(token)
+  signal.addEventListener('abort', cancel, { once: true })
+  return {
+    token,
+    done() {
+      signal.removeEventListener('abort', cancel)
+      preloads.delete(token)
+    },
+  }
 }
 
 async function install(): Promise<boolean> {
@@ -74,7 +100,10 @@ function listen(service: ServiceWorkerContainer) {
       !ours(service.controller)
     )
       return
-    if (ended || !registration || !session) {
+    // A cancel may reach the worker before its fetch event is dispatched.
+    const token = event.data.preload
+    const stale = () => ended || (token && !preloads.has(token))
+    if (stale() || !registration || !session) {
       port.postMessage(null)
       port.close()
       return
@@ -82,7 +111,7 @@ function listen(service: ServiceWorkerContainer) {
     void session
       .then((m) => m.workerLease())
       .catch(() => null)
-      .then((info) => port.postMessage(ended ? null : info))
+      .then((info) => port.postMessage(stale() ? null : info))
       .finally(() => port.close())
   })
   listening = true
@@ -95,7 +124,7 @@ export function prepareAssetWorker(member: boolean) {
   listen(service)
   if (!member) return
   try {
-    if (!globalThis.indexedDB || !globalThis.crypto?.subtle) return
+    if (!localDatabase() || !globalThis.crypto?.subtle) return
   } catch {
     return
   }
@@ -148,7 +177,7 @@ export function synchronizeAssets(data: Snapshot, previous?: Notebook) {
     .then((media) => {
       if (ended) return
       if (full) return media.open(access, marker)
-      media.reviewChanges(oldPages)
+      return media.reviewChanges(oldPages)
     })
     .catch(() => {
       /* attachment caching is optional */

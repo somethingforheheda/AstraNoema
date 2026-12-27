@@ -6,7 +6,14 @@ import { active, currentGeneration } from './cache-session'
 import { runtimeAvailable, stopReads } from './asset-bridge'
 import { createAssetRepository } from './asset-db'
 import { retireMissingSpaces } from './asset-retention'
-import { attachments, readablePage, referenced, sameFiles } from './asset-sources'
+import {
+  attachments,
+  removedSources,
+  readablePage,
+  referenced,
+  sameFiles,
+  type RemovedSources,
+} from './asset-sources'
 import type { AssetLease, AssetUsage } from './asset-contract'
 import type { AssetSettings } from './cache-panel-contract'
 import { mayPreload, readSettings, settingsKey, scopeHash, storageBudget, validSettings } from './asset-policy'
@@ -23,6 +30,7 @@ type Session = {
   budget: number
   controller: AbortController
   waiting?: boolean
+  removed: RemovedSources
 }
 let state: Session | undefined
 let ready: Promise<Session | undefined> | undefined
@@ -207,6 +215,7 @@ export async function open(access: number, marker: string, renew = false) {
       lease: null,
       budget: 0,
       controller: new AbortController(),
+      removed: { files: new Set(), branches: new Set() },
     }
     state = next
     const opened = await begin(next, renew)
@@ -299,13 +308,16 @@ async function reconcile(s: Session, lease: AssetLease) {
   const base = S.base,
     revision = S.rev
   if (!base || S.disconnected) return
-  const current = () => live(s) && !S.disconnected && S.base === base && S.rev === revision
+  const pending = s.removed
+  const current = () =>
+    live(s) && !S.disconnected && S.base === base && S.rev === revision && s.removed === pending
   const source = { revision, current }
   if (!(await repository.observe(lease, source)) || !current()) return
   const files = await repository.catalog(lease)
-  if (!current() || !files.length) return
-  const ids = new Set(files.map((row) => row.file.id))
-  const kept = await referenced(ids, current)
+  if (!current()) return
+  const ids = new Set(pending.files)
+  for (const row of files) ids.add(row.file.id)
+  const kept = await referenced(ids, current, pending.branches)
   if (!kept || !current()) return
   const pins = new Map<string, string[]>()
   for (const row of files) {
@@ -319,15 +331,15 @@ async function reconcile(s: Session, lease: AssetLease) {
     const page = readablePage(id, base)
     if (!page || !sameFiles(files.sort(), attachments(page))) await repository.pin(lease, id, [], source)
   }
-  if (kept.length === ids.size || !current()) return
-  for (const id of kept) ids.delete(id)
-  await repository.retain(
-    lease,
-    kept,
-    files.map((row) => row.file.id),
-    source,
-  )
-  if (current()) for (const id of ids) stopReads(lease, id)
+  if (!current()) return
+  if (kept.length !== ids.size) {
+    await repository.retain(lease, kept, [...ids], source)
+    if (!current()) return
+    for (const id of kept) ids.delete(id)
+    for (const id of ids) stopReads(lease, id)
+  }
+  pending.files.clear()
+  pending.branches.clear()
 }
 
 export function scheduleReview() {
@@ -347,7 +359,7 @@ export function scheduleReview() {
   }, 700)
 }
 
-export function reviewChanges(old: (Page | undefined)[]) {
+export async function reviewChanges(old: (Page | undefined)[]) {
   if (state?.waiting && live(state) && !S.disconnected) {
     void open(state.access, markerKey, true)
     return
@@ -367,6 +379,15 @@ export function reviewChanges(old: (Page | undefined)[]) {
     void repository
       .observe(s.lease, { revision: S.rev, current: () => live(s) && !S.disconnected })
       .catch(() => {})
+    const changes = await removedSources(old, () => live(s))
+    if (!changes || !live(s)) return
+    // A long scan can finish after a newer delta. Merge both and make
+    // in-flight sweeps recheck the union before removing or clearing it.
+    if (changes.files.size || changes.branches.size) {
+      for (const id of s.removed.files) changes.files.add(id)
+      for (const id of s.removed.branches) changes.branches.add(id)
+      s.removed = changes
+    }
     scheduleReview()
-  }
+  } else if (s.removed.files.size || s.removed.branches.size) scheduleReview()
 }

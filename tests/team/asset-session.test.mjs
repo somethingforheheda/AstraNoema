@@ -12,9 +12,9 @@ const bundle = await build({
     contents: `
       export { S, activatePage } from '../public/state.js'
       export { watchImage, releaseMediaIn } from '../public/media-lifecycle.js'
-      export { startTeamCache } from './cache-session'
+      export { startTeamCache, currentGeneration, openDb } from './cache-session'
       export { prepareAssetWorker } from './asset-bridge'
-      export { open, stop, repository, workerLease } from './asset-session'
+      export { open, stop, repository, workerLease, reviewChanges } from './asset-session'
       export { storageControls, cachedFile } from './asset-client'
     `,
   },
@@ -27,6 +27,30 @@ const bundle = await build({
 })
 const script = new Script(bundle.outputFiles[0].text + ';cache', { filename: 'asset-session.js' })
 const id = 'a'.repeat(64)
+
+test('a blocked IndexedDB getter leaves online boot usable without an active cache generation', async () => {
+  const context = {
+    AbortController,
+    DOMException,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    crypto,
+    location: { origin: 'https://cache.invalid', pathname: '/' },
+    localStorage: { getItem: () => 'user|unavailable' },
+    navigator: {},
+    get indexedDB() {
+      throw new DOMException('Blocked by browser settings', 'SecurityError')
+    },
+  }
+  context.window = context
+  const app = script.runInNewContext(context)
+  await app.startTeamCache('user', () => assert.fail('should not reload'))
+  assert.equal(await app.openDb(), null)
+  assert.equal(app.currentGeneration(), '')
+  assert.equal(app.prepareAssetWorker(true), undefined)
+  await assert.rejects(app.repository.current('test'), { name: 'InvalidStateError' })
+})
 
 test('guest and storage-blocked tabs decline leases immediately under a previous controller', () => {
   const origin = 'https://cache.invalid'
@@ -92,7 +116,12 @@ async function tab(options = {}) {
   const origin = 'https://cache.invalid'
   const platform = new EventTarget(),
     serviceWorker = new EventTarget()
-  const swHandle = { scriptURL: origin + worker, postMessage() {} }
+  const swHandle = {
+    scriptURL: origin + worker,
+    postMessage(msg) {
+      options.onMessage?.(msg)
+    },
+  }
   serviceWorker.controller =
     options.controller === undefined && options.fetch ? swHandle : (options.controller ?? null)
   serviceWorker.getRegistration = async () => undefined
@@ -122,6 +151,7 @@ async function tab(options = {}) {
     localStorage: { getItem: (key) => keys.get(key) ?? null, setItem: (key, value) => keys.set(key, value) },
     addEventListener: platform.addEventListener.bind(platform),
     removeEventListener: platform.removeEventListener.bind(platform),
+    dispatchEvent: platform.dispatchEvent.bind(platform),
     async fetch(url, init) {
       if (!options.anyUrl) assert.equal(url, origin + '/w/demo/api/assets/' + id)
       const { method } = init
@@ -500,6 +530,7 @@ test('closing an image preview releases only detached copies of the same unfinis
 
 test('manual preload delegates body reads to the controlling worker without opt-in header and validates metadata', async () => {
   const getHeaders = []
+  const beforeHeaders = Promise.withResolvers()
   let mode = 'ok'
   let cancelled = 0
   const started = Promise.withResolvers()
@@ -514,6 +545,10 @@ test('manual preload delegates body reads to the controlling worker without opt-
       }
       if (init.method === 'HEAD') return new Response(null, { headers: head })
       getHeaders.push(new Headers(init.headers))
+      if (mode === 'opening') {
+        beforeHeaders.resolve()
+        return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+      }
       const swHeaders = {
         'Content-Length': '4',
         'Accept-Ranges': 'bytes',
@@ -569,6 +604,33 @@ test('manual preload delegates body reads to the controlling worker without opt-
   await assert.rejects(pending, { name: 'AbortError' })
   assert.equal(cancelled, 1)
 
+  const service = h.context.navigator.serviceWorker
+  const posted = []
+  service.controller.postMessage = (message) => posted.push(message)
+  mode = 'opening'
+  const current = new AbortController()
+  const opening = h.control.save('a', current.signal, () => {})
+  await beforeHeaders.promise
+  const attempts = getHeaders.map((headers) => headers.get('X-Boundless-Preload-Id'))
+  assert.ok(attempts.every(Boolean))
+  assert.equal(new Set(attempts).size, attempts.length)
+  current.abort()
+  await assert.rejects(opening, { name: 'AbortError' })
+  assert.deepEqual(
+    posted.map((m) => [m.type, m.token]),
+    [['bn-media:cancel-preload', attempts.at(-1)]],
+  )
+  // A delayed handshake from a request cancelled before the worker woke up.
+  const replies = []
+  service.dispatchEvent(
+    Object.assign(new Event('message'), {
+      source: service.controller,
+      data: { type: 'bn-media:lease', preload: attempts.at(-1) },
+      ports: [{ postMessage: (data) => replies.push(data), close() {} }],
+    }),
+  )
+  assert.deepEqual(replies, [null])
+
   const uncontrolled = await tab({ controller: null })
   await uncontrolled.open()
   await uncontrolled.save()
@@ -617,3 +679,94 @@ test('manual preload verifies every file via HEAD before fetching any body', asy
   assert.equal(h.db.pins, 0)
   assert.equal(h.db.removes, 1)
 })
+
+test('pagehide cancels only the outgoing manual preload before its last chunk can pin the page', async (t) => {
+  const started = Promise.withResolvers()
+  let stream,
+    cancelled = false
+  const h = await tab({
+    fetch(_url, init, db) {
+      const headers = { 'Content-Length': '4', 'Accept-Ranges': 'bytes', ETag: '"v1"' }
+      if (init.method === 'HEAD') {
+        return new Response(null, {
+          headers: { ...headers, 'X-Boundless-Access': '7', 'X-Boundless-Cache-Scope': db.lease.scope },
+        })
+      }
+      const body = new ReadableStream(
+        {
+          pull(controller) {
+            stream = controller
+            started.resolve()
+            return new Promise(() => {})
+          },
+          cancel() {
+            cancelled = true
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      return new Response(body, { headers: { ...headers, 'X-Boundless-Media-Stream': '1' } })
+    },
+  })
+  t.after(h.app.stop)
+  await h.open()
+  const task = h.save()
+  await started.promise
+  h.context.dispatchEvent(new Event('pagehide'))
+  if (!cancelled) {
+    stream.enqueue(Uint8Array.of(1, 2, 3, 4))
+    stream.close()
+  }
+  const outcome = await task.then(
+    () => 'completed',
+    (error) => error.name,
+  )
+  assert.deepEqual([outcome, cancelled, h.db.pins], ['AbortError', true, 0])
+  assert.deepEqual((await h.app.workerLease()).lease, h.db.lease)
+})
+
+test(
+  'source cleanup covers pending first ranges, nested trash and other visible references',
+  { timeout: 5000 },
+  async (t) => {
+    const sent = [],
+      fences = []
+    const stopped = Promise.withResolvers()
+    const h = await tab({
+      fetch() {
+        throw Error('cleanup should not fetch anything')
+      },
+      onMessage(msg) {
+        if (msg.type !== 'bn-media:cancel' || !msg.id) return
+        sent.push(msg.id)
+        if (sent.length === 2) stopped.resolve()
+      },
+    })
+    t.after(h.app.stop)
+    await h.open()
+    const shared = 'b'.repeat(64)
+    const nested = 'c'.repeat(64)
+    const file = (asset) => ({ type: 'file', media: { asset } })
+    const previous = { id: 'a', blocks: [file(id), file(shared)] }
+    const folder = { id: 'folder', blocks: [] }
+    // The surviving reference is intentionally encountered before its
+    // counterpart in a trashed descendant. No part has committed yet.
+    h.S.base = {
+      pages: {
+        a: { id: 'a', blocks: [] },
+        b: { id: 'b', blocks: [file(shared)] },
+        folder: { ...folder, trash: 1 },
+        child: { id: 'child', parent: 'folder', blocks: [file(nested), file(shared)] },
+      },
+    }
+    h.S.rev = 12
+    h.S.doc = structuredClone(h.S.base)
+    h.app.repository.retain = async (lease, keep, observed, source) => {
+      fences.push([lease.generation, [...keep], [...observed].sort(), source.revision, source.current()])
+    }
+    h.app.reviewChanges([previous, folder])
+    await stopped.promise
+    assert.deepEqual(fences, [[h.db.lease.generation, [shared], [id, shared, nested].sort(), 12, true]])
+    assert.deepEqual(sent.sort(), [id, nested].sort())
+  },
+)

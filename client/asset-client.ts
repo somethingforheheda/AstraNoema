@@ -59,9 +59,7 @@ async function inspect(s?: Active): Promise<CachePanelState> {
         title: title(page),
         unavailable: !attachments(page).length
           ? L('本页没有可缓存的自托管附件。', 'This page has no hosted attachments to cache.')
-          : S.disconnected
-            ? L('联网后可预缓存附件。', 'Connect to preload attachments.')
-            : undefined,
+          : undefined,
       }
     : undefined
   return {
@@ -137,6 +135,8 @@ async function save(
   }
   signal.addEventListener('abort', abort, { once: true })
   s.controller.signal.addEventListener('abort', abort, { once: true })
+  // Hard navigation can leave the old document mounted in the back/forward cache.
+  window.addEventListener('pagehide', abort, { signal: controller.signal })
   if (typeof document !== 'undefined') document.addEventListener('ink:status', watch)
   try {
     check()
@@ -287,6 +287,7 @@ export function storageControls(): CacheSettingsControl {
     return state
   }
   return {
+    offline: () => !!S.disconnected || navigator.onLine === false,
     read: async () => {
       const s = live() ? await session(true) : undefined
       displayed = live() ? s : undefined

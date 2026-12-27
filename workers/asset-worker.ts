@@ -20,6 +20,7 @@ type Check = {
   clientId: string
   media: boolean
   controller: AbortController
+  preload?: string
   lease?: AssetLease
   cancelled?: Set<string>
   ready?: (part: Part) => void
@@ -79,7 +80,7 @@ function workspace(client: Client) {
   return /^(\/w\/[\w-]+)?\/?$/.exec(url.pathname)?.[0].replace(/\/$/, '')
 }
 
-function askWindow(client: Client, signal: AbortSignal): Promise<Grant | undefined> {
+function askWindow(client: Client, signal: AbortSignal, preload?: string): Promise<Grant | undefined> {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel()
     const timer = setTimeout(stop, 700)
@@ -96,7 +97,7 @@ function askWindow(client: Client, signal: AbortSignal): Promise<Grant | undefin
     port1.onmessage = (event) => stop(grant(event.data))
     port1.onmessageerror = abort
     try {
-      client.postMessage({ type: 'bn-media:lease' }, [port2])
+      client.postMessage({ type: 'bn-media:lease', ...(preload ? { preload } : {}) }, [port2])
     } catch {
       stop()
     }
@@ -140,6 +141,7 @@ async function serve(event: FetchEvent, id: string): Promise<Response> {
     preload ? new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } }) : fetch(request)
   const media = request.destination === 'video' || request.destination === 'audio'
   const check: Check = { id, clientId, controller, media }
+  if (preload) check.preload = request.headers.get('X-Boundless-Preload-Id') || undefined
   const abort = () => controller.abort()
   checking.add(check)
   request.signal.addEventListener('abort', abort, { once: true })
@@ -149,7 +151,7 @@ async function serve(event: FetchEvent, id: string): Promise<Response> {
     if (!client) return Response.error()
     const prefix = workspace(client)
     if (prefix === undefined || new URL(request.url).pathname !== prefix + '/api/assets/' + id) return fallback()
-    const permission = await askWindow(client, controller.signal)
+    const permission = await askWindow(client, controller.signal, check.preload)
     controller.signal.throwIfAborted()
     if (!permission) {
       // A navigation can abandon a media decoder without propagating abort
@@ -171,6 +173,10 @@ async function serve(event: FetchEvent, id: string): Promise<Response> {
       controller.signal,
       (start, end, signal) => announce({ key, start, end }, signal),
     )
+    // A document torn down during HEAD may lose its last cancellation
+    // message. Do not start a manual range on behalf of a vanished window.
+    if (preload && !(await self.clients.get(clientId))) return Response.error()
+    controller.signal.throwIfAborted()
     const range = parseAssetRange(request.headers.get('Range'), file.size)
     if (!range) return fallback()
     const { start, end, status } = range
@@ -194,6 +200,10 @@ async function serve(event: FetchEvent, id: string): Promise<Response> {
         },
       })
       .getReader()
+    // Only cancel this subscription while its first range is pending. The
+    // pump keeps a shared request alive for the remaining readers.
+    if (check.preload)
+      controller.signal.addEventListener('abort', () => void reader.cancel().catch(() => {}), { once: true })
     // Do not commit response headers until the first cache hit or a verified
     // 206. A stale or unsupported first GET can still fail or pass through.
     let first: ReturnType<typeof reader.read> | undefined = reader.read()
@@ -256,14 +266,14 @@ self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 self.addEventListener('message', (event) => {
   const { data, source } = event
-  if (
-    !source ||
-    !('type' in source) ||
-    workspace(source) === undefined ||
-    !object(data) ||
-    data.type !== 'bn-media:cancel'
-  )
+  if (!source || !('type' in source) || workspace(source) === undefined || !object(data)) return
+  if (data.type === 'bn-media:cancel-preload') {
+    if (!source.id || typeof data.token !== 'string' || !data.token) return
+    for (const task of checking)
+      if (task.clientId === source.id && task.preload === data.token) task.controller.abort()
     return
+  }
+  if (data.type !== 'bn-media:cancel') return
   const { scope, id } = data
   if (scope !== undefined && (typeof scope !== 'string' || !digest.test(scope))) return
   if (id !== undefined && (typeof id !== 'string' || !digest.test(id))) return

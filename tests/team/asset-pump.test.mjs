@@ -405,3 +405,61 @@ test('retired grants and legacy tab cancellations leave other readers of the new
   calls[1].finish()
   assert.deepEqual(await current, [{ status: 'fulfilled', value: bytes(0, file.size) }])
 })
+
+test('only an opening video miss uses a shorter first part and rejoins the regular grid', async () => {
+  const first = 192 * 1024
+  const end = 2 * PART_SIZE + 17
+  const { stream, file, fetched } = fixture()
+  const options = { file: { ...file, size: end }, media: true, end }
+  const reader = stream(options).getReader()
+  assert.deepEqual((await reader.read()).value, bytes(0, first))
+  await tick()
+  assert.deepEqual(fetched, [[0, first]])
+  for (const [start, stop] of [
+    [first, PART_SIZE],
+    [PART_SIZE, 2 * PART_SIZE],
+    [2 * PART_SIZE, end],
+  ])
+    assert.deepEqual((await reader.read()).value, bytes(start, stop))
+  assert.ok((await reader.read()).done)
+  assert.equal(fetched.length, 4)
+  assert.deepEqual(await collect(stream(options)), bytes(0, end))
+  assert.equal(fetched.length, 4)
+  for (const variant of [{ media: false }, { file: { ...file, size: end, kind: 'audio' } }, { start: 17 }]) {
+    const probe = fixture()
+    const next = probe.stream({ ...options, ...variant }).getReader()
+    const start = variant.start ?? 0
+    assert.deepEqual((await next.read()).value, bytes(start, start + PART_SIZE))
+    await next.cancel()
+  }
+})
+
+test('a late overlapping reader does not download an abandoned video prefix', async () => {
+  const { stream, file, fetched, repo } = fixture()
+  const pending = Promise.withResolvers()
+  const original = repo.current
+  repo.current = async (scope) => {
+    await pending.promise
+    return original(scope)
+  }
+  const end = PART_SIZE + 13
+  const request = { file: { ...file, size: end }, end, media: true }
+  const reader = stream(request).getReader()
+  const first = reader.read()
+  const sibling = collect(stream({ ...request, start: PART_SIZE - 1 }))
+  await tick()
+  await reader.cancel()
+  pending.resolve()
+  assert.ok((await first).done)
+  assert.deepEqual(await sibling, bytes(PART_SIZE - 1, end))
+  assert.deepEqual(fetched, [[PART_SIZE - 1, end]])
+})
+
+test('a truncated video opener cannot publish or cache partial data', async () => {
+  const { file, stream, writes } = fixture()
+  const end = 2 * PART_SIZE
+  const request = { media: true, end, file: { ...file, size: end } }
+  const reader = stream({ ...request, fetchPart: async (a, b) => bytes(a, b - 1) }).getReader()
+  await assert.rejects(reader.read(), RangeError)
+  assert.deepEqual(writes, [])
+})

@@ -327,7 +327,8 @@
 .upload-card:has(.upload-preview.ready)>.ic{opacity:0}
 .block:has(>.upload-slot)+.block .rich{scroll-margin-block:36px}
 .video-embed{aspect-ratio:16/9;border:none}.media-tools{top:7px;right:7px;z-index:3}
-.media-audio .media-tools,.media-file .media-tools{top:-18px}
+.media-audio .media-tools,.media-file .media-tools,.video-link~.media-tools{top:-18px}
+.lightbox-stage>.video-link{width:min(520px,90%);background:var(--pop);color:var(--text)}
 .media-tools .icon-btn{width:27px;height:26px}
 .media-handle{position:absolute;width:18px;height:72px;top:calc(50% - 36px);cursor:ew-resize;z-index:2;display:grid;place-items:center;opacity:0;transition:opacity .12s}
 .media-handle:before{content:"";width:5px;height:45px;border:1px solid #ffffffc9;background:#15151599;border-radius:9px}
