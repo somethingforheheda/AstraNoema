@@ -2,7 +2,9 @@
 
 import io
 import re
+import threading
 
+from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
@@ -25,7 +27,9 @@ class Uploads(Store):
 def uploader(site, user, connection=None):
     store = Uploads.__new__(Uploads)
     store.__dict__.update(site.store.__dict__)
-    store.parts = site.store.parts / (digest(user + "|" + connection) if connection else user)
+    store.parts = site.store.parts / (
+        digest(user + "|" + connection) if connection else user
+    )
     need(not store.parts.is_symlink(), "上传目录无效", 400)
 
     def allowed(asset):
@@ -46,33 +50,203 @@ def uploader(site, user, connection=None):
     return store
 
 
+ASSET_ID_RE = re.compile(r"[a-f0-9]{64}")
+RANGE_RE = re.compile(r"bytes=([0-9]*)-([0-9]*)", re.IGNORECASE | re.ASCII)
+U64_MAX = (1 << 64) - 1
+ASSET_CACHE_CONTROL = "private, no-cache, must-revalidate"
+ASSET_CACHE_VARY = "Cookie, X-Boundless-Asset-Cache"
+
+
+def _header_values(headers, name):
+    if hasattr(headers, "getlist"):
+        return headers.getlist(name)
+    value = headers.get(name)
+    return [] if value is None else [value]
+
+
+def _cache_eligible(s):
+    return (
+        not s.u.public
+        and not s.u.share
+        and s.link is None
+        and not s.u.sid.startswith("api:")
+        and s.u.kind in ("owner", "admin", "member")
+    )
+
+
+def _asset_cache_opt_in(headers):
+    values = [v.strip() for v in _header_values(headers, "x-boundless-asset-cache")]
+    return bool(values) and all(v == "1" for v in values)
+
+
+def _cache_headers(site, s, etag, opt_in):
+    headers = {}
+    if etag:
+        headers["ETag"] = etag
+    if opt_in:
+        headers["Cache-Control"] = ASSET_CACHE_CONTROL
+        headers["Vary"] = ASSET_CACHE_VARY
+        headers["X-Boundless-Cache-Scope"] = digest(
+            f"bn-asset-v1\n{site.workspace_id or ''}\n{s.u.id}"
+        )
+        headers["X-Boundless-Access"] = str(s.access)
+    else:
+        headers["Cache-Control"] = "no-store"
+    return headers
+
+
+def _if_none_match(values, etag):
+    if not values or not etag:
+        return False
+    for raw in values:
+        i, n = 0, len(raw)
+        while i < n:
+            while i < n and raw[i] in " \t,":
+                i += 1
+            if i >= n:
+                break
+            if raw[i] == "*":
+                i += 1
+                while i < n and raw[i] in " \t":
+                    i += 1
+                if i == n or raw[i] == ",":
+                    return True
+                while i < n and raw[i] != ",":
+                    i += 1
+                continue
+            if raw.startswith("W/", i):
+                i += 2
+            if i >= n or raw[i] != '"':
+                while i < n and raw[i] != ",":
+                    i += 1
+                continue
+            end = raw.find('"', i + 1)
+            if end < 0:
+                break
+            opaque = raw[i : end + 1]
+            i = end + 1
+            while i < n and raw[i] in " \t":
+                i += 1
+            if i == n or raw[i] == ",":
+                if opaque == etag:
+                    return True
+            else:
+                while i < n and raw[i] != ",":
+                    i += 1
+    return False
+
+
+def _if_range_matches(values, etag):
+    if not values:
+        return True
+    if len(values) != 1 or not etag:
+        return False
+    return values[0].strip() == etag
+
+
+def _parse_range(raw, size):
+    m = RANGE_RE.fullmatch(raw.strip())
+    if not m or not any(m.groups()):
+        return None
+    first, last = m.groups()
+    if len(first) > 64 or len(last) > 64:
+        return None
+    if first:
+        start = int(first)
+        if start > U64_MAX or start >= size:
+            return None
+        if last:
+            end = int(last)
+            if end > U64_MAX or end < start:
+                return None
+            end = min(size - 1, end)
+        else:
+            end = size - 1
+    else:
+        suffix = int(last)
+        if suffix <= 0 or suffix > U64_MAX:
+            return None
+        start = max(0, size - suffix)
+        end = size - 1
+    return (start, end) if 0 <= start <= end < size else None
+
+
+class _AssetStream(StreamingResponse):
+    """Close the store's range iterator even if the peer leaves between sends."""
+
+    def __init__(self, segments, *, headers, status_code):
+        self._segments = iter(segments)
+        self._lock = threading.Lock()
+        super().__init__(self._chunks(), headers=headers, status_code=status_code)
+
+    def _chunks(self):
+        while True:
+            # Starlette advances the generator on a worker thread. A cancelled
+            # task may race that thread, so never close during a read.
+            with self._lock:
+                chunk = next(self._segments, None)
+            if chunk is None:
+                break
+            yield chunk
+
+    def _close(self):
+        with self._lock:
+            close = getattr(self._segments, "close", None)
+            if close is not None:
+                close()
+            self._segments = iter(())
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await run_in_threadpool(self._close)
+
+
 def download(site, s, key, request):
     need(can_download(s, key), "附件不存在或没有访问权限", 404)
-    entry = site.store.asset(key)
-    need(entry, "附件不存在", 404)
+    try:
+        entry = site.store.asset(key)
+    except OSError:
+        entry = None
+    need(entry and entry[1] > 0, "附件不存在", 404)
     mime, size = entry
+    eligible = _cache_eligible(s)
+    etag = f'"bn-{key}"' if eligible and ASSET_ID_RE.fullmatch(key) else None
+    opt_in = bool(etag) and _asset_cache_opt_in(request.headers)
+    cache_headers = _cache_headers(site, s, etag, opt_in)
+    if (
+        etag
+        and request.method in ("GET", "HEAD")
+        and _if_none_match(_header_values(request.headers, "if-none-match"), etag)
+    ):
+        return Response(status_code=304, headers=cache_headers)
     start, end = 0, size - 1
     status = 200
-    headers = {"Accept-Ranges": "bytes", "Content-Type": mime}
+    headers = {"Accept-Ranges": "bytes", "Content-Type": mime, **cache_headers}
     if mime == "application/octet-stream":
         headers["Content-Disposition"] = "attachment"
-    if rg := request.headers.get("Range"):
-        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rg)
-        if not m or not any(m.groups()):
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
-        if m[1]:
-            start = int(m[1])
-            end = min(end, int(m[2] or end))
-        else:
-            start = max(0, size - int(m[2]))
-        if start > end:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+    ranges = _header_values(request.headers, "range")
+    if ranges and _if_range_matches(_header_values(request.headers, "if-range"), etag):
+        parsed = _parse_range(ranges[0], size) if len(ranges) == 1 else None
+        if parsed is None:
+            return Response(
+                status_code=416,
+                headers={
+                    "Content-Range": f"bytes */{size}",
+                    "Cache-Control": "no-store",
+                },
+            )
+        start, end = parsed
         status = 206
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     headers["Content-Length"] = str(end - start + 1)
     if request.method == "HEAD":
         return Response(headers=headers, status_code=status)
-    return StreamingResponse(site.store.segments(key, start, end), headers=headers, status_code=status)
+    return _AssetStream(
+        site.store.segments(key, start, end), headers=headers, status_code=status
+    )
 
 
 def reserve_upload(site, request, actor, who, size):
@@ -80,7 +254,11 @@ def reserve_upload(site, request, actor, who, size):
     # Serialize the small reservation, not the stream or disk sync.
     with site.db(actor.public) as db:
         user = who(db, request)
-        need(user.id == actor.id and user.share == actor.share and Scope(db, user).can_upload())
+        need(
+            user.id == actor.id
+            and user.share == actor.share
+            and Scope(db, user).can_upload()
+        )
         if not actor.public:
             return
         stamp = now()
@@ -98,12 +276,16 @@ async def upload(request, site, actor, who, part):
         need(s.can_upload())
         if actor.sid.startswith("api:"):
             need(actor.sid.startswith("api:1:"))
-    store = uploader(site, actor.id, actor.sid if actor.sid.startswith("api:") else None)
+    store = uploader(
+        site, actor.id, actor.sid if actor.sid.startswith("api:") else None
+    )
     if part:
         need(re.fullmatch("[a-f0-9]{64}", part))
         if request.method == "GET":
             return JSONResponse(await run_in_threadpool(store.partial_info, part))
-        m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", request.headers.get("Content-Range", ""))
+        m = re.fullmatch(
+            r"bytes (\d+)-(\d+)/(\d+)", request.headers.get("Content-Range", "")
+        )
         need(m and request.method == "PUT", "上传范围无效", 400)
         start, end, total = map(int, m.groups())
         size = end + 1 - start
@@ -137,10 +319,16 @@ async def upload(request, site, actor, who, part):
     async with site.uploads:
         await run_in_threadpool(reserve_upload, site, request, actor, who, size)
         if part:
-            result = await run_in_threadpool(store.partial, part, start, total, data, mime)
+            result = await run_in_threadpool(
+                store.partial, part, start, total, data, mime
+            )
         else:
             store.parts.mkdir(parents=True, exist_ok=True)
-            result = {"id": await run_in_threadpool(store.add_asset, io.BytesIO(data), size, mime)}
+            result = {
+                "id": await run_in_threadpool(
+                    store.add_asset, io.BytesIO(data), size, mime
+                )
+            }
         if asset := result.get("id"):
             with site.db(True) as db:
                 user = who(db, request)
@@ -148,8 +336,12 @@ async def upload(request, site, actor, who, part):
                 if user.sid.startswith("api:"):
                     from .connections import pat_policy
                     from .tool_policy import note_upload
-                    policy=pat_policy(db,user)
+
+                    policy = pat_policy(db, user)
                     need("upload" in policy["rights"])
-                    note_upload(Scope(db,user),policy,asset)
-                db.execute("INSERT OR REPLACE INTO media VALUES(?,?,?)", (asset, user.id, now()))
+                    note_upload(Scope(db, user), policy, asset)
+                db.execute(
+                    "INSERT OR REPLACE INTO media VALUES(?,?,?)",
+                    (asset, user.id, now()),
+                )
     return JSONResponse(result)

@@ -13,21 +13,46 @@ const bundle = await build({
       export { S, attachTeam } from './public/state.js'
     `,
   },
-  format: 'iife', globalName: 'API', bundle: true, write: false, loader: { '.css': 'empty' },
+  define: { __BL_MEDIA_WORKER__: '"/bl-TEST1234.js?bn=media-v1"' },
+  format: 'iife',
+  globalName: 'API',
+  bundle: true,
+  write: false,
+  loader: { '.css': 'empty' },
 })
 
-function fixture() {
-  const requests = [], visits = [], clears = [], gates = []
-  const sync = Promise.withResolvers(), logout = Promise.withResolvers(), opening = Promise.withResolvers()
-  let token = 'owner|first', closes = 0
+function fixture(withMedia = false) {
+  const requests = [],
+    visits = [],
+    clears = [],
+    gates = []
+  const sync = Promise.withResolvers(),
+    logout = Promise.withResolvers(),
+    opening = Promise.withResolvers()
+  const mediaOpen = Promise.withResolvers(),
+    mediaCommit = Promise.withResolvers()
+  const storage = new Map([['boundless-team-session', 'owner|first']])
+  if (withMedia) storage.set('bn-media-active', '1')
+  let closes = 0
   const globals = {
-    crypto, queueMicrotask, structuredClone, AbortController, DOMException, Event, setTimeout, clearTimeout, URL,
-    TextEncoder, TextDecoder,
+    crypto,
+    queueMicrotask,
+    structuredClone,
+    AbortController,
+    DOMException,
+    Event,
+    setTimeout,
+    clearTimeout,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    navigator: {},
     localStorage: {
-      getItem(key) { return key === 'boundless-team-session' ? token : null },
-      setItem(key, value) { if (key === 'boundless-team-session') token = value },
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
     },
-    location: { pathname: '/w/main/', replace: path => visits.push(path) },
+    location: { pathname: '/w/main/', replace: (path) => visits.push(path) },
     async fetch(path, init) {
       const { action } = JSON.parse(init.body)
       requests.push(action)
@@ -35,36 +60,87 @@ function fixture() {
       return action === 'sync' ? sync.promise : logout.promise
     },
     indexedDB: {
-      open() {
+      open(name) {
+        const media = name === 'boundless-media-v1'
         const req = {
           result: {
+            close() {},
             transaction() {
-              const tx = { objectStore: name => ({ clear: () => clears.push(name) }) }
-              queueMicrotask(() => tx.oncomplete())
+              const tx = {
+                objectStore: (name) => ({
+                  clear: () => clears.push(name),
+                  openCursor() {
+                    const cursor = { result: null }
+                    queueMicrotask(() => cursor.onsuccess())
+                    return cursor
+                  },
+                }),
+              }
+              if (media) mediaCommit.resolve(() => tx.oncomplete())
+              else queueMicrotask(() => tx.oncomplete())
               return tx
             },
           },
         }
-        opening.resolve(() => req.onsuccess())
+        if (media) mediaOpen.resolve(() => req.onsuccess())
+        else if (withMedia) queueMicrotask(() => req.onsuccess())
+        else opening.resolve(() => req.onsuccess())
         return req
       },
     },
   }
-  const { config, send, expire, team, attachTeam, S } = runInNewContext(bundle.outputFiles[0].text + '\nAPI', globals)
+  const { config, send, expire, team, attachTeam, S } = runInNewContext(
+    bundle.outputFiles[0].text + '\nAPI',
+    globals,
+  )
   globals.document = {
     createElement: () => ({ append() {} }),
-    body: { replaceChildren() {}, append(el) { gates.push(el.className) } },
+    body: {
+      replaceChildren() {},
+      append(el) {
+        gates.push(el.className)
+      },
+    },
   }
   globals.window = Object.assign(new EventTarget(), { setTimeout })
-  globals.window.addEventListener('bl:end', () => { team.ended = true }, { once: true })
+  globals.window.addEventListener(
+    'bl:end',
+    () => {
+      team.ended = true
+    },
+    { once: true },
+  )
   config.actor = { id: 'owner' }
   team.info = { user: { id: 'owner' }, workspace: { id: 'main' } }
-  team.socket = { close() { closes++ } }
+  team.socket = {
+    close() {
+      closes++
+    },
+  }
   attachTeam(team)
   S.status = 'saved'
   return {
-    team, config, S, send, expire, attachTeam, requests, visits, clears, gates, sync, logout, opening,
-    closes: () => closes, token: () => token, switchCache(value) { token = value },
+    team,
+    config,
+    S,
+    send,
+    expire,
+    attachTeam,
+    requests,
+    visits,
+    clears,
+    gates,
+    sync,
+    logout,
+    opening,
+    mediaOpen,
+    mediaCommit,
+    mediaActive: () => storage.has('bn-media-active'),
+    closes: () => closes,
+    token: () => storage.get('boundless-team-session'),
+    switchCache(value) {
+      storage.set('boundless-team-session', value)
+    },
   }
 }
 
@@ -93,7 +169,7 @@ test('a pending logout cannot clear or navigate a replacement session, even for 
   for (const id of ['owner', 'another']) {
     const f = fixture()
     const exit = f.team.logout()
-    await new Promise(resolve => setImmediate(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
     assert.deepEqual(f.requests, ['logout'])
     f.config.actor = { id }
     f.switchCache('replacement')
@@ -183,7 +259,7 @@ test('a rejected logout or invalid success body never becomes a successful sign-
 test('a workspace mounted before a delayed logout reply keeps its login and cache', async () => {
   const f = fixture()
   const exit = f.team.logout()
-  await new Promise(resolve => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
   const next = { info: { user: { id: 'owner' }, workspace: { id: 'new' } }, ended: false }
   f.attachTeam(next)
   f.switchCache('owner|new')
@@ -199,11 +275,15 @@ test('a workspace mounted before a delayed logout reply keeps its login and cach
 test('only a matching 401 during logout JSON decoding joins the pending cache cleanup', async () => {
   for (const switched of [true, false]) {
     const f = fixture()
-    const reading = Promise.withResolvers(), body = Promise.withResolvers()
+    const reading = Promise.withResolvers(),
+      body = Promise.withResolvers()
     const sync = switched ? null : f.send('sync')
     const exit = f.team.logout()
     const reply = Response.json({})
-    reply.json = () => { reading.resolve(); return body.promise }
+    reply.json = () => {
+      reading.resolve()
+      return body.promise
+    }
     f.logout.resolve(reply)
     await reading.promise
     if (switched) {
@@ -217,7 +297,7 @@ test('only a matching 401 during logout JSON decoding joins the pending cache cl
       await assert.rejects(sync, { status: 401 })
       const complete = await f.opening.promise
       body.resolve({})
-      await new Promise(resolve => setImmediate(resolve))
+      await new Promise((resolve) => setImmediate(resolve))
       assert.deepEqual(f.visits, [])
       complete()
       await exit
@@ -226,3 +306,45 @@ test('only a matching 401 during logout JSON decoding joins the pending cache cl
     }
   }
 })
+
+for (const [handoff, scenario] of [
+  ['never', 'waits for both stores before leaving'],
+  ['opening', 'preserves a replacement account while the media store opens'],
+  ['commit', 'keeps the new marker and documents when media cleanup finishes late'],
+]) {
+  test('logout with media enabled ' + scenario, async () => {
+    const f = fixture(true)
+    const replace = () => {
+      f.config.actor = { id: 'next' }
+      f.switchCache('next|new')
+    }
+    const sync = f.send('sync')
+    const exit = f.team.logout()
+    f.logout.resolve(Response.json({}))
+    const open = await f.mediaOpen.promise
+    f.sync.resolve(unauthorized())
+    await assert.rejects(sync, { status: 401 })
+    if (handoff === 'opening') replace()
+    open()
+    const commit = await f.mediaCommit.promise
+    assert.deepEqual(f.visits, [])
+    if (handoff === 'commit') replace()
+    commit()
+    if (handoff === 'never') {
+      await exit
+      assert.deepEqual(f.visits, ['/'])
+      assert.deepEqual(f.clears, ['files', 'parts', 'meta', 'pages', 'dbs', 'drafts'])
+      assert.equal(f.mediaActive(), false)
+    } else {
+      await assert.rejects(exit, { status: 401 })
+      assert.deepEqual(f.visits, [])
+      assert.equal(f.token(), 'next|new')
+      assert.equal(f.mediaActive(), true)
+      // A queued media transaction can only clear files if it still owns
+      // the cache when it starts. No later marker or document may be erased.
+      assert.deepEqual(f.clears, handoff === 'opening' ? [] : ['files', 'parts'])
+    }
+    assert.deepEqual(f.gates, [])
+    assert.equal(f.closes(), 1)
+  })
+}

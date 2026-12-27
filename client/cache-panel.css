@@ -1,0 +1,113 @@
+.bl-cache-content,
+.bl-cache-overview,
+.bl-cache-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.bl-cache-content {
+  gap: 16px;
+}
+.bl-cache-message:empty,
+.bl-cache-progress:empty {
+  display: none;
+}
+.bl-cache-message {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.bl-cache-message[role='alert'] {
+  color: var(--red);
+}
+.bl-cache-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bl-cache-overview > .bl-cache-line {
+  flex-wrap: nowrap;
+  gap: 4px;
+  text-wrap: balance;
+}
+.bl-cache-actions {
+  flex: none;
+  gap: 4px;
+}
+.bl-cache-overview strong {
+  font-weight: 560;
+  color: var(--fg);
+}
+.bl-cache-overview .bl-cache-line strong {
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+.bl-cache-bar {
+  display: flex;
+  overflow: hidden;
+  background: var(--active);
+  height: 9px;
+  border-radius: 8px;
+}
+.bl-cache-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(124px, 100%), 1fr));
+  gap: 6px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.bl-cache-legend > div {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.bl-cache-legend span {
+  flex: none;
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+}
+.bl-cache-image {
+  background: var(--line-blue);
+}
+.bl-cache-audio {
+  background: var(--t-green);
+}
+.bl-cache-video {
+  background: var(--t-purple);
+}
+.bl-cache-file {
+  background: var(--t-orange);
+}
+.bl-cache-panel .btn {
+  color: var(--fg);
+  font-size: 13px;
+}
+.bl-cache-panel .danger-fill {
+  color: white;
+}
+.bl-cache-overview,
+.bl-cache-confirm {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.bl-cache-confirm .bl-cache-line {
+  margin-top: 10px;
+  justify-content: flex-end;
+}
+.bl-cache-progress .btn {
+  scroll-margin-block: 16px;
+}
+.bl-cache-progress progress {
+  min-width: 80px;
+  flex: 1;
+  height: 7px;
+  accent-color: var(--blue);
+}

@@ -93,7 +93,7 @@ jobs:
             exit 1
           fi
           npm run build:team
-          node --test tests/parity/sync-contract.mjs
+          node --test tests/parity/sync-contract.mjs tests/parity/asset-contract.mjs
 
       # The independent archive build runs once in the release checks.
       - name: Run browser module and single-user tests
@@ -112,7 +112,7 @@ jobs:
         env:
           BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/debug/boundless-team
         run: |
-          node --test tests/parity/sync-contract.mjs
+          node --test tests/parity/sync-contract.mjs tests/parity/asset-contract.mjs
           python tests/rust_team_compat.py \
             tests/team/test_workspace.py::test_public_isolation \
             tests/team/test_live.py::test_reconnect_lost_ack_and_revoke_while_editing \
@@ -143,7 +143,7 @@ jobs:
           BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/release/boundless-team
         run: |
           command -v pgrep
-          node --test tests/parity/sync-contract.mjs
+          node --test tests/parity/sync-contract.mjs tests/parity/asset-contract.mjs
           python tests/rust_team_compat.py
           python tests/rust_team_compat.py --ai
           python tests/rust_team_check.py

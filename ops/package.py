@@ -19,7 +19,7 @@ ROOT=Path(__file__).resolve().parents[1]
 PUBLIC = """
 database-rows.js database-cells.js database-table.js editor-structure.js local-edits.js editor-commands.js database-grid-ops.js database-selection.js
 app.js archive.js backup.js base.css blocks.js cells.js code-block.js column-drag.js database.css database.js database-summary.js diagram-renderer.js diagram-worker.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
-formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js motion.js motion.css migration.js model.js
+formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js media-preload.js media-lifecycle.js motion.js motion.css migration.js model.js
 navigation.js panels.js picker.js properties.js recents.js rich.js seed.js simple.js table-drag.js state.js storage.js
 templates.js transfer-checks.js transfer.js ui.js uploads.js view-filters.js views.js
 """.split()
@@ -54,6 +54,8 @@ http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py po
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
+asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client.ts asset-preload.ts asset-sources.ts asset-contract.ts asset-db.ts asset-pump.ts asset-http.ts
+cache-panel.ts cache-panel-contract.ts cache-panel.css
 chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
 sync-session.ts sync-merge.ts sync-transport.ts sync-history.ts
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
@@ -61,6 +63,7 @@ mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sett
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts member-data.ts page-history.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css social-data.ts writing-answer.ts values.ts sidebar-layout.ts sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
+test_asset_stream.py asset-http.test.mjs asset-worker.test.mjs asset-pump.test.mjs asset-session.test.mjs
 headless.test.mjs logout.test.mjs social-data.test.mjs database-selection.test.mjs templates.test.mjs chat-behavior.test.ts form.test.mjs
 test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
 test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
@@ -68,6 +71,7 @@ test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts edit
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
+cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
 block-workflows.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
 stage4_load_benchmark.py browser.mjs search-index.mjs shared-database.mjs workspace-features.mjs motion.mjs motion-fixture.mjs ai-chart.mjs app-lifecycle.mjs source-chooser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
@@ -79,6 +83,7 @@ fake_provider.py qa_team.py team_process.py team_load.py team_mcp.py paint.ts pa
 agent-bench/package-lock.json agent-bench/package.json agent-bench/requirements.in agent-bench/vercel.ts
 """.split()
 WEB_TS = """
+media-preload.ts media-lifecycle.ts
 database-rows.ts database-cells.ts database-table.ts editor-structure.ts local-edits.ts editor-commands.ts database-grid-ops.ts database-selection.ts database-types.ts
 access.ts app.ts archive.ts backup.ts blocks.ts cells.ts code-block.ts column-drag.ts database.ts database-summary.ts diagram-renderer.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
 """.split()
@@ -95,7 +100,7 @@ boundless-core/src/tools.rs boundless-core/src/ai_boundary.rs
 boundless-team/Cargo.toml boundless-team/src/admin.rs
 boundless-team/src/agent.rs boundless-team/src/agent_bridge.rs boundless-team/src/agent_guard.rs boundless-team/src/agent_history.rs boundless-team/src/agent_tests.rs boundless-team/src/auth.rs
 boundless-team/src/column_guard_tests.rs boundless-team/src/common.rs boundless-team/src/dispatch.rs boundless-team/src/expired.html
-boundless-team/src/files.rs boundless-team/src/grants.rs boundless-team/src/http.rs
+boundless-team/src/files.rs boundless-team/src/files_tests.rs boundless-team/src/grants.rs boundless-team/src/http.rs
 boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdown.rs boundless-team/src/markdown_tests.rs
 boundless-team/src/mcp.rs boundless-team/src/missing.html boundless-team/src/oauth.rs
 boundless-team/src/overlay.rs boundless-team/src/preferences.rs boundless-team/src/projection.rs
@@ -107,6 +112,7 @@ boundless-team/src/tool_db.rs boundless-team/src/tool_scope.rs boundless-team/sr
 boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/worker_tests.rs boundless-team/src/workspaces.rs
 """.split()
 SOURCE.update({'ops/diagram/'+name for name in ('package.json','package-lock.json','tsconfig.json','worker.ts','build.mjs')})
+SOURCE.update({'tsconfig.media.json','workers/asset-worker.ts'})
 SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
                'requirements-team.txt','requirements-team-dev.txt','docs/team.md','docs/team-validation.md'})
 for prefix,names in [('team/',TEAM),('client/',TEAM_UI),('web/',WEB_TS),('tests/team/',TEAM_TESTS),('lab/',TEAM_LAB),('rust/',RUST_CORE)]:

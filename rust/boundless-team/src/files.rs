@@ -111,68 +111,251 @@ pub fn entry(site: &Site, id: &str) -> Result<(String, u64, PathBuf)> {
     let path = location(&site.root.join("files"), id, r["path"].s())?;
     let size = r["size"].as_u64().ok_or_else(invalid)?;
     ensure(
-        path.is_file() && size > 0 && path.metadata()?.len() == size,
+        size > 0
+            && fs::symlink_metadata(&path)
+                .ok()
+                .is_some_and(|m| m.is_file() && m.len() == size),
         404,
         "附件不存在",
     )?;
     Ok((media(r["media"].s()).into(), size, path))
 }
+fn cache_eligible(s: &Scope) -> bool {
+    s.u.member()
+        && !s.u.public()
+        && s.u.share.is_empty()
+        && s.link.is_null()
+        && !s.u.sid.starts_with("api:")
+}
+fn cache_opt_in(h: &HeaderMap) -> bool {
+    let mut seen = false;
+    for v in h.get_all("x-boundless-asset-cache") {
+        if !v.to_str().is_ok_and(|s| s.trim() == "1") {
+            return false;
+        }
+        seen = true;
+    }
+    seen
+}
+fn cache_scope(workspace_id: &str, user_id: &str) -> String {
+    digest(format!("bn-asset-v1\n{workspace_id}\n{user_id}"))
+}
+fn if_none_match_matches(h: &HeaderMap, etag: &str) -> bool {
+    for val in h.get_all("if-none-match") {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            if bytes[i] == b'*' {
+                i += 1;
+                while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                    i += 1;
+                }
+                if i == bytes.len() || bytes[i] == b',' {
+                    return true;
+                }
+                while i < bytes.len() && bytes[i] != b',' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i..].starts_with(b"W/") {
+                i += 2;
+            }
+            if i >= bytes.len() || bytes[i] != b'"' {
+                while i < bytes.len() && bytes[i] != b',' {
+                    i += 1;
+                }
+                continue;
+            }
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            i += 1;
+            let candidate = &raw[start..i];
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if i == bytes.len() || bytes[i] == b',' {
+                if candidate == etag {
+                    return true;
+                }
+            } else {
+                while i < bytes.len() && bytes[i] != b',' {
+                    i += 1;
+                }
+            }
+        }
+    }
+    false
+}
+fn if_range_matches(h: &HeaderMap, etag: Option<&str>) -> bool {
+    let mut values = h.get_all("if-range").iter();
+    match (values.next(), values.next()) {
+        (None, _) => true,
+        (Some(v), None) => etag.is_some_and(|tag| v.to_str().is_ok_and(|s| s.trim() == tag)),
+        (Some(_), Some(_)) => false,
+    }
+}
+enum RangeHeader<'a> {
+    Absent,
+    Single(&'a str),
+    Invalid,
+}
+fn range_header(h: &HeaderMap) -> RangeHeader<'_> {
+    let mut values = h.get_all("range").iter();
+    match (values.next(), values.next()) {
+        (None, _) => RangeHeader::Absent,
+        (Some(v), None) => match v.to_str() {
+            Ok(s) => RangeHeader::Single(s),
+            Err(_) => RangeHeader::Invalid,
+        },
+        (Some(_), Some(_)) => RangeHeader::Invalid,
+    }
+}
+fn with_cache_headers(
+    mut builder: axum::http::response::Builder,
+    etag: Option<&str>,
+    opt_in: bool,
+    s: &Scope,
+) -> axum::http::response::Builder {
+    if let Some(tag) = etag {
+        builder = builder.header("etag", tag);
+    }
+    if opt_in && etag.is_some() {
+        builder
+            .header("cache-control", "private, no-cache, must-revalidate")
+            .header("vary", "Cookie, X-Boundless-Asset-Cache")
+            .header("x-boundless-cache-scope", cache_scope(&s.site.id, &s.u.id))
+            .header("x-boundless-access", s.cat.epoch.to_string())
+    } else {
+        builder.header("cache-control", "no-store")
+    }
+}
 fn range(value: &str, size: u64) -> Option<(u64, u64)> {
-    let (first, last) = value.strip_prefix("bytes=")?.split_once('-')?;
-    if !first
-        .bytes()
-        .chain(last.bytes())
-        .all(|x| x.is_ascii_digit())
+    if size == 0 {
+        return None;
+    }
+    let (unit, positions) = value.trim().split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (first, last) = positions.split_once('-')?;
+    if (first.is_empty() && last.is_empty())
+        || first.len() > 64
+        || last.len() > 64
+        || !first
+            .bytes()
+            .chain(last.bytes())
+            .all(|x| x.is_ascii_digit())
     {
         return None;
     }
     let (a, b) = if first.is_empty() {
-        (size.saturating_sub(last.parse().ok()?), size - 1)
+        let suffix = last.parse::<u64>().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        (size.saturating_sub(suffix), size - 1)
     } else {
-        (
-            first.parse().ok()?,
-            if last.is_empty() {
-                size - 1
-            } else {
-                (size - 1).min(last.parse().ok()?)
-            },
-        )
+        let start = first.parse::<u64>().ok()?;
+        if start >= size {
+            return None;
+        }
+        let end = if last.is_empty() {
+            size - 1
+        } else {
+            let parsed = last.parse::<u64>().ok()?;
+            if parsed < start {
+                return None;
+            }
+            (size - 1).min(parsed)
+        };
+        (start, end)
     };
-    (a <= b).then_some((a, b))
+    (a <= b && b < size).then_some((a, b))
+}
+fn empty_not_modified_body() -> Body {
+    // Axum synthesizes `content-length: 0` whenever a response body reports an
+    // exact size hint of 0, even on 304 Not Modified. An unknown-length empty
+    // stream keeps `content-length` absent while hyper forces a 0-byte body on 304.
+    Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
+        tokio::io::empty(),
+        1,
+    ))
 }
 pub fn download(s: &Scope, id: &str, h: &HeaderMap, head: bool) -> Result<Response> {
     ensure(can_download(s, id)?, 404, "附件不存在或没有访问权限")?;
     let (mime, size, path) = entry(s.site, id)?;
-    let mut out = Response::builder()
+    let eligible = cache_eligible(s);
+    let etag = (eligible && hex64(id)).then(|| format!("\"bn-{id}\""));
+    let opt_in = eligible && etag.is_some() && cache_opt_in(h);
+    if let Some(tag) = etag.as_deref() {
+        if if_none_match_matches(h, tag) {
+            return with_cache_headers(Response::builder().status(304), Some(tag), opt_in, s)
+                .body(empty_not_modified_body())
+                .map_err(|_| internal());
+        }
+    }
+    let mut out = with_cache_headers(Response::builder(), etag.as_deref(), opt_in, s)
         .header("accept-ranges", "bytes")
         .header("content-type", &mime);
     if mime == "application/octet-stream" {
         out = out.header("content-disposition", "attachment");
     }
-    let (start, end) = if h.contains_key("range") {
-        let Some((a, b)) = range(hdr(h, "range"), size) else {
+    let (start, end) = match range_header(h) {
+        RangeHeader::Absent => (0, size - 1),
+        _ if !if_range_matches(h, etag.as_deref()) => (0, size - 1),
+        RangeHeader::Invalid => {
             return Response::builder()
                 .status(416)
                 .header("content-range", format!("bytes */{size}"))
+                .header("cache-control", "no-store")
                 .body(Body::empty())
                 .map_err(|_| internal());
-        };
-        out = out
-            .status(206)
-            .header("content-range", format!("bytes {a}-{b}/{size}"));
-        (a, b)
-    } else {
-        (0, size - 1)
+        }
+        RangeHeader::Single(raw) => {
+            let Some((a, b)) = range(raw, size) else {
+                return Response::builder()
+                    .status(416)
+                    .header("content-range", format!("bytes */{size}"))
+                    .header("cache-control", "no-store")
+                    .body(Body::empty())
+                    .map_err(|_| internal());
+            };
+            out = out
+                .status(206)
+                .header("content-range", format!("bytes {a}-{b}/{size}"));
+            (a, b)
+        }
     };
     let count = end - start + 1;
     let body = if head {
         Body::empty()
     } else {
         let mut handle = File::open(path)?;
-        handle.seek(SeekFrom::Start(start))?;
+        if start != 0 {
+            handle.seek(SeekFrom::Start(start))?;
+        }
+        // Small metadata probes need at most the requested range. Larger
+        // responses still stream with a bounded buffer under backpressure.
+        let chunk_cap = count.min(128 * 1024) as usize;
         Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
             tokio::fs::File::from_std(handle).take(count),
-            128 * 1024,
+            chunk_cap,
         ))
     };
     out.header("content-length", count)
@@ -478,3 +661,7 @@ impl Request<'_> {
         Ok(response)
     }
 }
+
+#[cfg(test)]
+#[path = "files_tests.rs"]
+mod tests;

@@ -25,6 +25,7 @@ class TeamContainerConfig(unittest.TestCase):
             self.assertTrue(paths and all(p.is_file() for p in paths), rule)
             files.update(p.relative_to(ROOT).as_posix() for p in paths)
         for name in ['rust/Cargo.lock', 'rust/boundless-team/src/schema.sql', 'rust/boundless-team/src/tools.json',
+                     'rust/boundless-team/src/general_access.sql', 'workers/asset-worker.ts', 'tsconfig.media.json',
                      'client/entry.ts', 'engine/query.ts', 'ops/web-build.ts', 'ops/team-container.sh',
                      'team/worker.py', 'server.py', 'ops/standalone.py', 'requirements-team.txt']:
             self.assertIn(name, files)

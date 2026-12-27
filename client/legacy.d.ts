@@ -1,5 +1,9 @@
 // Keep declarations scoped to actual browser modules. Generated JS is
 // bundled at runtime. A typo in an import must still fail the client build.
+declare module '*/public/media-preload.js' {
+  export function onMediaIdle(handler: (id: string) => void): void
+  export function setMediaPreloadGate(allowed: () => boolean): void
+}
 declare module '*/public/state.js' {
   export function sessionOwner(): () => boolean
   export function viewOwner(): () => boolean
@@ -67,7 +71,7 @@ declare module '*/public/state.js' {
     | 'admin' | 'public' | 'logout' | 'access' | 'ended' | 'role' | 'canEdit' | 'canNew' | 'currentIdentity'
     | 'refresh' | 'saveCacheMeta' | 'flush' | 'undo' | 'signal' | 'updated' | 'resetUI'
     | 'paint' | 'repaintQuotes' | 'commentReveals' | 'countCurrent' | 'socialEvent'
-    | 'columnLocked' | 'settings' | 'refreshSidebar' | 'stopFollowing'
+    | 'columnLocked' | 'settings' | 'refreshSidebar' | 'stopFollowing' | 'cachedFile'
   >> {
     readonly info: SessionInfo
     readonly ai: SessionAI
@@ -145,6 +149,7 @@ declare module '*/public/state.js' {
   export function continuedInput(last: TypingMarks | undefined, marks: TypingMarks | undefined, inTime: boolean): boolean
 }
 declare module '*/public/storage.js' {
+  export function collectMedia(doc: unknown): Map<string, { asset: string; name?: string; mime?: string }[]>
   type Notebook = import('./net').Notebook
   export class NotebookStore {
     private: boolean

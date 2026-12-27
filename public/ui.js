@@ -990,13 +990,25 @@ function fail(err) {
   const e = err && typeof err === "object" ? err : null;
   if (e?.name !== "AbortError") toast(e?.name === "QuotaExceededError" ? L("\u6D4F\u89C8\u5668\u5B58\u50A8\u7A7A\u95F4\u4E0D\u8DB3\uFF0C\u8BF7\u5BFC\u51FA\u5907\u4EFD\u3002", "Storage is full. Please export a backup.") : typeof e?.message === "string" && e.message || String(err), null, null, 6500);
 }
-function download(blob, name) {
+function download(blob, name, signal) {
+  if (signal?.aborted) return;
   const url = typeof blob === "string" ? blob : URL.createObjectURL(blob);
   const a = h("a", { href: url, download: name.replace(/[\\/:*?"<>|]/g, "-").slice(0, 160), rel: "noopener noreferrer" });
+  if (typeof blob !== "string") {
+    const release = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", release);
+      URL.revokeObjectURL(url);
+    };
+    const timer = setTimeout(release, 6e4);
+    signal?.addEventListener("abort", release, { once: true });
+  }
   document.body.append(a);
-  a.click();
-  a.remove();
-  if (typeof blob !== "string") setTimeout(() => URL.revokeObjectURL(url), 6e4);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+  }
 }
 function fileInput(accept, multiple = false, directory = false, finish) {
   const el = h("input", { type: "file", accept: accept ?? null, multiple, hidden: true, webkitdirectory: directory ? "" : null });

@@ -1,6 +1,7 @@
 // Boot-time IndexedDB cache session fence and connection lifecycle.
 // Kept separate from TeamCache / sync-contract / recovery so the pre-auth
 // bootstrap chunk only loads session fencing and cache clearing.
+import { clearMediaOnSignOut } from './asset-bridge'
 const database = 'boundless-team-cache-v1'
 const sessionKey = 'boundless-team-session'
 export const stores = ['meta', 'pages', 'dbs']
@@ -84,6 +85,7 @@ async function rotate(user = ''): Promise<string> {
     generation = ''
   }
   try {
+    await clearMediaOnSignOut(() => stamp() === token)
     const db = await openDb()
     if (!db || (stamp() !== token && stamp() !== null)) return ''
     const tx = db.transaction(allStores, 'readwrite')

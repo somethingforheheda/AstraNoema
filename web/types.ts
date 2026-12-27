@@ -494,6 +494,7 @@ export interface TeamSession {
   readonly info: TeamSessionInfo
   readonly ai: TeamAIExtension
   readonly searchIndex?: TeamSearchIndex
+  cachedFile?(id: string): Promise<{ blob: Blob; signal: AbortSignal } | null>
   readonly commentReveals?: Set<Block>
   canNew(parent?: Page | null): boolean
   role(page?: Page | null): number

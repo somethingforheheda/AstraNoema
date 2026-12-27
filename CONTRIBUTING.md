@@ -46,7 +46,7 @@ python -m pip check
 
 修改带有 `Auto-generated` 文件头的 JS 时，按文件头找到对应的 TypeScript。提交源码和重新生成的 JS。团队版会读取这些 JS，所以两处都改动时先构建引擎，再构建团队版。`team/static/` 由本地生成，不提交。部署时保留同一次构建的 `chunks.json`、脚本与样式。
 
-`build:engine` 已检查 `tsconfig.engine.json`、`tsconfig.web.json` 和 `tsconfig.scripts.json`，`build:team` 检查 `tsconfig.json`。团队客户端和引擎开启了严格类型检查。`tsconfig.engine.json` 同时严格检查 `web/types.ts`、`web/archive.ts` 与 `web/backup.ts`。其余通用网页和脚本按各自的配置检查。调整登录与同步响应时请同步核对 `client/sync-contract.ts` 和 `tests/parity/sync-contract.mjs`。
+`build:engine` 已检查 `tsconfig.engine.json`、`tsconfig.web.json` 和 `tsconfig.scripts.json`，`build:team` 分别用 `tsconfig.json` 和 `tsconfig.media.json` 检查团队客户端与附件 Worker。通用网页、团队客户端、附件 Worker 和引擎都开启了严格类型检查。`tsconfig.engine.json` 同时严格检查 `web/types.ts`、`web/archive.ts` 与 `web/backup.ts`。开发脚本使用独立配置。调整登录与同步响应时请同步核对 `client/sync-contract.ts` 和 `tests/parity/sync-contract.mjs`。
 
 ## 开发约定
 

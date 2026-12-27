@@ -63,6 +63,7 @@ import './settings.css'
 export type SettingsTab =
   | '账号'
   | '偏好'
+  | '存储与缓存'
   | '通知'
   | '设备'
   | '通用'
@@ -130,6 +131,7 @@ function normalizeTab(raw?: string): { tab: SettingsTab; aiTab?: string } {
   const map: Record<string, SettingsTab> = {
     账号: '账号',
     偏好: '偏好',
+    存储与缓存: '存储与缓存',
     通知: '通知',
     设备: '设备',
     通用: '通用',
@@ -1194,6 +1196,8 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
   const aiConfigRead = dialogRead(() => loadAiState('config'))
   const aiAgentRead = dialogRead(() => loadAiState('agents'))
 
+  const cacheMember = () => !t.public && !t.ended && !t.info.user.disabled &&
+    ['owner', 'admin', 'member'].includes(t.info.user.kind)
   const allEntries: NavEntry[] = [
     {
       id: '账号',
@@ -1213,6 +1217,17 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       subtitleEn: 'Choose your preferred appearance, motion, and display language',
       glyph: 'palette',
       keywords: '偏好 外观 主题 深色 浅色 暗黑 系统 语言 英文 中文 动效 动画 快捷键 preferences appearance theme dark light language motion contrast shortcuts',
+    },
+    {
+      id: '存储与缓存',
+      group: '账号',
+      title: '存储与缓存',
+      titleEn: 'Storage & cache',
+      subtitle: '管理当前工作空间在此设备上缓存的附件',
+      subtitleEn: 'Manage attachments cached on this device for this workspace',
+      glyph: 'database',
+      keywords: '存储 缓存 附件 空间 容量 清理 预加载 固定 图片 音频 视频 storage cache attachments preload Wi-Fi pin',
+      visible: cacheMember,
     },
     {
       id: '通知',
@@ -1414,6 +1429,12 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
 
   async function renderTab(tab: SettingsTab, refresh: TabRefresh, fresh: boolean, isAlive: () => boolean): Promise<TabPanel> {
     if (tab === '偏好') return preferencesPanel(refresh, isAlive)
+    if (tab === '存储与缓存') {
+      if (!cacheMember()) return { content: sub(L('当前账号不可用', 'Unavailable for this account')) }
+      const [{ cachePanel }, { storageControls }] = await Promise.all([import('./cache-panel'), import('./asset-client')])
+      const live = () => isAlive() && cacheMember()
+      return { content: live() ? await cachePanel(storageControls(), live) : null }
+    }
     if (tab === '通知') return notificationsPanel(refresh, isAlive)
     if (tab === '通用') return generalPanel(refresh, isAlive)
     if (tab === '侧边栏') return sidebarPanel()

@@ -1,9 +1,11 @@
 // Auto-generated from web/media.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, typing, title, finishUpload, checkConnection} from './state.js'
+import {S, change, typing, title, finishUpload, checkConnection, viewOwner} from './state.js'
 import {safeURL, clamp, importedCaption} from './model.js'
 import {placeUploads, uploadEntry, findUploads} from './uploads.js'
 import {$, $$, h, div, span, btn, ib, item, note, line, grow, icon, input, pop, pos, modal, dismiss, closeModal, promptText, fail, L, stop, download, pickFiles, dragResize, sizeText, focusSoon} from './ui.js'
 import {zoomImage, reveal, animateUI} from './motion.js'
+import {setMediaPreloadPolicy, getMediaPreloadPolicy} from './media-preload.js'
+import {mountMedia, watchImage, claimLiveMedia, bindMediaState, warmMediaUrl, requestVideoPreview, activateMediaPlayback, retryMedia, isMediaReleased, releaseMediaIn, sweepDetachedMedia} from './media-lifecycle.js'
 const types = { image: ["\u56FE\u7247", "Image", "image/*"], video: ["\u89C6\u9891", "Video", "video/*"], audio: ["\u97F3\u9891", "Audio", "audio/*"], file: ["\u6587\u4EF6", "File", ""] };
 const fileIcon = (k) => k === "file" ? "clip" : k;
 const kindName = (k) => L(...types[k]);
@@ -155,27 +157,106 @@ async function saveMedia(m) {
     const url = safeURL(m.url);
     if (url) window.open(url, "_blank", "noopener,noreferrer");
   } else if (m.asset && S.store) {
-    const url = await S.store.url(m);
-    download(url, m.name || "attachment");
+    const store = S.store, key = m.asset, name = m.name || "attachment";
+    const current = viewOwner(), access = S.team?.access;
+    const valid = () => current() && S.team?.access === access && m.asset === key && !m.url;
+    if (store.private && mediaKind(m) === "file" && S.team?.cachedFile) {
+      const cached = await S.team.cachedFile(key);
+      if (!valid()) return;
+      if (cached) {
+        download(cached.blob, name, cached.signal);
+        return;
+      }
+    }
+    const url = await store.url(m);
+    if (valid() && url) download(url, name);
   }
 }
+const ASSET_ID_PATTERN = /^[a-z0-9]{10,80}$/i;
+const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i;
+function syncPosterURL(poster) {
+  if (typeof poster !== "string") return "";
+  const raw = poster.trim();
+  if (!raw) return "";
+  if (/^\/(?!\/)[^\s\\]+$/.test(raw)) return raw;
+  if (SAFE_DATA_IMAGE_PATTERN.test(raw)) return raw;
+  if (/^https?:\/\//i.test(raw)) return safeURL(raw);
+  return "";
+}
+async function resolvePosterURL(poster) {
+  const direct = syncPosterURL(poster);
+  if (direct) return direct;
+  if (typeof poster !== "string") return "";
+  const raw = poster.trim();
+  if (ASSET_ID_PATTERN.test(raw)) {
+    try {
+      return await S.store?.url({ asset: raw }) || "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+function makeMediaThumb(kind, alt, name) {
+  const el = div(
+    "media-object thumbnail media-" + kind + "-thumb",
+    icon(kind, 24),
+    name ? span("media-thumb-label truncate", name) : null
+  );
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", alt || kindName(kind));
+  return el;
+}
+function makeMediaStage(el, kind, m) {
+  const isVideo = kind === "video";
+  const label = (isVideo ? L("\u64AD\u653E\u89C6\u9891", "Play video") : L("\u64AD\u653E\u97F3\u9891", "Play audio")) + (m.name ? " " + m.name : "");
+  const trigger = h("button", {
+    type: "button",
+    class: isVideo ? "media-play-trigger" : "media-audio-trigger",
+    "aria-label": label,
+    onpointerdown: () => {
+      warmMediaUrl(el);
+    },
+    onclick: (e) => {
+      e.stopPropagation();
+      activateMediaPlayback(el);
+    }
+  }, isVideo ? [div("media-play-badge", icon("play", 22)), m.name ? span("media-play-name truncate", m.name) : null] : [icon("play", 16), span("truncate", m.name || L("\u64AD\u653E\u97F3\u9891", "Play audio"))]);
+  bindMediaState(el, (state, node, activated) => {
+    trigger.hidden = state === "ready" || state === "playing" || state === "error" || state === "released" || activated || node.readyState >= 1 || !node.paused || !isVideo && Boolean(node.getAttribute("src"));
+  });
+  return div(isVideo ? "media-stage" : "media-stage media-stage-audio", el, trigger);
+}
 const pendingPreviews = /* @__PURE__ */ new Map();
-let retryTimer, retryDelay = 1e3;
+let retryTimer, retryDelay = 1e3, reconnectListening = false;
+function syncReconnectListener() {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  if (pendingPreviews.size && !reconnectListening) {
+    reconnectListening = true;
+    document.addEventListener("ink:reconnected", resumePreviews);
+  } else if (!pendingPreviews.size && reconnectListening) {
+    reconnectListening = false;
+    document.removeEventListener("ink:reconnected", resumePreviews);
+  }
+}
 function resumePreviews() {
   clearTimeout(retryTimer);
   retryTimer = void 0;
   retryDelay = 1e3;
   const jobs2 = [...pendingPreviews.values()];
   pendingPreviews.clear();
+  syncReconnectListener();
   for (const job of jobs2) job.retry();
 }
 function schedulePreviews() {
+  syncReconnectListener();
   if (retryTimer || !pendingPreviews.size) return;
   retryTimer = setTimeout(async () => {
     for (const item2 of pendingPreviews.keys()) if (!item2.isConnected) pendingPreviews.delete(item2);
     if (!pendingPreviews.size) {
       retryTimer = void 0;
       retryDelay = 1e3;
+      syncReconnectListener();
       return;
     }
     if (await checkConnection()) {
@@ -188,7 +269,6 @@ function schedulePreviews() {
     }
   }, retryDelay);
 }
-if (typeof document !== "undefined") document.addEventListener("ink:reconnected", resumePreviews);
 function previewNode(m, kind = mediaKind(m), options = {}) {
   const alt = options.alt || m.name || "";
   const external = kind === "video" && embedURL(m.url);
@@ -196,12 +276,33 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
     return h("iframe", { class: "video-embed", loading: "lazy", src: external, title: alt, allow: "fullscreen; picture-in-picture; encrypted-media", allowfullscreen: "", referrerpolicy: "no-referrer", sandbox: "allow-scripts allow-same-origin allow-presentation" });
   }
   if (kind === "file" || external) return btn(fileIcon(kind), m.name || L("\u9644\u4EF6", "Attachment"), () => saveMedia(m).catch(fail), "file-preview");
-  const mediaProps = { controls: !options.thumb, preload: "metadata", playsinline: "", muted: !!options.thumb, "aria-label": alt };
+  if (options.thumb && (kind === "video" || kind === "audio")) {
+    const fallback = () => makeMediaThumb(kind, alt, m.name);
+    if (kind === "video" && m.poster) {
+      const direct = syncPosterURL(m.poster);
+      if (direct || ASSET_ID_PATTERN.test(m.poster.trim())) {
+        const img = h("img", { alt: alt || L("\u89C6\u9891\u5C01\u9762", "Video poster"), draggable: false, loading: options.eager ? "eager" : "lazy", decoding: "async", referrerpolicy: "no-referrer" });
+        img.className = "media-object thumbnail";
+        const swap = () => {
+          if (img.parentNode) img.replaceWith(fallback());
+        };
+        img.addEventListener("error", swap, { once: true });
+        if (direct) img.src = direct;
+        else void resolvePosterURL(m.poster).then((url) => {
+          if (!url) swap();
+          else if (img.isConnected || img.parentNode) img.src = url;
+        });
+        return img;
+      }
+    }
+    return fallback();
+  }
+  const mediaProps = { controls: true, preload: "none", playsinline: "", "aria-label": alt };
   const node = kind === "image" ? h("img", { alt, draggable: false, loading: options.eager ? "eager" : "lazy", decoding: "async", referrerpolicy: "no-referrer" }) : kind === "video" ? h("video", mediaProps) : h("audio", mediaProps);
   node.className = "media-object " + (options.thumb ? "thumbnail" : "");
   if (!options.thumb && ["image", "video"].includes(kind) && m.ratio !== void 0 && Number.isFinite(m.ratio) && m.ratio > 0) node.style.aspectRatio = "auto " + m.ratio;
   let attempts = 0, card = null;
-  const load = async () => {
+  const loadImage = async () => {
     try {
       const url = await S.store?.url(m);
       if (!url) {
@@ -209,6 +310,7 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
         return;
       }
       node.src = url;
+      if (m.asset && !m.url && S.store?.private && node instanceof HTMLImageElement) watchImage(node);
     } catch {
       unavailable();
     }
@@ -216,13 +318,16 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
   const retry = () => {
     if (!card) return;
     pendingPreviews.delete(card);
+    syncReconnectListener();
     if (!card.isConnected) return;
     card.replaceWith(node);
     card = null;
-    load();
+    if (kind === "image") void loadImage();
+    else if (node instanceof HTMLMediaElement) retryMedia(node);
   };
   function unavailable() {
     if (card || !node.parentNode) return;
+    if (kind !== "image" && node instanceof HTMLMediaElement && isMediaReleased(node)) return;
     const auto = S.store?.private && m.asset && !m.url && attempts++ < 3;
     const label = span("", auto ? L("\u6B63\u5728\u91CD\u8BD5\u52A0\u8F7D", "Retrying preview") : L("\u9884\u89C8\u52A0\u8F7D\u5931\u8D25", "Preview unavailable"));
     const manual = () => {
@@ -243,40 +348,43 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
       schedulePreviews();
     }
   }
-  node.addEventListener("error", unavailable);
-  node.addEventListener(kind === "image" ? "load" : "loadedmetadata", () => {
-    attempts = 0;
-  });
-  if (kind !== "image" && !options.thumb && "duration" in node) {
-    const player = node;
-    const key = "play:" + String(m.asset || m.url);
-    node.addEventListener("loadedmetadata", () => {
-      try {
-        const saved = Number(sessionStorage.getItem(key));
-        if (saved > 1 && saved < player.duration - 1) player.currentTime = saved;
-      } catch {
-      }
+  if (kind === "image") {
+    node.addEventListener("error", () => {
+      if (node.hasAttribute("src")) unavailable();
     });
-    node.addEventListener("timeupdate", () => {
-      try {
-        if (!player.paused) sessionStorage.setItem(key, String(player.currentTime));
-      } catch {
-      }
+    node.addEventListener("load", () => {
+      attempts = 0;
     });
-    node.addEventListener("ended", () => {
-      try {
-        sessionStorage.removeItem(key);
-      } catch {
-      }
-    });
+    void loadImage();
+    return node;
   }
-  load();
-  return node;
+  const mediaEl = node;
+  const poster = kind === "video" && typeof m.poster === "string" ? m.poster.trim() : "";
+  mountMedia(mediaEl, m, kind, {
+    showPoster: poster ? () => {
+      const direct = syncPosterURL(poster);
+      if (direct) mediaEl.setAttribute("poster", direct);
+      else if (ASSET_ID_PATTERN.test(poster)) {
+        void resolvePosterURL(poster).then((url) => {
+          if (url && !isMediaReleased(mediaEl)) mediaEl.setAttribute("poster", url);
+        });
+      }
+    } : void 0,
+    eager: Boolean(options.eager),
+    scopeKey: options.scopeKey,
+    slotKey: options.slotKey,
+    isErrorCardActive: () => Boolean(card && card.isConnected),
+    onUnavailable: unavailable,
+    onResetAttempts: () => {
+      attempts = 0;
+    }
+  });
+  return mediaEl;
 }
 function lightbox(media, index = 0, kind, origin = null) {
   const items = Array.isArray(media) ? media : [media];
   const m = items[index], type = kind || mediaKind(m);
-  const content = previewNode(m, type, { eager: true });
+  const content = previewNode(m, type, { eager: true, scopeKey: "lightbox" });
   let zoom = 1, rotation = 0, dx = 0, dy = 0;
   const scale = span("zoom-display", "100%");
   const draw = () => {
@@ -371,8 +479,12 @@ function lightbox(media, index = 0, kind, origin = null) {
     ),
     stage,
     items.length > 1 ? [ib("left", L("\u4E0A\u4E00\u4E2A", "Previous"), () => navigate(-1), "prev"), ib("right", L("\u4E0B\u4E00\u4E2A", "Next"), () => navigate(1), "next")] : null
-  ], { cls: "lightbox", width: innerWidth, focus: false, title: m.name, close: () => document.removeEventListener("keydown", onKey) });
+  ], { cls: "lightbox", width: innerWidth, focus: false, title: m.name, close: () => {
+    document.removeEventListener("keydown", onKey);
+    releaseMediaIn(stage);
+  } });
   document.addEventListener("keydown", onKey);
+  if (type === "video" && content instanceof HTMLMediaElement) requestVideoPreview(content);
   if (type === "image" && content instanceof HTMLImageElement) zoomImage(box, content, origin);
 }
 function fileList(media, changeList) {
@@ -456,13 +568,21 @@ function mediaBlock(p, b, locked = false) {
   if (kind === "file") {
     figure.append(btn("clip", [span("truncate", m.name), span("meta", m.size ? sizeText(m.size) : "")], () => saveMedia(m).catch(fail), "upload-btn file-link"));
   } else {
-    const obj = previewNode(m, kind, { alt: b.alt || b.caption });
+    const altText = b.alt || b.caption;
+    const slotKey = kind === "video" || kind === "audio" ? p.id + "\0" + b.id + "\0" + kind + "\0" + String(m.asset || m.url || "") : "";
+    const live = slotKey ? claimLiveMedia(slotKey, p.id) : null;
+    const obj = live || previewNode(m, kind, { alt: altText, scopeKey: p.id + ":" + b.id, slotKey });
+    if (live) {
+      live.setAttribute("aria-label", altText || m.name || "");
+      if (kind === "video" && m.ratio !== void 0 && Number.isFinite(m.ratio) && m.ratio > 0) live.style.aspectRatio = "auto " + m.ratio;
+    }
     if (kind === "image") obj.onclick = (e) => {
       e.stopPropagation();
       if (safeURL(b.href)) window.open(safeURL(b.href), "_blank", "noopener,noreferrer");
       else lightbox(m, 0, kind, obj);
     };
-    figure.append(obj);
+    if ((kind === "video" || kind === "audio") && obj instanceof HTMLMediaElement) figure.append(makeMediaStage(obj, kind, m));
+    else figure.append(obj);
     if (!locked && kind !== "audio") for (const side of [-1, 1]) {
       const handle = div("media-handle " + (side === 1 ? "right" : "left"));
       handle.onpointerdown = (e) => {
@@ -499,6 +619,9 @@ function releaseJob(job, completed = false) {
   if (job.url) URL.revokeObjectURL(job.url);
 }
 function reconcileUploads() {
+  sweepDetachedMedia();
+  for (const card of pendingPreviews.keys()) if (!card.isConnected) pendingPreviews.delete(card);
+  syncReconnectListener();
   if (!jobs.size) return;
   const live = new Set(findUploads(S.doc).map(({ b }) => b.upload?.id));
   for (const [id, job] of jobs) if (!live.has(id)) releaseJob(job);
@@ -713,4 +836,4 @@ async function insertMedia(p, at, files, opts = {}) {
   if (line2) S.focusBlock?.(p, line2, 0);
   for (const job of batch) await runUpload(job);
 }
-export {embedURL, fileList, insertMedia, lightbox, linkMedia, mediaBlock, mediaKind, mediaPicker, pickBlockMedia, previewNode, reconcileUploads, saveMedia, sendFiles}
+export {embedURL, fileList, getMediaPreloadPolicy, insertMedia, lightbox, linkMedia, mediaBlock, mediaKind, mediaPicker, pickBlockMedia, previewNode, reconcileUploads, releaseMediaIn, saveMedia, sendFiles, setMediaPreloadPolicy}

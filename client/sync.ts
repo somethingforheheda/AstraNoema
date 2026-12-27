@@ -32,6 +32,7 @@ import {
   type Block,
 } from './net'
 import { TeamCache } from './team-cache'
+import { synchronizeAssets } from './asset-bridge'
 import { draftOf, planDraft, type Recovery } from './recovery'
 
 function shallowDoc(doc: Notebook): Notebook {
@@ -366,6 +367,7 @@ export class Sync {
     syncOwner.install(head.doc)
     this.updateInfo(head)
     this.setBaseDoc(S.doc)
+    synchronizeAssets(head)
     this.cache?.beginJournal(S.store.tab)
     void this.cache?.prune(head.workspaces)
     if (!restored || head.rev !== cached?.rev || head.sidebar?.version !== cached?.info.sidebar?.version)
@@ -563,8 +565,9 @@ export class Sync {
       this.apply(result, sent)
       if (!this.session.live) return
       if (this.pending?.body === data) this.pending = undefined
-      if (S.disconnected) document.dispatchEvent(new CustomEvent('ink:reconnected'))
+      const reconnected = Boolean(S.disconnected)
       syncOwner.setOffline(false)
+      if (reconnected) document.dispatchEvent(new CustomEvent('ink:reconnected'))
       if (!this.dirty && !this.paused) {
         this.acknowledgeDraft()
         this.status('saved')
@@ -730,6 +733,7 @@ export class Sync {
     // A reader can gain discussion or table access with no page data change.
     const visibleRoleChange = hasVisibleRoleChange([S.pageId, S.peekId], doc, this.info, data)
     this.updateInfo(data)
+    synchronizeAssets(data, old)
     const { affected, touchedDbs, conflicts, removed, schemaChanged, metadataChanged } =
       mergeProjection(doc, old, data, sent, { dirty: this.dirty, reset, fullSync, revoked, restricted })
     if (conflicts.length) {

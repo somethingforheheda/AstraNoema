@@ -1290,11 +1290,21 @@ export function fail(err: unknown): void {
   const e=err&&typeof err==='object'?(err as {name?: unknown; message?: unknown}):null
   if(e?.name!=='AbortError')toast(e?.name==='QuotaExceededError'?L('浏览器存储空间不足，请导出备份。','Storage is full. Please export a backup.'):(typeof e?.message==='string'&&e.message)||String(err),null,null,6500)
 }
-export function download(blob: Blob | MediaSource | string, name: string): void {
+export function download(blob: Blob | MediaSource | string, name: string, signal?: AbortSignal): void {
+  if(signal?.aborted)return
   const url=typeof blob==='string'?blob:URL.createObjectURL(blob)
   const a=h('a',{href:url,download:name.replace(/[\\/:*?"<>|]/g,'-').slice(0,160),rel:'noopener noreferrer'})
-  document.body.append(a);a.click();a.remove()
-  if(typeof blob!=='string')setTimeout(()=>URL.revokeObjectURL(url),60000)
+  if(typeof blob!=='string'){
+    const release=()=>{
+      clearTimeout(timer)
+      signal?.removeEventListener('abort',release)
+      URL.revokeObjectURL(url)
+    }
+    const timer=setTimeout(release,60000)
+    signal?.addEventListener('abort',release,{once:true})
+  }
+  document.body.append(a)
+  try{a.click()}finally{a.remove()}
 }
 export function fileInput(accept?: string | null, multiple = false, directory = false, finish?: (files: File[]) => void): UIInputElement {
   const el=h('input',{type:'file',accept:accept??null,multiple,hidden:true,webkitdirectory:directory?'':null})

@@ -18,6 +18,13 @@ const index = await build({
   target: ['es2022', 'safari16.4'],
   minify: true,
 })
+const mediaWorker = (await build({
+  absWorkingDir: root, entryPoints: ['workers/asset-worker.ts'], outdir,
+  entryNames: 'bl-[hash]', bundle: true, write: false, format: 'iife',
+  target: ['es2022', 'safari16.4'], minify: true,
+})).outputFiles[0]
+const mediaWorkerName = basename(mediaWorker.path)
+if (!chunk.test(mediaWorkerName)) throw Error('Unexpected media worker filename')
 const worker = index.outputFiles[0]
 const workerName = basename(worker.path)
 if (!chunk.test(workerName)) throw Error('Unexpected worker filename')
@@ -25,6 +32,7 @@ const diagram = await readFile(resolve(root, 'public/diagram-worker.js'))
 const diagramName = 'bl-' + createHash('sha256').update(diagram).digest('hex').slice(0, 8).toUpperCase() + '.js'
 const built = await build({
   define: {
+    __BL_MEDIA_WORKER__: JSON.stringify('/' + mediaWorkerName + '?bn=media-v1'),
     __BL_SEARCH_MODULE__: JSON.stringify('/' + workerName),
     __BL_DIAGRAM_MODULE__: JSON.stringify('/' + diagramName),
   },
@@ -53,7 +61,7 @@ const built = await build({
 })
 
 const files = built.metafile.outputs
-const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName, diagramName).sort()
+const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName, diagramName, mediaWorkerName).sort()
 function basenameOnly(key: string) { return basename(key) }
 function graph(entry: string) {
   const visited = new Set<string>()
@@ -83,6 +91,7 @@ for (const [name, info] of Object.entries(files)) {
 await mkdir(outdir, {recursive:true})
 if (new Set(parts).size !== parts.length) throw Error('Duplicate module filename')
 await writeFile(worker.path, worker.contents)
+await writeFile(mediaWorker.path, mediaWorker.contents)
 await writeFile(resolve(outdir, diagramName), diagram)
 for (const output of built.outputFiles) {
   const name = basename(output.path)

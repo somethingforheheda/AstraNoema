@@ -7,6 +7,8 @@
 !tsconfig.json
 !tsconfig.engine.json
 !tsconfig.web.json
+!tsconfig.media.json
+!workers/asset-worker.ts
 !tsconfig.scripts.json
 !ops/engine-build.mjs
 !ops/engine-build.ts
@@ -39,6 +41,7 @@
 !rust/boundless-team/src/missing.html
 !rust/boundless-team/src/tools.json
 !rust/boundless-team/src/schema.sql
+!rust/boundless-team/src/general_access.sql
 
 # Only these Python files may enter the optional worker image.
 !requirements-team.txt

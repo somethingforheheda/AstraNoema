@@ -11,6 +11,7 @@ COPY web/ ./web/
 RUN mkdir public && npm run build:engine
 COPY public/diagram-worker.js ./public/
 COPY client/ ./client/
+COPY workers/asset-worker.ts ./workers/
 RUN npm run build:team
 
 FROM rust:1.95-slim-bookworm AS server

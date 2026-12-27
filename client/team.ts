@@ -98,6 +98,11 @@ type EditRequest = {
 }
 
 class Team extends Sync {
+  async cachedFile(id: string) {
+    if (this.public || this.ended || !['member', 'admin', 'owner'].includes(this.info.user.kind)) return null
+    const module = await import('./asset-client').catch(() => null)
+    return module?.cachedFile(id) ?? null
+  }
   history = historyPage
   paintMath = paintMath
   prepareImportCopy(doc: Data) {
