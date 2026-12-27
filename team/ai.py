@@ -818,10 +818,12 @@ async def endpoint(r):
                     media_type="application/x-ndjson",
                     headers={**headers, "X-Accel-Buffering": "no"},
                 )
-            base, key = credentials(site, db, u, m)
+            base, key, existing = credentials(site, db, u, m)
             gw = Gateway(base, key, m.get("model"), getattr(site, "mock", None))
-            if cmd == "test":
-                gw.reserve = guard(site, db, u, None, "test")
+            gw.reserve = guard(
+                site, db, u, m.get("id"), cmd,
+                version=existing["updated"] if existing else None,
+            )
         else:
             result = local(site, db, u, cmd, m)
             if cmd in ("approve", "undo", "remove-saved-line"):

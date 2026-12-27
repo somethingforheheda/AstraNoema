@@ -587,6 +587,8 @@ def credentials(site, db, u, m):
     if key := m.get("id"):
         existing = db.execute("SELECT * FROM providers WHERE id=? AND user=?", (key, u.id)).fetchone()
         need(existing)
+        if m.get("version") is not None:
+            need(m["version"] == existing["updated"], "模型设置已被其他设备修改，请重新打开设置", 409)
     base = canonical(m.get("base") or (existing["base"] if existing else ""))
     secret = m.get("secret")
     if not secret:
@@ -600,7 +602,9 @@ def credentials(site, db, u, m):
             "本地示例环境只接受演示 Key",
             422,
         )
-    return base, secret
+    # Keep the key and its revision from one read. A probe may wait for a
+    # free slot and may make multiple requests (pagination or API fallback).
+    return base, secret, existing
 
 
 def reset_binding(db, user, key):
@@ -619,7 +623,7 @@ def reset_binding(db, user, key):
 
 def prefs(site, db, u, cmd, m):
     if cmd == "provider":
-        base, secret = credentials(site, db, u, m)
+        base, secret, prev = credentials(site, db, u, m)
         name = text(m.get("name"), 70)
         id = m.get("id") or uid()
         models = m.get("models") if m.get("models") is not None else []
@@ -630,11 +634,8 @@ def prefs(site, db, u, cmd, m):
             "模型列表太大",
             422,
         )
-        prev = db.execute("SELECT * FROM providers WHERE user=? AND id=?", (u.id, id)).fetchone()
         version = now()
         if prev:
-            if m.get("version") is not None:
-                need(m["version"] == prev["updated"], "模型设置已被其他设备修改，请重新打开设置", 409)
             if base != prev["base"] or site.open(prev["secret"]) != secret:
                 reset_binding(db, u.id, id)
                 version = max(version, prev["updated"] + 1)
@@ -698,13 +699,12 @@ def gateway(
     pid = m.get("provider") or default.get("provider")
     model = m.get("model") or default.get("model")
     need(pid and model, "请先在「AI 与模型」设置自己的模型", 422)
-    base, secret = credentials(site, db, u, {"id": pid})
+    base, secret, existing = credentials(site, db, u, {"id": pid})
     gw = Gateway(base, secret, text(model, 256), getattr(site, "mock", None))
     if kind in ("agent", "chat", "writing"):
         same = pid == default.get("provider") and model == default.get("model")
         effort = m.get("reasoningEffort", default.get("reasoningEffort") if same else None)
         gw.effort = reasoning_effort(gw.model, effort)
-    version = db.execute("SELECT updated FROM providers WHERE id=? AND user=?", (pid, u.id)).fetchone()[0]
     gw.reserve = guard(
         site,
         db,
@@ -715,7 +715,7 @@ def gateway(
         agent_binding=agent_binding,
         run=run,
         job=job,
-        version=version,
+        version=existing["updated"],
         attempt=attempt,
         # All write proposals carry the original permission epoch, even when
         # creating a new page without a source. Avoid calls that cannot commit.

@@ -360,7 +360,8 @@ async function runTests() {
           S.context(S.doc.pages[S.doc.home].blocks[0].id).v.peek = mode
         }, mode)
         const row = page.locator('.db-row[data-row="r_0"]')
-        await row.locator('.row-selector input').click({ force: true })
+        await row.locator('.row-name').hover()
+        await row.locator('.row-selector input').click()
         const before = await state()
         assert.deepEqual(before.selected, ['r_0'])
         await row.locator('.db-cell[data-col="title"] .row-name').click()
@@ -377,10 +378,31 @@ async function runTests() {
           assert.deepEqual(await state(), { ...before, peek: 'r_0' }, mode+' '+key)
         }
         await panel.locator('.peek-bar').dispatchEvent('pointerdown')
-        await page.keyboard.press('Escape')
+        // Exercise the exit transition in the same task, without sleeping or
+        // assuming that a particular animation duration is available on CI.
+        const duringExit = await close.evaluate(button => {
+          const { S } = window.__E2E__.stateMod
+          const send = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent('keydown', {
+            key, bubbles: true, cancelable: true,
+          }))
+          const title = S.doc.pages.r_0.title
+          send(button, 'Escape')
+          const closing = !!document.querySelector('#peek .peek-overlay.leaving')
+          if (closing) {
+            const cell = document.querySelector<HTMLElement>('#scroll .db-row[data-row="r_0"] .db-cell[data-col="title"]')!
+            cell.focus()
+            send(cell, 'Delete')
+            const bulk = document.querySelector<HTMLElement>('#scroll .bulk-bar button')!
+            bulk.focus()
+            send(bulk, 'Backspace')
+          }
+          return { closing, sameTitle: S.doc.pages.r_0.title === title }
+        })
+        assert.deepEqual(duringExit, { closing: true, sameTitle: true })
         assert.deepEqual(await state(), before, mode+' Escape')
-        await panel.waitFor({ state: 'hidden' })
-        await row.locator('.row-selector input').click({ force: true })
+        await page.locator('#peek .peek-overlay').waitFor({ state: 'detached' })
+        await row.locator('.row-name').hover()
+        await row.locator('.row-selector input').click()
         assert.deepEqual((await state()).selected, [])
       }
       return 'side and center: selection preserved, no edits, first Escape closes'
@@ -389,10 +411,13 @@ async function runTests() {
     await record('5c. A table in a peek panel can still edit its own selection', async () => {
       await loadScenario(page, baseUrl, 'nested')
       const main = page.locator('#scroll .db-row[data-row="r_0"]')
-      await main.locator('.row-selector input').click({ force: true })
+      await main.locator('.row-name').hover()
+      await main.locator('.row-selector input').click()
       await main.locator('.db-cell[data-col="title"] .row-name').click()
       const inner = page.locator('#peek .db-row[data-row="r2_0"]')
-      await inner.locator('.row-selector input').click({ force: true })
+      // Wait for the real pointer target as the panel slides into view.
+      await inner.locator('.row-name').hover()
+      await inner.locator('.row-selector input').click()
       await page.locator('#peek .bulk-bar button').first().focus()
       await page.keyboard.press('Delete')
       const result = await page.evaluate(() => {
@@ -401,6 +426,34 @@ async function runTests() {
       })
       assert.deepEqual(result, [false, true])
       return 'only the foreground record was moved to trash'
+    })
+
+    await record('5d. Leaving a cell never routes a destructive key to a sibling table', async () => {
+      await loadScenario(page, baseUrl, 'multi')
+      const main = page.locator('.db-row[data-row="r_0"]')
+      const other = page.locator('.db-row[data-row="r2_0"]')
+      await main.locator('.row-name').hover()
+      await main.locator('.row-selector input').click()
+      const state = () => page.evaluate(() => {
+        const { S } = window.__E2E__.stateMod
+        return { selected: [...(S.rows.get('bench_main_block') || [])], serial: S.editSerial,
+          background: !!S.doc.pages.r_0.trash, foreground: !!S.doc.pages.r2_0.trash }
+      })
+      const before = await state()
+      assert.deepEqual(before.selected, ['r_0'])
+      for (const key of ['Delete', 'Backspace', 'Escape']) {
+        const cell = other.locator('.db-cell[data-col="c_qty"]')
+        await cell.focus()
+        await page.keyboard.press('Escape')
+        const parent = page.locator('.database[data-block="bench_second_block"]')
+        assert.ok(await parent.evaluate(el => document.activeElement === el))
+        await page.keyboard.press(key)
+        assert.deepEqual(await state(), before, 'Escape then '+key)
+        await parent.evaluate((el: HTMLElement) => el.blur())
+        await page.keyboard.press(key)
+        assert.deepEqual(await state(), before, 'body '+key)
+      }
+      return 'background selection, records and edit count unchanged'
     })
 
     await record('6. 100,000-row extreme dataset: scroll to exact last row #100,000 (Edge 11)', async () => {

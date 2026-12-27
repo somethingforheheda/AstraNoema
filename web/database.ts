@@ -496,7 +496,10 @@ function activeTablePane(el){
 // An opening picker can leave native focus on the cell for a frame. Do not
 // send text, selection shortcuts or clipboard operations through its backdrop.
 function coveredCell(el){
-  return !activeTablePane(el)||hasPop()||isModal()&&!el?.closest?.('#dialog .modal')||!!$('.pick-layer:not(.pick-leaving)')
+  // Focus returns to the source cell as soon as closing starts. It must not
+  // receive an edit or cut until the covering panel has actually gone.
+  return !activeTablePane(el)||(!S.peekId&&!!$('#peek .peek-overlay.leaving'))||
+    hasPop()||isModal()&&!el?.closest?.('#dialog .modal')||!!$('.pick-layer:not(.pick-leaving)')
 }
 function keydown(e,ctx,p,c,el){
   if(e.isComposing||e.keyCode===229||e.target!==el||coveredCell(el))return
@@ -541,7 +544,15 @@ function keydown(e,ctx,p,c,el){
     syncSelectionDOM(ctx)
     return
   }
-  if(e.key==='Escape'){stop(e);S.cell=null;selectionFor(ctx.b.id).clear();el.blur();syncSelectionDOM(ctx);return}
+  if(e.key==='Escape'){
+    stop(e)
+    S.cell=null
+    selectionFor(ctx.b.id).clear()
+    syncSelectionDOM(ctx)
+    // Keep keyboard navigation inside this table after leaving a cell.
+    ctx.root.focus({preventScroll:true})
+    return
+  }
   if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){stop(e);ctx.open(p);return}
   if(e.key===' '&&e.shiftKey){
     stop(e)
@@ -2172,7 +2183,7 @@ export function renderDatabase(p,b,expanded=false){
   const db=S.doc.dbs[b.db]
   if(!db||db.trash||trashed(S.doc,S.doc.pages[db.page]))return div('missing-db',icon('table'),L('数据源已移至回收站','Data source removed'))
   const v=b.views.find(x=>x.id===pref.views[b.id])||b.views[0]
-  const root=h('section',{class:'database layout-'+v.layout+(expanded?' expanded':''),'data-block':b.id,'data-db':db.id})
+  const root=h('section',{class:'database layout-'+v.layout+(expanded?' expanded':''),tabindex:-1,'data-block':b.id,'data-db':db.id})
   const ctx=buildContext(p,b,v,db,root,expanded)
 
   const prior=contexts.get(b.id)
@@ -2420,11 +2431,14 @@ export function setupDB(){
     if(e.key!=='Escape'&&e.key!=='Delete'&&e.key!=='Backspace')return
     const target=e.target as Element
     if(e.defaultPrevented||e.isComposing||e.keyCode===229||coveredCell(target)||
-      target.closest?.('input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog'))return
-    const table=target.closest?.('.database')
-    const ctx=[...contexts.values()].find(c=>c.root.isConnected&&activeTablePane(c.root)&&
-      (!table||c.root===table)&&S.rows.get(c.b.id)?.size)
-    if(!ctx)return
+      target.closest?.('textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog')||
+      (target.matches?.('input')&&!target.matches('.row-selector input')))return
+    // There may be a valid selection in every inline database. A key sent to
+    // the body or an unrelated toolbar never authorizes acting on any of them.
+    const table=target.closest?.<HTMLElement>('.database')
+    if(!table?.isConnected)return
+    const ctx=contexts.get(table.dataset.block)
+    if(!ctx||ctx.root!==table||!S.rows.get(ctx.b.id)?.size)return
     if(e.key==='Escape'){stop(e);selected(ctx).clear();updateSelected(ctx)}
     if(e.key==='Delete'||e.key==='Backspace'){stop(e);removeRows(ctx,selectedRows(ctx))}
   })

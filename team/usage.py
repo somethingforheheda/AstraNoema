@@ -1,4 +1,4 @@
-"""Reserve one unit immediately before an authenticated model request can leave."""
+"""Recheck access before each request and count calls that run a model."""
 
 from . import shared_agents
 from .access import DAY, Scope, account
@@ -81,6 +81,9 @@ def guard(
                     "SELECT updated FROM providers WHERE id=? AND user=?", (provider, actor.id)
                 ).fetchone()
                 need(record and record[0] == version, "模型配置已改变，请重新确认", 409)
+            if category == "models":
+                # Listing models uses the credential but never consumes a generation.
+                return
             row = data.execute("SELECT data FROM ai_prefs WHERE user=?", (actor.id,)).fetchone()
             prefs = load(row[0]) if row else {}
             if edit_plan:

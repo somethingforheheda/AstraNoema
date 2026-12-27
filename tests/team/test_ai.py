@@ -14,6 +14,79 @@ def model_requests(site):
     return [call[3] for call in site.mock.calls]
 
 
+@pytest.mark.parametrize("action", ["models", "test"])
+@pytest.mark.parametrize("change", ["delete", "rotate", "endpoint"])
+def test_provider_probe_rechecks_saved_config_after_wait(models, action, change):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    _, caller, site, provider = models
+    settings = request(caller, "settings")
+    version = settings["providers"][0]["updated"]
+
+    @asynccontextmanager
+    async def wait_for_slot():
+        if change == "delete":
+            await asyncio.to_thread(request, caller, "delete-provider", id=provider)
+        else:
+            params = {"base": "https://new.example/v1"} if change == "endpoint" else {}
+            await asyncio.to_thread(request, caller, "provider", id=provider, name="changed", secret="demo-research", **params)
+        yield
+
+    site.model_slots = wait_for_slot()
+    result = caller.post("/api/ai", json={"action": action, "id": provider, "version": version, "model": "quill"})
+    assert not site.mock.calls, "saved provider was used after revocation"
+    assert result.status_code == 409
+    assert request(caller, "settings")["usage"] == settings["usage"]
+
+
+@pytest.mark.parametrize("action", ["models", "test"])
+def test_provider_probe_checks_every_request_including_pages_and_fallback(models, action):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    import httpcore
+
+    _, caller, site, provider = models
+    calls = []
+
+    @asynccontextmanager
+    async def revoke_after_send(method, url, headers, body):
+        calls.append((method, url))
+        try:
+            if action == "models":
+                yield httpcore.Response(200, content=b'{"data":[{"id":"first"}],"has_more":true}')
+            else:
+                yield httpcore.Response(404)
+        finally:
+            if len(calls) == 1:
+                await asyncio.to_thread(request, caller, "delete-provider", id=provider)
+
+    site.mock = revoke_after_send
+    request(caller, action, 409, id=provider, model="quill")
+    assert len(calls) == 1
+    assert request(caller, "settings")["usage"] == (1 if action == "test" else 0)
+
+
+def test_provider_probe_rejects_stale_form_and_lists_models_without_charging(models):
+    _, caller, _, provider = models
+    old = request(caller, "settings")["providers"][0]["updated"]
+    saved = request(caller, "provider", id=provider, version=old, name="rotated", secret="demo-research")
+    current = saved["providers"][0]["updated"]
+    assert current > old
+    for action in ("models", "test"):
+        request(caller, action, 409, id=provider, version=old, model="atlas")
+    assert request(caller, "settings")["usage"] == 0
+    request(caller, "prefs", defaults={"dailyLimit": 1})
+    request(caller, "test", id=provider, version=current, model="atlas")
+    request(caller, "test", 429, id=provider, version=current, model="atlas")
+    assert request(caller, "models", id=provider, version=current)["models"] == ["atlas", "atlas-pro"]
+    assert request(caller, "models", base="https://provider.example/v1", secret="demo-pages")["models"] == [
+        "head", "tail"
+    ]
+    assert request(caller, "settings")["usage"] == 1
+
+
 def test_model_visibility(models):
     app, c, site, pid = models
     assert request(c, "models", id=pid)["models"] == ["quill", "quill-audio", "quill-plus"]

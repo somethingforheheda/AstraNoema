@@ -531,7 +531,7 @@ function activeTablePane(el) {
   return !!S.peekId === !!el?.closest?.("#peek");
 }
 function coveredCell(el) {
-  return !activeTablePane(el) || hasPop() || isModal() && !el?.closest?.("#dialog .modal") || !!$(".pick-layer:not(.pick-leaving)");
+  return !activeTablePane(el) || !S.peekId && !!$("#peek .peek-overlay.leaving") || hasPop() || isModal() && !el?.closest?.("#dialog .modal") || !!$(".pick-layer:not(.pick-leaving)");
 }
 function keydown(e, ctx, p, c, el) {
   if (e.isComposing || e.keyCode === 229 || e.target !== el || coveredCell(el)) return;
@@ -586,8 +586,8 @@ function keydown(e, ctx, p, c, el) {
     stop(e);
     S.cell = null;
     selectionFor(ctx.b.id).clear();
-    el.blur();
     syncSelectionDOM(ctx);
+    ctx.root.focus({ preventScroll: true });
     return;
   }
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -2250,7 +2250,7 @@ function renderDatabase(p, b, expanded = false) {
   const db = S.doc.dbs[b.db];
   if (!db || db.trash || trashed(S.doc, S.doc.pages[db.page])) return div("missing-db", icon("table"), L("\u6570\u636E\u6E90\u5DF2\u79FB\u81F3\u56DE\u6536\u7AD9", "Data source removed"));
   const v = b.views.find((x) => x.id === pref.views[b.id]) || b.views[0];
-  const root = h("section", { class: "database layout-" + v.layout + (expanded ? " expanded" : ""), "data-block": b.id, "data-db": db.id });
+  const root = h("section", { class: "database layout-" + v.layout + (expanded ? " expanded" : ""), tabindex: -1, "data-block": b.id, "data-db": db.id });
   const ctx = buildContext(p, b, v, db, root, expanded);
   const prior = contexts.get(b.id);
   if (prior && prior.expanded !== expanded && prior.root.closest("#scroll") && prior.root.isConnected && v.layout === "table" && ["p", "b", "v", "db", "revision", "serial", "access", "locked", "configLocked"].every((k) => prior[k] === ctx[k]) && !prior.root.querySelector("video,audio,iframe,.db-cell:focus-within")) {
@@ -2512,10 +2512,11 @@ function setupDB() {
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" && e.key !== "Delete" && e.key !== "Backspace") return;
     const target = e.target;
-    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || coveredCell(target) || target.closest?.("input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog")) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || coveredCell(target) || target.closest?.("textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog") || target.matches?.("input") && !target.matches(".row-selector input")) return;
     const table = target.closest?.(".database");
-    const ctx = [...contexts.values()].find((c) => c.root.isConnected && activeTablePane(c.root) && (!table || c.root === table) && S.rows.get(c.b.id)?.size);
-    if (!ctx) return;
+    if (!table?.isConnected) return;
+    const ctx = contexts.get(table.dataset.block);
+    if (!ctx || ctx.root !== table || !S.rows.get(ctx.b.id)?.size) return;
     if (e.key === "Escape") {
       stop(e);
       selected(ctx).clear();

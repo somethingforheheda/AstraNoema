@@ -193,6 +193,7 @@ if __name__ == "__main__":
             "tests/team/rust_wire.py",
             "tests/team/test_proposal_contract.py",
             "tests/team/test_agent_handoff.py",
+            "tests/team/test_ai.py::test_provider_probe_rejects_stale_form_and_lists_models_without_charging",
             "tests/team/test_ai.py::test_legacy_undo_uses_saved_version_when_chat_gone",
             "tests/team/test_workspace_usage.py::test_legacy_secondary_commit_quarantine_and_post_quarantine_fire",
             "tests/team/test_workspace_usage.py::test_worker_receipts_authorizer_guard_and_bg_work",
