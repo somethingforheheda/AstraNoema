@@ -1,22 +1,38 @@
 // Auto-generated from web/transfer.ts by ops/web-build.ts. Do not edit directly.
 import {S, title, change, replaceWorkspace, exportAll, flush, pageURL} from './state.js'
-import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages} from './model.js'
+import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
 import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptText, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
 import {uniqueName, typeName} from './properties.js'
 import {readZip, writeZip, directoryFiles} from './archive.js'
 import {prepareMigration, saveMigration, exportEntries, parseCSVTable, inferCSVColumnType, parseCSVCellValue, formatSafeCSV} from './migration.js'
+import {isRecord, isBlob, stopAborted, collectAssetKeys, TransferError} from './backup.js'
+import {DEFAULT_TEXT_MAX, validateBackupPlan, classifyTransferError, preflightArchiveSources, sanitizeImportedDoc, isAssetKey, createValidatedUploadStore, readExportAsset, validateImportFile, readUtf8Text} from './transfer-checks.js'
+const pathPrefix = () => {
+  const v = globalThis.boundlessPath;
+  return typeof v === "string" ? v : "";
+};
+function reportTransferError(err) {
+  const info = classifyTransferError(err);
+  if (!info.abort) fail(Error(info.message));
+  return info;
+}
+const warningNotes = (warnings) => warnings.length ? [...warnings.slice(0, 4).map((m) => note("\u26A0 " + m)), ...warnings.length > 4 ? [note(L("\u53E6\u6709 " + (warnings.length - 4) + " \u9879\u964D\u7EA7\u63D0\u793A\u3002", warnings.length - 4 + " more warnings."))] : []] : [];
 function safeFilename(name, fallback = "Untitled") {
-  const raw = String(name || "");
+  const safeFb = String(fallback || "Untitled").replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "") || "Untitled";
+  const raw = typeof name === "string" ? name : "";
   const m = raw.match(/^(.*?)(\.[a-zA-Z0-9]{1,12})$/);
   const stem = m ? m[1] : raw, ext = m ? m[2] : "";
-  const clean = stem.replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "");
-  return (clean || fallback).slice(0, Math.max(1, 120 - ext.length)) + ext;
+  const clean = stem.replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "");
+  return (clean || safeFb).slice(0, Math.max(1, 120 - ext.length)) + ext;
 }
 function parseImportedNote(text, filename = "") {
+  if (text != null && typeof text !== "string") throw new TransferError("corrupt-source", L("\u7B14\u8BB0\u5185\u5BB9\u5FC5\u987B\u662F\u6587\u672C", "Note content must be text"));
   const clean = String(text ?? "").replace(/^\uFEFF/, "");
+  if (clean.includes("\0")) throw new TransferError("corrupt-source", L("\u7B14\u8BB0\u6587\u4EF6\u5305\u542B\u4E8C\u8FDB\u5236\u63A7\u5236\u5B57\u7B26\uFF0C\u65E0\u6CD5\u5BFC\u5165", "Note contains binary null bytes"));
+  const safeName = typeof filename === "string" ? filename.replaceAll("\\", "/").split("/").pop()?.replace(/[\u0000-\u001f\u007f]+/g, "").replace(/\.[^.]+$/, "").replace(/^[.\s]+|[.\s]+$/g, "") || "" : "";
   const head = clean.match(/^# ([^\r\n]+)(?:\r?\n|$)/);
-  const title2 = head?.[1]?.trim() || filename.replace(/\.[^.]+$/, "") || "Untitled";
+  const title2 = head?.[1]?.trim() || safeName || "Untitled";
   const body = head ? clean.slice(head[0].length).trimStart() : clean;
   return { title: title2, body };
 }
@@ -67,10 +83,10 @@ function mdTable(rows) {
   return [line2(rows[0]), line2(rows[0].map(() => "---")), ...rows.slice(1).map(line2)].join("\n");
 }
 function exportCell(doc, p, c) {
-  if (c.type === "check" && p.props[c.id] == null) return "";
+  if (c.type === "check" && p.props?.[c.id] == null) return "";
   if (c?.type === "relation") {
     const ids = p.props?.[c.id];
-    return Array.isArray(ids) ? ids.map((id) => doc.pages[id]).filter((x) => x && !trashed(doc, x)).map((x) => x.title || "").join(", ") : "";
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === "string").map((id) => doc.pages?.[id]).filter((x) => Boolean(x && !trashed(doc, x))).map((x) => x.title || "").join(", ") : "";
   }
   return display(doc, p, c);
 }
@@ -86,8 +102,9 @@ function liveContext(ctx) {
   return { ...ctx, db, p, b, v, cols: visibleCols(db, v), rows: query(S.doc, db, v, ctx?.search || "") };
 }
 function contextFor(b) {
-  const db = S.doc.dbs[b.db], v = b.views[0];
-  return { db, v, b, cols: visibleCols(db, v), rows: query(S.doc, db, v) };
+  if (!S.doc || !b.db) return null;
+  const db = S.doc.dbs[b.db], v = b.views?.[0];
+  return db && v ? { db, v, b, cols: visibleCols(db, v), rows: query(S.doc, db, v) } : null;
 }
 function toMarkdown(p, options = {}) {
   const out = ["# " + title(p)];
@@ -139,7 +156,10 @@ function toMarkdown(p, options = {}) {
       case "audio":
       case "file": {
         const m = b.media;
-        if (m) raw = (b.type === "image" ? "!" : "") + "[" + (b.caption || m.name) + "](" + (options.media ? options.media(m) : m.url || (S.store.private ? location.origin + (globalThis.boundlessPath || "") + "/api/assets/" + m.asset : "attachment:" + m.asset)) + ")";
+        if (m) {
+          const href = options.media ? options.media(m) : m.url || (m.asset ? S.store?.private ? location.origin + pathPrefix() + "/api/assets/" + m.asset : "attachment:" + m.asset : "");
+          if (href) raw = (b.type === "image" ? "!" : "") + "[" + (b.caption || m.name || b.type) + "](" + href + ")";
+        }
         break;
       }
       case "database": {
@@ -149,8 +169,8 @@ function toMarkdown(p, options = {}) {
           const href = options.database(db);
           raw = href ? "[" + (db.title || "Database") + "](" + href + ")" : "";
         } else {
-          const ctx = S.context(b.id) || contextFor(b);
-          raw = "## " + ctx.db.title + "\n\n" + mdTable(matrix(ctx));
+          const ctx = S.context?.(b.id) || contextFor(b);
+          if (ctx) raw = "## " + ctx.db.title + "\n\n" + mdTable(matrix(ctx));
         }
         break;
       }
@@ -196,7 +216,7 @@ function htmlTable(rows, rawHTML = false) {
 function mediaHref(m) {
   if (!m) return "";
   if (m.url) return safeURL(m.url) || m.url;
-  if (m.asset && S.store?.private) return location.origin + (globalThis.boundlessPath || "") + "/api/assets/" + m.asset;
+  if (m.asset && isAssetKey(m.asset) && S.store?.private) return location.origin + pathPrefix() + "/api/assets/" + m.asset;
   return "";
 }
 function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set()) {
@@ -390,7 +410,7 @@ function exportMenu(p) {
     } else if (fmt === "zip") {
       void exportReadable();
     } else if (fmt === "ink") {
-      void exportAll().catch(fail);
+      void exportAll().catch(reportTransferError);
     }
   };
   modal([
@@ -405,25 +425,34 @@ async function importBackup(file) {
       current();
       if (hasFiles && team && !team.info.upload) throw Error("\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
       if (!team && (original !== S.doc || rev !== S.rev || serial !== S.editSerial)) throw changed();
-      if (S.status !== "saved" || S.disconnected || S.uploads > (transferring ? 1 : 0))
+      if (S.status !== "saved" || S.disconnected || (S.uploads || 0) > (transferring ? 1 : 0))
         throw Error(L("\u8BF7\u7B49\u5F85\u5F53\u524D\u4FEE\u6539\u548C\u9644\u4EF6\u4FDD\u5B58\u5B8C\u6BD5\u3002", "Wait for pending changes and uploads to finish."));
     };
     const store = S.store, team = S.team, actor = team?.info.user.id, workspaceId = team?.info.workspace?.id;
     const changed = () => Error(L("\u5DE5\u4F5C\u533A\u6216\u5185\u5BB9\u5DF2\u66F4\u6539\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5907\u4EFD\u3002", "The workspace or its contents changed. Select the backup again."));
     const current = () => {
-      if (S.store !== store || S.team !== team || team?.ended || actor !== team?.info.user.id || workspaceId !== team?.info.workspace?.id) throw changed();
+      if (S.store !== store || S.team !== team || team?.ended || team?.paused || actor !== team?.info.user.id || workspaceId !== team?.info.workspace?.id) throw changed();
       if (team && (team.public || !team.info.canCreate)) throw Error("\u9700\u8981\u6210\u5458\u6743\u9650\u624D\u80FD\u5BFC\u5165\u5DE5\u4F5C\u533A");
     };
     current();
+    const validFile = validateImportFile(file, "ink");
     await flush();
     current();
     const original = S.doc, rev = S.rev, serial = S.editSerial;
     let hasFiles = false;
     check();
-    const plan = await store.prepareBackup(file);
+    const plan = validateBackupPlan(await store.prepareBackup(validFile, void 0, L));
     hasFiles = !!plan.files.length;
     check();
     if ($("#dialog .modal")) return;
+    const sanitized = sanitizeImportedDoc(plan.doc, { mode: "backup", inPlace: true, availableAssets: new Set(plan.files.map((e) => e.key)) });
+    plan.doc = sanitized.doc;
+    if (plan.files.length && (sanitized.stats.missingAttachments || sanitized.stats.invalidCovers || sanitized.stats.invalidFileEntries)) {
+      const live = collectAssetKeys(plan.doc);
+      plan.files = plan.files.filter((e) => live.has(e.key));
+      plan.mediaBytes = plan.files.reduce((n, e) => n + e.file.size, 0);
+      hasFiles = !!plan.files.length;
+    }
     const copy = team?.prepareImportCopy(plan.doc);
     if (copy) plan.doc = copy.doc;
     const docs = Object.values(plan.doc.pages);
@@ -438,12 +467,22 @@ async function importBackup(file) {
       check();
       const write = async (signal, update) => {
         const guard = () => check(true);
+        const checkRev = async () => {
+          const cur = await store.revision(signal);
+          if (typeof cur !== "number" || !Number.isSafeInteger(cur)) throw new TransferError("invalid-response", L("\u5DE5\u4F5C\u533A\u7248\u672C\u53F7\u54CD\u5E94\u65E0\u6548", "Invalid revision response"));
+          if (cur !== rev) throw changed();
+        };
         guard();
-        if (!team && await store.revision(signal) !== rev) throw changed();
-        const doc2 = await store.saveBackup(plan, update, signal, guard);
-        if (!team && plan.files.length && await store.revision(signal) !== rev) throw changed();
-        if (signal.aborted) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
-        return doc2;
+        if (!team) await checkRev();
+        const savedDoc = await store.saveBackup(plan, update, signal, guard);
+        if (!isRecord(savedDoc)) throw new TransferError("invalid-response", L("\u4FDD\u5B58\u5907\u4EFD\u8FD4\u56DE\u6570\u636E\u65E0\u6548", "Invalid backup save response"));
+        validateDoc(savedDoc);
+        if (plan.files.length) {
+          for (const k of collectAssetKeys(savedDoc)) if (!isAssetKey(k)) throw new TransferError("invalid-response", L("\u9644\u4EF6\u4E0A\u4F20\u540E\u8FD4\u56DE\u4E86\u65E0\u6548\u7684\u9644\u4EF6 ID", "Invalid attachment ID after upload"));
+        }
+        if (!team && plan.files.length) await checkRev();
+        stopAborted(signal);
+        return savedDoc;
       };
       const doc = await transferTask(L("\u6B63\u5728\u5BFC\u5165\u5907\u4EFD", "Importing backup"), write);
       check();
@@ -451,33 +490,37 @@ async function importBackup(file) {
       replaceWorkspace(doc, L("\u5BFC\u5165\u5907\u4EFD", "Imported backup"));
       const restored = S.doc;
       await flush();
-      if (S.store !== store || restored === original || S.doc !== restored || S.status !== "saved" || S.rev <= rev)
+      if (!restored || S.store !== store || restored === original || S.doc !== restored || S.status !== "saved" || S.rev <= rev)
         throw Error(L("\u672A\u786E\u8BA4\u5907\u4EFD\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001\u3002", "Could not confirm the restore. Check the save status."));
-      const target = restored.pages[doc.home] || pages(restored, false)[0];
+      const target = (doc.home ? restored.pages[doc.home] : void 0) || pages(restored, false)[0];
       if (target) S.navigate(target);
+      if (sanitized.warnings.length) toast(L("\u5907\u4EFD\u5DF2\u5BFC\u5165\uFF08\u5DF2\u81EA\u52A8\u6E05\u7406 " + sanitized.warnings.length + " \u9879\u5F02\u5E38\u5F15\u7528\uFF09", "Backup imported with " + sanitized.warnings.length + " warnings."));
     };
     const submit = btn(null, team ? "\u5BFC\u5165\u526F\u672C" : L("\u66FF\u6362", "Replace"), () => {
       if ($("#dialog .modal") !== dialog || submit.disabled) return;
       submit.disabled = true;
       closeModal();
-      void restore().catch(fail);
+      void restore().catch(reportTransferError);
     }, team ? "btn primary" : "btn danger-fill");
     const dialog = modal([
       modalHead(heading),
       div(
         "modal-body stack",
         div("", summary),
+        ...warningNotes(sanitized.warnings),
         note(team ? "\u539F\u6709\u7B14\u8BB0\u4FDD\u6301\u4E0D\u53D8\u3002\u4EBA\u5458\u548C\u5171\u4EAB\u6743\u9650\u9700\u5728\u5BFC\u5165\u540E\u91CD\u65B0\u6307\u5B9A\u3002" : L("\u5F53\u524D\u5185\u5BB9\u4F1A\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u5386\u53F2\u7248\u672C\u4E2D\u3002\u4E5F\u53EF\u4EE5\u5148\u4E0B\u8F7D\u4E00\u4EFD\u5907\u4EFD\u3002", "The current workspace is kept in version history. You may also download it first.")),
         plan.files.length ? note(L("\u786E\u8BA4\u540E\u5F00\u59CB\u5199\u5165\u9644\u4EF6\u3002\u4E2D\u9014\u53D6\u6D88\u4F1A\u4FDD\u7559\u5DF2\u5199\u5165\u7684\u9644\u4EF6\u3002", "Files are written after confirmation. Cancelling keeps files already saved.")) : null,
-        !team ? btn("download", L("\u4E0B\u8F7D\u5F53\u524D\u5907\u4EFD", "Download current backup"), () => exportAll().catch(fail), "btn border") : null
+        !team ? btn("download", L("\u4E0B\u8F7D\u5F53\u524D\u5907\u4EFD", "Download current backup"), () => exportAll().catch(reportTransferError), "btn border") : null
       ),
       div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), submit)
     ], { width: 430, title: heading, focus: false });
   } catch (e) {
-    fail(e);
+    reportTransferError(e);
   }
 }
 function parseCSV(text, file) {
+  if (typeof text !== "string") throw new TransferError("corrupt-source", L("CSV \u5185\u5BB9\u5FC5\u987B\u662F\u6587\u672C", "CSV content must be text"));
+  if (text.includes("\0")) throw new TransferError("corrupt-source", L("CSV \u6587\u4EF6\u5305\u542B\u4E8C\u8FDB\u5236\u63A7\u5236\u5B57\u7B26\uFF0C\u65E0\u6CD5\u5BFC\u5165", "CSV contains binary null bytes"));
   const parsed = parseCSVTable(text, file?.name || "", L("\u5217 ", "Column "), L("\u8868\u683C\u4E3A\u7A7A", "Empty table"));
   return { top: parsed.top, rows: parsed.rows.filter((r) => r.some((v) => String(v || "").trim())) };
 }
@@ -497,12 +540,12 @@ function csvWritable(db, c) {
   return !!c && !readOnly.includes(c.type) && !["relation", "file"].includes(c.type) && !S.team?.info.readOnly[db.id]?.includes(c.id);
 }
 function csvTarget(ctx) {
-  const { team, store, pageId, peekId, doc } = S, user = team?.info.user.id, workspace2 = team?.info.workspace?.id;
-  const source = ctx && doc.pages[ctx.db.page];
+  const { team, store, pageId, peekId, doc } = S, user = team?.info.user.id, workspace = team?.info.workspace?.id;
+  const source = ctx && doc?.pages[ctx.db.page];
   return () => {
-    if (S.team !== team || S.store !== store || S.doc !== doc || team?.ended || team?.paused || team?.public || team?.info.user.id !== user || team?.info.workspace?.id !== workspace2) return false;
+    if (S.team !== team || S.store !== store || S.doc !== doc || team?.ended || team?.paused || team?.public || team?.info.user.id !== user || team?.info.workspace?.id !== workspace) return false;
     if (!ctx) return !team || team.info.canCreate;
-    return S.pageId === pageId && S.peekId === peekId && source === doc.pages[ctx.db.page] && canMergeCSV(ctx);
+    return S.pageId === pageId && S.peekId === peekId && source === doc?.pages[ctx.db.page] && canMergeCSV(ctx);
   };
 }
 function csvDialog(file, text, ctx, current) {
@@ -600,15 +643,16 @@ async function chooseCSV(ctx) {
   const [file] = await pickFiles(".csv,.tsv");
   if (!file) return;
   try {
-    csvDialog(file, await file.text(), ctx, current);
+    const maxBytes = Number(S.store?.config?.maxDocument) || DEFAULT_TEXT_MAX;
+    csvDialog(file, await readUtf8Text(validateImportFile(file, "csv", { maxBytes }), file.name, maxBytes), ctx, current);
   } catch (e) {
-    fail(e);
+    reportTransferError(e);
   }
 }
 function importTarget() {
-  const team = S.team, store = S.store, actor = team?.info.user.id, workspace2 = team?.info.workspace?.id;
+  const team = S.team, store = S.store, actor = team?.info.user.id, workspace = team?.info.workspace?.id;
   const check = () => {
-    if (store !== S.store || team !== S.team || team?.ended || team?.info.user.id !== actor || team?.info.workspace?.id !== workspace2)
+    if (store !== S.store || team !== S.team || team?.ended || team?.paused || team?.info.user.id !== actor || team?.info.workspace?.id !== workspace)
       throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
     if (team?.public) throw Error(L("\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u65B0\u5EFA\u9875\u9762\u6743\u9650", "You do not have permission to create pages"));
     if (S.team && !S.team.canNew(null)) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
@@ -618,8 +662,16 @@ function importTarget() {
 }
 async function filesToNotes(files) {
   const check = importTarget();
-  const notes = await Promise.all(files.map(async (file) => {
-    const parsed = parseImportedNote(await file.text(), file.name);
+  if (!Array.isArray(files) || !files.length) return;
+  const maxDoc = Number(S.store?.config?.maxDocument) || 0, maxSingle = maxDoc || DEFAULT_TEXT_MAX;
+  let totalBytes = 0;
+  const validated = files.map((file) => {
+    const v = validateImportFile(file, "md", { maxBytes: maxSingle });
+    if (maxDoc && (totalBytes += v.size) > maxDoc) throw new TransferError("limit", L("\u6240\u9009\u6587\u4EF6\u603B\u5927\u5C0F\u8D85\u8FC7\u5DE5\u4F5C\u533A\u5BB9\u91CF\u9650\u5236", "Selected files exceed workspace size limit"));
+    return v;
+  });
+  const notes = await Promise.all(validated.map(async (file) => {
+    const parsed = parseImportedNote(await readUtf8Text(file, file.name || "", maxSingle), file.name || "");
     const p = newPage(parsed.title, null, { full: !!pref.defaultFull, small: !!pref.defaultSmall });
     p.blocks = parseMarkdown(parsed.body);
     if (!p.blocks.length) p.blocks = [block()];
@@ -627,6 +679,7 @@ async function filesToNotes(files) {
   }));
   if (!notes.length) return;
   check();
+  if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
   change(L("\u5BFC\u5165\u7B14\u8BB0", "Import notes"), () => {
     for (const p of notes) S.doc.pages[p.id] = p;
     if (!S.doc.home) S.doc.home = notes[0].id;
@@ -656,22 +709,25 @@ async function transferTask(caption, run) {
     current.textContent = name;
   };
   S.uploads = (S.uploads || 0) + 1;
-  window.addEventListener("bl:end", abort);
+  if (typeof window !== "undefined") window.addEventListener("bl:end", abort);
   try {
     const result = await run(controller.signal, update);
-    if (controller.signal.aborted) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
+    stopAborted(controller.signal);
     return result;
+  } catch (err) {
+    stopAborted(controller.signal);
+    throw err;
   } finally {
     active = false;
-    window.removeEventListener("bl:end", abort);
-    S.uploads--;
+    if (typeof window !== "undefined") window.removeEventListener("bl:end", abort);
+    S.uploads = Math.max(0, (S.uploads || 1) - 1);
     if ($("#dialog .modal") === dlg) closeModal();
   }
 }
 async function exportReadable() {
   try {
     const doc = clone(S.doc);
-    const entries = exportEntries(doc, pages(doc), toMarkdown, display, delimited, (id, signal) => S.store.blob(id, signal));
+    const entries = exportEntries(doc, pages(doc), toMarkdown, display, delimited, (id, signal) => readExportAsset(S.store, id, signal));
     if (!entries.length) return toast(L("\u6CA1\u6709\u53EF\u5BFC\u51FA\u7684\u9875\u9762", "No pages to export"));
     const zip = await transferTask(
       L("\u6B63\u5728\u6253\u5305 Markdown \u548C\u9644\u4EF6", "Exporting Markdown & attachments"),
@@ -680,39 +736,61 @@ async function exportReadable() {
     download(zip, safeFilename(workspaceName(doc) + "-" + (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) + ".zip", "workspace.zip"));
     toast(L("\u5DF2\u6253\u5305 ", "Packed ") + entries.length + L(" \u4E2A\u6587\u4EF6", " files"));
   } catch (e) {
-    fail(e);
+    reportTransferError(e);
   }
 }
 async function importExported(folder = false, presetFiles = null) {
   closeModal();
   try {
     const check = importTarget();
-    const chosen = presetFiles || await pickFiles(folder ? "" : ".zip", folder, folder);
-    if (!chosen.length) return;
+    const chosen = presetFiles ?? await pickFiles(folder ? "" : ".zip", folder, folder);
+    if (!Array.isArray(chosen) || !chosen.length) return;
     check();
-    const label2 = folder ? chosen[0].webkitRelativePath.split("/")[0] : chosen[0].name.replace(/\.zip$/i, "");
-    const plan = await transferTask(L("\u6B63\u5728\u8BFB\u53D6\u7B14\u8BB0\u548C\u8868\u683C", "Reading notes and tables"), async (signal, update) => {
-      const src = folder ? directoryFiles(chosen) : await readZip(chosen[0]);
-      return prepareMigration(src, label2, parseMarkdown, signal, (i, total, name2) => update(i - 1, total, name2, 1));
+    if (!folder) validateImportFile(chosen[0], "zip");
+    else if (!chosen.every((f) => isBlob(f))) throw new TransferError("corrupt-source", L("\u6587\u4EF6\u5939\u5305\u542B\u65E0\u6548\u6587\u4EF6\u9879", "Folder contains an invalid file"));
+    const rawLabel = folder ? String(chosen[0].webkitRelativePath || chosen[0].name || "").split("/")[0] : String(chosen[0].name || "").replace(/\.zip$/i, "");
+    const label2 = safeFilename(rawLabel, L("\u5BFC\u5165\u7684\u7B14\u8BB0", "Imported notes"));
+    const { plan, warnings } = await transferTask(L("\u6B63\u5728\u8BFB\u53D6\u7B14\u8BB0\u548C\u8868\u683C", "Reading notes and tables"), async (signal, update) => {
+      const rawSrc = folder ? directoryFiles(chosen) : await readZip(chosen[0], signal);
+      const pre = await preflightArchiveSources(rawSrc, signal);
+      const p = await prepareMigration(pre.sources, label2, parseMarkdown, signal, (i, total, name2) => update(i - 1, total, name2, 1));
+      const san = sanitizeImportedDoc(p.doc, { mode: "migration", pendingMedia: new Set(p.media.map((m) => m.media)), inPlace: true });
+      return { plan: p, warnings: [...pre.warnings, ...san.warnings] };
     });
     check();
     const name = input(plan.root.title, L("\u5BFC\u5165\u9875\u9762\u540D\u79F0", "Import page title"));
-    const max = S.store.config.maxDocument;
+    const max = S.store?.config?.maxDocument;
     if (max && new Blob([JSON.stringify(S.doc), JSON.stringify(plan.doc)]).size > max - 1024) {
-      throw Error(L("\u6587\u5B57\u548C\u8868\u683C\u8D85\u8FC7\u5F53\u524D\u5DE5\u4F5C\u533A\u5BB9\u91CF\uFF0C\u8BF7\u62C6\u6210\u51E0\u6B21\u5BFC\u5165\u6216\u8C03\u6574\u5143\u6570\u636E\u4E0A\u9650\u3002", "The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection."));
+      throw new TransferError("limit", L("\u6587\u5B57\u548C\u8868\u683C\u8D85\u8FC7\u5F53\u524D\u5DE5\u4F5C\u533A\u5BB9\u91CF\uFF0C\u8BF7\u62C6\u6210\u51E0\u6B21\u5BFC\u5165\u6216\u8C03\u6574\u5143\u6570\u636E\u4E0A\u9650\u3002", "The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection."));
     }
     const save = async () => {
       if ($("#dialog .modal") !== dialog) return;
       closeModal();
       try {
         check();
+        if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
         plan.root.title = name.value.trim() || plan.root.title;
-        if (plan.media.length) await transferTask(
-          L("\u5BFC\u5165\u5F15\u7528\u7684\u9644\u4EF6", "Importing referenced files"),
-          (signal, update) => saveMigration(plan, S.store, signal, update)
-        );
+        if (plan.media.length) {
+          if (S.team && !S.team.info.upload) throw new TransferError("permission", "\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
+          const baseStore = S.store;
+          if (!baseStore || typeof baseStore.upload !== "function") throw new TransferError("unknown", L("\u5F53\u524D\u5B58\u50A8\u672A\u63D0\u4F9B\u9644\u4EF6\u4E0A\u4F20\u80FD\u529B", "Storage does not support uploads"));
+          const uploadStore = createValidatedUploadStore({
+            upload: (file, progress, signal) => {
+              check();
+              if (S.team && !S.team.info.upload) throw new TransferError("permission", "\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
+              if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
+              return baseStore.upload(file, progress, signal);
+            }
+          });
+          await transferTask(
+            L("\u5BFC\u5165\u5F15\u7528\u7684\u9644\u4EF6", "Importing referenced files"),
+            (signal, update) => saveMigration(plan, uploadStore, signal, update)
+          );
+          for (const m of plan.media) if (!isAssetKey(m.media.asset)) throw new TransferError("invalid-response", L("\u9644\u4EF6\u4E0A\u4F20\u672A\u8FD4\u56DE\u6709\u6548\u7684\u9644\u4EF6 ID\uFF0C\u5DF2\u53D6\u6D88\u5199\u5165", "Upload missing valid asset ID"));
+        }
         check();
-        if (S.status === "conflict") throw Error(L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
+        if (plan.media.length && S.team && !S.team.info.upload) throw new TransferError("permission", "\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
+        if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
         change(L("\u5BFC\u5165\u5DE5\u4F5C\u533A", "Import pages"), () => {
           Object.assign(S.doc.pages, plan.doc.pages);
           Object.assign(S.doc.dbs, plan.doc.dbs);
@@ -723,9 +801,9 @@ async function importExported(folder = false, presetFiles = null) {
         check();
         if (S.status !== "saved" || !S.base?.pages[plan.root.id])
           throw Error(L("\u5C1A\u672A\u786E\u8BA4\u5BFC\u5165\uFF0C\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001", "Import not confirmed. Check your sync status."));
-        toast(L("\u5DF2\u6DFB\u52A0\u5230\u65B0\u9875\u9762\uFF0C\u53EF\u64A4\u9500\u672C\u6B21\u5BFC\u5165", "Added as a new page. You can undo this import."));
+        toast(warnings.length ? L("\u5DF2\u6DFB\u52A0\u5230\u65B0\u9875\u9762\uFF08\u542B " + warnings.length + " \u9879\u964D\u7EA7\u63D0\u793A\uFF0C\u53EF\u64A4\u9500\u672C\u6B21\u5BFC\u5165\uFF09", "Added with " + warnings.length + " warnings.") : L("\u5DF2\u6DFB\u52A0\u5230\u65B0\u9875\u9762\uFF0C\u53EF\u64A4\u9500\u672C\u6B21\u5BFC\u5165", "Added as a new page. You can undo this import."));
       } catch (e) {
-        fail(e);
+        reportTransferError(e);
       }
     };
     const rows = [
@@ -743,17 +821,19 @@ async function importExported(folder = false, presetFiles = null) {
         rows.map(([key, n]) => div("row", span("", key), grow(), span("meta", n))),
         plan.root.columnLayout ? note(L("\u5DF2\u8BFB\u53D6\u5206\u680F\u5E03\u5C40\u3001\u9875\u9762\u56FE\u6807\u548C\u6570\u636E\u5E93\u89C6\u56FE\u3002", "Column layout, icons and database views loaded.")) : plan.notes > 1 ? note(L("\u6309\u76EE\u5F55\u8FD8\u539F\u9875\u9762\u5C42\u7EA7\u3002\u666E\u901A Markdown \u5BFC\u51FA\u4E0D\u5305\u542B\u539F\u59CB\u5C01\u9762\u3001\u5206\u680F\u548C\u89C6\u56FE\u8BBE\u7F6E\u3002", "Folders restore the page hierarchy. Plain Markdown omits cover, column and view settings.")) : null,
         plan.unresolved ? note(plan.unresolved + L(" \u4E2A\u672C\u5730\u94FE\u63A5\u627E\u4E0D\u5230\u6587\u4EF6\uFF0C\u5C06\u4FDD\u7559\u539F\u6587\u3002", " unresolved local links will remain as text.")) : null,
+        ...warningNotes(warnings),
         line(),
-        note(S.store.private ? L("\u70B9\u51FB\u300C\u5BFC\u5165\u300D\u540E\uFF0C\u9875\u9762\u548C\u5F15\u7528\u7684\u6587\u4EF6\u4F1A\u4FDD\u5B58\u5230\u79C1\u6709\u670D\u52A1\u5668\u3002", "Import saves the pages and referenced files on your private server.") : L("\u9875\u9762\u548C\u5F15\u7528\u7684\u6587\u4EF6\u4F1A\u4FDD\u5B58\u5728\u5F53\u524D\u6D4F\u89C8\u5668\u4E2D\u3002", "Pages and referenced files will be saved in this browser."))
+        note(S.store?.private ? L("\u70B9\u51FB\u300C\u5BFC\u5165\u300D\u540E\uFF0C\u9875\u9762\u548C\u5F15\u7528\u7684\u6587\u4EF6\u4F1A\u4FDD\u5B58\u5230\u79C1\u6709\u670D\u52A1\u5668\u3002", "Import saves the pages and referenced files on your private server.") : L("\u9875\u9762\u548C\u5F15\u7528\u7684\u6587\u4EF6\u4F1A\u4FDD\u5B58\u5728\u5F53\u524D\u6D4F\u89C8\u5668\u4E2D\u3002", "Pages and referenced files will be saved in this browser."))
       ),
       div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), btn(null, L("\u5BFC\u5165", "Import"), save, "btn primary"))
     ], { width: 460, focus: name });
   } catch (e) {
-    fail(e);
+    reportTransferError(e);
   }
 }
 async function handleDroppedFiles(fileList) {
-  const files = Array.from(fileList || []);
+  if (!fileList || typeof fileList.length !== "number" && typeof fileList[Symbol.iterator] !== "function") return;
+  const files = Array.from(fileList).filter((f) => isBlob(f) && typeof f.name === "string");
   if (!files.length) return;
   const zip = files.find((f) => /\.zip$/i.test(f.name));
   if (zip) {
@@ -771,9 +851,10 @@ async function handleDroppedFiles(fileList) {
     closeModal();
     const current = csvTarget();
     try {
-      csvDialog(csv, await csv.text(), null, current);
+      const maxBytes = Number(S.store?.config?.maxDocument) || DEFAULT_TEXT_MAX;
+      csvDialog(csv, await readUtf8Text(validateImportFile(csv, "csv", { maxBytes }), csv.name, maxBytes), null, current);
     } catch (e) {
-      fail(e);
+      reportTransferError(e);
     }
     ;
     return;
@@ -784,7 +865,7 @@ async function handleDroppedFiles(fileList) {
     try {
       await filesToNotes(docs);
     } catch (e) {
-      fail(e);
+      reportTransferError(e);
     }
     ;
     return;
@@ -861,7 +942,7 @@ async function importKind(kind) {
       const files = await pickFiles(type, many);
       if (files.length) await fn(files);
     } catch (e) {
-      fail(e);
+      reportTransferError(e);
     }
   };
   if (kind === "zip") return importExported(false);

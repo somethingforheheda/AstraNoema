@@ -468,11 +468,22 @@ fn order(old: &[String], mine: &[String], theirs: &[String]) -> Result<Vec<Strin
         .map(|b| b["id"].s().to_owned())
         .collect())
 }
-fn combine(
-    base: Option<&J>,
-    mine: Option<&J>,
-    theirs: Option<&J>,
-    key: &str,
+fn conflict_at(path: &[&str]) -> Problem {
+    let mut p = err(409, "这里也被其他人改过，请对照后再保存");
+    p.1["path"] = path.join(".").into();
+    p
+}
+fn with_path(path: &[&str], mut p: Problem) -> Problem {
+    if p.0 == 409 && p.1.get("path").is_none() {
+        p.1["path"] = path.join(".").into();
+    }
+    p
+}
+fn combine<'a>(
+    base: Option<&'a J>,
+    mine: Option<&'a J>,
+    theirs: Option<&'a J>,
+    path: &mut Vec<&'a str>,
     depth: u8,
 ) -> Result<Option<J>> {
     if mine == theirs || base == theirs {
@@ -481,24 +492,22 @@ fn combine(
     if mine == base {
         return Ok(theirs.cloned());
     }
-    let conflict = || {
-        let mut p = err(409, "这里也被其他人改过，请对照后再保存");
-        p.1["path"] = key.into();
-        p
-    };
     let (Some(a), Some(b), Some(c)) = (base, mine, theirs) else {
-        return Err(conflict());
+        return Err(conflict_at(path));
     };
     if depth > 65 {
-        return Err(conflict());
+        return Err(conflict_at(path));
     }
+    let key = path.last().copied().unwrap_or("");
     let values = [a, b, c];
-    if matches!(key, "updated" | "seq") && b.is_i64() && c.is_i64() {
+    if matches!(key, "updated" | "seq") && !a.is_boolean() && b.is_i64() && c.is_i64() {
         return Ok(Some(J::from(b.n().max(c.n()))));
     }
     if matches!(key, "html" | "title") && values.iter().all(|v| v.is_string()) {
         return Ok(Some(
-            concurrent(a.s(), b.s(), c.s(), key == "title")?.into(),
+            concurrent(a.s(), b.s(), c.s(), key == "title")
+                .map_err(|p| with_path(path, p))?
+                .into(),
         ));
     }
     if values.iter().all(|v| v.is_object()) {
@@ -506,7 +515,10 @@ fn combine(
         let mut seen = HashSet::new();
         for k in [c, b, a].iter().flat_map(|v| v.entries().keys()) {
             if seen.insert(k) {
-                if let Some(v) = combine(a.get(k), b.get(k), c.get(k), k, depth + 1)? {
+                path.push(k.as_str());
+                let res = combine(a.get(k), b.get(k), c.get(k), path, depth + 1);
+                path.pop();
+                if let Some(v) = res? {
                     out[k] = v;
                 }
             }
@@ -528,33 +540,40 @@ fn combine(
                 || y.len() != b.items().len()
                 || z.len() != c.items().len()
             {
-                return Err(conflict());
+                return Err(conflict_at(path));
             }
             let mut merged = HashMap::new();
-            for k in x.keys().chain(y.keys()).chain(z.keys()) {
-                if !merged.contains_key(*k) {
-                    if let Some(item) = combine(
+            let mut seen = HashSet::new();
+            path.push("items");
+            for k in z.keys().chain(y.keys()).chain(x.keys()) {
+                if seen.insert(*k) {
+                    path.push(k);
+                    let res = combine(
                         x.get(k).copied(),
                         y.get(k).copied(),
                         z.get(k).copied(),
-                        k,
+                        path,
                         depth + 1,
-                    )? {
+                    );
+                    path.pop();
+                    if let Some(item) = res? {
                         merged.insert(*k, item);
                     }
                 }
             }
+            path.pop();
             let [a, b, c] = [x, y, z].map(|m| {
                 m.keys()
                     .filter(|k| merged.contains_key(**k))
                     .map(|k| k.to_string())
                     .collect::<Vec<_>>()
             });
-            let ids = order(&a, &b, &c)?;
-            ensure(ids.len() == merged.len(), 409, "内容顺序同时被修改")?;
+            let ids = order(&a, &b, &c).map_err(|p| with_path(path, p))?;
+            ensure(ids.len() == merged.len(), 409, "内容顺序同时被修改")
+                .map_err(|p| with_path(path, p))?;
             return Ok(Some(J::Array(
                 ids.iter()
-                    .map(|k| merged.remove(k.as_str()).ok_or_else(conflict))
+                    .map(|k| merged.remove(k.as_str()).ok_or_else(|| conflict_at(path)))
                     .collect::<Result<_>>()?,
             )));
         }
@@ -574,13 +593,16 @@ fn combine(
                     .map(str::to_owned)
                     .collect::<Vec<_>>()
             });
-            return Ok(Some(json!(order(&a, &b, &c)?)));
+            return Ok(Some(json!(
+                order(&a, &b, &c).map_err(|p| with_path(path, p))?
+            )));
         }
     }
-    Err(conflict())
+    Err(conflict_at(path))
 }
 pub fn merge(a: &J, b: &J, c: &J) -> Result<J> {
-    combine(Some(a), Some(b), Some(c), "", 0)?.ok_or_else(invalid)
+    let mut path = Vec::new();
+    combine(Some(a), Some(b), Some(c), &mut path, 0)?.ok_or_else(invalid)
 }
 #[cfg(test)]
 mod tests {
@@ -635,6 +657,78 @@ mod tests {
             merge(&p("ABC"), &p("AXYBC"), &p("CAB")).unwrap(),
             p("CAXYB")
         );
+        assert_eq!(merge(&p("ABC"), &p("ABCX"), &p("BAC")).unwrap(), p("BACX"));
+        let split = merge(&p("ABC"), &p("AXBC"), &p("BAC")).unwrap_err();
+        assert_eq!(split.0, 409);
+        assert_eq!(split.1["path"], "blocks");
+        assert_eq!(
+            merge(&p("ABC"), &p("XABC"), &p("CAB")).unwrap_err().1["path"],
+            "blocks"
+        );
+        assert_eq!(
+            merge(&p("ABC"), &p("ABCX"), &p("CAB")).unwrap_err().1["path"],
+            "blocks"
+        );
         assert!(merge(&p("ABC"), &p("ACB"), &p("BAC")).is_err());
+        // Same-slot concurrent insertions deterministically place theirs before mine.
+        assert_eq!(merge(&p("A"), &p("XA"), &p("YA")).unwrap(), p("YXA"));
+        assert_eq!(merge(&p("AB"), &p("AXB"), &p("AYB")).unwrap(), p("AYXB"));
+        assert_eq!(merge(&p("A"), &p("AX"), &p("AY")).unwrap(), p("AYX"));
+    }
+    #[test]
+    fn conflict_paths_match_full_dot_notation() {
+        let props_err = merge(
+            &json!({"props": {"col_tag": "base"}}),
+            &json!({"props": {"col_tag": "mine"}}),
+            &json!({"props": {"col_tag": "theirs"}}),
+        )
+        .unwrap_err();
+        assert_eq!(props_err.0, 409);
+        assert_eq!(props_err.1["path"], "props.col_tag");
+
+        let title_err = merge(
+            &json!({"title": "Base"}),
+            &json!({"title": "Mine"}),
+            &json!({"title": "Theirs"}),
+        )
+        .unwrap_err();
+        assert_eq!(title_err.0, 409);
+        assert_eq!(title_err.1["path"], "title");
+
+        let html_err = merge(
+            &json!({"blocks": [{"id": "b1", "html": "Base"}]}),
+            &json!({"blocks": [{"id": "b1", "html": "Mine"}]}),
+            &json!({"blocks": [{"id": "b1", "html": "Theirs"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(html_err.0, 409);
+        assert_eq!(html_err.1["path"], "blocks.items.b1.html");
+
+        let block_field_err = merge(
+            &json!({"blocks": [{"id": "b1", "type": "todo", "checked": false}]}),
+            &json!({"blocks": [{"id": "b1", "type": "todo", "checked": true}]}),
+            &json!({"blocks": [{"id": "b1", "type": "todo", "checked": "x"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(block_field_err.0, 409);
+        assert_eq!(block_field_err.1["path"], "blocks.items.b1.checked");
+
+        let del_edit_err = merge(
+            &json!({"blocks": [{"id": "b1", "html": "Base"}]}),
+            &json!({"blocks": []}),
+            &json!({"blocks": [{"id": "b1", "html": "Edited"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(del_edit_err.0, 409);
+        assert_eq!(del_edit_err.1["path"], "blocks.items.b1");
+
+        let order_err = merge(
+            &json!({"order": ["r1", "r2", "r3"]}),
+            &json!({"order": ["r1", "r4", "r2", "r3"]}),
+            &json!({"order": ["r2", "r1", "r3"]}),
+        )
+        .unwrap_err();
+        assert_eq!(order_err.0, 409);
+        assert_eq!(order_err.1["path"], "order");
     }
 }

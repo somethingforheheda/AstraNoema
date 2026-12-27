@@ -6,7 +6,7 @@ import { generateWorkspace, SCENARIOS } from '../../bench/dataset.ts'
 // Bundle only the production Sync and state modules. Stub the browser and transport.
 ;(globalThis as any).window = globalThis
 Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null } })
-;(globalThis as any).location = { pathname: '/' }
+;(globalThis as any).location = { pathname: '/', origin: 'https://example.test' }
 const surfaces = { '#pop': { firstElementChild: null }, '#tooltip': { hidden: true } }
 ;(globalThis as any).document = {
   dispatchEvent() {},
@@ -15,6 +15,7 @@ const surfaces = { '#pop': { firstElementChild: null }, '#tooltip': { hidden: tr
 const built = await build({
   stdin: {
     contents: `export {Sync} from './client/sync.ts'
+      export {decodeSnapshot, identity} from './client/sync-contract.ts'
       export {S, change, typing} from './public/state.js'
       export {sidebarStructureKey} from './public/navigation.js'
       export {setCell, query, cell} from './public/model.js'`,
@@ -24,16 +25,29 @@ const built = await build({
   write: false,
   format: 'esm',
 })
-const { Sync, S, change, typing, sidebarStructureKey, setCell, query, cell } = await import(
+const { Sync, S, change, typing, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
 )
+
+function syncAck(doc, body, rev) {
+  const pages = body.delta?.pages || {}, dbs = body.delta?.dbs || {}
+  const map = (items, value) => Object.fromEntries(Object.keys(items).map(k => [k, value]))
+  return {
+    rev, full: false, access: body.access, ...(body.action === 'commit' ? { commit: rev } : {}),
+    versions: { pages: map(pages, rev), dbs: map(dbs, rev) },
+    roles: map(pages, 5), areas: map(pages, 'mine'), owners: map(pages, true),
+    dbRoles: map(dbs, 5), readOnly: map(dbs, []), rules: {}, schemaLocked: {}, aiBlocked: {},
+    records: Object.fromEntries(Object.values<any>(pages).filter(p => p.db).map(p => [p.id, true])),
+    doc: { schema: 1, pages, dbs, home: doc.home, name: doc.name, favorites: doc.favorites },
+  }
+}
 
 function sample(size = 'daily') {
   const { doc } = generateWorkspace(SCENARIOS[size])
   const team = new Sync()
-  Object.assign(S, { team, doc, base: structuredClone(doc), pageId: doc.home, render: () => {} })
+  Object.assign(S, { team, doc, rev: 1, disconnected: false, base: structuredClone(doc), pageId: doc.home, render: () => {} })
   team.info = {
-    roles: {},
+    roles: Object.fromEntries(Object.keys(doc.pages).map(id => [id, 5])),
     records: {},
     readOnly: {},
     areas: {},
@@ -113,15 +127,7 @@ for (const linked of [false, true]) {
       const body = JSON.parse(init.body)
       requests.push(body)
       const delta = body.delta
-      return Response.json({
-        rev: ++rev,
-        full: false,
-        versions: {
-          pages: Object.fromEntries(Object.keys(delta.pages || {}).map((id) => [id, rev])),
-          dbs: Object.fromEntries(Object.keys(delta.dbs || {}).map((id) => [id, rev])),
-        },
-        doc: { ...doc, ...delta, pages: delta.pages || {}, dbs: delta.dbs || {} },
-      })
+      return Response.json(syncAck(doc, body, ++rev))
     })
     const rename = (value) =>
       typing(S.doc.pages[host.id], 'inline-db-name', () => {
@@ -194,12 +200,7 @@ test('10k team cell changes keep separate undo steps and send only modified reco
   globalThis.fetch = async (_, init) => {
     const body = JSON.parse(init.body)
     requests.push(body)
-    return Response.json({
-      rev: 2,
-      full: false,
-      versions: { pages: {}, dbs: {} },
-      doc: { ...body.delta, dbs: {}, home: doc.home, name: doc.name, favorites: doc.favorites },
-    })
+    return Response.json(syncAck(doc, body, 2))
   }
   let unrelatedReads = 0
   const other = doc.pages.r_9000
@@ -322,10 +323,7 @@ test('undo and redo a single record without walking 10k unrelated pages or clobb
   globalThis.fetch = async (_, init) => {
     const body = JSON.parse(init.body)
     commits.push(body.delta)
-    return Response.json({
-      rev: 3 + commits.length, full: false, versions: { pages: { [record.id]: 3 + commits.length }, dbs: {} },
-      doc: { pages: body.delta.pages, dbs: {}, home: doc.home, name: doc.name, favorites: [] },
-    })
+    return Response.json(syncAck(doc, body, 3 + commits.length))
   }
   try {
     typing(record, 'title', () => (record.title = 'Revision'))
@@ -360,6 +358,7 @@ for (const stored of [true, false]) {
     const { doc, team } = sample('daily')
     const parent: any = { id: 'parent', title: 'Parent', props: {}, blocks: [{id:'text',type:'text',html:'Note'}] }
     doc.pages.parent = parent
+    team.info.roles.parent = 5
     team.setBaseDoc(doc)
     const p = { id: 'created', parent: parent.id, title: 'Page', props: {}, blocks: [] }
     try {
@@ -372,6 +371,7 @@ for (const stored of [true, false]) {
       assert.equal(team.undoStack.at(-1).a.page_order, undefined)
       if (stored) {
         team.versions.pages.created = 2
+        team.info.roles.created = 5
         S.base.pages.created = structuredClone(p)
       }
       S.pageId = p.id
@@ -511,4 +511,171 @@ test('an empty pull advances only a current sidebar key and cannot hide real cha
     S.rev = priorRev
     S.editSerial = priorSerial
   }
+})
+
+
+function localIdentity(name = 'Owner') {
+  const user = {id: 'owner', kind: 'owner', name}
+  return {
+    user, people: [user], spaces: [], inbox: [], upload: true,
+    share: null, public: false, canCreate: true,
+    workspace: {id: '', isPrimary: true, url: '/', name: 'Demo', members: 1},
+  }
+}
+
+test('sync checks permission maps, item IDs and revisions before publishing any object', () => {
+  const { doc, record, db } = sample()
+  const cursor = {since: 1, access: 2}
+  const packet = syncAck(doc, {delta: {pages: {[record.id]:record}, dbs:{[db.id]:db}}, ...cursor}, 4)
+  assert.equal(decodeSnapshot(packet, cursor), packet)
+  const blank = syncAck(doc, {...cursor}, 2)
+  const {doc: empty, versions} = blank
+  const advance = {doc:empty, versions, rev:2, access:2, full:false}
+  assert.equal(decodeSnapshot(advance, cursor), advance)
+  assert.throws(() => decodeSnapshot(packet))
+  assert.throws(() => decodeSnapshot(packet, cursor, true))
+  for (const corrupt of [
+    x => x.rev = 0, x => x.access = 3,
+    x => x.rev = Number.MAX_SAFE_INTEGER + 1,
+    x => delete x.roles[record.id], x => delete x.dbRoles[db.id],
+    x => x.versions.pages[record.id] = 1, x => x.versions.pages[record.id] = 5,
+    x => delete x.versions.dbs[db.id], x => x.versions.pages.other = 1,
+    x => x.owners[record.id] = 'false', x => x.areas[record.id] = 'constructor',
+    x => x.roles[record.id] = 0, x => x.roles[record.id] = 6, x => x.dbRoles[db.id] = 3.5,
+    x => x.doc.dbs[db.id].id = 'wrong', x => x.doc.pages[record.id].id = 'wrong',
+    x => x.aiBlocked = JSON.parse('{"__proto__":true}'), x => x.rules = [],
+    x => x.readOnly[db.id] = 'all', x => x.user = {id: 'other'},
+    x => x.workspace = {id: 'other'}, x => x.doc.favorites = ['constructor'],
+  ]) {
+    const broken = structuredClone(packet)
+    corrupt(broken)
+    assert.throws(() => decodeSnapshot(broken, cursor), /同步数据/)
+  }
+  const full = {...packet, ...localIdentity(), full:true,
+    doc: {...packet.doc, home:record.id, favorites:[record.id]}}
+  assert.equal(decodeSnapshot(full), full)
+  assert.throws(() => decodeSnapshot({...full, share:{children:true, records:true}}))
+  assert.throws(() => decodeSnapshot({...full, workspace:{...full.workspace, url:'//elsewhere.invalid'}}))
+  assert.equal(identity({...localIdentity(), roles:{a:5}}).roles, undefined)
+})
+
+test('invalid or stale commit packets retain the exact pending request and local edits through recovery', async () => {
+  const { doc, team, record, col, edit } = sample()
+  const requests = []
+  team.updated = team.socialEvent = () => {}
+  const original = globalThis.fetch
+  globalThis.fetch = async (_, init) => {
+    const body = JSON.parse(init.body)
+    requests.push(body)
+    const ack = syncAck(doc, body, 2)
+    if (requests.length === 1) delete ack.roles[record.id]
+    if (requests.length === 2) ack.rev = 0
+    return Response.json(ack)
+  }
+  try {
+    edit(record, col('c_qty'), 91)
+    for (let n = 0; n < 2; ++n) {
+      await team.flush()
+      assert.equal(S.status, 'offline')
+      assert.equal(S.rev, 1)
+      assert.equal(S.doc.pages[record.id].props.c_qty, 91)
+      assert.equal(team.pending.body.request, requests[0].request)
+    }
+    await team.flush()
+    assert.equal(S.status, 'saved')
+    assert.equal(S.rev, 2)
+    assert.equal(team.pending, undefined)
+    assert.equal(requests.length, 3)
+    assert.deepEqual(requests[0], requests[1])
+    assert.deepEqual(requests[0], requests[2])
+  } finally {
+    team.ended = true
+    clearTimeout(team.timer)
+    globalThis.fetch = original
+  }
+})
+
+test('a saved item without permissions is read-only, sparse flags clear only for returned objects', () => {
+  const {doc, team, record, db} = sample()
+  delete team.info.roles[record.id]
+  assert.equal(team.role(record), 0, 'confirmed baseline without permission')
+  team.versions.pages[record.id] = 1
+  assert.equal(team.role(record), 0)
+  assert.equal(team.canEdit(record), false)
+  team.info.aiBlocked = {[record.id]:true, other:true}
+  team.info.schemaLocked = {[db.id]:true}
+  team.info.rules = {[db.id]:{old:true}}
+  team.updateInfo(syncAck(doc, {delta: {pages:{[record.id]:record}, dbs:{[db.id]:db}}, access:0}, 2))
+  assert.deepEqual(team.info.aiBlocked, {other:true})
+  assert.deepEqual(team.info.schemaLocked,{})
+  assert.deepEqual(team.info.rules,{})
+  assert.equal(team.canEdit(record), true)
+})
+
+test('closing a previous socket and late profile reads cannot overwrite newer workspace state', async () => {
+  const { team } = sample()
+  Object.assign(team.info, localIdentity())
+  const sockets = [], pending = []
+  const original = { WebSocket: globalThis.WebSocket, fetch: globalThis.fetch }
+  globalThis.WebSocket = class Mock { constructor() { sockets.push(this) } } as unknown as typeof WebSocket
+  globalThis.fetch = async () => new Promise<Response>(r => pending.push(name => r(Response.json(localIdentity(name)))))
+  team.paint = team.socialEvent = () => {}
+  let refreshes = 0
+  team.refresh = () => refreshes++
+  const message = (socket, events) => socket.onmessage({data:JSON.stringify({events})})
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  try {
+    team.connect()
+    message(sockets[0], ['portraits'])
+    team.connect()
+    const peer = {id:'second'}
+    team.online = [peer]
+    sockets[0].onclose()
+    message(sockets[0], ['sync'])
+    assert.deepEqual(team.online, [peer])
+    assert.equal(refreshes, 0)
+    message(sockets[1], ['portraits'])
+    message(sockets[1], ['portraits'])
+    pending[2]('Fresh')
+    await tick()
+    pending[0]('Before reconnect')
+    pending[1]('Older')
+    await tick()
+    assert.equal(team.info.user.name, 'Fresh')
+    message(sockets[1], ['portraits'])
+    team.info = {...team.info, ...localIdentity('After permission update')}
+    pending[3]('Before permission update')
+    await tick()
+    assert.equal(team.info.user.name, 'After permission update')
+    message(sockets[1], ['sync'])
+    assert.equal(refreshes, 1)
+  } finally {
+    team.ended = true
+    Object.assign(globalThis, original)
+  }
+})
+
+test('revoked page handles and old sessions cannot acquire the new-page fallback', () => {
+  const { doc, team, record } = sample()
+  let calls = 0
+  const edit = () => team.change('stale edit', () => { calls++ }, false, record)
+  assert.equal(team.canEdit(record), true)
+  delete team.info.roles[record.id]
+  delete team.versions.pages[record.id]
+  delete S.base.pages[record.id]
+  delete doc.pages[record.id]
+  assert.equal(team.role(record), 0)
+  edit()
+  doc.pages[record.id] = structuredClone(record)
+  assert.equal(team.role(doc.pages[record.id]), 5, 'actual unsaved local addition')
+  edit()
+  assert.equal(calls, 0, 'stale reference cannot edit a new object with the same ID')
+  team.info.public = true
+  assert.equal(team.canEdit(doc.pages[record.id]), false)
+  team.info.public = false
+  team.info.roles[record.id] = 5
+  S.team = new Sync()
+  assert.equal(team.role(doc.pages[record.id]), 0)
+  team.change('old tab', () => { calls++ }, false, doc.pages[record.id])
+  assert.equal(calls, 0)
 })

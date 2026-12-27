@@ -135,7 +135,11 @@ READ = {
     "activity",
     "api-list",
     "public-links",
+    "oauth-info",
+    "mcp-options",
+    "mcp-connections",
 }
+BROWSER_ONLY = frozenset(("/api/ai", "/api/extract", "/api/transcribe"))
 PUBLIC = {
     "sync",
     "discussion",
@@ -271,7 +275,12 @@ def check(site, r, change=False):
         )
     need(not origin or origin == site.origin, "仅允许同源操作")
     if change:
-        need(origin == site.origin or r.headers.get("authorization", "").startswith("Bearer "))
+        ws = workspace_id(r)
+        subpath = r.url.path[len(f"/w/{ws}") :] if ws and r.url.path.startswith(f"/w/{ws}/") else r.url.path
+        if subpath in BROWSER_ONLY:
+            need(origin == site.origin and "authorization" not in r.headers)
+        else:
+            need(origin == site.origin or r.headers.get("authorization", "").startswith("Bearer "))
         need(r.headers.get("X-Boundless") == "1")
     need(r.headers.get("sec-fetch-site") not in ("cross-site", "same-site") or not change)
 
@@ -510,25 +519,15 @@ def dispatch(site, r, m):
         if cmd == "sidebar-save":
             return save_layout(s, m)
         if cmd == "commit":
-            if m.get("aiWrite") is True or m.get("label") in (
+            inline = m.get("aiWrite") is True or m.get("label") in (
                 "AI · 替换选区",
                 "AI · 插入内容",
                 "AI 自动填充",
                 "插入 AI 回复",
                 "更新 AI 区块",
                 "完成会议速记",
-            ):
-                from .ai_review import guard_write
-
-                delta = m.get("delta")
-                need(
-                    isinstance(delta, dict)
-                    and all(isinstance(delta.get(k, {}), dict) for k in ("pages", "dbs"))
-                )
-                from .conflicts import rebase_writes
-                rebase_writes(s,m)
-                guard_write(site, s, delta)
-            result = save(s, m)
+            )
+            result = save(s, m, inline_site=site if inline else None)
             if result.get("duplicate"):
                 snap = snapshot(s, m.get("since", 0), m.get("access", 0)) | {
                     "commit": result["rev"],
@@ -889,7 +888,7 @@ async def api(r):
         site.live.broadcast()
         return res
     synced_targets = data.pop("_synced", None) if isinstance(data, dict) else None
-    if cmd not in READ and cmd not in ("mcp-connections","mcp-options","oauth-info","sidebar-save") and not data.get("duplicate"):
+    if cmd not in READ and cmd != "sidebar-save" and not data.get("duplicate"):
         if cmd == "portrait-save":
             site.live.refresh_portrait(data.pop("_profile"), data["portrait"])
             for target_site, tid in synced_targets or ():
@@ -947,7 +946,7 @@ async def mcp(r):
             return call_tool(site, Scope(db, u), name, args or {}, write, policy=policy)
 
     result = await run_in_threadpool(process)
-    if args is not None:
+    if args is not None and not (isinstance(result, dict) and result.get("dry_run")):
         site.live.broadcast()
     return JSONResponse(result)
 

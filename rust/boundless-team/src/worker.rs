@@ -1,9 +1,9 @@
 //! The Rust process is the only HTTP listener. AI runs as a supervised
 //! subprocess in a private directory, with a second socket for invalidations
-//! and a last-moment read of active editing positions. No request forwarding
+//! and one-shot native proposal submission. No request forwarding
 //! outside the explicit three POST routes, no retry of a generation or edit.
 use crate::{
-    auth,
+    agent_bridge, auth,
     common::*,
     http::{self, App},
     site::*,
@@ -54,17 +54,47 @@ pub struct Worker {
 fn down() -> Problem {
     err(503, "AI 服务正在重新连接，请稍后再试")
 }
-async fn event(app: &App, mut stream: UnixStream) -> Result<()> {
+async fn event(app: Arc<App>, mut stream: UnixStream) -> Result<()> {
     let mut line = String::new();
-    BufReader::new(&mut stream)
-        .take(2049)
-        .read_line(&mut line)
-        .await?;
+    let mut reader = BufReader::new(&mut stream);
+    timeout(
+        Duration::from_secs(2),
+        (&mut reader).take(2049).read_line(&mut line),
+    )
+    .await
+    .map_err(|_| down())??;
     need(line.len() <= 2048 && line.ends_with('\n'))?;
     let v = parse(&line)?;
     let ws = v["ws"].as_str().ok_or_else(invalid)?;
     need(ws.is_empty() || ident(ws))?;
     let reply = match v["op"].s() {
+        "propose" => {
+            // Reserve memory independently of the database writer. A slow
+            // upload must not delay human commits or presence events.
+            let _slot = http::permit(&app.proposals).await?;
+            let key = v["run"].s();
+            app.runs.verify(key, ws)?;
+            let size = v["size"]
+                .as_u64()
+                .filter(|n| (1..=64 << 20).contains(n))
+                .ok_or_else(invalid)?;
+            // Never accept a notebook change from the network-facing router.
+            // The supervisor has already authenticated this single-use run.
+            let mut bytes = vec![0; size as usize];
+            timeout(Duration::from_secs(10), reader.read_exact(&mut bytes))
+                .await
+                .map_err(|_| down())??;
+            match agent_bridge::propose(app.clone(), key, ws, bytes).await {
+                Ok(result) => json!({"status":200,"result":result}),
+                Err(Problem(status, problem)) => {
+                    json!({"status":status,"error":problem["message"]})
+                }
+            }
+        }
+        "model-access" => match agent_bridge::model_access(app.clone(), v).await {
+            Ok(()) => json!({"status":200}),
+            Err(Problem(status, problem)) => json!({"status":status,"error":problem["message"]}),
+        },
         "peers" => json!(app.live.editing(ws)?),
         "sync" => {
             app.live.broadcast(Some(ws), "sync");
@@ -78,7 +108,9 @@ async fn event(app: &App, mut stream: UnixStream) -> Result<()> {
     };
     let mut msg = serde_json::to_vec(&reply)?;
     msg.push(b'\n');
-    stream.write_all(&msg).await?;
+    timeout(Duration::from_secs(2), stream.write_all(&msg))
+        .await
+        .map_err(|_| down())??;
     Ok(())
 }
 async fn events(app: Arc<App>, listener: UnixListener, stop: CancellationToken) {
@@ -88,7 +120,7 @@ async fn events(app: Arc<App>, listener: UnixListener, stop: CancellationToken) 
         incoming=listener.accept()=>match incoming{
         Ok((s,_))=>{
         let a=app.clone();
-        tokio::spawn(async move{let _=timeout(Duration::from_secs(2),event(&a,s)).await;});
+        tokio::spawn(async move{let _=event(a,s).await;});
         },
         Err(_)=>sleep(Duration::from_millis(100)).await
         }
@@ -191,18 +223,19 @@ pub async fn forward(
             && !headers.contains_key("authorization"),
     )?;
     let Some(path) = app.cfg.socket.clone() else {
-        return Err(down());
+        return Err(err(503, "此服务器未启用 AI 服务"));
     };
     let a = app.clone();
     let r = route.clone();
     let h = headers.clone();
     let lane = http::db_lane(&app, false).await?;
-    http::blocking(move || {
+    let actor = http::blocking(move || {
         let _lane = lane;
         let site = a.reg.resolve(&r.ws)?;
         tx(&mut *site.db()?, false, |d| {
             let actor = auth::who(&a.cfg, &a.reg, &r, &h, d)?;
-            need(!actor.public() && !actor.sid.starts_with("api:"))
+            need(!actor.public() && !actor.sid.starts_with("api:"))?;
+            Ok((actor.id, actor.sid))
         })
     })
     .await?;
@@ -215,6 +248,16 @@ pub async fn forward(
         }
     };
     let bytes = http::bytes(body, cap).await?;
+    let mut lease = None;
+    if route.path == "/api/ai" {
+        let request: J = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if agent_bridge::manual(request["action"].s()) {
+            return agent_bridge::resolve(app, route, headers, actor, request).await;
+        }
+        if request["action"] == "generate" {
+            lease = Some(app.runs.bind(&route, &headers, actor, request)?);
+        }
+    }
     let mut req = axum::http::Request::builder()
         .method("POST")
         .uri(format!("{}{}", route.prefix(), route.path))
@@ -227,6 +270,9 @@ pub async fn forward(
         if let Some(v) = headers.get(key) {
             req = req.header(key, v);
         }
+    }
+    if let Some(permit) = &lease {
+        req = req.header("x-boundless-run", permit.key.as_str());
     }
     let mut cookies = vec![];
     for scope in [route.scope(), String::new()] {
@@ -270,6 +316,6 @@ pub async fn forward(
         return Err(err(502, "AI 任务处理失败，请检查对话记录"));
     }
     // Hyper's response body provides downstream backpressure and cancellation.
-    out.body(Body::new(result.into_body()))
+    out.body(agent_bridge::watch(result.into_body(), lease))
         .map_err(|_| internal())
 }

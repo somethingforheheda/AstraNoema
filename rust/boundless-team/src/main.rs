@@ -1,7 +1,15 @@
 #![forbid(unsafe_code)]
 //! Rust HTTP server for the existing Boundless team database.
 mod admin;
+mod agent;
+mod agent_bridge;
+mod agent_guard;
+mod agent_history;
+#[cfg(test)]
+mod agent_tests;
 mod auth;
+#[cfg(test)]
+mod column_guard_tests;
 mod common;
 mod dispatch;
 mod files;
@@ -30,8 +38,6 @@ mod tool_scope;
 mod tool_write;
 mod worker;
 mod workspaces;
-#[cfg(test)]
-mod column_guard_tests;
 
 use common::*;
 use site::{Config, Site};
@@ -62,11 +68,16 @@ async fn run() -> Result<()> {
     let mut data = PathBuf::from(".team-data");
     let mut base = std::env::current_dir()?;
     let mut lab = false;
+    let mut container_web = false;
     let mut python = None;
     let mut launcher = None;
     while let Some(key) = args.next() {
         if key == "--lab" {
             lab = true;
+            continue;
+        }
+        if key == "--container-web" {
+            container_web = true;
             continue;
         }
         let value = args.next().ok_or_else(invalid)?;
@@ -105,6 +116,7 @@ async fn run() -> Result<()> {
     } else {
         need(origin == local || lab && origin == "http://testserver")?;
     }
+    need(!container_web || !lab)?;
     let service = match python {
         Some(python) => Some(worker::Worker {
             python,
@@ -128,8 +140,11 @@ async fn run() -> Result<()> {
             .map_or(Ok(0), |s| s.parse().map_err(|_| invalid()))?,
         socket,
     };
-    let site = Site::open(data, String::new(), !secure)?;
-    if secure {
+    // A container port is reachable from the bridge even when the published
+    // host port is loopback. Never bootstrap or claim a workspace on this socket.
+    let existing_only = secure || container_web;
+    let site = Site::open(data, String::new(), !existing_only)?;
+    if existing_only {
         let db = site.db()?;
         need(
             found(
@@ -141,7 +156,12 @@ async fn run() -> Result<()> {
     }
     let app = http::App::init(cfg, site)?;
     let stop = tokio_util::sync::CancellationToken::new();
-    let web = TcpListener::bind(("127.0.0.1", app.cfg.web)).await?;
+    let web_bind = if container_web {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+    let web = TcpListener::bind((web_bind, app.cfg.web)).await?;
     let cli = match app.cfg.cli {
         Some(p) => Some(TcpListener::bind(("127.0.0.1", p)).await?),
         None => None,

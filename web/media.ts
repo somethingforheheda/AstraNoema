@@ -477,8 +477,7 @@ async function runUpload(job){
     paintUpload(job)
     const media=await S.store.upload(job.file,n=>{job.progress=n;paintUpload(job)},job.controller.signal)
     if(!jobs.has(id)||job.controller.signal.aborted)return
-    if(job.ratio)media.ratio=job.ratio
-    updated=finishUpload(id,{kind:job.kind,media})
+    updated=finishUpload(id,{kind:job.kind,media:job.ratio?{...media,ratio:job.ratio}:media})
     releaseJob(job,true)
   }catch(err){
     if(job.controller.signal.aborted)return

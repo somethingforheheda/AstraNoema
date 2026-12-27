@@ -1743,10 +1743,6 @@ test('Wave 18 (AI): stream() handles blank NDJSON keepalive lines & unterminated
   const composerTs = readFileSync('client/composer.ts', 'utf8')
   assert.match(composerTs, /field\.appendText = \(text: string\) => \{[\s\S]*syncPlaceholder\(\)/)
 
-  const chatTs = readFileSync('client/chat.ts', 'utf8')
-  assert.match(chatTs, /consents\.set\(pid, prevConsent\)/)
-  assert.match(chatTs, /if \(!s \|\| ctrl \|\| ask\.disabled \|\| !paneLive\(view\.pane\)\) return/)
-
   const inlineTs = readFileSync('client/inline.ts', 'utf8')
   assert.match(inlineTs, /if \(S\.team\.info\.aiBlocked\[p\.id\]\) return toast\('此页已关闭向第三方模型发送内容'\)/)
   assert.match(inlineTs, /!currentSelection\(sel\) \|\| !S\.team\.canEdit\(live\)/)
@@ -1833,9 +1829,15 @@ test('Wave 19 (AI Native Charts): previewModel maps chart/chart_value/title-grou
   assert.match(viewsTs, /\['bar',L\('条形图','Horizontal bar'\)\],\['column',L\('柱状图','Vertical bar'\)\]/)
   const draftTs = readFileSync('client/draft.ts', 'utf8')
   assert.match(draftTs, /active\.chart === 'column'[\s\S]*bl-draft-columns/)
-  const chatTs = readFileSync('client/chat.ts', 'utf8')
-  assert.match(chatTs, /column:\s*'柱状图'/)
-  assert.match(chatTs, /页面图表视图（条形图、柱状图、折线图或环形图）/)
+  const { planOption, promptActions } = await import('../../client/chat-view.ts')
+  assert.equal(planOption(model.active.chart), '柱状图')
+  assert.equal(planOption('line'), '折线图')
+  const prompts: string[] = []
+  const chart = promptActions(text => prompts.push(text)).find(action => action.icon === 'chart')
+  assert.equal(chart?.label, '可视化')
+  chart.run()
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0], /页面图表视图（条形图、柱状图、折线图或环形图）/)
 })
 
 test('Manual chart UX: slash keywords, configureView defaults, inline controls, and empty-state sample seeding', async (t) => {

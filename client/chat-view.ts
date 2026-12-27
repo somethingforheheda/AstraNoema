@@ -107,3 +107,90 @@ export function promptFocus(field: Prompt, available: () => boolean) {
   }
   return { save, resume }
 }
+
+// Any intervening input, even focus on an element that disappeared again,
+// wins over automatic focus after the history and settings reads complete.
+export function openingFocus(pane: HTMLElement) {
+  const doc = pane.ownerDocument
+  const stop = new AbortController()
+  let claimed = false
+  const cancel = () => {
+    claimed = true
+    stop.abort()
+  }
+  const options = { capture: true, signal: stop.signal }
+  for (const event of ['focusin', 'pointerdown', 'click', 'keydown', 'input', 'visibilitychange'])
+    doc.addEventListener(event, cancel, options)
+  for (const event of ['bl:page-change', 'bl:closing']) pane.addEventListener(event, cancel, options)
+  doc.defaultView?.addEventListener('blur', cancel, { signal: stop.signal })
+  doc.defaultView?.addEventListener('bl:end', cancel, options)
+  return () => {
+    stop.abort()
+    return !claimed
+  }
+}
+
+export function replyDisplay(feed: HTMLElement, out: HTMLElement, status: HTMLElement, live: () => boolean) {
+  const reply = new ReplyText()
+  let follow = true, frame = 0, hasText = false
+  feed.scrollTop = feed.scrollHeight
+  const scrolled = () => {
+    follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64
+  }
+  feed.addEventListener('scroll', scrolled, { passive: true })
+  const scroll = () => { if (follow) feed.scrollTop = feed.scrollHeight }
+  const paint = () => {
+    frame = 0
+    if (!live()) return
+    if (hasText) status.hidden = true
+    reply.paint(out)
+    scroll()
+  }
+  const queue = () => { if (!frame) frame = requestAnimationFrame(paint) }
+  return {
+    scroll,
+    text(value: string, fresh: boolean) {
+      hasText = !!value
+      reply.push(value, fresh)
+      queue()
+    },
+    step(label: string, kind?: string) {
+      if (kind !== undefined) {
+        if (kind !== 'review' && hasText) {
+          hasText = false
+          reply.push('', true)
+        }
+        status.hidden = true
+      } else status.textContent = label
+      queue()
+    },
+    dispose() {
+      cancelAnimationFrame(frame)
+      feed.removeEventListener('scroll', scrolled)
+      paint()
+    },
+  }
+}
+
+const planOptions: Record<string, string> = {
+  side: '侧边预览', center: '居中预览', full: '完整页面',
+  nested: '嵌套', flat: '平铺', parents: '父项', children: '子项',
+  and: '全部满足', or: '任一满足',
+  bar: '条形图', column: '柱状图', line: '折线图', donut: '环形图',
+}
+
+export function planOption(value: string) {
+  return planOptions[value] || value
+}
+
+const quickPrompts = [
+  ['calendar', '日程', '请按优先级和可用时间为我安排日程，列出时间、事项和准备工作。'],
+  ['grid', '幻灯片', '请为以下主题写一份逐页的幻灯片大纲，包含标题、要点和演讲提示。'],
+  ['table', '表格', '请把以下资料整理成表格，提取关键字段，将缺失的信息留空。'],
+  ['search', '研究', '请围绕以下问题整理研究思路，区分已有证据、待验证的假设和下一步。'],
+  ['chart', '可视化', '请把以下信息整理成页面图表视图（条形图、柱状图、折线图或环形图），并说明关键结论。'],
+]
+
+export function promptActions(choose: (instruction: string) => void) {
+  return quickPrompts.map(([icon, label, text]) => ({ icon, label, run: () => choose(text) }))
+}

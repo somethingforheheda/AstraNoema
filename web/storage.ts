@@ -1,4 +1,11 @@
-import {uid,clone,same,validateDoc,safeURL,has} from './model.js'
+import {uid,clone,same,safeURL,has,validateDoc} from './model.js'
+import {readInkEnvelope} from './backup.js'
+import type {BackupPlan} from './backup.js'
+
+export function validateInkEnvelope(file: unknown, config: Parameters<typeof readInkEnvelope>[2]={},
+    signal?: AbortSignal, localize?: (zh:string,en:string)=>string){
+  return readInkEnvelope(validateDoc,file,config,signal,localize)
+}
 
 const prefix=()=>globalThis.boundlessPath||''
 const headers={'X-Boundless':'1'}
@@ -374,32 +381,10 @@ export class NotebookStore {
     return new Blob([header,meta,...parts],{type:'application/octet-stream'})
   }
   // Preparing a preview must never write a blob, even if the final entry is invalid.
-  async prepareBackup(file: Blob){
-    const header=await file.slice(0,21).text()
-    if(!/^INKSTONE1\n\d{10}\n$/.test(header))throw Error('请使用无界笔记导出的 .ink 备份')
-    const len=Number(header.slice(10,20))
-    if((this.config.maxDocument&&len>this.config.maxDocument+2097152)||len>file.size-21)throw Error('备份文件无效或过大')
-    const {format,doc,media}=JSON.parse(await file.slice(21,21+len).text())
-    const map=value=>value&&typeof value==='object'&&!Array.isArray(value)
-    if(format!=='inkstone-v1'||!Array.isArray(media)||!map(doc?.pages)||!map(doc?.dbs))throw Error('备份格式无效')
-    validateDoc(doc)
-    if(this.config.maxDocument&&new Blob([JSON.stringify(doc)]).size>this.config.maxDocument)throw Error('备份中的工作区超过大小限制')
-    const refs=collectMedia(doc)
-    const files:{key:string,file:File}[]=[]
-    let offset=len+21
-    for(const item of media){
-      if(!item||!refs.delete(item.key)||!Number.isSafeInteger(item.size)||item.size<1||
-        item.size>file.size-offset||this.config.maxFile&&item.size>this.config.maxFile||
-        item.name!=null&&typeof item.name!=='string'||item.mime!=null&&typeof item.mime!=='string')throw Error('附件列表无效')
-      const data=new File([file.slice(offset,offset+item.size)],item.name||'附件',{type:item.mime||''})
-      files.push({key:item.key,file:data})
-      offset+=item.size
-    }
-    if(refs.size||offset!==file.size)throw Error('附件列表不完整')
-    if(files.length&&this.config.team&&!this.config.upload)throw Error('此页面未开放附件上传')
-    return {doc,files,mediaBytes:file.size-21-len}
+  async prepareBackup(file: Blob,signal?: AbortSignal,localize?: (zh:string,en:string)=>string){
+    return validateInkEnvelope(file,this.config,signal,localize)
   }
-  async saveBackup(plan,progress?: any,signal?: AbortSignal,check?: ()=>void){
+  async saveBackup(plan: BackupPlan,progress?: any,signal?: AbortSignal,check?: ()=>void){
     const {doc,files}=plan
     const refs=collectMedia(doc),saved=new Map()
     const keys=new Set(files.map(entry=>entry.key))
@@ -421,7 +406,7 @@ export class NotebookStore {
     return doc
   }
   async importBackup(file,progress?: any,signal?: AbortSignal){
-    return this.saveBackup(await this.prepareBackup(file),progress,signal)
+    return this.saveBackup(await this.prepareBackup(file,signal),progress,signal)
   }
 }
 export function workspaceDelta(previous,doc){

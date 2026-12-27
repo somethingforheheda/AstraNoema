@@ -3,6 +3,10 @@
 import asyncio
 import contextlib
 import json
+import os
+import sys
+import time
+from pathlib import Path
 
 import httpcore
 
@@ -170,6 +174,14 @@ class Fake:
     @contextlib.asynccontextmanager
     async def __call__(self, method, url, headers, content):
         self.calls.append((method, url, headers, content))
+        # The isolated HTTP contract runner observes the same synthetic
+        # bodies as in-process tests. Never persist headers or a model key.
+        sink = os.environ.get("BOUNDLESS_TEST_PROVIDER_DIR")
+        if (sink and "--mock" in sys.argv and "http://testserver" in sys.argv
+                and "PYTEST_CURRENT_TEST" in os.environ and url.startswith("https://provider.example/")
+                and headers.get("Authorization") in {"Bearer demo-writing", "Bearer demo-research"}):
+            with (Path(sink) / f"{time.monotonic_ns():020d}-{os.getpid()}").open("xb") as out:
+                out.write(content or b"")
         key = headers["Authorization"]
         if not key.startswith("Bearer demo-") or key == "Bearer demo-error":
             yield httpcore.Response(401)

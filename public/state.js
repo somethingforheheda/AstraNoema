@@ -42,6 +42,20 @@ const S = {
   collapsed: /* @__PURE__ */ new Set(),
   pageLocked: false
 };
+function resetPageView(closePeek = true) {
+  if (closePeek) {
+    S.peekId = null;
+    S.peekFrom = null;
+  }
+  S.expanded = null;
+  S.cell = null;
+  S.drag = null;
+  S.rows.clear();
+}
+function activatePage(id, closePeek = true) {
+  resetPageView(closePeek);
+  S.pageId = id;
+}
 const page = () => S.doc.pages[S.pageId];
 const editing = () => S.doc.pages[S.peekId] || page();
 const title = (p) => p?.title || L("\u672A\u547D\u540D", "Untitled");
@@ -474,27 +488,31 @@ function clearHistory() {
   S.rows.clear();
   if (!paused) finishedUploads.clear();
 }
+function canReload() {
+  return !S.team && S.store && S.doc && !document.hidden && !changed() && !saving && !paused && !S.uploads && !isModal() && !hasPop() && !document.activeElement?.matches("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]") && ![...document.querySelectorAll("video,audio")].some((e) => !e.paused);
+}
 async function checkOtherTab() {
   if (S.disconnected && !document.hidden && !await checkConnection()) return;
-  if (!S.store || !S.doc || document.hidden || changed() || saving || paused || checking || S.uploads || isModal() || hasPop()) return;
-  if (document.activeElement?.matches("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]") || [...document.querySelectorAll("video,audio")].some((e) => !e.paused)) return;
+  if (checking || !canReload()) return;
+  const { store, doc, rev, pageId, peekId, editSerial } = S;
+  const current = () => S.store === store && S.doc === doc && S.rev === rev && S.editSerial === editSerial && S.pageId === pageId && S.peekId === peekId && canReload();
   checking = true;
   try {
-    const rev = await S.store.revision();
+    const latest = await store.revision();
+    if (!current()) return;
+    if (!Number.isSafeInteger(latest) || latest < 0) throw Error("Invalid revision");
     connectionStatus(true);
-    if (rev !== S.rev) {
-      const head = await S.store.load();
-      if (!changed() && !saving && !paused && head.doc) {
-        S.doc = validateDoc(head.doc);
-        S.rev = head.rev;
-        setBaseDoc(S.doc);
-        clearHistory();
-        S.render();
-        toast(L("\u5DF2\u8F7D\u5165\u5176\u4ED6\u7A97\u53E3\u7684\u4FEE\u6539", "Loaded changes from another window"));
-      }
-    }
+    if (latest <= rev) return;
+    const head = await store.load();
+    if (!current() || !head?.doc || !Number.isSafeInteger(head.rev) || head.rev < latest) return;
+    S.doc = validateDoc(head.doc);
+    S.rev = head.rev;
+    setBaseDoc(S.doc);
+    clearHistory();
+    S.render();
+    toast(L("\u5DF2\u8F7D\u5165\u5176\u4ED6\u7A97\u53E3\u7684\u4FEE\u6539", "Loaded changes from another window"));
   } catch {
-    connectionStatus(false);
+    if (current()) connectionStatus(false);
   } finally {
     checking = false;
   }
@@ -562,11 +580,7 @@ function replaceWorkspace(doc, label2) {
   closeModal();
   change(label2, () => {
     S.doc = clone(doc);
-    S.peekId = null;
-    S.expanded = null;
-    S.rows.clear();
-    S.cell = null;
-    S.pageId = (!trashed(doc, doc.pages[S.pageId]) ? S.pageId : null) || doc.home || pages(doc, false)[0]?.id || null;
+    activatePage((!trashed(doc, doc.pages[S.pageId]) ? S.pageId : null) || doc.home || pages(doc, false)[0]?.id || null);
   }, true, null);
   if (page()) history.replaceState(null, "", locationFor(page()));
   flush();
@@ -606,4 +620,4 @@ async function showHistory() {
     fail(err);
   }
 }
-export {S, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, showHistory, statusText, title, typing, undo}
+export {S, activatePage, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, showHistory, statusText, title, typing, undo}

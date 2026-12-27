@@ -5,11 +5,21 @@ import {exampleWorkspace} from './seed.js'
 import {applyUploads} from './uploads.js'
 import {L,pref,preferences,toast,modal,closeModal,isModal,hasPop,dismiss,btn,div,span,label,item,fail,modalHead,download,prettyTime,$,h} from './ui.js'
 
-export const S: AppState = {
+export const S: AppState<NotebookStore> = {
   doc:null,store:null,editSerial:0,rev:0,base:null,pageId:null,peekId:null,peekMode:'side',peekFrom:null,expanded:null,
   render:()=>{},navigate:()=>{},openRow:()=>{},newPage:()=>{},search:()=>{},emoji:()=>{},media:()=>{},export:()=>{},
   status:'opening',query:{},rows:new Map(),cell:null,drag:null,month:{},limits:{},showFilters:new Map(),
   collapsed:new Set(),pageLocked:false
+}
+// Drop references to the previous projection before rendering another page.
+// A full sync may leave a still-accessible side peek open.
+export function resetPageView(closePeek=true){
+  if(closePeek){S.peekId=null;S.peekFrom=null}
+  S.expanded=null;S.cell=null;S.drag=null;S.rows.clear()
+}
+export function activatePage(id:string|null,closePeek=true){
+  resetPageView(closePeek)
+  S.pageId=id
 }
 export const page=()=>S.doc.pages[S.pageId]
 export const editing=()=>S.doc.pages[S.peekId]||page()
@@ -375,22 +385,32 @@ function clearHistory(){
   undoStack=[];redoStack=[];groupKey='';S.cell=null;S.rows.clear()
   if(!paused)finishedUploads.clear()
 }
+function canReload() {
+  return !S.team && S.store && S.doc && !document.hidden && !changed() && !saving && !paused &&
+    !S.uploads && !isModal() && !hasPop() &&
+    !document.activeElement?.matches('input,textarea,[contenteditable=true],[contenteditable=plaintext-only]') &&
+    ![...document.querySelectorAll<HTMLMediaElement>('video,audio')].some(e=>!e.paused)
+}
 async function checkOtherTab(){
   if(S.disconnected&&!document.hidden&&!await checkConnection())return
-  if(!S.store||!S.doc||document.hidden||changed()||saving||paused||checking||S.uploads||isModal()||hasPop())return
-  if(document.activeElement?.matches('input,textarea,[contenteditable=true],[contenteditable=plaintext-only]')||[...document.querySelectorAll<HTMLMediaElement>('video,audio')].some(e=>!e.paused))return
+  if(checking||!canReload())return
+  const {store,doc,rev,pageId,peekId,editSerial}=S
+  // A save may finish or navigation may start while the read is in flight.
+  // Matching just the dirty bit loses a newer, already-acknowledged edit.
+  const current=()=>S.store===store&&S.doc===doc&&S.rev===rev&&S.editSerial===editSerial&&
+    S.pageId===pageId&&S.peekId===peekId&&canReload()
   checking=true
   try{
-    const rev=await S.store.revision()
+    const latest=await store.revision()
+    if(!current())return
+    if(!Number.isSafeInteger(latest)||latest<0)throw Error('Invalid revision')
     connectionStatus(true)
-    if(rev!==S.rev){
-      const head=await S.store.load()
-      if(!changed()&&!saving&&!paused&&head.doc){
-        S.doc=validateDoc(head.doc);S.rev=head.rev;setBaseDoc(S.doc)
-        clearHistory();S.render();toast(L('已载入其他窗口的修改','Loaded changes from another window'))
-      }
-    }
-  }catch{connectionStatus(false)}finally{checking=false}
+    if(latest<=rev)return
+    const head=await store.load()
+    if(!current()||!head?.doc||!Number.isSafeInteger(head.rev)||head.rev<latest)return
+    S.doc=validateDoc(head.doc);S.rev=head.rev;setBaseDoc(S.doc)
+    clearHistory();S.render();toast(L('已载入其他窗口的修改','Loaded changes from another window'))
+  }catch{if(current())connectionStatus(false)}finally{checking=false}
 }
 export async function initialize(){
   if(S.team)return S.team.initialize()
@@ -435,8 +455,8 @@ export function replaceWorkspace(doc: any, label?: any){
   validateDoc(doc)
   if(S.team)return S.team.importCopy(doc)
   dismiss();closeModal()
-  change(label,()=>{S.doc=clone(doc);S.peekId=null;S.expanded=null;S.rows.clear();S.cell=null
-    S.pageId=(!trashed(doc,doc.pages[S.pageId])?S.pageId:null)||doc.home||pages(doc,false)[0]?.id||null
+  change(label,()=>{S.doc=clone(doc)
+    activatePage((!trashed(doc,doc.pages[S.pageId])?S.pageId:null)||doc.home||pages(doc,false)[0]?.id||null)
   },true,null)
   if(page())history.replaceState(null,'',locationFor(page()))
   flush()

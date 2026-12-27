@@ -169,12 +169,23 @@ function nextAlignedSchedule(entry: Data, nowMs: number, timeZone: string) {
   }
   return NaN
 }
-function scheduleState(entry: Data) {
-  if (!entry.enabled) return '已暂停'
+export function scheduleState(entry: Data) {
+  if (!entry.enabled) return entry.needsReview ? '待核对 · 旧积压已暂停（未自动运行）' : '已暂停'
   if (!validScheduleTime(entry.next)) return '执行时间无效，请重新设置'
   const when = formatScheduleTime(entry.next, entry.timeZone)
   const prefix = entry.next > 0 && entry.next <= Date.now() ? '已到期（待执行） · ' : '下次运行 · '
   return prefix + when + (entry.timeZone ? ' · ' + entry.timeZone : '')
+}
+export function jobStatusLabel(status: string) {
+  return (
+    ({
+      running: '执行中',
+      queued: '排队中',
+      paused: '待核对',
+      failed: '未完成',
+      done: '已完成',
+    } as Data)[status] || '未完成'
+  )
 }
 
 export function agents(result: Data, refresh: TabRefresh) {
@@ -204,7 +215,9 @@ export function agents(result: Data, refresh: TabRefresh) {
   requestAnimationFrame(() => {
     if (team === S.team && !team.ended && list.isConnected) cfg.agents = result.agents
   })
+  const ownedById = new Map<string, Data>()
   for (const entry of result.agents) {
+    if (entry.owner) ownedById.set(entry.id, entry)
     if (entry.routine) {
       const rate = scheduleRate(entry)
       const state = scheduleState(entry)
@@ -212,7 +225,7 @@ export function agents(result: Data, refresh: TabRefresh) {
         flex(h('strong', '', entry.name), sub(rate + ' · ' + state)),
         entry.enabled ? quiet('暂停', changeAgent('agent-pause', entry.id), 'pause') : null,
         entry.enabled ? quiet('运行一次', changeAgent('agent-run', entry.id), 'play') : null,
-        quiet('编辑', () => agentEditor(entry), 'pen'),
+        quiet(entry.needsReview ? '核对并启用' : '编辑', () => agentEditor(entry), 'pen'),
       )
       card.classList.add('bl-routine-entry')
       routines.append(card)
@@ -238,11 +251,13 @@ export function agents(result: Data, refresh: TabRefresh) {
                   ? '自动运行中 · 使用创建者自己的模型'
                   : entry.trigger === 'manual'
                     ? '手动运行'
-                    : '已暂停'
+                    : entry.needsReview
+                      ? '待核对 · 旧积压已暂停（未自动运行）'
+                      : '已暂停'
                 : '共享 · 使用自己的模型',
           ),
         ),
-        entry.owner ? quiet('设置', () => agentEditor(entry)) : null,
+        entry.owner ? quiet(entry.needsReview ? '核对并启用' : '设置', () => agentEditor(entry)) : null,
         entry.owner && entry.enabled && entry.trigger !== 'manual'
           ? quiet('暂停', changeAgent('agent-pause', entry.id))
           : null,
@@ -280,19 +295,34 @@ export function agents(result: Data, refresh: TabRefresh) {
   }
   if (log.children.length && result.jobs.length) log.append(line(), sub('自动任务'))
   for (const job of result.jobs) {
-    const status = ({ running: '执行中', queued: '排队中', failed: '未完成', done: '已完成' } as Data)[
-      job.status
-    ]
+    const status = jobStatusLabel(job.status)
+    const detail = (job.status === 'failed' || job.status === 'paused') && job.info ? ' · ' + job.info : ''
+    const reviewTarget = job.status === 'paused' ? ownedById.get(job.agent) : undefined
     log.append(
       row(
-        flex(job.name, sub(prettyTime(job.created, true), job.status === 'failed' ? ' · ' + job.info : '')),
+        flex(job.name, sub(prettyTime(job.created, true), detail)),
         badge(status),
-        job.status === 'done' ? quiet('查看结果', () => chatPage(job.info)) : null,
+        job.status === 'done'
+          ? quiet('查看结果', () => chatPage(job.info))
+          : reviewTarget
+            ? quiet('去核对', () => agentEditor(reviewTarget))
+            : null,
       ),
     )
   }
+  const hasBacklogNotice =
+    result.agents.some((entry: Data) => entry.owner && entry.needsReview) ||
+    result.jobs.some((job: Data) => job.status === 'paused')
   return {
     content: [
+      ...(hasBacklogNotice
+        ? [
+            div(
+              'bl-tip',
+              '检测到升级前或重启前遗留的自动任务积压，系统已自动暂停且未调用模型。请点击「核对并启用」确认来源、时间与模型后再重新启用。',
+            ),
+          ]
+        : []),
       row(
         flex(h('strong', '', '我的定时任务')),
         quiet('安排任务', () => agentEditor({ trigger: 'schedule' }), 'routine'),
@@ -475,7 +505,9 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       return
     }
     if (keepPausedTime()) {
-      scheduleHint.textContent = '已暂停 · 启用前请选择将来的执行时间'
+      scheduleHint.textContent = a?.needsReview
+        ? '待核对（已暂停） · 启用前请选择将来的执行时间'
+        : '已暂停 · 启用前请选择将来的执行时间'
       return
     }
     if (!Number.isFinite(at)) {
@@ -659,7 +691,7 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
     const payload = {
       id: a?.id,
       ...expected,
-      ...(!a?.id && when === 'schedule' ? { requestId: (creationId ??= uid()) } : {}),
+      ...(!a?.id ? { requestId: (creationId ??= uid()) } : {}),
       name: name.value,
       avatar: look.value(),
       description: description.value,
@@ -809,6 +841,12 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
           ? field('名称', name)
           : div('bl-form-pair bl-agent-identity', field('名称', name), field('简介', description)),
         field(routine ? '每次执行的内容' : '指令', instr),
+        a?.needsReview
+          ? div(
+              'bl-tip',
+              '此任务创建于副空间后台调度启用前，已自动暂停且未消耗模型额度。请核对来源、时间与模型后再决定是否启用。',
+            )
+          : null,
         a?.partialSource ? sub('临时选区、文件和受限页面不会自动加入定时任务。请核对下方的固定来源。') : null,
         ...(routine ? [sources, opts, modelSection] : [sourceSection, modelSection]),
         !routine && a?.subject ? sub('代理标识 · ' + a.subject) : null,

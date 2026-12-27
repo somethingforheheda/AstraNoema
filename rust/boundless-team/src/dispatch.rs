@@ -4,7 +4,7 @@ use crate::{
     common::*,
     grants,
     http::App,
-    live, oauth, preferences, projection,
+    oauth, preferences, projection,
     scope::Scope,
     sharing,
     site::*,
@@ -129,18 +129,11 @@ fn commit(app: &App, s: &Scope, mut m: J) -> Result<(Response, bool)> {
                 | "更新 AI 区块"
                 | "完成会议速记"
         );
-    if ai {
-        need(
-            !s.u.public()
-                && m["delta"].is_object()
-                && ["pages", "dbs"]
-                    .iter()
-                    .all(|k| m["delta"].get(*k).is_none_or(J::is_object)),
-        )?;
-        live::rebase(s, &mut m)?;
-        live::guard(&app.live, s, &m["delta"])?;
-    }
-    let saved = store::save(s, &m, false)?;
+    let saved = if ai {
+        store::save_inline(&app.live, s, &mut m)?
+    } else {
+        store::save(s, &m, false)?
+    };
     let mut extra = json!({"commit":saved.rev});
     if saved.duplicate {
         extra["duplicate"] = true.into();

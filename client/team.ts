@@ -531,7 +531,10 @@ class Team extends Sync {
   nickname() {
     promptText(L('访客昵称', 'Guest name'), this.info.user.name.replace(/^访客·?/, ''), async (name: string) => {
       await send('nickname', { name })
-      Object.assign(this.info, await send('me'))
+      const me = await this.currentIdentity('portraits')
+      if (!me) return
+      this.info.user = me.user
+      this.info.people = me.people
       S.render('nav')
       this.signal()
     })
@@ -693,7 +696,7 @@ class Team extends Sync {
     ]
   }
   configureDB(ctx: Data) {
-    const role = this.info.dbRoles[ctx.db.id] ?? 5
+    const role = this.info.dbRoles[ctx.db.id] ?? (this.public || this.versions.dbs[ctx.db.id] ? 0 : 5)
     // Read-only hosts are projected with locked=true. A linked view stores
     // its layout on the host, but its rows and manual order at the source.
     const hostReadOnly = ctx.b?.linked && this.role(ctx.p) < 4

@@ -812,7 +812,7 @@ def keep_referenced(s, before, pending):
     return detached
 
 
-def save(s, m, *, strict=False):
+def save(s, m, *, strict=False, inline_site=None):
     db, u = s.db, s.u
     validate(m)
     changes = m.get("delta", {})
@@ -824,8 +824,10 @@ def save(s, m, *, strict=False):
         "提交格式无效",
         422,
     )
+    if inline_site is not None:
+        need(not u.public)
     rid = m.get("request")
-    if rid:
+    if rid is not None:
         need(ident(rid))
         fingerprint = digest(dump(m))
         receipt = db.execute("SELECT * FROM receipts WHERE uid=? AND request=?", (u.id, rid)).fetchone()
@@ -837,6 +839,13 @@ def save(s, m, *, strict=False):
         "提交格式无效",
         422,
     )
+    # Compare retries against the submitted versions, before rebasing
+    # changes onto the current revision inside this same transaction.
+    if inline_site is not None:
+        from .conflicts import guard_write, rebase_writes
+
+        rebase_writes(s, m)
+        guard_write(inline_site, s, changes)
     tables = {"pages": s.pages, "dbs": s.dbs}
     creating = {k: set(changes.get(k, {})) - tables[k].keys() for k in FIELDS}
     pending = {k: {} for k in FIELDS}
@@ -1146,7 +1155,7 @@ def save(s, m, *, strict=False):
     if rid:
         db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (u.id, rid, fingerprint, dump(result)))
         db.execute(
-            "DELETE FROM receipts WHERE uid=? AND rowid NOT IN (SELECT rowid FROM receipts WHERE uid=? ORDER BY rowid DESC LIMIT 512)",
+            "DELETE FROM receipts WHERE uid=? AND instr(request, ':')=0 AND rowid NOT IN (SELECT rowid FROM receipts WHERE uid=? AND instr(request, ':')=0 ORDER BY rowid DESC LIMIT 512)",
             (u.id, u.id),
         )
     return result

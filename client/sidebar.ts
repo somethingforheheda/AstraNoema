@@ -169,11 +169,13 @@ function finish() {
   }
 }
 function home() {
-  const p = S.doc.pages[S.doc.home]
-  S.navigate(trashed(S.doc, p) ? pages(S.doc, false)[0] : p)
+  const p = S.doc.home && S.doc.pages[S.doc.home]
+  const target = !p || trashed(S.doc, p) ? pages(S.doc, false)[0] : p
+  if (target) S.navigate(target)
 }
 function setReminder() {
-  if (editing()) reminder(editing())
+  const page = editing()
+  if (page) reminder(page)
   else toast(L('请先打开一个页面', 'Open a page first'))
 }
 function shortcuts(): Record<string, Choice> {

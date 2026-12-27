@@ -110,6 +110,22 @@
 
 ---
 
+## 用 Docker 启动团队版
+
+在源码根目录用 Docker Compose v2 运行。默认构建 `team`，运行镜像只含 Rust 服务和网页。需要内置 AI 时，先在同一终端运行 `export BOUNDLESS_TEAM_TARGET=team-ai`。已有团队数据请先看[升级和回退步骤](docs/team-container.md#切换-ai-和升级)。
+
+```sh
+docker compose -f compose.team.yaml build team
+docker compose -f compose.team.yaml run --rm --no-deps team init
+docker compose -f compose.team.yaml up -d --no-build --wait team
+```
+
+`init` 仅用于空卷。按终端提示创建所有者后，打开 [本机工作区](http://127.0.0.1:29664/)。两种镜像使用同一个 `team-data` 卷。原来的 `docker compose up` 读取 `compose.yaml`，继续使用单人版的卷。
+
+[手动构建](docs/rust-team.md) · [配置 HTTPS](docs/team-container.md#通过-https-访问) · [团队备份](docs/team.md#旧数据和备份) · [验证与性能](docs/benchmarks.md)
+
+---
+
 ## 复制给 AI，一键部署到你的服务器
 
 将对应版本的整段提示词发给具备 SSH 操作能力的 AI（如 Codex / Claude Code / Antigravity），即可自动完成检查、部署与验证。**请勿在对话中发送服务器密码、私钥或模型 API Key。**
@@ -127,7 +143,7 @@
 1. 从 main 取源码，记录提交号。在独立目录检查 Rust 稳定版、Cargo、C 编译器和 Node.js 24。
    在仓库根目录执行 npm ci、npm run build:engine、npm run build:team，然后执行
    cargo build --locked --release --manifest-path rust/Cargo.toml -p boundless-team
-   使用 rust/target/release/boundless-team。仓库的 Compose 和 ops/deploy.py 用于单人版。
+   使用 rust/target/release/boundless-team。默认 compose.yaml 和 ops/deploy.py 用于单人版，Rust 团队容器使用 compose.team.yaml。
 2. 用独立的持久化目录存放团队数据。已有数据先备份，在副本上验证恢复，单独保管加密密钥。
    已有团队版升级时保留原工作区和密钥，切换前停旧服务。单人库先按迁移指南转换。
    新安装先用 --root <源码绝对路径> --data <团队数据绝对路径> --port 29664 在本机启动，
@@ -157,7 +173,7 @@
 不要让我把密码、私钥或模型 Key 发到对话里。
 
 1. 从 main 获取源码并记录提交号。使用独立的 Python 3.12 环境，安装 requirements-team.txt。
-   用 Node.js 22 或 24 执行 npm ci、npm run build:engine 和 npm run build:team。仓库里的 Compose 和 ops/deploy.py 只部署单人版。
+   用 Node.js 24 执行 npm ci、npm run build:engine 和 npm run build:team。默认 compose.yaml 和 ops/deploy.py 用于单人版。
 2. 给团队版使用独立、持久化的数据目录。首次运行 python -m team --data <团队数据目录> --port 29664。
    只监听回环地址。通过 SSH 本地转发让我在浏览器完成所有者设置。若需迁移，先按文档在副本上操作。
 3. 首次设置完成后，使用同一数据目录配置单实例常驻服务。若有域名，增加 --origin https://<专用域名>，
@@ -325,7 +341,7 @@ python3 -B boundless.py --read-only mcp
 
 - **全仓库 TypeScript 前端**：编辑器（`web/`）、数据库 v3 虚拟化与查询/公式引擎（`engine/`）及团队协作/AI 客户端（`client/`）统一使用 TypeScript 编写，经 `esbuild` 与独立规范校验产出浏览器 ESM 与单文件 HTML。
 - **Rust 团队服务**使用 Axum、Tokio 和 SQLite WAL。浏览器用 Yjs，Rust 用 Yrs 合并富文本修改。WebSocket 传递协作者状态和同步通知。人工、AI 和 MCP 可以同时编辑不同区块，冲突写入会暂停。
-- **可选 AI 进程**通过本机 Unix 套接字与 Rust 通信，负责 LangGraph、Deep Agents、文档提取、转写和计划任务。AI 进程意外退出后，Rust 会重启它，笔记保存和同步仍可用。
+- **可选 AI 进程**运行 LangGraph、Deep Agents、文档提取、转写和计划任务。它通过本机 Unix 套接字提交提案。Rust 核对原始授权、当前权限和区块版本，统一处理笔记写入与撤销。AI 进程可独立重启。
 - **验证**可按 [Rust 团队版指南](docs/rust-team.md) 复跑两种后端的接口和性能对照。[切换测试](tests/rust_team_check.py)覆盖登录状态、令牌刷新、分片上传和回退。[公式差分测试](tests/formula_parity_check.mjs)对比前后端计算结果。
 
 ---

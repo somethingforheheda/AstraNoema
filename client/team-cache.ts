@@ -1,6 +1,7 @@
 // Only server-confirmed pages are cached. Every read still needs a successful
 // sync and identity check before the document is handed to the editor.
-import type { Data, Notebook, Snapshot, State, Version } from './net'
+import type { Data, Notebook, State, Version } from './net'
+import { accessKeys as requiredMaps, isId, mergeAccess, type Access, type FullSnapshot, type Increment, type Identity } from './sync-contract'
 import { lifetime, type PendingEdit, type Recovery } from './recovery'
 
 const database = 'boundless-team-cache-v1'
@@ -8,17 +9,6 @@ const sessionKey = 'boundless-team-session'
 const stores = ['meta', 'pages', 'dbs']
 const allStores = [...stores, 'drafts']
 const kinds = ['pages', 'dbs'] as const
-const requiredMaps = [
-  'roles',
-  'aiBlocked',
-  'records',
-  'dbRoles',
-  'owners',
-  'rules',
-  'schemaLocked',
-  'readOnly',
-  'areas',
-] as const
 const metaKeys = [...requiredMaps, 'outgoing', 'published', 'sidebar'] as const
 
 type Stamp = { rev: number; access: number }
@@ -175,7 +165,7 @@ export function unpackRows(ids: string[], versions: Record<string, number>, rows
   const result: Record<string, any> = Object.create(null)
   for (const id of ids) {
     const row = byId.get(id)
-    assertValid(row && row.value?.id === id && !Object.hasOwn(result, id) && id !== '__proto__')
+    assertValid(row && isId(id) && row.value?.id === id && !Object.hasOwn(result, id))
     assertValid(
       Number.isSafeInteger(row.version) &&
         row.version > 0 &&
@@ -450,11 +440,21 @@ export class TeamCache {
   }
 }
 
-export function restoreSnapshot(cached: Cached, delta: Snapshot, me: State): Snapshot {
+export function restoreSnapshot(cached: Cached, delta: Increment, me: Identity): FullSnapshot {
   assertValid(delta.full === false && delta.access === cached.access && delta.rev >= cached.rev)
   assertValid(!me.public && Number.isSafeInteger(delta.rev))
   const doc: Notebook = { ...delta.doc, pages: cached.pages, dbs: cached.dbs }
-  const result = { ...cached.info, ...me, ...delta, doc, versions: cached.versions, full: true } as Snapshot
+  // Only whitelisted access maps can be hydrated from IndexedDB. Never
+  // replace the live identity, workspace or session with cached metadata.
+  const fields: Data = {}
+  for (const k of requiredMaps) fields[k] = { ...cached.info[k] }
+  const result: FullSnapshot = {
+    ...(fields as Access),
+    outgoing: cached.info.outgoing,
+    published: cached.info.published,
+    ...me, rev: delta.rev, access: delta.access, doc, versions: cached.versions, full: true,
+  }
+  if (cached.info.sidebar) (result as Data).sidebar = cached.info.sidebar
   for (const k of kinds) {
     const incoming = Object.entries(delta.doc[k])
     assertValid(incoming.length === Object.keys(delta.versions[k]).length)
@@ -472,9 +472,6 @@ export function restoreSnapshot(cached: Cached, delta: Snapshot, me: State): Sna
       result.versions[k][id] = version
     }
   }
-  for (const k of metaKeys) {
-    if (k === 'sidebar' || !delta[k]) continue
-    ;(result as Data)[k] = Object.assign(cached.info[k] || {}, delta[k])
-  }
+  mergeAccess(result, delta)
   return result
 }

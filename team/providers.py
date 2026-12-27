@@ -114,7 +114,7 @@ def auth(secret):
     return {"Authorization": "Bearer " + key, "Accept-Encoding": "identity"}
 
 
-from .usage import count, guard
+from .usage import count, guard, has_sources
 
 
 class Gateway:
@@ -689,7 +689,7 @@ def prefs(site, db, u, cmd, m):
     return dict(providers=lists(db, u.id), defaults=settings(db, u.id), usage=count(db, u.id))
 
 
-def gateway(site, db, u, m, kind="chat", automatic=None, *, agent_binding=None):
+def gateway(site, db, u, m, kind="chat", automatic=None, *, agent_binding=None, run=None, job=None, attempt=None):
     cfg = settings(db, u.id)
     default = cfg.get(kind) or ((cfg.get("chat") or cfg.get("agent")) if kind != "audio" else None) or {}
     pid = m.get("provider") or default.get("provider")
@@ -710,9 +710,10 @@ def gateway(site, db, u, m, kind="chat", automatic=None, *, agent_binding=None):
         kind,
         automatic=automatic,
         agent_binding=agent_binding,
+        run=run,
+        job=job,
         version=version,
-        check_access=bool(
-            automatic or m.get("chat") or m.get("originPage") or m.get("pages") or m.get("dbs")
-        ),
+        attempt=attempt,
+        check_access=bool(automatic) or has_sources(m),
     )
     return gw

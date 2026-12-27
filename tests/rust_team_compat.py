@@ -13,6 +13,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -27,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXE = Path(os.environ.get("BOUNDLESS_TEAM_BIN", ROOT / "rust/target/release/boundless-team")).resolve()
 SERVERS = {}
 CLIENTS = []
+TEST_OUTPUTS = contextlib.ExitStack()
 ORIGIN = "http://testserver"
 
 
@@ -40,6 +42,11 @@ def start(app):
     root = app.state.site.root
     if root not in SERVERS:
         port = listen_port()
+        env = os.environ.copy()
+        if env.get("BOUNDLESS_TEST_AI") == "1":
+            directory = Path(TEST_OUTPUTS.enter_context(tempfile.TemporaryDirectory(prefix="mock-requests-")))
+            env["BOUNDLESS_TEST_PROVIDER_DIR"] = str(directory)
+            app.state.site.test_model_requests = lambda: [p.read_bytes() for p in sorted(directory.iterdir())]
         proc = subprocess.Popen(
             [
                 str(EXE),
@@ -55,6 +62,7 @@ def start(app):
                 *(["--ai-python", sys.executable] if os.environ.get("BOUNDLESS_TEST_AI") == "1" else []),
             ],
             cwd=ROOT,
+            env=env,
             stdout=subprocess.DEVNULL,
         )
         SERVERS[root] = (port, proc)
@@ -138,6 +146,7 @@ def clean():
             proc.kill()
             proc.wait()
     SERVERS.clear()
+    TEST_OUTPUTS.close()
 
 
 class NativeTransport:
@@ -172,6 +181,8 @@ if __name__ == "__main__":
         "oauth",
         "remote_mcp",
         "tool_policy",
+        "restore_roundtrip",
+        "concurrent_order",
     ]
     # These cases exercise the public AI contract without replacing any
     # objects in the Python process. Injected model mocks are tested in ASGI.
@@ -180,8 +191,20 @@ if __name__ == "__main__":
         os.environ["BOUNDLESS_TEST_AI"] = "1"
         selected = [
             "tests/team/rust_wire.py",
+            "tests/team/test_proposal_contract.py",
+            "tests/team/test_agent_handoff.py",
+            "tests/team/test_ai.py::test_legacy_undo_uses_saved_version_when_chat_gone",
+            "tests/team/test_workspace_usage.py::test_legacy_secondary_commit_quarantine_and_post_quarantine_fire",
+            "tests/team/test_workspace_usage.py::test_worker_receipts_authorizer_guard_and_bg_work",
+            "tests/team/test_workspace_usage.py::test_secondary_federated_ai_quota_and_billing_isolation",
+            "tests/team/test_workspace_usage.py::test_stream_cannot_save_after_revocation",
+            "tests/team/test_http_consistency.py",
             "tests/team/test_maintenance.py",
             "tests/team/test_ai.py::test_agent_plan",
+            "tests/team/test_ai.py::test_edit_requested_selection_only",
+            "tests/team/test_ai.py::test_long_context_is_complete_or_explicitly_rejected",
+            "tests/team/test_ai.py::test_multi_step_agent_query_insert_review_and_undo",
+            "tests/team/test_ai.py::test_dragged_scope_projections_plans_and_safe_undo",
             "tests/team/test_ai.py::test_plan_outdated",
             "tests/team/test_ai.py::test_plan_undo",
             "tests/team/test_ai.py::test_plan_undo_cannot_overwrite_a_later_edit",

@@ -140,7 +140,12 @@ export function privateCopy(source: Data, fresh: () => string) {
     }
     pages[p.id] = p
   }
+  // Keep the remapped document valid throughout attachment staging.
+  // The destination only adopts pages and databases, never personal favorites.
   return {
+    schema: 1,
+    name: typeof source.name === 'string' ? source.name : '',
+    favorites: [],
     pages,
     dbs,
     home: pids.get(source.home) || Object.keys(pages).find((id) => !pages[id].trash && !pages[id].parent),

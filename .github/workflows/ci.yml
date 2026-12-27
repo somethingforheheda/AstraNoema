@@ -1,0 +1,173 @@
+name: Boundless checks
+
+'on':
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  TZ: Asia/Shanghai
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  verify:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Release checks' || 'Routine checks' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements-team.txt
+            requirements-team-dev.txt
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Prepare compilers and an isolated Python environment
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustc -V
+          cargo -V
+          node -v
+          python -V
+          python -m venv .local/ci
+          echo "$PWD/.local/ci/bin" >> "$GITHUB_PATH"
+      - name: Install locked dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          python -m pip install -r requirements-team-dev.txt
+          python -m pip check
+      - name: Check TypeScript, generated JavaScript and the team bundle
+        run: |
+          # Fail on omissions. Never expand a public release by copying the checkout.
+          python -B - <<'PY'
+          import subprocess
+          from ops.package import manifest
+          tracked = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")) - {""}
+          allowed = set(dict(manifest()))
+          if tracked != allowed:
+              raise SystemExit(f"Review source manifest: {len(tracked - allowed)} unlisted, "
+                               f"{len(allowed - tracked)} untracked")
+          PY
+          npm run build:engine
+          changes="$(git status --porcelain=v1 --untracked-files=all -- public access.js lab/paint.js 'tests/browser-*.js')"
+          if [[ -n "$changes" ]]; then
+            echo 'Commit the generated files from npm run build:engine.'
+            printf '%s\n' "$changes"
+            exit 1
+          fi
+          npm run build:team
+          node --test tests/parity/sync-contract.mjs
+
+      # The independent archive build runs once in the release checks.
+      - name: Run browser module and single-user tests
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          node --test tests/*.test.js tests/team/*.test.mjs
+          python -m pytest -q tests/test_*.py \
+            --deselect=tests/test_release.py::TestRelease::test_team_build_from_source_archive
+      - name: Test the Rust workspace and build the server
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          cargo test --locked --manifest-path rust/Cargo.toml --workspace
+          cargo build --locked --manifest-path rust/Cargo.toml -p boundless-team
+      - name: Check permissions, concurrent edits and simulated AI over HTTP and WebSocket
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/debug/boundless-team
+        run: |
+          node --test tests/parity/sync-contract.mjs
+          python tests/rust_team_compat.py \
+            tests/team/test_workspace.py::test_public_isolation \
+            tests/team/test_live.py::test_reconnect_lost_ack_and_revoke_while_editing \
+            tests/team/test_policies.py::test_history_confirmation_reads_the_current_page_version \
+            tests/team/test_tool_policy.py::test_revocation_narrowing_and_batch_escape \
+            tests/team/rust_wire.py::test_real_websocket_blocks_only_conflicting_changes
+          BOUNDLESS_TEST_AI=1 python tests/rust_team_compat.py \
+            tests/team/rust_wire.py::test_worker_sees_live_edits_and_notifies_on_commit \
+            tests/team/test_ai.py::test_plan_undo_cannot_overwrite_a_later_edit \
+            tests/team/test_proposal_contract.py::test_two_tabs_concurrent_approve_same_plan_applies_once
+
+      # Dispatch supplements a successful routine check on the same revision.
+      - name: Build the release binaries and compare formula results
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cargo build --locked --release --manifest-path rust/Cargo.toml -p boundless-core -p boundless-team
+          cargo build --locked --release --manifest-path rust/Cargo.toml -p boundless-formula --example diff_eval
+          node tests/formula_parity_check.mjs
+          python tests/rust_core_check.py
+      - name: Test a clean source archive, Python team service and backup recovery
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python -m pytest -q tests/team \
+            tests/test_release.py::TestRelease::test_team_build_from_source_archive
+      - name: Verify native contracts, worker restart, rollback and concurrent persistence
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/release/boundless-team
+        run: |
+          command -v pgrep
+          node --test tests/parity/sync-contract.mjs
+          python tests/rust_team_compat.py
+          python tests/rust_team_compat.py --ai
+          python tests/rust_team_check.py
+          python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --rounds 10
+          python lab/team_load.py --clients 6 --pages 10000 --rounds 30
+      - name: Confirm backup recovery and real cell edits in a browser
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/release/boundless-team
+        run: |
+          if ! CHROME_PATH="$(command -v google-chrome || command -v chromium)"; then
+            node_modules/.bin/playwright-core install chromium --no-shell
+            CHROME_PATH="$(node -p "require('playwright-core').chromium.executablePath()")"
+          fi
+          export CHROME_PATH
+          test -x "$CHROME_PATH"
+          node tests/parity/backup-import.mjs
+          env -u BOUNDLESS_TEAM_BIN node tests/parity/backup-import.mjs
+          # Assert that synthetic edits really execute. No hardware-specific timing gate.
+          node bench/run-bench.ts --scenarios small
+
+  containers:
+    name: Rust Team container upgrade and rollback
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build both images and test in an empty temporary volume
+        run: |
+          docker build -f Dockerfile.team --target team -t local/notes-check:native .
+          docker build -f Dockerfile.team --target team-ai -t local/notes-check:worker .
+          python3 tests/containers_check.py --team local/notes-check:native --ai local/notes-check:worker

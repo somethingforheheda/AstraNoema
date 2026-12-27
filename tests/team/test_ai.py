@@ -7,6 +7,13 @@ from team.core import Problem
 from team.providers import canonical, public_ip
 
 
+def model_requests(site):
+    """Read only synthetic request bodies from the process hosting the fake."""
+    if handler := getattr(site, "test_model_requests", None):
+        return handler()
+    return [call[3] for call in site.mock.calls]
+
+
 def test_model_visibility(models):
     app, c, site, pid = models
     assert request(c, "models", id=pid)["models"] == ["quill", "quill-audio", "quill-plus"]
@@ -61,7 +68,7 @@ def test_edit_requested_selection_only(models):
     result = request(c, "generate", skill="proof", selected="在在这里")
     assert "".join(row.get("text", "") for row in result) == "在这里"
     assert result[-1] == {"finished": {"sources": []}}
-    payload = site.mock.calls[-1][3].decode()
+    payload = model_requests(site)[-1].decode()
     assert "在在这里" in payload and "欢迎使用" not in payload
     response = request(c, "generate", prompt="help", remember=True)
     chat = response[-1]["finished"]["chat"]
@@ -113,8 +120,7 @@ def test_ai_policy_covers_database_and_its_records(models):
         assert all(snapshot["aiBlocked"][k] for k in (page, first, second))
     for sources in ({"pages": [page]}, {"dbs": [db]}, {"pages": [first]}, {"dbs": [db], "pages": [page]}):
         request(owner, "generate", 403, prompt="summary", mode="agent", **sources)
-    # ASGI records calls in the test process. The native worker has a separate mock.
-    assert not site.mock.calls
+    assert not model_requests(site)
     post(owner, "ai-policy", page=page, deny=False)
     allowed = request(owner, "generate", dbs=[db], prompt="summary")
     assert "finished" in allowed[-1]
@@ -125,7 +131,7 @@ def test_sources_only(models):
     other = add(app, c, "other")
     page = post(other, "sync")["doc"]["home"]
     request(c, "generate", 403, pages=[page], prompt="测试")
-    assert not site.mock.calls
+    assert not model_requests(site)
     asset = c.post("/api/transcribe", content=b"demo", headers={"Content-Type": "audio/webm"})
     assert asset.status_code == 200 and "周五" in asset.json()["text"]
 
@@ -317,14 +323,14 @@ def test_long_context_is_complete_or_explicitly_rejected(models):
     assert one["next_offset"] == 1 and "read_page" in one["results"][0]["detail"]
     assert record_slice(doc, did, offset=1)["results"][0]["id"] == second
     request(c, "generate", dbs=[did], prompt="整页")
-    assert "这是结尾" in site.mock.calls[-1][3].decode()
+    assert "这是结尾" in model_requests(site)[-1].decode()
     a = post(c, "sync")
     p = a["doc"]["pages"][first]
     p["props"]["body"] = "大" * 270000
     commit(c, a, {first: p})
-    before = len(site.mock.calls)
+    before = len(model_requests(site))
     request(c, "generate", 422, dbs=[did], prompt="整页")
-    assert len(site.mock.calls) == before
+    assert len(model_requests(site)) == before
 
 
 def test_new_provider_group_resets_old_models_and_pauses_tasks(models):
@@ -390,7 +396,7 @@ def test_multi_step_agent_query_insert_review_and_undo(models):
     plan = result["plan"]
     assert plan["independent"] and len(plan["operations"]) == 2
     assert len(post(c, "sync")["doc"]["dbs"][did]["order"]) == 2
-    assert len(site.mock.calls) == 4
+    assert len(model_requests(site)) == 4
     chosen = plan["operations"][1]["record"]
     request(c, "approve", id=plan["id"], selected=[chosen])
     new = post(c, "sync")["doc"]
@@ -1264,9 +1270,10 @@ def test_dragged_scope_projections_plans_and_safe_undo(models, mode, model):
     ids = [blocks[i]["id"] for i in (0, 1)]
     args = dict(mode=mode, model=model, prompt="请美化选中的区块", pages=[pid], wholePage=pid, blockIds=ids)
     answer = request(c, "generate", **args)[-1]["finished"]
-    assert site.mock.calls
-    for msg in site.mock.calls:
-        wire = msg[-1].decode()
+    sent = model_requests(site)
+    assert sent
+    for msg in sent:
+        wire = msg.decode()
         assert "常用入口" in wire and "快捷入口0" in wire
         assert all(
             x not in wire
@@ -1282,10 +1289,10 @@ def test_dragged_scope_projections_plans_and_safe_undo(models, mode, model):
         assert actual[2:] == blocks[2:]
         request(c, "undo", id=plan["id"])
         assert post(c, "sync")["doc"] == before
-    site.mock.calls.clear()
+    count = len(sent)
     for invalid, status in [([], 422), ([ids[0], ids[0]], 422), ([pid], 409), (None, 422)]:
         request(c, "generate", status, **{**args, "blockIds": invalid})
-    assert not site.mock.calls
+    assert len(model_requests(site)) == count
 
 
 def test_selection_is_a_write_boundary_even_for_other_attached_pages_and_replace_all(models):
@@ -1909,3 +1916,32 @@ def test_wave19_ai_native_charts_page_design_and_shared_agents_guards(models):
         rows = shared_agents.recent(db, account(db, uid_val))
         hit = next(r for r in rows if r["name"] == "图表助手")
         assert hit["status"] == "expired"
+
+@pytest.mark.parametrize("commented", [False, True])
+def test_legacy_undo_uses_saved_version_when_chat_gone(models, commented):
+    """A same-version receipt still protects later discussion anchors."""
+    _, c, site, _ = models
+    initial = post(c, "sync")["doc"]
+    pid = initial["home"]
+    saved = initial["pages"][pid]
+    answer = request(c, "generate", mode="agent", pages=[pid], prompt="追加一行", remember=True)[-1]["finished"]
+    key = answer["plan"]["id"]
+    request(c, "approve", id=key)
+    current = post(c, "sync")["doc"]["pages"][pid]
+    block = current["blocks"][-1]["id"]
+    assert not any(b["id"] == block for b in saved["blocks"])
+    with site.db(True) as db:
+        row = db.execute("SELECT data FROM ai_undo WHERE id=?", (key,)).fetchone()
+        receipt = site.open(row[0])
+        receipt.pop("source", None)
+        receipt.pop("appendStarts", None)
+        db.execute("UPDATE ai_undo SET data=? WHERE id=?", (site.seal(receipt), key))
+        db.execute("DELETE FROM plan_chat WHERE id=?", (key,))
+        db.execute("DELETE FROM chats WHERE id=?", (answer["chat"],))
+    if commented:
+        post(c, "comment", page=pid, block=block, body="保留这段讨论")
+    request(c, "undo", 409 if commented else 200, id=key)
+    assert post(c, "sync")["doc"]["pages"][pid] == (current if commented else saved)
+    with site.db() as db:
+        pending = db.execute("SELECT 1 FROM ai_undo WHERE id=?", (key,)).fetchone()
+        assert bool(pending) == commented

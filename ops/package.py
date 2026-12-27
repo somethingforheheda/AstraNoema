@@ -15,13 +15,13 @@ else:
 ROOT=Path(__file__).resolve().parents[1]
 # Keep release inputs explicit, even inside docs and tests.
 PUBLIC = """
-app.js archive.js base.css blocks.js cells.js column-drag.js database.css database.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
+app.js archive.js backup.js base.css blocks.js cells.js column-drag.js database.css database.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
 formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js motion.js motion.css migration.js model.js
 navigation.js panels.js picker.js properties.js recents.js rich.js seed.js simple.js table-drag.js state.js storage.js
-templates.js transfer.js ui.js uploads.js view-filters.js views.js
+templates.js transfer-checks.js transfer.js ui.js uploads.js view-filters.js views.js
 """.split()
 DOCS = """
-agents.md remote-mcp.md database-v3.md rust-core.md rust-team.md deploy.md guide.md migrate.md openapi.json
+benchmarks.md team-container.md agents.md remote-mcp.md database-v3.md rust-core.md rust-team.md deploy.md guide.md migrate.md openapi.json
 assets/boundless-demo.mp4 assets/demo-preview.gif assets/demo-poster.png
 assets/shot-workspace.png assets/shot-charts.png assets/shot-slash-chart.png
 assets/shot-settings.png assets/shot-ai.png assets/shot-mcp.png
@@ -31,12 +31,13 @@ ambient.d.ts browser-e2e-v3.ts browser-team-v3.ts browser-storage.ts browser-sto
 cells.test.ts cells.test.js client.test.ts client.test.js formula-engine.test.ts formula-engine.test.js formulas.test.ts formulas.test.js
 interaction.test.ts interaction.test.js large_upload.py migration.test.ts migration.test.js model.test.ts model.test.js
 motion.test.ts motion.test.js panels.test.ts panels.test.js picker.test.ts picker.test.js query-engine.test.ts query-engine.test.js
-recents.test.ts recents.test.js stress-consistency.test.ts stress-consistency.test.js uploads.test.ts uploads.test.js
+recents.test.ts recents.test.js stress-consistency.test.ts stress-consistency.test.js uploads.test.ts uploads.test.js state-behavior.test.js transfer.test.ts transfer.test.js transfer-compat.test.ts transfer-compat.test.js transfer-boundary.test.ts transfer-boundary.test.js
 view-filters.test.ts view-filters.test.js virtual-engine.test.ts virtual-engine.test.js
-test_api.py test_backup.py test_media_store.py test_release.py test_server.py test_tunnel.py test_web_access.py
+containers_check.py test_api.py test_team_container.py test_backup.py test_media_store.py test_release.py test_server.py test_tunnel.py test_web_access.py
 """.split()
 RUNTIME={'server.py','web_access.py','access.html','access.js','media_store.py','notebook_api.py','boundless.py','ops/__init__.py','ops/linux.py','ops/tunnel.py','ops/backup.py','ops/standalone.py','LICENSE'}
-SOURCE={'README.md','README.en.md','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md','.gitignore',
+SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','ops/team-container.sh',
+        '.github/workflows/ci.yml','README.md','README.en.md','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md','.gitignore',
         '.dockerignore','package.json','Dockerfile','compose.yaml','ops/package.py','ops/deploy.py',
         'ops/verify.py','ops/backup.py','ops/standalone.py','ops/boundless-private.service','ops/boundless-browser.service',
         'ops/boundless-nginx.conf.example','ops/boundless-notes-private.service'}
@@ -50,17 +51,19 @@ http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py po
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
-team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
+chat-requests.ts chat-session.ts chat-sources.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
 codex-prompt.ts connections.css connections.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
-draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync.ts tasks.ts team.css team.ts widgets.ts
+draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
-test_parity_harness.py cache.test.mjs interactions.test.mjs
+test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
+test_workspace_jobs.py test_workspace_usage.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
+test_schedule_contract.py chat.test.mjs test_parity_harness.py cache.test.mjs interactions.test.mjs
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
-stage4_load_benchmark.py browser.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
+stage4_load_benchmark.py browser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
 """.split()
 SOURCE.update('tests/parity/'+name for name in PARITY)
 TEAM_LAB = """
@@ -68,7 +71,7 @@ fake_provider.py qa_team.py team_process.py team_load.py team_mcp.py paint.ts pa
 agent-bench/package-lock.json agent-bench/package.json agent-bench/requirements.in agent-bench/vercel.ts
 """.split()
 WEB_TS = """
-access.ts app.ts archive.ts blocks.ts cells.ts column-drag.ts database.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
+access.ts app.ts archive.ts backup.ts blocks.ts cells.ts column-drag.ts database.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
 """.split()
 RUST_CORE = """
 Cargo.toml Cargo.lock
@@ -80,7 +83,8 @@ boundless-core/Cargo.toml boundless-core/tests/merge_regression.rs
 boundless-core/src/lib.rs boundless-core/src/main.rs boundless-core/src/server.rs
 boundless-core/src/store.rs boundless-core/src/access.rs
 boundless-core/src/tools.rs boundless-core/src/ai_boundary.rs
-boundless-team/Cargo.toml boundless-team/src/admin.rs boundless-team/src/auth.rs
+boundless-team/Cargo.toml boundless-team/src/admin.rs
+boundless-team/src/agent.rs boundless-team/src/agent_bridge.rs boundless-team/src/agent_guard.rs boundless-team/src/agent_history.rs boundless-team/src/agent_tests.rs boundless-team/src/auth.rs
 boundless-team/src/column_guard_tests.rs boundless-team/src/common.rs boundless-team/src/dispatch.rs boundless-team/src/expired.html
 boundless-team/src/files.rs boundless-team/src/grants.rs boundless-team/src/http.rs
 boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdown.rs

@@ -1,5 +1,9 @@
 // Auto-generated from web/storage.ts by ops/web-build.ts. Do not edit directly.
-import {uid, clone, same, validateDoc, safeURL, has} from './model.js'
+import {uid, clone, same, safeURL, has, validateDoc} from './model.js'
+import {readInkEnvelope} from './backup.js'
+function validateInkEnvelope(file, config = {}, signal, localize) {
+  return readInkEnvelope(validateDoc, file, config, signal, localize);
+}
 const prefix = () => globalThis.boundlessPath || "";
 const headers = { "X-Boundless": "1" };
 const databaseName = "inkstone-workspace-v1";
@@ -421,28 +425,8 @@ class NotebookStore {
     return new Blob([header, meta, ...parts], { type: "application/octet-stream" });
   }
   // Preparing a preview must never write a blob, even if the final entry is invalid.
-  async prepareBackup(file) {
-    const header = await file.slice(0, 21).text();
-    if (!/^INKSTONE1\n\d{10}\n$/.test(header)) throw Error("\u8BF7\u4F7F\u7528\u65E0\u754C\u7B14\u8BB0\u5BFC\u51FA\u7684 .ink \u5907\u4EFD");
-    const len = Number(header.slice(10, 20));
-    if (this.config.maxDocument && len > this.config.maxDocument + 2097152 || len > file.size - 21) throw Error("\u5907\u4EFD\u6587\u4EF6\u65E0\u6548\u6216\u8FC7\u5927");
-    const { format, doc, media } = JSON.parse(await file.slice(21, 21 + len).text());
-    const map = (value) => value && typeof value === "object" && !Array.isArray(value);
-    if (format !== "inkstone-v1" || !Array.isArray(media) || !map(doc?.pages) || !map(doc?.dbs)) throw Error("\u5907\u4EFD\u683C\u5F0F\u65E0\u6548");
-    validateDoc(doc);
-    if (this.config.maxDocument && new Blob([JSON.stringify(doc)]).size > this.config.maxDocument) throw Error("\u5907\u4EFD\u4E2D\u7684\u5DE5\u4F5C\u533A\u8D85\u8FC7\u5927\u5C0F\u9650\u5236");
-    const refs = collectMedia(doc);
-    const files = [];
-    let offset = len + 21;
-    for (const item of media) {
-      if (!item || !refs.delete(item.key) || !Number.isSafeInteger(item.size) || item.size < 1 || item.size > file.size - offset || this.config.maxFile && item.size > this.config.maxFile || item.name != null && typeof item.name !== "string" || item.mime != null && typeof item.mime !== "string") throw Error("\u9644\u4EF6\u5217\u8868\u65E0\u6548");
-      const data = new File([file.slice(offset, offset + item.size)], item.name || "\u9644\u4EF6", { type: item.mime || "" });
-      files.push({ key: item.key, file: data });
-      offset += item.size;
-    }
-    if (refs.size || offset !== file.size) throw Error("\u9644\u4EF6\u5217\u8868\u4E0D\u5B8C\u6574");
-    if (files.length && this.config.team && !this.config.upload) throw Error("\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
-    return { doc, files, mediaBytes: file.size - 21 - len };
+  async prepareBackup(file, signal, localize) {
+    return validateInkEnvelope(file, this.config, signal, localize);
   }
   async saveBackup(plan, progress, signal, check) {
     const { doc, files } = plan;
@@ -465,7 +449,7 @@ class NotebookStore {
     return doc;
   }
   async importBackup(file, progress, signal) {
-    return this.saveBackup(await this.prepareBackup(file), progress, signal);
+    return this.saveBackup(await this.prepareBackup(file, signal), progress, signal);
   }
 }
 function workspaceDelta(previous, doc) {
@@ -573,4 +557,4 @@ function mergeChanges(base, mine, theirs) {
   }
   return { doc, conflicts };
 }
-export {NotebookStore, collectMedia, mergeChanges, workspaceDelta}
+export {NotebookStore, collectMedia, mergeChanges, validateInkEnvelope, workspaceDelta}

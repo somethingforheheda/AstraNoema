@@ -207,6 +207,15 @@ def same_json(left, right):
     return left is right or (left == right and _same_boolean_types(left, right))
 
 
+def _with_path(path, fn, *args):
+    try:
+        return fn(*args)
+    except Problem as exc:
+        if exc.status == 409 and "path" not in exc.details:
+            exc.details["path"] = ".".join(path)
+        raise
+
+
 def merge(base, mine, theirs, path=()):
     if same_json(mine, theirs) or same_json(base, theirs):
         return mine
@@ -216,7 +225,7 @@ def merge(base, mine, theirs, path=()):
     if key in ("updated", "seq") and type(base) is not bool and type(mine) is int and type(theirs) is int:
         return max(mine, theirs)
     if key in ("html", "title") and all(isinstance(x, str) for x in [base, mine, theirs]):
-        return concurrent(base, mine, theirs, key == "title")
+        return _with_path(path, concurrent, base, mine, theirs, key == "title")
     if all(isinstance(x, dict) for x in [base, mine, theirs]):
         result = {}
         for k in dict.fromkeys([*theirs, *mine, *base]):
@@ -230,34 +239,174 @@ def merge(base, mine, theirs, path=()):
             for a in (base, mine, theirs)
             for z in a
         ):
-            index = lambda a: {v["id"]: v for v in a}
-            obj = merge(index(base), index(mine), index(theirs), (*path, "items"))
-            order = order_merge(*[[v["id"] for v in arr if v["id"] in obj] for arr in (base, mine, theirs)])
+            maps = [{v["id"]: v for v in arr} for arr in (base, mine, theirs)]
+            if any(len(m) != len(arr) for m, arr in zip(maps, (base, mine, theirs))):
+                raise Problem("这里也被其他人改过，请对照后再保存", 409, path=".".join(path))
+            obj = merge(*maps, (*path, "items"))
+            order = _with_path(
+                path,
+                order_merge,
+                *[[v["id"] for v in arr if v["id"] in obj] for arr in (base, mine, theirs)],
+            )
+            need(
+                len(order) == len(obj) and set(order) == obj.keys(),
+                "内容顺序同时被修改",
+                409,
+                path=".".join(path),
+            )
             return [obj[i] for i in order]
         if key in ("order", "templates", "favorites", "columnOrder", "hidden") and all(
             isinstance(z, str) for a in (base, mine, theirs) for z in a
         ):
             keep = set(base) & set(mine) & set(theirs)
-            return order_merge(
-                *[[i for i in a if i not in base or i in keep] for a in (base, mine, theirs)]
+            return _with_path(
+                path,
+                order_merge,
+                *[[i for i in a if i not in base or i in keep] for a in (base, mine, theirs)],
             )
     raise Problem("这里也被其他人改过，请对照后再保存", 409, path=".".join(path))
 
 
+def _extract_anchored_runs(seq, surviving_base, include_ids):
+    runs = []
+    last_surviving = None
+    current_run = []
+    run_left = None
+    for item_id in seq:
+        if item_id in surviving_base:
+            if current_run:
+                runs.append((run_left, item_id, current_run))
+                current_run = []
+            last_surviving = item_id
+        elif item_id in include_ids:
+            if not current_run:
+                run_left = last_surviving
+            current_run.append(item_id)
+    if current_run:
+        runs.append((run_left, None, current_run))
+    return runs
+
+
+def _resolve_unambiguous_slot(left, right, skel_pos, skel_len):
+    if left is None:
+        left_slot = 0
+    else:
+        if left not in skel_pos:
+            return None
+        left_slot = skel_pos[left] + 1
+    if right is None:
+        right_slot = skel_len
+    else:
+        if right not in skel_pos:
+            return None
+        right_slot = skel_pos[right]
+    return left_slot if left_slot == right_slot else None
+
+
+def _merge_slot_sequences(theirs_seq, mine_seq):
+    if not mine_seq:
+        return list(theirs_seq)
+    if not theirs_seq:
+        return list(mine_seq)
+    mine_set = set(mine_seq)
+    theirs_set = set(theirs_seq)
+    theirs_common = [i for i in theirs_seq if i in mine_set]
+    mine_common = [i for i in mine_seq if i in theirs_set]
+    if theirs_common != mine_common:
+        return None
+    out = []
+    ti = mi = 0
+    for anchor in theirs_common:
+        while ti < len(theirs_seq) and theirs_seq[ti] != anchor:
+            out.append(theirs_seq[ti])
+            ti += 1
+        while mi < len(mine_seq) and mine_seq[mi] != anchor:
+            out.append(mine_seq[mi])
+            mi += 1
+        out.append(anchor)
+        ti += 1
+        mi += 1
+    out.extend(theirs_seq[ti:])
+    out.extend(mine_seq[mi:])
+    return out
+
+
 def order_merge(base, mine, theirs):
-    before = set(base)
-    local = [i for i in mine if i in before]
-    other = [i for i in theirs if i in before]
-    need(local == base or other == base or local == other, "内容顺序同时被修改", 409)
-    out = list(mine if local != base else theirs)
-    seen = set(out)
-    for seq in (theirs, mine):
-        for n, v in enumerate(seq):
-            if v in seen:
-                continue
-            idx = out.index(seq[n - 1]) + 1 if n else 0
-            out.insert(idx, v)
-            seen.add(v)
+    if theirs == base:
+        return list(mine)
+    if mine == base:
+        return list(theirs)
+
+    base_set = set(base)
+    mine_set = set(mine)
+    theirs_set = set(theirs)
+    surviving_base = base_set & mine_set & theirs_set
+
+    base_seq = [i for i in base if i in surviving_base]
+    theirs_seq = [i for i in theirs if i in surviving_base]
+    mine_seq = [i for i in mine if i in surviving_base]
+
+    theirs_reordered = theirs_seq != base_seq
+    mine_reordered = mine_seq != base_seq
+    need(
+        not (theirs_reordered and mine_reordered and theirs_seq != mine_seq),
+        "内容顺序同时被修改",
+        409,
+    )
+
+    skeleton = mine_seq if mine_reordered else theirs_seq
+    skel_pos = {item_id: idx for idx, item_id in enumerate(skeleton)}
+
+    theirs_added = theirs_set - base_set
+    mine_added = mine_set - base_set
+    both_added = theirs_added & mine_added
+
+    theirs_runs = _extract_anchored_runs(theirs, surviving_base, theirs_added)
+    mine_runs = _extract_anchored_runs(mine, surviving_base, mine_added)
+
+    theirs_slots = [[] for _ in range(len(skeleton) + 1)]
+    mine_slots = [[] for _ in range(len(skeleton) + 1)]
+    theirs_shared_slot = {}
+
+    for left, right, run in theirs_runs:
+        slot = _resolve_unambiguous_slot(left, right, skel_pos, len(skeleton))
+        need(slot is not None, "内容顺序同时被修改", 409)
+        for item_id in run:
+            if item_id in both_added:
+                theirs_shared_slot[item_id] = slot
+        theirs_slots[slot].extend(run)
+
+    for left, right, run in mine_runs:
+        slot = _resolve_unambiguous_slot(left, right, skel_pos, len(skeleton))
+        need(slot is not None, "内容顺序同时被修改", 409)
+        for item_id in run:
+            if item_id in both_added and theirs_shared_slot.get(item_id) != slot:
+                need(False, "内容顺序同时被修改", 409)
+        mine_slots[slot].extend(run)
+
+    slot_runs = []
+    for slot in range(len(skeleton) + 1):
+        merged_slot = _merge_slot_sequences(theirs_slots[slot], mine_slots[slot])
+        need(merged_slot is not None, "内容顺序同时被修改", 409)
+        slot_runs.append(merged_slot)
+
+    out = []
+    seen = set()
+    expected = surviving_base | theirs_added | mine_added
+    for idx, base_id in enumerate(skeleton):
+        for added_id in slot_runs[idx]:
+            if added_id not in seen:
+                out.append(added_id)
+                seen.add(added_id)
+        if base_id not in seen:
+            out.append(base_id)
+            seen.add(base_id)
+    for added_id in slot_runs[len(skeleton)]:
+        if added_id not in seen:
+            out.append(added_id)
+            seen.add(added_id)
+
+    need(len(out) == len(expected) and seen == expected, "内容顺序同时被修改", 409)
     return out
 
 

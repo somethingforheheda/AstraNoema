@@ -110,6 +110,15 @@ fn call(app: &App, s: &Scope, p: &J, name: &str, a: &J) -> Result<J> {
         None
     };
     let rev = s.cat.rev;
+    // A stale write has the same response regardless of the target's
+    // existence, page kind or whether it can use the single-page path.
+    if !api::read(name) {
+        ensure(
+            a.get("if_revision").is_none_or(|r| *r == rev),
+            409,
+            "Read the page again before applying this change.",
+        )?;
+    }
     let head = view.doc(s, name, a)?;
     if api::read(name) {
         let mut result = api::query(&head, name, a)?;
@@ -132,13 +141,8 @@ fn call(app: &App, s: &Scope, p: &J, name: &str, a: &J) -> Result<J> {
         result["revision"] = rev.into();
         return Ok(result);
     }
-    ensure(
-        a.get("if_revision").is_none_or(|r| *r == rev),
-        409,
-        "Read the page again before applying this change.",
-    )?;
     let mut doc = head.clone();
-    let mut result = tool_write::write(&mut doc, name, a, &view, p)?;
+    let mut result = tool_write::write(&mut doc, name, a, &view, p, s)?;
     ensure(
         serde_json::to_vec(&doc)?.len() + 1024 < 64 << 20,
         413,
@@ -206,10 +210,7 @@ fn call(app: &App, s: &Scope, p: &J, name: &str, a: &J) -> Result<J> {
     msg["versions"] = versions;
     let key = uid();
     if dry || pending {
-        s.db.execute_batch("SAVEPOINT mcp_preview")?;
-        let test = review::apply(&app.live, s, &key, &msg, &append);
-        s.db.execute_batch("ROLLBACK TO mcp_preview; RELEASE mcp_preview;")?;
-        test?;
+        review::preview(&app.live, s, &key, &msg, &append, review::Channel::Mcp)?;
         if dry {
             info.merge(
                 json!({"revision":rev,"dry_run":true,"preview":result,"requiresApproval":pending}),
@@ -224,7 +225,7 @@ fn call(app: &App, s: &Scope, p: &J, name: &str, a: &J) -> Result<J> {
         info.merge(json!({"revision":rev,"pending":true,"approvalId":key,"expires":now()+review::TTL,"message":"未写入。请在网站设置 → MCP 的修改记录中确认。"}));
         result = info;
     } else {
-        let revision = review::apply(&app.live, s, &key, &msg, &append)?;
+        let revision = review::apply(&app.live, s, &key, &msg, &append, review::Channel::Mcp)?;
         info["details"] = "".into();
         review::register(s, p, name, "applied", &key, info)?;
         result.merge(json!({"activityId":key,"undoUntil":now()+review::TTL,"revision":revision}));

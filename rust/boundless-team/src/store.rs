@@ -84,7 +84,7 @@ pub fn history(s: &Scope, m: &J) -> Result<J> {
         let mut left: usize = 12 << 20;
         while let Some(r) = rows.next()? {
             let Some(data) = r.get::<_, Option<Vec<u8>>>(1)? else {
-                break;
+                return Ok(json!({"edit":edit}));
             };
             let mut buf = Vec::new();
             ZlibDecoder::new(&data[..])
@@ -96,17 +96,17 @@ pub fn history(s: &Scope, m: &J) -> Result<J> {
             left -= buf.len();
             let p: J = serde_json::from_slice(&buf)?;
             let Some(b) = p["blocks"].items().iter().find(|b| b["id"] == *bid) else {
-                break;
+                return Ok(json!({"edit":edit}));
             };
             if last.is_null() {
                 last = b.clone();
                 page_rev = r.get::<_, i64>(0)?;
             } else if &last != b {
-                break;
+                return Ok(json!({"edit":edit}));
             }
             edit = json!({"stamp":r.get::<_,i64>(2)?,"name":r.get::<_,Option<String>>(3)?,"pageRev":page_rev});
         }
-        return Ok(json!({"edit":edit}));
+        return Ok(json!({"edit":null}));
     }
     if !m["rev"].is_null() {
         return Ok(
@@ -831,7 +831,9 @@ pub struct Saved {
     pub rev: i64,
     pub duplicate: bool,
 }
-pub fn save(s: &Scope, m: &J, strict: bool) -> Result<Saved> {
+// Only the browser carries an unprefixed request id. Match the exact
+// submitted message before a live rebase can change its versions or delta.
+fn submission(s: &Scope, m: &J) -> Result<(String, Option<Saved>)> {
     let db = s.db;
     let u = &s.u;
     schema::validate(m, 0)?;
@@ -851,7 +853,7 @@ pub fn save(s: &Scope, m: &J, strict: bool) -> Result<Saved> {
     )?;
     let rid = m["request"].s();
     let mut fingerprint = String::new();
-    if m["request"].yes() {
+    if m.get("request").is_some_and(|v| !v.is_null()) {
         need(ident(rid))?;
         fingerprint = digest(dump(m));
         if let Some(prior) = one(
@@ -860,12 +862,43 @@ pub fn save(s: &Scope, m: &J, strict: bool) -> Result<Saved> {
             params![u.id, rid],
         )? {
             ensure(prior["fingerprint"] == fingerprint, 409, "操作标识已使用")?;
-            return Ok(Saved {
-                rev: parse(prior["result"].s())?["rev"].n(),
-                duplicate: true,
-            });
+            return Ok((
+                fingerprint,
+                Some(Saved {
+                    rev: parse(prior["result"].s())?["rev"].n(),
+                    duplicate: true,
+                }),
+            ));
         }
     }
+
+    Ok((fingerprint, None))
+}
+
+pub fn save(s: &Scope, m: &J, strict: bool) -> Result<Saved> {
+    let (fingerprint, replay) = submission(s, m)?;
+    if let Some(saved) = replay {
+        return Ok(saved);
+    }
+    commit_checked(s, m, strict, fingerprint)
+}
+
+pub fn save_inline(hub: &crate::live::Hub, s: &Scope, m: &mut J) -> Result<Saved> {
+    need(!s.u.public())?;
+    let (fingerprint, replay) = submission(s, m)?;
+    if let Some(saved) = replay {
+        return Ok(saved);
+    }
+    crate::live::rebase(s, m)?;
+    crate::live::guard(hub, s, &m["delta"])?;
+    commit_checked(s, m, false, fingerprint)
+}
+
+fn commit_checked(s: &Scope, m: &J, strict: bool, fingerprint: String) -> Result<Saved> {
+    let db = s.db;
+    let u = &s.u;
+    let rid = m["request"].s();
+    let delta = &m["delta"];
     let mut created = json!({"pages":{},"dbs":{}});
     for kind in ["pages", "dbs"] {
         for k in delta[kind].entries().keys() {
@@ -943,7 +976,7 @@ pub fn save(s: &Scope, m: &J, strict: bool) -> Result<Saved> {
             "INSERT INTO receipts VALUES(?,?,?,?)",
             params![u.id, rid, fingerprint, dump(&json!({"rev":rev}))],
         )?;
-        db.execute("DELETE FROM receipts WHERE uid=? AND rowid NOT IN (SELECT rowid FROM receipts WHERE uid=? ORDER BY rowid DESC LIMIT 512)",[&u.id,&u.id])?;
+        db.execute("DELETE FROM receipts WHERE uid=? AND instr(request, ':')=0 AND rowid NOT IN (SELECT rowid FROM receipts WHERE uid=? AND instr(request, ':')=0 ORDER BY rowid DESC LIMIT 512)",[&u.id,&u.id])?;
     }
     Ok(Saved {
         rev,

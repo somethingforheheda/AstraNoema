@@ -403,7 +403,7 @@ function pagePreview(op: Data) {
   if (op.tool === 'append_markdown' && p) {
     const near = args.after_block_id
       ? p.blocks.find((b: Data) => b.id === args.after_block_id)
-      : p.blocks.findLast((b: Data) => b.html)
+      : lastTextBlock(p.blocks)
     if (near?.html) el.append(div('bl-nearby', plain(near.html).slice(-220)))
     el.append(sub(args.after_block_id ? '插入下方' : '追加到页尾'))
   }
@@ -826,3 +826,7 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
   }
 }
 export type Stage = ReturnType<typeof previewStage>
+
+function lastTextBlock(blocks: Data[]) {
+  for (let i = blocks.length - 1; i >= 0; --i) if (blocks[i].html) return blocks[i]
+}

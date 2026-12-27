@@ -11,6 +11,8 @@
 | 模型配置、流式回答、代理、文档提取、语音转写、计划任务 | 可选的本机 Python 进程 |
 | 渲染、用户交互、浏览器公式与表格视图 | TypeScript |
 
+使用 Docker 时请从[团队版容器指南](team-container.md)开始。下文介绍从源码构建的方式。
+
 ## 本机启动
 
 准备稳定版 Rust 和 Cargo、C 编译器、Node.js 24 与 npm。在源码根目录构建网页和服务。
@@ -34,7 +36,24 @@ rust/target/release/boundless-team --root "$PWD" --data "$PWD/.local/team-worksp
   --port 29664 --ai-python "$PWD/.local/venv/bin/python"
 ```
 
-Rust 启动和监管 Python 子进程，通过私有 Unix 套接字转发已认证的 `/api/ai`、`/api/extract`、`/api/transcribe` 请求。Worker 再次验证账号和工作区，读取该账号配置的模型，沿用 LangGraph 和 Deep Agents。写入前从 Rust 取得当前协作者的编辑位置，完成后通知 Rust 广播同步信号。两个进程共享 SQLite 事务和附件，不经过外部 MCP。Worker 意外退出时自动重启，正在生成的内容不会自动重试。
+Rust 启动并监管 Python 子进程，通过私有 Unix 套接字转发已认证的模型、文档提取和语音请求。Worker 读取当前账号的模型配置，运行 LangGraph 和 Deep Agents。它保留对配置、会话和任务数据的必要访问。两者在同一台机器上，使用同一个团队数据目录。Worker 退出后 Rust 会重新启动它。已经中断的生成需要手动重试。
+
+### 一次修改怎样保存
+
+| 来源 | 从哪里取得权限 | 保存与恢复 |
+| --- | --- | --- |
+| 网页编辑 | 登录会话或公开链接、当前页及记录角色 | Rust 校验版本和可编辑范围，提交后通知协作者。编辑器负责本地撤销。 |
+| 内置 AI | 原请求的会话、工作区、来源、整页或选区、审批方式 | Rust 为本轮生成分配一次性请求标识。Worker 只提交候选改动。Rust 生成预览、复核权限并保存笔记及回执，按原操作撤销。 |
+| 外部 MCP | OAuth 或个人令牌的用户、授权范围、操作权限和页面策略 | Rust 用同一套笔记提交与冲突检查处理工具调用，按连接权限和操作风险决定是否需要审批。审批与撤销限定在原通道。 |
+| 定时和事件任务 | 创建者的当前账号、指定来源与额度 | Worker 只读来源，将结果写入创建者的个人会话。任务不会自动改动页面。 |
+
+预览与确认之间发生变化时，服务端再次检查账号、共享范围、锁和目标内容。不同区块的独立修改可以合并。同一目标冲突或权限收紧时，重新打开页面核对后再提交。重复确认会复用原回执。撤销追加时保留其他区块后续保存的内容。
+
+每次调用模型处理笔记前，Worker 通过私有套接字向 Rust 核对来源。交互请求沿用当前登录会话，任务请求根据运行中的任务记录查找所属账号。失去授权、任务被暂停或无法核对时，服务会停止这次调用。Worker 在登记额度时还会复核账号、权限版本、代理及模型配置。笔记正文的按需读取、选区裁剪和历史上下文整理仍由 Python 执行。
+
+保存回复前，服务会再次核对原会话、工作空间、来源和对话请求。生成过程中删除对话、撤销会话或收回来源权限，迟到的回复不会重新创建对话。已发出的模型请求仍计入调用量。定时任务在登记调用额度时校验该次任务是否仍在运行。升级重启时先完成中断恢复，再接收新的生成请求。
+
+AI 生成过程不经过外部 MCP。独立运行 Python 团队服务时仍由 Python 处理写入。切换主服务前，应先用隔离副本验证登录、待确认提案、已保存的修改及撤销。
 
 ## 替换现有团队服务
 
@@ -64,9 +83,13 @@ cargo test --locked --manifest-path rust/Cargo.toml -p boundless-team
 node --expose-gc bench/team-interactions.mjs --check
 python tests/rust_team_compat.py
 python tests/rust_team_compat.py --ai
+node --test tests/parity/sync-contract.mjs
+env -u BOUNDLESS_TEAM_BIN node --test tests/parity/sync-contract.mjs
 python tests/rust_team_check.py
 python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --rounds 10
 node tests/parity/verify_cache_and_sidebar.mjs
+node tests/parity/backup-import.mjs
+env -u BOUNDLESS_TEAM_BIN node tests/parity/backup-import.mjs
 node tests/parity/bench_frontend.mjs --pages 5000 --roots 800
 node tests/browser-team-v3.ts
 python lab/team_load.py --clients 6 --pages 10000 --rounds 30

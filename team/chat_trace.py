@@ -71,7 +71,18 @@ class Attempt:
         )
         return attempt
 
-    def finish(self, db, status, *, code=None, gw=None, thread=None, activity=(), plan=None):
+    def require_running(self, db, user):
+        # Deleting a chat cancels even its first reply, before a chats row exists.
+        need(
+            db.execute(
+                "SELECT 1 FROM ai_attempts WHERE id=? AND user=? AND chat=? AND status='running'",
+                (self.key, user.id, self.chat),
+            ).fetchone(),
+            "对话已关闭或执行已结束",
+            409,
+        )
+
+    def summary(self, *, code=None, gw=None, thread=None, activity=(), plan=None):
         # Only locally selected counters, numeric statuses and fixed enums. Never log
         # model errors verbatim, prompt, file names, tools' args, URLs, headers or keys.
         stats = {
@@ -114,9 +125,13 @@ class Attempt:
         http_status = getattr(gw, "last_status", None)
         if isinstance(http_status, int):
             stats["providerStatus"] = http_status
+        return stats
+
+    def finish(self, db, status, **kwargs):
+        # A lost control-socket reply must not reverse a completed native transaction.
         db.execute(
-            "UPDATE ai_attempts SET status=?, summary=? WHERE id=? AND user=?",
-            (status, dump(stats), self.key, self.user),
+            "UPDATE ai_attempts SET status=?, summary=? WHERE id=? AND user=? AND status='running'",
+            (status, dump(self.summary(**kwargs)), self.key, self.user),
         )
 
 

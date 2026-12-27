@@ -34,7 +34,7 @@ for(let round = 0;round<8;round++){
   const {doc} = generateWorkspace({rows,cols:20})
   const team = new Sync()
   Object.assign(S,{team,doc,pageId:doc.home,render(){},editSerial:0})
-  team.info = {roles:{},records:{},public:false}
+  team.info = {roles:Object.fromEntries(Object.keys(doc.pages).map(id => [id,5])),records:{},public:false}
   team.setBaseDoc(doc)
   const p = doc.pages.r_1, old = p.title
   const sample = {}

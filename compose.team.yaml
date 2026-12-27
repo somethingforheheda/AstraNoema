@@ -1,0 +1,31 @@
+name: boundless-team
+services:
+  team:
+    image: "${COMPOSE_PROJECT_NAME:-boundless-team}-app:${BOUNDLESS_TEAM_TARGET:-team}"
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Dockerfile.team
+      target: "${BOUNDLESS_TEAM_TARGET:-team}"
+    ports:
+      - host_ip: "127.0.0.1"
+        published: "${BOUNDLESS_TEAM_PORT:-29664}"
+        target: ${BOUNDLESS_TEAM_PORT:-29664}
+    environment:
+      BOUNDLESS_TEAM_PORT: "${BOUNDLESS_TEAM_PORT:-29664}"
+      BOUNDLESS_TEAM_ORIGIN: "${BOUNDLESS_TEAM_ORIGIN:-}"
+      BOUNDLESS_REMOTE_MCP: "${BOUNDLESS_REMOTE_MCP:-1}"
+      INK_MAX_FILE_BYTES: "${INK_MAX_FILE_BYTES:-0}"
+      INK_DISK_RESERVE_BYTES: "${INK_DISK_RESERVE_BYTES:-134217728}"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+    volumes:
+      - team-data:/var/lib/boundless-team
+    restart: unless-stopped
+    stop_grace_period: 35s
+volumes:
+  team-data:

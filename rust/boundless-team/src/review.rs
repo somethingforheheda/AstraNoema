@@ -1,4 +1,4 @@
-//! Persist only sealed MCP proposals and receipts. Applying or undoing a
+//! Persist sealed agent and MCP proposals and receipts. Applying or undoing a
 //! proposal rechecks the owner, live grants, versions and current collaborators.
 use crate::{
     common::*,
@@ -11,9 +11,28 @@ use crate::{
     tool_scope::View,
 };
 pub const TTL: i64 = 30 * 60000;
-fn exposure(s: &Scope, delta: &J) -> Result<&'static str> {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Channel {
+    Agent,
+    Mcp,
+}
+
+impl Channel {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+pub(crate) fn exposure(s: &Scope, delta: &J) -> Result<&'static str> {
     let mut out = "private";
-    let mut todo = delta["pages"].entries().keys().collect::<Vec<_>>();
+    let mut todo = delta["pages"]
+        .entries()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
     for id in delta["dbs"].entries().keys() {
         if let Some(d) = s.cat.dbs.get(id) {
             todo.push(&d.page);
@@ -21,10 +40,17 @@ fn exposure(s: &Scope, delta: &J) -> Result<&'static str> {
     }
     let mut visited = HashSet::new();
     while let Some(pid) = todo.pop() {
-        if !visited.insert(pid) {
+        if pid.is_empty() || !visited.insert(pid) {
             continue;
         }
-        if let Some(r) = s.cat.pages.get(pid) {
+        // Existing scope controls editing. Review the destination as well
+        // when creating or moving a record under a public or shared item.
+        let stored = s.cat.pages.get(pid);
+        let destination = delta["pages"][pid]["parent"].s();
+        if !destination.is_empty() && stored.is_none_or(|p| p.parent != destination) {
+            todo.push(destination);
+        }
+        if let Some(r) = stored {
             if found(
                 s.db,
                 "SELECT 1 FROM links WHERE pid=? AND expires>?",
@@ -32,15 +58,12 @@ fn exposure(s: &Scope, delta: &J) -> Result<&'static str> {
             )? {
                 return Ok("public");
             }
-            if !r.space.is_empty()||r.owner!=s.u.id||s.cat.rules.contains_key(&r.dbid)
- ||found(s.db,"SELECT 1 FROM invites WHERE pid=? AND expires>? UNION ALL SELECT 1 FROM acl WHERE pid=?",params![pid,now(),pid])?{out="shared";}
+            if !r.space.is_empty() || r.owner != s.u.id || s.cat.rules.contains_key(&r.dbid)
+                || found(s.db, "SELECT 1 FROM invites WHERE pid=? AND expires>? UNION ALL SELECT 1 FROM acl WHERE pid=?", params![pid,now(),pid])? {
+                out = "shared";
+            }
             if r.inherit {
                 todo.push(&r.parent);
-            }
-        } else {
-            let parent = delta["pages"][pid]["parent"].s();
-            if let Some((id, _)) = s.cat.pages.get_key_value(parent) {
-                todo.push(id);
             }
         }
     }
@@ -256,7 +279,7 @@ pub fn activity(s: &Scope) -> Result<J> {
     }
     Ok(J::Array(items))
 }
-fn unreferenced(s: &Scope, pid: &str, ids: &HashSet<&str>) -> Result<()> {
+pub(crate) fn unreferenced(s: &Scope, pid: &str, ids: &HashSet<&str>) -> Result<()> {
     for r in all(
         s.db,
         "SELECT bid FROM discussion WHERE pid=? UNION ALL SELECT bid FROM anchors WHERE pid=?",
@@ -270,6 +293,23 @@ fn unreferenced(s: &Scope, pid: &str, ids: &HashSet<&str>) -> Result<()> {
     }
     Ok(())
 }
+fn protect_removed_blocks(s: &Scope, pid: &str, old: &J, new: &J) -> Result<()> {
+    let keep = new["blocks"]
+        .items()
+        .iter()
+        .map(|b| b["id"].s())
+        .collect::<HashSet<_>>();
+    let removed = old["blocks"]
+        .items()
+        .iter()
+        .map(|b| b["id"].s())
+        .filter(|k| !keep.contains(k))
+        .collect::<HashSet<_>>();
+    if !removed.is_empty() {
+        unreferenced(s, pid, &removed)?;
+    }
+    Ok(())
+}
 pub fn revision(s: &Scope, kind: &str, id: &str) -> Option<i64> {
     if kind == "pages" {
         s.cat.page_rev(id)
@@ -277,7 +317,28 @@ pub fn revision(s: &Scope, kind: &str, id: &str) -> Option<i64> {
         s.cat.dbs.get(id).map(|r| r.rev)
     }
 }
-pub fn apply(hub: &Hub, s: &Scope, key: &str, msg: &J, append: &J) -> Result<i64> {
+pub fn preview(
+    hub: &Hub,
+    s: &Scope,
+    key: &str,
+    msg: &J,
+    append: &J,
+    channel: Channel,
+) -> Result<()> {
+    s.db.execute_batch("SAVEPOINT native_preview")?;
+    let checked = apply(hub, s, key, msg, append, channel);
+    s.db.execute_batch("ROLLBACK TO native_preview; RELEASE native_preview;")?;
+    checked.map(|_| ())
+}
+
+pub fn apply(
+    hub: &Hub,
+    s: &Scope,
+    key: &str,
+    msg: &J,
+    append: &J,
+    channel: Channel,
+) -> Result<i64> {
     if let Some(opts) = maybe::<String>(s.db, "SELECT data FROM ai_prefs WHERE user=?", [&s.u.id])?
     {
         ensure(
@@ -305,20 +366,7 @@ pub fn apply(hub: &Hub, s: &Scope, key: &str, msg: &J, append: &J) -> Result<i64
                 J::Null
             };
             if kind == "pages" && old.yes() {
-                let keep = new["blocks"]
-                    .items()
-                    .iter()
-                    .map(|b| b["id"].s())
-                    .collect::<HashSet<_>>();
-                let removed = old["blocks"]
-                    .items()
-                    .iter()
-                    .map(|b| b["id"].s())
-                    .filter(|k| !keep.contains(k))
-                    .collect::<HashSet<_>>();
-                if !removed.is_empty() {
-                    unreferenced(s, k, &removed)?;
-                }
+                protect_removed_blocks(s, k, &old, new)?;
             }
             before[kind][k] = old;
         }
@@ -326,7 +374,7 @@ pub fn apply(hub: &Hub, s: &Scope, key: &str, msg: &J, append: &J) -> Result<i64
     let rev = store::save(s, msg, true)?.rev;
     let stamp = now();
     s.db.execute("DELETE FROM ai_undo WHERE created<?", [stamp - TTL])?;
-    let data = json!({"before":before,"rev":rev,"access":meta(s.db,"access")?.parse::<i64>().map_err(|_|internal())?,"appendStarts":append});
+    let data = json!({"before":before,"rev":rev,"access":meta(s.db,"access")?.parse::<i64>().map_err(|_|internal())?,"appendStarts":append,"source":channel.label()});
     s.db.execute(
         "INSERT INTO ai_undo VALUES(?,?,?,?)",
         params![key, s.u.id, stamp, s.site.seal(&data)?],
@@ -405,7 +453,7 @@ fn undo_append(s: &Scope, pid: &str, before: &J, ids: &J, rev: i64) -> Result<J>
     ensure(!blocks.is_empty(), 409, STALE)?;
     Ok(live)
 }
-fn undo(hub: &Hub, s: &Scope, id: &str) -> Result<i64> {
+pub(crate) fn undo(hub: &Hub, s: &Scope, id: &str, channel: Channel) -> Result<i64> {
     let (created, blob): (i64, Vec<u8>) =
         s.db.query_row(
             "SELECT created,data FROM ai_undo WHERE id=? AND user=? AND created>?",
@@ -415,6 +463,21 @@ fn undo(hub: &Hub, s: &Scope, id: &str) -> Result<i64> {
         .optional()?
         .ok_or_else(|| err(409, "撤销已完成或过期"))?;
     let mut data = s.site.decrypt(&blob)?;
+    // Legacy sealed receipts can be identified by the matching MCP activity
+    // (retained for at least TTL). Never trust a source from the request.
+    let owner = match data.get("source") {
+        Some(value) => value.s(),
+        None if found(
+            s.db,
+            "SELECT 1 FROM mcp_actions WHERE user=? AND id=?",
+            params![s.u.id, id],
+        )? =>
+        {
+            "mcp"
+        }
+        None => "agent",
+    };
+    ensure(owner == channel.label(), 409, "请从原连接查看操作记录")?;
     ensure(s.cat.epoch == data["access"].n(), 409, STALE)?;
     let mut v = json!({"pages":{},"dbs":{}});
     let mut delta = data["before"].take();
@@ -428,12 +491,21 @@ fn undo(hub: &Hub, s: &Scope, id: &str) -> Result<i64> {
         let single = kind == "pages" && delta["pages"].entries().len() == 1 && !delta["dbs"].yes();
         for (k, old) in delta[kind].map_mut()? {
             let rev = revision(s, kind, k).ok_or_else(|| err(409, STALE))?;
-            if kind == "pages" && data["appendStarts"].yes() {
-                unreferenced(s, k, &string_set(&data["appendStarts"]))?;
-            }
             if data["rev"] != rev {
                 ensure(single, 409, STALE)?;
+                // Only an intervening edit requires proving the original
+                // operation. An intact sealed before-image is sufficient
+                // at the same revision, even for a deleted legacy chat.
+                if channel == Channel::Agent && data["appendStarts"].is_null() {
+                    let card = crate::agent_history::card(s, id)?;
+                    ensure(card["status"] == "已执行", 409, STALE)?;
+                    data["appendStarts"] = crate::agent::appended(&card["operations"]);
+                }
                 *old = undo_append(s, k, old, &data["appendStarts"], data["rev"].n())?;
+            }
+            if kind == "pages" && old.is_object() {
+                let current = project_page(s, raw(s.db, "pages", k)?)?;
+                protect_removed_blocks(s, k, &current, old)?;
             }
             v[kind][k.as_str()] = rev.into();
         }
@@ -528,7 +600,7 @@ pub fn resolve(hub: &Hub, s: &Scope, m: &J) -> Result<J> {
     let mut reply = json!({"id":id});
     let next = if action == "undo" {
         ensure(status == "applied", 409, "该修改不可撤销")?;
-        reply["revision"] = undo(hub, s, id)?.into();
+        reply["revision"] = undo(hub, s, id, Channel::Mcp)?.into();
         "undone"
     } else {
         ensure(status == "pending", 409, "申请已处理")?;
@@ -564,7 +636,15 @@ pub fn resolve(hub: &Hub, s: &Scope, m: &J) -> Result<J> {
             } else {
                 live::rebase(s, &mut data["message"])?;
             }
-            reply["revision"] = apply(hub, s, id, &data["message"], &data["appendStarts"])?.into();
+            reply["revision"] = apply(
+                hub,
+                s,
+                id,
+                &data["message"],
+                &data["appendStarts"],
+                Channel::Mcp,
+            )?
+            .into();
             "applied"
         } else {
             "rejected"

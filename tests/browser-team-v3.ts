@@ -194,6 +194,15 @@ try {
       await hit(desk, target, touch)
       await desk.locator('#pop:empty').waitFor({ state: 'attached' })
       assert.equal(await desk.locator('#peek>*').count(), 0)
+      // The first tap only dismisses the calendar. A repeated touch during
+      // its exit animation is deliberately swallowed to avoid click-through.
+      if (touch) {
+        await desk.locator('.popover.leaving').waitFor({ state: 'detached' })
+        // Chromium reports detail=2 on two taps at this coordinate. Test
+        // a separate new gesture after the 320 ms double-tap guard.
+        await desk.waitForTimeout(350)
+      }
+      assert.equal(await desk.locator('#pop>*').count(), 0)
       await act(target)
       if (!touch) {
         await desk.locator('#peek .peek-panel').waitFor()
@@ -474,10 +483,27 @@ try {
   await stopped.abort().catch(() => {})
   assert.equal(await files.count(), 2)
   const late = await send()
-  await prompt.fill('new draft')
+  // Sending locks the field. An OS composition that started earlier can
+  // still deliver its final DOM edit. That edit must win over recovery.
+  assert.equal(await prompt.getAttribute('aria-disabled'), 'true')
+  assert.equal(await prompt.getAttribute('contenteditable'), 'false')
+  await prompt.evaluate((input) => {
+    input.append(document.createTextNode('new draft'))
+    input.dispatchEvent(new InputEvent('input', {
+      bubbles: true, inputType: 'insertCompositionText', data: 'new draft', isComposing: true,
+    }))
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'new draft' }))
+  })
   await finish(late, { error: 'late failure' })
   assert.equal(await files.count(), 0)
   assert.equal(await prompt.textContent(), 'new draft')
+  assert.equal(await prompt.getAttribute('aria-disabled'), 'false')
+  await prompt.fill('new draft, continued')
+  const next = await send()
+  assert.equal(next.request().postDataJSON().prompt, 'new draft, continued')
+  assert.deepEqual(next.request().postDataJSON().images, [])
+  assert.equal(next.request().postDataJSON().selected, '')
+  await finish(next, ok)
   await page.unroute('**/api/ai')
   assert.deepEqual(errors, [])
   console.log('PASS chat files: cleared in flight, retry, no resend, stop, newer draft')

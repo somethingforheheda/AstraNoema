@@ -1,4 +1,4 @@
-import {S,initialize,change,title,page,editing,undo,flush,pageURL,locationFor,showHistory,exportAll} from './state.js'
+import {S,initialize,activatePage,change,title,page,editing,undo,flush,pageURL,locationFor,showHistory,exportAll} from './state.js'
 import {pages,trashed,ancestors,clamp} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,grow,pref,preferences,initUI,onBackdrop,toast,fail,copyText,modal,closeModal,isModal,hasPop,dismiss,stop,dragResize,tip,L,captureFocusHint,restoreFocus,isFocusableVisible,isComposingInput,rebindMenuIn} from './ui.js'
 import {setupNav,renderSidebar,syncSidebarActive,revealSidebarPage,renderBar,syncWindowTitle,topActions,sidebarClosed,search,recordVisit,hasPageAccess} from './navigation.js'
@@ -67,10 +67,7 @@ function validPageOrParent(){
   const next=isAccessible(prior)?prior:currentHome()
   if(oldId===next?.id)return
   returnPoints.delete(oldId)
-  S.pageId=next?.id||null
-  S.expanded=null
-  S.cell=null
-  S.rows.clear()
+  activatePage(next?.id||null,!!S.peekId&&!isAccessible(S.doc.pages[S.peekId]))
   if(oldId&&!S.team?.ai.inChatPage()&&location.hash.startsWith('#/'))
     history.replaceState(history.state,'',next?locationFor(next):'#/')
   S.team?.visit(next)
@@ -125,9 +122,8 @@ function navigate(p,opts: any = {}){
     const live=Object.hasOwn(S.doc.pages,p.id)?S.doc.pages[p.id]:null
     p=isAccessible(live)?live:currentHome()
   }
-  S.peekId=null;S.peekFrom=null;S.expanded=null;S.cell=null;S.rows.clear()
+  activatePage(p?.id||null)
   peekOrigin=null;peekOriginHint=null
-  S.pageId=p?.id||null
   syncWindowTitle(p,false)
   S.team?.visit(p)
   recordVisit(p&&!p.template&&opts.history!==false?p.id:null,opts.fromRecents)
@@ -155,8 +151,7 @@ function navigate(p,opts: any = {}){
 function expandDB(p,b){
   if(S.expanded){navigate(p,{block:b.id});return}
   leavePoint()
-  if(S.peekId)S.peekId=null
-  S.pageId=p.id;S.expanded=b;S.cell=null
+  activatePage(p.id);S.expanded=b
   S.team?.ai.contextChanged?.()
   history.pushState({boundlessBack:true},'',locationFor(p,{db:b.id}))
   S.render('reset')

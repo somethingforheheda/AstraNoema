@@ -172,7 +172,7 @@ pub fn create(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
     let created=tx(&mut *child.db()?,true,|db|{
  db.execute("INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,prefs) VALUES(?,?,?,'owner',?,?,?,0,?)",params![u.id,user,u.name,salt,ver,scheme,dump(&portable)])?;
  copy_photo(s.db,db,&u.id,&u.id)?;
- db.execute("INSERT OR REPLACE INTO meta VALUES('name',?),('icon',?)",params![name,icon])?;
+ db.execute("INSERT OR REPLACE INTO meta VALUES('name',?),('icon',?),('automation_secondary_ready',?)",params![name,icon,now().to_string()])?;
  crate::store::seed(db,&u.id)
  }).and_then(|_|in_primary(reg,s,|db|{
  db.execute("INSERT INTO workspaces(id,name,icon,owner,created) VALUES(?,?,?,?,?)",params![wid,name,icon,u.id,now()])?;

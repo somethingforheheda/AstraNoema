@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 import shutil
+import sqlite3
 from threading import Lock
 
 from .core import Actor, Problem, Site, access_changed, audit, dump, ident, load, need, now, text
@@ -39,9 +40,19 @@ class WorkspaceManager:
         self.make_live = make_live
         self.lock = Lock()
         self.sites: dict[str, Site] = {}
+        self._deleting: set[str] = set()
         primary.manager = self
         primary.primary = primary
         primary.workspace_id = ""
+
+    def _sync_runtime_attrs(self, child: Site):
+        p = self.primary
+        if hasattr(p, "model_slots"):
+            child.model_slots = p.model_slots
+        if hasattr(p, "trigger"):
+            child.trigger = p.trigger
+        if hasattr(p, "mock"):
+            child.mock = p.mock
 
     def _wire(self, child: Site, wid: str):
         p = self.primary
@@ -54,12 +65,7 @@ class WorkspaceManager:
         child.uploads = p.uploads
         child.read_lanes = p.read_lanes
         child.write_lane = asyncio.Lock()
-        if hasattr(p, "model_slots"):
-            child.model_slots = p.model_slots
-        if hasattr(p, "trigger"):
-            child.trigger = p.trigger
-        if hasattr(p, "mock"):
-            child.mock = p.mock
+        self._sync_runtime_attrs(child)
         return child
 
     def resolve(self, wid: str) -> Site:
@@ -67,14 +73,24 @@ class WorkspaceManager:
             return self.primary
         need(ident(wid), "工作空间不存在", 404)
         with self.lock:
+            need(wid not in self._deleting, "工作空间不存在", 404)
             cached = self.sites.get(wid)
             if cached is not None:
-                return cached
+                if getattr(cached, "_deleted", False):
+                    self.sites.pop(wid, None)
+                else:
+                    self._sync_runtime_attrs(cached)
+                    return cached
             with self.primary.db() as pdb:
                 row = pdb.execute("SELECT id FROM workspaces WHERE id=?", (wid,)).fetchone()
             need(row, "工作空间不存在", 404)
             folder = self.primary.root / "workspaces" / wid
-            need(folder.is_dir() and not folder.is_symlink(), "工作空间不存在", 404)
+            need(
+                folder.is_dir() and not folder.is_symlink()
+                and (folder / "team.sqlite3").is_file() and not (folder / "team.sqlite3").is_symlink(),
+                "工作空间不存在",
+                404,
+            )
             child = Site(
                 folder,
                 origin=self.primary.origin,
@@ -88,6 +104,58 @@ class WorkspaceManager:
     def loaded(self) -> list[Site]:
         with self.lock:
             return list(self.sites.values())
+
+    def workspace_ids(self) -> list[str]:
+        """Return active secondary workspace ids in stable creation order."""
+        with self.lock:
+            deleting = set(self._deleting)
+        with self.primary.db() as pdb:
+            rows = pdb.execute(
+                "SELECT id FROM workspaces ORDER BY created ASC, id ASC"
+            ).fetchall()
+        return [row["id"] for row in rows if ident(row["id"]) and row["id"] not in deleting]
+
+    def is_active(self, site: Site) -> bool:
+        """Verify that a primary or secondary site still exists and is not being deleted."""
+        if getattr(site, "_deleted", False):
+            return False
+        wid = getattr(site, "workspace_id", "")
+        if not wid:
+            return bool(getattr(site, "path", None) and site.path.is_file())
+        if not ident(wid):
+            return False
+        with self.lock:
+            if wid in self._deleting:
+                return False
+            cached = self.sites.get(wid)
+            if cached is not None and cached is not site:
+                return False
+        try:
+            with self.primary.db() as pdb:
+                row = pdb.execute("SELECT 1 FROM workspaces WHERE id=?", (wid,)).fetchone()
+        except (OSError, sqlite3.Error):
+            return False
+        if not row:
+            return False
+        folder = self.primary.root / "workspaces" / wid
+        return (
+            folder.is_dir()
+            and not folder.is_symlink()
+            and site.path.is_file()
+            and not site.path.is_symlink()
+        )
+
+    def all_sites(self) -> list[Site]:
+        """Return [primary, *active_secondaries] safely, skipping deleted or unreadable workspaces."""
+        result: list[Site] = [self.primary]
+        for wid in self.workspace_ids():
+            try:
+                child = self.resolve(wid)
+            except (Problem, OSError, sqlite3.Error):
+                continue
+            if self.is_active(child):
+                result.append(child)
+        return result
 
     def current_info(self, site: Site, db=None) -> dict:
         if db is not None:
@@ -226,6 +294,7 @@ class WorkspaceManager:
                 )
             cdb.execute("INSERT OR REPLACE INTO meta VALUES('name',?)", (clean_name,))
             cdb.execute("INSERT OR REPLACE INTO meta VALUES('icon',?)", (clean_icon,))
+            cdb.execute("INSERT OR REPLACE INTO meta VALUES('automation_secondary_ready',?)", (str(now()),))
             prefs = portable_prefs
             owner_actor = Actor(
                 creator["id"],
@@ -385,12 +454,20 @@ class WorkspaceManager:
 
     def finalize_delete(self, u: Actor, wid: str, folder) -> dict:
         with self.lock:
-            self.sites.pop(wid, None)
-        with self.primary.db(True) as pdb:
-            pdb.execute("DELETE FROM workspaces WHERE id=?", (wid,))
-            access_changed(pdb)
-            audit(pdb, u, "workspace-delete", wid)
-        shutil.rmtree(folder, ignore_errors=True)
+            self._deleting.add(wid)
+            child = self.sites.pop(wid, None)
+            if child is not None:
+                child._deleted = True
+        try:
+            with self.primary.db(True) as pdb:
+                pdb.execute("DELETE FROM workspaces WHERE id=?", (wid,))
+                access_changed(pdb)
+                audit(pdb, u, "workspace-delete", wid)
+            shutil.rmtree(folder, ignore_errors=True)
+        finally:
+            with self.lock:
+                self.sites.pop(wid, None)
+                self._deleting.discard(wid)
         return {"ok": True, "redirect": "/"}
 
     def delete(self, site: Site, db, u: Actor, confirm_name: str) -> dict:

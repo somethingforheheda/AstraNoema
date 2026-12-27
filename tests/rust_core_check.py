@@ -21,7 +21,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUST_BIN = ROOT / 'rust' / 'target' / 'release' / 'boundless-core'
+TARGET = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'rust' / 'target')
+RUST_BIN = TARGET.resolve() / 'release' / 'boundless-core'
 
 
 def free_port():

@@ -594,7 +594,8 @@ class Proposal:
         self.operations.append(op)
         return result
 
-    def persist(self, site, s):
+    def draft_change(self, s):
+        """Build a proposed change without mutating any notebook or approval tables."""
         if not self.operations:
             return None
         need(s.access == self.access, "权限已发生变化，请重新生成", 409)
@@ -612,55 +613,58 @@ class Proposal:
             "dbs": {k: v for k, v in self.versions["dbs"].items() if k in dbs},
         }
         removed = {}
-        if any(op["tool"] == "edit_blocks" for op in self.operations):
-            pid = self.whole
-            before = {b["id"] for b in self.original["pages"][pid]["blocks"]}
-            gone = before - {b["id"] for b in self.doc["pages"][pid]["blocks"]}
-            if gone:
-                unreferenced(s.db, pid, gone)
-                removed[pid] = sorted(gone)
+        for pid, page in delta.get("pages", {}).items():
+            if page and pid in self.original["pages"]:
+                before = {b["id"] for b in self.original["pages"][pid]["blocks"]}
+                gone = before - {b["id"] for b in page["blocks"]}
+                if gone:
+                    unreferenced(s.db, pid, gone)
+                    removed[pid] = sorted(gone)
         payload = {"delta": delta, "versions": versions, "label": "AI · 确认修改"}
-        db = s.db
+        shared_agents.recheck(s, self.agent_binding, write=True)
+        return dict(
+            message=payload,
+            agent_binding=self.agent_binding,
+            whole=self.whole,
+            access=self.access,
+            ops=self.operations,
+            removed=removed,
+            independent=independent_rows(self, delta),
+            audience=exposure(s, delta),
+            rememberPage=None if self.guest or self.agent_binding else rememberable(self, delta),
+        )
+
+    def card(self, proposal):
+        return dict(
+            operations=self.operations,
+            independent=proposal["independent"],
+            audience=proposal["audience"],
+            rememberPage=proposal["rememberPage"],
+            targets=[
+                {"id": k, "title": v["title"], "new": k not in self.original["pages"]}
+                for k, v in proposal["message"]["delta"].get("pages", {}).items()
+            ],
+        )
+
+    def persist(self, site, s):
+        """Standalone Python compatibility backend only. Native workers never save a draft here."""
+        data = self.draft_change(s)
+        if not data:
+            return None
+        db, payload = s.db, data["message"]
         rebase_writes(s, payload)
-        guard_write(site, s, delta, self.whole)
+        guard_write(site, s, payload["delta"], self.whole)
         db.execute("SAVEPOINT preview")
         try:
-            save(s, payload, strict=True)
+            # save overlays hidden fields. Keep those out of the reviewed payload.
+            save(s, copy.deepcopy(payload), strict=True)
         finally:
             db.execute("ROLLBACK TO preview")
             db.execute("RELEASE preview")
-        token = uid()
-        db.execute("DELETE FROM plans WHERE created<?", (now() - 1800000,))
-        independent = independent_rows(self, delta)
-        audience = exposure(s, delta)
-        shared_agents.recheck(s, self.agent_binding, write=True)
-        remember_page = None if self.guest or self.agent_binding else rememberable(self, delta)
-        stored = site.seal(
-            dict(
-                message=payload,
-                agent_binding=self.agent_binding,
-                whole=self.whole,
-                access=self.access,
-                ops=self.operations,
-                removed=removed,
-                independent=independent,
-                audience=audience,
-                rememberPage=remember_page,
-            )
-        )
-        db.execute("INSERT INTO plans VALUES(?,?,?,?)", (token, s.u.id, now(), stored))
-        return dict(
-            id=token,
-            operations=self.operations,
-            expires=now() + 1800000,
-            independent=independent,
-            audience=audience,
-            rememberPage=remember_page,
-            targets=[
-                {"id": k, "title": v["title"], "new": k not in self.original["pages"]}
-                for k, v in delta.get("pages", {}).items()
-            ],
-        )
+        token, stamp = uid(), now()
+        db.execute("DELETE FROM plans WHERE created<?", (stamp - 1800000,))
+        db.execute("INSERT INTO plans VALUES(?,?,?,?)", (token, s.u.id, stamp, site.seal(data)))
+        return {**self.card(data), "id": token, "expires": stamp + 1800000}
 
 
 def plan_state(site, s, key, status, deadline=0, omitted=()):
@@ -706,6 +710,9 @@ def approve(
     data = site.open(row["data"])
     need(s.access == data["access"], "权限已变化，请重新生成", 409)
     msg = data["message"]
+    audience = exposure(s, msg["delta"])
+    need(data.get("audience", "private") == audience, "共享范围已变化，请重新预览", 409)
+    data["audience"] = audience
     shared_agents.recheck(s, data.get("agent_binding"), write=True)
     if not s.u.member:
         target = data.get("whole")
@@ -776,6 +783,7 @@ def approve(
             access=int(meta(db, "access")),
             rev=result["rev"],
             appendStarts=appended_ids(data["ops"]),
+            source="agent",
         )
     )
     db.execute("INSERT INTO ai_undo VALUES(?,?,?,?)", (id, s.u.id, stamp, encrypted))
@@ -848,7 +856,7 @@ def remove_saved_line(site, s, request):
     return result
 
 
-def undo(site, s, id):
+def undo(site, s, id, *, source="agent"):
     """Revert a single accepted plan. Later edits always take precedence."""
     from .core import audit
 
@@ -858,6 +866,15 @@ def undo(site, s, id):
     ).fetchone()
     need(stored, "撤销已完成或过期", 409)
     data = site.open(stored["data"])
+    # Legacy envelopes predate the channel marker. An MCP activity stays
+    # in the same workspace for at least the lifetime of the undo image.
+    owner = data.get("source")
+    if owner is None:
+        external = db.execute(
+            "SELECT 1 FROM mcp_actions WHERE user=? AND id=?", (s.u.id, id)
+        ).fetchone()
+        owner = "mcp" if external else "agent"
+    need(owner == source, "请从原连接查看操作记录", 409)
     issue = "内容或权限已有变化，已保留最新版本"
     need(s.access == data["access"], issue, 409)
     versions = {"pages": {}, "dbs": {}}
@@ -866,11 +883,15 @@ def undo(site, s, id):
     for kind, tbl in [("pages", s.pages), ("dbs", s.dbs)]:
         for key in delta[kind]:
             need(key in tbl, issue, 409)
-            if kind == "pages" and data.get("appendStarts"):
-                unreferenced(db, key, set(data["appendStarts"]))
             if tbl[key]["rev"] != data["rev"]:
                 need(kind == "pages" and len(delta["pages"]) == 1 and not delta["dbs"], issue, 409)
                 delta[kind][key] = undo_later_append(site, s, id, data, key, delta[kind][key])
+            if kind == "pages" and delta[kind][key] is not None:
+                current = project_page(s, raw(db, "pages", key))
+                retained = {b["id"] for b in delta[kind][key]["blocks"]}
+                removed = {b["id"] for b in current["blocks"]} - retained
+                if removed:
+                    unreferenced(db, key, removed)
             versions[kind][key] = tbl[key]["rev"]
     stamp = now()
     for key in created:
@@ -1157,22 +1178,34 @@ def independent_rows(self, delta):
 
 def exposure(s, delta):
     result = "private"
-    ids = set(delta.get("pages", {}))
+    pages = delta.get("pages", {})
+    ids = set(pages)
     ids.update(s.dbs[k]["page"] for k in delta.get("dbs", {}) if k in s.dbs)
-    for pid in ids:
-        while pid in s.pages:
-            record = s.pages[pid]
-            if s.db.execute("SELECT 1 FROM links WHERE pid=? AND expires>?", (pid, now())).fetchone():
-                return "public"
-            if (
-                record["space"]
-                or record["owner"] != s.u.id
-                or record["dbid"] in s.rules
-                or s.db.execute("SELECT 1 FROM invites WHERE pid=? AND expires>?", (pid, now())).fetchone()
-                or s.db.execute("SELECT 1 FROM acl WHERE pid=?", (pid,)).fetchone()
-            ):
-                result = "shared"
-            pid = record["parent"] if record["inherit"] else None
+    # Include the destination even if a new record has no stored row yet.
+    seen = set()
+    while ids:
+        pid = ids.pop()
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        record = s.pages.get(pid)
+        parent = (pages.get(pid) or {}).get("parent")
+        if parent and (not record or parent != record["parent"]):
+            ids.add(parent)
+        if not record:
+            continue
+        if s.db.execute("SELECT 1 FROM links WHERE pid=? AND expires>?", (pid, now())).fetchone():
+            return "public"
+        if (
+            record["space"]
+            or record["owner"] != s.u.id
+            or record["dbid"] in s.rules
+            or s.db.execute("SELECT 1 FROM invites WHERE pid=? AND expires>?", (pid, now())).fetchone()
+            or s.db.execute("SELECT 1 FROM acl WHERE pid=?", (pid,)).fetchone()
+        ):
+            result = "shared"
+        if record["inherit"] and record["parent"]:
+            ids.add(record["parent"])
     return result
 
 

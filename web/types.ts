@@ -8,6 +8,7 @@ export interface MediaRef {
   size?: number
   width?: number
   height?: number
+  ratio?: number
   poster?: string
 }
 
@@ -140,18 +141,56 @@ declare global {
   }
 }
 
-export interface AppState {
+// Document changes go through change/undo/replaceWorkspace or a validated
+// sync response. The live document may be ahead of its confirmed baseline.
+export interface DocumentState {
   doc: NotebookDoc | null
-  store: any
-  team?: any
-  editSerial: number
-  rev: number
   base: NotebookDoc | null
+  editSerial: number
+}
+
+// The team bridge is attached at bootstrap. Permissions always come from
+// the active projection, never from the last rendered controls.
+export interface TeamSession {
+  readonly public: boolean
+  readonly ended?: boolean
+  readonly access: number
+  readonly info: {
+    roles: Record<string, number>
+    dbRoles: Record<string, number>
+    readOnly: Record<string, string[]>
+    aiBlocked: Record<string, boolean>
+    canCreate: boolean
+    [key: string]: any
+  }
+  canNew(parent?: Page | null): boolean
+  role(page?: Page | null): number
+  canEdit(page: Page): boolean
+  prepareImportCopy(doc: NotebookDoc): { doc: NotebookDoc; save(): Promise<unknown> }
+  importCopy(doc: NotebookDoc): Promise<unknown>
+  [extension: string]: any
+}
+export interface SessionState<Store> {
+  store: Store | null
+  team?: TeamSession
+}
+
+// Only the persistence and sync layers advance the acknowledged revision.
+export interface SyncState {
+  rev: number
+  status: string
+  error?: string
+  disconnected?: boolean
+}
+
+// Page-local controls must be released together on navigation, replacement
+// and loss of page access. They are never persisted with the document.
+export interface EditorState {
   pageId: string | null
   peekId: string | null
   peekMode: string
-  peekFrom: any
-  expanded: any
+  peekFrom: string | null
+  expanded: Block | null
   render: (...args: any[]) => any
   navigate: (...args: any[]) => any
   openRow: (...args: any[]) => any
@@ -160,9 +199,6 @@ export interface AppState {
   emoji: (...args: any[]) => any
   media: (...args: any[]) => any
   export: (...args: any[]) => any
-  status: string
-  error?: string
-  disconnected?: boolean
   query: Record<string, any>
   rows: Map<string, any>
   cell: any
@@ -172,5 +208,8 @@ export interface AppState {
   showFilters: Map<string, any>
   collapsed: Set<string>
   pageLocked: boolean
+}
+
+export interface AppState<Store> extends DocumentState, SessionState<Store>, SyncState, EditorState {
   [key: string]: any
 }

@@ -334,3 +334,29 @@ def test_append_preview_excludes_displaced_empty_placeholder(server):
     )
     assert preview["details"].startswith("新增：一段新增文字")
     assert "删除" not in preview["details"] and "操作参数" in preview["details"]
+
+
+def test_editor_receipts_do_not_evict_tool_agent_or_task_retries(server):
+    app, client, site = server
+    state = post(client, "sync")
+    pid, user = state["doc"]["home"], state["user"]["id"]
+    tool = connect(app, client, ("read", "update"), pages=[pid], approval="review")
+    req = dict(page_id=pid, markdown="append once", request_id=uid())
+    first = tool("append_markdown", **req)
+    assert first["activityId"]
+    # Pre-fill just the synthetic receipt window. Exercise the actual HTTP
+    # commit and a second MCP request instead of simulating a successful save.
+    with site.db(True) as db:
+        db.executemany(
+            "INSERT INTO receipts VALUES(?,?,?,?)",
+            [(user, k, "fixture", "{}") for k in ("schedule:sample", "ai:sample")]
+            + [(user, f"edit_{i}", "fixture", "{}") for i in range(512)],
+        )
+    post(client, "commit", request="next_edit", delta={"favorites": [pid]})
+    with site.db() as db:
+        receipts = {r[0] for r in db.execute("SELECT request FROM receipts WHERE uid=?", (user,))}
+    assert {"schedule:sample", "ai:sample", "next_edit", "edit_1"} <= receipts
+    assert "edit_0" not in receipts
+    assert sum(":" not in k for k in receipts) == 512
+    assert tool("append_markdown", **req)["replayed"]
+    assert tool("get_page", page_id=pid)["markdown"].count("append once") == 1

@@ -2,7 +2,10 @@
 
 import asyncio
 import re
+import sqlite3
+from contextlib import nullcontext
 from datetime import datetime, timedelta
+from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import shared_agents
@@ -15,6 +18,79 @@ from .providers import gateway, reasoning_effort
 from .social import notify
 
 AVATARS = {"classic", "glasses", "cap", "earphones", "beret", "spark"}
+SECONDARY_READY_KEY = "automation_secondary_ready"
+RECEIPT_PREFIX = "agent-save:"
+LEGACY_RECEIPT_PREFIX = "schedule:"
+LEGACY_BACKLOG_JOB_INFO = "升级前副空间积压任务已暂停，未自动执行。核对后请手动重新运行"
+RESTART_QUEUED_JOB_INFO = "服务重启前待执行任务已暂停，未自动重放。核对后请手动运行"
+RESTART_SKIPPED_SCHEDULE_INFO = "服务重启时该计划周期已过期，已自动跳过至下次计划时间"
+_POLL_INIT_LOCK = Lock()
+
+
+def _site_active(site):
+    if getattr(site, "_deleted", False):
+        return False
+    manager = getattr(site, "manager", None)
+    if manager is not None and hasattr(manager, "is_active"):
+        return manager.is_active(site)
+    path = getattr(site, "path", None)
+    return bool(path and path.is_file())
+
+
+def _iter_sites(site):
+    if getattr(site, "workspace_id", ""):
+        return [site] if _site_active(site) else []
+    manager = getattr(site, "manager", None)
+    if manager is not None and hasattr(manager, "all_sites"):
+        return manager.all_sites()
+    return [site] if _site_active(site) else []
+
+
+def _ensure_secondary_baseline(site, db, stamp=None):
+    """Idempotently quarantine pre-upgrade secondary workspace backlog before any polling or execution."""
+    if not getattr(site, "workspace_id", ""):
+        return None
+    if db.execute("SELECT 1 FROM meta WHERE k=?", (SECONDARY_READY_KEY,)).fetchone():
+        return None
+    stamp = now() if stamp is None else stamp
+    affected_agents = {
+        r[0]
+        for r in db.execute(
+            "SELECT DISTINCT agent FROM jobs WHERE status IN ('queued','running')"
+        )
+    }
+    paused_jobs = db.execute(
+        "UPDATE jobs SET status='paused',done=?,info=? WHERE status IN ('queued','running')",
+        (stamp, LEGACY_BACKLOG_JOB_INFO),
+    ).rowcount
+    paused_agents = 0
+    for r in db.execute("SELECT id,settings,updated FROM agents"):
+        try:
+            cfg = load(r["settings"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(cfg, dict) or cfg.get("trigger", "manual") == "manual":
+            continue
+        was_enabled = bool(cfg.get("enabled"))
+        had_backlog = r["id"] in affected_agents
+        if not was_enabled and not had_backlog:
+            continue
+        cfg["enabled"] = False
+        cfg["needsReview"] = True
+        cfg["pausedReason"] = "legacy_secondary"
+        cfg["version"] = uid()
+        db.execute(
+            "UPDATE agents SET settings=?,updated=? WHERE id=?",
+            (dump(cfg), max(stamp, r["updated"] + 1), r["id"]),
+        )
+        paused_agents += 1
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (SECONDARY_READY_KEY, str(stamp)))
+    if paused_jobs or paused_agents:
+        db.execute(
+            "INSERT INTO log(user,action,target,stamp) VALUES(?,?,?,?)",
+            ("system", "secondary-backlog-quarantine", f"agents:{paused_agents},jobs:{paused_jobs}", stamp),
+        )
+    return {"pausedAgents": paused_agents, "pausedJobs": paused_jobs}
 
 
 def valid_avatar(value):
@@ -88,7 +164,8 @@ def enqueue(db, key, stamp, *, coalesce=False):
     ).fetchone():
         return coalesce
     recent = db.execute(
-        "SELECT COUNT(*) FROM jobs WHERE agent=? AND created>?", (key, stamp - 3600000)
+        "SELECT COUNT(*) FROM jobs WHERE agent=? AND created>? AND status!='paused'",
+        (key, stamp - 3600000),
     ).fetchone()[0]
     if recent >= 16:
         return False
@@ -99,14 +176,18 @@ def enqueue(db, key, stamp, *, coalesce=False):
 def manage(site, s, cmd, m):
     db, u = s.db, s.u
     need(u.member)
+    _ensure_secondary_baseline(site, db)
     key = m.get("id") or uid()
     request = None
-    if cmd == "agent-save" and not m.get("id") and m.get("trigger") == "schedule" and "requestId" in m:
+    if cmd == "agent-save" and not m.get("id") and "requestId" in m:
         need(ident(m["requestId"]), "无效的任务创建标识", 422)
-        request = "schedule:" + m["requestId"]
+        req_id = m["requestId"]
+        request = RECEIPT_PREFIX + req_id
+        legacy_request = LEGACY_RECEIPT_PREFIX + req_id
         fingerprint = digest(dump(dict(sorted(m.items()))))
         receipt = db.execute(
-            "SELECT fingerprint,result FROM receipts WHERE uid=? AND request=?", (u.id, request)
+            "SELECT fingerprint,result FROM receipts WHERE uid=? AND request IN (?,?)",
+            (u.id, request, legacy_request),
         ).fetchone()
         if receipt:
             need(receipt["fingerprint"] == fingerprint, "创建标识已用于其他任务，请重新打开任务列表", 409)
@@ -284,12 +365,21 @@ def manage(site, s, cmd, m):
             (key, u.id, name, dump(cfg), max(now(), r["updated"] + 1) if m.get("id") else now()),
         )
         if request:
-            db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (u.id, request, fingerprint, dump({"id": key})))
-            db.execute(
-                "DELETE FROM receipts WHERE uid=? AND request LIKE 'schedule:%' AND rowid NOT IN "
-                "(SELECT rowid FROM receipts WHERE uid=? AND request LIKE 'schedule:%' ORDER BY rowid DESC LIMIT 512)",
-                (u.id, u.id),
-            )
+            task_receipts = getattr(getattr(site, "live", None), "task_receipts", None)
+            with task_receipts(db) if task_receipts else nullcontext():
+                db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (u.id, request, fingerprint, dump({"id": key})))
+                db.execute(
+                    "DELETE FROM receipts WHERE uid=? AND (request LIKE ? OR request LIKE ?) AND rowid NOT IN "
+                    "(SELECT rowid FROM receipts WHERE uid=? AND (request LIKE ? OR request LIKE ?) ORDER BY rowid DESC LIMIT 512)",
+                    (
+                        u.id,
+                        RECEIPT_PREFIX + "%",
+                        LEGACY_RECEIPT_PREFIX + "%",
+                        u.id,
+                        RECEIPT_PREFIX + "%",
+                        LEGACY_RECEIPT_PREFIX + "%",
+                    ),
+                )
     if cmd == "agent-delete":
         db.execute("DELETE FROM agents WHERE user=? AND id=?", (u.id, key))
         db.execute("DELETE FROM jobs WHERE agent=?", (key,))
@@ -313,10 +403,13 @@ def fire(db, u, cmd, m):
     # Never let a public visitor, a guest or a different account spend the owner's credits.
     if not u.member:
         return
+    target_site = getattr(db, "site", None)
+    if target_site is not None:
+        _ensure_secondary_baseline(target_site, db)
     delta = m.get("delta", {})
     for row in db.execute("SELECT * FROM agents WHERE user=?", (u.id,)):
         cfg = load(row["settings"])
-        if not cfg["enabled"]:
+        if not cfg["enabled"] or cfg.get("needsReview"):
             continue
         events = {cfg["trigger"], *cfg.get("events", [])}
         pids = set(cfg["pages"])
@@ -351,67 +444,290 @@ def fire(db, u, cmd, m):
             enqueue(db, row["id"], now())
 
 
-def pickup(site):
+def recover_site(site, boot_stamp=None):
+    """Recover a single workspace on process startup without replaying interrupted, queued, or stale due runs."""
+    if not _site_active(site):
+        return {"interrupted": 0, "pausedQueued": 0, "skippedSchedules": 0}
+    stamp = now() if boot_stamp is None else boot_stamp
+    with site.db(True) as db:
+        _ensure_secondary_baseline(site, db, stamp)
+        db.execute(
+            "UPDATE agent_runs SET status='interrupted',done=? WHERE status='running' AND started<=?",
+            (stamp, stamp),
+        )
+        db.execute(
+            "UPDATE ai_attempts SET status='interrupted' WHERE status='running' AND started<=?",
+            (stamp,),
+        )
+        interrupted = db.execute(
+            "UPDATE jobs SET status='failed',done=?,info='上次运行被中断，未自动重试' WHERE status='running'",
+            (stamp,),
+        ).rowcount
+        paused_queued = db.execute(
+            "UPDATE jobs SET status='paused',done=?,info=? WHERE status='queued' AND created<=?",
+            (stamp, RESTART_QUEUED_JOB_INFO, stamp),
+        ).rowcount
+        skipped_schedules = 0
+        for r in db.execute(
+            """SELECT a.id,a.settings FROM agents a JOIN users u ON u.id=a.user
+               WHERE u.disabled=0 AND u.kind IN ('owner','admin','member')"""
+        ):
+            try:
+                cfg = load(r["settings"])
+                if (
+                    isinstance(cfg, dict)
+                    and cfg.get("trigger") == "schedule"
+                    and cfg.get("enabled")
+                    and not cfg.get("needsReview")
+                    and isinstance(cfg.get("next"), int)
+                    and cfg["next"] <= stamp
+                ):
+                    cfg["lastScheduled"] = max(cfg.get("lastScheduled", 0), cfg["next"])
+                    if cfg.get("timeZone") and cfg["interval"] in (1440, 10080):
+                        cfg.setdefault("scheduleAnchor", cfg["next"])
+                    cfg["next"] = next_schedule(cfg, stamp)
+                    db.execute("UPDATE agents SET settings=? WHERE id=?", (dump(cfg), r["id"]))
+                    db.execute(
+                        "INSERT INTO jobs VALUES(?,?,?,'paused',?,?)",
+                        (uid(), r["id"], stamp, RESTART_SKIPPED_SCHEDULE_INFO, stamp),
+                    )
+                    skipped_schedules += 1
+            except (Problem, KeyError, TypeError, ValueError):
+                continue
+    return {
+        "interrupted": interrupted,
+        "pausedQueued": paused_queued,
+        "skippedSchedules": skipped_schedules,
+    }
+
+
+def recover(site, boot_stamp=None):
+    """Recover primary and all active secondary workspaces safely on queue startup."""
+    stamp = now() if boot_stamp is None else boot_stamp
+    results = {}
+    for target in _iter_sites(site):
+        wid = getattr(target, "workspace_id", "")
+        try:
+            results[wid] = recover_site(target, stamp)
+        except (Problem, OSError, sqlite3.Error):
+            continue
+    return results
+
+
+def _poll_lock_for(site):
+    lock = getattr(site, "_poll_lock", None)
+    if lock is None:
+        with _POLL_INIT_LOCK:
+            lock = getattr(site, "_poll_lock", None)
+            if lock is None:
+                lock = Lock()
+                site._poll_lock = lock
+    return lock
+
+
+def _poll_order(site, sites):
+    if len(sites) <= 1:
+        return sites
+    lock = _poll_lock_for(site)
+    keys = [getattr(s, "workspace_id", "") for s in sites]
+    with lock:
+        cursor = getattr(site, "_poll_cursor", None)
+        prev_keys = getattr(site, "_poll_keys", ())
+        if cursor is None:
+            start = 0
+        elif cursor in keys:
+            start = (keys.index(cursor) + 1) % len(keys)
+        else:
+            start = 0
+            if cursor in prev_keys:
+                pos = prev_keys.index(cursor)
+                for offset in range(1, len(prev_keys)):
+                    cand = prev_keys[(pos + offset) % len(prev_keys)]
+                    if cand in keys:
+                        start = keys.index(cand)
+                        break
+        site._poll_keys = tuple(keys)
+    return sites[start:] + sites[:start]
+
+
+def _advance_cursor(site, wid, keys):
+    lock = _poll_lock_for(site)
+    with lock:
+        site._poll_cursor = wid
+        site._poll_keys = tuple(keys)
+
+
+def _pickup_one(site):
+    if not _site_active(site):
+        return None
+    wid = getattr(site, "workspace_id", "")
     with site.db(True) as db:
         stamp = now()
+        _ensure_secondary_baseline(site, db, stamp)
         if stamp >= getattr(site, "next_diagnostics_cleanup", 0):
             expire(db, stamp)
             site.next_diagnostics_cleanup = stamp + 3600000
-        for r in db.execute("SELECT * FROM agents"):
-            cfg = load(r["settings"])
-            if cfg["trigger"] == "schedule" and cfg["enabled"] and cfg["next"] <= stamp:
-                # Keep an existing job coalesced, but leave a rate-limited time due.
-                if not enqueue(db, r["id"], stamp, coalesce=True):
+        db.execute(
+            """UPDATE jobs SET status='failed',done=?,info='代理不存在或所有者已失去权限'
+               WHERE status='queued' AND agent NOT IN (
+                   SELECT a.id FROM agents a JOIN users u ON u.id=a.user
+                   WHERE u.disabled=0 AND u.kind IN ('owner','admin','member')
+               )""",
+            (stamp,),
+        )
+        active_agents = {}
+        for r in db.execute(
+            """SELECT a.* FROM agents a JOIN users u ON u.id=a.user
+               WHERE u.disabled=0 AND u.kind IN ('owner','admin','member')"""
+        ):
+            try:
+                cfg = load(r["settings"])
+                if not isinstance(cfg, dict):
                     continue
-                cfg["lastScheduled"] = cfg["next"]
-                if cfg.get("timeZone") and cfg["interval"] in (1440, 10080):
-                    cfg.setdefault("scheduleAnchor", cfg["next"])
-                cfg["next"] = next_schedule(cfg, stamp)
-                db.execute("UPDATE agents SET settings=? WHERE id=?", (dump(cfg), r["id"]))
-        job = db.execute("""SELECT j.id,j.agent,a.user,a.updated FROM jobs j JOIN agents a ON a.id=j.agent
-                          WHERE j.status='queued' ORDER BY j.created LIMIT 1""").fetchone()
+                active_agents[r["id"]] = (r, cfg)
+                if (
+                    cfg.get("trigger") == "schedule"
+                    and cfg.get("enabled")
+                    and not cfg.get("needsReview")
+                    and isinstance(cfg.get("next"), int)
+                    and cfg["next"] <= stamp
+                ):
+                    if cfg["next"] <= cfg.get("lastScheduled", 0):
+                        if cfg.get("timeZone") and cfg["interval"] in (1440, 10080):
+                            cfg.setdefault("scheduleAnchor", cfg["next"])
+                        cfg["next"] = next_schedule(cfg, stamp)
+                        db.execute("UPDATE agents SET settings=? WHERE id=?", (dump(cfg), r["id"]))
+                        continue
+                    # Keep an existing job coalesced, but leave a rate-limited time due.
+                    if not enqueue(db, r["id"], stamp, coalesce=True):
+                        continue
+                    cfg["lastScheduled"] = cfg["next"]
+                    if cfg.get("timeZone") and cfg["interval"] in (1440, 10080):
+                        cfg.setdefault("scheduleAnchor", cfg["next"])
+                    cfg["next"] = next_schedule(cfg, stamp)
+                    db.execute("UPDATE agents SET settings=? WHERE id=?", (dump(cfg), r["id"]))
+            except (Problem, KeyError, TypeError, ValueError):
+                continue
+        for row in db.execute(
+            """SELECT j.id,j.agent,a.user,a.updated FROM jobs j
+               JOIN agents a ON a.id=j.agent
+               JOIN users u ON u.id=a.user
+               WHERE j.status='queued' AND u.disabled=0 AND u.kind IN ('owner','admin','member')
+               ORDER BY j.created, j.rowid"""
+        ):
+            entry = active_agents.get(row["agent"])
+            if not entry:
+                continue
+            _, cfg = entry
+            if not cfg.get("enabled") or cfg.get("needsReview") or cfg.get("trigger") == "manual":
+                db.execute(
+                    "UPDATE jobs SET status='failed',done=?,info='任务已暂停，未自动执行' WHERE id=?",
+                    (stamp, row["id"]),
+                )
+                continue
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (row["id"],))
+            job = dict(row)
+            job["workspace_id"] = wid
+            return job
+        return None
+
+
+def pickup(site):
+    if getattr(site, "workspace_id", "") or getattr(site, "manager", None) is None:
+        return _pickup_one(site)
+    sites = _iter_sites(site)
+    if not sites:
+        return None
+    keys = [getattr(s, "workspace_id", "") for s in sites]
+    ordered = _poll_order(site, sites)
+    for target in ordered:
+        target_wid = getattr(target, "workspace_id", "")
+        try:
+            job = _pickup_one(target)
+        except (Problem, OSError, sqlite3.Error):
+            continue
         if job:
-            db.execute("UPDATE jobs SET status='running' WHERE id=?", (job["id"],))
-        return job
+            _advance_cursor(site, target_wid, keys)
+            return job
+    _advance_cursor(site, getattr(ordered[-1], "workspace_id", ""), keys)
+    return None
+
+
+def _resolve_job_site(site, job):
+    wid = job.get("workspace_id", "") if isinstance(job, dict) else ""
+    current_wid = getattr(site, "workspace_id", "")
+    if not wid or wid == current_wid:
+        return site if _site_active(site) else None
+    manager = getattr(site, "manager", None)
+    if manager is None:
+        return None
+    try:
+        target = manager.resolve(wid)
+    except (Problem, OSError, sqlite3.Error):
+        return None
+    return target if _site_active(target) else None
 
 
 async def work(site, job):
+    target = _resolve_job_site(site, job)
+    if target is None:
+        return
     try:
-        with site.db() as db:
-            u = account(db, job["user"])
-            row, cfg = available(db, u, job["agent"])
-            need(row["updated"] == job["updated"], "任务配置已变化，请重新运行")
-            s = Scope(db, u)
-            binding = shared_agents.bind(s, row, cfg, automatic=True)
-            gw = gateway(site, db, u, cfg, "agent", automatic=row, agent_binding=binding)
-            need(
-                cfg["provider_ver"]
-                == db.execute(
+        if not _site_active(target):
+            return
+        slots = getattr(target, "model_slots", None) or getattr(site, "model_slots", None)
+        # Model slots can queue for minutes. Check ownership, the live job and
+        # its source policy after waiting. Never hold a DB transaction over I/O.
+        async with slots if slots is not None else nullcontext():
+            if not _site_active(target):
+                return
+            with target.db() as db:
+                if not db.execute(
+                    "SELECT 1 FROM jobs WHERE id=? AND agent=? AND status='running'",
+                    (job["id"], job["agent"]),
+                ).fetchone():
+                    return
+                u = account(db, job["user"])
+                need(u.member)
+                row, cfg = available(db, u, job["agent"])
+                need(row["user"] == u.id, "任务归属已变化，请重新运行")
+                need(row["updated"] == job["updated"], "任务配置已变化，请重新运行")
+                need(cfg.get("enabled") and not cfg.get("needsReview"), "任务已暂停，请核对后重新运行")
+                s = Scope(db, u)
+                binding = shared_agents.bind(s, row, cfg, automatic=True)
+                gw = gateway(
+                    target, db, u, cfg, "agent",
+                    automatic=row, agent_binding=binding, job=job["id"],
+                )
+                prov = db.execute(
                     "SELECT updated FROM providers WHERE user=? AND id=?", (u.id, cfg["provider"])
-                ).fetchone()[0],
-                "模型设置已修改，请重新保存自动任务",
-            )
-            focus = cfg["pages"][0] if cfg.get("routine") and len(cfg["pages"]) == 1 else None
-            plan = Proposal(s, cfg["pages"], cfg["dbs"], False, whole=focus)
-            plan.attach_agent(binding)
-            # Content edited by public visitors must not automatically authorize an external request.
-            for group in plan.versions.values():
-                for rev in group.values():
-                    if db.execute(
-                        "SELECT 1 FROM events e JOIN users u ON u.id=e.uid WHERE e.rev=? AND u.kind='anonymous'",
-                        (rev,),
-                    ).fetchone():
-                        raise Problem("来源有匿名编辑，请先手动核对")
-        slots = getattr(site, "model_slots", None)
-        if slots is not None:
-            async with slots:
-                answer = await run_agent(gw, plan, cfg["instruction"])
-        else:
+                ).fetchone()
+                need(prov and cfg["provider_ver"] == prov[0], "模型设置已修改，请重新保存自动任务")
+                focus = cfg["pages"][0] if cfg.get("routine") and len(cfg["pages"]) == 1 else None
+                plan = Proposal(s, cfg["pages"], cfg["dbs"], False, whole=focus)
+                plan.attach_agent(binding)
+                # Content edited by public visitors must not automatically authorize an external request.
+                for group in plan.versions.values():
+                    for rev in group.values():
+                        if db.execute(
+                            "SELECT 1 FROM events e JOIN users u ON u.id=e.uid WHERE e.rev=? AND u.kind='anonymous'",
+                            (rev,),
+                        ).fetchone():
+                            raise Problem("来源有匿名编辑，请先手动核对")
             answer = await run_agent(gw, plan, cfg["instruction"])
-        with site.db(True) as db:
+        if not _site_active(target):
+            return
+        with target.db(True) as db:
             u = account(db, job["user"])
+            need(u.member)
             latest, check = available(db, u, row["id"])
-            need(check["enabled"] and latest["updated"] == row["updated"], "运行期间设置已经变化")
+            need(
+                latest["user"] == u.id
+                and check.get("enabled")
+                and not check.get("needsReview")
+                and latest["updated"] == row["updated"],
+                "运行期间设置已经变化",
+            )
             s = Scope(db, u)
             shared_agents.recheck(s, binding)
             need(plan.access == s.access, "来源权限已变化，请重新运行")
@@ -431,26 +747,36 @@ async def work(site, job):
             ]
             db.execute(
                 "INSERT INTO chats VALUES(?,?,?,0,?,?)",
-                (key, u.id, row["name"], site.seal(messages), now()),
+                (key, u.id, row["name"], target.seal(messages), now()),
             )
-            db.execute("UPDATE jobs SET status='done',done=?,info=? WHERE id=?", (now(), key, job["id"]))
+            need(
+                db.execute(
+                    "UPDATE jobs SET status='done',done=?,info=? WHERE id=? AND agent=? AND status='running'",
+                    (now(), key, job["id"], job["agent"]),
+                ).rowcount == 1,
+                "任务已停止",
+            )
             pid = cfg["pages"][0] if cfg["pages"] else (db_pages[0] if db_pages else "")
             if pid:
                 notify(db, pid, "", [u.id], "agent", msg=row["name"] + " · 运行结果已保存到对话", chat=key)
     except Exception as e:
-        with site.db(True) as db:
-            db.execute(
-                "UPDATE jobs SET status='failed',done=?,info=? WHERE id=?",
-                (now(), str(e) if isinstance(e, Problem) else "执行失败，请检查模型和权限", job["id"]),
-            )
-    site.live.broadcast("discussion")
+        if not _site_active(target):
+            return
+        try:
+            with target.db(True) as db:
+                db.execute(
+                    "UPDATE jobs SET status='failed',done=?,info=? WHERE id=? AND status='running'",
+                    (now(), str(e) if isinstance(e, Problem) else "执行失败，请检查模型和权限", job["id"]),
+                )
+        except (OSError, sqlite3.Error):
+            return
+    if _site_active(target) and getattr(target, "live", None):
+        target.live.broadcast("discussion")
 
 
-async def queue(site):
-    with site.db(True) as db:
-        db.execute("UPDATE agent_runs SET status='interrupted',done=? WHERE status='running'", (now(),))
-        db.execute("UPDATE ai_attempts SET status='interrupted' WHERE status='running'")
-        db.execute("UPDATE jobs SET status='failed',info='上次运行被中断，未自动重试' WHERE status='running'")
+async def queue(site, *, recovered=False):
+    if not recovered:
+        await asyncio.to_thread(recover, site)
     while True:
         try:
             job = await asyncio.to_thread(pickup, site)

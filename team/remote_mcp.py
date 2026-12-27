@@ -171,6 +171,7 @@ async def endpoint(r):
         method == "tools/call"
         and not reply.get("result", {}).get("isError", True)
         and (msg.get("params") or {}).get("name") not in api.READS
+        and not (reply.get("result", {}).get("structuredContent") or {}).get("dry_run")
     ):
         site.live.broadcast()
     return JSONResponse(dict(jsonrpc="2.0", id=mid, **reply))

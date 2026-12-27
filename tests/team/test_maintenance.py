@@ -128,3 +128,42 @@ def test_team_backup_is_independent_and_revokes_capabilities(server, tmp_path):
         assert post(test, "sync")["doc"] == a["doc"]
     assert post(c, "sharing", page=pid)["public"]
     assert post(c, "members")["invites"]
+
+
+def test_compatibility_worker_cannot_persist_note_or_issue_approval(tmp_path):
+    import sqlite3
+    from team.worker import Presence
+
+    site = Site(tmp_path / "worker", origin=ORIGIN, lab=True)
+    site.live = Presence(site, tmp_path / "unused")
+    with site.db(True) as db:
+        # These statements match no rows. SQLite checks the write capability
+        # during preparation, before a real change can be attempted.
+        for statement in (
+            "DELETE FROM pages WHERE 0", "DELETE FROM versions WHERE 0",
+            "DELETE FROM dbs WHERE 0", "DELETE FROM acl WHERE 0",
+            "DELETE FROM receipts WHERE 0", "DELETE FROM sessions WHERE 0",
+            "UPDATE plans SET id=id WHERE 0", "UPDATE ai_undo SET id=id WHERE 0",
+            "INSERT INTO ai_page_consent SELECT * FROM ai_page_consent WHERE 0",
+        ):
+            with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                db.execute(statement)
+        db.execute("SELECT id FROM pages")
+        db.execute("UPDATE chats SET name=name WHERE 0")
+
+
+def test_legacy_tool_receipt_stays_bound_to_its_activity(server):
+    from conftest import request
+    from test_tool_policy import connect as pat
+
+    app, browser, site = server
+    pid = post(browser, "sync")["doc"]["home"]
+    tool = pat(app, browser, ("read", "update"), pages=[pid])
+    key = tool("append_markdown", page_id=pid, markdown="old activity")["activityId"]
+    with site.db(True) as db:
+        payload = site.open(db.execute("SELECT data FROM ai_undo WHERE id=?", (key,)).fetchone()[0])
+        assert payload.pop("source") == "mcp"
+        db.execute("UPDATE ai_undo SET data=? WHERE id=?", (site.seal(payload), key))
+    request(browser, "undo", 409, id=key)
+    assert post(browser, "mcp-review", id=key, decision="undo")["status"] == "undone"
+    assert "old activity" not in tool("get_page", page_id=pid)["markdown"]

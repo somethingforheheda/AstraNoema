@@ -27,7 +27,14 @@ import { pages, trashed, types, layouts, uid } from '../public/model.js'
 import { parseMarkdown, plain } from '../public/rich.js'
 import { ai, type Data, checkAiWrite } from './net'
 import { attachFiles } from './attachments'
-import { ChatDrafts, draftKey, type ChatDraft, type PromptParts } from './chat-drafts'
+import {
+  ChatDrafts, canRestoreTurn, restoreDraftParts, type ChatDraft, type ChatModel, type PromptParts,
+} from './chat-drafts'
+import { ChatSession, chatOwner, type ChatHistory } from './chat-session'
+import { ChatSources, type SourceOptions } from './chat-sources'
+import {
+  prepareRequest, SourceChanged, type ChatTransport, type ChatReply, type PreparedRequest,
+} from './chat-requests'
 import { face } from './agent-ui'
 import {
   blockAction,
@@ -46,12 +53,12 @@ import {
 import { appendTarget } from './append-preview'
 import { paneLive, changePane, enterPane, refreshPanelContent, installPaneResize } from './panels'
 import { previousTrace, trace } from './trace'
-import { ReplyText, mountConversation, promptFocus } from './chat-view'
+import { mountConversation, openingFocus, planOption, promptActions, promptFocus, replyDisplay } from './chat-view'
 import { cfg, update, chatSettings, settings, stream, active, picker, skills, needModel, effortPicker } from './ai-config'
 import { row, stack, quiet, badge, action, box, hide, flex, sub, check, clean } from './widgets'
 import { promptField, sourceHints } from './composer'
 import { type Selection, applyResult, closeInlineWriter, currentSelection } from './inline'
-import { availableDatabase, availableSource } from './ai-sources'
+import { allowedDatabase, allowedPage, availableDatabase, availableSource, type AgentGrant } from './ai-sources'
 
 import { sidebarClosed, renderBar } from '../public/navigation.js'
 import { sidebarClosedIfNeeded } from './widgets'
@@ -59,27 +66,37 @@ import { richAnswer } from './answer'
 import {
   layoutOperation,
   layoutDescription,
-  scopeFor,
-  agentTurn,
   pageIntent,
   type QuickTask,
   routineTime,
-  requestScope,
-  type ScopeChoice,
-  type BlockPick,
 } from './page-context'
 
-function agentCanRead(grant: Data | undefined, page: Data) {
-  return !grant?.fixed || !!grant.pages?.includes(page.id) || !!(page.db && grant.dbs?.includes(page.db))
+type ChatOptions = SourceOptions & Partial<ChatModel> & {
+  id?: string
+  full?: boolean
+  agent?: string
+  restorePending?: boolean
+  prompt?: string
+}
+
+const transport: ChatTransport = {
+  flush: clean,
+  async stream(...args) {
+    const response = await stream(...args)
+    if (typeof response.chat !== 'string' || typeof response.answer !== 'string')
+      throw Error('本次响应中断，未收到完整结果')
+    return response as ChatReply
+  },
+  receipt: (runId, signal) => ai('review-result', { runId }, signal),
 }
 
 export function sourceChooser(
   picks: Set<string>,
   dbs: Set<string>,
-  save: Function,
+  save: (pages: Set<string>, dbs: Set<string>) => void,
   cancel?: () => void,
   ownedOnly = false,
-  grant?: Data,
+  grant?: AgentGrant,
 ) {
   let saved = false
   const list = div('bl-sources')
@@ -87,12 +104,7 @@ export function sourceChooser(
     tables = new Set(dbs)
   const choices: Data[] = []
   for (const d of Object.values<Data>(S.doc.dbs)) {
-    if (
-      !availableDatabase(d.id) ||
-      (grant?.fixed && !grant.dbs?.includes(d.id)) ||
-      (ownedOnly && S.team.role(S.doc.pages[d.page]) !== 5)
-    )
-      continue
+    if (!allowedDatabase(d.id, grant, ownedOnly)) continue
     choices.push({
       glyph: 'table',
       title: (d.title || title(S.doc.pages[d.page])) + ' · ' + d.order.length + ' 条记录',
@@ -101,7 +113,7 @@ export function sourceChooser(
     })
   }
   const visiblePages = pages(S.doc).filter(
-    (p: Data) => agentCanRead(grant, p) && availableSource(p) && (!ownedOnly || S.team.role(p) === 5),
+    (p: Data) => allowedPage(p, grant) && (!ownedOnly || S.team.role(p) === 5),
   )
   const hints = sourceHints(visiblePages)
   for (const p of visiblePages) {
@@ -109,8 +121,10 @@ export function sourceChooser(
     choices.push({ title: (p.icon || '') + ' ' + title(p) + (hint ? ' · ' + hint : ''), set: next, id: p.id })
   }
   if (ownedOnly || grant?.fixed) {
-    const allowed = new Set(choices.map((entry) => entry.id))
-    for (const set of [next, tables]) for (const id of set) if (!allowed.has(id)) set.delete(id)
+    for (const set of [next, tables]) {
+      const allowed = new Set(choices.filter(entry => entry.set === set).map(entry => entry.id))
+      for (const id of set) if (!allowed.has(id)) set.delete(id)
+    }
   }
   const draw = (q = '', limit = 100) => {
     list.replaceChildren()
@@ -161,22 +175,24 @@ export function sourceChooser(
   )
 }
 const chatDrafts = new ChatDrafts()
-const chatKey = (id: string) => draftKey(S.team.info.workspace?.id, S.team.info.user.id, id)
 if (typeof window !== 'undefined') {
   window.addEventListener('bl:end', () => chatDrafts.clear())
   document.addEventListener('bl:clear-chat-drafts', () => chatDrafts.clear())
 }
 
 async function deleteChat(id: string) {
-  const key = chatKey(id)
+  const owner = chatOwner()
   await update('delete-chat', { id })
-  chatDrafts.take(key)
+  if (!owner.current()) return
+  chatDrafts.take(owner.key(id))
   document.dispatchEvent(new CustomEvent('bl:chat-deleted', { detail: id }))
 }
 
 export function historyChat() {
+  const owner = chatOwner()
   void update()
     .then(() => {
+      if (!owner.current()) return
       const find = input('', '搜索对话', draw)
       const list = stack()
       function draw() {
@@ -270,21 +286,6 @@ function explainAction(op: Data, operations: Data[]) {
       ?.name ||
     op.view?.name ||
     '来源视图'
-  const options: Data = {
-    side: '侧边预览',
-    center: '居中预览',
-    full: '完整页面',
-    nested: '嵌套',
-    flat: '平铺',
-    parents: '父项',
-    children: '子项',
-    and: '全部满足',
-    or: '任一满足',
-    bar: '条形图',
-    column: '柱状图',
-    line: '折线图',
-    donut: '环形图',
-  }
   const operators: Data = {
     eq: '等于',
     neq: '不等于',
@@ -413,7 +414,7 @@ function explainAction(op: Data, operations: Data[]) {
     if (key === 'view_id') display = view(value)
     if (key === 'hidden') display = value.map(field).join('、') || '无'
     if (['group_by', 'date_column', 'chart_value'].includes(key)) display = value ? field(value) : '无'
-    if (['peek', 'subitems', 'logic', 'chart'].includes(key)) display = options[value] || value
+    if (['peek', 'subitems', 'logic', 'chart'].includes(key)) display = planOption(value)
     if (key === 'type')
       display =
         (
@@ -442,12 +443,12 @@ function explainAction(op: Data, operations: Data[]) {
   return body
 }
 async function refreshAfter(revision?: number) {
-  const team = S.team, owner = chatKey('')
+  const team = S.team, owner = chatOwner()
   await team.refresh()
-  if (team !== S.team || team.ended || owner !== chatKey('')) return false
+  if (!owner.current()) return false
   // A WebSocket refresh may still have been reading the revision from before this write.
   if (revision && S.rev < revision && !S.disconnected) await S.team.refresh()
-  return !S.disconnected && !(revision && S.rev < revision)
+  return owner.current() && !S.disconnected && !(revision && S.rev < revision)
 }
 function planNode(
   plan: Data,
@@ -483,8 +484,8 @@ function planNode(
       sub(plan.usedPageConsent ? '已按本次对话的本页授权写入' : '为我审核 · 个人私有内容，已自动新增'),
     )
   if (!plan.status && plan.expires < Date.now()) plan.status = '计划已过期'
-  const owner = chatKey(''), team = S.team
-  const isLive = () => team === S.team && !team.ended && owner === chatKey('') &&
+  const owner = chatOwner(), team = S.team
+  const isLive = () => owner.current() &&
     (!pane || paneLive(pane)) && el.isConnected
   const planBtn = (txt: string, run: () => unknown, cls: string, ic?: string) =>
     btn(
@@ -857,7 +858,7 @@ export function backToNote() {
   else leaveChatPage()
 }
 
-export function chatPage(id = '', fromHistory = false, options: Data = {}) {
+export function chatPage(id = '', fromHistory = false, options: ChatOptions = {}) {
   if (S.team.public) return
   if (fromHistory && resumeVisit(id)) return
   const hash = '#/ai/' + id
@@ -924,73 +925,46 @@ function chatLayout(caption: string) {
   return { pane, content, bottom, heading, place }
 }
 
-export async function chat(sel?: Selection, options: Data = {}) {
+export async function chat(sel?: Selection, options: ChatOptions = {}) {
   if (S.team.public) return
   if (sel && !currentSelection(sel)) return toast('原文或权限已变化，请重新选择')
   closeModal()
   dismiss()
   let full = !!options.full
-  const refresh = chatSettings().then(() => true, (error) => {
-    fail(error)
-    return false
-  })
-  let agent = options.agent || '',
-    chosenModel: Data | undefined = options.provider
-      ? { provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort }
-      : undefined
-  let chatId = options.id || '',
-    skill = '',
-    ctx = sel,
-    search = !!options.search
-  // An entry point may have remained open across a permission update. Keep
-  // valid explicit sources without silently substituting the current page.
-  const requestedPages = new Set<string>(options.pages || [])
-  const requestedDbs = new Set<string>(options.dbs || [])
-  let picks = new Set([...requestedPages].filter(id => availableSource(S.doc.pages[id]))),
-    dbs = new Set([...requestedDbs].filter(availableDatabase))
-  const unavailable = picks.size !== requestedPages.size || dbs.size !== requestedDbs.size ||
-    !!(options.wholePage && !picks.has(options.wholePage))
-  if (unavailable) toast('已移除不可用的 AI 来源')
-  let wholePage: string = options.wholePage && picks.has(options.wholePage) ? options.wholePage : ''
-  if (wholePage) picks.delete(wholePage)
-  let scope: ScopeChoice = wholePage
-    ? 'page'
-    : sel?.text || agent || options.search || options.dbs?.length || unavailable
-      ? 'off'
-      : 'follow'
-  let pinnedBlocks: BlockPick | null = null
-  let layoutOnly = !!(wholePage && options.layoutOnly)
+  let agent = options.agent || '', skill = ''
+  let chosenModel: ChatModel | undefined = options.provider
+    ? { provider: options.provider, model: options.model || '', reasoningEffort: options.reasoningEffort }
+    : undefined
   let quickTask: QuickTask = ''
+  const sources = new ChatSources(options, sel, {
+    full: () => full, agent: () => agent, grant: activePersona, currentSelection,
+  })
+  const { availablePage } = sources
+  if (sources.removed) toast('已移除不可用的 AI 来源')
   const designPrompt =
     '请美化整页，优化标题层级、留白和配色，适合并排的内容可以分栏。保留原文、链接和数据库。'
-  let ctrl: AbortController | null = null
-  let uncertain: { id: string; key: string } | undefined
   const caption = agent ? cfg.agents.find((a: Data) => a.id === agent)?.name || '代理' : '无界 AI'
-  const ownerKey = chatKey('')
-  // A new conversation is always blank. Previously unsent material is restored only on an explicit click.
-  const incomingKey = ownerKey + ':pending'
-  const parked = !chatId && options.restorePending ? chatDrafts.reserve(ownerKey, incomingKey) : undefined
-  let swappingDraft = false
+  // Reserve the requested draft before chatLayout closes the previous pane.
+  const session = new ChatSession(chatDrafts, options.id || '', !!options.restorePending, () => paneLive(view.pane))
+  const { approval, drafts } = session
+  const refresh = chatSettings().then(() => true, error => {
+    if (session.live) fail(error)
+    return false
+  })
   const switching = !!document.querySelector('[data-pane="chat"]')
   const view = chatLayout(caption)
   if (switching) S.releaseBlocks?.()
-  let ready = !chatId && !parked
-  const onDeleted = (e: Event) => {
-    if ((e as CustomEvent).detail !== chatId || !paneLive(view.pane)) return
-    ready = false
-    ctrl?.abort()
+  const closeSession = () => session.close()
+  const listening = { signal: session.signal }
+  view.pane.addEventListener('bl:closing', closeSession, listening)
+  window.addEventListener('bl:end', closeSession, listening)
+  document.addEventListener('bl:clear-chat-drafts', closeSession, listening)
+  document.addEventListener('bl:chat-deleted', (event) => {
+    if ((event as CustomEvent).detail !== session.id || !session.live) return
+    session.close()
     if (full) chatPage()
     else void chat().catch(fail)
-  }
-  document.addEventListener('bl:chat-deleted', onDeleted)
-  view.pane.addEventListener('bl:closing', () => document.removeEventListener('bl:chat-deleted', onDeleted), {
-    once: true,
-  })
-  let locator = ''
-  function identify(id: string) {
-    locator = id
-  }
-  identify('')
+  }, listening)
   function setViewMode(mode: 'side' | 'float' | 'full') {
     if (mode === 'full') {
       if (!full) movePane(true)
@@ -1020,13 +994,13 @@ export async function chat(sel?: Selection, options: Data = {}) {
       'hash',
       '复制会话 ID',
       () => {
-        if (!locator) return toast('首条消息送达后就能复制会话 ID')
-        void copyText(locator)
+        if (!session.locator) return toast('首条消息送达后就能复制会话 ID')
+        void copyText(session.locator)
       },
       null,
       'bl-copy-chat-id',
     )
-    copyItem.setAttribute('aria-disabled', String(!locator))
+    copyItem.setAttribute('aria-disabled', String(!session.locator))
     pop(
       target,
       [
@@ -1056,19 +1030,19 @@ export async function chat(sel?: Selection, options: Data = {}) {
     const list = div('bl-options')
     const openSession = (id: string) => {
       dismiss()
-      if (id === chatId) return
+      if (!session.live || id === session.id) return
       if (full) chatPage(id)
       else void chat(undefined, { id }).catch(fail)
     }
     function drawList() {
       list.replaceChildren()
       const q = find.value.trim().toLowerCase()
-      if (!q && (chatDrafts.has(ownerKey) || chatDrafts.has(incomingKey))) {
+      if (!q && drafts.hasBlank) {
         list.append(item('pen', '恢复未发送草稿', () => {
           dismiss()
-          if (!paneLive(view.pane)) return
+          if (!session.live) return
           // Closing this blank pane parks its input behind the requested draft, even on retry.
-          swappingDraft = !chatId
+          drafts.swap(session.id)
           if (full) chatPage('', false, { restorePending: true })
           else void chat(undefined, { restorePending: true }).catch(fail)
         }))
@@ -1077,7 +1051,8 @@ export async function chat(sel?: Selection, options: Data = {}) {
       for (const c of items) {
         const edit = async (args: Data) => {
           await update('edit-chat', { id: c.id, ...args })
-          if (c.id === chatId) renderIdentity()
+          if (!session.live) return
+          if (c.id === session.id) renderIdentity()
           drawList()
         }
         list.append(
@@ -1088,10 +1063,10 @@ export async function chat(sel?: Selection, options: Data = {}) {
                 [
                   span('truncate', c.name || '未命名对话'),
                   grow(),
-                  c.id === chatId ? icon('check', 15) : null,
+                  c.id === session.id ? icon('check', 15) : null,
                 ],
                 () => openSession(c.id),
-                'item' + (c.id === chatId ? ' selected' : ''),
+                'item' + (c.id === session.id ? ' selected' : ''),
               ),
             ),
             ib('more', '管理对话', (e: Event, t: HTMLElement) => {
@@ -1143,7 +1118,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       { width: 300, focus: find, sheet: true, cls: 'bl-history-pop' },
     )
     void update().then(() => {
-      if (list.isConnected) drawList()
+      if (session.live && list.isConnected) drawList()
     })
   }
   function arrange(floating = pref.aiFloat === true) {
@@ -1156,30 +1131,14 @@ export async function chat(sel?: Selection, options: Data = {}) {
   enterPane(view.pane, () => arrange())
   // Move the existing nodes. Draft text, file handles and the active request stay in this tab.
   function movePane(wide: boolean, openSource = false, floatAfter = false) {
-    if (!paneLive(view.pane) || full === wide) return
+    if (!session.live || full === wide) return
     const restore = prompt.save()
-    if (wide && scope !== 'off') {
-      pinnedBlocks = scope === 'page' ? null : blockPick()
-      wholePage = pinnedBlocks?.page || wholePage || editing()?.id || ''
-    } else if (!wide) {
-      if (openSource) {
-        if (!wholePage && !pinnedBlocks) scope = 'off'
-        else if (wholePage && !pinnedBlocks && scope === 'follow') scope = 'page'
-      }
-      if (!openSource && pinnedBlocks?.page === editing()?.id && !S.blockSelection?.()) {
-        const p = editing(),
-          bs = p.blocks.filter((b: Data) => pinnedBlocks!.ids.includes(b.id))
-        if (bs.length && bs.length === pinnedBlocks!.ids.length) {
-          S.selectBlocks(p, bs[0], bs.at(-1), pinnedBlocks!.ids)
-          pinnedBlocks = null
-        }
-      }
-    }
+    sources.move(wide, openSource)
     dismiss()
     changePane(view.pane, () => {
       stage.close()
       if (wide) {
-        const hash = '#/ai/' + chatId
+        const hash = '#/ai/' + session.id
         if (location.hash !== hash) {
           const state = { boundlessBack: true, chatReturn: location.hash || '#/' }
           if (history.state?.chatDocked) history.replaceState(state, '', hash)
@@ -1208,12 +1167,12 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (linked) markVisit()
     if (full) movePane(false, !page.template)
     S.navigate(page, opts)
-    if (linked && paneLive(view.pane)) markVisit()
+    if (linked && session.live) markVisit()
   }
   visits.set(view.pane, (id) => {
     const wide = id !== undefined
-    if (wide === full || (wide && id !== chatId) || history.state?.chatVisit !== visitKey ||
-        !paneLive(view.pane) || S.team.ended || ownerKey !== chatKey('')) return false
+    if (wide === full || (wide && id !== session.id) || history.state?.chatVisit !== visitKey ||
+        !session.live) return false
     if (wide) leaveReading()
     movePane(wide, !wide)
     if (!wide) readOnMobile()
@@ -1229,33 +1188,22 @@ export async function chat(sel?: Selection, options: Data = {}) {
     } else if (!full) hide()
     S.navigate(live, opts)
   }
-  view.pane.addEventListener('bl:closing', () => ctrl?.abort())
   const stage = previewStage(view.pane, visit)
   const feed = view.content
   const box = div('bl-askbox')
   const ask = promptField(
-    options.prompt || (layoutOnly ? designPrompt : ''),
+    options.prompt || (sources.layoutOnly ? designPrompt : ''),
     full ? '询问无界 AI' : '询问任何问题，输入 @ 引用页面',
     openMention,
     availablePage,
   )
-  const prompt = promptFocus(ask, () => paneLive(view.pane) &&
+  const prompt = promptFocus(ask, () => session.live &&
     !view.pane.classList.contains('bl-reading-link') && !document.querySelector('#dialog > *'))
   function openMention(page: Data) {
-    if (!paneLive(view.pane) || !ready || ctrl) return
+    if (!session.editable) return
     if (!availablePage(page)) return toast('此引用已不可用')
-    const selected = scope === 'blocks' || scope === 'follow' ? blockPick() : null
-    const pinned = scope === 'page' || (full && scope !== 'off' && wholePage) ? wholePage : selected?.page
-    const layout = layoutOnly
-    viewSource(page)
-    if (pinned && paneLive(view.pane)) {
-      wholePage = pinned
-      pinnedBlocks = selected
-      scope = selected ? 'blocks' : 'page'
-      layoutOnly = layout
-      draw()
-    }
-    readOnMobile()
+    if (sources.preserveWhileVisiting(() => viewSource(page), () => session.live)) draw()
+    if (session.live) readOnMobile()
   }
   let restoreLink: HTMLElement | undefined
   function leaveReading() {
@@ -1271,7 +1219,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
         'boundlessAI',
         '返回 AI 对话',
         () => {
-          if (!back.isConnected || !paneLive(view.pane)) return
+          if (!back.isConnected || !session.live) return
           leaveReading()
           view.pane.dispatchEvent(new Event('bl:geometry'))
           prompt.resume()
@@ -1289,103 +1237,50 @@ export async function chat(sel?: Selection, options: Data = {}) {
     selectors = row()
   tools.classList.add('bl-compose-actions')
   selectors.classList.add('bl-mode-row')
-  const quickPrompts = [
-    ['calendar', '日程', '请按优先级和可用时间为我安排日程，列出时间、事项和准备工作。'],
-    ['grid', '幻灯片', '请为以下主题写一份逐页的幻灯片大纲，包含标题、要点和演讲提示。'],
-    ['table', '表格', '请把以下资料整理成表格，提取关键字段，将缺失的信息留空。'],
-    ['search', '研究', '请围绕以下问题整理研究思路，区分已有证据、待验证的假设和下一步。'],
-    ['chart', '可视化', '请把以下信息整理成页面图表视图（条形图、柱状图、折线图或环形图），并说明关键结论。'],
-  ]
   const files = attachFiles(
     view.pane,
     ask,
-    () => !!ctrl || !ready,
+    () => session.busy,
     () => {
       sendState()
       warn()
     },
     prompt.resume,
   )
-  // Capture before the attachment tray cancels reads and clears its entries.
+  // The pane loses data-pane before closing. Capture its draft ahead of
+  // the tray's disposal, while still requiring the original owner.
   view.pane.addEventListener('bl:closing', () => {
-    if (!ready || S.team.ended || ownerKey !== chatKey('')) return
-    const parts = ask.snapshot()
-    const batch = files.draft()
-    const blocks = scope === 'follow' || scope === 'blocks' ? blockPick() : null
-    const hasInput = batch.length || parts.some((part) => typeof part !== 'string' || part.trim())
-    if (!hasInput && (!chatId || (!ctx?.text && !picks.size && !dbs.size && !blocks && !wholePage && scope === 'follow'))) return
-    const model = chosenModel || (hasInput ? active('agent') : null)
-    const saved = chatDrafts.put(chatKey(chatId), {
-      parts, files: batch, ctx: ctx && structuredClone(ctx), blocks: blocks && structuredClone(blocks),
-      scope: blocks ? 'blocks' : scope, wholePage: blocks?.page || wholePage,
-      picks: [...picks], dbs: [...dbs], search, layoutOnly, quickTask, skill, agent,
-      model: model && { provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort },
-      readonly: approval === 'readonly',
-    }, swappingDraft)
+    if (!session.ready || !session.owner.current()) return
+    const saved = drafts.park(session.id, {
+      ...sources.snapshot(), parts: ask.snapshot(), files: files.draft(),
+      quickTask, skill, agent, model: chosenModel, readonly: approval.readonly,
+    }, () => active('agent'))
     if (!saved) toast('附件和草稿合计超过 64 MiB，无法暂存这份草稿')
   }, { capture: true, once: true })
-  function resumeDraft(draft?: ChatDraft) {
-    if (!draft) return
-    const source = draft.ctx
-    const persona = activePersona()
-    const allowed = (id: string) => availablePage(S.doc.pages[id])
-    const blocked = draft.agent !== agent || (!!agent && !persona) ||
-      (draft.wholePage && !allowed(draft.wholePage)) ||
-      draft.picks.some((id) => !allowed(id)) ||
-      draft.parts.some((part) => typeof part !== 'string' && !allowed(part.id)) ||
-      draft.dbs.some((id) => !availableDatabase(id) || (persona?.fixed && !persona.dbs?.includes(id))) ||
-      (draft.blocks && !validBlockPick(draft.blocks)) ||
-      (source && (!allowed(source.page) || !currentSelection(source)))
+  function resumeDraft(draft: ChatDraft) {
     // Keep the chosen provider even when only the typed text can be recovered.
     if (draft.model) chosenModel = draft.model
-    if (draft.readonly) approval = 'readonly'
-    if (blocked) {
-      detachPage()
-      picks.clear()
-      dbs.clear()
-      ask.restore(draft.parts.filter((part) => typeof part === 'string'))
-      toast('草稿的来源已变化，请重新选择材料')
-      return
-    }
-    ctx = source
-    pinnedBlocks = draft.blocks
-    wholePage = draft.wholePage
-    scope = draft.scope
-    picks = new Set(draft.picks)
-    dbs = new Set(draft.dbs)
-    search = draft.search
-    layoutOnly = draft.layoutOnly
+    if (draft.readonly) approval.restoreReadOnly()
+    const allowed = sources.restore(draft)
+    ask.restore(restoreDraftParts(draft.parts, id => title(S.doc.pages[id]), !allowed).parts)
+    if (!allowed) return toast('草稿的来源已变化，请重新选择材料')
     quickTask = draft.quickTask
     skill = draft.skill && cfg.skills.some((s: Data) => s.id === draft.skill) ? draft.skill : ''
-    ask.restore(draft.parts.map((part) =>
-      typeof part === 'string' ? part : { id: part.id, name: title(S.doc.pages[part.id]) }))
     files.resume(draft.files)
   }
   function useDatabaseAgent() {
-    if (ctrl || lockedApproval() || policy() === 'readonly') return
-    layoutOnly = false
+    if (!session.editable || lockedApproval() || policy() === 'readonly') return
+    sources.layoutOnly = false
     promptWith('请创建一个数据库，规划合适的属性和视图。用途和资料如下。')
     draw()
     ask.focus()
   }
-  function loadAgentScope(person?: Data) {
-    if (!person?.fixed) return
-    detachPage()
-    ctx = undefined
-    picks = new Set((person.pages || []).filter((id: string) => availableSource(S.doc.pages[id])))
-    dbs = new Set((person.dbs || []).filter(availableDatabase))
-    if (picks.size === 1) {
-      wholePage = [...picks][0]
-      picks.delete(wholePage)
-      scope = 'page'
-    }
-  }
   function chooseAgent(person?: Data) {
-    if (ctrl || !paneLive(view.pane)) return
-    layoutOnly = false
+    if (!session.editable) return
+    sources.layoutOnly = false
     agent = person?.id || ''
-    loadAgentScope(person)
-    if (approval === 'review') approval = 'ask'
+    sources.loadAgent(person)
+    approval.changingAgent()
     chosenModel = person?.provider
       ? { provider: person.provider, model: person.model, reasoningEffort: person.reasoningEffort }
       : undefined
@@ -1393,7 +1288,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     ask.focus()
   }
   function agentMenu(target: HTMLElement) {
-    if (ctrl || !S.team.info.canCreate) return
+    if (!session.editable || !S.team.info.canCreate) return
     const list = cfg.agents
       .filter((p: Data) => !p.routine)
       .map((person: Data) =>
@@ -1407,23 +1302,23 @@ export async function chat(sel?: Selection, options: Data = {}) {
     const current = cfg.agents.find((entry: Data) => entry.id === agent)
     const agentPages = (current?.pages || []).filter((id: string) => availableSource(S.doc.pages[id]))
     const agentDbs = (current?.dbs || []).filter(availableDatabase)
-    const sources = (current?.owner || current?.fixed) && (agentPages.length + agentDbs.length)
+    const count = (current?.owner || current?.fixed) && (agentPages.length + agentDbs.length)
     pop(
       target,
       [
         current?.owner
           ? item('pen', '编辑当前代理', () => S.team.ai.agentEditor(current, chooseAgent))
           : null,
-        sources
-          ? item('book', '添加代理的 ' + sources + ' 个来源', () => {
-              const next = new Set<string>([...picks, ...agentPages]),
-                tables = new Set<string>([...dbs, ...agentDbs])
+        count
+          ? item('book', '添加代理的 ' + count + ' 个来源', () => {
+              const next = new Set<string>([...sources.picks, ...agentPages]),
+                tables = new Set<string>([...sources.dbs, ...agentDbs])
               sourceChooser(
                 next,
                 tables,
                 (a: Set<string>, b: Set<string>) => {
-                  picks = a
-                  dbs = b
+                  if (!session.editable) return
+                  sources.setChoices(a, b)
                   draw()
                   ask.focus()
                 },
@@ -1445,20 +1340,20 @@ export async function chat(sel?: Selection, options: Data = {}) {
   const greeting = h('h1', '', '今日事，我来帮。')
   const profileSummary = sub()
   function renameChatPop(target: HTMLElement) {
-    if (ctrl) return
-    if (!chatId) return toast('首条消息送达后可修改标题')
-    const current = cfg.chats.find((c: Data) => c.id === chatId)?.name || ''
+    if (session.sending) return
+    if (!session.id) return toast('首条消息送达后可修改标题')
+    const current = cfg.chats.find((c: Data) => c.id === session.id)?.name || ''
     let cancelled = false
     let committed = false
     const field = input(current, '输入对话标题', undefined, { maxlength: 80 })
     const commit = async () => {
-      if (cancelled || committed) return
+      if (cancelled || committed || !session.live) return
       committed = true
       const next = field.value.trim()
       if (!next || next === current) return
       try {
-        await update('edit-chat', { id: chatId, name: next })
-        if (paneLive(view.pane)) renderIdentity()
+        await update('edit-chat', { id: session.id, name: next })
+        if (session.live) renderIdentity()
       } catch (err) {
         fail(err)
       }
@@ -1483,6 +1378,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       },
     })
     queueMicrotask(() => {
+      if (!session.live || !field.isConnected) return
       field.focus({ preventScroll: true })
       field.select()
     })
@@ -1507,46 +1403,32 @@ export async function chat(sel?: Selection, options: Data = {}) {
       mark.replaceChildren(face(appearance, full ? 64 : 46))
       avatarBtn.replaceChildren(face(appearance, 22))
     }
-    avatarBtn.disabled = mark.disabled = !!ctrl || !S.team.info.canCreate
+    avatarBtn.disabled = mark.disabled = session.sending || !S.team.info.canCreate
     greeting.textContent = person ? name : '今日事，我来帮。'
     profileSummary.textContent = person?.description || ''
-    const activeChat = chatId ? cfg.chats.find((c: Data) => c.id === chatId) : null
+    const activeChat = session.id ? cfg.chats.find((c: Data) => c.id === session.id) : null
     headingLabel.textContent = activeChat?.name || (person ? name : '新的 AI 对话')
     avatarBtn.dataset.tip = person?.owner ? '编辑当前代理' : '新建或编辑代理'
     avatarBtn.setAttribute('aria-label', avatarBtn.dataset.tip)
-    titleBtn.dataset.tip = chatId ? '修改当前对话标题' : '首条消息送达后可修改标题'
+    titleBtn.dataset.tip = session.id ? '修改当前对话标题' : '首条消息送达后可修改标题'
     titleBtn.setAttribute('aria-label', titleBtn.dataset.tip)
-    titleBtn.disabled = historyBtn.disabled = !!ctrl
+    titleBtn.disabled = historyBtn.disabled = session.sending
   }
-  let approval = 'ask'
   function activePersona() {
     return agent ? cfg.agents.find((entry: Data) => entry.id === agent) : undefined
   }
-  const lockedApproval = () =>
-    cfg.defaults.approval === 'readonly' ||
-    activePersona()?.allowEdits === false ||
-    (scope === 'off' && !!ctx?.text && !picks.size && !dbs.size &&
-      (!availablePage(S.doc.pages[ctx.page]) || !S.team.canEdit(S.doc.pages[ctx.page]))) ||
-    (scope !== 'off' && sourcePage() ? !S.team.canEdit(sourcePage()) : !S.team.info.canCreate)
-  const consents = new Map<string, string>()
-  const consentTarget = () => (scope === 'off' ? '' : sourcePage()?.id || '')
-  const policy = () =>
-    lockedApproval()
-      ? 'readonly'
-      : approval === 'ask' && !agent && consents.has(consentTarget())
-        ? 'page'
-        : approval
+  const lockedApproval = () => cfg.defaults.approval === 'readonly' || sources.readOnly()
+  const policy = () => approval.policy(lockedApproval(), agent, sources.consentTarget)
   function allowPage(id: string, audience: string) {
-    consents.set(id, audience)
-    approval = 'ask'
-    if (paneLive(view.pane)) draw()
+    approval.allow(id, audience)
+    if (session.live) draw()
   }
   const modes = [
     ['readonly', '只读', '只查找和回答，不修改笔记'],
     ['ask', '每次确认', '每次写入前显示预览，等你确认'],
     ['page', '本页已允许', '仅此对话可直接追加或编辑本页文字。切换为每次确认即可关闭。'],
     ['review', '为我审核', '仅自动执行明确提出的单项私人新增，其他操作先确认'],
-  ]
+  ] as const
   function approvalButton() {
     const current = modes.find(([id]) => id === policy())!
     return btn(
@@ -1559,36 +1441,26 @@ export async function chat(sel?: Selection, options: Data = {}) {
         const available = cfg.reviewModes || ['readonly', 'ask']
         for (const [key, name, detail] of modes) {
           if (agent && (key === 'review' || key === 'page')) continue
-          if (key === 'page' && !consents.has(consentTarget())) continue
+          if (key === 'page' && approval.audience(sources.consentTarget) === undefined) continue
           const enabled =
             (available.includes(key) || key === 'page') && (!lockedApproval() || key === 'readonly')
           const line = item(
             null,
             div('bl-grow', h('strong', '', name), sub(detail)),
             async () => {
-              if (key === policy()) return
-              const pid = consentTarget()
-              if (key !== 'page' && pid && consents.has(pid)) {
-                const prevConsent = consents.get(pid)!
-                const prevApproval = approval
-                consents.delete(pid)
-                approval = key
-                draw()
-                if (chatId) {
-                  try {
-                    await ai('forget-edit', { chat: chatId, page: pid })
-                  } catch (err) {
-                    consents.set(pid, prevConsent)
-                    approval = prevApproval
-                    if (paneLive(view.pane)) draw()
-                    fail(err)
-                    return
-                  }
-                }
-              }
-              approval = key === 'page' ? 'ask' : key
+              if (!session.editable || key === policy()) return
+              const pid = sources.consentTarget
+              const change = approval.choose(key, pid, async () => {
+                if (session.id) await ai('forget-edit', { chat: session.id, page: pid })
+              })
               draw()
-              ask.focus()
+              try {
+                if (await change && session.editable) ask.focus()
+              } catch (error) {
+                if (!session.live) return
+                draw()
+                fail(error)
+              }
             },
             key === policy() ? icon('check', 16) : null,
           )
@@ -1612,7 +1484,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
   }
   let prefix = ''
   function promptWith(instruction: string) {
-    if (ctrl) return
+    if (session.sending) return
     const previous = prefix
     prefix = instruction + '\n'
     ask.replaceLead(previous, prefix)
@@ -1620,13 +1492,13 @@ export async function chat(sel?: Selection, options: Data = {}) {
     ask.focus()
     ask.atEnd()
   }
-  const chunks = check('仅检索相关片段', search, (yes: boolean) => {
-    search = yes
+  const chunks = check('仅检索相关片段', sources.search, (yes: boolean) => {
+    sources.search = yes
     updateSource()
     warn()
   })
   const warn = () => {
-    const src = sourceFor(ask.value)
+    const src = sources.resolve(ask.value)
     const planned = policy()
     const detail =
       quickTask === 'research'
@@ -1635,18 +1507,18 @@ export async function chat(sel?: Selection, options: Data = {}) {
           ? '已附带的页面已不可用，请移除或重新选择'
           : src.missing
             ? '请先在左侧拖选区块'
-          : search && !src.ids.length
+          : sources.search && !src.ids.length
             ? '仅检索相关片段 · 此次只读'
             : quickTask === 'answer'
               ? '此次只读 · 不会修改笔记'
               : planned === 'readonly'
                 ? '代理只读 · 不会修改笔记'
-                : layoutOnly
+                : sources.layoutOnly
                   ? '仅调整排版 · 不改文字 · 确认后应用'
                   : planned === 'page' && src.id
                     ? '已允许本次对话编辑此页文字 · 点击盾牌关闭'
                     : planned === 'review'
-                      ? agent || skill || ctx?.text || files.names().length || !!chatId
+                      ? agent || skill || sources.ctx?.text || files.names().length || !!session.id
                         ? '本次使用了附加材料、历史、技能或代理指令 · 写入前需要确认'
                         : '仅自动新增一项低风险私人内容 · 其余操作先确认'
                       : src.ids.length
@@ -1669,50 +1541,11 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
     chips.append(b)
   }
-  function availablePage(p?: Data) {
-    return !!p && availableSource(p) && agentCanRead(activePersona(), p)
-  }
   function canDesign(p?: Data) {
     return availablePage(p) && !lockedApproval() && policy() !== 'readonly' && S.team.canEdit(p)
   }
-  function detachPage() {
-    wholePage = ''
-    pinnedBlocks = null
-    layoutOnly = false
-    scope = 'off'
-  }
-  function sourcePage() {
-    const page = wholePage ? S.doc.pages[wholePage] : !full ? editing() : undefined
-    return availablePage(page) ? page : undefined
-  }
-  function blockPick(): BlockPick | null {
-    return pinnedBlocks || (!full ? S.blockSelection?.() : null) || null
-  }
-  function validBlockPick(pick: BlockPick) {
-    const page = S.doc.pages[pick.page]
-    if (!availablePage(page) || !pick.ids.length) return false
-    const ids = new Set(page.blocks.map((b: Data) => b.id))
-    return pick.ids.every((id) => ids.has(id))
-  }
-  function sourceFor(task: string) {
-    const page = sourcePage()
-    const pick = blockPick()
-    const result = scopeFor(task, page?.id || '', pick, scope)
-    // Never fall back to the whole page when a pinned page or block range disappears.
-    if (scope !== 'off' && wholePage && !page) return { ...result, missing: false, unavailable: true }
-    if (
-      scope !== 'off' &&
-      scope !== 'page' &&
-      pinnedBlocks &&
-      (!page || pinnedBlocks.page !== page.id || !validBlockPick(pinnedBlocks))
-    ) {
-      const gone = !availablePage(S.doc.pages[pinnedBlocks.page])
-      return { ...result, missing: !gone, unavailable: gone }
-    }
-    return { ...result, unavailable: false }
-  }
   function attachPage(pid: string, design = false) {
-    if (ctrl || !paneLive(view.pane)) return false
+    if (!session.editable) return false
     const p = S.doc.pages[pid]
     if (!availablePage(p)) {
       toast('这个页面已禁止 AI 访问或不可用')
@@ -1722,23 +1555,15 @@ export async function chat(sel?: Selection, options: Data = {}) {
       toast('当前页面或代理仅可读取')
       return false
     }
-    wholePage = pid
-    pinnedBlocks = null
-    scope = 'page'
-    picks.delete(pid)
-    search = false
-    chunks.querySelector('input').checked = false
-    layoutOnly = design
-    if (design) {
-      if (!ask.value.trim()) promptWith(designPrompt)
-    }
+    sources.attach(pid, design)
+    if (design && !ask.value.trim()) promptWith(designPrompt)
     draw()
     ask.focus({ preventScroll: true })
     return true
   }
   const sourceControl = btn(null, '', (_e: Event, t: HTMLElement) => sourceMenu(t), 'btn small bl-scope')
   function updateSource() {
-    const target = sourceFor(ask.value)
+    const target = sources.resolve(ask.value)
     const caption = target.unavailable
       ? '来源已失效'
       : target.missing
@@ -1747,7 +1572,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
           ? '不附页'
           : target.ids.length
             ? target.ids.length + ' 块'
-            : search
+            : sources.search
               ? '片段'
               : '整页'
     const name = target.id ? title(S.doc.pages[target.id]) : ''
@@ -1772,9 +1597,9 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
   }
   function sourceMenu(t: HTMLElement) {
-    const p = full ? sourcePage() : editing()
+    const p = full ? sources.page() : editing()
     const page = availablePage(p) ? p : undefined
-    const sel = blockPick()
+    const sel = sources.blocks()
     const count = page && sel?.page === page.id ? sel!.ids.length : 0
     const entries = [
       ['follow', '跟随左侧', '有选区时仅处理选中的区块，否则处理整页'],
@@ -1790,22 +1615,12 @@ export async function chat(sel?: Selection, options: Data = {}) {
             null,
             flex(h('strong', '', caption), sub(desc)),
             () => {
-              if (key === 'off') detachPage()
-              else {
-                scope = key
-                if (key === 'page' || (key === 'follow' && !full)) pinnedBlocks = null
-                if (page) {
-                  wholePage = full || key === 'page' || pinnedBlocks ? page.id : ''
-                  picks.delete(page.id)
-                }
-                search = false
-                chunks.querySelector('input').checked = false
-                if (key !== 'page') layoutOnly = false
-              }
+              if (!session.editable) return
+              sources.choose(key, page)
               draw()
               ask.focus({ preventScroll: true })
             },
-            scope === key ? icon('check', 16) : null,
+            sources.scope === key ? icon('check', 16) : null,
           )
           line.disabled = (key === 'blocks' && !count) || (key !== 'off' && !page)
           return line
@@ -1823,117 +1638,71 @@ export async function chat(sel?: Selection, options: Data = {}) {
   }
   function drawPage() {
     if (
-      wholePage &&
-      scope !== 'off' &&
-      (full || wholePage !== editing()?.id || !availablePage(S.doc.pages[wholePage]))
+      sources.wholePage &&
+      sources.scope !== 'off' &&
+      (full || sources.wholePage !== editing()?.id || !availablePage(S.doc.pages[sources.wholePage]))
     ) {
-      addChip(availablePage(S.doc.pages[wholePage]) ? title(S.doc.pages[wholePage]) : '来源已失效', detachPage)
+      addChip(availablePage(S.doc.pages[sources.wholePage]) ? title(S.doc.pages[sources.wholePage]) : '来源已失效', () => sources.detach())
     }
-    if (layoutOnly)
+    if (sources.layoutOnly)
       addChip('仅排版', () => {
-        layoutOnly = false
+        sources.layoutOnly = false
       })
     updateSource()
   }
   view.pane.addEventListener('bl:ask-selection', () => {
-    const picked = S.blockSelection?.()
-    if (!picked || picked.page !== editing()?.id || !availablePage(editing())) return
+    if (!session.editable || !sources.selectionChanged(true)) return
     if (full) movePane(false)
-    ctx = undefined
-    pinnedBlocks = null
-    scope = 'follow'
-    wholePage = ''
-    layoutOnly = false
-    search = false
-    picks.delete(picked.page)
     draw()
     ask.focus({ preventScroll: true })
   })
   view.pane.addEventListener('bl:selection', () => {
-    if (full || ctrl || !ready) return
-    const selection = S.blockSelection?.()
-    if (selection && selection.page === editing()?.id && scope !== 'off') {
-      pinnedBlocks = null
-      search = false
-      chunks.querySelector('input').checked = false
-      picks.delete(selection.page)
-      if (wholePage && wholePage !== selection.page) wholePage = ''
-      if (scope === 'page') scope = 'follow'
-      layoutOnly = false
-    }
+    if (full || !session.editable) return
+    if (sources.selectionChanged()) chunks.querySelector('input').checked = false
     updateSource()
     warn()
   })
   view.pane.addEventListener('bl:page-change', () => {
-    // An explicit page or restored block selection stays bound while a reference is open.
-    if (scope === 'follow' && !pinnedBlocks && !full) {
-      wholePage = ''
-      layoutOnly = false
-    }
+    sources.pageChanged()
     draw()
   })
   function voice() {
-    return S.team.ai.voice((s: string) => {
-      if (!s || ctrl || ask.disabled || !paneLive(view.pane)) return
-      ask.appendText(s)
-      ask.dispatchEvent(new Event('input'))
-    })
+    return S.team.ai.voice(session.transcription(ask))
   }
   function sendState() {
     const sendButton = tools.querySelector('.bl-submit')
     if (sendButton) {
-      sendButton.disabled = !ready || !!files.problem() || (!ask.value.trim() && !(ctx?.text && skill))
+      sendButton.disabled = !session.ready || !!files.problem() || (!ask.value.trim() && !(sources.ctx?.text && skill))
       sendButton.dataset.tip = files.problem() || '发送消息'
     }
   }
   let lastSourceSig = ''
-  function sourceSignature() {
-    const ids = new Set<string>([
-      ...(wholePage ? [wholePage] : []),
-      ...picks,
-      ...(editing()?.id ? [editing()!.id] : []),
-    ])
-    return (
-      [...ids]
-        .map((id) => {
-          const p = S.doc.pages[id]
-          return id + ':' + (p ? title(p) + ':' + Number(availablePage(p)) : '-')
-        })
-        .join('\n') +
-      '|' +
-      [...dbs]
-        .map((id) => {
-          const db = S.doc.dbs[id]
-          return id + ':' + (db ? (db.title || '') + ':' + Number(availableDatabase(id)) : '-')
-        })
-        .join('\n')
-    )
-  }
   function draw() {
-    const busy = !ready || !!ctrl
+    session.checkAccess()
+    const busy = session.busy
     if (ask.disabled !== busy) ask.disabled = busy
     ask.syncRefs()
-    lastSourceSig = sourceSignature()
-    if (!wholePage || policy() === 'readonly') layoutOnly = false
+    lastSourceSig = sources.signature()
+    if (!sources.wholePage || policy() === 'readonly') sources.layoutOnly = false
     view.pane.classList.toggle('bl-readonly', policy() === 'readonly')
     for (const action of feed.querySelectorAll('.bl-hello-page')) action.hidden = !availablePage(editing())
     renderIdentity()
     chips.replaceChildren()
     drawPage()
-    if (ctx?.text) {
-      const sample = Array.from(ctx.text.trim().slice(0, 96).replace(/\s+/g, ' '))
-      const excerpt = sample.slice(0, 24).join('') + (sample.length > 24 || ctx.text.length > 96 ? '…' : '')
-      addChip('选区 · ' + excerpt, () => (ctx = undefined), 'quote')
+    if (sources.ctx?.text) {
+      const sample = Array.from(sources.ctx.text.trim().slice(0, 96).replace(/\s+/g, ' '))
+      const excerpt = sample.slice(0, 24).join('') + (sample.length > 24 || sources.ctx.text.length > 96 ? '…' : '')
+      addChip('选区 · ' + excerpt, () => (sources.ctx = undefined), 'quote')
     }
-    for (const id of picks) if (id !== wholePage) addChip(availablePage(S.doc.pages[id]) ? title(S.doc.pages[id]) : '来源已失效', () => picks.delete(id))
-    for (const id of dbs) addChip(availableDatabase(id) ? S.doc.dbs[id].title || '数据库' : '来源已失效', () => dbs.delete(id), 'table')
+    for (const id of sources.picks) if (id !== sources.wholePage) addChip(availablePage(S.doc.pages[id]) ? title(S.doc.pages[id]) : '来源已失效', () => sources.picks.delete(id))
+    for (const id of sources.dbs) addChip(sources.availableDatabase(id) ? S.doc.dbs[id].title || '数据库' : '来源已失效', () => sources.dbs.delete(id), 'table')
     if (quickTask)
       addChip(quickTask === 'research' ? '深度剖析' : '本次只读', () => {
         quickTask = ''
       })
     if (skill) addChip(cfg.skills.find((s: Data) => s.id === skill)?.name || skill, () => (skill = ''))
     const chooseModel = (v: Data) => {
-      chosenModel = v
+      chosenModel = { ...v, provider: v.provider, model: v.model }
       draw()
     }
     const effort = effortPicker('agent', chosenModel, chooseModel)
@@ -1946,19 +1715,19 @@ export async function chat(sel?: Selection, options: Data = {}) {
     tools.replaceChildren(
       add,
       approvalButton(),
-      ...(!full || wholePage ? [sourceControl] : []),
+      ...(!full || sources.wholePage ? [sourceControl] : []),
       grow(),
       selectors,
-      ctrl
+      session.sending
         ? ib('x', '停止生成', (event: MouseEvent, button: HTMLElement) => {
-            if (button.isConnected && event.detail < 2) ctrl?.abort()
+            if (button.isConnected && event.detail < 2) session.stop()
           }, 'bl-stop')
         : ib('arrow', '发送消息', (event: MouseEvent, button: HTMLElement) => {
             if (button.isConnected && event.detail < 2) void submit()
           }, 'bl-submit'),
     )
-    chunks.hidden = !search && !picks.size && !dbs.size
-    chunks.querySelector('input').checked = search
+    chunks.hidden = !sources.search && !sources.picks.size && !sources.dbs.size
+    chunks.querySelector('input').checked = sources.search
     for (const control of view.bottom.querySelectorAll(
       'button:not(.bl-stop,.bl-chat-mark,.bl-file-open),select,input',
     )) {
@@ -1973,12 +1742,13 @@ export async function chat(sel?: Selection, options: Data = {}) {
   }
   function choose() {
     sourceChooser(
-      picks,
-      dbs,
+      sources.picks,
+      sources.dbs,
       (a: Set<string>, b: Set<string>) => {
-        picks = a
-        dbs = b
-        if (!full && editing() && a.has(editing().id)) attachPage(editing().id)
+        if (!session.editable) return
+        sources.setChoices(a, b)
+        const current = editing()
+        if (!full && current && a.has(current.id)) attachPage(current.id)
         draw()
         ask.focus()
       },
@@ -1988,15 +1758,17 @@ export async function chat(sel?: Selection, options: Data = {}) {
     )
   }
   function menu(target: HTMLElement) {
+    const current = editing()
+    const attach = (design = false) => {
+      if (current && editing()?.id === current.id) attachPage(current.id, design)
+    }
     pop(
       target,
       [
-        availablePage(editing())
-          ? item('page', full ? '添加「' + title(editing()) + '」' : '添加当前页面', () =>
-              attachPage(editing()?.id),
-            )
+        current && availablePage(current)
+          ? item('page', full ? '添加「' + title(current) + '」' : '添加当前页面', () => attach())
           : null,
-        canDesign(editing()) ? item('palette', '美化整页', () => attachPage(editing()?.id, true)) : null,
+        current && canDesign(current) ? item('palette', '美化整页', () => attach(true)) : null,
         item('search', '选择笔记或数据库', choose),
         !lockedApproval() && policy() !== 'readonly'
           ? item('table', '用代理创建数据库', () => useDatabaseAgent())
@@ -2040,7 +1812,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     promptEdits++
     if ((e as InputEvent).isComposing) return
     updateSource()
-    if (ctrl) return
+    if (session.sending) return
     if (!ask.value.startsWith(prefix)) {
       prefix = ''
       if (quickTask) {
@@ -2054,7 +1826,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
     if (ask.value === '/') skillsPop(ask)
   })
   ask.onkeydown = (e: KeyboardEvent) => {
-    if (e.isComposing || e.key !== 'Enter' || ctrl || ask.disabled) return
+    if (e.isComposing || e.key !== 'Enter' || session.sending || ask.disabled) return
     const sendKey = pref.enterNewline ? (e.metaKey || e.ctrlKey) : !e.shiftKey
     if (sendKey) {
       stop(e)
@@ -2064,22 +1836,19 @@ export async function chat(sel?: Selection, options: Data = {}) {
   // Live replies retain only the prompt and picker-issued IDs. History text
   // and answer citations alone can never authorize a page or reopen a file.
   function restorePrompt(parts: PromptParts) {
-    let removed = false
-    ask.restore(parts.map((part) => {
-      if (typeof part === 'string') return part
-      const page = S.doc.pages[part.id]
-      if (availablePage(page) && !page.template) return { id: part.id, name: title(page) }
-      removed = true
-      return '@' + part.name
-    }))
+    const restored = restoreDraftParts(parts, id => {
+      const page = S.doc.pages[id]
+      return availablePage(page) && !page.template ? title(page) : undefined
+    })
+    ask.restore(restored.parts)
     ask.atEnd()
-    if (removed) toast('部分页面引用已失效，仅保留文字，请重新核对来源')
-    return removed
+    if (restored.removed) toast('部分页面引用已失效，仅保留文字，请重新核对来源')
+    return restored.removed
   }
   function recall(message: string, parts: PromptParts = [message]) {
-    if (ctrl || ask.disabled || !paneLive(view.pane)) return
+    if (!session.editable || ask.disabled) return
     const put = () => {
-      if (ctrl || ask.disabled || !paneLive(view.pane)) return
+      if (!session.editable || ask.disabled) return
       const removed = restorePrompt(parts)
       ask.dispatchEvent(new Event('input'))
       ask.focus()
@@ -2150,16 +1919,16 @@ export async function chat(sel?: Selection, options: Data = {}) {
       const retryLayout = quiet(
         '在「' + title(original) + '」生成排版预览',
         () => {
-          if (ctrl) return
+          if (session.sending) return
           if (
             ask.value.trim() ||
             files.names().length ||
-            picks.size ||
-            dbs.size ||
+            sources.picks.size ||
+            sources.dbs.size ||
             skill ||
-            ctx?.text ||
+            sources.ctx?.text ||
             agent ||
-            (wholePage && wholePage !== original.id) ||
+            (sources.wholePage && sources.wholePage !== original.id) ||
             quickTask
           ) {
             toast('请先处理当前草稿和附加材料，再重试排版')
@@ -2205,7 +1974,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       if (button.isConnected && event.detail < 2) recall(prior, origin?.parts)
     }, 'refresh'))
     const writeActions = div('bl-actions bl-requires-write')
-    const canApply = () => paneLive(view.pane) && body.isConnected && ownerKey === chatKey('')
+    const canApply = () => session.live && body.isConnected
     if (recent && origin?.selection) {
       const chosen = origin.selection
       const p = S.doc.pages[chosen.page]
@@ -2248,331 +2017,206 @@ export async function chat(sel?: Selection, options: Data = {}) {
     body.append(actions)
     return body
   }
-  async function submit(forced: QuickTask = quickTask) {
-    const liveTurn = () => paneLive(view.pane) && !S.team.ended && ownerKey === chatKey('')
-    if (ctrl || !ready || ask.disabled || !liveTurn()) return
-    if (files.problem()) return toast(files.problem())
-    const task = ask.value.trim()
-    if (!forced && !quickTask && S.team.info.canCreate && routineTime(task).requested) {
-      schedule()
-      return
+  type FileBatch = ReturnType<typeof files.snapshot>
+  function startTurn(turn: PreparedRequest, batch: FileBatch, task: string, current: () => boolean) {
+    const { request, omitted } = turn
+    const { wholePage: target, pages, dbs: tables, blockIds, layoutOnly: design } = request
+    const sent = () => {
+      batch.detach()
+      stage.close()
+      feed.querySelector('.bl-hello')?.remove()
+      if (ask.value.trim() === task) {
+        ask.value = ''
+        ask.closeMenu()
+        prefix = ''
+      }
+      view.pane.classList.remove('bl-start')
     }
-    try {
-      if (!task && !(ctx?.text && skill)) {
-        ask.focus()
-        return
-      }
-      const parts = ask.snapshot()
-      const references = parts.flatMap((part) => (typeof part === 'string' ? [] : [part.id]))
-      const approved = new Set([...picks, ...references])
-      const source = sourceFor(task)
-      if (source.unavailable) throw Error('已附带的页面已不可用，请移除或重新选择')
-      if (source.missing) throw Error('尚未选中区块，请先在左侧拖选，或切换到整页')
-      if (source.id) approved.add(source.id)
-      const wantsSearch = search && !source.ids.length
-      if (wantsSearch && !approved.size && !dbs.size) {
-        choose()
-        return
-      }
-      const batch = files.snapshot()
-      const origin = { selection: ctx, page: ctx?.page || source.id || editing()?.id, parts: task ? parts : undefined }
-      if (ctx?.text && (!availablePage(S.doc.pages[ctx.page]) || !currentSelection(ctx)))
-        throw Error('这段选区已不可用，请移除后再发送')
-      const selected = [ctx?.text, ...batch.text].filter(Boolean).join('\n')
-      if (selected.length > 180000) throw Error('所选材料超过 18 万字，请减少文件后再试')
-      const turn = agentTurn(policy(), forced, wantsSearch)
-      const persona = activePersona()
-      if (agent && !persona) throw Error('此代理已停用或不再与你共享，请重新选择')
-      if (
-        persona?.fixed &&
-        ([...approved].some((id) => !availablePage(S.doc.pages[id])) ||
-          [...dbs].some((id) => !persona.dbs?.includes(id)))
-      )
-        throw Error('有来源不在当前代理的授权范围内，请移除后再发送')
-      if ([...approved].some(id => !availablePage(S.doc.pages[id])) || [...dbs].some(id => !availableDatabase(id)))
-        throw Error('来源或权限已变化，请重新选择')
-      const profile = needModel('agent', chosenModel)
-      const target = wantsSearch ? '' : source.id
-      const design = !!target && turn.approval !== 'readonly' && layoutOnly
-      const expanded = requestScope(
-        S.doc,
-        S.team.info.aiBlocked,
-        source.id,
-        !persona?.fixed && !!target && !source.ids.length && !design && !layoutOnly && !source.design,
-        approved,
-        dbs,
-      )
-      const sentPages = expanded.pages
-      const sentDbs = expanded.dbs
-      if (expanded.omitted)
-        toast('已达范围上限，仅包含 ' + sentPages.length + ' 页和 ' + sentDbs.length + ' 个数据库')
-      ctrl = new AbortController()
-      ask.disabled = true
-      draw()
-      await clean()
-      if (!liveTurn() || ctrl.signal.aborted || !ready) return
-      const check = sourceFor(task)
-      if (
-        (turn.approval !== 'readonly' && policy() === 'readonly') ||
-        (references.length > 0 && ask.value.trim() !== task) ||
-        sentPages.some((id) => !availablePage(S.doc.pages[id])) ||
-        sentDbs.some((id) => !availableDatabase(id)) ||
-        ctx !== origin.selection ||
-        (ctx?.text && (!availablePage(S.doc.pages[ctx.page]) || !currentSelection(ctx))) ||
-        check.missing || check.unavailable || (source.ids.length && !validBlockPick({ page: source.id, ids: source.ids })) ||
-        source.id !== check.id ||
-        source.ids.join(',') !== check.ids.join(',')
-      )
-        throw Error('页面、选区或权限已变化，请核对后重新发送')
-      const sent = () => {
-        batch.detach()
-        stage.close()
-        feed.querySelector('.bl-hello')?.remove()
-        if (ask.value.trim() === task) {
-          ask.value = ''
-          ask.closeMenu()
-          prefix = ''
-        }
-        view.pane.classList.remove('bl-start')
-      }
-      if (!chatId || stage.isOpen() || ask.offsetHeight > 60) changePane(view.pane, sent)
-      else sent()
-      const submittedAt = promptEdits
-      const message = task || cfg.skills.find((s: Data) => s.id === skill)?.name
-      const status = sub('正在连接模型…'),
-        out = div('bl-text')
-      status.classList.add('bl-chat-status')
-      status.setAttribute('role', 'status')
-      const draft: Draft = { operations: [] }
-      const onLeavePage = () => stage.dismiss(draft)
-      view.pane.addEventListener('bl:page-change', onLeavePage)
-      const log = trace(agent, undefined, visit)
-      log.root.hidden = true
-      const open = quiet('查看生成中的预览', () => stage.show(draft, true), 'eye')
-      open.hidden = true
-      const progress = stack(log.root, status, open, out)
-      progress.classList.add('bl-progress')
-      const bubble = div('bl-bubble', message)
-      if (target)
-        bubble.prepend(
-          div(
-            'bl-attached-names',
-            row(
-              icon('page', 14),
-              span(
-                'truncate',
-                (source.ids.length ? source.ids.length + ' 个区块 · ' : design ? '仅排版 · ' : '整页 · ') +
-                  title(S.doc.pages[target]),
-              ),
+    if (!session.id || stage.isOpen() || ask.offsetHeight > 60) changePane(view.pane, sent)
+    else sent()
+    const submittedAt = promptEdits
+    const status = sub('正在连接模型…'), out = div('bl-text')
+    status.classList.add('bl-chat-status')
+    status.setAttribute('role', 'status')
+    const draft: Draft = { operations: [] }
+    const onLeavePage = () => stage.dismiss(draft)
+    view.pane.addEventListener('bl:page-change', onLeavePage)
+    const log = trace(agent, undefined, visit)
+    log.root.hidden = true
+    const open = quiet('查看生成中的预览', () => stage.show(draft, true), 'eye')
+    open.hidden = true
+    const progress = stack(log.root, status, open, out)
+    progress.classList.add('bl-progress')
+    const bubble = div('bl-bubble', request.prompt)
+    if (target)
+      bubble.prepend(
+        div(
+          'bl-attached-names',
+          row(
+            icon('page', 14),
+            span(
+              'truncate',
+              (blockIds ? blockIds.length + ' 个区块 · ' : design ? '仅排版 · ' : '整页 · ') +
+                title(S.doc.pages[target]),
             ),
           ),
-        )
-      if (sentPages.length > (target ? 1 : 0) || sentDbs.length || expanded.omitted)
-        bubble.append(
-          sub(
-            '可按需读取 ' +
-              sentPages.length +
-              ' 页 · ' +
-              sentDbs.length +
-              ' 个数据库' +
-              (expanded.omitted ? ' · 部分来源超出上限' : ''),
-          ),
-        )
-      if (batch.names.length)
-        bubble.prepend(
-          div(
-            'bl-attached-names',
-            ...batch.names.map((name) => row(icon('clip', 14), span('truncate', name))),
-          ),
-        )
-      feed.append(bubble, progress)
-      const modelRequest: Data = {
-        ...profile,
-        ...turn,
-        prompt: message,
-        skill,
-        selected,
-        images: batch.images,
-        agentStream: pref.aiAgentStream !== false,
-        runId: uid(),
-        pages: sentPages,
-        blockIds: target && source.ids.length ? source.ids : undefined,
-        wholePage: target || undefined,
-        layoutOnly: design || undefined,
-        dbs: sentDbs,
-        explicitDbs: [...dbs],
-        search: wantsSearch,
-        originPage: origin.selection?.page,
-        remember: true,
-        chat: chatId || undefined,
-        agent: agent || undefined,
-      }
-      const signature = ['review', 'page'].includes(modelRequest.approval)
-        ? JSON.stringify({ ...modelRequest, runId: undefined })
-        : ''
-      if (signature && uncertain?.key === signature) modelRequest.runId = uncertain.id
-      if (!chatId && locator) modelRequest.retryChat = locator
-      try {
-        const reply = new ReplyText()
-        let follow = true,
-          frame = 0,
-          answer = ''
-        feed.scrollTop = feed.scrollHeight
-        const scrolled = () => {
-          follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64
+        ),
+      )
+    if (pages.length > (target ? 1 : 0) || tables.length || omitted)
+      bubble.append(
+        sub(
+          '可按需读取 ' + pages.length + ' 页 · ' + tables.length + ' 个数据库' +
+          (omitted ? ' · 部分来源超出上限' : ''),
+        ),
+      )
+    if (batch.names.length)
+      bubble.prepend(
+        div(
+          'bl-attached-names',
+          ...batch.names.map((name) => row(icon('clip', 14), span('truncate', name))),
+        ),
+      )
+    feed.append(bubble, progress)
+    const display = replyDisplay(feed, out, status, () => current() && turn.readable())
+    return {
+      draft,
+      paint: display.text,
+      step(label: string, event?: Data) {
+        if (event) {
+          log.root.hidden = false
+          log.step(event)
+          if (event.draft) {
+            if (typeof event.index === 'number' && event.index >= 0 && event.index < draft.operations.length)
+              draft.operations[event.index] = event.draft
+            else draft.operations.push(event.draft)
+            open.hidden = false
+            stage.show(draft)
+          }
         }
-        feed.addEventListener('scroll', scrolled, { passive: true })
-        const paint = () => {
-          frame = 0
-          if (!liveTurn()) return
-          if (answer) status.hidden = true
-          reply.paint(out)
-          if (follow) feed.scrollTop = feed.scrollHeight
-        }
-        const response = await stream(
-          modelRequest,
-          ctrl.signal,
-          (s, fresh) => {
-            answer = s
-            reply.push(s, fresh)
-            if (!frame) frame = requestAnimationFrame(paint)
-          },
-          (step, event) => {
-            if (!liveTurn()) return
-            if (event) {
-              log.root.hidden = false
-              if (event.kind !== 'review' && answer) {
-                answer = ''
-                reply.push('', true)
-              }
-              log.step(event)
-              if (event.draft) {
-                if (typeof event.index === 'number' && event.index >= 0 && event.index < draft.operations.length)
-                  draft.operations[event.index] = event.draft
-                else draft.operations.push(event.draft)
-                open.hidden = false
-                stage.show(draft)
-              }
-              status.hidden = true
-            } else status.textContent = step
-            if (!frame) frame = requestAnimationFrame(paint)
-          },
-          identify,
-        )
-          .catch(async (error: unknown) => {
-            if (!signature || !liveTurn()) throw error
-            // The commit and history record share one transaction. Recover that result
-            // after a lost final packet without asking the provider to run a second time.
-            uncertain = { id: modelRequest.runId, key: signature }
-            const receipt = await ai(
-              'review-result',
-              { runId: modelRequest.runId },
-              AbortSignal.timeout(5000),
-            ).catch(() => null)
-            if (receipt?.response) return receipt.response
-            if (receipt?.applied) throw Error('这项新增已处理，对话记录已移除。请检查笔记')
-            if (!receipt && draft.operations.length) throw Error('暂时无法核对写入状态。请联网后查看对话历史')
-            throw error
-          })
-          .finally(() => {
-            cancelAnimationFrame(frame)
-            paint()
-            feed.removeEventListener('scroll', scrolled)
-            view.pane.removeEventListener('bl:page-change', onLeavePage)
-          })
-        if (!liveTurn()) return
-        uncertain = undefined
-        chatId = response.chat
-        identify(chatId)
-        if (full && chatId) history.replaceState(history.state, '', '#/ai/' + chatId)
-        void update().then(() => {
-          if (liveTurn()) renderIdentity()
-        }).catch(() => {})
-        if (response.forgetPage) {
-          consents.delete(response.forgetPage)
-          draw()
-        }
-        if (response.plan) {
-          mergePlanState(response.plan)
-          draft.operations = response.plan.operations
-          draft.plan = response.plan
-          draft.status = response.plan.status || '等待确认'
-        }
-        if (response.plan?.status === '已执行') {
-          stage.update(draft)
-          const synced = await refreshAfter(response.plan.revision).catch(() => false)
-          if (!liveTurn()) return
-          stage.settle(draft)
-          toast(synced ? '已写入笔记，可在这条对话中撤销' : '服务器已写入，等待页面重新同步')
-        } else if (!response.plan || response.plan.status === '已放弃' || response.plan.status === '已撤销') {
-          stage.cancel(draft)
-        }
+        display.step(label, event?.kind)
+      },
+      dispose() {
+        display.dispose()
+        view.pane.removeEventListener('bl:page-change', onLeavePage)
+      },
+      complete(response: ChatReply) {
         log.finish()
-        const node = answerNode({ ...response, text: response.answer }, message, true, draft, log.root, origin)
+        const node = answerNode({ ...response, text: response.answer }, request.prompt, true, draft, log.root, turn.origin)
         const existing = response.plan?.id
-          ? (feed.querySelector(`.bl-plan[data-plan-id="${CSS.escape(response.plan.id)}"]`) as HTMLElement | null)
+          ? feed.querySelector(`.bl-plan[data-plan-id="${CSS.escape(response.plan.id)}"]`)
           : null
-        if (existing) {
-          const prevMsg = existing.closest('.bl-message')
-          if (prevMsg) prevMsg.replaceWith(node)
-          else progress.replaceWith(node)
-          if (progress.isConnected) progress.remove()
-        } else {
-          progress.replaceWith(node)
-        }
-        if (
-          response.plan &&
-          response.plan.status !== '已执行' &&
-          response.plan.status !== '已放弃' &&
-          response.plan.status !== '已撤销'
-        ) {
+        const previous = existing?.closest('.bl-message')
+        if (previous) {
+          previous.replaceWith(node)
+          progress.remove()
+        } else progress.replaceWith(node)
+        if (response.plan && !['已执行', '已放弃', '已撤销'].includes(response.plan.status || ''))
           stage.update(draft)
-        }
-        if (follow) feed.scrollTop = feed.scrollHeight
-        skill = ''
-        quickTask = ''
-        layoutOnly = false
-      } catch (e: any) {
-        if (!liveTurn()) return
+        display.scroll()
+      },
+      interrupt(error: unknown, parts?: PromptParts) {
         stage.cancel(draft)
         log.finish(true)
         open.hidden = true
         status.classList.remove('bl-chat-status')
         status.hidden = false
-        if (draft.operations.length) out.replaceChildren()
-        const reason = e.name === 'AbortError' ? '已停止生成' : e.message
+        if (draft.operations.length || error instanceof SourceChanged) out.replaceChildren()
+        if (error instanceof SourceChanged) log.root.remove()
+        const reason = error instanceof Error
+          ? error.name === 'AbortError' ? '已停止生成' : error.message
+          : String(error)
         status.textContent = reason + (out.textContent ? ' · 以下回复未完成' : '')
-        // Browsers may leave whitespace in a cleared contenteditable. Only
-        // an untouched prompt can recover the interrupted turn's attachments.
-        if (submittedAt === promptEdits && !ask.value.trim() && !files.names().length) {
+        if (parts && canRestoreTurn(submittedAt, promptEdits, ask.value, files.names().length)) {
           restorePrompt(parts)
           batch.restore()
         }
+      },
+    }
+  }
+
+  async function submit(forced: QuickTask = quickTask) {
+    if (!session.editable || ask.disabled) return
+    if (files.problem()) return toast(files.problem())
+    const task = ask.value.trim()
+    if (!forced && !quickTask && S.team.info.canCreate && routineTime(task).requested) return schedule()
+    if (!task && !(sources.ctx?.text && skill)) return ask.focus()
+    const parts = ask.snapshot()
+    const batch = files.snapshot()
+    let turn: PreparedRequest | undefined
+    try {
+      turn = prepareRequest(sources, {
+        task, parts, skill, skillName: cfg.skills.find((s: Data) => s.id === skill)?.name,
+        quickTask: forced, files: batch, policy, model: () => needModel('agent', chosenModel),
+        prompt: ask.snapshot, stream: pref.aiAgentStream !== false, runId: uid(), chat: session.id,
+      })
+    } catch (error) {
+      return fail(error)
+    }
+    if (!turn) return choose()
+    if (turn.omitted)
+      toast('已达范围上限，仅包含 ' + turn.request.pages.length + ' 页和 ' + turn.request.dbs.length + ' 个数据库')
+    const run = session.begin()
+    if (!run) return
+    let display: ReturnType<typeof startTurn> | undefined
+    let delivered = false
+    try {
+      draw()
+      const response = await run.send(turn, transport, () => {
+        display = startTurn(turn, batch, task, run.current)
+        return display
+      })
+      if (!run.current() || !response || !display) return
+      delivered = true
+      const { draft } = display
+      if (full) history.replaceState(history.state, '', '#/ai/' + session.id)
+      void update().then(() => {
+        if (session.live) renderIdentity()
+      }).catch(() => {})
+      if (response.forgetPage) draw()
+      if (response.plan) {
+        mergePlanState(response.plan)
+        draft.operations = response.plan.operations
+        draft.plan = response.plan
+        draft.status = response.plan.status || '等待确认'
       }
-    } catch (e: any) {
-      fail(e)
+      if (response.plan?.status === '已执行') {
+        stage.update(draft)
+        const synced = await refreshAfter(response.plan.revision).catch(() => false)
+        if (!run.current()) return
+        if (!turn.readable()) throw new SourceChanged()
+        stage.settle(draft)
+        toast(synced ? '已写入笔记，可在这条对话中撤销' : '服务器已写入，等待页面重新同步')
+      } else if (!response.plan || response.plan.status === '已放弃' || response.plan.status === '已撤销') {
+        stage.cancel(draft)
+      }
+      display.complete(response)
+      skill = ''
+      quickTask = ''
+      sources.layoutOnly = false
+    } catch (error) {
+      if (!run.current()) return
+      if (display) display.interrupt(error, delivered ? undefined : parts)
+      else fail(error)
     } finally {
-      ctrl = null
-      if (liveTurn()) {
-        ask.disabled = false
-        draw()
-      }
+      run.finish()
+      if (session.live) draw()
     }
   }
   view.pane.addEventListener('bl:models', draw)
   view.pane.addEventListener('bl:presence', draw)
   let docSyncQueued = false
   const syncDocumentChanges = () => {
-    if (docSyncQueued || !paneLive(view.pane)) return
+    if (docSyncQueued || !session.live) return
     docSyncQueued = true
     queueMicrotask(() => {
       docSyncQueued = false
-      if (!paneLive(view.pane)) return
+      if (!session.live) return
+      session.checkAccess()
       ask.syncRefs()
-      const sig = sourceSignature()
+      const sig = sources.signature()
       if (sig === lastSourceSig) return
       lastSourceSig = sig
-      if (!ctrl && !tools.contains(document.activeElement) && !document.querySelector('#pop > *')) draw()
+      if (!session.sending && !tools.contains(document.activeElement) && !document.querySelector('#pop > *')) draw()
       else {
         updateSource()
         warn()
@@ -2585,13 +2229,13 @@ export async function chat(sel?: Selection, options: Data = {}) {
     const sideEl = document.querySelector('#sidebar')
     if (barEl) docObserver.observe(barEl, { childList: true })
     if (sideEl) docObserver.observe(sideEl, { childList: true, attributes: true, attributeFilter: ['data-struct-key'] })
-    view.pane.addEventListener('bl:closing', () => docObserver.disconnect(), { once: true })
+    session.signal.addEventListener('abort', () => docObserver.disconnect(), { once: true })
   }
   function composeLayout() {
     selectors.classList.toggle('bl-chat-selectors', full)
     tools.classList.toggle('bl-chat-tools', full)
     feed.querySelector('.bl-hello')?.remove()
-    const blank = !chatId && !feed.children.length
+    const blank = !session.id && !feed.children.length
     view.pane.classList.toggle('bl-start', full && blank)
     const optionsRow = row(chunks)
     optionsRow.classList.add('bl-chat-options')
@@ -2604,7 +2248,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
         info,
         div(
           'bl-chat-prompts',
-          quickPrompts.map(([ic, name, prompt]) => btn(ic, name, () => promptWith(prompt), 'btn', '', 17)),
+          promptActions(promptWith).map(({ icon, label, run }) => btn(icon, label, run, 'btn', '', 17)),
         ),
       )
     } else {
@@ -2620,111 +2264,63 @@ export async function chat(sel?: Selection, options: Data = {}) {
   draw()
   void refresh.then(() => {
     if (
-      paneLive(view.pane) &&
-      !ctrl &&
+      session.live &&
+      !session.sending &&
       !tools.contains(document.activeElement) &&
       !document.querySelector('#pop>*')
     )
       draw()
   })
-  // Opening history may wait for both the conversation and its settings.
-  // A later user action owns focus, even if its control has since disappeared.
   let focusOnOpen = true
-  async function opening<T>(request: Promise<T>) {
-    if (!focusOnOpen) return request
-    const pending = new AbortController()
-    const cancel = () => { focusOnOpen = false; pending.abort() }
-    const options = { capture: true, signal: pending.signal }
-    for (const event of ['focusin', 'pointerdown', 'click', 'keydown', 'input', 'visibilitychange'])
-      document.addEventListener(event, cancel, options)
-    view.pane.addEventListener('bl:page-change', cancel, options)
-    view.pane.addEventListener('bl:closing', cancel, options)
-    window.addEventListener('blur', cancel, { signal: pending.signal })
-    window.addEventListener('bl:end', cancel, options)
-    try { return await request } finally { pending.abort() }
-  }
-  function canResume(refreshed: boolean) {
-    if (!paneLive(view.pane) || ownerKey !== chatKey('') || S.team.ended) return false
-    if (!refreshed) feed.append(quiet('重试', () => {
-      if (paneLive(view.pane) && ownerKey === chatKey('') && !S.team.ended)
-        return chat(sel, { ...options, full })
-    }, 'refresh'))
-    return refreshed
-  }
-  if (chatId) {
-    ask.disabled = true
-    const loading = sub('正在打开对话…')
-    feed.append(loading)
-    let data: Data
+  if (!session.ready) {
+    const finishOpening = openingFocus(view.pane)
+    const loading = session.id ? sub('正在打开对话…') : null
+    if (loading) feed.append(loading)
     try {
-      data = await opening(ai('chat', { id: chatId }))
+      const opened = await session.open(
+        (id, signal) => ai<ChatHistory>('chat', { id }, signal), refresh,
+      )
+      if (!opened || !session.live) return
+      loading?.remove()
+      if (opened.kind === 'retry') {
+        feed.append(quiet('重试', () => {
+          if (session.live) return chat(sel, { ...options, full })
+        }, 'refresh'))
+        return
+      }
+      if (opened.agent) {
+        const person = cfg.agents.find((a: Data) => a.id === opened.agent)
+        if (person) {
+          agent = person.id
+          if (opened.history) {
+            sources.loadAgent(person)
+            if (person.owner && person.provider)
+              chosenModel = { provider: person.provider, model: person.model, reasoningEffort: person.reasoningEffort }
+          }
+        }
+      }
+      drafts.restore(session.id, resumeDraft)
+      draw()
+      if (opened.history) {
+        const earlier = h('button', { class: 'btn small bl-earlier', type: 'button' }, '显示更早的消息')
+        mountConversation(feed, opened.history.messages, (m, prior) =>
+          m.role === 'user' ? div('bl-bubble', m.text) : answerNode(m, prior), earlier)
+      }
     } catch (error) {
-      if (paneLive(view.pane)) {
-        loading.textContent = '无法打开这段对话'
+      if (session.live) {
+        if (loading) loading.textContent = '无法打开这段对话'
         feed.append(quiet('新建对话', () => chatPage(), 'edit'))
         fail(error)
       }
       return
+    } finally {
+      focusOnOpen = finishOpening()
     }
-    if (!canResume(true)) return
-    loading.remove()
-    identify(chatId)
-    for (const [id, audience] of Object.entries(data.pageConsent || {})) consents.set(id, String(audience))
-    const last = data.messages.at(-1)
-    const profile = last?.agent
-    approval = last?.readonly && !last?.transientReadOnly ? 'readonly' : 'ask'
-    draw()
-    if (profile || chatDrafts.has(chatKey(chatId))) {
-      if (!canResume(await opening(refresh))) return
-      if (profile && cfg.agents.some((a: Data) => a.id === profile)) {
-        agent = profile
-        const persona = cfg.agents.find((a: Data) => a.id === agent)
-        loadAgentScope(persona)
-        if (persona?.owner && persona.provider)
-          chosenModel = {
-            provider: persona.provider,
-            model: persona.model,
-            reasoningEffort: persona.reasoningEffort,
-          }
-        draw()
-      }
-    }
-    const saved = chatDrafts.peek(chatKey(chatId))
-    ready = true
-    resumeDraft(saved)
-    draw()
-    if (saved) chatDrafts.take(chatKey(chatId), saved)
-    const earlier = h('button', { class: 'btn small bl-earlier', type: 'button' }, '显示更早的消息')
-    mountConversation(feed, data.messages, (m, prior) =>
-      m.role === 'user' ? div('bl-bubble', m.text) : answerNode(m, prior), earlier)
-  } else if (parked) {
-    if (!canResume(await opening(refresh))) return
-    ready = true
-    if (chatDrafts.peek(incomingKey) === parked) {
-      if (parked.agent && cfg.agents.some((a: Data) => a.id === parked.agent)) agent = parked.agent
-      resumeDraft(parked)
-      draw()
-      chatDrafts.take(incomingKey, parked)
-    } else draw()
   }
   function schedule() {
     if (!S.team.info.canCreate) return toast('定时任务仅限成员使用')
     const text = ask.value.trim()
     const timing = routineTime(text)
-    const ids = new Set([
-      ...picks,
-      ...ask.snapshot().flatMap((part) => (typeof part === 'string' ? [] : [part.id])),
-    ])
-    const page = sourceFor(text)
-    // A selection must never silently become an entire page in a routine.
-    if (page.id && !page.ids.length && !page.missing && !page.unavailable) ids.add(page.id)
-    const sources = [...ids].filter(
-      (id) => availablePage(S.doc.pages[id]) && S.team.role(S.doc.pages[id]) === 5,
-    )
-    const tables = [...dbs].filter((id) => {
-      const p = S.doc.pages[S.doc.dbs[id]?.page]
-      return availablePage(p) && S.team.role(p) === 5
-    })
     S.team.ai.agentEditor({
       ...active('agent', chosenModel),
       name: text ? Array.from(text.replace(/\s+/g, ' ')).slice(0, 45).join('') : '',
@@ -2735,31 +2331,22 @@ export async function chat(sel?: Selection, options: Data = {}) {
       interval: timing.interval,
       needsInterval: timing.needsInterval,
       enabled: false,
-      pages: sources,
-      dbs: tables,
-      partialSource:
-        !!page.ids.length ||
-        page.missing ||
-        page.unavailable ||
-        !!ctx?.text ||
-        !!files.names().length ||
-        ids.size > sources.length ||
-        tables.length < dbs.size,
+      ...sources.schedule(text, ask.snapshot(), !!files.names().length),
     })
   }
   function welcomeSide() {
     const use = (command: string, forced: 'answer' | 'research' = 'answer') => {
-      if (ctrl) return
+      if (session.sending) return
       const p = editing()
-      if (!availablePage(p)) return toast('当前页面不可用于 AI')
-      const source = sourceFor('')
+      if (!p || !availablePage(p)) return toast('当前页面不可用于 AI')
+      const source = sources.resolve('')
       const subset = source.ids.length > 0
       if (source.unavailable) return toast('已附带的页面已不可用，请移除或重新选择')
       if (source.missing) return toast('请先拖选区块，或切换到当前整页')
       command = command.replace(/(?:当前)?所选(?:内容|材料)/g, subset ? '选中的区块' : '当前页面')
       const run = () => {
         closeModal()
-        if (editing()?.id !== p.id || !paneLive(view.pane)) return
+        if (editing()?.id !== p.id || !session.live) return
         if (!source.id && !attachPage(p.id)) return
         quickTask = forced
         prefix = ''
@@ -2767,7 +2354,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
         ask.dispatchEvent(new Event('input'))
         void submit(forced)
       }
-      if (ask.value.trim() || files.names().length || picks.size || dbs.size || ctx?.text) {
+      if (ask.value.trim() || files.names().length || sources.picks.size || sources.dbs.size || sources.ctx?.text) {
         promptWith(command)
         quickTask = forced
         if (!source.id) attachPage(p.id)
@@ -2819,7 +2406,7 @@ export async function chat(sel?: Selection, options: Data = {}) {
       ),
     )
   }
-  if (!focusOnOpen || document.hidden || document.querySelector('#dialog > *, #pop > *')) return
-  if (options.search && !picks.size && !dbs.size) choose()
+  if (!session.live || !focusOnOpen || document.hidden || document.querySelector('#dialog > *, #pop > *')) return
+  if (options.search && !sources.picks.size && !sources.dbs.size) choose()
   else if (!matchMedia('(pointer:coarse)').matches) ask.focus({ preventScroll: true })
 }

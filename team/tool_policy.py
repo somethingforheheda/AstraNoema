@@ -600,6 +600,7 @@ def apply(site, s, key, msg, append_starts):
         "access": int(meta(s.db, "access")),
         "rev": rev,
         "appendStarts": append_starts,
+        "source": "mcp",
     }
     s.db.execute(
         "INSERT INTO ai_undo VALUES(?,?,?,?)", (key, s.u.id, stamp, site.seal(data))
@@ -625,7 +626,7 @@ def resolve(site, s, id, action, lookup):
     reply = {"id": id}
     if action == "undo":
         need(r["status"] == "applied", "该修改不可撤销", 409)
-        reply["revision"] = undo(site, s, id)["rev"]
+        reply["revision"] = undo(site, s, id, source="mcp")["rev"]
         state = "undone"
     else:
         need(r["status"] == "pending", "申请已处理", 409)

@@ -14,6 +14,10 @@ def count(db, user, agent=None):
     return db.execute(sql, params).fetchone()[0]
 
 
+def has_sources(request):
+    return any(request.get(key) for key in ("chat", "originPage", "wholePage", "pages", "dbs"))
+
+
 def guard(
     site,
     db,
@@ -25,21 +29,47 @@ def guard(
     version=None,
     check_access=False,
     agent_binding=None,
+    run=None,
+    job=None,
+    attempt=None,
 ):
     epoch = meta(db, "access")
 
     def reserve():
+        need(not getattr(site, "_deleted", False), "工作空间不存在", 404)
+        manager = getattr(site, "manager", None)
+        if manager is not None and hasattr(manager, "is_active"):
+            need(manager.is_active(site), "工作空间不存在", 404)
+        # Never wait for the native supervisor while holding a writer lock.
+        # Recheck the access epoch again alongside quota reservation below.
+        authorize = getattr(getattr(site, "live", None), "authorize_model", None)
+        if authorize and category in ("agent", "chat", "writing"):
+            authorize(
+                run=run, job=job, version=automatic["updated"] if automatic else None,
+                access=int(epoch) if check_access else None,
+            )
         with site.db(True) as data:
             active = account(data, actor.id)
+            if attempt:
+                attempt.require_running(data, active)
             if actor.sid:
-                need(
+                live_session = bool(
                     data.execute(
                         "SELECT 1 FROM sessions WHERE sid=? AND user=? AND expires>?",
                         (actor.sid, actor.id, now()),
-                    ).fetchone(),
-                    "请重新登录",
-                    401,
+                    ).fetchone()
                 )
+                if not live_session and getattr(site, "workspace_id", "") and getattr(site, "primary", None) is not None:
+                    with site.primary.db() as pdata:
+                        live_session = bool(
+                            pdata.execute(
+                                """SELECT 1 FROM sessions s JOIN users u ON u.id=s.user
+                                   WHERE s.sid=? AND s.user=? AND s.expires>? AND s.share=''
+                                   AND u.disabled=0 AND u.kind!='anonymous'""",
+                                (actor.sid, actor.id, now()),
+                            ).fetchone()
+                        )
+                need(live_session, "请重新登录", 401)
             if check_access:
                 need(epoch == meta(data, "access"), "权限已变化，请重新核对来源", 409)
             if agent_binding:
@@ -57,6 +87,15 @@ def guard(
             task = ""
             if automatic:
                 task = automatic["id"]
+                need(
+                    job
+                    and data.execute(
+                        "SELECT 1 FROM jobs WHERE id=? AND agent=? AND status='running'",
+                        (job, task),
+                    ).fetchone(),
+                    "任务已停止",
+                    409,
+                )
                 saved = data.execute(
                     "SELECT updated,settings FROM agents WHERE id=? AND user=?", (task, actor.id)
                 ).fetchone()
@@ -65,7 +104,7 @@ def guard(
                     "自动任务已调整或停用",
                 )
                 cfg = load(saved["settings"])
-                need(cfg["enabled"] and cfg["trigger"] != "manual", "自动任务已暂停")
+                need(cfg["enabled"] and not cfg.get("needsReview") and cfg["trigger"] != "manual", "自动任务已暂停")
                 need(
                     count(data, actor.id, task) < cfg.get("dailyLimit", 30),
                     "此自动任务已达到 24 小时调用上限",

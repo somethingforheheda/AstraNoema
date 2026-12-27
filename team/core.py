@@ -333,6 +333,9 @@ class Site:
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA foreign_keys=ON")
+            restrict = getattr(getattr(self, "live", None), "restrict_writes", None)
+            if restrict:
+                restrict(db)
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()

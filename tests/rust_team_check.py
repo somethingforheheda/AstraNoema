@@ -92,6 +92,152 @@ def integrity(data):
         db.close()
 
 
+def ai_handoff(data):
+    """Exercise sealed pending plans and undo receipts in both directions."""
+    from starlette.testclient import TestClient
+
+    from conftest import request
+    from lab.fake_provider import Fake
+    from team.core import Site
+    from team.http import app_for
+
+    p = port()
+    origin = f"http://127.0.0.1:{p}"
+    headers = {"Origin": origin, "X-Boundless": "1"}
+
+    def asgi():
+        site = Site(data, origin=origin, lab=True)
+        site.mock = Fake()
+        return TestClient(app_for(site), base_url=origin, headers=headers), site
+
+    def proposal(client, pid):
+        packets = request(client, "generate", mode="agent", pages=[pid], prompt="追加一段文字", remember=True)
+        result = packets[-1]["finished"]
+        assert not result["plan"].get("automatic")
+        return result["chat"], result["plan"]["id"]
+
+    def verify(client, chat, key, status):
+        messages = request(client, "chat", id=chat)["messages"]
+        assert len(messages) == 2
+        card = messages[-1]["plan"]
+        assert card["id"] == key and card.get("status") == status
+
+    browser, site = asgi()
+    with browser:
+        post(browser, "setup", username="migration", password=PW)
+        request(browser, "provider", name="Local fixture", base="https://provider.example/v1",
+                secret="demo-writing", models=["quill"], defaults={"agent": {"model": "quill"}})
+        state = post(browser, "sync")
+        pid = state["doc"]["home"]
+        first = make_page("历史回执", pid, markdown="保留内容")
+        commit(browser, state, {first["id"]: first})
+        other = first["id"]
+        legacy = proposal(browser, other)
+        request(browser, "approve", id=legacy[1])
+        # Old receipts did not carry either of these fields. Keep the encrypted
+        # conversation as the only evidence identifying the appended blocks.
+        with site.db(True) as db:
+            blob = db.execute("SELECT data FROM ai_undo WHERE id=?", (legacy[1],)).fetchone()[0]
+            undo = site.open(blob)
+            undo.pop("source", None)
+            undo.pop("appendStarts", None)
+            db.execute("UPDATE ai_undo SET data=? WHERE id=?", (site.seal(undo), legacy[1]))
+        older = proposal(browser, pid)
+        cookies = dict(browser.cookies)
+
+    with running(data, p, binary=BIN, mock=True), httpx.Client(
+        base_url=origin, headers=headers, cookies=cookies, trust_env=False, timeout=30
+    ) as user:
+        state = post(user, "sync")
+        page = state["doc"]["pages"][other]
+        page["blocks"][0]["html"] = "后续编辑"
+        commit(user, state, {other: page})
+        request(user, "undo", id=legacy[1])
+        verify(user, *legacy, "已撤销")
+        page = post(user, "sync")["doc"]["pages"][other]
+        assert [b["html"] for b in page["blocks"]] == ["后续编辑"]
+        request(user, "approve", id=older[1])
+        request(user, "approve", 409, id=older[1])
+        verify(user, *older, "已执行")
+        newer = proposal(user, other)
+        after = post(user, "sync")
+        assert "追加的内容" in str(after["doc"]["pages"][pid])
+        cookies = dict(user.cookies)
+
+    browser, _ = asgi()
+    with browser:
+        browser.cookies.update(cookies)
+        assert post(browser, "sync")["doc"] == after["doc"]
+        request(browser, "undo", id=older[1])
+        request(browser, "undo", 409, id=older[1])
+        verify(browser, *older, "已撤销")
+        request(browser, "approve", id=newer[1])
+        verify(browser, *newer, "已执行")
+        pages = post(browser, "sync")["doc"]["pages"]
+        assert "追加的内容" not in str(pages[pid])
+        assert [b["html"] for b in pages[other]["blocks"]] == ["后续编辑", "追加的内容"]
+    integrity(data)
+    print("PASS AI pending plans, old undo envelopes, later edits, conversations and rollback")
+
+
+def workspace_job_handoff(data):
+    """Queue work in a real secondary site, then reopen a pre-upgrade backlog."""
+    p = port()
+    origin = f"http://127.0.0.1:{p}"
+    headers = {"Origin": origin, "X-Boundless": "1"}
+    with httpx.Client(base_url=origin, headers=headers, trust_env=False, timeout=25) as c:
+        with running(data, p, binary=BIN, mock=True):
+            post(c, "setup", username="scheduler", password=PW)
+            wid = post(c, "workspace-create", name="Child")["id"]
+            prefix = f"/w/{wid}"
+
+            def ai(action, **body):
+                r = c.post(prefix + "/api/ai", json=dict(action=action, **body))
+                assert r.status_code == 200, (action, r.status_code)
+                return r.json()
+
+            before = post(c, "sync", path=prefix)
+            pid = before["doc"]["home"]
+            provider = ai("provider", name="Fixture", base="https://provider.example/v1",
+                          secret="demo-writing", models=["quill"], defaults={"agent": {"model": "quill"}})
+            settings = dict(
+                requestId=uid(), name="Summaries", trigger="change", instruction="总结工作",
+                pages=[pid], enabled=True, provider=provider["providers"][0]["id"], model="quill",
+            )
+            agent = ai("agent-save", **settings)["id"]
+            assert ai("agent-save", **settings)["id"] == agent
+            page = before["doc"]["pages"][pid]
+            page["title"] = "Secondary change"
+            commit(c, before, {pid: page}, path=prefix)
+            deadline = time.monotonic() + 15
+            while True:
+                jobs = ai("agents")["jobs"]
+                assert len(jobs) == 1 and jobs[0]["agent"] == agent
+                if jobs[0]["status"] == "done":
+                    break
+                assert jobs[0]["status"] in ("queued", "running") and time.monotonic() < deadline
+                time.sleep(0.25)
+            messages = ai("chat", id=jobs[0]["info"])["messages"]
+            assert messages[-1]["readonly"] is True and messages[-1]["role"] == "assistant"
+            assert post(c, "sync", path=prefix)["rev"] == before["rev"] + 1
+            assert c.post("/api/ai", json={"action": "agents"}).json()["jobs"] == []
+
+        # Simulate this disposable workspace last being opened by a build
+        # without secondary scheduling. A queued change must never be sent.
+        child = data / "workspaces" / wid
+        with sqlite3.connect(child / "team.sqlite3") as db:
+            db.execute("DELETE FROM meta WHERE k='automation_secondary_ready'")
+            db.execute("INSERT INTO jobs VALUES(?,?,?,'queued','',NULL)", (uid(), agent, int(time.time() * 1000)))
+        db.close()
+        with running(data, p, binary=BIN, mock=True):
+            result = ai("agents")
+            assert not result["agents"][0]["enabled"] and result["agents"][0]["needsReview"]
+            assert sorted(job["status"] for job in result["jobs"]) == ["done", "paused"]
+            assert post(c, "sync", path=prefix)["rev"] == before["rev"] + 1
+        integrity(child)
+    print("PASS secondary scheduler, task identity, isolated result and paused legacy backlog")
+
+
 def handoff(data):
     p = port()
     origin = f"http://127.0.0.1:{p}"
@@ -302,5 +448,7 @@ if __name__ == "__main__":
     assert BIN.is_file(), "Set BOUNDLESS_TEAM_BIN to a built team binary"
     with tempfile.TemporaryDirectory(prefix="boundless-transition-") as tmp:
         folder = Path(tmp)
+        ai_handoff(folder / "handoff-ai")
+        workspace_job_handoff(folder / "jobs")
         token = handoff(folder)
         production_contract(folder, token)

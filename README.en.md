@@ -110,6 +110,22 @@ The single-user edition has two backends. The default Python backend includes th
 
 ---
 
+## Run Team Edition with Docker
+
+From the repository root, use Docker Compose v2. The default `team` runtime has no Python dependency. For built-in AI, run `export BOUNDLESS_TEAM_TARGET=team-ai` in the same shell first. If you have an existing workspace, follow the [upgrade and rollback guide](docs/team-container.md#切换-ai-和升级).
+
+```sh
+docker compose -f compose.team.yaml build team
+docker compose -f compose.team.yaml run --rm --no-deps team init
+docker compose -f compose.team.yaml up -d --no-build --wait team
+```
+
+Run `init` only on an empty volume. Create the owner in the terminal, then open the [local workspace](http://127.0.0.1:29664/). Both images use the same `team-data` volume. Plain `docker compose up` still reads `compose.yaml` and uses the single-user volume.
+
+[Build from source](docs/rust-team.md) · [HTTPS](docs/team-container.md#通过-https-访问) · [Team backups](docs/team.md#旧数据和备份) · [Benchmarks](docs/benchmarks.md)
+
+---
+
 ## Deploy to Your Server with an AI Agent
 
 Copy the prompt for your edition below to an AI coding agent with SSH access to your Linux server. **Keep passwords, private keys, and model API keys out of chat.**
@@ -128,7 +144,7 @@ and model keys out of chat. Leave other projects alone and do not reboot the hos
 1. Check out main in a separate directory and record the commit. Check for stable Rust, Cargo, a C
    compiler and Node.js 24. From the repository root run npm ci, npm run build:engine, npm run build:team,
    then cargo build --locked --release --manifest-path rust/Cargo.toml -p boundless-team
-   Use rust/target/release/boundless-team. Compose and ops/deploy.py target the single-user edition.
+   Use rust/target/release/boundless-team. The default compose.yaml and ops/deploy.py target the single-user edition.
 2. Keep team data in a dedicated persistent directory. Back up existing data, test restoration on a
    copy and keep a separate backup of the encryption key. For a Team upgrade, preserve the original
    workspace and keys and stop the old server before switching. Migrate single-user data first.
@@ -163,7 +179,7 @@ Ask before installing software, creating credentials or changing shared services
 Keep passwords, private keys and model credentials out of chat.
 
 1. Check out main and record the commit. Install requirements-team.txt in a Python 3.12 virtual environment.
-   With Node.js 22 or 24, run npm ci, npm run build:engine and npm run build:team. Compose and ops/deploy.py target the single-user edition.
+   With Node.js 24, run npm ci, npm run build:engine and npm run build:team. The default compose.yaml and ops/deploy.py target the single-user edition.
 2. Use a separate persistent directory. Start python -m team --data <team-data-dir> --port 29664 on loopback.
    Let me set up the owner through an SSH tunnel. If migration is needed, follow the guide using a copy.
 3. After setup, configure one persistent process using the same data directory. For a dedicated domain, add
@@ -337,7 +353,7 @@ Remove `--read-only` only when granting write access. All mutations check optimi
 - **Migration**: Import Notion Markdown + CSV export ZIPs or folders cleanly ([migration guide](docs/migrate.md)); export portable Markdown + CSV + media ZIPs or full `.ink` workspace archives anytime.
 - **Backups** for Team Edition use [the team maintenance tools](docs/team.md). Keep a separate backup of the encryption key. For single-user Python notebooks, run `python3 -B server.py backup` and restore with `python3 -B ops/backup.py restore <snapshot> <target>`.
 - **Rust Team** uses Axum, Tokio and SQLite WAL. The TypeScript client uses Yjs and the Rust server uses Yrs for rich text. WebSockets carry presence and sync notifications. People, agents and MCP clients can edit different blocks at the same time. Conflicting writes pause for review.
-- **Optional AI worker** runs LangGraph, Deep Agents, document extraction, transcription and scheduled tasks over a private Unix socket. Rust restarts a failed worker while editing and sync stay available.
+- **Optional AI worker** runs LangGraph, Deep Agents, document extraction, transcription and scheduled tasks. It submits proposals over a private Unix socket. Rust verifies the original scope, current access and block versions before committing note changes. Rust also handles undo and can restart the worker independently.
 - **Verification** includes [shared backend tests and benchmarks](docs/rust-team.md), [session, token and upload continuity across a rollback](tests/rust_team_check.py) and [formula parity](tests/formula_parity_check.mjs).
 - **Security & Scope**: Read [SECURITY.md](SECURITY.md) before public deployment and [CONTRIBUTING.md](CONTRIBUTING.md) for testing and release packaging. Third-party external calendar sync is not included; formulas support a documented subset; media playback depends on browser codecs.
 

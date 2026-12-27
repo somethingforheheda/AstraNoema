@@ -1,0 +1,136 @@
+# 如何复测性能
+
+先选要回答的问题。行数描述表格大小，页数描述工作区大小，并发数由实际同时发请求的客户端决定。下表列出复跑配置。
+
+| 问题 | 合成数据 | 客户端与环境 | 观察结果 |
+| --- | --- | --- | --- |
+| 十万行表格能否定位末行 | 主表 100,000 行 × 100 列 | 单个 Chromium 页面，本机静态服务 | 最后一行是否挂载、DOM 数量、滚动及单格编辑耗时 |
+| 万页工作区能否同时保存不同区块 | 共 10,000 页，其中 1 页供协作 | 同机 6 个独立会话，每个会话使用 HTTP 和 WebSocket，连续 30 轮 | 180 次提交的确认时间、整轮同步时间、最终内容 |
+| 打开团队页和切页要多久 | 新增 5,000 个页面，其中 800 个根页面 | 本机 1 个浏览器会话，1440 × 900 | 冷启动、缓存刷新、12 次切页和响应体大小 |
+| 公网用户何时能开始编辑 | 独立测试站，记录实有的合成页面及附件规模 | 1 个远程浏览器会话，记录设备、网络和缓存状态 | 导航至目标页可编辑的时间，首次输入的响应另记 |
+
+[早期并发记录](team-validation.md)保留了 Python 服务的历史读数。原记录没有注明 CPU、内存、磁盘、浏览器版本和源码提交。公开材料中也没有同条件的公网首屏样本。下列命令定义新一轮的测法，历史耗时不能用作当前 Rust 服务的容量或延迟承诺。
+
+## 本机实测记录
+
+2026 年 12 月 27 日，Apple M5（10 个逻辑核心，24 GiB 内存），macOS 27.0.1 arm64，Rust 1.95.0 release、Python 3.12.13、Node 25.8.1、无头 Chrome for Testing 149.0.7827.55。下文脚本在一台开发机上使用独立临时目录和回环网络运行。每组执行一轮，数据均为现场生成。计时会受本机负载影响。
+
+| 万页工作区，6 个会话各写 30 次 | 首次同步（单次） | 写入确认 P50 / P95 | 整轮修改可见 P50 / P95 |
+| --- | ---: | ---: | ---: |
+| Rust | 46.31 ms | 2.3 / 4.0 ms | 8.0 / 9.1 ms |
+| Python | 106.28 ms | 42.1 / 101.5 ms | 93.2 / 154.0 ms |
+
+两个后端各完成 180 次写入，首次同步正文均为 8,629,261 字节，最大增量均为 1,896 字节。独立的双后端一致性套件各通过 20 项，重启回读一致。
+
+- **有缓存时的页面加载**　Rust 团队服务下，新增 5,000 页、800 个根页面。首次导航至标题可见为 217.5 ms，缓存刷新为 74.4 ms，各测一次。对应的团队 API 解码响应体合计为 2,248,335 和 1,067 字节。12 次切页 P50 为 29.9 ms，P95 为 32.1 ms。这些数据不含公网往返和首次登录。
+- **十万行表格**　100 列，末行可见时页面有 1,444 个 DOM 元素。另一次内存渲染测量从替换文档到两帧回调为 217.9 ms。30 次单格编辑同步调用 P95 为 0.7 ms，等到下一帧的 P95 为 17.0 ms。30 次大跨度跳滚中 90% 的帧间隔超过 20 ms，折算约 22.4 帧/秒。末行可以定位，大跨度跳滚还有明显停顿。
+
+## 准备与记录
+
+按照[开发指南](../CONTRIBUTING.md)安装依赖并构建网页。后端测量使用发行版二进制和已激活的 Python 3.12 环境。已有同一份发行版时复用它。
+
+```sh
+cargo build --locked --release --manifest-path rust/Cargo.toml -p boundless-team
+export BOUNDLESS_TEAM_BIN="$PWD/rust/target/release/boundless-team"
+node -p 'JSON.stringify({os:process.platform,arch:process.arch,node:process.version,cpu:require("node:os").cpus()[0].model,logical:require("node:os").cpus().length,ramGiB:Math.round(require("node:os").totalmem()/2**30)})'
+rustc -V
+python -V
+```
+
+浏览器测试使用 `playwright-core`。将 `CHROME_PATH` 设为已安装的 Chrome 或 Chromium 可执行文件。Linux 上可以这样设置并记录版本。
+
+```sh
+export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
+"$CHROME_PATH" --version
+```
+
+对比两版时固定数据规模、机器、并行任务、工具链、时区和浏览器版本。记录源码提交、构建配置、操作系统、磁盘类型、容器 CPU 与内存限制。客户端与服务器分开时分别记录两端的规格、网络往返时间和代理。每份报告带上实际命令、样本量、失败次数和原始输出。公开前去掉地址、账号、会话和页面内容。
+
+以下本机用例只用合成数据。保持 Python 断言开启，若脚本失败，先检查数据一致性。P50 和 P95 取样本按耗时升序排列后第 ⌈0.50 × n⌉ 和第 ⌈0.95 × n⌉ 项。每组只有一次的读数按单次值报告。
+
+## 十万行虚拟表格
+
+```sh
+node tests/browser-e2e-v3.ts
+node bench/run-bench.ts --scenarios extreme --out bench/results/table.json
+```
+
+[数据生成器](../bench/dataset.ts)默认使用固定种子 `20261223`。主表包含中文、日期、空值、公式、关联和稀疏字段，另有 24 条关联记录。先用 `--scenarios medium` 可测 10,000 行 × 30 列。
+
+- [末行检查](../tests/browser-e2e-v3.ts)滚到底部后等待三个动画帧，核对第 100,000 行 `r_99999` 已挂载且页面 DOM 元素少于 3,000 个。通过该断言说明末行可以定位。
+- [渲染基准](../bench/run-bench.ts)在 1440 × 900 的无头浏览器里将已解析的文档放入内存。`ttiMs` 从替换文档前算到两个动画帧回调之后。数据生成、JSON 读取、登录、IndexedDB 写入及网络保存均在这个计时区间之外。
+- `scrollFps` 取 30 次滚动的平均帧间隔换算，显示上限为 60。`jankRatioPct` 统计超过 20 ms 的比例。30 次单格编辑轮流修改前 10 条记录。脚本给临时会话显式授予测试记录的编辑权，逐一检查最终值、同步基线、30 条撤销记录和 10 个修改目标，防止把被拒绝的空操作计入成绩。`editSyncP95Ms` 截止同步调用返回，`editP95Ms` 截止下一次动画帧回调。网络提交计时器已取消。其他字段见[数据库引擎验收](database-v3.md)。
+
+`node --expose-gc bench/team-interactions.mjs --check` 单独检查 Node 里的编辑与搜索逻辑。该脚本使用 10,000 行 × 20 列，预热 1 轮后取 7 轮的中位数。20 ms 预算仅适用于脚本指定的输入、撤销、重做、新建和查询操作，不含 DOM、存储和网络。
+
+## 同页并发与重启回读
+
+```sh
+python lab/team_load.py --clients 6 --pages 10000 --rounds 30
+env -u BOUNDLESS_TEAM_BIN python lab/team_load.py --clients 6 --pages 10000 --rounds 30
+```
+
+第一条使用前面指定的 Rust 服务，第二条启动 Python 服务。核对输出中的 `backend`。每次由[压测脚本](../lab/team_load.py)创建临时工作区和随机回环端口。每轮从同一版本并发修改同页的不同区块。脚本检查提交编号互异，逐个会话拉取增量并核对每个区块的本轮标记。Rust 测量关闭 AI Worker。
+
+| 字段 | 计时或统计范围 |
+| --- | --- |
+| `initial_sync_ms`、`initial_bytes` | 第一个会话首次全量同步的单次耗时与响应体字节数。计时到 HTTP 正文读完，解析 JSON 另计 |
+| `ack_ms` | 从整轮并发开始到每个写入请求返回并解析确认结果 |
+| `all_writes_visible_ms` | 从同一起点到每个会话收到同步信号、拉取增量并取得本轮最后一次修订 |
+| `maximum_delta_bytes` | 任意一次增量拉取的最大响应体字节数 |
+| `server_peak_rss_kib` | Linux 从被测服务进程读取的峰值常驻内存。无法读取时为 `null` |
+
+两种延迟都包含回环传输和驱动程序的调度等待，均不含浏览器防抖、布局和绘制。每轮等待所有会话完成后才开始下一轮，不能从写入总数推算持续吞吐量。
+
+### 历史对照
+
+早期 Python 团队服务的同机记录采用 **10 个会话**。使用以下参数可以复建相同规模。原记录中 1,000 页共 300 次写入，确认 P95 为 55.2 ms，整轮可见 P95 为 77.5 ms。10,000 页共 160 次写入，分别为 169.0 ms 和 190.8 ms。两组都未经过公网。
+
+```sh
+env -u BOUNDLESS_TEAM_BIN python lab/team_load.py --clients 10 --pages 1000 --rounds 30
+env -u BOUNDLESS_TEAM_BIN python lab/team_load.py --clients 10 --pages 10000 --rounds 16
+```
+
+### 双后端一致性
+
+```sh
+python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --rounds 10 --out bench/results/parity.json
+```
+
+[双后端测试](../tests/parity/run_parity.py)为两个服务分别创建独立目录，先检查授权、协作、MCP 和 AI 隔离。[并发阶段](../tests/parity/stage4_load_benchmark.py)另建 5,000 个子页，4 个客户端连续写 10 轮，每轮核对全部区块。重启后再次检查子页数和末轮内容。这里的并发耗时从各自调用提交接口开始，整轮回读在计时范围之外。验收时核对两个后端的 `restart` 均为 `PASS`，且 `parity_diffs` 为空。
+
+## 本机浏览器首屏、切页和键入
+
+```sh
+node tests/parity/bench_frontend.mjs --pages 5000 --roots 800 --out bench/results/frontend.json
+node tests/parity/verify_cache_and_sidebar.mjs
+node tests/browser-team-v3.ts
+```
+
+[首屏脚本](../tests/parity/bench_frontend.mjs)提前创建测试账号和页面。冷启动从首次导航算起，缓存刷新从重新加载算起，两者都等到启动遮罩隐藏且目标文档标题非空。每次只测一个样本。脚本核对热加载确实发出了增量同步。`api_team_bytes` 只累计观测窗口中 `/api/team` 解码后的响应体，不含静态文件和 HTTP 头。
+
+切页从点击侧栏开始，核对目标标题并再等一个动画帧。每组 12 次，按本脚本的取法 P95 等于该组最大值。第二条命令另用合成工作区验证缓存隔离和侧栏，第三条用两个账号验证编辑、冲突和持久化。
+
+历史记录中还有一组 1,000 页工作区、前台连续输入 108 个字符的测量，P50 约 10.1 ms，P95 约 19.1 ms。使用下列命令打开 [Python 演示站](http://127.0.0.1:29668/)，登录示例账号，在数据库页的可编辑正文里连续输入，记录右下角计数和分位数，刷新核对内容。
+
+```sh
+env -u BOUNDLESS_TEAM_BIN python lab/qa_team.py --guided --measure --port 29668
+```
+
+[输入计时器](../lab/paint.ts)从前台真实 `beforeinput` 事件算到下一帧回调后的首次定时器执行。它只保留最近 400 次观测，输入法可能让字符数与事件数不同。屏幕物理显示延迟和服务端确认另测。
+
+## 公网首屏交互
+
+仅在有授权的独立 HTTPS 测试站操作。使用一个测试账号和有编辑权的普通合成页，固定页面规模、浏览器窗口与网络条件。不要将会批量写入的本机对照脚本指向已有工作区。
+
+1. 在独立浏览器配置中登录。用开发者工具的 Performance 面板录制重新加载，保留截图。分别记录首次显示目标标题、标题获得编辑能力和首次键入后文字出现的时间。标题预览可能早于编辑器就绪。
+2. 冷测使用新测试配置，单列登录时间。热测在相同账号、页面和缓存条件下刷新。分别记录每次观测、错误和样本数。只在合成页测试输入。
+3. 需要拆分网络耗时时，可把下方示例域名替换为测试站域名。命令只取未登录的首页，不发送登录凭据。三个值分别是从请求开始到收到首字节、读完正文的秒数和下载字节数。
+
+```sh
+curl --fail --silent --show-error --output /dev/null \
+  --write-out 'ttfb_s=%{time_starttransfer} total_s=%{time_total} bytes=%{size_download}\n' \
+  https://notes.example.org/
+```
+
+浏览器交互时间按录制结果报告。首页 HTTP 耗时、响应头中的 `Server-Timing` 和回环基准各有独立的计时范围。

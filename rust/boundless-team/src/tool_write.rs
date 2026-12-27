@@ -389,7 +389,14 @@ fn resolve(v: &mut J, prior: &[J]) -> Result<()> {
     }
     Ok(())
 }
-pub fn write(doc: &mut J, name: &str, a: &J, view: &View, p: &J) -> Result<J> {
+pub fn write(
+    doc: &mut J,
+    name: &str,
+    a: &J,
+    view: &View,
+    p: &J,
+    base: &crate::scope::Scope,
+) -> Result<J> {
     let stamp = now();
     if name == "batch" {
         let mut prev = vec![];
@@ -398,7 +405,7 @@ pub fn write(doc: &mut J, name: &str, a: &J, view: &View, p: &J) -> Result<J> {
             let mut args = item["arguments"].clone();
             resolve(&mut args, &prev)?;
             tool_api::check(p, sub, &args, true)?;
-            prev.push(write(doc, sub, &args, view, p)?);
+            prev.push(write(doc, sub, &args, view, p, base)?);
         }
         return Ok(json!({"results":prev}));
     }
@@ -487,7 +494,9 @@ pub fn write(doc: &mut J, name: &str, a: &J, view: &View, p: &J) -> Result<J> {
                 .ok_or_else(|| err(404, "Block not found"))?;
             let b = &mut doc["pages"][id]["blocks"][idx];
             if name == "remove_block" {
-                let shared = view.scope.cat.pages.contains_key(id) && view.scope.area(id) != "mine";
+                // The authorization projection can hide an ancestor. Classify
+                // ownership using the account, but mutate only the projected doc.
+                let shared = base.cat.pages.contains_key(id) && base.area(id) != "mine";
                 result = remove_tree(doc, id, idx, stamp, shared)?;
             } else if name == "update_table" {
                 result = update_table(b, a)?;

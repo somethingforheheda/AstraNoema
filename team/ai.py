@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import re
+import sqlite3
 
 import httpx
 from starlette.responses import JSONResponse, StreamingResponse
@@ -24,14 +25,14 @@ from .agents import (
 )
 from .ai_edits import allow_reuse, permissions, request_kind, rewrite_request
 from .ai_review import mode_for, review_reason
-from .automation import fire, list_agents, manage, queue
+from .automation import _site_active, fire, list_agents, manage, queue, recover
 from .chat_trace import HEADER, Attempt
 from .conversation import Conversation
 from .core import Problem, dump, ident, load, need, now, text, uid
 from .http import check, payload, resolve_site, who
 from .page_design import link_labels, selected_doc
 from .providers import EndpointMissing, Gateway, credentials, gateway, prefs, settings
-from .usage import guard
+from .usage import guard, has_sources
 
 SKILLS = {
     "improve": ("提升写作", "改善行文、清晰度和节奏，保留原意、事实和原语言。只输出修改后的正文。"),
@@ -462,7 +463,21 @@ def reviewed(db, u, key):
 
 
 async def execute(
-    site, r, u, m, gw, messages, plan, instruction, query, citations, thread, *, attempt=None, agent_run=None
+    site,
+    r,
+    u,
+    m,
+    gw,
+    messages,
+    plan,
+    instruction,
+    query,
+    citations,
+    thread,
+    *,
+    attempt=None,
+    agent_run=None,
+    initial_access,
 ):
     answer = ""
     token = None
@@ -474,10 +489,15 @@ async def execute(
         nonlocal reported
         if (attempt or agent_run) and not reported:
             reported = True
-            with site.db(True) as db:
-                shared_agents.finish(db, agent_run, state)
-                if attempt:
-                    attempt.finish(db, state, code=code, gw=gw, thread=thread, activity=activity, plan=plan)
+            if not _site_active(site):
+                return
+            try:
+                with site.db(True) as db:
+                    shared_agents.finish(db, agent_run, state)
+                    if attempt:
+                        attempt.finish(db, state, code=code, gw=gw, thread=thread, activity=activity, plan=plan)
+            except (OSError, sqlite3.Error):
+                return
 
     def packet(key, value):
         return (dump({key: value}) + "\n").encode()
@@ -561,13 +581,32 @@ async def execute(
                     answer += delta
                     need(len(answer) < 150000, "输出长度超出限制", 502)
                     yield packet("text", delta)
+        # The private worker stages a candidate in the current snapshot. The
+        # supervisor performs the only write, after the snapshot has closed.
+        submit = getattr(site.live, "submit_plan", None)
+        pending = None
+        # No-op plans can still store a conversational reply.
+        need(_site_active(site), "工作空间不存在", 404)
         with site.db(True) as db:
             active_user = who(db, r)
-            need(active_user.id == u.id)
+            need(active_user.id == u.id and active_user.sid == u.sid, "请重新登录", 401)
             u = active_user
             s = Scope(db, u)
             binding = getattr(thread, "agent_binding", None)
             shared_agents.recheck(s, binding)
+            if has_sources(m):
+                need(s.access == initial_access, "权限已变化，请重新核对来源", 409)
+            for pid in (m.get("wholePage"), m.get("originPage"), *(m.get("pages") or ()), *thread.sources):
+                if pid:
+                    need(s.ai_ok(pid), "所选来源已不可用于 AI，请重新选择", 403)
+            for did in m.get("dbs") or ():
+                need(
+                    s.db_role(did) and did in s.dbs and s.ai_ok(s.dbs[did]["page"]),
+                    "所选来源已不可用于 AI，请重新选择",
+                    403,
+                )
+            if attempt:
+                attempt.require_running(db, u)
             if plan:
                 citations = plan.citations
             citations = [i for i in citations if s.ai_ok(i["page"])]
@@ -592,7 +631,13 @@ async def execute(
                 policy = mode_for(m, u, settings(db, u.id), s)
                 if policy == "readonly":
                     need(not plan.operations, "当前账号已切换为只读")
-                card = plan.persist(site, s)
+                if submit:
+                    draft = plan.draft_change(s)
+                    card = plan.card(draft) if draft else None
+                    if draft:
+                        pending = {"draft": draft, "decision": "ask"}
+                else:
+                    card = plan.persist(site, s)
                 result["plan"] = card
                 if card:
                     card["approval"] = plan.approval
@@ -611,29 +656,32 @@ async def execute(
                         if reason:
                             card["reviewReason"] = reason
                         else:
-                            if m.get("runId"):
-                                need(not reviewed(db, u, m["runId"]), "任务已完成，未重复写入", 409)
-                                db.execute(
-                                    "INSERT INTO receipts VALUES(?,?,?,?)",
-                                    (u.id, "ai:" + m["runId"], card["id"], "{}"),
+                            if pending is not None:
+                                pending["decision"] = "page" if use_page else "review"
+                            else:
+                                if m.get("runId"):
+                                    need(not reviewed(db, u, m["runId"]), "任务已完成，未重复写入", 409)
+                                    db.execute(
+                                        "INSERT INTO receipts VALUES(?,?,?,?)",
+                                        (u.id, "ai:" + m["runId"], card["id"], "{}"),
+                                    )
+                                ack = approve(
+                                    site,
+                                    s,
+                                    card["id"],
+                                    True,
+                                    automatic=review,
+                                    using_chat=m.get("chat") if use_page else None,
                                 )
-                            ack = approve(
-                                site,
-                                s,
-                                card["id"],
-                                True,
-                                automatic=review,
-                                using_chat=m.get("chat") if use_page else None,
-                            )
-                            card.update(
-                                status="已执行",
-                                automatic=True,
-                                undoUntil=ack["undoUntil"],
-                                revision=ack["rev"],
-                            )
-                            if use_page:
-                                card["usedPageConsent"] = True
-                            applied = True
+                                card.update(
+                                    status="已执行",
+                                    automatic=True,
+                                    undoUntil=ack["undoUntil"],
+                                    revision=ack["rev"],
+                                )
+                                if use_page:
+                                    card["usedPageConsent"] = True
+                                applied = True
                     elif policy == "page":
                         card["reviewReason"] = (
                             "本页权限已变化，请重新核对"
@@ -643,47 +691,59 @@ async def execute(
             if m.get("agent"):
                 result["agent"] = m["agent"]
             if m.get("remember"):
-                result["chat"] = store_chat(
-                    site,
-                    db,
-                    u,
-                    m.get("chat"),
-                    query or "AI 编辑",
-                    dict(
-                        role="assistant",
-                        text=answer,
-                        sources=refs,
-                        skippedRecords=result.get("skippedRecords", 0),
-                        historyCount=result["historyCount"],
-                        historyCompacted=thread.compacted,
-                        historyRestricted=thread.restricted,
-                        historySources=sorted(
-                            thread.sources.union(
-                                m.get("pages", []),
-                                [m["originPage"]] if m.get("originPage") else [],
-                                (s.dbs[did]["page"] for did in m.get("dbs", []) if did in s.dbs),
-                            )
-                        ),
-                        citations=citations,
-                        plan=result.get("plan"),
-                        activity=activity,
-                        agent=m.get("agent"),
-                        agentVersion=binding["version"] if binding else None,
-                        mode=m.get("mode", "chat"),
-                        readonly=bool(plan and plan.approval == "readonly"),
-                        transientReadOnly=bool(
-                            plan and plan.approval == "readonly" and m.get("transientReadOnly") is True
-                        ),
+                reply = dict(
+                    role="assistant",
+                    text=answer,
+                    sources=refs,
+                    skippedRecords=result.get("skippedRecords", 0),
+                    historyCount=result["historyCount"],
+                    historyCompacted=thread.compacted,
+                    historyRestricted=thread.restricted,
+                    historySources=sorted(
+                        thread.sources.union(
+                            m.get("pages", []),
+                            [m["originPage"]] if m.get("originPage") else [],
+                            (s.dbs[did]["page"] for did in m.get("dbs", []) if did in s.dbs),
+                        )
                     ),
-                    new_id=attempt.chat if attempt else None,
+                    citations=citations,
+                    plan=result.get("plan"),
+                    activity=activity,
+                    agent=m.get("agent"),
+                    agentVersion=binding["version"] if binding else None,
+                    mode=m.get("mode", "chat"),
+                    readonly=bool(plan and plan.approval == "readonly"),
+                    transientReadOnly=bool(
+                        plan and plan.approval == "readonly" and m.get("transientReadOnly") is True
+                    ),
                 )
-                if result.get("plan"):
-                    db.execute(
-                        "INSERT INTO plan_chat VALUES(?,?,?)", (result["plan"]["id"], u.id, result["chat"])
+                if pending is not None:
+                    # Rust attaches the card it actually validated and sealed.
+                    reply.pop("plan", None)
+                    pending["reply"] = reply
+                    pending["attempt"] = {"id": attempt.key, "chat": attempt.chat,
+                                          "summary": attempt.summary(gw=gw, thread=thread, activity=activity, plan=plan)}
+                else:
+                    result["chat"] = store_chat(
+                        site, db, u, m.get("chat"), query or "AI 编辑", reply, new_id=attempt.chat if attempt else None
                     )
-            shared_agents.finish(db, agent_run, "done", result)
-            if attempt:
-                attempt.finish(db, "done", gw=gw, thread=thread, activity=activity, plan=plan)
+                    if result.get("plan"):
+                        db.execute(
+                            "INSERT INTO plan_chat VALUES(?,?,?)", (result["plan"]["id"], u.id, result["chat"])
+                        )
+            if pending is not None:
+                pending["agentRun"] = agent_run
+                pending["approval"] = card["approval"]
+                pending["reviewReason"] = card.get("reviewReason")
+            else:
+                shared_agents.finish(db, agent_run, "done", result)
+                if attempt:
+                    attempt.finish(db, "done", gw=gw, thread=thread, activity=activity, plan=plan)
+        if pending is not None:
+            ack = await asyncio.to_thread(submit, r.headers.get("x-boundless-run"), pending)
+            result["plan"].update(ack["card"])
+            if "chat" in ack:
+                result["chat"] = ack["chat"]
         reported = True
         if applied:
             site.live.broadcast()
@@ -709,6 +769,9 @@ async def endpoint(r):
     check(site, r, True)
     m = await payload(r, 26 << 20)
     cmd = m.get("action")
+    if hasattr(site.live, "submit_plan"):
+        # Only the authenticated Rust listener may resolve an immutable proposal.
+        need(cmd not in ("approve", "discard", "undo", "remove-saved-line"))
     with site.db(True) as db:
         u = who(db, r)
         need(not u.public and not u.sid.startswith("api:"))
@@ -720,8 +783,12 @@ async def endpoint(r):
                 attempt = Attempt.begin(db, u, m, kind) if m.get("remember") else None
                 headers = {HEADER: attempt.chat} if attempt else {}
                 try:
-                    args = content_messages(db, u, site, m, Scope(db, u))
-                    gw = gateway(site, db, u, m, kind, agent_binding=args[-1].agent_binding)
+                    initial_scope = Scope(db, u)
+                    args = content_messages(db, u, site, m, initial_scope)
+                    gw = gateway(
+                        site, db, u, m, kind,
+                        agent_binding=args[-1].agent_binding, run=r.headers.get("x-boundless-run"), attempt=attempt,
+                    )
                     agent_run = None
                     if m.get("agent"):
                         agent_run = shared_agents.record(db, u, m["agent"])
@@ -735,7 +802,17 @@ async def endpoint(r):
                         headers=headers,
                     )
                 return StreamingResponse(
-                    execute(site, r, u, m, gw, *args, attempt=attempt, agent_run=agent_run),
+                    execute(
+                        site,
+                        r,
+                        u,
+                        m,
+                        gw,
+                        *args,
+                        attempt=attempt,
+                        agent_run=agent_run,
+                        initial_access=initial_scope.access,
+                    ),
                     media_type="application/x-ndjson",
                     headers={**headers, "X-Accel-Buffering": "no"},
                 )
@@ -835,7 +912,8 @@ def install(site, paths):
 
     @contextlib.asynccontextmanager
     async def life(app):
-        task = asyncio.create_task(queue(site))
+        await asyncio.to_thread(recover, site)
+        task = asyncio.create_task(queue(site, recovered=True))
         try:
             yield
         finally:

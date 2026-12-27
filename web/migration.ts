@@ -26,7 +26,9 @@ export function resolveLink(source,link){
   if(!name||/^([a-z][a-z\d+.-]*:|\/|\\)/i.test(name))return ''
   try{
     const parts=directory(source).split('/').filter(Boolean)
-    for(const item of decodeURIComponent(name).split('/')){
+    const decoded=name.replace(/(?:%[0-9a-f]{2})+/gi,m=>{try{return decodeURIComponent(m)}catch{return m}})
+    if(!decoded||/^([a-z][a-z\d+.-]*:|\/|\\)/i.test(decoded))return ''
+    for(const item of decoded.split(/[\\/]/)){
       if(!item||item==='.')continue
       if(item==='..'){if(!parts.length)return '';parts.pop()}
       else parts.push(item)
@@ -368,7 +370,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
   let root=newPage(title||'导入的笔记',null,{icon:'📦',blocks:[]})
   doc.home=root.id;doc.pages[root.id]=root
   const all=new Map<string, any>(sources.map(f=>[f.path,f]))
-  const pages=new Map(),byStem=new Map(),dbs=new Map(),attachments=new Map()
+  const pages=new Map(),byStem=new Map(),dbs=new Map(),notionAll=new Map(),attachments=new Map()
   let layout={}
   const assetNames=new Map<string, string>()
   const manifest=sources.find(f=>['boundless-layout.json','inkstone-layout.json'].includes(base(f.path)))
@@ -379,11 +381,12 @@ export async function prepareMigration(sources,title,parse,signal,notify){
       if(data.assets&&typeof data.assets==='object'&&!Array.isArray(data.assets)){
         const manifestDir=directory(manifest.path)
         for(const [k,v] of Object.entries<any>(data.assets)){
-          if(typeof v!=='string'||!/^assets\/[a-z0-9]{10,80}-[^/]+$/i.test(k))continue
+          const nk=k.replaceAll('\\','/').normalize('NFC')
+          if(typeof v!=='string'||!/^assets\/[a-z0-9][a-z0-9_-]{0,119}-[^/]+$/i.test(nk))continue
           const clean=v.normalize('NFC').trim()
-          if(!clean||clean==='.'||clean==='..'||/[/\\\u0000-\u001f]/.test(clean)||clean.length>255)continue
+          if(!clean||clean==='.'||clean==='..'||/[/\\\u0000-\u001f\u007f]/.test(clean)||clean.length>255)continue
           try{
-            const path=filePath(manifestDir?manifestDir+'/'+k:k)
+            const path=filePath(manifestDir?manifestDir+'/'+nk:nk)
             if(all.has(path))assetNames.set(path,clean)
           }catch{}
         }
@@ -429,8 +432,18 @@ export async function prepareMigration(sources,title,parse,signal,notify){
     const viewText=await (await f.read(signal)).text()
     if(viewText===await (await other.read(signal)).text())views.set(f.path,other.path)
   }
+  const resolveTarget=(path,url,map)=>{
+    const direct=resolveLink(path,url)
+    if(direct&&map.has(direct))return direct
+    const trimmed=String(url||'').trim().replace(/^<|>$/g,'')
+    if(trimmed.includes('#')&&!trimmed.startsWith('#')){
+      const literal=resolveLink(path,trimmed.replaceAll('#','%23'))
+      if(literal&&map.has(literal))return literal
+    }
+    return direct
+  }
   const fileFor=(path,url,attach)=>{
-    const src=all.get(resolveLink(path,url))
+    const src=all.get(resolveTarget(path,url,all))
     if(!src||paths.has(src.path)||!src.size)return null
     if(!attach)return src
     if(!attachments.has(src.path)){
@@ -446,7 +459,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
     ensureActive(signal);notify?.(++counter,docs.length,file.path)
     if(views.has(file.path))continue
     const key=stem(file.path),database=/\.(csv|tsv)$/i.test(file.path),name=displayName(base(key))
-    if(database&&dbs.has(key)){pages.set(file.path,byStem.get(key));continue}
+    if(database&&/\.csv$/i.test(file.path)&&!/_all\.csv$/i.test(file.path)&&notionAll.has(key)){pages.set(file.path,notionAll.get(key));continue}
     let text=(await (await file.read(signal)).text()).replace(/^\uFEFF+/,'').replace(/\r\n?/g,'\n')
     const heading=!database&&text.match(/^# (.+)(?:\n|$)/)
     if(heading)text=text.slice(heading[0].length).replace(/^\n/,'')
@@ -466,10 +479,15 @@ export async function prepareMigration(sources,title,parse,signal,notify){
       }
     }
     pages.set(file.path,p)
-    byStem.set(key,p)
     doc.pages[p.id]=p
-    if(database)dbs.set(key,importTable(doc,p,file,text,fileFor,style))
-    else{
+    if(database){
+      if(notionId(file.path)&&/_all\.csv$/i.test(file.path))notionAll.set(key,p)
+      if(!byStem.has(key))byStem.set(key,p)
+      const imported=importTable(doc,p,file,text,fileFor,style)
+      dbs.set(key,dbs.has(key)?null:imported)
+    }else{
+      const existing=byStem.get(key)
+      byStem.set(key,byStem.has(key)&&!existing?.database?null:p)
       // Notion repeats CSV properties at the start of row Markdown. Only
       // remove a complete, verbatim match, leaving the editable properties.
       const meta=table?.metadata.get(p.id)
@@ -513,7 +531,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
       }
       let lastLine=null
       const rewriteMentions=(html: string)=>html.replace(/\[([^\]<]+)\]\(([^)<]+)\)/g,(full,label,link)=>{
-        const target=pages.get(resolveLink(file.path,link.replaceAll('&amp;','&')))
+        const target=pages.get(resolveTarget(file.path,link.replaceAll('&amp;','&'),pages))
         return target?'<a href="#/'+target.id+'" class="mention" data-ref="'+target.id+'">'+label+'</a>':full
       })
       for(const b of blocks){
@@ -550,7 +568,7 @@ export async function prepareMigration(sources,title,parse,signal,notify){
       const match=line.trim().match(/^(!?)\[([^\]]*)\]\((.+)\)$/)
       if(match&&!/^(https?:|mailto:|#)/i.test(match[3])){
         const [,image,caption,link]=match
-        const dest=resolveLink(file.path,link)
+        const dest=resolveTarget(file.path,link,pages)
         const target=pages.get(dest)
         if(target&&target!==p){
           flush()
@@ -659,20 +677,23 @@ export async function prepareMigration(sources,title,parse,signal,notify){
   validateDoc(doc)
   const media=[...attachments.values()]
   return {doc,root,media,unresolved,mediaBytes:media.reduce((n,m)=>n+m.src.size,0),
-    rows:Object.values<any>(doc.pages).filter(p=>p.db).length,tables:dbs.size,notes:notes.length}
+    rows:Object.values<any>(doc.pages).filter(p=>p.db).length,tables:Object.keys(doc.dbs).length,notes:notes.length}
 }
 export async function saveMigration(plan,store,signal,notify){
+  const assets: string[]=[]
   for(let i=0;i<plan.media.length;i++){
     ensureActive(signal)
     const {media,src}=plan.media[i]
     notify?.(i,plan.media.length,media.name,0)
     const blob=await src.read(signal)
+    ensureActive(signal)
     if(blob.size!==src.size)throw Error('文件大小发生变化 '+media.name)
     const data=new File([blob],media.name,{type:media.mime})
     const saved=await store.upload(data,n=>notify?.(i,plan.media.length,media.name,n),signal)
-    media.asset=saved.asset
+    assets.push(saved.asset)
   }
   ensureActive(signal)
+  for(let i=0;i<plan.media.length;i++)plan.media[i].media.asset=assets[i]
   return plan.doc
 }
 

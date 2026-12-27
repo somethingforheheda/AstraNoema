@@ -29,7 +29,10 @@ const MIME = {
 // Share the page's actual state/model modules. Keep the transport out of this
 // CPU/render benchmark; browser-team-v3 measures a real commit and peer update.
 const syncBundle = await build({
-  entryPoints: [path.join(ROOT,'client/sync.ts')], bundle: true, format: 'esm', write: false,
+  entryPoints: [path.join(ROOT,'client/team.ts')], bundle: true, format: 'esm', write: false,
+  // Use the same browser CSS as the table renderer. Team's settings and
+  // sidebar sheets are outside the measured cell editor.
+  loader: { '.css': 'empty' }, external: ['/math.js'],
   plugins: [{name:'shared-public',setup(b) {
     b.onResolve({filter:/^\.\.\/public\//}, ({path}) => ({path:path.slice('../public'.length),external:true}))
   }}],
@@ -80,8 +83,8 @@ function startStaticServer(datasets: any): Promise<any> {
             import * as stateMod from './state.js';
             import * as modelMod from './model.js';
             import * as dbMod from './database.js';
-            import {Sync} from './bench-sync.js';
-            window.__BOUNDLESS__ = { stateMod, modelMod, dbMod, Sync };
+            import {team} from './bench-sync.js';
+            window.__BOUNDLESS__ = { stateMod, modelMod, dbMod, team };
           </script>
           <script type="module" src="./app.js"></script>`,
         )
@@ -118,6 +121,8 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
   page.setDefaultTimeout(60000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
 
   const result: Record<string, any> = {
     scenario: key,
@@ -277,8 +282,18 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
       // There is no server here. Suppress the debounce callback after each edit.
       const qtyCol = column(db, 'c_qty')
       const editTimes = [], editSyncTimes = []
-      const sync = new window.__BOUNDLESS__.Sync()
-      sync.info = { roles: {}, records: {} }
+      // Production deliberately drops calls from a stale session. Use a live
+      // in-memory controller and explicit roles for this browser context.
+      const sync = window.__BOUNDLESS__.team
+      sync.info = {
+        user: { id: 'bench', kind: 'owner' }, public: false, canCreate: true, people: [],
+        roles: Object.fromEntries(Object.keys(S.doc.pages).map(id => [id, 5])),
+        dbRoles: Object.fromEntries(Object.keys(S.doc.dbs).map(id => [id, 5])),
+        records: {}, readOnly: {}, schemaLocked: {}, aiBlocked: {},
+      }
+      S.team = sync
+      sync.setBaseDoc(S.doc)
+      const original = db.order.slice(0, 10).map(id => S.doc.pages[id].props[qtyCol.id])
       for (let i = 0; i < 30; i++) {
         const p = S.doc.pages[db.order[i % 10]]
         const hint = { type:'db', db:db.id, kind:'cell', rows:[p], colId:qtyCol.id, delta:true }
@@ -292,6 +307,11 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
       }
       if (sync.undoStack.length !== editTimes.length || sync.fullCheck || sync.affected.size !== 10)
         throw Error('Unexpected undo history or full-workspace fallback')
+      for (const [i, value] of original.entries()) {
+        const id = db.order[i]
+        if (S.base.pages[id].props[qtyCol.id] !== value || S.doc.pages[id].props[qtyCol.id] !== 120+i)
+          throw Error('Missing cell update or mutated baseline')
+      }
       const serializeMs = rowCount <= 50000 ? measure(() => JSON.stringify(S.doc).length).ms : null
 
       const heapEnd = performance.memory?.usedJSHeapSize || 0
@@ -331,6 +351,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
     result.editP50Ms = percentile(opMetrics.editTimes, 50)
     result.editP95Ms = percentile(opMetrics.editTimes, 95)
     result.editSyncP95Ms = percentile(opMetrics.editSyncTimes, 95)
+    if (errors.length) throw Error(errors[0])
     result.serializeMs = opMetrics.serializeMs
     result.heapEndMB = opMetrics.heapEndMB
     result.heapDeltaMB = +(opMetrics.heapEndMB - result.heapAfterMB).toFixed(2)

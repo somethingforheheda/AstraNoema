@@ -1,22 +1,44 @@
+import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types.js'
+import type {ArchiveSource,DirectoryFileLike,ZipEntry} from './archive.js'
 import {S,title,change,replaceWorkspace,exportAll,flush,pageURL} from './state.js'
-import {workspaceName,clone,workspace,uid,col,createDB,block,newPage,row,types,readOnly,display,dayKey,visibleCols,delimited,setCell,query,trashed,safeURL,pages} from './model.js'
+import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,has,validateDoc,escapeText} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
-import {$,h,div,span,append,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,confirmAction,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
+import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
 import {uniqueName,typeName} from './properties.js'
 import {readZip,writeZip,directoryFiles} from './archive.js'
 import {prepareMigration,saveMigration,exportEntries,parseCSVTable,inferCSVColumnType,parseCSVCellValue,formatSafeCSV} from './migration.js'
+import type {ClassifiedTransferError} from './backup.js'
+import type {TransferBlock} from './transfer-checks.js'
+import {isRecord,isBlob,stopAborted,collectAssetKeys,TransferError} from './backup.js'
+import {DEFAULT_TEXT_MAX,validateBackupPlan,classifyTransferError,preflightArchiveSources,sanitizeImportedDoc,isAssetKey,createValidatedUploadStore,readExportAsset,validateImportFile,readUtf8Text} from './transfer-checks.js'
+export interface MigrationPlan { doc: NotebookDoc; root: Page; media: { src: ArchiveSource; media: MediaRef }[]; unresolved: number; mediaBytes: number; rows: number; tables: number; notes: number }
+export interface ExportContext { db: Database; p?: Page; b?: TransferBlock; v: View; cols: Column[]; rows: Page[]; search?: string }
+export interface MarkdownOptions { doc?: NotebookDoc; archive?: boolean; relativePage?: (ref: Page) => string; media?: (m: MediaRef) => string; database?: (db: Database) => string }
+type TransferPage = Omit<Page, 'db'> & { db?: string | null }
+interface CSVMergeContext { p: Page; b: TransferBlock; db: Database }
+const pathPrefix=(): string=>{const v=(globalThis as {boundlessPath?: unknown}).boundlessPath;return typeof v==='string'?v:''}
+function reportTransferError(err: unknown): ClassifiedTransferError{
+  const info=classifyTransferError(err)
+  if(!info.abort)fail(Error(info.message))
+  return info
+}
+const warningNotes=(warnings: string[]): unknown[]=>warnings.length?[...warnings.slice(0,4).map(m=>note('⚠ '+m)),...(warnings.length>4?[note(L('另有 '+(warnings.length-4)+' 项降级提示。',(warnings.length-4)+' more warnings.'))]:[])]:[]
 
-export function safeFilename(name: any, fallback = 'Untitled'): string {
-  const raw=String(name||'')
+export function safeFilename(name: unknown, fallback = 'Untitled'): string {
+  const safeFb=String(fallback||'Untitled').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g,' ').replace(/\s+/g,' ').replace(/^[.\s]+|[.\s]+$/g,'')||'Untitled'
+  const raw=typeof name==='string'?name:''
   const m=raw.match(/^(.*?)(\.[a-zA-Z0-9]{1,12})$/)
   const stem=m?m[1]:raw,ext=m?m[2]:''
-  const clean=stem.replace(/[\u0000-\u001f/\\:*?"<>|]+/g,' ').replace(/\s+/g,' ').trim().replace(/^\.+|\.+$/g,'')
-  return ((clean||fallback).slice(0,Math.max(1,120-ext.length)))+ext
+  const clean=stem.replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g,' ').replace(/\s+/g,' ').replace(/^[.\s]+|[.\s]+$/g,'')
+  return ((clean||safeFb).slice(0,Math.max(1,120-ext.length)))+ext
 }
-export function parseImportedNote(text: any, filename = ''): { title: string; body: string } {
+export function parseImportedNote(text: unknown, filename = ''): { title: string; body: string } {
+  if(text!=null&&typeof text!=='string')throw new TransferError('corrupt-source',L('笔记内容必须是文本','Note content must be text'))
   const clean=String(text??'').replace(/^\uFEFF/,'')
+  if(clean.includes('\u0000'))throw new TransferError('corrupt-source',L('笔记文件包含二进制控制字符，无法导入','Note contains binary null bytes'))
+  const safeName=typeof filename==='string'?filename.replaceAll('\\','/').split('/').pop()?.replace(/[\u0000-\u001f\u007f]+/g,'').replace(/\.[^.]+$/,'').replace(/^[.\s]+|[.\s]+$/g,'')||'':''
   const head=clean.match(/^# ([^\r\n]+)(?:\r?\n|$)/)
-  const title=head?.[1]?.trim()||filename.replace(/\.[^.]+$/,'')||'Untitled'
+  const title=head?.[1]?.trim()||safeName||'Untitled'
   const body=head?clean.slice(head[0].length).trimStart():clean
   return {title,body}
 }
@@ -52,32 +74,33 @@ function mdTable(rows){
   const line=r=>'| '+r.map(v=>String(v||'').replace(/\|/g,'\\|').replaceAll('\n','<br>')).join(' | ')+' |'
   return [line(rows[0]),line(rows[0].map(()=>'---')),...rows.slice(1).map(line)].join('\n')
 }
-function exportCell(doc: any, p: any, c: any): string {
-  if (c.type === 'check' && p.props[c.id] == null) return ''
+function exportCell(doc: NotebookDoc, p: Page, c: Column): string {
+  if (c.type === 'check' && p.props?.[c.id] == null) return ''
   if (c?.type === 'relation') {
     const ids = p.props?.[c.id]
     return Array.isArray(ids)
-      ? ids.map((id: string) => doc.pages[id]).filter((x: any) => x && !trashed(doc, x)).map((x: any) => x.title || '').join(', ')
+      ? ids.filter((id): id is string => typeof id === 'string').map((id) => doc.pages?.[id]).filter((x): x is Page => Boolean(x && !trashed(doc, x))).map((x) => x.title || '').join(', ')
       : ''
   }
   return display(doc, p, c)
 }
-function matrix(ctx){
-  return [ctx.cols.map(c=>c.name),...ctx.rows.map(p=>ctx.cols.map(c=>exportCell(S.doc,p,c)))]
+function matrix(ctx: ExportContext): string[][]{
+  return [ctx.cols.map(c=>c.name),...ctx.rows.map(p=>ctx.cols.map(c=>exportCell(S.doc!,p,c)))]
 }
-function liveContext(ctx){
+function liveContext(ctx: ExportContext): ExportContext{
   const db=S.doc?.dbs?.[ctx?.db?.id]||ctx?.db
   const p=ctx?.p?.id?S.doc?.pages?.[ctx.p.id]||ctx.p:ctx?.p
-  const b=p?.blocks?.find((x: any)=>x.id===ctx?.b?.id)||ctx?.b
-  const v=b?.views?.find((x: any)=>x.id===ctx?.v?.id)||ctx?.v||b?.views?.[0]
+  const b=(p?.blocks?.find(x=>x.id===ctx?.b?.id) as TransferBlock|undefined)||ctx?.b
+  const v=b?.views?.find(x=>x.id===ctx?.v?.id)||ctx?.v||b?.views?.[0]
   if(!db||!v||S.doc?.dbs?.[db.id]!==db)return ctx
   return {...ctx,db,p,b,v,cols:visibleCols(db,v),rows:query(S.doc,db,v,ctx?.search||'')}
 }
-function contextFor(b){
-  const db=S.doc.dbs[b.db],v=b.views[0]
-  return {db,v,b,cols:visibleCols(db,v),rows:query(S.doc,db,v)}
+function contextFor(b: TransferBlock): ExportContext|null{
+  if(!S.doc||!b.db)return null
+  const db=S.doc.dbs[b.db],v=b.views?.[0]
+  return db&&v?{db,v,b,cols:visibleCols(db,v),rows:query(S.doc,db,v)}:null
 }
-export function toMarkdown(p,options: any = {}){
+export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): string{
   const out=['# '+title(p)]
   if(!options.archive)out.push('')
   const doc=options.doc||S.doc
@@ -103,14 +126,17 @@ export function toMarkdown(p,options: any = {}){
       case 'bookmark':raw=b.url?'['+(b.name||b.url)+']('+b.url+')':(b.name||'');break
       case 'image':case 'video':case 'audio':case 'file':{
         const m=b.media
-        if(m)raw=(b.type==='image'?'!':'')+'['+(b.caption||m.name)+']('+(options.media?options.media(m):m.url||(S.store.private?location.origin+(globalThis.boundlessPath||'')+'/api/assets/'+m.asset:'attachment:'+m.asset))+')'
+        if(m){
+          const href=options.media?options.media(m):m.url||(m.asset?(S.store?.private?location.origin+pathPrefix()+'/api/assets/'+m.asset:'attachment:'+m.asset):'')
+          if(href)raw=(b.type==='image'?'!':'')+'['+(b.caption||m.name||b.type)+']('+href+')'
+        }
         break
       }
       case 'database':{
         const db=doc.dbs[b.db]
         if(!db||db.trash||trashed(doc,doc.pages[db.page]))break
         if(options.database){const href=options.database(db);raw=href?'['+(db.title||'Database')+']('+href+')':''}
-        else{const ctx=S.context(b.id)||contextFor(b);raw='## '+ctx.db.title+'\n\n'+mdTable(matrix(ctx))}
+        else{const ctx=S.context?.(b.id)||contextFor(b as TransferBlock);if(ctx)raw='## '+ctx.db.title+'\n\n'+mdTable(matrix(ctx))}
         break
       }
       case 'table':raw=mdTable(b.cells.map(r=>r.map(v=>md(v,options))));break
@@ -149,20 +175,20 @@ function htmlTable(rows, rawHTML = false){
   const body='<tbody>'+rows.slice(1).map(r=>'<tr>'+r.map(v=>'<td>'+fmt(v)+'</td>').join('')+'</tr>').join('')+'</tbody>'
   return '<table>'+head+body+'</table>'
 }
-function mediaHref(m: any){
+function mediaHref(m?: MediaRef|null): string{
   if(!m)return ''
   if(m.url)return safeURL(m.url)||m.url
-  if(m.asset&&S.store?.private)return location.origin+(globalThis.boundlessPath||'')+'/api/assets/'+m.asset
+  if(m.asset&&isAssetKey(m.asset)&&S.store?.private)return location.origin+pathPrefix()+'/api/assets/'+m.asset
   return ''
 }
-function pageHTMLSection(p: any, headingTag = 'h1', subIds: Set<string> = new Set()){
+function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new Set()): string{
   const parts=['<'+headingTag+'>'+(p.icon?escHTML(p.icon)+' ':'')+escHTML(title(p))+'</'+headingTag+'>']
   if(p.db&&S.doc.dbs[p.db]){
     const props=(S.doc.dbs[p.db].columns||[]).slice(1)
       .map(c=>'<li><strong>'+escHTML(c.name)+'</strong>: '+escHTML(display(S.doc,p,c))+'</li>').join('')
     if(props)parts.push('<ul class="props">'+props+'</ul>')
   }
-  const renderBlocks=(blocks: any[])=>{
+  const renderBlocks=(blocks: TransferBlock[]): string=>{
     const out: string[]=[]
     let numIdx=0
     for(const b of blocks){
@@ -217,8 +243,8 @@ function pageHTMLSection(p: any, headingTag = 'h1', subIds: Set<string> = new Se
     }
     return out.join('\n')
   }
-  const allBlocks=p.blocks||[]
-  let run: any[]=[]
+  const allBlocks=(p.blocks||[]) as TransferBlock[]
+  let run: TransferBlock[]=[]
   const flushRun=()=>{
     if(!run.length)return
     const rendered=renderBlocks(run)
@@ -229,21 +255,21 @@ function pageHTMLSection(p: any, headingTag = 'h1', subIds: Set<string> = new Se
     const b=allBlocks[i]
     if(b.columns){
       flushRun()
-      const groupId=b.columns,group=[b]
+      const groupId=b.columns,group: TransferBlock[]=[b]
       while(allBlocks[i+1]?.columns===groupId)group.push(allBlocks[++i])
-      const count=Math.max(2,Math.min(3,Math.max(...group.map((x: any)=>x.side||0))+1))
-      const cols=Array.from({length:count},(_,side)=>'<div class="col">'+renderBlocks(group.filter((x: any)=>(x.side||0)===side))+'</div>').join('')
+      const count=Math.max(2,Math.min(3,Math.max(...group.map(x=>x.side||0))+1))
+      const cols=Array.from({length:count},(_,side)=>'<div class="col">'+renderBlocks(group.filter(x=>(x.side||0)===side))+'</div>').join('')
       parts.push('<div class="columns columns-'+count+'">'+cols+'</div>')
     }else run.push(b)
   }
   flushRun()
   return parts.join('\n')
 }
-export function toHTML(p: any, includeSubpages = false){
+export function toHTML(p: Page, includeSubpages = false): string{
   const subs=includeSubpages?collectSubpages(p):[]
-  const subIds=new Set<string>(subs.map((x: any)=>x.id))
+  const subIds=new Set<string>(subs.map(x=>x.id))
   const sections=['<article>'+pageHTMLSection(p,'h1',subIds)+'</article>',
-    ...subs.map((sub: any)=>'<section id="sub-'+escHTML(sub.id)+'" class="subpage">'+pageHTMLSection(sub,'h2',subIds)+'</section>')]
+    ...subs.map(sub=>'<section id="sub-'+escHTML(sub.id)+'" class="subpage">'+pageHTMLSection(sub,'h2',subIds)+'</section>')]
   const css=':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}'
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escHTML(title(p))+'</title><style>'+css+'</style></head><body>'+sections.join('\n')+'</body></html>'
 }
@@ -313,7 +339,7 @@ function exportMenu(p){
     }else if(fmt==='zip'){
       void exportReadable()
     }else if(fmt==='ink'){
-      void exportAll().catch(fail)
+      void exportAll().catch(reportTransferError)
     }
   }
   modal([
@@ -322,15 +348,16 @@ function exportMenu(p){
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn('download',L('导出','Export'),runExport,'btn primary')),
   ],{width:480})
 }
-async function importBackup(file){
+async function importBackup(file: unknown): Promise<void>{
   try{
     const store=S.store,team=S.team,actor=team?.info.user.id,workspaceId=team?.info.workspace?.id
     const changed=()=>Error(L('工作区或内容已更改，请重新选择备份。','The workspace or its contents changed. Select the backup again.'))
     const current=()=>{
-      if(S.store!==store||S.team!==team||team?.ended||actor!==team?.info.user.id||workspaceId!==team?.info.workspace?.id)throw changed()
+      if(S.store!==store||S.team!==team||team?.ended||team?.paused||actor!==team?.info.user.id||workspaceId!==team?.info.workspace?.id)throw changed()
       if(team&&(team.public||!team.info.canCreate))throw Error('需要成员权限才能导入工作区')
     }
     current()
+    const validFile=validateImportFile(file,'ink')
     await flush()
     current()
     const original=S.doc,rev=S.rev,serial=S.editSerial
@@ -339,17 +366,25 @@ async function importBackup(file){
       current()
       if(hasFiles&&team&&!team.info.upload)throw Error('此页面未开放附件上传')
       if(!team&&(original!==S.doc||rev!==S.rev||serial!==S.editSerial))throw changed()
-      if(S.status!=='saved'||S.disconnected||S.uploads>(transferring?1:0))
+      if(S.status!=='saved'||S.disconnected||(S.uploads||0)>(transferring?1:0))
         throw Error(L('请等待当前修改和附件保存完毕。','Wait for pending changes and uploads to finish.'))
     }
     check()
-    const plan=await store.prepareBackup(file)
+    const plan=validateBackupPlan(await store.prepareBackup(validFile,undefined,L))
     hasFiles=!!plan.files.length
     check()
     if($('#dialog .modal'))return
+    const sanitized=sanitizeImportedDoc(plan.doc,{mode:'backup',inPlace:true,availableAssets:new Set(plan.files.map(e=>e.key))})
+    plan.doc=sanitized.doc
+    if(plan.files.length&&(sanitized.stats.missingAttachments||sanitized.stats.invalidCovers||sanitized.stats.invalidFileEntries)){
+      const live=collectAssetKeys(plan.doc)
+      plan.files=plan.files.filter(e=>live.has(e.key))
+      plan.mediaBytes=plan.files.reduce((n,e)=>n+e.file.size,0)
+      hasFiles=!!plan.files.length
+    }
     const copy=team?.prepareImportCopy(plan.doc)
     if(copy)plan.doc=copy.doc
-    const docs=Object.values<any>(plan.doc.pages)
+    const docs=Object.values(plan.doc.pages)
     const records=docs.filter(p=>p.db).length,count=docs.length-records,tables=Object.keys(plan.doc.dbs).length
     const amount=sizeText(plan.mediaBytes)
     const summary=L(count+' 个页面、'+tables+' 个数据库、'+records+' 条记录、'+plan.files.length+' 个附件（'+amount+'）',
@@ -357,15 +392,23 @@ async function importBackup(file){
     const heading=team?'将备份导入个人空间？':L('用备份替换此工作区？','Replace this workspace?')
     const restore=async()=>{
       check()
-      const write=async(signal,update)=>{
+      const write=async(signal: AbortSignal,update: (i: number,total: number,name: string,ratio?: number)=>void): Promise<NotebookDoc>=>{
         const guard=()=>check(true)
+        const checkRev=async()=>{
+          const cur: unknown=await store.revision(signal)
+          if(typeof cur!=='number'||!Number.isSafeInteger(cur))throw new TransferError('invalid-response',L('工作区版本号响应无效','Invalid revision response'))
+          if(cur!==rev)throw changed()
+        }
         guard()
         // A second tab can save while the preview or upload dialog is open.
-        if(!team&&await store.revision(signal)!==rev)throw changed()
-        const doc=await store.saveBackup(plan,update,signal,guard)
-        if(!team&&plan.files.length&&await store.revision(signal)!==rev)throw changed()
-        if(signal.aborted)throw new DOMException('已取消','AbortError')
-        return doc
+        if(!team)await checkRev()
+        const savedDoc: unknown=await store.saveBackup(plan,update,signal,guard)
+        if(!isRecord(savedDoc))throw new TransferError('invalid-response',L('保存备份返回数据无效','Invalid backup save response'))
+        validateDoc(savedDoc)
+        if(plan.files.length)for(const k of collectAssetKeys(savedDoc))if(!isAssetKey(k))throw new TransferError('invalid-response',L('附件上传后返回了无效的附件 ID','Invalid attachment ID after upload'))
+        if(!team&&plan.files.length)await checkRev()
+        stopAborted(signal)
+        return savedDoc as NotebookDoc
       }
       const doc=await transferTask(L('正在导入备份','Importing backup'),write)
       check()
@@ -373,26 +416,30 @@ async function importBackup(file){
       replaceWorkspace(doc,L('导入备份','Imported backup'))
       const restored=S.doc
       await flush()
-      if(S.store!==store||restored===original||S.doc!==restored||S.status!=='saved'||S.rev<=rev)
+      if(!restored||S.store!==store||restored===original||S.doc!==restored||S.status!=='saved'||S.rev<=rev)
         throw Error(L('未确认备份已保存，请检查同步状态。','Could not confirm the restore. Check the save status.'))
-      const target=restored.pages[doc.home]||pages(restored,false)[0]
+      const target=(doc.home?restored.pages[doc.home]:undefined)||pages(restored,false)[0]
       if(target)S.navigate(target)
+      if(sanitized.warnings.length)toast(L('备份已导入（已自动清理 '+sanitized.warnings.length+' 项异常引用）','Backup imported with '+sanitized.warnings.length+' warnings.'))
     }
     const submit=btn(null,team?'导入副本':L('替换','Replace'),()=>{
       if($('#dialog .modal')!==dialog||submit.disabled)return
       submit.disabled=true
       closeModal()
-      void restore().catch(fail)
+      void restore().catch(reportTransferError)
     },team?'btn primary':'btn danger-fill')
     const dialog=modal([modalHead(heading),div('modal-body stack',div('',summary),
+      ...warningNotes(sanitized.warnings),
       note(team?'原有笔记保持不变。人员和共享权限需在导入后重新指定。':
         L('当前内容会保留在工作区历史版本中。也可以先下载一份备份。','The current workspace is kept in version history. You may also download it first.')),
       plan.files.length?note(L('确认后开始写入附件。中途取消会保留已写入的附件。','Files are written after confirmation. Cancelling keeps files already saved.')):null,
-      !team?btn('download',L('下载当前备份','Download current backup'),()=>exportAll().catch(fail),'btn border'):null),
+      !team?btn('download',L('下载当前备份','Download current backup'),()=>exportAll().catch(reportTransferError),'btn border'):null),
       div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),submit)],{width:430,title:heading,focus:false})
-  }catch(e){fail(e)}
+  }catch(e){reportTransferError(e)}
 }
-export function parseCSV(text,file){
+export function parseCSV(text: unknown,file?: {name?: string}|null): {top: string[];rows: string[][]}{
+  if(typeof text!=='string')throw new TransferError('corrupt-source',L('CSV 内容必须是文本','CSV content must be text'))
+  if(text.includes('\u0000'))throw new TransferError('corrupt-source',L('CSV 文件包含二进制控制字符，无法导入','CSV contains binary null bytes'))
   const parsed=parseCSVTable(text,file?.name||'',L('列 ','Column '),L('表格为空','Empty table'))
   return {top:parsed.top,rows:parsed.rows.filter(r=>r.some(v=>String(v||'').trim()))}
 }
@@ -417,17 +464,17 @@ function csvWritable(db,c){
   return !!c&&!readOnly.includes(c.type)&&!['relation','file'].includes(c.type)&&
     !S.team?.info.readOnly[db.id]?.includes(c.id)
 }
-function csvTarget(ctx?: any){
+function csvTarget(ctx?: CSVMergeContext|null): ()=>boolean{
   const {team,store,pageId,peekId,doc}=S,user=team?.info.user.id,workspace=team?.info.workspace?.id
-  const source=ctx&&doc.pages[ctx.db.page]
+  const source=ctx&&doc?.pages[ctx.db.page]
   return ()=>{
     if(S.team!==team||S.store!==store||S.doc!==doc||team?.ended||team?.paused||team?.public||
       team?.info.user.id!==user||team?.info.workspace?.id!==workspace)return false
     if(!ctx)return !team||team.info.canCreate
-    return S.pageId===pageId&&S.peekId===peekId&&source===doc.pages[ctx.db.page]&&canMergeCSV(ctx)
+    return S.pageId===pageId&&S.peekId===peekId&&source===doc?.pages[ctx.db.page]&&canMergeCSV(ctx)
   }
 }
-function csvDialog(file: any, text: any, ctx: any, current: ()=>boolean){
+function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|null|undefined, current: ()=>boolean){
   const stale=()=>toast(L('工作区、目标数据库或权限已变化，请重新导入。','The workspace, database or permissions changed. Reopen the import.'))
   if(!current())return stale()
   const {top,rows}=parseCSV(text,file)
@@ -509,18 +556,21 @@ function csvDialog(file: any, text: any, ctx: any, current: ()=>boolean){
     div('modal-body stack',note(L('第一行用作列名。检查列类型后导入。','First row is used for headers. Check each type before importing.')),controls),
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,L('导入','Import'),run,'btn primary'))],{width:540})
 }
-async function chooseCSV(ctx?: any){
+async function chooseCSV(ctx?: CSVMergeContext|null){
   const current=csvTarget(ctx)
   if(!current())return toast(L('当前没有导入权限','Import is not available'))
   const [file]=await pickFiles('.csv,.tsv')
   if(!file)return
-  try{csvDialog(file,await file.text(),ctx,current)}catch(e){fail(e)}
+  try{
+    const maxBytes=Number(S.store?.config?.maxDocument)||DEFAULT_TEXT_MAX
+    csvDialog(file,await readUtf8Text(validateImportFile(file,'csv',{maxBytes}),file.name,maxBytes),ctx,current)
+  }catch(e){reportTransferError(e)}
 }
 // File reads and native pickers can outlive the selected workspace.
 function importTarget(){
   const team=S.team,store=S.store,actor=team?.info.user.id,workspace=team?.info.workspace?.id
   const check=()=>{
-    if(store!==S.store||team!==S.team||team?.ended||team?.info.user.id!==actor||team?.info.workspace?.id!==workspace)
+    if(store!==S.store||team!==S.team||team?.ended||team?.paused||team?.info.user.id!==actor||team?.info.workspace?.id!==workspace)
       throw new DOMException('已取消','AbortError')
     if(team?.public)throw Error(L('当前账号没有新建页面权限','You do not have permission to create pages'))
     if(S.team&&!S.team.canNew(null))throw new DOMException('已取消','AbortError')
@@ -528,17 +578,26 @@ function importTarget(){
   check()
   return check
 }
-async function filesToNotes(files){
+async function filesToNotes(files: readonly File[]){
   const check=importTarget()
-  const notes=await Promise.all(files.map(async file=>{
-    const parsed=parseImportedNote(await file.text(),file.name)
-    const p=newPage(parsed.title,null,{full:!!pref.defaultFull,small:!!pref.defaultSmall})
+  if(!Array.isArray(files)||!files.length)return
+  const maxDoc=Number(S.store?.config?.maxDocument)||0,maxSingle=maxDoc||DEFAULT_TEXT_MAX
+  let totalBytes=0
+  const validated=files.map(file=>{
+    const v=validateImportFile(file,'md',{maxBytes:maxSingle})
+    if(maxDoc&&(totalBytes+=v.size)>maxDoc)throw new TransferError('limit',L('所选文件总大小超过工作区容量限制','Selected files exceed workspace size limit'))
+    return v
+  })
+  const notes=await Promise.all(validated.map(async file=>{
+    const parsed=parseImportedNote(await readUtf8Text(file,file.name||'',maxSingle),file.name||'')
+    const p=newPage(parsed.title,null,{full:!!pref.defaultFull,small:!!pref.defaultSmall}) as Page
     p.blocks=parseMarkdown(parsed.body)
     if(!p.blocks.length)p.blocks=[block()]
     return p
   }))
   if(!notes.length)return
   check()
+  if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
   change(L('导入笔记','Import notes'),()=>{
     for(const p of notes)S.doc.pages[p.id]=p
     if(!S.doc.home)S.doc.home=notes[0].id
@@ -559,68 +618,90 @@ async function transferTask(caption,run){
     current.textContent=name
   }
   S.uploads=(S.uploads||0)+1
-  window.addEventListener('bl:end',abort)
+  if(typeof window!=='undefined')window.addEventListener('bl:end',abort)
   try{
     const result=await run(controller.signal,update)
-    if(controller.signal.aborted)throw new DOMException('已取消','AbortError')
+    stopAborted(controller.signal)
     return result
-  }
+  }catch(err){stopAborted(controller.signal);throw err}
   finally{
     active=false
-    window.removeEventListener('bl:end',abort)
-    S.uploads--
+    if(typeof window!=='undefined')window.removeEventListener('bl:end',abort)
+    S.uploads=Math.max(0,(S.uploads||1)-1)
     if($('#dialog .modal')===dlg)closeModal()
   }
 }
 async function exportReadable(){
   try{
-    const doc=clone(S.doc)
-    const entries=exportEntries(doc,pages(doc),toMarkdown,display,delimited,(id,signal)=>S.store.blob(id,signal))
+    const doc=clone(S.doc) as NotebookDoc
+    const entries=exportEntries(doc,pages(doc),toMarkdown,display,delimited,(id: string,signal?: AbortSignal)=>readExportAsset(S.store,id,signal)) as ZipEntry[]
     if(!entries.length)return toast(L('没有可导出的页面','No pages to export'))
     const zip=await transferTask(L('正在打包 Markdown 和附件','Exporting Markdown & attachments'),
       (signal,update)=>writeZip(entries,update,signal))
     download(zip,safeFilename(workspaceName(doc)+'-'+new Date().toISOString().slice(0,10)+'.zip','workspace.zip'))
     toast(L('已打包 ','Packed ')+entries.length+L(' 个文件',' files'))
-  }catch(e){fail(e)}
+  }catch(e){reportTransferError(e)}
 }
-async function importExported(folder: any = false, presetFiles: any = null){
+async function importExported(folder = false, presetFiles: File[] | null = null){
   closeModal()
   try{
     const check=importTarget()
-    const chosen=presetFiles||await pickFiles(folder?'':'.zip',folder,folder)
-    if(!chosen.length)return
+    const chosen: File[]=presetFiles??await pickFiles(folder?'':'.zip',folder,folder)
+    if(!Array.isArray(chosen)||!chosen.length)return
     check()
-    const label=folder?(chosen[0] as any).webkitRelativePath.split('/')[0]:chosen[0].name.replace(/\.zip$/i,'')
-    const plan=await transferTask(L('正在读取笔记和表格','Reading notes and tables'),async(signal,update)=>{
-      const src=folder?directoryFiles(chosen):await readZip(chosen[0])
-      return prepareMigration(src,label,parseMarkdown,signal,(i,total,name)=>update(i-1,total,name,1))
+    if(!folder)validateImportFile(chosen[0],'zip')
+    else if(!chosen.every(f=>isBlob(f)))throw new TransferError('corrupt-source',L('文件夹包含无效文件项','Folder contains an invalid file'))
+    const rawLabel=folder?String((chosen[0] as DirectoryFileLike).webkitRelativePath||chosen[0].name||'').split('/')[0]:String(chosen[0].name||'').replace(/\.zip$/i,'')
+    const label=safeFilename(rawLabel,L('导入的笔记','Imported notes'))
+    const {plan,warnings}=await transferTask(L('正在读取笔记和表格','Reading notes and tables'),async(signal: AbortSignal,update: (i: number,total: number,name: string,ratio?: number)=>void)=>{
+      const rawSrc=folder?directoryFiles(chosen as DirectoryFileLike[]):await readZip(chosen[0],signal)
+      const pre=await preflightArchiveSources(rawSrc,signal)
+      const p=await prepareMigration(pre.sources,label,parseMarkdown,signal,(i: number,total: number,name: string)=>update(i-1,total,name,1)) as MigrationPlan
+      const san=sanitizeImportedDoc(p.doc,{mode:'migration',pendingMedia:new Set<object>(p.media.map(m=>m.media)),inPlace:true})
+      return {plan:p,warnings:[...pre.warnings,...san.warnings]}
     })
     check()
     const name=input(plan.root.title,L('导入页面名称','Import page title'))
-    const max=S.store.config.maxDocument
+    const max=S.store?.config?.maxDocument
     if(max&&new Blob([JSON.stringify(S.doc),JSON.stringify(plan.doc)]).size>max-1024){
-      throw Error(L('文字和表格超过当前工作区容量，请拆成几次导入或调整元数据上限。','The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection.'))
+      throw new TransferError('limit',L('文字和表格超过当前工作区容量，请拆成几次导入或调整元数据上限。','The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection.'))
     }
     const save=async()=>{
       if($('#dialog .modal')!==dialog)return
       closeModal()
       try{
         check()
+        if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
         plan.root.title=name.value.trim()||plan.root.title
-        if(plan.media.length)await transferTask(L('导入引用的附件','Importing referenced files'),
-          (signal,update)=>saveMigration(plan,S.store,signal,update))
+        if(plan.media.length){
+          if(S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
+          const baseStore=S.store
+          if(!baseStore||typeof baseStore.upload!=='function')throw new TransferError('unknown',L('当前存储未提供附件上传能力','Storage does not support uploads'))
+          const uploadStore=createValidatedUploadStore({
+            upload:(file,progress,signal)=>{
+              check()
+              if(S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
+              if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
+              return baseStore.upload(file,progress,signal)
+            }
+          })
+          await transferTask(L('导入引用的附件','Importing referenced files'),
+            (signal,update)=>saveMigration(plan,uploadStore,signal,update))
+          for(const m of plan.media)if(!isAssetKey(m.media.asset))throw new TransferError('invalid-response',L('附件上传未返回有效的附件 ID，已取消写入','Upload missing valid asset ID'))
+        }
         check()
-        if(S.status==='conflict')throw Error(L('请先处理保存冲突','Resolve save conflicts first'))
+        if(plan.media.length&&S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
+        if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
         change(L('导入工作区','Import pages'),()=>{
-          Object.assign(S.doc.pages,plan.doc.pages);Object.assign(S.doc.dbs,plan.doc.dbs)
-          if(!S.doc.home)S.doc.home=plan.root.id
+          Object.assign(S.doc!.pages,plan.doc.pages);Object.assign(S.doc!.dbs,plan.doc.dbs)
+          if(!S.doc!.home)S.doc!.home=plan.root.id
         },false,null)
         S.navigate(plan.root);await flush()
         check()
         if(S.status!=='saved'||!S.base?.pages[plan.root.id])
           throw Error(L('尚未确认导入，请检查同步状态','Import not confirmed. Check your sync status.'))
-        toast(L('已添加到新页面，可撤销本次导入','Added as a new page. You can undo this import.'))
-      }catch(e){fail(e)}
+        toast(warnings.length?L('已添加到新页面（含 '+warnings.length+' 项降级提示，可撤销本次导入）','Added with '+warnings.length+' warnings.'):L('已添加到新页面，可撤销本次导入','Added as a new page. You can undo this import.'))
+      }catch(e){reportTransferError(e)}
     }
     const rows=[[L('Markdown 文件','Markdown files'),plan.notes],[L('数据库','Databases'),plan.tables],
       [L('记录','Records'),plan.rows],[L('引用的附件','Referenced files'),plan.media.length+' · '+sizeText(plan.mediaBytes)]]
@@ -630,22 +711,24 @@ async function importExported(folder: any = false, presetFiles: any = null){
       plan.root.columnLayout?note(L('已读取分栏布局、页面图标和数据库视图。','Column layout, icons and database views loaded.')):
         plan.notes>1?note(L('按目录还原页面层级。普通 Markdown 导出不包含原始封面、分栏和视图设置。','Folders restore the page hierarchy. Plain Markdown omits cover, column and view settings.')):null,
       plan.unresolved?note(plan.unresolved+L(' 个本地链接找不到文件，将保留原文。',' unresolved local links will remain as text.')):null,
-      line(),note(S.store.private?L('点击「导入」后，页面和引用的文件会保存到私有服务器。','Import saves the pages and referenced files on your private server.'):
+      ...warningNotes(warnings),
+      line(),note(S.store?.private?L('点击「导入」后，页面和引用的文件会保存到私有服务器。','Import saves the pages and referenced files on your private server.'):
         L('页面和引用的文件会保存在当前浏览器中。','Pages and referenced files will be saved in this browser.'))),
       div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,L('导入','Import'),save,'btn primary'))],{width:460,focus:name})
-  }catch(e){fail(e)}
+  }catch(e){reportTransferError(e)}
 }
-async function handleDroppedFiles(fileList: any){
-  const files: File[] = Array.from(fileList||[])
+async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefined){
+  if(!fileList||(typeof (fileList as {length?: unknown}).length!=='number'&&typeof (fileList as Iterable<File>)[Symbol.iterator]!=='function'))return
+  const files=Array.from(fileList).filter((f): f is File=>isBlob(f)&&typeof (f as {name?: unknown}).name==='string')
   if(!files.length)return
   const zip=files.find(f=>/\.zip$/i.test(f.name))
   if(zip){await importExported(false,[zip]);return}
   const ink=files.find(f=>/\.ink$/i.test(f.name))
   if(ink){closeModal();await importBackup(ink);return}
   const csv=files.find(f=>/\.(csv|tsv)$/i.test(f.name))
-  if(csv){closeModal();const current=csvTarget();try{csvDialog(csv,await csv.text(),null,current)}catch(e){fail(e)};return}
+  if(csv){closeModal();const current=csvTarget();try{const maxBytes=Number(S.store?.config?.maxDocument)||DEFAULT_TEXT_MAX;csvDialog(csv,await readUtf8Text(validateImportFile(csv,'csv',{maxBytes}),csv.name,maxBytes),null,current)}catch(e){reportTransferError(e)};return}
   const docs=files.filter(f=>/\.(md|markdown|txt)$/i.test(f.name))
-  if(docs.length){closeModal();try{await filesToNotes(docs)}catch(e){fail(e)};return}
+  if(docs.length){closeModal();try{await filesToNotes(docs)}catch(e){reportTransferError(e)};return}
   toast(L('暂不支持该文件格式，请拖入 .md、.csv、.zip 或 .ink 文件','Unsupported file type. Drop .md, .csv, .zip or .ink files.'))
 }
 function importMenu(){
@@ -676,8 +759,8 @@ function importMenu(){
     note(S.team?'将备份导入为个人副本，确认后开始写入。':L('恢复备份会替换整个工作区，导入前会再次确认。','Restore replaces the workspace after confirmation.')))],{width:440})
 }
 async function importKind(kind: string){
-  const choose=async(type: string, many: boolean, fn: any)=>{
-    try{const files=await pickFiles(type,many);if(files.length)await fn(files)}catch(e){fail(e)}
+  const choose=async(type: string, many: boolean, fn: (files: File[])=>Promise<void>|void)=>{
+    try{const files=await pickFiles(type,many);if(files.length)await fn(files)}catch(e){reportTransferError(e)}
   }
   if(kind==='zip')return importExported(false)
   if(kind==='folder')return importExported(true)

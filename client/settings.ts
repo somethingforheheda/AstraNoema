@@ -476,8 +476,8 @@ function generalPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
   })
   const initialName = nameInput.value
   const syncWorkspaceMeta = async (updated?: { name?: string; icon?: string }) => {
-    const me = await send<Data>('me')
-    if (t.ended || S.team !== t) return
+    const me = await t.currentIdentity('workspace')
+    if (!me || t.ended || S.team !== t) return
     // Other settings may have changed while this metadata read was in flight.
     if (me.workspace) t.info.workspace = me.workspace
     if (me.workspaces) t.info.workspaces = me.workspaces
@@ -1023,8 +1023,8 @@ export function createWorkspaceDialog() {
       if (owner !== S.team || owner.ended) return
       if (dialogClosed || !dlg?.isConnected) {
         toast(L('已创建工作空间，可在侧边栏切换', 'Workspace created. Switch from the sidebar.'))
-        void send<Data>('me').then(me => {
-          if (owner === S.team && !owner.ended && me.workspaces) owner.info.workspaces = me.workspaces
+        void owner.currentIdentity('workspace').then((me?: {workspaces?: WorkspaceSummary[]}) => {
+          if (owner === S.team && !owner.ended && me?.workspaces) owner.info.workspaces = me.workspaces
         }).catch(() => {})
         return
       }

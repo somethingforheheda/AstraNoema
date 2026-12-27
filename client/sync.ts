@@ -1,7 +1,11 @@
 import * as Y from 'yjs'
 import { WorkspaceSearch } from './search'
+import {
+  accessKeys as syncInfoFields, decodeSnapshot, identity, mergeAccess,
+  type Changes, type Commit, type Cursor, type FullSnapshot, type Identity,
+} from './sync-contract'
 import { softUndo } from './changes'
-import { S, editing, continuedInput, historySelection } from '../public/state.js'
+import { S, editing, continuedInput, historySelection, resetPageView } from '../public/state.js'
 import { NotebookStore, workspaceDelta, mergeChanges } from '../public/storage.js'
 import { validateDoc, clone, same, uid, types, invalidateDB, blockSubtreeEnd } from '../public/model.js'
 import { applyUploads } from '../public/uploads.js'
@@ -14,6 +18,8 @@ import {
   config,
   base,
   isPublicPath,
+  workspaceBase,
+  Issue,
   type State,
   type Data,
   type Snapshot,
@@ -36,9 +42,6 @@ function shallowDoc(doc: Data) {
 }
 
 const kinds = ['pages', 'dbs'] as const
-const syncInfoFields = [
-  'roles', 'areas', 'owners', 'dbRoles', 'rules', 'schemaLocked', 'readOnly', 'records', 'aiBlocked',
-] as const
 const deltaFields = new Set<string>(['doc', 'versions', 'full', 'rev', 'access', ...syncInfoFields])
 type TypingMarks = { before: Data; after: Data; session?: number }
 type Pack = { a: Data; b: Data; host?: string; group: string; time: number; ids?: string[]; marks?: TypingMarks }
@@ -250,8 +253,8 @@ export class Sync {
   private redoStack: Pack[] = []
   nextMeeting?: string
   private dirty = false
-  private pending?: { body: Data; serial: number; acknowledged?: boolean }
-  private conflictQueue: { k: string; id: string; values: ConflictChoices }[] = []
+  private pending?: { body: Commit; serial: number; acknowledged?: boolean }
+  private conflictQueue: { k: (typeof kinds)[number]; id: string; values: ConflictChoices }[] = []
   private paused = false
   private busy?: Promise<void>
   private extra = false
@@ -415,10 +418,42 @@ export class Sync {
     return ok
   }
   role(p?: Page) {
-    return p ? (this.info.roles[p.id] ?? (this.public ? 0 : 5)) : 0
+    if (!p || this.ended || S.team !== this || !Object.hasOwn(S.doc.pages, p.id)) return 0
+    // A revoked item is removed from both the roles and version maps. Only
+    // a live local addition with no confirmed baseline can inherit ownership.
+    return this.info.roles[p.id] ?? (this.public || Object.hasOwn(this.versions.pages, p.id) ||
+      Object.hasOwn(S.base.pages, p.id) ? 0 : 5)
   }
   canEdit(p: Page) {
     return this.role(p) >= (p.db || this.info.records[p.id] ? 3 : 4) && !p.locked
+  }
+  private profileRequest = { portraits: 0, workspace: 0 }
+  async currentIdentity(kind: 'portraits' | 'workspace') {
+    const stamp = ++this.profileRequest[kind], before = this.info
+    const me = identity(await send<unknown>('me'))
+    if (this.ended || S.team !== this || before !== this.info || stamp !== this.profileRequest[kind]) return
+    if (me.user.id !== before.user.id || me.public !== before.public ||
+        me.workspace?.id !== before.workspace?.id) {
+      expire('当前账号或工作区已切换', false)
+      return
+    }
+    return me
+  }
+  private async readHead() {
+    const head = decodeSnapshot(await send<unknown>('sync'))
+    validateDoc(head.doc)
+    if (this.info && (head.rev < S.rev || head.access < this.access)) throw Error('已忽略较早的工作区版本')
+    return head
+  }
+  private async pull(cursor: Cursor) {
+    const snap = decodeSnapshot(await send<unknown>('sync', cursor), cursor)
+    validateDoc(snap.doc)
+    return snap
+  }
+  private async commit(body: Commit) {
+    const snap = decodeSnapshot(await send<unknown>('commit', body), body, true)
+    validateDoc(snap.doc)
+    return snap
   }
   async initialize() {
     types.person = ['人员', 'Person', 'smile']
@@ -429,32 +464,37 @@ export class Sync {
     const actor = !isPublicPath && !config.public && config.actor?.id
     if (actor) this.cache = new TeamCache(base, actor)
     const fenced = this.cache?.valid()
-    let sync: Promise<[Snapshot, State]> | undefined
+    let sync: Promise<[Snapshot, Identity]> | undefined
     const cached = await this.cache?.load(({rev, access}) => {
-      sync = Promise.all([send<Snapshot>('sync', {since: rev, access}), send<State>('me')])
+      sync = Promise.all([this.pull({ since: rev, access }), send<unknown>('me').then(identity)])
       // A corrupt local entry will abandon this speculative response.
       void sync.catch(() => {})
     })
-    let head: Snapshot | undefined
+    let head: FullSnapshot | undefined
     let restored = false
     if (cached && sync) {
-      const [response, me] = await sync
-      if (me.user?.id !== actor || me.public) throw Error('工作区账号已改变')
-      if (response.full) head = response
-      else {
-        try {
-          const hydrated = restoreSnapshot(cached, response, me)
+      try {
+        const [response, me] = await sync
+        if (me.user.id !== actor || me.public || (me.workspace?.id ?? '') !== workspaceBase.slice(3))
+          throw Error('工作区账号已改变')
+        if (response.full) head = response
+        else {
+          const hydrated = decodeSnapshot(restoreSnapshot(cached, response, me))
           validateDoc(hydrated.doc)
           head = hydrated
           restored = true
-        } catch {
-          // A damaged snapshot is only a cache miss. Never expose it to the editor.
         }
+      } catch (error) {
+        // Never publish a cache entry without a fresh server identity.
+        if (error instanceof Issue) throw error
       }
     }
-    head ??= await send<Snapshot>('sync')
-    if (actor && (head.user?.id !== actor || (fenced && !this.cache?.valid()))) throw Error('工作区账号已改变')
-    S.doc = restored ? head.doc : validateDoc(head.doc)
+    head ??= await this.readHead()
+    if (this.ended || S.team !== this) return
+    if ((config.actor?.id && head.user.id !== config.actor.id) || head.public !== isPublicPath ||
+        (head.workspace && head.workspace.id !== workspaceBase.slice(3)) ||
+        (fenced && !this.cache?.valid())) throw Error('工作区账号已改变')
+    S.doc = head.doc
     this.updateInfo(head)
     this.setBaseDoc(S.doc)
     this.cache?.beginJournal(S.store.tab)
@@ -509,7 +549,7 @@ export class Sync {
       config.upload = data.upload
     } else {
       for (const k of kinds) Object.assign(this.versions[k], data.versions[k])
-      for (const k of syncInfoFields) Object.assign(this.info[k], data[k] || {})
+      mergeAccess(this.info, data)
     }
   }
   change(
@@ -521,10 +561,10 @@ export class Sync {
     scope: 'page' | 'workspace' | { create: string } = 'workspace',
     marks?: TypingMarks,
   ) {
-    if (!S.doc || this.ended || this.paused) return
+    if (!S.doc || this.ended || S.team !== this || this.paused) return
+    if (p && S.doc.pages[p.id] !== p) return
     if (
       p &&
-      this.info.roles[p.id] !== undefined &&
       this.role(p) < (p.db || this.info.records[p.id] ? 3 : 4) &&
       !(this.role(p) === 3 && p.blocks.some((b) => b.type === 'database'))
     ) {
@@ -748,14 +788,17 @@ export class Sync {
   }
   private acceptsSnapshot(snap: Snapshot) {
     if (this.ended) return false
-    if ((snap.full && snap.user?.id !== this.info.user.id) ||
-        (snap.workspace && this.info.workspace && snap.workspace.id !== this.info.workspace.id)) {
+    if (S.team !== this) return false
+    if (snap.full && (snap.user.id !== this.info.user.id || snap.public !== this.public ||
+        snap.workspace?.id !== this.info.workspace?.id)) {
       expire('当前账号或工作区已切换', false)
       return false
     }
+    if (snap.rev < S.rev || snap.access < this.access || (!snap.full && snap.access !== this.access))
+      throw Error('已忽略较早的工作区版本')
     return true
   }
-  private canRetainChat(head: Snapshot) {
+  private canRetainChat(head: FullSnapshot) {
     const active = editing()?.id
     if (!head.full || head.public || this.public || head.access !== this.access ||
         !this.info.workspace || head.workspace?.id !== this.info.workspace.id ||
@@ -801,44 +844,41 @@ export class Sync {
         delta.pages = changes
       }
     }
-    const sent = retry?.body.delta || clone(delta)
+    const sent: Changes = retry?.body.delta || clone(delta)
     const versions: Version = { pages: {}, dbs: {} }
     for (const k of kinds)
       for (const id in sent[k] || {}) if (this.versions[k][id]) versions[k][id] = this.versions[k][id]
-    const data: Data = retry?.body || { since: S.rev, access: this.access }
+    const cursor: Cursor = { since: retry?.body.since ?? S.rev, access: retry?.body.access ?? this.access }
     if (dirty && !retry) {
+      const body: Commit = { ...cursor, versions, delta: sent, request: uid(), label: this.reason.slice(0, 320) }
       if (this.nextMeeting) {
-        data.meeting = this.nextMeeting
+        body.meeting = this.nextMeeting
         this.nextMeeting = undefined
       }
-      Object.assign(data, { versions, delta: sent, request: uid(), label: this.reason.slice(0, 320) })
       if (this.pendingAiWrite) {
-        data.aiWrite = true
+        body.aiWrite = true
         this.pendingAiWrite = false
       }
-      this.pending = { body: data, serial: S.editSerial }
+      this.pending = { body, serial: S.editSerial }
     }
+    const data = this.pending?.body
     this.dirty = !!retry && retry.serial !== S.editSerial
     this.affected.clear()
     this.fullCheck = this.dirty
     try {
       // A cached acknowledgement can predate peer edits. Read from the original
       // revision before publishing it or sending any typing queued during the outage.
-      const receipt = retry?.acknowledged ? null :
-        await send<Snapshot & { duplicate?: boolean; commit?: number }>(dirty ? 'commit' : 'sync', data)
-      if (this.ended) return
+      const receipt = retry?.acknowledged ? null : data ? await this.commit(data) : await this.pull(cursor)
+      if (this.ended || S.team !== this) return
       let snap: Snapshot
-      if (!receipt || (receipt.duplicate && (receipt.commit == null || receipt.rev <= receipt.commit))) {
+      if (!receipt || (receipt.duplicate && receipt.rev === receipt.commit)) {
         if (this.pending) this.pending.acknowledged = true
-        snap = await send<Snapshot>('sync', { since: data.since, access: data.access })
-        if (this.ended) return
+        snap = await this.pull(cursor)
       } else snap = receipt
-      this.pending = undefined
-      if (this.compose) {
-        while (this.compose && !this.ended) await new Promise((r) => setTimeout(r, 45))
-      }
+      while (this.compose && !this.ended) await new Promise((r) => setTimeout(r, 45))
       if (!this.acceptsSnapshot(snap)) return
       this.apply(snap, sent)
+      this.pending = undefined
       if (S.disconnected) document.dispatchEvent(new CustomEvent('ink:reconnected'))
       S.disconnected = false
       if (!this.dirty && !this.paused) {
@@ -852,16 +892,16 @@ export class Sync {
       if (this.ended) return
       if (e.status === 403 || e.status === 422 || e.status === 409 || e.status === 400 || e.status === 413) {
         this.pending = undefined
-        this.pendingAiWrite ||= !!data.aiWrite
+        this.pendingAiWrite ||= !!data?.aiWrite
         this.dirty = true
         this.fullCheck = true
         this.status('conflict')
         // Keep recording input while fetching the current head. Only stop
         // editing once a decision is actually on screen.
         this.saveDraft()
-        let head: Snapshot
+        let head: FullSnapshot
         try {
-          head = await send<Snapshot>('sync')
+          head = await this.readHead()
         } catch {
           if (this.ended) return
           S.disconnected = true
@@ -947,7 +987,7 @@ export class Sync {
           // A missing historical revision can also produce a 409 without an
           // overlapping edit. Retry only after the affected version advanced.
           if (
-            !plans.some((p) => p.review) && !data.aiWrite && !this.pendingAiWrite && !data.meeting &&
+            !plans.some((p) => p.review) && !data?.aiWrite && !this.pendingAiWrite && !data?.meeting &&
             ids.some((id) => head.versions.pages[id] > this.versions.pages[id])
           ) {
             this.paused = false
@@ -1057,9 +1097,7 @@ export class Sync {
       if (reset) this.dirty = false
       this.fullCheck = this.dirty
       this.affected.clear()
-      S.cell = null
-      S.rows.clear()
-      S.expanded = null
+      resetPageView(!!S.peekId && (!data.roles[S.peekId] || !data.doc.pages[S.peekId] || !!data.doc.pages[S.peekId].trash))
       dismiss()
       closeModal()
       S.team.resetUI(keepChat && !securityReset && !accessChanged)
@@ -1080,7 +1118,7 @@ export class Sync {
       if (!id) return false
       if (data.roles?.[id] != null && data.roles[id] !== this.info.roles[id]) return true
       const p = doc.pages[id]
-      return p && Object.keys(data.dbRoles || {}).some((db) => data.dbRoles[db] !== this.info.dbRoles[db] &&
+      return p && Object.keys(data.dbRoles || {}).some((db) => data.dbRoles?.[db] !== this.info.dbRoles[db] &&
         (p.db === db || p.blocks.some((b: Block) => b.db === db)))
     })
     this.updateInfo(data)
@@ -1129,7 +1167,7 @@ export class Sync {
           if (live?.db) touchedDbs.add(live.db)
           if (next?.db) touchedDbs.add(next.db)
         } else if (k === 'dbs') touchedDbs.add(id)
-        if (k === 'pages' && live && next && this.paintText(live, next)) {
+        if (k === 'pages' && live && next && this.paintText(doc.pages[id], next)) {
           if (live.title !== next.title) {
             nav = true
             if (next.db || S.doc.pages[S.pageId]?.blocks.some((b: Block) => b.page === id)) render = true
@@ -1159,13 +1197,16 @@ export class Sync {
         patch(old, { page_order: sent.page_order })
       }
     }
-    for (const key of ['home', 'favorites', 'name']) {
+    const updateMeta = <K extends 'home' | 'favorites' | 'name'>(key: K) => {
       if (fullSync || same(doc[key], sent[key] ?? old[key]) || !this.dirty) {
-        if (!same(doc[key], (data.doc as Data)[key])) nav = true
-        doc[key] = clone((data.doc as Data)[key])
+        if (!same(doc[key], data.doc[key])) nav = true
+        doc[key] = clone(data.doc[key])
       }
-      old[key] = clone((data.doc as Data)[key])
+      old[key] = clone(data.doc[key])
     }
+    updateMeta('home')
+    updateMeta('favorites')
+    updateMeta('name')
     if (fullSync || (!doc.pages[S.pageId] && Object.keys(doc.pages).length)) render = true
     // Capture changes before applying server data to both snapshots. Comparing
     // the two after the merge misses schema-only updates and removed records.
@@ -1211,7 +1252,7 @@ export class Sync {
     } else if (reconnected) S.team.socialEvent()
     if (fresh || data.rev !== prevRev) this.scheduleCacheWrite(fresh, fullSync)
   }
-  private queueConflict(k: string, id: string, previous: Data, live: Data, server: Data) {
+  private queueConflict(k: (typeof kinds)[number], id: string, previous: Data, live: Data, server: Data) {
     const values = conflictChoices(k, previous, live, server)
     this.conflictQueue.push({ k, id, values })
     if (this.conflictQueue.length === 1) this.resolveConflict()
@@ -1361,12 +1402,20 @@ export class Sync {
       void this.refresh()
     }
     socket.onmessage = (e) => {
-      const packet = JSON.parse(e.data)
+      if (this.ended || this.socket !== socket || S.team !== this) return
+      let packet: Data
+      try {
+        packet = JSON.parse(e.data)
+      } catch {
+        return
+      }
+      if (!Array.isArray(packet?.events)) return
       if (packet.events.includes('sync')) void this.refresh()
       if (packet.events.includes('portraits') && !this.public) {
-        void send('me')
-          .then(({ user, people }) => {
-            if (this.ended || user.id !== this.info.user.id) return
+        void this.currentIdentity('portraits')
+          .then((me) => {
+            if (!me || this.socket !== socket || this.ended || S.team !== this) return
+            const { user, people } = me
             const changed = this.info.user.portrait !== user.portrait
             this.info.user = user
             this.info.people = people
@@ -1378,7 +1427,7 @@ export class Sync {
           .catch(() => {})
       }
       if (packet.events.includes('discussion') || packet.events.includes('ping')) S.team.socialEvent()
-      if (packet.presence && packet.page === editing()?.id) {
+      if (Array.isArray(packet.presence) && packet.presence.every((p: unknown) => !!p && typeof p === 'object') && packet.page === editing()?.id) {
         const busy = this.online.some((peer) => peer.id !== this.info.user.id)
         this.online = packet.presence
         if (busy !== this.online.some((peer) => peer.id !== this.info.user.id))
@@ -1387,12 +1436,14 @@ export class Sync {
       }
     }
     socket.onclose = () => {
-      if (this.ended) return
+      if (this.ended || this.socket !== socket || S.team !== this) return
       this.online = []
       document.querySelector('[data-pane="chat"]')?.dispatchEvent(new Event('bl:presence'))
       S.team.paint()
       void this.refresh()
-      window.setTimeout(() => this.connect(), 2200)
+      window.setTimeout(() => {
+        if (!this.ended && this.socket === socket && S.team === this) this.connect()
+      }, 2200)
     }
   }
 }

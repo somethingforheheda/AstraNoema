@@ -24,7 +24,7 @@ export type Space = {
   requested: boolean
 }
 export type Block = Data & { id: string; type: string; html: string }
-export type Page = Data & { id: string; title: string; blocks: Block[]; props: Data }
+export type Page = Data & { id: string; parent?: string | null; title: string; blocks: Block[]; props: Data }
 export type Notebook = {
   schema: number
   pages: IDMap<Page>
@@ -69,13 +69,7 @@ export type State = {
   canCreate: boolean
   share: null | { records: boolean; children: boolean }
 }
-export type Snapshot = State & {
-  doc: Notebook
-  versions: Version
-  rev: number
-  access: number
-  full: boolean
-}
+export type { Snapshot } from './sync-contract'
 export class Issue extends Error {
   constructor(
     public status: number,
@@ -95,9 +89,14 @@ export function headers() {
   if (config.actor) result['X-Actor'] = config.actor.id
   return result
 }
-export async function receive(response: Response) {
+function ensureSession(actor: string | undefined) {
+  if (expired || actor !== config.actor?.id) throw new Issue(401, '账号已切换')
+}
+export async function receive(response: Response, actor: string | undefined = config.actor?.id) {
+  ensureSession(actor)
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
+    ensureSession(actor)
     if (
       config.actor &&
       (response.status === 401 || (isPublicPath && response.status === 410)) &&
@@ -131,13 +130,15 @@ export async function send<T = Data>(
   endpoint = '/api/team',
   signal?: AbortSignal,
 ): Promise<T> {
+  const actor = config.actor?.id
   const result = await fetch(base + endpoint, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify({ ...body, action }),
     signal,
   })
-  const data = await (await receive(result)).json()
+  const data = await (await receive(result, actor)).json()
+  ensureSession(actor)
   if (!isPublicPath && endpoint === '/api/team' &&
     (action === 'logout' || action === 'workspace-delete' || action === 'password')) await clearTeamCache()
   return data

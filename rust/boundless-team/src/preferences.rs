@@ -208,10 +208,73 @@ pub fn sidebar(s: &Scope, m: &J) -> Result<J> {
     set_prefs(s.db, &s.u.id, &p)?;
     Ok(p["sidebar"].take())
 }
+const SECONDARY_READY_KEY: &str = "automation_secondary_ready";
+const LEGACY_BACKLOG_JOB_INFO: &str =
+    "升级前副空间积压任务已暂停，未自动执行。核对后请手动重新运行";
+
+fn ensure_secondary_baseline(s: &Scope) -> Result<()> {
+    if s.site.id.is_empty() || found(s.db, "SELECT 1 FROM meta WHERE k=?", [SECONDARY_READY_KEY])? {
+        return Ok(());
+    }
+    let db = s.db;
+    let stamp = now();
+    let affected: HashSet<String> = all(
+        db,
+        "SELECT DISTINCT agent FROM jobs WHERE status IN ('queued','running')",
+        [],
+    )?
+    .into_iter()
+    .map(|r| r["agent"].s().to_owned())
+    .collect();
+    let paused_jobs = db.execute(
+        "UPDATE jobs SET status='paused',done=?,info=? WHERE status IN ('queued','running')",
+        params![stamp, LEGACY_BACKLOG_JOB_INFO],
+    )?;
+    let mut paused_agents = 0usize;
+    for row in all(db, "SELECT id,settings,updated FROM agents", [])? {
+        let Ok(mut cfg) = parse(row["settings"].s()) else {
+            continue;
+        };
+        if !cfg.is_object() || opt(&cfg, "trigger", "manual") == "manual" {
+            continue;
+        }
+        let id = row["id"].s();
+        if !cfg["enabled"].yes() && !affected.contains(id) {
+            continue;
+        }
+        cfg["enabled"] = false.into();
+        cfg["needsReview"] = true.into();
+        cfg["pausedReason"] = "legacy_secondary".into();
+        cfg["version"] = uid().into();
+        db.execute(
+            "UPDATE agents SET settings=?,updated=? WHERE id=?",
+            params![dump(&cfg), stamp.max(row["updated"].n() + 1), id],
+        )?;
+        paused_agents += 1;
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO meta VALUES(?,?)",
+        params![SECONDARY_READY_KEY, stamp.to_string()],
+    )?;
+    if paused_jobs > 0 || paused_agents > 0 {
+        db.execute(
+            "INSERT INTO log(user,action,target,stamp) VALUES(?,?,?,?)",
+            params![
+                "system",
+                "secondary-backlog-quarantine",
+                format!("agents:{paused_agents},jobs:{paused_jobs}"),
+                stamp
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn fire(s: &Scope, cmd: &str, m: &J) -> Result<()> {
     if !s.u.member() {
         return Ok(());
     }
+    ensure_secondary_baseline(s)?;
     let db = s.db;
     let delta = &m["delta"];
     for row in all(
@@ -220,7 +283,7 @@ pub fn fire(s: &Scope, cmd: &str, m: &J) -> Result<()> {
         [&s.u.id],
     )? {
         let cfg = parse(row["settings"].s())?;
-        if !cfg["enabled"].yes() {
+        if !cfg["enabled"].yes() || cfg["needsReview"].yes() {
             continue;
         }
         let mut events = string_set(&cfg["events"]);
@@ -257,7 +320,7 @@ pub fn fire(s: &Scope, cmd: &str, m: &J) -> Result<()> {
         if hit {
             let stamp = now();
             let key = row["id"].s();
-            db.execute("INSERT INTO jobs SELECT ?,?,?,'queued','',NULL WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE agent=? AND status IN ('queued','running')) AND (SELECT COUNT(*) FROM jobs WHERE agent=? AND created>?)<16",params![uid(),key,stamp,key,key,stamp-3600000])?;
+            db.execute("INSERT INTO jobs SELECT ?,?,?,'queued','',NULL WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE agent=? AND status IN ('queued','running')) AND (SELECT COUNT(*) FROM jobs WHERE agent=? AND created>? AND status!='paused')<16",params![uid(),key,stamp,key,key,stamp-3600000])?;
         }
     }
     Ok(())
