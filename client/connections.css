@@ -303,22 +303,21 @@ div.mc-preview {
 }
 
 .mc-setup {
-  display: grid;
-  gap: 12px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 4px;
 }
-.mc-setup .bl-select {
-  width: 100%;
+.mc-setup .bl-sub {
+  margin-top: 5px;
+  line-height: 1.55;
 }
-.mc-setup .bl-row > .btn {
+.mc-setup .btn {
+  flex: none;
   min-height: 34px;
   padding-inline: 12px;
-}
-.mc-instructions .bl-sub:first-child {
-  color: var(--text);
-  margin-bottom: 3px;
 }
 .mc-advanced > summary {
   display: flex;
@@ -348,14 +347,14 @@ div.mc-preview {
   }
 }
 @media (max-width: 480px) {
-  .mc-setup .bl-row {
+  .mc-setup {
     flex-direction: column;
     align-items: stretch;
   }
-  .mc-setup .bl-row > .bl-grow {
+  .mc-setup .bl-grow {
     flex: none;
   }
-  .mc-setup .bl-row > .btn {
+  .mc-setup .btn {
     min-height: 40px;
     justify-content: center;
   }

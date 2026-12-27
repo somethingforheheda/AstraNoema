@@ -54,7 +54,7 @@ tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
-codex-prompt.ts mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
+mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """

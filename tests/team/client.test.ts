@@ -804,40 +804,24 @@ test('only full page roots expand; manual pages, mentions, blocks and layout nev
   assert.throws(() => requestScope(doc, { mentioned: true }, 'current', false, ['mentioned'], []), /不可用/)
 })
 
-test('MCP setup selects the right client, reuses one authorization and only verifies reads', async () => {
-  const promptModule = await build({entryPoints:['client/mcp-setup.ts'],bundle:true,format:'esm',write:false})
-  const {setupPrompt,clients} = await import('data:text/javascript;base64,'+Buffer.from(promptModule.outputFiles[0].contents).toString('base64'))
-  const url='https://notes.example.org:8443/mcp'
-  const desktop=setupPrompt('desktop',url)
-  const cli=setupPrompt('cli',url)
-  assert.match(desktop,/桌面端/)
-  assert.match(desktop,/--enable secret_auth_storage/)
-  assert.match(cli,/命令行/)
-  assert.doesNotMatch(cli,/secret_auth_storage/)
-  const generic=setupPrompt('auto',url)
-  assert.doesNotMatch(generic,/Codex|Claude|VS Code|mcp_servers|config\.toml/)
-  assert.match(generic,/识别当前客户端/)
-  assert.match(setupPrompt('claudeCode',url),/Claude Code.*user/)
-  assert.match(setupPrompt('claude',url),/连接器.*自动注册/)
-  assert.match(setupPrompt('cursor',url),/mcpServers\.boundless/)
-  assert.match(setupPrompt('vscode',url),/servers\.boundless/)
-  assert.match(setupPrompt('auto','http://127.0.0.1:8000/mcp'),/127\.0\.0\.1:8000/)
-  for(const s of [desktop,cli]) assert.match(s,/mcp_servers\.boundless/)
-  for(const target of Object.keys(clients)){
-    const s=setupPrompt(target,url)
-    assert.match(s,/Streamable HTTP.*DCR.*PKCE S256/)
-    assert.match(s,/只读调用/)
-    assert.match(s,/不要读取笔记正文、修改笔记/)
-    if(!['desktop','cli'].includes(target)) assert.doesNotMatch(s,/Codex|secret_auth_storage|mcp_servers\./)
-    assert.ok(s.includes('https://notes.example.org:8443 ') && s.includes('拼接 /mcp'))
-    assert.ok(!s.includes(url))
-    assert.match(s,/workspace_info/)
-    assert.match(s,/复用/)
-    assert.match(s,/发起一次 OAuth/)
-    assert.doesNotMatch(s,/codex mcp (add|login)|&&/)
-  }
-  for (const bad of ['https://user:pass@host/mcp', url+'?token=123',url+'#token','https://host/s/key/mcp','http://public.example/mcp','https://host/x/../mcp',url+'\n'])
-    assert.throws(()=>setupPrompt('cli',bad))
+test('a single MCP prompt targets the current app without credentials, brand-specific setup or a write probe', async () => {
+  const result = await build({ entryPoints: ['client/mcp-setup.ts'], bundle: true, format: 'esm', write: false })
+  const { setupPrompt } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'))
+  const url = 'https://notes.example.org:8443/mcp'
+  const prompt = setupPrompt(url)
+  assert.match(prompt, /识别当前应用/)
+  assert.ok(prompt.includes('https://notes.example.org:8443 ') && prompt.includes('拼接 /mcp'))
+  assert.ok(!prompt.includes(url))
+  assert.match(prompt, /Streamable HTTP.*DCR.*PKCE S256/)
+  assert.match(prompt, /boundless.*复用/)
+  assert.match(prompt, /同一客户端.*发起一次 OAuth/)
+  assert.match(prompt, /只读调用 workspace_info/)
+  assert.doesNotMatch(prompt, /Codex|Claude|Cursor|VS Code|config\.toml|secret_auth_storage|&&/)
+  assert.equal(setupPrompt('http://127.0.0.1:8000/mcp'), prompt.replace('https://notes.example.org:8443', 'http://127.0.0.1:8000'))
+  for (const bad of [
+    'https://user:pass@host/mcp', url + '?token=123', url + '#token', 'https://host/s/key/mcp',
+    'http://public.example/mcp', 'https://host/x/../mcp', url + '\n',
+  ]) assert.throws(() => setupPrompt(bad))
 })
 
 

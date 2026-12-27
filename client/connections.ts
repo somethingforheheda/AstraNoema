@@ -13,8 +13,8 @@ import {
   copyText,
 } from '../public/ui.js'
 import { send, type Data } from './net'
-import { action, badge, box, button, check, chooser, clip, flex, quiet, row, stack, sub, write } from './widgets'
-import { clients, setupPrompt, type McpClient } from './mcp-setup'
+import { action, badge, box, button, check, clip, flex, quiet, row, stack, sub, write } from './widgets'
+import { setupPrompt } from './mcp-setup'
 import {
   approvalBadge,
   approvalGroup,
@@ -209,24 +209,10 @@ export async function consent(actor: Data, id: string) {
 }
 
 function clientSetup(endpoint: string) {
-  let selected: McpClient = 'auto'
-  const hint = h('div', { class: 'bl-sub', 'aria-live': 'polite' })
-  const copy = action('复制配置提示词', () => copyText(setupPrompt(selected, endpoint)), 'duplicate')
-  const choose = (target: McpClient) => {
-    selected = target
-    hint.textContent = clients[target].hint
-    copy.setAttribute('aria-label', '复制配置提示词 · ' + clients[target].label)
-  }
-  const selector = chooser(
-    Object.entries(clients).map(([key, client]) => [key, client.label]),
-    selected, choose, '选择 AI 客户端',
-  )
-  choose(selected)
   return div(
     'mc-setup',
-    h('strong', '', '连接 AI 客户端'),
-    row(flex(selector), copy),
-    div('mc-instructions', hint, sub('首次接入时，在浏览器确认账号和笔记权限。')),
+    flex(h('strong', '', '连接 AI 客户端'), sub('把提示词发给你正在使用的 AI，首次连接时在浏览器确认权限。')),
+    action('复制配置提示词', () => copyText(setupPrompt(endpoint)), 'duplicate'),
   )
 }
 

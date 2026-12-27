@@ -1275,9 +1275,9 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       title: 'MCP 与连接',
       titleEn: 'MCP & connections',
       subtitle: '接入 AI 客户端，管理权限和操作记录',
-      subtitleEn: 'Connect Codex, Claude, and other external clients and manage personal tokens',
+      subtitleEn: 'Connect AI clients and manage access and activity',
       glyph: 'server',
-      keywords: 'mcp 连接 令牌 token oauth codex claude api connections',
+      keywords: 'mcp 连接 令牌 token oauth codex claude cursor vscode api connections',
       visible: () => !!t.info.canCreate,
     },
     {
@@ -1407,8 +1407,8 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
                 ),
                 sub(
                   L(
-                    '独立工作空间的 OAuth 授权与个人 API 令牌暂未开放。请切换回默认工作空间配置 Codex、Claude 等外部客户端连接。',
-                    'OAuth authorization and personal API tokens are not yet available in standalone workspaces. Switch to the default workspace to configure Codex, Claude, or other external clients.',
+                    '独立工作空间的 OAuth 授权与个人 API 令牌暂未开放。请切换回默认工作空间连接 AI 客户端。',
+                    'OAuth authorization and personal API tokens are not yet available in standalone workspaces. Switch to the default workspace to connect an AI client.',
                   ),
                 ),
                 row(

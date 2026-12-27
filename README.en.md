@@ -83,7 +83,7 @@ Every database record is a full page. Share one data source seamlessly across **
 
 - **Built-in AI**: Configure per-account OpenAI-compatible endpoints (automatic `/responses` and `/chat/completions` fallback; defaults to [api.qijixing.fun](https://api.qijixing.fun) when left blank). Supports selection rewrites, on-demand page/database reading, `@` page references, **native page chart creation**, streaming edit previews, and one-click undo.
 - **Shared Custom Agents & Automations**: Define reusable agents scoped to specific pages/databases with per-member read or propose-edit permissions, plus scheduled and event-driven background tasks.
-- **[Remote MCP](docs/remote-mcp.md)** offers a generic setup prompt and presets for Codex, Claude, Cursor and VS Code. Use browser OAuth to choose pages, databases and operations for each connection.
+- **[Remote MCP](docs/remote-mcp.md)** uses one setup prompt across compatible clients. Use browser OAuth to choose pages, databases and operations for each connection.
 
 <table>
   <tr>
@@ -332,7 +332,7 @@ See the [Rust core guide (Chinese)](docs/rust-core.md) for build commands, two-p
 ### Team Edition: Built-in AI & Remote MCP
 
 1. Open **Settings → AI & Models** to add an OpenAI-compatible provider (new/blank Base URL defaults to [api.qijixing.fun](https://api.qijixing.fun)). Keys are encrypted per account on the server.
-2. In **Settings → MCP & Connections**, choose automatic detection or a client, click **Copy setup prompt**, then paste the prompt into the target client. Review the permissions in your browser.
+2. In **Settings → MCP & Connections**, click **Copy setup prompt**, then paste the prompt into the target client. Review the permissions in your browser.
 3. Create shared custom agents under **AI & Models → Agents & Tasks** with member-level read or propose-edit rights and scheduled automation runs.
 
 ### Single-User CLI & Local stdio MCP
