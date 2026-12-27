@@ -196,12 +196,12 @@ pub async fn resolve(
 // Check every model call after waiting for a model slot. Use the identity
 // captured by the HTTP server or the owner of a live scheduled job. The
 // worker never supplies an account ID, session, page list or role here.
-pub(super) fn job_access(site: &crate::site::Site, db: &Db, req: &J) -> Result<()> {
+pub(super) fn job_access(site: &crate::site::Site, db: &Db, req: &J) -> Result<(String, i64)> {
     let job = req["job"].s();
     need(ident(job) && !req["run"].yes())?;
     let row = all(
         db,
-        "SELECT a.user,a.settings,a.updated FROM jobs j JOIN agents a ON a.id=j.agent
+        "SELECT a.user,a.settings,a.updated,j.created FROM jobs j JOIN agents a ON a.id=j.agent
          WHERE j.id=? AND j.status='running'",
         [job],
     )?
@@ -239,7 +239,8 @@ pub(super) fn job_access(site: &crate::site::Site, db: &Db, req: &J) -> Result<(
             }),
         403,
         "所选来源已不可用于 AI，请重新选择",
-    )
+    )?;
+    Ok((s.u.id, row["created"].n()))
 }
 
 pub async fn model_access(app: Arc<App>, req: J) -> Result<()> {
@@ -251,7 +252,24 @@ pub async fn model_access(app: Arc<App>, req: J) -> Result<()> {
         let mut db = site.db()?;
         tx(&mut db, false, |db| {
             if req["job"].yes() {
-                return job_access(&site, db, &req);
+                let (owner, created) = job_access(&site, db, &req)?;
+                let check = |primary: &Db| {
+                    crate::site_identity::enabled(primary, &owner)?;
+                    ensure(
+                        !found(
+                            primary,
+                            "SELECT 1 FROM site_session_floors WHERE user_id=? AND stamp>=?",
+                            params![owner, created],
+                        )?,
+                        409,
+                        "任务已停止",
+                    )
+                };
+                return if site.id.is_empty() {
+                    check(db)
+                } else {
+                    tx(&mut *app.reg.primary.db()?, false, check)
+                };
             }
             let key = req["run"].s();
             let run = app.runs.lookup(key, ws)?;

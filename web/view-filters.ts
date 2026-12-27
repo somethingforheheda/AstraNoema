@@ -48,7 +48,11 @@ export function filteredView(ctx:FilterContext){
   return ctx.personalFilters?{...ctx.v,...ctx.personalFilters}:ctx.v
 }
 export function filterKey(ctx:FilterContext){
-  return JSON.stringify([ctx.filterUser||'',ctx.p.id,ctx.db.id,ctx.b.id,ctx.v.id])
+  // Never persist a public URL or share credential in a preference key.
+  const scope=(globalThis.boundlessPath||'').match(/^\/w\/[\w-]+(?=\/|$)/)?.[0]||''
+  return scope
+    ?JSON.stringify([scope,ctx.filterUser||'',ctx.p.id,ctx.db.id,ctx.b.id,ctx.v.id])
+    :JSON.stringify([ctx.filterUser||'',ctx.p.id,ctx.db.id,ctx.b.id,ctx.v.id])
 }
 
 function valid(db:Database,rules:unknown,depth=0):boolean{

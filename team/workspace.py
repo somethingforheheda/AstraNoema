@@ -826,6 +826,47 @@ def keep_referenced(s, before, pending):
     return detached
 
 
+RESERVED_SPACE_IDS = frozenset({"private", "mine", "shared"})
+
+
+def _create_in_space(s, m):
+    """Validate optional commit.createInSpace for atomic new-page creation in a teamspace."""
+    spec = m.get("createInSpace")
+    if spec is None:
+        return None
+    need(
+        isinstance(spec, dict)
+        and set(spec) == {"page", "space"}
+        and ident(spec["page"])
+        and ident(spec["space"]),
+        "创建空间参数无效",
+        400,
+    )
+    page, space = spec["page"], spec["space"]
+    pages = m.get("delta", {}).get("pages")
+    target = pages.get(page) if isinstance(pages, dict) else None
+    need(
+        isinstance(target, dict)
+        and target.get("id") == page
+        and target.get("parent") is None
+        and target.get("db") is None
+        and not target.get("trash"),
+        "创建空间目标页面无效",
+        400,
+    )
+    need(not s.u.public and s.u.member)
+    need(space not in RESERVED_SPACE_IDS, "目标不是团队空间", 400)
+    need(s.spaces.get(space, 0) >= EDIT)
+    row = s.db.execute("SELECT kind FROM spaces WHERE id=?", (space,)).fetchone()
+    need(row is not None)
+    need(row["kind"] == "space", "目标不是团队空间", 400)
+    exists = page in s.pages or bool(s.db.execute("SELECT 1 FROM pages WHERE id=?", (page,)).fetchone())
+    if exists:
+        need(s.role(page))
+        need(False, "仅新建页面可在提交时直接归入团队空间", 409)
+    return page, space
+
+
 def save(s, m, *, strict=False, inline_site=None):
     db, u = s.db, s.u
     validate(m)
@@ -853,6 +894,7 @@ def save(s, m, *, strict=False, inline_site=None):
         "提交格式无效",
         422,
     )
+    create_in_space = _create_in_space(s, m)
     # Compare retries against the submitted versions, before rebasing
     # changes onto the current revision inside this same transaction.
     if inline_site is not None:
@@ -863,6 +905,8 @@ def save(s, m, *, strict=False, inline_site=None):
     tables = {"pages": s.pages, "dbs": s.dbs}
     creating = {k: set(changes.get(k, {})) - tables[k].keys() for k in FIELDS}
     pending = {k: {} for k in FIELDS}
+    # New roots carry role, area and owner in their revision delta. Existing
+    # permission changes still invalidate the ACL epoch below.
     policy = False
     before = {}
     layouts = relation_layouts(s, changes.get("dbs", {}))
@@ -1126,7 +1170,12 @@ def save(s, m, *, strict=False, inline_site=None):
                     owner = s.pages[parent]["owner"]
             if kind == "pages" and k in before:
                 update_anchors(db, k, before[k], d)
-            save_record(db, kind, k, d, rev, owner)
+            space = (
+                create_in_space[1]
+                if create_in_space is not None and kind == "pages" and k == create_in_space[0]
+                else None
+            )
+            save_record(db, kind, k, d, rev, owner, space)
     for d in pending["pages"].values():
         if d:
             db.executemany(

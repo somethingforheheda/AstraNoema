@@ -49,20 +49,25 @@ SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','op
 # The opt-in team service has its own Python and frontend build. Only its source
 # is included in a source release. The single-user deployment bundle is unchanged.
 TEAM = """
+site_registry.py site_accounts.py site_verification.py site_admin.py storage_quota.py
 __init__.py __main__.py skills.py skill_files.py connections.py conflicts.py oauth.py remote_mcp.py shared_agents.py tool_policy.py access.py agent_graph.py agent_model.py agents.py anchors.py ai.py ai_edits.py ai_review.py automation.py chat_trace.py conversation.py core.py extraction.py files.py
 http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py portraits.py providers.py retrieval.py rich.py schema.py sidebar.py social.py
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
+teamspace-settings.ts teamspace-settings.css sidebar-space-drop.ts sidebar-collab.ts share-invite.ts share-invite.css share-panel.ts share-panel.css share-publish.ts
+auth-form.ts register.ts site-admin.ts site-admin.css site-data.ts site-quota.ts site-route.ts site-users.ts
+publish-preview.ts publish-preview.css
 asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client.ts asset-preload.ts asset-sources.ts asset-contract.ts asset-db.ts asset-pump.ts asset-http.ts
 cache-panel.ts cache-panel-contract.ts cache-panel.css
 chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
-sync-session.ts sync-merge.ts sync-transport.ts sync-history.ts
+sync-session.ts sync-rebase.ts teamspace-recovery.ts sync-teamspace.ts sync-merge.ts sync-transport.ts sync-history.ts
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts cache-access.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
 mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts member-data.ts page-history.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css social-data.ts writing-answer.ts values.ts sidebar-layout.ts sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
+test_site_verification.py site_upgrade.py site_rollback_membership.py test_site_admin_ai.py test_site_scheduler.py test_site_accounts.py test_site_admin.py test_storage_quota.py teamspace-create.test.mjs site-accounts.test.mjs upload-cancel.test.mjs test_create_in_space.py sidebar-space-drop.test.mjs
 test_asset_stream.py asset-http.test.mjs asset-worker.test.mjs asset-pump.test.mjs asset-session.test.mjs
 headless.test.mjs logout.test.mjs workspace-cache.test.mjs social-data.test.mjs database-selection.test.mjs templates.test.mjs chat-behavior.test.ts form.test.mjs
 test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
@@ -71,6 +76,7 @@ test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts edit
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
+teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
 block-workflows.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
@@ -107,6 +113,8 @@ boundless-team/src/overlay.rs boundless-team/src/preferences.rs boundless-team/s
 boundless-team/src/reach.rs boundless-team/src/refs.rs boundless-team/src/review.rs
 boundless-team/src/rich.rs boundless-team/src/schema.rs boundless-team/src/schema.sql boundless-team/src/general_access.sql
 boundless-team/src/scope.rs boundless-team/src/sharing.rs boundless-team/src/site.rs
+boundless-team/src/site_registry.sql boundless-team/src/site_identity.rs boundless-team/src/site_verification.rs
+boundless-team/src/site_admin.rs boundless-team/src/site_accounts.rs boundless-team/src/storage_quota.rs
 boundless-team/src/social.rs boundless-team/src/store.rs boundless-team/src/tool_api.rs
 boundless-team/src/tool_db.rs boundless-team/src/tool_scope.rs boundless-team/src/tool_write.rs
 boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/worker_tests.rs boundless-team/src/workspaces.rs

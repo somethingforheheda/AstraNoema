@@ -53,6 +53,7 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
             Err(Problem(401 | 403, _)) if r.link.is_empty() => {
                 let pending=maybe::<bool>(db,"SELECT verifier IS NOT NULL FROM users WHERE id=(SELECT v FROM meta WHERE k='claim')",[])?;
                 let mut result = json!({"ready":!auth::eligible(db)?,"team":true,"lab":cfg.lab,"claim":pending.is_some(),"hasPassword":pending.unwrap_or(false)});
+                crate::site_identity::mode(app, r, h, None, &mut result)?;
                 if ordinary {
                     guest_page(&site, db, open, &mut result)?;
                 }
@@ -61,6 +62,7 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
             Err(e) => return Err(e),
         };
         let mut result = json!({"app":"boundless-notes","mode":"private","authenticated":true,"team":true,"version":"2.0.0-local","partBytes":PART,"maxFile":cfg.max_file,"delta":true,"actor":u.info(),"public":u.public(),"lab":cfg.lab});
+        crate::site_identity::mode(app, r, h, Some(&u), &mut result)?;
         if !r.link.is_empty() {
             let normal = Route {
                 ws: r.ws.clone(),
@@ -242,7 +244,7 @@ pub fn api(app: &App, r: &Route, h: &HeaderMap, m: J) -> Result<Response> {
             | "make-private" | "preview" | "public-preview" | "move-preview" => {
                 sharing::handle(&s, cmd, &m)?
             }
-            "members" => admin::members(&s)?,
+            "members" => admin::members(reg, &s)?,
             "activity" => {
                 need(u.admin())?;
                 json!({"entries":all(db,"SELECT log.action,log.stamp,users.name FROM log JOIN users ON users.id=log.user ORDER BY log.id DESC LIMIT 120",[])?})
@@ -290,6 +292,7 @@ pub fn api(app: &App, r: &Route, h: &HeaderMap, m: J) -> Result<Response> {
             cmd,
             "portrait-save"
                 | "profile"
+                | "revoke-session"
                 | "workspace-create"
                 | "workspace-update"
                 | "workspace-delete"

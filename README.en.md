@@ -72,10 +72,10 @@ Every database record is a full page. Share one data source seamlessly across **
 
 ### 3. Multi-Workspace, Unified Settings & Real-Time Collaboration
 
-- **Unified Notion-style Settings**: Manage account profile, theme/typography preferences, notifications, devices, members, team spaces, sidebar customization, import/export, AI providers, MCP connections, and activity logs in one searchable modal.
-- **Isolated Multi-Workspaces**: Create and switch between multiple independent workspaces with isolated preferences and access boundaries.
-- **Template Gallery, Trash & Version History**: Browse ready-made templates across personal, team, engineering, and content workflows, restore earlier page versions, and recover items cleanly from Trash.
-- **Real-time collaboration** includes live cursors, `@mentions`, block comments and incremental sync. Choose view, comment or edit permissions for each public link.
+- Search **Settings** for accounts, members, appearance, devices, notifications, the sidebar, import and export, AI, MCP and activity logs. Each workspace has its own membership and page permissions.
+- Click **+** beside **Shared** or choose **Start collaborating** to create a private page and open **Share**. Select people or groups, review access and confirm. For someone outside the workspace, use **Invite by link** and send the single-use link privately.
+- In **Settings → Teamspaces & groups**, create a teamspace. Use **+** beside its name to add a page, or drag a top-level page you own into a teamspace you can edit. Review access changes before confirming.
+- Start from a template and recover pages from history or Trash. Collaborate with live cursors, @mentions, block comments and incremental sync. Public links can allow viewing, commenting or editing.
 
 ![Unified Notion-style Settings modal](docs/assets/shot-settings.png)
 
@@ -102,7 +102,7 @@ Every database record is a full page. Share one data source seamlessly across **
 
 | Edition | Best For | Storage | Highlights |
 | --- | --- | --- | --- |
-| **Team Edition** | Teams, multi-workspace, built-in AI & Remote MCP (Recommended) | Dedicated server dir (SQLite WAL + media store) | Invitations, granular ACLs, Yjs live collaboration, multi-workspace, built-in AI, OAuth Remote MCP, resumable 4 MiB chunk uploads |
+| **Team Edition** | Teams, multi-workspace, built-in AI & Remote MCP (Recommended) | Dedicated server dir (SQLite WAL + media store) | Registration controls, quotas, page permissions, Yjs live collaboration, multiple workspaces, AI, OAuth Remote MCP and resumable uploads |
 | **Single-User Private** | Personal self-hosted notebook & local stdio MCP | Server `data/` dir (SQLite + typed media folders) | Zero frontend build, Python 3.9+ only, SSH tunnel or optional HTTPS password login, 24 local MCP & CLI tools |
 | **Standalone HTML** | Instant offline trials or static hosting | Browser IndexedDB (portable `.ink` backups) | Single self-contained `dist/boundless.html` with no backend required |
 
@@ -121,6 +121,14 @@ docker compose -f compose.team.yaml up -d --no-build --wait team
 ```
 
 Run `init` only on an empty volume. Create the owner in the terminal, then open the [local workspace](http://127.0.0.1:29664/). Both images use the same `team-data` volume. Plain `docker compose up` still reads `compose.yaml` and uses the single-user volume.
+
+The primary workspace owner can choose **Settings → Site administration → Registration**, then **Save site settings**. **Invite only** is the default on new sites and upgrades from older versions without this setting. **Closed** still lets existing accounts sign in and accept invitations. **Open** allows anyone to sign up from the sign-in page or a public page’s menu. Each person gets a private workspace and joins other workspaces by invitation.
+
+Use a username and a password of at least 12 characters. Changing it requires the current password. Send each single-use invitation link directly to its recipient. There is no email verification or email password reset.
+
+Self-registered accounts default to **500 MiB total, 100 MiB per file and 3 owned workspaces**, including the first. Storage covers attachments across owned workspaces, including history and unfinished uploads. Existing and invitation-created accounts have no account quotas by default. Set individual limits in Site administration. A zero account limit leaves only the site-wide constraints in effect.
+
+**Settings → Storage & cache** controls local copies per account and workspace. The default 2 GiB ceiling adjusts to available browser storage. Opening a cached file requires an online access check. Clearing the cache preserves originals and unsynced drafts.
 
 [Build from source](docs/rust-team.md) · [HTTPS](docs/team-container.md#通过-https-访问) · [Team backups](docs/team.md#旧数据和备份) · [Benchmarks](docs/benchmarks.md)
 
@@ -266,7 +274,7 @@ rust/target/release/boundless-team --root "$PWD" --data "$PWD/.local/team-worksp
   --port 29664 --ai-python "$PWD/.local/venv/bin/python"
 ```
 
-Set up your model provider in **Settings → AI & Models**. Rust starts a separate AI worker. Retry any interrupted generation manually.
+Each user adds their own provider and API key in **Settings → AI & Models**. Anonymous visitors cannot use AI. Rust starts a separate AI worker. Retry interrupted requests manually.
 
 <details>
 <summary><strong>Run the Python team server</strong></summary>

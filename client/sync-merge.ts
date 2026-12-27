@@ -184,6 +184,15 @@ type MergePolicy = {
   revoked: ReadonlySet<string>
   restricted: ReadonlySet<string>
 }
+export function touchesRestrictedContent(
+  id: string, page: Page | undefined, { revoked, restricted }: Pick<MergePolicy, 'revoked' | 'restricted'>,
+) {
+  return revoked.has(id) || restricted.has(id) ||
+    !!(page?.db && restricted.has(page.db)) || !!page?.blocks.some(block =>
+      (block.db && restricted.has(block.db)) || (block.page && revoked.has(block.page)) ||
+      (revoked.size > 0 && block.html && Array.from(block.html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g), m => m[1])
+        .some(ref => revoked.has(ref))))
+}
 type Conflict = { kind: Collection; id: string; previous: SyncItem; live: SyncItem; server: SyncItem }
 
 // The server advances the confirmed baseline even when a second local edit
@@ -193,7 +202,7 @@ export function mergeProjection(doc: Notebook, base: Notebook, data: Snapshot, s
   const affected = new Map<string, Page | undefined>()
   const touchedDbs = new Set<string>()
   const conflicts: Conflict[] = []
-  const { fullSync, reset, revoked, restricted } = policy
+  const { fullSync, reset } = policy
   let removed = false, schemaChanged = false, metadataChanged = false
   if (data.full) {
     for (const kind of ['pages', 'dbs'] as const) {
@@ -210,9 +219,7 @@ export function mergeProjection(doc: Notebook, base: Notebook, data: Snapshot, s
 
   function resolve<T extends SyncItem>(kind: Collection, id: string, previous: T | undefined, live: T | undefined, server: T) {
     const page = kind === 'pages' ? doc.pages[id] : undefined
-    const overwrite = fullSync && (reset || revoked.has(id) || restricted.has(id) ||
-      (page?.db && restricted.has(page.db)) || page?.blocks.some(block =>
-        (block.db && restricted.has(block.db)) || (block.page && revoked.has(block.page))))
+    const overwrite = fullSync && (reset || touchesRestrictedContent(id, page, policy))
     if ((!overwrite && live && same(previous, server)) || same(live, server)) return
     if (overwrite || !previous || !live || same(previous, live)) return server
     try {

@@ -429,10 +429,21 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 need(!a.public() && (a.member() || role < FULL))?;
             }
             if role > 0 {
-                db.execute(
-                    "INSERT OR REPLACE INTO acl VALUES(?,?,?)",
-                    params![pid, target, role],
-                )?;
+                if m["onlyIfAbsent"] == true {
+                    ensure(
+                        db.execute(
+                            "INSERT OR IGNORE INTO acl VALUES(?,?,?)",
+                            params![pid, target, role],
+                        )? == 1,
+                        409,
+                        "该对象已有权限，请刷新后重试",
+                    )?;
+                } else {
+                    db.execute(
+                        "INSERT OR REPLACE INTO acl VALUES(?,?,?)",
+                        params![pid, target, role],
+                    )?;
+                }
             } else {
                 db.execute("DELETE FROM acl WHERE pid=? AND subject=?", [pid, target])?;
             }

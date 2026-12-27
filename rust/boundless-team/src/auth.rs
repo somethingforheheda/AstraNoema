@@ -30,7 +30,7 @@ impl Actor {
         }
         v
     }
-    fn from_row(row: &J, sid: String) -> Self {
+    pub(crate) fn from_row(row: &J, sid: String) -> Self {
         let id = row["id"].s().to_string();
         let portrait = if row["kind"] == "anonymous" {
             guest_art(&id)
@@ -104,28 +104,19 @@ pub fn who(cfg: &Config, reg: &Registry, r: &Route, h: &HeaderMap, db: &Db) -> R
         .ok_or_else(|| err(401, "凭据无效或已到期"))?;
         let mut u = account(db, a["user"].s())?;
         need(u.member())?;
+        crate::site_identity::enabled(db, &u.id)?;
         u.sid = format!("api:{}:{sid}", a["scope"].n());
         return Ok(u);
     }
     let t = cookie(h, &cookie_id(cfg, &r.scope()));
     let u = if !r.ws.is_empty() && r.link.is_empty() {
-        match identify(db, t, "") {
-            Ok(a) => a,
-            Err(Problem(401, _)) => {
-                let mut p = reg.primary.db()?;
-                // Independently invited users can share a login name.
-                // Only a copied immutable account ID joins two workspaces.
-                let root = tx(&mut p, false, |pd| {
-                    identify(pd, cookie(h, &cookie_id(cfg, "")), "")
-                })?;
-                let row =
-                    actor_by_id(db, &root.id)?.ok_or_else(|| err(401, "请先登录此工作空间"))?;
-                Actor::from_row(&row, root.sid)
-            }
-            Err(e) => return Err(e),
-        }
+        crate::site_identity::child_actor(cfg, reg, h, db, t)?
     } else {
-        identify(db, t, &r.link)?
+        let actor = identify(db, t, &r.link)?;
+        if r.primary() {
+            crate::site_identity::enabled(db, &actor.id)?;
+        }
+        actor
     };
     let id = hdr(h, "x-actor");
     ensure(
@@ -232,7 +223,11 @@ fn invitation(site: &Site, db: &Db, code: &J) -> Result<J> {
     Ok(inv)
 }
 fn apply_invite(db: &Db, inv: &J, id: &str) -> Result<()> {
-    need(db.execute("DELETE FROM invites WHERE hash=?", [inv["hash"].s()])? == 1)?;
+    ensure(
+        db.execute("DELETE FROM invites WHERE hash=?", [inv["hash"].s()])? == 1,
+        410,
+        "邀请已使用、失效或被撤回",
+    )?;
     for (k,sql) in [("pid","INSERT INTO acl VALUES(?,?,?) ON CONFLICT(pid,subject) DO UPDATE SET role=MAX(role,excluded.role)"),("team","INSERT INTO membership VALUES(?,?,?) ON CONFLICT(space,user) DO UPDATE SET role=MAX(role,excluded.role)")]{
  if inv[k].yes(){db.execute(sql,params![inv[k].s(),id,inv["role"].n()])?;}
  }
@@ -269,6 +264,111 @@ pub fn accept(s: &Scope, m: &J) -> Result<J> {
     )?;
     bump(s.db)?;
     Ok(json!({"page":inv["pid"]}))
+}
+/// Add or update an authenticated site user in the target workspace via a valid invite.
+///
+/// Caller must pass server-verified identity fields (`uid`, `username`, `display`) and run inside
+/// a write transaction (`BEGIN IMMEDIATE`). Identity matches strictly by `users.id = uid`,
+/// never by `username`. No password or credential fields are copied.
+pub fn accept_site_user(
+    site: &Site,
+    db: &Db,
+    uid: &str,
+    username: &str,
+    display: &str,
+    invite: &str,
+) -> Result<J> {
+    ensure(ident(uid), 422, "账号标识无效")?;
+    let login = self::username(&J::from(username))?;
+    let display_val = J::from(display);
+    let name = if display.is_empty() {
+        &login[..login.len().min(36)]
+    } else {
+        text(&display_val, 36, false)?.trim()
+    };
+    ensure(
+        !name.contains(['\n', '\r', '@']),
+        400,
+        "显示名称不可包含 @ 或换行",
+    )?;
+
+    let inv = invitation(site, db, &J::from(invite))?;
+    let inv_kind = inv["kind"].s();
+    let pid = inv["pid"].s();
+    let team = inv["team"].s();
+    need(matches!(inv_kind, "guest" | "member"))?;
+    need(inv_kind == "member" || (!pid.is_empty() && team.is_empty()))?;
+
+    let existing = one(
+        db,
+        "SELECT id,username,name,kind,disabled FROM users WHERE id=?",
+        [uid],
+    )?;
+    let (created, upgraded, final_kind) = if let Some(row) = existing {
+        let cur_kind = row["kind"].s();
+        need(cur_kind != "anonymous")?;
+        ensure(!row["disabled"].yes(), 403, "此账号在该工作空间已停用")?;
+        ensure(
+            inv["creator"] != uid,
+            409,
+            "这是你生成的邀请。请用其他账号或无痕窗口打开。",
+        )?;
+        let upgraded = !member(cur_kind) && inv_kind == "member";
+        ensure(
+            upgraded || !team.is_empty() || !pid.is_empty(),
+            409,
+            "此账号已经是工作区成员",
+        )?;
+        let final_kind = if upgraded { "member" } else { cur_kind }.to_string();
+        if upgraded {
+            db.execute("UPDATE users SET kind='member' WHERE id=?", [uid])?;
+        }
+        (false, upgraded, final_kind)
+    } else {
+        ensure(
+            inv["creator"] != uid,
+            409,
+            "这是你生成的邀请。请用其他账号或无痕窗口打开。",
+        )?;
+        ensure(
+            !found(db, "SELECT 1 FROM users WHERE username=?", [&login])?,
+            409,
+            "此工作空间已存在同名账号",
+        )?;
+        db.execute(
+            "INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,created) VALUES(?,?,?,?,NULL,NULL,NULL,0,?)",
+            params![uid, login, name, inv_kind, now()],
+        )
+        .map_err(|e| {
+            if matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation)
+            ) {
+                err(409, "此工作空间已存在同名账号")
+            } else {
+                Problem::from(e)
+            }
+        })?;
+        (true, false, inv_kind.to_string())
+    };
+
+    apply_invite(db, &inv, uid)?;
+    audit(db, uid, "accept", if !pid.is_empty() { pid } else { team })?;
+    bump(db)?;
+    let role = if !pid.is_empty() || !team.is_empty() {
+        inv["role"].n()
+    } else {
+        0
+    };
+    Ok(json!({
+        "uid": uid,
+        "kind": final_kind,
+        "created": created,
+        "upgraded": upgraded,
+        "page": pid,
+        "team": team,
+        "role": role,
+    }))
 }
 pub fn invite(s: &Scope, m: &J) -> Result<J> {
     let u = &s.u;
@@ -324,7 +424,7 @@ fn hash(pw: &str, salt: &[u8], scheme: &str) -> Result<Vec<u8>> {
     };
     Ok(buf)
 }
-fn credentials(v: &J) -> Result<Credentials> {
+pub(crate) fn credentials(v: &J) -> Result<Credentials> {
     let pw = text(v, 256, false)?;
     ensure(pw.trim().chars().count() >= 12, 422, "密码至少 12 个字符")?;
     let mut salt = vec![0; 32];
@@ -337,8 +437,10 @@ fn creds(db: &Db, id: &str) -> Result<Option<Credentials>> {
     Ok(db.query_row("SELECT salt,verifier,scheme FROM users WHERE id=? AND verifier IS NOT NULL AND disabled=0 AND kind!='anonymous'",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
 }
 fn verify(db: &Db, id: &str, v: &J) -> Result<Credentials> {
+    verify_key(creds(db, id)?, v)
+}
+pub(crate) fn verify_key(key: Option<Credentials>, v: &J) -> Result<Credentials> {
     let pw = text(v, 256, true)?;
-    let key = creds(db, id)?;
     let dummy = (vec![0; 32], vec![0; 32], "scrypt-17".to_string());
     let (salt, expected, scheme) = key.as_ref().unwrap_or(&dummy);
     let actual = hash(pw, salt, scheme)?;
@@ -366,18 +468,27 @@ pub fn authenticate(
             let id = maybe::<String>(
                 &db,
                 "SELECT id FROM users WHERE username=? AND kind!='anonymous'",
-                [name],
+                [&name],
             )?
             .unwrap_or_default();
+            if id.is_empty() || creds(&db, &id)?.is_none() {
+                if let Some(res) = crate::site_accounts::login(cfg, reg, r, h, m, &name)? {
+                    return Ok(res);
+                }
+            }
             let c = verify(&db, &id, &m["password"])?;
             tx(&mut db, true, |d| {
                 need(creds(d, &id)?.as_ref() == Some(&c))?;
+                crate::site_identity::enabled(&*reg.primary.db()?, &id)?;
                 issue(d, &id, h, m["remember"].yes(), "")
             })?
         }
         "password" => {
             let u = who(cfg, reg, r, h, &db)?;
             need(!u.public() && !u.sid.starts_with("api:"))?;
+            if let Some(res) = crate::site_accounts::password(cfg, reg, h, m, &u)? {
+                return Ok(res);
+            }
             let prior = verify(&db, &u.id, &m["old"])?;
             let c = credentials(&m["password"])?;
             tx(&mut db, true, |d| {
@@ -443,6 +554,11 @@ pub fn authenticate(
                         ensure(eligible(d)?, 409, "已完成初始化")?;
                         None
                     } else {
+                        if r.primary() {
+                            crate::site_identity::allow_join(d, &login)?;
+                        } else {
+                            crate::site_identity::allow_join(&*reg.primary.db()?, &login)?;
+                        }
                         Some(invitation(site, d, &m["invite"])?)
                     };
                     let kind = inv.as_ref().map_or("owner", |v| v["kind"].s());
@@ -455,6 +571,12 @@ pub fn authenticate(
                     d.execute("INSERT INTO users(id,username,name,kind,salt,verifier,scheme,created) VALUES(?,?,?,?,?,?,?,?)",params![id,login,display,kind,c.0,c.1,c.2,now()])?;
                     if let Some(i) = &inv {
                         apply_invite(d, i, &id)?;
+                        if !r.ws.is_empty() {
+                            tx(&mut *reg.primary.db()?, true, |p| {
+                                crate::site_identity::allow_join(p, &login)?;
+                                crate::site_accounts::index(p, &id, &r.ws)
+                            })?;
+                        }
                     }
                     bump(d)?;
                     if member(kind) {

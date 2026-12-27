@@ -25,7 +25,7 @@ cargo build --locked --release --manifest-path rust/Cargo.toml -p boundless-team
 rust/target/release/boundless-team --root "$PWD" --data "$PWD/.local/team-workspace" --port 29664
 ```
 
-在本机浏览器打开 [无界笔记](http://127.0.0.1:29664/)。只允许在本机进行首次设置。未启用 AI 时，笔记、协作和 MCP 可以独立使用。AI 请求会返回服务不可用。
+在本机浏览器打开 [无界笔记](http://127.0.0.1:29664/)。首次设置仅限本机。主工作区所有者可在「设置 → 站点管理」调整[注册方式和配额](team.md#注册与配额)。注册、笔记、协作和 MCP 均可独立于 AI 运行。
 
 ### 启用 AI
 
@@ -63,7 +63,7 @@ AI 生成过程不经过外部 MCP。独立运行 Python 团队服务时仍由 P
 4. 检查 `/mode.json`、登录、静态资源、WebSocket 和 OAuth。Web 响应包含 `X-Boundless-Engine: rust`，`Server-Timing` 记录应用处理到响应头就绪的时间，排除网络和流式正文传输。
 5. 若需回退，停掉 Rust 和其 Worker，使用同一份当前数据与相同密钥启动匹配的 Python 团队版。不要用旧备份覆盖切换后的新增内容。
 
-工作区之间只按服务端生成的相同账号 ID 关联。分别在两个工作区注册的同名账号各自登录。MCP 仍受账号权限、授权范围及页面 AI 策略限制。区块冲突、共享页面确认和撤销均在服务端检查。
+自主注册账号需要支持站点账号的版本才能登录。不同工作区按账号 ID 关联，旧版独立创建的同名账号仍分别登录。MCP 仍受账号权限、授权范围及页面 AI 策略限制。区块冲突、共享页面确认和撤销均在服务端检查。
 
 ## 大工作区的刷新和切页
 

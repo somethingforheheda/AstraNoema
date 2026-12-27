@@ -2,7 +2,6 @@
 
 import base64
 import binascii
-import io
 import re
 
 from starlette.concurrency import run_in_threadpool
@@ -12,7 +11,7 @@ from starlette.routing import Route
 import notebook_api as api
 from server import MAX_FILE
 
-from . import connections, oauth
+from . import connections, oauth, storage_quota
 from .access import Scope
 from .core import Problem, audit, dump, need, now
 from .tools import call_tool
@@ -48,7 +47,7 @@ def upload(site, s, policy, args):
     except (ValueError, binascii.Error):
         raise Problem("附件编码无效", 422) from None
     need(0 < len(body) <= min(MAX_FILE or 8 << 20, 8 << 20), "单次 MCP 上传须在 8 MiB 以内", 413)
-    asset = site.store.add_asset(io.BytesIO(body), len(body), mime)
+    asset = storage_quota.single(site, site.store, body, mime)
     s.db.execute("INSERT OR REPLACE INTO media VALUES(?,?,?)", (asset, s.u.id, now()))
     note_upload(s, policy, asset)
     audit(s.db, s.u, "mcp-upload", args["page_id"])

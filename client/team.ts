@@ -33,6 +33,7 @@ import { viewOwner } from '../public/state.js'
 import { send, config, workspaceBase, type Page, type Person, type Block, type Data, type Snapshot } from './net'
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
 import { share, members, historyPage, cancelShareRead } from './members'
+import { forgetCollabRetry } from './sidebar-collab'
 import { openSettings, workspaceGlyph, workspaceSwitcherMenu, createWorkspaceDialog } from './features'
 import {
   comments,
@@ -54,6 +55,11 @@ import { cfg } from './ai-config'
 import { label } from '../public/ui.js'
 import { plain } from '../public/rich.js'
 import type { Selection } from './inline'
+
+function openRegistration() {
+  // Never forward a share code, anonymous identity or editing state.
+  window.open('/#register', '_blank', 'noopener,noreferrer')
+}
 
 function cursorRects(field: HTMLElement, start: number, end: number) {
   const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT)
@@ -286,6 +292,7 @@ class Team extends Sync {
   }
   visit(p: Page) {
     cancelShareRead()
+    forgetCollabRetry()
     cancelSocialNav()
     this.commentReveals = new WeakSet<Block>()
     clearQuoteHighlights()
@@ -300,6 +307,7 @@ class Team extends Sync {
   }
   resetUI(keepChat = false) {
     cancelShareRead()
+    forgetCollabRetry()
     cancelSocialNav()
     this.commentReveals = new WeakSet<Block>()
     // Only an idle chat may survive a routine merge. Closing a running turn
@@ -465,7 +473,10 @@ class Team extends Sync {
     return members('账号')
   }
   pageScope(p: Page) {
-    return describePageScope(this.info, p.id, Date.now(), S.doc?.pages, L)
+    const info = this.hasPendingSpaces
+      ? { ...this.info, areas: { ...this.pendingSpaceAreas(), ...this.info.areas } }
+      : this.info
+    return describePageScope(info, p.id, Date.now(), S.doc?.pages, L)
   }
   barScope(p?: Page) {
     if (!p || this.public || !this.info || this.ai.inChatPage()) return null
@@ -501,16 +512,10 @@ class Team extends Sync {
     if (r < 4) elements.push(span('bl-permission', labels[r]))
     if (!this.public) {
       const scope = this.pageScope(p)
-      elements.push(
-        btn(
-          scope.shareIcon,
-          L('分享', 'Share'),
-          () => share(p),
-          'btn bl-share' + (scope.published ? ' bl-share-public' : ''),
-          scope.tip,
-          15,
-        ),
-      )
+      const trigger = btn(scope.shareIcon, L('共享', 'Share'), () => share(p),
+        'btn bl-share' + (scope.published ? ' bl-share-public' : ''), scope.tip, 15)
+      trigger.setAttribute('aria-haspopup', 'dialog')
+      elements.push(trigger)
     }
     elements.push(ib('comment', L('评论', 'Comments'), () => comments(p)))
     elements.push(ib('link', L('复制链接', 'Copy link'), (_e: Event, t: HTMLElement) => { copyText(pageURL(p)); flashCopied(t) }, 'desktop'))
@@ -526,6 +531,9 @@ class Team extends Sync {
       )
     if (p.locked && r === 5)
       elements.push(ib('lock', L('解锁页面', 'Unlock page'), () => change(title(p), () => (p.locked = false), true, p)))
+    if (this.public && config.registration === 'open')
+      elements.push(btn('plus', L('注册', 'Sign up'), openRegistration, 'btn small primary bl-public-register',
+        L('创建独立的私人工作区', 'Create your own private workspace'), 15))
     if (this.public)
       elements.push(
         btn(
@@ -716,6 +724,7 @@ class Team extends Sync {
         canReplay(true) && item('redo', L('重做', 'Redo'), () => replay(true), '⌘ ⇧ Z'),
         line(),
         this.public ? item('person', L('用我的账号打开', 'Open with my account'), () => this.openAsAccount(p)) : null,
+        this.public && config.registration === 'open' ? item('plus', L('注册账号', 'Create an account'), openRegistration) : null,
         this.public ? item('comment', L('查看讨论', 'View discussion'), () => comments(p)) : null,
         this.public ? item('pen', L('设置访客昵称', 'Set guest name'), () => this.nickname()) : this.pageItems(p, false),
         item('sun', L('切换明暗外观', 'Toggle light and dark modes'), () => {

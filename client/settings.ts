@@ -32,7 +32,7 @@ import {
   toast,
   toggle,
 } from '../public/ui.js'
-import { send, workspaceBase, type WorkspaceSummary } from './net'
+import { config, send, workspaceBase, type WorkspaceSummary } from './net'
 import {
   action,
   avatar,
@@ -74,6 +74,7 @@ export type SettingsTab =
   | 'AI 与模型'
   | 'MCP'
   | '公共页面'
+  | '站点管理'
   | '活动'
 
 export type SettingsOptions = {
@@ -142,6 +143,7 @@ function normalizeTab(raw?: string): { tab: SettingsTab; aiTab?: string } {
     'AI 与模型': 'AI 与模型',
     MCP: 'MCP',
     公共页面: '公共页面',
+    站点管理: '站点管理',
     活动: '活动',
   }
   return { tab: map[raw] || '偏好' }
@@ -1198,6 +1200,8 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
 
   const cacheMember = () => !t.public && !t.ended && !t.info.user.disabled &&
     ['owner', 'admin', 'member'].includes(t.info.user.kind)
+  const siteAdmin = () => !workspaceBase && !t.public && !t.ended && !t.info.user.disabled &&
+    config.siteAdmin === true && config.actor?.id === t.info.user.id
   const allEntries: NavEntry[] = [
     {
       id: '账号',
@@ -1320,7 +1324,8 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       subtitleEn: 'Connect AI clients and manage access and activity',
       glyph: 'server',
       keywords: 'mcp 连接 令牌 token oauth codex claude cursor vscode api connections',
-      visible: () => !!t.info.canCreate,
+      visible: () => !!t.info.canCreate && (!workspaceBase ||
+        !!t.info.workspaces?.some(w => w.isPrimary && w.kind !== 'guest')),
     },
     {
       id: '公共页面',
@@ -1331,6 +1336,17 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       subtitleEn: 'View and manage all pages published to the web in one place',
       glyph: 'globe',
       keywords: '公共页面 公开 分享 发布 链接 网站 public pages links publish share',
+    },
+    {
+      id: '站点管理',
+      group: '管理员',
+      title: '站点管理',
+      titleEn: 'Site administration',
+      subtitle: '管理注册方式、账号状态和存储配额',
+      subtitleEn: 'Manage registration, account status and storage quotas',
+      glyph: 'shield',
+      keywords: '站长 网站 注册 邀请 管理员 用户 封禁 解封 存储 配额 容量 附件 site registration accounts ban storage quota',
+      visible: siteAdmin,
     },
     {
       id: '活动',
@@ -1428,12 +1444,22 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
   }
 
   async function renderTab(tab: SettingsTab, refresh: TabRefresh, fresh: boolean, isAlive: () => boolean): Promise<TabPanel> {
+    if (tab === '站点管理') {
+      const live = () => isAlive() && siteAdmin()
+      if (!live()) return { content: null }
+      const { sitePanel } = await import('./site-admin')
+      return { content: live() ? await sitePanel(live) : null }
+    }
     if (tab === '偏好') return preferencesPanel(refresh, isAlive)
     if (tab === '存储与缓存') {
       if (!cacheMember()) return { content: sub(L('当前账号不可用', 'Unavailable for this account')) }
       const [{ cachePanel }, { storageControls }] = await Promise.all([import('./cache-panel'), import('./asset-client')])
       const live = () => isAlive() && cacheMember()
       return { content: live() ? await cachePanel(storageControls(), live) : null }
+    }
+    if (tab === '团队与群组') {
+      const [{ teamspaceSettings }, info] = await Promise.all([import('./teamspace-settings'), infoRead(fresh)])
+      return { content: isAlive() ? teamspaceSettings(info, () => refresh(true), isAlive) : null }
     }
     if (tab === '通知') return notificationsPanel(refresh, isAlive)
     if (tab === '通用') return generalPanel(refresh, isAlive)
@@ -1595,7 +1621,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
 
   // Prefetch common tabs in background
   void infoRead().catch(() => {})
-  if (entries.some((e) => e.id === 'MCP')) void connectionsRead().catch(() => {})
+  if (!workspaceBase && entries.some((e) => e.id === 'MCP')) void connectionsRead().catch(() => {})
   if (entries.some((e) => e.id === '活动')) void activityRead().catch(() => {})
   void aiConfigRead().catch(() => {})
   void publicLinksRead().catch(() => {})

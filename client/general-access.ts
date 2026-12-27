@@ -34,7 +34,7 @@ export function generalAccess({ page, grant, access, alsoPublished, grantedToWor
     return value === 'web' ? configure(people) : turnOff()
   }, label)
   const group = div('bl-general-access', div('bl-section', label),
-    row(flex(people), live ? quiet(L('仅查看', 'View only'), configure, 'settings') : null))
+    div('bl-row bl-access-row', flex(people), live ? quiet(L('仅查看', 'View only'), configure, 'settings') : null))
   if (live) group.append(sub(L('持有页面链接即可免登录查看', 'Anyone with the page link can view without signing in') +
     (grant.records ? L(' · 含记录', ' · Includes records') : '') +
     (grant.expires < 253402300799000 ? ' · ' + prettyTime(grant.expires, true) : '')))

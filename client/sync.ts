@@ -1,20 +1,23 @@
 import { WorkspaceSearch } from './search'
 import {
-  buildCommitBody, emptyDelta, mergeAccess, type Changes, type Commit, type Cursor,
+  buildCommitBody, emptyDelta, isId, mergeAccess, type Changes, type Commit, type CreateInSpace, type Cursor,
   type FullSnapshot, type Identity, type PresencePeer, type PresenceSignal, type Snapshot,
 } from './sync-contract'
 import {
   SyncSession, assessSecurityReset, canRetainChat, collectCarryablePersonalPages, hasVisibleRoleChange,
-  rebasableConflictPageIds, verifyWorkspace, type ProfileKind,
+  verifyWorkspace, type ProfileKind,
 } from './sync-session'
+import { collectUncommittedSubtree, draftSpaces, partitionSpaceCommit, planQueuedSpaceDrafts, queuedCreations } from './sync-teamspace'
+import { extractRecoverableInput, pruneRejectedHistory, showRejectedCreateRecovery } from './teamspace-recovery'
+import { planPageRebase } from './sync-rebase'
 import { membershipAsOf, SyncTransport } from './sync-transport'
 import {
   canReplayRecords, captureEdit, editDelta, historyUpload, replayEdit,
   type EditScope, type HistoryEntry, type TypingMarks, type UploadResult,
 } from './sync-history'
-import { applyChanges, caretAfterMerge, conflictChoices, mergeProjection, type ConflictChoices, type SyncItem } from './sync-merge'
+import { applyChanges, caretAfterMerge, conflictChoices, mergeProjection, touchesRestrictedContent, type ConflictChoices, type SyncItem } from './sync-merge'
 import { S, editing, resetPageView, syncOwner } from '../public/state.js'
-import { NotebookStore, workspaceDelta, mergeChanges } from '../public/storage.js'
+import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
 import { plain, offsetOf, caret, fillRich } from '../public/rich.js'
 import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
@@ -103,7 +106,8 @@ export class Sync {
   private readonly redoStack: HistoryEntry[] = []
   nextMeeting?: string
   private dirty = false
-  private pending?: { body: Commit; serial: number; acknowledged?: boolean }
+  private pending?: { body: Commit; serial: number; acknowledged?: boolean; deferred?: boolean }
+  private readonly pendingSpaces = new Map<string, string>()
   private conflictQueue: { k: (typeof kinds)[number]; id: string; values: ConflictChoices }[] = []
   private paused = false
   private busy?: Promise<void>
@@ -136,6 +140,7 @@ export class Sync {
     clearTimeout(this.focusTimer)
     this.focusTimer = 0
     this.pending = undefined
+    this.pendingSpaces.clear()
     this.extra = false
     this.conflictQueue = []
     if (typeof this.socket?.close === 'function') this.socket.close()
@@ -175,8 +180,20 @@ export class Sync {
       : editDelta(S.base, S.doc, ids)
     if (S.uploads) return
     const edit = Object.keys(delta).length
-      ? draftOf(delta, S.base, this.versions, S.rev, this.access, this.pendingAiWrite || !!sent?.aiWrite)
+      ? draftOf(
+          delta,
+          S.base,
+          this.versions,
+          S.rev,
+          this.access,
+          this.pendingAiWrite || !!sent?.aiWrite,
+          draftSpaces(queuedCreations(delta, this.pendingSpaces, S.base, this.versions)),
+        )
       : null
+    const root = sent?.createInSpace?.page
+    if (root && edit?.createSpaces?.[root] && sent?.delta.pages?.[root]) {
+      edit.submittedRoot = sent.delta.pages[root]
+    }
     this.hasDraft = !!edit
     const journal = edit && this.paused ? { ...edit, needsReview: true } : edit
     void this.cache.journalWrite(journal).then(ok => {
@@ -230,7 +247,12 @@ export class Sync {
         try { validateDoc(check) } catch { return toast('草稿无法直接恢复，请先下载备份') }
         closeModal()
         this.recovered = edit
+        const restoredSpaces = next.createSpaces ? Object.entries(next.createSpaces) : []
+        for (const [pid, sid] of restoredSpaces) this.pendingSpaces.set(pid, sid)
         this.change('恢复本机草稿', () => applyChanges(S.doc, next.delta!), true)
+        for (const [pid] of restoredSpaces) {
+          if (!Object.hasOwn(S.doc.pages, pid)) this.pendingSpaces.delete(pid)
+        }
         if (edit.ai) this.pendingAiWrite = true
         if (this.dirty) this.saveDraft()
       }
@@ -305,6 +327,28 @@ export class Sync {
   }
   canEdit(p: Page) {
     return this.role(p) >= (p.db || this.info.records[p.id] ? 3 : 4) && !p.locked
+  }
+  pageArea(id: string): string | undefined {
+    return this.info?.areas?.[id] ?? this.pendingSpaces.get(id)
+  }
+  protected get hasPendingSpaces(): boolean {
+    return this.pendingSpaces.size > 0
+  }
+  protected pendingSpaceAreas(): Record<string, string> {
+    return Object.fromEntries(this.pendingSpaces)
+  }
+  createPageInSpace(p: Page, spaceId: string, label = '新建团队页面'): boolean {
+    if (!S.doc || !this.session.live || this.paused || this.public) return false
+    if (!isId(p.id) || !isId(spaceId) || Object.hasOwn(S.doc.pages, p.id)) return false
+    this.pendingSpaces.set(p.id, spaceId)
+    this.change(label, () => {
+      S.doc.pages[p.id] = p
+    }, false, undefined, '', { create: p.id })
+    if (S.doc.pages[p.id] !== p) {
+      this.pendingSpaces.delete(p.id)
+      return false
+    }
+    return true
   }
   async currentIdentity(kind: ProfileKind) {
     if (!this.session.live || !this.info) return
@@ -533,12 +577,55 @@ export class Sync {
     this.queueDraft()
     if (!was || !this.timer) this.timer = window.setTimeout(() => this.flush(), 155)
   }
+  private rebaseConflict(was: Notebook, head: FullSnapshot, reset: ReturnType<typeof assessSecurityReset>, sent?: Commit) {
+    const result = planPageRebase({
+      was, head, base: S.base, versions: this.versions, changes: workspaceDelta(S.base, was),
+      pending: this.pendingSpaces, create: sent?.createInSpace,
+    })
+    if (!result) return false
+    const { ids, plans, advanced, local } = result
+    if (reset.securityReset && plans.some(p => touchesRestrictedContent(p.id, p.live, reset))) return false
+    if (!plans.some(p => p.review)) {
+      if (!advanced || sent?.aiWrite || this.pendingAiWrite || sent?.meeting) return false
+      this.paused = false
+      this.apply(head)
+      if (!this.paused) this.schedule('合并改动')
+      return true
+    }
+
+    // Restore unconfirmed roots only after the server baseline is installed.
+    const spaces = local ? [...this.pendingSpaces].filter(([pid]) => local.pages.has(pid)) : []
+    this.noteWrite(local ? [...ids, ...local.pages] : ids)
+    this.saveDraft()
+    this.dirty = false
+    this.paused = false
+    const keepChat = canRetainChat({
+      head, info: this.info, access: this.access, base: S.base, versions: this.versions, activePageId: editing()?.id,
+    })
+    syncOwner.install(clone(head.doc))
+    this.setBaseDoc(S.doc)
+    this.apply(head, {}, true, keepChat)
+    if (!this.session.live) return true
+    if (local) {
+      for (const id of local.pages) S.doc.pages[id] = clone(was.pages[id])
+      for (const id of local.dbs) S.doc.dbs[id] = clone(was.dbs[id])
+      for (const [id, space] of spaces) this.pendingSpaces.set(id, space)
+    }
+    for (const p of plans) S.doc.pages[p.id] = p.merged
+    this.fullCheck = true
+    S.render()
+    for (const p of plans) if (p.review) this.queueConflict('pages', p.id, p.previous, p.live, p.server)
+    return true
+  }
+
   private async request(pull: boolean) {
     const retry = this.pending
     const dirty = this.dirty || !!retry
     if (this.compose || !this.session.live || this.paused || (!dirty && !pull)) return
     this.timer = 0
     const delta: Changes = {}
+    let createInSpace: CreateInSpace | undefined
+    let deferred = false
     if (dirty && !retry) {
       if (this.fullCheck) Object.assign(delta, workspaceDelta(S.base, S.doc))
       else {
@@ -546,6 +633,9 @@ export class Sync {
         for (const id of this.affected) if (S.doc.pages[id]) changes[id] = S.doc.pages[id]
         delta.pages = changes
       }
+      const prepared = partitionSpaceCommit(delta, queuedCreations(delta, this.pendingSpaces, S.base, this.versions))
+      createInSpace = prepared.createInSpace
+      deferred = prepared.deferred
     }
     const sent: Changes = retry?.body.delta || clone(delta)
     const cursor = (): Cursor => ({ since: S.rev, access: this.access })
@@ -557,13 +647,13 @@ export class Sync {
       if (dirty && !retry) {
         data = buildCommitBody({
           cursor: from, delta: sent, currentVersions: this.versions, requestId: uid(),
-          reason: this.reason, meeting: this.nextMeeting, aiWrite: this.pendingAiWrite,
+          reason: this.reason, meeting: this.nextMeeting, aiWrite: this.pendingAiWrite, createInSpace,
         })
         this.nextMeeting = undefined
         this.pendingAiWrite = false
-        this.pending = { body: data, serial: S.editSerial }
+        this.pending = { body: data, serial: S.editSerial, deferred }
       }
-      this.dirty = !!retry && retry.serial !== S.editSerial
+      this.dirty = (!!retry && retry.serial !== S.editSerial) || Boolean(this.pending?.deferred)
       this.affected.clear()
       this.fullCheck = this.dirty
       const result = await this.transport.exchange(from, this.pending, isCurrent)
@@ -585,7 +675,8 @@ export class Sync {
       }
     } catch (e: unknown) {
       if (!isCurrent() || this.session.handleAuthError(e)) return
-      if (e instanceof Issue && [400, 403, 409, 413, 422].includes(e.status)) {
+      const failedCreate = data?.createInSpace
+      if (e instanceof Issue && ([400, 403, 409, 413, 422].includes(e.status) || (e.status === 404 && !!failedCreate))) {
         this.pending = undefined
         this.pendingAiWrite ||= !!data?.aiWrite
         this.dirty = true
@@ -606,6 +697,62 @@ export class Sync {
         }
         this.paused = true
         const was = clone(S.doc)
+        const reset = assessSecurityReset(head, this.info, this.access, S.base)
+        const aclChanged = !sameCacheAccess(this.access, head.access, registryFloor(head)) || reset.securityReset
+        // A narrower projection still clears chat and revoked items in apply().
+        // Keep the conflict choice for edits to another, still-writable page.
+        const ordinary = !reset.accessChanged && !failedCreate && !this.pendingSpaces.size &&
+          !this.public && !this.pendingAiWrite && !data?.meeting
+        if (e.status === 409 && (!aclChanged || ordinary) && this.rebaseConflict(was, head, reset, data)) return
+        if (failedCreate && !aclChanged) {
+          // The server rejected createInSpace atomically (no private page created).
+          // Drop the rejected optimistic page while preserving other unsynced drafts
+          // and any text the user already typed in the failed teamspace page.
+          const rejected = collectUncommittedSubtree(was, S.base, [failedCreate.page])
+          const recoverable = extractRecoverableInput(was, failedCreate.page, rejected.pages)
+          const hadActiveRejected = Boolean(
+            (S.pageId && rejected.pages.has(S.pageId)) || (S.peekId && rejected.pages.has(S.peekId)),
+          )
+          for (const id of rejected.pages) {
+            this.pendingSpaces.delete(id)
+            this.journalIds.delete(id)
+            delete S.doc.pages[id]
+          }
+          for (const dbId of rejected.dbs) {
+            delete S.doc.dbs[dbId]
+          }
+          if (S.doc.home && rejected.pages.has(S.doc.home)) S.doc.home = head.doc.home
+          if (S.doc.favorites.some((id) => rejected.pages.has(id))) {
+            S.doc.favorites = S.doc.favorites.filter((id) => !rejected.pages.has(id))
+          }
+          pruneRejectedHistory(this.undoStack, rejected.pages, rejected.dbs)
+          pruneRejectedHistory(this.redoStack, rejected.pages, rejected.dbs)
+
+          const remainingBeforeApply = workspaceDelta(S.base, S.doc)
+          this.dirty = Object.keys(remainingBeforeApply).length > 0
+          this.fullCheck = this.dirty
+          this.paused = false
+          this.apply(head, {}, false)
+          if (!this.session.live) return
+
+          const remainingAfterApply = workspaceDelta(S.base, S.doc)
+          if (Object.keys(remainingAfterApply).length > 0) {
+            this.noteWrite()
+            this.fullCheck = true
+            if (!this.paused) this.schedule('保留未同步修改')
+          } else if (!this.paused) {
+            this.dirty = false
+            this.fullCheck = false
+            this.acknowledgeDraft()
+            this.status('saved')
+          }
+          if (hadActiveRejected && ((S.pageId && !S.doc.pages[S.pageId]) || (S.peekId && !S.doc.pages[S.peekId]))) {
+            S.render()
+          }
+          if (recoverable.hasInput) showRejectedCreateRecovery(e.message, recoverable)
+          else toast(e.message)
+          return
+        }
         const forced = e.status === 403
         const reload = () => {
           this.acknowledgeDraft()
@@ -616,66 +763,32 @@ export class Sync {
           this.setBaseDoc(S.doc)
           this.apply(head, {}, true)
           this.status('saved')
-          void this.refresh()
+          if (!failedCreate) void this.refresh()
         }
-        const directoryOnly = head.access !== this.access &&
-          sameCacheAccess(this.access, head.access, registryFloor(head)) &&
-          !assessSecurityReset(head, this.info, this.access, S.base).securityReset
-        if (forced || (head.access !== this.access && !directoryOnly)) {
+        if (forced || aclChanged) {
           // Remove revoked content immediately. Independently typed personal text on
           // another page can safely resume when its original revision is unchanged.
           const carry = collectCarryablePersonalPages(was, S.base, head, this.versions, this.access, Boolean(this.public))
+          const active = S.pageId
+          const queued = planQueuedSpaceDrafts(was, S.base, head, this.versions, this.pendingSpaces,
+            failedCreate?.page, this.pendingAiWrite || !!data?.meeting)
           reload()
-          if (Object.keys(carry).length) {
-            Object.assign(S.doc.pages, carry)
-            this.noteWrite(Object.keys(carry))
+          if (!this.session.live) return
+          if (Object.keys(carry).length || queued.spaces.size) {
+            for (const [id, sid] of queued.spaces) this.pendingSpaces.set(id, sid)
+            Object.assign(S.doc.pages, carry, queued.pages)
+            this.noteWrite([...Object.keys(carry), ...queued.spaces.keys()])
             this.fullCheck = true
             this.schedule('恢复独立编辑')
-            S.render()
+            this.saveDraft()
+            if (active && queued.spaces.has(active) && S.pageId !== active) S.navigate(S.doc.pages[active], { replace: true })
+            else S.render()
           }
-          toast(e.message)
+          if (queued.text) showRejectedCreateRecovery(e.message, { text: queued.text, pages: [] })
+          else toast(e.message)
           return
         }
         const changes = workspaceDelta(S.base, was)
-        const ids = rebasableConflictPageIds(e.status, changes, was, S.base, head)
-        // A rejected batch is atomic. Rebase independent page edits against
-        // the new head, then ask about each conflicting page before retrying.
-        if (ids) {
-          const plans = ids.map((id) => {
-            const previous = S.base.pages[id], live = was.pages[id], server = head.doc.pages[id]
-            const result = mergeChanges({ page: previous }, { page: live }, { page: server })
-            return { id, previous, live, server, merged: result.doc.page, review: result.conflicts.length > 0 }
-          })
-          // A missing historical revision can also produce a 409 without an
-          // overlapping edit. Retry only after the affected version advanced.
-          if (
-            !plans.some((p) => p.review) && !data?.aiWrite && !this.pendingAiWrite && !data?.meeting &&
-            ids.some((id) => head.versions.pages[id] > this.versions.pages[id])
-          ) {
-            this.paused = false
-            this.apply(head)
-            if (!this.paused) this.schedule('合并改动')
-            return
-          }
-          if (plans.some((p) => p.review)) {
-            this.noteWrite(ids)
-            this.saveDraft()
-            this.dirty = false
-            this.paused = false
-            const keepChat = canRetainChat({
-              head, info: this.info, access: this.access, base: S.base, versions: this.versions, activePageId: editing()?.id,
-            })
-            syncOwner.install(clone(head.doc))
-            this.setBaseDoc(S.doc)
-            this.apply(head, {}, true, keepChat)
-            for (const p of plans) S.doc.pages[p.id] = p.merged
-            this.fullCheck = true
-            S.render()
-            for (const p of plans)
-              if (p.review) this.queueConflict('pages', p.id, p.previous, p.live, p.server)
-            return
-          }
-        }
         this.saveDraft()
         const heading = '需要核对修改'
         let resolved = false
@@ -748,6 +861,23 @@ export class Sync {
     synchronizeAssets(data, old, membershipAsOf(data))
     const { affected, touchedDbs, conflicts, removed, schemaChanged, metadataChanged } =
       mergeProjection(doc, old, data, sent, { dirty: this.dirty, reset, fullSync, revoked, restricted })
+    let confirmedSpace = false
+    if (reset) {
+      this.pendingSpaces.clear()
+    } else if (this.pendingSpaces.size) {
+      for (const id of [...this.pendingSpaces.keys()]) {
+        if (
+          Object.hasOwn(this.info.areas, id) ||
+          Object.hasOwn(this.versions.pages, id) ||
+          Object.hasOwn(old.pages, id)
+        ) {
+          this.pendingSpaces.delete(id)
+          confirmedSpace = true
+        } else if (fullSync && !Object.hasOwn(doc.pages, id)) {
+          this.pendingSpaces.delete(id)
+        }
+      }
+    }
     if (conflicts.length) {
       this.status('conflict')
       this.dirty = true
@@ -757,7 +887,7 @@ export class Sync {
     }
 
     let render = visibleRoleChange || removed || schemaChanged
-    let nav = fresh || metadataChanged || schemaChanged
+    let nav = fresh || metadataChanged || schemaChanged || confirmedSpace
     for (const [id, live] of affected) {
       const next = doc.pages[id]
       if (live && this.paintText(live, next)) {

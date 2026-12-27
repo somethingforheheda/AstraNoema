@@ -1,6 +1,8 @@
 """Recheck access before each request and count calls that run a model."""
 
-from . import shared_agents
+from contextlib import nullcontext
+
+from . import shared_agents, site_registry
 from .access import DAY, Scope, account
 from .core import load, meta, need, now
 
@@ -16,6 +18,40 @@ def count(db, user, agent=None):
 
 def has_sources(request):
     return any(request.get(key) for key in ("chat", "originPage", "wholePage", "pages", "dbs"))
+
+
+def require_site_access(db, user, *, sid="", created=None):
+    """Revalidate an existing browser session or a job at the point of use."""
+    site = getattr(db, "site", None)
+    child = bool(getattr(site, "workspace_id", ""))
+    with site.primary.db() if child else nullcontext(db) as registry:
+        # Offline tools may open a standalone Site without initializing a registry.
+        # The application always initializes one before installing its manager.
+        configured = getattr(site, "manager", None) is not None or registry.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='site_bans'"
+        ).fetchone()
+        if configured:
+            site_registry.enabled(registry, user)
+        if sid:
+            local = db.execute(
+                "SELECT issued FROM sessions WHERE sid=? AND user=? AND expires>? AND share=''",
+                (sid, user, now()),
+            ).fetchone()
+            if local:
+                if not child:
+                    return
+                created = local[0] or 0
+            else:
+                person = child and configured and site_registry.identity_by_sid(registry, sid)
+                need(person and person["id"] == user, "请重新登录", 401)
+                return
+        if configured and created is not None:
+            # A short ban followed by unban cannot revive an already queued
+            # model request, a pending job or an independent child login.
+            expired = registry.execute(
+                "SELECT 1 FROM site_session_floors WHERE user_id=? AND stamp>=?", (user, created)
+            ).fetchone()
+            need(not expired, "请重新登录" if sid else "任务已停止", 401 if sid else 409)
 
 
 def guard(
@@ -57,24 +93,15 @@ def guard(
             active = account(data, actor.id)
             if attempt:
                 attempt.require_running(data, active)
-            if actor.sid:
-                live_session = bool(
-                    data.execute(
-                        "SELECT 1 FROM sessions WHERE sid=? AND user=? AND expires>?",
-                        (actor.sid, actor.id, now()),
-                    ).fetchone()
-                )
-                if not live_session and getattr(site, "workspace_id", "") and getattr(site, "primary", None) is not None:
-                    with site.primary.db() as pdata:
-                        live_session = bool(
-                            pdata.execute(
-                                """SELECT 1 FROM sessions s JOIN users u ON u.id=s.user
-                                   WHERE s.sid=? AND s.user=? AND s.expires>? AND s.share=''
-                                   AND u.disabled=0 AND u.kind!='anonymous'""",
-                                (actor.sid, actor.id, now()),
-                            ).fetchone()
-                        )
-                need(live_session, "请重新登录", 401)
+            created = None
+            if automatic:
+                pending = job and data.execute(
+                    "SELECT created FROM jobs WHERE id=? AND agent=? AND status='running'",
+                    (job, automatic["id"]),
+                ).fetchone()
+                need(pending, "任务已停止", 409)
+                created = pending[0] or 0
+            require_site_access(data, actor.id, sid=actor.sid, created=created)
             if check_access:
                 need(epoch == meta(data, "access"), "权限已变化，请重新核对来源", 409)
             if agent_binding:
@@ -102,15 +129,6 @@ def guard(
             task = ""
             if automatic:
                 task = automatic["id"]
-                need(
-                    job
-                    and data.execute(
-                        "SELECT 1 FROM jobs WHERE id=? AND agent=? AND status='running'",
-                        (job, task),
-                    ).fetchone(),
-                    "任务已停止",
-                    409,
-                )
                 saved = data.execute(
                     "SELECT updated,settings FROM agents WHERE id=? AND user=?", (task, actor.id)
                 ).fetchone()

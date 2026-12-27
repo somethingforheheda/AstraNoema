@@ -18,18 +18,83 @@ pub fn info(db: &Db, id: &str) -> Result<J> {
         json!({"id":id,"name":if name.is_empty(){"无界笔记"}else{&name},"icon":meta(db,"icon")?,"isPrimary":id.is_empty(),"members":count,"url":if id.is_empty(){"/".to_string()}else{format!("/w/{id}/")}}),
     )
 }
-fn ids(reg: &Registry) -> Result<Vec<String>> {
+// A pre-registry release may have admitted a workspace-local member during
+// rollback. Recover their original space by immutable ID. Avoid constructing
+// Sites or opening vaults for unrelated accounts.
+fn local_origin(reg: &Registry, db: &Db, user: &str, current: &str) -> Result<Option<String>> {
+    if current.is_empty()
+        || !found(
+            db,
+            "SELECT 1 FROM workspaces WHERE id=?2 AND owner=?1
+         AND NOT EXISTS (SELECT 1 FROM users WHERE id=?1)
+         AND NOT EXISTS (SELECT 1 FROM site_accounts WHERE user_id=?1)
+         AND NOT EXISTS (SELECT 1 FROM site_memberships m JOIN workspaces w ON w.id=m.workspace
+                         WHERE m.user_id=?1 AND w.owner<>?1)",
+            params![user, current],
+        )?
+    {
+        return Ok(None);
+    }
+    let base = reg.primary.root.join("workspaces");
+    need(!base.is_symlink())?;
+    let mut st = db.prepare_cached(
+        "SELECT id FROM workspaces WHERE owner<>?
+         AND id NOT IN (SELECT workspace FROM site_legacy_workspaces) ORDER BY created,id",
+    )?;
+    for row in st.query_map([user], |r| r.get::<_, String>(0))? {
+        let wid = row?;
+        let folder = base.join(&wid);
+        if !ident(&wid) || folder.is_symlink() {
+            continue;
+        }
+        let path = folder.join("team.sqlite3");
+        if !path.is_file() || path.is_symlink() {
+            continue;
+        }
+        let Ok(probe) = Db::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) else {
+            continue;
+        };
+        probe.busy_timeout(Duration::from_millis(250))?;
+        probe.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+        if matches!(
+            found(
+                &probe,
+                "SELECT 1 FROM users WHERE id=? AND disabled=0 AND kind!='anonymous'",
+                [user]
+            ),
+            Ok(true)
+        ) {
+            return Ok(Some(wid));
+        }
+    }
+    Ok(None)
+}
+
+fn ids(reg: &Registry, user: &str, current: &str) -> Result<Vec<String>> {
     let p = reg.primary.db()?;
-    let mut st = p.prepare_cached("SELECT id FROM workspaces ORDER BY created")?;
+    // Owned workspaces already include current in the fallback case.
+    let origin = local_origin(reg, &p, user, current)?;
+    let current = origin.as_deref().unwrap_or(current);
+    let mut st = p.prepare_cached(
+        "SELECT id,name,icon FROM workspaces WHERE id IN (
+        SELECT workspace FROM site_memberships WHERE user_id=?1
+        UNION SELECT id FROM workspaces WHERE owner=?1
+        UNION SELECT workspace FROM site_legacy_workspaces
+            WHERE NOT EXISTS (SELECT 1 FROM site_accounts WHERE user_id=?1)
+        UNION SELECT ?2) ORDER BY created,id",
+    )?;
     let mut ids = vec![String::new()];
-    for k in st.query_map([], |r| r.get(0))? {
+    for k in st.query_map(params![user, current], |r| r.get(0))? {
         ids.push(k?);
     }
     Ok(ids)
 }
 pub fn list(reg: &Registry, s: &Scope) -> Result<J> {
     let mut items = vec![];
-    for w in ids(reg)? {
+    for w in ids(reg, &s.u.id, &s.site.id)? {
         let db;
         let c = if w == s.site.id {
             s.db
@@ -84,7 +149,21 @@ pub fn sync_account(
     need(!u.public())?;
     let source = prefs(db, &u.id)?;
     let name = scalar::<String>(db, "SELECT name FROM users WHERE id=?", [&u.id])?;
-    for wid in ids(reg)? {
+    if kind == "profile" {
+        let sync = |d: &Db| -> Result<()> {
+            d.execute(
+                "UPDATE site_accounts SET name=? WHERE user_id=?",
+                params![name, u.id],
+            )?;
+            Ok(())
+        };
+        if site.id.is_empty() {
+            sync(db)?;
+        } else {
+            sync(&*reg.primary.db()?)?;
+        }
+    }
+    for wid in ids(reg, &u.id, &site.id)? {
         if wid == site.id {
             continue;
         }
@@ -164,6 +243,104 @@ pub fn sync_name(reg: &Registry, s: &Scope, name: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Reserve a brand new directory without following a symlink or sharing a
+/// partial workspace. Until publication succeeds, any error drops just this path.
+pub(super) struct PendingHome {
+    pub id: String,
+    path: PathBuf,
+    finished: bool,
+}
+impl Drop for PendingHome {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+impl PendingHome {
+    pub fn new(primary: &Site) -> Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let id = hex::encode(rand::random::<[u8; 6]>());
+        let base = primary.root.join("workspaces");
+        mkdir(&base)?;
+        let path = base.join(&id);
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self {
+            id,
+            path,
+            finished: false,
+        })
+    }
+    pub fn initialize(
+        &self,
+        owner: impl FnOnce(&Db) -> Result<()>,
+        id: &str,
+        name: &str,
+        icon: &str,
+    ) -> Result<()> {
+        let child = Site::open(self.path.clone(), self.id.clone(), true)?;
+        let mut db = child.db()?;
+        tx(&mut db, true, |d| {
+            owner(d)?;
+            d.execute("INSERT OR REPLACE INTO meta VALUES('name',?),('icon',?),('automation_secondary_ready',?)",params![name,icon,now().to_string()])?;
+            crate::store::seed(d, id)
+        })
+    }
+    pub fn publish(&self, db: &Db, id: &str, name: &str, icon: &str) -> Result<()> {
+        allow_next(db, id)?;
+        db.execute(
+            "INSERT INTO workspaces(id,name,icon,owner,created) VALUES(?,?,?,?,?)",
+            params![self.id, name, icon, id, now()],
+        )?;
+        crate::site_accounts::index(db, id, &self.id)?;
+        audit(db, id, "workspace-create", &self.id)
+    }
+    pub fn finish(mut self) -> String {
+        self.finished = true;
+        format!("/w/{}/", self.id)
+    }
+}
+
+fn allow_next(db: &Db, owner: &str) -> Result<()> {
+    crate::site_identity::enabled(db, owner)?;
+    let (cap, used): (i64, i64) = db.query_row(
+        "SELECT COALESCE((SELECT workspace_limit FROM site_quotas WHERE user_id=?1),
+          (SELECT workspace_limit FROM site_settings WHERE id=1 AND EXISTS
+            (SELECT 1 FROM site_accounts WHERE user_id=?1)),0),
+        (SELECT COUNT(*) FROM workspaces WHERE owner=?1) +
+        EXISTS(SELECT 1 FROM users WHERE id=?1 AND rowid=
+            (SELECT rowid FROM users WHERE kind='owner' ORDER BY rowid LIMIT 1))",
+        [owner],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    ensure(cap == 0 || used < cap, 422, "已达到个人工作空间数量上限")
+}
+
+fn retire(db: &Db, id: &str, wid: &str) -> Result<()> {
+    if found(
+        db,
+        "SELECT 1 FROM site_accounts WHERE user_id=? AND home_workspace=?",
+        params![id, wid],
+    )? {
+        let next = maybe::<String>(
+            db,
+            "SELECT id FROM workspaces WHERE owner=? AND id!=? ORDER BY created,id LIMIT 1",
+            params![id, wid],
+        )?
+        .ok_or_else(|| err(409, "请至少保留一个自己的个人工作空间"))?;
+        db.execute(
+            "UPDATE site_accounts SET home_workspace=? WHERE user_id=?",
+            params![next, id],
+        )?;
+    }
+    db.execute("DELETE FROM site_memberships WHERE workspace=?", [wid])?;
+    db.execute(
+        "DELETE FROM site_legacy_workspaces WHERE workspace=?",
+        [wid],
+    )?;
+    Ok(())
+}
+
 pub fn create(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
     ensure(s.u.member(), 403, "仅工作区成员可以新建工作空间")?;
     let name = text(&m["name"], 65, false)?.trim();
@@ -173,38 +350,26 @@ pub fn create(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
     } else {
         ""
     };
-    ensure(
-        ids(reg)?.len() <= 20,
-        422,
-        "已达到工作空间数量上限（20 个）",
-    )?;
-    let wid = hex::encode(rand::random::<[u8; 6]>());
-    let base = reg.primary.root.join("workspaces");
-    mkdir(&base)?;
-    let path = base.join(&wid);
-    need(!path.exists() && !path.is_symlink())?;
     let u = &s.u;
-    let (user,salt,ver,scheme):(String,Vec<u8>,Vec<u8>,String)=s.db.query_row("SELECT username,salt,verifier,scheme FROM users WHERE id=? AND disabled=0 AND kind!='anonymous'",[&u.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    allow_next(&*reg.primary.db()?, &u.id)?;
+    let (user,salt,ver,scheme)=s.db.query_row(
+        "SELECT username,salt,verifier,scheme FROM users WHERE id=? AND disabled=0 AND kind!='anonymous'",
+        [&u.id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<Vec<u8>>>(1)?,
+          r.get::<_,Option<Vec<u8>>>(2)?,r.get::<_,Option<String>>(3)?)))?;
     let mut portable = prefs(s.db, &u.id)?;
     portable
         .map_mut()?
         .retain(|k, _| matches!(k.as_str(), "portrait" | "notify"));
-    let child = Site::open(path.clone(), wid.clone(), true)?;
-    let created=tx(&mut *child.db()?,true,|db|{
- db.execute("INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,prefs) VALUES(?,?,?,'owner',?,?,?,0,?)",params![u.id,user,u.name,salt,ver,scheme,dump(&portable)])?;
- copy_photo(s.db,db,&u.id,&u.id)?;
- db.execute("INSERT OR REPLACE INTO meta VALUES('name',?),('icon',?),('automation_secondary_ready',?)",params![name,icon,now().to_string()])?;
- crate::store::seed(db,&u.id)
- }).and_then(|_|in_primary(reg,s,|db|{
- db.execute("INSERT INTO workspaces(id,name,icon,owner,created) VALUES(?,?,?,?,?)",params![wid,name,icon,u.id,now()])?;
- audit(db,&u.id,"workspace-create",&wid)
- }));
-    if let Err(e) = created {
-        drop(child);
-        let _ = std::fs::remove_dir_all(path);
-        return Err(e);
-    }
-    Ok(json!({"id":wid,"name":name,"icon":icon,"url":format!("/w/{wid}/")}))
+    let home = PendingHome::new(&reg.primary)?;
+    home.initialize(|db|{
+        db.execute("INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,prefs,created) VALUES(?,?,?,'owner',?,?,?,0,?,?)",params![u.id,user,u.name,salt,ver,scheme,dump(&portable),now()])?;
+        copy_photo(s.db,db,&u.id,&u.id)
+    },&u.id,name,icon)?;
+    // The decisive count and insert are in a single registry write transaction.
+    in_primary(reg, s, |db| home.publish(db, &u.id, name, icon))?;
+    let wid = home.id.clone();
+    let url = home.finish();
+    Ok(json!({"id":wid,"name":name,"icon":icon,"url":url}))
 }
 pub fn update(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
     ensure(s.u.admin(), 403, "仅管理员可修改工作空间设置")?;
@@ -258,7 +423,13 @@ pub fn remove(reg: &Registry, runs: &Runs, s: &Scope, m: &J) -> Result<J> {
     let path = root.join(wid);
     need(!root.is_symlink() && !path.is_symlink() && path == s.site.root && ident(wid))?;
     in_primary(reg, s, |p| {
-        need(p.execute("DELETE FROM workspaces WHERE id=?", [wid])? == 1)?;
+        retire(p, &s.u.id, wid)?;
+        need(
+            p.execute(
+                "DELETE FROM workspaces WHERE id=? AND owner=?",
+                params![wid, s.u.id],
+            )? == 1,
+        )?;
         bump_registry_access(p)?;
         // Refresh the workspace picker without invalidating an independent
         // primary chat. Record exactly this non-ACL bump in the same transaction.

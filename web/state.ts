@@ -15,7 +15,7 @@ type WorkspaceState = AppState<NotebookStore>
 type StateView = Omit<WorkspaceState,WorkspaceKey> & Readonly<Pick<WorkspaceState,WorkspaceKey>>
 const workspace: WorkspaceState = {
   doc:null,store:null,editSerial:0,rev:0,base:null,pageId:null,peekId:null,peekMode:'side',peekFrom:null,expanded:null,
-  render:()=>{},navigate:()=>{},openRow:()=>{},newPage:()=>{},search:()=>{},emoji:()=>{},media:()=>{},export:()=>{},
+  render:()=>{},navigate:()=>{},openRow:()=>{},newPage:()=>undefined,search:()=>{},emoji:()=>{},media:()=>{},export:()=>{},
   status:'opening',query:{},rows:new Map(),cell:null,drag:null,month:{},limits:{},showFilters:new Map(),
   collapsed:new Set(),pageLocked:false
 }

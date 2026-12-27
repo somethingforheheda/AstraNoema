@@ -416,7 +416,9 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
         ));
     }
     let cl = hdr(&h, "content-length").parse::<usize>().ok();
-    let cap = if r.path == "/api/team" {
+    let cap = if path == "/api/site" {
+        64 << 10
+    } else if r.path == "/api/team" {
         64 << 20
     } else if r.path.starts_with("/api/assets") || r.path.starts_with("/api/uploads/") {
         PART
@@ -524,6 +526,30 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
         })
         .await;
     }
+    if r.primary() && path == "/api/site" {
+        if !post {
+            return Err(bad_method());
+        }
+        check_change(&app.cfg, &h)?;
+        need(!h.contains_key("authorization"))?;
+        require_json(&h)?;
+        let msg = serde_json::from_slice::<J>(&bytes(body, cap).await?)?;
+        let cmd = msg["action"].as_str().ok_or_else(invalid)?;
+        let lane = if cmd == "register" {
+            permit(&app.auth).await?
+        } else {
+            if cmd == "accept" {
+                app.rate(format!("social:{host}"), 80)?;
+            }
+            db_lane(&app, cmd != "admin-overview").await?
+        };
+        return blocking(move || {
+            let _lane = lane;
+            let _payload = payload;
+            crate::site_accounts::api(&app, &h, &msg, &host)
+        })
+        .await;
+    }
     if r.path == "/api/team" {
         if !post {
             return Err(bad_method());
@@ -572,7 +598,8 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
         .await;
     }
     if r.path == "/api/assets" && post
-        || r.path.starts_with("/api/uploads/") && matches!(method, "GET" | "HEAD" | "PUT")
+        || r.path.starts_with("/api/uploads/")
+            && matches!(method, "GET" | "HEAD" | "PUT" | "DELETE")
     {
         if !read {
             check_change(&app.cfg, &h)?;
@@ -590,7 +617,8 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
             Ok((site, actor))
         })
         .await?;
-        let data = if read {
+        let cancel = method == "DELETE";
+        let data = if read || cancel {
             None
         } else {
             Some(bytes(body, cap).await?)
@@ -607,10 +635,13 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
                 h: &h,
                 actor: &user,
             };
-            Ok(
-                Json(request.transfer(r.path.strip_prefix("/api/uploads/"), data.as_deref())?)
-                    .into_response(),
-            )
+            let part = r.path.strip_prefix("/api/uploads/");
+            let result = if cancel {
+                request.cancel(part.ok_or_else(invalid)?)?
+            } else {
+                request.transfer(part, data.as_deref())?
+            };
+            Ok(Json(result).into_response())
         })
         .await;
     }

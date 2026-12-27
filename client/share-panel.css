@@ -1,0 +1,202 @@
+/* The same backdrop handles pointer dismissal and the team's modal focus trap. */
+#dialog .dim:has(> .bl-share-dialog), .dim.leaving:has(> .bl-share-dialog) {
+  background: transparent;
+  padding: 0;
+}
+.modal.bl-share-dialog {
+  position: fixed;
+  top: calc(var(--bar) + 4px);
+  right: auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  height: auto;
+  background: var(--pop);
+  border: 1px solid var(--border2);
+  box-shadow: 0 12px 36px #0002, 0 3px 8px #0001;
+  border-radius: 13px;
+  color: var(--text);
+  font-size: 14px;
+  overflow: hidden;
+  transform-origin: top right;
+}
+.bl-share-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.bl-share-caption.is-other-page {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin: 10px 15px 0;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--muted);
+}
+.bl-share-head, .bl-share-tools, .bl-share-hint, .bl-publish-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bl-share-head {
+  flex: none;
+  min-height: 41px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border2);
+}
+.bl-share-head .bl-tabs {
+  display: flex;
+  align-self: stretch;
+  flex: auto;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+}
+.bl-share-head .bl-tabs .btn {
+  position: relative;
+  align-self: center;
+  height: 30px;
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 14px;
+  font-weight: 580;
+  color: var(--hint);
+  box-shadow: none;
+}
+.bl-share-head .bl-tabs .btn.active {
+  background: transparent;
+  color: var(--fg);
+}
+.bl-share-head .bl-tabs .btn.active::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 calc(50% - 21px);
+  height: 2px;
+  background: currentColor;
+}
+.bl-share-head .bl-tabs .btn:hover {background:var(--hover); color:var(--text)}
+.bl-share-heading { flex:1; font-weight:600 }
+.bl-share-head .bl-share-help-button { font-size:13px; color:var(--muted); padding-inline:5px }
+.bl-share-head .bl-share-dismiss { display:none }
+.bl-share-body.modal-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0;
+}
+.bl-share-dialog :where(.bl-stack,.bl-row,.bl-grow,.input,.bl-inline) { max-width:100%; min-width:0 }
+.bl-share-dialog[aria-busy=true] .modal-body { cursor:progress; opacity:.72 }
+.bl-share-body > div {padding:15px 16px}
+.bl-share-dialog .bl-share-main {display:flex;flex-direction:column;gap:15px;padding-bottom:13px}
+.bl-share-list.bl-stack {gap:9px}
+.bl-request-actions {display:flex;gap:6px;align-items:center}
+.bl-request-actions .btn {font-size:14px;min-height:32px}
+.bl-share-list .bl-share-request {display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+.bl-share-list:empty {display:none}
+.bl-share-list .bl-row {flex-wrap:nowrap;gap:10px}
+.bl-share-dialog .bl-sub {font-size:12px;line-height:1.5}
+.bl-share-list .bl-avatar {width:32px;height:32px;font-size:15px}
+.bl-share-list > .bl-row {min-height:36px}
+.bl-share-list .bl-grow {flex:1 1 auto}
+.bl-share-list .bl-grow .bl-sub {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bl-share-list .bl-owner-access {white-space:nowrap;color:var(--muted);padding:0 6px;font-size:14px}
+.bl-share-list > .bl-row > .picker {flex:none;max-width:45%;color:var(--label)}
+.bl-share-dialog .bl-row > .bl-select:not([aria-expanded='true']):not(:hover),
+.bl-share-dialog .bl-general-access .picker:not([aria-expanded='true']):not(:hover) {
+  background-color:transparent;
+  border-color:transparent;
+  box-shadow:none;
+}
+.bl-share-dialog .bl-general-access {display:grid;gap:8px;min-width:0;padding-top:3px}
+.bl-share-dialog .bl-general-access .bl-section {margin:0;font-size:12px;font-weight:580;color:var(--muted)}
+.bl-general-access .bl-select.picker {width:fit-content;min-height:36px;padding:2px 6px;margin-left:-6px;max-width:100%}
+.bl-general-access .bl-select.picker .ic:first-child {margin-right:7px;width:32px;height:32px;padding:7px;border-radius:6px;background:var(--hover);color:var(--label)}
+.bl-general-access .bl-select.picker:hover {background:var(--hover)}
+.bl-general-access .btn {flex-shrink:0}
+.bl-share-foot.modal-foot {
+  display: grid;
+  flex: 0 0 auto;
+  align-items: stretch;
+  justify-content: stretch;
+  gap: 12px;
+  margin: 0;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+}
+.bl-share-tools {justify-content:space-between}
+.bl-share-tools .btn {height:32px;font-size:14px;border-radius:6px}
+.bl-share-tools .btn.border {font-weight:560}
+.bl-share-dialog [hidden] {display:none!important}
+.bl-share-hint {padding:7px 8px;justify-content:space-between;color:var(--blue-txt);background:var(--focus);border-radius:7px}
+.bl-share-hint :is(.btn,.icon-btn) {color:inherit;font-size:13px}
+.bl-share-hint .btn {text-align:left;white-space:normal;height:auto;padding:5px}
+.bl-share-settings>.bl-inline+.bl-sub {padding-left:24px;margin-top:-7px}
+.bl-share-settings .bl-row {row-gap:8px}
+.bl-share-settings .bl-row > .picker {max-width:70%}
+.bl-share-settings .bl-row > .picker:first-child {flex:1;min-width:0}
+.bl-share-settings .btn:not(.primary) {white-space:normal;height:auto;min-height:32px}
+.bl-share-help {display:grid;gap:16px}
+.bl-share-help-row {display:grid;grid-template-columns:20px minmax(0,1fr);gap:8px;align-items:baseline}
+.bl-share-help-row .bl-sub {margin-top:4px;font-size:13px}
+.bl-share-dialog .bl-link-settings {gap:10px;padding:18px 20px 16px}
+.bl-publish-live {font-weight:600}
+.bl-publish-hero {text-align:center;margin:6px 0 0}
+.bl-publish-hero strong {display:block;font-size:17px;color:var(--fg)}
+.bl-publish-hero .bl-sub {margin-top:3px;font-size:14px}
+.bl-share-dialog .bl-publish-preview {height:clamp(155px, calc(100dvh - 339px), 220px)}
+.bl-share-dialog .bl-publish-action {width:100%;height:32px;justify-content:center;margin-top:2px;font-size:14px;font-weight:570}
+.bl-publish-note {display:flex;gap:11px;margin:6px 6px 0;color:var(--muted);line-height:1.5;font-size:12px}
+.bl-publish-note .ic {flex:none;margin-top:2px}
+.bl-share-options summary {list-style:none;cursor:pointer;padding:5px 6px;display:flex;align-items:center;gap:4px;color:var(--muted);font-size:13px;border-radius:5px}
+.bl-share-options summary:hover {background:var(--hover);color:var(--text)}
+.bl-share-options summary::-webkit-details-marker {display:none}
+.bl-share-options[open] summary {margin-bottom:5px}
+.bl-share-options[open] summary .ic {transform:rotate(180deg)}
+.bl-share-options .bl-inline {line-height:1.45}
+.bl-publish-actions > .primary {margin-left:auto}
+.bl-publish-actions > .btn {font-size:14px;min-height:34px}
+@media (max-width: 436px) {
+  .bl-publish-actions { display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .bl-publish-actions > .btn {justify-content:center}
+  .bl-publish-actions > .primary {grid-column:1/-1;margin-left:0}
+}
+@media (max-width:480px), (pointer:coarse) {
+  .bl-share-head .bl-share-dismiss {display:inline-flex}
+  .bl-share-head {gap:3px;padding:0 8px}
+  .bl-share-body > div, .bl-share-dialog .bl-link-settings {padding:14px 12px}
+  .bl-share-list .bl-avatar {width:28px;height:28px}
+  .bl-share-dialog .bl-access-row {flex-wrap:wrap;gap:6px}
+  .bl-general-access .bl-grow {flex-basis:230px}
+  .bl-share-settings .bl-row > .picker {max-width:100%}
+  .bl-share-list > .bl-row {gap:6px}
+  .bl-share-list .bl-share-request {grid-template-columns:minmax(0,1fr) auto}
+  .bl-request-actions {grid-column:1/-1;justify-content:flex-end}
+  .bl-share-dialog .icon-btn {min-width:34px;min-height:34px}
+  .bl-share-dialog :is(.bl-share-options summary, .bl-inline, .btn) {min-height:36px}
+  .bl-share-dialog .bl-publish-preview {height:clamp(146px, calc(100dvh - 358px), 220px)}
+  .bl-share-dialog .bl-share-invite .input {font-size:16px}
+}
+@media (max-height:475px) {
+  .bl-share-dialog .bl-share-hint {display:none}
+  .bl-share-foot.modal-foot {padding-block:6px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .bl-share-body>div {animation:bl-share-tab-in .16s cubic-bezier(.2,.82,.24,1)}
+  .bl-share-options summary .ic {transition:transform .14s ease}
+  @keyframes bl-share-tab-in {
+    from {opacity:.32; transform:translateY(3px)}
+    to {opacity:1; transform:none}
+  }
+}

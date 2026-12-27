@@ -6,7 +6,12 @@ import asyncio
 import secrets
 import shutil
 import sqlite3
+from contextlib import contextmanager
 from threading import Lock
+
+from server import SQLiteFile
+
+from . import site_registry
 
 from .core import (
     Actor, Problem, Site, access_changed, audit, dump, ident, load, meta, need, now, registry_access_floor, text,
@@ -36,6 +41,41 @@ def _find_user_row(db, uid_val):
     ).fetchone()
 
 
+def _visible(db, user, current):
+    # An older release can admit a local member to an already indexed space
+    # during rollback. That local ID may later own additional workspaces.
+    # Owners already get the current space from the owner index, so the extra
+    # candidate can point to the original membership. Always verify it by ID.
+    if current and db.execute(
+        """SELECT 1 FROM workspaces WHERE id=?2 AND owner=?1
+           AND NOT EXISTS (SELECT 1 FROM users WHERE id=?1)
+           AND NOT EXISTS (SELECT 1 FROM site_accounts WHERE user_id=?1)
+           AND NOT EXISTS (SELECT 1 FROM site_memberships m JOIN workspaces w ON w.id=m.workspace
+                           WHERE m.user_id=?1 AND w.owner<>?1)""", (user, current),
+    ).fetchone():
+        base = db.site.root / "workspaces"
+        need(not base.is_symlink())
+        # Legacy directories already participate in VISIBLE. Never open them twice.
+        candidates = ("SELECT id FROM workspaces WHERE owner<>? "
+                      "AND id NOT IN (SELECT workspace FROM site_legacy_workspaces) ORDER BY created,id")
+        for (wid,) in db.execute(candidates, (user,)):
+            folder = base / wid
+            if not ident(wid) or folder.is_symlink():
+                continue
+            # Do not load unrelated Sites or open their vaults and content.
+            try:
+                source = SQLiteFile(folder / "team.sqlite3", create=False)
+                with source.connect(timeout=0.25) as probe:
+                    probe.execute("PRAGMA query_only=ON")
+                    probe.execute("PRAGMA trusted_schema=OFF")
+                    if probe.execute("SELECT 1 FROM users WHERE id=? AND disabled=0 AND kind!='anonymous'", (user,)).fetchone():
+                        current = wid
+                        break
+            except (OSError, sqlite3.Error):
+                continue
+    return db.execute(site_registry.VISIBLE, (user, current)).fetchall()
+
+
 class WorkspaceManager:
     def __init__(self, primary: Site, make_live):
         self.primary = primary
@@ -46,6 +86,7 @@ class WorkspaceManager:
         primary.manager = self
         primary.primary = primary
         primary.workspace_id = ""
+        site_registry.initialize(primary)
 
     def _sync_runtime_attrs(self, child: Site):
         p = self.primary
@@ -201,9 +242,7 @@ class WorkspaceManager:
                         "url": "/",
                     }
                 )
-            return pdb.execute(
-                "SELECT id,name,icon FROM workspaces ORDER BY created ASC"
-            ).fetchall()
+            return _visible(pdb, u.id, current_wid)
 
         if site is self.primary and db is not None:
             rows = read_primary(db)
@@ -242,6 +281,53 @@ class WorkspaceManager:
             )
         return items
 
+    @contextmanager
+    def pending_home(self):
+        # Cleanup is scoped to a directory reserved by this request. Never
+        # follow a link or delete a colliding workspace on setup failure.
+        base = self.primary.root / "workspaces"
+        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        need(base.is_dir() and not base.is_symlink())
+        wid = secrets.token_hex(6)
+        folder = base / wid
+        folder.mkdir(mode=0o700)
+        try:
+            yield wid, folder
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    def initialize_home(self, folder, owner, creator, name, icon="", portrait=None):
+        child = Site(folder, origin=self.primary.origin, lab=self.primary.lab, master_key=self.primary._master_key)
+        raw_prefs = load(creator["prefs"]) if creator["prefs"] else {}
+        portable = {k: raw_prefs[k] for k in ("portrait", "notify") if k in raw_prefs}
+        with child.db(True) as db:
+            db.execute(
+                "INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,prefs,created) "
+                "VALUES(?,?,?,'owner',?,?,?,0,?,?)",
+                (owner.id, creator["username"], owner.name, creator["salt"], creator["verifier"],
+                 creator["scheme"], dump(portable), now()),
+            )
+            if portrait:
+                db.execute(
+                    "INSERT OR REPLACE INTO portrait_images(user,version,png) VALUES(?,?,?)",
+                    (owner.id, portrait["version"], portrait["png"]),
+                )
+            db.execute(
+                "INSERT OR REPLACE INTO meta VALUES('name',?),('icon',?),('automation_secondary_ready',?)",
+                (name, icon, str(now())),
+            )
+            seed(db, owner)
+
+    @staticmethod
+    def publish_home(db, wid, owner, name, icon=""):
+        # Check the owner's limit again *inside* the registry transaction.
+        site_registry.allow_next(db, owner.id)
+        db.execute("INSERT INTO workspaces(id,name,icon,owner,created) VALUES(?,?,?,?,?)",
+                   (wid, name, icon, owner.id, now()))
+        site_registry.index(db, owner.id, wid)
+        audit(db, owner, "workspace-create", wid)
+
     def create(self, site: Site, db, u: Actor, name: str, icon: str = "") -> dict:
         need(not u.public and u.member, "仅工作区成员可以新建工作空间", 403)
         clean_name = text(name, 65).strip()
@@ -258,74 +344,16 @@ class WorkspaceManager:
             (u.id,),
         ).fetchone()
 
-        if site is self.primary:
-            count = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
-        else:
-            with self.primary.db() as pdb:
-                count = pdb.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
-        need(count < 20, "已达到工作空间数量上限（20 个）", 422)
-
-        wid = secrets.token_hex(6)
-        base_dir = self.primary.root / "workspaces"
-        base_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        folder = base_dir / wid
-        child = Site(
-            folder,
-            origin=self.primary.origin,
-            lab=self.primary.lab,
-            master_key=self.primary._master_key,
-        )
-        raw_prefs = load(creator["prefs"]) if creator["prefs"] else {}
-        portable_prefs = {k: raw_prefs[k] for k in ("portrait", "notify") if k in raw_prefs}
-        with child.db(True) as cdb:
-            cdb.execute(
-                "INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,prefs) VALUES(?,?,?,?,?,?,?,0,?)",
-                (
-                    creator["id"],
-                    creator["username"],
-                    creator["name"],
-                    "owner",
-                    creator["salt"],
-                    creator["verifier"],
-                    creator["scheme"],
-                    dump(portable_prefs),
-                ),
-            )
-            if portrait:
-                cdb.execute(
-                    "INSERT OR REPLACE INTO portrait_images(user,version,png) VALUES(?,?,?)",
-                    (creator["id"], portrait["version"], portrait["png"]),
-                )
-            cdb.execute("INSERT OR REPLACE INTO meta VALUES('name',?)", (clean_name,))
-            cdb.execute("INSERT OR REPLACE INTO meta VALUES('icon',?)", (clean_icon,))
-            cdb.execute("INSERT OR REPLACE INTO meta VALUES('automation_secondary_ready',?)", (str(now()),))
-            prefs = portable_prefs
-            owner_actor = Actor(
-                creator["id"],
-                creator["name"],
-                "owner",
-                portrait=prefs.get("portrait", ""),
-            )
-            seed(cdb, owner_actor)
-
-        if site is self.primary:
-            db.execute(
-                "INSERT INTO workspaces(id,name,icon,owner,created) VALUES(?,?,?,?,?)",
-                (wid, clean_name, clean_icon, creator["id"], now()),
-            )
-            audit(db, u, "workspace-create", wid)
-        else:
-            with self.primary.db(True) as pdb:
-                pdb.execute(
-                    "INSERT INTO workspaces(id,name,icon,owner,created) VALUES(?,?,?,?,?)",
-                    (wid, clean_name, clean_icon, creator["id"], now()),
-                )
-                audit(pdb, u, "workspace-create", wid)
-
-        # Only published children participate in the registry check on writes.
-        self._wire(child, wid)
-        with self.lock:
-            self.sites[wid] = child
+        with self.primary.db() as registry:
+            site_registry.allow_next(registry, u.id)
+        owner = Actor(u.id, creator["name"], "owner", portrait=u.portrait)
+        with self.pending_home() as (wid, folder):
+            self.initialize_home(folder, owner, creator, clean_name, clean_icon, portrait)
+            if site is self.primary:
+                self.publish_home(db, wid, owner, clean_name, clean_icon)
+            else:
+                with self.primary.db(True) as pdb:
+                    self.publish_home(pdb, wid, owner, clean_name, clean_icon)
 
         return {
             "id": wid,
@@ -358,11 +386,16 @@ class WorkspaceManager:
                 "SELECT version, png FROM portrait_images WHERE user=?", (u.id,)
             ).fetchone()
 
+        def targets_for(pdb):
+            if name is not None:
+                pdb.execute("UPDATE site_accounts SET name=? WHERE user_id=?", (name, u.id))
+            return _visible(pdb, u.id, source_site.workspace_id)
+
         if source_site is self.primary:
-            ws_rows = source_db.execute("SELECT id FROM workspaces").fetchall()
+            ws_rows = targets_for(source_db)
         else:
-            with self.primary.db() as pdb:
-                ws_rows = pdb.execute("SELECT id FROM workspaces").fetchall()
+            with self.primary.db(name is not None) as pdb:
+                ws_rows = targets_for(pdb)
 
         targets: list[Site] = []
         if source_site is not self.primary:
@@ -473,20 +506,24 @@ class WorkspaceManager:
         return wid, folder
 
     def finalize_delete(self, u: Actor, wid: str, folder) -> dict:
+        # Commit retire + registry removal before evicting the live Site so a rejected
+        # delete (e.g. 409 when retaining the last personal workspace) never orphans
+        # active WebSocket peers or invalidates concurrent handles.
+        with self.primary.db(True) as pdb:
+            site_registry.retire(pdb, u.id, wid)
+            deleted = pdb.execute("DELETE FROM workspaces WHERE id=? AND owner=?", (wid, u.id))
+            need(deleted.rowcount == 1, "工作空间不存在", 404)
+            self._bump_registry_access(pdb)
+            # Paired with the same non-ACL bump in the Rust registry.
+            pdb.execute(
+                "INSERT INTO meta(k,v) VALUES('registry_removals','1') "
+                "ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1"
+            )
+            audit(pdb, u, "workspace-delete", wid)
         with self.lock:
             self._deleting.add(wid)
             self._evict_locked(wid)
         try:
-            with self.primary.db(True) as pdb:
-                deleted = pdb.execute("DELETE FROM workspaces WHERE id=?", (wid,))
-                need(deleted.rowcount == 1, "工作空间不存在", 404)
-                self._bump_registry_access(pdb)
-                # Paired with the same non-ACL bump in the Rust registry.
-                pdb.execute(
-                    "INSERT INTO meta(k,v) VALUES('registry_removals','1') "
-                    "ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1"
-                )
-                audit(pdb, u, "workspace-delete", wid)
             shutil.rmtree(folder, ignore_errors=True)
         finally:
             with self.lock:

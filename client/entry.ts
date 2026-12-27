@@ -1,5 +1,6 @@
 import { base, workspaceBase, isPublicPath, config, expire, clearExpiredLogin, isLoginScreen } from './net'
 import { startTeamCache, workspaceLogin } from './cache-session'
+import { homeVisit, siteHome } from './site-route'
 import './team.css'
 import './agent.css'
 import './portrait.css'
@@ -75,15 +76,22 @@ async function boot() {
       return expire('工作空间不存在或已删除', false, 'primary')
     return expire(cfg.error, res.status === 401)
   }
-  if (!isPublicPath && !cfg.actor && !isLoginScreen(cfg)) return expire('无法确认登录状态，请重试', false)
+  if (!isPublicPath && !cfg.actor && !cfg.siteActor && !isLoginScreen(cfg)) return expire('无法确认登录状态，请重试', false)
   if (page && !isPublicPath && !fromShare && typeof cfg.guestCode === 'string' && /^[\w-]{1,120}$/.test(cfg.guestCode)) {
-    if (!cfg.actor) await clearExpiredLogin()
+    if (!cfg.actor && !cfg.siteActor) await clearExpiredLogin()
     if (location.hash === firstRoute) location.replace(workspaceBase + '/s/' + cfg.guestCode + '/' + firstRoute)
     else location.reload()
     return
   }
   if (isPublicPath && cfg.accountPage) {
     location.replace((workspaceBase || '') + '/' + (page === cfg.accountPage ? location.hash : '#/' + cfg.accountPage))
+    return
+  }
+  // Once a primary invitation has been accepted, "/" is a real destination
+  // in the workspace switcher. Do not bounce that member back to siteHome.
+  if (!base && !cfg.actor && cfg.siteActor && homeVisit(firstRoute) && siteHome(cfg.siteHome)) {
+    if (location.hash === firstRoute) location.replace(cfg.siteHome)
+    else location.reload()
     return
   }
   Object.assign(config, cfg)
@@ -98,25 +106,27 @@ async function boot() {
       void fetch(base + '/mode.json', { cache: 'no-store' })
         .then(r => r.ok ? r.json() : null)
         .then(live => {
-          if (live?.actor?.id !== cfg.actor.id) expire('当前账号已退出或已切换', false)
+          if (live?.actor?.id !== cfg.actor.id) expire('当前账号已退出或已切换', false, 'reset')
         })
         .catch(() => expire('需要重新验证当前账号', false))
     }, loginScope)
     if (started === false) return
   }
-  if (!isPublicPath && cfg.actor && location.hash.startsWith('#join=')) {
+  if (!isPublicPath && (cfg.actor || cfg.siteActor) && location.hash.startsWith('#join=')) {
     const { accept } = await import('./login')
     return accept(cfg)
   }
   if (!cfg.actor) {
-    if (!isPublicPath) await clearExpiredLogin()
-    const { login } = await import('./login')
+    if (!isPublicPath && !cfg.siteActor) await clearExpiredLogin()
+    const { login, sharedPageAccess } = await import('./login')
+    if (page && cfg.siteActor) return sharedPageAccess(page, cfg.siteActor)
     return login(cfg)
   }
+  if (!isPublicPath && location.hash === '#register') history.replaceState(null, '', workspaceBase + '/')
   if (fromShare) {
     if (!cfg.pageAccess) {
       const { sharedPageAccess } = await import('./login')
-      return sharedPageAccess(page, cfg.actor)
+      return sharedPageAccess(page, cfg.actor, cfg.actor.kind)
     }
     history.replaceState(null, '', (workspaceBase || '') + '/#/' + page)
   }

@@ -1,5 +1,6 @@
 // Auto-generated from web/media.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, typing, title, finishUpload, checkConnection, viewOwner} from './state.js'
+import {cancelUpload} from './storage.js'
 import {safeURL, clamp, importedCaption} from './model.js'
 import {placeUploads, uploadEntry, findUploads} from './uploads.js'
 import {$, $$, h, div, span, btn, ib, item, note, line, grow, icon, input, pop, pos, modal, dismiss, closeModal, promptText, fail, L, stop, download, pickFiles, dragResize, sizeText, focusSoon} from './ui.js'
@@ -67,7 +68,7 @@ async function sendFiles(files, callback) {
   if (!files?.length || !S.store) return;
   const abort = new AbortController();
   const progress = h("progress", { max: 1, value: 0 }), text = span("truncate", ""), pct = span("meta", "");
-  const info = div("upload-progress", div("row", icon("upload", 16), text, grow(), pct, ib("x", L("\u53D6\u6D88\u4E0A\u4F20", "Cancel upload"), () => abort.abort(), "tiny", 14)), progress);
+  const info = div("upload-progress", div("row", icon("upload", 16), text, grow(), pct, ib("x", L("\u53D6\u6D88\u4E0A\u4F20", "Cancel upload"), () => cancelUpload(abort), "tiny", 14)), progress);
   const holder = $(".upload-stack") || div("upload-stack");
   if (!holder.isConnected) document.body.append(holder);
   holder.append(info);
@@ -687,7 +688,9 @@ function refreshSlot(p, b, id) {
 }
 function cancelSlot(p, b) {
   if (p.locked || !b.upload) return;
-  const id = b.upload?.id;
+  const id = b.upload.id;
+  const job = jobs.get(id);
+  if (job && p.blocks.includes(b)) cancelUpload(job.controller);
   if (!b.media) {
     const at = p.blocks.indexOf(b);
     if (at < 0) return;

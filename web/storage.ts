@@ -200,11 +200,27 @@ function postBlob(
     xhr.send(file)
   })
 }
+// Only an explicit cancel discards a resumable part. Network failures, view
+// teardown and login changes must leave the server-side offset available.
+const pendingUploads = new WeakMap<AbortSignal, { actor: string; base: string; key: string }>()
+export function cancelUpload(controller: AbortController): void {
+  const { signal } = controller
+  if (signal.aborted) return
+  const pending = pendingUploads.get(signal)
+  pendingUploads.delete(signal)
+  controller.abort()
+  if (!pending || pending.actor !== globalThis.boundlessActor || pending.base !== prefix()) return
+  void fetch(pending.base + '/api/uploads/' + pending.key, {
+    method: 'DELETE', cache: 'no-store', headers: { ...headers, 'X-Actor': pending.actor },
+  }).catch(() => {}) // An offline cancellation falls back to normal expiry.
+}
+
 async function upload(
   file: Blob,
   progress?: (ratio: number) => void,
   signal?: AbortSignal,
   step?: number,
+  team = false,
 ): Promise<string> {
   if (!step || file.size <= step || !crypto.subtle) {
     const receipt = await postBlob(file, progress, signal)
@@ -213,10 +229,15 @@ async function upload(
     }
     return receipt.id
   }
+  const actor = globalThis.boundlessActor
+  const base = prefix()
   const size = file.size
   const hashes = new Uint8Array(Math.ceil(size / step) * 32)
   const check = () => {
-    if (signal?.aborted) throw new DOMException('上传已取消', 'AbortError')
+    checkUpload(signal)
+    if (team && (actor !== globalThis.boundlessActor || base !== prefix())) {
+      throw new DOMException('账号或工作空间已切换', 'AbortError')
+    }
   }
   for (let start = 0, i = 0; start < size; start += step, i++) {
     check()
@@ -227,9 +248,12 @@ async function upload(
   const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', hashes)), (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('')
-  let state: unknown = await api('uploads/' + key, { signal })
+  check()
+  const state: unknown = await api('uploads/' + key, { signal })
+  check()
   if (!isRecord(state)) throw Error('上传响应无效，返回数据无效')
   if (typeof state.id === 'string' && ASSET_ID_RE.test(state.id)) {
+    if (signal) pendingUploads.delete(signal)
     progress?.(1)
     return state.id
   }
@@ -238,6 +262,7 @@ async function upload(
   if (typeof initialOffset !== 'number' || !Number.isSafeInteger(initialOffset) || initialOffset < 0) {
     throw Error('上传进度无效，请重试')
   }
+  if (team && actor && signal) pendingUploads.set(signal, { actor, base, key })
   // Re-send only a partial or uncommitted last chunk after an interruption.
   let start = Math.floor(Math.min(initialOffset, size - 1) / step) * step
   while (start < size) {
@@ -249,7 +274,9 @@ async function upload(
       signal,
       { key, start, total: size },
     )
+    check()
     if (typeof partState.id === 'string' && ASSET_ID_RE.test(partState.id)) {
+      if (signal) pendingUploads.delete(signal)
       progress?.(1)
       return partState.id
     }
@@ -889,7 +916,7 @@ export class NotebookStore {
     }
     let asset: string
     if (this.private) {
-      asset = await upload(target, progress, signal, this.config.partBytes)
+      asset = await upload(target, progress, signal, this.config.partBytes, this.config.team)
     } else {
       asset = uid() as string
       await putLocal(this.requireLocal(), 'assets', asset, target, signal)

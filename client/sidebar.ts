@@ -1,4 +1,4 @@
-import { S, change, editing, title } from '../public/state.js'
+import { S, editing, title } from '../public/state.js'
 import { newPage, pages, query, trashed, uid, type ModelView } from '../public/model.js'
 import { attachFilters, filteredView } from '../public/view-filters.js'
 import { appendSidebarPages, markSectionToggle, renderSidebar, search } from '../public/navigation.js'
@@ -7,11 +7,13 @@ import {
   prettyTime, promptText, span, stop, submenu, toast,
 } from '../public/ui.js'
 import { Issue, send, type Block, type Page, type Space } from './net'
-import { clean, watchSession, write } from './widgets'
+import { watchSession } from './widgets'
 import { members, share, makePrivate } from './members'
 import { inbox, reminder, unread, refresh as refreshSocial } from './social'
 import { cfg } from './ai-config'
 import { isLayout, type Options, type Tab } from './sidebar-layout'
+import { bindTeamSpaceDrop } from './sidebar-space-drop'
+import { guardCreateGesture, joinedTeamspaces, startCollab } from './sidebar-collab'
 import './sidebar.css'
 
 export type { Layout } from './sidebar-layout'
@@ -31,9 +33,10 @@ type Section = {
   pages?: Page[]
   entries?: (() => HTMLElement)[]
   empty?: string
-  emptyAction?: () => void
+  emptyAction?: (event: MouseEvent) => void
   open?: () => void
-  add?: () => void
+  add?: (event: MouseEvent) => void
+  addLabel?: string
   tree?: boolean
 }
 const defaultTab = (id: string, name: string, shortcuts: string[], sections: string[]): Tab =>
@@ -513,17 +516,28 @@ function tabStrip(tab: Tab) {
     draft && tabs.length < 6 ? ib('plus', L('添加选项卡', 'Add tab'), (_: Event, b: HTMLElement) => addTab(b), 'tiny') : null)
 }
 
-async function newTeamPage(space: Space) {
-  try {
-    await clean()
-    const p = newPage('')
-    if (pref.defaultFull) p.full = true
-    if (pref.defaultSmall) p.small = true
-    change('新建团队页面', () => (S.doc.pages[p.id] = p), false, null, '', { create: p.id })
-    await clean()
-    await write('move-space', { page: p.id, space: space.id })
-    S.navigate(S.doc.pages[p.id], { focus: true })
-  } catch (error) { fail(error) }
+const pageArea = (id: string) => S.team.pageArea?.(id) ?? S.team.info.areas[id]
+
+function newTeamPage(space: Space) {
+  if (!S.doc || S.team.ended || S.team.public) return
+  if (!S.team.canNew()) return
+  const liveSpace = S.team.info.spaces.find((item: Space) => item.id === space.id && item.kind === 'space')
+  if (!liveSpace || liveSpace.role < 4) {
+    toast(L('当前权限无法在此团队空间创建页面', 'You cannot create pages in this teamspace'))
+    return
+  }
+  const p = newPage('')
+  if (pref.defaultFull) p.full = true
+  if (pref.defaultSmall) p.small = true
+  const key = 'team-' + liveSpace.id
+  const wasClosed = !!pref.sections[key]
+  if (!S.team.createPageInSpace(p, liveSpace.id)) return
+  if (wasClosed) {
+    markSectionToggle('space', liveSpace.id, true)
+    pref.sections[key] = false
+    preferences()
+  }
+  S.navigate(S.doc.pages[p.id], { focus: true })
 }
 function markPublished(box: HTMLElement) {
   const published = S.team.info.published
@@ -540,7 +554,7 @@ function markPublished(box: HTMLElement) {
 function teamSpace(space: Space, nav: Navigation) {
   const key = 'team-' + space.id
   const closed = pref.sections[key]
-  const contents = nav.tree.filter(p => S.team.info.areas[p.id] === space.id)
+  const contents = nav.tree.filter(p => pageArea(p.id) === space.id)
   const toggle = btn(closed ? 'right' : 'down', space.name, () => {
     markSectionToggle('space', space.id, !!closed)
     pref.sections[key] = !closed
@@ -549,7 +563,8 @@ function teamSpace(space: Space, nav: Navigation) {
   }, 'nav-btn', '', 14)
   toggle.setAttribute('aria-expanded', String(!closed))
   const box = h('div', { class: 'bl-space', 'data-space': space.id }, div('bl-row', toggle,
-    space.role >= 4 ? ib('plus', L('在 ' + space.name + ' 新建页面', 'New page in ' + space.name), () => newTeamPage(space), 'tiny') : null))
+    space.role >= 4 ? ib('plus', L('在 ' + space.name + ' 新建页面', 'New page in ' + space.name), (event: MouseEvent) => { guardCreateGesture(event); newTeamPage(space) }, 'tiny') : null))
+  bindTeamSpaceDrop(box, space)
   if (!closed) {
     if (contents.length) {
       appendSidebarPages(box, contents, key, (p: Page, one?: boolean) => nav.sidePage(p, key, 0, true, '', one), markPublished, true)
@@ -560,9 +575,9 @@ function teamSpace(space: Space, nav: Navigation) {
   return box
 }
 function sharedPages(nav: Navigation, options: Options) {
-  const { owners, areas } = S.team.info
+  const { owners } = S.team.info
   return nav.tree.filter(p => {
-    if (areas[p.id] !== 'shared') return false
+    if (pageArea(p.id) !== 'shared') return false
     if (options.source === 'mine') return owners[p.id]
     if (options.source === 'others') return !owners[p.id]
     return true
@@ -591,34 +606,37 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
     case 'shared': {
       section.pages = sharedPages(nav, options)
       section.tree = true
-      const current = editing()
-      const canShare =
-        options.source !== 'others' &&
-        !S.team.public &&
-        !!current &&
-        !current.trash &&
-        !ai.inChatPage() &&
-        S.team.role(current) === 5 &&
-        state.canCreate
-      if (canShare) {
-        section.empty = L('共享当前页面', 'Share current page')
-        section.emptyAction = () => void share(current).catch(fail)
+      if (state.canCreate && !S.team.public && !S.team.ended) {
+        const collabLabel = L('开始协作', 'Start collaborating')
+        const runCollab = (event: MouseEvent) => { void startCollab(event) }
+        section.add = runCollab
+        section.addLabel = collabLabel
+        if (options.source !== 'others') {
+          section.empty = collabLabel
+          section.emptyAction = runCollab
+        } else {
+          section.empty = L('暂无共享页面', 'No shared pages')
+        }
       } else {
         section.empty = L('暂无共享页面', 'No shared pages')
       }
       break
     }
     case 'private':
-      section.pages = nav.tree.filter(p => !state.areas[p.id] || state.areas[p.id] === 'mine')
+      section.pages = nav.tree.filter(p => {
+        const area = pageArea(p.id)
+        return !area || area === 'mine'
+      })
       section.tree = true
       section.add = () => S.newPage()
       break
-    case 'spaces':
+    case 'spaces': {
+      const joined = joinedTeamspaces(state.spaces)
+      if (!joined.length) return
       section.open = () => members('团队与群组')
-      section.entries = state.spaces.filter((space: Space) => space.kind === 'space' && space.role)
-        .map((space: Space) => () => teamSpace(space, nav))
-      section.empty = L('加入或创建团队空间', 'Join or create a teamspace')
+      section.entries = joined.map((space: Space) => () => teamSpace(space, nav))
       break
+    }
     case 'chats':
       section.open = () => ai.historyChat()
       section.add = () => ai.chatPage()
@@ -666,6 +684,7 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
           return wrap
         })
       section.empty = L('在当前页面添加提醒', 'Add a reminder on this page')
+      section.emptyAction = setReminder
       break
     }
     case 'meetings':
@@ -727,7 +746,7 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
   const options = tab.options[key] || {}
   const data = sectionData(key, nav, options)
   if (!data) return
-  const { name, open, add } = data
+  const { name, open, add, addLabel } = data
   const limit = options.limit ?? defaultSectionLimit(key)
   const fold = tab.id === 'home' ? key : tab.id + ':' + key
   const closed = pref.sections[fold] || false
@@ -742,14 +761,13 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
   const head = div('side-section-head', toggle, grow(),
     open ? ib('arrowUpRight', L('打开「' + name + '」', 'Open "' + name + '"'), open, 'tiny', 15) : null,
     ib('more', L(name + '选项', name + ' options'), (_: Event, t: HTMLElement) => sectionMenu(t, tab, key), 'tiny', 16),
-    add ? ib('plus', L('添加到「' + name + '」', 'Add to "' + name + '"'), add, 'tiny', 16) : null)
+    add ? ib('plus', addLabel || L('添加到「' + name + '」', 'Add to "' + name + '"'), add, 'tiny', 16) : null)
   if (key === 'private' || key === 'shared') sectionDrop(head, key)
   const node = h('section', { class: 'side-section', 'data-section': key, 'aria-label': name }, head)
   if (closed) return node
   const count = data.pages?.length ?? data.entries?.length ?? 0
   if (!count) {
-    const action = data.emptyAction || add || (key === 'spaces' ? open : undefined)
-    if (data.empty && action) node.append(btn('plus', data.empty, action, 'nav-btn dim-text', '', 15))
+    if (data.empty && data.emptyAction) node.append(btn('plus', data.empty, data.emptyAction, 'nav-btn dim-text', '', 15))
     else node.append(div('side-empty', data.empty || L('暂无' + name, 'No items in ' + name)))
     return node
   }

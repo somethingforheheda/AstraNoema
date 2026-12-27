@@ -213,7 +213,8 @@ def invitation(db, code):
 
 
 def apply_invitation(db, inv, user):
-    db.execute("DELETE FROM invites WHERE hash=?", (inv["hash"],))
+    need(db.execute("DELETE FROM invites WHERE hash=?", (inv["hash"],)).rowcount == 1,
+         "邀请已使用、失效或被撤回", 410)
     if inv["pid"]:
         db.execute(
             "INSERT INTO acl VALUES(?,?,?) ON CONFLICT(pid,subject) DO UPDATE SET role=MAX(role,excluded.role)",
@@ -238,6 +239,79 @@ def accept(db, u, m):
     audit(db, u, "accept", inv["pid"] or inv["team"] or "")
     access_changed(db)
     return dict(page=inv["pid"])
+
+
+def accept_site_user(db, uid, login, display, invite):
+    """Add or update an authenticated site user in the target workspace via a valid invite.
+
+    Caller must pass server-verified identity fields (uid, username, display) and run inside
+    a write transaction (BEGIN IMMEDIATE). Identity matches strictly by users.id = uid,
+    never by username. No password or credential fields are copied.
+    """
+    need(ident(uid), "账号标识无效", 422)
+    login = username(login)
+    if display is None or display == "":
+        name = login[:36]
+    else:
+        name = text(display, 36).strip()
+    need(not any(c in name for c in "\n\r@"), "显示名称不可包含 @ 或换行", 400)
+
+    inv = invitation(db, invite)
+    inv_kind = inv["kind"]
+    pid = inv["pid"] or ""
+    team = inv["team"] or ""
+    need(inv_kind in ("guest", "member"))
+    need(inv_kind == "member" or (pid and not team))
+
+    existing = db.execute(
+        "SELECT id,username,name,kind,disabled FROM users WHERE id=?",
+        (uid,),
+    ).fetchone()
+    if existing is not None:
+        need(existing["kind"] != "anonymous")
+        need(not existing["disabled"], "此账号在该工作空间已停用", 403)
+        need(inv["creator"] != uid, "这是你生成的邀请。请用其他账号或无痕窗口打开。", 409)
+        is_member = existing["kind"] in ("owner", "admin", "member")
+        upgraded = (not is_member) and inv_kind == "member"
+        need(upgraded or team or pid, "此账号已经是工作区成员", 409)
+        created = False
+        final_kind = "member" if upgraded else existing["kind"]
+        final_name = existing["name"]
+        if upgraded:
+            db.execute("UPDATE users SET kind='member' WHERE id=?", (uid,))
+    else:
+        need(inv["creator"] != uid, "这是你生成的邀请。请用其他账号或无痕窗口打开。", 409)
+        need(
+            not db.execute("SELECT 1 FROM users WHERE username=?", (login,)).fetchone(),
+            "此工作空间已存在同名账号",
+            409,
+        )
+        created = True
+        upgraded = False
+        final_kind = inv_kind
+        final_name = name
+        try:
+            db.execute(
+                "INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,created) "
+                "VALUES(?,?,?,?,NULL,NULL,NULL,0,?)",
+                (uid, login, name, final_kind, now()),
+            )
+        except sqlite3.IntegrityError:
+            raise Problem("此工作空间已存在同名账号", 409)
+
+    apply_invitation(db, inv, uid)
+    audit(db, Actor(uid, final_name, final_kind), "accept", pid or team)
+    access_changed(db)
+    return {
+        "uid": uid,
+        "kind": final_kind,
+        "created": created,
+        "upgraded": upgraded,
+        "page": pid,
+        "team": team,
+        "role": int(inv["role"]) if (pid or team) else 0,
+    }
+
 
 
 def register(db, msg, pw, setup=False):
@@ -428,11 +502,18 @@ def manage(db, u, cmd, m):
         need(s and u.member)
         if cmd == "membership":
             need(manage_space(db, u, sid) and account(db, target).member)
+            if "expectedRole" in m:
+                current = db.execute("SELECT role FROM membership WHERE space=? AND user=?", (sid, target)).fetchone()
+                need((current[0] if current else 0) == level(m["expectedRole"]), "成员权限已变化，请刷新后重试", 409)
             role = level(m.get("role"), EDIT)
         else:
             target = u.id
             if cmd == "join":
                 need(s["visibility"] == "open")
+                if target != s["owner"] and db.execute(
+                    "SELECT 1 FROM membership WHERE space=? AND user=?", (sid, target)
+                ).fetchone():
+                    return {}
                 role = s["default_role"]
             else:
                 role = 0
@@ -820,7 +901,10 @@ def sharing(site, scope, cmd, m):
         if subject != "members" and subject not in scope.spaces:
             who = account(db, subject)
             need(not who.public and (who.member or role < FULL))
-        if role:
+        if role and m.get("onlyIfAbsent") is True:
+            need(db.execute("INSERT OR IGNORE INTO acl VALUES(?,?,?)", (pid, subject, role)).rowcount == 1,
+                 "该对象已有权限，请刷新后重试", 409)
+        elif role:
             db.execute("INSERT OR REPLACE INTO acl VALUES(?,?,?)", (pid, subject, role))
         else:
             db.execute("DELETE FROM acl WHERE pid=? AND subject=?", (pid, subject))

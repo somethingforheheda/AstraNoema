@@ -23,10 +23,21 @@ pub fn historical(db: &Db, kind: &str, key: &str, rev: i64, cap: usize) -> Resul
     Ok(serde_json::from_slice(&buf)?)
 }
 pub fn persist(db: &Db, kind: &str, id: &str, d: &J, rev: i64, owner: &str) -> Result<()> {
+    persist_in_space(db, kind, id, d, rev, owner, None)
+}
+fn persist_in_space(
+    db: &Db,
+    kind: &str,
+    id: &str,
+    d: &J,
+    rev: i64,
+    owner: &str,
+    space: Option<&str>,
+) -> Result<()> {
     schema::record(kind, d)?;
     let body = dump(d);
     if kind == "pages" {
-        db.execute("INSERT INTO pages(id,parent,dbid,owner,space,trash,sort,rev,data) VALUES(?,?,?,?,NULL,?,(SELECT COALESCE(MAX(sort),0)+1 FROM pages),?,?) ON CONFLICT(id) DO UPDATE SET parent=excluded.parent,dbid=excluded.dbid,trash=excluded.trash,rev=excluded.rev,data=excluded.data",params![id,d["parent"].as_str(),d["db"].as_str(),owner,d["trash"].yes(),rev,body])?;
+        db.execute("INSERT INTO pages(id,parent,dbid,owner,space,trash,sort,rev,data) VALUES(?,?,?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM pages),?,?) ON CONFLICT(id) DO UPDATE SET parent=excluded.parent,dbid=excluded.dbid,trash=excluded.trash,rev=excluded.rev,data=excluded.data",params![id,d["parent"].as_str(),d["db"].as_str(),owner,space,d["trash"].yes(),rev,body])?;
         db.execute(
             "INSERT OR IGNORE INTO creators VALUES(?,(SELECT uid FROM events WHERE rev=?))",
             params![id, rev],
@@ -876,12 +887,60 @@ fn submission(s: &Scope, m: &J) -> Result<(String, Option<Saved>)> {
     Ok((fingerprint, None))
 }
 
+fn create_in_space(s: &Scope, m: &J) -> Result<Option<(String, String)>> {
+    let Some(spec) = m.get("createInSpace").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let obj = spec
+        .as_object()
+        .filter(|o| o.len() == 2 && o.contains_key("page") && o.contains_key("space"))
+        .ok_or_else(|| err(400, "创建空间参数无效"))?;
+    let page = obj["page"]
+        .as_str()
+        .filter(|v| ident(v))
+        .ok_or_else(|| err(400, "创建空间参数无效"))?;
+    let space = obj["space"]
+        .as_str()
+        .filter(|v| ident(v))
+        .ok_or_else(|| err(400, "创建空间参数无效"))?;
+    let target = m["delta"]
+        .get("pages")
+        .and_then(J::as_object)
+        .and_then(|pages| pages.get(page))
+        .filter(|v| {
+            v.is_object()
+                && v.get("id").and_then(J::as_str) == Some(page)
+                && v.get("parent").is_none_or(J::is_null)
+                && v.get("db").is_none_or(J::is_null)
+                && !v["trash"].yes()
+        });
+    ensure(target.is_some(), 400, "创建空间目标页面无效")?;
+    need(!s.u.public() && s.u.member())?;
+    ensure(
+        !matches!(space, "private" | "mine" | "shared"),
+        400,
+        "目标不是团队空间",
+    )?;
+    need(s.spaces.get(space).is_some_and(|role| *role >= EDIT))?;
+    let kind =
+        maybe::<String>(s.db, "SELECT kind FROM spaces WHERE id=?", [space])?.ok_or_else(denied)?;
+    ensure(kind == "space", 400, "目标不是团队空间")?;
+    let exists =
+        s.cat.pages.contains_key(page) || found(s.db, "SELECT 1 FROM pages WHERE id=?", [page])?;
+    if exists {
+        need(s.role(page) > 0)?;
+        return Err(err(409, "仅新建页面可在提交时直接归入团队空间"));
+    }
+    Ok(Some((page.to_owned(), space.to_owned())))
+}
+
 pub fn save(s: &Scope, m: &J, strict: bool) -> Result<Saved> {
     let (fingerprint, replay) = submission(s, m)?;
     if let Some(saved) = replay {
         return Ok(saved);
     }
-    commit_checked(s, m, strict, fingerprint)
+    let target_space = create_in_space(s, m)?;
+    commit_checked(s, m, strict, fingerprint, target_space)
 }
 
 pub fn save_inline(hub: &crate::live::Hub, s: &Scope, m: &mut J) -> Result<Saved> {
@@ -890,12 +949,19 @@ pub fn save_inline(hub: &crate::live::Hub, s: &Scope, m: &mut J) -> Result<Saved
     if let Some(saved) = replay {
         return Ok(saved);
     }
+    let target_space = create_in_space(s, m)?;
     crate::live::rebase(s, m)?;
     crate::live::guard(hub, s, &m["delta"])?;
-    commit_checked(s, m, false, fingerprint)
+    commit_checked(s, m, false, fingerprint, target_space)
 }
 
-fn commit_checked(s: &Scope, m: &J, strict: bool, fingerprint: String) -> Result<Saved> {
+fn commit_checked(
+    s: &Scope,
+    m: &J,
+    strict: bool,
+    fingerprint: String,
+    target_space: Option<(String, String)>,
+) -> Result<Saved> {
     let db = s.db;
     let u = &s.u;
     let rid = m["request"].s();
@@ -913,6 +979,8 @@ fn commit_checked(s: &Scope, m: &J, strict: bool, fingerprint: String) -> Result
         }
     }
     let (mut pending, before, mut policy) = stage(s, m, strict, &created)?;
+    // New roots carry their own role, area and owner in the revision delta.
+    // Invalidate the ACL epoch only for changes to existing permissions.
     let parents = Parents {
         base: &s.cat,
         links: pending["pages"]
@@ -954,7 +1022,10 @@ fn commit_checked(s: &Scope, m: &J, strict: bool, fingerprint: String) -> Result
                     crate::rich::anchors(db, k, &before[k], d)?;
                 }
             }
-            persist(db, kind, k, d, rev, owner)?;
+            let space = target_space
+                .as_ref()
+                .and_then(|(pid, sid)| (kind == "pages" && k == pid).then_some(sid.as_str()));
+            persist_in_space(db, kind, k, d, rev, owner, space)?;
             if owner != &u.id {
                 for asset in assets(d) {
                     db.execute(

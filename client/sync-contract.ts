@@ -17,6 +17,7 @@ export type Changes = Partial<Pick<Notebook, 'favorites' | 'name' | 'home'>> & {
   pages?: IDMap<Page | null>
   dbs?: IDMap<Notebook['dbs'][string] | null>
 }
+export type CreateInSpace = { page: string; space: string }
 export type Commit = Cursor & {
   request: string
   label: string
@@ -24,6 +25,7 @@ export type Commit = Cursor & {
   versions: Version
   aiWrite?: true
   meeting?: string
+  createInSpace?: CreateInSpace
 }
 
 type Packet = {
@@ -221,9 +223,9 @@ export function checkCursor(cursor: Cursor) {
 // detached delta, version vector and idempotency key, even after new typing.
 export function buildCommitBody(input: {
   cursor: Cursor; delta: Changes; currentVersions: Version; requestId: string; reason: string
-  meeting?: string; aiWrite: boolean
+  meeting?: string; aiWrite: boolean; createInSpace?: CreateInSpace
 }): Commit {
-  const { cursor, delta, currentVersions, requestId, meeting, aiWrite } = input
+  const { cursor, delta, currentVersions, requestId, meeting, aiWrite, createInSpace } = input
   checkCursor(cursor)
   request(isId(requestId) && typeof input.reason === 'string')
   request(object(delta) && Object.keys(delta).every(key => deltaKeys.has(key)))
@@ -253,6 +255,16 @@ export function buildCommitBody(input: {
     body.meeting = meeting
   }
   if (aiWrite) body.aiWrite = true
+  if (createInSpace !== undefined) {
+    request(
+      object(createInSpace) &&
+      isId(createInSpace.page) &&
+      isId(createInSpace.space) &&
+      object(delta.pages?.[createInSpace.page]) &&
+      versions.pages[createInSpace.page] === undefined,
+    )
+    body.createInSpace = { page: createInSpace.page, space: createInSpace.space }
+  }
   return body
 }
 

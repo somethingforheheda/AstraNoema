@@ -176,6 +176,9 @@ if __name__ == "__main__":
         "test_remove_tree_keeps_referenced_pages_and_database_records",
     ]
     suites = [
+        "create_in_space",
+        "site_accounts",
+        "storage_quota",
         "workspace",
         "policies",
         "workspaces",

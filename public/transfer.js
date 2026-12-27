@@ -1,4 +1,5 @@
 // Auto-generated from web/transfer.ts by ops/web-build.ts. Do not edit directly.
+import {cancelUpload} from './storage.js'
 import {S, title, change, replaceWorkspace, exportAll, flush, pageURL} from './state.js'
 import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
@@ -734,7 +735,7 @@ async function transferTask(caption, run) {
     if (active) controller.abort();
   };
   const cancel = btn(null, L("\u53D6\u6D88", "Cancel"), () => {
-    abort();
+    if (active) cancelUpload(controller);
     cancel.disabled = true;
   }, "btn border");
   const dlg = modal([

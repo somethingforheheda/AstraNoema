@@ -121,7 +121,22 @@ function postBlob(file, progress, signal, part = null) {
     xhr.send(file);
   });
 }
-async function upload(file, progress, signal, step) {
+const pendingUploads = /* @__PURE__ */ new WeakMap();
+function cancelUpload(controller) {
+  const { signal } = controller;
+  if (signal.aborted) return;
+  const pending = pendingUploads.get(signal);
+  pendingUploads.delete(signal);
+  controller.abort();
+  if (!pending || pending.actor !== globalThis.boundlessActor || pending.base !== prefix()) return;
+  void fetch(pending.base + "/api/uploads/" + pending.key, {
+    method: "DELETE",
+    cache: "no-store",
+    headers: { ...headers, "X-Actor": pending.actor }
+  }).catch(() => {
+  });
+}
+async function upload(file, progress, signal, step, team = false) {
   if (!step || file.size <= step || !crypto.subtle) {
     const receipt = await postBlob(file, progress, signal);
     if (typeof receipt.id !== "string" || !ASSET_ID_RE.test(receipt.id)) {
@@ -129,10 +144,15 @@ async function upload(file, progress, signal, step) {
     }
     return receipt.id;
   }
+  const actor = globalThis.boundlessActor;
+  const base = prefix();
   const size = file.size;
   const hashes = new Uint8Array(Math.ceil(size / step) * 32);
   const check = () => {
-    if (signal?.aborted) throw new DOMException("\u4E0A\u4F20\u5DF2\u53D6\u6D88", "AbortError");
+    checkUpload(signal);
+    if (team && (actor !== globalThis.boundlessActor || base !== prefix())) {
+      throw new DOMException("\u8D26\u53F7\u6216\u5DE5\u4F5C\u7A7A\u95F4\u5DF2\u5207\u6362", "AbortError");
+    }
   };
   for (let start2 = 0, i = 0; start2 < size; start2 += step, i++) {
     check();
@@ -144,9 +164,12 @@ async function upload(file, progress, signal, step) {
     new Uint8Array(await crypto.subtle.digest("SHA-256", hashes)),
     (b) => b.toString(16).padStart(2, "0")
   ).join("");
-  let state = await api("uploads/" + key, { signal });
+  check();
+  const state = await api("uploads/" + key, { signal });
+  check();
   if (!isRecord(state)) throw Error("\u4E0A\u4F20\u54CD\u5E94\u65E0\u6548\uFF0C\u8FD4\u56DE\u6570\u636E\u65E0\u6548");
   if (typeof state.id === "string" && ASSET_ID_RE.test(state.id)) {
+    if (signal) pendingUploads.delete(signal);
     progress?.(1);
     return state.id;
   }
@@ -155,6 +178,7 @@ async function upload(file, progress, signal, step) {
   if (typeof initialOffset !== "number" || !Number.isSafeInteger(initialOffset) || initialOffset < 0) {
     throw Error("\u4E0A\u4F20\u8FDB\u5EA6\u65E0\u6548\uFF0C\u8BF7\u91CD\u8BD5");
   }
+  if (team && actor && signal) pendingUploads.set(signal, { actor, base, key });
   let start = Math.floor(Math.min(initialOffset, size - 1) / step) * step;
   while (start < size) {
     check();
@@ -165,7 +189,9 @@ async function upload(file, progress, signal, step) {
       signal,
       { key, start, total: size }
     );
+    check();
     if (typeof partState.id === "string" && ASSET_ID_RE.test(partState.id)) {
+      if (signal) pendingUploads.delete(signal);
       progress?.(1);
       return partState.id;
     }
@@ -683,7 +709,7 @@ class NotebookStore {
     }
     let asset;
     if (this.private) {
-      asset = await upload(target, progress, signal, this.config.partBytes);
+      asset = await upload(target, progress, signal, this.config.partBytes, this.config.team);
     } else {
       asset = uid();
       await putLocal(this.requireLocal(), "assets", asset, target, signal);
@@ -944,4 +970,4 @@ function mergeChanges(base, mine, theirs) {
   }
   return { doc, conflicts };
 }
-export {NotebookStore, collectMedia, mergeChanges, validateInkEnvelope, validateLocalDoc, workspaceDelta}
+export {NotebookStore, cancelUpload, collectMedia, mergeChanges, validateInkEnvelope, validateLocalDoc, workspaceDelta}

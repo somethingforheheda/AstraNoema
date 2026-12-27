@@ -13,6 +13,23 @@ from team.worker import worker_app
 from test_workspace_usage import ORIGIN, _env, _post, _prov, _save
 
 
+def test_rejected_delete_keeps_live_workspace_and_subscribers(server):
+    from conftest import connect, post
+    from test_site_accounts import policy, signup
+
+    app, admin, primary = server
+    policy(admin, "open")
+    with connect(app) as client:
+        home = signup(client, "retained.owner")
+        wid = home.split("/")[-1]
+        workspace = post(client, "me", path=home)["workspace"]
+        current = primary.manager.resolve(wid)
+        post(client, "workspace-delete", 409, home, confirm=workspace["name"])
+        assert primary.manager.is_active(current)
+        assert primary.manager.resolve(wid).live is current.live
+        assert post(client, "me", path=home)["workspace"] == workspace
+
+
 def test_cold_open_during_workspace_deletion_never_creates_storage(tmp_path, monkeypatch):
     from team import workspaces
 

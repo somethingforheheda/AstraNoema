@@ -1,5 +1,6 @@
 import { isRecord as record } from './values'
-import { clearTeamCache, clearWorkspaceCache, currentGeneration, sameCacheLogin, stopLocalCache } from './cache-session'
+import type { Registration, SiteActor } from './site-route'
+import { clearTabSessionState, clearTeamCache, clearWorkspaceCache, currentGeneration, sameCacheLogin, stopLocalCache } from './cache-session'
 
 export type Data = Record<string, unknown>
 export type IDMap<T> = Record<string, T>
@@ -116,6 +117,10 @@ type RuntimeConfig = import('../public/storage.js').NotebookStore['config'] & {
   actor?: Readonly<Person> | null
   lab?: boolean
   public?: boolean
+  registration?: Registration
+  siteAdmin?: boolean
+  siteActor?: SiteActor
+  siteHome?: string
 }
 export const config: RuntimeConfig = {}
 let workspace: { id: string; user: string; actor: Readonly<Person> } | undefined
@@ -131,13 +136,14 @@ function boundWorkspace() {
 }
 
 export function isLoginScreen(value: unknown) {
-  return record(value) && value.team === true && typeof value.ready === 'boolean' && !('actor' in value)
+  return record(value) && value.team === true && typeof value.ready === 'boolean' &&
+    !('actor' in value) && !('siteActor' in value)
 }
 
-// Child cookies can expire independently. Only the primary login screen
-// confirms that the origin-wide cache should be signed out.
-export async function clearExpiredLogin() {
-  if (isPublicPath) return
+// Losing a single workspace must not discard the rest of the user's drafts.
+// The root may be a site login with no membership in the primary workspace.
+export async function clearExpiredLogin(): Promise<boolean> {
+  if (isPublicPath) return false
   if (workspaceBase) {
     stopLocalCache()
     const owner = config.actor
@@ -145,17 +151,22 @@ export async function clearExpiredLogin() {
       const response = await fetch('/mode.json', {
         cache: 'no-store', redirect: 'error', signal: globalThis.AbortSignal?.timeout?.(5000),
       })
-      if (!response.ok || !isLoginScreen(await response.json()) || owner !== config.actor) return
-    } catch { return }
+      if (!response.ok || owner !== config.actor) return false
+      const live: unknown = await response.json()
+      const actor = record(live) && live.team === true ? (live.siteActor ?? live.actor) : undefined
+      const switched = owner && record(actor) && typeof actor.id === 'string' && !!actor.id && actor.id !== owner.id
+      if ((!isLoginScreen(live) && !switched) || owner !== config.actor) return false
+    } catch { return false }
   }
   await clearTeamCache()
+  return true
 }
-function headers() {
+function headers(id?: string) {
   const result: Record<string, string> = { 'Content-Type': 'application/json', 'X-Boundless': '1' }
-  if (config.actor) result['X-Actor'] = config.actor.id
+  if (id) result['X-Actor'] = id
   return result
 }
-type JsonRoute = '/api/team' | '/api/ai'
+type JsonRoute = '/api/team' | '/api/ai' | '/api/site'
 type TextRoute = '/api/extract' | '/api/transcribe'
 
 // Capture the owner BEFORE fetch, including an unauthenticated start. The
@@ -165,10 +176,17 @@ export async function post(
   content: Record<string, string> = {}, onHeaders?: (response: Response) => void,
   teamAction?: string,
 ) {
+  // An invited site account may have no local identity yet. Authenticate at
+  // the root, leaving the original workspace and invitation in the address bar.
+  const site = route === '/api/site' ||
+    (teamAction === 'login' && !!config.registration && location.hash?.startsWith('#join='))
+  if (site && (isPublicPath || config.public)) throw new Issue(403, '请在个人工作区操作')
   const owner = config.actor
+  const account = site ? config.siteActor : undefined
   const scope = boundWorkspace()
   const id = owner?.id
   const sameLogin = () => {
+    if (site && account !== config.siteActor) throw new Issue(401, '账号已切换')
     if ((expired && !expiringLogin) || owner !== config.actor || id !== config.actor?.id) throw new Issue(401, '账号已切换')
     if (signal?.aborted) signal.throwIfAborted()
   }
@@ -178,8 +196,9 @@ export async function post(
   }
   current()
   const removal = teamAction === 'workspace-delete' && scope ? currentGeneration() : ''
-  const response = await fetch(base + route, {
-    method: 'POST', headers: { ...headers(), ...content }, body, signal,
+  const response = await fetch(site ? route : base + route, {
+    method: 'POST', headers: { ...headers(id ?? account?.id), ...content }, body, signal,
+    ...(site && { redirect: 'error' }),
   })
   // A sibling's directory or a concurrent sync may report the deletion
   // before the initiating tab gets its acknowledgement. Only this in-flight
@@ -204,7 +223,7 @@ export async function post(
     if (
       owner && (response.status === 401 || (isPublicPath && response.status === 410)) &&
       error !== '账号或密码不正确'
-    ) expire(error)
+    ) expire(error, true, !isPublicPath && error === '登录账号已切换，请重新加载' ? 'reset' : 'retry')
     if (scope && scope === boundWorkspace() && (teamAction === 'sync' || teamAction === 'me' || teamAction === 'commit') &&
         (response.status === 404 || response.status === 403) && error === '工作空间不存在') {
       expire('工作空间不存在或已删除', false, 'primary')
@@ -229,13 +248,30 @@ let closedWorkspace: typeof workspace
 let expired = false
 let expiringLogin = false
 let signedOut: RuntimeConfig['actor']
-export function expire(message = '登录已过期或分享已结束', clear = true, next: 'retry' | 'primary' = 'retry') {
+function clearStaleRoute() {
+  if (isPublicPath) return
+  try {
+    if (typeof history !== 'undefined' && typeof history.replaceState === 'function')
+      history.replaceState(null, '', '/')
+  } catch { /* optional browser history cleanup */ }
+}
+
+export function expire(message = '登录已过期或分享已结束', clear = true, next: 'retry' | 'primary' | 'reset' = 'retry') {
   if (expired) return
   expired = true
+  let target = next
   if (!clear && next === 'primary') closedWorkspace = boundWorkspace()
+  if (next === 'reset' && !isPublicPath) {
+    clearTabSessionState()
+    clearStaleRoute()
+  }
   if (clear && !isPublicPath) {
     expiringLogin = true
-    void clearExpiredLogin()
+    void clearExpiredLogin().then((cleared) => {
+      if (!cleared) return
+      if (target === 'retry') target = 'reset'
+      clearStaleRoute()
+    })
   }
   document.body.replaceChildren()
   document.title = '无界笔记'
@@ -244,7 +280,7 @@ export function expire(message = '登录已过期或分享已结束', clear = tr
   const action = document.createElement('button')
   action.className = 'btn border'
   action.textContent = next === 'primary' ? '返回主工作空间' : '重新打开'
-  action.onclick = () => next === 'primary' ? location.replace('/') : location.reload()
+  action.onclick = () => (target === 'primary' || target === 'reset') ? location.replace('/') : location.reload()
   main.append(message, action)
   document.body.append(main)
   window.dispatchEvent(new Event('bl:end'))

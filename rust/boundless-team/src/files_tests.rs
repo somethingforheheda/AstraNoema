@@ -46,7 +46,7 @@ impl TestSite {
     }
     fn seed_asset_page(&self, bytes: &[u8], mime: &str) -> String {
         let owner = account(&self.db, "u_owner").unwrap();
-        let asset_id = single(&self.site, &owner, bytes, mime).unwrap();
+        let asset_id = write_single(&self.site, &owner, bytes, mime).unwrap();
         self.db
             .execute(
                 "INSERT OR REPLACE INTO media VALUES(?,?,?)",
@@ -553,4 +553,43 @@ async fn guest_public_secondary_revocation_and_missing_file_guards() {
     )
     .unwrap_err();
     assert_eq!(missing.0, 404);
+}
+
+#[test]
+fn owner_totals_follow_the_registry_and_file_limit_override() {
+    let env = TestSite::new("");
+    let user = account(&env.db, "u_owner").unwrap();
+    let child = Site::open(env.root.join("workspaces/w1"), "w1".to_owned(), true).unwrap();
+    env.db
+        .execute_batch(
+            "INSERT INTO workspaces(id,name,owner,created) VALUES ('w1','Sample','u_owner',1);
+         CREATE TABLE IF NOT EXISTS site_quotas(user_id TEXT PRIMARY KEY, storage_bytes INTEGER,
+                                               file_bytes INTEGER, workspace_limit INTEGER);
+         INSERT INTO site_quotas(user_id,storage_bytes,file_bytes,workspace_limit)
+             VALUES ('u_owner',7,4,3);",
+        )
+        .unwrap();
+    assert_eq!(storage_quota::file_limit(&env.site, &child).unwrap(), 4);
+    single(&env.site, &env.site, &user, b"123", "text/plain").unwrap();
+    single(&env.site, &child, &user, b"123", "text/plain").unwrap();
+    single(&env.site, &child, &user, b"123", "text/plain").unwrap();
+    let totals = storage_quota::usage_all(&env.root, &env.db).unwrap();
+    assert_eq!(totals["u_owner"], (6, 0));
+    assert_eq!(
+        single(&env.site, &child, &user, b"12", "text/plain")
+            .unwrap_err()
+            .0,
+        413
+    );
+    env.db
+        .execute("DELETE FROM workspaces WHERE id='w1'", [])
+        .unwrap();
+    let totals = storage_quota::usage_all(&env.root, &env.db).unwrap();
+    assert_eq!(totals["u_owner"], (3, 0));
+    assert_eq!(
+        single(&env.site, &child, &user, b"1", "text/plain")
+            .unwrap_err()
+            .0,
+        404
+    );
 }

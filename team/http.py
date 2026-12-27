@@ -36,7 +36,6 @@ from .access import (
     groups,
     guest_code,
     identify,
-    identify_federated,
     invite,
     issue,
     manage,
@@ -48,7 +47,7 @@ from .access import (
     verify,
 )
 from .workspaces import WorkspaceManager
-from . import connections, oauth
+from . import connections, oauth, site_accounts, site_registry, storage_quota
 from .core import Problem, audit, digest, ident, need, now, text
 from .files import download, upload
 from .permissions import move_preview, preview, public_preview
@@ -208,17 +207,15 @@ def set_session(res, site, link, session, ws=""):
     )
 
 
-def _federated_actor(site, db, r):
-    primary = site.primary
-    root_token = r.cookies.get(cookie(primary, ""))
-    if not root_token:
-        return None
-    try:
-        with primary.db() as pdb:
-            pu = identify(pdb, root_token, "")
-        return identify_federated(db, pu)
-    except Problem:
-        return None
+def _private_actor(site, db, r):
+    ws = workspace_id(r)
+    token = r.cookies.get(cookie(site.primary, ""))
+    if not ws:
+        u = identify(db, token)
+        site_registry.enabled(db, u.id)
+        return u
+    local_token = r.cookies.get(cookie(site, cookie_scope(ws, "")))
+    return site_registry.child_actor(site, db, token, local_token)
 
 
 def who(db, r):
@@ -228,21 +225,14 @@ def who(db, r):
     bearer = r.headers.get("authorization", "")
     if bearer:
         need(not link and not ws and bearer.startswith("Bearer ") and not r.headers.get("origin"))
-        return identify(db, bearer[7:], service=True)
-    if ws and not link:
-        ws_token = r.cookies.get(cookie(site, cookie_scope(ws, "")))
-        u = None
-        if ws_token:
-            try:
-                u = identify(db, ws_token, "")
-            except Problem:
-                u = None
-        if u is None:
-            u = _federated_actor(site, db, r)
-        need(u is not None, "请先登录", 401)
-    else:
+        user = identify(db, bearer[7:], service=True)
+        site_registry.enabled(db, user.id)
+        return user
+    if link:
         token = r.cookies.get(cookie(site, cookie_scope(ws, link)))
         u = identify(db, token, link)
+    else:
+        u = _private_actor(site, db, r)
     actor = r.headers.get("X-Actor")
     if actor:
         need(actor == u.id, "登录账号已切换，请重新加载", 401)
@@ -464,6 +454,19 @@ def details(s, site=None):
     return out
 
 
+@contextlib.contextmanager
+def _devices(site, db, actor, write=False):
+    if site.workspace_id:
+        with site.primary.db(write) as primary:
+            if primary.execute(
+                "SELECT 1 FROM sessions WHERE user=? AND sid=? AND expires>? AND share=''",
+                (actor.id, actor.sid, now()),
+            ).fetchone():
+                yield primary
+                return
+    yield db
+
+
 def dispatch(site, r, m):
     cmd = m.get("action")
     need(isinstance(cmd, str), "无效操作", 422)
@@ -574,6 +577,11 @@ def dispatch(site, r, m):
                 site.trigger(db, u, cmd, m)
             return response
         if cmd in ADMIN:
+            if cmd == "revoke-session":
+                with _devices(site, db, u, True) as target:
+                    target.execute("DELETE FROM sessions WHERE user=? AND sid=?", (u.id, m.get("id")))
+                audit(db, u, cmd, "")
+                return {}
             res = manage(db, u, "join" if cmd == "join-space" else cmd, m)
             if cmd == "profile":
                 new_name = db.execute("SELECT name FROM users WHERE id=?", (u.id,)).fetchone()[0]
@@ -581,6 +589,10 @@ def dispatch(site, r, m):
                 return dict(res, _synced=synced)
             return res
         if cmd == "members":
+            with _devices(site, db, u) as target:
+                sessions = target.execute(
+                    "SELECT sid,agent,issued FROM sessions WHERE user=? AND expires>?", (u.id, now())
+                ).fetchall()
             return dict(
                 people=directory(db, u),
                 spaces=groups(db, u),
@@ -593,9 +605,7 @@ def dispatch(site, r, m):
                 ],
                 sessions=[
                     dict(id=t[0], agent=t[1], issued=t[2], current=t[0] == u.sid)
-                    for t in db.execute(
-                        "SELECT sid,agent,issued FROM sessions WHERE user=? AND expires>?", (u.id, now())
-                    )
+                    for t in sessions
                 ],
             )
         if cmd == "activity":
@@ -649,12 +659,49 @@ def dispatch(site, r, m):
         raise Problem("操作不存在", 404)
 
 
+def _site_response(primary, result, session):
+    res = JSONResponse(result)
+    if session:
+        set_session(res, primary, "", session)
+    return res
+
+
+def _broadcast_site(primary):
+    primary.live.broadcast()
+    for child in primary.manager.loaded():
+        child.live.broadcast()
+
+
+async def site_api(r):
+    primary = resolve_site(r)
+    check(primary, r, True)
+    need("authorization" not in r.headers)
+    msg = await payload(r, 64 << 10)
+    action = msg.get("action")
+    if action == "accept":
+        primary.limits.rate(("social", r.client.host), 80)
+    token = r.cookies.get(cookie(primary, ""))
+    lane = primary.hashing if action == "register" else (
+        primary.read_lanes if action == "admin-overview" else primary.write_lane
+    )
+    async with lane:
+        result, session = await run_in_threadpool(
+            site_accounts.api, primary, msg, token, r.client.host, r.headers.get("user-agent", ""),
+            r.headers.get("x-actor", ""),
+        )
+    if action in ("admin-ban", "accept"):
+        _broadcast_site(primary)
+    return _site_response(primary, result, session)
+
+
 async def auth(site, r, m):
     cmd = m["action"]
     link = root(r)
     need(not link and not r.headers.get("authorization"))
     site.limits.rate(("auth", r.client.host), 24)
     device = r.headers.get("user-agent", "")
+    primary = site.primary
+    token = r.cookies.get(cookie(primary, ""))
     async with site.hashing:
         if cmd == "login":
             with site.db() as db:
@@ -662,10 +709,19 @@ async def auth(site, r, m):
                     "SELECT * FROM users WHERE username=? AND kind!='anonymous'",
                     (username(m.get("username")),),
                 ).fetchone()
+            if not user or not user["verifier"]:
+                with primary.db() as db:
+                    entry = db.execute("SELECT * FROM site_accounts WHERE username=?", (username(m.get("username")),)).fetchone()
+                if entry:
+                    result, session = await run_in_threadpool(site_accounts.login, site, m, device, entry)
+                    _broadcast_site(primary)
+                    return _site_response(primary, result, session)
             await run_in_threadpool(verify, user, m.get("password"))
             with site.db(True) as db:
                 row = db.execute("SELECT * FROM users WHERE id=? AND disabled=0", (user["id"],)).fetchone()
                 need(row and row["verifier"] == user["verifier"])
+                with primary.db() as root_db:
+                    site_registry.enabled(root_db, user["id"])
                 session = issue(db, user["id"], device, bool(m.get("remember")))
         elif cmd == "claim":
             need(
@@ -701,6 +757,12 @@ async def auth(site, r, m):
                 u = who(db, r)
                 need(not u.public)
                 user = db.execute("SELECT * FROM users WHERE id=?", (u.id,)).fetchone()
+            with primary.db() as pdb:
+                row = pdb.execute("SELECT * FROM site_accounts WHERE user_id=? AND disabled=0", (u.id,)).fetchone()
+            if row:
+                session = await run_in_threadpool(site_accounts.change_password, primary, m, token, device, u, row)
+                _broadcast_site(primary)
+                return _site_response(primary, {"ok": True}, session)
             await run_in_threadpool(verify, user, m.get("old"))
             creds = await run_in_threadpool(credentials, m.get("password"))
             with site.db(True) as db:
@@ -717,7 +779,13 @@ async def auth(site, r, m):
                 )
             creds = await run_in_threadpool(credentials, m.get("password"))
             with site.db(True) as db:
+                if cmd == "join" and site is primary:
+                    site_registry.allow_join(db, username(m.get("username")))
                 key = register(db, m, creds, cmd == "setup")
+                if cmd == "join" and site is not primary:
+                    with primary.db(True) as pdb:
+                        site_registry.allow_join(pdb, username(m.get("username")))
+                        site_registry.index(pdb, key, site.workspace_id)
                 u = account(db, key)
                 if u.member:
                     seed(db, u)
@@ -801,6 +869,7 @@ async def settings(r):
     ws = workspace_id(r)
     target = r.query_params.get("page")
     link = root(r)
+    site_token = None if link or "authorization" in r.headers else r.cookies.get(cookie(site.primary, ""))
     initial = ""
     if (
         not link
@@ -826,6 +895,7 @@ async def settings(r):
                 claim=bool(pending),
                 hasPassword=bool(pending and pending[0]),
             )
+            site_registry.mode(site.primary, site_token, r.headers.get("X-Actor"), result)
             if code := guest_code(site, db, initial):
                 result["guestCode"] = code
             return JSONResponse(result)
@@ -842,20 +912,14 @@ async def settings(r):
             public=user.public,
             lab=site.lab,
         )
+        site_registry.mode(site.primary, site_token, user.id, result)
+        owner_cap = storage_quota.file_limit(site)
+        if owner_cap:
+            result["maxFile"] = min(owner_cap, MAX_FILE) if MAX_FILE else owner_cap
         if link:
             acc = None
-            if ws:
-                ws_tok = r.cookies.get(cookie(site, cookie_scope(ws, "")))
-                if ws_tok:
-                    with contextlib.suppress(Problem):
-                        acc = identify(db, ws_tok)
-                if acc is None:
-                    acc = _federated_actor(site, db, r)
-            else:
-                token = r.cookies.get(cookie(site, ""))
-                if token:
-                    with contextlib.suppress(Problem):
-                        acc = identify(db, token)
+            with contextlib.suppress(Problem):
+                acc = _private_actor(site, db, r)
             if acc:
                 with contextlib.suppress(Problem):
                     shared = Scope(db, user)
@@ -892,6 +956,8 @@ async def api(r):
         site.limits.rate(("social", r.client.host), 80)
     async with site.read_lanes if cmd in READ else site.write_lane:
         data = await run_in_threadpool(dispatch, site, r, msg)
+    if cmd == "revoke-session":
+        _broadcast_site(site.primary)
     if cmd == "logout":
         res = JSONResponse(data)
         res.delete_cookie(cookie(site.primary, ""), path="/")
@@ -1026,6 +1092,7 @@ def app_for(site, *, live_factory=Live, ai_only=False):
     paths = oauth.routes()+remote_mcp.routes() if site.remote_mcp else []
     paths.extend(
         [
+            Route("/api/site", site_api, methods=["POST"]),
             Route("/w/{ws}", redirect_slash),
             Route("/w/{ws}/s/{link}", redirect_slash),
         ]
@@ -1039,7 +1106,7 @@ def app_for(site, *, live_factory=Live, ai_only=False):
                 WebSocketRoute(prefix + "/live", socket),
                 Route(prefix + "/api/assets/{asset}", files),
                 Route(prefix + "/api/assets", files, methods=["POST"]),
-                Route(prefix + "/api/uploads/{part}", files, methods=["PUT", "GET"]),
+                Route(prefix + "/api/uploads/{part}", files, methods=["PUT", "GET", "DELETE"]),
             ]
         )
     paths.extend(

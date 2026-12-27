@@ -69,7 +69,9 @@ function newNote(parent:Page|null=null,database=false,kind='',initialTitle=''){
       p.blocks=[block('h2',L('今天的重点','Focus')),block('todo'),block('h2',L('随想','Thoughts')),block(),block('h2',L('今天的收获','Reflections')),block()]
     }
   },false,parent,'',database?'workspace':{create:p.id})
-  if(S.doc.pages[p.id]===p)S.navigate(p,{focus:true})
+  if(S.doc.pages[p.id]!==p)return
+  S.navigate(p,{focus:true})
+  return p
 }
 // A database is still owned by its host after the source block is removed.
 // Show only referrers already visible to this account. The server rechecks

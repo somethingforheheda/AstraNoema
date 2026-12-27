@@ -1,0 +1,106 @@
+.bl-share-invite, .bl-invite-compose, .bl-invite-preview, .bl-invite-review {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+.bl-invite-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: center;
+}
+.bl-invite-line .input {
+  width: 100%;
+  height: 34px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 14px;
+  background: transparent;
+}
+.bl-invite-line .btn.primary {
+  height: 32px;
+  min-width: 52px;
+  padding-inline: 12px;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.bl-invite-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.bl-invite-tokens:empty,
+.bl-invite-choices .bl-sub:empty, .bl-invite-review > .bl-sub:empty,
+.bl-invite-options:empty { display: none }
+.bl-invite-token {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 5px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  font-size: 13px;
+  background: var(--hover);
+}
+.bl-invite-token :is(.bl-avatar, .bl-invite-group) { width: 20px; height: 20px; font-size: 11px }
+.bl-invite-group {
+  display: inline-grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--label);
+  flex: none;
+}
+.bl-invite-compose { position: relative }
+.bl-invite-choices:not([hidden]) {
+  position: absolute;
+  z-index: 2;
+  inset: calc(100% + 5px) 0 auto;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--choices-height, 242px);
+  box-shadow: var(--shadow);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.bl-invite-choices > .btn { flex: none; align-self: flex-start }
+.bl-invite-choices, .bl-invite-review {
+  padding: 6px;
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  background: var(--pop);
+}
+.bl-invite-options, .bl-invite-targets {
+  max-height: min(192px, 35dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.bl-invite-option, .bl-invite-targets > .bl-row {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--fg);
+}
+.bl-invite-option:is(:hover, [aria-selected=true]) { background: var(--hover) }
+.bl-invite-option[aria-selected=true] { outline: 1px solid var(--line-blue); outline-offset: -1px }
+.bl-invite-options .bl-row, .bl-invite-targets > .bl-row { display: flex; flex-wrap: nowrap }
+.bl-invite-choices > .btn { color: var(--blue-txt); font-size: 13px; margin-top: 3px }
+.bl-invite-choices > .bl-sub { padding: 5px 8px }
+.bl-invite-review { padding: 10px }
+.bl-invite-review > .bl-row:last-child { justify-content: flex-end }
+.bl-invite-review > .bl-row > .bl-select.picker { max-width: 100%; width: auto }
+@media (pointer: coarse), (max-width: 520px) {
+  .bl-invite-line .input { height: 39px; font-size: 16px }
+  .bl-invite-line .btn.primary, .bl-invite-review .btn, .bl-invite-choices .btn { min-height: 38px }
+  .bl-invite-token .icon-btn.tiny { width: 34px; height: 34px }
+}

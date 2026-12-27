@@ -82,7 +82,7 @@ fn upload(app: &App, s: &Scope, view: &View, p: &J, a: &J) -> Result<J> {
         413,
         "单次 MCP 上传须在 8 MiB 以内",
     )?;
-    let id = files::single(s.site, &s.u, &data, &mime)?;
+    let id = files::single(&app.reg.primary, s.site, &s.u, &data, &mime)?;
     s.db.execute(
         "INSERT OR REPLACE INTO media VALUES(?,?,?)",
         params![id, s.u.id, now()],

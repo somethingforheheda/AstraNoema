@@ -111,6 +111,10 @@ impl Site {
         };
         // Additive, also for existing workspaces. No page or publish grants are rewritten.
         db.execute_batch(include_str!("general_access.sql"))?;
+        if id.is_empty() {
+            db.execute_batch(include_str!("site_registry.sql"))?;
+            db.execute_batch(crate::site_verification::SCHEMA)?;
+        }
         let info = file.symlink_metadata()?;
         let site = Self {
             root,

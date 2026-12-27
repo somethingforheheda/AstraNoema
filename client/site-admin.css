@@ -1,0 +1,68 @@
+.bl-site-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bl-site-controls, .bl-site-modes { border: 0; margin: 0; padding: 0; min-width: 0 }
+.bl-stack .bl-site-controls { gap: 24px }
+.bl-site-stats, .bl-site-quota {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.bl-site-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--hover);
+  border-radius: 10px;
+  padding: 14px;
+}
+.bl-site-stats > div { display: grid; gap: 4px; align-content: start }
+.bl-site-stats strong { font-size: 19px; line-height: 1.25; color: var(--fg); font-weight: 620 }
+.bl-site-stats .bl-sub { font-size: 12px }
+.bl-site-quota .field { margin: 0; padding: 0 }
+.bl-site-quota .input, .bl-site-stats strong { font-variant-numeric: tabular-nums }
+.bl-site-modes legend { width: 100%; margin-bottom: 10px }
+.bl-site-modes .bl-row { margin-bottom: 6px }
+.bl-site-modes label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border2);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.bl-site-modes label:has(:checked) { border-color: var(--line-blue); background: var(--focus) }
+.bl-site-modes input { margin: 0; width: 15px; height: 15px; accent-color: var(--blue) }
+.bl-site-modes input:focus-visible { outline: 2px solid var(--line-blue); outline-offset: 3px }
+.bl-site-search .input { flex: 1 1 140px; min-width: 0 }
+.bl-site-account { border-bottom: 1px solid var(--border) }
+.bl-site-account summary { list-style: none; cursor: pointer; border-radius: 6px }
+.bl-site-account summary::-webkit-details-marker { display: none }
+.bl-site-account summary:focus-visible { outline: 2px solid var(--line-blue) }
+.bl-site-account summary:hover { background: var(--hover) }
+.bl-site-user { display: flex; align-items: center; min-width: 0; gap: 10px; padding: 10px 6px }
+.bl-site-user strong { color: var(--fg); font-weight: 580 }
+.bl-site-user::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  flex: none;
+}
+.bl-site-account[open] .bl-site-user::after { transform: rotate(45deg) }
+.bl-site-usage { text-align: right; font-size: 13px; flex: 0 0 auto; max-width: 35% }
+.bl-site-editor { background: var(--hover); padding: 14px; margin-bottom: 10px; border-radius: 8px }
+.bl-site-panel .btn { min-height: 32px; max-width: 100% }
+.bl-site-panel .bl-error:focus { outline: none }
+@media (max-width: 700px) {
+  .bl-site-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 16px }
+  .bl-site-quota { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .bl-site-panel .btn { min-height: 38px }
+  .bl-site-modes label { min-height: 38px }
+}
+@media (max-width: 420px) {
+  .bl-site-quota { grid-template-columns: minmax(0, 1fr) }
+  .bl-site-editor { padding: 10px }
+}

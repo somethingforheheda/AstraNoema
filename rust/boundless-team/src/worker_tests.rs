@@ -487,3 +487,81 @@ async fn primary_sync_preserves_span_across_secondary_renames_and_truncates_on_a
     assert_eq!(after_mixed["access"], after_acl["access"].n() + 1);
     assert_eq!(after_mixed["registryAccessFloor"], after_acl["access"]);
 }
+
+#[tokio::test]
+async fn site_ban_rechecks_worker_jobs_in_private_workspaces() -> Result<()> {
+    let (_tmp, app, admin) = make_app(PathBuf::new());
+    let mut member = admin.clone();
+    {
+        let db = app.reg.primary.db()?;
+        db.execute(
+            "INSERT INTO users(id,username,name,kind) VALUES('member','member','Member','member')",
+            [],
+        )?;
+        let value = auth::issue(&db, "member", &member, false, "")?.0;
+        member.insert(
+            header::COOKIE,
+            format!("{}={value}", cookie_id(&app.cfg, ""))
+                .parse()
+                .unwrap(),
+        );
+    }
+    let ws = create_ws(&app, &member, "Private").await;
+    let child = app.reg.resolve(&ws)?;
+    let db = child.db()?;
+    let page = scalar::<String>(&db, "SELECT id FROM pages LIMIT 1", [])?;
+    let cfg = json!({"enabled":true,"trigger":"schedule","pages":[page],"dbs":[]});
+    db.execute(
+        "INSERT INTO agents VALUES('task','member','Task',?,11)",
+        [dump(&cfg)],
+    )?;
+    db.execute(
+        "INSERT INTO jobs VALUES('queued','task',1,'running','',NULL)",
+        [],
+    )?;
+    let request = json!({"ws":ws,"job":"queued","version":11,
+        "access":scalar::<i64>(&db,"SELECT CAST(v AS INTEGER) FROM meta WHERE k='access'",[])?});
+    agent_bridge::model_access(app.clone(), request.clone()).await?;
+    let toggle = |value: bool| -> Result<()> {
+        let mut primary = app.reg.primary.db()?;
+        tx(&mut primary, true, |d| {
+            let owner = auth::who(&app.cfg, &app.reg, &Route::default(), &admin, d)?;
+            crate::site_admin::handle(
+                &app.reg.primary,
+                d,
+                &owner,
+                &json!({"action":"admin-ban","user":"member","banned":value}),
+            )?;
+            Ok(())
+        })
+    };
+    toggle(true)?;
+    assert_eq!(
+        agent_bridge::model_access(app.clone(), request.clone())
+            .await
+            .unwrap_err()
+            .0,
+        401
+    );
+    toggle(false)?;
+    assert_eq!(
+        agent_bridge::model_access(app.clone(), request.clone())
+            .await
+            .unwrap_err()
+            .0,
+        409
+    );
+    let cut = scalar::<i64>(
+        &*app.reg.primary.db()?,
+        "SELECT stamp FROM site_session_floors WHERE user_id='member'",
+        [],
+    )?;
+    db.execute(
+        "INSERT INTO jobs VALUES('new_job','task',?,'running','',NULL)",
+        [cut + 1],
+    )?;
+    let mut next = request;
+    next["job"] = "new_job".into();
+    agent_bridge::model_access(app, next).await?;
+    Ok(())
+}

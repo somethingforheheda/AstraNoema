@@ -1,212 +1,184 @@
-import { h, div, span, btn, input, field, icon, preferences } from '../public/ui.js'
-import { send, type Person } from './net'
+import { L, h, div, btn, field, preferences } from '../public/ui.js'
+import { accountName, authForm, authPage, authSubmit, displayName, errorText, password } from './auth-form'
+import { send, workspaceBase } from './net'
+import { homeVisit, inviteTarget, siteHome, type Registration, type SiteActor } from './site-route'
 
 type LoginOptions = {
   claim?: boolean
   ready?: boolean
   hasPassword?: boolean
   lab?: boolean
-  joinHash?: string
+  siteActor?: SiteActor
+  registration?: Registration
 }
 
-function errorText(error: unknown, fallback: string) {
-  const message = error && typeof error === 'object' && 'message' in error ? error.message : error
-  return typeof message === 'string' && message.trim() ? message : fallback
+type Mode = 'login' | 'join' | 'claim' | 'setup'
+
+function labAccounts(signIn: (username: string) => void) {
+  return div(
+    'bl-tip',
+    h('strong', '', L('本机示例 · 模拟模型', 'Local demo · simulated model')),
+    div('bl-sub', L('重启示例服务会清空内容。请勿输入个人资料。', 'Restarting the demo clears its contents. Avoid entering personal data.')),
+    div(
+      'bl-row',
+      btn(null, L('体验林夏 · 所有者', 'Try Lin · Owner'), () => signIn('sample'), 'btn border'),
+      btn(null, L('体验陈晨 · 成员', 'Try Chen · Member'), () => signIn('chen'), 'btn border'),
+    ),
+  )
 }
 
 export function login(cfg: LoginOptions) {
   preferences()
-  const query = new URLSearchParams(location.hash.slice(1))
-  const invite = query.get('join') || ''
-  const mode = cfg.claim ? 'claim' : invite ? 'join' : cfg.ready ? 'login' : 'setup'
-  const title =
-    mode === 'claim'
-      ? '认领旧工作区'
-      : mode === 'join'
-        ? '接受邀请'
-        : mode === 'setup'
-          ? '创建你的工作区'
-          : '登录无界笔记'
-  const user = input('', '输入账号', null, {
-    name: 'username',
-    autocomplete: 'username',
-    required: '',
-    maxLength: 48,
-    autocapitalize: 'off',
-  })
-  const name = input('', '显示名称', null, { autocomplete: 'nickname', maxlength: 36 })
-  const pass = input('', '输入密码', null, {
-    type: 'password',
-    name: 'password',
-    required: '',
-    minlength: mode === 'login' || cfg.hasPassword ? 1 : 12,
-    maxlength: 256,
-    autocomplete: mode === 'login' || cfg.hasPassword ? 'current-password' : 'new-password',
-  })
-  const remember = h('input', { type: 'checkbox', checked: true })
-  const error = div('bl-error')
-  const go = h(
-    'button',
-    { type: 'submit', class: 'btn primary bl-next' },
-    mode === 'login' ? '登录' : mode === 'claim' ? '认领并进入' : mode === 'setup' ? '创建并进入' : '加入工作区',
-    icon('arrow', 17),
-  )
-  const form = h(
-    'form',
-    { class: 'bl-auth' },
-    div('bl-wordmark', h('img', { src: '/boundless.svg?v=2', width: 42, height: 42, alt: '' })),
-    h('h1', '', title),
-    div(
-      'bl-sub',
-      mode === 'claim'
-        ? cfg.hasPassword
-          ? '选一个账号名，并用原工作区密码验证。原有笔记仍然只对你可见。'
-          : '原工作区没有设置密码。请在本机创建所有者账号。'
-        : mode === 'join'
-          ? '填写新账号，邀请仅可使用一次。'
-          : mode === 'setup'
-            ? '第一个账号将成为工作区所有者。'
-            : '使用受邀加入的账号继续。',
-    ),
-    field('账号', user),
-    mode !== 'login' ? field('显示名称', name) : null,
-    field(cfg.hasPassword ? '原工作区密码' : mode === 'login' ? '密码' : '密码 · 至少 12 个字符', pass),
-    mode === 'login' ? h('label', 'bl-inline', remember, '在此设备上保持登录') : null,
-    go,
-    error,
-    mode === 'join'
-      ? btn(
-          null,
-          '使用已有账号登录',
-          () => {
-            form.replaceChildren()
-            const joinHash = location.hash
-            history.replaceState(null, '', '/')
-            login({ ...cfg, ready: true, joinHash })
-            panel.remove()
-          },
-          'btn border',
-        )
-      : null,
-    mode === 'login' ? div('bl-sub bl-center', '还没有账号？请向管理员或页面所有者索取邀请链接。') : null,
-  )
-  if (cfg.lab && mode === 'login') {
-    const as = (id: string) => {
+  const show = authPage()
+  const route = location.hash
+  const invite = new URLSearchParams(route.slice(1)).get('join') || ''
+  const closed = cfg.registration === 'closed'
+  const canRegister = !invite && !cfg.siteActor && cfg.ready && !cfg.claim && cfg.registration === 'open'
+  const initial: Mode = cfg.claim ? 'claim' : invite && !closed ? 'join' : cfg.ready ? 'login' : 'setup'
+
+  function render(mode: Mode, notice = '') {
+    const signingIn = mode === 'login'
+    const current = signingIn || (mode === 'claim' && !!cfg.hasPassword)
+    const user = accountName()
+    const name = displayName()
+    const pass = password(current)
+    const remember = h('input', { type: 'checkbox', checked: true })
+    const copy = {
+      login: [
+        L('登录无界笔记', 'Sign in to Boundless'),
+        invite ? L('登录后可以确认是否接受邀请。', 'Sign in to review this invitation.')
+          : L('使用你的账号和密码继续。', 'Continue with your username and password.'),
+        L('登录', 'Sign in'),
+      ],
+      join: [
+        L('接受邀请', 'Accept invitation'),
+        L('填写新账号，邀请仅可使用一次。', 'Create a new account with this single-use invitation.'),
+        L('加入工作区', 'Join workspace'),
+      ],
+      claim: [
+        L('认领旧工作区', 'Claim your workspace'),
+        cfg.hasPassword
+          ? L('选一个账号名，并用原工作区密码验证。原有笔记仍然只对你可见。', 'Choose a username and verify your original workspace password. Your notes stay private.')
+          : L('原工作区没有设置密码。请在本机创建所有者账号。', 'Create an owner account on this device for the workspace without a password.'),
+        L('认领并进入', 'Claim and continue'),
+      ],
+      setup: [
+        L('创建你的工作区', 'Create your workspace'),
+        L('第一个账号将成为工作区所有者。', 'The first account will own this workspace.'),
+        L('创建并进入', 'Create and continue'),
+      ],
+    }[mode]
+    const form = authForm(async () => {
+      const reply = await send(mode, {
+        username: user.value, password: pass.value,
+        ...(signingIn ? { remember: remember.checked } : { name: name.value }),
+        ...(mode === 'join' && { invite }),
+      })
+      if (!form.isConnected) return
+      pass.value = ''
+      if (!signingIn) history.replaceState(null, '', workspaceBase + '/')
+      if (signingIn && !workspaceBase && homeVisit(location.hash) && siteHome(reply?.redirect))
+        location.replace(reply.redirect)
+      else location.reload()
+    },
+    cfg.lab && signingIn && labAccounts((id) => {
       user.value = id
       pass.value = 'boundless-sample'
       remember.checked = false
       form.requestSubmit()
-    }
-    form.insertBefore(
-      div(
-        'bl-tip',
-        h('strong', '', '本机示例 · 模拟模型'),
-        div('bl-sub', '仅供体验，重启示例服务会清空内容。请勿输入个人资料。'),
-        div(
-          'bl-row',
-          btn(null, '体验林夏 · 所有者', () => as('sample'), 'btn border'),
-          btn(null, '体验陈晨 · 成员', () => as('chen'), 'btn border'),
-        ),
-      ),
-      form.querySelector('.field'),
+    }),
+    field(L('账号', 'Username'), user),
+    !signingIn && field(L('显示名称', 'Display name'), name),
+    field(current ? signingIn ? L('密码', 'Password') : L('原工作区密码', 'Original password')
+      : L('密码 · 至少 12 个字符', 'Password · at least 12 characters'), pass),
+    signingIn && h('label', 'bl-inline', remember, L('在此设备上保持登录', 'Stay signed in on this device')),
+    authSubmit(copy[2]),
+    mode === 'join' && btn(null, L('使用已有账号登录', 'Sign in with an existing account'), () => render('login'), 'btn border'),
+    signingIn && invite && !closed && btn(null, L('使用邀请创建账号', 'Create an account with this invitation'), () => render('join'), 'btn border'),
+    signingIn && canRegister && btn(null, L('注册账号', 'Create an account'), () => register(form), 'btn border'),
+    signingIn && !invite && !canRegister && !closed && div('bl-sub bl-center',
+      L('还没有账号？请向管理员或页面所有者索取邀请链接。', 'Need an account? Ask an admin or page owner for an invitation.')),
+    signingIn && closed && div('bl-sub bl-center', L('本站已关闭新账号注册。', 'New account registration is closed.')),
+    notice && div({ class: 'bl-error', role: 'alert' }, notice),
     )
+    show(copy[0], copy[1], form, user)
   }
-  form.onsubmit = async (e: SubmitEvent) => {
-    e.preventDefault()
-    go.disabled = true
-    error.textContent = ''
+
+  async function register(previous?: HTMLElement) {
+    if (workspaceBase) return location.assign('/#register')
     try {
-      await send(mode, {
-        username: user.value,
-        password: pass.value,
-        name: name.value,
-        invite,
-        remember: remember.checked,
+      const { registerPage } = await import('./register')
+      if (previous && (!previous.isConnected || previous.hasAttribute('aria-busy'))) return
+      registerPage(show, () => {
+        if (location.hash === '#register') history.replaceState(null, '', '/')
+        render('login')
       })
-      pass.value = ''
-      if (mode !== 'login' || cfg.joinHash) history.replaceState(null, '', '/' + (cfg.joinHash || ''))
-      location.reload()
     } catch (e) {
-      error.textContent = errorText(e, '操作失败，请重试')
-      go.disabled = false
+      if (!previous || previous.isConnected) render('login', errorText(e))
     }
   }
-  const panel = div('bl-gate', form, div('bl-signature', '无界笔记', span('', 'Boundless')))
-  const boot = document.querySelector('#boot')
-  if (boot) boot.replaceWith(panel)
-  else document.body.append(panel)
-  user.focus()
-}
-export function accept(cfg: { actor: Pick<Person, 'name'> }) {
-  preferences()
-  const invite = new URLSearchParams(location.hash.slice(1)).get('join')
-  const error = div('bl-error')
-  const ok = btn(
-    null,
-    '使用当前账号接受邀请',
-    async () => {
-      ok.disabled = true
-      try {
-        const { page } = await send<{ page?: string | null }>('accept', { invite })
-        history.replaceState(null, '', page ? '/#/' + page : '/')
-        location.reload()
-      } catch (e) {
-        error.textContent = errorText(e, '接受邀请失败，请重试')
-        ok.disabled = false
-      }
-    },
-    'btn primary bl-next',
-  )
-  const panel = div(
-    'bl-gate',
-    div(
-      'bl-auth',
-      div('bl-wordmark', h('img', { src: '/boundless.svg?v=2', width: 42, height: 42, alt: '' })),
-      h('h1', '', '接受邀请'),
-      div('bl-sub', '当前已登录为 ' + cfg.actor.name + '。若要使用其他账号，请在无痕窗口打开邀请链接。'),
-      ok,
-      error,
-      btn(
-        null,
-        '返回工作区',
-        () => {
-          history.replaceState(null, '', '/')
-          location.reload()
-        },
-        'btn border',
-      ),
-    ),
-  )
-  document.querySelector('#boot')?.replaceWith(panel)
+
+  if (canRegister && route === '#register') return register()
+  render(initial)
 }
 
-export function sharedPageAccess(page: string, actor: Person) {
+function visitWorkspace(hash = '') {
+  history.replaceState(null, '', workspaceBase + '/' + hash)
+  location.reload()
+}
+
+export function accept(cfg: { actor?: SiteActor; siteActor?: SiteActor; siteHome?: string }) {
   preferences()
-  const status = div('bl-sub')
-  status.setAttribute('role', 'status')
-  const request = ['owner', 'admin', 'member'].includes(actor.kind)
-    ? btn(null, '申请访问', async (_: Event, button: HTMLButtonElement) => {
+  const actor = cfg.actor ?? cfg.siteActor
+  const invite = new URLSearchParams(location.hash.slice(1)).get('join')
+  if (!actor || !invite) return visitWorkspace()
+  const submit = authSubmit(L('使用当前账号接受邀请', 'Accept with this account'))
+  const form = authForm(async () => {
+    if (cfg.actor) {
+      const { page } = await send<{ page?: string | null }>('accept', { invite })
+      if (form.isConnected) visitWorkspace(page ? '#/' + page : '')
+      return
+    }
+    const workspace = workspaceBase.slice(3)
+    const reply = await send('accept', { workspace, invite }, '/api/site')
+    if (!form.isConnected) return
+    if (reply?.ok !== true || !inviteTarget(reply.redirect, workspace))
+      throw Error(L('未收到邀请目标，请刷新后重试', 'Invitation destination missing. Refresh to try again.'))
+    // Changing only the fragment does not reload the current login gate.
+    history.replaceState(null, '', reply.redirect)
+    location.reload()
+  }, submit, btn(null, L('返回工作区', 'Back to workspace'), () => {
+    if (!cfg.actor) location.replace(siteHome(cfg.siteHome) ? cfg.siteHome : '/')
+    else visitWorkspace()
+  }, 'btn border'))
+  authPage()(
+    L('接受邀请', 'Accept invitation'),
+    L('当前已登录为 ' + actor.name + '。若要使用其他账号，请在无痕窗口打开邀请链接。',
+      'Signed in as ' + actor.name + '. Open the invitation in a private window to use another account.'),
+    form, submit,
+  )
+}
+
+export function sharedPageAccess(page: string, actor: SiteActor, workspaceKind?: string) {
+  preferences()
+  const status = div({ class: 'bl-sub', role: 'status' })
+  const request = workspaceKind && ['owner', 'admin', 'member'].includes(workspaceKind)
+    ? btn(null, L('申请访问', 'Request access'), async (_: Event, button: HTMLButtonElement) => {
         button.disabled = true
         try {
           await send('request', { page })
-          status.textContent = '如果页面仍然存在，所有者会收到申请。'
+          status.textContent = L('如果页面仍然存在，所有者会收到申请。', 'If this page exists, its owner will receive your request.')
         } catch (e) {
           button.disabled = false
-          status.textContent = errorText(e, '申请访问失败，请重试')
+          status.textContent = errorText(e, L('申请访问失败，请重试', 'Could not request access. Please try again.'))
         }
       }, 'btn primary')
     : null
-  document.querySelector('#boot')?.replaceWith(
-    div(
-      'bl-gate',
-      div(
-        'bl-auth',
-        h('h1', '', '此账号暂无页面访问权限'),
-        div('bl-sub', '当前账号 · ' + actor.name + '。你仍可在原标签页里查看公开分享。'),
-        status,
-        request,
-        h('a', { class: 'btn border', href: '/' }, '前往我的工作区'),
-      ),
-    ),
+  const home = h('a', { class: 'btn border', href: '/' }, L('前往我的工作区', 'Go to my workspace'))
+  authPage()(
+    L('此账号暂无页面访问权限', 'You don’t have access to this page'),
+    L('当前账号 · ' + actor.name + '。你仍可在原标签页里查看公开分享。',
+      'Signed in as ' + actor.name + '. You can still view the public link in its original tab.'),
+    div('bl-stack', status, request, home), request ?? home,
   )
 }

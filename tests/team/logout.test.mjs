@@ -385,3 +385,31 @@ for (const [handoff, scenario] of [
     assert.equal(f.closes(), 1)
   })
 }
+
+test('site login without a primary workspace row also identifies the owner of child data', async () => {
+  for (const id of ['owner','other']) {
+    const f = fixture(false, () => Response.json({ team: true, ready: true, siteActor: { id } }))
+    f.sync.resolve(unauthorized())
+    await assert.rejects(f.send('sync'), { status: 401 })
+    await new Promise((resolve) => setImmediate(resolve))
+    if (id === 'owner') assert.deepEqual(f.clears, [])
+    else {
+      const complete = await f.opening.promise
+      complete()
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+    }
+  }
+})
+
+test('a child 401 clears cached stores when primary mode confirms a different signed-in actor', async () => {
+  const f = fixture(false, () => Response.json({ team: true, actor: { id: 'other_user' } }))
+  f.sync.resolve(unauthorized())
+  await assert.rejects(f.send('sync'), { status: 401 })
+  const complete = await f.opening.promise
+  complete()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(f.gates, ['bl-gate'])
+  assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+  assert.notEqual(f.token(), 'owner|first')
+})

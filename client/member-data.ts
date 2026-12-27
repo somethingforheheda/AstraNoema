@@ -149,7 +149,7 @@ export type MemberActionArgs = {
 
 export type SpaceActionArgs = {
   'dismiss-space': { user: string }
-  membership: { user: string; role: number }
+  membership: { user: string; role: number; expectedRole: number }
   'transfer-space': { user: string }
   'remove-space': Record<string, never>
 }

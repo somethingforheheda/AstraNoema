@@ -856,7 +856,8 @@ function modal(children, opts = {}) {
     if (live()) closeModal();
   });
   cancelRetired("modal");
-  if (!opts.strict && !opts.focus && !opts.cls && !box.querySelector("input,textarea")) {
+  const fields = stack && opts.focus === false ? 'input:not([type="checkbox"]),textarea' : "input,textarea";
+  if (!opts.strict && !opts.focus && !opts.cls && !box.querySelector(fields)) {
     box.reposition = () => bindSheet(box, () => {
       if (live()) closeModal();
     });

@@ -30,7 +30,8 @@ function filteredView(ctx) {
   return ctx.personalFilters ? { ...ctx.v, ...ctx.personalFilters } : ctx.v;
 }
 function filterKey(ctx) {
-  return JSON.stringify([ctx.filterUser || "", ctx.p.id, ctx.db.id, ctx.b.id, ctx.v.id]);
+  const scope = (globalThis.boundlessPath || "").match(/^\/w\/[\w-]+(?=\/|$)/)?.[0] || "";
+  return scope ? JSON.stringify([scope, ctx.filterUser || "", ctx.p.id, ctx.db.id, ctx.b.id, ctx.v.id]) : JSON.stringify([ctx.filterUser || "", ctx.p.id, ctx.db.id, ctx.b.id, ctx.v.id]);
 }
 function valid(db, rules, depth = 0) {
   return depth <= 3 && Array.isArray(rules) && rules.every((f) => {

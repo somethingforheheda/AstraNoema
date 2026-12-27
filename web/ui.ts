@@ -1173,7 +1173,9 @@ export function modal(children: ChildNodeInput, opts: ModalOptions = {}): ModalE
   if(stack)dim.style.zIndex=String(50+modalStack.length)
   if(!opts.strict)onBackdrop(dim,()=>{if(live())closeModal()})
   cancelRetired('modal')
-  if(!opts.strict&&!opts.focus&&!opts.cls&&!box.querySelector('input,textarea')){
+  // A checkbox in a stacked scope confirmation does not summon the keyboard.
+  const fields=stack&&opts.focus===false?'input:not([type="checkbox"]),textarea':'input,textarea'
+  if(!opts.strict&&!opts.focus&&!opts.cls&&!box.querySelector(fields)){
     box.reposition=()=>bindSheet(box,()=>{if(live())closeModal()})
     box.reposition()
   }

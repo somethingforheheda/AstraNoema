@@ -3,11 +3,11 @@ import {
   readActivityEntries, readMembersInfo, type ActivityInfo, type MembersInfo,
   type InviteResponse, type MyAccessResponse, type SharingResponse, type HistoryRevision,
   type PublicPreviewResponse, type MovePreviewResponse, type AccessPreviewResponse,
-  type ShareActionArgs, type MemberActionArgs, type SpaceActionArgs,
+  type ShareActionArgs, type MemberActionArgs,
 } from './member-data'
 import { openPortraitEditor } from './portrait-editor'
 import { openSettings } from './features'
-import { S, title } from '../public/state.js'
+import { S, title, viewOwner } from '../public/state.js'
 import { trashed } from '../public/model.js'
 import { flashCopied } from '../public/motion.js'
 import {
@@ -15,7 +15,6 @@ import {
   h,
   icon,
   div,
-  grow,
   line,
   closeModal,
   isModal,
@@ -44,7 +43,6 @@ import {
   personChoice,
   avatar,
   box,
-  tabBox,
   chooser,
   levels,
   labels,
@@ -84,6 +82,9 @@ async function inDialog<T>(field: HTMLElement, request: () => Promise<T>, valid 
 }
 
 export function invite(page?: Page, team?: Space) {
+  const visit = viewOwner(), session = watchSession()
+  const valid = () => session() && (!page || (visit() && !!S.doc?.pages[page.id] &&
+    !trashed(S.doc, S.doc.pages[page.id]) && S.team.role(S.doc.pages[page.id]) === 5 && S.team.info.canCreate))
   const admin = S.team.admin
   const guestHelp = L(
     '只能访问明确分享的页面和允许继承的子页面。',
@@ -110,8 +111,8 @@ export function invite(page?: Page, team?: Space) {
   const help = sub(page ? guestHelp : memberHelp)
   const output = stack()
   const permission = chooser(
-    levels(page?.blocks.some((b) => b.type === 'database') ? [1, 2, 3, 4] : [1, 2, 4]),
-    page ? 2 : 4,
+    levels(team?.default_role === 3 || page?.blocks.some((b) => b.type === 'database') ? [1, 2, 3, 4] : [1, 2, 4]),
+    page ? 2 : team?.default_role || 4,
     () => output.replaceChildren(),
   )
   const ttl = chooser(
@@ -127,13 +128,14 @@ export function invite(page?: Page, team?: Space) {
   const create = action(
     L('生成邀请链接', 'Generate invite link'),
     async () => {
+      if (!valid()) return
       const fields = [mode, permission, ttl]
       const previous = fields.map(field => field.disabled)
       const sent = { kind: mode.value, role: Number(permission.value), minutes: Number(ttl.value) }
       fields.forEach(field => { field.disabled = true })
       let r: InviteResponse | undefined
       try {
-        r = await inDialog(output, () => send<InviteResponse>('invite', { page: page?.id, team: team?.id, ...sent }))
+        r = await inDialog(output, () => send<InviteResponse>('invite', { page: page?.id, team: team?.id, ...sent }), valid)
       } finally {
         fields.forEach((field, i) => { field.disabled = previous[i] })
       }
@@ -268,8 +270,12 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     ])
     return
   }
-  const page = p.id,
-    meta = await send<SharingResponse>('sharing', { page }, undefined, signal)
+  const session = watchSession(), visit = viewOwner()
+  const page = p.id
+  const [meta, { shareInvite }, { sharePanel }, { publishPanel }] = await Promise.all([
+    send<SharingResponse>('sharing', { page }, undefined, signal),
+    import('./share-invite'), import('./share-panel'), import('./share-publish'),
+  ])
   if (!activeRead()) return
   p = S.doc.pages[page]
   if (S.team.role(p) < 5 || !S.team.info.canCreate) return
@@ -298,16 +304,22 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   let active = initial
   const back = () => {
     const latest = S.doc?.pages[page]
-    if (latest) void share(latest, '', active)
+    if (latest && session() && visit()) void share(latest, '', active)
   }
   const set = async <K extends keyof ShareActionArgs>(cmd: K, args: ShareActionArgs[K]) => {
+    if (!visit() || !session() || !S.doc.pages[page] || S.team.role(S.doc.pages[page]) !== 5) return
+    const origin = S.pageId
     const dialog = document.querySelector<HTMLElement>('#dialog .bl-share-dialog')
     const controls = dialog?.querySelectorAll<HTMLElement>('.modal-body, .modal-foot')
     controls?.forEach(el => { el.inert = true })
     dialog?.setAttribute('aria-busy', 'true')
     try {
       await write(cmd, { page, ...args })
-      if (dialog && !dialog.closest('#dialog')) return
+      // Blocking AI clears the old dialog and chat. Acknowledge only the
+      // completed write in the originating account and view.
+      if (cmd === 'ai-policy' && session() && S.pageId === origin && S.doc?.pages[page] &&
+          S.team.role(S.doc.pages[page]) === 5) toast(L('此页及子页的 AI 权限已更新', 'AI access updated for this page and its subpages'))
+      if (!visit() || !session() || (dialog && !dialog.closest('#dialog'))) return
       const latest = S.doc?.pages[page]
       if (latest && S.team.role(latest) === 5) await share(latest, '', active)
       else closeModal()
@@ -322,33 +334,14 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   // Guests who request access through an inherited grant can also appear
   // in the new-grant picker. They have the same ceiling as existing guests.
   const allowFull = (id: string) => people.find(u => u.id === id)?.kind !== 'guest'
-  const permissionFor = (id: string, value = '1') => {
-    const full = allowFull(id)
-    return chooser(opts(full), !full && value === '5' ? '1' : value, () => {})
-  }
-  let permission = permissionFor(selected)
-  const lookup = chooser(
-    [['', L('选择成员、群组或团队', 'Select member, group, or teamspace'), { placeholder: true, icon: 'people' }], ...all.filter(x => !Object.hasOwn(meta.grants, x[0]))],
-    selected,
-    (id: string) => {
-      const next = permissionFor(id, permission.value)
-      permission.replaceWith(next)
-      permission = next
-      grant.disabled = !id
-    },
-    L('成员与群组', 'Members & groups'),
-    L('搜索成员、群组或团队…', 'Search members, groups, or teamspaces…'),
-  )
-  const grant = action(
-    L('添加', 'Add'),
-    () => {
-      if (!lookup.value) throw Error(L('请先选成员或群组', 'Select a member or group first'))
-      return set('grant', { target: lookup.value, role: +permission.value })
-    },
-  )
-  grant.disabled = !lookup.value
+  const invitation = shareInvite({ page: p, selected, meta, groups, back, invite: () => invite(p) })
   const list = div('bl-stack bl-share-list')
-  for (const u of owners) list.append(row(avatar(u), flex(u.name), badge(L('页面所有者', 'Page owner'))))
+  for (const u of owners) {
+    const name = u.name + (u.id === S.team.info.user.id ? L('（你）', ' (You)') : '')
+    list.append(row(avatar(u), flex(div('truncate', name),
+      sub(u.username && u.username !== u.name ? u.username : L('页面所有者', 'Page owner'))),
+      div('bl-owner-access', labels[5])))
+  }
   for (const [id, role] of Object.entries(meta.grants)) {
     if (id === 'members' || (typeof role !== 'number' && typeof role !== 'string')) continue
     const u = people.find((x) => x.id === id)
@@ -370,14 +363,14 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     const edit = meta.editRequests.includes(id)
     if (u)
       list.prepend(
-        row(
+        div('bl-row bl-share-request',
           flex(person(u)),
           badge(edit ? L('申请编辑', 'Edit request') : L('申请访问', 'Access request')),
-          quiet(
-            L('拒绝', 'Decline'),
-            () => set('dismiss-request', { target: id }),
+          div('bl-request-actions',
+            quiet(L('拒绝', 'Decline'), () => set('dismiss-request', { target: id })),
+            button(edit ? L('允许编辑', 'Allow edit') : L('允许查看', 'Allow view'),
+              () => set('grant', { target: id, role: edit ? 4 : 1 })),
           ),
-          button(edit ? L('允许编辑', 'Allow edit') : L('允许查看', 'Allow view'), () => set('grant', { target: id, role: edit ? 4 : 1 })),
         ),
       )
   }
@@ -402,9 +395,8 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     L('工作区全体成员的权限', 'Workspace members access'),
   )
   const common = stack()
-  const publish = stack()
+  let publish: HTMLElement | undefined
   let publicRevision = 0
-  publish.addEventListener('change', () => { publicRevision++ })
   const generalLive = !!meta.general && meta.general.expires > Date.now()
   const general = own ? generalAccess({
     page: p, grant: meta.general, access: meta.access,
@@ -484,183 +476,19 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       ),
       sub(L('限制从文档、来源选择器及自动任务发起的模型请求。', 'Restricts model requests from editor, source picker, and automations.')),
     )
-    const liveLink = link && link.expires > Date.now() ? link : null
-    const live = !!liveLink
-    const expires = !!liveLink && liveLink.expires < 253402300799000
-    const level = chooser(
-      [
-        ['0', L('不公开', 'Not public'), { icon: 'lock', description: L('仅已获授权的账号可以访问', 'Only authorized accounts can access') }],
-        ['1', L('任何人可查看', 'Anyone can view'), { icon: 'eye', description: L('持有链接即可阅读，不能评论或修改', 'Anyone with the link can read') }],
-        ['2', L('任何人可评论', 'Anyone can comment'), { icon: 'comment', description: L('持有链接即可阅读、评论和回复', 'Anyone with the link can read and comment') }],
-        ['4', L('任何人可编辑', 'Anyone can edit'), { icon: 'pen', description: L('持有链接即可修改内容和调整顺序', 'Anyone with the link can edit content') }],
-      ],
-      liveLink ? liveLink.role : 0,
-      () => draw(),
-      L('公开访问权限', 'Public access level'),
-    )
-    const ttl = chooser(
-      [
-        ...(expires ? [['keep', L('保留截止日期', 'Keep expiration date'), { icon: 'calendar' }]] satisfies Option[] : []),
-        ['0', L('永久', 'Never expires'), { icon: 'forever' }],
-        ['1', L('一天', '1 day'), { icon: 'clock' }],
-        ['7', L('七天', '7 days'), { icon: 'calendar' }],
-        ['30', L('三十天', '30 days'), { icon: 'calendar' }],
-        ['90', L('九十天', '90 days'), { icon: 'calendar' }],
-      ],
-      expires ? 'keep' : 0,
-      () => {},
-      L('链接有效期', 'Link expiration'),
-    )
-    const settings = div('bl-stack bl-link-settings')
-    const children = check(L('包含允许继承的子页面', 'Include inheriting subpages'), !!link?.children)
-    const rows = check(L('包含页面中的源数据库记录', 'Include source database records on this page'), !!link?.records)
-    const uploads = check(L('允许匿名上传附件', 'Allow anonymous file uploads'), !!link?.uploads)
-    const checked = (label: HTMLElement) => !!label.querySelector('input')?.checked
-    const submit = async (rotate = false) => {
-      const role = +level.value
-      const policy = {
-        role,
-        days: ttl.value === 'keep' ? 0 : +ttl.value,
-        keepExpiry: ttl.value === 'keep',
-        children: checked(children),
-        records: checked(rows),
-        uploads: role === 4 && checked(uploads),
-        rotate,
-      }
-      if (!role) return stopSharing()
-      const revision = ++publicRevision
-      const current = () => revision === publicRevision
-      const summary = await inDialog(settings, async () => {
-        await clean()
-        if (current() && settings.isConnected) return send<PublicPreviewResponse>('public-preview', { page, ...policy })
-      }, current)
-      if (!summary) return
-      const details = [
-        L('当前页', 'this page'),
-        summary.children ? summary.children + L(' 个子页', ' subpages') : '',
-        summary.databases ? summary.databases + L(' 个数据库', ' databases') : '',
-        summary.records ? summary.records + L(' 条记录', ' records') : '',
-        summary.files ? summary.files + L(' 份附件', ' files') : '',
-      ].filter(Boolean)
-      const actionText = ['', L('查看', 'view'), L('评论', 'comment on'), '', L('编辑', 'edit')][role]
-      confirmAction(
-        rotate ? L('重置公开链接？', 'Reset public link?') : L('确认公开范围', 'Confirm public scope'),
-        L(
-          '持有链接的人无需登录即可' +
-            actionText +
-            '「' +
-            title(p) +
-            '」。可见范围包括' +
-            details.join('、') +
-            '。' +
-            (summary.missing ? summary.missing + ' 个数据库视图不会显示。' : '') +
-            (policy.children || policy.records ? '后续新增且符合范围的内容也会公开。' : '') +
-            (policy.uploads ? '访客还可以上传附件。' : '') +
-            (rotate ? '旧链接将立即失效。' : ''),
-          'Anyone with the link can ' +
-            actionText +
-            ' "' +
-            title(p) +
-            '" without signing in. This includes ' +
-            details.join(', ') +
-            '.' +
-            (summary.missing ? ' ' + summary.missing + ' database views will not be shown.' : '') +
-            (policy.children || policy.records ? ' Future content matching this scope will also be public.' : '') +
-            (policy.uploads ? ' Visitors can also upload attachments.' : '') +
-            (rotate ? ' The previous link will stop working immediately.' : ''),
-        ),
-        () => set('link', { ...policy, scopeHash: summary.scopeHash }),
-        L('确认', 'Confirm'),
-        false,
-        back,
-      )
-    }
-    function stopSharing() {
-      confirmAction(
-        L('停止公开此页？', 'Unpublish this page?'),
-        L('持有原链接的访客将无法再用它访问此页。', 'Visitors with the previous link will no longer be able to access this page.') +
-          (generalLive ? L('「共享」中的普通页面链接仍可免登录查看。', 'General access via the page link remains active.') : ''),
-        () => set('link', { role: 0 }),
-        L('停止公开', 'Unpublish'),
-        true,
-        back,
-      )
-    }
-    function draw() {
-      settings.replaceChildren()
-      if (liveLink) {
-        settings.append(
-          clip(location.origin + workspaceBase + '/s/' + liveLink.code + '/', L('复制公开链接', 'Copy public link')),
-          sub(
-            L('当前链接 · ', 'Active link · ') +
-              labels[liveLink.role] +
-              (expires ? L(' · 截止 ', ' · Expires ') + prettyTime(liveLink.expires, true) : L(' · 长期有效', ' · Never expires')),
-          ),
-        )
-      } else if (!+level.value) {
-        settings.append(
-          div(
-            'bl-publish-hero',
-            div('bl-publish-art', icon('globe', 24)),
-            h('strong', '', L('发布到网络', 'Publish to web')),
-            sub(
-              link
-                ? L(
-                    '原公开链接已过期。重新发布后，持有新链接的人无需登录即可查看「' + title(p) + '」。',
-                    'The previous public link expired. Republishing creates a new link so anyone can view "' + title(p) + '" without signing in.',
-                  )
-                : L(
-                    '生成公开链接，持有链接的人无需登录即可查看「' + title(p) + '」，可随时调整权限或停止公开。',
-                    'Create a public link so anyone can view "' + title(p) + '" without signing in. You can change access or unpublish anytime.',
-                  ),
-            ),
-            div(
-              'bl-publish-points',
-              div('bl-publish-point', icon('eye', 14), h('span', '', L('默认仅可查看，也可在上方切换评论或编辑权限', 'View-only by default. Allow comments or editing above.'))),
-              div('bl-publish-point', icon('clock', 14), h('span', '', L('支持设置有效期，以及是否包含子页面和数据库记录', 'Set expiration and whether to include subpages and database records'))),
-              div('bl-publish-point', icon('shield', 14), h('span', '', L('正式公开前会先核对可见范围，随时可停止公开', 'Review access before publishing. Unpublish anytime.'))),
-            ),
-            action(
-              L('发布到网络', 'Publish to web'),
-              () => {
-                level.value = '1'
-                draw()
-                return submit()
-              },
-            ),
-          ),
-        )
-      } else if (link) settings.append(sub(L('链接已过期。重新开启会生成新链接。', 'Link expired. Enabling again generates a new link.')))
-      if (+level.value) {
-        const advanced = h('details', { class: 'bl-share-options', open: !live },
-          h('summary', '', L('链接选项', 'Link options')),
-          stack(
-            div('bl-row bl-access-row', flex(L('有效期', 'Expiration')), ttl),
-            children,
-            rows,
-            +level.value === 4 ? uploads : null,
-          ))
-        settings.append(advanced, sub(L('持有公开链接的人无需登录即可访问。', 'Anyone with the public link can access without signing in.')))
-      }
-      if (+level.value || live)
-        settings.append(
-          row(
-            live ? button(L('停止公开', 'Unpublish'), stopSharing, 'btn danger') : null,
-            live && +level.value ? quiet(
-              L('重置链接', 'Reset link'),
-              () => submit(true),
-              'refresh',
-            ) : null,
-            grow(),
-            +level.value ? action(
-              live ? L('保存公开设置', 'Save publish settings') : L('开启公开分享', 'Publish link'),
-              () => submit(),
-            ) : null,
-          ),
-        )
-    }
-    publish.append(div('bl-row bl-access-row', icon('globe', 18), flex(L('公开链接', 'Public link')), level), settings)
-    draw()
+    publish = publishPanel({
+      page: p, link, generalLive, back, save: args => set('link',args),
+      preview: (field,policy) => {
+        const revision = ++publicRevision
+        const current = () => revision === publicRevision && visit() && session() && active === '发布'
+        return inDialog(field, async () => {
+          await clean()
+          if (current() && field.isConnected)
+            return send<PublicPreviewResponse>('public-preview', { page, ...policy })
+        }, current)
+      },
+    })
+    publish.addEventListener('change', () => { publicRevision++ })
   }
   if (own && people.some((u) => u.kind !== 'guest' && u.id !== meta.owner)) {
     const select = chooser(
@@ -730,62 +558,40 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     L('预览成员的访问权限', 'Preview member access'),
     L('搜索成员…', 'Search members…'),
   )
-  const names = ['共享']
-  if (own) names.push('发布')
   if (people.length > 1) common.prepend(preview)
-  if (common.childElementCount) names.push('权限设置')
-  const shareTabLabel = (tab: string) =>
-    tab === '共享' ? L('共享', 'Share') : tab === '发布' ? L('发布', 'Publish') : tab === '权限设置' ? L('权限设置', 'Permissions') : tab
-  await tabBox(
-    names,
-    names.includes(initial) ? initial : '共享',
-    () => L('分享「' + title(p) + '」', 'Share "' + title(p) + '"'),
-    (tab) => {
-      if (active !== tab) publicRevision++
-      active = tab
-      if (tab === '发布') return { content: publish }
-      if (tab === '权限设置') return { content: common }
-      return { content: [
-        selected ? sub(L('这位成员暂时看不到本页。点击「添加」后才会授予访问权限，之后可在正文中提及。', 'This member cannot see this page yet. Click "Add" to grant access before mentioning them.')) : null,
-        div('bl-invite-row', lookup, permission, grant),
-        row(
-          quiet(
-            L('邀请新账号', 'Invite new account'),
-            () => invite(p),
-            'plus',
-          ),
-          grow(),
-          badge(L('一次性邀请链接', 'One-time invite link')),
-        ),
-        div('bl-section', L('有权访问的人员和群组', 'People & groups with access')),
-        list,
-        line(),
-        general,
-        div('bl-row bl-access-row', icon('people', 18), flex(L('工作区全体成员', 'Everyone in workspace')), everyone),
-        p.parent && meta.inherit ? sub(L('同时继承父页面的访问权限', 'Also inherits access from parent page')) : null,
-        meta.space ? sub(L('可通过所属团队空间获得访问权限', 'Accessible through its teamspace')) : null,
-        link && link.expires > Date.now() ? row(
-          icon('globe', 17),
-          flex(L('已公开 · ', 'Public · ') + labels[link.role]),
-          quiet(
-            L('管理链接', 'Manage link'),
-            () => share(p, '', '发布'),
-          ),
-        ) : null,
-      ], footer: [
-        own && !meta.space && !p.db && (
+  common.prepend(div('bl-row bl-access-row', icon('people', 18), flex(L('工作区全体成员', 'Everyone in workspace')), everyone))
+  const stopSharing = own && !meta.space && !p.db && (
           Object.keys(meta.grants).length ||
           generalLive || (!!link && link.expires > Date.now()) ||
           meta.hasInvites ||
           (p.parent && meta.inherit && S.team.info.areas[page] && S.team.info.areas[page] !== 'mine')
         ) ?
-          button(L('停止共享', 'Stop sharing'), () => makePrivate(p, meta.access, back), 'btn danger') : null,
-        grow(), copyPage(generalLive),
-      ] }
-    },
-    'bl-share-dialog',
-    shareTabLabel,
+          button(L('停止共享', 'Stop sharing'), () => makePrivate(p, meta.access, back), 'btn danger') : null
+  if (stopSharing) common.append(stopSharing)
+  const shared = div('bl-share-main',
+    invitation,
+    list,
+    general,
+    p.parent && meta.inherit ? sub(L('同时继承父页面的访问权限', 'Also inherits access from parent page')) : null,
+    meta.space ? sub(L('可通过所属团队空间获得访问权限', 'Accessible through its teamspace')) : null,
+    link && link.expires > Date.now() ? row(
+      icon('globe', 17),
+      flex(L('已公开 · ', 'Public · ') + labels[link.role]),
+      quiet(L('管理链接', 'Manage link'), () => share(p, '', '发布')),
+    ) : null,
   )
+  const copy = button(L('拷贝链接', 'Copy link'), (b) => {
+    copyText(location.origin + workspaceBase + '/#/' + p.id)
+    flashCopied(b)
+  }, 'btn border', 'link')
+  common.classList.add('bl-share-settings')
+  sharePanel({
+    page: p, initial, share: shared, publish, settings: common, copy, helpAgent: !!own,
+    onChange: (tab) => {
+      if (active !== tab) publicRevision++
+      active = tab
+    },
+  })
 }
 function rules(p: Page, id: string) {
   const d = S.doc?.dbs[id]
@@ -981,54 +787,6 @@ export function memberPanel(
           ),
         ),
       )
-  } else if (tab === '团队与群组') {
-    if (t.info.canCreate)
-      content.append(button(L('创建团队空间或群组', 'Create teamspace or group'), () => spaceEditor(undefined, people), 'btn border', 'plus'))
-    const visNames: Record<string, string> = {
-      private: L('私密', 'Private'),
-      open: L('开放', 'Open'),
-      closed: L('申请加入', 'Request to join'),
-    }
-    for (const sp of info.spaces) {
-      const node = row(
-        flex(
-          sp.name,
-          sub(
-            (sp.kind === 'group' ? L('群组', 'Group') : L('团队空间', 'Teamspace')) +
-              ' · ' +
-              (visNames[sp.visibility] || sp.visibility),
-          ),
-        ),
-      )
-      if (sp.admin)
-        node.append(
-          button(
-            sp.requests.length
-              ? L('管理 · ' + sp.requests.length + ' 个申请', 'Manage · ' + sp.requests.length + ' requests')
-              : L('管理', 'Manage'),
-            () => spaceEditor(sp, people),
-          ),
-        )
-      if (!sp.role && sp.visibility === 'closed')
-        node.append(
-          sp.requested
-            ? quiet(
-                L('撤回申请', 'Cancel request'),
-                () => again('dismiss-space', { id: sp.id, user: self.id }),
-              )
-            : button(L('申请加入', 'Request to join'), () => again('request-space', { id: sp.id })),
-        )
-      if (!sp.role && sp.visibility === 'open')
-        node.append(button(L('加入', 'Join'), () => again('join-space', { id: sp.id })))
-      if (sp.role && sp.owner !== self.id)
-        node.append(
-          quiet(
-            L('退出', 'Leave'),
-            () => again('leave', { id: sp.id }),
-          ),
-        )
-      content.append(node)
-    }
   } else if (tab === '账号') {
     const name = input(pendingName ?? self.name, L('显示名称', 'Display name'), null, { maxlength: 36 })
     const pw = input('', L('当前密码', 'Current password'), null, { type: 'password', autocomplete: 'current-password' })
@@ -1115,141 +873,6 @@ export function memberPanel(
   }
   if (!content.children.length) content.append(sub(L('暂无记录', 'No records yet')))
   return { content }
-}
-function spaceEditor(sp: Space | undefined, people: Person[]) {
-  const kind = chooser(
-    [
-      ['space', L('团队空间', 'Teamspace'), { icon: 'home' }],
-      ['group', L('群组', 'Group'), { icon: 'people' }],
-    ],
-    sp?.kind || 'space',
-    () => {},
-    L('类型', 'Type'),
-  )
-  const name = input(sp?.name || '', L('名称', 'Name'))
-  const visibility = chooser(
-    [
-      ['private', L('私密', 'Private'), { icon: 'lock', description: L('仅参与者可见', 'Visible only to members') }],
-      ['closed', L('可见', 'Closed'), { icon: 'eye', description: L('需要申请加入', 'Requires approval to join') }],
-      ['open', L('开放', 'Open'), { icon: 'globe', description: L('工作区成员可直接加入', 'Any workspace member can join') }],
-    ],
-    sp?.visibility || 'private',
-    () => {},
-    L('加入方式', 'Visibility'),
-  )
-  const def = chooser(levels([1, 2, 4]), sp?.default_role || 4, () => {}, L('新成员默认权限', 'Default member access'))
-  const rows = stack()
-  if (sp) {
-    const refresh = async <K extends keyof SpaceActionArgs>(
-      cmd: K,
-      ...rest: SpaceActionArgs[K] extends Record<string, never> ? [] : [SpaceActionArgs[K]]
-    ) => {
-      await write(cmd, { id: sp.id, ...(rest[0] ?? {}) })
-      await members('团队与群组')
-    }
-    for (const id of sp.requests) {
-      const pending = people.find((u) => u.id === id)
-      if (pending)
-        rows.append(
-          row(
-            flex(person(pending)),
-            badge(L('申请加入', 'Requested')),
-            quiet(
-              L('拒绝', 'Decline'),
-              () => refresh('dismiss-space', { user: id }),
-            ),
-            action(
-              L('允许', 'Approve'),
-              () => refresh('membership', { user: id, role: sp.default_role }),
-            ),
-          ),
-        )
-    }
-    for (const u of people.filter((u) => !u.disabled && u.kind !== 'guest' && u.id !== sp.owner)) {
-      rows.append(
-        row(
-          flex(person(u)),
-          chooser(
-            levels([0, 1, 2, 4]),
-            sp.users[u.id] || 0,
-            async (role: string) => {
-              await write('membership', { id: sp.id, user: u.id, role: +role })
-              toast(L('已修改成员权限', 'Member access updated'))
-            },
-            L(u.name + ' 的权限', 'Access for ' + u.name),
-          ),
-        ),
-      )
-    }
-    if (S.team.admin) rows.append(button(L('通过邀请链接添加新成员', 'Add new member via invite link'), () => invite(undefined, sp)))
-    if (sp.owner === S.team.info.user.id) {
-      const targets = people.filter((u) => u.id !== sp.owner && sp.users[u.id] && !u.disabled)
-      if (targets.length)
-        rows.append(
-          chooser(
-            [
-              ['', L('移交管理权…', 'Transfer ownership…'), { placeholder: true, icon: 'person' }],
-              ...targets.map((u) => personChoice(u)),
-            ],
-            '',
-            (id: string) => {
-              if (id)
-                confirmAction(
-                  L('移交管理权', 'Transfer ownership'),
-                  L('此成员将管理空间的设置和成员。', 'This member will manage settings and membership.'),
-                  () => refresh('transfer-space', { user: id }),
-                  L('移交', 'Transfer'),
-                )
-            },
-            L('移交管理权', 'Transfer ownership'),
-            L('搜索成员…', 'Search members…'),
-          ),
-        )
-      rows.append(
-        quiet(
-          L('解散', 'Delete'),
-          () =>
-            confirmAction(
-              L('解散' + sp.name + '？', 'Delete "' + sp.name + '"?'),
-              L('空间内页面保留在各自所有者的个人空间。通过此空间或群组获得的权限会被撤回。', 'Pages remain in their owners’ private spaces. Access granted via this teamspace or group will be revoked.'),
-              () => refresh('remove-space'),
-              L('解散', 'Delete'),
-              true,
-            ),
-          'trash',
-        ),
-      )
-    }
-  }
-  box(
-    sp ? L('管理' + sp.name, 'Manage ' + sp.name) : L('创建团队空间或群组', 'Create teamspace or group'),
-    [
-      row(sp ? null : field(L('类型', 'Type'), kind), flex(field(L('名称', 'Name'), name))),
-      row(field(L('可见性', 'Visibility'), visibility), field(L('默认权限', 'Default access'), def)),
-      sub(L('团队空间可以放置共享页面。群组用于一次性分配页面权限。', 'Teamspaces hold shared pages. Groups let you grant page access all at once.')),
-      rows,
-    ],
-    [
-      quiet(
-        L('返回', 'Back'),
-        () => members('团队与群组'),
-      ),
-      action(
-        L('保存', 'Save'),
-        async () => {
-          await write('space', {
-            id: sp?.id,
-            name: name.value,
-            visibility: visibility.value,
-            kind: sp?.kind || kind.value,
-            role: +def.value,
-          })
-          await members('团队与群组')
-        },
-      ),
-    ],
-    560,
-  )
 }
 
 export async function historyPage(p: Page) {

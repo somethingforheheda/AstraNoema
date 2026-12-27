@@ -69,6 +69,7 @@ declare module '*/public/state.js' {
   }
   export interface TeamSession extends Readonly<Pick<Team,
     | 'admin' | 'public' | 'logout' | 'access' | 'ended' | 'role' | 'canEdit' | 'canNew' | 'currentIdentity'
+    | 'createPageInSpace' | 'pageArea'
     | 'refresh' | 'saveCacheMeta' | 'flush' | 'undo' | 'signal' | 'updated' | 'resetUI'
     | 'paint' | 'repaintQuotes' | 'commentReveals' | 'countCurrent' | 'socialEvent'
     | 'columnLocked' | 'settings' | 'refreshSidebar' | 'stopFollowing' | 'cachedFile'
@@ -95,7 +96,7 @@ declare module '*/public/state.js' {
     drag: Drag | null
     render(mode?: Exclude<Refresh, null>, target?: string | null | SelectionTarget): void
     navigate(page: Page | null | undefined, options?: NavigationOptions): void
-    newPage(parent?: Page | null, database?: boolean, kind?: string, title?: string): void
+    newPage(parent?: Page | null, database?: boolean, kind?: string, title?: string): Page | undefined
     pickPage(title: string, pick: (page: Page) => void, allow?: (page: Page) => boolean, root?: false): void
     pickPage(title: string, pick: (page: Page | null) => void, allow: ((page: Page) => boolean) | undefined, root: true): void
     closePeek(): void

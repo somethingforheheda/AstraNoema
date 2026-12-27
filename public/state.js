@@ -22,8 +22,7 @@ const workspace = {
   },
   openRow: () => {
   },
-  newPage: () => {
-  },
+  newPage: () => void 0,
   search: () => {
   },
   emoji: () => {

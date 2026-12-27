@@ -173,3 +173,29 @@ test('zero matches preserve explicit empty groups and the selected group seed fo
   assert.ok(rows().length)
   assert.deepEqual(v,saved)
 })
+
+test('personal filters isolate root and child workspaces that share record and view IDs',()=>{
+  const previous=globalThis.boundlessPath
+  try{
+    globalThis.boundlessPath=''
+    const root=fixture()
+    attachFilters(root.ctx,'member1')
+    keepFilters(root.ctx,{filters:[choiceFilter(root.status,'eq',['未开始'])]})
+    assert.ok(root.ctx.personalFilters)
+
+    const rootKey=filterKey(root.ctx)
+    const {db,p,b,v}=root
+    const child={db,p,b,v,personalFilters:null}
+    globalThis.boundlessPath='/w/ws_private'
+    attachFilters(child,'member1')
+    assert.notEqual(filterKey(child),rootKey)
+    assert.equal(child.personalFilters,null)
+    globalThis.boundlessPath='/w/ws_private/s/synthetic'
+    assert.ok(!filterKey(child).includes('synthetic'))
+
+    globalThis.boundlessPath=''
+    keepFilters(root.ctx,null)
+  }finally{
+    globalThis.boundlessPath=previous
+  }
+})

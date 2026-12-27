@@ -8,14 +8,17 @@ from datetime import datetime, timedelta
 from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from server import SQLiteFile
+
 from . import shared_agents
 from .access import Scope, account
 from .agents import Proposal, run_agent
-from .chat_trace import expire
+from .chat_trace import RETENTION, expire
 from .core import FULL, Problem, audit, digest, dump, ident, load, need, now, text, uid
 from .portraits import RECIPE
 from .providers import gateway, reasoning_effort
 from .social import notify
+from .usage import require_site_access
 
 AVATARS = {"classic", "glasses", "cap", "earphones", "beret", "spark"}
 SECONDARY_READY_KEY = "automation_secondary_ready"
@@ -37,13 +40,54 @@ def _site_active(site):
     return bool(path and path.is_file())
 
 
-def _iter_sites(site):
-    if getattr(site, "workspace_id", ""):
-        return [site] if _site_active(site) else []
+# A poll never needs notebook contents, provider credentials, or a full Site
+# for an idle child. Query the committed queue state on every pass so changes
+# from a separate web process are visible even when they only exist in WAL.
+_PENDING = """
+SELECT NOT EXISTS(SELECT 1 FROM meta WHERE k=?1)
+    OR EXISTS(SELECT 1 FROM jobs WHERE status='queued')
+    OR EXISTS(SELECT 1 FROM agents
+              WHERE json_extract(settings,'$.trigger')='schedule'
+                AND json_extract(settings,'$.enabled')
+                AND NOT COALESCE(json_extract(settings,'$.needsReview'),0)
+                AND json_extract(settings,'$.next')<=?2)
+"""
+_BOOT = _PENDING + """
+    OR EXISTS(SELECT 1 FROM jobs WHERE status='running')
+    OR EXISTS(SELECT 1 FROM agent_runs WHERE status='running' AND started<=?2)
+    OR EXISTS(SELECT 1 FROM ai_attempts WHERE status='running' AND started<=?2)
+"""
+_POLL = _PENDING + " OR EXISTS(SELECT 1 FROM ai_attempts WHERE started<?3)"
+
+
+def _workspace_ids(site):
+    wid = getattr(site, "workspace_id", "")
     manager = getattr(site, "manager", None)
-    if manager is not None and hasattr(manager, "all_sites"):
-        return manager.all_sites()
-    return [site] if _site_active(site) else []
+    return [wid] if wid or manager is None else ["", *manager.workspace_ids()]
+
+
+def _candidate(site, wid, stamp, *, boot=False, timeout=0):
+    if wid == getattr(site, "workspace_id", ""):
+        return site
+    folder = site.root / "workspaces" / wid
+    need(ident(wid) and not folder.parent.is_symlink() and not folder.is_symlink(), "工作空间不存在", 404)
+    # Reuse the team's non-creating, inode-checked handle. query_only avoids
+    # taking a writer lock while SQLite manages its own transient WAL files.
+    file = SQLiteFile(folder / "team.sqlite3", create=False)
+    with file.connect(timeout=timeout, isolation_level=None) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        args = (SECONDARY_READY_KEY, stamp) if boot else (SECONDARY_READY_KEY, stamp, stamp - RETENTION)
+        try:
+            if not db.execute(_BOOT if boot else _POLL, args).fetchone()[0]:
+                return None
+        except sqlite3.OperationalError as error:
+            # Older schemas may still need the ordinary Site migration.
+            if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR:
+                raise
+    # The probe grants no rights. Resolve and recheck membership, configuration
+    # and queued state inside the regular transaction before doing any work.
+    return site.manager.resolve(wid)
 
 
 def _ensure_secondary_baseline(site, db, stamp=None):
@@ -399,6 +443,16 @@ def manage(site, s, cmd, m):
     return {"agents": list_agents(db, u), "jobs": jobs, "runs": shared_agents.recent(db, u), "id": key}
 
 
+def _eligible_job(db, user, created):
+    try:
+        require_site_access(db, user, created=created)
+    except Problem as error:
+        if error.status not in (401, 409):
+            raise
+        return False
+    return True
+
+
 def fire(db, u, cmd, m):
     # Never let a public visitor, a guest or a different account spend the owner's credits.
     if not u.member:
@@ -441,7 +495,9 @@ def fire(db, u, cmd, m):
                 if pid in pids and "change" in events:
                     matches = True
         if matches:
-            enqueue(db, row["id"], now())
+            stamp = now()
+            if _eligible_job(db, u.id, stamp):
+                enqueue(db, row["id"], stamp)
 
 
 def recover_site(site, boot_stamp=None):
@@ -460,8 +516,9 @@ def recover_site(site, boot_stamp=None):
             (stamp,),
         )
         interrupted = db.execute(
-            "UPDATE jobs SET status='failed',done=?,info='上次运行被中断，未自动重试' WHERE status='running'",
-            (stamp,),
+            "UPDATE jobs SET status='failed',done=?,info='上次运行被中断，未自动重试' "
+            "WHERE status='running' AND COALESCE(created,0)<=?",
+            (stamp, stamp),
         ).rowcount
         paused_queued = db.execute(
             "UPDATE jobs SET status='paused',done=?,info=? WHERE status='queued' AND created<=?",
@@ -501,17 +558,33 @@ def recover_site(site, boot_stamp=None):
     }
 
 
+def _recover_workspace(site, wid, stamp, *, timeout):
+    target = _candidate(site, wid, stamp, boot=True, timeout=timeout)
+    if target is None:
+        return {"interrupted": 0, "pausedQueued": 0, "skippedSchedules": 0}
+    return recover_site(target, stamp)
+
+
 def recover(site, boot_stamp=None):
-    """Recover primary and all active secondary workspaces safely on queue startup."""
+    """Retain the startup boundary when a busy workspace needs a later retry."""
     stamp = now() if boot_stamp is None else boot_stamp
-    results = {}
-    for target in _iter_sites(site):
-        wid = getattr(target, "workspace_id", "")
+    results, pending = {}, {}
+    for wid in _workspace_ids(site):
         try:
-            results[wid] = recover_site(target, stamp)
+            results[wid] = _recover_workspace(site, wid, stamp, timeout=10)
         except (Problem, OSError, sqlite3.Error):
-            continue
+            pending[wid] = stamp
+    site._pending_recovery = pending
     return results
+
+
+def _retry_recovery(site, wid):
+    pending = getattr(site, "_pending_recovery", {})
+    if wid in pending:
+        with _poll_lock_for(site):
+            if wid in pending:
+                _recover_workspace(site, wid, pending[wid], timeout=0)
+                del pending[wid]
 
 
 def _poll_lock_for(site):
@@ -525,11 +598,10 @@ def _poll_lock_for(site):
     return lock
 
 
-def _poll_order(site, sites):
-    if len(sites) <= 1:
-        return sites
+def _poll_order(site, keys):
+    if len(keys) <= 1:
+        return keys
     lock = _poll_lock_for(site)
-    keys = [getattr(s, "workspace_id", "") for s in sites]
     with lock:
         cursor = getattr(site, "_poll_cursor", None)
         prev_keys = getattr(site, "_poll_keys", ())
@@ -547,7 +619,7 @@ def _poll_order(site, sites):
                         start = keys.index(cand)
                         break
         site._poll_keys = tuple(keys)
-    return sites[start:] + sites[:start]
+    return keys[start:] + keys[:start]
 
 
 def _advance_cursor(site, wid, keys):
@@ -592,7 +664,7 @@ def _pickup_one(site):
                     and isinstance(cfg.get("next"), int)
                     and cfg["next"] <= stamp
                 ):
-                    if cfg["next"] <= cfg.get("lastScheduled", 0):
+                    if cfg["next"] <= cfg.get("lastScheduled", 0) or not _eligible_job(db, r["user"], cfg["next"]):
                         if cfg.get("timeZone") and cfg["interval"] in (1440, 10080):
                             cfg.setdefault("scheduleAnchor", cfg["next"])
                         cfg["next"] = next_schedule(cfg, stamp)
@@ -609,7 +681,7 @@ def _pickup_one(site):
             except (Problem, KeyError, TypeError, ValueError):
                 continue
         for row in db.execute(
-            """SELECT j.id,j.agent,a.user,a.updated FROM jobs j
+            """SELECT j.id,j.agent,j.created,a.user,a.updated FROM jobs j
                JOIN agents a ON a.id=j.agent
                JOIN users u ON u.id=a.user
                WHERE j.status='queued' AND u.disabled=0 AND u.kind IN ('owner','admin','member')
@@ -619,6 +691,12 @@ def _pickup_one(site):
             if not entry:
                 continue
             _, cfg = entry
+            if not _eligible_job(db, row["user"], row["created"] or 0):
+                db.execute(
+                    "UPDATE jobs SET status='failed',done=?,info='账号状态已变化，任务已停止' WHERE id=?",
+                    (stamp, row["id"]),
+                )
+                continue
             if not cfg.get("enabled") or cfg.get("needsReview") or cfg.get("trigger") == "manual":
                 db.execute(
                     "UPDATE jobs SET status='failed',done=?,info='任务已暂停，未自动执行' WHERE id=?",
@@ -634,22 +712,23 @@ def _pickup_one(site):
 
 def pickup(site):
     if getattr(site, "workspace_id", "") or getattr(site, "manager", None) is None:
+        _retry_recovery(site, getattr(site, "workspace_id", ""))
         return _pickup_one(site)
-    sites = _iter_sites(site)
-    if not sites:
-        return None
-    keys = [getattr(s, "workspace_id", "") for s in sites]
-    ordered = _poll_order(site, sites)
-    for target in ordered:
-        target_wid = getattr(target, "workspace_id", "")
+    keys = _workspace_ids(site)
+    ordered = _poll_order(site, keys)
+    for wid in ordered:
         try:
+            _retry_recovery(site, wid)
+            target = _candidate(site, wid, now())
+            if target is None:
+                continue
             job = _pickup_one(target)
         except (Problem, OSError, sqlite3.Error):
             continue
         if job:
-            _advance_cursor(site, target_wid, keys)
+            _advance_cursor(site, wid, keys)
             return job
-    _advance_cursor(site, getattr(ordered[-1], "workspace_id", ""), keys)
+    _advance_cursor(site, ordered[-1], keys)
     return None
 
 
@@ -682,11 +761,14 @@ async def work(site, job):
             if not _site_active(target):
                 return
             with target.db() as db:
-                if not db.execute(
-                    "SELECT 1 FROM jobs WHERE id=? AND agent=? AND status='running'",
+                pending = db.execute(
+                    "SELECT created FROM jobs WHERE id=? AND agent=? AND status='running'",
                     (job["id"], job["agent"]),
-                ).fetchone():
+                ).fetchone()
+                if not pending:
                     return
+                created = pending[0] or 0
+                require_site_access(db, job["user"], created=created)
                 u = account(db, job["user"])
                 need(u.member)
                 row, cfg = available(db, u, job["agent"])
@@ -718,6 +800,7 @@ async def work(site, job):
         if not _site_active(target):
             return
         with target.db(True) as db:
+            require_site_access(db, job["user"], created=created)
             u = account(db, job["user"])
             need(u.member)
             latest, check = available(db, u, row["id"])

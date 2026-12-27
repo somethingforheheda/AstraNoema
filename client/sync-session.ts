@@ -72,9 +72,9 @@ export class SyncSession {
     }
   }
 
-  private expire(message: string, clear: boolean) {
+  private expire(message: string, clear: boolean, next: 'retry' | 'primary' | 'reset' = 'retry') {
     this.end()
-    expire(message, clear)
+    expire(message, clear, next)
   }
 
   // Account-backed reads normally expire in net.receive. Anonymous shares
@@ -92,7 +92,7 @@ export class SyncSession {
     if (!this.live) return false
     if (info?.user && (info.user.id !== next.user.id || info.public !== next.public ||
         info.workspace?.id !== next.workspace?.id)) {
-      this.expire('当前账号或工作区已切换', false)
+      this.expire('当前账号或工作区已切换', false, 'reset')
       return false
     }
     return true
@@ -171,6 +171,27 @@ function withoutText(page: Page) {
   return { ...page, title: '', updated: 0, blocks: page.blocks.map(block => ({ ...block, html: '' })) }
 }
 
+// The server already filters mentions on read. A queued local edit can still
+// contain a rendered label from before another page was revoked. Only remove
+// that reference from the retry, leaving the rest of the edited block intact.
+function stripRevokedMentions(page: Page, origin: Page, base: Notebook, head: FullSnapshot): Page {
+  const blocks = page.blocks.map((block, index) => {
+    if (!block.html || block.html === origin.blocks[index]?.html || !/#\/|data-ref=/i.test(block.html)) return block
+    const editable = document.createElement('template')
+    editable.innerHTML = block.html
+    let changed = false
+    for (const node of editable.content.querySelectorAll('[data-ref], a[href^="#/"]')) {
+      const ref = node.getAttribute('data-ref') || node.getAttribute('href')?.slice(2).split('?')[0]
+      if (!ref || !Object.hasOwn(base.pages, ref)) continue
+      if (head.doc.pages[ref] && head.roles[ref] > 0) continue
+      node.remove()
+      changed = true
+    }
+    return changed ? { ...block, html: editable.innerHTML } : block
+  })
+  return { ...page, blocks }
+}
+
 export function collectCarryablePersonalPages(
   was: Notebook, base: Notebook, head: FullSnapshot, versions: Version, access: number, guest: boolean,
 ) {
@@ -178,9 +199,10 @@ export function collectCarryablePersonalPages(
   if (head.access === access || guest) return carry
   for (const id of Object.keys(was.pages)) {
     const page = was.pages[id], origin = base.pages[id]
-    if (!head.owners[id] || head.versions.pages[id] !== versions.pages[id] || !origin ||
+    if (!head.owners[id] || (head.roles[id] ?? 0) < 4 || page.locked || page.trash ||
+        head.versions.pages[id] !== versions.pages[id] || !origin ||
         page.db || page.database || same(page, origin) || !same(head.doc.pages[id], origin)) continue
-    if (same(withoutText(page), withoutText(origin))) carry[id] = page
+    if (same(withoutText(page), withoutText(origin))) carry[id] = stripRevokedMentions(page, origin, base, head)
   }
   return carry
 }

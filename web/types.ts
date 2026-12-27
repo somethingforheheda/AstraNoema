@@ -614,7 +614,7 @@ export interface EditorState {
   render: (...args: unknown[]) => unknown
   navigate: (...args: unknown[]) => unknown
   openRow: (...args: unknown[]) => unknown
-  newPage: (...args: unknown[]) => unknown
+  newPage: (parent?: Page | null, database?: boolean, kind?: string, title?: string) => Page | undefined
   search: (...args: unknown[]) => unknown
   emoji: (...args: unknown[]) => unknown
   media: (...args: unknown[]) => unknown

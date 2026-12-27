@@ -6,6 +6,7 @@ use crate::{
     projection::can_download,
     scope::Scope,
     site::*,
+    storage_quota,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -450,7 +451,14 @@ fn parts(site: &Site, u: &Actor) -> Result<PathBuf> {
     mkdir(&home)?;
     Ok(home)
 }
-pub fn single(site: &Site, u: &Actor, bytes: &[u8], mime: &str) -> Result<String> {
+pub fn single(primary: &Site, site: &Site, u: &Actor, bytes: &[u8], mime: &str) -> Result<String> {
+    storage_quota::locked(primary, site, |quota| {
+        quota.single(bytes)?;
+        write_single(site, u, bytes, mime)
+    })
+}
+
+fn write_single(site: &Site, u: &Actor, bytes: &[u8], mime: &str) -> Result<String> {
     let dir = parts(site, u)?;
     ensure_space(&dir, bytes.len() as u64)?;
     let id = digest(bytes);
@@ -463,7 +471,23 @@ pub fn single(site: &Site, u: &Actor, bytes: &[u8], mime: &str) -> Result<String
     let res = (|| {
         f.write_all(bytes)?;
         f.sync_all()?;
-        publish(site, &path, &id, bytes.len() as u64, mime, None)
+        // MCP accepts up to two browser chunks. Reuse its receipt from the
+        // browser only after checking the original upload grant below.
+        let fingerprint = (bytes.len() > PART).then(|| {
+            let mut tree = Sha256::new();
+            for piece in bytes.chunks(PART) {
+                tree.update(Sha256::digest(piece));
+            }
+            hex::encode(tree.finalize())
+        });
+        publish(
+            site,
+            &path,
+            &id,
+            bytes.len() as u64,
+            mime,
+            fingerprint.as_deref(),
+        )
     })();
     let _ = fs::remove_file(path);
     res?;
@@ -471,14 +495,25 @@ pub fn single(site: &Site, u: &Actor, bytes: &[u8], mime: &str) -> Result<String
 }
 fn partial_info(s: &Scope, fp: &str, path: &Path) -> Result<J> {
     ensure(!path.is_symlink(), 400, "上传目录无效")?;
-    if let Some(r)=one(&index(s.site)?,"SELECT a.id,a.size FROM completed c JOIN assets a ON c.asset_id=a.id WHERE c.fingerprint=?",[fp])?{
- let id=r["id"].s();
- if let Some(stamp)=maybe::<i64>(s.db,"SELECT stamp FROM media WHERE user=? AND asset=?",params![s.u.id,id])?{
- if stamp>now()-DAY||!s.u.public()&&can_download(s,id)?{
- entry(s.site,id)?;return Ok(json!({"id":id,"offset":r["size"]}))
- }
- }
- }
+    if let Some(r) = one(
+        &index(s.site)?,
+        "SELECT a.id,a.size FROM completed c JOIN assets a ON c.asset_id=a.id WHERE c.fingerprint=?",
+        [fp],
+    )? {
+        let id = r["id"].s();
+        if let Some(stamp) = maybe::<i64>(s.db, "SELECT stamp FROM media WHERE user=? AND asset=?", params![s.u.id,id])? {
+            let allowed = if s.u.sid.starts_with("api:") {
+                let policy = crate::grants::personal(s, false)?;
+                crate::tool_scope::View::new(s, &policy)?.asset(&policy, id)?
+            } else {
+                stamp > now() - DAY || !s.u.public() && can_download(s,id)?
+            };
+            if allowed {
+                entry(s.site,id)?;
+                return Ok(json!({"id":id,"offset":r["size"]}));
+            }
+        }
+    }
     Ok(json!({"offset":if path.is_file(){path.metadata()?.len()}else{0}}))
 }
 pub fn preflight(s: &Scope) -> Result<()> {
@@ -499,14 +534,33 @@ pub struct Request<'a> {
     pub actor: &'a Actor,
 }
 impl Request<'_> {
+    fn checked<'a>(&'a self, db: &'a Db) -> Result<Scope<'a>> {
+        let u = who(self.cfg, self.reg, self.r, self.h, db)?;
+        need(u.id == self.actor.id && u.share == self.actor.share)?;
+        let s = Scope::new(self.site, db, u)?;
+        preflight(&s)?;
+        Ok(s)
+    }
+
+    pub fn cancel(&self, fp: &str) -> Result<J> {
+        need(hex64(fp))?;
+        storage_quota::locked(&self.reg.primary, self.site, |quota| {
+            tx(&mut *self.site.db()?, false, |db| {
+                self.checked(db)?;
+                let dir = parts(self.site, self.actor)?;
+                quota.cancel(&dir.join(format!("{fp}.part")))
+            })
+        })
+    }
+
     pub fn transfer(&self, fp: Option<&str>, data: Option<&[u8]>) -> Result<J> {
         let Self {
             cfg,
             reg,
             site,
-            r,
             h,
             actor,
+            ..
         } = *self;
         let mut db = site.db()?;
         let dir = parts(site, actor)?;
@@ -516,11 +570,7 @@ impl Request<'_> {
         }
         let Some(bytes) = data else {
             return tx(&mut db, false, |db| {
-                let u = who(cfg, reg, r, h, db)?;
-                need(u.id == actor.id)?;
-                let s = Scope::new(site, db, u)?;
-                preflight(&s)?;
-                partial_info(&s, fp.ok_or_else(invalid)?, &path)
+                partial_info(&self.checked(db)?, fp.ok_or_else(invalid)?, &path)
             });
         };
         let size = bytes.len() as u64;
@@ -557,12 +607,9 @@ impl Request<'_> {
             "文件大小超过部署设定",
         )?;
         ensure(size > 0 && size <= PART as u64, 413, "请使用分片上传")?;
-        let initial = tx(&mut db, actor.public(), |db| {
-            let u = who(cfg, reg, r, h, db)?;
-            need(u.id == actor.id && u.share == actor.share)?;
-            let s = Scope::new(site, db, u)?;
-            preflight(&s)?;
-            if actor.public() {
+        if actor.public() {
+            tx(&mut db, true, |db| {
+                self.checked(db)?;
                 ensure(total <= 128 * MB, 413, "匿名上传单文件最多 128 MB")?;
                 let stamp = now();
                 db.execute("DELETE FROM public_usage WHERE stamp<=?", [stamp - DAY])?;
@@ -580,36 +627,30 @@ impl Request<'_> {
                     "INSERT INTO public_usage VALUES(?,?,?)",
                     params![actor.share, size, stamp],
                 )?;
-            }
-            if let Some(k) = fp {
-                partial_info(&s, k, &path)
-            } else {
-                Ok(J::Null)
-            }
-        })?;
+                Ok(())
+            })?;
+        }
         let mime = hdr(h, "content-type").split(';').next().unwrap_or("");
-        let response = if let Some(fp) = fp {
+        let response = storage_quota::locked(&reg.primary, site, |quota| {
+            let initial = tx(&mut db, false, |db| {
+                let s = self.checked(db)?;
+                if let Some(k) = fp {
+                    partial_info(&s, k, &path)
+                } else {
+                    Ok(J::Null)
+                }
+            })?;
+            let Some(fp) = fp else {
+                quota.single(bytes)?;
+                return Ok(json!({"id":write_single(site,actor,bytes,mime)?}));
+            };
             if initial["id"].yes() {
-                initial
-            } else {
+                return Ok(initial);
+            }
+            quota.partial(&path, total, bytes, || {
                 let mut offset = initial["offset"].as_u64().ok_or_else(invalid)?;
                 if path.exists() && path.metadata()?.nlink() > 1 && offset != total {
                     return Err(invalid());
-                }
-                if start == 0 {
-                    for item in fs::read_dir(&dir)?.flatten() {
-                        let p = item.path();
-                        if p != path
-                            && p.extension().is_some_and(|s| s == "part")
-                            && !p.is_symlink()
-                            && p.metadata()?
-                                .modified()?
-                                .elapsed()
-                                .is_ok_and(|d| d.as_secs() > 7 * 86400)
-                        {
-                            let _ = fs::remove_file(p);
-                        }
-                    }
                 }
                 if start < offset && offset < start + size {
                     OpenOptions::new().write(true).open(&path)?.set_len(start)?;
@@ -637,16 +678,14 @@ impl Request<'_> {
                 }
                 publish(site, &path, &id, total, mime, Some(fp))?;
                 fs::remove_file(&path)?;
-                json!({"id":id,"offset":total})
-            }
-        } else {
-            json!({"id":single(site,actor,bytes,mime)?})
-        };
+                Ok(json!({"id":id,"offset":total}))
+            })
+        })?;
+        if !response["id"].yes() {
+            return Ok(response);
+        }
         tx(&mut db, true, |db| {
-            let u = who(cfg, reg, r, h, db)?;
-            need(u.id == actor.id && u.share == actor.share)?;
-            let s = Scope::new(site, db, u)?;
-            preflight(&s)?;
+            let s = self.checked(db)?;
             let id = response["id"].s();
             if actor.sid.starts_with("api:") {
                 let p = crate::grants::personal(&s, false)?;

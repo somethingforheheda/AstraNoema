@@ -88,6 +88,38 @@ export function done(tx: IDBTransaction): Promise<boolean> {
   })
 }
 
+export function clearTabSessionState() {
+  try {
+    if (typeof sessionStorage === 'undefined' || typeof sessionStorage.key !== 'function') return
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i)
+      if (key && (key.startsWith('play:') || key.startsWith('bl-edit:') || key.startsWith('boundless:filters:1:')))
+        sessionStorage.removeItem(key)
+    }
+  } catch { /* sessionStorage is optional */ }
+}
+
+function clearAccountLocalStorage(token: string, user: string) {
+  try {
+    if (stamp() !== token || typeof localStorage === 'undefined' || typeof localStorage.key !== 'function') return
+    const ownView = user ? 'boundless-view-' + user : ''
+    const ownChildSuffix = user ? '-' + user : ''
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      if (stamp() !== token) return
+      const key = localStorage.key(i)
+      if (!key) continue
+      if (
+        key.startsWith(workspacePrefix) ||
+        key.startsWith('bn-media-pref:') ||
+        key === 'bn-media-cleared' ||
+        (key.startsWith('boundless-view-') && (!user || (key !== ownView && !key.endsWith(ownChildSuffix))))
+      ) {
+        localStorage.removeItem(key)
+      }
+    }
+  } catch { /* localStorage is optional */ }
+}
+
 // An origin may contain several workspaces. Rotate the fence synchronously,
 // even if IndexedDB is busy or currently unavailable. Older timers and
 // read/write transactions check this fence before touching any records.
@@ -98,6 +130,8 @@ async function rotate(user = ''): Promise<string> {
   } catch {
     generation = ''
   }
+  clearTabSessionState()
+  clearAccountLocalStorage(token, user)
   try {
     await clearMediaOnSignOut(() => stamp() === token)
     const db = await openDb()
@@ -113,6 +147,7 @@ async function rotate(user = ''): Promise<string> {
 }
 
 export function clearTeamCache(): Promise<void> {
+  clearTabSessionState()
   if (stopped) return cleanup ?? Promise.resolve()
   stopped = true
   const previous = generation || initial
@@ -198,11 +233,15 @@ export function stopLocalCache() {
 function stopWorkspace(scope: string) {
   stopLocalCache()
   try {
+    if (typeof sessionStorage === 'undefined' || typeof sessionStorage.key !== 'function') return
     sessionStorage.removeItem('bl-edit:' + scope)
-    const prefix = 'play:' + childViewKey(scope) + ':'
+    const playPrefix = 'play:' + childViewKey(scope) + ':'
+    const [id, actor] = scope.slice((location.origin + '|/w/').length).split('|')
+    const filterPrefix = id && actor ? 'boundless:filters:1:' + JSON.stringify(['/w/' + id, actor]).slice(0, -1) + ',' : ''
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i)
-      if (key?.startsWith(prefix)) sessionStorage.removeItem(key)
+      if (key && (key.startsWith(playPrefix) || (filterPrefix && key.startsWith(filterPrefix))))
+        sessionStorage.removeItem(key)
     }
   } catch { /* optional, tab-local playback and journal state */ }
 }

@@ -1,5 +1,6 @@
 import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types.js'
 import type {DirectoryFileLike} from './archive.js'
+import {cancelUpload} from './storage.js'
 import {S,title,change,replaceWorkspace,exportAll,flush,pageURL} from './state.js'
 import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
@@ -653,7 +654,7 @@ async function transferTask<T>(caption: string,run: TransferTaskRunner<T>): Prom
   const count=span('meta','') as HTMLSpanElement,current=span('truncate grow','') as HTMLSpanElement
   let active=true
   const abort=(): void=>{if(active)controller.abort()}
-  const cancel=btn(null,L('取消','Cancel'),()=>{abort();cancel.disabled=true},'btn border') as HTMLButtonElement
+  const cancel=btn(null,L('取消','Cancel'),()=>{if(active)cancelUpload(controller);cancel.disabled=true},'btn border') as HTMLButtonElement
   const dlg=modal([div('modal-head',h('h2','',caption)),div('modal-body stack',div('row',current,count),progress),
     div('modal-foot',cancel)],{width:440,title:caption,strict:true,cls:'strict',focus:false,close:abort}) as HTMLElement
   const update: TransferProgressCallback=(i,total,name,ratio=0)=>{

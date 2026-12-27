@@ -1,6 +1,5 @@
 """Scoped file grants and resumable uploads. Blobs use the existing content store."""
 
-import io
 import re
 import threading
 
@@ -10,6 +9,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from server import MAX_FILE, PART, Store
 
+from . import storage_quota
 from .access import Scope
 from .core import digest, need, now
 from .workspace import can_download
@@ -41,6 +41,13 @@ def uploader(site, user, connection=None):
             ).fetchone()
             if not recent:
                 return False
+            if connection:
+                from dataclasses import replace
+                from .connections import pat_policy
+                from .tool_policy import Projection, asset_allowed
+
+                actor = replace(account(db, user), sid=connection)
+                return asset_allowed(Projection(Scope(db, actor), pat_policy(db, actor)), asset)
             if recent[0] > now() - 86400000:
                 return True
             actor = account(db, user)
@@ -249,18 +256,20 @@ def download(site, s, key, request):
     )
 
 
+def _checked(db, request, actor, who):
+    user = who(db, request)
+    need(user.id == actor.id and user.share == actor.share and Scope(db, user).can_upload())
+    if user.sid.startswith("api:"):
+        from .connections import pat_policy
+
+        need(user.sid.startswith("api:1:") and "upload" in pat_policy(db, user)["rights"])
+    return user
+
+
 def reserve_upload(site, request, actor, who, size):
-    # Charge the bytes actually received, including partial and failed uploads.
-    # Serialize the small reservation, not the stream or disk sync.
-    with site.db(actor.public) as db:
-        user = who(db, request)
-        need(
-            user.id == actor.id
-            and user.share == actor.share
-            and Scope(db, user).can_upload()
-        )
-        if not actor.public:
-            return
+    # Charge anonymous network traffic independently of storage and deduplication.
+    with site.db(True) as db:
+        user = _checked(db, request, actor, who)
         stamp = now()
         db.execute("DELETE FROM public_usage WHERE stamp<=?", (stamp - 86400000,))
         used = db.execute(
@@ -279,10 +288,19 @@ async def upload(request, site, actor, who, part):
     store = uploader(
         site, actor.id, actor.sid if actor.sid.startswith("api:") else None
     )
+
+    def validate():
+        # A session or grant can expire while waiting for the owner lock.
+        with site.db() as db:
+            _checked(db, request, actor, who)
+
     if part:
         need(re.fullmatch("[a-f0-9]{64}", part))
-        if request.method == "GET":
+        if request.method in ("GET", "HEAD"):
             return JSONResponse(await run_in_threadpool(store.partial_info, part))
+        if request.method == "DELETE":
+            async with site.uploads:
+                return JSONResponse(await run_in_threadpool(storage_quota.cancel, site, store, part, validate))
         m = re.fullmatch(
             r"bytes (\d+)-(\d+)/(\d+)", request.headers.get("Content-Range", "")
         )
@@ -317,22 +335,17 @@ async def upload(request, site, actor, who, part):
         data.extend(chunk)
     need(len(data) == size, "数据不完整", 400)
     async with site.uploads:
-        await run_in_threadpool(reserve_upload, site, request, actor, who, size)
+        if actor.public:
+            await run_in_threadpool(reserve_upload, site, request, actor, who, size)
         if part:
             result = await run_in_threadpool(
-                store.partial, part, start, total, data, mime
+                storage_quota.partial, site, store, part, start, total, data, mime, validate
             )
         else:
-            store.parts.mkdir(parents=True, exist_ok=True)
-            result = {
-                "id": await run_in_threadpool(
-                    store.add_asset, io.BytesIO(data), size, mime
-                )
-            }
+            result = {"id": await run_in_threadpool(storage_quota.single, site, store, data, mime, validate)}
         if asset := result.get("id"):
             with site.db(True) as db:
-                user = who(db, request)
-                need(user.id == actor.id and Scope(db, user).can_upload())
+                user = _checked(db, request, actor, who)
                 if user.sid.startswith("api:"):
                     from .connections import pat_policy
                     from .tool_policy import note_upload

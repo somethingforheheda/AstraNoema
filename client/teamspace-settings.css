@@ -1,0 +1,56 @@
+.bl-space-card, .bl-space-policy-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.bl-space-card strong { font-size: 14px; font-weight: 600; color: var(--fg) }
+.bl-space-facts, .bl-space-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px;
+}
+.bl-space-facts .bl-badge {
+  white-space: normal;
+  max-width: 100%;
+  font-size: 12.5px;
+  padding: 3px 7px;
+  color: var(--text);
+}
+.bl-space-policy-note {
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--hover);
+}
+.bl-space-policy-note strong { font-weight: 600 }
+.bl-space-fields, .bl-space-add-row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+.bl-space-fields:where(:has(> .bl-badge)) { grid-template-columns: auto minmax(0, 1fr) }
+.bl-space-fields > .bl-badge { justify-self: start }
+.bl-space-add-row { grid-template-columns: minmax(0, 1fr) minmax(100px, max-content) auto }
+.bl-space-fields .picker.input, .bl-space-add-row .picker.input { width: 100%; min-width: 0 }
+.bl-space-editor .bl-row .bl-grow { min-width: 0 }
+.bl-space-editor .bl-row[data-member-id] > .bl-select.picker { max-width: 100%; flex: none }
+.bl-space-editor .btn { max-width: 100%; min-height: 34px }
+.bl-space-editor .bl-section { font-size: 14px }
+.bl-space-editor .bl-stack:empty { display: none }
+@media (max-width: 520px) {
+  .bl-space-fields { grid-template-columns: minmax(0, 1fr); gap: 2px }
+  .bl-space-add-row { grid-template-columns: minmax(0, 1fr) auto }
+  .bl-space-add-row > .picker:first-child { grid-column: 1 / -1 }
+  .bl-space-card .btn, .bl-space-editor .btn { min-height: 38px }
+  .bl-space-editor .bl-row[data-member-id] > .bl-grow { flex-basis: 125px }
+}

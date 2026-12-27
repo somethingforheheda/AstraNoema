@@ -147,6 +147,9 @@
 .bl-space {
   --side-indent: 20px;
 }
+.bl-space.drop-over {
+  border-radius: 6px;
+}
 .bl-side-utility {
   margin-top: 14px;
 }

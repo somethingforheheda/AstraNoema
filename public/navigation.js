@@ -72,7 +72,9 @@ function newNote(parent = null, database = false, kind = "", initialTitle = "") 
       p.blocks = [block("h2", L("\u4ECA\u5929\u7684\u91CD\u70B9", "Focus")), block("todo"), block("h2", L("\u968F\u60F3", "Thoughts")), block(), block("h2", L("\u4ECA\u5929\u7684\u6536\u83B7", "Reflections")), block()];
     }
   }, false, parent, "", database ? "workspace" : { create: p.id });
-  if (S.doc.pages[p.id] === p) S.navigate(p, { focus: true });
+  if (S.doc.pages[p.id] !== p) return;
+  S.navigate(p, { focus: true });
+  return p;
 }
 function protectTables(host, table = null) {
   const doc = S.doc;

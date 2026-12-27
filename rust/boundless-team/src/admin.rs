@@ -57,11 +57,26 @@ pub fn groups(s: &Scope) -> Result<J> {
     }
     Ok(J::Array(items))
 }
-pub fn members(s: &Scope) -> Result<J> {
+// A federated session is stored at the site root. A workspace-local login
+// may only list and revoke its own workspace sessions.
+fn federated_store(reg: &Registry, s: &Scope) -> Result<Option<crate::site::Lease>> {
+    if s.site.id.is_empty() {
+        return Ok(None);
+    }
+    let db = reg.primary.db()?;
+    Ok(found(
+        &db,
+        "SELECT 1 FROM sessions WHERE user=? AND sid=? AND expires>? AND share=''",
+        params![s.u.id, s.u.sid, now()],
+    )?
+    .then_some(db))
+}
+pub fn members(reg: &Registry, s: &Scope) -> Result<J> {
     let u = &s.u;
     let db = s.db;
+    let primary = federated_store(reg, s)?;
     let mut sessions = all(
-        db,
+        primary.as_deref().unwrap_or(db),
         "SELECT sid AS id,agent,issued FROM sessions WHERE user=? AND expires>?",
         params![u.id, now()],
     )?;
@@ -220,11 +235,35 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 _ => {
                     let role = if cmd == "membership" {
                         need(manage_space(db, u, id)? && account(db, target)?.member())?;
+                        if let Some(expected) = m.get("expectedRole") {
+                            let current = maybe::<i64>(
+                                db,
+                                "SELECT role FROM membership WHERE space=? AND user=?",
+                                params![id, target],
+                            )?
+                            .unwrap_or(0);
+                            ensure(
+                                current == level(expected, FULL)?,
+                                409,
+                                "成员权限已变化，请刷新后重试",
+                            )?;
+                        }
                         level(&m["role"], EDIT)?
                     } else {
                         target = &u.id;
                         if cmd == "join-space" {
                             need(sp["visibility"] == "open")?;
+                            // Another administrator may already have assigned a deliberate
+                            // role while this join request was in flight.
+                            if sp["owner"] != target
+                                && found(
+                                    db,
+                                    "SELECT 1 FROM membership WHERE space=? AND user=?",
+                                    params![id, target],
+                                )?
+                            {
+                                return Ok(json!({}));
+                            }
                             sp["default_role"].n()
                         } else {
                             0
@@ -256,7 +295,8 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
             )?;
         }
         "revoke-session" => {
-            db.execute(
+            let primary = federated_store(reg, s)?;
+            primary.as_deref().unwrap_or(db).execute(
                 "DELETE FROM sessions WHERE user=? AND sid=?",
                 params![u.id, id],
             )?;
