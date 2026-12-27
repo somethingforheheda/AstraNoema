@@ -174,12 +174,13 @@ jobs:
       - name: Build the native Team server and frontend for browser checks
         run: |
           npm run build:team
-          cargo build --locked --manifest-path rust/Cargo.toml -p boundless-team \
-            --profile "${{ github.event_name == 'workflow_dispatch' && 'release' || 'dev' }}"
+          # The development build can time out during fixture setup on a
+          # shared runner. Keep production behavior and the same UI timeouts.
+          cargo build --release --locked --manifest-path rust/Cargo.toml -p boundless-team
           echo "PYTHON=$PWD/.local/ci/bin/python" >> "$GITHUB_ENV"
       - name: Run frontend behavior and persistence checks in Chromium
         env:
-          BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/${{ github.event_name == 'workflow_dispatch' && 'release' || 'debug' }}/boundless-team
+          BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/release/boundless-team
         run: |
           test -x "$BOUNDLESS_TEAM_BIN"
           test -x "$PYTHON"
