@@ -1,6 +1,20 @@
 // Preview only mounted cells. Drop is a single edit of the current view's column order.
 import {animateUI,moving} from './motion.js'
 
+import {moveTo} from './model.js'
+
+/** Move one column in the view, keeping hidden columns and appending any
+ * fields created since this view last saved its order. Invalid drops do not write. */
+export function columnOrderForMove(columns:readonly {id:string}[],previous:readonly string[]|undefined,
+  id:string,target:string,after:boolean):string[]|null {
+  const valid=new Set(columns.map(c=>c.id))
+  if(id===target||!valid.has(id)||!valid.has(target))return null
+  const order=Array.from(new Set([...(previous||[]).filter(key=>valid.has(key)),...valid]))
+  const before=order.indexOf(id)
+  moveTo(order,id,target,after)
+  return order[before]===id?null:order
+}
+
 type Grid = {
   head: HTMLElement, grid: HTMLElement, vscroll: HTMLElement,
   metrics: {lefts:number[],widths:number[],gutterWidth:number,frozenWidth:number,frozenCount:number}
@@ -41,16 +55,19 @@ export function columnPreview(m:Grid['metrics'],from:number,scroll:number,wanted
 function positions(grid:HTMLElement) {
   const left=new Map<string,number>()
   for(const el of grid.querySelectorAll<HTMLElement>('.head-cell[data-col]'))
-    left.set(el.dataset.col,el.getBoundingClientRect().left)
+    left.set(el.dataset.col!,el.getBoundingClientRect().left)
   return left
 }
 
-function settle(grid:HTMLElement,previous:Map<string,number>){
+function settle(grid:HTMLElement|undefined,previous:Map<string,number>){
   if(!grid?.isConnected||!previous)return
   const next=positions(grid)
   for(const el of grid.querySelectorAll<HTMLElement>('.db-vcell[data-col]')){
-    const id=el.dataset.col
-    const dx=previous.get(id)-next.get(id)
+    const id=el.dataset.col!
+    const from=previous.get(id),to=next.get(id)
+    // A horizontal scroll can mount a different set of tracks before drop.
+    if(from===undefined||to===undefined)continue
+    const dx=from-to
     if(Math.abs(dx)>.5)animateUI(el,[{translate:dx+'px'},{translate:'0px'}],165)
   }
 }

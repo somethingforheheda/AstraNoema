@@ -350,7 +350,9 @@ def project(s, kind, data):
 
 
 def visible_home(s, info):
-    home = info.get("home")
+    # A shared database's records can precede its host in storage order.
+    # The link names the landing page. Normal role and visibility checks apply.
+    home = s.link["pid"] if s.u.public else info.get("home")
     if not s.role(home) or s.hidden(home):
         return next((k for k in s.pages if s.role(k) and not s.hidden(k)), None)
     return home
@@ -383,7 +385,7 @@ def opening(s, target):
                 full=bool(page.get("full")), lines=lines)
 
 
-def snapshot(s, since=0, access=0):
+def snapshot(s, since=0, access=0, *, sidebar_version=None):
     """The only browser sync interface. Never serve the legacy whole-workspace endpoints here."""
     db, u = s.db, s.u
     rev = current(db)
@@ -416,8 +418,12 @@ def snapshot(s, since=0, access=0):
                 data[kind][key] = project(s, kind, load(rows[key]["data"]))
                 revisions[kind][key] = rows[key]["rev"]
     out = dict(doc=data, rev=rev, access=s.access, full=full, versions=revisions)
+    # Sidebar edits are private preferences: they do not bump the document
+    # revision. A warm start can miss them if another tab saved the layout.
+    layout = info.get("sidebar")
+    if not u.public and (full or (type(sidebar_version) is int and sidebar_version != (layout or {}).get("version", 0))):
+        out["sidebar"] = visible_layout(s, layout)
     if full and not u.public:
-        out["sidebar"] = visible_layout(s, info.get("sidebar"))
         out["outgoing"] = {pid: True for pid in s.outgoing if pid in data["pages"]}
         out["published"] = {pid: expiry for pid, expiry in s.published.items() if pid in data["pages"]}
     if data["pages"] or data["dbs"] or full:

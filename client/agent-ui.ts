@@ -49,7 +49,7 @@ export function face(key = 'dawn', size = 34) {
       class: 'bl-agent-portrait',
       src,
       alt: '',
-      draggable: 'false',
+      draggable: false,
     }),
   )
 }

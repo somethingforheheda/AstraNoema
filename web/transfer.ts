@@ -1,7 +1,7 @@
 import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types.js'
-import type {ArchiveSource,DirectoryFileLike,ZipEntry} from './archive.js'
+import type {DirectoryFileLike} from './archive.js'
 import {S,title,change,replaceWorkspace,exportAll,flush,pageURL} from './state.js'
-import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,has,validateDoc,escapeText,markdownFence} from './model.js'
+import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
 import {uniqueName,typeName} from './properties.js'
@@ -11,18 +11,22 @@ import type {ClassifiedTransferError} from './backup.js'
 import type {TransferBlock} from './transfer-checks.js'
 import {isRecord,isBlob,stopAborted,collectAssetKeys,TransferError} from './backup.js'
 import {DEFAULT_TEXT_MAX,validateBackupPlan,classifyTransferError,preflightArchiveSources,sanitizeImportedDoc,isAssetKey,createValidatedUploadStore,readExportAsset,validateImportFile,readUtf8Text} from './transfer-checks.js'
-export interface MigrationPlan { doc: NotebookDoc; root: Page; media: { src: ArchiveSource; media: MediaRef }[]; unresolved: number; mediaBytes: number; rows: number; tables: number; notes: number }
+export type {MigrationPlan} from './migration.js'
 export interface ExportContext { db: Database; p?: Page; b?: TransferBlock; v: View; cols: Column[]; rows: Page[]; search?: string }
 export interface MarkdownOptions { doc?: NotebookDoc; archive?: boolean; relativePage?: (ref: Page) => string; media?: (m: MediaRef) => string; database?: (db: Database) => string }
 type TransferPage = Omit<Page, 'db'> & { db?: string | null }
 interface CSVMergeContext { p: Page; b: TransferBlock; db: Database }
+type TransferProgressCallback = (i: number, total: number, name: string, ratio?: number) => void
+type TransferTaskRunner<T> = (signal: AbortSignal, update: TransferProgressCallback) => Promise<T>
+interface CSVFieldDraft { name: string; type: string; target: string }
+type ExportFormatKey = 'md' | 'html' | 'zip' | 'ink'
 const pathPrefix=(): string=>{const v=(globalThis as {boundlessPath?: unknown}).boundlessPath;return typeof v==='string'?v:''}
 function reportTransferError(err: unknown): ClassifiedTransferError{
   const info=classifyTransferError(err)
   if(!info.abort)fail(Error(info.message))
   return info
 }
-const warningNotes=(warnings: string[]): unknown[]=>warnings.length?[...warnings.slice(0,4).map(m=>note('⚠ '+m)),...(warnings.length>4?[note(L('另有 '+(warnings.length-4)+' 项降级提示。',(warnings.length-4)+' more warnings.'))]:[])]:[]
+const warningNotes=(warnings: string[]): HTMLElement[]=>warnings.length?[...warnings.slice(0,4).map(m=>note('⚠ '+m) as HTMLElement),...(warnings.length>4?[note(L('另有 '+(warnings.length-4)+' 项降级提示。',(warnings.length-4)+' more warnings.')) as HTMLElement]:[])]:[]
 
 export function safeFilename(name: unknown, fallback = 'Untitled'): string {
   const safeFb=String(fallback||'Untitled').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g,' ').replace(/\s+/g,' ').replace(/^[.\s]+|[.\s]+$/g,'')||'Untitled'
@@ -42,20 +46,22 @@ export function parseImportedNote(text: unknown, filename = ''): { title: string
   const body=head?clean.slice(head[0].length).replace(/^(?:[ \t]*(?:\r\n?|\n))+/,''):clean
   return {title,body}
 }
-function saveText(name,text,type='text/plain'){download(new Blob([text],{type:type+';charset=utf-8'}),safeFilename(name))}
-function md(html,options){
+function saveText(name: string,text: string,type='text/plain'): void{download(new Blob([text],{type:type+';charset=utf-8'}),safeFilename(name))}
+function md(html: string,options?: MarkdownOptions): string{
   const root=div('')
   root.innerHTML=cleanHTML(html)
-  function render(el){
-    if(el.nodeType===3)return el.data
-    const content=Array.from(el.childNodes).map(render).join('')
+  function render(node: Node): string{
+    if(node.nodeType===3)return (node as Text).data
+    if(node.nodeType!==1)return ''
+    const el=node as HTMLElement
+    const content: string=Array.from(el.childNodes).map(render).join('')
     switch(el.nodeName){
       case 'B':case 'STRONG':return '**'+content+'**'
       case 'I':case 'EM':return '*'+content+'*'
       case 'S':case 'STRIKE':case 'DEL':return '~~'+content+'~~'
       case 'A':{
         if(el.dataset.ref&&options?.relativePage){
-          const ref=options.doc.pages[el.dataset.ref]
+          const ref=options.doc?.pages[el.dataset.ref]
           const path=ref&&options.relativePage(ref)
           return path?'['+content+']('+path+')':content
         }
@@ -69,9 +75,9 @@ function md(html,options){
   }
   return render(root)
 }
-function mdTable(rows){
+function mdTable(rows: readonly (readonly string[])[]): string{
   if(!rows.length)return ''
-  const line=r=>'| '+r.map(v=>String(v||'').replace(/\|/g,'\\|').replaceAll('\n','<br>')).join(' | ')+' |'
+  const line=(r: readonly string[]): string=>'| '+r.map(v=>String(v||'').replace(/\|/g,'\\|').replaceAll('\n','<br>')).join(' | ')+' |'
   return [line(rows[0]),line(rows[0].map(()=>'---')),...rows.slice(1).map(line)].join('\n')
 }
 function exportCell(doc: NotebookDoc, p: Page, c: Column): string {
@@ -84,8 +90,9 @@ function exportCell(doc: NotebookDoc, p: Page, c: Column): string {
   }
   return display(doc, p, c)
 }
-function matrix(ctx: ExportContext): string[][]{
-  return [ctx.cols.map(c=>c.name),...ctx.rows.map(p=>ctx.cols.map(c=>exportCell(S.doc!,p,c)))]
+function matrix(ctx: ExportContext, doc: NotebookDoc | null = S.doc): string[][]{
+  if(!doc)return [ctx.cols.map(c=>c.name)]
+  return [ctx.cols.map(c=>c.name),...ctx.rows.map(p=>ctx.cols.map(c=>exportCell(doc,p,c)))]
 }
 function liveContext(ctx: ExportContext): ExportContext{
   const db=S.doc?.dbs?.[ctx?.db?.id]||ctx?.db
@@ -100,11 +107,18 @@ function contextFor(b: TransferBlock): ExportContext|null{
   const db=S.doc.dbs[b.db],v=b.views?.[0]
   return db&&v?{db,v,b,cols:visibleCols(db,v),rows:query(S.doc,db,v)}:null
 }
+function resolveContext(b: TransferBlock): ExportContext|null{
+  const live=S.context?.(b.id) as ExportContext|null|undefined
+  return live||contextFor(b)
+}
 export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): string{
   const out=['# '+title(p)]
   if(!options.archive)out.push('')
   const doc=options.doc||S.doc
-  if(p.db&&!options.relativePage)for(const c of doc.dbs[p.db]?.columns.slice(1)||[])out.push('- **'+c.name+'** '+display(doc,p,c))
+  if(p.db&&doc&&!options.relativePage){
+    const record={...p,db:p.db}
+    for(const c of doc.dbs[p.db]?.columns.slice(1)||[])out.push('- **'+c.name+'** '+display(doc,record,c))
+  }
   let n=0,previousText=false
   for(const b of p.blocks){
     const txt=md(b.html||'',options),pad='  '.repeat(b.depth||0)
@@ -128,8 +142,8 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
         break
       }
       case 'page':case 'link':{
-        const dest=doc.pages[b.page]
-        const href=dest&&!trashed(doc,dest)?(options.relativePage?options.relativePage(dest):pageURL(dest)):''
+        const dest=doc&&b.page?doc.pages[b.page]:undefined
+        const href=dest&&doc&&!trashed(doc,dest)?(options.relativePage?options.relativePage(dest):pageURL(dest)):''
         raw=href?'['+title(dest)+']('+href+')':'';break
       }
       case 'bookmark':raw=b.url?'['+(b.name||b.url)+']('+b.url+')':(b.name||'');break
@@ -142,13 +156,13 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
         break
       }
       case 'database':{
-        const db=doc.dbs[b.db]
-        if(!db||db.trash||trashed(doc,doc.pages[db.page]))break
+        const db=doc&&b.db?doc.dbs[b.db]:undefined
+        if(!db||db.trash||!doc||trashed(doc,doc.pages[db.page]))break
         if(options.database){const href=options.database(db);raw=href?'['+(db.title||'Database')+']('+href+')':''}
-        else{const ctx=S.context?.(b.id)||contextFor(b as TransferBlock);if(ctx)raw='## '+ctx.db.title+'\n\n'+mdTable(matrix(ctx))}
+        else{const ctx=resolveContext(b as TransferBlock);if(ctx)raw='## '+ctx.db.title+'\n\n'+mdTable(matrix(ctx,doc))}
         break
       }
-      case 'table':raw=mdTable(b.cells.map(r=>r.map(v=>md(v,options))));break
+      case 'table':raw=mdTable((b.cells||[]).map(r=>r.map(v=>md(v,options))));break
       case 'toggle':raw='- '+txt;break
     }
     if((options.archive||b.type==='text')&&b.type!=='code'&&b.type!=='table'){
@@ -163,12 +177,14 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
   }
   return out.join(options.archive?'\n\n':'\n')
 }
-function collectSubpages(root,seen=new Set()){
-  const out=[]
+function collectSubpages(root: Page,seen: Set<string>=new Set()): Page[]{
+  const out: Page[]=[]
+  const doc=S.doc
+  if(!doc)return out
   seen.add(root.id)
-  const visit=parent=>{
-    const direct=Object.values(S.doc.pages)
-      .filter(x=>x&&!x.db&&!x.template&&!trashed(S.doc,x)&&x.parent===parent.id&&!seen.has(x.id))
+  const visit=(parent: Page): void=>{
+    const direct=Object.values(doc.pages)
+      .filter(x=>x&&!x.db&&!x.template&&!trashed(doc,x)&&x.parent===parent.id&&!seen.has(x.id))
     for(const child of direct){
       seen.add(child.id)
       out.push(child)
@@ -178,12 +194,12 @@ function collectSubpages(root,seen=new Set()){
   visit(root)
   return out
 }
-function escHTML(s){
+function escHTML(s: unknown): string{
   return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
 }
-function htmlTable(rows, rawHTML = false){
+function htmlTable(rows: readonly (readonly string[])[], rawHTML = false): string{
   if(!rows.length)return ''
-  const fmt=v=>rawHTML?cleanHTML(v||''):escHTML(v)
+  const fmt=(v: string): string=>rawHTML?cleanHTML(v||''):escHTML(v)
   const head='<thead><tr>'+rows[0].map(v=>'<th>'+fmt(v)+'</th>').join('')+'</tr></thead>'
   const body='<tbody>'+rows.slice(1).map(r=>'<tr>'+r.map(v=>'<td>'+fmt(v)+'</td>').join('')+'</tr>').join('')+'</tbody>'
   return '<table>'+head+body+'</table>'
@@ -195,10 +211,11 @@ function mediaHref(m?: MediaRef|null): string{
   return ''
 }
 function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new Set()): string{
+  const doc=S.doc
   const parts=['<'+headingTag+'>'+(p.icon?escHTML(p.icon)+' ':'')+escHTML(title(p))+'</'+headingTag+'>']
-  if(p.db&&S.doc.dbs[p.db]){
-    const props=(S.doc.dbs[p.db].columns||[]).slice(1)
-      .map(c=>'<li><strong>'+escHTML(c.name)+'</strong>: '+escHTML(display(S.doc,p,c))+'</li>').join('')
+  if(p.db&&doc?.dbs[p.db]){
+    const props=(doc.dbs[p.db].columns||[]).slice(1)
+      .map(c=>'<li><strong>'+escHTML(c.name)+'</strong>: '+escHTML(display(doc,p,c))+'</li>').join('')
     if(props)parts.push('<ul class="props">'+props+'</ul>')
   }
   const renderBlocks=(blocks: TransferBlock[]): string=>{
@@ -220,8 +237,8 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
         case 'code':out.push('<pre><code>'+escHTML(plain(b.html||''))+'</code></pre>');break
         case 'table':out.push(htmlTable(b.cells||[],true));break
         case 'page':case 'link':{
-          const dest=S.doc.pages[b.page]
-          if(dest&&!trashed(S.doc,dest)){
+          const dest=doc&&b.page?doc.pages[b.page]:undefined
+          if(dest&&doc&&!trashed(doc,dest)){
             const href=subIds.has(dest.id)?'#sub-'+dest.id:pageURL(dest)
             const label=(dest.icon?escHTML(dest.icon)+' ':'📄 ')+escHTML(title(dest))
             out.push('<p class="page-ref"'+indent+'><a href="'+escHTML(href)+'">'+label+'</a></p>')
@@ -229,10 +246,10 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
           break
         }
         case 'database':{
-          const db=S.doc.dbs[b.db]
-          if(!db||db.trash||trashed(S.doc,S.doc.pages[db.page]))break
-          const ctx=S.context(b.id)||contextFor(b)
-          out.push('<h3>'+escHTML(ctx.db.title||L('数据库','Database'))+'</h3>'+htmlTable(matrix(ctx)))
+          const db=doc&&b.db?doc.dbs[b.db]:undefined
+          if(!db||db.trash||!doc||trashed(doc,doc.pages[db.page]))break
+          const ctx=resolveContext(b)
+          if(ctx)out.push('<h3>'+escHTML(ctx.db.title||L('数据库','Database'))+'</h3>'+htmlTable(matrix(ctx,doc)))
           break
         }
         case 'bookmark':out.push('<p'+indent+'><a href="'+escHTML(safeURL(b.url)||'#')+'">'+escHTML(b.name||b.url)+'</a></p>');break
@@ -286,48 +303,50 @@ export function toHTML(p: Page, includeSubpages = false): string{
   const css=':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}'
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escHTML(title(p))+'</title><style>'+css+'</style></head><body>'+sections.join('\n')+'</body></html>'
 }
-function toMarkdownBundle(p,includeSubpages=false){
+function toMarkdownBundle(p: Page,includeSubpages=false): string{
   if(!includeSubpages)return toMarkdown(p)
   const subs=collectSubpages(p)
   if(!subs.length)return toMarkdown(p)
   return [toMarkdown(p),...subs.map(sub=>'---\n\n'+toMarkdown(sub))].join('\n\n')
 }
-function exportCSV(ctx){
+function exportCSV(ctx: ExportContext): void{
   const live=liveContext(ctx)
   saveText((live.db.title||'Database')+' - '+live.v.name+'.csv','\ufeff'+formatSafeCSV(matrix(live),','),'text/csv')
 }
-function exportMenu(p){
-  const dbs=p.blocks.filter(b=>b.type==='database'&&S.doc.dbs[b.db])
+function exportMenu(p: Page): void{
+  const doc=S.doc
+  const dbs=p.blocks.filter((b): b is TransferBlock & {db: string}=>b.type==='database'&&Boolean(b.db&&doc?.dbs[b.db]))
   const subs=collectSubpages(p)
   let fmt='md'
   let includeSubs=false
   const options=[
     ['md',L('Markdown (.md)','Markdown (.md)'),{icon:'page'}],
     ['html',L('HTML 网页 (.html)','HTML (.html)'),{icon:'globe'}],
-    ...dbs.map(b=>['csv:'+b.id,'CSV · '+(S.doc.dbs[b.db].title||title(p))+' (.csv)',{icon:'table'}]),
+    ...dbs.map(b=>['csv:'+b.id,'CSV · '+(doc?.dbs[b.db]?.title||title(p))+' (.csv)',{icon:'table'}]),
     ['zip',L('工作区 Markdown、CSV 和附件 (.zip)','Workspace Markdown, CSV & media (.zip)'),{icon:'archive'}],
     ['ink',L('完整工作区备份 (.ink)','Workspace backup (.ink)'),{icon:'download'}],
   ]
-  const descEl=note('')
+  const descEl=note('') as HTMLElement
   const subWrap=div('export-opt-row')
-  const refreshUI=()=>{
-    const tips={
+  const refreshUI=(): void=>{
+    const tips: Record<ExportFormatKey, string>={
       md:L('包含页面正文、待办和内联表格，适合在其他 Markdown 工具或 AI 中打开。','Includes page text, to-dos and inline tables. Great for Markdown tools or AI.'),
       html:L('生成带排版的独立 HTML 网页文件，可在浏览器直接阅读或打印为 PDF。','Generates a styled standalone HTML page ready for viewing or printing to PDF.'),
       zip:L('导出整个工作区的页面、数据库和上传附件，不含回收站与历史记录。','Exports active workspace pages, databases and media without trash or history.'),
       ink:L('包含全部页面、数据源、视图配置和上传附件，可用于完整恢复工作区。','Full workspace archive including all pages, databases, views and attachments.'),
     }
+    const tipText=fmt==='md'||fmt==='html'||fmt==='zip'||fmt==='ink'?tips[fmt]:''
     descEl.textContent=fmt.startsWith('csv:')
       ?L('按当前视图导出数据库表格为 UTF-8 CSV，可直接用 Excel 或 Numbers 打开。','Exports the database table as UTF-8 CSV for Excel or Numbers.')
-      :tips[fmt]||''
+      :tipText
     const supportsSubs=fmt==='md'||fmt==='html'
     subWrap.hidden=!supportsSubs
     if(supportsSubs){
       const subToggle=toggle(
         L('包含子页面','Include subpages')+(subs.length?L('（共 '+subs.length+' 页）',' ('+subs.length+')'):L('（当前无子页面）',' (none)')),
         subs.length?includeSubs:false,
-        v=>{if(subs.length)includeSubs=v},
-      )
+        (v: boolean)=>{if(subs.length)includeSubs=v},
+      ) as HTMLButtonElement
       if(!subs.length){
         subToggle.disabled=true
         subToggle.classList.add('unavailable')
@@ -335,9 +354,9 @@ function exportMenu(p){
       subWrap.replaceChildren(subToggle)
     }
   }
-  const picker=select(options,fmt,v=>{fmt=v;refreshUI()},'input',{label:L('导出格式','Export format')})
+  const picker=select(options,fmt,(v: string)=>{fmt=v;refreshUI()},'input',{label:L('导出格式','Export format')})
   refreshUI()
-  const runExport=()=>{
+  const runExport=(): void=>{
     closeModal()
     if(fmt==='md'){
       saveText(title(p)+'.md',toMarkdownBundle(p,includeSubs),'text/markdown')
@@ -348,7 +367,8 @@ function exportMenu(p){
     }else if(fmt.startsWith('csv:')){
       const bid=fmt.slice(4)
       const b=dbs.find(x=>x.id===bid)
-      if(b)exportCSV(S.context(b.id)||contextFor(b))
+      const ctx=b?resolveContext(b):null
+      if(ctx)exportCSV(ctx)
     }else if(fmt==='zip'){
       void exportReadable()
     }else if(fmt==='ink'){
@@ -364,6 +384,7 @@ function exportMenu(p){
 async function importBackup(file: unknown): Promise<void>{
   try{
     const store=S.store,team=S.team,actor=team?.info.user.id,workspaceId=team?.info.workspace?.id
+    if(!store)throw Error(L('工作区尚未就绪，请稍后重试。','Workspace store is not ready.'))
     const changed=()=>Error(L('工作区或内容已更改，请重新选择备份。','The workspace or its contents changed. Select the backup again.'))
     const current=()=>{
       if(S.store!==store||S.team!==team||team?.ended||team?.paused||actor!==team?.info.user.id||workspaceId!==team?.info.workspace?.id)throw changed()
@@ -417,11 +438,11 @@ async function importBackup(file: unknown): Promise<void>{
         if(!team)await checkRev()
         const savedDoc: unknown=await store.saveBackup(plan,update,signal,guard)
         if(!isRecord(savedDoc))throw new TransferError('invalid-response',L('保存备份返回数据无效','Invalid backup save response'))
-        validateDoc(savedDoc)
+        const restored=validateDoc(savedDoc)
         if(plan.files.length)for(const k of collectAssetKeys(savedDoc))if(!isAssetKey(k))throw new TransferError('invalid-response',L('附件上传后返回了无效的附件 ID','Invalid attachment ID after upload'))
         if(!team&&plan.files.length)await checkRev()
         stopAborted(signal)
-        return savedDoc as NotebookDoc
+        return restored
       }
       const doc=await transferTask(L('正在导入备份','Importing backup'),write)
       check()
@@ -458,10 +479,10 @@ export function parseCSV(text: unknown,file?: {name?: string}|null): {top: strin
 }
 // Merging writes new records and the source DB's index. A linked host
 // only provides the entry point; its own layout and timestamp stay untouched.
-function canMergeCSV({p,b,db}){
+function canMergeCSV({p,b,db}: CSVMergeContext): boolean{
   const {team,doc}=S,source=doc?.pages[db.page],host=doc?.pages[p.id]
   const block=host?.blocks.find(item=>item.id===b.id)
-  if(!source||doc.dbs[db.id]!==db||db.trash||trashed(doc,source)||trashed(doc,host)||
+  if(!doc||!source||!host||doc.dbs[db.id]!==db||db.trash||trashed(doc,source)||trashed(doc,host)||
     block?.type!=='database'||block.db!==db.id||!!block.linked!==!!b.linked||(!block.linked&&source!==host))return false
   if(!team)return !source.locked&&!db.locked
   if(team.ended||team.paused||team.public||team.role(host)<1)return false
@@ -469,11 +490,11 @@ function canMergeCSV({p,b,db}){
   // Content-only members get a locked page projection, yet may add records.
   return (team.canEdit(source)||team.role(source)===3)&&role>=3&&(!db.locked||role===5)
 }
-function csvSchemaWritable(db){
-  return !db||!S.team||!db.locked&&(S.team.info.dbRoles[db.id]??S.team.role(S.doc.pages[db.page]))>=4&&
+function csvSchemaWritable(db?: Database | null): boolean{
+  return !db||!S.team||!db.locked&&(S.team.info.dbRoles[db.id]??S.team.role(S.doc?.pages[db.page]))>=4&&
     !S.team.info.schemaLocked[db.id]
 }
-function csvWritable(db,c){
+function csvWritable(db: Database,c?: Column | null): boolean{
   return !!c&&!readOnly.includes(c.type)&&!['relation','file'].includes(c.type)&&
     !S.team?.info.readOnly[db.id]?.includes(c.id)
 }
@@ -487,9 +508,10 @@ function csvTarget(ctx?: CSVMergeContext|null): ()=>boolean{
     return S.pageId===pageId&&S.peekId===peekId&&source===doc?.pages[ctx.db.page]&&canMergeCSV(ctx)
   }
 }
-function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|null|undefined, current: ()=>boolean){
+function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|null|undefined, current: ()=>boolean): void{
   const stale=()=>toast(L('工作区、目标数据库或权限已变化，请重新导入。','The workspace, database or permissions changed. Reopen the import.'))
-  if(!current())return stale()
+  const initialDoc=S.doc
+  if(!current()||!initialDoc)return stale()
   const {top,rows}=parseCSV(text,file)
   const db=ctx?.db
   const people=S.team?.info?.people||[]
@@ -499,7 +521,7 @@ function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|nul
   const titleCol=editableCols.find(c=>c.type==='title')
   const hasExplicitTitleMatch=!!(titleCol&&top.some(name=>name===titleCol.name))
   const claimed=new Set<string>()
-  const fields=top.map((name,i)=>{
+  const fields: CSVFieldDraft[]=top.map((name,i)=>{
     const known=editableCols.find(c=>c.name===name&&!claimed.has(c.id))
     let target=known?.id||''
     if(!target&&db?.columns.some(c=>c.name===name&&!csvWritable(db,c)))target='skip'
@@ -507,20 +529,21 @@ function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|nul
     if(!target&&!allowNew)target='skip'
     if(target&&target!=='skip')claimed.add(target)
     const targetCol=target?editableCols.find(c=>c.id===target):null
-    const type=targetCol?.type||(!db&&!i?'title':inferCSVColumnType(S.doc,rows.map(a=>a[i]??'')))
+    const type=targetCol?.type||(!db&&!i?'title':inferCSVColumnType(initialDoc,rows.map(a=>a[i]??'')))
     return {name,type,target}
   })
+  const typeMeta: Record<string, string[]>=types
   const typesList=Object.keys(types).filter(t=>!readOnly.includes(t)&&!['relation','file','title',...(people.length?[]:['person'])].includes(t))
   const controls=div('csv-fields')
-  function draw(){
+  function draw(): void{
     controls.replaceChildren(...fields.map((f,i)=>{
-      const name=input(f.name,L('名称','Name'),v=>f.name=v)
-      const kind=select((!db&&!i?['title']:typesList).map(k=>[k,typeName(k),{icon:types[k]?.[2]}]),f.type,next=>f.type=next,'input',{label:L('列类型','Column type')+' · '+f.name})
-      const mapping=db?select([...(allowNew?[['',L('新建列','New property')]]:[]),['skip',L('跳过','Skip')],...editableCols.map(c=>[c.id,c.name,{icon:types[c.type]?.[2]}])],f.target,id=>{f.target=id;draw()},'input',{label:L('导入到','Import into')+' · '+f.name}):null
+      const name=input(f.name,L('名称','Name'),(v: string)=>{f.name=v})
+      const kind=select((!db&&!i?['title']:typesList).map(k=>[k,typeName(k),{icon:typeMeta[k]?.[2]}]),f.type,(next: string)=>{f.type=next},'input',{label:L('列类型','Column type')+' · '+f.name})
+      const mapping=db?select([...(allowNew?[['',L('新建列','New property')]]:[]),['skip',L('跳过','Skip')],...editableCols.map(c=>[c.id,c.name,{icon:typeMeta[c.type]?.[2]}])],f.target,(id: string)=>{f.target=id;draw()},'input',{label:L('导入到','Import into')+' · '+f.name}):null
       return div('row',name,mapping,!f.target?kind:null)
     }))
   }
-  function run(){
+  function run(): void{
     if($('#dialog .modal')!==dialog)return
     if(!current())return stale()
     const add=allowNew&&csvSchemaWritable(db)
@@ -528,32 +551,37 @@ function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|nul
       if(!f.target)return !add
       if(f.target==='skip')return false
       const col=db.columns.find(c=>c.id===f.target)
-      return !editableCols.includes(col)||!csvWritable(db,col)||shapes.get(f.target)!==col.type
+      return !col||!editableCols.includes(col)||!csvWritable(db,col)||shapes.get(f.target)!==col.type
     }))return stale()
     const mapped=fields.map(f=>f.target).filter(id=>id&&id!=='skip')
     if(new Set(mapped).size!==mapped.length)return toast(L('请将各列映射到不同的属性','Choose a different property for each column'))
     if(fields.every(f=>f.target==='skip'))return toast(L('请至少导入一列','Choose at least one column'))
-    let target,applied=false
+    let target: Page | undefined,applied=false
     change(L('导入 CSV','Import CSV'),()=>{
-      let table=db
+      const doc=S.doc
+      if(!doc)return
+      let table: Database | undefined=db
       if(!table){
-        target=newPage(file.name.replace(/\.[^.]*$/,''),null,{database:true,full:true})
-        S.doc.pages[target.id]=target
-        const block=createDB(S.doc,target,target.title,[])
-        target.blocks=[block];table=S.doc.dbs[block.db]
+        const created=newPage((file.name||'').replace(/\.[^.]*$/,''),null,{database:true,full:true}) as Page
+        target=created
+        doc.pages[created.id]=created
+        const dbBlock=createDB(doc,created,created.title,[]) as Block
+        created.blocks=[dbBlock]
+        table=dbBlock.db?doc.dbs[dbBlock.db]:undefined
       }
-      const mapping=fields.map((f,i)=>{
+      if(!table)return
+      const mapping=fields.map((f,i): Column | null=>{
         if(f.target==='skip')return null
-        if(f.target)return table.columns.find(c=>c.id===f.target)
-        const newCol=col(!db&&!i?'title':f.type==='title'?'text':f.type,uniqueName(table,f.name||top[i]))
+        if(f.target)return table.columns.find(c=>c.id===f.target)||null
+        const newCol=col(!db&&!i?'title':f.type==='title'?'text':f.type,uniqueName(table,f.name||top[i])) as Column
         table.columns.push(newCol);return newCol
       })
       const protectedIds=db&&S.team?S.team.info.readOnly[db.id]||[]:[]
       for(const cells of rows){
-        const p=row(S.doc,table)
+        const p=row(doc,table) as Page
         for(const id of protectedIds)delete p.props[id]
         cells.forEach((v,i)=>{
-          if(!mapping[i])return
+          if(!S.doc||!mapping[i])return
           setCell(S.doc,p,mapping[i],parseCSVCellValue(S.doc,mapping[i],v,{people:S.team?.info.people||[],add}))
         })
       }
@@ -604,7 +632,7 @@ async function filesToNotes(files: readonly File[]){
   const notes=await Promise.all(validated.map(async file=>{
     const parsed=parseImportedNote(await readUtf8Text(file,file.name||'',maxSingle),file.name||'')
     const p=newPage(parsed.title,null,{full:!!pref.defaultFull,small:!!pref.defaultSmall}) as Page
-    p.blocks=parseMarkdown(parsed.body,/\.txt$/i.test(file.name)?'lines':'markdown')
+    p.blocks=parseMarkdown(parsed.body,/\.txt$/i.test(file.name||'')?'lines':'markdown')
     if(!p.blocks.length)p.blocks=[block()]
     return p
   }))
@@ -612,21 +640,23 @@ async function filesToNotes(files: readonly File[]){
   check()
   if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
   change(L('导入笔记','Import notes'),()=>{
-    for(const p of notes)S.doc.pages[p.id]=p
-    if(!S.doc.home)S.doc.home=notes[0].id
+    const doc=S.doc
+    if(!doc)return
+    for(const p of notes)doc.pages[p.id]=p
+    if(!doc.home)doc.home=notes[0].id
   },false,null)
   S.navigate(notes[0])
   await flush()
 }
-async function transferTask(caption,run){
-  const controller=new AbortController(),progress=h('progress',{class:'transfer-meter',max:1,value:0})
-  const count=span('meta',''),current=span('truncate grow','')
+async function transferTask<T>(caption: string,run: TransferTaskRunner<T>): Promise<T>{
+  const controller=new AbortController(),progress=h('progress',{class:'transfer-meter',max:1,value:0}) as HTMLProgressElement
+  const count=span('meta','') as HTMLSpanElement,current=span('truncate grow','') as HTMLSpanElement
   let active=true
-  const abort=()=>{if(active)controller.abort()}
-  const cancel=btn(null,L('取消','Cancel'),()=>{abort();cancel.disabled=true},'btn border')
+  const abort=(): void=>{if(active)controller.abort()}
+  const cancel=btn(null,L('取消','Cancel'),()=>{abort();cancel.disabled=true},'btn border') as HTMLButtonElement
   const dlg=modal([div('modal-head',h('h2','',caption)),div('modal-body stack',div('row',current,count),progress),
-    div('modal-foot',cancel)],{width:440,title:caption,strict:true,cls:'strict',focus:false,close:abort})
-  const update=(i,total,name,ratio=0)=>{
+    div('modal-foot',cancel)],{width:440,title:caption,strict:true,cls:'strict',focus:false,close:abort}) as HTMLElement
+  const update: TransferProgressCallback=(i,total,name,ratio=0)=>{
     progress.value=(i+ratio)/Math.max(total,1);count.textContent=(i+1)+' / '+total
     current.textContent=name
   }
@@ -644,10 +674,13 @@ async function transferTask(caption,run){
     if($('#dialog .modal')===dlg)closeModal()
   }
 }
-async function exportReadable(){
+async function exportReadable(): Promise<void>{
   try{
+    if(!S.doc)return
+    const store=S.store
+    if(!store)throw new TransferError('unknown',L('当前存储不支持读取附件','Storage cannot read attachments'))
     const doc=clone(S.doc) as NotebookDoc
-    const entries=exportEntries(doc,pages(doc),toMarkdown,display,delimited,(id: string,signal?: AbortSignal)=>readExportAsset(S.store,id,signal)) as ZipEntry[]
+    const entries=exportEntries(doc,pages(doc),toMarkdown,display,delimited,(id,signal)=>readExportAsset(store,id,signal))
     if(!entries.length)return toast(L('没有可导出的页面','No pages to export'))
     const zip=await transferTask(L('正在打包 Markdown 和附件','Exporting Markdown & attachments'),
       (signal,update)=>writeZip(entries,update,signal))
@@ -655,7 +688,7 @@ async function exportReadable(){
     toast(L('已打包 ','Packed ')+entries.length+L(' 个文件',' files'))
   }catch(e){reportTransferError(e)}
 }
-async function importExported(folder = false, presetFiles: File[] | null = null){
+async function importExported(folder = false, presetFiles: File[] | null = null): Promise<void>{
   closeModal()
   try{
     const check=importTarget()
@@ -666,15 +699,18 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
     else if(!chosen.every(f=>isBlob(f)))throw new TransferError('corrupt-source',L('文件夹包含无效文件项','Folder contains an invalid file'))
     const rawLabel=folder?String((chosen[0] as DirectoryFileLike).webkitRelativePath||chosen[0].name||'').split('/')[0]:String(chosen[0].name||'').replace(/\.zip$/i,'')
     const label=safeFilename(rawLabel,L('导入的笔记','Imported notes'))
-    const {plan,warnings}=await transferTask(L('正在读取笔记和表格','Reading notes and tables'),async(signal: AbortSignal,update: (i: number,total: number,name: string,ratio?: number)=>void)=>{
+    const {plan,warnings}=await transferTask(L('正在读取笔记和表格','Reading notes and tables'),async(signal,update)=>{
       const rawSrc=folder?directoryFiles(chosen as DirectoryFileLike[]):await readZip(chosen[0],signal)
       const pre=await preflightArchiveSources(rawSrc,signal)
-      const p=await prepareMigration(pre.sources,label,parseMarkdown,signal,(i: number,total: number,name: string)=>update(i-1,total,name,1)) as MigrationPlan
+      const p=await prepareMigration(pre.sources,label,parseMarkdown,signal,(i,total,name)=>update(i-1,total,name,1))
       const san=sanitizeImportedDoc(p.doc,{mode:'migration',pendingMedia:new Set<object>(p.media.map(m=>m.media)),inPlace:true})
       return {plan:p,warnings:[...pre.warnings,...san.warnings]}
     })
     check()
-    const name=input(plan.root.title,L('导入页面名称','Import page title'))
+    const name=input(plan.root.title,L('导入页面名称','Import page title')) as HTMLInputElement
+    const maxFile=S.store?.config?.maxFile
+    if(maxFile&&maxFile>0&&plan.media.some(item=>item.src.size>maxFile))
+      throw new TransferError('limit',L('导入的附件超过单文件大小限制','An imported attachment exceeds the file size limit'))
     const max=S.store?.config?.maxDocument
     if(max&&new Blob([JSON.stringify(S.doc),JSON.stringify(plan.doc)]).size>max-1024){
       throw new TransferError('limit',L('文字和表格超过当前工作区容量，请拆成几次导入或调整元数据上限。','The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection.'))
@@ -706,8 +742,10 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
         if(plan.media.length&&S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
         if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
         change(L('导入工作区','Import pages'),()=>{
-          Object.assign(S.doc!.pages,plan.doc.pages);Object.assign(S.doc!.dbs,plan.doc.dbs)
-          if(!S.doc!.home)S.doc!.home=plan.root.id
+          const doc=S.doc
+          if(!doc)return
+          Object.assign(doc.pages,plan.doc.pages);Object.assign(doc.dbs,plan.doc.dbs)
+          if(!doc.home)doc.home=plan.root.id
         },false,null)
         S.navigate(plan.root);await flush()
         check()
@@ -744,8 +782,8 @@ async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefi
   if(docs.length){closeModal();try{await filesToNotes(docs)}catch(e){reportTransferError(e)};return}
   toast(L('暂不支持该文件格式，请拖入 .md、.csv、.zip 或 .ink 文件','Unsupported file type. Drop .md, .csv, .zip or .ink files.'))
 }
-function importMenu(){
-  const choose=async(type,many,fn)=>{
+function importMenu(): void{
+  const choose=async(type: string,many: boolean,fn: (files: File[])=>Promise<void>|void): Promise<void>=>{
     closeModal()
     try{const files=await pickFiles(type,many);if(files.length)await fn(files)}catch(e){fail(e)}
   }
@@ -753,14 +791,14 @@ function importMenu(){
     type:'button',
     class:'import-dropzone',
     onclick:async()=>{try{const files=await pickFiles('.md,.markdown,.txt,.csv,.tsv,.zip,.ink',true);if(files.length)await handleDroppedFiles(files)}catch(e){fail(e)}},
-    ondragenter:e=>{e.preventDefault();dropzone.classList.add('drag-over')},
-    ondragover:e=>{e.preventDefault();dropzone.classList.add('drag-over')},
-    ondragleave:e=>{if(e.target===dropzone)dropzone.classList.remove('drag-over')},
-    ondrop:e=>{e.preventDefault();dropzone.classList.remove('drag-over');void handleDroppedFiles(e.dataTransfer?.files)},
+    ondragenter:(e: DragEvent)=>{e.preventDefault();dropzone.classList.add('drag-over')},
+    ondragover:(e: DragEvent)=>{e.preventDefault();dropzone.classList.add('drag-over')},
+    ondragleave:(e: DragEvent)=>{if(e.target===dropzone)dropzone.classList.remove('drag-over')},
+    ondrop:(e: DragEvent)=>{e.preventDefault();dropzone.classList.remove('drag-over');void handleDroppedFiles(e.dataTransfer?.files)},
   },
     div('import-dropzone-title',icon('upload',18),span('',L('拖拽文件到此处，或点击选择文件','Drop files here, or click to browse'))),
     div('meta',L('自动识别 .md / .txt、.csv / .tsv、Notion .zip 与 .ink 备份','Auto-detects .md/.txt, .csv/.tsv, Notion .zip & .ink backups')),
-  )
+  ) as HTMLButtonElement
   modal([modalHead(L('导入','Import')),div('modal-body',
     dropzone,line(),
     item('archive',L('Notion 导出包 (.zip)','Notion export (.zip)'),()=>importExported()),
@@ -768,10 +806,10 @@ function importMenu(){
     note(L('请选择 Markdown & CSV 格式。会在新页面中还原层级、表格和引用的附件。导入前可查看数量。','Use Markdown & CSV. Preview the pages, tables and linked files before adding them under a new page.')),line(),
     item('page',L('Markdown 或纯文本','Markdown or plain text'),()=>choose('.md,.markdown,.txt',true,filesToNotes)),note(L('每个文件创建一个独立页面。','Each file becomes its own page.')),line(),
     item('table','CSV / TSV',()=>{closeModal();chooseCSV()}),note(L('导入为新的数据库。','Import as a new database.')),line(),
-    item('archive',L('恢复 .ink 工作区备份','Restore .ink backup'),()=>choose('.ink',false,([file])=>importBackup(file))),
+    item('archive',L('恢复 .ink 工作区备份','Restore .ink backup'),()=>choose('.ink',false,([file]: File[])=>importBackup(file))),
     note(S.team?'将备份导入为个人副本，确认后开始写入。':L('恢复备份会替换整个工作区，导入前会再次确认。','Restore replaces the workspace after confirmation.')))],{width:440})
 }
-async function importKind(kind: string){
+async function importKind(kind: string): Promise<void>{
   const choose=async(type: string, many: boolean, fn: (files: File[])=>Promise<void>|void)=>{
     try{const files=await pickFiles(type,many);if(files.length)await fn(files)}catch(e){reportTransferError(e)}
   }
@@ -782,27 +820,27 @@ async function importKind(kind: string){
   if(kind==='ink')return choose('.ink',false,([file]: File[])=>importBackup(file))
   if(kind==='any')return choose('.md,.markdown,.txt,.csv,.tsv,.zip,.ink',true,handleDroppedFiles)
 }
-export function setupTransfer(){
-  Object.assign(S,{export:exportMenu,exportCSV,exportReadable,toHTML,importFiles:importMenu,importDrop:handleDroppedFiles,importKind,canMergeCSV,mergeCSV:chooseCSV,copyMarkdown:p=>copyText(toMarkdown(p)),aiTools})
+export function setupTransfer(): void{
+  Object.assign(S,{export:exportMenu,exportCSV,exportReadable,toHTML,importFiles:importMenu,importDrop:handleDroppedFiles,importKind,canMergeCSV,mergeCSV:chooseCSV,copyMarkdown:(p: TransferPage)=>copyText(toMarkdown(p)),aiTools})
 }
 
-function aiTools(p){
-  const hasServer=S.store.private
+function aiTools(p?: Page | null): void{
+  const hasServer=Boolean(S.store?.private)
   const cli='python3 boundless.py'+(location.port&&location.port!=='18644'?' --port '+location.port:'')
-  const example=(cmd,hint)=>div('tool-example',span('meta',hint),div('row',h('code','grow',cmd),ib('duplicate',L('复制','Copy'),()=>copyText(cmd),'tiny',16)))
+  const example=(cmd: string,hint: string): HTMLElement=>div('tool-example',span('meta',hint),div('row',h('code','grow',cmd),ib('duplicate',L('复制','Copy'),()=>copyText(cmd),'tiny',16))) as HTMLElement
   const db=p?.db||p?.blocks.find(b=>b.type==='database')?.db
   modal([modalHead(L('AI 工具与 Markdown','AI tools & Markdown')),div('modal-body stack',
-    p?[item('duplicate',L('复制本页为 Markdown','Copy page as Markdown'),()=>S.copyMarkdown(p)),
+    p?[item('duplicate',L('复制本页为 Markdown','Copy page as Markdown'),()=>S.copyMarkdown?.(p)),
       !p.database&&!p.locked?item('plus',L('将 Markdown 追加到本页','Append Markdown to page'),()=>{
-        promptText(L('追加 Markdown','Append Markdown'),'',v=>{
-          const blocks=parseMarkdown(v)
+        promptText(L('追加 Markdown','Append Markdown'),'',(v: string)=>{
+          const blocks=parseMarkdown(v) as Block[]
           if(!blocks.length)return
           change(title(p),()=>{
             const last=p.blocks.at(-1)
             if(last?.type==='text'&&!last.html&&!last.columns)p.blocks.pop()
             p.blocks.push(...blocks)
           },true,p)
-          S.jumpTo(p,blocks[0].id)
+          S.jumpTo?.(p,blocks[0].id)
         },L('粘贴 AI 整理好的 Markdown 内容','Paste Markdown here'),true)
       }):null]:null,
     item('upload',L('从文件导入笔记','Import notes from files'),importMenu),

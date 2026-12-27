@@ -31,6 +31,15 @@ test('reverse index tracks page links, references, relation edits, removals and 
   links.index('c')
   assert.deepEqual(links.get('b'),['a'])
   assert.deepEqual(links.get('d'),[])
+  const relation={columns:[{type:'relation',id:'p'}]}
+  links.index('c',{props:{p:'bc'}},relation)
+  assert.deepEqual(links.get('bc'),['c'])
+  assert.deepEqual(links.get('b'),['a'])
+  links.index('c',{props:{p:[null,1,'c','d','d']}},relation)
+  assert.deepEqual(links.get('bc'),[])
+  assert.deepEqual(links.get('d'),['c'])
+  assert.deepEqual(links.get('c'),[])
+  assert.deepEqual(links.get(1),[])
 })
 
 test('incremental AI reply only appends new text, resetting on preview switches and tool steps', () => {
@@ -140,7 +149,7 @@ test('worker ignores late responses, updates one changed page and clears data af
   S.doc = {dbs:{},pages:Object.fromEntries(Array.from({length:401},(_,i)=>[
     String(i),{id:String(i),blocks:[{html:'季度计划 '+i},{page:'destination'}],title:'Page '+i}
   ]))}
-  S.team={public:true}
+  S.team={public:true, role:()=>5, info:{user:{id:'me'}}}
   const index = new WorkspaceSearch()
   index.start()
   assert.equal(worker,undefined)
@@ -186,6 +195,64 @@ test('worker ignores late responses, updates one changed page and clears data af
     assert.ok(worker.stopped)
     assert.equal(index.find('测试'),undefined)
   } finally { index.stop() }
+})
+
+test('search indexes only readable pages and checks access and workspace again on delayed replies',{timeout:3000},async()=>{
+  const saved={doc:S.doc,team:S.team,worker:globalThis.Worker,listen:globalThis.addEventListener}
+  const blocked=new Set(['p1']), text=new TextIndex(), index=new WorkspaceSearch()
+  let send,stopped=false
+  globalThis.addEventListener=()=>{}
+  globalThis.Worker=class {
+    postMessage({rows,id,query}) {
+      if (rows) text.set(rows)
+      if (query) {
+        const hits=text.search(query)
+        send(()=>this.onmessage({data:{id,rows:hits}}))
+      }
+    }
+    terminate(){stopped=true}
+  }
+  S.doc={dbs:{},pages:Object.fromEntries(Array.from({length:350},(_,i)=>[
+    'p'+i,{id:'p'+i,title:'Page '+i,blocks:i<3?[{html:'Needle',page:'p4'}]:[]}
+  ]))}
+  S.team={public:false,role:p=>blocked.has(p.id)?0:1,info:{user:{id:'me'},workspace:{id:'a'}}}
+  async function request() {
+    const sent=new Promise(resolve=>{send=resolve})
+    const result=index.find('needle')
+    assert.ok(result)
+    return {result,reply:await sent}
+  }
+  const sources=()=>index.incoming('p4')?.map(p=>p.id)
+  try {
+    index.start()
+    const first=await request()
+    assert.deepEqual(text.search('needle'),[['p0',0],['p2',0]])
+    assert.deepEqual(sources(),['p0','p2'])
+    blocked.add('p0')
+    first.reply()
+    assert.deepEqual(await first.result,new Map([['p2',0]]))
+    assert.deepEqual(sources(),['p2'])
+    blocked.delete('p1')
+    index.invalidate(['p0','p1'])
+    const next=await request()
+    next.reply()
+    assert.deepEqual(await next.result,new Map([['p1',0],['p2',0]]))
+    const previous=await request()
+    index.cancel()
+    assert.equal(await previous.result,null)
+    const pending=await request()
+    previous.reply()
+    S.team.info.workspace.id='b'
+    pending.reply()
+    assert.equal(await pending.result,null)
+    assert.equal(stopped,true)
+    assert.equal(sources(),undefined)
+    assert.equal(index.find('needle'),undefined)
+  } finally {
+    index.stop()
+    S.doc=saved.doc; S.team=saved.team
+    globalThis.Worker=saved.worker; globalThis.addEventListener=saved.listen
+  }
 })
 
 test('quoted page search and plain single-line headings are normalized without matching prose or code', () => {

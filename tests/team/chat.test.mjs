@@ -1,4 +1,5 @@
 import test from 'node:test'
+import './chat-behavior.test.ts'
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import { ChatDrafts, canRestoreTurn, restoreDraftParts } from '../../client/chat-drafts.ts'
@@ -530,6 +531,22 @@ test('a changed revision cannot widen an approved subtree or keep a child that h
   pages.child.parent = 'b'
   S.rev++
   assert.throws(() => turn.validate(), SourceChanged)
+})
+
+test('confirmed database sources and their rows lose access together when the grant disappears', () => {
+  const { sources, info, pages } = fixture()
+  delete info.dbRoles.table
+  // Unsaved local tables have no server role yet.
+  S.team.versions = { dbs: {} }
+  assert.equal(sources.availableDatabase('table'), true)
+  S.team.versions.dbs.table = 1
+  assert.equal(sources.availableDatabase('table'), false)
+  assert.equal(sources.availableById('record'), false)
+  info.dbRoles.table = 1
+  assert.equal(sources.availableById('record'), true)
+  assert.equal(sources.availablePage({ ...pages.record }), false)
+  pages.record.db = ['table']
+  assert.equal(sources.availableById('record'), false)
 })
 
 test('routine sources require a full database grant even when its parent is owned', () => {

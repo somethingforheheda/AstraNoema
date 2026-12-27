@@ -1,4 +1,6 @@
 import { pageSearchText, trashed } from '../public/model.js'
+import type { ModelDatabase } from '../public/model.js'
+import type { Page } from './net'
 import { S } from '../public/state.js'
 import { IncomingLinks } from './search-core'
 
@@ -6,10 +8,17 @@ declare const __BL_SEARCH_MODULE__: string
 type Result = Map<string, number> | null
 type Pending = { id: number; query: string; resolve: (answer: Result) => void }
 
+const hasComputed = (db: ModelDatabase) =>
+  db.columns?.some(c => c.type === 'relation' || c.type === 'formula' || c.type === 'rollup')
+const visible = (page?: Page): page is Page =>
+  !!page && !page.template && S.team.role(page) > 0 && !trashed(S.doc, page)
+const databaseId = (page?: Page) => typeof page?.db === 'string' ? page.db : undefined
+
 // Do not copy a large document graph into a worker. Extract rendered text in
 // bounded idle slices, and transfer no props, ACLs, files or user credentials.
 export class WorkspaceSearch {
   private worker?: Worker
+  private scope?: { team: typeof S.team; user: string; workspace?: string }
   private links = new IncomingLinks()
   private parents = new Map<string, string | null>()
   private children = new Map<string, Set<string>>()
@@ -26,17 +35,41 @@ export class WorkspaceSearch {
 
   start() {
     if (this.worker || this.closed || typeof __BL_SEARCH_MODULE__ === 'undefined' || typeof Worker === 'undefined' ||
-        S.team?.public || Object.keys(S.doc.pages).length < 350) return
+        !S.doc || !S.team || S.team.public || S.team.ended || Object.keys(S.doc.pages).length < 350) return
     try {
       const worker = this.worker = new Worker(__BL_SEARCH_MODULE__, { type: 'module', name: 'Boundless Search' })
-      worker.onmessage = ({data}) => {
-        if (this.job?.id === data.id) this.finish(new Map(data.rows))
+      this.scope = {team: S.team, user: S.team.info.user.id, workspace: S.team.info.workspace?.id}
+      worker.onmessage = ({data}: MessageEvent<unknown>) => {
+        if (this.currentWorker() !== worker || !this.job) return
+        if (!data || typeof data !== 'object' || !('id' in data)) return this.stop()
+        if (this.job.id !== data.id) return
+        if (!('rows' in data) || !Array.isArray(data.rows)) return this.stop()
+        const matches = new Map<string, number>()
+        for (const pair of data.rows) {
+          if (!Array.isArray(pair) || pair.length !== 2) return this.stop()
+          const [id, offset]: unknown[] = pair
+          if (typeof id !== 'string' || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return this.stop()
+          if (visible(S.doc.pages[id])) matches.set(id, offset)
+        }
+        this.finish(matches)
       }
       worker.onmessageerror = worker.onerror = () => this.stop()
       window.addEventListener('bl:end', () => this.stop(), { once: true })
       window.addEventListener('bl:cache-stop', () => this.stop(), { once: true })
       this.queue()
     } catch { this.stop() }
+  }
+
+  // A replacement session may have the same page IDs as the previous one.
+  private currentWorker() {
+    const scope = this.scope
+    if (!this.worker) return
+    if (!scope || scope.team !== S.team || !S.doc || S.team.ended || S.team.public ||
+        scope.user !== S.team.info.user.id || scope.workspace !== S.team.info.workspace?.id) {
+      this.stop()
+      return
+    }
+    return this.worker
   }
 
   private clearTree() {
@@ -47,7 +80,7 @@ export class WorkspaceSearch {
 
   // Track even hidden descendants. A restore may arrive while the initial
   // idle walk has indexed the children but has not yet reached their parent.
-  private track(id: string, page: any) {
+  private track(id: string, page: Page | undefined) {
     const before = this.parents.get(id)
     const parent = page ? page.parent || null : undefined
     const trash = !!page?.trash
@@ -59,10 +92,11 @@ export class WorkspaceSearch {
         if (!siblings?.size) this.children.delete(before)
       }
       if (parent) {
-        if (!this.children.has(parent)) this.children.set(parent, new Set())
-        this.children.get(parent)!.add(id)
+        const siblings = this.children.get(parent)
+        if (siblings) siblings.add(id)
+        else this.children.set(parent, new Set([id]))
       }
-      if (page) this.parents.set(id, parent)
+      if (parent !== undefined) this.parents.set(id, parent)
       else this.parents.delete(id)
     }
     if (trash) this.trash.add(id)
@@ -97,6 +131,7 @@ export class WorkspaceSearch {
     this.clearTicket()
     this.worker?.terminate()
     this.worker = undefined
+    this.scope = undefined
     this.links = new IncomingLinks()
     this.clearTree()
     this.pending.clear()
@@ -104,11 +139,12 @@ export class WorkspaceSearch {
   }
 
   invalidate(ids?: Iterable<string>, reset = false) {
-    if (!this.worker) return
+    const worker = this.currentWorker()
+    if (!worker) return
     if (reset || !ids) {
       this.links = new IncomingLinks()
       this.clearTree()
-      try { this.worker.postMessage({clear: true}) } catch { return this.stop() }
+      try { worker.postMessage({clear: true}) } catch { return this.stop() }
       this.dirty = true
       this.pending.clear()
     } else {
@@ -118,7 +154,7 @@ export class WorkspaceSearch {
         this.pending.add(id)
         const page = S.doc.pages[id]
         if (!this.dirty && this.track(id, page) && this.children.has(id)) changed.add(id)
-        if (page?.db) records = true
+        if (databaseId(page)) records = true
       }
       // Only a move or trash change can affect descendant visibility.
       // Appending to a Set during iteration visits each descendant once.
@@ -128,11 +164,9 @@ export class WorkspaceSearch {
           changed.add(id)
         }
       }
-      if (records && !this.records)
-        this.records = Object.values(S.doc.dbs).some((db: any) =>
-          db.columns?.some((c: any) => ['relation','formula','rollup'].includes(c.type)))
+      if (records && !this.records) this.records = Object.values(S.doc.dbs).some(hasComputed)
     }
-    // Ignore any response generated against a previous workspace revision.
+    // Ignore responses generated against a previous workspace revision.
     if (this.job) {
       this.job.id = ++this.seq
       this.armDeadline()
@@ -161,12 +195,12 @@ export class WorkspaceSearch {
   }
 
   private slice() {
-    if (!this.worker || this.closed || !S.doc || S.team?.ended) return
+    const worker = this.currentWorker()
+    if (!worker) return
     if (this.dirty || this.records) {
-      const computed = new Set(Object.values(S.doc.dbs).filter((db: any) =>
-        db.columns?.some((c: any) => ['relation','formula','rollup'].includes(c.type))).map((db: any) => db.id))
+      const computed = new Set(Object.values(S.doc.dbs).filter(hasComputed).map(db => db.id))
       for (const id of Object.keys(S.doc.pages))
-        if (this.dirty || computed.has(S.doc.pages[id].db)) this.pending.add(id)
+        if (this.dirty || computed.has(databaseId(S.doc.pages[id]) ?? '')) this.pending.add(id)
       this.dirty = this.records = false
     }
     const start = performance.now()
@@ -174,13 +208,14 @@ export class WorkspaceSearch {
     for (const id of this.pending) {
       const p = S.doc.pages[id]
       this.pending.delete(id)
-      const live = p && !p.template && !trashed(S.doc, p) ? p : undefined
+      const live = visible(p) ? p : undefined
+      const db = databaseId(live)
       this.track(id, p)
-      this.links.index(id, live, live?.db && S.doc.dbs[live.db])
+      this.links.index(id, live, db ? S.doc.dbs[db] : undefined)
       batch.push([id, live ? pageSearchText(S.doc, live) : null])
       if (batch.length >= 200 || performance.now() - start >= 4) break
     }
-    if (batch.length) this.worker.postMessage({rows: batch})
+    if (batch.length) worker.postMessage({rows: batch})
     if (this.pending.size) {
       if (this.job) this.armDeadline()
       this.queue()
@@ -188,19 +223,20 @@ export class WorkspaceSearch {
   }
 
   private send() {
-    if (!this.job || !this.worker) return
+    const worker = this.currentWorker()
+    if (!this.job || !worker) return
     const { id, query } = this.job
     this.armDeadline()
-    try { this.worker.postMessage({ id, query }) } catch { this.stop() }
+    try { worker.postMessage({ id, query }) } catch { this.stop() }
   }
 
   incoming(target: string) {
-    if (!this.worker || this.dirty || this.records || this.pending.size || S.team?.ended) return
-    return this.links.get(target).map(id => S.doc.pages[id]).filter(p => p && !p.template && !trashed(S.doc, p))
+    if (!this.currentWorker() || this.dirty || this.records || this.pending.size) return
+    return this.links.get(target).map(id => S.doc.pages[id]).filter(visible)
   }
 
   find(query: string): Promise<Result> | undefined {
-    if (!this.worker || !query || this.closed) return
+    if (!this.currentWorker() || !query) return
     this.finish(null)
     return new Promise<Result>(resolve => {
       this.job = {query, id: ++this.seq, resolve}

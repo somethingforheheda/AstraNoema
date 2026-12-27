@@ -77,7 +77,7 @@ class VirtualLayoutHost {
       if (this.destroyed) return;
       for (const rec of entries) {
         const idx = this.elToIndex.get(rec.target);
-        if (idx !== void 0 && this.mounted.get(idx)?.el === rec.target) {
+        if (idx !== void 0 && this.mounted.get(idx)?.el === rec.target && rec.target instanceof HTMLElement) {
           this.pendingMeasure.set(idx, rec.target);
         }
       }
@@ -215,7 +215,7 @@ function groupLocked(ctx, c) {
   return !!c && (readOnly.includes(c.type) || c.type === "title" || !!S.team?.columnLocked(ctx, c));
 }
 function isRegroup(p, c, key) {
-  return !!c && key != null && !groupBy(S.doc, [p], c).some(([k]) => k === key);
+  return !!S.doc && !!c && key != null && !groupBy(S.doc, [p], c).some(([k]) => k === key);
 }
 function toastReadOnlyGroup() {
   toast(L("\u8BE5\u5206\u7EC4\u5C5E\u6027\u4E3A\u53EA\u8BFB\uFF0C\u65E0\u6CD5\u901A\u8FC7\u62D6\u52A8\u4FEE\u6539\u3002", "This grouping property is read-only and cannot be changed by dragging."));
@@ -232,16 +232,16 @@ function groupDropInfo(ctx, source, c, key, subCol, subKey) {
   return { key, subCol, subKey, regroupPrimary, regroupSub, regroup: regroupPrimary || regroupSub, locked, fixedOrder };
 }
 function applyRegroup(ctx, source, info) {
-  if (info.regroupPrimary) ctx.move(source, info.key);
-  if (info.regroupSub) ctx.move(source, info.subKey, info.subCol);
+  if (info.regroupPrimary && info.key !== void 0) ctx.move(source, info.key);
+  if (info.regroupSub && info.subKey !== void 0 && info.subCol) ctx.move(source, info.subKey, info.subCol);
 }
-function groupLabel(ctx, c, key) {
+function groupLabel(_ctx, c, key) {
   if (!c) return span("muted", L("\u672A\u5206\u7EC4", "Ungrouped"));
   if (!key) return span("muted", L("\u65E0", "No ") + c.name);
   if (tagTypes.includes(c.type)) return labelFor(c, key);
   if (c.type === "check") return span("row", icon(key === "true" ? "checkSquare" : "square", 16), key === "true" ? L("\u5DF2\u52FE\u9009", "Checked") : L("\u672A\u52FE\u9009", "Unchecked"));
   if (c.type === "person") return span("row", icon("person", 15), span("truncate", S.team?.info?.people?.find((u) => u.id === key)?.name || globalThis.boundlessName?.(key) || String(key)));
-  if (c.type === "relation") return span("truncate", title(S.doc.pages[key]));
+  if (c.type === "relation") return span("truncate", title(S.doc?.pages[key]));
   if (["date", "created", "updated"].includes(c.type)) return span("truncate", dateLabel(key, { dateFormat: "short" }));
   return span("truncate", String(key));
 }
@@ -251,7 +251,9 @@ function groupHeader(ctx, c, key, rows, extraAddProps) {
     const opened = closed;
     closed ? S.collapsed.delete(uid) : S.collapsed.add(uid);
     S.render("db:" + ctx.db.id);
-    const svg = ctx.root?.querySelector('.group-label[data-group-key="' + CSS.escape(uid) + '"] > svg:first-child');
+    const live = ctx.root?.isConnected ? ctx : S.context?.(ctx.b.id);
+    if (!live || live.p !== ctx.p || live.v.id !== ctx.v.id || live.expanded !== ctx.expanded) return;
+    const svg = live.root?.querySelector('.group-label[data-group-key="' + CSS.escape(uid) + '"] > svg:first-child');
     if (svg) animateUI(svg, [{ rotate: opened ? "-90deg" : "90deg" }, { rotate: "0deg" }], 170);
   };
   const lbl = btn(closed ? "right" : "down", [groupLabel(ctx, c, key), span("group-count", String(rows.length))], toggle, "btn group-label", "", 15);
@@ -269,27 +271,28 @@ function preview(ctx, p) {
   if (mode === "none") return null;
   const area = div("card-preview" + (v.fit ? " fit" : ""));
   if (mode === "cover") {
-    append(area, S.coverView(p, true));
+    append(area, S.coverView?.(p, true));
     return area;
   }
-  const file = mode === "content" ? p.blocks.find((b) => b.type === "image" && b.media)?.media : p.props[mode]?.find?.((m) => ["image", "video"].includes(mediaKind(m)));
+  const files = p.props[mode];
+  const file = mode === "content" ? p.blocks.find((b) => b.type === "image" && b.media)?.media : Array.isArray(files) ? files.find((m) => ["image", "video"].includes(mediaKind(m))) : void 0;
   if (file) {
     const node = previewNode(file, mediaKind(file), { thumb: true });
-    const img = node.tagName === "IMG" ? node : $("img", node);
-    if (img) {
-      img.loading = "lazy";
-      img.decoding = "async";
+    const candidate = node.tagName === "IMG" ? node : $("img", node);
+    if (candidate instanceof HTMLImageElement) {
+      candidate.loading = "lazy";
+      candidate.decoding = "async";
     }
     area.append(node);
   } else if (mode === "content") {
     const data = p.blocks.filter((b) => b.html).slice(0, 5);
     area.append(div("card-excerpt", data.map((b) => h("div", { class: "excerpt-" + b.type }, b.type === "todo" ? [icon(b.checked ? "checkSquare" : "square", 13), " "] : "", plain(b.html)))));
-  } else if (p.cover) append(area, S.coverView(p, true));
+  } else if (p.cover) append(area, S.coverView?.(p, true));
   return area;
 }
 function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
   const list = kind === "list", banner = kind === "calendar";
-  const color = ctx.v.colors?.find((f) => matches(S.doc, p, column(ctx.db, f.col), f));
+  const color = ctx.v.colors?.find((f) => S.doc && matches(S.doc, p, column(ctx.db, f.col), f));
   const node = h("div", {
     class: "record-" + kind + (extraCls ? " " + extraCls : "") + (color ? " tinted color-" + color.color : ""),
     role: "button",
@@ -297,7 +300,7 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
     "data-row": p.id,
     "aria-label": title(p),
     onclick: (e) => {
-      if (!e.target.closest("a,button,input,.row-tools")) {
+      if (!(e.target instanceof Element && e.target.closest("a,button,input,.row-tools"))) {
         e.stopPropagation();
         if (list && ctx.root.classList.contains("selecting-rows")) ctx.select(p);
         else ctx.open(p);
@@ -317,6 +320,7 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
   const props = div("card-fields");
   if (!banner) for (const c of ctx.cols) {
     if (c.type === "title") continue;
+    if (!S.doc) continue;
     const raw = cell(S.doc, p, c);
     if (empty(raw)) continue;
     const val = h("div", { class: "card-prop", "data-tip": c.name, onclick: (e) => {
@@ -326,7 +330,7 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
     props.append(val);
   }
   const name = div("card-name", ctx.v.showPageIcon === false ? null : pageIcon(p, banner ? 14 : 17), span(list || banner ? "truncate" : "card-heading", title(p)));
-  const tools = div("card-actions", ib("more", L("\u66F4\u591A", "More"), (e, t) => ctx.menu(p, t), "tiny", 16));
+  const tools = div("card-actions", ib("more", L("\u66F4\u591A", "More"), (_e, t) => ctx.menu(p, t), "tiny", 16));
   if (banner) node.append(name);
   else if (list) append(node, name, grow(), props, tools);
   else append(node, preview(ctx, p), div("card-content", name, props), tools);
@@ -338,7 +342,7 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
       touchMove(grip, node, "card", () => S.drag = { type: "dbrow", db: ctx.db.id, row: p.id }, () => S.drag = null, ".card-section", (t) => ctx.menu(p, t));
       node.addEventListener("dragover", (e) => {
         if (S.drag?.type !== "dbrow" || S.drag.db !== ctx.db.id) return;
-        const source = S.doc.pages[S.drag.row];
+        const source = S.drag.row && S.doc?.pages[S.drag.row];
         if (!source || source.locked) return;
         const sec = node.closest(".card-section");
         if (boardGroup) {
@@ -368,7 +372,7 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
         markEdge(node, e.clientY < r.top + r.height / 2 ? "before" : "after");
       });
       node.addEventListener("dragleave", (e) => {
-        if (!node.contains(e.relatedTarget)) markEdge(node);
+        if (!(e.relatedTarget instanceof Node && node.contains(e.relatedTarget))) markEdge(node);
       });
     }
     const file = ctx.db.columns.find((c) => c.type === "file" && c.id === ctx.v.preview) || ctx.db.columns.find((c) => c.type === "file");
@@ -385,13 +389,13 @@ function dropTarget(ctx, el, move) {
     }
   });
   el.addEventListener("dragleave", (e) => {
-    if (!el.contains(e.relatedTarget)) el.classList.remove("drop-over");
+    if (!(e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) el.classList.remove("drop-over");
   });
   el.addEventListener("drop", (e) => {
     if (S.drag?.type !== "dbrow" || S.drag.db !== ctx.db.id) return;
     stop(e);
     el.classList.remove("drop-over");
-    const source = S.doc.pages[S.drag.row];
+    const source = S.drag.row && S.doc?.pages[S.drag.row];
     S.drag = null;
     if (!source || source.locked) return;
     viewChange(ctx, () => move(source, e));
@@ -403,7 +407,7 @@ function groupDropTarget(ctx, el, opts) {
   const { c, key, subCol, subKey, itemSelector } = opts;
   el.addEventListener("dragover", (e) => {
     if (S.drag?.type !== "dbrow" || S.drag.db !== db.id) return;
-    const source = S.doc.pages[S.drag.row];
+    const source = S.drag.row && S.doc?.pages[S.drag.row];
     if (!source || source.locked) return;
     stop(e);
     const info = groupDropInfo(ctx, source, c, key, subCol, subKey);
@@ -411,21 +415,23 @@ function groupDropTarget(ctx, el, opts) {
       el.classList.remove("drop-over");
       return;
     }
-    const target = itemSelector ? e.target?.closest?.(itemSelector) : null;
+    const hit = itemSelector && e.target instanceof Element ? e.target.closest(itemSelector) : null;
+    const target = hit instanceof HTMLElement ? hit : null;
     const canReorder = !info.fixedOrder && !!target && target.dataset.row !== source.id;
     el.classList.toggle("drop-over", info.regroup || canReorder);
   });
   el.addEventListener("dragleave", (e) => {
-    if (!el.contains(e.relatedTarget)) el.classList.remove("drop-over");
+    if (!(e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) el.classList.remove("drop-over");
   });
   el.addEventListener("drop", (e) => {
     if (S.drag?.type !== "dbrow" || S.drag.db !== db.id) return;
     stop(e);
     el.classList.remove("drop-over");
-    const target = itemSelector ? e.target?.closest?.(itemSelector) : null;
+    const hit = itemSelector && e.target instanceof Element ? e.target.closest(itemSelector) : null;
+    const target = hit instanceof HTMLElement ? hit : null;
     const after = target ? target.classList.contains("drop-after") || !target.classList.contains("drop-before") && e.clientY >= pos(target).top + pos(target).height / 2 : false;
     if (target) markEdge(target);
-    const source = S.doc.pages[S.drag.row];
+    const source = S.drag.row && S.doc?.pages[S.drag.row];
     S.drag = null;
     if (!source || source.locked) return;
     const info = groupDropInfo(ctx, source, c, key, subCol, subKey);
@@ -457,16 +463,17 @@ function estimateCardHeight(ctx, isGallery) {
   return previewH + 52 + visibleProps * 22;
 }
 function renderListItemNode(ctx, entry, nested, keyFor, groupKey) {
-  const p = nested ? entry.p : entry;
+  const p = "p" in entry ? entry.p : entry;
   const node = card(ctx, p, "list");
-  if (nested) {
-    const arrow = entry.count ? ib(entry.closed ? "right" : "down", L("\u5C55\u5F00\u6216\u6536\u8D77\u5B50\u9879\u76EE", "Toggle sub-items"), () => {
-      if (entry.closed) S.collapsed.delete(keyFor(p));
+  if (nested && "p" in entry) {
+    const { count, closed, depth } = entry;
+    const arrow = count ? ib(closed ? "right" : "down", L("\u5C55\u5F00\u6216\u6536\u8D77\u5B50\u9879\u76EE", "Toggle sub-items"), () => {
+      if (closed) S.collapsed.delete(keyFor(p));
       else S.collapsed.add(keyFor(p));
       S.render("db:" + ctx.db.id);
     }, "tiny", 15) : span("");
     arrow.style.flex = "0 0 18px";
-    arrow.style.marginLeft = Math.min(entry.depth * 18, 120) + "px";
+    arrow.style.marginLeft = Math.min(depth * 18, 120) + "px";
     node.prepend(arrow);
   }
   if (!ctx.locked) node.prepend(ctx.rowTools(p, node, groupKey));
@@ -481,14 +488,16 @@ function emptyCardSection(ctx) {
 }
 function renderListView(ctx) {
   const { db, v, rows } = ctx;
+  const doc = S.doc;
+  if (!doc) return div("empty-state");
   const c = column(db, v.group);
-  const groups = groupBy(S.doc, rows, c, !(v.hideEmpty ?? true));
+  const groups = groupBy(doc, rows, c, !(v.hideEmpty ?? true));
   if (!groups.length) return div("cards-view list", emptyCardSection(ctx));
   const nested = db.subitems && (!v.subitems || v.subitems === "nested");
   const keyFor = (p) => "item:" + v.id + ":" + p.id;
   const flat = [];
   for (const [key, items] of groups) {
-    const closed = c && S.collapsed.has(v.id + ":" + key);
+    const closed = !!c && S.collapsed.has(v.id + ":" + key);
     if (c) flat.push({ kind: "group", key, items, closed });
     if (!closed) {
       const visible = nested ? recordTree(items, (p) => S.collapsed.has(keyFor(p))) : items;
@@ -500,7 +509,7 @@ function renderListView(ctx) {
   if (flat.length <= VIRTUAL_LIST_THRESHOLD && !fullPage) {
     const root = div("cards-view list size-" + (v.cardSize || "medium"));
     for (const [key, items] of groups) {
-      const closed = c && S.collapsed.has(v.id + ":" + key);
+      const closed = !!c && S.collapsed.has(v.id + ":" + key);
       const section = div("card-section" + (closed ? " folded" : ""));
       if (c) section.append(groupHeader(ctx, c, key, items));
       if (!closed) {
@@ -548,15 +557,17 @@ function renderListView(ctx) {
 }
 function renderGalleryView(ctx) {
   const { db, v, rows } = ctx;
+  const doc = S.doc;
+  if (!doc) return div("empty-state");
   const c = column(db, v.group);
-  const groups = groupBy(S.doc, rows, c, !(v.hideEmpty ?? true));
+  const groups = groupBy(doc, rows, c, !(v.hideEmpty ?? true));
   if (!groups.length) return div("cards-view gallery", emptyCardSection(ctx));
   const totalCount = groups.reduce((s, [, items]) => s + items.length, 0);
   const fullPage = !!(ctx.p.database || ctx.expanded);
   if (totalCount <= VIRTUAL_GALLERY_THRESHOLD && !fullPage) {
     const root = div("cards-view gallery size-" + (v.cardSize || "medium"));
     for (const [key, items] of groups) {
-      const closed = c && S.collapsed.has(v.id + ":" + key);
+      const closed = !!c && S.collapsed.has(v.id + ":" + key);
       const section = div("card-section" + (closed ? " folded" : ""));
       if (c) section.append(groupHeader(ctx, c, key, items));
       if (!closed) {
@@ -582,7 +593,7 @@ function renderGalleryView(ctx) {
   const buildChunks = (cols) => {
     const out = [];
     for (const [key, items] of groups) {
-      const closed = c && S.collapsed.has(v.id + ":" + key);
+      const closed = !!c && S.collapsed.has(v.id + ":" + key);
       if (c) out.push({ kind: "group", key, items, closed });
       if (!closed) {
         for (let i = 0; i < items.length; i += cols) {
@@ -647,7 +658,7 @@ function renderBoardColumn(ctx, c, key, items, subCol, subKey) {
   const { v } = ctx;
   const closed = !subCol && c && S.collapsed.has(v.id + ":" + key);
   const section = div("card-section" + (closed ? " folded" : ""));
-  const extraProps = subCol && subKey !== void 0 && !readOnly.includes(subCol.type) && subCol.type !== "title" ? { [subCol.id]: groupValue(S.doc, subCol, subKey) } : void 0;
+  const extraProps = S.doc && subCol && subKey !== void 0 && !readOnly.includes(subCol.type) && subCol.type !== "title" ? { [subCol.id]: groupValue(S.doc, subCol, subKey) } : void 0;
   if (c && !subCol) section.append(groupHeader(ctx, c, key, items));
   if (!closed) {
     const boardGroup = { c, key, subCol, subKey };
@@ -684,11 +695,13 @@ function renderBoardColumn(ctx, c, key, items, subCol, subKey) {
 }
 function renderBoardView(ctx) {
   const { db, v, rows } = ctx;
+  const doc = S.doc;
+  if (!doc) return div("empty-state");
   const c = column(db, v.group);
   const subCol = v.subGroup && v.subGroup !== v.group ? column(db, v.subGroup) : null;
-  const groups = groupBy(S.doc, rows, c, !(v.hideEmpty ?? false));
+  const groups = groupBy(doc, rows, c, !(v.hideEmpty ?? false));
   if (subCol && rows.length) {
-    const subGroups = groupBy(S.doc, rows, subCol, false);
+    const subGroups = groupBy(doc, rows, subCol, false);
     const wrap = div("board-swimlanes size-" + (v.cardSize || "medium"));
     const colHead = div("cards-view board board-lane-headers");
     for (const [key, items] of groups) {
@@ -707,7 +720,7 @@ function renderBoardView(ctx) {
       laneToggle.setAttribute("aria-expanded", String(!laneClosed));
       const lane = div("board-lane" + (laneClosed ? " folded" : ""), div("board-lane-head", laneToggle));
       if (!laneClosed) {
-        const byPrimary = new Map(groupBy(S.doc, subRows, c, true));
+        const byPrimary = new Map(groupBy(doc, subRows, c, true));
         const colsRow = div("cards-view board size-" + (v.cardSize || "medium"));
         for (const [key] of groups) {
           colsRow.append(renderBoardColumn(ctx, c, key, byPrimary.get(key) || [], subCol, subKey));
@@ -723,13 +736,14 @@ function renderBoardView(ctx) {
   for (const [key, items] of groups) {
     root.append(renderBoardColumn(ctx, c, key, items));
   }
-  if (c && tagTypes.includes(c.type) && !ctx.configLocked) {
+  if (c && tagTypes.includes(c.type) && c.options && !ctx.configLocked) {
     const add = btn("plus", L("\u65B0\u5EFA\u5206\u7EC4", "New group"), () => {
       const newGroup = input("", L("\u5206\u7EC4\u540D\u79F0", "Group name"), null, { onkeydown: (e) => {
         if (e.key === "Enter" && newGroup.value.trim()) {
           const name = newGroup.value.trim();
-          if (c.options.some((o) => o.name === name)) return toast(L("\u540D\u79F0\u5DF2\u5B58\u5728", "Name already exists"));
+          if (!c.options || c.options.some((o) => o.name === name)) return toast(L("\u540D\u79F0\u5DF2\u5B58\u5728", "Name already exists"));
           viewChange(ctx, () => {
+            if (!c.options) return;
             c.options.push({ name, color: colors[(c.options.length + 4) % colors.length] });
             v.hideEmpty = false;
           });
@@ -765,7 +779,7 @@ function resizeTimelineBar(ctx, p, c, edge, origStart, origEnd, dayKeys, dayWidt
   stop(e);
   const startX = e.clientX;
   let curStart = origStart, curEnd = origEnd || origStart;
-  const bar = e.target.closest(".time-entry");
+  const bar = e.target instanceof Element ? e.target.closest(".time-entry") : null;
   const tipEl = span("timeline-resize-tip", curStart + " \u2192 " + curEnd);
   bar?.append(tipEl);
   const onMove = (ev) => {
@@ -796,9 +810,12 @@ function resizeTimelineBar(ctx, p, c, edge, origStart, origEnd, dayKeys, dayWidt
   };
   const onUp = () => {
     cleanup();
+    if (!S.doc) return;
     const next = curStart.slice(0, 10) === curEnd.slice(0, 10) ? curStart : { start: curStart, end: curEnd };
     if (JSON.stringify(next) !== JSON.stringify(cell(S.doc, p, c))) {
-      viewChange(ctx, () => setCell(S.doc, p, c, next), L("\u8C03\u6574\u65E5\u671F\u8303\u56F4", "Resize date range"));
+      viewChange(ctx, () => {
+        if (S.doc) setCell(S.doc, p, c, next);
+      }, L("\u8C03\u6574\u65E5\u671F\u8303\u56F4", "Resize date range"));
     }
   };
   window.addEventListener("pointermove", onMove);
@@ -807,6 +824,8 @@ function resizeTimelineBar(ctx, p, c, edge, origStart, origEnd, dayKeys, dayWidt
 }
 function calendar(ctx, timeline = false) {
   const { db, v, rows } = ctx;
+  const doc = S.doc;
+  if (!doc) return div("empty-state");
   const c = column(db, v.date) || db.columns.find((colItem) => colItem.type === "date");
   if (!c) return div("empty-state", icon("calendar", 26), L("\u8BF7\u5148\u6DFB\u52A0\u65E5\u671F\u5C5E\u6027", "Add a Date property first"));
   const date = S.month[v.id] || /* @__PURE__ */ new Date();
@@ -818,19 +837,22 @@ function calendar(ctx, timeline = false) {
   };
   const missing = [];
   for (let i = 0; i < rows.length; i++) {
-    if (empty(cell(S.doc, rows[i], c))) missing.push(rows[i]);
+    if (empty(cell(doc, rows[i], c))) missing.push(rows[i]);
   }
   const root = div("calendar-layout" + (timeline ? " timeline-view scale-" + scaleKey : ""));
-  const scalePicker = timeline ? div("timeline-scales", Object.entries(timelineScales).map(([k, meta]) => btn(null, L(...meta.label), () => {
-    scaleState.set(v.id, k);
-    S.render("db:" + db.id);
-  }, "btn small" + (scaleKey === k ? " active" : "")))) : null;
+  const scalePicker = timeline ? div("timeline-scales", ["day", "week", "month", "quarter"].map((k) => {
+    const meta = timelineScales[k];
+    return btn(null, L(...meta.label), () => {
+      scaleState.set(v.id, k);
+      S.render("db:" + db.id);
+    }, "btn small" + (scaleKey === k ? " active" : ""));
+  })) : null;
   const controls = div(
     "calendar-controls",
     span("month-title", monthText(date)),
     scalePicker,
     grow(),
-    missing.length ? btn("calendar", L("\u65E0\u65E5\u671F ", "No date ") + missing.length, (e, t) => pop(t, [label(c.name), missing.slice(0, 100).map((p) => item(pageIcon(p), title(p), () => ctx.open(p)))], { align: "right" }), "btn small subtle") : null,
+    missing.length ? btn("calendar", L("\u65E0\u65E5\u671F ", "No date ") + missing.length, (_e, t) => pop(t, [label(c.name), missing.slice(0, 100).map((p) => item(pageIcon(p), title(p), () => ctx.open(p)))], { align: "right" }), "btn small subtle") : null,
     ib("left", L("\u4E0A\u4E00\u5468\u671F", "Previous"), () => move(-1), "tiny", 15),
     btn(null, L("\u4ECA\u5929", "Today"), () => move(0), "btn small"),
     ib("right", L("\u4E0B\u4E00\u5468\u671F", "Next"), () => move(1), "tiny", 15)
@@ -848,7 +870,7 @@ function calendar(ctx, timeline = false) {
     const visibleRows = [];
     for (let i = 0; i < rows.length; i++) {
       const p = rows[i];
-      const [s, end] = dayRange(cell(S.doc, p, c));
+      const [s, end] = dayRange(cell(doc, p, c));
       if (!s) {
         visibleRows.push(p);
         continue;
@@ -857,7 +879,7 @@ function calendar(ctx, timeline = false) {
       if (s10 <= lastDayKey && e10 >= first) visibleRows.push(p);
     }
     const renderTimelineRow = (p) => {
-      const [s, end] = dayRange(cell(S.doc, p, c)), e = end || s;
+      const [s, end] = dayRange(cell(doc, p, c)), e = end || s;
       const lineRow = div("time-row", btn(pageIcon(p, 16), title(p), () => ctx.open(p), "time-name"));
       lineRow.dataset.row = p.id;
       const track = div("time-track");
@@ -870,9 +892,13 @@ function calendar(ctx, timeline = false) {
       };
       track.onclick = (ev) => {
         if (ev.target !== track) return;
-        if (!ctx.locked && !p.locked) viewChange(ctx, () => setCell(S.doc, p, c, dateShift(cell(S.doc, p, c), dayAtEvent(ev))));
+        if (!ctx.locked && !p.locked) viewChange(ctx, () => {
+          if (S.doc) setCell(S.doc, p, c, dateShift(cell(S.doc, p, c), dayAtEvent(ev)));
+        });
       };
-      dropTarget(ctx, track, (source, ev) => setCell(S.doc, source, c, dateShift(cell(S.doc, source, c), dayAtEvent(ev))));
+      dropTarget(ctx, track, (source, ev) => {
+        if (S.doc) setCell(S.doc, source, c, dateShift(cell(S.doc, source, c), dayAtEvent(ev)));
+      });
       if (todayIdx >= 0) {
         const todayLine = div("time-today-line");
         todayLine.style.left = todayIdx / days * 100 + "%";
@@ -881,8 +907,8 @@ function calendar(ctx, timeline = false) {
       lineRow.append(track);
       if (s) {
         const start = clamp(dayDiff(s, first), 0, days - 1), last = clamp(dayDiff(e, first), 0, days - 1);
-        const bar = h("div", { class: "time-entry", role: "button", tabindex: 0, "data-tip": dateLabel(cell(S.doc, p, c), c), onclick: (ev) => {
-          if (!ev.target.closest(".time-handle")) ctx.open(p);
+        const bar = h("div", { class: "time-entry", role: "button", tabindex: 0, "data-tip": dateLabel(cell(doc, p, c), c), onclick: (ev) => {
+          if (!(ev.target instanceof Element && ev.target.closest(".time-handle"))) ctx.open(p);
         } }, span("truncate", title(p)));
         bar.style.gridColumn = start + 2 + " / " + (Math.max(start, last) + 3);
         if (!p.locked && !ctx.locked) {
@@ -896,7 +922,7 @@ function calendar(ctx, timeline = false) {
       }
       return lineRow;
     };
-    const axis = div("time-row time-top", div("time-name", column(db, "title").name));
+    const axis = div("time-row time-top", div("time-name", column(db, "title")?.name));
     for (let i = 0; i < days; i++) {
       const key = dayKeys[i];
       const dayNum = key.slice(8);
@@ -944,7 +970,7 @@ function calendar(ctx, timeline = false) {
   for (let i = 0; i < daySpecs.length; i++) keyToIdx.set(daySpecs[i].key, i);
   for (let i = 0; i < rows.length; i++) {
     const p = rows[i];
-    const [startRaw, endRaw] = dayRange(cell(S.doc, p, c));
+    const [startRaw, endRaw] = dayRange(cell(doc, p, c));
     if (!startRaw) continue;
     const start = startRaw.slice(0, 10), end = (endRaw || startRaw).slice(0, 10);
     if (end < firstKey || start > lastKey) continue;
@@ -965,14 +991,16 @@ function calendar(ctx, timeline = false) {
       const multi = entry.start !== entry.end;
       const spanCls = multi ? key === entry.start ? "span-start" : key === entry.end ? "span-end" : "span-mid" : "";
       const el = card(ctx, entry.p, "calendar", spanCls);
-      if (multi) el.dataset.tip = dateLabel(cell(S.doc, entry.p, c), c);
+      if (multi) el.dataset.tip = dateLabel(cell(doc, entry.p, c), c);
       cellDiv.append(el);
     }
-    if (here.length > 4) cellDiv.append(btn(null, "+" + (here.length - 4) + L(" \u6761", " more"), (e, t) => pop(t, here.slice(0, 100).map((x) => item(pageIcon(x.p), title(x.p), () => ctx.open(x.p)))), "btn small subtle"));
+    if (here.length > 4) cellDiv.append(btn(null, "+" + (here.length - 4) + L(" \u6761", " more"), (_e, t) => pop(t, here.slice(0, 100).map((x) => item(pageIcon(x.p), title(x.p), () => ctx.open(x.p)))), "btn small subtle"));
     if (!ctx.locked && !ctx.orderLocked) cellDiv.ondblclick = (e) => {
       if (e.target === cellDiv) ctx.add({ day: key });
     };
-    dropTarget(ctx, cellDiv, (p) => setCell(S.doc, p, c, dateShift(cell(S.doc, p, c), key)));
+    dropTarget(ctx, cellDiv, (p) => {
+      if (S.doc) setCell(S.doc, p, c, dateShift(cell(S.doc, p, c), key));
+    });
     return cellDiv;
   });
   grid.append(...cells);
@@ -1070,14 +1098,16 @@ function seedChartSample(ctx) {
   const { db, v } = ctx;
   if (ctx.locked || db.order.length) return;
   viewChange(ctx, () => {
+    if (!S.doc) return;
     const prop = column(db, v.group);
     const data = column(db, v.chartValue);
     let keys = [L("\u5206\u7C7B A", "Category A"), L("\u5206\u7C7B B", "Category B"), L("\u5206\u7C7B C", "Category C")];
-    if (prop && ["select", "multi", "status"].includes(prop.type)) {
-      if (!prop.options.length && !ctx.configLocked) {
-        prop.options.push({ name: keys[0], color: "blue" }, { name: keys[1], color: "green" }, { name: keys[2], color: "orange" });
+    if (prop?.options && ["select", "multi", "status"].includes(prop.type)) {
+      const options = prop.options;
+      if (!options.length && !ctx.configLocked) {
+        options.push({ name: String(keys[0]), color: "blue" }, { name: String(keys[1]), color: "green" }, { name: String(keys[2]), color: "orange" });
       }
-      if (prop.options.length) keys = [0, 1, 2].map((i) => prop.options[i % prop.options.length].name);
+      if (options.length) keys = [0, 1, 2].map((i) => options[i % options.length].name);
     } else if (prop?.type === "check") {
       keys = [true, false, true];
     } else if (prop?.type === "date") {
@@ -1099,21 +1129,23 @@ function seedChartSample(ctx) {
 }
 function chart(ctx) {
   const { rows, v, db } = ctx;
+  const doc = S.doc;
+  if (!doc) return div("empty-state");
   const prop = column(db, v.group);
   const data = column(db, v.chartValue);
   const aggMode = data ? v.chartAgg || "sum" : "count";
-  const rawGroups = groupBy(S.doc, rows, prop, v.hideEmpty === false);
+  const rawGroups = groupBy(doc, rows, prop, v.hideEmpty === false);
   const stringifyLabel = (k) => {
     if (!k) return L("\u65E0", "None");
     if (prop?.type === "person") return S.team?.info?.people?.find((u) => u.id === k)?.name || globalThis.boundlessName?.(k) || String(k);
-    if (prop?.type === "relation") return title(S.doc.pages[k]);
+    if (prop?.type === "relation") return title(S.doc?.pages[k]);
     if (prop?.type === "check") return k === "true" ? L("\u5DF2\u52FE\u9009", "Checked") : L("\u672A\u52FE\u9009", "Unchecked");
     return String(k);
   };
   const entries = rawGroups.map(([key, items], origIdx) => ({
     key,
     items,
-    value: data ? calculateColumn(S.doc, db, items, data, aggMode) : items.length,
+    value: data ? calculateColumn(doc, db, items, data, aggMode) : items.length,
     origIdx
   }));
   if (v.chartSort === "value_desc" || v.chartSort === "value_asc") {
@@ -1132,15 +1164,15 @@ function chart(ctx) {
   const fmtVal = (val) => val === "" || val == null ? "\u2014" : formatNumber(val, data);
   const max = Math.max(1, ...values.map((x) => Math.abs(Number(x) || 0)));
   const total = values.reduce((s, x) => s + Math.abs(Number(x) || 0), 0);
-  const palette = groups.map(([key], i) => "var(--t-" + (prop?.options.find((o) => o.name === key)?.color || ["blue", "green", "orange", "purple", "yellow", "pink", "red", "brown", "gray"][i % 9]) + ")");
+  const palette = groups.map(([key], i) => "var(--t-" + (prop?.options?.find((o) => o.name === key)?.color || ["blue", "green", "orange", "purple", "yellow", "pink", "red", "brown", "gray"][i % 9]) + ")");
   const panel = div("chart-panel");
   const measureTitle = data ? chartAggLabel(aggMode) + " \xB7 " + data.name : L("\u8BB0\u5F55\u6570", "Count");
   const heading = div("chart-title", measureTitle, prop ? " \xB7 " + prop.name : "", span("meta chart-total", " \xB7 " + rows.length + L(" \u6761", " records")));
   const controls = !ctx.configLocked ? div(
     "chart-controls",
-    chartControl("chart", chartTypeLabel(v.chart), L("\u5207\u6362\u56FE\u8868\u7C7B\u578B\u4E0E\u6392\u5E8F", "Change chart type & sort"), "type", (e, t) => openChartTypeMenu(ctx, t)),
-    chartControl("group", L("\u5206\u7EC4: ", "Group: ") + (prop ? prop.name : L("\u672A\u8BBE\u7F6E", "None")), L("\u9009\u62E9\u5206\u7EC4\u4F9D\u636E", "Group by"), "group", (e, t) => S.groups(ctx, t)),
-    chartControl("hash", L("\u7EDF\u8BA1: ", "Value: ") + (data ? chartAggLabel(aggMode) + "\xB7" + data.name : L("\u8BB0\u5F55\u6570", "Count")), L("\u9009\u62E9\u7EDF\u8BA1\u503C\u4E0E\u805A\u5408\u65B9\u5F0F", "Choose measure & aggregation"), "measure", (e, t) => openChartMeasureMenu(ctx, t))
+    chartControl("chart", chartTypeLabel(v.chart), L("\u5207\u6362\u56FE\u8868\u7C7B\u578B\u4E0E\u6392\u5E8F", "Change chart type & sort"), "type", (_e, t) => openChartTypeMenu(ctx, t)),
+    chartControl("group", L("\u5206\u7EC4: ", "Group: ") + (prop ? prop.name : L("\u672A\u8BBE\u7F6E", "None")), L("\u9009\u62E9\u5206\u7EC4\u4F9D\u636E", "Group by"), "group", (_e, t) => S.groups?.(ctx, t)),
+    chartControl("hash", L("\u7EDF\u8BA1: ", "Value: ") + (data ? chartAggLabel(aggMode) + "\xB7" + data.name : L("\u8BB0\u5F55\u6570", "Count")), L("\u9009\u62E9\u7EDF\u8BA1\u503C\u4E0E\u805A\u5408\u65B9\u5F0F", "Choose measure & aggregation"), "measure", (_e, t) => openChartMeasureMenu(ctx, t))
   ) : null;
   panel.append(div("chart-head", heading, controls));
   if (!rows.length) {
@@ -1161,7 +1193,7 @@ function chart(ctx) {
   }
   const show = (idx, t) => pop(t, [label(stringifyLabel(groups[idx][0])), ...groups[idx][1].slice(0, 100).map((p) => item(pageIcon(p), title(p), () => ctx.open(p)))], { width: 280 });
   const legend = div("chart-legend", groups.map(([key], i) => {
-    const it = btn(null, [h("span", { class: "dot", style: { background: palette[i] } }), groupLabel(ctx, prop, key), grow(), span("val", fmtVal(values[i]))], (e, t) => show(i, t), "legend-item");
+    const it = btn(null, [h("span", { class: "dot", style: { background: palette[i] } }), groupLabel(ctx, prop, key), grow(), span("val", fmtVal(values[i]))], (_e, t) => show(i, t), "legend-item");
     it.style.setProperty("--i", String(Math.min(i, 10)));
     return it;
   }));
@@ -1180,7 +1212,7 @@ function chart(ctx) {
     svg.setAttribute("class", "line-chart");
     svg.setAttribute("viewBox", "0 0 620 216");
     const make = (name, attrs) => {
-      const node = document.createElementNS(svg.namespaceURI, name);
+      const node = document.createElementNS("http://www.w3.org/2000/svg", name);
       for (const [k, val] of Object.entries(attrs)) node.setAttribute(k, String(val));
       svg.append(node);
       return node;
@@ -1208,13 +1240,13 @@ function chart(ctx) {
         span("col-val", fmtVal(values[i])),
         div("col-space", h("div", { class: "col-fill", style: { height: Math.max(2, Math.abs(Number(values[i]) || 0) / max * 100) + "%", background: palette[i] } })),
         div("col-name", groupLabel(ctx, prop, key))
-      ], (e, t) => show(i, t), "col-item");
+      ], (_e, t) => show(i, t), "col-item");
       it.style.setProperty("--i", String(Math.min(i, 10)));
       return it;
     })));
   } else {
     panel.append(div("bar-chart", groups.map(([key], i) => {
-      const it = btn(null, [div("bar-name", groupLabel(ctx, prop, key)), div("bar-space", h("div", { class: "bar-fill", style: { width: Math.abs(Number(values[i]) || 0) / max * 100 + "%", background: palette[i] } })), span("bar-value", fmtVal(values[i]))], (e, t) => show(i, t), "bar-item");
+      const it = btn(null, [div("bar-name", groupLabel(ctx, prop, key)), div("bar-space", h("div", { class: "bar-fill", style: { width: Math.abs(Number(values[i]) || 0) / max * 100 + "%", background: palette[i] } })), span("bar-value", fmtVal(values[i]))], (_e, t) => show(i, t), "bar-item");
       it.style.setProperty("--i", String(Math.min(i, 10)));
       return it;
     })));
@@ -1225,20 +1257,69 @@ function validateFormField(c, raw) {
   const s = String(raw ?? "").trim();
   if (c.type === "title" && !s) return L("\u8BF7\u8F93\u5165\u6807\u9898", "Title is required");
   if (!s) return "";
-  if (c.type === "number" && parseCell(S.doc, c, s) === "") return L("\u8BF7\u8F93\u5165\u6709\u6548\u6570\u5B57", "Enter a valid number");
+  if (c.type === "number" && S.doc && parseCell(S.doc, c, s) === "") return L("\u8BF7\u8F93\u5165\u6709\u6548\u6570\u5B57", "Enter a valid number");
   if (c.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return L("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u7535\u5B50\u90AE\u7BB1", "Enter a valid email address");
   if (c.type === "url" && !safeURL(s)) return L("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u7F51\u5740\uFF08\u5982 https://\u2026\uFF09", "Enter a valid URL");
   return "";
 }
+function formChoices(c) {
+  if (c.type === "multi") return { items: (c.options || []).map((o) => [o.name, o.name]) };
+  if (c.type === "person" && S.team?.info.people) {
+    return { items: S.team.info.people.filter((u) => !u.disabled && u.kind !== "anonymous").map((u) => [u.id, u.name]) };
+  }
+  if (c.type === "relation") {
+    const ids = c.target ? S.doc?.dbs[c.target]?.order || [] : [];
+    const items = ids.slice(0, FORM_RELATION_CAP).map((id) => S.doc?.pages[id]).filter((p) => !!p && !p.trash).map((p) => [p.id, title(p)]);
+    return { items, total: ids.length };
+  }
+}
+let mountedForms = /* @__PURE__ */ new WeakMap();
+function clearMountedForms() {
+  mountedForms = /* @__PURE__ */ new WeakMap();
+}
 function form(ctx) {
-  const { cols } = ctx;
+  const { doc, team } = S;
+  const formCols = ctx.cols.filter((c) => !readOnly.includes(c.type));
+  const fields = formCols.map((c) => ({ c, choices: formChoices(c) }));
+  const key = JSON.stringify([
+    pref.lang,
+    ctx.access,
+    ctx.locked,
+    ctx.orderLocked,
+    ctx.configLocked,
+    ctx.expanded,
+    team?.info.user?.id,
+    team?.info.readOnly?.[ctx.db.id],
+    ctx.db.id,
+    ctx.db.page,
+    ctx.v,
+    fields
+  ]);
+  const prior = ctx.root?.ownerDocument.querySelector('.database[data-block="' + CSS.escape(ctx.b.id) + '"] > .db-canvas > form.data-form');
+  if (prior && mountedForms.get(prior)?.(ctx, key)) {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && prior.contains(focused)) queueMicrotask(() => {
+      if (focused.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true });
+    });
+    return prior;
+  }
   const root = h("form", { class: "data-form", novalidate: "" });
-  const formCols = cols.filter((c) => !readOnly.includes(c.type));
   const props = {}, rawInputs = {}, errors = {}, resetters = [];
   const banner = div("form-feedback");
   banner.hidden = true;
+  let submitted;
+  mountedForms.set(root, (next, nextKey) => {
+    if (key !== nextKey || S.doc !== doc || S.team !== team || ctx.p !== next.p || ctx.b !== next.b || ctx.v !== next.v) return false;
+    if (submitted && (doc?.pages[submitted.id] !== submitted || submitted.trash)) {
+      banner.hidden = true;
+      banner.replaceChildren();
+      submitted = void 0;
+    }
+    ctx = next;
+    return true;
+  });
   const controls = div("stack form-fields");
-  for (const c of formCols) {
+  for (const { c, choices } of fields) {
     let fieldNode;
     const errEl = div("form-error");
     errEl.hidden = true;
@@ -1255,14 +1336,18 @@ function form(ctx) {
     };
     if (c.type === "file") {
       fieldNode = div("file-input");
+      const files = () => {
+        const value = props[c.id];
+        return Array.isArray(value) ? value : [];
+      };
       const draw = () => {
         fieldNode.replaceChildren(
-          fileList(props[c.id], (values) => {
+          fileList(files(), (values) => {
             write(values);
             draw();
           }),
-          btn("clip", L("\u6DFB\u52A0\u6587\u4EF6", "Add file"), (e, t) => mediaPicker(t, "file", (files) => {
-            write([...props[c.id] || [], ...files]);
+          btn("clip", L("\u6DFB\u52A0\u6587\u4EF6", "Add file"), (_e, t) => mediaPicker(t, "file", (added) => {
+            write([...files(), ...added]);
             draw();
           }, { multiple: true }), "btn border")
         );
@@ -1270,28 +1355,31 @@ function form(ctx) {
       draw();
       resetters.push(draw);
     } else if (c.type === "check") fieldNode = checkbox(false, write, c.name);
-    else if (c.type === "multi" || c.type === "relation" || c.type === "person" && S.team?.info?.people) {
-      const allRel = c.type === "relation" ? S.doc.dbs[c.target]?.order || [] : [];
-      const items = c.type === "multi" ? c.options.map((o) => [o.name, o.name]) : c.type === "person" ? (S.team.info.people || []).filter((u) => !u.disabled && u.kind !== "anonymous").map((u) => [u.id, u.name]) : allRel.slice(0, FORM_RELATION_CAP).map((id) => S.doc.pages[id]).filter((p) => p && !p.trash).map((p) => [p.id, title(p)]);
+    else if (choices) {
+      const { items, total } = choices;
       fieldNode = div("form-multi", items.map(([k, text]) => h("label", "row", checkbox(false, (on) => {
-        const arr = props[c.id] || [];
+        const existing = props[c.id];
+        const arr = Array.isArray(existing) ? existing.filter((x) => typeof x === "string") : [];
         write(on ? [...arr, k] : arr.filter((x) => x !== k));
       }, text), c.type === "multi" ? labelFor(c, k) : c.type === "person" ? span("row", icon("person", 14), text) : text)));
-      if (c.type === "relation" && allRel.length > FORM_RELATION_CAP) {
-        fieldNode.append(note(L("\u5DF2\u663E\u793A\u524D " + FORM_RELATION_CAP + " \u6761\uFF0C\u5171 " + allRel.length + " \u6761\u8BB0\u5F55", "Showing first " + FORM_RELATION_CAP + " of " + allRel.length + " records")));
+      if (total !== void 0 && total > FORM_RELATION_CAP) {
+        fieldNode.append(note(L("\u5DF2\u663E\u793A\u524D " + FORM_RELATION_CAP + " \u6761\uFF0C\u5171 " + total + " \u6761\u8BB0\u5F55", "Showing first " + FORM_RELATION_CAP + " of " + total + " records")));
       }
     } else if (tagTypes.includes(c.type)) {
-      fieldNode = select([["", L("\u9009\u62E9\u9009\u9879\u2026", "Select\u2026"), { placeholder: true }], ...c.options.map((o) => [o.name, o.name, { color: o.color }])], "", write, "input", { label: c.name });
+      const picker = select([["", L("\u9009\u62E9\u9009\u9879\u2026", "Select\u2026"), { placeholder: true }], ...(c.options || []).map((o) => [o.name, o.name, { color: o.color }])], "", write, "input", { label: c.name });
+      fieldNode = picker;
       resetters.push(() => {
-        fieldNode.value = "";
+        picker.value = "";
       });
     } else if (c.type === "text") fieldNode = h("textarea", { class: "input", rows: 3, oninput: (e) => {
-      write(e.target.value);
-      check(e.target.value);
+      if (e.target instanceof HTMLTextAreaElement) {
+        write(e.target.value);
+        check(e.target.value);
+      }
     } });
     else fieldNode = input("", c.type === "date" ? "" : c.name, (val) => {
       check(val);
-      write(parseCell(S.doc, c, val));
+      if (S.doc) write(parseCell(S.doc, c, val));
     }, { type: ["number", "date", "email", "url"].includes(c.type) ? c.type : "text", step: c.type === "number" ? "any" : null, required: c.type === "title" ? "" : null });
     controls.append(div("form-field", div("form-title", typeIcon(c), c.name, c.type === "title" ? span("danger", "*") : null), fieldNode, errEl));
   }
@@ -1299,7 +1387,7 @@ function form(ctx) {
   root.append(banner, controls, submit);
   root.onsubmit = (e) => {
     stop(e);
-    if (ctx.locked) return;
+    if (ctx.locked || ctx.root && !root.isConnected) return;
     let valid = true;
     for (const c of formCols) {
       if (["title", "number", "email", "url"].includes(c.type)) {
@@ -1319,6 +1407,12 @@ function form(ctx) {
     const payload = { ...props };
     delete payload.title;
     const p = ctx.add({ title: name, props: payload, template: null, silent: true });
+    if (!p) {
+      banner.hidden = false;
+      banner.className = "form-feedback error";
+      banner.replaceChildren(icon("alert", 15), span("", L("\u8BB0\u5F55\u672A\u4FDD\u5B58\uFF0C\u5DF2\u4FDD\u7559\u586B\u5199\u5185\u5BB9", "Record not saved. Your entries have been kept.")));
+      return;
+    }
     root.reset();
     for (const k of Object.keys(props)) delete props[k];
     for (const k of Object.keys(rawInputs)) delete rawInputs[k];
@@ -1328,6 +1422,7 @@ function form(ctx) {
     }
     for (const reset of resetters) reset();
     banner.hidden = false;
+    submitted = p;
     banner.className = "form-feedback success";
     banner.replaceChildren(icon("check", 15), span("", L("\u8BB0\u5F55\u5DF2\u63D0\u4EA4\uFF1A", "Submitted: ") + name), grow(), btn(null, L("\u6253\u5F00\u8BB0\u5F55", "Open"), () => ctx.open(p), "btn small"));
     toast(L("\u8BB0\u5F55\u5DF2\u6DFB\u52A0", "Page added"), L("\u6253\u5F00", "Open"), () => ctx.open(p));
@@ -1350,4 +1445,4 @@ function renderLayout(ctx) {
       return cards(ctx);
   }
 }
-export {applyRegroup, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, renderLayout, toastReadOnlyGroup, toastSortOrder}
+export {applyRegroup, clearMountedForms, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, renderLayout, toastReadOnlyGroup, toastSortOrder}

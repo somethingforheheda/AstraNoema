@@ -2,6 +2,7 @@ import { S, exportAll, page, editing, canManagePage, showHistory } from '../publ
 import { workspaceName } from '../public/model.js'
 import { animateUI, motionPreference } from '../public/motion.js'
 import {
+  type Child,
   L,
   append,
   btn,
@@ -31,7 +32,7 @@ import {
   toast,
   toggle,
 } from '../public/ui.js'
-import { send, workspaceBase, type Data, type WorkspaceSummary } from './net'
+import { send, workspaceBase, type WorkspaceSummary } from './net'
 import {
   action,
   avatar,
@@ -48,6 +49,7 @@ import {
   row,
   stack,
   sub,
+  watchSession,
   type TabPanel,
   type TabRefresh,
 } from './widgets'
@@ -108,11 +110,11 @@ function aiSubTabLabel(name: string) {
   return name
 }
 
-function setSection(heading: string, ...children: any[]) {
+function setSection(heading: string, ...children: Child[]) {
   return div('bl-set-section', div('bl-set-section-title', heading), ...children)
 }
 
-function setRow(heading: string, desc: string, control: any) {
+function setRow(heading: string, desc: string, control: Child) {
   return div(
     'bl-set-row',
     div('bl-set-row-copy', div('bl-set-row-title', heading), desc ? div('bl-set-row-desc', desc) : null),
@@ -302,7 +304,7 @@ function preferencesPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel
   }
 }
 
-const NOTIFY_DEFAULTS: Record<string, boolean> = {
+const NOTIFY_DEFAULTS = {
   mentions: true,
   replies: true,
   comments: true,
@@ -315,16 +317,16 @@ const NOTIFY_DEFAULTS: Record<string, boolean> = {
 // A reopened settings panel can attach to an in-flight save on the same session.
 // Its switch follows the acknowledgement without resubmitting the update.
 type PendingSwitch = { value: boolean; done: Promise<boolean> }
-const notificationSaves = new WeakMap<object, Map<string, PendingSwitch>>()
+const notificationSaves = new WeakMap<typeof S.team, Map<string, PendingSwitch>>()
 
 function notificationsPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
   const t = S.team
   const actor = t.info.user.id
   const workspace = t.info.workspace?.id
-  const sameAccount = () => S.team === t && !t.ended && t.info.user.id === actor && t.info.workspace?.id === workspace
+  const sameAccount = watchSession(t)
   const pending = notificationSaves.get(t) ?? new Map<string, PendingSwitch>()
   notificationSaves.set(t, pending)
-  const switchRow = (key: string, heading: string, desc: string) => {
+  const switchRow = (key: keyof typeof NOTIFY_DEFAULTS, heading: string, desc: string) => {
     const id = JSON.stringify([workspace, actor, key])
     const saved = () => (t.info.notifyPrefs?.[key] ?? NOTIFY_DEFAULTS[key]) !== false
     const saving = pending.get(id)
@@ -475,9 +477,11 @@ function generalPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
     readOnly: !canEdit,
   })
   const initialName = nameInput.value
+  const active = watchSession(t)
   const syncWorkspaceMeta = async (updated?: { name?: string; icon?: string }) => {
+    if (!active()) return false
     const me = await t.currentIdentity('workspace')
-    if (!me || t.ended || S.team !== t) return
+    if (!me || !active()) return false
     // Other settings may have changed while this metadata read was in flight.
     if (me.workspace) t.info.workspace = me.workspace
     if (me.workspaces) t.info.workspaces = me.workspaces
@@ -487,7 +491,9 @@ function generalPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
       if (S.base) S.base.name = nextName
     }
     await t.refresh()
+    if (!active()) return false
     S.render('nav')
+    return true
   }
   const saveName = action(
     L('保存', 'Save'),
@@ -498,7 +504,7 @@ function generalPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
       await clean()
       if (!isAlive() || !t.admin) return
       const updated = await send<{ name?: string }>('workspace-update', { name: cleanName })
-      await syncWorkspaceMeta(updated)
+      if (!await syncWorkspaceMeta(updated)) return
       toast(L('已更新工作空间名称', 'Workspace name updated'))
       if (isAlive() && nameInput.value === submitted) await refresh(true)
     },
@@ -508,14 +514,14 @@ function generalPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
         workspaceGlyph(ws),
         button(
           L('选择图标', 'Choose icon'),
-          (_: Event, el: HTMLElement) =>
+          (el) =>
             S.emojiPicker(el, async (emoji: string) => {
               if (!isAlive()) return
               try {
                 await clean()
                 if (!isAlive() || !t.admin) return
                 const updated = await send<{ icon?: string }>('workspace-update', { icon: emoji })
-                await syncWorkspaceMeta(updated)
+                if (!await syncWorkspaceMeta(updated)) return
                 toast(L('已更新工作空间图标', 'Workspace icon updated'))
                 if (isAlive() && nameInput.value === initialName) await refresh(true)
               } catch (e) {
@@ -533,7 +539,7 @@ function generalPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
                 await clean()
                 if (!isAlive() || !t.admin) return
                 const updated = await send<{ icon?: string }>('workspace-update', { icon: '' })
-                await syncWorkspaceMeta(updated)
+                if (!await syncWorkspaceMeta(updated)) return
                 toast(L('已恢复默认图标', 'Default icon restored'))
                 if (isAlive() && nameInput.value === initialName) await refresh(true)
               },
@@ -542,7 +548,7 @@ function generalPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel {
       ]
     : [workspaceGlyph(ws), badge(L('仅管理员可修改', 'Admins only'))]
 
-  const nodes: any[] = [
+  const nodes: Child[] = [
     setSection(
       L('工作空间设置', 'Workspace settings'),
       setRow(
@@ -656,7 +662,7 @@ function deleteWorkspaceDialog(ws: WorkspaceSummary) {
       if (confirmInput.value.trim() !== ws.name.trim()) {
         throw Error(L('输入的工作空间名称不匹配', 'Workspace name does not match'))
       }
-      const res = await send('workspace-delete', { confirm: confirmInput.value.trim() })
+      const res = await send<{ redirect?: string }>('workspace-delete', { confirm: confirmInput.value.trim() })
       if (!dialogClosed && dlg?.isConnected) closeModal()
       toast(L('工作空间已删除', 'Workspace deleted'))
       location.href = res.redirect || '/'
@@ -856,10 +862,26 @@ function importPanel(): TabPanel {
   }
 }
 
-function publicPagesPanel(data: Data, refresh: TabRefresh, isAlive: () => boolean): TabPanel {
-  const items: Data[] = data?.links || []
+type PublicLink = {
+  page: string
+  title: string
+  code: string
+  general: boolean
+  role: number
+  expires: number
+  live: boolean
+  children: boolean
+  records: boolean
+  ownerName: string
+  canManage: boolean
+}
+type PublicLinks = { links: PublicLink[]; access: number }
+
+function publicPagesPanel(data: PublicLinks, refresh: TabRefresh, isAlive: () => boolean): TabPanel {
+  const team = S.team, active = watchSession(team)
+  const items = data?.links || []
   const liveCount = items.filter((x) => x.live).length
-  const nodes: any[] = [
+  const nodes: Child[] = [
     row(
       flex(
         sub(
@@ -957,9 +979,12 @@ function publicPagesPanel(data: Data, refresh: TabRefresh, isAlive: () => boolea
                       'Guest access through this link will stop. Other sharing and publishing settings are unchanged.',
                     ),
                     async () => {
+                      if (!isAlive() || !active()) return
                       if (item.general) await send('web-link', { page: item.page, role: 0, access: data.access })
                       else await send('link', { page: item.page, role: 0 })
-                      await S.team.refresh()
+                      if (!active()) return
+                      await team.refresh()
+                      if (!active()) return
                       toast(item.general ? L('已关闭链接访问', 'Link access turned off') : L('已停止公开', 'Unpublished'))
                       if (isAlive()) await refresh(true)
                     },
@@ -979,6 +1004,7 @@ function publicPagesPanel(data: Data, refresh: TabRefresh, isAlive: () => boolea
 
 export function createWorkspaceDialog() {
   const owner = S.team
+  const active = watchSession(owner)
   let chosenIcon = ''
   let dialogClosed = false
   let dlg: HTMLElement | null = null
@@ -992,7 +1018,7 @@ export function createWorkspaceDialog() {
         workspaceGlyph({ icon: chosenIcon }),
         button(
           chosenIcon ? L('更换图标', 'Change icon') : L('选择图标', 'Choose icon'),
-          (_: Event, el: HTMLElement) =>
+          (el) =>
             S.emojiPicker(el, (emoji: string) => {
               if (dialogClosed || !dlg?.isConnected) return
               chosenIcon = emoji
@@ -1010,7 +1036,7 @@ export function createWorkspaceDialog() {
               },
             )
           : null,
-      ].filter(Boolean),
+      ].filter(node => node !== null),
     )
   }
   drawGlyph()
@@ -1021,13 +1047,13 @@ export function createWorkspaceDialog() {
       const cleanName = name.value.trim()
       if (!cleanName) throw Error(L('请填写工作空间名称', 'Please enter a workspace name'))
       await clean()
-      if (dialogClosed || !dlg?.isConnected || owner !== S.team || owner.ended) return
-      const res = await send('workspace-create', { name: cleanName, icon: chosenIcon })
-      if (owner !== S.team || owner.ended) return
+      if (dialogClosed || !dlg?.isConnected || !active()) return
+      const res = await send<Pick<WorkspaceSummary, 'name' | 'url'>>('workspace-create', { name: cleanName, icon: chosenIcon })
+      if (!active()) return
       if (dialogClosed || !dlg?.isConnected) {
         toast(L('已创建工作空间，可在侧边栏切换', 'Workspace created. Switch from the sidebar.'))
-        void owner.currentIdentity('workspace').then((me?: {workspaces?: WorkspaceSummary[]}) => {
-          if (owner === S.team && !owner.ended && me?.workspaces) owner.info.workspaces = me.workspaces
+        void owner.currentIdentity('workspace').then((me) => {
+          if (active() && me?.workspaces) owner.info.workspaces = me.workspaces
         }).catch(() => {})
         return
       }
@@ -1060,7 +1086,7 @@ export function createWorkspaceDialog() {
     [
       quiet(
         L('取消', 'Cancel'),
-        closeModal,
+        () => closeModal(),
       ),
       create,
     ],
@@ -1087,7 +1113,7 @@ export function workspaceSwitcherMenu(target: HTMLElement, above = true) {
   const roleLabel = kinds[t.info.user.kind] || L('成员', 'Member')
   const r = pos(target)
 
-  const nodes: any[] = [
+  const nodes: Child[] = [
     div(
       'bl-ws-pop-head',
       workspaceGlyph(ws),
@@ -1147,6 +1173,7 @@ export function workspaceSwitcherMenu(target: HTMLElement, above = true) {
 export function openSettings(initialTab?: string, options: SettingsOptions = {}) {
   const t = S.team
   if (!t || t.public) return Promise.resolve()
+  const active = watchSession(t)
   const resolved = normalizeTab(initialTab)
   let currentTab: SettingsTab = resolved.tab
   let currentAiTab: string = options.aiTab || resolved.aiTab || '模型服务'
@@ -1163,9 +1190,9 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
   const infoRead = dialogRead(() => send('members'))
   const connectionsRead = dialogRead(() => send('mcp-connections'))
   const activityRead = dialogRead(() => send('activity'))
-  const publicLinksRead = dialogRead(() => send('public-links'))
-  const aiConfigRead = dialogRead<any>(() => loadAiState('config'))
-  const aiAgentRead = dialogRead<any>(() => loadAiState('agents'))
+  const publicLinksRead = dialogRead(() => send<PublicLinks>('public-links'))
+  const aiConfigRead = dialogRead(() => loadAiState('config'))
+  const aiAgentRead = dialogRead(() => loadAiState('agents'))
 
   const allEntries: NavEntry[] = [
     {
@@ -1339,7 +1366,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       clearLoading()
     },
   })
-  const isAlive = () => !closed && dialog.isConnected && S.team === t && !t.ended
+  const isAlive = () => !closed && dialog.isConnected && active()
 
   function drawNav() {
     for (const e of entries) if (e.isProfile) e.title = t.info.user.name
@@ -1437,7 +1464,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
         await refresh(true)
       }
       const reloadMcp = async (trigger?: unknown) => {
-        if (!isModal() || t.ended) return
+        if (!isModal() || !active()) return
         if (trigger instanceof HTMLElement && !trigger.isConnected) return
         await openSettings('MCP')
       }
@@ -1467,11 +1494,8 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
           return b
         }),
       )
-      const panel = await aiSettingsPanel(currentAiTab, refresh, fresh, aiConfigRead, aiAgentRead)
-      return {
-        content: [bar, ...(Array.isArray(panel.content) ? panel.content : [panel.content])],
-        footer: panel.footer,
-      }
+      const panel: TabPanel = await aiSettingsPanel(currentAiTab, refresh, fresh, aiConfigRead, aiAgentRead)
+      return { content: [bar, panel.content], footer: panel.footer }
     }
     return memberPanel(tab, await infoRead(fresh), {}, undefined, () => refresh(true))
   }
@@ -1536,7 +1560,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       inner.replaceChildren(
         div(
           'bl-tip',
-          sub((e as Error)?.message || L('加载失败，请重试', 'Failed to load. Please try again.')),
+          sub((e instanceof Error && e.message) || L('加载失败，请重试', 'Failed to load. Please try again.')),
           quiet(
             L('重试', 'Retry'),
             () => {

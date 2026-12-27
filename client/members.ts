@@ -1,27 +1,27 @@
 import { generalAccess } from './general-access'
+import {
+  readActivityEntries, readMembersInfo, type ActivityInfo, type MembersInfo,
+  type InviteResponse, type MyAccessResponse, type SharingResponse, type HistoryRevision,
+  type PublicPreviewResponse, type MovePreviewResponse, type AccessPreviewResponse,
+  type ShareActionArgs, type MemberActionArgs, type SpaceActionArgs,
+} from './member-data'
 import { openPortraitEditor } from './portrait-editor'
 import { openSettings } from './features'
-import { S, title, change, undo } from '../public/state.js'
-import { clone, normalizeColumnGroups, same, sameBlockSlot, trashed, uid } from '../public/model.js'
-import { plain } from '../public/rich.js'
-import { animateUI, flashCopied } from '../public/motion.js'
+import { S, title } from '../public/state.js'
+import { trashed } from '../public/model.js'
+import { flashCopied } from '../public/motion.js'
 import {
+  type Option,
   h,
   icon,
-  append,
   div,
-  span,
-  btn,
   grow,
   line,
-  modal,
-  modalHead,
   closeModal,
   isModal,
   hasPop,
   field,
   input,
-  note,
   toast,
   copyText,
   confirmAction,
@@ -52,8 +52,21 @@ import {
   check,
   clip,
   write,
+  watchSession,
   clean,
 } from './widgets'
+
+export type { MemberInvite, MemberSession, MembersInfo, ActivityEntry, ActivityInfo } from './member-data'
+
+type DatabaseBlock = Block & { type: 'database'; db: string }
+
+const isDatabaseBlock = (b: Block): b is DatabaseBlock =>
+  b.type === 'database' && typeof b.db === 'string' && b.db.length > 0
+
+const dbTitle = (dbId: string): string => {
+  const value = S.doc.dbs[dbId]?.title
+  return typeof value === 'string' && value ? value : L('数据库', 'Database')
+}
 
 // A response belongs only to the form that sent it. An old animation or a
 // new dialog for the same page must not receive the result or its error.
@@ -118,9 +131,9 @@ export function invite(page?: Page, team?: Space) {
       const previous = fields.map(field => field.disabled)
       const sent = { kind: mode.value, role: Number(permission.value), minutes: Number(ttl.value) }
       fields.forEach(field => { field.disabled = true })
-      let r
+      let r: InviteResponse | undefined
       try {
-        r = await inDialog(output, () => send('invite', { page: page?.id, team: team?.id, ...sent }))
+        r = await inDialog(output, () => send<InviteResponse>('invite', { page: page?.id, team: team?.id, ...sent }))
       } finally {
         fields.forEach((field, i) => { field.disabled = previous[i] })
       }
@@ -196,7 +209,9 @@ export function cancelShareRead() {
 export async function share(p: Page, selected = '', initial = '共享') {
   // The sidebar can intentionally open another page. Track the current visit
   // separately from the requested target, including a return to the same URL.
+  if (!p?.id || !S.team || S.team.ended) return
   const page = p.id, team = S.team, origin = S.pageId, peek = S.peekId
+  const session = watchSession(team), access = team.access
   const key = JSON.stringify([page, selected, initial])
   if (pendingShare?.key === key && pendingShare.active()) return
   cancelShareRead()
@@ -206,7 +221,7 @@ export async function share(p: Page, selected = '', initial = '共享') {
   function active(): boolean {
     if (observer.takeRecords().length) cancel()
     const target = S.doc?.pages[page]
-    return pendingShare === task && S.team === team && !team.ended &&
+    return pendingShare === task && session() && team.access === access &&
       S.pageId === origin && S.peekId === peek && !!target && !trashed(S.doc, target)
   }
   function cancel() {
@@ -233,12 +248,12 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   p = S.doc.pages[p.id]
   const copyPage = (web = false) => button(web ? L('复制链接', 'Copy link') : L('复制内部链接', 'Copy internal link'), (b: HTMLElement) => { copyText(location.origin + workspaceBase + '/#/' + p.id); flashCopied(b) }, 'btn border', 'link')
   if (S.team.role(p) < 5 || !S.team.info.canCreate) {
-    const access = await send('my-access', { page: p.id }, undefined, signal)
+    const access = await send<MyAccessResponse>('my-access', { page: p.id }, undefined, signal)
     if (!activeRead()) return
     p = S.doc.pages[p.id]
     box(L('共享「' + title(p) + '」', 'Share "' + title(p) + '"'), [
       row(avatar(S.team.info.user), flex(S.team.info.user.name + L('（我）', ' (You)')), badge(labels[access.role])),
-      ...access.why.map(([why, level]: [string, number]) => row(flex(why), labels[level])),
+      ...access.why.map(([why, level]) => row(flex(why), labels[level])),
       sub(L('内部链接仅供已获得权限的账号使用。', 'Internal links only work for accounts with access.')),
     ], [
       access.role < 4 ? access.pending ? badge(L('已申请编辑权限', 'Edit access requested')) : action(
@@ -254,7 +269,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     return
   }
   const page = p.id,
-    meta = await send('sharing', { page }, undefined, signal)
+    meta = await send<SharingResponse>('sharing', { page }, undefined, signal)
   if (!activeRead()) return
   p = S.doc.pages[page]
   if (S.team.role(p) < 5 || !S.team.info.canCreate) return
@@ -282,9 +297,10 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   ]
   let active = initial
   const back = () => {
-    if (S.doc.pages[page]) void share(S.doc.pages[page], '', active)
+    const latest = S.doc?.pages[page]
+    if (latest) void share(latest, '', active)
   }
-  const set = async (cmd: string, args: Data) => {
+  const set = async <K extends keyof ShareActionArgs>(cmd: K, args: ShareActionArgs[K]) => {
     const dialog = document.querySelector<HTMLElement>('#dialog .bl-share-dialog')
     const controls = dialog?.querySelectorAll<HTMLElement>('.modal-body, .modal-foot')
     controls?.forEach(el => { el.inert = true })
@@ -292,7 +308,8 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     try {
       await write(cmd, { page, ...args })
       if (dialog && !dialog.closest('#dialog')) return
-      if (S.doc.pages[page] && S.team.role(p) === 5) await share(S.doc.pages[page], '', active)
+      const latest = S.doc?.pages[page]
+      if (latest && S.team.role(latest) === 5) await share(latest, '', active)
       else closeModal()
     } finally {
       controls?.forEach(el => { el.inert = false })
@@ -311,7 +328,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   }
   let permission = permissionFor(selected)
   const lookup = chooser(
-    [['', L('选择成员、群组或团队', 'Select member, group, or teamspace'), { placeholder: true, icon: 'people' }], ...all.filter(x => !meta.grants[x[0]])],
+    [['', L('选择成员、群组或团队', 'Select member, group, or teamspace'), { placeholder: true, icon: 'people' }], ...all.filter(x => !Object.hasOwn(meta.grants, x[0]))],
     selected,
     (id: string) => {
       const next = permissionFor(id, permission.value)
@@ -333,7 +350,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   const list = div('bl-stack bl-share-list')
   for (const u of owners) list.append(row(avatar(u), flex(u.name), badge(L('页面所有者', 'Page owner'))))
   for (const [id, role] of Object.entries(meta.grants)) {
-    if (id === 'members') continue
+    if (id === 'members' || (typeof role !== 'number' && typeof role !== 'string')) continue
     const u = people.find((x) => x.id === id)
     const t = u?.name || all.find((x) => x[0] === id)?.[1] || L('团队', 'Team')
     list.append(
@@ -388,10 +405,10 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   const publish = stack()
   let publicRevision = 0
   publish.addEventListener('change', () => { publicRevision++ })
-  const generalLive = meta.general?.expires > Date.now()
+  const generalLive = !!meta.general && meta.general.expires > Date.now()
   const general = own ? generalAccess({
     page: p, grant: meta.general, access: meta.access,
-    alsoPublished: link?.expires > Date.now(),
+    alsoPublished: !!link && link.expires > Date.now(),
     grantedToWorkspace: !!(meta.grants.members || meta.space),
     preview: (field, records) => {
       const revision = ++publicRevision
@@ -399,7 +416,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       return inDialog(field, async () => {
         await clean()
         if (current() && field.isConnected)
-          return send('public-preview', { page, role: 1, children: false, records, uploads: false, general: true })
+          return send<PublicPreviewResponse>('public-preview', { page, role: 1, children: false, records, uploads: false, general: true })
       }, current)
     },
     save: args => set('web-link', args),
@@ -415,16 +432,17 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
             ['', L('个人空间', 'Private'), { icon: 'lock' }],
             ...groups
               .filter((g) => g.kind === 'space' && g.role >= 4)
-              .map((g) => [g.id, g.name, { icon: 'home' }]),
+              .map<Option>((g) => [g.id, g.name, { icon: 'home' }]),
           ],
           meta.space || '',
           async (space: string) => {
-            const check = await send('move-preview', { page, space })
+            const check = await inDialog(common, () => send<MovePreviewResponse>('move-preview', { page, space }))
+            if (!check) return
             box(
               L('移动页面前核对权限', 'Review access changes before moving'),
               [
                 sub(L('下面是当前页面的变化。继承权限的子页会随之更新。', 'Changes for this page are shown below. Inheriting subpages update accordingly.')),
-                ...check.changes.map((x: Data) =>
+                ...check.changes.map((x) =>
                   row(flex(x.name), badge(labels[x.old]), icon('arrow', 15), badge(labels[x.role])),
                 ),
                 check.changes.length ? null : sub(L('其他成员的访问权限保持不变。', 'Access for other members remains unchanged.')),
@@ -447,12 +465,12 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     )
   }
   if (canRecord)
-    for (const b of p.blocks.filter((b) => b.type === 'database' && S.team.info.dbRoles[b.db] === 5)) {
+    for (const b of p.blocks.filter((b): b is DatabaseBlock => isDatabaseBlock(b) && S.team.info.dbRoles[b.db] === 5)) {
       const origin = S.doc.pages[S.doc.dbs[b.db]?.page]
       if (origin)
         common.append(
           button(
-            L('记录与属性权限 · ', 'Record & property access · ') + (S.doc.dbs[b.db]?.title || L('数据库', 'Database')),
+            L('记录与属性权限 · ', 'Record & property access · ') + dbTitle(b.db),
             () => rules(origin, b.db),
             'btn border',
             'table',
@@ -466,8 +484,9 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       ),
       sub(L('限制从文档、来源选择器及自动任务发起的模型请求。', 'Restricts model requests from editor, source picker, and automations.')),
     )
-    const live = link && link.expires > Date.now()
-    const expires = live && link.expires < 253402300799000
+    const liveLink = link && link.expires > Date.now() ? link : null
+    const live = !!liveLink
+    const expires = !!liveLink && liveLink.expires < 253402300799000
     const level = chooser(
       [
         ['0', L('不公开', 'Not public'), { icon: 'lock', description: L('仅已获授权的账号可以访问', 'Only authorized accounts can access') }],
@@ -475,13 +494,13 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
         ['2', L('任何人可评论', 'Anyone can comment'), { icon: 'comment', description: L('持有链接即可阅读、评论和回复', 'Anyone with the link can read and comment') }],
         ['4', L('任何人可编辑', 'Anyone can edit'), { icon: 'pen', description: L('持有链接即可修改内容和调整顺序', 'Anyone with the link can edit content') }],
       ],
-      live ? link.role : 0,
+      liveLink ? liveLink.role : 0,
       () => draw(),
       L('公开访问权限', 'Public access level'),
     )
     const ttl = chooser(
       [
-        ...(expires ? [['keep', L('保留截止日期', 'Keep expiration date'), { icon: 'calendar' }]] : []),
+        ...(expires ? [['keep', L('保留截止日期', 'Keep expiration date'), { icon: 'calendar' }]] satisfies Option[] : []),
         ['0', L('永久', 'Never expires'), { icon: 'forever' }],
         ['1', L('一天', '1 day'), { icon: 'clock' }],
         ['7', L('七天', '7 days'), { icon: 'calendar' }],
@@ -496,7 +515,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     const children = check(L('包含允许继承的子页面', 'Include inheriting subpages'), !!link?.children)
     const rows = check(L('包含页面中的源数据库记录', 'Include source database records on this page'), !!link?.records)
     const uploads = check(L('允许匿名上传附件', 'Allow anonymous file uploads'), !!link?.uploads)
-    const checked = (label: HTMLElement) => label.querySelector('input')!.checked
+    const checked = (label: HTMLElement) => !!label.querySelector('input')?.checked
     const submit = async (rotate = false) => {
       const role = +level.value
       const policy = {
@@ -513,7 +532,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       const current = () => revision === publicRevision
       const summary = await inDialog(settings, async () => {
         await clean()
-        if (current() && settings.isConnected) return send('public-preview', { page, ...policy })
+        if (current() && settings.isConnected) return send<PublicPreviewResponse>('public-preview', { page, ...policy })
       }, current)
       if (!summary) return
       const details = [
@@ -569,13 +588,13 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     }
     function draw() {
       settings.replaceChildren()
-      if (live) {
+      if (liveLink) {
         settings.append(
-          clip(location.origin + workspaceBase + '/s/' + link.code + '/', L('复制公开链接', 'Copy public link')),
+          clip(location.origin + workspaceBase + '/s/' + liveLink.code + '/', L('复制公开链接', 'Copy public link')),
           sub(
             L('当前链接 · ', 'Active link · ') +
-              labels[link.role] +
-              (expires ? L(' · 截止 ', ' · Expires ') + prettyTime(link.expires, true) : L(' · 长期有效', ' · Never expires')),
+              labels[liveLink.role] +
+              (expires ? L(' · 截止 ', ' · Expires ') + prettyTime(liveLink.expires, true) : L(' · 长期有效', ' · Never expires')),
           ),
         )
       } else if (!+level.value) {
@@ -682,12 +701,13 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     '',
     async (target: string) => {
       if (!target) return
-      const result = await send('preview', { page, target })
-      const schema = result.tables.map((t: Data) =>
+      const result = await inDialog(preview, () => send<AccessPreviewResponse>('preview', { page, target }))
+      if (!result) return
+      const schema = result.tables.map((t) =>
         stack(
           h('strong', '', t.title || L('数据库', 'Database')),
           sub(t.rows + L(' 条可见记录', ' visible records')),
-          row(...t.columns.map((c: Data) => badge(c.name + (c.edit ? '' : L(' · 只读', ' · Read-only'))))),
+          row(...t.columns.map((c) => badge(c.name + (c.edit ? '' : L(' · 只读', ' · Read-only'))))),
           sub(t.samples.join(L('、', ', '))),
         ),
       )
@@ -695,7 +715,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
         L(result.name + ' 的可见范围', 'Visible scope for ' + result.name),
         [
           row(flex(title(p)), badge(labels[result.role])),
-          ...result.why.map(([reason, level]: [string, number]) => row(flex(reason), labels[level])),
+          ...result.why.map(([reason, level]) => row(flex(reason), labels[level])),
           result.role
             ? sub(L('可见子页面 ' + result.childCount + ' 个', result.childCount + ' visible subpages'))
             : sub(L('此人当前不能访问该页面', 'This member cannot currently access this page')),
@@ -744,7 +764,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
         div('bl-row bl-access-row', icon('people', 18), flex(L('工作区全体成员', 'Everyone in workspace')), everyone),
         p.parent && meta.inherit ? sub(L('同时继承父页面的访问权限', 'Also inherits access from parent page')) : null,
         meta.space ? sub(L('可通过所属团队空间获得访问权限', 'Accessible through its teamspace')) : null,
-        link?.expires > Date.now() ? row(
+        link && link.expires > Date.now() ? row(
           icon('globe', 17),
           flex(L('已公开 · ', 'Public · ') + labels[link.role]),
           quiet(
@@ -755,7 +775,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       ], footer: [
         own && !meta.space && !p.db && (
           Object.keys(meta.grants).length ||
-          generalLive || link?.expires > Date.now() ||
+          generalLive || (!!link && link.expires > Date.now()) ||
           meta.hasInvites ||
           (p.parent && meta.inherit && S.team.info.areas[page] && S.team.info.areas[page] !== 'mine')
         ) ?
@@ -768,21 +788,22 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   )
 }
 function rules(p: Page, id: string) {
-  const d = S.doc.dbs[id]
-  const cfg = structuredClone(S.team.info.rules[id] || { columns: {} })
-  const fields = d.columns.filter((c: Data) => c.type === 'person')
+  const d = S.doc?.dbs[id]
+  if (!d) return
+  const cfg = structuredClone(S.team.info.rules[id] ?? { person: null, columns: {}, assigned: 3, onlyAssigned: false })
+  const fields = d.columns.filter((c) => c.type === 'person')
   const who = chooser(
-    [['', L('不按人员限制', 'No person restriction')], ['@creator', L('按记录创建者', 'By record creator')], ...fields.map((c: Data) => [c.id, c.name])],
+    [['', L('不按人员限制', 'No person restriction')], ['@creator', L('按记录创建者', 'By record creator')], ...fields.map<Option>((c) => [c.id, c.name])],
     cfg.person || '',
     () => {},
     L('按人员列分配', 'Assign by person column'),
   )
-  const assigned = chooser(levels([1, 2, 3, 4]), cfg.assigned || 3, () => {})
+  const assigned = chooser(levels(cfg.assigned === 0 ? [0, 1, 2, 3, 4] : [1, 2, 3, 4]), cfg.assigned, () => {})
   const only = check(L('只让普通成员看到分配给自己的记录', 'Show members only records assigned to them'), cfg.onlyAssigned)
   const cols = stack()
-  for (const c of d.columns.filter((c: Data) => c.type !== 'title')) {
+  for (const c of d.columns.filter((c) => c.type !== 'title')) {
     const rule = (cfg.columns[c.id] ??= { default: 4, grants: {} })
-    const options = [
+    const options: Option[] = [
       ['0', L('隐藏', 'Hidden'), { icon: 'hidden' }],
       ['1', L('只读', 'Read-only'), { icon: 'eye' }],
       ['4', L('可修改', 'Editable'), { icon: 'pen' }],
@@ -850,7 +871,8 @@ function rules(p: Page, id: string) {
     ],
     action(
       L('保存权限', 'Save access'),
-      async () => {
+      async (button) => {
+        const dialog = button.closest('.modal')
         await write('rules', {
           page: p.id,
           db: id,
@@ -858,10 +880,10 @@ function rules(p: Page, id: string) {
             ...cfg,
             person: who.value,
             assigned: +assigned.value,
-            onlyAssigned: !!who.value && only.querySelector('input').checked,
+            onlyAssigned: !!who.value && !!only.querySelector('input')?.checked,
           },
         })
-        closeModal()
+        if (dialog && dialog === document.querySelector('#dialog > .dim:last-child .modal')) closeModal()
         toast(L('已更新数据库权限', 'Database access updated'))
       },
     ),
@@ -874,20 +896,22 @@ export function members(tab?: string, pendingName?: string) {
 
 export function memberPanel(
   tab: string,
-  info: Data,
-  extra: Data,
+  rawInfo: MembersInfo | Data,
+  rawExtra: ActivityInfo | Data,
   pendingName?: string,
   onDone?: () => Promise<void>,
 ) {
+  const info = readMembersInfo(rawInfo)
+  const entries = readActivityEntries(rawExtra)
   const t = S.team
   const content = stack()
-  const again = async (cmd: string, m: Data) => {
+  const again = async <K extends keyof MemberActionArgs>(cmd: K, m: MemberActionArgs[K]) => {
     await write(cmd, m)
     if (onDone) await onDone()
     else await members(tab)
   }
-  const self = info.people?.find((person: Person) => person.id === t.info.user.id) || t.info.user
-  const people: Person[] = info.people || []
+  const people: Person[] = info.people
+  const self = people.find((person) => person.id === t.info.user.id) || t.info.user
   if (tab === '成员') {
     content.append(
       row(
@@ -965,7 +989,7 @@ export function memberPanel(
       open: L('开放', 'Open'),
       closed: L('申请加入', 'Request to join'),
     }
-    for (const sp of info.spaces as Space[]) {
+    for (const sp of info.spaces) {
       const node = row(
         flex(
           sp.name,
@@ -1058,7 +1082,7 @@ export function memberPanel(
       )
     }
   } else if (tab === '活动') {
-    const actions: Data = {
+    const actions: Record<string, string> = {
       'ai-policy': L('调整页面 AI 权限', 'Updated page AI policy'),
       'ai-approve': L('确认代理操作', 'Approved agent action'),
       'ai-undo': L('撤销代理操作', 'Undid agent action'),
@@ -1084,7 +1108,7 @@ export function memberPanel(
       leave: L('退出空间', 'Left teamspace'),
       join: L('加入空间', 'Joined teamspace'),
     }
-    for (const e of extra.entries)
+    for (const e of entries)
       content.append(
         row(flex(e.name + ' · ' + (actions[e.action] || e.action)), sub(prettyTime(e.stamp, true))),
       )
@@ -1116,8 +1140,11 @@ function spaceEditor(sp: Space | undefined, people: Person[]) {
   const def = chooser(levels([1, 2, 4]), sp?.default_role || 4, () => {}, L('新成员默认权限', 'Default member access'))
   const rows = stack()
   if (sp) {
-    const refresh = async (cmd: string, data: Data = {}) => {
-      await write(cmd, { id: sp.id, ...data })
+    const refresh = async <K extends keyof SpaceActionArgs>(
+      cmd: K,
+      ...rest: SpaceActionArgs[K] extends Record<string, never> ? [] : [SpaceActionArgs[K]]
+    ) => {
+      await write(cmd, { id: sp.id, ...(rest[0] ?? {}) })
       await members('团队与群组')
     }
     for (const id of sp.requests) {
@@ -1224,112 +1251,7 @@ function spaceEditor(sp: Space | undefined, people: Person[]) {
     560,
   )
 }
-function historyBlockText(b: any) {
-  if (b.type === 'database') return '▦ ' + (S.doc.dbs[b.db]?.title || L('数据库', 'Database'))
-  if (b.type === 'page' || b.type === 'link') return '↗ ' + (S.doc.pages[b.page]?.title || L('子页面', 'Subpage'))
-  if (b.type === 'divider') return '────────'
-  if (b.type === 'table') return (b.cells || []).map((r: string[]) => r.map(plain).join('  │  ')).join('\n')
-  if (b.media) return '⧉ ' + (b.media.name || L('附件', 'Attachment')) + (b.caption ? ' · ' + b.caption : '')
-  if (b.type === 'bookmark') return b.name || b.url || L('网页书签', 'Web bookmark')
-  const prefix = b.type === 'todo' ? (b.checked ? '✓ ' : '□ ') : b.type === 'bullet' ? '• ' : b.type === 'quote' ? '▎' : ''
-  return prefix + plain(b.html || '')
-}
-function historyBlockLine(b: any, text: string) {
-  if (b.type === 'divider') return h('hr')
-  const name =
-    b.type === 'database'
-      ? 'table'
-      : ['page', 'link'].includes(b.type)
-        ? 'arrowUpRight'
-        : b.media
-          ? 'clip'
-          : b.type === 'todo'
-            ? b.checked
-              ? 'checkSquare'
-              : 'square'
-            : b.type === 'bullet'
-              ? 'bullet'
-              : b.type === 'quote'
-                ? 'quote'
-                : null
-  return name ? [icon(name, 16), ' ', text.slice(b.type === 'quote' ? 1 : 2)] : text
-}
-function restoredBlocks(current: Block[], history: Block[]) {
-  const container = (b: Block) => b.type === 'database' || b.type === 'page'
-  const stillPresent = new Map(current.filter(container).map((b) => [b.id, b]))
-  const used = new Set(stillPresent.keys())
-  const next: Block[] = []
-  const ratios = new Map<string, number>()
-  const ancestors: number[] = []
-  let previous: Block | undefined
-  for (const slot of history) {
-    // A removed parent ends its previous sibling's subtree even when it
-    // contributes no block. Count only retained ancestors in the same column.
-    if (!sameBlockSlot(previous, slot)) ancestors.length = 0
-    const depth = slot.depth || 0
-    while (ancestors.length && ancestors.at(-1)! >= depth) ancestors.pop()
-    previous = slot
-    if (slot.columns && Number.isFinite(slot.columnRatio) && !ratios.has(slot.columns))
-      ratios.set(slot.columns, slot.columnRatio)
-    let block: Block
-    if (container(slot)) {
-      const match = stillPresent.get(slot.id)
-      if (!match || match.type !== slot.type || match.db !== slot.db || match.page !== slot.page) continue
-      stillPresent.delete(slot.id)
-      // Restore the historical position, never the historical view or source.
-      block = clone(match)
-      for (const key of ['depth', 'columns', 'side', 'columnRatio', 'columnCount']) {
-        if (Object.hasOwn(slot, key)) block[key] = slot[key]
-        else delete block[key]
-      }
-    } else {
-      block = clone(slot)
-      // An older paragraph may have been converted to a live subpage in place.
-      while (used.has(block.id)) block.id = uid()
-      used.add(block.id)
-    }
-    if (depth !== ancestors.length) block.depth = ancestors.length
-    ancestors.push(depth)
-    next.push(block)
-  }
-  normalizeColumnGroups(next, ratios)
-  // These live containers have no slot in the restored tree. Keep complete
-  // columns together, but never let them complete a historical column group.
-  const extras = Array.from(stillPresent.values(), (b): Block => clone(b))
-  const oldGroups = new Set(next.map((b) => b.columns).filter(Boolean))
-  const renamed = new Map<string, string>()
-  for (const b of extras) {
-    if (b.depth) b.depth = 0
-    if (b.columns && oldGroups.has(b.columns)) {
-      if (!renamed.has(b.columns)) renamed.set(b.columns, uid())
-      b.columns = renamed.get(b.columns)
-    }
-  }
-  normalizeColumnGroups(extras)
-  for (const b of [...next, ...extras]) if (!b.columns) {
-    delete b.side
-    delete b.columnRatio
-    delete b.columnCount
-  }
-  return next.concat(extras)
-}
-function restoreTeamPageSafe(live: Page, old: Data) {
-  const nextBlocks = restoredBlocks(live.blocks || [], old.blocks || [])
-  change(
-    '恢复页面版本',
-    () => {
-      for (const k of ['title', 'icon', 'cover', 'position', 'small', 'full', 'font']) {
-        if (Object.hasOwn(old, k)) (live as any)[k] = clone(old[k])
-        else delete (live as any)[k]
-      }
-      if (!live.database) live.blocks = nextBlocks.length ? nextBlocks : [{ id: live.blocks?.[0]?.id || 'b1', type: 'text', html: '' }]
-      if (live.database && S.doc.dbs[live.blocks[0]?.db]) S.doc.dbs[live.blocks[0].db].title = live.title
-    },
-    true,
-    live,
-  )
-  toast(L('已恢复页面内容', 'Page restored'), L('撤销', 'Undo'), () => undo())
-}
+
 export async function historyPage(p: Page) {
   const team = S.team, id = p?.id
   if (!id || !team || team.public || team.ended || team.info.roles[id] !== 5)
@@ -1342,7 +1264,6 @@ export async function historyPage(p: Page) {
   const current = () => historyVisit === visit && S.team === team && !team.ended && !team.public &&
     team.access === access && team.info.user.id === user && team.info.workspace?.id === workspace &&
     S.pageId === origin && S.peekId === peek
-  const showing = (panel: HTMLElement) => document.querySelector('#dialog .modal') === panel
   function readable(): Page | undefined {
     const live = S.doc?.pages[id]
     if (current() && team.info.roles[id] === 5 && live && !trashed(S.doc, live)) return live
@@ -1354,10 +1275,16 @@ export async function historyPage(p: Page) {
   const observer = new MutationObserver(() => controller.abort())
   for (const root of document.querySelectorAll('#dialog, #peek, #pop')) observer.observe(root, { childList: true })
   const superseded = () => controller.signal.aborted || observer.takeRecords().length || !current()
-  let revisions: Data[]
+  let revisions: HistoryRevision[]
+  let view: typeof import('./page-history')
   try {
-    const data = await send('history', { page: id }, undefined, controller.signal)
+    // The view is only needed for history. Both loads belong to this visit.
+    const [data, module] = await Promise.all([
+      send<{ history: HistoryRevision[] }>('history', { page: id }, undefined, controller.signal),
+      import('./page-history'),
+    ])
     if (superseded() || !readable()) return
+    view = module
     revisions = data.history || []
     p = S.doc.pages[id]
   } catch (err) {
@@ -1366,138 +1293,5 @@ export async function historyPage(p: Page) {
   } finally {
     observer.disconnect()
   }
-  if (!revisions.length) {
-    box(
-      L('版本历史 · ', 'Version history · ') + title(p),
-      [div('empty-state', icon('history', 30), sub(L('此页面尚无已保存的历史版本', 'No saved versions yet')))],
-      null,
-      460,
-    )
-    return
-  }
-  const list = div('history-index')
-  const preview = div('history-preview')
-  const footer = div('modal-foot')
-  const latestRev = revisions[0]?.rev
-  let seq = 0
-
-  const updated = L('页面已更新，请重新打开版本历史核对后再恢复', 'Page updated. Reopen version history before restoring.')
-  function restorable(): Page | undefined {
-    const live = readable()
-    if (!live || live.locked || live.database) toast(L('页面已锁定、已移除或权限已变化，无法恢复', 'Cannot restore because the page is locked, removed, or its permissions changed.'))
-    else if (!version || version !== latestRev || team.versions.pages[id] !== version)
-      toast(updated)
-    else if (S.status !== 'saved' || !same(live, S.base?.pages[id]))
-      toast(L('有尚未保存的修改，请在保存完成后重新打开版本历史', 'Unsaved changes pending. Reopen version history after saving.'))
-    else return live
-  }
-
-  function confirmRestore(old: Data) {
-    if (!restorable()) return closeModal()
-    const heading = L('恢复此版本？', 'Restore this version?')
-    // Keep this particular confirmation open during verification so it can be
-    // cancelled. A detached button must never close a different dialog.
-    let confirmed = false
-    const active = () => current() && showing(prompt)
-    const submit = btn(null, L('恢复', 'Restore'), async () => {
-      if (!active() || !restorable()) return
-      submit.disabled = true
-      try {
-        // This also rechecks full access on the server before a delayed sync can arrive.
-        const result = await send('history', { page: id, latest: true })
-        if (!active()) return
-        if (result.history?.[0]?.rev !== version) return toast(updated)
-        confirmed = true
-        closeModal()
-        if (!current() || isModal()) return
-        const live = restorable()
-        if (live) restoreTeamPageSafe(live, old)
-      } catch (err) {
-        if (active() || (confirmed && current())) fail(err)
-      } finally {
-        submit.disabled = false
-      }
-    }, 'btn primary')
-    const prompt = modal([
-      modalHead(heading),
-      div('modal-body', L('将恢复标题、封面、排版和正文内容，并保留当前已有的子页面、内联数据库、属性和评论。恢复前的内容仍可在版本历史中查看。', 'Restores title, cover, layout, and body content while keeping existing subpages, inline databases, properties, and comments. Previous content remains in version history.')),
-      div('modal-foot', btn(null, L('取消', 'Cancel'), () => { if (showing(prompt)) closeModal() }, 'btn border'), submit),
-    ], {
-      width: 410, title: heading, focus: false,
-      close: () => {
-        if (!confirmed) queueMicrotask(() => {
-          const live = readable()
-          if (live && !isModal() && !hasPop()) void historyPage(live)
-        })
-      },
-    })
-  }
-
-  async function pick(r: Data, el: HTMLElement) {
-    if (!active() || !readable()) return
-    const token = ++seq
-    const selected = () => token === seq && active() && !!readable()
-    const switching = !!preview.querySelector('.version-title')
-    for (const other of Array.from(list.children) as Element[]) other.classList.toggle('selected', other === el)
-    footer.replaceChildren()
-    if (switching) preview.style.opacity = '0.6'
-    else preview.replaceChildren(note(L('正在读取版本内容…', 'Loading version…')))
-    preview.setAttribute('aria-busy', 'true')
-    try {
-      const { history: old } = await send('history', { page: id, rev: r.rev })
-      if (!selected()) return
-      if (old?.id !== id) throw Error(L('历史版本不可用，请重新加载', 'Version unavailable, please reload'))
-      preview.style.opacity = ''
-      preview.removeAttribute('aria-busy')
-      const entries = (old.blocks || []).map((b: any) => ({ b, text: historyBlockText(b) }))
-      const meta = (r.name ? r.name + ' · ' : '') + prettyTime(r.stamp, true) + ' · v' + r.rev + (r.label ? ' · ' + r.label : '')
-      preview.replaceChildren(
-        span('muted', meta),
-        h('h2', 'version-title', old.icon || '', old.title || L('无标题', 'Untitled')),
-        ...entries.map((x: any) => div('version-block kind-' + x.b.type, historyBlockLine(x.b, x.text))),
-      )
-      preview.scrollTop = 0
-      if (switching) animateUI(preview, [{ opacity: 0.55, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], 165)
-      const live = S.doc.pages[id]
-      const canRestore = !live.locked && !live.database && r.rev !== latestRev
-      append(
-        footer,
-        btn('duplicate', L('复制纯文本', 'Copy plain text'), (_e: Event, t: HTMLElement) => {
-          if (!selected()) return
-          copyText([old.title || L('无标题', 'Untitled'), ...entries.map((x: any) => x.text)].join('\n'))
-          flashCopied(t)
-        }, 'btn subtle'),
-        grow(),
-        r.rev === latestRev ? badge(L('当前最新版本', 'Latest version')) : null,
-        canRestore
-          ? btn('undo', L('恢复此版本', 'Restore version'), () => {
-              if (token === seq && active()) confirmRestore(old)
-            }, 'btn primary')
-          : null,
-      )
-    } catch (err) {
-      if (selected()) {
-        preview.style.opacity = ''
-        preview.removeAttribute('aria-busy')
-        preview.replaceChildren(note((err as Error)?.message || L('读取版本失败', 'Failed to load version')))
-        footer.replaceChildren()
-      }
-    }
-  }
-
-  for (const r of revisions) {
-    const el = btn(
-      null,
-      [
-        div('row', span('truncate', prettyTime(r.stamp, true)), grow(), badge('v' + r.rev)),
-        span('truncate meta', (r.name || L('成员', 'Member')) + ' · ' + (r.label || L('修改页面', 'Edited page'))),
-      ],
-      () => void pick(r, el),
-      'history-version',
-    )
-    list.append(el)
-  }
-  const dialog = modal([modalHead(L('版本历史 · ', 'Version history · ') + title(p)), div('history-browser', list, preview), footer], { width: 860 })
-  const active = () => current() && showing(dialog)
-  await pick(revisions[0], list.firstChild as HTMLElement)
+  return view.showPageHistory({ page: p, version, revisions, current, readable, reopen: historyPage })
 }

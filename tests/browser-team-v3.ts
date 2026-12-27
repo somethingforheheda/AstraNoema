@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import net from 'node:net'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { chromium } from 'playwright-core'
+import { launchIsolated } from './headless.mjs'
 
 const probe = net.createServer().listen(0, '127.0.0.1')
 await once(probe, 'listening')
@@ -23,9 +23,7 @@ try {
       throw Error('fixture stopped early')
     }),
   ])
-  browser = await chromium.launch({
-    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  })
+  browser = await launchIsolated()
   const errors = []
   async function open(username, options = {}) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })

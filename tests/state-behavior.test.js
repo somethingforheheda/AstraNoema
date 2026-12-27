@@ -555,3 +555,274 @@ test('delayed cross-tab reads cannot roll back saved typing, focus another page 
   await deliver(3)
   assert.equal(renders.length, rendersBeforeSwitch)
 })
+
+test('closing the version list prevents a slow preview or its error from reopening the dialog', async t => {
+  const { m, store, ui, doc, log } = await setup(t)
+  store.history = async () => [{rev: 1, label: 'earlier', edited: 1}]
+  for (const abort of [false, true]) {
+    let complete
+    store.load = () => new Promise((resolve, reject) => {
+      complete = () => abort ? reject(Error('late error')) : resolve({doc: structuredClone(doc), rev: 1})
+    })
+    await m.showHistory()
+    const opened = ui.modals.length
+    const preview = ui.items.get('earlier')()
+    ui.modals.at(-1)[1].close()
+    ui.modalOpen = false
+    complete()
+    await preview
+    assert.equal(ui.modals.length, opened)
+    assert.deepEqual(ui.fails, [])
+  }
+  assert.deepEqual(log.commits, [])
+})
+
+test('a newer history request wins even when an earlier result arrives last', async t => {
+  const { m, store, ui } = await setup(t)
+  let complete
+  store.history = () => new Promise(resolve => { complete = resolve })
+  const first = m.showHistory()
+  await drain()
+  store.history = async () => [{rev: 1, label: 'new', edited: 1}]
+  await m.showHistory()
+  complete([{rev: 1, label: 'old', edited: 1}])
+  await first
+  assert.ok(ui.items.has('new'))
+  assert.ok(!ui.items.has('old'))
+  assert.equal(ui.modals.length, 1)
+  await ui.items.get('new')()
+  assert.equal(ui.modals.length, 2)
+})
+
+test('a failed workspace mutation cannot widen a pending row delta or leave a changed page', async t => {
+  const { m, a, b, log, ui } = await setup(t)
+  t.mock.method(console, 'error', () => {})
+  m.change('one row', () => { a.props.qty = 4 }, {type:'db',kind:'cell',rows:[a],delta:true}, a)
+  m.change('invalid', () => { b.title = 'uncommitted'; throw Error('stop') }, true, b)
+  await m.flush()
+  assert.equal(ui.fails.length, 1)
+  assert.equal(log.commits.length, 1)
+  const { snap, hint } = log.commits[0]
+  assert.equal(snap.pages.b.title, 'Beta')
+  assert.deepEqual(Object.keys(hint.changedPages), ['a'])
+  assert.equal(hint.changedPages.a.props.qty, 4)
+})
+
+test('a failed grouped keystroke preserves earlier text and the previous undo point', async t => {
+  const { m, a, ui, log } = await setup(t)
+  t.mock.method(console, 'error', () => {})
+  m.typing(a, 'line', () => { a.blocks[0].html = 'first' })
+  m.typing(a, 'line', () => {
+    a.blocks[0].html = 'must-not-survive'
+    throw Error('invalid input')
+  })
+  assert.equal(ui.fails.length, 1)
+  assert.equal(m.page().blocks[0].html, 'first')
+  assert.equal(m.canUndo(), true)
+  await m.flush()
+  assert.equal(log.commits.at(-1).snap.pages.a.blocks[0].html, 'first')
+  m.undo()
+  assert.equal(m.page().blocks[0].html, 'v0')
+  assert.equal(m.canUndo(), false)
+  m.undo(true)
+  assert.equal(m.page().blocks[0].html, 'first')
+})
+
+test('edits while a complete snapshot is saving are included in the next delta even after a page switch', async t => {
+  const { m, store, a, b } = await setup(t)
+  const sent = []
+  let finish
+  store.commit = (rev, _doc, _label, _base, hint) => new Promise(resolve => {
+    sent.push({rev, hint: structuredClone(hint)})
+    finish = () => resolve({rev: rev + 1})
+  })
+  m.change('initial', () => { a.title = 'caption' }, true, a)
+  const first = m.flush()
+  const edit = (p, value) => m.change('cell', () => { p.props.qty = value },
+    {type:'db', kind:'cell', rows:[p], delta:true}, p)
+  edit(a, 11)
+  m.activatePage(b.id)
+  finish()
+  await first
+  assert.equal(m.S.pageId, 'b')
+  assert.equal(m.S.status, 'saving')
+  assert.equal(m.S.rev, 2)
+  edit(b, 22)
+  const second = m.flush()
+  assert.equal(sent[1].rev, 2)
+  assert.deepEqual(Object.keys(sent[1].hint.changedPages), ['a','b'])
+  assert.equal(sent[1].hint.changedPages.a.props.qty, 11)
+  assert.equal(sent[1].hint.changedPages.b.props.qty, 22)
+  finish()
+  await second
+  assert.deepEqual([m.S.base.pages.a.props.qty, m.S.base.pages.b.props.qty], [11,22])
+  assert.equal(m.S.status, 'saved')
+})
+
+test('retry over the same cell retains the earliest baseline and saves the last value', async t => {
+  const {m, store, a} = await setup(t)
+  const edit = value => m.change('cell', () => { a.props.qty = value },
+    {type:'db', kind:'cell', rows:[a], delta:true}, a)
+  let rejectFirst
+  store.commit = () => new Promise((_, reject) => { rejectFirst=reject })
+  edit(1)
+  const first = m.flush()
+  edit(3)
+  rejectFirst(Error('simulated disconnect'))
+  await first
+  assert.equal(m.S.status, 'offline')
+  let last
+  store.commit = async (rev, _doc, _label, _base, hint) => {
+    last = structuredClone(hint)
+    return {rev:rev+1}
+  }
+  await m.flush()
+  assert.equal(last.prevPages.a.props.qty, undefined)
+  assert.equal(last.changedPages.a.props.qty, 3)
+  assert.equal(m.S.base.pages.a.props.qty, 3)
+})
+
+test('stale store responses and a page round trip cannot replace or acknowledge newer content', async t => {
+  const {m, store, doc, renders} = await setup(t, {private:true})
+  m.NotebookStore.open = async () => store
+  await m.initialize()
+  let deliver
+  store.revision = async () => 2
+  store.load = () => new Promise(resolve => {deliver=resolve})
+  const stale=structuredClone(doc)
+  stale.pages.a.title = 'old result'
+  window.dispatchEvent(new Event('focus'))
+  await drain()
+  m.activatePage('b')
+  m.activatePage('a')
+  deliver({rev:2, doc:stale})
+  await drain()
+  assert.notEqual(m.page().title, 'old result')
+  assert.equal(renders.length,0)
+  let ack
+  store.commit = () => new Promise(resolve => {ack=resolve})
+  m.change('local', () => {m.page().title='changed'})
+  const pending=m.flush()
+  m.S.store={...store}
+  m.S.doc=structuredClone(doc)
+  m.S.rev=72
+  m.S.status='opening'
+  ack({rev:2})
+  await pending
+  assert.deepEqual([m.S.rev,m.S.status,m.page().title],[72,'opening','Alpha'])
+})
+
+test('a stale connection probe cannot mark the next store as disconnected', async t => {
+  const {m,store,reconnected}=await setup(t,{private:true})
+  let rejectProbe
+  store.revision = () => new Promise((_,reject)=>{rejectProbe=reject})
+  const pending=m.checkConnection()
+  m.S.store={...store,revision:async()=>6}
+  const next=m.checkConnection()
+  rejectProbe(Error('old network'))
+  assert.equal(await next,true)
+  assert.equal(await pending,false)
+  assert.equal(Boolean(m.S.disconnected),false)
+  assert.equal(reconnected.length,0)
+})
+
+test('grouped text and title input does not revisit unrelated blocks between checkpoints', async t => {
+  const {m, a, log, renders} = await setup(t)
+  const b = a.blocks[0]
+  for (let i = 1; i < 2000; i++) a.blocks.push(m.block('text', 'unchanged', {id: 'block-' + i}))
+  let reads = 0
+  Object.defineProperty(a.blocks.at(-1), 'html', {
+    enumerable: true,
+    get() { reads++; return 'tail' },
+  })
+  const point = n => ({page: a.id, bid: b.id, peek: false, anchor: n, focus: n})
+  const input = n => m.typing(a, b.id, {block: b, html: 'v' + n}, 'page', {before: point(n - 1), after: point(n)})
+  input(1)
+  const first = reads
+  for (let i = 2; i <= 32; i++) input(i)
+  assert.equal(reads, first)
+  assert.equal(b.html, 'v32')
+  m.typing(a, 'title', {title: 'first'})
+  const title = reads
+  for (let i = 2; i <= 32; i++) m.typing(a, 'title', {title: 'title ' + i})
+  assert.equal(reads, title)
+  await m.flush()
+  assert.equal(log.commits.length, 1)
+  const saved = log.commits[0].snap.pages.a
+  assert.deepEqual([saved.title, saved.blocks[0].html, saved.blocks.at(-1).html], ['title 32', 'v32', 'tail'])
+  m.undo()
+  assert.deepEqual([m.page().title, m.page().blocks[0].html], ['Alpha', 'v32'])
+  m.undo()
+  assert.equal(m.page().blocks[0].html, 'v0')
+  assert.deepEqual(renders.at(-1), ['history', {from: point(32), to: point(0)}])
+  assert.equal(m.canUndo(), false)
+  m.undo(true)
+  m.undo(true)
+  assert.deepEqual([m.page().title, m.page().blocks[0].html], ['title 32', 'v32'])
+})
+
+test('a failed field update rolls back just that input and can continue the same undo group', async t => {
+  const {m, a, ui} = await setup(t)
+  t.mock.method(console, 'error', () => {})
+  const b = a.blocks[0]
+  let value = b.html
+  Object.defineProperty(b, 'html', {
+    enumerable: true,
+    get() { return value },
+    set(html) {
+      value = html
+      if (html === 'rejected') throw Error('invalid text')
+    },
+  })
+  const type = html => m.typing(a, b.id, {block: b, html})
+  type('one')
+  type('rejected')
+  assert.deepEqual([m.page().blocks[0].html, m.S.editSerial, ui.fails.length], ['one', 1, 1])
+  type('two')
+  assert.equal(m.page().blocks[0].html, 'two')
+  m.undo()
+  assert.deepEqual([m.page().blocks[0].html, m.canUndo()], ['v0', false])
+  m.undo(true)
+  assert.equal(m.page().blocks[0].html, 'two')
+})
+
+
+test('unreadable records cannot replace the live workspace or consume a saved draft', async t => {
+  const { m, store, ui, doc, log } = await setup(t)
+  const bad = structuredClone(doc), before = m.S.status
+  bad.pages.a.props = []
+  assert.throws(() => m.replaceWorkspace(bad), /本地工作区/)
+  store.history = async () => []
+  store.drafts = async () => [{ tab: 'other', time: 10, label: 'broken', doc: bad }]
+  await m.showHistory()
+  await ui.items.get('broken')()
+  assert.match(ui.fails.at(-1).message, /本地工作区/)
+  assert.equal(m.S.doc, doc)
+  assert.equal(m.S.status, before)
+  assert.equal(log.commits.length + log.drafts.length, 0)
+})
+
+for (const result of ['saved', 'offline', 'rejected', 'unchanged revision']) {
+  test('draft cleanup waits for the exact restore receipt: ' + result, async t => {
+    const { m, store, ui, doc } = await setup(t, { private: result === 'offline' })
+    const draft = { tab: 'other', time: 10, base: 1, label: 'draft', doc: { ...doc, name: 'Restored' } }
+    const removed = [], gate = Promise.withResolvers()
+    store.history = async () => []
+    store.drafts = async () => [draft]
+    store.draft = async (value, tab, expected) => {
+      if (tab === draft.tab) removed.push([value, expected])
+    }
+    store.commit = () => gate.promise
+    await m.showHistory()
+    await ui.items.get('draft')()
+    const restore = ui.modals.at(-1)[0].at(-1).k.find(item => item.t === 'Restore')
+    const pending = restore.fn()
+    assert.equal(m.S.doc.name, 'Restored')
+    assert.deepEqual(removed, [])
+    if (result === 'saved' || result === 'unchanged revision') gate.resolve({ rev: result === 'saved' ? 2 : 1 })
+    else gate.reject(Error(result))
+    await pending
+    if (result === 'offline' || result === 'rejected') assert.equal(m.S.status, 'offline')
+    assert.deepEqual(removed, result === 'saved' ? [[null, draft]] : [])
+  })
+}

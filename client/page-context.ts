@@ -1,4 +1,5 @@
-import type { Data } from './net'
+import type { Data, Page } from './net'
+import { isRecord, isStringList } from './values.ts'
 
 // Infer the request type only after the visible scope and account policy are known.
 export function pageIntent(input: string) {
@@ -46,70 +47,81 @@ export function pageIntent(input: string) {
   }
 }
 
-export const layoutOperation = (op: Data) => op.tool === 'format_page' || op.tool === 'reorder_blocks'
+type LayoutChange = { tool: string; arguments?: Data; selection?: unknown }
+export const layoutOperation = (op: LayoutChange) => op.tool === 'format_page' || op.tool === 'reorder_blocks'
 export const fontNames: Record<string, string> = { default: '默认字体', serif: '衬线字体', mono: '等宽字体' }
-export function layoutDescription(op: Data) {
+export function layoutDescription(op: LayoutChange) {
   const a = op.arguments
-  if (op.tool === 'reorder_blocks') return ['重新排列 ' + a.block_ids.length + ' 个区块']
+  if (!isRecord(a)) return []
+  if (op.tool === 'reorder_blocks')
+    return isStringList(a.block_ids) ? ['重新排列 ' + a.block_ids.length + ' 个区块'] : []
   const changes: string[] = []
-  if (a.full != null) changes.push(a.full ? '全宽显示' : '标准宽度')
-  if (a.small != null) changes.push(a.small ? '小字号' : '标准字号')
-  if (a.font) changes.push(fontNames[a.font])
-  if (a.blocks) changes.push('调整 ' + a.blocks.length + ' 个区块样式')
-  if (a.columns) changes.push(a.columns.length ? a.columns.length + ' 组双栏' : '恢复单栏')
+  if (typeof a.full === 'boolean') changes.push(a.full ? '全宽显示' : '标准宽度')
+  if (typeof a.small === 'boolean') changes.push(a.small ? '小字号' : '标准字号')
+  if (typeof a.font === 'string' && Object.hasOwn(fontNames,a.font)) changes.push(fontNames[a.font])
+  if (Array.isArray(a.blocks)) changes.push('调整 ' + a.blocks.length + ' 个区块样式')
+  if (Array.isArray(a.columns)) changes.push(a.columns.length ? a.columns.length + ' 组双栏' : '恢复单栏')
   return changes
 }
+
+function columnPair(value: unknown): value is { left: string[]; right: string[] } {
+  return isRecord(value) && isStringList(value.left) && isStringList(value.right)
+}
+
 // Use copies of this page's layout fields. Never reparent live editor nodes.
-export function layoutModel(page: Data, changes: Data[]) {
-  const blocks: Data[] = page.blocks.map((block: Data) => ({ ...block }))
-  const lookup = new Map<string, Data>(blocks.map((block) => [block.id, block]))
-  const model = { ...page, blocks } as Data
+export function layoutModel(page: Page, changes: readonly LayoutChange[]) {
+  const blocks = page.blocks.map(block => ({ ...block }))
+  const lookup = new Map(blocks.map(block => [block.id, block]))
+  const model: Page = { ...page, blocks }
   for (const change of changes) {
     const a = change.arguments
-    if (!layoutOperation(change) || a.page_id !== page.id) continue
+    if (!layoutOperation(change) || !isRecord(a) || a.page_id !== page.id) continue
+    if (change.selection != null && !isStringList(change.selection)) continue
+    const selected = change.selection ? new Set(change.selection) : null
     if (change.tool === 'reorder_blocks') {
-      const selected = new Set<string>(change.selection || lookup.keys())
-      if (
-        a.block_ids.length === selected.size &&
-        a.block_ids.every((key: string) => selected.has(key) && lookup.has(key))
-      ) {
-        let i = 0
-        model.blocks = model.blocks.map((block: Data) =>
-          selected.has(block.id) ? lookup.get(a.block_ids[i++]) : block,
-        )
-      }
+      const ids = a.block_ids
+      if (!isStringList(ids) || ids.length !== (selected ?? lookup).size || new Set(ids).size !== ids.length ||
+          !ids.every(id => (!selected || selected.has(id)) && lookup.has(id))) continue
+      let i = 0
+      model.blocks = model.blocks.map(block =>
+        !selected || selected.has(block.id) ? lookup.get(ids[i++]) ?? block : block)
       continue
     }
-    for (const key of ['full', 'small', 'font']) if (a[key] != null) model[key] = a[key]
-    for (const patch of a.blocks || []) {
-      const block = lookup.get(patch.block_id)
-      if (!block) continue
-      if (patch.type) block.type = patch.type
-      if (patch.emoji) block.emoji = patch.emoji
-      if (patch.color) {
-        block.color = patch.color === 'default' ? undefined : patch.color
-        block.bg = !!patch.background
-      } else if (patch.background != null) block.bg = patch.background
+    if (!selected) {
+      for (const key of ['full', 'small'] as const) if (typeof a[key] === 'boolean') model[key] = a[key]
+      if (typeof a.font === 'string' && Object.hasOwn(fontNames,a.font)) model.font = a.font
     }
-    if (a.columns) {
-      const selected = change.selection ? new Set(change.selection) : null
-      for (const block of blocks)
-        if (!selected || selected.has(block.id)) {
-          delete block.columns
-          delete block.side
-        }
-      a.columns.forEach((pair: Data, index: number) => {
-        for (const [side, keys] of [pair.left, pair.right].entries()) {
-          for (const key of keys) {
-            const block = lookup.get(key)
-            if (block) {
-              block.columns = 'draft-' + index
-              block.side = side
-            }
+    for (const patch of Array.isArray(a.blocks) ? a.blocks : []) {
+      if (!isRecord(patch) || typeof patch.block_id !== 'string') continue
+      const block = lookup.get(patch.block_id)
+      if (!block || (selected && !selected.has(block.id))) continue
+      if (typeof patch.type === 'string' && patch.type) block.type = patch.type
+      if (typeof patch.emoji === 'string' && patch.emoji) block.emoji = patch.emoji
+      if (typeof patch.color === 'string' && patch.color) {
+        block.color = patch.color === 'default' ? undefined : patch.color
+        block.bg = patch.background === true
+      } else if (typeof patch.background === 'boolean') block.bg = patch.background
+    }
+    if (!Array.isArray(a.columns) || !a.columns.every(columnPair)) continue
+    const targets = a.columns.flatMap(pair => [...pair.left, ...pair.right])
+    if (new Set(targets).size !== targets.length ||
+        targets.some(id => !lookup.has(id) || (selected && !selected.has(id)))) continue
+    for (const block of blocks) {
+      if (selected && !selected.has(block.id)) continue
+      delete block.columns
+      delete block.side
+    }
+    a.columns.forEach((pair, index) => {
+      for (const [side, keys] of [pair.left, pair.right].entries()) {
+        for (const key of keys) {
+          const block = lookup.get(key)
+          if (block) {
+            block.columns = 'draft-' + index
+            block.side = side
           }
         }
-      })
-    }
+      }
+    })
   }
   return model
 }
@@ -301,9 +313,22 @@ export function routineTime(input: string, now = new Date()) {
 
 // A shared root can be visible without its parent. Examine every ancestor
 // actually present in this projection and refuse cycles or retired sources.
+type SourcePage = {
+  id: string
+  parent?: string | null
+  trash?: number | boolean
+  db?: string
+  blocks?: readonly {type:string; db?:string; linked?:boolean; page?:string}[]
+}
+type SourceDocument = {
+  pages: Readonly<Record<string, SourcePage>>
+  dbs: Readonly<Record<string, {id:string; page:string; trash?:number | boolean; order:readonly string[]}>>
+}
+type BlockedPages = Readonly<Record<string, boolean>>
+
 export function readableSource(
-  doc: { pages?: Record<string, any>; dbs?: Record<string, any> } | undefined,
-  blocked: Record<string, any> | undefined,
+  doc: Partial<SourceDocument> | undefined,
+  blocked: BlockedPages | undefined,
   id: string,
 ) {
   if (!doc?.pages?.[id]) return false
@@ -314,14 +339,14 @@ export function readableSource(
     if (!page) break
     if (page.trash || (page.db && (!doc.dbs?.[page.db] || doc.dbs[page.db].trash))) return false
     seen.add(id)
-    id = page.parent
+    id = page.parent ?? ''
   }
   return true
 }
 
 export function ownedDatabasesForPages(
-  doc: { pages?: Record<string, any>; dbs?: Record<string, any> } | undefined,
-  aiBlocked: Record<string, any> | undefined,
+  doc: Partial<SourceDocument> | undefined,
+  aiBlocked: BlockedPages | undefined,
   pageIds: Iterable<string>,
   existingDbs: Iterable<string> = [],
   limit = 20,
@@ -346,8 +371,8 @@ export function ownedDatabasesForPages(
 }
 
 export function expandPageSubtrees(
-  doc: { pages?: Record<string, any>; dbs?: Record<string, any> } | undefined,
-  aiBlocked: Record<string, any> | undefined,
+  doc: Partial<SourceDocument> | undefined,
+  aiBlocked: BlockedPages | undefined,
   rootPageIds: Iterable<string>,
   existingPages: Iterable<string> = [],
   existingDbs: Iterable<string> = [],
@@ -423,7 +448,7 @@ export function expandPageSubtrees(
 
 // Keep the destination first. Never silently drop a user-selected reference.
 export function requestScope(
-  doc: { pages: Record<string, any>; dbs: Record<string, any> },
+  doc: SourceDocument,
   blocked: Record<string, boolean>,
   current: string,
   expand: boolean,

@@ -2,15 +2,32 @@ import { S } from '../public/state.js'
 import { div } from '../public/ui.js'
 import { richAnswer } from './answer'
 import { paneLive } from './panels'
-import type { Data } from './net'
 import type { Draft } from './draft'
 
-export function appendTarget(ops: Data[]) {
-  const first = ops[0]?.target
-  return first &&
-    ops.every((op) => op.tool === 'append_markdown' && op.target === first && !op.arguments.after_block_id)
-    ? String(first)
-    : ''
+type Append = {
+  target: string
+  arguments: { markdown: string }
+  block?: string
+  blocks?: string[]
+}
+
+// A plan can contain other tools, inserts at an anchor or an incomplete
+// streaming proposal. Only complete appends to one page belong beside its blocks.
+function appends(ops: readonly Record<string, unknown>[]) {
+  const target = ops[0]?.target
+  if (typeof target !== 'string' || !target) return
+  if (ops.every((op): op is Append => {
+    const args = op?.arguments
+    return op?.tool === 'append_markdown' && op.target === target &&
+      !!args && typeof args === 'object' && 'markdown' in args &&
+      typeof args.markdown === 'string' && !!args.markdown &&
+      (!('after_block_id' in args) || args.after_block_id == null || args.after_block_id === '') &&
+      (op.block === undefined || typeof op.block === 'string') &&
+      (op.blocks === undefined || (Array.isArray(op.blocks) && op.blocks.every(id => typeof id === 'string')))
+  })) return ops
+}
+export function appendTarget(ops: readonly Record<string, unknown>[]) {
+  return appends(ops)?.[0].target ?? ''
 }
 
 function blocks(pid: string) {
@@ -27,8 +44,8 @@ function scrollTo(node: HTMLElement) {
   })
 }
 
-function previewKey(ops: Data[]) {
-  return ops.map((op) => [op.target || '', op.block || '', op.arguments?.markdown || ''].join('\u001f')).join('\u001e')
+function previewKey(ops: readonly Append[]) {
+  return ops.map((op) => [op.target, op.block || '', op.arguments.markdown].join('\u001f')).join('\u001e')
 }
 
 // Preview nodes live beside the rendered blocks. They never enter the editable document,
@@ -49,16 +66,15 @@ export function inlineAppend(pane: HTMLElement) {
     current = undefined
     shown = ''
   }
-  function draw(reveal: boolean) {
-    const draft = current
-    if (!draft || !paneLive(pane)) return clear()
-    const pid = appendTarget(draft.operations)
+  function draw(reveal: boolean, ops = current && appends(current.operations)) {
+    if (!current || !ops || !paneLive(pane)) return clear()
+    const pid = ops[0].target
     const page = S.doc.pages[pid]
     const root = blocks(pid)
-    if (!root || !page || page.trash || draft.plan?.status || pane.classList.contains('bl-chat-page'))
+    if (!root || !page || page.trash || current.plan?.status || pane.classList.contains('bl-chat-page'))
       return clear()
-    if (draft.operations.some((op) => op.block && page.blocks.some((b: Data) => b.id === op.block))) return clear()
-    const key = previewKey(draft.operations)
+    if (ops.some((op) => op.block && page.blocks.some((b) => b.id === op.block))) return clear()
+    const key = previewKey(ops)
     if (host?.parentNode === root && shown === key) {
       if (reveal) scrollTo(host)
       return
@@ -69,7 +85,7 @@ export function inlineAppend(pane: HTMLElement) {
     preview.setAttribute('aria-label', 'AI 新增内容，待确认')
     preview.contentEditable = 'false'
     const marker = div('bl-insert-content')
-    for (const op of draft.operations) marker.append(richAnswer(op.arguments.markdown || ''))
+    for (const op of ops) marker.append(richAnswer(op.arguments.markdown))
     preview.append(marker)
     const last = page.blocks.at(-1)
     const empty = last?.type === 'text' && !last.html && !last.columns
@@ -86,8 +102,10 @@ export function inlineAppend(pane: HTMLElement) {
     }
   }
   function show(draft: Draft, manual: boolean) {
-    const pid = appendTarget(draft.operations)
-    if (!paneLive(pane) || !pid || !blocks(pid) || pane.classList.contains('bl-chat-page')) return false
+    const ops = appends(draft.operations)
+    if (!ops || !paneLive(pane) || pane.classList.contains('bl-chat-page')) return false
+    const pid = ops[0].target
+    if (!blocks(pid)) return false
     const first = current !== draft
     if (first) {
       clear()
@@ -100,19 +118,19 @@ export function inlineAppend(pane: HTMLElement) {
         observer.observe(container, { childList: true, subtree: true })
       }
     }
-    draw(first || manual || shown !== previewKey(draft.operations))
+    draw(first || manual || shown !== previewKey(ops), ops)
     return !!host
   }
   function saved(draft: Draft, reveal = false) {
     if (current === draft) clear()
     if (!paneLive(pane)) return false
-    const pid = appendTarget(draft.operations)
-    if (!pid || pane.classList.contains('bl-chat-page')) return false
-    const root = blocks(pid)
+    const ops = appends(draft.operations)
+    if (!ops || pane.classList.contains('bl-chat-page')) return false
+    const root = blocks(ops[0].target)
     if (!root) return false
-    const ids = new Set(draft.operations.flatMap((op) => (op.blocks?.length ? op.blocks : [op.block])))
+    const ids = new Set(ops.flatMap(op => op.blocks?.length ? op.blocks : op.block ? [op.block] : []))
     const rows = Array.from(root.querySelectorAll<HTMLElement>('.block[data-bid]')).filter((el) =>
-      ids.has(el.dataset.bid),
+      !!el.dataset.bid && ids.has(el.dataset.bid),
     )
     if (!rows.length) return false
     for (const el of rows) {

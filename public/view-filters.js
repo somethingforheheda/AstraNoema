@@ -15,6 +15,7 @@ function singleProperty(db, rule) {
   if (!rule.quick || !first || !rule.filters.every((r) => !r.filters && r.col === first.col && r.op === first.op)) return null;
   const c = column(db, first.col);
   if (!c || !tagTypes.includes(c.type) && c.type !== "person") return null;
+  if (typeof first.op !== "string") return null;
   if (rule.logic === "or" ? !includes.includes(first.op) : !excludes.includes(first.op)) return null;
   return c;
 }
@@ -38,7 +39,7 @@ function valid(db, rules, depth = 0) {
     const c = column(db, f.col);
     if (!c || typeof f.op !== "string") return false;
     if (tagTypes.includes(c.type) && f.value && [...includes, ...excludes].includes(f.op))
-      return c.options.some((opt) => opt.name === f.value);
+      return Array.isArray(c.options) && c.options.some((opt) => opt.name === f.value);
     return true;
   });
 }
@@ -47,7 +48,7 @@ const draftKey = (ctx) => "boundless:filters:1:" + filterKey(ctx);
 function load(key) {
   if (local.has(key)) return local.get(key);
   try {
-    return JSON.parse(sessionStorage.getItem(key));
+    return JSON.parse(sessionStorage.getItem(key) ?? "null");
   } catch {
     return null;
   }

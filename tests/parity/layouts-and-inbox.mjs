@@ -1,0 +1,713 @@
+// End-to-end Chromium behavioral suite replacing Wave 7 source-regex assertions:
+// person/checkbox board grouping & drag, timeline pointercancel cleanup, person chart & form
+// resetters, rich inline-code format state & link popover actions, discussion @-mention people,
+// and page-less AI chat inbox notifications.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import { newOwner, waitForEditor, withWorkspace } from './browser.mjs'
+
+const mkCol = (id, type, name, extra = {}) => ({ id, type, name, width: 170, options: [], ...extra })
+const mkPage = (id, title, parent, blocks, extra = {}) => ({
+  id,
+  title,
+  parent,
+  blocks,
+  props: {},
+  created: Date.now(),
+  updated: Date.now(),
+  ...extra,
+})
+const mkView = (id, name, layout, extra = {}) => ({
+  id,
+  name,
+  layout,
+  filters: [],
+  sorts: [],
+  hidden: [],
+  widths: {},
+  wrap: {},
+  calc: {},
+  ...extra,
+})
+
+function monthDay(day) {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  return `${y}-${m}-${String(day).padStart(2, '0')}`
+}
+
+async function apiClient(baseUrl, auth) {
+  return async (action, fields = {}) => {
+    const res = await fetch(baseUrl + '/api/team', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ action, ...fields }),
+    })
+    assert.equal(res.status, 200, `${action} returned ${res.status}`)
+    return res.json()
+  }
+}
+
+async function joinMember(baseUrl, ownerApi, username, name) {
+  const { code } = await ownerApi('invite', { kind: 'member', role: 4 })
+  const headers = { 'Content-Type': 'application/json', Origin: baseUrl, 'X-Boundless': '1' }
+  const res = await fetch(baseUrl + '/api/team', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ action: 'join', username, name, password: randomUUID(), invite: code }),
+  })
+  assert.equal(res.status, 200, `join ${username} returned ${res.status}`)
+  const cookie = res.headers.getSetCookie()[0].split(';')[0]
+  const auth = { ...headers, Cookie: cookie }
+  const api = await apiClient(baseUrl, auth)
+  const me = await api('me')
+  return { id: me.user.id, name, cookie, auth, api }
+}
+
+async function waitCommit(page, baseUrl, actionFn) {
+  const pending = page.waitForResponse(
+    (r) =>
+      r.url() === baseUrl + '/api/team' &&
+      r.request().method() === 'POST' &&
+      r.request().postDataJSON()?.action === 'commit',
+    { timeout: 15000 },
+  )
+  await actionFn()
+  const res = await pending
+  assert.equal(res.status(), 200, 'commit response must succeed')
+  return res.json()
+}
+
+async function switchView(page, name) {
+  const tab = page.locator('.database .db-tabs .view-tab').filter({ hasText: name }).first()
+  await tab.waitFor({ state: 'visible', timeout: 10000 })
+  if ((await tab.getAttribute('aria-selected')) !== 'true') {
+    await tab.click()
+  }
+}
+
+async function dragCardToSection(page, rowId, targetSectionLocator) {
+  const card = page.locator(`.database .record-card[data-row="${rowId}"]`).first()
+  await card.waitFor({ state: 'visible', timeout: 10000 })
+  await targetSectionLocator.waitFor({ state: 'visible', timeout: 10000 })
+  const srcHandle = await card.elementHandle()
+  const dstHandle = await targetSectionLocator.elementHandle()
+  await page.evaluate(
+    ([src, dst]) => {
+      const dt = new DataTransfer()
+      const dstRect = dst.getBoundingClientRect()
+      const cx = dstRect.left + dstRect.width / 2
+      const cy = dstRect.top + Math.min(dstRect.height / 2, 120)
+      src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }))
+      dst.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: cx, clientY: cy }))
+      dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: cx, clientY: cy }))
+      dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: cx, clientY: cy }))
+      src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    },
+    [srcHandle, dstHandle],
+  )
+}
+
+test('Board, form, timeline, rich links and notifications', async (t) => {
+  await withWorkspace(async (baseUrl, browser) => {
+    const { cookie, authenticated: ownerAuth } = await newOwner(baseUrl)
+    const ownerApi = await apiClient(baseUrl, ownerAuth)
+    const ownerMe = await ownerApi('me')
+    const ownerId = ownerMe.user.id
+
+    const alice = await joinMember(baseUrl, ownerApi, 'alice_w7', 'Alice Member')
+    const bob = await joinMember(baseUrl, ownerApi, 'bob_w7', 'Bob Outside')
+
+    const day05 = monthDay(5)
+    const day07 = monthDay(7)
+    const day10 = monthDay(10)
+
+    const [mainId, privateId, dbId] = ['w7_main', 'w7_private', 'w7_db']
+    const [rOwner, rOwner2, rAlice, rUnassigned] = ['w7_r_owner', 'w7_r_owner2', 'w7_r_alice', 'w7_r_none']
+
+    const init = await ownerApi('sync')
+    await ownerApi('commit', {
+      since: init.rev,
+      access: init.access,
+      versions: { pages: {}, dbs: {} },
+      request: randomUUID(),
+      label: 'seed-wave7',
+      delta: {
+        home: mainId,
+        pages: {
+          [mainId]: mkPage(mainId, 'Wave 7 Hub', null, [
+            {
+              id: 'b_rich',
+              type: 'text',
+              html: 'Plain intro and <code>codeToken</code> with <a href="https://example.test/wave7-doc">Wave7 Spec</a>',
+            },
+            {
+              id: 'b_db',
+              type: 'database',
+              db: dbId,
+              views: [
+                mkView('v_board_person', 'Person Board', 'board', { group: 'owner', hideEmpty: false }),
+                mkView('v_board_check', 'Check Board', 'board', { group: 'done', hideEmpty: false }),
+                mkView('v_timeline', 'Timeline', 'timeline', { date: 'due' }),
+                mkView('v_chart', 'Person Chart', 'chart', {
+                  group: 'owner',
+                  chart: 'bar',
+                  chartValue: 'points',
+                  chartAgg: 'sum',
+                  chartSort: 'label_asc',
+                }),
+                mkView('v_form', 'Intake Form', 'form'),
+              ],
+            },
+          ]),
+          [privateId]: mkPage(privateId, 'Owner Private Page', null, [
+            { id: 'b_priv', type: 'text', html: 'Private body' },
+          ]),
+          [rOwner]: mkPage(rOwner, 'Owner Task', mainId, [], {
+            db: dbId,
+            num: 1,
+            props: { owner: [ownerId], done: false, stage: 'Todo', points: 30, due: { start: day05, end: day07 } },
+          }),
+          [rOwner2]: mkPage(rOwner2, 'Owner Secondary', mainId, [], {
+            db: dbId,
+            num: 2,
+            props: { owner: [ownerId], done: false, stage: 'Todo', points: 25, due: day10 },
+          }),
+          [rAlice]: mkPage(rAlice, 'Alice Task', mainId, [], {
+            db: dbId,
+            num: 3,
+            props: { owner: [alice.id], done: true, stage: 'Done', points: 45, due: day10 },
+          }),
+          [rUnassigned]: mkPage(rUnassigned, 'Unassigned Task', mainId, [], {
+            db: dbId,
+            num: 4,
+            props: { owner: [], done: false, stage: 'Todo', points: 10 },
+          }),
+        },
+        dbs: {
+          [dbId]: {
+            id: dbId,
+            title: 'Wave 7 Tracker',
+            page: mainId,
+            seq: 4,
+            order: [rOwner, rOwner2, rAlice, rUnassigned],
+            templates: [],
+            columns: [
+              mkCol('title', 'title', 'Name'),
+              mkCol('owner', 'person', 'Assignee'),
+              mkCol('done', 'check', 'Done'),
+              mkCol('stage', 'select', 'Stage', {
+                options: [
+                  { name: 'Todo', color: 'gray' },
+                  { name: 'Doing', color: 'blue' },
+                  { name: 'Done', color: 'green' },
+                ],
+              }),
+              mkCol('points', 'number', 'Points'),
+              mkCol('due', 'date', 'Due'),
+            ],
+          },
+        },
+      },
+    })
+    await ownerApi('grant', { page: mainId, target: alice.id, role: 4 })
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    // Keep copy assertions inside this isolated browser profile.
+    await context.addInitScript(() => {
+      let text = ''
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async value => { text = value }, readText: async () => text },
+      })
+    })
+    const eq = cookie.indexOf('=')
+    await context.addCookies([{ name: cookie.slice(0, eq), value: cookie.slice(eq + 1), url: baseUrl }])
+
+    const pageErrors = []
+    const page = await context.newPage()
+    page.setDefaultTimeout(6000)
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    try {
+      await page.goto(baseUrl + '/#/' + mainId)
+      await waitForEditor(page, mainId)
+
+      await t.test('1. Person & checkbox board headers render icons/names and persist cross-group drag', async () => {
+        await switchView(page, 'Person Board')
+        const board = page.locator('.database .cards-view.board')
+        await board.waitFor({ state: 'visible' })
+
+        const ownerSection = board.locator('.card-section').filter({ has: page.locator(`.group-label[data-group-key="v_board_person:${ownerId}"]`) })
+        const aliceSection = board.locator('.card-section').filter({ has: page.locator(`.group-label[data-group-key="v_board_person:${alice.id}"]`) })
+
+        // Person group headers render person icon + resolved user name (not raw hex ID).
+        assert.equal(await ownerSection.locator('.group-label .row svg.i-person').count(), 1)
+        assert.match(await ownerSection.locator('.group-label').textContent(), /Sample Owner/)
+        assert.doesNotMatch(await ownerSection.locator('.group-label').textContent(), new RegExp(ownerId))
+
+        assert.equal(await aliceSection.locator('.group-label .row svg.i-person').count(), 1)
+        assert.match(await aliceSection.locator('.group-label').textContent(), /Alice Member/)
+        assert.doesNotMatch(await aliceSection.locator('.group-label').textContent(), new RegExp(alice.id))
+        assert.equal(await ownerSection.locator(`.record-card[data-row="${rOwner}"]`).count(), 1)
+
+        // Drag card from Sample Owner group to Alice Member group and verify persistence across reload.
+        await waitCommit(page, baseUrl, () => dragCardToSection(page, rOwner, aliceSection))
+        assert.equal(await aliceSection.locator(`.record-card[data-row="${rOwner}"]`).count(), 1)
+
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await waitForEditor(page, mainId)
+        await switchView(page, 'Person Board')
+        const aliceSectionAfter = page
+          .locator('.database .cards-view.board .card-section')
+          .filter({ has: page.locator(`.group-label[data-group-key="v_board_person:${alice.id}"]`) })
+        await aliceSectionAfter.locator(`.record-card[data-row="${rOwner}"]`).waitFor({ state: 'visible' })
+        const syncedPerson = await ownerApi('sync')
+        assert.deepEqual(syncedPerson.doc.pages[rOwner].props.owner, [alice.id])
+
+        // Checkbox board renders checkSquare for true and square for false, and persists drag.
+        await switchView(page, 'Check Board')
+        const trueSection = page
+          .locator('.database .cards-view.board .card-section')
+          .filter({ has: page.locator('.group-label[data-group-key="v_board_check:true"]') })
+        const falseSection = page
+          .locator('.database .cards-view.board .card-section')
+          .filter({ has: page.locator('.group-label[data-group-key="v_board_check:false"]') })
+
+        assert.equal(await trueSection.locator('.group-label .row svg.i-checkSquare').count(), 1)
+        assert.match(await trueSection.locator('.group-label').textContent(), /已勾选|Checked/)
+        assert.equal(await falseSection.locator('.group-label .row svg.i-square').count(), 1)
+        assert.match(await falseSection.locator('.group-label').textContent(), /未勾选|Unchecked/)
+        assert.equal(await trueSection.locator(`.record-card[data-row="${rAlice}"]`).count(), 1)
+        assert.equal(await falseSection.locator(`.record-card[data-row="${rUnassigned}"]`).count(), 1)
+
+        await waitCommit(page, baseUrl, () => dragCardToSection(page, rUnassigned, trueSection))
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await waitForEditor(page, mainId)
+        await switchView(page, 'Check Board')
+        const trueSectionAfter = page
+          .locator('.database .cards-view.board .card-section')
+          .filter({ has: page.locator('.group-label[data-group-key="v_board_check:true"]') })
+        await trueSectionAfter.locator(`.record-card[data-row="${rUnassigned}"]`).waitFor({ state: 'visible' })
+        const syncedCheck = await ownerApi('sync')
+        assert.equal(syncedCheck.doc.pages[rUnassigned].props.done, true)
+      })
+
+      await t.test('2. Timeline bar resize cleans up on pointercancel without committing and commits on pointerup', async () => {
+        await switchView(page, 'Timeline')
+        const bar = page.locator(`.database .time-row[data-row="${rOwner}"] .time-entry`)
+        const rightHandle = bar.locator('.time-handle.right')
+        await rightHandle.waitFor({ state: 'visible' })
+
+        const origGridCol = await bar.evaluate((el) => el.style.gridColumn)
+        let cancelCommits = 0
+        const trackCommit = (req) => {
+          if (req.url() === baseUrl + '/api/team' && req.method() === 'POST') {
+            try {
+              if (req.postDataJSON()?.action === 'commit') cancelCommits++
+            } catch {}
+          }
+        }
+        page.on('request', trackCommit)
+        try {
+          const box = await rightHandle.boundingBox()
+          assert.ok(box, 'right resize handle must have bounding box')
+          const startX = box.x + box.width / 2
+          const startY = box.y + box.height / 2
+
+          await rightHandle.evaluate(
+            (el, { x, y }) => {
+              el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1 }))
+              window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x + 100, clientY: y, pointerId: 1 }))
+            },
+            { x: startX, y: startY },
+          )
+
+          // Preview tooltip and extended span must appear while dragging.
+          const tip = bar.locator('.timeline-resize-tip')
+          await tip.waitFor({ state: 'visible' })
+          const previewGridCol = await bar.evaluate((el) => el.style.gridColumn)
+          assert.notEqual(previewGridCol, origGridCol, 'pointermove should preview extended timeline bar')
+
+          // pointercancel removes tooltip, restores original span, and detaches listeners.
+          await page.evaluate(({ x, y }) => {
+            window.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, cancelable: true, clientX: x + 100, clientY: y, pointerId: 1 }))
+            window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x + 220, clientY: y, pointerId: 1 }))
+            window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x + 220, clientY: y, pointerId: 1 }))
+          }, { x: startX, y: startY })
+
+          assert.equal(await page.locator('.database .timeline-resize-tip').count(), 0)
+          assert.equal(await bar.evaluate((el) => el.style.gridColumn), origGridCol)
+          assert.equal(cancelCommits, 0, 'pointercancel must never trigger a commit')
+        } finally {
+          page.off('request', trackCommit)
+        }
+
+        const afterCancel = await ownerApi('sync')
+        assert.deepEqual(afterCancel.doc.pages[rOwner].props.due, { start: day05, end: day07 })
+
+        // Positive control: normal pointerdown -> pointermove -> pointerup commits and survives reload.
+        const box2 = await rightHandle.boundingBox()
+        assert.ok(box2)
+        await waitCommit(page, baseUrl, () =>
+          rightHandle.evaluate(
+            (el, { x, y }) => {
+              el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 2 }))
+              window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x + 80, clientY: y, pointerId: 2 }))
+              window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x + 80, clientY: y, pointerId: 2 }))
+            },
+            { x: box2.x + box2.width / 2, y: box2.y + box2.height / 2 },
+          ),
+        )
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await waitForEditor(page, mainId)
+        const afterResize = await ownerApi('sync')
+        assert.equal(afterResize.doc.pages[rOwner].props.due.start, day05)
+        assert.ok(afterResize.doc.pages[rOwner].props.due.end > day07, 'completed resize must persist extended end date')
+      })
+
+      await t.test('3. Person chart resolves labels/sorting/popover and form resets custom pickers & person fields', async () => {
+        await switchView(page, 'Person Chart')
+        const bars = page.locator('.database .bar-chart .bar-item')
+        await bars.first().waitFor({ state: 'visible' })
+
+        const labels = await bars.locator('.bar-name').allTextContents()
+        const values = await bars.locator('.bar-value').allTextContents()
+        const aliceIdx = labels.findIndex((t) => t.includes('Alice Member'))
+        const ownerIdx = labels.findIndex((t) => t.includes('Sample Owner'))
+        assert.ok(aliceIdx >= 0 && ownerIdx >= 0, `expected resolved person labels, got ${JSON.stringify(labels)}`)
+        assert.ok(aliceIdx < ownerIdx, `label_asc should sort Alice Member before Sample Owner: ${JSON.stringify(labels)}`)
+        assert.equal(await bars.nth(aliceIdx).locator('svg.i-person').count(), 1)
+        assert.equal(values[aliceIdx].trim(), '75') // Alice Task (45) + moved Owner Task (30)
+        assert.equal(values[ownerIdx].trim(), '25') // Owner Secondary (25)
+
+        // Clicking a person bar opens popover titled with resolved person name (not user ID).
+        await bars.nth(aliceIdx).click()
+        const popLabel = page.locator('#pop .popover .menu-label').first()
+        await popLabel.waitFor({ state: 'visible' })
+        assert.equal((await popLabel.textContent()).trim(), 'Alice Member')
+        const popText = await page.locator('#pop .popover').textContent()
+        assert.match(popText, /Alice Task/)
+        assert.match(popText, /Owner Task/)
+        await page.keyboard.press('Escape')
+
+        // Form view supports person checkboxes and resets custom select picker via resetters on submit.
+        await switchView(page, 'Intake Form')
+        const form = page.locator('.database form.data-form')
+        await form.waitFor({ state: 'visible' })
+
+        const titleInput = form.locator('input[required]')
+        const stagePicker = form.locator('button.picker[aria-label="Stage"]')
+        const initialStagePlaceholder = (await stagePicker.locator('.pick-caption').textContent()).trim()
+        const aliceCheckbox = form.locator('.form-multi label', { hasText: 'Alice Member' }).locator('input[type="checkbox"]')
+        const doneCheckbox = form.locator('input.tick[aria-label="Done"]')
+        const pointsInput = form.locator('input[type="number"]')
+
+        assert.equal(await form.locator('.form-multi label', { hasText: 'Alice Member' }).locator('svg.i-person').count(), 1)
+        assert.equal(await form.locator('.form-multi label', { hasText: 'Sample Owner' }).locator('svg.i-person').count(), 1)
+
+        await titleInput.fill('Form Record One')
+        await stagePicker.click()
+        await page.locator('[role="listbox"] [role="option"]', { hasText: 'Doing' }).first().click()
+        assert.equal((await stagePicker.locator('.pick-caption').textContent()).trim(), 'Doing')
+        await aliceCheckbox.check()
+        await doneCheckbox.check()
+        await pointsInput.fill('88')
+
+        // A peer updating a different row must not interrupt this form draft.
+        const { rev, access, versions, doc } = await alice.api('sync')
+        const row = doc.pages[rUnassigned]
+        const received = page.waitForResponse(async r => r.url() === baseUrl + '/api/team' &&
+          r.request().postDataJSON()?.action === 'sync' && (await r.json()).doc.pages[rUnassigned]?.props.points === 17)
+        await alice.api('commit', {
+          since: rev, access, versions, request: randomUUID(), label: 'Update another record',
+          delta: { pages: { [rUnassigned]: { ...row, props: { ...row.props, points: 17 } } } },
+        })
+        await received
+        assert.equal(await titleInput.inputValue(), 'Form Record One')
+        assert.equal((await stagePicker.locator('.pick-caption').textContent()).trim(), 'Doing')
+        assert.ok(await aliceCheckbox.isChecked() && await doneCheckbox.isChecked())
+        assert.equal(await pointsInput.inputValue(), '88')
+        assert.ok(await pointsInput.evaluate(el => document.activeElement === el))
+
+        await waitCommit(page, baseUrl, () => form.locator('button[type="submit"]').click())
+        await page.locator('.toast', { hasText: /记录已添加|Page added/ }).first().waitFor({ state: 'visible' })
+        await form.locator('.form-feedback.success', { hasText: 'Form Record One' }).waitFor({ state: 'visible' })
+
+        // Verify both native controls and custom picker reset cleanly after submission.
+        assert.equal(await titleInput.inputValue(), '')
+        assert.equal((await stagePicker.locator('.pick-caption').textContent()).trim(), initialStagePlaceholder)
+        assert.equal(await aliceCheckbox.isChecked(), false)
+        assert.equal(await doneCheckbox.isChecked(), false)
+        assert.equal(await pointsInput.inputValue(), '')
+
+        // Submit a second entry with only a title to confirm zero stale carryover.
+        await titleInput.fill('Form Record Two')
+        await waitCommit(page, baseUrl, () => form.locator('button[type="submit"]').click())
+
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await waitForEditor(page, mainId)
+        const synced = await ownerApi('sync')
+        const records = Object.values(synced.doc.pages).filter((p) => p.db === dbId)
+        const rec1 = records.find((p) => p.title === 'Form Record One')
+        const rec2 = records.find((p) => p.title === 'Form Record Two')
+        assert.ok(rec1 && rec2, 'both submitted form records must persist')
+        assert.equal(rec1.props.stage, 'Doing')
+        assert.deepEqual(rec1.props.owner, [alice.id])
+        assert.equal(rec1.props.done, true)
+        assert.equal(rec1.props.points, 88)
+        assert.ok(!rec2.props.stage, 'second submission must not inherit stale select value')
+        assert.ok(!rec2.props.owner?.length, 'second submission must not inherit stale person value')
+        assert.ok(!rec2.props.done, 'second submission must not inherit stale check value')
+      })
+
+      await t.test('4. Rich inline code active state (inCode) and rich link Copy/Remove actions persist', async () => {
+        const rich = page.locator('#scroll [data-bid="b_rich"] .rich')
+        await rich.waitFor({ state: 'visible' })
+
+        const selectSubstring = async (needle) => {
+          await rich.evaluate((el, target) => {
+            el.focus()
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+            let node
+            while ((node = walker.nextNode())) {
+              const idx = (node.textContent || '').indexOf(target)
+              if (idx >= 0) {
+                const r = document.createRange()
+                r.setStart(node, idx)
+                r.setEnd(node, idx + target.length)
+                const sel = getSelection()
+                sel.removeAllRanges()
+                sel.addRange(r)
+                return
+              }
+            }
+            throw new Error('text not found: ' + target)
+          }, needle)
+          await page.locator('#format .format-bar').waitFor({ state: 'visible', timeout: 5000 })
+        }
+
+        const codeBtn = page.locator('#format .format-bar button:has(svg.i-code)')
+
+        // Selecting text outside <code> shows inline-code button inactive.
+        await selectSubstring('Plain')
+        assert.equal(await codeBtn.evaluate((el) => el.classList.contains('blue')), false)
+
+        // Selecting text inside <code> highlights inline-code button as active (inCode).
+        await selectSubstring('codeToken')
+        await page.waitForFunction(
+          () => document.querySelector('#format .format-bar button:has(svg.i-code)')?.classList.contains('blue') === true,
+          undefined,
+          { timeout: 5000 },
+        )
+
+        // Wrap plain word with inline code and ensure it persists.
+        await selectSubstring('Plain')
+        await waitCommit(page, baseUrl, () => codeBtn.click())
+        assert.equal(await rich.locator('code', { hasText: 'Plain' }).count(), 1)
+
+        // Click external link -> popover offers Copy link (copies exact URL) and Remove link (unlinks + persists).
+        const link = rich.locator('a[href="https://example.test/wave7-doc"]')
+        await link.click()
+        const copyItem = page.locator('#pop .popover button:has(svg.i-duplicate)')
+        await copyItem.waitFor({ state: 'visible' })
+        assert.match(await copyItem.textContent(), /复制链接|Copy link/)
+        await copyItem.click()
+        await page.locator('.toast', { hasText: /已复制|Copied/ }).first().waitFor({ state: 'visible' })
+        const copied = await page.evaluate(() => navigator.clipboard.readText())
+        assert.equal(copied, 'https://example.test/wave7-doc')
+        assert.equal(await link.count(), 1, 'Copy link must keep the link element intact')
+
+        await link.click()
+        const unlinkItem = page.locator('#pop .popover button:has(svg.i-unlink)')
+        await unlinkItem.waitFor({ state: 'visible' })
+        assert.match(await unlinkItem.textContent(), /移除链接|Remove link/)
+        await waitCommit(page, baseUrl, () => unlinkItem.click())
+
+        assert.equal(await rich.locator('a').count(), 0, 'Remove link must unwrap anchor element')
+        assert.match(await rich.textContent(), /Wave7 Spec/, 'Remove link must preserve link text')
+
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await waitForEditor(page, mainId)
+        const richAfter = page.locator('#scroll [data-bid="b_rich"] .rich')
+        assert.equal(await richAfter.locator('a').count(), 0)
+        assert.match(await richAfter.textContent(), /Wave7 Spec/)
+        const syncedRich = await ownerApi('sync')
+        const htmlAfter = syncedRich.doc.pages[mainId].blocks.find((b) => b.id === 'b_rich').html
+        assert.doesNotMatch(htmlAfter, /<a\b/i)
+        assert.match(htmlAfter, /Wave7 Spec/)
+        assert.match(htmlAfter, /<code>Plain<\/code>/)
+      })
+
+      await t.test('5. Discussion @-mentions hydrate data.people and inbox renders page-less AI chat notifications', async () => {
+        // Open Discussion pane on shared page -> @ mention menu lists authorized collaborator Alice only.
+        const discWait = page.waitForResponse(
+          (r) => r.url() === baseUrl + '/api/team' && r.request().postDataJSON()?.action === 'discussion',
+        )
+        await page.locator('#bar button:has(svg.i-comment)').first().click()
+        await discWait
+        const commentsPane = page.locator('[data-pane="comments"]')
+        await commentsPane.waitFor({ state: 'visible' })
+
+        await commentsPane.locator('button[aria-label="提及成员"]').click()
+        const mentionPop = page.locator('#pop .popover')
+        await mentionPop.waitFor({ state: 'visible' })
+        const mentionText = await mentionPop.textContent()
+        assert.match(mentionText, /Alice Member/)
+        assert.doesNotMatch(mentionText, /Sample Owner/)
+        assert.doesNotMatch(mentionText, /Bob Outside/)
+
+        await mentionPop.locator('button', { hasText: 'Alice Member' }).first().click()
+        const draft = commentsPane.locator('textarea').last()
+        assert.equal(await draft.inputValue(), '@Alice Member ')
+        await draft.fill('@Alice Member 请复核 Wave 7')
+
+        const postComment = page.waitForResponse(
+          (r) => r.url() === baseUrl + '/api/team' && r.request().postDataJSON()?.action === 'comment',
+        )
+        await commentsPane.locator('button', { hasText: '发送' }).click()
+        assert.equal((await postComment).status(), 200)
+        await commentsPane.locator('.bl-entry', { hasText: '请复核 Wave 7' }).waitFor({ state: 'visible' })
+
+        // Verify persisted discussion & real mention notification delivered to Alice on the server.
+        const discServer = await ownerApi('discussion', { page: mainId })
+        assert.ok(discServer.items.some((c) => c.body.includes('@Alice Member 请复核 Wave 7')))
+        const aliceFeed = await alice.api('feed')
+        assert.ok(aliceFeed.inbox.some((n) => n.kind === 'mention' && n.pid === mainId))
+
+        // Alice replies mentioning Owner so Owner has a real page notification in inbox.
+        await alice.api('comment', { page: mainId, body: '收到 @Sample Owner' })
+
+        // Verify safe fallback when discussion payload omits data.people on private page.
+        await page.goto(baseUrl + '/#/' + privateId)
+        await waitForEditor(page, privateId)
+        await page.route('**/api/team', async (route) => {
+          const req = route.request()
+          if (req.method() === 'POST' && req.postDataJSON()?.action === 'discussion') {
+            const upstream = await route.fetch()
+            const json = await upstream.json()
+            delete json.people
+            return route.fulfill({ response: upstream, body: JSON.stringify(json) })
+          }
+          return route.continue()
+        })
+        const privDiscWait = page.waitForResponse(
+          (r) => r.url() === baseUrl + '/api/team' && r.request().postDataJSON()?.action === 'discussion',
+        )
+        await page.locator('#bar button:has(svg.i-comment)').first().click()
+        await privDiscWait
+        await page.locator('[data-pane="comments"] button[aria-label="提及成员"]').click()
+        await page.locator('#pop .popover', { hasText: '暂无其他协作者' }).waitFor({ state: 'visible' })
+        await page.keyboard.press('Escape')
+        await page.unroute('**/api/team')
+
+        // Inbox: renders page-less AI chat notification as 'AI 对话通知', keeps real page notices,
+        // skips orphaned page-less non-chat entries, and opens the linked chat on click.
+        await page.goto(baseUrl + '/#/' + mainId)
+        await waitForEditor(page, mainId)
+
+        let aiNoticeSeen = 0
+        const inboxActions = []
+        await page.route('**/api/team', async (route) => {
+          const req = route.request()
+          if (req.method() === 'POST') {
+            const body = req.postDataJSON()
+            if (body?.action === 'inbox' && body.id === 'n_w7_ai_chat') {
+              aiNoticeSeen = body.seen === false ? 0 : 1
+              inboxActions.push(body)
+            }
+            if (body?.action === 'feed' || body?.action === 'inbox') {
+              const upstream = await route.fetch()
+              const json = await upstream.json()
+              const synthetic = [
+                {
+                  id: 'n_w7_ai_chat',
+                  pid: '',
+                  cid: null,
+                  sender: '',
+                  name: '自动任务',
+                  kind: 'agent',
+                  msg: '每日简报 · 运行结果已保存到对话',
+                  created: Date.now(),
+                  due: 0,
+                  seen: aiNoticeSeen,
+                  archived: 0,
+                  chat: 'chat_w7_digest',
+                },
+                {
+                  id: 'n_w7_orphan',
+                  pid: 'missing_page_404',
+                  cid: null,
+                  sender: alice.id,
+                  name: 'Alice Member',
+                  kind: 'comment',
+                  msg: '应被忽略的孤儿通知',
+                  created: Date.now() - 1000,
+                  due: 0,
+                  seen: 0,
+                  archived: 0,
+                },
+              ]
+              json.inbox = [...synthetic, ...(json.inbox || [])]
+              return route.fulfill({ response: upstream, body: JSON.stringify(json) })
+            }
+          }
+          return route.continue()
+        })
+        await page.route('**/api/ai', async (route) => {
+          const req = route.request()
+          if (req.method() === 'POST' && req.postDataJSON()?.action === 'chat' && req.postDataJSON()?.id === 'chat_w7_digest') {
+            return route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                messages: [
+                  { role: 'user', text: '生成今日简报' },
+                  { role: 'assistant', text: '今日简报：Wave 7 全部检查通过。' },
+                ],
+                pageConsent: {},
+              }),
+            })
+          }
+          return route.continue()
+        })
+
+        const feedWait = page.waitForResponse(
+          (r) => r.url() === baseUrl + '/api/team' && r.request().postDataJSON()?.action === 'feed',
+        )
+        await page.locator('#sidebar .bl-inbox').click()
+        await feedWait
+
+        const inboxPane = page.locator('[data-pane="inbox"]')
+        await inboxPane.waitFor({ state: 'visible' })
+
+        // Orphaned notice without a valid page or chat must be skipped.
+        assert.equal(await inboxPane.locator('.bl-entry', { hasText: '应被忽略的孤儿通知' }).count(), 0)
+
+        // Real page notification shows the page title.
+        const pageNotice = inboxPane.locator('.bl-entry', { hasText: '收到 @Sample Owner' })
+        await pageNotice.waitFor({ state: 'visible' })
+        assert.equal((await pageNotice.locator('strong').textContent()).trim(), 'Wave 7 Hub')
+
+        // Page-less AI chat notification renders with 'AI 对话通知' title and opens its chat on click.
+        const aiNotice = inboxPane.locator('.bl-entry', { hasText: '每日简报 · 运行结果已保存到对话' })
+        await aiNotice.waitFor({ state: 'visible' })
+        assert.equal((await aiNotice.locator('strong').textContent()).trim(), 'AI 对话通知')
+
+        await aiNotice.locator('.bl-feed-link').click()
+        const chatPane = page.locator('#main > .bl-chat-page')
+        await chatPane.waitFor({ state: 'visible', timeout: 10000 })
+        await chatPane.getByText('今日简报：Wave 7 全部检查通过。').waitFor({ state: 'visible', timeout: 10000 })
+        assert.equal(await page.evaluate(() => location.hash), '#/ai/chat_w7_digest')
+        assert.equal(aiNoticeSeen, 1, 'clicking AI chat notice must mark it seen')
+        assert.ok(inboxActions.some((a) => a.id === 'n_w7_ai_chat'))
+      })
+
+      assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('; ')}`)
+    } finally {
+      await context.close()
+    }
+  })
+})

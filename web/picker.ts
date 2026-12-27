@@ -4,36 +4,45 @@ import { animateUI, bindSheet } from './motion.js'
 
 // A single choice control for the editor, team workspace and offline build.
 // Navigation and filtering only move the cursor. Only commit() writes a value.
-let active,
-  leavingLayer,
+type Option = import('./ui.js').PickerOptionInput
+type Choice = import('./ui.js').PickerOptionItem & {search?:string}
+type PickerConfig = import('./ui.js').PickerConfig
+type ElementFactory = typeof import('./ui.js').h
+type ActivePicker = { trigger: HTMLButtonElement; close: (focus?: boolean, animate?: boolean) => void }
+let active: ActivePicker | null | undefined,
+  leavingLayer: HTMLElement | null | undefined,
   serial = 0,
   opening = 0
 
-export function choiceItems(options) {
+export function choiceItems(options: readonly Option[]): Choice[] {
   return options.map((option, index) => {
-    const [value, text, meta = {}] = Array.isArray(option) ? option : [option, option]
-    return { index, value: String(value), text: String(text ?? ''), meta }
+    const [value, text, meta] = typeof option === 'object' ? option : [option, option]
+    return { index, value: String(value), text: String(text ?? ''), meta: meta && typeof meta === 'object' ? meta : {} }
   })
 }
-function fold(value) {
+function fold(value: string) {
   return value
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
 }
-export function matchChoices(items, query, selected) {
+export function matchChoices(items: readonly Choice[], query: string, selected: number) {
   const tokens = fold(query).trim().split(/\s+/).filter(Boolean)
   return items.filter((item) => {
     const { meta } = item
     if (meta.placeholder) return !tokens.length && selected !== item.index
     if (!tokens.length) return true
     item.search ??= fold([item.text, meta.group, meta.description, meta.keywords].join(' '))
-    return tokens.every((token) => item.search.includes(token))
+    return tokens.every((token) => item.search!.includes(token))
   })
 }
 
 // All coordinates include the visual viewport offset, including while zoomed.
-export function pickerPosition(r, view, width, height, above, surface) {
+export function pickerPosition(
+  r: Pick<DOMRectReadOnly, 'top' | 'left' | 'bottom' | 'right' | 'width'>,
+  view: ReturnType<typeof panelViewport>, width: number, height: number,
+  above?: boolean, surface?: Pick<DOMRectReadOnly, 'left' | 'width'>,
+) {
   const pad = 9,
     gap = 6,
     minX = view.left + pad,
@@ -67,7 +76,11 @@ export function closePicker() {
   active?.close(false)
 }
 
-export function makePicker(h, L, options, value, change, cls, config) {
+export function makePicker(
+  h: ElementFactory, L: (zh: string, en: string) => string, options: readonly Option[],
+  value: unknown, change: ((value: string) => void) | undefined,
+  cls: string, config: PickerConfig,
+) {
   const items = choiceItems(options)
   let index = items.findIndex((x) => x.value === String(value))
   if (index < 0 && items.length) index = 0
@@ -91,7 +104,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
     icon('down', 14),
   )
 
-  function glyph(item, small) {
+  function glyph(item: Choice | undefined, small: boolean) {
     if (!item) return
     const { meta } = item
     if (typeof meta.avatar === 'function') return meta.avatar()
@@ -99,7 +112,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
     if (meta.color && /^[a-z]+$/.test(meta.color)) return h('span', 'pick-color color-' + meta.color)
     if (meta.icon && (!small || !meta.menuOnly)) return icon(meta.icon, small ? 16 : 18)
   }
-  function update(next) {
+  function update(next: number) {
     index = items[next]?.index ?? -1
     const item = items[index]
     const visual = glyph(item, true)
@@ -133,7 +146,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
       if (!e.repeat) open(key)
     }
   })
-  function open(firstKey?: any) {
+  function open(firstKey?: string) {
     if (button.disabled || !items.length || !button.isConnected) return
     closePicker()
     if (leavingLayer) {
@@ -167,7 +180,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
           autocapitalize: 'off',
           spellcheck: 'false',
           'aria-label': L('搜索', 'Search') + ' · ' + title,
-          placeholder: config.search || L('搜索选项…', 'Find an option…'),
+          placeholder: typeof config.search === 'string' && config.search || L('搜索选项…', 'Find an option…'),
           'aria-expanded': 'true',
           'aria-controls': listId,
           'aria-autocomplete': 'list',
@@ -181,7 +194,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
             class: 'pick-clear',
             hidden: true,
             'aria-label': L('清除搜索', 'Clear search'),
-            onmousedown: (e) => e.preventDefault(),
+            onmousedown: (e: MouseEvent) => e.preventDefault(),
             onclick: () => {
               search.value = ''
               filter()
@@ -209,17 +222,19 @@ export function makePicker(h, L, options, value, change, cls, config) {
     } else document.body.append(layer)
     const unlock = lockPanel(panel)
     const controller = new AbortController()
-    const listen = (obj, event, fn, capture = false) =>
-      obj?.addEventListener(event, fn, { capture, signal: controller.signal })
-    let matches = [],
+    const listen = <K extends keyof WindowEventMap>(
+      obj: EventTarget | null, event: K, fn: (event: WindowEventMap[K]) => void, capture = false,
+    ) =>
+      obj?.addEventListener(event, fn as EventListener, { capture, signal: controller.signal })
+    let matches: Choice[] = [],
       cursor = -1,
       start = 0,
       end = 0,
-      highlight,
+      highlight: HTMLElement | null | undefined,
       query = '',
       typed = '',
       lastTyped = 0
-    let above,
+    let above: boolean | undefined,
       frame = 0,
       lockedWidth = 0
     const observer = new MutationObserver(() => {
@@ -232,7 +247,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
     button.setAttribute('aria-controls', listId)
     button.setAttribute('aria-expanded', 'true')
     const restore = () => button.isConnected && !button.disabled && button.focus({ preventScroll: true })
-    function close(focus = true, animate = true) {
+    function close(focus = true, animate = true): void {
       if (controller.signal.aborted) return
       active = null
       unlock()
@@ -264,7 +279,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
       )
       animateUI(layer, [{ opacity: 1 }, { opacity: 0 }], duration, 'ease-out', done)
     }
-    function commit(item) {
+    function commit(item: Choice | undefined) {
       if (!button.isConnected || button.disabled || !item || controller.signal.aborted) return
       close()
       if (item.index === index) return
@@ -328,7 +343,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
     function reposition() {
       if (!frame) frame = requestAnimationFrame(position)
     }
-    function row(i) {
+    function row(i: number) {
       const item = matches[i],
         { meta } = item
       const label = meta.placeholder ? L('清除选择', 'Clear selection') : item.text
@@ -358,12 +373,12 @@ export function makePicker(h, L, options, value, change, cls, config) {
         : [entry]
     }
     // Avoid building thousands of DOM nodes for relations and member lists.
-    function paint(from, to) {
+    function paint(from: number, to: number) {
       const fragment = document.createDocumentFragment()
       for (let i = from; i < to; i++) fragment.append(...row(i))
       return fragment
     }
-    function resetWindow(at) {
+    function resetWindow(at: number) {
       start = Math.max(0, at - 40)
       end = Math.min(matches.length, start + 80)
       list.replaceChildren(paint(start, end))
@@ -382,7 +397,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
         end = to
       }
     }
-    function highlightAt(next, reveal = true) {
+    function highlightAt(next: number, reveal = true) {
       cursor = Math.max(0, Math.min(matches.length - 1, next))
       highlight?.classList.remove('is-current')
       if (matches.length && (cursor < start || cursor >= end)) resetWindow(cursor)
@@ -404,7 +419,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
     }
     function filter() {
       query = search?.value.trim() || ''
-      if (clear) clear.hidden = !search.value
+      if (clear) clear.hidden = !search!.value
       matches = matchChoices(items, query, index)
       const current = query ? 0 : Math.max(0, matches.indexOf(items[index]))
       resetWindow(current)
@@ -418,11 +433,11 @@ export function makePicker(h, L, options, value, change, cls, config) {
       position()
       highlightAt(current)
     }
-    function typeAhead(key) {
+    function typeAhead(key: string) {
       const now = performance.now()
       typed = (now - lastTyped < 650 ? typed : '') + fold(key)
       lastTyped = now
-      const find = (term) =>
+      const find = (term: string) =>
         matches.findIndex((_, i) => fold(matches[(cursor + 1 + i) % matches.length].text).startsWith(term))
       let next = find(typed)
       if (next < 0 && typed.length > 1) {
@@ -431,7 +446,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
       }
       if (next >= 0) highlightAt((cursor + 1 + next) % matches.length)
     }
-    function keydown(e) {
+    function keydown(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229) {
         e.stopPropagation()
         return
@@ -466,7 +481,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
       }
       if (Object.hasOwn(moves, k) && !(editing && search.value && (k === 'Home' || k === 'End'))) {
         e.preventDefault()
-        highlightAt(moves[k])
+        highlightAt(moves[k as keyof typeof moves])
       } else if (!editing && k.length === 1) {
         e.preventDefault()
         if (search) {
@@ -485,7 +500,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
       window,
       'scroll',
       (e) => {
-        if (!layer.contains(e.target)) reposition()
+        if (!layer.contains(e.target as Node)) reposition()
       },
       true,
     )
@@ -493,7 +508,7 @@ export function makePicker(h, L, options, value, change, cls, config) {
       window,
       'focusin',
       (e) => {
-        if (e.target !== button && !layer.contains(e.target)) close(false)
+        if (e.target !== button && !layer.contains(e.target as Node)) close(false)
       },
       true,
     )
@@ -522,12 +537,12 @@ export function makePicker(h, L, options, value, change, cls, config) {
     listen(list, 'scroll', grow)
     listen(list, 'pointermove', (e) => {
       if (e.pointerType === 'touch' || (!e.movementX && !e.movementY)) return
-      const option = e.target.closest('[role=option]')
-      if (option && option !== highlight) highlightAt(+option.dataset.pos, false)
+      const option = (e.target as Element).closest<HTMLElement>('[role=option]')
+      if (option && option !== highlight) highlightAt(+option.dataset.pos!, false)
     })
     listen(list, 'click', (e) => {
-      const option = e.target.closest('[role=option]')
-      if (option) commit(matches[+option.dataset.pos])
+      const option = (e.target as Element).closest<HTMLElement>('[role=option]')
+      if (option) commit(matches[+option.dataset.pos!])
     })
     listen(search, 'input', filter)
     const typedFirst = firstKey?.length === 1 && firstKey !== ' '

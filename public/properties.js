@@ -6,14 +6,28 @@ import {filteredView} from './view-filters.js'
 import {compileFormula, analyzeFormula, tokenizeFormula, functionCatalog, inspectFormulaCaret} from './formula.js'
 import {$, h, div, span, btn, ib, grow, icon, input, field, select, checkbox, pageIcon, tag, item, label, line, note, toggle, modal, modalHead, closeModal, pop, dismiss, pos, confirmAction, toast, copyText, L, pref, stop, submenu} from './ui.js'
 import {mediaPicker, mediaKind, previewNode, fileList, lightbox, sendFiles} from './media.js'
+function makeTextarea(props) {
+  const el = h("textarea", props);
+  if (!(el instanceof HTMLTextAreaElement)) throw new TypeError("Expected textarea element");
+  return el;
+}
+function toMediaAnchor(r) {
+  if (typeof DOMRectReadOnly !== "undefined" && r instanceof DOMRectReadOnly) return r;
+  const snapshot = { x: r.left, y: r.top, top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+  return { ...snapshot, toJSON: () => snapshot };
+}
 const typeName = (type) => L(...types[type]);
 const glyphs = ["page", "text", "star", "pin", "calendar", "clock", "status", "checkSquare", "person", "mail", "link", "clip", "hash", "table", "folder", "flag", "bulb", "sparkles"];
-const typeIcon = (c, size = 16) => icon(glyphs.includes(c?.glyph) ? c.glyph : types[typeof c === "string" ? c : c.type]?.[2] || "text", size);
+const typeIcon = (c, size = 16) => icon(typeof c !== "string" && c.glyph && glyphs.includes(c.glyph) ? c.glyph : types[typeof c === "string" ? c : c.type]?.[2] || "text", size);
 const labelFor = (c, name) => tag(name, c?.options?.find((x) => x.name === name)?.color || "gray", c?.type === "status");
+function isChoiceColumn(c) {
+  return tagTypes.includes(c.type) && Array.isArray(c.options);
+}
 function cleanOrder(db, v) {
   const ids = new Set(db.columns.map((c) => c.id));
   if (v.columnOrder) v.columnOrder = [...new Set(v.columnOrder.filter((id) => ids.has(id)))];
-  ids.delete(db.columns.find((c) => c.type === "title")?.id);
+  const titleId = db.columns.find((c) => c.type === "title")?.id;
+  if (titleId) ids.delete(titleId);
   v.hidden = [...new Set(v.hidden.filter((id) => ids.has(id)))];
 }
 const viewChange = (ctx, fn, why) => change(why || ctx.db.title || title(ctx.p), () => {
@@ -29,8 +43,8 @@ function canWritePage(p) {
   return !S.team.public && S.team.canEdit(p);
 }
 function canConfigure(db) {
-  const source = S.doc.pages[db?.page];
-  if (!db || db.trash || db.locked || !canWritePage(source) || trashed(S.doc, source)) return false;
+  const source = db && S.doc?.pages[db.page];
+  if (!db || !source || db.trash || db.locked || !canWritePage(source) || trashed(S.doc, source)) return false;
   if (S.team && S.team.info.dbRoles[db.id] == null && S.base?.dbs[db.id]) return false;
   const check = { db, p: source, configLocked: false };
   S.team?.configureDB(check);
@@ -38,8 +52,9 @@ function canConfigure(db) {
 }
 function schemaScope(db, c, mode) {
   const pages = /* @__PURE__ */ Object.create(null);
-  const replace = mode !== "insert";
-  if (replace && c.mirror && !canConfigure(S.doc.dbs[c.target])) return null;
+  if (!S.doc || !c && mode !== "insert") return null;
+  const replace = mode !== "insert" && !!c;
+  if (replace && c.mirror && !canConfigure(c.target ? S.doc.dbs[c.target] : void 0)) return null;
   for (const p of Object.values(S.doc.pages)) {
     const writable = canWritePage(p);
     if (writable && (!S.team || S.team.role(p) >= 4)) {
@@ -50,7 +65,7 @@ function schemaScope(db, c, mode) {
       if (writable) pages[p.id] = { ...p, blocks: [] };
       else if (replace) {
         const value2 = p.props[c.id];
-        const blankDate = c.type === "date" && typeof value2 === "object" && !value2?.start && !value2?.end;
+        const blankDate = c.type === "date" && typeof value2 === "object" && (!value2 || !("start" in value2 && value2.start) && !("end" in value2 && value2.end));
         if (!empty(value2) && !blankDate && !(c.type === "check" && value2 === false)) return null;
       }
     }
@@ -58,35 +73,39 @@ function schemaScope(db, c, mode) {
       if (b.db !== db.id) continue;
       if (mode === "remove" && b.linked && S.team && S.team.role(p) < 4) continue;
       for (const v of b.views || []) {
-        if ([v.group, v.subGroup, v.date, v.chartValue, v.preview].includes(c.id) || v.sorts.some((s) => s.col === c.id)) return null;
+        if ([v.group, v.subGroup, v.date, v.chartValue, v.preview].includes(c.id) || v.sorts?.some((s) => s.col === c.id)) return null;
         const rules = [...filterLeaves(v.filters), ...v.colors || []];
-        if (rules.some((f) => f.col === c.id && !(mode === "text" && ["select", "status"].includes(c.type) && ["eq", "neq", "empty", "notEmpty"].includes(f.op)))) return null;
+        if (rules.some((f) => f.col === c.id && !(mode === "text" && ["select", "status"].includes(c.type) && ["eq", "neq", "empty", "notEmpty"].includes(f.op || "")))) return null;
       }
     }
   }
   return { ...S.doc, pages };
 }
 function liveConfig(ctx, colId) {
+  let mounted;
+  if (!S.doc) return null;
   const p = S.doc.pages[ctx.p.id], db = S.doc.dbs[ctx.db.id];
   if (!canWritePage(p) || trashed(S.doc, p) || !canConfigure(db)) return null;
-  if (ctx.detail) {
+  if (ctx.detail === true) {
     if (p.db !== db.id || p.id !== S.pageId && p.id !== S.peekId) return null;
+    mounted = ctx;
   } else {
-    const current = S.context(ctx.b.id);
+    const current = S.context?.(ctx.b.id);
     if (!current?.root.isConnected || current.p !== p || current.db !== db || current.v.id !== ctx.v.id || current.filterUser !== ctx.filterUser || S.team && S.team.role(p) < 4) return null;
-    ctx = current;
+    mounted = current;
   }
-  const c = colId != null ? column(db, colId) : null;
-  if (colId != null && (!c || S.team?.columnLocked(ctx, c))) return null;
-  return { ctx: { ...ctx, p, db }, c };
+  const c = colId != null ? column(db, colId) ?? null : null;
+  if (colId != null && (!c || S.team?.columnLocked(mounted, c))) return null;
+  return { ctx: { ...mounted, p, db }, c };
 }
-function runConfig(ctx, colId, fn, mode = "") {
+function runConfig(ctx, colId, fn, mode) {
   const resolved = liveConfig(ctx, colId), before = colId != null ? column(ctx.db, colId) : null;
-  if (!resolved || colId != null && (!before || ["name", "type", "target", "mirror", "description", "glyph"].some((k) => before[k] !== resolved.c[k]))) {
+  const liveCol = resolved?.c ?? null;
+  if (!resolved || colId != null && (!before || !liveCol || ["name", "type", "target", "mirror", "description", "glyph"].some((k) => before[k] !== liveCol[k]))) {
     toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
     return null;
   }
-  const scoped = mode && schemaScope(resolved.ctx.db, resolved.c, mode);
+  const scoped = mode ? schemaScope(resolved.ctx.db, resolved.c, mode) : "";
   if (mode && !scoped) {
     toast(L("\u65E0\u6CD5\u5B8C\u6574\u66F4\u65B0\u6B64\u5C5E\u6027\uFF0C\u8BF7\u68C0\u67E5\u6743\u9650\u548C\u89C6\u56FE\u8BBE\u7F6E", "Check permissions and view settings before changing this property."));
     return null;
@@ -100,7 +119,7 @@ function insertColumnWritable(scoped, db, next, near, after = true) {
 }
 function recordChange(ctx, source, order, fn) {
   const { db } = ctx;
-  if (ctx.locked || S.doc?.dbs[db.id] !== db || db.trash || S.doc.pages[ctx.p.id] !== ctx.p) return;
+  if (ctx.locked || !S.doc || S.doc.dbs[db.id] !== db || db.trash || S.doc.pages[ctx.p.id] !== ctx.p) return;
   if (source && (S.doc.pages[source.id] !== source || source.db !== db.id || source.locked || source.trash)) return;
   if (S.team) {
     const role = S.team.info.dbRoles[db.id] ?? (S.team.public ? 0 : 5);
@@ -157,10 +176,14 @@ function formatNumber(v, c) {
   const text = formatter.format(v === 0 ? 0 : v);
   return v < 0 && v > -1 && !/[1-9]/.test(text) ? formatter.format(0) : text;
 }
+const stringValues = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+const mediaValues = (v) => Array.isArray(v) && v.every((x) => x && typeof x === "object");
 function cellContent(ctx, p, c, options = {}) {
-  const v = options.hasVal ? options.val : cell(S.doc, p, c);
+  const doc = S.doc;
+  if (!doc) return null;
+  const v = options.hasVal ? options.val : cell(doc, p, c);
   if (c.type === "title") {
-    const open = () => ctx.root?.classList.contains("selecting-rows") && matchMedia("(max-width:680px), (pointer:coarse)").matches ? ctx.select(p) : ctx.open(p);
+    const open = () => ctx.detail !== true && (ctx.root?.classList.contains("selecting-rows") && matchMedia("(max-width:680px), (pointer:coarse)").matches ? ctx.select(p) : ctx.open(p));
     return [
       ctx.v?.showPageIcon === false ? null : btn(pageIcon(p, 18), null, open, "row-icon", L("\u6253\u5F00\u9875\u9762", "Open page")),
       span("row-name cell-text" + (p.title ? "" : " dim-text"), title(p)),
@@ -175,17 +198,17 @@ function cellContent(ctx, p, c, options = {}) {
     return tick;
   }
   if (empty(v)) return options.placeholder ? span("empty-value", L("\u7A7A", "Empty")) : null;
-  if (c.type === "person") return v.map((id) => tag(globalThis.boundlessName?.(id) || "\u6210\u5458", "blue"));
+  if (c.type === "person" && stringValues(v)) return v.map((id) => tag(globalThis.boundlessName?.(id) || "\u6210\u5458", "blue"));
   if (tagTypes.includes(c.type)) return (Array.isArray(v) ? v : [v]).map((x) => labelFor(c, x));
-  if (c.type === "file") {
+  if (c.type === "file" && mediaValues(v)) {
     return v.map((m, i) => {
       const kind = mediaKind(m);
       const content = kind === "image" ? previewNode(m, "image", { thumb: true }) : [icon(kind === "file" ? "clip" : kind, 15), span("truncate", m.name)];
-      return btn(null, content, (e, t) => lightbox(v, i, kind, $("img", t)), "file-chip", m.name);
+      return btn(null, content, (_e, t) => lightbox(v, i, kind, $("img", t)), "file-chip", m.name);
     });
   }
-  if (c.type === "relation") {
-    return v.map((id) => S.doc.pages[id]).filter((x) => !trashed(S.doc, x)).map((x) => btn(pageIcon(x, 16), title(x), () => S.openRow(x), "rel-chip"));
+  if (c.type === "relation" && stringValues(v)) {
+    return v.map((id) => doc.pages[id]).filter((x) => !trashed(S.doc, x)).map((x) => btn(pageIcon(x, 16), title(x), () => S.openRow(x), "rel-chip"));
   }
   if (["url", "email", "phone"].includes(c.type)) return linkNode(stringify(v), c.type);
   if (["date", "created", "updated"].includes(c.type)) return span("cell-text", dateLabel(v, c));
@@ -204,28 +227,33 @@ function cellContent(ctx, p, c, options = {}) {
 }
 function commit(ctx, rows, c, v, after) {
   if (ctx.locked || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) return;
-  const db = S.doc.dbs[ctx.db.id];
-  if (!db || db.trash || column(db, c.id)?.type !== c.type) return;
-  rows = rows.map((r) => S.doc.pages[r.id]);
+  const doc = S.doc;
+  if (!doc) return;
+  const db = doc.dbs[ctx.db.id], current = column(db, c.id);
+  if (!db || db.trash || !current || current.type !== c.type) return;
+  rows = rows.map((r) => doc.pages[r.id]);
   if (rows.some((r) => !r || r.db !== db.id || trashed(S.doc, r))) return;
-  c = column(db, c.id);
+  c = current;
   const hint = { type: "db", db: ctx.db.id, kind: "cell", rows, colId: c.id, delta: !after && rows.length === 1 && c.type !== "relation", multiDelta: !after && rows.length <= 200 && c.type !== "relation" };
   change(c.name, () => {
-    for (const p of rows) if (!p.locked) setCell(S.doc, p, c, clone(v));
+    for (const p of rows) if (!p.locked) setCell(doc, p, c, clone(v));
     after?.();
   }, hint, rows[0]);
 }
 function commitMulti(ctx, rows, c, added = [], removed = [], before) {
-  const db = S.doc.dbs[ctx.db.id];
-  if (!db || db.trash || ctx.locked || S.doc.pages[db.page]?.locked || column(db, c.id)?.type !== c.type || S.team?.columnLocked(ctx, c)) return;
-  rows = rows.map((r) => S.doc.pages[r.id]);
+  const doc = S.doc;
+  if (!doc) return;
+  const db = doc.dbs[ctx.db.id], current = column(db, c.id);
+  if (!db || db.trash || ctx.locked || doc.pages[db.page]?.locked || !current || current.type !== c.type || S.team?.columnLocked(ctx, c)) return;
+  rows = rows.map((r) => doc.pages[r.id]);
   if (rows.some((r) => !r || r.db !== db.id || trashed(S.doc, r))) return;
-  c = column(db, c.id);
+  c = current;
   viewChange({ ...ctx, db }, () => {
     before?.();
     for (const rec of rows) {
       if (rec.locked) continue;
-      setCell(S.doc, rec, c, applyMultiDelta(cell(S.doc, rec, c) || [], added, removed));
+      const existing = cell(doc, rec, c) || [];
+      if (stringValues(existing)) setCell(doc, rec, c, applyMultiDelta(existing, added, removed));
     }
   });
 }
@@ -242,7 +270,9 @@ function optionEdit(ctx, c, option, target, back) {
     if (!next) return;
     if (c.options.some((o) => o !== option && o.name === next)) return toast(L("\u5DF2\u6709\u76F8\u540C\u540D\u79F0", "Name already exists"));
     dismiss();
-    viewChange(ctx, () => renameOption(S.doc, ctx.db, c, option.name, next));
+    viewChange(ctx, () => {
+      if (S.doc) renameOption(S.doc, ctx.db, c, option.name, next);
+    });
     back?.();
   };
   pop(r, [
@@ -252,13 +282,15 @@ function optionEdit(ctx, c, option, target, back) {
     colors.map((color, i) => item(span("swatch color-" + color), L(["\u7070\u8272", "\u68D5\u8272", "\u6A59\u8272", "\u9EC4\u8272", "\u7EFF\u8272", "\u84DD\u8272", "\u7D2B\u8272", "\u7C89\u8272", "\u7EA2\u8272"][i], color[0].toUpperCase() + color.slice(1)), () => {
       viewChange(ctx, () => {
         option.color = color;
-        if (name.value.trim()) renameOption(S.doc, ctx.db, c, option.name, name.value.trim());
+        if (S.doc && name.value.trim()) renameOption(S.doc, ctx.db, c, option.name, name.value.trim());
       });
       back?.();
     }, option.color === color ? icon("check", 15) : null)),
     line(),
     item("trash", L("\u5220\u9664\u9009\u9879", "Delete option"), () => confirmAction(L("\u5220\u9664\u9009\u9879\uFF1F", "Delete option?"), L("\u6240\u6709\u4F7F\u7528\u6B64\u9009\u9879\u7684\u8BB0\u5F55\u90FD\u4F1A\u66F4\u65B0\u3002", "This will update every page using this option."), () => {
-      viewChange(ctx, () => renameOption(S.doc, ctx.db, c, option.name, ""));
+      viewChange(ctx, () => {
+        if (S.doc) renameOption(S.doc, ctx.db, c, option.name, "");
+      });
       back?.();
     }, L("\u5220\u9664", "Delete"), true), null, "danger")
   ], { width: 214, focus: name, select: true });
@@ -272,14 +304,20 @@ function bindCellPicker(panel, ctx, rows, c) {
 }
 function tagsPicker(ctx, rows, c, target, initial = "") {
   const r = pos(target), multi = c.type === "multi";
-  const get = () => cell(S.doc, rows[0], c);
-  const selected = () => multi ? [...get()] : get() ? [get()] : [];
+  const selected = () => {
+    const value2 = S.doc && cell(S.doc, rows[0], c);
+    if (multi) return stringValues(value2) ? [...value2] : [];
+    return typeof value2 === "string" && value2 ? [value2] : [];
+  };
   const chips = div("chosen-tags");
   const results = div("menu-scroll");
   const text = input(initial, L("\u641C\u7D22\u6216\u521B\u5EFA\u2026", "Search or create\u2026"), draw, { class: "tag-input", onkeydown: (e) => {
-    if (e.key === "Backspace" && !text.value && selected().length) {
-      stop(e);
-      choose(selected().at(-1), true);
+    if (e.key === "Backspace" && !text.value) {
+      const last = selected().at(-1);
+      if (last !== void 0) {
+        stop(e);
+        choose(last, true);
+      }
     }
     if (e.key === "Enter" && !e.isComposing) {
       stop(e);
@@ -311,7 +349,7 @@ function tagsPicker(ctx, rows, c, target, initial = "") {
     results.replaceChildren(label(L("\u9009\u62E9\u9009\u9879\u6216\u521B\u5EFA\u4E00\u4E2A", "Select an option or create one")));
     for (const o of c.options.filter((o2) => o2.name.toLowerCase().includes(q))) {
       const option = item(null, labelFor(c, o.name), () => choose(o.name), items.includes(o.name) ? icon("check", 15) : null, "tag-option keep");
-      const handle = ib("more", L("\u7F16\u8F91\u9009\u9879", "Edit option"), (e, t) => optionEdit(ctx, c, o, t, reopen), "tiny", 16);
+      const handle = ib("more", L("\u7F16\u8F91\u9009\u9879", "Edit option"), (_e, t) => optionEdit(ctx, c, o, t, reopen), "tiny", 16);
       results.append(div("option-line", option, !ctx.configLocked ? handle : null));
     }
     if (q && !c.options.some((o) => o.name.toLowerCase() === q) && !ctx.configLocked) {
@@ -325,9 +363,10 @@ function tagsPicker(ctx, rows, c, target, initial = "") {
   bindCellPicker(panel, ctx, rows, c);
 }
 function relationPicker(ctx, rows, c, target) {
-  const r = pos(target), dest = S.doc.dbs[c.target];
-  if (!dest) return toast(L("\u8BF7\u5728\u5C5E\u6027\u8BBE\u7F6E\u4E2D\u9009\u62E9\u76EE\u6807\u6570\u636E\u5E93\u3002", "Choose a database in property settings."));
-  const canCreateInDest = !dest.locked && !S.doc.pages[dest.page]?.locked && (!S.team || (S.team.info?.dbRoles?.[dest.id] ?? 5) >= 3);
+  const r = pos(target), destination = c.target && S.doc?.dbs[c.target];
+  if (!destination) return toast(L("\u8BF7\u5728\u5C5E\u6027\u8BBE\u7F6E\u4E2D\u9009\u62E9\u76EE\u6807\u6570\u636E\u5E93\u3002", "Choose a database in property settings."));
+  const dest = destination;
+  const canCreateInDest = !dest.locked && !S.doc?.pages[dest.page]?.locked && (!S.team || (S.team.info?.dbRoles?.[dest.id] ?? 5) >= 3);
   const list = div("menu-scroll"), query = input("", L("\u641C\u7D22\u6216\u65B0\u5EFA\u9875\u9762\u2026", "Search or create page\u2026"), draw, { onkeydown: (e) => {
     if (e.key === "Enter" && !e.isComposing) {
       stop(e);
@@ -335,14 +374,17 @@ function relationPicker(ctx, rows, c, target) {
     }
   } });
   function draw() {
-    const selected = cell(S.doc, rows[0], c);
+    const doc = S.doc;
+    if (!doc) return;
+    const selected = cell(doc, rows[0], c);
+    if (!stringValues(selected)) return;
     const selectedSet = new Set(selected);
     const term = query.value.trim(), lower = term.toLowerCase();
-    list.replaceChildren(label(dest.title || title(S.doc.pages[dest.page])));
+    list.replaceChildren(label(dest.title || title(doc.pages[dest.page])));
     const MAX_SHOWN = 80;
     let shown = 0, totalMatches = 0;
     const appendCandidate = (id) => {
-      const p = S.doc.pages[id];
+      const p = doc.pages[id];
       if (trashed(S.doc, p)) return;
       if (lower && !title(p).toLowerCase().includes(lower)) return;
       totalMatches++;
@@ -375,10 +417,12 @@ function relationPicker(ctx, rows, c, target) {
     }
     if (term && canCreateInDest) list.append(item("plus", L("\u65B0\u5EFA ", "Create ") + term, () => {
       viewChange(ctx, () => {
+        if (!S.doc) return;
         const p = row(S.doc, dest, term);
         for (const rec of rows) {
           if (rec.locked) continue;
           const existing = cell(S.doc, rec, c) || [];
+          if (!stringValues(existing)) continue;
           setCell(S.doc, rec, c, c.single ? [p.id] : [.../* @__PURE__ */ new Set([...existing, p.id])]);
         }
       });
@@ -410,6 +454,7 @@ function calendarGrid(date, render, weekStart = 1) {
 const weekLabels = (start = 1) => Array.from({ length: 7 }, (_, i) => L("\u65E5\u4E00\u4E8C\u4E09\u56DB\u4E94\u516D"[(i + start) % 7], ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][(i + start) % 7]));
 const monthText = (date) => date.toLocaleDateString(L("zh-CN", "en-US"), { year: "numeric", month: "long" });
 function datePicker(ctx, rows, c, target) {
+  if (!S.doc) return;
   const initial = cell(S.doc, rows[0], c);
   let [start, end] = dayRange(initial);
   let timed = start.includes("T"), range = !!end, endpoint = 0;
@@ -543,7 +588,7 @@ function datePicker(ctx, rows, c, target) {
   bindCellPicker(panel, ctx, rows, c);
   panel.addEventListener("click", (e) => {
     if (!e.detail || e.defaultPrevented || panel !== $("#pop > .popover")) return;
-    const button = e.target.closest("button");
+    const button = e.target instanceof Element ? e.target.closest("button") : null;
     if (button && button !== document.activeElement) button.focus({ preventScroll: true });
   }, true);
 }
@@ -568,11 +613,12 @@ function fileReceiver(ctx, rows, c) {
       if (!team?.ended) toast(L("\u9644\u4EF6\u4F4D\u7F6E\u6216\u6743\u9650\u5DF2\u6539\u53D8\uFF0C\u672A\u4FEE\u6539\u8BB0\u5F55", "Attachment destination or access changed. Record unchanged."));
       return;
     }
-    const { live, rows: rows2, c: c2 } = slot;
+    const { live, rows: rows2, c: c2 } = slot, doc = S.doc;
+    if (!doc) return;
     const edits = [];
     for (const r of rows2) {
-      const files = cell(S.doc, r, c2);
-      if (!Array.isArray(files)) return;
+      const files = cell(doc, r, c2);
+      if (!mediaValues(files)) return;
       if (!removed) {
         edits.push([r, [...files, ...clone(added)]]);
         continue;
@@ -585,7 +631,7 @@ function fileReceiver(ctx, rows, c) {
     if (edits.length === 1) return commit(live, [edits[0][0]], c2, edits[0][1]);
     const hint = { type: "db", db: live.db.id, kind: "cell", rows: edits.map(([r]) => r), colId: c2.id, multiDelta: edits.length <= 200 };
     change(c2.name, () => {
-      for (const [r, value2] of edits) setCell(S.doc, r, c2, value2);
+      for (const [r, value2] of edits) setCell(doc, r, c2, value2);
     }, hint, edits[0][0]);
   };
 }
@@ -596,13 +642,16 @@ function uploadCellFiles(ctx, p, c, files) {
 }
 function filesPicker(ctx, rows, c, target) {
   const r = pos(target);
+  if (!S.doc) return;
   const files = cell(S.doc, rows[0], c);
+  if (!mediaValues(files)) return;
   const add = fileReceiver(ctx, rows, c);
   if (!add) return;
+  const mediaAnchor = toMediaAnchor(r);
   const actions = div(
     "row",
-    btn("upload", L("\u6DFB\u52A0\u6587\u4EF6", "Add files"), () => mediaPicker(r, "file", add, { multiple: true }), "btn block-btn"),
-    btn("link", L("\u94FE\u63A5", "Link"), () => mediaPicker(r, "file", add, { multiple: true, tab: "url" }), "btn")
+    btn("upload", L("\u6DFB\u52A0\u6587\u4EF6", "Add files"), () => mediaPicker(mediaAnchor, "file", add, { multiple: true }), "btn block-btn"),
+    btn("link", L("\u94FE\u63A5", "Link"), () => mediaPicker(mediaAnchor, "file", add, { multiple: true, tab: "url" }), "btn")
   );
   const drop = h(
     "div",
@@ -612,18 +661,22 @@ function filesPicker(ctx, rows, c, target) {
         stop(e);
         drop.classList.add("drop-over");
       },
-      ondragleave: () => drop.classList.remove("drop-over"),
+      ondragleave: () => {
+        drop.classList.remove("drop-over");
+      },
       ondrop: (e) => {
         stop(e);
         dismiss();
-        sendFiles([...e.dataTransfer.files], add);
+        if (e.dataTransfer?.files.length) sendFiles([...e.dataTransfer.files], add);
       }
     },
     files.length ? fileList(files, (_next, index) => {
       const file = files[index];
       const occurrence = files.slice(0, index).filter((f) => same(f, file)).length;
       add([], { file, occurrence });
-      const current = rows.map((row2) => S.doc.pages[row2.id]);
+      const doc = S.doc;
+      if (!doc) return;
+      const current = rows.map((row2) => doc.pages[row2.id]);
       if (current.every(Boolean)) filesPicker(ctx, current, c, r);
     }) : note(L("\u62D6\u653E\u6587\u4EF6\uFF0C\u6216\u70B9\u51FB\u4E0B\u65B9\u6309\u94AE\u4E0A\u4F20\u3002", "Drop files here or upload below.")),
     line(),
@@ -650,10 +703,9 @@ function fileDrop(el, ctx, p, c) {
     if (el.isConnected) uploadCellFiles(ctx, p, c, [...e.dataTransfer.files]);
   };
 }
-function editCell(ctx, p, c, target, options = {}) {
-  const rows = Array.isArray(p) ? p : [p];
-  p = rows[0];
-  if (!p || !c || ctx.locked || p.locked || S.team?.columnLocked(ctx, c)) return;
+function editCell(ctx, record, c, target, options = {}) {
+  const rows = Array.isArray(record) ? record : [record], p = rows[0];
+  if (!S.doc || !p || !c || ctx.locked || p.locked || S.team?.columnLocked(ctx, c)) return;
   if (readOnly.includes(c.type)) {
     if (!ctx.configLocked && ["formula", "rollup"].includes(c.type)) propertySettings(ctx, c, target);
     return;
@@ -665,15 +717,15 @@ function editCell(ctx, p, c, target, options = {}) {
       if (next && !Array.isArray(next) && (next.add || next.remove)) commitMulti(ctx, rows, c, next.add || [], next.remove || []);
       else commit(ctx, rows, c, next);
     });
-    return bindCellPicker(panel, ctx, rows, c);
+    return bindCellPicker(panel instanceof HTMLElement ? panel : null, ctx, rows, c);
   }
-  if (tagTypes.includes(c.type)) return tagsPicker(ctx, rows, c, r, options.initial);
+  if (isChoiceColumn(c)) return tagsPicker(ctx, rows, c, r, options.initial);
   if (c.type === "date") return datePicker(ctx, rows, c, r);
   if (c.type === "check") return commit(ctx, rows, c, !v);
   if (c.type === "relation") return relationPicker(ctx, rows, c, r);
   if (c.type === "file") return filesPicker(ctx, rows, c, r);
   const current = options.initial ?? stringify(v);
-  const control = h("textarea", { class: "cell-input", rows: 1, placeholder: c.name, "aria-label": c.name, value: current, spellcheck: c.type === "text" });
+  const control = makeTextarea({ class: "cell-input", rows: 1, placeholder: c.name, "aria-label": c.name, value: current, spellcheck: c.type === "text" });
   control.inputMode = c.type === "number" ? "decimal" : c.type === "url" ? "url" : "text";
   const resize = () => {
     control.style.height = "auto";
@@ -698,7 +750,7 @@ function editCell(ctx, p, c, target, options = {}) {
     }
   };
   control.onpaste = (e) => {
-    const text = e.clipboardData.getData("text/plain");
+    const text = e.clipboardData?.getData("text/plain") || "";
     if (!ctx.detail && text.includes("	") && S.pasteGrid) {
       stop(e);
       dismiss("escape");
@@ -707,7 +759,7 @@ function editCell(ctx, p, c, target, options = {}) {
   };
   function save(reason) {
     S.setEditingCell?.(null);
-    if (reason === "escape" || control.value === stringify(v)) return;
+    if (!S.doc || reason === "escape" || control.value === stringify(v)) return;
     const raw = control.value;
     const next = parseCell(S.doc, c, raw);
     if (c.type === "number" && raw.trim() && next === "") {
@@ -715,15 +767,15 @@ function editCell(ctx, p, c, target, options = {}) {
       return;
     }
     function submit(expected) {
-      const live = S.doc.pages[p.id], db = S.doc.dbs[ctx.db.id];
-      if (!live || live.locked || trashed(S.doc, live) || !db || db.trash || column(db, c.id)?.type !== c.type) {
+      const live = S.doc?.pages[p.id], db = S.doc?.dbs[ctx.db.id];
+      if (!S.doc || !live || live.locked || trashed(S.doc, live) || !db || db.trash || column(db, c.id)?.type !== c.type) {
         toast(L("\u8BB0\u5F55\u6216\u5C5E\u6027\u5DF2\u53D8\u66F4\uFF0C\u65E0\u6CD5\u4FDD\u5B58\u3002", "The record or property has changed."));
         return;
       }
       const latest = cell(S.doc, live, c);
       if (rows.length === 1 && !same(latest, expected)) {
         if (same(latest, next)) return;
-        return confirmAction(
+        confirmAction(
           L("\u6B64\u5355\u5143\u683C\u5DF2\u88AB\u5176\u4ED6\u4EBA\u4FEE\u6539", "This cell has changed"),
           div(
             "stack",
@@ -732,16 +784,19 @@ function editCell(ctx, p, c, target, options = {}) {
             note(L("\u6211\u7684\u8F93\u5165", "My draft")),
             div("", raw)
           ),
-          () => submit(latest),
+          () => {
+            submit(latest);
+          },
           L("\u4F7F\u7528\u6211\u7684\u8F93\u5165", "Use my draft")
         );
+        return;
       }
       commit(ctx, rows, c, next);
     }
     submit(v);
   }
   const body = [control];
-  if (["url", "email", "phone"].includes(c.type) && v) body.push(line(), div("row pad", linkNode(v, c.type), grow(), ib("duplicate", L("\u590D\u5236", "Copy"), () => copyText(v), "tiny", 16)));
+  if (["url", "email", "phone"].includes(c.type) && typeof v === "string" && v) body.push(line(), div("row pad", linkNode(v, c.type), grow(), ib("duplicate", L("\u590D\u5236", "Copy"), () => copyText(v), "tiny", 16)));
   if (ctx.b?.id) S.setEditingCell?.({ block: ctx.b.id, rowId: p.id, colId: c.id });
   pop(r, body, { over: true, width: clamp(Math.ceil(r.width) + 2, 200, 620), x: -1, y: -1, gap: 0, cls: "text-cell-pop", arrows: false, close: save });
   resize();
@@ -775,22 +830,25 @@ function calcMenu(ctx, c, r) {
   pop(r, [label(c.name), calcOptions(ctx, c)], { width: 204, above: true });
 }
 function changeType(ctx, colItem, type, target) {
-  if (!colItem || type === colItem.type || colItem.type === "title" || ctx.configLocked) return;
+  const doc = S.doc;
+  if (!doc || !colItem || type === colItem.type || colItem.type === "title" || ctx.configLocked) return;
   const initial = liveConfig(ctx, colItem.id);
   if (!initial) return toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
   const run = () => {
     const resolved = runConfig(ctx, colItem.id, (live, c, scoped) => {
-      if (type === c.type || c.type === "title") return;
+      const current = S.doc;
+      if (!current || type === c.type || c.type === "title") return;
       const copy = col(type, c.name, c.width, { id: c.id });
-      const entries = Object.values(S.doc.pages).filter((p) => p.db === live.db.id && scoped.pages[p.id]).map((p) => [p, display(S.doc, p, c)]);
+      const entries = Object.values(current.pages).filter((p) => p.db === live.db.id && scoped.pages[p.id]).map((p) => [p, display(current, p, c)]);
       const orig = c.type;
-      if (tagTypes.includes(orig) && tagTypes.includes(type)) copy.options = clone(c.options);
-      if (c.mirror && column(S.doc.dbs[c.target], c.mirror)) delete column(S.doc.dbs[c.target], c.mirror).mirror;
-      for (const key in c) delete c[key];
+      if (tagTypes.includes(orig) && tagTypes.includes(type) && c.options) copy.options = clone(c.options);
+      const mirror = c.target && c.mirror && column(current.dbs[c.target], c.mirror);
+      if (mirror) delete mirror.mirror;
+      for (const key in c) Reflect.deleteProperty(c, key);
       Object.assign(c, copy);
       for (const [p, raw] of entries) {
         delete p.props[c.id];
-        if (!readOnly.includes(type)) setCell(S.doc, p, c, parseCell(S.doc, c, raw));
+        if (!readOnly.includes(type)) setCell(current, p, c, parseCell(current, c, raw));
       }
       for (const v of allViews(scoped, live.db)) {
         delete v.calc[c.id];
@@ -798,9 +856,9 @@ function changeType(ctx, colItem, type, target) {
         if (v.colors) v.colors = v.colors.filter((f) => f.col !== c.id);
       }
     }, type);
-    if (resolved) propertySettings(resolved.ctx, resolved.c, target);
+    if (resolved?.c) propertySettings(resolved.ctx, resolved.c, target);
   };
-  if (initial.ctx.db.order.some((id) => !empty(cell(S.doc, S.doc.pages[id], initial.c)))) confirmAction(
+  if (initial.ctx.db.order.some((id) => !empty(cell(doc, doc.pages[id], initial.c)))) confirmAction(
     L("\u66F4\u6539\u5C5E\u6027\u7C7B\u578B\uFF1F", "Change property type?"),
     L("\u65E0\u6CD5\u8F6C\u6362\u7684\u503C\u5C06\u88AB\u6E05\u7A7A\u3002\u53EF\u7528\u64A4\u9500\u6062\u590D\u3002", "Incompatible values will be cleared. You can undo this."),
     run,
@@ -826,7 +884,7 @@ function chooseColumnType(ctx, target, c, near, after = true) {
           insertColumnWritable(scoped, live.db, next, near, after);
           if (type === "status") for (const id of live.db.order) {
             const rec = scoped.pages[id];
-            if (!trashed(S.doc, rec)) rec.props[next.id] = next.options[0]?.name;
+            if (!trashed(S.doc, rec)) rec.props[next.id] = next.options?.[0]?.name;
           }
         }, "insert");
         if (resolved && next) propertySettings(resolved.ctx, next, r, true);
@@ -863,7 +921,7 @@ function updateName(ctx, c, desired, metadata) {
       else delete liveCol[k];
     }
     if (liveCol.name === next) return;
-    for (const f of live.db.columns.filter((o) => o.type === "formula" && o.formula)) {
+    for (const f of live.db.columns.filter((o) => o.type === "formula" && !!o.formula)) {
       try {
         const toks = tokenizeFormula(f.formula);
         const edits = [];
@@ -890,7 +948,7 @@ function updateName(ctx, c, desired, metadata) {
 }
 function formulaDialog(ctx, c) {
   const colTypes = Object.fromEntries(ctx.db.columns.map((o) => [o.name, o.type]));
-  const text = h("textarea", { class: "input formula-input formula-textarea", spellcheck: false, rows: 5, placeholder: 'prop("\u6570\u91CF") * prop("\u5355\u4EF7")', value: c.formula || "" });
+  const text = makeTextarea({ class: "input formula-input formula-textarea", spellcheck: false, rows: 5, placeholder: 'prop("\u6570\u91CF") * prop("\u5355\u4EF7")', value: c.formula || "" });
   const highlight = h("pre", { class: "formula-highlight", "aria-hidden": "true" });
   const editorWrap = div("formula-editor-wrap", highlight, text);
   const sigBar = div("formula-sig-bar");
@@ -898,7 +956,9 @@ function formulaDialog(ctx, c) {
   const suggest = div("formula-suggest");
   suggest.hidden = true;
   const result = div("formula-result"), typeTag = span("formula-type-badge", "");
-  const rows = ctx.db.order.map((id) => S.doc.pages[id]).filter((p) => p && !p.trash);
+  const doc = S.doc;
+  if (!doc) return;
+  const rows = ctx.db.order.map((id) => doc.pages[id]).filter((p) => p && !p.trash);
   let i = 0, activeSuggest = 0, suggestItems = [], activeCategory = "all";
   const typeLabels = { number: L("\u6570\u5B57", "Number"), string: L("\u6587\u672C", "Text"), boolean: L("\u5E03\u5C14", "Bool"), date: L("\u65E5\u671F", "Date"), list: L("\u5217\u8868", "List"), page: L("\u9875\u9762", "Page"), any: L("\u52A8\u6001", "Any"), unknown: L("\u9519\u8BEF", "Error") };
   const categories = [["all", L("\u5168\u90E8", "All")], ["property", L("\u5C5E\u6027", "Prop")], ["logic", L("\u903B\u8F91", "Logic")], ["math", L("\u6570\u5B66", "Math")], ["text", L("\u6587\u672C", "Text")], ["date", L("\u65E5\u671F", "Date")], ["list", L("\u5217\u8868", "List")]];
@@ -1042,16 +1102,16 @@ function formulaDialog(ctx, c) {
       result.classList.remove("danger");
     } catch (e) {
       result.classList.add("danger");
-      result.textContent = e.message;
+      result.textContent = e instanceof Error ? e.message : String(e);
       return false;
     }
     try {
-      const v = preview ? value(S.doc, preview, { ...c, formula: src }) : "";
+      const v = preview && S.doc ? value(S.doc, preview, { ...c, formula: src }) : "";
       const warn = analysis.diagnostics.find((d) => d.severity === "warning");
       result.textContent = (preview ? L("\u9884\u89C8 \xB7 ", "Preview \xB7 ") + title(preview) + " \u2192 " + (stringify(v) || L("\u7A7A", "Empty")) : L("\u8BED\u6CD5\u68C0\u67E5\u901A\u8FC7", "Valid expression")) + (warn ? "  \xB7  \u26A0 " + warn.message : "");
     } catch (e) {
       result.classList.add("danger");
-      result.textContent = title(preview) + " \xB7 " + e.message;
+      result.textContent = title(preview) + " \xB7 " + (e instanceof Error ? e.message : String(e));
     }
     return true;
   }
@@ -1158,32 +1218,38 @@ function formulaDialog(ctx, c) {
     div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), btn(null, L("\u5B8C\u6210", "Done"), save, "btn primary"))
   ], { width: 680, focus: text });
 }
-function relationSettings(ctx, c, r, again) {
-  const targets = Object.values(S.doc.dbs).filter((d) => !d.trash && !trashed(S.doc, S.doc.pages[d.page]));
-  const dest = S.doc.dbs[c.target];
+function relationSettings(ctx, c, again) {
+  const doc = S.doc;
+  if (!doc) return [];
+  const targets = Object.values(doc.dbs).filter((d) => !d.trash && !trashed(doc, doc.pages[d.page]));
+  const dest = c.target ? doc.dbs[c.target] : void 0;
   const switchTarget = (id) => {
     if (!id || id === c.target) return;
     const run = () => {
       viewChange(ctx, () => {
-        if (c.mirror && column(dest, c.mirror)) delete column(dest, c.mirror).mirror;
+        const mirror = c.mirror && column(dest, c.mirror);
+        if (mirror) delete mirror.mirror;
         delete c.mirror;
-        for (const p of Object.values(S.doc.pages)) if (p.db === ctx.db.id) delete p.props[c.id];
+        for (const p of Object.values(doc.pages)) if (p.db === ctx.db.id) delete p.props[c.id];
         c.target = id;
       });
       again();
     };
-    if (c.target && ctx.db.order.some((id2) => S.doc.pages[id2]?.props[c.id]?.length)) confirmAction(L("\u5207\u6362\u6570\u636E\u5E93\uFF1F", "Change database?"), L("\u5C06\u79FB\u9664\u8FD9\u4E00\u5217\u4E2D\u7684\u539F\u6709\u5173\u8054\u3002", "Existing links in this column will be cleared."), run);
+    if (c.target && ctx.db.order.some((id2) => {
+      const refs = doc.pages[id2]?.props[c.id];
+      return Array.isArray(refs) && refs.length;
+    })) confirmAction(L("\u5207\u6362\u6570\u636E\u5E93\uFF1F", "Change database?"), L("\u5C06\u79FB\u9664\u8FD9\u4E00\u5217\u4E2D\u7684\u539F\u6709\u5173\u8054\u3002", "Existing links in this column will be cleared."), run);
     else run();
   };
   return [
-    field(L("\u5173\u8054\u5230", "Related to"), select([["", L("\u9009\u62E9\u6570\u636E\u5E93", "Choose database"), { placeholder: true }], ...targets.map((x) => [x.id, x.title || title(S.doc.pages[x.page]), { icon: "table" }])], c.target || "", switchTarget)),
+    field(L("\u5173\u8054\u5230", "Related to"), select([["", L("\u9009\u62E9\u6570\u636E\u5E93", "Choose database"), { placeholder: true }], ...targets.map((x) => [x.id, x.title || title(doc.pages[x.page]), { icon: "table" }])], c.target || "", switchTarget)),
     toggle(L("\u53EA\u5141\u8BB8\u4E00\u4E2A\u9875\u9762", "Limit to one page"), c.single, (v) => viewChange(ctx, () => c.single = v)),
     dest && !c.mirror && !dest.locked ? item("both", L("\u521B\u5EFA\u53CC\u5411\u5173\u8054", "Add two-way relation"), () => {
       viewChange(ctx, () => {
         const other = col("relation", uniqueName(dest, ctx.db.title || title(ctx.p)), 200, { target: ctx.db.id, mirror: c.id });
         dest.columns.push(other);
         c.mirror = other.id;
-        for (const p of Object.values(S.doc.pages).filter((x) => x.db === ctx.db.id && !x.template)) if (p.props[c.id]) setCell(S.doc, p, c, p.props[c.id]);
+        for (const p of Object.values(doc.pages).filter((x) => x.db === ctx.db.id && !x.template)) if (p.props[c.id]) setCell(doc, p, c, p.props[c.id]);
       });
       again();
     }) : c.mirror ? note(L("\u53CC\u5411\u5173\u8054\u5DF2\u5F00\u542F", "Two-way relation enabled")) : null
@@ -1191,7 +1257,8 @@ function relationSettings(ctx, c, r, again) {
 }
 function rollupSettings(ctx, c, again) {
   const rels = ctx.db.columns.filter((x) => x.type === "relation" && x.target);
-  const dest = S.doc.dbs[column(ctx.db, c.rel)?.target];
+  const target = column(ctx.db, c.rel)?.target;
+  const dest = target ? S.doc?.dbs[target] : void 0;
   if (!rels.length) return note(L("\u8BF7\u5148\u6DFB\u52A0\u5E76\u914D\u7F6E\u4E00\u4E2A\u300C\u5173\u8054\u300D\u5C5E\u6027\u3002", "Create a relation first."));
   const prop = column(dest, c.prop);
   return [field(L("\u5173\u8054", "Relation"), select([["", L("\u9009\u62E9\u5173\u8054", "Choose a relation"), { placeholder: true }], ...rels.map((x) => [x.id, x.name, { icon: "arrowUpRight" }])], c.rel || "", (id) => {
@@ -1212,7 +1279,7 @@ function rollupSettings(ctx, c, again) {
 function propertySettings(ctx, c, target, selectName = false) {
   if (!c || ctx.configLocked) return;
   const resolved = liveConfig(ctx, c.id);
-  if (!resolved) return toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
+  if (!resolved || !resolved.c) return toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
   ctx = resolved.ctx;
   c = resolved.c;
   const r = pos(target), again = () => propertySettings(ctx, c, r);
@@ -1227,7 +1294,7 @@ function propertySettings(ctx, c, target, selectName = false) {
     line(),
     c.type !== "title" ? item("refresh", L("\u7C7B\u578B", "Type"), () => chooseColumnType(ctx, r, c), typeName(c.type)) : note(L("\u6BCF\u6761\u8BB0\u5F55\u7684\u9875\u9762\u6807\u9898", "Page title for each record"))
   ];
-  if (tagTypes.includes(c.type)) {
+  if (isChoiceColumn(c)) {
     body.push(line(), div("row", label(L("\u9009\u9879", "Options")), grow(), ib("plus", L("\u6DFB\u52A0\u9009\u9879", "Add option"), () => addOption(ctx, c, r, again), "tiny")));
     const list = div("menu-scroll");
     c.options.forEach((o) => {
@@ -1235,7 +1302,7 @@ function propertySettings(ctx, c, target, selectName = false) {
       current.draggable = true;
       current.ondragstart = (e) => {
         S.drag = { type: "tag-order", o };
-        e.dataTransfer.setData("text/plain", o.name);
+        e.dataTransfer?.setData("text/plain", o.name);
       };
       current.ondragend = () => {
         S.drag = null;
@@ -1272,22 +1339,31 @@ function propertySettings(ctx, c, target, selectName = false) {
     });
     body.push(line(), field(L("\u6570\u5B57\u683C\u5F0F", "Number format"), format), field(L("\u663E\u793A\u4E3A", "Show as"), mode));
     if (c.style && c.style !== "number") {
-      const max = input(c.max || 100, "100", null, { type: "number", min: 0.01, onchange: (e) => viewChange(ctx, () => c.max = Math.max(0.01, Number(e.target.value) || 100)) });
+      const max = input(c.max || 100, "100", null, { type: "number", min: 0.01, onchange: (e) => {
+        if (!(e.target instanceof HTMLInputElement)) return;
+        const nextMax = Math.max(0.01, Number(e.target.value) || 100);
+        viewChange(ctx, () => c.max = nextMax);
+      } });
       body.push(field(L("\u6700\u5927\u503C", "Divide by"), max), field(L("\u989C\u8272", "Color"), select(colors.map((key, i) => [key, L(["\u7070\u8272", "\u68D5\u8272", "\u6A59\u8272", "\u9EC4\u8272", "\u7EFF\u8272", "\u84DD\u8272", "\u7D2B\u8272", "\u7C89\u8272", "\u7EA2\u8272"][i], key), { color: key }]), c.color || "green", (v) => viewChange(ctx, () => c.color = v))));
     }
   }
   if (["date", "created", "updated"].includes(c.type)) body.push(field(L("\u65E5\u671F\u683C\u5F0F", "Date format"), select([["long", L("\u5B8C\u6574\u65E5\u671F", "Full date")], ["short", "YYYY-MM-DD"], ["relative", L("\u76F8\u5BF9\u65E5\u671F", "Relative")]], c.dateFormat || "long", (v) => viewChange(ctx, () => c.dateFormat = v))));
-  if (c.type === "relation") body.push(relationSettings(ctx, c, r, again));
+  if (c.type === "relation") body.push(relationSettings(ctx, c, again));
   if (c.type === "rollup") body.push(rollupSettings(ctx, c, again));
   if (c.type === "formula") body.push(item("sigma", L("\u7F16\u8F91\u516C\u5F0F", "Edit formula"), () => formulaDialog(ctx, c)), note(c.formula || L("\u5C1A\u672A\u8BBE\u7F6E\u516C\u5F0F", "No formula yet")));
-  if (c.type === "id") body.push(field(L("\u524D\u7F00", "Prefix"), input(c.prefix || "", "ID", null, { onchange: (e) => viewChange(ctx, () => c.prefix = e.target.value) })));
+  if (c.type === "id") body.push(field(L("\u524D\u7F00", "Prefix"), input(c.prefix || "", "ID", null, { onchange: (e) => {
+    if (!(e.target instanceof HTMLInputElement)) return;
+    const nextPrefix = e.target.value;
+    viewChange(ctx, () => c.prefix = nextPrefix);
+  } })));
   body.push(line(), btn(null, L("\u5B8C\u6210", "Done"), () => dismiss(), "btn primary wide-btn"));
   pop(r, body, { width: 284, focus: selectName ? name : null, select: selectName, close: (reason) => {
     if (reason !== "escape") updateName(ctx, c, name.value);
   } });
 }
 function columnMenu(ctx, c, target) {
-  const { db, v } = ctx;
+  const { db } = ctx;
+  const dbCtx = ctx.detail === true ? null : ctx;
   const r = pos(target), locked = ctx.configLocked, primary = c.type === "title";
   const name = input(c.name, L("\u5C5E\u6027\u540D\u79F0", "Property name"), null, { readOnly: locked, onkeydown: (e) => {
     if (e.key === "Enter") {
@@ -1296,7 +1372,7 @@ function columnMenu(ctx, c, target) {
     }
   } });
   let glyph = c.glyph || "";
-  const desc = h("textarea", { class: "input column-description", value: c.description || "", placeholder: L("\u6DFB\u52A0\u5C5E\u6027\u8BF4\u660E\u2026", "Add a description\u2026"), rows: 2, readOnly: locked, "aria-label": L("\u5C5E\u6027\u8BF4\u660E", "Property description") });
+  const desc = makeTextarea({ class: "input column-description", value: c.description || "", placeholder: L("\u6DFB\u52A0\u5C5E\u6027\u8BF4\u660E\u2026", "Add a description\u2026"), rows: 2, readOnly: locked, "aria-label": L("\u5C5E\u6027\u8BF4\u660E", "Property description") });
   const choose = div("column-icons");
   desc.hidden = choose.hidden = true;
   const info = ib("info", L("\u5C5E\u6027\u8BF4\u660E", "Property description"), () => {
@@ -1310,7 +1386,7 @@ function columnMenu(ctx, c, target) {
     choose.hidden = el !== choose;
     info.setAttribute("aria-expanded", String(!desc.hidden));
     mark.setAttribute("aria-expanded", String(!choose.hidden));
-    box.reposition();
+    box.reposition?.();
   }
   function setGlyph(value2) {
     glyph = value2;
@@ -1324,56 +1400,56 @@ function columnMenu(ctx, c, target) {
   }
   const head = div("column-edit", mark, div("column-input", name, info));
   const checked = (on) => on ? icon("check", 15) : null;
-  const order = ctx.detail ? [] : filteredView(ctx).sorts;
+  const order = dbCtx ? filteredView(dbCtx).sorts : [];
   const sorting = () => [
     ...[false, true].map((desc2) => item(desc2 ? "desc" : "asc", desc2 ? L("\u964D\u5E8F", "Descending") : L("\u5347\u5E8F", "Ascending"), () => {
-      S.applySorts(ctx, [{ col: c.id, desc: desc2 }, ...order.filter((s) => s.col !== c.id)]);
+      S.applySorts?.(ctx, [{ col: c.id, desc: desc2 }, ...order.filter((s) => s.col !== c.id)]);
     }, checked(order.some((s) => s.col === c.id && !!s.desc === desc2)))),
-    order.some((s) => s.col === c.id) ? item("x", L("\u79FB\u9664\u6392\u5E8F", "Remove sort"), () => S.applySorts(ctx, order.filter((s) => s.col !== c.id))) : null
+    order.some((s) => s.col === c.id) ? item("x", L("\u79FB\u9664\u6392\u5E8F", "Remove sort"), () => S.applySorts?.(ctx, order.filter((s) => s.col !== c.id))) : null
   ];
-  const group = () => [
-    item(typeIcon(c), L("\u6309\u300C", "Group by \u201C") + c.name + L("\u300D\u5206\u7EC4", "\u201D"), () => runConfig(ctx, c.id, (live, liveCol) => {
+  const group = () => !dbCtx ? [] : [
+    item(typeIcon(c), L("\u6309\u300C", "Group by \u201C") + c.name + L("\u300D\u5206\u7EC4", "\u201D"), () => runConfig(dbCtx, c.id, (live, liveCol) => {
       live.v.group = liveCol.id;
       live.v.collapsed = [];
-    }), checked(v.group === c.id)),
-    v.group ? item("x", L("\u53D6\u6D88\u5206\u7EC4", "Remove grouping"), () => runConfig(ctx, null, (live) => {
+    }), checked(dbCtx.v.group === c.id)),
+    dbCtx.v.group ? item("x", L("\u53D6\u6D88\u5206\u7EC4", "Remove grouping"), () => runConfig(dbCtx, null, (live) => {
       live.v.group = "";
       live.v.collapsed = [];
     })) : null,
     line(),
-    item("group", L("\u5206\u7EC4\u8BBE\u7F6E", "Group settings"), () => S.groups(ctx, r), icon("right", 14))
+    item("group", L("\u5206\u7EC4\u8BBE\u7F6E", "Group settings"), () => S.groups?.(dbCtx, r), icon("right", 14))
   ];
-  const hiddenCount = ctx.detail ? 0 : db.columns.filter((col2) => col2.type !== "title" && v.hidden.includes(col2.id)).length;
-  const viewOptions = ctx.detail || locked ? [] : [
+  const hiddenCount = dbCtx ? db.columns.filter((col2) => col2.type !== "title" && dbCtx.v.hidden.includes(col2.id)).length : 0;
+  const viewOptions = !dbCtx || locked ? [] : [
     line(),
-    item("filter", L("\u7B5B\u9009", "Filter"), () => S.filters(ctx, r, c)),
+    item("filter", L("\u7B5B\u9009", "Filter"), () => S.filters?.(dbCtx, r, c)),
     submenu("sort", L("\u6392\u5E8F", "Sort"), sorting),
     c.type !== "file" ? submenu("group", L("\u7FA4\u7EC4", "Group"), group) : null,
-    v.layout !== "table" ? submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(ctx, c)) : null,
-    !primary ? item("eye", L("\u9690\u85CF", "Hide"), () => runConfig(ctx, c.id, (live, liveCol) => {
+    dbCtx.v.layout !== "table" ? submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(dbCtx, c)) : null,
+    !primary ? item("eye", L("\u9690\u85CF", "Hide"), () => runConfig(dbCtx, c.id, (live, liveCol) => {
       if (!live.v.hidden.includes(liveCol.id)) live.v.hidden = [...live.v.hidden, liveCol.id];
     })) : null,
-    hiddenCount ? item("eye", L("\u6062\u590D\u5DF2\u9690\u85CF\u7684\u5217 (" + hiddenCount + ")", "Restore hidden (" + hiddenCount + ")"), () => runConfig(ctx, null, (live) => {
+    hiddenCount ? item("eye", L("\u6062\u590D\u5DF2\u9690\u85CF\u7684\u5217 (" + hiddenCount + ")", "Restore hidden (" + hiddenCount + ")"), () => runConfig(dbCtx, null, (live) => {
       live.v.hidden = [];
     })) : null,
-    item("wrap", L("\u5185\u5BB9\u6362\u884C\u663E\u793A", "Wrap content"), () => runConfig(ctx, c.id, (live, liveCol) => {
+    item("wrap", L("\u5185\u5BB9\u6362\u884C\u663E\u793A", "Wrap content"), () => runConfig(dbCtx, c.id, (live, liveCol) => {
       live.v.wrap[liveCol.id] = !(live.v.wrap[liveCol.id] ?? live.v.wrapAll);
-    }), checked(v.wrap[c.id] ?? v.wrapAll))
+    }), checked(dbCtx.v.wrap[c.id] ?? dbCtx.v.wrapAll))
   ];
   const box = pop(r, [
     head,
     desc,
     choose,
-    !ctx.detail && !locked && v.layout === "table" ? [
-      item("pin", v.freeze === c.id ? L("\u53D6\u6D88\u51BB\u7ED3", "Unfreeze") : L("\u51BB\u7ED3\u81F3\u6B64\u5217", "Freeze up to here"), () => runConfig(ctx, c.id, (live, liveCol) => {
+    dbCtx && !locked && dbCtx.v.layout === "table" ? [
+      item("pin", dbCtx.v.freeze === c.id ? L("\u53D6\u6D88\u51BB\u7ED3", "Unfreeze") : L("\u51BB\u7ED3\u81F3\u6B64\u5217", "Freeze up to here"), () => runConfig(dbCtx, c.id, (live, liveCol) => {
         live.v.freeze = live.v.freeze === liveCol.id ? "" : liveCol.id;
       })),
-      submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(ctx, c)),
+      submenu("sigma", L("\u8BA1\u7B97", "Calculate"), () => calcOptions(dbCtx, c)),
       line()
     ] : null,
-    primary && !locked && !ctx.detail ? toggle(L("\u663E\u793A\u9875\u9762\u56FE\u6807", "Show page icon"), v.showPageIcon !== false, (on) => {
+    primary && !locked && dbCtx ? toggle(L("\u663E\u793A\u9875\u9762\u56FE\u6807", "Show page icon"), dbCtx.v.showPageIcon !== false, (on) => {
       dismiss();
-      runConfig(ctx, null, (live) => {
+      runConfig(dbCtx, null, (live) => {
         live.v.showPageIcon = on;
       });
     }, "smile") : null,
@@ -1385,9 +1461,9 @@ function columnMenu(ctx, c, target) {
     !locked ? [
       viewOptions,
       line(),
-      !ctx.detail ? [
-        item("insertLeft", L("\u5728\u5DE6\u4FA7\u63D2\u5165", "Insert left"), () => chooseColumnType(ctx, r, null, c.id, false)),
-        item("insertRight", L("\u5728\u53F3\u4FA7\u63D2\u5165", "Insert right"), () => chooseColumnType(ctx, r, null, c.id, true))
+      dbCtx ? [
+        item("insertLeft", L("\u5728\u5DE6\u4FA7\u63D2\u5165", "Insert left"), () => chooseColumnType(dbCtx, r, null, c.id, false)),
+        item("insertRight", L("\u5728\u53F3\u4FA7\u63D2\u5165", "Insert right"), () => chooseColumnType(dbCtx, r, null, c.id, true))
       ] : null,
       !primary ? [item("duplicate", L("\u590D\u5236\u5C5E\u6027", "Duplicate property"), () => runConfig(ctx, c.id, (live, liveCol, scoped) => {
         if (liveCol.type === "title") return;
@@ -1400,7 +1476,7 @@ function columnMenu(ctx, c, target) {
         L("\u6240\u6709\u89C6\u56FE\u90FD\u4F1A\u79FB\u9664\u300C", "All views will lose \u201C") + c.name + L("\u300D\u53CA\u8BE5\u5217\u4E2D\u7684\u5185\u5BB9\u3002\u5176\u4ED6\u9875\u9762\u4E2D\u4F9D\u8D56\u6B64\u5217\u7684\u7B5B\u9009\u53EF\u80FD\u9700\u8981\u91CD\u65B0\u8BBE\u7F6E\u3002", "\u201D and its values. Filters on other pages may need a new property."),
         () => runConfig(ctx, c.id, (live, liveCol, scoped) => {
           removeColumn(scoped, live.db, liveCol);
-          for (const v2 of allViews(scoped, live.db)) cleanOrder(live.db, v2);
+          for (const v of allViews(scoped, live.db)) cleanOrder(live.db, v);
         }, "remove"),
         L("\u5220\u9664", "Delete"),
         true
@@ -1419,13 +1495,15 @@ function columnMenu(ctx, c, target) {
   });
 }
 function rowProperties(p, db) {
-  const ctx = { p, db, detail: true, locked: !!(p.locked || S.doc.pages[db.page]?.locked), configLocked: !!(db.locked || p.locked || S.doc.pages[db.page]?.locked) };
+  const doc = S.doc;
+  if (!doc) return null;
+  const ctx = { p, db, detail: true, locked: !!(p.locked || doc.pages[db.page]?.locked), configLocked: !!(db.locked || p.locked || doc.pages[db.page]?.locked) };
   S.team?.configureDB(ctx);
   const root = h("div", { class: "row-props", "data-props": db.id, "data-record": p.id });
   if (db.subitems && !p.template) {
-    const source = sourceBlock(S.doc, db);
-    const parent = p.parent !== db.page ? S.doc.pages[p.parent] : null;
-    const children = db.order.map((id) => S.doc.pages[id]).filter((x) => x && x.parent === p.id && !x.trash);
+    const source = sourceBlock(doc, db);
+    const parent = p.parent && p.parent !== db.page ? doc.pages[p.parent] : null;
+    const children = db.order.map((id) => doc.pages[id]).filter((x) => x && x.parent === p.id && !x.trash);
     const open = (x) => btn(pageIcon(x, 16), title(x), () => S.openRow(x), "rel-chip");
     root.append(div(
       "prop-pair",
@@ -1433,7 +1511,7 @@ function rowProperties(p, db) {
       div(
         "prop-value cluster",
         parent ? open(parent) : span("empty-value", L("\u9876\u5C42", "Top level")),
-        !ctx.configLocked && source ? ib("pen", L("\u66F4\u6539\u7236\u9879\u76EE", "Change parent item"), (e, t) => S.parentPicker({ ...ctx, b: source, v: source.views[0] }, p, t), "tiny", 14) : null
+        !ctx.configLocked && source?.views?.length ? ib("pen", L("\u66F4\u6539\u7236\u9879\u76EE", "Change parent item"), (_e, t) => S.parentPicker?.({ ...ctx, b: source, v: source.views?.[0] }, p, t), "tiny", 14) : null
       )
     ));
     if (children.length) root.append(div(
@@ -1443,7 +1521,7 @@ function rowProperties(p, db) {
     ));
   }
   for (const c of db.columns.filter((c2) => c2.type !== "title" && !c2.hideOnPage)) {
-    const key = btn(typeIcon(c, 17), c.name, (e, t) => columnMenu(ctx, c, t), "prop-key");
+    const key = btn(typeIcon(c, 17), c.name, (_e, t) => columnMenu(ctx, c, t), "prop-key");
     const value2 = h(
       "div",
       {
@@ -1452,7 +1530,7 @@ function rowProperties(p, db) {
         tabindex: 0,
         "aria-label": c.name,
         onclick: (e) => {
-          if (!e.target.closest("a,button,input")) editCell(ctx, p, c, value2);
+          if (!(e.target instanceof Element && e.target.closest("a,button,input"))) editCell(ctx, p, c, value2);
         },
         onkeydown: (e) => {
           if (e.key === "Enter" && e.target === value2) {
@@ -1473,7 +1551,7 @@ function rowProperties(p, db) {
     }
     root.append(div("prop-pair", key, value2));
   }
-  if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
+  if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (_e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }
 export {aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, weekLabels}

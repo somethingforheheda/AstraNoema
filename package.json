@@ -10,6 +10,7 @@
     "build:team": "tsc -p tsconfig.json && node ops/team-build.mjs",
     "team": "python3 -m team",
     "test:team": "npm run build:team && node --test tests/team/*.test.mjs && python3 -m pytest -q tests/team",
+    "test:browser": "node --test --test-concurrency=2 tests/storage-indexeddb.mjs tests/parity/app-lifecycle.mjs tests/parity/search-index.mjs tests/parity/workspace-features.mjs tests/parity/source-chooser.mjs tests/parity/ai-chart.mjs tests/parity/motion.mjs tests/parity/shared-database.mjs tests/parity/block-workflows.mjs tests/parity/table-and-sidebar.mjs tests/parity/layouts-and-inbox.mjs tests/parity/workspace-social.mjs",
     "lab:team": "python3 lab/qa_team.py",
     "bench:team": "python3 lab/team_load.py"
   },

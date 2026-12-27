@@ -39,12 +39,12 @@ const panels = [];
 const frozen = /* @__PURE__ */ new Set();
 function guard(event) {
   const front = panels.at(-1);
-  if (!front || event.ctrlKey || event.metaKey || event.touches?.length > 1 || !event.cancelable) return;
+  if (!front || event.ctrlKey || event.metaKey || (event.touches?.length ?? 0) > 1 || !event.cancelable) return;
   const target = event.target;
   if (target instanceof Node && front.contains(target)) return;
   if (event.type === "keydown") {
-    if (event.isComposing || !["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) return;
-    const el = target instanceof Element ? target : target?.parentElement;
+    if (event.isComposing || !["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key ?? "")) return;
+    const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
     if (el?.closest?.("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]") || event.key === " " && el?.closest?.("button,[role=button]")) return;
   }
   event.preventDefault();

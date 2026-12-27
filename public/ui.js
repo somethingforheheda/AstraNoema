@@ -4,8 +4,12 @@ import {icon} from './icons.js'
 import {panelViewport, panelPosition, lockPanel} from './panels.js'
 import {makePicker, closePicker} from './picker.js'
 import {clamp, colors} from './model.js'
-const $ = (selector, root = document) => root.querySelector(selector);
-const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+function $(selector, root = document) {
+  return root ? root.querySelector(selector) : null;
+}
+function $$(selector, root = document) {
+  return root ? Array.from(root.querySelectorAll(selector)) : [];
+}
 const prefKey = () => globalThis.boundlessPref || "inkstone-ui";
 let cached = {}, appearance = {};
 try {
@@ -17,10 +21,10 @@ try {
 } catch {
 }
 const pref = Object.assign({ theme: "dark", lang: "zh", sidebar: 270, collapsed: false, sections: {}, open: ["desk"], recent: ["desk", "tasks", "jot", "weekly", "journal", "guide", "media", "howtable"], views: {}, width: 720, highContrast: false, weekStart: 1, enterNewline: false, defaultFull: false, defaultSmall: false }, cached, appearance);
-const L = (...args) => {
+function L(...args) {
   const [zh, en] = args;
   return pref.lang === "zh" || en === void 0 ? zh : en;
-};
+}
 function preferences() {
   try {
     localStorage.setItem(prefKey(), JSON.stringify(pref));
@@ -53,6 +57,7 @@ function preferences() {
   document.documentElement.style.setProperty("--sidebar", clamp(pref.sidebar, 204, 480) + "px");
   document.documentElement.style.setProperty("--peek", pref.width === 720 && !pref.resizedPeek ? "clamp(440px,50vw,1300px)" : clamp(pref.width, 380, 1300) + "px");
 }
+const DOM_PROPS = /* @__PURE__ */ new Set(["disabled", "checked", "selected", "hidden", "readOnly", "multiple", "autofocus", "value", "indeterminate", "controls", "muted", "draggable", "open"]);
 function h(tag2, props, ...kids) {
   const e = document.createElement(tag2);
   if (typeof props === "string") e.className = props;
@@ -60,21 +65,28 @@ function h(tag2, props, ...kids) {
     if (v === null || v === void 0) continue;
     if (key === "style" && typeof v === "object") {
       for (const [prop, value] of Object.entries(v)) {
-        if (prop.startsWith("--")) e.style.setProperty(prop, value);
-        else e.style[prop] = value;
+        if (value === null || value === void 0) continue;
+        if (prop.startsWith("--")) e.style.setProperty(prop, String(value));
+        else Reflect.set(e.style, prop, String(value));
       }
     } else if (key === "dataset") Object.assign(e.dataset, v);
     else if (key === "class") e.className = String(v);
     else if (key.startsWith("on") && typeof v === "function") e.addEventListener(key.slice(2), v);
-    else if (key === "ref") v(e);
-    else if (["disabled", "checked", "selected", "hidden", "readOnly", "multiple", "autofocus", "value", "indeterminate", "controls", "muted", "draggable", "open"].includes(key)) e[key] = v;
+    else if (key === "ref" && typeof v === "function") v(e);
+    else if (DOM_PROPS.has(key)) Reflect.set(e, key, v);
     else e.setAttribute(key, String(v));
   }
   append(e, ...kids);
   return e;
 }
+function appendKids(el, kids) {
+  for (const k of kids) {
+    if (Array.isArray(k)) appendKids(el, k);
+    else if (k !== void 0 && k !== null && typeof k !== "boolean") el.append(k instanceof Node ? k : String(k));
+  }
+}
 function append(el, ...kids) {
-  for (const k of kids.flat(Infinity)) if (k !== void 0 && k !== null && typeof k !== "boolean") el.append(k instanceof Node ? k : String(k));
+  appendKids(el, kids);
   return el;
 }
 const div = (cls = "", ...kids) => h("div", cls, ...kids);
@@ -86,14 +98,15 @@ const note = (t) => div("muted note", t);
 const tip = (txt, shortcut) => [txt, shortcut].filter(Boolean).join("\n");
 let currentAction = null;
 function btn(name, text, fn, cls = "btn", tooltip = "", size = 17) {
-  const aria = typeof text === "string" && text || tooltip.split("\n")[0] || (!text && typeof name === "string" ? name : null);
+  const tipText = tooltip || "";
+  const aria = typeof text === "string" && text || tipText.split("\n")[0] || (!text && typeof name === "string" ? name : null);
   const b = h(
     "button",
     {
       type: "button",
       class: cls,
       "aria-label": aria,
-      "data-tip": tooltip || null,
+      "data-tip": tipText || null,
       onclick: (e) => {
         if (b.disabled || b.classList.contains("unavailable") || b.getAttribute("aria-disabled") === "true") return;
         e.stopPropagation();
@@ -111,8 +124,10 @@ function btn(name, text, fn, cls = "btn", tooltip = "", size = 17) {
   );
   return b;
 }
-const ib = (name, title, fn, cls = "", size = 18) => btn(name, null, fn, "icon-btn " + cls, title, size);
-const item = (name, text, fn, after, extra = "") => {
+function ib(name, title, fn, cls = "", size = 18) {
+  return btn(name, null, fn, "icon-btn " + cls, title || "", size);
+}
+function item(name, text, fn, after, extra = "") {
   const keep = extra.includes("keep");
   const unavailable = /\bunavailable\b/.test(extra);
   const el = btn(name, text, (e, b) => {
@@ -130,7 +145,7 @@ const item = (name, text, fn, after, extra = "") => {
   }
   if (after) append(el, grow(), typeof after === "string" ? span("meta truncate", after) : after);
   return el;
-};
+}
 function toggle(text, active, fn, name = null) {
   const sw = span("switch" + (active ? " on" : ""), span("knob"));
   const b = item(name, text, () => {
@@ -140,14 +155,14 @@ function toggle(text, active, fn, name = null) {
     fn(next);
   }, sw, "keep");
   b.setAttribute("role", "switch");
-  b.setAttribute("aria-checked", !!active);
+  b.setAttribute("aria-checked", String(!!active));
   return b;
 }
 function input(value, placeholder = "", change, opts = {}) {
   const { onkeydown, oninput, ...rest } = opts;
   const e = h("input", {
     class: "input",
-    value: value ?? "",
+    value: value == null ? "" : String(value),
     placeholder,
     "aria-label": placeholder || null,
     ...rest,
@@ -162,14 +177,15 @@ function input(value, placeholder = "", change, opts = {}) {
   return e;
 }
 function select(options, value, change, cls = "input", config = {}) {
-  return makePicker(h, L, options, value, change, cls, config);
+  return makePicker(h, L, options, value, change ?? void 0, cls, config);
 }
 function field(title, control) {
-  if (control?.matches?.(".picker:not([aria-label])") && typeof title === "string") control.setAttribute("aria-label", title);
+  const ctrl = control && typeof control === "object" ? control : null;
+  if (ctrl?.matches?.(".picker:not([aria-label])") && typeof title === "string") ctrl.setAttribute?.("aria-label", title);
   return h("label", "field", span("field-title", title), control);
 }
 function tag(name, color = "gray", dot = false) {
-  const safe = colors.includes(color) ? color : "gray";
+  const safe = color && colors.includes(color) ? color : "gray";
   return span("tag color-" + safe + (dot ? " status" : ""), dot ? span("dot") : null, span("truncate", name));
 }
 function pageIcon(p, size = 18) {
@@ -177,7 +193,7 @@ function pageIcon(p, size = 18) {
   return icon(p?.database ? "table" : p?.blocks?.some((b) => b.html || b.type !== "text") ? "page" : "blank", size);
 }
 function checkbox(checked, fn, aria = L("\u9009\u62E9", "Select"), mixed = false) {
-  return h("input", { class: "tick", type: "checkbox", checked: !!checked, indeterminate: mixed, "aria-label": aria, onclick: (e) => e.stopPropagation(), onchange: (e) => fn(e.target.checked, e) });
+  return h("input", { class: "tick", type: "checkbox", checked: !!checked, indeterminate: !!mixed, "aria-label": aria, onclick: (e) => e.stopPropagation(), onchange: (e) => fn?.(!!e.target.checked, e) });
 }
 const stop = (e) => {
   e.preventDefault();
@@ -192,9 +208,9 @@ function pos(target) {
     if (target instanceof Element) rectSources.set(rect, target);
     return rect;
   }
-  if (target && target.clientX != null) {
+  if (target && "clientX" in target && target.clientX != null) {
     const r = { top: target.clientY, bottom: target.clientY, left: target.clientX, right: target.clientX, width: 0, height: 0 };
-    if (target.type === "contextmenu" && target.target instanceof Element) contextOrigins.set(r, target.target);
+    if ("type" in target && target.type === "contextmenu" && target.target instanceof Element) contextOrigins.set(r, target.target);
     return r;
   }
   return target || { top: innerHeight / 2, bottom: innerHeight / 2, left: innerWidth / 2, right: innerWidth / 2, width: 0, height: 0 };
@@ -202,11 +218,16 @@ function pos(target) {
 const FOCUSABLE_SEL = 'button:not(:disabled):not(.unavailable):not([aria-disabled="true"]),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""],[tabindex]:not([tabindex="-1"])';
 const MENU_ITEM_SEL = '.item:not(:disabled):not(.unavailable):not([aria-disabled="true"])';
 const modalStack = [];
-let onDismiss = null, anchor = null, releaseMenu = null, opener = null, openerHint = null, popOwnsFocus = false;
+let onDismiss = null;
+let anchor = null;
+let releaseMenu = null;
+let opener = null;
+let openerHint = null;
+let popOwnsFocus = false;
 const isIME = (e) => !!(e?.isComposing || e?.keyCode === 229 || isComposingInput(e?.target));
 function isFocusableVisible(el) {
   if (typeof HTMLElement === "undefined" || !(el instanceof HTMLElement) || !el.isConnected) return false;
-  if (el.hidden || el.disabled || el instanceof HTMLInputElement && el.type === "hidden" || el.classList.contains("unavailable") || el.getAttribute("aria-disabled") === "true") return false;
+  if (el.hidden || "disabled" in el && Boolean(el.disabled) || el instanceof HTMLInputElement && el.type === "hidden" || el.classList.contains("unavailable") || el.getAttribute("aria-disabled") === "true") return false;
   if (el.closest('[hidden],[inert],.leaving,[aria-hidden="true"],#workspace.closed:not(.float) #sidebar')) return false;
   return el.offsetHeight > 0 || el.getClientRects().length > 0;
 }
@@ -252,7 +273,7 @@ function findByHint(root, hint) {
     const { page, block, db } = hint.table;
     const match = (el) => el.dataset.block === block && el.dataset.db === db && el.closest("[data-doc]")?.dataset.doc === page;
     if (!root.matches(".database[data-block]") || !match(root))
-      root = $$(".database[data-block]", root).find(match);
+      root = $$(".database[data-block]", root).find(match) || null;
     if (!root) return null;
   }
   let found = null;
@@ -330,7 +351,7 @@ function restoreFocus(el, hint, preferContainer, fallback = true) {
   return fallback ? focusFallback(preferContainer) : null;
 }
 function isOpener(e) {
-  return !!opener && opener.isConnected && opener.contains(e.target) && !e.target?.closest?.("#pop,.pick-layer");
+  return !!opener && opener.isConnected && e.target instanceof Node && opener.contains(e.target) && !(e.target instanceof Element && e.target.closest("#pop,.pick-layer"));
 }
 function dismiss(reason = "close") {
   const popEl = $("#pop");
@@ -346,8 +367,10 @@ function dismiss(reason = "close") {
   contextOrigin = null;
   openerHint = null;
   popOwnsFocus = false;
-  if (reason === "replace") popEl.replaceChildren();
-  else retire(popEl, "menu");
+  if (popEl) {
+    if (reason === "replace") popEl.replaceChildren();
+    else retire(popEl, "menu");
+  }
   const restore = (trigger || hint) && (reason === "escape" || reason === "toggle" || reason === "select" || reason === "close" && hadFocus);
   const returned = restore && restoreFocus(trigger, hint, null, false);
   hideTip();
@@ -356,7 +379,7 @@ function dismiss(reason = "close") {
 }
 function menuSource(rect) {
   const source = rectSources.get(rect);
-  if (!source || source.isConnected || !source.dataset.menuAction) return source;
+  if (!source || source.isConnected || !(source instanceof HTMLElement) || !source.dataset.menuAction) return source;
   const root = source.closest(".database[data-block]");
   if (!root) return source;
   const db = $$(".database[data-block]").find((el) => el.dataset.block === root.dataset.block && el.dataset.db === root.dataset.db);
@@ -367,18 +390,19 @@ function menuSource(rect) {
 }
 function pop(target, children, opts = {}) {
   const r = pos(target);
-  const prior = $("#pop").firstElementChild;
+  const popHost = $("#pop");
+  const prior = popHost?.firstElementChild || null;
   const priorOpener = opener, priorHint = openerHint;
-  const fromPop = !!currentAction?.closest?.("#pop");
+  const fromPop = !!currentAction?.closest("#pop");
   const origin = contextOrigins.get(r) || (fromPop ? contextOrigin : null);
-  const source = menuSource(r);
+  const source = menuSource(r) || null;
   const button = source?.closest("button,[role=button],[role=gridcell],[role=columnheader]") || currentAction;
   let trigger = button?.isConnected && !button.closest("#pop,#format") ? button : null;
   if (!trigger && fromPop && priorOpener) trigger = priorOpener;
   if (!trigger && source instanceof Element && !source.closest("#pop,#format")) {
-    trigger = source.querySelector?.(".page-open,button,[role=button]") || null;
+    trigger = source.querySelector(".page-open,button,[role=button]") || null;
   }
-  const updating = prior && prior.dataset.kind === (opts.cls || "") && source === anchor && (source?.matches("input,textarea,[contenteditable]") || opts.cls === "slash-menu" || opts.cls === "mention-menu");
+  const updating = !!prior && prior.dataset.kind === (opts.cls || "") && source === anchor && (source?.matches("input,textarea,[contenteditable]") || opts.cls === "slash-menu" || opts.cls === "mention-menu");
   dismiss("replace");
   cancelRetired("menu");
   $("#format")?.replaceChildren();
@@ -391,15 +415,16 @@ function pop(target, children, opts = {}) {
   box.setAttribute("role", opts.role || "dialog");
   box.tabIndex = -1;
   if (opts.width) box.style.width = opts.width + "px";
-  $("#pop").replaceChildren(box);
-  const unlock = lockPanel($("#pop"));
+  popHost?.replaceChildren(box);
+  const unlock = popHost ? lockPanel(popHost) : () => {
+  };
   let previousExpanded = trigger?.getAttribute("aria-expanded");
   trigger?.setAttribute("aria-expanded", "true");
-  onDismiss = opts.close;
+  onDismiss = opts.close || null;
   let frame = 0;
   let bounds = r, above = opts.above;
   const place = () => {
-    if (!box.isConnected || box !== $("#pop").firstElementChild || innerHeight <= 1 || innerWidth <= 1) return;
+    if (!box.isConnected || box !== $("#pop")?.firstElementChild || innerHeight <= 1 || innerWidth <= 1) return;
     const view = panelViewport();
     if (anchor?.isConnected && anchor.getClientRects().length) bounds = anchor.getBoundingClientRect();
     if (opts.anchorRect) bounds = opts.anchorRect() || bounds;
@@ -445,13 +470,13 @@ function pop(target, children, opts = {}) {
   const viewport = window.visualViewport;
   viewport?.addEventListener("resize", adjust);
   viewport?.addEventListener("scroll", adjust);
-  const restore = (button2) => {
-    if (!button2) return;
-    if (previousExpanded == null) button2.removeAttribute("aria-expanded");
-    else button2.setAttribute("aria-expanded", previousExpanded);
+  const restore = (buttonEl) => {
+    if (!buttonEl) return;
+    if (previousExpanded == null) buttonEl.removeAttribute("aria-expanded");
+    else buttonEl.setAttribute("aria-expanded", previousExpanded);
   };
   box.bindTrigger = (next) => {
-    if (!next?.isConnected || next === opener || box !== $("#pop").firstElementChild) return;
+    if (!(next instanceof HTMLElement) || !next.isConnected || next === opener || box !== $("#pop")?.firstElementChild) return;
     restore(opener);
     if (anchor) observer?.unobserve?.(anchor);
     opener = anchor = next;
@@ -473,7 +498,7 @@ function pop(target, children, opts = {}) {
   };
   place();
   if (!updating) menuIn(box, bounds);
-  const keepTyping = opts.focus === false || opts.arrows === false && !opts.focus || !opts.focus && !trigger && source?.matches?.("input,textarea,[contenteditable]") && document.activeElement === source;
+  const keepTyping = opts.focus === false || opts.arrows === false && !opts.focus || !opts.focus && !trigger && source?.matches("input,textarea,[contenteditable]") && document.activeElement === source;
   popOwnsFocus = !keepTyping && opts.role !== "listbox" && !/\b(?:slash-menu|mention-menu|bl-typeahead|block-menu)\b/.test(opts.cls || "");
   if (opts.focus) {
     focusSoon(opts.focus === true ? $("input,textarea,[contenteditable]", box) || firstMenuEntry(box) : opts.focus, opts.select);
@@ -488,14 +513,14 @@ const hasPop = () => !!$("#pop")?.firstChild;
 const menuAnchoredIn = (root) => !!(root && (opener && root.contains(opener) || anchor instanceof Element && root.contains(anchor) || contextOrigin && root.contains(contextOrigin)));
 function rebindMenu(previous, next) {
   if (!opener || !previous.contains(opener) || !opener.dataset.menuAction) return;
-  const replacement = $$("[data-menu-action]", next).find((b) => b.dataset.menuAction === opener.dataset.menuAction);
-  if (replacement) $("#pop").firstElementChild?.bindTrigger(replacement);
+  const replacement = $$("[data-menu-action]", next).find((b) => b.dataset.menuAction === opener?.dataset.menuAction);
+  if (replacement) $("#pop")?.firstElementChild?.bindTrigger?.(replacement);
 }
 function rebindMenuIn(container) {
   if (!container || !hasPop() || !openerHint) return;
   if (opener?.isConnected && container.contains(opener)) return;
   const replacement = findByHint(container, openerHint);
-  if (replacement) $("#pop").firstElementChild?.bindTrigger?.(replacement);
+  if (replacement) $("#pop")?.firstElementChild?.bindTrigger?.(replacement);
 }
 let flyout = null, flyoutId = 0;
 function closeFlyout(focus = false, immediate = false) {
@@ -510,7 +535,7 @@ function closeFlyout(focus = false, immediate = false) {
   layer.remove();
 }
 function submenu(name, text, children, { mobileSheet = false } = {}) {
-  let timer = 0;
+  let timer;
   const clear = () => clearTimeout(timer);
   const button = btn(name, text, (e) => {
     clear();
@@ -530,6 +555,7 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     closeFlyout(false, true);
     cancelRetired("flyout");
     const root = button.closest(".popover");
+    if (!root) return;
     const back = mobileSheet ? ib("left", L("\u8FD4\u56DE\u83DC\u5355", "Back to menu"), () => closeFlyout(true), "", 16) : null;
     const header = back ? div("submenu-sheet-head", back, span("", text)) : null;
     const panel = div("", children());
@@ -542,14 +568,14 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     const backdrop = mobileSheet ? div("submenu-sheet-backdrop") : null;
     if (backdrop) onBackdrop(backdrop, () => closeFlyout(true));
     const layer = div("submenu-layer", panel);
-    let mode = "", unlock = null, previousInert;
+    let mode = "", unlock = null, previousInert = false;
     const releaseSheet = () => {
       if (!unlock) return;
       root.inert = previousInert;
       unlock();
       unlock = null;
-      backdrop.remove();
-      header.remove();
+      backdrop?.remove();
+      header?.remove();
     };
     const reposition = () => {
       if (flyout?.panel !== panel) return;
@@ -571,12 +597,12 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
         panel.style.left = panel.style.top = panel.style.maxWidth = panel.style.bottom = "";
         panel.style.removeProperty("--menu-height");
         const parent = inline ? button.parentElement : $("#pop");
-        if (layer.parentElement !== parent) {
+        if (parent && layer.parentElement !== parent) {
           const before = inline ? button.nextSibling : null;
           if (layer.isConnected && parent.moveBefore) parent.moveBefore(layer, before);
           else parent.insertBefore(layer, before);
         }
-        if (sheet) {
+        if (sheet && backdrop && header) {
           layer.prepend(backdrop);
           panel.prepend(header);
           previousInert = root.inert;
@@ -584,9 +610,9 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
           unlock = lockPanel(layer);
         }
         if (mobileSheet) bindSheet(panel, () => closeFlyout(true), "submenu-sheet");
-        if (focusBack) back.focus({ preventScroll: true });
+        if (focusBack) back?.focus({ preventScroll: true });
         else if (inPanel && document.activeElement === document.body)
-          (active === back ? button : active).focus({ preventScroll: true });
+          (active === back ? button : active)?.focus({ preventScroll: true });
       }
       if (mode === "inline") return;
       const view = panelViewport();
@@ -623,7 +649,7 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     panel.onpointerleave = leave;
     menuKeys(panel);
     panel.onkeydown = (e) => {
-      if (e.key === "ArrowLeft" && !isIME(e) && !e.target?.matches?.("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) {
+      if (e.key === "ArrowLeft" && !isIME(e) && !(e.target instanceof Element && e.target.matches("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]"))) {
         stop(e);
         closeFlyout(true);
       }
@@ -659,20 +685,21 @@ function menuKeys(root, active = false) {
   const controls = () => $$(MENU_ITEM_SEL, root).filter((x) => isFocusableVisible(x));
   if (active) controls()[0]?.classList.add("current");
   root.addEventListener("focusin", (e) => {
-    if (e.target?.closest?.("button")) $(".current", root)?.classList.remove("current");
+    if (e.target instanceof Element && e.target.closest("button")) $(".current", root)?.classList.remove("current");
   });
   root.addEventListener("pointerover", (event) => {
     if (root.contains(document.activeElement) && document.activeElement?.matches("input,[contenteditable]")) return;
-    if (event.pointerType !== "touch" && event.target?.closest?.(".item")) $(".current", root)?.classList.remove("current");
+    if (event.pointerType !== "touch" && event.target instanceof Element && event.target.closest(".item")) $(".current", root)?.classList.remove("current");
   });
   root.addEventListener("keydown", (event) => {
     if (root.classList.contains("submenu-inline")) return;
-    if (isIME(event) || event.defaultPrevented || event.target?.matches?.(".picker,textarea,input[type=date],input[type=number]")) return;
-    const inInput = !!event.target?.matches?.("input,[contenteditable=true],[contenteditable=plaintext-only]");
+    const target = event.target instanceof Element ? event.target : null;
+    if (isIME(event) || event.defaultPrevented || target?.matches(".picker,textarea,input[type=date],input[type=number]")) return;
+    const inInput = !!target?.matches("input,[contenteditable=true],[contenteditable=plaintext-only]");
     const items = controls();
     if (!items.length) return;
     const last = $(".current", root);
-    if (event.key === "ArrowRight" && last?.matches?.(".submenu-trigger") && items.includes(last)) {
+    if (event.key === "ArrowRight" && last?.matches(".submenu-trigger") && items.includes(last)) {
       if (!inInput || !event.target.value) {
         stop(event);
         last.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: false, cancelable: true }));
@@ -681,7 +708,7 @@ function menuKeys(root, active = false) {
     }
     if (!["ArrowUp", "ArrowDown", "Enter"].includes(event.key) && !(!inInput && ["Home", "End"].includes(event.key))) return;
     if (event.key === "Enter") {
-      const focusedItem = !inInput ? event.target?.closest?.(".item") : null;
+      const focusedItem = !inInput ? target?.closest(".item") || null : null;
       const chosen = last && items.includes(last) ? last : focusedItem && items.includes(focusedItem) ? focusedItem : null;
       if (chosen) {
         stop(event);
@@ -691,7 +718,8 @@ function menuKeys(root, active = false) {
     }
     stop(event);
     last?.classList.remove("current");
-    const idx = items.indexOf(last || event.target?.closest?.(".item"));
+    const itemTarget = last || target?.closest(".item") || null;
+    const idx = itemTarget ? items.indexOf(itemTarget) : -1;
     const nextIdx = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : idx === -1 ? event.key === "ArrowDown" ? 0 : items.length - 1 : (idx + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
     const current = items[nextIdx];
     if (!inInput) current.focus({ preventScroll: true });
@@ -721,11 +749,12 @@ const pickerValues = /* @__PURE__ */ new WeakMap();
 function closeModal(replacing) {
   const isReplacing = replacing === true;
   pruneModals();
-  if (!$("#dialog")) return;
+  const host = $("#dialog");
+  if (!host) return;
   dismiss(isReplacing ? "replace" : "close");
   const top = modalStack.pop();
   if (!top) {
-    if ($("#dialog")?.firstChild) retire($("#dialog"), "modal");
+    if (host.firstChild) retire(host, "modal");
     return;
   }
   top.releaseDialog?.();
@@ -737,7 +766,7 @@ function closeModal(replacing) {
     if (!isReplacing) restoreFocus(top.initialFocus, top.initialFocusHint, beneath.box);
   } else {
     if (isReplacing) top.dim.remove();
-    else retire($("#dialog"), "modal");
+    else retire(host, "modal");
     if (!isReplacing) restoreFocus(top.initialFocus, top.initialFocusHint);
   }
   top.afterModal?.();
@@ -748,7 +777,7 @@ function rememberOutside(e) {
   if (e.detail && e.button === 0) lastOutside = {
     x: e.clientX,
     y: e.clientY,
-    kind: e.pointerType || pointerKind,
+    kind: "pointerType" in e && e.pointerType || pointerKind,
     until: performance.now() + 320,
     down: false,
     fading: false,
@@ -760,7 +789,7 @@ function repeatsOutside(e) {
   if (!g) return false;
   const down = e.type === "pointerdown";
   const touch = g.kind === "touch";
-  if (hasPop() || isModal() || e.button !== 0 || !down && !e.detail || (e.pointerType || pointerKind) !== g.kind || down && g.blocked || (!g.down || down) && performance.now() >= g.until || Math.hypot(e.clientX - g.x, e.clientY - g.y) > (touch ? 12 : 5)) {
+  if (hasPop() || isModal() || e.button !== 0 || !down && !e.detail || ("pointerType" in e && e.pointerType || pointerKind) !== g.kind || down && g.blocked || (!g.down || down) && performance.now() >= g.until || Math.hypot(e.clientX - g.x, e.clientY - g.y) > (touch ? 12 : 5)) {
     lastOutside = null;
     return false;
   }
@@ -786,7 +815,7 @@ function onBackdrop(layer, close) {
   layer.addEventListener("click", (e) => {
     if (pressed && e.target === layer) {
       stop(e);
-      if (layer.parentElement === $("#dialog")) rememberOutside(e);
+      if (layer.parentElement === $("#dialog") && e instanceof MouseEvent) rememberOutside(e);
       close();
     }
     pressed = false;
@@ -806,21 +835,21 @@ function modal(children, opts = {}) {
   }
   dismiss("close");
   $("#format")?.replaceChildren();
-  const savedFocus = stack ? topBefore.box.contains(currentAction) ? currentAction : topBefore.box.contains(document.activeElement) ? document.activeElement : topBefore.box : inheritedFocus && !$("#dialog").contains(inheritedFocus) ? inheritedFocus : document.activeElement;
+  const savedFocus = stack && topBefore ? currentAction && topBefore.box.contains(currentAction) ? currentAction : topBefore.box.contains(document.activeElement) ? document.activeElement : topBefore.box : inheritedFocus && !$("#dialog")?.contains(inheritedFocus) ? inheritedFocus : document.activeElement;
   const savedHint = stack ? captureFocusHint(savedFocus) : inheritedFocus && savedFocus === inheritedFocus ? inheritedHint : captureFocusHint(savedFocus);
   const box = h("div", { class: "modal " + (opts.cls || ""), role: "dialog", "aria-modal": "true", "aria-label": opts.title || L("\u5DE5\u4F5C\u533A", "Workspace"), tabindex: -1 }, children);
   if (opts.width) box.style.width = opts.width + "px";
   const dim = div("dim", box);
   const live = () => box.parentElement === dim && dim.isConnected && dim.parentElement === $("#dialog") && modalStack.at(-1)?.box === box;
   for (const event of ["click", "keydown", "submit", "change", "drop"]) box.addEventListener(event, (e) => {
-    if (!live() || e.target.closest?.("[inert]")) {
+    if (!live() || e.target instanceof Element && e.target.closest("[inert]")) {
       e.preventDefault();
       e.stopImmediatePropagation();
     }
   }, true);
   for (const event of ["focusin", "change"]) box.addEventListener(event, (e) => {
-    const field2 = e.target;
-    if (field2.matches(".picker")) pickerValues.set(field2, field2.value);
+    const fieldEl = e.target;
+    if (fieldEl instanceof HTMLElement && fieldEl.matches(".picker") && "value" in fieldEl) pickerValues.set(fieldEl, String(fieldEl.value));
   });
   if (stack) dim.style.zIndex = String(50 + modalStack.length);
   if (!opts.strict) onBackdrop(dim, () => {
@@ -833,16 +862,17 @@ function modal(children, opts = {}) {
     });
     box.reposition();
   }
+  const dialogHost = $("#dialog");
   if (stack && topBefore) {
     topBefore.dim.inert = true;
     topBefore.dim.setAttribute("aria-hidden", "true");
-    $("#dialog").append(dim);
+    dialogHost?.append(dim);
   } else {
-    $("#dialog").replaceChildren(dim);
+    dialogHost?.replaceChildren(dim);
   }
   const release = lockPanel(box);
   const observer = new MutationObserver(() => pruneModals());
-  for (const node of [dim, dim.parentElement, document.body]) observer.observe(node, { childList: true });
+  for (const node of [dim, dim.parentElement, document.body]) if (node) observer.observe(node, { childList: true });
   modalStack.push({
     dim,
     box,
@@ -857,7 +887,7 @@ function modal(children, opts = {}) {
     strict: !!opts.strict || /\bstrict\b/.test(opts.cls || "")
   });
   modalIn(dim, box, prior);
-  const dest = opts.focus === false ? box : opts.focus || $("input,textarea", box) || box;
+  const dest = opts.focus === false ? box : opts.focus === true ? $("input,textarea", box) || box : opts.focus || $("input,textarea", box) || box;
   focusSoon(dest, opts.select);
   if (opts.arrows) menuKeys(box, opts.active);
   return box;
@@ -865,9 +895,9 @@ function modal(children, opts = {}) {
 const modalHead = (title) => div("modal-head", h("h2", "", title), grow(), ib("x", L("\u5173\u95ED", "Close"), () => closeModal()));
 function confirmAction(title, body, run, ok = L("\u786E\u8BA4", "Confirm"), danger = false, cancel = null) {
   const parent = modalStack.at(-1), picker = document.activeElement;
-  const previous = currentAction ? void 0 : pickerValues.get(picker);
+  const previous = currentAction || !picker ? void 0 : pickerValues.get(picker);
   const restoreChoice = () => {
-    if (previous !== void 0 && parent?.box.contains(picker)) {
+    if (previous !== void 0 && picker && parent?.box.contains(picker)) {
       picker.value = previous;
       pickerValues.set(picker, previous);
     }
@@ -879,7 +909,8 @@ function confirmAction(title, body, run, ok = L("\u786E\u8BA4", "Confirm"), dang
     const finishParent = parent && !parent.strict;
     closeModal(finishParent);
     try {
-      let task = run();
+      const raw = run();
+      let task = raw && typeof raw === "object" ? raw : null;
       const content = parent?.busyContent;
       if (content && task?.finally && modalStack.at(-1) === parent) {
         const prior = content.hasAttribute("inert");
@@ -910,10 +941,14 @@ function confirmAction(title, body, run, ok = L("\u786E\u8BA4", "Confirm"), dang
   };
   modal([modalHead(title), div("modal-body", body), div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), () => closeModal(), "btn border"), submit)], { width: 410, title, focus: false, stack: true, close });
 }
-function promptText(title, initial, save, placeholder = "", multiline = false) {
+function promptText(title, initial, onSave, placeholder = "", multiline = false) {
+  const save = (v) => {
+    const result = onSave(v);
+    return result && typeof result === "object" ? result : null;
+  };
   const field2 = multiline ? h("textarea", { class: "input", value: initial, rows: 5, placeholder }) : input(initial, placeholder);
   const go = () => {
-    const v = field2.value;
+    const v = field2.value || "";
     closeModal();
     const task = save(v);
     if (task?.catch) task.catch(fail);
@@ -929,15 +964,16 @@ function promptText(title, initial, save, placeholder = "", multiline = false) {
 function focusSoon(e, select2 = false) {
   if (!e) return;
   queueMicrotask(() => {
-    if (!e.isConnected || e.disabled || e.closest?.("[inert],.leaving,[aria-hidden=true]")) return;
+    if (!e.isConnected || "disabled" in e && Boolean(e.disabled) || e.closest("[inert],.leaving,[aria-hidden=true]")) return;
     e.focus({ preventScroll: true });
-    if (select2) e.select?.();
+    if (select2 && "select" in e && typeof e.select === "function") e.select();
   });
 }
 let toastTimer;
 function toast(text, action, fn, duration = 3200) {
   clearTimeout(toastTimer);
   const root = $("#toast");
+  if (!root) return;
   const close = () => {
     retire(root, "toast");
     clearTimeout(toastTimer);
@@ -951,7 +987,8 @@ function toast(text, action, fn, duration = 3200) {
   toastTimer = setTimeout(close, duration);
 }
 function fail(err) {
-  if (err?.name !== "AbortError") toast(err?.name === "QuotaExceededError" ? L("\u6D4F\u89C8\u5668\u5B58\u50A8\u7A7A\u95F4\u4E0D\u8DB3\uFF0C\u8BF7\u5BFC\u51FA\u5907\u4EFD\u3002", "Storage is full. Please export a backup.") : err?.message || String(err), null, null, 6500);
+  const e = err && typeof err === "object" ? err : null;
+  if (e?.name !== "AbortError") toast(e?.name === "QuotaExceededError" ? L("\u6D4F\u89C8\u5668\u5B58\u50A8\u7A7A\u95F4\u4E0D\u8DB3\uFF0C\u8BF7\u5BFC\u51FA\u5907\u4EFD\u3002", "Storage is full. Please export a backup.") : typeof e?.message === "string" && e.message || String(err), null, null, 6500);
 }
 function download(blob, name) {
   const url = typeof blob === "string" ? blob : URL.createObjectURL(blob);
@@ -961,16 +998,16 @@ function download(blob, name) {
   a.remove();
   if (typeof blob !== "string") setTimeout(() => URL.revokeObjectURL(url), 6e4);
 }
-function fileInput(accept, multiple, directory, finish) {
-  const el = h("input", { type: "file", accept, multiple, hidden: true, webkitdirectory: directory ? "" : null });
+function fileInput(accept, multiple = false, directory = false, finish) {
+  const el = h("input", { type: "file", accept: accept ?? null, multiple, hidden: true, webkitdirectory: directory ? "" : null });
   let active = true;
   const done = (files) => {
     if (!active) return;
     active = false;
     el.remove();
-    finish(files);
+    finish?.(files);
   };
-  el.onchange = () => done([...el.files]);
+  el.onchange = () => done([...el.files || []]);
   el.oncancel = () => done([]);
   return el;
 }
@@ -988,7 +1025,7 @@ async function copyText(text) {
     const tmp = h("textarea", { style: { position: "fixed", top: "-500px" }, value: text }), last = document.activeElement;
     document.body.append(tmp);
     tmp.focus();
-    tmp.select();
+    tmp.select?.();
     const ok = document.execCommand("copy");
     tmp.remove();
     last?.focus({ preventScroll: true });
@@ -1002,7 +1039,7 @@ async function copyText(text) {
 }
 function dragResize(event, update, done, rollback) {
   stop(event);
-  const x = event.clientX, y = event.clientY, id = event.pointerId;
+  const x = event.clientX, y = event.clientY, id = "pointerId" in event ? event.pointerId : void 0;
   const ctrl = new AbortController();
   const options = { signal: ctrl.signal };
   const matches = (e) => id == null || e.pointerId == null || e.pointerId === id;
@@ -1049,10 +1086,11 @@ function sizeText(n) {
   const unit = Math.min(4, Math.floor(Math.log(n) / Math.log(1024)));
   return (n / 1024 ** unit).toFixed(unit > 2 ? 2 : 1) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit];
 }
-let tipTimer, tipNode;
+let tipTimer, tipNode = null;
 function hideTip() {
   clearTimeout(tipTimer);
-  $("#tooltip").hidden = true;
+  const t = $("#tooltip");
+  if (t) t.hidden = true;
   tipNode = null;
 }
 let imeTarget = null, imeId = 0;
@@ -1072,7 +1110,7 @@ function bindComposition(root) {
     imeTarget = e.target;
     imeId++;
     const field2 = e.target;
-    if (field2.isConnected) {
+    if (field2?.isConnected) {
       watcher = new MutationObserver(() => {
         if (!field2.isConnected) finish(field2);
       });
@@ -1084,7 +1122,8 @@ function bindComposition(root) {
   }
   root.addEventListener("keydown", (e) => {
     if (!(e.isComposing || e.keyCode === 229 || isComposingInput(e.target))) return;
-    if (!e.target?.closest?.("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
+    const target = e.target && typeof e.target === "object" ? e.target : null;
+    if (!target?.closest?.("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
     e.stopPropagation();
   }, true);
 }
@@ -1120,9 +1159,9 @@ function initUI() {
   matchMedia("(prefers-color-scheme:dark)").addEventListener("change", preferences);
   window.addEventListener("resize", () => {
     if (isModal()) (modalStack.at(-1)?.box || $("#dialog .modal"))?.reposition?.();
-    if (hasPop()) $("#pop").firstChild.reposition?.();
+    if (hasPop()) $("#pop")?.firstElementChild?.reposition?.();
   });
-  const outsideMenu = (e) => hasPop() && !e.target?.closest?.("#pop .popover,#pop .submenu-sheet-backdrop,.pick-layer");
+  const outsideMenu = (e) => hasPop() && !(e.target instanceof Element && e.target.closest("#pop .popover,#pop .submenu-sheet-backdrop,.pick-layer"));
   window.addEventListener("focusin", (e) => {
     if (e.target instanceof Element && outsideMenu(e) && $("#pop > .block-menu")) dismiss("outside");
   }, true);
@@ -1133,12 +1172,12 @@ function initUI() {
       stop(e);
       return;
     }
-    if (e.target?.closest?.(".pick-layer")) return;
+    if (e.target instanceof Element && e.target.closest(".pick-layer")) return;
     if (outsideMenu(e)) {
       stop(e);
       return;
     }
-    if (flyout && !flyout.button.contains(e.target) && !flyout.layer.contains(e.target)) closeFlyout();
+    if (flyout && e.target instanceof Node && !flyout.button.contains(e.target) && !flyout.layer.contains(e.target)) closeFlyout();
   }, true);
   window.addEventListener("pointercancel", () => {
     lastOutside = null;
@@ -1160,17 +1199,19 @@ function initUI() {
   }, true);
   document.addEventListener("scroll", (e) => {
     hideTip();
-    if (hasPop() && anchor instanceof Element && e.target instanceof Element && e.target.contains(anchor) && !e.target.closest("#pop")) $("#pop").firstChild.reposition?.();
+    if (hasPop() && anchor instanceof Element && e.target instanceof Element && e.target.contains(anchor) && !e.target.closest("#pop")) $("#pop")?.firstElementChild?.reposition?.();
   }, true);
   document.addEventListener("pointerover", (e) => {
-    const target = e.target.closest?.("[data-tip]");
+    const target = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
     if (target === tipNode) return;
     hideTip();
     if (!target || e.pointerType === "touch" || !target.dataset.tip) return;
     tipNode = target;
     tipTimer = setTimeout(() => {
-      if (!target.isConnected) return;
-      const t = $("#tooltip"), [txt, key] = target.dataset.tip.split("\n");
+      if (!target.isConnected || !target.dataset.tip) return;
+      const t = $("#tooltip");
+      if (!t) return;
+      const [txt, key] = target.dataset.tip.split("\n");
       t.replaceChildren(span("", txt));
       if (key) t.append(span("tip-key", key));
       t.hidden = false;
@@ -1181,7 +1222,7 @@ function initUI() {
     }, 540);
   });
   document.addEventListener("pointerout", (e) => {
-    if (tipNode && !tipNode.contains(e.relatedTarget)) hideTip();
+    if (tipNode && (!(e.relatedTarget instanceof Node) || !tipNode.contains(e.relatedTarget))) hideTip();
   });
   function trapTab(e, container) {
     const controls = focusableControls(container);

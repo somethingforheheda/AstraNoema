@@ -1,3 +1,4 @@
+import { isRecord } from './values'
 import { S } from '../public/state.js'
 import {
   h,
@@ -15,7 +16,8 @@ import {
   confirmAction,
   pop,
 } from '../public/ui.js'
-import { ai, base, config, receive, headers, type Data } from './net'
+import { ai, config, post } from './net'
+import type { AgentListResponse } from './tasks'
 import { orderedSkills, quick, type Skill, type SkillHost, type Surface } from './skill-model'
 export { quick } from './skill-model'
 import {
@@ -36,44 +38,87 @@ import {
   type TabRefresh,
 } from './widgets'
 
-export const cfg: Data = { providers: [], defaults: {}, skills: [], chats: [], agents: [] }
-// The workspace and a deep-linked AI conversation can start on the same
-// navigation. Share only this initial read, never a write or post-run refresh.
-let startup: Promise<void> | undefined
-let version = 0
-export function primeSettings() {
-  const first = startup = update()
-  const release = () => { if (startup === first) startup = undefined }
-  void first.then(() => window.setTimeout(release, 1500), release)
-  return first
-}
-export const chatSettings = () => startup ?? update()
+import { cfg, update } from './ai-settings-state'
+export { cfg, update, primeSettings, chatSettings } from './ai-settings-state'
 
-export async function update(action = 'settings', payload: Data = {}) {
-  startup = undefined
-  const id = ++version
-  const team = S.team
-  const actor = team?.info?.user?.id
-  const data = await ai(action, payload)
-  if (team !== S.team || actor !== team?.info?.user?.id || team?.ended || (action === 'settings' && id !== version)) return
-  if (action === 'skill' || action === 'delete-skill') cfg.skills = data.skills
-  else Object.assign(cfg, data)
-  S.team?.refreshSidebar?.('chats', 'agents')
-  if (['prefs', 'provider', 'delete-provider', 'skill', 'delete-skill'].includes(action))
-    document.querySelectorAll('[data-pane="chat"]').forEach((el) => el.dispatchEvent(new Event('bl:models')))
+type ChatModel = import('./chat-drafts').ChatModel
+export type ModelKind = 'agent' | 'writing' | 'audio' | 'chat'
+export type ModelOverride = {
+  provider?: string | null
+  model?: string | null
+  reasoningEffort?: string
 }
-export function active(kind = 'agent', override?: Data) {
-  const fallback = cfg.defaults[kind] || (kind !== 'audio' ? cfg.defaults.chat || cfg.defaults.agent : null)
+export type ProviderSummary = {
+  id: string
+  name: string
+  models: string[]
+  base?: string
+  updated?: number
+}
+export type GenerateRequest = Partial<ChatModel> & {
+  mode: 'agent' | 'writing' | 'chat'
+  prompt?: string
+  skill?: string
+  selected?: string
+  originPage?: string
+  pages?: string[]
+  dbs?: string[]
+  explicitDbs?: string[]
+  blockIds?: string[]
+  wholePage?: string
+  layoutOnly?: boolean
+  search?: boolean
+  images?: string[]
+  agentStream?: boolean
+  runId?: string
+  remember?: boolean
+  chat?: string
+  agent?: string
+  retryChat?: string
+  approval?: string
+  transientReadOnly?: boolean
+  research?: boolean
+}
+export type StreamResult = Record<string, unknown> & { answer: string }
+type ProviderRole = 'agent' | 'writing' | 'audio'
+type ProviderDefaultChoice = { model: string }
+type ProviderDefaultKey = ProviderRole | 'chat'
+
+const PROVIDER_ROLES: readonly [ProviderRole, string][] = [
+  ['agent', '代理'],
+  ['writing', '写作'],
+  ['audio', '语音'],
+]
+const SCENE_ROLES: readonly [ProviderRole, string][] = [
+  ['agent', '无界 AI 代理'],
+  ['writing', '行内写作'],
+  ['audio', '语音转写'],
+]
+
+function providerBase(p: object): string {
+  return 'base' in p && typeof p.base === 'string' ? p.base : ''
+}
+function providerUpdated(p: object): number | undefined {
+  return 'updated' in p && typeof p.updated === 'number' ? p.updated : undefined
+}
+function binding(value: unknown): value is ChatModel {
+  return !!value && typeof value === 'object' &&
+    'provider' in value && typeof value.provider === 'string' &&
+    'model' in value && typeof value.model === 'string'
+}
+export function active(kind: ModelKind = 'agent', override?: ModelOverride | null): ChatModel | null {
+  const selected = cfg.defaults[kind]
+  const fallback = binding(selected) ? selected : kind !== 'audio' ? cfg.defaults.chat || cfg.defaults.agent : null
   const choice = override || fallback
-  if (!choice || !cfg.providers.some((p: Data) => p.id === choice.provider)) return null
-  if (override && fallback?.provider === override.provider && fallback.model === override.model)
-    return { ...fallback, ...override }
+  if (!binding(choice) || !cfg.providers.some(p => p.id === choice.provider)) return null
+  if (override && fallback && fallback.provider === choice.provider && fallback.model === choice.model)
+    return { ...fallback, ...choice }
   return choice
 }
 export function effortPicker(
-  kind: string,
-  selected: Data | undefined,
-  save: (next: Data) => void | Promise<void>,
+  kind: ModelKind,
+  selected: ModelOverride | null | undefined,
+  save: (next: ChatModel) => void | Promise<void>,
   label = '思考强度',
 ) {
   const model = active(kind, selected)
@@ -103,7 +148,7 @@ export function skills(where: Surface = 'page'): Skill[] {
     item => (!item.builtin || quick.includes(item.id)) && item.options?.[where] !== false,
   )
 }
-export function needModel(kind = 'agent', override?: Data) {
+export function needModel(kind: ModelKind = 'agent', override?: ModelOverride | null) {
   const selected = active(kind, override)
   if (!selected) {
     void settings()
@@ -111,7 +156,7 @@ export function needModel(kind = 'agent', override?: Data) {
   }
   return selected
 }
-export function picker(kind: string, selected: Data | undefined, save: (v: Data) => void) {
+export function picker(kind: ModelKind, selected: ModelOverride | null | undefined, save: (v: ChatModel) => void) {
   const current = active(kind, selected)
   const control = btn(
     null,
@@ -122,8 +167,8 @@ export function picker(kind: string, selected: Data | undefined, save: (v: Data)
         list.replaceChildren()
         for (const p of cfg.providers) {
           const models = new Set<string>(p.models)
-          for (const v of Object.values<Data>(cfg.defaults))
-            if (v?.provider === p.id && v.model) models.add(v.model)
+          for (const v of Object.values(cfg.defaults))
+            if (binding(v) && v.provider === p.id && v.model) models.add(v.model)
           const filtered = Array.from(models).filter((m) => m.toLowerCase().includes(s.toLowerCase()))
           if (!filtered.length) continue
           list.append(label(p.name))
@@ -154,50 +199,61 @@ export function picker(kind: string, selected: Data | undefined, save: (v: Data)
   control.setAttribute('aria-label', '选择模型 · ' + (current?.model || '未配置'))
   return control
 }
+// The transport, DOM and provider may reject with values from different realms.
+export function aiFailure(reason: unknown) {
+  const detail = reason && typeof reason === 'object' ? reason : undefined
+  const message = detail && 'message' in detail ? detail.message : reason
+  return {
+    aborted: !!detail && 'name' in detail && detail.name === 'AbortError',
+    message: typeof message === 'string' && message ? message : '请求未完成，请重试',
+  }
+}
+
 export async function stream(
-  body: Data,
+  body: GenerateRequest,
   signal: AbortSignal,
   paint: (all: string, fresh: boolean) => void,
-  step?: (t: string, activity?: Data) => void,
+  step?: (t: string, activity?: Record<string, unknown>) => void,
   onChatId?: (id: string) => void,
-) {
-  const raw = await fetch(base + '/api/ai', {
-    method: 'POST',
-    headers: headers(),
-    body: JSON.stringify({ ...body, action: 'generate' }),
-    signal,
+): Promise<StreamResult> {
+  const { response, current } = await post('/api/ai', JSON.stringify({ ...body, action: 'generate' }), signal, {}, raw => {
+    // Even a failed first turn may have a conversation id.
+    const id = raw.headers.get('X-Boundless-Chat-Id')
+    if (id && /^[a-f0-9]{24}$/.test(id)) onChatId?.(id)
   })
-  // The id is available before the first streamed token, including a failed first turn.
-  const id = raw.headers.get('X-Boundless-Chat-Id')
-  if (id && /^[a-f0-9]{24}$/.test(id)) onChatId?.(id)
-  const response = await receive(raw)
-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  if (!response.body) throw Error('本次响应中断，未收到完整结果')
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let all = '',
     pending = '',
     partial = '',
     preview = false,
-    result: Data | undefined
+    result: Record<string, unknown> | undefined
   const consume = (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return
-    const chunk = JSON.parse(trimmed)
-    if (chunk.error) throw Error(chunk.error)
-    if (chunk.preview) {
+    const chunk: unknown = JSON.parse(trimmed)
+    if (!isRecord(chunk)) return
+    if (chunk.error) throw Error(typeof chunk.error === 'string' ? chunk.error : String(chunk.error))
+    if (isRecord(chunk.preview) && typeof chunk.preview.answerDelta === 'string') {
       partial = (chunk.preview.fresh ? '' : partial) + chunk.preview.answerDelta
       paint(partial, !preview || !!chunk.preview.fresh)
       preview = true
     }
-    if (chunk.text) {
+    if (typeof chunk.text === 'string' && chunk.text) {
       all += chunk.text
       paint(all, preview)
       preview = false
     }
-    if (chunk.progress) step?.(chunk.progress, chunk.activity)
-    if (chunk.finished) result = chunk.finished
+    if (typeof chunk.progress === 'string' && chunk.progress) {
+      if (chunk.activity != null && !isRecord(chunk.activity)) throw Error('无法读取本次进度')
+      step?.(chunk.progress, chunk.activity ?? undefined)
+    }
+    if (isRecord(chunk.finished)) result = chunk.finished
   }
   try {
     for (;;) {
       const { value, done } = await reader.read()
+      current()
       if (done) break
       pending += value
       let end
@@ -208,24 +264,37 @@ export async function stream(
     }
     if (pending.trim()) consume(pending)
     if (!result) throw Error('本次响应中断，未收到完整结果')
-    return { answer: all, ...result } as Data
+    if (result.answer !== undefined && typeof result.answer !== 'string') throw Error('模型未返回有效文本，请重试')
+    return { ...result, answer: result.answer ?? all }
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    throw error
   } finally {
     reader.releaseLock()
   }
 }
+type AgentSettings = AgentListResponse
+export function loadAiState(kind: 'config'): Promise<void>
+export function loadAiState(kind: 'agents'): Promise<AgentSettings>
 export function loadAiState(kind: 'config' | 'agents') {
-  return kind === 'agents' ? ai('agents') : update()
+  return kind === 'agents' ? ai<AgentSettings>('agents') : update()
 }
 
 export async function aiSettingsPanel(
   selected: string,
   refresh: TabRefresh,
   fresh: boolean,
-  configRead: (fresh?: boolean) => Promise<any>,
-  agentRead: (fresh?: boolean) => Promise<any>,
+  configRead: TabRefresh,
+  agentRead: (fresh?: boolean) => Promise<AgentSettings>,
 ) {
   if (selected === '代理与任务') {
+    const team = S.team
+    const actor = team?.info?.user?.id
+    const workspace = team?.info?.workspace?.id
+    const active = () =>
+      !!team && S.team === team && !team.ended && team.info?.user?.id === actor && team.info?.workspace?.id === workspace
     const [result] = await Promise.all([agentRead(fresh), configRead()])
+    if (!active()) return { content: [] }
     return S.team.ai.agents(result, refresh)
   }
   if (selected === '技能') {
@@ -242,8 +311,7 @@ export async function aiSettingsPanel(
       items: () => orderedSkills(cfg.skills, cfg.defaults?.order ?? []),
       reorder: async order => {
         if (!active()) return
-        const result = await ai('prefs', { defaults: { order } })
-        if (active()) cfg.defaults.order = result.defaults.order
+        await update('prefs', { defaults: { order } })
       },
       save: data => update('skill', data),
       remove: id => update('delete-skill', { id }),
@@ -256,15 +324,15 @@ export async function aiSettingsPanel(
 
 export function settings(tab = '模型服务') {
   if (S.team?.settings) return S.team.settings('AI 与模型', tab)
-  const configRead = dialogRead(() => update())
-  const agentRead = dialogRead(() => ai('agents'))
+  const configRead = dialogRead(() => loadAiState('config'))
+  const agentRead = dialogRead(() => loadAiState('agents'))
   const opened = tabBox(
     ['模型服务', '技能', '个人指令', '代理与任务'],
     tab,
     (selected) => (selected === '代理与任务' ? selected : 'AI 与模型'),
     (selected, refresh, fresh) => aiSettingsPanel(selected, refresh, fresh, configRead, agentRead),
   )
-  if (S.team.info.canCreate) void agentRead().catch(() => {})
+  if (S.team?.info?.canCreate) void agentRead().catch(() => {})
   return opened
 }
 
@@ -305,6 +373,11 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
         sub('选区外的正文不会自动加入请求。需要更多资料时，在对话框中主动选择页面、数据库或文件。'),
       ],
       footer: action('保存', async () => {
+        const team = S.team
+        const actor = team?.info?.user?.id
+        const workspace = team?.info?.workspace?.id
+        const activeSession = () =>
+          !!team && S.team === team && !team.ended && team.info?.user?.id === actor && team.info?.workspace?.id === workspace
         const rawLimit = allowance.value.trim()
         const dailyLimit = rawLimit === '' ? 0 : Number(rawLimit)
         if (!Number.isInteger(dailyLimit) || dailyLimit < 0 || dailyLimit > 100000)
@@ -316,6 +389,7 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
             dailyLimit,
           },
         })
+        if (!activeSession()) return
         toast('个人指令已保存')
         await refresh(true)
       }),
@@ -325,15 +399,15 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
     flex(h('strong', '', '我的供应商')),
     button('添加供应商', () => provider(), 'btn border', 'plus'),
   )
-  const providers = cfg.providers.map((p: Data) =>
+  const providers = cfg.providers.map((p) =>
     row(
       icon('server', 18),
-      flex(div('truncate', p.name), div('bl-sub truncate', p.base)),
+      flex(div('truncate', p.name), div('bl-sub truncate', providerBase(p))),
       badge(p.models.length + ' 个模型'),
       button('编辑', () => provider(p), 'btn small border'),
     ),
   )
-  const body = [head, ...providers]
+  const body: HTMLElement[] = [head, ...providers]
   if (config.lab) body.push(div('bl-tip', '本地验收环境 · 使用模拟供应商，不能填写真实 Key。'))
   if (!providers.length)
     body.push(
@@ -346,12 +420,8 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
     )
   if (providers.length) {
     body.push(line(), h('strong', '', '场景默认模型'))
-    for (const [k, t] of [
-      ['agent', '无界 AI 代理'],
-      ['writing', '行内写作'],
-      ['audio', '语音转写'],
-    ]) {
-      const save = async (v: Data) => {
+    for (const [k, t] of SCENE_ROLES) {
+      const save = async (v: ChatModel) => {
         await update('prefs', { defaults: { [k]: v } })
         await refresh()
       }
@@ -363,12 +433,13 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
   body.push(sub('Key 由服务端加密保管，仅限当前账号。获取列表只发送认证信息，不会试用模型。'))
   return { content: body }
 }
-export function provider(saved?: Data) {
+export function provider(saved?: ProviderSummary) {
   const lab = config.lab
   const defaultBase = lab ? 'https://studio.example/v1' : 'https://api.qijixing.fun'
-  const savedBase = (saved?.base || '').trim().replace(/\/+$/, '')
+  const existingBase = saved ? providerBase(saved) : ''
+  const savedBase = existingBase.trim().replace(/\/+$/, '')
   const name = input(saved?.name || (lab ? '本机示例' : ''), '供应商名称')
-  const base = input(saved?.base || defaultBase, defaultBase, null, {
+  const base = input(existingBase || defaultBase, defaultBase, null, {
     autocomplete: 'off',
     spellcheck: false,
   })
@@ -380,10 +451,18 @@ export function provider(saved?: Data) {
   )
   const effectiveBase = () => (base.value.trim() || defaultBase).replace(/\/+$/, '')
   const sameSavedBase = () => !!saved && effectiveBase() === savedBase
-  const bindings: Data = { ...cfg.defaults, agent: cfg.defaults.agent || cfg.defaults.chat }
-  const current = ['agent', 'writing', 'audio']
-    .map((key) => bindings[key])
-    .find((d) => d?.provider === saved?.id && d?.model)
+  const defaultFor = (key: ProviderRole): ChatModel | undefined => {
+    const value = key === 'agent' ? cfg.defaults.agent || cfg.defaults.chat : cfg.defaults[key]
+    return binding(value) ? value : undefined
+  }
+  const bindings: Record<ProviderRole, ChatModel | undefined> = {
+    agent: defaultFor('agent'),
+    writing: defaultFor('writing'),
+    audio: defaultFor('audio'),
+  }
+  const current = PROVIDER_ROLES
+    .map(([key]) => bindings[key])
+    .find((d): d is ChatModel => !!d && !!saved && d.provider === saved.id && !!d.model)
   const model = input(current?.model || '', '输入或选择模型 ID', null, { spellcheck: false })
   const path = sub(''),
     status = sub(''),
@@ -392,21 +471,26 @@ export function provider(saved?: Data) {
   status.hidden = true
   const modelsHeading = h('summary', '', '可用模型')
   const panel = h('details', 'bl-form-section', modelsHeading, stack(find, list))
+  const team = S.team
+  const actor = team?.info?.user?.id
+  const workspace = team?.info?.workspace?.id
+  const activeSession = () =>
+    !!team && S.team === team && !team.ended && team.info?.user?.id === actor && team.info?.workspace?.id === workspace
   let items: string[] = saved?.models || [],
     seq = 0,
+    closed = false,
     controller: AbortController | undefined
-  const switches: Data = {}
-  for (const [k, t] of [
-    ['agent', '代理'],
-    ['writing', '写作'],
-    ['audio', '语音'],
-  ]) {
-    switches[k] = check(
+  const makeSwitch = (k: ProviderRole, t: string) =>
+    check(
       t,
       saved
         ? bindings[k]?.provider === saved.id && bindings[k]?.model === current?.model
         : !bindings[k] && k !== 'audio',
     )
+  const switches: Record<ProviderRole, HTMLLabelElement> = {
+    agent: makeSwitch('agent', '代理'),
+    writing: makeSwitch('writing', '写作'),
+    audio: makeSwitch('audio', '语音'),
   }
   function show() {
     list.replaceChildren()
@@ -471,7 +555,7 @@ export function provider(saved?: Data) {
       throw Error('验收库只能使用预设的演示 Key')
     return {
       id: saved?.id,
-      version: saved?.updated,
+      version: saved ? providerUpdated(saved) : undefined,
       name: name.value.trim() || '自定义接口',
       base: base.value.trim() || defaultBase,
       secret: secret.value.trim(),
@@ -486,7 +570,7 @@ export function provider(saved?: Data) {
       controller = new AbortController()
       msg('正在获取模型…')
       try {
-        const result = await ai('models', payload(), controller.signal)
+        const result = await ai<{ models: string[] }>('models', payload(), controller.signal)
         if (seq !== id) return
         items = result.models
         panel.open = items.length > 0
@@ -498,9 +582,9 @@ export function provider(saved?: Data) {
             : '当前分组没有可见的模型，可手动填写',
         )
         show()
-      } catch (e: any) {
+      } catch (e) {
         if (seq === id) {
-          msg(e.message, true)
+          msg(aiFailure(e).message, true)
           items = []
           show()
         }
@@ -526,34 +610,39 @@ export function provider(saved?: Data) {
       msg('正在测试…')
       await ai('test', p, controller.signal)
       if (seq === id) msg('连接正常，模型已回复')
-    } catch (err: any) {
-      if (seq === id) msg(err.message, true)
+    } catch (err) {
+      if (seq === id) msg(aiFailure(err).message, true)
     }
   })
   const save = action('保存设置', async () => {
+    if (closed || !activeSession()) return
     try {
       const p = payload()
       if (!p.model) return msg('请选择模型或手动填写 ID', true)
-      const defaults: Data = {}
-      for (const k in switches) {
-        if (switches[k].querySelector('input').checked) defaults[k] = { model: p.model }
+      const roleDefaults: Partial<Record<ProviderDefaultKey, ProviderDefaultChoice>> = {}
+      for (const [k] of PROVIDER_ROLES) {
+        if (switches[k].querySelector('input')?.checked) roleDefaults[k] = { model: p.model }
         else if (saved && bindings[k]?.provider === saved.id && bindings[k]?.model === current?.model)
-          defaults[k] = { model: '' }
+          roleDefaults[k] = { model: '' }
       }
-      if (!Object.keys(defaults).length && !cfg.providers.length) defaults.agent = { model: p.model }
+      if (!Object.keys(roleDefaults).length && !cfg.providers.length) roleDefaults.agent = { model: p.model }
       // A legacy chat binding can supply the default agent until an account selects one.
       if (
-        defaults.agent?.model === '' &&
+        roleDefaults.agent?.model === '' &&
         !cfg.defaults.agent &&
         saved &&
         cfg.defaults.chat?.provider === saved.id
       )
-        defaults.chat = { model: '' }
+        roleDefaults.chat = { model: '' }
+      const defaults: Record<string, unknown> = { ...roleDefaults }
+      seq++
+      controller?.abort()
       await update('provider', { ...p, models: [...new Set([...items, p.model])], defaults })
+      if (closed || !activeSession()) return
       toast('已保存模型设置')
       await settings()
-    } catch (e: any) {
-      msg(e.message, true)
+    } catch (e) {
+      if (!closed && activeSession()) msg(aiFailure(e).message, true)
     }
   })
   base.oninput = () => reset(true)
@@ -586,7 +675,15 @@ export function provider(saved?: Data) {
             '删除供应商？',
             '删除后需要重新填写 Key，使用它的自动任务也会暂停。',
             async () => {
+              const page = S.pageId, peek = S.peekId
               await update('delete-provider', { id: saved.id })
+              if (
+                !activeSession() ||
+                page !== S.pageId ||
+                peek !== S.peekId ||
+                document.querySelector('#dialog > *,#pop > *')
+              )
+                return
               await settings()
             },
             '删除',
@@ -618,6 +715,7 @@ export function provider(saved?: Data) {
     514,
     false,
     () => {
+      closed = true
       seq++
       controller?.abort()
       secret.value = ''

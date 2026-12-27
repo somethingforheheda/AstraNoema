@@ -1,15 +1,11 @@
 import { S } from '../public/state.js'
 import { ChatDrafts, ConversationDrafts, draftKey } from './chat-drafts'
-import { ChatRequests, type Approval } from './chat-requests'
+import {
+  ChatRequests, type Approval, type PreparedRequest, type ChatTransport, type ChatReply, type ReplyDetails, type StreamEvents,
+} from './chat-requests'
 
 export type ChatHistory = {
-  messages: {
-    role: string
-    text: string
-    agent?: string
-    readonly?: boolean
-    transientReadOnly?: boolean
-  }[]
+  messages: (ReplyDetails & { role: string; text: string })[]
   pageConsent?: Record<string, string>
 }
 
@@ -86,6 +82,12 @@ export class ChatApproval {
 type LoadHistory = (id: string, signal: AbortSignal) => Promise<ChatHistory>
 type Opening = { kind: 'retry' } | { kind: 'ready'; history?: ChatHistory; agent?: string }
 
+export type TurnView = StreamEvents & {
+  settle?(reply: ChatReply): Promise<string | undefined | void>
+  complete(reply: ChatReply, notice?: string | void): void
+  interrupt(error: unknown, retry: boolean): void
+}
+
 export class ChatSession {
   readonly owner = chatOwner()
   readonly drafts: ConversationDrafts
@@ -94,6 +96,7 @@ export class ChatSession {
   private readonly lifetime = new AbortController()
   private readonly mounted: () => boolean
   private opened = false
+  private opening = false
   private conversation: string
   private sequence = 0
 
@@ -122,22 +125,55 @@ export class ChatSession {
   }
 
   async open(load: LoadHistory, settings: Promise<boolean>): Promise<Opening | undefined> {
-    if (!this.live || this.ready) return
-    let history: ChatHistory | undefined
-    if (this.id) {
-      history = await load(this.id, this.signal)
+    if (!this.live || this.ready || this.opening) return
+    this.opening = true
+    try {
+      const history = this.id ? await load(this.id, this.signal) : undefined
       if (!this.live) return
-      this.requests.locator = this.id
-      this.approval.load(history)
+      const agent = history?.messages.at(-1)?.agent
+      if (agent || this.drafts.peek(this.id)) {
+        const refreshed = await settings
+        if (!this.live) return
+        if (!refreshed) return { kind: 'retry' }
+      }
+      // Publish identity and permissions together. A failed refresh must not
+      // leave a half-open history entry with the old conversation's consent.
+      if (history) {
+        this.requests.locator = this.id
+        this.approval.load(history)
+      }
+      this.opened = true
+      return { kind: 'ready', history, agent: agent || (!this.id ? this.drafts.peek('')?.agent : undefined) }
+    } finally {
+      this.opening = false
     }
-    const agent = history?.messages.at(-1)?.agent
-    if (agent || this.drafts.peek(this.id)) {
-      const refreshed = await settings
-      if (!this.live) return
-      if (!refreshed) return { kind: 'retry' }
+  }
+
+  // Include the post-write refresh in the same turn. A verified server result
+  // must never be retried merely because local rendering or refresh failed.
+  async submit(turn: PreparedRequest, transport: ChatTransport, present: (live: () => boolean) => TurnView,
+    changed: () => void) {
+    const run = this.begin()
+    if (!run) return
+    let view: TurnView | undefined
+    let delivered = false
+    try {
+      changed()
+      const reply = await run.send(turn, transport, () => (view = present(run.current)))
+      if (!run.current() || !reply || !view) return
+      delivered = true
+      const notice = view.settle ? await view.settle(reply) : undefined
+      // Publish controls and unlock the prompt in the same turn, including for
+      // assistive technology that activates the action as soon as it appears.
+      if (run.current()) view.complete(reply, notice)
+    } catch (error) {
+      if (!run.current()) return
+      if (!view) throw error
+      view.interrupt(error, !delivered)
+    } finally {
+      run.finish()
+      if (this.live) changed()
     }
-    this.opened = true
-    return { kind: 'ready', history, agent: agent || (!this.id ? this.drafts.peek('')?.agent : undefined) }
   }
 
   begin() {

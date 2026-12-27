@@ -1,6 +1,6 @@
 import { div, h, btn, closeModal, grow, ib, icon, pickFiles, sizeText, span, stop, toast } from '../public/ui.js'
 import { box, quiet, sub } from './widgets'
-import { base, headers, receive } from './net'
+import { readTextResult } from './net'
 
 const supported = '.md,.txt,.csv,.json,.pdf,.docx,.png,.jpg,.jpeg,.gif,.webp'
 const isImage = (file: File) => /^image\/(jpeg|png|webp|gif)$/.test(file.type)
@@ -29,19 +29,11 @@ async function extract(file: File, signal: AbortSignal) {
   }
   if (/\.(pdf|docx)$/i.test(file.name)) {
     if (file.size > 15 << 20) throw Error('文档超过 15 MB，请拆分后再试')
-    const res = await receive(
-      await fetch(base + '/api/extract', {
-        method: 'POST',
-        signal,
-        headers: {
-          ...headers(),
-          'Content-Type': 'application/octet-stream',
-          'X-Document-Type': /\.pdf$/i.test(file.name) ? 'pdf' : 'docx',
-        },
-        body: file,
-      }),
-    )
-    return { text: String((await res.json()).text) }
+    const text = await readTextResult('/api/extract', file, signal, {
+      'Content-Type': 'application/octet-stream',
+      'X-Document-Type': /\.pdf$/i.test(file.name) ? 'pdf' : 'docx',
+    })
+    return { text }
   }
   if (!/\.(md|txt|csv|json)$/i.test(file.name)) throw Error('支持 PDF、Word、图片和文本文件')
   if (file.size > 600000) throw Error('文本过长，请分段添加')
@@ -107,7 +99,7 @@ export function attachFiles(
           'trash',
         ),
         grow(),
-        quiet('完成', closeModal),
+        quiet('完成', () => closeModal()),
       ],
       610,
     )

@@ -679,6 +679,31 @@ test('preflightArchiveSources gracefully degrades corrupted boundless-layout.jso
   await assert.rejects(() => prepareMigration(pre3.sources, '坏编码', parseLines), /UTF-8/)
 })
 
+test('malformed optional view lists are skipped without losing valid CSV records, sorts or filters', async () => {
+  const id = 'b'.repeat(32)
+  const layout = { format: 'inkstone-layout-v1', pages: { [id]: { views: [
+    { type: 'table', name: 'Legacy', displayProperties: 'Name', sorts: {}, advancedFilter: { filters: {} } },
+    { type: 'table', name: 'Mixed', displayProperties: ['Name', null, 'Type'],
+      sorts: [null, { property: 'Name', direction: 'descending' }],
+      advancedFilter: { filters: [null, { property: 'Type', operator: 'enum_is', value: { value: 'Book' } }] } },
+  ] } } }
+  const archive = await writeZip([
+    { path: 'Tasks ' + id + '.csv', data: 'Name,Type\nRead,Book' },
+    { path: 'inkstone-layout.json', data: JSON.stringify(layout) },
+  ])
+  const preflight = await preflightArchiveSources(await readZip(archive))
+  assert.ok(preflight.warnings.length)
+  const plan = await prepareMigration(preflight.sources, 'Import', parseLines)
+  const table = plan.doc.pages[plan.root.blocks[0].page].blocks[0]
+  const db = plan.doc.dbs[table.db]
+  assert.equal(plan.doc.pages[db.order[0]].title, 'Read')
+  const [legacy, mixed] = table.views
+  assert.deepEqual([legacy.columnOrder, legacy.sorts, legacy.filters], [[], [], []])
+  assert.deepEqual(mixed.columnOrder, db.columns.map(c => c.id))
+  assert.deepEqual(mixed.sorts, [{ col: 'title', desc: true }])
+  assert.deepEqual(mixed.filters, [{ col: db.columns[1].id, op: 'eq', value: 'Book' }])
+})
+
 test('sanitizeImportedDoc cleans dangling relations, invalid relation/file shapes, missing attachments & broken refs without leaving dirty data', () => {
   const doc = workspace()
   const host = newPage('数据库宿主', null, { id: 'p_host' })
@@ -1097,6 +1122,18 @@ test('end-to-end importBackup preview cancel and corrupt drop leave S.doc untouc
     assert.equal(JSON.stringify(S.doc), origSnapshot)
     assert.match(toastRoot.textContent, /JSON 已损坏/)
 
+    // A valid envelope with an unreadable local page must not even offer Replace.
+    const broken = makeSimpleDocWithAttachment('assetkey00001')
+    broken.pages.p_home.props = []
+    const malformedPage = new File([makeInkBlob({
+      format: 'inkstone-v1', doc: broken, media: [{ key: 'assetkey00001', size: 4 }],
+    }, [rawBytes])], 'broken.ink')
+    await S.importDrop([malformedPage])
+    assert.equal(dialogRoot.querySelector('.modal'), null)
+    assert.equal(uploadCalls, 0)
+    assert.equal(commitCalls, 0)
+    assert.equal(JSON.stringify(S.doc), origSnapshot)
+
     // 3) Drop a bad UTF-8 .md file -> rejected cleanly, ZERO writes!
     const badMd = new File([new Uint8Array([0xff, 0xfe, 0x80])], 'corrupt.md', { type: 'text/markdown' })
     await S.importDrop([badMd])
@@ -1182,3 +1219,46 @@ test('end-to-end importBackup preview cancel and corrupt drop leave S.doc untouc
 // ---------------------------------------------------------------------------
 // 7. Standalone Build & Existing Team Client Source Contract Compatibility
 // ---------------------------------------------------------------------------
+
+test('real .ink round-trip rejects unreadable records before upload and fills missing v1 timestamps and sequence only on success', async () => {
+  const doc = makeSimpleDocWithAttachment('att-01')
+  const host = doc.pages.p_home
+  const table = createDB(doc, host, 'Tasks', [col('title'), col('status')])
+  host.blocks.push(table)
+  const db = doc.dbs[table.db]
+  const record = row(doc, db, 'Task')
+  record.num = 45
+  const store = new NotebookStore()
+  store.config = {}
+  store.blob = async () => new Blob(['data'])
+  let uploads = 0
+  store.upload = async () => ({ asset: 'uploaded000' + ++uploads })
+
+  const badCopies = [
+    { ...host, props: [] }, { ...host, props: 'lost' }, { ...host, created: 'yesterday' },
+    { ...host, blocks: [...host.blocks, host.blocks[0]] },
+    { ...host, blocks: [{ ...host.blocks[0], html: {} }, ...host.blocks.slice(1)] },
+  ]
+  for (const page of badCopies) {
+    const archive = await store.backup({ ...doc, pages: { ...doc.pages, [host.id]: page } })
+    await assert.rejects(store.importBackup(archive), { kind: 'corrupt-source' })
+  }
+  for (const columns of [db.columns.concat(db.columns[1]), [db.columns[0], { ...db.columns[1], options: [null] }]]) {
+    const archive = await store.backup({ ...doc, dbs: { [db.id]: { ...db, columns } } })
+    await assert.rejects(store.importBackup(archive), { kind: 'corrupt-source' })
+  }
+  assert.equal(uploads, 0)
+
+  delete host.created
+  delete record.created
+  delete record.updated
+  delete db.seq
+  const plan = await store.prepareBackup(await store.backup(doc))
+  assert.deepEqual(plan.doc, doc)
+  const restored = await store.saveBackup(plan)
+  assert.equal(uploads, 1)
+  assert.equal(restored.pages.p_home.created, host.updated)
+  assert.equal(restored.pages[record.id].updated, 0)
+  assert.equal(row(restored, restored.dbs[db.id], 'Next').num, 46)
+  assert.equal(restored.pages.p_home.blocks[1].media.asset, 'uploaded0001')
+})

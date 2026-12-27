@@ -7,13 +7,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright-core'
+import { launchIsolated } from './headless.mjs'
 import { SCENARIOS, generateWorkspace } from '../bench/dataset.ts'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PUBLIC = path.join(ROOT, 'public')
 const SHOT_DIR = path.join(ROOT, 'bench', 'screenshots')
-const CHROME_PATH = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -37,6 +36,11 @@ function startServer(datasets: any): Promise<any> {
         const key = url.searchParams.get('scenario') || 'daily'
         res.writeHead(200, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' })
         res.end(datasets.get(key))
+        return
+      }
+      if (url.pathname === '/seed.html') {
+        res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' })
+        res.end('<!doctype html><title>Seed test data</title>')
         return
       }
       if (url.pathname === '/e2e.html') {
@@ -70,25 +74,29 @@ function startServer(datasets: any): Promise<any> {
   })
 }
 
-async function loadScenario(page, baseUrl, key) {
-  await page.goto(`${baseUrl}/e2e.html`, { waitUntil: 'networkidle' })
-  await page.waitForSelector('#workspace:not([hidden])', { timeout: 15000 })
-  await page.evaluate(async (scenarioKey) => {
-    localStorage.removeItem('boundless-pref')
-    const { S } = window.__E2E__.stateMod
-    const { pref } = await import('./ui.js')
-    for (const k of Object.keys(pref.views || {})) delete pref.views[k]
-    const doc = await (await fetch(`/e2e-doc.json?scenario=${scenarioKey}`)).json()
-    S.doc = doc
-    S.base = doc
-    S.pageId = doc.home
-    S.peekId = null
-    S.expanded = null
-    S.cell = null
-    S.rows.clear()
-    S.render('reset')
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-  }, key)
+async function loadScenario(page, baseUrl, key?: string) {
+  if (key) {
+    // Seed the same sharded store the real editor loads. Assigning only S.doc
+    // would leave the next incremental save pointing to missing records.
+    await page.goto(baseUrl + '/seed.html')
+    await page.evaluate(async (scenarioKey) => {
+      const { pref, preferences } = await import(location.origin + '/ui.js')
+      pref.views = {}
+      preferences()
+      const { NotebookStore } = await import(location.origin + '/storage.js')
+      const doc = await (await fetch('/e2e-doc.json?scenario=' + scenarioKey)).json()
+      const store = await NotebookStore.open()
+      try {
+        const saved = await store.commit(await store.revision(), doc, 'Fixture')
+        if (saved.conflict) throw Error('Another editor changed the test data')
+      } finally {
+        store.release()
+      }
+    }, key)
+  }
+  await page.goto(baseUrl + '/e2e.html', { waitUntil: 'networkidle' })
+  await page.waitForSelector('#workspace:not([hidden]), #boot .note + button', { timeout: 30000 })
+  assert.ok(await page.locator('#workspace:not([hidden])').count(), await page.locator('#boot').innerText())
 }
 
 async function runTests() {
@@ -135,7 +143,7 @@ async function runTests() {
 
   const { server, port } = await startServer(datasets)
   const baseUrl = `http://127.0.0.1:${port}`
-  const browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true })
+  const browser = await launchIsolated()
 
   const results = []
   const record = async (name, fn) => {
@@ -156,6 +164,7 @@ async function runTests() {
     const page = await ctx.newPage()
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(e.message))
+    page.on('console', msg => { if (msg.type() === 'error') console.warn(msg.text().slice(0,740)) })
 
     await record('1. Desktop table virtual scrolling, pinned cell during scroll & external sync focus protection (Edges 1 & 2)', async () => {
       await loadScenario(page, baseUrl, 'daily')
@@ -203,36 +212,86 @@ async function runTests() {
       return 'pinned row + external sync focus kept + committed 888'
     })
 
-    await record('2. Chinese IME composition input on cell (中文输入法兼容)', async () => {
+    await record('2. Cell selection, fill, read-only redo and Chinese IME', async () => {
       await loadScenario(page, baseUrl, 'daily')
-      const noteSel = '.db-row[data-row="r_1"] .db-cell[data-col="c_note"]'
+      const cell = (row: number, col = 'c_qty') => page.locator(`.db-row[data-row="r_${row}"] .db-cell[data-col="${col}"]`)
+      const input = page.locator('#pop .text-cell-pop .cell-input')
+      const quantity = () => page.evaluate(() => window.__E2E__.stateMod.S.doc.pages.r_2.props.c_qty ?? '')
+      const select = async (target: ReturnType<typeof cell>) => {
+        await target.click()
+        assert.equal(await target.evaluate(el => el.matches(':focus.focused')), true)
+        assert.equal(await input.count(), 0)
+      }
+      const source = cell(1)
+      await select(source)
+      const value = (await source.innerText()).trim()
+      assert.ok(value && value !== (await cell(2).innerText()).trim())
+      const handle = await source.locator('.fill-handle').boundingBox()
+      const end = await cell(3).boundingBox()
+      assert.ok(handle && end)
+      await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 6 })
+      await page.mouse.up()
+      for (const row of [2, 3]) assert.equal((await cell(row).innerText()).trim(), value)
+      assert.equal(await quantity(), Number(value))
+
+      await select(cell(2))
+      await cell(2).click()
+      await input.fill('73')
+      await input.press('Enter')
+      assert.equal(await quantity(), 73)
+      await cell(2).click({ button: 'right' })
+      assert.equal(await input.count(), 0)
+      await page.locator('#pop').getByText(/^(清空|Clear)$/).click()
+      assert.equal(await quantity(), '')
+      await page.keyboard.press('ControlOrMeta+z')
+      assert.equal(await quantity(), 73)
+      const formula = cell(2, 'c_total')
+      await select(formula)
+      assert.equal(await formula.getAttribute('aria-readonly'), 'true')
+      const total = await formula.innerText()
+      const price = await page.evaluate(() => window.__E2E__.stateMod.S.doc.pages.r_2.props.c_price)
+      assert.equal(Number(total.replaceAll(',', '')), price * 73)
+      await page.keyboard.press('Delete')
+      assert.equal(await formula.innerText(), total)
+      await page.keyboard.press('ControlOrMeta+Shift+z')
+      assert.equal(await quantity(), '')
+      assert.equal((await cell(2).innerText()).trim(), '')
+
       // The note column starts outside the visible window after the sidebar settles.
       await page.locator('.db-vscroll').evaluate(el => { el.scrollLeft = 900 })
-      await page.waitForSelector(noteSel)
-      await page.dblclick(noteSel)
-      await page.waitForSelector('.text-cell-pop .cell-input')
+      const note = cell(1, 'c_note')
+      await select(note)
+      await note.click()
+      await input.waitFor()
       // Simulate IME compositionstart -> update -> Enter during composition (must NOT close) -> compositionend -> Enter (commits)
       const imeResult = await page.evaluate(() => {
-        const inp = (document.querySelector('.text-cell-pop .cell-input') as any)
+        const { S } = window.__E2E__.stateMod
+        const serial = S.editSerial
+        const inp = document.querySelector<HTMLInputElement>('#pop .text-cell-pop .cell-input')!
         inp.value = ''
         inp.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
         inp.value = '无界笔记引擎'
         inp.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '无界笔记引擎' }))
         // Keydown Enter while composing must NOT dismiss
         inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true }))
-        const openDuringCompose = !!(document.querySelector('#pop .text-cell-pop .cell-input') as any)
+        const openDuringCompose = document.querySelector('#pop .text-cell-pop .cell-input') === inp && S.editSerial === serial
         inp.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '无界笔记引擎' }))
         inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: false }))
         return {
           openDuringCompose,
-          closedAfterCommit: !(document.querySelector('#pop .text-cell-pop .cell-input') as any),
-          saved: window.__E2E__.stateMod.S.doc.pages.r_1.props.c_note,
+          closedAfterCommit: !document.querySelector('#pop .text-cell-pop .cell-input'),
+          changes: S.editSerial - serial,
+          saved: S.doc.pages.r_1.props.c_note,
         }
       })
       assert.equal(imeResult.openDuringCompose, true)
       assert.equal(imeResult.closedAfterCommit, true)
+      assert.equal(imeResult.changes, 1)
       assert.equal(imeResult.saved, '无界笔记引擎')
-      return 'IME composing Enter ignored, final Chinese text committed'
+      assert.equal((await note.innerText()).trim(), imeResult.saved)
+      return 'first click selects, second edits, fill and redo persist, IME committed once'
     })
 
     await record('3. Formula 2.0 Editor: syntax highlight, autocomplete, signature, error highlight & preview', async () => {
@@ -538,7 +597,7 @@ async function runTests() {
 
       // Second tab in same browser context verifies independent session without crashing
       const page2 = await ctx.newPage()
-      await loadScenario(page2, baseUrl, 'daily')
+      await loadScenario(page2, baseUrl)
       const tab2Rows = await page2.evaluate(() => (document.querySelectorAll('.db-row') as any).length)
       assert.ok(tab2Rows > 0 && tab2Rows < 60)
       await page2.close()

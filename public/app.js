@@ -1,5 +1,5 @@
 // Auto-generated from web/app.ts by ops/web-build.ts. Do not edit directly.
-import {S, initialize, activatePage, title, page, editing, undo, flush, pageURL, locationFor} from './state.js'
+import {S, initialize, activatePage, setPeek, title, page, editing, undo, flush, pageURL, locationFor} from './state.js'
 import {pages, trashed, clamp} from './model.js'
 import {$, $$, h, div, span, btn, ib, icon, grow, pref, preferences, initUI, onBackdrop, fail, copyText, closeModal, isModal, hasPop, dismiss, stop, dragResize, tip, L, captureFocusHint, restoreFocus, isFocusableVisible, isComposingInput, rebindMenuIn} from './ui.js'
 import {setupNav, renderSidebar, syncSidebarActive, revealSidebarPage, renderBar, syncWindowTitle, topActions, sidebarClosed, search, recordVisit, hasPageAccess} from './navigation.js'
@@ -9,26 +9,34 @@ import {caret, editorMark, restoreEditorMark} from './rich.js'
 import {setupTransfer} from './transfer.js'
 import {reconcileUploads} from './media.js'
 import {peekIn, peekOut, reveal, editorPositions, editorMove, setupBack, surfaceState, morphSurface, databaseBefore, databaseAfter} from './motion.js'
+const editorTeam = S.team;
+const lifetime = new AbortController();
+const sessionActive = () => !lifetime.signal.aborted && S.team === editorTeam && !editorTeam?.ended;
 const small = () => matchMedia("(max-width:760px)").matches;
 const returnPoints = /* @__PURE__ */ new Map();
 let cancelReturn;
 let lastPage;
 function leavePoint(el = document.activeElement) {
   const id = S.pageId;
-  if (!id || S.expanded) return;
+  if (!sessionActive() || !id || S.expanded) return;
   const scroll = $("#scroll");
   if (!scroll || scroll.firstElementChild?.dataset.doc !== id) return;
   const mark = editorMark(el);
   const prior = returnPoints.get(id);
   returnPoints.delete(id);
   returnPoints.set(id, { top: scroll.scrollTop, mark: mark?.page === id && !mark.peek ? mark : prior?.mark });
-  if (returnPoints.size > 80) returnPoints.delete(returnPoints.keys().next().value);
+  if (returnPoints.size > 80) {
+    const oldest = returnPoints.keys().next();
+    if (!oldest.done) returnPoints.delete(oldest.value);
+  }
 }
 function returnToPage(id, focusOnly = false) {
   const point = returnPoints.get(id);
   if (!point || S.pageId !== id || S.expanded || S.peekId) return;
-  const scroll = $("#scroll"), body = scroll.firstElementChild;
-  if (body?.dataset.doc !== id) return;
+  const scroll = $("#scroll");
+  if (!scroll) return;
+  const body = scroll.firstElementChild;
+  if (!body || body.dataset.doc !== id) return;
   if (!focusOnly) scroll.scrollTop = point.top;
   if (!small()) restoreEditorMark(point.mark);
   if (focusOnly || scroll.scrollTop + 1 >= point.top || typeof ResizeObserver === "undefined") return;
@@ -39,7 +47,7 @@ function returnToPage(id, focusOnly = false) {
     if (cancelReturn === stop2) cancelReturn = void 0;
   };
   const observer = new ResizeObserver(() => {
-    if (!body.isConnected || id !== S.pageId) return stop2();
+    if (!sessionActive() || !body.isConnected || id !== S.pageId) return stop2();
     scroll.scrollTop = point.top;
     if (scroll.scrollTop + 1 >= point.top) stop2();
   });
@@ -50,24 +58,25 @@ function returnToPage(id, focusOnly = false) {
   observer.observe(body);
 }
 function isAccessible(p) {
-  if (!p || !Object.hasOwn(S.doc.pages, p.id)) return false;
+  if (!p || !S.doc || !Object.hasOwn(S.doc.pages, p.id)) return false;
   const live = S.doc.pages[p.id];
   return !trashed(S.doc, live) && hasPageAccess(live);
 }
 function validPageOrParent() {
-  if (isAccessible(page())) return;
+  if (!S.doc || isAccessible(page())) return;
   const oldId = S.pageId;
-  const parent = page()?.parent || lastPage?.id === oldId && lastPage.parent;
-  const prior = parent && S.doc.pages[parent];
+  const parent = page()?.parent || (lastPage?.id === oldId ? lastPage.parent : null);
+  const prior = parent ? S.doc.pages[parent] : void 0;
   const next = isAccessible(prior) ? prior : currentHome();
   if (oldId === next?.id) return;
-  returnPoints.delete(oldId);
+  if (oldId) returnPoints.delete(oldId);
   activatePage(next?.id || null, !!S.peekId && !isAccessible(S.doc.pages[S.peekId]));
   if (oldId && !S.team?.ai.inChatPage() && location.hash.startsWith("#/"))
     history.replaceState(history.state, "", next ? locationFor(next) : "#/");
   S.team?.visit(next);
 }
 function route() {
+  if (!sessionActive() || !S.doc) return;
   const [id, params] = location.hash.replace(/^#\/?/, "").split("?");
   if (S.team && !S.team.public && /^ai\/[a-zA-Z0-9_-]*$/.test(id)) {
     if (!page()) navigate(currentHome(), { history: false });
@@ -83,7 +92,7 @@ function route() {
       S.team.visit(p);
       if (small()) sidebarClosed(true);
       returnToPage(p.id, true);
-      reveal($("#scroll").firstElementChild, 0, 5, 190);
+      reveal($("#scroll")?.firstElementChild, 0, 5, 190);
       return;
     }
     if (view && block && p.blocks.find((b) => b.id === block)?.views?.some((v) => v.id === view)) {
@@ -94,7 +103,8 @@ function route() {
   } else navigate(currentHome(), { replace: true });
 }
 function currentHome() {
-  const active = S.doc.pages[S.doc.home];
+  if (!S.doc) return null;
+  const active = S.doc.home ? S.doc.pages[S.doc.home] : null;
   return isAccessible(active) ? active : pages(S.doc, false).find(isAccessible) || null;
 }
 let peekRevision = 0, peekOrigin = null, peekOriginHint = null;
@@ -105,23 +115,23 @@ function focusPageTarget() {
   if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
   target.focus({ preventScroll: true });
 }
-function navigate(p, opts = {}) {
+function navigate(requested, opts = {}) {
+  if (!sessionActive() || !S.doc) return;
   cancelReturn?.();
   leavePoint();
   S.team?.ai.leaveChatPage();
   clearTimeout(S.hoverTimer);
   S.releaseBlocks?.();
-  if (S.pageId !== p?.id) S.store.release();
+  if (S.pageId !== requested?.id) S.store?.release();
   dismiss();
   while (isModal()) closeModal();
-  if (p) {
-    const live = Object.hasOwn(S.doc.pages, p.id) ? S.doc.pages[p.id] : null;
-    p = isAccessible(live) ? live : currentHome();
-  }
+  if (!sessionActive() || !S.doc) return;
+  const live = requested && Object.hasOwn(S.doc.pages, requested.id) ? S.doc.pages[requested.id] : null;
+  const p = requested && !isAccessible(live) ? currentHome() : live;
   activatePage(p?.id || null);
   peekOrigin = null;
   peekOriginHint = null;
-  syncWindowTitle(p, false);
+  syncWindowTitle(p ?? void 0, false);
   S.team?.visit(p);
   recordVisit(p && !p.template && opts.history !== false ? p.id : null, opts.fromRecents);
   if (p) {
@@ -130,24 +140,32 @@ function navigate(p, opts = {}) {
       if (opts.replace) history.replaceState(null, "", hash);
       else if (location.hash !== hash) history.pushState({ boundlessBack: true }, "", hash);
     }
-    if (opts.expanded) S.expanded = p.blocks.find((b) => b.id === opts.expanded && b.type === "database");
-  }
-  $("#workspace").classList.remove("float");
+    if (opts.expanded) S.expanded = p.blocks.find((b) => b.id === opts.expanded && b.type === "database") ?? null;
+  } else if (opts.replace && location.hash.startsWith("#/")) history.replaceState(null, "", "#/");
+  $("#workspace")?.classList.remove("float");
   if (small()) sidebarClosed(true);
   const matched = S.render("reset", opts.block);
   if (p && !p.db && !opts.expanded) revealSidebarPage(p.id, !!opts.focus);
   if (p && !opts.focus && !opts.block && !opts.expanded && !matched) returnToPage(p.id);
   if (p && opts.focus) queueMicrotask(() => {
-    if (p.id === S.pageId && !S.peekId) caret($(".page-title", $("#scroll")), "all");
+    if (sessionActive() && p.id === S.pageId && !S.peekId && isAccessible(p)) caret($(".page-title", $("#scroll")), "all");
   });
   else if (p && !opts.block && (opts.focusPage || !document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected)) {
-    if (!$("#scroll").contains(document.activeElement)) focusPageTarget();
+    if (!$("#scroll")?.contains(document.activeElement)) focusPageTarget();
   }
-  if (p && opts.block && !matched) requestAnimationFrame(() => {
-    if (S.pageId === p.id) jumpTo(p, opts.block);
+  const block = opts.block;
+  if (p && block && !matched) requestAnimationFrame(() => {
+    if (!sessionActive() || S.pageId !== p.id) return;
+    const current = S.doc?.pages[p.id];
+    if (isAccessible(current)) jumpTo(current, block);
   });
 }
-function expandDB(p, b) {
+function expandDB(page2, block) {
+  if (!sessionActive()) return;
+  const p = S.doc?.pages[page2.id];
+  if (!isAccessible(p)) return;
+  const b = p.blocks.find((b2) => b2.id === block.id && b2.type === "database");
+  if (!b) return;
   if (S.expanded) {
     navigate(p, { block: b.id });
     return;
@@ -160,10 +178,10 @@ function expandDB(p, b) {
   S.render("reset");
 }
 function restorePeekOrigin(origin, hint) {
-  if (hint?.block && hint.col && hint.row) {
+  if (hint?.block && hint.db && hint.col && hint.row) {
     const { block, db, row, col, doc } = hint;
     const table = doc === S.pageId && $('#scroll .database[data-block="' + CSS.escape(block) + '"][data-db="' + CSS.escape(db) + '"]');
-    const cell = table && isAccessible(S.doc.pages[row]) && $('.db-row[data-row="' + CSS.escape(row) + '"] .db-cell[data-col="' + CSS.escape(col) + '"]', table);
+    const cell = table && isAccessible(S.doc?.pages[row]) && $('.db-row[data-row="' + CSS.escape(row) + '"] .db-cell[data-col="' + CSS.escape(col) + '"]', table);
     if (isFocusableVisible(cell)) cell.focus({ preventScroll: true });
     else focusPageTarget();
     return;
@@ -171,23 +189,23 @@ function restorePeekOrigin(origin, hint) {
   restoreFocus(origin, hint);
 }
 function closePeek() {
-  if (!S.peekId) return;
+  if (!sessionActive() || !S.peekId) return;
   dismiss("close");
   const origin = peekOrigin, hint = peekOriginHint;
   peekOrigin = null;
   peekOriginHint = null;
-  S.peekId = null;
-  S.peekFrom = null;
-  S.cell = null;
+  setPeek(null);
   S.team?.ai.contextChanged?.();
-  peekOut($("#peek"));
+  const peek = $("#peek");
+  if (peek) peekOut(peek);
   if (peekRevision !== S.editSerial) render();
   else $$(".db-cell.focused,.db-cell.in-range").forEach((el) => el.classList.remove("focused", "in-range"));
   restorePeekOrigin(origin, hint);
 }
-function openRow(p, opts = {}) {
+function openRow(requested, opts = {}) {
+  if (!requested || !sessionActive()) return;
+  const p = S.doc?.pages[requested.id];
   if (!isAccessible(p)) return;
-  p = S.doc.pages[p.id];
   dismiss("close");
   if (S.team?.ai.inChatPage() || opts.mode === "full" || p.id === S.pageId || !p.db) return navigate(p, opts);
   if (!S.peekId) {
@@ -197,37 +215,39 @@ function openRow(p, opts = {}) {
     const cell = peekOrigin?.closest(".db-cell");
     const table = cell?.closest("#scroll .database");
     const ctx = opts.ctx;
-    if (table && peekOriginHint.row === p.id)
+    if (table && cell && peekOriginHint.row === p.id)
       Object.assign(peekOriginHint, { doc: S.pageId, block: table.dataset.block, db: table.dataset.db, col: cell.dataset.col });
-    else if (ctx?.v.layout === "table" && ctx.p.id === S.pageId)
+    else if (ctx?.v.layout === "table" && ctx.p?.id === S.pageId && ctx.b)
       Object.assign(peekOriginHint, { doc: S.pageId, block: ctx.b.id, db: ctx.db.id, col: ctx.cols.find((c) => c.type === "title")?.id, row: p.id });
     if (!peekOriginHint.row) peekOriginHint.row = p.id;
   }
-  S.peekId = p.id;
+  setPeek(p.id, opts.ctx?.b?.id ?? null);
   S.team?.ai.contextChanged?.();
   S.peekMode = opts.mode || S.peekMode || "side";
-  S.peekFrom = opts.ctx?.b.id || null;
   S.cell = null;
   renderPeek();
-  if (opts.focus) queueMicrotask(() => caret($("#peek .page-title"), "all"));
-  else if (!$("#peek").contains(document.activeElement)) $("#peek .peek-panel")?.focus({ preventScroll: true });
+  if (opts.focus) queueMicrotask(() => {
+    if (sessionActive() && S.peekId === p.id && isAccessible(p)) caret($("#peek .page-title"), "all");
+  });
+  else if (!$("#peek")?.contains(document.activeElement)) $("#peek .peek-panel")?.focus({ preventScroll: true });
 }
 let peekDir = 1;
 function peekCandidates(p) {
-  const ctx = S.context(S.peekFrom);
-  const rows = ctx?.rows, order = rows || S.doc.dbs[p.db]?.order || [];
-  const idx = rows ? rows.findIndex((record) => record.id === p.id) : order.indexOf(p.id);
+  const ctx = S.peekFrom ? S.context?.(S.peekFrom) : void 0;
+  const rows = ctx?.rows, ids = (p.db ? S.doc?.dbs[p.db]?.order : void 0) || [], order = rows || ids;
+  const idx = rows ? rows.findIndex((record) => record.id === p.id) : ids.indexOf(p.id);
   const neighbor = (n) => {
     if (idx < 0) return;
     for (let i = idx + n; i >= 0 && i < order.length; i += n) {
-      const next = S.doc.pages[rows ? rows[i].id : order[i]];
+      const entry = order[i];
+      const next = S.doc?.pages[typeof entry === "string" ? entry : entry.id];
       if (next?.db === p.db && isAccessible(next)) return next;
     }
   };
   return { ctx, neighbor };
 }
 function stepPeek(n) {
-  const p = S.doc.pages[S.peekId];
+  const p = S.peekId ? S.doc?.pages[S.peekId] : void 0;
   if (!isAccessible(p)) return;
   const { ctx, neighbor } = peekCandidates(p), next = neighbor(n);
   if (next) {
@@ -236,20 +256,20 @@ function stepPeek(n) {
   }
 }
 function renderPeek() {
-  const root = $("#peek"), p = S.doc.pages[S.peekId];
+  const root = $("#peek"), p = S.peekId ? S.doc?.pages[S.peekId] : void 0;
   const hadPeekFocus = !!root?.contains(document.activeElement);
   if (!isAccessible(p)) {
     const origin = peekOrigin, hint = peekOriginHint, unavailable = !!S.peekId;
-    S.peekId = null;
-    S.peekFrom = null;
+    setPeek(null);
     peekOrigin = null;
     peekOriginHint = null;
-    peekOut(root, unavailable);
+    if (root) peekOut(root, unavailable);
     if (hadPeekFocus && hint) restorePeekOrigin(origin, hint);
     return;
   }
-  const activeInPeekBar = !!root?.querySelector(".peek-bar")?.contains(document.activeElement);
-  const peekBarCls = activeInPeekBar ? [".peek-mode", ".peek-prev", ".peek-next", ".peek-close", ".peek-close-x", ".peek-expand", ".favorite-action"].find((c) => document.activeElement?.matches?.(c)) : null;
+  if (!root) return;
+  const activeInPeekBar = !!root.querySelector(".peek-bar")?.contains(document.activeElement);
+  const peekBarCls = activeInPeekBar ? [".peek-mode", ".peek-prev", ".peek-next", ".peek-close", ".peek-close-x", ".peek-expand", ".favorite-action"].find((c) => document.activeElement?.matches(c)) : null;
   const peekBarHint = activeInPeekBar ? captureFocusHint(document.activeElement) : null;
   const previous = $(".peek-scroll", root);
   const prevTop = previous?.querySelector("[data-doc]")?.dataset.doc === p.id ? previous.scrollTop : 0;
@@ -257,12 +277,12 @@ function renderPeek() {
   const prior = previous && previous.closest(".peek-overlay")?.classList.contains("center") !== center ? surfaceState(previous.closest(".peek-panel")) : null;
   const expand = () => {
     const before = surfaceState(panel);
-    const body = $(".peek-scroll", panel), scrollTop = body.scrollTop;
-    const offset = ($(".page-content", body)?.getBoundingClientRect().top || 0) - body.getBoundingClientRect().top;
+    const body = $(".peek-scroll", panel), scrollTop = body?.scrollTop || 0;
+    const offset = body ? ($(".page-content", body)?.getBoundingClientRect().top || 0) - body.getBoundingClientRect().top : 0;
     peekOut(root, true);
     navigate(p);
     const dest = $("#scroll");
-    if (scrollTop > 0) {
+    if (scrollTop > 0 && dest) {
       const y = ($(".page-content", dest)?.getBoundingClientRect().top || 0) - dest.getBoundingClientRect().top;
       dest.scrollTop = Math.max(0, y - offset);
     }
@@ -288,7 +308,9 @@ function renderPeek() {
   );
   const resize = div("peek-resize");
   resize.onpointerdown = (e) => {
-    const start2 = $(".peek-panel").offsetWidth;
+    const panelEl = $(".peek-panel");
+    if (!panelEl) return;
+    const start2 = panelEl.offsetWidth;
     dragResize(e, (dx) => {
       pref.resizedPeek = true;
       pref.width = clamp(start2 - dx, 380, Math.min(innerWidth * 0.95, 1300));
@@ -303,7 +325,8 @@ function renderPeek() {
   const overlay = div("peek-overlay" + (center ? " center" : ""), panel);
   onBackdrop(overlay, closePeek);
   root.replaceChildren(overlay);
-  if (prevTop) $("#peek .peek-scroll").scrollTop = prevTop;
+  const nextScroll = $("#peek .peek-scroll");
+  if (prevTop && nextScroll) nextScroll.scrollTop = prevTop;
   const dir = peekDir;
   peekDir = 1;
   peekIn(overlay, center, p.id, closePeek, prior, dir);
@@ -319,16 +342,18 @@ function followTitle(scroll) {
   titleObserver?.disconnect();
   const title2 = scroll.querySelector(".page-title");
   const bar = $("#bar");
+  if (!bar) return;
   bar.classList.toggle("past-title", !title2 || scroll.scrollTop > 0);
   if (!title2) return;
   titleObserver = new IntersectionObserver(([entry]) => {
-    if (entry.target.isConnected) bar.classList.toggle("past-title", entry.boundingClientRect.bottom <= scroll.getBoundingClientRect().top);
+    if (sessionActive() && entry.target.isConnected) bar.classList.toggle("past-title", entry.boundingClientRect.bottom <= scroll.getBoundingClientRect().top);
   }, { root: scroll });
   titleObserver.observe(title2);
 }
 function render(mode = true, target) {
-  if (!S.doc) return;
+  if (!sessionActive() || !S.doc) return;
   reconcileUploads();
+  if ((mode === "nav" || typeof mode === "object" || typeof mode === "string" && mode.startsWith("db:")) && (S.pageId && !isAccessible(S.doc.pages[S.pageId]) || S.peekId && !isAccessible(S.doc.pages[S.peekId]))) mode = true;
   if (typeof mode === "string" && mode.startsWith("db:")) {
     refreshDatabase(mode.slice(3));
     return;
@@ -338,7 +363,7 @@ function render(mode = true, target) {
     return;
   }
   let mark = mode === "history" ? editorMark(document.activeElement, true) : void 0;
-  if (mark && target && mode === "history") {
+  if (mark && target && typeof target === "object" && mode === "history") {
     const { from, to } = target;
     if (to && from && to.page === mark.page && to.bid === mark.bid && to.peek === mark.peek && (to.anchor === to.focus || from.anchor === mark.anchor && from.focus === mark.focus)) mark = to;
   }
@@ -347,9 +372,9 @@ function render(mode = true, target) {
   const p = page();
   lastPage = p ? { id: p.id, parent: p.parent } : void 0;
   const scroll = $("#scroll");
-  const database = mode === "reset" ? databaseBefore(scroll, p?.id, S.expanded?.id, target) : null;
-  const current = database && S.context(database.id);
-  if (current && current.p === p && current.revision === S.rev && current.serial === S.editSerial && current.access === S.team?.access && (!pref.recent.length || $("#sidebar .recent-pages .side-page")?.dataset.page === pref.recent[0])) {
+  const database = mode === "reset" && scroll ? databaseBefore(scroll, p?.id, S.expanded?.id, typeof target === "string" ? target : void 0) : null;
+  const current = database ? S.context?.(database.id) : void 0;
+  if (p && current && current.p === p && current.revision === S.rev && current.serial === S.editSerial && current.access === S.team?.access && (!pref.recent.length || $("#sidebar .recent-pages .side-page")?.dataset.page === pref.recent[0])) {
     for (const row of $$("#sidebar .side-page")) row.classList.toggle("active", row.dataset.page === p.id && !S.expanded);
   } else if (mode !== "reset" || !syncSidebarActive()) renderSidebar();
   renderBar();
@@ -358,15 +383,20 @@ function render(mode = true, target) {
     return;
   }
   S.releaseBlocks?.();
+  if (!scroll) {
+    renderPeek();
+    return;
+  }
   const top = mode === "reset" ? 0 : scroll.scrollTop, prev = mode === "reset" ? 0 : $("#peek .peek-scroll")?.scrollTop || 0;
   const before = mode === "reset" ? null : editorPositions(scroll);
   const beforePeek = S.peekId && mode !== "reset" ? editorPositions($("#peek")) : null;
   const offsets = mode === "reset" ? null : new Map($$("[data-scroll-key]").map((x) => [x.dataset.scrollKey, x.scrollLeft]));
-  S.clearContexts(database?.id);
+  S.clearContexts?.(database?.id, mode === "reset" || mode === "history");
   if (!p) {
     scroll.replaceChildren(div("empty-state", icon("page", 39), L("\u8FD8\u6CA1\u6709\u9875\u9762", "No pages yet"), btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => S.newPage(), "btn primary")));
   } else {
-    if (S.expanded) S.expanded = p.blocks.find((b) => b.id === S.expanded.id);
+    const expanded = S.expanded;
+    if (expanded) S.expanded = p.blocks.find((b) => b.id === expanded.id && b.type === "database") ?? null;
     if (S.expanded) {
       const root = h("article", { class: "doc full expanded-doc", "data-doc": p.id }, div("page-content", renderDatabase(p, S.expanded, true)));
       scroll.replaceChildren(root);
@@ -377,7 +407,8 @@ function render(mode = true, target) {
   scroll.scrollTop = top;
   followTitle(scroll);
   if (mark) restoreEditorMark(mark, true);
-  if (S.peekId && $("#peek .peek-scroll")) $("#peek .peek-scroll").scrollTop = prev;
+  const peekScroll = S.peekId ? $("#peek .peek-scroll") : null;
+  if (peekScroll) peekScroll.scrollTop = prev;
   if (mode === "reset") {
     scroll.style.translate = "";
     if (databaseAfter(scroll, database)) return true;
@@ -388,7 +419,7 @@ function render(mode = true, target) {
   }
 }
 function keys(e) {
-  if (!S.doc || e.defaultPrevented || e.isComposing || e.keyCode === 229 || isComposingInput(e.target)) return;
+  if (!sessionActive() || !S.doc || e.defaultPrevented || e.isComposing || e.keyCode === 229 || isComposingInput(e.target ?? void 0)) return;
   if (isModal() || hasPop() || $(".pick-layer:not(.pick-leaving)")) return;
   const mod = (e.metaKey || e.ctrlKey) && !e.altKey, key = e.key.toLowerCase();
   if (key === "escape") {
@@ -419,7 +450,8 @@ function keys(e) {
   }
   if (key === "\\" && !S.team?.public) {
     stop(e);
-    sidebarClosed(!$("#workspace").classList.contains("closed"));
+    const ws = $("#workspace");
+    if (ws) sidebarClosed(!ws.classList.contains("closed"));
     return;
   }
   if (key === "s" && !e.shiftKey) {
@@ -428,14 +460,17 @@ function keys(e) {
     return;
   }
   if (S.team?.ai.inChatPage()) return;
-  if (key === "l" && e.shiftKey && editing()) {
-    stop(e);
-    copyText(pageURL(editing()));
-    return;
+  if (key === "l" && e.shiftKey) {
+    const current = editing();
+    if (current) {
+      stop(e);
+      copyText(pageURL(current));
+      return;
+    }
   }
   if (key === "/" && e.shiftKey) {
     stop(e);
-    S.shortcuts();
+    S.shortcuts?.();
     return;
   }
   const targetEl = e.target instanceof Element ? e.target : null;
@@ -453,42 +488,58 @@ function keys(e) {
   }
 }
 async function start() {
+  const { signal } = lifetime;
+  window.addEventListener("bl:end", () => {
+    lifetime.abort();
+    cancelReturn?.();
+    titleObserver?.disconnect();
+    returnPoints.clear();
+    lastPage = void 0;
+    peekOrigin = null;
+    peekOriginHint = null;
+  }, { once: true });
   initUI();
   Object.assign(S, { render, navigate, openRow, expandDB, closePeek });
   await initialize();
+  if (!sessionActive()) return;
   setupNav();
   setupDB();
   setupEditor();
   setupTransfer();
-  $("#scroll").addEventListener("focusout", (e) => {
-    if (e.target.closest(".rich,.page-title")) leavePoint(e.target);
-  });
-  window.addEventListener("bl:end", () => {
-    cancelReturn?.();
-    returnPoints.clear();
-  });
-  setupBack(() => history.state?.boundlessBack && !S.peekId && !hasPop() && !isModal(), () => history.back());
-  $("#workspace").hidden = false;
+  $("#scroll")?.addEventListener("focusout", (e) => {
+    if (e.target instanceof Element && e.target.closest(".rich,.page-title")) leavePoint(e.target);
+  }, { signal });
+  setupBack(() => sessionActive() && history.state?.boundlessBack && !S.peekId && !hasPop() && !isModal(), () => history.back());
+  const workspace = $("#workspace");
+  if (workspace) workspace.hidden = false;
   const requested = location.hash.split("?")[0].slice(2);
   route();
+  if (!sessionActive()) return;
   S.team?.ready(requested);
-  $("#boot").hidden = true;
-  window.addEventListener("popstate", route);
-  document.addEventListener("keydown", keys);
+  if (!sessionActive()) return;
+  const boot = $("#boot");
+  if (boot) boot.hidden = true;
+  window.addEventListener("popstate", route, { signal });
+  document.addEventListener("keydown", keys, { signal });
   function report(err) {
-    const trace = String(err?.stack || "");
+    if (!sessionActive()) return;
+    const trace = err && typeof err === "object" && "stack" in err ? String(err.stack || "") : "";
     if (/(?:chrome|moz|safari-web)-extension:\/\//.test(trace) && !trace.includes(location.origin + "/")) return;
     fail(err);
   }
-  window.addEventListener("unhandledrejection", (e) => report(e.reason));
+  window.addEventListener("unhandledrejection", (e) => report(e.reason), { signal });
   window.addEventListener("error", (e) => {
     if (e.error) report(e.error);
-  });
+  }, { signal });
 }
 start().catch((err) => {
+  if (!sessionActive()) return;
   console.error(err);
-  $("#workspace").hidden = true;
-  $("#boot").classList.remove("bl-opening");
-  $("#boot").removeAttribute("aria-busy");
-  $("#boot").replaceChildren(icon("alert", 30), span("", L("\u5DE5\u4F5C\u533A\u672A\u80FD\u6253\u5F00", "Unable to open workspace")), span("note", err.message), btn("refresh", L("\u91CD\u65B0\u52A0\u8F7D", "Reload"), () => location.reload(), "btn border"));
+  const workspace = $("#workspace");
+  if (workspace) workspace.hidden = true;
+  const boot = $("#boot");
+  if (!boot) return;
+  boot.classList.remove("bl-opening");
+  boot.removeAttribute("aria-busy");
+  boot.replaceChildren(icon("alert", 30), span("", L("\u5DE5\u4F5C\u533A\u672A\u80FD\u6253\u5F00", "Unable to open workspace")), span("note", err instanceof Error ? err.message : String(err)), btn("refresh", L("\u91CD\u65B0\u52A0\u8F7D", "Reload"), () => location.reload(), "btn border"));
 });

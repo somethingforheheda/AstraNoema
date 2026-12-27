@@ -26,6 +26,10 @@ import {
 } from '../public/ui.js'
 import { sidebarClosed } from '../public/navigation.js'
 import { uid, workspaceName, trashed } from '../public/model.js'
+import { isRecord, isStringList } from './values'
+import type { PresencePeer } from './sync-contract'
+import type { DiscussionEntry } from './social-data'
+import { viewOwner } from '../public/state.js'
 import { send, config, workspaceBase, type Page, type Person, type Block, type Data, type Snapshot } from './net'
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
 import { share, members, historyPage, cancelShareRead } from './members'
@@ -85,6 +89,14 @@ function cursorRects(field: HTMLElement, start: number, end: number) {
   return { caret: new DOMRect(left, top, 0, Math.max(0, height)), selection }
 }
 
+type EditRequest = {
+  page: string
+  block?: string
+  revision: number
+  access: number
+  request: Promise<Data | undefined>
+}
+
 class Team extends Sync {
   history = historyPage
   paintMath = paintMath
@@ -133,18 +145,18 @@ class Team extends Sync {
   private following = ''
   private followedBlock = ''
   private rosters = new WeakMap<HTMLElement, string>()
-  private lastEditCache?: { page: string; revision: number; request: Promise<Data | undefined> }
-  private blockEditCache?: { page: string; block: string; revision: number; request: Promise<Data | undefined> }
+  private lastEditCache?: EditRequest
+  private blockEditCache?: EditRequest
   private countFlight?: { id: string; access: number; promise: Promise<void> }
   // Only comment jumps use these local reveals. A page visit or access reset retires them.
   commentReveals = new WeakSet<Block>()
-  private discussionItems?: { page: string; access: number; items: Data[] }
+  private discussionItems?: { page: string; access: number; items: DiscussionEntry[] }
   private deferredSocial = false
   mentionItems(p: Page, q: string, select: (who: Data) => void) {
     if (this.public) return []
     const match = (s: string) => s.toLowerCase().includes(q)
     const people = (this.collaborators.get(p.id) || []).filter((u) => match(u.name)).slice(0, 7)
-    const agents = cfg.agents.filter((a: Data) => match(a.name)).slice(0, 5)
+    const agents = cfg.agents.filter(a => match(a.name)).slice(0, 5)
     const extra = []
     if (people.length)
       extra.push(label(L('页面协作者', 'Page collaborators')), ...people.map((u) => item(avatar(u), u.name, () => select(u))))
@@ -168,7 +180,7 @@ class Team extends Sync {
         )
     }
     const tools = [
-      ...agents.map((a: Data) => item('bulb', a.name, () => select({ run: () => this.ai.agentChat(a.id) }))),
+      ...agents.map(a => item('bulb', a.name, () => select({ run: () => this.ai.agentChat(a.id) }))),
       match('ai 询问助手 ask assistant') ? item('bulb', L('询问 AI', 'Ask AI'), () => select({ run: () => this.ai.chat() })) : null,
       match('提醒 reminder') ? item('clock', L('提醒我', 'Remind me'), () => select({ run: () => reminder(p) })) : null,
     ].filter(Boolean)
@@ -204,22 +216,28 @@ class Team extends Sync {
     return workspaceGlyph(this.info?.workspace, true)
   }
   async logout() {
+    if (S.team !== this || this.ended) return
+    const owner = config.actor, user = this.info.user.id, workspace = this.info.workspace?.id
+    const mounted = () => S.team === this && config.actor === owner && this.info.user.id === user &&
+      this.info.workspace?.id === workspace
     await clean()
+    if (!mounted() || this.ended) return
     if (S.uploads) throw Error(L('请先等待附件上传完成', 'Wait for the attachments to finish uploading.'))
-    await send('logout')
+    await send('logout', {}, '/api/team', undefined, mounted)
+    if (!mounted()) return
     this.ended = true
-    this.socket?.close()
     location.replace('/')
+  }
+  stopFollowing() {
+    if (!this.following) return
+    this.following = ''
+    this.followedBlock = ''
+    this.paint()
   }
   ready(requested = '') {
     if (this.public) sidebarClosed(true, true)
     this.connect()
-    const stopFollowing = () => {
-      if (!this.following) return
-      this.following = ''
-      this.followedBlock = ''
-      this.paint()
-    }
+    const stopFollowing = () => this.stopFollowing()
     for (const event of ['wheel', 'touchmove', 'beforeinput'])
       document.addEventListener(event, stopFollowing, { passive: true })
     document.addEventListener('keydown', (e) => {
@@ -307,11 +325,11 @@ class Team extends Sync {
   change(
     label: string,
     fn: () => void,
-    refresh: any,
+    refresh: import('../public/state.js').Refresh,
     p?: Page,
     group = '',
     scope: 'page' | 'workspace' | { create: string } = 'workspace',
-    marks?: any,
+    marks?: import('./sync-history').TypingMarks,
   ) {
     const active = editing()
     const prevLocked = active?.locked
@@ -376,12 +394,13 @@ class Team extends Sync {
       const root = $('[data-doc="' + current.id + '"]')
       if (!root) return
       for (const badge of $$('.block-comment', root)) {
-        if (!byBlock.has(badge.closest('[data-bid]')?.dataset.bid)) badge.remove()
+        const id = badge.closest<HTMLElement>('[data-bid]')?.dataset.bid
+        if (!id || !byBlock.has(id)) badge.remove()
       }
       if (!byBlock.size) return
       const blocks = new Map<string, Block>(current.blocks.map((b: Block) => [b.id, b]))
       for (const node of $$('[data-bid]', root)) {
-        const b = blocks.get(node.dataset.bid)
+        const b = node.dataset.bid && blocks.get(node.dataset.bid)
         if (!b || !byBlock.has(b.id)) continue
         const n = String(byBlock.get(b.id))
         const old = $('.block-comment', node)
@@ -455,10 +474,10 @@ class Team extends Sync {
       14,
     )
   }
-  bar(p: Page, menu: Function, fav: Function) {
+  bar(p: Page, menu: (target: HTMLElement) => void, fav: () => void) {
     this.signal()
     const r = this.role(p)
-    const elements = [div('bl-avatars')]
+    const elements: HTMLElement[] = [div('bl-avatars')]
     if (config.lab)
       elements.unshift(
         btn(
@@ -544,11 +563,11 @@ class Team extends Sync {
     if (!p || !this.info) return
     const bar = $((S.peekId ? '#peek' : '#bar') + ' .bl-avatars')
     if (!bar) return
-    const peers = new Map<string, Data>()
+    const peers = new Map<string, PresencePeer>()
     for (const user of this.online) {
       if (user.id !== this.info.user.id && (user.block || !peers.get(user.id)?.block)) peers.set(user.id, user)
     }
-    const users = [...peers.values()]
+    const users = [...peers.values()].map(user => ({ ...user, name: user.name || L('协作者', 'Collaborator') }))
     if (!users.some((user) => user.id === this.following)) {
       this.following = ''
       this.followedBlock = ''
@@ -579,7 +598,7 @@ class Team extends Sync {
             : L('已跟随 ' + user.name + '，对方开始编辑时会显示光标', 'Following ' + user.name + '. Their cursor will appear when they start editing.'))
           this.paint()
         }
-        const a = avatar(user as Person)
+        const a = avatar({ id: user.id, name: user.name, portrait: user.portrait ?? undefined, kind: '' })
         const target = btn(
           null,
           a,
@@ -642,38 +661,45 @@ class Team extends Sync {
       }
     }
   }
-  async lastEdit(p: Page) {
-    if (this.public || this.role(p) !== 5 || S.status !== 'saved') return
-    const revision = this.versions.pages[p.id]
-    if (!revision) return
-    if (this.lastEditCache?.page === p.id && this.lastEditCache.revision === revision)
-      return this.lastEditCache.request
-    const request: Promise<Data | undefined> = send('history', { page: p.id, latest: true })
-      .then(({ history }) => (history[0]?.rev === revision ? history[0] : undefined))
-      .catch(() => {
-        if (this.lastEditCache?.request === request) this.lastEditCache = undefined
-        return undefined
-      })
-    this.lastEditCache = { page: p.id, revision, request }
-    return request
+  lastEdit(p: Page) {
+    return this.latestEditor(p)
   }
-  async blockLastEdit(p: Page, b: Block) {
-    if (this.public || this.role(p) !== 5 || S.status !== 'saved') return
+  blockLastEdit(p: Page, b: Block) {
+    return this.latestEditor(p, b.id)
+  }
+  private async latestEditor(p: Page, block?: string) {
     const revision = this.versions.pages[p.id]
-    if (!revision) return
-    const cached = this.blockEditCache
-    if (cached?.page === p.id && cached.block === b.id && cached.revision === revision) return cached.request
-    const request: Promise<Data | undefined> = send('history', { page: p.id, block: b.id })
-      .then(({ edit }) => (edit?.pageRev === revision && this.versions.pages[p.id] === revision ? edit : undefined))
-      .catch(() => {
-        if (this.blockEditCache?.request === request) this.blockEditCache = undefined
+    const access = this.access
+    if (!revision || this.ended || this.public || this.role(p) !== 5 || S.status !== 'saved') return
+    const current = viewOwner()
+    const key = block ? 'blockEditCache' : 'lastEditCache'
+    let cached = this[key]
+    if (cached?.page !== p.id || cached.block !== block || cached.revision !== revision || cached.access !== access) {
+      const args = block ? { page: p.id, block } : { page: p.id, latest: true }
+      const request = send('history', args).then(data => {
+        const edit: unknown = block ? data.edit : Array.isArray(data.history) ? data.history[0] : undefined
+        if (!isRecord(edit) || edit[block ? 'pageRev' : 'rev'] !== revision) return
+        if (edit.name != null && typeof edit.name !== 'string') return
+        if (edit.stamp != null && typeof edit.stamp !== 'number') return
+        return edit
+      }).catch(() => {
+        if (this[key]?.request === request) this[key] = undefined
         return undefined
       })
-    this.blockEditCache = { page: p.id, block: b.id, revision, request }
-    return request
+      cached = this[key] = { page: p.id, block, revision, access, request }
+    }
+    const edit = await cached.request
+    const page = S.doc?.pages[p.id]
+    if (edit && current() && this[key] === cached && !this.ended && this.access === access &&
+        this.versions.pages[p.id] === revision && page && this.role(page) === 5 && S.status === 'saved' &&
+        (!block || page.blocks.some(item => item.id === block))) return edit
   }
   restrictedMenu(p: Page, t: HTMLElement, footer: HTMLElement) {
     if (!this.public && this.role(p) >= 4) return false
+    const canReplay = (redo: boolean) => !this.public && editing() === p && this.canReplayRecords(p, redo)
+    const replay = (redo: boolean) => {
+      if (canReplay(redo)) this.undo(redo)
+    }
     pop(
       t,
       [
@@ -681,6 +707,8 @@ class Team extends Sync {
         item('code', L('复制页面内容', 'Copy page content'), () => S.copyMarkdown(p), 'Markdown'),
         item('download', L('导出页面', 'Export page'), () => S.export(p)),
         item('monitor', L('打印或另存为 PDF', 'Print or save as PDF'), () => window.print()),
+        canReplay(false) && item('undo', L('撤销', 'Undo'), () => replay(false), '⌘ Z'),
+        canReplay(true) && item('redo', L('重做', 'Redo'), () => replay(true), '⌘ ⇧ Z'),
         line(),
         this.public ? item('person', L('用我的账号打开', 'Open with my account'), () => this.openAsAccount(p)) : null,
         this.public ? item('comment', L('查看讨论', 'View discussion'), () => comments(p)) : null,
@@ -706,7 +734,11 @@ class Team extends Sync {
       line(),
     ]
   }
-  configureDB(ctx: Data) {
+  configureDB(ctx: {
+    db: { id: string; page: string; locked?: boolean }
+    b: Pick<Block, 'linked'>; p: Page
+    locked?: boolean; orderLocked?: boolean; configLocked?: boolean
+  }) {
     const role = this.info.dbRoles[ctx.db.id] ?? (this.public || this.versions.dbs[ctx.db.id] ? 0 : 5)
     // Read-only hosts are projected with locked=true. A linked view stores
     // its layout on the host, but its rows and manual order at the source.
@@ -720,11 +752,12 @@ class Team extends Sync {
     ctx.orderLocked = !!ctx.db.locked && role < 5
     if (hostReadOnly || role < 4 || this.public || this.info.schemaLocked[ctx.db.id]) ctx.configLocked = true
   }
-  columnLocked(ctx: Data, c: Data) {
+  columnLocked(ctx: { db: { id: string } }, c: { id: string }) {
     return !!this.info.readOnly[ctx.db.id]?.includes(c.id)
   }
-  personPicker(rows: Page[], c: Data, r: DOMRect, cb: Function) {
-    const selected = rows[0].props[c.id] || []
+  personPicker(rows: Page[], c: {id:string}, r: DOMRect, cb: (change: string[] | {add:string[]} | {remove:string[]}) => unknown) {
+    const ids = rows[0]?.props[c.id]
+    const selected = isStringList(ids) ? ids : []
     return pop(
       r,
       [
@@ -753,16 +786,16 @@ class Team extends Sync {
     ]
     return { collaboration, ai: this.public ? [] : this.ai.blockItems(p, b, selection) }
   }
-  onText(...args: any[]) {
+  onText(...args: Parameters<typeof assistant.onText>) {
     return !this.public && this.ai.onText(...args)
   }
-  onKey(...args: any[]) {
+  onKey(...args: Parameters<typeof assistant.onKey>) {
     return !this.public && this.ai.onKey(...args)
   }
   emptyChoices(p: Page) {
     return this.public ? [] : this.ai.emptyChoices(p)
   }
-  selectionMenu(args: Data) {
+  selectionMenu(args: Parameters<typeof assistant.selection>[0]) {
     return (!this.public || !args.el.isContentEditable) && this.ai.selection(args)
   }
   slash(p: Page, b: Block, typed: boolean) {

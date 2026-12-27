@@ -61,7 +61,7 @@ export function setupDB() {
     clearContexts: () => {},
     context: () => undefined,
     tableController: () => undefined,
-    rowProperties: (p: Page, db: Data) => pending(() => {
+    rowProperties: (p: Page, db: { id: string }) => pending(() => {
       const row = S.doc?.pages[p.id]
       const source = S.doc?.dbs[db.id]
       if (row && source) return S.rowProperties(row, source)

@@ -520,7 +520,9 @@ def run_stage1(
         ]
         _, sb1 = owner.team("sidebar-save", expected=200, version=0, tabs=tabs)
         assert sb1["version"] == 1
-        owner.team("sidebar-save", expected=409, version=0, tabs=tabs)
+        _, clash = owner.team("sidebar-save", expected=409, version=0, tabs=tabs)
+        assert clash["sidebar"] == sb1 and "doc" not in clash
+        assert isinstance(clash["access"], int)
 
         # Account portrait recipe save (with optimistic lock on previous) & readback via me()
         recipe = "a1:012301230120"

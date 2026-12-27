@@ -199,11 +199,14 @@ pub fn sidebar(s: &Scope, m: &J) -> Result<J> {
     }
     let mut p = prefs(s.db, &s.u.id)?;
     let v = p["sidebar"]["version"].n();
-    ensure(
-        m["version"] == v,
-        409,
-        "侧边栏已在其他窗口更新，请刷新后重试",
-    )?;
+    if m["version"] != v {
+        // Match full sync's projection without sending a notebook to recover
+        // this user's sidebar. Revoked pins must stay hidden on a conflict.
+        let mut conflict = err(409, "侧边栏已在其他窗口更新，请核对后重试");
+        conflict.1["sidebar"] = crate::projection::visible_layout(s, p["sidebar"].take())?;
+        conflict.1["access"] = json!(s.cat.epoch);
+        return Err(conflict);
+    }
     p["sidebar"] = json!({"version":v+1,"tabs":clean});
     set_prefs(s.db, &s.u.id, &p)?;
     Ok(p["sidebar"].take())

@@ -1,23 +1,37 @@
-import {S,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
+import {S,hasPageAccess,viewOwner,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {recentTracker,moveRecent} from './recents.js'
-import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,display,dayKey,pageSearchText} from './model.js'
-import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tag,tip,toggle,field,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,focusSoon,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
+import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,dayKey,pageSearchText} from './model.js'
+import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 
 import {setupSideMotion,slideSidebar,pulse,flashCopied,positions,reorder,motionPreference,reveal,animateUI} from './motion.js'
+import type {Database,NotebookDoc,Page,View} from './types.js'
+
+type MenuAnchor=Element|MouseEvent|Pick<DOMRect,'top'|'left'|'right'|'bottom'|'height'|'width'>
+type SearchOptions={
+  title?:string,library?:boolean,kind?:string,root?:boolean,
+  pick?:(page:Page|null)=>void,allow?:(page:Page)=>boolean
+}
+type SearchEntry={p:Page,score:number,at:number,index:number}
 const small=()=>matchMedia('(max-width:760px)').matches
-const recent=()=>pref.recent.map(id=>S.doc.pages[id]).filter(p=>p&&!p.template&&!trashed(S.doc,p))
+function recent():Page[]{
+  const doc=S.doc
+  if(!doc)return []
+  const ids:string[]=pref.recent
+  return ids.map(id=>doc.pages[id]).filter(p=>p&&!p.template&&!trashed(doc,p))
+}
 export const recordVisit=recentTracker(pref,
-  id=>S.pageId===id&&!trashed(S.doc,page())&&!page().template,
-  (id,delayed)=>{
+  (id:string)=>{const cur=page();return S.pageId===id&&!!cur&&!trashed(S.doc,cur)&&!cur.template},
+  (id:string,delayed:boolean)=>{
     preferences()
     if(delayed)moveRecent($('#sidebar .recent-pages'),id)
   })
-const fav=p=>S.doc.favorites.includes(p?.id)
-function favorite(p){
+const fav=(p:Page)=>S.doc?.favorites.includes(p.id)
+function favorite(p:Page){
   const adding=!fav(p)
   change(title(p),()=>{
+    if(!S.doc)return
     if(!adding)S.doc.favorites=S.doc.favorites.filter(x=>x!==p.id)
     else S.doc.favorites.push(p.id)
   },'nav',null)
@@ -30,10 +44,11 @@ function favorite(p){
     animateUI(svg,[{transform:'scale(.84)'},{transform:'scale(1)'}],180)
   }
 }
-function newNote(parent=null,database=false,kind='',initialTitle=''){
-  if(S.team&&!S.team.canNew(parent))return
-  const p=newPage(initialTitle,parent?.id||null)
+function newNote(parent:Page|null=null,database=false,kind='',initialTitle=''){
+  if(!S.doc||S.team&&!S.team.canNew(parent))return
+  const p:Page=newPage(initialTitle,parent?.id||null)
   change(L('新建页面','New page'),()=>{
+    if(!S.doc)return
     S.doc.pages[p.id]=p
     if(parent){
       parent.blocks.push(block('page','',{page:p.id}))
@@ -59,97 +74,106 @@ function newNote(parent=null,database=false,kind='',initialTitle=''){
 // A database is still owned by its host after the source block is removed.
 // Show only referrers already visible to this account. The server rechecks
 // other accounts' references before it accepts a cascade or permanent purge.
-function protectTables(host,table=null){
+function protectTables(host:Page|null,table:Database|null=null){
+  const doc=S.doc
+  if(!doc||!host&&!table)return true
   const ids=new Set<string>()
-  const kept=referencedTables(S.doc,host,table,ids)
+  const kept=referencedTables(doc,host,table,ids)
   if(!kept.length)return false
   const names=kept.map(d=>d.title||L('未命名数据库','Untitled database')).join('、')
-  const links=[...ids].map(id=>S.doc.pages[id]).filter(p=>!trashed(S.doc,p)&&!p.template)
+  const links=[...ids].map(id=>doc.pages[id]).filter(p=>!trashed(doc,p)&&!p.template)
   const caption=L('数据库仍被引用','Database still in use')
   modal([modalHead(caption),div('modal-body',div('stack',
     note(L('「'+names+'」仍在使用。请先移除关联视图、链接或收藏，再删除。',names+' is still in use. Remove any linked views, links or favorites first.')),
     links.map(p=>item('page',title(p),()=>{
       closeModal()
-      const target=S.doc.pages[p.id]
-      if(!trashed(S.doc,target))S.navigate(target)
+      const target=S.doc?.pages[p.id]
+      if(target&&!trashed(S.doc,target))S.navigate(target)
     })))),
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'))],{width:420,title:caption})
   return true
 }
-function canTrashPage(p){
-  return !!p&&!p.locked&&(canManagePage(p)||!S.team.public&&(p.db||S.team.info.records?.[p.id])&&S.team.canEdit(p))
+function canTrashPage(p:Page){
+  return !!p&&!p.locked&&(canManagePage(p)||!!S.team&&!S.team.public&&(p.db||S.team.info.records?.[p.id])&&S.team.canEdit(p))
 }
-export function trash(p){
-  if(!canTrashPage(p)||S.doc.pages[p.id]!==p||protectTables(p))return
-  const parent=S.doc.pages[p.parent]
-  change(L('移到回收站','Move to trash'),()=>{trashPage(S.doc,p)},false,p)
-  if(S.peekId&&trashed(S.doc,S.doc.pages[S.peekId]))S.peekId=null
+export function trash(p:Page){
+  if(!canTrashPage(p)||S.doc?.pages[p.id]!==p||protectTables(p))return
+  const parent=p.parent?S.doc.pages[p.parent]:undefined
+  const canRestore=canManagePage(p)
+  change(L('移到回收站','Move to trash'),()=>{if(S.doc)trashPage(S.doc,p)},false,p)
+  if(S.doc?.pages[p.id]!==p||!p.trash)return
+  if(S.peekId&&trashed(S.doc,S.doc.pages[S.peekId]))setPeek(null)
   if(trashed(S.doc,page()))S.navigate(!trashed(S.doc,parent)?parent:pages(S.doc,false)[0],{replace:true})
   else S.render()
-  toast(L('已移到回收站','Moved to trash'),L('撤销','Undo'),()=>undo())
+  const message=L('已移到回收站','Moved to trash')
+  if(canRestore)toast(message,L('撤销','Undo'),()=>undo())
+  else toast(message)
 }
-function duplicate(p){
+function duplicate(p:Page){
+  if(!S.doc)return
   const rawParent=p.parent&&!p.db?S.doc.pages[p.parent]:null
   const canPlaceInParent=!!rawParent&&!rawParent.locked&&!rawParent.database&&(!S.team||S.team.canEdit(rawParent))
   const targetParent=canPlaceInParent?rawParent:null
   if(S.team&&!S.team.canNew(targetParent))return
-  let copy
+  let copy:Page|undefined
   change(L('创建副本','Duplicate'),()=>{
-    copy=copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false,...(targetParent?{}:{parent:null})})
+    if(!S.doc)return
+    const next:Page=copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false,...(targetParent?{}:{parent:null})})
+    copy=next
     if(targetParent){
       const blocks=targetParent.blocks
       const idx=blocks.findIndex(b=>b.page===p.id)
-      blocks.splice(idx<0?blocks.length:idx+1,0,block('page','',{page:copy.id}))
+      blocks.splice(idx<0?blocks.length:idx+1,0,block('page','',{page:next.id}))
     }
   },false,null)
   if(copy)S.navigate(copy)
 }
-function movablePage(p){
-  if(!p||p.db||p.trash||p.locked||S.doc.pages[p.id]!==p)return false
+function movablePage(p:Page){
+  if(!p||p.db||p.trash||p.locked||S.doc?.pages[p.id]!==p)return false
   const old=p.parent?S.doc.pages[p.parent]:null
   return !old?.locked&&(!S.team||(!S.team.public&&S.team.canEdit(p)&&(!old||S.team.canEdit(old))))
 }
-export function pageDropMode(r,y,canNest){
+export function pageDropMode(r:Pick<DOMRect,'top'|'bottom'|'height'>,y:number,canNest:boolean){
   if(!canNest)return y-r.top<r.height/2?'before':'after'
   return y-r.top<7?'before':r.bottom-y<7?'after':'over'
 }
-export function canPlacePage(p,dest){
+export function canPlacePage(p:Page,dest:Page|null){
   if(!movablePage(p))return false
   if(S.team&&(p.parent||null)!==(dest?.id||null)&&S.team.role(p)<5)return false
   if(!dest)return !S.team||S.team.info.canCreate
-  return dest===S.doc.pages[dest.id]&&!dest.locked&&!dest.database&&!trashed(S.doc,dest)
+  return dest===S.doc?.pages[dest.id]&&!dest.locked&&!dest.database&&!trashed(S.doc,dest)
     &&(!S.team||S.team.canEdit(dest))&&!ancestors(S.doc,dest.id).some(a=>a.id===p.id)
 }
-function chooseParent(p){
+function chooseParent(p:Page){
   if(!movablePage(p))return
-  S.pickPage(L('移动到','Move to'),dest=>{
+  S.pickPage?.(L('移动到','Move to'),(dest:Page|null)=>{
     if(!canPlacePage(p,dest))return
-    change(L('移动页面','Move page'),()=>{movePage(S.doc,p,dest?.id||null)},true,p)
-  },dest=>canPlacePage(p,dest),!S.team||S.team.info.canCreate)
+    change(L('移动页面','Move page'),()=>{if(S.doc)movePage(S.doc,p,dest?.id||null)},true,p)
+  },(dest:Page|null)=>canPlacePage(p,dest),!S.team||S.team.info.canCreate)
 }
-function rename(p,anchor?:any){
+function rename(p:Page,anchor?:MenuAnchor|null){
   const original=p.title||'',name=L('重命名','Rename')
-  function save(v){
+  function save(v:string){
     if(v.trim()===original)return
-    const current=S.doc.pages[p.id]
+    const current=S.doc?.pages[p.id]
     if(!current||trashed(S.doc,current)||current.locked||(S.team&&!S.team.canEdit(current)))return
     if((current.title||'')!==original)return toast(L('标题已更新，请重新命名','Title changed. Rename again.'))
     change(title(current),()=>{
       current.title=v.trim()
-      const db=current.database&&!S.team?.public&&S.doc.dbs[current.blocks[0]?.db]
+      const id=current.blocks[0]?.db,db=current.database&&!S.team?.public&&id&&S.doc?.dbs[id]
       if(db)db.title=current.title
     },true,current)
   }
   if(!anchor)return promptText(name,original,save)
-  const field=input(original,name,null,{autocomplete:'off',onkeydown:e=>{
+  const field=input(original,name,null,{autocomplete:'off',onkeydown:(e:KeyboardEvent)=>{
     if(e.key==='Enter'){stop(e);dismiss('save')}
   }})
   pop(anchor,[pageIcon(p,18),field,ib('check',L('完成','Done'),()=>dismiss('save'))],{
     cls:'side-rename',width:320,focus:field,select:true,arrows:false,
-    close:reason=>{if(reason==='save'||reason==='outside')save(field.value)}
+    close:(reason:string)=>{if(reason==='save'||reason==='outside')save(field.value)}
   })
 }
-function editedTime(stamp){
+function editedTime(stamp:number){
   if(!stamp)return ''
   const minutes=Math.max(0,Math.floor((Date.now()-stamp)/60000))
   const relative=new Intl.RelativeTimeFormat(L('zh-CN','en-US'),{numeric:'auto'})
@@ -159,19 +183,19 @@ function editedTime(stamp){
   if(minutes<10080)return relative.format(-Math.floor(minutes/1440),'day')
   return prettyTime(stamp)
 }
-function pageMenuMeta(p){
+function pageMenuMeta(p:Page){
   let count=0
   for(const b of p.blocks)for(const text of [plain(b.html||''),b.caption||'',...(b.cells||[]).flat().map(plain)])
     count+=Array.from(text.replace(/\s/g,'')).length
   const last=div('page-menu-date',prettyTime(p.updated,true))
   const footer=div('page-menu-meta',span('meta',L('上次编辑日期','Last edited')),
     last,span('meta',L('正文 ','Content: ')+count+L(' 字',' characters')))
-  if(S.team?.lastEdit)void S.team.lastEdit(p).then(edit=>{
+  if(S.team?.lastEdit)void S.team.lastEdit(p).then((edit:{name?:string,stamp?:number}|null|undefined)=>{
     if(edit?.name&&last.closest('#pop'))last.textContent=edit.name+' · '+prettyTime(edit.stamp||p.updated,true)
   })
   return footer
 }
-function pageMenu(p,target,short=false){
+function pageMenu(p:Page,target:MenuAnchor,short=false){
   const footer=pageMenuMeta(p)
   if(S.team?.restrictedMenu(p,target,footer))return
   const r=pos(target)
@@ -182,36 +206,40 @@ function pageMenu(p,target,short=false){
   }))
   fontRow.dataset.search=L('字体','Font')
   const locked=!!p.locked
-  const actions=nodes=>nodes.flat(Infinity).filter(n=>n instanceof HTMLElement&&!n.matches('.line'))
-  const renameItems=locked?[]:[item('pen',L('重命名','Rename'),()=>rename(p,short?(target.closest?.('.side-page')||target.target?.closest?.('.side-page')||r):null)),item('smile',L('更换图标','Change icon'),()=>S.emoji(p,r))]
-  const appearance=actions([!short&&!p.database&&!locked?[fontRow,toggle(L('小号文本','Small text'),p.small,v=>change(title(p),()=>p.small=v,true,p),'paragraph'),
-      toggle(L('全宽','Full width'),p.full,v=>change(title(p),()=>p.full=v,true,p),'maximize')]:null,!short?renameItems:null])
+  const actions=(nodes:unknown[])=>nodes.flat(Infinity).filter((n):n is HTMLElement=>n instanceof HTMLElement&&!n.matches('.line'))
+  const rowAnchor=()=>{
+    const opener=target instanceof MouseEvent?target.target:target
+    return opener instanceof Element?opener.closest('.side-page')||r:r
+  }
+  const renameItems=locked?[]:[item('pen',L('重命名','Rename'),()=>rename(p,short?rowAnchor():null)),item('smile',L('更换图标','Change icon'),()=>S.emoji(p,r))]
+  const appearance=actions([!short&&!p.database&&!locked?[fontRow,toggle(L('小号文本','Small text'),p.small,(v:boolean)=>change(title(p),()=>p.small=v,true,p),'paragraph'),
+      toggle(L('全宽','Full width'),p.full,(v:boolean)=>change(title(p),()=>p.full=v,true,p),'maximize')]:null,!short?renameItems:null])
   const ai=short?[]:actions([S.team?.ai.pageItems(p)])
   const collaboration=actions([S.team?.pageItems(p,true)])
   const common=actions([
     item('link',L('复制链接','Copy link'),()=>copyText(pageURL(p)),'⌘ ⇧ L'),
-    !short?item('code',L('复制页面内容','Copy page content'),()=>S.copyMarkdown(p),'Markdown'):null,
+    !short?item('code',L('复制页面内容','Copy page content'),()=>S.copyMarkdown?.(p),'Markdown'):null,
     short?renameItems:null,
     item('duplicate',L('创建副本','Duplicate'),()=>duplicate(p)),
     movablePage(p)&&(!S.team||S.team.role(p)>=5)?item('corner',L('移动到','Move to'),()=>chooseParent(p)):null,
-    canManagePage(p)?item('history',L('版本历史','Version history'),()=>{if(S.doc.pages[p.id]===p&&canManagePage(p))return S.team?S.team.history(p):pageHistory(p)}):null
+    canManagePage(p)?item('history',L('版本历史','Version history'),()=>{if(S.doc?.pages[p.id]===p&&canManagePage(p))return S.team?S.team.history(p):pageHistory(p)}):null
   ])
   const management=actions([
-    !short?item('upload',L('导入','Import'),()=>S.importFiles(p)):null,
+    !short?item('upload',L('导入','Import'),()=>S.importFiles?.(p)):null,
     item('download',L('导出页面','Export page'),()=>S.export(p)),
-    canManagePage(p)?toggle(L('锁定页面','Lock page'),locked,v=>{
+    canManagePage(p)?toggle(L('锁定页面','Lock page'),locked,(v:boolean)=>{
       dismiss()
-      if(S.doc.pages[p.id]===p&&canManagePage(p))change(title(p),()=>p.locked=v,true,p)
+      if(S.doc?.pages[p.id]===p&&canManagePage(p))change(title(p),()=>p.locked=v,true,p)
     },'lock'):null,
     canTrashPage(p)?item('trash',L('移到回收站','Move to trash'),()=>trash(p),null,'danger'):null
   ])
-  const allowUndo=redo=>!locked&&(!S.team||S.team.canEdit(p))||S.team?.canReplayRecords(p,redo)
+  const allowUndo=(redo:boolean)=>!locked&&(!S.team||S.team.canEdit(p))||S.team?.canReplayRecords(p,redo)
   const other=actions([
     !short?item('monitor',L('打印或另存为 PDF','Print or save as PDF'),()=>window.print()):null,
     item('star',fav(p)?L('取消收藏','Remove from favorites'):L('添加到收藏','Add to favorites'),()=>favorite(p)),
-    !p.db&&S.doc.home!==p.id?item('home',L('设为主页','Set as home'),()=>change(title(p),()=>S.doc.home=p.id,'nav',null)):null,
-    !short&&S.store.private?item('id',L('复制页面 ID','Copy page ID'),()=>copyText(p.id)):null,
-    !short&&matchMedia('(max-width:680px)').matches?S.mobilePageActions(p,r):null,
+    !p.db&&S.doc?.home!==p.id?item('home',L('设为主页','Set as home'),()=>change(title(p),()=>{if(S.doc)S.doc.home=p.id},'nav',null)):null,
+    !short&&S.store?.private?item('id',L('复制页面 ID','Copy page ID'),()=>copyText(p.id)):null,
+    !short&&matchMedia('(max-width:680px)').matches?S.mobilePageActions?.(p,r):null,
     !short?[item('undo',L('撤销','Undo'),()=>undo(false),'⌘ Z',allowUndo(false)&&canUndo()?'':'unavailable'),item('redo',L('重做','Redo'),()=>undo(true),'⌘ ⇧ Z',allowUndo(true)&&canRedo()?'':'unavailable')]:null
   ])
   const body=div('page-menu-actions')
@@ -219,7 +247,7 @@ function pageMenu(p,target,short=false){
   const searchBox=input('',L('搜索操作…','Search actions…'),draw,{autocomplete:'off'})
   const viewHeight=window.visualViewport?.height||innerHeight
   const compact=viewHeight<600,veryCompact=viewHeight<550
-  let menu
+  let menu:{reposition?:()=>void}|undefined
   function draw(){
     closeFlyout(false,true)
     body.replaceChildren()
@@ -238,7 +266,7 @@ function pageMenu(p,target,short=false){
         !veryCompact?[line(),management]:null,
         line(),submenu('more',L('更多','More'),()=>veryCompact?[collaboration.length?[collaboration,line()]:null,management,line(),other]:other))
     }
-    menu?.reposition()
+    menu?.reposition?.()
   }
   draw()
   menu=pop(r,[!short?div('page-menu-search',icon('search',15),searchBox):null,body,line(),footer],
@@ -255,37 +283,38 @@ async function signOut(){
     location.replace('/')
   }catch(error){fail(error)}
 }
-function workspaceMenu(target){
+function workspaceMenu(target:MenuAnchor){
   if(S.team&&!S.team.public&&S.team.workspaceMenu)return S.team.workspaceMenu(target)
+  if(!S.store||!S.doc)return
   const r=pos(target)
   pop(r,[
     S.team?.accountItems(),label(workspaceName(S.doc)),div('workspace-info',icon(S.store.private?'server':'monitor',20),
       div('stack',span('',S.store.private?L('私有工作区','Private workspace'):L('浏览器工作区','Browser workspace')),
         span('note',S.store.config.authenticated?L('通过 HTTPS 保存到服务器','Saved via HTTPS'):S.store.private?L('通过 SSH 保存到服务器','Saved on the server via SSH'):L('仅保存在此浏览器。清除网站数据前请先导出。','Stored here only. Back up before clearing site data.')))),
     S.store.config.authenticated?item('lock',L('退出登录','Sign out'),signOut):null,
-    S.team&&!S.team.admin?null:item('pen',L('工作区名称','Workspace name'),()=>promptText(L('工作区名称','Workspace name'),workspaceName(S.doc),v=>{if(v.trim())change(v,()=>S.doc.name=v.trim(),'nav',null)})),
+    S.team&&!S.team.admin?null:item('pen',L('工作区名称','Workspace name'),()=>promptText(L('工作区名称','Workspace name'),workspaceName(S.doc),(v:string)=>{if(v.trim())change(v,()=>{if(S.doc)S.doc.name=v.trim()},'nav',null)})),
     line(),label(L('外观','Appearance')),div('choices',...[
       ['sun','light',L('浅色','Light')],['moon','dark',L('深色','Dark')],['monitor','system',L('系统','System')]
     ].map(([ic,mode,txt])=>btn(ic,txt,()=>{pref.theme=mode;preferences();workspaceMenu(r)},'btn '+(pref.theme===mode?'active':'')))),
-    toggle(L('减少动态效果','Reduce motion'),!!pref.reduceMotion,on=>{pref.reduceMotion=on;preferences();motionPreference(on)}),
+    toggle(L('减少动态效果','Reduce motion'),!!pref.reduceMotion,(on:boolean)=>{pref.reduceMotion=on;preferences();motionPreference(on)}),
     item('language',L('界面语言','Language'),()=>{pref.lang=pref.lang==='zh'?'en':'zh';preferences();S.render()},L('English','简体中文')),
     line(),item('book',L('模板中心','Templates'),()=>S.templates?.()),
-    item('upload',L('导入文件或备份','Import files or backup'),()=>S.importFiles(page())),
-    item('archive',L('导出 Markdown 和附件','Export Markdown & media'),()=>S.exportReadable()),
+    item('upload',L('导入文件或备份','Import files or backup'),()=>S.importFiles?.(page())),
+    item('archive',L('导出 Markdown 和附件','Export Markdown & media'),()=>S.exportReadable?.()),
     item('download',L('导出完整备份','Back up workspace'),()=>exportAll().catch(fail)),
-    item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools(editing())),
+    item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools?.(editing())),
     canManagePage(editing())?item('history',L('工作区历史版本','Version history'),showHistory):null,item('trash',L('回收站','Trash'),()=>trashView())
   ],{width:281,above:true,sheet:true})
 }
-function sidebarMore(target){
+function sidebarMore(target:MenuAnchor){
   const canCreate=!S.team||!!S.team.info?.canCreate
   pop(target,[
     item('library',L('页面库','Library'),()=>search('',{library:true})),
     item('book',L('模板中心','Templates'),()=>S.templates?.()),
     canCreate?item('table',L('新建数据库','New database'),()=>newNote(null,true)):null,
-    canCreate?item('upload',L('导入','Import'),()=>S.importFiles(page())):null,
+    canCreate?item('upload',L('导入','Import'),()=>S.importFiles?.(page())):null,
     item('download',L('导出完整备份','Back up workspace'),()=>exportAll().catch(fail)),
-    item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools(editing())),
+    item('code',L('AI 工具与 Markdown','AI tools & Markdown'),()=>S.aiTools?.(editing())),
     canManagePage(editing())?item('history',L('历史版本','Version history'),showHistory):null,
     canCreate?item('trash',L('回收站','Trash'),()=>trashView()):null
   ],{above:true})
@@ -308,46 +337,49 @@ function trashView(initialQuery = '', initialKind = 'all'){
   const foot=div('modal-foot trash-foot')
   let kind=initialKind
   const searchBox=input(initialQuery,L('搜索回收站中的页面或数据库…','Search pages or databases in trash…'),render)
-  const canRestore=p=>!!p&&S.doc.pages[p.id]===p&&!p.locked&&(!S.team||S.team.canEdit(p)&&
-    ancestors(S.doc,p.id).every(a=>!a.trash||S.team.canEdit(a)))
-  const canRestoreDb=db=>S.doc.dbs[db.id]===db&&!!db.trash&&!!db.removed&&canRestore(S.doc.pages[db.page])&&
+  const canRestore=(p:Page)=>!!p&&S.doc?.pages[p.id]===p&&!p.locked&&(!S.team||S.team.canEdit(p)&&
+    ancestors(S.doc,p.id).every(a=>!a.trash||S.team?.canEdit(a)))
+  const canRestoreDb=(db:Database)=>S.doc?.dbs[db.id]===db&&!!db.trash&&!!db.removed&&canRestore(S.doc.pages[db.page])&&
     (!S.team||S.team.info.dbRoles?.[db.id]>=(db.locked?5:4))
-  function blockedHint(parent){
+  function blockedHint(parent:Database|null|undefined){
     if(!parent)return null
     const name=parent.title||L('未命名数据库','Untitled database')
     return div('trash-meta',L('请先恢复上层数据库「'+name+'」','Restore the parent database “'+name+'” first'))
   }
-  const canPurgePage=p=>!S.team||!p||!!S.team.info?.owners?.[p.id]
-  const canPurgeDb=db=>!S.team||S.team.info?.dbRoles?.[db.id]===5
-  function originOf(p){
-    if(p.db&&S.doc.dbs[p.db])return L('数据库：','Database: ')+(S.doc.dbs[p.db].title||L('未命名数据库','Untitled database'))
-    if(p.parent&&S.doc.pages[p.parent])return L('原位置：','From: ')+title(S.doc.pages[p.parent])
+  const canPurgePage=(p:Page)=>!S.team||!p||!!S.team.info?.owners?.[p.id]
+  const canPurgeDb=(db:Database)=>!S.team||S.team.info?.dbRoles?.[db.id]===5
+  function originOf(p:Page){
+    if(p.db&&S.doc?.dbs[p.db])return L('数据库：','Database: ')+(S.doc?.dbs[p.db].title||L('未命名数据库','Untitled database'))
+    if(p.parent&&S.doc?.pages[p.parent])return L('原位置：','From: ')+title(S.doc?.pages[p.parent])
     return L('工作区顶层','Workspace root')
   }
-  function dbOriginOf(db){
-    const host=S.doc.pages[db.page]
+  function dbOriginOf(db:Database){
+    const host=S.doc?.pages[db.page]
     return host?L('所在页面：','In page: ')+title(host):L('独立数据库','Database')
   }
   function render(){
+    const doc=S.doc
+    if(!doc)return
     const term=searchBox.value.trim().toLowerCase()
-    const allDbs=Object.values(S.doc.dbs).filter(db=>db.trash&&db.removed).sort((a,b)=>b.trash-a.trash)
-    const allPages=Object.values(S.doc.pages).filter(p=>p.trash&&!S.doc.dbs[p.db]?.trash).sort((a,b)=>b.trash-a.trash)
+    const allDbs=Object.values(doc.dbs).filter((db):db is Database & {trash:number}=>!!db.trash&&!!db.removed).sort((a,b)=>b.trash-a.trash)
+    const allPages=Object.values(doc.pages).filter((p):p is Page & {trash:number}=>!!p.trash&&!(p.db&&doc.dbs[p.db]?.trash)).sort((a,b)=>b.trash-a.trash)
     const totalAll=allDbs.length+allPages.length
     const dbs=allDbs.filter(db=>(db.title||L('数据库','Database')).toLowerCase().includes(term)||dbOriginOf(db).toLowerCase().includes(term))
     const found=allPages.filter(p=>title(p).toLowerCase().includes(term)||originOf(p).toLowerCase().includes(term))
     const showDbs=kind==='pages'?[]:dbs
     const showPages=kind==='dbs'?[]:found
 
-    filters.replaceChildren(...[
+    const filterTabs:readonly [string,string,number][]=[
       ['all',L('全部','All'),allDbs.length+allPages.length],
       ['pages',L('页面','Pages'),allPages.length],
       ['dbs',L('数据库','Databases'),allDbs.length],
-    ].map(([id,txt,n])=>btn(null,txt+' ('+n+')',()=>{kind=id;render()},'btn small trash-chip'+(kind===id?' active':''))))
+    ]
+    filters.replaceChildren(...filterTabs.map(([id,txt,n])=>btn(null,txt+' ('+n+')',()=>{kind=id;render()},'btn small trash-chip'+(kind===id?' active':''))))
 
     const rows=[]
     for(const db of showDbs){
-      const host=S.doc.pages[db.page]
-      const parentTable=blockingDatabase(S.doc,host)
+      const host=doc.pages[db.page]
+      const parentTable=blockingDatabase(doc,host)
       const restorable=!parentTable&&canRestoreDb(db)
       const purgeable=canPurgeDb(db)
       rows.push(div('trash-row',icon('table',18),
@@ -356,19 +388,19 @@ function trashView(initialQuery = '', initialKind = 'all'){
           div('trash-meta',span('',dbOriginOf(db)),span('','·'),span('',prettyTime(db.trash,true))),
           blockedHint(parentTable)),
         restorable?ib('undo',L('恢复数据库','Restore database'),()=>{
-          if(!canRestoreDb(db)||blockingDatabase(S.doc,S.doc.pages[db.page]))return render()
-          change(L('恢复数据库','Restore database'),()=>restoreDatabase(S.doc,db),true,S.doc.pages[db.page])
+          if(!S.doc||!canRestoreDb(db)||blockingDatabase(S.doc,S.doc.pages[db.page]))return render()
+          change(L('恢复数据库','Restore database'),()=>S.doc&&restoreDatabase(S.doc,db),true,S.doc.pages[db.page])
           render()
         }):null,
         purgeable?ib('trash',L('永久删除数据库','Delete database permanently'),()=>confirmAction(
           L('永久删除数据库？','Permanently delete database?'),
           (db.title||L('未命名数据库','Untitled database'))+L(' 及其全部记录将被彻底移除，无法恢复。',' and all its records will be removed permanently.'),
-          ()=>{if(S.doc.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))return
-            change(L('永久删除数据库','Delete database permanently'),()=>purgeDatabase(S.doc,db),true,null);trashView(searchBox.value,kind)},
+          ()=>{if(S.doc?.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))return
+            change(L('永久删除数据库','Delete database permanently'),()=>S.doc&&purgeDatabase(S.doc,db),true,null);trashView(searchBox.value,kind)},
           L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
     }
     for(const p of showPages){
-      const parentTable=blockingDatabase(S.doc,p)
+      const parentTable=blockingDatabase(doc,p)
       const restorable=!parentTable&&canRestore(p)
       const purgeable=canPurgePage(p)
       rows.push(div('trash-row',pageIcon(p),
@@ -377,16 +409,16 @@ function trashView(initialQuery = '', initialKind = 'all'){
           div('trash-meta',span('',originOf(p)),span('','·'),span('',prettyTime(p.trash,true))),
           blockedHint(parentTable)),
         restorable?ib('undo',L('恢复','Restore'),()=>{
-          if(!canRestore(p)||!p.trash||blockingDatabase(S.doc,p))return render()
-          change(L('恢复页面','Restore page'),()=>restorePage(S.doc,p),true,null)
+          if(!S.doc||!canRestore(p)||!p.trash||blockingDatabase(S.doc,p))return render()
+          change(L('恢复页面','Restore page'),()=>S.doc&&restorePage(S.doc,p),true,null)
           render()
           if(!p.trash)toast(L('已恢复「'+title(p)+'」','Restored "'+title(p)+'"'),L('打开','Open'),()=>{closeModal();S.navigate(p)})
         }):null,
         purgeable?ib('trash',L('永久删除','Delete permanently'),()=>confirmAction(
           L('永久删除页面？','Permanently delete?'),
           title(p)+L(' 及其子页面将从工作区彻底移除。',' and its subpages will be removed permanently.'),
-          ()=>{if(S.doc.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p))return
-            change(L('永久删除','Delete permanently'),()=>purgePage(S.doc,p),true,null);trashView(searchBox.value,kind)},
+          ()=>{if(S.doc?.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p))return
+            change(L('永久删除','Delete permanently'),()=>S.doc&&purgePage(S.doc,p),true,null);trashView(searchBox.value,kind)},
           L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
     }
 
@@ -398,7 +430,7 @@ function trashView(initialQuery = '', initialKind = 'all'){
     // Restore containers first. A filtered list must never implicitly
     // untrash an outer database just to show one of its nested tables.
     const restorableDbs=showDbs.filter(canRestoreDb).sort((a,b)=>
-      ancestors(S.doc,a.page).length-ancestors(S.doc,b.page).length)
+      ancestors(doc,a.page).length-ancestors(doc,b.page).length)
     const restorablePages=showPages.filter(p=>canRestore(p))
     const purgeableDbs=allDbs.filter(db=>canPurgeDb(db))
     const purgeablePages=allPages.filter(p=>canPurgePage(p))
@@ -410,25 +442,28 @@ function trashView(initialQuery = '', initialKind = 'all'){
     const restoreBtn=btn('undo',L('全部恢复','Restore all'),()=>{
       let count=0
       change(L('批量恢复','Restore all'),()=>{
+        if(!S.doc)return
         for(const db of restorableDbs)if(canRestoreDb(db)&&restoreDatabase(S.doc,db))count++
         for(const p of restorablePages)if(p.trash&&canRestore(p)&&restorePage(S.doc,p))count++
       },true,null)
       if(count)toast(L('已恢复 ','Restored ')+count+L(' 项',' items'))
       render()
     },'btn border')
-    restoreBtn.disabled=!restorableDbs.some(db=>!blockingDatabase(S.doc,S.doc.pages[db.page]))&&
-      !restorablePages.some(p=>!blockingDatabase(S.doc,p))
+    restoreBtn.disabled=!restorableDbs.some(db=>!blockingDatabase(doc,doc.pages[db.page]))&&
+      !restorablePages.some(p=>!blockingDatabase(doc,p))
     const skippedOthers=totalAll-purgeCount
     const emptyBtn=btn('trash',L('清空回收站','Empty trash'),()=>confirmAction(
       L('清空回收站？','Empty trash?'),
       L('将永久删除回收站中属于你的 ','Permanently delete your ')+purgeCount+L(' 项内容（含子页面和数据库），此操作不可撤销。',' items (including subpages and databases). This cannot be undone.')+
       (skippedOthers>0?L('（另有 '+skippedOthers+' 项他人所有的共享内容将被保留）',' ('+skippedOthers+' shared items owned by others will be kept.)'):''),
       ()=>{
-        if(purgeableDbs.some(db=>S.doc.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))||
-          purgeablePages.some(p=>S.doc.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p)))return
+        const current=S.doc
+        if(!current)return
+        if(purgeableDbs.some(db=>current.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))||
+          purgeablePages.some(p=>current.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p)))return
         change(L('清空回收站','Empty trash'),()=>{
-          for(const db of purgeableDbs)purgeDatabase(S.doc,db)
-          for(const p of purgeablePages)if(S.doc.pages[p.id])purgePage(S.doc,p)
+          for(const db of purgeableDbs)purgeDatabase(current,db)
+          for(const p of purgeablePages)if(current.pages[p.id])purgePage(current,p)
         },true,null)
         toast(L('已清空回收站','Trash emptied'))
         trashView(searchBox.value,kind)
@@ -439,23 +474,23 @@ function trashView(initialQuery = '', initialKind = 'all'){
   render()
   modal([modalHead(L('回收站','Trash')),div('modal-body stack',div('trash-toolbar',searchBox,filters),list),foot],{width:620})
 }
-export function searchTerm(value){
+export function searchTerm(value:string){
   const term=value.trim()
   const quoted=term.match(/^(?:"(.+)"|“(.+)”)$/)
   return (quoted?(quoted[1]||quoted[2]).trim():term).toLowerCase()
 }
 // Title matches always rank ahead of body-only hits. Appending the second
 // group keeps any expanded batches, focused nodes and keyboard cursor intact.
-export function searchBatch(candidates,q,order,sort){
-  const matches=[],remaining=[]
+export function searchBatch(candidates:readonly Page[],q:string,order:ReadonlyMap<string,number>,sort:string){
+  const matches:SearchEntry[]=[],remaining:Page[]=[]
   const collator=sort==='title'?new Intl.Collator('zh'):null
-  function compare(a,b){
+  function compare(a:SearchEntry,b:SearchEntry){
     if(a.score!==b.score)return a.score-b.score
     if(collator)return collator.compare(title(a.p),title(b.p))
     if(sort==='recent'&&a.index!==b.index)return a.index-b.index
     return b.p.updated-a.p.updated
   }
-  const entry=(p,score,at=-1)=>({p,score,at,index:order.get(p.id)??9999})
+  const entry=(p:Page,score:number,at=-1)=>({p,score,at,index:order.get(p.id)??9999})
   let exact=false
   for(const p of candidates){
     const name=title(p).toLowerCase()
@@ -464,7 +499,7 @@ export function searchBatch(candidates,q,order,sort){
     matches.push(entry(p,q&&!name.startsWith(q)?1:0))
   }
   matches.sort(compare)
-  function appendBody(offset){
+  function appendBody(offset:(p:Page)=>number){
     const tail=[]
     for(const p of remaining){
       const at=offset(p)
@@ -475,16 +510,16 @@ export function searchBatch(candidates,q,order,sort){
   }
   return {matches,exact,appendBody}
 }
-function contents(p){
-  return pageSearchText(S.doc,p)
+function contents(p:Page){
+  return S.doc?pageSearchText(S.doc,p):''
 }
-function highlightText(source, q){
+function highlightText(source:string, q:string){
   if(!q)return source
   const text=String(source||'')
   const lower=text.toLowerCase(), term=q.toLowerCase()
   const idx=lower.indexOf(term)
   if(idx<0)return text
-  const parts: any[]=[]
+  const parts: (string|HTMLElement)[]=[]
   let pos=0, found=idx
   while(found>=0&&parts.length<12){
     if(found>pos)parts.push(text.slice(pos,found))
@@ -495,50 +530,51 @@ function highlightText(source, q){
   if(pos<text.length)parts.push(text.slice(pos))
   return parts
 }
-export function hasPageAccess(p: any){
-  if(!S.team)return true
-  if(S.team.info.roles[p.id]!=null)return S.team.role(p)>0
-  // A new record may open before its first acknowledgement supplies a role.
-  if(!S.base?.pages||Object.hasOwn(S.base.pages,p.id))return false
-  return !S.team.public||!!(p.db&&S.team.info.dbRoles[p.db]>=3)
-}
-export function search(initial='',opts: any = {}){
+export {hasPageAccess}
+export function search(initial='',opts:SearchOptions = {}){
+  const belongs=viewOwner(),index=S.team?.searchIndex
   const headline=opts.title|| (opts.library?L('页面库','Library'):L('搜索','Search'))
-  const allowed=()=>pages(S.doc).filter(p=>hasPageAccess(p)&&(opts.allow?opts.allow(p):true))
-  let all: any[]=allowed(), rev=S.rev, edit=S.editSerial, access=S.team?.access||0, sequence=0, waiting=false, openWhenReady=0, drawnKey=''
-  const box=input(initial,opts.title||L('搜索页面、内容或快捷操作…','Search pages, content or actions…'),draw,{class:'search-box',autocomplete:'off'})
+  const allowed=()=>S.doc?pages(S.doc).filter(p=>hasPageAccess(p)&&(opts.allow?opts.allow(p):true)):[]
+  let all:Page[]=allowed(), rev=S.rev, edit=S.editSerial, access=S.team?.access||0, sequence=0, waiting=false, openWhenReady=0, drawnKey=''
+  const box:HTMLInputElement=input(initial,opts.title||L('搜索页面、内容或快捷操作…','Search pages, content or actions…'),draw,{class:'search-box',autocomplete:'off'})
   const results=div('search-results')
   const askAI=S.team&&!S.team.public&&!opts.pick?
-    btn('bulb',L('用 AI 查询所选来源','Ask AI about selected sources'),()=>S.team.ai.chat(undefined,{prompt:box.value,search:true}),'item search-ai'):null
+    btn('bulb',L('用 AI 查询所选来源','Ask AI about selected sources'),()=>S.team?.ai.chat(undefined,{prompt:box.value,search:true}),'item search-ai'):null
   const sort=select([['recent',L('最近访问','Recently visited'),{icon:'history',menuOnly:true}],['edited',L('最后编辑','Last edited'),{icon:'clock',menuOnly:true}],['title',L('按名称','Name'),{icon:'type',menuOnly:true}]],opts.library?'edited':'recent',draw,'search-filter',{label:L('结果排序','Sort results')})
   const kind=select([['all',L('全部','All')],['notes',L('页面','Pages')],['db',L('含数据库','Databases')],['row',L('数据库条目','Database pages')],['fav',L('收藏','Favorites')]].filter(([id])=>id!=='fav'||!S.team?.public).map(([id,name],i)=>[id,name,{icon:['grid','page','table','list','star'][i],menuOnly:true}]),opts.kind||'all',draw,'search-filter',{label:L('内容类型','Content type')})
   const order=new Map(recent().map((p,i)=>[p.id,i]))
-  const textById=new Map()
+  const textById=new Map<string,string>()
   const canCreate=!S.team||!!S.team.info?.canCreate
   const quickActions=!opts.pick&&!opts.library?[
     canCreate?{ic:'edit',name:L('新建页面','New page'),hint:'⌘ N',keys:'新建 页面 new page create add',run:()=>newNote()}:null,
     canCreate?{ic:'table',name:L('新建数据库','New database'),hint:'',keys:'新建 数据库 表格 new database table',run:()=>newNote(null,true)}:null,
     !S.team?.public?{ic:'book',name:L('打开模板中心','Open templates'),hint:'',keys:'模板 中心 templates gallery',run:()=>S.templates?.()}:null,
-    S.team&&!S.team.public?{ic:'settings',name:L('打开设置','Open settings'),hint:'⌘ ,',keys:'设置 偏好 账号 成员 settings preferences',run:()=>S.team.settings()}:null,
-    S.team&&!S.team.public?{ic:'inbox',name:L('打开收件箱','Open inbox'),hint:'',keys:'收件箱 通知 inbox notifications',run:()=>S.team.openInbox?.()}:null,
-    S.team&&!S.team.public&&canCreate?{ic:'plus',name:L('新建工作空间','New workspace'),hint:'',keys:'新建 工作空间 workspace create',run:()=>S.team.createWorkspace?.()}:null,
-    S.team&&!S.team.public?{ic:'panel',name:L('自定义侧边栏','Customize sidebar'),hint:'',keys:'自定义 侧边栏 sidebar customize',run:()=>S.team.customizeSidebar?.()}:null,
+    S.team&&!S.team.public?{ic:'settings',name:L('打开设置','Open settings'),hint:'⌘ ,',keys:'设置 偏好 账号 成员 settings preferences',run:()=>S.team?.settings()}:null,
+    S.team&&!S.team.public?{ic:'inbox',name:L('打开收件箱','Open inbox'),hint:'',keys:'收件箱 通知 inbox notifications',run:()=>S.team?.openInbox?.()}:null,
+    S.team&&!S.team.public&&canCreate?{ic:'plus',name:L('新建工作空间','New workspace'),hint:'',keys:'新建 工作空间 workspace create',run:()=>S.team?.createWorkspace?.()}:null,
+    S.team&&!S.team.public?{ic:'panel',name:L('自定义侧边栏','Customize sidebar'),hint:'',keys:'自定义 侧边栏 sidebar customize',run:()=>S.team?.customizeSidebar?.()}:null,
     {ic:pref.theme==='dark'?'sun':'moon',name:pref.theme==='dark'?L('切换到浅色外观','Switch to light mode'):L('切换到深色外观','Switch to dark mode'),hint:'',keys:'主题 外观 深色 浅色 暗黑 dark light theme appearance',run:()=>{pref.theme=pref.theme==='dark'?'light':'dark';preferences()}},
-    canCreate?{ic:'upload',name:L('导入文件','Import files'),hint:'',keys:'导入 import markdown csv zip ink',run:()=>S.importFiles(page())}:null,
-    page()?{ic:'download',name:L('导出当前页面','Export current page'),hint:'',keys:'导出 export markdown html pdf',run:()=>S.export(page())}:null,
+    canCreate?{ic:'upload',name:L('导入文件','Import files'),hint:'',keys:'导入 import markdown csv zip ink',run:()=>S.importFiles?.(page())}:null,
+    page()?{ic:'download',name:L('导出当前页面','Export current page'),hint:'',keys:'导出 export markdown html pdf',run:()=>{const cur=page();if(cur)S.export(cur)}}:null,
     canCreate?{ic:'trash',name:L('打开回收站','Open trash'),hint:'',keys:'回收站 删除 trash deleted restore',run:()=>trashView()}:null,
     {ic:'help',name:L('键盘快捷键','Keyboard shortcuts'),hint:'⌘ ⇧ /',keys:'快捷键 帮助 shortcuts help keyboard',run:()=>shortcutHelp()},
-  ].filter(Boolean):[]
+  ].filter(action=>action!==null):[]
+  const usable=()=>{
+    if(belongs())return true
+    if(box.isConnected&&box.closest('.modal')&&!box.closest('[inert]'))closeModal()
+    return false
+  }
   const stale=()=>rev!==S.rev||edit!==S.editSerial||access!==(S.team?.access||0)
-  function matchesKind(p: any, filter: string, favorites?: Set<string> | null){
+  function matchesKind(p:Page, filter: string, favorites?: Set<string> | null){
     if(filter==='all')return true
     if(filter==='row')return !!p.db
     if(filter==='notes')return !p.db
     if(filter==='db')return p.blocks.some(b=>b.type==='database')
-    return favorites?favorites.has(p.id):S.doc.favorites.includes(p.id)
+    return favorites?favorites.has(p.id):S.doc?.favorites.includes(p.id)
   }
-  function resolveHit(target: any){
-    const live=Object.hasOwn(S.doc.pages,target.id)?S.doc.pages[target.id]:null
+  function resolveHit(target:Page){
+    if(!usable())return null
+    const live=S.doc&&Object.hasOwn(S.doc.pages,target.id)?S.doc.pages[target.id]:null
     if(!live||!hasPageAccess(live)){
       toast(L('没有此页权限，或页面已被移除','Page is unavailable or access was revoked'))
       draw(undefined,undefined,true)
@@ -592,7 +628,8 @@ export function search(initial='',opts: any = {}){
       openWhenReady=sequence
     }
   })
-  function draw(_value?,event?,force=false){
+  function draw(_value?:string,event?:Event&{isComposing?:boolean},force=false){
+    if(!usable())return
     if(event?.isComposing||isComposingInput(box)){
       pauseForComposition()
       return
@@ -617,25 +654,26 @@ export function search(initial='',opts: any = {}){
     if(!q)S.team?.searchIndex?.cancel?.()
     const work=q&&S.team?.searchIndex?.find(q)
     const filter=kind.value
-    const favorites=filter==='fav'?new Set(S.doc.favorites):null
+    const favorites=filter==='fav'?new Set(S.doc?.favorites):null
     const candidates=filter==='all'?all:all.filter(p=>matchesKind(p,filter,favorites))
     const batch=searchBatch(candidates,q,order,sort.value)
     const {matches}=batch
     let count=0,limit=80
     const heading=label('')
-    const more=btn(null,L('显示更多','Show more'),()=>{
+    const more:HTMLButtonElement=btn(null,L('显示更多','Show more'),()=>{
       limit+=80
       appendRows()
       box.focus({preventScroll:true})
     },'btn subtle search-more')
     more.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')e.stopPropagation()}
     results.replaceChildren()
-    if(opts.root&&!q)results.append(item('home',workspaceName(S.doc),()=>{closeModal();opts.pick(null)}))
+    if(opts.root&&!q)results.append(item('home',workspaceName(S.doc),()=>{closeModal();opts.pick?.(null)}))
     results.append(more)
     function appendRows(){
       if(matches.length){
         if(!heading.parentNode)results.insertBefore(heading,more)
-        heading.textContent=q?L('页面','Pages')+' · '+matches.length:sort.options[sort.selectedIndex].text
+        const sortLabel=sort.selectedIndex!=null?sort.options?.[sort.selectedIndex]?.text||'':''
+        heading.textContent=q?L('页面','Pages')+' · '+matches.length:sortLabel
       }
       const fragment=document.createDocumentFragment()
       while(count<Math.min(limit,matches.length)){
@@ -646,12 +684,12 @@ export function search(initial='',opts: any = {}){
           detail=(at>20?'…':'')+s.slice(Math.max(0,at-20),at+80)
         }
         const trailParts=ancestors(S.doc,p.id).slice(0,-1).filter(hasPageAccess).map(title)
-        if(p.db&&S.doc.dbs[p.db])trailParts.push(S.doc.dbs[p.db].title||L('未命名数据库','Untitled database'))
+        if(p.db&&S.doc?.dbs[p.db])trailParts.push(S.doc.dbs[p.db].title||L('未命名数据库','Untitled database'))
         const trail=trailParts.join(' / ')
         const highlighted=detail?highlightText(detail,q):null
         const sub=detail?(trail?[trail,' · ',highlighted]:highlighted):(trail||workspaceName(S.doc))
         const row=item(pageIcon(p,20),div('grow',div('truncate result-name',highlightText(title(p),q)),div('truncate result-sub',sub)),
-          e=>{
+          (e:MouseEvent)=>{
             const live=resolveHit(p)
             if(!live)return
             if(!opts.pick&&(e.ctrlKey||e.metaKey)){
@@ -670,13 +708,14 @@ export function search(initial='',opts: any = {}){
     function activateFirst(){
       if(!askAI?.classList.contains('current')&&!$('.current',results))$('.item',results)?.classList.add('current')
     }
-    function finish(hits?:Map<string,number>){
+    function finish(hits?:Map<string,number>|null){
       const initial=!waiting||!count
       waiting=false
       batch.appendBody(p=>{
         if(hits)return hits.get(p.id)??-1
-        if(!textById.has(p.id))textById.set(p.id,contents(p))
-        return textById.get(p.id).toLowerCase().indexOf(q)
+        let text=textById.get(p.id)
+        if(text===undefined){text=contents(p);textById.set(p.id,text)}
+        return text.toLowerCase().indexOf(q)
       })
       results.setAttribute('aria-busy','false')
       appendRows()
@@ -702,14 +741,14 @@ export function search(initial='',opts: any = {}){
     const busy=div('menu-label search-busy',L('正在搜索正文…','Searching content…'))
     results.append(busy)
     void work.then(hits=>{
-      if(id!==sequence||!box.isConnected||S.team?.ended||searchTerm(box.value)!==q)return
+      if(id!==sequence||!box.isConnected||!usable()||searchTerm(box.value)!==q)return
       if(stale())return draw(undefined,undefined,true)
       busy.remove()
       finish(hits)
     })
   }
   draw()
-  modal([div('search-line',icon('search',22),box,ib('x',L('关闭','Close'),closeModal)),
+  const panel=modal([div('search-line',icon('search',22),box,ib('x',L('关闭','Close'),closeModal)),
     div('search-options',kind,sort,grow(),span('meta',headline)),
     askAI,results,
     div('search-footer',span('',L('↑↓ 选择　↵ 打开　Esc 关闭','↑↓ Select　↵ Open　Esc Close')),grow(),icon('page',15),workspaceName(S.doc))
@@ -717,11 +756,14 @@ export function search(initial='',opts: any = {}){
     sequence++
     waiting=false
     openWhenReady=0
-    S.team?.searchIndex?.cancel?.()
+    index?.cancel?.()
   }})
+  const guard=(event:Event)=>{if(!usable()){event.preventDefault();event.stopImmediatePropagation()}}
+  panel.addEventListener('keydown',guard,true)
+  panel.addEventListener('click',guard,true)
 }
 let toggledTree: {id: string, key:string, opened: boolean} | null = null
-let activeChildIndex: Map<string, any[]> | null = null
+let activeChildIndex: Map<string, Page[]> | null = null
 const SIDEBAR_FLIP_MAX=120
 const SIDEBAR_CHUNK=120
 // A single navigation context owns these counts. Keep a separate window for
@@ -732,10 +774,13 @@ const tabPositions=new Map<string,number>()
 
 // Side pages and view buttons share one row height (base.css). Flatten just
 // the open branches so a single parent with thousands of children is bounded too.
-type SideSlot = { page:any, depth:number, parent:string, view?:any }
+type SideSlot = { page:Page, depth:number, parent:string, view?:View }
+type SidebarRow=HTMLElement|[HTMLElement,SidebarRow[],HTMLElement[]]
+type RenderRow=(page:Page,one?:boolean)=>SidebarRow
+type AfterChunk=(host:HTMLElement)=>void
 type SideTarget = number|'last'|{page:string}
 const windowRows=new WeakMap<Element,(list:HTMLElement,target:SideTarget)=>HTMLElement|undefined>()
-let sidebarFrames: Array<(list:any)=>void> = []
+let sidebarFrames: Array<(list:HTMLElement)=>void> = []
 let releaseSidebar: (()=>void)|undefined
 let sidebarTargets: Array<(id:string,list:HTMLElement)=>void> = []
 export function sidebarShift(top:number,bottom:number,height:number){
@@ -749,11 +794,11 @@ export function revealSidebarPage(id:string,created=false){
   if(!list?.clientHeight)return
   const bounds=list.getBoundingClientRect()
   const rows=()=>$$('.side-page[data-page="'+CSS.escape(id)+'"]',list)
-  const distance=row=>{
+  const distance=(row:HTMLElement)=>{
     const r=row.getBoundingClientRect()
     return sidebarShift(r.top-bounds.top,r.bottom-bounds.top,list.clientHeight)
   }
-  const main=row=>!row.closest('[data-section="recent"],[data-section="favorite"]')
+  const main=(row:HTMLElement)=>!row.closest('[data-section="recent"],[data-section="favorite"]')
   let found=rows()
   if(!created&&found.some(row=>!distance(row)))return
   if(!found.some(main)){
@@ -766,14 +811,14 @@ export function revealSidebarPage(id:string,created=false){
   const row=found.find(main)||found[0]
   if(row)list.scrollTop+=distance(row)
 }
-function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
+function virtualSidebar(box:HTMLElement,items:readonly Page[],key:string,renderOne:RenderRow,afterChunk:AfterChunk|undefined,tree:boolean){
   const index=activeChildIndex
   if(!index||typeof ResizeObserver==='undefined'||key==='recent')return false
   const limit=SIDEBAR_CHUNK*4
   if(items.length<limit&&(!tree||!pref.open.length||!index.size&&!items.some(p=>p.database)))return false
   const slots: SideSlot[]=[]
   const open=new Set(pref.open)
-  function visit(p,depth=0,parent=''){
+  const visit=(p:Page,depth=0,parent='')=>{
     slots.push({page:p,depth,parent})
     if(!tree||depth>12||!open.has(p.id))return
     for(const child of index.get(p.id)||[])visit(child,depth+1,p.id)
@@ -787,7 +832,7 @@ function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
   host.style.position='relative'
   host.style.height=(height*slots.length)+'px'
   box.append(host)
-  function update(list){
+  function update(list:HTMLElement){
     if(!host.isConnected)return
     const dy=list.getBoundingClientRect().top-host.getBoundingClientRect().top
     const size=small()?38:31
@@ -810,13 +855,14 @@ function virtualSidebar(box,items,key,renderOne,afterChunk,tree){
     const previous=activeChildIndex
     activeChildIndex=index
     try{
-      let next=host.firstElementChild
+      let next:Element|null=host.firstElementChild
       for(let i=from;i<to;i++){
-        while(next&&Number((next as HTMLElement).dataset.sideIndex)<i)next=next.nextElementSibling
+        while(next instanceof HTMLElement&&Number(next.dataset.sideIndex)<i)next=next.nextElementSibling
         const current=rows.get(i)
         if(current){next=current.nextElementSibling;continue}
         const {page:p,depth,parent,view}=slots[i]
-        const row=view?sideView(p,view,depth):depth?sidePage(p,key,depth,true,parent,true):renderOne(p,true)
+        const rendered=view?sideView(p,view,depth):depth?sidePage(p,key,depth,true,parent,true):renderOne(p,true)
+        const row=Array.isArray(rendered)?rendered[0]:rendered
         row.dataset.sideIndex=String(i)
         row.style.position='absolute'
         row.style.top=(height*i)+'px'
@@ -847,7 +893,7 @@ export function sidebarRange(total:number,top:number,visible:number,height:numbe
   const start=Math.min(total-count,Math.max(0,Math.floor((top/height-32)/16)*16))
   return {start,end:start+count}
 }
-function watchSidebar(list){
+function watchSidebar(list:HTMLElement){
   if(!sidebarFrames.length)return
   const frames=sidebarFrames
   let ticket=0
@@ -869,7 +915,7 @@ function watchSidebar(list){
   draw()
 }
 
-export function appendSidebarPages(box,items,key,renderOne,afterChunk?,tree=false){
+export function appendSidebarPages(box:HTMLElement,items:readonly Page[],key:string,renderOne:RenderRow,afterChunk?:AfterChunk,tree=false){
   if(virtualSidebar(box,items,key,renderOne,afterChunk,tree))return
   if(items.length<=SIDEBAR_CHUNK){
     for(const item of items)append(box,renderOne(item))
@@ -880,7 +926,7 @@ export function appendSidebarPages(box,items,key,renderOne,afterChunk?,tree=fals
   let shown=0,observer:IntersectionObserver|undefined
   const index=activeChildIndex
   const more=btn('more','',()=>add(SIDEBAR_CHUNK),'nav-btn dim-text side-load-more','',15)
-  function add(count){
+  function add(count:number){
     const end=Math.min(items.length,shown+count)
     const frag=document.createDocumentFragment(),previous=activeChildIndex
     activeChildIndex=index
@@ -921,20 +967,20 @@ export function appendSidebarPages(box,items,key,renderOne,afterChunk?,tree=fals
   }
 }
 
-function sidebarAnchor(list){
+function sidebarAnchor(list:HTMLElement|null){
   if(!list?.scrollTop||!list.getBoundingClientRect)return
   const rect=list.getBoundingClientRect()
-  let row=toggledTree&&list.querySelector('[data-motion-id="'+CSS.escape(toggledTree.key)+'"]')
+  let row=toggledTree&&list.querySelector<HTMLElement>('[data-motion-id="'+CSS.escape(toggledTree.key)+'"]')
   if(!row&&rect.width&&rect.height&&document.elementsFromPoint){
     const stack=document.elementsFromPoint(rect.left+rect.width/2,rect.top+Math.min(50,rect.height/2))
-    row=stack.find(item=>item.classList.contains('side-page')&&list.contains(item))
+    row=stack.find((item):item is HTMLElement=>item.classList.contains('side-page')&&list.contains(item))||null
   }
   if(!row)return
   const top=row.getBoundingClientRect().top
   if(top<rect.top-40||top>rect.bottom)return
   return {id:row.dataset.motionId,offset:top-rect.top}
 }
-function restoreSidebarScroll(list,top,anchor){
+function restoreSidebarScroll(list:HTMLElement,top:number,anchor:ReturnType<typeof sidebarAnchor>|null){
   if(!top)return
   list.scrollTop=top
   if(!anchor?.id)return
@@ -959,10 +1005,10 @@ function restoreSidebarScroll(list,top,anchor){
   list.scrollTop=target
 }
 
-function buildChildIndex(){
-  const map=new Map<string, any[]>()
+function buildChildIndex(doc:NotebookDoc){
+  const map=new Map<string, Page[]>()
   const areas=S.team?.info?.areas
-  const all=Object.values(S.doc.pages)
+  const all=Object.values(doc.pages)
   for(let i=0;i<all.length;i++){
     const child=all[i]
     if(!child||child.db||child.trash||child.template||!child.parent)continue
@@ -971,28 +1017,28 @@ function buildChildIndex(){
     if(!list){list=[];map.set(child.parent,list)}
     list.push(child)
   }
-  for(const [pid,list] of map)if(list.length>1)map.set(pid,orderChildren(S.doc.pages[pid],list))
+  for(const [pid,list] of map)if(list.length>1)map.set(pid,orderChildren(doc.pages[pid],list))
   return map
 }
-function sidePage(p,section,depth=0,tree=section==='tree',parentKey='',one=false){
+function sidePage(p:Page,section:string,depth=0,tree=section==='tree',parentKey='',one=false):SidebarRow{
   const isOpen=pref.open.includes(p.id)
-  const sub=tree?(activeChildIndex?activeChildIndex.get(p.id)||[]:children(S.doc,p.id).filter(child=>!S.team||!S.team.info.areas[child.id]||
-    S.team.info.areas[child.id]===S.team.info.areas[p.id])):[]
+  const sub=tree?(activeChildIndex?activeChildIndex.get(p.id)||[]:S.doc?children(S.doc,p.id).filter(child=>!S.team||!S.team.info.areas[child.id]||
+    S.team.info.areas[child.id]===S.team.info.areas[p.id]):[]):[]
   const viewList=p.database?p.blocks[0]?.views||[]:[]
   const expandable=tree&&depth<=12&&(sub.length>0||viewList.length>0)
   const go=()=>S.navigate(p,{fromRecents:section==='recent'})
-  let warmTimer
+  let warmTimer:number|undefined
   const warm=()=>{
-    if(!S.team?.warmPage||S.pageId===p.id||(globalThis.navigator as any)?.connection?.saveData)return
+    if(!S.team?.warmPage||S.pageId===p.id||(globalThis.navigator as Navigator&{connection?:{saveData?:boolean}})?.connection?.saveData)return
     clearTimeout(warmTimer)
     warmTimer=setTimeout(()=>{
-      if(row.isConnected&&S.doc.pages[p.id]===p)S.team.warmPage(p)
+      if(row.isConnected&&S.doc?.pages[p.id]===p)S.team?.warmPage?.(p)
     },90)
   }
   const arrow=expandable
     ?btn(null,[span('normal-icon',pageIcon(p,18)),span('hover-arrow',icon(isOpen?'down':'right',14))],()=>{
       toggledTree={id:p.id,key:section+':'+p.id,opened:!isOpen}
-      pref.open=isOpen?pref.open.filter(id=>id!==p.id):[...pref.open,p.id]
+      pref.open=isOpen?pref.open.filter((id:string)=>id!==p.id):[...pref.open,p.id]
       preferences();renderSidebar()
     },'side-ico',L('展开或收起','Toggle'))
     :h('span',{class:'side-ico','aria-hidden':'true'},pageIcon(p,18))
@@ -1003,47 +1049,48 @@ function sidePage(p,section,depth=0,tree=section==='tree',parentKey='',one=false
   const movable=tree&&movablePage(p)
   const clearDrop=()=>row.classList.remove('drop-before','drop-after','drop-over')
   const dropSource=()=>{
-    if(!tree||S.drag?.type!=='page'||p.db||S.doc.pages[p.id]!==p||p.id===S.drag.id)return null
+    if(!tree||S.drag?.type!=='page'||!S.drag.id||p.db||S.doc?.pages[p.id]!==p||p.id===S.drag.id)return null
     return S.doc.pages[S.drag.id]
   }
-  const row=h('div',{class:'side-page'+(S.pageId===p.id&&!S.expanded?' active':'')+(expandable?' tree':''),style:{paddingLeft:'calc(var(--side-indent, 8px) + '+(depth*18)+'px)'},
+  const row:HTMLElement=h('div',{class:'side-page'+(S.pageId===p.id&&!S.expanded?' active':'')+(expandable?' tree':''),style:{paddingLeft:'calc(var(--side-indent, 8px) + '+(depth*18)+'px)'},
     onpointerenter:warm,onpointerleave:()=>clearTimeout(warmTimer),
-    draggable:movable,'data-page':p.id,'data-parent-id':parentKey||null,'data-motion-id':section+':'+p.id,oncontextmenu:e=>{stop(e);pageMenu(p,e,true)},onclick:go,
-    ondragstart:e=>{if(!movable||!movablePage(p)){e.preventDefault();return}S.drag={type:'page',id:p.id};e.dataTransfer.setData('text/plain',pageURL(p));e.dataTransfer.effectAllowed='move'},
+    draggable:movable,'data-page':p.id,'data-parent-id':parentKey||null,'data-motion-id':section+':'+p.id,oncontextmenu:(e:MouseEvent)=>{stop(e);pageMenu(p,e,true)},onclick:go,
+    ondragstart:(e:DragEvent)=>{if(!e.dataTransfer||!movable||!movablePage(p)){e.preventDefault();return}S.drag={type:'page',id:p.id};e.dataTransfer.setData('text/plain',pageURL(p));e.dataTransfer.effectAllowed='move'},
     ondragend:()=>{S.drag=null;$$('.side-page.drop-before,.side-page.drop-after,.side-page.drop-over').forEach(el=>el.classList.remove('drop-before','drop-after','drop-over'))},
-    ondragover:e=>{
+    ondragover:(e:DragEvent)=>{
       const source=dropSource()
       if(!source){clearDrop();return}
       const r=pos(row),canNest=!p.database&&!p.locked&&(!S.team||S.team.canEdit(p))
       const mode=pageDropMode(r,e.clientY,canNest)
-      const dest=mode==='over'?p:(p.parent?S.doc.pages[p.parent]:null)
+      const dest=mode==='over'?p:(p.parent?S.doc?.pages[p.parent]||null:null)
       if(!canPlacePage(source,dest)){clearDrop();return}
       stop(e)
       if(!row.classList.contains('drop-'+mode)){clearDrop();row.classList.add('drop-'+mode)}
     },
-    ondragleave:e=>{if(!row.contains(e.relatedTarget))clearDrop()},
-    ondrop:e=>{
+    ondragleave:(e:DragEvent)=>{if(!(e.relatedTarget instanceof Node)||!row.contains(e.relatedTarget))clearDrop()},
+    ondrop:(e:DragEvent)=>{
       const mode=row.classList.contains('drop-before')?'before':row.classList.contains('drop-after')?'after':row.classList.contains('drop-over')?'over':''
       const source=dropSource()
       clearDrop()
       if(!source||!mode)return
       stop(e);S.drag=null
-      const dest=mode==='over'?p:(p.parent?S.doc.pages[p.parent]:null)
+      const dest=mode==='over'?p:(p.parent?S.doc?.pages[p.parent]||null:null)
       if(!canPlacePage(source,dest))return
       change(L('移动页面','Move page'),()=>{
+        if(!S.doc)return
         if(!movePage(S.doc,source,mode==='over'?p.id:p.parent,mode==='over'?null:p.id,mode==='after'))return
         if(mode==='over'&&!pref.open.includes(p.id))pref.open.push(p.id)
         preferences()
       },true,source)
     }},
     arrow,openBtn,
-    div('side-actions',ib('more',L('更多操作','Actions'),(e,b)=>pageMenu(p,b,true),'tiny',16),
+    div('side-actions',ib('more',L('更多操作','Actions'),(_e:MouseEvent,b:HTMLButtonElement)=>pageMenu(p,b,true),'tiny',16),
       canAddSub?ib('plus',L('添加子页面','Add subpage'),()=>newNote(p),'tiny',16):null))
   if(one||!expandable||!isOpen)return row
   return [row,sub.map(child=>sidePage(child,section,depth+1,true,p.id)),
     viewList.map(v=>sideView(p,v,depth))]
 }
-function sideView(p,v,depth){
+function sideView(p:Page,v:View,depth:number):HTMLButtonElement{
   return h('button',{class:'nav-btn','data-parent-id':p.id,style:{paddingLeft:'calc(var(--side-indent, 8px) + '+(22+depth*18)+'px)'},onclick:()=>{
     pref.views[p.blocks[0].id]=v.id;preferences();S.navigate(p)
   }},icon('bullet',15),v.name)
@@ -1052,13 +1099,13 @@ let toggledSection: {kind:'section'|'space',key:string,opened:boolean}|null=null
 export function markSectionToggle(kind:'section'|'space',key:string,opened:boolean){
   toggledSection={kind,key,opened}
 }
-function section(id,text,items,actions=[]){
+function section(id:string,text:string,items:SidebarRow|SidebarRow[],actions:HTMLElement[]=[]){
   const shut=pref.sections[id]
   const toggleBtn=btn(null,[span('truncate',text),icon(shut?'right':'down',12)],()=>{markSectionToggle('section',id,!!shut);pref.sections[id]=!shut;preferences();renderSidebar()},'section-text')
   toggleBtn.setAttribute('aria-expanded',String(!shut))
   return h('div',{class:'side-section','data-section':id},div('side-section-head',toggleBtn,grow(),actions),shut?null:items)
 }
-export function sidebarClosed(value,instant=false){
+export function sidebarClosed(value:boolean,instant=false){
   clearTimeout(S.hoverTimer)
   const closed=!!(S.team?.public||value)
   const side=$('#sidebar')
@@ -1099,14 +1146,14 @@ export function sidebarStructureKey(){
 }
 export function syncSidebarActive(){
   const root=$('#sidebar')
-  if(!root||S.team?.public)return false
+  if(!S.doc||!root||S.team?.public)return false
   const key=sidebarStructureKey()
   if(!key||root.dataset.structKey!==key)return false
   if(!root.querySelector('.side-list'))return false
   const versions=$('.side-history',root)
   if(versions)versions.hidden=!canManagePage(page())
   const recentSec=root.querySelector('[data-section="recent"]')
-  const recentList=recentSec?.querySelector('.recent-pages') as HTMLElement|null
+  const recentList=recentSec?.querySelector<HTMLElement>('.recent-pages')||null
   const newest=pref.recent[0]
   if(recentSec&&!pref.sections[pref.sidebarTab&&pref.sidebarTab!=='home'?pref.sidebarTab+':recent':'recent']){
     if(newest&&!recentList&&S.doc.pages[newest]&&!trashed(S.doc,S.doc.pages[newest]))return false
@@ -1150,7 +1197,10 @@ export function renderSidebar(){
   releaseSidebar=undefined
   sidebarFrames=[]
   sidebarTargets=[]
+  if(!root)return
   if(S.team?.public){root.replaceChildren();delete root.dataset.structKey;return}
+  const doc=S.doc
+  if(!doc)return
   const prevTab=previous?.dataset.tab,prevScroll=previous?.scrollTop||0
   const sectionEvent=toggledSection;toggledSection=null
   const anchor=sectionEvent?null:sidebarAnchor(previous)
@@ -1160,19 +1210,19 @@ export function renderSidebar(){
   const oldRows=sectionEvent||!allowFlip?null:positions(root,'.side-page','motionId')
   const oldSections=sectionEvent?positions(root,'[data-section]','section'):null
   const oldSpaces=sectionEvent?.kind==='space'?positions(root,'.bl-space[data-space]','space'):null
-  const size=div('sidebar-resize')
+  const size:HTMLElement=div('sidebar-resize')
   size.onpointerdown=e=>{
     const start=pref.sidebar
-    dragResize(e,dx=>{pref.sidebar=Math.round(Math.min(480,Math.max(204,start+dx)));document.documentElement.style.setProperty('--sidebar',pref.sidebar+'px')},preferences)
+    dragResize(e,(dx:number)=>{pref.sidebar=Math.round(Math.min(480,Math.max(204,start+dx)));document.documentElement.style.setProperty('--sidebar',pref.sidebar+'px')},preferences)
   }
-  const favorites=S.doc.favorites.map(id=>S.doc.pages[id]).filter(p=>!trashed(S.doc,p))
+  const favorites=doc.favorites.map(id=>doc.pages[id]).filter(p=>!trashed(doc,p))
   const recentPages=recent()
   const areas=S.team?.info.areas
-  activeChildIndex=buildChildIndex()
-  const tree=areas?Object.values(S.doc.pages).filter(p=>!p.db&&!p.template&&!p.trash&&
-    (!p.parent||areas[p.id]&&areas[p.parent]&&areas[p.id]!==areas[p.parent]&&!trashed(S.doc,p))):children(S.doc,null)
+  activeChildIndex=buildChildIndex(doc)
+  const tree=areas?Object.values(doc.pages).filter(p=>!p.db&&!p.template&&!p.trash&&
+    (!p.parent||areas[p.id]&&areas[p.parent]&&areas[p.id]!==areas[p.parent]&&!trashed(doc,p))):children(doc,null)
   const custom=S.team?.sidebar({recent:recentPages,favorites,tree,sidePage,trashView:()=>trashView()})
-  function renderChunkedTree(items){
+  function renderChunkedTree(items:Page[]){
     const box=div('side-tree-rows')
     appendSidebarPages(box,items,'tree',(p,one)=>sidePage(p,'tree',0,true,'',one),undefined,true)
     return box
@@ -1191,15 +1241,20 @@ export function renderSidebar(){
   root.replaceChildren(...[
     div('side-top',ib('panel',tip(L('收起侧边栏','Close sidebar'),'⌘ \\'),()=>sidebarClosed(true),'side-close-toggle',19),S.team?.workspaceButton?S.team.workspaceButton():S.team?.profileButton(),grow(),custom?.inbox,versions,(!S.team||S.team.info?.canCreate)?ib('edit',L('新建页面','New page'),()=>newNote(),'',19):null),
     btn(null,[L('搜索','Search'),grow(),h('kbd','','⌘K')],()=>search(),'side-search'),
-    custom?.tabs||div('side-mode',btn('home',L('主页','Home'),()=>S.navigate(S.doc.pages[S.doc.home]&&!trashed(S.doc,S.doc.pages[S.doc.home])?S.doc.pages[S.doc.home]:pages(S.doc,false)[0]),'btn','',19),
+    custom?.tabs||div('side-mode',btn('home',L('主页','Home'),()=>{
+      const current=S.doc
+      if(!current)return
+      const home=current.home&&current.pages[current.home]
+      S.navigate(home&&!trashed(current,home)?home:pages(current,false)[0])
+    },'btn','',19),
       ib('library',L('页面库','Library'),()=>search('',{library:true})),ib('star',L('收藏','Favorites'),()=>search('',{kind:'fav'}))),
     list,
     custom?.footer,
     div('side-bottom',
       S.team&&!S.team.public
         ?S.team.profileButton()
-        :btn(null,[S.team?.workspaceLogo?.()||h('img',{class:'workspace-logo',src:$('link[rel="icon"][type="image/svg+xml"]')?.href||'/boundless.svg?v=2',alt:'',width:20,height:20}),span('truncate',workspaceName(S.doc)),icon('down',13)],(e,b)=>workspaceMenu(b),'btn'),
-      ib('help',L('帮助和快捷键','Help & shortcuts'),shortcutHelp),ib('grid',L('工作区工具','Workspace tools'),(e,b)=>sidebarMore(b))),size].filter(Boolean))
+        :btn(null,[S.team?.workspaceLogo?.()||h('img',{class:'workspace-logo',src:$('link[rel="icon"][type="image/svg+xml"]')?.href||'/boundless.svg?v=2',alt:'',width:20,height:20}),span('truncate',workspaceName(S.doc)),icon('down',13)],(_e:MouseEvent,b:HTMLButtonElement)=>workspaceMenu(b),'btn'),
+      ib('help',L('帮助和快捷键','Help & shortcuts'),shortcutHelp),ib('grid',L('工作区工具','Workspace tools'),(_e:MouseEvent,b:HTMLButtonElement)=>sidebarMore(b))),size].filter(Boolean))
   root.dataset.structKey=sidebarStructureKey()
   const offset=tabPositions.get(list.dataset.tab||'')||0
   if(previous&&offset)list.scrollTop=offset
@@ -1209,7 +1264,7 @@ export function renderSidebar(){
     const tabs=[...root.querySelectorAll('.bl-nav-tab')]
     const activeTab=root.querySelector('.bl-nav-tab.active')
     const prevIdx=Number(previous.dataset.tabIdx??-1)
-    const nextIdx=tabs.indexOf(activeTab)
+    const nextIdx=activeTab?tabs.indexOf(activeTab):-1
     if(nextIdx>=0)list.dataset.tabIdx=String(nextIdx)
     const dir=prevIdx>=0&&nextIdx>=0&&nextIdx!==prevIdx?(nextIdx>prevIdx?1:-1):1
     if(activeTab){
@@ -1220,7 +1275,7 @@ export function renderSidebar(){
   }else if(list.dataset.tab){
     const tabs=[...root.querySelectorAll('.bl-nav-tab')]
     const activeTab=root.querySelector('.bl-nav-tab.active')
-    const idx=tabs.indexOf(activeTab)
+    const idx=activeTab?tabs.indexOf(activeTab):-1
     if(idx>=0)list.dataset.tabIdx=String(idx)
   }
   if(sectionEvent){
@@ -1258,13 +1313,13 @@ export function renderSidebar(){
   rebindMenuIn(root)
   if(savedFocus)restoreFocus(null,savedFocus,root)
 }
-export function topActions(p){
+export function topActions(p:Page|null|undefined){
   if(!p)return []
-  if(S.team)return S.team.bar(p,(t)=>pageMenu(p,t),()=>favorite(p))
+  if(S.team)return S.team.bar(p,(t:MenuAnchor)=>pageMenu(p,t),()=>favorite(p))
   return [p.locked?ib('lock',L('解锁页面','Unlock page'),()=>change(title(p),()=>p.locked=false,true,p)):null,
-    ib('comment',L('评论','Comments'),()=>S.comments(p),'desktop'),ib('link',L('复制链接','Copy link'),(_e,t)=>{copyText(pageURL(p));flashCopied(t)}),
+    ib('comment',L('评论','Comments'),()=>S.comments?.(p),'desktop'),ib('link',L('复制链接','Copy link'),(_e:MouseEvent,t:HTMLButtonElement)=>{copyText(pageURL(p));flashCopied(t)}),
     ib('star',fav(p)?L('取消收藏','Unfavorite'):L('收藏','Favorite'),()=>favorite(p),'favorite-action'+(fav(p)?' fav':''),19),
-    ib('more',L('更多操作','Actions'),(e,b)=>pageMenu(p,b),'',19)]
+    ib('more',L('更多操作','Actions'),(_e:MouseEvent,b:HTMLButtonElement)=>pageMenu(p,b),'',19)]
 }
 export function syncWindowTitle(p=page(),chat=!!S.team?.ai.inChatPage()){
   const next=(chat?L('无界 AI','Boundless AI'):title(p))+' · '+workspaceName(S.doc)
@@ -1277,16 +1332,17 @@ export function renderBar(){
   trail.forEach((x,i)=>{
     if(i>0&&i<trail.length-2)return
     if(i)crumbs.append(span('sep','/'))
-    if(i===trail.length-2&&i>1)crumbs.append(ib('more',L('上级页面','Ancestors'),(e,b)=>pop(b,trail.slice(1,-2).map(a=>item(pageIcon(a),title(a),()=>S.navigate(a)))))),crumbs.append(span('sep','/'))
+    if(i===trail.length-2&&i>1)crumbs.append(ib('more',L('上级页面','Ancestors'),(_e:MouseEvent,b:HTMLButtonElement)=>pop(b,trail.slice(1,-2).map(a=>item(pageIcon(a),title(a),()=>S.navigate(a)))))),crumbs.append(span('sep','/'))
     crumbs.append(btn(pageIcon(x,16),title(x),()=>{if(i===trail.length-1&&!x.locked&&!S.expanded&&(!S.team||S.team.canEdit(x)))rename(x);else S.navigate(x)},'btn crumb'))
   })
-  const db=S.doc.dbs[S.expanded?.db]
+  const db=S.expanded?.db&&S.doc?.dbs[S.expanded.db]
   if(db)crumbs.append(span('sep','/'),btn('table',db.title||L('数据库','Database'),()=>S.navigate(p),'btn crumb'))
   const toggle=ib('panel',tip(L('打开侧边栏','Open sidebar'),'⌘ \\'),()=>sidebarClosed(false),'side-open-toggle',19)
   toggle.onpointerenter=()=>{
-    if(!small()&&$('#workspace').classList.contains('closed'))S.hoverTimer=setTimeout(()=>{
-      if(toggle.isConnected&&!$('#workspace').classList.contains('side-moving')){
-        $('#workspace').classList.add('float')
+    if(!small()&&$('#workspace')?.classList.contains('closed'))S.hoverTimer=setTimeout(()=>{
+      const ws=$('#workspace')
+      if(toggle.isConnected&&ws&&!ws.classList.contains('side-moving')){
+        ws.classList.add('float')
         const side=$('#sidebar')
         if(side){side.inert=false;side.removeAttribute('aria-hidden')}
       }
@@ -1299,12 +1355,13 @@ export function renderBar(){
   const hadBarFocus=!!(bar&&document.activeElement&&bar.contains(document.activeElement))
   const wasOpenToggle=!!(document.activeElement instanceof Element&&document.activeElement.closest('.side-open-toggle'))
   const barHint=hadBarFocus&&!wasOpenToggle?captureFocusHint(document.activeElement):null
-  bar.replaceChildren(...[back,!S.team?.public&&$('#workspace').classList.contains('closed')?toggle:null,crumbs,S.team?.barScope?.(p),grow(),indicator,...topActions(p)].filter(Boolean))
+  const ws=$('#workspace')
+  bar?.replaceChildren(...[back,!S.team?.public&&ws?.classList.contains('closed')?toggle:null,crumbs,S.team?.barScope?.(p),grow(),indicator,...topActions(p)].filter(Boolean))
   updateStatus()
   S.team?.paint()
   syncWindowTitle(p)
-  rebindMenuIn(bar)
-  if(barHint)restoreFocus(null,barHint,bar)
+  if(bar)rebindMenuIn(bar)
+  if(barHint&&bar)restoreFocus(null,barHint,bar)
 }
 function updateStatus(){
   const root=$('.save-indicator')
@@ -1313,28 +1370,28 @@ function updateStatus(){
   const warn=S.disconnected||['offline','conflict'].includes(S.status)
   const name=!warn&&S.status==='saved'&&p?.updated?L('上次编辑 ','Last edited ')+editedTime(p.updated):statusText()
   const hadWarning=!!root.querySelector('.warn')
-  const status=btn(null,name,(e,b)=>pop(b,[label(statusText()),S.error?note(S.error):null,
-    S.disconnected&&S.store.config.authenticated?note(L('请检查网络或重新登录。','Check the connection or sign in again.')):
-    S.disconnected?note(L('请检查 SSH 连接。连接恢复后会自动重试加载附件。','Check the SSH tunnel. Attachments retry on reconnect.')):note(S.store.private?L('仅此私有入口访问服务器数据。','Your workspace is saved through SSH.'):L('仅保存在当前浏览器。请定期导出备份。','Stored in this browser. Back up regularly.')),line(),
+  const status=btn(null,name,(_e:MouseEvent,b:HTMLButtonElement)=>pop(b,[label(statusText()),S.error?note(S.error):null,
+    S.disconnected&&S.store?.config.authenticated?note(L('请检查网络或重新登录。','Check the connection or sign in again.')):
+    S.disconnected?note(L('请检查 SSH 连接。连接恢复后会自动重试加载附件。','Check the SSH tunnel. Attachments retry on reconnect.')):note(S.store?.private?L('仅此私有入口访问服务器数据。','Your workspace is saved through SSH.'):L('仅保存在当前浏览器。请定期导出备份。','Stored in this browser. Back up regularly.')),line(),
     warn?item('refresh',L('立即重试','Retry now'),()=>{checkConnection();flush()}):null,item('download',L('导出备份','Back up'),()=>exportAll().catch(fail)),canManagePage(editing())?item('history',L('历史版本','Version history'),showHistory):null],{align:'right'}),'btn edit-state'+(warn?' warn':''),[statusText(),prettyTime(p?.updated,true)].filter(Boolean).join('\n'))
   root.replaceChildren(status)
   if(hadWarning!==warn)reveal(status,0,-3,155)
 }
 export function setupNav(){
   Object.assign(S,{search,newPage:newNote,trash,duplicate,pageMenu,rename,favorite,shortcuts:shortcutHelp,workspaceMenu,
-    pickPage:(headline,pick,allow,root=false)=>search('',{title:headline,pick,allow,root})})
+    pickPage:(headline:string,pick:SearchOptions['pick'],allow:SearchOptions['allow'],root=false)=>search('',{title:headline,pick,allow,root})})
   const initClosed=!!S.team?.public||pref.collapsed||small()
-  $('#workspace').classList.toggle('closed',initClosed)
+  $('#workspace')?.classList.toggle('closed',initClosed)
   const side=$('#sidebar')
   if(side){
     side.inert=initClosed
     if(initClosed)side.setAttribute('aria-hidden','true')
     else side.removeAttribute('aria-hidden')
-    side.addEventListener('keydown',e=>{
-      if(e.defaultPrevented||e.isComposing||e.keyCode===229||isComposingInput(e.target)||e.metaKey||e.ctrlKey||e.altKey)return
+    side.addEventListener('keydown',(e:KeyboardEvent)=>{
+      if(e.defaultPrevented||e.isComposing||e.keyCode===229||isComposingInput(e.target??undefined)||e.metaKey||e.ctrlKey||e.altKey)return
       const target=e.target instanceof Element?e.target:null
       if(!target||target.matches('input,textarea,[contenteditable=true],[contenteditable=plaintext-only]'))return
-      const row=target.closest('.side-page,button.nav-btn[data-parent-id]') as HTMLElement|null
+      const row=target.closest<HTMLElement>('.side-page,button.nav-btn[data-parent-id]')
       if(!row||target.closest('.side-actions'))return
       const key=e.key
       if(!['ArrowDown','ArrowUp','ArrowRight','ArrowLeft','Home','End'].includes(key))return
@@ -1345,7 +1402,10 @@ export function setupNav(){
       const idx=rows.indexOf(row)
       if(idx<0)return
       // A retained focused row can be far outside the current virtual window.
-      const locate=(el:HTMLElement,at:SideTarget)=>windowRows.get(el.closest('.side-window'))?.(list,at)
+      const locate=(el:HTMLElement,at:SideTarget)=>{
+        const host=el.closest('.side-window')
+        return host?windowRows.get(host)?.(list,at):undefined
+      }
       const slot=Number(row.dataset.sideIndex)
       if(key==='ArrowDown'||key==='ArrowUp'||key==='Home'||key==='End'){
         stop(e)
@@ -1394,10 +1454,11 @@ export function setupNav(){
     })
   }
   setupSideMotion(()=>sidebarClosed(true))
-  $('#shade').onclick=()=>sidebarClosed(true)
-  $('#sidebar').onpointerleave=()=>{
+  const shade=$('#shade')
+  if(shade)shade.onclick=()=>sidebarClosed(true)
+  if(side)side.onpointerleave=()=>{
     const ws=$('#workspace')
-    if(!ws.classList.contains('float'))return
+    if(!ws?.classList.contains('float'))return
     ws.classList.remove('float')
     if(ws.classList.contains('closed')){
       const s=$('#sidebar')

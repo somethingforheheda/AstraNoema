@@ -126,12 +126,30 @@ const mkPage = (id, title, parent = null, extra = {}) => ({
 })
 const col = (id, type, name) => ({ id, type, name, width: 180, options: [] })
 
-test('sync-contract validates live me/sync/commit responses across 7 boundary scenarios', async (t) => {
+test('sync-contract validates live me/sync/commit responses and permission boundaries', async (t) => {
   const srv = await startServer()
   t.after(() => srv.stop())
   const [owner, member, guest, anon, solo, wsAnon] = Array.from({ length: 6 }, () => client(srv.origin))
   await owner.post('setup', { username: 'owner', name: 'Owner', password: PW })
   const oInit = await owner.full()
+  await t.test('a warm reload reconciles sidebar versions without transferring unchanged documents', async () => {
+    const cursor = { since: oInit.rev, access: oInit.access }
+    const tabs = [{ id: 'init', name: 'Home', shortcuts: ['library'], sections: ['private'] }]
+    const saved = await owner.post('sidebar-save', { version: 0, tabs })
+    const fetchLayout = async (sidebarVersion) =>
+      decodeSnapshot(await owner.post('sync', { ...cursor, sidebarVersion }), cursor)
+    const restored = await fetchLayout(0)
+    assert.equal(restored.full, false)
+    assert.equal(restored.rev, cursor.since)
+    assert.deepEqual(restored.doc.pages, {})
+    assert.deepEqual(restored.sidebar, saved)
+    assert.equal('sidebar' in (await fetchLayout(saved.version)), false)
+    assert.equal('sidebar' in (await owner.pull(oInit)), false)
+    const stale = await owner.post('sidebar-save', { version: 0, tabs }, '', 409)
+    assert.deepEqual(stale.sidebar, saved)
+    assert.equal(stale.access, cursor.access)
+    assert.equal('doc' in stale, false)
+  })
   const hostId = 'shared_host',
     privId = 'owner_priv',
     dbId = 'inline_db',
@@ -178,7 +196,8 @@ test('sync-contract validates live me/sync/commit responses across 7 boundary sc
     props: { note: 'locked-val', assignee: [oInit.user.id] },
   })
   await owner.commit(oInit, {
-    pages: { [privId]: mkPage(privId, 'Private'), [hostId]: host, [rowId]: row },
+    // A child may have been created before the page it is moved into.
+    pages: { [privId]: mkPage(privId, 'Private'), [rowId]: row, [hostId]: host },
     dbs: { [dbId]: db },
   })
   await owner.post('rules', {
@@ -283,6 +302,7 @@ test('sync-contract validates live me/sync/commit responses across 7 boundary sc
     sharePath = await openShare(anon, hostId, { role: 4, records: true, children: true })
     const pMe = await anon.me(sharePath)
     pHead = await anon.full(sharePath)
+    assert.equal(pHead.doc.home, hostId, 'open the shared database page, not its first record')
     assert.deepEqual(
       [
         pMe.public,
@@ -380,6 +400,7 @@ test('sync-contract validates live me/sync/commit responses across 7 boundary sc
   await t.test('7. public read-only, incremental map and permission downgrade (4 -> 1 -> 0)', async () => {
     await owner.post('link', { page: hostId, role: 1, records: true, children: false })
     const pRo = await anon.pull(pHead, sharePath)
+    assert.equal(pRo.doc.home, hostId)
     await ownerEdit(hostId, { title: 'RO Inc' })
     const pRoInc = await anon.pull(pRo, sharePath)
     await owner.post('link', { page: hostId, role: 1, records: false, children: false })

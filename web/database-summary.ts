@@ -1,4 +1,5 @@
 import type {Column, Database, NotebookDoc, Page, View} from './types.js'
+import type {ViewConfig} from './database-types.js'
 import {calculate, calculateColumn, cell, getCachedColumnAggregate, setCachedColumnAggregate} from './model.js'
 import {btn, div, span} from './ui.js'
 import {aggLabel, calcMenu, formatNumber} from './properties.js'
@@ -33,22 +34,19 @@ export interface SummaryItem {
   rows: Page[]
 }
 
-export interface SummaryContext {
-  db: Database
-  v: View
+export interface SummaryContext extends ViewConfig {
   cols: readonly Column[]
-  configLocked: boolean
 }
 
 export interface SummaryFooterEntry {
-  el: HTMLDivElement
+  el: HTMLElement
   item: SummaryItem
   colMap: Map<number, HTMLElement>
   hasCalc: true
 }
 
 export interface SummaryMountEntry {
-  el: HTMLDivElement
+  el: HTMLElement
   itemKey: string
   item: SummaryItem
   colMap: Map<number, HTMLElement>
@@ -86,7 +84,7 @@ export function summaryFooterHeight(footer: {hasCalc?: boolean} | null | undefin
 
 export function formatSummaryValue(value: unknown, mode: string, col: Column): string {
   if (typeof value === 'number') {
-    return formatNumber(value, NUMERIC_FORMAT_MODES.has(mode) ? col : null)
+    return formatNumber(value, NUMERIC_FORMAT_MODES.has(mode) ? col : undefined)
   }
   return String(value ?? '')
 }
@@ -109,8 +107,8 @@ export function computeMountedSummaryColumns(
   return mounted
 }
 
-function createFrozenSpacer(col: Column, colIndex: number): HTMLDivElement {
-  const spacer = div('db-vcell db-vsummary-spacer') as HTMLDivElement
+function createFrozenSpacer(col: Column, colIndex: number): HTMLElement {
+  const spacer = div('db-vcell db-vsummary-spacer')
   spacer.setAttribute('aria-hidden', 'true')
   spacer.dataset.col = col.id
   spacer.dataset.colIdx = String(colIndex)
@@ -120,7 +118,7 @@ function createFrozenSpacer(col: Column, colIndex: number): HTMLDivElement {
 
 function appendGutter(rowEl: HTMLElement, gutterWidth: number): void {
   if (!gutterWidth) return
-  const gutter = div('db-v-gutter frozen') as HTMLDivElement
+  const gutter = div('db-v-gutter frozen')
   gutter.style.width = gutterWidth + 'px'
   rowEl.append(gutter)
 }
@@ -152,7 +150,7 @@ export class TableSummaryManager {
   }
 
   createFooter(item: SummaryItem, metrics: SummaryColumnMetrics): SummaryFooterEntry {
-    const el = div('db-vsummary db-vfooter has-calc') as HTMLDivElement
+    const el = div('db-vsummary db-vfooter has-calc')
     el.setAttribute('role', 'row')
     appendGutter(el, metrics.gutterWidth)
     return {el, item, colMap: new Map(), hasCalc: true}
@@ -165,7 +163,7 @@ export class TableSummaryManager {
     metrics: SummaryColumnMetrics,
     visibleCols: VisibleSummaryColumns,
   ): SummaryMountEntry {
-    const el = div('db-vitem db-vsummary') as HTMLDivElement
+    const el = div('db-vitem db-vsummary')
     el.setAttribute('role', 'row')
     const colMap = new Map<number, HTMLElement>()
     appendGutter(el, metrics.gutterWidth)
@@ -254,13 +252,13 @@ export class TableSummaryManager {
     } else {
       val = calculateColumn(doc, ctx.db, rows, col, mode)
     }
-    const valEl = span('agg-value', deferred ? '…' : formatSummaryValue(val, mode, col)) as HTMLSpanElement
+    const valEl = span('agg-value', deferred ? '…' : formatSummaryValue(val, mode, col))
     const el = btn(
       null,
       [span('agg-label', lbl), valEl],
-      (_e: Event, target: HTMLElement) => calcMenu(ctx, col, target),
+      (_e, target) => calcMenu(ctx, col, target),
       'calc-cell db-vcell',
-    ) as HTMLButtonElement
+    )
     el.dataset.col = col.id
     el.dataset.colIdx = String(colIndex)
     el.dataset.calcMode = mode

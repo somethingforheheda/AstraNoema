@@ -1,52 +1,160 @@
-import type { Data } from './net'
+import { isRecord } from './values.ts'
+import type { Data, IDMap } from './net'
+
+type UnknownRecord = Record<string, unknown>
+
+
+function isArray(value: unknown): value is unknown[] {
+  return Array.isArray(value)
+}
+
+function asTable(value: unknown): UnknownRecord {
+  if (!isRecord(value)) throw new TypeError('Invalid table')
+  return value
+}
+
+export type SoftUndoBlock = UnknownRecord & {
+  db?: unknown
+  linked?: unknown
+}
+
+export type SoftUndoPage = UnknownRecord & {
+  id?: string
+  db?: unknown
+  template?: unknown
+  trash?: unknown
+  blocks?: readonly SoftUndoBlock[]
+}
+
+export type SoftUndoDatabase = UnknownRecord & {
+  id?: string
+  page?: string
+  seq?: unknown
+  order?: string[]
+  templates?: unknown
+  trash?: unknown
+  removed?: unknown
+}
+
+export type SoftUndoDocument = {
+  pages: IDMap<SoftUndoPage>
+  dbs: IDMap<SoftUndoDatabase>
+}
+
+export type SoftUndoReverse = {
+  pages?: IDMap<unknown>
+  dbs?: IDMap<unknown>
+}
+
+type FilterRule = UnknownRecord & {
+  col?: unknown
+  op?: unknown
+  value?: unknown
+  filters?: unknown
+}
+
+export type PrivateCopySource = {
+  name?: unknown
+  home?: unknown
+  pages?: unknown
+  dbs?: unknown
+}
+
+export type RemappedDatabase = UnknownRecord & {
+  id: string
+  page: string
+  order: string[]
+  templates: string[]
+}
+
+export type RemappedPage = UnknownRecord & {
+  id: string
+  parent: string | null
+  blocks: unknown[]
+}
+
+export type PrivateCopyResult = {
+  schema: 1
+  name: string
+  favorites: string[]
+  pages: IDMap<RemappedPage>
+  dbs: IDMap<RemappedDatabase>
+  home: string | undefined
+}
 
 // The server does not permit a single action to erase a persisted page. Turn
 // undo of an insertion into a move to Trash. Redo restores the same stable ID.
 export function softUndo(
-  after: Data,
-  before: Data,
-  reverse: Data,
+  after: SoftUndoDocument,
+  before: SoftUndoDocument,
+  reverse: SoftUndoReverse,
   stored: (k: 'pages' | 'dbs', id: string) => boolean,
 ) {
   const stamp = Date.now()
+  const reversePages = reverse.pages
   const made = new Set(
-    Object.keys(reverse.pages || {}).filter((id) => reverse.pages[id] === null && stored('pages', id)),
+    reversePages ? Object.keys(reversePages).filter((id) => reversePages[id] === null && stored('pages', id)) : [],
   )
   for (const id of made) {
     const p = after.pages[id]
     if (!p) continue
     before.pages[id] = { ...structuredClone(p), trash: stamp }
-    if (!p.db || !before.dbs[p.db]) continue
-    const db = before.dbs[p.db],
-      next = after.dbs[p.db]
+    const dbId = typeof p.db === 'string' ? p.db : ''
+    if (!dbId || !before.dbs[dbId]) continue
+    const db = before.dbs[dbId],
+      next = after.dbs[dbId]
     // Record numbers are monotonic. Keep the reserved number and original position.
-    db.seq = Math.max(db.seq, next?.seq || 0)
+    const dbSeq = typeof db.seq === 'number' && Number.isFinite(db.seq) ? db.seq : 0
+    const nextSeq = typeof next?.seq === 'number' && Number.isFinite(next.seq) && next.seq ? next.seq : 0
+    db.seq = Math.max(dbSeq, nextSeq)
     const key = p.template ? 'templates' : 'order'
-    if (!db[key].includes(id)) {
-      const pos = next?.[key]?.indexOf(id) ?? -1
-      db[key].splice(pos < 0 ? db[key].length : pos, 0, id)
+    const currentList = db[key]
+    const list = isArray(currentList) ? currentList : (db[key] = [])
+    if (!list.includes(id)) {
+      const nextList = next?.[key]
+      const pos = isArray(nextList) ? nextList.indexOf(id) : -1
+      list.splice(pos < 0 ? list.length : pos, 0, id)
     }
   }
-  for (const id in reverse.dbs) {
-    if (reverse.dbs[id] !== null || !stored('dbs', id)) continue
-    const db = (before.dbs[id] = structuredClone(after.dbs[id]))
-    if (made.has(db.page)) continue
-    const blocks = after.pages[db.page]?.blocks || []
-    const index = blocks.findIndex((b: Data) => b.db === id && !b.linked)
+  const reverseDbs = reverse.dbs
+  if (!reverseDbs) return
+  for (const id of Object.keys(reverseDbs)) {
+    if (reverseDbs[id] !== null || !stored('dbs', id)) continue
+    const afterDb = after.dbs[id]
+    if (!afterDb) continue
+    const db = (before.dbs[id] = structuredClone(afterDb))
+    if (typeof db.page === 'string' && made.has(db.page)) continue
+    const hostPage = typeof db.page === 'string' ? after.pages[db.page] : undefined
+    const blocks = hostPage?.blocks || []
+    const index = blocks.findIndex((b) => b.db === id && !b.linked)
     db.trash = stamp
-    if (index >= 0) db.removed = { block: blocks[index], index, rows: [...db.order, ...db.templates] }
+    if (index >= 0) {
+      const order = isArray(db.order) ? db.order : []
+      const templates = isArray(db.templates) ? db.templates : []
+      db.removed = { block: structuredClone(blocks[index]), index, rows: [...order, ...templates] }
+    }
   }
 }
 // A workspace backup belongs to its source instance. Remap page and database
 // identifiers so that importing even the same backup twice creates independent
 // personal copies. Block IDs, property IDs and asset hashes are local references.
-export function privateCopy(source: Data, fresh: () => string) {
-  const pages: Data = {},
-    dbs: Data = {}
-  const mapping = (table: Data) => new Map(Object.keys(table).map((id) => [id, fresh()]))
-  const pids = mapping(source.pages),
-    dids = mapping(source.dbs)
-  const list = (ids: string[]) => ids.map((i) => pids.get(i)).filter(Boolean)
+export function privateCopy(source: PrivateCopySource | Data, fresh: () => string): PrivateCopyResult {
+  const sourcePages = asTable(source.pages)
+  const sourceDbs = asTable(source.dbs)
+  const pages: IDMap<RemappedPage> = {},
+    dbs: IDMap<RemappedDatabase> = {}
+  const mapping = (table: UnknownRecord) => new Map(Object.keys(table).map((id) => [id, fresh()]))
+  const pids = mapping(sourcePages),
+    dids = mapping(sourceDbs)
+  const list = (ids: readonly unknown[]): string[] => {
+    const out: string[] = []
+    for (const item of ids) {
+      if (typeof item !== 'string') continue
+      const next = pids.get(item)
+      if (next) out.push(next)
+    }
+    return out
+  }
   const html = (value: string) =>
     value
       .replace(/\s+(?:data-person|data-bl-private|contenteditable)=["'][^"']*["']/gi, '')
@@ -55,24 +163,37 @@ export function privateCopy(source: Data, fresh: () => string) {
         (_: string, k: string, id: string) => k + (pids.get(id) ?? 'unavailable'),
       )
   const colTypes = new Map<string, Map<string, string>>()
-  for (const [id, val] of Object.entries<Data>(source.dbs)) {
-    colTypes.set(dids.get(id)!, new Map((val.columns || []).map((c: Data) => [c.id, c.type])))
+  for (const [id, val] of Object.entries(sourceDbs)) {
+    const nextId = dids.get(id)
+    if (!nextId || !isRecord(val)) continue
+    const types = new Map<string, string>()
+    if (isArray(val.columns)) {
+      for (const col of val.columns) {
+        if (isRecord(col) && typeof col.id === 'string' && typeof col.type === 'string') {
+          types.set(col.id, col.type)
+        }
+      }
+    }
+    colTypes.set(nextId, types)
   }
-  const remapRules = (rules: Data[], typesByCol: Map<string, string>): Data[] => {
-    const out: Data[] = []
+  const remapRules = (rules: readonly unknown[], typesByCol: Map<string, string>): FilterRule[] => {
+    const out: FilterRule[] = []
     for (const f of rules || []) {
-      if (Array.isArray(f.filters)) {
+      if (!isRecord(f)) continue
+      if (isArray(f.filters)) {
         const nested = remapRules(f.filters, typesByCol)
         if (nested.length) out.push({ ...f, filters: nested })
         continue
       }
-      const kind = typesByCol.get(f.col)
+      const col = typeof f.col === 'string' ? f.col : ''
+      const op = typeof f.op === 'string' ? f.op : ''
+      const kind = typesByCol.get(col)
       if (kind === 'person') {
-        if (['empty', 'notEmpty'].includes(f.op)) out.push(f)
+        if (op === 'empty' || op === 'notEmpty') out.push(f)
         continue
       }
-      if (kind === 'relation' && !['empty', 'notEmpty'].includes(f.op)) {
-        if (Array.isArray(f.value)) {
+      if (kind === 'relation' && op !== 'empty' && op !== 'notEmpty') {
+        if (isArray(f.value)) {
           const next = list(f.value)
           if (next.length) out.push({ ...f, value: next })
         } else if (typeof f.value === 'string' && f.value) {
@@ -85,70 +206,92 @@ export function privateCopy(source: Data, fresh: () => string) {
     }
     return out
   }
-  const remap = (block: Data) => {
+  const remap = (block: unknown): boolean => {
+    if (!isRecord(block)) return false
     delete block.agentId
-    if (block.type === 'table') block.cells = block.cells.map((row: string[]) => row.map(html))
-    if (block.page) block.page = pids.get(block.page)
-    if (block.db) block.db = dids.get(block.db)
-    if (block.html) block.html = html(block.html)
-    if (block.type === 'database' && block.db && Array.isArray(block.views)) {
-      const typesByCol = colTypes.get(block.db) || new Map()
+    if (block.type === 'table' && isArray(block.cells)) {
+      block.cells = block.cells.map((row) =>
+        isArray(row) ? row.map((cell) => (typeof cell === 'string' ? html(cell) : cell)) : row,
+      )
+    }
+    if (typeof block.page === 'string' && block.page) block.page = pids.get(block.page)
+    if (typeof block.db === 'string' && block.db) block.db = dids.get(block.db)
+    if (typeof block.html === 'string' && block.html) block.html = html(block.html)
+    if (block.type === 'database' && typeof block.db === 'string' && block.db && isArray(block.views)) {
+      const typesByCol = colTypes.get(block.db) || new Map<string, string>()
       for (const v of block.views) {
-        if (Array.isArray(v.filters)) v.filters = remapRules(v.filters, typesByCol)
-        if (Array.isArray(v.colors)) v.colors = remapRules(v.colors, typesByCol)
+        if (!isRecord(v)) continue
+        if (isArray(v.filters)) v.filters = remapRules(v.filters, typesByCol)
+        if (isArray(v.colors)) v.colors = remapRules(v.colors, typesByCol)
       }
     }
-    return !((['page', 'link'].includes(block.type) && !block.page) || (block.type === 'database' && !block.db))
+    const type = typeof block.type === 'string' ? block.type : ''
+    return !(((type === 'page' || type === 'link') && !block.page) || (type === 'database' && !block.db))
   }
-  for (const [id, val] of Object.entries<Data>(source.dbs)) {
+  for (const [id, val] of Object.entries(sourceDbs)) {
+    const nextId = dids.get(id)
+    if (!nextId || !isRecord(val)) continue
     const d = structuredClone(val)
-    d.id = dids.get(id)
-    d.page = pids.get(d.page)
-    if (!d.page) throw Error('备份缺少数据库所在页面')
-    d.order = list(d.order)
-    d.templates = list(d.templates)
-    if (d.default) d.default = pids.get(d.default)
-    for (const col of d.columns) {
-      if (col.target) {
-        const nextTarget = dids.get(col.target)
-        if (nextTarget) col.target = nextTarget
-        else {
-          delete col.target
-          delete col.mirror
+    const nextPage = typeof d.page === 'string' ? pids.get(d.page) : undefined
+    if (!nextPage) throw Error('备份缺少数据库所在页面')
+    const order = isArray(d.order) ? list(d.order) : []
+    const templates = isArray(d.templates) ? list(d.templates) : []
+    if (typeof d.default === 'string' && d.default) d.default = pids.get(d.default)
+    if (isArray(d.columns)) {
+      for (const col of d.columns) {
+        if (!isRecord(col)) continue
+        if (typeof col.target === 'string' && col.target) {
+          const nextTarget = dids.get(col.target)
+          if (nextTarget) col.target = nextTarget
+          else {
+            delete col.target
+            delete col.mirror
+            delete col.reverse
+          }
         }
       }
     }
-    if (d.removed) {
+    if (isRecord(d.removed)) {
       if (d.removed.block) remap(d.removed.block)
-      d.removed.rows = list(d.removed.rows || [])
+      d.removed.rows = list(isArray(d.removed.rows) ? d.removed.rows : [])
     }
-    dbs[d.id] = d
+    dbs[nextId] = { ...d, id: nextId, page: nextPage, order, templates }
   }
-  for (const [id, val] of Object.entries<Data>(source.pages)) {
+  for (const [id, val] of Object.entries(sourcePages)) {
+    const nextId = pids.get(id)
+    if (!nextId || !isRecord(val)) continue
     const p = structuredClone(val)
-    p.id = pids.get(id)
-    p.parent = pids.get(p.parent) || null
-    p.blocks = p.blocks.filter(remap)
-    if (p.db) {
-      p.db = dids.get(p.db)
-      if (!dbs[p.db]) throw Error('备份缺少记录所属的数据库')
-      for (const col of dbs[p.db].columns) {
-        if (col.type === 'relation' && p.props[col.id]) p.props[col.id] = list(p.props[col.id])
-        // People in another installation cannot be granted access by an imported file.
-        if (col.type === 'person') delete p.props[col.id]
+    const parent = (typeof p.parent === 'string' ? pids.get(p.parent) : undefined) || null
+    const blocks = isArray(p.blocks) ? p.blocks.filter(remap) : []
+    if (typeof p.db === 'string' && p.db) {
+      const nextDb = dids.get(p.db)
+      if (!nextDb || !dbs[nextDb]) throw Error('备份缺少记录所属的数据库')
+      p.db = nextDb
+      if (isRecord(p.props)) {
+        for (const [colId, colType] of colTypes.get(nextDb) || []) {
+          if (colType === 'relation') {
+            const raw = p.props[colId]
+            if (isArray(raw)) p.props[colId] = list(raw)
+            else if (typeof raw === 'string' && raw) p.props[colId] = list([raw])
+          }
+          // People in another installation cannot be granted access by an imported file.
+          if (colType === 'person') delete p.props[colId]
+        }
       }
     }
-    pages[p.id] = p
+    pages[nextId] = { ...p, id: nextId, parent, blocks }
   }
   // Keep the remapped document valid throughout attachment staging.
   // The destination only adopts pages and databases, never personal favorites.
+  const favorites: string[] = []
+  const sourceHome = typeof source.home === 'string' ? pids.get(source.home) : undefined
   return {
     schema: 1,
     name: typeof source.name === 'string' ? source.name : '',
-    favorites: [],
+    favorites,
     pages,
     dbs,
-    home: pids.get(source.home) || Object.keys(pages).find((id) => !pages[id].trash && !pages[id].parent),
+    home: sourceHome || Object.keys(pages).find((id) => !pages[id].trash && !pages[id].parent),
   }
 }
 type Token = { style: 'same' | 'ins' | 'del'; text: string }

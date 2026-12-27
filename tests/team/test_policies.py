@@ -613,13 +613,20 @@ def test_sidebar_layout_belongs_to_one_account_and_filters_revoked_pins(server):
     assert layout["version"] == 1
     assert post(peer, "sync")["sidebar"] == layout
     assert post(owner, "sync")["sidebar"] is None
-    post(peer, "sidebar-save", 409, version=0, tabs=tabs)
+    conflict = post(peer, "sidebar-save", 409, version=0, tabs=tabs)
+    assert conflict["sidebar"] == layout
+    assert conflict["access"] == post(peer, "sync")["access"]
+    assert "doc" not in conflict
     post(peer, "sidebar-save", 422, version=1, tabs=tabs * 2)
     post(peer, "sidebar-save", 422, version=1, tabs=[dict(tabs[0], sections=["unknown"])])
     post(owner, "grant", page=pid, target=member, role=0)
     revoked = post(peer, "sync")
     assert pid not in revoked["doc"]["pages"]
     assert revoked["sidebar"]["tabs"][0]["shortcuts"] == ["library"]
+    conflict = post(peer, "sidebar-save", 409, version=0, tabs=[dict(tabs[0], shortcuts=[])])
+    assert conflict["access"] == revoked["access"]
+    assert conflict["sidebar"] == revoked["sidebar"]
+    assert pid not in str(conflict)
 
 
 def test_shared_area_tracks_direct_grants_links_and_return_to_private(server):

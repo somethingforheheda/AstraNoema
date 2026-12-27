@@ -1,15 +1,32 @@
 // Motion never gates an edit, navigation, or a save. CSS handles local press
 // feedback. These helpers coordinate transitions across DOM replacements.
 import {icon} from './icons.js'
+
+type Target=Element|null|undefined
+type Bounds=Pick<DOMRectReadOnly,'left'|'top'|'width'|'height'>
+type SurfaceFrame={offset:number;transformOrigin:string;transform:string;borderRadius?:string}
+type Position={el:HTMLElement;r:DOMRect}
+type Spring=ReturnType<typeof spring>
+type Indicator={marker:HTMLElement;x:Spring;w:Spring}
+type ImageBox=HTMLElement&{returnImage?:()=>boolean}
+type DragKind='block'|'row'|'card'
+type Point=Pick<PointerEvent,'clientX'|'clientY'>
+type Pan={canvas:Element|null;scroll:Element|null;dx:number;dy:number;point:Point;time:number}
+
 const ease='cubic-bezier(.2,.78,.22,1)'
-const active=new Set<any>(),drivers=new Set<any>(),outgoing=new Map()
+const active=new Set<Animation>(),drivers=new Set<{finish:()=>void}>(),outgoing=new Map<string,HTMLElement>()
 let reduced=false
-export function moving(){
-  return !reduced&&!document.hidden&&!document.documentElement?.hasAttribute?.('data-still')&&!matchMedia('(prefers-reduced-motion: reduce)').matches
+function motionDisabled(){
+  return reduced||document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches
 }
-export function motionPreference(value){
+export function moving(){
+  return !motionDisabled()&&!document.documentElement?.hasAttribute?.('data-still')
+}
+export function motionPreference(value:boolean|undefined){
   reduced=!!value
-  const off=!moving()
+  // Derive this flag from preferences only. Reading the previous flag here
+  // would make a single reduced-motion session permanently disable animations.
+  const off=motionDisabled()
   document.documentElement.toggleAttribute('data-still',off)
   if(off){
     for(const driver of [...drivers])driver.finish()
@@ -18,7 +35,7 @@ export function motionPreference(value){
     outgoing.clear()
   }
 }
-export function animateUI(el: any, frames: any, duration: any = 190, curve: any = ease, done?: any){
+export function animateUI(el:Target,frames:Keyframe[]|PropertyIndexedKeyframes,duration=190,curve=ease,done?:()=>void){
   if(!el?.animate||!moving()||!el.isConnected){done?.();return}
   const a=el.animate(frames,{duration,easing:curve})
   active.add(a)
@@ -30,12 +47,12 @@ export function animateUI(el: any, frames: any, duration: any = 190, curve: any 
 }
 // Closed form of a critically damped spring. No per-frame lerp or fixed refresh
 // rate. Changing the target preserves instantaneous position and velocity.
-export function springStep(x,v,target,dt,rate=29){
+export function springStep(x:number,v:number,target:number,dt:number,rate=29):[number,number]{
   const d=x-target,b=v+rate*d,k=Math.exp(-rate*dt)
   return [target+(d+b*dt)*k,(v-rate*b*dt)*k]
 }
-export function spring(initial,paint,rate=29){
-  let x=initial,v=0,target=x,frame=0,last=0,complete
+export function spring(initial:number,paint:(value:number)=>void,rate=29){
+  let x=initial,v=0,target=x,frame=0,last=0,complete:(()=>void)|null|undefined
   function stop(){
     if(frame)cancelAnimationFrame(frame)
     frame=0;drivers.delete(api)
@@ -45,7 +62,7 @@ export function spring(initial,paint,rate=29){
     const cb=complete;complete=null
     paint(x);cb?.()
   }
-  function tick(now){
+  function tick(now:number){
     const dt=Math.max(0,(now-last)/1000)
     last=now
     ;[x,v]=springStep(x,v,target,dt,rate)
@@ -53,25 +70,25 @@ export function spring(initial,paint,rate=29){
     paint(x);frame=requestAnimationFrame(tick)
   }
   const api={finish,stop,
-    set(value,speed=0){stop();complete=null;x=target=value;v=speed;paint(x)},
-    to(value,cb){
+    set(value:number,speed=0){stop();complete=null;x=target=value;v=speed;paint(x)},
+    to(value:number,cb?:()=>void){
       target=value;complete=cb
       if(!moving()||x===target&&!v)return finish()
       if(!frame){last=performance.now();drivers.add(api);frame=requestAnimationFrame(tick)}
     },get value(){return x}}
   return api
 }
-export function pulse(el,star=false){
+export function pulse(el:Target,star=false){
   if(!el||!moving())return
   if(el.matches('.tick')){
-    el.classList.toggle('tick-acted',el.checked)
-    if(el.checked)animateUI(el,[{boxShadow:'0 0 0 0 color-mix(in srgb,var(--blue) 42%,transparent)'},{boxShadow:'0 0 0 6px transparent'}],280,'ease-out')
+    el.classList.toggle('tick-acted',(el as HTMLInputElement).checked)
+    if((el as HTMLInputElement).checked)animateUI(el,[{boxShadow:'0 0 0 0 color-mix(in srgb,var(--blue) 42%,transparent)'},{boxShadow:'0 0 0 6px transparent'}],280,'ease-out')
   }
   animateUI(el,star?[{transform:'scale(.74) rotate(-14deg)'},{transform:'scale(1.18) rotate(5deg)',offset:.46},{transform:'none'}]:
     [{scale:'.89'},{scale:'1.055',offset:.54},{scale:'1'}],star?310:220)
 }
-const copiedTimers=new WeakMap()
-export function flashCopied(el: any, ms = 1350){
+const copiedTimers=new WeakMap<Element,{t:ReturnType<typeof setTimeout>;restore:()=>void}>()
+export function flashCopied(el:Target, ms = 1350){
   if(!el||!el.isConnected)return
   const prev=copiedTimers.get(el)
   if(prev){clearTimeout(prev.t);prev.restore()}
@@ -92,27 +109,29 @@ export function flashCopied(el: any, ms = 1350){
   }
   copiedTimers.set(el,{t:setTimeout(restore,ms),restore})
 }
-export function reveal(el,x=0,y=5,duration=205){
+export function reveal(el:Target,x=0,y=5,duration=205){
   animateUI(el,[{opacity:.55,translate:x+'px '+y+'px'},{opacity:1,offset:.45},{opacity:1,translate:'0 0'}],duration)
 }
 // Map screen-space rectangles to local transforms. A control inside a moving
 // frame needs the inverse of that frame's *current* scale, not the inverse
 // interpolated between two endpoints. This keeps text and icons at 1:1.
-export function surfaceFrames(from: any, to: any, outerFrom?: any, outerTo?: any){
+export function surfaceFrames(from:Bounds,to:Bounds):SurfaceFrame[]
+export function surfaceFrames(from:Bounds,to:Bounds,outerFrom:Bounds,outerTo:Bounds):SurfaceFrame[]
+export function surfaceFrames(from:Bounds,to:Bounds,outerFrom?:Bounds,outerTo?:Bounds){
   // Sample the reciprocal curve more densely near the smaller endpoint.
   // A pure translation (or a small resize) needs only two keyframes.
   const frames=[],offsets=new Set([0,1])
-  if(outerFrom)for(const axis of ['width','height']){
-    const ratio=outerTo[axis]/outerFrom[axis]
+  if(outerFrom)for(const axis of ['width','height'] as const){
+    const ratio=outerTo![axis]/outerFrom[axis]
     const steps=Math.min(48,Math.ceil(Math.abs(Math.log(ratio))/.095))
     for(let i=1;i<steps;i++)offsets.add((ratio**(i/steps)-1)/(ratio-1))
   }
   for(const t of [...offsets].sort((a,b)=>a-b)){
-    const mix=(a,b)=>a+(b-a)*t
-    const sx=outerFrom?mix(outerFrom.width,outerTo.width)/outerTo.width:1
-    const sy=outerFrom?mix(outerFrom.height,outerTo.height)/outerTo.height:1
-    const x=outerFrom?mix(outerFrom.left,outerTo.left):0
-    const y=outerFrom?mix(outerFrom.top,outerTo.top):0
+    const mix=(a:number,b:number)=>a+(b-a)*t
+    const sx=outerFrom?mix(outerFrom.width,outerTo!.width)/outerTo!.width:1
+    const sy=outerFrom?mix(outerFrom.height,outerTo!.height)/outerTo!.height:1
+    const x=outerFrom?mix(outerFrom.left,outerTo!.left):0
+    const y=outerFrom?mix(outerFrom.top,outerTo!.top):0
     const dx=(mix(from.left,to.left)-x)/sx-(to.left-(outerTo?.left||0))
     const dy=(mix(from.top,to.top)-y)/sy-(to.top-(outerTo?.top||0))
     const w=mix(from.width,to.width)/to.width/sx,h=mix(from.height,to.height)/to.height/sy
@@ -124,31 +143,31 @@ export const surfaceEase='cubic-bezier(.32,.09,.18,1)'
 // When the database moves between a block and a page we re-render it, but
 // its left column, view tabs and page scroll position should stay continuous.
 // Only the heading, toolbar and table viewport move, never individual rows.
-let inlinePosition
-function databaseParts(scroll,id){
-  const root=scroll.querySelector('.database[data-block="'+CSS.escape(id)+'"]')
+let inlinePosition:{page:string;id:string;here:number}|null|undefined
+function databaseParts(scroll:HTMLElement,id:string){
+  const root=scroll.querySelector<HTMLElement>('.database[data-block="'+CSS.escape(id)+'"]')
   if(!root)return
-  return {root,title:root.querySelector('.db-title-row'),bar:root.querySelector(':scope > .db-toolbar'),
-    table:root.querySelector(':scope > .db-canvas'),tabs:root.querySelector('.db-tabs'),tools:root.querySelector('.db-actions')}
+  return {root,title:root.querySelector<HTMLElement>('.db-title-row'),bar:root.querySelector<HTMLElement>(':scope > .db-toolbar'),
+    table:root.querySelector<HTMLElement>(':scope > .db-canvas'),tabs:root.querySelector<HTMLElement>('.db-tabs'),tools:root.querySelector<HTMLElement>('.db-actions')}
 }
-export function databaseBefore(scroll: any, page: any, expand: any, target?: any){
-  if(!page||scroll.firstElementChild?.dataset.doc!==page){inlinePosition=null;return}
-  const expanded=scroll.querySelector('.database.expanded')?.dataset.block
+export function databaseBefore(scroll:HTMLElement,page:string|null|undefined,expand:string|null|undefined,target?:string|null){
+  if(!page||(scroll.firstElementChild as HTMLElement|null)?.dataset.doc!==page){inlinePosition=null;return}
+  const expanded=scroll.querySelector<HTMLElement>('.database.expanded')?.dataset.block
   if(!!expand===!!expanded||target&&target!==expanded)return
-  const id=expand||expanded,parts=databaseParts(scroll,id)
+  const id=expand||expanded!,parts=databaseParts(scroll,id)
   if(!parts?.table||!parts.root.offsetWidth)return
   const top=scroll.getBoundingClientRect().top
   const here=parts.root.getBoundingClientRect().top-top
   if(expand)inlinePosition={page,id,here}
   const home=inlinePosition?.page===page&&inlinePosition.id===id?inlinePosition.here:40
-  const boxes={}
-  if(moving())for(const key of ['title','bar','table','tools']){
+  const boxes:Partial<Record<'title'|'bar'|'table'|'tools',DOMRect>>={}
+  if(moving())for(const key of ['title','bar','table','tools'] as const){
     const rect=parts[key]?.getBoundingClientRect()
     if(rect?.width&&rect.height)boxes[key]=rect
   }
   return {id,expand,home,boxes,left:parts.table.scrollLeft,tabs:parts.tabs?.scrollLeft||0}
 }
-export function databaseAfter(scroll,state){
+export function databaseAfter(scroll:HTMLElement,state:ReturnType<typeof databaseBefore>|null){
   if(!state)return false
   const {id,expand,home,boxes,left,tabs}=state,parts=databaseParts(scroll,id)
   if(!parts?.table||parts.root.classList.contains('expanded')!==!!expand)return false
@@ -161,7 +180,7 @@ export function databaseAfter(scroll,state){
   }
   if(!moving())return true
   const plans=[]
-  for(const key of ['title','bar','table','tools']){
+  for(const key of ['title','bar','table','tools'] as const){
     const el=parts[key],before=boxes[key]
     if(!el||!el.offsetWidth)continue
     if(!before){plans.push(()=>reveal(el,0,5,220));continue}
@@ -170,12 +189,12 @@ export function databaseAfter(scroll,state){
     const to=el.getBoundingClientRect()
     // The toolbar actions are right-aligned within the moving bar.
     const parent=(key==='tools'||key==='title'&&parts.bar?.contains?.(el))&&boxes.bar&&parts.bar?.getBoundingClientRect()
-    const x=before.left-to.left-(parent?boxes.bar.left-parent.left:0)
-    const y=before.top-to.top-(parent?boxes.bar.top-parent.top:0)
+    const x=before.left-to.left-(parent?boxes.bar!.left-parent.left:0)
+    const y=before.top-to.top-(parent?boxes.bar!.top-parent.top:0)
     if(Math.abs(y)>innerHeight){plans.push(()=>reveal(el,0,9,230));continue}
     const scale=key==='title'&&to.height&&before.height<70&&to.height<70?before.height/to.height:1
-    const first: any={transformOrigin:'0 0',transform:'translate('+x+'px,'+y+'px) scale('+scale+')'}
-    const last: any={transformOrigin:'0 0',transform:'translate(0px,0px) scale(1)'}
+    const first:Keyframe={transformOrigin:'0 0',transform:'translate('+x+'px,'+y+'px) scale('+scale+')'}
+    const last:Keyframe={transformOrigin:'0 0',transform:'translate(0px,0px) scale(1)'}
     if(key==='table'&&to.width>before.width+2){
       first.clipPath='inset(0 '+(to.width-before.width)+'px 0 0)'
       last.clipPath='inset(0)'
@@ -193,28 +212,28 @@ export function databaseAfter(scroll,state){
   plans.forEach(run=>run())
   return true
 }
-const surfaceRuns=new WeakMap()
-function endSurface(el){
+const surfaceRuns=new WeakMap<Element,Animation[]>()
+function endSurface(el:Element){
   const run=surfaceRuns.get(el)
   if(!run)return
   surfaceRuns.delete(el)
   el.classList.remove('surface-moving')
   for(const a of run)a.cancel()
 }
-export function surfaceState(el){
+export function surfaceState(el:Target){
   if(!el||!moving()||!el.isConnected||el.matches('.motion-sheet,.lightbox'))return null
   const rect=el.getBoundingClientRect()
   if(!rect.width||!rect.height)return null
   const parts=[...el.children].filter(x=>!x.matches('.peek-resize,.peek-edge,.pick-layer')).map(x=>({el:x,r:x.getBoundingClientRect()})).filter(x=>x.r.width&&x.r.height)
   return {rect,parts,radius:getComputedStyle(el).borderRadius}
 }
-export function morphSurface(el: any, before: any, ms: any = 370, replace: any = false){
+export function morphSurface(el:Target,before:ReturnType<typeof surfaceState>|undefined,ms=370,replace=false){
   if(!before||!el||!moving())return false
   endSurface(el)
   const after=surfaceState(el)
   if(!after||!after.parts.length||after.parts.length>6)return false
   const from=before.rect,to=after.rect
-  const run=[]
+  const run:Animation[]=[]
   surfaceRuns.set(el,run)
   el.classList.add('surface-moving')
   // Clip at the moving edge and keep the document, titles and toolbar
@@ -238,7 +257,7 @@ export function morphSurface(el: any, before: any, ms: any = 370, replace: any =
   if(main)run.push(main)
   return true
 }
-export function menuIn(box,rect){
+export function menuIn(box:HTMLElement,rect:Bounds){
   const sheet=box.classList.contains('motion-sheet')
   const x=box.offsetLeft,y=box.offsetTop,w=box.offsetWidth,h=box.offsetHeight
   const left=Math.min(w,Math.max(0,rect.left+rect.width/2-x))
@@ -254,15 +273,15 @@ export function menuIn(box,rect){
 }
 // The logical close happens synchronously. Retiring surfaces are never
 // interactive or part of the next dialog's focus order.
-export function retire(root,kind){
-  const el=root.firstElementChild
+export function retire(root:Element,kind:string){
+  const el=root.firstElementChild as HTMLElement|null
   if(!el)return
   const previous=outgoing.get(kind)
   if(previous){previous.remove();outgoing.delete(kind)}
   if(!moving()||el.querySelector('iframe,video,audio')||root.id==='toast'&&!el.offsetHeight){
     el.remove();return
   }
-  const box=kind==='modal'?el.querySelector('.modal'):el
+  const box:ImageBox=kind==='modal'?el.querySelector<HTMLElement>('.modal')!:el
   const sheet=box?.classList.contains('motion-sheet')
   const pos=el.getBoundingClientRect()
   const cs=getComputedStyle(box),transform=cs.transform,opacity=getComputedStyle(el).opacity
@@ -287,10 +306,10 @@ export function retire(root,kind){
   if(!box.classList.contains('lightbox'))animateUI(box,[{transform},{transform:end}],endTime,'cubic-bezier(.45,0,.75,.55)')
   animateUI(el,[{opacity},{opacity:0}],endTime,'ease-in',cleanup)
 }
-export function cancelRetired(kind){
+export function cancelRetired(kind:string){
   outgoing.get(kind)?.remove();outgoing.delete(kind)
 }
-export function modalIn(dim: any, box: any, prior?: any){
+export function modalIn(dim:Element,box:HTMLElement,prior?:ReturnType<typeof surfaceState>){
   if(prior&&morphSurface(box,prior,310,true))return
   if(box.classList.contains('lightbox')){
     animateUI(dim,[{opacity:0},{opacity:1}],180)
@@ -304,7 +323,7 @@ export function modalIn(dim: any, box: any, prior?: any){
     :[{opacity:0,transform:'translateY(10px) scale(.972)'},{opacity:1,offset:.35},{opacity:1,transform:'none'}]
   animateUI(box,frames,sheet?260:220,'cubic-bezier(.2,.82,.22,1)')
 }
-export function bindSheet(el,close,cls='motion-sheet'){
+export function bindSheet(el:HTMLElement,close:()=>void,cls='motion-sheet'){
   const sheet=matchMedia('(max-width:680px)').matches
   const wasSheet=el.classList.contains(cls)
   if(!sheet&&!wasSheet)return false
@@ -337,13 +356,14 @@ export function bindSheet(el,close,cls='motion-sheet'){
 }
 // A gesture owns only its dedicated edge or handle. Scroll, media, drag
 // selection and IME interaction retain their native pointer paths.
-export function dragAxis(el,axis,allow,move){
-  let drag
-  const at=e=>axis==='x'?e.clientX:e.clientY
+export function dragAxis(el:HTMLElement,axis:'x'|'y',allow:(e:PointerEvent)=>boolean,
+  move:(pixels:number,velocity:number,final:'end'|'cancel'|null)=>void){
+  let drag:{id:number;start:number;last:number;time:number;v:number;moved?:boolean}|null|undefined
+  const at=(e:PointerEvent)=>axis==='x'?e.clientX:e.clientY
   el.addEventListener('pointerdown',e=>{
     if(drag||!e.isPrimary||e.button!==0||!allow(e))return
     drag={id:e.pointerId,start:at(e),last:at(e),time:e.timeStamp,v:0}
-    if(e.isTrusted)e.target.setPointerCapture(e.pointerId)
+    if(e.isTrusted)(e.target as Element).setPointerCapture(e.pointerId)
   })
   el.addEventListener('pointermove',e=>{
     if(drag?.id!==e.pointerId)return
@@ -353,12 +373,12 @@ export function dragAxis(el,axis,allow,move){
     if(dt>0){drag.v=(now-drag.last)/dt;drag.time=e.timeStamp;drag.last=now}
     move(now-drag.start,drag.v,null)
   })
-  for(const type of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(type,e=>{
+  for(const type of ['pointerup','pointercancel','lostpointercapture'] as const)el.addEventListener(type,e=>{
     if(drag?.id!==e.pointerId)return
     const d=drag;drag=null
     if(!d.moved)return
     if(type==='pointerup'&&Math.abs(at(e)-d.start)>9){
-      const guard=ev=>{ev.preventDefault();ev.stopImmediatePropagation()}
+      const guard=(ev:MouseEvent)=>{ev.preventDefault();ev.stopImmediatePropagation()}
       el.addEventListener('click',guard,{capture:true,once:true})
       setTimeout(()=>el.removeEventListener('click',guard,true),260)
     }
@@ -368,7 +388,7 @@ export function dragAxis(el,axis,allow,move){
 const dropEdges=['drop-before','drop-after','drop-left','drop-right']
 // Repeated dragover events are common even over the same pixel. Keep the current
 // marker mounted until the edge actually changes, including over nested links.
-export function markEdge(el: any, edge?: any){
+export function markEdge(el:Element,edge?:string|null){
   const next=edge&&'drop-'+edge
   if(next&&el.classList.contains(next))return
   const last=dropEdges.find(k=>el.classList.contains(k))
@@ -376,7 +396,7 @@ export function markEdge(el: any, edge?: any){
   else if(last)el.classList.remove(last)
   else if(next)el.classList.add(next)
 }
-export function initMotion(pref){
+export function initMotion(pref:{reduceMotion?:boolean}){
   const sync=()=>motionPreference(pref.reduceMotion)
   sync()
   matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change',sync)
@@ -394,18 +414,18 @@ export function initMotion(pref){
     window.addEventListener('orientationchange',()=>setTimeout(syncViewport,120),{passive:true})
   }
   document.addEventListener('change',e=>{
-    if((e.target as any).matches('input.tick'))pulse(e.target)
+    if((e.target as Element).matches('input.tick'))pulse(e.target as Element)
   },true)
   document.addEventListener('click',e=>{
-    if(e.detail===0&&(e.target as any).closest('button'))pulse((e.target as any).closest('button'))
+    if(e.detail===0&&(e.target as Element).closest('button'))pulse((e.target as Element).closest('button'))
   },true)
-  let source
+  let source:Target
   function reset(){
     source?.classList.remove('motion-drag');source=null
     document.querySelectorAll('.drop-before,.drop-after,.drop-over,.drop-left,.drop-right').forEach(el=>el.classList.remove('drop-before','drop-after','drop-over','drop-left','drop-right'))
   }
   document.addEventListener('dragstart',e=>{
-    source=(e.target as any).closest('.db-row,.record-card,.record-list,.side-page,.block,.view-tab')
+    source=(e.target as Element).closest('.db-row,.record-card,.record-list,.side-page,.block,.view-tab')
     requestAnimationFrame(()=>source?.classList.add('motion-drag'))
   },true)
   document.addEventListener('dragend',reset,true)
@@ -416,11 +436,11 @@ export function initMotion(pref){
 
 // Measure only a bounded set of mounted items. Use stable record/block IDs,
 // never compare unrelated notes or turn a large table into hundreds of layers.
-export function positions(root,selector,key){
+export function positions(root:Target,selector:string,key:string){
   if(!root||!moving()||!root.getClientRects().length)return null
-  const items=root.querySelectorAll(selector)
+  const items=root.querySelectorAll<HTMLElement>(selector)
   if(items.length>650)return null
-  const result=new Map()
+  const result=new Map<string,Position>()
   for(const el of items){
     const id=el.dataset[key]
     if(!id)continue
@@ -431,11 +451,11 @@ export function positions(root,selector,key){
   }
   return result
 }
-export function reorder(before,root,selector,key,duration=270){
+export function reorder(before:ReturnType<typeof positions>|undefined,root:Target,selector:string,key:string,duration=270){
   if(!before?.size)return
   const after=positions(root,selector,key)
   if(!after)return
-  const tasks=[],fresh=[]
+  const tasks:(()=>void)[]=[],fresh:HTMLElement[]=[]
   let openedDown=false
   for(const [id,{el,r}] of after){
     const last=before.get(id)
@@ -463,18 +483,18 @@ export function reorder(before,root,selector,key,duration=270){
   })
   tasks.slice(0,48).forEach(run=>run())
 }
-export function editorPositions(root){
-  const doc=root?.querySelector('.doc')
+export function editorPositions(root:Target){
+  const doc=root?.querySelector<HTMLElement>('.doc')
   if(!doc)return null
   return {page:doc.dataset.doc,blocks:positions(doc,'.block[data-bid]','bid')}
 }
-export function editorMove(before,root){
-  const doc=root?.querySelector('.doc')
+export function editorMove(before:ReturnType<typeof editorPositions>|undefined,root:Target){
+  const doc=root?.querySelector<HTMLElement>('.doc')
   if(!doc||before?.page!==doc.dataset.doc||!before?.blocks)return
   reorder(before.blocks,doc,'.block[data-bid]','bid',212)
   // Retain a single removed text block for a short exit, but skip when collapsing
   // multiple toggle children (otherwise one stray line lingers over upward-sliding siblings).
-  const ids=new Set([...doc.querySelectorAll('.block[data-bid]')].map(el=>el.dataset.bid))
+  const ids=new Set([...doc.querySelectorAll<HTMLElement>('.block[data-bid]')].map(el=>el.dataset.bid))
   const removed=[]
   for(const [id,item] of before.blocks){
     if(!ids.has(id)&&!item.el.isConnected)removed.push(item)
@@ -484,35 +504,39 @@ export function editorMove(before,root){
     if(el.querySelector('.rich')&&el.textContent&&!el.querySelector('img,video,iframe,input:focus')){
       const ghost=document.createElement('div')
       ghost.className='block-exit';ghost.inert=true
-      ghost.textContent=el.querySelector('.rich').textContent
+      ghost.textContent=el.querySelector('.rich')!.textContent
       Object.assign(ghost.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'})
       document.body.append(ghost)
       animateUI(ghost,[{opacity:.55},{opacity:0,translate:'0 -4px'}],95,'ease-out',()=>ghost.remove())
     }
   }
 }
-const indicators=new WeakMap()
-export function viewBefore(root){
-  const tabs=root.querySelector('.db-tabs'),tab=tabs?.querySelector('.active')
+const indicators=new WeakMap<Element,Indicator>()
+export function viewBefore(root:Element){
+  const tabs=root.querySelector<HTMLElement>('.db-tabs'),tab=tabs?.querySelector<HTMLElement>('.active')
   if(!moving())return null
-  if(!tab)return {single:true,layout:root.className,rows:positions(root,'[data-row]','row'),search:!!root.querySelector('.db-search')}
-  const dot=indicators.get(tabs)
+  if(!tab)return {single:true as const,layout:root.className,rows:positions(root,'[data-row]','row'),search:!!root.querySelector('.db-search')}
+  const dot=indicators.get(tabs!)
   return {id:tab.dataset.view,left:dot?.x.value??tab.offsetLeft,width:dot?.w.value??tab.offsetWidth,dot,
     layout:root.className,rows:positions(root,'[data-row]','row'),search:!!root.querySelector('.db-search')}
 }
-export function viewAfter(previous,root){
-  const tabs=root.querySelector('.db-tabs'),tab=tabs?.querySelector('.active')
+export function revealSearch(root:Element){
+  if(!moving())return
+  const field=root.querySelector<HTMLElement>('.db-search')
+  if(!field)return
+  field.style.transformOrigin='right center'
+  animateUI(field,[{opacity:.25,transform:'scaleX(.68) translateX(10px)'},{opacity:1,offset:.4},{opacity:1,transform:'none'}],195)
+}
+export function viewAfter(previous:ReturnType<typeof viewBefore>|undefined,root:Element){
+  const tabs=root.querySelector<HTMLElement>('.db-tabs'),tab=tabs?.querySelector<HTMLElement>('.active')
   if(!previous||!moving())return
-  if(!tab||previous.single){
+  if(!tabs||!tab||previous.single){
     if(root.className!==previous.layout){
       reveal(root.querySelector('.db-toolbar'),0,-3,190)
       reveal(root.querySelector('.db-canvas'),0,5,210)
     }else{
       reorder(previous.rows,root,'[data-row]','row')
-      if(!previous.search){
-        const sb=root.querySelector('.db-search')
-        if(sb){sb.style.transformOrigin='right center';animateUI(sb,[{opacity:.25,transform:'scaleX(.68) translateX(10px)'},{opacity:1,offset:.4},{opacity:1,transform:'none'}],195)}
-      }
+      if(!previous.search)revealSearch(root)
     }
     return
   }
@@ -528,10 +552,9 @@ export function viewAfter(previous,root){
     marker.className='view-marker';marker.setAttribute('aria-hidden','true')
     let pair=previous.dot
     if(!pair){
-      pair={marker}
-      const paint=()=>{pair.marker.style.transform='translateX('+pair.x.value+'px) scaleX('+Math.max(.01,pair.w.value/100)+')'}
-      pair.x=spring(previous.left,paint,32)
-      pair.w=spring(previous.width,paint,32)
+      const paint=()=>{dot.marker.style.transform='translateX('+dot.x.value+'px) scaleX('+Math.max(.01,dot.w.value/100)+')'}
+      const dot:Indicator={marker,x:spring(previous.left,paint,32),w:spring(previous.width,paint,32)}
+      pair=dot
     }
     pair.marker=marker
     indicators.set(tabs,pair);tabs.classList.add('in-transit');tabs.append(marker)
@@ -548,17 +571,14 @@ export function viewAfter(previous,root){
     animateUI(root.querySelector('.db-canvas'),[{opacity:.74,translate:dx+'px 0'},{opacity:1,translate:'0 0'}],175)
   }else{
     reorder(previous.rows,root,'[data-row]','row')
-    if(!previous.search){
-      const sb=root.querySelector('.db-search')
-      if(sb){sb.style.transformOrigin='right center';animateUI(sb,[{opacity:.25,transform:'scaleX(.68) translateX(10px)'},{opacity:1,offset:.4},{opacity:1,transform:'none'}],195)}
-    }
+    if(!previous.search)revealSearch(root)
   }
 }
 
 
 // The panel's spring outlives individual records. A second interaction
 // can reverse the slide without replaying the entrance on every render.
-let peekSurface=null
+let peekSurface:{panel:HTMLElement;overlay:HTMLElement;center:boolean;id:string;rect:DOMRect;closing?:boolean}|null=null
 const peekDrive=spring(0,v=>{
   if(!peekSurface)return
   const {panel,overlay,center}=peekSurface
@@ -574,12 +594,12 @@ const peekDrive=spring(0,v=>{
     panel.style.transform='translateX('+(100*(1-p))+'%)'
   }
 },29)
-function resetPeekStyle(panel: any, overlay: any){
+function resetPeekStyle(panel:HTMLElement,overlay:HTMLElement){
   panel.style.transform='';panel.style.opacity=''
   overlay.style.opacity='';overlay.style.backgroundColor=''
 }
-export function peekIn(overlay: any, center: any, id: any, close: any, before?: any, dir: any = 1){
-  const panel=overlay.querySelector('.peek-panel')
+export function peekIn(overlay:HTMLElement,center:boolean,id:string,close:()=>void,before?:ReturnType<typeof surfaceState>,dir=1){
+  const panel=overlay.querySelector<HTMLElement>('.peek-panel')!
   const prior=peekSurface
   const first=!prior||prior.closing
   const swap=prior&&prior.center!==center&&!first
@@ -601,10 +621,10 @@ export function peekIn(overlay: any, center: any, id: any, close: any, before?: 
     const veil=getComputedStyle(overlay).getPropertyValue('--veil')
     animateUI(overlay,[{backgroundColor:center?'transparent':veil},{backgroundColor:center?veil:'transparent'}],320,surfaceEase)
   }else if(prior.id!==id)reveal(panel.querySelector('.peek-scroll'),0,dir<0?-10:10,215)
-  const handle=panel.querySelector('.peek-bar')
+  const handle=panel.querySelector<HTMLElement>('.peek-bar')!
   const edge=document.createElement('div')
   edge.className='peek-edge';panel.append(edge)
-  for(const el of [handle,edge])dragAxis(el,'x',e=>matchMedia('(max-width:680px)').matches&&!e.target.closest('button'),(dx,speed,final)=>{
+  for(const el of [handle,edge])dragAxis(el,'x',e=>matchMedia('(max-width:680px)').matches&&!(e.target as Element).closest('button'),(dx,speed,final)=>{
     if(peekSurface?.panel!==panel)return
     const width=panel.clientWidth||1
     if(moving())peekDrive.set(1-Math.min(1,Math.max(0,dx/width)),-Math.max(-4,Math.min(4,speed*1000/width)))
@@ -613,7 +633,7 @@ export function peekIn(overlay: any, center: any, id: any, close: any, before?: 
     else peekDrive.to(1,()=>resetPeekStyle(panel,overlay))
   })
 }
-export function peekOut(root,instant=false){
+export function peekOut(root:Element,instant=false){
   const current=peekSurface
   if(!current){root.replaceChildren();return}
   if(current.closing&&!instant)return
@@ -621,7 +641,7 @@ export function peekOut(root,instant=false){
   const {overlay,panel}=current
   endSurface(panel)
   overlay.inert=true;overlay.classList.add('leaving')
-  for(const media of overlay.querySelectorAll('video,audio'))media.pause()
+  for(const media of overlay.querySelectorAll<HTMLMediaElement>('video,audio'))media.pause()
   const finish=()=>{
     if(peekSurface===current)peekSurface=null
     overlay.remove()
@@ -629,8 +649,8 @@ export function peekOut(root,instant=false){
   if(instant||panel.querySelector('iframe')){peekDrive.set(0);finish()}
   else peekDrive.to(0,finish)
 }
-let sideProgress,desktopOffset,sideMobile
-export function setupSideMotion(closeSide){
+let sideProgress:Spring,desktopOffset:Spring,sideMobile:boolean|undefined
+export function setupSideMotion(closeSide:()=>void){
   const root=document.querySelector<HTMLElement>('#workspace')!,side=document.querySelector<HTMLElement>('#sidebar')!
   const main=document.querySelector<HTMLElement>('#main')!,shade=document.querySelector<HTMLElement>('#shade')!
   sideProgress=spring(root.classList.contains('closed')?0:1,v=>{
@@ -638,7 +658,7 @@ export function setupSideMotion(closeSide){
     if(sideMobile)shade.style.opacity=String(v)
   },27)
   desktopOffset=spring(0,x=>{main.style.translate=x+'px 0'},27)
-  dragAxis(side,'x',e=>matchMedia('(max-width:760px)').matches&&e.pointerType==='touch'&&!e.target.closest('input,textarea,select'),(dx,speed,final)=>{
+  dragAxis(side,'x',e=>matchMedia('(max-width:760px)').matches&&e.pointerType==='touch'&&!(e.target as Element).closest('input,textarea,select'),(dx,speed,final)=>{
     sideMobile=true
     const w=side.clientWidth||1
     if(dx>-7&&sideProgress.value===1)return
@@ -648,7 +668,7 @@ export function setupSideMotion(closeSide){
     else sideProgress.to(1,()=>{side.style.transform='';shade.style.opacity=''})
   })
 }
-export function slideSidebar(closed,small,instant=false){
+export function slideSidebar(closed:boolean,small:boolean,instant=false){
   const root=document.querySelector<HTMLElement>('#workspace')!,side=document.querySelector<HTMLElement>('#sidebar')!
   const main=document.querySelector<HTMLElement>('#main')!,shade=document.querySelector<HTMLElement>('#shade')!
   const was=root.classList.contains('closed'),floating=root.classList.contains('float')
@@ -685,11 +705,11 @@ export function slideSidebar(closed,small,instant=false){
 
 
 // Animate on a separate CSS property from the user's zoom/rotation transform.
-export function zoomImage(box,img,origin){
+export function zoomImage(box:ImageBox,img:HTMLImageElement,origin:Target){
   if(!origin||!moving())return
   const from=origin.getBoundingClientRect()
   if(!from.width||!from.height)return
-  function target(r){
+  function target(r:Bounds){
     const b=img.getBoundingClientRect()
     if(!b.width||!b.height)return null
     return {translate:(r.left-b.left+(r.width-b.width)/2)+'px '+(r.top-b.top+(r.height-b.height)/2)+'px',
@@ -712,9 +732,10 @@ export function zoomImage(box,img,origin){
 }
 // Native scrolling owns the gesture until a stationary finger has held the
 // source. Pointer capture alone cannot prevent Safari cancelling a touch pan.
-function holdToMove(source: any, kind: any, begin: any, move: any, release: any, cancel?: any, menu?: any){
+function holdToMove(source:HTMLElement,kind:DragKind,begin:(t:Touch)=>boolean,move:(t:Touch)=>boolean,
+  release:(t:Touch)=>void,cancel:()=>void,menu:(t:Touch)=>void){
   source.addEventListener('touchstart',event=>{
-    const target=event.target
+    const target=event.target as HTMLElement
     if(event.touches.length!==1||target.closest('a,input,select,textarea,video,audio,.touch-grip,.col-resize,.media-tools,.media-handle,.card-prop,.simple-table'))return
     if(target.closest('button:not(.row-icon,.page-link)')||target.closest('.selecting-rows'))return
     if(kind==='block'&&(target.closest('.database,.code-block')||target.isContentEditable&&source.contains(document.activeElement)))return
@@ -731,14 +752,15 @@ function holdToMove(source: any, kind: any, begin: any, move: any, release: any,
       if(!source.isConnected||!getSelection()?.isCollapsed||!begin(finger))return abort()
       held=true;source.classList.add('hold-ready')
     },420)
-    const listen=(type,fn,passive=true)=>window.addEventListener(type,fn,{capture:true,passive,signal})
+    const listen=<K extends keyof WindowEventMap>(type:K,fn:(e:WindowEventMap[K])=>void,passive=true)=>
+      window.addEventListener(type,fn,{capture:true,passive,signal})
     listen('touchstart',abort)
     listen('touchcancel',abort)
-    listen('visibilitychange',abort)
+    window.addEventListener('visibilitychange',abort,{capture:true,passive:true,signal})
     listen('blur',abort)
     listen('scroll',()=>{if(!held)abort()})
     listen('contextmenu',e=>{
-      if(!source.contains(e.target))return
+      if(!source.contains(e.target as Node))return
       if(!held&&target.isContentEditable)return abort()
       e.preventDefault();e.stopPropagation()
     },false)
@@ -754,7 +776,7 @@ function holdToMove(source: any, kind: any, begin: any, move: any, release: any,
       moved=move(t)||moved
     },false)
     listen('dragstart',e=>{
-      if(source.contains(e.target))e.preventDefault()
+      if(source.contains(e.target as Node))e.preventDefault()
     },false)
     listen('touchend',e=>{
       cleanup()
@@ -768,8 +790,10 @@ function holdToMove(source: any, kind: any, begin: any, move: any, release: any,
   },{passive:true})
 }
 // Both direct holds and the explicit handles reuse the normal drop handlers.
-export function touchMove(handle: any, source: any, kind: any, start: any, stop: any, selector?: any, menu?: any){
-  let down,mark,last,ghost,dragged=false,dragTime=0,frame=0,pan
+export function touchMove(handle:HTMLElement,source:HTMLElement,kind:DragKind,start:()=>void,stop:()=>void,
+  selector:string,menu?:(t:Touch)=>void){
+  let down:{x:number;y:number;id:number|null}|null,mark:Target,last:Target,ghost:HTMLElement|null
+  let dragged=false,dragTime=0,frame=0,pan:Pan|null
   const clear=()=>{
     mark?.classList.remove('drop-before','drop-after','drop-over','drop-left','drop-right')
     mark=null
@@ -790,9 +814,9 @@ export function touchMove(handle: any, source: any, kind: any, start: any, stop:
     down={x:e.clientX,y:e.clientY,id:e.pointerId}
     if(e.isTrusted)handle.setPointerCapture(e.pointerId)
   })
-  function move(e){
+  function move(e:Point){
     if(!dragged){
-      if(Math.hypot(e.clientX-down.x,e.clientY-down.y)<8)return
+      if(Math.hypot(e.clientX-down!.x,e.clientY-down!.y)<8)return
       dragged=true;start();source.classList.add('motion-drag')
       ghost=document.createElement('div');ghost.className='move-preview';ghost.inert=true
       ghost.textContent=(source.querySelector('.card-name,.row-name,.rich,.page-link-name,.db-title')?.textContent||handle.ariaLabel||'').slice(0,56)
@@ -800,31 +824,31 @@ export function touchMove(handle: any, source: any, kind: any, start: any, stop:
       document.body.append(ghost)
       reveal(ghost,0,6,140)
     }
-    ghost.style.transform='translate3d('+Math.min(innerWidth-ghost.offsetWidth-6,Math.max(6,e.clientX-30))+'px,'+Math.max(8,e.clientY-54)+'px,0)'
+    ghost!.style.transform='translate3d('+Math.min(innerWidth-ghost!.offsetWidth-6,Math.max(6,e.clientX-30))+'px,'+Math.max(8,e.clientY-54)+'px,0)'
     locate(e)
     const canvas=kind==='card'?source.closest('.db-canvas'):source.closest('.db-vscroll')
     const scroll=source.closest('.db-vscroll,.board-cards-scroll,.scroller')
-    const edge=(x,lo,hi)=>x<lo+36?Math.max(-1,(x-lo-36)/36):Math.min(1,Math.max(0,(x-hi+36)/36))
+    const edge=(x:number,lo:number,hi:number)=>x<lo+36?Math.max(-1,(x-lo-36)/36):Math.min(1,Math.max(0,(x-hi+36)/36))
     const horizontal=canvas?.getBoundingClientRect(),vertical=scroll?.getBoundingClientRect()
-    const dx=canvas?edge(e.clientX,horizontal.left,horizontal.right):0
-    const dy=scroll?edge(e.clientY,vertical.top,vertical.bottom):0
+    const dx=horizontal?edge(e.clientX,horizontal.left,horizontal.right):0
+    const dy=vertical?edge(e.clientY,vertical.top,vertical.bottom):0
     if(!dx&&!dy){cancelAnimationFrame(frame);frame=0;pan=null;return}
-    pan={canvas,scroll,dx,dy,point:e,time:frame?pan.time:performance.now()}
+    pan={canvas,scroll,dx,dy,point:e,time:frame?pan!.time:performance.now()}
     if(!frame)frame=requestAnimationFrame(advance)
   }
-  function advance(now){
-    if(!ghost||!source.isConnected)return finish()
+  function advance(now:number){
+    if(!ghost||!source.isConnected||!pan)return finish()
     const {canvas,scroll,dx,dy,point,time}=pan
     const step=Math.max(0,Math.min(32,now-time))*.55
     pan.time=now
     const x=canvas?.scrollLeft,y=scroll?.scrollTop
-    if(dx)canvas.scrollLeft+=Math.sign(dx)*Math.ceil(Math.abs(dx)*step)
-    if(dy)scroll.scrollTop+=Math.sign(dy)*Math.ceil(Math.abs(dy)*step)
+    if(dx&&canvas)canvas.scrollLeft+=Math.sign(dx)*Math.ceil(Math.abs(dx)*step)
+    if(dy&&scroll)scroll.scrollTop+=Math.sign(dy)*Math.ceil(Math.abs(dy)*step)
     if(x===canvas?.scrollLeft&&y===scroll?.scrollTop&&step>0){frame=0;return}
     locate(point)
     frame=requestAnimationFrame(advance)
   }
-  function locate(e){
+  function locate(e:Point){
     const hit=document.elementFromPoint(e.clientX,e.clientY)
     const next=hit?.closest(selector)
     if(mark!==next)clear()
@@ -840,17 +864,17 @@ export function touchMove(handle: any, source: any, kind: any, start: any, stop:
       markEdge(mark,before?'before':'after')
     }
   }
-  function release(e){
+  function release(e:Point){
     try{
       if(dragged)locate(e)
       if(!dragged||!mark?.isConnected||!source.isConnected)return
-      const destination=kind==='card'?(last.closest('.record-card,.record-list')||mark):mark
+      const destination=kind==='card'?(last!.closest('.record-card,.record-list')||mark):mark
       destination.dispatchEvent(new MouseEvent('drop',{bubbles:kind==='card',cancelable:true,clientX:e.clientX,clientY:e.clientY}))
     }finally{finish()}
   }
   handle.addEventListener('pointermove',e=>{if(down?.id===e.pointerId)move(e)})
   handle.addEventListener('pointerup',e=>{if(down?.id===e.pointerId)release(e)})
-  for(const event of ['pointercancel','lostpointercapture'])handle.addEventListener(event,e=>{if(down?.id===e.pointerId)finish()})
+  for(const event of ['pointercancel','lostpointercapture'] as const)handle.addEventListener(event,e=>{if(down?.id===e.pointerId)finish()})
   if(menu)holdToMove(source,kind,t=>{
     if(down)return false
     dragged=false
@@ -862,19 +886,20 @@ export function touchMove(handle: any, source: any, kind: any, start: any, stop:
 
 // A simple table has positional cells, not persistent database IDs. Re-map
 // the affected axis for one operation only, including inserts before a span.
-export function tableEdit(root: any, axis: any, action: any, index: any, from: any, apply?: any,count=1){
+export function tableEdit(root:Element,axis:'row'|'col',action:'insert'|'delete'|'move',index:number,
+  from:number,apply:()=>void,count=1){
   const container=root.closest('.scroller')||root.closest('[data-doc]')
-  const id=root.closest('[data-bid]')?.dataset.bid
+  const id=root.closest<HTMLElement>('[data-bid]')?.dataset.bid
   if(!container||!id)return apply()
   const scrollX=root.scrollLeft
   const cells=moving()&&root.querySelectorAll('td').length<=500?positions(root,'td[data-at]','at'):null
   apply()
-  const target=[...container.querySelectorAll('.block[data-bid]')].find(el=>el.dataset.bid===id)
+  const target=[...container.querySelectorAll<HTMLElement>('.block[data-bid]')].find(el=>el.dataset.bid===id)
   if(!target)return
   const table=target.querySelector('.simple-table')
   if(table&&scrollX)table.scrollLeft=scrollX
   if(!cells)return
-  const mapped=new Map()
+  const mapped=new Map<string,Position>()
   for(const [key,data] of cells){
     let [y,x]=key.split(':').map(Number)
     let i=axis==='row'?y:x
@@ -891,9 +916,9 @@ export function tableEdit(root: any, axis: any, action: any, index: any, from: a
   reorder(mapped,target,'td[data-at]','at',235)
 }
 
-export function setupBack(canGo,go){
+export function setupBack(canGo:()=>boolean,go:()=>void){
   const bar=document.querySelector<HTMLElement>('#bar')!,scroll=document.querySelector<HTMLElement>('#scroll')!
-  dragAxis(bar,'x',e=>matchMedia('(max-width:760px)').matches&&canGo()&&!e.target.closest('button'),(dx,v,final)=>{
+  dragAxis(bar,'x',e=>matchMedia('(max-width:760px)').matches&&canGo()&&!(e.target as Element).closest('button'),(dx,v,final)=>{
     if(!canGo()){scroll.style.translate='';return}
     const distance=moving()?Math.max(0,Math.min(dx,innerWidth))*.44:0
     if(!final){scroll.style.translate=distance+'px 0';return}

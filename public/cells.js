@@ -11,11 +11,13 @@ const intersects = (a, b) => a.top <= b.bottom && a.bottom >= b.top && a.left <=
 function eachCell(r, fn) {
   for (let y = r.top; y <= r.bottom; y++) for (let x = r.left; x <= r.right; x++) fn(y, x);
 }
+const integerRange = (r) => [r.top, r.left, r.bottom, r.right].every(Number.isSafeInteger);
 function spanIndex(b) {
   const map = /* @__PURE__ */ new Map();
   for (const region of b.merges || []) {
+    if (!integerRange(region)) throw Error("\u65E0\u6548\u7684\u5408\u5E76\u533A\u57DF");
     const { top, left, bottom, right } = region;
-    if (![top, left, bottom, right].every(Number.isSafeInteger) || top < 0 || left < 0 || bottom < top || right < left || bottom >= b.cells.length || right >= b.cells[0].length || !multipleCells(region)) throw Error("\u65E0\u6548\u7684\u5408\u5E76\u533A\u57DF");
+    if (top < 0 || left < 0 || bottom < top || right < left || bottom >= b.cells.length || right >= b.cells[0].length || !multipleCells(region)) throw Error("\u65E0\u6548\u7684\u5408\u5E76\u533A\u57DF");
     eachCell(region, (y, x) => {
       const k = cellKey(y, x);
       if (map.has(k)) throw Error("\u5408\u5E76\u533A\u57DF\u91CD\u53E0");
@@ -57,11 +59,11 @@ function mergeCells(b, box) {
   (b.merges ??= []).push(r);
 }
 function colorCells(b, box, color, bg = false) {
-  b.cellColors ??= {};
+  const colors = b.cellColors ??= {};
   eachCell(box, (y, x) => {
     const key = cellKey(y, x);
-    if (!color) delete b.cellColors[key];
-    else (b.cellColors[key] ??= {})[bg ? "bg" : "fg"] = color;
+    if (!color) delete colors[key];
+    else (colors[key] ??= {})[bg ? "bg" : "fg"] = color;
   });
 }
 const axisLength = (b, axis) => axis === "row" ? b.cells.length : b.cells[0].length;

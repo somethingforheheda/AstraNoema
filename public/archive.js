@@ -81,6 +81,7 @@ async function readZip(file, signal) {
   stopIfCancelled(signal);
   let cursor = 0;
   for (let index = 0; index < n; index++) {
+    stopIfCancelled(signal);
     ensure(cursor + 46 <= len && dir.getUint32(cursor, true) === 33639248);
     const u16 = (i) => dir.getUint16(cursor + i, true), u32 = (i) => dir.getUint32(cursor + i, true);
     const flags = u16(8), method = u16(10), crc = u32(16), packed = u32(20), size = u32(24);
@@ -91,6 +92,7 @@ async function readZip(file, signal) {
     const name = decodeUtf8(new Uint8Array(dir.buffer, dir.byteOffset + cursor + 46, nameLen));
     cursor += step;
     if (name.endsWith("/") || name.endsWith("\\")) {
+      ensure(size === 0);
       filePath(name.replaceAll("\\", "/").replace(/\/+$/, ""));
       continue;
     }
@@ -98,8 +100,10 @@ async function readZip(file, signal) {
     if (!visible(path)) continue;
     if (method === 0) ensure(size === packed);
     if (method === 8 && size > 0) ensure(packed > 0);
+    let verifiedSlice;
     async function read(readSignal) {
       stopIfCancelled(readSignal);
+      if (verifiedSlice) return verifiedSlice;
       const header = await readView(file, local, 30);
       stopIfCancelled(readSignal);
       const localFlags = header.getUint16(6, true), localNameLen = header.getUint16(26, true);
@@ -144,7 +148,8 @@ async function readZip(file, signal) {
       }
       stopIfCancelled(readSignal);
       ensure(total === size && (checksum2 ^ 4294967295) >>> 0 === crc, "\u6587\u4EF6\u6821\u9A8C\u5931\u8D25 " + path);
-      return method === 0 ? bytes : data;
+      if (method === 0) verifiedSlice = bytes;
+      return verifiedSlice ?? data;
     }
     files.push({ path, size, read });
   }

@@ -885,6 +885,16 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     assert.equal(S.uploads, 0)
     assert.equal(JSON.stringify(S.doc), snap)
 
+    // All referenced attachment sizes are known before the import is offered.
+    resetState()
+    store.config.maxFile = 2
+    await S.importDrop([oneFileZip])
+    assert.ok(!dlg.querySelector('.modal'), 'oversized upload should never reach preview')
+    assert.equal(uploadCalls, 0)
+    assert.equal(changeCalls, 0)
+    assert.equal(JSON.stringify(S.doc), snap)
+    delete store.config.maxFile
+
     // 2) Mid-upload Cancel button click after 1st attachment -> stops remaining uploads, 0 writes
     resetState()
     let releaseSecond!: () => void
@@ -1043,4 +1053,25 @@ test('Cancellation while reading a file prevents even the first upload', async (
   const store = { upload() { assert.fail('upload after cancellation') } }
   await assert.rejects(saveMigration({ media: [{ media, src }] }, store, ac.signal), { name: 'AbortError' })
   assert.equal('asset' in media, false)
+})
+
+test('a damaged second ZIP attachment rejects the whole import before the first upload', async () => {
+  const zip = await writeZip([
+    { path: 'note.md', data: '# Note\n\n[a](a.txt)\n\n[b](b.txt)' },
+    { path: 'a.txt', data: 'first attachment' },
+    { path: 'b.txt', data: 'last attachment' },
+  ])
+  const bytes = Buffer.from(await zip.arrayBuffer())
+  const offset = bytes.indexOf('last attachment')
+  assert.ok(offset > 0)
+  bytes[offset] ^= 1
+  const pre = await preflightArchiveSources(await readZip(new Blob([bytes])))
+  const plan = await prepareMigration(pre.sources, 'QA', parseLines)
+  assert.equal(plan.media.length, 2)
+  let writes = 0
+  await assert.rejects(saveMigration(plan, {
+    async upload() { writes++; return { asset: 'asset0000001' } },
+  }), /文件校验失败/)
+  assert.equal(writes, 0)
+  assert.ok(plan.media.every(entry => !entry.media.asset))
 })

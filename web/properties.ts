@@ -1,36 +1,71 @@
-import {S,change,typing,title,page,editing} from './state.js'
-import {cell,value,display,calculate,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
+import type {Anchor,DatabaseContext,DatabaseView,PropertyContext,RecordContext,ViewConfig} from './database-types.js'
+import type {Column,ColumnOption,Database,MediaRef,NotebookDoc,Page} from './types.js'
+import type {CellOrigin,ChildNodeInput,ElementProps,RectLike,UIElement} from './ui.js'
+import {S,change,title} from './state.js'
+import {cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
-import {compileFormula,functionNames,analyzeFormula,tokenizeFormula,functionCatalog,getFunctionMeta,inspectFormulaCaret} from './formula.js'
-import {$,$$,h,div,span,append,btn,ib,grow,icon,input,field,select,checkbox,pageIcon,tag,item,label,line,note,toggle,modal,modalHead,closeModal,pop,dismiss,pos,tip,confirmAction,promptText,toast,copyText,fail,L,pref,stop,focusSoon,prettyTime,submenu} from './ui.js'
-import {mediaPicker,mediaKind,previewNode,fileList,lightbox,sendFiles,saveMedia} from './media.js'
+import {compileFormula,analyzeFormula,tokenizeFormula,functionCatalog,inspectFormulaCaret} from './formula.js'
+import {$,h,div,span,btn,ib,grow,icon,input,field,select,checkbox,pageIcon,tag,item,label,line,note,toggle,modal,modalHead,closeModal,pop,dismiss,pos,confirmAction,toast,copyText,L,pref,stop,submenu} from './ui.js'
+import {mediaPicker,mediaKind,previewNode,fileList,lightbox,sendFiles} from './media.js'
 
-export const typeName=type=>L(...types[type])
+
+type Target=Anchor|RectLike
+type CellPanel=HTMLElement&{cellOrigin?:CellOrigin}
+type ChoiceColumn=Column&{options:ColumnOption[]}
+type CellOptions={hasVal?:boolean;val?:unknown;plain?:boolean;placeholder?:boolean}
+type PersonChoice=string[]|{add?:string[];remove?:string[]}|null
+type Suggestion={kind:string;label:string;meta:string;apply:()=>void}
+type CaretInfo={
+  matchingBrackets:[number,number]|null;unmatchedBrackets:number[]
+  wordAtCaret:{text:string;start:number;end:number;inPropString:boolean}
+  activeCall:{meta?:{signature:string;description:string;example:string}}|null
+}
+type FormulaAnalysis={
+  tokens:{start:number;end:number;kind:string;raw:string}[]
+  diagnostics:{start:number;end:number;line:number;column:number;severity:'error'|'warning';message:string}[]
+  inferredType:string
+}
+function makeTextarea(props:ElementProps<UIElement>):HTMLTextAreaElement{
+  const el=h('textarea',props)
+  if(!(el instanceof HTMLTextAreaElement))throw new TypeError('Expected textarea element')
+  return el
+}
+function toMediaAnchor(r:RectLike):DOMRectReadOnly{
+  if(typeof DOMRectReadOnly!=='undefined'&&r instanceof DOMRectReadOnly)return r
+  const snapshot={x:r.left,y:r.top,top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width,height:r.height}
+  return {...snapshot,toJSON:()=>snapshot}
+}
+
+export const typeName=(type:string):string=>L(...types[type as keyof typeof types])
 const glyphs=['page','text','star','pin','calendar','clock','status','checkSquare','person','mail','link','clip','hash','table','folder','flag','bulb','sparkles']
-export const typeIcon=(c,size=16)=>icon(glyphs.includes(c?.glyph)?c.glyph:types[typeof c==='string'?c:c.type]?.[2]||'text',size)
-export const labelFor=(c,name)=>tag(name,c?.options?.find(x=>x.name===name)?.color||'gray',c?.type==='status')
-function cleanOrder(db,v){
+export const typeIcon=(c:Column|string,size=16)=>icon(typeof c!=='string'&&c.glyph&&glyphs.includes(c.glyph)?c.glyph:types[(typeof c==='string'?c:c.type) as keyof typeof types]?.[2]||'text',size)
+export const labelFor=(c:Column,name:string):HTMLElement=>tag(name,c?.options?.find(x=>x.name===name)?.color||'gray',c?.type==='status')
+function isChoiceColumn(c:Column):c is ChoiceColumn{
+  return tagTypes.includes(c.type)&&Array.isArray(c.options)
+}
+function cleanOrder(db:Database,v:DatabaseView){
   const ids=new Set(db.columns.map(c=>c.id))
   if(v.columnOrder)v.columnOrder=[...new Set(v.columnOrder.filter(id=>ids.has(id)))]
-  ids.delete(db.columns.find(c=>c.type==='title')?.id)
+  const titleId=db.columns.find(c=>c.type==='title')?.id
+  if(titleId)ids.delete(titleId)
   v.hidden=[...new Set(v.hidden.filter(id=>ids.has(id)))]
 }
-export const viewChange=(ctx: any, fn: any, why?: any)=>change(why||ctx.db.title||title(ctx.p),()=>{
+export const viewChange=(ctx:Pick<PropertyContext,'p'|'db'|'v'>,fn:()=>void,why?:string)=>change(why||ctx.db.title||title(ctx.p),()=>{
   const schema=JSON.stringify(ctx.db.columns),order=ctx.v?.columnOrder,hidden=ctx.v?.hidden
   fn()
   if(ctx.v&&(ctx.v.columnOrder!==order||ctx.v.hidden!==hidden))cleanOrder(ctx.db,ctx.v)
   if(schema!==JSON.stringify(ctx.db.columns))invalidateDB(ctx.db,S.doc)
 },'db:'+ctx.db.id,ctx.p)
-function canWritePage(p){
+function canWritePage(p:Page|null|undefined){
   if(!p||p.locked)return false
   if(!S.team)return true
   if(S.team.info.roles[p.id]==null&&S.base?.pages[p.id])return false
   return !S.team.public&&S.team.canEdit(p)
 }
-function canConfigure(db){
-  const source=S.doc.pages[db?.page]
-  if(!db||db.trash||db.locked||!canWritePage(source)||trashed(S.doc,source))return false
+function canConfigure(db:Database|undefined){
+  const source=db&&S.doc?.pages[db.page]
+  if(!db||!source||db.trash||db.locked||!canWritePage(source)||trashed(S.doc,source))return false
   if(S.team&&S.team.info.dbRoles[db.id]==null&&S.base?.dbs[db.id])return false
   const check={db,p:source,configLocked:false}
   S.team?.configureDB(check)
@@ -38,13 +73,14 @@ function canConfigure(db){
 }
 // A record editor may update properties but not the linked views in its body.
 // Never send a partial conversion of a column with protected values.
-function schemaScope(db,c,mode){
+function schemaScope(db:Database,c:Column|null,mode:string){
   // In a restricted linked view, keep string equality filters intact for
   // select-to-text conversions. Other type changes can invalidate its rules.
-  const pages=Object.create(null)
-  const replace=mode!=='insert'
-  if(replace&&c.mirror&&!canConfigure(S.doc.dbs[c.target]))return null
-  for(const p of Object.values<any>(S.doc.pages)){
+  const pages:Record<string,Page>=Object.create(null)
+  if(!S.doc||(!c&&mode!=='insert'))return null
+  const replace=mode!=='insert'&&!!c
+  if(replace&&c.mirror&&!canConfigure(c.target?S.doc.dbs[c.target]:undefined))return null
+  for(const p of Object.values(S.doc.pages)){
     const writable=canWritePage(p)
     if(writable&&(!S.team||S.team.role(p)>=4)){
       pages[p.id]=p
@@ -54,7 +90,7 @@ function schemaScope(db,c,mode){
       if(writable)pages[p.id]={...p,blocks:[]}
       else if(replace){
         const value=p.props[c.id]
-        const blankDate=c.type==='date'&&typeof value==='object'&&!value?.start&&!value?.end
+        const blankDate=c.type==='date'&&typeof value==='object'&&(!value||!('start' in value&&value.start)&&!('end' in value&&value.end))
         if(!empty(value)&&!blankDate&&!(c.type==='check'&&value===false))return null
       }
     }
@@ -65,9 +101,9 @@ function schemaScope(db,c,mode){
       // view keeps the rule as unavailable; we never rewrite that host.
       if(mode==='remove'&&b.linked&&S.team&&S.team.role(p)<4)continue
       for(const v of b.views||[]){
-        if([v.group,v.subGroup,v.date,v.chartValue,v.preview].includes(c.id)||v.sorts.some(s=>s.col===c.id))return null
+        if([v.group,v.subGroup,v.date,v.chartValue,v.preview].includes(c.id)||v.sorts?.some(s=>s.col===c.id))return null
         const rules=[...filterLeaves(v.filters),...(v.colors||[])]
-        if(rules.some(f=>f.col===c.id&&!(mode==='text'&&['select','status'].includes(c.type)&&['eq','neq','empty','notEmpty'].includes(f.op))))return null
+        if(rules.some(f=>f.col===c.id&&!(mode==='text'&&['select','status'].includes(c.type)&&['eq','neq','empty','notEmpty'].includes(f.op||''))))return null
       }
     }
   }
@@ -75,44 +111,52 @@ function schemaScope(db,c,mode){
 }
 // A schema save can itself advance access. Recheck current permissions, the
 // mounted view and the target column instead of rejecting the new revision.
-function liveConfig(ctx,colId){
+function liveConfig(ctx:ViewConfig|RecordContext,colId:string|null){
+  let mounted:PropertyContext
+  if(!S.doc)return null
   const p=S.doc.pages[ctx.p.id],db=S.doc.dbs[ctx.db.id]
   if(!canWritePage(p)||trashed(S.doc,p)||!canConfigure(db))return null
-  if(ctx.detail){
+  if(ctx.detail===true){
     if(p.db!==db.id||p.id!==S.pageId&&p.id!==S.peekId)return null
+    mounted=ctx
   }else{
-    const current=S.context(ctx.b.id)
+    const current:DatabaseContext|undefined=S.context?.(ctx.b.id)
     if(!current?.root.isConnected||current.p!==p||current.db!==db||current.v.id!==ctx.v.id||
       current.filterUser!==ctx.filterUser||S.team&&S.team.role(p)<4)return null
-    ctx=current
+    mounted=current
   }
-  const c=colId!=null?column(db,colId):null
-  if(colId!=null&&(!c||S.team?.columnLocked(ctx,c)))return null
-  return {ctx:{...ctx,p,db},c}
+  const c:Column|null=colId!=null?column(db,colId)??null:null
+  if(colId!=null&&(!c||S.team?.columnLocked(mounted,c)))return null
+  return {ctx:{...mounted,p,db},c}
 }
-function runConfig(ctx,colId,fn,mode=''){
+type Mounted<C>=C extends RecordContext?RecordContext:DatabaseContext
+type ConfigColumn<I>=I extends string?Column:null
+type ConfigDocument<M>=M extends ''?'':NotebookDoc
+function runConfig<C extends ViewConfig|RecordContext,I extends string|null,M extends string=''>(
+  ctx:C,colId:I,fn:(live:Mounted<C>,col:ConfigColumn<I>,scoped:ConfigDocument<M>)=>void,mode?:M){
   const resolved=liveConfig(ctx,colId),before=colId!=null?column(ctx.db,colId):null
-  if(!resolved||colId!=null&&(!before||['name','type','target','mirror','description','glyph'].some(k=>before[k]!==resolved.c[k]))){
+  const liveCol=resolved?.c??null
+  if(!resolved||colId!=null&&(!before||!liveCol||(['name','type','target','mirror','description','glyph'] as const).some(k=>before[k]!==liveCol[k]))){
     toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
     return null
   }
-  const scoped=mode&&schemaScope(resolved.ctx.db,resolved.c,mode)
+  const scoped=mode?schemaScope(resolved.ctx.db,resolved.c,mode):''
   if(mode&&!scoped){
     toast(L('无法完整更新此属性，请检查权限和视图设置','Check permissions and view settings before changing this property.'))
     return null
   }
-  viewChange(resolved.ctx,()=>fn(resolved.ctx,resolved.c,scoped))
+  viewChange(resolved.ctx,()=>fn(resolved.ctx as Mounted<C>,resolved.c as ConfigColumn<I>,scoped as ConfigDocument<M>))
   return resolved
 }
-function insertColumnWritable(scoped,db,next,near,after=true){
-  for(const v of allViews(scoped,db))cleanOrder(db,v)
+function insertColumnWritable(scoped:NotebookDoc,db:Database,next:Column,near?:string,after=true){
+  for(const v of allViews(scoped,db) as DatabaseView[])cleanOrder(db,v)
   insertColumn(scoped,db,next,near,after)
 }
 // Only use for edits whose target is the source database or one of its
 // records. View configuration still goes through viewChange and the host.
-export function recordChange(ctx,source,order,fn){
+export function recordChange(ctx:DatabaseContext,source:Page|null|undefined,order:boolean,fn:()=>void){
   const {db}=ctx
-  if(ctx.locked||S.doc?.dbs[db.id]!==db||db.trash||S.doc.pages[ctx.p.id]!==ctx.p)return
+  if(ctx.locked||!S.doc||S.doc.dbs[db.id]!==db||db.trash||S.doc.pages[ctx.p.id]!==ctx.p)return
   if(source&&(S.doc.pages[source.id]!==source||source.db!==db.id||source.locked||source.trash))return
   if(S.team){
     const role=S.team.info.dbRoles[db.id]??(S.team.public?0:5)
@@ -124,14 +168,14 @@ export function recordChange(ctx,source,order,fn){
   // only a source record changed. The normal diff, undo and server checks stay in force.
   change(db.title||title(ctx.p),fn,'db:'+db.id,null)
 }
-export function uniqueName(db: any, desired: any, ignore?: any){
+export function uniqueName(db:Pick<Database,'columns'>,desired:string,ignore?:Column){
   let s=desired,n=2
   while(db.columns.some(c=>c!==ignore&&c.name===s))s=desired+' '+n++
   return s
 }
-export function dateLabel(raw: any, c?: any){
+export function dateLabel(raw:unknown,c?:Column|{dateFormat:string}){
   if(!raw)return ''
-  return dayRange(raw).filter(Boolean).map(part=>{
+  return dayRange(raw).filter(Boolean).map((part:unknown)=>{
     const str=String(part)
     const moment=new Date(str.length===10?str+'T00:00:00':str)
     if(isNaN(+moment))return str
@@ -145,19 +189,19 @@ export function dateLabel(raw: any, c?: any){
     return text
   }).join(' → ')
 }
-function linkNode(v,type){
+function linkNode(v:string,type:string){
   const url=type==='url'?safeURL(v):type==='email'?'mailto:'+encodeURIComponent(v):'tel:'+v.replace(/[^\d+]/g,'')
   if(!url)return span('cell-text',v)
-  let content=v
+  let content:string|HTMLElement[]=v
   if(type==='url'){
     const u=new URL(url)
     const path=(u.pathname==='/'&&!u.search?'':u.pathname)+u.search+u.hash
     const short=path.length>17?path.slice(0,4)+'…'+path.slice(-6):path
     content=[span('url-domain',u.hostname.replace(/^www\./,'')),span('url-path',short)]
   }
-  return h('a',{class:'data-url truncate',href:url,target:'_blank',rel:'noopener noreferrer','data-tip':v,onclick:e=>e.stopPropagation()},content)
+  return h('a',{class:'data-url truncate',href:url,target:'_blank',rel:'noopener noreferrer','data-tip':v,onclick:(e:MouseEvent)=>e.stopPropagation()},content)
 }
-export function formatNumber(v: any, c?: any){
+export function formatNumber(v:unknown,c?:Column){
   if(typeof v!=='number')return stringify(v)
   const fmt=c?.format||'plain'
   if(fmt==='plain')return String(v)
@@ -169,30 +213,34 @@ export function formatNumber(v: any, c?: any){
   // A small negative can also round to zero at the current display precision.
   return v<0&&v>-1&&!/[1-9]/.test(text)?formatter.format(0):text
 }
-export function cellContent(ctx,p,c,options: any = {}){
-  const v=options.hasVal?options.val:cell(S.doc,p,c)
+const stringValues=(v:unknown):v is string[]=>Array.isArray(v)&&v.every(x=>typeof x==='string')
+const mediaValues=(v:unknown):v is MediaRef[]=>Array.isArray(v)&&v.every(x=>x&&typeof x==='object')
+export function cellContent(ctx:PropertyContext,p:Page,c:Column,options:CellOptions = {}){
+  const doc=S.doc
+  if(!doc)return null
+  const v=options.hasVal?options.val:cell(doc,p,c)
   if(c.type==='title'){
-    const open=()=>ctx.root?.classList.contains('selecting-rows')&&matchMedia('(max-width:680px), (pointer:coarse)').matches?ctx.select(p):ctx.open(p)
+    const open=()=>ctx.detail!==true&&(ctx.root?.classList.contains('selecting-rows')&&matchMedia('(max-width:680px), (pointer:coarse)').matches?ctx.select(p):ctx.open(p))
     return [ctx.v?.showPageIcon===false?null:btn(pageIcon(p,18),null,open,'row-icon',L('打开页面','Open page')),span('row-name cell-text'+(p.title?'':' dim-text'),title(p)),
       !options.plain?btn('panelRight',L('打开','OPEN'),open,'open-row',L('在页面中打开','Open as page'),13):null]
   }
   if(c.type==='check'){
-    const tick=checkbox(v,next=>{if(!ctx.locked&&!p.locked&&!S.team?.columnLocked(ctx,c))commit(ctx,[p],c,next)},c.name)
+    const tick=checkbox(v,(next:boolean)=>{if(!ctx.locked&&!p.locked&&!S.team?.columnLocked(ctx,c))commit(ctx,[p],c,next)},c.name)
     tick.disabled=!!(p.locked||ctx.locked||S.team?.columnLocked(ctx,c))
     return tick
   }
   if(empty(v))return options.placeholder?span('empty-value',L('空','Empty')):null
-  if(c.type==='person')return v.map(id=>tag(globalThis.boundlessName?.(id)||'成员','blue'))
+  if(c.type==='person'&&stringValues(v))return v.map(id=>tag(globalThis.boundlessName?.(id)||'成员','blue'))
   if(tagTypes.includes(c.type))return (Array.isArray(v)?v:[v]).map(x=>labelFor(c,x))
-  if(c.type==='file'){
+  if(c.type==='file'&&mediaValues(v)){
     return v.map((m,i)=>{
       const kind=mediaKind(m)
       const content=kind==='image'?previewNode(m,'image',{thumb:true}):[icon(kind==='file'?'clip':kind,15),span('truncate',m.name)]
-      return btn(null,content,(e,t)=>lightbox(v,i,kind,$('img',t)),'file-chip',m.name)
+      return btn(null,content,(_e:MouseEvent,t:HTMLButtonElement)=>lightbox(v,i,kind,$('img',t)),'file-chip',m.name)
     })
   }
-  if(c.type==='relation'){
-    return v.map(id=>S.doc.pages[id]).filter(x=>!trashed(S.doc,x)).map(x=>btn(pageIcon(x,16),title(x),()=>S.openRow(x),'rel-chip'))
+  if(c.type==='relation'&&stringValues(v)){
+    return v.map(id=>doc.pages[id]).filter(x=>!trashed(S.doc,x)).map(x=>btn(pageIcon(x,16),title(x),()=>S.openRow(x),'rel-chip'))
   }
   if(['url','email','phone'].includes(c.type))return linkNode(stringify(v),c.type)
   if(['date','created','updated'].includes(c.type))return span('cell-text',dateLabel(v,c))
@@ -209,74 +257,85 @@ export function cellContent(ctx,p,c,options: any = {}){
   if(['formula','rollup'].includes(c.type)&&text.startsWith('⚠ '))return span('cell-text danger',icon('alert',15),' ',text.slice(2))
   return span('cell-text',text)
 }
-function commit(ctx: any, rows: any, c: any, v: any, after?: any){
+function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>void)|null){
   if(ctx.locked||readOnly.includes(c.type)||S.team?.columnLocked(ctx,c))return
   // A remote patch can replace a record while the picker stays mounted.
-  const db=S.doc.dbs[ctx.db.id]
-  if(!db||db.trash||column(db,c.id)?.type!==c.type)return
-  rows=rows.map(r=>S.doc.pages[r.id])
+  const doc=S.doc
+  if(!doc)return
+  const db=doc.dbs[ctx.db.id],current=column(db,c.id)
+  if(!db||db.trash||!current||current.type!==c.type)return
+  rows=rows.map(r=>doc.pages[r.id])
   if(rows.some(r=>!r||r.db!==db.id||trashed(S.doc,r)))return
-  c=column(db,c.id)
+  c=current
   const hint={type:'db',db:ctx.db.id,kind:'cell',rows,colId:c.id,delta:!after&&rows.length===1&&c.type!=='relation',multiDelta:!after&&rows.length<=200&&c.type!=='relation'}
   change(c.name,()=>{
-    for(const p of rows)if(!p.locked)setCell(S.doc,p,c,clone(v))
+    for(const p of rows)if(!p.locked)setCell(doc,p,c,clone(v))
     after?.()
   },hint,rows[0])
 }
-function commitMulti(ctx: any, rows: any[], c: any, added: any[] = [], removed: any[] = [], before?: any){
-  const db=S.doc.dbs[ctx.db.id]
-  if(!db||db.trash||ctx.locked||S.doc.pages[db.page]?.locked||column(db,c.id)?.type!==c.type||S.team?.columnLocked(ctx,c))return
-  rows=rows.map(r=>S.doc.pages[r.id])
+function commitMulti(ctx:PropertyContext,rows:Page[],c:Column,added:string[]=[],removed:string[]=[],before?:(()=>void)|null){
+  const doc=S.doc
+  if(!doc)return
+  const db=doc.dbs[ctx.db.id],current=column(db,c.id)
+  if(!db||db.trash||ctx.locked||doc.pages[db.page]?.locked||!current||current.type!==c.type||S.team?.columnLocked(ctx,c))return
+  rows=rows.map(r=>doc.pages[r.id])
   if(rows.some(r=>!r||r.db!==db.id||trashed(S.doc,r)))return
-  c=column(db,c.id)
+  c=current
   viewChange({...ctx,db},()=>{
     before?.()
     for(const rec of rows){
       if(rec.locked)continue
-      setCell(S.doc,rec,c,applyMultiDelta(cell(S.doc,rec,c)||[],added,removed))
+      const existing=cell(doc,rec,c)||[]
+      if(stringValues(existing))setCell(doc,rec,c,applyMultiDelta(existing,added,removed))
     }
   })
 }
-function optionEdit(ctx: any, c: any, option: any, target: any, back?: any){
+function optionEdit(ctx:PropertyContext,c:ChoiceColumn,option:ColumnOption,target:Target,back?:()=>void){
   const r=pos(target)
-  const name=input(option.name,L('选项名称','Option name'),null,{onkeydown:e=>{if(e.key==='Enter'){stop(e);save()}}})
+  const name=input(option.name,L('选项名称','Option name'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);save()}}})
   const save=()=>{
     const next=name.value.trim()
     if(!next)return
     if(c.options.some(o=>o!==option&&o.name===next))return toast(L('已有相同名称','Name already exists'))
     dismiss()
-    viewChange(ctx,()=>renameOption(S.doc,ctx.db,c,option.name,next))
+    viewChange(ctx,()=>{if(S.doc)renameOption(S.doc,ctx.db,c,option.name,next)})
     back?.()
   }
   pop(r,[div('pad row',name,ib('check',L('保存','Save'),save)),line(),label(L('颜色','Color')),
     colors.map((color,i)=>item(span('swatch color-'+color),L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'][i],color[0].toUpperCase()+color.slice(1)),()=>{
-      viewChange(ctx,()=>{option.color=color;if(name.value.trim())renameOption(S.doc,ctx.db,c,option.name,name.value.trim())})
+      viewChange(ctx,()=>{option.color=color;if(S.doc&&name.value.trim())renameOption(S.doc,ctx.db,c,option.name,name.value.trim())})
       back?.()
     },option.color===color?icon('check',15):null)),line(),
     item('trash',L('删除选项','Delete option'),()=>confirmAction(L('删除选项？','Delete option?'),L('所有使用此选项的记录都会更新。','This will update every page using this option.'),()=>{
-      viewChange(ctx,()=>renameOption(S.doc,ctx.db,c,option.name,''));back?.()
+      viewChange(ctx,()=>{if(S.doc)renameOption(S.doc,ctx.db,c,option.name,'')});back?.()
     },L('删除','Delete'),true),null,'danger')],{width:214,focus:name,select:true})
 }
 // Virtual rows are recycled. The picker belongs to a logical cell, never
 // to whichever record occupies its old screen position after a refresh.
-function bindCellPicker(panel,ctx,rows,c){
+function bindCellPicker(panel:CellPanel|null,ctx:PropertyContext,rows:Page[],c:Column){
   if(!panel||ctx.v?.layout!=='table'||!ctx.b||rows.length!==1)return
   panel.cellOrigin={block:ctx.b.id,db:ctx.db.id,view:ctx.v.id,row:rows[0].id,col:c.id,type:c.type}
   // A queued activation can arrive after the old panel has been retired.
-  panel.addEventListener('click',e=>{if(panel!==$('#pop > .popover'))stop(e)},true)
+  panel.addEventListener('click',(e:MouseEvent)=>{if(panel!==$('#pop > .popover'))stop(e)},true)
 }
-function tagsPicker(ctx,rows,c,target,initial=''){
+function tagsPicker(ctx:PropertyContext,rows:Page[],c:ChoiceColumn,target:Target,initial=''){
   const r=pos(target),multi=c.type==='multi'
-  const get=()=>cell(S.doc,rows[0],c)
-  const selected=()=>multi?[...get()]:get()?[get()]:[]
+  const selected=():string[]=>{
+    const value=S.doc&&cell(S.doc,rows[0],c)
+    if(multi)return stringValues(value)?[...value]:[]
+    return typeof value==='string'&&value?[value]:[]
+  }
   const chips=div('chosen-tags')
   const results=div('menu-scroll')
-  const text=input(initial,L('搜索或创建…','Search or create…'),draw,{class:'tag-input',onkeydown:e=>{
-    if(e.key==='Backspace'&&!text.value&&selected().length){stop(e);choose(selected().at(-1),true)}
+  const text=input(initial,L('搜索或创建…','Search or create…'),draw,{class:'tag-input',onkeydown:(e:KeyboardEvent)=>{
+    if(e.key==='Backspace'&&!text.value){
+      const last=selected().at(-1)
+      if(last!==undefined){stop(e);choose(last,true)}
+    }
     if(e.key==='Enter'&&!e.isComposing){stop(e);($('.current',results)||$('.tag-option',results))?.click()}
   }})
   const reopen=()=>tagsPicker(ctx,rows,c,r)
-  function choose(name,remove=false,newName=false){
+  function choose(name:string,remove=false,newName=false){
     const prev=selected()
     const addOption=newName?()=>c.options.push({name,color:colors[(c.options.length+4)%colors.length]}):null
     if(!multi){
@@ -298,7 +357,7 @@ function tagsPicker(ctx,rows,c,target,initial=''){
     results.replaceChildren(label(L('选择选项或创建一个','Select an option or create one')))
     for(const o of c.options.filter(o=>o.name.toLowerCase().includes(q))){
       const option=item(null,labelFor(c,o.name),()=>choose(o.name),items.includes(o.name)?icon('check',15):null,'tag-option keep')
-      const handle=ib('more',L('编辑选项','Edit option'),(e,t)=>optionEdit(ctx,c,o,t,reopen),'tiny',16)
+      const handle=ib('more',L('编辑选项','Edit option'),(_e:MouseEvent,t:HTMLButtonElement)=>optionEdit(ctx,c,o,t,reopen),'tiny',16)
       results.append(div('option-line',option,!ctx.configLocked?handle:null))
     }
     if(q&&!c.options.some(o=>o.name.toLowerCase()===q)&&!ctx.configLocked){
@@ -311,22 +370,26 @@ function tagsPicker(ctx,rows,c,target,initial=''){
   const panel=pop(r,[div('tag-top',chips,text),results],{over:true,width:Math.max(260,Math.min(450,r.width+25)),focus:text,cls:'tag-menu',sheet:true})
   bindCellPicker(panel,ctx,rows,c)
 }
-function relationPicker(ctx,rows,c,target){
-  const r=pos(target),dest=S.doc.dbs[c.target]
-  if(!dest)return toast(L('请在属性设置中选择目标数据库。','Choose a database in property settings.'))
-  const canCreateInDest=!dest.locked&&!S.doc.pages[dest.page]?.locked&&(!S.team||(S.team.info?.dbRoles?.[dest.id]??5)>=3)
-  const list=div('menu-scroll'),query=input('',L('搜索或新建页面…','Search or create page…'),draw,{onkeydown:e=>{
+function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
+  const r=pos(target),destination=c.target&&S.doc?.dbs[c.target]
+  if(!destination)return toast(L('请在属性设置中选择目标数据库。','Choose a database in property settings.'))
+  const dest=destination
+  const canCreateInDest=!dest.locked&&!S.doc?.pages[dest.page]?.locked&&(!S.team||(S.team.info?.dbRoles?.[dest.id]??5)>=3)
+  const list=div('menu-scroll'),query=input('',L('搜索或新建页面…','Search or create page…'),draw,{onkeydown:(e:KeyboardEvent)=>{
     if(e.key==='Enter'&&!e.isComposing){stop(e);($('.current',list)||$('.item',list))?.click()}
   }})
   function draw(){
-    const selected=cell(S.doc,rows[0],c)
+    const doc=S.doc
+    if(!doc)return
+    const selected=cell(doc,rows[0],c)
+    if(!stringValues(selected))return
     const selectedSet=new Set(selected)
     const term=query.value.trim(),lower=term.toLowerCase()
-    list.replaceChildren(label(dest.title||title(S.doc.pages[dest.page])))
+    list.replaceChildren(label(dest.title||title(doc.pages[dest.page])))
     const MAX_SHOWN=80
     let shown=0,totalMatches=0
     const appendCandidate=(id: string)=>{
-      const p=S.doc.pages[id]
+      const p=doc.pages[id]
       if(trashed(S.doc,p))return
       if(lower&&!title(p).toLowerCase().includes(lower))return
       totalMatches++
@@ -352,10 +415,12 @@ function relationPicker(ctx,rows,c,target){
     }
     if(term&&canCreateInDest)list.append(item('plus',L('新建 ','Create ')+term,()=>{
       viewChange(ctx,()=>{
+        if(!S.doc)return
         const p=row(S.doc,dest,term)
         for(const rec of rows){
           if(rec.locked)continue
           const existing=cell(S.doc,rec,c)||[]
+          if(!stringValues(existing))continue
           setCell(S.doc,rec,c,c.single?[p.id]:[...new Set([...existing,p.id])])
         }
       })
@@ -368,7 +433,7 @@ function relationPicker(ctx,rows,c,target){
   const panel=pop(r,[div('pad',query),list],{over:true,width:310,focus:query,active:true,sheet:true})
   bindCellPicker(panel,ctx,rows,c)
 }
-export function calendarGrid(date,render,weekStart=1){
+export function calendarGrid<T>(date:Date,render:(d:Date,key:string,other:boolean)=>T,weekStart=1){
   const first=new Date(date.getFullYear(),date.getMonth(),1,12)
   const offset=(first.getDay()-weekStart+7)%7
   const total=new Date(date.getFullYear(),date.getMonth()+1,0).getDate()
@@ -379,10 +444,11 @@ export function calendarGrid(date,render,weekStart=1){
   })
 }
 export const weekLabels=(start=1)=>Array.from({length:7},(_,i)=>L('日一二三四五六'[(i+start)%7],['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][(i+start)%7]))
-export const monthText=date=>date.toLocaleDateString(L('zh-CN','en-US'),{year:'numeric',month:'long'})
-function datePicker(ctx,rows,c,target){
+export const monthText=(date:Date)=>date.toLocaleDateString(L('zh-CN','en-US'),{year:'numeric',month:'long'})
+function datePicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
+  if(!S.doc)return
   const initial=cell(S.doc,rows[0],c)
-  let [start,end]=dayRange(initial)
+  let [start,end]:string[]=dayRange(initial)
   let timed=start.includes('T'),range=!!end,endpoint=0
   let month=new Date((start||dayKey()).slice(0,10)+'T12:00')
   if(!Number.isFinite(+month))month=new Date()
@@ -390,9 +456,9 @@ function datePicker(ctx,rows,c,target){
   const caption=span('grow'),cal=div('date-grid')
   const header=div('date-head',caption,ib('left',L('上个月','Previous month'),()=>turn(-1),'tiny',15),
     ib('bullet',L('本月','This month'),()=>{month=new Date();draw()},'tiny',14),ib('right',L('下个月','Next month'),()=>turn(1),'tiny',15))
-  const props={onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){stop(e);dismiss()}}}
-  const a=input('','',v=>{start=v;modified=true;draw()},props)
-  const b=input('','',v=>{end=v;modified=true;draw()},props)
+  const props={onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'&&!e.isComposing){stop(e);dismiss()}}}
+  const a=input('','',(v:string)=>{start=v;modified=true;draw()},props)
+  const b=input('','',(v:string)=>{end=v;modified=true;draw()},props)
   a.onfocus=()=>endpoint=0
   b.onfocus=()=>endpoint=1
   const dates=div('date-inputs',a)
@@ -405,10 +471,10 @@ function datePicker(ctx,rows,c,target){
     else if(!b.parentNode)dates.append(b)
     draw()
   }
-  function turn(n){month=new Date(month.getFullYear(),month.getMonth()+n,1);draw()}
-  function pick(key){
+  function turn(n:number){month=new Date(month.getFullYear(),month.getMonth()+n,1);draw()}
+  function pick(key:string){
     modified=true
-    const fmt=old=>key+(timed?'T'+(old.slice(11,16)||'09:00'):'')
+    const fmt=(old:string)=>key+(timed?'T'+(old.slice(11,16)||'09:00'):'')
     if(range&&endpoint===1){end=fmt(end);if(start&&end<start)[start,end]=[end,start];endpoint=0}
     else{start=fmt(start);if(range&&(!end||end<start))end=start;endpoint=1}
     if(!range&&!timed){dismiss('escape');commit(ctx,rows,c,start)}
@@ -433,31 +499,31 @@ function datePicker(ctx,rows,c,target){
       button.classList.toggle('between',range&&key>first&&key<last)
     }
   }
-  const save=reason=>{
+  const save=(reason:string)=>{
     if(reason==='escape'||!modified)return
     if(range&&end&&end<start)[start,end]=[end,start]
     commit(ctx,rows,c,range&&end&&start?{start,end}:start)
   }
   update()
   const panel=pop(target,[dates,header,cal,line(),
-    toggle(L('结束日期','End date'),range,v=>{range=v;if(range){start=start||(dayKey()+(timed?'T09:00':''));end=end||start;endpoint=1}modified=true;update()},'calendar'),
-    toggle(L('包含时间','Include time'),timed,v=>{
-      timed=v;const fmt=x=>v?(x.includes('T')?x.slice(0,16):x.slice(0,10)+'T09:00'):x.slice(0,10)
+    toggle(L('结束日期','End date'),range,(v:boolean)=>{range=v;if(range){start=start||(dayKey()+(timed?'T09:00':''));end=end||start;endpoint=1}modified=true;update()},'calendar'),
+    toggle(L('包含时间','Include time'),timed,(v:boolean)=>{
+      timed=v;const fmt=(x:string)=>v?(x.includes('T')?x.slice(0,16):x.slice(0,10)+'T09:00'):x.slice(0,10)
       start=fmt(start||dayKey());end=end?fmt(end):'';modified=true;update()
     },'clock'),line(),div('row',btn(null,L('清除','Clear'),()=>{dismiss('escape');commit(ctx,rows,c,'')},'btn subtle'),
       btn(null,L('今天','Today'),()=>pick(dayKey()),'btn subtle'),grow(),btn(null,L('完成','Done'),()=>dismiss(),'btn primary'))],
     {width:285,cls:'date-pop',arrows:false,focus:true,close:save,sheet:true})
   bindCellPicker(panel,ctx,rows,c)
   // Some touch browsers blur the input without focusing the tapped button.
-  panel.addEventListener('click',e=>{
+  panel.addEventListener('click',(e:MouseEvent)=>{
     if(!e.detail||e.defaultPrevented||panel!==$('#pop > .popover'))return
-    const button=e.target.closest('button')
+    const button=e.target instanceof Element?e.target.closest('button'):null
     if(button&&button!==document.activeElement)button.focus({preventScroll:true})
   },true)
 }
 // Resolve before the transfer and again when it completes. A page switch or
 // sync can replace the original row, and another upload can finish meanwhile.
-function fileReceiver(ctx,rows,c){
+function fileReceiver(ctx:PropertyContext,rows:Page[],c:Column){
   const target={db:ctx.db.id,page:ctx.p.id,col:c.id,rows:rows.filter(r=>!r.locked).map(r=>r.id)}
   const store=S.store,team=S.team,user=team?.info?.user?.id,workspace=team?.info?.workspace?.id
   const resolve=()=>{
@@ -472,19 +538,20 @@ function fileReceiver(ctx,rows,c){
     return {live,rows,c}
   }
   if(ctx.locked||!resolve())return
-  return (added,removed?: {file:any,occurrence:number})=>{
+  return (added:MediaRef[],removed?:{file:MediaRef;occurrence:number})=>{
     if(!added.length&&!removed)return
     const slot=resolve()
     if(!slot){
       if(!team?.ended)toast(L('附件位置或权限已改变，未修改记录','Attachment destination or access changed. Record unchanged.'))
       return
     }
-    const {live,rows,c}=slot
+    const {live,rows,c}=slot,doc=S.doc
+    if(!doc)return
     // Only remove the selected occurrence. A file may have been attached twice.
-    const edits=[]
+    const edits:[Page,MediaRef[]][]=[]
     for(const r of rows){
-      const files=cell(S.doc,r,c)
-      if(!Array.isArray(files))return
+      const files=cell(doc,r,c)
+      if(!mediaValues(files))return
       if(!removed){edits.push([r,[...files,...clone(added)]]);continue}
       let occurrence=removed.occurrence
       const at=files.findIndex(f=>same(f,removed.file)&&occurrence--===0)
@@ -493,34 +560,39 @@ function fileReceiver(ctx,rows,c){
     if(!edits.length)return
     if(edits.length===1)return commit(live,[edits[0][0]],c,edits[0][1])
     const hint={type:'db',db:live.db.id,kind:'cell',rows:edits.map(([r])=>r),colId:c.id,multiDelta:edits.length<=200}
-    change(c.name,()=>{for(const [r,value] of edits)setCell(S.doc,r,c,value)},hint,edits[0][0])
+    change(c.name,()=>{for(const [r,value] of edits)setCell(doc,r,c,value)},hint,edits[0][0])
   }
 }
-export function uploadCellFiles(ctx,p,c,files){
+export function uploadCellFiles(ctx:PropertyContext,p:Page,c:Column,files:File[]){
   if(!p||c?.type!=='file'||!files.length)return
   const add=fileReceiver(ctx,[p],c)
   if(add)return sendFiles(files,add)
 }
-function filesPicker(ctx,rows,c,target){
+function filesPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
   const r=pos(target)
+  if(!S.doc)return
   const files=cell(S.doc,rows[0],c)
+  if(!mediaValues(files))return
   const add=fileReceiver(ctx,rows,c)
   if(!add)return
+  const mediaAnchor=toMediaAnchor(r)
   const actions=div('row',
-    btn('upload',L('添加文件','Add files'),()=>mediaPicker(r,'file',add,{multiple:true}),'btn block-btn'),
-    btn('link',L('链接','Link'),()=>mediaPicker(r,'file',add,{multiple:true,tab:'url'}),'btn'))
-  const drop=h('div',{class:'file-drop',ondragover:e=>{stop(e);drop.classList.add('drop-over')},ondragleave:()=>drop.classList.remove('drop-over'),
-    ondrop:e=>{stop(e);dismiss();sendFiles([...e.dataTransfer.files],add)}},
-    files.length?fileList(files,(_next,index)=>{
+    btn('upload',L('添加文件','Add files'),()=>mediaPicker(mediaAnchor,'file',add,{multiple:true}),'btn block-btn'),
+    btn('link',L('链接','Link'),()=>mediaPicker(mediaAnchor,'file',add,{multiple:true,tab:'url'}),'btn'))
+  const drop:UIElement=h('div',{class:'file-drop',ondragover:(e:DragEvent)=>{stop(e);drop.classList.add('drop-over')},ondragleave:():void=>{drop.classList.remove('drop-over')},
+    ondrop:(e:DragEvent)=>{stop(e);dismiss();if(e.dataTransfer?.files.length)sendFiles([...e.dataTransfer.files],add)}},
+    files.length?fileList(files,(_next:MediaRef[],index:number)=>{
       const file=files[index]
       const occurrence=files.slice(0,index).filter(f=>same(f,file)).length
       add([],{file,occurrence})
-      const current=rows.map(row=>S.doc.pages[row.id])
+      const doc=S.doc
+      if(!doc)return
+      const current=rows.map(row=>doc.pages[row.id])
       if(current.every(Boolean))filesPicker(ctx,current,c,r)
     }):note(L('拖放文件，或点击下方按钮上传。','Drop files here or upload below.')),line(),actions)
   bindCellPicker(pop(r,[drop],{width:352,over:true,sheet:true}),ctx,rows,c)
 }
-export function fileDrop(el,ctx,p,c){
+export function fileDrop(el:HTMLElement,ctx:PropertyContext,p:Page,c:Column){
   // fillCellNode can mount the same element for another row, even a locked one.
   if(c?.type!=='file'){
     el.ondragover=el.ondragleave=el.ondrop=null
@@ -539,9 +611,9 @@ export function fileDrop(el,ctx,p,c){
     if(el.isConnected)uploadCellFiles(ctx,p,c,[...e.dataTransfer.files])
   }
 }
-export function editCell(ctx,p,c,target,options: any = {}){
-  const rows=Array.isArray(p)?p:[p];p=rows[0]
-  if(!p||!c||ctx.locked||p.locked||S.team?.columnLocked(ctx,c))return
+export function editCell(ctx:PropertyContext,record:Page|Page[],c:Column,target:Target,options:{initial?:string;select?:boolean} = {}){
+  const rows=Array.isArray(record)?record:[record],p=rows[0]
+  if(!S.doc||!p||!c||ctx.locked||p.locked||S.team?.columnLocked(ctx,c))return
   if(readOnly.includes(c.type)){
     if(!ctx.configLocked&&['formula','rollup'].includes(c.type))propertySettings(ctx,c,target)
     return
@@ -549,23 +621,23 @@ export function editCell(ctx,p,c,target,options: any = {}){
   const v=cell(S.doc,p,c)
   const r=pos(target)
   if(c.type==='person'&&S.team){
-    const panel=S.team.personPicker(rows,c,r,next=>{
+    const panel=S.team.personPicker(rows,c,r,(next:PersonChoice)=>{
       if(next&&!Array.isArray(next)&&(next.add||next.remove))commitMulti(ctx,rows,c,next.add||[],next.remove||[])
       else commit(ctx,rows,c,next)
     })
-    return bindCellPicker(panel,ctx,rows,c)
+    return bindCellPicker(panel instanceof HTMLElement?panel:null,ctx,rows,c)
   }
-  if(tagTypes.includes(c.type))return tagsPicker(ctx,rows,c,r,options.initial)
+  if(isChoiceColumn(c))return tagsPicker(ctx,rows,c,r,options.initial)
   if(c.type==='date')return datePicker(ctx,rows,c,r)
   if(c.type==='check')return commit(ctx,rows,c,!v)
   if(c.type==='relation')return relationPicker(ctx,rows,c,r)
   if(c.type==='file')return filesPicker(ctx,rows,c,r)
   const current=options.initial??stringify(v)
-  const control=h('textarea',{class:'cell-input',rows:1,placeholder:c.name,'aria-label':c.name,value:current,spellcheck:c.type==='text'})
+  const control=makeTextarea({class:'cell-input',rows:1,placeholder:c.name,'aria-label':c.name,value:current,spellcheck:c.type==='text'})
   control.inputMode=c.type==='number'?'decimal':c.type==='url'?'url':'text'
   const resize=()=>{
     control.style.height='auto';control.style.height=clamp(control.scrollHeight,36,300)+'px'
-    control.closest('.popover')?.reposition?.()
+    control.closest<HTMLElement&{reposition?:()=>void}>('.popover')?.reposition?.()
   }
   control.oninput=resize
   let composing=false
@@ -579,35 +651,36 @@ export function editCell(ctx,p,c,target,options: any = {}){
     }
   }
   control.onpaste=e=>{
-    const text=e.clipboardData.getData('text/plain')
+    const text=e.clipboardData?.getData('text/plain')||''
     if(!ctx.detail&&text.includes('\t')&&S.pasteGrid){stop(e);dismiss('escape');S.pasteGrid(ctx,p,c,text)}
   }
-  function save(reason){
+  function save(reason:string){
     S.setEditingCell?.(null)
-    if(reason==='escape'||control.value===stringify(v))return
+    if(!S.doc||reason==='escape'||control.value===stringify(v))return
     const raw=control.value
     const next=parseCell(S.doc,c,raw)
     if(c.type==='number'&&raw.trim()&&next===''){toast(L('数字格式无效，已保留原值','Invalid number. Original value kept.'));return}
-    function submit(expected){
-      const live=S.doc.pages[p.id],db=S.doc.dbs[ctx.db.id]
-      if(!live||live.locked||trashed(S.doc,live)||!db||db.trash||column(db,c.id)?.type!==c.type){
+    function submit(expected:unknown):void{
+      const live=S.doc?.pages[p.id],db=S.doc?.dbs[ctx.db.id]
+      if(!S.doc||!live||live.locked||trashed(S.doc,live)||!db||db.trash||column(db,c.id)?.type!==c.type){
         toast(L('记录或属性已变更，无法保存。','The record or property has changed.'))
         return
       }
       const latest=cell(S.doc,live,c)
       if(rows.length===1&&!same(latest,expected)){
         if(same(latest,next))return
-        return confirmAction(L('此单元格已被其他人修改','This cell has changed'),
+        confirmAction(L('此单元格已被其他人修改','This cell has changed'),
           div('stack',note(L('当前内容','Current value')),div('',stringify(latest)),
             note(L('我的输入','My draft')),div('',raw)),
-          ()=>submit(latest),L('使用我的输入','Use my draft'))
+          ()=>{submit(latest)},L('使用我的输入','Use my draft'))
+        return
       }
       commit(ctx,rows,c,next)
     }
     submit(v)
   }
-  const body=[control]
-  if(['url','email','phone'].includes(c.type)&&v)body.push(line(),div('row pad',linkNode(v,c.type),grow(),ib('duplicate',L('复制','Copy'),()=>copyText(v),'tiny',16)))
+  const body:ChildNodeInput[]=[control]
+  if(['url','email','phone'].includes(c.type)&&typeof v==='string'&&v)body.push(line(),div('row pad',linkNode(v,c.type),grow(),ib('duplicate',L('复制','Copy'),()=>copyText(v),'tiny',16)))
   if(ctx.b?.id)S.setEditingCell?.({block:ctx.b.id,rowId:p.id,colId:c.id})
   pop(r,body,{over:true,width:clamp(Math.ceil(r.width)+2,200,620),x:-1,y:-1,gap:0,cls:'text-cell-pop',arrows:false,close:save})
   resize()
@@ -617,8 +690,8 @@ export function editCell(ctx,p,c,target,options: any = {}){
   if(options.select)control.select()
   else control.setSelectionRange(control.value.length,control.value.length)
 }
-const aggregations={all:['显示原始值','Show original'],uniqueValues:['显示唯一值','Show unique values'],count:['全部计数','Count all'],filled:['非空计数','Count not empty'],empty:['空值计数','Count empty'],unique:['唯一值计数','Count unique'],percent:['非空百分比','Percent not empty'],percentEmpty:['空值百分比','Percent empty'],sum:['求和','Sum'],avg:['平均值','Average'],median:['中位数','Median'],min:['最小值','Min'],max:['最大值','Max'],range:['范围','Range'],checked:['已勾选','Checked'],unchecked:['未勾选','Unchecked'],percentChecked:['勾选百分比','Percent checked'],earliest:['最早日期','Earliest date'],latest:['最晚日期','Latest date']}
-export function aggOptions(c,rollup=false){
+const aggregations:Record<string,[string,string]>={all:['显示原始值','Show original'],uniqueValues:['显示唯一值','Show unique values'],count:['全部计数','Count all'],filled:['非空计数','Count not empty'],empty:['空值计数','Count empty'],unique:['唯一值计数','Count unique'],percent:['非空百分比','Percent not empty'],percentEmpty:['空值百分比','Percent empty'],sum:['求和','Sum'],avg:['平均值','Average'],median:['中位数','Median'],min:['最小值','Min'],max:['最大值','Max'],range:['范围','Range'],checked:['已勾选','Checked'],unchecked:['未勾选','Unchecked'],percentChecked:['勾选百分比','Percent checked'],earliest:['最早日期','Earliest date'],latest:['最晚日期','Latest date']}
+export function aggOptions(c:Column,rollup=false){
   let modes=rollup?['all','uniqueValues']:[]
   modes.push('count','filled','empty','unique','percent','percentEmpty')
   if(['number','formula','rollup'].includes(c?.type))modes.push('sum','avg','median','min','max','range')
@@ -626,47 +699,50 @@ export function aggOptions(c,rollup=false){
   if(c?.type==='check')modes.push('checked','unchecked','percentChecked')
   return modes.map(id=>[id,L(...aggregations[id])])
 }
-export const aggLabel=id=>aggregations[id]?L(...aggregations[id]):''
-function calcOptions(ctx,c){
+export const aggLabel=(id:string):string=>aggregations[id]?L(...aggregations[id]):''
+function calcOptions(ctx:ViewConfig,c:Column){
   const v=ctx.v
   return [item('x',L('无','None'),()=>runConfig(ctx,c.id,(live,colItem)=>{delete live.v.calc[colItem.id]}),!v.calc[c.id]?icon('check',15):null),
     ...aggOptions(c).map(([id,text])=>item('sigma',text,()=>runConfig(ctx,c.id,(live,colItem)=>{live.v.calc[colItem.id]=id}),v.calc[c.id]===id?icon('check',15):null))]
 }
-export function calcMenu(ctx,c,r){
+export function calcMenu(ctx:ViewConfig,c:Column,r:Target){
   if(!c||ctx.configLocked)return
   pop(r,[label(c.name),calcOptions(ctx,c)],{width:204,above:true})
 }
-function changeType(ctx,colItem,type,target){
-  if(!colItem||type===colItem.type||colItem.type==='title'||ctx.configLocked)return
+function changeType(ctx:PropertyContext,colItem:Column,type:string,target:Target){
+  const doc=S.doc
+  if(!doc||!colItem||type===colItem.type||colItem.type==='title'||ctx.configLocked)return
   const initial=liveConfig(ctx,colItem.id)
   if(!initial)return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
   const run=()=>{
     const resolved=runConfig(ctx,colItem.id,(live,c,scoped)=>{
-      if(type===c.type||c.type==='title')return
+      const current=S.doc
+      if(!current||type===c.type||c.type==='title')return
       const copy=col(type,c.name,c.width,{id:c.id})
-      const entries=Object.values<any>(S.doc.pages).filter(p=>p.db===live.db.id&&scoped.pages[p.id]).map(p=>[p,display(S.doc,p,c)])
+      const entries=Object.values(current.pages).filter(p=>p.db===live.db.id&&scoped.pages[p.id]).map(p=>[p,display(current,p,c)] as const)
       const orig=c.type
-      if(tagTypes.includes(orig)&&tagTypes.includes(type))copy.options=clone(c.options)
-      if(c.mirror&&column(S.doc.dbs[c.target],c.mirror))delete column(S.doc.dbs[c.target],c.mirror).mirror
-      for(const key in c)delete c[key]
+      if(tagTypes.includes(orig)&&tagTypes.includes(type)&&c.options)copy.options=clone(c.options)
+      const mirror=c.target&&c.mirror&&column(current.dbs[c.target],c.mirror)
+      if(mirror)delete mirror.mirror
+      for(const key in c)Reflect.deleteProperty(c,key)
       Object.assign(c,copy)
       for(const [p,raw] of entries){
         delete p.props[c.id]
-        if(!readOnly.includes(type))setCell(S.doc,p,c,parseCell(S.doc,c,raw))
+        if(!readOnly.includes(type))setCell(current,p,c,parseCell(current,c,raw))
       }
-      for(const v of allViews(scoped,live.db)){
+      for(const v of allViews(scoped,live.db) as DatabaseView[]){
         delete v.calc[c.id]
         v.filters=pruneFilters(v.filters,c.id)
         if(v.colors)v.colors=v.colors.filter(f=>f.col!==c.id)
       }
     },type)
-    if(resolved)propertySettings(resolved.ctx,resolved.c,target)
+    if(resolved?.c)propertySettings(resolved.ctx,resolved.c,target)
   }
-  if(initial.ctx.db.order.some(id=>!empty(cell(S.doc,S.doc.pages[id],initial.c))))confirmAction(L('更改属性类型？','Change property type?'),
+  if(initial.ctx.db.order.some(id=>!empty(cell(doc,doc.pages[id],initial.c))))confirmAction(L('更改属性类型？','Change property type?'),
     L('无法转换的值将被清空。可用撤销恢复。','Incompatible values will be cleared. You can undo this.'),run,L('更改','Change'))
   else run()
 }
-export function chooseColumnType(ctx: any, target: any, c?: any, near?: any, after: any = true){
+export function chooseColumnType(ctx:PropertyContext,target:Target,c?:Column|null,near?:string,after=true){
   if(ctx.configLocked)return
   if(!liveConfig(ctx,c?c.id:near??null))return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
   const r=pos(target)
@@ -678,13 +754,13 @@ export function chooseColumnType(ctx: any, target: any, c?: any, near?: any, aft
       if(type==='title'||!info.join(' ').toLowerCase().includes(q.value.trim().toLowerCase()))continue
       list.append(item(typeIcon(type),typeName(type),()=>{
         if(c)return changeType(ctx,c,type,r)
-        let next: any
+        let next:Column|undefined
         const resolved=runConfig(ctx,near??null,(live,_,scoped)=>{
-          next=col(type,uniqueName(live.db,typeName(type)))
+          next=col(type,uniqueName(live.db,typeName(type))) as Column
           insertColumnWritable(scoped,live.db,next,near,after)
           if(type==='status')for(const id of live.db.order){
             const rec=scoped.pages[id]
-            if(!trashed(S.doc,rec))rec.props[next.id]=next.options[0]?.name
+            if(!trashed(S.doc,rec))rec.props[next.id]=next.options?.[0]?.name
           }
         },'insert')
         if(resolved&&next)propertySettings(resolved.ctx,next,r,true)
@@ -695,8 +771,8 @@ export function chooseColumnType(ctx: any, target: any, c?: any, near?: any, aft
   draw()
   pop(r,[div('pad',q),label(c?L('更改类型','Change type'):L('新建属性','New property')),list],{width:254,focus:q})
 }
-function addOption(ctx: any, c: any, target: any, back?: any){
-  const name=input('',L('新选项','New option'),null,{onkeydown:e=>{if(e.key==='Enter'){stop(e);save()}}})
+function addOption(ctx:PropertyContext,c:ChoiceColumn,target:Target,back:()=>void){
+  const name=input('',L('新选项','New option'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);save()}}})
   function save(){
     const s=name.value.trim()
     if(!s||c.options.some(o=>o.name===s))return
@@ -704,14 +780,14 @@ function addOption(ctx: any, c: any, target: any, back?: any){
   }
   pop(target,div('row pad',name,ib('plus',L('添加','Add'),save)),{focus:name,width:255})
 }
-function updateName(ctx: any, c: any, desired: any, metadata?: any){
+function updateName(ctx:PropertyContext,c:Column,desired:string,metadata?:{description:string;glyph:string}){
   const s=desired.trim()||c.name
-  if(c.name===s&&(!metadata||Object.keys(metadata).every(k=>metadata[k]===(c[k]||''))))return
+  if(c.name===s&&(!metadata||(Object.keys(metadata) as (keyof typeof metadata)[]).every(k=>metadata[k]===(c[k]||''))))return
   runConfig(ctx,c.id,(live,liveCol)=>{
     const next=uniqueName(live.db,s,liveCol)
-    if(metadata)for(const [k,v] of Object.entries(metadata)){if(v)liveCol[k]=v;else delete liveCol[k]}
+    if(metadata)for(const [k,v] of Object.entries(metadata) as [keyof typeof metadata,string][]){if(v)liveCol[k]=v;else delete liveCol[k]}
     if(liveCol.name===next)return
-    for(const f of live.db.columns.filter(o=>o.type==='formula'&&o.formula)){
+    for(const f of live.db.columns.filter((o):o is Column&{formula:string}=>o.type==='formula'&&!!o.formula)){
       try{
         const toks=tokenizeFormula(f.formula)
         const edits: Array<{start:number;end:number;text:string}>=[]
@@ -737,9 +813,9 @@ function updateName(ctx: any, c: any, desired: any, metadata?: any){
     liveCol.name=next
   })
 }
-function formulaDialog(ctx,c){
+function formulaDialog(ctx:PropertyContext,c:Column){
   const colTypes=Object.fromEntries(ctx.db.columns.map(o=>[o.name,o.type]))
-  const text=h('textarea',{class:'input formula-input formula-textarea',spellcheck:false,rows:5,placeholder:'prop("数量") * prop("单价")',value:c.formula||''})
+  const text=makeTextarea({class:'input formula-input formula-textarea',spellcheck:false,rows:5,placeholder:'prop("数量") * prop("单价")',value:c.formula||''})
   const highlight=h('pre',{class:'formula-highlight','aria-hidden':'true'})
   const editorWrap=div('formula-editor-wrap',highlight,text)
   const sigBar=div('formula-sig-bar')
@@ -747,13 +823,15 @@ function formulaDialog(ctx,c){
   const suggest=div('formula-suggest')
   suggest.hidden=true
   const result=div('formula-result'),typeTag=span('formula-type-badge','')
-  const rows=ctx.db.order.map(id=>S.doc.pages[id]).filter(p=>p&&!p.trash)
-  let i=0,activeSuggest=0,suggestItems=[],activeCategory='all'
+  const doc=S.doc
+  if(!doc)return
+  const rows=ctx.db.order.map(id=>doc.pages[id]).filter(p=>p&&!p.trash)
+  let i=0,activeSuggest=0,suggestItems:Suggestion[]=[],activeCategory='all'
 
-  const typeLabels={number:L('数字','Number'),string:L('文本','Text'),boolean:L('布尔','Bool'),date:L('日期','Date'),list:L('列表','List'),page:L('页面','Page'),any:L('动态','Any'),unknown:L('错误','Error')}
+  const typeLabels:Record<string,string>={number:L('数字','Number'),string:L('文本','Text'),boolean:L('布尔','Bool'),date:L('日期','Date'),list:L('列表','List'),page:L('页面','Page'),any:L('动态','Any'),unknown:L('错误','Error')}
   const categories=[['all',L('全部','All')],['property',L('属性','Prop')],['logic',L('逻辑','Logic')],['math',L('数学','Math')],['text',L('文本','Text')],['date',L('日期','Date')],['list',L('列表','List')]]
 
-  const insert=(s,inside=false)=>{
+  const insert=(s:string,inside=false)=>{
     const selected=text.value.slice(text.selectionStart,text.selectionEnd)
     text.setRangeText(inside?s.slice(0,-1)+selected+')':s,text.selectionStart,text.selectionEnd,'end')
     if(inside&&!selected)text.setSelectionRange(text.selectionEnd-1,text.selectionEnd-1)
@@ -761,7 +839,7 @@ function formulaDialog(ctx,c){
     text.focus();draw()
   }
 
-  function renderHighlight(src,analysis,caretInfo){
+  function renderHighlight(src:string,analysis:FormulaAnalysis,caretInfo:CaretInfo){
     highlight.replaceChildren()
     if(!src){highlight.append(document.createTextNode('\n'));return}
     const errStart=analysis.diagnostics[0]?.start??-1
@@ -770,7 +848,7 @@ function formulaDialog(ctx,c){
     const badSet=new Set(caretInfo.unmatchedBrackets||[])
     const tokens=analysis.tokens||[]
     let cursor=0
-    const pushSeg=(str,cls)=>{
+    const pushSeg=(str:string,cls:string)=>{
       if(!str)return
       highlight.append(cls?h('span',{class:cls},str):document.createTextNode(str))
     }
@@ -795,7 +873,7 @@ function formulaDialog(ctx,c){
     highlight.scrollLeft=text.scrollLeft
   }
 
-  function renderSuggest(caretInfo){
+  function renderSuggest(caretInfo:CaretInfo){
     const w=caretInfo.wordAtCaret
     if(!w.text&&!w.inPropString){suggest.hidden=true;suggestItems=[];return}
     const q=w.text.toLowerCase()
@@ -838,11 +916,11 @@ function formulaDialog(ctx,c){
     suggest.replaceChildren(...suggestItems.map((it,idx)=>h('button',{
       type:'button',
       class:'formula-suggest-item'+(idx===activeSuggest?' active':''),
-      onmousedown:e=>{stop(e);it.apply()}
+      onmousedown:(e:MouseEvent)=>{stop(e);it.apply()}
     },span('fs-kind fs-'+it.kind,it.kind==='prop'?L('属性','P'):'ƒ'),span('fs-label',it.label),span('fs-meta truncate',it.meta))))
   }
 
-  function renderSignature(caretInfo){
+  function renderSignature(caretInfo:CaretInfo){
     const call=caretInfo.activeCall
     if(!call?.meta){sigBar.hidden=true;return}
     sigBar.hidden=false
@@ -854,7 +932,7 @@ function formulaDialog(ctx,c){
 
   function draw(){
     const src=text.value
-    const analysis=analyzeFormula(src,colTypes)
+    const analysis:FormulaAnalysis=analyzeFormula(src,colTypes)
     const caretInfo=inspectFormulaCaret(src,text.selectionStart||0)
     renderHighlight(src,analysis,caretInfo)
     renderSignature(caretInfo)
@@ -874,16 +952,16 @@ function formulaDialog(ctx,c){
       result.classList.remove('danger')
     }catch(e){
       result.classList.add('danger')
-      result.textContent=e.message
+      result.textContent=e instanceof Error?e.message:String(e)
       return false
     }
     try{
-      const v=preview?value(S.doc,preview,{...c,formula:src}):''
+      const v=preview&&S.doc?value(S.doc,preview,{...c,formula:src}):''
       const warn=analysis.diagnostics.find(d=>d.severity==='warning')
       result.textContent=(preview?L('预览 · ','Preview · ')+title(preview)+' → '+(stringify(v)||L('空','Empty')):L('语法检查通过','Valid expression'))+(warn?'  ·  ⚠ '+warn.message:'')
     }catch(e){
       result.classList.add('danger')
-      result.textContent=title(preview)+' · '+e.message
+      result.textContent=title(preview)+' · '+(e instanceof Error?e.message:String(e))
     }
     return true
   }
@@ -939,60 +1017,64 @@ function formulaDialog(ctx,c){
     note(L('支持语法高亮、自动补全（↑↓ / Tab）、括号匹配和多行编辑。按 ⌘ 或 Ctrl 加回车保存。','Supports syntax highlighting, autocomplete, bracket matching and multi-line editing. Press ⌘/Ctrl + Enter to save.'))),
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,L('完成','Done'),save,'btn primary'))],{width:680,focus:text})
 }
-function relationSettings(ctx: any, c: any, r: any, again?: any){
-  const targets=Object.values(S.doc.dbs).filter(d=>!d.trash&&!trashed(S.doc,S.doc.pages[d.page]))
-  const dest=S.doc.dbs[c.target]
-  const switchTarget=id=>{
+function relationSettings(ctx:PropertyContext,c:Column,again:()=>void){
+  const doc=S.doc
+  if(!doc)return []
+  const targets=Object.values(doc.dbs).filter(d=>!d.trash&&!trashed(doc,doc.pages[d.page]))
+  const dest=c.target?doc.dbs[c.target]:undefined
+  const switchTarget=(id:string)=>{
     if(!id||id===c.target)return
     const run=()=>{
       viewChange(ctx,()=>{
-        if(c.mirror&&column(dest,c.mirror))delete column(dest,c.mirror).mirror
+        const mirror=c.mirror&&column(dest,c.mirror)
+        if(mirror)delete mirror.mirror
         delete c.mirror
-        for(const p of Object.values(S.doc.pages))if(p.db===ctx.db.id)delete p.props[c.id]
+        for(const p of Object.values(doc.pages))if(p.db===ctx.db.id)delete p.props[c.id]
         c.target=id
       })
       again()
     }
-    if(c.target&&ctx.db.order.some(id=>S.doc.pages[id]?.props[c.id]?.length))confirmAction(L('切换数据库？','Change database?'),L('将移除这一列中的原有关联。','Existing links in this column will be cleared.'),run)
+    if(c.target&&ctx.db.order.some(id=>{const refs=doc.pages[id]?.props[c.id];return Array.isArray(refs)&&refs.length}))confirmAction(L('切换数据库？','Change database?'),L('将移除这一列中的原有关联。','Existing links in this column will be cleared.'),run)
     else run()
   }
-  return [field(L('关联到','Related to'),select([['',L('选择数据库','Choose database'),{placeholder:true}],...targets.map(x=>[x.id,x.title||title(S.doc.pages[x.page]),{icon:'table'}])],c.target||'',switchTarget)),
-    toggle(L('只允许一个页面','Limit to one page'),c.single,v=>viewChange(ctx,()=>c.single=v)),
+  return [field(L('关联到','Related to'),select([['',L('选择数据库','Choose database'),{placeholder:true}],...targets.map(x=>[x.id,x.title||title(doc.pages[x.page]),{icon:'table'}])],c.target||'',switchTarget)),
+    toggle(L('只允许一个页面','Limit to one page'),c.single,(v:boolean)=>viewChange(ctx,()=>c.single=v)),
     dest&&!c.mirror&&!dest.locked?item('both',L('创建双向关联','Add two-way relation'),()=>{
       viewChange(ctx,()=>{
         const other=col('relation',uniqueName(dest,ctx.db.title||title(ctx.p)),200,{target:ctx.db.id,mirror:c.id})
         dest.columns.push(other);c.mirror=other.id
-        for(const p of Object.values(S.doc.pages).filter(x=>x.db===ctx.db.id&&!x.template))if(p.props[c.id])setCell(S.doc,p,c,p.props[c.id])
+        for(const p of Object.values(doc.pages).filter(x=>x.db===ctx.db.id&&!x.template))if(p.props[c.id])setCell(doc,p,c,p.props[c.id])
       });again()
     }):c.mirror?note(L('双向关联已开启','Two-way relation enabled')):null]
 }
-function rollupSettings(ctx: any, c: any, again?: any){
+function rollupSettings(ctx:PropertyContext,c:Column,again:()=>void){
   const rels=ctx.db.columns.filter(x=>x.type==='relation'&&x.target)
-  const dest=S.doc.dbs[column(ctx.db,c.rel)?.target]
+  const target=column(ctx.db,c.rel)?.target
+  const dest=target?S.doc?.dbs[target]:undefined
   if(!rels.length)return note(L('请先添加并配置一个「关联」属性。','Create a relation first.'))
   const prop=column(dest,c.prop)
-  return [field(L('关联','Relation'),select([['',L('选择关联','Choose a relation'),{placeholder:true}],...rels.map(x=>[x.id,x.name,{icon:'arrowUpRight'}])],c.rel||'',id=>{
+  return [field(L('关联','Relation'),select([['',L('选择关联','Choose a relation'),{placeholder:true}],...rels.map(x=>[x.id,x.name,{icon:'arrowUpRight'}])],c.rel||'',(id:string)=>{
     viewChange(ctx,()=>{c.rel=id;c.prop='';c.aggregation='count'});again()
-  })),dest?field(L('目标属性','Target property'),select([['',L('选择属性','Property'),{placeholder:true}],...dest.columns.filter(x=>x!==c).map(x=>[x.id,x.name,{icon:types[x.type]?.[2]}])],c.prop||'',id=>{
+  })),dest?field(L('目标属性','Target property'),select([['',L('选择属性','Property'),{placeholder:true}],...dest.columns.filter(x=>x!==c).map(x=>[x.id,x.name,{icon:types[x.type as keyof typeof types]?.[2]}])],c.prop||'',(id:string)=>{
     viewChange(ctx,()=>{c.prop=id;c.aggregation='count'});again()
-  })):null,prop?field(L('计算方式','Calculate'),select(aggOptions(prop,true),c.aggregation||'count',id=>viewChange(ctx,()=>c.aggregation=id))):null]
+  })):null,prop?field(L('计算方式','Calculate'),select(aggOptions(prop,true),c.aggregation||'count',(id:string)=>viewChange(ctx,()=>c.aggregation=id))):null]
 }
-export function propertySettings(ctx,c,target,selectName=false){
+export function propertySettings(ctx:PropertyContext,c:Column,target:Target,selectName=false){
   if(!c||ctx.configLocked)return
   const resolved=liveConfig(ctx,c.id)
-  if(!resolved)return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
+  if(!resolved||!resolved.c)return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
   ctx=resolved.ctx;c=resolved.c
   const r=pos(target),again=()=>propertySettings(ctx,c,r)
-  const name=input(c.name,L('属性名称','Property name'),null,{onkeydown:e=>{if(e.key==='Enter'){stop(e);dismiss()}}})
-  const body=[div('row pad',typeIcon(c,20),name,ib('check',L('完成','Done'),()=>dismiss(),'tiny blue')),line(),
+  const name=input(c.name,L('属性名称','Property name'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);dismiss()}}})
+  const body:ChildNodeInput[]=[div('row pad',typeIcon(c,20),name,ib('check',L('完成','Done'),()=>dismiss(),'tiny blue')),line(),
     c.type!=='title'?item('refresh',L('类型','Type'),()=>chooseColumnType(ctx,r,c),typeName(c.type)):note(L('每条记录的页面标题','Page title for each record'))]
-  if(tagTypes.includes(c.type)){
+  if(isChoiceColumn(c)){
     body.push(line(),div('row',label(L('选项','Options')),grow(),ib('plus',L('添加选项','Add option'),()=>addOption(ctx,c,r,again),'tiny')))
     const list=div('menu-scroll')
     c.options.forEach(o=>{
-      const current=item('grip',labelFor(c,o.name),()=>optionEdit(ctx,c,o,r,again),icon('more',17))
+      const current:HTMLElement=item('grip',labelFor(c,o.name),()=>optionEdit(ctx,c,o,r,again),icon('more',17))
       current.draggable=true
-      current.ondragstart=e=>{S.drag={type:'tag-order',o};e.dataTransfer.setData('text/plain',o.name)}
+      current.ondragstart=e=>{S.drag={type:'tag-order',o};e.dataTransfer?.setData('text/plain',o.name)}
       current.ondragend=()=>{S.drag=null;current.classList.remove('drop-before')}
       current.ondragover=e=>{if(S.drag?.type==='tag-order'&&S.drag.o!==o){stop(e);current.classList.add('drop-before')}}
       current.ondragleave=()=>current.classList.remove('drop-before')
@@ -1010,28 +1092,37 @@ export function propertySettings(ctx,c,target,selectName=false){
     body.push(list,item('plus',L('添加选项','Add option'),()=>addOption(ctx,c,r,again)))
   }
   if(c.type==='number'){
-    const format=select([['plain',L('数字','Number')],['comma',L('千位分隔','With commas')],['percent',L('百分比','Percent')],['CNY','¥ CNY'],['USD','$ USD'],['EUR','€ EUR'],['JPY','¥ JPY'],['GBP','£ GBP']],c.format||'plain',v=>viewChange(ctx,()=>c.format=v))
-    const mode=select([['number',L('数字','Number')],['bar',L('进度条','Bar')],['ring',L('圆环','Ring')]],c.style||'number',v=>{viewChange(ctx,()=>c.style=v);again()})
+    const format=select([['plain',L('数字','Number')],['comma',L('千位分隔','With commas')],['percent',L('百分比','Percent')],['CNY','¥ CNY'],['USD','$ USD'],['EUR','€ EUR'],['JPY','¥ JPY'],['GBP','£ GBP']],c.format||'plain',(v:string)=>viewChange(ctx,()=>c.format=v))
+    const mode=select([['number',L('数字','Number')],['bar',L('进度条','Bar')],['ring',L('圆环','Ring')]],c.style||'number',(v:string)=>{viewChange(ctx,()=>c.style=v);again()})
     body.push(line(),field(L('数字格式','Number format'),format),field(L('显示为','Show as'),mode))
     if(c.style&&c.style!=='number'){
-      const max=input(c.max||100,'100',null,{type:'number',min:0.01,onchange:e=>viewChange(ctx,()=>c.max=Math.max(0.01,Number(e.target.value)||100))})
-      body.push(field(L('最大值','Divide by'),max),field(L('颜色','Color'),select(colors.map((key,i)=>[key,L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'][i],key),{color:key}]),c.color||'green',v=>viewChange(ctx,()=>c.color=v))))
+      const max=input(c.max||100,'100',null,{type:'number',min:0.01,onchange:(e:Event)=>{
+        if(!(e.target instanceof HTMLInputElement))return
+        const nextMax=Math.max(0.01,Number(e.target.value)||100)
+        viewChange(ctx,()=>c.max=nextMax)
+      }})
+      body.push(field(L('最大值','Divide by'),max),field(L('颜色','Color'),select(colors.map((key,i)=>[key,L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'][i],key),{color:key}]),c.color||'green',(v:string)=>viewChange(ctx,()=>c.color=v))))
     }
   }
-  if(['date','created','updated'].includes(c.type))body.push(field(L('日期格式','Date format'),select([['long',L('完整日期','Full date')],['short','YYYY-MM-DD'],['relative',L('相对日期','Relative')]],c.dateFormat||'long',v=>viewChange(ctx,()=>c.dateFormat=v))))
-  if(c.type==='relation')body.push(relationSettings(ctx,c,r,again))
+  if(['date','created','updated'].includes(c.type))body.push(field(L('日期格式','Date format'),select([['long',L('完整日期','Full date')],['short','YYYY-MM-DD'],['relative',L('相对日期','Relative')]],c.dateFormat||'long',(v:string)=>viewChange(ctx,()=>c.dateFormat=v))))
+  if(c.type==='relation')body.push(relationSettings(ctx,c,again))
   if(c.type==='rollup')body.push(rollupSettings(ctx,c,again))
   if(c.type==='formula')body.push(item('sigma',L('编辑公式','Edit formula'),()=>formulaDialog(ctx,c)),note(c.formula||L('尚未设置公式','No formula yet')))
-  if(c.type==='id')body.push(field(L('前缀','Prefix'),input(c.prefix||'','ID',null,{onchange:e=>viewChange(ctx,()=>c.prefix=e.target.value)})))
+  if(c.type==='id')body.push(field(L('前缀','Prefix'),input(c.prefix||'','ID',null,{onchange:(e:Event)=>{
+    if(!(e.target instanceof HTMLInputElement))return
+    const nextPrefix=e.target.value
+    viewChange(ctx,()=>c.prefix=nextPrefix)
+  }})))
   body.push(line(),btn(null,L('完成','Done'),()=>dismiss(),'btn primary wide-btn'))
-  pop(r,body,{width:284,focus:selectName?name:null,select:selectName,close:reason=>{if(reason!=='escape')updateName(ctx,c,name.value)}})
+  pop(r,body,{width:284,focus:selectName?name:null,select:selectName,close:(reason:string)=>{if(reason!=='escape')updateName(ctx,c,name.value)}})
 }
-export function columnMenu(ctx,c,target){
-  const {db,v}=ctx
+export function columnMenu(ctx:PropertyContext,c:Column,target:Target){
+  const {db}=ctx
+  const dbCtx=ctx.detail===true?null:ctx
   const r=pos(target),locked=ctx.configLocked,primary=c.type==='title'
-  const name=input(c.name,L('属性名称','Property name'),null,{readOnly:locked,onkeydown:e=>{if(e.key==='Enter'){stop(e);dismiss()}}})
+  const name=input(c.name,L('属性名称','Property name'),null,{readOnly:locked,onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);dismiss()}}})
   let glyph=c.glyph||''
-  const desc=h('textarea',{class:'input column-description',value:c.description||'',placeholder:L('添加属性说明…','Add a description…'),rows:2,readOnly:locked,'aria-label':L('属性说明','Property description')})
+  const desc=makeTextarea({class:'input column-description',value:c.description||'',placeholder:L('添加属性说明…','Add a description…'),rows:2,readOnly:locked,'aria-label':L('属性说明','Property description')})
   const choose=div('column-icons')
   desc.hidden=choose.hidden=true
   const info=ib('info',L('属性说明','Property description'),()=>{
@@ -1040,14 +1131,14 @@ export function columnMenu(ctx,c,target){
   },'column-info'+(c.description?' has-info':''),15)
   const mark=ib(typeIcon(c),L('更改属性图标','Change property icon'),()=>setExtras(choose.hidden?choose:null),'column-type')
   mark.disabled=locked
-  function setExtras(el){
+  function setExtras(el:HTMLElement|null){
     desc.hidden=el!==desc
     choose.hidden=el!==choose
     info.setAttribute('aria-expanded',String(!desc.hidden))
     mark.setAttribute('aria-expanded',String(!choose.hidden))
-    box.reposition()
+    box.reposition?.()
   }
-  function setGlyph(value){
+  function setGlyph(value:string){
     glyph=value
     mark.replaceChildren(typeIcon({...c,glyph}))
     setExtras(null)
@@ -1058,85 +1149,87 @@ export function columnMenu(ctx,c,target){
     choose.append(ib(symbol,key?L('属性图标','Property icon')+' · '+key:L('默认图标','Default icon'),()=>setGlyph(key),'tiny'))
   }
   const head=div('column-edit',mark,div('column-input',name,info))
-  const checked=on=>on?icon('check',15):null
-  const order=ctx.detail?[]:filteredView(ctx).sorts
+  const checked=(on:boolean)=>on?icon('check',15):null
+  const order=dbCtx?filteredView(dbCtx).sorts:[]
   const sorting=()=>[
     ...[false,true].map(desc=>item(desc?'desc':'asc',desc?L('降序','Descending'):L('升序','Ascending'),()=>{
-      S.applySorts(ctx,[{col:c.id,desc},...order.filter(s=>s.col!==c.id)])
+      S.applySorts?.(ctx,[{col:c.id,desc},...order.filter(s=>s.col!==c.id)])
     },checked(order.some(s=>s.col===c.id&&!!s.desc===desc)))),
-    order.some(s=>s.col===c.id)?item('x',L('移除排序','Remove sort'),()=>S.applySorts(ctx,order.filter(s=>s.col!==c.id))):null
+    order.some(s=>s.col===c.id)?item('x',L('移除排序','Remove sort'),()=>S.applySorts?.(ctx,order.filter(s=>s.col!==c.id))):null
   ]
-  const group=()=>[
-    item(typeIcon(c),L('按「','Group by “')+c.name+L('」分组','”'),()=>runConfig(ctx,c.id,(live,liveCol)=>{live.v.group=liveCol.id;live.v.collapsed=[]}),checked(v.group===c.id)),
-    v.group?item('x',L('取消分组','Remove grouping'),()=>runConfig(ctx,null,live=>{live.v.group='';live.v.collapsed=[]})):null,
-    line(),item('group',L('分组设置','Group settings'),()=>S.groups(ctx,r),icon('right',14))
+  const group=()=>!dbCtx?[]:[
+    item(typeIcon(c),L('按「','Group by “')+c.name+L('」分组','”'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>{live.v.group=liveCol.id;live.v.collapsed=[]}),checked(dbCtx.v.group===c.id)),
+    dbCtx.v.group?item('x',L('取消分组','Remove grouping'),()=>runConfig(dbCtx,null,live=>{live.v.group='';live.v.collapsed=[]})):null,
+    line(),item('group',L('分组设置','Group settings'),()=>S.groups?.(dbCtx,r),icon('right',14))
   ]
-  const hiddenCount=ctx.detail?0:db.columns.filter(col=>col.type!=='title'&&v.hidden.includes(col.id)).length
-  const viewOptions=ctx.detail||locked?[]:[
-    line(),item('filter',L('筛选','Filter'),()=>S.filters(ctx,r,c)),
+  const hiddenCount=dbCtx?db.columns.filter(col=>col.type!=='title'&&dbCtx.v.hidden.includes(col.id)).length:0
+  const viewOptions=!dbCtx||locked?[]:[
+    line(),item('filter',L('筛选','Filter'),()=>S.filters?.(dbCtx,r,c)),
     submenu('sort',L('排序','Sort'),sorting),
     c.type!=='file'?submenu('group',L('群组','Group'),group):null,
-    v.layout!=='table'?submenu('sigma',L('计算','Calculate'),()=>calcOptions(ctx,c)):null,
-    !primary?item('eye',L('隐藏','Hide'),()=>runConfig(ctx,c.id,(live,liveCol)=>{if(!live.v.hidden.includes(liveCol.id))live.v.hidden=[...live.v.hidden,liveCol.id]})):null,
-    hiddenCount?item('eye',L('恢复已隐藏的列 ('+hiddenCount+')','Restore hidden ('+hiddenCount+')'),()=>runConfig(ctx,null,live=>{live.v.hidden=[]})):null,
-    item('wrap',L('内容换行显示','Wrap content'),()=>runConfig(ctx,c.id,(live,liveCol)=>{live.v.wrap[liveCol.id]=!(live.v.wrap[liveCol.id]??live.v.wrapAll)}),checked(v.wrap[c.id]??v.wrapAll))
+    dbCtx.v.layout!=='table'?submenu('sigma',L('计算','Calculate'),()=>calcOptions(dbCtx,c)):null,
+    !primary?item('eye',L('隐藏','Hide'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>{if(!live.v.hidden.includes(liveCol.id))live.v.hidden=[...live.v.hidden,liveCol.id]})):null,
+    hiddenCount?item('eye',L('恢复已隐藏的列 ('+hiddenCount+')','Restore hidden ('+hiddenCount+')'),()=>runConfig(dbCtx,null,live=>{live.v.hidden=[]})):null,
+    item('wrap',L('内容换行显示','Wrap content'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>{live.v.wrap[liveCol.id]=!(live.v.wrap[liveCol.id]??live.v.wrapAll)}),checked(dbCtx.v.wrap[c.id]??dbCtx.v.wrapAll))
   ]
   const box=pop(r,[head,desc,choose,
-    !ctx.detail&&!locked&&v.layout==='table'?[
-      item('pin',v.freeze===c.id?L('取消冻结','Unfreeze'):L('冻结至此列','Freeze up to here'),()=>runConfig(ctx,c.id,(live,liveCol)=>{live.v.freeze=live.v.freeze===liveCol.id?'':liveCol.id})),
-      submenu('sigma',L('计算','Calculate'),()=>calcOptions(ctx,c)),
+    dbCtx&&!locked&&dbCtx.v.layout==='table'?[
+      item('pin',dbCtx.v.freeze===c.id?L('取消冻结','Unfreeze'):L('冻结至此列','Freeze up to here'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>{live.v.freeze=live.v.freeze===liveCol.id?'':liveCol.id})),
+      submenu('sigma',L('计算','Calculate'),()=>calcOptions(dbCtx,c)),
       line()
     ]:null,
-    primary&&!locked&&!ctx.detail?toggle(L('显示页面图标','Show page icon'),v.showPageIcon!==false,on=>{
+    primary&&!locked&&dbCtx?toggle(L('显示页面图标','Show page icon'),dbCtx.v.showPageIcon!==false,(on:boolean)=>{
       dismiss()
-      runConfig(ctx,null,live=>{live.v.showPageIcon=on})
+      runConfig(dbCtx,null,live=>{live.v.showPageIcon=on})
     },'smile'):null,
     !primary&&!locked?[item('settings',L('编辑属性','Edit property'),()=>propertySettings(ctx,c,r),icon('right',14)),
       item('refresh',L('更改类型','Change type'),()=>chooseColumnType(ctx,r,c),typeName(c.type))]:null,
     S.team?.ai.columnItems(ctx,c),
-    !locked?[viewOptions,line(),!ctx.detail?[
-      item('insertLeft',L('在左侧插入','Insert left'),()=>chooseColumnType(ctx,r,null,c.id,false)),
-      item('insertRight',L('在右侧插入','Insert right'),()=>chooseColumnType(ctx,r,null,c.id,true))]:null,
+    !locked?[viewOptions,line(),dbCtx?[
+      item('insertLeft',L('在左侧插入','Insert left'),()=>chooseColumnType(dbCtx,r,null,c.id,false)),
+      item('insertRight',L('在右侧插入','Insert right'),()=>chooseColumnType(dbCtx,r,null,c.id,true))]:null,
       !primary?[item('duplicate',L('复制属性','Duplicate property'),()=>runConfig(ctx,c.id,(live,liveCol,scoped)=>{
         if(liveCol.type==='title')return
         const next={...clone(liveCol),id:uid(),name:uniqueName(live.db,liveCol.name)}
         delete next.mirror
         insertColumnWritable(scoped,live.db,next,liveCol.id)
-        for(const p of Object.values<any>(scoped.pages))if(p.db===live.db.id&&p.props[liveCol.id]!=null)p.props[next.id]=clone(p.props[liveCol.id])
+        for(const p of Object.values(scoped.pages))if(p.db===live.db.id&&p.props[liveCol.id]!=null)p.props[next.id]=clone(p.props[liveCol.id])
       },'insert')),item('trash',L('删除属性','Delete property'),()=>confirmAction(L('删除属性？','Delete property?'),
         L('所有视图都会移除「','All views will lose “')+c.name+L('」及该列中的内容。其他页面中依赖此列的筛选可能需要重新设置。','” and its values. Filters on other pages may need a new property.'),()=>runConfig(ctx,c.id,(live,liveCol,scoped)=>{
           removeColumn(scoped,live.db,liveCol)
-          for(const v of allViews(scoped,live.db))cleanOrder(live.db,v)
+          for(const v of allViews(scoped,live.db) as DatabaseView[])cleanOrder(live.db,v)
         },'remove'),L('删除','Delete'),true),null,'danger')]:null
     ]:note(L('数据库已锁定','Database locked'))],{
       width:248,cls:'column-menu',gap:1,sheet:true,focus:!locked&&!matchMedia('(max-width:680px), (pointer:coarse)').matches?name:null,select:true,
-      close:reason=>{if(!locked&&reason!=='escape')updateName(ctx,c,name.value,{description:desc.value.trim(),glyph})}
+      close:(reason:string)=>{if(!locked&&reason!=='escape')updateName(ctx,c,name.value,{description:desc.value.trim(),glyph})}
     })
 }
-export function rowProperties(p,db){
-  const ctx={p,db,detail:true,locked:!!(p.locked||S.doc.pages[db.page]?.locked),configLocked:!!(db.locked||p.locked||S.doc.pages[db.page]?.locked)}
+export function rowProperties(p:Page,db:Database){
+  const doc=S.doc
+  if(!doc)return null
+  const ctx:RecordContext={p,db,detail:true,locked:!!(p.locked||doc.pages[db.page]?.locked),configLocked:!!(db.locked||p.locked||doc.pages[db.page]?.locked)}
   S.team?.configureDB(ctx)
   const root=h('div',{class:'row-props','data-props':db.id,'data-record':p.id})
   if(db.subitems&&!p.template){
-    const source=sourceBlock(S.doc,db)
-    const parent=p.parent!==db.page?S.doc.pages[p.parent]:null
-    const children=db.order.map(id=>S.doc.pages[id]).filter(x=>x&&x.parent===p.id&&!x.trash)
-    const open=x=>btn(pageIcon(x,16),title(x),()=>S.openRow(x),'rel-chip')
+    const source=sourceBlock(doc,db)
+    const parent=p.parent&&p.parent!==db.page?doc.pages[p.parent]:null
+    const children=db.order.map(id=>doc.pages[id]).filter(x=>x&&x.parent===p.id&&!x.trash)
+    const open=(x:Page)=>btn(pageIcon(x,16),title(x),()=>S.openRow(x),'rel-chip')
     root.append(div('prop-pair',span('prop-key',icon('arrowUpRight',16),L('父项目','Parent item')),
       div('prop-value cluster',parent?open(parent):span('empty-value',L('顶层','Top level')),
-        !ctx.configLocked&&source?ib('pen',L('更改父项目','Change parent item'),(e,t)=>S.parentPicker({...ctx,b:source,v:source.views[0]},p,t),'tiny',14):null)))
+        !ctx.configLocked&&source?.views?.length?ib('pen',L('更改父项目','Change parent item'),(_e:MouseEvent,t:HTMLButtonElement)=>S.parentPicker?.({...ctx,b:source,v:source.views?.[0]},p,t),'tiny',14):null)))
     if(children.length)root.append(div('prop-pair',span('prop-key',icon('list',16),L('子项目','Sub-items')),
       div('prop-value cluster',children.map(open))))
   }
   for(const c of db.columns.filter(c=>c.type!=='title'&&!c.hideOnPage)){
-    const key=btn(typeIcon(c,17),c.name,(e,t)=>columnMenu(ctx,c,t),'prop-key')
+    const key=btn(typeIcon(c,17),c.name,(_e:MouseEvent,t:HTMLButtonElement)=>columnMenu(ctx,c,t),'prop-key')
     const value=h('div',{class:'prop-value '+(readOnly.includes(c.type)?'readonly':''),role:'button',tabindex:0,'aria-label':c.name,
-      onclick:e=>{if(!e.target.closest('a,button,input'))editCell(ctx,p,c,value)},
-      onkeydown:e=>{if(e.key==='Enter'&&e.target===value){stop(e);editCell(ctx,p,c,value)}}},
+      onclick:(e:MouseEvent)=>{if(!(e.target instanceof Element&&e.target.closest('a,button,input')))editCell(ctx,p,c,value)},
+      onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'&&e.target===value){stop(e);editCell(ctx,p,c,value)}}},
       cellContent(ctx,p,c,{placeholder:true}))
     if(c.type==='file'){
       fileDrop(value,ctx,p,c)
-      value.onpaste=e=>{
+      value.onpaste=(e:ClipboardEvent)=>{
         if(e.defaultPrevented||!e.clipboardData?.files?.length)return
         stop(e)
         if(value.isConnected)uploadCellFiles(ctx,p,c,[...e.clipboardData.files])
@@ -1144,6 +1237,6 @@ export function rowProperties(p,db){
     }
     root.append(div('prop-pair',key,value))
   }
-  if(!ctx.configLocked)root.append(btn('plus',L('添加属性','Add a property'),(e,t)=>chooseColumnType(ctx,t),'btn subtle add-prop'))
+  if(!ctx.configLocked)root.append(btn('plus',L('添加属性','Add a property'),(_e:MouseEvent,t:HTMLButtonElement)=>chooseColumnType(ctx,t),'btn subtle add-prop'))
   return root
 }

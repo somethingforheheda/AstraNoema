@@ -2,7 +2,7 @@
 
 import copy
 
-from .core import dump, ident, load, need, now, text
+from .core import Problem, dump, ident, load, need, now, text
 
 
 SHORTCUTS = {"add", "database", "chat", "history", "meeting", "agent", "library", "home", "remind", "favorites", "templates"}
@@ -78,7 +78,11 @@ def save_layout(scope, msg):
         clean.append(entry)
     prefs = load(db.execute("SELECT prefs FROM users WHERE id=?", (user.id,)).fetchone()[0])
     version = prefs.get("sidebar", {}).get("version", 0)
-    need(msg.get("version") == version, "侧边栏已在其他窗口更新，请刷新后重试", 409)
+    if msg.get("version") != version:
+        # Return only this account's currently visible layout. Incremental
+        # sync does not carry sidebar changes made in another window.
+        raise Problem("侧边栏已在其他窗口更新，请核对后重试", 409,
+                      sidebar=visible_layout(scope, prefs.get("sidebar")), access=scope.access)
     prefs["sidebar"] = dict(tabs=clean, version=version + 1)
     db.execute("UPDATE users SET prefs=? WHERE id=?", (dump(prefs), user.id))
     return prefs["sidebar"]

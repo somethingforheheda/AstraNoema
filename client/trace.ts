@@ -1,11 +1,26 @@
-import { S, title } from '../public/state.js'
+import { isRecord } from './values'
+import { S, title, type NavigationOptions } from '../public/state.js'
 import { div, h, icon, span } from '../public/ui.js'
-import type { Data } from './net'
+import type { ChatActivity, ReplyDetails } from './chat-requests'
+import type { Notebook, Page } from './net'
 import { cfg } from './ai-config'
 import { face } from './agent-ui'
 import { quiet, sub } from './widgets'
 
-const symbols: Record<string, string> = {
+export type TraceEventKind =
+  | 'start'
+  | 'sources'
+  | 'search'
+  | 'read'
+  | 'query'
+  | 'draft'
+  | 'review'
+  | 'checklist'
+  | 'correction'
+  | 'retry'
+  | 'research'
+
+const symbols: Record<TraceEventKind, string> = {
   start: 'bulb',
   sources: 'book',
   search: 'search',
@@ -19,63 +34,241 @@ const symbols: Record<string, string> = {
   research: 'search',
 }
 
-type Visit = (page: Data, options?: Data) => void
-function detail(event: Data, visit: Visit) {
+export type TraceVisit = (page: Page, options?: NavigationOptions) => void
+
+export type TraceOperation = {
+  tool?: string
+  arguments?: Record<string, unknown>
+}
+
+export type TraceChecklistItem = {
+  name: string
+  status: string
+}
+
+export type TraceEventInput = ChatActivity
+
+export type TraceMessage = Pick<ReplyDetails, 'activity' | 'agent' | 'plan'>
+
+type TraceEventBase = {
+  label: string
+  database?: string
+  dbs: string[]
+  pages: string[]
+}
+
+export type ParsedTraceEvent =
+  | (TraceEventBase & { kind: 'start'; count?: number; databases?: number })
+  | (TraceEventBase & { kind: 'sources'; count?: number })
+  | (TraceEventBase & { kind: 'search'; count?: number })
+  | (TraceEventBase & { kind: 'read'; count?: number })
+  | (TraceEventBase & { kind: 'query'; count?: number; total?: number })
+  | (TraceEventBase & { kind: 'draft'; index?: number; draft?: TraceOperation })
+  | (TraceEventBase & { kind: 'review'; count?: number })
+  | (TraceEventBase & { kind: 'checklist'; items: TraceChecklistItem[] })
+  | (TraceEventBase & { kind: 'correction' | 'retry' | 'research'; count?: number })
+  | (TraceEventBase & { kind: 'other'; rawKind: string; count?: number })
+
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function asStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item === 'string' && item) out.push(item)
+  }
+  return out
+}
+
+function parseChecklistItems(value: unknown): TraceChecklistItem[] {
+  if (!Array.isArray(value)) return []
+  const out: TraceChecklistItem[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    out.push({ name: asString(item.name), status: asString(item.status) })
+  }
+  return out
+}
+
+function parseOperation(value: unknown): TraceOperation | undefined {
+  if (!isRecord(value)) return undefined
+  return {
+    tool: typeof value.tool === 'string' ? value.tool : undefined,
+    arguments: isRecord(value.arguments) ? value.arguments : undefined,
+  }
+}
+
+function parseEvent(raw: Record<string, unknown>): ParsedTraceEvent {
+  const kind = asString(raw.kind)
+  const base: TraceEventBase = {
+    label: asString(raw.label),
+    database: typeof raw.database === 'string' && raw.database ? raw.database : undefined,
+    dbs: asStringList(raw.dbs),
+    pages: asStringList(raw.pages),
+  }
+  switch (kind) {
+    case 'start':
+      return { ...base, kind, count: asNumber(raw.count), databases: asNumber(raw.databases) }
+    case 'sources':
+    case 'search':
+    case 'read':
+    case 'review':
+    case 'correction':
+    case 'retry':
+    case 'research':
+      return { ...base, kind, count: asNumber(raw.count) }
+    case 'query':
+      return { ...base, kind, count: asNumber(raw.count), total: asNumber(raw.total) }
+    case 'draft':
+      return { ...base, kind, index: asNumber(raw.index), draft: parseOperation(raw.draft) }
+    case 'checklist':
+      return { ...base, kind, items: parseChecklistItems(raw.items) }
+    default:
+      return { ...base, kind: 'other', rawKind: kind, count: asNumber(raw.count) }
+  }
+}
+
+function isReadablePath(id: string): boolean {
+  const doc = S.doc
+  if (!doc?.pages?.[id]) return false
+  const blocked = S.team?.info?.aiBlocked
+  const dbRoles = S.team?.info?.dbRoles
+  const seen = new Set<string>()
+  let cur: string | null | undefined = id
+  while (cur) {
+    if (seen.has(cur) || blocked?.[cur]) return false
+    const page: Page | undefined = doc.pages[cur]
+    if (!page) break
+    const dbId = typeof page.db === 'string' ? page.db : ''
+    if (page.trash || (dbId && (!doc.dbs?.[dbId] || doc.dbs[dbId].trash || dbRoles?.[dbId] === 0))) return false
+    seen.add(cur)
+    cur = page.parent
+  }
+  return true
+}
+
+function livePage(id: string): Page | undefined {
+  const doc = S.doc
+  const team = S.team
+  if (!doc?.pages || !team || team.ended) return undefined
+  const page = doc.pages[id]
+  if (!page || team.role(page) < 1 || !isReadablePath(id)) return undefined
+  return page
+}
+
+function liveDatabase(id: string): { db: Notebook['dbs'][string]; host: Page } | undefined {
+  const doc = S.doc
+  const team = S.team
+  if (!doc?.dbs || !team || team.ended) return undefined
+  const db = doc.dbs[id]
+  if (!db || db.trash || team.info?.dbRoles?.[id] === 0) return undefined
+  const host = livePage(db.page)
+  if (!host) return undefined
+  return { db, host }
+}
+
+function detail(event: ParsedTraceEvent, visit: TraceVisit) {
   const links = div('bl-trace-links')
-  const add = (page: Data, label: string, glyph = 'page') => {
-    if (page && !page.trash) links.append(quiet(label, () => visit(page), glyph))
+  const dbIds = event.database ? [event.database, ...event.dbs] : event.dbs
+  for (const id of dbIds) {
+    const entry = liveDatabase(id)
+    if (entry) {
+      links.append(
+        quiet(
+          asString(entry.db.title),
+          () => {
+            const current = liveDatabase(id)
+            if (current) visit(current.host)
+          },
+          'table',
+        ),
+      )
+    }
   }
-  for (const id of [event.database, ...(event.dbs || [])]) {
-    const db = S.doc.dbs[id]
-    if (db && !db.trash) add(S.doc.pages[db.page], db.title, 'table')
+  for (const pid of event.pages) {
+    const page = livePage(pid)
+    if (page) {
+      links.append(
+        quiet(
+          title(page),
+          () => {
+            const current = livePage(pid)
+            if (current) visit(current)
+          },
+          'page',
+        ),
+      )
+    }
   }
-  for (const pid of event.pages || []) {
-    const page = S.doc.pages[pid]
-    if (page && !S.team.info.aiBlocked[pid]) add(page, title(page))
+  if (event.kind === 'start' && (event.count || event.databases)) {
+    links.append(sub('可用内容 · ' + (event.count ?? 0) + ' 页，' + (event.databases ?? 0) + ' 个数据库'))
   }
-  if (event.kind === 'start' && (event.count || event.databases))
-    links.append(sub('可用内容 · ' + event.count + ' 页，' + event.databases + ' 个数据库'))
-  if (event.kind === 'query' && event.total > event.count)
+  if (event.kind === 'query' && event.total !== undefined && event.count !== undefined && event.total > event.count) {
     links.append(sub('本次读取 ' + event.count + ' 条，匹配 ' + event.total + ' 条'))
+  }
   return links
 }
 
-function describe(event: Data, op?: Data) {
-  if (event.kind === 'search') return '找到 ' + event.count + ' 个相关片段'
-  if (event.kind === 'sources') return '整理 ' + event.count + ' 个来源'
-  if (event.kind === 'draft') {
-    const args = op?.arguments || {}
-    const name =
-      args.title ||
-      args.name ||
-      args.column?.name ||
-      (S.doc.pages[args.page_id] ? title(S.doc.pages[args.page_id]) : '')
-    return event.label + (name ? ' · ' + name : '')
+function draftName(op?: TraceOperation): string {
+  const args = op?.arguments
+  if (!args) return ''
+  if (typeof args.title === 'string' && args.title) return args.title
+  if (typeof args.name === 'string' && args.name) return args.name
+  if (isRecord(args.column) && typeof args.column.name === 'string' && args.column.name) return args.column.name
+  if (typeof args.page_id === 'string') {
+    const page = livePage(args.page_id)
+    if (page) return title(page)
   }
-  if (event.kind === 'query') return '读取 ' + event.count + ' 条记录'
-  if (event.kind === 'review') return '核对 ' + event.count + ' 项修改的权限与版本'
-  if (event.kind === 'read') {
-    const page = S.doc.pages[event.pages?.[0]]
-    if (page && !page.trash && !S.team.info.aiBlocked[page.id]) return event.label + ' · ' + title(page)
-  }
-  return event.label
+  return ''
 }
 
-export function trace(agent?: string, operations?: Data[], visit: Visit = S.navigate) {
-  const profile = cfg.agents.find((entry: Data) => entry.id === agent)
+function describe(event: ParsedTraceEvent, op?: TraceOperation): string {
+  switch (event.kind) {
+    case 'search':
+      return event.count !== undefined ? '找到 ' + event.count + ' 个相关片段' : event.label
+    case 'sources':
+      return event.count !== undefined ? '整理 ' + event.count + ' 个来源' : event.label
+    case 'draft': {
+      const name = draftName(op)
+      return event.label + (name ? ' · ' + name : '')
+    }
+    case 'query':
+      return event.count !== undefined ? '读取 ' + event.count + ' 条记录' : event.label
+    case 'review':
+      return event.count !== undefined ? '核对 ' + event.count + ' 项修改的权限与版本' : event.label
+    case 'read': {
+      const first = event.pages[0]
+      const page = first ? livePage(first) : undefined
+      if (page) return event.label + ' · ' + title(page)
+      return event.label
+    }
+    default:
+      return event.label
+  }
+}
+
+export function trace(agent?: string | null, operations?: readonly TraceOperation[], visit: TraceVisit = S.navigate) {
+  const profile = cfg.agents.find((entry) => entry.id === agent)
   const style = profile ? profile.avatar || 'classic' : 'dawn'
   const list = div('bl-trace-list')
   const caption = span({ class: 'truncate', role: 'status' }, '正在连接模型…')
   const head = h('summary', '', face(style, 24), caption, icon('right', 13))
   const root = h('details', { class: 'bl-trace working' }, head, list)
-  const entries: Data[] = []
-  let checklist: HTMLElement | undefined
-  const updatePlan = (evt: Data) => {
+  const entries: ParsedTraceEvent[] = []
+  let checklist: HTMLDivElement | undefined
+  const updatePlan = (evt: Extract<ParsedTraceEvent, { kind: 'checklist' }>) => {
     if (!checklist) {
-      checklist = div('bl-trace-agenda') as HTMLElement
+      checklist = div('bl-trace-agenda')
       list.before(checklist)
     }
-    const rows = evt.items.map((item: Data) => {
+    const rows = evt.items.map((item) => {
       const done = item.status === 'completed'
       const active = item.status === 'in_progress'
       return h(
@@ -95,18 +288,24 @@ export function trace(agent?: string, operations?: Data[], visit: Visit = S.navi
   head.onclick = () => {
     overrides = true
   }
-  const step = (evt: Data) => {
-    if (evt.kind === 'checklist' && evt.items?.length) {
+  const step = (raw: TraceEventInput) => {
+    if (!isRecord(raw)) return
+    const evt = parseEvent(raw)
+    if (evt.kind === 'checklist' && evt.items.length) {
       if (!checklist) entries.push(evt)
       updatePlan(evt)
       return
     }
     entries.push(evt)
     const info = detail(evt, visit)
-    const action = describe(evt, evt.draft || operations?.[evt.index])
+    const op =
+      evt.kind === 'draft'
+        ? evt.draft || (evt.index !== undefined ? operations?.[evt.index] : undefined)
+        : undefined
+    const action = describe(evt, op)
     const line = div(
       'bl-trace-row',
-      icon(symbols[evt.kind] || 'clock', 15),
+      icon(evt.kind === 'other' ? 'clock' : symbols[evt.kind], 15),
       div('bl-trace-item', div('truncate', action), info),
     )
     line.title = action
@@ -117,14 +316,22 @@ export function trace(agent?: string, operations?: Data[], visit: Visit = S.navi
   const finish = (error = false) => {
     root.classList.remove('working')
     if (!overrides) root.open = false
-    const stats = entries.filter((x) => x.kind === 'search' || x.kind === 'query')
-    const total = stats.reduce((n, x) => n + x.count, 0)
-    const count = entries.filter((x) => x.kind === 'draft').length
+    let total = 0
+    let hasStats = false
+    let count = 0
+    for (const entry of entries) {
+      if (entry.kind === 'search' || entry.kind === 'query') {
+        hasStats = true
+        total += entry.count ?? 0
+      } else if (entry.kind === 'draft') {
+        count++
+      }
+    }
     const text = error
       ? '任务已中断'
       : count
         ? '已整理 ' + count + ' 项修改'
-        : stats.length
+        : hasStats
           ? '查到 ' + total + ' 项结果'
           : '已完成'
     caption.textContent = text + ' · ' + entries.length + ' 步'
@@ -133,10 +340,10 @@ export function trace(agent?: string, operations?: Data[], visit: Visit = S.navi
   return { root, step, finish }
 }
 
-export function previousTrace(message: Data, visit: Visit) {
-  if (!message.activity?.length) return null
+export function previousTrace(message: TraceMessage, visit: TraceVisit) {
+  if (!message?.activity?.length) return null
   const ops = message.plan?.operations
-  const draftCount = message.activity.filter((x: Data) => x.kind === 'draft').length
+  const draftCount = message.activity.filter((x) => isRecord(x) && x.kind === 'draft').length
   const log = trace(message.agent, ops?.length === draftCount ? ops : undefined, visit)
   for (const event of message.activity) log.step(event)
   log.finish()

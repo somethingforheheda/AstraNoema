@@ -485,7 +485,7 @@ def dispatch(site, r, m):
         if cmd in ("mcp-review","mcp-connections","mcp-restrict","mcp-disconnect","mcp-options"):
             return connections.manage(site,s,cmd,m)
         if cmd == "sync":
-            result = snapshot(s, int(m.get("since", 0)), m.get("access", 0))
+            result = snapshot(s, int(m.get("since", 0)), m.get("access", 0), sidebar_version=m.get("sidebarVersion"))
             if result["full"]:
                 result.update(details(s, site))
             return result

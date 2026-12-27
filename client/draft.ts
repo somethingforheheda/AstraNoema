@@ -1,15 +1,26 @@
-import { S, title } from '../public/state.js'
-import { layouts, types, colors, dayKey } from '../public/model.js'
+import { S, title, type NavigationOptions } from '../public/state.js'
+import { layouts, types, colors, dayKey, trashed, type ModelColumn } from '../public/model.js'
 import { div, h, btn, ib, icon, span, grow } from '../public/ui.js'
 import { plain } from '../public/rich.js'
-import { previewModel, databaseKey } from './draft-model'
+import {
+  previewModel,
+  databaseKey,
+  isRecord,
+  asString,
+  asNumber,
+  asStringArray,
+  opArgs,
+  type DraftOperation,
+  type UnknownRecord,
+} from './draft-model'
 import { paneLive, changePane, enterDraft, exitDraft } from './panels'
 import { richAnswer } from './answer'
 import { appendTarget, inlineAppend } from './append-preview'
 import { layoutDescription, layoutOperation, layoutModel, fontNames } from './page-context'
 import { reveal } from '../public/motion.js'
 import { badge, sub, row, quiet } from './widgets'
-import type { Data } from './net'
+import type { Block, Page } from './net'
+import type { ChatOperation, ChatPlan } from './chat-requests'
 
 export const tools: Record<string, string> = {
   create_page: '新建页面',
@@ -31,9 +42,71 @@ export const tools: Record<string, string> = {
   trash_page: '移入回收站',
   add_property: '新增属性',
 }
+
+const CHART_LABELS: Record<string, string> = {
+  bar: '条形图',
+  column: '柱状图',
+  line: '折线图',
+  donut: '环形图',
+}
+
+const DESIGN_KINDS = new Set([
+  'text',
+  'h1',
+  'h2',
+  'h3',
+  'quote',
+  'todo',
+  'bullet',
+  'number',
+  'toggle',
+  'code',
+  'callout',
+  'page',
+  'link',
+  'database',
+  'divider',
+])
+
+const DATABASE_TOOLS = new Set([
+  'create_database',
+  'create_record',
+  'update_record',
+  'create_view',
+  'update_view',
+  'add_property',
+])
+
+const UPDATE_BLOCK_KEYS = ['caption', 'alt', 'language', 'emoji', 'closed'] as const
+
+type TableCellPatch = { row: number; column: number; text: string }
+
+function parseTableCells(value: unknown): TableCellPatch[] {
+  if (!Array.isArray(value)) return []
+  const cells: TableCellPatch[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const rowIdx = asNumber(item.row)
+    const colIdx = asNumber(item.column)
+    if (rowIdx == null || colIdx == null) continue
+    cells.push({ row: rowIdx, column: colIdx, text: asString(item.text) ?? '' })
+  }
+  return cells
+}
+
+function parseAppendRows(value: unknown): string[][] {
+  if (!Array.isArray(value)) return []
+  const rows: string[][] = []
+  for (const item of value) {
+    if (!Array.isArray(item)) continue
+    rows.push(item.map((cell) => (cell == null ? '' : String(cell))))
+  }
+  return rows
+}
+
 function tablePreview(
   did: string,
-  ops: Data[],
+  ops: readonly DraftOperation[],
   tabs: Map<string, number>,
   update: () => void,
   selected?: Set<string>,
@@ -41,7 +114,7 @@ function tablePreview(
   const model = previewModel(S.doc, did, ops, tabs.get(did))
   const { columns, schema, views, idx, active, group, rows, name, total, changes, withContext } = model
   type Item = (typeof rows)[number]
-  const omit = (item: Item) => item.op && selected && !selected.has(item.key)
+  const omit = (item: Item) => Boolean(item.op && selected && !selected.has(item.key))
   const bar = div('bl-draft-tabs')
   views.forEach((v, index) => {
     const kind = v.layout || 'table'
@@ -61,22 +134,23 @@ function tablePreview(
   })
   const heading = h('h2', '', icon('table', 22), name)
   const result = div('bl-draft-db', heading, bar)
-  const replaced = ops.find((op) => op.tool === 'create_database')?.replaced
+  const replaced = asNumber(ops.find((op) => op.tool === 'create_database')?.replaced)
   if (replaced != null) result.prepend(sub('将替换原有 ' + replaced + ' 个区块，旧正文可从版本历史恢复。'))
-  function property(c: Data, value: string, raw?: any): any {
+  function property(c: Partial<ModelColumn>, value: string, raw?: unknown): string | Element {
     if (c.type === 'title') return div('bl-draft-title', icon('page', 16), span('', value || '无标题'))
     if (c.type === 'check' && typeof raw === 'boolean') return icon(raw ? 'checkSquare' : 'square', 16)
     if (c.type === 'multi' && Array.isArray(raw))
       return div(
         'bl-row',
-        raw.map((v) => property(c, String(v))),
+        raw.map((v: unknown) => property(c, String(v))),
       )
-    if (!value || !['status', 'select', 'multi'].includes(c.type)) return value
-    const ref = (c.options || []).findIndex((v: Data) => v.name === value)
+    if (!value || !c.type || !['status', 'select', 'multi'].includes(c.type)) return value
+    const ref = c.options?.findIndex((v) => v.name === value) ?? -1
     const tint = c.options?.[ref]?.color
-    const color = colors.includes(tint)
-      ? tint
-      : ['blue', 'yellow', 'green', 'purple', 'orange', 'gray'][Math.max(0, ref) % 6]
+    const color =
+      tint && colors.includes(tint)
+        ? tint
+        : ['blue', 'yellow', 'green', 'purple', 'orange', 'gray'][Math.max(0, ref) % 6]
     return span('bl-draft-tag color-' + color, value)
   }
   function card(item: Item) {
@@ -84,7 +158,7 @@ function tablePreview(
       { class: 'bl-draft-record' + (omit(item) ? ' omitted' : ''), dataset: { draftId: item.key } },
       columns
         .filter((c) => c !== group || active.layout !== 'board' || c.type === 'title')
-        .map((c) => property(c, item.fields[c.id], item.raw[c.id])),
+        .map((c) => property(c, item.fields[c.id] || '', item.raw[c.id])),
     )
   }
   function grouped() {
@@ -92,11 +166,18 @@ function tablePreview(
     if (group) for (const opt of group.options || []) groups.set(opt.name, [])
     for (const item of rows) {
       const raw = group ? item.raw[group.id] : null
-      const keys = Array.isArray(raw) && raw.length ? raw : [group ? item.fields[group.id] : '']
+      const keys: string[] =
+        Array.isArray(raw) && raw.length
+          ? raw.map((v) => (v == null ? '' : String(v)))
+          : [group ? item.fields[group.id] || '' : '']
       for (const key of keys) {
         const value = key || '未分组'
-        if (!groups.has(value)) groups.set(value, [])
-        groups.get(value)!.push(item)
+        let bucket = groups.get(value)
+        if (!bucket) {
+          bucket = []
+          groups.set(value, bucket)
+        }
+        bucket.push(item)
       }
     }
     if (!groups.size) groups.set('未分组', [])
@@ -119,7 +200,8 @@ function tablePreview(
   } else if (active.layout === 'gallery' || active.layout === 'list') {
     result.append(div('bl-draft-' + active.layout, rows.map(card)))
   } else if (active.layout === 'calendar' || active.layout === 'timeline') {
-    const dates = rows.map((item) => ({ item, date: String(item.fields[active.date] || '').slice(0, 10) }))
+    const date = active.date || ''
+    const dates = rows.map((item) => ({ item, date: String(item.fields[date] || '').slice(0, 10) }))
     const sorted = dates
       .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.date))
       .sort((a, b) => a.date.localeCompare(b.date))
@@ -140,7 +222,7 @@ function tablePreview(
           div(
             '',
             sub(String(d)),
-            match.map(({ item }) => span('truncate', item.fields[idTitle])),
+            match.map(({ item }) => span('truncate', item.fields[idTitle] || '')),
           ),
         )
       }
@@ -158,7 +240,7 @@ function tablePreview(
             sub(date),
             div(
               'bl-draft-line',
-              span({ class: 'truncate', style: { marginLeft: offset + '%' } }, item.fields[idTitle]),
+              span({ class: 'truncate', style: { marginLeft: offset + '%' } }, item.fields[idTitle] || ''),
             ),
           ),
         )
@@ -168,14 +250,13 @@ function tablePreview(
     if (dates.length > sorted.length)
       result.append(sub('未安排日期 · ' + (dates.length - sorted.length) + ' 条'))
   } else if (active.layout === 'chart') {
-    const chartLabel =
-      ({ bar: '条形图', column: '柱状图', line: '折线图', donut: '环形图' } as Record<string, string>)[
-        active.chart || 'bar'
-      ] || '图表'
+    const chartKey = active.chart || 'bar'
+    const chartLabel = (Object.hasOwn(CHART_LABELS, chartKey) ? CHART_LABELS[chartKey] : '') || '图表'
+    const chartValue = active.chartValue
     const items = grouped().map(([title, cards]) => ({
       title,
-      value: active.chartValue
-        ? cards.reduce((n, c) => n + (Number(c.raw[active.chartValue]) || 0), 0)
+      value: chartValue
+        ? cards.reduce((n, c) => n + (Number(c.raw[chartValue]) || 0), 0)
         : cards.length,
     }))
     const max = Math.max(...items.map((x) => Math.abs(x.value)), 1)
@@ -245,7 +326,7 @@ function tablePreview(
         h(
           'tr',
           { class: omit(item) ? 'omitted' : '', dataset: { draftId: item.key } },
-          columns.map((c) => h('td', '', property(c, item.fields[c.id], item.raw[c.id]))),
+          columns.map((c) => h('td', '', property(c, item.fields[c.id] || '', item.raw[c.id]))),
         ),
       )
     }
@@ -269,7 +350,7 @@ function tablePreview(
   return result
 }
 
-function designPreview(p: Data, ops: Data[], compare: boolean) {
+function designPreview(p: Page, ops: DraftOperation[], compare: boolean) {
   const result = div('bl-draft-note bl-design')
   const proposed = layoutModel(p, ops)
   const frame = div('bl-design-body')
@@ -279,81 +360,75 @@ function designPreview(p: Data, ops: Data[], compare: boolean) {
   if (compare) switcher.append(change, original)
   switcher.append(grow(), sub(ops.flatMap(layoutDescription).join(' · ')))
   result.append(switcher, frame)
-  function piece(b: Data) {
-    const type = b.type
-    const kind = [
-      'text',
-      'h1',
-      'h2',
-      'h3',
-      'quote',
-      'todo',
-      'bullet',
-      'number',
-      'toggle',
-      'code',
-      'callout',
-      'page',
-      'link',
-      'database',
-      'divider',
-    ].includes(type)
-      ? type
-      : 'object'
-    const tint = colors.includes(b.color) ? ' color-' + b.color + (b.bg ? ' bg-mark' : ' fg-mark') : ''
+  function piece(b: UnknownRecord) {
+    const type = asString(b.type) || ''
+    const kind = DESIGN_KINDS.has(type) ? type : 'object'
+    const color = asString(b.color)
+    const tint = color && colors.includes(color) ? ' color-' + color + (b.bg ? ' bg-mark' : ' fg-mark') : ''
     const node = div('bl-design-line layout-' + kind + tint)
-    if (b.depth) node.style.paddingInlineStart = Math.min(5, b.depth) * 16 + 'px'
+    const depth = asNumber(b.depth)
+    if (depth) node.style.paddingInlineStart = Math.min(5, depth) * 16 + 'px'
     if (kind === 'divider') return node
     if (kind === 'link' || kind === 'page') {
-      const dest = S.doc.pages[b.page]
-      node.append(dest?.icon || icon('page', 16), span('', dest ? title(dest) : '页面链接'))
+      const pageId = asString(b.page)
+      const dest = pageId ? S.doc?.pages?.[pageId] : undefined
+      node.append(asString(dest?.icon) || icon('page', 16), span('', dest ? title(dest) : '页面链接'))
     } else if (kind === 'database') {
-      const table = S.doc.dbs[b.db]
+      const dbId = asString(b.db)
+      const table = dbId ? S.doc?.dbs?.[dbId] : undefined
+      const firstView = Array.isArray(b.views) && isRecord(b.views[0]) ? b.views[0] : undefined
       node.append(
         icon('table', 17),
-        span('', table?.title || '数据库'),
+        span('', asString(table?.title) || '数据库'),
         grow(),
-        sub(b.views?.[0]?.name || ''),
+        sub(asString(firstView?.name) || ''),
       )
     } else if (kind === 'object') {
+      const media = isRecord(b.media) ? b.media : undefined
       node.append(
         icon('page', 16),
-        span('', b.caption || b.name || b.media?.name || (type === 'table' ? '表格' : '内容块')),
+        span('', asString(b.caption) || asString(b.name) || asString(media?.name) || (type === 'table' ? '表格' : '内容块')),
       )
     } else {
-      const mark: Data = {
-        callout: b.emoji || icon('bulb', 17),
+      const mark: Record<string, string | SVGSVGElement> = {
+        callout: asString(b.emoji) || icon('bulb', 17),
         todo: icon(b.checked ? 'checkSquare' : 'square', 15),
         toggle: icon('right', 15),
         bullet: icon('bullet', 15),
         number: '1.',
       }
-      if (mark[kind]) node.append(span('', mark[kind]))
-      node.append(span('', plain(b.html || '')))
+      if (Object.hasOwn(mark, kind)) node.append(span('', mark[kind]))
+      node.append(span('', plain(asString(b.html) || '')))
     }
     return node
   }
   function draw(after: boolean) {
-    const next = after ? proposed : p
+    const next: UnknownRecord = after ? proposed : p
     for (const el of [original, change]) {
       el.classList.toggle('current', el === (after ? change : original))
       el.setAttribute('aria-pressed', String(el === (after ? change : original)))
     }
+    const font = asString(next.font)
     frame.className =
       'bl-design-body' +
       (next.full ? ' wide' : '') +
       (next.small ? ' small' : '') +
       ' font-' +
-      (Object.hasOwn(fontNames, next.font) ? next.font : 'default')
-    frame.replaceChildren(h('h2', '', next.icon || icon('page', 22), title(next)))
+      (font && Object.hasOwn(fontNames, font) ? font : 'default')
+    frame.replaceChildren(
+      h('h2', '', asString(next.icon) || icon('page', 22), title({ title: asString(next.title) })),
+    )
     let group = '',
       pair: HTMLElement[] = []
-    for (const block of next.blocks) {
-      if (block.columns) {
-        if (group !== block.columns) {
+    const nextBlocks = Array.isArray(next.blocks) ? next.blocks : []
+    for (const block of nextBlocks) {
+      if (!isRecord(block)) continue
+      const cols = asString(block.columns)
+      if (cols) {
+        if (group !== cols) {
           pair = [div(''), div('')]
           frame.append(div('bl-design-columns', pair))
-          group = block.columns
+          group = cols
         }
         pair[block.side === 1 ? 1 : 0].append(piece(block))
       } else {
@@ -366,7 +441,8 @@ function designPreview(p: Data, ops: Data[], compare: boolean) {
   draw(true)
   return result
 }
-export function blockAction(op: Data) {
+
+export function blockAction(op: DraftOperation) {
   const actions: Record<string, string> = {
     before: '在上方插入',
     after: '在下方插入',
@@ -375,88 +451,117 @@ export function blockAction(op: Data) {
     move_before: '移到目标上方',
     move_after: '移到目标下方',
   }
-  return actions[op.arguments.action] || tools[op.tool]
+  const action = asString(opArgs(op).action)
+  return (action && Object.hasOwn(actions, action) ? actions[action] : '') || tools[op.tool]
 }
 
-export function blockName(op: Data, id: string) {
-  const b = S.doc.pages[op.target]?.blocks.find((b: Data) => b.id === id)
+export function blockName(op: DraftOperation, id: string) {
+  const target = asString(op.target)
+  const blocks = target ? S.doc?.pages?.[target]?.blocks : undefined
+  const b = Array.isArray(blocks) ? blocks.find((item) => item.id === id) : undefined
   if (!b) return '原区块'
+  const media = isRecord(b.media) ? b.media : undefined
+  const linkPage = asString(b.page)
+  const linked = linkPage ? S.doc?.pages?.[linkPage] : undefined
   return (
     plain(b.html || '') ||
-    b.caption ||
-    b.media?.name ||
-    (S.doc.pages[b.page] && title(S.doc.pages[b.page])) ||
+    asString(b.caption) ||
+    asString(media?.name) ||
+    (linked ? title(linked) : '') ||
     b.type
   ).slice(0, 120)
 }
 
-function pagePreview(op: Data) {
-  const args = op.arguments
-  const p = S.doc.pages[op.target || args.page_id]
+function pagePreview(op: DraftOperation) {
+  const args = opArgs(op)
+  const pid = asString(op.target) || asString(args.page_id)
+  const p = pid ? S.doc?.pages?.[pid] : undefined
   const el = div('bl-draft-note')
-  const name = op.tool === 'create_page' ? args.title : p ? title(p) : args.title
-  el.append(h('h2', '', args.icon || p?.icon || icon('page', 22), name || '页面'))
+  const argTitle = asString(args.title)
+  const argIcon = asString(args.icon)
+  const name = op.tool === 'create_page' ? argTitle : p ? title(p) : argTitle
+  el.append(h('h2', '', argIcon || asString(p?.icon) || icon('page', 22), name || '页面'))
   if (op.tool === 'update_page') {
-    if (args.title != null) el.append(h('ins', '', args.title))
-    if (args.icon != null) el.append(sub(args.icon ? '图标 · ' + args.icon : '移除图标'))
+    if (argTitle != null) el.append(h('ins', '', argTitle))
+    if (argIcon != null) el.append(sub(argIcon ? '图标 · ' + argIcon : '移除图标'))
   }
   if (op.tool === 'append_markdown' && p) {
-    const near = args.after_block_id
-      ? p.blocks.find((b: Data) => b.id === args.after_block_id)
-      : lastTextBlock(p.blocks)
+    const blocks = Array.isArray(p.blocks) ? p.blocks : []
+    const afterBlockId = asString(args.after_block_id)
+    const near = afterBlockId
+      ? blocks.find((b) => b.id === afterBlockId)
+      : lastTextBlock(blocks)
     if (near?.html) el.append(div('bl-nearby', plain(near.html).slice(-220)))
-    el.append(sub(args.after_block_id ? '插入下方' : '追加到页尾'))
+    el.append(sub(afterBlockId ? '插入下方' : '追加到页尾'))
   }
   if (op.tool === 'edit_blocks') {
-    el.append(sub(blockAction(op) + ' · ' + args.block_ids.length + ' 个区块'))
-    for (const id of args.block_ids) {
-      const name = blockName(op, id)
-      el.append(['delete', 'replace'].includes(args.action) ? h('del', '', name) : div('bl-nearby', name))
+    const blockIds = asStringArray(args.block_ids)
+    const action = asString(args.action) || ''
+    const anchorId = asString(args.anchor_id)
+    el.append(sub(blockAction(op) + ' · ' + blockIds.length + ' 个区块'))
+    for (const id of blockIds) {
+      const labelText = blockName(op, id)
+      el.append(['delete', 'replace'].includes(action) ? h('del', '', labelText) : div('bl-nearby', labelText))
     }
-    if (args.anchor_id) el.append(sub('移动目标 · ' + blockName(op, args.anchor_id)))
+    if (anchorId) el.append(sub('移动目标 · ' + blockName(op, anchorId)))
   }
   if (op.tool === 'update_block') {
-    el.append(div('bl-nearby', blockName(op, args.block_id)))
-    for (const key of ['caption', 'alt', 'language', 'emoji', 'closed']) {
-      if (args[key] != null)
-        el.append(h('ins', '', key === 'closed' ? (args.closed ? '收起' : '展开') : args[key] || '（清空）'))
+    const blockId = asString(args.block_id) || ''
+    el.append(div('bl-nearby', blockName(op, blockId)))
+    for (const key of UPDATE_BLOCK_KEYS) {
+      const value = args[key]
+      if (value != null)
+        el.append(h('ins', '', key === 'closed' ? (value ? '收起' : '展开') : asString(value) || '（清空）'))
     }
   }
-  if (op.replaced != null)
-    el.append(sub('将替换原有 ' + op.replaced + ' 个区块，旧正文可从版本历史恢复。'))
-  if (args.markdown) el.append(div('bl-proposed', richAnswer(args.markdown)))
+  const replaced = asNumber(op.replaced)
+  if (replaced != null)
+    el.append(sub('将替换原有 ' + replaced + ' 个区块，旧正文可从版本历史恢复。'))
+  const markdown = asString(args.markdown)
+  if (markdown) el.append(div('bl-proposed', richAnswer(markdown)))
   if (op.tool === 'update_table') {
-    const table = p?.blocks.find((b: Data) => b.id === args.block_id)
-    for (const cell of args.cells || []) {
+    const blockId = asString(args.block_id)
+    const blocks = Array.isArray(p?.blocks) ? p.blocks : []
+    const table = blockId ? blocks.find((b) => b.id === blockId) : undefined
+    const tableCells = Array.isArray(table?.cells) ? table.cells : undefined
+    for (const cell of parseTableCells(args.cells)) {
       el.append(sub('第 ' + (cell.row + 1) + ' 行 · 第 ' + (cell.column + 1) + ' 列'))
-      const old = table?.cells?.[cell.row]?.[cell.column]
+      const rowCells = Array.isArray(tableCells?.[cell.row]) ? tableCells[cell.row] : undefined
+      const old = asString(rowCells?.[cell.column])
       if (old) el.append(h('del', '', plain(old)))
       el.append(h('ins', '', cell.text || '（清空）'))
     }
-    if (args.append_rows?.length) {
-      el.append(sub('在表格末尾新增 ' + args.append_rows.length + ' 行'))
-      for (const row of args.append_rows) el.append(h('ins', '', row.join('  |  ')))
+    const appendRows = parseAppendRows(args.append_rows)
+    if (appendRows.length) {
+      el.append(sub('在表格末尾新增 ' + appendRows.length + ' 行'))
+      for (const rowItems of appendRows) el.append(h('ins', '', rowItems.join('  |  ')))
     }
   }
   if (op.tool === 'edit_block' || op.tool === 'replace_text') {
-    const old = p?.blocks.find((b: Data) => b.id === args.block_id)
-    const before = args.old ?? (old ? plain(old.html) : '')
-    if (op.matches) el.append(sub('替换 ' + op.matches + ' 处 · 涉及 ' + op.blocks.length + ' 个区块'))
-    if (before && (args.new != null || args.text != null)) el.append(h('del', '', before))
-    if (args.new != null || args.text != null) el.append(h('ins', '', args.new ?? args.text))
+    const blockId = asString(args.block_id)
+    const blocks = Array.isArray(p?.blocks) ? p.blocks : []
+    const old = blockId ? blocks.find((b) => b.id === blockId) : undefined
+    const before = asString(args.old) ?? (old ? plain(old.html) : '')
+    const matches = asNumber(op.matches)
+    const matchedBlocks = Array.isArray(op.blocks) ? op.blocks : []
+    if (matches) el.append(sub('替换 ' + matches + ' 处 · 涉及 ' + matchedBlocks.length + ' 个区块'))
+    const nextText = asString(args.new) ?? asString(args.text)
+    if (before && nextText != null) el.append(h('del', '', before))
+    if (nextText != null) el.append(h('ins', '', nextText))
     if (args.checked != null) el.append(sub(args.checked ? '标记为已完成' : '标记为未完成'))
-    if (args.type) el.append(sub('段落类型 · ' + args.type))
+    const blockType = asString(args.type)
+    if (blockType) el.append(sub('段落类型 · ' + blockType))
   }
   if (op.tool === 'trash_page') el.append(div('danger', '确认后此页及其子页面会移入回收站'))
   return el
 }
 
 export type Draft = {
-  operations: Data[]
+  operations: ChatOperation[]
   status?: string
   selected?: Set<string>
   control?: HTMLElement
-  plan?: Data
+  plan?: ChatPlan
 }
 
 export type PlanAction = 'approve' | 'discard' | 'undo'
@@ -477,6 +582,7 @@ const PLAN_RANK: Record<string, number> = {
   已放弃: 3,
   已撤销: 4,
 }
+const planRank = (status?: string) => (status && Object.hasOwn(PLAN_RANK, status) ? PLAN_RANK[status] : 0)
 const planRecords = new Map<string, PlanRecord>()
 const planListeners = new Map<string, Set<() => void>>()
 
@@ -486,7 +592,7 @@ function clearPlanStates() {
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('bl:end', clearPlanStates)
-  document.addEventListener('bl:clear-chat-drafts', clearPlanStates)
+  if (typeof document !== 'undefined') document.addEventListener('bl:clear-chat-drafts', clearPlanStates)
 }
 
 function planKey(id: string) {
@@ -506,8 +612,9 @@ export function readPlanState(id?: string): PlanRecord | undefined {
 // The originating request can outlive its panel. Only its own live record
 // may finish an action, even after a reset and another request for the same ID.
 export function beginPlanAction(id: string, action: PlanAction) {
-  if (!id || S.team.ended) return
-  const key = planKey(id), team = S.team
+  if (!id || !S.team || S.team.ended) return
+  const key = planKey(id),
+    team = S.team
   const record = planRecords.get(key) || {}
   if (record.busy) return
   if (action === 'undo' ? record.status !== '已执行' : record.status && record.status !== '等待确认') return
@@ -522,7 +629,7 @@ export function finishPlanAction(id: string, patch: Partial<PlanRecord>) {
   const key = planKey(id)
   const prev = planRecords.get(key) || {}
   // A newer history response can arrive while the original receipt is in flight.
-  if (patch.status && (PLAN_RANK[prev.status || ''] || 0) > (PLAN_RANK[patch.status] || 0)) patch = {}
+  if (patch.status && planRank(prev.status) > planRank(patch.status)) patch = {}
   planRecords.set(key, { ...prev, ...patch, busy: undefined, issue: undefined })
   notifyPlan(key)
 }
@@ -535,22 +642,28 @@ export function failPlanAction(id: string, issue?: string) {
   notifyPlan(key)
 }
 
-export function mergePlanState(plan?: Data) {
+export function mergePlanState(plan?: ChatPlan) {
   if (!plan?.id) return
   const key = planKey(plan.id)
   const saved = planRecords.get(key)
   const incomingStatus = plan.status || ''
   const savedStatus = saved?.status || ''
-  const incomingRank = PLAN_RANK[incomingStatus] ?? 0
-  const savedRank = PLAN_RANK[savedStatus] ?? 0
+  const incomingRank = planRank(incomingStatus)
+  const savedRank = planRank(savedStatus)
   if (saved && savedRank > incomingRank) {
     plan.status = saved.status
     if (saved.undoUntil !== undefined) plan.undoUntil = saved.undoUntil
     if (saved.status === '已执行' && plan.independent && saved.selected?.length) {
       const keep = new Set(saved.selected)
-      const offered = new Set(plan.operations.map((op: Data) => op.record).filter(Boolean))
-      plan.operations = plan.operations.filter((op: Data) => keep.has(op.record))
-      plan.targets = (plan.targets || []).filter((t: Data) => !offered.has(t.id) || keep.has(t.id))
+      const ops = Array.isArray(plan.operations) ? plan.operations : []
+      const offered = new Set(
+        ops.map((op) => asString(op.record)).filter((id): id is string => Boolean(id)),
+      )
+      plan.operations = ops.filter((op) => {
+        const recordId = asString(op.record)
+        return recordId != null && keep.has(recordId)
+      })
+      plan.targets = (plan.targets || []).filter((t) => !offered.has(t.id) || keep.has(t.id))
     }
   } else if (incomingRank > savedRank) {
     const record = saved || {}
@@ -578,8 +691,8 @@ export function subscribePlan(id: string, fn: () => void, pane?: HTMLElement) {
   return dispose
 }
 
-export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Data) => void) {
-  const main = document.querySelector<HTMLElement>('#main')!
+export function previewStage(pane: HTMLElement, visit: (page: Page, options?: NavigationOptions) => void) {
+  const main = document.querySelector<HTMLElement>('#main')
   const isFull = () => pane.classList.contains('bl-chat-page')
   const stage: HTMLElement = h('section', { class: 'bl-draft-stage', 'aria-label': 'AI 修改预览' })
   const body: HTMLElement = div('bl-draft-body scroller')
@@ -596,8 +709,10 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
     for (const el of disabled) el.inert = false
     disabled.clear()
   }
-  const isOpen = () => stage.isConnected && (stage.parentElement === pane || stage.parentElement === main)
+  const isOpen = () =>
+    stage.isConnected && (stage.parentElement === pane || (main != null && stage.parentElement === main))
   const single = () =>
+    !main ||
     main.clientWidth < (isFull() ? 820 : 316) ||
     (!isFull() && (matchMedia('(max-width:980px)').matches || pane.classList.contains('bl-floating')))
   const close = (instant = false) => {
@@ -635,7 +750,7 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
     footer,
   )
   function place() {
-    const parent = single() ? pane : main
+    const parent = single() || !main ? pane : main
     if (stage.parentElement === parent) return
     const first = !isOpen()
     const attach = () => {
@@ -657,8 +772,14 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
     if (!first || parent === pane) attach()
     else changePane(pane, attach)
   }
+  const pageVisible = (p?: Page) =>
+    Boolean(p && S.doc && !trashed(S.doc, p) && (!S.team || S.team.role(p) >= 1))
   function render() {
     if (!current || !isOpen()) return
+    if (!paneLive(pane)) {
+      close(true)
+      return
+    }
     const ops = current.operations
     const offset = body.scrollTop
     const left = Array.from(body.querySelectorAll<HTMLElement>('.bl-draft-scroll,.bl-draft-board')).map(
@@ -675,32 +796,25 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
       status === '已执行' ? '已写入 · 修改记录' : status === '正在生成' ? '正在生成预览…' : status + ' · 预览'
     for (const op of ops) {
       if (layoutOperation(op)) {
-        if (designs.has(op.target)) continue
-        designs.add(op.target)
-        const p = S.doc.pages[op.target]
-        if (!p || p.trash) doc.append(sub('页面不存在或不可见'))
+        const target = asString(op.target) || asString(opArgs(op).page_id) || ''
+        if (designs.has(target)) continue
+        designs.add(target)
+        const p = target ? S.doc?.pages?.[target] : undefined
+        if (!p || !pageVisible(p)) doc.append(sub('页面不存在或不可见'))
         else
           doc.append(
             designPreview(
               p,
-              ops.filter((x) => layoutOperation(x) && x.target === op.target),
+              ops.filter(
+                (x) => layoutOperation(x) && (asString(x.target) || asString(opArgs(x).page_id) || '') === target,
+              ),
               status === '等待确认',
             ),
           )
         continue
       }
       const did = databaseKey(op)
-      if (
-        did &&
-        [
-          'create_database',
-          'create_record',
-          'update_record',
-          'create_view',
-          'update_view',
-          'add_property',
-        ].includes(op.tool)
-      ) {
+      if (did && DATABASE_TOOLS.has(op.tool)) {
         if (tables.has(did)) continue
         tables.add(did)
         doc.append(
@@ -725,11 +839,17 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
     const hint =
       status === '已执行' ? '已保存到笔记' : status === '已撤销' ? '已撤销本次修改' : '尚未写入笔记'
     footer.replaceChildren(badge(hint), grow())
-    if (status === '已执行') {
+    if (status === '已执行' && ops.length) {
       const first = ops[0]
-      const pid = S.doc.dbs[first.database]?.page || first.target || first.arguments.page_id
-      if (S.doc.pages[pid] && !S.doc.pages[pid].trash)
-        footer.append(quiet('打开页面', () => visit(S.doc.pages[pid]), 'arrowUpRight'))
+      const dbId = databaseKey(first)
+      const pid =
+        (dbId ? S.doc?.dbs?.[dbId]?.page : undefined) || asString(first.target) || asString(opArgs(first).page_id)
+      const targetPage = pid ? S.doc?.pages?.[pid] : undefined
+      if (pid && targetPage && pageVisible(targetPage))
+        footer.append(quiet('打开页面', () => {
+          const live = S.doc?.pages?.[pid]
+          if (live) visit(live)
+        }, 'arrowUpRight'))
     }
     footer.append(quiet(status === '等待确认' ? '核对操作' : '返回对话', returnToChat, 'comment'))
   }
@@ -741,13 +861,19 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
       return
     }
     // Late streaming chunks must not displace a preview the user just opened.
-    if (!manual && (dismissed.has(draft) || (!isOpen() && single()) ||
-      (current && current !== draft && (isOpen() || inline.active())))) return
+    if (
+      !manual &&
+      (dismissed.has(draft) ||
+        (!isOpen() && single()) ||
+        (current && current !== draft && (isOpen() || inline.active())))
+    )
+      return
     const pid = appendTarget(draft.operations)
     if (pid && draft.plan?.status === '已执行') {
       if (current === draft) close(true)
-      if (manual && !inline.saved(draft, true) && S.doc.pages[pid])
-        visit(S.doc.pages[pid], { block: draft.operations[0].block })
+      const savedPage = S.doc?.pages?.[pid]
+      if (manual && !inline.saved(draft, true) && savedPage)
+        visit(savedPage, { block: asString(draft.operations[0]?.block) })
       return
     }
     if (current !== draft) {
@@ -768,19 +894,20 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
       })
   }
   const resize = new ResizeObserver(() => {
-    if (isOpen() && innerWidth > 1 && innerHeight > 1 && main.clientWidth > 1) place()
+    if (isOpen() && innerWidth > 1 && innerHeight > 1 && (!main || main.clientWidth > 1)) place()
   })
-  resize.observe(main)
+  if (main) resize.observe(main)
   resize.observe(pane)
-  pane.addEventListener(
-    'bl:closing',
-    () => {
-      resize.disconnect()
-      close(true)
-    },
-    { once: true },
-  )
-  pane.addEventListener('bl:page-change', () => close(true))
+  const onPageChange = () => close(true)
+  const dispose = () => {
+    resize.disconnect()
+    pane.removeEventListener('bl:page-change', onPageChange)
+    if (typeof window !== 'undefined') window.removeEventListener('bl:end', dispose)
+    close(true)
+  }
+  pane.addEventListener('bl:closing', dispose, { once: true })
+  if (typeof window !== 'undefined') window.addEventListener('bl:end', dispose, { once: true })
+  pane.addEventListener('bl:page-change', onPageChange)
   return {
     show,
     close,
@@ -827,6 +954,6 @@ export function previewStage(pane: HTMLElement, visit: (page: Data, options?: Da
 }
 export type Stage = ReturnType<typeof previewStage>
 
-function lastTextBlock(blocks: Data[]) {
+function lastTextBlock(blocks: readonly Block[]) {
   for (let i = blocks.length - 1; i >= 0; --i) if (blocks[i].html) return blocks[i]
 }

@@ -115,7 +115,7 @@ python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --
 python lab/team_load.py --clients 6 --pages 10000 --rounds 30
 ```
 
-设置 `CHROME_PATH` 指向本机的 Chrome 或 Chromium 可执行文件，再从仓库根目录运行以下检查。两次都使用一次性账号和临时目录，会在浏览器导出备份，验证预览取消时没有上传，确认后刷新页面并重新下载附件。
+显式设置 `CHROME_PATH` 指向专用的 `chrome-headless-shell` 或 `headless_shell` 可执行文件（启动器使用临时目录，缺少路径时停止），再从仓库根目录运行以下检查。两次都使用一次性账号和临时目录，会在浏览器导出备份，验证预览取消时没有上传，确认后刷新页面并重新下载附件。
 
 ```sh
 node tests/parity/backup-import.mjs

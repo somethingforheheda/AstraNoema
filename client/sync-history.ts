@@ -1,0 +1,234 @@
+import { clone, invalidateDB, same, validateDoc } from '../public/model.js'
+import { continuedInput, historySelection } from '../public/state.js'
+import { workspaceDelta } from '../public/storage.js'
+import { applyUploads } from '../public/uploads.js'
+import { softUndo } from './changes'
+import { applyChanges, rebaseMark, reconcile } from './sync-merge'
+import type { Changes } from './sync-contract'
+import type { Data, Notebook, Page, State, Version } from './net'
+
+type Point = { page: string; bid?: string; anchor: number; focus: number; peek?: boolean }
+export type TypingMarks = { before: Point; after: Point; session?: number }
+export type EditScope = 'page' | 'workspace' | { create: string }
+export type HistoryEntry = {
+  a: Changes
+  b: Changes
+  host: string | null
+  group: string
+  time: number
+  ids?: string[]
+  marks?: TypingMarks
+}
+
+type HistoryAccess = {
+  info: State
+  versions: Version
+  role(page?: Page): number
+  canEdit(page: Page): boolean
+}
+export type UploadResult = { kind: string; media: { asset?: string; url?: string; name?: string } }
+const kinds = ['pages', 'dbs'] as const
+
+function singleCell(doc: Notebook, page: Page, hint: unknown) {
+  if (!page.db || !hint || typeof hint !== 'object') return false
+  const { type, kind, delta, rows, db, colId } = hint as Record<string, unknown>
+  return type === 'db' && kind === 'cell' && delta === true && Array.isArray(rows) &&
+    rows.length === 1 && rows[0] === page && db === page.db &&
+    doc.dbs[page.db]?.columns.some((column: Data) => column.id === colId && column.type !== 'relation')
+}
+
+// Do not infer a bounded write from a group name. A relation or database
+// title edit can also change another row, source page or database schema.
+function affectedPages(doc: Notebook, page: Page | undefined, scope: EditScope, hint: unknown) {
+  if (page && (page.database || page !== doc.pages[page.id])) return
+  if (page && (scope === 'page' || singleCell(doc, page, hint))) return [page.id]
+  if (typeof scope === 'object' && scope?.create && !doc.pages[scope.create])
+    return page ? [page.id, scope.create] : [scope.create]
+}
+
+function projection(doc: Notebook, ids?: string[]): Notebook {
+  if (!ids) return doc
+  const pages: Notebook['pages'] = {}
+  for (const id of ids) if (doc.pages[id]) pages[id] = doc.pages[id]
+  // Only selected pages enter this temporary document, never workspace order or favorites.
+  return { schema: doc.schema, name: doc.name, home: null, favorites: [], pages, dbs: {} }
+}
+
+// The same bounded delta is used for history and the draft journal. The
+// order of a few edited rows must never become the order of the workspace.
+export function editDelta(before: Notebook, after: Notebook, ids?: string[]): Changes {
+  if (!ids) return clone(workspaceDelta(before, after))
+  const pages: NonNullable<Changes['pages']> = {}
+  for (const id of ids) {
+    const previous = before.pages[id], next = after.pages[id]
+    if (previous !== next && !same(previous, next)) pages[id] = next ? clone(next) : null
+  }
+  return Object.keys(pages).length ? { pages } : {}
+}
+
+function push(undo: HistoryEntry[], entry: HistoryEntry) {
+  const { a, b, group, host, time, marks, ids } = entry
+  const last = undo.at(-1)
+  if (kinds.some(kind => Object.values(b[kind] || {}).some(item => item === null))) {
+    // A permanent purge cannot be reversed by an older history entry.
+    undo.length = 0
+    return
+  }
+  if (group && last?.group === group && last.host === host &&
+      continuedInput(last.marks, marks, time - last.time < 900) && same(last.ids, ids) &&
+      // Never join across a remote acknowledgement or a different write set.
+      same(last.b, a)) {
+    last.b = b
+    last.time = time
+    if (last.marks && marks) last.marks = { ...marks, before: last.marks.before }
+    return
+  }
+  undo.push(entry)
+  if (undo.length > 70) undo.shift()
+}
+
+export function captureEdit(doc: Notebook, page: Page | undefined, scope: EditScope, hint: unknown) {
+  const ids = affectedPages(doc, page, scope, hint)
+  const before: Notebook = clone(projection(doc, ids))
+  return {
+    ids,
+    detach(base: Notebook) {
+      if (ids && page && base.pages[page.id] === page) base.pages[page.id] = before.pages[page.id]
+    },
+    rollback(current: Notebook): Notebook {
+      if (!ids) return before
+      for (const id of ids) {
+        const saved = before.pages[id]
+        if (!saved) delete current.pages[id]
+        else if (page && id === page.id) {
+          // Restore both the editor's object and the map entry, even when
+          // the unsuccessful edit removed or replaced the original object.
+          for (const key of Object.keys(page)) if (!Object.hasOwn(saved, key)) delete page[key]
+          Object.assign(page, clone(saved))
+          current.pages[id] = page
+        }
+      }
+      return current
+    },
+    record(current: Notebook, undo: HistoryEntry[], host: string | null, group: string, marks?: TypingMarks) {
+      const time = Date.now()
+      if (page && current.pages[page.id] === page) page.updated = time
+      const after = projection(current, ids)
+      const b = editDelta(before, after, ids)
+      if (!Object.keys(b).length) return false
+      const a = editDelta(after, before, ids)
+      push(undo, { a, b, host, group, time, ids, marks })
+      return true
+    },
+  }
+}
+
+export function historyUpload(stack: HistoryEntry[], id: string, result: UploadResult, stamp: number) {
+  const uploaded = new Map([[id, result]])
+  for (const entry of stack) {
+    for (const { pages } of [entry.a, entry.b]) {
+      if (!pages) continue
+      const present: Notebook['pages'] = {}
+      for (const [key, page] of Object.entries(pages)) if (page) present[key] = page
+      for (const { p } of applyUploads({ pages: present }, uploaded)) p.updated = stamp
+    }
+  }
+}
+
+function fieldsEditable(info: State, db: string, before?: Page | null, after?: Page | null) {
+  for (const col of info.readOnly[db] || []) {
+    const value = (page?: Page | null) => col === 'title' ? page?.title : page?.props?.[col]
+    if (!same(value(before), value(after))) return false
+  }
+  return true
+}
+
+// A content editor may edit records on the source page itself. A linked
+// view can expose the same writable records on another read-only page.
+// Only that table and the original host can participate in this replay.
+export function canReplayRecords(
+  doc: Notebook, access: HistoryAccess, host: Page, entry: HistoryEntry | undefined, redo: boolean,
+) {
+  if (!entry || entry.host !== host.id || doc.pages[host.id] !== host || host.trash) return false
+  const hostRole = access.role(host)
+  if (!hostRole || (host.locked && hostRole >= 4)) return false
+  const { a, b } = entry
+  if ([...Object.keys(a), ...Object.keys(b)].some(key => !['pages', 'dbs', 'page_order'].includes(key))) return false
+  const rows = new Set([...Object.keys(a.pages || {}), ...Object.keys(b.pages || {})])
+  const sources = new Set([...Object.keys(a.dbs || {}), ...Object.keys(b.dbs || {})])
+  const { versions, info } = access
+  for (const id of rows) {
+    const record = doc.pages[id], prev = a.pages?.[id], next = b.pages?.[id]
+    const db = prev?.db || next?.db
+    if (!db || prev && prev.db !== db || next && next.db !== db || id === host.id) return false
+    if (record ? record.db !== db || !access.canEdit(record) : !redo || prev || versions.pages[id]) return false
+    // Non-owners lose access to a trashed record on acknowledgement.
+    if (record?.trash && access.role(record) < 5) return false
+    if (info.roles[id] === 0 || (versions.pages[id] && info.roles[id] == null)) return false
+    if (!fieldsEditable(info, db, prev, next)) return false
+    sources.add(db)
+  }
+  if (sources.size !== 1) return false
+  const [id] = sources, db = doc.dbs[id], role = info.dbRoles[id] ?? 0
+  if (!db || db.trash || role < 3 ||
+      !host.blocks.some(block => block.type === 'database' && block.db === id &&
+        (block.linked || (hostRole === 3 && db.page === host.id)))) return false
+  const source = doc.pages[db.page]
+  if (source?.locked && access.role(source) >= 4) return false
+  const prior = a.dbs?.[id], next = b.dbs?.[id]
+  if (!prior && !next) return true
+  // Trashing a saved insertion retains its number and ordering.
+  if (!prior && next) return rows.size > 0 && same(db, next)
+  if ((db.locked && role < 5) || !prior || !next) return false
+  const shape = (item: Data) => ({ ...item, order: [], seq: 0 })
+  return same(shape(prior), shape(next))
+}
+
+export function replayEdit(
+  doc: Notebook, access: HistoryAccess, entry: HistoryEntry, redo: boolean, pending?: Changes,
+) {
+  const { a, b, ids } = entry
+  const current = projection(doc, ids)
+  const expected: Notebook = clone(current), desired: Notebook = clone(current)
+  applyChanges(expected, redo ? a : b)
+  applyChanges(desired, redo ? b : a)
+  if (!redo) {
+    for (const kind of kinds) {
+      for (const id of Object.keys(a[kind] || {})) {
+        if (a[kind]?.[id] === null && !same(expected[kind][id], doc[kind][id]))
+          throw Error('新增内容已被更新，无法直接撤销')
+      }
+    }
+    softUndo(expected, desired, a, (kind, id) => !!(access.versions[kind][id] || pending?.[kind]?.[id]))
+  }
+  const result = reconcile(expected, desired, current)
+  const selection = historySelection(entry.marks, redo)
+  if (selection) {
+    selection.from = rebaseMark(selection.from, expected, current)
+    selection.to = rebaseMark(selection.to, desired, result)
+  }
+  if (ids) {
+    // No part of a multi-page undo is visible until every target passes.
+    validateDoc(result)
+    for (const id of ids) {
+      const page = current.pages[id]
+      if (access.info.roles[id] === 0 || (page && !access.canEdit(page)) ||
+          (page?.db && !fieldsEditable(access.info, page.db, a.pages?.[id], b.pages?.[id])))
+        throw Error('访问权限已变化')
+      if (!page && result.pages[id] && access.versions.pages[id]) throw Error('页面已从工作区移除')
+    }
+  } else {
+    for (const id in result.pages) if (access.info.roles[id] === 0) throw Error('访问权限已变化')
+    for (const id in result.dbs) if (access.info.dbRoles[id] === 0) throw Error('访问权限已变化')
+    validateDoc(result)
+  }
+  if (!redo) entry.a = editDelta(expected, desired, ids)
+  if (!ids) return { doc: result, selection }
+  for (const id of ids) {
+    const page = result.pages[id]
+    if (page) doc.pages[id] = page
+    else delete doc.pages[id]
+    if (page?.db) invalidateDB(doc.dbs[page.db], doc)
+  }
+  return { doc, selection }
+}

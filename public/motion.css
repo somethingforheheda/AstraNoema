@@ -35,8 +35,8 @@
   .board .record-card.drop-before::after{top:-5px}
   .board .record-card.drop-after::after{bottom:-5px}
   .group-label>.ic:first-child{transform-origin:center}
-  :is(button,[role=button]):not(.section-text,.group-label,.toggle-marker)>.i-down{transition:transform 195ms var(--settle),color 120ms ease;transform-origin:center}
-  :is(button,[role=button]):not(.section-text,.group-label,.toggle-marker)[aria-expanded=true]>.i-down{transform:rotate(-180deg)}
+  :is(button,[role=button]):not(.section-text,.group-label,.toggle-marker,:where(.bl-space>.bl-row>.nav-btn))>.i-down{transition:transform 195ms var(--settle),color 120ms ease;transform-origin:center}
+  :is(button,[role=button]):not(.section-text,.group-label,.toggle-marker,:where(.bl-space>.bl-row>.nav-btn))[aria-expanded=true]>.i-down{transform:rotate(-180deg)}
   .nav-btn>.ic,.side-page .ic{transition:color 130ms ease,transform 165ms var(--settle)}
   .nav-btn:not(:disabled):hover>.ic{color:var(--fg)}
   .side-search{transition:background-color 120ms ease,border-color 140ms ease,color 120ms ease,scale 240ms var(--release)}

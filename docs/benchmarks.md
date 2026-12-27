@@ -46,10 +46,10 @@ rustc -V
 python -V
 ```
 
-浏览器测试使用 `playwright-core`。将 `CHROME_PATH` 设为已安装的 Chrome 或 Chromium 可执行文件。Linux 上可以这样设置并记录版本。
+浏览器测试使用 `playwright-core`。请显式指定独立安装的 `chrome-headless-shell`。启动器使用一次性配置，拒绝个人浏览器和无效路径。
 
 ```sh
-export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
+export CHROME_PATH="/path/to/chrome-headless-shell"
 "$CHROME_PATH" --version
 ```
 

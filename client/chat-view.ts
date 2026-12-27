@@ -88,13 +88,15 @@ export function promptFocus(field: Prompt, available: () => boolean) {
   const mark = () => ({ restore: field.capture(), scroll: field.scrollTop })
   let parked: ReturnType<typeof mark> | undefined
   field.addEventListener('blur', () => { parked = mark() })
-  const clear = () => { parked = undefined }
+  let revision = 0
+  const clear = () => { parked = undefined; revision++ }
   field.addEventListener('focus', clear)
   field.addEventListener('input', clear)
   function save() {
     const point = parked ?? mark()
+    const saved = ++revision
     return () => {
-      if (!field.isConnected || field.disabled || !available()) return
+      if (saved !== revision || !field.isConnected || field.disabled || !available()) return
       field.focus({ preventScroll: true })
       if (field.ownerDocument.activeElement !== field) return
       point.restore()

@@ -482,6 +482,20 @@ test('marquee preserves column boundaries, upward drags and the blank margin', a
   assert.deepEqual(hits(316, 56, 320, 33), ['right', 'end'])
   assert.deepEqual(hits(8, 88, 87, 99), [])
 })
+test('a stale layout preview cannot duplicate IDs or change a block outside its selection', () => {
+  const page = { id: 'p', title: 'Draft', full: false,
+    blocks: [{ id: 'a', html: 'first' }, { id: 'b', html: 'second' }, { id: 'c', html: 'last' }] }
+  const result = layoutModel(page, [
+    { tool: 'reorder_blocks', arguments: { page_id: 'p', block_ids: ['b','b','a'] } },
+    { tool: 'format_page', arguments: null },
+    { tool: 'format_page', arguments: { page_id: 'p', blocks: 'broken', columns: [{}] } },
+    { tool: 'format_page', selection: ['b'], arguments: { page_id: 'p', full: true,
+      blocks: [{ block_id: 'c', type: 'h2' }], columns: [{left:['b'],right:['a']}] } },
+  ])
+  assert.deepEqual(result, page)
+  assert.notEqual(result.blocks[0], page.blocks[0])
+})
+
 test('a layout preview scoped to a few blocks preserves every other column and record position', () => {
   const page = {
     id: 'p',
@@ -654,8 +668,8 @@ test('functional icons and dynamic database symbols always use SVG paths or circ
       this.attributes = {}
       this.children = []
     }
-    setAttribute(k, v) {
-      this.attributes[k] = v
+    setAttribute(k: string, v: string | number) {
+      this.attributes[k] = String(v)
     }
     append(node) {
       this.children.push(node)
@@ -678,8 +692,8 @@ test('functional icons and dynamic database symbols always use SVG paths or circ
       const mark = icon('boundlessAI', size)
       assert.equal(mark.attributes['data-mark'], 'dawn')
       assert.equal(mark.attributes.viewBox, '0 0 120 120')
-      assert.equal(mark.attributes.width, size)
-      assert.equal(mark.attributes.height, size)
+      assert.equal(mark.attributes.width, String(size))
+      assert.equal(mark.attributes.height, String(size))
       assert.equal(mark.children[0].attributes.d.match(/M/g).length, 13)
       assert.equal(mark.children.filter((node) => node.name === 'circle').length, 3)
       assert.doesNotMatch(JSON.stringify(mark), /NaN|undefined|<image|foreignObject|portraitUrl/)
@@ -888,7 +902,6 @@ test('describePageScope reflects private, shared, team space, and published stat
 })
 
 test('marquee drag does not crash when blurring activeElement inside the document', async () => {
-  const { readFileSync } = await import('node:fs')
   const { setupSelection } = await import('../../public/blocks.js')
   const { S } = await import('../../public/state.js')
 
@@ -1066,13 +1079,6 @@ test('marquee drag does not crash when blurring activeElement inside the documen
     globalThis.cancelAnimationFrame = origCaf
     globalThis.setTimeout = origTimeout
   }
-
-  // Also ensure sidebar indent & inbox immediate render invariants remain intact
-  const sidebarCss = readFileSync('client/sidebar.css', 'utf8')
-  assert.match(sidebarCss, /--side-indent:\s*20px/)
-  assert.doesNotMatch(sidebarCss, /padding-inline-start:\s*20px\s*!important/)
-  const socialTs = readFileSync('client/social.ts', 'utf8')
-  assert.match(socialTs, /view\.content\.append\(filter,\s*list\)\s*\n\s*draw\(\)/)
 })
 
 
@@ -1098,18 +1104,6 @@ test('describePageScope inherits parent area for newly created unsaved subpages'
   assert.equal(sharedScope.pillIcon, 'people')
   assert.equal(sharedScope.text, '共享')
 })
-
-test('sidebar folds sticky settings bar into unified Notion-style settings modal', async () => {
-  const { readFileSync } = await import('node:fs')
-  const sidebarTs = readFileSync('client/sidebar.ts', 'utf8')
-  assert.doesNotMatch(sidebarTs, /bl-nav-settings/)
-  assert.match(sidebarTs, /bl-side-settings/)
-  const settingsTs = readFileSync('client/settings.ts', 'utf8')
-  for (const section of ["'偏好'", "'通用'", "'成员'", "'AI 与模型'", "'公共页面'"]) {
-    assert.ok(settingsTs.includes(section), 'missing settings tab ' + section)
-  }
-})
-
 
 test('all icon() calls across web/ and client/ (including ternaries) reference valid icon names', async () => {
   const { readFileSync, readdirSync } = await import('node:fs')
@@ -1137,111 +1131,228 @@ test('all icon() calls across web/ and client/ (including ternaries) reference v
       })
     }
   }
-  const sidebarTs = readFileSync('client/sidebar.ts', 'utf8')
-  assert.match(sidebarTs, /bl-side-templates/)
-  const settingsTs = readFileSync('client/settings.ts', 'utf8')
-  for (const label of ['高对比度', '每周开始于周一', '使用 Enter 键开始新的一行', 'MCP 连接目前绑定在默认工作空间']) {
-    assert.ok(settingsTs.includes(label), 'missing Notion alignment string: ' + label)
-  }
 })
 
-test('settings workspace sync, container-safe team history restore, Cmd+K quick actions, and slash equations are wired', async () => {
-  const { readFileSync } = await import('node:fs')
-  const settingsTs = readFileSync('client/settings.ts', 'utf8')
-  assert.doesNotMatch(settingsTs, /\.sync\s*\(/, 'client/settings.ts must use refresh() instead of non-existent sync()')
-  assert.ok(settingsTs.includes('侧边栏左上角'), 'workspace icon hint should reference top-left sidebar')
-  const membersTs = readFileSync('client/members.ts', 'utf8')
-  assert.match(membersTs, /restoreTeamPageSafe/)
-  assert.match(membersTs, /history-browser/)
-  assert.match(membersTs, /stillPresent/)
-  assert.match(membersTs, /append\(\s*footer,/)
-  const inlineTs = readFileSync('client/inline.ts', 'utf8')
-  assert.match(inlineTs, /mathCommands/)
-  assert.match(inlineTs, /行内公式/)
-  const teamTs = readFileSync('client/team.ts', 'utf8')
-  assert.match(teamTs, /S\.copyMarkdown\(p\)/)
-  assert.match(teamTs, /S\.export\(p\)/)
-  const navTs = readFileSync('web/navigation.ts', 'utf8')
-  assert.match(navTs, /span\('truncate',highlightText\(a\.name,q\)\)/)
-  assert.match(navTs, /quickActions/)
-  assert.match(navTs, /search-create/)
-  assert.match(navTs, /S\.team\.canEdit\(x\)/)
-  const editorTs = readFileSync('web/editor.ts', 'utf8')
-  assert.match(editorTs, /e\?\.preventDefault\?\.\(\)/)
-  assert.match(editorTs, /pref\.defaultFull/)
-  const viewsTs = readFileSync('web/views.ts', 'utf8')
-  assert.match(viewsTs, /v\.sunday\?\?\(pref\.weekStart===0\)/)
-  const tplTs = readFileSync('web/templates.ts', 'utf8')
-  assert.match(tplTs, /canCreateNew\s*=\s*\(\)\s*=>\s*current\(\)\s*&&\s*\(!team\|\|!!team\.info\.canCreate\)/)
-  assert.match(tplTs, /if\(!canCreateNew\(\)\)/)
-  assert.match(tplTs, /if\(!canEditTarget\(live\)\)/)
+export type ComponentDOM = ReturnType<typeof componentDOM>
+test('widget callbacks and settings keep the active dialog and workspace', async t => {
+  const { widgetBehavior } = await import('./widget-behavior.ts')
+  await widgetBehavior(t, componentDOM(t))
 })
 
+test('settings workspace sync, container-safe team history restore, Cmd+K quick actions, and slash equations are wired', async (t) => {
+  const { editorFixture } = await import('./editor-fixture.ts')
+  const { fixture, tick, el, dialog, popup, allNodes, textOf, find, button } = editorFixture(componentDOM(t))
+  await t.test('a rename refreshes the active workspace and ignores a late identity after a switch', async () => {
+    const events: string[] = []
+    const { S, team, doc, info, openSettings } = fixture(body => {
+      if (body.action === 'workspace-update') events.push(body.name!)
+      return {}
+    })
+    team.flush = async () => events.push('flush')
+    team.currentIdentity = async (kind: string) => {
+      events.push(kind)
+      return { workspace: { ...info.workspace, name: 'Updated' } }
+    }
+    team.refresh = async () => events.push('refresh')
+    S.render = (what: string) => events.push(what)
+    await openSettings('通用')
+    assert.match(textOf(dialog), /侧边栏左上角/)
+    const rename = (name: string) => {
+      allNodes(dialog).find(node => node.getAttribute?.('aria-label') === '工作空间名称').value = name
+      button('保存').click()
+    }
+    rename('  Changed  ')
+    await tick()
+    assert.deepEqual(events, ['flush', 'Changed', 'workspace', 'refresh', 'nav'])
+    assert.equal(doc.name, 'Updated')
+    assert.equal(S.base.name, 'Updated')
+    assert.equal(info.workspace.name, 'Updated')
+    let finish: (identity: object) => void
+    team.currentIdentity = () => new Promise(resolve => { finish = resolve })
+    rename('Previous')
+    await tick()
+    assert.equal(typeof finish, 'function')
+    S.team = { ...team }
+    finish({ workspace: { name: 'Stale' } })
+    await tick()
+    assert.equal(S.doc.name, 'Updated')
+    assert.equal(S.base.name, 'Updated')
+    assert.equal(events.at(-1), 'Previous')
+  })
 
-test('Wave 5: reminders presets/cancel, relation bulk-edit safety, multi-block turn-into/move, turn-into-page, and 3-columns', async () => {
-  const { readFileSync } = await import('node:fs')
-  const socialTs = readFileSync('client/social.ts', 'utf8')
-  assert.match(socialTs, /1 小时后/)
-  assert.match(socialTs, /await refresh\(\)/)
-  const sidebarTs = readFileSync('client/sidebar.ts', 'utf8')
-  assert.match(sidebarTs, /bl-agenda-cancel/)
-  assert.match(sidebarTs, /archive: true/)
-  const propsTs = readFileSync('web/properties.ts', 'utf8')
-  assert.match(propsTs, /canCreateInDest/)
-  assert.match(propsTs, /const existing=cell\(S\.doc,rec,c\)\|\|\[\]/)
-  const dbTs = readFileSync('web/database.ts', 'utf8')
-  assert.match(dbTs, /editPropBtn\.disabled=!available\.length/)
-  assert.match(dbTs, /复制表格内容/)
-  const blocksTs = readFileSync('web/blocks.ts', 'utf8')
-  assert.match(blocksTs, /convertBlocks/)
-  assert.match(blocksTs, /moveBlocks/)
-  assert.match(blocksTs, /turnBlocksType/)
-  const editorTs = readFileSync('web/editor.ts', 'utf8')
-  assert.match(editorTs, /columns3/)
-  assert.match(editorTs, /columns-3/)
-  assert.match(editorTs, /turnIntoPage/)
-  assert.match(editorTs, /data-ref=/)
-})
+  await t.test('restore checks access again and preserves current containers, comments and properties', async () => {
+    let verified = 0
+    const { S, team, page, info } = fixture(body => {
+      assert.equal(body.action, 'history')
+      if (body.latest) verified++
+      return { history: body.rev ? body.rev === 2 ? page : old : [{ rev: 2 }, { rev: 1 }] }
+    })
+    page.props.note = 'keep'
+    page.comments = ['keep']
+    page.blocks = [
+      { id: 'child', type: 'page', page: 'child' },
+      { id: 'db', type: 'database', db: 'db', views: [{ name: 'Live view' }] },
+      { id: 'now', type: 'text', html: 'now' },
+    ]
+    S.base = structuredClone(S.doc)
+    const old = { ...page, title: 'Earlier', props: {}, comments: [], blocks: [
+      { id: 'before', type: 'text', html: 'then' },
+      { id: 'db', type: 'database', db: 'db', views: [{ name: 'Stale view' }] },
+      { id: 'gone', type: 'page', page: 'deleted' },
+    ] }
+    async function restore(revoke = false) {
+      await team.history(page)
+      find(dialog, 'history-index').children[1].click()
+      await tick()
+      assert.match(textOf(dialog), /Earlier/)
+      button('恢复此版本').click()
+      button('恢复').click()
+      if (revoke) info.roles[page.id] = 1
+      await tick()
+    }
+    await restore(true)
+    assert.equal(page.title, 'Live')
+    assert.equal(page.blocks[2].id, 'now')
+    info.roles[page.id] = 5
+    await restore()
+    assert.equal(verified, 2)
+    assert.equal(page.title, 'Earlier')
+    assert.deepEqual(Array.from(page.blocks, (b: {id: string}) => b.id), ['before', 'db', 'child'])
+    assert.equal(page.blocks[1].views[0].name, 'Live view')
+    assert.equal(page.props.note, 'keep')
+    assert.deepEqual(page.comments, ['keep'])
+  })
 
-test('Wave 6: unlimited private/shared/favorite/spaces sidebar defaults, person filter, lightbox keys, grid select-all & safe AI image links', async () => {
-  const { readFileSync } = await import('node:fs')
-  const sidebarTs = readFileSync('client/sidebar.ts', 'utf8')
-  assert.match(sidebarTs, /unlimitedSections = new Set\(\['private', 'shared', 'favorite', 'spaces'\]\)/)
-  assert.match(sidebarTs, /defaultSectionLimit/)
-  assert.match(sidebarTs, /展开全部 /)
+  await t.test('command search highlights a runnable action and checks permission before creation', () => {
+    const { S, team, info, search, closeModal } = fixture()
+    const opened: string[] = []
+    S.navigate = (page: {title: string}) => opened.push(page.title)
+    team.settings = () => opened.push('settings')
+    search('设置')
+    const quick = find(dialog, 'search-action')
+    assert.ok(allNodes(quick).some(node => node.tagName === 'MARK' && textOf(node) === '设置'))
+    quick.click()
+    search('Denied')
+    info.canCreate = false
+    find(dialog, 'search-create').click()
+    info.canCreate = true
+    search('New task')
+    find(dialog, 'search-create').click()
+    assert.deepEqual(opened, ['settings', 'New task'])
+    search('New task')
+    assert.ok(!find(dialog, 'search-create'))
+    closeModal()
+  })
 
-  const tplTs = readFileSync('web/templates.ts', 'utf8')
-  assert.match(tplTs, /created=applyTemplate\(S\.doc,null,tpl\.id\)\n\s+\},false,null\)/)
+  await t.test('template buttons recheck permission and child pages inherit full width', () => {
+    const { S, info, page, pref, templateGallery, createEditorStructure } = fixture()
+    templateGallery(page)
+    const create = button('创建为新页面')
+    const apply = button('应用到当前页面')
+    info.canCreate = false
+    create.click()
+    assert.equal(Object.keys(S.doc.pages).length, 1)
+    info.roles[page.id] = 1
+    apply.click()
+    assert.equal(page.blocks.length, 1)
+    info.roles[page.id] = 5
+    const latest = structuredClone(page)
+    latest.blocks[0].html = 'Unsaved'
+    S.doc.pages[page.id] = latest
+    apply.click()
+    assert.equal(latest.blocks[0].html, 'Unsaved')
+    assert.equal(page.blocks.length, 1)
+    S.doc.pages[page.id] = page
+    apply.click()
+    assert.ok(page.blocks.length > 1)
+    info.canCreate = true
+    pref.defaultFull = true
+    pref.open = [page.id]
+    S.navigate = (child: {id: string}) => { S.pageId = child.id }
+    createEditorStructure({ blockEditable: () => true }).insertKind(page, page.blocks[0], 'page')
+    const child = S.doc.pages[S.pageId]
+    assert.equal(child.parent, page.id)
+    assert.equal(child.full, true)
+  })
 
-  const viewsTs = readFileSync('web/views.ts', 'utf8')
-  assert.match(viewsTs, /\['multi','relation','person'\]/)
-  assert.match(viewsTs, /function personChoices/)
-  assert.match(viewsTs, /function personName/)
-  assert.match(viewsTs, /const isPersonChoice=c\.type==='person'&&!!S\.team\?\.info\?\.people/)
-  assert.match(viewsTs, /function updateInPlace/)
-  assert.match(viewsTs, /edit\?'':'keep'/)
+  await t.test('the guest menu copies Markdown and exports the selected page', () => {
+    const { S, team, info, page } = fixture()
+    const actions: string[] = []
+    S.copyMarkdown = (target: typeof page) => actions.push('copy:' + target.id)
+    S.export = (target: typeof page) => actions.push('export:' + target.id)
+    info.public = true
+    for (const label of ['复制页面内容', '导出页面']) {
+      team.restrictedMenu(page, el('button'), el('div'))
+      button(label, popup).click()
+    }
+    assert.deepEqual(actions, ['copy:' + page.id, 'export:' + page.id])
+  })
 
-  const mediaTs = readFileSync('web/media.ts', 'utf8')
-  assert.match(mediaTs, /document\.addEventListener\('keydown',onKey\)/)
-  assert.match(mediaTs, /document\.removeEventListener\('keydown',onKey\)/)
-  assert.match(mediaTs, /onpointercancel=endPan/)
-  assert.match(mediaTs, /onlostpointercapture=endPan/)
-  assert.match(mediaTs, /\$\{index\+1\} \/ \$\{items\.length\}/)
+  await t.test('equation placement waits for confirmation and rejects a changed block', async () => {
+    const { team, page, renderBlocks, closeModal } = fixture()
+    const rich = find(renderBlocks(page), 'rich'), block = page.blocks[0]
+    rich.isContentEditable = true
+    rich.innerHTML = block.html = '/公式'
+    const query = document.querySelector
+    const selector = '[data-doc="' + page.id + '"] .block[data-bid="' + block.id + '"] .rich'
+    Object.assign(document, {
+      querySelector: (s: string) => s === selector ? rich : query(s),
+      createRange: () => ({ selectNodeContents: (target: Node) => assert.equal(target, rich) }),
+    })
+    const equation = team.slash(page, block, true).find((cmd: {id: string}) => cmd.id === 'equation')
+    assert.equal(equation.zh, '行内公式')
+    equation.run()
+    await tick()
+    assert.equal(button('插入公式').disabled, true)
+    assert.equal(block.html, '/公式')
+    closeModal()
+    equation.run()
+    block.html = 'changed'
+    await tick()
+    assert.equal(dialog.children.length, 0)
+  })
 
-  const dbTs = readFileSync('web/database.ts', 'utf8')
-  assert.match(dbTs, /selectionFor\(ctx\.b\.id\)\.allSelectedCells\(\)/)
-  assert.match(dbTs, /selectionFor\(ctx\.b\.id\)\.selectAll\(ctx\.drawn\.length,ctx\.cols\.length\)/)
-  assert.match(dbTs, /this\.headCells\.forEach\(cellEl=>cellEl\.classList\.remove\('before','after'\)\)/)
-  assert.match(dbTs, /const ids=cur\.db\.columns\.map\(prop=>prop\.id\)/)
-  assert.match(dbTs, /for\(const key of ids\)if\(!order\.includes\(key\)\)order\.push\(key\)/)
-  assert.match(dbTs, /viewChange\(cur,\(\)=>v\.columnOrder=order\)/)
+  await t.test('typing a divider consumes the input and leaves a new writing block', () => {
+    const { page, renderBlocks, browser } = fixture()
+    let rich = find(renderBlocks(page), 'rich')
+    Object.assign(browser, { getSelection: () => ({
+      rangeCount: 1, anchorNode: rich, anchorOffset: rich.textContent.length,
+      getRangeAt: () => ({ cloneRange: () => ({ selectNodeContents() {}, setEnd() {}, toString: () => rich.textContent }) }),
+    }) })
+    rich.innerHTML = '---'
+    const input = new Event('input', { cancelable: true })
+    rich.dispatchEvent(input)
+    assert.equal(input.defaultPrevented, true)
+    assert.equal(page.blocks[0].type, 'divider')
+    assert.equal(page.blocks[1].type, 'text')
+    // The editor can also receive a synthetic input without preventDefault.
+    rich = find(renderBlocks(page), 'rich')
+    rich.innerHTML = '```'
+    rich.dispatchEvent({ type: 'input' })
+    assert.equal(page.blocks[1].type, 'code')
+  })
 
-  const simpleTs = readFileSync('web/simple.ts', 'utf8')
-  assert.match(simpleTs, /k\.toLowerCase\(\)==='a'/)
-  assert.match(simpleTs, /selectCells\(m-1,n-1\)/)
-
-  const answerTs = readFileSync('client/answer.ts', 'utf8')
-  assert.match(answerTs, /candidate\.protocol === 'http:' \|\| candidate\.protocol === 'https:'/)
+  await t.test('calendar settings honor an explicit Monday over a Sunday workspace default', () => {
+    const { S, page, pref, createDB, newView, col, viewSettings, dismiss } = fixture()
+    const table = createDB(S.doc, page, 'Dates', [col('title'), col('date')], [newView('calendar')])
+    page.blocks.push(table)
+    const v = table.views[0], db = S.doc.dbs[table.db]
+    const ctx = { p: page, b: table, db, v, cols: db.columns, rows: [], root: el('div') }
+    const sunday = () => {
+      viewSettings(ctx, el('button'))
+      button('布局', popup).click()
+      const value = button('周日为一周开始', popup).getAttribute('aria-checked')
+      dismiss()
+      return value
+    }
+    pref.weekStart = 0
+    assert.equal(sunday(), 'true')
+    v.sunday = false
+    assert.equal(sunday(), 'false')
+    pref.weekStart = 1
+    delete v.sunday
+    assert.equal(sunday(), 'false')
+  })
 })
 
 test('group keys preserve full choices, people and checkbox values without changing options', async () => {
@@ -1270,69 +1381,19 @@ test('group keys preserve full choices, people and checkbox values without chang
   assert.deepEqual(tags.options, names.map(name => ({ name })))
 })
 
-test('Wave 7: person board/chart/form/drag support, timeline cancel cleanup, HTML columns/rich tables/equation export, rich link actions & inbox chat notifications', async () => {
-  const { readFileSync } = await import('node:fs')
-  const layoutsTs = readFileSync('web/layouts.ts', 'utf8')
-  assert.match(layoutsTs, /if\(c\.type==='person'\)return span\('row',icon\('person',15\)/)
-  assert.match(layoutsTs, /icon\(key==='true'\?'checkSquare':'square',16\)/)
-  assert.match(layoutsTs, /window\.addEventListener\('pointercancel',onCancel\)/)
-  assert.match(layoutsTs, /prop\?\.type==='person'/)
-  assert.match(layoutsTs, /for\(const reset of resetters\)reset\(\)/)
-
-  const transferTs = readFileSync('web/transfer.ts', 'utf8')
-  assert.match(transferTs, /case 'SPAN':return el\.dataset\?\.blEquation==='1'\?'\$'\+content\+'\$':content/)
-  assert.match(transferTs, /htmlTable\(b\.cells\|\|\[\],true\)/)
-  assert.match(transferTs, /<div class="columns columns-/)
-  assert.match(transferTs, /const flushRun=\(\)=>/)
-
-  const richTs = readFileSync('web/rich.ts', 'utf8')
-  assert.match(richTs, /const inCode=!!/)
-  assert.match(richTs, /item\('duplicate',L\('复制链接','Copy link'\)/)
-  assert.match(richTs, /item\('unlink',L\('移除链接','Remove link'\)/)
-
-  const socialTs = readFileSync('client/social.ts', 'utf8')
-  assert.match(socialTs, /if \(!p && !n\.chat\) continue/)
-  assert.match(socialTs, /p \? title\(p\) : 'AI 对话通知'/)
-  assert.match(socialTs, /\(data\.people \|\| \[\]\)\.map/)
+test('Iter 3 (Wave 10): bulk tag, person and date editors and property rules', async t => {
+  const { bulkFields } = await import('./editor-actions.ts')
+  await bulkFields(t, componentDOM(t))
 })
 
-test('Iter 3 (Wave 10): bulk multi-pickers use commitMulti, datePicker formats timed end-date & personPicker excludes anonymous users', async () => {
-  const { readFileSync } = await import('node:fs')
-  const propsTs = readFileSync('web/properties.ts', 'utf8')
-  assert.match(propsTs, /function commitMulti/)
-  assert.match(propsTs, /reorderList\(c\.options,source,o\)/)
-  assert.match(propsTs, /dayKey\(\)\+\(timed\?'T09:00':''\)/)
-  assert.match(propsTs, /v\.colors=v\.colors\.filter\(f=>f\.col!==c\.id\)/)
-  const teamTs = readFileSync('client/team.ts', 'utf8')
-  assert.match(teamTs, /!u\.disabled && u\.kind !== 'anonymous'/)
-  assert.match(teamTs, /rows\.length > 1 \? \(has \? \{ remove: \[u\.id\] \} : \{ add: \[u\.id\] \}\)/)
+test('Iter 4 (Wave 11): duplication, search and an editable empty restore', async t => {
+  const { pageActions } = await import('./editor-actions.ts')
+  await pageActions(t, componentDOM(t))
 })
 
-test('Iter 4 (Wave 11): duplicate respects parent permissions, sidebar drag blocks full-page DB nesting, and history restore preserves editable block', async () => {
-  const { readFileSync } = await import('node:fs')
-  const navTs = readFileSync('web/navigation.ts', 'utf8')
-  assert.match(navTs, /const canPlaceInParent=!!rawParent&&!rawParent\.locked&&!rawParent\.database/)
-  // The actual permissions and drop regions are exercised in interactions.test.mjs.
-  assert.match(navTs, /if\(!canPlacePage\(source,dest\)\)return/)
-  assert.match(navTs, /pageSearchText\(S\.doc,p\)/)
-  assert.match(navTs, /if\(!movePage\(S\.doc,source,.*mode==='after'\)\)return/)
-  const histTs = readFileSync('web/history.ts', 'utf8')
-  assert.match(histTs, /if\(!next\.length\)next\.push\(block\(\)\)/)
-})
-
-test('Iter 5 (Wave 12): transfer sanitizes filenames, strips BOM on markdown/CSV import, guards unsafe href/bookmarks & checks team permissions', async () => {
-  const { readFileSync } = await import('node:fs')
-  const transferTs = readFileSync('web/transfer.ts', 'utf8')
-  assert.match(transferTs, /export function safeFilename/)
-  assert.match(transferTs, /export function parseImportedNote/)
-  assert.match(transferTs, /const href=el\.getAttribute\('href'\);return href\?/)
-  assert.match(transferTs, /case 'bookmark':raw=b\.url\?/)
-  assert.match(transferTs, /r\.some\(v=>String\(v\|\|''\)\.trim\(\)\)/)
-  assert.match(transferTs, /parseCSVCellValue\(S\.doc,mapping\[i\],v,\{people:S\.team\?\.info\.people\|\|\[\],add\}\)/)
-  assert.match(transferTs, /team\.canEdit\(source\)/)
-  assert.match(transferTs, /if\(!current\(\)\)return stale\(\)/)
-  assert.match(transferTs, /if\(!p\.blocks\.length\)p\.blocks=\[block\(\)\]/)
-  assert.match(transferTs, /if\(S\.team&&!S\.team\.canNew\(null\)\)/)
+test('Iter 5 (Wave 12): CSV mapping, import permissions and file ownership', async t => {
+  const { importActions } = await import('./editor-actions.ts')
+  await importActions(t, componentDOM(t))
 })
 
 test('Iter 6 (Wave 13): privateCopy remaps relation view filters/colors, strips foreign person filters & dangling targets; softUndo guards missing indices/blocks', () => {
@@ -1404,20 +1465,7 @@ test('Iter 6 (Wave 13): privateCopy remaps relation view filters/colors, strips 
   assert.equal(before2.dbs.d2.removed, undefined)
 })
 
-test('Iter 7 (Wave 14): sidebar handles 409 version recovery, pointercancel & fresh options; settings hides import for guests & refreshes profile title', async () => {
-  const { readFileSync } = await import('node:fs')
-  const sbTs = readFileSync('client/sidebar.ts', 'utf8')
-  assert.match(sbTs, /Math\.max\(version, S\.team\.info\.sidebar\?\.version \|\| 0\)/)
-  assert.match(sbTs, /handle\.onpointercancel = clear/)
-  assert.match(sbTs, /t\.options\[key\] = \{ \.\.\.\(t\.options\[key\] \|\| \{\}\), \.\.\.next \}/)
-  const setTs = readFileSync('client/settings.ts', 'utf8')
-  assert.match(setTs, /id: '导入'[\s\S]{0,260}visible: \(\) => !!t\.info\.canCreate/)
-  assert.match(setTs, /if \(e\.isProfile\) e\.title = t\.info\.user\.name/)
-})
-
-test('Iter 8 (Wave 15): previewModel handles flat add_property & filters unknown view columns; inline AI preserves structured blocks & columns; assistant validates check/formula cleanly', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { build } = await import('esbuild')
+test('Iter 8 (Wave 15): previewModel handles flat add_property and filters unknown view columns', async () => {
   const out = await build({
     entryPoints: ['client/draft-model.ts'],
     bundle: true,
@@ -1450,32 +1498,21 @@ test('Iter 8 (Wave 15): previewModel handles flat add_property & filters unknown
   assert.deepEqual(viewModel.active.sorts, [])
   assert.deepEqual(viewModel.active.hidden, [])
   assert.equal(viewModel.group?.type, 'person')
-
-  const inlineTs = readFileSync('client/inline.ts', 'utf8')
-  assert.match(inlineTs, /formatted\[0\]\.type === 'text'/)
-  assert.match(inlineTs, /if \(first\.columnRatio !== undefined\) formatted\[0\]\.columnRatio = first\.columnRatio/)
-  assert.match(inlineTs, /if \(last\.columns\)/)
-  assert.match(inlineTs, /!node\.dataset\.blEquation/)
-  const assistantTs = readFileSync('client/assistant.ts', 'utf8')
-  assert.match(assistantTs, /yes\|no\|是\|否\|完成\|已完成/)
-  assert.match(assistantTs, /公式语法校验未通过/)
 })
 
-test('tsconfig.web.json enforces moduleDetection', async () => {
+test('both frontend builds enforce strict checking and include their type contracts', async () => {
   const { readFileSync } = await import('node:fs')
   const webCfg = JSON.parse(readFileSync('tsconfig.web.json', 'utf8'))
+  const clientCfg = JSON.parse(readFileSync('tsconfig.json', 'utf8'))
   assert.equal(webCfg.compilerOptions.moduleDetection, 'force')
-})
-
-test('Iter 9 (Wave 16): social checks canEdit for resolve, hides reply on resolved threads, supports @/＠ mid-string mentions & fresh equation source', async () => {
-  const { readFileSync } = await import('node:fs')
-  const socialTs = readFileSync('client/social.ts', 'utf8')
-  assert.match(socialTs, /!S\.team\.public && S\.team\.canEdit\(p\)/)
-  assert.match(socialTs, /const threadResolved = c\.resolved \|\|/)
-  assert.match(socialTs, /\[@＠\]\$/)
-  const eqTs = readFileSync('client/equations.ts', 'utf8')
-  assert.match(eqTs, /span\.textContent \|\| source/)
-  assert.match(eqTs, /公式语法有误：/)
+  for (const [cfg, file] of [[webCfg, 'editor.ts'], [clientCfg, 'client.ts']]) {
+    assert.equal(cfg.compilerOptions.strict, true)
+    for (const flag of ['noUnusedParameters', 'noUnusedLocals'])
+      assert.equal(cfg.compilerOptions[flag], true)
+    assert.notEqual(cfg.compilerOptions.noImplicitAny, false)
+    assert.notEqual(cfg.compilerOptions.skipLibCheck, true)
+    assert.ok(cfg.include.includes('tests/typecheck/' + file))
+  }
 })
 
 test('Iter 10 (Wave 17): UI primitives harden modal focus trap, menu Home/End, promptText async errors, sizeText bounds & panel guard text nodes', async (t) => {
@@ -2382,86 +2419,7 @@ test('Sidebar scroll preservation: renderSidebar captures scrollTop before repla
   assert.equal(localSecond.scrollTop, 240)
 })
 
-test('Wave 18 (AI): stream() handles blank NDJSON keepalive lines & unterminated final packet, plus AI client guards', async (t) => {
-  const { readFileSync } = await import('node:fs')
-  const savedFetch = globalThis.fetch
-  const savedLocation = globalThis.location
-  const savedDocument = globalThis.document
-  t.after(() => {
-    globalThis.fetch = savedFetch
-    if (savedLocation === undefined) delete (globalThis as any).location
-    else (globalThis as any).location = savedLocation
-    if (savedDocument === undefined) delete (globalThis as any).document
-    else (globalThis as any).document = savedDocument
-  })
-
-  ;(globalThis as any).location = { origin: 'http://localhost', pathname: '/', hash: '', href: 'http://localhost/' }
-  ;(globalThis as any).document = { querySelector: () => null, querySelectorAll: () => [] }
-  const aiBundle = await build({ entryPoints: ['client/ai-config.ts'], bundle: true, format: 'esm', write: false })
-  const { stream } = await import(
-    'data:text/javascript;base64,' + Buffer.from(aiBundle.outputFiles[0].contents).toString('base64')
-  )
-
-  const payload = [
-    '\r\n',
-    JSON.stringify({ progress: '分析任务', activity: { kind: 'start', label: '分析任务' } }) + '\n',
-    '   \n',
-    JSON.stringify({ text: '第一段' }) + '\n',
-    JSON.stringify({ text: '第二段' }) + '\n',
-    // Final packet intentionally lacks trailing newline
-    JSON.stringify({ finished: { chat: '0123456789abcdef01234567', sources: [] } }),
-  ].join('')
-
-  ;(globalThis as any).fetch = async () =>
-    new Response(
-      new ReadableStream({
-        start(ctrl) {
-          ctrl.enqueue(new TextEncoder().encode(payload))
-          ctrl.close()
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/x-ndjson', 'X-Boundless-Chat-Id': '0123456789abcdef01234567' } },
-    )
-
-  const painted: string[] = []
-  const steps: string[] = []
-  let seenChatId = ''
-  const out = await stream(
-    { prompt: 'hi', mode: 'chat' },
-    new AbortController().signal,
-    (all) => painted.push(all),
-    (label) => steps.push(label),
-    (id) => (seenChatId = id),
-  )
-  assert.equal(out.answer, '第一段第二段')
-  assert.equal(out.chat, '0123456789abcdef01234567')
-  assert.equal(seenChatId, '0123456789abcdef01234567')
-  assert.deepEqual(steps, ['分析任务'])
-  assert.equal(painted.at(-1), '第一段第二段')
-
-  const aiCfgTs = readFileSync('client/ai-config.ts', 'utf8')
-  assert.match(aiCfgTs, /没有匹配的模型/)
-  assert.match(aiCfgTs, /请求上限需要是 0 至 100000 的整数/)
-
-  const composerTs = readFileSync('client/composer.ts', 'utf8')
-  assert.match(composerTs, /field\.appendText = \(text: string\) => \{[\s\S]*syncPlaceholder\(\)/)
-
-  const inlineTs = readFileSync('client/inline.ts', 'utf8')
-  assert.match(inlineTs, /if \(S\.team\.info\.aiBlocked\[p\.id\]\) return toast\('此页已关闭向第三方模型发送内容'\)/)
-  assert.match(inlineTs, /!currentSelection\(sel\) \|\| !S\.team\.canEdit\(live\)/)
-  assert.match(inlineTs, /await checkAiWrite\(p\.id\)\s+const \{ live, target \} = current\(\)/)
-
-  const tasksTs = readFileSync('client/tasks.ts', 'utf8')
-  assert.match(tasksTs, /const audioModel = active\('audio'\)/)
-  assert.match(tasksTs, /转写失败，可重试或重录/)
-  assert.match(tasksTs, /S\.team\.info\.dbRoles\?\.\[id\] !== 5/)
-
-  const attachTs = readFileSync('client/attachments.ts', 'utf8')
-  assert.match(attachTs, /entry\.abort\.abort\(\)\s+entry\.abort = new AbortController\(\)/)
-})
-
 test('Wave 19 (AI Native Charts): previewModel maps chart/chart_value/title-group and vertical column chart is supported end-to-end', async () => {
-  const { readFileSync } = await import('node:fs')
   const draftModelBundle = await build({
     entryPoints: ['client/draft-model.ts'],
     bundle: true,
@@ -2525,13 +2483,6 @@ test('Wave 19 (AI Native Charts): previewModel maps chart/chart_value/title-grou
   assert.equal(viewModel.active.chartValue, 'field-1')
   assert.equal(viewModel.group?.id, 'title')
 
-  const layoutsTs = readFileSync('web/layouts.ts', 'utf8')
-  assert.match(layoutsTs, /else if\(v\.chart==='column'\)/)
-  assert.match(layoutsTs, /div\('column-chart'/)
-  const viewsTs = readFileSync('web/views.ts', 'utf8')
-  assert.match(viewsTs, /\['bar',L\('条形图','Horizontal bar'\)\],\['column',L\('柱状图','Vertical bar'\)\]/)
-  const draftTs = readFileSync('client/draft.ts', 'utf8')
-  assert.match(draftTs, /active\.chart === 'column'[\s\S]*bl-draft-columns/)
   const { planOption, promptActions } = await import('../../client/chat-view.ts')
   assert.equal(planOption(model.active.chart), '柱状图')
   assert.equal(planOption('line'), '折线图')
@@ -2920,8 +2871,7 @@ test('Mermaid waits for composition, rejects non-blob images and releases a disp
 })
 
 test('Manual chart UX: slash keywords, configureView defaults, inline controls, and empty-state sample seeding', async (t) => {
-  const { readFileSync } = await import('node:fs')
-  const { makeEl, allNodes, textOf } = componentDOM(t)
+  const { allNodes, textOf } = componentDOM(t)
   const { chartTypeForQuery, configureView } = await import('../../public/editor.js')
   const { renderLayout } = await import('../../public/layouts.js')
   const { S } = await import('../../public/state.js')
@@ -3027,173 +2977,4 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
 
   const lockedPanel = renderLayout(makeCtx(seededRows, { configLocked: true }))
   assert.ok(!allNodes(lockedPanel).some((n) => n.className?.includes('chart-controls')))
-
-  // 5. Verify slash keywords, paired table view, and top-level view settings chart entries
-  const editorTs = readFileSync('web/editor.ts', 'utf8')
-  assert.match(editorTs, /柱状图 条形图 折线图 环形图 饼图 bar column line donut pie/)
-  assert.match(editorTs, /newView\('table',L\('数据表','Table'\)\)/)
-  const viewsTs = readFileSync('web/views.ts', 'utf8')
-  assert.match(viewsTs, /viewItem\('chart',L\('图表类型','Chart type'\)/)
-  assert.match(viewsTs, /viewItem\('hash',L\('统计值','Measure'\)/)
-  assert.match(viewsTs, /if\(kind==='chart'\)\{/)
-})
-
-test('Motion craft wave: opaque side peek/modals, chart grow/draw animations, settings/template/sidebar transitions', async () => {
-  const { readFileSync } = await import('node:fs')
-  const motionTs = readFileSync('web/motion.ts', 'utf8')
-  const motionCss = readFileSync('public/motion.css', 'utf8')
-  const layoutsTs = readFileSync('web/layouts.ts', 'utf8')
-  const settingsTs = readFileSync('client/settings.ts', 'utf8')
-  const templatesTs = readFileSync('web/templates.ts', 'utf8')
-  const navTs = readFileSync('web/navigation.ts', 'utf8')
-
-  // 1. Side peek slides fully opaque (no double-exposure bleed); center peek separates scrim & card opacity
-  assert.match(motionTs, /overlay\.style\.opacity='1'[\s\S]*panel\.style\.transform='translateX\('\+\(100\*\(1-p\)\)\+'%\)'/)
-  assert.match(motionTs, /panel\.style\.opacity=String\(Math\.min\(1,p\*2\.8\)\)/)
-  // 2. Modals animate backdrop backgroundColor independently from solid modal box (enter & exit)
-  assert.match(motionTs, /animateUI\(dim,\[\{backgroundColor:'rgba\(0,0,0,0\)'\},\{backgroundColor:veil\}\],175/)
-  assert.match(motionTs, /if\(kind==='modal'&&!box\.classList\.contains\('lightbox'\)\)/)
-  // 3. Popovers front-load opacity and database view switch avoids dim flash (.74 floor)
-  assert.match(motionTs, /\{opacity:0,transform:start\},\{opacity:1,offset:\.36\}/)
-  assert.match(motionTs, /animateUI\(root\.querySelector\('\.db-canvas'\),\[\{opacity:\.74/)
-  // 4. Complete chart animations: column grow-col, line draw-line + pop-dot, staggered bars/values/legends
-  assert.match(layoutsTs, /class:'line-path',pathLength:'100'/)
-  assert.match(layoutsTs, /class:'line-dot',style:'--i:'/)
-  assert.match(layoutsTs, /setProperty\('--i'/)
-  assert.match(motionCss, /@keyframes grow-col\{from\{transform:scaleY\(0\)\}to\{transform:scaleY\(1\)\}\}/)
-  assert.match(motionCss, /@keyframes draw-line\{from\{stroke-dashoffset:100\}to\{stroke-dashoffset:0\}\}/)
-  assert.match(motionCss, /@keyframes pop-dot\{from\{transform:scale\(0\);opacity:0\}to\{transform:scale\(1\);opacity:1\}\}/)
-  // 5. Settings tab switch, template preview switch, and sidebar tree expand animations
-  assert.match(settingsTs, /if \(switching\) animateUI\(inner,/)
-  assert.match(templatesTs, /if\(renderedId&&renderedId!==tpl\.id\)\{[\s\S]*animateUI\(previewEl,/)
-  assert.match(navTs, /if\(arrowSvg\)animateUI\(arrowSvg,/)
-  assert.match(navTs, /data-parent-id/)
-})
-
-test('Motion craft wave 2: atomic theme swap, AI dock exit/morph geometry, collision-free toggle/group/sidebar reveals, version history & format bar', async () => {
-  const { readFileSync } = await import('node:fs')
-  const motionCss = readFileSync('public/motion.css', 'utf8')
-  const uiTs = readFileSync('web/ui.ts', 'utf8')
-  const motionTs = readFileSync('web/motion.ts', 'utf8')
-  const editorTs = readFileSync('web/editor.ts', 'utf8')
-  const databaseTs = readFileSync('web/database.ts', 'utf8')
-  const layoutsTs = readFileSync('web/layouts.ts', 'utf8')
-  const navTs = readFileSync('web/navigation.ts', 'utf8')
-  const sidebarTs = readFileSync('client/sidebar.ts', 'utf8')
-  const panelsTs = readFileSync('client/panels.ts', 'utf8')
-  const agentCss = readFileSync('client/agent.css', 'utf8')
-  const teamCss = readFileSync('client/team.css', 'utf8')
-  const membersTs = readFileSync('client/members.ts', 'utf8')
-  const historyTs = readFileSync('web/history.ts', 'utf8')
-
-  // 1. Atomic theme switch suppresses lingering button/card CSS transitions
-  assert.match(motionCss, /:root\[data-theme-switching\] \*/)
-  assert.match(uiTs, /rootEl\.setAttribute\('data-theme-switching',''\)/)
-  assert.match(uiTs, /requestAnimationFrame\(\(\)=>rootEl\.removeAttribute\('data-theme-switching'\)\)/)
-
-  // 2. AI dock close preserves chat layout via data-exiting-pane and disables re-triggered child keyframes
-  assert.match(panelsTs, /if \(paneKind\) pane\.setAttribute\?\.\('data-exiting-pane', paneKind\)/)
-  assert.match(agentCss, /\.bl-pane:is\(\[data-pane='chat'\], \[data-exiting-pane='chat'\]\):not\(\.bl-chat-page\) \.bl-hello/)
-  assert.match(agentCss, /\.bl-panel-exit \*,[\s\S]*animation: none !important;/)
-
-  // 3. AI Dock <-> Float morph bottom-anchors welcome / bottom-pinned feed
-  assert.match(panelsTs, /add\(body, 'feed', 'pane', bodyPinned \? 'bottom' : 'center'\)/)
-  assert.match(panelsTs, /now\.align === 'bottom'[\s\S]*prior\.top \+ prior\.height - dest\.height/)
-
-  // 4. Toggle & grouped table expand guard against downward-slide overlap + rotate chevrons smoothly
-  assert.match(motionTs, /if\(y<-8\)openedDown=true/)
-  assert.match(motionTs, /if\(removed\.length===1\)/)
-  assert.match(editorTs, /const marker=.*\.toggle-marker',host\)[\s\S]*const svg=marker\?\.querySelector\('svg'\)[\s\S]*animateUI\(svg/)
-  assert.match(databaseTs, /if\(dy<-8\)openedDown=true/)
-  assert.match(databaseTs, /entry\.item\.kind!=='add'/)
-  assert.match(databaseTs, /data-group-key/)
-  assert.match(layoutsTs, /data-group-key/)
-  assert.doesNotMatch(motionCss, /rotate\(-2deg\)/)
-
-  // 5. Sidebar section/space collapse FLIPs sections & utility block and rotates chevrons
-  assert.match(navTs, /export function markSectionToggle/)
-  assert.match(navTs, /reorder\(oldSections,root,'\[data-section\]','section',215\)/)
-  assert.match(sidebarTs, /markSectionToggle\('section', key, !!closed\)/)
-  assert.match(sidebarTs, /markSectionToggle\('space', space\.id, !!closed\)/)
-  assert.match(sidebarTs, /'data-section': '__utility'/)
-
-  // 6. Version history keeps prior content dimmed during async revision switch + glides new content in
-  assert.match(membersTs, /preview\.style\.opacity = '0\.6'/)
-  assert.match(membersTs, /if \(switching\) animateUI\(preview,/)
-  assert.match(historyTs, /preview\.style\.opacity='0\.6'/)
-  assert.match(historyTs, /if\(switching\)animateUI\(preview,/)
-
-  // 7. Floating format bar front-loads opacity (bl-pop-in) and reveal() avoids washed-out dim start
-  assert.match(teamCss, /@keyframes bl-pop-in/)
-  assert.match(teamCss, /animation: bl-pop-in 0\.165s/)
-  assert.match(motionTs, /opacity:\.55,translate:x\+'px '\+y\+'px'\},\{opacity:1,offset:\.45\}/)
-})
-
-test('Button motion craft 10-round suite: tactile physics, asymmetric star, emerald copy check, chevrons, AI FAB/submit, macOS switch, reduced-motion still', async () => {
-  const { readFileSync } = await import('node:fs')
-  const motionCss = readFileSync('public/motion.css', 'utf8')
-  const motionTs = readFileSync('web/motion.ts', 'utf8')
-  const navTs = readFileSync('web/navigation.ts', 'utf8')
-  const layoutsTs = readFileSync('web/layouts.ts', 'utf8')
-  const appTs = readFileSync('web/app.ts', 'utf8')
-  const historyTs = readFileSync('web/history.ts', 'utf8')
-  const sidebarCss = readFileSync('client/sidebar.css', 'utf8')
-  const teamCss = readFileSync('client/team.css', 'utf8')
-  const agentCss = readFileSync('client/agent.css', 'utf8')
-  const teamTs = readFileSync('client/team.ts', 'utf8')
-  const widgetsTs = readFileSync('client/widgets.ts', 'utf8')
-  const membersTs = readFileSync('client/members.ts', 'utf8')
-
-  // R1: universal dropdown chevron (excluding disclosure toggles), primary/danger glow, asymmetric star, flashCopied
-  assert.match(motionCss, /:not\(\.section-text,\.group-label,\.toggle-marker\)\[aria-expanded=true\]>\.i-down/)
-  assert.match(motionCss, /\.btn\.primary:not\(:disabled\):hover\{box-shadow:/)
-  assert.match(motionTs, /export function flashCopied/)
-  assert.match(navTs, /const adding=!fav\(p\)/)
-  assert.match(teamTs, /flashCopied\(t\)/)
-
-  // R2: sidebar tab directional glide + staggered section hover buttons + .bl-ai-new hover
-  assert.match(navTs, /prevTab!==list\.dataset\.tab/)
-  assert.match(sidebarCss, /\.bl-ai-new:hover > \.ic/)
-  assert.match(motionCss, /@keyframes side-act-in/)
-
-  // R3: editor page-emoji lift
-  assert.match(motionCss, /\.page-emoji:not\(:disabled\):hover/)
-
-  // R4: format bar active blue pill, skill edit pen slide, AI edit sparkle hover, submenu chevron nudge, slash icon lift
-  assert.match(teamCss, /\.bl-format-row \.icon-btn\.blue/)
-  assert.match(teamCss, /\.bl-format \.bl-ai-edit:hover \.bl-mini-ai/)
-  assert.match(motionCss, /\.submenu-trigger:hover>\.i-right/)
-  assert.match(motionCss, /\.slash-item:hover \.block-type-icon/)
-
-  // R5: cohesive .new-split press & glow + right-anchored .db-search unfurl
-  assert.match(motionCss, /\.new-split:has\(button:not\(:disabled\):active\)/)
-  assert.match(motionTs, /sb\.style\.transformOrigin='right center'/)
-
-  // R6: .open-row slide-in, .card-actions slide-in, .record-card micro-lift, reliable chart pop(target)
-  assert.match(motionCss, /@keyframes open-row-in/)
-  assert.match(layoutsTs, /pop\(target,\[label\(L\('图表类型'/)
-
-  // R7: directional peek stepping with disabled bounds + collision-free inline database collapse
-  assert.match(appTs, /prevBtn\.disabled=!neighbor\(-1\)/)
-  assert.match(appTs, /nextBtn\.disabled=!neighbor\(1\)/)
-  assert.match(appTs, /if\(idx<0\)return\s+for\(let i=idx\+n;i>=0&&i<order\.length;i\+=n\)/)
-  assert.match(appTs, /next\?\.db===p\.db&&isAccessible\(next\)/)
-  assert.match(motionTs, /dir<0\?-10:10/)
-  assert.match(motionTs, /if\(!expand\)\{[\s\S]*peers\.slice\(0,18\)/)
-
-  // R8: AI FAB float/tilt/glow, welcome mark bounce, composer submit pop/launch & stop pop-in
-  assert.match(teamCss, /\.bl-floating-ai:hover \{[\s\S]*translate: 0 -2px/)
-  assert.match(agentCss, /\.bl-askbox \.bl-compose-actions \.bl-submit:not\(:disabled\):hover > \.ic/)
-
-  // R9: macOS switch knob elongation, modal close rotate, template icon bounce, clip()/share/history flashCopied
-  assert.match(motionCss, /\[role=switch\]:not\(:disabled\):active \.knob\{width:15px\}/)
-  assert.match(motionCss, /:is\(\.modal-head,\.bl-set-head\) \.icon-btn:has\(>\.i-x\)/)
-  assert.match(widgetsTs, /flashCopied\(b\)/)
-  assert.match(membersTs, /flashCopied\(b\)/)
-  assert.match(historyTs, /flashCopied\(t\)/)
-
-  // R10: clean standalone settings switch, light-mode emerald contrast, moving() respects data-still
-  assert.match(motionCss, /\.bl-set-row-control>\[role=switch\]\{background:transparent!important/)
-  assert.match(motionCss, /\[data-theme='light'\] \.copied-ok/)
-  assert.match(motionTs, /document\.documentElement\?\.hasAttribute\?\.\('data-still'\)/)
 })

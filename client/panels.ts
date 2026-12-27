@@ -293,7 +293,7 @@ export function changePane(pane: HTMLElement, change: () => void) {
       starts.set(key, start)
       const frames = surfaceFrames(start, part.rect, outerA, outerB)
       // Counter-transform child controls; no text is stretched by a parent.
-      if (frames.length > 2 || frames[0].transform !== frames.at(-1).transform) run(part.el, frames)
+      if (frames.length > 2 || frames[0].transform !== frames[frames.length - 1].transform) run(part.el, frames)
       if (!initial) {
         if (toolbar)
           run(part.el, [
@@ -458,7 +458,7 @@ export function paneLimits(room: number, split = false, overlay = false) {
   return { min, max: Math.max(min, Math.floor(room - left)) }
 }
 
-export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>, save: () => void) {
+export function installPaneResize(pane: HTMLElement, prefs: Record<string, unknown>, save: () => void) {
   const workspace = document.getElementById('workspace')!
   const sidebar = document.getElementById('sidebar')!
   const main = document.getElementById('main')!
@@ -541,7 +541,7 @@ export function installPaneResize(pane: HTMLElement, prefs: Record<string, any>,
       }
       const limits = axis.bounds()
       const wanted = drag?.axis === axis ? drag.next : prefs[axis.key()]
-      if (Number.isFinite(wanted)) {
+      if (typeof wanted === 'number' && Number.isFinite(wanted)) {
         const next = clampSize(wanted, limits) + 'px'
         if (pane.style.getPropertyValue(property) !== next) pane.style.setProperty(property, next)
       } else pane.style.removeProperty(property)

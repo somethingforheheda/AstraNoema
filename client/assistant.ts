@@ -1,11 +1,12 @@
 import { S, title, change, editing } from '../public/state.js'
 import { availableDatabase, availableSource } from './ai-sources'
-import { h, icon, div, span, grow, btn, item, input, toast, fail, closeModal, stop, isComposingInput } from '../public/ui.js'
-import { parseCell, setCell, empty, display, column, readOnly, same, clone } from '../public/model.js'
+import { type Option, h, icon, div, span, grow, btn, item, input, toast, fail, closeModal, stop, isComposingInput } from '../public/ui.js'
+import { parseCell, setCell, empty, display, column, readOnly, same, clone, type ModelColumn, type ModelDatabase } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { functionNames, compileFormula } from '../public/formula.js'
-import { type Data, type Page, checkAiWrite } from './net'
-import { cfg, primeSettings, settings, stream, active, needModel } from './ai-config'
+import { type Page, checkAiWrite } from './net'
+import { writingAnswer } from './writing-answer'
+import { aiFailure, cfg, primeSettings, settings, stream, active, needModel } from './ai-config'
 import {
   action,
   button,
@@ -45,22 +46,30 @@ function build(p?: Page) {
   })
 }
 // Both the source database and the page hosting a linked view must allow AI.
-function databaseAllowed(ctx: Data) {
+function databaseAllowed(ctx: FillContext) {
   return !!ctx.db && S.doc.dbs[ctx.db.id] === ctx.db && availableDatabase(ctx.db.id) && availableSource(ctx.p)
 }
-function canDesignView(ctx: Data) {
+function canDesignView(ctx: FillContext) {
   return databaseAllowed(ctx) && !ctx.configLocked && !ctx.locked && !ctx.db.locked &&
     !S.team.info.schemaLocked[ctx.db.id] && (S.team.info.dbRoles[ctx.db.id] ?? 5) >= 4
 }
-function fill(ctx: Data, c: Data) {
+type FillContext = {
+  db: ModelDatabase & { locked?: boolean }
+  p: Page
+  b?: { id: string }
+  rows?: Page[]
+  locked?: boolean
+  configLocked?: boolean
+}
+function fill(ctx: FillContext, c: ModelColumn) {
   if (!canFill(ctx, c)) return toast('数据库或权限已变化，请重新选择')
   const db = ctx.db,
     source = ctx.rows || db.order.map((id: string) => S.doc.pages[id])
   const pool: Page[] = source.filter(
     (p: Page) => availableSource(p) && p.db === db.id && S.team.canEdit(p),
   )
-  const stored = (p: Page) => (c.type === 'title' ? p.title : p.props[c.id])
-  const selected = S.rows.get(ctx.b?.id)
+  const stored = (p: Page): unknown => (c.type === 'title' ? p.title : p.props[c.id])
+  const selected = ctx.b && S.rows.get(ctx.b.id)
   const ids = new Set<string>(
     selected?.size
       ? [...selected]
@@ -75,8 +84,8 @@ function fill(ctx: Data, c: Data) {
       ['title', '标题', { icon: 'type' }],
       ['text', '标题与正文', { icon: 'page' }],
       ...db.columns
-        .filter((col: Data) => col.type !== 'file' && col.id !== c.id && col.type !== 'title')
-        .map((col: Data) => ['col:' + col.id, col.name]),
+        .filter((col) => col.type !== 'file' && col.id !== c.id && col.type !== 'title')
+        .map<Option>((col) => ['col:' + col.id, col.name]),
     ],
     'title',
     () => {
@@ -98,7 +107,7 @@ function fill(ctx: Data, c: Data) {
     提取: '提取对应的值。',
     自定义: '',
   }
-  const defaults: Data = {
+  const defaults: Record<string, string> = {
     title: '标题',
     text: '摘要',
     number: '提取数字',
@@ -133,8 +142,10 @@ function fill(ctx: Data, c: Data) {
   let limit = 50
   const list = div('bl-sources')
   const status = sub()
-  const results = new Map<string, { old: any; value: any; source: string; label: string }>()
+  type Suggestion = { old: unknown; value: ReturnType<typeof parseCell>; source: string; label: string }
+  const results = new Map<string, Suggestion>()
   let running = false,
+    closed = false,
     ctrl: AbortController | undefined
   function material(p: Page): string {
     if (field.value === 'title') return title(p)
@@ -182,12 +193,12 @@ function fill(ctx: Data, c: Data) {
       ' 行 · ' +
       (running ? '生成中 ' + results.size + ' / ' + n : '预计 ' + n + ' 次请求 · 可写入 ' + ready + ' 条')
     submit.disabled = running || !ready
-    for (const input of [field, preset, prompt, overwrite.querySelector('input')]) input.disabled = running
+    for (const input of [field, preset, prompt, overwrite.querySelector('input')!]) input.disabled = running
     end.hidden = !running
     all.disabled = clear.disabled = running
   }
   function eligible() {
-    return pool.filter((p) => ids.has(p.id) && (overwrite.querySelector('input').checked || empty(stored(p))))
+    return pool.filter((p) => ids.has(p.id) && (overwrite.querySelector('input')?.checked || empty(stored(p))))
   }
   const run = action('生成预览', async () => {
     if (running) return
@@ -201,11 +212,13 @@ function fill(ctx: Data, c: Data) {
     results.clear()
     draw()
     try {
-      const choices = c.options?.map((x: Data) => x.name) || []
+      const choices = c.options?.map(x => x.name) || []
       for (const p of rows) {
         if (!canFill(ctx, c) || !availableSource(p) || !S.team.canEdit(p))
           throw Error('记录或权限已变化，请重新选择')
         const source = material(p)
+        // A peer may change this cell while the response is in flight.
+        const old = clone(stored(p))
         const result = await stream(
           {
             ...profile,
@@ -223,36 +236,50 @@ function fill(ctx: Data, c: Data) {
           ctrl.signal,
           () => {},
         )
-        const raw =
-          c.type === 'title' ? result.answer.trim().replace(/\s*[\r\n]+\s*/g, ' ') : result.answer.trim()
+        const text = writingAnswer(result.answer).trim()
+        const raw = c.type === 'title' ? text.replace(/\s*[\r\n]+\s*/g, ' ') : text
         const value = parseCell(S.doc, c, raw, { add: false })
         if (
           empty(value) ||
           (c.type === 'check' && !/^(true|false|1|0|y|n|yes|no|是|否|完成|已完成|未完成|已勾选|未勾选|checked|unchecked|✓|✔|☑|☐)$/i.test(raw)) ||
-          (['select', 'multi', 'status'].includes(c.type) && [value].flat().some((x) => !choices.includes(x)))
+          (['select', 'multi', 'status'].includes(c.type) && [value].flat().some(x => typeof x !== 'string' || !choices.includes(x)))
         )
           throw Error('模型返回了无法用于「' + c.name + '」的值，请调整填写规则')
-        results.set(p.id, { old: clone(stored(p)), value, source, label: raw })
+        results.set(p.id, { old, value, source, label: raw })
         draw()
       }
-    } catch (e: any) {
-      if (e.name === 'AbortError') toast('已停止，可以核对已生成的部分')
+    } catch (e) {
+      if (aiFailure(e).aborted) toast('已停止，可以核对已生成的部分')
       else throw e
     } finally {
       running = false
       draw()
     }
   })
+  function readyRows() {
+    return eligible().flatMap(({ id }) => {
+      const result = results.get(id)
+      return result ? [{ id, result }] : []
+    })
+  }
   const submit = button('写入选中项', async () => {
-    await clean()
-    const rows = eligible().filter((p) => results.has(p.id))
+    const rows = readyRows()
     if (!rows.length) throw Error('请先生成选中行的预览')
-    await checkAiWrite(db.page, ...rows.map((p) => p.id))
+    const current = () => {
+      if (closed) return false
+      const now = readyRows()
+      if (running || now.length !== rows.length || rows.some(({ id, result }, i) => id !== now[i].id || result !== now[i].result))
+        throw Error('选中项或预览已变化，请重新确认')
+      return true
+    }
+    await clean()
+    if (!current()) return
+    await checkAiWrite(db.page, ...rows.map(({ id }) => id))
+    if (!current()) return
     const live = S.doc.dbs[db.id]
     if (!canFill(ctx, c) || !same(column(live, c.id), c)) throw Error('字段或权限已更新，请重新生成')
-    for (const p of rows) {
-      const result = results.get(p.id)!,
-        target = S.doc.pages[p.id]
+    for (const { id, result } of rows) {
+      const target = S.doc.pages[id]
       if (
         !target ||
         !S.team.canEdit(target) ||
@@ -269,7 +296,7 @@ function fill(ctx: Data, c: Data) {
     change(
       'AI 自动填充',
       () =>
-        rows.forEach((p) => setCell(S.doc, S.doc.pages[p.id], column(live, c.id), results.get(p.id)!.value)),
+        rows.forEach(({ id, result }) => setCell(S.doc, S.doc.pages[id], column(live, c.id), result.value)),
       true,
       S.doc.pages[rows[0].id],
     )
@@ -302,11 +329,18 @@ function fill(ctx: Data, c: Data) {
     [end, grow(), run, submit],
     560,
     false,
-    () => ctrl?.abort(),
+    () => {
+      closed = true
+      ctrl?.abort()
+    },
   )
 }
-function canFill(ctx: Data, c: Data) {
+function isColumn(c: Partial<ModelColumn>): c is ModelColumn {
+  return typeof c.id === 'string' && typeof c.name === 'string' && typeof c.type === 'string'
+}
+function canFill(ctx: FillContext, c: Partial<ModelColumn>): c is ModelColumn {
   return (
+    isColumn(c) &&
     databaseAllowed(ctx) &&
     !ctx.locked && !ctx.db.locked && (S.team.info.dbRoles[ctx.db.id] ?? 5) >= 3 &&
     !S.team.columnLocked(ctx, c) &&
@@ -314,33 +348,34 @@ function canFill(ctx: Data, c: Data) {
     !['file', 'relation', 'person'].includes(c.type)
   )
 }
-function columnItems(ctx: Data, c: Data) {
+function columnItems(ctx: FillContext, c: Partial<ModelColumn>) {
   if (!canFill(ctx, c)) return []
   return item('sparkles', 'AI 自动填充', () => fill(ctx, c), icon('right', 14))
 }
-function databaseTools(ctx: Data) {
+function databaseTools(ctx: FillContext) {
   const { db } = ctx
   if (!databaseAllowed(ctx) || ctx.locked) return {}
-  const columns = db.columns.filter((c: Data) => canFill(ctx, c))
+  const columns = db.columns.filter(c => canFill(ctx, c))
   const canAutomate = !ctx.configLocked && S.team.info.canCreate && S.team.info.dbRoles[db.id] === 5
   function automation() {
     const existing = cfg.agents.filter(
-      (a: Data) => a.owner && a.trigger !== 'manual' && a.dbs?.includes(db.id),
+      a => a.owner && 'trigger' in a && typeof a.trigger === 'string' && a.trigger !== 'manual' &&
+        Array.isArray(a.dbs) && a.dbs.includes(db.id),
     )
     return [
       item('plus', '新建自动化', () => agentEditor({ trigger: 'record', dbs: [db.id] })),
       item('routine', '安排定时任务', () => agentEditor({ trigger: 'schedule', dbs: [db.id] })),
-      existing.map((a: Data) => item('bolt', a.name, () => agentEditor(a), a.enabled ? '已启用' : '已暂停')),
+      existing.map(a => item('bolt', a.name, () => agentEditor(a), 'enabled' in a && a.enabled ? '已启用' : '已暂停')),
       item('settings', '管理代理与任务', () => settings('代理与任务')),
     ]
   }
   return {
     columns,
-    fill: columns.length ? (c: Data) => canFill(ctx, c) && fill(ctx, c) : undefined,
+    fill: columns.length ? (c: Partial<ModelColumn>) => canFill(ctx, c) && fill(ctx, c) : undefined,
     automation: canAutomate ? automation : undefined,
   }
 }
-function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Function) {
+function formula(ctx: FillContext, c: Pick<ModelColumn, 'id'>, control: HTMLTextAreaElement, draw: () => void) {
   if (!canDesignView(ctx)) return null
   const q = input('', '描述要计算的结果，例如「数量乘以单价」')
   const result = div('bl-text'),
@@ -370,8 +405,8 @@ function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Functio
     const context =
       '可用属性 ' +
       ctx.db.columns
-        .filter((x: Data) => x.id !== c.id)
-        .map((x: Data) => x.name)
+        .filter(x => x.id !== c.id)
+        .map(x => x.name)
         .join('、') +
       '\n可用函数 ' +
       functionNames.join('、') +
@@ -400,18 +435,18 @@ function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Functio
         (t) => (result.textContent = t),
       )
       if (!explain && control.value === before) {
-        const raw = answer.answer.trim().replace(/^```\w*\s*|\s*```$/g, '').replace(/^`([^`\n]+)`$/, '$1').trim()
+        const raw = writingAnswer(answer.answer).trim().replace(/^```\w*\s*|\s*```$/g, '').replace(/^`([^`\n]+)`$/, '$1').trim()
         result.textContent = raw
         try {
           compileFormula(raw)
           apply.hidden = false
-        } catch (err: any) {
+        } catch (err) {
           apply.hidden = true
-          result.textContent = raw + '\n\n⚠️ 公式语法校验未通过：' + (err?.message || String(err))
+          result.textContent = raw + '\n\n⚠️ 公式语法校验未通过：' + aiFailure(err).message
         }
       }
-    } catch (err: any) {
-      if (err.name !== 'AbortError') throw err
+    } catch (err) {
+      if (!aiFailure(err).aborted) throw err
       result.textContent = '已停止'
     } finally {
       ctrl = undefined
@@ -427,7 +462,7 @@ function formula(ctx: Data, c: Data, control: HTMLTextAreaElement, draw: Functio
   )
   return details
 }
-function databaseItems(ctx: Data) {
+function databaseItems(ctx: FillContext) {
   if (!databaseAllowed(ctx)) return []
   const ask = (design = false) => {
     if (!databaseAllowed(ctx) || (design && !canDesignView(ctx))) return toast('数据库或权限已变化，请重新选择')
@@ -540,7 +575,7 @@ function reset(keepChat = false) {
   }
   document.querySelector('#format')?.replaceChildren()
 }
-export const assistant: Data = {
+export const assistant = {
   ...{
     onText,
     onKey,

@@ -81,6 +81,7 @@ export async function readZip(file: Blob,signal?: AbortSignal|null): Promise<Arc
   stopIfCancelled(signal)
   let cursor=0
   for(let index=0;index<n;index++){
+    stopIfCancelled(signal)
     ensure(cursor+46<=len&&dir.getUint32(cursor,true)===0x02014b50)
     const u16=(i: number)=>dir.getUint16(cursor+i,true),u32=(i: number)=>dir.getUint32(cursor+i,true)
     const flags=u16(8),method=u16(10),crc=u32(16),packed=u32(20),size=u32(24)
@@ -90,13 +91,17 @@ export async function readZip(file: Blob,signal?: AbortSignal|null): Promise<Arc
     ensure(!(flags&1),'请先自行解压加密文件，再选择导入文件夹')
     const name=decodeUtf8(new Uint8Array(dir.buffer,dir.byteOffset+cursor+46,nameLen))
     cursor+=step
-    if(name.endsWith('/')||name.endsWith('\\')){filePath(name.replaceAll('\\','/').replace(/\/+$/,''));continue}
+    if(name.endsWith('/')||name.endsWith('\\')){ensure(size===0);filePath(name.replaceAll('\\','/').replace(/\/+$/,''));continue}
     const path=filePath(name)
     if(!visible(path))continue
     if(method===0)ensure(size===packed)
     if(method===8&&size>0)ensure(packed>0)
+    // A checked Store entry is an immutable slice of the original archive.
+    // Reuse it when staging a large import without retaining expanded data.
+    let verifiedSlice: Blob | undefined
     async function read(readSignal?: AbortSignal): Promise<Blob>{
       stopIfCancelled(readSignal)
+      if(verifiedSlice)return verifiedSlice
       const header=await readView(file,local,30)
       stopIfCancelled(readSignal)
       const localFlags=header.getUint16(6,true),localNameLen=header.getUint16(26,true)
@@ -137,7 +142,8 @@ export async function readZip(file: Blob,signal?: AbortSignal|null): Promise<Arc
       }
       stopIfCancelled(readSignal)
       ensure(total===size&&((checksum^0xffffffff)>>>0)===crc,'文件校验失败 '+path)
-      return method===0?bytes:data
+      if(method===0)verifiedSlice=bytes
+      return verifiedSlice??data
     }
     files.push({path,size,read})
   }

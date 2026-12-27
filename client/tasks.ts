@@ -1,7 +1,9 @@
+import { isRecord } from './values'
 import { formatLocalDateTimeInput, parseLocalDateTime, validScheduleTime, readableSource } from './page-context'
 import { S, title, change } from '../public/state.js'
 import { block, uid } from '../public/model.js'
 import {
+  type Option,
   h,
   div,
   span,
@@ -17,7 +19,7 @@ import {
   prettyTime,
 } from '../public/ui.js'
 import { parseMarkdown } from '../public/rich.js'
-import { ai, base, headers, receive, type Data, type Page, type Block, type Person, checkAiWrite } from './net'
+import { ai, readTextResult, type Data, type Page, type Block, type Person, checkAiWrite } from './net'
 import {
   row,
   stack,
@@ -35,11 +37,185 @@ import {
   type TabRefresh,
 } from './widgets'
 import { sourceChooser, chatPage } from './chat'
+import type { Persona } from './chat-input'
 import { appearance, face, profiles } from './agent-ui'
 import { openAgentPortraitEditor } from './portrait-editor'
-import { cfg, settings, picker, active, stream, skills, effortPicker } from './ai-config'
+import { cfg, settings, picker, active, stream, skills, effortPicker, type ModelOverride } from './ai-config'
 
-function scheduleRate(entry: Data) {
+export type ScheduleEntry = {
+  enabled?: boolean
+  needsReview?: boolean
+  next?: number
+  interval?: number
+  weekdays?: boolean
+  timeZone?: string
+  scheduleAnchor?: number
+}
+
+export type AgentRecord = Persona & ScheduleEntry & {
+  subject?: string
+  instruction?: string
+  trigger?: string
+  version?: string
+  dailyLimit?: number
+  members?: string[]
+  editors?: string[]
+  events?: string[]
+  pausedReason?: string
+  lastScheduled?: number
+  provider_ver?: number
+  needsInterval?: boolean
+  partialSource?: boolean
+}
+
+export type AgentDraft = Partial<Omit<AgentRecord, 'provider' | 'model'>> & {
+  provider?: string | null
+  model?: string | null
+}
+
+export type AgentJob = {
+  id: string
+  agent: string
+  name: string
+  created: number
+  status: string
+  info: string
+  done?: number | null
+}
+
+export type AgentRun = {
+  name: string
+  actor: string
+  status: string
+  created: number
+  chat?: string | null
+}
+
+export type AgentListResponse = {
+  agents: AgentRecord[]
+  jobs: AgentJob[]
+  runs?: AgentRun[]
+  id?: string
+}
+
+function optString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+function optNumber(value: unknown): number | undefined {
+  return typeof value === 'number' ? value : undefined
+}
+function optBool(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
+}
+function optStringArray(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
+}
+function isValidScheduleTime(ms: unknown): ms is number {
+  return typeof ms === 'number' && validScheduleTime(ms)
+}
+function errorStatus(error: unknown): number | undefined {
+  return isRecord(error) && typeof error.status === 'number' ? error.status : undefined
+}
+function dbTitle(id: string): string {
+  const db = S.doc?.dbs?.[id]
+  return db && typeof db.title === 'string' && db.title ? db.title : '已移除'
+}
+function normalizeAgentDraft(raw: AgentDraft | Data): AgentDraft {
+  return {
+    id: optString(raw.id),
+    name: optString(raw.name),
+    owner: optBool(raw.owner),
+    avatar: optString(raw.avatar),
+    description: optString(raw.description),
+    routine: optBool(raw.routine),
+    fixed: optBool(raw.fixed),
+    pages: optStringArray(raw.pages),
+    dbs: optStringArray(raw.dbs),
+    allowEdits: optBool(raw.allowEdits),
+    provider: optString(raw.provider),
+    model: optString(raw.model),
+    reasoningEffort: optString(raw.reasoningEffort),
+    enabled: optBool(raw.enabled),
+    needsReview: optBool(raw.needsReview),
+    next: optNumber(raw.next),
+    interval: optNumber(raw.interval),
+    weekdays: optBool(raw.weekdays),
+    timeZone: optString(raw.timeZone),
+    scheduleAnchor: optNumber(raw.scheduleAnchor),
+    subject: optString(raw.subject),
+    instruction: optString(raw.instruction),
+    trigger: optString(raw.trigger),
+    version: optString(raw.version),
+    dailyLimit: optNumber(raw.dailyLimit),
+    members: optStringArray(raw.members),
+    editors: optStringArray(raw.editors),
+    events: optStringArray(raw.events),
+    pausedReason: optString(raw.pausedReason),
+    lastScheduled: optNumber(raw.lastScheduled),
+    provider_ver: optNumber(raw.provider_ver),
+    needsInterval: optBool(raw.needsInterval),
+    partialSource: optBool(raw.partialSource),
+  }
+}
+function normalizeAgentRecord(raw: unknown): AgentRecord | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string') return null
+  const draft = normalizeAgentDraft(raw)
+  return {
+    ...draft,
+    id: raw.id,
+    name: raw.name,
+    provider: typeof draft.provider === 'string' ? draft.provider : undefined,
+    model: typeof draft.model === 'string' ? draft.model : undefined,
+  }
+}
+function normalizeAgentJob(raw: unknown): AgentJob | null {
+  if (
+    !isRecord(raw) ||
+    typeof raw.agent !== 'string' ||
+    typeof raw.name !== 'string' ||
+    typeof raw.created !== 'number' ||
+    typeof raw.status !== 'string'
+  )
+    return null
+  return {
+    id: optString(raw.id) ?? '',
+    agent: raw.agent,
+    name: raw.name,
+    created: raw.created,
+    status: raw.status,
+    info: optString(raw.info) ?? '',
+    done: typeof raw.done === 'number' ? raw.done : null,
+  }
+}
+function normalizeAgentRun(raw: unknown): AgentRun | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string' || typeof raw.created !== 'number') return null
+  return {
+    name: raw.name,
+    actor: optString(raw.actor) ?? '',
+    status: optString(raw.status) ?? '',
+    created: raw.created,
+    chat: optString(raw.chat) ?? null,
+  }
+}
+function readAgentList(input: AgentListResponse | Data): AgentListResponse {
+  const agentsList = Array.isArray(input.agents)
+    ? input.agents.map(normalizeAgentRecord).filter((entry): entry is AgentRecord => entry !== null)
+    : []
+  const jobsList = Array.isArray(input.jobs)
+    ? input.jobs.map(normalizeAgentJob).filter((job): job is AgentJob => job !== null)
+    : []
+  const runsList = Array.isArray(input.runs)
+    ? input.runs.map(normalizeAgentRun).filter((run): run is AgentRun => run !== null)
+    : []
+  return {
+    agents: agentsList,
+    jobs: jobsList,
+    runs: runsList,
+    id: optString(input.id),
+  }
+}
+
+function scheduleRate(entry: ScheduleEntry) {
   if (entry.weekdays) return '工作日'
   const minutes = entry.interval ?? 1440
   if (minutes === 60) return '每小时'
@@ -130,16 +306,17 @@ function skipWeekendInZone(ms: number, timeZone: string) {
   }
   return curMs + ms % 60000
 }
-const validInterval = (minutes: number) => Number.isInteger(minutes) && minutes >= 60 && minutes <= 525600
-function nextAlignedSchedule(entry: Data, nowMs: number, timeZone: string) {
+const validInterval = (minutes: unknown): minutes is number =>
+  typeof minutes === 'number' && Number.isInteger(minutes) && minutes >= 60 && minutes <= 525600
+function nextAlignedSchedule(entry: ScheduleEntry, nowMs: number, timeZone: string) {
   const minutes = entry.weekdays ? 1440 : entry.interval
-  if (!validScheduleTime(entry.next) || !validInterval(minutes)) return NaN
+  if (!isValidScheduleTime(entry.next) || !validInterval(minutes)) return NaN
   if (!timeZone || (minutes !== 1440 && minutes !== 10080)) {
     const step = minutes * 60000
     return entry.next + Math.max(0, Math.floor((nowMs - entry.next) / step) + 1) * step
   }
   const anchor = entry.scheduleAnchor ?? entry.next
-  if (!validScheduleTime(anchor)) return NaN
+  if (!isValidScheduleTime(anchor)) return NaN
   const first = zonedParts(anchor, timeZone)
   const today = zonedParts(nowMs, timeZone)
   const daysStep = minutes / 1440
@@ -169,26 +346,26 @@ function nextAlignedSchedule(entry: Data, nowMs: number, timeZone: string) {
   }
   return NaN
 }
-export function scheduleState(entry: Data) {
+export function scheduleState(entry: ScheduleEntry) {
   if (!entry.enabled) return entry.needsReview ? '待核对 · 旧积压已暂停（未自动运行）' : '已暂停'
-  if (!validScheduleTime(entry.next)) return '执行时间无效，请重新设置'
+  if (!isValidScheduleTime(entry.next)) return '执行时间无效，请重新设置'
   const when = formatScheduleTime(entry.next, entry.timeZone)
   const prefix = entry.next > 0 && entry.next <= Date.now() ? '已到期（待执行） · ' : '下次运行 · '
   return prefix + when + (entry.timeZone ? ' · ' + entry.timeZone : '')
 }
+const JOB_STATUS_LABELS: Readonly<Record<string, string>> = {
+  running: '执行中',
+  queued: '排队中',
+  paused: '待核对',
+  failed: '未完成',
+  done: '已完成',
+}
 export function jobStatusLabel(status: string) {
-  return (
-    ({
-      running: '执行中',
-      queued: '排队中',
-      paused: '待核对',
-      failed: '未完成',
-      done: '已完成',
-    } as Data)[status] || '未完成'
-  )
+  return Object.hasOwn(JOB_STATUS_LABELS, status) ? JOB_STATUS_LABELS[status] : '未完成'
 }
 
-export function agents(result: Data, refresh: TabRefresh) {
+export function agents(result: AgentListResponse | Data, refresh: TabRefresh) {
+  const data = readAgentList(result)
   const team = S.team
   const pending = new Map<string, string>()
   const changeAgent = (action: 'agent-pause' | 'agent-run', id: string) => async (button: HTMLElement) => {
@@ -197,10 +374,10 @@ export function agents(result: Data, refresh: TabRefresh) {
     if (!current() || pending.get(id) === action || pending.get(id) === 'agent-pause') return
     pending.set(id, action)
     try {
-      const updated = await ai(action, { id })
+      const updated = await ai<AgentListResponse>(action, { id })
       if (!current() || pending.get(id) !== action) return
       Object.assign(result, updated)
-      cfg.agents = result.agents
+      cfg.agents = readAgentList(updated).agents
       if (action === 'agent-run') toast('已排队，稍后查看运行记录')
       await refresh()
     } catch (error) {
@@ -213,10 +390,10 @@ export function agents(result: Data, refresh: TabRefresh) {
     routines = stack()
   // A late read can build a panel that the settings dialog has already discarded.
   requestAnimationFrame(() => {
-    if (team === S.team && !team.ended && list.isConnected) cfg.agents = result.agents
+    if (team === S.team && !team.ended && list.isConnected) cfg.agents = data.agents
   })
-  const ownedById = new Map<string, Data>()
-  for (const entry of result.agents) {
+  const ownedById = new Map<string, AgentRecord>()
+  for (const entry of data.agents) {
     if (entry.owner) ownedById.set(entry.id, entry)
     if (entry.routine) {
       const rate = scheduleRate(entry)
@@ -239,7 +416,7 @@ export function agents(result: Data, refresh: TabRefresh) {
           entry.description ? sub(entry.description) : null,
           sub(
             entry.fixed
-              ? '限定来源 · ' + entry.pages.length + ' 页和 ' + entry.dbs.length + ' 个数据库'
+              ? '限定来源 · ' + (entry.pages?.length ?? 0) + ' 页和 ' + (entry.dbs?.length ?? 0) + ' 个数据库'
               : '按对话选取来源',
             entry.allowEdits === false ? ' · 只读' : ' · 修改前确认',
           ),
@@ -271,7 +448,7 @@ export function agents(result: Data, refresh: TabRefresh) {
   if (!list.children.length)
     list.append(div('bl-tip', '为常用任务保存指令与来源。可以让代理在指定时间或记录变化时生成私有草稿。'))
   const log = stack()
-  const outcomes: Data = {
+  const outcomes: Readonly<Record<string, string>> = {
     running: '执行中',
     done: '已完成',
     pending: '待确认',
@@ -284,17 +461,18 @@ export function agents(result: Data, refresh: TabRefresh) {
     expired: '已过期',
     undone: '已撤销',
   }
-  for (const run of result.runs || []) {
+  for (const run of data.runs || []) {
+    const chatId = run.chat
     log.append(
       row(
         flex(run.name, sub(run.actor, ' · ', prettyTime(run.created, true))),
-        badge(outcomes[run.status] || '未完成'),
-        run.chat ? quiet('查看对话', () => chatPage(run.chat)) : null,
+        badge(Object.hasOwn(outcomes, run.status) ? outcomes[run.status] : '未完成'),
+        chatId ? quiet('查看对话', () => chatPage(chatId)) : null,
       ),
     )
   }
-  if (log.children.length && result.jobs.length) log.append(line(), sub('自动任务'))
-  for (const job of result.jobs) {
+  if (log.children.length && data.jobs.length) log.append(line(), sub('自动任务'))
+  for (const job of data.jobs) {
     const status = jobStatusLabel(job.status)
     const detail = (job.status === 'failed' || job.status === 'paused') && job.info ? ' · ' + job.info : ''
     const reviewTarget = job.status === 'paused' ? ownedById.get(job.agent) : undefined
@@ -311,8 +489,8 @@ export function agents(result: Data, refresh: TabRefresh) {
     )
   }
   const hasBacklogNotice =
-    result.agents.some((entry: Data) => entry.owner && entry.needsReview) ||
-    result.jobs.some((job: Data) => job.status === 'paused')
+    data.agents.some((entry) => entry.owner && entry.needsReview) ||
+    data.jobs.some((job) => job.status === 'paused')
   return {
     content: [
       ...(hasBacklogNotice
@@ -344,7 +522,7 @@ export function agents(result: Data, refresh: TabRefresh) {
   }
 }
 export function agentChat(id: string) {
-  const a = cfg.agents.find((a: Data) => a.id === id)
+  const a = cfg.agents.find((entry) => entry.id === id)
   if (!a) return toast('无权使用这个代理')
   return chatPage('', false, {
     agent: id,
@@ -356,9 +534,9 @@ export function agentChat(id: string) {
     reasoningEffort: a.reasoningEffort,
   })
 }
-export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
+export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Persona) => void) {
   // A feed refresh can mutate the card in place while this editor remains open.
-  if (a) a = { ...a }
+  const a: AgentDraft | undefined = initial ? normalizeAgentDraft(initial) : undefined
   const routine = a?.trigger === 'schedule' && (!a?.id || a.routine === true)
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   const repeatZone = a?.timeZone || zone
@@ -438,28 +616,31 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
     ['record', '我新建了数据库记录', { icon: 'table' }],
     ['change', '我修改了来源内容', { icon: 'pen' }],
     ['meeting', '我完成了会议速记', { icon: 'audio' }],
-  ]
+  ] satisfies Option[]
   const trigger = chooser(opt, a?.trigger || 'manual', () => draw(), '触发方式')
+  const customInterval = a?.interval
   const interval = chooser(
     [
-      ...(a?.needsInterval ? [['choose', '选择重复频率', { icon: 'clock' }]] : []),
+      ...(a?.needsInterval ? [['choose', '选择重复频率', { icon: 'clock' }]] satisfies Option[] : []),
       [60, '每小时', { icon: 'clock' }],
       [1440, '每天', { icon: 'calendar' }],
       ['weekdays', '每个工作日', { icon: 'calendar', description: '周一至周五' }],
       [10080, '每周', { icon: 'calendar' }],
-      ...(a?.interval && !a?.weekdays && ![60, 1440, 10080].includes(a.interval)
-        ? [[a.interval, scheduleRate(a), { icon: 'clock' }]]
+      ...(customInterval && !a?.weekdays && ![60, 1440, 10080].includes(customInterval)
+        ? [[customInterval, scheduleRate(a), { icon: 'clock' }]] satisfies Option[]
         : []),
     ],
     a?.needsInterval ? 'choose' : a?.weekdays ? 'weekdays' : a?.interval || 1440,
     () => alignTime(),
     '频率',
   )
-  const existing = a?.id && a.trigger === 'schedule'
+  const existing = Boolean(a?.id && a.trigger === 'schedule')
   // Legacy tasks without a zone repeat by elapsed minutes, even across DST.
   const ruleZone = () => existing && !a?.timeZone && interval.value !== 'weekdays' ? '' : repeatZone
-  const originalNext = existing ? a?.next : a?.next ?? Math.floor((Date.now() + 3600000) / 60000) * 60000
-  let proposed = originalNext
+  const originalNext: number = existing
+    ? (a?.next ?? NaN)
+    : (a?.next ?? Math.floor((Date.now() + 3600000) / 60000) * 60000)
+  let proposed: number = originalNext
   let edited = false
   const next = h('input', {
     type: 'datetime-local',
@@ -469,8 +650,9 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
   })
   const scheduleHint = sub()
   scheduleHint.setAttribute('aria-live', 'polite')
+  const isEnabled = () => enabled.querySelector('input')?.checked === true
   function keepPausedTime() {
-    return existing && originalNext <= Date.now() && !enabled.querySelector('input').checked && !edited &&
+    return existing && originalNext <= Date.now() && !isEnabled() && !edited &&
       proposed === originalNext && validScheduleTime(originalNext) && next.value === formatLocalDateTimeInput(originalNext)
   }
   function alignTime() {
@@ -480,7 +662,7 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       const weekdays = interval.value === 'weekdays'
       const minutes = weekdays ? 1440 : Number(interval.value)
       const standard = [60, 1440, 10080].includes(minutes)
-      proposed = enabled.querySelector('input').checked && (a?.enabled || standard)
+      proposed = isEnabled() && (a?.enabled || standard)
         ? nextAlignedSchedule({ ...a, interval: minutes, weekdays }, now, ruleZone())
         : originalNext
       next.value = formatLocalDateTimeInput(proposed)
@@ -542,13 +724,14 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
     ),
   )
   function submitLabel() {
-    return routine ? (enabled.querySelector('input').checked ? '保存并启用' : '保存为暂停') : '保存代理'
+    return routine ? (isEnabled() ? '保存并启用' : '保存为暂停') : '保存代理'
   }
   let pages = new Set<string>(a?.pages || []),
     dbs = new Set<string>(a?.dbs || []),
-    profile = existing || a?.provider
-      ? { provider: a?.provider, model: a?.model, reasoningEffort: a?.reasoningEffort }
-      : active('agent')
+    profile: ModelOverride | null =
+      existing || a?.provider
+        ? { provider: a?.provider ?? null, model: a?.model ?? null, reasoningEffort: a?.reasoningEffort }
+        : active('agent')
   const members = new Set<string>(a?.members || [])
   const editors = new Set<string>(a?.editors || (a?.fixed ? [] : a?.members || []))
   const events = new Set<string>(a?.events || [])
@@ -574,12 +757,12 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
         drawPermissions()
       }),
     )
-    const others = S.team.info.people.filter(
+    const others = (S.team?.info?.people ?? []).filter(
       (u: Person) =>
-        ['owner', 'admin', 'member'].includes(u.kind) && u.id !== S.team.info.user.id && !u.disabled,
+        ['owner', 'admin', 'member'].includes(u.kind) && u.id !== S.team?.info?.user?.id && !u.disabled,
     )
     const heading = h('summary', '', '共享代理 · ' + members.size)
-    const choices = [
+    const choices: Option[] = [
       ['none', '不共享'],
       ['read', '只读', { icon: 'eye' }],
     ]
@@ -624,13 +807,15 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
     h('summary', '', routine ? '模型与运行上限' : '模型与自动运行', routine ? null : automation),
     stack(model, routine ? limits : [row(flex('触发方式'), trigger), opts]),
   )
-  const deleteAgent = () =>
+  const deleteAgent = () => {
+    const agentId = a?.id
+    if (!agentId || saving || !S.team || S.team.ended) return
     confirmAction(
       routine ? '删除定时任务？' : '删除代理？',
       '自动任务也将停止。',
       async () => {
         const team = S.team, page = S.pageId, peek = S.peekId
-        await ai('agent-delete', { id: a!.id })
+        await ai('agent-delete', { id: agentId })
         if (team !== S.team || team.ended || page !== S.pageId || peek !== S.peekId ||
             document.querySelector('#dialog > *,#pop > *')) return
         await settings('代理与任务')
@@ -638,8 +823,14 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       '删除',
       true,
     )
+  }
   const save = async () => {
-    if (saving || disposed || submodal || S.team.ended) return
+    if (saving || disposed || submodal || !S.team || S.team.ended) return
+    const team = S.team
+    const actor = team.info?.user?.id
+    const workspace = team.info?.workspace?.id
+    const sameSession = () =>
+      S.team === team && !team.ended && team.info?.user?.id === actor && team.info?.workspace?.id === workspace
     const when = trigger.value
     if (!name.value.trim() || !instr.value.trim()) return toast('请填写名称和任务指令')
     if (when === 'schedule' && interval.value === 'choose') {
@@ -659,14 +850,14 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
         sources.querySelector('button')?.focus()
         return toast('请先选择任务来源')
       }
-      const blocked = fixed || when === 'schedule' || enabled.querySelector('input').checked ? S.team.info.aiBlocked : undefined
+      const blocked = fixed || when === 'schedule' || isEnabled() ? S.team.info.aiBlocked : undefined
       if (
         [...pages].some(
-          (pid) => !readableSource(S.doc, blocked, pid) || S.team.role(S.doc.pages[pid]) !== 5,
+          (pid) => !readableSource(S.doc, blocked, pid) || S.team.role(S.doc?.pages?.[pid]) !== 5,
         ) ||
         [...dbs].some(
           (id) =>
-            !S.doc.dbs[id] || S.doc.dbs[id].trash ||
+            !S.doc?.dbs?.[id] || S.doc.dbs[id].trash ||
             !readableSource(S.doc, blocked, S.doc.dbs[id].page) ||
             S.team.info.dbRoles?.[id] !== 5,
         )
@@ -687,7 +878,7 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
     const ctrl = new AbortController()
     saveCtrl = ctrl
     saving = true
-    let saved: Data
+    let saved: AgentListResponse
     const payload = {
       id: a?.id,
       ...expected,
@@ -711,27 +902,33 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       weekdays: interval.value === 'weekdays',
       timeZone: ruleZone() || undefined,
       next: Number.isFinite(scheduledNext) ? scheduledNext : undefined,
-      enabled: when !== 'manual' && enabled.querySelector('input').checked,
+      enabled: when !== 'manual' && isEnabled(),
     }
     const body = JSON.stringify(payload)
     try {
       if (uncertainCreation && body !== uncertainCreation) {
         return toast('上次保存结果未确认。请先核对任务列表，或恢复原内容再重试。')
       }
-      saved = await ai('agent-save', payload, ctrl.signal)
+      saved = await ai<AgentListResponse>('agent-save', payload, ctrl.signal)
     } catch (error) {
-      if (ctrl.signal.aborted || disposed) return
-      if (payload.requestId && (!(error as Data)?.status || (error as Data).status >= 500)) uncertainCreation = body
+      if (ctrl.signal.aborted || disposed || !sameSession()) return
+      const status = errorStatus(error)
+      if (payload.requestId && (!status || status >= 500)) uncertainCreation = body
       throw error
     } finally {
       if (saveCtrl === ctrl) saveCtrl = undefined
       saving = false
     }
-    if (ctrl.signal.aborted || disposed) return
-    cfg.agents = saved.agents
+    if (ctrl.signal.aborted || disposed || !sameSession()) return
+    const nextState = readAgentList(saved)
+    const current = nextState.agents.find((agent) => agent.id === nextState.id)
+    if (!current) {
+      if (payload.requestId) uncertainCreation = body
+      return toast('未收到完整的代理信息，请先核对任务列表。')
+    }
+    cfg.agents = nextState.agents
     S.team?.refreshSidebar?.('agents')
-    const current = saved.agents.find((agent: Data) => agent.id === saved.id)
-    if (routine && current)
+    if (routine)
       toast(current.enabled ? '定时任务已启用' : '已保存，任务当前处于暂停状态')
     if (activate) {
       closeModal()
@@ -798,8 +995,8 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
       ),
       div(
         'bl-chiprow',
-        ...[...pages].map((id) => badge(title(S.doc.pages[id]))),
-        ...[...dbs].map((id) => badge(S.doc.dbs[id]?.title || '已移除')),
+        ...[...pages].map((id) => badge(title(S.doc?.pages?.[id]))),
+        ...[...dbs].map((id) => badge(dbTitle(id))),
       ),
     )
     model.replaceChildren(
@@ -855,7 +1052,7 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
         a?.id ? quiet('删除', deleteAgent) : null,
         grow(),
         activate
-          ? quiet('取消', closeModal)
+          ? quiet('取消', () => closeModal())
           : quiet(routine ? '管理任务与运行记录' : '返回', () => settings('代理与任务')),
         submit,
       ],
@@ -871,8 +1068,8 @@ export function agentEditor(a?: Data, activate?: (agent: Data) => void) {
   }
   open()
 }
-export function embed(p: Page, b: Block, placement: Data = {}) {
-  const entries = cfg.agents.map((agent: Data) =>
+export function embed(p: Page, b: Block, placement: Parameters<typeof S.putBlock>[3] = {}) {
+  const entries = cfg.agents.map((agent) =>
     button(
       agent.name,
       () => {
@@ -892,19 +1089,13 @@ export function embed(p: Page, b: Block, placement: Data = {}) {
   ])
 }
 async function transcribe(blob: Blob, signal: AbortSignal) {
-  const r = await receive(
-    await fetch(base + '/api/transcribe', {
-      method: 'POST',
-      headers: { ...headers(), 'Content-Type': blob.type || 'audio/webm' },
-      body: blob,
-      signal,
-    }),
-  )
-  return (await r.json()).text
+  return readTextResult('/api/transcribe', blob, signal, { 'Content-Type': blob.type || 'audio/webm' })
 }
 export async function voice(next: (s: string) => void, back?: () => void) {
   const audioModel = active('audio')
   if (!audioModel) return void settings()
+  const team = S.team
+  const transcriptionModel = audioModel.model
   const ctrl = new AbortController()
   let completed = false
   const state = sub('点击录制后，浏览器将请求麦克风权限。停止后可以先试听，确认转写才会发送。')
@@ -922,14 +1113,14 @@ export async function voice(next: (s: string) => void, back?: () => void) {
     url = URL.createObjectURL(blob)
     sound.src = url
     sound.hidden = false
-    state.textContent = '仅发送这段音频给 ' + audioModel.model
+    state.textContent = '仅发送这段音频给 ' + transcriptionModel
     actions.replaceChildren(
       button('重录', begin),
       action('确认转写', async () => {
         state.textContent = '正在转写…'
         try {
           const result = await transcribe(blob, ctrl.signal)
-          if (ctrl.signal.aborted) return
+          if (ctrl.signal.aborted || S.team !== team || team?.ended) return
           completed = true
           closeModal()
           next(result)
@@ -988,7 +1179,7 @@ export async function voice(next: (s: string) => void, back?: () => void) {
       if (url) URL.revokeObjectURL(url)
       if (back && !completed)
         queueMicrotask(() => {
-          if (!document.querySelector('#dialog>*') && !S.team.ended) back()
+          if (!document.querySelector('#dialog>*') && S.team === team && !team?.ended) back()
         })
     },
   })
@@ -999,7 +1190,13 @@ export function meeting(p: Page) {
     kind = 'meeting',
     consented = false
   const show = () => {
-    if (!S.doc.pages[p.id] || !S.team.canEdit(S.doc.pages[p.id])) return
+    if (!S.doc?.pages?.[p.id] || !S.team || S.team.ended || !S.team.canEdit(S.doc.pages[p.id])) return
+    const team = S.team
+    const actor = team.info?.user?.id
+    const workspace = team.info?.workspace?.id
+    let closed = false
+    const activeSession = () =>
+      !closed && S.team === team && !team.ended && team.info?.user?.id === actor && team.info?.workspace?.id === workspace
     const text = elText(transcript, '粘贴会议转录稿，或选择录音转写', 7)
     const result = elText(draft, 'AI 将在这里生成会议纪要', 6)
     const skill = chooser(
@@ -1008,7 +1205,7 @@ export function meeting(p: Page) {
         ['todos', '行动项', { icon: 'checkSquare' }],
         ...skills('meeting')
           .filter((s) => !s.builtin)
-          .map((s) => [s.id, s.name]),
+          .map<Option>((s) => [s.id, s.name]),
       ],
       kind,
       (next: string) => (kind = next),
@@ -1039,10 +1236,14 @@ export function meeting(p: Page) {
       'audio',
     )
     const insert = action('插入当前页', async () => {
+      if (!activeSession()) return
       await clean()
+      if (!activeSession()) return
       if (!result.value.trim()) throw Error('请先生成或填写纪要')
+      approved()
       await checkAiWrite(p.id)
-      const live = S.doc.pages[p.id]
+      if (!activeSession()) return
+      const live = S.doc?.pages?.[p.id]
       if (!live || !S.team.canEdit(live)) throw Error('页面不可编辑')
       closeModal()
       S.team.nextMeeting = live.id
@@ -1068,9 +1269,10 @@ export function meeting(p: Page) {
       if (ctrl) return
       ctrl = new AbortController()
       const previous = result.value
+      const consentInput = consent.querySelector('input')
       const busy = (on: boolean) => {
         cancel.hidden = !on
-        for (const node of [skill, voiceButton, insert, text, result, consent.querySelector('input')])
+        for (const node of [skill, voiceButton, insert, text, result, ...(consentInput ? [consentInput] : [])])
           node.disabled = on
       }
       busy(true)
@@ -1083,9 +1285,9 @@ export function meeting(p: Page) {
             result.scrollTop = result.scrollHeight
           },
         )
-      } catch (e: any) {
+      } catch (e) {
         result.value = previous
-        if (e.name !== 'AbortError') throw e
+        if (!e || typeof e !== 'object' || !('name' in e) || e.name !== 'AbortError') throw e
       } finally {
         ctrl = undefined
         busy(false)
@@ -1104,7 +1306,10 @@ export function meeting(p: Page) {
       insert,
       565,
       text,
-      () => ctrl?.abort(),
+      () => {
+        closed = true
+        ctrl?.abort()
+      },
     )
   }
   show()

@@ -15,7 +15,7 @@
 
 ## 如何验证
 
-先在项目内安装锁定的 Node 依赖，并使用装好团队版开发依赖的 Python 环境。浏览器测试需要本机 Chrome。非 macOS 环境请将 `CHROME_PATH` 设为可执行文件路径。
+先在项目内安装锁定的 Node 依赖，并使用装好团队版开发依赖的 Python 环境。浏览器测试要求 `CHROME_PATH` 显式指向专用的 `chrome-headless-shell` 可执行文件。
 
 ```sh
 npm ci

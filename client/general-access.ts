@@ -1,5 +1,5 @@
 import { title } from '../public/state.js'
-import { confirmAction, div, h, icon, L, prettyTime } from '../public/ui.js'
+import { type Option, confirmAction, div, h, icon, L, prettyTime } from '../public/ui.js'
 import { type Data, type Page } from './net'
 import { check, chooser, flex, quiet, row, stack, sub } from './widgets'
 
@@ -53,7 +53,7 @@ export function generalAccess({ page, grant, access, alsoPublished, grantedToWor
   async function configure(field: HTMLElement) {
     const keep = live && !!grant && grant.expires < 253402300799000
     const days = chooser([
-      ...(keep ? [['keep', L('保留截止日期', 'Keep expiration date')]] : []),
+      ...(keep ? [['keep', L('保留截止日期', 'Keep expiration date')]] satisfies Option[] : []),
       ['0', L('长期有效', 'Never expires')], ['1', L('一天', '1 day')], ['7', L('七天', '7 days')],
       ['30', L('三十天', '30 days')], ['90', L('九十天', '90 days')],
     ], keep ? 'keep' : '0', () => {}, L('链接有效期', 'Link expiration'))

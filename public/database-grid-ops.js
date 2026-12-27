@@ -1,0 +1,620 @@
+// Auto-generated from web/database-grid-ops.ts by ops/web-build.ts. Do not edit directly.
+import {EdgeAutoScroller, computeFillSeries} from './db-interact.js'
+import {computeFillDragTarget, findMountedCellElement, isCellInFillPreview, isMultiCellSelection} from './database-selection.js'
+const ARRAY_EMPTY_TYPES = /* @__PURE__ */ new Set(["person", "relation", "multi", "file"]);
+const ARROW_DELTAS = {
+  ArrowLeft: [0, -1],
+  ArrowRight: [0, 1],
+  ArrowUp: [-1, 0],
+  ArrowDown: [1, 0]
+};
+function isSameRect(a, b) {
+  return a.top === b.top && a.bottom === b.bottom && a.left === b.left && a.right === b.right;
+}
+function isColumnWritableForGridWrite(col, isReadOnlyType, isColumnLocked, allowFile = false) {
+  if (!col) return false;
+  if (isReadOnlyType(col.type)) return false;
+  if (!allowFile && col.type === "file") return false;
+  if (isColumnLocked) return false;
+  return true;
+}
+function emptyValueForColumnType(type) {
+  if (ARRAY_EMPTY_TYPES.has(type)) return [];
+  if (type === "check") return false;
+  return "";
+}
+function computeVerticalFillSlice(source, target) {
+  const reverse = target.top < source.top;
+  const start = reverse ? target.top : source.bottom + 1;
+  const end = reverse ? source.top - 1 : target.bottom;
+  const count = end - start + 1;
+  if (count <= 0) return null;
+  return { reverse, start, end, count };
+}
+function computeHorizontalFillSlice(source, target) {
+  const reverse = target.left < source.left;
+  const start = reverse ? target.left : source.right + 1;
+  const end = reverse ? source.left - 1 : target.right;
+  const count = end - start + 1;
+  if (count <= 0) return null;
+  return { reverse, start, end, count };
+}
+function computeNextCellStep(curRow, curCol, dy, dx, rowCount, colCount) {
+  if (rowCount <= 0 || colCount <= 0) return null;
+  let nextRow = curRow + dy;
+  let nextCol = curCol + dx;
+  if (nextCol >= colCount) {
+    nextRow++;
+    nextCol = 0;
+  }
+  if (nextCol < 0) {
+    nextRow--;
+    nextCol = colCount - 1;
+  }
+  if (nextRow < 0 || nextRow >= rowCount || nextCol < 0 || nextCol >= colCount) return null;
+  return { row: nextRow, col: nextCol };
+}
+function computePageJumpRow(curRow, direction, rowCount, stepSize = 15) {
+  if (rowCount <= 0) return -1;
+  const target = curRow + direction * stepSize;
+  return Math.min(rowCount - 1, Math.max(0, target));
+}
+function resolveArrowDelta(key) {
+  if (!Object.hasOwn(ARROW_DELTAS, key)) return null;
+  return ARROW_DELTAS[key];
+}
+function isInvalidNumericPaste(col, rawText, parsedValue) {
+  return col?.type === "number" && rawText.trim().length > 0 && parsedValue === "";
+}
+class TableGridOpsController {
+  selection;
+  host;
+  autoScroller = new EdgeAutoScroller();
+  rangeDrag = null;
+  fillDrag = null;
+  ignoreNextClick = false;
+  listenersDisposer = null;
+  constructor(selection, host) {
+    this.selection = selection;
+    this.host = host;
+  }
+  shouldIgnoreClick() {
+    return this.ignoreNextClick;
+  }
+  attachFillHandle(el, ctx) {
+    el.querySelector(".fill-handle")?.remove();
+    if (ctx.locked) return;
+    const handle = document.createElement("span");
+    handle.className = "fill-handle";
+    handle.setAttribute("aria-label", this.host.L("\u62D6\u52A8\u586B\u5145\u5E8F\u5217", "Drag to fill series"));
+    handle.dataset.tip = this.host.L("\u62D6\u52A8\u586B\u5145\uFF08\u6309\u4F4F Alt \u9012\u589E\u6B65\u957F\uFF09", "Drag to fill (hold Alt to increment)");
+    handle.onpointerdown = (e) => {
+      this.host.stop(e);
+      const rect = this.selection.selectionFor(ctx.b.id).primaryRange();
+      if (!rect) return;
+      this.fillDrag = {
+        block: ctx.b.id,
+        drawn: ctx.drawn,
+        cols: ctx.cols,
+        source: { ...rect },
+        target: { ...rect },
+        axis: null,
+        alt: e.altKey
+      };
+    };
+    el.append(handle);
+  }
+  startRangeDrag(el, blockId, clientX, clientY) {
+    this.rangeDrag = { el, block: blockId, x: clientX, y: clientY, moved: false };
+  }
+  /**
+   * A single rectangle needs no per-cell coordinate array. The selection model
+   * deduplicates overlapping multi-area selections for fill and explicit delete.
+   */
+  visitSelectedCells(ctx, rect, visit) {
+    const existing = this.selection.peekSelection(ctx.b.id);
+    if (!rect && existing && existing.ranges.length > 1) {
+      const coords = existing.allSelectedCells();
+      for (let i = 0; i < coords.length; i++) {
+        const { row: y, col: x } = coords[i];
+        visit(ctx.drawn[y], ctx.cols[x]);
+      }
+      return;
+    }
+    const [left, right, top, bottom] = rect ?? this.selection.getBounds(ctx);
+    if (left < 0 || top < 0 || right >= ctx.cols.length || bottom >= ctx.drawn.length) return;
+    for (let y = top; y <= bottom; y++) {
+      for (let x = left; x <= right; x++) {
+        visit(ctx.drawn[y], ctx.cols[x]);
+      }
+    }
+  }
+  writable(ctx, col) {
+    return isColumnWritableForGridWrite(
+      col,
+      (type) => this.host.isReadOnlyType(type),
+      col ? this.host.isColumnLocked(ctx, col) : false
+    );
+  }
+  applyFillDrag(drag, altKey) {
+    const ctx = this.host.getContext(drag.block);
+    const doc = this.host.getDoc();
+    if (!ctx || !doc || ctx.locked || ctx.drawn !== drag.drawn || ctx.cols !== drag.cols) return;
+    const s = drag.source;
+    const t = drag.target;
+    if (isSameRect(s, t) || !drag.axis) return;
+    const vertical = drag.axis === "vertical";
+    const slice = vertical ? computeVerticalFillSlice(s, t) : computeHorizontalFillSlice(s, t);
+    if (!slice) return;
+    const columns = ctx.cols.slice(vertical ? s.left : slice.start, (vertical ? s.right : slice.end) + 1);
+    if (!columns.some((col) => this.writable(ctx, col))) return;
+    const rows = /* @__PURE__ */ new Set();
+    for (let y = vertical ? slice.start : s.top; y <= (vertical ? slice.end : s.bottom); y++) {
+      const rec = ctx.drawn[y];
+      if (rec && rec.db === ctx.db.id && this.host.canEditPage(rec)) rows.add(rec);
+    }
+    if (!rows.size) return;
+    const applied = this.host.changeRecords(
+      ctx,
+      rows,
+      () => {
+        if (vertical) {
+          for (const col of columns) {
+            if (!this.writable(ctx, col)) continue;
+            const srcVals = [];
+            for (let y = s.top; y <= s.bottom; y++) {
+              const srcRow = ctx.drawn[y];
+              srcVals.push(srcRow ? this.host.readCell(doc, srcRow, col) : void 0);
+            }
+            const filled = computeFillSeries(srcVals, slice.count, col.type, {
+              reverse: slice.reverse,
+              forceStep: altKey
+            });
+            for (let i = 0; i < slice.count; i++) {
+              const targetRow = ctx.drawn[slice.reverse ? slice.end - i : slice.start + i];
+              if (rows.has(targetRow)) {
+                this.host.writeCell(doc, targetRow, col, this.host.cloneValue(filled[i]));
+              }
+            }
+          }
+        } else {
+          const refCol = ctx.cols[s.left];
+          const refType = refCol?.type ?? "text";
+          const people = this.host.getTeamPeople();
+          for (let y = s.top; y <= s.bottom; y++) {
+            const rec = ctx.drawn[y];
+            if (!rows.has(rec)) continue;
+            const srcVals = [];
+            for (let x = s.left; x <= s.right; x++) {
+              const srcCol = ctx.cols[x];
+              srcVals.push(srcCol ? this.host.readCell(doc, rec, srcCol) : void 0);
+            }
+            const filled = computeFillSeries(srcVals, slice.count, refType, {
+              reverse: slice.reverse,
+              forceStep: altKey
+            });
+            for (let i = 0; i < slice.count; i++) {
+              const destCol = ctx.cols[slice.reverse ? slice.end - i : slice.start + i];
+              if (!this.writable(ctx, destCol)) continue;
+              const raw = filled[i];
+              const val = destCol.type === refCol?.type ? this.host.cloneValue(raw) : this.host.parseCellValue(doc, destCol, raw, { add: !ctx.configLocked, people });
+              this.host.writeCell(doc, rec, destCol, val);
+            }
+          }
+        }
+        const sel = this.selection.selectionFor(ctx.b.id);
+        sel.ranges = [{ ...t }];
+        sel.anchor = { row: t.top, col: t.left };
+      },
+      this.host.L("\u586B\u5145\u5355\u5143\u683C", "Fill cells"),
+      false,
+      !vertical
+    );
+    if (!applied) return;
+    this.selection.syncSelectionDOM(this.host.getContext(drag.block));
+    this.host.toast(this.host.L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), this.host.L("\u64A4\u9500", "Undo"), () => this.host.undo());
+  }
+  stepCell(ctx, pageOrId, colOrId, dy, dx, extend = false) {
+    const active = this.host.getContext(ctx.b.id) ?? ctx;
+    const curRow = this.selection.getDrawnIndex(active, typeof pageOrId === "string" ? pageOrId : pageOrId.id);
+    const colId = typeof colOrId === "string" ? colOrId : colOrId?.id;
+    const curCol = active.cols.findIndex((colItem) => colItem.id === colId);
+    const next = computeNextCellStep(curRow, curCol, dy, dx, active.drawn.length, active.cols.length);
+    if (!next) return;
+    const targetRow = active.drawn[next.row];
+    const targetCol = active.cols[next.col];
+    const ctrl = this.host.getController(active.b.id);
+    if (ctrl) ctrl.scrollToCell(targetRow.id, targetCol.id, dx > 0 && next.col === 0);
+    const el = findMountedCellElement(active.b.id, targetRow.id, targetCol.id);
+    if (el) {
+      if (!ctrl) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      this.selection.activateCell(el, true, extend);
+    }
+  }
+  pasteGrid(ctx, page, col, text) {
+    if (ctx.locked) return;
+    const doc = this.host.getDoc();
+    if (!doc) return;
+    let data;
+    try {
+      data = this.host.parseTsv(text);
+    } catch (e) {
+      this.host.fail(e);
+      return;
+    }
+    if (!data.length) return;
+    const records = ctx.drawn;
+    const sel = this.selection.selectionFor(ctx.b.id);
+    const [x1, x2, y1, y2] = this.selection.getBounds(ctx);
+    const hasMulti = x1 >= 0 && y1 >= 0 && (sel.ranges.length > 1 || x1 !== x2 || y1 !== y2);
+    if (!hasMulti && page.locked) return;
+    const start = hasMulti ? y1 : this.selection.getDrawnIndex(ctx, page.id);
+    const left = hasMulti ? x1 : ctx.cols.findIndex((prop) => prop.id === col.id);
+    if (start < 0 || left < 0) return;
+    const cols = [...ctx.cols];
+    let required = cols.length;
+    const fill = hasMulti && data.length === 1 && data[0].length === 1;
+    let skipped = 0;
+    const accepts = (prop, txt) => {
+      if (!this.writable(ctx, prop)) return false;
+      if (prop.type !== "number" || !txt.trim() || !isInvalidNumericPaste(prop, txt, this.host.parseCellValue(doc, prop, txt))) return true;
+      skipped++;
+      return false;
+    };
+    const rows = /* @__PURE__ */ new Set();
+    const append = /* @__PURE__ */ new Set();
+    if (fill) {
+      this.visitSelectedCells(ctx, null, (rec, prop) => {
+        if (rec && rec.db === ctx.db.id && this.host.canEditPage(rec) && accepts(prop, data[0][0])) rows.add(rec);
+      });
+    } else {
+      data.forEach((line, i) => {
+        const rec = records[start + i];
+        if (rec ? rec.db !== ctx.db.id || !this.host.canEditPage(rec) : ctx.orderLocked) return;
+        let usable = false;
+        line.forEach((txt, j) => {
+          const prop = cols[left + j];
+          if (prop ? accepts(prop, txt) : !ctx.configLocked) usable = true;
+        });
+        if (!usable) return;
+        required = Math.max(required, left + line.length);
+        if (rec) rows.add(rec);
+        else append.add(i);
+      });
+    }
+    if (!rows.size && !append.size) {
+      if (skipped) this.host.toast(this.host.L("\u6570\u5B57\u683C\u5F0F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid number. Original values kept."));
+      return;
+    }
+    const people = this.host.getTeamPeople();
+    const applied = this.host.changeRecords(
+      ctx,
+      rows,
+      () => {
+        const write = (record, prop, txt) => {
+          if (!record || !rows.has(record) || !this.writable(ctx, prop)) return;
+          const parsed = this.host.parseCellValue(doc, prop, txt, { add: !ctx.configLocked, people });
+          if (isInvalidNumericPaste(prop, txt, parsed)) return;
+          this.host.writeCell(doc, record, prop, parsed);
+        };
+        if (fill) {
+          this.visitSelectedCells(ctx, null, (record, prop) => write(record, prop, data[0][0]));
+          return;
+        }
+        while (!ctx.configLocked && cols.length < required) {
+          const added = this.host.createTextColumn(this.host.uniqueColumnName(ctx.db, this.host.L("\u6587\u672C", "Text")));
+          ctx.db.columns.push(added);
+          cols.push(added);
+        }
+        const seed = this.host.seedRowForView(doc, ctx.db, ctx);
+        for (let i = 0; i < data.length; i++) {
+          const lineItems = data[i];
+          let record = records[start + i];
+          if (append.has(i)) {
+            record = this.host.createRow(doc, ctx.db, "", this.host.cloneValue(seed));
+            rows.add(record);
+          }
+          if (!record || !rows.has(record)) continue;
+          for (let j = 0; j < lineItems.length; j++) {
+            write(record, cols[left + j], lineItems[j]);
+          }
+        }
+      },
+      this.host.L("\u7C98\u8D34\u8868\u683C", "Paste cells"),
+      append.size > 0,
+      true
+    );
+    if (!applied) return;
+    const message = skipped ? this.host.L(
+      "\u5DF2\u8DF3\u8FC7 " + skipped + " \u4E2A\u65E0\u6548\u6570\u5B57\uFF0C\u539F\u503C\u4E0D\u53D8",
+      "Skipped " + skipped + " invalid numeric cells. Original values kept."
+    ) : this.host.L("\u5DF2\u7C98\u8D34 ", "Pasted ") + (fill ? 1 : rows.size) + this.host.L(" \u884C", " rows");
+    this.host.toast(message, this.host.L("\u64A4\u9500", "Undo"), () => this.host.undo());
+  }
+  clearCells(ctx, rect = null) {
+    const active = this.host.getActiveCell();
+    const doc = this.host.getDoc();
+    if (!doc || active?.block !== ctx.b.id || ctx.locked || this.host.getContext(ctx.b.id) !== ctx) return;
+    const writable = (rec, prop) => {
+      if (!isColumnWritableForGridWrite(
+        prop,
+        (type) => this.host.isReadOnlyType(type),
+        prop ? this.host.isColumnLocked(ctx, prop) : false,
+        true
+      )) return false;
+      const value = this.host.readCell(doc, rec, prop);
+      return value != null && value !== "" && !(prop.type === "check" && value === false) && !(Array.isArray(value) && value.length === 0);
+    };
+    const rows = /* @__PURE__ */ new Set();
+    this.visitSelectedCells(ctx, rect, (rec, prop) => {
+      if (rec && rec.db === ctx.db.id && !rows.has(rec) && !rec.locked && this.host.canEditPage(rec) && writable(rec, prop)) rows.add(rec);
+    });
+    if (!rows.size) return;
+    this.host.changeRecords(ctx, rows, () => {
+      this.visitSelectedCells(ctx, rect, (rec, prop) => {
+        if (rec && rows.has(rec) && writable(rec, prop)) {
+          this.host.writeCell(doc, rec, prop, emptyValueForColumnType(prop.type));
+        }
+      });
+    }, this.host.L("\u6E05\u7A7A\u5355\u5143\u683C", "Clear cells"));
+  }
+  handleClipboard(e, cut) {
+    const el = document.activeElement;
+    const active = this.host.getActiveCell();
+    const doc = this.host.getDoc();
+    if (!doc || !e.clipboardData || e.defaultPrevented || !active || !(el instanceof HTMLElement) || !el.classList.contains("db-cell") || this.selection.isCoveredCell(el)) {
+      return;
+    }
+    if (el.closest(".database")?.dataset.block !== active.block || el.closest(".db-row")?.dataset.row !== active.p || el.dataset.col !== active.c) {
+      return;
+    }
+    const ctx = this.host.getContext(active.block);
+    if (!ctx) return;
+    const [x1, x2, y1, y2] = this.selection.getBounds(ctx);
+    if (x1 < 0 || y1 < 0 || x2 >= ctx.cols.length || y2 >= ctx.drawn.length) return;
+    const values = ctx.drawn.slice(y1, y2 + 1).map((rec) => ctx.cols.slice(x1, x2 + 1).map((prop) => this.host.displayCell(doc, rec, prop)));
+    this.host.stop(e);
+    e.clipboardData.setData("text/plain", this.host.formatTsv(values));
+    const sel = this.selection.selectionFor(ctx.b.id);
+    const multiple = sel.ranges.length > 1;
+    if (cut) this.clearCells(ctx, [x1, x2, y1, y2]);
+    if (multiple) {
+      this.host.toast(
+        this.host.L("\u4EC5\u590D\u5236\u6700\u540E\u4E00\u4E2A\u9009\u533A\uFF0C\u5176\u4ED6\u533A\u57DF\u5DF2\u4FDD\u7559", "Only the last range was copied. Other cells were left intact.")
+      );
+    }
+  }
+  handleCellKeydown(e, ctx, page, col, el) {
+    if (e.isComposing || e.keyCode === 229 || e.target !== el || this.selection.isCoveredCell(el)) return;
+    const delta = resolveArrowDelta(e.key);
+    if (delta) {
+      this.host.stop(e);
+      this.stepCell(ctx, page, col, delta[0], delta[1], e.shiftKey);
+      return;
+    }
+    if (e.key === "Tab") {
+      this.host.stop(e);
+      this.stepCell(ctx, page, col, 0, e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (e.key === "Home" && (e.metaKey || e.ctrlKey)) {
+      this.host.stop(e);
+      const first = ctx.drawn[0];
+      const col0 = ctx.cols[0];
+      if (first && col0) {
+        this.host.getController(ctx.b.id)?.scrollToCell(first.id, col0.id, true);
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, first.id, col0.id), true, e.shiftKey);
+      }
+      return;
+    }
+    if (e.key === "End" && (e.metaKey || e.ctrlKey)) {
+      this.host.stop(e);
+      const last = ctx.drawn[ctx.drawn.length - 1];
+      const colLast = ctx.cols[ctx.cols.length - 1];
+      if (last && colLast) {
+        this.host.getController(ctx.b.id)?.scrollToCell(last.id, colLast.id);
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, last.id, colLast.id), true, e.shiftKey);
+      }
+      return;
+    }
+    if (e.key === "PageDown" || e.key === "PageUp") {
+      this.host.stop(e);
+      const curIdx = this.selection.getDrawnIndex(ctx, page.id);
+      const idx = computePageJumpRow(curIdx, e.key === "PageDown" ? 1 : -1, ctx.drawn.length, 15);
+      const target = idx >= 0 ? ctx.drawn[idx] : void 0;
+      if (target) {
+        this.host.getController(ctx.b.id)?.scrollToCell(target.id, col.id);
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, target.id, col.id), true, e.shiftKey);
+      }
+      return;
+    }
+    if (e.key.toLowerCase() === "a" && (e.metaKey || e.ctrlKey) && !e.altKey && ctx.drawn.length && ctx.cols.length) {
+      this.host.stop(e);
+      this.selection.selectAllCells(ctx, page, col);
+      return;
+    }
+    if (e.key === "Escape") {
+      this.host.stop(e);
+      this.selection.clearCellSelection(ctx);
+      ctx.root.focus({ preventScroll: true });
+      return;
+    }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      this.host.stop(e);
+      ctx.open(page);
+      return;
+    }
+    if (e.key === " " && e.shiftKey) {
+      this.host.stop(e);
+      if (!ctx.locked && !page.locked && this.host.canEditPage(page)) {
+        this.selection.toggleRow(ctx, page);
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || ctx.locked || page.locked) return;
+    if (e.key === "Backspace" || e.key === "Delete") {
+      this.host.stop(e);
+      this.clearCells(ctx);
+      return;
+    }
+    if (e.key === "Enter" || e.key === "F2" || e.key === " ") {
+      this.host.stop(e);
+      this.host.getController(ctx.b.id)?.scrollToCell(page.id, col.id);
+      this.host.editCell(ctx, page, col, findMountedCellElement(ctx.b.id, page.id, col.id) ?? el, {
+        select: e.key === "Enter"
+      });
+      return;
+    }
+    if (e.key.length === 1 && col.type !== "check") {
+      this.host.stop(e);
+      this.host.getController(ctx.b.id)?.scrollToCell(page.id, col.id);
+      this.host.editCell(ctx, page, col, findMountedCellElement(ctx.b.id, page.id, col.id) ?? el, {
+        initial: e.key
+      });
+    }
+  }
+  handleDocumentKeydown(e) {
+    if (e.key !== "Escape" && e.key !== "Delete" && e.key !== "Backspace") return;
+    const target = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+    if (!target || e.defaultPrevented || e.isComposing || e.keyCode === 229 || this.selection.isCoveredCell(target) || target.closest("textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog") || target.matches("input") && !target.matches(".row-selector input")) {
+      return;
+    }
+    const table = target.closest(".database");
+    if (!table?.isConnected) return;
+    const blockId = table.dataset.block;
+    if (!blockId) return;
+    const ctx = this.host.getContext(blockId);
+    if (!ctx || ctx.root !== table || !this.selection.selectedCount(ctx.b.id)) return;
+    if (e.key === "Escape") {
+      this.host.stop(e);
+      this.selection.selectedIds(ctx).clear();
+      this.selection.updateSelected(ctx);
+      return;
+    }
+    if (e.key === "Delete" || e.key === "Backspace") {
+      this.host.stop(e);
+      this.selection.removeRows(ctx, this.selection.selectedRows(ctx));
+    }
+  }
+  handlePointerMove(e) {
+    if (this.fillDrag && e.buttons & 1) {
+      const ctrl2 = this.host.getController(this.fillDrag.block);
+      const ctx = this.host.getContext(this.fillDrag.block);
+      if (!ctx) return;
+      this.autoScroller.update(ctrl2?.vscroll ?? null, e.clientX, e.clientY);
+      const hit2 = document.elementFromPoint(e.clientX, e.clientY);
+      const target2 = hit2 instanceof Element ? hit2.closest(".db-cell") : null;
+      if (!target2 || target2.closest(".database")?.dataset.block !== this.fillDrag.block) return;
+      const r = this.selection.getDrawnIndex(ctx, target2.closest(".db-row")?.dataset.row);
+      const c = Number(target2.dataset.colIdx);
+      if (r < 0 || c < 0) return;
+      const next = computeFillDragTarget(this.fillDrag.source, r, c);
+      this.fillDrag.axis = next.axis;
+      this.fillDrag.target = next.target;
+      const s = this.fillDrag.source;
+      const t = this.fillDrag.target;
+      const rowNodes = ctx.root.querySelectorAll(".db-row");
+      for (let i = 0; i < rowNodes.length; i++) {
+        const rowEl = rowNodes[i];
+        const ry = this.selection.getDrawnIndex(ctx, rowEl.dataset.row);
+        const cellNodes = rowEl.querySelectorAll(".db-cell");
+        for (let j = 0; j < cellNodes.length; j++) {
+          const cellEl = cellNodes[j];
+          const cx = Number(cellEl.dataset.colIdx);
+          cellEl.classList.toggle("in-fill-preview", isCellInFillPreview(s, t, ry, cx));
+        }
+      }
+      return;
+    }
+    if (!this.rangeDrag || !(e.buttons & 1) || this.host.hasPop()) return;
+    if (!this.rangeDrag.moved && Math.hypot(e.clientX - this.rangeDrag.x, e.clientY - this.rangeDrag.y) < 5) return;
+    const ctrl = this.host.getController(this.rangeDrag.block);
+    this.autoScroller.update(ctrl?.vscroll ?? null, e.clientX, e.clientY);
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const target = hit instanceof Element ? hit.closest(".db-cell") : null;
+    if (!target || target.closest(".database")?.dataset.block !== this.rangeDrag.block) return;
+    if (!this.rangeDrag.moved) {
+      if (target === this.rangeDrag.el) return;
+      this.rangeDrag.moved = true;
+      this.selection.activateCell(this.rangeDrag.el, true);
+    }
+    if (!target.classList.contains("focused")) {
+      this.selection.activateCell(target, true, true);
+    }
+  }
+  endDrag(e) {
+    this.autoScroller.stop();
+    if (this.fillDrag) {
+      const drag = this.fillDrag;
+      this.fillDrag = null;
+      const previewCells = document.querySelectorAll(".db-cell.in-fill-preview");
+      for (let i = 0; i < previewCells.length; i++) {
+        previewCells[i].classList.remove("in-fill-preview");
+      }
+      if (e.type !== "pointercancel") {
+        this.applyFillDrag(drag, e.altKey);
+        this.suppressNextClick();
+      }
+    }
+    if (this.rangeDrag?.moved) {
+      this.suppressNextClick();
+    }
+    this.rangeDrag = null;
+  }
+  suppressNextClick() {
+    this.ignoreNextClick = true;
+    setTimeout(() => {
+      this.ignoreNextClick = false;
+    }, 0);
+  }
+  bindGlobalListeners() {
+    if (this.listenersDisposer) return this.listenersDisposer;
+    const onPointerMove = (e) => this.handlePointerMove(e);
+    const onEndDrag = (e) => this.endDrag(e);
+    const onDragOver = (e) => {
+      if (this.host.getDragType() !== "dbrow") return;
+      const vscroll = e.target instanceof Element ? e.target.closest(".db-vscroll") : null;
+      if (vscroll) this.autoScroller.update(vscroll, e.clientX, e.clientY);
+    };
+    const onStopScroll = () => this.autoScroller.stop();
+    const onOutsidePointerDown = (e) => {
+      this.selection.clearSelectionsOnOutsidePointerDown(e.target);
+    };
+    const onCopy = (e) => this.handleClipboard(e, false);
+    const onCut = (e) => this.handleClipboard(e, true);
+    const onDocKeydown = (e) => this.handleDocumentKeydown(e);
+    document.addEventListener("pointermove", onPointerMove);
+    document.addEventListener("dragover", onDragOver);
+    document.addEventListener("dragend", onStopScroll, true);
+    document.addEventListener("drop", onStopScroll, true);
+    window.addEventListener("pointerup", onEndDrag);
+    window.addEventListener("pointercancel", onEndDrag);
+    document.addEventListener("pointerdown", onOutsidePointerDown, true);
+    document.addEventListener("copy", onCopy);
+    document.addEventListener("cut", onCut);
+    document.addEventListener("keydown", onDocKeydown);
+    const dispose = () => {
+      document.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("dragover", onDragOver);
+      document.removeEventListener("dragend", onStopScroll, true);
+      document.removeEventListener("drop", onStopScroll, true);
+      window.removeEventListener("pointerup", onEndDrag);
+      window.removeEventListener("pointercancel", onEndDrag);
+      document.removeEventListener("pointerdown", onOutsidePointerDown, true);
+      document.removeEventListener("copy", onCopy);
+      document.removeEventListener("cut", onCut);
+      document.removeEventListener("keydown", onDocKeydown);
+      this.autoScroller.stop();
+      if (this.listenersDisposer === dispose) this.listenersDisposer = null;
+    };
+    this.listenersDisposer = dispose;
+    return dispose;
+  }
+  disposeGlobalListeners() {
+    this.listenersDisposer?.();
+  }
+  hasMultiSelection(blockId) {
+    return isMultiCellSelection(this.selection.peekSelection(blockId));
+  }
+}
+export {TableGridOpsController, computeHorizontalFillSlice, computeNextCellStep, computePageJumpRow, computeVerticalFillSlice, emptyValueForColumnType, isColumnWritableForGridWrite, isInvalidNumericPaste, isSameRect, resolveArrowDelta}

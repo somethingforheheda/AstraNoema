@@ -2,10 +2,15 @@ import { div, h, icon, copyText } from '../public/ui.js'
 import { parseMarkdown, plain, cleanHTML } from '../public/rich.js'
 import { quiet, row, flex } from './widgets'
 
+function tableRows(value: unknown): value is string[][] {
+  return Array.isArray(value) && value.every((row: unknown) =>
+    Array.isArray(row) && row.every(cell => typeof cell === 'string'))
+}
+
 /** Preview only. Model markdown may describe a URL, never fetch it automatically. */
 export function richAnswer(source: string) {
   const root = div('bl-prose')
-  const content = (tag: string, html: string) => {
+  const content = (tag: keyof HTMLElementTagNameMap, html: string) => {
     const el = h(tag)
     el.innerHTML = cleanHTML(html)
     return el
@@ -18,14 +23,14 @@ export function richAnswer(source: string) {
       root.append(h('hr'))
       continue
     }
-    if (kind === 'table') {
+    if (kind === 'table' && tableRows(part.cells)) {
       const table = h('table')
       for (const [i, record] of part.cells.entries()) {
         table.append(
           h(
             'tr',
             '',
-            record.map((value: string) => content(i === 0 ? 'th' : 'td', value)),
+            record.map(value => content(i === 0 ? 'th' : 'td', value)),
           ),
         )
       }
@@ -33,22 +38,26 @@ export function richAnswer(source: string) {
       continue
     }
     if (kind === 'image') {
-      const url = String(part.media?.url || '')
+      const media = part.media
+      const url = media && typeof media === 'object' && 'url' in media && typeof media.url === 'string' ? media.url : ''
+      const alt = typeof part.alt === 'string' ? part.alt : ''
       let parsed: URL | null = null
       try {
         const candidate = new URL(url)
         if (candidate.protocol === 'http:' || candidate.protocol === 'https:') parsed = candidate
-      } catch {}
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error
+      }
       if (parsed) {
         root.append(
           h(
             'a',
             { href: parsed.href, target: '_blank', rel: 'noopener noreferrer nofollow' },
-            '查看图片 · ' + (part.alt || parsed.host),
+            '查看图片 · ' + (alt || parsed.host),
           ),
         )
       } else {
-        root.append(h('p', '', '图片 · ' + (part.alt || url || '无效链接')))
+        root.append(h('p', '', '图片 · ' + (alt || url || '无效链接')))
       }
       continue
     }
@@ -58,7 +67,7 @@ export function richAnswer(source: string) {
         div(
           'bl-prose-code',
           row(
-            flex(part.language || '代码'),
+            flex(typeof part.language === 'string' && part.language || '代码'),
             quiet('复制代码', () => copyText(code), 'duplicate'),
           ),
           h('pre', '', h('code', '', code)),
@@ -68,7 +77,7 @@ export function richAnswer(source: string) {
     }
     if (!part.html) continue
     const element = content(
-      ['h1', 'h2', 'h3'].includes(kind) ? kind : kind === 'quote' ? 'blockquote' : 'p',
+      kind === 'h1' || kind === 'h2' || kind === 'h3' ? kind : kind === 'quote' ? 'blockquote' : 'p',
       part.html,
     )
     if (['number', 'todo', 'bullet'].includes(kind)) {
@@ -79,7 +88,7 @@ export function richAnswer(source: string) {
         glyph.classList.add('bl-prose-marker')
         element.prepend(glyph)
       }
-      element.style.marginInlineStart = Math.min(part.depth || 0, 4) * 12 + 'px'
+      element.style.marginInlineStart = Math.min(typeof part.depth === 'number' ? part.depth : 0, 4) * 12 + 'px'
     }
     root.append(element)
   }

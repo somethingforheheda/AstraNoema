@@ -1,19 +1,21 @@
+import { isRecord as object } from './values.ts'
 /** The transport is untrusted. Decode before exposing documents, permissions or
  * revisions to the editor. An incremental packet is only a projection of the
  * changed objects. Validate that projection in O(size of change), never O(workspace).
  */
-import type { Data, IDMap, Notebook, Page, Person, State, Version } from './net'
+import type { IDMap, Notebook, Page, Person, State, Version } from './net'
+import { isLayout, type Layout } from './sidebar-layout.ts'
 
 export const accessKeys = [
   'roles', 'areas', 'owners', 'dbRoles', 'rules', 'schemaLocked', 'readOnly', 'records', 'aiBlocked',
 ] as const
 export type Access = Pick<State, (typeof accessKeys)[number]>
-export type Identity = Omit<State, keyof Access | 'published' | 'outgoing'>
+export type Identity = Omit<State, keyof Access | 'published' | 'outgoing' | 'sidebar'>
 export type Cursor = { since: number; access: number }
 export type Changes = Partial<Pick<Notebook, 'favorites' | 'name' | 'home'>> & {
   page_order?: string[]
   pages?: IDMap<Page | null>
-  dbs?: IDMap<Data | null>
+  dbs?: IDMap<Notebook['dbs'][string] | null>
 }
 export type Commit = Cursor & {
   request: string
@@ -33,11 +35,10 @@ type Packet = {
   duplicate?: boolean
 }
 export type FullSnapshot = Packet & State & { full: true }
-export type Increment = Packet & Partial<Access> & { full: false }
+export type Increment = Packet & Partial<Access> & { full: false; sidebar?: Layout | null }
 export type Snapshot = FullSnapshot | Increment
 
 type ObjectMap = Record<string, unknown>
-const object = (v: unknown): v is ObjectMap => !!v && typeof v === 'object' && !Array.isArray(v)
 export const isId = (x: unknown): x is string =>
   typeof x === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(x) &&
   x !== '__proto__' && x !== 'constructor' && x !== 'prototype'
@@ -58,12 +59,27 @@ function workspace(value: unknown) {
     value.url === (value.id ? '/w/' + value.id + '/' : '/')
 }
 
+const identityKeys = [
+  'user', 'workspace', 'workspaces', 'people', 'spaces', 'inbox', 'upcoming', 'notifyPrefs',
+  'public', 'upload', 'canCreate', 'share',
+] as const satisfies readonly (keyof Identity)[]
+
 function assertIdentity(value: unknown): asserts value is Identity {
   check(object(value) && person(value.user) && ['anonymous', 'member', 'owner', 'admin', 'guest'].includes(value.user.kind))
   check(typeof value.public === 'boolean' && value.public === (value.user.kind === 'anonymous'))
   check(typeof value.upload === 'boolean' && typeof value.canCreate === 'boolean')
   check(Array.isArray(value.people) && value.people.every(person) &&
     Array.isArray(value.spaces) && Array.isArray(value.inbox))
+  for (const space of value.spaces) {
+    check(object(space) && isId(space.id) && typeof space.name === 'string' && typeof space.kind === 'string' &&
+      typeof space.visibility === 'string' && typeof space.role === 'number' && typeof space.admin === 'boolean')
+  }
+  check(value.inbox.every(object))
+  if (value.upcoming !== undefined) check(Array.isArray(value.upcoming) &&
+    value.upcoming.every(item => object(item) && isId(item.pid) && typeof item.due === 'number' &&
+      Number.isFinite(item.due) && typeof item.msg === 'string'))
+  if (value.notifyPrefs !== undefined) check(object(value.notifyPrefs) &&
+    Object.values(value.notifyPrefs).every(flag => typeof flag === 'boolean'))
   if (value.public) {
     check(!value.canCreate && object(value.share) && typeof value.share.children === 'boolean' &&
       typeof value.share.records === 'boolean' && !value.people.length && !value.spaces.length)
@@ -75,10 +91,19 @@ function assertIdentity(value: unknown): asserts value is Identity {
 // A /me response can refresh identity and preferences, never replace ACL maps.
 export function identity(value: unknown): Identity {
   assertIdentity(value)
-  const { user, workspace, workspaces, people, spaces, inbox, upcoming, notifyPrefs, public: guest,
-    upload, canCreate, share } = value
-  return { user, workspace, workspaces, people, spaces, inbox, upcoming, notifyPrefs, public: guest,
-    upload, canCreate, share }
+  return Object.fromEntries(identityKeys.map(key => [key, value[key]])) as Identity
+}
+
+const grant = (value: unknown) => count(value) && value <= 4
+function databaseAccess(value: unknown) {
+  if (!object(value) || !object(value.columns) || !grant(value.assigned) ||
+      typeof value.onlyAssigned !== 'boolean' ||
+      !(value.person === null || value.person === '@creator' || isId(value.person))) return false
+  for (const [id, column] of Object.entries(value.columns)) {
+    if (!isId(id) || !object(column) || !grant(column.default) || !object(column.grants)) return false
+    for (const [owner, level] of Object.entries(column.grants)) if (!isId(owner) || !grant(level)) return false
+  }
+  return true
 }
 
 function subset(value: unknown, items: ObjectMap, test: (v: unknown) => boolean) {
@@ -108,12 +133,13 @@ function assertSnapshot(value: unknown, cursor?: Cursor, write = false): asserts
   check(object(value) && typeof value.full === 'boolean' && count(value.rev) && count(value.access))
   if (cursor) check(value.rev >= cursor.since && value.access >= cursor.access)
   if (!value.full) {
-    check(cursor && value.access === cursor.access && !Object.hasOwn(value, 'user') && !Object.hasOwn(value, 'workspace'))
+    check(cursor && value.access === cursor.access && !identityKeys.some(key => Object.hasOwn(value, key)))
   }
   if (write) {
     check(count(value.commit) && value.commit > 0 && value.commit <= value.rev)
     check(value.duplicate === undefined || value.duplicate === true)
   } else check(value.commit === undefined && value.duplicate === undefined)
+  check(value.sidebar == null || isLayout(value.sidebar))
   const doc = value.doc, versions = value.versions
   check(object(doc) && doc.schema === 1 && typeof doc.name === 'string' &&
     (doc.home === null || isId(doc.home)) && ids(doc.favorites) && object(versions))
@@ -131,7 +157,7 @@ function assertSnapshot(value: unknown, cursor?: Cursor, write = false): asserts
       Object.keys(areas).length === Object.keys(pages).length &&
       Object.keys(readOnly).length === Object.keys(dbs).length)
     for (const k of ['records', 'aiBlocked']) subset(value[k], pages, item => item === true)
-    subset(value.rules, dbs, object)
+    subset(value.rules, dbs, databaseAccess)
     subset(value.schemaLocked, dbs, item => item === true)
   }
   if (value.full) {
@@ -166,4 +192,104 @@ export function mergeAccess(target: Access, delta: Increment) {
   for (const key of accessKeys) {
     if (delta[key]) Object.assign(target[key], delta[key])
   }
+}
+
+
+const deltaFields = new Set<string>(['doc', 'versions', 'full', 'rev', 'access', ...accessKeys])
+export function emptyDelta(data: Snapshot) {
+  return data.full === false && Object.keys(data).every(key => deltaFields.has(key)) &&
+    !Object.keys(data.doc.pages).length && !Object.keys(data.doc.dbs).length &&
+    !Object.keys(data.versions.pages).length && !Object.keys(data.versions.dbs).length &&
+    accessKeys.every(key => !Object.keys(data[key] ?? {}).length)
+}
+
+const deltaKeys = new Set<string>(['pages', 'dbs', 'page_order', 'favorites', 'name', 'home'])
+function request(ok: unknown): asserts ok {
+  if (!ok) throw Error('工作区同步请求格式不正确')
+}
+
+export function checkCursor(cursor: Cursor) {
+  request(count(cursor.since) && count(cursor.access))
+}
+
+// Build and validate the exact wire body once. A retry reuses this same
+// detached delta, version vector and idempotency key, even after new typing.
+export function buildCommitBody(input: {
+  cursor: Cursor; delta: Changes; currentVersions: Version; requestId: string; reason: string
+  meeting?: string; aiWrite: boolean
+}): Commit {
+  const { cursor, delta, currentVersions, requestId, meeting, aiWrite } = input
+  checkCursor(cursor)
+  request(isId(requestId) && typeof input.reason === 'string')
+  request(object(delta) && Object.keys(delta).every(key => deltaKeys.has(key)))
+  request(delta.page_order === undefined || ids(delta.page_order))
+  request(delta.favorites === undefined || ids(delta.favorites))
+  request(delta.home == null || isId(delta.home))
+  request(delta.name === undefined || typeof delta.name === 'string')
+  const versions: Version = { pages: {}, dbs: {} }
+  for (const kind of ['pages', 'dbs'] as const) {
+    const rows = delta[kind]
+    if (rows === undefined) continue
+    request(object(rows))
+    for (const id of Object.keys(rows)) {
+      const value = rows[id]
+      request(isId(id) && (value === null || (object(value) && value.id === id)))
+      const rev = currentVersions[kind][id]
+      if (rev === undefined) continue
+      request(count(rev) && rev > 0)
+      versions[kind][id] = rev
+    }
+  }
+  const body: Commit = {
+    since: cursor.since, access: cursor.access, versions, delta, request: requestId, label: input.reason.slice(0, 320),
+  }
+  if (meeting) {
+    request(typeof meeting === 'string' && meeting.length <= 120)
+    body.meeting = meeting
+  }
+  if (aiWrite) body.aiWrite = true
+  return body
+}
+
+type Position = { block?: string; start?: number; end?: number }
+export type PresencePeer = Position & { id: string; name?: string; portrait?: string | null }
+export type PresenceSignal = Position & { user: string; page: string; row?: string }
+const liveEvents = ['sync', 'portraits', 'discussion', 'ping', 'presence'] as const
+type LiveEvent = (typeof liveEvents)[number]
+export type LivePacket = { events: LiveEvent[]; page?: string; presence?: PresencePeer[] }
+const offset = (value: unknown) => value === undefined || (count(value) && value < 5_000_000)
+function validPosition(raw: ObjectMap): raw is ObjectMap & Position {
+  return (raw.block === undefined || isId(raw.block)) && offset(raw.start) && offset(raw.end)
+}
+
+export function decodeLivePacket(raw: unknown): LivePacket | undefined {
+  if (typeof raw !== 'string') return
+  let packet: unknown
+  try { packet = JSON.parse(raw) } catch { return }
+  if (!object(packet) || !Array.isArray(packet.events)) return
+  const { events, page, presence } = packet
+  if (!events.every(name => typeof name === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(name))) return
+  if (page !== undefined && page !== '' && !isId(page)) return
+  const result: LivePacket = { events: events.filter((name): name is LiveEvent => liveEvents.includes(name)), page }
+  if (presence !== undefined) {
+    if (page === undefined || !Array.isArray(presence)) return
+    result.presence = []
+    for (const peer of presence) {
+      if (!object(peer) || !isId(peer.id) || !validPosition(peer)) return
+      const { id, name, portrait, block, start, end } = peer
+      if (name !== undefined && typeof name !== 'string') return
+      if (portrait != null && typeof portrait !== 'string') return
+      // The editing row is private to the sender and never belongs on a peer.
+      result.presence.push({ id, name, portrait, block, start, end })
+    }
+  }
+  return result
+}
+
+export function encodePresenceSignal(signal: PresenceSignal) {
+  const { user, page, block, start, end, row } = signal
+  if (!isId(user) || (page !== '' && !isId(page)) || !validPosition(signal) ||
+      (row !== undefined && !isId(row))) return
+  const frame = JSON.stringify(page ? { user, page, block, start, end, row } : { user, page })
+  return frame.length < 1800 ? frame : undefined
 }

@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { DatabaseSelectionController } from '../../public/database-selection.js'
+import { TableGridOpsController } from '../../public/database-grid-ops.js'
+import { col, createDB, delimited, display, newPage, row, workspace, cell, setCell, parseCell, parseDelimited, trashPage } from '../../public/model.js'
+
+function fixture() {
+  const doc = workspace()
+  const page = newPage('Scratch')
+  doc.pages[page.id] = page
+  const cols = [col('title', 'Name'), col('text', 'Notes'), col('text', 'Protected')]
+  const b = createDB(doc, page, 'Tasks', cols)
+  page.blocks = [b]
+  const db = doc.dbs[b.db]
+  const rows = ['First', 'Hidden', 'Last'].map(name => row(doc, db, name, { [cols[1].id]: name + ' note' }))
+  const chosen = new Map(), classes = new Set()
+  const bar = {
+    buttons: [],
+    replaceChildren() { this.buttons = [] },
+    append(children) { this.buttons = children.filter(Boolean) },
+  }
+  const root = {
+    querySelectorAll: () => [],
+    querySelector: selector => selector === '.bulk-holder' ? bar : null,
+    classList: {
+      contains: name => classes.has(name),
+      toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+    },
+  }
+  const ctx = { p: page, b, db, v: b.views[0], cols, rows, drawn: [rows[2], rows[0]], root }
+  const actions = { copied: [], edits: [], options: [], active: null, covered: false }
+  function button(_icon, text, run) {
+    return { text, disabled: false, click() { if (!this.disabled) run({}, this) } }
+  }
+  const host = {
+    getDoc: () => doc,
+    getRowSelectionMap: () => chosen,
+    isPublicTeam: () => false,
+    isReadOnlyType: type => type === 'formula',
+    canEditPage: p => !p.locked && p !== actions.revoked,
+    getContext: id => id === ctx.b.id ? ctx : undefined,
+    readCell: cell, writeCell: setCell,
+    cloneValue: structuredClone, getTeamPeople: () => [], seedRowForView: () => ({}),
+    parseTsv: text => parseDelimited(text, '\t'), parseCellValue: parseCell, trashPageRow: trashPage,
+    canRestorePage: () => actions.full, toast: (message, label) => { actions.toast = [message,label] },
+    changeRecords: (_ctx, records, apply) => {
+      if (actions.blocked) return false
+      actions.mutations = (actions.mutations || 0) + 1
+      actions.written = [...records].map(p=>p.id)
+      apply()
+      return true
+    },
+    isColumnLocked: (_ctx, c) => c.id === cols[2].id,
+    L: (_zh, en) => en,
+    displayCell: display,
+    formatTsv: rows => delimited(rows, '\t'),
+    copyText: text => actions.copied.push(text),
+    editPropertyBulk: (_ctx, records, column) => actions.edits.push([records.map(p => p.id), column.id]),
+    getPeekId: () => null,
+    hasPop: () => actions.covered,
+    isModal: () => false,
+    getActiveCell: () => actions.active,
+    setActiveCell: cell => { actions.active = cell },
+    ui: {
+      btn: button, ib: button, item: button,
+      label: text => text, span: () => null, div: (_cls, ...children) => children,
+      typeIcon: c => c.type, pos: () => ({}),
+      pop: (_anchor, [, options]) => { actions.options = options },
+    },
+    stop: e => { e.preventDefault() },
+  }
+  const selection = new DatabaseSelectionController(host)
+  const grid = new TableGridOpsController(selection, host)
+  return { ctx, selection, grid, actions, control: name => bar.buttons.find(b => b.text === name) }
+}
+
+test('clearing only protected or empty cells preserves redo and creates no write', () => {
+  const { ctx, grid, actions } = fixture()
+  const [first, second] = ctx.drawn
+  const text = ctx.cols[1].id
+  actions.active = {block:ctx.b.id, p:first.id, c:text}
+  grid.clearCells(ctx,[2,2,0,0])
+  actions.revoked = first
+  grid.clearCells(ctx,[1,1,0,0])
+  assert.ok(!actions.mutations)
+  assert.equal(first.props[text], 'Last note')
+  grid.clearCells(ctx,[1,2,0,1])
+  assert.equal(first.props[text], 'Last note')
+  assert.equal(second.props[text] || '', '')
+  grid.clearCells(ctx,[1,2,0,1])
+  assert.equal(actions.mutations, 1)
+  ctx.cols[1].type = 'formula'
+  actions.revoked = null
+  grid.clearCells(ctx,[1,1,0,0])
+  assert.equal(actions.mutations, 1)
+})
+
+test('linked grid writes only readable, writable targets and skips protected paste columns', () => {
+  const {ctx,grid,selection,actions}=fixture()
+  const [source,dest]=ctx.drawn, [,note,protectedCol]=ctx.cols
+  ctx.p.locked=ctx.configLocked=true
+  const drag={block:ctx.b.id,drawn:ctx.drawn,cols:ctx.cols,axis:'vertical',
+    source:{top:0,bottom:0,left:1,right:1},target:{top:0,bottom:1,left:1,right:1}}
+  actions.revoked=dest
+  grid.applyFillDrag(drag,false)
+  assert.equal(actions.mutations,undefined)
+  assert.equal(actions.toast,undefined)
+  actions.revoked=null
+  grid.applyFillDrag(drag,false)
+  assert.deepEqual(actions.written,[dest.id])
+  assert.equal(dest.props[note.id],source.props[note.id])
+  selection.selectionFor(ctx.b.id).selectSingle(0,1)
+  grid.pasteGrid(ctx,source,note,'new\tprotected')
+  assert.deepEqual(actions.written,[source.id])
+  assert.equal(source.props[note.id],'new')
+  assert.equal(source.props[protectedCol.id],undefined)
+  selection.selectionFor(ctx.b.id).selectSingle(0,2)
+  grid.pasteGrid(ctx,source,protectedCol,'protected')
+  assert.equal(actions.mutations,2)
+  actions.blocked=true
+  actions.toast=undefined
+  selection.selectionFor(ctx.b.id).selectSingle(0,1)
+  grid.pasteGrid(ctx,source,note,'stale')
+  assert.equal(actions.toast,undefined)
+  assert.equal(source.props[note.id],'new')
+})
+
+test('mixed numeric paste keeps the invalid row intact and reports only skipped numeric cells', () => {
+  const {ctx,grid,selection,actions}=fixture()
+  const [first,second]=ctx.drawn
+  const number=ctx.cols[1]
+  number.type='number'
+  first.props[number.id]=12
+  second.props[number.id]=24
+  selection.selectionFor(ctx.b.id).selectSingle(0,1)
+  grid.pasteGrid(ctx,first,number,'invalid\ninvalid')
+  assert.equal(actions.mutations,undefined)
+  assert.match(actions.toast[0],/Invalid number/)
+  grid.pasteGrid(ctx,first,number,'invalid\n48')
+  assert.deepEqual(actions.written,[second.id])
+  assert.equal(first.props[number.id],12)
+  assert.equal(second.props[number.id],48)
+  assert.match(actions.toast[0],/Skipped 1 invalid numeric cell/)
+})
+
+test('bulk trash rechecks rows and offers undo only when every deleted row remains restorable', () => {
+  for (const full of [false,true]) {
+    const {ctx,selection,actions}=fixture()
+    const [denied,record]=ctx.drawn
+    actions.full=full
+    actions.revoked=denied
+    selection.removeRows(ctx,[denied])
+    assert.equal(actions.mutations,undefined)
+    selection.removeRows(ctx,[denied,record])
+    assert.deepEqual(actions.written,[record.id])
+    assert.equal(denied.trash,undefined)
+    assert.ok(record.trash)
+    assert.equal(actions.toast[1],full?'Undo':undefined)
+  }
+})
+
+test('bulk editing respects row and column locks while copy includes every selected row', () => {
+  const { ctx, selection, actions, control } = fixture()
+  const [locked, , writable] = ctx.rows
+  locked.locked = true
+  selection.selectRow(ctx, locked, true)
+  assert.equal(control('Edit property').disabled, true)
+  assert.equal(control('Move to trash').disabled, true)
+  selection.selectRow(ctx, writable, true)
+  assert.equal(control('Edit property').disabled, false)
+  control('Edit property').click()
+  assert.deepEqual(actions.options.map(option => option.text), ['Notes'])
+  actions.options[0].click()
+  assert.deepEqual(actions.edits, [[[writable.id], ctx.cols[1].id]])
+  control('Copy cells').click()
+  assert.deepEqual(actions.copied, ['First\tFirst note\t\r\nLast\tLast note\t'])
+  control('Deselect').click()
+  assert.equal(selection.selectedCount(ctx.b.id), 0)
+  assert.equal(control('Edit property'), undefined)
+})
+
+test('Ctrl+A and Command+A use the drawn row order and leave input to an open menu', () => {
+  for (const modifier of ['ctrlKey', 'metaKey']) {
+    const { ctx, selection, grid, actions } = fixture()
+    const target = {}
+    const press = () => {
+      const event = { target, key: 'a', [modifier]: true, preventDefault() { this.prevented = true } }
+      grid.handleCellKeydown(event, ctx, ctx.drawn[1], ctx.cols[1], target)
+      return !!event.prevented
+    }
+    actions.covered = true
+    assert.equal(press(), false)
+    assert.equal(actions.active, null)
+    actions.covered = false
+    assert.equal(press(), true)
+    assert.deepEqual(actions.active.anchor, { p: ctx.drawn[0].id, c: ctx.cols[0].id })
+    assert.deepEqual(selection.getBounds(ctx), [0, 2, 0, 1])
+    const selected = []
+    grid.visitSelectedCells(ctx, null, (page, col) => selected.push([page.title, col.name]))
+    assert.deepEqual(selected, [
+      ['Last', 'Name'], ['Last', 'Notes'], ['Last', 'Protected'],
+      ['First', 'Name'], ['First', 'Notes'], ['First', 'Protected'],
+    ])
+  }
+})
+
+test('overlapping cell selections visit each coordinate once without including gaps', () => {
+  const { ctx, selection, grid } = fixture()
+  const model = selection.selectionFor(ctx.b.id)
+  model.selectSingle(0, 0)
+  model.extendTo(0, 1)
+  model.addRange(0, 1)
+  model.extendTo(1, 1)
+  model.addRange(1, 2)
+  const cells = []
+  grid.visitSelectedCells(ctx, null, (page, col) => cells.push(page.title + '/' + col.name))
+  assert.deepEqual(cells.sort(), ['First/Notes', 'First/Protected', 'Last/Name', 'Last/Notes'])
+})
+
+test('a column drag moves the visible property and leaves hidden fields, the source and other views intact', async () => {
+  const {columnOrderForMove} = await import('../../public/column-drag.js')
+  const columns=['title','a','hide','b','new'].map(id=>({id}))
+  const saved=['title','a','removed','hide','b']
+  const view={ columnOrder:saved }
+  const sibling={ columnOrder:saved }
+  const before=structuredClone({columns,sibling})
+  view.columnOrder=columnOrderForMove(columns,saved,'a','b',true)
+  assert.deepEqual(view.columnOrder,['title','hide','b','a','new'])
+  assert.deepEqual({columns,sibling},before)
+  assert.deepEqual(columnOrderForMove(columns,undefined,'new','a',false),['title','new','a','hide','b'])
+  assert.deepEqual(columnOrderForMove(columns,['b','a','a'],'title','b',false),['title','b','a','hide','new'])
+  for(const [id,target] of [['missing','a'],['a','missing'],['b','b'],['a','title']])
+    assert.equal(columnOrderForMove(columns,saved,id,target,true),null)
+})

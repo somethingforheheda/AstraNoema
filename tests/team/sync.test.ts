@@ -16,7 +16,9 @@ const built = await build({
   stdin: {
     contents: `export {Sync} from './client/sync.ts'
       export {decodeSnapshot, identity} from './client/sync-contract.ts'
-      export {S, change, typing} from './public/state.js'
+      export {captureEdit, replayEdit} from './client/sync-history.ts'
+      export {conflictChoices, mergeProjection, reconcile} from './client/sync-merge.ts'
+      export {S, change, typing, finishUpload} from './public/state.js'
       export {sidebarStructureKey} from './public/navigation.js'
       export {setCell, query, cell} from './public/model.js'`,
     resolveDir: process.cwd(),
@@ -25,7 +27,10 @@ const built = await build({
   write: false,
   format: 'esm',
 })
-const { Sync, S, change, typing, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity } = await import(
+const {
+  Sync, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
+  captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile,
+} = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
 )
 
@@ -105,6 +110,47 @@ test('a read-only host replays only its own still-writable linked records', () =
     team.ended = true
     clearTimeout(team.timer)
   }
+})
+
+test('a content editor can undo and redo only authorized records on the actual source page', t => {
+  const { team, doc, db, record } = sample()
+  t.after(() => { team.ended = true; clearTimeout(team.timer) })
+  const source = doc.pages[db.page]
+  source.locked = true // A read-only projection of the host, while records remain writable.
+  Object.assign(team.info.roles, { [source.id]: 3, [record.id]: 3 })
+  team.info.dbRoles[db.id] = 3
+  team.info.readOnly[db.id] = ['c_price']
+  Object.assign(S, { pageId: source.id, peekId: null, base: structuredClone(doc) })
+  const qty = record.props.c_qty, price = record.props.c_price
+  const allowed = (redo = false) => team.canReplayRecords(S.doc.pages[source.id], redo)
+  assert.equal(team.canEdit(source), false)
+  // Grid operations use a workspace delta without touching the host page.
+  change('Clear cell', () => { delete record.props.c_qty }, 'db:' + db.id, null)
+  assert.equal(allowed(), true)
+  assert.equal(allowed(true), false)
+  team.info.readOnly[db.id].push('c_qty')
+  assert.equal(allowed(), false)
+  team.info.readOnly[db.id].pop()
+  team.info.roles[source.id] = 2
+  assert.equal(allowed(), false)
+  team.info.roles[source.id] = 3
+  db.page = 'elsewhere'
+  assert.equal(allowed(), false)
+  db.page = source.id
+  record.trash = Date.now()
+  assert.equal(allowed(), false)
+  delete record.trash
+  assert.equal(allowed(), true)
+  team.undo(false, true)
+  assert.equal(S.doc.pages[record.id].props.c_qty, qty)
+  assert.equal(allowed(true), true)
+  team.info.roles[record.id] = 1
+  assert.equal(allowed(true), false)
+  team.info.roles[record.id] = 3
+  team.undo(true)
+  assert.equal(S.doc.pages[record.id].props.c_qty, undefined)
+  assert.equal(S.doc.pages[record.id].props.c_price, price)
+  assert.deepEqual(S.doc.pages[source.id], S.base.pages[source.id])
 })
 
 for (const linked of [false, true]) {
@@ -528,6 +574,9 @@ test('sync checks permission maps, item IDs and revisions before publishing any 
   const cursor = {since: 1, access: 2}
   const packet = syncAck(doc, {delta: {pages: {[record.id]:record}, dbs:{[db.id]:db}}, ...cursor}, 4)
   assert.equal(decodeSnapshot(packet, cursor), packet)
+  const rule = { person: '@creator', onlyAssigned: true, assigned: 0, columns: { amount: { default: 4, grants: { bob: 0 } } } }
+  packet.rules[db.id] = rule
+  assert.equal(decodeSnapshot(packet, cursor).rules[db.id].columns.amount.grants.bob, 0)
   const blank = syncAck(doc, {...cursor}, 2)
   const {doc: empty, versions} = blank
   const advance = {doc:empty, versions, rev:2, access:2, full:false}
@@ -544,6 +593,11 @@ test('sync checks permission maps, item IDs and revisions before publishing any 
     x => x.roles[record.id] = 0, x => x.roles[record.id] = 6, x => x.dbRoles[db.id] = 3.5,
     x => x.doc.dbs[db.id].id = 'wrong', x => x.doc.pages[record.id].id = 'wrong',
     x => x.aiBlocked = JSON.parse('{"__proto__":true}'), x => x.rules = [],
+    x => x.rules[db.id].assigned = 5, x => x.rules[db.id].columns = null,
+    x => x.rules[db.id].columns.amount.grants.bob = '0',
+    x => x.rules[db.id].columns.amount.default = -1, x => x.rules[db.id].person = 3,
+    x => x.rules[db.id].onlyAssigned = 'false',
+    x => x.rules[db.id].columns.amount.grants = JSON.parse('{"constructor":4}'),
     x => x.readOnly[db.id] = 'all', x => x.user = {id: 'other'},
     x => x.workspace = {id: 'other'}, x => x.doc.favorites = ['constructor'],
   ]) {
@@ -678,4 +732,409 @@ test('revoked page handles and old sessions cannot acquire the new-page fallback
   assert.equal(team.role(doc.pages[record.id]), 0)
   team.change('old tab', () => { calls++ }, false, doc.pages[record.id])
   assert.equal(calls, 0)
+})
+
+function pendingResponse() {
+  let resolve!: (response: Response) => void
+  const promise = new Promise<Response>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+test('changing pages during a save keeps the original target and serializes only touched versions', async t => {
+  const { doc, team, record, col, edit } = sample()
+  Object.assign(team.info, localIdentity())
+  team.versions.pages = { [record.id]: 1, unrelated: 1 }
+  const wait = pendingResponse()
+  const original = globalThis.fetch
+  t.after(() => { team.ended = true; globalThis.fetch = original })
+  let body
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, '/api/team')
+    body = JSON.parse(String(init.body))
+    return wait.promise
+  }
+  S.pageId = record.id
+  team.nextMeeting = 'meeting-1'
+  team.pendingAiWrite = true
+  edit(record, col('c_qty'), 917)
+  const finished = team.flush()
+  assert.equal(body.action, 'commit')
+  assert.equal(body.meeting, 'meeting-1')
+  assert.equal(body.aiWrite, true)
+  assert.deepEqual(body.versions, { pages: { [record.id]: 1 }, dbs: {} })
+  assert.deepEqual(Object.keys(body.delta.pages), [record.id])
+  S.pageId = doc.home
+  wait.resolve(Response.json(syncAck(doc, body, 2)))
+  await finished
+  assert.equal(S.pageId, doc.home)
+  assert.equal(S.base.pages[record.id].props.c_qty, 917)
+  assert.equal(S.rev, 2)
+  assert.equal(team.pending, undefined)
+})
+
+test('a duplicate receipt followed by an outage only retries the original read before sending later typing', async t => {
+  const { doc, team, record, col, edit } = sample()
+  Object.assign(team.info, localIdentity())
+  team.versions.pages = { [record.id]: 1 }
+  const original = globalThis.fetch
+  t.after(() => { team.ended = true; globalThis.fetch = original })
+  const calls = []
+  const wait = pendingResponse()
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init.body))
+    calls.push(body)
+    if (calls.length === 1) return wait.promise
+    if (calls.length === 2) throw Error('offline')
+    if (calls.length === 3) {
+      const delta = calls[0].delta
+      return Response.json(syncAck(doc, { ...body, delta }, 3))
+    }
+    return Response.json(syncAck(doc, body, 4))
+  }
+  edit(record, col('c_qty'), 911)
+  const first = team.flush()
+  edit(record, col('c_qty'), 912)
+  wait.resolve(Response.json({ ...syncAck(doc, calls[0], 2), duplicate: true }))
+  await first
+  assert.equal(S.status, 'offline')
+  assert.equal(team.pending.acknowledged, true)
+  assert.equal(S.doc.pages[record.id].props.c_qty, 912)
+  await team.flush()
+  assert.deepEqual(calls.map(call => call.action), ['commit', 'sync', 'sync', 'commit'])
+  assert.deepEqual(calls[1], { since: 1, access: 0, action: 'sync' })
+  assert.deepEqual(calls[2], calls[1])
+  assert.equal(calls[3].since, 3)
+  assert.equal(calls[3].versions.pages[record.id], 3)
+  assert.notEqual(calls[3].request, calls[0].request)
+  assert.equal(S.base.pages[record.id].props.c_qty, 912)
+  assert.equal(S.status, 'saved')
+})
+
+test('a workspace or user switch in place retires a late profile and an unacknowledged save together', async t => {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  for (const switchUser of [true, false]) {
+    const { team, record, doc, edit, col } = sample()
+    Object.assign(team.info, localIdentity())
+    const profile = pendingResponse(), commit = pendingResponse()
+    const requests = []
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      requests.push(body)
+      return body.action === 'me' ? profile.promise : commit.promise
+    }
+    try {
+      const pending = team.currentIdentity('workspace')
+      edit(record, col('c_qty'), 826)
+      const saved = team.flush()
+      if (switchUser) team.info.user.id = 'new-owner'
+      else team.info.workspace.id = 'new-space'
+      profile.resolve(switchUser
+        ? Response.json(localIdentity('Late'))
+        : Response.json({ error: 'expired' }, { status: 401 }))
+      commit.resolve(Response.json(syncAck(doc, requests[1], 2)))
+      assert.equal(await pending, undefined)
+      await saved
+      assert.equal(S.rev, 1)
+      await team.refresh()
+      assert.deepEqual(requests.map(body => body.action), ['me', 'commit'])
+      assert.equal(team.role(record), 0)
+      assert.equal(await team.connected(), false)
+    } finally { team.ended = true }
+  }
+})
+
+test('ending a workspace aborts its pending request and ignores a late response', async t => {
+  const { doc, team } = sample()
+  Object.assign(team.info, localIdentity())
+  const wait = pendingResponse()
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  let signal: AbortSignal
+  globalThis.fetch = async (_url, init) => {
+    signal = init.signal
+    return wait.promise
+  }
+  const pending = team.refresh()
+  assert.equal(signal.aborted, false)
+  team.ended = true
+  assert.equal(signal.aborted, true)
+  wait.resolve(Response.json(syncAck(doc, { access: 0 }, 3)))
+  await pending
+  assert.equal(S.rev, 1)
+})
+
+test('presence follows the current permitted page and cannot paint from an old socket or a chat page', t => {
+  const { doc, record, team } = sample()
+  Object.assign(team.info, localIdentity())
+  const original = globalThis.WebSocket
+  const sockets = []
+  let chat = false, paints = 0
+  team.ai = { inChatPage: () => chat }
+  team.paint = () => { paints++ }
+  globalThis.WebSocket = class {
+    closed = false
+    constructor(url: string) {
+      assert.equal(url, 'wss://example.test/live')
+      sockets.push(this)
+    }
+    close() { this.closed = true }
+  } as unknown as typeof WebSocket
+  t.after(() => { team.ended = true; globalThis.WebSocket = original })
+  const message = (socket, page, peer) => socket.onmessage({
+    data: JSON.stringify({ events: ['presence'], page, presence: [peer] }),
+  })
+  S.pageId = doc.home
+  team.connect()
+  team.connect()
+  assert.equal(sockets[0].closed, true)
+  message(sockets[0], doc.home, { id: 'retired' })
+  message(sockets[1], record.id, { id: 'other-page' })
+  message(sockets[1], doc.home, { id: 'invalid', start: -1 })
+  chat = true
+  message(sockets[1], doc.home, { id: 'hidden' })
+  chat = false
+  delete team.info.roles[doc.home]
+  message(sockets[1], doc.home, { id: 'revoked' })
+  assert.equal(paints, 0)
+  team.info.roles[doc.home] = 5
+  message(sockets[1], doc.home, { id: 'live', row: 'private', block: '_title', start: 0 })
+  assert.equal(paints, 1)
+  assert.equal(team.online[0].id, 'live')
+  assert.equal(team.online[0].row, undefined)
+  assert.equal(team.online[0].start, 0)
+})
+
+function twoPages() {
+  const page = (id: string) => ({ id, title: id, props: {}, blocks: [{ id: 'text', type: 'text', html: 'base' }] })
+  const doc = {
+    schema: 1, name: 'Demo', home: 'current', favorites: [], dbs: {},
+    pages: { current: page('current'), secondary: page('secondary') },
+  }
+  const team = new Sync()
+  const full = (pages, rev: number, access: number) => ({
+    ...syncAck(doc, { delta: { pages }, access }, rev), ...localIdentity(), full: true,
+  })
+  Object.assign(S, {
+    team, doc, rev: 1, status: 'saved', disconnected: false, base: structuredClone(doc),
+    pageId: doc.home, peekId: null, render: () => {},
+  })
+  team.updateInfo(full(doc.pages, 1, 1))
+  return { team, doc, full }
+}
+
+test('a full permission refresh retires revoked pages, the active peek, edit history and delayed profile reads', async t => {
+  const { team, doc, full } = twoPages()
+  const original = globalThis.fetch
+  t.after(() => { team.ended = true; globalThis.fetch = original; S.peekId = null })
+  let retention
+  team.resetUI = keep => { retention = keep }
+  team.undoStack.push({ group: 'local' })
+  team.redoStack.push({ group: 'previous' })
+  S.peekId = 'secondary'
+  const secondary = doc.pages.secondary
+  const profile = pendingResponse()
+  const head = full({ current: doc.pages.current }, 2, 2)
+  head.roles.current = 1
+  globalThis.fetch = async (_url, init) =>
+    JSON.parse(String(init.body)).action === 'me' ? profile.promise : Response.json(head)
+  const old = team.currentIdentity('portraits')
+  await team.refresh()
+  assert.equal(team.access, 2)
+  assert.equal(retention, false)
+  assert.equal(S.peekId, null)
+  assert.equal(team.undoStack.length + team.redoStack.length, 0)
+  assert.equal(team.role(secondary), 0)
+  assert.equal(team.canEdit(doc.pages.current), false)
+  assert.equal(S.base.pages.secondary, undefined)
+  assert.equal(S.doc.pages.secondary, undefined)
+  profile.resolve(Response.json(localIdentity('Retired')))
+  assert.equal(await old, undefined)
+})
+
+test('an independent server change on a conflicting page is retained when retrying the local title', async t => {
+  const { team, doc, full } = twoPages()
+  const original = globalThis.fetch
+  t.after(() => { team.ended = true; globalThis.fetch = original })
+  const server = structuredClone(doc)
+  server.pages.current.blocks.push({ id: 'new-block', type: 'text', html: 'peer text' })
+  const head = full(server.pages, 2, 1)
+  const calls = []
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init.body))
+    calls.push(body)
+    if (calls.length === 1) return Response.json({ error: 'version changed' }, { status: 409 })
+    if (body.action === 'sync') return Response.json(head)
+    return Response.json(syncAck(doc, body, 3))
+  }
+  typing(doc.pages.current, 'title', () => { doc.pages.current.title = 'local title' })
+  await team.flush()
+  assert.deepEqual(calls.map(call => call.action), ['commit', 'sync', 'commit'])
+  assert.equal(calls[2].since, 2)
+  assert.equal(calls[2].versions.pages.current, 2)
+  assert.equal(calls[2].delta.pages.current.title, 'local title')
+  assert.equal(calls[2].delta.pages.current.blocks[1].html, 'peer text')
+  assert.equal(S.status, 'saved')
+})
+
+test('profile reads and full snapshots apply the same metadata checks, incremental packets cannot replace identity', t => {
+  const { team, full, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const head = full(doc.pages, 2, 1)
+  const cursor = { since: 1, access: 1 }
+  const delta = syncAck(doc, cursor, 2)
+  for (const invalid of [
+    { spaces: [{ id: 's', name: 'Missing role' }] },
+    { inbox: ['untyped'] },
+    { upcoming: [{ pid: 'current', due: 'tomorrow', msg: 'later' }] },
+    { notifyPrefs: { mentions: 'false' } },
+  ]) {
+    assert.throws(() => identity({ ...localIdentity(), ...invalid }), /同步数据/)
+    assert.throws(() => decodeSnapshot({ ...head, ...invalid }), /同步数据/)
+  }
+  for (const identityField of [{ people: [] }, { public: true }, { canCreate: true }, { notifyPrefs: {} }])
+    assert.throws(() => decodeSnapshot({ ...delta, ...identityField }, cursor), /同步数据/)
+})
+
+test('rolling back a failed child creation restores the parent object and detaches its confirmed baseline', t => {
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const parent = doc.pages.current
+  const base = { ...doc, pages: { ...doc.pages } }
+  const edit = captureEdit(doc, parent, { create: 'child' }, false)
+  edit.detach(base)
+  parent.blocks[0].html = 'not saved'
+  delete doc.pages.current
+  Object.assign(doc.pages, { child: { ...parent, id: 'child' } })
+  const restored = edit.rollback(doc)
+  assert.equal(restored.pages.current, parent)
+  assert.equal(restored.pages.child, undefined)
+  assert.equal(parent.blocks[0].html, 'base')
+  parent.blocks[0].html = 'next edit'
+  assert.equal(base.pages.current.blocks[0].html, 'base')
+})
+
+test('completing an undone upload only updates the redo entry and schedules no write', t => {
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const page = doc.pages.current
+  const file = { id: 'async', type: 'file', html: '', upload: { id: 'absent' } }
+  change('insert file', () => page.blocks.push(file), false, page)
+  team.undo()
+  const serial = S.editSerial
+  const media = { asset: 'fixture', name: 'example.txt' }
+  assert.equal(finishUpload('absent', { kind: 'file', media }).length, 0)
+  assert.equal(S.editSerial, serial)
+  team.undo(true)
+  const restored = S.doc.pages.current.blocks.find(b => b.id === 'async')
+  assert.deepEqual(restored.media, media)
+  assert.equal(restored.upload, undefined)
+})
+
+test('a late upload is replayed through both sides of history, including an insertion with a null inverse', t => {
+  let now = 1750000000000
+  t.mock.method(Date,'now',() => now)
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const parent = doc.pages.current
+  const child = {
+    id: 'child', parent: parent.id, title: 'child', props: {},
+    blocks: [{ id: 'upload', type: 'file', html: '', upload: { id: 'task' } }],
+  }
+  change('insert page', () => { Object.assign(doc.pages, { child }) }, false, parent, '', { create: child.id })
+  assert.equal(team.undoStack[0].a.pages.child, null)
+  typing(child, 'child-title', () => { child.title = 'updated' })
+  team.undo()
+  const media = { asset: 'fixture', name: 'sample.txt' }
+  now += 4000
+  finishUpload('task', { kind: 'file', media })
+  team.undo(true)
+  assert.equal(S.doc.pages.child.title, 'updated')
+  assert.deepEqual(S.doc.pages.child.blocks[0].media, media)
+  team.undo()
+  team.undo()
+  assert.equal(S.doc.pages.child, undefined)
+  team.undo(true)
+  assert.deepEqual(S.doc.pages.child.blocks[0].media, media)
+  assert.equal(S.doc.pages.child.blocks[0].upload, undefined)
+})
+
+test('revoking one of two undo targets leaves both pages and the history entry untouched', t => {
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const parent = doc.pages.current
+  change('create child', () => {
+    parent.title = 'local parent'
+    Object.assign(doc.pages, { child: { id: 'child', parent: parent.id, title: 'New page', blocks: [], props: {} } })
+  }, false, parent, '', { create: 'child' })
+  team.info.roles.child = 1
+  const before = structuredClone(doc)
+  const entry = team.undoStack.at(-1), original = structuredClone(entry)
+  assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
+  assert.deepEqual(doc, before)
+  assert.deepEqual(entry, original)
+  assert.equal(team.canUndo(false), true)
+})
+
+test('a newly read-only column blocks replay of its own edit but leaves independent cells eligible', t => {
+  const { team, db, record, col, edit } = sample()
+  t.after(() => { team.ended = true })
+  const old = record.props.c_qty
+  edit(record, col('c_qty'), 719)
+  const entry = team.undoStack.at(-1)
+  team.info.readOnly[db.id] = ['c_qty']
+  assert.throws(() => replayEdit(S.doc, team, entry, false), /访问权限/)
+  assert.equal(S.doc.pages[record.id].props.c_qty, 719)
+  team.info.readOnly[db.id] = ['unrelated']
+  team.undo()
+  assert.equal(S.doc.pages[record.id].props.c_qty, old)
+})
+
+test('a remote prefix survives undo of a disjoint rich text edit after block reordering', () => {
+  const original = 'Left context 🐋 middle original right context'
+  const edited = original.replace('original', 'revised')
+  const page = text => ({
+    id: 'page', title: 'page', props: {},
+    blocks: [{ id: 'first', type: 'text', html: text }, { id: 'second', type: 'text', html: 'other' }],
+  })
+  const live = page('peer ' + edited)
+  live.blocks.reverse()
+  const result = reconcile({ page: page(edited) }, { page: page(original) }, { page: live })
+  assert.equal(result.page.blocks[0].id, 'second')
+  assert.equal(result.page.blocks[1].html, 'peer ' + original)
+  assert.equal(live.blocks[1].html, 'peer ' + edited)
+})
+
+test('the keep-both choice duplicates only the single disputed sentence after its descendants', () => {
+  const page = text => ({
+    id: 'page', title: 'page', props: {}, blocks: [
+      { id: 'parent', type: 'text', html: text },
+      { id: 'child', type: 'text', html: 'child', depth: 1 },
+      { id: 'sibling', type: 'text', html: 'sibling' },
+    ],
+  })
+  const original = page('original'), mine = page('mine'), theirs = page('theirs')
+  const choices = conflictChoices('pages', original, mine, theirs)
+  assert.deepEqual(choices.both.blocks.map(block => block.html), ['theirs', 'child', 'mine', 'sibling'])
+  assert.equal(choices.both.blocks[0].id, 'parent')
+  assert.notEqual(choices.both.blocks[2].id, 'parent')
+  assert.equal(mine.blocks.length, 3)
+  for (const item of [original, mine, theirs]) Object.assign(item.blocks[0], { media: { asset: 'fixture' } })
+  assert.equal(conflictChoices('pages', original, mine, theirs).both, undefined)
+})
+
+test('an acknowledged clear of home adopts the returned default without dropping a later local favorite', t => {
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const sent = { home: null }
+  S.doc.home = null
+  S.doc.favorites = ['current']
+  const head = syncAck({ ...doc, home: 'secondary', favorites: [] }, { access: 1 }, 2)
+  mergeProjection(S.doc, S.base, head, sent, {
+    dirty: true, reset: false, fullSync: false, revoked: new Set(), restricted: new Set(),
+  })
+  assert.equal(S.doc.home, 'secondary')
+  assert.equal(S.base.home, 'secondary')
+  assert.deepEqual(S.base.favorites, [])
+  assert.deepEqual(S.doc.favorites, ['current'])
 })

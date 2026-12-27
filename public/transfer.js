@@ -42,8 +42,10 @@ function saveText(name, text, type = "text/plain") {
 function md(html, options) {
   const root = div("");
   root.innerHTML = cleanHTML(html);
-  function render(el) {
-    if (el.nodeType === 3) return el.data;
+  function render(node) {
+    if (node.nodeType === 3) return node.data;
+    if (node.nodeType !== 1) return "";
+    const el = node;
     const content = Array.from(el.childNodes).map(render).join("");
     switch (el.nodeName) {
       case "B":
@@ -58,7 +60,7 @@ function md(html, options) {
         return "~~" + content + "~~";
       case "A": {
         if (el.dataset.ref && options?.relativePage) {
-          const ref = options.doc.pages[el.dataset.ref];
+          const ref = options.doc?.pages[el.dataset.ref];
           const path = ref && options.relativePage(ref);
           return path ? "[" + content + "](" + path + ")" : content;
         }
@@ -90,8 +92,9 @@ function exportCell(doc, p, c) {
   }
   return display(doc, p, c);
 }
-function matrix(ctx) {
-  return [ctx.cols.map((c) => c.name), ...ctx.rows.map((p) => ctx.cols.map((c) => exportCell(S.doc, p, c)))];
+function matrix(ctx, doc = S.doc) {
+  if (!doc) return [ctx.cols.map((c) => c.name)];
+  return [ctx.cols.map((c) => c.name), ...ctx.rows.map((p) => ctx.cols.map((c) => exportCell(doc, p, c)))];
 }
 function liveContext(ctx) {
   const db = S.doc?.dbs?.[ctx?.db?.id] || ctx?.db;
@@ -106,11 +109,18 @@ function contextFor(b) {
   const db = S.doc.dbs[b.db], v = b.views?.[0];
   return db && v ? { db, v, b, cols: visibleCols(db, v), rows: query(S.doc, db, v) } : null;
 }
+function resolveContext(b) {
+  const live = S.context?.(b.id);
+  return live || contextFor(b);
+}
 function toMarkdown(p, options = {}) {
   const out = ["# " + title(p)];
   if (!options.archive) out.push("");
   const doc = options.doc || S.doc;
-  if (p.db && !options.relativePage) for (const c of doc.dbs[p.db]?.columns.slice(1) || []) out.push("- **" + c.name + "** " + display(doc, p, c));
+  if (p.db && doc && !options.relativePage) {
+    const record = { ...p, db: p.db };
+    for (const c of doc.dbs[p.db]?.columns.slice(1) || []) out.push("- **" + c.name + "** " + display(doc, record, c));
+  }
   let n = 0, previousText = false;
   for (const b of p.blocks) {
     const txt = md(b.html || "", options), pad = "  ".repeat(b.depth || 0);
@@ -150,8 +160,8 @@ function toMarkdown(p, options = {}) {
       }
       case "page":
       case "link": {
-        const dest = doc.pages[b.page];
-        const href = dest && !trashed(doc, dest) ? options.relativePage ? options.relativePage(dest) : pageURL(dest) : "";
+        const dest = doc && b.page ? doc.pages[b.page] : void 0;
+        const href = dest && doc && !trashed(doc, dest) ? options.relativePage ? options.relativePage(dest) : pageURL(dest) : "";
         raw = href ? "[" + title(dest) + "](" + href + ")" : "";
         break;
       }
@@ -170,19 +180,19 @@ function toMarkdown(p, options = {}) {
         break;
       }
       case "database": {
-        const db = doc.dbs[b.db];
-        if (!db || db.trash || trashed(doc, doc.pages[db.page])) break;
+        const db = doc && b.db ? doc.dbs[b.db] : void 0;
+        if (!db || db.trash || !doc || trashed(doc, doc.pages[db.page])) break;
         if (options.database) {
           const href = options.database(db);
           raw = href ? "[" + (db.title || "Database") + "](" + href + ")" : "";
         } else {
-          const ctx = S.context?.(b.id) || contextFor(b);
-          if (ctx) raw = "## " + ctx.db.title + "\n\n" + mdTable(matrix(ctx));
+          const ctx = resolveContext(b);
+          if (ctx) raw = "## " + ctx.db.title + "\n\n" + mdTable(matrix(ctx, doc));
         }
         break;
       }
       case "table":
-        raw = mdTable(b.cells.map((r) => r.map((v) => md(v, options))));
+        raw = mdTable((b.cells || []).map((r) => r.map((v) => md(v, options))));
         break;
       case "toggle":
         raw = "- " + txt;
@@ -201,9 +211,11 @@ function toMarkdown(p, options = {}) {
 }
 function collectSubpages(root, seen = /* @__PURE__ */ new Set()) {
   const out = [];
+  const doc = S.doc;
+  if (!doc) return out;
   seen.add(root.id);
   const visit = (parent) => {
-    const direct = Object.values(S.doc.pages).filter((x) => x && !x.db && !x.template && !trashed(S.doc, x) && x.parent === parent.id && !seen.has(x.id));
+    const direct = Object.values(doc.pages).filter((x) => x && !x.db && !x.template && !trashed(doc, x) && x.parent === parent.id && !seen.has(x.id));
     for (const child of direct) {
       seen.add(child.id);
       out.push(child);
@@ -230,9 +242,10 @@ function mediaHref(m) {
   return "";
 }
 function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set()) {
+  const doc = S.doc;
   const parts = ["<" + headingTag + ">" + (p.icon ? escHTML(p.icon) + " " : "") + escHTML(title(p)) + "</" + headingTag + ">"];
-  if (p.db && S.doc.dbs[p.db]) {
-    const props = (S.doc.dbs[p.db].columns || []).slice(1).map((c) => "<li><strong>" + escHTML(c.name) + "</strong>: " + escHTML(display(S.doc, p, c)) + "</li>").join("");
+  if (p.db && doc?.dbs[p.db]) {
+    const props = (doc.dbs[p.db].columns || []).slice(1).map((c) => "<li><strong>" + escHTML(c.name) + "</strong>: " + escHTML(display(doc, p, c)) + "</li>").join("");
     if (props) parts.push('<ul class="props">' + props + "</ul>");
   }
   const renderBlocks = (blocks) => {
@@ -277,8 +290,8 @@ function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set(
           break;
         case "page":
         case "link": {
-          const dest = S.doc.pages[b.page];
-          if (dest && !trashed(S.doc, dest)) {
+          const dest = doc && b.page ? doc.pages[b.page] : void 0;
+          if (dest && doc && !trashed(doc, dest)) {
             const href = subIds.has(dest.id) ? "#sub-" + dest.id : pageURL(dest);
             const label2 = (dest.icon ? escHTML(dest.icon) + " " : "\u{1F4C4} ") + escHTML(title(dest));
             out.push('<p class="page-ref"' + indent + '><a href="' + escHTML(href) + '">' + label2 + "</a></p>");
@@ -286,10 +299,10 @@ function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set(
           break;
         }
         case "database": {
-          const db = S.doc.dbs[b.db];
-          if (!db || db.trash || trashed(S.doc, S.doc.pages[db.page])) break;
-          const ctx = S.context(b.id) || contextFor(b);
-          out.push("<h3>" + escHTML(ctx.db.title || L("\u6570\u636E\u5E93", "Database")) + "</h3>" + htmlTable(matrix(ctx)));
+          const db = doc && b.db ? doc.dbs[b.db] : void 0;
+          if (!db || db.trash || !doc || trashed(doc, doc.pages[db.page])) break;
+          const ctx = resolveContext(b);
+          if (ctx) out.push("<h3>" + escHTML(ctx.db.title || L("\u6570\u636E\u5E93", "Database")) + "</h3>" + htmlTable(matrix(ctx, doc)));
           break;
         }
         case "bookmark":
@@ -362,14 +375,15 @@ function exportCSV(ctx) {
   saveText((live.db.title || "Database") + " - " + live.v.name + ".csv", "\uFEFF" + formatSafeCSV(matrix(live), ","), "text/csv");
 }
 function exportMenu(p) {
-  const dbs = p.blocks.filter((b) => b.type === "database" && S.doc.dbs[b.db]);
+  const doc = S.doc;
+  const dbs = p.blocks.filter((b) => b.type === "database" && Boolean(b.db && doc?.dbs[b.db]));
   const subs = collectSubpages(p);
   let fmt = "md";
   let includeSubs = false;
   const options = [
     ["md", L("Markdown (.md)", "Markdown (.md)"), { icon: "page" }],
     ["html", L("HTML \u7F51\u9875 (.html)", "HTML (.html)"), { icon: "globe" }],
-    ...dbs.map((b) => ["csv:" + b.id, "CSV \xB7 " + (S.doc.dbs[b.db].title || title(p)) + " (.csv)", { icon: "table" }]),
+    ...dbs.map((b) => ["csv:" + b.id, "CSV \xB7 " + (doc?.dbs[b.db]?.title || title(p)) + " (.csv)", { icon: "table" }]),
     ["zip", L("\u5DE5\u4F5C\u533A Markdown\u3001CSV \u548C\u9644\u4EF6 (.zip)", "Workspace Markdown, CSV & media (.zip)"), { icon: "archive" }],
     ["ink", L("\u5B8C\u6574\u5DE5\u4F5C\u533A\u5907\u4EFD (.ink)", "Workspace backup (.ink)"), { icon: "download" }]
   ];
@@ -382,7 +396,8 @@ function exportMenu(p) {
       zip: L("\u5BFC\u51FA\u6574\u4E2A\u5DE5\u4F5C\u533A\u7684\u9875\u9762\u3001\u6570\u636E\u5E93\u548C\u4E0A\u4F20\u9644\u4EF6\uFF0C\u4E0D\u542B\u56DE\u6536\u7AD9\u4E0E\u5386\u53F2\u8BB0\u5F55\u3002", "Exports active workspace pages, databases and media without trash or history."),
       ink: L("\u5305\u542B\u5168\u90E8\u9875\u9762\u3001\u6570\u636E\u6E90\u3001\u89C6\u56FE\u914D\u7F6E\u548C\u4E0A\u4F20\u9644\u4EF6\uFF0C\u53EF\u7528\u4E8E\u5B8C\u6574\u6062\u590D\u5DE5\u4F5C\u533A\u3002", "Full workspace archive including all pages, databases, views and attachments.")
     };
-    descEl.textContent = fmt.startsWith("csv:") ? L("\u6309\u5F53\u524D\u89C6\u56FE\u5BFC\u51FA\u6570\u636E\u5E93\u8868\u683C\u4E3A UTF-8 CSV\uFF0C\u53EF\u76F4\u63A5\u7528 Excel \u6216 Numbers \u6253\u5F00\u3002", "Exports the database table as UTF-8 CSV for Excel or Numbers.") : tips[fmt] || "";
+    const tipText = fmt === "md" || fmt === "html" || fmt === "zip" || fmt === "ink" ? tips[fmt] : "";
+    descEl.textContent = fmt.startsWith("csv:") ? L("\u6309\u5F53\u524D\u89C6\u56FE\u5BFC\u51FA\u6570\u636E\u5E93\u8868\u683C\u4E3A UTF-8 CSV\uFF0C\u53EF\u76F4\u63A5\u7528 Excel \u6216 Numbers \u6253\u5F00\u3002", "Exports the database table as UTF-8 CSV for Excel or Numbers.") : tipText;
     const supportsSubs = fmt === "md" || fmt === "html";
     subWrap.hidden = !supportsSubs;
     if (supportsSubs) {
@@ -416,7 +431,8 @@ function exportMenu(p) {
     } else if (fmt.startsWith("csv:")) {
       const bid = fmt.slice(4);
       const b = dbs.find((x) => x.id === bid);
-      if (b) exportCSV(S.context(b.id) || contextFor(b));
+      const ctx = b ? resolveContext(b) : null;
+      if (ctx) exportCSV(ctx);
     } else if (fmt === "zip") {
       void exportReadable();
     } else if (fmt === "ink") {
@@ -439,6 +455,7 @@ async function importBackup(file) {
         throw Error(L("\u8BF7\u7B49\u5F85\u5F53\u524D\u4FEE\u6539\u548C\u9644\u4EF6\u4FDD\u5B58\u5B8C\u6BD5\u3002", "Wait for pending changes and uploads to finish."));
     };
     const store = S.store, team = S.team, actor = team?.info.user.id, workspaceId = team?.info.workspace?.id;
+    if (!store) throw Error(L("\u5DE5\u4F5C\u533A\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", "Workspace store is not ready."));
     const changed = () => Error(L("\u5DE5\u4F5C\u533A\u6216\u5185\u5BB9\u5DF2\u66F4\u6539\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5907\u4EFD\u3002", "The workspace or its contents changed. Select the backup again."));
     const current = () => {
       if (S.store !== store || S.team !== team || team?.ended || team?.paused || actor !== team?.info.user.id || workspaceId !== team?.info.workspace?.id) throw changed();
@@ -486,13 +503,13 @@ async function importBackup(file) {
         if (!team) await checkRev();
         const savedDoc = await store.saveBackup(plan, update, signal, guard);
         if (!isRecord(savedDoc)) throw new TransferError("invalid-response", L("\u4FDD\u5B58\u5907\u4EFD\u8FD4\u56DE\u6570\u636E\u65E0\u6548", "Invalid backup save response"));
-        validateDoc(savedDoc);
+        const restored2 = validateDoc(savedDoc);
         if (plan.files.length) {
           for (const k of collectAssetKeys(savedDoc)) if (!isAssetKey(k)) throw new TransferError("invalid-response", L("\u9644\u4EF6\u4E0A\u4F20\u540E\u8FD4\u56DE\u4E86\u65E0\u6548\u7684\u9644\u4EF6 ID", "Invalid attachment ID after upload"));
         }
         if (!team && plan.files.length) await checkRev();
         stopAborted(signal);
-        return savedDoc;
+        return restored2;
       };
       const doc = await transferTask(L("\u6B63\u5728\u5BFC\u5165\u5907\u4EFD", "Importing backup"), write);
       check();
@@ -537,14 +554,14 @@ function parseCSV(text, file) {
 function canMergeCSV({ p, b, db }) {
   const { team, doc } = S, source = doc?.pages[db.page], host = doc?.pages[p.id];
   const block2 = host?.blocks.find((item2) => item2.id === b.id);
-  if (!source || doc.dbs[db.id] !== db || db.trash || trashed(doc, source) || trashed(doc, host) || block2?.type !== "database" || block2.db !== db.id || !!block2.linked !== !!b.linked || !block2.linked && source !== host) return false;
+  if (!doc || !source || !host || doc.dbs[db.id] !== db || db.trash || trashed(doc, source) || trashed(doc, host) || block2?.type !== "database" || block2.db !== db.id || !!block2.linked !== !!b.linked || !block2.linked && source !== host) return false;
   if (!team) return !source.locked && !db.locked;
   if (team.ended || team.paused || team.public || team.role(host) < 1) return false;
   const role = team.info.dbRoles[db.id] ?? team.role(source);
   return (team.canEdit(source) || team.role(source) === 3) && role >= 3 && (!db.locked || role === 5);
 }
 function csvSchemaWritable(db) {
-  return !db || !S.team || !db.locked && (S.team.info.dbRoles[db.id] ?? S.team.role(S.doc.pages[db.page])) >= 4 && !S.team.info.schemaLocked[db.id];
+  return !db || !S.team || !db.locked && (S.team.info.dbRoles[db.id] ?? S.team.role(S.doc?.pages[db.page])) >= 4 && !S.team.info.schemaLocked[db.id];
 }
 function csvWritable(db, c) {
   return !!c && !readOnly.includes(c.type) && !["relation", "file"].includes(c.type) && !S.team?.info.readOnly[db.id]?.includes(c.id);
@@ -560,7 +577,8 @@ function csvTarget(ctx) {
 }
 function csvDialog(file, text, ctx, current) {
   const stale = () => toast(L("\u5DE5\u4F5C\u533A\u3001\u76EE\u6807\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u5BFC\u5165\u3002", "The workspace, database or permissions changed. Reopen the import."));
-  if (!current()) return stale();
+  const initialDoc = S.doc;
+  if (!current() || !initialDoc) return stale();
   const { top, rows } = parseCSV(text, file);
   const db = ctx?.db;
   const people = S.team?.info?.people || [];
@@ -578,16 +596,21 @@ function csvDialog(file, text, ctx, current) {
     if (!target && !allowNew) target = "skip";
     if (target && target !== "skip") claimed.add(target);
     const targetCol = target ? editableCols.find((c) => c.id === target) : null;
-    const type = targetCol?.type || (!db && !i ? "title" : inferCSVColumnType(S.doc, rows.map((a) => a[i] ?? "")));
+    const type = targetCol?.type || (!db && !i ? "title" : inferCSVColumnType(initialDoc, rows.map((a) => a[i] ?? "")));
     return { name, type, target };
   });
+  const typeMeta = types;
   const typesList = Object.keys(types).filter((t) => !readOnly.includes(t) && !["relation", "file", "title", ...people.length ? [] : ["person"]].includes(t));
   const controls = div("csv-fields");
   function draw() {
     controls.replaceChildren(...fields.map((f, i) => {
-      const name = input(f.name, L("\u540D\u79F0", "Name"), (v) => f.name = v);
-      const kind = select((!db && !i ? ["title"] : typesList).map((k) => [k, typeName(k), { icon: types[k]?.[2] }]), f.type, (next) => f.type = next, "input", { label: L("\u5217\u7C7B\u578B", "Column type") + " \xB7 " + f.name });
-      const mapping = db ? select([...allowNew ? [["", L("\u65B0\u5EFA\u5217", "New property")]] : [], ["skip", L("\u8DF3\u8FC7", "Skip")], ...editableCols.map((c) => [c.id, c.name, { icon: types[c.type]?.[2] }])], f.target, (id) => {
+      const name = input(f.name, L("\u540D\u79F0", "Name"), (v) => {
+        f.name = v;
+      });
+      const kind = select((!db && !i ? ["title"] : typesList).map((k) => [k, typeName(k), { icon: typeMeta[k]?.[2] }]), f.type, (next) => {
+        f.type = next;
+      }, "input", { label: L("\u5217\u7C7B\u578B", "Column type") + " \xB7 " + f.name });
+      const mapping = db ? select([...allowNew ? [["", L("\u65B0\u5EFA\u5217", "New property")]] : [], ["skip", L("\u8DF3\u8FC7", "Skip")], ...editableCols.map((c) => [c.id, c.name, { icon: typeMeta[c.type]?.[2] }])], f.target, (id) => {
         f.target = id;
         draw();
       }, "input", { label: L("\u5BFC\u5165\u5230", "Import into") + " \xB7 " + f.name }) : null;
@@ -602,34 +625,38 @@ function csvDialog(file, text, ctx, current) {
       if (!f.target) return !add;
       if (f.target === "skip") return false;
       const col2 = db.columns.find((c) => c.id === f.target);
-      return !editableCols.includes(col2) || !csvWritable(db, col2) || shapes.get(f.target) !== col2.type;
+      return !col2 || !editableCols.includes(col2) || !csvWritable(db, col2) || shapes.get(f.target) !== col2.type;
     })) return stale();
     const mapped = fields.map((f) => f.target).filter((id) => id && id !== "skip");
     if (new Set(mapped).size !== mapped.length) return toast(L("\u8BF7\u5C06\u5404\u5217\u6620\u5C04\u5230\u4E0D\u540C\u7684\u5C5E\u6027", "Choose a different property for each column"));
     if (fields.every((f) => f.target === "skip")) return toast(L("\u8BF7\u81F3\u5C11\u5BFC\u5165\u4E00\u5217", "Choose at least one column"));
     let target, applied = false;
     change(L("\u5BFC\u5165 CSV", "Import CSV"), () => {
+      const doc = S.doc;
+      if (!doc) return;
       let table = db;
       if (!table) {
-        target = newPage(file.name.replace(/\.[^.]*$/, ""), null, { database: true, full: true });
-        S.doc.pages[target.id] = target;
-        const block2 = createDB(S.doc, target, target.title, []);
-        target.blocks = [block2];
-        table = S.doc.dbs[block2.db];
+        const created = newPage((file.name || "").replace(/\.[^.]*$/, ""), null, { database: true, full: true });
+        target = created;
+        doc.pages[created.id] = created;
+        const dbBlock = createDB(doc, created, created.title, []);
+        created.blocks = [dbBlock];
+        table = dbBlock.db ? doc.dbs[dbBlock.db] : void 0;
       }
+      if (!table) return;
       const mapping = fields.map((f, i) => {
         if (f.target === "skip") return null;
-        if (f.target) return table.columns.find((c) => c.id === f.target);
+        if (f.target) return table.columns.find((c) => c.id === f.target) || null;
         const newCol = col(!db && !i ? "title" : f.type === "title" ? "text" : f.type, uniqueName(table, f.name || top[i]));
         table.columns.push(newCol);
         return newCol;
       });
       const protectedIds = db && S.team ? S.team.info.readOnly[db.id] || [] : [];
       for (const cells of rows) {
-        const p = row(S.doc, table);
+        const p = row(doc, table);
         for (const id of protectedIds) delete p.props[id];
         cells.forEach((v, i) => {
-          if (!mapping[i]) return;
+          if (!S.doc || !mapping[i]) return;
           setCell(S.doc, p, mapping[i], parseCSVCellValue(S.doc, mapping[i], v, { people: S.team?.info.people || [], add }));
         });
       }
@@ -683,7 +710,7 @@ async function filesToNotes(files) {
   const notes = await Promise.all(validated.map(async (file) => {
     const parsed = parseImportedNote(await readUtf8Text(file, file.name || "", maxSingle), file.name || "");
     const p = newPage(parsed.title, null, { full: !!pref.defaultFull, small: !!pref.defaultSmall });
-    p.blocks = parseMarkdown(parsed.body, /\.txt$/i.test(file.name) ? "lines" : "markdown");
+    p.blocks = parseMarkdown(parsed.body, /\.txt$/i.test(file.name || "") ? "lines" : "markdown");
     if (!p.blocks.length) p.blocks = [block()];
     return p;
   }));
@@ -691,8 +718,10 @@ async function filesToNotes(files) {
   check();
   if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
   change(L("\u5BFC\u5165\u7B14\u8BB0", "Import notes"), () => {
-    for (const p of notes) S.doc.pages[p.id] = p;
-    if (!S.doc.home) S.doc.home = notes[0].id;
+    const doc = S.doc;
+    if (!doc) return;
+    for (const p of notes) doc.pages[p.id] = p;
+    if (!doc.home) doc.home = notes[0].id;
   }, false, null);
   S.navigate(notes[0]);
   await flush();
@@ -736,8 +765,11 @@ async function transferTask(caption, run) {
 }
 async function exportReadable() {
   try {
+    if (!S.doc) return;
+    const store = S.store;
+    if (!store) throw new TransferError("unknown", L("\u5F53\u524D\u5B58\u50A8\u4E0D\u652F\u6301\u8BFB\u53D6\u9644\u4EF6", "Storage cannot read attachments"));
     const doc = clone(S.doc);
-    const entries = exportEntries(doc, pages(doc), toMarkdown, display, delimited, (id, signal) => readExportAsset(S.store, id, signal));
+    const entries = exportEntries(doc, pages(doc), toMarkdown, display, delimited, (id, signal) => readExportAsset(store, id, signal));
     if (!entries.length) return toast(L("\u6CA1\u6709\u53EF\u5BFC\u51FA\u7684\u9875\u9762", "No pages to export"));
     const zip = await transferTask(
       L("\u6B63\u5728\u6253\u5305 Markdown \u548C\u9644\u4EF6", "Exporting Markdown & attachments"),
@@ -769,6 +801,9 @@ async function importExported(folder = false, presetFiles = null) {
     });
     check();
     const name = input(plan.root.title, L("\u5BFC\u5165\u9875\u9762\u540D\u79F0", "Import page title"));
+    const maxFile = S.store?.config?.maxFile;
+    if (maxFile && maxFile > 0 && plan.media.some((item2) => item2.src.size > maxFile))
+      throw new TransferError("limit", L("\u5BFC\u5165\u7684\u9644\u4EF6\u8D85\u8FC7\u5355\u6587\u4EF6\u5927\u5C0F\u9650\u5236", "An imported attachment exceeds the file size limit"));
     const max = S.store?.config?.maxDocument;
     if (max && new Blob([JSON.stringify(S.doc), JSON.stringify(plan.doc)]).size > max - 1024) {
       throw new TransferError("limit", L("\u6587\u5B57\u548C\u8868\u683C\u8D85\u8FC7\u5F53\u524D\u5DE5\u4F5C\u533A\u5BB9\u91CF\uFF0C\u8BF7\u62C6\u6210\u51E0\u6B21\u5BFC\u5165\u6216\u8C03\u6574\u5143\u6570\u636E\u4E0A\u9650\u3002", "The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection."));
@@ -802,9 +837,11 @@ async function importExported(folder = false, presetFiles = null) {
         if (plan.media.length && S.team && !S.team.info.upload) throw new TransferError("permission", "\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
         if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
         change(L("\u5BFC\u5165\u5DE5\u4F5C\u533A", "Import pages"), () => {
-          Object.assign(S.doc.pages, plan.doc.pages);
-          Object.assign(S.doc.dbs, plan.doc.dbs);
-          if (!S.doc.home) S.doc.home = plan.root.id;
+          const doc = S.doc;
+          if (!doc) return;
+          Object.assign(doc.pages, plan.doc.pages);
+          Object.assign(doc.dbs, plan.doc.dbs);
+          if (!doc.home) doc.home = plan.root.id;
         }, false, null);
         S.navigate(plan.root);
         await flush();
@@ -966,14 +1003,14 @@ function setupTransfer() {
   Object.assign(S, { export: exportMenu, exportCSV, exportReadable, toHTML, importFiles: importMenu, importDrop: handleDroppedFiles, importKind, canMergeCSV, mergeCSV: chooseCSV, copyMarkdown: (p) => copyText(toMarkdown(p)), aiTools });
 }
 function aiTools(p) {
-  const hasServer = S.store.private;
+  const hasServer = Boolean(S.store?.private);
   const cli = "python3 boundless.py" + (location.port && location.port !== "18644" ? " --port " + location.port : "");
   const example = (cmd, hint) => div("tool-example", span("meta", hint), div("row", h("code", "grow", cmd), ib("duplicate", L("\u590D\u5236", "Copy"), () => copyText(cmd), "tiny", 16)));
   const db = p?.db || p?.blocks.find((b) => b.type === "database")?.db;
   modal([modalHead(L("AI \u5DE5\u5177\u4E0E Markdown", "AI tools & Markdown")), div(
     "modal-body stack",
     p ? [
-      item("duplicate", L("\u590D\u5236\u672C\u9875\u4E3A Markdown", "Copy page as Markdown"), () => S.copyMarkdown(p)),
+      item("duplicate", L("\u590D\u5236\u672C\u9875\u4E3A Markdown", "Copy page as Markdown"), () => S.copyMarkdown?.(p)),
       !p.database && !p.locked ? item("plus", L("\u5C06 Markdown \u8FFD\u52A0\u5230\u672C\u9875", "Append Markdown to page"), () => {
         promptText(L("\u8FFD\u52A0 Markdown", "Append Markdown"), "", (v) => {
           const blocks = parseMarkdown(v);
@@ -983,7 +1020,7 @@ function aiTools(p) {
             if (last?.type === "text" && !last.html && !last.columns) p.blocks.pop();
             p.blocks.push(...blocks);
           }, true, p);
-          S.jumpTo(p, blocks[0].id);
+          S.jumpTo?.(p, blocks[0].id);
         }, L("\u7C98\u8D34 AI \u6574\u7406\u597D\u7684 Markdown \u5185\u5BB9", "Paste Markdown here"), true);
       }) : null
     ] : null,

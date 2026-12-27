@@ -782,7 +782,7 @@ var TableIndex = class {
       const remaining = [];
       for (let i = 0; i < node.children.length; i++) {
         const child = node.children[i];
-        if (!child.isGroup) {
+        if (child.isGroup === false) {
           const list = this.resolveIndexedLeaf(child);
           if (list !== null) indexedLists.push(list);
           else remaining.push(child);
@@ -805,7 +805,7 @@ var TableIndex = class {
     const unionLists = [];
     for (let i = 0; i < node.children.length; i++) {
       const child = node.children[i];
-      if (!child.isGroup) {
+      if (child.isGroup === false) {
         const list = this.resolveIndexedLeaf(child);
         if (list === null) return { candidates: null, residual: node };
         unionLists.push(list);
@@ -977,7 +977,7 @@ var TableIndex = class {
     const isOr = group.isOr;
     for (let i = 0; i < len; i++) {
       const node = list[i];
-      const ok = node.isGroup ? this.evalCompiledGroup(doc, pos, node, dayCtx, evaluator) : this.evalCompiledLeaf(doc, pos, node, dayCtx, evaluator);
+      const ok = node.isGroup === true ? this.evalCompiledGroup(doc, pos, node, dayCtx, evaluator) : this.evalCompiledLeaf(doc, pos, node, dayCtx, evaluator);
       if (isOr && ok) return true;
       if (!isOr && !ok) return false;
     }

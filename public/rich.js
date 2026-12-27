@@ -15,63 +15,69 @@ function cleanHTML(html) {
       parent.append(document.createTextNode(node.data));
       return;
     }
-    if (node.nodeType !== 1 || skip.has(node.tagName)) return;
-    const name = node.tagName;
+    if (node.nodeType !== 1) return;
+    const src = node;
+    if (skip.has(src.tagName)) return;
+    const name = src.tagName;
     const separate = ["P", "DIV", "LI", "TR", "H1", "H2", "H3", "BLOCKQUOTE"].includes(name);
-    if (separate && parent.childNodes.length && parent.lastChild.nodeName !== "BR") parent.append(h("br"));
+    if (separate && parent.childNodes.length && parent.lastChild?.nodeName !== "BR") parent.append(h("br"));
     let dst = parent;
     if (allowed.has(name)) {
       const el = document.createElement(name === "FONT" ? "span" : name.toLowerCase());
       if (name === "A") {
-        let href = node.getAttribute("href") || "";
+        let href = src.getAttribute("href") || "";
         const local = /^#\/[a-zA-Z0-9_-]+(?:\?[\w=.&%-]*)?$/.test(href);
         if (!local && /^https?:/i.test(href)) href = safeURL(href);
         else if (!local) href = "";
         if (href) {
-          el.setAttribute("href", href);
+          const anchorEl = el;
+          anchorEl.setAttribute("href", href);
           if (local) {
-            el.className = "mention";
-            el.dataset.ref = href.slice(2).split("?")[0];
+            anchorEl.className = "mention";
+            anchorEl.dataset.ref = href.slice(2).split("?")[0];
           } else {
-            el.target = "_blank";
-            el.rel = "noopener noreferrer";
+            anchorEl.target = "_blank";
+            anchorEl.rel = "noopener noreferrer";
           }
         }
       }
-      const color = node.getAttribute("color") || node.style?.color || "";
-      const bg = node.style?.backgroundColor || "";
+      const color = src.getAttribute("color") || src.style?.color || "";
+      const bg = src.style?.backgroundColor || "";
       const safeColor = (v) => /^(?:#[0-9a-fA-F]{3,8}|rgba?\([\d., %]+\)|var\(--t?-[a-z]+\))$/.test(v);
       if (safeColor(color)) el.style.color = color;
       if (safeColor(bg)) el.style.backgroundColor = bg;
-      if (["bold", "600", "700", "800", "900"].includes(node.style?.fontWeight)) el.style.fontWeight = "bold";
-      if (node.style?.fontStyle === "italic") el.style.fontStyle = "italic";
-      if (["underline", "line-through"].includes(node.style?.textDecorationLine)) el.style.textDecorationLine = node.style.textDecorationLine;
-      if (S.team && name === "SPAN" && node.dataset.blEquation === "1") {
+      if (["bold", "600", "700", "800", "900"].includes(src.style?.fontWeight)) el.style.fontWeight = "bold";
+      if (src.style?.fontStyle === "italic") el.style.fontStyle = "italic";
+      if (["underline", "line-through"].includes(src.style?.textDecorationLine)) el.style.textDecorationLine = src.style.textDecorationLine;
+      if (S.team && name === "SPAN" && src.dataset.blEquation === "1") {
         el.dataset.blEquation = "1";
         el.setAttribute("contenteditable", "false");
-        el.textContent = node.textContent;
+        el.textContent = src.textContent;
         parent.append(el);
         return;
       }
-      if (S.team && name === "SPAN" && /^\d+$/.test(node.dataset.blPrivate || "")) {
-        el.dataset.blPrivate = node.dataset.blPrivate;
+      const blPrivate = src.dataset.blPrivate || "";
+      if (S.team && name === "SPAN" && /^\d+$/.test(blPrivate)) {
+        el.dataset.blPrivate = blPrivate;
         el.setAttribute("contenteditable", "false");
       }
-      if (S.team && name === "SPAN" && /^[a-f0-9]{24}$/.test(node.dataset.person || "")) {
-        el.dataset.person = node.dataset.person;
+      const person = src.dataset.person || "";
+      if (S.team && name === "SPAN" && /^[a-f0-9]{24}$/.test(person)) {
+        el.dataset.person = person;
         el.className = "bl-user-mention";
         el.setAttribute("contenteditable", "false");
       }
-      if (name === "SPAN" && node.dataset.mark && colors.includes(node.dataset.mark)) {
-        el.dataset.mark = node.dataset.mark;
-        el.className = "color-" + node.dataset.mark + " " + (node.classList.contains("bg-mark") ? "bg-mark" : "fg-mark");
+      const mark = src.dataset.mark || "";
+      if (name === "SPAN" && mark && colors.includes(mark)) {
+        el.dataset.mark = mark;
+        el.className = "color-" + mark + " " + (src.classList.contains("bg-mark") ? "bg-mark" : "fg-mark");
       }
       if (name === "BR" || name !== "SPAN" && name !== "FONT" || el.attributes.length) {
         parent.append(el);
         dst = el;
       }
     }
-    for (const child of node.childNodes) visit(child, dst, depth + 1);
+    for (const child of src.childNodes) visit(child, dst, depth + 1);
   }
   for (const child of template.content.childNodes) visit(child, out);
   return out.innerHTML === "<br>" ? "" : out.innerHTML;
@@ -80,7 +86,8 @@ function fillRich(el, html) {
   el.innerHTML = cleanHTML(html);
   if (S.team && html?.includes("data-bl-equation")) S.team.paintMath(el);
   for (const link of $$("a[data-ref]", el)) {
-    const dest = S.doc.pages[link.dataset.ref];
+    const ref = link.dataset.ref;
+    const dest = ref ? S.doc?.pages[ref] : void 0;
     if (dest) {
       link.textContent = title(dest);
       if (dest.icon) link.dataset.icon = dest.icon;
@@ -91,43 +98,46 @@ function fillRich(el, html) {
 function plain(html) {
   const el = document.createElement("div");
   el.innerHTML = cleanHTML(html).replace(/<br\s*\/?>/gi, "\n");
-  return el.textContent;
+  return el.textContent || "";
 }
 function textHTML(text) {
-  return escapeText(text).replace(/\r?\n/g, "<br>");
+  return escapeText(text ?? "").replace(/\r?\n/g, "<br>");
 }
 function inlineMarkdown(text) {
-  const escaped = escapeText(text);
-  if (escaped === text && !/[`*~\[\r\0\u00a0]/.test(text)) return escaped;
+  const raw = text ?? "";
+  const escaped = escapeText(raw);
+  if (escaped === raw && !/[`*~\[\r\0\u00a0]/.test(raw)) return escaped;
   return cleanHTML(escaped.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/~~([^~]+)~~/g, "<s>$1</s>").replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>").replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>'));
 }
-const attachmentURL = (url) => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url);
+const attachmentURL = (url) => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url || "");
 function parseMarkdown(source, mode = "markdown") {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
-  const keepLines = mode === "lines" || mode === "paste" && !lines.some((line2) => /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line2));
+  const keepLines = mode === "lines" || mode === "paste" && !lines.some((line) => /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line));
   if (!keepLines && lines.at(-1) === "") lines.pop();
   const result = [];
-  let code = null, paragraph = null, breakChars = 0;
+  let code = null;
+  let paragraph = null;
+  let breakChars = 0;
   for (let i = 0; i < lines.length; i++) {
-    const line2 = lines[i];
+    const line = lines[i];
     const previous = paragraph;
     paragraph = null;
-    const marker = markdownFence(line2, code?.marker);
+    const marker = markdownFence(line, code?.marker);
     if (code) {
       if (marker) {
         result.push(block("code", "", { language: code.lang, html: textHTML(code.lines.join("\n")) }));
         code = null;
-      } else code.lines.push(line2);
+      } else code.lines.push(line);
       continue;
     }
     if (marker) {
-      code = { marker, lang: line2.trim().slice(marker.length).trim() || "Plain text", lines: [] };
+      code = { marker, lang: line.trim().slice(marker.length).trim() || "Plain text", lines: [] };
       continue;
     }
-    if (!keepLines && !line2.trim()) continue;
-    if (/^\s*\|.+\|\s*$/.test(line2) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] || "")) {
-      const parse = (line3) => line3.trim().slice(1, -1).split(/(?<!\\)\|/).map((x) => x.trim().replaceAll("\\|", "|").split(/<br\s*\/?>/i).map(inlineMarkdown).join("<br>"));
-      const cells = [parse(line2)];
+    if (!keepLines && !line.trim()) continue;
+    if (/^\s*\|.+\|\s*$/.test(line) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] || "")) {
+      const parse = (rowLine) => rowLine.trim().slice(1, -1).split(/(?<!\\)\|/).map((x) => x.trim().replaceAll("\\|", "|").split(/<br\s*\/?>/i).map(inlineMarkdown).join("<br>"));
+      const cells = [parse(line)];
       i++;
       while (/^\s*\|.+\|\s*$/.test(lines[i + 1] || "")) cells.push(parse(lines[++i]));
       const n = Math.max(...cells.map((x) => x.length));
@@ -135,8 +145,8 @@ function parseMarkdown(source, mode = "markdown") {
       result.push(block("table", "", { cells, widths: Array(n).fill(160), header: true }));
       continue;
     }
-    const depth = Math.min(8, Math.floor((line2.match(/^\s*/)[0] || "").replace(/\t/g, "  ").length / 2));
-    const img = line2.trim().match(/^!\[([^\]]*)\]\((https:\/\/\S+)\)$/);
+    const depth = Math.min(8, Math.floor((line.match(/^\s*/)?.[0] || "").replace(/\t/g, "  ").length / 2));
+    const img = line.trim().match(/^!\[([^\]]*)\]\((https:\/\/\S+)\)$/);
     if (img && attachmentURL(img[2])) {
       result.push(block("text", "", { html: textHTML(img[1] || L("\u9644\u4EF6\u4E0D\u53EF\u7528", "Attachment unavailable")), depth }));
       continue;
@@ -145,7 +155,7 @@ function parseMarkdown(source, mode = "markdown") {
       result.push(block("image", "", { media: { name: img[1] || "Image", url: safeURL(img[2]), mime: "image/*" }, alt: img[1], depth }));
       continue;
     }
-    let txt = line2.trimStart(), type = "text", checked = false;
+    let txt = line.trimStart(), type = "text", checked = false;
     const head = txt.match(/^(#{1,6})\s+/);
     if (head) {
       type = "h" + Math.min(3, head[1].length);
@@ -170,8 +180,8 @@ function parseMarkdown(source, mode = "markdown") {
     const html = inlineMarkdown(txt);
     const prose = !keepLines && type === "text" && !/^(?:!?\[[^\]]*\]\(.+\)|https?:\/\/\S+)\s*$/i.test(txt);
     if (prose && previous?.depth === depth) {
-      if (breakChars) previous.html = previous.html.slice(0, -breakChars);
-      previous.html += "<br>" + html;
+      if (breakChars && previous.html) previous.html = previous.html.slice(0, -breakChars);
+      previous.html = (previous.html || "") + "<br>" + html;
       paragraph = previous;
     } else {
       const entry = block(type, "", { html, depth, checked });
@@ -191,7 +201,7 @@ function parseMarkdown(source, mode = "markdown") {
 }
 function offsetOf(el) {
   const s = getSelection();
-  if (!s.rangeCount || !el.contains(s.anchorNode)) return 0;
+  if (!s || !s.rangeCount || !s.anchorNode || !el.contains(s.anchorNode)) return 0;
   const r = s.getRangeAt(0).cloneRange();
   r.selectNodeContents(el);
   r.setEnd(s.anchorNode, s.anchorOffset);
@@ -217,6 +227,7 @@ function caret(el, offset = "end") {
   if (!el) return;
   el.focus({ preventScroll: true });
   const range = document.createRange(), s = getSelection();
+  if (!s) return;
   range.selectNodeContents(el);
   if (offset === "all") {
   } else if (offset === "end") range.collapse(false);
@@ -248,7 +259,7 @@ function editableText(root) {
   return { prefix, all: () => prefix(root, root.childNodes.length) };
 }
 function pointOffset(root, node, offset) {
-  const width = (n) => n.nodeType === 3 ? n.length : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n.querySelectorAll?.("br").length || 0);
+  const width = (n) => n.nodeType === 3 ? n.length : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n instanceof Element ? n.querySelectorAll("br").length : 0);
   let count = node.nodeType === 3 ? offset : 0;
   if (node.nodeType !== 3) for (let i = 0; i < offset; i++) count += width(node.childNodes[i]);
   for (let cursor = node; cursor && cursor !== root; cursor = cursor.parentNode) {
@@ -257,18 +268,18 @@ function pointOffset(root, node, offset) {
   return count;
 }
 function editorMark(el = document.activeElement, withText = false) {
-  if (!el?.matches?.(".rich[contenteditable],.page-title[contenteditable]") || !el.isContentEditable) return;
+  if (!(el instanceof HTMLElement) || !el.matches(".rich[contenteditable],.page-title[contenteditable]") || !el.isContentEditable) return;
   const area = el.closest("[data-doc]");
   const s = getSelection();
-  if (!area || !s?.rangeCount || !el.contains(s.anchorNode) || !el.contains(s.focusNode)) return;
+  if (!area || !area.dataset.doc || !s?.rangeCount || !s.anchorNode || !s.focusNode || !el.contains(s.anchorNode) || !el.contains(s.focusNode)) return;
   const anchor = pointOffset(el, s.anchorNode, s.anchorOffset);
-  const block2 = el.closest("[data-bid]");
+  const blockEl = el.closest("[data-bid]");
   return {
     page: area.dataset.doc,
-    bid: block2?.dataset.bid || "",
+    bid: blockEl?.dataset.bid || "",
     peek: !!el.closest("#peek"),
-    previous: block2?.previousElementSibling?.dataset.bid,
-    next: block2?.nextElementSibling?.dataset.bid,
+    previous: blockEl?.previousElementSibling?.dataset.bid,
+    next: blockEl?.nextElementSibling?.dataset.bid,
     anchor,
     focus: s.isCollapsed ? anchor : pointOffset(el, s.focusNode, s.focusOffset),
     anchorRight: s.anchorNode.nodeType === 3 && !s.anchorOffset,
@@ -293,7 +304,7 @@ function shiftedPoint(before, after, point) {
   if (point >= before.length - right) return after.length - (before.length - point);
   return left;
 }
-const isAtomicSpan = (node) => node?.nodeType === 1 && (node.getAttribute?.("contenteditable") === "false" || node.dataset?.blEquation === "1" || !!node.dataset?.person || !!node.dataset?.blPrivate);
+const isAtomicSpan = (node) => node instanceof HTMLElement && (node.getAttribute("contenteditable") === "false" || node.dataset.blEquation === "1" || !!node.dataset.person || !!node.dataset.blPrivate);
 function textPoint(root, at, right = false) {
   const walk = (parent) => {
     for (let i = 0; i < parent.childNodes.length; i++) {
@@ -327,7 +338,7 @@ function restoreEditorMark(mark, historyEdit = false) {
   if (!mark || mark.page !== (mark.peek ? S.peekId : S.pageId) || isDetachedEditor()) return;
   const area = $(mark.peek ? "#peek [data-doc]" : "#scroll [data-doc]");
   if (area?.dataset.doc !== mark.page) return;
-  const find = (bid) => bid && $('[data-bid="' + CSS.escape(bid) + '"] .rich', area);
+  const find = (bid) => bid ? $('[data-bid="' + CSS.escape(bid) + '"] .rich', area) : null;
   const el = mark.bid ? find(mark.bid) : $(".page-title", area);
   if (!el && historyEdit) {
     const prior = find(mark.previous), nearby = prior || find(mark.next);
@@ -355,7 +366,7 @@ function splitAt(el) {
     box.append(r2.cloneContents());
     return cleanHTML(box.innerHTML);
   };
-  if (!s.rangeCount || !el.contains(s.anchorNode)) return [cleanHTML(el.innerHTML), ""];
+  if (!s || !s.rangeCount || !s.anchorNode || !el.contains(s.anchorNode)) return [cleanHTML(el.innerHTML), ""];
   const r = s.getRangeAt(0), before = document.createRange(), after = document.createRange();
   before.selectNodeContents(el);
   after.selectNodeContents(el);
@@ -368,11 +379,12 @@ function insertRich(html) {
 }
 function saveRange() {
   const s = getSelection();
-  return s.rangeCount ? s.getRangeAt(0).cloneRange() : null;
+  return s && s.rangeCount ? s.getRangeAt(0).cloneRange() : null;
 }
 function restoreRange(range) {
   if (!range?.startContainer?.isConnected) return false;
   const s = getSelection();
+  if (!s) return false;
   s.removeAllRanges();
   s.addRange(range);
   return true;
@@ -402,7 +414,7 @@ function wrapRange(el, range, tag, attrs = {}, text) {
   restoreRange(range);
   el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "format" }));
 }
-function command(el, range, name, value = null) {
+function command(el, range, name, value) {
   if (!restoreRange(range)) return;
   if (name === "code") {
     wrapRange(el, range, "code");
@@ -419,7 +431,7 @@ function returnToSelection(el, range, p, b) {
   return (reason) => {
     const active = document.activeElement;
     if (reason !== "escape" || active !== document.body && active !== el || isDetachedEditor()) return;
-    if (!el.isConnected || !el.isContentEditable || el.closest('[hidden],[inert],[aria-hidden="true"]') || (S.peekId || S.pageId) !== p.id || S.doc.pages[p.id] !== p || p.locked || p.trash || !p.blocks.includes(b) || b.type !== kind || b.html !== source || el.innerHTML !== html || range.collapsed || !el.contains(range.commonAncestorContainer) || range.toString() !== text) return;
+    if (!el.isConnected || !el.isContentEditable || el.closest('[hidden],[inert],[aria-hidden="true"]') || (S.peekId || S.pageId) !== p.id || S.doc?.pages[p.id] !== p || p.locked || p.trash || !p.blocks.includes(b) || b.type !== kind || b.html !== source || el.innerHTML !== html || range.collapsed || !el.contains(range.commonAncestorContainer) || range.toString() !== text) return;
     const current = getSelection();
     if (!current) return;
     const node = current.anchorNode;
@@ -432,13 +444,16 @@ function returnToSelection(el, range, p, b) {
   };
 }
 function linkPrompt(el, range, anchor, close) {
+  if (!range) return;
   if (!anchor && !close) {
-    const p = S.doc.pages[el.closest("[data-doc]")?.dataset.doc];
+    const docId = el.closest("[data-doc]")?.dataset.doc;
+    const p = docId ? S.doc?.pages[docId] : void 0;
     const bid = el.closest("[data-bid]")?.dataset.bid;
     close = returnToSelection(el, range, p, p?.blocks.find((x) => x.id === bid));
   }
   const selected = range.toString(), r = anchor || pos(range);
-  const old = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest("a");
+  const startNode = range.startContainer;
+  const old = (startNode.nodeType === 1 ? startNode : startNode.parentElement)?.closest("a") || null;
   const save = () => {
     const url = safeURL(urlInput.value);
     if (!url) return toast(L("\u8BF7\u8F93\u5165\u6709\u6548\u7F51\u5740", "Enter a valid URL"));
@@ -470,7 +485,7 @@ function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "De
     ["\u7070\u8272", "\u68D5\u8272", "\u6A59\u8272", "\u9EC4\u8272", "\u7EFF\u8272", "\u84DD\u8272", "\u7D2B\u8272", "\u7C89\u8272", "\u7EA2\u8272"],
     ["Gray", "Brown", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Red"]
   );
-  const name = (color) => names[colors.indexOf(color)];
+  const name = (color) => names[colors.indexOf(color)] || "";
   const caption = (color, background) => color ? L(
     name(color) + (background ? "\u80CC\u666F" : "\u6587\u5B57"),
     name(color) + (background ? " background" : " text")
@@ -486,7 +501,7 @@ function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "De
       preferences();
     }
   };
-  const recent = colors.includes(pref.lastColor?.color) ? pref.lastColor : null;
+  const recent = pref.lastColor && colors.includes(pref.lastColor.color) ? pref.lastColor : null;
   const choice = (color, background) => {
     const text = caption(color, background);
     const selected = color ? (background ? bg : fg) === color : !format && fg === "" && bg === "";
@@ -500,9 +515,9 @@ function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "De
     if (color || !format) button.setAttribute("aria-pressed", String(selected));
     return button;
   };
-  const group = (title2, background) => div(
-    { class: "palette-group", role: "group", "aria-label": title2 },
-    div("palette-label", title2),
+  const group = (groupTitle, background) => div(
+    { class: "palette-group", role: "group", "aria-label": groupTitle },
+    div("palette-label", groupTitle),
     colors.map((color) => choice(color, background))
   );
   const recentButton = recent ? btn(null, [
@@ -521,9 +536,9 @@ function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "De
   );
   palette.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
-    const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
     if (!step) return;
-    const list = $$("button", palette), index = list.indexOf(e.target);
+    const list = $$("button", palette), index = e.target instanceof HTMLButtonElement ? list.indexOf(e.target) : -1;
     if (index < 0) return;
     stop(e);
     const next = list[(index + step + list.length) % list.length];
@@ -534,41 +549,43 @@ function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "De
 }
 function selectionUI() {
   const root = $("#format");
-  if ($("#pop").firstChild || $("#dialog").firstChild) return;
+  if (!root || $("#pop")?.firstChild || $("#dialog")?.firstChild) return;
   root.replaceChildren();
   const s = getSelection();
-  if (!s.rangeCount || s.isCollapsed || !s.toString().trim()) return;
-  let el = s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement;
-  el = el?.closest(S.team ? ".rich[contenteditable],.simple-edit[contenteditable=true]" : ".rich[contenteditable=true],.simple-edit[contenteditable=true]");
-  if (!el || !el.contains(s.focusNode) || el.closest(".code-block")) return;
-  const range = saveRange(), rect = pos(range);
+  if (!s || !s.rangeCount || s.isCollapsed || !s.anchorNode || !s.toString().trim()) return;
+  const startNode = s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement;
+  const el = startNode?.closest(S.team ? ".rich[contenteditable],.simple-edit[contenteditable=true]" : ".rich[contenteditable=true],.simple-edit[contenteditable=true]");
+  if (!el || !s.focusNode || !el.contains(s.focusNode) || el.closest(".code-block")) return;
+  const range = saveRange();
+  if (!range) return;
+  const rect = pos(range);
   const bar = div("format-bar");
   bar.onmousedown = (e) => e.preventDefault();
   const pid = el.closest("[data-doc]")?.dataset.doc;
-  const p = S.doc.pages[pid], b = p?.blocks.find((x) => x.id === el.closest("[data-bid]")?.dataset.bid);
+  const p = pid ? S.doc?.pages[pid] : void 0, b = p?.blocks.find((x) => x.id === el.closest("[data-bid]")?.dataset.bid);
   const restoreBody = returnToSelection(el, range, p, b);
-  if (b && b.type !== "table") bar.append(btn("paragraph", L("\u8F6C\u6362", "Turn into"), (e, t) => {
+  if (p && b && b.type !== "table") bar.append(btn("paragraph", L("\u8F6C\u6362", "Turn into"), (_e, t) => {
     const r = pos(t);
     root.replaceChildren();
-    S.convert(p, b, r, restoreBody);
+    S.convert?.(p, b, r, restoreBody);
   }, "btn small"));
   const anc = range.commonAncestorContainer;
-  const inCode = !!(anc?.nodeType === 1 ? anc : anc?.parentElement)?.closest?.("code");
+  const inCode = !!(anc.nodeType === 1 ? anc : anc.parentElement)?.closest("code");
   for (const [name, caption, key] of [["bold", L("\u52A0\u7C97", "Bold"), "B"], ["italic", L("\u659C\u4F53", "Italic"), "I"], ["underline", L("\u4E0B\u5212\u7EBF", "Underline"), "U"], ["strikeThrough", L("\u5220\u9664\u7EBF", "Strikethrough"), "\u21E7 S"], ["code", L("\u884C\u5185\u4EE3\u7801", "Inline code"), "E"]]) {
     const on = name === "code" ? inCode : document.queryCommandState(name);
     bar.append(ib(name, tip(caption, "\u2318 " + key), () => command(el, range, name), on ? "blue" : "", 17));
   }
   bar.append(
-    ib("link", tip(L("\u94FE\u63A5", "Link"), "\u2318 K"), (e, t) => {
+    ib("link", tip(L("\u94FE\u63A5", "Link"), "\u2318 K"), (_e, t) => {
       const r = pos(t);
       root.replaceChildren();
       linkPrompt(el, range, r, restoreBody);
     }),
-    ib("palette", L("\u989C\u8272", "Color"), (e, t) => {
+    ib("palette", L("\u989C\u8272", "Color"), (_e, t) => {
       const r = pos(t);
       root.replaceChildren();
       const node = range.startContainer;
-      const mark = (kind) => node === range.endContainer && (node.nodeType === 1 ? node : node.parentElement)?.closest("[data-mark]." + kind)?.dataset.mark;
+      const mark = (kind) => node === range.endContainer ? (node.nodeType === 1 ? node : node.parentElement)?.closest("[data-mark]." + kind)?.dataset.mark : void 0;
       pop(
         r,
         colorList((c, bg) => {
@@ -583,13 +600,13 @@ function selectionUI() {
         { width: 242, sheet: true, cls: "palette-pop", close: restoreBody }
       );
     }),
-    b ? ib("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => {
+    p && b ? ib("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => {
       root.replaceChildren();
-      S.comments(p, b, range.toString());
+      S.comments?.(p, b, range.toString());
     }) : null
   );
   if (S.team?.selectionMenu({ root, bar, p, b, el, range, rect, restoreBody }) || !el.isContentEditable) return;
-  if (b) bar.append(ib("more", L("\u533A\u5757\u64CD\u4F5C", "Block actions"), (e, t) => S.blockMenu(p, b, t, {
+  if (p && b) bar.append(ib("more", L("\u533A\u5757\u64CD\u4F5C", "Block actions"), (_e, t) => S.blockMenu?.(p, b, t, {
     selection: { text: range.toString() },
     close: restoreBody
   })));
@@ -598,29 +615,38 @@ function selectionUI() {
   bar.style.left = Math.max(5, Math.min(innerWidth - w - 5, rect.left + (rect.width - w) / 2)) + "px";
   bar.style.top = (rect.top > 50 ? rect.top - 43 : rect.bottom + 8) + "px";
 }
+let richSession;
 function setupRich() {
+  richSession?.abort();
+  const controller = richSession = new AbortController();
+  const { signal } = controller;
+  let timer;
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  window.addEventListener("bl:end", () => controller.abort(), { once: true, signal });
   document.addEventListener("beforeinput", (e) => {
+    if (!e.target) return;
     const before = editorMark(e.target);
     if (before && !e.defaultPrevented) beforeTyping.set(e.target, before);
     else beforeTyping.delete(e.target);
-  });
-  document.addEventListener("focusout", (e) => beforeTyping.delete(e.target));
-  let timer;
+  }, { signal });
+  document.addEventListener("focusout", (e) => {
+    if (e.target) beforeTyping.delete(e.target);
+  }, { signal });
   document.addEventListener("selectionchange", () => {
     clearTimeout(timer);
     timer = setTimeout(selectionUI, 90);
-  });
+  }, { signal });
   document.addEventListener("scroll", (e) => {
-    if (e.target?.closest?.(".scroller")) $("#format").replaceChildren();
-  }, true);
+    if (e.target instanceof Element && e.target.closest(".scroller")) $("#format")?.replaceChildren();
+  }, { capture: true, signal });
   document.addEventListener("pointerdown", (e) => {
-    if (!e.target?.closest?.("#format,#pop")) $("#format").replaceChildren();
-  }, true);
+    if (!(e.target instanceof Element && e.target.closest("#format,#pop"))) $("#format")?.replaceChildren();
+  }, { capture: true, signal });
   document.addEventListener("click", (e) => {
-    const a = e.target.closest("a");
+    const a = e.target instanceof Element ? e.target.closest("a") : null;
     if (!a || !a.closest(".rich,.simple-edit")) return;
     const ref = a.dataset.ref;
-    if (ref && S.doc.pages[ref]) {
+    if (ref && S.doc?.pages[ref]) {
       stop(e);
       S.navigate(S.doc.pages[ref]);
       return;
@@ -632,9 +658,11 @@ function setupRich() {
         item("external", a.href, () => window.open(a.href, "_blank", "noopener,noreferrer")),
         item("duplicate", L("\u590D\u5236\u94FE\u63A5", "Copy link"), () => copyText(a.href)),
         item("pen", L("\u7F16\u8F91\u94FE\u63A5", "Edit link"), () => {
+          const host = a.closest("[contenteditable]");
+          if (!host) return;
           const r = document.createRange();
           r.selectNodeContents(a);
-          linkPrompt(a.closest("[contenteditable]"), r, pos(a));
+          linkPrompt(host, r, pos(a));
         }),
         item("unlink", L("\u79FB\u9664\u94FE\u63A5", "Remove link"), () => {
           const host = a.closest("[contenteditable]");
@@ -644,6 +672,6 @@ function setupRich() {
         })
       ], { width: 300 });
     }
-  });
+  }, { signal });
 }
 export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}

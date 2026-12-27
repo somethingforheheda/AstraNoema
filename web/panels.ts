@@ -3,8 +3,14 @@ export function panelViewport(){
   const v=window.visualViewport
   return {left:v?.offsetLeft||0,top:v?.offsetTop||0,width:v?.width||innerWidth,height:v?.height||innerHeight}
 }
-const fit=(x,min,max)=>Math.max(min,Math.min(x,max))
-export function panelPosition(r,view,width,height,opts: any = {}){
+type PanelOptions={
+  align?: 'left'|'right'|'center'
+  gap?:number; sideOffset?:number; minVertical?:number; x?:number; y?:number
+  vertical?:boolean; side?:boolean; beside?:boolean; over?:boolean; above?:boolean; reserve?:boolean
+}
+const fit=(x:number,min:number,max:number)=>Math.max(min,Math.min(x,max))
+export function panelPosition(r:Pick<DOMRectReadOnly,'left'|'right'|'top'|'bottom'|'width'>,
+  view:ReturnType<typeof panelViewport>,width:number,height:number,opts:PanelOptions = {}){
   const pad=8,gap=opts.gap??5
   const minX=view.left+pad,minY=view.top+pad
   const right=view.left+view.width-pad,bottom=view.top+view.height-pad
@@ -41,23 +47,26 @@ export function panelPosition(r,view,width,height,opts: any = {}){
 
 // Only the foremost surface owns scroll input. A picker may be on top of a
 // menu on top of a dialog. Closing any one must leave the others in control.
-const panels=[]
+const panels:HTMLElement[]=[]
 const frozen=new Set<HTMLElement>()
-function guard(event){
+type PanelInput=(WheelEvent|TouchEvent|KeyboardEvent)&{
+  touches?:TouchList; key?:string; isComposing?:boolean
+}
+function guard(event:PanelInput){
   const front=panels.at(-1)
-  if(!front||event.ctrlKey||event.metaKey||event.touches?.length>1||!event.cancelable)return
+  if(!front||event.ctrlKey||event.metaKey||(event.touches?.length??0)>1||!event.cancelable)return
   const target=event.target
   if(target instanceof Node&&front.contains(target))return
   if(event.type==='keydown'){
-    if(event.isComposing||!['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(event.key))return
-    const el=target instanceof Element?target:(target as any)?.parentElement
+    if(event.isComposing||!['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(event.key??''))return
+    const el=target instanceof Element?target:target instanceof Node?target.parentElement:null
     if(el?.closest?.('input,textarea,[contenteditable=true],[contenteditable=plaintext-only]')||
         event.key===' '&&el?.closest?.('button,[role=button]'))return
   }
   event.preventDefault()
 }
-const guarded=['wheel','touchmove','keydown']
-export function lockPanel(panel){
+const guarded=['wheel','touchmove','keydown'] as const
+export function lockPanel(panel:HTMLElement){
   if(!panels.length){
     for(const type of guarded)window.addEventListener(type,guard,{capture:true,passive:false})
     // Preserve a non-overlay scrollbar's gutter while freezing native scrolling.

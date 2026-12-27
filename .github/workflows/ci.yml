@@ -149,17 +149,23 @@ jobs:
           python tests/rust_team_check.py
           python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --rounds 10
           python lab/team_load.py --clients 6 --pages 10000 --rounds 30
+      - name: Run frontend behavior and persistence checks in Chromium
+        env:
+          BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/${{ github.event_name == 'workflow_dispatch' && 'release' || 'debug' }}/boundless-team
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/bn-browsers"
+          node_modules/.bin/playwright-core install --only-shell chromium
+          CHROME_PATH="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome-headless-shell -o -name headless_shell \) -print -quit)"
+          test -x "$CHROME_PATH"
+          echo "CHROME_PATH=$CHROME_PATH" >> "$GITHUB_ENV"
+          export CHROME_PATH
+          npm run test:browser
       - name: Check backup recovery, table interactions and real cell edits in a browser
         if: github.event_name == 'workflow_dispatch'
         env:
           BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/release/boundless-team
         run: |
-          if ! CHROME_PATH="$(command -v google-chrome || command -v chromium)"; then
-            node_modules/.bin/playwright-core install chromium --no-shell
-            CHROME_PATH="$(node -p "require('playwright-core').chromium.executablePath()")"
-          fi
-          export CHROME_PATH
-          test -x "$CHROME_PATH"
+          env -u BOUNDLESS_TEAM_BIN node --test --test-concurrency=2 tests/parity/shared-database.mjs tests/parity/workspace-features.mjs
           node tests/parity/backup-import.mjs
           env -u BOUNDLESS_TEAM_BIN node tests/parity/backup-import.mjs
           node tests/browser-e2e-v3.ts

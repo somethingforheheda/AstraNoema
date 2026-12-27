@@ -3,6 +3,7 @@
 import {axisPlan} from './cells.js'
 import {animateUI,moving} from './motion.js'
 
+type TableBlock = {cells:string[][];widths?:number[]}
 type Axis = 'row'|'col'
 type Band = {start:number,end:number,lo:number,hi:number}
 type Grip = HTMLButtonElement
@@ -28,7 +29,7 @@ function bindOutsideClear(){
   window.addEventListener('bl:end',()=>activeHot?.clear(),true)
 }
 
-export function measure(table:HTMLTableElement,block,axis:Axis):Band[]{
+export function measure(table:HTMLTableElement,block:TableBlock,axis:Axis):Band[]{
   const col=axis==='col'
   const bounds=table.getBoundingClientRect()
   const tracks=Array.from(table.querySelectorAll(col?'colgroup col':'tbody > tr'))
@@ -55,13 +56,13 @@ function frame(table:HTMLTableElement,axis:Axis,band:Band,kind:string){
   const col=axis==='col'
   el.style[col?'left':'top']=band.lo+'px'
   el.style[col?'width':'height']=(band.hi-band.lo)+'px'
-  table.parentElement.append(el)
+  table.parentElement!.append(el)
   return el
 }
 
 // Menus and pointer drags use the same axis outline, independent of the
 // cell selection used for clipboard operations.
-export function showTableAxis(table:HTMLTableElement,block,button:Grip){
+export function showTableAxis(table:HTMLTableElement,block:TableBlock,button:Grip){
   const axis=dirOf(button),i=indexOf(button)
   const band=measure(table,block,axis).find(r=>r.start<=i&&i<=r.end)
   if(!band)return
@@ -75,14 +76,14 @@ export function showTableAxis(table:HTMLTableElement,block,button:Grip){
   }
 }
 
-export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actions:Actions){
+export function tableHandles(root:HTMLElement,table:HTMLTableElement,block:TableBlock,actions:Actions){
   bindOutsideClear()
   const cols=new Map<number,Grip>(),rows=new Map<number,Grip>()
   for(const g of table.querySelectorAll<Grip>('.simple-grip')){
     const handles=dirOf(g)==='col'?cols:rows
     handles.set(indexOf(g),g)
   }
-  let hot:Grip=null,pending=false
+  let hot:Grip|null=null,pending=false
   const clearHot=()=>highlight()
   function highlight(next?:Grip){
     if(next&&activeHot&&activeHot.root!==root)activeHot.clear()
@@ -111,7 +112,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
     const dx=e.clientX-rect.left,dy=e.clientY-rect.top
     // Only the nearest edge owns the top-left corner. Include the gutter
     // so the grip stays reachable when the pointer leaves the cell.
-    const [y,x]=td?.dataset.at.split(':').map(Number)??[-1,-1]
+    const [y,x]=td?.dataset.at!.split(':').map(Number)??[-1,-1]
     const horizontal=dy>=-16&&(dy<=15||y===0&&dy<=26)&&dx>=0&&dx<=rect.width
     const vertical=dx>=-16&&dx<=19&&dy>=0&&dy<=rect.height
     if(horizontal&&(!vertical||Math.abs(dy)<=Math.abs(dx))){
@@ -152,7 +153,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
   })
   // Changing hit targets between touchstart and click can open the menu
   // on a tap meant only to focus the cell. Expose the grip after that click.
-  let touchTarget:Grip=null
+  let touchTarget:Grip|null|undefined=null
   root.addEventListener('click',()=>{
     if(touchTarget?.isConnected)highlight(touchTarget)
     touchTarget=null
@@ -167,7 +168,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
         if(!actions.current())return highlight()
         const td=(e.target as Element).closest<HTMLTableCellElement>('td[data-at]')
         if(!td)return highlight()
-        const [y,x]=td.dataset.at.split(':').map(Number)
+        const [y,x]=td.dataset.at!.split(':').map(Number)
         const box=td.getBoundingClientRect()
         // Both axes meet in the first cell. Choose the nearest heading edge.
         if(e.clientX>=box.right-28)return highlight()
@@ -236,7 +237,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
         const formatBar=document.getElementById?.('format')
         if(formatBar?.firstChild)formatBar.replaceChildren()
         if(active&&active!==button&&root.contains(active))active.blur()
-        session=lift(root,table,block,axis,index,button)
+        session=lift(root,table,block,axis,index,button!)
         if(!session)return finish(false)
       }
       ev.preventDefault()
@@ -250,7 +251,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
       detachObserver?.disconnect()
       detachObserver=undefined
       cancelAnimationFrame(raf)
-      if(button.hasPointerCapture?.(pointer))button.releasePointerCapture(pointer)
+      if(button!.hasPointerCapture?.(pointer))button!.releasePointerCapture(pointer)
       if(!session&&apply)return
       if(root.isConnected){
         // Consume only the synthetic click following this drag, never a new
@@ -301,7 +302,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
       if(session){ev.stopPropagation();ev.preventDefault()}
       finish(true)
     },opt)
-    for(const event of ['pointercancel','lostpointercapture']){
+    for(const event of ['pointercancel','lostpointercapture'] as const){
       window.addEventListener(event,(ev:PointerEvent)=>{if(ev.pointerId===pointer)finish(false)},opt)
     }
     window.addEventListener('compositionstart',()=>finish(false),opt)
@@ -331,7 +332,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block,actio
 
 // Compare with the original midpoints, not with the animated hit boxes. The
 // band follows the pointer and only the bands between source and slot slide.
-function lift(root:HTMLElement,table:HTMLTableElement,block,axis:Axis,i:number,button:Grip){
+function lift(root:HTMLElement,table:HTMLTableElement,block:TableBlock,axis:Axis,i:number,button:Grip){
   const col=axis==='col',plan=measure(table,block,axis)
   const initial=plan.findIndex(b=>b.start<=i&&i<=b.end)
   if(initial<0)return
@@ -348,7 +349,7 @@ function lift(root:HTMLElement,table:HTMLTableElement,block,axis:Axis,i:number,b
   }
   const outline=frame(table,axis,source,'lift-band')
   const slot=frame(table,axis,source,'slot-band')
-  const inner=table.parentElement
+  const inner=table.parentElement!
   let target=initial
   const step=(x:number)=>col?'translate3d('+x+'px,0,0)':'translate3d(0,'+x+'px,0)'
   const before=plan[0].lo-source.lo,after=plan[plan.length-1].hi-source.hi

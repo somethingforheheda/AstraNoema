@@ -1,5 +1,5 @@
 import { base, workspaceBase, isPublicPath, config, expire } from './net'
-import { clearTeamCache, startTeamCache } from './team-cache'
+import { clearTeamCache, startTeamCache } from './cache-session'
 import './team.css'
 import './agent.css'
 import './portrait.css'

@@ -1,0 +1,668 @@
+// Block-tree structural operations, column placement, block/database/chart insertion,
+// block context menu, and drag-and-drop column split.
+// Standalone leaf helper with explicit typed host callbacks and zero reverse imports.
+
+import type {Block, Column, Database, MediaRef, Page, View} from './types.js'
+import type {ChildContent, ColumnPlacementResult, InsertKindOptions, PopoverBox, RectLike} from './editor-commands.js'
+import {commandQuery} from './editor-commands.js'
+import {S, change, title, pageURL, canEditStructure} from './state.js'
+import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
+import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
+import {plain, colorList} from './rich.js'
+import {simpleData} from './simple.js'
+import {canEditBlockTree} from './blocks.js'
+import {pickBlockMedia, insertMedia} from './media.js'
+import {touchMove, markEdge} from './motion.js'
+
+export type BlockTypeTuple = readonly [string, string, string, string, string]
+export type ChartKind = 'bar' | 'column' | 'line' | 'donut'
+export type CaretTarget = number | 'start' | 'end' | 'all'
+export type PopTarget = Element | RectLike | Touch
+
+export interface EditorPage extends Page {
+  columnLayout?: boolean
+}
+
+export interface BlockMenuSelection {
+  text?: string
+}
+
+export interface BlockMenuOptions {
+  selection?: BlockMenuSelection | null
+  format?: ChildContent[]
+  close?: (reason?: string) => void
+}
+
+export interface PlaceBlocksOptions {
+  replace?: boolean
+  below?: boolean
+  onInserted?: () => void
+}
+
+export interface PutBlockOptions extends PlaceBlocksOptions {
+  source?: {type: string; html?: string}
+  label?: string
+  followText?: boolean
+  select?: boolean
+}
+
+export interface InsertBlockOptions extends InsertKindOptions {
+  url?: string
+  media?: MediaRef
+  label?: string
+  followText?: boolean
+  select?: boolean
+}
+
+export interface ConfigureViewOptions {
+  chart?: ChartKind | string
+}
+
+export interface EditorStructureHost {
+  readonly blockTypes: Readonly<Record<string, BlockTypeTuple>>
+  readonly richTypes: readonly string[]
+  readonly mediaTypes: readonly string[]
+  byId(p: EditorPage, id: string | undefined): Block | undefined
+  element(p: EditorPage, b: Block | string | null | undefined): HTMLElement | null
+  subtree(p: EditorPage, b: Block): Block[]
+  blockEditable(p: EditorPage, b: Block): boolean
+  focusBlock(p: EditorPage, b: Block | string | null | undefined, at?: CaretTarget): void
+  removeBlock(p: EditorPage, b: Block): void
+  openSlashMenu(p: EditorPage, b: Block, anchor: HTMLElement): void
+  openComments(p: EditorPage, b?: Block | null, quote?: string): unknown
+}
+
+export interface EditorStructureController {
+  canInsertAt(p: EditorPage, b: Block, source?: {type: string; html?: string}): boolean
+  duplicateBlock(p: EditorPage, b: Block): void
+  moveBlocks(p: EditorPage, roots: readonly Block[]): void
+  moveBlock(p: EditorPage, b: Block): void
+  turnIntoPage(p: EditorPage, b: Block): void
+  asType(p: EditorPage, b: Block, type: string): void
+  turnBlocksType(p: EditorPage, items: readonly Block[], type: string): void
+  typeActions(p: EditorPage, b: Block): HTMLElement[]
+  convert(p: EditorPage, b: Block, target: PopTarget, close?: (reason?: string) => void): void
+  convertBlocks(p: EditorPage, items: readonly Block[], target: PopTarget): void
+  blockMenu(p: EditorPage, b: Block, target: PopTarget, options?: BlockMenuOptions): void
+  putBlock(p: EditorPage, b: Block, next: Block, opts?: PutBlockOptions): Block | undefined
+  newDatabase(p: EditorPage, b: Block, type: string, opts?: InsertBlockOptions): void
+  linkDatabase(p: EditorPage, b: Block, opts?: InsertBlockOptions): void
+  insertKind(p: EditorPage, b: Block, type: string, opts?: InsertBlockOptions): void
+  dragBlock(p: EditorPage, b: Block, el: HTMLElement, grip?: HTMLElement | null): void
+}
+
+const isElement = (v: unknown): v is HTMLElement => v instanceof HTMLElement
+const isChartKind = (v: unknown): v is ChartKind => v === 'bar' || v === 'column' || v === 'line' || v === 'donut'
+
+export function blockColumnGroup(b: Block | undefined): string | undefined {
+  return typeof b?.columns === 'string' && b.columns ? b.columns : undefined
+}
+
+export const chartTypeNames: Readonly<Record<ChartKind, readonly [string, string]>> = {
+  bar: ['条形图', 'Horizontal bar'],
+  column: ['柱状图', 'Vertical bar'],
+  line: ['折线图', 'Line chart'],
+  donut: ['环形图', 'Donut chart'],
+}
+
+// Search and insertion share the same chart aliases.
+export const chartTerms: Readonly<Record<ChartKind, readonly string[]>> = {
+  bar: ['条形图', '长条图', '横条图', 'tiaoxingtu', 'changtiaotu', 'hengtiaotu', 'barchart', 'horizontalbar'],
+  column: ['柱状图', 'zhuzhuangtu', 'zzt', 'columnchart', 'verticalbar'],
+  line: ['折线图', '曲线图', 'zhexiantu', 'quxiantu', 'zxt', 'linechart'],
+  donut: ['环形图', '饼图', '圆饼图', 'huanxingtu', 'bingtu', 'yuanbingtu', 'hxt', 'donutchart', 'piechart'],
+}
+
+export function chartTypeForQuery(q: unknown = ''): ChartKind {
+  const raw = String(q || '').normalize('NFKC').toLowerCase().trim()
+  const s = commandQuery(raw)
+  if(s.length >= 2 && !'chart'.startsWith(s)){
+    for(const kind of Object.keys(chartTerms) as ChartKind[]){
+      if(chartTerms[kind].some(term => term.startsWith(s)))return kind
+    }
+  }
+  if(s.includes('折线') || s.includes('曲线') || /\bline\b/.test(raw))return 'line'
+  if(s.includes('环形') || s.includes('饼') || /\b(donut|pie)\b/.test(raw))return 'donut'
+  if(s.includes('条形') || s.includes('横') || /\bbar\b/.test(raw))return 'bar'
+  return 'column'
+}
+
+export function chartCategoryColumn(): Column {
+  return col('select', L('分类', 'Category'), undefined, {
+    options: [
+      {name: L('分类 A', 'Category A'), color: 'blue'},
+      {name: L('分类 B', 'Category B'), color: 'green'},
+      {name: L('分类 C', 'Category C'), color: 'orange'},
+    ],
+  })
+}
+
+export function configureView(db: Database, layout: string, name?: string, opts: ConfigureViewOptions = {}): View {
+  const layoutName = Object.hasOwn(layouts, layout) ? layouts[layout as keyof typeof layouts] : undefined
+  const v: View = newView(layout, name || (layoutName ? L(...layoutName) : layout))
+  if(['board', 'chart'].includes(layout)){
+    let group = db.columns.find(c => c.type === 'status') || db.columns.find(c => ['select', 'multi', 'check', 'relation'].includes(c.type))
+    if(!group){
+      const created: Column = layout === 'chart' ? chartCategoryColumn() : col('status', L('状态', 'Status'))
+      group = created
+      db.columns.push(created)
+    }
+    v.group = group.id
+    if(layout === 'board')v.hidden = [group.id]
+  }
+  if(layout === 'chart'){
+    v.chart = isChartKind(opts?.chart) ? opts.chart : 'column'
+    const measure = db.columns.find(c => ['number', 'formula', 'rollup'].includes(c.type))
+    if(measure)v.chartValue = measure.id
+  }
+  if(['calendar', 'timeline'].includes(layout)){
+    let date = db.columns.find(c => c.type === 'date')
+    if(!date){
+      const created: Column = col('date', L('日期', 'Date'))
+      date = created
+      db.columns.push(created)
+    }
+    v.date = date.id
+  }
+  return v
+}
+
+export function databaseCommand(type: string): boolean {
+  return type === 'database' || Object.hasOwn(layouts, type) && type !== 'table'
+}
+
+export function structureCommand(type: string): boolean {
+  return databaseCommand(type) || ['linked', 'link', 'page'].includes(type)
+}
+
+// Grids occupy contiguous top-level runs. The menu and the edit use the
+// same boundary. A null result keeps ordinary paragraph replacement rules.
+export function columnPlacement(blocks: readonly Block[], b: Block, index: number = blocks.indexOf(b)): ColumnPlacementResult | null {
+  if(index < 0 || blocks[index] !== b)return null
+  let at = index + 1
+  if(b.columns){
+    while(at < blocks.length && blocks[at].columns === b.columns)at++
+    return {kind: 'columns', at}
+  }
+  while(at < blocks.length && !blocks[at].columns && (blocks[at].depth || 0) > 0)at++
+  if(b.depth || at > index + 1)return {kind: 'tree', at}
+  if(b.type === 'toggle' || b.aiSpec || b.agentId)return {kind: 'block', at}
+  return null
+}
+
+// A new sibling follows the entire subtree. A bookmark or a database
+// can have no HTML at all and still contain data.
+export function placeBlocks(blocks: Block[], b: Block, items: Block[], opts: PlaceBlocksOptions = {}): boolean {
+  const index = blocks.indexOf(b)
+  if(index < 0 || !items.length)return false
+  const grid = items.length > 1 && items[0].columns && items.every(node => node.columns === items[0].columns)
+  const placement = grid && columnPlacement(blocks, b, index)
+  if(placement){
+    if(opts.replace)b.html = ''
+    for(const node of items)node.depth = 0
+    blocks.splice(placement.at, 0, ...items)
+    opts.onInserted?.()
+    return true
+  }
+  const depth = b.depth || 0
+  const after = blockSubtreeEnd(blocks, index)
+  const replace = opts.replace || (!opts.below && b.type === 'text' && after === index + 1 && !plain(b.html))
+  for(const node of items){
+    node.depth = depth
+    if(b.columns && !node.columns){
+      node.columns = b.columns
+      node.side = b.side
+      if(b.columnRatio != null)node.columnRatio = b.columnRatio
+    }
+  }
+  if(replace && items[0].type !== 'page')items[0].id = b.id
+  blocks.splice(replace ? index : after, replace ? 1 : 0, ...items)
+  opts.onInserted?.()
+  return true
+}
+
+export function createEditorStructure(host: EditorStructureHost): EditorStructureController {
+  // Link and bookmark pickers can finish after their original block changed.
+  function canInsertAt(p: EditorPage, b: Block, source?: {type: string; html?: string}): boolean {
+    return host.blockEditable(p, b) && (!source || b.type === source.type && b.html === source.html)
+  }
+
+  function duplicateBlock(p: EditorPage, b: Block): void {
+    const doc = S.doc
+    if(!doc || !host.blockEditable(p, b) || !canEditBlockTree(p, [b]))return
+    let copy: Block | undefined
+    change(title(p), () => {
+      copy = duplicateTrees(doc, p, host.subtree(p, b), L(' 副本', ' copy'))[0]
+    }, true, p)
+    if(copy)host.focusBlock(p, copy)
+  }
+
+  function moveBlocks(p: EditorPage, roots: readonly Block[]): void {
+    const list = roots.filter(b => host.blockEditable(p, b))
+    if(!list.length)return
+    if(!canEditBlockTree(p, list))return
+    const run: Block[] = blockTrees(p.blocks, list)
+    const canMoveTo = (dest: EditorPage | null | undefined, batch: readonly Block[]): boolean => {
+      const doc = S.doc
+      return Boolean(
+        dest && doc && doc.pages[dest.id] === dest && !dest.locked && !dest.database && dest.id !== p.id &&
+        (!S.team || S.team.canEdit(dest)) && (canEditStructure(dest) || !batch.some(x => structureCommand(x.type))) && !ancestors(doc, dest.id).some((x: Page) =>
+          batch.some(y => y.type === 'page' && y.page === x.id || y.type === 'database' && !y.linked && y.db === x.db)),
+      )
+    }
+    S.pickPage?.(L('移动到', 'Move to'), (dest: EditorPage) => {
+      if(!list.every(b => host.blockEditable(p, b)) || !canEditBlockTree(p, list))return
+      const liveRun: Block[] = blockTrees(p.blocks, list)
+      if(!liveRun.length || !canMoveTo(dest, liveRun))return
+      S.releaseBlocks?.()
+      change(title(dest), () => {
+        const doc = S.doc
+        if(!doc)return
+        extractTrees(p, liveRun, dest)
+        for(const x of liveRun){
+          if(x.type === 'page' && x.page && doc.pages[x.page]?.parent === p.id)doc.pages[x.page].parent = dest.id
+          if(x.type === 'database' && !x.linked && x.db){
+            const db = doc.dbs[x.db]
+            if(db?.page === p.id){
+              for(const id of [...db.order, ...db.templates])if(doc.pages[id]?.parent === db.page)doc.pages[id].parent = dest.id
+              db.page = dest.id
+            }
+          }
+        }
+        for(const b of liveRun)dest.blocks.push(b)
+        p.updated = Date.now()
+      }, true, dest)
+      toast(L('已移动到「', 'Moved to “') + title(dest) + L('」', '”'), L('打开', 'Open'), () => S.navigate(dest))
+    }, (dest: EditorPage) => canMoveTo(dest, run))
+  }
+
+  function moveBlock(p: EditorPage, b: Block): void {
+    moveBlocks(p, [b])
+  }
+
+  function turnIntoPage(p: EditorPage, b: Block): void {
+    if(!host.blockEditable(p, b) || !host.richTypes.includes(b.type) || !canEditStructure(p))return
+    if(S.team && !S.team.canNew(p))return
+    const run = host.subtree(p, b)
+    const baseDepth = b.depth || 0
+    const child: EditorPage = newPage(plain(b.html).trim(), p.id)
+    if(pref.defaultFull)child.full = true
+    if(pref.defaultSmall)child.small = true
+    const nested = run.slice(1)
+    change(L('转换为子页面', 'Turn into page'), () => {
+      const doc = S.doc
+      if(!doc)return
+      doc.pages[child.id] = child
+      if(nested.length){
+        child.blocks = nested.map((x: Block): Block => {
+          const copy: Block = {...x, depth: Math.max(0, (x.depth || 0) - baseDepth - 1)}
+          delete copy.columns
+          delete copy.side
+          if(copy.type === 'page' && copy.page && doc.pages[copy.page])doc.pages[copy.page].parent = child.id
+          if(copy.type === 'database' && !copy.linked && copy.db && doc.dbs[copy.db]){
+            const db = doc.dbs[copy.db]
+            for(const id of [...db.order, ...db.templates])if(doc.pages[id]?.parent === db.page)doc.pages[id].parent = child.id
+            db.page = child.id
+          }
+          return copy
+        })
+      }
+      const linkBlock: Block = block('page', '', {page: child.id, depth: baseDepth, ...(b.columns ? {columns: b.columns, side: b.side} : {})})
+      p.blocks.splice(p.blocks.indexOf(b), run.length, linkBlock)
+      if(!pref.open.includes(p.id)){pref.open.push(p.id); preferences()}
+    }, true, p)
+    toast(L('已转换为子页面', 'Turned into page'), L('打开', 'Open'), () => S.navigate(child, {focus: true}))
+  }
+
+  function asType(p: EditorPage, b: Block, type: string): void {
+    if(!host.richTypes.includes(type) || b.type === type || !host.blockEditable(p, b))return
+    change(title(p), () => {
+      b.type = type
+      if(type === 'todo')b.checked = false
+      if(type === 'callout')b.emoji = b.emoji || '💡'
+    }, true, p)
+    host.focusBlock(p, b)
+  }
+
+  function turnBlocksType(p: EditorPage, items: readonly Block[], type: string): void {
+    if(!host.richTypes.includes(type))return
+    const targets = items.filter(b => host.blockEditable(p, b) && host.richTypes.includes(b.type) && b.type !== type)
+    if(!targets.length)return
+    change(title(p), () => {
+      for(const b of targets){
+        b.type = type
+        if(type === 'todo')b.checked = false
+        if(type === 'callout')b.emoji = b.emoji || '💡'
+      }
+    }, true, p)
+  }
+
+  function typeActions(p: EditorPage, b: Block): HTMLElement[] {
+    return [
+      ...host.richTypes.map(type => {
+        const [ic, zh, en] = host.blockTypes[type]
+        return item(ic, L(zh, en), () => asType(p, b, type), b.type === type ? icon('check', 16) : null)
+      }),
+      ...(canEditStructure(p) ? [line(), item('addPage', L('子页面', 'Page'), () => turnIntoPage(p, b), '⌘ ⌥ 9')] : []),
+    ]
+  }
+
+  function convert(p: EditorPage, b: Block, target: PopTarget, close?: (reason?: string) => void): void {
+    pop(target, [label(L('转换为', 'Turn into')), typeActions(p, b)], {width: 228, close})
+  }
+
+  function convertBlocks(p: EditorPage, items: readonly Block[], target: PopTarget): void {
+    const rich = items.filter(b => host.richTypes.includes(b.type))
+    if(!rich.length)return
+    const uniform = rich.every(b => b.type === rich[0].type) ? rich[0].type : ''
+    pop(target, [label(L('批量转换为', 'Turn into')), ...host.richTypes.map(type => {
+      const [ic, zh, en] = host.blockTypes[type]
+      return item(ic, L(zh, en), () => turnBlocksType(p, items, type), uniform === type ? icon('check', 16) : null)
+    })], {width: 218, above: true, sheet: true})
+  }
+
+  function blockMenu(p: EditorPage, b: Block, target: PopTarget, options: BlockMenuOptions = {}): void {
+    const editable = host.blockEditable(p, b)
+    const editTree = editable && canEditBlockTree(p, [b])
+    const text = plain(b.html || '') || (b.cells || []).flat().map(plain).join(' ')
+    const quoted = options.selection
+    const team = S.team?.blockItems(p, b, quoted)
+    const kind = host.blockTypes[b.type]
+    const presentation: HTMLElement[] = editable && host.richTypes.includes(b.type) ? [
+      submenu('refresh', L('转换为', 'Turn into'), () => typeActions(p, b)),
+      submenu('palette', L('区块颜色', 'Block color'), () => colorList((c: string, bg: boolean) => {
+        if(!host.blockEditable(p, b))return false
+        change(title(p), () => {b.color = c; b.bg = !!c && bg}, true, p)
+      }, {fg: b.bg ? '' : b.color || '', bg: b.bg ? b.color || '' : ''}), {mobileSheet: true}),
+    ] : []
+    const docWidth = editable ? (host.element(p, b)?.closest('.doc')?.clientWidth ?? 0) : 0
+    const compact = matchMedia('(max-width:680px), (hover:none), (pointer:coarse)').matches || docWidth > 0 && docWidth <= 600
+    const editingActions: HTMLElement[] = []
+    if(editable && compact){
+      editingActions.push(item('plus', L('添加内容块', 'Add a block'), () => {
+        const grip = host.element(p, b)?.querySelector<HTMLElement>(':scope > .block-handle > .grip')
+        if(grip?.isConnected && host.blockEditable(p, b))host.openSlashMenu(p, b, grip)
+      }))
+    }
+    editingActions.push(item('link', L('复制区块链接', 'Copy block link'), () => copyText(pageURL(p, {block: b.id}))))
+    if(editTree){
+      editingActions.push(
+        item('duplicate', L('创建副本', 'Duplicate'), () => duplicateBlock(p, b)),
+        item('corner', L('移动到', 'Move to'), () => moveBlock(p, b)),
+        item('trash', L('删除区块', 'Delete block'), () => {if(host.blockEditable(p, b))host.removeBlock(p, b)}, null, 'danger'),
+      )
+    }
+    const collaboration: HTMLElement[] = team?.collaboration ? team.collaboration.filter(isElement) : [item('comment', L('添加评论', 'Comment'), () => host.openComments(p, b, quoted?.text))]
+    const ai: HTMLElement[] = (team?.ai ?? []).filter(isElement)
+    const extra: HTMLElement[] = [
+      ...(options.format ?? []),
+      !p.database ? item('checkSquare', L('选择内容块', 'Select block'), () => S.selectBlocks?.(p, b)) : null,
+      S.store?.private ? item('id', L('复制内容块 ID', 'Copy block ID'), () => copyText(b.id)) : null,
+      editable && b.columns ? item('text', L('取消分栏', 'Remove columns'), () => {
+        const group = b.columns
+        if(group && host.blockEditable(p, b))change(title(p), () => {for(const x of p.blocks)if(x.columns === group){delete x.columns; delete x.side; delete x.columnRatio}}, true, p)
+      }) : null,
+    ].filter(isElement)
+    const groups: HTMLElement[][] = [presentation, editingActions, collaboration, ai].filter(items => items.length > 0)
+    const actions: HTMLElement[] = [...groups.flat(), ...extra]
+    const body: HTMLElement = div('block-menu-actions')
+    const searchBox: HTMLInputElement = input('', L('搜索区块操作…', 'Search block actions…'), draw, {autocomplete: 'off'})
+    const meta: HTMLElement = div('block-menu-meta')
+    const activity: HTMLElement = span('block-menu-date')
+    const locale = L('zh-CN', 'en-US')
+    const chars = [...text.replace(/\s/g, '')].length
+    const words = Intl.Segmenter ? [...new Intl.Segmenter(locale, {granularity: 'word'}).segment(text)].filter(x => x.isWordLike).length :
+      text.trim().split(/\s+/).filter(Boolean).length
+    if(chars)meta.append(span('', L(words + ' 个词 · ' + chars + ' 个字符', words + ' words · ' + chars + ' characters')))
+    if(S.team?.blockLastEdit && S.team.role(p) === 5 && !S.team.public){
+      const edit: HTMLElement = div('block-menu-edit', span('', L('区块上次编辑', 'Block last edited')), activity)
+      edit.hidden = true
+      meta.prepend(edit)
+      void S.team.blockLastEdit(p, b).then(info => {
+        if(!info || !activity.closest('#pop'))return
+        activity.textContent = [info.name, prettyTime(info.stamp, true)].filter(Boolean).join(' · ')
+        edit.hidden = false
+        menu?.reposition?.()
+      })
+    }
+    let menu: PopoverBox | undefined
+    function draw(): void {
+      closeFlyout(false, true)
+      body.replaceChildren()
+      actions.forEach(node => node.classList.remove('current'))
+      const q = searchBox.value.trim().toLocaleLowerCase(locale)
+      if(q){
+        const matches = actions.filter(node => (node.textContent || '').toLocaleLowerCase(locale).includes(q))
+        append(body, matches.length ? matches : note(L('没有找到操作', 'No matching actions')))
+        matches[0]?.classList.add('current')
+      }else{
+        groups.forEach((items, i) => append(body, i ? line() : null, items))
+        if(extra.length)append(body, line(), submenu('more', L('更多区块选项', 'More block options'), () => extra))
+      }
+      menu?.reposition?.()
+    }
+    draw()
+    menu = pop(target, [
+      div('block-menu-head', kind ? icon(kind[0], 15) : icon('paragraph', 15), span('', kind ? L(kind[1], kind[2]) : L('区块操作', 'Block actions'))),
+      div('page-menu-search', icon('search', 15), searchBox),
+      body,
+      meta,
+    ], {width: 278, align: 'right', sheet: true, cls: 'block-menu', focus: innerWidth > 680 ? searchBox : null, close: options.close})
+    menu?.setAttribute('aria-label', L('区块操作', 'Block actions'))
+  }
+
+  function putBlock(p: EditorPage, b: Block, next: Block, opts: PutBlockOptions = {}): Block | undefined {
+    if(structureCommand(next.type) && !canEditStructure(p))return
+    if(!canInsertAt(p, b, opts.source)){
+      toast(L('请重新选择插入位置', 'Choose an insertion point again'))
+      return
+    }
+    const tail: Block | null = opts.followText ? block() : null
+    change(opts.label || title(p), () => {
+      if(!placeBlocks(p.blocks, b, tail ? [next, tail] : [next], opts))return
+      if(!host.richTypes.includes(next.type) && p.blocks.at(-1) === next)p.blocks.push(block())
+    }, true, p)
+    host.focusBlock(p, tail || next, opts.select ? 'all' : 'end')
+    return next
+  }
+
+  function newDatabase(p: EditorPage, b: Block, type: string, opts: InsertBlockOptions = {}): void {
+    const layout = type === 'database' ? 'table' : type
+    let next: Block | undefined
+    change(title(p), () => {
+      const doc = S.doc
+      if(!doc)return
+      const columns: Column[] = layout === 'chart'
+        ? [col('title', L('名称', 'Name')), chartCategoryColumn(), col('number', L('数值', 'Value'))]
+        : [col('title', L('名称', 'Name')), col('multi', L('标签', 'Tags'))]
+      if(layout === 'board')columns.splice(1, 0, col('status', L('状态', 'Status')))
+      next = createDB(doc, p, '', columns)
+      const db = next?.db ? doc.dbs[next.db] : undefined
+      if(next && db){
+        if(layout === 'chart'){
+          const kind: ChartKind = isChartKind(opts.chart) ? opts.chart : 'column'
+          next.views = [configureView(db, 'chart', L(...chartTypeNames[kind]), {chart: kind}), newView('table', L('数据表', 'Table'))]
+        }else{
+          next.views = [configureView(db, layout)]
+        }
+        placeBlocks(p.blocks, b, [next], opts)
+        if(p.blocks.at(-1) === next)p.blocks.push(block())
+      }
+    }, true, p)
+    if(next)host.focusBlock(p, next)
+  }
+
+  function linkDatabase(p: EditorPage, b: Block, opts: InsertBlockOptions = {}): void {
+    const doc = S.doc
+    if(!doc)return
+    const dbs = Object.values(doc.dbs).filter(db => !db.trash && !trashed(doc, doc.pages[db.page]))
+    modal([
+      modalHead(L('选择数据源', 'Select a data source')),
+      div('modal-body', dbs.length ? dbs.map(db => item('table', db.title || title(doc.pages[db.page]), () => {
+        closeModal()
+        const liveDoc = S.doc
+        if(!liveDoc)return
+        const view: View = clone(sourceBlock(liveDoc, db)?.views?.[0] || newView())
+        view.id = uid()
+        putBlock(p, b, block('database', '', {db: db.id, linked: true, views: [view]}), opts)
+      }, title(doc.pages[db.page]))) : note(L('请先新建一个数据库。', 'Create a database first.'))),
+    ], {width: 470})
+  }
+
+  function insertKind(p: EditorPage, b: Block, type: string, opts: InsertBlockOptions = {}): void {
+    dismiss()
+    if(!host.blockEditable(p, b) || structureCommand(type) && !canEditStructure(p))return
+    if(databaseCommand(type)){newDatabase(p, b, type, opts); return}
+    if(type === 'linked'){linkDatabase(p, b, opts); return}
+    if(type === 'link'){
+      S.pickPage?.(L('链接到页面', 'Link to page'), (target: EditorPage) => putBlock(p, b, block('link', '', {page: target.id}), opts), (dest: EditorPage) => dest.id !== p.id)
+      return
+    }
+    if(type === 'page'){
+      if(S.team && !S.team.canNew(p))return
+      const child: EditorPage = newPage('', p.id)
+      if(pref.defaultFull)child.full = true
+      if(pref.defaultSmall)child.small = true
+      change(title(p), () => {
+        const doc = S.doc
+        if(!doc)return
+        doc.pages[child.id] = child
+        placeBlocks(p.blocks, b, [block('page', '', {page: child.id})], opts)
+        if(!pref.open.includes(p.id)){pref.open.push(p.id); preferences()}
+      }, false, p)
+      S.navigate(child, {focus: true})
+      return
+    }
+    if(type === 'columns' || type === 'columns3'){
+      const count = type === 'columns3' ? 3 : 2
+      const group = uid()
+      const created: Block[] = Array.from({length: count}, (_, side) => block('text', '', {columns: group, side}))
+      change(title(p), () => {
+        placeBlocks(p.blocks, b, created, opts)
+      }, true, p)
+      host.focusBlock(p, created[0])
+      return
+    }
+    if(type === 'bookmark' && !opts.url){
+      promptText(L('添加网页书签', 'Add web bookmark'), '', (value: string) => {
+        const url = safeURL(value)
+        if(url)putBlock(p, b, block('bookmark', '', {url, name: new URL(url).hostname}), opts)
+      }, 'https://')
+      return
+    }
+    const next: Block = type === 'date'
+      ? block('text', dayKey())
+      : block(type, '', type === 'table' ? simpleData() : type === 'callout' ? {emoji: '💡'} : type === 'bookmark' && opts.url ? {url: opts.url, name: new URL(opts.url).hostname} : opts.media ? {media: opts.media} : {})
+    putBlock(p, b, next, {...opts, followText: type === 'divider' || type === 'toc'})
+    if(host.mediaTypes.includes(type) && !opts.media){
+      queueMicrotask(() => {
+        const el = host.element(p, next)
+        if(!el)return
+        pickBlockMedia(el, p, next)
+      })
+    }
+  }
+
+  function dragBlock(p: EditorPage, b: Block, el: HTMLElement, grip?: HTMLElement | null): void {
+    if(grip){
+      grip.draggable = true
+      touchMove(grip, el, 'block', () => {dismiss(); S.drag = {type: 'block', page: p.id, id: b.id}}, () => S.drag = null, '.block[data-bid]', (t: Touch) => blockMenu(p, b, t))
+      grip.ondragstart = (e: DragEvent) => {
+        e.stopPropagation()
+        dismiss()
+        const drag = S.drag = {type: 'block', page: p.id, id: b.id}
+        if(e.dataTransfer){
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('text/plain', plain(b.html) || b.type)
+          e.dataTransfer.setDragImage(el, 12, 10)
+        }
+        requestAnimationFrame(() => {if(S.drag === drag && el.isConnected)el.classList.add('drag-source')})
+      }
+      grip.ondragend = () => {
+        S.drag = null
+        el.classList.remove('drag-source')
+        $$('.drop-before,.drop-after,.drop-left,.drop-right').forEach((n: Element) => n.classList.remove('drop-before', 'drop-after', 'drop-left', 'drop-right'))
+      }
+    }
+    if(p.database)return
+    const clear = () => markEdge(el)
+    el.ondragover = (e: DragEvent) => {
+      const dt = e.dataTransfer
+      if(!dt)return
+      const file = dt.types.includes('Files')
+      if(!file && (S.drag?.type !== 'block' || S.drag.page !== p.id || S.drag.id === b.id))return
+      stop(e)
+      const r = pos(el)
+      const side = !file && !b.columns && b.type !== 'database' && (e.clientX < r.left + 26 ? 'left' : e.clientX > r.right - 30 ? 'right' : '')
+      markEdge(el, side || (e.clientY < r.top + r.height / 2 ? 'before' : 'after'))
+      dt.dropEffect = file ? 'copy' : 'move'
+    }
+    el.ondragleave = (e: DragEvent) => {if(!(e.relatedTarget instanceof Node) || !el.contains(e.relatedTarget))clear()}
+    el.ondrop = (e: DragEvent) => {
+      const before = el.classList.contains('drop-before')
+      const side = el.classList.contains('drop-left') ? 'left' : el.classList.contains('drop-right') ? 'right' : ''
+      clear()
+      if(e.dataTransfer?.files.length){
+        stop(e)
+        insertMedia(p, p.blocks.indexOf(b), [...e.dataTransfer.files], {before})
+        return
+      }
+      if(S.drag?.type !== 'block' || p.id !== S.drag.page)return
+      stop(e)
+      const source = host.byId(p, S.drag.id)
+      S.drag = null
+      if(!source || !host.blockEditable(p, b))return
+      const items = host.subtree(p, source)
+      if(items.includes(b))return
+      const shift = (b.depth || 0) - (source.depth || 0)
+      if(items.some(x => (x.depth || 0) + shift > 8)){
+        toast(L('此处缩进过深，已保留原位置', 'Too deeply nested. Blocks left in place.'))
+        return
+      }
+      change(title(p), () => {
+        const ratios = new Map<string, number>()
+        for(const x of p.blocks){
+          const colGroup = blockColumnGroup(x)
+          if(colGroup && typeof x.columnRatio === 'number' && Number.isFinite(x.columnRatio) && !ratios.has(colGroup))ratios.set(colGroup, x.columnRatio)
+        }
+        p.blocks.splice(p.blocks.indexOf(source), items.length)
+        const targetRun = host.subtree(p, b)
+        const group = side ? uid() : blockColumnGroup(b)
+        if(side){
+          for(const t of targetRun){t.columns = group; t.side = side === 'left' ? 1 : 0}
+        }
+        for(const x of items){
+          x.depth = (x.depth || 0) + shift
+          delete x.columnRatio
+          if(group){x.columns = group; x.side = side ? 1 - (b.side ?? 0) : b.side}
+          else{delete x.columns; delete x.side}
+        }
+        const targetIdx = p.blocks.indexOf(b)
+        const insertAt = side
+          ? (side === 'right' ? targetIdx + targetRun.length : targetIdx)
+          : (before ? targetIdx : targetIdx + targetRun.length)
+        p.blocks = p.blocks.slice(0, insertAt).concat(items, p.blocks.slice(insertAt))
+        normalizeColumnGroups(p.blocks, ratios)
+      }, true, p)
+    }
+  }
+
+  return {
+    canInsertAt,
+    duplicateBlock,
+    moveBlocks,
+    moveBlock,
+    turnIntoPage,
+    asType,
+    turnBlocksType,
+    typeActions,
+    convert,
+    convertBlocks,
+    blockMenu,
+    putBlock,
+    newDatabase,
+    linkDatabase,
+    insertKind,
+    dragBlock,
+  }
+}

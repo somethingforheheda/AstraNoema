@@ -1,32 +1,22 @@
 import { S, change, editing, title } from '../public/state.js'
-import { newPage, pages, query, trashed, uid } from '../public/model.js'
+import { newPage, pages, query, trashed, uid, type ModelView } from '../public/model.js'
 import { attachFilters, filteredView } from '../public/view-filters.js'
 import { appendSidebarPages, markSectionToggle, renderSidebar, search } from '../public/navigation.js'
 import {
   btn, confirmAction, div, fail, grow, h, ib, icon, item, L, line, pageIcon, pop, pref, preferences,
   prettyTime, promptText, span, stop, submenu, toast,
 } from '../public/ui.js'
-import { send, type Block, type Data, type Page, type Space } from './net'
-import { clean, write } from './widgets'
+import { Issue, send, type Block, type Page, type Space } from './net'
+import { clean, watchSession, write } from './widgets'
 import { members, share, makePrivate } from './members'
 import { inbox, reminder, unread, refresh as refreshSocial } from './social'
 import { cfg } from './ai-config'
+import { isLayout, type Options, type Tab } from './sidebar-layout'
 import './sidebar.css'
 
+export type { Layout } from './sidebar-layout'
+
 type Group = 'shortcuts' | 'sections'
-type Options = {
-  limit?: number
-  sort?: 'default' | 'edited' | 'title'
-  source?: 'all' | 'mine' | 'others'
-}
-type Tab = {
-  id: string
-  name: string
-  shortcuts: string[]
-  sections: string[]
-  options: Record<string, Options>
-}
-type Layout = { version: number; tabs: Tab[] }
 type Navigation = {
   recent: Page[]
   favorites: Page[]
@@ -34,7 +24,7 @@ type Navigation = {
   sidePage: (page: Page, section: string, depth?: number, tree?: boolean, parent?: string, one?: boolean) => HTMLElement | HTMLElement[]
   trashView: () => void
 }
-type Choice = { name: string; glyph: string | HTMLElement; run: () => void }
+type Choice = { name: string; glyph: string | HTMLElement | SVGSVGElement; run: () => void }
 type Section = {
   name: string
   glyph: string
@@ -84,8 +74,37 @@ let pending: Tab[] | undefined
 let saving = false
 let dirty = false
 let version = 0
+let conflict = false
+let ownsSidebar: (() => boolean) | undefined
+let access: number | undefined
+
+// A Team adapter can be reused by another account or workspace. Retire stale
+// requests before exposing local edits or letting a new session start a save.
+function sidebarSession() {
+  if (!ownsSidebar?.()) {
+    draft = undefined
+    dirty = conflict = false
+  } else if (access === S.team.access) return ownsSidebar
+  else if (draft) {
+    // An access change can hide pins. Keep unrelated edits in the open draft.
+    const visible = (key: string) => {
+      const p = S.doc.pages[key.split(':')[1]]
+      return !!p && !!S.team.role(p) && !trashed(S.doc, p)
+    }
+    for (const tab of draft) {
+      tab.shortcuts = tab.shortcuts.filter(key => !key.startsWith('page:') || visible(key))
+      for (const key of tab.sections) if (key.startsWith('view:') && !visible(key)) removeKey(tab, 'sections', key)
+    }
+  }
+  pending = undefined
+  saving = false
+  access = S.team.access
+  ownsSidebar = watchSession()
+  return ownsSidebar
+}
 
 function currentTabs(): Tab[] {
+  sidebarSession()
   return draft || pending || S.team.info.sidebar?.tabs || Object.values(presets)
 }
 function currentTab(tabs: Tab[]) {
@@ -97,9 +116,11 @@ function chooseTab(id: string) {
   renderSidebar()
 }
 function customize() {
+  sidebarSession()
   if (saving) return toast(L('正在保存，请稍后再试', 'Saving, please try again shortly'))
   if (!draft) {
     version = S.team.info.sidebar?.version || 0
+    conflict = false
     draft = structuredClone(currentTabs())
   }
   renderSidebar()
@@ -115,41 +136,65 @@ export function sidebarOverview() {
 
 // Keep edits local until Done. Direct menu actions save without blocking navigation.
 async function save(tabs: Tab[]) {
+  const team = S.team, owner = sidebarSession()
+  const current = () => owner === ownsSidebar && owner() && team.access === access
+  if (!current()) return
   const queued = saving
   saving = true
   pending = tabs
   renderSidebar()
   if (queued) return
   let redraw = !!draft
+  let base = draft ? version : team.info.sidebar?.version || 0
   try {
     while (pending) {
       const next: Tab[] = pending
-      const base = draft ? Math.max(version, S.team.info.sidebar?.version || 0) : S.team.info.sidebar?.version || 0
-      const saved = await send<Layout>('sidebar-save', { version: base, tabs: next })
-      S.team.info.sidebar = saved
-      S.team.saveCacheMeta?.()
-      version = saved.version
+      const saved = await send<unknown>('sidebar-save', { version: base, tabs: next })
+      if (!current()) return
+      if (!isLayout(saved) || saved.version !== base + 1) throw Error(L('侧边栏保存结果无效，请重试', 'Invalid sidebar save response. Please retry.'))
+      if (saved.version >= (team.info.sidebar?.version || 0)) {
+        team.info.sidebar = saved
+        team.saveCacheMeta?.()
+      } else redraw = true
+      base = saved.version
       if (next === pending) pending = undefined
       if (next === draft) {
         draft = undefined
-        dirty = false
+        dirty = conflict = false
       }
     }
-  } catch (error: any) {
+  } catch (error) {
+    if (!current()) return
+    if (error instanceof Issue && error.status === 409) {
+      // Keep the local draft until the user explicitly adopts or replaces the
+      // other window's layout. Older servers omit the conflict snapshot.
+      draft = pending
+      dirty = true
+      version = base
+      const { sidebar } = error.data
+      conflict = false
+      if (error.data.access === access && (sidebar === null || isLayout(sidebar))) {
+        conflict = true
+        const known = team.info.sidebar?.version || 0
+        if (known === base || (sidebar?.version || 0) >= known) {
+          team.info.sidebar = sidebar ?? undefined
+          team.saveCacheMeta?.()
+        }
+        version = team.info.sidebar?.version || 0
+      }
+    }
     pending = undefined
     redraw = true
-    if (error?.status === 409) {
-      void S.team.refresh().then(() => {
-        version = Math.max(version, S.team.info.sidebar?.version || 0)
-      })
-    }
     fail(error)
   } finally {
-    saving = false
-    if (redraw) renderSidebar()
+    if (current()) {
+      saving = false
+      if (redraw) renderSidebar()
+    }
   }
 }
 function edit(update: (tab: Tab, tabs: Tab[]) => void) {
+  sidebarSession()
   if (draft && saving) return
   const tabs = draft || structuredClone(currentTabs())
   update(currentTab(tabs), tabs)
@@ -161,6 +206,7 @@ function edit(update: (tab: Tab, tabs: Tab[]) => void) {
   }
 }
 function finish() {
+  sidebarSession()
   if (saving || !draft) return
   if (dirty) void save(draft)
   else {
@@ -186,8 +232,10 @@ function shortcuts(): Record<string, Choice> {
     library: { name: L('页面库', 'Library'), glyph: 'library', run: () => search('', { library: true }) },
     database: { name: L('新建数据库', 'New database'), glyph: 'table', run: () => S.newPage(null, true) },
     history: { name: L('对话历史', 'Chat history'), glyph: 'history', run: () => ai.historyChat() },
-    meeting: { name: L('会议速记', 'Meeting notes'), glyph: 'audio', run: () =>
-      editing() && S.team.canEdit(editing()) ? ai.meeting(editing()) : toast(L('请先打开可编辑的页面', 'Open an editable page first')) },
+    meeting: { name: L('会议速记', 'Meeting notes'), glyph: 'audio', run: () => {
+      const page = editing()
+      return page && S.team.canEdit(page) ? ai.meeting(page) : toast(L('请先打开可编辑的页面', 'Open an editable page first'))
+    } },
     agent: { name: L('新建代理', 'New agent'), glyph: 'bulb', run: () => ai.agentEditor() },
     remind: { name: L('添加提醒', 'Add reminder'), glyph: 'clock', run: setReminder },
     home: { name: L('打开主页', 'Open home'), glyph: 'home', run: home },
@@ -199,7 +247,10 @@ function shortcut(key: string, choices: Record<string, Choice>): Choice | undefi
   if (!available(key)) return
   if (key.startsWith('page:')) {
     const id = key.slice(5), p = S.doc.pages[id]
-    if (!trashed(S.doc, p)) return { name: title(p), glyph: pageIcon(p, 18), run: () => S.navigate(S.doc.pages[id]) }
+    if (p && !trashed(S.doc, p)) return { name: title(p), glyph: pageIcon(p, 18), run: () => {
+      const live = S.doc.pages[id]
+      if (live && !trashed(S.doc, live) && S.team.role(live)) S.navigate(live)
+    } }
   } else return choices[key]
 }
 function shortcutRow(key: string, choice: Choice) {
@@ -208,15 +259,23 @@ function shortcutRow(key: string, choice: Choice) {
     : key === 'database' ? btn('sparkles', 'AI', () => S.team.ai.build(), 'btn small bl-ai-new', L('AI 创建数据库', 'Create database with AI'), 14) : null
   return div('bl-row bl-shortcut', action, extra)
 }
+type TableBlock = Block & { db: string; views: unknown[] }
+type PinnedView = ModelView & { id: string; name: string }
+function tableBlock(b: Block): b is TableBlock {
+  return b.type === 'database' && typeof b.db === 'string' && Array.isArray(b.views) && !!S.doc.dbs[b.db]
+}
+function usableView(view: unknown): view is PinnedView {
+  return !!view && typeof view === 'object' && 'id' in view && typeof view.id === 'string' &&
+    'name' in view && typeof view.name === 'string' && 'layout' in view && typeof view.layout === 'string'
+}
 function savedView(key: string) {
   const [, pid, bid, vid] = key.split(':')
-  const p: Page = S.doc.pages[pid]
-  if (trashed(S.doc, p)) return
-  const b = p.blocks.find((block) => block.id === bid && block.type === 'database')
-  const v = b?.views.find((view: Data) => view.id === vid)
-  const db = b && S.doc.dbs[b.db]
-  if (!b || !v || !db) return
-  return { p, b, v, db }
+  const p = S.doc.pages[pid]
+  if (!p || trashed(S.doc, p)) return
+  const b = p.blocks.find((block): block is TableBlock => block.id === bid && tableBlock(block))
+  const v = b?.views.find((view): view is PinnedView => usableView(view) && view.id === vid)
+  if (!b || !v) return
+  return { p, b, v, db: S.doc.dbs[b.db] }
 }
 function sectionInfo(key: string): [string, string] | undefined {
   if (!available(key)) return
@@ -239,7 +298,7 @@ function removeKey(tab: Tab, group: Group, key: string) {
   tab[group] = tab[group].filter(k => k !== key)
   if (group === 'sections') delete tab.options[key]
 }
-export function pinViewItem(p: Page, b: Block, v: Data) {
+export function pinViewItem(p: Page, b: Block, v: Pick<PinnedView, 'id'>) {
   const key = ['view', p.id, b.id, v.id].join(':')
   const tab = currentTab(currentTabs())
   return tab.sections.includes(key)
@@ -248,14 +307,14 @@ export function pinViewItem(p: Page, b: Block, v: Data) {
 }
 function chooseView() {
   S.pickPage(L('选择数据库所在页面', 'Choose a page with a database'), (p: Page) => {
-    const options = p.blocks.filter(b => b.type === 'database' && S.doc.dbs[b.db])
-    const views = options.flatMap(b => b.views.map((v: Data) => {
+    const options = p.blocks.filter(tableBlock)
+    const views = options.flatMap(b => b.views.filter(usableView).map(v => {
       const key = ['view', p.id, b.id, v.id].join(':')
       const label = (S.doc.dbs[b.db].title || title(p)) + ' · ' + v.name
       return item('table', label, () => addKey('sections', key))
     }))
     pop(null, views, { width: 270, sheet: true })
-  }, (p: Page) => p.blocks.some(b => b.type === 'database' && S.doc.dbs[b.db]))
+  }, (p: Page) => p.blocks.some(b => tableBlock(b) && b.views.some(usableView)))
 }
 function addMenu(target: HTMLElement, tab: Tab, group: Group) {
   const actions = shortcuts()
@@ -509,7 +568,7 @@ function sharedPages(nav: Navigation, options: Options) {
     return true
   })
 }
-function openView(ctx: { p: Page; b: Block; v: Data }) {
+function openView(ctx: { p: Page; b: Block; v: PinnedView }) {
   pref.views[ctx.b.id] = ctx.v.id
   preferences()
   S.navigate(ctx.p, { block: ctx.b.id })
@@ -563,43 +622,52 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
     case 'chats':
       section.open = () => ai.historyChat()
       section.add = () => ai.chatPage()
-      section.entries = cfg.chats.map((c: Data) => () =>
+      section.entries = cfg.chats.map(c => () =>
         btn(c.pinned ? 'star' : 'comment', c.name || L('新对话', 'New chat'), () => ai.chatPage(c.id), 'nav-btn'))
       break
     case 'agents':
       section.open = () => ai.agents()
       section.add = () => ai.agentEditor()
-      section.entries = cfg.agents.map((a: Data) => () => btn('bulb', a.name, () => ai.agentChat(a.id), 'nav-btn'))
+      section.entries = cfg.agents.map(a => () => btn('bulb', a.name, () => ai.agentChat(a.id), 'nav-btn'))
       break
-    case 'upcoming':
+    case 'upcoming': {
+      const active = watchSession()
       section.add = setReminder
-      section.entries = (state.upcoming || []).filter((a: Data) => a.due > Date.now() && !trashed(S.doc, S.doc.pages[a.pid]))
-        .map((a: Data) => () => {
+      const now = Date.now()
+      section.entries = (state.upcoming || []).filter(a => a.due > now && !trashed(S.doc, S.doc.pages[a.pid]))
+        .map(a => () => {
+          const id = 'id' in a && typeof a.id === 'string' ? a.id : undefined
+          const open = () => {
+            const page = S.doc.pages[a.pid]
+            if (active() && page && !trashed(S.doc, page) && S.team.role(page)) S.navigate(page)
+          }
           const cancel = async () => {
-            if (!a.id) return
+            if (!id || !active()) return
             try {
-              await send('inbox', { id: a.id, archive: true })
+              await send('inbox', { id, archive: true })
+              if (!active()) return
               await refreshSocial()
-              toast(L('已取消提醒', 'Reminder cancelled'))
+              if (active()) toast(L('已取消提醒', 'Reminder cancelled'))
             } catch (err) {
-              fail(err)
+              if (active()) fail(err)
             }
           }
           const openBtn = btn('clock', div('bl-agenda-copy', div('truncate', a.msg || title(S.doc.pages[a.pid])),
-            div('truncate', prettyTime(a.due, true))), () => S.navigate(S.doc.pages[a.pid]), 'nav-btn bl-agenda-row')
+            div('truncate', prettyTime(a.due, true))), open, 'nav-btn bl-agenda-row')
           const wrap = div('bl-agenda-item', openBtn,
-            a.id ? ib('x', L('取消提醒', 'Cancel reminder'), () => void cancel(), 'tiny bl-agenda-cancel', 14) : null)
+            id ? ib('x', L('取消提醒', 'Cancel reminder'), () => void cancel(), 'tiny bl-agenda-cancel', 14) : null)
           wrap.oncontextmenu = (e: MouseEvent) => {
             stop(e)
             pop(e, [
-              item('arrowUpRight', L('打开页面', 'Open page'), () => S.navigate(S.doc.pages[a.pid])),
-              a.id ? item('trash', L('取消提醒', 'Cancel reminder'), () => void cancel(), null, 'danger') : null,
+              item('arrowUpRight', L('打开页面', 'Open page'), open),
+              id ? item('trash', L('取消提醒', 'Cancel reminder'), () => void cancel(), null, 'danger') : null,
             ], { width: 170 })
           }
           return wrap
         })
       section.empty = L('在当前页面添加提醒', 'Add a reminder on this page')
       break
+    }
     case 'meetings':
       section.pages = pages(S.doc, false).filter((p: Page) =>
         /会议记录|会议纪要|会议速记|meeting notes/i.test(p.title) || p.blocks.some(b => b.type === 'h2' && /会议纪要|会议速记|meeting notes/i.test(b.html)))
@@ -614,7 +682,10 @@ function sectionData(key: string, nav: Navigation, options: Options): Section | 
       section.open = () => openView(ctx)
     }
   }
-  if (section.pages && options.sort === 'edited') section.pages = [...section.pages].sort((a, b) => b.updated - a.updated)
+  if (section.pages && options.sort === 'edited') {
+    section.pages = [...section.pages].sort((a, b) =>
+      typeof a.updated === 'number' && typeof b.updated === 'number' ? b.updated - a.updated : 0)
+  }
   if (section.pages && options.sort === 'title') {
     // Sort before applying the user's limit. Changing the display language must
     // not replace the first pages, including those without a stored title.
@@ -691,7 +762,7 @@ function showSection(tab: Tab, key: string, nav: Navigation) {
       if (key === 'shared') {
         const entry = Array.isArray(row) ? row[0] : row
         const owner = S.team.info.owners[p.id]
-        const published = S.team.info.published?.[p.id] > Date.now()
+        const published = (S.team.info.published?.[p.id] ?? 0) > Date.now()
         const label = owner ? (published ? L('已发布到网络', 'Published to web') : L('我共享的', 'Shared by me')) : L('与我共享', 'Shared with me')
         entry.querySelector('.page-open')?.append(h('span', { class: 'bl-share-mark', 'data-tip': label,
           'aria-label': label }, icon(published ? 'globe' : owner ? 'people' : 'arrowUpRight', 13)))
@@ -723,9 +794,10 @@ export function sidebar(nav: Navigation) {
   let footer
   if (draft) {
     list.append(editGroup(tab, 'shortcuts'), editGroup(tab, 'sections'))
-    const done = btn(null, saving ? L('正在保存…', 'Saving…') : L('完成', 'Done'), finish, 'btn primary')
+    const submit = conflict ? L('覆盖保存', 'Overwrite') : L('完成', 'Done')
+    const done = btn(null, saving ? L('正在保存…', 'Saving…') : submit, finish, 'btn primary')
     done.disabled = saving
-    footer = div('bl-custom-end', btn(null, L('取消', 'Cancel'), () => {
+    footer = div('bl-custom-end', btn(null, conflict ? L('使用最新设置', 'Use latest') : L('取消', 'Cancel'), () => {
       if (saving) return
       draft = undefined
       dirty = false

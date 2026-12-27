@@ -17,6 +17,7 @@ else:
 ROOT=Path(__file__).resolve().parents[1]
 # Keep release inputs explicit, even inside docs and tests.
 PUBLIC = """
+database-rows.js database-cells.js database-table.js editor-structure.js local-edits.js editor-commands.js database-grid-ops.js database-selection.js
 app.js archive.js backup.js base.css blocks.js cells.js code-block.js column-drag.js database.css database.js database-summary.js diagram-renderer.js diagram-worker.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
 formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js motion.js motion.css migration.js model.js
 navigation.js panels.js picker.js properties.js recents.js rich.js seed.js simple.js table-drag.js state.js storage.js
@@ -29,11 +30,11 @@ assets/shot-workspace.png assets/shot-charts.png assets/shot-slash-chart.png
 assets/shot-settings.png assets/shot-ai.png assets/shot-mcp.png
 """.split()
 TESTS = """
-ambient.d.ts browser-e2e-v3.ts browser-team-v3.ts browser-storage.ts browser-storage.js browser-uploads.ts browser-uploads.js browser-motion.ts browser-motion.js browser_check.py rust_core_check.py rust_team_check.py rust_team_compat.py formula_parity_check.mjs
+ambient.d.ts headless.mjs browser-e2e-v3.ts browser-team-v3.ts browser-storage.ts browser-storage.js browser-uploads.ts browser-uploads.js browser-motion.ts browser-motion.js browser_check.py rust_core_check.py rust_team_check.py rust_team_compat.py formula_parity_check.mjs
 cells.test.ts cells.test.js client.test.ts client.test.js formula-engine.test.ts formula-engine.test.js formulas.test.ts formulas.test.js
 interaction.test.ts interaction.test.js large_upload.py migration.test.ts migration.test.js model.test.ts model.test.js
 motion.test.ts motion.test.js panels.test.ts panels.test.js picker.test.ts picker.test.js query-engine.test.ts query-engine.test.js
-recents.test.ts recents.test.js stress-consistency.test.ts stress-consistency.test.js uploads.test.ts uploads.test.js state-behavior.test.js transfer.test.ts transfer.test.js transfer-compat.test.ts transfer-compat.test.js transfer-boundary.test.ts transfer-boundary.test.js
+recents.test.ts recents.test.js stress-consistency.test.ts stress-consistency.test.js uploads.test.ts uploads.test.js state-behavior.test.js storage-indexeddb.mjs transfer.test.ts transfer.test.js transfer-compat.test.ts transfer-compat.test.js transfer-boundary.test.ts transfer-boundary.test.js
 view-filters.test.ts view-filters.test.js virtual-engine.test.ts virtual-engine.test.js
 containers_check.py test_api.py test_team_container.py test_backup.py test_media_store.py test_release.py test_server.py test_tunnel.py test_web_access.py
 """.split()
@@ -53,26 +54,32 @@ http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py po
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
-ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
-mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
-draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
+chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
+sync-session.ts sync-merge.ts sync-transport.ts sync-history.ts
+ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
+mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
+draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts member-data.ts page-history.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css social-data.ts writing-answer.ts values.ts sidebar-layout.ts sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
+headless.test.mjs logout.test.mjs social-data.test.mjs database-selection.test.mjs templates.test.mjs chat-behavior.test.ts form.test.mjs
 test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
 test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
-test_schedule_contract.py chat.test.mjs test_parity_harness.py cache.test.mjs interactions.test.mjs
+test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts editor-fixture.ts widget-behavior.ts test_parity_harness.py cache.test.mjs interactions.test.mjs
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
-stage4_load_benchmark.py browser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
+block-workflows.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
+stage4_load_benchmark.py browser.mjs search-index.mjs shared-database.mjs workspace-features.mjs motion.mjs motion-fixture.mjs ai-chart.mjs app-lifecycle.mjs source-chooser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
 """.split()
 SOURCE.update('tests/parity/'+name for name in PARITY)
+SOURCE.update('tests/typecheck/'+name for name in ('check.ts','client.ts','editor.ts'))
 TEAM_LAB = """
 fake_provider.py qa_team.py team_process.py team_load.py team_mcp.py paint.ts paint.js agent-bench/README.md agent-bench/benchmark.py
 agent-bench/package-lock.json agent-bench/package.json agent-bench/requirements.in agent-bench/vercel.ts
 """.split()
 WEB_TS = """
+database-rows.ts database-cells.ts database-table.ts editor-structure.ts local-edits.ts editor-commands.ts database-grid-ops.ts database-selection.ts database-types.ts
 access.ts app.ts archive.ts backup.ts blocks.ts cells.ts code-block.ts column-drag.ts database.ts database-summary.ts diagram-renderer.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
 """.split()
 RUST_CORE = """

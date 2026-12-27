@@ -1,16 +1,18 @@
 // Auto-generated from web/editor.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, typing, title, editing, locationFor, pageURL, canEditStructure} from './state.js'
-import {workspaceName, newPage, block, blockTrees, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, indentTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, clamp, safeURL, colors} from './model.js'
-import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, submenu, closeFlyout, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, copyText, toast, tip, L, pref, preferences, stop, prettyTime, isComposingInput} from './ui.js'
-import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, colorList, linkPrompt, setupRich, typingMarks} from './rich.js'
-import {simpleTable, simpleData} from './simple.js'
-import {parseDelimited} from './model.js'
+import {S, change, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner} from './state.js'
+import {workspaceName, block, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, trashed, blockSubtreeEnd, indentTrees, newView, createDB, col, uid, clamp, safeURL, colors, parseDelimited, importedCaption} from './model.js'
+import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, toast, tip, L, stop, isComposingInput} from './ui.js'
+import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks} from './rich.js'
+import {simpleTable} from './simple.js'
 import {setupSelection, removeBlocks, canEditBlockTree, readBlockClipboard, copiedHTML} from './blocks.js'
-import {importedCaption} from './model.js'
-import {mediaBlock, mediaPicker, pickBlockMedia, previewNode, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
-import {touchMove, moving, markEdge, animateUI} from './motion.js'
+import {mediaBlock, mediaPicker, previewNode, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
+import {moving, animateUI} from './motion.js'
 import {codeBlock} from './code-block.js'
 import {templateGallery} from './templates.js'
+import {bindCommandSearch, createEditorCommands} from './editor-commands.js'
+import {blockColumnGroup, chartTerms, chartTypeForQuery, columnPlacement, configureView, createEditorStructure, databaseCommand, placeBlocks, structureCommand} from './editor-structure.js'
+const isStarterChoice = (v) => Array.isArray(v) && v.length >= 3 && typeof v[0] === "string" && typeof v[1] === "string" && typeof v[2] === "function";
+const isTableBlock = (b) => Array.isArray(b.cells) && b.cells.length > 0 && Array.isArray(b.widths);
 const blockTypes = {
   text: ["paragraph", "\u6587\u672C", "Text", "\u666E\u901A\u6BB5\u843D", "plain paragraph"],
   h1: ["h1", "\u4E00\u7EA7\u6807\u9898", "Heading 1", "\u5927\u6807\u9898", "h1 #"],
@@ -50,9 +52,8 @@ const richTypes = ["text", "h1", "h2", "h3", "todo", "bullet", "number", "toggle
 const lists = ["bullet", "number", "todo"];
 const mediaTypes = ["image", "video", "audio", "file"];
 const placeholders = { h1: ["\u4E00\u7EA7\u6807\u9898", "Heading 1"], h2: ["\u4E8C\u7EA7\u6807\u9898", "Heading 2"], h3: ["\u4E09\u7EA7\u6807\u9898", "Heading 3"], todo: ["\u5F85\u529E", "To-do"], bullet: ["\u5217\u8868", "List"], number: ["\u5217\u8868", "List"], toggle: ["\u6298\u53E0\u5217\u8868", "Toggle"], quote: ["\u5F15\u7528", "Quote"], callout: ["\u5199\u70B9\u4EC0\u4E48\u2026", "Callout"], code: ["\u8F93\u5165\u4EE3\u7801\u2026", "Type code\u2026"] };
-const byId = (p, id) => p.blocks.find((b) => b.id === id);
-const element = (p, b) => $('[data-doc="' + p.id + '"] .block[data-bid="' + (b?.id || b) + '"]');
-let slash = null;
+const byId = (p, id) => id ? p.blocks.find((b) => b.id === id) : void 0;
+const element = (p, b) => b ? $('[data-doc="' + p.id + '"] .block[data-bid="' + (typeof b === "string" ? b : b.id) + '"]') : null;
 function subtree(p, b) {
   const i = p.blocks.indexOf(b);
   if (i < 0) return [];
@@ -62,18 +63,18 @@ function focusBlock(p, b, at = "end") {
   queueMicrotask(() => {
     const target = element(p, b);
     if (!target) return;
-    const field2 = $(".rich,.simple-edit,.db-title", target);
-    if (!field2) {
+    const field = $(".rich,.simple-edit,.db-title", target);
+    if (!field) {
       target.scrollIntoView({ block: "nearest" });
       return;
     }
-    if (field2.closest(".code-source[hidden]")) {
+    if (field.closest(".code-source[hidden]")) {
       $('.code-views [aria-pressed="true"]', target)?.focus({ preventScroll: true });
       target.scrollIntoView({ block: "nearest" });
       return;
     }
-    caret(field2, at);
-    if (!field2.textContent) field2.scrollIntoView({ block: "nearest" });
+    caret(field, at);
+    if (!field.textContent) field.scrollIntoView({ block: "nearest" });
   });
 }
 function addText(p, idx, depth = 0) {
@@ -85,841 +86,65 @@ function removeBlock(p, b) {
   removeBlocks(p, [b], true);
 }
 const blockEditable = (p, b) => S.doc?.pages[p.id] === p && p.blocks.includes(b) && !p.locked && !p.database && (!S.team || S.team.canEdit(p));
-function duplicateBlock(p, b) {
-  if (!blockEditable(p, b) || !canEditBlockTree(p, [b])) return;
-  let copy;
-  change(title(p), () => {
-    copy = duplicateTrees(S.doc, p, subtree(p, b), L(" \u526F\u672C", " copy"))[0];
-  }, true, p);
-  focusBlock(p, copy);
-}
-function moveBlocks(p, roots) {
-  const list = roots.filter((b) => blockEditable(p, b));
-  if (!list.length) return;
-  if (!canEditBlockTree(p, list)) return;
-  const run = blockTrees(p.blocks, list);
-  const canMoveTo = (dest, batch) => dest && S.doc.pages[dest.id] === dest && !dest.locked && !dest.database && dest.id !== p.id && (!S.team || S.team.canEdit(dest)) && (canEditStructure(dest) || !batch.some((x) => structureCommand(x.type))) && !ancestors(S.doc, dest.id).some((x) => batch.some((y) => y.type === "page" && y.page === x.id || y.type === "database" && !y.linked && y.db === x.db));
-  S.pickPage(L("\u79FB\u52A8\u5230", "Move to"), (dest) => {
-    if (!list.every((b) => blockEditable(p, b)) || !canEditBlockTree(p, list)) return;
-    const liveRun = blockTrees(p.blocks, list);
-    if (!liveRun.length || !canMoveTo(dest, liveRun)) return;
-    S.releaseBlocks?.();
-    change(title(dest), () => {
-      extractTrees(p, liveRun, dest);
-      for (const x of liveRun) {
-        if (x.type === "page" && S.doc.pages[x.page]?.parent === p.id) S.doc.pages[x.page].parent = dest.id;
-        if (x.type === "database" && !x.linked) {
-          const db = S.doc.dbs[x.db];
-          if (db?.page === p.id) {
-            for (const id of [...db.order, ...db.templates]) if (S.doc.pages[id]?.parent === db.page) S.doc.pages[id].parent = dest.id;
-            db.page = dest.id;
-          }
-        }
-      }
-      for (const b of liveRun) dest.blocks.push(b);
-      p.updated = Date.now();
-    }, true, dest);
-    toast(L("\u5DF2\u79FB\u52A8\u5230\u300C", "Moved to \u201C") + title(dest) + L("\u300D", "\u201D"), L("\u6253\u5F00", "Open"), () => S.navigate(dest));
-  }, (dest) => canMoveTo(dest, run));
-}
-function moveBlock(p, b) {
-  moveBlocks(p, [b]);
-}
-function turnIntoPage(p, b) {
-  if (!blockEditable(p, b) || !richTypes.includes(b.type) || !canEditStructure(p)) return;
-  if (S.team && !S.team.canNew(p)) return;
-  const run = subtree(p, b);
-  const baseDepth = b.depth || 0;
-  const child = newPage(plain(b.html).trim(), p.id);
-  if (pref.defaultFull) child.full = true;
-  if (pref.defaultSmall) child.small = true;
-  const nested = run.slice(1);
-  change(L("\u8F6C\u6362\u4E3A\u5B50\u9875\u9762", "Turn into page"), () => {
-    S.doc.pages[child.id] = child;
-    if (nested.length) {
-      child.blocks = nested.map((x) => {
-        const copy = { ...x, depth: Math.max(0, (x.depth || 0) - baseDepth - 1) };
-        delete copy.columns;
-        delete copy.side;
-        if (copy.type === "page" && S.doc.pages[copy.page]) S.doc.pages[copy.page].parent = child.id;
-        if (copy.type === "database" && !copy.linked && S.doc.dbs[copy.db]) {
-          const db = S.doc.dbs[copy.db];
-          for (const id of [...db.order, ...db.templates]) if (S.doc.pages[id]?.parent === db.page) S.doc.pages[id].parent = child.id;
-          db.page = child.id;
-        }
-        return copy;
-      });
-    }
-    const linkBlock = block("page", "", { page: child.id, depth: baseDepth, ...b.columns ? { columns: b.columns, side: b.side } : {} });
-    p.blocks.splice(p.blocks.indexOf(b), run.length, linkBlock);
-    if (!pref.open.includes(p.id)) {
-      pref.open.push(p.id);
-      preferences();
-    }
-  }, true, p);
-  toast(L("\u5DF2\u8F6C\u6362\u4E3A\u5B50\u9875\u9762", "Turned into page"), L("\u6253\u5F00", "Open"), () => S.navigate(child, { focus: true }));
-}
-function asType(p, b, type) {
-  if (!richTypes.includes(type) || b.type === type || !blockEditable(p, b)) return;
-  change(title(p), () => {
-    b.type = type;
-    if (type === "todo") b.checked = false;
-    if (type === "callout") b.emoji = b.emoji || "\u{1F4A1}";
-  }, true, p);
-  focusBlock(p, b);
-}
-function turnBlocksType(p, items, type) {
-  if (!richTypes.includes(type)) return;
-  const targets = items.filter((b) => blockEditable(p, b) && richTypes.includes(b.type) && b.type !== type);
-  if (!targets.length) return;
-  change(title(p), () => {
-    for (const b of targets) {
-      b.type = type;
-      if (type === "todo") b.checked = false;
-      if (type === "callout") b.emoji = b.emoji || "\u{1F4A1}";
-    }
-  }, true, p);
-}
-function typeActions(p, b) {
-  return [
-    ...richTypes.map((type) => {
-      const [ic, zh, en] = blockTypes[type];
-      return item(ic, L(zh, en), () => asType(p, b, type), b.type === type ? icon("check", 16) : null);
-    }),
-    ...canEditStructure(p) ? [line(), item("addPage", L("\u5B50\u9875\u9762", "Page"), () => turnIntoPage(p, b), "\u2318 \u2325 9")] : []
-  ];
-}
-function convert(p, b, target, close) {
-  pop(target, [label(L("\u8F6C\u6362\u4E3A", "Turn into")), typeActions(p, b)], { width: 228, close });
-}
-function convertBlocks(p, items, target) {
-  const rich = items.filter((b) => richTypes.includes(b.type));
-  if (!rich.length) return;
-  const uniform = rich.every((b) => b.type === rich[0].type) ? rich[0].type : "";
-  pop(target, [label(L("\u6279\u91CF\u8F6C\u6362\u4E3A", "Turn into")), ...richTypes.map((type) => {
-    const [ic, zh, en] = blockTypes[type];
-    return item(ic, L(zh, en), () => turnBlocksType(p, items, type), uniform === type ? icon("check", 16) : null);
-  })], { width: 218, above: true, sheet: true });
-}
-function blockMenu(p, b, target, options = {}) {
-  const editable2 = blockEditable(p, b);
-  const editTree = editable2 && canEditBlockTree(p, [b]);
-  const text = plain(b.html || "") || (b.cells || []).flat().map(plain).join(" ");
-  const quoted = options.selection;
-  const team = S.team?.blockItems(p, b, quoted);
-  const kind = blockTypes[b.type];
-  const presentation = editable2 && richTypes.includes(b.type) ? [
-    submenu("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), () => typeActions(p, b)),
-    submenu("palette", L("\u533A\u5757\u989C\u8272", "Block color"), () => colorList((c, bg) => {
-      if (!blockEditable(p, b)) return false;
-      change(title(p), () => {
-        b.color = c;
-        b.bg = !!c && bg;
-      }, true, p);
-    }, { fg: b.bg ? "" : b.color || "", bg: b.bg ? b.color || "" : "" }), { mobileSheet: true })
-  ] : [];
-  const docWidth = editable2 && element(p, b)?.closest(".doc")?.clientWidth;
-  const compact = matchMedia("(max-width:680px), (hover:none), (pointer:coarse)").matches || docWidth > 0 && docWidth <= 600;
-  const editingActions = [
-    editable2 && compact ? item("plus", L("\u6DFB\u52A0\u5185\u5BB9\u5757", "Add a block"), () => {
-      const grip = element(p, b)?.querySelector(":scope > .block-handle > .grip");
-      if (grip?.isConnected && blockEditable(p, b)) slashMenu(p, b, grip);
-    }) : null,
-    item("link", L("\u590D\u5236\u533A\u5757\u94FE\u63A5", "Copy block link"), () => copyText(pageURL(p, { block: b.id }))),
-    editTree ? item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => duplicateBlock(p, b)) : null,
-    editTree ? item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => moveBlock(p, b)) : null,
-    editTree ? item("trash", L("\u5220\u9664\u533A\u5757", "Delete block"), () => {
-      if (blockEditable(p, b)) removeBlock(p, b);
-    }, null, "danger") : null
-  ].filter(Boolean);
-  const collaboration = team?.collaboration ?? [item("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => comments(p, b, quoted?.text))];
-  const ai = team?.ai ?? [];
-  const extra = [
-    ...options.format ?? [],
-    !p.database ? item("checkSquare", L("\u9009\u62E9\u5185\u5BB9\u5757", "Select block"), () => S.selectBlocks(p, b)) : null,
-    S.store.private ? item("id", L("\u590D\u5236\u5185\u5BB9\u5757 ID", "Copy block ID"), () => copyText(b.id)) : null,
-    editable2 && b.columns ? item("text", L("\u53D6\u6D88\u5206\u680F", "Remove columns"), () => {
-      if (blockEditable(p, b)) change(title(p), () => {
-        for (const x of p.blocks) if (x.columns === b.columns) {
-          delete x.columns;
-          delete x.side;
-        }
-      }, true, p);
-    }) : null
-  ].filter(Boolean);
-  const groups = [presentation, editingActions, collaboration, ai].filter((items) => items.length);
-  const actions = [...groups.flat(), ...extra];
-  const body = div("block-menu-actions");
-  const searchBox = input("", L("\u641C\u7D22\u533A\u5757\u64CD\u4F5C\u2026", "Search block actions\u2026"), draw, { autocomplete: "off" });
-  const meta = div("block-menu-meta");
-  const activity = span("block-menu-date");
-  const locale = L("zh-CN", "en-US");
-  const chars = [...text.replace(/\s/g, "")].length;
-  const words = Intl.Segmenter ? [...new Intl.Segmenter(locale, { granularity: "word" }).segment(text)].filter((x) => x.isWordLike).length : text.trim().split(/\s+/).filter(Boolean).length;
-  if (chars) meta.append(span("", L(words + " \u4E2A\u8BCD \xB7 " + chars + " \u4E2A\u5B57\u7B26", words + " words \xB7 " + chars + " characters")));
-  if (S.team?.blockLastEdit && S.team.role(p) === 5 && !S.team.public) {
-    const edit = div("block-menu-edit", span("", L("\u533A\u5757\u4E0A\u6B21\u7F16\u8F91", "Block last edited")), activity);
-    edit.hidden = true;
-    meta.prepend(edit);
-    void S.team.blockLastEdit(p, b).then((info) => {
-      if (!info || !activity.closest("#pop")) return;
-      activity.textContent = [info.name, prettyTime(info.stamp, true)].filter(Boolean).join(" \xB7 ");
-      edit.hidden = false;
-      menu?.reposition();
-    });
-  }
-  let menu;
-  function draw() {
-    closeFlyout(false, true);
-    body.replaceChildren();
-    actions.forEach((node) => node.classList.remove("current"));
-    const q = searchBox.value.trim().toLocaleLowerCase(locale);
-    if (q) {
-      const matches = actions.filter((node) => node.textContent.toLocaleLowerCase(locale).includes(q));
-      append(body, matches.length ? matches : note(L("\u6CA1\u6709\u627E\u5230\u64CD\u4F5C", "No matching actions")));
-      matches[0]?.classList.add("current");
-    } else {
-      groups.forEach((items, i) => append(body, i ? line() : null, items));
-      if (extra.length) append(body, line(), submenu("more", L("\u66F4\u591A\u533A\u5757\u9009\u9879", "More block options"), () => extra));
-    }
-    menu?.reposition();
-  }
-  draw();
-  menu = pop(target, [
-    div("block-menu-head", kind ? icon(kind[0], 15) : icon("paragraph", 15), span("", kind ? L(kind[1], kind[2]) : L("\u533A\u5757\u64CD\u4F5C", "Block actions"))),
-    div("page-menu-search", icon("search", 15), searchBox),
-    body,
-    meta
-  ], { width: 278, align: "right", sheet: true, cls: "block-menu", focus: innerWidth > 680 ? searchBox : null, close: options.close });
-  menu.setAttribute("aria-label", L("\u533A\u5757\u64CD\u4F5C", "Block actions"));
-}
-function canInsertAt(p, b, source) {
-  return blockEditable(p, b) && (!source || b.type === source.type && b.html === source.html);
-}
-function columnPlacement(blocks, b, index = blocks.indexOf(b)) {
-  if (index < 0 || blocks[index] !== b) return null;
-  let at = index + 1;
-  if (b.columns) {
-    while (at < blocks.length && blocks[at].columns === b.columns) at++;
-    return { kind: "columns", at };
-  }
-  while (at < blocks.length && !blocks[at].columns && (blocks[at].depth || 0) > 0) at++;
-  if (b.depth || at > index + 1) return { kind: "tree", at };
-  if (b.type === "toggle" || b.aiSpec || b.agentId) return { kind: "block", at };
-  return null;
-}
-function placeBlocks(blocks, b, items, opts = {}) {
-  const index = blocks.indexOf(b);
-  if (index < 0 || !items.length) return false;
-  const grid = items.length > 1 && items[0].columns && items.every((node) => node.columns === items[0].columns);
-  const placement = grid && columnPlacement(blocks, b, index);
-  if (placement) {
-    if (opts.replace) b.html = "";
-    for (const node of items) node.depth = 0;
-    blocks.splice(placement.at, 0, ...items);
-    opts.onInserted?.();
-    return true;
-  }
-  const depth = b.depth || 0;
-  const after = blockSubtreeEnd(blocks, index);
-  const replace = opts.replace || !opts.below && b.type === "text" && after === index + 1 && !plain(b.html);
-  for (const node of items) {
-    node.depth = depth;
-    if (b.columns && !node.columns) {
-      node.columns = b.columns;
-      node.side = b.side;
-      if (b.columnRatio != null) node.columnRatio = b.columnRatio;
-    }
-  }
-  if (replace && items[0].type !== "page") items[0].id = b.id;
-  blocks.splice(replace ? index : after, replace ? 1 : 0, ...items);
-  opts.onInserted?.();
-  return true;
-}
-function putBlock(p, b, next, opts = {}) {
-  if (structureCommand(next.type) && !canEditStructure(p)) return;
-  if (!canInsertAt(p, b, opts.source)) {
-    toast(L("\u8BF7\u91CD\u65B0\u9009\u62E9\u63D2\u5165\u4F4D\u7F6E", "Choose an insertion point again"));
-    return;
-  }
-  const tail = opts.followText ? block() : null;
-  change(opts.label || title(p), () => {
-    if (!placeBlocks(p.blocks, b, tail ? [next, tail] : [next], opts)) return;
-    if (!richTypes.includes(next.type) && p.blocks.at(-1) === next) p.blocks.push(block());
-  }, true, p);
-  focusBlock(p, tail || next, opts.select ? "all" : "end");
-  return next;
-}
-const chartTypeNames = { bar: ["\u6761\u5F62\u56FE", "Horizontal bar"], column: ["\u67F1\u72B6\u56FE", "Vertical bar"], line: ["\u6298\u7EBF\u56FE", "Line chart"], donut: ["\u73AF\u5F62\u56FE", "Donut chart"] };
-const chartTerms = {
-  bar: ["\u6761\u5F62\u56FE", "\u957F\u6761\u56FE", "\u6A2A\u6761\u56FE", "tiaoxingtu", "changtiaotu", "hengtiaotu", "barchart", "horizontalbar"],
-  column: ["\u67F1\u72B6\u56FE", "zhuzhuangtu", "zzt", "columnchart", "verticalbar"],
-  line: ["\u6298\u7EBF\u56FE", "\u66F2\u7EBF\u56FE", "zhexiantu", "quxiantu", "zxt", "linechart"],
-  donut: ["\u73AF\u5F62\u56FE", "\u997C\u56FE", "\u5706\u997C\u56FE", "huanxingtu", "bingtu", "yuanbingtu", "hxt", "donutchart", "piechart"]
-};
-function chartTypeForQuery(q = "") {
-  const raw = String(q || "").normalize("NFKC").toLowerCase().trim();
-  const s = commandQuery(raw);
-  if (s.length >= 2 && !"chart".startsWith(s)) {
-    for (const kind of Object.keys(chartTerms)) {
-      if (chartTerms[kind].some((term) => term.startsWith(s))) return kind;
-    }
-  }
-  if (s.includes("\u6298\u7EBF") || s.includes("\u66F2\u7EBF") || /\bline\b/.test(raw)) return "line";
-  if (s.includes("\u73AF\u5F62") || s.includes("\u997C") || /\b(donut|pie)\b/.test(raw)) return "donut";
-  if (s.includes("\u6761\u5F62") || s.includes("\u6A2A") || /\bbar\b/.test(raw)) return "bar";
-  return "column";
-}
-function chartCategoryColumn() {
-  return col("select", L("\u5206\u7C7B", "Category"), void 0, { options: [
-    { name: L("\u5206\u7C7B A", "Category A"), color: "blue" },
-    { name: L("\u5206\u7C7B B", "Category B"), color: "green" },
-    { name: L("\u5206\u7C7B C", "Category C"), color: "orange" }
-  ] });
-}
-function configureView(db, layout, name, opts = {}) {
-  const v = newView(layout, name || L(...layouts[layout]));
-  if (["board", "chart"].includes(layout)) {
-    let group = db.columns.find((c) => c.type === "status") || db.columns.find((c) => ["select", "multi", "check", "relation"].includes(c.type));
-    if (!group) {
-      group = layout === "chart" ? chartCategoryColumn() : col("status", L("\u72B6\u6001", "Status"));
-      db.columns.push(group);
-    }
-    v.group = group.id;
-    if (layout === "board") v.hidden = [group.id];
-  }
-  if (layout === "chart") {
-    v.chart = ["bar", "column", "line", "donut"].includes(opts?.chart) ? opts.chart : "column";
-    const measure = db.columns.find((c) => ["number", "formula", "rollup"].includes(c.type));
-    if (measure) v.chartValue = measure.id;
-  }
-  if (["calendar", "timeline"].includes(layout)) {
-    let date = db.columns.find((c) => c.type === "date");
-    if (!date) {
-      date = col("date", L("\u65E5\u671F", "Date"));
-      db.columns.push(date);
-    }
-    v.date = date.id;
-  }
-  return v;
-}
-function newDatabase(p, b, type, opts = {}) {
-  const layout = type === "database" ? "table" : type;
-  let next;
-  change(title(p), () => {
-    const columns = layout === "chart" ? [col("title", L("\u540D\u79F0", "Name")), chartCategoryColumn(), col("number", L("\u6570\u503C", "Value"))] : [col("title", L("\u540D\u79F0", "Name")), col("multi", L("\u6807\u7B7E", "Tags"))];
-    if (layout === "board") columns.splice(1, 0, col("status", L("\u72B6\u6001", "Status")));
-    next = createDB(S.doc, p, "", columns);
-    const db = S.doc.dbs[next.db];
-    if (layout === "chart") {
-      const kind = ["bar", "column", "line", "donut"].includes(opts.chart) ? opts.chart : "column";
-      next.views = [configureView(db, "chart", L(...chartTypeNames[kind]), { chart: kind }), newView("table", L("\u6570\u636E\u8868", "Table"))];
-    } else {
-      next.views = [configureView(db, layout)];
-    }
-    placeBlocks(p.blocks, b, [next], opts);
-    if (p.blocks.at(-1) === next) p.blocks.push(block());
-  }, true, p);
-  focusBlock(p, next);
-}
-function linkDatabase(p, b, opts = {}) {
-  const dbs = Object.values(S.doc.dbs).filter((db) => !db.trash && !trashed(S.doc, S.doc.pages[db.page]));
-  modal([modalHead(L("\u9009\u62E9\u6570\u636E\u6E90", "Select a data source")), div("modal-body", dbs.length ? dbs.map((db) => item("table", db.title || title(S.doc.pages[db.page]), () => {
-    closeModal();
-    const view = clone(sourceBlock(S.doc, db)?.views[0] || newView());
-    view.id = uid();
-    putBlock(p, b, block("database", "", { db: db.id, linked: true, views: [view] }), opts);
-  }, title(S.doc.pages[db.page]))) : note(L("\u8BF7\u5148\u65B0\u5EFA\u4E00\u4E2A\u6570\u636E\u5E93\u3002", "Create a database first.")))], { width: 470 });
-}
-const databaseCommand = (type) => type === "database" || Object.hasOwn(layouts, type) && type !== "table";
-const structureCommand = (type) => databaseCommand(type) || ["linked", "link", "page"].includes(type);
-function insertKind(p, b, type, opts = {}) {
-  dismiss();
-  if (!blockEditable(p, b) || structureCommand(type) && !canEditStructure(p)) return;
-  if (databaseCommand(type)) return newDatabase(p, b, type, opts);
-  if (type === "linked") return linkDatabase(p, b, opts);
-  if (type === "link") return S.pickPage(L("\u94FE\u63A5\u5230\u9875\u9762", "Link to page"), (target) => putBlock(p, b, block("link", "", { page: target.id }), opts), (dest) => dest.id !== p.id);
-  if (type === "page") {
-    if (S.team && !S.team.canNew(p)) return;
-    const child = newPage("", p.id);
-    if (pref.defaultFull) child.full = true;
-    if (pref.defaultSmall) child.small = true;
-    change(title(p), () => {
-      S.doc.pages[child.id] = child;
-      placeBlocks(p.blocks, b, [block("page", "", { page: child.id })], opts);
-      if (!pref.open.includes(p.id)) {
-        pref.open.push(p.id);
-        preferences();
-      }
-    }, false, p);
-    S.navigate(child, { focus: true });
-    return;
-  }
-  if (type === "columns" || type === "columns3") {
-    const count = type === "columns3" ? 3 : 2;
-    const group = uid(), created = Array.from({ length: count }, (_, side) => block("text", "", { columns: group, side }));
-    change(title(p), () => {
-      placeBlocks(p.blocks, b, created, opts);
-    }, true, p);
-    focusBlock(p, created[0]);
-    return;
-  }
-  if (type === "bookmark" && !opts.url) {
-    return promptText(L("\u6DFB\u52A0\u7F51\u9875\u4E66\u7B7E", "Add web bookmark"), "", (value) => {
-      const url = safeURL(value);
-      if (url) putBlock(p, b, block("bookmark", "", { url, name: new URL(url).hostname }), opts);
-    }, "https://");
-  }
-  const next = type === "date" ? block("text", dayKey()) : block(type, "", type === "table" ? simpleData() : type === "callout" ? { emoji: "\u{1F4A1}" } : type === "bookmark" ? { url: opts.url, name: new URL(opts.url).hostname } : opts.media ? { media: opts.media } : {});
-  putBlock(p, b, next, { ...opts, followText: type === "divider" || type === "toc" });
-  if (mediaTypes.includes(type) && !opts.media) {
-    queueMicrotask(() => {
-      const el = element(p, next);
-      if (!el) return;
-      pickBlockMedia(el, p, next);
-    });
-  }
-}
-const slashShortcuts = { h1: "#", h2: "##", h3: "###", todo: "[]", bullet: "-", number: "1.", toggle: ">", quote: '"', callout: "!", divider: "---", code: "```" };
-const slashNames = { h1: "\u6807\u9898 1", h2: "\u6807\u9898 2", h3: "\u6807\u9898 3", page: "\u9875\u9762" };
-const slashGroups = {
-  suggestions: ["\u5EFA\u8BAE", "Suggestions"],
-  basic: ["\u57FA\u672C\u533A\u5757", "Basic blocks"],
-  database: ["\u6570\u636E\u5E93", "Databases"],
-  media: ["\u5A92\u4F53", "Media"],
-  advanced: ["\u9AD8\u7EA7\u533A\u5757", "Advanced blocks"],
-  ai: ["AI", "AI"]
-};
-const builtins = Object.entries(blockTypes).map(([id, [icon2, zh, en, hint, other]]) => {
-  const group = databaseCommand(id) || id === "linked" ? "database" : mediaTypes.includes(id) || id === "bookmark" ? "media" : ["toc", "columns", "columns3", "date", "link", "code"].includes(id) ? "advanced" : "basic";
-  return { id, icon: id === "page" ? "page" : icon2, zh: slashNames[id] || zh, en, aliases: [zh, hint, other].join(" "), group, shortcut: slashShortcuts[id] };
+const editorStructure = createEditorStructure({
+  blockTypes,
+  richTypes,
+  mediaTypes,
+  byId,
+  element,
+  subtree,
+  blockEditable,
+  focusBlock,
+  removeBlock,
+  openSlashMenu: (p, b, anchor) => editorCommands.slashMenu(p, b, anchor),
+  openComments: (p, b, quote) => comments(p, b, quote)
 });
-const commandTerm = (text) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, "");
-const commandChars = {
-  \u6A19: "\u6807",
-  \u984C: "\u9898",
-  \u7D1A: "\u7EA7",
-  \u78BC: "\u7801",
-  \u8FA6: "\u529E",
-  \u7121: "\u65E0",
-  \u647A: "\u6298",
-  \u758A: "\u53E0",
-  \u8A3B: "\u6CE8",
-  \u7C21: "\u7B80",
-  \u55AE: "\u5355",
-  \u6578: "\u6570",
-  \u64DA: "\u636E",
-  \u5EAB: "\u5E93",
-  \u8CC7: "\u8D44",
-  \u95DC: "\u5173",
-  \u806F: "\u8054",
-  \u5716: "\u56FE",
-  \u689D: "\u6761",
-  \u7DDA: "\u7EBF",
-  \u74B0: "\u73AF",
-  \u9905: "\u997C",
-  \u72C0: "\u72B6",
-  \u9577: "\u957F",
-  \u6A6B: "\u6A2A",
-  \u5713: "\u5706",
-  \u8996: "\u89C6",
-  \u983B: "\u9891",
-  \u8A0A: "\u8BAF",
-  \u66F8: "\u4E66",
-  \u7C64: "\u7B7E",
-  \u7C3D: "\u7B7E",
-  \u7DB2: "\u7F51",
-  \u9023: "\u8FDE",
-  \u7D50: "\u7ED3",
-  \u93C8: "\u94FE",
-  \u9304: "\u5F55",
-  \u5169: "\u4E24",
-  \u6B04: "\u680F",
-  \u9801: "\u9875",
-  \u6642: "\u65F6",
-  \u9593: "\u95F4",
-  \u756B: "\u753B",
-  \u66C6: "\u5386",
-  \u6703: "\u4F1A",
-  \u8B70: "\u8BAE",
-  \u7E3D: "\u603B",
-  \u5BEB: "\u5199",
-  \u5340: "\u533A",
-  \u584A: "\u5757",
-  \u54E1: "\u5458",
-  \u8A18: "\u8BB0",
-  \u5167: "\u5185",
-  \u5B78: "\u5B66",
-  \u8A71: "\u8BDD"
-};
-function commandQuery(text) {
-  return commandTerm(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[\u3400-\u9fff]/g, (ch) => commandChars[ch] || ch);
+const { duplicateBlock, moveBlocks, turnIntoPage, asType, turnBlocksType, convert, convertBlocks, blockMenu, putBlock, insertKind, dragBlock } = editorStructure;
+function canInsertAt(p, b, source) {
+  return editorStructure.canInsertAt(p, b, source);
 }
-const commandPrefixes = {
-  text: ["wenben", "wb", "duanluo", "dl", "plainparagraph"],
-  h1: ["biaoti1", "bt1", "yijibiaoti", "yjbt", "dabiaoti"],
-  h2: ["biaoti2", "bt2", "erjibiaoti", "ejbt", "zhongbiaoti"],
-  h3: ["biaoti3", "bt3", "sanjibiaoti", "sjbt", "xiaobiaoti"],
-  page: ["yemian", "ym", "ziyemian", "zym"],
-  todo: ["daibanliebiao", "db", "renwu", "todolist"],
-  bullet: ["wuxuliebiao", "wxlb"],
-  number: ["youxuliebiao", "yxlb"],
-  toggle: ["zhedieliebiao", "zd"],
-  quote: ["yinyong", "yy"],
-  callout: ["biaozhu", "bz"],
-  divider: ["fengexian", "fgx"],
-  table: ["biaoge", "bg", "jiandanbiaoge", "jdbg"],
-  database: ["\u8D44\u6599\u5E93", "shujuku", "sjk", "ziliaoku", "zlk"],
-  linked: ["guanlianshujuku", "gl", "linkeddatabase"],
-  board: ["kanban", "kb"],
-  gallery: ["hualang", "hl"],
-  list: ["liebiao", "lb"],
-  calendar: ["rili", "rl"],
-  timeline: ["shijianxian", "sjx"],
-  form: ["biaodan", "bd"],
-  chart: ["tubiao", "tb", ...Object.values(chartTerms).flat()],
-  image: ["tupian", "tp"],
-  video: ["\u5F71\u7247", "\u89C6\u8BAF", "shipin", "sp", "yingpian"],
-  audio: ["\u97F3\u8BAF", "yinpin", "yp"],
-  file: ["wenjian", "wj", "fujian"],
-  bookmark: ["shuqian", "sq", "wangyeshuqian"],
-  code: ["\u7A0B\u5F0F\u7801", "daima", "dm", "chengshima"],
-  link: ["\u8FDE\u7ED3", "lianjie", "lj"],
-  toc: ["mulu", "ml"],
-  columns: ["fenlan", "fl", "lianglan", "ll"],
-  columns3: ["fenlan", "fl", "sanlan", "sl"],
-  date: ["riqi", "rq", "jintian", "jt"],
-  equation: ["gongshi", "gs", "hangneigongshi"],
-  ai: ["xiezuo", "xz"],
-  summarize: ["zongjie", "zj", "zhaiyao", "zy"],
-  meeting: ["huiyi", "hy", "suji"],
-  todos: ["tiqudaiban"],
-  block: ["zidingyi"],
-  agent: ["daili", "zhushou"],
-  build: ["jianku"]
-};
-const recentCommands = [];
-const literalSlashes = /* @__PURE__ */ new Set();
-const slashKey = (p, b) => p.id + "\0" + b.id;
-function markLiteralSlash(p, b) {
-  const key = slashKey(p, b);
-  literalSlashes.delete(key);
-  if (literalSlashes.size >= 512) literalSlashes.delete(literalSlashes.values().next().value);
-  literalSlashes.add(key);
-}
-function isLiteralSlash(e, p, b, text) {
-  if (!literalSlashes.size) return false;
-  const key = slashKey(p, b);
-  if (!literalSlashes.has(key)) return false;
-  const fresh = text.length === 1 && e.data === text && (e.type === "compositionend" || e.inputType?.startsWith("insert"));
-  if (/^[/／]/.test(text) && !fresh) return true;
-  literalSlashes.delete(key);
-  return false;
-}
-function rememberCommand(id) {
-  const at = recentCommands.indexOf(id);
-  if (at >= 0) recentCommands.splice(at, 1);
-  recentCommands.unshift(id);
-  recentCommands.length = Math.min(recentCommands.length, 4);
-}
-function slashChoices(filter, extras = [], allowStructure = true, recent = []) {
-  const choices = [...builtins, ...extras].filter((c) => allowStructure || !structureCommand(c.id));
-  const q = commandQuery(filter);
-  if (q) {
-    const rank = (c) => {
-      if (q === "ai") return c.group === "ai" ? c.id === "ai" ? 0 : 1 : 4;
-      const names = [c.id, c.zh, c.en, c.shortcut || ""].map(commandTerm);
-      if (names.includes(q)) return 0;
-      if (names.some((name) => name.startsWith(q))) return 1;
-      if (names.some((name) => name.includes(q))) return 2;
-      if (c.aliases.split(/\s+/).some((word) => commandTerm(word).includes(q))) return 3;
-      return commandPrefixes[c.id]?.some((word) => word.startsWith(q)) ? 3 : 4;
-    };
-    const rows = choices.map((c) => ({ c, rank: rank(c) })).filter((row) => row.rank < 4).sort((a, b) => a.rank - b.rank).map((row) => row.c);
-    return rows.length ? [{ group: "matches", rows }] : [];
-  }
-  const lookup = new Map(choices.map((c) => [c.id, c]));
-  const suggested = [];
-  for (const id of /* @__PURE__ */ new Set([...recent, "meeting", "bookmark", "h2", "page", "todo", "table", "bullet"])) {
-    const c = lookup.get(id);
-    if (c) suggested.push(c);
-    if (suggested.length === 4) break;
-  }
-  return Object.keys(slashGroups).map((group) => ({
-    group,
-    rows: group === "suggestions" ? suggested : choices.filter((c) => c.group === group)
-  })).filter((g) => g.rows.length);
-}
-function bindCommandSearch(field2, update, keyboard) {
-  field2.addEventListener("input", (e) => {
-    if (!e.isComposing) update(field2.value);
-  });
-  field2.addEventListener("compositionend", () => update(field2.value));
-  field2.addEventListener("keydown", keyboard);
-}
-function guardSlashAccept(key) {
-  const clear = () => {
-    window.removeEventListener("keydown", guard, true);
-    window.removeEventListener("keyup", release, true);
-    window.removeEventListener("blur", clear);
-  };
-  const release = (e) => {
-    if (e.key === key) clear();
-  };
-  const guard = (e) => {
-    if (e.key !== key) return;
-    if (!e.repeat) return clear();
-    if (!e.isComposing && e.keyCode !== 229 && !isComposingInput(e.target)) stop(e);
-  };
-  window.addEventListener("keydown", guard, true);
-  window.addEventListener("keyup", release, true);
-  window.addEventListener("blur", clear);
-}
-function slashAnchor(el) {
-  const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
-  if (!text?.textContent) return;
-  const range = document.createRange();
-  range.setStart(text, 0);
-  range.setEnd(text, 1);
-  const rect = range.getBoundingClientRect();
-  if (rect.height) return rect;
-}
-function slashMenu(p, b, target, filter = "", fromTyping = false) {
-  if (fromTyping && slash?.el === target && slash.update && slash.box.isConnected) {
-    slash.update(filter);
-    return;
-  }
-  const lookup = fromTyping ? null : input("", L("\u8F93\u5165\u4EE5\u641C\u7D22", "Type to search"), null, { autocomplete: "off" });
-  const field2 = lookup || target;
-  const extras = (S.team?.slash(p, b, fromTyping) ?? []).filter((c) => c.id !== "equation" || richTypes.includes(b.type) && b.type !== "code");
-  const choices = (value) => slashChoices(value, extras, canEditStructure(p), recentCommands);
-  const list = h("div", { id: "block-choices", class: "slash-items", role: "listbox", "aria-label": L("\u63D2\u5165\u533A\u5757", "Insert block") });
-  const close = () => {
-    dismiss("escape");
-    if (fromTyping && target.isConnected) target.focus({ preventScroll: true });
-  };
-  const footer = btn(null, [span("", L("\u5173\u95ED\u83DC\u5355", "Close menu")), grow(), span("slash-key", "esc")], close, "slash-close");
-  let box, query = filter, buttons = [], active = null;
-  const fade = () => list.classList.toggle("has-more", list.scrollTop + list.clientHeight + 1 < list.scrollHeight);
-  const sizeWatch = typeof ResizeObserver === "function" ? new ResizeObserver(fade) : null;
-  list.onscroll = fade;
-  function activate(node, scroll = false) {
-    if (!node || node === active) return;
-    active?.classList.remove("current");
-    active?.setAttribute("aria-selected", "false");
-    active = node;
-    active.classList.add("current");
-    active.setAttribute("aria-selected", "true");
-    field2.setAttribute("aria-activedescendant", active.id);
-    if (scroll) active.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
-  const live = () => box && box === document.querySelector("#pop > .slash-menu");
-  const leftQuery = () => fromTyping && document.activeElement === target && (!getSelection()?.isCollapsed || offsetOf(target) !== target.textContent.length);
-  function checkSelection() {
-    if (live() && !isComposingInput(target) && leftQuery()) dismiss();
-  }
-  function checkFocus(e) {
-    if (live() && !target.contains(e.target) && !box.contains(e.target)) dismiss();
-  }
-  function execute(c, chosen) {
-    if (!live() || !list.contains(chosen) || isComposingInput(field2)) return;
-    dismiss();
-    if (!target.isConnected || !blockEditable(p, b) || leftQuery()) return;
-    if (fromTyping && (!/^[\/／]/.test(target.textContent) || target.textContent.slice(1) !== query)) return;
-    if (fromTyping) markLiteralSlash(p, b);
-    const onInserted = () => {
-      if (fromTyping) literalSlashes.delete(slashKey(p, b));
-      rememberCommand(c.id);
-    };
-    if (c.run) return c.run(onInserted);
-    const opts = { replace: fromTyping, below: !fromTyping && !!plain(b.html), onInserted };
-    if (fromTyping) opts.source = { type: b.type, html: b.html };
-    if (c.id === "chart") opts.chart = chartTypeForQuery(query);
-    insertKind(p, b, c.id, opts);
-  }
-  function populate(groups) {
-    const nodes2 = document.createDocumentFragment();
-    const destination = groups.some((g) => g.rows.some((c) => c.id === "columns" || c.id === "columns3")) ? columnPlacement(p.blocks, b) : null;
-    const locationHint = !destination ? "" : destination.kind === "columns" ? L("\u5728\u5F53\u524D\u5206\u680F\u4E0B\u65B9", "Below these columns") : destination.kind === "tree" ? L("\u5728\u6574\u7EC4\u5185\u5BB9\u4E0B\u65B9", "Below this group") : L("\u5728\u5F53\u524D\u5757\u4E0B\u65B9", "Below this block");
-    buttons = [];
-    active = null;
-    field2.removeAttribute("aria-activedescendant");
-    for (const { group, rows } of groups) {
-      const title2 = group === "matches" ? "" : L(...slashGroups[group]);
-      const section = h("div", { class: "slash-group", role: "group", "data-group": group, "aria-label": title2 || null });
-      if (title2) section.append(label(title2));
-      for (const c of rows) {
-        const name = c.id === "meeting" && group === "suggestions" ? L("\u901F\u8BB0\u5458", "Meeting notes") : L(c.zh, c.en);
-        const glyph = icon(c.icon, 18);
-        glyph.classList.add("block-type-icon");
-        const where = locationHint && (c.id === "columns" || c.id === "columns3") ? span("slash-location truncate", locationHint) : null;
-        const suffix = where || (c.shortcut ? span("slash-key", c.shortcut) : null);
-        const choice = item(glyph, name, (_e, node) => execute(c, node), suffix, "slash-item keep");
-        choice.dataset.command = c.id;
-        choice.id = "block-choice-" + buttons.length;
-        if (where) {
-          where.id = choice.id + "-destination";
-          choice.setAttribute("aria-describedby", where.id);
-        }
-        choice.setAttribute("role", "option");
-        choice.setAttribute("aria-selected", "false");
-        choice.tabIndex = -1;
-        buttons.push(choice);
-        section.append(choice);
-      }
-      nodes2.append(section);
-    }
-    if (!buttons.length) nodes2.append(div("slash-empty", L("\u6CA1\u6709\u5339\u914D\u7684\u533A\u5757", "No matching blocks")));
-    list.replaceChildren(nodes2);
-    list.scrollTop = 0;
-    activate(buttons[0]);
-  }
-  function hint() {
-    if (fromTyping && !query && /^[\/／]$/.test(target.textContent)) target.dataset.slashHint = L("\u8F93\u5165\u4EE5\u641C\u7D22", "Type to search");
-    else delete target.dataset.slashHint;
-  }
-  function update(value) {
-    if (value === query) {
-      hint();
-      return;
-    }
-    query = value;
-    const groups = choices(value);
-    if (!groups.length && fromTyping) {
-      dismiss();
-      return;
-    }
-    hint();
-    populate(groups);
-    box.reposition();
-    fade();
-  }
-  function keyboard(e) {
-    if (!live() || e.isComposing || e.keyCode === 229) return false;
-    if (leftQuery()) {
-      dismiss();
-      return false;
-    }
-    if (e.key === "Escape") {
-      stop(e);
-      close();
-      return true;
-    }
-    if (!buttons.length) return false;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      stop(e);
-      const next = (buttons.indexOf(active) + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
-      activate(buttons[next], true);
-    } else if (e.key === "Enter" || e.key === "Tab" && fromTyping && !e.shiftKey) {
-      stop(e);
-      if (!e.repeat && active) {
-        guardSlashAccept(e.key);
-        active.click();
-      }
-    } else return false;
-    return true;
-  }
-  const initial = choices(query);
-  if (!initial.length && fromTyping) {
-    dismiss();
-    return;
-  }
-  const nodes = [];
-  if (lookup) {
-    nodes.push(div("slash-search", icon("search", 17), lookup));
-    bindCommandSearch(lookup, update, keyboard);
-  }
-  nodes.push(list, footer);
-  list.onpointermove = (e) => {
-    if (e.pointerType !== "touch") activate(e.target.closest(".slash-item"));
-  };
-  for (const el of [list, footer]) el.onmousedown = (e) => {
-    if (e.target.closest("button")) e.preventDefault();
-  };
-  populate(initial);
-  box = pop(target, nodes, {
-    sheet: !fromTyping,
-    cls: "slash-menu",
-    width: 326,
-    focus: lookup,
-    arrows: false,
-    vertical: true,
-    minVertical: fromTyping ? 126 : 170,
-    anchorRect: fromTyping ? () => slashAnchor(target) : void 0,
-    close: (reason) => {
-      if (reason === "escape" && (fromTyping || /^[\/／]/.test(plain(b.html)))) markLiteralSlash(p, b);
-      document.removeEventListener("focusin", checkFocus, true);
-      document.removeEventListener("selectionchange", checkSelection);
-      sizeWatch?.disconnect();
-      delete target.dataset.slashHint;
-      field2.removeAttribute("aria-activedescendant");
-      field2.removeAttribute("aria-controls");
-      if (slash?.box === box) slash = null;
-    }
-  });
-  document.addEventListener("focusin", checkFocus, true);
-  if (fromTyping) document.addEventListener("selectionchange", checkSelection);
-  sizeWatch?.observe(list);
-  fade();
-  box.setAttribute("aria-label", L("\u63D2\u5165\u533A\u5757", "Insert block"));
-  field2.setAttribute("aria-controls", list.id);
-  if (active) field2.setAttribute("aria-activedescendant", active.id);
-  hint();
-  if (fromTyping) slash = { el: target, box, keyboard, update };
-}
-function mention(p, b, el, match) {
-  const q = match[1].toLowerCase();
-  const targets = pages(S.doc).filter((t) => t.id !== p.id && title(t).toLowerCase().includes(q)).slice(0, 16);
-  const extra = S.team?.mentionItems(p, q, (who) => {
-    if (!el.isConnected || !range.startContainer.isConnected) return;
-    el.focus();
-    if (who.id) {
-      wrapRange(el, range, "span", { "data-person": who.id, class: "bl-user-mention", contenteditable: "false" }, "@" + who.name);
-      document.execCommand("insertText", false, " ");
-    } else {
-      restoreRange(range);
-      document.execCommand("delete");
-      who.run();
-    }
-  }) || [];
-  if (!targets.length && !extra.length) {
-    dismiss();
-    return;
-  }
-  const range = saveRange();
-  if (!range || range.startContainer.nodeType !== 3 || range.startOffset < match[0].length) return;
-  range.setStart(range.startContainer, range.startOffset - match[0].length);
-  const list = targets.map((dest) => item(pageIcon(dest), title(dest), () => {
-    el.focus();
-    wrapRange(el, range, "a", { href: locationFor(dest), "data-ref": dest.id, class: "mention" }, title(dest));
-    document.execCommand("insertText", false, " ");
-  }));
-  const box = pop(pos(range), [extra, targets.length ? label(L("\u63D0\u53CA\u9875\u9762", "Mention a page")) : null, list], { width: 310, close: () => {
-    slash = null;
-  }, arrows: false });
-  $(".item", box)?.classList.add("current");
-  slash = { el, box };
-}
-function commandKeys(e, el) {
-  if (!slash || slash.el !== el || !hasPop()) return false;
-  if (slash.keyboard) return slash.keyboard(e);
-  const items = $$(".item", slash.box), chosen = $(".current", slash.box) || items[0];
-  if (["ArrowDown", "ArrowUp"].includes(e.key)) {
-    stop(e);
-    const i = items.indexOf(chosen);
-    chosen?.classList.remove("current");
-    const next = items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
-    next?.classList.add("current");
-    next?.scrollIntoView({ block: "nearest" });
-  } else if (["Enter", "Tab"].includes(e.key) && chosen) {
-    stop(e);
-    chosen.click();
-  } else if (e.key === "Escape") {
-    stop(e);
-    dismiss("escape");
-  } else return false;
-  return true;
-}
+const editorCommands = createEditorCommands({
+  blockTypes,
+  mediaTypes,
+  extraPrefixes: { chart: Object.values(chartTerms).flat() },
+  isDatabaseCommand: databaseCommand,
+  isStructureCommand: structureCommand,
+  canEditStructure,
+  blockEditable,
+  columnPlacement,
+  resolveChartType: chartTypeForQuery,
+  insertKind,
+  getSlashExtras: (p, b, fromTyping) => (S.team?.slash(p, b, fromTyping) ?? []).filter((c) => c.id !== "equation" || richTypes.includes(b.type) && b.type !== "code"),
+  getMentionPages: (p, q) => S.doc ? pages(S.doc).filter((t) => t.id !== p.id && title(t).toLowerCase().includes(q)) : [],
+  getMentionItems: (p, q, select) => S.team?.mentionItems(p, q, select) || [],
+  title,
+  locationFor,
+  pageIcon,
+  plain,
+  offsetOf,
+  saveRange,
+  restoreRange,
+  wrapRange,
+  isComposingInput: (target) => isComposingInput(target ?? void 0),
+  stop,
+  L,
+  h,
+  div,
+  span,
+  grow,
+  icon,
+  input,
+  label,
+  btn,
+  item,
+  pop,
+  hasPop,
+  dismiss,
+  pos,
+  querySelector: (selector, root) => $(selector, root),
+  querySelectorAll: (selector, root = document) => Array.from(root.querySelectorAll(selector))
+});
+const slashChoices = editorCommands.slashChoices;
 function singleHeading(text) {
   const match = typeof text === "string" && /^(#{1,3})[ \t]+(\S[^\n\r]*)$/.exec(text);
   return match ? { type: "h" + match[1].length, title: match[2] } : null;
@@ -937,29 +162,29 @@ function editInput(e, p, b, el) {
     focusBlock(p, b);
     return;
   }
-  if (e.type !== "compositionend" || html !== b.html) typing(p, b.id, () => {
-    if (p.notionLayout && b.type === "text" && !b.mediaCaption) {
-      const prior = p.blocks[p.blocks.indexOf(b) - 1];
-      if (importedCaption(prior, b) === "paragraph") {
+  if (e.type !== "compositionend" || html !== b.html) {
+    const prior = p.notionLayout && b.type === "text" && !b.mediaCaption ? p.blocks[p.blocks.indexOf(b) - 1] : void 0;
+    if (prior && importedCaption(prior, b) === "paragraph") {
+      typing(p, b.id, () => {
         prior.caption = "";
         b.mediaCaption = true;
-      }
-    }
-    b.html = html;
-  }, "page", marks);
+        b.html = html;
+      }, "page", marks);
+    } else typing(p, b.id, { block: b, html }, "page", marks);
+  }
   if (e.isComposing || b.type === "code" || e.type === "compositionend" && el !== document.activeElement) return;
   if (S.team?.onText(p, b, el)) return;
   const text = el.textContent || "", at = offsetOf(el);
-  if (!isLiteralSlash(e, p, b, text) && at === text.length && /^[/／][^/／\n]{0,25}$/.test(text)) {
-    slashMenu(p, b, el, text.slice(1), true);
+  if (!editorCommands.isLiteralSlash(e, p, b, text) && at === text.length && /^[/／][^/／\n]{0,25}$/.test(text)) {
+    editorCommands.slashMenu(p, b, el, text.slice(1), true);
     return;
   }
   const match = text.slice(0, at).match(/[@＠]([^@＠\s]{0,36})$/);
   if (match) {
-    mention(p, b, el, match);
+    editorCommands.mention(p, b, el, match);
     return;
   }
-  if (slash?.el === el) dismiss();
+  editorCommands.dismissIfFor(el);
   if (at === text.length && b.type === "text" && ["---", "```"].includes(text)) {
     e?.preventDefault?.();
     insertKind(p, b, text === "---" ? "divider" : "code", { replace: true });
@@ -972,7 +197,7 @@ function editInput(e, p, b, el) {
       if (r && r.startOffset >= token[0].length) {
         const tag = token[2] ? "strong" : token[3] ? "s" : token[4] ? "code" : "em";
         r.setStart(r.startContainer, r.startOffset - token[0].length);
-        wrapRange(el, r, tag, {}, token[2] || token[3] || token[4] || token[5]);
+        wrapRange(el, r, tag, {}, token[2] || token[3] || token[4] || token[5] || "");
       }
     }
   }
@@ -993,15 +218,15 @@ function neighbor(p, b, direction) {
 }
 function blockKey(e, p, b, el) {
   if (S.team?.onKey(e, p, b, el)) return;
-  if (e.isComposing || e.keyCode === 229 || p.locked || commandKeys(e, el)) return;
+  if (e.isComposing || e.keyCode === 229 || p.locked || editorCommands.commandKeys(e, el)) return;
   const key = e.key, mod = e.metaKey || e.ctrlKey, selection = getSelection();
   const index = p.blocks.indexOf(b), offset = offsetOf(el), text = el.textContent || "";
-  const collapsed = selection.isCollapsed;
+  const collapsed = Boolean(selection?.isCollapsed);
   if (mod && !e.altKey) {
     const lower = key.toLowerCase();
-    if (lower === "a" && !collapsed && selection.toString() === text && text) {
+    if (lower === "a" && !collapsed && selection?.toString() === text && text) {
       stop(e);
-      S.selectBlocks(p, p.blocks[0], p.blocks.at(-1));
+      S.selectBlocks?.(p, p.blocks[0], p.blocks.at(-1));
       return;
     }
     if (lower === "d") {
@@ -1049,7 +274,8 @@ function blockKey(e, p, b, el) {
     return;
   }
   if (key === " " && b.type === "text" && collapsed && offset === text.length) {
-    const kind = { "#": "h1", "##": "h2", "###": "h3", "-": "bullet", "*": "bullet", "+": "bullet", "1.": "number", "1)": "number", "[]": "todo", "[ ]": "todo", "[x]": "todo", "[X]": "todo", ">": "toggle", '"': "quote", "|": "quote", "\uFF01": "callout", "!": "callout" }[text];
+    const shortcuts = { "#": "h1", "##": "h2", "###": "h3", "-": "bullet", "*": "bullet", "+": "bullet", "1.": "number", "1)": "number", "[]": "todo", "[ ]": "todo", "[x]": "todo", "[X]": "todo", ">": "toggle", '"': "quote", "|": "quote", "\uFF01": "callout", "!": "callout" };
+    const kind = shortcuts[text];
     if (typeof kind === "string") {
       stop(e);
       change(title(p), () => {
@@ -1099,7 +325,7 @@ function blockKey(e, p, b, el) {
     return;
   }
   if (key === "Backspace" && collapsed && offset === 0 && !mod && !e.altKey) {
-    if (el.innerHTML.includes("<br>") && text.length && selection.anchorNode !== el.firstChild && selection.anchorNode !== el) return;
+    if (el.innerHTML.includes("<br>") && text.length && selection?.anchorNode !== el.firstChild && selection?.anchorNode !== el) return;
     stop(e);
     if (b.type !== "text") {
       asType(p, b, "text");
@@ -1113,7 +339,7 @@ function blockKey(e, p, b, el) {
     if (prev && canMergeBlocks(prev, b, richTypes) && element(p, prev)) {
       const old = plain(prev.html).length;
       change(title(p), () => {
-        prev.html += b.html;
+        prev.html = (prev.html || "") + (b.html || "");
         p.blocks.splice(index, 1);
         normalizeColumnGroups(p.blocks);
       }, true, p);
@@ -1131,7 +357,7 @@ function blockKey(e, p, b, el) {
         if (next.type === "toggle" && next.closed) {
           for (const child of subtree(p, next).slice(1)) child.depth = Math.max(0, (child.depth || 0) - 1);
         }
-        b.html += next.html;
+        b.html = (b.html || "") + (next.html || "");
         p.blocks.splice(index + 1, 1);
         normalizeColumnGroups(p.blocks);
       }, true, p);
@@ -1156,13 +382,14 @@ function blockKey(e, p, b, el) {
   }
   if (key === "Escape") {
     stop(e);
-    S.selectBlocks(p, b);
+    S.selectBlocks?.(p, b);
   }
 }
 function pasteBlock(e, p, b, el) {
   if (p.locked) return;
   stop(e);
   const clip = e.clipboardData;
+  if (!clip) return;
   if (clip.files?.length) {
     insertMedia(p, p.blocks.indexOf(b), [...clip.files]);
     return;
@@ -1180,8 +407,11 @@ function pasteBlock(e, p, b, el) {
     const toggle2 = b.type === "toggle";
     const base = (b.depth || 0) + Number(toggle2 && !b.closed);
     const retained = !toggle2 && !before2 && after2 ? after2 : before2;
-    const markers = (html2) => html2?.match(/data-bl-private=/gi)?.length || 0;
-    if (markers(b.html) !== markers(retained)) return toast(L("\u8BF7\u5728\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u540E\u7C98\u8D34", "Paste after the protected reference"));
+    const markers = (src) => src?.match(/data-bl-private=/gi)?.length || 0;
+    if (markers(b.html) !== markers(retained)) {
+      toast(L("\u8BF7\u5728\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u540E\u7C98\u8D34", "Paste after the protected reference"));
+      return;
+    }
     const leafEmpty = !toggle2 && b.type === "text" && !before2 && !after2 && subtree(p, b).length === 1;
     const keepGrid = leafEmpty && !b.columns && base === 0;
     for (const x of copied) {
@@ -1229,7 +459,7 @@ function pasteBlock(e, p, b, el) {
       if (n > 1 && cells.length) {
         for (const r of cells) while (r.length < n) r.push("");
         pastedTable = block("table", "", { cells, widths: Array(n).fill(clamp(Math.floor(690 / n), 120, 260)), header: true });
-        if (b.type !== "toggle") {
+        if (b.type !== "toggle" && pastedTable) {
           putBlock(p, b, pastedTable, { replace: true });
           return;
         }
@@ -1291,11 +521,13 @@ function pasteBlock(e, p, b, el) {
     }
   }, true, p);
   const last = blocks.at(-1);
+  if (!last) return;
   const at = after ? Math.max(0, plain(last.html).length - plain(after).length) : "end";
   focusBlock(p, last, richTypes.includes(last.type) ? at : 0);
 }
 function editable(p, b, first = false) {
-  const placeholder = placeholders[b.type] ? L(...placeholders[b.type]) : L("\u8F93\u5165\u300C/\u300D\u4F7F\u7528\u547D\u4EE4", "Type \u2018/\u2019 for commands");
+  const hint = placeholders[b.type];
+  const placeholder = hint ? L(hint[0], hint[1]) : L("\u8F93\u5165\u300C/\u300D\u4F7F\u7528\u547D\u4EE4", "Type \u2018/\u2019 for commands");
   const el = fillRich(h("div", {
     class: "rich" + (first ? " first" : "") + (b.checked && b.type === "todo" ? " done" : ""),
     contenteditable: !p.locked,
@@ -1321,7 +553,7 @@ function editable(p, b, first = false) {
   return el;
 }
 const readingToggles = /* @__PURE__ */ new WeakMap();
-const readingOnly = (p) => p.locked || S.team && !S.team.canEdit(p);
+const readingOnly = (p) => Boolean(p.locked || S.team && !S.team.canEdit(p));
 function toggleClosed(p, b) {
   if (S.team?.commentReveals?.has(b)) return false;
   if (readingOnly(p)) return readingToggles.get(b) ?? !!b.closed;
@@ -1329,7 +561,7 @@ function toggleClosed(p, b) {
   return !!b.closed;
 }
 function markClosed(p, b, trigger) {
-  if (trigger && !trigger.isConnected || S.doc.pages[p.id] !== p || !p.blocks.includes(b) || S.team && S.team.role(p) < 1) return;
+  if (trigger && !trigger.isConnected || S.doc?.pages[p.id] !== p || !p.blocks.includes(b) || S.team && S.team.role(p) < 1) return;
   const host = trigger?.closest("#peek,#scroll") || document;
   const refocus = (readingOnly(p) || S.team?.commentReveals?.has(b)) && trigger === document.activeElement;
   const opened = toggleClosed(p, b);
@@ -1341,7 +573,7 @@ function markClosed(p, b, trigger) {
     S.render();
   } else change(title(p), () => b.closed = !opened, true, p);
   const marker = $('[data-doc="' + CSS.escape(p.id) + '"] .block[data-bid="' + CSS.escape(b.id) + '"] .toggle-marker', host);
-  if (refocus && document.activeElement === document.body && S.doc.pages[p.id] === p && (!S.team || S.team.role(p) >= 1))
+  if (refocus && document.activeElement === document.body && S.doc?.pages[p.id] === p && (!S.team || S.team.role(p) >= 1))
     marker?.focus({ preventScroll: true });
   const svg = marker?.querySelector("svg");
   if (svg) animateUI(svg, [{ rotate: opened ? "-90deg" : "90deg" }, { rotate: "0deg" }], 170);
@@ -1367,113 +599,29 @@ function renderRich(p, b, i, num) {
     marker.setAttribute("aria-expanded", String(!closed));
     return div("rich-wrap", marker, el);
   }
-  if (b.type === "callout") return div("callout-wrap", btn(null, b.emoji === "\u2726" && (b.aiSpec || b.agentId) ? icon("sparkles", 18) : b.emoji || icon("bulb", 18), (e, t) => {
+  if (b.type === "callout") return div("callout-wrap", btn(null, b.emoji === "\u2726" && (b.aiSpec || b.agentId) ? icon("sparkles", 18) : b.emoji || icon("bulb", 18), (_e, t) => {
     if (!p.locked) emojiPicker(t, (x) => change(title(p), () => b.emoji = x, true, p));
   }, "callout-icon"), el);
   if (b.type === "code") return codeBlock(p, b, el);
   return el;
 }
-function dragBlock(p, b, el, grip) {
-  if (grip) {
-    grip.draggable = true;
-    touchMove(grip, el, "block", () => {
-      dismiss();
-      S.drag = { type: "block", page: p.id, id: b.id };
-    }, () => S.drag = null, ".block[data-bid]", (t) => blockMenu(p, b, t));
-    grip.ondragstart = (e) => {
-      e.stopPropagation();
-      dismiss();
-      const drag = S.drag = { type: "block", page: p.id, id: b.id };
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", plain(b.html) || b.type);
-      e.dataTransfer.setDragImage(el, 12, 10);
-      requestAnimationFrame(() => {
-        if (S.drag === drag && el.isConnected) el.classList.add("drag-source");
-      });
-    };
-    grip.ondragend = () => {
-      S.drag = null;
-      el.classList.remove("drag-source");
-      $$(".drop-before,.drop-after,.drop-left,.drop-right").forEach((n) => n.classList.remove("drop-before", "drop-after", "drop-left", "drop-right"));
-    };
-  }
-  if (p.database) return;
-  const clear = () => markEdge(el);
-  el.ondragover = (e) => {
-    const file = e.dataTransfer.types.includes("Files");
-    if (!file && (S.drag?.type !== "block" || S.drag.page !== p.id || S.drag.id === b.id)) return;
-    stop(e);
-    const r = pos(el);
-    const side = !file && !b.columns && b.type !== "database" && (e.clientX < r.left + 26 ? "left" : e.clientX > r.right - 30 ? "right" : "");
-    markEdge(el, side || (e.clientY < r.top + r.height / 2 ? "before" : "after"));
-    e.dataTransfer.dropEffect = file ? "copy" : "move";
-  };
-  el.ondragleave = (e) => {
-    if (!el.contains(e.relatedTarget)) clear();
-  };
-  el.ondrop = (e) => {
-    const before = el.classList.contains("drop-before"), side = el.classList.contains("drop-left") ? "left" : el.classList.contains("drop-right") ? "right" : "";
-    clear();
-    if (e.dataTransfer?.files.length) {
-      stop(e);
-      insertMedia(p, p.blocks.indexOf(b), [...e.dataTransfer.files], { before });
-      return;
-    }
-    if (S.drag?.type !== "block" || p.id !== S.drag.page) return;
-    stop(e);
-    const source = byId(p, S.drag.id);
-    S.drag = null;
-    if (!source || !blockEditable(p, b)) return;
-    const items = subtree(p, source);
-    if (items.includes(b)) return;
-    const shift = (b.depth || 0) - (source.depth || 0);
-    if (items.some((x) => (x.depth || 0) + shift > 8)) {
-      toast(L("\u6B64\u5904\u7F29\u8FDB\u8FC7\u6DF1\uFF0C\u5DF2\u4FDD\u7559\u539F\u4F4D\u7F6E", "Too deeply nested. Blocks left in place."));
-      return;
-    }
-    change(title(p), () => {
-      const ratios = /* @__PURE__ */ new Map();
-      for (const x of p.blocks) if (x.columns && Number.isFinite(x.columnRatio) && !ratios.has(x.columns)) ratios.set(x.columns, x.columnRatio);
-      p.blocks.splice(p.blocks.indexOf(source), items.length);
-      const targetRun = subtree(p, b);
-      const group = side ? uid() : b.columns;
-      if (side) {
-        for (const t of targetRun) {
-          t.columns = group;
-          t.side = side === "left" ? 1 : 0;
-        }
-      }
-      for (const x of items) {
-        x.depth = (x.depth || 0) + shift;
-        delete x.columnRatio;
-        if (group) {
-          x.columns = group;
-          x.side = side ? 1 - b.side : b.side;
-        } else {
-          delete x.columns;
-          delete x.side;
-        }
-      }
-      const targetIdx = p.blocks.indexOf(b);
-      const insertAt = side ? side === "right" ? targetIdx + targetRun.length : targetIdx : before ? targetIdx : targetIdx + targetRun.length;
-      p.blocks = p.blocks.slice(0, insertAt).concat(items, p.blocks.slice(insertAt));
-      normalizeColumnGroups(p.blocks, ratios);
-    }, true, p);
-  };
-}
 function blockContents(p, b, i, num) {
   if (richTypes.includes(b.type)) return renderRich(p, b, i, num);
   if (b.type === "divider") return div("divider-block", h("hr"));
-  if (b.type === "table") return simpleTable(p, b, !!readingOnly(p));
-  if (b.type === "database") return S.database(p, b);
+  if (b.type === "table") return isTableBlock(b) ? simpleTable(p, b, !!readingOnly(p)) : null;
+  if (b.type === "database") {
+    const node = S.database?.(p, b);
+    return node instanceof Node ? node : null;
+  }
   if (mediaTypes.includes(b.type)) return mediaBlock(p, b, p.locked);
   if (["page", "link"].includes(b.type)) {
-    const dest = S.doc.pages[b.page];
-    if (!dest || trashed(S.doc, dest)) return b.type === "page" ? null : span("muted", L("\u9875\u9762\u5DF2\u79FB\u9664", "Page removed"));
+    const doc = S.doc;
+    const dest = doc && b.page ? doc.pages[b.page] : void 0;
+    if (!doc || !dest || trashed(doc, dest)) return b.type === "page" ? null : span("muted", L("\u9875\u9762\u5DF2\u79FB\u9664", "Page removed"));
     const link = btn(pageIcon(dest, 20), [span("page-link-name", title(dest)), b.type === "link" ? icon("arrowUpRight", 14) : null], () => S.navigate(dest), "page-link");
     link.oncontextmenu = (e) => {
       stop(e);
-      S.pageMenu(dest, e, true);
+      S.pageMenu?.(dest, e, true);
     };
     return link;
   }
@@ -1502,21 +650,21 @@ function renderBlock(p, b, i, num) {
   const body = blockContents(p, b, i, num);
   if (!body) return null;
   const el = h("div", {
-    class: "block b-" + b.type + (colors.includes(b.color) ? " color-" + b.color + (b.bg ? " bg-mark" : " fg-mark") : ""),
+    class: "block b-" + b.type + (b.color && colors.includes(b.color) ? " color-" + b.color + (b.bg ? " bg-mark" : " fg-mark") : ""),
     "data-bid": b.id,
     style: { "--indent": (b.depth || 0) * 25 + "px" }
   });
   el.style.setProperty("--indent", (b.depth || 0) * 25 + "px");
   if (b.mediaCaption || p.notionLayout && importedCaption(p.blocks[i - 1], b) === "paragraph") el.classList.add("media-caption");
   if (!p.locked) {
-    const grip = ib("grip", tip(L("\u62D6\u52A8\u6392\u5E8F", "Drag to move"), L("\u70B9\u51FB\u67E5\u770B\u64CD\u4F5C", "Click for menu")), (e, t) => e.shiftKey ? S.extendBlocks(p, b) : blockMenu(p, b, t), "tiny grip", 18);
-    const handle = div("block-handle", ib("plus", L("\u6DFB\u52A0\u5185\u5BB9\u5757", "Add a block"), (e, t) => slashMenu(p, b, t), "tiny", 17), grip);
+    const grip = ib("grip", tip(L("\u62D6\u52A8\u6392\u5E8F", "Drag to move"), L("\u70B9\u51FB\u67E5\u770B\u64CD\u4F5C", "Click for menu")), (e, t) => e.shiftKey ? S.extendBlocks?.(p, b) : blockMenu(p, b, t), "tiny grip", 18);
+    const handle = div("block-handle", ib("plus", L("\u6DFB\u52A0\u5185\u5BB9\u5757", "Add a block"), (_e, t) => editorCommands.slashMenu(p, b, t), "tiny", 17), grip);
     el.append(handle);
     dragBlock(p, b, el, grip);
   }
   el.append(body);
   const decoration = S.team?.ai.decoration(p, b);
-  if (decoration) el.append(decoration);
+  if (decoration instanceof Node) el.append(decoration);
   const count = S.team?.commentCount(p, b) || p.comments?.filter((c) => c.block === b.id && !c.resolved).length;
   if (count) el.append(btn("comment", String(count), () => comments(p, b), "btn small block-comment"));
   return el;
@@ -1527,7 +675,8 @@ function renderBlocks(p) {
   const counters = [];
   p.blocks.forEach((b, i) => {
     const depth = b.depth || 0;
-    const slot = (b.columns || "") + ":" + (b.columns ? b.side || 0 : 0);
+    const colGroup = blockColumnGroup(b);
+    const slot = (colGroup || "") + ":" + (colGroup ? b.side || 0 : 0);
     if (closedDepth !== -1 && slot === closedSlot && depth > closedDepth) return;
     closedDepth = b.type === "toggle" && toggleClosed(p, b) ? depth : -1;
     closedSlot = closedDepth !== -1 ? slot : "";
@@ -1535,21 +684,22 @@ function renderBlocks(p) {
     counters[depth] = b.type === "number" ? (counters[depth] || 0) + 1 : 0;
     const el = renderBlock(p, b, i, counters[depth]);
     if (!el) return;
-    if (b.columns) {
-      if (group !== b.columns) {
-        group = b.columns;
+    if (colGroup) {
+      if (group !== colGroup || !columns) {
+        group = colGroup;
         let maxSide = 1, ratioHint = b.columnRatio;
-        for (let j = i; j < p.blocks.length && p.blocks[j].columns === group; j++) {
+        for (let j = i; j < p.blocks.length && blockColumnGroup(p.blocks[j]) === group; j++) {
           maxSide = Math.max(maxSide, p.blocks[j].side || 0);
-          if (!Number.isFinite(ratioHint)) ratioHint = p.blocks[j].columnRatio;
+          if (typeof ratioHint !== "number" || !Number.isFinite(ratioHint)) ratioHint = p.blocks[j].columnRatio;
         }
         const count = Math.min(3, Math.max(2, maxSide + 1));
-        columns = div("columns" + (count === 3 ? " columns-3" : ""), ...Array.from({ length: count }, () => div("column")));
-        if (count === 2 && Number.isFinite(ratioHint)) {
+        const nextColumns = div("columns" + (count === 3 ? " columns-3" : ""), ...Array.from({ length: count }, () => div("column")));
+        if (count === 2 && typeof ratioHint === "number" && Number.isFinite(ratioHint)) {
           const ratio = Math.min(80, Math.max(20, ratioHint));
-          columns.style.gridTemplateColumns = "minmax(0," + ratio + "fr) minmax(0," + (100 - ratio) + "fr)";
+          nextColumns.style.gridTemplateColumns = "minmax(0," + ratio + "fr) minmax(0," + (100 - ratio) + "fr)";
         }
-        root.append(columns);
+        columns = nextColumns;
+        root.append(nextColumns);
       }
       columns.children[clamp(b.side || 0, 0, columns.children.length - 1)].append(el);
     } else {
@@ -1595,23 +745,24 @@ function comments(p, b, quote) {
           draw();
         }, "tiny"),
         ib("trash", L("\u5220\u9664", "Delete"), () => {
-          change(title(p), () => p.comments = p.comments.filter((x) => x !== c), true, p);
+          change(title(p), () => p.comments = (p.comments || []).filter((x) => x !== c), true, p);
           draw();
         }, "tiny")
       ),
       c.block ? btn(null, c.quote || plain(byId(p, c.block)?.html) || L("\u5173\u8054\u5185\u5BB9\u5757", "Linked block"), () => {
         closeModal();
-        jumpTo(p, c.block);
+        if (c.block) jumpTo(p, c.block);
       }, "btn small muted") : null,
       div("comment-body", c.text)
     )));
     if (!entries.length) list.append(note(L("\u8FD9\u91CC\u8FD8\u6CA1\u6709\u8BC4\u8BBA\u3002", "No comments here yet.")));
   };
   const submit = () => {
-    if (!text.value.trim()) return;
+    const body = (text.value || "").trim();
+    if (!body) return;
     change(title(p), () => {
       p.comments ??= [];
-      p.comments.push({ id: uid(), block: b?.id || null, quote, text: text.value.trim(), time: Date.now() });
+      p.comments.push({ id: uid(), block: b?.id || null, quote, text: body, time: Date.now() });
     }, true, p);
     text.value = "";
     resolved = false;
@@ -1649,7 +800,7 @@ const emojiList = [
 function emojiPicker(target, apply, removable = false) {
   const custom = input("", L("\u7C98\u8D34\u8868\u60C5\u6216\u8F93\u5165\u6587\u5B57", "Paste emoji or type text"), (v) => {
     const q = v.trim().toLowerCase();
-    for (const [i, node] of [...grid.children].entries()) node.hidden = q && !emojiList[i].join(" ").toLowerCase().includes(q);
+    for (const [i, node] of [...grid.children].entries()) if (node instanceof HTMLElement) node.hidden = Boolean(q && !emojiList[i].join(" ").toLowerCase().includes(q));
   }, { maxlength: 12, onkeydown: (e) => {
     if (e.key === "Enter" && custom.value.trim()) {
       stop(e);
@@ -1674,7 +825,7 @@ const canStylePage = (p) => !p.locked && (!S.team || !S.team.public && S.team.ca
 function emoji(p, target) {
   if (!canStylePage(p)) return;
   emojiPicker(target, (value) => {
-    if (S.doc.pages[p.id] === p && canStylePage(p)) change(title(p), () => p.icon = value, true, p);
+    if (S.doc?.pages[p.id] === p && canStylePage(p)) change(title(p), () => p.icon = value, true, p);
   }, true);
 }
 const covers = [
@@ -1694,8 +845,19 @@ const covers = [
 function coverMenu(p, target) {
   if (!canStylePage(p)) return;
   const r = pos(target);
+  const pickerTarget = typeof DOMRectReadOnly === "function" && r instanceof DOMRectReadOnly ? r : {
+    left: r.left,
+    top: r.top,
+    right: r.right,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+    x: r.left,
+    y: r.top,
+    toJSON: () => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, x: r.left, y: r.top })
+  };
   const save = (v) => {
-    if (S.doc.pages[p.id] !== p || !canStylePage(p)) return;
+    if (S.doc?.pages[p.id] !== p || !canStylePage(p)) return;
     dismiss();
     change(title(p), () => {
       p.cover = v;
@@ -1705,8 +867,12 @@ function coverMenu(p, target) {
   pop(r, [
     div(
       "row pad",
-      btn("upload", L("\u4E0A\u4F20\u56FE\u7247", "Upload image"), () => mediaPicker(r, "image", ([m]) => save(m)), "btn"),
-      btn("link", L("\u94FE\u63A5", "Link"), () => mediaPicker(r, "image", ([m]) => save(m), { tab: "url" }), "btn"),
+      btn("upload", L("\u4E0A\u4F20\u56FE\u7247", "Upload image"), () => mediaPicker(pickerTarget, "image", ([m]) => {
+        if (m) save(m);
+      }), "btn"),
+      btn("link", L("\u94FE\u63A5", "Link"), () => mediaPicker(pickerTarget, "image", ([m]) => {
+        if (m) save(m);
+      }, { tab: "url" }), "btn"),
       grow(),
       p.cover ? btn(null, L("\u79FB\u9664", "Remove"), () => save(null), "btn subtle") : null
     ),
@@ -1724,7 +890,7 @@ function coverView(p, mini = false) {
     node.style.objectPosition = "center " + (p.position ?? 50) + "%";
     wrap.append(node);
   }
-  if (!mini && !p.locked) {
+  if (!mini && canStylePage(p)) {
     const adjust = () => {
       const control = input(p.position ?? 50, "", (v) => {
         const img = $("img", wrap);
@@ -1732,44 +898,62 @@ function coverView(p, mini = false) {
       }, { type: "range", min: 0, max: 100 });
       pop(pos(wrap), [label(L("\u5782\u76F4\u4F4D\u7F6E", "Vertical position")), control, btn(null, L("\u4FDD\u5B58\u4F4D\u7F6E", "Save position"), () => {
         dismiss();
-        change(title(p), () => p.position = Number(control.value), true, p);
+        if (S.doc?.pages[p.id] === p && canStylePage(p)) change(title(p), () => p.position = Number(control.value), true, p);
       }, "btn primary wide-btn")], { align: "center" });
     };
-    const replace = canStylePage(p) ? btn(null, L("\u66F4\u6362\u5C01\u9762", "Change cover"), (e, b) => coverMenu(p, b), "btn small") : null;
-    if (replace || p.cover.preset == null) wrap.append(div("cover-actions", replace, p.cover.preset == null ? btn(null, L("\u8C03\u6574\u4F4D\u7F6E", "Reposition"), adjust, "btn small") : null));
+    const replace = btn(null, L("\u66F4\u6362\u5C01\u9762", "Change cover"), (_e, b) => coverMenu(p, b), "btn small");
+    wrap.append(div("cover-actions", replace, p.cover.preset == null ? btn(null, L("\u8C03\u6574\u4F4D\u7F6E", "Reposition"), adjust, "btn small") : null));
   }
   return wrap;
 }
 function backlinks(p) {
+  const doc = S.doc;
+  if (!doc || doc.pages[p.id] !== p || !hasPageAccess(p)) return [];
   const indexed = S.team?.searchIndex?.incoming(p.id);
-  if (indexed) return indexed;
-  return pages(S.doc).filter((other) => {
-    if (other.id === p.id) return false;
+  if (indexed) return indexed.filter((other) => doc.pages[other.id] === other && hasPageAccess(other));
+  return pages(doc).filter((other) => {
+    if (other.id === p.id || !hasPageAccess(other)) return false;
     if (other.blocks.some((b) => b.page === p.id || b.html?.includes("#/" + p.id) && [...b.html.matchAll(/#\/([\w-]+)/g)].some((hit) => hit[1] === p.id) || b.html?.includes('data-ref="' + p.id + '"'))) return true;
-    return S.doc.dbs[other.db]?.columns.some((c) => c.type === "relation" && other.props[c.id]?.includes(p.id));
+    const db = other.db ? doc.dbs[other.db] : void 0;
+    return Boolean(db?.columns.some((c) => {
+      if (c.type !== "relation") return false;
+      const val = other.props[c.id];
+      return Array.isArray(val) ? val.includes(p.id) : val === p.id;
+    }));
   });
+}
+function backlinkMenu(p) {
+  const session = sessionOwner();
+  return () => {
+    if (!session()) return [];
+    const current = viewOwner();
+    return backlinks(p).map((dest) => item(pageIcon(dest), title(dest), () => {
+      const live = S.doc?.pages[dest.id];
+      if (current() && live && hasPageAccess(live)) S.navigate(live);
+    }));
+  };
 }
 const commentLabel = (p) => S.team && S.team.role(p) < 2 ? L("\u67E5\u770B\u8BC4\u8BBA", "View comments") : L("\u6DFB\u52A0\u8BC4\u8BBA", "Add comment");
 function mobilePageActions(p, r) {
-  const back = backlinks(p);
+  const back = backlinks(p), links = backlinkMenu(p);
   return [
     back.length ? item("arrowUpRight", back.length + L(" \u4E2A\u53CD\u5411\u94FE\u63A5", " backlinks"), () => pop(r, [
       label(L("\u94FE\u63A5\u5230\u6B64\u9875\u9762", "Links to this page")),
-      back.map((dest) => item(pageIcon(dest), title(dest), () => S.navigate(dest)))
+      links()
     ], { sheet: true })) : null,
     canStylePage(p) && !p.cover ? item("image", L("\u6DFB\u52A0\u5C01\u9762", "Add cover"), () => coverMenu(p, r)) : null,
     !S.team ? item("comment", commentLabel(p), () => comments(p)) : null
   ];
 }
-function pageHeader(p, options = {}) {
+function pageHeader(p, _options = {}) {
   const root = div("page-header");
-  if (p.icon) root.append(canStylePage(p) ? btn(null, p.icon, (e, t) => emoji(p, t), "page-emoji", L("\u66F4\u6362\u56FE\u6807", "Change icon")) : span("page-emoji", p.icon));
-  const back = backlinks(p);
+  if (p.icon) root.append(canStylePage(p) ? btn(null, p.icon, (_e, t) => emoji(p, t), "page-emoji", L("\u66F4\u6362\u56FE\u6807", "Change icon")) : span("page-emoji", p.icon));
+  const back = backlinks(p), links = backlinkMenu(p);
   const buttons = div(
     "doc-options",
-    back.length ? btn("arrowUpRight", back.length + L(" \u4E2A\u53CD\u5411\u94FE\u63A5", " backlinks"), (e, b) => pop(b, [label(L("\u94FE\u63A5\u5230\u6B64\u9875\u9762", "Links to this page")), back.map((dest) => item(pageIcon(dest), title(dest), () => S.navigate(dest)))]), "btn small subtle") : null,
-    canStylePage(p) && !p.icon ? btn("smile", L("\u6DFB\u52A0\u56FE\u6807", "Add icon"), (e, t) => emoji(p, t), "btn small subtle") : null,
-    canStylePage(p) && !p.cover ? btn("image", L("\u6DFB\u52A0\u5C01\u9762", "Add cover"), (e, t) => coverMenu(p, t), "btn small subtle") : null,
+    back.length ? btn("arrowUpRight", back.length + L(" \u4E2A\u53CD\u5411\u94FE\u63A5", " backlinks"), (_e, b) => pop(b, [label(L("\u94FE\u63A5\u5230\u6B64\u9875\u9762", "Links to this page")), links()]), "btn small subtle") : null,
+    canStylePage(p) && !p.icon ? btn("smile", L("\u6DFB\u52A0\u56FE\u6807", "Add icon"), (_e, t) => emoji(p, t), "btn small subtle") : null,
+    canStylePage(p) && !p.cover ? btn("image", L("\u6DFB\u52A0\u5C01\u9762", "Add cover"), (_e, t) => coverMenu(p, t), "btn small subtle") : null,
     btn("comment", commentLabel(p), () => comments(p), "btn small subtle")
   );
   const placeholder = p.database ? L("\u65B0\u6570\u636E\u5E93", "New database") : L("\u672A\u547D\u540D", "New page");
@@ -1781,20 +965,24 @@ function pageHeader(p, options = {}) {
     contenteditable: p.locked ? "false" : "plaintext-only",
     "data-placeholder": placeholder,
     oninput: () => {
-      typing(p, p.id + "-title", () => {
-        p.title = titleEl.textContent.replace(/[\r\n]/g, "");
-        if (p.database && !S.team?.public && S.doc.dbs[p.blocks[0]?.db]) S.doc.dbs[p.blocks[0].db].title = p.title;
-      }, "page", typingMarks(titleEl));
+      const next = (titleEl.textContent || "").replace(/[\r\n]/g, "");
+      const dbId2 = p.blocks[0]?.db;
+      const db2 = p.database && dbId2 ? S.doc?.dbs[dbId2] : void 0;
+      const rename = db2 && db2.page === p.id && canDescribeDatabase(p, db2);
+      typing(p, p.id + "-title", rename ? () => {
+        p.title = next;
+        db2.title = next;
+      } : { title: next }, "page", typingMarks(titleEl));
       $$('[data-page="' + p.id + '"] .page-open>.truncate').forEach((x) => {
         x.textContent = title(p);
-        x.parentElement.setAttribute("aria-label", title(p));
+        x.parentElement?.setAttribute("aria-label", title(p));
       });
       if (p.id === S.pageId) {
         document.title = title(p) + " \xB7 " + workspaceName(S.doc);
         const last = $(".breadcrumb .crumb:last-child .truncate");
         if (last) {
           last.textContent = title(p);
-          last.parentElement.setAttribute("aria-label", title(p));
+          last.parentElement?.setAttribute("aria-label", title(p));
         }
       }
     },
@@ -1806,7 +994,7 @@ function pageHeader(p, options = {}) {
       stop(e);
       const first = p.blocks[0];
       if (p.database) {
-        S.addRow(p, first);
+        S.addRow?.(p, first);
         return;
       }
       if (first && richTypes.includes(first.type)) {
@@ -1817,8 +1005,9 @@ function pageHeader(p, options = {}) {
     },
     onpaste: (e) => {
       stop(e);
-      if (p.locked || !titleEl.isConnected || S.doc.pages[p.id] !== p) return;
+      if (p.locked || !titleEl.isConnected || S.doc?.pages[p.id] !== p) return;
       const clip = e.clipboardData;
+      if (!clip) return;
       if (clip.files.length) {
         if (!p.database) insertMedia(p, 0, [...clip.files], { before: true });
         return;
@@ -1842,12 +1031,22 @@ function pageHeader(p, options = {}) {
     }
   }, p.title);
   root.append(buttons, titleEl);
-  const db = p.database && S.doc.dbs[p.blocks[0]?.db];
+  const dbId = p.blocks[0]?.db;
+  const db = p.database && dbId ? S.doc?.dbs[dbId] : void 0;
   if (db?.description) {
+    const editable2 = () => db.page === p.id && canDescribeDatabase(p, db);
     root.append(h("div", {
       class: "db-description",
-      contenteditable: p.locked || db.locked ? "false" : "plaintext-only",
-      oninput: (e) => typing(p, db.id + "-description", () => db.description = e.target.innerText)
+      contenteditable: editable2() ? "plaintext-only" : "false",
+      oninput: (e) => {
+        const target = e.target;
+        if (!(target instanceof HTMLElement)) return;
+        if (!editable2()) {
+          target.textContent = db.description || "";
+          return;
+        }
+        typing(p, db.id + "-description", () => db.description = target.innerText, "workspace");
+      }
     }, db.description));
   }
   const existing = p.comments?.filter((c) => !c.resolved && !c.block);
@@ -1855,20 +1054,22 @@ function pageHeader(p, options = {}) {
   return root;
 }
 function emptyPageOptions(p) {
+  const teamChoices = (S.team?.emptyChoices(p) || []).filter(isStarterChoice);
   const choices = [
-    ...S.team?.emptyChoices(p) || [],
+    ...teamChoices,
     ...canEditStructure(p) ? [["table", L("\u6570\u636E\u5E93", "Database"), () => {
-      if (S.doc.pages[p.id] !== p || p.locked || !canEditStructure(p)) return;
+      const doc = S.doc;
+      if (!doc || doc.pages[p.id] !== p || p.locked || !canEditStructure(p)) return;
       change(title(p), () => {
         p.database = true;
         p.full = true;
-        p.blocks = [createDB(S.doc, p, p.title, [col("title", L("\u540D\u79F0", "Name")), col("multi", L("\u6807\u7B7E", "Tags"))], [newView("table", L("\u8868\u683C", "Table"))])];
+        p.blocks = [createDB(doc, p, p.title, [col("title", L("\u540D\u79F0", "Name")), col("multi", L("\u6807\u7B7E", "Tags"))], [newView("table", L("\u8868\u683C", "Table"))])];
       }, true, p);
     }]] : [],
     ["image", L("\u56FE\u7247", "Image"), () => insertKind(p, p.blocks[0], "image")],
     ["video", L("\u89C6\u9891", "Video"), () => insertKind(p, p.blocks[0], "video")],
     ...!S.team?.public ? [
-      ["upload", L("\u5BFC\u5165", "Import"), () => S.importFiles(p)],
+      ["upload", L("\u5BFC\u5165", "Import"), () => S.importFiles?.(p)],
       ["book", L("\u6A21\u677F\u4E2D\u5FC3", "Templates"), () => templateGallery(p)]
     ] : []
   ];
@@ -1880,10 +1081,11 @@ function documentView(p, peek = false) {
   if (p.notionLayout) root.classList.add("notion-layout");
   const content = div("page-content", header);
   if (p.template) content.prepend(div("template-banner", icon("page"), L("\u6B63\u5728\u7F16\u8F91\u6570\u636E\u5E93\u6A21\u677F", "Editing a database template")));
-  const db = S.doc.dbs[p.db];
+  const db = p.db ? S.doc?.dbs[p.db] : void 0;
   if (db) {
     root.classList.add("record-doc");
-    content.append(S.rowProperties(p, db));
+    const propsNode = S.rowProperties?.(p, db);
+    if (propsNode instanceof Node) content.append(propsNode);
     if (p.notionLayout) content.append(div(
       "record-discussion",
       span("", L("\u8BA8\u8BBA", "Discussion")),
@@ -1908,13 +1110,14 @@ function documentView(p, peek = false) {
   append(root, coverView(p), content, end);
   if (p.database) {
     root.ondragover = root.ondrop = (e) => {
-      if (!e.dataTransfer?.types?.includes("Files") && !e.dataTransfer?.files?.length) return;
+      const dt = e.dataTransfer;
+      if (!dt?.types?.includes("Files") && !dt?.files?.length) return;
       stop(e);
-      e.dataTransfer.dropEffect = "none";
+      dt.dropEffect = "none";
     };
   } else if (!p.locked) {
     root.ondragover = (e) => {
-      if (e.dataTransfer.types.includes("Files")) {
+      if (e.dataTransfer?.types.includes("Files")) {
         stop(e);
         e.dataTransfer.dropEffect = "copy";
       }
@@ -1933,7 +1136,7 @@ function setupEditor() {
   setupSelection();
   Object.assign(S, { convert, convertBlocks, turnBlocksType, moveBlocks, blockMenu, insertKind, putBlock, removeBlock, duplicateBlock, emoji, emojiPicker, comments, focusBlock, coverView, jumpTo, configureView, mobilePageActions, templates: templateGallery });
   document.addEventListener("paste", (e) => {
-    if (e.defaultPrevented || e.target.closest("input,textarea,[contenteditable],#dialog,#pop,.db-cell,.bl-pane,.bl-inline-writer")) return;
+    if (e.defaultPrevented || e.target instanceof Element && e.target.closest("input,textarea,[contenteditable],#dialog,#pop,.db-cell,.bl-pane,.bl-inline-writer")) return;
     const p = editing();
     if (!p || p.database || p.locked || S.cell) return;
     if (e.clipboardData?.files?.length) {
@@ -1945,7 +1148,7 @@ function setupEditor() {
     if (!copied) return;
     stop(e);
     const picked = S.blockSelection?.();
-    const anchor = picked?.page === p.id && picked.ids?.length ? byId(p, picked.ids.at(-1)) : null;
+    const anchor = picked && picked.page === p.id && picked.ids.length ? byId(p, picked.ids.at(-1)) : null;
     S.releaseBlocks?.();
     change(title(p), () => {
       if (anchor && p.blocks.includes(anchor)) {

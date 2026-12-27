@@ -6,6 +6,14 @@ import {typeIcon, typeName, viewChange, recordChange, propertySettings, chooseCo
 import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters} from './view-filters.js'
 import {animateUI} from './motion.js'
 import {QuerySession} from './db-query.js'
+function makeTextarea(props) {
+  const el = h("textarea", props);
+  if (!(el instanceof HTMLTextAreaElement)) throw new TypeError("Expected textarea element");
+  return el;
+}
+function isRuleGroup(r) {
+  return Array.isArray(r.filters);
+}
 const searchSessions = /* @__PURE__ */ new Map();
 function searchSessionFor(id) {
   let s = searchSessions.get(id);
@@ -32,7 +40,7 @@ function operators(c) {
   return [...keys, "empty", "notEmpty"];
 }
 function opText(key, c) {
-  if (dates.includes(c?.type) && ["gt", "lt", "gte", "lte"].includes(key)) return L(
+  if (c && dates.includes(c.type) && (key === "gt" || key === "lt" || key === "gte" || key === "lte")) return L(
     { gt: "\u665A\u4E8E", lt: "\u65E9\u4E8E", gte: "\u4E0D\u65E9\u4E8E", lte: "\u4E0D\u665A\u4E8E" }[key],
     { gt: "After", lt: "Before", gte: "On or after", lte: "On or before" }[key]
   );
@@ -56,11 +64,11 @@ function personName(id) {
 }
 function personChoices(selected = null) {
   const list = (S.team?.info?.people || []).filter((u) => !u.disabled && u.kind !== "anonymous");
-  const extras = Array.isArray(selected) ? selected : selected ? [selected] : [];
+  const extras = Array.isArray(selected) ? selected : typeof selected === "string" ? [selected] : [];
   const seen = new Set(list.map((u) => u.id));
   const out = [...list];
   for (const id of extras) {
-    if (id && !seen.has(id)) {
+    if (typeof id === "string" && id && !seen.has(id)) {
       seen.add(id);
       const found = (S.team?.info?.people || []).find((u) => u.id === id);
       out.push(found || { id, name: personName(id) });
@@ -93,7 +101,7 @@ function ruleEditor(db, f, redraw, onChange) {
     onChange?.();
   };
   const blank = ["", L("\u9009\u62E9\u503C\u2026", "Choose\u2026"), { placeholder: true }];
-  if (!noValue.has(f.op)) {
+  if (!noValue.has(f.op || "")) {
     if (f.op === "between") {
       const setEnd = (v) => {
         f.valueEnd = v;
@@ -114,29 +122,30 @@ function ruleEditor(db, f, redraw, onChange) {
           input(f.valueEnd ?? "", L("\u6700\u5927\u503C", "Max"), setEnd, { type: "number", step: "any" })
         );
       }
-    } else if (tagTypes.includes(c.type)) control = select([blank, ...c.options.map((o) => [o.name, o.name, { color: o.color }])], f.value, set, "input", { label: c.name });
+    } else if (tagTypes.includes(c.type)) control = select([blank, ...(c.options || []).map((o) => [o.name, o.name, { color: o.color }])], f.value, set, "input", { label: c.name });
     else if (c.type === "person" && S.team?.info?.people) {
       const people = personChoices(f.value);
       control = select([blank, ...people.map((u) => [u.id, u.name, { icon: "person" }])], f.value, set, "input", { label: c.name, search: L("\u641C\u7D22\u6210\u5458\u2026", "Find a person\u2026") });
     } else if (c.type === "relation") {
-      const targetDb = S.doc.dbs[c.target];
+      const doc = S.doc;
+      const targetDb = c.target ? doc?.dbs[c.target] : void 0;
       const relOpts = [];
       const seenRel = /* @__PURE__ */ new Set();
-      if (f.value && S.doc.pages[f.value] && !trashed(S.doc, S.doc.pages[f.value])) {
+      if (typeof f.value === "string" && f.value && doc?.pages[f.value] && !trashed(doc, doc.pages[f.value])) {
         seenRel.add(f.value);
-        relOpts.push([f.value, title(S.doc.pages[f.value]), { icon: "page" }]);
+        relOpts.push([f.value, title(doc.pages[f.value]), { icon: "page" }]);
       }
       for (const id of targetDb?.order || []) {
         if (seenRel.has(id)) continue;
-        const p = S.doc.pages[id];
-        if (trashed(S.doc, p)) continue;
+        const p = doc?.pages[id];
+        if (!p || trashed(doc, p)) continue;
         seenRel.add(id);
         relOpts.push([p.id, title(p), { icon: "page" }]);
         if (relOpts.length >= 200) break;
       }
       control = select([blank, ...relOpts], f.value, set, "input", { label: c.name, search: L("\u641C\u7D22\u8BB0\u5F55\u2026", "Find a page\u2026") });
     } else if (dates.includes(c.type)) {
-      const relative = ["today", "yesterday", "tomorrow"].includes(f.value);
+      const relative = typeof f.value === "string" && ["today", "yesterday", "tomorrow"].includes(f.value);
       control = div("stack", select([["", L("\u6307\u5B9A\u65E5\u671F", "Exact date")], ["today", L("\u4ECA\u5929", "Today")], ["yesterday", L("\u6628\u5929", "Yesterday")], ["tomorrow", L("\u660E\u5929", "Tomorrow")]], relative ? f.value : "", (v) => {
         set(v);
         redraw();
@@ -170,7 +179,7 @@ function currentView(ctx) {
   return live && ["p", "db", "v", "b", "filterUser", "access"].every((key) => live[key] === ctx[key]) ? live : ctx;
 }
 function canApply(ctx) {
-  if (!ctx.configLocked && ctx.root.isConnected && ctx.p === S.doc.pages[ctx.p.id] && ctx.b.views.includes(ctx.v) && (!ctx.filterUser || ctx.filterUser === S.team?.info.user.id)) return true;
+  if (!ctx.configLocked && ctx.root.isConnected && ctx.p === S.doc?.pages[ctx.p.id] && ctx.b.views.includes(ctx.v) && (!ctx.filterUser || ctx.filterUser === S.team?.info.user.id)) return true;
   dismiss();
   toast(L("\u89C6\u56FE\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7B5B\u9009", "The view changed. Please reopen its filters."));
   return false;
@@ -181,7 +190,7 @@ function refreshResults(ctx) {
   if (S.cell?.block === ctx.b.id) S.cell = null;
   const state = filterState(filteredView(ctx));
   showRules(ctx, !!(state.filters.length || state.sorts.length || ctx.v.showRules || ctx.personalFilters));
-  S.redrawRows(ctx);
+  S.redrawRows?.(ctx);
 }
 function applyRules(ctx, next) {
   ctx = currentView(ctx);
@@ -207,10 +216,11 @@ function ruleText(db, f) {
   const c = singleProperty(db, f);
   if (!c && unavailable(db, f.filters || [f])) return L("\u7B5B\u9009\u5C5E\u6027\u4E0D\u53EF\u7528", "Filter property unavailable");
   if (!c) return filterLeaves(f.filters || [f]).length + L(" \u4E2A\u6761\u4EF6", " rules");
-  const op = f.filters ? f.filters[0].op : f.op;
-  const names = choiceValues(f).map((v) => {
+  const op = (f.filters ? f.filters[0]?.op : f.op) || "";
+  const names = choiceValues(f).map((value) => {
+    const v = String(value);
     if (c.type === "person") return personName(v);
-    if (c.type === "relation") return title(S.doc.pages[v]);
+    if (c.type === "relation") return title(S.doc?.pages[v]);
     if (dates.includes(c.type)) return { today: L("\u4ECA\u5929", "Today"), yesterday: L("\u6628\u5929", "Yesterday"), tomorrow: L("\u660E\u5929", "Tomorrow") }[v] || v;
     return v;
   });
@@ -308,11 +318,11 @@ function renderRules(ctx, bar) {
   const controls = [];
   for (const s of state.sorts) {
     const c = column(ctx.db, s.col);
-    if (c) controls.push(btn(s.desc ? "desc" : "asc", c.name, (e, t) => sorts(ctx, t), "pill filter-chip", "", 14));
+    if (c) controls.push(btn(s.desc ? "desc" : "asc", c.name, (_e, t) => sorts(ctx, t), "pill filter-chip", "", 14));
   }
   controls.push(...ruleButtons(ctx, state));
   if (!ctx.configLocked) {
-    controls.push(btn("plus", L("\u7B5B\u9009", "Filter"), (e, t) => filterChoices(ctx, t), "btn small subtle filter-add", L("\u6DFB\u52A0\u7B5B\u9009\u6761\u4EF6", "Add filter"), 14));
+    controls.push(btn("plus", L("\u7B5B\u9009", "Filter"), (_e, t) => filterChoices(ctx, t), "btn small subtle filter-add", L("\u6DFB\u52A0\u7B5B\u9009\u6761\u4EF6", "Add filter"), 14));
     if (ctx.personalFilters) {
       controls.push(div(
         "filter-save-actions",
@@ -346,7 +356,7 @@ function quickFilter(ctx, target, c, index) {
   const i = index < 0 ? state.filters.length : index;
   const [original] = state.filters.splice(i, 1);
   const draft = clone(original?.filters?.[0] || original || { col: c.id, op: operators(c)[0], value: "" });
-  const values = new Set(original ? choiceValues(original) : []);
+  const values = new Set(original ? choiceValues(original).filter((v) => typeof v === "string") : []);
   const isPersonChoice = c.type === "person" && !!S.team?.info?.people;
   const isChoice = tagTypes.includes(c.type) || isPersonChoice;
   const unary = operators(c).every((op2) => noValue.has(op2));
@@ -358,20 +368,22 @@ function quickFilter(ctx, target, c, index) {
   let box, search;
   const body = div("quick-body");
   function rule() {
-    if (noValue.has(draft.op)) return { ...draft, value: "" };
-    if (isChoice) return choiceFilter(c, draft.op, values);
+    const opKey = draft.op || "";
+    if (noValue.has(opKey)) return { ...draft, value: "" };
+    if (isChoice) return choiceFilter(c, opKey, values);
     return { ...draft };
   }
   function live() {
     if (!applyRules(ctx, next(rule()))) return;
     const chip = $$(".rule-chips .filter-rule", ctx.root)[i];
-    if (chip?.dataset.col === c.id) box.bindTrigger(chip);
+    if (chip?.dataset.col === c.id) box?.bindTrigger?.(chip);
   }
   function choices() {
     const list = div("menu-scroll quick-choices");
-    search = input("", isPersonChoice ? L("\u641C\u7D22\u6210\u5458\u2026", "Search people\u2026") : L("\u641C\u7D22\u4E00\u4E2A\u6216\u591A\u4E2A\u9009\u9879\u2026", "Search for one or more options\u2026"), drawChoices);
+    const inputEl = input("", isPersonChoice ? L("\u641C\u7D22\u6210\u5458\u2026", "Search people\u2026") : L("\u641C\u7D22\u4E00\u4E2A\u6216\u591A\u4E2A\u9009\u9879\u2026", "Search for one or more options\u2026"), drawChoices);
+    search = inputEl;
     function drawChoices() {
-      const text = search.value.trim().toLowerCase();
+      const text = inputEl.value.trim().toLowerCase();
       const items = isPersonChoice ? personChoices([...values]).filter((u) => u.name.toLowerCase().includes(text)).map((u) => {
         const b = btn(null, [span("quick-tick", icon("check", 13)), icon("person", 15), span("truncate", u.name)], () => {
           if (values.has(u.id)) values.delete(u.id);
@@ -383,7 +395,7 @@ function quickFilter(ctx, target, c, index) {
         b.setAttribute("aria-label", u.name);
         b.setAttribute("aria-checked", String(values.has(u.id)));
         return b;
-      }) : c.options.filter((o) => o.name.toLowerCase().includes(text)).map((o) => {
+      }) : (c.options || []).filter((o) => o.name.toLowerCase().includes(text)).map((o) => {
         const b = btn(null, [span("quick-tick", icon("check", 13)), tag(o.name, o.color, c.type === "status")], () => {
           if (values.has(o.name)) values.delete(o.name);
           else values.add(o.name);
@@ -397,10 +409,10 @@ function quickFilter(ctx, target, c, index) {
       });
       list.replaceChildren(...items.length ? items : [note(isPersonChoice ? L("\u6CA1\u6709\u5339\u914D\u7684\u6210\u5458", "No matching people") : L("\u6CA1\u6709\u5339\u914D\u7684\u9009\u9879", "No matching options"))]);
       if (text) items[0]?.classList.add("current");
-      box?.reposition();
+      box?.reposition?.();
     }
     drawChoices();
-    return [div("pad", search), list];
+    return [div("pad", inputEl), list];
   }
   function draw() {
     search = null;
@@ -412,7 +424,7 @@ function quickFilter(ctx, target, c, index) {
           live();
         }, original && op2 === draft.op ? icon("check", 15) : null));
       }
-    } else if (!noValue.has(draft.op)) {
+    } else if (!noValue.has(draft.op || "")) {
       if (isChoice) append(body, choices());
       else {
         const value = ruleEditor(ctx.db, draft, draw, live)[2];
@@ -420,7 +432,7 @@ function quickFilter(ctx, target, c, index) {
         search = $("input", body);
       }
     }
-    box?.reposition();
+    box?.reposition?.();
   }
   const op = unary ? null : select(operators(c).map((k) => [k, opText(k, c)]), draft.op, (k) => {
     draft.op = k;
@@ -432,8 +444,8 @@ function quickFilter(ctx, target, c, index) {
     options.hidden = !options.hidden;
     more.setAttribute("aria-expanded", String(!options.hidden));
     body.hidden = !options.hidden;
-    $(".current", box)?.classList.remove("current");
-    box.reposition();
+    if (box) $(".current", box)?.classList.remove("current");
+    box?.reposition?.();
   }, "tiny", 16);
   more.setAttribute("aria-expanded", "false");
   const options = div(
@@ -485,13 +497,13 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
   let box;
   const firstField = () => $(".rule button.picker:not(:disabled)", list) || $("button:not(:disabled)", list);
   const draw = () => {
-    const active = document.activeElement;
-    const rule = list.contains(active) ? active.closest(".rule") : null;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const rule = active && list.contains(active) ? active.closest(".rule") : null;
     const row2 = rule ? $$(".rule", list).indexOf(rule) : -1;
-    const field2 = rule ? $$("button.picker", rule).indexOf(active) : -1;
+    const field2 = rule && active ? $$("button.picker", rule).indexOf(active) : -1;
     list.replaceChildren();
     renderGroup(root, list, 0);
-    box?.reposition();
+    box?.reposition?.();
     if (row2 >= 0 && box?.isConnected && document.activeElement === document.body) {
       const next = $$(".rule", list)[row2];
       const control = next && field2 >= 0 ? $$("button.picker", next)[field2] : null;
@@ -507,10 +519,10 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
         draw();
       }, "tiny", 15);
       const prefix = !i ? span("logic", L("\u5F53", "Where")) : i === 1 && !color ? select([["and", L("\u4E14", "And")], ["or", L("\u6216", "Or")]], logic, (next) => {
-        group.logic = next;
+        group.logic = next === "or" ? "or" : "and";
         draw();
       }, "logic-select", { label: L("\u7EC4\u5408\u6761\u4EF6", "Combine rules") }) : span("logic", color ? L("\u5F53", "Where") : logic === "or" ? L("\u6216", "Or") : L("\u4E14", "And"));
-      if (f.filters) {
+      if (isRuleGroup(f)) {
         const children = div("nested-rules");
         children.append(div("row", prefix, span("meta", L("\u6761\u4EF6\u7EC4", "Filter group")), grow(), del));
         renderGroup(f, children, depth + 1);
@@ -567,7 +579,7 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
     }
   );
   box.onkeydown = (e) => {
-    if (e.key === "Enter" && !e.isComposing && e.target.tagName === "INPUT") {
+    if (e.key === "Enter" && !e.isComposing && e.target instanceof Element && e.target.tagName === "INPUT") {
       stop(e);
       save();
     }
@@ -606,7 +618,7 @@ function sorts(ctx, target, c) {
     const prop = db.columns.find((c2) => !rules.some((s) => s.col === c2.id));
     if (prop) rules.push({ col: prop.id, desc: false });
     draw();
-    box.reposition();
+    box.reposition?.();
   }, "btn subtle"), line(), div("pad row", btn("trash", L("\u5168\u90E8\u6E05\u9664", "Clear all"), () => {
     rules.length = 0;
     save();
@@ -747,6 +759,9 @@ function layoutOptions(ctx) {
   if (!ctx.p.database && !ctx.expanded) options.push(toggle(L("\u663E\u793A\u6570\u636E\u5E93\u6807\u9898", "Show database title"), !b.hideTitle, (x) => viewChange(ctx, () => b.hideTitle = !x)));
   return options;
 }
+function hasViewState(v) {
+  return !!(v.filters && v.sorts && v.hidden && v.widths && v.wrap && v.calc);
+}
 function layoutsMenu(ctx, target, adding = false) {
   const r = pos(target), { v, b, db } = ctx;
   const choose = (kind) => {
@@ -754,14 +769,16 @@ function layoutsMenu(ctx, target, adding = false) {
       let name = layoutName(kind);
       for (let i = 2; b.views.some((v2) => v2.name === name); i++) name = layoutName(kind) + " " + i;
       viewChange(ctx, () => {
-        const next = S.configureView(db, kind, name);
+        const next = S.configureView?.(db, kind, name);
+        if (!next || !hasViewState(next)) return;
         b.views.push(next);
         pref.views[b.id] = next.id;
         preferences();
       });
     } else {
       viewChange(ctx, () => {
-        const config = S.configureView(db, kind);
+        const config = S.configureView?.(db, kind);
+        if (!config) return;
         if (!v.group && config.group) v.group = config.group;
         if (!v.date && config.date) v.date = config.date;
         if (kind === "chart") {
@@ -786,7 +803,7 @@ function copyLink(ctx) {
   copyText(pageURL(p, { block: b.id, view: v.id }));
 }
 const viewGlyphs = [...Object.keys(layouts), "star", "clock", "page", "checkSquare", "folder", "flag", "book", "archive", "heart", "sparkles", "person", "pin"];
-const viewIcon = (v) => viewGlyphs.includes(v.glyph) ? v.glyph : v.layout;
+const viewIcon = (v) => v.glyph && viewGlyphs.includes(v.glyph) ? v.glyph : v.layout;
 const viewTip = (v) => v.description ? v.name + " \xB7 " + v.description.replace(/\s+/g, " ") : v.name;
 const tabStyle = (ctx) => pref.viewLabels?.[ctx.db.id] || "both";
 const displayOptions = (ctx) => [
@@ -812,7 +829,7 @@ function viewIdentity(ctx) {
       }
     }
   });
-  const description = h("textarea", {
+  const description = makeTextarea({
     class: "input view-description",
     rows: 2,
     readOnly: locked,
@@ -889,7 +906,7 @@ function viewIdentity(ctx) {
     if (glyph !== original.glyph) update.glyph = glyph;
     if (!Object.keys(update).length) return;
     const live = currentView(ctx);
-    if (!live.root.isConnected || live.configLocked || live.v !== v || live.p !== S.doc.pages[live.p.id]) return;
+    if (!live.root.isConnected || live.configLocked || live.v !== v || live.p !== S.doc?.pages[live.p.id]) return;
     viewChange(live, () => {
       for (const [key, value] of Object.entries(update)) {
         if (value) v[key] = value;
@@ -900,7 +917,7 @@ function viewIdentity(ctx) {
   return { field: field2, save, focus: !locked && !matchMedia("(max-width:680px), (pointer:coarse)").matches ? name : null };
 }
 function viewOptions(ctx, target) {
-  const r = pos(target), { p, b, v, db } = ctx;
+  const r = pos(target), { p, b, v } = ctx;
   pop(r, [
     item("settings", L("\u7F16\u8F91\u89C6\u56FE", "Edit view"), () => settings(ctx, r)),
     submenu("eye", L("\u663E\u793A\u65B9\u5F0F", "Display as"), () => displayOptions(ctx)),
@@ -919,7 +936,7 @@ function viewOptions(ctx, target) {
     ] : null,
     item("link", L("\u590D\u5236\u89C6\u56FE\u94FE\u63A5", "Copy link to view"), () => copyLink(ctx)),
     S.team && !S.team.public ? S.team.pinViewItem(p, b, v) : null,
-    item("download", L("\u5BFC\u51FA\u89C6\u56FE\u4E3A CSV", "Export view as CSV"), () => S.exportCSV(ctx)),
+    item("download", L("\u5BFC\u51FA\u89C6\u56FE\u4E3A CSV", "Export view as CSV"), () => S.exportCSV?.(ctx)),
     !ctx.configLocked && b.views.length > 1 ? [line(), item("trash", L("\u5220\u9664\u89C6\u56FE", "Delete view"), () => confirmAction(
       L("\u5220\u9664\u89C6\u56FE\uFF1F", "Delete view?"),
       L("\u8BB0\u5F55\u4F1A\u4FDD\u7559\u5728\u5176\u4ED6\u89C6\u56FE\u4E2D\u3002", "Records will stay available in other views."),
@@ -969,12 +986,14 @@ function viewItem(symbol, text, run, value) {
 }
 function openSource(ctx) {
   const { db, p, b } = currentView(ctx);
+  if (!S.doc) return;
   const source = sourceBlock(S.doc, db);
   dismiss();
   if (source) return S.navigate(S.doc.pages[db.page], { block: source.id });
-  if (S.expanded?.id !== b.id) S.expandDB(p, b);
+  if (S.expanded?.id !== b.id) S.expandDB?.(p, b);
 }
 function sourceMenu(ctx, r) {
+  if (!S.doc) return;
   const { db, b } = ctx, p = S.doc.pages[db.page];
   const links = [];
   for (const page of Object.values(S.doc.pages)) {
@@ -989,7 +1008,7 @@ function sourceMenu(ctx, r) {
     label(L("\u6570\u636E\u6E90", "Data source")),
     item("database", name, () => openSource(ctx), icon("arrowUpRight", 14)),
     !ctx.configLocked ? viewItem("list", L("\u7F16\u8F91\u5C5E\u6027", "Edit properties"), () => properties(ctx, r, "edit")) : null,
-    S.store.private ? item("id", L("\u590D\u5236\u6570\u636E\u5E93 ID", "Copy database ID"), () => copyText(db.id)) : null,
+    S.store?.private ? item("id", L("\u590D\u5236\u6570\u636E\u5E93 ID", "Copy database ID"), () => copyText(db.id)) : null,
     links.length ? [line(), label(L("\u94FE\u63A5\u7684\u6570\u636E\u5E93", "Linked databases")), div("menu-scroll", links)] : null
   ], { width: 286, align: "right", sheet: true });
 }
@@ -1012,8 +1031,8 @@ function extraSettings(ctx, r) {
     ] : null,
     S.team?.ai?.databaseItems?.(ctx),
     line(),
-    S.canMergeCSV?.(ctx) ? item("upload", L("\u5408\u5E76 CSV", "Merge with CSV"), () => S.mergeCSV(ctx)) : null,
-    item("download", L("\u5BFC\u51FA CSV", "Export CSV"), () => S.exportCSV(ctx))
+    S.canMergeCSV?.(ctx) ? item("upload", L("\u5408\u5E76 CSV", "Merge with CSV"), () => S.mergeCSV?.(ctx)) : null,
+    item("download", L("\u5BFC\u51FA CSV", "Export CSV"), () => S.exportCSV?.(ctx))
   ], { width: 286, sheet: true, align: "right" });
 }
 const toolsFor = (ctx) => S.team?.ai?.databaseTools?.(ctx) || {};
@@ -1024,18 +1043,20 @@ function automationMenu(ctx, target, back) {
 }
 function fillMenu(ctx, target, back) {
   const r = pos(target), tools = toolsFor(ctx);
-  if (!tools.fill) return;
+  if (!tools.fill || !tools.columns) return;
+  const { fill, columns } = tools;
   const q = input("", L("\u641C\u7D22\u5C5E\u6027\u2026", "Search properties\u2026"), draw);
   const list = div("menu-scroll");
   function draw() {
-    const filtered = tools.columns.filter((c) => c.name.toLowerCase().includes(q.value.trim().toLowerCase()));
-    list.replaceChildren(...filtered.map((c) => viewItem(typeIcon(c), c.name, () => tools.fill(c), typeName(c.type))));
+    const filtered = columns.filter((c) => c.name.toLowerCase().includes(q.value.trim().toLowerCase()));
+    list.replaceChildren(...filtered.map((c) => viewItem(typeIcon(c), c.name, () => fill(c), typeName(c.type))));
     if (!filtered.length) list.append(note(L("\u6CA1\u6709\u5339\u914D\u7684\u5C5E\u6027", "No matching properties")));
   }
   draw();
   pop(r, [head(L("AI \u81EA\u52A8\u586B\u5145", "AI Autofill"), back), div("pad", q), list], { width: 286, align: "right", sheet: true, cls: "db-autofill" });
 }
 function settings(ctx, target) {
+  if (!S.doc) return;
   ctx = currentView(ctx);
   const r = pos(target), { b, v, db } = ctx, source = sourceBlock(S.doc, db);
   const page = S.doc.pages[db.page];
@@ -1145,15 +1166,16 @@ function settings(ctx, target) {
 }
 function canLock(ctx) {
   const { db, locked } = ctx;
-  if (locked || S.doc.pages[db.page]?.locked) return false;
+  if (locked || !S.doc || S.doc.pages[db.page]?.locked) return false;
   if (!S.team) return true;
   return !S.team.public && (S.team.info.dbRoles[db.id] ?? 5) >= 4 && !S.team.info.schemaLocked[db.id];
 }
 function recordTemplate(db, id) {
-  const p = S.doc.pages[id];
+  const p = S.doc?.pages[id];
   return p?.template && p.db === db.id && !trashed(S.doc, p) && (!S.team || S.team.role(p) > 0) ? p : null;
 }
 function templateSummary(db, p) {
+  if (!S.doc) return "";
   const parts = [];
   for (const c of db.columns) {
     if (c.type === "title" || readOnly.includes(c.type)) continue;
@@ -1171,14 +1193,14 @@ function templateSummary(db, p) {
 function newOptions(ctx, target) {
   ctx = currentView(ctx);
   const { db } = ctx, r = pos(target);
-  const templates = db.templates.map((id) => recordTemplate(db, id)).filter(Boolean);
+  const templates = db.templates.map((id) => recordTemplate(db, id)).filter((p) => !!p);
   const titleCounts = /* @__PURE__ */ new Map();
   for (const p of templates) titleCounts.set(title(p), (titleCounts.get(title(p)) || 0) + 1);
   const summaries = /* @__PURE__ */ new Map();
   const summaryCounts = /* @__PURE__ */ new Map();
   for (const p of templates) {
     const name = title(p);
-    if (titleCounts.get(name) < 2) continue;
+    if ((titleCounts.get(name) || 0) < 2) continue;
     const sum = templateSummary(db, p);
     summaries.set(p.id, sum);
     const key = name + "\0" + sum;
@@ -1186,7 +1208,7 @@ function newOptions(ctx, target) {
   }
   const dupOrder = /* @__PURE__ */ new Map();
   const manage = () => {
-    const live = S.context(ctx.b.id);
+    const live = S.context?.(ctx.b.id);
     if (live && live.db === db && live.p === ctx.p && live.v === ctx.v && !live.configLocked && !live.locked && !live.orderLocked && (!S.team || !S.team.public && (S.team.info.dbRoles[db.id] ?? 5) >= 4)) return live;
     toast(L("\u6A21\u677F\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Templates or permissions changed. Reopen the menu."));
   };
@@ -1209,10 +1231,14 @@ function newOptions(ctx, target) {
         live,
         null,
         true,
-        () => copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false })
+        () => {
+          if (S.doc) copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false });
+        }
       ))),
       !p.locked ? item("trash", L("\u5220\u9664\u6A21\u677F", "Delete template"), withTemplate((live) => {
-        recordChange(live, p, true, () => trashPage(S.doc, p));
+        recordChange(live, p, true, () => {
+          if (S.doc) trashPage(S.doc, p);
+        });
         if (p.trash && S.peekId === p.id) S.closePeek?.();
       }), null, "danger") : null
     ], { width: 200, align: "right" });
@@ -1240,7 +1266,7 @@ function newOptions(ctx, target) {
         choose.setAttribute("aria-label", name + " \xB7 " + disambig + (p.id === db.default ? " \xB7 " + L("\u9ED8\u8BA4", "Default") : ""));
         choose.dataset.tip = name + " \xB7 " + disambig;
       }
-      const actions = !ctx.configLocked ? ib("more", L("\u6A21\u677F\u9009\u9879", "Template options"), (e, t) => more(p, t), "tiny", 16) : null;
+      const actions = !ctx.configLocked ? ib("more", L("\u6A21\u677F\u9009\u9879", "Template options"), (_e, t) => more(p, t), "tiny", 16) : null;
       if (actions) actions.dataset.template = p.id;
       const rowEl = div("option-line", choose, actions);
       rowEl.dataset.template = p.id;
@@ -1250,8 +1276,10 @@ function newOptions(ctx, target) {
       const live = manage();
       if (!live) return;
       let p;
-      recordChange(live, null, true, () => p = row(S.doc, db, "", {}, { template: true }));
-      if (p && S.doc.pages[p.id] === p) live.open(p, { focus: true });
+      recordChange(live, null, true, () => {
+        if (S.doc) p = row(S.doc, db, "", {}, { template: true });
+      });
+      if (p && S.doc?.pages[p.id] === p) live.open(p, { focus: true });
     }) : null
   ], { width: 280, sheet: true, align: "right" });
 }
@@ -1272,7 +1300,7 @@ function mobileViews(ctx, target) {
     !ctx.configLocked ? item("plus", L("\u6DFB\u52A0\u89C6\u56FE", "Add view"), () => layoutsMenu(ctx, r, true)) : null,
     line(),
     item("more", L("\u5F53\u524D\u89C6\u56FE\u9009\u9879", "Current view options"), () => viewOptions(ctx, r)),
-    !p.database ? item(ctx.expanded ? "minimize" : "maximize", ctx.expanded ? L("\u8FD4\u56DE\u9875\u9762", "Back to page") : L("\u5C55\u5F00\u4E3A\u6574\u9875", "Expand as full page"), () => S.expandDB(p, b)) : null
+    !p.database ? item(ctx.expanded ? "minimize" : "maximize", ctx.expanded ? L("\u8FD4\u56DE\u9875\u9762", "Back to page") : L("\u5C55\u5F00\u4E3A\u6574\u9875", "Expand as full page"), () => S.expandDB?.(p, b)) : null
   ], { width: 268, sheet: true });
 }
 function toolbar(ctx, inlineTitle = null) {
@@ -1284,7 +1312,7 @@ function toolbar(ctx, inlineTitle = null) {
     const t = btn(
       style === "text" ? null : viewIcon(view),
       style === "icon" ? null : view.name,
-      (e, t2) => view.id === v.id ? viewOptions(ctx, t2) : changeView(),
+      (_e, t2) => view.id === v.id ? viewOptions(ctx, t2) : changeView(),
       "view-tab" + (view.id === v.id ? " active" : "") + (style === "icon" ? " icon-only" : ""),
       viewTip(view),
       16
@@ -1305,7 +1333,7 @@ function toolbar(ctx, inlineTitle = null) {
       t.ondragstart = (e) => {
         S.drag = { type: "view", id: b.id, view };
         e.stopPropagation();
-        e.dataTransfer.setData("text/plain", view.name);
+        e.dataTransfer?.setData("text/plain", view.name);
       };
       t.ondragend = () => S.drag = null;
       t.ondragover = (e) => {
@@ -1321,13 +1349,14 @@ function toolbar(ctx, inlineTitle = null) {
         stop(e);
         S.drag = null;
         t.classList.remove("drop-over");
-        viewChange(ctx, () => moveTo(b.views, d.view, view, e.clientX > pos(t).left + pos(t).width / 2));
+        const source = b.views.find((v2) => v2 === d.view);
+        if (source) viewChange(ctx, () => moveTo(b.views, source, view, e.clientX > pos(t).left + pos(t).width / 2));
       };
     }
     tabs.append(t);
   }
   if (!ctx.configLocked) {
-    const add = ib("plus", L("\u6DFB\u52A0\u89C6\u56FE", "Add view"), (e, t) => layoutsMenu(ctx, t, true), "add-view", 17);
+    const add = ib("plus", L("\u6DFB\u52A0\u89C6\u56FE", "Add view"), (_e, t) => layoutsMenu(ctx, t, true), "add-view", 17);
     if (inlineTitle) inlineTitle.insertBefore(add, $(".db-name-more", inlineTitle));
     else tabs.append(add);
   }
@@ -1355,7 +1384,7 @@ function toolbar(ctx, inlineTitle = null) {
       session.runDebounced(delay, (token) => {
         if (!session.isCurrent(token)) return;
         const live = S.context?.(b.id) || ctx;
-        if (live.root?.isConnected) S.redrawRows(live);
+        if (live.root?.isConnected) S.redrawRows?.(live);
       });
     }, { onkeydown: (e) => {
       if (e.key === "Escape") {
@@ -1368,20 +1397,20 @@ function toolbar(ctx, inlineTitle = null) {
   if (!ctx.configLocked) {
     append(
       actions,
-      ib("filter", L("\u7B5B\u9009", "Filter"), (e, t) => toggleFilters(ctx, t), "filter-action", 17),
-      ib("sort", L("\u6392\u5E8F", "Sort"), (e, t) => sorts(ctx, t), "sort-action" + (v.sorts.length ? " blue" : ""), 17)
+      ib("filter", L("\u7B5B\u9009", "Filter"), (_e, t) => toggleFilters(ctx, t), "filter-action", 17),
+      ib("sort", L("\u6392\u5E8F", "Sort"), (_e, t) => sorts(ctx, t), "sort-action" + (v.sorts.length ? " blue" : ""), 17)
     );
   }
   const tools = toolsFor(ctx);
-  if (tools.automation) actions.append(ib("bolt", L("\u81EA\u52A8\u5316", "Automations"), (e, t) => automationMenu(ctx, t), "automation-action", 17));
-  if (tools.fill) actions.append(ib("autofill", L("AI \u81EA\u52A8\u586B\u5145", "AI Autofill"), (e, t) => fillMenu(ctx, t), "autofill-action", 17));
+  if (tools.automation) actions.append(ib("bolt", L("\u81EA\u52A8\u5316", "Automations"), (_e, t) => automationMenu(ctx, t), "automation-action", 17));
+  if (tools.fill) actions.append(ib("autofill", L("AI \u81EA\u52A8\u586B\u5145", "AI Autofill"), (_e, t) => fillMenu(ctx, t), "autofill-action", 17));
   if (S.query[b.id] == null) actions.append(search);
-  if (!p.database) actions.append(ib(ctx.expanded ? "minimize" : "maximize", ctx.expanded ? L("\u8FD4\u56DE\u9875\u9762", "Back to page") : L("\u5C55\u5F00\u4E3A\u6574\u9875", "Expand as full page"), () => S.expandDB(p, b), "expand-action", 17));
-  actions.append(ib(ctx.configLocked ? "lock" : "settings", L("\u89C6\u56FE\u8BBE\u7F6E", "View settings"), (e, t) => settings(ctx, t), "view-settings", 18));
+  if (!p.database) actions.append(ib(ctx.expanded ? "minimize" : "maximize", ctx.expanded ? L("\u8FD4\u56DE\u9875\u9762", "Back to page") : L("\u5C55\u5F00\u4E3A\u6574\u9875", "Expand as full page"), () => S.expandDB?.(p, b), "expand-action", 17));
+  actions.append(ib(ctx.configLocked ? "lock" : "settings", L("\u89C6\u56FE\u8BBE\u7F6E", "View settings"), (_e, t) => settings(ctx, t), "view-settings", 18));
   if (!ctx.locked && !ctx.orderLocked && v.layout !== "form") {
-    actions.append(div("new-split", btn("plus", L("\u65B0\u5EFA", "New"), () => ctx.add(), "new-record"), ib("down", L("\u66F4\u591A\u65B0\u5EFA\u9009\u9879", "More add options"), (e, t) => newOptions(ctx, t), "new-arrow", 15)));
+    actions.append(div("new-split", btn("plus", L("\u65B0\u5EFA", "New"), () => ctx.add(), "new-record"), ib("down", L("\u66F4\u591A\u65B0\u5EFA\u9009\u9879", "More add options"), (_e, t) => newOptions(ctx, t), "new-arrow", 15)));
   }
-  const picker = btn(viewIcon(v), v.name, (e, t) => mobileViews(ctx, t), "mobile-view");
+  const picker = btn(viewIcon(v), v.name, (_e, t) => mobileViews(ctx, t), "mobile-view");
   picker.append(icon("down", 15));
   picker.setAttribute("aria-haspopup", "dialog");
   picker.setAttribute("aria-label", L("\u5207\u6362\u89C6\u56FE\uFF0C\u5F53\u524D\u4E3A", "Switch view, current view ") + v.name);

@@ -16,7 +16,7 @@ const TEMPLATES = [
     descEn: "Focus, tasks and evening reflections in one clean daily sheet.",
     hasDb: false,
     preview: ["\u{1F4A1} \u4ECA\u65E5\u6700\u91CD\u8981\u7684\u4E00\u4EF6\u4E8B\uFF08MIT\uFF09", "\u2610 \u5B8C\u6210\u6838\u5FC3\u4EFB\u52A1 1 / 2 / 3", "\u2022 \u5DE5\u4F5C\u8FDB\u5C55\u4E0E\u7075\u611F\u968F\u8BB0", "\u2022 \u4ECA\u65E5\u6536\u83B7\u4E0E\u660E\u65E5\u6539\u8FDB"],
-    build(doc, p, now = /* @__PURE__ */ new Date()) {
+    build(_doc, p, now = /* @__PURE__ */ new Date()) {
       p.title = p.title || dayKey(now) + " " + L("\u6BCF\u65E5\u8BA1\u5212", "Daily Plan");
       p.icon = p.icon || "\u{1F4D4}";
       p.blocks = [
@@ -44,7 +44,7 @@ const TEMPLATES = [
     descEn: "Structured agenda, decisions and owner-assigned action items.",
     hasDb: false,
     preview: ["\u{1F4CB} \u65F6\u95F4 / \u53C2\u4F1A\u4EBA / \u4F1A\u8BAE\u76EE\u6807", "\u2022 \u8BAE\u9898\u6E05\u5355\u4E0E\u80CC\u666F\u6750\u6599", "> \u5173\u952E\u5171\u8BC6\u4E0E\u6700\u7EC8\u51B3\u7B56", "\u2610 \u884C\u52A8\u9879 \xB7 \u8D1F\u8D23\u4EBA \xB7 \u622A\u6B62\u65F6\u95F4"],
-    build(doc, p, now = /* @__PURE__ */ new Date()) {
+    build(_doc, p, now = /* @__PURE__ */ new Date()) {
       const today = dayKey(now);
       p.title = p.title || L("\u4F1A\u8BAE\u7EAA\u8981", "Meeting Notes") + " \xB7 " + today;
       p.icon = p.icon || "\u{1F4DD}";
@@ -163,7 +163,7 @@ const TEMPLATES = [
     descEn: "Summarize wins, metrics, risks and next week's priorities.",
     hasDb: false,
     preview: ["\u{1F3C6} \u672C\u5468\u5173\u952E\u6210\u679C\uFF08\u9644\u7ED3\u679C\u4E0E\u6570\u636E\uFF09", "\u{1F504} \u8FDB\u884C\u4E2D\u7684\u91CD\u70B9\u5DE5\u4F5C", "\u26A0\uFE0F \u98CE\u9669\u4E0E\u9700\u8981\u534F\u52A9\u7684\u4E8B\u9879", "\u2610 \u4E0B\u5468 Top 3 \u76EE\u6807"],
-    build(doc, p, now = /* @__PURE__ */ new Date()) {
+    build(_doc, p, now = /* @__PURE__ */ new Date()) {
       p.title = p.title || L("\u5468\u62A5", "Weekly Update") + " \xB7 " + dayKey(now);
       p.icon = p.icon || "\u{1F4CA}";
       p.blocks = [
@@ -190,11 +190,11 @@ const TEMPLATES = [
     descEn: "Capture metadata, quotes, distilled insights and practical takeaways.",
     hasDb: false,
     preview: ["\u{1F4CA} \u4F5C\u8005 / \u6765\u6E90 / \u8BC4\u5206\u7B80\u8868", "> \u6700\u6253\u52A8\u4EBA\u7684\u4E00\u6BB5\u539F\u6587\u6458\u5F55", "\u2022 \u6838\u5FC3\u89C2\u70B9\u4E0E\u903B\u8F91\u6846\u67B6", "\u2610 \u8BFB\u5B8C\u540E\u7684\u5B9E\u8DF5\u884C\u52A8"],
-    build(doc, p, now = /* @__PURE__ */ new Date()) {
+    build(_doc, p, now = /* @__PURE__ */ new Date()) {
       p.title = p.title || L("\u6DF1\u5EA6\u9605\u8BFB\u7B14\u8BB0", "Reading Notes");
       p.icon = p.icon || "\u{1F4D6}";
       p.blocks = [
-        block("table", "", { header: true, cells: [[L("\u4E66\u540D / \u6587\u7AE0", "Title"), L("\u4F5C\u8005 / \u6765\u6E90", "Author / Source"), L("\u9605\u8BFB\u65E5\u671F", "Date")], [L("\u586B\u5199\u540D\u79F0", "Enter title"), L("\u586B\u5199\u4F5C\u8005", "Enter author"), dayKey(now)]] }),
+        block("table", "", { header: true, widths: [230, 230, 230], cells: [[L("\u4E66\u540D / \u6587\u7AE0", "Title"), L("\u4F5C\u8005 / \u6765\u6E90", "Author / Source"), L("\u9605\u8BFB\u65E5\u671F", "Date")], [L("\u586B\u5199\u540D\u79F0", "Enter title"), L("\u586B\u5199\u4F5C\u8005", "Enter author"), dayKey(now)]] }),
         block("h2", L("\u6838\u5FC3\u91D1\u53E5", "Key Quote")),
         block("quote", L("\u6458\u5F55\u6700\u542F\u53D1\u4F60\u7684\u4E00\u53E5\u8BDD\u6216\u6838\u5FC3\u8BBA\u70B9\u3002", "Capture the most resonant quote or thesis.")),
         block("h2", L("\u7ED3\u6784\u5316\u6458\u8981", "Structured Summary")),
@@ -290,7 +290,8 @@ function templateGallery(targetPage = null) {
   function useTemplate(inPlace) {
     const tpl = TEMPLATES.find((t) => t.id === activeId);
     if (!tpl || !dialog.closest("#dialog") || dialog.closest("[inert],.leaving")) return;
-    if (!current()) return toast(L("\u5DE5\u4F5C\u533A\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Workspace or access changed. Reopen Templates."));
+    const liveDoc = S.doc;
+    if (!liveDoc || !current()) return toast(L("\u5DE5\u4F5C\u533A\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Workspace or access changed. Reopen Templates."));
     if (inPlace && targetId) {
       const live = liveTarget();
       if (!live || trashed(S.doc, live)) {
@@ -302,7 +303,7 @@ function templateGallery(targetPage = null) {
       closeModal();
       let applied = false;
       change(L("\u5E94\u7528\u6A21\u677F \xB7 ", "Apply template \xB7 ") + L(tpl.name, tpl.nameEn), () => {
-        applyTemplate(S.doc, live, tpl.id);
+        applyTemplate(liveDoc, live, tpl.id);
         applied = true;
       }, true, live);
       if (applied) toast(L("\u5DF2\u5E94\u7528\u6A21\u677F\u300C" + tpl.name + "\u300D", 'Applied template "' + tpl.nameEn + '"'));
@@ -314,7 +315,7 @@ function templateGallery(targetPage = null) {
       closeModal();
       let created;
       change(L("\u4ECE\u6A21\u677F\u65B0\u5EFA \xB7 ", "New from template \xB7 ") + L(tpl.name, tpl.nameEn), () => {
-        created = applyTemplate(S.doc, null, tpl.id);
+        if (S.doc) created = applyTemplate(S.doc, null, tpl.id);
       }, false, null);
       if (created) {
         S.navigate(created);

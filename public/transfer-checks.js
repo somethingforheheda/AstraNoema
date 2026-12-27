@@ -2,21 +2,46 @@
 import {filePath} from './archive.js'
 import {L} from './ui.js'
 import {validateDoc, clone, has, safeURL, pages, block, escapeText} from './model.js'
-import {TransferError, stopAborted, isRecord, isBlob, isSimpleName, isValidMime, sha256Hex, SHA256_HEX} from './backup.js'
+import {TransferError, stopAborted, isRecord, isBlob, isSafeIdentifier, isSimpleName, isValidMime, hasForbiddenProtoKey, stripForbiddenProtoKeys, sha256Hex, SHA256_HEX, FORBIDDEN_KEYS} from './backup.js'
 const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
-const DEFAULT_TEXT_MAX = 32 * 1024 * 1024, MAX_MANIFEST = 4 * 1024 * 1024;
-const SAFE_ID = /^[A-Za-z0-9_-]{1,120}$/, ASSET_KEY = /^[a-z0-9]{10,80}$/i;
-const FORBIDDEN_IDS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
+const DEFAULT_TEXT_MAX = 32 * 1024 * 1024;
+const MAX_MANIFEST = 4 * 1024 * 1024;
+const ASSET_KEY = /^[a-z0-9]{10,80}$/i;
 const MEDIA_TYPES = /* @__PURE__ */ new Set(["image", "video", "audio", "file"]);
 const MANIFEST_NAMES = /* @__PURE__ */ new Set(["boundless-layout.json", "inkstone-layout.json"]);
 const MANIFEST_FORMATS = /* @__PURE__ */ new Set(["boundless-layout-v1", "inkstone-layout-v1"]);
-const isSafeId = (v) => typeof v === "string" && SAFE_ID.test(v) && !FORBIDDEN_IDS.has(v);
 const isAssetKey = (v) => typeof v === "string" && ASSET_KEY.test(v);
 const isAbort = (e) => !!e && typeof e === "object" && (e.name === "AbortError" || e instanceof TransferError && e.abort);
 const isResponseLike = (v) => isRecord(v) && typeof v.ok === "boolean" && typeof v.status === "number" && Number.isFinite(v.status) && (typeof v.text === "function" || typeof v.blob === "function");
 const cleanSnippet = (s, max = 180) => {
   const c = s.replace(/<[^>]*>/g, " ").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   return c.length > max ? c.slice(0, max) + "\u2026" : c;
+};
+const copySafeFields = (src) => {
+  const out = {};
+  for (const k of Object.keys(src)) {
+    if (!FORBIDDEN_KEYS.has(k)) out[k] = src[k];
+  }
+  return out;
+};
+const classifyHttpStatus = (s, msg) => {
+  if (s === 401)
+    return { kind: "auth", status: 401, abort: false, retryable: false, message: msg || L("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55", "Session expired.") };
+  if (s === 403)
+    return { kind: "permission", status: 403, abort: false, retryable: false, message: msg || L("\u6CA1\u6709\u6267\u884C\u6B64\u64CD\u4F5C\u7684\u6743\u9650", "Permission denied.") };
+  if (s === 409)
+    return { kind: "conflict", status: 409, abort: false, retryable: false, message: msg || L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first.") };
+  if (s === 413)
+    return { kind: "limit", status: 413, abort: false, retryable: false, message: msg || L("\u6587\u4EF6\u6216\u5DE5\u4F5C\u533A\u8D85\u8FC7\u5927\u5C0F\u9650\u5236", "Exceeds size limit.") };
+  if (s === 507)
+    return { kind: "storage", status: 507, abort: false, retryable: false, message: msg || L("\u670D\u52A1\u5668\u78C1\u76D8\u5269\u4F59\u7A7A\u95F4\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u5B8C\u6210\u4E0A\u4F20\u3002", "Server storage is full.") };
+  return {
+    kind: "http",
+    status: s,
+    abort: false,
+    retryable: s === 408 || s === 429 || s >= 500,
+    message: msg || (s >= 500 ? L("\u670D\u52A1\u5668\u5904\u7406\u5931\u8D25 (" + s + ")", "Server error (" + s + ")") : L("\u8BF7\u6C42\u5931\u8D25 (" + s + ")", "Request failed (" + s + ")"))
+  };
 };
 function classifyTransferError(err) {
   if (isAbort(err))
@@ -31,7 +56,7 @@ function classifyTransferError(err) {
     };
   const name = err && typeof err === "object" ? String(err.name || "") : "";
   const msg = (err instanceof Error ? err.message : typeof err === "string" ? err : isRecord(err) && typeof err.message === "string" ? err.message : "").trim();
-  if (name === "QuotaExceededError")
+  if (name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED")
     return {
       kind: "storage",
       abort: false,
@@ -45,7 +70,7 @@ function classifyTransferError(err) {
       retryable: false,
       message: L("\u6587\u4EF6\u5185\u5BB9\u6216 JSON \u683C\u5F0F\u5DF2\u635F\u574F\uFF0C\u65E0\u6CD5\u5BFC\u5165\u3002", "The file content or JSON format is corrupted.")
     };
-  if (/网络中断|Failed to fetch|NetworkError|Load failed|fetch failed|ECONNREFUSED|ERR_NETWORK|ENOTFOUND|ETIMEDOUT/i.test(
+  if (name === "TimeoutError" || /网络中断|Failed to fetch|NetworkError|Load failed|fetch failed|ECONNREFUSED|ECONNRESET|ERR_NETWORK|ERR_CONNECTION|ENOTFOUND|ETIMEDOUT|socket hang up|timed out/i.test(
     msg
   ))
     return {
@@ -78,7 +103,7 @@ function classifyTransferError(err) {
       retryable: false,
       message: msg || L("\u670D\u52A1\u5668\u78C1\u76D8\u5269\u4F59\u7A7A\u95F4\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u5B8C\u6210\u4E0A\u4F20\u3002", "Server storage is full.")
     };
-  if (/超过大小限制|超过当前工作区容量|文件上限|\(413\)/.test(msg))
+  if (/超过大小限制|超过当前工作区容量|文件上限|部署者设置的文件上限|文件数量过多|超过 4 GiB|\(413\)/.test(msg))
     return {
       kind: "limit",
       status: 413,
@@ -97,14 +122,18 @@ function classifyTransferError(err) {
   const m = msg.match(/\((\d{3})\)/);
   if (m) {
     const s = Number(m[1]);
-    if (s >= 400 && s <= 599)
-      return { kind: "http", status: s, abort: false, retryable: s === 429 || s >= 500, message: msg };
+    if (s >= 400 && s <= 599) return classifyHttpStatus(s, msg);
+  }
+  if (isRecord(err) && typeof err.status === "number" && Number.isInteger(err.status) && err.status >= 400 && err.status <= 599) {
+    return classifyHttpStatus(err.status, msg);
   }
   if (/找不到附件/.test(msg))
     return { kind: "http", status: 404, abort: false, retryable: false, message: msg };
+  if (/请允许浏览器存储网站数据|无法保存/.test(msg))
+    return { kind: "storage", abort: false, retryable: false, message: msg };
   if (/响应无效|缺少.*ID|返回数据无效|上传进度无效|附件未保存|非 JSON/.test(msg))
     return { kind: "invalid-response", abort: false, retryable: false, message: msg };
-  if (/ZIP|校验|解压|无效路径|UTF-8|备份|工作区文件格式不正确|引号未闭合|文件为空|表格为空|附件列表|二进制控制字符|编码无效|找不到 Markdown/.test(
+  if (/ZIP|校验|解压|无效路径|重复文件路径|重复或无效的文件名|文件夹文件列表无效|文件夹包含无效文件项|导入源|UTF-8|备份|工作区文件格式不正确|引号未闭合|文件为空|表格为空|附件列表|二进制控制字符|编码无效|找不到 Markdown|读取不完整|格式无效|附件编号无效|原型键|无效的文件对象/.test(
     msg
   ))
     return { kind: "corrupt-source", abort: false, retryable: false, message: msg };
@@ -127,7 +156,12 @@ async function parseTransferResponse(res, opts = {}) {
       } catch {
       }
     }
-    const ct = res.headers?.get?.("content-type") || "", trimmed = raw.trim();
+    let ct = "";
+    try {
+      ct = res.headers?.get?.("content-type") || "";
+    } catch {
+    }
+    const trimmed = raw.trim();
     if (trimmed && (/json/i.test(ct) || trimmed.startsWith("{"))) {
       try {
         const p = JSON.parse(trimmed);
@@ -142,6 +176,7 @@ async function parseTransferResponse(res, opts = {}) {
       401: ["auth", L("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55", "Session expired.")],
       403: ["permission", L("\u6CA1\u6709\u6267\u884C\u6B64\u64CD\u4F5C\u7684\u6743\u9650", "Permission denied.")],
       404: ["http", L("\u8BF7\u6C42\u7684\u8D44\u6E90\u6216\u9644\u4EF6\u4E0D\u5B58\u5728 (404)", "Resource not found (404).")],
+      408: ["http", L("\u8BF7\u6C42\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5 (408)", "Request timeout (408)."), true],
       409: ["conflict", L("\u5DE5\u4F5C\u533A\u7248\u672C\u5DF2\u51B2\u7A81\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5", "Workspace conflict.")],
       413: ["limit", L("\u6587\u4EF6\u6216\u5DE5\u4F5C\u533A\u8D85\u8FC7\u5927\u5C0F\u9650\u5236", "Exceeds size limit.")],
       429: ["http", L("\u8BF7\u6C42\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5 (429)", "Too many requests (429)."), true],
@@ -171,6 +206,9 @@ async function parseTransferResponse(res, opts = {}) {
       cause
     });
   }
+  if (typeof opts.maxBytes === "number" && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0 && new Blob([body]).size > opts.maxBytes) {
+    throw new TransferError("limit", L("\u670D\u52A1\u5668\u54CD\u5E94\u8D85\u8FC7\u5927\u5C0F\u9650\u5236", "Response exceeds size limit"), { status });
+  }
   let parsed;
   try {
     parsed = JSON.parse(body);
@@ -181,13 +219,15 @@ async function parseTransferResponse(res, opts = {}) {
       { status, cause }
     );
   }
-  if (!isRecord(parsed))
+  if (!isRecord(parsed) || hasForbiddenProtoKey(parsed))
     throw new TransferError(
       "invalid-response",
-      L("\u670D\u52A1\u5668\u54CD\u5E94\u7ED3\u6784\u65E0\u6548", "Response payload must be an object"),
+      L("\u670D\u52A1\u5668\u54CD\u5E94\u7ED3\u6784\u65E0\u6548", "Response payload must be a safe object"),
       { status }
     );
-  if (opts.requireId && !(opts.idFields || ["asset", "id"]).some((k) => isAssetKey(parsed[k]) || isSafeId(parsed[k]))) {
+  if (opts.requireId && !(opts.idFields || ["asset", "id"]).some(
+    (k) => Object.hasOwn(parsed, k) && (isAssetKey(parsed[k]) || isSafeIdentifier(parsed[k]))
+  )) {
     throw new TransferError(
       "invalid-response",
       L("\u670D\u52A1\u5668\u54CD\u5E94\u7F3A\u5C11\u6709\u6548\u7684\u8D44\u6E90 ID", "Response is missing a valid resource ID"),
@@ -198,12 +238,12 @@ async function parseTransferResponse(res, opts = {}) {
 }
 async function extractUploadedAssetId(raw) {
   const payload = isResponseLike(raw) ? await parseTransferResponse(raw, { expectJson: true, requireId: true, idFields: ["asset", "id"] }) : raw;
-  if (!isRecord(payload))
+  if (!isRecord(payload) || hasForbiddenProtoKey(payload))
     throw new TransferError(
       "invalid-response",
       L("\u4E0A\u4F20\u54CD\u5E94\u65E0\u6548\uFF0C\u7F3A\u5C11\u5408\u6CD5\u7684\u9644\u4EF6 ID", "Invalid upload response: missing valid attachment ID")
     );
-  const id = payload.asset ?? payload.id;
+  const id = Object.hasOwn(payload, "asset") ? payload.asset : Object.hasOwn(payload, "id") ? payload.id : void 0;
   if (!isAssetKey(id)) {
     const msg = typeof payload.message === "string" && payload.message.trim() ? "\uFF1A" + cleanSnippet(payload.message, 80) : "";
     throw new TransferError(
@@ -230,7 +270,7 @@ function createValidatedUploadStore(store) {
       }
       stopAborted(signal);
       const asset = await extractUploadedAssetId(raw);
-      return { ...isRecord(raw) ? raw : {}, asset };
+      return { ...isRecord(raw) ? copySafeFields(raw) : {}, asset };
     }
   };
 }
@@ -254,7 +294,18 @@ async function readExportAsset(store, id, signal) {
     await parseTransferResponse(raw, { expectJson: false });
     if (typeof raw.blob !== "function")
       throw new TransferError("invalid-response", L("\u8BFB\u53D6\u9644\u4EF6\u8FD4\u56DE\u6570\u636E\u65E0\u6548", "Invalid attachment response"));
-    blob = await raw.blob();
+    try {
+      blob = await raw.blob();
+    } catch (cause) {
+      stopAborted(signal);
+      if (isAbort(cause)) throw cause;
+      const c = classifyTransferError(cause);
+      throw new TransferError(c.kind === "unknown" ? "network" : c.kind, c.message, {
+        status: c.status,
+        retryable: c.kind === "unknown" ? true : c.retryable,
+        cause
+      });
+    }
     stopAborted(signal);
   }
   if (!isBlob(blob) || blob.size <= 0)
@@ -265,6 +316,14 @@ async function readExportAsset(store, id, signal) {
   return blob;
 }
 function validateImportFile(file, kind, opts = {}) {
+  const exts = {
+    ink: [/\.ink$/i, ".ink"],
+    zip: [/\.zip$/i, ".zip"],
+    csv: [/\.(csv|tsv)$/i, ".csv / .tsv"],
+    md: [/\.(md|markdown|txt)$/i, ".md / .markdown / .txt"]
+  };
+  if (typeof kind !== "string" || !Object.hasOwn(exts, kind))
+    throw new TransferError("corrupt-source", L("\u4E0D\u652F\u6301\u7684\u5BFC\u5165\u6587\u4EF6\u7C7B\u578B", "Unsupported import kind"));
   if (!isBlob(file)) throw new TransferError("corrupt-source", L("\u65E0\u6548\u7684\u5BFC\u5165\u6587\u4EF6\u5BF9\u8C61", "Invalid import file"));
   const named = file;
   if (named.name !== void 0) {
@@ -276,12 +335,6 @@ function validateImportFile(file, kind, opts = {}) {
           "corrupt-source",
           L("\u5BFC\u5165\u6587\u4EF6\u540D\u5305\u542B\u975E\u6CD5\u8DEF\u5F84\u6216\u63A7\u5236\u5B57\u7B26", "Filename contains invalid path or control characters")
         );
-      const exts = {
-        ink: [/\.ink$/i, ".ink"],
-        zip: [/\.zip$/i, ".zip"],
-        csv: [/\.(csv|tsv)$/i, ".csv / .tsv"],
-        md: [/\.(md|markdown|txt)$/i, ".md / .markdown / .txt"]
-      };
       if (!exts[kind][0].test(named.name.trim()))
         throw new TransferError(
           "corrupt-source",
@@ -339,18 +392,22 @@ async function readUtf8Text(file, label = "", maxBytes) {
   return text;
 }
 function validateBackupPlan(raw) {
-  if (!isRecord(raw) || !isRecord(raw.doc) || !Array.isArray(raw.files) || typeof raw.mediaBytes !== "number" || !Number.isSafeInteger(raw.mediaBytes) || raw.mediaBytes < 0) {
+  if (!isRecord(raw) || !isRecord(raw.doc) || hasForbiddenProtoKey(raw.doc) || !Array.isArray(raw.files) || typeof raw.mediaBytes !== "number" || !Number.isSafeInteger(raw.mediaBytes) || raw.mediaBytes < 0) {
     throw new TransferError("corrupt-source", L("\u5907\u4EFD\u89E3\u6790\u7ED3\u679C\u65E0\u6548", "Invalid backup plan"));
   }
   const files = [], seen = /* @__PURE__ */ new Set();
+  let totalBytes = 0;
   for (const e of raw.files) {
-    if (!isRecord(e) || typeof e.key !== "string" || !e.key || seen.has(e.key) || !isBlob(e.file) || e.file.size < 1)
+    if (!isRecord(e) || !isSafeIdentifier(e.key) || seen.has(e.key) || !isBlob(e.file) || e.file.size < 1)
       throw new TransferError("corrupt-source", L("\u5907\u4EFD\u9644\u4EF6\u6761\u76EE\u65E0\u6548", "Invalid backup entry"));
     seen.add(e.key);
+    totalBytes += e.file.size;
     files.push({ key: e.key, file: e.file });
   }
-  validateDoc(raw.doc);
-  return { doc: raw.doc, files, mediaBytes: raw.mediaBytes };
+  if (totalBytes !== raw.mediaBytes)
+    throw new TransferError("corrupt-source", L("\u5907\u4EFD\u9644\u4EF6\u5B57\u8282\u7EDF\u8BA1\u4E0D\u4E00\u81F4", "Backup media byte total mismatch"));
+  const doc = validateDoc(raw.doc);
+  return { doc, files, mediaBytes: raw.mediaBytes };
 }
 async function preflightArchiveSources(rawSources, signal) {
   stopAborted(signal);
@@ -392,11 +449,14 @@ async function preflightArchiveSources(rawSources, signal) {
     } else {
       const blob = await manifest.read(signal || void 0);
       stopAborted(signal);
-      let parsed = null, bad = false;
-      try {
-        parsed = JSON.parse(await readUtf8Text(blob, manifest.path, MAX_MANIFEST));
-      } catch {
-        bad = true;
+      let parsed = null, bad = !isBlob(blob);
+      if (!bad) {
+        try {
+          parsed = JSON.parse(await readUtf8Text(blob, manifest.path, MAX_MANIFEST));
+        } catch (cause) {
+          if (isAbort(cause)) throw cause;
+          bad = true;
+        }
       }
       if (bad || !isRecord(parsed) || typeof parsed.format !== "string" || !MANIFEST_FORMATS.has(parsed.format)) {
         dropManifest(
@@ -406,28 +466,36 @@ async function preflightArchiveSources(rawSources, signal) {
           )
         );
       } else {
-        const cleanPages = {};
+        let cleanList = function(obj, key, keep) {
+          const value = obj[key];
+          if (value === void 0) return [];
+          if (!Array.isArray(value)) {
+            delete obj[key];
+            droppedPages++;
+            return [];
+          }
+          const items = value.filter(keep);
+          if (items.length !== value.length) droppedPages++;
+          obj[key] = items;
+          return items;
+        };
+        const cleanPages = /* @__PURE__ */ Object.create(null);
         let droppedPages = 0;
         if (parsed.pages != null) {
           if (!isRecord(parsed.pages)) droppedPages++;
           else
             for (const [id, rs] of Object.entries(parsed.pages)) {
-              if (!isRecord(rs)) {
+              if (FORBIDDEN_KEYS.has(id) || !isRecord(rs)) {
                 droppedPages++;
                 continue;
               }
-              const st = { ...rs };
-              for (const k of ["columns", "views"])
-                if (st[k] !== void 0) {
-                  if (Array.isArray(st[k])) {
-                    const ok = st[k].filter(isRecord);
-                    if (ok.length !== st[k].length) droppedPages++;
-                    st[k] = ok;
-                  } else {
-                    delete st[k];
-                    droppedPages++;
-                  }
-                }
+              const st = stripForbiddenProtoKeys(copySafeFields(clone(rs)));
+              cleanList(st, "columns", isRecord);
+              for (const view of cleanList(st, "views", isRecord)) {
+                cleanList(view, "displayProperties", (item) => typeof item === "string");
+                cleanList(view, "sorts", isRecord);
+                if (isRecord(view.advancedFilter)) cleanList(view.advancedFilter, "filters", isRecord);
+              }
               for (const [k, ok] of [
                 ["schema", isRecord(st.schema)],
                 ["callouts", Array.isArray(st.callouts)],
@@ -448,7 +516,7 @@ async function preflightArchiveSources(rawSources, signal) {
               droppedPages + " malformed manifest entries skipped."
             )
           );
-        const cleanAssets = {}, mdir = dirOf(manifest.path);
+        const cleanAssets = /* @__PURE__ */ Object.create(null), seenAssetKeys = /* @__PURE__ */ new Set(), mdir = dirOf(manifest.path);
         const hashes = isRecord(parsed.assetHashes) ? parsed.assetHashes : isRecord(parsed.hashes) ? parsed.hashes : null;
         const normHashes = /* @__PURE__ */ new Map();
         const digest = (v) => typeof v === "string" ? v.toLowerCase() : v;
@@ -459,8 +527,9 @@ async function preflightArchiveSources(rawSources, signal) {
             normHashes.set(key, normHashes.has(key) && normHashes.get(key) !== value ? false : value);
           }
         const rejectBadHash = (resolved) => {
-          hashMismatchAssets.push(resolved);
+          if (!excluded.has(resolved)) hashMismatchAssets.push(resolved);
           excluded.add(resolved);
+          cleanAssetPaths.delete(resolved);
         };
         if (parsed.assets != null) {
           if (!isRecord(parsed.assets))
@@ -475,19 +544,26 @@ async function preflightArchiveSources(rawSources, signal) {
                 warnings.push(L("\u5E03\u5C40\u6E05\u5355\u5305\u542B\u975E\u6CD5\u9644\u4EF6\u8DEF\u5F84\u952E\uFF1A", "Ignored invalid asset key: ") + k);
                 continue;
               }
+              let resolved;
+              try {
+                resolved = filePath(mdir ? mdir + "/" + nk : nk);
+              } catch {
+                warnings.push(L("\u5E03\u5C40\u6E05\u5355\u5305\u542B\u8D8A\u754C\u9644\u4EF6\u8DEF\u5F84\uFF1A", "Ignored invalid path: ") + k);
+                continue;
+              }
+              if (seenAssetKeys.has(nk)) {
+                delete cleanAssets[nk];
+                rejectBadHash(resolved);
+                warnings.push(L("\u5E03\u5C40\u6E05\u5355\u5305\u542B\u91CD\u590D\u9644\u4EF6\u952E\uFF0C\u5DF2\u8DF3\u8FC7\uFF1A", "Duplicate asset key in manifest skipped: ") + nk);
+                continue;
+              }
+              seenAssetKeys.add(nk);
               const rName = isRecord(rv) ? rv.name : rv;
               const claims = [normHashes.get(nk), ...isRecord(rv) ? [rv.sha256, rv.hash] : []].filter((v) => v != null).map(digest);
               const dHash = claims.every((value) => value === claims[0]) ? claims[0] : false;
               const dSize = isRecord(rv) ? rv.size : void 0;
               if (!isSimpleName(rName)) {
                 warnings.push(L("\u5E03\u5C40\u6E05\u5355\u5305\u542B\u975E\u6CD5\u9644\u4EF6\u6587\u4EF6\u540D\uFF1A", "Ignored invalid filename: ") + k);
-                continue;
-              }
-              let resolved;
-              try {
-                resolved = filePath(mdir ? mdir + "/" + nk : nk);
-              } catch {
-                warnings.push(L("\u5E03\u5C40\u6E05\u5355\u5305\u542B\u8D8A\u754C\u9644\u4EF6\u8DEF\u5F84\uFF1A", "Ignored invalid path: ") + k);
                 continue;
               }
               const target = byPath.get(resolved);
@@ -509,9 +585,15 @@ async function preflightArchiveSources(rawSources, signal) {
                   rejectBadHash(resolved);
                   continue;
                 }
-                const ab = await (await target.read(signal || void 0)).arrayBuffer();
+                const targetBlob = await target.read(signal || void 0);
                 stopAborted(signal);
-                if (await sha256Hex(ab, L) !== dHash.toLowerCase()) {
+                if (!isBlob(targetBlob) || targetBlob.size !== target.size) {
+                  rejectBadHash(resolved);
+                  continue;
+                }
+                const ab = await targetBlob.arrayBuffer();
+                stopAborted(signal);
+                if (ab.byteLength !== target.size || await sha256Hex(ab, L) !== dHash.toLowerCase()) {
                   rejectBadHash(resolved);
                   continue;
                 }
@@ -596,20 +678,29 @@ function isValidMedia(v, avail, pending) {
   if (!isRecord(v)) return false;
   if (pending?.has(v)) return true;
   if (typeof v.asset === "string" && v.asset.length > 0)
-    return avail ? avail.has(v.asset) && (isAssetKey(v.asset) || isSafeId(v.asset)) : isAssetKey(v.asset);
+    return avail ? avail.has(v.asset) && (isAssetKey(v.asset) || isSafeIdentifier(v.asset)) : isAssetKey(v.asset);
   return typeof v.url === "string" && v.url.trim().length > 0 && Boolean(safeURL(v.url));
 }
 function cleanMediaRef(r) {
-  if (r.url) {
-    const u = safeURL(r.url);
+  if (r.url !== void 0) {
+    const u = typeof r.url === "string" ? safeURL(r.url) : "";
     if (u) r.url = u;
     else delete r.url;
+  }
+  if (r.poster !== void 0) {
+    const p = typeof r.poster === "string" ? safeURL(r.poster) : "";
+    if (p) r.poster = p;
+    else delete r.poster;
   }
   if (r.name !== void 0 && typeof r.name !== "string") delete r.name;
   if (r.mime !== void 0 && (typeof r.mime !== "string" || r.mime.trim() !== "" && !isValidMime(r.mime)))
     r.mime = "application/octet-stream";
   if (r.size !== void 0 && (typeof r.size !== "number" || !Number.isFinite(r.size) || r.size < 0))
     delete r.size;
+  for (const dim of ["width", "height", "ratio"]) {
+    const v = r[dim];
+    if (v !== void 0 && (typeof v !== "number" || !Number.isFinite(v) || v <= 0)) delete r[dim];
+  }
 }
 function cleanViewRules(rules, db, doc) {
   if (!Array.isArray(rules)) return { rules: [], changed: Boolean(rules) };
@@ -620,38 +711,75 @@ function cleanViewRules(rules, db, doc) {
       changed = true;
       continue;
     }
-    if (Array.isArray(item.filters)) {
-      const sub = cleanViewRules(item.filters, db, doc);
+    const cleanItem = copySafeFields(item);
+    if (Array.isArray(cleanItem.filters)) {
+      const sub = cleanViewRules(cleanItem.filters, db, doc);
       if (sub.changed) changed = true;
-      if (sub.rules.length) out.push({ ...item, filters: sub.rules });
+      if (sub.rules.length) out.push({ ...cleanItem, filters: sub.rules });
       else changed = true;
       continue;
     }
-    const c = typeof item.col === "string" ? cols.get(item.col) : void 0;
-    if (c?.type === "relation" && !["empty", "notEmpty"].includes(String(item.op || ""))) {
-      if (Array.isArray(item.value)) {
-        const ok = item.value.filter(
+    const c = typeof cleanItem.col === "string" ? cols.get(cleanItem.col) : void 0;
+    if (c?.type === "relation" && !["empty", "notEmpty"].includes(String(cleanItem.op || ""))) {
+      if (Array.isArray(cleanItem.value)) {
+        const ok = cleanItem.value.filter(
           (id) => typeof id === "string" && has(doc.pages, id) && (!c.target || doc.pages[id].db === c.target)
         );
-        if (ok.length !== item.value.length) changed = true;
-        if (ok.length) out.push({ ...item, value: ok });
+        if (ok.length !== cleanItem.value.length) changed = true;
+        if (ok.length) out.push({ ...cleanItem, value: ok });
         else changed = true;
         continue;
       }
-      if (typeof item.value === "string" && item.value && (!has(doc.pages, item.value) || c.target && doc.pages[item.value].db !== c.target)) {
+      if (typeof cleanItem.value === "string" && cleanItem.value && (!has(doc.pages, cleanItem.value) || c.target && doc.pages[cleanItem.value].db !== c.target)) {
         changed = true;
         continue;
       }
     }
-    out.push(item);
+    out.push(cleanItem);
   }
   return { rules: out, changed };
+}
+function cleanViewSorts(sorts, db) {
+  if (!Array.isArray(sorts)) return { sorts: [], changed: Boolean(sorts) };
+  const cols = new Set(db.columns.map((c) => c.id));
+  const out = [];
+  let changed = false;
+  for (const item of sorts) {
+    if (!isRecord(item) || typeof item.col !== "string" || !cols.has(item.col)) {
+      changed = true;
+      continue;
+    }
+    const cleanSort = { col: item.col };
+    if (typeof item.desc === "boolean") cleanSort.desc = item.desc;
+    else if (item.desc !== void 0) changed = true;
+    out.push(cleanSort);
+  }
+  return { sorts: out, changed };
+}
+function cleanPageComments(comments) {
+  if (!Array.isArray(comments)) return void 0;
+  const out = [];
+  for (const item of comments) {
+    if (!isRecord(item) || !isSafeIdentifier(item.id) || typeof item.text !== "string") continue;
+    const clean = {
+      id: item.id,
+      text: item.text,
+      time: typeof item.time === "number" && Number.isFinite(item.time) ? item.time : 0
+    };
+    if (typeof item.block === "string" && isSafeIdentifier(item.block)) clean.block = item.block;
+    else if (item.block === null) clean.block = null;
+    if (typeof item.quote === "string") clean.quote = item.quote;
+    if (typeof item.resolved === "boolean") clean.resolved = item.resolved;
+    out.push(clean);
+  }
+  return out;
 }
 function sanitizeImportedDoc(rawDoc, opts = {}) {
   if (!isRecord(rawDoc) || !isRecord(rawDoc.pages) || !isRecord(rawDoc.dbs))
     throw new TransferError("corrupt-source", L("\u5DE5\u4F5C\u533A\u6587\u4EF6\u683C\u5F0F\u4E0D\u6B63\u786E", "Invalid workspace document"));
   const doc = opts.inPlace ? rawDoc : clone(rawDoc);
   validateDoc(doc);
+  stripForbiddenProtoKeys(doc);
   const stats = {
     missingAttachments: 0,
     brokenRelations: 0,
@@ -728,18 +856,36 @@ function sanitizeImportedDoc(rawDoc, opts = {}) {
       p.parent = p.db && has(doc.dbs, p.db) ? doc.dbs[p.db].page : null;
       stats.brokenLinks++;
     }
-    if (p.cover != null && !(isRecord(p.cover) && typeof p.cover.preset === "number" && Number.isInteger(p.cover.preset))) {
-      if (isValidMedia(p.cover, opts.availableAssets, opts.pendingMedia)) cleanMediaRef(p.cover);
+    const rawCover = p.cover;
+    if (rawCover != null && !(isRecord(rawCover) && typeof rawCover.preset === "number" && Number.isInteger(rawCover.preset) && rawCover.preset >= 0)) {
+      if (isValidMedia(rawCover, opts.availableAssets, opts.pendingMedia)) cleanMediaRef(rawCover);
       else {
-        if (isRecord(p.cover) && typeof p.cover.asset === "string" && p.cover.asset)
+        if (isRecord(rawCover) && typeof rawCover.asset === "string" && rawCover.asset)
           stats.missingAttachments++;
         delete p.cover;
         stats.invalidCovers++;
       }
     }
+    if (p.comments !== void 0) {
+      const cleanedComments = cleanPageComments(p.comments);
+      if (cleanedComments) p.comments = cleanedComments;
+      else delete p.comments;
+    }
     const kept = [];
     for (const rb of p.blocks) {
       const b = rb;
+      if (b.href !== void 0) {
+        if (typeof b.href !== "string" || b.href.trim() !== "" && !safeURL(b.href)) {
+          delete b.href;
+          stats.brokenLinks++;
+        }
+      }
+      if (b.type === "bookmark" && b.url !== void 0) {
+        if (typeof b.url !== "string" || b.url.trim() !== "" && !safeURL(b.url)) {
+          delete b.url;
+          stats.brokenLinks++;
+        }
+      }
       if (b.type === "page" || b.type === "link") {
         if (typeof b.page !== "string" || !has(doc.pages, b.page)) {
           stats.brokenLinks++;
@@ -757,6 +903,11 @@ function sanitizeImportedDoc(rawDoc, opts = {}) {
             v.filters = nf.rules;
             stats.brokenRelations++;
           }
+          const ns = cleanViewSorts(v.sorts, db);
+          if (ns.changed) {
+            v.sorts = ns.sorts;
+            stats.brokenRelations++;
+          }
           if (Array.isArray(v.colors)) {
             const nc = cleanViewRules(v.colors, db, doc);
             if (nc.changed) {
@@ -766,9 +917,10 @@ function sanitizeImportedDoc(rawDoc, opts = {}) {
           }
         }
       } else if (MEDIA_TYPES.has(b.type)) {
-        if (isValidMedia(b.media, opts.availableAssets, opts.pendingMedia)) cleanMediaRef(b.media);
+        const rawMedia = b.media;
+        if (isValidMedia(rawMedia, opts.availableAssets, opts.pendingMedia)) cleanMediaRef(rawMedia);
         else {
-          const label = typeof b.caption === "string" && b.caption.trim() || isRecord(b.media) && typeof b.media.name === "string" && b.media.name.trim() || b.type;
+          const label = typeof b.caption === "string" && b.caption.trim() || isRecord(rawMedia) && typeof rawMedia.name === "string" && rawMedia.name.trim() || b.type;
           stats.missingAttachments++;
           const deg = {
             id: b.id,
@@ -789,13 +941,14 @@ function sanitizeImportedDoc(rawDoc, opts = {}) {
       kept.push(rb);
     }
     p.blocks = kept.length ? kept : [block()];
-    if (p.db && has(doc.dbs, p.db))
+    if (p.db && has(doc.dbs, p.db)) {
+      const props = p.props;
       for (const c of doc.dbs[p.db].columns) {
-        const val = p.props[c.id];
+        const val = props[c.id];
         if (val == null) continue;
         if (c.type === "relation") {
           if (!Array.isArray(val)) {
-            p.props[c.id] = [];
+            props[c.id] = [];
             stats.invalidRelationValues++;
             continue;
           }
@@ -808,12 +961,12 @@ function sanitizeImportedDoc(rawDoc, opts = {}) {
             } else changed = true;
           }
           if (changed) {
-            p.props[c.id] = out;
+            props[c.id] = out;
             stats.invalidRelationValues++;
           }
         } else if (c.type === "file") {
           if (!Array.isArray(val)) {
-            p.props[c.id] = [];
+            props[c.id] = [];
             stats.invalidFileEntries++;
             continue;
           }
@@ -827,9 +980,10 @@ function sanitizeImportedDoc(rawDoc, opts = {}) {
               if (isRecord(x) && typeof x.asset === "string" && x.asset) stats.missingAttachments++;
             }
           }
-          if (out.length !== val.length) p.props[c.id] = out;
+          if (out.length !== val.length) props[c.id] = out;
         }
       }
+    }
   }
   if (doc.home != null && (typeof doc.home !== "string" || !has(doc.pages, doc.home))) {
     doc.home = pages(doc, false)[0]?.id || Object.keys(doc.pages)[0] || null;

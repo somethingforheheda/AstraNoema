@@ -80,9 +80,9 @@ export function equation(el: HTMLElement, range: Range, source: string, span?: H
       preview.replaceChildren(markup(math.renderFormula(value)))
       confirmed = value
       insert.disabled = false
-    } catch (err: any) {
+    } catch (err) {
       if (n === version) {
-        const msg = String(err?.message || '').replace(/^KaTeX parse error:\s*/i, '').slice(0, 120)
+        const msg = String(err && typeof err === 'object' && 'message' in err ? err.message : '').replace(/^KaTeX parse error:\s*/i, '').slice(0, 120)
         status.textContent = msg ? '公式语法有误：' + msg : '请检查公式语法和长度。'
       }
     }
@@ -102,6 +102,6 @@ export function equation(el: HTMLElement, range: Range, source: string, span?: H
         el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'format' }))
       })
     : null
-  box('行内公式', [preview, input, status], [remove, grow(), quiet('取消', closeModal), insert], 435, input)
+  box('行内公式', [preview, input, status], [remove, grow(), quiet('取消', () => closeModal()), insert], 435, input)
   void show()
 }

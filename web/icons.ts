@@ -145,22 +145,22 @@ const paths={
 // still draw their accessories on the original 24-unit face.
 const sunburst=Array.from({length:13},(_,i)=>{
   const a=(i-6)*14.5*Math.PI/180
-  const point=r=>[60+r*Math.sin(a),59-r*Math.cos(a)].map(v=>+v.toFixed(3)).join(' ')
+  const point=(r:number)=>[60+r*Math.sin(a),59-r*Math.cos(a)].map(v=>+v.toFixed(3)).join(' ')
   return 'M'+point(44)+'L'+point(54)
 }).join('')
-function dawn(svg,size){
+function dawn(svg:SVGSVGElement,size:number){
   const small=size<=26
   const ink='#151515', paper='#fff'
   svg.setAttribute('viewBox','0 0 120 120')
   svg.setAttribute('data-mark','dawn')
   svg.setAttribute('stroke','none')
-  const draw=(tag,attrs)=>{
+  const draw=(tag:'path'|'circle',attrs:Record<string,string|number>)=>{
     const shape=document.createElementNS(svg.namespaceURI,tag)
-    for(const [key,value] of Object.entries(attrs))shape.setAttribute(key,value as any)
+    for(const [key,value] of Object.entries(attrs))shape.setAttribute(key,String(value))
     svg.append(shape)
   }
-  const path=(d,fill=ink,stroke='none',width=0)=>draw('path',{d,fill,stroke,'stroke-width':width})
-  const dot=(cx,cy,r)=>draw('circle',{cx,cy,r,fill:paper})
+  const path=(d:string,fill=ink,stroke='none',width=0)=>draw('path',{d,fill,stroke,'stroke-width':width})
+  const dot=(cx:number,cy:number,r:number)=>draw('circle',{cx,cy,r,fill:paper})
   path(sunburst,'none',ink,small?4.9:3.3)
   path(paths.boundlessAI)
   path('M35 57Q32 58 31 70Q30 77 38 79Q41 97 60 104Q79 97 82 79Q90 77 89 70Q88 58 85 57L59 39Z',paper,ink,small?4:2.8)
@@ -176,20 +176,23 @@ function dawn(svg,size){
   return svg
 }
 export const iconNames=Object.freeze([...Object.keys(paths),'more','grip','bullet'])
-export function icon(name,size=18){
+export function icon(name:string,size?:number):SVGSVGElement
+export function icon<T extends Node>(name:T,size?:number):T
+export function icon(name:string|Node,size?:number):Node
+export function icon(name:string|Node,size=18){
   if(name instanceof Node)return name
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
-  for(const [k,v] of Object.entries({width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',class:'ic i-'+name}))svg.setAttribute(k,v as any)
+  for(const [k,v] of Object.entries({width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',class:'ic i-'+name}))svg.setAttribute(k,String(v))
   if(name==='boundlessAI')return dawn(svg,size)
   if(['more','grip','bullet'].includes(name)){
     for(const x of name==='grip'?[9,15]:name==='bullet'?[12]:[4,12,20])for(const y of name==='grip'?[5,12,19]:[12]){
       const c=document.createElementNS(svg.namespaceURI,'circle')
-      c.setAttribute('cx',x as any);c.setAttribute('cy',y as any);c.setAttribute('r',(name==='bullet'?3:name==='more'?2:1.85) as any)
+      c.setAttribute('cx',String(x));c.setAttribute('cy',String(y));c.setAttribute('r',name==='bullet'?'3':name==='more'?'2':'1.85')
       c.setAttribute('stroke','none');c.setAttribute('fill','currentColor');svg.append(c)
     }
   }else{
     const path=document.createElementNS(svg.namespaceURI,'path')
-    path.setAttribute('d',Object.hasOwn(paths,name)?paths[name]:paths.blank)
+    path.setAttribute('d',Object.hasOwn(paths,name)?paths[name as keyof typeof paths]:paths.blank)
     if(name==='bold')path.setAttribute('stroke-width','2.55')
     if(name==='bulletSquare'){path.setAttribute('fill','currentColor');path.setAttribute('stroke','none')}
     if(name==='select')path.setAttribute('fill-rule','evenodd')

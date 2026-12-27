@@ -7,9 +7,12 @@ import {zoomImage, reveal, animateUI} from './motion.js'
 const types = { image: ["\u56FE\u7247", "Image", "image/*"], video: ["\u89C6\u9891", "Video", "video/*"], audio: ["\u97F3\u9891", "Audio", "audio/*"], file: ["\u6587\u4EF6", "File", ""] };
 const fileIcon = (k) => k === "file" ? "clip" : k;
 const kindName = (k) => L(...types[k]);
+function toMediaKind(type) {
+  return type === "image" || type === "video" || type === "audio" || type === "file" ? type : "file";
+}
 function mediaKind(m) {
-  let type = m?.mime?.split("/")[0] || m?.type?.split("/")[0];
-  if (["video", "image", "audio"].includes(type)) return type;
+  const type = m?.mime?.split("/")[0] || m?.type?.split("/")[0];
+  if (type === "video" || type === "image" || type === "audio") return type;
   const path = (m?.url || m?.name || "").split(/[?#]/)[0];
   if (/\.(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(path)) return "image";
   if (/\.(webm|mp4|mov|m4v|ogv)$/i.test(path) || embedURL(path)) return "video";
@@ -17,13 +20,13 @@ function mediaKind(m) {
   return "file";
 }
 function embedURL(text) {
-  if (!/^https?:\/\//i.test(text)) return "";
+  if (!text || !/^https?:\/\//i.test(text)) return "";
   try {
     const u = new URL(text);
     const host = u.hostname.replace(/^www\.|^m\./, "");
     if (["youtube.com", "youtu.be", "youtube-nocookie.com"].includes(host)) {
       const id = host === "youtu.be" ? u.pathname.slice(1) : u.searchParams.get("v") || u.pathname.match(/^\/(?:embed|shorts)\/([\w-]+)/)?.[1];
-      if (/^[\w-]{11}$/.test(id)) return "https://www.youtube-nocookie.com/embed/" + id;
+      if (id && /^[\w-]{11}$/.test(id)) return "https://www.youtube-nocookie.com/embed/" + id;
     }
     if (["vimeo.com", "player.vimeo.com"].includes(host)) {
       const id = u.pathname.match(/\/(\d+)(?:\/|$)/)?.[1];
@@ -58,7 +61,7 @@ function linkMedia(text, kind) {
   return urlMedia(text, kind);
 }
 async function sendFiles(files, callback) {
-  if (!files?.length) return;
+  if (!files?.length || !S.store) return;
   const abort = new AbortController();
   const progress = h("progress", { max: 1, value: 0 }), text = span("truncate", ""), pct = span("meta", "");
   const info = div("upload-progress", div("row", icon("upload", 16), text, grow(), pct, ib("x", L("\u53D6\u6D88\u4E0A\u4F20", "Cancel upload"), () => abort.abort(), "tiny", 14)), progress);
@@ -94,9 +97,10 @@ function mediaPicker(target, kind, callback, opts = {}) {
   const receive = (files) => opts.onFiles ? opts.onFiles(files) : sendFiles(files, callback);
   let tab = opts.tab || "upload";
   function show() {
+    const tabItems = [["upload", L("\u4E0A\u4F20", "Upload")], ["url", L("\u5D4C\u5165\u94FE\u63A5", "Embed link")]];
     const switcher = div(
       "tabs",
-      ...[["upload", L("\u4E0A\u4F20", "Upload")], ["url", L("\u5D4C\u5165\u94FE\u63A5", "Embed link")]].map(([key, name]) => btn(null, name, () => {
+      ...tabItems.map(([key, name]) => btn(null, name, () => {
         tab = key;
         show();
       }, "tab-btn " + (tab === key ? "selected" : "")))
@@ -110,7 +114,7 @@ function mediaPicker(target, kind, callback, opts = {}) {
         dismiss();
         await receive(files);
       }, "btn primary wide-btn");
-      const hint = note(L("\u6216\u5C06\u6587\u4EF6\u62D6\u5230\u8FD9\u91CC", "Or drag a file here") + (S.store.config.maxFile ? " \xB7 " + sizeText(S.store.config.maxFile) : S.store.private ? L("\u3002\u5927\u6587\u4EF6\u4E2D\u65AD\u540E\uFF0C\u91CD\u9009\u540C\u4E00\u6587\u4EF6\u53EF\u7EED\u4F20\u3002", ". Re-select an interrupted large file to resume.") : ""));
+      const hint = note(L("\u6216\u5C06\u6587\u4EF6\u62D6\u5230\u8FD9\u91CC", "Or drag a file here") + (S.store?.config.maxFile ? " \xB7 " + sizeText(S.store.config.maxFile) : S.store?.private ? L("\u3002\u5927\u6587\u4EF6\u4E2D\u65AD\u540E\uFF0C\u91CD\u9009\u540C\u4E00\u6587\u4EF6\u53EF\u7EED\u4F20\u3002", ". Re-select an interrupted large file to resume.") : ""));
       body.append(choose, hint);
       body.ondragover = (e) => {
         stop(e);
@@ -120,26 +124,26 @@ function mediaPicker(target, kind, callback, opts = {}) {
       body.ondrop = (e) => {
         stop(e);
         dismiss();
-        receive([...e.dataTransfer.files].slice(0, opts.multiple ? void 0 : 1));
+        if (e.dataTransfer) receive([...e.dataTransfer.files].slice(0, opts.multiple ? void 0 : 1));
       };
     } else {
       const save = () => {
         try {
-          const media = urlMedia(field2.value, kind);
+          const media = urlMedia(field.value, kind);
           dismiss();
           callback([media]);
         } catch (e) {
           fail(e);
         }
       };
-      const field2 = input("", L("\u7C98\u8D34\u94FE\u63A5\u2026", "Paste a link\u2026"), null, { onkeydown: (e) => {
+      const field = input("", L("\u7C98\u8D34\u94FE\u63A5\u2026", "Paste a link\u2026"), null, { onkeydown: (e) => {
         if (e.key === "Enter") {
           stop(e);
           save();
         }
       } });
-      focus = field2;
-      body.append(field2, btn(null, L("\u5D4C\u5165", "Embed ") + kindName(kind), save, "btn primary wide-btn"));
+      focus = field;
+      body.append(field, btn(null, L("\u5D4C\u5165", "Embed ") + kindName(kind), save, "btn primary wide-btn"));
       if (kind === "video") body.append(note(L("\u652F\u6301\u89C6\u9891\u76F4\u94FE\u3001\u54D4\u54E9\u54D4\u54E9\u3001YouTube \u548C Vimeo\u3002", "Use a direct video URL, Bilibili, YouTube or Vimeo.")));
     }
     pop(r, [switcher, body, opts.footer], { width: 410, focus, align: opts.align || "center" });
@@ -150,16 +154,16 @@ async function saveMedia(m) {
   if (m.url) {
     const url = safeURL(m.url);
     if (url) window.open(url, "_blank", "noopener,noreferrer");
-  } else if (m.asset) {
+  } else if (m.asset && S.store) {
     const url = await S.store.url(m);
     download(url, m.name || "attachment");
   }
 }
 const pendingPreviews = /* @__PURE__ */ new Map();
-let retryTimer = null, retryDelay = 1e3;
+let retryTimer, retryDelay = 1e3;
 function resumePreviews() {
   clearTimeout(retryTimer);
-  retryTimer = null;
+  retryTimer = void 0;
   retryDelay = 1e3;
   const jobs2 = [...pendingPreviews.values()];
   pendingPreviews.clear();
@@ -170,15 +174,15 @@ function schedulePreviews() {
   retryTimer = setTimeout(async () => {
     for (const item2 of pendingPreviews.keys()) if (!item2.isConnected) pendingPreviews.delete(item2);
     if (!pendingPreviews.size) {
-      retryTimer = null;
+      retryTimer = void 0;
       retryDelay = 1e3;
       return;
     }
     if (await checkConnection()) {
       resumePreviews();
     } else {
-      for (const { label: label2 } of pendingPreviews.values()) label2.textContent = L("\u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u7B49\u5F85\u91CD\u8FDE", "Waiting for the private connection");
-      retryTimer = null;
+      for (const { label } of pendingPreviews.values()) label.textContent = L("\u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u7B49\u5F85\u91CD\u8FDE", "Waiting for the private connection");
+      retryTimer = void 0;
       retryDelay = Math.min(12e3, retryDelay * 2);
       schedulePreviews();
     }
@@ -192,13 +196,14 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
     return h("iframe", { class: "video-embed", loading: "lazy", src: external, title: alt, allow: "fullscreen; picture-in-picture; encrypted-media", allowfullscreen: "", referrerpolicy: "no-referrer", sandbox: "allow-scripts allow-same-origin allow-presentation" });
   }
   if (kind === "file" || external) return btn(fileIcon(kind), m.name || L("\u9644\u4EF6", "Attachment"), () => saveMedia(m).catch(fail), "file-preview");
-  const node = kind === "image" ? h("img", { alt, draggable: false, loading: options.eager ? "eager" : "lazy", decoding: "async", referrerpolicy: "no-referrer" }) : h(kind, { controls: !options.thumb, preload: "metadata", playsinline: "", muted: !!options.thumb, "aria-label": alt });
+  const mediaProps = { controls: !options.thumb, preload: "metadata", playsinline: "", muted: !!options.thumb, "aria-label": alt };
+  const node = kind === "image" ? h("img", { alt, draggable: false, loading: options.eager ? "eager" : "lazy", decoding: "async", referrerpolicy: "no-referrer" }) : kind === "video" ? h("video", mediaProps) : h("audio", mediaProps);
   node.className = "media-object " + (options.thumb ? "thumbnail" : "");
-  if (!options.thumb && ["image", "video"].includes(kind) && Number.isFinite(m.ratio) && m.ratio > 0) node.style.aspectRatio = "auto " + m.ratio;
+  if (!options.thumb && ["image", "video"].includes(kind) && m.ratio !== void 0 && Number.isFinite(m.ratio) && m.ratio > 0) node.style.aspectRatio = "auto " + m.ratio;
   let attempts = 0, card = null;
   const load = async () => {
     try {
-      const url = await S.store.url(m);
+      const url = await S.store?.url(m);
       if (!url) {
         unavailable();
         return;
@@ -218,22 +223,23 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
   };
   function unavailable() {
     if (card || !node.parentNode) return;
-    const auto = S.store.private && m.asset && !m.url && attempts++ < 3;
-    const label2 = span("", auto ? L("\u6B63\u5728\u91CD\u8BD5\u52A0\u8F7D", "Retrying preview") : L("\u9884\u89C8\u52A0\u8F7D\u5931\u8D25", "Preview unavailable"));
+    const auto = S.store?.private && m.asset && !m.url && attempts++ < 3;
+    const label = span("", auto ? L("\u6B63\u5728\u91CD\u8BD5\u52A0\u8F7D", "Retrying preview") : L("\u9884\u89C8\u52A0\u8F7D\u5931\u8D25", "Preview unavailable"));
     const manual = () => {
       attempts = 0;
       retry();
     };
-    card = options.thumb ? btn(fileIcon(kind), "", manual, "tiny", L("\u91CD\u65B0\u52A0\u8F7D", "Retry")) : div(
+    const replacement = options.thumb ? btn(fileIcon(kind), "", manual, "tiny", L("\u91CD\u65B0\u52A0\u8F7D", "Retry")) : div(
       "media-error",
       icon("alert", 18),
-      label2,
+      label,
       btn("refresh", L("\u91CD\u8BD5", "Retry"), manual, "btn border small"),
       btn("download", L("\u6253\u5F00\u539F\u6587\u4EF6", "Open original"), () => saveMedia(m).catch(fail), "btn border small")
     );
+    card = replacement;
     node.replaceWith(card);
     if (auto) {
-      pendingPreviews.set(card, { retry, label: label2 });
+      pendingPreviews.set(card, { retry, label });
       schedulePreviews();
     }
   }
@@ -241,18 +247,19 @@ function previewNode(m, kind = mediaKind(m), options = {}) {
   node.addEventListener(kind === "image" ? "load" : "loadedmetadata", () => {
     attempts = 0;
   });
-  if (kind !== "image" && !options.thumb) {
+  if (kind !== "image" && !options.thumb && "duration" in node) {
+    const player = node;
     const key = "play:" + String(m.asset || m.url);
     node.addEventListener("loadedmetadata", () => {
       try {
         const saved = Number(sessionStorage.getItem(key));
-        if (saved > 1 && saved < node.duration - 1) node.currentTime = saved;
+        if (saved > 1 && saved < player.duration - 1) player.currentTime = saved;
       } catch {
       }
     });
     node.addEventListener("timeupdate", () => {
       try {
-        if (!node.paused) sessionStorage.setItem(key, String(node.currentTime));
+        if (!player.paused) sessionStorage.setItem(key, String(player.currentTime));
       } catch {
       }
     });
@@ -366,7 +373,7 @@ function lightbox(media, index = 0, kind, origin = null) {
     items.length > 1 ? [ib("left", L("\u4E0A\u4E00\u4E2A", "Previous"), () => navigate(-1), "prev"), ib("right", L("\u4E0B\u4E00\u4E2A", "Next"), () => navigate(1), "next")] : null
   ], { cls: "lightbox", width: innerWidth, focus: false, title: m.name, close: () => document.removeEventListener("keydown", onKey) });
   document.addEventListener("keydown", onKey);
-  if (type === "image") zoomImage(box, content, origin);
+  if (type === "image" && content instanceof HTMLImageElement) zoomImage(box, content, origin);
 }
 function fileList(media, changeList) {
   const files = media || [];
@@ -374,7 +381,7 @@ function fileList(media, changeList) {
     const kind = mediaKind(m);
     return div(
       "file-row",
-      btn(null, [kind === "image" ? previewNode(m, kind, { thumb: true }) : icon(fileIcon(kind), 18), span("truncate", m.name)], (e, t) => lightbox(files, i, kind, $("img", t)), "file-name"),
+      btn(null, [kind === "image" ? previewNode(m, kind, { thumb: true }) : icon(fileIcon(kind), 18), span("truncate", m.name)], (_e, t) => lightbox(files, i, kind, $("img", t)), "file-name"),
       grow(),
       ib(m.url ? "external" : "download", L("\u4E0B\u8F7D", "Download"), () => saveMedia(m).catch(fail), "tiny", 16),
       changeList ? ib("x", L("\u79FB\u9664", "Remove"), () => changeList(files.filter((_, j) => i !== j), i), "tiny", 16) : null
@@ -383,10 +390,10 @@ function fileList(media, changeList) {
 }
 function pickBlockMedia(target, p, b) {
   const locate = () => {
-    const page = S.doc.pages[p.id], slot = page?.blocks.find((x) => x.id === b.id);
-    if (slot && !page.locked && slot.type === b.type) return { page, slot };
+    const page = S.doc?.pages[p.id], slot = page?.blocks.find((x) => x.id === b.id);
+    if (page && slot && !page.locked && slot.type === b.type) return { page, slot };
   };
-  mediaPicker(target, b.type, ([file]) => {
+  mediaPicker(target, toMediaKind(b.type), ([file]) => {
     const match = locate();
     if (!match) return;
     const { page, slot } = match;
@@ -400,13 +407,13 @@ function pickBlockMedia(target, p, b) {
     if (match) insertMedia(match.page, match.page.blocks.indexOf(match.slot), files, { target: b.id });
   } });
 }
-function mediaBlock(p, b, locked) {
-  const m = b.media, kind = b.type;
-  if (b.upload) return uploadSlot(p, b, locked);
+function mediaBlock(p, b, locked = false) {
+  const m = b.media, kind = toMediaKind(b.type);
+  if (b.upload) return uploadSlot(p, b, locked, b.upload);
   const replace = (target) => pickBlockMedia(target, p, b);
-  if (!m) return btn(fileIcon(kind), L("\u6DFB\u52A0", "Add ") + kindName(kind), (e, t) => !locked && replace(t), "upload-btn");
+  if (!m) return btn(fileIcon(kind), L("\u6DFB\u52A0", "Add ") + kindName(kind), (_e, t) => !locked && replace(t), "upload-btn");
   const view = div("media-wrap align-" + (b.align || "center"));
-  const figure = h("figure", { class: "media-figure media-" + kind, style: { width: clamp(+b.width || 100, 12, 100) + "%" } });
+  const figure = h("figure", { class: "media-figure media-" + kind, style: { width: clamp(Number(b.width) || 100, 12, 100) + "%" } });
   const following = p.blocks[p.blocks.indexOf(b) + 1];
   const generated = p.notionLayout && importedCaption(b, following);
   let caption = h("figcaption", {
@@ -424,7 +431,7 @@ function mediaBlock(p, b, locked) {
       caption.hidden = !caption.innerText;
     }
   }, generated ? "" : b.caption || "");
-  function menu(target) {
+  const menu = (target) => {
     pop(target, [
       !locked && ["image", "video"].includes(kind) ? [div("choices", ...["Left", "Center", "Right"].map((x, i) => btn("align" + x, [L("\u9760\u5DE6", "Left"), L("\u5C45\u4E2D", "Center"), L("\u9760\u53F3", "Right")][i], () => {
         dismiss();
@@ -435,17 +442,17 @@ function mediaBlock(p, b, locked) {
       !locked ? [
         item("refresh", L("\u66FF\u6362", "Replace"), () => replace(pos(figure))),
         item("text", L("\u6DFB\u52A0\u8BF4\u660E", "Caption"), () => {
-          if (generated === "paragraph" || following?.mediaCaption) return S.focusBlock(p, following, "end");
+          if (generated === "paragraph" || following?.mediaCaption) return S.focusBlock?.(p, following, "end");
           caption.hidden = false;
           focusSoon(caption);
         }),
         kind === "image" ? item("link", L("\u6DFB\u52A0\u94FE\u63A5", "Add link"), () => promptText(L("\u56FE\u7247\u94FE\u63A5", "Image link"), b.href || "", (url) => change(title(p), () => b.href = safeURL(url), true, p))) : null,
         kind === "image" ? item("pen", L("\u66FF\u4EE3\u6587\u5B57", "Alt text"), () => promptText(L("\u66FF\u4EE3\u6587\u5B57", "Alt text"), b.alt || "", (text) => change(title(p), () => b.alt = text, true, p))) : null,
         line(),
-        item("trash", L("\u5220\u9664", "Delete"), () => S.removeBlock(p, b), null, "danger")
+        item("trash", L("\u5220\u9664", "Delete"), () => S.removeBlock?.(p, b), null, "danger")
       ] : null
     ], { align: "right", width: 225 });
-  }
+  };
   if (kind === "file") {
     figure.append(btn("clip", [span("truncate", m.name), span("meta", m.size ? sizeText(m.size) : "")], () => saveMedia(m).catch(fail), "upload-btn file-link"));
   } else {
@@ -478,7 +485,7 @@ function mediaBlock(p, b, locked) {
     "media-tools",
     kind !== "file" ? ib("maximize", L("\u67E5\u770B", "View"), () => lightbox(m, 0, kind, $("img", figure)), "", 16) : null,
     ib(m.url ? "external" : "download", L("\u6253\u5F00\u539F\u6587\u4EF6", "Open original"), () => saveMedia(m).catch(fail), "", 16),
-    ib("more", L("\u66F4\u591A", "More"), (e, t) => menu(t), "", 16)
+    ib("more", L("\u66F4\u591A", "More"), (_e, t) => menu(t), "", 16)
   );
   figure.append(actions, caption);
   view.append(figure);
@@ -493,7 +500,7 @@ function releaseJob(job, completed = false) {
 }
 function reconcileUploads() {
   if (!jobs.size) return;
-  const live = new Set(findUploads(S.doc).map(({ b }) => b.upload.id));
+  const live = new Set(findUploads(S.doc).map(({ b }) => b.upload?.id));
   for (const [id, job] of jobs) if (!live.has(id)) releaseJob(job);
   queueMicrotask(() => {
     for (const job of jobs.values()) if (job.dock) paintUpload(job);
@@ -505,7 +512,7 @@ function jobNodes(id) {
 function paintUpload(job) {
   const waiting = job.phase === "queued";
   const finalizing = job.progress >= 1;
-  const phase = waiting ? L("\u7B49\u5F85\u4E0A\u4F20", "Queued") : finalizing ? L("\u6B63\u5728\u4FDD\u5B58\u2026", "Saving\u2026") : S.store.private ? L("\u6B63\u5728\u4E0A\u4F20", "Uploading") : L("\u6B63\u5728\u4FDD\u5B58", "Saving");
+  const phase = waiting ? L("\u7B49\u5F85\u4E0A\u4F20", "Queued") : finalizing ? L("\u6B63\u5728\u4FDD\u5B58\u2026", "Saving\u2026") : S.store?.private ? L("\u6B63\u5728\u4E0A\u4F20", "Uploading") : L("\u6B63\u5728\u4FDD\u5B58", "Saving");
   const percent = Math.min(99, Math.floor(job.progress * 100)) + "%";
   const nodes = jobNodes(job.marker.id);
   const visible = nodes.some((el) => {
@@ -520,8 +527,10 @@ function paintUpload(job) {
     const progress = $("progress", el);
     if (!progress) continue;
     progress.value = job.progress;
-    $(".transfer-state", el).textContent = phase;
-    $(".transfer-pct", el).textContent = waiting || finalizing ? "" : percent;
+    const stateEl = $(".transfer-state", el);
+    if (stateEl) stateEl.textContent = phase;
+    const pctEl = $(".transfer-pct", el);
+    if (pctEl) pctEl.textContent = waiting || finalizing ? "" : percent;
   }
 }
 function refreshSlot(p, b, id) {
@@ -539,11 +548,11 @@ function refreshSlot(p, b, id) {
 }
 function cancelSlot(p, b) {
   if (p.locked || !b.upload) return;
-  const id = b.upload.id;
+  const id = b.upload?.id;
   if (!b.media) {
     const at = p.blocks.indexOf(b);
     if (at < 0) return;
-    if (p.blocks.length === 1 || b.columns || p.blocks[at + 1]?.type !== "text") return S.removeBlock(p, b);
+    if (p.blocks.length === 1 || b.columns || p.blocks[at + 1]?.type !== "text") return S.removeBlock?.(p, b);
     change(title(p), () => p.blocks.splice(at, 1), false, p);
     for (const node of jobNodes(id)) {
       const row = node.closest(".block");
@@ -555,42 +564,51 @@ function cancelSlot(p, b) {
   }
   reconcileUploads();
 }
-function uploadSlot(p, b, locked) {
-  const { id, name, size } = b.upload, job = jobs.get(id);
+function uploadSlot(p, b, locked, { id, name, size }) {
+  const job = jobs.get(id);
   const kind = job?.kind || b.type;
   const visual = kind === "video" || kind === "image";
   const failed = !job || job.phase === "failed";
   const shell = h("div", { class: "upload-slot align-" + (b.align || "center"), "data-transfer": id });
   const card = h("div", {
     class: "upload-card" + (visual ? " visual" : "") + (failed ? " failed" : ""),
-    style: { width: clamp(+b.width || 100, 12, 100) + "%" },
+    style: { width: clamp(Number(b.width) || 100, 12, 100) + "%" },
     "aria-busy": String(!failed)
   });
   if (visual) {
     card.style.aspectRatio = String(job?.ratio || 16 / 9);
     card.append(icon(kind, 36));
     if (job?.url) {
-      const video = kind === "video";
-      const preview = video ? h("video", { preload: "metadata", muted: true, playsinline: "" }) : h("img", { alt: "" });
-      preview.className = "upload-preview";
-      preview.draggable = false;
-      preview.setAttribute("aria-hidden", "true");
-      preview.addEventListener(video ? "loadedmetadata" : "load", () => {
-        const ratio = video ? preview.videoWidth / preview.videoHeight : preview.naturalWidth / preview.naturalHeight;
+      const onReady = (preview, ratio) => {
         if (!Number.isFinite(ratio) || ratio <= 0 || !card.isConnected) return;
         const focused = document.activeElement;
-        const writing = focused?.matches(".rich") && card.closest("[data-doc]") === focused.closest("[data-doc]") && !!(card.compareDocumentPosition(focused) & Node.DOCUMENT_POSITION_FOLLOWING);
+        const writing = focused && focused.matches(".rich") && card.closest("[data-doc]") === focused.closest("[data-doc]") && !!(card.compareDocumentPosition(focused) & Node.DOCUMENT_POSITION_FOLLOWING);
         const y = writing ? pos(focused).top : 0;
         job.ratio = ratio;
         card.style.aspectRatio = String(ratio);
-        if (writing) {
+        if (writing && focused) {
           const scroll = focused.closest(".scroller");
           if (scroll) scroll.scrollTop += pos(focused).top - y;
         }
         preview.classList.add("ready");
-      }, { once: true });
-      preview.src = job.url;
-      card.append(preview);
+      };
+      if (kind === "video") {
+        const preview = h("video", { preload: "metadata", muted: true, playsinline: "" });
+        preview.className = "upload-preview";
+        preview.draggable = false;
+        preview.setAttribute("aria-hidden", "true");
+        preview.addEventListener("loadedmetadata", () => onReady(preview, preview.videoWidth / preview.videoHeight), { once: true });
+        preview.src = job.url;
+        card.append(preview);
+      } else {
+        const preview = h("img", { alt: "" });
+        preview.className = "upload-preview";
+        preview.draggable = false;
+        preview.setAttribute("aria-hidden", "true");
+        preview.addEventListener("load", () => onReady(preview, preview.naturalWidth / preview.naturalHeight), { once: true });
+        preview.src = job.url;
+        card.append(preview);
+      }
     }
   }
   const cancel = locked ? null : ib("x", failed ? L("\u79FB\u9664\u5360\u4F4D", "Remove placeholder") : L("\u53D6\u6D88\u4E0A\u4F20", "Cancel upload"), () => cancelSlot(p, b), "tiny", 16);
@@ -613,22 +631,22 @@ function uploadSlot(p, b, locked) {
   }
   card.append(details);
   details.addEventListener("mousedown", (e) => {
-    if (e.target.closest("button")) e.preventDefault();
+    if (e.target instanceof Element && e.target.closest("button")) e.preventDefault();
   });
   shell.append(card);
   return shell;
 }
 async function runUpload(job) {
   const { id, name } = job.marker;
-  if (!jobs.has(id) || job.phase === "sending") return;
+  if (!jobs.has(id) || job.phase === "sending" || !S.store) return;
   const retry = job.phase === "failed";
   job.phase = "sending";
   job.progress = 0;
   if (retry) {
-    for (const { p, b } of findUploads(S.doc)) if (b.upload.id === id) refreshSlot(p, b, id);
+    for (const { p, b } of findUploads(S.doc)) if (b.upload?.id === id) refreshSlot(p, b, id);
   }
   const cancel = () => {
-    for (const { p, b } of findUploads(S.doc)) if (b.upload.id === id) cancelSlot(p, b);
+    for (const { p, b } of findUploads(S.doc)) if (b.upload?.id === id) cancelSlot(p, b);
   };
   const dock = div(
     "upload-progress",
@@ -662,8 +680,8 @@ async function runUpload(job) {
   } catch (err) {
     if (job.controller.signal.aborted) return;
     job.phase = "failed";
-    job.error = err.name === "QuotaExceededError" ? L("\u6B64\u6D4F\u89C8\u5668\u7684\u5B58\u50A8\u7A7A\u95F4\u4E0D\u8DB3", "Browser storage is full") : err.message || L("\u4E0A\u4F20\u5931\u8D25", "Upload failed");
-    for (const { p, b } of findUploads(S.doc)) if (b.upload.id === id) refreshSlot(p, b, id);
+    job.error = err instanceof Error && err.name === "QuotaExceededError" ? L("\u6B64\u6D4F\u89C8\u5668\u7684\u5B58\u50A8\u7A7A\u95F4\u4E0D\u8DB3", "Browser storage is full") : err instanceof Error && err.message || L("\u4E0A\u4F20\u5931\u8D25", "Upload failed");
+    for (const { p, b } of findUploads(S.doc)) if (b.upload?.id === id) refreshSlot(p, b, id);
   } finally {
     document.removeEventListener("scroll", onScroll, true);
     job.dock = null;
@@ -677,11 +695,11 @@ async function runUpload(job) {
   for (const { p, b } of updated || []) refreshSlot(p, b, id);
 }
 async function insertMedia(p, at, files, opts = {}) {
-  if (p.database || p.locked || !files?.length || p !== S.doc.pages[p.id] || S.status === "conflict") return;
+  if (p.database || p.locked || !files?.length || p !== S.doc?.pages[p.id] || S.status === "conflict") return;
   const anchor = p.blocks[at];
   const target = opts.target || (files.length === 1 && anchor && !anchor.media && !anchor.upload && Object.hasOwn(types, anchor.type) ? anchor.id : null);
   const batch = Array.from(files, (file) => {
-    const kind = target && anchor.type === "file" ? "file" : mediaKind(file);
+    const kind = target && anchor?.type === "file" ? "file" : mediaKind(file);
     return { ...uploadEntry(file, kind), file, phase: "queued", progress: 0, controller: new AbortController() };
   });
   let line2;
@@ -692,7 +710,7 @@ async function insertMedia(p, at, files, opts = {}) {
       if (["video", "image"].includes(job.kind)) job.url = URL.createObjectURL(job.file);
     }
   }, true, p);
-  if (line2) S.focusBlock(p, line2, 0);
+  if (line2) S.focusBlock?.(p, line2, 0);
   for (const job of batch) await runUpload(job);
 }
 export {embedURL, fileList, insertMedia, lightbox, linkMedia, mediaBlock, mediaKind, mediaPicker, pickBlockMedia, previewNode, reconcileUploads, saveMedia, sendFiles}

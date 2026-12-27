@@ -1,0 +1,582 @@
+// Auto-generated from web/editor-structure.ts by ops/web-build.ts. Do not edit directly.
+import {commandQuery} from './editor-commands.js'
+import {S, change, title, pageURL, canEditStructure} from './state.js'
+import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
+import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
+import {plain, colorList} from './rich.js'
+import {simpleData} from './simple.js'
+import {canEditBlockTree} from './blocks.js'
+import {pickBlockMedia, insertMedia} from './media.js'
+import {touchMove, markEdge} from './motion.js'
+const isElement = (v) => v instanceof HTMLElement;
+const isChartKind = (v) => v === "bar" || v === "column" || v === "line" || v === "donut";
+function blockColumnGroup(b) {
+  return typeof b?.columns === "string" && b.columns ? b.columns : void 0;
+}
+const chartTypeNames = {
+  bar: ["\u6761\u5F62\u56FE", "Horizontal bar"],
+  column: ["\u67F1\u72B6\u56FE", "Vertical bar"],
+  line: ["\u6298\u7EBF\u56FE", "Line chart"],
+  donut: ["\u73AF\u5F62\u56FE", "Donut chart"]
+};
+const chartTerms = {
+  bar: ["\u6761\u5F62\u56FE", "\u957F\u6761\u56FE", "\u6A2A\u6761\u56FE", "tiaoxingtu", "changtiaotu", "hengtiaotu", "barchart", "horizontalbar"],
+  column: ["\u67F1\u72B6\u56FE", "zhuzhuangtu", "zzt", "columnchart", "verticalbar"],
+  line: ["\u6298\u7EBF\u56FE", "\u66F2\u7EBF\u56FE", "zhexiantu", "quxiantu", "zxt", "linechart"],
+  donut: ["\u73AF\u5F62\u56FE", "\u997C\u56FE", "\u5706\u997C\u56FE", "huanxingtu", "bingtu", "yuanbingtu", "hxt", "donutchart", "piechart"]
+};
+function chartTypeForQuery(q = "") {
+  const raw = String(q || "").normalize("NFKC").toLowerCase().trim();
+  const s = commandQuery(raw);
+  if (s.length >= 2 && !"chart".startsWith(s)) {
+    for (const kind of Object.keys(chartTerms)) {
+      if (chartTerms[kind].some((term) => term.startsWith(s))) return kind;
+    }
+  }
+  if (s.includes("\u6298\u7EBF") || s.includes("\u66F2\u7EBF") || /\bline\b/.test(raw)) return "line";
+  if (s.includes("\u73AF\u5F62") || s.includes("\u997C") || /\b(donut|pie)\b/.test(raw)) return "donut";
+  if (s.includes("\u6761\u5F62") || s.includes("\u6A2A") || /\bbar\b/.test(raw)) return "bar";
+  return "column";
+}
+function chartCategoryColumn() {
+  return col("select", L("\u5206\u7C7B", "Category"), void 0, {
+    options: [
+      { name: L("\u5206\u7C7B A", "Category A"), color: "blue" },
+      { name: L("\u5206\u7C7B B", "Category B"), color: "green" },
+      { name: L("\u5206\u7C7B C", "Category C"), color: "orange" }
+    ]
+  });
+}
+function configureView(db, layout, name, opts = {}) {
+  const layoutName = Object.hasOwn(layouts, layout) ? layouts[layout] : void 0;
+  const v = newView(layout, name || (layoutName ? L(...layoutName) : layout));
+  if (["board", "chart"].includes(layout)) {
+    let group = db.columns.find((c) => c.type === "status") || db.columns.find((c) => ["select", "multi", "check", "relation"].includes(c.type));
+    if (!group) {
+      const created = layout === "chart" ? chartCategoryColumn() : col("status", L("\u72B6\u6001", "Status"));
+      group = created;
+      db.columns.push(created);
+    }
+    v.group = group.id;
+    if (layout === "board") v.hidden = [group.id];
+  }
+  if (layout === "chart") {
+    v.chart = isChartKind(opts?.chart) ? opts.chart : "column";
+    const measure = db.columns.find((c) => ["number", "formula", "rollup"].includes(c.type));
+    if (measure) v.chartValue = measure.id;
+  }
+  if (["calendar", "timeline"].includes(layout)) {
+    let date = db.columns.find((c) => c.type === "date");
+    if (!date) {
+      const created = col("date", L("\u65E5\u671F", "Date"));
+      date = created;
+      db.columns.push(created);
+    }
+    v.date = date.id;
+  }
+  return v;
+}
+function databaseCommand(type) {
+  return type === "database" || Object.hasOwn(layouts, type) && type !== "table";
+}
+function structureCommand(type) {
+  return databaseCommand(type) || ["linked", "link", "page"].includes(type);
+}
+function columnPlacement(blocks, b, index = blocks.indexOf(b)) {
+  if (index < 0 || blocks[index] !== b) return null;
+  let at = index + 1;
+  if (b.columns) {
+    while (at < blocks.length && blocks[at].columns === b.columns) at++;
+    return { kind: "columns", at };
+  }
+  while (at < blocks.length && !blocks[at].columns && (blocks[at].depth || 0) > 0) at++;
+  if (b.depth || at > index + 1) return { kind: "tree", at };
+  if (b.type === "toggle" || b.aiSpec || b.agentId) return { kind: "block", at };
+  return null;
+}
+function placeBlocks(blocks, b, items, opts = {}) {
+  const index = blocks.indexOf(b);
+  if (index < 0 || !items.length) return false;
+  const grid = items.length > 1 && items[0].columns && items.every((node) => node.columns === items[0].columns);
+  const placement = grid && columnPlacement(blocks, b, index);
+  if (placement) {
+    if (opts.replace) b.html = "";
+    for (const node of items) node.depth = 0;
+    blocks.splice(placement.at, 0, ...items);
+    opts.onInserted?.();
+    return true;
+  }
+  const depth = b.depth || 0;
+  const after = blockSubtreeEnd(blocks, index);
+  const replace = opts.replace || !opts.below && b.type === "text" && after === index + 1 && !plain(b.html);
+  for (const node of items) {
+    node.depth = depth;
+    if (b.columns && !node.columns) {
+      node.columns = b.columns;
+      node.side = b.side;
+      if (b.columnRatio != null) node.columnRatio = b.columnRatio;
+    }
+  }
+  if (replace && items[0].type !== "page") items[0].id = b.id;
+  blocks.splice(replace ? index : after, replace ? 1 : 0, ...items);
+  opts.onInserted?.();
+  return true;
+}
+function createEditorStructure(host) {
+  function canInsertAt(p, b, source) {
+    return host.blockEditable(p, b) && (!source || b.type === source.type && b.html === source.html);
+  }
+  function duplicateBlock(p, b) {
+    const doc = S.doc;
+    if (!doc || !host.blockEditable(p, b) || !canEditBlockTree(p, [b])) return;
+    let copy;
+    change(title(p), () => {
+      copy = duplicateTrees(doc, p, host.subtree(p, b), L(" \u526F\u672C", " copy"))[0];
+    }, true, p);
+    if (copy) host.focusBlock(p, copy);
+  }
+  function moveBlocks(p, roots) {
+    const list = roots.filter((b) => host.blockEditable(p, b));
+    if (!list.length) return;
+    if (!canEditBlockTree(p, list)) return;
+    const run = blockTrees(p.blocks, list);
+    const canMoveTo = (dest, batch) => {
+      const doc = S.doc;
+      return Boolean(
+        dest && doc && doc.pages[dest.id] === dest && !dest.locked && !dest.database && dest.id !== p.id && (!S.team || S.team.canEdit(dest)) && (canEditStructure(dest) || !batch.some((x) => structureCommand(x.type))) && !ancestors(doc, dest.id).some((x) => batch.some((y) => y.type === "page" && y.page === x.id || y.type === "database" && !y.linked && y.db === x.db))
+      );
+    };
+    S.pickPage?.(L("\u79FB\u52A8\u5230", "Move to"), (dest) => {
+      if (!list.every((b) => host.blockEditable(p, b)) || !canEditBlockTree(p, list)) return;
+      const liveRun = blockTrees(p.blocks, list);
+      if (!liveRun.length || !canMoveTo(dest, liveRun)) return;
+      S.releaseBlocks?.();
+      change(title(dest), () => {
+        const doc = S.doc;
+        if (!doc) return;
+        extractTrees(p, liveRun, dest);
+        for (const x of liveRun) {
+          if (x.type === "page" && x.page && doc.pages[x.page]?.parent === p.id) doc.pages[x.page].parent = dest.id;
+          if (x.type === "database" && !x.linked && x.db) {
+            const db = doc.dbs[x.db];
+            if (db?.page === p.id) {
+              for (const id of [...db.order, ...db.templates]) if (doc.pages[id]?.parent === db.page) doc.pages[id].parent = dest.id;
+              db.page = dest.id;
+            }
+          }
+        }
+        for (const b of liveRun) dest.blocks.push(b);
+        p.updated = Date.now();
+      }, true, dest);
+      toast(L("\u5DF2\u79FB\u52A8\u5230\u300C", "Moved to \u201C") + title(dest) + L("\u300D", "\u201D"), L("\u6253\u5F00", "Open"), () => S.navigate(dest));
+    }, (dest) => canMoveTo(dest, run));
+  }
+  function moveBlock(p, b) {
+    moveBlocks(p, [b]);
+  }
+  function turnIntoPage(p, b) {
+    if (!host.blockEditable(p, b) || !host.richTypes.includes(b.type) || !canEditStructure(p)) return;
+    if (S.team && !S.team.canNew(p)) return;
+    const run = host.subtree(p, b);
+    const baseDepth = b.depth || 0;
+    const child = newPage(plain(b.html).trim(), p.id);
+    if (pref.defaultFull) child.full = true;
+    if (pref.defaultSmall) child.small = true;
+    const nested = run.slice(1);
+    change(L("\u8F6C\u6362\u4E3A\u5B50\u9875\u9762", "Turn into page"), () => {
+      const doc = S.doc;
+      if (!doc) return;
+      doc.pages[child.id] = child;
+      if (nested.length) {
+        child.blocks = nested.map((x) => {
+          const copy = { ...x, depth: Math.max(0, (x.depth || 0) - baseDepth - 1) };
+          delete copy.columns;
+          delete copy.side;
+          if (copy.type === "page" && copy.page && doc.pages[copy.page]) doc.pages[copy.page].parent = child.id;
+          if (copy.type === "database" && !copy.linked && copy.db && doc.dbs[copy.db]) {
+            const db = doc.dbs[copy.db];
+            for (const id of [...db.order, ...db.templates]) if (doc.pages[id]?.parent === db.page) doc.pages[id].parent = child.id;
+            db.page = child.id;
+          }
+          return copy;
+        });
+      }
+      const linkBlock = block("page", "", { page: child.id, depth: baseDepth, ...b.columns ? { columns: b.columns, side: b.side } : {} });
+      p.blocks.splice(p.blocks.indexOf(b), run.length, linkBlock);
+      if (!pref.open.includes(p.id)) {
+        pref.open.push(p.id);
+        preferences();
+      }
+    }, true, p);
+    toast(L("\u5DF2\u8F6C\u6362\u4E3A\u5B50\u9875\u9762", "Turned into page"), L("\u6253\u5F00", "Open"), () => S.navigate(child, { focus: true }));
+  }
+  function asType(p, b, type) {
+    if (!host.richTypes.includes(type) || b.type === type || !host.blockEditable(p, b)) return;
+    change(title(p), () => {
+      b.type = type;
+      if (type === "todo") b.checked = false;
+      if (type === "callout") b.emoji = b.emoji || "\u{1F4A1}";
+    }, true, p);
+    host.focusBlock(p, b);
+  }
+  function turnBlocksType(p, items, type) {
+    if (!host.richTypes.includes(type)) return;
+    const targets = items.filter((b) => host.blockEditable(p, b) && host.richTypes.includes(b.type) && b.type !== type);
+    if (!targets.length) return;
+    change(title(p), () => {
+      for (const b of targets) {
+        b.type = type;
+        if (type === "todo") b.checked = false;
+        if (type === "callout") b.emoji = b.emoji || "\u{1F4A1}";
+      }
+    }, true, p);
+  }
+  function typeActions(p, b) {
+    return [
+      ...host.richTypes.map((type) => {
+        const [ic, zh, en] = host.blockTypes[type];
+        return item(ic, L(zh, en), () => asType(p, b, type), b.type === type ? icon("check", 16) : null);
+      }),
+      ...canEditStructure(p) ? [line(), item("addPage", L("\u5B50\u9875\u9762", "Page"), () => turnIntoPage(p, b), "\u2318 \u2325 9")] : []
+    ];
+  }
+  function convert(p, b, target, close) {
+    pop(target, [label(L("\u8F6C\u6362\u4E3A", "Turn into")), typeActions(p, b)], { width: 228, close });
+  }
+  function convertBlocks(p, items, target) {
+    const rich = items.filter((b) => host.richTypes.includes(b.type));
+    if (!rich.length) return;
+    const uniform = rich.every((b) => b.type === rich[0].type) ? rich[0].type : "";
+    pop(target, [label(L("\u6279\u91CF\u8F6C\u6362\u4E3A", "Turn into")), ...host.richTypes.map((type) => {
+      const [ic, zh, en] = host.blockTypes[type];
+      return item(ic, L(zh, en), () => turnBlocksType(p, items, type), uniform === type ? icon("check", 16) : null);
+    })], { width: 218, above: true, sheet: true });
+  }
+  function blockMenu(p, b, target, options = {}) {
+    const editable = host.blockEditable(p, b);
+    const editTree = editable && canEditBlockTree(p, [b]);
+    const text = plain(b.html || "") || (b.cells || []).flat().map(plain).join(" ");
+    const quoted = options.selection;
+    const team = S.team?.blockItems(p, b, quoted);
+    const kind = host.blockTypes[b.type];
+    const presentation = editable && host.richTypes.includes(b.type) ? [
+      submenu("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), () => typeActions(p, b)),
+      submenu("palette", L("\u533A\u5757\u989C\u8272", "Block color"), () => colorList((c, bg) => {
+        if (!host.blockEditable(p, b)) return false;
+        change(title(p), () => {
+          b.color = c;
+          b.bg = !!c && bg;
+        }, true, p);
+      }, { fg: b.bg ? "" : b.color || "", bg: b.bg ? b.color || "" : "" }), { mobileSheet: true })
+    ] : [];
+    const docWidth = editable ? host.element(p, b)?.closest(".doc")?.clientWidth ?? 0 : 0;
+    const compact = matchMedia("(max-width:680px), (hover:none), (pointer:coarse)").matches || docWidth > 0 && docWidth <= 600;
+    const editingActions = [];
+    if (editable && compact) {
+      editingActions.push(item("plus", L("\u6DFB\u52A0\u5185\u5BB9\u5757", "Add a block"), () => {
+        const grip = host.element(p, b)?.querySelector(":scope > .block-handle > .grip");
+        if (grip?.isConnected && host.blockEditable(p, b)) host.openSlashMenu(p, b, grip);
+      }));
+    }
+    editingActions.push(item("link", L("\u590D\u5236\u533A\u5757\u94FE\u63A5", "Copy block link"), () => copyText(pageURL(p, { block: b.id }))));
+    if (editTree) {
+      editingActions.push(
+        item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => duplicateBlock(p, b)),
+        item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => moveBlock(p, b)),
+        item("trash", L("\u5220\u9664\u533A\u5757", "Delete block"), () => {
+          if (host.blockEditable(p, b)) host.removeBlock(p, b);
+        }, null, "danger")
+      );
+    }
+    const collaboration = team?.collaboration ? team.collaboration.filter(isElement) : [item("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => host.openComments(p, b, quoted?.text))];
+    const ai = (team?.ai ?? []).filter(isElement);
+    const extra = [
+      ...options.format ?? [],
+      !p.database ? item("checkSquare", L("\u9009\u62E9\u5185\u5BB9\u5757", "Select block"), () => S.selectBlocks?.(p, b)) : null,
+      S.store?.private ? item("id", L("\u590D\u5236\u5185\u5BB9\u5757 ID", "Copy block ID"), () => copyText(b.id)) : null,
+      editable && b.columns ? item("text", L("\u53D6\u6D88\u5206\u680F", "Remove columns"), () => {
+        const group = b.columns;
+        if (group && host.blockEditable(p, b)) change(title(p), () => {
+          for (const x of p.blocks) if (x.columns === group) {
+            delete x.columns;
+            delete x.side;
+            delete x.columnRatio;
+          }
+        }, true, p);
+      }) : null
+    ].filter(isElement);
+    const groups = [presentation, editingActions, collaboration, ai].filter((items) => items.length > 0);
+    const actions = [...groups.flat(), ...extra];
+    const body = div("block-menu-actions");
+    const searchBox = input("", L("\u641C\u7D22\u533A\u5757\u64CD\u4F5C\u2026", "Search block actions\u2026"), draw, { autocomplete: "off" });
+    const meta = div("block-menu-meta");
+    const activity = span("block-menu-date");
+    const locale = L("zh-CN", "en-US");
+    const chars = [...text.replace(/\s/g, "")].length;
+    const words = Intl.Segmenter ? [...new Intl.Segmenter(locale, { granularity: "word" }).segment(text)].filter((x) => x.isWordLike).length : text.trim().split(/\s+/).filter(Boolean).length;
+    if (chars) meta.append(span("", L(words + " \u4E2A\u8BCD \xB7 " + chars + " \u4E2A\u5B57\u7B26", words + " words \xB7 " + chars + " characters")));
+    if (S.team?.blockLastEdit && S.team.role(p) === 5 && !S.team.public) {
+      const edit = div("block-menu-edit", span("", L("\u533A\u5757\u4E0A\u6B21\u7F16\u8F91", "Block last edited")), activity);
+      edit.hidden = true;
+      meta.prepend(edit);
+      void S.team.blockLastEdit(p, b).then((info) => {
+        if (!info || !activity.closest("#pop")) return;
+        activity.textContent = [info.name, prettyTime(info.stamp, true)].filter(Boolean).join(" \xB7 ");
+        edit.hidden = false;
+        menu?.reposition?.();
+      });
+    }
+    let menu;
+    function draw() {
+      closeFlyout(false, true);
+      body.replaceChildren();
+      actions.forEach((node) => node.classList.remove("current"));
+      const q = searchBox.value.trim().toLocaleLowerCase(locale);
+      if (q) {
+        const matches = actions.filter((node) => (node.textContent || "").toLocaleLowerCase(locale).includes(q));
+        append(body, matches.length ? matches : note(L("\u6CA1\u6709\u627E\u5230\u64CD\u4F5C", "No matching actions")));
+        matches[0]?.classList.add("current");
+      } else {
+        groups.forEach((items, i) => append(body, i ? line() : null, items));
+        if (extra.length) append(body, line(), submenu("more", L("\u66F4\u591A\u533A\u5757\u9009\u9879", "More block options"), () => extra));
+      }
+      menu?.reposition?.();
+    }
+    draw();
+    menu = pop(target, [
+      div("block-menu-head", kind ? icon(kind[0], 15) : icon("paragraph", 15), span("", kind ? L(kind[1], kind[2]) : L("\u533A\u5757\u64CD\u4F5C", "Block actions"))),
+      div("page-menu-search", icon("search", 15), searchBox),
+      body,
+      meta
+    ], { width: 278, align: "right", sheet: true, cls: "block-menu", focus: innerWidth > 680 ? searchBox : null, close: options.close });
+    menu?.setAttribute("aria-label", L("\u533A\u5757\u64CD\u4F5C", "Block actions"));
+  }
+  function putBlock(p, b, next, opts = {}) {
+    if (structureCommand(next.type) && !canEditStructure(p)) return;
+    if (!canInsertAt(p, b, opts.source)) {
+      toast(L("\u8BF7\u91CD\u65B0\u9009\u62E9\u63D2\u5165\u4F4D\u7F6E", "Choose an insertion point again"));
+      return;
+    }
+    const tail = opts.followText ? block() : null;
+    change(opts.label || title(p), () => {
+      if (!placeBlocks(p.blocks, b, tail ? [next, tail] : [next], opts)) return;
+      if (!host.richTypes.includes(next.type) && p.blocks.at(-1) === next) p.blocks.push(block());
+    }, true, p);
+    host.focusBlock(p, tail || next, opts.select ? "all" : "end");
+    return next;
+  }
+  function newDatabase(p, b, type, opts = {}) {
+    const layout = type === "database" ? "table" : type;
+    let next;
+    change(title(p), () => {
+      const doc = S.doc;
+      if (!doc) return;
+      const columns = layout === "chart" ? [col("title", L("\u540D\u79F0", "Name")), chartCategoryColumn(), col("number", L("\u6570\u503C", "Value"))] : [col("title", L("\u540D\u79F0", "Name")), col("multi", L("\u6807\u7B7E", "Tags"))];
+      if (layout === "board") columns.splice(1, 0, col("status", L("\u72B6\u6001", "Status")));
+      next = createDB(doc, p, "", columns);
+      const db = next?.db ? doc.dbs[next.db] : void 0;
+      if (next && db) {
+        if (layout === "chart") {
+          const kind = isChartKind(opts.chart) ? opts.chart : "column";
+          next.views = [configureView(db, "chart", L(...chartTypeNames[kind]), { chart: kind }), newView("table", L("\u6570\u636E\u8868", "Table"))];
+        } else {
+          next.views = [configureView(db, layout)];
+        }
+        placeBlocks(p.blocks, b, [next], opts);
+        if (p.blocks.at(-1) === next) p.blocks.push(block());
+      }
+    }, true, p);
+    if (next) host.focusBlock(p, next);
+  }
+  function linkDatabase(p, b, opts = {}) {
+    const doc = S.doc;
+    if (!doc) return;
+    const dbs = Object.values(doc.dbs).filter((db) => !db.trash && !trashed(doc, doc.pages[db.page]));
+    modal([
+      modalHead(L("\u9009\u62E9\u6570\u636E\u6E90", "Select a data source")),
+      div("modal-body", dbs.length ? dbs.map((db) => item("table", db.title || title(doc.pages[db.page]), () => {
+        closeModal();
+        const liveDoc = S.doc;
+        if (!liveDoc) return;
+        const view = clone(sourceBlock(liveDoc, db)?.views?.[0] || newView());
+        view.id = uid();
+        putBlock(p, b, block("database", "", { db: db.id, linked: true, views: [view] }), opts);
+      }, title(doc.pages[db.page]))) : note(L("\u8BF7\u5148\u65B0\u5EFA\u4E00\u4E2A\u6570\u636E\u5E93\u3002", "Create a database first.")))
+    ], { width: 470 });
+  }
+  function insertKind(p, b, type, opts = {}) {
+    dismiss();
+    if (!host.blockEditable(p, b) || structureCommand(type) && !canEditStructure(p)) return;
+    if (databaseCommand(type)) {
+      newDatabase(p, b, type, opts);
+      return;
+    }
+    if (type === "linked") {
+      linkDatabase(p, b, opts);
+      return;
+    }
+    if (type === "link") {
+      S.pickPage?.(L("\u94FE\u63A5\u5230\u9875\u9762", "Link to page"), (target) => putBlock(p, b, block("link", "", { page: target.id }), opts), (dest) => dest.id !== p.id);
+      return;
+    }
+    if (type === "page") {
+      if (S.team && !S.team.canNew(p)) return;
+      const child = newPage("", p.id);
+      if (pref.defaultFull) child.full = true;
+      if (pref.defaultSmall) child.small = true;
+      change(title(p), () => {
+        const doc = S.doc;
+        if (!doc) return;
+        doc.pages[child.id] = child;
+        placeBlocks(p.blocks, b, [block("page", "", { page: child.id })], opts);
+        if (!pref.open.includes(p.id)) {
+          pref.open.push(p.id);
+          preferences();
+        }
+      }, false, p);
+      S.navigate(child, { focus: true });
+      return;
+    }
+    if (type === "columns" || type === "columns3") {
+      const count = type === "columns3" ? 3 : 2;
+      const group = uid();
+      const created = Array.from({ length: count }, (_, side) => block("text", "", { columns: group, side }));
+      change(title(p), () => {
+        placeBlocks(p.blocks, b, created, opts);
+      }, true, p);
+      host.focusBlock(p, created[0]);
+      return;
+    }
+    if (type === "bookmark" && !opts.url) {
+      promptText(L("\u6DFB\u52A0\u7F51\u9875\u4E66\u7B7E", "Add web bookmark"), "", (value) => {
+        const url = safeURL(value);
+        if (url) putBlock(p, b, block("bookmark", "", { url, name: new URL(url).hostname }), opts);
+      }, "https://");
+      return;
+    }
+    const next = type === "date" ? block("text", dayKey()) : block(type, "", type === "table" ? simpleData() : type === "callout" ? { emoji: "\u{1F4A1}" } : type === "bookmark" && opts.url ? { url: opts.url, name: new URL(opts.url).hostname } : opts.media ? { media: opts.media } : {});
+    putBlock(p, b, next, { ...opts, followText: type === "divider" || type === "toc" });
+    if (host.mediaTypes.includes(type) && !opts.media) {
+      queueMicrotask(() => {
+        const el = host.element(p, next);
+        if (!el) return;
+        pickBlockMedia(el, p, next);
+      });
+    }
+  }
+  function dragBlock(p, b, el, grip) {
+    if (grip) {
+      grip.draggable = true;
+      touchMove(grip, el, "block", () => {
+        dismiss();
+        S.drag = { type: "block", page: p.id, id: b.id };
+      }, () => S.drag = null, ".block[data-bid]", (t) => blockMenu(p, b, t));
+      grip.ondragstart = (e) => {
+        e.stopPropagation();
+        dismiss();
+        const drag = S.drag = { type: "block", page: p.id, id: b.id };
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", plain(b.html) || b.type);
+          e.dataTransfer.setDragImage(el, 12, 10);
+        }
+        requestAnimationFrame(() => {
+          if (S.drag === drag && el.isConnected) el.classList.add("drag-source");
+        });
+      };
+      grip.ondragend = () => {
+        S.drag = null;
+        el.classList.remove("drag-source");
+        $$(".drop-before,.drop-after,.drop-left,.drop-right").forEach((n) => n.classList.remove("drop-before", "drop-after", "drop-left", "drop-right"));
+      };
+    }
+    if (p.database) return;
+    const clear = () => markEdge(el);
+    el.ondragover = (e) => {
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const file = dt.types.includes("Files");
+      if (!file && (S.drag?.type !== "block" || S.drag.page !== p.id || S.drag.id === b.id)) return;
+      stop(e);
+      const r = pos(el);
+      const side = !file && !b.columns && b.type !== "database" && (e.clientX < r.left + 26 ? "left" : e.clientX > r.right - 30 ? "right" : "");
+      markEdge(el, side || (e.clientY < r.top + r.height / 2 ? "before" : "after"));
+      dt.dropEffect = file ? "copy" : "move";
+    };
+    el.ondragleave = (e) => {
+      if (!(e.relatedTarget instanceof Node) || !el.contains(e.relatedTarget)) clear();
+    };
+    el.ondrop = (e) => {
+      const before = el.classList.contains("drop-before");
+      const side = el.classList.contains("drop-left") ? "left" : el.classList.contains("drop-right") ? "right" : "";
+      clear();
+      if (e.dataTransfer?.files.length) {
+        stop(e);
+        insertMedia(p, p.blocks.indexOf(b), [...e.dataTransfer.files], { before });
+        return;
+      }
+      if (S.drag?.type !== "block" || p.id !== S.drag.page) return;
+      stop(e);
+      const source = host.byId(p, S.drag.id);
+      S.drag = null;
+      if (!source || !host.blockEditable(p, b)) return;
+      const items = host.subtree(p, source);
+      if (items.includes(b)) return;
+      const shift = (b.depth || 0) - (source.depth || 0);
+      if (items.some((x) => (x.depth || 0) + shift > 8)) {
+        toast(L("\u6B64\u5904\u7F29\u8FDB\u8FC7\u6DF1\uFF0C\u5DF2\u4FDD\u7559\u539F\u4F4D\u7F6E", "Too deeply nested. Blocks left in place."));
+        return;
+      }
+      change(title(p), () => {
+        const ratios = /* @__PURE__ */ new Map();
+        for (const x of p.blocks) {
+          const colGroup = blockColumnGroup(x);
+          if (colGroup && typeof x.columnRatio === "number" && Number.isFinite(x.columnRatio) && !ratios.has(colGroup)) ratios.set(colGroup, x.columnRatio);
+        }
+        p.blocks.splice(p.blocks.indexOf(source), items.length);
+        const targetRun = host.subtree(p, b);
+        const group = side ? uid() : blockColumnGroup(b);
+        if (side) {
+          for (const t of targetRun) {
+            t.columns = group;
+            t.side = side === "left" ? 1 : 0;
+          }
+        }
+        for (const x of items) {
+          x.depth = (x.depth || 0) + shift;
+          delete x.columnRatio;
+          if (group) {
+            x.columns = group;
+            x.side = side ? 1 - (b.side ?? 0) : b.side;
+          } else {
+            delete x.columns;
+            delete x.side;
+          }
+        }
+        const targetIdx = p.blocks.indexOf(b);
+        const insertAt = side ? side === "right" ? targetIdx + targetRun.length : targetIdx : before ? targetIdx : targetIdx + targetRun.length;
+        p.blocks = p.blocks.slice(0, insertAt).concat(items, p.blocks.slice(insertAt));
+        normalizeColumnGroups(p.blocks, ratios);
+      }, true, p);
+    };
+  }
+  return {
+    canInsertAt,
+    duplicateBlock,
+    moveBlocks,
+    moveBlock,
+    turnIntoPage,
+    asType,
+    turnBlocksType,
+    typeActions,
+    convert,
+    convertBlocks,
+    blockMenu,
+    putBlock,
+    newDatabase,
+    linkDatabase,
+    insertKind,
+    dragBlock
+  };
+}
+export {blockColumnGroup, chartCategoryColumn, chartTerms, chartTypeForQuery, chartTypeNames, columnPlacement, configureView, createEditorStructure, databaseCommand, placeBlocks, structureCommand}

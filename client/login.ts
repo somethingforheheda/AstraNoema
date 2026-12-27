@@ -1,7 +1,20 @@
 import { h, div, span, btn, input, field, icon, preferences } from '../public/ui.js'
-import { send, type Data, type Person } from './net'
+import { send, type Person } from './net'
 
-export function login(cfg: Data) {
+type LoginOptions = {
+  claim?: boolean
+  ready?: boolean
+  hasPassword?: boolean
+  lab?: boolean
+  joinHash?: string
+}
+
+function errorText(error: unknown, fallback: string) {
+  const message = error && typeof error === 'object' && 'message' in error ? error.message : error
+  return typeof message === 'string' && message.trim() ? message : fallback
+}
+
+export function login(cfg: LoginOptions) {
   preferences()
   const query = new URLSearchParams(location.hash.slice(1))
   const invite = query.get('join') || ''
@@ -113,8 +126,8 @@ export function login(cfg: Data) {
       pass.value = ''
       if (mode !== 'login' || cfg.joinHash) history.replaceState(null, '', '/' + (cfg.joinHash || ''))
       location.reload()
-    } catch (e: any) {
-      error.textContent = e.message
+    } catch (e) {
+      error.textContent = errorText(e, '操作失败，请重试')
       go.disabled = false
     }
   }
@@ -124,7 +137,7 @@ export function login(cfg: Data) {
   else document.body.append(panel)
   user.focus()
 }
-export function accept(cfg: Data) {
+export function accept(cfg: { actor: Pick<Person, 'name'> }) {
   preferences()
   const invite = new URLSearchParams(location.hash.slice(1)).get('join')
   const error = div('bl-error')
@@ -134,11 +147,11 @@ export function accept(cfg: Data) {
     async () => {
       ok.disabled = true
       try {
-        const { page } = await send('accept', { invite })
+        const { page } = await send<{ page?: string | null }>('accept', { invite })
         history.replaceState(null, '', page ? '/#/' + page : '/')
         location.reload()
-      } catch (e: any) {
-        error.textContent = e.message
+      } catch (e) {
+        error.textContent = errorText(e, '接受邀请失败，请重试')
         ok.disabled = false
       }
     },
@@ -177,9 +190,9 @@ export function sharedPageAccess(page: string, actor: Person) {
         try {
           await send('request', { page })
           status.textContent = '如果页面仍然存在，所有者会收到申请。'
-        } catch (e: any) {
+        } catch (e) {
           button.disabled = false
-          status.textContent = e.message
+          status.textContent = errorText(e, '申请访问失败，请重试')
         }
       }, 'btn primary')
     : null

@@ -82,6 +82,28 @@ test('a stale, anonymous, mismatched or partial delta cannot be used to prime a 
     assert.throws(() => restoreSnapshot(state(), { ...changes(), ...patch }, user))
 })
 
+test('a malformed database increment cannot partially install the incoming pages or advance versions', () => {
+  const cached = state()
+  const before = structuredClone(cached)
+  const bad = changes()
+  bad.versions.dbs.tasks = cached.rev
+  assert.throws(() => restoreSnapshot(cached, bad, user))
+  assert.deepEqual(cached, before)
+})
+
+test('only explicit server updates replace cached sidebar metadata on warm reload', () => {
+  const old = { version: 1, tabs: [{ id: 'a', name: 'Original', sections: [], shortcuts: [], options: {} }] }
+  const fresh = { version: 2, tabs: [{ ...old.tabs[0], name: 'Current' }] }
+  const load = (update) => {
+    const cached = state()
+    cached.info.sidebar = old
+    return restoreSnapshot(cached, { ...changes(), ...update }, user).sidebar
+  }
+  assert.deepEqual(load({}), old)
+  assert.deepEqual(load({ sidebar: fresh }), fresh)
+  assert.equal(load({ sidebar: null }), undefined)
+})
+
 const recoveryBuild = await build({
   entryPoints: ['client/recovery.ts'], bundle: true, write: false, format: 'esm'
 })

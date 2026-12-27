@@ -1,3 +1,4 @@
+import { isRecord } from './values'
 import {
   h,
   div,
@@ -12,7 +13,7 @@ import {
   toast,
   copyText,
 } from '../public/ui.js'
-import { send, type Data } from './net'
+import { send, type Data, type Person } from './net'
 import { action, badge, box, button, check, clip, flex, quiet, row, stack, sub, write } from './widgets'
 import { setupPrompt } from './mcp-setup'
 import {
@@ -23,6 +24,179 @@ import {
   normalizeApproval,
 } from './mcp-approval'
 import './connections.css'
+
+type TargetKind = 'pages' | 'dbs'
+type ReviewDecision = 'approve' | 'reject' | 'undo'
+
+export type McpOption = {
+  id: string
+  kind: TargetKind
+  title: string
+}
+
+type McpOptionsResponse = {
+  items: McpOption[]
+}
+
+export type McpGrant = {
+  all: boolean
+  children: boolean
+  pages: string[]
+  dbs: string[]
+  rights: string[]
+  approval?: string
+}
+
+export type McpConnection = {
+  id: string
+  name: string
+  grant: McpGrant
+  used: number
+  created?: number
+  kind: string
+  expires: number | null
+}
+
+export type LegacyApiKey = {
+  id: string
+  name: string
+  expires: number
+  write: boolean
+}
+
+export type McpActivityTarget = {
+  id?: string
+  title: string
+}
+
+export type McpActivity = {
+  id: string
+  created: number
+  tool: string
+  status: string
+  connection: string
+  targets: McpActivityTarget[]
+  summary: string
+  details: string
+  expires: number
+  undoUntil: number
+}
+
+export type ConnectionsData = {
+  connections: McpConnection[]
+  legacy: LegacyApiKey[]
+  endpoint: string
+  activity: McpActivity[]
+}
+
+type OAuthInfo = {
+  name: string
+  redirect: string
+  scope?: string
+  expires?: number
+}
+
+type OAuthDecideReply = {
+  redirect: string
+}
+
+type ApiCreateReply = {
+  token: string
+  connection?: string
+}
+
+type DisconnectTarget = {
+  id: string
+  name: string
+}
+
+
+const asString = (value: unknown, fallback = ''): string =>
+  typeof value === 'string' ? value : fallback
+
+const asNumber = (value: unknown, fallback = 0): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback
+
+const asStringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (isRecord(error) && typeof error.message === 'string') return error.message
+  return String(error)
+}
+
+function parseGrant(value: unknown): McpGrant {
+  const rec = isRecord(value) ? value : {}
+  return {
+    all: rec.all === true,
+    children: rec.children === true,
+    pages: asStringList(rec.pages),
+    dbs: asStringList(rec.dbs),
+    rights: asStringList(rec.rights),
+    approval: typeof rec.approval === 'string' ? rec.approval : undefined,
+  }
+}
+
+function parseConnection(value: unknown): McpConnection | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string') return null
+  return {
+    id: value.id,
+    name: value.name,
+    grant: parseGrant(value.grant),
+    used: asNumber(value.used),
+    created: typeof value.created === 'number' && Number.isFinite(value.created) ? value.created : undefined,
+    kind: asString(value.kind, 'oauth'),
+    expires: typeof value.expires === 'number' && Number.isFinite(value.expires) ? value.expires : null,
+  }
+}
+
+function parseLegacyKey(value: unknown): LegacyApiKey | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string') return null
+  return {
+    id: value.id,
+    name: value.name,
+    expires: asNumber(value.expires),
+    write: Boolean(value.write),
+  }
+}
+
+function parseActivity(value: unknown): McpActivity | null {
+  if (!isRecord(value) || typeof value.id !== 'string') return null
+  const targets: McpActivityTarget[] = Array.isArray(value.targets)
+    ? value.targets
+        .filter(isRecord)
+        .map((t) => ({ id: typeof t.id === 'string' ? t.id : undefined, title: asString(t.title) }))
+    : []
+  return {
+    id: value.id,
+    created: asNumber(value.created),
+    tool: asString(value.tool),
+    status: asString(value.status),
+    connection: asString(value.connection),
+    targets,
+    summary: asString(value.summary),
+    details: asString(value.details),
+    expires: asNumber(value.expires),
+    undoUntil: asNumber(value.undoUntil),
+  }
+}
+
+function readConnectionsData(raw: ConnectionsData | Data): ConnectionsData {
+  if (!isRecord(raw)) return { connections: [], legacy: [], endpoint: '', activity: [] }
+  return {
+    connections: Array.isArray(raw.connections)
+      ? raw.connections.map(parseConnection).filter((item): item is McpConnection => item !== null)
+      : [],
+    legacy: Array.isArray(raw.legacy)
+      ? raw.legacy.map(parseLegacyKey).filter((item): item is LegacyApiKey => item !== null)
+      : [],
+    endpoint: asString(raw.endpoint),
+    activity: Array.isArray(raw.activity)
+      ? raw.activity.map(parseActivity).filter((item): item is McpActivity => item !== null)
+      : [],
+  }
+}
 
 const rights: Record<string, string> = {
   read: '读取内容',
@@ -41,11 +215,11 @@ const states: Record<string, string> = {
   read: '已读取',
 }
 const pretty = (x: number) => prettyTime(x, true)
-function scopeForm(items: Data[], previous?: Data) {
+function scopeForm(items: McpOption[], previous?: McpGrant) {
   const active = new Set<string>(previous?.rights || ['read', 'search'])
   const enabled = (r: string) => !previous || (previous.rights || []).includes(r)
   const selected = new Set<string>()
-  for (const kind of ['pages', 'dbs']) for (const id of previous?.[kind] || []) selected.add(kind + '/' + id)
+  for (const kind of ['pages', 'dbs'] as const) for (const id of previous?.[kind] || []) selected.add(kind + '/' + id)
   let all = previous?.all === true,
     children = previous?.children === true
   const buttons = div('mc-segment'),
@@ -125,7 +299,8 @@ function scopeForm(items: Data[], previous?: Data) {
       approval.sync()
     })
     field.dataset.right = key
-    field.querySelector('input').disabled = key === 'read' || !enabled(key)
+    const checkbox = field.querySelector('input')
+    if (checkbox) checkbox.disabled = key === 'read' || !enabled(key)
     perms.append(field)
   }
   approval.sync()
@@ -143,12 +318,12 @@ function scopeForm(items: Data[], previous?: Data) {
   )
   return {
     el,
-    value() {
+    value(): McpGrant {
       const nextAll = previous && !previous.all ? false : all
       if (!nextAll && !selected.size) throw Error('请先选择一个页面或数据库')
-      const ids = (kind: string) => {
+      const ids = (kind: TargetKind): string[] => {
         if (nextAll) return []
-        const picked = [...selected].filter((x) => x.startsWith(kind + '/')).map((x) => x.split('/')[1])
+        const picked = [...selected].filter((x) => x.startsWith(kind + '/')).map((x) => x.slice(kind.length + 1))
         return previous && !previous.all ? picked.filter((id) => (previous[kind] || []).includes(id)) : picked
       }
       const nextRights = previous
@@ -166,7 +341,7 @@ function scopeForm(items: Data[], previous?: Data) {
   }
 }
 
-export async function consent(actor: Data, id: string) {
+export async function consent(actor: Pick<Person, 'name'> | Data, id: string) {
   preferences()
   const card = div('mc-consent'),
     main = div('mc-screen', card)
@@ -174,23 +349,26 @@ export async function consent(actor: Data, id: string) {
   document.querySelector('#boot')?.replaceWith(main)
   const back = btn(null, '返回无界笔记', () => location.replace('/'), 'btn border')
   try {
-    const [app, catalog] = await Promise.all([send('oauth-info', { id }), send('mcp-options')])
-    const form = scopeForm(catalog.items),
+    const [app, catalog] = await Promise.all([
+      send<OAuthInfo>('oauth-info', { id }),
+      send<McpOptionsResponse>('mcp-options'),
+    ])
+    const form = scopeForm(Array.isArray(catalog?.items) ? catalog.items : []),
       error = div('bl-error')
     const decide = async (allow: boolean) => {
       try {
         error.textContent = ''
-        const reply = await send('oauth-decide', { id, allow, grant: allow ? form.value() : undefined })
+        const reply = await send<OAuthDecideReply>('oauth-decide', { id, allow, grant: allow ? form.value() : undefined })
         location.replace(reply.redirect)
       } catch (e) {
-        error.textContent = (e as Error).message
+        error.textContent = errorText(e)
       }
     }
     card.append(
       row(
         h('img', { src: '/boundless.svg', width: 32, height: 32, alt: '' }),
         flex(h('strong', '', '无界笔记')),
-        badge(actor.name),
+        badge(asString(actor.name)),
       ),
       h('h1', '', app.name + ' 请求访问你的笔记'),
       sub('应用名称由客户端提供。请核对回调地址，仅允许你刚刚发起的连接。'),
@@ -204,7 +382,7 @@ export async function consent(actor: Data, id: string) {
       ),
     )
   } catch (e) {
-    card.append(h('h2', '', '无法授权'), sub((e as Error).message), back)
+    card.append(h('h2', '', '无法授权'), sub(errorText(e)), back)
   }
 }
 
@@ -218,13 +396,20 @@ function clientSetup(endpoint: string) {
 
 export function connections(
   root: HTMLElement,
-  data: Data,
+  raw: ConnectionsData | Data,
   reload: () => Promise<void>,
   refresh: () => Promise<void>,
 ) {
-  const open = async (prev?: Data) => {
-    const form = scopeForm((await send('mcp-options')).items, prev?.grant)
+  const data = readConnectionsData(raw)
+  const open = async (prev?: McpConnection) => {
+    const options = await send<McpOptionsResponse>('mcp-options')
+    if (!root.isConnected) return
+    const form = scopeForm(Array.isArray(options?.items) ? options.items : [], prev?.grant)
     const name = input('', '例如自动记录日报', null, { maxLength: 50, 'aria-label': '令牌名称' })
+    const stillTop = () => {
+      const dialog = form.el.closest('.modal')
+      return Boolean(dialog && dialog === document.querySelector('#dialog > .dim:last-child .modal'))
+    }
     const save = async () => {
       const grant = form.value()
       if (prev) {
@@ -234,10 +419,11 @@ export function connections(
           grant,
         })
         toast('已更新授权范围')
-        await reload()
+        if (stillTop()) await reload()
       } else {
         if (!name.value.trim()) throw Error('请填写令牌名称')
-        const created = await send('api-create', { name: name.value.trim(), grant })
+        const created = await send<ApiCreateReply>('api-create', { name: name.value.trim(), grant })
+        if (!stillTop()) return
         box(
           '妥善保存个人令牌',
           [
@@ -256,7 +442,7 @@ export function connections(
       540,
     )
   }
-  const disconnect = (a: Data, legacy = false) =>
+  const disconnect = (a: DisconnectTarget, legacy = false) =>
     confirmAction(
       '断开连接？',
       a.name + ' 将无法继续访问笔记。',
@@ -268,12 +454,12 @@ export function connections(
       true,
     )
   const queue = div('mc-log')
-  const review = async (id: string, decision: string) => {
+  const review = async (id: string, decision: ReviewDecision) => {
     await write('mcp-review', { id, decision })
     toast(decision === 'approve' ? '已写入笔记' : decision === 'undo' ? '已撤销修改' : '已拒绝')
     await refresh()
   }
-  const describe = (a: Data) => {
+  const describe = (a: McpActivity) => {
     const item = h('details', 'mc-detail'),
       pending = a.status === 'pending'
     item.append(
@@ -314,7 +500,7 @@ export function connections(
     item.append(body)
     return item
   }
-  const pending = data.activity.filter((a: Data) => a.status === 'pending')
+  const pending = data.activity.filter((a) => a.status === 'pending')
   if (pending.length)
     root.append(h('strong', '', '待确认 · ' + pending.length), ...pending.map(describe), line())
   if (data.endpoint) root.append(clientSetup(data.endpoint))
@@ -322,7 +508,7 @@ export function connections(
     sub('通过 OAuth 连接无需创建个人令牌。个人令牌供本机脚本和 SSH 桥接使用。'),
     row(quiet('创建个人令牌', () => open(), 'plus')),
   )
-  const tokenCount = data.legacy.length + data.connections.filter((a: Data) => a.kind === 'pat').length
+  const tokenCount = data.legacy.length + data.connections.filter((a) => a.kind === 'pat').length
   if (data.endpoint) root.append(row(flex(h('strong', '', '我的连接')), quiet('刷新', refresh)))
   else root.append(row(flex(h('strong', '', '个人令牌')), quiet('刷新', refresh)))
   for (const a of data.connections) {
@@ -339,7 +525,7 @@ export function connections(
           badge(a.kind === 'pat' ? '个人令牌' : 'OAuth'),
           writable ? approvalBadge(mode) : badge('只读'),
         ),
-        sub(where + ' · ' + g.rights.map((x: string) => rights[x]).join('、')),
+        sub(where + ' · ' + g.rights.map((x) => rights[x]).join('、')),
         writable ? approvalSummary(mode) : null,
         sub(
           (a.used ? '最近使用 ' + pretty(a.used) : '尚未使用') +
@@ -359,7 +545,7 @@ export function connections(
         quiet('撤销', () => disconnect(a, true)),
       ),
     )
-  if (data.endpoint && !data.connections.some((a: Data) => a.kind !== 'pat'))
+  if (data.endpoint && !data.connections.some((a) => a.kind !== 'pat'))
     root.append(sub('还没有连接应用。'))
   root.append(
     data.endpoint

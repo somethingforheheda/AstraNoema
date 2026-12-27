@@ -1,29 +1,55 @@
+import type {Block,MediaRef,Page} from './types.js'
+import type {PosTarget} from './ui.js'
 import {S,change,typing,title,finishUpload,checkConnection} from './state.js'
 import {safeURL,clamp,importedCaption} from './model.js'
 import {placeUploads,uploadEntry,findUploads} from './uploads.js'
-import {$,$$,h,div,span,btn,ib,item,label,note,line,grow,icon,field,input,select,pop,pos,modal,modalHead,dismiss,closeModal,promptText,copyText,toast,fail,L,stop,download,pickFiles,dragResize,sizeText,focusSoon} from './ui.js'
+import {$,$$,h,div,span,btn,ib,item,note,line,grow,icon,input,pop,pos,modal,dismiss,closeModal,promptText,fail,L,stop,download,pickFiles,dragResize,sizeText,focusSoon} from './ui.js'
 
 import {zoomImage,reveal,animateUI} from './motion.js'
 const types={image:['图片','Image','image/*'],video:['视频','Video','video/*'],audio:['音频','Audio','audio/*'],file:['文件','File','']}
-const fileIcon=k=>k==='file'?'clip':k
-const kindName=k=>L(...types[k])
-export function mediaKind(m){
-  let type=m?.mime?.split('/')[0]||m?.type?.split('/')[0]
-  if(['video','image','audio'].includes(type))return type
+type MediaKind=keyof typeof types
+type MediaTarget=PosTarget
+type PickerOptions={
+  onFiles?:(files:File[])=>void|Promise<void>
+  tab?:'upload'|'url'
+  multiple?:boolean
+  align?:'left'|'center'|'right'
+  footer?:Node|Node[]
+}
+type PreviewOptions={alt?:string;thumb?:boolean;eager?:boolean}
+type ReceiveMedia=(files:MediaRef[])=>void
+type UploadJob=ReturnType<typeof uploadEntry>&{
+  file:File
+  phase:'queued'|'sending'|'failed'
+  progress:number
+  controller:AbortController
+  dock?:HTMLElement|null
+  url?:string
+  ratio?:number
+  error?:string
+}
+const fileIcon=(k:string)=>k==='file'?'clip':k
+const kindName=(k:MediaKind)=>L(...types[k])
+function toMediaKind(type:string):MediaKind{
+  return type==='image'||type==='video'||type==='audio'||type==='file'?type:'file'
+}
+export function mediaKind(m:(MediaRef&{type?:string})|null|undefined):MediaKind{
+  const type=m?.mime?.split('/')[0]||m?.type?.split('/')[0]
+  if(type==='video'||type==='image'||type==='audio')return type
   const path=(m?.url||m?.name||'').split(/[?#]/)[0]
   if(/\.(jpe?g|png|webp|gif|bmp|avif|heic|svg)$/i.test(path))return 'image'
   if(/\.(webm|mp4|mov|m4v|ogv)$/i.test(path)||embedURL(path))return 'video'
   if(/\.(mp3|m4a|ogg|wav|aac|flac)$/i.test(path))return 'audio'
   return 'file'
 }
-export function embedURL(text){
-  if(!/^https?:\/\//i.test(text))return ''
+export function embedURL(text?:string){
+  if(!text||!/^https?:\/\//i.test(text))return ''
   try{
     const u=new URL(text)
     const host=u.hostname.replace(/^www\.|^m\./,'')
     if(['youtube.com','youtu.be','youtube-nocookie.com'].includes(host)){
       const id=host==='youtu.be'?u.pathname.slice(1):u.searchParams.get('v')||u.pathname.match(/^\/(?:embed|shorts)\/([\w-]+)/)?.[1]
-      if(/^[\w-]{11}$/.test(id))return 'https://www.youtube-nocookie.com/embed/'+id
+      if(id&&/^[\w-]{11}$/.test(id))return 'https://www.youtube-nocookie.com/embed/'+id
     }
     if(['vimeo.com','player.vimeo.com'].includes(host)){
       const id=u.pathname.match(/\/(\d+)(?:\/|$)/)?.[1]
@@ -36,7 +62,7 @@ export function embedURL(text){
   }catch{}
   return ''
 }
-function urlMedia(text,kind){
+function urlMedia(text:string,kind:MediaKind){
   const url=safeURL(text)
   if(!url)throw Error(L('请输入有效的网址','Enter a valid URL'))
   const u=new URL(url)
@@ -47,9 +73,9 @@ function urlMedia(text,kind){
   if(kind==='file'){const detected=mediaKind(media);if(detected!=='file')media.mime=detected+'/*'}
   return media
 }
-export function linkMedia(text,kind){return urlMedia(text,kind)}
-export async function sendFiles(files,callback){
-  if(!files?.length)return
+export function linkMedia(text:string,kind:MediaKind){return urlMedia(text,kind)}
+export async function sendFiles(files:readonly File[]|FileList,callback:ReceiveMedia){
+  if(!files?.length||!S.store)return
   const abort=new AbortController()
   const progress=h('progress',{max:1,value:0}),text=span('truncate',''),pct=span('meta','')
   const info=div('upload-progress',div('row',icon('upload',16),text,grow(),pct,ib('x',L('取消上传','Cancel upload'),()=>abort.abort(),'tiny',14)),progress)
@@ -57,14 +83,14 @@ export async function sendFiles(files,callback){
   if(!holder.isConnected)document.body.append(holder)
   holder.append(info)
   S.uploads=(S.uploads||0)+1
-  const result=[]
+  const result:MediaRef[]=[]
   try{
     for(const file of files){
       if(abort.signal.aborted)break
       text.textContent=(files.length>1?(result.length+1)+'/'+files.length+' · ':'')+file.name
       progress.value=0
       pct.textContent=sizeText(file.size)
-      const saved=await S.store.upload(file,n=>{progress.value=n;pct.textContent=Math.round(n*100)+'%'},abort.signal)
+      const saved=await S.store.upload(file,(n:number)=>{progress.value=n;pct.textContent=Math.round(n*100)+'%'},abort.signal)
       if(abort.signal.aborted)break
       result.push(saved)
     }
@@ -72,13 +98,14 @@ export async function sendFiles(files,callback){
   finally{info.remove();if(!holder.childElementCount)holder.remove();S.uploads--}
   if(result.length)callback(result)
 }
-export function mediaPicker(target,kind,callback,opts: any = {}){
+export function mediaPicker(target:MediaTarget,kind:MediaKind,callback:ReceiveMedia,opts:PickerOptions={}){
   const r=pos(target)
-  const receive=files=>opts.onFiles?opts.onFiles(files):sendFiles(files,callback)
+  const receive=(files:File[])=>opts.onFiles?opts.onFiles(files):sendFiles(files,callback)
   let tab=opts.tab||'upload'
   function show(){
+    const tabItems:readonly ['upload'|'url',string][]=[['upload',L('上传','Upload')],['url',L('嵌入链接','Embed link')]]
     const switcher=div('tabs',
-      ...[['upload',L('上传','Upload')],['url',L('嵌入链接','Embed link')]].map(([key,name])=>btn(null,name,()=>{tab=key;show()},'tab-btn '+(tab===key?'selected':''))))
+      ...tabItems.map(([key,name])=>btn(null,name,()=>{tab=key;show()},'tab-btn '+(tab===key?'selected':''))))
     const body=div('media-picker-body')
     let focus
     if(tab==='upload'){
@@ -87,17 +114,17 @@ export function mediaPicker(target,kind,callback,opts: any = {}){
         if(!files.length)return
         dismiss();await receive(files)
       },'btn primary wide-btn')
-      const hint=note(L('或将文件拖到这里','Or drag a file here')+(S.store.config.maxFile?' · '+sizeText(S.store.config.maxFile):
-        S.store.private?L('。大文件中断后，重选同一文件可续传。','. Re-select an interrupted large file to resume.'):''))
+      const hint=note(L('或将文件拖到这里','Or drag a file here')+(S.store?.config.maxFile?' · '+sizeText(S.store.config.maxFile):
+        S.store?.private?L('。大文件中断后，重选同一文件可续传。','. Re-select an interrupted large file to resume.'):''))
       body.append(choose,hint)
       body.ondragover=e=>{stop(e);body.classList.add('drop-over')}
       body.ondragleave=()=>body.classList.remove('drop-over')
-      body.ondrop=e=>{stop(e);dismiss();receive([...e.dataTransfer.files].slice(0,opts.multiple?undefined:1))}
+      body.ondrop=e=>{stop(e);dismiss();if(e.dataTransfer)receive([...e.dataTransfer.files].slice(0,opts.multiple?undefined:1))}
     }else{
       const save=()=>{
         try{const media=urlMedia(field.value,kind);dismiss();callback([media])}catch(e){fail(e)}
       }
-      const field=input('',L('粘贴链接…','Paste a link…'),null,{onkeydown:e=>{if(e.key==='Enter'){stop(e);save()}}})
+      const field=input('',L('粘贴链接…','Paste a link…'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);save()}}})
       focus=field
       body.append(field,btn(null,L('嵌入','Embed ')+kindName(kind),save,'btn primary wide-btn'))
       if(kind==='video')body.append(note(L('支持视频直链、哔哩哔哩、YouTube 和 Vimeo。','Use a direct video URL, Bilibili, YouTube or Vimeo.')))
@@ -106,19 +133,19 @@ export function mediaPicker(target,kind,callback,opts: any = {}){
   }
   show()
 }
-export async function saveMedia(m){
+export async function saveMedia(m:MediaRef){
   if(m.url){
     const url=safeURL(m.url)
     if(url)window.open(url,'_blank','noopener,noreferrer')
-  }else if(m.asset){
+  }else if(m.asset&&S.store){
     const url=await S.store.url(m);download(url,m.name||'attachment')
   }
 }
 // Share a single reachability check across all failed images in a long note.
-const pendingPreviews=new Map()
-let retryTimer=null,retryDelay=1000
+const pendingPreviews=new Map<HTMLElement,{retry:()=>void;label:HTMLElement}>()
+let retryTimer:ReturnType<typeof setTimeout>|undefined,retryDelay=1000
 function resumePreviews(){
-  clearTimeout(retryTimer);retryTimer=null;retryDelay=1000
+  clearTimeout(retryTimer);retryTimer=undefined;retryDelay=1000
   const jobs=[...pendingPreviews.values()]
   pendingPreviews.clear()
   for(const job of jobs)job.retry()
@@ -127,33 +154,34 @@ function schedulePreviews(){
   if(retryTimer||!pendingPreviews.size)return
   retryTimer=setTimeout(async()=>{
     for(const item of pendingPreviews.keys())if(!item.isConnected)pendingPreviews.delete(item)
-    if(!pendingPreviews.size){retryTimer=null;retryDelay=1000;return}
+    if(!pendingPreviews.size){retryTimer=undefined;retryDelay=1000;return}
     if(await checkConnection()){
       resumePreviews()
     }else{
       for(const {label} of pendingPreviews.values())label.textContent=L('连接已断开，等待重连','Waiting for the private connection')
-      retryTimer=null
+      retryTimer=undefined
       retryDelay=Math.min(12000,retryDelay*2)
       schedulePreviews()
     }
   },retryDelay)
 }
 if(typeof document!=='undefined')document.addEventListener('ink:reconnected',resumePreviews)
-export function previewNode(m,kind=mediaKind(m),options: any = {}){
+export function previewNode(m:MediaRef,kind:MediaKind=mediaKind(m),options:PreviewOptions={}):HTMLElement{
   const alt=options.alt||m.name||''
   const external=kind==='video'&&embedURL(m.url)
   if(external&&!options.thumb){
     return h('iframe',{class:'video-embed',loading:'lazy',src:external,title:alt,allow:'fullscreen; picture-in-picture; encrypted-media',allowfullscreen:'',referrerpolicy:'no-referrer',sandbox:'allow-scripts allow-same-origin allow-presentation'})
   }
   if(kind==='file'||external)return btn(fileIcon(kind),m.name||L('附件','Attachment'),()=>saveMedia(m).catch(fail),'file-preview')
-  const node=kind==='image'?h('img',{alt,draggable:false,loading:options.eager?'eager':'lazy',decoding:'async',referrerpolicy:'no-referrer'}):
-    h(kind,{controls:!options.thumb,preload:'metadata',playsinline:'',muted:!!options.thumb,'aria-label':alt})
+  const mediaProps={controls:!options.thumb,preload:'metadata',playsinline:'',muted:!!options.thumb,'aria-label':alt}
+  const node:HTMLImageElement|HTMLMediaElement=kind==='image'?h('img',{alt,draggable:false,loading:options.eager?'eager':'lazy',decoding:'async',referrerpolicy:'no-referrer'}):
+    kind==='video'?h('video',mediaProps):h('audio',mediaProps)
   node.className='media-object '+(options.thumb?'thumbnail':'')
-  if(!options.thumb&&['image','video'].includes(kind)&&Number.isFinite(m.ratio)&&m.ratio>0)node.style.aspectRatio='auto '+m.ratio
-  let attempts=0,card=null
+  if(!options.thumb&&['image','video'].includes(kind)&&m.ratio!==undefined&&Number.isFinite(m.ratio)&&m.ratio>0)node.style.aspectRatio='auto '+m.ratio
+  let attempts=0,card:HTMLElement|null=null
   const load=async()=>{
     try{
-      const url=await S.store.url(m)
+      const url=await S.store?.url(m)
       if(!url){unavailable();return}
       node.src=url
     }catch{unavailable()}
@@ -168,33 +196,35 @@ export function previewNode(m,kind=mediaKind(m),options: any = {}){
   }
   function unavailable(){
     if(card||!node.parentNode)return
-    const auto=S.store.private&&m.asset&&!m.url&&attempts++<3
+    const auto=S.store?.private&&m.asset&&!m.url&&attempts++<3
     const label=span('',auto?L('正在重试加载','Retrying preview'):L('预览加载失败','Preview unavailable'))
     const manual=()=>{attempts=0;retry()}
-    card=options.thumb?btn(fileIcon(kind),'',manual,'tiny',L('重新加载','Retry')):
+    const replacement:HTMLElement=options.thumb?btn(fileIcon(kind),'',manual,'tiny',L('重新加载','Retry')):
       div('media-error',icon('alert',18),label,
         btn('refresh',L('重试','Retry'),manual,'btn border small'),
         btn('download',L('打开原文件','Open original'),()=>saveMedia(m).catch(fail),'btn border small'))
+    card=replacement
     node.replaceWith(card)
     if(auto){pendingPreviews.set(card,{retry,label});schedulePreviews()}
   }
   node.addEventListener('error',unavailable)
   node.addEventListener(kind==='image'?'load':'loadedmetadata',()=>{attempts=0})
-  if(kind!=='image'&&!options.thumb){
+  if(kind!=='image'&&!options.thumb&&'duration' in node){
+    const player=node
     const key='play:'+String(m.asset||m.url)
     node.addEventListener('loadedmetadata',()=>{
       try{
         const saved=Number(sessionStorage.getItem(key))
-        if(saved>1&&saved<node.duration-1)node.currentTime=saved
+        if(saved>1&&saved<player.duration-1)player.currentTime=saved
       }catch{}
     })
-    node.addEventListener('timeupdate',()=>{try{if(!node.paused)sessionStorage.setItem(key,String(node.currentTime))}catch{}})
+    node.addEventListener('timeupdate',()=>{try{if(!player.paused)sessionStorage.setItem(key,String(player.currentTime))}catch{}})
     node.addEventListener('ended',()=>{try{sessionStorage.removeItem(key)}catch{}})
   }
   load()
   return node
 }
-export function lightbox(media: any, index: any = 0, kind?: any, origin: any = null){
+export function lightbox(media:MediaRef|MediaRef[],index=0,kind?:MediaKind,origin:Element|null=null){
   const items=Array.isArray(media)?media:[media]
   const m=items[index],type=kind||mediaKind(m)
   const content=previewNode(m,type,{eager:true})
@@ -204,8 +234,8 @@ export function lightbox(media: any, index: any = 0, kind?: any, origin: any = n
     content.style.transform='translate('+dx+'px,'+dy+'px) rotate('+rotation+'deg) scale('+zoom+')'
     scale.textContent=Math.round(zoom*100)+'%'
   }
-  const zoomBy=n=>{zoom=clamp(zoom+n,.25,6);if(zoom<=1){dx=dy=0}draw()}
-  const navigate=n=>lightbox(items,(index+n+items.length)%items.length)
+  const zoomBy=(n:number)=>{zoom=clamp(zoom+n,.25,6);if(zoom<=1){dx=dy=0}draw()}
+  const navigate=(n:number):void=>lightbox(items,(index+n+items.length)%items.length)
   const imageTools=type==='image'?[ib('minus',L('缩小','Zoom out'),()=>zoomBy(-.25)),btn(null,scale,()=>{zoom=1;dx=dy=0;rotation=0;draw()},'btn small'),ib('plus',L('放大','Zoom in'),()=>zoomBy(.25)),ib('refresh',L('旋转','Rotate'),()=>{rotation+=90;draw()})]:null
   if(type==='image'){
     content.ondblclick=()=>zoomBy(zoom>1?1-zoom:1)
@@ -239,23 +269,23 @@ export function lightbox(media: any, index: any = 0, kind?: any, origin: any = n
     items.length>1?[ib('left',L('上一个','Previous'),()=>navigate(-1),'prev'),ib('right',L('下一个','Next'),()=>navigate(1),'next')]:null
   ],{cls:'lightbox',width:innerWidth,focus:false,title:m.name,close:()=>document.removeEventListener('keydown',onKey)})
   document.addEventListener('keydown',onKey)
-  if(type==='image')zoomImage(box,content,origin)
+  if(type==='image'&&content instanceof HTMLImageElement)zoomImage(box,content,origin)
 }
-export function fileList(media,changeList){
+export function fileList(media:MediaRef[]|null|undefined,changeList?:((next:MediaRef[],index:number)=>void)|null){
   const files=media||[]
   return div('file-list',files.map((m,i)=>{
     const kind=mediaKind(m)
-    return div('file-row',btn(null,[kind==='image'?previewNode(m,kind,{thumb:true}):icon(fileIcon(kind),18),span('truncate',m.name)],(e,t)=>lightbox(files,i,kind,$('img',t)),'file-name'),grow(),
+    return div('file-row',btn(null,[kind==='image'?previewNode(m,kind,{thumb:true}):icon(fileIcon(kind),18),span('truncate',m.name)],(_e:MouseEvent,t:HTMLButtonElement)=>lightbox(files,i,kind,$('img',t)),'file-name'),grow(),
       ib(m.url?'external':'download',L('下载','Download'),()=>saveMedia(m).catch(fail),'tiny',16),
       changeList?ib('x',L('移除','Remove'),()=>changeList(files.filter((_,j)=>i!==j),i),'tiny',16):null)
   }))
 }
-export function pickBlockMedia(target,p,b){
+export function pickBlockMedia(target:MediaTarget,p:Page,b:Block){
   const locate=()=>{
-    const page=S.doc.pages[p.id],slot=page?.blocks.find(x=>x.id===b.id)
-    if(slot&&!page.locked&&slot.type===b.type)return {page,slot}
+    const page=S.doc?.pages[p.id],slot=page?.blocks.find(x=>x.id===b.id)
+    if(page&&slot&&!page.locked&&slot.type===b.type)return {page,slot}
   }
-  mediaPicker(target,b.type,([file])=>{
+  mediaPicker(target,toMediaKind(b.type),([file])=>{
     const match=locate()
     if(!match)return
     const {page,slot}=match
@@ -269,19 +299,19 @@ export function pickBlockMedia(target,p,b){
     if(match)insertMedia(match.page,match.page.blocks.indexOf(match.slot),files,{target:b.id})
   }})
 }
-export function mediaBlock(p,b,locked){
-  const m=b.media,kind=b.type
-  if(b.upload)return uploadSlot(p,b,locked)
-  const replace=target=>pickBlockMedia(target,p,b)
-  if(!m)return btn(fileIcon(kind),L('添加','Add ')+kindName(kind),(e,t)=>!locked&&replace(t),'upload-btn')
+export function mediaBlock(p:Page,b:Block,locked=false):HTMLElement{
+  const m=b.media,kind=toMediaKind(b.type)
+  if(b.upload)return uploadSlot(p,b,locked,b.upload)
+  const replace=(target:MediaTarget)=>pickBlockMedia(target,p,b)
+  if(!m)return btn(fileIcon(kind),L('添加','Add ')+kindName(kind),(_e:MouseEvent,t:HTMLButtonElement)=>!locked&&replace(t),'upload-btn')
   const view=div('media-wrap align-'+(b.align||'center'))
-  const figure=h('figure',{class:'media-figure media-'+kind,style:{width:clamp(+b.width||100,12,100)+'%'}})
+  const figure=h('figure',{class:'media-figure media-'+kind,style:{width:clamp(Number(b.width)||100,12,100)+'%'}})
   const following=p.blocks[p.blocks.indexOf(b)+1]
   const generated=p.notionLayout&&importedCaption(b,following)
   let caption=h('figcaption',{contenteditable:locked?'false':'plaintext-only','data-placeholder':L('添加说明…','Write a caption…'),
-    hidden:!b.caption||!!generated,oninput:()=>typing(p,b.id+'caption',()=>b.caption=caption.innerText),onkeydown:e=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey){stop(e);caption.blur()}},
+    hidden:!b.caption||!!generated,oninput:()=>typing(p,b.id+'caption',()=>b.caption=caption.innerText),onkeydown:(e:KeyboardEvent)=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey){stop(e);caption.blur()}},
     onblur:()=>{caption.hidden=!caption.innerText}},generated?'':b.caption||'')
-  function menu(target){
+  const menu=(target:HTMLElement)=>{
     pop(target,[
       !locked&&['image','video'].includes(kind)?[div('choices',...['Left','Center','Right'].map((x,i)=>btn('align'+x,[L('靠左','Left'),L('居中','Center'),L('靠右','Right')][i],()=>{
         dismiss();change(title(p),()=>b.align=x.toLowerCase(),true,p)
@@ -290,12 +320,12 @@ export function mediaBlock(p,b,locked){
       item(m.url?'external':'download',m.url?L('打开链接','Open link'):L('下载','Download'),()=>saveMedia(m).catch(fail)),
       !locked?[item('refresh',L('替换','Replace'),()=>replace(pos(figure))),
         item('text',L('添加说明','Caption'),()=>{
-          if(generated==='paragraph'||following?.mediaCaption)return S.focusBlock(p,following,'end')
+          if(generated==='paragraph'||following?.mediaCaption)return S.focusBlock?.(p,following,'end')
           caption.hidden=false;focusSoon(caption)
         }),
-        kind==='image'?item('link',L('添加链接','Add link'),()=>promptText(L('图片链接','Image link'),b.href||'',url=>change(title(p),()=>b.href=safeURL(url),true,p))):null,
-        kind==='image'?item('pen',L('替代文字','Alt text'),()=>promptText(L('替代文字','Alt text'),b.alt||'',text=>change(title(p),()=>b.alt=text,true,p))):null,
-        line(),item('trash',L('删除','Delete'),()=>S.removeBlock(p,b),null,'danger')]:null
+        kind==='image'?item('link',L('添加链接','Add link'),()=>promptText(L('图片链接','Image link'),b.href||'',(url:string)=>change(title(p),()=>b.href=safeURL(url),true,p))):null,
+        kind==='image'?item('pen',L('替代文字','Alt text'),()=>promptText(L('替代文字','Alt text'),b.alt||'',(text:string)=>change(title(p),()=>b.alt=text,true,p))):null,
+        line(),item('trash',L('删除','Delete'),()=>S.removeBlock?.(p,b),null,'danger')]:null
     ],{align:'right',width:225})
   }
   if(kind==='file'){
@@ -315,7 +345,7 @@ export function mediaBlock(p,b,locked){
         if(!container)return
         const initial=b.width||100
         let next=initial
-        dragResize(e,dx=>{
+        dragResize(e,(dx:number)=>{
           next=clamp(Math.round((w+dx*side*((b.align||'center')==='center'?2:1))*100/container),Math.min(100,12000/container),100)
           figure.style.width=next+'%'
         },()=>{if(next!==initial)change(title(p),()=>b.width=next,false,p)})
@@ -326,13 +356,13 @@ export function mediaBlock(p,b,locked){
   }
   const actions=div('media-tools',kind!=='file'?ib('maximize',L('查看','View'),()=>lightbox(m,0,kind,$('img',figure)),'',16):null,
     ib(m.url?'external':'download',L('打开原文件','Open original'),()=>saveMedia(m).catch(fail),'',16),
-    ib('more',L('更多','More'),(e,t)=>menu(t),'',16))
+    ib('more',L('更多','More'),(_e:MouseEvent,t:HTMLButtonElement)=>menu(t),'',16))
   figure.append(actions,caption);view.append(figure)
   return view
 }
 
-const jobs=new Map()
-function releaseJob(job,completed=false){
+const jobs=new Map<string,UploadJob>()
+function releaseJob(job:UploadJob,completed=false){
   jobs.delete(job.marker.id)
   if(!completed)job.controller.abort()
   if(!completed)job.dock?.remove()
@@ -340,18 +370,18 @@ function releaseJob(job,completed=false){
 }
 export function reconcileUploads(){
   if(!jobs.size)return
-  const live=new Set(findUploads(S.doc).map(({b})=>b.upload.id))
+  const live=new Set(findUploads(S.doc).map(({b})=>b.upload?.id))
   for(const [id,job] of jobs)if(!live.has(id))releaseJob(job)
   queueMicrotask(()=>{for(const job of jobs.values())if(job.dock)paintUpload(job)})
 }
-function jobNodes(id){
+function jobNodes(id:string):HTMLElement[]{
   return $$('.upload-slot').filter(el=>el.dataset.transfer===id)
 }
-function paintUpload(job){
+function paintUpload(job:UploadJob){
   const waiting=job.phase==='queued'
   const finalizing=job.progress>=1
   const phase=waiting?L('等待上传','Queued'):finalizing?L('正在保存…','Saving…'):
-    S.store.private?L('正在上传','Uploading'):L('正在保存','Saving')
+    S.store?.private?L('正在上传','Uploading'):L('正在保存','Saving')
   const percent=Math.min(99,Math.floor(job.progress*100))+'%'
   const nodes=jobNodes(job.marker.id)
   const visible=nodes.some(el=>{
@@ -363,18 +393,20 @@ function paintUpload(job){
     nodes.push(job.dock)
   }
   for(const el of nodes){
-    const progress=$('progress',el)
+    const progress=$<HTMLProgressElement>('progress',el)
     if(!progress)continue
     progress.value=job.progress
-    $('.transfer-state',el).textContent=phase
-    $('.transfer-pct',el).textContent=waiting||finalizing?'':percent
+    const stateEl=$('.transfer-state',el)
+    if(stateEl)stateEl.textContent=phase
+    const pctEl=$('.transfer-pct',el)
+    if(pctEl)pctEl.textContent=waiting||finalizing?'':percent
   }
 }
-function refreshSlot(p,b,id){
+function refreshSlot(p:Page,b:Block,id:string){
   // Only swap the body of this block. Leave the user's current selection, IME and scroll alone.
   for(const slot of jobNodes(id)){
-    const el=slot.closest('.block')
-    if(el?.dataset.bid!==b.id||el.closest('[data-doc]')?.dataset.doc!==p.id)continue
+    const el=slot.closest<HTMLElement>('.block')
+    if(el?.dataset.bid!==b.id||el.closest<HTMLElement>('[data-doc]')?.dataset.doc!==p.id)continue
     el.classList.remove('b-video','b-image','b-audio','b-file')
     el.classList.add('b-'+b.type)
     const next=mediaBlock(p,b,p.locked)
@@ -384,17 +416,17 @@ function refreshSlot(p,b,id){
     else media.addEventListener(media.tagName==='IMG'?'load':'loadedmetadata',()=>reveal(media,0,3,270),{once:true})
   }
 }
-function cancelSlot(p,b){
+function cancelSlot(p:Page,b:Block){
   if(p.locked||!b.upload)return
-  const id=b.upload.id
+  const id=b.upload?.id
   if(!b.media){
     const at=p.blocks.indexOf(b)
     if(at<0)return
-    if(p.blocks.length===1||b.columns||p.blocks[at+1]?.type!=='text')return S.removeBlock(p,b)
+    if(p.blocks.length===1||b.columns||p.blocks[at+1]?.type!=='text')return S.removeBlock?.(p,b)
     change(title(p),()=>p.blocks.splice(at,1),false,p)
     for(const node of jobNodes(id)){
-      const row=node.closest('.block')
-      if(row?.dataset.bid===b.id&&row.closest('[data-doc]')?.dataset.doc===p.id)row.remove()
+      const row=node.closest<HTMLElement>('.block')
+      if(row?.dataset.bid===b.id&&row.closest<HTMLElement>('[data-doc]')?.dataset.doc===p.id)row.remove()
     }
   }else{
     change(title(p),()=>delete b.upload,false,p)
@@ -402,40 +434,49 @@ function cancelSlot(p,b){
   }
   reconcileUploads()
 }
-function uploadSlot(p,b,locked){
-  const {id,name,size}=b.upload,job=jobs.get(id)
+function uploadSlot(p:Page,b:Block,locked:boolean,{id,name,size}:UploadJob['marker']){
+  const job=jobs.get(id)
   const kind=job?.kind||b.type
   const visual=kind==='video'||kind==='image'
   const failed=!job||job.phase==='failed'
   const shell=h('div',{class:'upload-slot align-'+(b.align||'center'),'data-transfer':id})
   const card=h('div',{class:'upload-card'+(visual?' visual':'')+(failed?' failed':''),
-    style:{width:clamp(+b.width||100,12,100)+'%'},'aria-busy':String(!failed)})
+    style:{width:clamp(Number(b.width)||100,12,100)+'%'},'aria-busy':String(!failed)})
   if(visual){
     card.style.aspectRatio=String(job?.ratio||16/9)
     card.append(icon(kind,36))
     if(job?.url){
-      const video=kind==='video'
-      const preview=video?h('video',{preload:'metadata',muted:true,playsinline:''}):h('img',{alt:''})
-      preview.className='upload-preview'
-      preview.draggable=false
-      preview.setAttribute('aria-hidden','true')
-      preview.addEventListener(video?'loadedmetadata':'load',()=>{
-        const ratio=video?preview.videoWidth/preview.videoHeight:preview.naturalWidth/preview.naturalHeight
+      const onReady=(preview:HTMLElement,ratio:number)=>{
         if(!Number.isFinite(ratio)||ratio<=0||!card.isConnected)return
         const focused=document.activeElement
-        const writing=focused?.matches('.rich')&&card.closest('[data-doc]')===focused.closest('[data-doc]')&&
+        const writing=focused&&focused.matches('.rich')&&card.closest('[data-doc]')===focused.closest('[data-doc]')&&
           !!(card.compareDocumentPosition(focused)&Node.DOCUMENT_POSITION_FOLLOWING)
         const y=writing?pos(focused).top:0
         job.ratio=ratio
         card.style.aspectRatio=String(ratio)
-        if(writing){
+        if(writing&&focused){
           const scroll=focused.closest('.scroller')
           if(scroll)scroll.scrollTop+=pos(focused).top-y
         }
         preview.classList.add('ready')
-      },{once:true})
-      preview.src=job.url
-      card.append(preview)
+      }
+      if(kind==='video'){
+        const preview=h('video',{preload:'metadata',muted:true,playsinline:''})
+        preview.className='upload-preview'
+        preview.draggable=false
+        preview.setAttribute('aria-hidden','true')
+        preview.addEventListener('loadedmetadata',()=>onReady(preview,preview.videoWidth/preview.videoHeight),{once:true})
+        preview.src=job.url
+        card.append(preview)
+      }else{
+        const preview=h('img',{alt:''})
+        preview.className='upload-preview'
+        preview.draggable=false
+        preview.setAttribute('aria-hidden','true')
+        preview.addEventListener('load',()=>onReady(preview,preview.naturalWidth/preview.naturalHeight),{once:true})
+        preview.src=job.url
+        card.append(preview)
+      }
     }
   }
   const cancel=locked?null:ib('x',failed?L('移除占位','Remove placeholder'):L('取消上传','Cancel upload'),()=>cancelSlot(p,b),'tiny',16)
@@ -449,18 +490,18 @@ function uploadSlot(p,b,locked){
     queueMicrotask(()=>{if(shell.isConnected)paintUpload(job)})
   }
   card.append(details)
-  details.addEventListener('mousedown',e=>{if(e.target.closest('button'))e.preventDefault()})
+  details.addEventListener('mousedown',e=>{if(e.target instanceof Element&&e.target.closest('button'))e.preventDefault()})
   shell.append(card)
   return shell
 }
-async function runUpload(job){
+async function runUpload(job:UploadJob){
   const {id,name}=job.marker
-  if(!jobs.has(id)||job.phase==='sending')return
+  if(!jobs.has(id)||job.phase==='sending'||!S.store)return
   const retry=job.phase==='failed'
   job.phase='sending';job.progress=0
-  if(retry)for(const {p,b} of findUploads(S.doc))if(b.upload.id===id)refreshSlot(p,b,id)
+  if(retry)for(const {p,b} of findUploads(S.doc))if(b.upload?.id===id)refreshSlot(p,b,id)
   const cancel=()=>{
-    for(const {p,b} of findUploads(S.doc))if(b.upload.id===id)cancelSlot(p,b)
+    for(const {p,b} of findUploads(S.doc))if(b.upload?.id===id)cancelSlot(p,b)
   }
   const dock=div('upload-progress',div('row',icon('upload',16),span('truncate grow',name),span('transfer-state meta'),span('transfer-pct meta'),
     ib('x',L('取消上传','Cancel upload'),cancel,'tiny',14)),
@@ -475,15 +516,15 @@ async function runUpload(job){
   let updated
   try{
     paintUpload(job)
-    const media=await S.store.upload(job.file,n=>{job.progress=n;paintUpload(job)},job.controller.signal)
+    const media=await S.store.upload(job.file,(n:number)=>{job.progress=n;paintUpload(job)},job.controller.signal)
     if(!jobs.has(id)||job.controller.signal.aborted)return
     updated=finishUpload(id,{kind:job.kind,media:job.ratio?{...media,ratio:job.ratio}:media})
     releaseJob(job,true)
   }catch(err){
     if(job.controller.signal.aborted)return
     job.phase='failed'
-    job.error=err.name==='QuotaExceededError'?L('此浏览器的存储空间不足','Browser storage is full'):err.message||L('上传失败','Upload failed')
-    for(const {p,b} of findUploads(S.doc))if(b.upload.id===id)refreshSlot(p,b,id)
+    job.error=err instanceof Error&&err.name==='QuotaExceededError'?L('此浏览器的存储空间不足','Browser storage is full'):(err instanceof Error&&err.message)||L('上传失败','Upload failed')
+    for(const {p,b} of findUploads(S.doc))if(b.upload?.id===id)refreshSlot(p,b,id)
   }finally{
     document.removeEventListener('scroll',onScroll,true)
     job.dock=null;S.uploads--
@@ -494,15 +535,15 @@ async function runUpload(job){
   }
   for(const {p,b} of updated||[])refreshSlot(p,b,id)
 }
-export async function insertMedia(p,at,files,opts: any = {}){
-  if(p.database||p.locked||!files?.length||p!==S.doc.pages[p.id]||S.status==='conflict')return
+export async function insertMedia(p:Page,at:number,files:ArrayLike<File>,opts:{target?:string;before?:boolean}={}){
+  if(p.database||p.locked||!files?.length||p!==S.doc?.pages[p.id]||S.status==='conflict')return
   const anchor=p.blocks[at]
   const target=opts.target||(files.length===1&&anchor&&!anchor.media&&!anchor.upload&&Object.hasOwn(types,anchor.type)?anchor.id:null)
-  const batch=Array.from(files,file=>{
-    const kind=target&&anchor.type==='file'?'file':mediaKind(file)
-    return {...uploadEntry(file,kind),file,phase:'queued',progress:0,controller:new AbortController()} as any
+  const batch=Array.from(files,(file):UploadJob=>{
+    const kind=target&&anchor?.type==='file'?'file':mediaKind(file)
+    return {...uploadEntry(file,kind),file,phase:'queued',progress:0,controller:new AbortController()}
   })
-  let line
+  let line:Block|null|undefined
   change(title(p),()=>{
     line=placeUploads(p,at,batch,{...opts,target})
     for(const job of batch){
@@ -510,6 +551,6 @@ export async function insertMedia(p,at,files,opts: any = {}){
       if(['video','image'].includes(job.kind))job.url=URL.createObjectURL(job.file)
     }
   },true,p)
-  if(line)S.focusBlock(p,line,0)
+  if(line)S.focusBlock?.(p,line,0)
   for(const job of batch)await runUpload(job)
 }

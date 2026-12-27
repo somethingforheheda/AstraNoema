@@ -2,6 +2,11 @@ import { S, editing } from '../public/state.js'
 import { flashCopied } from '../public/motion.js'
 import { portraitUrl } from './portraits'
 import {
+  type Child,
+  type Option,
+  type Picker,
+  type ChoiceValue,
+  type DialogOptions,
   h,
   icon,
   div,
@@ -20,7 +25,7 @@ import {
 } from '../public/ui.js'
 import { sidebarClosed } from '../public/navigation.js'
 import { clearDepartures, enterPane, exitPane } from './panels'
-import { send, type Person, type Data } from './net'
+import { config, send, type Person, type Data } from './net'
 // Resolve on read so language switches keep numeric permission IDs intact.
 export const labels: Readonly<Record<number, string>> = {
   get 0() { return L('无权限', 'No access') },
@@ -37,21 +42,22 @@ export const kinds: Record<string, string> = {
   get member() { return L('成员', 'Member') },
   get anonymous() { return L('匿名访客', 'Anonymous guest') },
 }
-export const row = (...nodes: any[]) => div('bl-row', ...nodes)
-export const stack = (...nodes: any[]) => div('bl-stack', ...nodes)
-export const sub = (...nodes: any[]) => div('bl-sub', ...nodes)
-export const flex = (...nodes: any[]) => div('bl-grow', ...nodes)
-export const quiet = (txt: string, run: Function, ic?: string) => button(txt, run, 'btn small', ic)
-export const action = (txt: string, run: Function, ic?: string) => button(txt, run, 'btn primary', ic)
+type ButtonAction = (button: HTMLButtonElement, event: MouseEvent) => unknown
+export const row = (...nodes: Child[]) => div('bl-row', ...nodes)
+export const stack = (...nodes: Child[]) => div('bl-stack', ...nodes)
+export const sub = (...nodes: Child[]) => div('bl-sub', ...nodes)
+export const flex = (...nodes: Child[]) => div('bl-grow', ...nodes)
+export const quiet = (txt: string, run: ButtonAction, ic?: string) => button(txt, run, 'btn small', ic)
+export const action = (txt: string, run: ButtonAction, ic?: string) => button(txt, run, 'btn primary', ic)
 export const badge = (txt: string) => span('bl-badge', txt)
-export function button(txt: string, run: Function, cls = 'btn border', ic?: string) {
+export function button(txt: string, run: ButtonAction, cls = 'btn border', ic?: string) {
   return btn(
     ic || null,
     txt,
-    async (e: Event, b: HTMLButtonElement) => {
+    async (event, b) => {
       b.disabled = true
       try {
-        await run(b, e)
+        await run(b, event)
       } catch (e) {
         fail(e)
       } finally {
@@ -81,7 +87,7 @@ function photoFor(u: Person) {
     photoCache.set(key, hit)
     return hit
   }
-  const load = send('portrait-photo', { user: u.id, portrait: u.portrait, page: editing()?.id })
+  const load = send<{ png: string }>('portrait-photo', { user: u.id, portrait: u.portrait, page: editing()?.id })
     .then(({ png }) => 'data:image/png;base64,' + png)
     .catch(() => {
       photoCache.delete(key)
@@ -110,7 +116,7 @@ export function avatar(u: Person) {
   const art = portraitUrl(mark)
   const image = (src: string) => {
     host.classList.add('bl-avatar-image')
-    host.replaceChildren(h('img', { src, alt: '', draggable: 'false' }))
+    host.replaceChildren(h('img', { src, alt: '', draggable: false }))
   }
   if (art) image(art)
   else if (u.kind === 'anonymous') {
@@ -129,10 +135,10 @@ export function avatar(u: Person) {
 
 export function box(
   name: string,
-  content: any,
-  footer: any = null,
+  content: Child,
+  footer: Child = null,
   width = 480,
-  focus: any = false,
+  focus: DialogOptions['focus'] = false,
   close?: () => void,
 ) {
   return modal([modalHead(name), div('modal-body bl-stack', content), footer && div('modal-foot', footer)], {
@@ -145,8 +151,8 @@ export function box(
 }
 
 // Keep a read for the lifetime of one dialog. A failed read can be retried.
-export function dialogRead<T>(load: () => Promise<T>) {
-  let cached: Promise<T> | undefined
+export function dialogRead<P extends Promise<unknown>>(load: () => P) {
+  let cached: P | undefined
   return (refresh = false) => {
     if (refresh || !cached) {
       const pending = load()
@@ -159,7 +165,7 @@ export function dialogRead<T>(load: () => Promise<T>) {
   }
 }
 
-export type TabPanel = { content: any; footer?: any }
+export type TabPanel = { content: Child; footer?: Child }
 export type TabRefresh = (fresh?: boolean) => Promise<void>
 
 export function tabBox(
@@ -170,6 +176,7 @@ export function tabBox(
   className = '',
   tabLabel: (tab: string) => string = (name) => name,
 ) {
+  const active = watchSession()
   let selected = initial,
     revision = 0,
     closed = false
@@ -195,11 +202,12 @@ export function tabBox(
   })
 
   async function show(tab: string, fresh = false) {
-    if (closed) return
+    if (closed || !active()) return
     selected = tab
     const current = ++revision
+    const isCurrent = () => !closed && current === revision && active()
     const caption = title(tab)
-    head.querySelector('h2').textContent = caption
+    head.querySelector('h2')?.replaceChildren(caption)
     dialog.setAttribute('aria-label', caption)
     buttons.forEach((b, i) => {
       b.classList.toggle('active', names[i] === tab)
@@ -209,22 +217,22 @@ export function tabBox(
     footer.replaceChildren()
     content.scrollTop = 0
     const refresh: TabRefresh = async (force = false) => {
-      if (!closed && selected === tab) await show(tab, force)
+      if (isCurrent()) await show(tab, force)
     }
     try {
       const result = render(tab, refresh, fresh)
-      if (result instanceof Promise) content.replaceChildren(sub(L('正在加载…', 'Loading…')))
+      if (isPending(result)) content.replaceChildren(sub(L('正在加载…', 'Loading…')))
       const panel = await result
-      if (closed || current !== revision) return
+      if (!isCurrent()) return
       content.replaceChildren()
       append(content, panel.content)
       append(footer, panel.footer)
       footer.hidden = !footer.children.length
     } catch (error) {
-      if (closed || current !== revision) return
+      if (!isCurrent()) return
       content.replaceChildren(
         sub(error instanceof Error ? error.message : String(error)),
-        button(L('重试', 'Retry'), () => show(tab, true)),
+        button(L('重试', 'Retry'), () => refresh(true)),
       )
     }
   }
@@ -242,7 +250,18 @@ export function personChoice(u: Person, group?: string) {
     },
   ] as const
 }
-export function chooser(opts: any[], value: any, fn: Function, desc = L('选择权限', 'Select access'), search?: string) {
+function isPending(value: unknown): value is PromiseLike<unknown> {
+  return value != null && (typeof value === 'object' || typeof value === 'function') &&
+    'then' in value && typeof value.then === 'function'
+}
+
+export function chooser(
+  opts: readonly Option[],
+  value: ChoiceValue | undefined | null,
+  fn: (value: string) => unknown,
+  desc = L('选择权限', 'Select access'),
+  search?: string,
+): Picker {
   let previous = String(value)
   const node = select(
     opts,
@@ -251,7 +270,7 @@ export function chooser(opts: any[], value: any, fn: Function, desc = L('选择�
       const focused = document.activeElement === node
       try {
         const result = fn(v)
-        if (result?.then) {
+        if (isPending(result)) {
           node.disabled = true
           await result
         }
@@ -278,9 +297,9 @@ const access: readonly [string, string, string][] = [
   ['pen', '可以修改内容和调整顺序', 'Can edit content and reorder blocks'],
   ['shield', '可以编辑内容和管理访问权限', 'Can edit content and manage access'],
 ]
-export const levels = (arr: number[]) =>
-  arr.map((i) => [String(i), labels[i], { icon: access[i][0], description: L(access[i][1], access[i][2]) }])
-export function check(txt: string, value: boolean, run: Function = () => {}) {
+export const levels = (arr: readonly number[]) =>
+  arr.map<Option>((i) => [String(i), labels[i], { icon: access[i][0], description: L(access[i][1], access[i][2]) }])
+export function check(txt: string, value: boolean, run: (checked: boolean) => unknown = () => {}) {
   const field = h('input', { type: 'checkbox', checked: value })
   field.onchange = async () => {
     try {
@@ -300,19 +319,37 @@ export function clip(value: string, caption = L('复制链接', 'Copy link')) {
     button(caption, (b: HTMLElement) => { copyText(value); flashCopied(b) }, 'btn border', 'link'),
   )
 }
-export async function clean() {
-  await S.team.flush()
+// The same Team adapter may acquire a new user or workspace between awaits.
+export function watchSession(team = S.team) {
+  const login = config.actor, actor = login?.id
+  const user = team.info.user.id, workspace = team.info.workspace?.id
+  return () => S.team === team && !team.ended && config.actor === login && config.actor?.id === actor &&
+    team.info.user.id === user && team.info.workspace?.id === workspace
+}
+function requireSession(active: () => boolean) {
+  if (!active()) throw new DOMException(L('会话已切换', 'Session changed'), 'AbortError')
+}
+async function flushSession(team: typeof S.team, active: () => boolean) {
+  await team.flush()
+  requireSession(active)
   if (S.status !== 'saved') throw Error(L('请等待更改保存完毕', 'Wait for changes to finish saving'))
 }
+export function clean() {
+  return flushSession(S.team, watchSession())
+}
 export async function write(cmd: string, data: Data = {}) {
-  await clean()
+  const team = S.team, active = watchSession(team)
+  await flushSession(team, active)
+  requireSession(active)
   const result = await send(cmd, data)
-  await S.team.refresh()
+  requireSession(active)
+  await team.refresh()
+  requireSession(active)
   return result
 }
 export const elText = (s: string, hint: string, rows = 4) =>
   h('textarea', { class: 'input bl-area', rows, placeholder: hint, 'aria-label': hint, value: s })
-export function layout(track: string, caption: string, tools: any[] = []) {
+export function layout(track: string, caption: string, tools: readonly Child[] = []) {
   hide(true)
   sidebarClosedIfNeeded()
   const heading = h('h3', '', caption)
@@ -347,7 +384,7 @@ const responses: Record<string, [string, string, string]> = {
   '✅': ['checkSquare', '完成', 'Done'],
 }
 export const reactions = Object.keys(responses)
-export function reactionButton(value: string, run: Function, count?: number, mine = false) {
+export function reactionButton(value: string, run: ButtonAction, count?: number, mine = false) {
   const [glyph, zh, en] = responses[value] || ['smile', '回应', 'React']
   const label = L(zh, en)
   const control = button(

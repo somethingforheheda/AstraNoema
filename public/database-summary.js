@@ -24,7 +24,7 @@ function summaryFooterHeight(footer) {
 }
 function formatSummaryValue(value, mode, col) {
   if (typeof value === "number") {
-    return formatNumber(value, NUMERIC_FORMAT_MODES.has(mode) ? col : null);
+    return formatNumber(value, NUMERIC_FORMAT_MODES.has(mode) ? col : void 0);
   }
   return String(value ?? "");
 }

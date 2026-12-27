@@ -3,7 +3,7 @@ import {compileFormula, executeBytecode, pageReference, getFormulaGraph, getCach
 import {spanIndex} from './cells.js'
 import {activeFilterNodes, UNARY_FILTERS, queryDatabase, groupRows, groupRowsNested, aggregateValues, evaluateFilterMatch, getTableIndex, invalidateDatabaseIndex, invalidateRecordIndex} from './db-query.js'
 const uid = () => [...crypto.getRandomValues(new Uint32Array(3))].map((n) => n.toString(36)).join("");
-const clone = (v) => v === void 0 ? void 0 : structuredClone(v);
+const clone = (v) => v === void 0 ? v : structuredClone(v);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const colors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
 const has = (obj, id) => obj != null && Object.hasOwn(obj, id);
@@ -46,7 +46,13 @@ const plusDays = (n, day = /* @__PURE__ */ new Date()) => {
   d.setUTCDate(d.getUTCDate() + n);
   return Number.isFinite(d.getTime()) && d.getUTCFullYear() >= 0 && d.getUTCFullYear() <= 9999 ? d.toISOString().slice(0, 10) : "";
 };
-const dayRange = (v) => typeof v === "object" && v ? [v.start || "", v.end || ""] : [v || "", ""];
+const dayRange = (value2) => {
+  if (value2 && typeof value2 === "object") {
+    const start = "start" in value2 ? value2.start : "", end = "end" in value2 ? value2.end : "";
+    return [typeof start === "string" ? start : "", typeof end === "string" ? end : ""];
+  }
+  return [typeof value2 === "string" ? value2 : "", ""];
+};
 const tagTypes = ["select", "status", "multi"];
 const readOnly = ["formula", "rollup", "created", "updated", "id"];
 const types = {
@@ -100,17 +106,18 @@ function newPage(title = "", parent = null, extra = {}) {
   return { id, parent, title, created: now, updated: now, icon: "", blocks: [block()], props: {}, ...extra };
 }
 function workspaceName(doc) {
-  return !doc.name || doc.name === "\u58A8\u9875" ? "\u65E0\u754C\u7B14\u8BB0" : doc.name;
+  return !doc?.name || doc.name === "\u58A8\u9875" ? "\u65E0\u754C\u7B14\u8BB0" : doc.name;
 }
-function workspace(name) {
+function workspace(_name) {
   return { schema: 1, name: "\u65E0\u754C\u7B14\u8BB0", home: null, pages: {}, dbs: {}, favorites: [] };
 }
+const defaultWidths = { title: 280, text: 210, url: 245, check: 110, number: 135, date: 185, created: 200, updated: 200, relation: 200 };
 function col(type = "text", name = types[type][0], width, extra = {}) {
   return {
     id: type === "title" ? "title" : uid(),
     type,
     name,
-    width: width || ({ title: 280, text: 210, url: 245, check: 110, number: 135, date: 185, created: 200, updated: 200, relation: 200 }[type] || 150),
+    width: width || defaultWidths[type] || 150,
     options: type === "status" ? [{ name: "\u672A\u5F00\u59CB", color: "gray" }, { name: "\u8FDB\u884C\u4E2D", color: "blue" }, { name: "\u5DF2\u5B8C\u6210", color: "green" }] : [],
     ...extra
   };
@@ -124,7 +131,7 @@ function createDB(doc, page, title = "\u65B0\u6570\u636E\u5E93", columns = [col(
   return block("database", "", { db: db.id, views });
 }
 function statusDefaults(db, props) {
-  for (const c of db.columns) if (c.type === "status" && props[c.id] == null && c.options.length) props[c.id] = c.options[0].name;
+  for (const c of db.columns) if (c.type === "status" && props[c.id] == null && c.options?.length) props[c.id] = c.options[0].name;
 }
 function row(doc, db, title = "", props = {}, extra = {}) {
   const p = newPage(title, db.page, { db: db.id, props, ...extra });
@@ -139,7 +146,7 @@ function row(doc, db, title = "", props = {}, extra = {}) {
   return p;
 }
 function setRecordParent(doc, p, parent = null) {
-  const db = doc.dbs[p?.db];
+  const db = p?.db ? doc.dbs[p.db] : void 0;
   if (!db || db.locked || p.locked || p.template || doc.pages[db.page]?.locked) return false;
   if (parent && (parent.db !== db.id || parent.template || parent.locked || trashed(doc, parent) || ancestors(doc, parent.id).some((item) => item.id === p.id))) return false;
   p.parent = parent?.id || db.page;
@@ -151,12 +158,13 @@ function setRecordParent(doc, p, parent = null) {
 function recordTree(rows, collapsed = () => false) {
   const groups = /* @__PURE__ */ new Map(), ids = new Set(rows.map((p) => p.id)), roots = [];
   for (const p of rows) {
-    if (!ids.has(p.parent)) {
+    if (!p.parent || !ids.has(p.parent)) {
       roots.push(p);
       continue;
     }
-    if (!groups.has(p.parent)) groups.set(p.parent, []);
-    groups.get(p.parent).push(p);
+    const siblings = groups.get(p.parent);
+    if (siblings) siblings.push(p);
+    else groups.set(p.parent, [p]);
   }
   const result = [], pending = roots.reverse().map((p) => [p, 0]);
   while (pending.length) {
@@ -173,7 +181,7 @@ function orderChildren(parent, list) {
   const pending = new Map(list.map((p) => [p.id, p]));
   const ordered = [];
   for (const b of parent.blocks) {
-    if (b.type !== "page") continue;
+    if (b.type !== "page" || !b.page) continue;
     const p = pending.get(b.page);
     if (p) {
       ordered.push(p);
@@ -189,8 +197,8 @@ function children(doc, id) {
   return orderChildren(id ? doc.pages[id] : null, list);
 }
 function ancestors(doc, id) {
-  let items = [], seen = /* @__PURE__ */ new Set();
-  while (id && has(doc.pages, id) && !seen.has(id)) {
+  const items = [], seen = /* @__PURE__ */ new Set();
+  while (doc && id && has(doc.pages, id) && !seen.has(id)) {
     items.unshift(doc.pages[id]);
     seen.add(id);
     id = doc.pages[id].parent;
@@ -200,20 +208,22 @@ function ancestors(doc, id) {
 const trashed = (doc, p) => !p || !!p.trash || p.parent && ancestors(doc, p.parent).some((x) => x.trash) || false;
 const pages = (doc, withRows = true) => Object.values(doc.pages).filter((p) => !p.template && (withRows || !p.db) && !trashed(doc, p));
 const visibleCols = (db, v) => {
-  const cols = db.columns.filter((c) => c.type === "title" || !v.hidden.includes(c.id));
-  if (!v.columnOrder) return cols;
-  return [...v.columnOrder.map((id) => cols.find((c) => c.id === id)).filter(Boolean), ...cols.filter((c) => !v.columnOrder.includes(c.id))];
+  const cols = db.columns.filter((c) => c.type === "title" || !v.hidden?.includes(c.id));
+  const order = v.columnOrder;
+  if (!order) return cols;
+  return [...order.map((id) => cols.find((c) => c.id === id)).filter((c) => c !== void 0), ...cols.filter((c) => !order.includes(c.id))];
 };
-const sourceBlock = (doc, db) => doc.pages[db?.page]?.blocks.find((b) => b.type === "database" && b.db === db.id && !b.linked);
+const sourceBlock = (doc, db) => db ? doc.pages[db.page]?.blocks.find((b) => b.type === "database" && b.db === db.id && !b.linked) : void 0;
 function allViews(doc, db) {
-  return Object.values(doc.pages).flatMap((p) => p.blocks.filter((b) => b.db === db.id && b.views).flatMap((b) => b.views));
+  return Object.values(doc.pages).flatMap((p) => p.blocks.filter((b) => b.db === db.id && b.views).flatMap((b) => b.views || []));
 }
 function insertColumn(doc, db, c, near = null, after = true) {
   const index = db.columns.findIndex((col2) => col2.id === near);
   for (const view of allViews(doc, db)) {
-    if (!view.columnOrder) continue;
-    const order = [...view.columnOrder, ...db.columns.map((k) => k.id).filter((id) => !view.columnOrder.includes(id))];
-    const at = order.indexOf(near);
+    const current = view.columnOrder;
+    if (!current) continue;
+    const order = [...current, ...db.columns.map((k) => k.id).filter((id) => !current.includes(id))];
+    const at = near === null ? -1 : order.indexOf(near);
     order.splice(at < 0 ? order.length : at + Number(after), 0, c.id);
     view.columnOrder = order;
   }
@@ -224,20 +234,21 @@ function moveTo(arr, from, to, after = false) {
   const i = arr.indexOf(from);
   if (i < 0 || from === to) return;
   arr.splice(i, 1);
-  const j = arr.indexOf(to);
+  const j = to == null ? -1 : arr.indexOf(to);
   arr.splice(j < 0 ? arr.length : j + Number(after), 0, from);
+}
+function copySlotKey(result, slot, key) {
+  if (slot && Object.hasOwn(slot, key)) result[key] = slot[key];
+  else delete result[key];
 }
 function atPageSlot(link, slot) {
   const result = { ...link };
-  for (const key of ["columns", "side", "depth", "columnRatio"]) {
-    if (slot && Object.hasOwn(slot, key)) result[key] = slot[key];
-    else delete result[key];
-  }
+  for (const key of ["columns", "side", "depth", "columnRatio"]) copySlotKey(result, slot, key);
   return result;
 }
 function movePage(doc, p, to, sibling = null, after = false) {
   if (!p || doc.pages[p.id] !== p || p.db || p.trash || p.locked) return false;
-  const old = doc.pages[p.parent], dest = doc.pages[to], target = doc.pages[sibling];
+  const old = p.parent ? doc.pages[p.parent] : void 0, dest = to ? doc.pages[to] : void 0, target = sibling ? doc.pages[sibling] : void 0;
   if (old?.locked || to && (!dest || dest.database || dest.locked || trashed(doc, dest) || ancestors(doc, to).some((a) => a.id === p.id))) return false;
   if (sibling && (!target || target.id === p.id || target.db || target.trash || (target.parent || null) !== (to || null))) return false;
   const same2 = (p.parent || null) === (to || null);
@@ -248,7 +259,7 @@ function movePage(doc, p, to, sibling = null, after = false) {
     const index = peers.findIndex((x) => x.id === p.id);
     if (index >= 0 && (sibling ? peers[index + (after ? -1 : 1)]?.id === sibling : index === peers.length - 1)) return true;
     if (old && link) {
-      const links = old.blocks.filter((b) => b.type === "page" && doc.pages[b.page]?.parent === to);
+      const links = old.blocks.filter((b) => b.type === "page" && b.page && doc.pages[b.page]?.parent === to);
       const neighbor = sibling ? links.find((b) => b.page === sibling) : null;
       if (!sibling || neighbor) {
         const slots = new Set(links);
@@ -295,7 +306,7 @@ function normalizeColumnGroups(blocks, ratios = /* @__PURE__ */ new Map()) {
         list = [];
         groups.set(b.columns, list);
       }
-      if (Number.isFinite(b.columnRatio) && !ratios.has(b.columns)) ratios.set(b.columns, b.columnRatio);
+      if (b.columnRatio !== void 0 && Number.isFinite(b.columnRatio) && !ratios.has(b.columns)) ratios.set(b.columns, b.columnRatio);
       list.push(b);
     }
   }
@@ -421,7 +432,7 @@ function splicePastedBlocks(target, before, after, parsed, richTypes) {
   const toggle = target.type === "toggle";
   if (toggle) {
     const head = { ...target, html: before };
-    if (out[0].type === "text") head.html += out.shift().html || "";
+    if (out[0].type === "text") head.html += out.shift()?.html || "";
     out.unshift(head);
     keptPrefix = true;
   } else if (inlineMergeable(out[0])) {
@@ -489,7 +500,7 @@ function pageSearchText(doc, p) {
     b.url,
     b.cells?.flat().map(stripHtmlToText).join(" "),
     b.media?.name,
-    doc.dbs[b.db]?.title
+    b.db && doc.dbs[b.db]?.title
   ].filter(Boolean).join(" "));
   if (p.db) fields.push(...(doc.dbs[p.db]?.columns || []).map((c) => display(doc, p, c)));
   return fields.join(" ").replace(/\s+/g, " ").trim();
@@ -521,7 +532,7 @@ function liveTargets(doc, children2, databases, chosen, host = "", protect = fal
       if (id === host) return false;
       if (target.trash && !(protect && incoming)) return false;
       if (children2.has(id)) return "p:" + id;
-      if (databases.has(target.db)) return "d:" + target.db;
+      if (target.db && databases.has(target.db)) return "d:" + target.db;
       id = target.parent;
     }
     return null;
@@ -530,8 +541,9 @@ function liveTargets(doc, children2, databases, chosen, host = "", protect = fal
   function ref(src, dst) {
     if (!dst || src === false || src === dst) return;
     if (src === null && origin) referrers?.add(origin);
-    if (!edges.has(src)) edges.set(src, /* @__PURE__ */ new Set());
-    edges.get(src).add(dst);
+    const targets = edges.get(src);
+    if (targets) targets.add(dst);
+    else edges.set(src, /* @__PURE__ */ new Set([dst]));
   }
   function links(src, value2) {
     if (Array.isArray(value2)) for (const part of value2) links(src, part);
@@ -551,7 +563,7 @@ function liveTargets(doc, children2, databases, chosen, host = "", protect = fal
       if (b.db) ref(src, dbOwner(b.db));
       for (const k of ["html", "cells", "url", "href"]) links(src, b[k]);
     }
-    for (const c of doc.dbs[page.db]?.columns || []) {
+    for (const c of page.db ? doc.dbs[page.db]?.columns || [] : []) {
       const value2 = page.props?.[c.id];
       if (c.type === "relation" && Array.isArray(value2)) for (const id of value2) ref(src, owner(id, true));
       else links(src, value2);
@@ -571,16 +583,22 @@ function detachedTables(doc) {
   for (const db of Object.values(doc.dbs)) {
     const p = doc.pages[db.page];
     if (!p || p.database || db.trash || trashed(doc, p)) continue;
-    if (!byHost.has(p.id)) byHost.set(p.id, new Set(p.blocks.filter((b) => b.type === "database" && !b.linked).map((b) => b.db)));
-    if (!byHost.get(p.id).has(db.id)) ids.add(db.id);
+    let blocks = byHost.get(p.id);
+    if (!blocks) {
+      blocks = new Set(p.blocks.filter((b) => b.type === "database" && !b.linked).map((b) => b.db));
+      byHost.set(p.id, blocks);
+    }
+    if (!blocks.has(db.id)) ids.add(db.id);
   }
   return ids;
 }
 function referencedTables(doc, host, table = null, referrers = null) {
-  const candidates = Object.values(doc.dbs).filter((db) => table ? db.id === table.id || ancestors(doc, db.page).some((p) => p.db === table.id) : ancestors(doc, db.page).some((p) => p.id === host.id));
+  if (!host && !table) return [];
+  const hostId = table ? "" : host?.id || "";
+  const candidates = Object.values(doc.dbs).filter((db) => table ? db.id === table.id || ancestors(doc, db.page).some((p) => p.db === table.id) : ancestors(doc, db.page).some((p) => p.id === hostId));
   if (!candidates.length) return [];
   const ids = new Set(candidates.map((d) => d.id));
-  const live = liveTargets(doc, /* @__PURE__ */ new Set(), ids, /* @__PURE__ */ new Set(), table ? "" : host.id, true, referrers);
+  const live = liveTargets(doc, /* @__PURE__ */ new Set(), ids, /* @__PURE__ */ new Set(), hostId, true, referrers);
   return candidates.filter((d) => live.has("d:" + d.id));
 }
 function blockRemoval(doc, p, roots) {
@@ -588,8 +606,8 @@ function blockRemoval(doc, p, roots) {
   const children2 = /* @__PURE__ */ new Set(), sources = /* @__PURE__ */ new Map();
   for (const b of items) {
     if (b.linked) continue;
-    if (b.type === "page" && doc.pages[b.page]?.parent === p.id && !doc.pages[b.page].trash) children2.add(b.page);
-    if (b.type === "database" && doc.dbs[b.db]?.page === p.id && !doc.dbs[b.db].trash) sources.set(b.db, b);
+    if (b.type === "page" && b.page && doc.pages[b.page]?.parent === p.id && !doc.pages[b.page].trash) children2.add(b.page);
+    if (b.type === "database" && b.db && doc.dbs[b.db]?.page === p.id && !doc.dbs[b.db].trash) sources.set(b.db, b);
   }
   const result = { items, children: [], detached: [], sources: [], orphans: [] };
   if (!children2.size && !sources.size && !items.some((b) => b.db || b.page || b.cells || [b.html, b.href, b.url].some((x) => typeof x === "string" && /#\/|data-ref/.test(x)))) return result;
@@ -633,9 +651,9 @@ function restoreAtSlot(doc, blocks, source, index, slot) {
     if (!id) return -1;
     const i = blocks.findIndex((b2) => b2.id === id), b = blocks[i];
     if (!sameBlockSlot(node, b) || b.trash) return -1;
-    if (b.type === "page" && trashed(doc, doc.pages[b.page])) return -1;
+    if (b.type === "page" && (!b.page || trashed(doc, doc.pages[b.page]))) return -1;
     if (b.type === "database") {
-      const db = doc.dbs[b.db];
+      const db = b.db && doc.dbs[b.db];
       if (!db || db.trash || trashed(doc, doc.pages[db.page])) return -1;
     }
     return i;
@@ -656,7 +674,7 @@ function restoreAtSlot(doc, blocks, source, index, slot) {
     delete node.side;
     delete node.columnRatio;
     delete node.columnCount;
-    at = Number.isInteger(index) && index >= 0 ? Math.min(index, blocks.length) : blocks.length;
+    at = index !== void 0 && Number.isInteger(index) && index >= 0 ? Math.min(index, blocks.length) : blocks.length;
     while (at < blocks.length && ((blocks[at].depth || 0) > 0 || blocks[at].columns && blocks[at].columns === blocks[at - 1]?.columns)) at++;
   }
   blocks.splice(at, 0, node);
@@ -664,7 +682,7 @@ function restoreAtSlot(doc, blocks, source, index, slot) {
 function trashPage(doc, p) {
   if (!p) return;
   if (!p.db && p.removedAt != null) {
-    const blocks = doc.pages[p.parent]?.blocks || [];
+    const blocks = p.parent ? doc.pages[p.parent]?.blocks || [] : [];
     const index = blocks.findIndex((b) => b.type === "page" && b.page === p.id && !b.linked);
     if (index >= 0) {
       p.removedAt = index;
@@ -684,7 +702,7 @@ function trashPage(doc, p) {
 function blockingDatabase(doc, p) {
   if (!p) return null;
   for (const parent of ancestors(doc, p.id)) {
-    const table = parent.db && doc.dbs[parent.db];
+    const table = parent.db ? doc.dbs[parent.db] : void 0;
     if (table?.trash) return table;
   }
   return null;
@@ -693,7 +711,7 @@ function restorePage(doc, p) {
   if (!p || doc.pages[p.id] !== p || blockingDatabase(doc, p)) return false;
   for (const a of ancestors(doc, p.id)) {
     delete a.trash;
-    const parent = doc.pages[a.parent];
+    const parent = a.parent && doc.pages[a.parent];
     if (parent && !a.db && !parent.blocks.some((b) => b.type === "page" && b.page === a.id)) {
       const link = block("page", "", { page: a.id });
       if (a.removedSlot?.id) link.id = a.removedSlot.id;
@@ -707,7 +725,7 @@ function restorePage(doc, p) {
   return true;
 }
 function trashDatabase(doc, p, b) {
-  const db = doc.dbs[b.db];
+  const db = b.db && doc.dbs[b.db];
   if (!db || b.linked || db.page !== p.id) return;
   invalidateDB(db, doc);
   db.trash = Date.now();
@@ -748,7 +766,7 @@ function purgePage(doc, p, seen = /* @__PURE__ */ new Set()) {
   if (!p || seen.has(p.id)) return;
   seen.add(p.id);
   for (const child of Object.values(doc.pages)) if (child.parent === p.id) purgePage(doc, child, seen);
-  const db = doc.dbs[p.db];
+  const db = p.db && doc.dbs[p.db];
   if (db) {
     for (const k of ["templates", "order"]) db[k] = db[k].filter((id) => id !== p.id);
     if (db.default === p.id) db.default = "";
@@ -756,8 +774,10 @@ function purgePage(doc, p, seen = /* @__PURE__ */ new Set()) {
   for (const db2 of Object.values(doc.dbs)) if (db2.page === p.id) delete doc.dbs[db2.id];
   for (const other of Object.values(doc.pages)) {
     other.blocks = other.blocks.filter((b) => !(b.type === "page" && b.page === p.id));
-    for (const c of doc.dbs[other.db]?.columns || []) {
-      if (c.type === "relation" && other.props[c.id]) other.props[c.id] = other.props[c.id].filter((id) => id !== p.id);
+    for (const c of other.db ? doc.dbs[other.db]?.columns || [] : []) {
+      if (c.type !== "relation") continue;
+      const links = other.props[c.id];
+      if (Array.isArray(links)) other.props[c.id] = links.filter((id) => id !== p.id);
     }
   }
   doc.favorites = doc.favorites.filter((id) => id !== p.id);
@@ -805,13 +825,13 @@ function copyGraph(doc, withChildren, fromTemplate = false) {
   function copyContents(sourceId, parent, blocks, suffix) {
     for (const b of blocks) {
       b.id = uid();
-      if (b.type === "page" && doc.pages[b.page] && withChildren && !mapping.has(b.page)) {
+      if (b.type === "page" && b.page && doc.pages[b.page] && withChildren && !mapping.has(b.page)) {
         const child = doc.pages[b.page];
         if (child.parent === sourceId && !child.trash) b.page = copy(child, { parent }).id;
       }
       if (b.type === "database") {
-        b.views.forEach((v) => v.id = uid());
-        const src = doc.dbs[b.db];
+        b.views?.forEach((v) => v.id = uid());
+        const src = b.db && doc.dbs[b.db];
         if (src && !b.linked && src.page === sourceId && !dbmap.has(src.id)) {
           const db = { ...clone(src), id: uid(), page: parent, order: [], templates: [], seq: 0 };
           if (suffix) db.title += suffix;
@@ -841,15 +861,15 @@ function copyGraph(doc, withChildren, fromTemplate = false) {
           }
         }
       }
-      if (mapping.has(b.page)) b.page = mapping.get(b.page);
-      if (dbmap.has(b.db)) b.db = dbmap.get(b.db);
-      if (b.type !== "database" || !copiedDbs.has(b.db)) continue;
+      if (b.page && mapping.has(b.page)) b.page = mapping.get(b.page);
+      if (b.db && dbmap.has(b.db)) b.db = dbmap.get(b.db);
+      if (b.type !== "database" || !b.db || !copiedDbs.has(b.db)) continue;
       const db = doc.dbs[b.db];
-      for (const view of b.views) {
+      for (const view of b.views || []) {
         for (const rule of [...filterLeaves(view.filters || []), ...filterLeaves(view.colors || [])]) {
           const c = column(db, rule.col);
-          if (c?.type !== "relation" || !copiedDbs.has(c.target)) continue;
-          const mapValue = (id) => mapping.get(id) || id;
+          if (c?.type !== "relation" || !c.target || !copiedDbs.has(c.target)) continue;
+          const mapValue = (id) => typeof id === "string" ? mapping.get(id) || id : id;
           rule.value = Array.isArray(rule.value) ? rule.value.map(mapValue) : mapValue(rule.value);
         }
       }
@@ -857,27 +877,28 @@ function copyGraph(doc, withChildren, fromTemplate = false) {
   }
   function finish() {
     for (const [old, id] of mapping) {
-      const p = doc.pages[old], parent = doc.pages[p.parent];
-      if (p.db && parent?.db === p.db && mapping.has(p.parent)) doc.pages[id].parent = mapping.get(p.parent);
+      const p = doc.pages[old], parent = p.parent ? doc.pages[p.parent] : void 0;
+      if (p.db && parent?.db === p.db) doc.pages[id].parent = mapping.get(parent.id) ?? doc.pages[id].parent;
     }
     for (const id of dbmap.values()) {
       copiedDbs.add(id);
       const db = doc.dbs[id];
       if (db.default) {
         const template = mapping.get(db.default);
-        db.default = db.templates.includes(template) ? template : "";
+        db.default = template && db.templates.includes(template) ? template : "";
       }
       for (const c of db.columns) {
-        if (dbmap.has(c.target)) c.target = dbmap.get(c.target);
+        if (c.target && dbmap.has(c.target)) c.target = dbmap.get(c.target);
         else if (c.type === "relation") delete c.mirror;
       }
     }
     for (const p of made) {
       remap(p.blocks);
-      for (const c of doc.dbs[p.db]?.columns || []) {
-        if (c.type !== "relation" || !Array.isArray(p.props[c.id])) continue;
-        const values = p.props[c.id].map((id) => mapping.get(id) || id);
-        p.props[c.id] = copiedDbs.has(c.target) ? values.filter((id) => doc.pages[id]?.db === c.target) : values;
+      for (const c of p.db ? doc.dbs[p.db]?.columns || [] : []) {
+        const ids = p.props[c.id];
+        if (c.type !== "relation" || !Array.isArray(ids)) continue;
+        const values = ids.map((id) => mapping.get(id) || id);
+        p.props[c.id] = c.target && copiedDbs.has(c.target) ? values.filter((id) => doc.pages[id]?.db === c.target) : values;
       }
     }
   }
@@ -914,7 +935,7 @@ function duplicateTrees(doc, page, tree, suffix) {
     out.push(b);
     if (!selected.has(b)) continue;
     if (!anchor) anchor = b;
-    if (whole) {
+    if (whole && b.columns) {
       if (!groups.has(b.columns)) groups.set(b.columns, uid());
       copies[next].columns = groups.get(b.columns);
     }
@@ -931,19 +952,19 @@ function extractTrees(page, tree, destination) {
   const ratios = /* @__PURE__ */ new Map();
   let anchor = null;
   for (const b of page.blocks) {
-    if (b.columns && Number.isFinite(b.columnRatio) && !ratios.has(b.columns)) ratios.set(b.columns, b.columnRatio);
+    if (b.columns && b.columnRatio !== void 0 && Number.isFinite(b.columnRatio) && !ratios.has(b.columns)) ratios.set(b.columns, b.columnRatio);
     if (!selected.has(b)) {
       anchor = null;
       continue;
     }
     const depth = b.depth || 0;
-    if (!sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { columns: b.columns, side: b.side, depth };
+    if (!anchor || !sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { columns: b.columns, side: b.side, depth };
     b.depth = depth - anchor.depth;
-    if (partial.has(b.columns)) {
+    if (b.columns && partial.has(b.columns)) {
       delete b.columns;
       delete b.side;
       delete b.columnRatio;
-    } else if (existing.has(b.columns)) {
+    } else if (b.columns && existing.has(b.columns)) {
       if (!remap.has(b.columns)) remap.set(b.columns, uid());
       b.columns = remap.get(b.columns);
     }
@@ -955,7 +976,10 @@ function extractTrees(page, tree, destination) {
 function stringify(v) {
   if (v == null) return "";
   if (Array.isArray(v)) return v.map(stringify).join(", ");
-  if (typeof v === "object") return v.start ? [v.start, v.end].filter(Boolean).join(" \u2192 ") : v.name || "";
+  if (typeof v === "object") {
+    if ("start" in v && v.start) return [v.start, "end" in v ? v.end : ""].filter(Boolean).join(" \u2192 ");
+    return "name" in v && typeof v.name === "string" ? v.name : "";
+  }
   return String(v);
 }
 function calculate(values, mode = "count") {
@@ -972,7 +996,7 @@ function readBoundDep(doc, p, dep, stack, graph) {
   if (t === "check") return !!p.props[dep.id];
   if (t === "text" || t === "select" || t === "status" || t === "url" || t === "email" || t === "phone" || t === "date") return p.props[dep.id] ?? "";
   if (t === "id") return (dep.prefix ? dep.prefix + "-" : "") + p.num;
-  if (t === "created" || t === "updated") return new Date(p[t]).toISOString();
+  if (t === "created" || t === "updated") return new Date(p[t] ?? NaN).toISOString();
   if (t === "formula" || t === "rollup") return value(doc, p, dep, stack, graph);
   if (t === "relation") {
     const ids = p.props[dep.id];
@@ -994,11 +1018,11 @@ function value(doc, p, c, stack = null, knownGraph = null) {
   if (t === "number" || t === "text" || t === "select" || t === "status" || t === "url" || t === "email" || t === "phone" || t === "date") return p.props[c.id] ?? "";
   if (t === "check") return !!p.props[c.id];
   if (t === "id") return (c.prefix ? c.prefix + "-" : "") + p.num;
-  if (t === "created" || t === "updated") return new Date(p[t]).toISOString();
+  if (t === "created" || t === "updated") return new Date(p[t] ?? NaN).toISOString();
   if (t === "formula" || t === "rollup") {
-    const db = doc.dbs[p.db];
+    const db = p.db ? doc.dbs[p.db] : void 0;
     const graph = knownGraph && db && knownGraph.getColumnById(c.id) === c ? knownGraph : db ? getFormulaGraph(db) : null;
-    const useCache = Boolean(db && graph && c === graph.getColumnById(c.id));
+    const useCache = db && graph && c === graph.getColumnById(c.id);
     const key = stack ? p.id + ":" + c.id : "";
     if (stack && (stack.has(key) || stack.size >= 16)) throw Error("\u68C0\u6D4B\u5230\u5FAA\u73AF\u5F15\u7528");
     if (useCache) {
@@ -1025,7 +1049,7 @@ function value(doc, p, c, stack = null, knownGraph = null) {
           setCachedComputed(db, p.id, c.id, p.updated || 0, { ok: true, value: out }, graph);
           return out;
         } catch (err) {
-          setCachedComputed(db, p.id, c.id, p.updated || 0, { ok: false, error: err.message }, graph);
+          setCachedComputed(db, p.id, c.id, p.updated || 0, { ok: false, error: err instanceof Error ? err.message : String(err) }, graph);
           throw err;
         }
       }
@@ -1049,21 +1073,22 @@ function value(doc, p, c, stack = null, knownGraph = null) {
             return readBoundDep(doc, p, dep, stack, graph);
           }, stack.budget);
         } else {
-          const runner = plan ? plan.runner : compileFormula(c.formula);
+          const runner = plan ? plan.runner : compileFormula(c.formula || "");
           out = runner((name, recordId) => {
             const record = recordId ? doc.pages[recordId] : p;
-            const recDb = doc.dbs[record?.db];
+            const recDb = record?.db ? doc.dbs[record.db] : void 0;
             const dep = recDb === db && graph ? graph.getColumnByName(name) : recDb?.columns.find((x) => x.name === name);
             if (!dep) throw Error("\u627E\u4E0D\u5230\u5C5E\u6027 " + name);
             const val = value(doc, record, dep, stack, recDb === db ? graph : null);
-            if (dep.type === "relation") return (val || []).map((id) => doc.pages[id]).filter((r) => r && !trashed(doc, r)).map((r) => pageReference(r.id, r.title));
+            if (dep.type === "relation") return (Array.isArray(val) ? val : []).map((id) => doc.pages[id]).filter((r) => r && !trashed(doc, r)).map((r) => pageReference(r.id, r.title));
             if (dep.type === "number" && empty(val)) return 0;
             return val;
           }, p.id, stack.budget);
         }
       } else {
-        const rel = graph ? graph.getColumnById(c.rel) : column(db, c.rel), dest = doc.dbs[rel?.target], prop = dest ? column(dest, c.prop) : null;
-        if (!rel || !prop) out = "";
+        const rel = graph && c.rel ? graph.getColumnById(c.rel) : column(db, c.rel);
+        const dest = rel?.target ? doc.dbs[rel.target] : void 0, prop = column(dest, c.prop);
+        if (!rel || !dest || !prop) out = "";
         else {
           const ids = p.props[rel.id];
           if (!Array.isArray(ids) || !ids.length) out = calculate([], c.aggregation || "count");
@@ -1084,7 +1109,7 @@ function value(doc, p, c, stack = null, knownGraph = null) {
       if (useCache) setCachedComputed(db, p.id, c.id, p.updated || 0, { ok: true, value: out }, graph);
       return out;
     } catch (err) {
-      if (useCache && stack.size <= 1) setCachedComputed(db, p.id, c.id, p.updated || 0, { ok: false, error: err.message }, graph);
+      if (useCache && stack.size <= 1) setCachedComputed(db, p.id, c.id, p.updated || 0, { ok: false, error: err instanceof Error ? err.message : String(err) }, graph);
       throw err;
     } finally {
       stack.delete(entryKey);
@@ -1097,24 +1122,26 @@ function cell(doc, p, c) {
   try {
     return value(doc, p, c);
   } catch (e) {
-    return "\u26A0 " + e.message;
+    return "\u26A0 " + (e instanceof Error ? e.message : String(e));
   }
 }
 function display(doc, p, c) {
-  let v = cell(doc, p, c);
-  return c?.type === "person" ? (v || []).map((id) => globalThis.boundlessName?.(id) || id).join(", ") : c?.type === "relation" ? v.map((id) => doc.pages[id]?.title || "").join(", ") : stringify(v);
+  const v = cell(doc, p, c);
+  if (c?.type === "person" && Array.isArray(v)) return v.map((id) => globalThis.boundlessName?.(id) || id).join(", ");
+  if (c?.type === "relation" && Array.isArray(v)) return v.map((id) => doc.pages[id]?.title || "").join(", ");
+  return stringify(v);
 }
 function setCell(doc, p, c, v) {
   if (!p || !c || readOnly.includes(c.type)) return;
   if (c.type === "title") p.title = stringify(v);
   else {
     if (c.type === "relation" && c.mirror) {
-      const prev = p.props[c.id] || [];
-      for (const id of /* @__PURE__ */ new Set([...prev, ...v || []])) {
+      const prev = p.props[c.id], nextIds = Array.isArray(v) ? v : [];
+      for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...nextIds])) {
         const target = doc.pages[id];
         if (!target) continue;
-        const next = new Set(target.props[c.mirror] || []);
-        if (v?.includes(id)) next.add(p.id);
+        const linked = target.props[c.mirror], next = new Set(Array.isArray(linked) ? linked : []);
+        if (nextIds.includes(id)) next.add(p.id);
         else next.delete(p.id);
         target.props[c.mirror] = [...next];
         target.updated = Date.now();
@@ -1131,7 +1158,7 @@ function setCell(doc, p, c, v) {
     invalidateRecordIndex(doc, db, p.id, [c.id, ...affected], queryEvaluator, true);
     invalidateRelated(doc, db.id);
   }
-  if (c.type === "relation" && c.mirror) invalidateDB(doc.dbs[c.target], doc);
+  if (c.type === "relation" && c.mirror && c.target) invalidateDB(doc.dbs[c.target], doc);
 }
 function normalizeDateText(raw) {
   return stringify(raw).trim().replace(
@@ -1188,20 +1215,24 @@ function parseCell(doc, c, raw, { add = true, people = null } = {}) {
     return fix(end) && fix(start) ? { start: fix(start), end: fix(end) } : fix(start);
   }
   if (c.type === "relation") {
-    const db = doc.dbs[c.target];
+    const db = c.target && doc.dbs[c.target];
     if (!db) return [];
-    return s.split(/[,，]/).map((t) => db.order.find((id) => id === t.trim() || doc.pages[id]?.title === t.trim())).filter(Boolean);
+    return s.split(/[,，]/).map((t) => db.order.find((id) => id === t.trim() || doc.pages[id]?.title === t.trim())).filter((id) => id !== void 0);
   }
   if (c.type === "file") return [];
   if (c.type === "person") return parsePersonCell(s, people || []);
   if (tagTypes.includes(c.type)) {
     const list = c.type === "multi" ? [...new Set(s.split(/[,，]/).map((x) => x.trim()).filter(Boolean))] : [s];
-    for (const name of list) if (add && !c.options.some((o) => o.name === name)) c.options.push({ name, color: colors[(c.options.length + 4) % colors.length] });
+    if (add) {
+      const options = c.options ??= [];
+      for (const name of list) if (!options.some((o) => o.name === name)) options.push({ name, color: colors[(options.length + 4) % colors.length] });
+    }
     return c.type === "multi" ? list : s;
   }
   return stringify(raw);
 }
 function renameOption(doc, db, c, old, next) {
+  if (!c.options) return false;
   const item = c.options.find((o) => o.name === old);
   if (!item || old === next || c.options.some((o) => o.name === next)) return false;
   if (next) item.name = next;
@@ -1221,23 +1252,23 @@ function removeColumn(doc, db, c) {
   if (c.type === "title") return;
   db.columns = db.columns.filter((x) => x.id !== c.id);
   for (const p of Object.values(doc.pages)) if (p.db === db.id) delete p.props[c.id];
-  if (c.mirror) {
+  if (c.mirror && c.target) {
     const target = doc.dbs[c.target], other = column(target, c.mirror);
     if (other) delete other.mirror;
   }
   for (const v of allViews(doc, db)) {
     v.filters = pruneFilters(v.filters, c.id);
-    v.sorts = v.sorts.filter((x) => x.col !== c.id);
+    v.sorts = (v.sorts || []).filter((x) => x.col !== c.id);
     v.colors = v.colors?.filter((x) => x.col !== c.id) || [];
-    v.hidden = v.hidden.filter((id) => id !== c.id);
+    v.hidden = (v.hidden || []).filter((id) => id !== c.id);
     if (v.columnOrder) v.columnOrder = v.columnOrder.filter((id) => id !== c.id);
-    for (const k of ["widths", "wrap", "calc"]) delete v[k][c.id];
+    for (const k of ["widths", "wrap", "calc"]) delete v[k]?.[c.id];
     for (const k of ["freeze", "group", "subGroup", "date", "chartValue"]) if (v[k] === c.id) delete v[k];
   }
   invalidateDB(db, doc);
 }
-const filterLeaves = (rules) => rules.flatMap((x) => x.filters ? filterLeaves(x.filters) : [x]);
-function pruneFilters(rules, id) {
+const filterLeaves = (rules = []) => rules.flatMap((x) => x.filters ? filterLeaves(x.filters) : [x]);
+function pruneFilters(rules = [], id) {
   const result = [];
   for (const f of rules) {
     if (f.filters) {
@@ -1324,6 +1355,9 @@ function seedCalendar() {
     nextMonth: month(1)
   };
 }
+function isDateRange(value2) {
+  return !!value2 && typeof value2 === "object" && "start" in value2 && typeof value2.start === "string" && (!("end" in value2) || value2.end == null || typeof value2.end === "string");
+}
 function seedDate(value2, c, rules, days) {
   const accepts = (candidate) => rules.every((r) => evaluateFilterMatch(candidate, c, r, days));
   if (accepts(value2)) return value2;
@@ -1387,7 +1421,7 @@ function seedDate(value2, c, rules, days) {
       if (!within(d) || excluded.has(d)) continue;
       if (!accepts(d)) return;
       if (typeof value2 === "string" && value2[10] === "T") return d + value2.slice(10);
-      if (value2?.start) {
+      if (isDateRange(value2) && value2.start) {
         const moved = { ...value2, start: d + value2.start.slice(10) };
         if (value2.end) {
           const offset = (Date.parse(d) - Date.parse(value2.start.slice(0, 10))) / 864e5;
@@ -1439,8 +1473,9 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
     const c = column(db, node.col);
     if (!c || readOnly.includes(c.type) || c.type === "title") return;
     if (c.type === "date") {
-      if (!dateRules.has(c)) dateRules.set(c, []);
-      dateRules.get(c).push(node);
+      const rules = dateRules.get(c);
+      if (rules) rules.push(node);
+      else dateRules.set(c, [node]);
       return;
     }
     if (node.op === "checked") {
@@ -1456,21 +1491,24 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
       return;
     }
     if (node.op === "excludes" && ["multi", "relation", "person"].includes(c.type)) {
-      if (Array.isArray(props[c.id])) {
+      const items = props[c.id];
+      if (Array.isArray(items)) {
         const drop = new Set([node.value].flat().map((x) => String(x).toLowerCase()));
-        props[c.id] = props[c.id].filter((x) => !drop.has(String(x).toLowerCase()));
+        props[c.id] = items.filter((x) => !drop.has(String(x).toLowerCase()));
       }
       return;
     }
     if (node.op === "neq" && ["status", "select"].includes(c.type)) {
-      if (!excludedByCol.has(c.id)) excludedByCol.set(c.id, /* @__PURE__ */ new Set());
-      excludedByCol.get(c.id).add(String(node.value).toLowerCase());
+      const excluded = excludedByCol.get(c.id) ?? /* @__PURE__ */ new Set();
+      excluded.add(String(node.value).toLowerCase());
+      excludedByCol.set(c.id, excluded);
       return;
     }
     if (node.op === "eq" || node.op === "contains" && ["multi", "relation", "person"].includes(c.type)) {
       if (hasBase && matches(doc, cand, c, node)) return;
       const parsed = Array.isArray(node.value) && (c.type === "person" || c.type === "multi") ? node.value.filter(Boolean) : groupValue(doc, c, node.value);
-      props[c.id] = Array.isArray(parsed) ? [.../* @__PURE__ */ new Set([...Array.isArray(props[c.id]) ? props[c.id] : [], ...parsed])] : parsed;
+      const items = props[c.id];
+      props[c.id] = Array.isArray(parsed) ? [.../* @__PURE__ */ new Set([...Array.isArray(items) ? items : [], ...parsed])] : parsed;
     }
   }
   applyNode({ logic: v.logic, filters: activeFilters(v.filters) });
@@ -1480,7 +1518,7 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
   }
   for (const node of alternatives) {
     if (matchesNode(node)) continue;
-    for (const child of node.filters) {
+    for (const child of node.filters || []) {
       const c = column(db, child.col);
       if (!c || readOnly.includes(c.type) || c.type === "title") continue;
       if (c.type !== "date") {
@@ -1554,34 +1592,36 @@ function inferType(values) {
   if (v.every((x) => /^-?(0|[1-9]\d*)(\.\d+)?$/.test(x) && x.length < 16)) return "number";
   return "text";
 }
-function validateDoc(doc) {
-  const bad = () => {
+function validateDoc(input) {
+  function bad() {
     throw Error("\u5DE5\u4F5C\u533A\u6587\u4EF6\u683C\u5F0F\u4E0D\u6B63\u786E");
-  };
+  }
   const okId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(id) && !["__proto__", "prototype", "constructor"].includes(id);
   const validRules = (list, depth = 0) => depth <= 3 && Array.isArray(list) && list.every((f) => f && (f.filters ? validRules(f.filters, depth + 1) : okId(f.col) && typeof f.op === "string"));
-  if (!doc || doc.schema !== 1 || !doc.pages || !doc.dbs || !Array.isArray(doc.favorites)) bad();
+  if (!input || typeof input !== "object" || !("schema" in input) || input.schema !== 1 || !("pages" in input) || !input.pages || typeof input.pages !== "object" || !("dbs" in input) || !input.dbs || typeof input.dbs !== "object" || !("favorites" in input) || !Array.isArray(input.favorites)) bad();
+  const doc = input;
   for (const [id, p] of Object.entries(doc.pages)) {
-    if (!okId(id) || p.id !== id || typeof p.title !== "string" || !Array.isArray(p.blocks) || !p.props) bad();
+    if (!p || !okId(id) || p.id !== id || typeof p.title !== "string" || !Array.isArray(p.blocks) || !p.props) bad();
     for (const b of p.blocks) {
-      if (!okId(b.id) || typeof b.type !== "string") bad();
+      if (!b || !okId(b.id) || typeof b.type !== "string") bad();
       if (b.type === "database") {
         if (!Array.isArray(b.views) || !b.views.length) bad();
-        for (const v of b.views) if (!okId(v.id) || !has(layouts, v.layout) || !Array.isArray(v.hidden) || !validRules(v.filters) || !Array.isArray(v.sorts)) bad();
+        for (const v of b.views) if (!v || !okId(v.id) || !has(layouts, v.layout) || !Array.isArray(v.hidden) || !validRules(v.filters) || !Array.isArray(v.sorts)) bad();
       }
       if (b.type === "table") {
-        if (!Array.isArray(b.cells) || !b.cells.length || !Array.isArray(b.widths) || !b.widths.length || !b.cells.every((row2) => Array.isArray(row2) && row2.length === b.widths.length && row2.every((v) => typeof v === "string"))) bad();
+        const { cells, widths } = b;
+        if (!Array.isArray(cells) || !cells.length || !Array.isArray(widths) || !widths.length || !cells.every((row2) => Array.isArray(row2) && row2.length === widths.length && row2.every((v) => typeof v === "string"))) bad();
         if (b.merges) {
           if (!Array.isArray(b.merges)) bad();
-          spanIndex(b);
+          spanIndex({ cells, merges: b.merges });
         }
       }
     }
     if (p.parent && ancestors(doc, p.parent).some((a) => a.id === p.id)) bad();
   }
   for (const [id, db] of Object.entries(doc.dbs)) {
-    if (!okId(id) || db.id !== id || !Array.isArray(db.order) || !Array.isArray(db.templates) || !Array.isArray(db.columns) || !db.columns.some((c) => c.type === "title")) bad();
-    for (const c of db.columns) if (!okId(c.id) || !has(types, c.type) || !Array.isArray(c.options) || typeof c.name !== "string") bad();
+    if (!db || !okId(id) || db.id !== id || !Array.isArray(db.order) || !Array.isArray(db.templates) || !Array.isArray(db.columns) || !db.columns.some((c) => c.type === "title")) bad();
+    for (const c of db.columns) if (!c || !okId(c.id) || !has(types, c.type) || !Array.isArray(c.options) || typeof c.name !== "string") bad();
   }
   return doc;
 }

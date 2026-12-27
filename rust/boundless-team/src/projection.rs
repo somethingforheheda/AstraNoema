@@ -230,8 +230,14 @@ pub fn details(s: &Scope, reg: &Registry) -> Result<J> {
     Ok(data)
 }
 fn visible_home(s: &Scope, settings: &J) -> J {
-    if s.role(settings["home"].s()) > 0 && !s.hidden(settings["home"].s()) {
-        settings["home"].clone()
+    // Storage order may put a record before the shared database page.
+    let home = if s.u.public() {
+        &s.link["pid"]
+    } else {
+        &settings["home"]
+    };
+    if s.role(home.s()) > 0 && !s.hidden(home.s()) {
+        home.clone()
     } else {
         s.cat
             .pages
@@ -321,8 +327,16 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
     if full {
         extra.merge(details(s, reg)?);
         if !s.u.public() {
-            extra.merge(json!({"sidebar":visible_layout(s,settings["sidebar"].clone())?,"outgoing":{},"published":{}}));
+            extra.merge(json!({"outgoing":{},"published":{}}));
         }
+    }
+    // A cached client checks this independent preference version only at
+    // startup. Ordinary deltas and commits do not resend the sidebar.
+    let stale_sidebar = m["sidebarVersion"]
+        .as_i64()
+        .is_some_and(|v| v != settings["sidebar"]["version"].n());
+    if !s.u.public() && (full || stale_sidebar) {
+        extra["sidebar"] = visible_layout(s, settings["sidebar"].clone())?;
     }
     let mut any = false;
     for (kind, sql) in [

@@ -13,6 +13,7 @@
     "noImplicitAny": false,
     "skipLibCheck": true
   },
+  "exclude": ["tests/typecheck"],
   "include": [
     "ops/*.ts",
     "bench/*.ts",

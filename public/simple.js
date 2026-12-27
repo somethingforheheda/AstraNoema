@@ -10,16 +10,17 @@ function simpleData(rows = 3, cols = 3) {
   return { cells: Array.from({ length: rows }, () => Array(cols).fill("")), widths: Array(cols).fill(Math.floor(690 / cols)), header: false, first: false };
 }
 function convert(p, b) {
-  if (S.doc.pages[p.id] !== p || p.locked || !p.blocks.includes(b) || !canEditStructure(p)) return;
+  const doc = S.doc;
+  if (!doc || doc.pages[p.id] !== p || p.locked || !p.blocks.includes(b) || !canEditStructure(p)) return;
   change(L("\u8F6C\u6362\u4E3A\u6570\u636E\u5E93", "Turn into database"), () => {
     const headers = b.header ? b.cells[0] : [];
-    const cols = b.cells[0].map((x, i) => col(i ? "text" : "title", plain(headers[i]) || (i ? L("\u5217 ", "Column ") + (i + 1) : L("\u540D\u79F0", "Name")), b.widths[i]));
-    const next = createDB(S.doc, p, L("\u65B0\u6570\u636E\u5E93", "New database"), cols);
-    const db = S.doc.dbs[next.db];
+    const cols = b.cells[0].map((_x, i) => col(i ? "text" : "title", plain(headers[i]) || (i ? L("\u5217 ", "Column ") + (i + 1) : L("\u540D\u79F0", "Name")), b.widths[i]));
+    const next = createDB(doc, p, L("\u65B0\u6570\u636E\u5E93", "New database"), cols);
+    const db = doc.dbs[next.db];
     for (const cells of b.cells.slice(b.header ? 1 : 0)) {
       const props = {};
       cells.slice(1).forEach((v, i) => props[cols[i + 1].id] = plain(v));
-      row(S.doc, db, plain(cells[0]), props);
+      row(doc, db, plain(cells[0]), props);
     }
     p.blocks.splice(p.blocks.indexOf(b), 1, next);
   }, true, p);
@@ -72,7 +73,7 @@ function simpleTable(p, b, locked) {
       const span = spans.get(cellKey(y, x));
       return !(span && span.top === y && span.left === x && (row2 ? span.bottom > y : span.right > x));
     })) return;
-    if ((row2 ? m : n) === 1) return S.removeBlock(p, b);
+    if ((row2 ? m : n) === 1) return S.removeBlock?.(p, b);
     tableEdit(root, axis, "delete", index, -1, () => change(title(p), () => transformAxis(b, axis, "delete", index), true, p));
   }
   let selection = null, start = null, end = null;
@@ -86,7 +87,9 @@ function simpleTable(p, b, locked) {
     selection = includeSpans(b, rectangle(start[0], start[1], y, x));
     getSelection()?.removeAllRanges();
     for (const td of $$("td", root)) {
-      const [i, j] = td.dataset.at.split(":").map(Number);
+      const at = td.dataset.at;
+      if (!at) continue;
+      const [i, j] = at.split(":").map(Number);
       td.classList.toggle("simple-picked", intersects(selection, rectangle(i, j)));
     }
   }
@@ -106,7 +109,7 @@ function simpleTable(p, b, locked) {
     const r = selection || includeSpans(b, rectangle(y, x));
     const merged = (b.merges || []).some((span) => intersects(span, r));
     const sameSpan = spans.get(cellKey(y, x));
-    const canMerge = multipleCells(r) && (!sameSpan || Object.keys(r).some((k) => r[k] !== sameSpan[k]));
+    const canMerge = multipleCells(r) && (!sameSpan || ["top", "left", "bottom", "right"].some((k) => r[k] !== sameSpan[k]));
     function merge() {
       if (blocked((i, j) => (i !== r.top || j !== r.left) && intersects(r, rectangle(i, j)))) return;
       let loss = false;
@@ -142,7 +145,7 @@ function simpleTable(p, b, locked) {
     ], { width: 210 });
   }
   function begin(e, y, x) {
-    if (locked || e.button !== 0 || e.target.closest("button,a,.simple-resize")) return;
+    if (locked || e.button !== 0 || !(e.target instanceof Element) || e.target.closest("button,a,.simple-resize")) return;
     if (e.shiftKey && start) {
       stop(e);
       selectCells(y, x);
@@ -154,9 +157,11 @@ function simpleTable(p, b, locked) {
     const controller = new AbortController(), opts = { signal: controller.signal };
     window.addEventListener("pointermove", (ev) => {
       if (!(ev.buttons & 1)) return controller.abort();
-      const dest = ev.target.closest?.("td[data-at]");
+      const dest = ev.target instanceof Element ? ev.target.closest("td[data-at]") : null;
       if (!dest || !table.contains(dest)) return;
-      const [i, j] = dest.dataset.at.split(":").map(Number);
+      const at = dest.dataset.at;
+      if (!at) return;
+      const [i, j] = at.split(":").map(Number);
       if (!selection && i === y && j === x || end && i === end[0] && j === end[1]) return;
       stop(ev);
       selectCells(i, j);
@@ -173,7 +178,7 @@ function simpleTable(p, b, locked) {
     window.addEventListener("blur", finish, opts);
   }
   root.addEventListener("focusout", (e) => {
-    if (e.relatedTarget && !root.contains(e.relatedTarget) && !e.relatedTarget.closest?.("#pop,#format,#dialog")) clearHighlight();
+    if (e.relatedTarget instanceof Element && !root.contains(e.relatedTarget) && !e.relatedTarget.closest("#pop,#format,#dialog")) clearHighlight();
   });
   for (const action of ["cut", "copy"]) root.addEventListener(action, (e) => {
     if (!selection || !multipleCells(selection)) return;
@@ -184,7 +189,7 @@ function simpleTable(p, b, locked) {
     if (action === "cut") clearText(selection, true);
   });
   function tools(target) {
-    const whole = (fn) => () => protectedCells.length ? warnProtected() : fn(p, b);
+    const whole = (fn) => () => protectedCells.length ? warnProtected() : fn?.(p, b);
     pop(target, [
       toggle(L("\u6807\u9898\u884C", "Header row"), b.header, (v) => change(title(p), () => b.header = v, true, p), "table"),
       toggle(L("\u6807\u9898\u5217", "Header column"), b.first, (v) => change(title(p), () => b.first = v, true, p), "panel"),
@@ -211,9 +216,10 @@ function simpleTable(p, b, locked) {
     rendered.set(edit, html);
     if (original !== next) typing(p, b.id + "-" + y + "-" + x, () => b.cells[y][x] = next);
   }
+  const isHTMLEl = (v) => !!v && typeof v === "object" && "classList" in v && "blur" in v && typeof v.blur === "function";
   function flushActive() {
     const active = document.activeElement;
-    if (!active?.classList.contains("simple-edit") || isComposingInput(active)) return;
+    if (!isHTMLEl(active) || !active.classList.contains("simple-edit") || isComposingInput(active)) return;
     if (!root.contains(active)) return active.blur();
     const [y, x] = (active.dataset.coord || "").split("-").map(Number);
     if (Number.isInteger(y) && Number.isInteger(x)) syncCell(active, y, x);
@@ -228,10 +234,10 @@ function simpleTable(p, b, locked) {
       if (root.isConnected && current()) fn();
     };
     const choices = [
-      i === 0 ? toggle(row2 ? L("\u6807\u9898\u884C", "Header row") : L("\u6807\u9898\u5217", "Header column"), b[header], (v) => {
+      ...i === 0 ? [toggle(row2 ? L("\u6807\u9898\u884C", "Header row") : L("\u6807\u9898\u5217", "Header column"), b[header], (v) => {
         dismiss();
         if (root.isConnected && current()) change(title(p), () => b[header] = v, true, p);
-      }, row2 ? "table" : "panel") : null,
+      }, row2 ? "table" : "panel")] : [],
       submenu("paint", L("\u989C\u8272", "Color"), () => colorList((color, bg) => {
         if (root.isConnected && current()) change(title(p), () => colorCells(b, range, color, bg), true, p);
       }), { mobileSheet: true }),
@@ -240,16 +246,16 @@ function simpleTable(p, b, locked) {
       item("duplicate", row2 ? L("\u590D\u5236\u884C", "Duplicate row") : L("\u590D\u5236\u5217", "Duplicate column"), act(() => insert(axis, i + 1, i))),
       item("x", L("\u6E05\u7A7A\u5185\u5BB9", "Clear contents"), act(() => clearText(range))),
       item("trash", row2 ? L("\u5220\u9664\u884C", "Delete row") : L("\u5220\u9664\u5217", "Delete column"), act(() => remove(axis, i)), null, "danger")
-    ].filter(Boolean);
+    ];
     const body2 = div("axis-actions", choices);
     const search = input("", L("\u641C\u7D22\u64CD\u4F5C\u2026", "Search actions\u2026"), (value) => {
       closeFlyout(false, true);
       const q = value.trim().toLowerCase();
-      const matches = choices.filter((node) => node.textContent.toLowerCase().includes(q));
+      const matches = choices.filter((node) => (node.textContent || "").toLowerCase().includes(q));
       for (const choice of choices) choice.classList.remove("current");
       if (q) matches[0]?.classList.add("current");
       body2.replaceChildren(...matches.length ? matches : [note(L("\u6CA1\u6709\u627E\u5230\u64CD\u4F5C", "No matching actions"))]);
-      panel.reposition();
+      panel.reposition?.();
     }, { autocomplete: "off" });
     const desktop = matchMedia("(hover:hover)").matches;
     if (!desktop) target.focus({ preventScroll: true });
@@ -261,7 +267,7 @@ function simpleTable(p, b, locked) {
     );
   }
   function handle(axis, i) {
-    const el = ib("grip", axis === "row" ? L("\u884C\u64CD\u4F5C", "Row actions") : L("\u5217\u64CD\u4F5C", "Column actions"), (e, t) => axisMenu(t, axis, i), "simple-grip " + axis, 14);
+    const el = ib("grip", axis === "row" ? L("\u884C\u64CD\u4F5C", "Row actions") : L("\u5217\u64CD\u4F5C", "Column actions"), (_e, t) => axisMenu(t, axis, i), "simple-grip " + axis, 14);
     el.dataset.track = String(i);
     el.setAttribute("aria-description", axis === "col" ? L("\u7B2C " + (i + 1) + " \u5217\uFF0C\u62D6\u52A8\u8C03\u6574\u987A\u5E8F", "Column " + (i + 1) + ", drag to reorder") : L("\u7B2C " + (i + 1) + " \u884C\uFF0C\u62D6\u52A8\u8C03\u6574\u987A\u5E8F", "Row " + (i + 1) + ", drag to reorder"));
     el.classList.add("touch-grip");
@@ -325,7 +331,7 @@ function simpleTable(p, b, locked) {
     else if (k === "ArrowUp" || k === "ArrowDown") yy = k === "ArrowUp" ? y - 1 : (region?.bottom ?? y) + 1;
     else if (["ArrowLeft", "ArrowRight"].includes(k)) {
       const s = getSelection();
-      if (!s.isCollapsed || !s.rangeCount) return;
+      if (!s?.isCollapsed || !s.rangeCount || !s.anchorNode) return;
       const r = s.getRangeAt(0).cloneRange();
       r.selectNodeContents(el);
       r.setEnd(s.anchorNode, s.anchorOffset);
@@ -350,14 +356,14 @@ function simpleTable(p, b, locked) {
     const { types } = e.clipboardData, text = e.clipboardData.getData("text/plain");
     if (!text && (!types || !Array.from(types).includes("text/plain"))) return;
     const parsed = parseTableClipboard(text);
-    if (parsed.error) return toast(parsed.error === "nul" ? L("\u7C98\u8D34\u5185\u5BB9\u5305\u542B\u7A7A\u5B57\u7B26\uFF0C\u8868\u683C\u672A\u66F4\u6539", "The clipboard contains a null character. Table unchanged.") : L("\u7C98\u8D34\u5185\u5BB9\u7684\u5F15\u53F7\u683C\u5F0F\u4E0D\u5B8C\u6574\uFF0C\u8868\u683C\u672A\u66F4\u6539", "Check the quotation marks. Table unchanged."));
+    if (parsed.error !== void 0) return toast(parsed.error === "nul" ? L("\u7C98\u8D34\u5185\u5BB9\u5305\u542B\u7A7A\u5B57\u7B26\uFF0C\u8868\u683C\u672A\u66F4\u6539", "The clipboard contains a null character. Table unchanged.") : L("\u7C98\u8D34\u5185\u5BB9\u7684\u5F15\u53F7\u683C\u5F0F\u4E0D\u5B8C\u6574\uFF0C\u8868\u683C\u672A\u66F4\u6539", "Check the quotation marks. Table unchanged."));
     const { rows, cols } = parsed, one = rows.length === 1 && cols === 1;
-    const multi = selection && multipleCells(selection);
+    const multi = selection && multipleCells(selection) ? selection : null;
     if (multi) {
-      y = selection.top;
-      x = selection.left;
+      y = multi.top;
+      x = multi.left;
     }
-    const region = multi && one ? selection : rectangle(y, x, y + rows.length - 1, x + cols - 1);
+    const region = multi && one ? multi : rectangle(y, x, y + rows.length - 1, x + cols - 1);
     const height = Math.max(m, region.bottom + 1), width = Math.max(n, region.right + 1);
     const limit = S.team ? 64 << 20 : S.store?.config?.maxDocument;
     if (limit) {
@@ -423,8 +429,8 @@ function simpleTable(p, b, locked) {
         td.rowSpan = region.bottom - y + 1;
         td.colSpan = region.right - x + 1;
       }
-      if (colors.includes(tint?.fg)) td.style.color = "var(--t-" + tint.fg + ")";
-      if (colors.includes(tint?.bg)) td.style.background = "color-mix(in srgb,var(--" + tint.bg + (["red", "blue"].includes(tint.bg) ? "-tag" : "") + ") 48%,var(--bg))";
+      if (tint?.fg && colors.includes(tint.fg)) td.style.color = "var(--t-" + tint.fg + ")";
+      if (tint?.bg && colors.includes(tint.bg)) td.style.background = "color-mix(in srgb,var(--" + tint.bg + (["red", "blue"].includes(tint.bg) ? "-tag" : "") + ") 48%,var(--bg))";
       const edit = fillRich(h("div", {
         class: "simple-edit",
         "data-coord": y + "-" + x,
@@ -447,7 +453,7 @@ function simpleTable(p, b, locked) {
           stop(e);
           cellMenu(y, x, pos(e));
         };
-        const more = ib("more", L("\u5355\u5143\u683C\u83DC\u5355", "Cell options"), (e, button) => cellMenu(y, x, pos(button)), "simple-cell-menu tiny", 13);
+        const more = ib("more", L("\u5355\u5143\u683C\u83DC\u5355", "Cell options"), (_e, button) => cellMenu(y, x, pos(button)), "simple-cell-menu tiny", 13);
         more.onpointerdown = (e) => e.preventDefault();
         td.append(more);
         if (!y) td.append(handle("col", x));
@@ -488,7 +494,7 @@ function simpleTable(p, b, locked) {
     !locked ? ib("plus", L("\u6DFB\u52A0\u5217", "Add column"), () => insert("col", n), "simple-add-col", 14) : null,
     !locked ? ib("plus", L("\u6DFB\u52A0\u884C", "Add row"), () => insert("row", m), "simple-add-row", 14) : null
   ));
-  if (!locked) root.append(ib("more", L("\u8868\u683C\u9009\u9879", "Table options"), (e, t) => tools(t), "simple-tools", 16));
+  if (!locked) root.append(ib("more", L("\u8868\u683C\u9009\u9879", "Table options"), (_e, t) => tools(t), "simple-tools", 16));
   if (!locked) tableHandles(root, table, b, {
     current: interactive,
     prepare() {

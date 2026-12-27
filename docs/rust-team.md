@@ -98,7 +98,7 @@ env -u BOUNDLESS_TEAM_BIN python lab/team_load.py --clients 6 --pages 10000 --ro
 
 - 交互基准在一万行、二十列的模拟工作区中测量单页输入、撤销、重做、新建页面与搜索的逻辑耗时。它排除了界面绘制和网络传输。
 - 双后端对照会创建临时工作区，核对必测用例、响应字段、并发写入结果及重启后的内容。浏览器基准会核对 12 次切页的目标标题，并统计解码后的同步接口响应体字节数。切页耗时从点击算到渲染目标后的下一帧。
-- 可设置 `CHROME_PATH` 指向本机 Chromium 系浏览器。浏览器用例只允许访问示例站点。Linux 的进程恢复检查需要 `pgrep`。
+- 请将 `CHROME_PATH` 指向独立的 `chrome-headless-shell`。浏览器用例只允许访问示例站点。Linux 的进程恢复检查需要 `pgrep`。
 - 安装过 Codex CLI 时可单独用 `BOUNDLESS_TEST_CODEX=1 python -m pytest tests/team/test_oauth.py::test_codex_mcp_login` 检查两种授权存储方式。测试使用临时 HOME 与 CODEX_HOME。
 - `tests/rust_team_compat.py` 复用 HTTP 和 WebSocket 用例。直接替换 Python 时钟、模型或内部对象的测试继续由原 Python 测试套件覆盖。独立进程补测见 `tests/team/rust_wire.py` 和 `tests/rust_team_check.py`。
 - 压测时间包括回环 HTTP、服务器处理和驱动端等待。首次同步从发起同步请求到读取全部响应字节。协作延迟从同一轮并发写入开始，到某客户端收到最后一笔变动并同步完成。Linux 的峰值 RSS 只统计被测服务进程，基础压测关闭 Rust 的 AI 子进程。这些指标不能代替公网浏览器的交互测量。

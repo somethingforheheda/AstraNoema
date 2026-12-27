@@ -1,12 +1,13 @@
 // Defer only clicks in Recents. A later navigation always supersedes the pending visit.
-export function recentTracker(preferences,isCurrent,onPromoted){
-  let timer
-  return (id,fromRecents=false)=>{
+export function recentTracker(preferences:{recent?:string[]},isCurrent:(id:string)=>boolean,
+  onPromoted:(id:string,fromRecents:boolean)=>void){
+  let timer:ReturnType<typeof setTimeout>|undefined
+  return (id:string|null|undefined,fromRecents=false)=>{
     clearTimeout(timer)
-    if(!id||preferences.recent[0]===id)return
+    if(!id||preferences.recent![0]===id)return
     const promote=()=>{
       if(fromRecents&&!isCurrent(id))return
-      preferences.recent=[id,...preferences.recent.filter(other=>other!==id)].slice(0,35)
+      preferences.recent=[id,...preferences.recent!.filter(other=>other!==id)].slice(0,35)
       onPromoted(id,fromRecents)
     }
     if(fromRecents)timer=setTimeout(promote,3000)
@@ -15,7 +16,7 @@ export function recentTracker(preferences,isCurrent,onPromoted){
 }
 
 // Move existing elements instead of rendering the editor or the rest of the sidebar.
-export function moveRecent(list,id){
+export function moveRecent(list:HTMLElement|null,id:string){
   if(!list)return
   const rows=Array.from(list.children) as HTMLElement[]
   const index=rows.findIndex(row=>row.dataset.page===id)
@@ -27,7 +28,7 @@ export function moveRecent(list,id){
   const focused=document.activeElement
   const scroller=list.closest('.side-list'),top=scroller?.scrollTop
   list.prepend(item)
-  if(scroller)scroller.scrollTop=top
+  if(scroller)scroller.scrollTop=top!
   if(item.contains(focused)&&focused!==document.activeElement)(focused as HTMLElement).focus({preventScroll:true})
   if(!animate)return
   const offsets=affected.map((row,i)=>positions[i]-row.getBoundingClientRect().top)

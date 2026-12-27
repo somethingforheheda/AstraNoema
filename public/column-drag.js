@@ -1,5 +1,14 @@
 // Auto-generated from web/column-drag.ts by ops/web-build.ts. Do not edit directly.
 import {animateUI, moving} from './motion.js'
+import {moveTo} from './model.js'
+function columnOrderForMove(columns, previous, id, target, after) {
+  const valid = new Set(columns.map((c) => c.id));
+  if (id === target || !valid.has(id) || !valid.has(target)) return null;
+  const order = Array.from(/* @__PURE__ */ new Set([...(previous || []).filter((key) => valid.has(key)), ...valid]));
+  const before = order.indexOf(id);
+  moveTo(order, id, target, after);
+  return order[before] === id ? null : order;
+}
 const trackLeft = (m, i, scroll) => m.lefts[i] - (i < m.frozenCount ? 0 : scroll);
 function columnPreview(m, from, scroll, wanted, pointer, previous = from, pinned = from < m.frozenCount) {
   const width = m.widths[from], last = m.lefts.length - 1;
@@ -32,7 +41,9 @@ function settle(grid, previous) {
   const next = positions(grid);
   for (const el of grid.querySelectorAll(".db-vcell[data-col]")) {
     const id = el.dataset.col;
-    const dx = previous.get(id) - next.get(id);
+    const from = previous.get(id), to = next.get(id);
+    if (from === void 0 || to === void 0) continue;
+    const dx = from - to;
     if (Math.abs(dx) > 0.5) animateUI(el, [{ translate: dx + "px" }, { translate: "0px" }], 165);
   }
 }
@@ -167,4 +178,4 @@ function beginColumnDrag(event, button, grid, from, ops) {
   }, capture);
   return { from, mount, cancel };
 }
-export {beginColumnDrag, columnPreview}
+export {beginColumnDrag, columnOrderForMove, columnPreview}

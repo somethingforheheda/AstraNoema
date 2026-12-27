@@ -1,72 +1,107 @@
-import {S,change,typing,title} from './state.js'
-import {block,escapeText,safeURL,colors,pages,uid,markdownFence} from './model.js'
-import {$,$$,h,div,span,btn,ib,icon,item,input,grow,line,pos,pop,dismiss,tip,L,pref,preferences,stop,toast,pageIcon,append,promptText,copyText,inputSession} from './ui.js'
+import {S,title} from './state.js'
+import {block,escapeText,safeURL,colors,markdownFence} from './model.js'
+import {$,$$,h,div,span,btn,ib,icon,item,input,grow,pos,pop,dismiss,tip,L,pref,preferences,stop,toast,copyText,inputSession} from './ui.js'
+import type {Block,Page} from './types.js'
+import type {ElementProps,PosTarget,UIElement} from './ui.js'
+
+export interface EditorMark {
+  page: string
+  bid: string
+  peek: boolean
+  previous: string | undefined
+  next: string | undefined
+  anchor: number
+  focus: number
+  anchorRight: boolean
+  focusRight: boolean
+  text: string | undefined
+}
+
+export interface TypingMarks {
+  before: EditorMark
+  after: EditorMark
+  session: number
+}
+
+export interface ColorListOptions {
+  fg?: string | null
+  bg?: string | null
+  reset?: string
+  format?: boolean
+}
 
 const allowed=new Set(['B','I','STRONG','EM','S','DEL','STRIKE','U','CODE','MARK','A','SPAN','BR','SUB','SUP','FONT','KBD'])
 const skip=new Set(['SCRIPT','STYLE','META','FORM','BUTTON','OBJECT','SVG','IFRAME','TEMPLATE','LINK','HEAD','IMG','VIDEO','MATH','NOSCRIPT'])
-export function cleanHTML(html){
+export function cleanHTML(html?: string | null): string {
   if(!html||html==='<br>')return ''
   const template=document.createElement('template')
   template.innerHTML=String(html)
   const out=document.createElement('div')
-  function visit(node,parent,depth=0){
+  function visit(node: Node, parent: HTMLElement, depth=0): void {
     if(depth>50)return
-    if(node.nodeType===3){parent.append(document.createTextNode(node.data));return}
-    if(node.nodeType!==1||skip.has(node.tagName))return
-    const name=node.tagName
+    if(node.nodeType===3){parent.append(document.createTextNode((node as Text).data));return}
+    if(node.nodeType!==1)return
+    const src=node as HTMLElement
+    if(skip.has(src.tagName))return
+    const name=src.tagName
     const separate=['P','DIV','LI','TR','H1','H2','H3','BLOCKQUOTE'].includes(name)
-    if(separate&&parent.childNodes.length&&parent.lastChild.nodeName!=='BR')parent.append(h('br'))
+    if(separate&&parent.childNodes.length&&parent.lastChild?.nodeName!=='BR')parent.append(h('br'))
     let dst=parent
     if(allowed.has(name)){
       const el=document.createElement(name==='FONT'?'span':name.toLowerCase())
       if(name==='A'){
-        let href=node.getAttribute('href')||''
+        let href=src.getAttribute('href')||''
         const local=/^#\/[a-zA-Z0-9_-]+(?:\?[\w=.&%-]*)?$/.test(href)
         if(!local&&/^https?:/i.test(href))href=safeURL(href)
         else if(!local)href=''
         if(href){
-          el.setAttribute('href',href)
-          if(local){el.className='mention';el.dataset.ref=href.slice(2).split('?')[0]}
-          else{el.target='_blank';el.rel='noopener noreferrer'}
+          const anchorEl=el as HTMLAnchorElement
+          anchorEl.setAttribute('href',href)
+          if(local){anchorEl.className='mention';anchorEl.dataset.ref=href.slice(2).split('?')[0]}
+          else{anchorEl.target='_blank';anchorEl.rel='noopener noreferrer'}
         }
       }
-      const color=node.getAttribute('color')||node.style?.color||''
-      const bg=node.style?.backgroundColor||''
-      const safeColor=v=>/^(?:#[0-9a-fA-F]{3,8}|rgba?\([\d., %]+\)|var\(--t?-[a-z]+\))$/.test(v)
+      const color=src.getAttribute('color')||src.style?.color||''
+      const bg=src.style?.backgroundColor||''
+      const safeColor=(v: string): boolean => /^(?:#[0-9a-fA-F]{3,8}|rgba?\([\d., %]+\)|var\(--t?-[a-z]+\))$/.test(v)
       if(safeColor(color))el.style.color=color
       if(safeColor(bg))el.style.backgroundColor=bg
-      if(['bold','600','700','800','900'].includes(node.style?.fontWeight))el.style.fontWeight='bold'
-      if(node.style?.fontStyle==='italic')el.style.fontStyle='italic'
-      if(['underline','line-through'].includes(node.style?.textDecorationLine))el.style.textDecorationLine=node.style.textDecorationLine
-      if(S.team&&name==='SPAN'&&node.dataset.blEquation==='1'){
+      if(['bold','600','700','800','900'].includes(src.style?.fontWeight))el.style.fontWeight='bold'
+      if(src.style?.fontStyle==='italic')el.style.fontStyle='italic'
+      if(['underline','line-through'].includes(src.style?.textDecorationLine))el.style.textDecorationLine=src.style.textDecorationLine
+      if(S.team&&name==='SPAN'&&src.dataset.blEquation==='1'){
         el.dataset.blEquation='1';el.setAttribute('contenteditable','false')
-        el.textContent=node.textContent
+        el.textContent=src.textContent
         parent.append(el)
         return
       }
-      if(S.team&&name==='SPAN'&&/^\d+$/.test(node.dataset.blPrivate||'')){
-        el.dataset.blPrivate=node.dataset.blPrivate;el.setAttribute('contenteditable','false')
+      const blPrivate=src.dataset.blPrivate||''
+      if(S.team&&name==='SPAN'&&/^\d+$/.test(blPrivate)){
+        el.dataset.blPrivate=blPrivate;el.setAttribute('contenteditable','false')
       }
-      if(S.team&&name==='SPAN'&&/^[a-f0-9]{24}$/.test(node.dataset.person||'')){
-        el.dataset.person=node.dataset.person;el.className='bl-user-mention';el.setAttribute('contenteditable','false')
+      const person=src.dataset.person||''
+      if(S.team&&name==='SPAN'&&/^[a-f0-9]{24}$/.test(person)){
+        el.dataset.person=person;el.className='bl-user-mention';el.setAttribute('contenteditable','false')
       }
-      if(name==='SPAN'&&node.dataset.mark&&colors.includes(node.dataset.mark)){
-        el.dataset.mark=node.dataset.mark;el.className='color-'+node.dataset.mark+' '+(node.classList.contains('bg-mark')?'bg-mark':'fg-mark')
+      const mark=src.dataset.mark||''
+      if(name==='SPAN'&&mark&&colors.includes(mark)){
+        el.dataset.mark=mark;el.className='color-'+mark+' '+(src.classList.contains('bg-mark')?'bg-mark':'fg-mark')
       }
       if(name==='BR'||name!=='SPAN'&&name!=='FONT'||el.attributes.length){
         parent.append(el);dst=el
       }
     }
-    for(const child of node.childNodes)visit(child,dst,depth+1)
+    for(const child of src.childNodes)visit(child,dst,depth+1)
   }
   for(const child of template.content.childNodes)visit(child,out)
   return out.innerHTML==='<br>'?'':out.innerHTML
 }
-export function fillRich(el,html){
+export function fillRich<T extends HTMLElement>(el: T, html?: string | null): T {
   el.innerHTML=cleanHTML(html)
   if(S.team&&html?.includes('data-bl-equation'))S.team.paintMath(el)
-  for(const link of $$('a[data-ref]',el)){
-    const dest=S.doc.pages[link.dataset.ref]
+  for(const link of $$<HTMLAnchorElement>('a[data-ref]',el)){
+    const ref=link.dataset.ref
+    const dest=ref?S.doc?.pages[ref]:undefined
     if(dest){
       link.textContent=title(dest)
       if(dest.icon)link.dataset.icon=dest.icon
@@ -74,18 +109,19 @@ export function fillRich(el,html){
   }
   return el
 }
-export function plain(html){
+export function plain(html?: string | null): string {
   const el=document.createElement('div')
   el.innerHTML=cleanHTML(html).replace(/<br\s*\/?>/gi,'\n')
-  return el.textContent
+  return el.textContent||''
 }
-export function textHTML(text){
-  return escapeText(text).replace(/\r?\n/g,'<br>')
+export function textHTML(text?: string | null): string {
+  return escapeText(text??'').replace(/\r?\n/g,'<br>')
 }
-export function inlineMarkdown(text){
-  const escaped=escapeText(text)
+export function inlineMarkdown(text?: string | null): string {
+  const raw=text??''
+  const escaped=escapeText(raw)
   // Literal lines need no temporary DOM. Keep markup and HTML normalization on the sanitizer path.
-  if(escaped===text&&!/[`*~\[\r\0\u00a0]/.test(text))return escaped
+  if(escaped===raw&&!/[`*~\[\r\0\u00a0]/.test(raw))return escaped
   return cleanHTML(escaped
     .replace(/`([^`]+)`/g,'<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
@@ -94,19 +130,21 @@ export function inlineMarkdown(text){
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2">$1</a>'))
 }
 // Markdown copied without the structured clipboard has no account or workspace identity.
-export const attachmentURL=url=>/\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url)
-export function parseMarkdown(source:string,mode:'markdown'|'paste'|'lines'='markdown'){
+export const attachmentURL=(url?: string | null): boolean => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url||'')
+export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='markdown'): Block[] {
   const lines=source.replace(/\r\n?/g,'\n').split('\n')
   // Plain clipboard text and .txt files keep one editable block per line.
   const keepLines=mode==='lines'||mode==='paste'&&!lines.some(line=>
     /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line))
   if(!keepLines&&lines.at(-1)==='')lines.pop()
-  const result=[]
-  let code=null,paragraph=null,breakChars=0
+  const result: Block[]=[]
+  let code: {marker: string; lang: string; lines: string[]} | null = null
+  let paragraph: Block | null = null
+  let breakChars=0
   for(let i=0;i<lines.length;i++){
     const line=lines[i]
     // Only consecutive prose at the same indentation can continue a paragraph.
-    const previous=paragraph
+    const previous: Block | null = paragraph
     paragraph=null
     const marker=markdownFence(line,code?.marker)
     if(code){
@@ -117,14 +155,14 @@ export function parseMarkdown(source:string,mode:'markdown'|'paste'|'lines'='mar
     if(marker){code={marker,lang:line.trim().slice(marker.length).trim()||'Plain text',lines:[]};continue}
     if(!keepLines&&!line.trim())continue
     if(/^\s*\|.+\|\s*$/.test(line)&&/^\s*\|[\s:|-]+\|\s*$/.test(lines[i+1]||'')){
-      const parse=line=>line.trim().slice(1,-1).split(/(?<!\\)\|/).map(x=>x.trim().replaceAll('\\|','|').split(/<br\s*\/?>/i).map(inlineMarkdown).join('<br>'))
+      const parse=(rowLine: string): string[] => rowLine.trim().slice(1,-1).split(/(?<!\\)\|/).map((x: string)=>x.trim().replaceAll('\\|','|').split(/<br\s*\/?>/i).map(inlineMarkdown).join('<br>'))
       const cells=[parse(line)];i++
       while(/^\s*\|.+\|\s*$/.test(lines[i+1]||''))cells.push(parse(lines[++i]))
       const n=Math.max(...cells.map(x=>x.length))
       for(const r of cells)while(r.length<n)r.push('')
       result.push(block('table','',{cells,widths:Array(n).fill(160),header:true}));continue
     }
-    const depth=Math.min(8,Math.floor((line.match(/^\s*/)[0]||'').replace(/\t/g,'  ').length/2))
+    const depth=Math.min(8,Math.floor((line.match(/^\s*/)?.[0]||'').replace(/\t/g,'  ').length/2))
     const img=line.trim().match(/^!\[([^\]]*)\]\((https:\/\/\S+)\)$/)
     if(img&&attachmentURL(img[2])){result.push(block('text','',{html:textHTML(img[1]||L('附件不可用','Attachment unavailable')),depth}));continue}
     if(img&&safeURL(img[2])){result.push(block('image','',{media:{name:img[1]||'Image',url:safeURL(img[2]),mime:'image/*'},alt:img[1],depth}));continue}
@@ -139,11 +177,11 @@ export function parseMarkdown(source:string,mode:'markdown'|'paste'|'lines'='mar
     const html=inlineMarkdown(txt)
     const prose=!keepLines&&type==='text'&&!/^(?:!?\[[^\]]*\]\(.+\)|https?:\/\/\S+)\s*$/i.test(txt)
     if(prose&&previous?.depth===depth){
-      if(breakChars)previous.html=previous.html.slice(0,-breakChars)
-      previous.html+='<br>'+html
+      if(breakChars&&previous.html)previous.html=previous.html.slice(0,-breakChars)
+      previous.html=(previous.html||'')+'<br>'+html
       paragraph=previous
     }else{
-      const entry=block(type,'',{html,depth,checked})
+      const entry: Block=block(type,'',{html,depth,checked})
       result.push(entry)
       if(prose)paragraph=entry
     }
@@ -159,9 +197,9 @@ export function parseMarkdown(source:string,mode:'markdown'|'paste'|'lines'='mar
   if(code)result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n'))}))
   return result
 }
-export function offsetOf(el){
+export function offsetOf(el: Element): number {
   const s=getSelection()
-  if(!s.rangeCount||!el.contains(s.anchorNode))return 0
+  if(!s||!s.rangeCount||!s.anchorNode||!el.contains(s.anchorNode))return 0
   const r=s.getRangeAt(0).cloneRange()
   r.selectNodeContents(el)
   r.setEnd(s.anchorNode,s.anchorOffset)
@@ -170,7 +208,7 @@ export function offsetOf(el){
 const clusters=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null
 // A text diff can land between the components of a flag, skin tone or ZWJ
 // emoji. Positions are UTF-16 offsets, as required by Range and Selection.
-export function characterBoundary(text:string,point:number,forward=false){
+export function characterBoundary(text: string, point: number, forward=false): number {
   if(point<=0)return 0
   if(point>=text.length)return text.length
   if(text.charCodeAt(point-1)<128&&text.charCodeAt(point)<128&&text[point]!=='\n')return point
@@ -186,10 +224,11 @@ export function characterBoundary(text:string,point:number,forward=false){
   }
   return point
 }
-export function caret(el,offset:string|number='end'){
+export function caret(el: HTMLElement | null | undefined, offset: 'end'|'all'|number|string='end'): void {
   if(!el)return
   el.focus({preventScroll:true})
   const range=document.createRange(),s=getSelection()
+  if(!s)return
   range.selectNodeContents(el)
   if(offset==='all'){}
   else if(offset==='end')range.collapse(false)
@@ -209,8 +248,8 @@ export function caret(el,offset:string|number='end'){
 }
 // DOM nodes are replaced on undo and navigation. A block ID and two text
 // offsets survive formatting changes, including selections made backwards.
-function editableText(root){
-  const prefix=(node,offset)=>{
+function editableText(root: Node): {prefix: (node: Node, offset: number) => string; all: () => string} {
+  const prefix=(node: Node, offset: number): string => {
     const range=document.createRange()
     range.setStart(root,0)
     range.setEnd(node,offset)
@@ -222,40 +261,40 @@ function editableText(root){
 }
 // Do not clone an entire editable subtree twice per keystroke. Include hard
 // breaks and preserve which side of an inline-format boundary the caret used.
-function pointOffset(root,node,offset){
-  const width=n=>n.nodeType===3?n.length:n.nodeName==='BR'?1:
-    (n.textContent||'').length+(n.querySelectorAll?.('br').length||0)
+function pointOffset(root: Node, node: Node, offset: number): number {
+  const width=(n: Node): number => n.nodeType===3?(n as Text).length:n.nodeName==='BR'?1:
+    (n.textContent||'').length+(n instanceof Element?n.querySelectorAll('br').length:0)
   let count=node.nodeType===3?offset:0
   if(node.nodeType!==3)for(let i=0;i<offset;i++)count+=width(node.childNodes[i])
-  for(let cursor=node;cursor&&cursor!==root;cursor=cursor.parentNode){
+  for(let cursor: Node | null = node;cursor&&cursor!==root;cursor=cursor.parentNode){
     for(let prev=cursor.previousSibling;prev;prev=prev.previousSibling)count+=width(prev)
   }
   return count
 }
-export function editorMark(el:any=document.activeElement,withText=false){
-  if(!el?.matches?.('.rich[contenteditable],.page-title[contenteditable]')||!el.isContentEditable)return
-  const area=el.closest('[data-doc]')
+export function editorMark(el: EventTarget | Element | null = document.activeElement, withText=false): EditorMark | undefined {
+  if(!(el instanceof HTMLElement)||!el.matches('.rich[contenteditable],.page-title[contenteditable]')||!el.isContentEditable)return
+  const area=el.closest<HTMLElement>('[data-doc]')
   const s=getSelection()
-  if(!area||!s?.rangeCount||!el.contains(s.anchorNode)||!el.contains(s.focusNode))return
+  if(!area||!area.dataset.doc||!s?.rangeCount||!s.anchorNode||!s.focusNode||!el.contains(s.anchorNode)||!el.contains(s.focusNode))return
   const anchor=pointOffset(el,s.anchorNode,s.anchorOffset)
-  const block=el.closest('[data-bid]')
-  return {page:area.dataset.doc,bid:block?.dataset.bid||'',peek:!!el.closest('#peek'),
-    previous:block?.previousElementSibling?.dataset.bid,next:block?.nextElementSibling?.dataset.bid,
+  const blockEl=el.closest<HTMLElement>('[data-bid]')
+  return {page:area.dataset.doc,bid:blockEl?.dataset.bid||'',peek:!!el.closest('#peek'),
+    previous:(blockEl?.previousElementSibling as HTMLElement | null)?.dataset.bid,next:(blockEl?.nextElementSibling as HTMLElement | null)?.dataset.bid,
     anchor,focus:s.isCollapsed?anchor:pointOffset(el,s.focusNode,s.focusOffset),
     anchorRight:s.anchorNode.nodeType===3&&!s.anchorOffset,focusRight:s.focusNode.nodeType===3&&!s.focusOffset,
     text:withText?editableText(el).all():undefined}
 }
 // These marks are local history metadata only. They never include the note
 // text or live DOM nodes and are discarded with the associated undo record.
-const beforeTyping=new WeakMap<EventTarget,ReturnType<typeof editorMark>>()
-export function typingMarks(el){
+const beforeTyping=new WeakMap<EventTarget,EditorMark>()
+export function typingMarks(el: EventTarget): TypingMarks | undefined {
   const before=beforeTyping.get(el)
   beforeTyping.delete(el)
   if(!before)return
   const after=editorMark(el)
   if(after&&before.page===after.page&&before.bid===after.bid&&before.peek===after.peek)return {before,after,session:inputSession(el)}
 }
-function shiftedPoint(before,after,point){
+function shiftedPoint(before: string | null | undefined, after: string, point: number): number {
   if(before==null||before===after)return Math.min(point,after.length)
   let left=0,right=0
   while(left<before.length&&left<after.length&&before[left]===after[left])left++
@@ -264,9 +303,10 @@ function shiftedPoint(before,after,point){
   if(point>=before.length-right)return after.length-(before.length-point)
   return left
 }
-const isAtomicSpan=(node:any)=>node?.nodeType===1&&(node.getAttribute?.('contenteditable')==='false'||node.dataset?.blEquation==='1'||!!node.dataset?.person||!!node.dataset?.blPrivate)
-function textPoint(root,at,right=false):[Node,number]{
-  const walk=(parent:Node):[Node,number]|null=>{
+const isAtomicSpan=(node: Node | null | undefined): boolean =>
+  node instanceof HTMLElement&&(node.getAttribute('contenteditable')==='false'||node.dataset.blEquation==='1'||!!node.dataset.person||!!node.dataset.blPrivate)
+function textPoint(root: Node, at: number, right=false): [Node,number] {
+  const walk=(parent: Node): [Node,number]|null => {
     for(let i=0;i<parent.childNodes.length;i++){
       const node=parent.childNodes[i]
       if(node.nodeType===3){
@@ -294,11 +334,11 @@ function textPoint(root,at,right=false):[Node,number]{
   }
   return walk(root)||[root,root.childNodes.length]
 }
-export function restoreEditorMark(mark,historyEdit=false){
+export function restoreEditorMark(mark: EditorMark | null | undefined, historyEdit=false): void {
   if(!mark||mark.page!==(mark.peek?S.peekId:S.pageId)||isDetachedEditor())return
   const area=$(mark.peek?'#peek [data-doc]':'#scroll [data-doc]')
   if(area?.dataset.doc!==mark.page)return
-  const find=bid=>bid&&$('[data-bid="'+CSS.escape(bid)+'"] .rich',area)
+  const find=(bid: string | undefined): HTMLElement | null => bid?$('[data-bid="'+CSS.escape(bid)+'"] .rich',area):null
   const el=mark.bid?find(mark.bid):$('.page-title',area)
   if(!el&&historyEdit){
     const prior=find(mark.previous),nearby=prior||find(mark.next)
@@ -316,31 +356,33 @@ export function restoreEditorMark(mark,historyEdit=false){
   if(!sel)return
   sel.setBaseAndExtent(start,a,end,b)
 }
-function isDetachedEditor(){
+function isDetachedEditor(): unknown {
   return $('#dialog')?.firstElementChild||$('#pop')?.firstElementChild||S.team?.ai?.inChatPage?.()||
     document.activeElement?.closest('.bl-pane,.bl-inline-writer,.bl-prompt,textarea,input,select')
 }
-export function splitAt(el){
+export function splitAt(el: HTMLElement): [string,string] {
   const s=getSelection()
-  const toHTML=r=>{const box=div('');box.append(r.cloneContents());return cleanHTML(box.innerHTML)}
-  if(!s.rangeCount||!el.contains(s.anchorNode))return [cleanHTML(el.innerHTML),'']
+  const toHTML=(r: Range): string => {const box=div('');box.append(r.cloneContents());return cleanHTML(box.innerHTML)}
+  if(!s||!s.rangeCount||!s.anchorNode||!el.contains(s.anchorNode))return [cleanHTML(el.innerHTML),'']
   const r=s.getRangeAt(0),before=document.createRange(),after=document.createRange()
   before.selectNodeContents(el);after.selectNodeContents(el)
   before.setEnd(r.startContainer,r.startOffset);after.setStart(r.endContainer,r.endOffset)
   return [toHTML(before),toHTML(after)]
 }
-export function insertRich(html){
+export function insertRich(html?: string | null): void {
   document.execCommand('insertHTML',false,cleanHTML(html))
 }
-export function saveRange(){
+export function saveRange(): Range | null {
   const s=getSelection()
-  return s.rangeCount?s.getRangeAt(0).cloneRange():null
+  return s&&s.rangeCount?s.getRangeAt(0).cloneRange():null
 }
-export function restoreRange(range){
+export function restoreRange(range: Range | null | undefined): boolean {
   if(!range?.startContainer?.isConnected)return false
-  const s=getSelection();s.removeAllRanges();s.addRange(range);return true
+  const s=getSelection()
+  if(!s)return false
+  s.removeAllRanges();s.addRange(range);return true
 }
-export function wrapRange(el: any, range: any, tag: any, attrs: any = {}, text?: any){
+export function wrapRange(el: HTMLElement, range: Range | null | undefined, tag: string, attrs: ElementProps = {}, text?: string | null): void {
   if(!range||!restoreRange(range))return
   const wrap=h(tag,attrs)
   if(text!=null){range.deleteContents();wrap.textContent=text}
@@ -362,30 +404,30 @@ export function wrapRange(el: any, range: any, tag: any, attrs: any = {}, text?:
   restoreRange(range)
   el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'format'}))
 }
-function command(el,range,name,value=null){
+function command(el: HTMLElement, range: Range, name: string, value?: string): void {
   if(!restoreRange(range))return
   if(name==='code'){wrapRange(el,range,'code');return}
   document.execCommand(name,false,value)
 }
 // A format-bar trigger disappears when its popover opens. Only Escape
 // should restore the original selection, never a successful command.
-function returnToSelection(el,range,p,b){
+function returnToSelection(el: HTMLElement, range: Range, p: Page | undefined, b: Block | undefined): ((reason: string) => void) | undefined {
   const selection=getSelection()
   if(!p||!b||!selection?.rangeCount||range.collapsed)return
   const {anchorNode,anchorOffset,focusNode,focusOffset}=selection
   const backwards=anchorNode===range.endContainer&&anchorOffset===range.endOffset
   const html=el.innerHTML,text=range.toString(),source=b.html,kind=b.type
-  return reason=>{
+  return (reason: string)=>{
     const active=document.activeElement
     if(reason!=='escape'||(active!==document.body&&active!==el)||isDetachedEditor())return
     if(!el.isConnected||!el.isContentEditable||el.closest('[hidden],[inert],[aria-hidden="true"]')||
-       (S.peekId||S.pageId)!==p.id||S.doc.pages[p.id]!==p||p.locked||p.trash||!p.blocks.includes(b)||
+       (S.peekId||S.pageId)!==p.id||S.doc?.pages[p.id]!==p||p.locked||p.trash||!p.blocks.includes(b)||
        b.type!==kind||b.html!==source||el.innerHTML!==html||range.collapsed||
        !el.contains(range.commonAncestorContainer)||range.toString()!==text)return
     const current=getSelection()
     if(!current)return
     const node=current.anchorNode
-    const owner=node?.nodeType===1?node as Element:node?.parentElement
+    const owner=node?.nodeType===1?(node as Element):node?.parentElement
     if(current.rangeCount&&(!current.isCollapsed||owner?.closest('[contenteditable]'))&&
        (node!==anchorNode||current.anchorOffset!==anchorOffset||
         current.focusNode!==focusNode||current.focusOffset!==focusOffset))return
@@ -395,14 +437,17 @@ function returnToSelection(el,range,p,b){
     else restoreRange(range)
   }
 }
-export function linkPrompt(el: any, range: any, anchor?: any, close?: (reason:string)=>void){
+export function linkPrompt(el: HTMLElement, range: Range | null, anchor?: PosTarget, close?: (reason: string) => void): void {
+  if(!range)return
   if(!anchor&&!close){
-    const p=S.doc.pages[el.closest('[data-doc]')?.dataset.doc]
-    const bid=el.closest('[data-bid]')?.dataset.bid
+    const docId=el.closest<HTMLElement>('[data-doc]')?.dataset.doc
+    const p=docId?S.doc?.pages[docId]:undefined
+    const bid=el.closest<HTMLElement>('[data-bid]')?.dataset.bid
     close=returnToSelection(el,range,p,p?.blocks.find(x=>x.id===bid))
   }
   const selected=range.toString(),r=anchor||pos(range)
-  const old=(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement)?.closest('a')
+  const startNode=range.startContainer
+  const old=(startNode.nodeType===1?(startNode as Element):startNode.parentElement)?.closest('a')||null
   const save=()=>{
     const url=safeURL(urlInput.value)
     if(!url)return toast(L('请输入有效网址','Enter a valid URL'))
@@ -417,23 +462,23 @@ export function linkPrompt(el: any, range: any, anchor?: any, close?: (reason:st
     dismiss();old.replaceWith(...old.childNodes);el.dispatchEvent(new Event('input'))
   },'btn small'),grow(),btn('link',L('完成','Done'),save,'btn primary')))],{focus:urlInput,width:310,close})
 }
-export function colorList(callback: any, {fg,bg,reset=L('默认颜色','Default color'),format=false}: any = {}){
+export function colorList(callback: (color: string, background: boolean) => unknown, {fg,bg,reset=L('默认颜色','Default color'),format=false}: ColorListOptions = {}): UIElement {
   const names=L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'],
     ['Gray','Brown','Orange','Yellow','Green','Blue','Purple','Pink','Red'])
-  const name=color=>names[colors.indexOf(color)]
-  const caption=(color,background)=>color?(L(name(color)+(background?'背景':'文字'),
+  const name=(color: string): string => names[colors.indexOf(color)]||''
+  const caption=(color: string, background: boolean): string => color?(L(name(color)+(background?'背景':'文字'),
     name(color)+(background?' background':' text'))):reset
-  const sample=(color,background)=>span({class:'palette-sample'+(color?' color-'+color:'')+(background?' palette-bg':''),'aria-hidden':'true'},
+  const sample=(color: string, background: boolean)=>span({class:'palette-sample'+(color?' color-'+color:'')+(background?' palette-bg':''),'aria-hidden':'true'},
     color?(background?'':'A'):format?icon('clearFormat',17):icon('undo',16))
-  const apply=(color,background)=>{
+  const apply=(color: string, background: boolean)=>{
     dismiss()
     if(callback(color,background)!==false&&color){
       pref.lastColor={color,background}
       preferences()
     }
   }
-  const recent=colors.includes(pref.lastColor?.color)?pref.lastColor:null
-  const choice=(color,background)=>{
+  const recent=pref.lastColor&&colors.includes(pref.lastColor.color)?pref.lastColor:null
+  const choice=(color: string, background: boolean)=>{
     const text=caption(color,background)
     const selected=color?(background?bg:fg)===color:!format&&fg===''&&bg===''
     const button=btn(null,[sample(color,background),span('palette-name',text),selected?icon('check',14):null],
@@ -441,8 +486,8 @@ export function colorList(callback: any, {fg,bg,reset=L('默认颜色','Default 
     if(color||!format)button.setAttribute('aria-pressed',String(selected))
     return button
   }
-  const group=(title,background)=>div({class:'palette-group',role:'group','aria-label':title},
-    div('palette-label',title),colors.map(color=>choice(color,background)))
+  const group=(groupTitle: string, background: boolean)=>div({class:'palette-group',role:'group','aria-label':groupTitle},
+    div('palette-label',groupTitle),colors.map(color=>choice(color,background)))
   const recentButton=recent?btn(null,[
     sample(recent.color,recent.background),span('palette-name',caption(recent.color,recent.background)),
   ],()=>apply(recent.color,recent.background),'palette-row',L('上次使用 · ','Last used · ')+caption(recent.color,recent.background)):null
@@ -452,11 +497,11 @@ export function colorList(callback: any, {fg,bg,reset=L('默认颜色','Default 
     div('palette-colors',
       group(L('文字颜色','Text color'),false),
       group(L('背景颜色','Background color'),true)))
-  palette.addEventListener('keydown',e=>{
+  palette.addEventListener('keydown',(e: KeyboardEvent)=>{
     if(e.isComposing)return
-    const step={ArrowUp:-1,ArrowDown:1}[e.key]
+    const step=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0
     if(!step)return
-    const list=$$('button',palette),index=list.indexOf(e.target)
+    const list=$$('button',palette),index=e.target instanceof HTMLButtonElement?list.indexOf(e.target):-1
     if(index<0)return
     stop(e)
     const next=list[(index+step+list.length)%list.length]
@@ -465,35 +510,37 @@ export function colorList(callback: any, {fg,bg,reset=L('默认颜色','Default 
   })
   return palette
 }
-function selectionUI(){
+function selectionUI(): void {
   const root=$('#format')
-  if($('#pop').firstChild||$('#dialog').firstChild)return
+  if(!root||$('#pop')?.firstChild||$('#dialog')?.firstChild)return
   root.replaceChildren()
   const s=getSelection()
-  if(!s.rangeCount||s.isCollapsed||!s.toString().trim())return
-  let el: any=s.anchorNode.nodeType===1?s.anchorNode:s.anchorNode.parentElement
-  el=el?.closest(S.team?'.rich[contenteditable],.simple-edit[contenteditable=true]':'.rich[contenteditable=true],.simple-edit[contenteditable=true]')
-  if(!el||!el.contains(s.focusNode)||el.closest('.code-block'))return
-  const range=saveRange(),rect=pos(range)
+  if(!s||!s.rangeCount||s.isCollapsed||!s.anchorNode||!s.toString().trim())return
+  const startNode=s.anchorNode.nodeType===1?(s.anchorNode as Element):s.anchorNode.parentElement
+  const el=startNode?.closest<HTMLElement>(S.team?'.rich[contenteditable],.simple-edit[contenteditable=true]':'.rich[contenteditable=true],.simple-edit[contenteditable=true]')
+  if(!el||!s.focusNode||!el.contains(s.focusNode)||el.closest('.code-block'))return
+  const range=saveRange()
+  if(!range)return
+  const rect=pos(range)
   const bar=div('format-bar')
-  bar.onmousedown=e=>e.preventDefault()
-  const pid=el.closest('[data-doc]')?.dataset.doc
-  const p=S.doc.pages[pid],b=p?.blocks.find(x=>x.id===el.closest('[data-bid]')?.dataset.bid)
+  bar.onmousedown=(e: MouseEvent)=>e.preventDefault()
+  const pid=el.closest<HTMLElement>('[data-doc]')?.dataset.doc
+  const p=pid?S.doc?.pages[pid]:undefined,b=p?.blocks.find(x=>x.id===el.closest<HTMLElement>('[data-bid]')?.dataset.bid)
   const restoreBody=returnToSelection(el,range,p,b)
-  if(b&&b.type!=='table')bar.append(btn('paragraph',L('转换','Turn into'),(e,t)=>{
-    const r=pos(t);root.replaceChildren();S.convert(p,b,r,restoreBody)
+  if(p&&b&&b.type!=='table')bar.append(btn('paragraph',L('转换','Turn into'),(_e,t)=>{
+    const r=pos(t);root.replaceChildren();S.convert?.(p,b,r,restoreBody)
   },'btn small'))
-  const anc: any=range.commonAncestorContainer
-  const inCode=!!(anc?.nodeType===1?anc:anc?.parentElement)?.closest?.('code')
+  const anc=range.commonAncestorContainer
+  const inCode=!!(anc.nodeType===1?(anc as Element):anc.parentElement)?.closest('code')
   for(const [name,caption,key] of [['bold',L('加粗','Bold'),'B'],['italic',L('斜体','Italic'),'I'],['underline',L('下划线','Underline'),'U'],['strikeThrough',L('删除线','Strikethrough'),'⇧ S'],['code',L('行内代码','Inline code'),'E']]){
     const on=name==='code'?inCode:document.queryCommandState(name)
     bar.append(ib(name,tip(caption,'⌘ '+key),()=>command(el,range,name),on?'blue':'',17))
   }
-  bar.append(ib('link',tip(L('链接','Link'),'⌘ K'),(e,t)=>{const r=pos(t);root.replaceChildren();linkPrompt(el,range,r,restoreBody)}),
-    ib('palette',L('颜色','Color'),(e,t)=>{
+  bar.append(ib('link',tip(L('链接','Link'),'⌘ K'),(_e,t)=>{const r=pos(t);root.replaceChildren();linkPrompt(el,range,r,restoreBody)}),
+    ib('palette',L('颜色','Color'),(_e,t)=>{
       const r=pos(t);root.replaceChildren()
-      const node: any=range.startContainer
-      const mark=kind=>node===range.endContainer&&(node.nodeType===1?node:node.parentElement)?.closest('[data-mark].'+kind)?.dataset.mark
+      const node=range.startContainer
+      const mark=(kind: string): string | undefined => node===range.endContainer?(node.nodeType===1?(node as Element):node.parentElement)?.closest<HTMLElement>('[data-mark].'+kind)?.dataset.mark:undefined
       pop(r,colorList((c,bg)=>{
         if(!el.isConnected||!el.contains(range.commonAncestorContainer))return false
         el.focus({preventScroll:true})
@@ -502,9 +549,9 @@ function selectionUI(){
       },{fg:mark('fg-mark'),bg:mark('bg-mark'),reset:L('清除格式','Clear formatting'),format:true}),
       {width:242,sheet:true,cls:'palette-pop',close:restoreBody})
     }),
-    b?ib('comment',L('添加评论','Comment'),()=>{root.replaceChildren();S.comments(p,b,range.toString())}):null)
+    p&&b?ib('comment',L('添加评论','Comment'),()=>{root.replaceChildren();S.comments?.(p,b,range.toString())}):null)
   if(S.team?.selectionMenu({root,bar,p,b,el,range,rect,restoreBody})||!el.isContentEditable)return
-  if(b)bar.append(ib('more',L('区块操作','Block actions'),(e,t)=>S.blockMenu(p,b,t,{
+  if(p&&b)bar.append(ib('more',L('区块操作','Block actions'),(_e,t)=>S.blockMenu?.(p,b,t,{
     selection:{text:range.toString()},
     close:restoreBody
   })))
@@ -513,22 +560,29 @@ function selectionUI(){
   bar.style.left=Math.max(5,Math.min(innerWidth-w-5,rect.left+(rect.width-w)/2))+'px'
   bar.style.top=(rect.top>50?rect.top-43:rect.bottom+8)+'px'
 }
-export function setupRich(){
+let richSession: AbortController | undefined
+export function setupRich(): void {
+  richSession?.abort()
+  const controller=richSession=new AbortController()
+  const {signal}=controller
+  let timer: ReturnType<typeof setTimeout> | undefined
+  signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
+  window.addEventListener('bl:end',()=>controller.abort(),{once:true,signal})
   document.addEventListener('beforeinput',e=>{
+    if(!e.target)return
     const before=editorMark(e.target)
     if(before&&!e.defaultPrevented)beforeTyping.set(e.target,before)
     else beforeTyping.delete(e.target)
-  })
-  document.addEventListener('focusout',e=>beforeTyping.delete(e.target))
-  let timer
-  document.addEventListener('selectionchange',()=>{clearTimeout(timer);timer=setTimeout(selectionUI,90)})
-  document.addEventListener('scroll',(e: any)=>{if(e.target?.closest?.('.scroller'))$('#format').replaceChildren()},true)
-  document.addEventListener('pointerdown',(e: any)=>{if(!e.target?.closest?.('#format,#pop'))$('#format').replaceChildren()},true)
+  },{signal})
+  document.addEventListener('focusout',e=>{if(e.target)beforeTyping.delete(e.target)},{signal})
+  document.addEventListener('selectionchange',()=>{clearTimeout(timer);timer=setTimeout(selectionUI,90)},{signal})
+  document.addEventListener('scroll',(e: Event)=>{if(e.target instanceof Element&&e.target.closest('.scroller'))$('#format')?.replaceChildren()},{capture:true,signal})
+  document.addEventListener('pointerdown',(e: PointerEvent)=>{if(!(e.target instanceof Element&&e.target.closest('#format,#pop')))$('#format')?.replaceChildren()},{capture:true,signal})
   document.addEventListener('click',e=>{
-    const a=(e.target as any).closest('a')
+    const a=e.target instanceof Element?e.target.closest('a'):null
     if(!a||!a.closest('.rich,.simple-edit'))return
     const ref=a.dataset.ref
-    if(ref&&S.doc.pages[ref]){
+    if(ref&&S.doc?.pages[ref]){
       stop(e);S.navigate(S.doc.pages[ref]);return
     }
     if(a.isContentEditable&&a.href&&safeURL(a.href)){
@@ -537,9 +591,11 @@ export function setupRich(){
       else pop(a,[item('external',a.href,()=>window.open(a.href,'_blank','noopener,noreferrer')),
         item('duplicate',L('复制链接','Copy link'),()=>copyText(a.href)),
         item('pen',L('编辑链接','Edit link'),()=>{
+          const host=a.closest<HTMLElement>('[contenteditable]')
+          if(!host)return
           const r=document.createRange()
           r.selectNodeContents(a)
-          linkPrompt(a.closest('[contenteditable]'),r,pos(a))
+          linkPrompt(host,r,pos(a))
         }),
         item('unlink',L('移除链接','Remove link'),()=>{
           const host=a.closest('[contenteditable]')
@@ -548,5 +604,5 @@ export function setupRich(){
           host.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'format'}))
         })],{width:300})
     }
-  })
+  },{signal})
 }

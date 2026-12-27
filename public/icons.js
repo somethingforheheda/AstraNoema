@@ -166,7 +166,7 @@ function dawn(svg, size) {
   svg.setAttribute("stroke", "none");
   const draw = (tag, attrs) => {
     const shape = document.createElementNS(svg.namespaceURI, tag);
-    for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, value);
+    for (const [key, value] of Object.entries(attrs)) shape.setAttribute(key, String(value));
     svg.append(shape);
   };
   const path = (d, fill = ink, stroke = "none", width = 0) => draw("path", { d, fill, stroke, "stroke-width": width });
@@ -189,14 +189,14 @@ const iconNames = Object.freeze([...Object.keys(paths), "more", "grip", "bullet"
 function icon(name, size = 18) {
   if (name instanceof Node) return name;
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "ic i-" + name })) svg.setAttribute(k, v);
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "ic i-" + name })) svg.setAttribute(k, String(v));
   if (name === "boundlessAI") return dawn(svg, size);
   if (["more", "grip", "bullet"].includes(name)) {
     for (const x of name === "grip" ? [9, 15] : name === "bullet" ? [12] : [4, 12, 20]) for (const y of name === "grip" ? [5, 12, 19] : [12]) {
       const c = document.createElementNS(svg.namespaceURI, "circle");
-      c.setAttribute("cx", x);
-      c.setAttribute("cy", y);
-      c.setAttribute("r", name === "bullet" ? 3 : name === "more" ? 2 : 1.85);
+      c.setAttribute("cx", String(x));
+      c.setAttribute("cy", String(y));
+      c.setAttribute("r", name === "bullet" ? "3" : name === "more" ? "2" : "1.85");
       c.setAttribute("stroke", "none");
       c.setAttribute("fill", "currentColor");
       svg.append(c);

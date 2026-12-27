@@ -1,7 +1,7 @@
 import { S } from '../public/state.js'
 import { h, div, span, btn, ib, icon, modal, modalHead, closeModal, grow, toast, fail } from '../public/ui.js'
 import { send, type Person } from './net'
-import { avatar } from './widgets'
+import { avatar, watchSession } from './widgets'
 import {
   type Part,
   type Look,
@@ -41,7 +41,9 @@ function paint(canvas: HTMLCanvasElement, crop: Crop) {
   ctx.drawImage(image, crop.x - side / 2, crop.y - side / 2, side, side, 0, 0, PHOTO_SIDE, PHOTO_SIDE)
 }
 function photoPixels(canvas: HTMLCanvasElement) {
-  const pixels = canvas.getContext('2d')!.getImageData(0, 0, PHOTO_SIDE, PHOTO_SIDE).data
+  const context = canvas.getContext('2d')
+  if (!context) throw Error('此设备无法处理照片，请选择内置头像')
+  const pixels = context.getImageData(0, 0, PHOTO_SIDE, PHOTO_SIDE).data
   let out = ''
   for (let i = 0; i < pixels.length; i += 4)
     out += String.fromCharCode(pixels[i], pixels[i + 1], pixels[i + 2])
@@ -52,7 +54,7 @@ function artImage(key: string, observer?: IntersectionObserver) {
   const el = h('img', {
     class: 'bl-look-image',
     alt: '',
-    draggable: 'false',
+    draggable: false,
     decoding: 'sync',
   }) as HTMLImageElement
   if (observer) {
@@ -121,24 +123,26 @@ export function openAgentPortraitEditor(
   onSelect: (recipe: string) => void,
   back: () => void,
 ) {
-  launchPortraitEditor(undefined, back, { initial, title, onSelect })
+  launchPortraitEditor({ agentPick: { initial, title, onSelect } }, back)
 }
 
 export function openPortraitEditor(user: Person, back: () => void) {
   if (S.team.public || S.team.info.user.id !== user.id) return
-  launchPortraitEditor(user, back)
+  launchPortraitEditor({ user }, back)
 }
 
-function launchPortraitEditor(user: Person | undefined, back: () => void, agentPick?: AgentPick) {
+type Subject = { user: Person; agentPick?: never } | { user?: never; agentPick: AgentPick }
+function launchPortraitEditor({ user, agentPick }: Subject, back: () => void) {
+  const active = watchSession()
   const original = agentPick
     ? decodeLook(agentPick.initial)
       ? agentPick.initial
       : presets.a[0]
-    : user?.portrait || ''
+    : user.portrait || ''
   const parsed = decodeLook(original)
   let state: Draft = {
     look: parsed || preset(0),
-    style: parsed ? (original[0] as Style) : 'a',
+    style: parsed ? styleKeys.find(key => key === original[0]) ?? 'a' : 'a',
     flipped: !!parsed && original.endsWith('1'),
     choice: agentPick
       ? 'character'
@@ -179,7 +183,7 @@ function launchPortraitEditor(user: Person | undefined, back: () => void, agentP
         )
   const adjustments = div('bl-look-adjust')
   const hint = div('bl-look-hint')
-  const faceTitle = div('bl-look-title', agentPick ? agentPick.title : user!.name)
+  const faceTitle = div('bl-look-title', agentPick ? agentPick.title : user.name)
   const canvas = h('canvas', {
     width: PHOTO_SIDE,
     height: PHOTO_SIDE,
@@ -255,21 +259,23 @@ function launchPortraitEditor(user: Person | undefined, back: () => void, agentP
         agentPick.onSelect(key)
         return
       }
-      if (saving || readKey() === original) return
+      if (saving || !active() || S.team.public || S.team.info.user.id !== user.id || readKey() === original) return
       const key = readKey()
       saving = true
       save.disabled = true
       container.inert = true
       try {
-        const reply = await send('portrait-save', {
+        const reply = await send<unknown>('portrait-save', {
           previous: original,
           portrait: key,
           ...(key === 'photo' ? { pixels: photoPixels(canvas) } : {}),
         })
-        if (!S.team || S.team.info.user.id !== user!.id) return
-        const portrait = reply.portrait
+        if (!active() || S.team.info.user.id !== user.id) return
+        const portrait = reply && typeof reply === 'object' && 'portrait' in reply ? reply.portrait : undefined
+        if (typeof portrait !== 'string' || (key === 'photo' ? !/^photo:[a-zA-Z0-9_-]+$/.test(portrait) : portrait !== key))
+          throw Error('头像保存结果无效，请重试')
         S.team.info.user.portrait = portrait
-        for (const p of S.team.info.people) if (p.id === user!.id) p.portrait = portrait
+        for (const p of S.team.info.people) if (p.id === user.id) p.portrait = portrait
         S.team.signal()
         S.render('nav')
         if (container.isConnected) {
@@ -278,7 +284,7 @@ function launchPortraitEditor(user: Person | undefined, back: () => void, agentP
         }
         toast('头像已保存')
       } catch (error) {
-        fail(error)
+        if (active()) fail(error)
       } finally {
         saving = false
         container.inert = false
@@ -378,7 +384,7 @@ function launchPortraitEditor(user: Person | undefined, back: () => void, agentP
       }
       adjustments.replaceChildren(icon('minus', 14), zoom, icon('plus', 14))
     } else {
-      const node = editing || agentPick ? artImage(key) : avatar({ ...user!, portrait: key })
+      const node = editing || agentPick ? artImage(key) : avatar({ ...user, portrait: key })
       art.replaceChildren(node)
       adjustments.replaceChildren(shuffle, flip)
     }
@@ -524,7 +530,7 @@ function launchPortraitEditor(user: Person | undefined, back: () => void, agentP
     }
     area.scrollTop = scroll
     if (focus) {
-      const node = container.querySelector('[data-option="' + focus + '"]')
+      const node = container.querySelector<HTMLElement>('[data-option="' + focus + '"]')
       node?.focus({ preventScroll: true })
     }
   }

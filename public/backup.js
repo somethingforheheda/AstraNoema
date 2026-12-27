@@ -2,6 +2,8 @@
 const original = (zh) => zh;
 const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
 const SHA256_HEX = /^[a-f0-9]{64}$/i;
+const FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
 const MIME_RE = /^[a-z0-9!#$&^_.+-]+\/(?:\*|[a-z0-9!#$&^_.+-]+)(?:\s*;[^\u0000-\u001f\u007f]*)?$/i;
 class TransferError extends Error {
   kind;
@@ -20,6 +22,7 @@ class TransferError extends Error {
 }
 const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isBlob = (v) => v instanceof Blob && Number.isSafeInteger(v.size) && v.size >= 0;
+const isSafeIdentifier = (v) => typeof v === "string" && SAFE_ID_RE.test(v) && !FORBIDDEN_KEYS.has(v);
 const isValidMime = (v) => {
   const t = v.trim();
   return t.length > 0 && t.length <= 255 && MIME_RE.test(t);
@@ -32,6 +35,54 @@ const isSimpleName = (n) => {
   const c = n.normalize("NFC").trim();
   return c.length > 0 && c.length <= 255 && c !== "." && c !== ".." && !/[/\\\u0000-\u001f\u007f]/.test(c);
 };
+function hasForbiddenProtoKey(value) {
+  const visiting = /* @__PURE__ */ new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return false;
+    if (visiting.has(node)) return false;
+    visiting.add(node);
+    try {
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          if (walk(item)) return true;
+        }
+        return false;
+      }
+      const obj = node;
+      for (const k of Object.keys(obj)) {
+        if (FORBIDDEN_KEYS.has(k)) return true;
+        if (walk(obj[k])) return true;
+      }
+      return false;
+    } finally {
+      visiting.delete(node);
+    }
+  };
+  return walk(value);
+}
+function stripForbiddenProtoKeys(value) {
+  const visiting = /* @__PURE__ */ new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (visiting.has(node)) return;
+    visiting.add(node);
+    try {
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      const obj = node;
+      for (const k of Object.keys(obj)) {
+        if (FORBIDDEN_KEYS.has(k)) delete obj[k];
+        else walk(obj[k]);
+      }
+    } finally {
+      visiting.delete(node);
+    }
+  };
+  walk(value);
+  return value;
+}
 async function sha256Hex(buf, L = original) {
   if (!globalThis.crypto?.subtle)
     throw new TransferError(
@@ -45,23 +96,31 @@ async function sha256Hex(buf, L = original) {
 }
 function collectAssetKeys(doc, L = original) {
   const keys = /* @__PURE__ */ new Set();
+  const visiting = /* @__PURE__ */ new Set();
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const x of node) walk(x);
-      return;
+    if (visiting.has(node)) return;
+    visiting.add(node);
+    try {
+      if (Array.isArray(node)) {
+        for (const x of node) walk(x);
+        return;
+      }
+      const o = node;
+      if (Object.hasOwn(o, "asset") && o.asset != null && o.asset !== "") {
+        if (!isSafeIdentifier(o.asset))
+          throw new TransferError("corrupt-source", L("\u5DE5\u4F5C\u533A\u9644\u4EF6\u5F15\u7528\u683C\u5F0F\u65E0\u6548", "Invalid attachment reference"));
+        keys.add(o.asset);
+      }
+      for (const v of Object.values(o)) walk(v);
+    } finally {
+      visiting.delete(node);
     }
-    const o = node;
-    if (Object.hasOwn(o, "asset") && o.asset != null && o.asset !== "") {
-      if (typeof o.asset !== "string")
-        throw new TransferError("corrupt-source", L("\u5DE5\u4F5C\u533A\u9644\u4EF6\u5F15\u7528\u683C\u5F0F\u65E0\u6548", "Invalid attachment reference"));
-      keys.add(o.asset);
-    }
-    for (const v of Object.values(o)) walk(v);
   };
   walk(doc);
   return keys;
 }
+const positiveCap = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 async function readInkEnvelope(validateDoc, file, config = {}, signal, L = original) {
   stopAborted(signal);
   if (!isBlob(file) || file.size < 21)
@@ -71,8 +130,12 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
     );
   let header;
   try {
-    header = utf8Fatal.decode(await file.slice(0, 21).arrayBuffer());
+    const headerBuf = await file.slice(0, 21).arrayBuffer();
+    if (headerBuf.byteLength !== 21)
+      throw new TransferError("corrupt-source", L("\u5907\u4EFD\u6587\u4EF6\u65E0\u6548\u6216\u5DF2\u622A\u65AD", "Backup file is invalid or truncated"));
+    header = utf8Fatal.decode(headerBuf);
   } catch (cause) {
+    if (cause instanceof TransferError) throw cause;
     throw new TransferError(
       "corrupt-source",
       L("\u8BF7\u4F7F\u7528\u65E0\u754C\u7B14\u8BB0\u5BFC\u51FA\u7684 .ink \u5907\u4EFD", "Choose a valid .ink backup"),
@@ -91,12 +154,18 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
       "corrupt-source",
       L("\u5907\u4EFD\u6587\u4EF6\u65E0\u6548\u6216\u5DF2\u622A\u65AD", "Backup file is invalid or truncated")
     );
-  if (config.maxDocument && len > config.maxDocument + 2097152)
+  const maxDocument = positiveCap(config.maxDocument);
+  const maxFile = positiveCap(config.maxFile);
+  if (maxDocument && len > maxDocument + 2097152)
     throw new TransferError("limit", L("\u5907\u4EFD\u6587\u4EF6\u65E0\u6548\u6216\u8FC7\u5927", "Backup exceeds size limit"));
   let metaText, payload;
   try {
-    metaText = utf8Fatal.decode(await file.slice(21, 21 + len).arrayBuffer());
+    const metaBuf = await file.slice(21, 21 + len).arrayBuffer();
+    if (metaBuf.byteLength !== len)
+      throw new TransferError("corrupt-source", L("\u5907\u4EFD\u6587\u4EF6\u65E0\u6548\u6216\u5DF2\u622A\u65AD", "Backup file is invalid or truncated"));
+    metaText = utf8Fatal.decode(metaBuf);
   } catch (cause) {
+    if (cause instanceof TransferError) throw cause;
     throw new TransferError(
       "corrupt-source",
       L("\u5907\u4EFD\u5143\u6570\u636E\u7F16\u7801\u635F\u574F\uFF0C\u65E0\u6CD5\u89E3\u6790", "Backup metadata is not valid UTF-8"),
@@ -113,18 +182,24 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
       { cause }
     );
   }
+  if (hasForbiddenProtoKey(payload)) {
+    throw new TransferError(
+      "corrupt-source",
+      L("\u5907\u4EFD\u5305\u542B\u975E\u6CD5\u539F\u578B\u952E\uFF0C\u5DF2\u62D2\u7EDD\u5BFC\u5165", "Backup contains forbidden prototype keys")
+    );
+  }
   if (!isRecord(payload) || payload.format !== "inkstone-v1" || !Array.isArray(payload.media) || !isRecord(payload.doc) || !isRecord(payload.doc.pages) || !isRecord(payload.doc.dbs)) {
     throw new TransferError("corrupt-source", L("\u5907\u4EFD\u683C\u5F0F\u65E0\u6548", "Invalid backup format"));
   }
   const doc = validateDoc(payload.doc);
-  if (config.maxDocument && new Blob([JSON.stringify(payload.doc)]).size > config.maxDocument)
+  if (maxDocument && new Blob([JSON.stringify(payload.doc)]).size > maxDocument)
     throw new TransferError("limit", L("\u5907\u4EFD\u4E2D\u7684\u5DE5\u4F5C\u533A\u8D85\u8FC7\u5927\u5C0F\u9650\u5236", "Backup workspace exceeds size limit"));
   const refs = collectAssetKeys(payload.doc, L), seen = /* @__PURE__ */ new Set();
   const files = [];
   let offset = 21 + len;
   for (const item of payload.media) {
     stopAborted(signal);
-    if (!isRecord(item) || typeof item.key !== "string" || !item.key || seen.has(item.key) || !refs.delete(item.key))
+    if (!isRecord(item) || !isSafeIdentifier(item.key) || seen.has(item.key) || !refs.delete(item.key))
       throw new TransferError("corrupt-source", L("\u5907\u4EFD\u9644\u4EF6\u5217\u8868\u65E0\u6548", "Invalid backup attachment list"));
     seen.add(item.key);
     const size = item.size;
@@ -133,7 +208,7 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
         "corrupt-source",
         L("\u5907\u4EFD\u9644\u4EF6\u5927\u5C0F\u65E0\u6548\u6216\u6587\u4EF6\u5DF2\u622A\u65AD", "Invalid attachment size or truncated backup")
       );
-    if (config.maxFile && size > config.maxFile)
+    if (maxFile && size > maxFile)
       throw new TransferError(
         "limit",
         L("\u5907\u4EFD\u4E2D\u7684\u9644\u4EF6\u8D85\u8FC7\u5927\u5C0F\u9650\u5236", "Backup attachment exceeds max file size")
@@ -142,6 +217,16 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
       throw new TransferError("corrupt-source", L("\u5907\u4EFD\u9644\u4EF6\u6587\u4EF6\u540D\u65E0\u6548", "Invalid attachment filename"));
     if (item.mime != null && (typeof item.mime !== "string" || item.mime.trim() !== "" && !isValidMime(item.mime)))
       throw new TransferError("corrupt-source", L("\u5907\u4EFD\u9644\u4EF6 MIME \u7C7B\u578B\u65E0\u6548", "Invalid attachment MIME type"));
+    const hasSha256 = item.sha256 != null;
+    const hasHash = item.hash != null;
+    if (hasSha256 && hasHash) {
+      if (typeof item.sha256 !== "string" || typeof item.hash !== "string" || item.sha256.toLowerCase() !== item.hash.toLowerCase()) {
+        throw new TransferError(
+          "corrupt-source",
+          L("\u5907\u4EFD\u9644\u4EF6\u54C8\u5E0C\u58F0\u660E\u51B2\u7A81\uFF1A", "Conflicting backup attachment hash claims: ") + item.key
+        );
+      }
+    }
     const hash = item.sha256 ?? item.hash;
     if (hash != null) {
       if (typeof hash !== "string" || !SHA256_HEX.test(hash))
@@ -149,7 +234,14 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
           "corrupt-source",
           L("\u5907\u4EFD\u9644\u4EF6\u54C8\u5E0C\u58F0\u660E\u683C\u5F0F\u65E0\u6548", "Invalid attachment hash format")
         );
-      const actual = await sha256Hex(await file.slice(offset, offset + size).arrayBuffer(), L);
+      const sliceBuf = await file.slice(offset, offset + size).arrayBuffer();
+      stopAborted(signal);
+      if (sliceBuf.byteLength !== size)
+        throw new TransferError(
+          "corrupt-source",
+          L("\u5907\u4EFD\u9644\u4EF6\u8BFB\u53D6\u4E0D\u5B8C\u6574\u6216\u6587\u4EF6\u5DF2\u622A\u65AD", "Incomplete backup attachment read")
+        );
+      const actual = await sha256Hex(sliceBuf, L);
       stopAborted(signal);
       if (actual !== hash.toLowerCase())
         throw new TransferError(
@@ -176,4 +268,4 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
     mediaBytes: file.size - 21 - len
   };
 }
-export {SHA256_HEX, TransferError, collectAssetKeys, isBlob, isRecord, isSimpleName, isValidMime, readInkEnvelope, sha256Hex, stopAborted}
+export {FORBIDDEN_KEYS, SHA256_HEX, TransferError, collectAssetKeys, hasForbiddenProtoKey, isBlob, isRecord, isSafeIdentifier, isSimpleName, isValidMime, readInkEnvelope, sha256Hex, stopAborted, stripForbiddenProtoKeys}

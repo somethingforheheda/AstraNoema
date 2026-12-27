@@ -1,8 +1,6 @@
-import { S, editing } from '../public/state.js'
-import { agentTurn, requestScope, type QuickTask } from './page-context'
-import { mentionedPages, type ChatSources } from './chat-sources'
+import { agentTurn, type QuickTask } from './page-context'
+import { SourceChanged, type ChatSources } from './chat-sources'
 import type { ChatModel, PromptParts } from './chat-drafts'
-import type { Data } from './net'
 
 export type Approval = 'readonly' | 'ask' | 'review' | 'page'
 type RequestInput = {
@@ -41,95 +39,111 @@ export type ChatRequest = ChatModel & ReturnType<typeof agentTurn> & {
   retryChat?: string
 }
 
-export type ChatReply = {
-  chat: string
-  answer: string
-  forgetPage?: string
-  plan?: { id?: string; status?: string; revision?: number; operations: Data[] }
+// Arguments are supplied by a tool. The separate column(s) on the operation
+// are server-normalized and can carry generated IDs and colored options.
+export type ChatColumn = {
+  id?: string
+  type: string
+  name: string
+  options?: (string | { name: string })[]
+  formula?: string
 }
-
-export class SourceChanged extends Error {
-  constructor() {
-    super('页面、选区或权限已变化，请核对后重新发送')
+export type ChatOperation = {
+  tool: string
+  target?: string | null
+  record?: string | null
+  database?: string | null
+  block?: string
+  blocks?: string[]
+  selection?: string[]
+  matches?: number
+  replaced?: number
+  column?: ChatColumn
+  columns?: ChatColumn[]
+  view?: { name?: string }
+  arguments: Record<string, unknown> & {
+    page_id?: string
+    database_id?: string
+    title?: string
+    name?: string
+    markdown?: string
+    block_ids?: string[]
+    column?: ChatColumn
+    cells?: { row: number; column: number; text: string }[]
+    append_rows?: string[][]
+    filters?: { property: string; op: string; value?: string }[]
+    sorts?: { property: string; desc?: boolean }[]
+    hidden?: string[]
+    properties?: Record<string, unknown>
   }
 }
-
-function sameIds(expected: string[], actual: string[]) {
-  return expected.length === actual.length && expected.every((id, i) => actual[i] === id)
+export type ChatActivity = {
+  kind?: string
+  index?: number
+  draft?: ChatOperation
+  pages?: string[]
+  dbs?: string[]
 }
 
-// Snapshot what the user actually chose. Revalidate this snapshot after the
-// editor flush. Rebuilding the request from a later document can widen it.
+export type ChatPlan = {
+  id: string
+  operations: ChatOperation[]
+  targets?: { id: string }[]
+  status?: string
+  revision?: number
+  expires?: number
+  undoUntil?: number
+  independent?: boolean
+  automatic?: boolean
+  usedPageConsent?: boolean
+  rememberPage?: string | null
+  approval?: Approval
+  audience?: string
+  reviewReason?: string
+}
+
+export type ReplyDetails = {
+  sources?: string[]
+  citations?: { page: string; block?: string; number: number }[]
+  activity?: ChatActivity[]
+  historyCompacted?: boolean
+  historyRestricted?: boolean
+  skippedRecords?: number
+  plan?: ChatPlan | null
+  mode?: string
+  agent?: string | null
+  readonly?: boolean
+  transientReadOnly?: boolean
+}
+export type ChatReply = ReplyDetails & { chat: string; answer: string; forgetPage?: string }
+
+export { SourceChanged }
+
 export function prepareRequest(sources: ChatSources, input: RequestInput) {
-  const { task, parts, files } = input
-  const references = mentionedPages(parts)
-  const picks = [...sources.picks]
-  const approved = new Set([...picks, ...references])
-  const source = sources.resolve(task)
-  if (source.unavailable) throw Error('已附带的页面已不可用，请移除或重新选择')
-  if (source.missing) throw Error('尚未选中区块，请先在左侧拖选，或切换到整页')
-  if (source.id) approved.add(source.id)
-  const search = sources.search && !source.ids.length
-  if (search && !approved.size && !sources.dbs.size) return
-  const selection = sources.ctx
-  if (selection?.text && !sources.validSelection(selection)) throw Error('这段选区已不可用，请移除后再发送')
-  const excerpt = selection?.text
-  const selected = [excerpt, ...files.text].filter(Boolean).join('\n')
+  const snapshot = sources.capture(input.task, input.parts)
+  if (!snapshot) return
+  const { fields, origin, omitted, readable } = snapshot
+  const selected = [snapshot.excerpt, ...input.files.text].filter(Boolean).join('\n')
   if (selected.length > 180000) throw Error('所选材料超过 18 万字，请减少文件后再试')
-  const turn = agentTurn(input.policy(), input.quickTask, search)
-  const { agent, grant } = sources
-  if (sources.agentUnavailable) throw Error('此代理已停用或不再与你共享，请重新选择')
-  const explicitDbs = [...sources.dbs]
-  if (![...approved].every(sources.availableById) || !explicitDbs.every(sources.availableDatabase))
-    throw Error(grant?.fixed ? '有来源不在当前代理的授权范围内，请移除后再发送' : '来源或权限已变化，请重新选择')
-  const profile = input.model()
-  const target = search ? '' : source.id
-  const design = !!target && turn.approval !== 'readonly' && sources.layoutOnly
-  const expand = !grant?.fixed && !!target && !source.ids.length && !sources.layoutOnly && !source.design
-  const scope = () => requestScope(S.doc, S.team.info.aiBlocked, source.id, expand, approved, explicitDbs)
-  const { pages, dbs, omitted } = scope()
-  const revision = S.rev
-  const blockIds = target && source.ids.length ? [...source.ids] : undefined
-  const origin = {
-    selection,
-    page: selection?.page || source.id || editing()?.id,
-    parts: task ? structuredClone(parts) : undefined,
-  }
+  const turn = agentTurn(input.policy(), input.quickTask, fields.search)
   const request: ChatRequest = {
-    ...profile,
+    ...input.model(),
     ...turn,
-    prompt: task || input.skillName || '',
+    ...fields,
+    prompt: input.task || input.skillName || '',
     skill: input.skill,
     selected,
-    images: files.images,
+    images: [...input.files.images],
     agentStream: input.stream,
     runId: input.runId,
-    pages, blockIds, wholePage: target || undefined, layoutOnly: design || undefined,
-    dbs, explicitDbs, search, originPage: selection?.page, remember: true,
-    chat: input.chat || undefined, agent: agent || undefined,
+    layoutOnly: (turn.approval !== 'readonly' && snapshot.layoutOnly) || undefined,
+    remember: true,
+    chat: input.chat || undefined,
+    agent: snapshot.agent || undefined,
   }
-
-  // Reading a reference can change the visible page during generation. Only
-  // the original sources and their current rights constrain the arriving reply.
-  const readable = () => sources.permits(agent, pages, dbs, request.originPage)
-  function validate() {
-    const check = sources.resolve(task)
-    const currentParts = input.prompt()
-    const text = currentParts.map(part => typeof part === 'string' ? part : '@' + part.name).join('').trim()
-    if (!readable() || (turn.approval !== 'readonly' && input.policy() !== turn.approval) ||
-        !sameIds(picks, [...sources.picks]) || !sameIds(explicitDbs, [...sources.dbs]) ||
-        text !== task || !sameIds(references, mentionedPages(currentParts)) ||
-        sources.ctx !== selection || selection?.page !== request.originPage || selection?.text !== excerpt ||
-        (selection?.text && !sources.validSelection(selection)) || check.missing || check.unavailable ||
-        (blockIds && !sources.validBlocks({ page: source.id, ids: blockIds })) ||
-        source.id !== check.id || !sameIds(blockIds || [], check.ids)) throw new SourceChanged()
-    // A readable child may have moved outside the authorized subtree during
-    // a save. Compare against the new scope without adding newly seen pages.
-    if (revision !== S.rev && (expand || dbs.length)) {
-      const allowed = scope()
-      if (pages.some(id => !allowed.pages.includes(id)) || dbs.some(id => !allowed.dbs.includes(id)))
-        throw new SourceChanged()
-    }
+  const validate = () => {
+    snapshot.validate(input.prompt())
+    if (turn.approval !== 'readonly' && input.policy() !== turn.approval) throw new SourceChanged()
   }
   return { request, origin, omitted, validate, readable }
 }
@@ -137,7 +151,7 @@ export function prepareRequest(sources: ChatSources, input: RequestInput) {
 export type PreparedRequest = NonNullable<ReturnType<typeof prepareRequest>>
 export type StreamEvents = {
   paint(text: string, fresh: boolean): void
-  step(label: string, event?: Data): void
+  step(label: string, event?: ChatActivity): void
   dispose(): void
 }
 
@@ -189,11 +203,13 @@ export class ChatRequests {
     const send = async (turn: PreparedRequest, transport: ChatTransport, start: () => StreamEvents) => {
       if (started || !current() || signal.aborted) return
       started = true
+      // Keep the source lease through the notebook refresh too, even after
+      // the reader closes. A transient revocation must retire this turn.
+      this.readable = turn.readable
       await transport.flush()
       if (!current() || signal.aborted) return
       turn.validate()
       const events = start()
-      this.readable = turn.readable
       try {
         const reply = await this.receive({ signal, current, turn, transport, events })
         if (!reply || !current()) return
@@ -205,13 +221,16 @@ export class ChatRequests {
         accept(reply)
         return reply
       } finally {
-        if (this.active === controller) this.readable = undefined
         events.dispose()
       }
     }
     return {
       current, send,
-      finish: () => { if (this.active === controller) this.active = undefined },
+      finish: () => {
+        if (this.active !== controller) return
+        this.readable = undefined
+        this.active = undefined
+      },
     }
   }
 
@@ -224,18 +243,21 @@ export class ChatRequests {
     if (signature) this.uncertain = { id: request.runId, key: signature }
     if (!request.chat && this.locator) request.retryChat = this.locator
     let hasDraft = false, streaming = true
-    const accepting = () => streaming && current() && !signal.aborted
+    const accepting = () => {
+      if (!streaming || !current() || signal.aborted) return false
+      if (!readable()) throw new SourceChanged()
+      return true
+    }
     try {
       const response = await transport.stream(
         request, signal,
         (text, fresh) => { if (accepting()) events.paint(text, fresh) },
         (label, event) => {
           if (!accepting()) return
-          if (!readable()) throw new SourceChanged()
           if (event?.draft) hasDraft = true
           events.step(label, event)
         },
-        id => { if (accepting()) this.locator = id },
+        id => { if (accepting() && (!request.chat || request.chat === id)) this.locator = id },
       )
       if (signal.aborted) throw new DOMException('已停止生成', 'AbortError')
       return response

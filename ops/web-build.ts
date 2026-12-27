@@ -71,7 +71,7 @@ function collectTargets(): BuildItem[] {
   const targets: BuildItem[] = []
   const webDir = path.join(ROOT, 'web')
   for (const name of fs.readdirSync(webDir).sort()) {
-    if (!name.endsWith('.ts') || name.endsWith('.d.ts') || name === 'types.ts') continue
+    if (!name.endsWith('.ts') || name.endsWith('.d.ts') || name === 'types.ts' || name === 'database-types.ts') continue
     if (name === 'access.ts') {
       targets.push({ inRel: 'web/access.ts', outRel: 'access.js', standalone: false })
       continue

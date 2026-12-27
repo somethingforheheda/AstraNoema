@@ -4,7 +4,7 @@ export class TextIndex {
   private text = new Map<string, string>()
   private last?: { query: string; result: [string, number][] }
 
-  set(rows: [string, string | null][]) {
+  set(rows: readonly (readonly [string, string | null])[]) {
     this.last = undefined
     for (const [id, value] of rows) {
       if (value === null || !value.length) this.text.delete(id)
@@ -20,12 +20,21 @@ export class TextIndex {
       if (pos >= 0) result.push([id, pos])
     }
     if (this.last && q.startsWith(this.last.query)) {
-      for (const [id] of this.last.result) visit(id, this.text.get(id)!)
+      for (const [id] of this.last.result) {
+        const text = this.text.get(id)
+        if (text !== undefined) visit(id, text)
+      }
     } else this.text.forEach((text, id) => visit(id, text))
     this.last = {query: q, result}
     return result
   }
 }
+
+type LinkPage = {
+  readonly blocks?: readonly { readonly page?: string; readonly html?: string }[]
+  readonly props?: Readonly<Record<string, unknown>>
+}
+type LinkDatabase = { readonly columns?: readonly { readonly type: string; readonly id: string }[] }
 
 // A reverse link map can be maintained during the same idle walk as the
 // search text. Keep only IDs here, so that callers resolve live pages and
@@ -36,7 +45,7 @@ export class IncomingLinks {
   private position = new Map<string, number>()
   private next = 0
 
-  index(id: string, page?: any, db?: any) {
+  index(id: string, page?: LinkPage, db?: LinkDatabase) {
     for (const target of this.from.get(id) || []) {
       const sources = this.to.get(target)
       sources?.delete(id)
@@ -48,24 +57,27 @@ export class IncomingLinks {
       return
     }
     if (!this.position.has(id)) this.position.set(id, this.next++)
-    const add = (target: string) => {
-      if (!target || target === id) return
-      if (!this.from.has(id)) this.from.set(id, new Set())
-      if (!this.to.has(target)) this.to.set(target, new Set())
-      this.from.get(id)!.add(target)
-      this.to.get(target)!.add(id)
+    const add = (target: unknown) => {
+      if (typeof target !== 'string' || !target || target === id) return
+      const targets = this.from.get(id)
+      if (targets) targets.add(target)
+      else this.from.set(id, new Set([target]))
+      const sources = this.to.get(target)
+      if (sources) sources.add(id)
+      else this.to.set(target, new Set([id]))
     }
     for (const b of page.blocks || []) {
       if (b.page) add(b.page)
-      if (b.html) for (const hit of b.html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g)) add(hit[1])
+      if (typeof b.html === 'string' && b.html) for (const hit of b.html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g)) add(hit[1])
     }
     for (const col of db?.columns || []) {
       if (col.type !== 'relation') continue
       const ids = page.props?.[col.id]
       if (Array.isArray(ids)) ids.forEach(add)
+      else add(ids) // Older single relations may store one ID.
     }
   }
   get(target: string) {
-    return [...(this.to.get(target) || [])].sort((a,b) => this.position.get(a)! - this.position.get(b)!)
+    return [...(this.to.get(target) || [])].sort((a,b) => (this.position.get(a) ?? 0) - (this.position.get(b) ?? 0))
   }
 }

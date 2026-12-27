@@ -60,7 +60,10 @@ export const agentEditor = (...args: Parameters<Tasks['agentEditor']>) => openFe
 export const meeting = (...args: Parameters<Tasks['meeting']>) => openFeature(tools, (m) => m.meeting(...args))
 export const embed = (...args: Parameters<Tasks['embed']>) => openFeature(tools, (m) => m.embed(...args))
 export const voice = (...args: Parameters<Tasks['voice']>) => openFeature(tools, (m) => m.voice(...args))
-export async function agents(result?: Data, refresh?: Parameters<Tasks['agents']>[1]) {
+type AgentPanel = ReturnType<Tasks['agents']>
+export function agents(): Promise<void>
+export function agents(...args: Parameters<Tasks['agents']>): Promise<AgentPanel>
+export async function agents(result?: Data, refresh?: Parameters<Tasks['agents']>[1]): Promise<AgentPanel | void> {
   if (!result || !refresh) return openSettings('AI 与模型', { aiTab: '代理与任务' })
   return (await tools()).agents(result, refresh)
 }

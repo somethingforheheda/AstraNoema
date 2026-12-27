@@ -396,3 +396,18 @@ test('CSV inference only converts dates that the date cell can represent in full
     assert.equal(inferCSVColumnType(null,[value]),'text',value)
   assert.equal(inferCSVColumnType(null,['2026年5月1日 → 2026年5月2日','2026-05-02T14:30']),'date')
 })
+
+test('workspace ZIP restores bracketed attachment names and captions without joining adjacent links', async () => {
+  const label='[QA] 附件 (1).txt'
+  const entries=[
+    {path:'Task.md',data:'# Task\n\n['+label+']('+encodeURIComponent(label)+')\n\n![图 [1]](photo.png)\n\n[one](absent) [two](unused.bin)'},
+    {path:label,data:'content'}, {path:'photo.png',data:new Blob([binary])}, {path:'unused.bin',data:'not linked'},
+  ]
+  const plan=await prepareMigration(await readZip(await writeZip(entries)),'QA',parse)
+  assert.deepEqual(plan.media.map(m=>m.media.name),[label,'photo.png'])
+  const page=plan.doc.pages[plan.root.blocks[0].page]
+  assert.equal(page.title,'Task')
+  assert.equal(page.blocks[0].type,'file')
+  assert.equal(page.blocks[1].caption,'图 [1]')
+  assert.equal(page.blocks[2].type,'text')
+})

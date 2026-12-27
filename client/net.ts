@@ -1,6 +1,7 @@
-import { clearTeamCache } from './team-cache'
+import { isRecord as record } from './values'
+import { clearTeamCache } from './cache-session'
 
-export type Data = Record<string, any>
+export type Data = Record<string, unknown>
 export type IDMap<T> = Record<string, T>
 export type Person = {
   portrait?: string
@@ -23,12 +24,30 @@ export type Space = {
   requests: string[]
   requested: boolean
 }
-export type Block = Data & { id: string; type: string; html: string }
-export type Page = Data & { id: string; parent?: string | null; title: string; blocks: Block[]; props: Data }
+export type Block = Data & {
+  id: string
+  type: string
+  html: string
+  page?: string
+  db?: string
+  linked?: boolean
+  caption?: string
+  media?: { name?: string }
+}
+export type Page = Data & {
+  id: string
+  parent?: string | null
+  title: string
+  blocks: Block[]
+  props: Data
+  db?: string
+  locked?: boolean
+  trash?: number | boolean
+}
 export type Notebook = {
   schema: number
   pages: IDMap<Page>
-  dbs: IDMap<Data>
+  dbs: IDMap<import('../public/model.js').ModelDatabase & Data>
   name: string
   home: string | null
   favorites: string[]
@@ -44,8 +63,17 @@ export type WorkspaceSummary = {
   current?: boolean
   url: string
 }
+// A saved rule may explicitly disable a grant. Zero is distinct from a
+// missing entry, and page ownership (level 5) is never a column grant.
+export type DatabaseAccess = {
+  person: string | null
+  assigned: number
+  onlyAssigned: boolean
+  columns: IDMap<{ default: number; grants: IDMap<number> }>
+}
 export type State = {
   user: Person
+  sidebar?: import('./sidebar-layout').Layout
   workspace?: WorkspaceSummary
   workspaces?: WorkspaceSummary[]
   roles: IDMap<number>
@@ -53,7 +81,7 @@ export type State = {
   records: IDMap<boolean>
   dbRoles: IDMap<number>
   owners: IDMap<boolean>
-  rules: IDMap<Data>
+  rules: IDMap<DatabaseAccess>
   schemaLocked: IDMap<boolean>
   readOnly: IDMap<string[]>
   areas: IDMap<string>
@@ -74,7 +102,7 @@ export class Issue extends Error {
   constructor(
     public status: number,
     message: string,
-    public data: Data = {},
+    public data: Record<string, unknown> = {},
   ) {
     super(message)
   }
@@ -83,35 +111,74 @@ export const workspaceBase = location.pathname.match(/^\/w\/[\w-]+/)?.[0] || ''
 export const shareBase = location.pathname.match(/^(?:\/w\/[\w-]+)?(\/s\/[\w-]+)/)?.[1] || ''
 export const base = workspaceBase + shareBase
 export const isPublicPath = Boolean(shareBase)
-export const config: Data = {}
-export function headers() {
+type RuntimeConfig = import('../public/storage.js').NotebookStore['config'] & {
+  actor?: Readonly<Person> | null
+  lab?: boolean
+  public?: boolean
+}
+export const config: RuntimeConfig = {}
+function headers() {
   const result: Record<string, string> = { 'Content-Type': 'application/json', 'X-Boundless': '1' }
   if (config.actor) result['X-Actor'] = config.actor.id
   return result
 }
-function ensureSession(actor: string | undefined) {
-  if (expired || actor !== config.actor?.id) throw new Issue(401, '账号已切换')
-}
-export async function receive(response: Response, actor: string | undefined = config.actor?.id) {
-  ensureSession(actor)
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}))
-    ensureSession(actor)
-    if (
-      config.actor &&
-      (response.status === 401 || (isPublicPath && response.status === 410)) &&
-      data.error !== '账号或密码不正确'
-    )
-      expire(data.error)
-    throw new Issue(response.status, data.message || data.error || '请求未完成，请重试', data)
+type JsonRoute = '/api/team' | '/api/ai'
+type TextRoute = '/api/extract' | '/api/transcribe'
+
+// Capture the owner BEFORE fetch, including an unauthenticated start. The
+// server may respond after a fresh session has already opened in this tab.
+export async function post(
+  route: JsonRoute | TextRoute, body: BodyInit, signal?: AbortSignal,
+  content: Record<string, string> = {}, onHeaders?: (response: Response) => void,
+) {
+  const owner = config.actor
+  const id = owner?.id
+  const sameLogin = () => {
+    if ((expired && !expiryCleanup) || owner !== config.actor || id !== config.actor?.id) throw new Issue(401, '账号已切换')
+    if (signal?.aborted) signal.throwIfAborted()
   }
-  return response
+  const current = () => {
+    sameLogin()
+    if (expired || (owner && owner === signedOut)) throw new Issue(401, '账号已切换')
+  }
+  current()
+  const response = await fetch(base + route, {
+    method: 'POST', headers: { ...headers(), ...content }, body, signal,
+  })
+  current()
+  onHeaders?.(response)
+  if (!response.ok) {
+    const result: unknown = await response.json().catch(() => null)
+    current()
+    const data = record(result) ? result : {}
+    const error = typeof data.error === 'string' ? data.error : undefined
+    const message = typeof data.message === 'string' ? data.message : undefined
+    if (
+      owner && (response.status === 401 || (isPublicPath && response.status === 410)) &&
+      error !== '账号或密码不正确'
+    ) expire(error)
+    throw new Issue(response.status, message || error || '请求未完成，请重试', data)
+  }
+  return { response, current, sameLogin }
 }
+
+export async function readTextResult(
+  route: TextRoute, file: Blob, signal: AbortSignal, content: Record<string, string>,
+) {
+  const { response, current } = await post(route, file, signal, content)
+  const data: unknown = await response.json()
+  current()
+  if (!record(data) || typeof data.text !== 'string') throw new Issue(502, '未收到有效的文本结果')
+  return data.text
+}
+
 let expired = false
+let expiryCleanup: Promise<void> | undefined
+let signedOut: RuntimeConfig['actor']
 export function expire(message = '登录已过期或分享已结束', clear = true) {
   if (expired) return
   expired = true
-  if (clear && !isPublicPath) void clearTeamCache()
+  if (clear && !isPublicPath) expiryCleanup = clearTeamCache()
   document.body.replaceChildren()
   document.title = '无界笔记'
   const main = document.createElement('div')
@@ -127,20 +194,33 @@ export function expire(message = '登录已过期或分享已结束', clear = tr
 export async function send<T = Data>(
   action: string,
   body: Data = {},
-  endpoint = '/api/team',
+  endpoint: JsonRoute = '/api/team',
   signal?: AbortSignal,
+  logoutOwner?: () => boolean,
 ): Promise<T> {
-  const actor = config.actor?.id
-  const result = await fetch(base + endpoint, {
-    method: 'POST',
-    headers: headers(),
-    body: JSON.stringify({ ...body, action }),
-    signal,
-  })
-  const data = await (await receive(result, actor)).json()
-  ensureSession(actor)
-  if (!isPublicPath && endpoint === '/api/team' &&
-    (action === 'logout' || action === 'workspace-delete' || action === 'password')) await clearTeamCache()
+  const { response, current, sameLogin } = await post(endpoint, JSON.stringify({ ...body, action }), signal)
+  const data: T = await response.json()
+  const team = !isPublicPath && endpoint === '/api/team'
+  if (team && action === 'logout') {
+    // A concurrent 401 may have started clearing between the response
+    // headers and the body. Join that cleanup only for the very same login.
+    sameLogin()
+    if (logoutOwner && !logoutOwner()) return data
+    if (expiryCleanup) await expiryCleanup
+    else {
+      current()
+      signedOut = config.actor
+      window.dispatchEvent(new Event('bl:end'))
+      await clearTeamCache()
+    }
+    sameLogin()
+  } else {
+    current()
+    if (team && (action === 'workspace-delete' || action === 'password')) {
+      await clearTeamCache()
+      current()
+    }
+  }
   return data
 }
 export const ai = <T = Data>(action: string, data: Data = {}, signal?: AbortSignal) =>

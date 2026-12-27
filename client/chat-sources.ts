@@ -1,9 +1,19 @@
 import { S, editing, title } from '../public/state.js'
 import { allowedDatabase, allowedPage, availableDatabase, availableSource, type AgentGrant } from './ai-sources'
-import { scopeFor, type BlockPick, type ScopeChoice } from './page-context'
-import type { Data, Page } from './net'
+import { requestScope, scopeFor, type BlockPick, type ScopeChoice } from './page-context'
+import type { Page } from './net'
 import type { Selection } from './inline'
 import type { ChatDraft, PromptParts } from './chat-drafts'
+
+export class SourceChanged extends Error {
+  constructor() {
+    super('页面、选区或权限已变化，请核对后重新发送')
+  }
+}
+
+function sameIds(expected: string[], actual: string[]) {
+  return expected.length === actual.length && expected.every((id, i) => actual[i] === id)
+}
 
 export type SourceOptions = {
   wholePage?: string
@@ -59,7 +69,7 @@ export class ChatSources {
   get agent() { return this.env.agent() }
   get grant() { return this.env.grant() }
   get agentUnavailable() { return !!this.agent && !this.grant }
-  availablePage = (page?: Data) => {
+  availablePage = (page?: unknown): page is Page => {
     const grant = this.grant
     return (!this.agent || !!grant) && allowedPage(page, grant)
   }
@@ -77,8 +87,10 @@ export class ChatSources {
   }
 
   setChoices(pages: Set<string>, tables: Set<string>) {
-    this.picks = pages
-    this.dbs = tables
+    if (this.agentUnavailable || ![...pages].every(this.availableById) ||
+        ![...tables].every(this.availableDatabase)) throw new SourceChanged()
+    this.picks = new Set(pages)
+    this.dbs = new Set(tables)
   }
 
   page(): Page | undefined {
@@ -115,6 +127,64 @@ export class ChatSources {
     return { ...result, unavailable: false }
   }
 
+  // Freeze the exact material picked before the editor flush. The flush may
+  // narrow access or move a subtree, but it must never add a new source.
+  capture(task: string, parts: PromptParts) {
+    const { agent, grant, ctx: selection, layoutOnly } = this
+    const references = mentionedPages(parts)
+    const picks = [...this.picks], explicitDbs = [...this.dbs]
+    const approved = new Set([...picks, ...references])
+    const source = this.resolve(task)
+    if (source.unavailable) throw Error('已附带的页面已不可用，请移除或重新选择')
+    if (source.missing) throw Error('尚未选中区块，请先在左侧拖选，或切换到整页')
+    if (source.id) approved.add(source.id)
+    const search = this.search && !source.ids.length
+    if (search && !approved.size && !explicitDbs.length) return
+    if (selection?.text && !this.validSelection(selection)) throw Error('这段选区已不可用，请移除后再发送')
+    if (this.agentUnavailable) throw Error('此代理已停用或不再与你共享，请重新选择')
+    if (![...approved].every(this.availableById) || !explicitDbs.every(this.availableDatabase))
+      throw Error(grant?.fixed ? '有来源不在当前代理的授权范围内，请移除后再发送' : '来源或权限已变化，请重新选择')
+    const target = search ? '' : source.id
+    const expand = !grant?.fixed && !!target && !source.ids.length && !layoutOnly && !source.design
+    const scope = () => requestScope(S.doc, S.team.info.aiBlocked, source.id, expand, approved, explicitDbs)
+    const { pages, dbs, omitted } = scope()
+    const revision = S.rev
+    const blockIds = target && source.ids.length ? [...source.ids] : undefined
+    const originPage = selection?.page, excerpt = selection?.text
+    const origin = {
+      selection,
+      page: originPage || source.id || editing()?.id,
+      parts: task ? structuredClone(parts) : undefined,
+    }
+    // Moving to a reference after dispatch is fine. Revoking one of the
+    // original sources permanently retires this turn, even after a regrant.
+    let revoked = false
+    const readable = () => {
+      revoked ||= !this.permits(agent, pages, dbs, originPage)
+      return !revoked
+    }
+    const validate = (currentParts: PromptParts) => {
+      const check = this.resolve(task)
+      const text = currentParts.map(part => typeof part === 'string' ? part : '@' + part.name).join('').trim()
+      if (!readable() || !sameIds(picks, [...this.picks]) || !sameIds(explicitDbs, [...this.dbs]) ||
+          text !== task || !sameIds(references, mentionedPages(currentParts)) ||
+          this.ctx !== selection || selection?.page !== originPage || selection?.text !== excerpt ||
+          (selection?.text && !this.validSelection(selection)) || check.missing || check.unavailable ||
+          (blockIds && !this.validBlocks({ page: source.id, ids: blockIds })) ||
+          source.id !== check.id || !sameIds(blockIds || [], check.ids) ||
+          (this.search && !check.ids.length) !== search || this.layoutOnly !== layoutOnly) throw new SourceChanged()
+      if (revision !== S.rev && (expand || dbs.length)) {
+        const allowed = scope()
+        if (pages.some(id => !allowed.pages.includes(id)) || dbs.some(id => !allowed.dbs.includes(id)))
+          throw new SourceChanged()
+      }
+    }
+    return {
+      fields: { pages, dbs, explicitDbs, search, wholePage: target || undefined, blockIds, originPage },
+      origin, excerpt, agent, layoutOnly: !!target && layoutOnly, omitted, readable, validate,
+    }
+  }
+
   get consentTarget() {
     return this.scope === 'off' ? '' : this.page()?.id || ''
   }
@@ -143,7 +213,7 @@ export class ChatSources {
     this.layoutOnly = design
   }
 
-  choose(scope: ScopeChoice, page?: Data) {
+  choose(scope: ScopeChoice, page?: Page) {
     if (scope === 'off') return this.detach()
     this.scope = scope
     if (scope === 'page' || (scope === 'follow' && !this.env.full())) this.pinned = null
@@ -208,7 +278,7 @@ export class ChatSources {
   }
 
   selectionChanged(explicit = false) {
-    const pick: BlockPick | undefined = S.blockSelection?.()
+    const pick = S.blockSelection?.()
     if (!pick || pick.page !== editing()?.id) return false
     if (explicit) {
       if (!this.availablePage(editing())) return false

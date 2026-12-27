@@ -8,12 +8,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { chromium } from 'playwright-core'
+import { launchIsolated } from '../tests/headless.mjs'
 import { SCENARIOS, generateWorkspace } from './dataset.ts'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PUBLIC = path.join(ROOT, 'public')
-const CHROME_PATH = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -476,11 +475,7 @@ async function main() {
 
   const { server, port } = await startStaticServer(datasets)
   const baseUrl = `http://127.0.0.1:${port}`
-  const browser = await chromium.launch({
-    executablePath: CHROME_PATH,
-    headless: true,
-    args: ['--enable-precise-memory-info', '--disable-gpu-vsync'],
-  })
+  const browser = await launchIsolated(['--enable-precise-memory-info', '--disable-gpu-vsync'])
 
   const results = []
   try {

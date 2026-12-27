@@ -22,7 +22,8 @@ import {
 import { cleanHTML, plain, inlineMarkdown, parseMarkdown, restoreRange } from '../public/rich.js'
 import { block, blockSubtreeEnd } from '../public/model.js'
 import { availableSource } from './ai-sources'
-import { send, type Block, type Page, type Data, checkAiWrite } from './net'
+import { send, type Block, type Page, checkAiWrite } from './net'
+import { writingAnswer } from './writing-answer'
 import {
   row,
   reactions,
@@ -37,7 +38,7 @@ import {
   elText,
   chooser,
 } from './widgets'
-import { active, picker, skills, cfg, stream, settings, effortPicker } from './ai-config'
+import { aiFailure, active, picker, skills, cfg, stream, settings, effortPicker } from './ai-config'
 import { comments } from './social'
 import { textDifference } from './changes'
 import { face } from './agent-ui'
@@ -127,10 +128,26 @@ export function currentSelection(sel: Selection) {
   return availableSource(p) && !!liveBlocks(p, sel)
 }
 
+function blockDepth(b: Block) {
+  return typeof b.depth === 'number' && Number.isInteger(b.depth) && b.depth >= 0 ? b.depth : 0
+}
+
+function inheritLayout(anchor: Block, items: Block[], replacing: boolean) {
+  const depth = blockDepth(anchor)
+  for (const b of items) {
+    if (typeof anchor.columns === 'string' && anchor.columns) {
+      b.columns = anchor.columns
+      if (typeof anchor.side === 'number') b.side = anchor.side
+    }
+    if (replacing || depth) b.depth = depth + blockDepth(b)
+  }
+}
+
+type ApplyMode = 'replace' | 'insert' | 'below' | 'suggest' | 'refresh'
 export async function applyResult(
   sel: Selection,
   result: string,
-  mode: string,
+  mode: ApplyMode,
   dismissWriter: () => void = () => {},
   isCurrent: () => boolean = () => true,
 ) {
@@ -180,27 +197,15 @@ export async function applyResult(
         first.html = formatted[0].html
       } else if (mode === 'replace') {
         Object.assign(formatted[0], { id: first.id })
-        if (first.columnRatio !== undefined) formatted[0].columnRatio = first.columnRatio
-        if (first.columnCount !== undefined) formatted[0].columnCount = first.columnCount
-        for (const b of formatted) {
-          if (first.columns) {
-            b.columns = first.columns
-            b.side = first.side
-          }
-          b.depth = (first.depth || 0) + (b.depth || 0)
-        }
+        if (typeof first.columnRatio === 'number') formatted[0].columnRatio = first.columnRatio
+        if (typeof first.columnCount === 'number') formatted[0].columnCount = first.columnCount
+        inheritLayout(first, formatted, true)
         p.blocks.splice(start, items.length, ...formatted)
       } else if (mode === 'refresh' && sel.ai) {
         const target = p.blocks.find((b) => b.id === sel.ai)
         if (target) target.html = inlineMarkdown(result).replaceAll('\n', '<br>')
       } else {
-        for (const b of formatted) {
-          if (last.columns) {
-            b.columns = last.columns
-            b.side = last.side
-          }
-          if (last.depth) b.depth = (last.depth || 0) + (b.depth || 0)
-        }
+        inheritLayout(last, formatted, false)
         p.blocks.splice(blockSubtreeEnd(p.blocks, p.blocks.indexOf(last)), 0, ...formatted)
       }
     },
@@ -211,7 +216,7 @@ export async function applyResult(
   toast('内容已保存', '撤销', () => S.team.undo())
 }
 function skillName(id: string) {
-  return cfg.skills.find((x: Data) => x.id === id)?.name || '使用 AI 编辑'
+  return cfg.skills.find(x => x.id === id)?.name || '使用 AI 编辑'
 }
 
 let inlineSession: ((restore: boolean) => void) | undefined
@@ -476,7 +481,7 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
   }
 
   function controls(busy = false) {
-    const chooseModel = (v: Data) => {
+    const chooseModel = (v: import('./chat-drafts').ChatModel) => {
       model = v
       controls()
     }
@@ -500,14 +505,14 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
       // A pending write check may finish after this writer was closed or
       // a different revision was requested. Apply only the approved result.
       const revision = generation, result = output
-      const apply = (mode: string) => applyResult(sel, result, mode, dismissWriter,
+      const apply = (mode: ApplyMode) => applyResult(sel, result, mode, dismissWriter,
         () => live() && done && !controller && revision === generation)
       const editable = S.team.canEdit(p)
       if (sel.text && current !== 'explain' && output !== sel.text) {
         let showing = false
         const diff = quiet('查看差异', () => {
           showing = !showing
-          diff.querySelector('span').textContent = showing ? '只看结果' : '查看差异'
+          diff.querySelector('span')?.replaceChildren(showing ? '只看结果' : '查看差异')
           preview.classList.toggle('bl-diff', showing)
           if (showing)
             preview.replaceChildren(
@@ -596,14 +601,15 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
         },
       )
       if (controller.signal.aborted || !live()) throw new DOMException('已停止', 'AbortError')
-      output = response.answer
+      output = writingAnswer(response.answer)
       preview.textContent = output
       preview.scrollTop = 0
       done = true
       status.textContent = skillName(which) + ' · ' + Array.from(output).length + ' 字'
       ask.placeholder = '继续修改或提出新要求'
-    } catch (e: any) {
-      status.textContent = e.name === 'AbortError' ? '已停止，未修改原文' : e.message
+    } catch (error) {
+      const failure = aiFailure(error)
+      status.textContent = failure.aborted ? '已停止，未修改原文' : failure.message
       output = saved.output
       previous = saved.previous
       current = saved.current
@@ -631,7 +637,7 @@ export function writer(sel: Selection, skill = '', instruction = '', auto = fals
   const presets = sel.text
     ? [
         ...skills(),
-        ...cfg.skills.filter((s: Data) =>
+        ...cfg.skills.filter(s =>
           ['summary', 'shorten', 'longer', 'todos', 'continue'].includes(s.id),
         ),
       ]
@@ -713,7 +719,17 @@ export function currentTextSelection(): Selection | undefined {
   if (selection.text.trim()) return selection
 }
 
-function placeSelection(root: HTMLElement, tools: HTMLElement, el: HTMLElement, rect: DOMRect) {
+type SelectionMenu = {
+  root: HTMLElement
+  bar: HTMLElement
+  p?: Page
+  b?: Block
+  el: HTMLElement
+  range: Range
+  rect: Pick<DOMRectReadOnly, 'top' | 'bottom' | 'left' | 'width'>
+  restoreBody?: (reason: string) => void
+}
+function placeSelection(root: HTMLElement, tools: HTMLElement, el: HTMLElement, rect: SelectionMenu['rect']) {
   const bounds = el.closest('.scroller')?.getBoundingClientRect()
   const vv = window.visualViewport
   const screenLeft = (vv?.offsetLeft || 0) + 6
@@ -734,7 +750,7 @@ function placeSelection(root: HTMLElement, tools: HTMLElement, el: HTMLElement, 
   tools.style.top = Math.max(upper, Math.min(lower - height, top)) + 'px'
 }
 
-export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Data) {
+export function selection({ root, bar, p, b, el, range, rect, restoreBody }: SelectionMenu) {
   if (!p || !b || !supported.includes(b.type)) return false
   if (!el.isContentEditable) {
     const canComment = S.team.role(p) >= 2
@@ -767,9 +783,8 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Dat
   }
   const sel = selected(p, [b], el, range)
   if (!sel.text) return false
-  const buttons = Array.from(bar.children) as HTMLElement[]
-  const first = buttons.shift()!
-  const [bold, italic, underline, strike, code, link, color] = buttons
+  const [first, bold, italic, underline, strike, code, link, color] = bar.children
+  if (!color) return false
   const reset = () => root.replaceChildren()
   const cmd = (name: string) => {
     reset()
@@ -857,20 +872,13 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Dat
   first.removeAttribute('data-tip')
   first.className = 'btn small bl-text-type'
   first.append(icon('down', 13))
-  if (name)
-    name.textContent =
-      (
-        {
-          text: '普通文本',
-          h1: '一级标题',
-          h2: '二级标题',
-          h3: '三级标题',
-          bullet: '无序列表',
-          number: '有序列表',
-          callout: '标注',
-          todo: '待办',
-        } as Data
-      )[b.type] || '转换'
+  if (name) {
+    const labels: Record<string, string> = {
+      text: '普通文本', h1: '一级标题', h2: '二级标题', h3: '三级标题',
+      bullet: '无序列表', number: '有序列表', callout: '标注', todo: '待办',
+    }
+    name.textContent = labels[b.type] || '转换'
+  }
   tools.onmousedown = (e: MouseEvent) => e.preventDefault()
   placeSelection(root, tools, el, rect)
   return true
@@ -915,7 +923,7 @@ export function pageItems(p: Page) {
     S.team.canEdit(p) ? item('plus', '添加 AI 区块', () => aiBlock(p)) : null,
   ]
 }
-function aiBlock(p: Page, b?: Block, initial = 'summary', placement: Data = {}) {
+function aiBlock(p: Page, b?: Block, initial = 'summary', placement: Parameters<typeof S.putBlock>[3] = {}) {
   const allowed = () => availableSource(p) && S.team.canEdit(p)
   if (!allowed()) return toast('页面或权限已变化，无法插入 AI 区块')
   const kind = chooser(
@@ -944,11 +952,16 @@ function aiBlock(p: Page, b?: Block, initial = 'summary', placement: Data = {}) 
     }),
   )
 }
+function isWritingSpec(value: unknown): value is { kind: string; prompt?: string } {
+  return !!value && typeof value === 'object' && 'kind' in value && typeof value.kind === 'string' &&
+    (!('prompt' in value) || typeof value.prompt === 'string')
+}
 export function decoration(p: Page, b: Block) {
   if ((!b.aiSpec && !b.agentId) || !availableSource(p)) return null
-  if (b.agentId)
-    return button('与嵌入的代理对话', () => S.team.ai.agentChat(b.agentId), 'btn border small', 'comment')
-  if (!S.team.canEdit(p)) return null
+  const { agentId, aiSpec } = b
+  if (typeof agentId === 'string' && agentId)
+    return button('与嵌入的代理对话', () => S.team.ai.agentChat(agentId), 'btn border small', 'comment')
+  if (agentId || !isWritingSpec(aiSpec) || !S.team.canEdit(p)) return null
   return button(
     '生成',
     async () => {
@@ -960,7 +973,7 @@ export function decoration(p: Page, b: Block) {
       const { id, type, html: before } = b
       const content = div('bl-preview')
       content.hidden = true
-      const spec = { ...b.aiSpec }
+      const spec = { ...aiSpec }
       const prompt = elText(spec.prompt || '', '说明想提取的内容', 2)
       let ctrl: AbortController | undefined
       let closed = false
@@ -975,10 +988,11 @@ export function decoration(p: Page, b: Block) {
         if (items.length !== sel.blocks.length || items.some((x, i) => x.id !== sel.blocks[i]))
           throw Error('原文已变化，请重新打开区块')
         const target = live.blocks.find((x) => x.id === id)
-        if (!target?.aiSpec || target.agentId || target.type !== type || target.html !== before ||
-          target.aiSpec.kind !== spec.kind || target.aiSpec.prompt !== spec.prompt)
+        const liveSpec = target?.aiSpec
+        if (!target || !isWritingSpec(liveSpec) || target.agentId || target.type !== type || target.html !== before ||
+          liveSpec.kind !== spec.kind || liveSpec.prompt !== spec.prompt)
           throw Error('区块已变化，请重新打开区块')
-        return { live, target }
+        return { live, target, liveSpec }
       }
       const cancel = quiet('停止', () => ctrl?.abort())
       cancel.hidden = true
@@ -1014,11 +1028,11 @@ export function decoration(p: Page, b: Block) {
           )
           current()
           if (prompt.value !== instruction) return
-          preview = { prompt: instruction, answer: result.answer }
+          preview = { prompt: instruction, answer: writingAnswer(result.answer) }
           submit.disabled = false
-          content.textContent = result.answer
-        } catch (err: any) {
-          if (err.name !== 'AbortError') throw err
+          content.textContent = preview.answer
+        } catch (err) {
+          if (!aiFailure(err).aborted) throw err
           content.textContent = '已停止生成，原区块保持不变'
         } finally {
           ctrl = undefined
@@ -1034,12 +1048,12 @@ export function decoration(p: Page, b: Block) {
           await clean()
           current()
           await checkAiWrite(p.id)
-          const { live, target } = current()
+          const { live, target, liveSpec } = current()
           closeModal()
           change(
             '更新 AI 区块',
             () => {
-              target.aiSpec.prompt = approved.prompt
+              liveSpec.prompt = approved.prompt
               target.html = inlineMarkdown(approved.answer).replaceAll('\n', '<br>')
             },
             true,

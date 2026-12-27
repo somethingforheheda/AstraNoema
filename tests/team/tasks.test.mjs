@@ -1,22 +1,20 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
-import { resolve, dirname } from 'node:path'
-import { test } from 'node:test'
+import { buildSync } from 'esbuild'
 import { fileURLToPath } from 'node:url'
+import { compileFunction } from 'node:vm'
+import { test } from 'node:test'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const TASKS_TS = existsSync(resolve(__dirname, '../../client/tasks.ts'))
-  ? resolve(__dirname, '../../client/tasks.ts')
-  : resolve(process.cwd(), 'client/tasks.ts')
+// Bundle the real editor, including validation helpers. Inject UI, transport
+// and workspace doubles at module boundaries, without rewriting TS source.
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const bundle = buildSync({
+  absWorkingDir: root, entryPoints: ['client/tasks.ts'], platform: 'node',
+  bundle: true, format: 'cjs', write: false,
+  external: ['../public/*', './net', './widgets', './chat', './agent-ui', './portrait-editor', './ai-config'],
+})
+const load = compileFunction(bundle.outputFiles[0].text, ['module', 'require', 'requestAnimationFrame'])
 
 function loadTasksModule(stubs = {}) {
-  const source = readFileSync(TASKS_TS, 'utf8')
-  const stripped = stripTypeScriptTypes(source)
-  const withoutImports = stripped
-    .replace(/^\s*import\b[\s\S]*?from\s+['"][^'"]+['"]\s*;?/gm, '')
-    .replace(/\bexport\s+(async\s+)?function\s+/g, '$1function ')
-
   const makeEl = (tag, attrs, ...children) => {
     const props = typeof attrs === 'string' ? { class: attrs } : attrs && typeof attrs === 'object' ? { ...attrs } : {}
     const kids = []
@@ -125,7 +123,7 @@ function loadTasksModule(stubs = {}) {
     ai: async (action, payload, signal) => {
       aiCalls.push({ action, payload: structuredClone(payload), signal })
       if (stubs.ai) return await stubs.ai(action, payload, signal)
-      return { id: 'agent_created', agents: [{ id: 'agent_created', ...payload }], jobs: [], runs: [] }
+      return { id: 'agent_created', agents: [{ ...payload, id: 'agent_created' }], jobs: [], runs: [] }
     },
     base: '',
     headers: () => ({}),
@@ -176,11 +174,9 @@ function loadTasksModule(stubs = {}) {
     ...stubs.env,
   }
 
-  const factory = new Function(
-    ...Object.keys(env),
-    `${withoutImports}\nreturn { scheduleState, jobStatusLabel, agents, agentEditor };`,
-  )
-  const mod = factory(...Object.values(env))
+  const module = { exports: {} }
+  load(module, () => env, env.requestAnimationFrame)
+  const mod = module.exports
   return { mod, toasts, boxes, aiCalls }
 }
 
@@ -295,7 +291,7 @@ test('agentEditor attaches stable requestId for change and manual creations, not
         err.status = 500
         throw err
       }
-      return { id: 'ag_change', agents: [{ id: 'ag_change', ...payload }], jobs: [], runs: [] }
+      return { id: 'ag_change', agents: [{ ...payload, id: 'ag_change' }], jobs: [], runs: [] }
     },
   })
 

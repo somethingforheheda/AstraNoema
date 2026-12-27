@@ -1,15 +1,20 @@
 // Only server-confirmed pages are cached. Every read still needs a successful
 // sync and identity check before the document is handed to the editor.
-import type { Data, Notebook, State, Version } from './net'
+import type { Notebook, State, Version } from './net'
+import { active, allStores, clearTeamCache, currentGeneration, done, openDb, startTeamCache, stores } from './cache-session'
 import { accessKeys as requiredMaps, isId, mergeAccess, type Access, type FullSnapshot, type Increment, type Identity } from './sync-contract'
 import { lifetime, type PendingEdit, type Recovery } from './recovery'
 
-const database = 'boundless-team-cache-v1'
-const sessionKey = 'boundless-team-session'
-const stores = ['meta', 'pages', 'dbs']
-const allStores = [...stores, 'drafts']
+export { clearTeamCache, startTeamCache }
+
 const kinds = ['pages', 'dbs'] as const
-const metaKeys = [...requiredMaps, 'outgoing', 'published', 'sidebar'] as const
+type CacheInfo = Access & Pick<State,'sidebar'|'outgoing'|'published'>
+function cacheFields(info: CacheInfo): CacheInfo {
+  const {roles, areas, owners, dbRoles, rules, schemaLocked, readOnly, records, aiBlocked,
+    outgoing, published, sidebar} = info
+  return {roles, areas, owners, dbRoles, rules, schemaLocked, readOnly, records, aiBlocked,
+    outgoing, published, sidebar}
+}
 
 type Stamp = { rev: number; access: number }
 type Confirmed = Stamp & { doc: Notebook; versions: Version; info: State }
@@ -21,72 +26,11 @@ type Manifest = Stamp & {
   pageOrder: string[]
   dbIds: string[]
   versions: Version
-  info: Data
+  info: CacheInfo
 }
-type Row = { id: string; version: number; value: Data }
-export type Cached = Stamp & { pages: Notebook['pages']; dbs: Notebook['dbs']; versions: Version; info: Data }
+type Row<T> = { id: string; version: number; value: T }
+export type Cached = Stamp & { pages: Notebook['pages']; dbs: Notebook['dbs']; versions: Version; info: CacheInfo }
 
-let connection: Promise<IDBDatabase | null> | undefined
-let generation = ''
-let stopped = false
-
-function stamp(): string | null {
-  try {
-    return localStorage.getItem(sessionKey) || ''
-  } catch {
-    return null
-  }
-}
-
-// Record the generation before /mode.json. A reply arriving after another
-// tab signed out must not sign the old browser cache back in.
-const initial = stamp()
-function active(token: string) {
-  return !!token && !stopped && token === generation && stamp() === token
-}
-
-function openDb(): Promise<IDBDatabase | null> {
-  if (connection) return connection
-  connection = new Promise<IDBDatabase | null>((resolve) => {
-    const req = indexedDB.open(database, 2)
-    req.onupgradeneeded = () => {
-      for (const name of allStores)
-        if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name)
-    }
-    let abandoned = false
-    const abandon = () => {
-      abandoned = true
-      clearTimeout(timeout)
-      resolve(null)
-    }
-    const timeout = window.setTimeout(abandon, 1600)
-    req.onblocked = req.onerror = abandon
-    req.onsuccess = () => {
-      clearTimeout(timeout)
-      const db = req.result
-      if (abandoned) {
-        db.close()
-        return
-      }
-      db.onversionchange = () => {
-        db.close()
-        connection = undefined
-      }
-      db.onclose = () => {
-        connection = undefined
-      }
-      resolve(db)
-    }
-  }).catch(() => null)
-  return connection
-}
-
-function done(tx: IDBTransaction) {
-  return new Promise<boolean>((resolve) => {
-    tx.oncomplete = () => resolve(true)
-    tx.onabort = () => resolve(false)
-  })
-}
 function read<T>(req: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
     req.onsuccess = () => resolve(req.result)
@@ -102,67 +46,16 @@ function removeScope(tx: IDBTransaction, scope: string) {
   tx.objectStore('meta').delete(scope)
 }
 
-// An origin may contain several workspaces. Rotate the fence synchronously,
-// even if IndexedDB is busy or currently unavailable. Older timers and
-// read/write transactions check this fence before touching any records.
-async function rotate(user = '') {
-  const token = user + '|' + crypto.getRandomValues(new Uint32Array(4)).join('-')
-  try {
-    localStorage.setItem(sessionKey, token)
-  } catch {
-    generation = ''
-  }
-  try {
-    const db = await openDb()
-    if (!db || (stamp() !== token && stamp() !== null)) return ''
-    const tx = db.transaction(allStores, 'readwrite')
-    const ready = done(tx)
-    for (const name of allStores) tx.objectStore(name).clear()
-    if ((await ready) && stamp() === token) return token
-  } catch {
-    // Unavailable storage must never prevent login or online editing.
-  }
-  return ''
-}
-
-export async function clearTeamCache() {
-  if (stopped) return
-  stopped = true
-  const previous = generation || initial
-  generation = ''
-  window.dispatchEvent(new Event('bl:cache-stop'))
-  if (stamp() === previous) await rotate()
-}
-
-export async function startTeamCache(user: string, onChange: () => void) {
-  if (initial === null || typeof indexedDB === 'undefined') return
-  const current = stamp()
-  if (current !== initial && !current?.startsWith(user + '|')) {
-    stopped = true
-    onChange()
-    return
-  }
-  generation = current?.startsWith(user + '|') ? current : await rotate(user)
-  if (!generation) return
-  window.addEventListener('storage', (event) => {
-    if (event.key !== sessionKey && event.key !== null) return
-    if (stopped || active(generation)) return
-    stopped = true
-    window.dispatchEvent(new Event('bl:cache-stop'))
-    onChange()
-  })
-}
-
 function assertValid(ok: unknown): asserts ok {
   if (!ok) throw new Error('Incomplete team cache')
 }
 
-export function unpackRows(ids: string[], versions: Record<string, number>, rows: Row[], rev: number) {
+export function unpackRows<T extends {id:string}>(ids: string[], versions: Record<string, number>, rows: Row<T>[], rev: number) {
   // IDB returns rows in key order. Reconstruct the exact server order and
   // reject even a same-length substitution or a stale body with a newer tag.
   assertValid(Array.isArray(ids) && ids.length === rows.length && Object.keys(versions).length === ids.length)
   const byId = new Map(rows.map((row) => [row.id, row]))
-  const result: Record<string, any> = Object.create(null)
+  const result: Record<string, T> = Object.create(null)
   for (const id of ids) {
     const row = byId.get(id)
     assertValid(row && isId(id) && row.value?.id === id && !Object.hasOwn(result, id))
@@ -178,7 +71,7 @@ export function unpackRows(ids: string[], versions: Record<string, number>, rows
 }
 
 export class TeamCache {
-  private readonly token = generation
+  private readonly token = currentGeneration()
   private readonly key: string
   // Advances only on successful commit. Missing, skipped or aborted writes
   // force a rebuild from confirmed state on the next successful write.
@@ -290,20 +183,24 @@ export class TeamCache {
     }
   }
 
-  async load(onStamp?: (stamp: Stamp) => void): Promise<Cached | null> {
+  async load(onStamp?: (stamp: Stamp & { sidebarVersion: number }) => void): Promise<Cached | null> {
     try {
       if (!active(this.token)) return null
       const db = await openDb()
       if (!db || !active(this.token)) return null
       const tx = db.transaction(stores, 'readonly')
       const range = prefixRange(this.key)
-      const [meta, pages, dbs]: [Manifest | undefined, Row[], Row[]] = await Promise.all([
+      const [meta, pages, dbs]: [Manifest | undefined, Row<Notebook['pages'][string]>[], Row<Notebook['dbs'][string]>[]] = await Promise.all([
         read(tx.objectStore('meta').get(this.key)).then((header: Manifest | undefined) => {
           // Let the origin check the revision while IndexedDB is cloning page
           // bodies. A failed integrity check still requires a new full sync.
           if (header?.format === 2 && header.generation === this.token && header.scopeKey === this.key &&
               Number.isSafeInteger(header.rev) && header.rev > 0 && Number.isSafeInteger(header.access) &&
-              active(this.token)) onStamp?.({rev: header.rev, access: header.access})
+              active(this.token)) {
+            const version = header.info?.sidebar?.version ?? 0
+            if (Number.isSafeInteger(version) && version >= 0)
+              onStamp?.({ rev: header.rev, access: header.access, sidebarVersion: version })
+          }
           return header
         }),
         read(tx.objectStore('pages').getAll(range)),
@@ -368,7 +265,7 @@ export class TeamCache {
         !this.rebuild &&
         previous.access === access &&
         previous.rev === rev &&
-        (previous.info.sidebar?.version || 0) >= ((info as Data).sidebar?.version || 0)
+        (previous.info.sidebar?.version || 0) >= (info.sidebar?.version || 0)
       ) {
         this.checkpoint = previous.checkpoint
         return
@@ -386,13 +283,12 @@ export class TeamCache {
         versions,
         pageOrder: Object.keys(doc.pages),
         dbIds: Object.keys(doc.dbs),
-        info: {},
+        info: cacheFields(info),
       }
-      for (const k of metaKeys) meta.info[k] = (info as Data)[k]
       if (
         trusted &&
         previous.access === access &&
-        previous.info.sidebar?.version > (meta.info.sidebar?.version || 0)
+        (previous.info.sidebar?.version || 0) > (meta.info.sidebar?.version || 0)
       )
         meta.info.sidebar = previous.info.sidebar
       for (const k of kinds) {
@@ -446,15 +342,15 @@ export function restoreSnapshot(cached: Cached, delta: Increment, me: Identity):
   const doc: Notebook = { ...delta.doc, pages: cached.pages, dbs: cached.dbs }
   // Only whitelisted access maps can be hydrated from IndexedDB. Never
   // replace the live identity, workspace or session with cached metadata.
-  const fields: Data = {}
-  for (const k of requiredMaps) fields[k] = { ...cached.info[k] }
+  const fields = cacheFields(cached.info)
+  if (Object.hasOwn(delta, 'sidebar')) fields.sidebar = delta.sidebar ?? undefined
   const result: FullSnapshot = {
-    ...(fields as Access),
-    outgoing: cached.info.outgoing,
-    published: cached.info.published,
-    ...me, rev: delta.rev, access: delta.access, doc, versions: cached.versions, full: true,
+    ...fields, ...me,
+    rev: delta.rev, access: delta.access, doc, versions: cached.versions, full: true,
   }
-  if (cached.info.sidebar) (result as Data).sidebar = cached.info.sidebar
+  // Sparse updates change lookup tables. Check the entire incoming batch
+  // before publishing its first page or advancing the cached revisions.
+  for (const k of requiredMaps) Object.assign(result, { [k]: { ...fields[k] } })
   for (const k of kinds) {
     const incoming = Object.entries(delta.doc[k])
     assertValid(incoming.length === Object.keys(delta.versions[k]).length)
@@ -462,15 +358,17 @@ export function restoreSnapshot(cached: Cached, delta: Increment, me: Identity):
       const version = delta.versions[k][id]
       const role = (k === 'pages' ? delta.roles : delta.dbRoles)?.[id]
       assertValid(
-        value?.id === id &&
+        isId(id) && value?.id === id &&
           role &&
           Number.isSafeInteger(version) &&
           version > cached.rev &&
           version <= delta.rev,
       )
-      doc[k][id] = value as any
-      result.versions[k][id] = version
     }
+  }
+  for (const k of kinds) {
+    Object.assign(doc[k], delta.doc[k])
+    Object.assign(result.versions[k], delta.versions[k])
   }
   mergeAccess(result, delta)
   return result

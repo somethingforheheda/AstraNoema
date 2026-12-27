@@ -9,11 +9,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright-core'
+import { launchIsolated } from '../headless.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
-export async function withWorkspace(test) {
+export async function withWorkspace(test, { enableMcp = false } = {}) {
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const { port } = probe.address()
@@ -22,8 +22,9 @@ export async function withWorkspace(test) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'boundless-frontend-'))
   const env = { ...process.env }
   for (const key of ['BOUNDLESS_VAULT_KEY', 'BOUNDLESS_AI_URL', 'BOUNDLESS_REMOTE_MCP']) delete env[key]
+  if (enableMcp) env.BOUNDLESS_REMOTE_MCP = '1'
   const bin = env.BOUNDLESS_TEAM_BIN
-  const app = bin ? [path.resolve(bin), '--root', root] : [env.PYTHON || 'python3', '-B', '-m', 'team']
+  const app = bin ? [path.resolve(bin), '--root', root, '--ai-python', env.PYTHON || 'python3'] : [env.PYTHON || 'python3', '-B', '-m', 'team']
   const child = spawn(app[0], [...app.slice(1), '--data', dir, '--port', String(port)], {
     env,
     cwd: root,
@@ -50,9 +51,7 @@ export async function withWorkspace(test) {
       await delay(100)
     }
     assert.ok(ready, 'test service unavailable')
-    browser = await chromium.launch(
-      env.CHROME_PATH ? { executablePath: env.CHROME_PATH } : { channel: 'msedge' },
-    )
+    browser = await launchIsolated()
     await test(url, browser)
   } finally {
     await browser?.close().catch(() => {})

@@ -1,8 +1,8 @@
-import { S } from '../public/state.js'
+import { S, attachTeam } from '../public/state.js'
 import { team } from './team'
 import { isPublicPath } from './net'
 
-S.team = team
+attachTeam(team)
 if (!isPublicPath)
   window.addEventListener('hashchange', async () => {
     if (location.hash.startsWith('#join=')) {

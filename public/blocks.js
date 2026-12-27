@@ -6,11 +6,13 @@ import {plain, textHTML, cleanHTML, attachmentURL, colorList} from './rich.js'
 import {toMarkdown} from './transfer.js'
 import {spanIndex} from './cells.js'
 let current = null;
-const active = () => current && S.doc.pages[current.page];
+const active = () => current && S.doc?.pages[current.page];
 const node = (p, b) => $('[data-doc="' + p.id + '"] .block[data-bid="' + b.id + '"]');
 function selection(p) {
-  if (current.ids) return p.blocks.filter((b2) => current.ids.has(b2.id));
-  const a = p.blocks.findIndex((b2) => current.start === b2.id), b = p.blocks.findIndex((b2) => current.end === b2.id);
+  if (!current) return [];
+  const { ids, start, end } = current;
+  if (ids) return p.blocks.filter((b2) => ids.has(b2.id));
+  const a = p.blocks.findIndex((b2) => start === b2.id), b = p.blocks.findIndex((b2) => end === b2.id);
   return a < 0 || b < 0 ? [] : p.blocks.slice(Math.min(a, b), Math.max(a, b) + 1);
 }
 function announce() {
@@ -36,7 +38,7 @@ const BLOCK_CLIP = "application/x-boundless-blocks";
 const clipRichTypes = /* @__PURE__ */ new Set(["text", "h1", "h2", "h3", "todo", "bullet", "number", "toggle", "quote", "callout", "code"]);
 const clipMediaTypes = /* @__PURE__ */ new Set(["image", "video", "audio", "file"]);
 let lastOwnedCut = null;
-const assetKey = (p, key) => JSON.stringify([S.team.info.user.id, S.team.info.workspace?.id || "", p.id, key]);
+const assetKey = (team, p, key) => JSON.stringify([team.info.user.id, team.info.workspace?.id || "", p.id, key]);
 const validAsset = (key) => typeof key === "string" && (S.team ? /^[a-f0-9]{64}$/ : /^[a-z0-9]{10,80}$/i).test(key);
 const ownsHistory = (p) => !!p && !S.team?.public && S.team?.info.owners?.[p.id] && S.team.role(p) === 5;
 function copiedHTML(value, sameScope) {
@@ -45,8 +47,8 @@ function copiedHTML(value, sameScope) {
   const box = div("");
   box.innerHTML = html;
   for (const el of box.querySelectorAll("[data-bl-private],a[data-ref],[data-person]")) {
-    if (el.hasAttribute("data-bl-private") || !sameScope || el.dataset.ref && !Object.hasOwn(S.doc.pages, el.dataset.ref))
-      el.replaceWith(el.textContent);
+    if (el.hasAttribute("data-bl-private") || !sameScope || el.dataset.ref && !Object.hasOwn(S.doc?.pages ?? {}, el.dataset.ref))
+      el.replaceWith(el.textContent ?? "");
   }
   return box.innerHTML;
 }
@@ -95,14 +97,14 @@ function serializeCopiedBlocks(p, tree, ticket) {
   const blocks = [];
   for (const b of tree) {
     const depth = b.depth || 0;
-    if (!sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { columns: b.columns, side: b.side, depth };
+    if (!anchor || !sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { columns: b.columns, side: b.side, depth };
     const item = clipFieldsOf(b, clipFields);
     if (item.html) item.html = printable(item.html);
-    if (b.type === "table") item.cells = b.cells.map((row) => row.map(printable));
+    if (b.type === "table" && b.cells) item.cells = b.cells.map((row) => row.map(printable));
     if (b.media) item.media = clipFieldsOf(b.media, ["asset", "url", "name", "mime", "size", "width", "height", "ratio"]);
-    if (b.page) item.label = S.doc.pages[b.page]?.title;
+    if (b.page) item.label = S.doc?.pages[b.page]?.title;
     if (b.db) {
-      item.label = S.doc.dbs[b.db]?.title;
+      item.label = S.doc?.dbs[b.db]?.title;
       item.view = b.views?.[0]?.id;
     }
     item.depth = clamp(depth - anchor.depth, 0, 8);
@@ -131,8 +133,9 @@ function writeBlockClipboard(clip, p, tree, cut) {
   lastOwnedCut = null;
   clip.setData("text/plain", markdown(p, tree));
   const assets = /* @__PURE__ */ new Set();
-  if (cut && ownsHistory(p)) {
-    for (const b of tree) if (b.media?.asset) assets.add(assetKey(p, b.media.asset));
+  const team = S.team;
+  if (cut && team && ownsHistory(p)) {
+    for (const b of tree) if (b.media?.asset) assets.add(assetKey(team, p, b.media.asset));
   }
   const ticket = assets.size ? uid() : void 0;
   const raw = serializeCopiedBlocks(p, tree, ticket);
@@ -146,6 +149,14 @@ function writeBlockClipboard(clip, p, tree, cut) {
   if (ticket) lastOwnedCut = { ticket, assets };
   return true;
 }
+const record = (value) => !!value && typeof value === "object";
+const list = (value) => Array.isArray(value);
+const finite = (value) => Number.isFinite(value);
+const isElement = (value) => !!value && typeof value === "object" && "closest" in value && typeof value.closest === "function";
+const isBlurrable = (value) => !!value && typeof value === "object" && "blur" in value && typeof value.blur === "function";
+const isExtents = (value) => [value.top, value.left, value.bottom, value.right].every(Number.isSafeInteger);
+const removalKeys = ["items", "children", "detached", "sources", "orphans"];
+const color = (value) => typeof value === "string" && colors.includes(value);
 function readBlockClipboard(clip, p) {
   if (!clip || !p) return null;
   const raw = clip.getData?.(BLOCK_CLIP);
@@ -156,11 +167,13 @@ function readBlockClipboard(clip, p) {
   } catch {
     return null;
   }
-  if (!data || data.v !== 1 || !Array.isArray(data.blocks) || !data.blocks.length) return null;
+  if (!record(data) || data.v !== 1 || !list(data.blocks) || !data.blocks.length) return null;
   const sameScope = data.origin === (typeof location !== "undefined" ? location.origin : "") && (data.workspace || "") === (S.team?.info?.workspace?.id || "") && (data.user || "") === (S.team?.info?.user?.id || "") && !!data.public === !!S.team?.public && !!data.private === !!S.store?.private;
-  const source = sameScope && typeof data.source === "string" && Object.hasOwn(S.doc.pages, data.source) ? S.doc.pages[data.source] : null;
+  const doc = S.doc;
+  const source = sameScope && doc && typeof data.source === "string" && Object.hasOwn(doc.pages, data.source) ? doc.pages[data.source] : null;
   const assets = new Set(source?.blocks.flatMap((b) => b.media?.asset ? [b.media.asset] : []));
-  const canUseAsset = (key) => sameScope && validAsset(key) && (!S.team || source && S.team.role(source) > 0 && (assets.has(key) || lastOwnedCut && data.ticket === lastOwnedCut.ticket && ownsHistory(source) && lastOwnedCut.assets.has(assetKey(source, key))));
+  const team = S.team;
+  const canUseAsset = (key) => sameScope && validAsset(key) && (!team || !!(source && team.role(source) > 0 && (assets.has(key) || lastOwnedCut && data.ticket === lastOwnedCut.ticket && ownsHistory(source) && lastOwnedCut.assets.has(assetKey(team, source, key)))));
   let unavailable = false;
   const usedIds = new Set((p.blocks || []).map((x) => x.id));
   const nextId = () => {
@@ -172,12 +185,12 @@ function readBlockClipboard(clip, p) {
   const colGroups = /* @__PURE__ */ new Map();
   const out = [];
   for (const rawBlock of data.blocks) {
-    if (!rawBlock || typeof rawBlock !== "object" || typeof rawBlock.type !== "string") continue;
+    if (!record(rawBlock) || typeof rawBlock.type !== "string") continue;
     const type = rawBlock.type;
     const depth = clamp(Math.trunc(Number(rawBlock.depth)) || 0, 0, 8);
     let next = null;
     if (clipRichTypes.has(type)) {
-      const html = type === "code" ? textHTML(plain(rawBlock.html || "")) : copiedHTML(rawBlock.html, sameScope);
+      const html = type === "code" ? textHTML(plain(typeof rawBlock.html === "string" ? rawBlock.html : "")) : copiedHTML(rawBlock.html, sameScope);
       next = { id: nextId(), type, html, depth };
       if (type === "text" && rawBlock.mediaCaption) next.mediaCaption = true;
       if (type === "toggle") next.closed = !!rawBlock.closed;
@@ -187,14 +200,14 @@ function readBlockClipboard(clip, p) {
         if (typeof rawBlock.language === "string" && rawBlock.language) next.language = rawBlock.language.slice(0, 40);
         if (rawBlock.noWrap) next.noWrap = true;
       }
-      if (colors.includes(rawBlock.color)) {
+      if (color(rawBlock.color)) {
         next.color = rawBlock.color;
         if (rawBlock.bg) next.bg = true;
       }
     } else if (clipMediaTypes.has(type)) {
-      const src = rawBlock.media;
+      const src = record(rawBlock.media) ? rawBlock.media : null;
       let media = null;
-      if (src && typeof src === "object") {
+      if (src) {
         const m = {};
         if (canUseAsset(src.asset)) m.asset = src.asset;
         else if (!src.asset && typeof src.url === "string") {
@@ -204,10 +217,10 @@ function readBlockClipboard(clip, p) {
         if (m.asset || m.url) {
           if (typeof src.name === "string") m.name = src.name.slice(0, 300);
           if (typeof src.mime === "string") m.mime = src.mime.slice(0, 120);
-          if (Number.isFinite(src.size) && src.size >= 0) m.size = src.size;
-          if (Number.isFinite(src.width) && src.width > 0) m.width = src.width;
-          if (Number.isFinite(src.height) && src.height > 0) m.height = src.height;
-          if (Number.isFinite(src.ratio) && src.ratio > 0) m.ratio = src.ratio;
+          if (finite(src.size) && src.size >= 0) m.size = src.size;
+          if (finite(src.width) && src.width > 0) m.width = src.width;
+          if (finite(src.height) && src.height > 0) m.height = src.height;
+          if (finite(src.ratio) && src.ratio > 0) m.ratio = src.ratio;
           media = m;
         }
       }
@@ -219,8 +232,9 @@ function readBlockClipboard(clip, p) {
       }
       next = { id: nextId(), type, html: "", depth, media };
       if (typeof rawBlock.caption === "string" && rawBlock.caption) next.caption = rawBlock.caption;
-      if (Number.isFinite(+rawBlock.width) && +rawBlock.width > 0) next.width = clamp(+rawBlock.width, 12, 100);
-      if (["left", "center", "right"].includes(rawBlock.align)) next.align = rawBlock.align;
+      const width = Number(rawBlock.width);
+      if (finite(width) && width > 0) next.width = clamp(width, 12, 100);
+      if (typeof rawBlock.align === "string" && ["left", "center", "right"].includes(rawBlock.align)) next.align = rawBlock.align;
       if (typeof rawBlock.alt === "string" && rawBlock.alt) next.alt = rawBlock.alt;
       if (typeof rawBlock.href === "string") {
         const href = safeURL(rawBlock.href);
@@ -232,33 +246,40 @@ function readBlockClipboard(clip, p) {
       const url = safeURL(rawBlock.url);
       if (url) next = { id: nextId(), type, html: "", depth, url, name: typeof rawBlock.name === "string" && rawBlock.name ? rawBlock.name.slice(0, 300) : new URL(url).hostname };
     } else if (type === "table") {
-      if (Array.isArray(rawBlock.cells) && rawBlock.cells.length && Array.isArray(rawBlock.widths) && rawBlock.widths.length) {
+      if (list(rawBlock.cells) && rawBlock.cells.length && list(rawBlock.widths) && rawBlock.widths.length) {
         const cols = rawBlock.widths.length;
-        const cells = rawBlock.cells.filter((r) => Array.isArray(r) && r.length === cols).map((r) => r.map((v) => copiedHTML(v, sameScope)));
+        const cells = rawBlock.cells.filter((r) => list(r) && r.length === cols).map((r) => r.map((v) => copiedHTML(v, sameScope)));
         if (cells.length) {
-          next = { id: nextId(), type, html: "", depth, cells, widths: rawBlock.widths.map((w) => clamp(+w || 160, 60, 950)), header: !!rawBlock.header };
+          next = { id: nextId(), type, html: "", depth, cells, widths: rawBlock.widths.map((w) => clamp(Number(w) || 160, 60, 950)), header: !!rawBlock.header };
           if (rawBlock.first) next.first = true;
-          if (Array.isArray(rawBlock.merges)) {
-            next.merges = rawBlock.merges.map((r) => ({ top: r?.top, left: r?.left, bottom: r?.bottom, right: r?.right }));
-            try {
-              spanIndex(next);
-            } catch {
-              delete next.merges;
+          if (list(rawBlock.merges)) {
+            const merges = rawBlock.merges.map((value) => {
+              const r = record(value) ? value : {};
+              return { top: r.top, left: r.left, bottom: r.bottom, right: r.right };
+            });
+            if (merges.every(isExtents)) {
+              try {
+                spanIndex({ cells, merges });
+                next.merges = merges;
+              } catch {
+              }
             }
           }
-          for (const [key, tint] of Object.entries(rawBlock.cellColors || {})) {
-            if (!/^\d+:\d+$/.test(key)) continue;
+          for (const [key, tint] of Object.entries(record(rawBlock.cellColors) ? rawBlock.cellColors : {})) {
+            if (!record(tint) || !/^\d+:\d+$/.test(key)) continue;
             const [y, x] = key.split(":").map(Number);
             if (y >= cells.length || x >= cols) continue;
-            for (const name of ["fg", "bg"]) if (colors.includes(tint?.[name]))
+            for (const name of ["fg", "bg"]) if (color(tint[name]))
               ((next.cellColors ??= {})[key] ??= {})[name] = tint[name];
           }
         }
       }
-    } else if ((type === "page" || type === "link") && sameScope && canEditStructure(p) && typeof rawBlock.page === "string" && Object.hasOwn(S.doc.pages, rawBlock.page)) {
+    } else if ((type === "page" || type === "link") && sameScope && canEditStructure(p) && doc && typeof rawBlock.page === "string" && Object.hasOwn(doc.pages, rawBlock.page)) {
       next = { id: nextId(), type: "link", html: "", depth, page: rawBlock.page };
-    } else if (type === "database" && sameScope && canEditStructure(p) && typeof rawBlock.db === "string" && Object.hasOwn(S.doc.dbs, rawBlock.db) && (!S.team || S.team.info.dbRoles?.[rawBlock.db] >= 4 && !S.team.info.schemaLocked?.[rawBlock.db])) {
-      const original = source?.blocks.find((b) => b.db === rawBlock.db && b.views?.[0]?.id === (rawBlock.view || rawBlock.views?.[0]?.id));
+    } else if (type === "database" && sameScope && canEditStructure(p) && doc && typeof rawBlock.db === "string" && Object.hasOwn(doc.dbs, rawBlock.db) && (!S.team || S.team.info.dbRoles?.[rawBlock.db] >= 4 && !S.team.info.schemaLocked?.[rawBlock.db])) {
+      const first = record(rawBlock.views) && rawBlock.views[0];
+      const view = rawBlock.view || (record(first) ? first.id : void 0);
+      const original = source?.blocks.find((b) => b.db === rawBlock.db && b.views?.[0]?.id === view);
       const views = (original?.views?.length ? clone(original.views) : [newView()]).map((v) => ({ ...v, id: uid() }));
       next = { id: nextId(), type: "database", html: "", depth, db: rawBlock.db, linked: true, views };
     }
@@ -290,31 +311,33 @@ function canEditBlockTree(p, roots) {
   return canEditStructure(p) || !blockTrees(p.blocks, roots).some(protectedBlock);
 }
 function removeBlocks(p, roots, focus = false) {
-  if (!roots.length || p.locked || p.database) return;
+  if (!roots.length || p.locked || p.database || !S.doc) return;
   const plan = blockRemoval(S.doc, p, roots);
   const { items, children: pages, detached, sources } = plan;
   if (!items.length || !canEditStructure(p) && items.some(protectedBlock)) return;
   const retainParent = () => !!S.team && S.team.info.areas?.[p.id] !== "mine";
   const keepParent = retainParent();
-  if (S.team && (pages.some((page) => S.team.role(page) < 5) || !keepParent && detached.some((page) => !S.team.info.canCreate || S.team.role(page) < 5))) {
+  const team = S.team;
+  if (team && (pages.some((page) => team.role(page) < 5) || !keepParent && detached.some((page) => !team.info.canCreate || team.role(page) < 5))) {
     release();
     return toast(L("\u9700\u8981\u5B50\u9875\u9762\u7684\u5B8C\u5168\u8BBF\u95EE\u6743\u9650\u624D\u80FD\u79FB\u9664\u6B64\u9875\u9762\u5757", "Full access to the subpage is required to remove this page block"));
   }
   const eligible = (db, source = false) => {
-    const host = db && S.doc.pages[db.page];
-    if (!host || host.locked || db.locked) return false;
+    const host = db && S.doc?.pages[db.page];
+    if (!db || !host || host.locked || db.locked) return false;
     if (!S.team) return true;
     const role = S.team.info.dbRoles?.[db.id] ?? (!S.base?.dbs?.[db.id] ? S.team.role(host) : 0);
     return role >= (source ? 4 : 5) && !S.team.info.schemaLocked?.[db.id] && S.team.canEdit(host);
   };
-  const dbs = sources.filter((b) => eligible(S.doc.dbs[b.db], true));
+  const dbs = sources.filter((b) => eligible(S.doc?.dbs[b.db], true));
   const orphans = plan.orphans.filter((db) => eligible(db));
   const retained = sources.length > dbs.length || plan.orphans.length > orphans.length;
   const count = dbs.length + orphans.length;
   const chosen = new Set(items);
   const run2 = () => {
-    const live = blockRemoval(S.doc, p, roots);
-    if (S.doc.pages[p.id] !== p || p.locked || !canEditBlockTree(p, roots) || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || dbs.some((b) => !eligible(S.doc.dbs[b.db], true)) || Object.keys(plan).some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
+    const doc = S.doc;
+    const live = doc && blockRemoval(doc, p, roots);
+    if (!doc || !live || doc.pages[p.id] !== p || p.locked || !canEditBlockTree(p, roots) || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || dbs.some((b) => !eligible(doc.dbs[b.db], true)) || removalKeys.some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
       release();
       return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "The page changed. Select the blocks again."));
     }
@@ -323,17 +346,17 @@ function removeBlocks(p, roots, focus = false) {
     change(title(p), () => {
       for (const page of pages) {
         page.removedAt = index;
-        trashPage(S.doc, page);
+        trashPage(doc, page);
       }
       if (!keepParent) for (const page of detached) page.parent = null;
-      for (const b of dbs) trashDatabase(S.doc, p, b);
-      for (const db of orphans) trashDetachedTable(S.doc, db);
+      for (const b of dbs) trashDatabase(doc, p, b);
+      for (const db of orphans) trashDetachedTable(doc, db);
       p.blocks = p.blocks.filter((b) => !chosen.has(b));
       normalizeColumnGroups(p.blocks);
       if (!p.blocks.length) p.blocks.push(block());
     }, true, p);
     const prev = p.blocks[Math.max(0, index - 1)];
-    if (focus && prev && !prev.html) S.focusBlock(p, prev);
+    if (focus && prev && !prev.html) S.focusBlock?.(p, prev);
     toast(retained ? L("\u533A\u5757\u5DF2\u79FB\u9664\uFF0C\u53D7\u4FDD\u62A4\u7684\u6570\u636E\u5E93\u53CA\u8BB0\u5F55\u5DF2\u4FDD\u7559", "Block removed. Protected databases and records are retained.") : detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
   };
   if (!pages.length && !count) return run2();
@@ -357,7 +380,9 @@ function run(p, items, command) {
   if (!items.length || p.database) return release();
   const tree = blockTrees(p.blocks, items);
   if (!tree.length) return release();
-  const start = p.blocks.indexOf(tree[0]), last = p.blocks.indexOf(tree.at(-1));
+  const tail = tree.at(-1);
+  if (!tail) return release();
+  const start = p.blocks.indexOf(tree[0]), last = p.blocks.indexOf(tail);
   if (start < 0 || last < 0) return release();
   if (command === "copy") {
     copyText(markdown(p, tree));
@@ -366,11 +391,13 @@ function run(p, items, command) {
   if (p.locked) return;
   if (command !== "up" && command !== "down" && !canEditStructure(p) && (typeof command === "function" ? items : tree).some(protectedBlock)) return;
   if (command === "delete") return removeBlocks(p, items);
+  const doc = S.doc;
+  if (command === "duplicate" && !doc) return;
   release();
   let after, chosen = items;
   change(title(p), () => {
-    if (command === "duplicate") {
-      chosen = duplicateTrees(S.doc, p, tree, L(" \u526F\u672C", " copy"));
+    if (command === "duplicate" && doc) {
+      chosen = duplicateTrees(doc, p, tree, L(" \u526F\u672C", " copy"));
       after = [chosen[0], chosen.at(-1)];
     } else if (command === "indent" || command === "outdent") {
       indentTrees(p.blocks, tree, command === "outdent" ? -1 : 1);
@@ -387,14 +414,14 @@ function run(p, items, command) {
 function selectBlocks(p, first, last = first, ids = null) {
   if (p.database || !first || !last) return;
   release(true);
-  document.activeElement?.blur?.();
-  getSelection().removeAllRanges();
-  $("#format").replaceChildren();
+  if (isBlurrable(document.activeElement)) document.activeElement.blur();
+  getSelection()?.removeAllRanges();
+  $("#format")?.replaceChildren();
   current = { page: p.id, start: first.id, end: last.id, ids: ids && new Set(ids) };
   const items = selection(p);
   if (!items.length) return release();
   const picked = new Set(items.map((b) => b.id));
-  for (const el of $$('[data-doc="' + p.id + '"] .block[data-bid]')) if (picked.has(el.dataset.bid)) el.classList.add("block-picked");
+  for (const el of $$('[data-doc="' + p.id + '"] .block[data-bid]')) if (el.dataset.bid && picked.has(el.dataset.bid)) el.classList.add("block-picked");
   const editTree = !p.locked && canEditBlockTree(p, items);
   const bar = div(
     "block-toolbar format-bar",
@@ -403,23 +430,23 @@ function selectBlocks(p, first, last = first, ids = null) {
       btn("boundlessAI", L("\u8BE2\u95EE AI", "Ask AI"), () => {
         const panel = $('.bl-pane[data-pane="chat"]');
         if (panel) panel.dispatchEvent(new Event("bl:ask-selection"));
-        else S.team.ai.chat().catch((err) => toast(err.message));
+        else S.team?.ai.chat().catch((err) => toast(err.message));
       }, "btn small", L("\u5728\u53F3\u4FA7\u8BE2\u95EE\u8FD9\u4E9B\u533A\u5757", "Ask about these blocks in the side panel"), 16),
-      S.team.canEdit(p) ? ib("bulb", L("\u5C31\u5730\u7F16\u8F91\u6240\u9009\u6587\u5B57", "Edit selected text in place"), () => S.team.ai.multi(p, items)) : null
+      S.team.canEdit(p) ? ib("bulb", L("\u5C31\u5730\u7F16\u8F91\u6240\u9009\u6587\u5B57", "Edit selected text in place"), () => S.team?.ai.multi(p, items)) : null
     ] : null,
-    p.locked || !items.some((b) => ["text", "h1", "h2", "h3", "todo", "bullet", "number", "toggle", "quote", "callout", "code"].includes(b.type)) ? null : ib("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), (e, t) => S.convertBlocks?.(p, items, t)),
+    p.locked || !items.some((b) => ["text", "h1", "h2", "h3", "todo", "bullet", "number", "toggle", "quote", "callout", "code"].includes(b.type)) ? null : ib("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), (_e, t) => S.convertBlocks?.(p, items, t)),
     !editTree ? null : ib("corner", L("\u79FB\u52A8\u5230", "Move to"), () => S.moveBlocks?.(p, items)),
     !editTree ? null : ib("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => run(p, items, "duplicate")),
     ib("code", L("\u590D\u5236\u4E3A Markdown", "Copy as Markdown"), () => run(p, items, "copy")),
     p.locked ? null : [
-      !canEditStructure(p) && items.some(protectedBlock) ? null : ib("palette", L("\u989C\u8272", "Color"), (e, t) => {
+      !canEditStructure(p) && items.some(protectedBlock) ? null : ib("palette", L("\u989C\u8272", "Color"), (_e, t) => {
         const first2 = items[0], same = items.every((b) => b.color === first2.color && !!b.bg === !!first2.bg);
         const active2 = same ? { fg: first2.bg ? "" : first2.color || "", bg: first2.bg ? first2.color || "" : "" } : void 0;
         pop(
           t,
-          colorList((color, bg) => run(p, items, (b) => {
-            b.color = color;
-            b.bg = !!color && bg;
+          colorList((color2, bg) => run(p, items, (b) => {
+            b.color = color2;
+            b.bg = !!color2 && bg;
           }), active2),
           { width: 242, above: true, sheet: true, cls: "palette-pop" }
         );
@@ -439,12 +466,12 @@ function selectBlocks(p, first, last = first, ids = null) {
   announce();
 }
 function extend(p, b) {
-  const first = active() === p ? p.blocks.find((x) => x.id === current.start) : null;
+  const first = active() === p ? p.blocks.find((x) => x.id === current?.start) : null;
   selectBlocks(p, first || b, b);
 }
 function editSelection(e) {
   const p = active();
-  if (!p || isModal() || hasPop() || e.isComposing || e.defaultPrevented || e.target.closest?.(".bl-pane,.bl-inline-writer,input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
+  if (!p || isModal() || hasPop() || e.isComposing || e.defaultPrevented || isElement(e.target) && e.target.closest(".bl-pane,.bl-inline-writer,input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
   const items = selection(p);
   if (!items.length) return release();
   const key = e.key, mod = e.ctrlKey || e.metaKey;
@@ -456,7 +483,7 @@ function editSelection(e) {
   if (key === "Enter") {
     stop(e);
     release();
-    S.focusBlock(p, items[0]);
+    S.focusBlock?.(p, items[0]);
     return;
   }
   if (mod && key.toLowerCase() === "a") {
@@ -497,7 +524,7 @@ function editSelection(e) {
       return;
     }
     const visible = new Set(Array.from($$('[data-doc="' + p.id + '"] .block[data-bid]'), (el) => el.dataset.bid));
-    let idx = p.blocks.findIndex((b) => b.id === current.end);
+    let idx = p.blocks.findIndex((b) => b.id === current?.end);
     if (idx < 0) return release();
     do {
       idx += dir;
@@ -522,7 +549,7 @@ function canCutTree(p, tree) {
       return !!link && !attachmentURL(link) && (b.type === "file" || link.startsWith("https:"));
     }
     if (b.type === "bookmark") return !!safeURL(b.url);
-    if (b.type === "link") return canEditStructure(p) && Object.hasOwn(S.doc.pages, b.page);
+    if (b.type === "link") return canEditStructure(p) && typeof b.page === "string" && Object.hasOwn(S.doc?.pages ?? {}, b.page);
     return clipRichTypes.has(b.type) || ["table", "divider", "toc"].includes(b.type);
   });
 }
@@ -532,12 +559,13 @@ function setupSelection() {
   });
   Object.assign(S, { selectBlocks, releaseBlocks: release, extendBlocks: extend, blockSelection: snapshot });
   document.addEventListener("pointerdown", (e) => {
-    if (e.target.closest(".block-toolbar,#pop,#dialog,.bl-pane,.pick-layer,.bl-floating-ai,.bl-draft-stage")) return;
-    const el = e.target.closest(".block");
+    const target = isElement(e.target) ? e.target : null;
+    if (target?.closest(".block-toolbar,#pop,#dialog,.bl-pane,.pick-layer,.bl-floating-ai,.bl-draft-stage")) return;
+    const el = target?.closest(".block") || null;
     if (current && e.shiftKey && el && el.closest("[data-doc]")?.dataset.doc === current.page) {
       const p = active();
       stop(e);
-      extend(p, p.blocks.find((b) => b.id === el.dataset.bid));
+      if (p) extend(p, p.blocks.find((b) => b.id === el.dataset.bid));
       return;
     }
     if (current) release();
@@ -546,7 +574,7 @@ function setupSelection() {
   document.addEventListener("keydown", editSelection);
   for (const event of ["copy", "cut"]) document.addEventListener(event, (e) => {
     const p = active();
-    if (!p || isModal() || hasPop() || e.target.closest?.(".bl-pane,.bl-inline-writer,input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
+    if (!p || isModal() || hasPop() || isElement(e.target) && e.target.closest(".bl-pane,.bl-inline-writer,input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
     const items = selection(p);
     if (!items.length || !e.clipboardData) return;
     stop(e);
@@ -573,9 +601,11 @@ function blockHits(rows, x0, y0, x1, y1) {
 let cancelDrag;
 function beginMarquee(e) {
   if (!e.isPrimary || e.button !== 0 || e.pointerType === "touch" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || isModal() || hasPop() || S.drag) return;
-  const origin = e.target, doc = origin.closest("article[data-doc]"), scroller = doc?.closest(".scroller");
-  if (!doc || !scroller || origin.closest("input,textarea,select,button:not(.page-link),a,.block-handle,.simple-table,.database,.page-header,.page-title,.cover,.starter,.row-props,.media-tools,.media-handle,video,audio,iframe,.code-head,.bl-inline-writer,.block-comment,.toc,.resize")) return;
-  const p = S.doc?.pages[doc.dataset.doc];
+  const origin = isElement(e.target) ? e.target : null;
+  const doc = origin?.closest("article[data-doc]") || null, scroller = doc?.closest(".scroller") || null;
+  if (!origin || !doc || !scroller || origin.closest("input,textarea,select,button:not(.page-link),a,.block-handle,.simple-table,.database,.page-header,.page-title,.cover,.starter,.row-props,.media-tools,.media-handle,video,audio,iframe,.code-head,.bl-inline-writer,.block-comment,.toc,.resize")) return;
+  const docId = doc.dataset.doc;
+  const p = docId ? S.doc?.pages[docId] : void 0;
   if (!p || p.database) return;
   const first = origin.closest(".block[data-bid]"), body = doc.querySelector(".blocks");
   if (!body || !body.children.length) return;
@@ -586,19 +616,19 @@ function beginMarquee(e) {
   if (!first && y0 < body.getBoundingClientRect().top - 32) return;
   cancelDrag?.();
   const events = new AbortController(), signal = events.signal;
-  let x = x0, y = y0, selected = [], rows = [], band, raf = 0, started = false, last = 0, dirty = true;
+  let x = x0, y = y0, selected = [], rows = [], band = null, raf = 0, started = false, last = 0, dirty = true;
   const listen = (target, type, fn) => target.addEventListener(type, fn, { capture: true, signal });
   const localY = (sy) => sy - top + scroller.scrollTop;
   const anchor = y0 - top + base;
-  function collect() {
+  const collect = () => {
     const bodyRect = body.getBoundingClientRect();
     rows = $$(".block[data-bid]", body).flatMap((el) => {
-      const r = el.getBoundingClientRect();
-      if (!r.height || !r.width) return [];
+      const r = el.getBoundingClientRect(), id = el.dataset.bid;
+      if (!id || !r.height || !r.width) return [];
       const slot = el.closest(".column")?.getBoundingClientRect() || bodyRect;
       return [{
         el,
-        id: el.dataset.bid,
+        id,
         top: localY(r.top),
         bottom: localY(r.bottom),
         left: Math.min(r.left, slot.left),
@@ -606,9 +636,9 @@ function beginMarquee(e) {
       }];
     });
     dirty = false;
-  }
-  function paint() {
-    if (!doc.isConnected || S.doc.pages[p.id] !== p) return finish(false);
+  };
+  const paint = () => {
+    if (!doc.isConnected || S.doc?.pages[p.id] !== p) return finish(false);
     if (dirty) collect();
     const sy = clamp(y, top, viewport.bottom), sx = clamp(x, viewport.left, viewport.right);
     const hits = blockHits(rows, x0, anchor, sx, localY(sy));
@@ -617,14 +647,14 @@ function beginMarquee(e) {
     for (const r of hits) if (!a.has(r)) r.el.classList.add("block-picked");
     selected = hits;
     const originY = clamp(anchor + top - scroller.scrollTop, top, viewport.bottom);
-    Object.assign(band.style, {
+    if (band) Object.assign(band.style, {
       left: Math.min(x0, sx) + "px",
       top: Math.min(originY, sy) + "px",
       width: Math.max(2, Math.abs(sx - x0)) + "px",
       height: Math.max(2, Math.abs(sy - originY)) + "px"
     });
-  }
-  function frame(t) {
+  };
+  const frame = (t) => {
     raf = 0;
     if (signal.aborted || !started) return;
     const edge = 38;
@@ -634,11 +664,11 @@ function beginMarquee(e) {
     last = t;
     paint();
     if (speed && scroller.scrollTop !== old && !raf && !signal.aborted) raf = requestAnimationFrame(frame);
-  }
-  function refresh() {
+  };
+  const refresh = () => {
     if (started && !raf) raf = requestAnimationFrame(frame);
-  }
-  function move(ev) {
+  };
+  const move = (ev) => {
     if (ev.pointerId !== pointer) return;
     if (!(ev.buttons & 1)) return finish(false);
     x = ev.clientX;
@@ -647,13 +677,13 @@ function beginMarquee(e) {
       if (Math.hypot(x - x0, y - y0) < 5) return;
       if (fromText) {
         const at = document.elementFromPoint(x, y)?.closest(".block[data-bid]");
-        if (at === first || !at && y >= firstRect.top - 3 && y <= firstRect.bottom + 3) return;
+        if (at === first || !at && firstRect && y >= firstRect.top - 3 && y <= firstRect.bottom + 3) return;
       }
       if (!doc.isConnected || S.drag) return finish(false);
-      if (doc.contains(document.activeElement)) document.activeElement.blur();
+      if (isBlurrable(document.activeElement) && doc.contains(document.activeElement)) document.activeElement.blur();
       if (signal.aborted || !doc.isConnected || S.drag) return finish(false);
       getSelection()?.removeAllRanges();
-      $("#format").replaceChildren();
+      $("#format")?.replaceChildren();
       band = div("block-marquee");
       band.setAttribute("aria-hidden", "true");
       document.body.append(band);
@@ -666,8 +696,8 @@ function beginMarquee(e) {
     }
     if (ev.cancelable) ev.preventDefault();
     refresh();
-  }
-  function finish(apply) {
+  };
+  const finish = (apply) => {
     if (signal.aborted) return;
     events.abort();
     cancelDrag = null;
@@ -686,12 +716,13 @@ function beginMarquee(e) {
     };
     document.addEventListener("click", guard, { capture: true, once: true });
     setTimeout(() => document.removeEventListener("click", guard, true), 80);
-    if (!apply || !doc.isConnected || !selected.length || S.doc.pages[p.id] !== p) return;
+    if (!apply || !doc.isConnected || !selected.length || S.doc?.pages[p.id] !== p) return;
     const ids = selected.map((item) => item.id);
     const byId = new Map(p.blocks.map((item) => [item.id, item]));
-    const [a, b] = localY(y) < anchor ? [ids.at(-1), ids[0]] : [ids[0], ids.at(-1)];
-    selectBlocks(p, byId.get(a), byId.get(b), ids);
-  }
+    const firstId = ids[0], lastId = ids[ids.length - 1];
+    const [a, b] = localY(y) < anchor ? [lastId, firstId] : [firstId, lastId];
+    selectBlocks(p, a ? byId.get(a) : void 0, b ? byId.get(b) : void 0, ids);
+  };
   cancelDrag = () => finish(false);
   listen(document, "pointermove", move);
   listen(document, "pointerup", (ev) => {

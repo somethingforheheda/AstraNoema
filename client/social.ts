@@ -20,7 +20,8 @@ import {
   promptText,
   prettyTime,
 } from '../public/ui.js'
-import { send, type Page, type Block, type Data, type Person } from './net'
+import { send, type Page, type Block } from './net'
+import { discussionData, feedData, inboxRows, type Discussion, type DiscussionEntry } from './social-data'
 import {
   row,
   stack,
@@ -37,13 +38,23 @@ import {
   chooser,
   elText,
   clean,
+  watchSession,
   layout,
   hide,
 } from './widgets'
 import { paneLive } from './panels'
 import { share } from './members'
 import { cfg } from './ai-config'
-const notices: Data = {
+type Anchor = Partial<Pick<DiscussionEntry, 'bid' | 'quote' | 'offset' | 'resolved' | 'parent'>>
+type DiscussionAction =
+  | ['edit-comment', DiscussionEntry, {body: string}]
+  | ['delete-comment', DiscussionEntry]
+  | ['resolve', DiscussionEntry, {done: boolean}]
+  | ['reaction', DiscussionEntry, {emoji: string}]
+  | ['review', DiscussionEntry, {accept: boolean}]
+  | ['review', {id?: never}, {accept: boolean; ids: string[]}]
+
+const notices: Record<string, string> = {
   request: '申请访问',
   shared: '向你分享了页面',
   edited: '更新了页面',
@@ -58,7 +69,7 @@ const notices: Data = {
   assigned: '将记录分配给你',
 }
 export const counts = new Map<string, number>()
-export function updateCounts(p: Page, items: Data[]) {
+export function updateCounts(p: Page, items: readonly Anchor[]) {
   const byBlock = new Map<string, number>()
   for (const item of items) {
     if (item.bid && !item.resolved && !item.parent)
@@ -79,18 +90,20 @@ export function updateCounts(p: Page, items: Data[]) {
   }
   return byBlock
 }
-export type DiscussionRead = { page: string; access: number; read: Promise<Data> }
+export type DiscussionRead = { page: string; access: number; read: Promise<Discussion> }
 // Offsets refer to the last confirmed block. A prefix edit can leave the
 // same quote at the old offset, but belonging to another occurrence.
-const anchors = new WeakMap<Data, { index: number; html: string }>()
+const anchors = new WeakMap<Anchor, { index: number; html: string }>()
 export function readDiscussion(page: string): DiscussionRead {
-  const access = S.team.access
-  const read = send('discussion', { page }).then(data => {
+  const access = S.team.access, active = watchSession()
+  const read = send<unknown>('discussion', { page }).then(reply => {
+    if (!active() || access !== S.team.access) throw new DOMException('会话已切换', 'AbortError')
+    const data = discussionData(reply)
     const blocks: Block[] | undefined = S.base?.pages?.[page]?.blocks
-    if (blocks && access === S.team.access && data.items?.some((c: Data) => c.quote)) {
+    if (blocks && data.items.some(c => c.quote && c.bid)) {
       const indices = new Map(blocks.map((b, i) => [b.id, i]))
       for (const c of data.items) {
-        const index = c.quote ? indices.get(c.bid) : undefined
+        const index = c.quote && c.bid ? indices.get(c.bid) : undefined
         if (index !== undefined) anchors.set(c, { index, html: blocks[index].html })
       }
     }
@@ -119,10 +132,12 @@ export function syncDiscussionPane(pageId: string, batch?: DiscussionRead) {
 }
 async function refreshFeed() {
   if (!S.team.public) {
+    const active = watchSession()
     const request = ++feedRequest, access = S.team.access
-    const data = await send('feed')
+    const reply = await send<unknown>('feed')
     // A background tab can receive new permissions while its next feed read is deferred.
-    if (request !== feedRequest || S.team.ended || access !== S.team.access) return
+    if (request !== feedRequest || !active() || access !== S.team.access) return
+    const data = feedData(reply)
     S.team.info.inbox = data.inbox
     S.team.info.upcoming = data.upcoming
     S.team.refreshSidebar('upcoming')
@@ -142,7 +157,7 @@ export async function refresh(batch?: DiscussionRead) {
   }
 }
 export function unread() {
-  const count = S.team.info.inbox.filter((n: Data) => !n.seen && !n.archived).length
+  const count = S.team.info.inbox.filter(n => !n.seen && !n.archived).length
   return count > 0 ? String(count) : ''
 }
 export async function inbox() {
@@ -172,7 +187,7 @@ export async function inbox() {
   const list = stack()
   const busyInbox = new Set<string>()
   function draw() {
-    const rows = S.team.info.inbox.filter((n: Data) =>
+    const rows = inboxRows(S.team.info.inbox).filter(n =>
       filter.value === 'archived'
         ? n.archived
         : !n.archived &&
@@ -370,7 +385,7 @@ function blockNode(p: Page, id: string) {
     document.querySelector<HTMLElement>(expr)
   )
 }
-function quoteRange(block: Element, p: Page, thread: Data) {
+function quoteRange(block: Element, p: Page, thread: Anchor) {
   const { quote, offset } = thread
   if (!quote || offset === null) return
   const anchor = anchors.get(thread)
@@ -412,7 +427,7 @@ function quoteRange(block: Element, p: Page, thread: Data) {
   range.setEnd(last.node, end - last.pos)
   return range
 }
-export function paintQuotes(p: Page, items: Data[]) {
+export function paintQuotes(p: Page, items: readonly Anchor[]) {
   if (!('highlights' in CSS) || typeof Highlight === 'undefined') return
   CSS.highlights.get('bl-quote')?.forEach(range => {
     if (range.collapsed || !range.startContainer.isConnected || !range.endContainer.isConnected)
@@ -420,7 +435,7 @@ export function paintQuotes(p: Page, items: Data[]) {
   })
   const active = new Highlight()
   for (const thread of items) {
-    if (thread.resolved || !thread.quote || thread.parent) continue
+    if (thread.resolved || !thread.bid || !thread.quote || thread.parent) continue
     const block = blockNode(p, thread.bid)
     const range = block && quoteRange(block, p, thread)
     if (range) active.add(range)
@@ -428,7 +443,7 @@ export function paintQuotes(p: Page, items: Data[]) {
   if (active.size) CSS.highlights.set('bl-discussion', active)
   else CSS.highlights.delete('bl-discussion')
 }
-function jump(p: Page, thread: Data, notifyMissing = false) {
+function jump(p: Page, thread: Anchor, notifyMissing = false) {
   const { bid: id, quote } = thread
   if (!id) return
   const live = S.doc.pages[p.id] || p
@@ -466,6 +481,7 @@ export async function comments(
   suggest = false,
   offset?: number,
 ) {
+  const active = watchSession()
   const opening = ++navSeq,
     openAccess = S.team.access
   try {
@@ -474,11 +490,11 @@ export async function comments(
     fail(e)
     return
   }
-  if (opening !== navSeq || S.team.ended || openAccess !== S.team.access) return
+  if (opening !== navSeq || !active() || openAccess !== S.team.access) return
   const initial = p ? S.doc.pages[p.id] : undefined
   if (!initial || trashed(S.doc, initial) || !S.team.role(initial) || editing()?.id !== initial.id) return
   const id = initial.id
-  const livePage = () => S.doc.pages[id]
+  const livePage = () => active() ? S.doc.pages[id] : undefined
   const currentRole = () => {
     const cur = livePage()
     return cur && !trashed(S.doc, cur) ? S.team.role(cur) : 0
@@ -486,7 +502,7 @@ export async function comments(
   const view = layout('comments', '讨论')
   let parent = '',
     state = 'open',
-    data: Data = {},
+    data: Partial<Discussion> = {},
     drawnRole = currentRole(),
     posting = false
   const busy = new Set<string>()
@@ -522,7 +538,7 @@ export async function comments(
       posting = true
       message.disabled = true
       replacement.disabled = true
-      for (const ctrl of tools.querySelectorAll('button')) (ctrl as HTMLButtonElement).disabled = true
+      for (const ctrl of tools.querySelectorAll('button')) ctrl.disabled = true
       try {
         await send('comment', payload)
         parent = ''
@@ -538,7 +554,7 @@ export async function comments(
         posting = false
         message.disabled = false
         replacement.disabled = false
-        for (const ctrl of tools.querySelectorAll('button')) (ctrl as HTMLButtonElement).disabled = false
+        for (const ctrl of tools.querySelectorAll('button')) ctrl.disabled = false
       }
       if (!paneLive(view.pane)) return
       draft()
@@ -554,21 +570,26 @@ export async function comments(
       }
     }
     const mention = () => {
+      // The popover takes focus. Keep the original range, including text to
+      // its right, but never apply a stale pick to a new draft.
+      const before = message.value
+      const { selectionStart: start, selectionEnd: end } = message
+      const from = start === end && /[@＠]$/.test(before.slice(0, start)) ? start - 1 : start
       const pick = (name: string) => {
-        message.value = message.value.replace(/@$/, '') + '@' + name + ' '
+        if (!paneLive(view.pane) || message.value !== before || posting || currentRole() < 2) return
+        const suffix = /^\s/.test(before.slice(end)) ? '' : ' '
+        message.setRangeText('@' + name + suffix, from, end, 'end')
         message.focus()
       }
       const options = [
-        ...(data.people || []).map((u: Person) => item(avatar(u), u.name, () => pick(u.name))),
+        ...(data.people || []).map(u => item(avatar(u), u.name, () => pick(u.name))),
         ...cfg.agents
           .filter(
-            (a: Data) =>
-              a.owner &&
-              a.enabled &&
-              (a.trigger === 'mention' || a.events?.includes('mention')) &&
-              a.pages?.includes(id),
+            a => a.owner && 'enabled' in a && a.enabled && a.pages?.includes(id) &&
+              (('trigger' in a && a.trigger === 'mention') ||
+                ('events' in a && Array.isArray(a.events) && a.events.includes('mention'))),
           )
-          .map((a: Data) => item('bulb', a.name, () => pick(a.name), '运行代理')),
+          .map(a => item('bulb', a.name, () => pick(a.name), '运行代理')),
       ]
       pop(message, options.length ? options : sub('暂无其他协作者'), { above: true, width: 222 })
     }
@@ -599,27 +620,28 @@ export async function comments(
       )
     if (parent || b) tools.append(quiet('取消引用', reset))
     tools.append(grow(), post)
-    if (S.team.public || (parent && data.items?.some((c: Data) => c.id === parent && c.published)))
+    if (S.team.public || (parent && data.items?.some(c => c.id === parent && c.published)))
       view.bottom.append(sub('此讨论对持有当前公开链接的人可见。'))
     view.bottom.append(picked, replacement, message, tools)
   }
-  async function apply(actionName: string, c: Data, options: Data = {}) {
+  async function apply(...[actionName, c, options]: DiscussionAction) {
     const key = c.id || '__batch__'
     if (busy.has(key) || !paneLive(view.pane) || S.team.ended || currentRole() < 2) return
     busy.add(key)
     try {
       await send(actionName, { page: id, id: c.id, ...options })
+      if (!active()) return
       if (actionName === 'review') await S.team.refresh()
       if (paneLive(view.pane)) await draw()
     } finally {
       busy.delete(key)
     }
   }
-  function entry(c: Data) {
+  function entry(c: DiscussionEntry) {
     const p = livePage()
     const role = currentRole()
     const own = c.author === S.team.info.user.id
-    const actions: any[] = []
+    const actions: HTMLButtonElement[] = []
     if (own && role >= 2)
       actions.push(
         item('pen', '编辑评论', () =>
@@ -635,7 +657,7 @@ export async function comments(
     const container = div(
       'bl-entry' + (c.parent ? ' bl-reply' : ''),
       row(
-        avatar({ id: c.author, name: c.name, kind: '', portrait: c.portrait }),
+        avatar({ id: c.author, name: c.name, kind: '', portrait: c.portrait ?? undefined }),
         flex(h('strong', '', c.name), sub(prettyTime(c.created, true))),
         actions.length
           ? ib('more', '评论操作', (_: unknown, t: HTMLElement) => pop(t, actions, { width: 180 }))
@@ -681,7 +703,7 @@ export async function comments(
     }
     if (role >= 2) {
       const tools = row()
-      for (const [key, value] of Object.entries<any>(c.reactions || {}))
+      for (const [key, value] of Object.entries(c.reactions || {}))
         tools.append(reactionButton(key, () => apply('reaction', c, { emoji: key }), value.count, value.mine))
       tools.append(
         ib('smile', '回应', (_: unknown, t: HTMLElement) =>
@@ -700,7 +722,7 @@ export async function comments(
           ),
         ),
       )
-      const threadResolved = c.resolved || (c.parent && data.items?.some((x: Data) => x.id === c.parent && x.resolved))
+      const threadResolved = c.resolved || (c.parent && data.items?.some(x => x.id === c.parent && x.resolved))
       if (!threadResolved)
         tools.append(
           quiet('回复', () => {
@@ -727,8 +749,8 @@ export async function comments(
       if (paneLive(view.pane)) hide()
       return
     }
-    const items: Data[] = data.items || []
-    if (!posting && parent && !items.some((x: Data) => x.id === parent && !x.parent && !x.resolved)) {
+    const items: DiscussionEntry[] = data.items || []
+    if (!posting && parent && !items.some(x => x.id === parent && !x.parent && !x.resolved)) {
       parent = ''
       picked.textContent = ''
       draft()
@@ -772,11 +794,11 @@ export async function comments(
         ),
       )
     list.replaceChildren()
-    const current = items.filter((x: Data) => !x.parent && !x.resolved)
+    const current = items.filter(x => !x.parent && !x.resolved)
     batch.replaceChildren()
-    const pending = current.filter((x: Data) => x.proposal?.status === 'pending' && x.offset !== null)
+    const pending = current.filter(x => x.proposal?.status === 'pending' && x.offset !== null)
     if (!S.team.public && S.team.canEdit(p) && pending.length > 1 && state === 'open') {
-      const ids = pending.slice(0, 100).map((c: Data) => c.id)
+      const ids = pending.slice(0, 100).map(c => c.id)
       const decide = (accept: boolean) =>
         confirmAction(
           accept ? '接受这些建议？' : '拒绝这些建议？',
@@ -791,13 +813,13 @@ export async function comments(
       )
     }
     updateCounts(p, current)
-    const replies = new Map<string, Data[]>()
+    const replies = new Map<string, DiscussionEntry[]>()
     for (const item of items) {
       if (!item.parent) continue
       if (!replies.has(item.parent)) replies.set(item.parent, [])
       replies.get(item.parent)!.push(item)
     }
-    for (const c of items.filter((x: Data) => !x.parent && !!x.resolved === (state === 'done'))) {
+    for (const c of items.filter(x => !x.parent && !!x.resolved === (state === 'done'))) {
       list.append(entry(c))
       for (const reply of replies.get(c.id) || []) list.append(entry(reply))
     }
@@ -832,10 +854,10 @@ export async function comments(
     )
       return
     data = result
-    let pendingJump: Data | undefined
+    let pendingJump: DiscussionEntry | undefined
     if (focusId) {
-      const target = data.items.find((c: Data) => c.id === focusId)
-      const root = target?.parent ? data.items.find((item: Data) => item.id === target.parent) : target
+      const target = result.items.find(c => c.id === focusId)
+      const root = target?.parent ? result.items.find(item => item.id === target.parent) : target
       if (target?.resolved || root?.resolved) state = 'done'
       pendingJump = target?.quote ? target : root
     }

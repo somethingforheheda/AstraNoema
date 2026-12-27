@@ -1,10 +1,25 @@
+import type {NotebookDoc,Page} from './types.js'
 import {S,change,title} from './state.js'
 import {newPage,block,createDB,col,newView,row,setCell,dayKey,plusDays,trashed} from './model.js'
-import {div,span,h,btn,ib,icon,input,modal,modalHead,closeModal,toast,L,grow,pref} from './ui.js'
+import {div,span,h,btn,icon,input,modal,modalHead,closeModal,toast,L,grow,pref} from './ui.js'
 import {animateUI} from './motion.js'
 import {plain} from './rich.js'
 
-export const TEMPLATES=[
+interface PageTemplate {
+  id:string
+  category:string
+  categoryEn:string
+  icon:string
+  name:string
+  nameEn:string
+  desc:string
+  descEn:string
+  hasDb:boolean
+  preview:string[]
+  build(doc:NotebookDoc,page:Page,now?:Date):void
+}
+
+export const TEMPLATES:PageTemplate[]=[
   {
     id:'daily',
     category:'个人',
@@ -16,7 +31,7 @@ export const TEMPLATES=[
     descEn:'Focus, tasks and evening reflections in one clean daily sheet.',
     hasDb:false,
     preview:['💡 今日最重要的一件事（MIT）','☐ 完成核心任务 1 / 2 / 3','• 工作进展与灵感随记','• 今日收获与明日改进'],
-    build(doc,p,now=new Date()){
+    build(_doc,p,now=new Date()){
       p.title=p.title||dayKey(now)+' '+L('每日计划','Daily Plan')
       p.icon=p.icon||'📔'
       p.blocks=[
@@ -44,7 +59,7 @@ export const TEMPLATES=[
     descEn:'Structured agenda, decisions and owner-assigned action items.',
     hasDb:false,
     preview:['📋 时间 / 参会人 / 会议目标','• 议题清单与背景材料','> 关键共识与最终决策','☐ 行动项 · 负责人 · 截止时间'],
-    build(doc,p,now=new Date()){
+    build(_doc,p,now=new Date()){
       const today=dayKey(now)
       p.title=p.title||L('会议纪要','Meeting Notes')+' · '+today
       p.icon=p.icon||'📝'
@@ -163,7 +178,7 @@ export const TEMPLATES=[
     descEn:'Summarize wins, metrics, risks and next week\'s priorities.',
     hasDb:false,
     preview:['🏆 本周关键成果（附结果与数据）','🔄 进行中的重点工作','⚠️ 风险与需要协助的事项','☐ 下周 Top 3 目标'],
-    build(doc,p,now=new Date()){
+    build(_doc,p,now=new Date()){
       p.title=p.title||L('周报','Weekly Update')+' · '+dayKey(now)
       p.icon=p.icon||'📊'
       p.blocks=[
@@ -190,11 +205,11 @@ export const TEMPLATES=[
     descEn:'Capture metadata, quotes, distilled insights and practical takeaways.',
     hasDb:false,
     preview:['📊 作者 / 来源 / 评分简表','> 最打动人的一段原文摘录','• 核心观点与逻辑框架','☐ 读完后的实践行动'],
-    build(doc,p,now=new Date()){
+    build(_doc,p,now=new Date()){
       p.title=p.title||L('深度阅读笔记','Reading Notes')
       p.icon=p.icon||'📖'
       p.blocks=[
-        block('table','',{header:true,cells:[[L('书名 / 文章','Title'),L('作者 / 来源','Author / Source'),L('阅读日期','Date')],[L('填写名称','Enter title'),L('填写作者','Enter author'),dayKey(now)]]}),
+        block('table','',{header:true,widths:[230,230,230],cells:[[L('书名 / 文章','Title'),L('作者 / 来源','Author / Source'),L('阅读日期','Date')],[L('填写名称','Enter title'),L('填写作者','Enter author'),dayKey(now)]]}),
         block('h2',L('核心金句','Key Quote')),
         block('quote',L('摘录最启发你的一句话或核心论点。','Capture the most resonant quote or thesis.')),
         block('h2',L('结构化摘要','Structured Summary')),
@@ -255,10 +270,10 @@ export const TEMPLATES=[
   },
 ]
 
-export function applyTemplate(doc,targetPage,tplId){
+export function applyTemplate(doc:NotebookDoc,targetPage:Page|null,tplId:string):Page{
   const tpl=TEMPLATES.find(t=>t.id===tplId)||TEMPLATES[0]
   const now=new Date()
-  const page=targetPage||newPage('',null,{created:now.getTime()})
+  const page:Page=targetPage||newPage('',null,{created:now.getTime()})
   if(!targetPage){
     if(pref.defaultFull)page.full=true
     if(pref.defaultSmall)page.small=true
@@ -269,7 +284,7 @@ export function applyTemplate(doc,targetPage,tplId){
   return page
 }
 
-export function templateGallery(targetPage: any = null){
+export function templateGallery(targetPage:Page|null=null){
   const categories=['全部',...new Set(TEMPLATES.map(t=>t.category))]
   const catEn: Record<string, string> = Object.fromEntries(TEMPLATES.map(t=>[t.category,t.categoryEn]))
   const {team,store,doc}=S,actor=team?.info.user.id,workspace=team?.info.workspace?.id
@@ -280,7 +295,7 @@ export function templateGallery(targetPage: any = null){
   const canCreateNew=()=>current()&&(!team||!!team.info.canCreate)
   // The starter is only offered on blank pages. A sync can replace the
   // original page, or populate it, while the gallery is open.
-  const canEditTarget=(page:any)=>current()&&page&&(S.peekId||S.pageId)===targetId&&
+  const canEditTarget=(page:Page|null|undefined)=>current()&&page&&(S.peekId||S.pageId)===targetId&&
     !trashed(S.doc,page)&&!page.locked&&!page.database&&!page.db&&(!team||team.canEdit(page))&&
     page.blocks.length===1&&page.blocks[0].type==='text'&&!plain(page.blocks[0].html)
   let activeCat='全部'
@@ -290,12 +305,13 @@ export function templateGallery(targetPage: any = null){
   const catBar=div('tpl-cats')
   const listEl=div('tpl-list')
   const previewEl=div('tpl-preview')
-  const searchBox=input('',L('搜索模板…','Search templates…'),v=>{queryTerm=v.trim().toLowerCase();draw()})
+  const searchBox=input('',L('搜索模板…','Search templates…'),(v:string)=>{queryTerm=v.trim().toLowerCase();draw()})
 
   function useTemplate(inPlace: boolean){
     const tpl=TEMPLATES.find(t=>t.id===activeId)
     if(!tpl||!dialog.closest('#dialog')||dialog.closest('[inert],.leaving'))return
-    if(!current())return toast(L('工作区或权限已变化，请重新打开模板中心','Workspace or access changed. Reopen Templates.'))
+    const liveDoc=S.doc
+    if(!liveDoc||!current())return toast(L('工作区或权限已变化，请重新打开模板中心','Workspace or access changed. Reopen Templates.'))
     if(inPlace&&targetId){
       const live=liveTarget()
       if(!live||trashed(S.doc,live)){closeModal();toast(L('目标页面已移除，请重新打开','Target page is no longer available'));return}
@@ -303,16 +319,16 @@ export function templateGallery(targetPage: any = null){
       closeModal()
       let applied=false
       change(L('应用模板 · ','Apply template · ')+L(tpl.name,tpl.nameEn),()=>{
-        applyTemplate(S.doc,live,tpl.id)
+        applyTemplate(liveDoc,live,tpl.id)
         applied=true
       },true,live)
       if(applied)toast(L('已应用模板「'+tpl.name+'」','Applied template "'+tpl.nameEn+'"'))
     }else{
       if(!canCreateNew()){toast(L('当前账号无新建页面的权限','No permission to create new pages'));return}
       closeModal()
-      let created
+      let created:Page|undefined
       change(L('从模板新建 · ','New from template · ')+L(tpl.name,tpl.nameEn),()=>{
-        created=applyTemplate(S.doc,null,tpl.id)
+        if(S.doc)created=applyTemplate(S.doc,null,tpl.id)
       },false,null)
       if(created){
         S.navigate(created)
@@ -321,13 +337,13 @@ export function templateGallery(targetPage: any = null){
     }
   }
 
-  function drawPreview(tpl){
+  function drawPreview(tpl:PageTemplate|null){
     if(!tpl){
       previewEl.replaceChildren(div('empty-state',icon('book',32),L('请选择一个模板查看预览','Select a template to preview')))
       return
     }
     const items=tpl.preview.map(line=>div('tpl-preview-line',line))
-    const actions: any[]=[]
+    const actions:HTMLButtonElement[]=[]
     const allowCreate=canCreateNew()
     if(targetId){
       const live=liveTarget()

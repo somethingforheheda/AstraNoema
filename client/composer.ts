@@ -2,12 +2,12 @@ import { S, title } from '../public/state.js'
 import { h, div, span, icon, pop, dismiss, stop, toast, pref } from '../public/ui.js'
 import { ancestors, pages } from '../public/model.js'
 import { availableSource } from './ai-sources'
-import type { Data } from './net'
+import type { Page } from './net'
 import { sub } from './widgets'
 
 type Ref = { id: string; name: string }
 type Parts = (string | Ref)[]
-type PromptField = HTMLDivElement & {
+export type PromptField = HTMLDivElement & {
   value: string
   disabled: boolean
   snapshot: () => Parts
@@ -27,16 +27,16 @@ export function pageQuery(text: string) {
   return match ? { length: match[1].length, term: match[2].trim().toLocaleLowerCase() } : null
 }
 
-function pageTrail(p: Data) {
+function pageTrail(p: Page) {
   const chain = ancestors(S.doc, p.id).slice(0, -1).map(title)
-  const dbName = p.db ? S.doc.dbs?.[p.db]?.title : ''
-  if (dbName && chain.at(-1) !== dbName) chain.push(dbName)
+  const dbName = typeof p.db === 'string' ? S.doc.dbs[p.db]?.title : ''
+  if (typeof dbName === 'string' && dbName && chain.at(-1) !== dbName) chain.push(dbName)
   return chain.join(' / ')
 }
 
 // Resolve even identical sibling paths without consulting blocked pages.
 // The mention picker only computes paths for its visible results.
-export function sourceHints(items: Data[], showPath = false) {
+export function sourceHints(items: readonly Page[], showPath = false) {
   const counts = new Map<string, number>()
   const first = new Map<string, string>()
   const hints = new Map<string, string>()
@@ -59,8 +59,8 @@ export function sourceHints(items: Data[], showPath = false) {
 export function promptField(
   value: string,
   placeholder: string,
-  visit: (p: Data) => void,
-  allow: (p: Data) => boolean = availableSource,
+  visit: (p: Page) => void,
+  allow: (p: Page) => boolean = availableSource,
 ) {
   const field = h('div', {
     class: 'input bl-area bl-prompt',
@@ -111,19 +111,31 @@ export function promptField(
   }
   function syncToken(node: HTMLElement, ref: Ref) {
     const p = S.doc?.pages?.[ref.id]
-    if (!p || !allow(p)) return ref
+    if (!p || !allow(p)) {
+      // A revoked mention remains a token so a send cannot silently omit it.
+      // Remove its old title and ancestry from the rendered control.
+      if (!node.hasAttribute('aria-disabled')) {
+        node.setAttribute('aria-disabled', 'true')
+        node.setAttribute('aria-label', '此引用已不可用')
+        node.dataset.tip = '此引用已不可用'
+        const label = node.querySelector('.bl-ref-name')
+        if (label) label.textContent = '来源已失效'
+      }
+      return
+    }
+    const wasDisabled = node.hasAttribute('aria-disabled')
+    if (wasDisabled) node.removeAttribute('aria-disabled')
     const name = title(p)
     const trail = pageTrail(p)
     const aria = '打开引用 · ' + (trail ? name + ' · ' + trail : name)
     const tip = '在左侧打开「' + (trail ? trail + ' / ' + name : name) + '」'
-    if (ref.name !== name) {
+    if (wasDisabled || ref.name !== name) {
       ref.name = name
       const label = node.querySelector('.bl-ref-name')
       if (label) label.textContent = name
     }
     if (node.getAttribute('aria-label') !== aria) node.setAttribute('aria-label', aria)
     if (node.dataset.tip !== tip) node.dataset.tip = tip
-    return ref
   }
   function syncRefs() {
     for (const node of field.querySelectorAll<HTMLElement>('.bl-page-ref')) {
@@ -150,6 +162,7 @@ export function promptField(
       span('bl-ref-name', ref.name),
     )
     tokens.set(node, ref)
+    if (!allowed) syncToken(node, ref)
     const open = () => {
       const p = S.doc.pages[ref.id]
       if (!p || !allow(p)) return toast('此引用已不可用')
@@ -182,7 +195,7 @@ export function promptField(
       const ref = tokens.get(node)
       if (ref) {
         if (node instanceof HTMLElement) syncToken(node, ref)
-        out.push(ref)
+        out.push({ ...ref })
         return
       }
       if (node.nodeType === Node.TEXT_NODE) {
@@ -212,7 +225,7 @@ export function promptField(
   function restore(parts: Parts) {
     close()
     field.replaceChildren(
-      ...parts.filter(Boolean).map((v) => (typeof v === 'string' ? document.createTextNode(v) : token(v))),
+      ...parts.filter(Boolean).map((v) => (typeof v === 'string' ? document.createTextNode(v) : token({ ...v }))),
     )
     syncPlaceholder()
   }
@@ -245,7 +258,7 @@ export function promptField(
     at(node, text.length)
     changed()
   }
-  function choose(range: Range, p: Data) {
+  function choose(range: Range, p: Page) {
     if (field.disabled || !field.isConnected || !field.contains(range.commonAncestorContainer)) return close()
     if (!allow(p)) {
       close()
@@ -288,7 +301,7 @@ export function promptField(
     const range = sel.getRangeAt(0).cloneRange()
     range.setStart(first, sel.anchorOffset - query.length)
     const recent = new Map<string, number>((pref.recent || []).map((id: string, i: number) => [id, i]))
-    const ranked = (pages(S.doc) as Data[])
+    const ranked = pages(S.doc)
       .filter((p) => allow(p))
       .map((p) => ({
         p,
@@ -318,7 +331,7 @@ export function promptField(
           'aria-label': label,
           'aria-selected': 'false',
         },
-        p.icon ? span('bl-ref-icon', p.icon) : icon('page', 17),
+        typeof p.icon === 'string' && p.icon ? span('bl-ref-icon', p.icon) : icon('page', 17),
         span('truncate', name),
         hint ? span('meta truncate', hint) : null,
       )

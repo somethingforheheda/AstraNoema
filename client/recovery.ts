@@ -1,6 +1,7 @@
 // Local, unacknowledged operations never participate in warm sync. Restore is
 // explicit, optimistic and uses the same server permission checks as editing.
 import type { Data, Notebook, State, Version } from './net'
+import { isRecord } from './values.ts'
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
 const kinds = ['pages', 'dbs'] as const
@@ -45,9 +46,14 @@ export function planDraft(
   let conflict = edit.needsReview === true
   const delta: Data = {}
   for (const k of kinds) {
-    for (const [id, value] of Object.entries(edit.delta[k] ?? {}) as [string, Data | null][]) {
+    const batch = edit.delta[k]
+    if (batch === undefined) continue
+    if (!isRecord(batch)) return reject
+    const updates: Record<string, object | null> = {}
+    for (const [id, value] of Object.entries<unknown>(batch)) {
       if (!/^[\w-]{1,120}$/.test(id) || ['constructor', '__proto__', 'prototype'].includes(id)
-          || (value && value.id !== id)) return reject
+          || (value !== null && (typeof value !== 'object' || Array.isArray(value) ||
+            !('id' in value) || value.id !== id))) return reject
       const previous = edit.versions[k]?.[id]
       if (!Number.isSafeInteger(previous) || previous < 0) return reject
       const current = doc[k][id]
@@ -60,8 +66,9 @@ export function planDraft(
           (current.locked || info.roles[id] < (current.db || info.records[id] ? 3 : 4))) conflict = true
       if (k === 'dbs' && current && (info.dbRoles[id] < 4 || info.schemaLocked[id])) conflict = true
       if (edit.ai && info.aiBlocked[id]) return reject
-      ;(delta[k] ??= {})[id] = value
+      updates[id] = value
     }
+    if (Object.keys(updates).length) delta[k] = updates
   }
   for (const k of meta) {
     if (!Object.hasOwn(edit.delta, k)) continue

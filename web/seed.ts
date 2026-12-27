@@ -1,13 +1,14 @@
+import type {NotebookDoc,Page} from './types.js'
 import {workspace,newPage,block,col,createDB,newView,row,plusDays} from './model.js'
 
-export function exampleWorkspace(){
-  const doc=workspace()
-  function page(title,icon,parent,fields={}){
+export function exampleWorkspace():NotebookDoc{
+  const doc:NotebookDoc=workspace()
+  function page(title:string,icon:string,parent:Page|null,fields:Partial<Page>={}):Page{
     const p=newPage(title,parent?.id??null,{icon,...fields})
     doc.pages[p.id]=p
     return p
   }
-  function child(p){return block('page','',{page:p.id})}
+  function child(p:Page){return block('page','',{page:p.id})}
   const hub=page('个人工作台','🧭',null,{id:'desk'})
   const library=page('收藏的文章与资料','📚',hub,{id:'library'})
   const projects=page('项目与任务','🗂️',hub,{id:'tasks',full:true})
@@ -19,7 +20,7 @@ export function exampleWorkspace(){
   const journal=page('读书笔记','📒',null,{id:'journal'})
   doc.home=library.id
   doc.favorites=[hub.id,projects.id]
-  const tags=(str)=>str.split('|').map(pair=>{const [name,color]=pair.split(':');return {name,color}})
+  const tags=(str:string)=>str.split('|').map(pair=>{const [name,color]=pair.split(':');return {name,color}})
   const cols=[
     col('title','收藏内容',280),
     col('select','主题',125,{id:'topic',options:tags('产品设计:green|内容创作:orange|开发技术:blue|知识管理:pink|摄影:purple|工作方法:brown')}),

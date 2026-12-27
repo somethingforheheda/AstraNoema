@@ -1,5 +1,5 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
+import {S, hasPageAccess, viewOwner, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {recentTracker, moveRecent} from './recents.js'
 import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText} from './model.js'
@@ -7,19 +7,28 @@ import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, i
 import {plain} from './rich.js'
 import {setupSideMotion, slideSidebar, pulse, flashCopied, positions, reorder, motionPreference, reveal, animateUI} from './motion.js'
 const small = () => matchMedia("(max-width:760px)").matches;
-const recent = () => pref.recent.map((id) => S.doc.pages[id]).filter((p) => p && !p.template && !trashed(S.doc, p));
+function recent() {
+  const doc = S.doc;
+  if (!doc) return [];
+  const ids = pref.recent;
+  return ids.map((id) => doc.pages[id]).filter((p) => p && !p.template && !trashed(doc, p));
+}
 const recordVisit = recentTracker(
   pref,
-  (id) => S.pageId === id && !trashed(S.doc, page()) && !page().template,
+  (id) => {
+    const cur = page();
+    return S.pageId === id && !!cur && !trashed(S.doc, cur) && !cur.template;
+  },
   (id, delayed) => {
     preferences();
     if (delayed) moveRecent($("#sidebar .recent-pages"), id);
   }
 );
-const fav = (p) => S.doc.favorites.includes(p?.id);
+const fav = (p) => S.doc?.favorites.includes(p.id);
 function favorite(p) {
   const adding = !fav(p);
   change(title(p), () => {
+    if (!S.doc) return;
     if (!adding) S.doc.favorites = S.doc.favorites.filter((x) => x !== p.id);
     else S.doc.favorites.push(p.id);
   }, "nav", null);
@@ -33,9 +42,10 @@ function favorite(p) {
   }
 }
 function newNote(parent = null, database = false, kind = "", initialTitle = "") {
-  if (S.team && !S.team.canNew(parent)) return;
+  if (!S.doc || S.team && !S.team.canNew(parent)) return;
   const p = newPage(initialTitle, parent?.id || null);
   change(L("\u65B0\u5EFA\u9875\u9762", "New page"), () => {
+    if (!S.doc) return;
     S.doc.pages[p.id] = p;
     if (parent) {
       parent.blocks.push(block("page", "", { page: p.id }));
@@ -65,11 +75,13 @@ function newNote(parent = null, database = false, kind = "", initialTitle = "") 
   if (S.doc.pages[p.id] === p) S.navigate(p, { focus: true });
 }
 function protectTables(host, table = null) {
+  const doc = S.doc;
+  if (!doc || !host && !table) return true;
   const ids = /* @__PURE__ */ new Set();
-  const kept = referencedTables(S.doc, host, table, ids);
+  const kept = referencedTables(doc, host, table, ids);
   if (!kept.length) return false;
   const names = kept.map((d) => d.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database")).join("\u3001");
-  const links = [...ids].map((id) => S.doc.pages[id]).filter((p) => !trashed(S.doc, p) && !p.template);
+  const links = [...ids].map((id) => doc.pages[id]).filter((p) => !trashed(doc, p) && !p.template);
   const caption = L("\u6570\u636E\u5E93\u4ECD\u88AB\u5F15\u7528", "Database still in use");
   modal([
     modalHead(caption),
@@ -78,8 +90,8 @@ function protectTables(host, table = null) {
       note(L("\u300C" + names + "\u300D\u4ECD\u5728\u4F7F\u7528\u3002\u8BF7\u5148\u79FB\u9664\u5173\u8054\u89C6\u56FE\u3001\u94FE\u63A5\u6216\u6536\u85CF\uFF0C\u518D\u5220\u9664\u3002", names + " is still in use. Remove any linked views, links or favorites first.")),
       links.map((p) => item("page", title(p), () => {
         closeModal();
-        const target = S.doc.pages[p.id];
-        if (!trashed(S.doc, target)) S.navigate(target);
+        const target = S.doc?.pages[p.id];
+        if (target && !trashed(S.doc, target)) S.navigate(target);
       }))
     )),
     div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"))
@@ -87,37 +99,44 @@ function protectTables(host, table = null) {
   return true;
 }
 function canTrashPage(p) {
-  return !!p && !p.locked && (canManagePage(p) || !S.team.public && (p.db || S.team.info.records?.[p.id]) && S.team.canEdit(p));
+  return !!p && !p.locked && (canManagePage(p) || !!S.team && !S.team.public && (p.db || S.team.info.records?.[p.id]) && S.team.canEdit(p));
 }
 function trash(p) {
-  if (!canTrashPage(p) || S.doc.pages[p.id] !== p || protectTables(p)) return;
-  const parent = S.doc.pages[p.parent];
+  if (!canTrashPage(p) || S.doc?.pages[p.id] !== p || protectTables(p)) return;
+  const parent = p.parent ? S.doc.pages[p.parent] : void 0;
+  const canRestore = canManagePage(p);
   change(L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => {
-    trashPage(S.doc, p);
+    if (S.doc) trashPage(S.doc, p);
   }, false, p);
-  if (S.peekId && trashed(S.doc, S.doc.pages[S.peekId])) S.peekId = null;
+  if (S.doc?.pages[p.id] !== p || !p.trash) return;
+  if (S.peekId && trashed(S.doc, S.doc.pages[S.peekId])) setPeek(null);
   if (trashed(S.doc, page())) S.navigate(!trashed(S.doc, parent) ? parent : pages(S.doc, false)[0], { replace: true });
   else S.render();
-  toast(L("\u5DF2\u79FB\u5230\u56DE\u6536\u7AD9", "Moved to trash"), L("\u64A4\u9500", "Undo"), () => undo());
+  const message = L("\u5DF2\u79FB\u5230\u56DE\u6536\u7AD9", "Moved to trash");
+  if (canRestore) toast(message, L("\u64A4\u9500", "Undo"), () => undo());
+  else toast(message);
 }
 function duplicate(p) {
+  if (!S.doc) return;
   const rawParent = p.parent && !p.db ? S.doc.pages[p.parent] : null;
   const canPlaceInParent = !!rawParent && !rawParent.locked && !rawParent.database && (!S.team || S.team.canEdit(rawParent));
   const targetParent = canPlaceInParent ? rawParent : null;
   if (S.team && !S.team.canNew(targetParent)) return;
   let copy;
   change(L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => {
-    copy = copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false, ...targetParent ? {} : { parent: null } });
+    if (!S.doc) return;
+    const next = copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false, ...targetParent ? {} : { parent: null } });
+    copy = next;
     if (targetParent) {
       const blocks = targetParent.blocks;
       const idx = blocks.findIndex((b) => b.page === p.id);
-      blocks.splice(idx < 0 ? blocks.length : idx + 1, 0, block("page", "", { page: copy.id }));
+      blocks.splice(idx < 0 ? blocks.length : idx + 1, 0, block("page", "", { page: next.id }));
     }
   }, false, null);
   if (copy) S.navigate(copy);
 }
 function movablePage(p) {
-  if (!p || p.db || p.trash || p.locked || S.doc.pages[p.id] !== p) return false;
+  if (!p || p.db || p.trash || p.locked || S.doc?.pages[p.id] !== p) return false;
   const old = p.parent ? S.doc.pages[p.parent] : null;
   return !old?.locked && (!S.team || !S.team.public && S.team.canEdit(p) && (!old || S.team.canEdit(old)));
 }
@@ -129,14 +148,14 @@ function canPlacePage(p, dest) {
   if (!movablePage(p)) return false;
   if (S.team && (p.parent || null) !== (dest?.id || null) && S.team.role(p) < 5) return false;
   if (!dest) return !S.team || S.team.info.canCreate;
-  return dest === S.doc.pages[dest.id] && !dest.locked && !dest.database && !trashed(S.doc, dest) && (!S.team || S.team.canEdit(dest)) && !ancestors(S.doc, dest.id).some((a) => a.id === p.id);
+  return dest === S.doc?.pages[dest.id] && !dest.locked && !dest.database && !trashed(S.doc, dest) && (!S.team || S.team.canEdit(dest)) && !ancestors(S.doc, dest.id).some((a) => a.id === p.id);
 }
 function chooseParent(p) {
   if (!movablePage(p)) return;
-  S.pickPage(L("\u79FB\u52A8\u5230", "Move to"), (dest) => {
+  S.pickPage?.(L("\u79FB\u52A8\u5230", "Move to"), (dest) => {
     if (!canPlacePage(p, dest)) return;
     change(L("\u79FB\u52A8\u9875\u9762", "Move page"), () => {
-      movePage(S.doc, p, dest?.id || null);
+      if (S.doc) movePage(S.doc, p, dest?.id || null);
     }, true, p);
   }, (dest) => canPlacePage(p, dest), !S.team || S.team.info.canCreate);
 }
@@ -144,30 +163,30 @@ function rename(p, anchor) {
   const original = p.title || "", name = L("\u91CD\u547D\u540D", "Rename");
   function save(v) {
     if (v.trim() === original) return;
-    const current = S.doc.pages[p.id];
+    const current = S.doc?.pages[p.id];
     if (!current || trashed(S.doc, current) || current.locked || S.team && !S.team.canEdit(current)) return;
     if ((current.title || "") !== original) return toast(L("\u6807\u9898\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u547D\u540D", "Title changed. Rename again."));
     change(title(current), () => {
       current.title = v.trim();
-      const db = current.database && !S.team?.public && S.doc.dbs[current.blocks[0]?.db];
+      const id = current.blocks[0]?.db, db = current.database && !S.team?.public && id && S.doc?.dbs[id];
       if (db) db.title = current.title;
     }, true, current);
   }
   if (!anchor) return promptText(name, original, save);
-  const field2 = input(original, name, null, { autocomplete: "off", onkeydown: (e) => {
+  const field = input(original, name, null, { autocomplete: "off", onkeydown: (e) => {
     if (e.key === "Enter") {
       stop(e);
       dismiss("save");
     }
   } });
-  pop(anchor, [pageIcon(p, 18), field2, ib("check", L("\u5B8C\u6210", "Done"), () => dismiss("save"))], {
+  pop(anchor, [pageIcon(p, 18), field, ib("check", L("\u5B8C\u6210", "Done"), () => dismiss("save"))], {
     cls: "side-rename",
     width: 320,
-    focus: field2,
+    focus: field,
     select: true,
     arrows: false,
     close: (reason) => {
-      if (reason === "save" || reason === "outside") save(field2.value);
+      if (reason === "save" || reason === "outside") save(field.value);
     }
   });
 }
@@ -212,7 +231,11 @@ function pageMenu(p, target, short = false) {
   fontRow.dataset.search = L("\u5B57\u4F53", "Font");
   const locked = !!p.locked;
   const actions = (nodes) => nodes.flat(Infinity).filter((n) => n instanceof HTMLElement && !n.matches(".line"));
-  const renameItems = locked ? [] : [item("pen", L("\u91CD\u547D\u540D", "Rename"), () => rename(p, short ? target.closest?.(".side-page") || target.target?.closest?.(".side-page") || r : null)), item("smile", L("\u66F4\u6362\u56FE\u6807", "Change icon"), () => S.emoji(p, r))];
+  const rowAnchor = () => {
+    const opener = target instanceof MouseEvent ? target.target : target;
+    return opener instanceof Element ? opener.closest(".side-page") || r : r;
+  };
+  const renameItems = locked ? [] : [item("pen", L("\u91CD\u547D\u540D", "Rename"), () => rename(p, short ? rowAnchor() : null)), item("smile", L("\u66F4\u6362\u56FE\u6807", "Change icon"), () => S.emoji(p, r))];
   const appearance = actions([!short && !p.database && !locked ? [
     fontRow,
     toggle(L("\u5C0F\u53F7\u6587\u672C", "Small text"), p.small, (v) => change(title(p), () => p.small = v, true, p), "paragraph"),
@@ -222,20 +245,20 @@ function pageMenu(p, target, short = false) {
   const collaboration = actions([S.team?.pageItems(p, true)]);
   const common = actions([
     item("link", L("\u590D\u5236\u94FE\u63A5", "Copy link"), () => copyText(pageURL(p)), "\u2318 \u21E7 L"),
-    !short ? item("code", L("\u590D\u5236\u9875\u9762\u5185\u5BB9", "Copy page content"), () => S.copyMarkdown(p), "Markdown") : null,
+    !short ? item("code", L("\u590D\u5236\u9875\u9762\u5185\u5BB9", "Copy page content"), () => S.copyMarkdown?.(p), "Markdown") : null,
     short ? renameItems : null,
     item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => duplicate(p)),
     movablePage(p) && (!S.team || S.team.role(p) >= 5) ? item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => chooseParent(p)) : null,
     canManagePage(p) ? item("history", L("\u7248\u672C\u5386\u53F2", "Version history"), () => {
-      if (S.doc.pages[p.id] === p && canManagePage(p)) return S.team ? S.team.history(p) : pageHistory(p);
+      if (S.doc?.pages[p.id] === p && canManagePage(p)) return S.team ? S.team.history(p) : pageHistory(p);
     }) : null
   ]);
   const management = actions([
-    !short ? item("upload", L("\u5BFC\u5165", "Import"), () => S.importFiles(p)) : null,
+    !short ? item("upload", L("\u5BFC\u5165", "Import"), () => S.importFiles?.(p)) : null,
     item("download", L("\u5BFC\u51FA\u9875\u9762", "Export page"), () => S.export(p)),
     canManagePage(p) ? toggle(L("\u9501\u5B9A\u9875\u9762", "Lock page"), locked, (v) => {
       dismiss();
-      if (S.doc.pages[p.id] === p && canManagePage(p)) change(title(p), () => p.locked = v, true, p);
+      if (S.doc?.pages[p.id] === p && canManagePage(p)) change(title(p), () => p.locked = v, true, p);
     }, "lock") : null,
     canTrashPage(p) ? item("trash", L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => trash(p), null, "danger") : null
   ]);
@@ -243,9 +266,11 @@ function pageMenu(p, target, short = false) {
   const other = actions([
     !short ? item("monitor", L("\u6253\u5370\u6216\u53E6\u5B58\u4E3A PDF", "Print or save as PDF"), () => window.print()) : null,
     item("star", fav(p) ? L("\u53D6\u6D88\u6536\u85CF", "Remove from favorites") : L("\u6DFB\u52A0\u5230\u6536\u85CF", "Add to favorites"), () => favorite(p)),
-    !p.db && S.doc.home !== p.id ? item("home", L("\u8BBE\u4E3A\u4E3B\u9875", "Set as home"), () => change(title(p), () => S.doc.home = p.id, "nav", null)) : null,
-    !short && S.store.private ? item("id", L("\u590D\u5236\u9875\u9762 ID", "Copy page ID"), () => copyText(p.id)) : null,
-    !short && matchMedia("(max-width:680px)").matches ? S.mobilePageActions(p, r) : null,
+    !p.db && S.doc?.home !== p.id ? item("home", L("\u8BBE\u4E3A\u4E3B\u9875", "Set as home"), () => change(title(p), () => {
+      if (S.doc) S.doc.home = p.id;
+    }, "nav", null)) : null,
+    !short && S.store?.private ? item("id", L("\u590D\u5236\u9875\u9762 ID", "Copy page ID"), () => copyText(p.id)) : null,
+    !short && matchMedia("(max-width:680px)").matches ? S.mobilePageActions?.(p, r) : null,
     !short ? [item("undo", L("\u64A4\u9500", "Undo"), () => undo(false), "\u2318 Z", allowUndo(false) && canUndo() ? "" : "unavailable"), item("redo", L("\u91CD\u505A", "Redo"), () => undo(true), "\u2318 \u21E7 Z", allowUndo(true) && canRedo() ? "" : "unavailable")] : null
   ]);
   const body = div("page-menu-actions");
@@ -278,7 +303,7 @@ function pageMenu(p, target, short = false) {
         submenu("more", L("\u66F4\u591A", "More"), () => veryCompact ? [collaboration.length ? [collaboration, line()] : null, management, line(), other] : other)
       );
     }
-    menu?.reposition();
+    menu?.reposition?.();
   }
   draw();
   menu = pop(
@@ -302,6 +327,7 @@ async function signOut() {
 }
 function workspaceMenu(target) {
   if (S.team && !S.team.public && S.team.workspaceMenu) return S.team.workspaceMenu(target);
+  if (!S.store || !S.doc) return;
   const r = pos(target);
   pop(r, [
     S.team?.accountItems(),
@@ -317,7 +343,9 @@ function workspaceMenu(target) {
     ),
     S.store.config.authenticated ? item("lock", L("\u9000\u51FA\u767B\u5F55", "Sign out"), signOut) : null,
     S.team && !S.team.admin ? null : item("pen", L("\u5DE5\u4F5C\u533A\u540D\u79F0", "Workspace name"), () => promptText(L("\u5DE5\u4F5C\u533A\u540D\u79F0", "Workspace name"), workspaceName(S.doc), (v) => {
-      if (v.trim()) change(v, () => S.doc.name = v.trim(), "nav", null);
+      if (v.trim()) change(v, () => {
+        if (S.doc) S.doc.name = v.trim();
+      }, "nav", null);
     })),
     line(),
     label(L("\u5916\u89C2", "Appearance")),
@@ -342,10 +370,10 @@ function workspaceMenu(target) {
     }, L("English", "\u7B80\u4F53\u4E2D\u6587")),
     line(),
     item("book", L("\u6A21\u677F\u4E2D\u5FC3", "Templates"), () => S.templates?.()),
-    item("upload", L("\u5BFC\u5165\u6587\u4EF6\u6216\u5907\u4EFD", "Import files or backup"), () => S.importFiles(page())),
-    item("archive", L("\u5BFC\u51FA Markdown \u548C\u9644\u4EF6", "Export Markdown & media"), () => S.exportReadable()),
+    item("upload", L("\u5BFC\u5165\u6587\u4EF6\u6216\u5907\u4EFD", "Import files or backup"), () => S.importFiles?.(page())),
+    item("archive", L("\u5BFC\u51FA Markdown \u548C\u9644\u4EF6", "Export Markdown & media"), () => S.exportReadable?.()),
     item("download", L("\u5BFC\u51FA\u5B8C\u6574\u5907\u4EFD", "Back up workspace"), () => exportAll().catch(fail)),
-    item("code", L("AI \u5DE5\u5177\u4E0E Markdown", "AI tools & Markdown"), () => S.aiTools(editing())),
+    item("code", L("AI \u5DE5\u5177\u4E0E Markdown", "AI tools & Markdown"), () => S.aiTools?.(editing())),
     canManagePage(editing()) ? item("history", L("\u5DE5\u4F5C\u533A\u5386\u53F2\u7248\u672C", "Version history"), showHistory) : null,
     item("trash", L("\u56DE\u6536\u7AD9", "Trash"), () => trashView())
   ], { width: 281, above: true, sheet: true });
@@ -356,9 +384,9 @@ function sidebarMore(target) {
     item("library", L("\u9875\u9762\u5E93", "Library"), () => search("", { library: true })),
     item("book", L("\u6A21\u677F\u4E2D\u5FC3", "Templates"), () => S.templates?.()),
     canCreate ? item("table", L("\u65B0\u5EFA\u6570\u636E\u5E93", "New database"), () => newNote(null, true)) : null,
-    canCreate ? item("upload", L("\u5BFC\u5165", "Import"), () => S.importFiles(page())) : null,
+    canCreate ? item("upload", L("\u5BFC\u5165", "Import"), () => S.importFiles?.(page())) : null,
     item("download", L("\u5BFC\u51FA\u5B8C\u6574\u5907\u4EFD", "Back up workspace"), () => exportAll().catch(fail)),
-    item("code", L("AI \u5DE5\u5177\u4E0E Markdown", "AI tools & Markdown"), () => S.aiTools(editing())),
+    item("code", L("AI \u5DE5\u5177\u4E0E Markdown", "AI tools & Markdown"), () => S.aiTools?.(editing())),
     canManagePage(editing()) ? item("history", L("\u5386\u53F2\u7248\u672C", "Version history"), showHistory) : null,
     canCreate ? item("trash", L("\u56DE\u6536\u7AD9", "Trash"), () => trashView()) : null
   ], { above: true });
@@ -390,8 +418,8 @@ function trashView(initialQuery = "", initialKind = "all") {
   const foot = div("modal-foot trash-foot");
   let kind = initialKind;
   const searchBox = input(initialQuery, L("\u641C\u7D22\u56DE\u6536\u7AD9\u4E2D\u7684\u9875\u9762\u6216\u6570\u636E\u5E93\u2026", "Search pages or databases in trash\u2026"), render);
-  const canRestore = (p) => !!p && S.doc.pages[p.id] === p && !p.locked && (!S.team || S.team.canEdit(p) && ancestors(S.doc, p.id).every((a) => !a.trash || S.team.canEdit(a)));
-  const canRestoreDb = (db) => S.doc.dbs[db.id] === db && !!db.trash && !!db.removed && canRestore(S.doc.pages[db.page]) && (!S.team || S.team.info.dbRoles?.[db.id] >= (db.locked ? 5 : 4));
+  const canRestore = (p) => !!p && S.doc?.pages[p.id] === p && !p.locked && (!S.team || S.team.canEdit(p) && ancestors(S.doc, p.id).every((a) => !a.trash || S.team?.canEdit(a)));
+  const canRestoreDb = (db) => S.doc?.dbs[db.id] === db && !!db.trash && !!db.removed && canRestore(S.doc.pages[db.page]) && (!S.team || S.team.info.dbRoles?.[db.id] >= (db.locked ? 5 : 4));
   function blockedHint(parent) {
     if (!parent) return null;
     const name = parent.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database");
@@ -400,35 +428,38 @@ function trashView(initialQuery = "", initialKind = "all") {
   const canPurgePage = (p) => !S.team || !p || !!S.team.info?.owners?.[p.id];
   const canPurgeDb = (db) => !S.team || S.team.info?.dbRoles?.[db.id] === 5;
   function originOf(p) {
-    if (p.db && S.doc.dbs[p.db]) return L("\u6570\u636E\u5E93\uFF1A", "Database: ") + (S.doc.dbs[p.db].title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database"));
-    if (p.parent && S.doc.pages[p.parent]) return L("\u539F\u4F4D\u7F6E\uFF1A", "From: ") + title(S.doc.pages[p.parent]);
+    if (p.db && S.doc?.dbs[p.db]) return L("\u6570\u636E\u5E93\uFF1A", "Database: ") + (S.doc?.dbs[p.db].title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database"));
+    if (p.parent && S.doc?.pages[p.parent]) return L("\u539F\u4F4D\u7F6E\uFF1A", "From: ") + title(S.doc?.pages[p.parent]);
     return L("\u5DE5\u4F5C\u533A\u9876\u5C42", "Workspace root");
   }
   function dbOriginOf(db) {
-    const host = S.doc.pages[db.page];
+    const host = S.doc?.pages[db.page];
     return host ? L("\u6240\u5728\u9875\u9762\uFF1A", "In page: ") + title(host) : L("\u72EC\u7ACB\u6570\u636E\u5E93", "Database");
   }
   function render() {
+    const doc = S.doc;
+    if (!doc) return;
     const term = searchBox.value.trim().toLowerCase();
-    const allDbs = Object.values(S.doc.dbs).filter((db) => db.trash && db.removed).sort((a, b) => b.trash - a.trash);
-    const allPages = Object.values(S.doc.pages).filter((p) => p.trash && !S.doc.dbs[p.db]?.trash).sort((a, b) => b.trash - a.trash);
+    const allDbs = Object.values(doc.dbs).filter((db) => !!db.trash && !!db.removed).sort((a, b) => b.trash - a.trash);
+    const allPages = Object.values(doc.pages).filter((p) => !!p.trash && !(p.db && doc.dbs[p.db]?.trash)).sort((a, b) => b.trash - a.trash);
     const totalAll = allDbs.length + allPages.length;
     const dbs = allDbs.filter((db) => (db.title || L("\u6570\u636E\u5E93", "Database")).toLowerCase().includes(term) || dbOriginOf(db).toLowerCase().includes(term));
     const found = allPages.filter((p) => title(p).toLowerCase().includes(term) || originOf(p).toLowerCase().includes(term));
     const showDbs = kind === "pages" ? [] : dbs;
     const showPages = kind === "dbs" ? [] : found;
-    filters.replaceChildren(...[
+    const filterTabs = [
       ["all", L("\u5168\u90E8", "All"), allDbs.length + allPages.length],
       ["pages", L("\u9875\u9762", "Pages"), allPages.length],
       ["dbs", L("\u6570\u636E\u5E93", "Databases"), allDbs.length]
-    ].map(([id, txt, n]) => btn(null, txt + " (" + n + ")", () => {
+    ];
+    filters.replaceChildren(...filterTabs.map(([id, txt, n]) => btn(null, txt + " (" + n + ")", () => {
       kind = id;
       render();
     }, "btn small trash-chip" + (kind === id ? " active" : ""))));
     const rows = [];
     for (const db of showDbs) {
-      const host = S.doc.pages[db.page];
-      const parentTable = blockingDatabase(S.doc, host);
+      const host = doc.pages[db.page];
+      const parentTable = blockingDatabase(doc, host);
       const restorable = !parentTable && canRestoreDb(db);
       const purgeable = canPurgeDb(db);
       rows.push(div(
@@ -441,16 +472,16 @@ function trashView(initialQuery = "", initialKind = "all") {
           blockedHint(parentTable)
         ),
         restorable ? ib("undo", L("\u6062\u590D\u6570\u636E\u5E93", "Restore database"), () => {
-          if (!canRestoreDb(db) || blockingDatabase(S.doc, S.doc.pages[db.page])) return render();
-          change(L("\u6062\u590D\u6570\u636E\u5E93", "Restore database"), () => restoreDatabase(S.doc, db), true, S.doc.pages[db.page]);
+          if (!S.doc || !canRestoreDb(db) || blockingDatabase(S.doc, S.doc.pages[db.page])) return render();
+          change(L("\u6062\u590D\u6570\u636E\u5E93", "Restore database"), () => S.doc && restoreDatabase(S.doc, db), true, S.doc.pages[db.page]);
           render();
         }) : null,
         purgeable ? ib("trash", L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93", "Delete database permanently"), () => confirmAction(
           L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93\uFF1F", "Permanently delete database?"),
           (db.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database")) + L(" \u53CA\u5176\u5168\u90E8\u8BB0\u5F55\u5C06\u88AB\u5F7B\u5E95\u79FB\u9664\uFF0C\u65E0\u6CD5\u6062\u590D\u3002", " and all its records will be removed permanently."),
           () => {
-            if (S.doc.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) return;
-            change(L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93", "Delete database permanently"), () => purgeDatabase(S.doc, db), true, null);
+            if (S.doc?.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) return;
+            change(L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93", "Delete database permanently"), () => S.doc && purgeDatabase(S.doc, db), true, null);
             trashView(searchBox.value, kind);
           },
           L("\u6C38\u4E45\u5220\u9664", "Delete permanently"),
@@ -460,7 +491,7 @@ function trashView(initialQuery = "", initialKind = "all") {
       ));
     }
     for (const p of showPages) {
-      const parentTable = blockingDatabase(S.doc, p);
+      const parentTable = blockingDatabase(doc, p);
       const restorable = !parentTable && canRestore(p);
       const purgeable = canPurgePage(p);
       rows.push(div(
@@ -473,8 +504,8 @@ function trashView(initialQuery = "", initialKind = "all") {
           blockedHint(parentTable)
         ),
         restorable ? ib("undo", L("\u6062\u590D", "Restore"), () => {
-          if (!canRestore(p) || !p.trash || blockingDatabase(S.doc, p)) return render();
-          change(L("\u6062\u590D\u9875\u9762", "Restore page"), () => restorePage(S.doc, p), true, null);
+          if (!S.doc || !canRestore(p) || !p.trash || blockingDatabase(S.doc, p)) return render();
+          change(L("\u6062\u590D\u9875\u9762", "Restore page"), () => S.doc && restorePage(S.doc, p), true, null);
           render();
           if (!p.trash) toast(L("\u5DF2\u6062\u590D\u300C" + title(p) + "\u300D", 'Restored "' + title(p) + '"'), L("\u6253\u5F00", "Open"), () => {
             closeModal();
@@ -485,8 +516,8 @@ function trashView(initialQuery = "", initialKind = "all") {
           L("\u6C38\u4E45\u5220\u9664\u9875\u9762\uFF1F", "Permanently delete?"),
           title(p) + L(" \u53CA\u5176\u5B50\u9875\u9762\u5C06\u4ECE\u5DE5\u4F5C\u533A\u5F7B\u5E95\u79FB\u9664\u3002", " and its subpages will be removed permanently."),
           () => {
-            if (S.doc.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p)) return;
-            change(L("\u6C38\u4E45\u5220\u9664", "Delete permanently"), () => purgePage(S.doc, p), true, null);
+            if (S.doc?.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p)) return;
+            change(L("\u6C38\u4E45\u5220\u9664", "Delete permanently"), () => S.doc && purgePage(S.doc, p), true, null);
             trashView(searchBox.value, kind);
           },
           L("\u6C38\u4E45\u5220\u9664", "Delete permanently"),
@@ -502,7 +533,7 @@ function trashView(initialQuery = "", initialKind = "all") {
         totalAll ? L("\u6CA1\u6709\u5339\u914D\u7684\u56DE\u6536\u7AD9\u9879\u76EE", "No matching items in trash") : L("\u56DE\u6536\u7AD9\u4E3A\u7A7A", "No pages in trash")
       ));
     } else list.replaceChildren(...rows);
-    const restorableDbs = showDbs.filter(canRestoreDb).sort((a, b) => ancestors(S.doc, a.page).length - ancestors(S.doc, b.page).length);
+    const restorableDbs = showDbs.filter(canRestoreDb).sort((a, b) => ancestors(doc, a.page).length - ancestors(doc, b.page).length);
     const restorablePages = showPages.filter((p) => canRestore(p));
     const purgeableDbs = allDbs.filter((db) => canPurgeDb(db));
     const purgeablePages = allPages.filter((p) => canPurgePage(p));
@@ -512,22 +543,25 @@ function trashView(initialQuery = "", initialKind = "all") {
     const restoreBtn = btn("undo", L("\u5168\u90E8\u6062\u590D", "Restore all"), () => {
       let count = 0;
       change(L("\u6279\u91CF\u6062\u590D", "Restore all"), () => {
+        if (!S.doc) return;
         for (const db of restorableDbs) if (canRestoreDb(db) && restoreDatabase(S.doc, db)) count++;
         for (const p of restorablePages) if (p.trash && canRestore(p) && restorePage(S.doc, p)) count++;
       }, true, null);
       if (count) toast(L("\u5DF2\u6062\u590D ", "Restored ") + count + L(" \u9879", " items"));
       render();
     }, "btn border");
-    restoreBtn.disabled = !restorableDbs.some((db) => !blockingDatabase(S.doc, S.doc.pages[db.page])) && !restorablePages.some((p) => !blockingDatabase(S.doc, p));
+    restoreBtn.disabled = !restorableDbs.some((db) => !blockingDatabase(doc, doc.pages[db.page])) && !restorablePages.some((p) => !blockingDatabase(doc, p));
     const skippedOthers = totalAll - purgeCount;
     const emptyBtn = btn("trash", L("\u6E05\u7A7A\u56DE\u6536\u7AD9", "Empty trash"), () => confirmAction(
       L("\u6E05\u7A7A\u56DE\u6536\u7AD9\uFF1F", "Empty trash?"),
       L("\u5C06\u6C38\u4E45\u5220\u9664\u56DE\u6536\u7AD9\u4E2D\u5C5E\u4E8E\u4F60\u7684 ", "Permanently delete your ") + purgeCount + L(" \u9879\u5185\u5BB9\uFF08\u542B\u5B50\u9875\u9762\u548C\u6570\u636E\u5E93\uFF09\uFF0C\u6B64\u64CD\u4F5C\u4E0D\u53EF\u64A4\u9500\u3002", " items (including subpages and databases). This cannot be undone.") + (skippedOthers > 0 ? L("\uFF08\u53E6\u6709 " + skippedOthers + " \u9879\u4ED6\u4EBA\u6240\u6709\u7684\u5171\u4EAB\u5185\u5BB9\u5C06\u88AB\u4FDD\u7559\uFF09", " (" + skippedOthers + " shared items owned by others will be kept.)") : ""),
       () => {
-        if (purgeableDbs.some((db) => S.doc.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) || purgeablePages.some((p) => S.doc.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p))) return;
+        const current = S.doc;
+        if (!current) return;
+        if (purgeableDbs.some((db) => current.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) || purgeablePages.some((p) => current.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p))) return;
         change(L("\u6E05\u7A7A\u56DE\u6536\u7AD9", "Empty trash"), () => {
-          for (const db of purgeableDbs) purgeDatabase(S.doc, db);
-          for (const p of purgeablePages) if (S.doc.pages[p.id]) purgePage(S.doc, p);
+          for (const db of purgeableDbs) purgeDatabase(current, db);
+          for (const p of purgeablePages) if (current.pages[p.id]) purgePage(current, p);
         }, true, null);
         toast(L("\u5DF2\u6E05\u7A7A\u56DE\u6536\u7AD9", "Trash emptied"));
         trashView(searchBox.value, kind);
@@ -580,7 +614,7 @@ function searchBatch(candidates, q, order, sort) {
   return { matches, exact, appendBody };
 }
 function contents(p) {
-  return pageSearchText(S.doc, p);
+  return S.doc ? pageSearchText(S.doc, p) : "";
 }
 function highlightText(source, q) {
   if (!q) return source;
@@ -599,19 +633,14 @@ function highlightText(source, q) {
   if (pos2 < text.length) parts.push(text.slice(pos2));
   return parts;
 }
-function hasPageAccess(p) {
-  if (!S.team) return true;
-  if (S.team.info.roles[p.id] != null) return S.team.role(p) > 0;
-  if (!S.base?.pages || Object.hasOwn(S.base.pages, p.id)) return false;
-  return !S.team.public || !!(p.db && S.team.info.dbRoles[p.db] >= 3);
-}
 function search(initial = "", opts = {}) {
+  const belongs = viewOwner(), index = S.team?.searchIndex;
   const headline = opts.title || (opts.library ? L("\u9875\u9762\u5E93", "Library") : L("\u641C\u7D22", "Search"));
-  const allowed = () => pages(S.doc).filter((p) => hasPageAccess(p) && (opts.allow ? opts.allow(p) : true));
+  const allowed = () => S.doc ? pages(S.doc).filter((p) => hasPageAccess(p) && (opts.allow ? opts.allow(p) : true)) : [];
   let all = allowed(), rev = S.rev, edit = S.editSerial, access = S.team?.access || 0, sequence = 0, waiting = false, openWhenReady = 0, drawnKey = "";
   const box = input(initial, opts.title || L("\u641C\u7D22\u9875\u9762\u3001\u5185\u5BB9\u6216\u5FEB\u6377\u64CD\u4F5C\u2026", "Search pages, content or actions\u2026"), draw, { class: "search-box", autocomplete: "off" });
   const results = div("search-results");
-  const askAI = S.team && !S.team.public && !opts.pick ? btn("bulb", L("\u7528 AI \u67E5\u8BE2\u6240\u9009\u6765\u6E90", "Ask AI about selected sources"), () => S.team.ai.chat(void 0, { prompt: box.value, search: true }), "item search-ai") : null;
+  const askAI = S.team && !S.team.public && !opts.pick ? btn("bulb", L("\u7528 AI \u67E5\u8BE2\u6240\u9009\u6765\u6E90", "Ask AI about selected sources"), () => S.team?.ai.chat(void 0, { prompt: box.value, search: true }), "item search-ai") : null;
   const sort = select([["recent", L("\u6700\u8FD1\u8BBF\u95EE", "Recently visited"), { icon: "history", menuOnly: true }], ["edited", L("\u6700\u540E\u7F16\u8F91", "Last edited"), { icon: "clock", menuOnly: true }], ["title", L("\u6309\u540D\u79F0", "Name"), { icon: "type", menuOnly: true }]], opts.library ? "edited" : "recent", draw, "search-filter", { label: L("\u7ED3\u679C\u6392\u5E8F", "Sort results") });
   const kind = select([["all", L("\u5168\u90E8", "All")], ["notes", L("\u9875\u9762", "Pages")], ["db", L("\u542B\u6570\u636E\u5E93", "Databases")], ["row", L("\u6570\u636E\u5E93\u6761\u76EE", "Database pages")], ["fav", L("\u6536\u85CF", "Favorites")]].filter(([id]) => id !== "fav" || !S.team?.public).map(([id, name], i) => [id, name, { icon: ["grid", "page", "table", "list", "star"][i], menuOnly: true }]), opts.kind || "all", draw, "search-filter", { label: L("\u5185\u5BB9\u7C7B\u578B", "Content type") });
   const order = new Map(recent().map((p, i) => [p.id, i]));
@@ -621,29 +650,38 @@ function search(initial = "", opts = {}) {
     canCreate ? { ic: "edit", name: L("\u65B0\u5EFA\u9875\u9762", "New page"), hint: "\u2318 N", keys: "\u65B0\u5EFA \u9875\u9762 new page create add", run: () => newNote() } : null,
     canCreate ? { ic: "table", name: L("\u65B0\u5EFA\u6570\u636E\u5E93", "New database"), hint: "", keys: "\u65B0\u5EFA \u6570\u636E\u5E93 \u8868\u683C new database table", run: () => newNote(null, true) } : null,
     !S.team?.public ? { ic: "book", name: L("\u6253\u5F00\u6A21\u677F\u4E2D\u5FC3", "Open templates"), hint: "", keys: "\u6A21\u677F \u4E2D\u5FC3 templates gallery", run: () => S.templates?.() } : null,
-    S.team && !S.team.public ? { ic: "settings", name: L("\u6253\u5F00\u8BBE\u7F6E", "Open settings"), hint: "\u2318 ,", keys: "\u8BBE\u7F6E \u504F\u597D \u8D26\u53F7 \u6210\u5458 settings preferences", run: () => S.team.settings() } : null,
-    S.team && !S.team.public ? { ic: "inbox", name: L("\u6253\u5F00\u6536\u4EF6\u7BB1", "Open inbox"), hint: "", keys: "\u6536\u4EF6\u7BB1 \u901A\u77E5 inbox notifications", run: () => S.team.openInbox?.() } : null,
-    S.team && !S.team.public && canCreate ? { ic: "plus", name: L("\u65B0\u5EFA\u5DE5\u4F5C\u7A7A\u95F4", "New workspace"), hint: "", keys: "\u65B0\u5EFA \u5DE5\u4F5C\u7A7A\u95F4 workspace create", run: () => S.team.createWorkspace?.() } : null,
-    S.team && !S.team.public ? { ic: "panel", name: L("\u81EA\u5B9A\u4E49\u4FA7\u8FB9\u680F", "Customize sidebar"), hint: "", keys: "\u81EA\u5B9A\u4E49 \u4FA7\u8FB9\u680F sidebar customize", run: () => S.team.customizeSidebar?.() } : null,
+    S.team && !S.team.public ? { ic: "settings", name: L("\u6253\u5F00\u8BBE\u7F6E", "Open settings"), hint: "\u2318 ,", keys: "\u8BBE\u7F6E \u504F\u597D \u8D26\u53F7 \u6210\u5458 settings preferences", run: () => S.team?.settings() } : null,
+    S.team && !S.team.public ? { ic: "inbox", name: L("\u6253\u5F00\u6536\u4EF6\u7BB1", "Open inbox"), hint: "", keys: "\u6536\u4EF6\u7BB1 \u901A\u77E5 inbox notifications", run: () => S.team?.openInbox?.() } : null,
+    S.team && !S.team.public && canCreate ? { ic: "plus", name: L("\u65B0\u5EFA\u5DE5\u4F5C\u7A7A\u95F4", "New workspace"), hint: "", keys: "\u65B0\u5EFA \u5DE5\u4F5C\u7A7A\u95F4 workspace create", run: () => S.team?.createWorkspace?.() } : null,
+    S.team && !S.team.public ? { ic: "panel", name: L("\u81EA\u5B9A\u4E49\u4FA7\u8FB9\u680F", "Customize sidebar"), hint: "", keys: "\u81EA\u5B9A\u4E49 \u4FA7\u8FB9\u680F sidebar customize", run: () => S.team?.customizeSidebar?.() } : null,
     { ic: pref.theme === "dark" ? "sun" : "moon", name: pref.theme === "dark" ? L("\u5207\u6362\u5230\u6D45\u8272\u5916\u89C2", "Switch to light mode") : L("\u5207\u6362\u5230\u6DF1\u8272\u5916\u89C2", "Switch to dark mode"), hint: "", keys: "\u4E3B\u9898 \u5916\u89C2 \u6DF1\u8272 \u6D45\u8272 \u6697\u9ED1 dark light theme appearance", run: () => {
       pref.theme = pref.theme === "dark" ? "light" : "dark";
       preferences();
     } },
-    canCreate ? { ic: "upload", name: L("\u5BFC\u5165\u6587\u4EF6", "Import files"), hint: "", keys: "\u5BFC\u5165 import markdown csv zip ink", run: () => S.importFiles(page()) } : null,
-    page() ? { ic: "download", name: L("\u5BFC\u51FA\u5F53\u524D\u9875\u9762", "Export current page"), hint: "", keys: "\u5BFC\u51FA export markdown html pdf", run: () => S.export(page()) } : null,
+    canCreate ? { ic: "upload", name: L("\u5BFC\u5165\u6587\u4EF6", "Import files"), hint: "", keys: "\u5BFC\u5165 import markdown csv zip ink", run: () => S.importFiles?.(page()) } : null,
+    page() ? { ic: "download", name: L("\u5BFC\u51FA\u5F53\u524D\u9875\u9762", "Export current page"), hint: "", keys: "\u5BFC\u51FA export markdown html pdf", run: () => {
+      const cur = page();
+      if (cur) S.export(cur);
+    } } : null,
     canCreate ? { ic: "trash", name: L("\u6253\u5F00\u56DE\u6536\u7AD9", "Open trash"), hint: "", keys: "\u56DE\u6536\u7AD9 \u5220\u9664 trash deleted restore", run: () => trashView() } : null,
     { ic: "help", name: L("\u952E\u76D8\u5FEB\u6377\u952E", "Keyboard shortcuts"), hint: "\u2318 \u21E7 /", keys: "\u5FEB\u6377\u952E \u5E2E\u52A9 shortcuts help keyboard", run: () => shortcutHelp() }
-  ].filter(Boolean) : [];
+  ].filter((action) => action !== null) : [];
+  const usable = () => {
+    if (belongs()) return true;
+    if (box.isConnected && box.closest(".modal") && !box.closest("[inert]")) closeModal();
+    return false;
+  };
   const stale = () => rev !== S.rev || edit !== S.editSerial || access !== (S.team?.access || 0);
   function matchesKind(p, filter, favorites) {
     if (filter === "all") return true;
     if (filter === "row") return !!p.db;
     if (filter === "notes") return !p.db;
     if (filter === "db") return p.blocks.some((b) => b.type === "database");
-    return favorites ? favorites.has(p.id) : S.doc.favorites.includes(p.id);
+    return favorites ? favorites.has(p.id) : S.doc?.favorites.includes(p.id);
   }
   function resolveHit(target) {
-    const live = Object.hasOwn(S.doc.pages, target.id) ? S.doc.pages[target.id] : null;
+    if (!usable()) return null;
+    const live = S.doc && Object.hasOwn(S.doc.pages, target.id) ? S.doc.pages[target.id] : null;
     if (!live || !hasPageAccess(live)) {
       toast(L("\u6CA1\u6709\u6B64\u9875\u6743\u9650\uFF0C\u6216\u9875\u9762\u5DF2\u88AB\u79FB\u9664", "Page is unavailable or access was revoked"));
       draw(void 0, void 0, true);
@@ -697,6 +735,7 @@ function search(initial = "", opts = {}) {
     }
   });
   function draw(_value, event, force = false) {
+    if (!usable()) return;
     if (event?.isComposing || isComposingInput(box)) {
       pauseForComposition();
       return;
@@ -721,7 +760,7 @@ function search(initial = "", opts = {}) {
     if (!q) S.team?.searchIndex?.cancel?.();
     const work = q && S.team?.searchIndex?.find(q);
     const filter = kind.value;
-    const favorites = filter === "fav" ? new Set(S.doc.favorites) : null;
+    const favorites = filter === "fav" ? new Set(S.doc?.favorites) : null;
     const candidates = filter === "all" ? all : all.filter((p) => matchesKind(p, filter, favorites));
     const batch = searchBatch(candidates, q, order, sort.value);
     const { matches } = batch;
@@ -738,13 +777,14 @@ function search(initial = "", opts = {}) {
     results.replaceChildren();
     if (opts.root && !q) results.append(item("home", workspaceName(S.doc), () => {
       closeModal();
-      opts.pick(null);
+      opts.pick?.(null);
     }));
     results.append(more);
     function appendRows() {
       if (matches.length) {
         if (!heading.parentNode) results.insertBefore(heading, more);
-        heading.textContent = q ? L("\u9875\u9762", "Pages") + " \xB7 " + matches.length : sort.options[sort.selectedIndex].text;
+        const sortLabel = sort.selectedIndex != null ? sort.options?.[sort.selectedIndex]?.text || "" : "";
+        heading.textContent = q ? L("\u9875\u9762", "Pages") + " \xB7 " + matches.length : sortLabel;
       }
       const fragment = document.createDocumentFragment();
       while (count < Math.min(limit, matches.length)) {
@@ -755,7 +795,7 @@ function search(initial = "", opts = {}) {
           detail = (at > 20 ? "\u2026" : "") + s.slice(Math.max(0, at - 20), at + 80);
         }
         const trailParts = ancestors(S.doc, p.id).slice(0, -1).filter(hasPageAccess).map(title);
-        if (p.db && S.doc.dbs[p.db]) trailParts.push(S.doc.dbs[p.db].title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database"));
+        if (p.db && S.doc?.dbs[p.db]) trailParts.push(S.doc.dbs[p.db].title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database"));
         const trail = trailParts.join(" / ");
         const highlighted = detail ? highlightText(detail, q) : null;
         const sub = detail ? trail ? [trail, " \xB7 ", highlighted] : highlighted : trail || workspaceName(S.doc);
@@ -790,8 +830,12 @@ function search(initial = "", opts = {}) {
       waiting = false;
       batch.appendBody((p) => {
         if (hits) return hits.get(p.id) ?? -1;
-        if (!textById.has(p.id)) textById.set(p.id, contents(p));
-        return textById.get(p.id).toLowerCase().indexOf(q);
+        let text = textById.get(p.id);
+        if (text === void 0) {
+          text = contents(p);
+          textById.set(p.id, text);
+        }
+        return text.toLowerCase().indexOf(q);
       });
       results.setAttribute("aria-busy", "false");
       appendRows();
@@ -823,14 +867,14 @@ function search(initial = "", opts = {}) {
     const busy = div("menu-label search-busy", L("\u6B63\u5728\u641C\u7D22\u6B63\u6587\u2026", "Searching content\u2026"));
     results.append(busy);
     void work.then((hits) => {
-      if (id !== sequence || !box.isConnected || S.team?.ended || searchTerm(box.value) !== q) return;
+      if (id !== sequence || !box.isConnected || !usable() || searchTerm(box.value) !== q) return;
       if (stale()) return draw(void 0, void 0, true);
       busy.remove();
       finish(hits);
     });
   }
   draw();
-  modal([
+  const panel = modal([
     div("search-line", icon("search", 22), box, ib("x", L("\u5173\u95ED", "Close"), closeModal)),
     div("search-options", kind, sort, grow(), span("meta", headline)),
     askAI,
@@ -840,8 +884,16 @@ function search(initial = "", opts = {}) {
     sequence++;
     waiting = false;
     openWhenReady = 0;
-    S.team?.searchIndex?.cancel?.();
+    index?.cancel?.();
   } });
+  const guard = (event) => {
+    if (!usable()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  panel.addEventListener("keydown", guard, true);
+  panel.addEventListener("click", guard, true);
 }
 let toggledTree = null;
 let activeChildIndex = null;
@@ -887,12 +939,12 @@ function virtualSidebar(box, items, key, renderOne, afterChunk, tree) {
   if (items.length < limit && (!tree || !pref.open.length || !index.size && !items.some((p) => p.database))) return false;
   const slots = [];
   const open = new Set(pref.open);
-  function visit(p, depth = 0, parent = "") {
+  const visit = (p, depth = 0, parent = "") => {
     slots.push({ page: p, depth, parent });
     if (!tree || depth > 12 || !open.has(p.id)) return;
     for (const child of index.get(p.id) || []) visit(child, depth + 1, p.id);
     if (p.database) for (const view of p.blocks[0]?.views || []) slots.push({ page: p, depth, parent: p.id, view });
-  }
+  };
   for (const p of items) visit(p);
   if (slots.length < limit) return false;
   const host = div("side-window");
@@ -924,14 +976,15 @@ function virtualSidebar(box, items, key, renderOne, afterChunk, tree) {
     try {
       let next = host.firstElementChild;
       for (let i = from; i < to; i++) {
-        while (next && Number(next.dataset.sideIndex) < i) next = next.nextElementSibling;
+        while (next instanceof HTMLElement && Number(next.dataset.sideIndex) < i) next = next.nextElementSibling;
         const current = rows.get(i);
         if (current) {
           next = current.nextElementSibling;
           continue;
         }
         const { page: p, depth, parent, view } = slots[i];
-        const row = view ? sideView(p, view, depth) : depth ? sidePage(p, key, depth, true, parent, true) : renderOne(p, true);
+        const rendered = view ? sideView(p, view, depth) : depth ? sidePage(p, key, depth, true, parent, true) : renderOne(p, true);
+        const row = Array.isArray(rendered) ? rendered[0] : rendered;
         row.dataset.sideIndex = String(i);
         row.style.position = "absolute";
         row.style.top = height * i + "px";
@@ -1043,7 +1096,7 @@ function sidebarAnchor(list) {
   let row = toggledTree && list.querySelector('[data-motion-id="' + CSS.escape(toggledTree.key) + '"]');
   if (!row && rect.width && rect.height && document.elementsFromPoint) {
     const stack = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + Math.min(50, rect.height / 2));
-    row = stack.find((item2) => item2.classList.contains("side-page") && list.contains(item2));
+    row = stack.find((item2) => item2.classList.contains("side-page") && list.contains(item2)) || null;
   }
   if (!row) return;
   const top = row.getBoundingClientRect().top;
@@ -1074,10 +1127,10 @@ function restoreSidebarScroll(list, top, anchor) {
   }
   list.scrollTop = target;
 }
-function buildChildIndex() {
+function buildChildIndex(doc) {
   const map = /* @__PURE__ */ new Map();
   const areas = S.team?.info?.areas;
-  const all = Object.values(S.doc.pages);
+  const all = Object.values(doc.pages);
   for (let i = 0; i < all.length; i++) {
     const child = all[i];
     if (!child || child.db || child.trash || child.template || !child.parent) continue;
@@ -1089,12 +1142,12 @@ function buildChildIndex() {
     }
     list.push(child);
   }
-  for (const [pid, list] of map) if (list.length > 1) map.set(pid, orderChildren(S.doc.pages[pid], list));
+  for (const [pid, list] of map) if (list.length > 1) map.set(pid, orderChildren(doc.pages[pid], list));
   return map;
 }
 function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey = "", one = false) {
   const isOpen = pref.open.includes(p.id);
-  const sub = tree ? activeChildIndex ? activeChildIndex.get(p.id) || [] : children(S.doc, p.id).filter((child) => !S.team || !S.team.info.areas[child.id] || S.team.info.areas[child.id] === S.team.info.areas[p.id]) : [];
+  const sub = tree ? activeChildIndex ? activeChildIndex.get(p.id) || [] : S.doc ? children(S.doc, p.id).filter((child) => !S.team || !S.team.info.areas[child.id] || S.team.info.areas[child.id] === S.team.info.areas[p.id]) : [] : [];
   const viewList = p.database ? p.blocks[0]?.views || [] : [];
   const expandable = tree && depth <= 12 && (sub.length > 0 || viewList.length > 0);
   const go = () => S.navigate(p, { fromRecents: section2 === "recent" });
@@ -1103,7 +1156,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
     if (!S.team?.warmPage || S.pageId === p.id || globalThis.navigator?.connection?.saveData) return;
     clearTimeout(warmTimer);
     warmTimer = setTimeout(() => {
-      if (row.isConnected && S.doc.pages[p.id] === p) S.team.warmPage(p);
+      if (row.isConnected && S.doc?.pages[p.id] === p) S.team?.warmPage?.(p);
     }, 90);
   };
   const arrow = expandable ? btn(null, [span("normal-icon", pageIcon(p, 18)), span("hover-arrow", icon(isOpen ? "down" : "right", 14))], () => {
@@ -1119,7 +1172,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
   const movable = tree && movablePage(p);
   const clearDrop = () => row.classList.remove("drop-before", "drop-after", "drop-over");
   const dropSource = () => {
-    if (!tree || S.drag?.type !== "page" || p.db || S.doc.pages[p.id] !== p || p.id === S.drag.id) return null;
+    if (!tree || S.drag?.type !== "page" || !S.drag.id || p.db || S.doc?.pages[p.id] !== p || p.id === S.drag.id) return null;
     return S.doc.pages[S.drag.id];
   };
   const row = h(
@@ -1139,7 +1192,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
       },
       onclick: go,
       ondragstart: (e) => {
-        if (!movable || !movablePage(p)) {
+        if (!e.dataTransfer || !movable || !movablePage(p)) {
           e.preventDefault();
           return;
         }
@@ -1159,7 +1212,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
         }
         const r = pos(row), canNest = !p.database && !p.locked && (!S.team || S.team.canEdit(p));
         const mode = pageDropMode(r, e.clientY, canNest);
-        const dest = mode === "over" ? p : p.parent ? S.doc.pages[p.parent] : null;
+        const dest = mode === "over" ? p : p.parent ? S.doc?.pages[p.parent] || null : null;
         if (!canPlacePage(source, dest)) {
           clearDrop();
           return;
@@ -1171,7 +1224,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
         }
       },
       ondragleave: (e) => {
-        if (!row.contains(e.relatedTarget)) clearDrop();
+        if (!(e.relatedTarget instanceof Node) || !row.contains(e.relatedTarget)) clearDrop();
       },
       ondrop: (e) => {
         const mode = row.classList.contains("drop-before") ? "before" : row.classList.contains("drop-after") ? "after" : row.classList.contains("drop-over") ? "over" : "";
@@ -1180,9 +1233,10 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
         if (!source || !mode) return;
         stop(e);
         S.drag = null;
-        const dest = mode === "over" ? p : p.parent ? S.doc.pages[p.parent] : null;
+        const dest = mode === "over" ? p : p.parent ? S.doc?.pages[p.parent] || null : null;
         if (!canPlacePage(source, dest)) return;
         change(L("\u79FB\u52A8\u9875\u9762", "Move page"), () => {
+          if (!S.doc) return;
           if (!movePage(S.doc, source, mode === "over" ? p.id : p.parent, mode === "over" ? null : p.id, mode === "after")) return;
           if (mode === "over" && !pref.open.includes(p.id)) pref.open.push(p.id);
           preferences();
@@ -1193,7 +1247,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
     openBtn,
     div(
       "side-actions",
-      ib("more", L("\u66F4\u591A\u64CD\u4F5C", "Actions"), (e, b) => pageMenu(p, b, true), "tiny", 16),
+      ib("more", L("\u66F4\u591A\u64CD\u4F5C", "Actions"), (_e, b) => pageMenu(p, b, true), "tiny", 16),
       canAddSub ? ib("plus", L("\u6DFB\u52A0\u5B50\u9875\u9762", "Add subpage"), () => newNote(p), "tiny", 16) : null
     )
   );
@@ -1270,14 +1324,14 @@ function sidebarStructureKey() {
 }
 function syncSidebarActive() {
   const root = $("#sidebar");
-  if (!root || S.team?.public) return false;
+  if (!S.doc || !root || S.team?.public) return false;
   const key = sidebarStructureKey();
   if (!key || root.dataset.structKey !== key) return false;
   if (!root.querySelector(".side-list")) return false;
   const versions = $(".side-history", root);
   if (versions) versions.hidden = !canManagePage(page());
   const recentSec = root.querySelector('[data-section="recent"]');
-  const recentList = recentSec?.querySelector(".recent-pages");
+  const recentList = recentSec?.querySelector(".recent-pages") || null;
   const newest = pref.recent[0];
   if (recentSec && !pref.sections[pref.sidebarTab && pref.sidebarTab !== "home" ? pref.sidebarTab + ":recent" : "recent"]) {
     if (newest && !recentList && S.doc.pages[newest] && !trashed(S.doc, S.doc.pages[newest])) return false;
@@ -1321,11 +1375,14 @@ function renderSidebar() {
   releaseSidebar = void 0;
   sidebarFrames = [];
   sidebarTargets = [];
+  if (!root) return;
   if (S.team?.public) {
     root.replaceChildren();
     delete root.dataset.structKey;
     return;
   }
+  const doc = S.doc;
+  if (!doc) return;
   const prevTab = previous?.dataset.tab, prevScroll = previous?.scrollTop || 0;
   const sectionEvent = toggledSection;
   toggledSection = null;
@@ -1344,11 +1401,11 @@ function renderSidebar() {
       document.documentElement.style.setProperty("--sidebar", pref.sidebar + "px");
     }, preferences);
   };
-  const favorites = S.doc.favorites.map((id) => S.doc.pages[id]).filter((p) => !trashed(S.doc, p));
+  const favorites = doc.favorites.map((id) => doc.pages[id]).filter((p) => !trashed(doc, p));
   const recentPages = recent();
   const areas = S.team?.info.areas;
-  activeChildIndex = buildChildIndex();
-  const tree = areas ? Object.values(S.doc.pages).filter((p) => !p.db && !p.template && !p.trash && (!p.parent || areas[p.id] && areas[p.parent] && areas[p.id] !== areas[p.parent] && !trashed(S.doc, p))) : children(S.doc, null);
+  activeChildIndex = buildChildIndex(doc);
+  const tree = areas ? Object.values(doc.pages).filter((p) => !p.db && !p.template && !p.trash && (!p.parent || areas[p.id] && areas[p.parent] && areas[p.id] !== areas[p.parent] && !trashed(doc, p))) : children(doc, null);
   const custom = S.team?.sidebar({ recent: recentPages, favorites, tree, sidePage, trashView: () => trashView() });
   function renderChunkedTree(items) {
     const box = div("side-tree-rows");
@@ -1374,7 +1431,12 @@ function renderSidebar() {
     btn(null, [L("\u641C\u7D22", "Search"), grow(), h("kbd", "", "\u2318K")], () => search(), "side-search"),
     custom?.tabs || div(
       "side-mode",
-      btn("home", L("\u4E3B\u9875", "Home"), () => S.navigate(S.doc.pages[S.doc.home] && !trashed(S.doc, S.doc.pages[S.doc.home]) ? S.doc.pages[S.doc.home] : pages(S.doc, false)[0]), "btn", "", 19),
+      btn("home", L("\u4E3B\u9875", "Home"), () => {
+        const current = S.doc;
+        if (!current) return;
+        const home = current.home && current.pages[current.home];
+        S.navigate(home && !trashed(current, home) ? home : pages(current, false)[0]);
+      }, "btn", "", 19),
       ib("library", L("\u9875\u9762\u5E93", "Library"), () => search("", { library: true })),
       ib("star", L("\u6536\u85CF", "Favorites"), () => search("", { kind: "fav" }))
     ),
@@ -1382,9 +1444,9 @@ function renderSidebar() {
     custom?.footer,
     div(
       "side-bottom",
-      S.team && !S.team.public ? S.team.profileButton() : btn(null, [S.team?.workspaceLogo?.() || h("img", { class: "workspace-logo", src: $('link[rel="icon"][type="image/svg+xml"]')?.href || "/boundless.svg?v=2", alt: "", width: 20, height: 20 }), span("truncate", workspaceName(S.doc)), icon("down", 13)], (e, b) => workspaceMenu(b), "btn"),
+      S.team && !S.team.public ? S.team.profileButton() : btn(null, [S.team?.workspaceLogo?.() || h("img", { class: "workspace-logo", src: $('link[rel="icon"][type="image/svg+xml"]')?.href || "/boundless.svg?v=2", alt: "", width: 20, height: 20 }), span("truncate", workspaceName(S.doc)), icon("down", 13)], (_e, b) => workspaceMenu(b), "btn"),
       ib("help", L("\u5E2E\u52A9\u548C\u5FEB\u6377\u952E", "Help & shortcuts"), shortcutHelp),
-      ib("grid", L("\u5DE5\u4F5C\u533A\u5DE5\u5177", "Workspace tools"), (e, b) => sidebarMore(b))
+      ib("grid", L("\u5DE5\u4F5C\u533A\u5DE5\u5177", "Workspace tools"), (_e, b) => sidebarMore(b))
     ),
     size
   ].filter(Boolean));
@@ -1397,7 +1459,7 @@ function renderSidebar() {
     const tabs = [...root.querySelectorAll(".bl-nav-tab")];
     const activeTab = root.querySelector(".bl-nav-tab.active");
     const prevIdx = Number(previous.dataset.tabIdx ?? -1);
-    const nextIdx = tabs.indexOf(activeTab);
+    const nextIdx = activeTab ? tabs.indexOf(activeTab) : -1;
     if (nextIdx >= 0) list.dataset.tabIdx = String(nextIdx);
     const dir = prevIdx >= 0 && nextIdx >= 0 && nextIdx !== prevIdx ? nextIdx > prevIdx ? 1 : -1 : 1;
     if (activeTab) {
@@ -1408,7 +1470,7 @@ function renderSidebar() {
   } else if (list.dataset.tab) {
     const tabs = [...root.querySelectorAll(".bl-nav-tab")];
     const activeTab = root.querySelector(".bl-nav-tab.active");
-    const idx = tabs.indexOf(activeTab);
+    const idx = activeTab ? tabs.indexOf(activeTab) : -1;
     if (idx >= 0) list.dataset.tabIdx = String(idx);
   }
   if (sectionEvent) {
@@ -1448,13 +1510,13 @@ function topActions(p) {
   if (S.team) return S.team.bar(p, (t) => pageMenu(p, t), () => favorite(p));
   return [
     p.locked ? ib("lock", L("\u89E3\u9501\u9875\u9762", "Unlock page"), () => change(title(p), () => p.locked = false, true, p)) : null,
-    ib("comment", L("\u8BC4\u8BBA", "Comments"), () => S.comments(p), "desktop"),
+    ib("comment", L("\u8BC4\u8BBA", "Comments"), () => S.comments?.(p), "desktop"),
     ib("link", L("\u590D\u5236\u94FE\u63A5", "Copy link"), (_e, t) => {
       copyText(pageURL(p));
       flashCopied(t);
     }),
     ib("star", fav(p) ? L("\u53D6\u6D88\u6536\u85CF", "Unfavorite") : L("\u6536\u85CF", "Favorite"), () => favorite(p), "favorite-action" + (fav(p) ? " fav" : ""), 19),
-    ib("more", L("\u66F4\u591A\u64CD\u4F5C", "Actions"), (e, b) => pageMenu(p, b), "", 19)
+    ib("more", L("\u66F4\u591A\u64CD\u4F5C", "Actions"), (_e, b) => pageMenu(p, b), "", 19)
   ];
 }
 function syncWindowTitle(p = page(), chat = !!S.team?.ai.inChatPage()) {
@@ -1468,19 +1530,20 @@ function renderBar() {
   trail.forEach((x, i) => {
     if (i > 0 && i < trail.length - 2) return;
     if (i) crumbs.append(span("sep", "/"));
-    if (i === trail.length - 2 && i > 1) crumbs.append(ib("more", L("\u4E0A\u7EA7\u9875\u9762", "Ancestors"), (e, b) => pop(b, trail.slice(1, -2).map((a) => item(pageIcon(a), title(a), () => S.navigate(a)))))), crumbs.append(span("sep", "/"));
+    if (i === trail.length - 2 && i > 1) crumbs.append(ib("more", L("\u4E0A\u7EA7\u9875\u9762", "Ancestors"), (_e, b) => pop(b, trail.slice(1, -2).map((a) => item(pageIcon(a), title(a), () => S.navigate(a)))))), crumbs.append(span("sep", "/"));
     crumbs.append(btn(pageIcon(x, 16), title(x), () => {
       if (i === trail.length - 1 && !x.locked && !S.expanded && (!S.team || S.team.canEdit(x))) rename(x);
       else S.navigate(x);
     }, "btn crumb"));
   });
-  const db = S.doc.dbs[S.expanded?.db];
+  const db = S.expanded?.db && S.doc?.dbs[S.expanded.db];
   if (db) crumbs.append(span("sep", "/"), btn("table", db.title || L("\u6570\u636E\u5E93", "Database"), () => S.navigate(p), "btn crumb"));
   const toggle2 = ib("panel", tip(L("\u6253\u5F00\u4FA7\u8FB9\u680F", "Open sidebar"), "\u2318 \\"), () => sidebarClosed(false), "side-open-toggle", 19);
   toggle2.onpointerenter = () => {
-    if (!small() && $("#workspace").classList.contains("closed")) S.hoverTimer = setTimeout(() => {
-      if (toggle2.isConnected && !$("#workspace").classList.contains("side-moving")) {
-        $("#workspace").classList.add("float");
+    if (!small() && $("#workspace")?.classList.contains("closed")) S.hoverTimer = setTimeout(() => {
+      const ws2 = $("#workspace");
+      if (toggle2.isConnected && ws2 && !ws2.classList.contains("side-moving")) {
+        ws2.classList.add("float");
         const side = $("#sidebar");
         if (side) {
           side.inert = false;
@@ -1496,12 +1559,13 @@ function renderBar() {
   const hadBarFocus = !!(bar && document.activeElement && bar.contains(document.activeElement));
   const wasOpenToggle = !!(document.activeElement instanceof Element && document.activeElement.closest(".side-open-toggle"));
   const barHint = hadBarFocus && !wasOpenToggle ? captureFocusHint(document.activeElement) : null;
-  bar.replaceChildren(...[back, !S.team?.public && $("#workspace").classList.contains("closed") ? toggle2 : null, crumbs, S.team?.barScope?.(p), grow(), indicator, ...topActions(p)].filter(Boolean));
+  const ws = $("#workspace");
+  bar?.replaceChildren(...[back, !S.team?.public && ws?.classList.contains("closed") ? toggle2 : null, crumbs, S.team?.barScope?.(p), grow(), indicator, ...topActions(p)].filter(Boolean));
   updateStatus();
   S.team?.paint();
   syncWindowTitle(p);
-  rebindMenuIn(bar);
-  if (barHint) restoreFocus(null, barHint, bar);
+  if (bar) rebindMenuIn(bar);
+  if (barHint && bar) restoreFocus(null, barHint, bar);
 }
 function updateStatus() {
   const root = $(".save-indicator");
@@ -1510,10 +1574,10 @@ function updateStatus() {
   const warn = S.disconnected || ["offline", "conflict"].includes(S.status);
   const name = !warn && S.status === "saved" && p?.updated ? L("\u4E0A\u6B21\u7F16\u8F91 ", "Last edited ") + editedTime(p.updated) : statusText();
   const hadWarning = !!root.querySelector(".warn");
-  const status = btn(null, name, (e, b) => pop(b, [
+  const status = btn(null, name, (_e, b) => pop(b, [
     label(statusText()),
     S.error ? note(S.error) : null,
-    S.disconnected && S.store.config.authenticated ? note(L("\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u91CD\u65B0\u767B\u5F55\u3002", "Check the connection or sign in again.")) : S.disconnected ? note(L("\u8BF7\u68C0\u67E5 SSH \u8FDE\u63A5\u3002\u8FDE\u63A5\u6062\u590D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5\u52A0\u8F7D\u9644\u4EF6\u3002", "Check the SSH tunnel. Attachments retry on reconnect.")) : note(S.store.private ? L("\u4EC5\u6B64\u79C1\u6709\u5165\u53E3\u8BBF\u95EE\u670D\u52A1\u5668\u6570\u636E\u3002", "Your workspace is saved through SSH.") : L("\u4EC5\u4FDD\u5B58\u5728\u5F53\u524D\u6D4F\u89C8\u5668\u3002\u8BF7\u5B9A\u671F\u5BFC\u51FA\u5907\u4EFD\u3002", "Stored in this browser. Back up regularly.")),
+    S.disconnected && S.store?.config.authenticated ? note(L("\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u91CD\u65B0\u767B\u5F55\u3002", "Check the connection or sign in again.")) : S.disconnected ? note(L("\u8BF7\u68C0\u67E5 SSH \u8FDE\u63A5\u3002\u8FDE\u63A5\u6062\u590D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5\u52A0\u8F7D\u9644\u4EF6\u3002", "Check the SSH tunnel. Attachments retry on reconnect.")) : note(S.store?.private ? L("\u4EC5\u6B64\u79C1\u6709\u5165\u53E3\u8BBF\u95EE\u670D\u52A1\u5668\u6570\u636E\u3002", "Your workspace is saved through SSH.") : L("\u4EC5\u4FDD\u5B58\u5728\u5F53\u524D\u6D4F\u89C8\u5668\u3002\u8BF7\u5B9A\u671F\u5BFC\u51FA\u5907\u4EFD\u3002", "Stored in this browser. Back up regularly.")),
     line(),
     warn ? item("refresh", L("\u7ACB\u5373\u91CD\u8BD5", "Retry now"), () => {
       checkConnection();
@@ -1539,14 +1603,14 @@ function setupNav() {
     pickPage: (headline, pick, allow, root = false) => search("", { title: headline, pick, allow, root })
   });
   const initClosed = !!S.team?.public || pref.collapsed || small();
-  $("#workspace").classList.toggle("closed", initClosed);
+  $("#workspace")?.classList.toggle("closed", initClosed);
   const side = $("#sidebar");
   if (side) {
     side.inert = initClosed;
     if (initClosed) side.setAttribute("aria-hidden", "true");
     else side.removeAttribute("aria-hidden");
     side.addEventListener("keydown", (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isComposingInput(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isComposingInput(e.target ?? void 0) || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target instanceof Element ? e.target : null;
       if (!target || target.matches("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
       const row = target.closest(".side-page,button.nav-btn[data-parent-id]");
@@ -1559,7 +1623,10 @@ function setupNav() {
       const rows = $$(".side-page,button.nav-btn[data-parent-id]", list).filter((el) => isFocusableVisible(focusTarget(el)));
       const idx = rows.indexOf(row);
       if (idx < 0) return;
-      const locate = (el, at) => windowRows.get(el.closest(".side-window"))?.(list, at);
+      const locate = (el, at) => {
+        const host = el.closest(".side-window");
+        return host ? windowRows.get(host)?.(list, at) : void 0;
+      };
       const slot = Number(row.dataset.sideIndex);
       if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") {
         stop(e);
@@ -1607,10 +1674,11 @@ function setupNav() {
     });
   }
   setupSideMotion(() => sidebarClosed(true));
-  $("#shade").onclick = () => sidebarClosed(true);
-  $("#sidebar").onpointerleave = () => {
+  const shade = $("#shade");
+  if (shade) shade.onclick = () => sidebarClosed(true);
+  if (side) side.onpointerleave = () => {
     const ws = $("#workspace");
-    if (!ws.classList.contains("float")) return;
+    if (!ws?.classList.contains("float")) return;
     ws.classList.remove("float");
     if (ws.classList.contains("closed")) {
       const s = $("#sidebar");

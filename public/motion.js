@@ -3,12 +3,15 @@ import {icon} from './icons.js'
 const ease = "cubic-bezier(.2,.78,.22,1)";
 const active = /* @__PURE__ */ new Set(), drivers = /* @__PURE__ */ new Set(), outgoing = /* @__PURE__ */ new Map();
 let reduced = false;
+function motionDisabled() {
+  return reduced || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 function moving() {
-  return !reduced && !document.hidden && !document.documentElement?.hasAttribute?.("data-still") && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return !motionDisabled() && !document.documentElement?.hasAttribute?.("data-still");
 }
 function motionPreference(value) {
   reduced = !!value;
-  const off = !moving();
+  const off = motionDisabled();
   document.documentElement.toggleAttribute("data-still", off);
   if (off) {
     for (const driver of [...drivers]) driver.finish();
@@ -546,22 +549,23 @@ function viewBefore(root) {
     search: !!root.querySelector(".db-search")
   };
 }
+function revealSearch(root) {
+  if (!moving()) return;
+  const field = root.querySelector(".db-search");
+  if (!field) return;
+  field.style.transformOrigin = "right center";
+  animateUI(field, [{ opacity: 0.25, transform: "scaleX(.68) translateX(10px)" }, { opacity: 1, offset: 0.4 }, { opacity: 1, transform: "none" }], 195);
+}
 function viewAfter(previous, root) {
   const tabs = root.querySelector(".db-tabs"), tab = tabs?.querySelector(".active");
   if (!previous || !moving()) return;
-  if (!tab || previous.single) {
+  if (!tabs || !tab || previous.single) {
     if (root.className !== previous.layout) {
       reveal(root.querySelector(".db-toolbar"), 0, -3, 190);
       reveal(root.querySelector(".db-canvas"), 0, 5, 210);
     } else {
       reorder(previous.rows, root, "[data-row]", "row");
-      if (!previous.search) {
-        const sb = root.querySelector(".db-search");
-        if (sb) {
-          sb.style.transformOrigin = "right center";
-          animateUI(sb, [{ opacity: 0.25, transform: "scaleX(.68) translateX(10px)" }, { opacity: 1, offset: 0.4 }, { opacity: 1, transform: "none" }], 195);
-        }
-      }
+      if (!previous.search) revealSearch(root);
     }
     return;
   }
@@ -578,12 +582,11 @@ function viewAfter(previous, root) {
     marker.setAttribute("aria-hidden", "true");
     let pair = previous.dot;
     if (!pair) {
-      pair = { marker };
       const paint = () => {
-        pair.marker.style.transform = "translateX(" + pair.x.value + "px) scaleX(" + Math.max(0.01, pair.w.value / 100) + ")";
+        dot.marker.style.transform = "translateX(" + dot.x.value + "px) scaleX(" + Math.max(0.01, dot.w.value / 100) + ")";
       };
-      pair.x = spring(previous.left, paint, 32);
-      pair.w = spring(previous.width, paint, 32);
+      const dot = { marker, x: spring(previous.left, paint, 32), w: spring(previous.width, paint, 32) };
+      pair = dot;
     }
     pair.marker = marker;
     indicators.set(tabs, pair);
@@ -605,13 +608,7 @@ function viewAfter(previous, root) {
     animateUI(root.querySelector(".db-canvas"), [{ opacity: 0.74, translate: dx + "px 0" }, { opacity: 1, translate: "0 0" }], 175);
   } else {
     reorder(previous.rows, root, "[data-row]", "row");
-    if (!previous.search) {
-      const sb = root.querySelector(".db-search");
-      if (sb) {
-        sb.style.transformOrigin = "right center";
-        animateUI(sb, [{ opacity: 0.25, transform: "scaleX(.68) translateX(10px)" }, { opacity: 1, offset: 0.4 }, { opacity: 1, transform: "none" }], 195);
-      }
-    }
+    if (!previous.search) revealSearch(root);
   }
 }
 let peekSurface = null;
@@ -813,7 +810,7 @@ function holdToMove(source, kind, begin, move, release, cancel, menu) {
     const listen = (type, fn, passive = true) => window.addEventListener(type, fn, { capture: true, passive, signal });
     listen("touchstart", abort);
     listen("touchcancel", abort);
-    listen("visibilitychange", abort);
+    window.addEventListener("visibilitychange", abort, { capture: true, passive: true, signal });
     listen("blur", abort);
     listen("scroll", () => {
       if (!held) abort();
@@ -853,7 +850,8 @@ function holdToMove(source, kind, begin, move, release, cancel, menu) {
   }, { passive: true });
 }
 function touchMove(handle, source, kind, start, stop, selector, menu) {
-  let down, mark, last, ghost, dragged = false, dragTime = 0, frame = 0, pan;
+  let down, mark, last, ghost;
+  let dragged = false, dragTime = 0, frame = 0, pan;
   const clear = () => {
     mark?.classList.remove("drop-before", "drop-after", "drop-over", "drop-left", "drop-right");
     mark = null;
@@ -908,8 +906,8 @@ function touchMove(handle, source, kind, start, stop, selector, menu) {
     const scroll = source.closest(".db-vscroll,.board-cards-scroll,.scroller");
     const edge = (x, lo, hi) => x < lo + 36 ? Math.max(-1, (x - lo - 36) / 36) : Math.min(1, Math.max(0, (x - hi + 36) / 36));
     const horizontal = canvas?.getBoundingClientRect(), vertical = scroll?.getBoundingClientRect();
-    const dx = canvas ? edge(e.clientX, horizontal.left, horizontal.right) : 0;
-    const dy = scroll ? edge(e.clientY, vertical.top, vertical.bottom) : 0;
+    const dx = horizontal ? edge(e.clientX, horizontal.left, horizontal.right) : 0;
+    const dy = vertical ? edge(e.clientY, vertical.top, vertical.bottom) : 0;
     if (!dx && !dy) {
       cancelAnimationFrame(frame);
       frame = 0;
@@ -920,13 +918,13 @@ function touchMove(handle, source, kind, start, stop, selector, menu) {
     if (!frame) frame = requestAnimationFrame(advance);
   }
   function advance(now) {
-    if (!ghost || !source.isConnected) return finish();
+    if (!ghost || !source.isConnected || !pan) return finish();
     const { canvas, scroll, dx, dy, point, time } = pan;
     const step = Math.max(0, Math.min(32, now - time)) * 0.55;
     pan.time = now;
     const x = canvas?.scrollLeft, y = scroll?.scrollTop;
-    if (dx) canvas.scrollLeft += Math.sign(dx) * Math.ceil(Math.abs(dx) * step);
-    if (dy) scroll.scrollTop += Math.sign(dy) * Math.ceil(Math.abs(dy) * step);
+    if (dx && canvas) canvas.scrollLeft += Math.sign(dx) * Math.ceil(Math.abs(dx) * step);
+    if (dy && scroll) scroll.scrollTop += Math.sign(dy) * Math.ceil(Math.abs(dy) * step);
     if (x === canvas?.scrollLeft && y === scroll?.scrollTop && step > 0) {
       frame = 0;
       return;
@@ -1024,4 +1022,4 @@ function setupBack(canGo, go) {
     else if (distance) animateUI(scroll, [{ translate: distance + "px 0" }, { translate: "0 0" }], 215);
   });
 }
-export {animateUI, bindSheet, cancelRetired, databaseAfter, databaseBefore, dragAxis, editorMove, editorPositions, flashCopied, initMotion, markEdge, menuIn, modalIn, morphSurface, motionPreference, moving, peekIn, peekOut, positions, pulse, reorder, retire, reveal, setupBack, setupSideMotion, slideSidebar, spring, springStep, surfaceEase, surfaceFrames, surfaceState, tableEdit, touchMove, viewAfter, viewBefore, zoomImage}
+export {animateUI, bindSheet, cancelRetired, databaseAfter, databaseBefore, dragAxis, editorMove, editorPositions, flashCopied, initMotion, markEdge, menuIn, modalIn, morphSurface, motionPreference, moving, peekIn, peekOut, positions, pulse, reorder, retire, reveal, revealSearch, setupBack, setupSideMotion, slideSidebar, spring, springStep, surfaceEase, surfaceFrames, surfaceState, tableEdit, touchMove, viewAfter, viewBefore, zoomImage}

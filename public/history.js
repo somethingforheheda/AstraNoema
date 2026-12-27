@@ -4,15 +4,15 @@ import {h, div, span, btn, grow, icon, note, modal, modalHead, toast, copyText, 
 import {clone, block} from './model.js'
 import {plain} from './rich.js'
 import {animateUI, flashCopied} from './motion.js'
-function previewText(doc, p, b) {
-  if (b.type === "database") return "\u25A6 " + (doc.dbs[b.db]?.title || L("\u6570\u636E\u5E93", "Database"));
-  if (b.type === "page" || b.type === "link") return "\u2197 " + title(doc.pages[b.page]);
+function previewText(doc, b) {
+  if (b.type === "database") return "\u25A6 " + (b.db && doc.dbs[b.db]?.title || L("\u6570\u636E\u5E93", "Database"));
+  if (b.type === "page" || b.type === "link") return "\u2197 " + title(b.page ? doc.pages[b.page] : void 0);
   if (b.type === "divider") return "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500";
-  if (b.type === "table") return b.cells.map((r) => r.map(plain).join("  \u2502  ")).join("\n");
+  if (b.type === "table") return (b.cells ?? []).map((r) => r.map(plain).join("  \u2502  ")).join("\n");
   if (b.media) return "\u29C9 " + (b.media.name || "") + (b.caption ? " \xB7 " + b.caption : "");
-  if (b.type === "bookmark") return b.url;
+  if (b.type === "bookmark") return b.url || "";
   const prefix = b.type === "todo" ? b.checked ? "\u2713 " : "\u25A1 " : b.type === "bullet" ? "\u2022 " : b.type === "quote" ? "\u258E" : "";
-  return prefix + plain(b.html);
+  return prefix + plain(b.html || "");
 }
 function previewLine(b, text) {
   if (b.type === "divider") return h("hr");
@@ -35,19 +35,24 @@ function restoreContent(p, old) {
   next.push(...stillPresent.values());
   if (!next.length) next.push(block());
   change(L("\u6062\u590D\u9875\u9762 \xB7 ", "Restored page \xB7 ") + title(old), () => {
-    for (const k of ["title", "icon", "cover", "position", "small", "full", "font"]) {
+    function restoreKey(k) {
       if (Object.hasOwn(old, k)) p[k] = clone(old[k]);
       else delete p[k];
     }
+    for (const k of ["title", "icon", "cover", "position", "small", "full", "font"]) restoreKey(k);
     if (!p.database) p.blocks = next;
-    if (p.database && S.doc.dbs[p.blocks[0]?.db]) S.doc.dbs[p.blocks[0].db].title = p.title;
+    const dbId = p.database && p.blocks[0]?.db;
+    const db = dbId && S.doc?.dbs[dbId];
+    if (db) db.title = p.title;
   }, true, p);
   toast(L("\u5DF2\u6062\u590D\u9875\u9762", "Page restored"), L("\u64A4\u9500", "Undo"), () => undo());
 }
 async function pageHistory(p) {
   try {
     await flush();
-    const versions = await S.store.history();
+    if (!S.store) return;
+    const store = S.store;
+    const versions = await store.history();
     const list = div("history-index"), preview = div("history-preview"), footer = div("modal-foot");
     if (!versions.length) return toast(L("\u5C1A\u65E0\u5386\u53F2\u7248\u672C", "No history yet"));
     let sequence = 0;
@@ -62,17 +67,17 @@ async function pageHistory(p) {
         preview.replaceChildren(note(L("\u6B63\u5728\u8BFB\u53D6\u2026", "Loading\u2026")));
         footer.replaceChildren();
       }
-      const { doc } = await S.store.load(v.rev);
+      const { doc } = await store.load(v.rev);
       if (token !== sequence) return;
       preview.style.opacity = "";
       preview.removeAttribute("aria-busy");
-      const old = doc.pages[p.id];
-      if (!old) {
+      const old = doc?.pages[p.id];
+      if (!doc || !old) {
         preview.replaceChildren(note(L("\u6B64\u65F6\u8FD8\u6CA1\u6709\u8FD9\u4E2A\u9875\u9762\u3002", "This page did not exist yet.")));
         footer.replaceChildren();
         return;
       }
-      const entries = old.blocks.map((b) => ({ b, text: previewText(doc, old, b) }));
+      const entries = old.blocks.map((b) => ({ b, text: previewText(doc, b) }));
       const time = new Date(v.edited).toLocaleString(L("zh-CN", "en-US"));
       preview.replaceChildren(
         span("muted", time + " \xB7 v" + v.rev),
@@ -101,11 +106,14 @@ async function pageHistory(p) {
     }
     for (const v of versions) {
       const time = new Date(v.edited).toLocaleString(L("zh-CN", "en-US"), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
-      const el = btn(null, [span("truncate", time), span("truncate meta", "v" + v.rev + " \xB7 " + (v.label || ""))], () => pick(v, el).catch(fail), "history-version");
+      const el = btn(null, [span("truncate", time), span("truncate meta", "v" + v.rev + " \xB7 " + (v.label || ""))], (_e, b) => {
+        void pick(v, b).catch(fail);
+      }, "history-version");
       list.append(el);
     }
     modal([modalHead(L("\u9875\u9762\u5386\u53F2", "Page history")), div("history-browser", list, preview), footer], { width: 850 });
-    await pick(versions[0], list.firstChild);
+    const first = list.firstElementChild;
+    if (first) await pick(versions[0], first);
   } catch (err) {
     fail(err);
   }

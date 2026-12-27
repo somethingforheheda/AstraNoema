@@ -5,8 +5,8 @@ import {animateUI, bindSheet} from './motion.js'
 let active, leavingLayer, serial = 0, opening = 0;
 function choiceItems(options) {
   return options.map((option, index) => {
-    const [value, text, meta = {}] = Array.isArray(option) ? option : [option, option];
-    return { index, value: String(value), text: String(text ?? ""), meta };
+    const [value, text, meta] = typeof option === "object" ? option : [option, option];
+    return { index, value: String(value), text: String(text ?? ""), meta: meta && typeof meta === "object" ? meta : {} };
   });
 }
 function fold(value) {
@@ -141,7 +141,7 @@ function makePicker(h, L, options, value, change, cls, config) {
       autocapitalize: "off",
       spellcheck: "false",
       "aria-label": L("\u641C\u7D22", "Search") + " \xB7 " + title,
-      placeholder: config.search || L("\u641C\u7D22\u9009\u9879\u2026", "Find an option\u2026"),
+      placeholder: typeof config.search === "string" && config.search || L("\u641C\u7D22\u9009\u9879\u2026", "Find an option\u2026"),
       "aria-expanded": "true",
       "aria-controls": listId,
       "aria-autocomplete": "list"

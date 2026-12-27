@@ -2,12 +2,12 @@
 import {workspace, newPage, block, createDB, col, row, delimited, inferType, normalizeDateText, parseCell, setCell, escapeText, validateDoc, uid, newView, colors, importedCaption, trashed, markdownFence} from './model.js'
 import {filePath} from './archive.js'
 const directory = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
-const base = (path) => path.split("/").at(-1);
+const base = (path) => path.split("/").at(-1) ?? "";
 const stem = (path) => path.replace(/\.[^./]+$/, "").replace(/([a-f0-9]{32})_all$/i, "$1");
 const displayName = (name) => name.replace(/(?:\s+|^)(?:boundless-)?[a-f0-9]{32}(?:_all)?$/i, "").trim() || name;
 const isBoundlessExport = (path) => /\sboundless-[a-f0-9]{32}$/i.test(base(stem(path)));
-const markdownDepth = (line) => Math.min(8, Math.floor(line.match(/^\s*/)[0].replace(/\t/g, "  ").length / 2));
-const ext = (path) => path.split(".").at(-1).toLowerCase();
+const markdownDepth = (line) => Math.min(8, Math.floor((line.match(/^\s*/)?.[0] ?? "").replace(/\t/g, "  ").length / 2));
+const ext = (path) => (path.split(".").at(-1) ?? "").toLowerCase();
 const mediaTypes = {
   txt: "text/plain",
   md: "text/markdown",
@@ -73,20 +73,29 @@ const notionId = (path) => base(stem(path)).match(/(?:^|\s)([a-f0-9]{32})$/i)?.[
 const folderName = (path) => stem(path).replace(/\s+[a-f0-9]{32}$/i, "");
 function tableViews(db, settings) {
   if (!Array.isArray(settings?.views)) return [];
-  const field = (name) => db.columns.find((c) => c.name === name)?.id;
+  const field = (name) => name === void 0 ? void 0 : db.columns.find((c) => c.name === name)?.id;
   return settings.views.filter((v) => v.type === "table" && typeof v.name === "string").map((v) => {
     const view = newView("table", v.name);
     view.wrapAll = v.wrapAll === true;
     view.compactTitle = v.compactTitle === true;
-    view.columnOrder = (v.displayProperties || []).map(field).filter(Boolean);
-    if (view.columnOrder.length) view.hidden = db.columns.filter((c) => c.type !== "title" && !view.columnOrder.includes(c.id)).map((c) => c.id);
+    const columnOrder = (v.displayProperties || []).map(field).filter((id) => Boolean(id));
+    view.columnOrder = columnOrder;
+    if (columnOrder.length) view.hidden = db.columns.filter((c) => c.type !== "title" && !columnOrder.includes(c.id)).map((c) => c.id);
+    const widths = view.widths || (view.widths = {});
     for (const [name, width] of Object.entries(v.columnWidths || {})) {
-      if (field(name) && Number.isFinite(width)) view.widths[field(name)] = Math.max(82, Math.min(1e3, width));
+      const id = field(name);
+      if (id && typeof width === "number" && Number.isFinite(width)) widths[id] = Math.max(82, Math.min(1e3, width));
     }
-    for (const s of v.sorts || []) if (field(s.property)) view.sorts.push({ col: field(s.property), desc: s.direction === "descending" });
+    const sorts = view.sorts || (view.sorts = []);
+    for (const s of v.sorts || []) {
+      const id = field(s.property);
+      if (id) sorts.push({ col: id, desc: s.direction === "descending" });
+    }
+    const filters = view.filters || (view.filters = []);
     for (const f of v.advancedFilter?.filters || []) {
-      if (field(f.property) && ["enum_is", "enum_is_not"].includes(f.operator) && typeof f.value?.value === "string") {
-        view.filters.push({ col: field(f.property), op: f.operator === "enum_is" ? "eq" : "neq", value: f.value.value });
+      const id = field(f.property);
+      if (id && typeof f.operator === "string" && ["enum_is", "enum_is_not"].includes(f.operator) && typeof f.value?.value === "string") {
+        filters.push({ col: id, op: f.operator === "enum_is" ? "eq" : "neq", value: f.value.value });
       }
     }
     if (v.advancedFilter?.operator === "or") view.logic = "or";
@@ -296,14 +305,15 @@ function parseCSVCellValue(doc, c, raw, options) {
   if (c.type === "multi") {
     const s = text.trim();
     if (!s) return [];
-    const commaOpts = (c.options || []).map((o) => o?.name).filter((name) => typeof name === "string" && /[,，]/.test(name)).sort((a, b) => b.length - a.length);
+    const optionList = c.options || [];
+    const commaOpts = optionList.map((o) => o?.name).filter((name) => typeof name === "string" && /[,，]/.test(name)).sort((a, b) => b.length - a.length);
     if (!commaOpts.length) return parseCell(doc, c, text, options);
     const out = [];
     const pushItem = (item) => {
       const t = item.trim();
       if (!t || out.includes(t)) return;
       out.push(t);
-      if (options?.add !== false && !c.options.some((o) => o.name === t)) parseCell(doc, { ...c, type: "select", options: c.options }, t, options);
+      if (options?.add !== false && !optionList.some((o) => o.name === t)) parseCell(doc, { ...c, type: "select", options: optionList }, t, options);
     };
     let pos = 0;
     while (pos < s.length) {
@@ -348,7 +358,7 @@ function importTable(doc, p, source, raw, getFile, settings) {
     const spec = settings?.schema?.[name];
     let kind = inferCSVColumnType(doc, values);
     if (values.length && values.every((v) => attached(v).every(Boolean))) kind = "file";
-    else if (["text", "url", "select", "multi_select", "date"].includes(spec?.type)) kind = spec.type === "multi_select" ? "multi" : spec.type;
+    else if (spec?.type && ["text", "url", "select", "multi_select", "date"].includes(spec.type)) kind = spec.type === "multi_select" ? "multi" : spec.type;
     else if (/^(状态|阶段|status)$/i.test(name)) kind = "status";
     else if (/^(标签|分类标签|tags|multi-select)$/i.test(name)) kind = "multi";
     else if (/^(类别|类型|type|category|select)$/i.test(name)) kind = "select";
@@ -356,7 +366,7 @@ function importTable(doc, p, source, raw, getFile, settings) {
     if (kind === "date" && !values.every((v) => csvDate(doc, v))) kind = "text";
     const c = col(kind, name, void 0, kind === "status" ? { options: [] } : void 0);
     if (["select", "multi"].includes(kind) && Array.isArray(spec?.options)) {
-      c.options = spec.options.filter((o) => typeof o.name === "string").map((o) => ({ name: o.name, color: colors.includes(o.color) ? o.color : "gray" }));
+      c.options = spec.options.filter((o) => typeof o?.name === "string").map((o) => ({ name: o.name, color: typeof o.color === "string" && colors.includes(o.color) ? o.color : "gray" }));
     }
     return c;
   });
@@ -378,13 +388,17 @@ function importTable(doc, p, source, raw, getFile, settings) {
       if (c === titleCol) return;
       const value = fields[i] || "";
       if (c.type === "file") {
-        const files = attached(value).filter(Boolean).map((f) => getFile(source.path, relativePath(source.path, f.path), true));
+        const files = attached(value).filter((f) => Boolean(f)).map((f) => getFile(source.path, relativePath(source.path, f.path), true)).filter((m) => Boolean(m));
         if (files.length) setCell(doc, record, c, files);
       } else setCell(doc, record, c, parseCSVCellValue(doc, c, value));
     });
     const key = title.normalize("NFC").trim();
-    if (!records.has(key)) records.set(key, []);
-    records.get(key).push(record);
+    let bucket = records.get(key);
+    if (!bucket) {
+      bucket = [];
+      records.set(key, bucket);
+    }
+    bucket.push(record);
   }
   if (Array.isArray(settings?.recordOrder)) {
     const order = new Map(settings.recordOrder.map((title, index) => [title, index]));
@@ -404,8 +418,8 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   const assetNames = /* @__PURE__ */ new Map();
   const manifest = sources.find((f) => ["boundless-layout.json", "inkstone-layout.json"].includes(base(f.path)));
   if (manifest && manifest.size <= 4 * 1024 * 1024) {
-    const data = JSON.parse(await (await manifest.read(signal)).text());
-    if (["boundless-layout-v1", "inkstone-layout-v1"].includes(data?.format)) {
+    const data = JSON.parse(await (await manifest.read(signal || void 0)).text());
+    if (typeof data?.format === "string" && ["boundless-layout-v1", "inkstone-layout-v1"].includes(data.format)) {
       layout = data.pages || {};
       if (data.assets && typeof data.assets === "object" && !Array.isArray(data.assets)) {
         const manifestDir = directory(manifest.path);
@@ -430,7 +444,10 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   if (documents.reduce((a, f) => a + f.size, 0) > 128 * 1024 * 1024) throw Error("Markdown \u548C CSV \u603B\u91CF\u8D85\u8FC7 128 MiB\uFF0C\u8BF7\u5206\u6279\u5BFC\u5165\u3002\u56FE\u7247\u548C\u89C6\u9891\u4E0D\u8BA1\u5165\u6B64\u503C\u3002");
   const paths = new Set(documents.map((f) => f.path));
   const aliases = /* @__PURE__ */ new Map(), views = /* @__PURE__ */ new Map();
-  const settings = (path) => layout[notionId(path)] || {};
+  const settings = (path) => {
+    const id = notionId(path);
+    return id && layout[id] || {};
+  };
   for (const f of documents) {
     const key = stem(f.path), short = folderName(f.path);
     if (short === key) continue;
@@ -444,8 +461,12 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   for (const f of tables) {
     if (!notionId(f.path) || !paths.has(stem(f.path) + "_all.csv") || /_all\.csv$/i.test(f.path)) continue;
     const key = directory(f.path) + "/" + f.size;
-    if (!candidates.has(key)) candidates.set(key, []);
-    candidates.get(key).push(f);
+    let bucket = candidates.get(key);
+    if (!bucket) {
+      bucket = [];
+      candidates.set(key, bucket);
+    }
+    bucket.push(f);
   }
   for (const f of tables) {
     const source = settings(f.path).source;
@@ -453,8 +474,8 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     const matches = (candidates.get(directory(f.path) + "/" + f.size) || []).filter((x) => !source || notionId(x.path) === source);
     if (matches.length !== 1) continue;
     const other = matches[0];
-    const viewText = await (await f.read(signal)).text();
-    if (viewText === await (await other.read(signal)).text()) views.set(f.path, other.path);
+    const viewText = await (await f.read(signal || void 0)).text();
+    if (viewText === await (await other.read(signal || void 0)).text()) views.set(f.path, other.path);
   }
   const resolveTarget = (path, url, map) => {
     const direct = resolveLink(path, url);
@@ -466,16 +487,18 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     }
     return direct;
   };
-  const fileFor = (path, url, attach) => {
+  function fileFor(path, url, attach) {
     const src = all.get(resolveTarget(path, url, all));
     if (!src || paths.has(src.path) || !src.size) return null;
     if (!attach) return src;
-    if (!attachments.has(src.path)) {
+    let entry = attachments.get(src.path);
+    if (!entry) {
       const media2 = { name: assetNames.get(src.path) || base(src.path), mime: mediaTypes[ext(src.path)] || "application/octet-stream", size: src.size };
-      attachments.set(src.path, { src, media: media2 });
+      entry = { src, media: media2 };
+      attachments.set(src.path, entry);
     }
-    return attachments.get(src.path).media;
-  };
+    return entry.media;
+  }
   const docs = [...tables.sort((a, b) => Number(/_all\.csv$/i.test(b.path)) - Number(/_all\.csv$/i.test(a.path))), ...notes.sort((a, b) => a.path.split("/").length - b.path.split("/").length)];
   const bodies = [];
   let counter = 0;
@@ -484,12 +507,13 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     notify?.(++counter, docs.length, file.path);
     if (views.has(file.path)) continue;
     const key = stem(file.path), database = /\.(csv|tsv)$/i.test(file.path), name = displayName(base(key));
-    if (database && /\.csv$/i.test(file.path) && !/_all\.csv$/i.test(file.path) && notionAll.has(key)) {
-      pages.set(file.path, notionAll.get(key));
+    const allPage = notionAll.get(key);
+    if (database && /\.csv$/i.test(file.path) && !/_all\.csv$/i.test(file.path) && allPage) {
+      pages.set(file.path, allPage);
       continue;
     }
-    let text = (await (await file.read(signal)).text()).replace(/^\uFEFF+/, "").replace(/\r\n?/g, "\n");
-    const heading = !database && text.match(/^# (.+)(?:\n|$)/);
+    let text = (await (await file.read(signal || void 0)).text()).replace(/^\uFEFF+/, "").replace(/\r\n?/g, "\n");
+    const heading = !database ? text.match(/^# (.+)(?:\n|$)/) : null;
     if (heading) text = text.slice(heading[0].length).replace(/^\n/, "");
     const label = (heading?.[1]?.trim() || name).normalize("NFC");
     const table = dbs.get(owner(directory(file.path)));
@@ -503,7 +527,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       const cover = fileFor(file.path, style.cover, true);
       if (cover?.mime.startsWith("image/")) {
         p.cover = cover;
-        p.position = Number.isFinite(style.position) ? Math.max(0, Math.min(100, style.position)) : 50;
+        p.position = typeof style.position === "number" && Number.isFinite(style.position) ? Math.max(0, Math.min(100, style.position)) : 50;
       }
     }
     pages.set(file.path, p);
@@ -522,10 +546,13 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       bodies.push({ p, file, text });
     }
   }
-  for (const [path, source] of views) pages.set(path, pages.get(source));
+  for (const [path, source] of views) {
+    const target = pages.get(source);
+    if (target) pages.set(path, target);
+  }
   for (const [path, p] of pages) {
     if (p.db || views.has(path)) continue;
-    let folder = directory(path), parent;
+    let folder = directory(path), parent = null;
     while (folder) {
       parent = byStem.get(owner(folder));
       if (parent && parent !== p && !parent.database) break;
@@ -598,35 +625,37 @@ async function prepareMigration(sources, title, parse, signal, notify) {
         flush();
         continue;
       }
-      const match = line.trim().match(/^(!?)\[([^\]]*)\]\((.+)\)$/);
+      const match = line.trim().match(/^(!?)\[((?:[^\]]|\](?!\())*)\]\((.+)\)$/);
       if (match && !/^(https?:|mailto:|#)/i.test(match[3])) {
-        const [, image, caption, link] = match;
+        const [, , caption, link] = match;
         const dest = resolveTarget(file.path, link, pages);
         const target = pages.get(dest);
         if (target && target !== p) {
           flush();
           if (target.database && (views.has(dest) || settings(dest).inline === true)) {
-            const source = target.blocks[0], db = doc.dbs[source.db];
-            if (views.has(dest)) {
+            const source = target.blocks[0], db = source?.db ? doc.dbs[source.db] : void 0;
+            if (db && views.has(dest)) {
               const configured = tableViews(db, settings(dest));
               out.push(block("database", "", { db: db.id, linked: true, hideTitle: settings(dest).hideTitle === true, views: configured.length ? configured : [newView()] }));
-            } else if (target.parent === p.id && !inlines.some((x) => x.target === target)) {
+            } else if (db && target.parent === p.id && !inlines.some((x) => x.target === target)) {
               inlines.push({ p, target, db });
               out.push(source);
             } else out.push(block("link", "", { page: target.id }));
             continue;
           }
           const owned = target.parent === p.id && !target.db && !out.some((b) => b.type === "page" && b.page === target.id);
-          out.push(block(owned ? "page" : "link", "", { page: target.id }));
-          if (boundless) out.at(-1).depth = markdownDepth(line);
+          const linkBlock = block(owned ? "page" : "link", "", { page: target.id });
+          if (boundless) linkBlock.depth = markdownDepth(line);
+          out.push(linkBlock);
           continue;
         }
         const media2 = fileFor(file.path, link, true);
         if (media2) {
           flush();
           const kind = media2.mime.split("/")[0];
-          out.push(block(["image", "video", "audio"].includes(kind) ? kind : "file", "", { media: media2, alt: caption, caption: caption !== media2.name ? caption : "" }));
-          if (boundless) out.at(-1).depth = markdownDepth(line);
+          const mediaBlock = block(["image", "video", "audio"].includes(kind) ? kind : "file", "", { media: media2, alt: caption, caption: caption !== media2.name ? caption : "" });
+          if (boundless) mediaBlock.depth = markdownDepth(line);
+          out.push(mediaBlock);
           continue;
         }
         unresolved++;
@@ -660,16 +689,16 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     const callouts = out.filter((b) => b.type === "callout");
     callouts.forEach((b, i) => {
       const color = style.callouts?.[i];
-      if (colors.includes(color)) {
+      if (typeof color === "string" && colors.includes(color)) {
         b.color = color;
         b.bg = true;
       }
     });
     if (Array.isArray(style.columns)) for (const group of style.columns) {
       const { start, split, end, ratio } = group;
-      if (![start, split, end].every(Number.isInteger) || start < 0 || start >= split || split >= end || end > out.length) continue;
+      if (typeof start !== "number" || typeof split !== "number" || typeof end !== "number" || ![start, split, end].every(Number.isInteger) || start < 0 || start >= split || split >= end || end > out.length) continue;
       const columns = uid();
-      for (let i = start; i < end; i++) Object.assign(out[i], { columns, side: i < split ? 0 : 1, columnRatio: Number.isFinite(ratio) ? Math.max(20, Math.min(80, ratio)) : 50 });
+      for (let i = start; i < end; i++) Object.assign(out[i], { columns, side: i < split ? 0 : 1, columnRatio: typeof ratio === "number" && Number.isFinite(ratio) ? Math.max(20, Math.min(80, ratio)) : 50 });
     }
     if (out.some((b) => b.columns)) {
       p.columnLayout = true;
@@ -679,11 +708,11 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       p.blocks = p.blocks.filter((b, i, list) => b.type !== "text" || b.html || b.columns || list[i - 1]?.type === "code" || list[i + 1]?.type === "code");
       p.blocks.forEach((b, i) => {
         const next = p.blocks[i + 1], kind = importedCaption(b, next);
-        if (kind === "paragraph") next.mediaCaption = true;
+        if (kind === "paragraph" && next) next.mediaCaption = true;
         if (kind) b.caption = "";
       });
-      if (Number.isInteger(style.spaceBeforeTable) && style.spaceBeforeTable > 0) {
-        const at = p.blocks.findIndex((b) => b.type === "page" && doc.pages[b.page]?.database);
+      if (typeof style.spaceBeforeTable === "number" && Number.isInteger(style.spaceBeforeTable) && style.spaceBeforeTable > 0) {
+        const at = p.blocks.findIndex((b) => b.type === "page" && Boolean(b.page && doc.pages[b.page]?.database));
         if (at >= 0) p.blocks.splice(at, 0, ...Array.from({ length: Math.min(4, style.spaceBeforeTable) }, () => block()));
       }
     }
@@ -707,9 +736,10 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     if (p.parent && !p.db && !linked.has(p.id)) doc.pages[p.parent].blocks.push(block("page", "", { page: p.id }));
   }
   if (root.blocks.length === 1) {
-    const landing = doc.pages[root.blocks[0].page];
+    const landingId = root.blocks[0].page;
+    const landing = landingId ? doc.pages[landingId] : void 0;
     const file = notes.find((f) => pages.get(f.path) === landing);
-    if (file && notionId(file.path) && (settings(file.path).landing || documents.some((f) => directory(f.path) === folderName(file.path)))) {
+    if (landing && file && notionId(file.path) && (settings(file.path).landing || documents.some((f) => directory(f.path) === folderName(file.path)))) {
       delete doc.pages[root.id];
       root = landing;
       root.parent = null;
@@ -731,16 +761,35 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   };
 }
 async function saveMigration(plan, store, signal, notify) {
-  const assets = [];
-  for (let i = 0; i < plan.media.length; i++) {
+  const assets = [], staged = /* @__PURE__ */ new Map();
+  const count = plan.media.length, steps = count > 1 ? count * 2 : count;
+  async function readChecked({ media, src }) {
     ensureActive(signal);
-    const { media, src } = plan.media[i];
-    notify?.(i, plan.media.length, media.name, 0);
-    const blob = await src.read(signal);
+    const blob = await src.read(signal || void 0);
     ensureActive(signal);
-    if (blob.size !== src.size) throw Error("\u6587\u4EF6\u5927\u5C0F\u53D1\u751F\u53D8\u5316 " + media.name);
+    if (!(blob instanceof Blob) || blob.size !== src.size) throw Error("\u6587\u4EF6\u5927\u5C0F\u53D1\u751F\u53D8\u5316 " + media.name);
+    return blob;
+  }
+  if (count > 1) {
+    let remaining = 32 * 1024 * 1024;
+    for (let i = 0; i < count; i++) {
+      notify?.(i, steps, plan.media[i].media.name, 0);
+      const blob = await readChecked(plan.media[i]);
+      if (blob.size <= remaining) {
+        staged.set(i, blob);
+        remaining -= blob.size;
+      }
+    }
+  }
+  for (let i = 0; i < count; i++) {
+    ensureActive(signal);
+    const item = plan.media[i], { media } = item, step = steps - count + i;
+    notify?.(step, steps, media.name, 0);
+    const blob = staged.get(i) ?? await readChecked(item);
+    ensureActive(signal);
+    staged.delete(i);
     const data = new File([blob], media.name, { type: media.mime });
-    const saved = await store.upload(data, (n) => notify?.(i, plan.media.length, media.name, n), signal);
+    const saved = await store.upload(data, (n) => notify?.(step, steps, media.name, n), signal || void 0);
     assets.push(saved.asset);
   }
   ensureActive(signal);
@@ -753,25 +802,25 @@ function safePart(text, fallback) {
 }
 function suffix(id) {
   let n = 0n;
-  for (const ch of id) n = n * 131n + BigInt(ch.codePointAt(0)) & (1n << 128n) - 1n;
+  for (const ch of id) n = n * 131n + BigInt(ch.codePointAt(0) ?? 0) & (1n << 128n) - 1n;
   return "boundless-" + n.toString(16).padStart(32, "0");
 }
 function exportEntries(doc, active, render, display, encodeRows, loadFile) {
   const ids = new Set(active.map((p) => p.id)), paths = /* @__PURE__ */ new Map(), tables = /* @__PURE__ */ new Map(), assets = /* @__PURE__ */ new Map(), assetNames = {};
   function tablePath(db) {
-    if (tables.has(db.id)) return tables.get(db.id);
+    const cached = tables.get(db.id);
+    if (cached) return cached;
     const owner = doc.pages[db.page];
-    let path;
-    if (owner?.database) path = notePath(owner);
-    else path = stem(notePath(owner)) + "/" + safePart(db.title, "Database") + " " + suffix(db.id) + ".csv";
+    const path = owner?.database ? notePath(owner) : stem(notePath(owner)) + "/" + safePart(db.title, "Database") + " " + suffix(db.id) + ".csv";
     tables.set(db.id, path);
     return path;
   }
   function notePath(p) {
-    if (paths.has(p.id)) return paths.get(p.id);
+    const cached = paths.get(p.id);
+    if (cached) return cached;
     const file = safePart(p.title, "Untitled") + " " + suffix(p.id) + (p.database ? ".csv" : ".md");
-    const parent = doc.pages[p.parent];
-    const folder = p.db ? tablePath(doc.dbs[p.db]) : parent && ids.has(parent.id) ? notePath(parent) : "";
+    const parent = p.parent ? doc.pages[p.parent] : void 0;
+    const folder = p.db && doc.dbs[p.db] ? tablePath(doc.dbs[p.db]) : parent && ids.has(parent.id) ? notePath(parent) : "";
     const path = folder ? stem(folder) + "/" + file : file;
     paths.set(p.id, path);
     return path;
@@ -779,15 +828,17 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
   function mediaPath(m, from) {
     if (m.url) return m.url;
     if (!m.asset) return "";
-    if (!assets.has(m.asset)) {
-      const extension = /\.([a-zA-Z0-9]{1,12})$/.exec(m.name || "")?.[0] || "";
-      const filename = safePart(extension ? m.name.slice(0, -extension.length) : m.name, "File") + extension;
-      const target = "assets/" + m.asset + "-" + filename;
+    let target = assets.get(m.asset);
+    if (!target) {
+      const name = m.name || "";
+      const extension = /\.([a-zA-Z0-9]{1,12})$/.exec(name)?.[0] || "";
+      const filename = safePart(extension ? name.slice(0, -extension.length) : name, "File") + extension;
+      target = "assets/" + m.asset + "-" + filename;
       assets.set(m.asset, target);
-      const raw = String(m.name || "").normalize("NFC").replace(/[/\\\u0000-\u001f]/g, "-").trim();
+      const raw = name.normalize("NFC").replace(/[/\\\u0000-\u001f]/g, "-").trim();
       assetNames[target] = raw && raw.length <= 255 ? raw : filename;
     }
-    return relativePath(from, assets.get(m.asset));
+    return relativePath(from, target);
   }
   const out = [];
   for (const p of active) {
@@ -814,10 +865,13 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
       if (!record) continue;
       matrix.push(db.columns.map((c) => {
         if (c.type === "check" && record.props[c.id] == null) return "";
-        if (c.type === "file") return (record.props[c.id] || []).map((m) => mediaPath(m, path)).join(", ");
+        if (c.type === "file") {
+          const files = record.props[c.id];
+          return Array.isArray(files) ? files.map((m) => mediaPath(m, path)).join(", ") : "";
+        }
         if (c.type === "relation") {
           const relIds = record.props[c.id];
-          return Array.isArray(relIds) ? relIds.map((rid) => doc.pages[rid]).filter((x) => x && !trashed(doc, x)).map((x) => x.title || "").join(", ") : "";
+          return Array.isArray(relIds) ? relIds.filter((rid) => typeof rid === "string").map((rid) => doc.pages[rid]).filter((x) => Boolean(x && !trashed(doc, x))).map((x) => x.title || "").join(", ") : "";
         }
         return display(doc, record, c);
       }));
