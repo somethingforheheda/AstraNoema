@@ -106,7 +106,7 @@ def mode(primary, token, actor_id, result):
         person = identity(db, token)
     if not person or (actor_id and actor_id != person["id"]):
         return
-    result["siteActor"] = dict(id=person["id"], name=person["name"])
+    result["siteActor"] = dict(id=person["id"], name=person["name"], username=person["username"])
     if person["siteAdmin"]:
         result["siteAdmin"] = True
     if ident(person["home"]):

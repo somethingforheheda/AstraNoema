@@ -88,15 +88,72 @@ export function done(tx: IDBTransaction): Promise<boolean> {
   })
 }
 
-export function clearTabSessionState() {
+// Older tabs predate the tab-local generation marker. On their first
+// authenticated load keep this user's workspace-local recovery pointers.
+function ownedBy(key: string, user: string) {
+  if (key.startsWith('bl-edit:')) return key.endsWith('|' + user)
+  if (key.startsWith('play:')) {
+    const view = key.split(':', 2)[1]
+    return view === 'boundless-view-' + user ||
+      (view.startsWith('boundless-view-') && view.endsWith('-' + user))
+  }
+  try {
+    const parts: unknown = JSON.parse(key.slice('boundless:filters:1:'.length))
+    return Array.isArray(parts) && parts[String(parts[0]).startsWith('/w/') ? 1 : 0] === user
+  } catch { return false }
+}
+
+function clearTabData(keepUser?: string) {
   try {
     if (typeof sessionStorage === 'undefined' || typeof sessionStorage.key !== 'function') return
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i)
-      if (key && (key.startsWith('play:') || key.startsWith('bl-edit:') || key.startsWith('boundless:filters:1:')))
-        sessionStorage.removeItem(key)
+      if (!key || !(key.startsWith('play:') || key.startsWith('bl-edit:') || key.startsWith('boundless:filters:1:'))) continue
+      if (!keepUser || !ownedBy(key, keepUser)) sessionStorage.removeItem(key)
     }
   } catch { /* sessionStorage is optional */ }
+}
+
+export function clearTabSessionState() {
+  clearTabData()
+  try { sessionStorage.removeItem(sessionKey) } catch { /* optional */ }
+}
+
+// A tab on an access notice or a failed /mode.json never starts TeamCache.
+// Check the local generation there too. The marker survives same-tab navigation
+// gaps, including a sign-out on another tab while this app wasn't loaded.
+export function watchTabSession() {
+  const check = () => {
+    if (generation || stopped) return // handed off to the live cache listener
+    const live = stamp()
+    if (live === null) return
+    try {
+      const before = sessionStorage.getItem(sessionKey) ?? initial
+      if (before !== null && live !== before) clearTabSessionState()
+    } catch { /* optional */ }
+  }
+  check()
+  window.addEventListener('storage', (event) => {
+    if (event.key === sessionKey || event.key === null) check()
+  })
+  window.addEventListener('pageshow', check)
+}
+
+function bindTabLogin(user: string) {
+  try {
+    const prior = sessionStorage.getItem(sessionKey)
+    const token = stamp()
+    // With IndexedDB unavailable a login may not have rotated the local
+    // cache. Only a generation belonging to the verified user can be reused.
+    if (!token?.startsWith(user + '|')) {
+      clearTabData(user)
+      sessionStorage.removeItem(sessionKey)
+      return
+    }
+    if (!prior) clearTabData(user)
+    else if (prior !== token) clearTabData()
+    if (token !== prior) sessionStorage.setItem(sessionKey, token)
+  } catch { /* optional */ }
 }
 
 function clearAccountLocalStorage(token: string, user: string) {
@@ -275,7 +332,10 @@ export async function clearWorkspaceCache(workspace: string, user: string) {
 export async function startTeamCache(
   user: string, onChange: (deleted?: boolean) => void, login = workspaceLogin(''),
 ) {
-  if (initial === null || !localDatabase()) return
+  if (initial === null || !localDatabase()) {
+    bindTabLogin(user)
+    return
+  }
   const current = stamp()
   if (current !== initial && !current?.startsWith(user + '|')) {
     stopped = true
@@ -284,6 +344,7 @@ export async function startTeamCache(
     return
   }
   generation = current?.startsWith(user + '|') ? current : await rotate(user)
+  bindTabLogin(user)
   if (!generation) return
   const scope = workspaceKey(login.id, user)
   const end = () => {

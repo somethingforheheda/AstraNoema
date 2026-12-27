@@ -1,5 +1,5 @@
 export type Registration = 'closed' | 'invite' | 'open'
-export type SiteActor = Readonly<{ id: string; name: string }>
+export type SiteActor = Readonly<{ id: string; name: string; username?: string }>
 
 // Only an explicit site root or a canonical workspace URL is a home. Do not
 // forward a public credential, an invitation or an OAuth request to it.

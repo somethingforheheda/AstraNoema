@@ -68,7 +68,7 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, actor: Option<&Actor>, out: &mu
         {
             return Ok(());
         }
-        out["siteActor"] = json!({"id":id,"name":person["name"]});
+        out["siteActor"] = json!({"id":id,"name":person["name"],"username":person["username"]});
         if person["siteAdmin"].yes() {
             out["siteAdmin"] = true.into();
         }

@@ -116,6 +116,25 @@ def test_self_registration_creates_an_isolated_owner_not_a_site_member(server):
     assert not any(k in str(report) for k in ("verifier", "salt", "password", "欢迎使用无界笔记"))
 
 
+def test_site_identity_distinguishes_self_on_invitations_without_listing_other_accounts(server):
+    app, admin, _ = server
+    policy(admin, "open")
+    first, second = connect(app), connect(app)
+    mine, theirs = signup(first, "personal.alpha"), signup(second, "personal.beta")
+    post(first, "me", path=mine, name="同名样例")
+    post(second, "me", path=theirs, name="同名样例")
+    for client, destination, username in [
+        (first, theirs, "personal.alpha"),
+        (second, mine, "personal.beta"),
+        (admin, mine, "owner"),
+    ]:
+        cfg = mode(client, destination)
+        assert "actor" not in cfg
+        assert cfg["siteActor"]["username"] == username
+        assert set(cfg["siteActor"]) == {"username", "name", "id"}
+        assert "siteActor" not in mode(connect(app), destination)
+
+
 def test_competing_signups_and_workspace_limit_are_transactional(server):
     app, admin, primary = server
     owner = policy(admin, "open")

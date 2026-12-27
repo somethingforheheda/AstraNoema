@@ -61,11 +61,26 @@ def verify(row, password):
     need(ok and hmac.compare_digest(actual, row["verifier"]) and not row["disabled"], "账号或密码不正确", 401)
 
 
-def account(db, account_id):
+def _enabled_account(db, account_id):
     row = db.execute("SELECT * FROM users WHERE id=? AND disabled=0", (account_id,)).fetchone()
-    need(row, "登录已过期", 401)
+    if not row:
+        return None
     code = guest_key(row["id"]) if row["kind"] == "anonymous" else load(row["prefs"]).get("portrait", "")
     return Actor(row["id"], row["name"], row["kind"], portrait=code)
+
+
+def account(db, account_id):
+    user = _enabled_account(db, account_id)
+    need(user, "登录已过期", 401)
+    return user
+
+
+def sharing_target(db, target):
+    # A missing recipient or a group outside the sender's scope says
+    # nothing about the validity of the sender's own session.
+    user = _enabled_account(db, target)
+    need(user)
+    return user
 
 
 def issue(db, user, device, remember=False, share=""):
@@ -899,7 +914,7 @@ def sharing(site, scope, cmd, m):
         need(subject != row["owner"], "无法移除页面所有者", 422)
         role = level(m.get("role"))
         if subject != "members" and subject not in scope.spaces:
-            who = account(db, subject)
+            who = sharing_target(db, subject)
             need(not who.public and (who.member or role < FULL))
         if role and m.get("onlyIfAbsent") is True:
             need(db.execute("INSERT OR IGNORE INTO acl VALUES(?,?,?)", (pid, subject, role)).rowcount == 1,
@@ -995,7 +1010,7 @@ def sharing(site, scope, cmd, m):
                 ),
             )
     elif cmd == "transfer":
-        target = account(db, m.get("target"))
+        target = sharing_target(db, m.get("target"))
         need(u.id == row["owner"] and target.member and target.id != u.id and scope.role(pid) == FULL)
         db.execute("UPDATE pages SET owner=? WHERE id=?", (target.id, pid))
         db.execute("INSERT OR REPLACE INTO acl VALUES(?,?,?)", (pid, u.id, EDIT))

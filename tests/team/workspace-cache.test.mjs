@@ -12,7 +12,7 @@ const bundle = await build({
     contents: `
       export { send, config, bindWorkspace, expire } from './net'
       export { startTeamCache, TeamCache } from './team-cache'
-      export { currentGeneration, cachedWorkspaceScopes, retireWorkspaceScope, workspaceLogin } from './cache-session'
+      export { currentGeneration, cachedWorkspaceScopes, retireWorkspaceScope, watchTabSession, workspaceLogin } from './cache-session'
       export { scopeHash } from './asset-policy'
     `,
   },
@@ -117,6 +117,60 @@ function browser(workerGone = false) {
   }
   return { tab, storage, removed, messages, puts, fill() { full = true }, beforeCommit(fn) { onPut = fn } }
 }
+
+test('gate and failed-boot tabs discard prior login state even without an editor or IndexedDB', async () => {
+  const lookup = 'boundless-team-session'
+  let current = 'owner|one'
+  const local = new Map()
+  const marker = 'bl-edit:' + origin + '|/w/mine|owner'
+  const filter = 'boundless:filters:1:["/w/mine","owner","page"]'
+  const play = 'play:boundless-view-mine-owner:file'
+  const tab = () => {
+    const window = new EventTarget()
+    const api = script.runInNewContext({
+      window, location: { origin, pathname: '/' }, Event, setTimeout, clearTimeout, crypto,
+      localStorage: { getItem: key => key === lookup ? current : null },
+      sessionStorage: {
+        get length() { return local.size },
+        key: n => [...local.keys()][n] ?? null,
+        getItem: key => local.get(key) ?? null,
+        setItem: (key, value) => local.set(key, value),
+        removeItem: key => local.delete(key),
+      },
+    })
+    api.watchTabSession()
+    return {
+      visit: user => api.startTeamCache(user, () => assert.fail('unexpected login change')),
+      event: type => window.dispatchEvent(Object.assign(new Event(type), { key: lookup })),
+    }
+  }
+  for (const signal of ['storage', 'pageshow', 'navigation']) {
+    current = 'owner|one'
+    local.clear()
+    local.set('unrelated', 'keep')
+    local.set('boundless:filters:1:["former","db"]', 'obsolete')
+    local.set('bl-edit:' + origin + '|/w/other|former', 'obsolete')
+    local.set('play:boundless-view-former:file', 'obsolete')
+    for (const key of [marker, filter, play]) local.set(key, 'saved')
+    await tab().visit('owner')
+    assert.ok(![...local.values()].includes('obsolete'))
+    const inactive = tab()
+    inactive.event('pageshow')
+    for (const key of [marker, filter, play]) assert.equal(local.get(key), 'saved')
+    current = 'other|two'
+    if (signal === 'navigation') tab()
+    else inactive.event(signal)
+    assert.deepEqual([...local], [['unrelated', 'keep']])
+  }
+
+  // localStorage can remain unchanged across accounts when there is no IDB.
+  current = 'owner|one'
+  await tab().visit('owner')
+  local.set(filter, 'old account')
+  await tab().visit('other')
+  assert.equal(local.has(filter), false)
+  assert.equal(local.get('unrelated'), 'keep')
+})
 
 test('another login clears only this tab’s session data before an offline recheck, including a resumed tab', async () => {
   for (const signal of ['storage', 'pageshow']) {

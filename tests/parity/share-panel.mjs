@@ -23,23 +23,28 @@ test('collaboration creates a private root and sharing works on that page only',
       return response.json()
     }
     const { code } = await api('invite', { kind: 'member' })
-    await api('join', { username: 'collaborator', password: randomUUID(), name: 'Reader', invite: code }, headers)
+    const joined = await fetch(endpoint, {
+      method: 'POST', headers,
+      body: JSON.stringify({ action: 'join', username: 'collaborator', password: randomUUID(), name: 'Reader', invite: code }),
+    })
+    assert.equal(joined.status, 200)
+    const readerCookie = joined.headers.getSetCookie()[0].split(';')[0]
     const seed = await api('sync')
     const reader = seed.people.find(u => u.username === 'collaborator')
     const id = 'origin', stamp = Date.now()
     await api('commit', { since: seed.rev, access: seed.access, request: randomUUID(), versions: { pages: {}, dbs: {} },
       delta: { pages: { [id]: { id, parent: null, title: 'Original', props: {}, created: stamp, updated: stamp,
         blocks: [{ id: 'entry', type: 'text', html: 'Existing content' }] } } } })
-    const session = async check => {
-      const page = await openPage(browser, base, cookie)
+    const session = async (check, as = cookie, target = id) => {
+      const page = await openPage(browser, base, as)
       const actions = [], errors = []
       page.setDefaultTimeout(6500)
       page.on('pageerror', error => errors.push(error.message))
       page.on('request', r => { if (r.method() === 'POST' && r.url() === endpoint) actions.push(r.postDataJSON()) })
       await page.context().route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort())
       try {
-        await page.goto(base + '/#/' + id)
-        await waitForEditor(page, id)
+        await page.goto(base + '/#/' + target)
+        await waitForEditor(page, target)
         await check(page, actions)
         assert.deepEqual(errors, [])
       } finally { await page.context().close() }
@@ -297,5 +302,51 @@ test('collaboration creates a private root and sharing works on that page only',
           assert.equal(actions.filter(a => a.action === 'grant').length, 0)
         } finally { hold.resolve() }
       })
+    })
+    await t.test('a co-manager can reach the invitation link and sees only editable group controls', async () => {
+      const pageId = seed.doc.home
+      await api('grant', { page: pageId, target: 'members', role: 5 })
+      const invitation = await api('invite', { kind: 'member' })
+      await api('join', { username: 'new-reader', password: randomUUID(), invite: invitation.code }, headers)
+      await session(async page => {
+        for (const [width, query] of [[1280, 'new-reader'], [375, 'no-match']]) {
+          await page.setViewportSize({ width, height: 750 })
+          await page.locator(ordinary).click()
+          const panel = await opened(page)
+          await panel.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {}))))
+          const advanced = panel.locator('.bl-share-advanced')
+          const before = await advanced.boundingBox()
+          await panel.locator('.bl-invite-line input').fill(query)
+          const link = btn(panel, '通过链接邀请')
+          await link.waitFor()
+          // Playwright click() would scroll a clipped action into view.
+          const point = await link.evaluate(el => {
+            const r = el.getBoundingClientRect()
+            const body = el.closest('.bl-share-body').getBoundingClientRect()
+            const x = r.x + r.width / 2, y = r.y + r.height / 2
+            return { x, y, visible: r.bottom <= body.bottom + 1 && el.contains(document.elementFromPoint(x, y)) }
+          })
+          assert.ok(point.visible)
+          assert.equal(Math.round((await advanced.boundingBox()).y - before.y), 0)
+          await page.mouse.click(point.x, point.y)
+          await btn(page, '生成邀请链接').waitFor()
+          await page.keyboard.press('Escape')
+          await page.locator('#dialog .modal').waitFor({ state: 'detached' })
+        }
+      }, readerCookie, pageId)
+      const group = await api('space', { kind: 'group', name: 'Viewers group', visibility: 'open' })
+      await api('grant', { page: pageId, target: group.id, role: 2 })
+      const check = async editable => session(async (page, actions) => {
+        await page.locator(ordinary).click()
+        const panel = await opened(page)
+        const row = panel.locator('.bl-share-list .bl-row', { hasText: 'Viewers group' })
+        assert.match(await row.innerText(), /可评论/)
+        assert.equal(await row.locator('button.picker').count(), editable ? 1 : 0)
+        assert.equal(actions.filter(a => a.action === 'grant').length, 0)
+      }, readerCookie, pageId)
+      await check(false)
+      await api('membership', { id: group.id, user: reader.id, role: 1 })
+      await check(true)
+      assert.equal((await api('sharing', { page: pageId })).grants[group.id], 2)
     })
   }))

@@ -2,7 +2,7 @@
 //! anonymous links. Preview always uses the real projection.
 use crate::{
     admin::membership,
-    auth::account,
+    auth::{account, sharing_target},
     common::*,
     projection::{assets, project_db, project_page},
     scope::Scope,
@@ -41,7 +41,7 @@ fn describe(s: &Scope, pid: &str) -> Result<J> {
     Ok(J::Array(why))
 }
 fn preview(s: &Scope, pid: &str, target: &str) -> Result<J> {
-    let u = account(s.db, target)?;
+    let u = sharing_target(s.db, target)?;
     need(
         !u.public()
             && (u.member()
@@ -425,7 +425,7 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
             ensure(target != row.owner, 422, "无法移除页面所有者")?;
             let role = level(&m["role"], FULL)?;
             if target != "members" && !s.spaces.contains_key(target) {
-                let a = account(db, target)?;
+                let a = sharing_target(db, target)?;
                 need(!a.public() && (a.member() || role < FULL))?;
             }
             if role > 0 {
@@ -493,7 +493,7 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
         }
         "link" | "web-link" => publish(s, pid, m, cmd == "web-link")?,
         "transfer" => {
-            need(row.owner == u.id && target != u.id && account(db, target)?.member())?;
+            need(row.owner == u.id && target != u.id && sharing_target(db, target)?.member())?;
             db.execute("UPDATE pages SET owner=? WHERE id=?", [target, pid])?;
             db.execute(
                 "INSERT OR REPLACE INTO acl VALUES(?,?,?)",

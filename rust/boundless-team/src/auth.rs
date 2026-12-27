@@ -60,10 +60,25 @@ pub fn username(v: &J) -> Result<String> {
     )?;
     Ok(name)
 }
-pub fn account(db: &Db, id: &str) -> Result<Actor> {
-    let u=one(db,"SELECT id,name,kind,json_extract(prefs,'$.portrait') AS portrait FROM users WHERE id=? AND disabled=0",[id])?.ok_or_else(||err(401,"登录已过期"))?;
-    Ok(Actor::from_row(&u, String::new()))
+fn enabled_account(db: &Db, id: &str) -> Result<Option<Actor>> {
+    let user = one(
+        db,
+        "SELECT id,name,kind,json_extract(prefs,'$.portrait') AS portrait
+         FROM users WHERE id=? AND disabled=0",
+        [id],
+    )?;
+    Ok(user.map(|u| Actor::from_row(&u, String::new())))
 }
+
+pub fn account(db: &Db, id: &str) -> Result<Actor> {
+    enabled_account(db, id)?.ok_or_else(|| err(401, "登录已过期"))
+}
+
+// The target of a sharing operation is not the authenticated sender.
+pub fn sharing_target(db: &Db, id: &str) -> Result<Actor> {
+    enabled_account(db, id)?.ok_or_else(|| err(403, DENY))
+}
+
 pub fn resolve_link(db: &Db, code: &str) -> Result<J> {
     let closed = || err(410, "分享链接已关闭或过期");
     if !ident(code) {

@@ -127,9 +127,15 @@ function visitWorkspace(hash = '') {
   location.reload()
 }
 
+function accountLabel(actor: SiteActor) {
+  return actor.username && actor.username !== actor.name
+    ? L(actor.name + '（' + actor.username + '）', actor.name + ' (' + actor.username + ')')
+    : actor.name
+}
+
 export function accept(cfg: { actor?: SiteActor; siteActor?: SiteActor; siteHome?: string }) {
   preferences()
-  const actor = cfg.actor ?? cfg.siteActor
+  const actor = cfg.actor && cfg.actor.id !== cfg.siteActor?.id ? cfg.actor : cfg.siteActor
   const invite = new URLSearchParams(location.hash.slice(1)).get('join')
   if (!actor || !invite) return visitWorkspace()
   const submit = authSubmit(L('使用当前账号接受邀请', 'Accept with this account'))
@@ -151,29 +157,38 @@ export function accept(cfg: { actor?: SiteActor; siteActor?: SiteActor; siteHome
     if (!cfg.actor) location.replace(siteHome(cfg.siteHome) ? cfg.siteHome : '/')
     else visitWorkspace()
   }, 'btn border'))
+  const name = accountLabel(actor)
   authPage()(
     L('接受邀请', 'Accept invitation'),
-    L('当前已登录为 ' + actor.name + '。若要使用其他账号，请在无痕窗口打开邀请链接。',
-      'Signed in as ' + actor.name + '. Open the invitation in a private window to use another account.'),
+    L('当前已登录为 ' + name + '。若要使用其他账号，请在无痕窗口打开邀请链接。',
+      'Signed in as ' + name + '. Open the invitation in a private window to use another account.'),
     form, submit,
   )
 }
 
-export function workspaceAccess(actor: SiteActor, home: string) {
+type AccessOptions = { home: string; local?: () => void; kind?: string }
+
+function localLogin(open?: () => void) {
+  return open && btn(null, L('使用工作区独立账号登录', 'Sign in with a separate workspace account'), open, 'btn border')
+}
+
+export function workspaceAccess(actor: SiteActor, { home, local }: AccessOptions) {
   preferences()
+  const name = accountLabel(actor)
   const link = h('a', { class: 'btn primary', href: home }, L('前往我的工作区', 'Go to my workspace'))
   authPage()(
     L('此账号暂无工作区访问权限', 'You don’t have access to this workspace'),
-    L('当前账号 · ' + actor.name + '。如需加入，请向工作区成员索取邀请链接。',
-      'Signed in as ' + actor.name + '. To join, ask a workspace member for an invitation link.'),
-    div('bl-stack', link), link,
+    L('当前账号 · ' + name + '。如需加入，请向工作区成员索取邀请链接。',
+      'Signed in as ' + name + '. To join, ask a workspace member for an invitation link.'),
+    div('bl-stack', link, localLogin(local)), link,
   )
 }
 
-export function sharedPageAccess(page: string, actor: SiteActor, workspaceKind?: string) {
+export function sharedPageAccess(page: string, actor: SiteActor, { home, local, kind }: AccessOptions) {
   preferences()
+  const name = accountLabel(actor)
   const status = div({ class: 'bl-sub', role: 'status' })
-  const request = workspaceKind && ['owner', 'admin', 'member'].includes(workspaceKind)
+  const request = kind && ['owner', 'admin', 'member'].includes(kind)
     ? btn(null, L('申请访问', 'Request access'), async (_: Event, button: HTMLButtonElement) => {
         button.disabled = true
         try {
@@ -185,11 +200,11 @@ export function sharedPageAccess(page: string, actor: SiteActor, workspaceKind?:
         }
       }, 'btn primary')
     : null
-  const home = h('a', { class: 'btn border', href: '/' }, L('前往我的工作区', 'Go to my workspace'))
+  const link = h('a', { class: 'btn border', href: home }, L('前往我的工作区', 'Go to my workspace'))
   authPage()(
     L('此账号暂无页面访问权限', 'You don’t have access to this page'),
-    L('当前账号 · ' + actor.name + '。你仍可在原标签页里查看公开分享。',
-      'Signed in as ' + actor.name + '. You can still view the public link in its original tab.'),
-    div('bl-stack', status, request, home), request ?? home,
+    L('当前账号 · ' + name + '。你仍可在原标签页里查看公开分享。',
+      'Signed in as ' + name + '. You can still view the public link in its original tab.'),
+    div('bl-stack', status, request, link, localLogin(local)), request ?? link,
   )
 }

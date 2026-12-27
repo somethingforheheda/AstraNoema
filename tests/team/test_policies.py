@@ -692,6 +692,44 @@ def test_make_private_clears_requests_and_sharing_reports_pending_invites(server
     assert after["hasInvites"] is False
 
 
+def test_unjoined_sharing_subject_is_not_a_login_failure(server):
+    app, owner, _ = server
+    manager = add(app, owner, "co-manager")
+    mid = post(manager, "sync")["user"]["id"]
+    page = post(owner, "sync")["doc"]["home"]
+    post(owner, "grant", page=page, target=mid, role=5)
+    for visibility in ("open", "closed", "private"):
+        group = post(owner, "space", name=visibility, kind="group", visibility=visibility)["id"]
+        post(manager, "grant", 403, page=page, target=group, role=2, onlyIfAbsent=True)
+        post(owner, "grant", page=page, target=group, role=4)
+        for level in (0, 1, 5):
+            post(manager, "grant", 403, page=page, target=group, role=level)
+            assert post(owner, "sharing", page=page)["grants"][group] == 4
+        post(owner, "membership", id=group, user=mid, role=1)
+        post(manager, "grant", page=page, target=group, role=2)
+        assert post(owner, "sharing", page=page)["grants"][group] == 2
+        post(owner, "membership", id=group, user=mid, role=0)
+        post(manager, "grant", 403, page=page, target=group, role=0)
+        assert post(owner, "sharing", page=page)["grants"][group] == 2
+        post(owner, "grant", page=page, target=group, role=0)
+    assert post(manager, "sync")["user"]["id"] == mid
+    assert post(owner, "sharing", page=page)["grants"] == {mid: 5}
+
+
+@pytest.mark.parametrize("action", ["grant", "preview", "transfer"])
+def test_disabled_sharing_recipient_does_not_expire_sender(server, action):
+    app, owner, _ = server
+    peer = add(app, owner, "former-peer")
+    uid = post(peer, "sync")["user"]["id"]
+    before = post(owner, "sync")
+    page = before["doc"]["home"]
+    post(owner, "disable", user=uid, disabled=True)
+    post(owner, action, 403, page=page, target=uid, role=1)
+    latest = post(owner, "sharing", page=page)
+    assert latest["owner"] == before["user"]["id"] and uid not in latest["grants"]
+    post(peer, "sync", 401)
+
+
 def test_disabled_user_is_removed_from_shared_area_and_sharing_list(server):
     app, owner, site = server
     peer = add(app, owner, "disabled-peer")

@@ -310,7 +310,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   const groups: Space[] = S.team.info.spaces
   // A co-manager can read a listed group's name without having joined it.
   // Invite choices below continue to require membership.
-  const groupNames = new Map(groups.map(g => [g.id, g.name]))
+  const listedGroups = new Map(groups.map(g => [g.id, g]))
   let active = initial
   const back = () => {
     const latest = S.doc?.pages[page]
@@ -355,18 +355,20 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   for (const [id, role] of Object.entries(meta.grants)) {
     if (id === 'members' || (typeof role !== 'number' && typeof role !== 'string')) continue
     const u = people.find((x) => x.id === id)
-    const t = u?.name || groupNames.get(id) || L('团队', 'Team')
-    list.append(
-      row(
-        flex(u ? person(u) : t),
-        chooser(
+    const group = listedGroups.get(id)
+    const t = u?.name || group?.name || L('团队', 'Team')
+    // A grant is visible to page managers even if its group isn't in
+    // their membership scope. Match the invitation picker and the server.
+    const editable = !!u || (group?.role ?? 0) > 0
+    const access = editable
+      ? chooser(
           opts(allowFull(id), true),
           role,
           (v: string) => set('grant', { target: id, role: +v }),
           L(t + ' 的权限', 'Access for ' + t),
-        ),
-      ),
-    )
+        )
+      : div({ class: 'bl-owner-access', title: L('仅已加入该团队的页面管理者可调整', 'Only page managers in this team can change access') }, labels[+role])
+    list.append(row(flex(u ? person(u) : t), access))
   }
   for (const id of meta.requests) {
     const u = people.find((x) => x.id === id)

@@ -1,5 +1,5 @@
 import { base, workspaceBase, isPublicPath, config, expire, clearExpiredLogin, isLoginScreen } from './net'
-import { startTeamCache, workspaceLogin } from './cache-session'
+import { startTeamCache, watchTabSession, workspaceLogin } from './cache-session'
 import { homeVisit, siteHome } from './site-route'
 import './team.css'
 import './agent.css'
@@ -57,6 +57,7 @@ function showFirstPage(first: { title: string; icon: string; lines: string[][]; 
 }
 
 async function boot() {
+  watchTabSession()
   window.boundlessPath = base
   const [fragment, params] = location.hash.split('?')
   const page = fragment.match(/^#\/([\w-]+)$/)?.[1]
@@ -119,19 +120,23 @@ async function boot() {
   if (!cfg.actor) {
     if (!isPublicPath && !cfg.siteActor) await clearExpiredLogin()
     const { login, sharedPageAccess, workspaceAccess } = await import('./login')
-    if (page && cfg.siteActor) return sharedPageAccess(page, cfg.siteActor)
-    // A registered account already has a site session. Re-entering its
-    // password cannot grant access to an unrelated private workspace.
-    if (!isPublicPath && workspaceBase && cfg.siteActor && siteHome(cfg.siteHome) &&
-        cfg.siteHome !== workspaceBase + '/' && homeVisit(firstRoute))
-      return workspaceAccess(cfg.siteActor, cfg.siteHome)
+    if (!isPublicPath && cfg.siteActor) {
+      const home = siteHome(cfg.siteHome) ? cfg.siteHome : '/'
+      // A primary account may still have a separate, pre-registry login
+      // in the destination workspace. Never assume the two are the same.
+      const local = workspaceBase && !cfg.siteHome && cfg.ready && !cfg.claim ? () => login(cfg) : undefined
+      if (page) return sharedPageAccess(page, cfg.siteActor, { home, local })
+      if (workspaceBase && home !== workspaceBase + '/' && homeVisit(firstRoute) && !cfg.claim && cfg.ready)
+        return workspaceAccess(cfg.siteActor, { home, local })
+    }
     return login(cfg)
   }
   if (!isPublicPath && location.hash === '#register') history.replaceState(null, '', workspaceBase + '/')
   if (fromShare) {
     if (!cfg.pageAccess) {
       const { sharedPageAccess } = await import('./login')
-      return sharedPageAccess(page, cfg.actor, cfg.actor.kind)
+      const actor = cfg.siteActor?.id === cfg.actor.id ? cfg.siteActor : cfg.actor
+      return sharedPageAccess(page, actor, { home: siteHome(cfg.siteHome) ? cfg.siteHome : '/', kind: cfg.actor.kind })
     }
     history.replaceState(null, '', (workspaceBase || '') + '/#/' + page)
   }

@@ -1,6 +1,6 @@
 """Explain an effective grant without returning another account's workspace."""
 
-from .access import Scope, account
+from .access import Scope, account, sharing_target
 from .core import EDIT, FULL, need
 from .workspace import project_db, project_page, raw
 
@@ -30,7 +30,7 @@ def preview(s, m):
     db = s.db
     pid = m["page"]
     need(s.u.member and s.role(pid) == FULL)
-    target = account(db, m["target"])
+    target = sharing_target(db, m["target"])
     need(
         not target.public
         and (

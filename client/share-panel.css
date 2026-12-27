@@ -101,6 +101,10 @@
 .bl-share-body > div {padding:15px 16px}
 .bl-share-dialog .bl-share-main {display:flex;flex-direction:column;gap:15px;padding-bottom:13px}
 .bl-share-list.bl-stack {gap:9px}
+/* A manager with only the owner row and no access section still needs
+   space under the input for the 96px picker plus its offset. Keep the
+   footer fixed on focusout, including when recipient tokens wrap. */
+.bl-share-main > .bl-share-list:last-child {min-height:80px;align-content:start}
 .bl-request-actions {display:flex;gap:6px;align-items:center}
 .bl-request-actions .btn {font-size:14px;min-height:32px}
 .bl-share-list .bl-share-request {display:grid;grid-template-columns:minmax(0,1fr) auto auto}
