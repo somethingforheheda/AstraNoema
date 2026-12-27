@@ -488,10 +488,15 @@ function clearCells(ctx,rect=null){
     setCell(S.doc,p,c,['person','relation','multi','file'].includes(c.type)?[]:c.type==='check'?false:'')
   }),L('清空单元格','Clear cells'))
 }
+// Focus can still be on a cell behind a detail panel. Keep row and cell
+// actions in the active pane, including when the panel holds its own table.
+function activeTablePane(el){
+  return !!S.peekId===!!el?.closest?.('#peek')
+}
 // An opening picker can leave native focus on the cell for a frame. Do not
 // send text, selection shortcuts or clipboard operations through its backdrop.
 function coveredCell(el){
-  return hasPop()||isModal()&&!el?.closest?.('#dialog .modal')||!!$('.pick-layer:not(.pick-leaving)')
+  return !activeTablePane(el)||hasPop()||isModal()&&!el?.closest?.('#dialog .modal')||!!$('.pick-layer:not(.pick-leaving)')
 }
 function keydown(e,ctx,p,c,el){
   if(e.isComposing||e.keyCode===229||e.target!==el||coveredCell(el))return
@@ -987,6 +992,23 @@ class VirtualTableController{
     if(S.drag?.type==='dbcol'&&S.drag.owner===this)S.drag=null
   }
 
+  cancelRowAnimation(entry){
+    const anim=entry.anim
+    if(anim){
+      entry.anim=null
+      anim.cancel()
+    }
+  }
+
+  runRowAnimation(entry,frames,duration){
+    this.cancelRowAnimation(entry)
+    let anim: any=null
+    anim=animateUI(entry.el,frames,duration,undefined,()=>{
+      if(anim&&entry.anim===anim)entry.anim=null
+    })||null
+    entry.anim=anim
+  }
+
   destroy(){
     this.destroyed=true
     this.cancelWidth?.()
@@ -996,6 +1018,7 @@ class VirtualTableController{
     this.summaryToken++
     for(const fid of this.summaryFrames)cancelAnimationFrame(fid)
     this.summaryFrames.clear()
+    for(const entry of this.mounted.values())this.cancelRowAnimation(entry)
     this.vscroll.removeEventListener('scroll',this.onScrollBound)
     window.removeEventListener('resize',this.onWindowResizeBound)
     window.removeEventListener('orientationchange',this.onWindowResizeBound)
@@ -1227,6 +1250,7 @@ class VirtualTableController{
     this.summaryFrames.clear()
     for(const [idx,entry] of this.mounted){
       this.unobserveRow(entry)
+      this.cancelRowAnimation(entry)
       entry.el.remove()
     }
     this.mounted.clear()
@@ -1266,8 +1290,7 @@ class VirtualTableController{
           const dy=oldY-newY
           if(dy<-8)openedDown=true
           if(Math.abs(dy)>=2&&Math.abs(dy)<=vh*1.15){
-            entry.el.getAnimations?.().forEach(a=>a.cancel())
-            animateUI(entry.el,[{transform:'translate3d(0,'+oldY+'px,0)'},{transform:'translate3d(0,'+newY+'px,0)'}],225)
+            this.runRowAnimation(entry,[{transform:'translate3d(0,'+oldY+'px,0)'},{transform:'translate3d(0,'+newY+'px,0)'}],225)
             animated++
           }
         }else if(structuralChange&&fresh.length<24){
@@ -1275,16 +1298,15 @@ class VirtualTableController{
         }
       }
       fresh.forEach(({entry,newY},i)=>{
-        entry.el.getAnimations?.().forEach(a=>a.cancel())
         if(openedDown){
           const stagger=Math.min(i,5)*15
-          animateUI(entry.el,[
+          this.runRowAnimation(entry,[
             {opacity:0,transform:'translate3d(0,'+(newY-6)+'px,0)'},
             {opacity:0,offset:0.3,transform:'translate3d(0,'+(newY-4)+'px,0)'},
             {opacity:1,transform:'translate3d(0,'+newY+'px,0)'}
           ],220+stagger)
         }else{
-          animateUI(entry.el,[{opacity:0.45,transform:'translate3d(0,'+(newY+5)+'px,0)'},{opacity:1,transform:'translate3d(0,'+newY+'px,0)'}],175)
+          this.runRowAnimation(entry,[{opacity:0.45,transform:'translate3d(0,'+(newY+5)+'px,0)'},{opacity:1,transform:'translate3d(0,'+newY+'px,0)'}],175)
         }
       })
     }
@@ -1776,6 +1798,7 @@ class VirtualTableController{
     const visCols=computeVisibleColumns(this.metrics,scrollLeft,vw,2,pinnedCols)
 
     this.lastAnchorIndex=win.anchorIndex
+    this.body.classList.toggle('db-compressed',win.mapping.compressed)
     this.body.style.height=Math.max(0,win.mapping.virtualHeight)+'px'
     this.renderHeader(visCols)
     if(this.footer){
@@ -1788,10 +1811,10 @@ class VirtualTableController{
     for(const [idx,entry] of this.mounted){
       if(!wanted.has(idx)){
         this.unobserveRow(entry)
+        this.cancelRowAnimation(entry)
         entry.el.remove()
         this.mounted.delete(idx)
         if(entry.item.kind==='row'&&this.rowPool.length<48){
-          entry.el.getAnimations?.().forEach(a=>a.cancel())
           this.rowPool.push(entry)
         }
       }
@@ -2364,14 +2387,15 @@ export function setupDB(){
     },
     addRow:(p,b)=>{const ctx=contexts.get(b.id);if(ctx)addRow(ctx)}})
   document.addEventListener('pointerdown',e=>{
-    if((e.target as any).closest('.db-cell,#pop,.bulk-bar,.row-tools,.fill-handle'))return
+    if(!activeTablePane(e.target)||(e.target as Element).closest?.('.db-cell,#pop,.bulk-bar,.row-tools,.fill-handle'))return
     S.cell=null
     for(const [id,sel] of selections){
       if(sel.ranges.length){sel.clear();syncSelectionDOM(contexts.get(id))}
     }
     $$('.db-cell.focused,.in-range').forEach(x=>x.classList.remove('focused','in-range'))
     for(const [id,selection] of S.rows){
-      if(!selection.size||(e.target as any).closest('.database')?.dataset.block===id)continue
+      if(!selection.size||!activeTablePane(contexts.get(id)?.root)||
+        (e.target as Element).closest?.('.database')?.getAttribute('data-block')===id)continue
       selection.clear();if(contexts.has(id))updateSelected(contexts.get(id))
     }
   },true)
@@ -2393,8 +2417,13 @@ export function setupDB(){
   document.addEventListener('copy',e=>clipboard(e,false))
   document.addEventListener('cut',e=>clipboard(e,true))
   document.addEventListener('keydown',e=>{
-    if(e.defaultPrevented||e.isComposing||e.keyCode===229||coveredCell(e.target)||(e.target as any).closest('input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog'))return
-    const ctx=[...contexts.values()].find(c=>c.root.isConnected&&S.rows.get(c.b.id)?.size)
+    if(e.key!=='Escape'&&e.key!=='Delete'&&e.key!=='Backspace')return
+    const target=e.target as Element
+    if(e.defaultPrevented||e.isComposing||e.keyCode===229||coveredCell(target)||
+      target.closest?.('input,textarea,.picker,[contenteditable=true],[contenteditable=plaintext-only],#dialog'))return
+    const table=target.closest?.('.database')
+    const ctx=[...contexts.values()].find(c=>c.root.isConnected&&activeTablePane(c.root)&&
+      (!table||c.root===table)&&S.rows.get(c.b.id)?.size)
     if(!ctx)return
     if(e.key==='Escape'){stop(e);selected(ctx).clear();updateSelected(ctx)}
     if(e.key==='Delete'||e.key==='Backspace'){stop(e);removeRows(ctx,selectedRows(ctx))}

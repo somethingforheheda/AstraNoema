@@ -689,7 +689,10 @@ def prefs(site, db, u, cmd, m):
     return dict(providers=lists(db, u.id), defaults=settings(db, u.id), usage=count(db, u.id))
 
 
-def gateway(site, db, u, m, kind="chat", automatic=None, *, agent_binding=None, run=None, job=None, attempt=None):
+def gateway(
+    site, db, u, m, kind="chat", automatic=None, *,
+    agent_binding=None, run=None, job=None, attempt=None, edit_plan=False,
+):
     cfg = settings(db, u.id)
     default = cfg.get(kind) or ((cfg.get("chat") or cfg.get("agent")) if kind != "audio" else None) or {}
     pid = m.get("provider") or default.get("provider")
@@ -714,6 +717,9 @@ def gateway(site, db, u, m, kind="chat", automatic=None, *, agent_binding=None, 
         job=job,
         version=version,
         attempt=attempt,
-        check_access=bool(automatic) or has_sources(m),
+        # All write proposals carry the original permission epoch, even when
+        # creating a new page without a source. Avoid calls that cannot commit.
+        edit_plan=edit_plan,
+        check_access=bool(automatic) or has_sources(m) or edit_plan,
     )
     return gw

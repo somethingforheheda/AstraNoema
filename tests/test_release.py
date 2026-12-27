@@ -1,23 +1,117 @@
 """Release artifacts must be complete, reproducible and free of local data."""
 import io
 import json
-from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import unittest
-from unittest.mock import patch
-from tempfile import TemporaryDirectory
 import zipfile
+from html.parser import HTMLParser
+from pathlib import Path
+from posixpath import dirname, join, normpath
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from urllib.parse import unquote, urlsplit
 
 import boundless
 import notebook_api
-from ops.package import bundle, manifest
+from ops.package import bundle, manifest, source_artifacts
 from ops.standalone import generate
 
 
+class DocumentLinks(HTMLParser):
+    """Local destinations in the Markdown and embedded HTML used by these guides."""
+
+    def __init__(self, body):
+        super().__init__()
+        body=re.sub(r'(?ms)^ {0,3}```[^\n]*\n.*?^ {0,3}``` *$', '', body)
+        self.anchors=set()
+        self.targets=re.findall(r'\]\(([^\s)]+)(?:\s+"[^"]*")?\)', body)
+        self.feed(body)
+        self.close()
+        for title in re.findall(r'(?m)^#{1,6}[ \t]+(.+)$', body):
+            title=re.sub(r'<[^>]+>', '', title.strip().lower())
+            base=''.join(c for c in title if c.isalnum() or c in ' -_').replace(' ', '-')
+            anchor=base
+            suffix=0
+            while anchor in self.anchors:
+                suffix+=1
+                anchor=f'{base}-{suffix}'
+            self.anchors.add(anchor)
+
+    def handle_starttag(self, tag, attrs):
+        for key,value in attrs:
+            if not value:
+                continue
+            if key in ('src','href','poster'):
+                self.targets.append(value)
+            if key=='id' or (tag=='a' and key=='name'):
+                self.anchors.add(value)
+
+
+def invalid_links(files):
+    docs={n:DocumentLinks(data.decode()) for n,data in files.items() if n.endswith('.md')}
+    for name,doc in docs.items():
+        for raw in doc.targets:
+            target=urlsplit(raw)
+            if target.scheme in ('https','http','mailto') or target.netloc:
+                continue
+            key=normpath(join(dirname(name),unquote(target.path))) if target.path else name
+            if key not in files or (target.fragment and key in docs and unquote(target.fragment) not in docs[key].anchors):
+                yield name,raw
+
+
 class TestRelease(unittest.TestCase):
+    def test_published_document_destinations(self):
+        self.assertEqual(list(invalid_links(dict(manifest()))), [])
+
+    def test_links_check_local_anchors_escaped_paths_and_embedded_html(self):
+        doc=(
+            '# 首页\n[原文](#首页)\n[第二段](docs/演示%20图.md#操作-1)\n'
+            '<a href="docs/演示%20图.md#steps">查看</a>\n<video poster="missing.png"></video>\n'
+            '[错误](docs/演示%20图.md#拼错)\n<img src="docs/missing.svg">\n'
+            '```md\n[示例](example.md)\n```\n'
+        )
+        files={'README.md':doc.encode(), 'docs/演示 图.md':'<a id="steps"></a>\n## 操作\n## 操作\n'.encode()}
+        self.assertEqual(set(invalid_links(files)),{
+            ('README.md','missing.png'),('README.md','docs/missing.svg'),
+            ('README.md','docs/演示%20图.md#拼错'),
+        })
+
+    def test_release_version_consistency(self):
+        source=dict(manifest())
+        version=boundless.VERSION
+        lock=json.loads(source['package-lock.json'])
+        self.assertEqual(lock['version'],version)
+        self.assertEqual(lock['packages']['']['version'],version)
+        self.assertEqual(notebook_api.openapi()['info']['version'],version)
+        self.assertEqual(source_artifacts(),[
+            f'boundless-notes-{version}.zip', f'boundless-notes-{version}.tar.gz', 'boundless.html',
+        ])
+        images=re.findall(r'(?m)^\s*image:\s*boundless-notes:([^\s]+)',source['compose.yaml'].decode())
+        self.assertEqual(images,[version,version])
+
+    def test_archive_name_uses_only_a_valid_version(self):
+        with TemporaryDirectory() as tmp, patch('ops.package.ROOT', Path(tmp).resolve()):
+            path=Path(tmp)/'package.json'
+            for bad in ('', None, '0.2/other', '../1.2.3', 'v1.2.3', 7):
+                path.write_text(json.dumps({'version':bad}))
+                with self.assertRaises(ValueError):
+                    source_artifacts()
+            path.write_text('{"version":"3.2.1-rc.1"}')
+            self.assertEqual(source_artifacts()[0],'boundless-notes-3.2.1-rc.1.zip')
+
+    def test_operator_help_via_path_and_module(self):
+        root=Path(__file__).resolve().parents[1]
+        for name in ('deploy','verify','package'):
+            for args in (['-m','ops.'+name],['ops/'+name+'.py']):
+                result=subprocess.run([sys.executable,'-B',*args,'--help'],cwd=root,
+                                      text=True,capture_output=True,timeout=20)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertIn('--help',result.stdout)
+
     def test_rust_verification_inputs_are_source_only(self):
         required={
             'rust/Cargo.toml', 'rust/Cargo.lock',
@@ -131,6 +225,8 @@ class TestRelease(unittest.TestCase):
         self.assertIn('src="data:image/svg+xml;base64,',html)
         self.assertNotRegex(html,r'<script\s+src=|<link rel="stylesheet"')
         self.assertIn('"mode": "browser"',html)
+        config,_=json.JSONDecoder().raw_decode(html.split('const config=',1)[1])
+        self.assertEqual(config['version'],boundless.VERSION)
         self.assertNotIn('"mode": "private"',html)
 
     def test_documentation_and_tool_schema(self):
@@ -148,12 +244,6 @@ class TestRelease(unittest.TestCase):
                 parsed=json.loads(snippet)
                 if 'operations' in parsed:
                     notebook_api.check_schema(parsed,notebook_api.TOOL_MAP['batch']['inputSchema'])
-            for target in re.findall(r'\]\(([^) ]+)\)',text):
-                if target.startswith(('https:','http:','#')):
-                    continue
-                from posixpath import normpath
-                path=normpath((Path(name).parent/target.split('#')[0]).as_posix())
-                self.assertIn(path,source,name+' references a missing document: '+path)
 
 
 if __name__=='__main__':

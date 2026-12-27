@@ -259,6 +259,7 @@ def main():
 
             st, _, raw = http_req('127.0.0.1', p_web, 'GET', '/mode.json', headers={'Host': web_host, 'X-Forwarded-Proto': 'https', 'Cookie': cookie})
             assert st == 200 and json.loads(raw)['authenticated'] is True
+            assert json.loads(raw)['version'] == json.loads((ROOT / 'package.json').read_bytes())['version']
 
             # 1b. Workspace init + Tools API + Idempotency receipts + Unified formula edge cases
             st, _, raw = http_req(

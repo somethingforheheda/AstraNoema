@@ -43,7 +43,10 @@ node bench/run-bench.ts --scenarios medium,extreme
 | editSyncP95Ms | 本地编辑调用至同步代码返回的第 95 百分位耗时 |
 | editP95Ms | 本地编辑开始至下一次动画帧回调的第 95 百分位耗时 |
 | serializeMs | 单独测量的工作区 JSON 序列化时间，未测量时为 null |
-| scrollFps | 30 次滚动采样的平均帧率，显示上限 60 |
-| jankRatioPct | 超过 20 毫秒的滚动帧占比 |
+| scrollFps / horizScrollFps | 纵向或横向 30 次跳滚的平均间隔换算帧率，显示上限 60 |
+| jankRatioPct / horizJankRatioPct | 纵向或横向间隔超过 20 毫秒的比例 |
+| scrollMaxTop / horizMaxScrollLeft | 纵向与横向可移动的最大距离，单位为 CSS 像素 |
+| scrollRowRangeEnd / horizColRangeEnd | 到达末端时仍挂载的最小和最大索引，从 0 开始，含冻结列和预渲染区域 |
+| longTasksByPhase | 浏览器长任务观察器在各测量阶段报告的次数 |
 
 双账号测试单独输出从按下回车到另一浏览器看到新内容的耗时，包含防抖、回环通信、数据库提交和对端更新。公网网络与真实工作区的速度需另行测量。

@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import boundless
 import server
 
 
@@ -40,6 +41,12 @@ class TestNotebook(unittest.TestCase):
 
     def save(self, base=0, doc=None):
         return self.request('/api/state','PUT', {'doc':doc or self.doc, 'base':base, 'label':'测试'})
+
+    def test_server_modes_report_the_distribution_version(self):
+        for site in (self.public, self.private):
+            status, body = self.request('/mode.json', target=site)
+            self.assertEqual(status, 200)
+            self.assertEqual(body['version'], boundless.VERSION)
 
     def test_browser_static_only(self):
         self.assertEqual(self.request('/mode.json',target=self.public)[1]['mode'], 'browser')

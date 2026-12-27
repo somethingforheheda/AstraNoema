@@ -126,6 +126,13 @@ async function runTests() {
   })
   datasets.set('multi', JSON.stringify(multiDoc))
 
+  // The same pair of tables, this time with one inside a row detail.
+  const nested = home.blocks.pop()
+  multiDoc.pages.r_0.blocks = [nested]
+  db2.page = 'r_0'
+  for (const id of db2.order) multiDoc.pages[id].parent = 'r_0'
+  datasets.set('nested', JSON.stringify(multiDoc))
+
   const { server, port } = await startServer(datasets)
   const baseUrl = `http://127.0.0.1:${port}`
   const browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true })
@@ -339,19 +346,122 @@ async function runTests() {
       return `db1@${multiState.s0}px(${multiState.rows0}), db2@${multiState.s1}px(${multiState.rows1})`
     })
 
+    await record('5b. Peek keyboard and pointer events never operate on background rows', async () => {
+      await loadScenario(page, baseUrl, 'daily')
+      for (const mode of ['side', 'center']) {
+        const state = () => page.evaluate(() => {
+          const { S } = window.__E2E__.stateMod
+          const block = S.doc.pages[S.doc.home].blocks[0]
+          return { selected: [...(S.rows.get(block.id) || [])].sort(), serial: S.editSerial,
+            trashed: !!S.doc.pages.r_0.trash, peek: S.peekId }
+        })
+        await page.evaluate((mode) => {
+          const { S } = window.__E2E__.stateMod
+          S.context(S.doc.pages[S.doc.home].blocks[0].id).v.peek = mode
+        }, mode)
+        const row = page.locator('.db-row[data-row="r_0"]')
+        await row.locator('.row-selector input').click({ force: true })
+        const before = await state()
+        assert.deepEqual(before.selected, ['r_0'])
+        await row.locator('.db-cell[data-col="title"] .row-name').click()
+        const panel = page.locator('#peek .peek-overlay:not(.leaving) .peek-panel')
+        await panel.waitFor({ state: 'visible' })
+        const close = panel.locator(mode === 'center' ? '.peek-close-x' : '.peek-close')
+        assert.equal(await close.count(), 1, mode+' close button')
+        await page.evaluate(() => (document.activeElement as HTMLElement)?.blur())
+        await page.keyboard.press('Delete')
+        assert.deepEqual(await state(), { ...before, peek: 'r_0' }, mode+' unfocused')
+        await close.focus()
+        for (const key of ['Delete', 'Backspace']) {
+          await page.keyboard.press(key)
+          assert.deepEqual(await state(), { ...before, peek: 'r_0' }, mode+' '+key)
+        }
+        await panel.locator('.peek-bar').dispatchEvent('pointerdown')
+        await page.keyboard.press('Escape')
+        assert.deepEqual(await state(), before, mode+' Escape')
+        await panel.waitFor({ state: 'hidden' })
+        await row.locator('.row-selector input').click({ force: true })
+        assert.deepEqual((await state()).selected, [])
+      }
+      return 'side and center: selection preserved, no edits, first Escape closes'
+    })
+
+    await record('5c. A table in a peek panel can still edit its own selection', async () => {
+      await loadScenario(page, baseUrl, 'nested')
+      const main = page.locator('#scroll .db-row[data-row="r_0"]')
+      await main.locator('.row-selector input').click({ force: true })
+      await main.locator('.db-cell[data-col="title"] .row-name').click()
+      const inner = page.locator('#peek .db-row[data-row="r2_0"]')
+      await inner.locator('.row-selector input').click({ force: true })
+      await page.locator('#peek .bulk-bar button').first().focus()
+      await page.keyboard.press('Delete')
+      const result = await page.evaluate(() => {
+        const { S } = window.__E2E__.stateMod
+        return [!!S.doc.pages.r_0.trash, !!S.doc.pages.r2_0.trash]
+      })
+      assert.deepEqual(result, [false, true])
+      return 'only the foreground record was moved to trash'
+    })
+
     await record('6. 100,000-row extreme dataset: scroll to exact last row #100,000 (Edge 11)', async () => {
       await loadScenario(page, baseUrl, 'extreme')
       const lastState = await page.evaluate(async () => {
         const scroller = (document.querySelector('.db-vscroll') as any)
+        // Querying the animation list on every recycled row forces a style flush.
+        // Count calls on these rows only. Frame timings depend on the runner.
+        let queries = 0
+        const rows = Array.from(scroller.querySelectorAll('.db-row')) as HTMLElement[]
+        for (const row of rows) {
+          const getAnimations = row.getAnimations.bind(row)
+          row.getAnimations = (options) => { queries++; return getAnimations(options) }
+        }
         scroller.scrollTop = scroller.scrollHeight
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))
+        for (const row of rows) Reflect.deleteProperty(row, 'getAnimations')
         const mountedIds = [...(document.querySelectorAll('.db-row') as any)].map((el) => el.dataset.row)
         const totalDom = (document.querySelectorAll('*') as any).length
-        return { mountedIds, hasLastRow: mountedIds.includes('r_99999'), totalDom, scrollTop: scroller.scrollTop }
+        return { sampled: rows.length, queries, mountedIds, hasLastRow: mountedIds.includes('r_99999'), totalDom, scrollTop: scroller.scrollTop }
       })
+      assert.ok(lastState.sampled > 0)
+      assert.equal(lastState.queries, 0, 'recycling rows should not enumerate DOM animations')
       assert.equal(lastState.hasLastRow, true, `r_99999 not found in mounted rows: ${lastState.mountedIds.slice(-5).join(',')}`)
       assert.ok(lastState.totalDom < 3000, `DOM bloated: ${lastState.totalDom}`)
       return `r_99999 rendered at scrollTop=${lastState.scrollTop}px, DOM=${lastState.totalDom}`
+    })
+
+    await record('6b. Pinned cells do not extend a compressed table past the virtual height', async () => {
+      const result = await page.evaluate(async () => {
+        const { S } = window.__E2E__.stateMod
+        const block = S.doc.pages[S.doc.home].blocks[0]
+        const view = block.views[0]
+        view.wrap = { c_note: true }
+        view.widths = { ...view.widths, c_note: 64 }
+        S.redrawRows(S.context(block.id))
+        const ctrl = S.tableController(block.id)
+        const scroller = ctrl.vscroll
+        const settle = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))
+        await settle()
+        const maxHeight = ctrl.body.clientHeight
+        const last = '.db-row[data-row="r_99999"]'
+        scroller.scrollTop = Math.round(maxHeight / 2)
+        await settle()
+        const before = scroller.scrollHeight
+        S.cell = { block: block.id, p: 'r_99999', c: 'title' }
+        ctrl.renderWindow()
+        await settle()
+        const pinned = !!ctrl.body.querySelector(last)
+        const after = scroller.scrollHeight
+        scroller.scrollTop = after
+        await settle()
+        const row = ctrl.body.querySelector(last)?.getBoundingClientRect()
+        const viewport = scroller.getBoundingClientRect()
+        const visible = !!row && row.bottom > viewport.top && row.top < viewport.bottom
+        return { logicalHeight: ctrl.virtualizer.tree.total, maxHeight, before, after, pinned, visible }
+      })
+      assert.ok(result.logicalHeight > result.maxHeight && result.maxHeight === 8_000_000)
+      assert.ok(result.pinned && result.visible, JSON.stringify(result))
+      assert.equal(result.after, result.before, 'pinning a distant cell extended the scroll range')
+      return 'last row remained pinned and reachable at the actual bottom'
     })
 
     await record('7. Light & Dark visual snapshots + Multi-tab isolation', async () => {

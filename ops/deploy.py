@@ -5,7 +5,10 @@ import hashlib
 import re
 import subprocess
 import sys
-from package import bundle
+if __package__:
+    from .package import bundle
+else:
+    from package import bundle
 
 # The remote code reads the archive from stdin. No shell expansion of its contents.
 REMOTE=r"""

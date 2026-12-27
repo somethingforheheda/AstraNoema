@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 import sys
 from urllib.parse import urlsplit
-from standalone import web_assets
+if __package__:
+    from .standalone import web_assets
+else:
+    from standalone import web_assets
 
 
 def verify(url, expected, assets=False):

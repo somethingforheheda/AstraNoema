@@ -32,6 +32,7 @@ def guard(
     run=None,
     job=None,
     attempt=None,
+    edit_plan=False,
 ):
     epoch = meta(db, "access")
 
@@ -74,14 +75,21 @@ def guard(
                 need(epoch == meta(data, "access"), "权限已变化，请重新核对来源", 409)
             if agent_binding:
                 # Account, agent grant, provider, and budget all share this transaction.
-                shared_agents.recheck(Scope(data, active), agent_binding)
+                shared_agents.recheck(Scope(data, active), agent_binding, write=edit_plan)
             if provider:
                 record = data.execute(
                     "SELECT updated FROM providers WHERE id=? AND user=?", (provider, actor.id)
                 ).fetchone()
                 need(record and record[0] == version, "模型配置已改变，请重新确认", 409)
             row = data.execute("SELECT data FROM ai_prefs WHERE user=?", (actor.id,)).fetchone()
-            limit = load(row[0]).get("dailyLimit") if row else None
+            prefs = load(row[0]) if row else {}
+            if edit_plan:
+                need(
+                    (active.member or not actor.member) and prefs.get("approval") != "readonly",
+                    "编辑权限已变化，请重新发送",
+                    409,
+                )
+            limit = prefs.get("dailyLimit")
             if limit:
                 need(count(data, actor.id) < limit, "已达到个人设置的 24 小时模型调用上限", 429)
             task = ""

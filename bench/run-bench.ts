@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Real-browser (Google Chrome via playwright-core) benchmark runner for Boundless Notes.
-// Measures TTI, initial render, scroll FPS & jank%, cell edit P50/P95, filter, sort, search,
+// Measures in-memory render-to-frame time, initial render, scroll FPS & jank%, cell edit P50/P95, filter, sort, search,
 // formula recalculation, DOM node count, JS heap, long tasks, and memory delta after repeated ops.
 
 import http from 'node:http'
@@ -138,7 +138,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
     await page.goto(`${baseUrl}/bench-harness.html`, { waitUntil: 'networkidle' })
     await page.waitForSelector('#workspace:not([hidden])', { timeout: 15000 })
 
-    // Fetch synthetic dataset in browser and measure load + initial render + TTI
+    // Measure document parsing and render-to-frame time independently of navigation.
     const loadMetrics = await page.evaluate(async (scenarioKey) => {
       const { S } = window.__BOUNDLESS__.stateMod
       const res = await fetch(`/bench-doc.json?scenario=${scenarioKey}`)
@@ -161,9 +161,11 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
       S.render('reset')
       const renderSyncMs = performance.now() - tRender0
 
-      // Wait 2 rAF frames to capture actual paint / TTI
+      // Keep the existing ttiMs field for reports. This interval starts after loading the document.
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       const ttiMs = performance.now() - tRender0
+      // Yield macrotasks so PerformanceObserver('longtask') flushes entries from initial render
+      await new Promise((r) => setTimeout(() => setTimeout(r, 0), 4))
 
       const domNodes = document.querySelectorAll('*').length
       const dbCells = document.querySelectorAll('.db-cell').length
@@ -199,6 +201,19 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
       const block = S.doc.pages[S.doc.home].blocks[0]
       const view = block.views[0]
 
+      const flushTask = () =>
+        new Promise((r) => setTimeout(() => setTimeout(r, 0), 4))
+      const longTasksByPhase = {
+        initial: window.__BENCH_LONGTASKS__.length,
+      }
+      let ltCursor = window.__BENCH_LONGTASKS__.length
+      const recordPhaseLongTasks = async (phase) => {
+        await flushTask()
+        const nowCount = window.__BENCH_LONGTASKS__.length
+        longTasksByPhase[phase] = nowCount - ltCursor
+        ltCursor = nowCount
+      }
+
       const measure = (fn) => {
         const t0 = performance.now()
         const out = fn()
@@ -215,6 +230,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
         ],
       }
       const filterRes = measure(() => query(S.doc, db, filterView, ''))
+      await recordPhaseLongTasks('filterQuery')
 
       // 2. Multi-field Sort (status asc, qty desc)
       const sortView = {
@@ -225,9 +241,11 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
         ],
       }
       const sortRes = measure(() => query(S.doc, db, sortView, ''))
+      await recordPhaseLongTasks('sortQuery')
 
       // 3. Full-text Search
       const searchRes = measure(() => query(S.doc, db, view, '双向虚拟滚动'))
+      await recordPhaseLongTasks('searchQuery')
 
       // 4. Formula recalculation across 500 records (or all if < 500)
       const formulaCol = column(db, 'c_score_f') || column(db, 'c_total')
@@ -241,6 +259,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
         }
         return sum
       })
+      await recordPhaseLongTasks('formulaRecalc')
 
       // 5. Filter + Render end-to-end (apply filter into view and redraw)
       const tFilterRender0 = performance.now()
@@ -251,32 +270,83 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
       view.filters = []
       S.redrawRows(S.context(block.id))
       await new Promise((r) => requestAnimationFrame(r))
+      await recordPhaseLongTasks('filterRender')
 
-      // 6. Fast vertical scroll FPS + jank ratio
-      const scroller = document.querySelector('.db-vscroll') || document.querySelector('#scroll')
-      const canvas = document.querySelector('.db-canvas')
-      const frames = []
-      const scrollSteps = 30
-      const maxScroll = Math.max(200, scroller.scrollHeight - scroller.clientHeight)
-      let prevTs = performance.now()
-      for (let step = 1; step <= scrollSteps; step++) {
-        scroller.scrollTop = Math.round((maxScroll * step) / scrollSteps)
-        if (canvas && step % 3 === 0) {
-          canvas.scrollLeft = Math.round(((canvas.scrollWidth - canvas.clientWidth) * (step % 10)) / 10)
-        }
-        await new Promise((r) => requestAnimationFrame(r))
-        const now = performance.now()
-        frames.push(now - prevTs)
-        prevTs = now
+      // Both axes must exercise the virtualized table, including its render callback.
+      const scroller: HTMLElement = S.tableController(block.id)?.vscroll
+      if (!scroller?.isConnected || !scroller.classList.contains('db-vscroll')) {
+        throw new Error('Missing virtual table scroll container')
       }
-      scroller.scrollTop = 0
-      if (canvas) canvas.scrollLeft = 0
-      await new Promise((r) => requestAnimationFrame(r))
+      const waitScrollFrame = (el: HTMLElement, prop: 'scrollTop' | 'scrollLeft', target: number) =>
+        new Promise<void>((resolve) => {
+          const clampedTarget = Math.max(0, Math.round(target))
+          if (Math.round(el[prop]) === clampedTarget) {
+            requestAnimationFrame(() => resolve())
+            return
+          }
+          let settled = false
+          const finish = () => {
+            if (!settled) {
+              settled = true
+              resolve()
+            }
+          }
+          const onScroll = () => {
+            el.removeEventListener('scroll', onScroll)
+            // Registered after VirtualTableController's scroll listener queued rAF(renderWindow),
+            // so this rAF resolves in the same frame right after renderWindow() finishes.
+            requestAnimationFrame(finish)
+          }
+          el.addEventListener('scroll', onScroll, { passive: true })
+          el[prop] = clampedTarget
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              el.removeEventListener('scroll', onScroll)
+              finish()
+            }),
+          )
+        })
 
-      const avgFrameMs = frames.reduce((a, b) => a + b, 0) / frames.length
-      const scrollFps = +Math.min(60, 1000 / Math.max(1, avgFrameMs)).toFixed(1)
-      const jankFrames = frames.filter((dt) => dt > 20).length // >20ms drops below 50fps
-      const jankRatioPct = +((jankFrames / frames.length) * 100).toFixed(1)
+      const sweep = async (prop: 'scrollTop' | 'scrollLeft', max: number) => {
+        const vertical = prop === 'scrollTop'
+        const frames: number[] = []
+        const steps = 30
+        let prev = performance.now()
+        for (let step = 1; step <= steps; step++) {
+          await waitScrollFrame(scroller, prop, (max * step) / steps)
+          const now = performance.now()
+          frames.push(now - prev)
+          prev = now
+        }
+        const selector = vertical ? '.db-row[data-flat-idx]' : '.db-row .db-cell[data-col-idx]'
+        const indices = [...scroller.querySelectorAll<HTMLElement>(selector)]
+          .map(el => Number(vertical ? el.dataset.flatIdx : el.dataset.colIdx))
+          .filter(Number.isFinite)
+        const end = [Math.min(...indices), Math.max(...indices)]
+        const last = (vertical ? rowCount : db.columns.length) - 1
+        if (Math.abs(scroller[prop] - max) > 1 || !indices.includes(last)) {
+          throw new Error(`${prop}: final rendered range ${end} does not reach ${last} at ${max}px`)
+        }
+        await waitScrollFrame(scroller, prop, 0)
+        const mean = frames.reduce((a, b) => a + b, 0) / frames.length
+        return {
+          end,
+          fps: +Math.min(60, 1000 / Math.max(1, mean)).toFixed(1),
+          jank: +((frames.filter(dt => dt > 20).length / frames.length) * 100).toFixed(1),
+        }
+      }
+      const maxScroll = scroller.scrollHeight - scroller.clientHeight
+      if (maxScroll <= 0) throw new Error('Vertical scrolling was not exercised')
+      const { fps: scrollFps, jank: jankRatioPct, end: scrollRowRangeEnd } = await sweep('scrollTop', maxScroll)
+      await recordPhaseLongTasks('scrollVertical')
+
+      const maxScrollLeft = scroller.scrollWidth - scroller.clientWidth
+      if (maxScrollLeft <= 0 && db.columns.length >= 30) throw new Error('Missing horizontal overflow on wide table')
+      const horizontal = maxScrollLeft > 0 ? await sweep('scrollLeft', maxScrollLeft) : null
+      const horizScrollFps = horizontal?.fps ?? null
+      const horizJankRatioPct = horizontal?.jank ?? null
+      const horizColRangeEnd = horizontal?.end ?? null
+      await recordPhaseLongTasks('scrollHorizontal')
 
       // Time change/undo bookkeeping + synchronous UI separately from frame latency.
       // There is no server here. Suppress the debounce callback after each edit.
@@ -293,6 +363,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
       }
       S.team = sync
       sync.setBaseDoc(S.doc)
+      await recordPhaseLongTasks('editSetup')
       const original = db.order.slice(0, 10).map(id => S.doc.pages[id].props[qtyCol.id])
       for (let i = 0; i < 30; i++) {
         const p = S.doc.pages[db.order[i % 10]]
@@ -305,6 +376,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
         await new Promise((r) => requestAnimationFrame(r))
         editTimes.push(performance.now()-t0)
       }
+      await recordPhaseLongTasks('edits')
       if (sync.undoStack.length !== editTimes.length || sync.fullCheck || sync.affected.size !== 10)
         throw Error('Unexpected undo history or full-workspace fallback')
       for (const [i, value] of original.entries()) {
@@ -313,6 +385,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
           throw Error('Missing cell update or mutated baseline')
       }
       const serializeMs = rowCount <= 50000 ? measure(() => JSON.stringify(S.doc).length).ms : null
+      await recordPhaseLongTasks('serialize')
 
       const heapEnd = performance.memory?.usedJSHeapSize || 0
       const domNodesEnd = document.querySelectorAll('*').length
@@ -327,14 +400,22 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
         formulaSampleCount: sampleCount,
         formulaRecalcMs: formulaRes.ms,
         filterRenderMs,
+        scrollTargetClass: scroller.className,
+        scrollMaxTop: maxScroll,
+        scrollRowRangeEnd,
         scrollFps,
         jankRatioPct,
+        horizMaxScrollLeft: maxScrollLeft,
+        horizColRangeEnd,
+        horizScrollFps,
+        horizJankRatioPct,
         editTimes,
         serializeMs,
         editSyncTimes,
         heapEndMB: +(heapEnd / 1048576).toFixed(2),
         domNodesEnd,
         longTasksTotal,
+        longTasksByPhase,
       }
     }, SCENARIOS[key].rows)
 
@@ -346,8 +427,15 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
     result.formulaSampleCount = opMetrics.formulaSampleCount
     result.formulaRecalcMs = opMetrics.formulaRecalcMs
     result.filterRenderMs = opMetrics.filterRenderMs
+    result.scrollTargetClass = opMetrics.scrollTargetClass
+    result.scrollMaxTop = opMetrics.scrollMaxTop
+    result.scrollRowRangeEnd = opMetrics.scrollRowRangeEnd
     result.scrollFps = opMetrics.scrollFps
     result.jankRatioPct = opMetrics.jankRatioPct
+    result.horizMaxScrollLeft = opMetrics.horizMaxScrollLeft
+    result.horizColRangeEnd = opMetrics.horizColRangeEnd
+    result.horizScrollFps = opMetrics.horizScrollFps
+    result.horizJankRatioPct = opMetrics.horizJankRatioPct
     result.editP50Ms = percentile(opMetrics.editTimes, 50)
     result.editP95Ms = percentile(opMetrics.editTimes, 95)
     result.editSyncP95Ms = percentile(opMetrics.editSyncTimes, 95)
@@ -357,6 +445,7 @@ async function runScenario(browser, baseUrl, key, scenarioMeta, { screenshotDir,
     result.heapDeltaMB = +(opMetrics.heapEndMB - result.heapAfterMB).toFixed(2)
     result.domNodesEnd = opMetrics.domNodesEnd
     result.longTasksTotal = opMetrics.longTasksTotal
+    result.longTasksByPhase = opMetrics.longTasksByPhase
   } catch (err) {
     result.status = 'failed'
     result.error = err.message
@@ -399,7 +488,7 @@ async function main() {
       process.stderr.write(`[bench:${label}] running ${key} (${SCENARIOS[key].rows}x${SCENARIOS[key].cols})...\n`)
       const r = await runScenario(browser, baseUrl, key, datasets.get(key).meta, { screenshotDir, label })
       results.push(r)
-      process.stderr.write(`  -> status=${r.status} TTI=${r.ttiMs}ms DOM=${r.domNodes} filter=${r.filterQueryMs}ms sort=${r.sortQueryMs}ms search=${r.searchQueryMs}ms editP95=${r.editP95Ms}ms fps=${r.scrollFps}\n`)
+      process.stderr.write(`  -> status=${r.status} renderToFrame=${r.ttiMs}ms DOM=${r.domNodes} filter=${r.filterQueryMs}ms sort=${r.sortQueryMs}ms search=${r.searchQueryMs}ms editP95=${r.editP95Ms}ms fps=${r.scrollFps}\n`)
     }
   } finally {
     await browser.close()

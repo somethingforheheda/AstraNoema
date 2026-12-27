@@ -785,8 +785,10 @@ async def endpoint(r):
                 try:
                     initial_scope = Scope(db, u)
                     args = content_messages(db, u, site, m, initial_scope)
+                    plan = args[1]
                     gw = gateway(
                         site, db, u, m, kind,
+                        edit_plan=plan is not None and plan.can_write,
                         agent_binding=args[-1].agent_binding, run=r.headers.get("x-boundless-run"), attempt=attempt,
                     )
                     agent_run = None

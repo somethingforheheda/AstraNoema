@@ -515,3 +515,56 @@ def test_boot_cleanup_respects_active_requests_started_after_cutoff(tmp_path):
     with site.db() as db:
         assert dict(db.execute("SELECT id,status FROM ai_attempts")) == expected
         assert dict(db.execute("SELECT id,status FROM agent_runs")) == expected
+
+
+@pytest.mark.parametrize(
+    "event", ["demote", "readonly", "grant-change", "delete-chat", "title-change", "read-only-question"]
+)
+def test_sourceless_edit_rechecks_while_waiting_for_model(tmp_path, event):
+    """Change policy after planning and before reserve, without sleeping or network I/O."""
+    from contextlib import asynccontextmanager
+
+    site, app, owner, wid, prefix, _, page = _env(tmp_path)
+    bob, user_id, _ = _join_bob(app, owner, prefix, page)
+    child = site.manager.resolve(wid)
+    changes = []
+
+    @asynccontextmanager
+    async def slot():
+        if event in ("readonly", "read-only-question"):
+            _post(bob, "/api/ai", "prefs", prefix=prefix, defaults={"approval": "readonly"})
+        elif event == "demote":
+            _post(owner, "/api/team", "role", prefix=prefix, user=user_id, kind="guest")
+        elif event == "delete-chat":
+            with child.db() as db:
+                chat, = db.execute(
+                    "SELECT chat FROM ai_attempts WHERE user=? AND status='running'", (user_id,)
+                ).fetchone()
+            _post(bob, "/api/ai", "delete-chat", prefix=prefix, id=chat)
+        elif event == "grant-change":
+            # A change to the access epoch would invalidate a write at submission.
+            _post(owner, "/api/team", "grant", prefix=prefix, target=user_id, page=page, role=1)
+        else:
+            _commit_home(owner, prefix, title="不影响新建页面的普通改名")
+        changes.append(event)
+        yield
+
+    site.model_slots = child.model_slots = slot()
+    question = event == "read-only-question"
+    packets = _post(
+        bob, "/api/ai", "generate", prefix=prefix, mode="agent", remember=True,
+        approval="readonly" if question else "ask",
+        prompt="介绍一下写作方法" if question else "创建一个新页面，标题为读书笔记",
+    )
+    assert changes == [event]
+    with child.db() as db:
+        billed = db.execute("SELECT COUNT(*) FROM model_usage WHERE user=?", (user_id,)).fetchone()[0]
+        saved = db.execute("SELECT COUNT(*) FROM chats WHERE user=?", (user_id,)).fetchone()[0]
+        plans = db.execute("SELECT COUNT(*) FROM plans WHERE user=?", (user_id,)).fetchone()[0]
+    if event in ("demote", "readonly", "grant-change", "delete-chat"):
+        assert "error" in packets[-1]
+        assert not site.mock.calls and (billed, saved, plans) == (0, 0, 0)
+    else:
+        assert "finished" in packets[-1], packets[-1]
+        assert billed == len(site.mock.calls) > 0 and saved == 1
+        assert plans == (0 if question else 1)

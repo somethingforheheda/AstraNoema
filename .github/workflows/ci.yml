@@ -141,7 +141,7 @@ jobs:
           python tests/rust_team_check.py
           python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --rounds 10
           python lab/team_load.py --clients 6 --pages 10000 --rounds 30
-      - name: Confirm backup recovery and real cell edits in a browser
+      - name: Check backup recovery, table interactions and real cell edits in a browser
         if: github.event_name == 'workflow_dispatch'
         env:
           BOUNDLESS_TEAM_BIN: ${{ github.workspace }}/rust/target/release/boundless-team
@@ -154,6 +154,7 @@ jobs:
           test -x "$CHROME_PATH"
           node tests/parity/backup-import.mjs
           env -u BOUNDLESS_TEAM_BIN node tests/parity/backup-import.mjs
+          node tests/browser-e2e-v3.ts
           # Assert that synthetic edits really execute. No hardware-specific timing gate.
           node bench/run-bench.ts --scenarios small
 

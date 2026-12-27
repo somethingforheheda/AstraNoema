@@ -504,6 +504,9 @@
 .db-vhead>.db-tail .icon-btn{width:30px;min-width:0;height:30px}
 .db-vhead .head-name>.i-pin{margin-left:auto;opacity:.65}
 .db-vbody{position:relative;min-height:36px}
+/* A focused row can stay mounted millions of pixels beyond the compressed
+   window. Clip its overflow without adding a scroll container for sticky cells. */
+.db-vbody.db-compressed{overflow-y:clip}
 .db-guide{display:flex;align-items:stretch;justify-content:flex-start;width:100%;border-radius:0;cursor:text}
 .db-guide>.db-vcell{border-bottom:1px solid var(--border);border-right:1px solid var(--border)}
 .db-guide:hover>.db-vcell{background:color-mix(in srgb,var(--muted) 5%,var(--bg))}

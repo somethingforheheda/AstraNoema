@@ -4,6 +4,8 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
+import re
 from pathlib import Path
 import tarfile
 import zipfile
@@ -103,6 +105,13 @@ for prefix,names in [('team/',TEAM),('client/',TEAM_UI),('web/',WEB_TS),('tests/
     SOURCE.update(prefix+name for name in names)
 
 
+def _input(name):
+    f=ROOT/name
+    if f.is_symlink() or not f.is_file() or ROOT not in f.resolve().parents:
+        raise RuntimeError('Refusing invalid release path: '+name)
+    return f.read_bytes()
+
+
 def manifest(runtime=False):
     files=set(RUNTIME)
     files.update('public/'+name for name in PUBLIC)
@@ -111,10 +120,7 @@ def manifest(runtime=False):
         files.update('docs/'+name for name in DOCS)
         files.update('tests/'+name for name in TESTS)
     for name in sorted(files):
-        f=ROOT/name
-        if f.is_symlink() or not f.is_file() or ROOT not in f.resolve().parents:
-            raise RuntimeError('Refusing invalid release path: '+name)
-        yield name,f.read_bytes()
+        yield name,_input(name)
 
 
 def bundle(runtime=False,as_zip=False):
@@ -135,13 +141,22 @@ def bundle(runtime=False,as_zip=False):
     return content.getvalue()
 
 
+def source_artifacts():
+    # The single-user distribution and the Team HTTP API have separate versions.
+    version=json.loads(_input('package.json')).get('version')
+    if not isinstance(version,str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-zA-Z.-]+)?(?:\+[0-9a-zA-Z.-]+)?',version):
+        raise ValueError('Invalid source release version')
+    stem='boundless-notes-'+version
+    return [stem+'.zip',stem+'.tar.gz','boundless.html']
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--runtime',action='store_true',help='Only build the remote runtime archive.')
     ap.add_argument('--out',type=Path,default=ROOT/'dist')
     args=ap.parse_args()
     args.out.mkdir(exist_ok=True,parents=True)
-    names=['runtime.tar.gz'] if args.runtime else ['boundless-notes-1.4.0.zip','boundless-notes-1.4.0.tar.gz','boundless.html']
+    names=['runtime.tar.gz'] if args.runtime else source_artifacts()
     lines=[]
     for name in names:
         data=generate().encode('utf-8') if name=='boundless.html' else bundle(args.runtime,name.endswith('zip'))
