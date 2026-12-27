@@ -13,8 +13,8 @@ import {
   copyText,
 } from '../public/ui.js'
 import { send, type Data } from './net'
-import { action, badge, box, button, check, clip, flex, quiet, row, stack, sub, write } from './widgets'
-import { codexPrompt, type CodexTarget } from './codex-prompt'
+import { action, badge, box, button, check, chooser, clip, flex, quiet, row, stack, sub, write } from './widgets'
+import { clients, setupPrompt, type McpClient } from './mcp-setup'
 import {
   approvalBadge,
   approvalGroup,
@@ -208,31 +208,25 @@ export async function consent(actor: Data, id: string) {
   }
 }
 
-function codexSetup(endpoint: string) {
-  const selector = h('div', { class: 'mc-segment', role: 'group', 'aria-label': '选择 Codex 使用方式' })
+function clientSetup(endpoint: string) {
+  let selected: McpClient = 'auto'
   const hint = h('div', { class: 'bl-sub', 'aria-live': 'polite' })
-  let selected: CodexTarget = 'desktop'
-  const copy = action('复制配置提示词', () => copyText(codexPrompt(selected, endpoint)), 'duplicate')
-  const labels = { desktop: '桌面端', cli: '命令行' }
-  const choose = (mode: CodexTarget) => {
-    for (const b of selector.querySelectorAll('button'))
-      b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
-    selected = mode
-    hint.textContent =
-      mode === 'desktop' ? '把提示词粘贴到电脑上的 Codex 聊天窗口。' : '把提示词粘贴到终端里的 Codex 对话中。'
-    copy.setAttribute('aria-label', '复制配置提示词 · ' + labels[mode])
+  const copy = action('复制配置提示词', () => copyText(setupPrompt(selected, endpoint)), 'duplicate')
+  const choose = (target: McpClient) => {
+    selected = target
+    hint.textContent = clients[target].hint
+    copy.setAttribute('aria-label', '复制配置提示词 · ' + clients[target].label)
   }
-  for (const mode of ['desktop', 'cli'] as const) {
-    const option = btn(mode === 'desktop' ? 'monitor' : 'code', labels[mode], () => choose(mode))
-    option.dataset.mode = mode
-    selector.append(option)
-  }
-  choose('desktop')
+  const selector = chooser(
+    Object.entries(clients).map(([key, client]) => [key, client.label]),
+    selected, choose, '选择 AI 客户端',
+  )
+  choose(selected)
   return div(
     'mc-setup',
-    h('strong', '', '连接 Codex'),
-    selector,
-    div('mc-instructions', flex(hint, sub('首次连接时，在浏览器确认权限。')), copy),
+    h('strong', '', '连接 AI 客户端'),
+    row(flex(selector), copy),
+    div('mc-instructions', hint, sub('首次接入时，在浏览器确认账号和笔记权限。')),
   )
 }
 
@@ -337,9 +331,9 @@ export function connections(
   const pending = data.activity.filter((a: Data) => a.status === 'pending')
   if (pending.length)
     root.append(h('strong', '', '待确认 · ' + pending.length), ...pending.map(describe), line())
-  if (data.endpoint) root.append(codexSetup(data.endpoint))
+  if (data.endpoint) root.append(clientSetup(data.endpoint))
   const tokens = stack(
-    sub('连接 Codex 无需创建令牌。个人令牌供本机脚本和 SSH 桥接使用。'),
+    sub('通过 OAuth 连接无需创建个人令牌。个人令牌供本机脚本和 SSH 桥接使用。'),
     row(quiet('创建个人令牌', () => open(), 'plus')),
   )
   const tokenCount = data.legacy.length + data.connections.filter((a: Data) => a.kind === 'pat').length

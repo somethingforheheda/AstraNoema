@@ -28,9 +28,16 @@ class TeamContainerConfig(unittest.TestCase):
                      'client/entry.ts', 'engine/query.ts', 'ops/web-build.ts', 'ops/team-container.sh',
                      'team/worker.py', 'server.py', 'ops/standalone.py', 'requirements-team.txt']:
             self.assertIn(name, files)
+        from ops.package import TEAM
+
+        # The AI sidecar excludes the administrative and server CLI entrypoints.
+        worker = set(TEAM) - {'__main__.py', 'maintenance.py'}
+        self.assertEqual({name for name in files if name.startswith('team/')},
+                         {'team/' + name for name in worker})
+        self.assertEqual({name for name in files if name.endswith('.js')}, {'public/diagram-worker.js'})
         for name in files:
             self.assertFalse(name.startswith(('tests/', 'docs/', 'data/', 'rust/target/', 'team/static/')), name)
-            self.assertNotIn(Path(name).suffix, {'.js', '.sqlite3', '.key', '.env', '.pyc'})
+            self.assertNotIn(Path(name).suffix, {'.sqlite3', '.key', '.env', '.pyc'})
         self.assertFalse(any('*.py' in rule for rule in rules))
 
     @unittest.skipUnless(shutil.which('docker'), 'Docker Compose CLI required')

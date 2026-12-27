@@ -8,7 +8,8 @@ import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHT
 import {importedCaption} from './model.js'
 import {mediaBlock,mediaPicker,pickBlockMedia,previewNode,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 
-import {touchMove,moving,markEdge,animateUI,flashCopied} from './motion.js'
+import {touchMove,moving,markEdge,animateUI} from './motion.js'
+import {codeBlock} from './code-block.js'
 import {templateGallery} from './templates.js'
 const blockTypes={
   text:['paragraph','文本','Text','普通段落','plain paragraph'],
@@ -63,6 +64,11 @@ export function focusBlock(p: any, b: any, at: any = 'end'){
     if(!target)return
     const field=$('.rich,.simple-edit,.db-title',target)
     if(!field){target.scrollIntoView({block:'nearest'});return}
+    if(field.closest('.code-source[hidden]')){
+      $('.code-views [aria-pressed="true"]',target)?.focus({preventScroll:true})
+      target.scrollIntoView({block:'nearest'})
+      return
+    }
     caret(field,at)
     if(!field.textContent)field.scrollIntoView({block:'nearest'})
   })
@@ -1148,13 +1154,7 @@ function renderRich(p,b,i,num){
     return div('rich-wrap',marker,el)
   }
   if(b.type==='callout')return div('callout-wrap',btn(null,b.emoji==='✦'&&(b.aiSpec||b.agentId)?icon('sparkles',18):b.emoji||icon('bulb',18),(e,t)=>{if(!p.locked)emojiPicker(t,x=>change(title(p),()=>b.emoji=x,true,p))},'callout-icon'),el)
-  if(b.type==='code'){
-    const lang=btn(null,[span('truncate',b.language||'Plain text'),icon('down',12)],(e,t)=>!p.locked&&pop(t,['Plain text','JavaScript','TypeScript','Python','SQL','Shell','JSON','HTML','CSS','Go','Java','C','C++','Rust','Markdown','Formula'].map(name=>item('code',name,()=>change(title(p),()=>b.language=name,true,p)))), 'btn small subtle code-lang')
-    const wrapBtn=btn('wrap',L('换行','Wrap'),()=>{if(!p.locked)change(title(p),()=>b.noWrap=!b.noWrap,true,p)},'btn small subtle'+(b.noWrap?'':' active'))
-    wrapBtn.setAttribute('aria-pressed',String(!b.noWrap))
-    const copyBtn=btn('duplicate',L('复制','Copy'),(_e,t)=>{copyText(plain(b.html));flashCopied(t)},'btn small subtle code-copy')
-    return div('code-block',div('code-head',lang,grow(),wrapBtn,copyBtn),div(b.noWrap?'raw-code':'',el))
-  }
+  if(b.type==='code')return codeBlock(p,b,el)
   return el
 }
 function dragBlock(p,b,el,grip){

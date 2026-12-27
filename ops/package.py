@@ -17,7 +17,7 @@ else:
 ROOT=Path(__file__).resolve().parents[1]
 # Keep release inputs explicit, even inside docs and tests.
 PUBLIC = """
-app.js archive.js backup.js base.css blocks.js cells.js column-drag.js database.css database.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
+app.js archive.js backup.js base.css blocks.js cells.js code-block.js column-drag.js database.css database.js database-summary.js diagram-renderer.js diagram-worker.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
 formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js motion.js motion.css migration.js model.js
 navigation.js panels.js picker.js properties.js recents.js rich.js seed.js simple.js table-drag.js state.js storage.js
 templates.js transfer-checks.js transfer.js ui.js uploads.js view-filters.js views.js
@@ -48,17 +48,17 @@ SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','op
 # The opt-in team service has its own Python and frontend build. Only its source
 # is included in a source release. The single-user deployment bundle is unchanged.
 TEAM = """
-__init__.py __main__.py connections.py conflicts.py oauth.py remote_mcp.py shared_agents.py tool_policy.py access.py agent_graph.py agent_model.py agents.py anchors.py ai.py ai_edits.py ai_review.py automation.py chat_trace.py conversation.py core.py extraction.py files.py
+__init__.py __main__.py skills.py skill_files.py connections.py conflicts.py oauth.py remote_mcp.py shared_agents.py tool_policy.py access.py agent_graph.py agent_model.py agents.py anchors.py ai.py ai_edits.py ai_review.py automation.py chat_trace.py conversation.py core.py extraction.py files.py
 http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py portraits.py providers.py retrieval.py rich.py schema.py sidebar.py social.py
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
-chat-requests.ts chat-session.ts chat-sources.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
-codex-prompt.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
+ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
+codex-prompt.ts mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
-test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
+test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
 test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
 test_schedule_contract.py chat.test.mjs test_parity_harness.py cache.test.mjs interactions.test.mjs
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
@@ -73,7 +73,7 @@ fake_provider.py qa_team.py team_process.py team_load.py team_mcp.py paint.ts pa
 agent-bench/package-lock.json agent-bench/package.json agent-bench/requirements.in agent-bench/vercel.ts
 """.split()
 WEB_TS = """
-access.ts app.ts archive.ts backup.ts blocks.ts cells.ts column-drag.ts database.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
+access.ts app.ts archive.ts backup.ts blocks.ts cells.ts code-block.ts column-drag.ts database.ts database-summary.ts diagram-renderer.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
 """.split()
 RUST_CORE = """
 Cargo.toml Cargo.lock
@@ -99,6 +99,7 @@ boundless-team/src/social.rs boundless-team/src/store.rs boundless-team/src/tool
 boundless-team/src/tool_db.rs boundless-team/src/tool_scope.rs boundless-team/src/tool_write.rs
 boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/worker_tests.rs boundless-team/src/workspaces.rs
 """.split()
+SOURCE.update({'ops/diagram/'+name for name in ('package.json','package-lock.json','tsconfig.json','worker.ts','build.mjs')})
 SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
                'requirements-team.txt','requirements-team-dev.txt','docs/team.md','docs/team-validation.md'})
 for prefix,names in [('team/',TEAM),('client/',TEAM_UI),('web/',WEB_TS),('tests/team/',TEAM_TESTS),('lab/',TEAM_LAB),('rust/',RUST_CORE)]:

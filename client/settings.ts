@@ -1274,7 +1274,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       group: '功能',
       title: 'MCP 与连接',
       titleEn: 'MCP & connections',
-      subtitle: '连接 Codex、Claude 等外部客户端并管理个人令牌',
+      subtitle: '接入 AI 客户端，管理权限和操作记录',
       subtitleEn: 'Connect Codex, Claude, and other external clients and manage personal tokens',
       glyph: 'server',
       keywords: 'mcp 连接 令牌 token oauth codex claude api connections',

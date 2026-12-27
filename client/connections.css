@@ -309,27 +309,16 @@ div.mc-preview {
   border-bottom: 1px solid var(--border);
   margin-bottom: 4px;
 }
-.mc-setup .mc-segment .btn {
-  flex: 1 1 0;
-  justify-content: center;
-  min-width: 0;
-  min-height: 34px;
-  gap: 7px;
-  border-radius: 7px;
+.mc-setup .bl-select {
+  width: 100%;
 }
-.mc-instructions {
-  display: flex;
-  gap: 10px;
-  align-items: center;
+.mc-setup .bl-row > .btn {
+  min-height: 34px;
+  padding-inline: 12px;
 }
 .mc-instructions .bl-sub:first-child {
   color: var(--text);
-  font-size: 14px;
   margin-bottom: 3px;
-}
-.mc-instructions .btn {
-  min-height: 34px;
-  padding: 0 12px;
 }
 .mc-advanced > summary {
   display: flex;
@@ -359,15 +348,14 @@ div.mc-preview {
   }
 }
 @media (max-width: 480px) {
-  .mc-instructions {
+  .mc-setup .bl-row {
     flex-direction: column;
     align-items: stretch;
   }
-  .mc-instructions .bl-grow {
+  .mc-setup .bl-row > .bl-grow {
     flex: none;
   }
-  .mc-instructions .btn,
-  .mc-setup .mc-segment .btn {
+  .mc-setup .bl-row > .btn {
     min-height: 40px;
     justify-content: center;
   }

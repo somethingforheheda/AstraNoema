@@ -1,9 +1,11 @@
 import {beginColumnDrag} from './column-drag.js'
+import {SUMMARY_GROUP_HEIGHT,TableSummaryManager,hasActiveSummary,summaryFooterHeight} from './database-summary.js'
+import type {SummaryFooterEntry} from './database-summary.js'
 import {S,change,typing,title,undo,editing,pageURL} from './state.js'
-import {query,visibleCols,groupBy,groupByNested,column,cell,display,calculate,calculateColumn,getCachedColumnAggregate,setCachedColumnAggregate,empty,types,tagTypes,col,clamp,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,groupValue,readOnly,matches,trashed,uid,recordTree,setRecordParent,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
+import {query,visibleCols,groupBy,groupByNested,column,cell,display,empty,types,tagTypes,col,clamp,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,groupValue,readOnly,matches,trashed,uid,recordTree,setRecordParent,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
 import {getFormulaGraph} from './formula.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,tag,item,label,line,note,pop,pos,dismiss,hasPop,isModal,modal,modalHead,closeModal,confirmAction,promptText,checkbox,preferences,pref,L,toast,copyText,stop,dragResize,fail,rebindMenu,input} from './ui.js'
-import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,recordChange,labelFor,typeIcon,calcMenu,aggLabel,formatNumber,rowProperties,fileDrop,uploadCellFiles,uniqueName} from './properties.js'
+import {cellContent,editCell,columnMenu,chooseColumnType,propertySettings,viewChange,recordChange,labelFor,typeIcon,rowProperties,fileDrop,uploadCellFiles,uniqueName} from './properties.js'
 import {toolbar,settings,setupViews,openSource,renderRules,recordTemplate} from './views.js'
 import {renderLayout,groupLabel,destroyLayout,groupLocked,isRegroup,groupDropInfo,applyRegroup,toastReadOnlyGroup,toastSortOrder} from './layouts.js'
 import {viewBefore,viewAfter,touchMove,markEdge,animateUI,moving} from './motion.js'
@@ -843,8 +845,7 @@ class VirtualTableController{
   headCells: Map<any, any>
   scrollFrame: number
   measureFrame: number
-  summaryToken: number
-  summaryFrames: Set<any>
+  summary: TableSummaryManager
   lastAnchorIndex: number
   lastColKey: string
   metrics: any
@@ -863,7 +864,7 @@ class VirtualTableController{
   grid: any
   head: any
   body: any
-  footer: any
+  footer: SummaryFooterEntry | null
   emptyHint: any
   onScrollBound: any
   onWindowResizeBound: any
@@ -882,8 +883,8 @@ class VirtualTableController{
     this.headCells=new Map() // colIdx -> HTMLElement
     this.scrollFrame=0
     this.measureFrame=0
-    this.summaryToken=0
-    this.summaryFrames=new Set()
+    this.summary=new TableSummaryManager(positionColumnElement)
+    this.footer=null
     this.lastAnchorIndex=0
     this.lastColKey=''
     this.metrics=null
@@ -1026,9 +1027,7 @@ class VirtualTableController{
     this.cancelColumnMove()
     if(this.scrollFrame)cancelAnimationFrame(this.scrollFrame)
     if(this.measureFrame)cancelAnimationFrame(this.measureFrame)
-    this.summaryToken++
-    for(const fid of this.summaryFrames)cancelAnimationFrame(fid)
-    this.summaryFrames.clear()
+    this.summary.destroy()
     for(const entry of this.mounted.values())this.cancelRowAnimation(entry)
     this.vscroll.removeEventListener('scroll',this.onScrollBound)
     window.removeEventListener('resize',this.onWindowResizeBound)
@@ -1133,7 +1132,6 @@ class VirtualTableController{
     const drawnIndex=new Map()
     const rowIdToFlat=new Map()
     const nested=db.subitems&&(!v.subitems||v.subitems==='nested')
-    const hasSummary=ctx.cols.some(c=>v.calc?.[c.id])
     let rowCounter=0
 
     const pushRowList=(list: any[], groupKey: string, subKey?: string)=>{
@@ -1177,22 +1175,16 @@ class VirtualTableController{
         }
         items.push({kind:'add',key:'a:'+key,groupKey:key,prop})
       }
-      if(hasSummary||(!prop&&!ctx.configLocked)){
-        const item={kind:'summary',key:'s:'+key,groupKey:key,rows}
+      // Explicit calculations still report zero when a filter returns no rows.
+      if(hasActiveSummary(ctx.cols,v)){
+        const item={kind:'summary' as const,key:'s:'+key,groupKey:key,rows}
         if(prop){
-          if(hasSummary)items.push(item)
+          items.push(item)
         }else{
           // Keep the overall footer outside the recycled rows and in the
           // same horizontal scroll container as the header and cells.
-          const el=div('db-vsummary db-vfooter'+(hasSummary?' has-calc':' hover-calc'))
-          el.setAttribute('role','row')
-          this.footer={el,item,colMap:new Map(),hasCalc:hasSummary}
-          if(this.metrics.gutterWidth){
-            const gutter=div('db-v-gutter frozen')
-            gutter.style.width=this.metrics.gutterWidth+'px'
-            el.append(gutter)
-          }
-          this.grid.append(el)
+          this.footer=this.summary.createFooter(item,this.metrics)
+          this.grid.append(this.footer.el)
         }
       }
     }
@@ -1214,7 +1206,7 @@ class VirtualTableController{
       if(it.kind==='subgroup'){heights[i]=36;continue}
       if(it.kind==='guide'){heights[i]=baseH;continue}
       if(it.kind==='add'){heights[i]=35;continue}
-      if(it.kind==='summary'){heights[i]=34;continue}
+      if(it.kind==='summary'){heights[i]=SUMMARY_GROUP_HEIGHT;continue}
       heights[i]=this.wrapColumns.length?this.wrappedHeightRecord(it).height:baseH
     }
     this.virtualizer.resetHeights(heights)
@@ -1256,9 +1248,7 @@ class VirtualTableController{
     this.emptyHint.hidden=!(ctx.rows.length===0&&(filteredView(ctx).filters.length||S.query[ctx.b.id]))
 
     // Clear stale mounted rows whose keys no longer match (keep container & scroll intact)
-    this.summaryToken++
-    for(const fid of this.summaryFrames)cancelAnimationFrame(fid)
-    this.summaryFrames.clear()
+    this.summary.cancelPending()
     for(const [idx,entry] of this.mounted){
       this.unobserveRow(entry)
       this.cancelRowAnimation(entry)
@@ -1325,8 +1315,9 @@ class VirtualTableController{
 
   getViewportSize(){
     const fullPage=!!(this.ctx.p.database||this.ctx.expanded)
-    const height=this.vscroll.clientHeight||(fullPage?Math.max(480,(window.innerHeight||900)-160):Math.min(680,Math.max(320,this.virtualizer.tree.total+36)))
-    const vh=Math.max(1,height-36-(this.footer?.hasCalc?40:0))
+    const footerH=summaryFooterHeight(this.footer)
+    const height=this.vscroll.clientHeight||(fullPage?Math.max(480,(window.innerHeight||900)-160):Math.min(680,Math.max(320,this.virtualizer.tree.total+36+footerH)))
+    const vh=Math.max(1,height-36-footerH)
     const vw=this.vscroll.clientWidth||this.ctx.root?.clientWidth||window.innerWidth||1200
     return {vh,vw}
   }
@@ -1603,15 +1594,7 @@ class VirtualTableController{
       return {el,itemKey:item.key,item,colMap:null}
     }
     if(item.kind==='summary'){
-      const el=div('db-vitem db-vsummary')
-      const colMap=new Map()
-      if(metrics.gutterWidth){
-        const gutter=div('db-v-gutter frozen')
-        gutter.style.width=metrics.gutterWidth+'px'
-        el.append(gutter)
-      }
-      this.syncSummaryCells(el,colMap,item,visibleCols)
-      return {el,itemKey:item.key,item,colMap}
+      return this.summary.createGroupSummary(item,ctx,S.doc,metrics,visibleCols)
     }
 
     // Data row (recycle pooled DOM node when available for 60 FPS fast scroll)
@@ -1687,7 +1670,7 @@ class VirtualTableController{
     const {el,item,colMap}=entry
     if(!colMap)return
     if(item.kind==='summary'){
-      this.syncSummaryCells(el,colMap,item,visibleCols)
+      this.summary.syncCells(el,colMap,item,ctx,S.doc,metrics,visibleCols)
       return
     }
     const wanted=new Set(visibleCols.mountedIndices)
@@ -1720,84 +1703,6 @@ class VirtualTableController{
     if(tail)tail.style.left=(metrics.totalWidth-metrics.tailWidth)+'px'
   }
 
-  syncSummaryCells(el,colMap,item,visibleCols){
-    const ctx=this.ctx,metrics=this.metrics
-    const showHoverCalc=el.classList.contains('db-vfooter')&&!ctx.configLocked
-    const visible=visibleCols.mountedIndices.filter(x=>showHoverCalc||x<metrics.frozenCount||ctx.v.calc?.[ctx.cols[x].id])
-    const wanted=new Set(visible)
-    for(const [x,node] of colMap){
-      if(!wanted.has(x)){node.remove();colMap.delete(x)}
-      else positionColumnElement(node,metrics,x)
-    }
-    for(const x of visible){
-      if(colMap.has(x))continue
-      const c=ctx.cols[x]
-      const mode=ctx.v.calc?.[c.id]
-      let node
-      if(mode)node=this.buildSummaryCell(c,x,item.rows,mode)
-      else if(showHoverCalc){
-        node=btn(null,span('agg-prompt',L('计算','Calculate'),icon('down',12)),(e,t)=>calcMenu(ctx,c,t),'calc-cell calc-empty db-vcell')
-        node.setAttribute('aria-label',c.name+' · '+L('计算','Calculate'))
-        node.dataset.col=c.id;node.dataset.colIdx=String(x)
-      }else{
-        node=div('db-vcell')
-        node.dataset.col=c.id;node.dataset.colIdx=String(x)
-      }
-      positionColumnElement(node,metrics,x)
-      colMap.set(x,node)
-      el.append(node)
-    }
-  }
-
-  buildSummaryCell(c: any, x: any, rows: any, mode: any){
-    const ctx=this.ctx
-    const lbl=aggLabel(mode)
-    let val=null,deferred=false
-    if(rows.length>4000){
-      const cached=getCachedColumnAggregate(ctx.db,rows,c,mode)
-      if(cached.hit)val=cached.value
-      else deferred=true
-    }else{
-      val=calculateColumn(S.doc,ctx.db,rows,c,mode)
-    }
-    const valEl=span('agg-value',deferred?'…':typeof val==='number'?formatNumber(val,['sum','avg','median','min','max','range'].includes(mode)?c:null):String(val))
-    const el=btn(null,[span('agg-label',lbl),valEl],(e,t)=>calcMenu(ctx,c,t),'calc-cell db-vcell')
-    el.dataset.col=c.id
-    el.dataset.colIdx=String(x)
-    el.disabled=ctx.configLocked
-    el.setAttribute('aria-label',c.name+' · '+lbl+' '+valEl.textContent)
-    valEl.setAttribute('aria-live','polite')
-    if(deferred)this.scheduleSummaryCalc(valEl,c,mode,rows)
-    return el
-  }
-
-  scheduleSummaryCalc(valEl,c,mode,rows){
-    const token=this.summaryToken,db=this.ctx.db,doc=S.doc
-    const vals=new Array(rows.length)
-    let cursor=0
-    const step=()=>{
-      if(this.destroyed||this.summaryToken!==token||!valEl.isConnected)return
-      const t0=performance.now()
-      while(cursor<rows.length&&performance.now()-t0<3.5){
-        const end=Math.min(rows.length,cursor+400)
-        for(;cursor<end;cursor++)vals[cursor]=cell(doc,rows[cursor],c)
-      }
-      if(cursor<rows.length){
-        const fid=requestAnimationFrame(()=>{this.summaryFrames.delete(fid);step()})
-        this.summaryFrames.add(fid)
-        return
-      }
-      const res=calculate(vals,mode)
-      setCachedColumnAggregate(db,rows,c,mode,res)
-      if(!this.destroyed&&this.summaryToken===token&&valEl.isConnected){
-        valEl.textContent=typeof res==='number'?formatNumber(res,['sum','avg','median','min','max','range'].includes(mode)?c:null):String(res)
-        valEl.parentElement.setAttribute('aria-label',c.name+' · '+aggLabel(mode)+' '+valEl.textContent)
-      }
-    }
-    const fid=requestAnimationFrame(()=>{this.summaryFrames.delete(fid);step()})
-    this.summaryFrames.add(fid)
-  }
-
   renderWindow(){
     if(this.destroyed)return
     if(this.vscroll.isConnected&&this.vscroll.clientWidth>0)this.clampScroll()
@@ -1812,11 +1717,7 @@ class VirtualTableController{
     this.body.classList.toggle('db-compressed',win.mapping.compressed)
     this.body.style.height=Math.max(0,win.mapping.virtualHeight)+'px'
     this.renderHeader(visCols)
-    if(this.footer){
-      const {el,colMap,item}=this.footer
-      el.style.width=this.metrics.totalWidth+'px'
-      this.syncSummaryCells(el,colMap,item,visCols)
-    }
+    this.summary.syncFooter(this.footer,this.ctx,S.doc,this.metrics,visCols)
 
     const wanted=new Set(win.mountedIndices)
     for(const [idx,entry] of this.mounted){
@@ -1997,10 +1898,7 @@ class VirtualTableController{
     this.head.style.width=this.metrics.totalWidth+'px'
     this.body.style.width=this.metrics.totalWidth+'px'
     for(const [ci,el] of this.headCells)positionColumnElement(el,this.metrics,ci)
-    if(this.footer){
-      this.footer.el.style.width=this.metrics.totalWidth+'px'
-      for(const [ci,node] of this.footer.colMap)positionColumnElement(node,this.metrics,ci)
-    }
+    this.summary.repositionFooter(this.footer,this.metrics)
     const headTail=$('.db-tail',this.head)
     if(headTail)headTail.style.left=(this.metrics.totalWidth-this.metrics.tailWidth)+'px'
     for(const entry of this.mounted.values()){
@@ -2056,20 +1954,7 @@ class VirtualTableController{
     }
     // Include the sticky footer, even when the edited row scrolls out of view.
     const summaries=this.footer?[this.footer]:this.mounted.values()
-    for(const entry of summaries){
-      if(entry.item.kind!=='summary'||!entry.colMap)continue
-      for(const x of changedColIndices){
-        const c=ctx.cols[x]
-        const mode=ctx.v.calc?.[c.id]
-        if(!mode)continue
-        const oldNode=entry.colMap.get(x)
-        if(!oldNode)continue
-        const fresh=this.buildSummaryCell(c,x,entry.item.rows,mode)
-        positionColumnElement(fresh,this.metrics,x)
-        oldNode.replaceWith(fresh)
-        entry.colMap.set(x,fresh)
-      }
-    }
+    this.summary.patchSummaryEntries(summaries,changedColIndices,ctx,S.doc,this.metrics)
     if(totalAdjust!==0)this.vscroll.scrollTop+=totalAdjust
     if(heightsChanged)this.renderWindow()
     if(toMeasure.length)this.measureWrappedRows(toMeasure)

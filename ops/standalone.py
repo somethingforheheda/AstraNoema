@@ -79,7 +79,8 @@ def web_assets(settings):
         url='/static/'+hashlib.sha256(raw).hexdigest()[:24]+suffix
         files[url]=raw
         return url
-    script_url=resource(script,'.js')
+    worker=resource((WEB/'diagram-worker.js').read_text(encoding='utf-8'),'.js')
+    script_url=resource(script.replace("'/diagram-worker.js'", repr(worker)).replace('"/diagram-worker.js"',json.dumps(worker)),'.js')
     css_url=resource(css,'.css')
     html=html.replace('<script type="module" src="./app.js"></script>','')
     html=html.replace('</head>', '  <link rel="stylesheet" href="'+css_url+'">\n'
@@ -90,6 +91,11 @@ def web_assets(settings):
 
 def generate():
     html,script,stylesheet=assets()
+    # Keep the file edition usable without a server, worker permission, eval or a CDN.
+    renderer=(WEB/'diagram-worker.js').read_text(encoding='utf-8')
+    if '</script' in renderer.lower():
+        raise ValueError('Unexpected HTML closing tag')
+    script+='\nfunction __BL_OFFLINE_DIAGRAM__(){\n'+renderer+'\nreturn BoundlessDiagram\n}\n'
     digest=base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     policy=("default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-"+digest+"'; "
             "style-src 'unsafe-inline'; img-src data: blob: https:; media-src blob: https:; "

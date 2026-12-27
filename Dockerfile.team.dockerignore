@@ -19,6 +19,7 @@
 !client/*.ts
 !client/*.css
 !public/index.html
+!public/diagram-worker.js
 !public/base.css
 !public/editor.css
 !public/database.css
@@ -76,6 +77,8 @@
 !team/rich.py
 !team/schema.py
 !team/shared_agents.py
+!team/skills.py
+!team/skill_files.py
 !team/sidebar.py
 !team/social.py
 !team/tool_policy.py

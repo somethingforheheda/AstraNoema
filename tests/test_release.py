@@ -210,6 +210,16 @@ class TestRelease(unittest.TestCase):
                 self.assertEqual(dict(manifest()),expected)
                 self.assertNotIn('public/local.js',dict(manifest(runtime=True)))
 
+    def test_diagram_release_inputs(self):
+        source=set(dict(manifest()))
+        runtime=set(dict(manifest(runtime=True)))
+        build={'ops/diagram/'+name for name in ('package.json','package-lock.json','tsconfig.json','worker.ts','build.mjs')}
+        build.update({'web/code-block.ts','web/diagram-renderer.ts'})
+        assets={'public/code-block.js','public/diagram-renderer.js','public/diagram-worker.js'}
+        self.assertEqual((build|assets)-source,set())
+        self.assertEqual(assets-runtime,set())
+        self.assertEqual(build&runtime,set())
+
     def test_runtime_and_static_file(self):
         runtime=dict(manifest(runtime=True))
         for key in ['server.py','notebook_api.py','ops/standalone.py','ops/__init__.py',
@@ -221,6 +231,8 @@ class TestRelease(unittest.TestCase):
             self.assertEqual({member.name:tar.extractfile(member).read() for member in tar},runtime)
         html=generate()
         self.assertIn('Content-Security-Policy',html)
+        self.assertIn("connect-src 'none'",html)
+        self.assertEqual(html.count(runtime['public/diagram-worker.js'].decode('utf-8')),1)
         for mime in ('image/svg+xml','image/x-icon','image/png'):
             self.assertIn('href="data:'+mime+';base64,',html)
         self.assertNotIn('href="/boundless.svg',html)

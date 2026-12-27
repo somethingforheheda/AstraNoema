@@ -65,22 +65,29 @@ class TestNotebook(unittest.TestCase):
         from ops.standalone import generate
         self.assertEqual(self.save(),(200,{'rev':1}))
         scripts=[]
+        worker=(server.WEB/'diagram-worker.js').read_bytes()
+        worker_url='/static/'+hashlib.sha256(worker).hexdigest()[:24]+'.js'
         for site in (self.public,self.private):
             entry=self.request('/',target=site)[1]
             self.assertEqual(entry,site.bundles['/'])
             self.assertNotIn(b'./app.js',entry)
             self.assertIn(b'script defer',entry)
-            self.assertEqual(len(site.bundles),3)
+            self.assertEqual(len(site.bundles),4)
+            self.assertTrue(site.bundles.get(worker_url)==worker)
+            self.assertNotIn(worker_url.encode(),entry)
             for url,expected in site.bundles.items():
                 if url=='/':
                     continue
-                self.assertIn(url.encode(),entry)
+                if url!=worker_url:
+                    self.assertIn(url.encode(),entry)
                 self.assertIn(hashlib.sha256(expected).hexdigest()[:24],url)
                 status,body=self.request(url,target=site)
                 self.assertEqual((status,body),(200,expected))
                 self.assertNotIn(self.doc['pages']['p']['title'].encode(),body)
-                if url.endswith('.js'):
+                if url.endswith('.js') and url!=worker_url:
                     scripts.append(url)
+                    self.assertIn(worker_url.encode(),body)
+                    self.assertFalse(worker in body, 'renderer must stay out of the initial script')
                     self.assertIn(('const config='+json.dumps(site.settings,sort_keys=True)).encode(),body)
         self.assertNotEqual(*scripts)
         self.assertEqual(self.request(scripts[1],target=self.public)[0],404)

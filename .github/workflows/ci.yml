@@ -36,7 +36,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            ops/diagram/package-lock.json
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -77,6 +79,12 @@ jobs:
               raise SystemExit(f"Review source manifest: {len(tracked - allowed)} unlisted, "
                                f"{len(allowed - tracked)} untracked")
           PY
+          # Only the packaged worker is needed on deployments. Check the
+          # isolated renderer against its own lockfile at the release gate.
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            npm --prefix ops/diagram ci --ignore-scripts --no-audit --no-fund
+            npm --prefix ops/diagram run verify
+          fi
           npm run build:engine
           changes="$(git status --porcelain=v1 --untracked-files=all -- public access.js lab/paint.js 'tests/browser-*.js')"
           if [[ -n "$changes" ]]; then

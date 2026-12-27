@@ -5,7 +5,6 @@ import {
   span,
   grow,
   btn,
-  ib,
   icon,
   item,
   label,
@@ -17,6 +16,8 @@ import {
   pop,
 } from '../public/ui.js'
 import { ai, base, config, receive, headers, type Data } from './net'
+import { orderedSkills, quick, type Skill, type SkillHost, type Surface } from './skill-model'
+export { quick } from './skill-model'
 import {
   stack,
   row,
@@ -51,9 +52,12 @@ export const chatSettings = () => startup ?? update()
 export async function update(action = 'settings', payload: Data = {}) {
   startup = undefined
   const id = ++version
+  const team = S.team
+  const actor = team?.info?.user?.id
   const data = await ai(action, payload)
-  if (S.team?.ended || (action === 'settings' && id !== version)) return
-  Object.assign(cfg, data)
+  if (team !== S.team || actor !== team?.info?.user?.id || team?.ended || (action === 'settings' && id !== version)) return
+  if (action === 'skill' || action === 'delete-skill') cfg.skills = data.skills
+  else Object.assign(cfg, data)
   S.team?.refreshSidebar?.('chats', 'agents')
   if (['prefs', 'provider', 'delete-provider', 'skill', 'delete-skill'].includes(action))
     document.querySelectorAll('[data-pane="chat"]').forEach((el) => el.dispatchEvent(new Event('bl:models')))
@@ -94,13 +98,10 @@ export function effortPicker(
   control.dataset.tip = label + ' · ' + (levels.find((x) => x[0] === chosen)?.[1] || '默认')
   return control
 }
-export const quick = ['improve', 'proof', 'explain', 'format']
-export function skills(where = 'page'): Data[] {
-  const priority = cfg.defaults.order || []
-  const sorted = [...cfg.skills].filter((s) => !s.builtin || quick.includes(s.id))
-  const n = (k: Data) => (priority.includes(k.id) ? priority.indexOf(k.id) : k.builtin ? 500 : 100)
-  sorted.sort((a, b) => n(a) - n(b))
-  return sorted.filter((s) => !s.options || s.options[where] !== false)
+export function skills(where: Surface = 'page'): Skill[] {
+  return orderedSkills(cfg.skills, cfg.defaults?.order ?? []).filter(
+    item => (!item.builtin || quick.includes(item.id)) && item.options?.[where] !== false,
+  )
 }
 export function needModel(kind = 'agent', override?: Data) {
   const selected = active(kind, override)
@@ -227,6 +228,28 @@ export async function aiSettingsPanel(
     const [result] = await Promise.all([agentRead(fresh), configRead()])
     return S.team.ai.agents(result, refresh)
   }
+  if (selected === '技能') {
+    const team = S.team
+    const actor = team?.info?.user?.id
+    const active = () => !!actor && S.team === team && !team.ended && actor === team.info.user.id
+    const [library] = await Promise.all([import('./ai-skills'), configRead(fresh)])
+    if (!active()) return { content: [] }
+    const host: SkillHost = {
+      active,
+      people: team.info.user.kind === 'guest' ? [] : (team.info.people ?? []).filter(
+        (person: import('./net').Person) => !person.disabled && person.kind !== 'guest' && person.id !== actor,
+      ),
+      items: () => orderedSkills(cfg.skills, cfg.defaults?.order ?? []),
+      reorder: async order => {
+        if (!active()) return
+        const result = await ai('prefs', { defaults: { order } })
+        if (active()) cfg.defaults.order = result.defaults.order
+      },
+      save: data => update('skill', data),
+      remove: id => update('delete-skill', { id }),
+    }
+    return library.skillsLibrary(host)
+  }
   await configRead(fresh)
   return settingsPanel(selected, refresh)
 }
@@ -246,7 +269,6 @@ export function settings(tab = '模型服务') {
 }
 
 function settingsPanel(tab: string, refresh: TabRefresh) {
-  if (tab === '技能') return skillPanel(refresh)
   if (tab === '个人指令') {
     const instructions = elText(
       cfg.defaults.instructions || '',
@@ -602,123 +624,4 @@ export function provider(saved?: Data) {
     },
   )
   show()
-}
-function skillList() {
-  return settings('技能')
-}
-function skillPanel(refresh: TabRefresh) {
-  const list = stack()
-  const sorted: Data[] = cfg.skills.filter((s: Data) => !s.builtin || quick.includes(s.id))
-  const order = cfg.defaults.order || []
-  sorted.sort(
-    (a, b) =>
-      (order.indexOf(a.id) < 0 ? 999 : order.indexOf(a.id)) -
-      (order.indexOf(b.id) < 0 ? 999 : order.indexOf(b.id)),
-  )
-  const move = async (i: number, d: number) => {
-    const target = i + d
-    if (target < 0 || target >= sorted.length) return
-    const ids = sorted.map((s) => s.id)
-    ;[ids[i], ids[target]] = [ids[target], ids[i]]
-    await update('prefs', { defaults: { order: ids } })
-    await refresh()
-  }
-  sorted.forEach((s, i) =>
-    list.append(
-      row(
-        flex(
-          s.name,
-          !s.builtin && !s.owner
-            ? sub(s.author + ' · 分享给我')
-            : s.members?.length
-              ? sub('共享给 ' + s.members.length + ' 人')
-              : null,
-        ),
-        s.builtin
-          ? badge('内置')
-          : s.owner
-            ? quiet('编辑', () => skillEditor(s))
-            : quiet('查看', () =>
-                box(
-                  s.name,
-                  [sub(s.author + ' 分享的指令'), div('bl-text', s.prompt)],
-                  quiet('返回', skillList),
-                ),
-              ),
-        ib('up', '上移', () => move(i, -1)),
-        ib('down', '下移', () => move(i, 1)),
-      ),
-    ),
-  )
-  return {
-    content: [
-      row(
-        flex(sub('可在选区、内容块、对话和会议中复用。')),
-        action('新建技能', () => skillEditor(), 'plus'),
-      ),
-      list,
-    ],
-  }
-}
-export function skillEditor(s?: Data) {
-  const name = input(s?.name || '', '技能名称'),
-    prompt = elText(s?.prompt || '', '描述任务、输出格式和注意事项', 7)
-  const opts = structuredClone(s?.options || { page: true, chat: true, meeting: false })
-  const members = new Set<string>(s?.members || [])
-  const others = S.team.info.people.filter(
-    (u: Data) => !u.disabled && u.kind !== 'guest' && u.id !== S.team.info.user.id,
-  )
-  const sharing = others.length
-    ? h(
-        'details',
-        'bl-share-skill',
-        h('summary', '', '与成员共享指令'),
-        sub('成员可以查看并使用这条指令。各自选择来源并使用自己的 Key。'),
-        ...others.map((u: Data) =>
-          check(u.name, members.has(u.id), (on: boolean) => (on ? members.add(u.id) : members.delete(u.id))),
-        ),
-      )
-    : null
-  const choices = Object.entries({ page: '文档', chat: '对话', meeting: '会议' }).map(([k, label]) =>
-    check(label, opts[k], (v: boolean) => (opts[k] = v)),
-  )
-  box(
-    s ? '编辑技能' : '新建技能',
-    [field('名称', name), field('指令', prompt), sub('显示位置'), row(...choices), sharing],
-    [
-      s
-        ? button(
-            '删除',
-            () =>
-              confirmAction(
-                '删除技能？',
-                s.name,
-                async () => {
-                  await update('delete-skill', { id: s.id })
-                  skillList()
-                },
-                '删除',
-                true,
-              ),
-            'btn danger',
-          )
-        : null,
-      grow(),
-      quiet('取消', skillList),
-      action('保存', async () => {
-        const cleanName = name.value.trim()
-        const cleanPrompt = prompt.value.trim()
-        if (!cleanName) throw Error('请填写技能名称')
-        if (!cleanPrompt) throw Error('请填写技能指令')
-        await update('skill', {
-          id: s?.id,
-          name: cleanName,
-          prompt: cleanPrompt,
-          options: opts,
-          members: [...members],
-        })
-        skillList()
-      }),
-    ],
-  )
 }

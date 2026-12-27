@@ -804,27 +804,40 @@ test('only full page roots expand; manual pages, mentions, blocks and layout nev
   assert.throws(() => requestScope(doc, { mentioned: true }, 'current', false, ['mentioned'], []), /不可用/)
 })
 
-test('Codex setup prompts use only the chosen store, include no credentials and reuse existing grants', async () => {
-  const promptModule = await build({entryPoints:['client/codex-prompt.ts'],bundle:true,format:'esm',write:false})
-  const {codexPrompt} = await import('data:text/javascript;base64,'+Buffer.from(promptModule.outputFiles[0].contents).toString('base64'))
+test('MCP setup selects the right client, reuses one authorization and only verifies reads', async () => {
+  const promptModule = await build({entryPoints:['client/mcp-setup.ts'],bundle:true,format:'esm',write:false})
+  const {setupPrompt,clients} = await import('data:text/javascript;base64,'+Buffer.from(promptModule.outputFiles[0].contents).toString('base64'))
   const url='https://notes.example.org:8443/mcp'
-  const desktop=codexPrompt('desktop',url)
-  const cli=codexPrompt('cli',url)
+  const desktop=setupPrompt('desktop',url)
+  const cli=setupPrompt('cli',url)
   assert.match(desktop,/桌面端/)
   assert.match(desktop,/--enable secret_auth_storage/)
   assert.match(cli,/命令行/)
   assert.doesNotMatch(cli,/secret_auth_storage/)
-  for(const s of [desktop,cli]){
+  const generic=setupPrompt('auto',url)
+  assert.doesNotMatch(generic,/Codex|Claude|VS Code|mcp_servers|config\.toml/)
+  assert.match(generic,/识别当前客户端/)
+  assert.match(setupPrompt('claudeCode',url),/Claude Code.*user/)
+  assert.match(setupPrompt('claude',url),/连接器.*自动注册/)
+  assert.match(setupPrompt('cursor',url),/mcpServers\.boundless/)
+  assert.match(setupPrompt('vscode',url),/servers\.boundless/)
+  assert.match(setupPrompt('auto','http://127.0.0.1:8000/mcp'),/127\.0\.0\.1:8000/)
+  for(const s of [desktop,cli]) assert.match(s,/mcp_servers\.boundless/)
+  for(const target of Object.keys(clients)){
+    const s=setupPrompt(target,url)
+    assert.match(s,/Streamable HTTP.*DCR.*PKCE S256/)
+    assert.match(s,/只读调用/)
+    assert.match(s,/不要读取笔记正文、修改笔记/)
+    if(!['desktop','cli'].includes(target)) assert.doesNotMatch(s,/Codex|secret_auth_storage|mcp_servers\./)
     assert.ok(s.includes('https://notes.example.org:8443 ') && s.includes('拼接 /mcp'))
     assert.ok(!s.includes(url))
-    assert.match(s,/mcp_servers\.boundless/)
     assert.match(s,/workspace_info/)
     assert.match(s,/复用/)
     assert.match(s,/发起一次 OAuth/)
     assert.doesNotMatch(s,/codex mcp (add|login)|&&/)
   }
-  for (const bad of ['https://user:pass@host/mcp', url+'?token=123',url+'#token','https://host/s/key/mcp'])
-    assert.throws(()=>codexPrompt('cli',bad))
+  for (const bad of ['https://user:pass@host/mcp', url+'?token=123',url+'#token','https://host/s/key/mcp','http://public.example/mcp','https://host/x/../mcp',url+'\n'])
+    assert.throws(()=>setupPrompt('cli',bad))
 })
 
 
@@ -1464,10 +1477,8 @@ test('Iter 8 (Wave 15): previewModel handles flat add_property & filters unknown
   assert.match(assistantTs, /公式语法校验未通过/)
 })
 
-test('Hotfix: VirtualTableController.buildSummaryCell accepts mode parameter and tsconfig.web.json enforces moduleDetection', async () => {
+test('tsconfig.web.json enforces moduleDetection', async () => {
   const { readFileSync } = await import('node:fs')
-  const dbTs = readFileSync('web/database.ts', 'utf8')
-  assert.match(dbTs, /buildSummaryCell\(c: any, x: any, rows: any, mode: any\)/)
   const webCfg = JSON.parse(readFileSync('tsconfig.web.json', 'utf8'))
   assert.equal(webCfg.compilerOptions.moduleDetection, 'force')
 })
@@ -1483,17 +1494,726 @@ test('Iter 9 (Wave 16): social checks canEdit for resolve, hides reply on resolv
   assert.match(eqTs, /公式语法有误：/)
 })
 
-test('Iter 10 (Wave 17): UI primitives harden modal focus trap, menu Home/End, promptText async errors, sizeText bounds & panel guard text nodes', async () => {
-  const { readFileSync } = await import('node:fs')
-  const uiTs = readFileSync('web/ui.ts', 'utf8')
-  assert.match(uiTs, /const task=save\(v\);if\(task\?\.catch\)task\.catch\(fail\)/)
-  assert.match(uiTs, /if\(!Number\.isFinite\(n\)\|\|n<=0\)return '0 B'/)
-  assert.match(uiTs, /a\[href\],input:not\(:disabled\),textarea:not\(:disabled\)/)
-  assert.match(uiTs, /if\(!inDialog\)\{stop\(e\);/)
-  assert.match(uiTs, /event\.key==='Home'\?0:event\.key==='End'/)
-  assert.match(uiTs, /clamp\(above\?rect\.top-b\.height-7:rect\.bottom\+6,5,Math\.max\(5,innerHeight-b\.height-5\)\)/)
-  const panelsTs = readFileSync('web/panels.ts', 'utf8')
-  assert.match(panelsTs, /const el=target instanceof Element\?target:\(target as any\)\?\.parentElement/)
+test('Iter 10 (Wave 17): UI primitives harden modal focus trap, menu Home/End, promptText async errors, sizeText bounds & panel guard text nodes', async (t) => {
+  const globalKeys = [
+    'window',
+    'document',
+    'Node',
+    'Element',
+    'HTMLElement',
+    'HTMLInputElement',
+    'Range',
+    'MutationObserver',
+    'matchMedia',
+    'localStorage',
+    'requestAnimationFrame',
+    'getComputedStyle',
+    'innerWidth',
+    'innerHeight',
+  ] as const
+  const savedGlobals: Record<string, any> = {}
+  for (const k of globalKeys) savedGlobals[k] = (globalThis as any)[k]
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  t.after(() => {
+    t.mock.timers.reset()
+    for (const k of globalKeys) {
+      if (savedGlobals[k] === undefined) delete (globalThis as any)[k]
+      else (globalThis as any)[k] = savedGlobals[k]
+    }
+  })
+
+  class FakeNode {
+    nodeType = 1
+    parentElement: any = null
+    parentNode: any = null
+    children: any[] = []
+    get isConnected(): boolean {
+      let cur: any = this
+      while (cur) {
+        if (cur === docRoot) return true
+        cur = cur.parentNode || cur.parentElement
+      }
+      return false
+    }
+  }
+
+  class FakeText extends FakeNode {
+    textContent: string
+    constructor(text: string) {
+      super()
+      this.nodeType = 3
+      this.textContent = text
+    }
+  }
+
+  const splitTopLevel = (sel: string, sep: string): string[] => {
+    const out: string[] = []
+    let depth = 0
+    let quote = ''
+    let start = 0
+    for (let i = 0; i < sel.length; i++) {
+      const ch = sel[i]
+      if (quote) {
+        if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '(' || ch === '[') depth++
+      else if (ch === ')' || ch === ']') depth--
+      else if (depth === 0 && ch === sep) {
+        out.push(sel.slice(start, i).trim())
+        start = i + 1
+      }
+    }
+    const tail = sel.slice(start).trim()
+    if (tail) out.push(tail)
+    return out
+  }
+
+  const matchCompound = (el: any, compound: string): boolean => {
+    if (!(el instanceof FakeElement)) return false
+    let rest = compound.trim()
+    while (rest.length) {
+      if (rest.startsWith(':not(')) {
+        let depth = 1
+        let i = 5
+        for (; i < rest.length && depth > 0; i++) {
+          if (rest[i] === '(') depth++
+          else if (rest[i] === ')') depth--
+        }
+        const inner = rest.slice(5, i - 1)
+        if (matchSelector(el, inner)) return false
+        rest = rest.slice(i)
+        continue
+      }
+      if (rest.startsWith(':disabled')) {
+        if (!el.disabled) return false
+        rest = rest.slice(9)
+        continue
+      }
+      if (rest.startsWith(':focus-visible')) {
+        rest = rest.slice(14)
+        continue
+      }
+      if (rest.startsWith('#')) {
+        const m = rest.match(/^#([a-zA-Z0-9_-]+)/)
+        if (!m || el.id !== m[1]) return false
+        rest = rest.slice(m[0].length)
+        continue
+      }
+      if (rest.startsWith('.')) {
+        const m = rest.match(/^\.([a-zA-Z0-9_-]+)/)
+        if (!m || !el.classList.contains(m[1])) return false
+        rest = rest.slice(m[0].length)
+        continue
+      }
+      if (rest.startsWith('[')) {
+        const m = rest.match(/^\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/)
+        if (!m) return false
+        const [, attr, v1, v2, v3] = m
+        const expected = v1 ?? v2 ?? v3
+        const has = el.hasAttribute(attr)
+        if (expected === undefined) {
+          if (!has) return false
+        } else if (!has || el.getAttribute(attr) !== expected) {
+          return false
+        }
+        rest = rest.slice(m[0].length)
+        continue
+      }
+      const tagMatch = rest.match(/^([a-zA-Z][a-zA-Z0-9-]*)/)
+      if (tagMatch) {
+        if (el.tagName !== tagMatch[1].toUpperCase()) return false
+        rest = rest.slice(tagMatch[0].length)
+        continue
+      }
+      return false
+    }
+    return true
+  }
+
+  const matchComplex = (el: any, complex: string): boolean => {
+    const parts: { comb: ' ' | '>'; sel: string }[] = []
+    let buf = ''
+    let depth = 0
+    let quote = ''
+    let comb: ' ' | '>' = ' '
+    for (let i = 0; i < complex.length; i++) {
+      const ch = complex[i]
+      if (quote) {
+        buf += ch
+        if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch
+        buf += ch
+      } else if (ch === '(' || ch === '[') {
+        depth++
+        buf += ch
+      } else if (ch === ')' || ch === ']') {
+        depth--
+        buf += ch
+      } else if (depth === 0 && (ch === '>' || /\s/.test(ch))) {
+        if (buf.trim()) {
+          parts.push({ comb, sel: buf.trim() })
+          buf = ''
+          comb = ' '
+        }
+        if (ch === '>') comb = '>'
+      } else {
+        buf += ch
+      }
+    }
+    if (buf.trim()) parts.push({ comb, sel: buf.trim() })
+    if (!parts.length) return false
+    if (!matchCompound(el, parts[parts.length - 1].sel)) return false
+    let cur = el
+    for (let i = parts.length - 1; i > 0; i--) {
+      const needComb = parts[i].comb
+      const prevSel = parts[i - 1].sel
+      if (needComb === '>') {
+        cur = cur.parentElement
+        if (!cur || !matchCompound(cur, prevSel)) return false
+      } else {
+        let p = cur.parentElement
+        let found = false
+        while (p) {
+          if (matchCompound(p, prevSel)) {
+            cur = p
+            found = true
+            break
+          }
+          p = p.parentElement
+        }
+        if (!found) return false
+      }
+    }
+    return true
+  }
+
+  const matchSelector = (el: any, selector: string): boolean =>
+    splitTopLevel(selector, ',').some((part) => matchComplex(el, part))
+
+  type Listener = { type: string; fn: (e: any) => void; capture: boolean }
+
+  class FakeElement extends FakeNode {
+    tagName: string
+    id = ''
+    className = ''
+    value = ''
+    type = ''
+    disabled = false
+    hidden = false
+    inert = false
+    offsetHeight = 24
+    offsetWidth = 100
+    clientWidth = 100
+    clientHeight = 24
+    scrollHeight = 24
+    dataset: Record<string, string> = {}
+    attributes: Record<string, string> = {}
+    style: Record<string, any> = {
+      setProperty(k: string, v: string) {
+        this[k] = v
+      },
+      removeProperty(k: string) {
+        delete this[k]
+      },
+    }
+    listeners: Listener[] = []
+    _rect: { left: number; top: number; right: number; bottom: number; width: number; height: number } = {
+      left: 0,
+      top: 0,
+      right: 100,
+      bottom: 24,
+      width: 100,
+      height: 24,
+    }
+    classList: any
+
+    constructor(tag: string) {
+      super()
+      this.tagName = tag.toUpperCase()
+      this.classList = {
+        add: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          names.forEach((n) => set.add(n))
+          this.className = [...set].join(' ')
+        },
+        remove: (...names: string[]) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          names.forEach((n) => set.delete(n))
+          this.className = [...set].join(' ')
+        },
+        toggle: (name: string, force?: boolean) => {
+          const has = this.classList.contains(name)
+          const on = force === undefined ? !has : !!force
+          if (on) this.classList.add(name)
+          else this.classList.remove(name)
+          return on
+        },
+        contains: (name: string) => this.className.split(/\s+/).filter(Boolean).includes(name),
+      }
+    }
+
+    get tabIndex(): number {
+      if (this.hasAttribute('tabindex')) return Number(this.getAttribute('tabindex'))
+      if (['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName)) return 0
+      if (this.tagName === 'A' && this.hasAttribute('href')) return 0
+      return -1
+    }
+
+    get firstChild(): any {
+      return this.children[0] ?? null
+    }
+    get firstElementChild(): any {
+      return this.children.find((c) => c instanceof FakeElement) ?? null
+    }
+
+    setAttribute(k: string, v: string) {
+      const val = String(v)
+      this.attributes[k] = val
+      if (k === 'id') this.id = val
+      if (k === 'class') this.className = val
+      if (k === 'hidden') this.hidden = true
+      if (k === 'inert') this.inert = true
+      if (k === 'type') this.type = val
+      if (k.startsWith('data-')) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+        this.dataset[camel] = val
+      }
+    }
+    getAttribute(k: string): string | null {
+      if (k === 'hidden' && this.hidden) return ''
+      if (k === 'inert' && this.inert) return ''
+      if (k === 'class') return this.className
+      return k in this.attributes ? this.attributes[k] : null
+    }
+    hasAttribute(k: string): boolean {
+      if (k === 'hidden') return this.hidden || 'hidden' in this.attributes
+      if (k === 'inert') return this.inert || 'inert' in this.attributes
+      return k in this.attributes
+    }
+    removeAttribute(k: string) {
+      delete this.attributes[k]
+      if (k === 'hidden') this.hidden = false
+      if (k === 'inert') this.inert = false
+    }
+    toggleAttribute(k: string, force?: boolean) {
+      const on = force === undefined ? !this.hasAttribute(k) : !!force
+      if (on) this.setAttribute(k, '')
+      else this.removeAttribute(k)
+      return on
+    }
+    append(...nodes: any[]) {
+      for (const n of nodes) {
+        if (n == null || n === false) continue
+        const child = typeof n === 'string' || typeof n === 'number' ? new FakeText(String(n)) : n
+        if (child.parentElement) child.remove?.()
+        child.parentElement = this
+        child.parentNode = this
+        this.children.push(child)
+      }
+    }
+    replaceChildren(...nodes: any[]) {
+      for (const c of this.children) {
+        c.parentElement = null
+        c.parentNode = null
+      }
+      this.children = []
+      this.append(...nodes)
+    }
+    remove() {
+      const p = this.parentElement
+      if (!p) return
+      const idx = p.children.indexOf(this)
+      if (idx >= 0) p.children.splice(idx, 1)
+      this.parentElement = null
+      this.parentNode = null
+    }
+    contains(node: any): boolean {
+      let cur = node
+      while (cur) {
+        if (cur === this) return true
+        cur = cur.parentNode || cur.parentElement
+      }
+      return false
+    }
+    matches(sel: string): boolean {
+      return matchSelector(this, sel)
+    }
+    closest(sel: string): any {
+      let cur: any = this
+      while (cur) {
+        if (cur instanceof FakeElement && matchSelector(cur, sel)) return cur
+        cur = cur.parentElement
+      }
+      return null
+    }
+    querySelectorAll(sel: string): any[] {
+      const out: any[] = []
+      const walk = (node: any) => {
+        for (const c of node.children || []) {
+          if (c instanceof FakeElement) {
+            if (matchSelector(c, sel)) out.push(c)
+            walk(c)
+          }
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel: string): any {
+      return this.querySelectorAll(sel)[0] ?? null
+    }
+    getBoundingClientRect() {
+      return this._rect
+    }
+    getClientRects() {
+      return this.offsetHeight > 0 ? [this._rect] : []
+    }
+    focus() {
+      doc.activeElement = this
+    }
+    select() {}
+    scrollIntoView() {}
+    click() {
+      this.dispatchEvent(makeEvent('click', { target: this, bubbles: true, cancelable: true }))
+    }
+    addEventListener(type: string, fn: any, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : !!opts?.capture
+      this.listeners.push({ type, fn, capture })
+    }
+    removeEventListener(type: string, fn: any, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : !!opts?.capture
+      const idx = this.listeners.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture)
+      if (idx >= 0) this.listeners.splice(idx, 1)
+    }
+    dispatchEvent(ev: any) {
+      ev.target ||= this
+      const chain: any[] = []
+      let cur: any = this
+      while (cur) {
+        chain.push(cur)
+        cur = cur.parentElement
+      }
+      chain.push(doc, win)
+      for (const node of [...chain].reverse()) {
+        for (const l of [...(node.listeners || [])]) {
+          if (l.type === ev.type && l.capture && !ev._stoppedImmediate) l.fn(ev)
+        }
+      }
+      for (const node of chain) {
+        if (ev._stopped) break
+        for (const l of [...(node.listeners || [])]) {
+          if (l.type === ev.type && !l.capture && !ev._stoppedImmediate) l.fn(ev)
+        }
+        if (!ev.bubbles) break
+      }
+      return !ev.defaultPrevented
+    }
+  }
+
+  class FakeHTMLElement extends FakeElement {}
+  class FakeHTMLInputElement extends FakeHTMLElement {}
+  class FakeRange {}
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const makeEvent = (type: string, init: Record<string, any> = {}) => {
+    const ev: any = {
+      type,
+      bubbles: true,
+      cancelable: true,
+      defaultPrevented: false,
+      _stopped: false,
+      _stoppedImmediate: false,
+      preventDefault() {
+        if (this.cancelable) this.defaultPrevented = true
+      },
+      stopPropagation() {
+        this._stopped = true
+      },
+      stopImmediatePropagation() {
+        this._stopped = true
+        this._stoppedImmediate = true
+      },
+      ...init,
+    }
+    return ev
+  }
+
+  const makeTarget = () => {
+    const listeners: Listener[] = []
+    return {
+      listeners,
+      addEventListener(type: string, fn: any, opts?: any) {
+        const capture = typeof opts === 'boolean' ? opts : !!opts?.capture
+        listeners.push({ type, fn, capture })
+      },
+      removeEventListener(type: string, fn: any, opts?: any) {
+        const capture = typeof opts === 'boolean' ? opts : !!opts?.capture
+        const idx = listeners.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture)
+        if (idx >= 0) listeners.splice(idx, 1)
+      },
+      dispatchEvent(ev: any) {
+        ev.target ||= this
+        for (const l of [...listeners]) {
+          if (l.type === ev.type && l.capture && !ev._stoppedImmediate) l.fn(ev)
+        }
+        if (!ev._stopped) {
+          for (const l of [...listeners]) {
+            if (l.type === ev.type && !l.capture && !ev._stoppedImmediate) l.fn(ev)
+          }
+        }
+        return !ev.defaultPrevented
+      },
+    }
+  }
+
+  const textOf = (node: any): string => {
+    if (!node) return ''
+    if (node instanceof FakeText) return node.textContent
+    return (node.children || []).map(textOf).join('')
+  }
+
+  const docRoot = new FakeHTMLElement('html')
+  const body = new FakeHTMLElement('body')
+  const dialogHost = new FakeHTMLElement('div')
+  dialogHost.setAttribute('id', 'dialog')
+  const popHost = new FakeHTMLElement('div')
+  popHost.setAttribute('id', 'pop')
+  const formatHost = new FakeHTMLElement('div')
+  formatHost.setAttribute('id', 'format')
+  const toastHost = new FakeHTMLElement('div')
+  toastHost.setAttribute('id', 'toast')
+  const tooltipHost = new FakeHTMLElement('div')
+  tooltipHost.setAttribute('id', 'tooltip')
+  tooltipHost.hidden = true
+  body.append(dialogHost, popHost, formatHost, toastHost, tooltipHost)
+  docRoot.append(body)
+
+  const win: any = Object.assign(makeTarget(), {
+    innerWidth: 1024,
+    innerHeight: 768,
+  })
+  const doc: any = Object.assign(makeTarget(), {
+    hidden: true,
+    documentElement: docRoot,
+    body,
+    activeElement: body,
+    createElement: (tag: string) =>
+      tag.toLowerCase() === 'input' ? new FakeHTMLInputElement('input') : new FakeHTMLElement(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeHTMLElement(tag),
+    querySelector: (sel: string) => docRoot.querySelector(sel),
+    querySelectorAll: (sel: string) => docRoot.querySelectorAll(sel),
+  })
+
+  ;(globalThis as any).Node = FakeNode
+  ;(globalThis as any).Element = FakeElement
+  ;(globalThis as any).HTMLElement = FakeHTMLElement
+  ;(globalThis as any).HTMLInputElement = FakeHTMLInputElement
+  ;(globalThis as any).Range = FakeRange
+  ;(globalThis as any).MutationObserver = FakeMutationObserver
+  ;(globalThis as any).window = win
+  ;(globalThis as any).document = doc
+  ;(globalThis as any).innerWidth = 1024
+  ;(globalThis as any).innerHeight = 768
+  ;(globalThis as any).matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  ;(globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
+  ;(globalThis as any).requestAnimationFrame = (fn: () => void) => {
+    fn()
+    return 1
+  }
+  ;(globalThis as any).getComputedStyle = () => ({ backgroundColor: 'rgba(0,0,0,0.4)' })
+
+  // Bundle isolated fresh module instances of public/ui.js + public/panels.js
+  const uiBundle = await build({
+    stdin: {
+      contents: `export * from './public/ui.js'\nexport { lockPanel } from './public/panels.js'`,
+      resolveDir: process.cwd(),
+    },
+    bundle: true,
+    format: 'esm',
+    write: false,
+  })
+  const ui = await import(
+    'data:text/javascript;base64,' + Buffer.from(uiBundle.outputFiles[0].contents).toString('base64')
+  )
+
+  ui.initUI()
+
+  // 1. sizeText bounds: non-finite, negative, zero, and ultra-large TiB clamping
+  assert.equal(ui.sizeText(NaN), '0 B')
+  assert.equal(ui.sizeText(-128), '0 B')
+  assert.equal(ui.sizeText(0), '0 B')
+  assert.equal(ui.sizeText(Infinity), '0 B')
+  assert.equal(ui.sizeText(-Infinity), '0 B')
+  assert.equal(ui.sizeText(512), '512 B')
+  assert.equal(ui.sizeText(2048), '2.0 KiB')
+  assert.equal(ui.sizeText(1024 ** 5), '1024.00 TiB')
+
+  // 2. focusableControls includes links with href, enabled inputs/textareas/buttons and excludes disabled/inert ones
+  const formHost = new FakeHTMLElement('div')
+  const aValid = new FakeHTMLElement('a')
+  aValid.setAttribute('href', '#target')
+  const aNoHref = new FakeHTMLElement('a')
+  const inpOk = new FakeHTMLInputElement('input')
+  const inpDisabled = new FakeHTMLInputElement('input')
+  inpDisabled.disabled = true
+  const taOk = new FakeHTMLElement('textarea')
+  const taDisabled = new FakeHTMLElement('textarea')
+  taDisabled.disabled = true
+  const btnOk = new FakeHTMLElement('button')
+  const btnDisabled = new FakeHTMLElement('button')
+  btnDisabled.disabled = true
+  const divFocusable = new FakeHTMLElement('div')
+  divFocusable.setAttribute('tabindex', '0')
+  const divNegativeTab = new FakeHTMLElement('div')
+  divNegativeTab.setAttribute('tabindex', '-1')
+  formHost.append(aValid, aNoHref, inpOk, inpDisabled, taOk, taDisabled, btnOk, btnDisabled, divFocusable, divNegativeTab)
+  body.append(formHost)
+  assert.deepEqual(ui.focusableControls(formHost), [aValid, inpOk, taOk, btnOk, divFocusable])
+  formHost.remove()
+
+  // 3. Modal Tab focus trap pulls focus back inside when activeElement is outside (!inDialog) and wraps at ends
+  const outsideBtn = new FakeHTMLElement('button')
+  body.append(outsideBtn)
+  const mFirst = new FakeHTMLElement('button')
+  const mMid = new FakeHTMLElement('a')
+  mMid.setAttribute('href', '#help')
+  const mLast = new FakeHTMLElement('textarea')
+  ui.modal([mFirst, mMid, mLast], { title: 'Focus Trap', focus: false })
+
+  doc.activeElement = outsideBtn
+  const tabFromOutside = makeEvent('keydown', { key: 'Tab', shiftKey: false })
+  doc.dispatchEvent(tabFromOutside)
+  assert.equal(tabFromOutside.defaultPrevented, true)
+  assert.equal(doc.activeElement, mFirst)
+
+  doc.activeElement = outsideBtn
+  const shiftTabFromOutside = makeEvent('keydown', { key: 'Tab', shiftKey: true })
+  doc.dispatchEvent(shiftTabFromOutside)
+  assert.equal(shiftTabFromOutside.defaultPrevented, true)
+  assert.equal(doc.activeElement, mLast)
+
+  const wrapForward = makeEvent('keydown', { key: 'Tab', shiftKey: false })
+  doc.dispatchEvent(wrapForward)
+  assert.equal(wrapForward.defaultPrevented, true)
+  assert.equal(doc.activeElement, mFirst)
+
+  const wrapBackward = makeEvent('keydown', { key: 'Tab', shiftKey: true })
+  doc.dispatchEvent(wrapBackward)
+  assert.equal(wrapBackward.defaultPrevented, true)
+  assert.equal(doc.activeElement, mLast)
+
+  ui.closeModal()
+  outsideBtn.remove()
+
+  // 4. menuKeys supports Home/End jump to first/last item without hijacking inputs
+  const menuRoot = new FakeHTMLElement('div')
+  const searchInput = new FakeHTMLInputElement('input')
+  const item0 = new FakeHTMLElement('button')
+  item0.className = 'item'
+  const item1 = new FakeHTMLElement('button')
+  item1.className = 'item current'
+  const item2 = new FakeHTMLElement('button')
+  item2.className = 'item'
+  menuRoot.append(searchInput, item0, item1, item2)
+  body.append(menuRoot)
+  ui.menuKeys(menuRoot)
+
+  const endEv = makeEvent('keydown', { key: 'End', target: item1 })
+  item1.dispatchEvent(endEv)
+  assert.equal(endEv.defaultPrevented, true)
+  assert.equal(item2.classList.contains('current'), true)
+  assert.equal(item1.classList.contains('current'), false)
+  assert.equal(doc.activeElement, item2)
+
+  const homeEv = makeEvent('keydown', { key: 'Home', target: item2 })
+  item2.dispatchEvent(homeEv)
+  assert.equal(homeEv.defaultPrevented, true)
+  assert.equal(item0.classList.contains('current'), true)
+  assert.equal(item2.classList.contains('current'), false)
+  assert.equal(doc.activeElement, item0)
+
+  const inputHomeEv = makeEvent('keydown', { key: 'Home', target: searchInput })
+  searchInput.dispatchEvent(inputHomeEv)
+  assert.equal(inputHomeEv.defaultPrevented, false)
+  menuRoot.remove()
+
+  // 5. promptText catches rejected async save() and surfaces toast via fail() without unhandled rejection
+  let capturedValue = ''
+  ui.promptText('重命名', '新标题', async (v: string) => {
+    capturedValue = v
+    throw new Error('保存被拒绝')
+  })
+  const promptInput = dialogHost.querySelector('input')
+  assert.ok(promptInput)
+  promptInput.value = '异步提交值'
+  const enterEv = makeEvent('keydown', { key: 'Enter', target: promptInput })
+  promptInput.dispatchEvent(enterEv)
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  assert.equal(capturedValue, '异步提交值')
+  assert.equal(ui.isModal(), false)
+  assert.match(textOf(toastHost), /保存被拒绝/)
+
+  // 6. Tooltip vertical clamping keeps top >= 5px even when tooltip is taller than viewport
+  ;(globalThis as any).innerHeight = 40
+  ;(globalThis as any).innerWidth = 300
+  const tipTrigger = new FakeHTMLElement('button')
+  tipTrigger.setAttribute('data-tip', '说明文字\n⌘K')
+  tipTrigger._rect = { left: 100, top: 10, right: 140, bottom: 30, width: 40, height: 20 }
+  tooltipHost._rect = { left: 0, top: 0, right: 120, bottom: 90, width: 120, height: 90 }
+  body.append(tipTrigger)
+
+  tipTrigger.dispatchEvent(makeEvent('pointerover', { target: tipTrigger, pointerType: 'mouse' }))
+  t.mock.timers.tick(550)
+  assert.equal(tooltipHost.hidden, false)
+  assert.equal(tooltipHost.style.top, '5px')
+  tipTrigger.remove()
+
+  // 7. lockPanel keydown guard handles Text-node targets safely via parentElement without crashing
+  const overlayPanel = new FakeHTMLElement('div')
+  const outsideInput = new FakeHTMLInputElement('input')
+  const textInInput = new FakeText('abc')
+  outsideInput.append(textInInput)
+  const outsideButton = new FakeHTMLElement('button')
+  const textInButton = new FakeText('点击')
+  outsideButton.append(textInButton)
+  const outsidePlainDiv = new FakeHTMLElement('div')
+  const textInPlainDiv = new FakeText('正文')
+  outsidePlainDiv.append(textInPlainDiv)
+  body.append(overlayPanel, outsideInput, outsideButton, outsidePlainDiv)
+
+  const releaseLock = ui.lockPanel(overlayPanel)
+  try {
+    const evInput = makeEvent('keydown', { key: 'ArrowDown', target: textInInput, cancelable: true })
+    assert.doesNotThrow(() => win.dispatchEvent(evInput))
+    assert.equal(evInput.defaultPrevented, false)
+
+    const evBtn = makeEvent('keydown', { key: ' ', target: textInButton, cancelable: true })
+    assert.doesNotThrow(() => win.dispatchEvent(evBtn))
+    assert.equal(evBtn.defaultPrevented, false)
+
+    const evDiv = makeEvent('keydown', { key: 'PageDown', target: textInPlainDiv, cancelable: true })
+    win.dispatchEvent(evDiv)
+    assert.equal(evDiv.defaultPrevented, true)
+  } finally {
+    releaseLock()
+  }
+
+  const afterReleaseEv = makeEvent('keydown', { key: 'PageDown', target: textInPlainDiv, cancelable: true })
+  win.dispatchEvent(afterReleaseEv)
+  assert.equal(afterReleaseEv.defaultPrevented, false)
+  overlayPanel.remove()
+  outsideInput.remove()
+  outsideButton.remove()
+  outsidePlainDiv.remove()
 })
 
 test('Sidebar scroll preservation: renderSidebar captures scrollTop before replaceChildren detaches previous list', async (t) => {
@@ -1738,7 +2458,6 @@ test('Wave 18 (AI): stream() handles blank NDJSON keepalive lines & unterminated
   const aiCfgTs = readFileSync('client/ai-config.ts', 'utf8')
   assert.match(aiCfgTs, /没有匹配的模型/)
   assert.match(aiCfgTs, /请求上限需要是 0 至 100000 的整数/)
-  assert.match(aiCfgTs, /请填写技能名称/)
 
   const composerTs = readFileSync('client/composer.ts', 'utf8')
   assert.match(composerTs, /field\.appendText = \(text: string\) => \{[\s\S]*syncPlaceholder\(\)/)
@@ -1840,8 +2559,9 @@ test('Wave 19 (AI Native Charts): previewModel maps chart/chart_value/title-grou
   assert.match(prompts[0], /页面图表视图（条形图、柱状图、折线图或环形图）/)
 })
 
-test('Manual chart UX: slash keywords, configureView defaults, inline controls, and empty-state sample seeding', async (t) => {
-  const { readFileSync } = await import('node:fs')
+function componentDOM(t: import('node:test').TestContext) {
+  // Exercise notifications without holding the Node worker open for their dismissal delay.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const saved: Record<string, any> = {
     document: globalThis.document,
     window: globalThis.window,
@@ -1849,6 +2569,8 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
     localStorage: globalThis.localStorage,
     location: globalThis.location,
     Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    IntersectionObserver: globalThis.IntersectionObserver,
   }
   t.after(() => {
     for (const [k, v] of Object.entries(saved)) {
@@ -1869,6 +2591,7 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
       children: [] as any[],
       textContent: '',
       disabled: false,
+      isConnected: true,
       setAttribute(k: string, v: string) {
         this.attributes[k] = String(v)
         if (k === 'class') this.className = String(v)
@@ -1886,8 +2609,8 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
       },
       classList: {
         add(...cls: string[]) { this._el.className = [this._el.className, ...cls].filter(Boolean).join(' ') },
-        remove() {},
-        toggle() {},
+        remove(cls: string) { this._el.className = this._el.className.split(' ').filter((c: string) => c !== cls).join(' ') },
+        toggle(cls: string, on: boolean) { if (!on) this.remove(cls); else if (!this.contains(cls)) this.add(cls) },
         contains(c: string) { return this._el.className.split(/\s+/).includes(c) },
         _el: null as any,
       },
@@ -1897,17 +2620,36 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
           if (typeof n === 'string' || typeof n === 'number') {
             this.children.push({ nodeType: 3, textContent: String(n) })
           } else {
+            n.parentElement = this
             this.children.push(n)
           }
         }
+      },
+      insertBefore(node: any, before: any) {
+        node.parentElement = this
+        this.children.splice(this.children.indexOf(before), 0, node)
+      },
+      replaceWith(node: any) {
+        node.parentElement = this.parentElement
+        this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1, node)
+        this.isConnected = false
+      },
+      remove() {
+        this.isConnected = false
+        if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1)
       },
       replaceChildren(...nodes: any[]) { this.children = []; this.append(...nodes) },
       listeners: {} as Record<string, any[]>,
       addEventListener(type: string, fn: any) { (this.listeners[type] ||= []).push(fn) },
       removeEventListener() {},
+      dispatchEvent(event: Event) { for (const fn of this.listeners[event.type] || []) fn(event) },
+      click() { if (!this.disabled) this.dispatchEvent(new Event('click')) },
+      focus() { (document as any).activeElement = this },
       closest() { return null },
       getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 30, width: 100, height: 30 } },
-      querySelector() { return null },
+      querySelector(sel: string) {
+        return this.children.find((child: any) => sel === '.ic' && child.classList?.contains('ic')) || null
+      },
       querySelectorAll() { return [] },
     })
     el.classList._el = el
@@ -1949,6 +2691,253 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
   ;(globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
   ;(globalThis as any).location = { hash: '', origin: 'http://127.0.0.1', href: 'http://127.0.0.1/' }
 
+  return { makeEl, allNodes, textOf }
+}
+
+async function diagramDOM(t: import('node:test').TestContext) {
+  const { makeEl, allNodes, textOf } = componentDOM(t)
+  const { codeBlock } = await import('../../public/code-block.js')
+  const { S } = await import('../../public/state.js')
+  const { pref } = await import('../../public/ui.js')
+  const prev = { doc: S.doc, team: S.team }
+  const views = pref.diagramViews, oldTheme = pref.theme, oldLang = pref.lang
+  const listeners = new Map<any, Set<Function>>()
+  class Watcher {
+    callback: Function
+    constructor(callback: Function) { this.callback = callback }
+    observe(target: any) {
+      if (!listeners.has(target)) listeners.set(target, new Set())
+      listeners.get(target)!.add(this.callback)
+    }
+    disconnect() { for (const group of listeners.values()) group.delete(this.callback) }
+  }
+  const notify = (target: any) => {
+    for (const callback of [...(listeners.get(target) || [])]) callback([{ isIntersecting: true, removedNodes: [{}] }])
+  }
+  ;(globalThis as any).MutationObserver = Watcher
+  ;(globalThis as any).IntersectionObserver = Watcher
+  const revoked: string[] = [], copied: string[] = []
+  t.mock.method(URL, 'revokeObjectURL', (url: string) => revoked.push(url))
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => copied.push(text) } })
+  const roots: any[] = [], body = document.body
+  t.after(() => {
+    for (const root of roots) root.remove()
+    notify(body)
+    Object.assign(S, prev)
+    Object.assign(pref, { diagramViews: views, theme: oldTheme, lang: oldLang })
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+    else delete (navigator as any).clipboard
+  })
+  Object.assign(pref, { diagramViews: {}, theme: 'dark', lang: 'zh' })
+  const state = { writes: 0, role: 5 }
+  S.doc = { pages: {}, dbs: {} }
+  S.team = {
+    role: () => state.role, canEdit: () => state.role >= 4,
+    change(_label: string, apply: () => void) { state.writes++; apply() },
+  }
+  const requests: { text: string; dark: boolean; resolve(url: string): void; reject(error: Error): void }[] = []
+  const render = (text: string, dark: boolean) => new Promise<string>((resolve, reject) => {
+    requests.push({ text, dark, resolve, reject })
+  })
+  const mount = (id = 'page', language = 'mermaid', locked = false, blockId = 'diagram') => {
+    const block = { id: blockId, type: 'code', language, html: 'sequenceDiagram<br>participant A' }
+    const page = { id, locked, blocks: [block] }
+    S.doc.pages[id] = page
+    const editor = makeEl('div')
+    editor.contentEditable = 'true'
+    const root = codeBlock(page, block, editor, render)
+    roots.push(root)
+    const nodes = () => allNodes(root)
+    return {
+      root, block, editor, source: editor.parentElement,
+      language: nodes().find(n => n.getAttribute?.('role') === 'combobox'),
+      button: (label: string) => nodes().find(n => n.tagName === 'BUTTON' && textOf(n) === label),
+      status: () => textOf(nodes().find(n => n.getAttribute?.('role') === 'status')),
+      image: () => nodes().find(n => n.tagName === 'IMG'),
+      remove() { root.remove(); notify(body) },
+    }
+  }
+  return { mount, state, requests, notify, copied, revoked, pref, tick: (ms = 1) => t.mock.timers.tick(ms) }
+}
+
+test('Code toolbar searches languages, copies source, wraps lines and rechecks edit access', async t => {
+  const { mount, state, copied, requests } = await diagramDOM(t)
+  const { matchChoices } = await import('../../public/picker.js')
+  const view = mount('first', 'Custom Language')
+  assert.equal(view.language.value, 'Custom Language')
+  assert.equal(view.button('预览'), undefined)
+  const search = (query: string) => matchChoices(view.language.options, query, view.language.selectedIndex)
+  assert.ok(search('TS').some(item => item.value === 'TypeScript'))
+  assert.equal(search('流程图')[0].value, 'Mermaid')
+  view.button('复制').click()
+  await Promise.resolve()
+  assert.deepEqual(copied, ['sequenceDiagram\nparticipant A'])
+  assert.ok(view.button('复制').classList.contains('copied-ok'))
+  assert.equal(view.button('换行').getAttribute('aria-pressed'), 'true')
+  view.button('换行').click()
+  assert.equal(view.button('换行').getAttribute('aria-pressed'), 'false')
+  assert.ok(view.source.classList.contains('raw-code'))
+  view.language.value = 'Mermaid'
+  view.language.dispatchEvent(new Event('change'))
+  assert.equal(view.block.language, 'Mermaid')
+  assert.equal(view.block.html, 'sequenceDiagram<br>participant A')
+  assert.equal(state.writes, 2)
+  state.role = 1
+  view.language.value = 'SQL'
+  view.language.dispatchEvent(new Event('change'))
+  assert.equal(view.block.language, 'Mermaid')
+  assert.equal(state.writes, 2)
+  assert.equal(requests.length, 0)
+})
+
+test('Mermaid views are lazy and local to one page and block, including in read-only mode', async t => {
+  const { mount, requests, state, notify, revoked, copied, pref, tick } = await diagramDOM(t)
+  state.role = 1
+  const view = mount('first', 'MERMAID', true)
+  const original = structuredClone(view.block)
+  await Promise.resolve()
+  tick(500)
+  assert.equal(requests.length, 0)
+  assert.ok(view.language.disabled)
+  assert.equal(view.editor.contentEditable, 'false')
+  assert.equal(view.button('拆分').getAttribute('aria-pressed'), 'true')
+  notify(view.root)
+  tick()
+  assert.equal(requests[0].text, 'sequenceDiagram\nparticipant A')
+  assert.equal(requests[0].dark, true)
+  requests[0].resolve('blob:one')
+  await Promise.resolve()
+  view.image().onload()
+  assert.equal(view.image().hidden, false)
+  view.image().click()
+  assert.equal(view.image().getAttribute('aria-pressed'), 'true')
+  view.image().dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }))
+  assert.equal(view.image().getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(view.block, original)
+  const left = Object.assign(new Event('keydown', { cancelable: true }), { key: 'ArrowLeft' })
+  view.button('拆分').dispatchEvent(left)
+  assert.ok(left.defaultPrevented)
+  assert.equal(document.activeElement, view.button('预览'))
+  assert.ok(view.source.hidden)
+  view.button('复制').click()
+  await Promise.resolve()
+  assert.deepEqual(copied, [requests[0].text])
+  view.button('拆分').click()
+  assert.equal(view.source.hidden, false)
+  assert.equal(view.image().src, 'blob:one')
+  assert.equal(requests.length, 1)
+  view.button('换行').click()
+  view.button('代码').click()
+  assert.equal(view.image(), undefined)
+  assert.deepEqual(revoked, ['blob:one'])
+  assert.deepEqual(view.block, original)
+  assert.equal(state.writes, 0)
+  assert.ok(!JSON.stringify(pref.diagramViews).includes('sequenceDiagram'))
+  view.remove()
+  const reopened = mount('first'), other = mount('second')
+  assert.equal(reopened.button('代码').getAttribute('aria-pressed'), 'true')
+  assert.equal(other.button('拆分').getAttribute('aria-pressed'), 'true')
+  await Promise.resolve()
+  notify(reopened.root)
+  tick(500)
+  assert.equal(requests.length, 1)
+  reopened.remove()
+  assert.equal(mount('first', 'mmd', true, 'other').button('拆分').getAttribute('aria-pressed'), 'true')
+})
+
+test('Mermaid drops stale renders, keeps source on errors and revokes blob URLs on replacement and disposal', async t => {
+  const { mount, requests, notify, revoked, tick } = await diagramDOM(t)
+  const view = mount()
+  await Promise.resolve()
+  notify(view.root)
+  tick()
+  view.button('预览').click()
+  for (const value of ['A', 'AB', 'ABC']) {
+    view.block.html = value
+    view.editor.dispatchEvent(new Event('input'))
+    tick(70)
+  }
+  assert.equal(requests.length, 1)
+  requests[0].resolve('blob:obsolete')
+  await Promise.resolve()
+  assert.deepEqual(revoked, ['blob:obsolete'])
+  assert.equal(view.image(), undefined)
+  tick(300)
+  assert.equal(requests[1].text, 'ABC')
+  requests[1].reject(Error('Parse error on line 2 near private content'))
+  await Promise.resolve()
+  assert.equal(view.source.hidden, false)
+  assert.equal(view.block.html, 'ABC')
+  assert.match(view.status(), /第 2 行/)
+  assert.doesNotMatch(view.status(), /private content/)
+  assert.equal(view.image(), undefined)
+  view.button('重试').click()
+  tick()
+  requests[2].resolve('blob:broken')
+  await Promise.resolve()
+  view.image().onerror()
+  assert.equal(view.source.hidden, false)
+  view.block.html = 'remote edit'
+  notify(view.editor)
+  tick(300)
+  assert.equal(requests[3].text, 'remote edit')
+  requests[3].resolve('blob:remote')
+  await Promise.resolve()
+  view.image().onload()
+  document.documentElement.dataset.theme = 'light'
+  notify(document.documentElement)
+  tick(300)
+  assert.equal(requests[4].dark, false)
+  assert.equal(view.image(), undefined)
+  view.remove()
+  requests[4].resolve('blob:late')
+  await Promise.resolve()
+  assert.deepEqual(revoked, ['blob:obsolete', 'blob:broken', 'blob:remote', 'blob:late'])
+  assert.equal(view.image(), undefined)
+})
+
+test('Mermaid waits for composition, rejects non-blob images and releases a displayed diagram on removal', async t => {
+  const { mount, requests, notify, revoked, state, tick } = await diagramDOM(t)
+  const view = mount()
+  view.block.html = ''
+  await Promise.resolve()
+  notify(view.root)
+  tick(300)
+  assert.equal(requests.length, 0)
+  view.editor.dispatchEvent(new Event('compositionstart'))
+  view.block.html = 'flowchart TD<br>A[开始]'
+  view.editor.dispatchEvent(new Event('input'))
+  tick(500)
+  assert.equal(requests.length, 0)
+  view.editor.dispatchEvent(new Event('compositionend'))
+  tick(300)
+  assert.equal(requests[0].text, 'flowchart TD\nA[开始]')
+  requests[0].resolve('https://example.invalid/blocked.svg')
+  await Promise.resolve()
+  assert.equal(view.image(), undefined)
+  assert.equal(view.source.hidden, false)
+  view.button('重试').click()
+  tick()
+  requests[1].resolve('blob:mounted')
+  await Promise.resolve()
+  view.image().onload()
+  view.remove()
+  assert.deepEqual(revoked, ['blob:mounted'])
+  const pending = mount('other')
+  await Promise.resolve()
+  notify(pending.root)
+  tick()
+  state.role = 0
+  requests[2].resolve('blob:revoked')
+  await Promise.resolve()
+  assert.equal(pending.image(), undefined)
+  assert.deepEqual(revoked, ['blob:mounted', 'blob:revoked'])
+})
+
+test('Manual chart UX: slash keywords, configureView defaults, inline controls, and empty-state sample seeding', async (t) => {
+  const { readFileSync } = await import('node:fs')
+  const { makeEl, allNodes, textOf } = componentDOM(t)
   const { chartTypeForQuery, configureView } = await import('../../public/editor.js')
   const { renderLayout } = await import('../../public/layouts.js')
   const { S } = await import('../../public/state.js')
@@ -2161,7 +3150,6 @@ test('Button motion craft 10-round suite: tactile physics, asymmetric star, emer
   const motionCss = readFileSync('public/motion.css', 'utf8')
   const motionTs = readFileSync('web/motion.ts', 'utf8')
   const navTs = readFileSync('web/navigation.ts', 'utf8')
-  const editorTs = readFileSync('web/editor.ts', 'utf8')
   const layoutsTs = readFileSync('web/layouts.ts', 'utf8')
   const appTs = readFileSync('web/app.ts', 'utf8')
   const historyTs = readFileSync('web/history.ts', 'utf8')
@@ -2184,9 +3172,7 @@ test('Button motion craft 10-round suite: tactile physics, asymmetric star, emer
   assert.match(sidebarCss, /\.bl-ai-new:hover > \.ic/)
   assert.match(motionCss, /@keyframes side-act-in/)
 
-  // R3: editor page-emoji lift, doc-options/block-handle glide, code language chevron + active wrap + copy check, todo ring
-  assert.match(editorTs, /code-lang/)
-  assert.match(editorTs, /code-copy/)
+  // R3: editor page-emoji lift
   assert.match(motionCss, /\.page-emoji:not\(:disabled\):hover/)
 
   // R4: format bar active blue pill, skill edit pen slide, AI edit sparkle hover, submenu chevron nudge, slash icon lift

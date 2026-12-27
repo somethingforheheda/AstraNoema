@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [OpenAPI 3.1 定义](openapi.json) · [部署](deploy.md)
 
-使用团队版连接 Codex，请先看[远程 MCP 配置提示词与浏览器授权](remote-mcp.md)。
+在 AI 客户端连接团队版，请先看[远程 MCP 配置提示词与浏览器授权](remote-mcp.md)。
 
 无界笔记提供命令行、HTTP 工具接口和 MCP。MCP 是 AI 客户端发现和调用工具的协议。此处使用标准输入输出通信。三个入口共用同一套操作和版本检查。
 

@@ -9,6 +9,7 @@ COPY ops/*-build.* ./ops/
 COPY engine/ ./engine/
 COPY web/ ./web/
 RUN mkdir public && npm run build:engine
+COPY public/diagram-worker.js ./public/
 COPY client/ ./client/
 RUN npm run build:team
 

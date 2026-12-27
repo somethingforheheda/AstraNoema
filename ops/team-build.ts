@@ -1,5 +1,6 @@
 import { build } from 'esbuild'
-import { mkdir, writeFile, readdir, unlink } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, readdir, unlink } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { basename, resolve } from 'node:path'
 
@@ -20,8 +21,13 @@ const index = await build({
 const worker = index.outputFiles[0]
 const workerName = basename(worker.path)
 if (!chunk.test(workerName)) throw Error('Unexpected worker filename')
+const diagram = await readFile(resolve(root, 'public/diagram-worker.js'))
+const diagramName = 'bl-' + createHash('sha256').update(diagram).digest('hex').slice(0, 8).toUpperCase() + '.js'
 const built = await build({
-  define: { __BL_SEARCH_MODULE__: JSON.stringify('/' + workerName) },
+  define: {
+    __BL_SEARCH_MODULE__: JSON.stringify('/' + workerName),
+    __BL_DIAGRAM_MODULE__: JSON.stringify('/' + diagramName),
+  },
   absWorkingDir: root,
   entryPoints: { team: 'client/entry.ts', math: 'client/math.ts' },
   outdir,
@@ -47,7 +53,7 @@ const built = await build({
 })
 
 const files = built.metafile.outputs
-const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName).sort()
+const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName, diagramName).sort()
 function basenameOnly(key: string) { return basename(key) }
 function graph(entry: string) {
   const visited = new Set<string>()
@@ -77,6 +83,7 @@ for (const [name, info] of Object.entries(files)) {
 await mkdir(outdir, {recursive:true})
 if (new Set(parts).size !== parts.length) throw Error('Duplicate module filename')
 await writeFile(worker.path, worker.contents)
+await writeFile(resolve(outdir, diagramName), diagram)
 for (const output of built.outputFiles) {
   const name = basename(output.path)
   if (name === 'team.js') {

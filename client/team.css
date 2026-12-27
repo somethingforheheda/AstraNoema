@@ -2485,3 +2485,100 @@
     text-overflow: ellipsis;
   }
 }
+
+
+.bl-skills, .bl-skill-fields {
+  min-width: 0;
+  width: 100%;
+}
+.bl-skill-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  margin: 0;
+  padding: 0;
+  border: none;
+  gap: 15px;
+}
+.bl-skill-bar, .bl-skill-row, .bl-skill-open, .bl-skill-tabs, .bl-skill-choices {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.bl-skill-bar, .bl-skill-choices {
+  flex-wrap: wrap;
+}
+.bl-skill-choices { gap: 10px 18px }
+.bl-skill-tools .input { flex: 1 1 170px; max-width: 270px; min-width: 0 }
+.bl-skill-list { overflow-anchor: none }
+.bl-skill-row {
+  padding: 2px 5px 2px 10px;
+  gap: 4px;
+  border-radius: 7px;
+}
+.bl-skill-row:is(:hover, :focus-within), .bl-skill-tabs {
+  background: var(--hover);
+}
+.bl-skill-row .icon-btn { color: var(--muted); width: 28px; height: 28px }
+.bl-skill-row .icon-btn:disabled { opacity: .3 }
+.bl-skill-open {
+  flex: 1 1 auto;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 8px 4px 8px 0;
+  cursor: pointer;
+  gap: 12px;
+  font: inherit;
+  color: var(--text);
+}
+.bl-skill-open > svg { color: var(--muted); flex-shrink: 0 }
+.bl-skill-caption { display: grid; min-width: 0; gap: 2px }
+.bl-skill-caption .bl-sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin: 0;
+}
+.bl-skill-origin { max-width: 8em; flex-shrink: 0; margin-inline: 6px; font-size: 12px; color: var(--muted) }
+.bl-skill-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.bl-skill-fields :is(.bl-sub, .bl-skill-error, .bl-skill-bar):empty { display: none }
+.bl-skill-fields .field { min-width: 0; margin: 0 }
+.bl-skill-fields h3 { font-size: 22px; line-height: 1.35; margin: 0; overflow-wrap: anywhere }
+.bl-skill-fields textarea.input { resize: vertical; min-height: 64px; line-height: 1.55; width: 100% }
+.bl-skill-tabs { border-radius: 8px; padding: 3px; gap: 2px }
+.bl-skill-tabs .btn { font-size: 13px; color: var(--muted) }
+.bl-skill-tabs .btn[aria-pressed="true"] { background: var(--bg); color: var(--text); box-shadow: 0 1px 3px #0002 }
+.bl-skill-error { color: var(--red); font-size: 13px; overflow-wrap: anywhere }
+.bl-skill-fields :is(.bl-skill-prompt, .bl-skill-code) {
+  font: 13px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.bl-skill-text, .bl-skill-prompt { line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap }
+.bl-skill-prompt { margin: 0; padding: 14px 16px; background: var(--hover); border-radius: 8px }
+.bl-skill-more summary { cursor: pointer; font-size: 13px; color: var(--muted); padding-block: 4px }
+.bl-skill-more[open] > :not(summary) { margin-top: 8px }
+.bl-skill-foot {
+  position: sticky;
+  bottom: -6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  z-index: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-still]) .bl-skill-fields { animation: blSkillIn .16s ease-out }
+}
+@keyframes blSkillIn { from { opacity: 0; transform: translateY(3px) } }
+@media (max-width: 630px) {
+  .bl-skill-pair { grid-template-columns: minmax(0, 1fr) }
+  .bl-skill-tools .input { flex-basis: 100%; max-width: none }
+  .bl-skill-row { padding-inline: 0; gap: 2px }
+  .bl-skill-open { gap: 7px }
+  .bl-skill-row .icon-btn { width: 32px; height: 36px }
+  .bl-skill-origin { max-width: 4em }
+}

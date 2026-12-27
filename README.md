@@ -79,11 +79,11 @@
 
 ![统一设置弹窗：偏好、工作空间、成员、AI 与模型及 MCP 连接](docs/assets/shot-settings.png)
 
-### 4. 内置 AI 助手与一键远程 MCP（支持 Codex / Claude）
+### 4. 内置 AI 助手与远程 MCP
 
 - **内置 AI 助手**：支持按账号独立配置 OpenAI 兼容供应商（自动适配 `/responses` 与 `/chat/completions`，新建或留空 Base URL 默认支持 [api.qijixing.fun](https://api.qijixing.fun)）。支持选区改写、整页按需阅读、`@` 引用页面、**直接创建原生图表数据库组件**、流式草稿预览与一键撤销。
 - **共享自定义代理与自动化**：可为团队成员创建限定资料范围的专属代理，支持定时与事件驱动后台任务。
-- **远程 MCP 与 Codex 一键接入**：内置 OAuth 浏览器细粒度授权，在「设置 → MCP 与连接」选择 Codex 桌面端或命令行，复制提示词即可自动完成接入，所有敏感写入支持审批与撤销。
+- **[连接 AI 客户端](docs/remote-mcp.md)**可选通用提示词或 Codex、Claude、Cursor、VS Code 等入口。在浏览器确认可用页面、数据库和操作权限，按连接管理审批与撤销。
 
 <table>
   <tr>
@@ -323,7 +323,7 @@ cargo run --locked --release --manifest-path rust/Cargo.toml -p boundless-core -
 - **媒体与开放迁移**：图片灯箱与图注、浏览器原生音视频分段播放、大文件 4 MiB 分片断点续传与内容去重、无单附件体积付费门槛；支持 [Notion Markdown + CSV 导出包迁入](docs/migrate.md)，以及含附件 ZIP、CSV、Markdown、TSV、`.ink` 便携包和服务端 SQLite 快照备份。
 - **AI 与 MCP 生态**：
   - 团队版内置 AI 助手（每账号独立模型与加密 Key、Responses/Chat 自动降级兼容、页面/选区精准上下文、原生页面图表创建、流式预览与撤销、共享自定义代理与定时任务）。
-  - 团队版 HTTPS 远程 MCP（浏览器 OAuth 细粒度授权、一键 Codex 桌面端/命令行提示词、审批与撤销日志）。
+  - 团队版 HTTPS 远程 MCP（浏览器 OAuth 细粒度授权、通用与分客户端配置提示词、审批与撤销日志）。
   - 单人版命令行客户端 `boundless.py` 与标准输入输出 MCP（24 个工具，支持 `--read-only`、预演、版本冲突检查与原子批量写入）：
 
 ```sh
