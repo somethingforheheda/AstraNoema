@@ -56,6 +56,7 @@ class Fake:
         self.calls = []
         self.write = True
         self.step_delay = step_delay
+        self.stream_checkpoint = None
         self.agent_stream = "sse"
         self.responses_status = 200
         self.read_turn = 0
@@ -176,12 +177,26 @@ class Fake:
         self.calls.append((method, url, headers, content))
         # The isolated HTTP contract runner observes the same synthetic
         # bodies as in-process tests. Never persist headers or a model key.
+        checkpoint = self.stream_checkpoint
         sink = os.environ.get("BOUNDLESS_TEST_PROVIDER_DIR")
         if (sink and "--mock" in sys.argv and "http://testserver" in sys.argv
                 and "PYTEST_CURRENT_TEST" in os.environ and url.startswith("https://provider.example/")
                 and headers.get("Authorization") in {"Bearer demo-writing", "Bearer demo-research"}):
             with (Path(sink) / f"{time.monotonic_ns():020d}-{os.getpid()}").open("xb") as out:
                 out.write(content or b"")
+            marker = Path(sink) / "stream-checkpoint"
+            if marker.is_dir():
+                checkpoint = marker
+
+        async def before_stream_end():
+            # Test the order of operations, independent of how fast the HTTP
+            # client consumes the first text packet or completes revocation.
+            if checkpoint is not None:
+                async with asyncio.timeout(15):
+                    while not (checkpoint / "revoked").is_file():
+                        await asyncio.sleep(0.01)
+                (checkpoint / "resumed").touch()
+
         key = headers["Authorization"]
         if not key.startswith("Bearer demo-") or key == "Bearer demo-error":
             yield httpcore.Response(401)
@@ -434,6 +449,7 @@ class Fake:
                             yield event({"content": summary[pos : pos + 4]})
                         if self.agent_stream == "broken":
                             return
+                        await before_stream_end()
                         yield event({}, "stop")
                     yield b"data: [DONE]\n\n"
 
@@ -515,6 +531,7 @@ class Fake:
             for i in range(0, len(value), 5):
                 await asyncio.sleep(0.005)
                 yield b"data: " + wire({"choices": [{"delta": {"content": value[i : i + 5]}}]}) + b"\n\n"
+            await before_stream_end()
             yield b"data: [DONE]\n\n"
 
         yield httpcore.Response(200, content=chunks())

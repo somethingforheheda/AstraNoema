@@ -46,7 +46,10 @@ def start(app):
         if env.get("BOUNDLESS_TEST_AI") == "1":
             directory = Path(TEST_OUTPUTS.enter_context(tempfile.TemporaryDirectory(prefix="mock-requests-")))
             env["BOUNDLESS_TEST_PROVIDER_DIR"] = str(directory)
-            app.state.site.test_model_requests = lambda: [p.read_bytes() for p in sorted(directory.iterdir())]
+            app.state.site.test_stream_checkpoint = directory / "stream-checkpoint"
+            app.state.site.test_model_requests = lambda: [
+                p.read_bytes() for p in sorted(directory.iterdir()) if p.is_file()
+            ]
         proc = subprocess.Popen(
             [
                 str(EXE),

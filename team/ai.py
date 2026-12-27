@@ -739,6 +739,11 @@ async def execute(
                 shared_agents.finish(db, agent_run, "done", result)
                 if attempt:
                     attempt.finish(db, "done", gw=gw, thread=thread, activity=activity, plan=plan)
+            # The primary registry is separate from this SQLite transaction.
+            # A workspace may disappear while we wait for the child writer or
+            # prepare its reply. Roll back before publishing a success packet.
+            if site.workspace_id:
+                need(_site_active(site), "工作空间不存在", 404)
         if pending is not None:
             ack = await asyncio.to_thread(submit, r.headers.get("x-boundless-run"), pending)
             result["plan"].update(ack["card"])

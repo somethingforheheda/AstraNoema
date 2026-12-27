@@ -38,9 +38,9 @@ def guard(
 
     def reserve():
         need(not getattr(site, "_deleted", False), "工作空间不存在", 404)
-        manager = getattr(site, "manager", None)
-        if manager is not None and hasattr(manager, "is_active"):
-            need(manager.is_active(site), "工作空间不存在", 404)
+        is_active = getattr(getattr(site, "manager", None), "is_active", None)
+        if is_active:
+            need(is_active(site), "工作空间不存在", 404)
         # Never wait for the native supervisor while holding a writer lock.
         # Recheck the access epoch again alongside quota reservation below.
         authorize = getattr(getattr(site, "live", None), "authorize_model", None)
@@ -50,6 +50,10 @@ def guard(
                 access=int(epoch) if check_access else None,
             )
         with site.db(True) as data:
+            # Registry deletion is committed in the primary database. The
+            # child can still be open after waiting for the supervisor/lock.
+            if getattr(site, "workspace_id", "") and is_active:
+                need(is_active(site), "工作空间不存在", 404)
             active = account(data, actor.id)
             if attempt:
                 attempt.require_running(data, active)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 
@@ -423,8 +424,13 @@ def test_secondary_federated_ai_quota_and_billing_isolation(tmp_path):
 
 @pytest.mark.parametrize("change", ["revoke", "deny", "delete-chat", "end-session", "delete-workspace"])
 def test_stream_cannot_save_after_revocation(tmp_path, change):
-    site, app, owner, _wid, prefix, _prov_id, page = _env(tmp_path)
-    site.mock.step_delay = 0.015
+    site, app, owner, wid, prefix, _prov_id, page = _env(tmp_path)
+    # The in-process fake and the isolated Rust worker share the same
+    # handshake. Buffered data can outlive the original HTTP request.
+    checkpoint = getattr(site, "test_stream_checkpoint", tmp_path / "stream-checkpoint")
+    checkpoint.mkdir()
+    site.mock.stream_checkpoint = checkpoint
+    folder = site.root / "workspaces" / wid
     caller = owner
     if change == "revoke":
         caller, member, _ = _join_bob(app, owner, prefix, page)
@@ -453,6 +459,9 @@ def test_stream_cannot_save_after_revocation(tmp_path, change):
             packets.append(item)
             if changed or ("text" not in item and "preview" not in item):
                 continue
+            with contextlib.closing(sqlite3.connect((folder / "team.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+                assert db.execute("SELECT status FROM ai_attempts WHERE chat=?", (chat,)).fetchone() == ("running",)
+                assert not db.execute("SELECT 1 FROM chats WHERE id=?", (chat,)).fetchone()
             if change == "revoke":
                 _post(owner, "/api/team", "grant", prefix=prefix, page=page, target=member, role=0)
             elif change == "deny":
@@ -463,14 +472,62 @@ def test_stream_cannot_save_after_revocation(tmp_path, change):
                 _post(owner, "/api/team", "revoke-session", prefix=prefix, id=sessions[0]["id"])
             else:
                 _post(owner, "/api/team", "workspace-delete", prefix=prefix, confirm="副空间")
+            assert not (checkpoint / "resumed").exists()
+            (checkpoint / "revoked").touch()
             changed = True
+    assert (checkpoint / "resumed").is_file(), "stream did not pass the explicit revocation checkpoint"
     assert changed and "error" in packets[-1]
     assert all("finished" not in packet for packet in packets)
     if change == "delete-workspace":
+        assert not folder.exists(), "an interrupted request recreated the deleted workspace"
         assert _post(owner, "/api/team", "sync")["doc"]["home"]
     else:
         settings = _post(caller, "/api/ai", "settings", prefix=prefix)
         assert all(c["id"] != chat for c in settings["chats"])
+
+
+def test_detach_while_waiting_for_supervisor_stops_model_call(tmp_path, monkeypatch):
+    site, _, owner, wid, prefix, _, page = _env(tmp_path)
+    child = site.manager.resolve(wid)
+    removed = []
+
+    def detach(**kw):
+        # The child files outlive removal of the authoritative registry row.
+        with site.db(True) as db:
+            removed.append(db.execute("DELETE FROM workspaces WHERE id=?", (wid,)).rowcount)
+
+    monkeypatch.setattr(child.live, "authorize_model", detach, raising=False)
+    packets = _post(owner, "/api/ai", "generate", prefix=prefix, mode="chat",
+                    prompt="总结", pages=[page], remember=True)
+    assert removed == [1] and "error" in packets[-1]
+    assert not site.mock.calls, "detached workspace must not reach the provider"
+    with child.db() as db:
+        assert not db.execute("SELECT 1 FROM model_usage").fetchone()
+
+
+def test_unregistered_workspace_rolls_back_pending_reply(tmp_path, monkeypatch):
+    """Deletion removes the registry entry before unlinking a secondary database."""
+    from team import ai
+
+    site, _, owner, wid, prefix, _, page = _env(tmp_path)
+    original = ai.store_chat
+    removed = []
+
+    def detach_after_staging(*args, **kwargs):
+        result = original(*args, **kwargs)
+        with site.db(True) as primary:
+            removed.append(primary.execute("DELETE FROM workspaces WHERE id=?", (wid,)).rowcount)
+        return result
+
+    monkeypatch.setattr(ai, "store_chat", detach_after_staging)
+    packets = _post(owner, "/api/ai", "generate", prefix=prefix, mode="chat",
+                    prompt="总结", pages=[page], remember=True)
+    assert removed == [1] and "error" in packets[-1]
+    assert all("finished" not in item for item in packets)
+    path = site.root / "workspaces" / wid / "team.sqlite3"
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        assert not db.execute("SELECT 1 FROM chats").fetchone()
+        assert not db.execute("SELECT 1 FROM ai_attempts WHERE status='done'").fetchone()
 
 
 def test_paused_job_cannot_spend_budget_between_preflight_and_reserve(tmp_path, monkeypatch):
