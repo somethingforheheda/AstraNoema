@@ -33,7 +33,7 @@ import { viewOwner } from '../public/state.js'
 import { send, config, workspaceBase, type Page, type Person, type Block, type Data, type Snapshot } from './net'
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
 import { share, members, historyPage, cancelShareRead } from './members'
-import { forgetCollabRetry } from './sidebar-collab'
+import { forgetCollabRetry, showCollabProgress } from './sidebar-collab'
 import { openSettings, workspaceGlyph, workspaceSwitcherMenu, createWorkspaceDialog } from './features'
 import {
   comments,
@@ -269,13 +269,14 @@ class Team extends Sync {
       !this.public &&
       !this.ai.inChatPage()
     ) {
+      const canRequest = this.info.canCreate && ['owner', 'admin', 'member'].includes(this.info.user.kind)
       toast(
         L('没有此页权限，或页面已被移除', 'You don’t have access, or this page was removed.'),
-        L('申请访问', 'Request access'),
-        async () => {
+        canRequest ? L('申请访问', 'Request access') : null,
+        canRequest ? async () => {
           await send('request', { page: requested })
           toast(L('如果页面存在，所有者将收到申请', 'If this page exists, its owner will receive your request.'))
-        },
+        } : null,
         7000,
       )
     }
@@ -515,6 +516,7 @@ class Team extends Sync {
       const trigger = btn(scope.shareIcon, L('共享', 'Share'), () => share(p),
         'btn bl-share' + (scope.published ? ' bl-share-public' : ''), scope.tip, 15)
       trigger.setAttribute('aria-haspopup', 'dialog')
+      showCollabProgress(trigger, p.id)
       elements.push(trigger)
     }
     elements.push(ib('comment', L('评论', 'Comments'), () => comments(p)))

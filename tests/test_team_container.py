@@ -25,11 +25,17 @@ class TeamContainerConfig(unittest.TestCase):
             self.assertTrue(paths and all(p.is_file() for p in paths), rule)
             files.update(p.relative_to(ROOT).as_posix() for p in paths)
         for name in ['rust/Cargo.lock', 'rust/boundless-team/src/schema.sql', 'rust/boundless-team/src/tools.json',
-                     'rust/boundless-team/src/general_access.sql', 'workers/asset-worker.ts', 'tsconfig.media.json',
+                     'rust/boundless-team/src/general_access.sql', 'rust/boundless-team/src/site_registry.sql',
+                     'workers/asset-worker.ts', 'tsconfig.media.json',
                      'client/entry.ts', 'engine/query.ts', 'ops/web-build.ts', 'ops/team-container.sh',
                      'team/worker.py', 'server.py', 'ops/standalone.py', 'requirements-team.txt']:
             self.assertIn(name, files)
-        from ops.package import TEAM
+        from ops.package import RUST_CORE, TEAM
+
+        # The native binary embeds its migrations and error pages at build time.
+        # Derive these inputs from the release inventory so new files cannot be lost.
+        embedded = {'rust/' + n for n in RUST_CORE if n.startswith('boundless-team/src/') and not n.endswith('.rs')}
+        self.assertTrue(embedded <= files, sorted(embedded - files))
 
         # The AI sidecar excludes the administrative and server CLI entrypoints.
         worker = set(TEAM) - {'__main__.py', 'maintenance.py'}

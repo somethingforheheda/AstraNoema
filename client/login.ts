@@ -159,6 +159,17 @@ export function accept(cfg: { actor?: SiteActor; siteActor?: SiteActor; siteHome
   )
 }
 
+export function workspaceAccess(actor: SiteActor, home: string) {
+  preferences()
+  const link = h('a', { class: 'btn primary', href: home }, L('前往我的工作区', 'Go to my workspace'))
+  authPage()(
+    L('此账号暂无工作区访问权限', 'You don’t have access to this workspace'),
+    L('当前账号 · ' + actor.name + '。如需加入，请向工作区成员索取邀请链接。',
+      'Signed in as ' + actor.name + '. To join, ask a workspace member for an invitation link.'),
+    div('bl-stack', link), link,
+  )
+}
+
 export function sharedPageAccess(page: string, actor: SiteActor, workspaceKind?: string) {
   preferences()
   const status = div({ class: 'bl-sub', role: 'status' })

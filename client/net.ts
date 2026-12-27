@@ -256,6 +256,29 @@ function clearStaleRoute() {
   } catch { /* optional browser history cleanup */ }
 }
 
+function gateEnglish(): boolean {
+  try {
+    const saved = JSON.parse(localStorage.getItem('boundless-appearance') || '{}')
+    if (saved?.lang === 'en') return true
+    if (saved?.lang === 'zh') return false
+  } catch { /* ignore */ }
+  return typeof document !== 'undefined' && document.documentElement?.lang === 'en'
+}
+const gateEnMessages: Record<string, string> = {
+  '登录已过期或分享已结束': 'Your session expired or this shared link is no longer active.',
+  '分享链接已关闭或过期': 'This shared link is closed or has expired.',
+  '此分享会话已经结束': 'This shared session has ended.',
+  '登录已过期': 'Your session has expired.',
+  '登录账号已切换，请重新加载': 'Your account changed. Reload to continue.',
+  '当前账号或工作区已切换': 'Your account or workspace changed.',
+  '当前账号已退出或已切换': 'You were signed out or switched accounts.',
+  '需要重新验证当前账号': 'Please verify your account again.',
+  '当前工作空间已不可用': 'This workspace is no longer available.',
+  '工作空间不存在或已删除': 'This workspace does not exist or has been deleted.',
+  '无法确认登录状态，请重试': 'Could not verify your sign-in state. Try again.',
+  '暂时无法连接无界笔记，请检查服务后重试。': 'Unable to connect to Boundless Notes. Check the service and try again.',
+}
+
 export function expire(message = '登录已过期或分享已结束', clear = true, next: 'retry' | 'primary' | 'reset' = 'retry') {
   if (expired) return
   expired = true
@@ -273,15 +296,18 @@ export function expire(message = '登录已过期或分享已结束', clear = tr
       clearStaleRoute()
     })
   }
+  const en = gateEnglish()
   document.body.replaceChildren()
-  document.title = '无界笔记'
+  document.title = en ? 'Boundless Notes' : '无界笔记'
   const main = document.createElement('div')
   main.className = 'bl-gate'
   const action = document.createElement('button')
   action.className = 'btn border'
-  action.textContent = next === 'primary' ? '返回主工作空间' : '重新打开'
+  action.textContent = next === 'primary'
+    ? (en ? 'Back to primary workspace' : '返回主工作空间')
+    : (en ? 'Reopen' : '重新打开')
   action.onclick = () => (target === 'primary' || target === 'reset') ? location.replace('/') : location.reload()
-  main.append(message, action)
+  main.append(en && Object.hasOwn(gateEnMessages, message) ? gateEnMessages[message] : message, action)
   document.body.append(main)
   window.dispatchEvent(new Event('bl:end'))
 }

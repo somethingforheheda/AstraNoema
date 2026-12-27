@@ -393,7 +393,13 @@ function render(mode = true, target) {
   const offsets = mode === "reset" ? null : new Map($$("[data-scroll-key]").map((x) => [x.dataset.scrollKey, x.scrollLeft]));
   S.clearContexts?.(database?.id, mode === "reset" || mode === "history");
   if (!p) {
-    scroll.replaceChildren(div("empty-state", icon("page", 39), L("\u8FD8\u6CA1\u6709\u9875\u9762", "No pages yet"), btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => S.newPage(), "btn primary")));
+    const limited = S.team?.info?.canCreate === false;
+    scroll.replaceChildren(div(
+      "empty-state",
+      icon("page", 39),
+      limited ? L("\u6682\u65E0\u53EF\u8BBF\u95EE\u7684\u9875\u9762", "No accessible pages") : L("\u8FD8\u6CA1\u6709\u9875\u9762", "No pages yet"),
+      limited ? null : btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => S.newPage(), "btn primary")
+    ));
   } else {
     const expanded = S.expanded;
     if (expanded) S.expanded = p.blocks.find((b) => b.id === expanded.id && b.type === "database") ?? null;

@@ -5,7 +5,7 @@ import { readMembersInfo, type MemberActionArgs, type SpaceActionArgs } from './
 import { invite } from './members'
 import { Issue, send, type Person, type Space } from './net'
 import {
-  action, badge, box, button, chooser, clean, flex, labels, levels, person, personChoice,
+  action, badge, box, button, chooser, clean, flex, labels, levels, person, personChoice, personLabel,
   quiet, row, stack, sub, watchSession, write,
 } from './widgets'
 import './teamspace-settings.css'
@@ -314,10 +314,13 @@ function memberControls(rows: HTMLElement, space: Space, people: Person[], membe
       ...members.map(p => personChoice(p)),
     ], '', id => {
       const target = members.find(p => p.id === id)
-      if (target) confirmAction(
-        L('移交管理权', 'Transfer ownership'),
-        L(target.name + ' 将成为所有者，原所有者保留编辑权限。', target.name + ' will become the owner. You will retain edit access.'),
-        () => update({ action: 'transfer-space', data: { user: id } }), L('移交', 'Transfer'))
+      if (target) {
+        const who = personLabel(target)
+        confirmAction(
+          L('移交管理权', 'Transfer ownership'),
+          L(who + ' 将成为所有者，原所有者保留编辑权限。', who + ' will become the owner. You will retain edit access.'),
+          () => update({ action: 'transfer-space', data: { user: id } }), L('移交', 'Transfer'))
+      }
     }, L('移交管理权', 'Transfer ownership'), L('搜索成员…', 'Search members…')))
   }
   rows.append(button(L('解散', 'Delete'), () => confirmAction(

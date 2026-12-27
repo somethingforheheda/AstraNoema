@@ -400,7 +400,10 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
   const offsets=mode==='reset'?null:new Map($$('[data-scroll-key]').map(x=>[x.dataset.scrollKey,x.scrollLeft]))
   S.clearContexts?.(database?.id,mode==='reset'||mode==='history')
   if(!p){
-    scroll.replaceChildren(div('empty-state',icon('page',39),L('还没有页面','No pages yet'),btn('plus',L('新建页面','New page'),()=>S.newPage(),'btn primary')))
+    const limited=S.team?.info?.canCreate===false
+    scroll.replaceChildren(div('empty-state',icon('page',39),
+      limited?L('暂无可访问的页面','No accessible pages'):L('还没有页面','No pages yet'),
+      limited?null:btn('plus',L('新建页面','New page'),()=>S.newPage(),'btn primary')))
   }else{
     const expanded=S.expanded
     if(expanded)S.expanded=p.blocks.find(b=>b.id===expanded.id&&b.type==='database')??null

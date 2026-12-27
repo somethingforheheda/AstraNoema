@@ -1107,28 +1107,70 @@ test('describePageScope inherits parent area for newly created unsaved subpages'
 
 test('all icon() calls across web/ and client/ (including ternaries) reference valid icon names', async () => {
   const { readFileSync, readdirSync } = await import('node:fs')
+  const { parsers } = await import('prettier/plugins/typescript')
+  const { printers } = await import('prettier/plugins/estree')
   const valid = new Set<string>(iconNames)
+  const position = new Map([
+    ['icon', 0], ['ib', 0], ['btn', 0], ['item', 0], ['submenu', 0],
+    ['quiet', 2], ['action', 2], ['button', 3],
+  ])
+  // Inspect actual argument slots. Labels may contain calls, commas or
+  // translated text, including strings that happen to look like an icon.
+  type Expr = { type: string; loc: { start: { line: number } } } & (
+    | { type: 'Literal'; value: unknown }
+    | { type: 'ConditionalExpression'; consequent: Expr; alternate: Expr }
+    | { type: 'LogicalExpression'; right: Expr }
+    | { type: 'TSAsExpression' | 'TSNonNullExpression'; expression: Expr }
+    | { type: 'CallExpression'; callee: { type: string; name: string }; arguments: Expr[] }
+    | { type: 'Property'; computed: boolean; key: { name: string; value: string }; value: Expr }
+  )
+  const keys = printers.estree.getVisitorKeys
+  assert.ok(keys)
+  const ignored = new Set<string>()
+  async function references(source: string, filepath: string) {
+    const refs: { name: string; line: number }[] = []
+    function literal(node?: Expr) {
+      if (!node) return
+      if (node.type === 'Literal' && typeof node.value === 'string' && /^[\w-]+$/.test(node.value))
+        refs.push({ name: node.value, line: node.loc.start.line })
+      if (node.type === 'ConditionalExpression') {
+        literal(node.consequent)
+        literal(node.alternate)
+      }
+      if (node.type === 'LogicalExpression') literal(node.right)
+      if (node.type === 'TSAsExpression' || node.type === 'TSNonNullExpression') literal(node.expression)
+    }
+    function visit(node: Expr) {
+      if (!node) return
+      if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
+        const index = position.get(node.callee.name)
+        if (index !== undefined) literal(node.arguments[index])
+      } else if (node.type === 'Property' && !node.computed && ['glyph', 'icon'].includes(node.key.name ?? node.key.value)) {
+        literal(node.value)
+      }
+      for (const key of keys!(node, ignored)) {
+        const child = Reflect.get(node, key)
+        if (Array.isArray(child)) child.forEach(visit)
+        else visit(child)
+      }
+    }
+    visit(await parsers.typescript.parse(source, { filepath } as import('prettier').ParserOptions))
+    return refs
+  }
+  const sample = [
+    "quiet(L('拒绝', 'Decline'), () => set('dismiss', 'other'))",
+    "action(L('保存', 'Save'), () => save('test'),",
+    "  active ? 'check' : 'missing-icon')",
+  ]
+  assert.deepEqual(await references(sample.join('\n'), 'test.ts'), [
+    { name: 'check', line: 3 },
+    { name: 'missing-icon', line: 3 },
+  ])
   for (const dir of ['web', 'client']) {
-    for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts') && x !== 'icons.ts')) {
-      const lines = readFileSync(dir + '/' + f, 'utf8').split('\n')
-      lines.forEach((ln, i) => {
-        const loc = `${dir}/${f}:${i + 1}`
-        for (const m of ln.matchAll(/(?<![.\w])icon\s*\(([^)]+)\)/g)) {
-          const arg0 = m[1].split(',')[0].replace(/[!=]==?\s*['"][^'"]+['"]/g, '')
-          for (const lit of arg0.matchAll(/['"]([a-zA-Z0-9_-]+)['"]/g)) {
-            assert.ok(valid.has(lit[1]), `Unknown icon() '${lit[1]}' at ${loc}`)
-          }
-        }
-        for (const m of ln.matchAll(/(?<![.\w])(?:ib|item|submenu)\s*\(\s*['"]([a-zA-Z0-9_-]+)['"]/g)) {
-          assert.ok(valid.has(m[1]), `Unknown ui icon '${m[1]}' at ${loc}`)
-        }
-        for (const m of ln.matchAll(/\b(?:glyph|icon)\s*:\s*['"]([a-zA-Z0-9_-]+)['"]/g)) {
-          assert.ok(valid.has(m[1]), `Unknown option icon '${m[1]}' at ${loc}`)
-        }
-        for (const m of ln.matchAll(/\b(?:quiet|action)\s*\([^)]*,\s*['"]([a-zA-Z0-9_-]+)['"]\s*\)/g)) {
-          assert.ok(valid.has(m[1]), `Unknown button icon '${m[1]}' at ${loc}`)
-        }
-      })
+    for (const f of readdirSync(dir).filter(x => x.endsWith('.ts') && x !== 'icons.ts')) {
+      const path = dir + '/' + f
+      for (const { name, line } of await references(readFileSync(path, 'utf8'), path))
+        assert.ok(valid.has(name), `Unknown icon '${name}' at ${path}:${line}`)
     }
   }
 })

@@ -67,6 +67,10 @@ export function button(txt: string, run: ButtonAction, cls = 'btn border', ic?: 
     cls,
   )
 }
+export function personLabel({ name, username }: Pick<Person, 'name' | 'username'>) {
+  return username && username !== name ? name + ' (' + username + ')' : name
+}
+
 export function person(u: Person) {
   return row(
     avatar(u),

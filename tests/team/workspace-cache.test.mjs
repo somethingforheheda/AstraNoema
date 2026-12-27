@@ -67,6 +67,7 @@ function browser(workerGone = false) {
     const window = Object.assign(new EventTarget(), { setTimeout })
     const base = id ? '/w/' + id : ''
     const events = []
+    const session = new Map()
     for (const name of ['bl:end', 'bl:cache-stop']) window.addEventListener(name, () => events.push(name))
     const api = script.runInNewContext({
       window, crypto, Event, TextEncoder, performance: { timeOrigin }, setTimeout, clearTimeout,
@@ -79,6 +80,13 @@ function browser(workerGone = false) {
           messages.push(m)
         },
       } } },
+      sessionStorage: {
+        get length() { return session.size },
+        key: index => [...session.keys()][index] ?? null,
+        getItem: key => session.get(key) ?? null,
+        setItem: (key, value) => session.set(key, value),
+        removeItem: key => session.delete(key),
+      },
       localStorage: {
         get length() { return storage.size },
         key: (index) => [...storage.keys()][index] ?? null,
@@ -104,10 +112,34 @@ function browser(workerGone = false) {
     const cache = new api.TeamCache(base, 'owner')
     cache.beginJournal('tab')
     const notify = () => changes.forEach((key) => window.dispatchEvent(Object.assign(new Event('storage'), { key })))
-    return { ...api, cache, events, notify }
+    const signal = type => window.dispatchEvent(Object.assign(new Event(type), { key: 'boundless-team-session' }))
+    return { ...api, cache, events, notify, session, signal }
   }
   return { tab, storage, removed, messages, puts, fill() { full = true }, beforeCommit(fn) { onPut = fn } }
 }
+
+test('another login clears only this tab’s session data before an offline recheck, including a resumed tab', async () => {
+  for (const signal of ['storage', 'pageshow']) {
+    const { tab, storage, removed, puts } = browser()
+    const view = await tab('mine', () => { throw new TypeError('offline') })
+    const filter = 'boundless:filters:1:["/w/mine","owner","table"]'
+    view.session.set(filter, 'private filter')
+    view.session.set('play:boundless-view-mine-owner:file', '9')
+    view.session.set('unrelated', 'keep')
+    // A delayed event for the same login is harmless.
+    view.signal(signal)
+    assert.equal(view.session.get(filter), 'private filter')
+    assert.ok(view.cache.valid())
+    storage.set('boundless-team-session', 'new-user|two')
+    view.signal(signal)
+    assert.deepEqual([...view.session], [['unrelated', 'keep']])
+    assert.deepEqual(view.events, ['bl:cache-stop'])
+    assert.equal(await view.cache.journalWrite({ at: 42 }), false)
+    assert.deepEqual(puts, [])
+    assert.deepEqual(removed, [])
+    assert.equal(storage.get('boundless-team-session'), 'new-user|two')
+  }
+})
 
 test('workspace deletion fences sleeping editors and deletes only the verified document, journal and media ranges', async () => {
   const { tab, storage, removed, messages, puts } = browser()

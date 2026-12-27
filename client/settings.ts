@@ -916,7 +916,7 @@ function publicPagesPanel(data: PublicLinks, refresh: TabRefresh, isAlive: () =>
         div('bl-section', L('尚未发布任何页面', 'No published pages yet')),
         sub(
           L(
-            '在「分享」中设置通用访问权限，或在「发布」中生成单独的公开链接。',
+            '在「共享」中设置通用访问权限，或在「发布」中生成单独的公开链接。',
             'Choose general access in Share, or create a separate public link under Publish.',
           ),
         ),

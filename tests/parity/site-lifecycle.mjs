@@ -218,6 +218,23 @@ await withWorkspace(async (base, browser) => {
   await checkCache(member, b.user.id, [a.user.id])
   assert.equal(await spectator.locator('#scroll .page-title').count(), 0)
   await spectator.close()
+  // Reopening another account's bare workspace URL must not loop through
+  // sign-in or offer to join it. The current session still owns its home.
+  const foreign = await member.context().newPage()
+  const attempts = []
+  foreign.on('request', r => { if (r.method() === 'POST') attempts.push(new URL(r.url()).pathname) })
+  await foreign.goto(base + pathA, { waitUntil: 'domcontentloaded' })
+  await foreign.locator('.bl-gate h1').waitFor()
+  assert.equal(await foreign.locator('.bl-gate input[name=username], #scroll .page-title').count(), 0)
+  assert.equal(await button(foreign, '申请访问').count(), 0)
+  assert.deepEqual(attempts, [])
+  const home = foreign.getByRole('link', { name: '前往我的工作区' })
+  assert.equal(await home.getAttribute('href'), pathB)
+  await home.click()
+  await waitForEditor(foreign)
+  assert.equal(pathname(foreign), pathB)
+  await checkSnapshot(foreign, noteB, [noteA, original])
+  await foreign.close()
   await logout(member)
   await setPolicy('关闭注册')
   await member.reload()

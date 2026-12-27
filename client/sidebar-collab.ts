@@ -11,7 +11,7 @@ export function joinedTeamspaces(spaces: readonly Space[] = []) {
 
 // Navigation can scroll the list between two clicks at the same physical
 // point. The next target might be another page's + or the new backdrop.
-export function guardCreateGesture(first: MouseEvent) {
+export function guardCreateGesture(first: MouseEvent, pending?: AbortSignal) {
   if (!first.detail || first.button !== 0) return
   const { clientX, clientY } = first
   const guard = new AbortController()
@@ -25,10 +25,30 @@ export function guardCreateGesture(first: MouseEvent) {
   }
   for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick'] as const)
     window.addEventListener(type, stopRepeat, { capture: true, signal: guard.signal })
-  setTimeout(() => guard.abort(), 270)
+  // Keep the original point safe while the sidebar scrolls to the new
+  // page. Moving to another target or scrolling deliberately ends the guard.
+  if (pending) {
+    const options = { capture: true, signal: guard.signal }
+    window.addEventListener('pointermove', e => {
+      if (Math.hypot(clientX - e.clientX, clientY - e.clientY) > 6) guard.abort()
+    }, options)
+    window.addEventListener('wheel', () => guard.abort(), { ...options, passive: true })
+  }
+  setTimeout(() => {
+    if (!pending || pending.aborted || guard.signal.aborted) guard.abort()
+    else pending.addEventListener('abort', () => guard.abort(), { once: true, signal: guard.signal })
+  }, 270)
 }
 
 let starting: (() => boolean) | undefined
+let waiting: (() => boolean) | undefined
+
+// Saving a page may replace the top bar while its sharing request is pending.
+export function showCollabProgress(button: HTMLElement, page: string) {
+  if (page !== S.pageId || !waiting?.()) return
+  button.setAttribute('aria-busy', 'true')
+  button.setAttribute('aria-description', L('正在打开新页的共享面板，按 Esc 取消', 'Opening Share for the new page. Press Esc to cancel.'))
+}
 let retry: { id: string; current: () => boolean } | undefined
 
 export function forgetCollabRetry() {
@@ -37,7 +57,6 @@ export function forgetCollabRetry() {
 
 export async function startCollab(event: MouseEvent) {
   if (starting?.() || !S.doc || S.team.ended || S.team.public || !S.team.info.canCreate) return
-  guardCreateGesture(event)
   // A lost response may be acknowledged by live sync before the next click.
   // Only resume our own creation in the same visit, never an arbitrary page.
   const prior = retry?.current() && retry.id === S.pageId ? S.doc.pages[retry.id] : undefined
@@ -48,14 +67,18 @@ export async function startCollab(event: MouseEvent) {
   if (!created || S.pageId !== created.id || S.peekId || (!resume && S.base.pages[created.id])) return
   const id = created.id, session = watchSession(), visit = viewOwner()
   const controller = new AbortController()
+  guardCreateGesture(event, controller.signal)
   const active = () => !controller.signal.aborted && session() && visit() && S.pageId === id
   starting = active
 
   // Never move focus away from the new title during a slow save.
-  const button = document.querySelector<HTMLElement>('#bar .bl-share')
   const finish = () => {
-    button?.removeAttribute('aria-busy')
-    button?.removeAttribute('aria-description')
+    if (waiting === active) {
+      const button = document.querySelector<HTMLElement>('#bar .bl-share')
+      button?.removeAttribute('aria-busy')
+      button?.removeAttribute('aria-description')
+      waiting = undefined
+    }
     controller.abort()
     if (starting === active) starting = undefined
   }
@@ -66,9 +89,10 @@ export async function startCollab(event: MouseEvent) {
     }
   }, { capture: true, signal: controller.signal })
   const timer = setTimeout(() => {
-    if (!active() || !button?.isConnected) return
-    button.setAttribute('aria-busy', 'true')
-    button.setAttribute('aria-description', L('正在保存新页，按 Esc 取消打开共享面板', 'Saving new page. Press Esc to cancel opening Share.'))
+    if (!active() || starting !== active) return
+    waiting = active
+    const button = document.querySelector<HTMLElement>('#bar .bl-share')
+    if (button) showCollabProgress(button, id)
   }, 120)
   try {
     await clean()

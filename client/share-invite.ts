@@ -3,7 +3,7 @@ import { trashed } from '../public/model.js'
 import { L, btn, div, h, ib, icon, input, span, toast } from '../public/ui.js'
 import { send, type Page, type Person, type Space } from './net'
 import type { SharingResponse } from './member-data'
-import { avatar, chooser, clean, flex, kinds, labels, levels, row, sub, watchSession } from './widgets'
+import { avatar, chooser, clean, flex, kinds, labels, levels, personLabel, row, sub, watchSession } from './widgets'
 import './share-invite.css'
 
 type Options = {
@@ -100,14 +100,16 @@ export function shareInvite({ page, selected, meta, groups, back, invite }: Opti
     tokens.replaceChildren()
     if (mentionHint) mentionHint.hidden = !picked.has(selected)
     for (const candidate of picked.values()) {
-      const remove = ib('x', L('移除 ', 'Remove ') + candidate.name, () => {
+      const remove = ib('x', L('移除 ', 'Remove ') + personLabel(candidate), () => {
         picked.delete(candidate.id)
         renderTokens()
         search.focus()
         suggest()
       }, 'tiny', 14)
       tokens.append(span({ class: 'bl-invite-token', title: detail(candidate) },
-        symbol(candidate), span('truncate', candidate.name), remove))
+        symbol(candidate), span('truncate', candidate.name),
+        candidate.username && candidate.username !== candidate.name ? span('bl-sub truncate', candidate.username) : null,
+        remove))
     }
   }
   function collapse() {
@@ -140,7 +142,7 @@ export function shareInvite({ page, selected, meta, groups, back, invite }: Opti
       }, recipient(candidate))
       options.append(option)
     }
-    const existing = query && matched.some(c => c.existing && matches(c, query, true))
+    const existing = Boolean(query && !suggestions.length && matched.some(c => c.existing && matches(c, query, true)))
     notice.textContent = message || (existing
       ? L('已有访问权限，可在共享列表中调整。', 'Already has access. Use the sharing list to change permissions.')
       : suggestions.length ? '' : L('未加入本工作区？生成一次性链接，私下转交给对方。', 'For someone outside this workspace, send a single-use link privately.'))
@@ -149,7 +151,7 @@ export function shareInvite({ page, selected, meta, groups, back, invite }: Opti
     const body = entry.closest('.bl-share-body')
     if (body) {
       const available = body.getBoundingClientRect().bottom - entry.getBoundingClientRect().bottom - 12
-      choices.style.setProperty('--choices-height', Math.max(140, Math.min(252, available)) + 'px')
+      choices.style.setProperty('--choices-height', Math.max(96, Math.min(252, Math.floor(available))) + 'px')
     }
     choices.hidden = false
     search.setAttribute('aria-expanded', 'true')

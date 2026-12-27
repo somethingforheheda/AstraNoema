@@ -118,8 +118,13 @@ async function boot() {
   }
   if (!cfg.actor) {
     if (!isPublicPath && !cfg.siteActor) await clearExpiredLogin()
-    const { login, sharedPageAccess } = await import('./login')
+    const { login, sharedPageAccess, workspaceAccess } = await import('./login')
     if (page && cfg.siteActor) return sharedPageAccess(page, cfg.siteActor)
+    // A registered account already has a site session. Re-entering its
+    // password cannot grant access to an unrelated private workspace.
+    if (!isPublicPath && workspaceBase && cfg.siteActor && siteHome(cfg.siteHome) &&
+        cfg.siteHome !== workspaceBase + '/' && homeVisit(firstRoute))
+      return workspaceAccess(cfg.siteActor, cfg.siteHome)
     return login(cfg)
   }
   if (!isPublicPath && location.hash === '#register') history.replaceState(null, '', workspaceBase + '/')

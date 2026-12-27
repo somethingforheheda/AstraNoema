@@ -42,6 +42,7 @@
 !rust/boundless-team/src/tools.json
 !rust/boundless-team/src/schema.sql
 !rust/boundless-team/src/general_access.sql
+!rust/boundless-team/src/site_registry.sql
 
 # Only these Python files may enter the optional worker image.
 !requirements-team.txt
@@ -83,7 +84,12 @@
 !team/skills.py
 !team/skill_files.py
 !team/sidebar.py
+!team/site_accounts.py
+!team/site_admin.py
+!team/site_registry.py
+!team/site_verification.py
 !team/social.py
+!team/storage_quota.py
 !team/tool_policy.py
 !team/tools.py
 !team/usage.py

@@ -41,6 +41,7 @@ import {
   badge,
   person,
   personChoice,
+  personLabel,
   avatar,
   box,
   chooser,
@@ -65,6 +66,17 @@ const dbTitle = (dbId: string): string => {
   const value = S.doc.dbs[dbId]?.title
   return typeof value === 'string' && value ? value : L('数据库', 'Database')
 }
+
+const reasonLabel = (reason: string): string =>
+  ({
+    '页面所有者': L('页面所有者', 'Page owner'),
+    '继承父页面': L('继承父页面', 'Inherited from parent page'),
+    '所属团队空间': L('所属团队空间', 'Teamspace access'),
+    '直接授权': L('直接授权', 'Direct grant'),
+    '工作区全体成员': L('工作区全体成员', 'Everyone in workspace'),
+    '群组或团队授权': L('群组或团队授权', 'Group or teamspace grant'),
+    '记录分配': L('记录分配', 'Assigned record'),
+  })[reason] ?? reason
 
 // A response belongs only to the form that sent it. An old animation or a
 // new dialog for the same page must not receive the result or its error.
@@ -218,10 +230,17 @@ export async function share(p: Page, selected = '', initial = '共享') {
   if (pendingShare?.key === key && pendingShare.active()) return
   cancelShareRead()
   const controller = new AbortController()
-  const observer = new MutationObserver(cancel)
+  // Closing a peek navigates immediately, then its inert overlay leaves
+  // after the exit animation. Only that exact removal belongs to the past.
+  const leaving = !peek && document.querySelector('#peek > .peek-overlay.leaving')
+  function changed(records: MutationRecord[]) {
+    if (records.some(r => !leaving || r.addedNodes.length || r.removedNodes.length !== 1 ||
+        r.removedNodes[0] !== leaving)) cancel()
+  }
+  const observer = new MutationObserver(changed)
   const task = { key, active, cancel }
   function active(): boolean {
-    if (observer.takeRecords().length) cancel()
+    changed(observer.takeRecords())
     const target = S.doc?.pages[page]
     return pendingShare === task && session() && team.access === access &&
       S.pageId === origin && S.peekId === peek && !!target && !trashed(S.doc, target)
@@ -255,7 +274,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     p = S.doc.pages[p.id]
     box(L('共享「' + title(p) + '」', 'Share "' + title(p) + '"'), [
       row(avatar(S.team.info.user), flex(S.team.info.user.name + L('（我）', ' (You)')), badge(labels[access.role])),
-      ...access.why.map(([why, level]) => row(flex(why), labels[level])),
+      ...access.why.map(([why, level]) => row(flex(reasonLabel(why)), labels[level])),
       sub(L('内部链接仅供已获得权限的账号使用。', 'Internal links only work for accounts with access.')),
     ], [
       access.role < 4 ? access.pending ? badge(L('已申请编辑权限', 'Edit access requested')) : action(
@@ -281,26 +300,17 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   if (S.team.role(p) < 5 || !S.team.info.canCreate) return
   const own = S.team.info.owners[page]
   const link = meta.public
-  const people: Person[] = meta.people
+  // Sharing lists omit account names. Resolve only IDs already present in
+  // the current workspace, without querying the site's account directory.
+  const localPeople = new Map(S.team.info.people.filter(u => !u.disabled).map(u => [u.id, u]))
+  const people: Person[] = meta.people.map((u) =>
+    u.username ? u : { ...u, username: localPeople.get(u.id)?.username },
+  )
   const owners = people.filter((x) => x.id === meta.owner)
   const groups: Space[] = S.team.info.spaces
-  const all = [
-    ...people.filter((u) => u.id !== meta.owner).map((u) => personChoice(u, L('成员与访客', 'Members & guests'))),
-    ...groups
-      .filter((g) => g.role)
-      .map(
-        (g) =>
-          [
-            g.id,
-            g.name,
-            {
-              group: L('团队与群组', 'Teamspaces & groups'),
-              icon: g.kind === 'space' ? 'home' : 'people',
-              description: g.kind === 'space' ? L('团队空间', 'Teamspace') : L('群组', 'Group'),
-            },
-          ] as const,
-      ),
-  ]
+  // A co-manager can read a listed group's name without having joined it.
+  // Invite choices below continue to require membership.
+  const groupNames = new Map(groups.map(g => [g.id, g.name]))
   let active = initial
   const back = () => {
     const latest = S.doc?.pages[page]
@@ -345,7 +355,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   for (const [id, role] of Object.entries(meta.grants)) {
     if (id === 'members' || (typeof role !== 'number' && typeof role !== 'string')) continue
     const u = people.find((x) => x.id === id)
-    const t = u?.name || all.find((x) => x[0] === id)?.[1] || L('团队', 'Team')
+    const t = u?.name || groupNames.get(id) || L('团队', 'Team')
     list.append(
       row(
         flex(u ? person(u) : t),
@@ -507,15 +517,18 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
         quiet(
           L('移交', 'Transfer'),
           () => {
-            if (select.value)
+            const target = people.find((u) => u.id === select.value)
+            if (target) {
+              const who = personLabel(target)
               confirmAction(
                 L('移交页面', 'Transfer page'),
-                L('对方将获得页面所有权，当前公开链接会关闭。', 'The recipient will become the page owner and the current public link will be disabled.'),
-                () => set('transfer', { target: select.value }),
+                L(who + ' 将获得页面所有权，当前公开链接会关闭。', who + ' will become the page owner and the current public link will be disabled.'),
+                () => set('transfer', { target: target.id }),
                 L('确认移交', 'Transfer'),
                 false,
                 back,
               )
+            }
           },
         ),
       ),
@@ -539,18 +552,20 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
           sub(t.samples.join(L('、', ', '))),
         ),
       )
+      const chosen = people.find((u) => u.id === target)
+      const previewName = personLabel({ name: result.name, username: chosen?.username })
       box(
-        L(result.name + ' 的可见范围', 'Visible scope for ' + result.name),
+        L(previewName + ' 的可见范围', 'Visible scope for ' + previewName),
         [
           row(flex(title(p)), badge(labels[result.role])),
-          ...result.why.map(([reason, level]) => row(flex(reason), labels[level])),
+          ...result.why.map(([reason, level]) => row(flex(reasonLabel(reason)), labels[level])),
           result.role
             ? sub(L('可见子页面 ' + result.childCount + ' 个', result.childCount + ' visible subpages'))
             : sub(L('此人当前不能访问该页面', 'This member cannot currently access this page')),
           ...schema,
         ],
         quiet(
-          L('返回分享', 'Back to share'),
+          L('返回共享', 'Back to share'),
           back,
         ),
       )

@@ -151,6 +151,42 @@ test('collaboration creates a private root and sharing works on that page only',
         assert.equal(state.areas[id], 'mine')
         await close(page)
       }))
+    await t.test('an exiting side peek cannot cancel the new page sharing request or its progress', () =>
+      session(async (page, actions) => {
+        await page.locator('#sidebar .nav-btn').filter({ hasText: '新建数据库' }).first().click()
+        const peek = page.locator('#peek .peek-overlay')
+        const row = page.locator('#scroll .db-row').first()
+        await page.locator('#scroll .database button').filter({ hasText: /新建/ }).first().click()
+        await row.or(peek).first().waitFor()
+        if (!await peek.count()) {
+          await row.hover()
+          await row.locator('.open-row, .row-icon').first().click()
+        }
+        await peek.waitFor()
+        await page.waitForFunction(() => {
+          const panel = document.querySelector('#peek .peek-panel')
+          return panel && panel.getBoundingClientRect().right <= innerWidth + 1
+        })
+        const hold = Promise.withResolvers()
+        await page.route(endpoint, async route => {
+          if (route.request().postDataJSON().action === 'sharing') await hold.promise
+          await route.continue()
+        })
+        const sent = page.waitForRequest(r => r.url() === endpoint && r.postDataJSON()?.action === 'sharing')
+        try {
+          await page.keyboard.press('Escape')
+          await page.locator(start).click()
+          const { page: created } = (await sent).postDataJSON()
+          await peek.waitFor({ state: 'detached' })
+          await page.locator('#bar .bl-share[aria-busy=true]').waitFor()
+          hold.resolve()
+          const panel = await opened(page)
+          assert.equal(await panel.getAttribute('data-page'), created)
+          assert.equal((await api('sync')).areas[created], 'mine')
+          assert.equal(actions.filter(a => a.action === 'grant').length, 0)
+          await close(page)
+        } finally { hold.resolve() }
+      }))
     await t.test('cancel keeps a new page private, then a confirmed invitation moves it to Shared', () =>
       session(async (page, actions) => {
         const before = await api('sync')
@@ -220,4 +256,46 @@ test('collaboration creates a private root and sharing works on that page only',
         assert.equal((await api('sharing', { page: id })).aiPrivate, true)
         await page.locator('#toast').getByText(/AI 权限已更新/).waitFor({ timeout: 1800 })
       }))
+    await t.test('a stationary second click during a slow save cannot add a child where the sidebar shifted', async () => {
+      const state = await api('sync')
+      const fillers = {}
+      for (let i = 0; i < 34; i++) {
+        const key = 'spacer' + i
+        fillers[key] = { ...state.doc.pages[id], id: key, title: key, blocks: [{ id: 'b' + i, type: 'text', html: '' }] }
+      }
+      await api('commit', { since: state.rev, access: state.access, request: randomUUID(),
+        versions: { pages: {}, dbs: {} }, delta: { pages: fillers } })
+      await session(async (page, actions) => {
+        const before = await api('sync')
+        const hold = Promise.withResolvers()
+        await page.route(endpoint, async route => {
+          if (route.request().postDataJSON().action === 'commit') await hold.promise
+          await route.continue()
+        })
+        const heading = page.locator('#sidebar [data-section="shared"] .side-section-head')
+        await page.locator('#sidebar .side-list').evaluate(list => { list.scrollTop = list.scrollHeight })
+        await heading.hover()
+        const plus = heading.getByRole('button', { name: '开始协作' })
+        await plus.hover()
+        const box = await plus.boundingBox()
+        const click = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+        try {
+          await click()
+          const first = await page.locator('#scroll [data-doc]').first().getAttribute('data-doc')
+          assert.ok(first && !(first in before.doc.pages))
+          // Longer than the ordinary double-click guard. The first POST is still on hold.
+          await page.waitForTimeout(350)
+          await click()
+          assert.equal(await page.locator('#scroll [data-doc]').first().getAttribute('data-doc'), first)
+          hold.resolve()
+          assert.equal(await (await opened(page)).getAttribute('data-page'), first)
+          await close(page)
+          const after = await api('sync')
+          assert.deepEqual(Object.keys(after.doc.pages).filter(k => !(k in before.doc.pages)), [first])
+          assert.equal(after.areas[first], 'mine')
+          assert.equal(after.doc.pages[first].parent, null)
+          assert.equal(actions.filter(a => a.action === 'grant').length, 0)
+        } finally { hold.resolve() }
+      })
+    })
   }))

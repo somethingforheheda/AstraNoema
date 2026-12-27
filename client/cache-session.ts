@@ -279,6 +279,7 @@ export async function startTeamCache(
   const current = stamp()
   if (current !== initial && !current?.startsWith(user + '|')) {
     stopped = true
+    if (current !== null) clearTabSessionState()
     onChange()
     return
   }
@@ -305,12 +306,20 @@ export async function startTeamCache(
     }
     window.addEventListener('pageshow', checkDeleted)
   }
-  window.addEventListener('storage', (event) => {
-    if (event.key === fence) return checkDeleted()
-    if (event.key !== sessionKey && event.key !== null) return
-    if (stopped || active(generation)) return
+  const checkLogin = () => {
+    if (stopped) return
+    const live = stamp()
+    if (live === generation) return
     stopped = true
+    // sessionStorage belongs to this tab. A sign-out in a sibling cannot
+    // clear it, and an offline tab cannot wait for the server to do so.
+    if (live !== null) clearTabSessionState()
     window.dispatchEvent(new Event('bl:cache-stop'))
     onChange()
+  }
+  window.addEventListener('storage', (event) => {
+    if (event.key === fence) return checkDeleted()
+    if (event.key === sessionKey || event.key === null) checkLogin()
   })
+  window.addEventListener('pageshow', checkLogin)
 }
