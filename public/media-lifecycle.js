@@ -574,7 +574,8 @@ function mountMedia(el, media, kind, opts) {
     liveSlots.set(slotKey, c);
   }
   ensureGlobalHooks();
-  const progressKey = "play:" + (opts.scopeKey ? opts.scopeKey + ":" : "") + String(media.asset || media.url || "");
+  const ownerKey = globalThis.boundlessPref ? globalThis.boundlessPref + ":" : "";
+  const progressKey = "play:" + ownerKey + (opts.scopeKey ? opts.scopeKey + ":" : "") + String(media.asset || media.url || "");
   el.addEventListener(
     "error",
     () => {

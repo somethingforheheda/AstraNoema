@@ -10,7 +10,7 @@ export const accessKeys = [
   'roles', 'areas', 'owners', 'dbRoles', 'rules', 'schemaLocked', 'readOnly', 'records', 'aiBlocked',
 ] as const
 export type Access = Pick<State, (typeof accessKeys)[number]>
-export type Identity = Omit<State, keyof Access | 'published' | 'outgoing' | 'sidebar'>
+export type Identity = Omit<State, keyof Access | 'registryAccessFloor' | 'published' | 'outgoing' | 'sidebar'>
 export type Cursor = { since: number; access: number }
 export type Changes = Partial<Pick<Notebook, 'favorites' | 'name' | 'home'>> & {
   page_order?: string[]
@@ -31,6 +31,7 @@ type Packet = {
   versions: Version
   rev: number
   access: number
+  registryAccessFloor?: number
   commit?: number
   duplicate?: boolean
 }
@@ -131,6 +132,10 @@ function contents(value: unknown, versions: unknown, permissions: unknown, start
 
 function assertSnapshot(value: unknown, cursor?: Cursor, write = false): asserts value is Snapshot {
   check(object(value) && typeof value.full === 'boolean' && count(value.rev) && count(value.access))
+  if (value.registryAccessFloor !== undefined) {
+    check(count(value.registryAccessFloor) && value.registryAccessFloor > 0 && value.registryAccessFloor < value.access)
+    if (value.full) check(value.public === false && object(value.workspace) && value.workspace.id === '')
+  }
   if (cursor) check(value.rev >= cursor.since && value.access >= cursor.access)
   if (!value.full) {
     check(cursor && value.access === cursor.access && !identityKeys.some(key => Object.hasOwn(value, key)))
@@ -195,7 +200,7 @@ export function mergeAccess(target: Access, delta: Increment) {
 }
 
 
-const deltaFields = new Set<string>(['doc', 'versions', 'full', 'rev', 'access', ...accessKeys])
+const deltaFields = new Set<string>(['doc', 'versions', 'full', 'rev', 'access', 'registryAccessFloor', ...accessKeys])
 export function emptyDelta(data: Snapshot) {
   return data.full === false && Object.keys(data).every(key => deltaFields.has(key)) &&
     !Object.keys(data.doc.pages).length && !Object.keys(data.doc.dbs).length &&

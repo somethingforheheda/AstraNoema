@@ -7,7 +7,7 @@ import {
   SyncSession, assessSecurityReset, canRetainChat, collectCarryablePersonalPages, hasVisibleRoleChange,
   rebasableConflictPageIds, verifyWorkspace, type ProfileKind,
 } from './sync-session'
-import { SyncTransport } from './sync-transport'
+import { membershipAsOf, SyncTransport } from './sync-transport'
 import {
   canReplayRecords, captureEdit, editDelta, historyUpload, replayEdit,
   type EditScope, type HistoryEntry, type TypingMarks, type UploadResult,
@@ -21,6 +21,7 @@ import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, dow
 import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
   config,
+  bindWorkspace,
   base,
   isPublicPath,
   workspaceBase,
@@ -31,6 +32,7 @@ import {
   type Page,
   type Block,
 } from './net'
+import { registryFloor, sameCacheAccess } from './cache-access'
 import { TeamCache } from './team-cache'
 import { synchronizeAssets } from './asset-bridge'
 import { draftOf, planDraft, type Recovery } from './recovery'
@@ -200,7 +202,7 @@ export class Sync {
     const cache = this.cache
     if (!cache?.valid() || this.public || !this.session.live) return
     const epoch = this.session.epoch
-    const drafts = await cache.recoverable(this.access, S.rev)
+    const drafts = await cache.recoverable(this.access, S.rev, registryFloor(this.info))
     for (const edit of drafts) {
       if (!cache.valid() || !this.session.live || this.session.epoch !== epoch || this.dirty || this.pending || this.paused || isModal()) return
       const plan = () => planDraft(edit, S.doc, this.versions, this.info, S.rev, this.access)
@@ -364,12 +366,13 @@ export class Sync {
     verifyWorkspace(head, config.actor?.id, isPublicPath, expectedWorkspaceId)
     if (fenced && !this.cache?.valid()) throw Error('工作区账号已改变')
     if (this.info && (head.rev < S.rev || head.access < this.access)) throw Error('已忽略较早的工作区版本')
+    if (actor) bindWorkspace(expectedWorkspaceId)
     syncOwner.install(head.doc)
     this.updateInfo(head)
     this.setBaseDoc(S.doc)
-    synchronizeAssets(head)
+    this.pruneWorkspaces(head)
+    synchronizeAssets(head, undefined, membershipAsOf(head))
     this.cache?.beginJournal(S.store.tab)
-    void this.cache?.prune(head.workspaces)
     if (!restored || head.rev !== cached?.rev || head.sidebar?.version !== cached?.info.sidebar?.version)
       this.scheduleCacheWrite(!restored, !!cached && !restored)
     this.status('saved')
@@ -406,6 +409,10 @@ export class Sync {
       document.addEventListener(ev, () => this.signal(), { signal })
     for (const ev of ['focus', 'blur']) window.addEventListener(ev, () => this.signal(), { signal })
   }
+  private pruneWorkspaces(head: FullSnapshot) {
+    const list = head.workspaces
+    void this.cache?.prune(list, () => this.session.live && this.info.workspaces === list, membershipAsOf(head))
+  }
   updateInfo(data: Snapshot) {
     if (!this.session.live) return
     syncOwner.acknowledge(data.rev)
@@ -417,6 +424,7 @@ export class Sync {
       config.upload = data.upload
     } else {
       for (const k of kinds) Object.assign(this.versions[k], data.versions[k])
+      this.info.registryAccessFloor = data.registryAccessFloor
       mergeAccess(this.info, data)
     }
   }
@@ -610,7 +618,10 @@ export class Sync {
           this.status('saved')
           void this.refresh()
         }
-        if (forced || head.access !== this.access) {
+        const directoryOnly = head.access !== this.access &&
+          sameCacheAccess(this.access, head.access, registryFloor(head)) &&
+          !assessSecurityReset(head, this.info, this.access, S.base).securityReset
+        if (forced || (head.access !== this.access && !directoryOnly)) {
           // Remove revoked content immediately. Independently typed personal text on
           // another page can safely resume when its original revision is unchanged.
           const carry = collectCarryablePersonalPages(was, S.base, head, this.versions, this.access, Boolean(this.public))
@@ -733,7 +744,8 @@ export class Sync {
     // A reader can gain discussion or table access with no page data change.
     const visibleRoleChange = hasVisibleRoleChange([S.pageId, S.peekId], doc, this.info, data)
     this.updateInfo(data)
-    synchronizeAssets(data, old)
+    if (data.full) this.pruneWorkspaces(data)
+    synchronizeAssets(data, old, membershipAsOf(data))
     const { affected, touchedDbs, conflicts, removed, schemaChanged, metadataChanged } =
       mergeProjection(doc, old, data, sent, { dirty: this.dirty, reset, fullSync, revoked, restricted })
     if (conflicts.length) {
@@ -802,8 +814,7 @@ export class Sync {
     this.resumeSocial = false
     if (data.full) {
       S.team.updated?.(reconnected || accessChanged)
-      void this.cache?.prune(data.workspaces)
-      void this.cache?.recoverable(this.access, S.rev)
+      void this.cache?.recoverable(this.access, S.rev, registryFloor(this.info))
     } else if (reconnected) S.team.socialEvent?.()
     if (fresh || data.rev !== prevRev) this.scheduleCacheWrite(fresh, fullSync)
   }

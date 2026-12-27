@@ -75,7 +75,7 @@ test('concurrent tabs count covered bytes once and read only the first contiguou
             file('movie', 2 ** 34, 'video'),
             2 ** 33 + PART_SIZE - 3 + i * 2,
             source.subarray(913, 917),
-            32,
+            128,
           )
           source.fill(0)
           return saved
@@ -91,10 +91,10 @@ test('concurrent tabs count covered bytes once and read only the first contiguou
     const from = 2 ** 33 + PART_SIZE - 3
     const part = (i, j) => read(lease, f, from + i, from + j)
     const before = [await part(-3, 8), await part(0, 8), await part(1, 4), await part(6, 8)]
-    await repo.put(lease, f, from + 8, Uint8Array.of(9), 32)
+    await repo.put(lease, f, from + 8, Uint8Array.of(9), 128)
     const hole = await part(6, 10)
-    await repo.put(lease, f, from + 4, Uint8Array.of(5, 6, 7, 8, 9), 32)
-    await repo.put(lease, f, from, Uint8Array.of(1, 2, 3), 32)
+    await repo.put(lease, f, from + 4, Uint8Array.of(5, 6, 7, 8, 9), 128)
+    await repo.put(lease, f, from, Uint8Array.of(1, 2, 3), 128)
     return [before, hole, await part(0, 12), await repo.usage(lease)]
   }, a)
   const from = 2 ** 33 + 512 * 1024 - 3
@@ -1001,4 +1001,246 @@ test('an unrelated deletion cannot cancel another file, and expired write histor
     await owner.evaluate(async (lease) => (await repo.catalog(lease)).map((row) => row.file.id).sort(), lease),
     ['later', 'live'],
   )
+})
+
+test('oversized video slides across 21 GiB seeks without evicting its header, other files or pins', async (t) => {
+  const [page] = await fixture(t)
+  const actual = await page.evaluate(async () => {
+    const lease = await repo.activate('seek', 1)
+    const n = PART_SIZE,
+      offset = 21 * 1024 ** 3,
+      budget = 24 * n
+    const movie = file('movie', 25 * 1024 ** 3, 'video')
+    const put = (at, b, size = n) => repo.put(lease, movie, at, new Uint8Array(size).fill(b), budget)
+    for (const name of ['pinned', 'small']) await repo.put(lease, file(name), 0, new Uint8Array(8), budget)
+    await repo.pin(lease, 'page', [file('pinned')])
+    const writes = [await put(0, 1), await put(offset, 2), await put(offset + n, 3)]
+    writes.push(await put(offset, 4, 1), await put(offset + 2 * n, 5))
+    const samples = await Promise.all(
+      [0, offset, offset + n, offset + 2 * n].map((at) => read(lease, movie, at, at + 1)),
+    )
+    const { total, pinned, files } = await repo.usage(lease)
+    const ticket = await repo.writeRevision(lease)
+    await repo.remove(lease, movie.id)
+    const stale = await repo.put(lease, movie, offset, Uint8Array.of(1), budget, ticket)
+    return [writes, samples, total, pinned, files, stale, (await repo.usage(lease)).total]
+  })
+  const n = 512 * 1024
+  assert.deepEqual(actual, [
+    [true, true, true, true, true],
+    [[1], [4], { gap: 21 * 1024 ** 3 + n + 1 }, [5]],
+    3 * n + 16,
+    8,
+    3,
+    false,
+    16,
+  ])
+})
+
+test('oversized ranges respect actual room and bypass storage when streaming a larger piece', async (t) => {
+  const [page] = await fixture(t)
+  const actual = await page.evaluate(async () => {
+    const lease = await repo.activate('tight', 3)
+    const budget = 32,
+      movie = file('movie', 25 * 1024 ** 3),
+      start = 21 * 1024 ** 3 - 2
+    const write = (at, b, size) => repo.put(lease, movie, at, new Uint8Array(size).fill(b), budget)
+    await repo.put(lease, file('small', 28), 0, new Uint8Array(28).fill(9), budget)
+    const flags = [await write(start, 1, 4), await write(start + 2, 2, 4), await write(start + 3, 3, 4)]
+    const stream = (at, length, cacheOnly) =>
+      pump
+        .stream({
+          lease,
+          file: movie,
+          budget,
+          start: at,
+          end: at + length,
+          cacheOnly,
+          signal: new AbortController().signal,
+          fetchPart: async (from, to) => new Uint8Array(to - from).fill(7),
+        })
+        .getReader()
+        .read()
+    const online = await stream(0, 5, false)
+    const offline = await stream(start + 3, 4, true)
+    const tooLarge = await read(lease, movie, 0, 1)
+    const small = await read(lease, file('small', 28), 0, 1)
+    const full = (await repo.usage(lease)).total
+    await repo.remove(lease, movie.id)
+    await repo.put(lease, file('extra', 2), 0, Uint8Array.of(8, 8), budget)
+    flags.push(await write(0, 4, 3), await write(0, 4, 2))
+    const { total, files } = await repo.usage(lease)
+    return [flags, Array.from(online.value), Array.from(offline.value), tooLarge, small, full, total, files]
+  })
+  assert.deepEqual(actual, [
+    [true, true, true, false, true],
+    [7, 7, 7, 7, 7],
+    [3, 3, 3, 3],
+    { gap: 1 },
+    [9],
+    32,
+    32,
+    3,
+  ])
+})
+
+test('oversized files tolerate budget changes, pinned old bytes and hundreds of sparse probes', async (t) => {
+  const [page] = await fixture(t)
+  const actual = await page.evaluate(async () => {
+    const lease = await repo.activate('adjust', 3)
+    const movie = file('movie', 25 * 1024 ** 3, 'video'),
+      start = 21 * 1024 ** 3
+    const put = (at, budget, n, size = 1) => repo.put(lease, movie, at, new Uint8Array(size).fill(n), budget)
+    const pin = file('pin', 64)
+    await repo.put(lease, pin, 0, new Uint8Array(64).fill(4), 128)
+    await repo.pin(lease, 'page', [pin])
+    const refused = await repo.put(lease, pin, 0, Uint8Array.of(0), 32)
+    const stored = await read(lease, pin, 0, 1)
+    await put(0, 128, 1)
+    await put(start, movie.size + 64, 2, 128)
+    await put(start + PART_SIZE, 128, 3, 15)
+    const shrunk = (await repo.usage(lease)).total
+    // A normal write has no window. Even if all these tiny reads fit by
+    // byte count, the next downsize must bound their metadata too.
+    await put(start + 2 * PART_SIZE, movie.size + 64, 2)
+    for (let i = 0; i < 220; i++) {
+      if (!(await put(start + i * PART_SIZE, 1024 ** 3, i))) throw Error('sparse probe refused')
+    }
+    const latest = start + 219 * PART_SIZE
+    const db = await request(indexedDB.open('boundless-media-v1'))
+    const count = await request(db.transaction('parts').objectStore('parts').count())
+    db.close()
+    const { total, pinned } = await repo.usage(lease)
+    return [
+      refused,
+      stored,
+      shrunk,
+      await read(lease, movie, 0, 1),
+      await read(lease, movie, latest, latest + 1),
+      count,
+      total,
+      pinned,
+    ]
+  })
+  const [refused, stored, shrunk, head, last, slots, total, pinned] = actual
+  assert.deepEqual([refused, stored, shrunk, head, last, pinned], [false, [4], 80, [1], [219], 64])
+  assert.ok(slots <= 131 && total === slots - 1 + pinned)
+})
+
+test('oversized quota failure cannot trigger any LRU pressure retry or lose the previous window', async (t) => {
+  const [page] = await fixture(t)
+  const actual = await page.evaluate(async () => {
+    const lease = await repo.activate('pressure', 3)
+    const n = PART_SIZE,
+      budget = n * 8,
+      movie = file('movie', 25 * 1024 ** 3)
+    const data = new Uint8Array(n).fill(3)
+    for (const id of ['first', 'second', 'last']) await repo.put(lease, file(id, n), 0, data, budget)
+    await repo.put(lease, movie, 0, data, budget)
+    const original = IDBObjectStore.prototype.put
+    let attempts = 0
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'parts') {
+        attempts++
+        throw new DOMException('Storage full', 'QuotaExceededError')
+      }
+      return original.apply(this, args)
+    }
+    try {
+      const saved = await repo.put(lease, movie, 21 * 1024 ** 3, data, budget)
+      const { total, files } = await repo.usage(lease)
+      return [saved, attempts, total / n, files, await read(lease, movie, 0, 1)]
+    } finally {
+      IDBObjectStore.prototype.put = original
+    }
+  })
+  assert.deepEqual(actual, [false, 1, 4, 4, [3]])
+})
+
+test('a primary directory refresh keeps physical ranges once, but stale leases and real permission changes retire them', async (t) => {
+  const [page, other] = await fixture(t, 2)
+  const original = await page.evaluate(async () => {
+    const lease = await repo.activate('main', 7)
+    const asset = file('cover', 4, 'image')
+    await repo.put(lease, asset, 0, Uint8Array.of(1, 2, 3, 4), 32)
+    await repo.pin(lease, 'page', [asset])
+    return lease
+  })
+  const result = await other.evaluate(async () => {
+    const first = await repo.activate('main', 9, () => true, 7)
+    const movie = file('movie', 8, 'video')
+    await repo.put(first, movie, 2, Uint8Array.of(5, 6), 32)
+    const second = await repo.activate('main', 10, () => true, 7)
+    const db = await request(indexedDB.open('boundless-media-v1'))
+    const tx = db.transaction(['parts', 'scopes'])
+    const [keys, marker] = await Promise.all([
+      request(tx.objectStore('parts').getAllKeys()),
+      request(tx.objectStore('scopes').get('main')),
+    ])
+    db.close()
+    return {
+      bytes: await read(second, movie, 2, 4),
+      usage: await repo.usage(second),
+      physical: keys.map((k) => k[1]),
+      // A previous tab cannot acquire the new cursor and invent a second physical prefix.
+      legacyCompatible: !!marker.generation || marker.access <= Number.MAX_SAFE_INTEGER,
+      access: (await repo.partitions()).map((v) => v.lease.access),
+    }
+  })
+  assert.deepEqual(result, {
+    bytes: [5, 6],
+    usage: { total: 6, pinned: 4, files: 2, byKind: { image: 4, audio: 0, video: 2, file: 0 } },
+    physical: [7, 7],
+    legacyCompatible: false,
+    access: [10],
+  })
+  const checks = await page.evaluate(async (old) => {
+    const image = file('cover', 4, 'image')
+    const stale = await repo.read(old, image, 0, 4)
+    const rejected = await repo.put(old, image, 0, Uint8Array.of(1), 32)
+    await repo.remove(old, image.id)
+    const fallback = await repo.activate('main', 8).then(() => false, () => true)
+    const same = await repo.current('main')
+    const bytes = await read(same, image, 0, 4)
+    const mixed = await repo.activate('main', 12, () => true, 11)
+    return [stale.hit, rejected, fallback, bytes, (await repo.usage(mixed)).total,
+      mixed.generation !== same.generation, (await repo.catalog(mixed)).length]
+  }, original)
+  assert.deepEqual(checks, [false, false, true, [1, 2, 3, 4], 0, true, 0])
+})
+
+test('partial page pins retain the skipped IDs only for the matching page and version', async (t) => {
+  const [page] = await fixture(t)
+  const result = await page.evaluate(async () => {
+    const scope = await repo.activate('partial', 1)
+    const x = file('file-x', 1)
+    const y = file('file-y', 1)
+    for (const item of [x, y]) await repo.put(scope, item, 0, Uint8Array.of(8), 32)
+    const pin = (page, files, skipped) => repo.pin(scope, page, files, undefined, skipped)
+    const witnesses = async () => (await repo.catalog(scope)).flatMap((row) =>
+      (row.skippedByPage ?? []).map(([page, skipped]) => [row.file.id, page, skipped]))
+    const flags = [
+      await pin('one', [x, y, x], ['huge']),
+      await pin('two', [x], ['other']),
+      await pin('one', [x, { ...x, size: 8 }], []),
+      await pin('one', [x], [x.id]),
+      await pin('one', [], ['huge']),
+    ]
+    const before = await witnesses()
+    await pin('one', [y, x], ['moved'])
+    const moved = await witnesses()
+    await pin('one', [x, y], [])
+    const complete = await witnesses()
+    await pin('two', [], [])
+    const after = await witnesses()
+    return { flags, before, moved, complete, after, pinned: (await repo.usage(scope)).pinned }
+  })
+  assert.deepEqual(result, {
+    flags: [true, true, false, false, false],
+    before: [['file-x', 'one', ['huge']], ['file-x', 'two', ['other']]],
+    moved: [['file-x', 'two', ['other']], ['file-y', 'one', ['moved']]],
+    complete: [['file-x', 'two', ['other']]],
+    after: [],
+    pinned: 2,
+  })
 })

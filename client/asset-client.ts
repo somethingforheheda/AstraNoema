@@ -26,20 +26,24 @@ const space = () =>
   )
 
 async function listPins(lease: AssetLease) {
-  const saved = new Map<string, { bytes: number; ids: string[] }>()
+  const saved = new Map<string, { bytes: number; ids: string[]; skipped: Set<string> }>()
   for (const row of await repository.catalog(lease)) {
     for (const id of row.pages) {
-      const pin = saved.get(id) ?? { bytes: 0, ids: [] }
+      const pin = saved.get(id) ?? { bytes: 0, ids: [], skipped: new Set<string>() }
       pin.bytes += row.stored
       pin.ids.push(row.file.id)
       saved.set(id, pin)
+    }
+    for (const [id, skipped] of row.skippedByPage ?? []) {
+      const pin = saved.get(id)
+      if (pin && row.pages.includes(id)) for (const key of skipped) pin.skipped.add(key)
     }
   }
   const pages: SavedPage[] = []
   for (const [id, pin] of saved) {
     const page = readablePage(id)
-    if (page && sameFiles(attachments(page), pin.ids.sort())) {
-      pages.push({ id, title: title(page), bytes: pin.bytes })
+    if (page && sameFiles(attachments(page), [...pin.ids, ...pin.skipped].sort())) {
+      pages.push({ id, title: title(page), bytes: pin.bytes, pinned: pin.ids.length, skipped: pin.skipped.size })
     }
   }
   return pages
@@ -78,8 +82,8 @@ async function inspect(s?: Active): Promise<CachePanelState> {
 }
 
 // Page-level preloading is explicit. Authenticate every file first and reject
-// an over-budget page before starting a download. A page only becomes pinned
-// after every byte has made it to storage and its owner is still live.
+// an over-budget group before starting a download. Only individual files
+// larger than the entire budget can be left for on-demand access.
 async function save(
   s: Active,
   id: string,
@@ -114,6 +118,7 @@ async function save(
     return true
   }
   const files: VerifiedAsset[] = []
+  const skipped: string[] = []
   const sourceView = {
     get revision() {
       return revision
@@ -141,9 +146,6 @@ async function save(
   try {
     check()
     if (!(await repository.observe(lease, sourceView))) throw stale()
-    const pinned = (await repository.catalog(lease)).filter((row) => row.pages.length)
-    const present = new Set(pinned.map((row) => row.file.id + ':' + row.file.etag))
-    let required = pinned.reduce((sum, row) => sum + row.stored, 0)
     let received = 0,
       total = 0
     // Bound metadata concurrency on large pages. Keep the first failed ID
@@ -161,14 +163,31 @@ async function save(
       const batch = await Promise.all(ids.slice(at, at + 2).map(inspectFile))
       check()
       for (const verified of batch) {
-        const { id, size, etag } = verified.file
+        const { id, size } = verified.file
+        if (size > budget) {
+          skipped.push(id)
+          continue
+        }
         files.push(verified)
         total += size
-        if (!present.has(id + ':' + etag)) required += size
-        if (required > budget) throw space()
       }
     }
     check(true)
+    if (!files.length)
+      throw Error(
+        L(
+          '本页附件均超过缓存上限，无法整份缓存。音视频可按需播放，其他附件可按需打开。',
+          'Each attachment exceeds the cache limit. Full files cannot be cached. Play media or open files on demand.',
+        ),
+      )
+    // Keep even this page's old pins until the replacement commits. Shared
+    // versions still count only once across all referencing pages.
+    const pinned = (await repository.catalog(lease)).filter((row) => row.pages.length)
+    check()
+    const present = new Set(pinned.map((row) => row.file.id + ':' + row.file.etag))
+    let required = pinned.reduce((sum, row) => sum + row.stored, 0)
+    for (const { file } of files) if (!present.has(file.id + ':' + file.etag)) required += file.size
+    if (required > Math.min(budget, s.budget)) throw space()
     progress(0, total)
     for (const { file, fetchPart } of files) {
       check()
@@ -206,21 +225,30 @@ async function save(
       }
     }
     check(true)
+    if (received !== total || required > s.budget) throw space()
     if (
-      received !== total ||
       !(await repository.pin(
         lease,
         id,
         files.map((item) => item.file),
         sourceView,
+        skipped,
       ))
-    )
-      throw space()
+    ) {
+      check(true)
+      const fresh =
+        (await usable(lease)) &&
+        (await repository.observe(lease, sourceView).catch((error) => {
+          if (error && typeof error === 'object' && 'name' in error && error.name === 'QuotaExceededError') return true
+          throw error
+        }))
+      throw fresh ? space() : stale()
+    }
     check()
   } catch (error) {
     if (error instanceof AssetResponseError) {
       if (error.denied) {
-        if (pending && [403, 404, 410].includes(error.status))
+        if (pending && !(error instanceof NewerAccess))
           await repository.remove(lease, pending, sourceView).catch(() => {})
         throw stale()
       }

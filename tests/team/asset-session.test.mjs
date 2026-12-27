@@ -326,6 +326,34 @@ test('complete downloads revalidate online and retire the object on logout', asy
   assert.equal(copy.signal.aborted, true)
 })
 
+test('newer authenticated attachments bypass old local downloads and pins until sync, while denial retires them', async (t) => {
+  const h = await tab()
+  t.after(h.app.stop)
+  await h.open()
+  h.app.repository.completed = async () => true
+  h.app.repository.download = () => assert.fail('stale lease returned cached bytes')
+  const fresh = {
+    'X-Boundless-Cache-Scope': h.db.lease.scope,
+    'X-Boundless-Access': '8',
+    ETag: '"bn-' + id + '"',
+    'Content-Length': '4',
+    'Accept-Ranges': 'bytes',
+  }
+  h.context.fetch = async () => new Response(null, { headers: fresh })
+  assert.equal(await h.app.cachedFile(id), null)
+  await assert.rejects(h.save())
+  assert.equal(h.db.removes, 0)
+  assert.equal(h.db.puts, 0)
+  assert.equal(h.db.pins, 0)
+  for (const invalid of [{ status: 401 }, { status: 404 }, { headers: { ...fresh, ETag: '"wrong"' } }]) {
+    h.context.fetch = async () => new Response(null, invalid)
+    const before = h.db.removes
+    await assert.rejects(h.save())
+    await assert.rejects(h.app.cachedFile(id))
+    assert.equal(h.db.removes, before + 2)
+  }
+})
+
 test('a page or member change while opening a local download prevents a late result', async (t) => {
   for (const change of [(h) => h.app.activatePage('b'), (h) => h.team.access++]) {
     const h = await tab()
@@ -376,6 +404,110 @@ test('pinning checks two files at a time, verifies all files before GET and fetc
   assert.deepEqual(checked.sort(), ids)
   assert.deepEqual(downloads, ids)
   assert.equal(h.db.pins, 1)
+})
+
+// A ten-byte quota leaves eight usable bytes. The normal fixture serves
+// four-byte files, and a large video only needs its real HEAD metadata.
+async function mixedPage(t, files, large) {
+  const h = await tab({ anyUrl: true, storage: { estimate: async () => ({ quota: 10, usage: 0 }) } })
+  t.after(h.app.stop)
+  installBatch(h, files)
+  const request = h.context.fetch
+  const seen = []
+  h.context.fetch = async (url, options) => {
+    const key = url.slice(-64)
+    seen.push([options.method, key])
+    const response = await request(url, options)
+    if (large.includes(key)) {
+      response.headers.set('Content-Length', String(12 * 1024 ** 3))
+      response.headers.set('Content-Type', 'video/webm')
+    }
+    return response
+  }
+  await h.open()
+  return { ...h, seen }
+}
+
+test('mixed preloads verify all attachments, pin only fitting files and restore exact per-page counts', async (t) => {
+  const [a, b, c, d] = [...'abcd'].map((letter) => letter.repeat(64))
+  const h = await mixedPage(t, [a, b, c, d, b], [b, d])
+  let catalog = [{ file: { id: a, etag: '"v1"' }, stored: 4, pages: ['b'] }]
+  const repo = h.app.repository
+  repo.catalog = async () => catalog
+  repo.usage = async () => ({ files: catalog.length, total: catalog.length * 4, pinned: catalog.length * 4 })
+  repo.pin = async (_, page, files, source, skipped = []) => {
+    assert.equal(page, 'a')
+    assert.ok(source.current())
+    if (!files.length) {
+      assert.equal(skipped.length, 0)
+      catalog = [{ ...catalog[0], pages: ['b'] }]
+      return true
+    }
+    assert.deepEqual(
+      Array.from(files, (file) => file.id),
+      [a, c],
+    )
+    assert.deepEqual([...skipped], [b, d])
+    catalog = [
+      { file: files[0], stored: 4, pages: ['a', 'b'] },
+      { file: files[1], stored: 4, pages: ['a'], skippedByPage: [['a', skipped]] },
+    ]
+    return true
+  }
+  const progress = []
+  await h.control.save('a', new AbortController().signal, (...args) => progress.push(args))
+  assert.deepEqual(h.seen, [...[a, b, c, d].map((key) => ['HEAD', key]), ['GET', a], ['GET', c]])
+  assert.deepEqual(progress, [
+    [0, 8],
+    [4, 8],
+    [8, 8],
+  ])
+  const fresh = h.app.storageControls()
+  const rows = async () => Array.from((await fresh.read()).pages, (p) => [p.id, p.bytes, p.pinned, p.skipped])
+  assert.deepEqual(await rows(), [
+    ['a', 8, 2, 2],
+    ['b', 4, 1, 0],
+  ])
+  installBatch(h, [a, c, d])
+  assert.deepEqual(await rows(), [['b', 4, 1, 0]])
+  installBatch(h, [a, b, c, d])
+  await fresh.remove('a')
+  assert.deepEqual(await rows(), [['b', 4, 1, 0]])
+})
+
+test('all oversized, aggregate over budget and old pins never start partial transfers or replace pins', async (t) => {
+  const [a, b, c, d] = [...'abcd'].map((letter) => letter.repeat(64))
+  for (const [ids, large, pages] of [
+    [[a, b], [a, b], []],
+    [[a, b, c, d], [d], []],
+    [[a, b, c], [b], ['a']],
+    [[a, b, c], [b], ['b']],
+  ]) {
+    const h = await mixedPage(t, ids, large)
+    if (pages.length) h.app.repository.catalog = async () => [{ file: { id: d, etag: '"old"' }, stored: 4, pages }]
+    await assert.rejects(
+      h.save(),
+      ids.length === large.length ? /均超过缓存上限.*无法整份缓存.*按需播放/ : /可用空间不足/,
+    )
+    assert.deepEqual(
+      h.seen,
+      ids.map((key) => ['HEAD', key]),
+    )
+    assert.deepEqual([h.db.puts, h.db.pins, h.db.removes], [0, 0, 0])
+  }
+})
+
+test('oversized files never mask a later permission failure, even when the page would exceed budget', async (t) => {
+  const ids = [...'abcde'].map((letter) => letter.repeat(64))
+  const h = await mixedPage(t, ids, [ids[0]])
+  const request = h.context.fetch
+  h.context.fetch = async (url, options) => {
+    const response = await request(url, options)
+    return url.endsWith(ids[4]) ? new Response(null, { status: 403 }) : response
+  }
+  await assert.rejects(h.save(), /页面或权限已变化/)
+  assert.deepEqual(h.seen, ids.map((key) => ['HEAD', key]))
+  assert.deepEqual([h.db.puts, h.db.pins, h.db.removes], [0, 0, 1])
 })
 
 test('a refused file stops the remaining checks and retires only that file', async (t) => {
@@ -768,5 +900,262 @@ test(
     await stopped.promise
     assert.deepEqual(fences, [[h.db.lease.generation, [shared], [id, shared, nested].sort(), 12, true]])
     assert.deepEqual(sent.sort(), [id, nested].sort())
+  },
+)
+
+test(
+  'reparenting an attachment-free ancestor under a trashed parent sweeps deep/DB descendants, preserves cross-page refs and unpins trashed descendants',
+  { timeout: 5000 },
+  async (t) => {
+    const sent = [],
+      fences = [],
+      unpinned = []
+    const stopped = Promise.withResolvers()
+    const h = await tab({
+      fetch() {
+        throw Error('cleanup should not fetch anything')
+      },
+      onMessage(msg) {
+        if (msg.type !== 'bn-media:cancel' || !msg.id) return
+        sent.push(msg.id)
+        if (sent.length === 4) stopped.resolve()
+      },
+    })
+    t.after(h.app.stop)
+    await h.open()
+    const sharedBody = '1'.repeat(64)
+    const sharedCover = '2'.repeat(64)
+    const exclLeaf = 'd'.repeat(64)
+    const exclCover = 'e'.repeat(64)
+    const exclDbRow = 'f'.repeat(64)
+    const exclSubRow = '9'.repeat(64)
+    const file = (asset) => ({ type: 'file', media: { asset } })
+    const folder = { id: 'f1', parent: null, blocks: [] }
+    h.S.base = {
+      pages: {
+        // Place live peers before the trashed subtree to verify scan order independence.
+        livePeer: {
+          id: 'livePeer',
+          parent: null,
+          cover: { asset: sharedCover },
+          blocks: [file(sharedBody)],
+        },
+        trashRoot: { id: 'trashRoot', parent: null, trash: 1, blocks: [] },
+        trashChild: { id: 'trashChild', parent: 'trashRoot', blocks: [] },
+        f1: { ...folder, parent: 'trashChild' },
+        f2: { id: 'f2', parent: 'f1', blocks: [{ type: 'database', db: 'db1' }] },
+        f3: { id: 'f3', parent: 'f2', blocks: [] },
+        leaf: {
+          id: 'leaf',
+          parent: 'f3',
+          cover: { asset: exclCover },
+          blocks: [file(exclLeaf), file(sharedBody), file(sharedCover)],
+        },
+        dbRow: {
+          id: 'dbRow',
+          parent: 'f2',
+          db: 'db1',
+          blocks: [],
+          props: { files: [{ asset: exclDbRow }, { asset: sharedBody }] },
+        },
+        subRow: {
+          id: 'subRow',
+          parent: 'dbRow',
+          db: 'db1',
+          blocks: [],
+          props: { files: [{ asset: exclSubRow }] },
+        },
+      },
+    }
+    h.S.rev = 15
+    h.S.doc = structuredClone(h.S.base)
+    h.app.repository.catalog = async () => [
+      { file: { id: sharedBody, etag: '"v1"', size: 4, kind: 'file' }, stored: 4, pages: ['leaf', 'livePeer'] },
+      { file: { id: sharedCover, etag: '"v1"', size: 4, kind: 'image' }, stored: 4, pages: ['leaf', 'livePeer'] },
+      { file: { id: exclLeaf, etag: '"v1"', size: 4, kind: 'file' }, stored: 4, pages: ['leaf'] },
+      { file: { id: exclCover, etag: '"v1"', size: 4, kind: 'image' }, stored: 4, pages: ['leaf'] },
+    ]
+    h.app.repository.pin = async (_lease, page, files) => {
+      unpinned.push([page, [...files]])
+      return true
+    }
+    h.app.repository.retain = async (lease, keep, observed, source) => {
+      fences.push([lease.generation, [...keep].sort(), [...observed].sort(), source.revision, source.current()])
+    }
+    await h.app.reviewChanges([folder])
+    await stopped.promise
+    assert.deepEqual(unpinned, [['leaf', []]])
+    assert.deepEqual(fences, [
+      [
+        h.db.lease.generation,
+        [sharedBody, sharedCover].sort(),
+        [sharedBody, sharedCover, exclLeaf, exclCover, exclDbRow, exclSubRow].sort(),
+        15,
+        true,
+      ],
+    ])
+    assert.deepEqual(sent.sort(), [exclLeaf, exclCover, exclDbRow, exclSubRow].sort())
+  },
+)
+
+test('moving an attachment-free folder out of a trashed ancestor publishes the newer sourceRevision', async (t) => {
+  const h = await tab()
+  t.after(h.app.stop)
+  await h.open()
+  const observed = []
+  h.app.repository.observe = async (_lease, source) => {
+    observed.push(source.revision)
+    return true
+  }
+  const folderInTrash = { id: 'folder', parent: 'trashRoot', blocks: [] }
+  h.S.base = {
+    pages: {
+      trashRoot: { id: 'trashRoot', parent: null, trash: 1, blocks: [] },
+      folder: { ...folderInTrash, parent: null },
+      child: { id: 'child', parent: 'folder', blocks: [{ type: 'file', media: { asset: id } }] },
+    },
+  }
+  h.S.rev = 20
+  h.S.doc = structuredClone(h.S.base)
+  await h.app.reviewChanges([folderInTrash])
+  assert.ok(observed.includes(20))
+})
+
+test(
+  'a stale pin refusal during reconcile keeps pending cleanup so a later text-only delta retries unpinning',
+  { timeout: 5000 },
+  async (t) => {
+    const h = await tab()
+    t.after(h.app.stop)
+    await h.open()
+    const shared = '5'.repeat(64)
+    const file = (asset) => ({ type: 'file', media: { asset } })
+    const folder = { id: 'folder', parent: null, blocks: [] }
+    const notes = { id: 'notes', parent: null, blocks: [{ type: 'text', html: 'v1' }] }
+    h.S.base = {
+      pages: {
+        live: { id: 'live', parent: null, blocks: [file(shared)] },
+        notes,
+        folder: { ...folder, trash: 1 },
+        leaf: { id: 'leaf', parent: 'folder', blocks: [file(shared)] },
+      },
+    }
+    h.S.rev = 15
+    h.S.doc = structuredClone(h.S.base)
+    h.app.repository.catalog = async () => [
+      { file: { id: shared, etag: '"v1"', size: 4, kind: 'file' }, stored: 4, pages: ['leaf'] },
+    ]
+    const attempts = []
+    const firstAttempt = Promise.withResolvers()
+    const secondAttempt = Promise.withResolvers()
+    h.app.repository.pin = async (_lease, page, files, source) => {
+      attempts.push([page, [...files], source.revision])
+      if (attempts.length === 1) {
+        firstAttempt.resolve()
+        return false
+      }
+      secondAttempt.resolve()
+      return true
+    }
+    await h.app.reviewChanges([folder])
+    await firstAttempt.promise
+    await new Promise((done) => setTimeout(done, 30))
+    // Advance to rev 16 with a plain text-only edit on an attachment-free page.
+    h.S.base.pages.notes = { ...notes, blocks: [{ type: 'text', html: 'v2' }] }
+    h.S.rev = 16
+    h.S.doc = structuredClone(h.S.base)
+    await h.app.reviewChanges([notes])
+    await secondAttempt.promise
+    assert.deepEqual(attempts, [
+      ['leaf', [], 15],
+      ['leaf', [], 16],
+    ])
+  },
+)
+
+test('pin refusal from a newer cross-tab sourceRevision or retired lease reports stale state rather than insufficient space', async (t) => {
+  for (const mode of ['revision', 'retired']) {
+    const h = await tab()
+    t.after(h.app.stop)
+    await h.open()
+    let remoteRevision = 1
+    h.app.repository.observe = async (lease, source) =>
+      lease === h.db.lease && source.current() && source.revision >= remoteRevision
+    h.app.repository.pin = async (lease, _page, _files, source) => {
+      if (mode === 'retired') h.db.lease = { ...lease, access: lease.access + 1, generation: 'next' }
+      else remoteRevision = 2
+      return lease === h.db.lease && source.current() && source.revision >= remoteRevision
+    }
+    await assert.rejects(h.save(), /页面或权限已变化/)
+  }
+})
+
+for (const refused of ['observe', 'pin']) test(
+  `attachment additions retry a refused ${refused} after an unrelated text-only delta`,
+  { timeout: 5000 },
+  async (t) => {
+    const h = await tab()
+    t.after(h.app.stop)
+    await h.open()
+    const shared = '5'.repeat(64)
+    const huge = '6'.repeat(64)
+    const added = '7'.repeat(64)
+    const file = (asset) => ({ type: 'file', media: { asset } })
+    const p1Old = { id: 'p1', parent: null, blocks: [file(shared), file(huge)] }
+    const p2 = { id: 'p2', parent: null, blocks: [file(shared), file(huge)] }
+    const notes = { id: 'notes', parent: null, blocks: [{ type: 'text', html: 'v1' }] }
+    h.S.base = {
+      pages: {
+        p1: { id: 'p1', parent: null, blocks: [file(shared), file(huge), file(added)] },
+        p2,
+        notes,
+      },
+    }
+    h.S.rev = 15
+    h.S.doc = structuredClone(h.S.base)
+    const remoteRevision = 16
+    const observed = []
+    const unpinned = []
+    const firstStale = Promise.withResolvers()
+    const retried = Promise.withResolvers()
+    h.app.repository.observe = async (lease, source) => {
+      observed.push(source.revision)
+      if (refused === 'observe' && source.revision < remoteRevision) {
+        if (observed.length >= 2) firstStale.resolve()
+        return false
+      }
+      return lease === h.db.lease && source.current()
+    }
+    h.app.repository.catalog = async () => [
+      {
+        file: { id: shared, etag: '"v1"', size: 4, kind: 'file' },
+        stored: 4,
+        pages: ['p1', 'p2'],
+        skippedByPage: [
+          ['p1', [huge]],
+          ['p2', [huge]],
+        ],
+      },
+    ]
+    h.app.repository.pin = async (_lease, page, files, source) => {
+      if (source.revision < remoteRevision) {
+        firstStale.resolve()
+        return false
+      }
+      unpinned.push([page, [...files], source.revision])
+      retried.resolve()
+      return true
+    }
+    await h.app.reviewChanges([p1Old])
+    await firstStale.promise
+    await new Promise((done) => setImmediate(done))
+    assert.deepEqual(unpinned, [])
+    // Catch up to rev 16 via an unrelated plain text-only edit on an attachment-free page.
+    h.S.base.pages.notes = { ...notes, blocks: [{ type: 'text', html: 'v2' }] }
+    h.S.rev = 16
+    h.S.doc = structuredClone(h.S.base)
+    await h.app.reviewChanges([notes])
+    await retried.promise
+    assert.deepEqual(unpinned, [['p1', [], 16]])
   },
 )

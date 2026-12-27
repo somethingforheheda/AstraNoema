@@ -418,6 +418,15 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
         extra.merge(metadata);
     }
     extra.merge(json!({"rev":rev,"access":s.cat.epoch,"full":full}));
+    // No access cursor is changed. The primary may describe the latest
+    // uninterrupted directory-only interval to authenticated browser sync.
+    if s.site.id.is_empty() && !s.u.sid.is_empty() && !s.u.public() && !s.u.sid.starts_with("api:")
+    {
+        let floor = registry_access_floor(s.db, s.cat.epoch)?;
+        if floor < s.cat.epoch {
+            extra["registryAccessFloor"] = floor.into();
+        }
+    }
     extra["versions"] = versions;
     // Write the metadata after the large document to avoid copying the
     // full workspace at peak memory usage.

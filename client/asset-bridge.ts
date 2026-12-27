@@ -87,6 +87,30 @@ export async function clearMediaOnSignOut(current: () => boolean) {
   }
 }
 
+export async function clearWorkspaceMedia(workspace: string, user: string, current: () => boolean) {
+  if (!supported) return
+  try {
+    if (!current() || !localStorage.getItem(marker)) return
+    const [{ scopeHash, settingsKey }, { createAssetRepository }] = await Promise.all([
+      import('./asset-policy'), import('./asset-db'),
+    ])
+    const scope = await scopeHash(workspace, user)
+    if (!current()) return
+    try { localStorage.removeItem(settingsKey(scope)) } catch { /* continue clearing data */ }
+    const repo = createAssetRepository()
+    try {
+      const lease = await repo.current(scope)
+      if (!lease || !current()) return
+      try { stopReads(lease) } catch { /* the worker may have been replaced */ }
+      await repo.clear(scope, current, lease)
+    } finally {
+      repo.close()
+    }
+  } catch {
+    /* keep other workspaces and their shared media marker intact */
+  }
+}
+
 // A previously installed worker may control the first guest tab after logout.
 // Reply immediately even when storage is unavailable, without opening a database.
 function listen(service: ServiceWorkerContainer) {
@@ -151,16 +175,16 @@ export async function runtimeAvailable(retry = false) {
   return registration
 }
 
-export function synchronizeAssets(data: Snapshot, previous?: Notebook) {
+export function synchronizeAssets(data: Snapshot, previous?: Notebook, before = performance.timeOrigin) {
   if (!supported || ended) return
   if (data.full && !data.public && data.workspaces?.length) {
     try {
-      const access = data.access
+      const { access, workspaces } = data
       if (localStorage.getItem(marker)) {
         const media = (session ??= import('./asset-session'))
         void media
           .then((m) => {
-            if (!ended) return m.pruneSpaces(access)
+            if (!ended) return m.pruneSpaces(access, workspaces, before)
           })
           .catch(() => {})
       }

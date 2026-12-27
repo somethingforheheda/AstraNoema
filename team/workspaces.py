@@ -8,7 +8,9 @@ import shutil
 import sqlite3
 from threading import Lock
 
-from .core import Actor, Problem, Site, access_changed, audit, dump, ident, load, need, now, text
+from .core import (
+    Actor, Problem, Site, access_changed, audit, dump, ident, load, meta, need, now, registry_access_floor, text,
+)
 from .workspace import seed
 
 
@@ -410,12 +412,25 @@ class WorkspaceManager:
                 synced.append((target, tid))
         return synced
 
+    @staticmethod
+    def _bump_registry_access(pdb):
+        before = int(meta(pdb, "access"))
+        start = registry_access_floor(pdb, before)
+        access_changed(pdb)
+        # Never bridge a real ACL change or a restore: the span must
+        # end at the exact pre-change epoch to be extended.
+        pdb.execute(
+            "INSERT OR REPLACE INTO meta(k,v) VALUES('registry_access_span',?)",
+            (f"{start}:{before + 1}",),
+        )
+
     def sync_name(self, site: Site, new_name: str):
         if not site.workspace_id:
             return
         with self.primary.db(True) as pdb:
-            pdb.execute("UPDATE workspaces SET name=? WHERE id=?", (new_name, site.workspace_id))
-            access_changed(pdb)
+            updated = pdb.execute("UPDATE workspaces SET name=? WHERE id=?", (new_name, site.workspace_id))
+            if updated.rowcount == 1:
+                self._bump_registry_access(pdb)
 
     def update(self, site: Site, db, u: Actor, name=None, icon=None) -> dict:
         need(not u.public and u.admin, "仅管理员可修改工作空间设置", 403)
@@ -430,11 +445,12 @@ class WorkspaceManager:
         audit(db, u, "workspace-update", site.workspace_id or "default")
         if site.workspace_id:
             with self.primary.db(True) as pdb:
-                pdb.execute(
+                updated = pdb.execute(
                     "UPDATE workspaces SET name=?, icon=? WHERE id=?",
                     (next_name, next_icon, site.workspace_id),
                 )
-                access_changed(pdb)
+                if updated.rowcount == 1:
+                    self._bump_registry_access(pdb)
         return {
             "id": site.workspace_id,
             "name": next_name,
@@ -462,8 +478,9 @@ class WorkspaceManager:
             self._evict_locked(wid)
         try:
             with self.primary.db(True) as pdb:
-                pdb.execute("DELETE FROM workspaces WHERE id=?", (wid,))
-                access_changed(pdb)
+                deleted = pdb.execute("DELETE FROM workspaces WHERE id=?", (wid,))
+                need(deleted.rowcount == 1, "工作空间不存在", 404)
+                self._bump_registry_access(pdb)
                 # Paired with the same non-ACL bump in the Rust registry.
                 pdb.execute(
                     "INSERT INTO meta(k,v) VALUES('registry_removals','1') "

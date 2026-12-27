@@ -289,6 +289,24 @@ pub fn current(db: &Db) -> Result<i64> {
 pub fn meta(db: &Db, k: &str) -> Result<String> {
     Ok(maybe(db, "SELECT v FROM meta WHERE k=?", [k])?.unwrap_or_default())
 }
+/// A directory-only interval must end at the exact access epoch we read.
+/// Any intervening ACL bump (including a restore) breaks the chain.
+pub fn registry_access_floor(db: &Db, access: i64) -> Result<i64> {
+    let raw = maybe::<String>(
+        db,
+        "SELECT v FROM meta WHERE k='registry_access_span' AND typeof(v)='text' AND length(v)<=33",
+        [],
+    )?;
+    let Some(span) = raw else { return Ok(access) };
+    let start = span
+        .split_once(':')
+        .and_then(|(v, _)| v.parse::<i64>().ok());
+    Ok(start
+        .filter(|&n| {
+            0 < n && n < access && access < (1_i64 << 53) && span == format!("{n}:{access}")
+        })
+        .unwrap_or(access))
+}
 pub fn bump(db: &Db) -> Result<()> {
     db.execute(
         "UPDATE meta SET v=CAST(v AS INTEGER)+1 WHERE k='access'",

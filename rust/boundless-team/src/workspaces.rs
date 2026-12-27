@@ -135,14 +135,31 @@ fn in_primary<T>(reg: &Registry, s: &Scope, f: impl FnOnce(&Db) -> Result<T>) ->
         tx(&mut *reg.primary.db()?, true, f)
     }
 }
+fn bump_registry_access(p: &Db) -> Result<()> {
+    let before: i64 = scalar(
+        p,
+        "SELECT CAST(v AS INTEGER) FROM meta WHERE k='access'",
+        [],
+    )?;
+    let start = registry_access_floor(p, before)?;
+    bump(p)?;
+    p.execute(
+        "INSERT OR REPLACE INTO meta(k,v) VALUES('registry_access_span',?)",
+        [format!("{}:{}", start, before + 1)],
+    )?;
+    Ok(())
+}
 pub fn sync_name(reg: &Registry, s: &Scope, name: &str) -> Result<()> {
     if !s.site.id.is_empty() {
         in_primary(reg, s, |db| {
-            db.execute(
+            if db.execute(
                 "UPDATE workspaces SET name=? WHERE id=?",
                 params![name, s.site.id],
-            )?;
-            bump(db)
+            )? == 1
+            {
+                bump_registry_access(db)?;
+            }
+            Ok(())
         })?;
     }
     Ok(())
@@ -216,11 +233,14 @@ pub fn update(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
     )?;
     if !wid.is_empty() {
         in_primary(reg, s, |db| {
-            db.execute(
+            if db.execute(
                 "UPDATE workspaces SET name=?,icon=? WHERE id=?",
                 params![name, icon, wid],
-            )?;
-            bump(db)
+            )? == 1
+            {
+                bump_registry_access(db)?;
+            }
+            Ok(())
         })?;
     }
     Ok(json!({"id":wid,"name":name,"icon":icon}))
@@ -239,7 +259,7 @@ pub fn remove(reg: &Registry, runs: &Runs, s: &Scope, m: &J) -> Result<J> {
     need(!root.is_symlink() && !path.is_symlink() && path == s.site.root && ident(wid))?;
     in_primary(reg, s, |p| {
         need(p.execute("DELETE FROM workspaces WHERE id=?", [wid])? == 1)?;
-        bump(p)?;
+        bump_registry_access(p)?;
         // Refresh the workspace picker without invalidating an independent
         // primary chat. Record exactly this non-ACL bump in the same transaction.
         p.execute(

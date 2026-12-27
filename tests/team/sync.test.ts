@@ -608,6 +608,15 @@ test('sync checks permission maps, item IDs and revisions before publishing any 
   const full = {...packet, ...localIdentity(), full:true,
     doc: {...packet.doc, home:record.id, favorites:[record.id]}}
   assert.equal(decodeSnapshot(full), full)
+  assert.equal(decodeSnapshot({...full, registryAccessFloor: 1}).registryAccessFloor, 1)
+  assert.equal(decodeSnapshot({...advance, registryAccessFloor: 1}, cursor).registryAccessFloor, 1)
+  assert.equal(identity({...localIdentity(), registryAccessFloor: 1}).registryAccessFloor, undefined)
+  for (const registryAccessFloor of [0, null, '1', 0.5, 2, 3, -2]) {
+    assert.throws(() => decodeSnapshot({ ...full, registryAccessFloor }), /同步数据/)
+    assert.throws(() => decodeSnapshot({ ...advance, registryAccessFloor }, cursor), /同步数据/)
+  }
+  const child = { ...full.workspace, id: 'child', isPrimary: false, url: '/w/child/' }
+  assert.throws(() => decodeSnapshot({ ...full, workspace: child, registryAccessFloor: 1 }), /同步数据/)
   assert.throws(() => decodeSnapshot({...full, share:{children:true, records:true}}))
   assert.throws(() => decodeSnapshot({...full, workspace:{...full.workspace, url:'//elsewhere.invalid'}}))
   assert.equal(identity({...localIdentity(), roles:{a:5}}).roles, undefined)

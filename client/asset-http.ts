@@ -28,8 +28,8 @@ export class AssetResponseError extends Error {
 // A matching, still-readable asset can survive a change elsewhere in the
 // workspace. The old lease is unusable, including for manual pinning.
 export class NewerAccess extends AssetResponseError {
-  constructor() {
-    super(200, true)
+  constructor(status: number) {
+    super(status, true)
   }
 }
 
@@ -106,11 +106,12 @@ function reject(response: Response, denied = false): never {
 }
 
 type Identity = { href: string; scope: string; access: number }
-async function request(identity: Identity, signal: AbortSignal, part?: { range: string; etag: string }) {
+type Part = { start: number; end: number; size: number; etag: string }
+async function request(identity: Identity, signal: AbortSignal, part?: Part) {
   signal.throwIfAborted()
   const headers = new Headers({ 'X-Boundless-Asset-Cache': '1' })
   if (part) {
-    headers.set('Range', part.range)
+    headers.set('Range', 'bytes=' + part.start + '-' + (part.end - 1))
     headers.set('If-Range', part.etag)
   }
   let response: Response
@@ -144,23 +145,31 @@ async function request(identity: Identity, signal: AbortSignal, part?: { range: 
   // A legacy member endpoint has no opt-in headers at all. A partial pair or
   // any loss of identity after HEAD is a denial, never a legacy retry.
   if (!part && status === 200 && noStore && scope === null && access === null) reject(response)
+  const encoding = meta.get('Content-Encoding')
+  const encoded = encoding !== null && encoding.toLowerCase() !== 'identity'
+  const next = decimal(access)
   if (
-    !part &&
     !noStore &&
+    !encoded &&
     scope === identity.scope &&
-    decimal(access) > identity.access &&
+    next > identity.access &&
+    access === String(next) &&
     meta.get('ETag') === '"bn-' + identity.href.slice(-64) + '"' &&
-    decimal(meta.get('Content-Length')) > 0 &&
-    meta.get('Accept-Ranges') === 'bytes'
+    meta.get('Accept-Ranges') === 'bytes' &&
+    (part
+      ? status === 206 &&
+        response.body &&
+        meta.get('ETag') === part.etag &&
+        meta.get('Content-Length') === String(part.end - part.start) &&
+        meta.get('Content-Range') === `bytes ${part.start}-${part.end - 1}/${part.size}`
+      : !meta.has('Content-Range') && decimal(meta.get('Content-Length')) > 0)
   ) {
     discard(response)
-    throw new NewerAccess()
+    throw new NewerAccess(status)
   }
   if (scope !== identity.scope || access !== String(identity.access) || (part && meta.get('ETag') !== part.etag))
     reject(response, true)
-  const encoding = meta.get('Content-Encoding')
-  if (status !== (part ? 206 : 200) || noStore || (encoding !== null && encoding.toLowerCase() !== 'identity'))
-    reject(response)
+  if (status !== (part ? 206 : 200) || noStore || encoded) reject(response)
   return response
 }
 
@@ -264,8 +273,7 @@ function materializeAsset(verified: VerifiedHead, onPartHeaders?: AssetPartHeade
         end - start > PART_SIZE
       )
         throw new AssetResponseError(0)
-      const range = 'bytes=' + start + '-' + (end - 1)
-      const response = await request(identity, partSignal, { range, etag })
+      const response = await request(identity, partSignal, { start, end, size, etag })
       const content = /^bytes ([0-9]+)-([0-9]+)\/([0-9]+)$/i.exec(response.headers.get('Content-Range') || '')
       if (
         !content ||

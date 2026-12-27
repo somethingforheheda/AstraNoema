@@ -58,20 +58,20 @@ asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client
 cache-panel.ts cache-panel-contract.ts cache-panel.css
 chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
 sync-session.ts sync-merge.ts sync-transport.ts sync-history.ts
-ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
+ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts cache-access.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
 mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts member-data.ts page-history.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css social-data.ts writing-answer.ts values.ts sidebar-layout.ts sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
 test_asset_stream.py asset-http.test.mjs asset-worker.test.mjs asset-pump.test.mjs asset-session.test.mjs
-headless.test.mjs logout.test.mjs social-data.test.mjs database-selection.test.mjs templates.test.mjs chat-behavior.test.ts form.test.mjs
+headless.test.mjs logout.test.mjs workspace-cache.test.mjs social-data.test.mjs database-selection.test.mjs templates.test.mjs chat-behavior.test.ts form.test.mjs
 test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
 test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
 test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts editor-fixture.ts widget-behavior.ts test_parity_harness.py cache.test.mjs interactions.test.mjs
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
-cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs media-playback.mjs asset-contract.mjs
+cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
 block-workflows.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
 stage4_load_benchmark.py browser.mjs search-index.mjs shared-database.mjs workspace-features.mjs motion.mjs motion-fixture.mjs ai-chart.mjs app-lifecycle.mjs source-chooser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs

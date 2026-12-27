@@ -1,5 +1,5 @@
-import { base, workspaceBase, isPublicPath, config, expire } from './net'
-import { clearTeamCache, startTeamCache } from './cache-session'
+import { base, workspaceBase, isPublicPath, config, expire, clearExpiredLogin, isLoginScreen } from './net'
+import { startTeamCache, workspaceLogin } from './cache-session'
 import './team.css'
 import './agent.css'
 import './portrait.css'
@@ -63,15 +63,21 @@ async function boot() {
   const query = page && (isPublicPath || fromShare) ? '?' + new URLSearchParams({ page }) : ''
   const firstRoute = location.hash
   const open = !isPublicPath && !fromShare && (page || (!fragment || fragment === '#/' ? '~home' : ''))
+  const loginScope = workspaceLogin(isPublicPath ? '' : workspaceBase.slice(3))
   const res = await fetch(base + '/mode.json' + query, {
     cache: 'no-store', headers: open ? { 'X-Boundless-Open': open } : {},
   })
   const cfg = await res.json()
   const first = cfg.opening
   delete cfg.opening
-  if (!res.ok) return expire(cfg.error)
+  if (!res.ok) {
+    if (workspaceBase && !isPublicPath && res.status === 404 && cfg.error === '工作空间不存在')
+      return expire('工作空间不存在或已删除', false, 'primary')
+    return expire(cfg.error, res.status === 401)
+  }
+  if (!isPublicPath && !cfg.actor && !isLoginScreen(cfg)) return expire('无法确认登录状态，请重试', false)
   if (page && !isPublicPath && !fromShare && typeof cfg.guestCode === 'string' && /^[\w-]{1,120}$/.test(cfg.guestCode)) {
-    if (!cfg.actor) await clearTeamCache()
+    if (!cfg.actor) await clearExpiredLogin()
     if (location.hash === firstRoute) location.replace(workspaceBase + '/s/' + cfg.guestCode + '/' + firstRoute)
     else location.reload()
     return
@@ -86,7 +92,8 @@ async function boot() {
   if (!isPublicPath && cfg.actor && !cfg.public) {
     if (open && first && (open === '~home' || open === first.id) && location.hash === firstRoute)
       showFirstPage(first)
-    await startTeamCache(cfg.actor.id, () => {
+    const started = await startTeamCache(cfg.actor.id, (deleted) => {
+      if (deleted) return expire('当前工作空间已不可用', false, 'primary')
       // A logout from a different workspace may still leave this login valid.
       void fetch(base + '/mode.json', { cache: 'no-store' })
         .then(r => r.ok ? r.json() : null)
@@ -94,14 +101,15 @@ async function boot() {
           if (live?.actor?.id !== cfg.actor.id) expire('当前账号已退出或已切换', false)
         })
         .catch(() => expire('需要重新验证当前账号', false))
-    })
+    }, loginScope)
+    if (started === false) return
   }
   if (!isPublicPath && cfg.actor && location.hash.startsWith('#join=')) {
     const { accept } = await import('./login')
     return accept(cfg)
   }
   if (!cfg.actor) {
-    if (!isPublicPath) await clearTeamCache()
+    if (!isPublicPath) await clearExpiredLogin()
     const { login } = await import('./login')
     return login(cfg)
   }
@@ -126,4 +134,4 @@ async function boot() {
   }
   await import('./workspace')
 }
-boot().catch(() => expire('暂时无法连接无界笔记，请检查服务后重试。'))
+boot().catch(() => expire('暂时无法连接无界笔记，请检查服务后重试。', false))

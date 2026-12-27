@@ -21,7 +21,7 @@ const bundle = await build({
   loader: { '.css': 'empty' },
 })
 
-function fixture(withMedia = false) {
+function fixture(withMedia = false, primary = () => Response.json({ team: true, ready: true })) {
   const requests = [],
     visits = [],
     clears = [],
@@ -54,6 +54,7 @@ function fixture(withMedia = false) {
     },
     location: { pathname: '/w/main/', replace: (path) => visits.push(path) },
     async fetch(path, init) {
+      if (path === '/mode.json' && init.cache === 'no-store') return primary()
       const { action } = JSON.parse(init.body)
       requests.push(action)
       assert.equal(path, '/w/main/api/team')
@@ -145,6 +146,42 @@ function fixture(withMedia = false) {
 }
 
 const unauthorized = () => Response.json({ error: '请先登录' }, { status: 401 })
+
+test('a child 401 ends the tab but preserves other workspaces unless the primary login is confirmed gone', async () => {
+  for (const result of [
+    () => Response.json({ team: true, actor: { id: 'owner' } }),
+    () => Response.json({}),
+    () => Response.json({ team: true, ready: true }, { status: 503 }),
+    () => { throw Error('offline') },
+  ]) {
+    let checks = 0
+    const f = fixture(false, () => { checks++; return result() })
+    f.sync.resolve(unauthorized())
+    await assert.rejects(f.send('sync'), { status: 401 })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(checks, 1)
+    assert.deepEqual(f.gates, ['bl-gate'])
+    assert.equal(f.token(), 'owner|first')
+    assert.deepEqual(f.clears, [])
+  }
+})
+
+test('an acknowledged global exit wins over the pending primary check for a child 401', async () => {
+  for (const action of ['logout', 'password']) {
+    const probe = Promise.withResolvers()
+    const f = fixture(false, () => probe.promise)
+    const exit = f.send(action)
+    f.sync.resolve(unauthorized())
+    await assert.rejects(f.send('sync'), { status: 401 })
+    f.logout.resolve(Response.json({}))
+    const complete = await f.opening.promise
+    complete()
+    await exit
+    probe.resolve(Response.json({ team: true, ready: true }))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+  }
+})
 
 test('an acknowledged logout still redirects when a concurrent sync returns 401 during cache rotation', async () => {
   const f = fixture()

@@ -84,9 +84,9 @@ const { outputFiles } = await build({
           progress(MiB, 4 * MiB)
           return new Promise((resolve, reject) => {
             signal.addEventListener('abort', () => { calls.push(['abort']); reject(signal.reason) }, { once: true })
-            app.finish = () => {
+            app.finish = (skipped = 0) => {
               if (signal.aborted) return
-              state.pages = [{ ...state.current, bytes: 4 * MiB }]
+              state.pages = [{ ...state.current, bytes: 4 * MiB, pinned: 2, skipped }]
               state.usage.pinned = 4 * MiB
               resolve()
             }
@@ -213,8 +213,22 @@ try {
   await button('预缓存此页').click()
   await page.evaluate(() => window.app.finish())
   assert.match(await panel.textContent(), /已固定 4 MiB/)
+  assert.equal(await panel.getByRole('status').textContent(), '此页的附件已固定')
+  await button('更新预缓存').click()
+  await page.evaluate(() => window.app.finish(1))
+  assert.equal(await panel.getByRole('status').textContent(), '已固定 2 项，跳过 1 项超大附件。')
+  await refresh.click()
+  assert.match(await panel.textContent(), /2 项已固定，1 项超大附件按需加载。/)
   await button('取消固定 · Project files').click()
   assert.deepEqual((await calls()).at(-1), ['remove', 'local'])
+  assert.doesNotMatch(await panel.textContent(), /超大附件/)
+  await button('预缓存此页').click()
+  await page.evaluate(() => {
+    window.app.finish(1)
+    window.app.state.pages = []
+    window.app.state.usage.pinned = 0
+  })
+  assert.match(await panel.getByRole('alert').textContent(), /未确认固定状态/)
   await button('清理本机缓存').click()
   assert.ok(await refresh.isDisabled())
   await syncOffline(true)
@@ -238,7 +252,7 @@ try {
     const { state } = window.app
     state.usage.files = 1
     state.usage.total = state.usage.pinned = state.usage.byKind.video = 1024
-    state.pages = [{ ...state.current, bytes: 1024 }]
+    state.pages = [{ ...state.current, bytes: 1024, pinned: 1, skipped: 0 }]
     window.app.holdRead = true
   })
   await refresh.focus()
@@ -294,6 +308,16 @@ try {
     delete window.app.state.current.unavailable
   })
   await open('admin', false, 'en', 'dark')
+  await button('Preload page').click()
+  await page.evaluate(() => window.app.finish(1))
+  assert.equal(await panel.getByRole('status').textContent(), 'Pinned 2. Skipped 1 over the limit.')
+  await page.evaluate(() => {
+    window.app.state.current = { id: 'other', title: 'Another page' }
+  })
+  await button('Refresh cache usage').click()
+  assert.match(await panel.textContent(), /2 pinned. 1 over the limit and available on demand./)
+  assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await button('Unpin · Project files').click()
   await button('Preload page').click()
   await page.evaluate(() => {
     window.app.S.team.info.user.id = 'another'

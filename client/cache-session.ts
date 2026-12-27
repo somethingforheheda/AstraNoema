@@ -1,7 +1,7 @@
 // Boot-time IndexedDB cache session fence and connection lifecycle.
 // Kept separate from TeamCache / sync-contract / recovery so the pre-auth
 // bootstrap chunk only loads session fencing and cache clearing.
-import { clearMediaOnSignOut } from './asset-bridge'
+import { clearMediaOnSignOut, clearWorkspaceMedia } from './asset-bridge'
 import { localDatabase } from './indexed-db'
 const database = 'boundless-team-cache-v1'
 const sessionKey = 'boundless-team-session'
@@ -11,10 +11,15 @@ export const allStores = [...stores, 'drafts']
 let connection: Promise<IDBDatabase | null> | undefined
 let generation = ''
 let stopped = false
+let cleanup: Promise<void> | undefined
+const workspacePrefix = 'bl-workspace:'
+let fence = ''
+let lease = ''
+let retired = false
 
-function stamp(): string | null {
+function stamp(key = sessionKey): string | null {
   try {
-    return localStorage.getItem(sessionKey) || ''
+    return localStorage.getItem(key) || ''
   } catch {
     return null
   }
@@ -28,8 +33,14 @@ export function currentGeneration(): string {
   return generation
 }
 
-export function active(token: string): boolean {
+// A workspace can be closed while its parent login remains unchanged.
+export function sameCacheLogin(token: string): boolean {
   return !!token && !stopped && token === generation && stamp() === token
+}
+
+export function active(token: string): boolean {
+  return !retired && sameCacheLogin(token) &&
+    (!fence || (!!lease && stamp(fence) === lease))
 }
 
 export function openDb(): Promise<IDBDatabase | null> {
@@ -101,16 +112,130 @@ async function rotate(user = ''): Promise<string> {
   return ''
 }
 
-export async function clearTeamCache(): Promise<void> {
-  if (stopped) return
+export function clearTeamCache(): Promise<void> {
+  if (stopped) return cleanup ?? Promise.resolve()
   stopped = true
   const previous = generation || initial
   generation = ''
   window.dispatchEvent(new Event('bl:cache-stop'))
-  if (stamp() === previous) await rotate()
+  if (stamp() === previous) cleanup = rotate().then(() => {})
+  return cleanup ?? Promise.resolve()
 }
 
-export async function startTeamCache(user: string, onChange: () => void): Promise<void> {
+function workspaceKey(workspace: string, user: string) {
+  return location.origin + '|/w/' + workspace + '|' + user
+}
+
+function childViewKey(scope: string) {
+  const [id, actor] = scope.slice((location.origin + '|/w/').length).split('|')
+  return 'boundless-view-' + id + '-' + actor
+}
+
+function childOf(scope: string, token: string) {
+  const prefix = location.origin + '|/w/'
+  const suffix = '|' + token.split('|')[0]
+  return scope.startsWith(prefix) && scope.endsWith(suffix) &&
+    /^[\w-]{1,120}$/.test(scope.slice(prefix.length, -suffix.length))
+}
+
+// The counter advances on retirement, including when membership is lost
+// and later restored under the same account. Only a fresh mode response
+// which began in the new epoch may acquire a lease in it.
+function marker(key: string, token: string) {
+  const value = stamp(key)
+  const [epoch, created] = value?.startsWith(token + '|') ? value.slice(token.length + 1).split('|') : []
+  return { epoch: Number(epoch) || 0, created: Number(created) || 0 }
+}
+
+export function workspaceLogin(id: string) {
+  const user = initial?.split('|')[0]
+  const epoch = id && initial && user ? marker(workspacePrefix + workspaceKey(id, user), initial).epoch : 0
+  return { id, epoch }
+}
+
+// A workspace can have a verified sync in flight before its first IDB row.
+// Include these scopes in membership reconciliation, but never let an older
+// request evict a workspace joined after that request began.
+export function cachedWorkspaceScopes(token: string, before = performance.timeOrigin): string[] {
+  const scopes: string[] = []
+  if (!active(token)) return scopes
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key?.startsWith(workspacePrefix)) continue
+      const scope = key.slice(workspacePrefix.length)
+      if (!childOf(scope, token)) continue
+      const { created } = marker(key, token)
+      if (created && created < before) scopes.push(scope)
+    }
+  } catch { /* storage can become unavailable */ }
+  return scopes
+}
+
+export function retireWorkspaceScope(scope: string, token: string, before = Infinity): boolean {
+  if (!sameCacheLogin(token) || !childOf(scope, token)) return false
+  const key = workspacePrefix + scope
+  const { epoch, created } = marker(key, token)
+  if (created >= before) return false
+  try { localStorage.removeItem(childViewKey(scope)) } catch { /* optional view preferences */ }
+  if (epoch && !created) return true
+  try {
+    // A tombstone is smaller than the live lease. If the browser refuses
+    // even that write, removing the key still invalidates outstanding leases.
+    localStorage.setItem(key, token + '|' + (epoch + 1))
+  } catch {
+    try { localStorage.removeItem(key) } catch { /* storage is blocked */ }
+  }
+  return true
+}
+
+export function stopLocalCache() {
+  if (retired || !generation) return
+  retired = true
+  window.dispatchEvent(new Event('bl:cache-stop'))
+}
+
+function stopWorkspace(scope: string) {
+  stopLocalCache()
+  try {
+    sessionStorage.removeItem('bl-edit:' + scope)
+    const prefix = 'play:' + childViewKey(scope) + ':'
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i)
+      if (key?.startsWith(prefix)) sessionStorage.removeItem(key)
+    }
+  } catch { /* optional, tab-local playback and journal state */ }
+}
+
+// Only a server-confirmed deletion retires this scope. A separate fence
+// stops late IDB writes even before a suspended tab gets its storage event.
+export async function clearWorkspaceCache(workspace: string, user: string) {
+  const token = generation
+  const scope = workspaceKey(workspace, user)
+  if (fence !== workspacePrefix + scope || stamp(fence) !== lease ||
+      !retireWorkspaceScope(scope, token)) return
+  const tombstone = stamp(fence)
+  if (marker(fence, token).created) return
+  const current = () => !stopped && generation === token && stamp() === token && stamp(fence) === tombstone
+  stopWorkspace(scope)
+  const media = clearWorkspaceMedia(workspace, user, current)
+  try {
+    const db = await openDb()
+    if (db && current()) {
+      const tx = db.transaction(allStores, 'readwrite')
+      const ready = done(tx)
+      tx.objectStore('meta').delete(scope)
+      const rows = IDBKeyRange.bound(scope + '\0', scope + '\0\uffff')
+      for (const name of ['pages', 'dbs', 'drafts']) tx.objectStore(name).delete(rows)
+      await ready
+    }
+  } catch { /* the server deletion has already succeeded */ }
+  await media
+}
+
+export async function startTeamCache(
+  user: string, onChange: (deleted?: boolean) => void, login = workspaceLogin(''),
+) {
   if (initial === null || !localDatabase()) return
   const current = stamp()
   if (current !== initial && !current?.startsWith(user + '|')) {
@@ -120,7 +245,29 @@ export async function startTeamCache(user: string, onChange: () => void): Promis
   }
   generation = current?.startsWith(user + '|') ? current : await rotate(user)
   if (!generation) return
+  const scope = workspaceKey(login.id, user)
+  const end = () => {
+    stopWorkspace(scope)
+    onChange(true)
+  }
+  const checkDeleted = () => {
+    if (lease && !stopped && !retired && stamp() === generation && stamp(fence) !== lease) end()
+  }
+  if (login.id) {
+    fence = workspacePrefix + scope
+    const { epoch, created } = marker(fence, generation)
+    if (initial === generation && epoch !== login.epoch) {
+      end()
+      return false
+    }
+    lease = generation + '|' + epoch + '|' + (created || Date.now())
+    if (!created && stamp() === generation) {
+      try { localStorage.setItem(fence, lease) } catch { lease = '' }
+    }
+    window.addEventListener('pageshow', checkDeleted)
+  }
   window.addEventListener('storage', (event) => {
+    if (event.key === fence) return checkDeleted()
     if (event.key !== sessionKey && event.key !== null) return
     if (stopped || active(generation)) return
     stopped = true

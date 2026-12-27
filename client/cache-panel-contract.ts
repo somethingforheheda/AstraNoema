@@ -5,7 +5,8 @@ export type AssetSettings = {
   limit: number
   preload: 'auto' | 'wifi' | 'manual'
 }
-export type SavedPage = { id: string; title: string; bytes: number }
+/** pinned and skipped count distinct attachments. bytes counts only pinned data. */
+export type SavedPage = { id: string; title: string; bytes: number; pinned: number; skipped: number }
 export type CachePanelState = {
   available: boolean
   settings: AssetSettings

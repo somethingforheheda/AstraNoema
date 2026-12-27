@@ -1,7 +1,8 @@
 import { S, sessionOwner } from '../public/state.js'
 import { setMediaPreloadGate } from '../public/media-preload.js'
-import type { Page } from './net'
+import type { Page, WorkspaceSummary } from './net'
 import { workspaceBase, isPublicPath } from './net'
+import { registryFloor, sameCacheAccess } from './cache-access'
 import { active, currentGeneration } from './cache-session'
 import { runtimeAvailable, stopReads } from './asset-bridge'
 import { createAssetRepository } from './asset-db'
@@ -24,12 +25,14 @@ const clearKey = 'bn-media-cleared'
 type Session = {
   scope: string
   access: number
+  registryAccessFloor?: number
   settings: AssetSettings
   current: () => boolean
   lease: AssetLease | null
   budget: number
   controller: AbortController
   waiting?: boolean
+  reviewPending?: boolean
   removed: RemovedSources
 }
 let state: Session | undefined
@@ -94,19 +97,22 @@ function overQuota(error: unknown) {
 }
 
 async function activate(session: Session) {
-  const { scope, access } = session
+  const { scope, access, registryAccessFloor } = session
   const current = () => live(session) && !S.disconnected
   try {
-    return await repository.activate(scope, access, current)
+    return await repository.activate(scope, access, current, registryAccessFloor)
   } catch (error) {
     overQuota(error)
     // An epoch upgrade can roll back both retirement and creation. A
     // delete-only transaction releases the obsolete files even at hard quota.
     const previous = current() && (await repository.current(scope))
-    if (!previous || previous.access >= access || !current()) throw error
+    // A directory-only change is not a reason to purge existing pins at
+    // hard quota. Leave the retired lease inaccessible until the next retry.
+    if (!previous || previous.access >= access || !current() ||
+        sameCacheAccess(previous.access, access, registryAccessFloor)) throw error
     await repository.clear(scope, current, previous)
     if (!current()) throw error
-    return repository.activate(scope, access, current)
+    return repository.activate(scope, access, current, registryAccessFloor)
   }
 }
 
@@ -154,14 +160,14 @@ function storageChange(event: StorageEvent) {
 
 // Run outside the editor's initial render, including when an account that
 // used to be a member may now enter as a guest only.
-export async function pruneSpaces(access: number) {
+export async function pruneSpaces(access: number, list: WorkspaceSummary[], before: number) {
   const team = S.team,
     info = team?.info,
     token = currentGeneration()
-  if (!info?.workspaces?.length || isPublicPath || info.public || !active(token)) return
+  if (!info?.workspaces?.length || info.workspaces !== list || isPublicPath || info.public || !active(token)) return
   const owner = sessionOwner()
   const current = () =>
-    owner() && active(token) && !S.disconnected && !team.ended && team.info === info && team.access === access
+    owner() && active(token) && !S.disconnected && !team.ended && team.info === info && info.workspaces === list && team.access === access
   await retireMissingSpaces(
     repository,
     info.workspaces,
@@ -170,7 +176,11 @@ export async function pruneSpaces(access: number) {
     access,
     ['owner', 'admin', 'member'].includes(info.user.kind),
     current,
-    stopReads,
+    (lease) => {
+      try { localStorage.removeItem(settingsKey(lease.scope)) } catch { /* optional preference */ }
+      stopReads(lease)
+    },
+    before,
   )
 }
 
@@ -211,6 +221,7 @@ export async function open(access: number, marker: string, renew = false) {
       scope,
       settings,
       access,
+      registryAccessFloor: workspaceBase ? undefined : registryFloor(team.info),
       current,
       lease: null,
       budget: 0,
@@ -303,7 +314,7 @@ export async function configure(s: Session, settings: AssetSettings) {
 }
 
 // Delete an attachment only when its last readable source goes away. Pins
-// describe a complete page, so changed or missing attachments unpin the page.
+// account for all current IDs, including explicitly skipped large files.
 async function reconcile(s: Session, lease: AssetLease) {
   const base = S.base,
     revision = S.rev
@@ -325,11 +336,14 @@ async function reconcile(s: Session, lease: AssetLease) {
       if (!pins.has(page)) pins.set(page, [])
       pins.get(page)?.push(row.file.id)
     }
+    // An explicit partial pin is valid only for the same set of attachments.
+    // A skipped ID describes membership, never a right to read the file.
+    for (const [page, omitted] of row.skippedByPage ?? []) pins.get(page)?.push(...omitted)
   }
   for (const [id, files] of pins) {
     if (!current()) return
     const page = readablePage(id, base)
-    if (!page || !sameFiles(files.sort(), attachments(page))) await repository.pin(lease, id, [], source)
+    if ((!page || !sameFiles(files.sort(), attachments(page))) && !(await repository.pin(lease, id, [], source))) return
   }
   if (!current()) return
   if (kept.length !== ids.size) {
@@ -340,9 +354,13 @@ async function reconcile(s: Session, lease: AssetLease) {
   }
   pending.files.clear()
   pending.branches.clear()
+  s.reviewPending = false
 }
 
 export function scheduleReview() {
+  // Adding an attachment can invalidate a pin without removing a source.
+  // If a newer tab rejects this review, retry on the next delta, not a timer loop.
+  if (state) state.reviewPending = true
   if (sweep) return
   sweep = window.setTimeout(() => {
     sweep = 0
@@ -371,7 +389,13 @@ export async function reviewChanges(old: (Page | undefined)[]) {
     old.some((page) => {
       if (!page) return true
       const next = S.base.pages[page.id]
-      return !next || next.trash !== page.trash || attachments(page).length || attachments(next).length
+      return (
+        !next ||
+        next.trash !== page.trash ||
+        next.parent !== page.parent ||
+        attachments(page).length ||
+        attachments(next).length
+      )
     })
   ) {
     // Publish the revision before the idle sweep so a lagging window cannot
@@ -389,5 +413,5 @@ export async function reviewChanges(old: (Page | undefined)[]) {
       s.removed = changes
     }
     scheduleReview()
-  } else if (s.removed.files.size || s.removed.branches.size) scheduleReview()
+  } else if (s.reviewPending) scheduleReview()
 }

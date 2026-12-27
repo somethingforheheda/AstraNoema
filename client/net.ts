@@ -1,5 +1,5 @@
 import { isRecord as record } from './values'
-import { clearTeamCache } from './cache-session'
+import { clearTeamCache, clearWorkspaceCache, currentGeneration, sameCacheLogin, stopLocalCache } from './cache-session'
 
 export type Data = Record<string, unknown>
 export type IDMap<T> = Record<string, T>
@@ -72,6 +72,7 @@ export type DatabaseAccess = {
   columns: IDMap<{ default: number; grants: IDMap<number> }>
 }
 export type State = {
+  registryAccessFloor?: number
   user: Person
   sidebar?: import('./sidebar-layout').Layout
   workspace?: WorkspaceSummary
@@ -117,6 +118,38 @@ type RuntimeConfig = import('../public/storage.js').NotebookStore['config'] & {
   public?: boolean
 }
 export const config: RuntimeConfig = {}
+let workspace: { id: string; user: string; actor: Readonly<Person> } | undefined
+// Only the verified initial sync can bind a destructive operation to a
+// workspace. A URL, an arbitrary 404 or an unverified mode reply cannot.
+export function bindWorkspace(id: string) {
+  const actor = config.actor
+  workspace = actor && !isPublicPath && !config.public && id && '/w/' + id === workspaceBase
+    ? { id, user: actor.id, actor } : undefined
+}
+function boundWorkspace() {
+  return workspace && workspace.actor === config.actor && workspace.user === config.actor.id ? workspace : undefined
+}
+
+export function isLoginScreen(value: unknown) {
+  return record(value) && value.team === true && typeof value.ready === 'boolean' && !('actor' in value)
+}
+
+// Child cookies can expire independently. Only the primary login screen
+// confirms that the origin-wide cache should be signed out.
+export async function clearExpiredLogin() {
+  if (isPublicPath) return
+  if (workspaceBase) {
+    stopLocalCache()
+    const owner = config.actor
+    try {
+      const response = await fetch('/mode.json', {
+        cache: 'no-store', redirect: 'error', signal: globalThis.AbortSignal?.timeout?.(5000),
+      })
+      if (!response.ok || !isLoginScreen(await response.json()) || owner !== config.actor) return
+    } catch { return }
+  }
+  await clearTeamCache()
+}
 function headers() {
   const result: Record<string, string> = { 'Content-Type': 'application/json', 'X-Boundless': '1' }
   if (config.actor) result['X-Actor'] = config.actor.id
@@ -130,11 +163,13 @@ type TextRoute = '/api/extract' | '/api/transcribe'
 export async function post(
   route: JsonRoute | TextRoute, body: BodyInit, signal?: AbortSignal,
   content: Record<string, string> = {}, onHeaders?: (response: Response) => void,
+  teamAction?: string,
 ) {
   const owner = config.actor
+  const scope = boundWorkspace()
   const id = owner?.id
   const sameLogin = () => {
-    if ((expired && !expiryCleanup) || owner !== config.actor || id !== config.actor?.id) throw new Issue(401, '账号已切换')
+    if ((expired && !expiringLogin) || owner !== config.actor || id !== config.actor?.id) throw new Issue(401, '账号已切换')
     if (signal?.aborted) signal.throwIfAborted()
   }
   const current = () => {
@@ -142,10 +177,23 @@ export async function post(
     if (expired || (owner && owner === signedOut)) throw new Issue(401, '账号已切换')
   }
   current()
+  const removal = teamAction === 'workspace-delete' && scope ? currentGeneration() : ''
   const response = await fetch(base + route, {
     method: 'POST', headers: { ...headers(), ...content }, body, signal,
   })
-  current()
+  // A sibling's directory or a concurrent sync may report the deletion
+  // before the initiating tab gets its acknowledgement. Only this in-flight
+  // success may finish, for the original workspace and login.
+  const checkReply = removal && response.ok ? () => {
+    if (!sameCacheLogin(removal)) throw new Issue(401, '账号已切换')
+    if (closedWorkspace === scope && scope === boundWorkspace()) {
+      if (signal?.aborted) signal.throwIfAborted()
+      return
+    }
+    current()
+  } : current
+  if (response.ok && expiringLogin && (teamAction === 'logout' || teamAction === 'password')) sameLogin()
+  else checkReply()
   onHeaders?.(response)
   if (!response.ok) {
     const result: unknown = await response.json().catch(() => null)
@@ -157,9 +205,14 @@ export async function post(
       owner && (response.status === 401 || (isPublicPath && response.status === 410)) &&
       error !== '账号或密码不正确'
     ) expire(error)
+    if (scope && scope === boundWorkspace() && (teamAction === 'sync' || teamAction === 'me' || teamAction === 'commit') &&
+        (response.status === 404 || response.status === 403) && error === '工作空间不存在') {
+      expire('工作空间不存在或已删除', false, 'primary')
+      await clearWorkspaceCache(scope.id, scope.user)
+    }
     throw new Issue(response.status, message || error || '请求未完成，请重试', data)
   }
-  return { response, current, sameLogin }
+  return { response, current: checkReply, sameLogin }
 }
 
 export async function readTextResult(
@@ -172,21 +225,26 @@ export async function readTextResult(
   return data.text
 }
 
+let closedWorkspace: typeof workspace
 let expired = false
-let expiryCleanup: Promise<void> | undefined
+let expiringLogin = false
 let signedOut: RuntimeConfig['actor']
-export function expire(message = '登录已过期或分享已结束', clear = true) {
+export function expire(message = '登录已过期或分享已结束', clear = true, next: 'retry' | 'primary' = 'retry') {
   if (expired) return
   expired = true
-  if (clear && !isPublicPath) expiryCleanup = clearTeamCache()
+  if (!clear && next === 'primary') closedWorkspace = boundWorkspace()
+  if (clear && !isPublicPath) {
+    expiringLogin = true
+    void clearExpiredLogin()
+  }
   document.body.replaceChildren()
   document.title = '无界笔记'
   const main = document.createElement('div')
   main.className = 'bl-gate'
   const action = document.createElement('button')
   action.className = 'btn border'
-  action.textContent = '重新打开'
-  action.onclick = () => location.reload()
+  action.textContent = next === 'primary' ? '返回主工作空间' : '重新打开'
+  action.onclick = () => next === 'primary' ? location.replace('/') : location.reload()
   main.append(message, action)
   document.body.append(main)
   window.dispatchEvent(new Event('bl:end'))
@@ -198,27 +256,35 @@ export async function send<T = Data>(
   signal?: AbortSignal,
   logoutOwner?: () => boolean,
 ): Promise<T> {
-  const { response, current, sameLogin } = await post(endpoint, JSON.stringify({ ...body, action }), signal)
-  const data: T = await response.json()
   const team = !isPublicPath && endpoint === '/api/team'
-  if (team && action === 'logout') {
-    // A concurrent 401 may have started clearing between the response
-    // headers and the body. Join that cleanup only for the very same login.
+  const deleting = team && action === 'workspace-delete'
+  const scope = deleting ? boundWorkspace() : undefined
+  if (deleting && !scope) throw new Issue(409, '工作空间尚未确认')
+  const { response, current, sameLogin } = await post(
+    endpoint, JSON.stringify({ ...body, action }), signal, {}, undefined, team ? action : undefined,
+  )
+  const data: T = await response.json()
+  if (team && (action === 'logout' || action === 'password')) {
+    // An acknowledged logout always upgrades a concurrent child 401 probe
+    // to global cleanup. Never join a different login's cleanup.
     sameLogin()
     if (logoutOwner && !logoutOwner()) return data
-    if (expiryCleanup) await expiryCleanup
-    else {
-      current()
+    if (!expiringLogin) current()
+    if (action === 'logout' && !expiringLogin) {
       signedOut = config.actor
       window.dispatchEvent(new Event('bl:end'))
-      await clearTeamCache()
     }
+    await clearTeamCache()
     sameLogin()
   } else {
     current()
-    if (team && (action === 'workspace-delete' || action === 'password')) {
-      await clearTeamCache()
-      current()
+    if (scope) {
+      if (scope !== boundWorkspace() || !record(data) || data.ok !== true) throw new Issue(502, '未确认工作空间删除结果')
+      if (closedWorkspace === scope) return data
+      signedOut = config.actor
+      window.dispatchEvent(new Event('bl:end'))
+      await clearWorkspaceCache(scope.id, scope.user)
+      sameLogin()
     }
   }
   return data

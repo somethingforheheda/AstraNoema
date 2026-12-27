@@ -677,8 +677,8 @@ function deleteWorkspaceDialog(ws: WorkspaceSummary) {
     [
       sub(
         L(
-          '此操作将彻底清空该工作空间内的全部页面、数据库、附件和历史记录，且无法恢复。默认主工作空间不受影响。',
-          'This permanently removes all pages, databases, attachments, and history in this workspace and cannot be undone. Your default workspace is unaffected.',
+          '将永久删除此工作空间的页面、数据库、附件和历史记录。本机在此空间的未同步修改也会清除。请先保存需要的内容。其他工作空间不受影响。',
+          'This permanently deletes the pages, databases, attachments, history and unsynced edits in this workspace. Save what you need first. Other workspaces are unaffected.',
         ),
       ),
       field(L('输入工作空间名称确认', 'Type workspace name to confirm'), confirmInput),

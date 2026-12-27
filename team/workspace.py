@@ -26,6 +26,7 @@ from .core import (
     meta,
     need,
     now,
+    registry_access_floor,
     text,
 )
 from .inline_refs import project_refs, restore_refs
@@ -418,6 +419,12 @@ def snapshot(s, since=0, access=0, *, sidebar_version=None):
                 data[kind][key] = project(s, kind, load(rows[key]["data"]))
                 revisions[kind][key] = rows[key]["rev"]
     out = dict(doc=data, rev=rev, access=s.access, full=full, versions=revisions)
+    # The server, not the saved draft, proves which epochs only refreshed
+    # the primary workspace picker. Never change the wire access cursor.
+    if not db.site.workspace_id and u.sid and not u.public and not u.sid.startswith("api:"):
+        floor = registry_access_floor(db, s.access)
+        if floor < s.access:
+            out["registryAccessFloor"] = floor
     # Sidebar edits are private preferences: they do not bump the document
     # revision. A warm start can miss them if another tab saved the layout.
     layout = info.get("sidebar")

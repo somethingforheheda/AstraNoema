@@ -13,6 +13,7 @@ export async function retireMissingSpaces(
   member: boolean,
   current: () => boolean,
   cancel: (lease: AssetLease) => void,
+  before = performance.timeOrigin,
 ) {
   if (!current() || !memberships.some((w) => w.id === workspace)) return
   const scopes = await repo.partitions()
@@ -28,9 +29,8 @@ export async function retireMissingSpaces(
   for (const { lease, created } of scopes) {
     if (!current()) return
     if (valid.has(lease.scope)) continue
-    // An older tab may predate a newly joined workspace. Only the server's
-    // epoch can supersede a local lease created in this document's lifetime.
-    if (lease.scope === local ? lease.access > access : created >= performance.timeOrigin) continue
+    // An older list cannot supersede a membership created during its request.
+    if (lease.scope === local ? lease.access > access : created >= before) continue
     await repo.clear(lease.scope, current, lease)
     if (current()) cancel(lease)
   }

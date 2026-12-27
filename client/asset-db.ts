@@ -9,11 +9,14 @@ import {
   type AssetUsage,
   type Piece,
 } from './asset-contract'
+import { sameCacheAccess } from './cache-access'
 import { localDatabase } from './indexed-db'
 
 const database = 'boundless-media-v1'
 const stores = ['scopes', 'files', 'parts']
 type Scope = AssetLease & {
+  // Physical key only. All authorization and lease comparisons use access.
+  storageAccess?: number
   created?: number
   total: number
   clock: number
@@ -23,20 +26,47 @@ type Scope = AssetLease & {
   lastWrite?: number
   pressureUntil?: number
 }
+// Keep IDB v1 so a still-open older tab can sign out and clear all data.
+// Its client only understands [scope, access, generation] as a physical
+// prefix. Hide retained rows from that client (no top-level generation)
+// and use an out-of-domain access ceiling so it cannot adopt a second key.
+const legacyCeiling = Number.MAX_VALUE
+type RetainedRow = { scope: string; access: number; format: 2; retained: Scope }
+type ScopeRow = Scope | RetainedRow | { scope: IDBValidKey[] }
+
+function storedScope(row: Scope): Scope | RetainedRow {
+  if (row.storageAccess === undefined) return row
+  return { scope: row.scope, access: legacyCeiling, format: 2, retained: row }
+}
+
+function readScope(row: ScopeRow | undefined, key?: string): Scope | undefined {
+  if (!row || !('access' in row)) return
+  if (key !== undefined && row.scope !== key) throw invalid()
+  if (!('format' in row)) return row
+  const live = row.retained
+  if (row.format !== 2 || row.access !== legacyCeiling || !live?.generation || live.scope !== row.scope ||
+      !Number.isSafeInteger(live.access) || live.storageAccess === undefined ||
+      !Number.isSafeInteger(live.storageAccess) || live.storageAccess < 1 || live.storageAccess >= live.access)
+    throw invalid()
+  return live
+}
+
 type Entry = AssetFile & {
   scope: string
   stored: number
+  window?: [slot: number, bytes: number][]
   touched: number
   written?: number
   pins: [string, string][]
+  skippedByPage?: [string, string[]][]
 }
 type Run = { start: number; bytes: Uint8Array<ArrayBuffer> }
 type Slot = Run[] | Blob
 type StoredPiece =
   Extract<Piece, { hit: false }> | { hit: true; bytes: Run['bytes'] | Blob; writeRevision?: number }
 type Tables = { scopes: IDBObjectStore; files: IDBObjectStore; parts: IDBObjectStore }
-const partition = (lease: AssetLease) => [lease.scope, lease.access, lease.generation]
-const fileKey = (lease: AssetLease, file: AssetFile) => [...partition(lease), file.id, file.etag]
+const partition = (row: Scope) => [row.scope, row.storageAccess ?? row.access, row.generation]
+const fileKey = (row: Scope, file: AssetFile) => [...partition(row), file.id, file.etag]
 // Every remaining component is a number or string, both ordered before array keys.
 const prefix = (key: IDBValidKey[]) => IDBKeyRange.bound(key, [...key, []])
 const quotaError = (error: unknown) =>
@@ -197,6 +227,71 @@ function writeSlot(
   return { value: runs, added }
 }
 
+// Oversized files get a private, bounded set of recently written slots.
+// Also bound the metadata for tiny probes separated by gigabytes of gaps.
+const WINDOW_BYTES = 64 * 1024 * 1024
+const WINDOW_SLOTS = WINDOW_BYTES / PART_SIZE + 2
+const slotBytes = (value: Slot) =>
+  value instanceof Blob ? value.size : value.reduce((n, run) => n + run.bytes.byteLength, 0)
+
+async function openWindow(
+  parts: IDBObjectStore,
+  key: IDBValidKey[],
+  scope: Scope,
+  row: Entry,
+  room: number,
+  incoming: number,
+) {
+  const slots = new Map(row.window)
+  let known = 0
+  for (const bytes of slots.values()) known += bytes
+  if (known === row.stored) return slots
+
+  // Older writers (or a larger previous budget) have no slot accounting.
+  // Leave them alone until space is tight. Then keep just the prefix slot
+  // and start tracking, without scanning or loading the old payload.
+  delete row.window
+  if (row.stored + incoming <= room) {
+    // Count only a bounded prefix of keys; a write may span two slots.
+    const keys = await result(parts.getAllKeys(prefix(key), WINDOW_SLOTS - 1))
+    if (keys.length < WINDOW_SLOTS - 1) return
+  }
+  const head: Slot | undefined = await result(parts.get([...key, 0]))
+  parts.delete(IDBKeyRange.bound([...key, PART_SIZE], [...key, []]))
+  const kept = head ? slotBytes(head) : 0
+  scope.total -= row.stored - kept
+  row.stored = kept
+  return new Map<number, number>(kept ? [[0, kept]] : [])
+}
+
+function trimWindow(
+  parts: IDBObjectStore,
+  key: IDBValidKey[],
+  scope: Scope,
+  row: Entry,
+  slots: Map<number, number>,
+  room: number,
+  start: number,
+  end: number,
+) {
+  const discard = (slot: number, size: number) => {
+    parts.delete([...key, slot])
+    slots.delete(slot)
+    scope.total -= size
+    row.stored -= size
+  }
+  for (const [slot, size] of slots) {
+    if (row.stored <= room && slots.size <= WINDOW_SLOTS) break
+    if (!slot || (slot < end && slot + PART_SIZE > start)) continue
+    discard(slot, size)
+  }
+  // Prefer the current bytes when even the media header cannot coexist.
+  const head = slots.get(0)
+  if (row.stored > room && start >= PART_SIZE && head) discard(0, head)
+  if (row.stored > room) throw budgetExceeded()
+  row.window = [...slots]
+}
+
 // Cursor order is byte order. Legacy chunks are converted one at a time.
 // Neither a whole-file ArrayBuffer nor a second persistent copy is created.
 async function compose(parts: IDBObjectStore, key: IDBValidKey[], size: number) {
@@ -256,6 +351,14 @@ async function piece(parts: IDBObjectStore, key: IDBValidKey[], start: number, e
     }
   }
   return hit ? { hit: true, bytes: hit } : { hit: false, end }
+}
+
+function unpin(row: Entry, page: string) {
+  row.pins = row.pins.filter(([, id]) => id !== page)
+  if (row.skippedByPage) {
+    row.skippedByPage = row.skippedByPage.filter(([id]) => id !== page)
+    if (!row.skippedByPage.length) delete row.skippedByPage
+  }
 }
 
 function retire(tables: Tables, scope: Scope) {
@@ -383,7 +486,7 @@ export function createAssetRepository(): AssetRepository {
   ) {
     const expected = leaseOf(lease)
     return run(write, async (tables) => {
-      const scope: Scope | undefined = await result(tables.scopes.get(expected.scope))
+      const scope = readScope(await result(tables.scopes.get(expected.scope)), expected.scope)
       return active(scope, expected) ? work(tables, scope) : stale
     })
   }
@@ -399,7 +502,7 @@ export function createAssetRepository(): AssetRepository {
         if (write && touchRevision === (scope.writeRevision ?? 0) && row.touched < scope.clock) {
           row.touched = ++scope.clock
           files.put(row, key)
-          scopes.put(scope)
+          scopes.put(storedScope(scope))
         }
         return true
       })
@@ -494,20 +597,29 @@ export function createAssetRepository(): AssetRepository {
       if (observed && keep) for (const key of keep) observed.delete(key)
       if (id === undefined && scope.total === before && !observed?.size) return
       recordRemovals(scope, id !== undefined ? new Set([id]) : observed)
-      tables.scopes.put(scope)
+      tables.scopes.put(storedScope(scope))
     })
   }
   return {
-    activate(scope, access, current) {
+    activate(scope, access, current, registryAccessFloor) {
       return run(true, async (tables) => {
         if (!scope || !Number.isSafeInteger(access) || access < 0) throw invalid()
-        const old: Scope | undefined = await result(tables.scopes.get(scope))
+        const old = readScope(await result(tables.scopes.get(scope)), scope)
         // The one-element key only tracks the maximum server epoch. Keeping
         // it separate makes clearing a partition a delete-only operation,
         // even at hard quota. An older window cannot reactivate it.
         const floor: { access: number } | undefined = old ?? (await result(tables.scopes.get([scope])))
         if ((current && !current()) || (floor && floor.access > access)) throw invalid()
         if (old?.access === access && old.generation) return leaseOf(old)
+        if (old?.generation && sameCacheAccess(old.access, access, registryAccessFloor)) {
+          // Preserve a directory-only transition without copying file bodies.
+          // Committing both rows together immediately fences all older tabs.
+          old.storageAccess ??= old.access
+          old.access = access
+          tables.scopes.put({ scope: [scope], access })
+          tables.scopes.put(storedScope(old))
+          return leaseOf(old)
+        }
         if (old?.generation) retire(tables, old)
         const generation = crypto.getRandomValues(new Uint32Array(4)).join('-')
         const lease = { scope, access, generation }
@@ -518,15 +630,16 @@ export function createAssetRepository(): AssetRepository {
     },
     current(scope) {
       return run(false, async ({ scopes }) => {
-        const saved: Scope | undefined = await result(scopes.get(scope))
+        const saved = readScope(await result(scopes.get(scope)), scope)
         return saved?.generation ? leaseOf(saved) : null
       })
     },
     partitions() {
       return run(false, async ({ scopes }) => {
-        const rows: Scope[] = await result(scopes.getAll())
+        const rows: ScopeRow[] = await result(scopes.getAll())
         return rows
-          .filter((row) => row.generation)
+          .map((row) => readScope(row))
+          .filter((row): row is Scope => !!row?.generation)
           .map((row) => ({ lease: leaseOf(row), created: row.created ?? 0 }))
       })
     },
@@ -534,13 +647,13 @@ export function createAssetRepository(): AssetRepository {
       return run(true, async (tables) => {
         if (current && !current()) return
         if (scope !== undefined) {
-          const row: Scope | undefined = await result(tables.scopes.get(scope))
+          const row = readScope(await result(tables.scopes.get(scope)), scope)
           if (expected && !active(row, expected)) throw invalid()
           if (row && (!current || current())) retire(tables, row)
         } else {
           tables.files.clear()
           tables.parts.clear()
-          await scan<Scope>(tables.scopes, null, (row, cursor) => {
+          await scan<ScopeRow>(tables.scopes, null, (row, cursor) => {
             if (!Array.isArray(row.scope) || row.scope.length !== 1) cursor.delete()
           })
         }
@@ -551,7 +664,7 @@ export function createAssetRepository(): AssetRepository {
         if (!applies(scope, source)) return false
         if (source.revision > (scope.sourceRevision ?? 0)) {
           scope.sourceRevision = source.revision
-          scopes.put(scope)
+          scopes.put(storedScope(scope))
         }
         return true
       })
@@ -628,6 +741,9 @@ export function createAssetRepository(): AssetRepository {
       file = descriptor(file)
       const end = start + bytes.byteLength
       if (!validRange(file, start, end) || !Number.isSafeInteger(budget) || budget < bytes.byteLength) return false
+      const oversized = file.size > budget
+      const limit = Math.min(WINDOW_BYTES, Math.floor(budget / 8))
+      if (oversized && bytes.byteLength > limit) return false
       // Copy just the caller's view before the first await, never its backing file.
       const data = new Uint8Array(bytes)
       const expected = leaseOf(lease)
@@ -645,22 +761,42 @@ export function createAssetRepository(): AssetRepository {
           if (old && !matches(old, file)) return false
           // A removal between the failed attempt and the one retry must win.
           writeRevision ??= scope.writeRevision ?? 0
-          const canReclaim = !correcting && scope.total + data.length <= budget
+          const canReclaim = !oversized && !correcting && scope.total + data.length <= budget
           const { id, etag, size, kind } = file
           const row: Entry = old || { id, etag, size, kind, scope: scope.scope, stored: 0, pins: [], touched: 0 }
+          const room = Math.min(limit, budget - (scope.total - row.stored))
+          if (oversized && (row.pins.length || data.length > room)) return false
+          const slots = oversized ? await openWindow(parts, key, scope, row, room, data.length) : undefined
+          if (!oversized) delete row.window
+          let reserved = 0
           for (let at = start; at < end;) {
             const slot = at - (at % PART_SIZE)
             const stop = Math.min(end, slot + PART_SIZE)
             const address = [...key, slot]
             const previous: Slot | undefined = await result(parts.get(address))
-            const { value, added } = writeSlot(previous, file, slot, at, data.subarray(at - start, stop - start))
+            const chunk = data.subarray(at - start, stop - start)
+            let { value, added } = writeSlot(previous, file, slot, at, chunk)
+            if (slots) {
+              let size = slotBytes(value)
+              // A seek can share a slot with older bytes. Keep the entire
+              // incoming range even when its merged slots exceed the limit.
+              if (reserved + size + (end - stop) > room) {
+                value = writeSlot(undefined, file, slot, at, chunk).value
+                added -= size - chunk.length
+                size = chunk.length
+              }
+              reserved += size
+              slots.delete(slot)
+              slots.set(slot, size)
+            }
             if (added > 0 && canReclaim) clock = scope.clock
             parts.put(value, address)
             row.stored += added
             scope.total += added
             at = stop
           }
-          await evict(tables, scope, budget, file)
+          if (slots) trimWindow(parts, key, scope, row, slots, room, start, end)
+          else if (!oversized) await evict(tables, scope, budget, file)
           if (!applies(scope, source)) throw invalid()
           if (scope.total > budget) throw budgetExceeded()
           if (!scope.lastWrite || correcting) scopes.put({ scope: totalMarker(scope) })
@@ -669,7 +805,7 @@ export function createAssetRepository(): AssetRepository {
           row.written = row.touched
           scope.lastWrite = row.written
           files.put(row, key)
-          scopes.put(scope)
+          scopes.put(storedScope(scope))
           return true
         })
       try {
@@ -686,7 +822,9 @@ export function createAssetRepository(): AssetRepository {
         await entries(files, scope, partition(scope), (row) => {
           const pages = new Set<string>()
           for (const [key, page] of row.pins) if (key === scope.scope) pages.add(page)
-          items.push({ file: descriptor(row), stored: row.stored, pages: [...pages] })
+          const entry: AssetCatalogEntry = { file: descriptor(row), stored: row.stored, pages: [...pages] }
+          if (row.skippedByPage?.length) entry.skippedByPage = row.skippedByPage.filter(([page]) => pages.has(page))
+          items.push(entry)
         })
         return items
       })
@@ -718,7 +856,7 @@ export function createAssetRepository(): AssetRepository {
           await evict(tables, scope, budget)
           if (before !== scope.total) {
             if (deletesOnly) tables.scopes.delete(totalMarker(scope))
-            else tables.scopes.put(scope)
+            else tables.scopes.put(storedScope(scope))
           }
           return scope.total
         })
@@ -731,8 +869,24 @@ export function createAssetRepository(): AssetRepository {
         return trim(true)
       }
     },
-    pin(lease, page, files, source) {
-      const requested = files.map(descriptor)
+    pin(lease, page, files, source, skippedIds = []) {
+      // A page may display the same file in several blocks. Store one pin,
+      // rejecting contradictory descriptors for an otherwise identical ID.
+      const unique = new Map<string, AssetFile>()
+      for (const file of files) {
+        const seen = unique.get(file.id)
+        if (seen && (seen.etag !== file.etag || seen.kind !== file.kind || seen.size !== file.size))
+          return Promise.resolve(false)
+        if (!seen) unique.set(file.id, descriptor(file))
+      }
+      const requested = [...unique.values()]
+      const skipped = [...skippedIds]
+      const members = new Set(unique.keys())
+      if (skipped.length && !members.size) return Promise.resolve(false)
+      for (const id of skipped) {
+        if (typeof id !== 'string' || !id || members.has(id)) return Promise.resolve(false)
+        members.add(id)
+      }
       return leased(lease, true, false, async (tables, scope) => {
         if (!page || !applies(scope, source)) return false
         const entries: Entry[] = []
@@ -743,12 +897,16 @@ export function createAssetRepository(): AssetRepository {
           entries.push(row)
         }
         await scan<Entry>(tables.files.index('pins'), [scope.scope, page], (row, cursor) => {
-          row.pins = row.pins.filter(([, id]) => id !== page)
+          unpin(row, page)
           cursor.update(row)
         })
         if (!applies(scope, source)) throw invalid()
         for (const row of entries) {
-          if (!row.pins.some(([, id]) => id === page)) row.pins.push([scope.scope, page])
+          // These are pre-update snapshots. Remove the old witness on each
+          // retained row too, including when the first selected file changes.
+          unpin(row, page)
+          row.pins.push([scope.scope, page])
+          if (row === entries[0] && skipped.length) (row.skippedByPage ??= []).push([page, skipped])
           tables.files.put(row, fileKey(scope, row))
         }
         return true

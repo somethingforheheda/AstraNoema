@@ -17,6 +17,13 @@ function size(bytes: number) {
   return Number(bytes.toFixed(bytes < 10 ? 2 : 1)) + ' ' + units[i]
 }
 
+function partialPin(page: SavedPage) {
+  return L(
+    `${page.pinned} 项已固定，${page.skipped} 项超大附件按需加载。`,
+    `${page.pinned} pinned. ${page.skipped} over the limit and available on demand.`,
+  )
+}
+
 function row(title: string, note: string | HTMLElement, control: HTMLElement) {
   return div(
     'bl-set-row',
@@ -161,7 +168,8 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
   // change the balance even when pinning the page failed.
   async function run(job?: () => Promise<void>, success = '') {
     if (!current() || busy) return
-    const wasSaving = !!transfer
+    const saving = transfer && state.current?.id
+    let completed = false
     let returnFocus: HTMLButtonElement | undefined
     const focusLabel =
       content.contains(document.activeElement) && document.activeElement?.getAttribute('aria-label')
@@ -172,7 +180,11 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
     message.textContent = ''
     try {
       if (job) await job()
-      if (job && current()) message.textContent = transfer?.signal.aborted ? L('已取消', 'Canceled') : success
+      if (job && current()) {
+        completed = !transfer?.signal.aborted
+        if (!completed) message.textContent = L('已取消', 'Canceled')
+        else if (!saving) message.textContent = success
+      }
     } catch (error) {
       if (current()) {
         if (
@@ -191,7 +203,21 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
       if (!current()) return
       state = next
       const controls = draw()
-      if (controls && wasSaving) returnFocus = controls.prepare
+      if (controls && saving) {
+        returnFocus = controls.prepare
+        if (completed) {
+          const saved = next.pages.find((page) => page.id === saving)
+          if (!saved)
+            showError(Error(L('未确认固定状态，请刷新缓存用量。', 'Could not confirm the pin. Refresh cache usage.')))
+          else
+            message.textContent = saved.skipped
+              ? L(
+                  `已固定 ${saved.pinned} 项，跳过 ${saved.skipped} 项超大附件。`,
+                  `Pinned ${saved.pinned}. Skipped ${saved.skipped} over the limit.`,
+                )
+              : success
+        }
+      }
       if (controls && !job && success) message.textContent = success + ' · ' + size(next.usage.total)
     } catch (error) {
       if (!current()) return
@@ -396,10 +422,12 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
           ? L('联网后可预缓存附件。', 'Connect to preload attachments.')
           : settings.enabled && state.budget <= 0
             ? L('当前没有可用的缓存空间。', 'No cache space is available.')
-            : L(
-                '固定此页的附件，打开时仍需联网验证权限。',
-                'Pin attachments for this page. Access is checked online when you open it.',
-              ))
+            : pinned?.skipped
+              ? L('打开时仍需联网验证权限。', 'Access is checked online when you open this page.')
+              : L(
+                  '固定此页的附件，打开时仍需联网验证权限。',
+                  'Pin attachments for this page. Access is checked online when you open it.',
+                ))
       if (hint.textContent !== text) hint.textContent = text
     }
     updatePreload()
@@ -409,7 +437,7 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
       div('bl-set-section-title', L('按页预缓存', 'Page preloading')),
       row(
         page ? page.title || L('未命名', 'Untitled') : L('请先打开页面', 'Open a page first'),
-        hint,
+        pinned?.skipped ? div('', partialPin(pinned), ' ', hint) : hint,
         pinned ? div('bl-cache-line', size(pinned.bytes), prepare, unpin(pinned)) : prepare,
       ),
       progress,
@@ -426,7 +454,13 @@ export async function cachePanel(control: CacheSettingsControl, live: () => bool
       )
       for (const saved of pages) {
         if (saved.id !== page?.id)
-          section.append(row(saved.title || L('未命名', 'Untitled'), size(saved.bytes), unpin(saved)))
+          section.append(
+            row(
+              saved.title || L('未命名', 'Untitled'),
+              size(saved.bytes) + (saved.skipped ? ' · ' + partialPin(saved) : ''),
+              unpin(saved),
+            ),
+          )
       }
     }
     content.replaceChildren(usage, options, section)

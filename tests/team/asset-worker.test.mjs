@@ -37,7 +37,7 @@ const headers = {
   'Cache-Control': 'private, no-cache',
 }
 
-function setup({ head = () => new Response(null, { headers }), get, read, handshake }) {
+function setup({ head = () => new Response(null, { headers }), get, read, handshake, online }) {
   let connected = true
   let current = lease
   const calls = []
@@ -88,11 +88,11 @@ function setup({ head = () => new Response(null, { headers }), get, read, handsh
   async function fetch(url, init) {
     if (url instanceof Request) {
       calls.push('passthrough')
-      return new Response('online')
+      return online ? online(url, init) : new Response('online')
     }
     if (init.method === 'HEAD') {
       calls.push('HEAD')
-      return head(init)
+      return head(init, client)
     }
     calls.push('GET ' + init.headers.get('Range'))
     return get(init)
@@ -206,7 +206,7 @@ test('preload distinguishes worker bytes from a legacy passthrough without a sec
       new Response(null, { headers: { ...headers, ETag: '"bn-' + id + '"', 'X-Boundless-Access': '8' } }),
   })
   assert.equal((await newer.start(lease, intent)).status, 409)
-  assert.deepEqual(newer.calls, ['HEAD', 'remove ' + id])
+  assert.deepEqual(newer.calls, ['HEAD'])
 })
 
 test('a newer access epoch may re-read from the server only for the same verified owner and resource', async () => {
@@ -215,13 +215,83 @@ test('a newer access epoch may re-read from the server only for the same verifie
     [{ 'X-Boundless-Cache-Scope': 'd'.repeat(64) }, false],
     [{ 'X-Boundless-Access': '6' }, false],
     [{ ETag: '"wrong"' }, false],
+    [{ 'X-Boundless-Access': '08' }, false],
+    [{ 'Content-Encoding': 'gzip' }, false],
+    [{ 'Content-Range': 'bytes 0-7/8' }, false],
   ]) {
     const fresh = { ...headers, ETag: '"bn-' + id + '"', 'X-Boundless-Access': '8', ...changes }
     const f = await request({ head: () => new Response(null, { headers: fresh }) })
     assert.equal(f.response.status, same ? 200 : 403)
     assert.equal(await f.response.text(), same ? 'online' : '')
-    assert.deepEqual(f.calls, ['HEAD', 'remove ' + id, ...(same ? ['passthrough'] : [])])
+    assert.deepEqual(f.calls, ['HEAD', same ? 'passthrough' : 'remove ' + id])
   }
+})
+
+test('an old tab cannot evict a pin before the updated lease reauthorizes the same asset', async () => {
+  const fresh = { ...headers, ETag: '"bn-' + id + '"', 'X-Boundless-Access': '8' }
+  let status = 200
+  const f = setup({
+    head: () => new Response(null, { status, headers: fresh }),
+    read: () => ({ hit: true, bytes: new Uint8Array(8).fill(42) }),
+  })
+  assert.equal(await (await f.start()).text(), 'online')
+  assert.deepEqual(f.calls, ['HEAD', 'passthrough'])
+  const updated = { ...lease, access: 8, generation: 'renewed' }
+  assert.deepEqual(new Uint8Array(await (await f.start(updated)).arrayBuffer()), new Uint8Array(8).fill(42))
+  assert.deepEqual(f.calls.slice(2), ['HEAD', 'read 0'])
+  for (status of [401, 403, 404, 410]) {
+    assert.equal((await f.start(updated)).status, status)
+    assert.deepEqual(f.calls.slice(-2), ['HEAD', 'remove ' + id])
+  }
+})
+
+test('a fresh online GET must still honor late denial and the same workspace window', async () => {
+  const fresh = { ...headers, ETag: '"bn-' + id + '"', 'X-Boundless-Access': '8' }
+  for (const status of [401, 403, 404, 410, 503]) {
+    const f = await request({
+      head: () => new Response(null, { headers: fresh }),
+      online: () => new Response(null, { status }),
+    })
+    assert.equal(f.response.status, status)
+    assert.deepEqual(f.calls, ['HEAD', 'passthrough', ...(status === 503 ? [] : ['remove ' + id])])
+  }
+  const moved = await request({
+    head(_init, client) {
+      client.url = location.origin + '/s/anonymous/'
+      return new Response(null, { headers: fresh })
+    },
+  })
+  assert.equal(moved.response.type, 'error')
+  assert.deepEqual(moved.calls, ['HEAD'])
+})
+
+test('access may advance between HEAD and GET only for a verified matching range', async () => {
+  const old = { ...headers, ETag: '"bn-' + id + '"' }
+  for (const changes of [{}, { ETag: '"other"' }, { 'Content-Range': 'bytes 0-7/9' }, { 'Content-Length': '7' }]) {
+    const fresh = { ...old, 'X-Boundless-Access': '8', 'Content-Range': 'bytes 0-7/8', ...changes }
+    const f = await request({
+      head: () => new Response(null, { headers: old }),
+      get: () => new Response(new Uint8Array(8), { status: 206, headers: fresh }),
+    })
+    const same = !Object.keys(changes).length
+    assert.equal(await f.response.text(), same ? 'online' : '')
+    assert.equal(f.response.status, same ? 200 : 403)
+    assert.deepEqual(f.calls, ['HEAD', 'read 0', 'GET bytes=0-7', same ? 'passthrough' : 'remove ' + id])
+  }
+})
+
+test('a newer authorized range after the first cached bytes stops the old stream without splicing or removing them', async () => {
+  const old = { ...headers, ETag: '"bn-' + id + '"' }
+  const fresh = { ...old, 'X-Boundless-Access': '8', 'Content-Range': 'bytes 2-7/8', 'Content-Length': '6' }
+  const f = await request({
+    head: () => new Response(null, { headers: old }),
+    read: (start, end) => (start ? { hit: false, end } : { hit: true, bytes: Uint8Array.of(1, 2) }),
+    get: () => new Response(new Uint8Array(6), { status: 206, headers: fresh }),
+  })
+  const reader = f.response.body.getReader()
+  assert.deepEqual((await reader.read()).value, Uint8Array.of(1, 2))
+  await assert.rejects(reader.read())
+  assert.deepEqual(f.calls, ['HEAD', 'read 0', 'read 2', 'GET bytes=2-7'])
 })
 
 test('only legacy no-store HEAD without either identity header can bypass verification', async () => {

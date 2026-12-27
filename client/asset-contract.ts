@@ -7,7 +7,13 @@ export type AssetLease = { scope: string; access: number; generation: string }
 // its local owner again inside queued write transactions.
 export type AssetSource = { revision: number; current: () => boolean }
 export type AssetFile = { id: string; etag: string; size: number; kind: AssetKind }
-export type AssetCatalogEntry = { file: AssetFile; stored: number; pages: string[] }
+export type AssetCatalogEntry = {
+  file: AssetFile
+  stored: number
+  pages: string[]
+  /** Page membership witness for omitted oversize files, stored on one pin per page. */
+  skippedByPage?: [string, string[]][]
+}
 // Captured by a stream on its first lookup. Manual removal only retires writes,
 // without invalidating the lease or interrupting authorized network playback.
 export type Piece = { writeRevision?: number } & (
@@ -18,7 +24,7 @@ export type AssetUsage = { total: number; files: number; pinned: number; byKind:
 
 export interface AssetRepository {
   /** Only the verified foreground sign-in path may activate a scope. Smaller epochs cannot supersede a newer one. */
-  activate(scope: string, access: number, current?: () => boolean): Promise<AssetLease>
+  activate(scope: string, access: number, current?: () => boolean, registryAccessFloor?: number): Promise<AssetLease>
   /** Returns null once retired, never implicitly activates. */
   current(scope: string): Promise<AssetLease | null>
   partitions(): Promise<{ lease: AssetLease; created: number }[]>
@@ -59,7 +65,13 @@ export interface AssetRepository {
   /** Trim to budget if possible. Do not evict pinned files. Returns total remaining bytes. */
   trim(lease: AssetLease, budget: number): Promise<number>
   /** Replace a page's pin set atomically. Only complete files may be pinned. Empty files list unpins that page. */
-  pin(lease: AssetLease, page: string, files: readonly AssetFile[], source?: AssetSource): Promise<boolean>
+  pin(
+    lease: AssetLease,
+    page: string,
+    files: readonly AssetFile[],
+    source?: AssetSource,
+    skippedIds?: readonly string[],
+  ): Promise<boolean>
   close(): void
 }
 // client/asset-db.ts exports createAssetRepository(): AssetRepository.

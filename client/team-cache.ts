@@ -1,7 +1,11 @@
 // Only server-confirmed pages are cached. Every read still needs a successful
 // sync and identity check before the document is handed to the editor.
 import type { Notebook, State, Version } from './net'
-import { active, allStores, clearTeamCache, currentGeneration, done, openDb, startTeamCache, stores } from './cache-session'
+import {
+  active, allStores, cachedWorkspaceScopes, clearTeamCache, currentGeneration, done, openDb, retireWorkspaceScope,
+  startTeamCache, stores,
+} from './cache-session'
+import { sameCacheAccess } from './cache-access'
 import { accessKeys as requiredMaps, isId, mergeAccess, type Access, type FullSnapshot, type Increment, type Identity } from './sync-contract'
 import { lifetime, type PendingEdit, type Recovery } from './recovery'
 
@@ -87,12 +91,16 @@ export class TeamCache {
   }
 
   // Drop cached copies of workspaces that the account can no longer open.
-  async prune(workspaces: State['workspaces']) {
-    if (!workspaces?.length || !active(this.token)) return
+  async prune(workspaces: State['workspaces'], current: () => boolean, before: number) {
+    if (!workspaces?.length || !active(this.token) || !current()) return
     const valid = new Set(
       workspaces.map(({ id }) => location.origin + '|' + (id ? '/w/' + id : '/') + '|' + this.user),
     )
     if (!valid.has(this.key)) return
+    // End old leases before waiting for a busy IDB transaction or starting
+    // media cleanup. Other tabs can still be sleeping through storage events.
+    const scopes = new Set(cachedWorkspaceScopes(this.token, before))
+    for (const scope of scopes) if (!valid.has(scope)) retireWorkspaceScope(scope, this.token, before)
     try {
       const db = await openDb()
       if (!db || !active(this.token)) return
@@ -101,10 +109,16 @@ export class TeamCache {
         read(tx.objectStore('meta').getAllKeys()),
         read(tx.objectStore('drafts').getAllKeys()),
       ])
-      if (!active(this.token)) return
-      for (const key of keys) if (typeof key === 'string' && !valid.has(key)) removeScope(tx, key)
-      for (const key of edits) if (typeof key === 'string' && !valid.has(key.split('\0')[0]))
-        tx.objectStore('drafts').delete(key)
+      if (!active(this.token) || !current()) return
+      // Add dormant scopes known only to IDB. Recheck the opening time
+      // below so a fresh membership can supersede this snapshot.
+      for (const key of keys) if (typeof key === 'string') scopes.add(key)
+      for (const key of edits) if (typeof key === 'string') scopes.add(key.split('\0')[0])
+      for (const scope of scopes) {
+        if (valid.has(scope) || !retireWorkspaceScope(scope, this.token, before)) continue
+        removeScope(tx, scope)
+        tx.objectStore('drafts').delete(prefixRange(scope))
+      }
     } catch {
       /* A full sync still checks access before reading any scope. */
     }
@@ -144,8 +158,14 @@ export class TeamCache {
       const tx = db.transaction('drafts', 'readwrite')
       const ready = done(tx)
       const table = tx.objectStore('drafts')
-      if (edit) table.put({ ...edit, tab: this.journal, generation: this.token, key }, key)
-      else if (remove) {
+      if (edit) {
+        // Queue the structured clone immediately, including on pagehide.
+        // If this write queued behind a purge, roll it back before commit.
+        const write = table.put({ ...edit, tab: this.journal, generation: this.token, key }, key)
+        write.onsuccess = () => {
+          if (!active(this.token)) tx.abort()
+        }
+      } else if (remove) {
         const existing = await read(table.get(key))
         if (existing?.at === remove.at && existing?.generation === this.token && active(this.token)) table.delete(key)
       } else table.delete(key)
@@ -155,7 +175,7 @@ export class TeamCache {
     }
   }
 
-  async recoverable(access: number, rev: number): Promise<Recovery[]> {
+  async recoverable(access: number, rev: number, registryAccessFloor?: number): Promise<Recovery[]> {
     if (!this.journal || !active(this.token)) return []
     try {
       const db = await openDb()
@@ -170,7 +190,7 @@ export class TeamCache {
         if (!active(this.token)) return []
         if (!d?.tab || d.tab === this.journal || d.key !== this.key + '\0' + d.tab ||
             d.generation !== this.token || d.rev > rev || d.access > access) continue
-        if (d.access !== access || Date.now() - d.at > lifetime) {
+        if (!sameCacheAccess(d.access, access, registryAccessFloor) || Date.now() - d.at > lifetime) {
           void this.journalWrite(null, d)
           continue
         }
@@ -346,6 +366,9 @@ export function restoreSnapshot(cached: Cached, delta: Increment, me: Identity):
   if (Object.hasOwn(delta, 'sidebar')) fields.sidebar = delta.sidebar ?? undefined
   const result: FullSnapshot = {
     ...fields, ...me,
+    // Use the live response only. Neither local metadata nor /me can attest
+    // which past access epochs are still eligible for draft recovery.
+    registryAccessFloor: delta.registryAccessFloor,
     rev: delta.rev, access: delta.access, doc, versions: cached.versions, full: true,
   }
   // Sparse updates change lookup tables. Check the entire incoming batch

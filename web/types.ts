@@ -441,6 +441,7 @@ export interface TeamDatabaseTools {
 }
 
 export interface TeamSessionInfo {
+  registryAccessFloor?: number
   roles: Record<string, number>
   dbRoles: Record<string, number>
   readOnly: Record<string, string[]>

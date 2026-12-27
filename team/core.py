@@ -219,6 +219,18 @@ def audit(db, u, action, target):
     db.execute("INSERT INTO log(user,action,target,stamp) VALUES(?,?,?,?)", (u.id, action, target, now()))
 
 
+def registry_access_floor(db, access: int) -> int:
+    """Earliest access before consecutive directory-only changes ending at access."""
+    row = db.execute(
+        "SELECT v FROM meta WHERE k='registry_access_span' AND typeof(v)='text' AND length(v)<=33"
+    ).fetchone()
+    if row and 0 < access < 2**53:
+        start, _, end = row[0].partition(":")
+        if end == str(access) and re.fullmatch("[1-9][0-9]{0,15}", start) and int(start) < access:
+            return int(start)
+    return access
+
+
 def access_changed(db):
     db.execute("UPDATE meta SET v=CAST(v AS INTEGER)+1 WHERE k='access'")
 

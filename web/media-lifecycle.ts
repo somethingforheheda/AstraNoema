@@ -661,7 +661,10 @@ export function mountMedia(
     liveSlots.set(slotKey, c)
   }
   ensureGlobalHooks()
-  const progressKey = 'play:' + (opts.scopeKey ? opts.scopeKey + ':' : '') + String(media.asset || media.url || '')
+  // Scope tab-local playback positions just like the view preferences. A
+  // removed workspace must not erase another workspace's position.
+  const ownerKey = globalThis.boundlessPref ? globalThis.boundlessPref + ':' : ''
+  const progressKey = 'play:' + ownerKey + (opts.scopeKey ? opts.scopeKey + ':' : '') + String(media.asset || media.url || '')
   el.addEventListener(
     'error',
     () => {

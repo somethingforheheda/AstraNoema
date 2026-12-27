@@ -118,8 +118,11 @@ function cancel(scope?: string, id?: string, lease?: AssetLease, clientId?: stri
   }
 }
 
-async function invalidate(lease: AssetLease, id: string) {
+async function invalidate(lease: AssetLease, id: string, error?: AssetResponseError) {
   cancel(lease.scope, id, lease)
+  // The origin still authorized this exact file. A fresh workspace snapshot
+  // decides whether its stored parts survive, never an old window's lease.
+  if (error instanceof NewerAccess) return
   // Storage errors must never turn an authorization failure into a cache hit.
   try {
     await repo.remove(lease, id)
@@ -143,13 +146,14 @@ async function serve(event: FetchEvent, id: string): Promise<Response> {
   const check: Check = { id, clientId, controller, media }
   if (preload) check.preload = request.headers.get('X-Boundless-Preload-Id') || undefined
   const abort = () => controller.abort()
+  let prefix: string | undefined
   checking.add(check)
   request.signal.addEventListener('abort', abort, { once: true })
   try {
     const client = await self.clients.get(clientId)
     controller.signal.throwIfAborted()
     if (!client) return Response.error()
-    const prefix = workspace(client)
+    prefix = workspace(client)
     if (prefix === undefined || new URL(request.url).pathname !== prefix + '/api/assets/' + id) return fallback()
     const permission = await askWindow(client, controller.signal, check.preload)
     controller.signal.throwIfAborted()
@@ -218,7 +222,7 @@ async function serve(event: FetchEvent, id: string): Promise<Response> {
             if (next.done) target.close()
             else target.enqueue(next.value)
           } catch (error) {
-            if (denied(error)) await invalidate(lease, id)
+            if (denied(error)) await invalidate(lease, id, error)
             target.error(error)
           }
         },
@@ -235,13 +239,16 @@ async function serve(event: FetchEvent, id: string): Promise<Response> {
     return new Response(body, { status, headers })
   } catch (error) {
     if (error instanceof AssetResponseError) {
-      if (error.denied && check.lease) await invalidate(check.lease, id)
+      if (error.denied && check.lease) await invalidate(check.lease, id, error)
       if (error instanceof NewerAccess) {
         if (preload) return new Response(null, { status: 409, headers: { 'Cache-Control': 'no-store' } })
-        // The HEAD was authorized, but for a fresher epoch. Let the origin
+        // The asset was authorized for a fresher epoch. Let the origin
         // independently authorize this GET and don't read or fill the stale cache.
-        if (request.signal.aborted || !(await self.clients.get(clientId))) return Response.error()
-        return fetch(request, { cache: 'no-store', redirect: 'error' })
+        const owner = await self.clients.get(clientId)
+        if (request.signal.aborted || !owner || workspace(owner) !== prefix) return Response.error()
+        const online = await fetch(request, { cache: 'no-store', redirect: 'error' })
+        if (check.lease && [401, 403, 404, 410].includes(online.status)) await invalidate(check.lease, id)
+        return online
       }
       const refusal = error.status >= 400 && error.status <= 599
       if (error.denied || refusal)

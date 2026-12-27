@@ -637,3 +637,120 @@ def test_general_web_access_marks_mcp_edits_as_public(server):
     assert result["audience"] == "public" and result["requiresApproval"]
     post(owner, "web-link", page=pid, role=0, access=post(owner, "public-links")["access"])
     assert not call("append_markdown", **args)["requiresApproval"]
+
+
+def test_primary_sync_distinguishes_registry_removals(server):
+    from conftest import ORIGIN, add, post, public
+
+    from team.access import Scope, identify
+    from team.core import uid
+    from team.http import cookie
+    from team.workspace import snapshot
+
+    app, owner, site = server
+    first, second, third = [
+        "/w/" + post(owner, "workspace-create", name=name)["id"] for name in ("Alpha", "Beta", "Gamma")
+    ]
+    assert "registryAccessFloor" not in post(owner, "sync", path=first)
+    pid = post(owner, "sync")["doc"]["home"]
+    guest = add(app, owner, "invitee", kind="guest", page=pid, role=4)
+    visitor, path, anonymous = public(app, owner, pid)
+    assert "registryAccessFloor" not in anonymous
+    post(owner, "workspace-delete", 422, first, confirm="Wrong")
+    before = post(guest, "sync")
+    assert "registryAccessFloor" not in before and before["full"]
+
+    # Pin a read transaction across the deletion. Its two counters must agree.
+    with site.db() as db, owner.websocket_connect("/live", headers={"origin": ORIGIN}) as ws:
+        pinned = Scope(db, identify(db, owner.cookies.get(cookie(site, ""))))
+        post(owner, "workspace-delete", path=first, confirm="Alpha")
+        assert ws.receive_json() == {"events": ["sync"]}
+        old = snapshot(pinned)
+        assert old["access"] == before["access"] and "registryAccessFloor" not in old
+    after = post(guest, "sync", since=before["rev"], access=before["access"])
+    assert after["full"] and after["rev"] == before["rev"]
+    assert after["access"] == before["access"] + 1 and after["registryAccessFloor"] == before["access"]
+    idle = post(guest, "sync", since=after["rev"], access=after["access"])
+    assert not idle["full"] and not idle["doc"]["pages"] and idle["registryAccessFloor"] == before["access"]
+    assert "registryAccessFloor" not in post(visitor, "sync", path=path)
+
+    page = dict(after["doc"]["pages"][pid], title="Draft")
+    args = {
+        "request": uid(),
+        "versions": after["versions"],
+        "since": after["rev"],
+        "access": after["access"],
+        "delta": {"pages": {pid: page}},
+    }
+    ack = post(guest, "commit", **args)
+    assert not ack["full"] and ack["doc"]["pages"][pid]["title"] == "Draft"
+    retry = post(guest, "commit", **args)
+    assert retry["duplicate"] and ack["registryAccessFloor"] == retry["registryAccessFloor"] == before["access"]
+    post(guest, "commit", 409, **args, label="different request")
+
+    post(owner, "workspace-delete", path=third, confirm="Gamma")
+    consecutive = post(guest, "sync")
+    assert consecutive["access"] == before["access"] + 2
+    assert consecutive["registryAccessFloor"] == before["access"]
+
+    # A revocation and another deletion may coalesce into one invalidation.
+    post(owner, "grant", page=pid, target=before["user"]["id"], role=0)
+    revoked = post(owner, "sync")
+    assert "registryAccessFloor" not in revoked
+    post(owner, "workspace-delete", path=second, confirm="Beta")
+    mixed = post(guest, "sync", since=ack["rev"], access=ack["access"])
+    assert mixed["full"] and pid not in mixed["doc"]["pages"]
+    assert mixed["access"] > ack["access"] + 1 and mixed["registryAccessFloor"] == revoked["access"]
+    post(guest, "commit", 403, **{**args, "request": uid()})
+    with site.db(True) as db:
+        db.execute("UPDATE meta SET v='2.0' WHERE k='registry_access_span'")
+    corrupt = post(owner, "sync")
+    assert corrupt["access"] == mixed["access"] and "registryAccessFloor" not in corrupt
+
+
+def test_primary_sync_preserves_span_across_secondary_renames_and_truncates_on_acl(server):
+    from conftest import add, post
+
+    from team.core import uid
+
+    app, owner, _site = server
+    ws_a = "/w/" + post(owner, "workspace-create", name="Alpha")["id"]
+    ws_b = "/w/" + post(owner, "workspace-create", name="Beta")["id"]
+    pid = post(owner, "sync")["doc"]["home"]
+    guest = add(app, owner, "rename_guest", kind="guest", page=pid, role=4)
+
+    before = post(guest, "sync")
+    assert "registryAccessFloor" not in before
+
+    # Consecutive pure-directory ops: delete -> create -> workspace-update -> commit sync_name -> delete
+    post(owner, "workspace-delete", path=ws_a, confirm="Alpha")
+    ws_c = "/w/" + post(owner, "workspace-create", name="Gamma")["id"]
+    post(owner, "workspace-update", path=ws_c, name="GammaRenamed", icon="📁")
+    child_sync = post(owner, "sync", path=ws_c)
+    post(
+        owner,
+        "commit",
+        path=ws_c,
+        request=uid(),
+        since=child_sync["rev"],
+        access=child_sync["access"],
+        versions=child_sync["versions"],
+        delta={"name": "GammaCommitted"},
+    )
+    post(owner, "workspace-delete", path=ws_c, confirm="GammaCommitted")
+
+    after_dir = post(guest, "sync", since=before["rev"], access=before["access"])
+    assert after_dir["full"]
+    assert after_dir["access"] == before["access"] + 4
+    assert after_dir["registryAccessFloor"] == before["access"]
+
+    # Real ACL revoke followed by secondary workspace rename MUST truncate the span at post-revoke epoch
+    post(owner, "grant", page=pid, target=before["user"]["id"], role=0)
+    revoked = post(owner, "sync")
+    assert "registryAccessFloor" not in revoked
+    post(owner, "workspace-update", path=ws_b, name="BetaRenamed")
+    after_mixed = post(guest, "sync", since=after_dir["rev"], access=after_dir["access"])
+    assert after_mixed["full"] and pid not in after_mixed["doc"]["pages"]
+    assert after_mixed["access"] == revoked["access"] + 1
+    assert after_mixed["registryAccessFloor"] == revoked["access"]
+    assert after_mixed["registryAccessFloor"] > after_dir["access"]

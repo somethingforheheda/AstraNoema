@@ -142,3 +142,29 @@ test('unsent edits require a verified account, current access epoch and unchange
   assert.equal(plan(draftOf({pages:{a:null}},doc,versions,4,7,false)).status,'review')
   assert.equal(plan(draftOf({home:'b'},doc,versions,4,7,false),{...doc,home:'c'}).status,'review')
 })
+
+test('only the verified primary snapshot can bridge an uninterrupted workspace-removal interval', () => {
+  const { pages, dbs, versions } = state()
+  const doc = { pages, dbs, name: 'Home', favorites: [], home: 'a' }
+  const delta = { pages: { a: { id: 'a', title: 'A draft from an older browser' } } }
+  // Older journals know only the original access cursor. No local rewrite.
+  const draft = draftOf(delta, doc, versions, 4, 7, false)
+  const info = { ...user, workspace: { id: '' }, roles: { a: 5 }, records: {}, registryAccessFloor: 7 }
+  const plan = (patch = {}, edit = draft) => planDraft(edit, doc, versions, { ...info, ...patch }, 9, 9).status
+  assert.equal(plan(), 'ready')
+  assert.equal(draft.access, 7)
+  assert.equal(plan({}, { ...draft, access: 8 }), 'ready')
+  assert.equal(plan({ roles: { a: 1 } }), 'review')
+  assert.equal(plan({ roles: {} }), 'discard')
+  assert.equal(plan({ public: true }), 'discard')
+  assert.equal(plan({ workspace: { id: 'child' } }), 'discard')
+  assert.equal(plan({ workspace: undefined }), 'discard')
+  for (const registryAccessFloor of [8, 9, 10, 0, -1, null, '3', undefined, 6.5, NaN]) {
+    assert.equal(plan({ registryAccessFloor }), 'discard')
+  }
+  for (const access of [10, 1, '7', NaN, 7.5]) assert.equal(plan({}, { ...draft, access }), 'discard')
+  const cached = state()
+  cached.info.registryAccessFloor = 1
+  assert.equal(restoreSnapshot(cached, changes(), info).registryAccessFloor, undefined)
+  assert.equal(restoreSnapshot(state(), { ...changes(), registryAccessFloor: 5 }, user).registryAccessFloor, 5)
+})

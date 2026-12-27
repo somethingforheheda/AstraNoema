@@ -1,6 +1,7 @@
 // Local, unacknowledged operations never participate in warm sync. Restore is
 // explicit, optimistic and uses the same server permission checks as editing.
 import type { Data, Notebook, State, Version } from './net'
+import { registryFloor, sameCacheAccess } from './cache-access.ts'
 import { isRecord } from './values.ts'
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
@@ -39,7 +40,7 @@ export function planDraft(
   edit: PendingEdit, doc: Notebook, versions: Version, info: State, rev: number, access: number,
 ): { status: 'discard' | 'current' | 'review' | 'ready'; delta?: Data } {
   const reject = { status: 'discard' } as const
-  if (info.public || edit.access !== access || edit.rev > rev || !edit.at ||
+  if (info.public || !sameCacheAccess(edit.access, access, registryFloor(info)) || edit.rev > rev || !edit.at ||
       Date.now() - edit.at > lifetime || !edit.delta || !edit.versions) return reject
   // An unresolved conflict is still a conflict after refreshing this tab,
   // even when the latest shared revision already backs the local editor.

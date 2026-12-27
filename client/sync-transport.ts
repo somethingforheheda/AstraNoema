@@ -14,8 +14,17 @@ type LiveHandlers = {
   onReconnect(): void
 }
 
-function checked<T extends Snapshot>(value: T): T {
+// A window can live much longer than a membership. Only retire partitions
+// opened before the request which supplied this particular directory. Keep
+// the watermark local: never trust a timestamp from the network or IDB.
+const requestStarts = new WeakMap<Snapshot, number>()
+export function membershipAsOf(data: Snapshot) {
+  return requestStarts.get(data) ?? performance.timeOrigin
+}
+
+function checked<T extends Snapshot>(value: T, started?: number): T {
   validateDoc(value.doc)
+  if (started !== undefined && value.full) requestStarts.set(value, started)
   return value
 }
 
@@ -37,12 +46,14 @@ export class SyncTransport {
   }
 
   async readHead() {
-    return checked(decodeSnapshot(await this.send('sync')))
+    const started = Date.now()
+    return checked(decodeSnapshot(await this.send('sync')), started)
   }
 
   async pull(cursor: Cursor & { sidebarVersion?: number }) {
     checkCursor(cursor)
-    return checked(decodeSnapshot(await this.send('sync', cursor), cursor))
+    const started = Date.now()
+    return checked(decodeSnapshot(await this.send('sync', cursor), cursor), started)
   }
 
   restore(cached: Cached, response: Snapshot, me: Identity) {
@@ -55,7 +66,8 @@ export class SyncTransport {
     if (!current()) return
     if (pending && !pending.acknowledged) {
       const body = pending.body
-      const receipt = checked(decodeSnapshot(await this.send('commit', body), body, true))
+      const started = Date.now()
+      const receipt = checked(decodeSnapshot(await this.send('commit', body), body, true), started)
       if (!current()) return
       if (!receipt.duplicate || receipt.rev !== receipt.commit) return receipt
       // A cached acknowledgement can predate peer edits. On a failed

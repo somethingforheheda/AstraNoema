@@ -330,3 +330,160 @@ async fn workspace_delete_revokes_runs_blocks_rpc_and_preserves_streaming_error_
     .await;
     assert_eq!(rpc_primary["status"], 200);
 }
+
+async fn request(app: &App, route: &Route, h: &HeaderMap, msg: J) -> J {
+    let res = dispatch::api(app, route, h, msg).unwrap();
+    let bytes = http::bytes(res.into_body(), 1 << 20).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn primary_sync_distinguishes_registry_removals() {
+    let (_tmp, app, owner) = make_app(PathBuf::new());
+    let site = &app.reg.primary;
+    crate::store::seed(&site.db().unwrap(), "owner").unwrap();
+    let wid = create_ws(&app, &owner, "Alpha").await;
+    let child = Route::parse(&format!("/w/{wid}/api/team")).unwrap();
+    let root = Route::parse("/api/team").unwrap();
+    let sync = || json!({"action":"sync"});
+    let delta = |s: &J| json!({"action":"sync","since":s["rev"],"access":s["access"]});
+    let before = request(&app, &root, &owner, sync()).await;
+    assert!(before.get("registryAccessFloor").is_none());
+    let secondary = request(&app, &child, &owner, sync()).await;
+    assert!(secondary.get("registryAccessFloor").is_none());
+    dispatch::api(
+        &app,
+        &child,
+        &owner,
+        json!({"action":"workspace-delete","confirm":"Alpha"}),
+    )
+    .unwrap();
+    let after = request(&app, &root, &owner, delta(&before)).await;
+    assert_eq!(after["full"], true);
+    assert_eq!(after["rev"], before["rev"]);
+    assert_eq!(after["access"], before["access"].n() + 1);
+    assert_eq!(after["registryAccessFloor"], before["access"]);
+    let idle = request(&app, &root, &owner, delta(&after)).await;
+    assert_eq!(idle["full"], false);
+    assert_eq!(idle["registryAccessFloor"], before["access"]);
+    assert_eq!(idle["doc"]["pages"], json!({}));
+
+    // A real grant advances access alone. A public session must not learn the interval.
+    let pid = &after["doc"]["home"];
+    request(
+        &app,
+        &root,
+        &owner,
+        json!({"action":"link","page":pid,"role":1}),
+    )
+    .await;
+    let grant = request(&app, &root, &owner, delta(&after)).await;
+    assert_eq!(grant["full"], true);
+    assert!(grant["access"].n() > after["access"].n());
+    assert!(grant.get("registryAccessFloor").is_none());
+    let info = request(&app, &root, &owner, json!({"action":"sharing","page":pid})).await;
+    let link = Route::parse(&format!("/s/{}/api/team", info["public"]["code"].s())).unwrap();
+    let mut visitor = HeaderMap::new();
+    let db = site.db().unwrap();
+    let (token, _) = auth::visit(&app.cfg, site, &link, &visitor, &db)
+        .unwrap()
+        .unwrap();
+    let cookie = format!("{}={token}", cookie_id(&app.cfg, &link.scope()));
+    visitor.insert(header::COOKIE, cookie.parse().unwrap());
+    let public = request(&app, &link, &visitor, sync()).await;
+    assert_eq!(public["public"], true);
+    assert!(public.get("registryAccessFloor").is_none());
+    let update = request(&app, &link, &visitor, delta(&public)).await;
+    assert!(update.get("registryAccessFloor").is_none());
+
+    db.execute("UPDATE meta SET v='1.0' WHERE k='registry_access_span'", [])
+        .unwrap();
+    let corrupt = request(&app, &root, &owner, delta(&grant)).await;
+    assert_eq!(corrupt["access"], grant["access"]);
+    assert!(corrupt.get("registryAccessFloor").is_none());
+}
+
+#[tokio::test]
+async fn primary_sync_preserves_span_across_secondary_renames_and_truncates_on_acl() {
+    let (_tmp, app, owner) = make_app(PathBuf::new());
+    let site = &app.reg.primary;
+    crate::store::seed(&site.db().unwrap(), "owner").unwrap();
+    let wid_a = create_ws(&app, &owner, "Alpha").await;
+    let wid_b = create_ws(&app, &owner, "Beta").await;
+    let route_a = Route::parse(&format!("/w/{wid_a}/api/team")).unwrap();
+    let route_b = Route::parse(&format!("/w/{wid_b}/api/team")).unwrap();
+    let root = Route::parse("/api/team").unwrap();
+    let sync = || json!({"action":"sync"});
+    let delta = |s: &J| json!({"action":"sync","since":s["rev"],"access":s["access"]});
+
+    let before = request(&app, &root, &owner, sync()).await;
+    assert!(before.get("registryAccessFloor").is_none());
+
+    // Consecutive pure-directory ops: delete -> create -> workspace-update -> commit sync_name -> delete
+    request(
+        &app,
+        &route_a,
+        &owner,
+        json!({"action":"workspace-delete","confirm":"Alpha"}),
+    )
+    .await;
+    let wid_c = create_ws(&app, &owner, "Gamma").await;
+    let route_c = Route::parse(&format!("/w/{wid_c}/api/team")).unwrap();
+    request(
+        &app,
+        &route_c,
+        &owner,
+        json!({"action":"workspace-update","name":"GammaRenamed","icon":"📁"}),
+    )
+    .await;
+    let child_sync = request(&app, &route_c, &owner, sync()).await;
+    request(
+        &app,
+        &route_c,
+        &owner,
+        json!({
+            "action": "commit",
+            "request": "rename-sync-name-1",
+            "since": child_sync["rev"],
+            "access": child_sync["access"],
+            "versions": child_sync["versions"],
+            "delta": {"name": "GammaCommitted"}
+        }),
+    )
+    .await;
+    request(
+        &app,
+        &route_c,
+        &owner,
+        json!({"action":"workspace-delete","confirm":"GammaCommitted"}),
+    )
+    .await;
+
+    let after_dir = request(&app, &root, &owner, delta(&before)).await;
+    assert_eq!(after_dir["full"], true);
+    assert_eq!(after_dir["access"], before["access"].n() + 4);
+    assert_eq!(after_dir["registryAccessFloor"], before["access"]);
+
+    // Real ACL change followed by secondary workspace rename MUST truncate the span
+    let pid = &after_dir["doc"]["home"];
+    request(
+        &app,
+        &root,
+        &owner,
+        json!({"action":"link","page":pid,"role":1}),
+    )
+    .await;
+    let after_acl = request(&app, &root, &owner, delta(&after_dir)).await;
+    assert!(after_acl.get("registryAccessFloor").is_none());
+    request(
+        &app,
+        &route_b,
+        &owner,
+        json!({"action":"workspace-update","name":"BetaRenamed"}),
+    )
+    .await;
+    let after_mixed = request(&app, &root, &owner, delta(&after_dir)).await;
+    assert_eq!(after_mixed["full"], true);
+    assert_eq!(after_mixed["access"], after_acl["access"].n() + 1);
+    assert_eq!(after_mixed["registryAccessFloor"], after_acl["access"]);
+}
