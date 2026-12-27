@@ -360,7 +360,7 @@ def _enable_general(owner, pid, path="", **options):
     from conftest import post
 
     args = dict(page=pid, role=1, **options)
-    preview = post(owner, "public-preview", path=path, **args)
+    preview = post(owner, "public-preview", path=path, general=True, **args)
     post(owner, "web-link", path=path, scopeHash=preview["scopeHash"], **args)
     return post(owner, "sharing", path=path, page=pid)["general"]
 
@@ -424,7 +424,7 @@ def test_general_web_access_requires_owner_preview_and_fresh_permissions(server)
     visitor = connect(app)
     args = {"page": pid, "role": 1}
     post(owner, "web-link", 409, **args)
-    preview = post(owner, "public-preview", **args)["scopeHash"]
+    preview = post(owner, "public-preview", general=True, **args)["scopeHash"]
     before = post(owner, "sync")
     post(owner, "web-link", 409, **args, scopeHash=preview, access=before["access"] - 1)
     post(owner, "web-link", 409, **args, scopeHash=preview, records=True)
@@ -541,6 +541,47 @@ def test_general_web_access_checks_expiry_hidden_ancestors_and_purge(server):
     commit(owner, post(owner, "sync"), {pid: None, parent["id"]: None})
     with site.db() as db:
         assert not db.execute("SELECT 1 FROM access_links WHERE pid=?", (pid,)).fetchone()
+
+
+def test_general_web_access_does_not_follow_templates_or_nested_sources(server):
+    from copy import deepcopy
+    from conftest import commit, connect, post
+    from notebook_api import make_page
+    from team.core import uid
+    from test_policies import group_db
+
+    app, owner, _ = server
+    pid, did, first, second = group_db(owner, post(owner, "me")["user"]["id"])
+    before = post(owner, "sync")
+    original = before["doc"]["dbs"][did]
+    row = before["doc"]["pages"][first]
+    view = deepcopy(next(b for b in before["doc"]["pages"][pid]["blocks"] if b.get("db") == did))
+    other = uid()
+    view.update(id=uid(), db=other)
+    view["views"][0]["id"] = uid()
+    row["blocks"].append(view)
+    secret = make_page("Nested private row", first, db=other, num=1)
+    template = make_page("Private template", pid, db=did, template=True)
+    nested = dict(deepcopy(original), id=other, page=first, title="Nested database", seq=1, order=[secret["id"]])
+    original.update(templates=[template["id"]], default=template["id"])
+    commit(owner, before, {first: row, secret["id"]: secret, template["id"]: template}, {did: original, other: nested})
+
+    options = dict(page=pid, role=1, records=True)
+    checked = post(owner, "public-preview", general=True, **options)
+    assert (checked["records"], checked["databases"]) == (2, 1)
+    other_mode = post(owner, "public-preview", **options)
+    assert other_mode["records"] > checked["records"]
+    post(owner, "web-link", 409, **options, scopeHash=other_mode["scopeHash"])
+    post(owner, "web-link", **options, scopeHash=checked["scopeHash"])
+    visitor = connect(app)
+    path = "/s/" + _open_page(visitor, pid)["guestCode"]
+    assert visitor.get(path + "/").status_code == 200
+    doc = post(visitor, "sync", path=path)["doc"]
+    assert set(doc["pages"]) == {pid, first, second}
+    assert set(doc["dbs"]) == {did}
+    assert not doc["dbs"][did]["templates"] and not doc["dbs"][did].get("default")
+    assert all(b.get("db") != other for b in doc["pages"][first]["blocks"])
+    assert all(title not in str(doc) for title in ("Private template", "Nested private row", "Nested database"))
 
 
 def test_general_web_access_lost_on_transfer_or_author_deactivation(server):

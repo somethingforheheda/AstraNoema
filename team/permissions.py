@@ -102,7 +102,7 @@ def move_preview(s, m):
     return dict(changes=affected, access=s.access)
 
 
-def public_preview(s, m):
+def public_preview(s, m, *, general=None):
     """Dry-run the same role resolver used for a real visit. No link or account is created."""
     from .core import Actor, digest, dump, level
     from .workspace import assets
@@ -119,7 +119,10 @@ def public_preview(s, m):
         uploads=role == EDIT and bool(m.get("uploads")),
     )
     user = Actor("preview-anonymous", "访客", "anonymous")
-    scope = Scope(s.db, user, s, public_preview=link)
+    # The save command chooses the resolver. A preview only requests a scope.
+    if general is None:
+        general = m.get("general") is True
+    scope = Scope(s.db, user, s, public_preview=dict(link, general=general))
     need(scope.role(pid), "当前记录的权限限制了匿名访问，请核对数据库权限", 409)
     pages, rows, files, dbs = [], [], set(), set()
     state = []

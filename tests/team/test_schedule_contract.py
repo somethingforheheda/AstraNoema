@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from team import automation, shared_agents
-from team.core import SCHEMA, Actor, Problem, Site, load
+from team import automation
+from team.core import Actor, Problem, Site, load
 
 
 def instant(local, zone="America/New_York", fold=0):
@@ -26,8 +26,7 @@ class ScheduleContract(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.site = Site.__new__(Site)
-        self.site.path = Path(folder.name) / "fixture.sqlite3"
+        self.site = Site(Path(folder.name) / "schedule", origin="http://testserver")
         self.site.next_diagnostics_cleanup = 10**15
         self.clock = instant("2026-01-01T00:00")
         for stub in (
@@ -37,8 +36,6 @@ class ScheduleContract(unittest.TestCase):
             stub.start()
             self.addCleanup(stub.stop)
         with self.site.db(True) as db:
-            db.executescript(SCHEMA)
-            shared_agents.init(db)
             for uid in ("owner", "member"):
                 db.execute(
                     "INSERT INTO users(id,username,name,kind) VALUES(?,?,?,'member')",

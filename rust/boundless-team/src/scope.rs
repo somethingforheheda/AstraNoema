@@ -211,7 +211,7 @@ impl<'a> Scope<'a> {
             if let Some(link) = preview {
                 link
             } else {
-                one(db,"SELECT id,pid,role,children,records,uploads FROM access_links WHERE id=? AND expires>?",params![u.share,now()])?.ok_or_else(||err(410,"分享链接已关闭或过期"))?
+                one(db,"SELECT id,pid,role,children,records,uploads,general FROM access_links WHERE id=? AND expires>?",params![u.share,now()])?.ok_or_else(||err(410,"分享链接已关闭或过期"))?
             }
         } else {
             let mut q = db.prepare_cached("SELECT pid,subject,role FROM acl")?;
@@ -225,7 +225,7 @@ impl<'a> Scope<'a> {
             }
             J::Null
         };
-        let s = Self {
+        let mut s = Self {
             visible: None,
             site,
             db,
@@ -246,9 +246,42 @@ impl<'a> Scope<'a> {
                 410,
                 "页面已移除",
             )?;
+            if s.link["general"].yes() && s.link["records"].yes() {
+                s.visible = Some(s.source_records(pid)?);
+            }
         }
         Ok(s)
     }
+
+    // General access is limited to actual source blocks on this page. A
+    // linked view, nested table or detached former source is not a grant.
+    // Re-read the order in this transaction so future rows follow the grant
+    // only after insertion. A sub-item belongs to the same source order.
+    fn source_records(&self, pid: &str) -> Result<Visibility> {
+        let mut visible = Visibility::default();
+        visible.pages.insert(pid.to_owned());
+        let page = raw(self.db, "pages", pid)?;
+        for block in page["blocks"].items() {
+            let did = block["db"].s();
+            if block["type"] != "database"
+                || block["linked"].yes()
+                || self.cat.dbs.get(did).is_none_or(|d| d.page != pid)
+                || !visible.dbs.insert(did.to_owned())
+            {
+                continue;
+            }
+            let table = raw(self.db, "dbs", did)?;
+            let templates: HashSet<_> = map_strings(&table["templates"]).collect();
+            for id in map_strings(&table["order"]) {
+                if !templates.contains(id) && self.cat.pages.get(id).is_some_and(|r| r.dbid == did)
+                {
+                    visible.pages.insert(id.to_owned());
+                }
+            }
+        }
+        Ok(visible)
+    }
+
     pub fn hidden(&self, pid: &str) -> bool {
         let mut chain = self.cat.pages.get(pid);
         for _ in 0..=140 {

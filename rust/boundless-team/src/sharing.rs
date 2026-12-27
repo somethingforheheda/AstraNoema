@@ -122,12 +122,16 @@ fn move_preview(s: &Scope, pid: &str, dest: &str) -> Result<J> {
     }
     Ok(json!({"changes":changes,"access":s.cat.epoch}))
 }
-fn public_preview(s: &Scope, pid: &str, m: &J) -> Result<J> {
+fn public_preview(s: &Scope, pid: &str, m: &J, general: bool) -> Result<J> {
     need(s.cat.pages[pid].owner == s.u.id && !s.hidden(pid))?;
     let role = level(&m["role"], EDIT)?;
     need(matches!(role, VIEW | COMMENT | EDIT))?;
     let link = json!({"pid":pid,"role":role,"children":m["children"].yes(),"records":m["records"].yes(),"uploads":role==EDIT&&m["uploads"].yes()});
-    let t = s.preview(link.clone())?;
+    // On save, the command chooses the exact resolver, never a client flag.
+    // Keep the existing fingerprint format, with the projected IDs/revisions.
+    let mut projection = link.clone();
+    projection["general"] = general.into();
+    let t = s.preview(projection)?;
     ensure(
         t.role(pid) > 0,
         409,
@@ -265,7 +269,7 @@ fn publish(s: &Scope, pid: &str, m: &J, general: bool) -> Result<()> {
         }
     }
     if role > 0 {
-        let check = public_preview(s, pid, m)?;
+        let check = public_preview(s, pid, m, general)?;
         ensure(
             (!general && m.get("scopeHash").is_none()) || m["scopeHash"] == check["scopeHash"],
             409,
@@ -395,7 +399,7 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
     match cmd {
         "sharing" => return settings(s, pid),
         "preview" => return preview(s, pid, target),
-        "public-preview" => return public_preview(s, pid, m),
+        "public-preview" => return public_preview(s, pid, m, m["general"] == true),
         "move-preview" => return move_preview(s, pid, m["space"].s()),
         "dismiss-request" => {
             db.execute("DELETE FROM requests WHERE pid=? AND user=?", [pid, target])?;

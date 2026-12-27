@@ -518,6 +518,7 @@ class Scope:
         )
         self.grants = defaultdict(list)
         self.link = None
+        self.general_pages = self.general_dbs = None
         if u.public:
             self.link = (
                 public_preview
@@ -525,6 +526,8 @@ class Scope:
             )
             need(self.link, "分享链接已关闭或过期", 410)
             need(self.link["pid"] in self.pages and not self.hidden(self.link["pid"]), "页面已移除", 410)
+            if self.link["general"] and self.link["records"]:
+                self._source_records(self.link["pid"])
         else:
             for pid, subject, role in db.execute("SELECT pid,subject,role FROM acl"):
                 if subject == u.id or subject in self.spaces or subject == "members" and u.member:
@@ -533,6 +536,30 @@ class Scope:
         self.ai_restricted = (
             catalog.ai_restricted if catalog else {r[0] for r in db.execute("SELECT pid FROM ai_private")}
         )
+
+    def _source_records(self, pid):
+        """Constrain the ordinary page URL to its direct sources and indexed rows."""
+        from .workspace import raw
+
+        self.general_pages = {pid}
+        self.general_dbs = set()
+        for block in raw(self.db, "pages", pid)["blocks"]:
+            did = block.get("db")
+            if (
+                block["type"] != "database"
+                or block.get("linked")
+                or did not in self.dbs
+                or self.dbs[did]["page"] != pid
+                or did in self.general_dbs
+            ):
+                continue
+            self.general_dbs.add(did)
+            table = raw(self.db, "dbs", did)
+            templates = set(table.get("templates", ()))
+            self.general_pages.update(
+                row for row in table["order"]
+                if row not in templates and row in self.pages and self.pages[row]["dbid"] == did
+            )
 
     def ai_ok(self, pid):
         if not self.role(pid) or self.u.public or self.hidden(pid):
@@ -555,6 +582,8 @@ class Scope:
         return False
 
     def role(self, pid, depth=0):
+        if self.general_pages is not None and pid not in self.general_pages:
+            return 0
         if not pid or pid not in self.pages or depth > 140:
             return 0
         if pid in self.roles:
@@ -614,6 +643,8 @@ class Scope:
         return min(cap, max([rule.get("default", EDIT)] + [rule.get("grants", {}).get(i, 0) for i in ids]))
 
     def db_role(self, did):
+        if self.general_dbs is not None and did not in self.general_dbs:
+            return 0
         r = self.dbs.get(did)
         if not r:
             return 0
@@ -679,7 +710,7 @@ def guest_code(site, db, pid, account_scope=None):
     if not ident(pid) or (account_scope is not None and account_scope.role(pid)):
         return None
     row = db.execute(
-        """SELECT w.* FROM web_links w JOIN pages p ON p.id=w.pid AND p.owner=w.creator
+        """SELECT w.*, 1 AS general FROM web_links w JOIN pages p ON p.id=w.pid AND p.owner=w.creator
            JOIN users a ON a.id=w.creator AND a.disabled=0 AND a.kind IN ('owner','admin','member')
            WHERE w.pid=? AND w.expires>? AND w.role=1 AND w.children=0 AND w.uploads=0 AND p.trash=0""",
         (pid, now()),
@@ -840,7 +871,7 @@ def sharing(site, scope, cmd, m):
         if key:
             from .permissions import public_preview
 
-            preview = public_preview(scope, m)
+            preview = public_preview(scope, m, general=general)
             if general or "scopeHash" in m:
                 need(
                     preview["scopeHash"] == m.get("scopeHash"),

@@ -399,7 +399,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       return inDialog(field, async () => {
         await clean()
         if (current() && field.isConnected)
-          return send('public-preview', { page, role: 1, children: false, records, uploads: false })
+          return send('public-preview', { page, role: 1, children: false, records, uploads: false, general: true })
       }, current)
     },
     save: args => set('web-link', args),
