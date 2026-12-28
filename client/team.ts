@@ -366,12 +366,12 @@ class Team extends Sync {
       syncDiscussionPane(current.id)
     }
   }
-  apply(data: Snapshot, sent: Data = {}, reset = false, keepChat = false) {
+  apply(data: Snapshot, sent: Data = {}, reset = false, keepChat = false, restoreLocal?: () => void) {
     const active = editing()
     const activeId = active?.id
     const prevVer = activeId ? this.versions.pages[activeId] : undefined
     const prevLocked = active?.locked
-    super.apply(data, sent, reset, keepChat)
+    super.apply(data, sent, reset, keepChat, restoreLocal)
     if (this.ended || data.full) return
     const current = editing()
     if (!current || !this.info?.roles[current.id]) return

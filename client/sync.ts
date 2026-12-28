@@ -18,6 +18,7 @@ import {
 import { applyChanges, caretAfterMerge, conflictChoices, mergeProjection, touchesRestrictedContent, type ConflictChoices, type SyncItem } from './sync-merge'
 import { S, editing, resetPageView, syncOwner } from '../public/state.js'
 import { NotebookStore, workspaceDelta } from '../public/storage.js'
+import { applyUploads } from '../public/uploads.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
 import { plain, offsetOf, caret, fillRich, rememberTableCaret } from '../public/rich.js'
 import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
@@ -48,6 +49,23 @@ function shallowDoc(doc: Notebook): Notebook {
     favorites: [...(doc.favorites || [])],
     pages: { ...(doc.pages || {}) },
     dbs: { ...(doc.dbs || {}) },
+  }
+}
+
+// Upload handles belong to one tab. Send the rest of the edit now and the
+// actual asset when it completes. Only mutate the detached wire snapshot.
+function omitLocalUploads(delta: Changes, base: Notebook) {
+  for (const [id, page] of Object.entries(delta.pages ?? {})) {
+    if (!page?.blocks.some(block => block.upload)) continue
+    const original = new Map(base.pages[id]?.blocks.map(block => [block.id, block]))
+    page.blocks = page.blocks.filter(block => {
+      if (!block.upload) return true
+      const before = original.get(block.id)
+      if (!before) return false
+      if (before.upload) block.upload = clone(before.upload)
+      else delete block.upload
+      return true
+    })
   }
 }
 
@@ -528,6 +546,21 @@ export class Sync {
     if (!this.session.live) return
     historyUpload(this.undoStack, id, result, stamp)
     historyUpload(this.redoStack, id, result, stamp)
+    // A file can finish while the user is comparing the two text versions.
+    // Update every candidate that still contains this exact transfer ID.
+    for (const { k, values } of this.conflictQueue) {
+      if (k !== 'pages') continue
+      const done = new Map([[id, result]])
+      for (const value of [values.local, values.remote, values.both]) {
+        if (!value || !Array.isArray(value.blocks)) continue
+        for (const { p } of applyUploads({ pages: { [value.id]: value as Page } }, done)) p.updated = stamp
+      }
+    }
+    if (changed && this.paused && this.conflictQueue.length) {
+      this.fullCheck = this.dirty = true
+      this.noteWrite()
+      return
+    }
     if (changed) this.recordWrite('上传附件')
   }
   canUndo(redo: boolean) {
@@ -623,16 +656,18 @@ export class Sync {
     })
     syncOwner.install(clone(head.doc))
     this.setBaseDoc(S.doc)
-    this.apply(head, {}, true, keepChat)
+    // Reconcile media against the final document only. Rendering the server
+    // baseline in between would cancel uploads on the local branch.
+    this.apply(head, {}, true, keepChat, () => {
+      if (local) {
+        for (const id of local.pages) S.doc.pages[id] = clone(was.pages[id])
+        for (const id of local.dbs) S.doc.dbs[id] = clone(was.dbs[id])
+        for (const [id, space] of spaces) this.pendingSpaces.set(id, space)
+      }
+      for (const p of plans) S.doc.pages[p.id] = p.merged
+      this.fullCheck = true
+    })
     if (!this.session.live) return true
-    if (local) {
-      for (const id of local.pages) S.doc.pages[id] = clone(was.pages[id])
-      for (const id of local.dbs) S.doc.dbs[id] = clone(was.dbs[id])
-      for (const [id, space] of spaces) this.pendingSpaces.set(id, space)
-    }
-    for (const p of plans) S.doc.pages[p.id] = p.merged
-    this.fullCheck = true
-    S.render()
     for (const p of plans) if (p.review) this.queueConflict('pages', p.id, p.previous, p.live, p.server)
     return true
   }
@@ -664,6 +699,7 @@ export class Sync {
     let data = retry?.body
     try {
       if (dirty && !retry) {
+        omitLocalUploads(sent, S.base)
         data = buildCommitBody({
           cursor: from, delta: sent, currentVersions: this.versions, requestId: uid(),
           reason: this.reason, meeting: this.nextMeeting, aiWrite: this.pendingAiWrite, createInSpace,
@@ -850,7 +886,7 @@ export class Sync {
       this.markOffline()
     }
   }
-  apply(data: Snapshot, sent: Changes = {}, reset = false, keepChat = false) {
+  apply(data: Snapshot, sent: Changes = {}, reset = false, keepChat = false, restoreLocal?: () => void) {
     if (!this.session.live) return
     const restoreCell = rememberTableCaret()
     const saved = capture(),
@@ -909,6 +945,7 @@ export class Sync {
         }
       }
     }
+    restoreLocal?.()
     if (conflicts.length) {
       this.status('conflict')
       this.dirty = true
