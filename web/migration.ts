@@ -35,6 +35,7 @@ export interface MigrationPlan {
   root: MigrationPage
   media: MigrationAttachment[]
   unresolved: number
+  separateRecordNotes: number
   mediaBytes: number
   rows: number
   tables: number
@@ -123,7 +124,7 @@ interface LayoutManifest {
 interface RecordIndex {
   title: number
   rows: string[]
-  csv?: {width:number; crc:number; protected:number[]}
+  csv?: {width:number; crc:number; protected:number[]; headers?:number[]}
 }
 interface FileResolver {
   (path: string, url: string, attach: false): ArchiveSource | null
@@ -151,6 +152,8 @@ export function archiveRecordIndex(input: unknown): Record<string,RecordIndex> {
   const result: Record<string,RecordIndex>={}
   if(!input||typeof input!=='object'||Array.isArray(input))return result
   const valid=(key:unknown):key is string=>typeof key==='string'&&/^[a-f0-9]{32}$/.test(key)
+  const positions=(a:unknown,limit:number):a is number[]=>Array.isArray(a)&&
+    a.every((v,i)=>Number.isSafeInteger(v)&&v>=0&&v<limit&&(!i||a[i-1]<v))
   for(const [key,entry] of Object.entries(input)){
     if(!valid(key)||!entry||typeof entry!=='object')continue
     const {title,rows,csv}=entry as Partial<RecordIndex>
@@ -158,9 +161,10 @@ export function archiveRecordIndex(input: unknown): Record<string,RecordIndex> {
       !rows.every(valid)||new Set(rows).size!==rows.length)continue
     result[key]={title,rows}
     if(csv&&Number.isSafeInteger(csv.width)&&csv.width>title&&Number.isSafeInteger(csv.crc)&&
-      csv.crc>=0&&csv.crc<=0xffffffff&&Array.isArray(csv.protected)&&
-      csv.protected.every((v,i,a)=>Number.isSafeInteger(v)&&v>=0&&v<rows.length*csv.width&&(!i||a[i-1]<v))){
+      csv.crc>=0&&csv.crc<=0xffffffff&&
+      positions(csv.protected,rows.length*csv.width)){
       result[key].csv={width:csv.width,crc:csv.crc,protected:csv.protected}
+      if(positions(csv.headers,csv.width))result[key].csv.headers=csv.headers
     }
   }
   return result
@@ -351,6 +355,9 @@ export function parseCSVRows(text: unknown, sep = ','): string[][] {
 }
 
 export function parseCSVTable(text: unknown, filename = '', fallbackPrefix = '列 ', emptyMessage = '表格为空', keepEmptyRows=false): ParsedCsvTable {
+  return csvTable(text,filename,fallbackPrefix,emptyMessage,keepEmptyRows)
+}
+function csvTable(text: unknown, filename: string, fallbackPrefix: string, emptyMessage: string, keepEmptyRows: boolean, index?: RecordIndex): ParsedCsvTable {
   const clean = String(text ?? '').replace(/^\uFEFF+/, '')
   const sep = detectCSVDelimiter(clean, filename)
   const parsed = parseCSVRows(clean, sep)
@@ -366,6 +373,15 @@ export function parseCSVTable(text: unknown, filename = '', fallbackPrefix = '�
     }
   }
   const trimmed = Array.from({ length: width }, (_, i) => (rawHeader[i] ?? '').trim())
+  // Restore literal column names before resolving duplicates. A protected
+  // "=cost" and a user-written "'=cost" are identical on disk.
+  if(index?.csv?.width===width&&index.rows.length===dataRows.length){
+    for(const i of index.csv.headers??[]){
+      const raw=rawHeader[i]??''
+      const unguarded=unguardCSV(raw)
+      if(raw!==unguarded)trimmed[i]=unguarded
+    }
+  }
   const explicit = new Set(trimmed.filter(Boolean))
   const taken = new Set<string>()
   const top = trimmed.map((raw, i) => {
@@ -467,6 +483,9 @@ export function parseCSVCellValue(doc: NotebookDoc, c: Column, raw: unknown, opt
 function protectSpreadsheetCell(s: string): string {
   return /^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s) ? "'" + s : s
 }
+function unguardCSV(value:string):string{
+  return value.startsWith("'")&&protectSpreadsheetCell(value.slice(1))===value?value.slice(1):value
+}
 export function formatSafeCSV(rows: readonly (readonly unknown[])[], sep = ','): string {
   return encodeSafeCSV(rows,sep)
 }
@@ -484,17 +503,14 @@ function encodeSafeCSV(rows: readonly (readonly unknown[])[], sep: string, onPro
 
 function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw: string,getFile: FileResolver,settings?: LayoutPageSettings,index?: RecordIndex): ImportedTable{
   const boundless=isBoundlessExport(source.path)
-  const {top:names,rows}=parseCSVTable(raw,source.path,'列 ','表格没有列名 '+base(source.path),boundless)
-  const matchesCSV=!index?.csv||(index.csv.width===names.length&&index.csv.crc===textCRC32(raw))
-  const binding=boundless&&index&&matchesCSV&&index.rows.length===rows.length&&index.title<names.length?index:undefined
+  const matched=boundless&&index&&(!index.csv||index.csv.crc===textCRC32(raw))?index:undefined
+  const {top:names,rows}=csvTable(raw,source.path,'列 ','表格没有列名 '+base(source.path),boundless,matched)
+  const binding=matched&&(!matched.csv||matched.csv.width===names.length)&&matched.rows.length===rows.length&&matched.title<names.length?matched:undefined
   // An intentional apostrophe and a spreadsheet guard look identical in CSV.
   // Only undo a recorded guard in the matching, unmodified workspace export.
   if(binding?.csv)for(const position of binding.csv.protected){
     const fields=rows[Math.floor(position/names.length)],i=position%names.length
-    const rawValue=fields[i]
-    if(i!==binding.title&&rawValue.startsWith("'")&&protectSpreadsheetCell(rawValue.slice(1))===rawValue){
-      fields[i]=rawValue.slice(1)
-    }
+    fields[i]=unguardCSV(fields[i])
   }
   const configured=binding?.title??names.findIndex(x=>settings?.schema?.[x]?.type==='title')
   const initial=configured>=0?configured:Math.max(0,names.findIndex(x=>/^(名称|名字|标题|姓名|name|title)$/i.test(x)))
@@ -560,7 +576,29 @@ function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw
   return {db,records,metadata,boundless,byFile,assigned:new Set()}
 }
 
-function takeRecord(table: ImportedTable, path: string, label: string): MigrationPage | undefined {
+function indexedHeading(table:ImportedTable,path:string,text:string):string|undefined{
+  // The CSV keeps the complete title. A tab-only or multiline one cannot
+  // be recovered by parsing just the first line of its Markdown file.
+  const title=table.byFile.get(archiveKey(path))?.title
+  if(!title)return
+  const plain=unguardCSV(title)
+  if(!title.includes('\n')&&plain.trim())return
+  for(const candidate of [title,plain]){
+    const header='# '+candidate
+    if(text===header||text.startsWith(header+'\n\n'))return candidate
+  }
+}
+function ambiguousGuard(table:ImportedTable,path:string,heading:string,files:Set<string>):boolean{
+  if(!table.boundless||table.byFile.size||!archiveKey(path))return false
+  const guarded=protectSpreadsheetCell(heading)
+  const plain=unguardCSV(guarded)
+  if(guarded===plain||(table.records.get(guarded.trim())?.length??0)<2)return false
+  // An old ZIP can encode both @name and '@name as the same CSV value.
+  // Directory order is not evidence of which body belongs to which row.
+  const folder=directory(path)+'/'
+  return files.has(folder+safePart(guarded,'Untitled'))&&files.has(folder+safePart(plain,'Untitled'))
+}
+function takeRecord(table: ImportedTable, path: string, label: string, heading:string): MigrationPage | undefined {
   const fileKey=table.boundless?archiveKey(path):''
   if(table.byFile.size&&!table.byFile.has(fileKey))return
   const queue=(key: string)=>{
@@ -576,7 +614,7 @@ function takeRecord(table: ImportedTable, path: string, label: string): Migratio
   // Old archives have no index. An empty title was rendered as the localized
   // placeholder; a leading apostrophe may be a CSV guard or real note text.
   const blank=displayName(base(stem(path)))==='Untitled'&&(label==='未命名'||label==='Untitled')
-  const guarded=protectSpreadsheetCell(label)
+  const guarded=protectSpreadsheetCell(heading).trim()
   const protectedTitle=(raw: string)=>raw.startsWith("'")&&raw.slice(1).normalize('NFC').trim()===label&&
     protectSpreadsheetCell(raw.slice(1))===raw
   let record=table.byFile.get(fileKey)
@@ -584,7 +622,8 @@ function takeRecord(table: ImportedTable, path: string, label: string): Migratio
     const original=record.title.normalize('NFC').trim()
     if(table.assigned.has(record.id)||!(original===label||protectedTitle(record.title)||(!original&&blank)))record=undefined
   }
-  record??=(blank?queue(''):undefined)??queue(label)??(guarded!==label?queue(guarded):undefined)
+  record??=(blank&&label==='未命名'?queue(''):undefined)??queue(label)??
+    (guarded!==label?queue(guarded):undefined)??(blank?queue(''):undefined)
   if(!record)return
   table.assigned.add(record.id)
   if(protectedTitle(record.title))record.title=record.title.slice(1)
@@ -694,6 +733,8 @@ export async function prepareMigration(
   }
   const docs=[...tables.sort((a,b)=>Number(/_all\.csv$/i.test(b.path))-Number(/_all\.csv$/i.test(a.path))),...notes.sort((a,b)=>a.path.split('/').length-b.path.split('/').length)]
   const bodies: {p: MigrationPage; file: ArchiveSource; text: string}[]=[]
+  const recordNames=new Set(notes.filter(f=>isBoundlessExport(f.path)).map(f=>directory(f.path)+'/'+displayName(base(stem(f.path)))))
+  let separateRecordNotes=0
   let counter=0
   for(const file of docs){
     ensureActive(signal);notify?.(++counter,docs.length,file.path)
@@ -702,11 +743,16 @@ export async function prepareMigration(
     const allPage=notionAll.get(key)
     if(database&&/\.csv$/i.test(file.path)&&!/_all\.csv$/i.test(file.path)&&allPage){pages.set(file.path,allPage);continue}
     let text=(await (await file.read(signal||undefined)).text()).replace(/^\uFEFF+/,'').replace(/\r\n?/g,'\n')
-    const heading=!database?text.match(/^# (.+)(?:\n|$)/):null
-    if(heading)text=text.slice(heading[0].length).replace(/^\n/,'')
-    const label=(heading?.[1]?.trim()||name).normalize('NFC')
     const table=dbs.get(owner(directory(file.path)))
-    const record=table&&!database?takeRecord(table,file.path,label):undefined
+    const indexed=table&&!database?indexedHeading(table,file.path,text):undefined
+    const heading=!database&&indexed===undefined?text.match(/^# (.+)(?:\n|$)/):null
+    if(indexed!==undefined)text=text.slice(2+indexed.length).replace(/^\n\n/,'')
+    else if(heading)text=text.slice(heading[0].length).replace(/^\n/,'')
+    const raw=(indexed??heading?.[1]??name).normalize('NFC')
+    const label=indexed!==undefined?raw.trim():raw.trim()||name.normalize('NFC')
+    const ambiguous=table&&!database&&ambiguousGuard(table,file.path,raw,recordNames)
+    if(ambiguous)separateRecordNotes++
+    const record=table&&!database&&!ambiguous?takeRecord(table,file.path,label,raw):undefined
     const p=record||(newPage(label,null,{blocks:[]}) as MigrationPage)
     const style=settings(file.path)
     if(notionId(file.path))p.notionLayout=true
@@ -932,7 +978,7 @@ export async function prepareMigration(
   for(const p of Object.values(doc.pages))if(!p.blocks.length)p.blocks.push(block())
   validateDoc(doc)
   const media=[...attachments.values()]
-  return {doc,root,media,unresolved,mediaBytes:media.reduce((n,m)=>n+m.src.size,0),
+  return {doc,root,media,unresolved,separateRecordNotes,mediaBytes:media.reduce((n,m)=>n+m.src.size,0),
     rows:Object.values(doc.pages).filter(p=>p.db).length,tables:Object.keys(doc.dbs).length,notes:notes.length}
 }
 export async function saveMigration(
@@ -1065,13 +1111,14 @@ export function exportEntries(
       }))
     }
     const title=db.columns.findIndex(c=>c.type==='title'),width=db.columns.length
-    const guarded:number[]=[]
+    const guarded:number[]=[],headers:number[]=[]
     const csvBody=encodeRows&&encodeRows!==delimited&&encodeRows!==formatSafeCSV?encodeRows(matrix,',',true):encodeSafeCSV(matrix,',',(y,x)=>{
-      if(y>0&&x!==title)guarded.push((y-1)*width+x)
+      if(y===0)headers.push(x)
+      else guarded.push((y-1)*width+x)
     })
-    if(keys.length){
+    if(keys.length||headers.length){
       const index:RecordIndex={title,rows:keys}
-      if(guarded.length)index.csv={width,crc:textCRC32(csvBody.replace(/\r\n?/g,'\n')),protected:guarded}
+      if(guarded.length||headers.length)index.csv={width,crc:textCRC32(csvBody.replace(/\r\n?/g,'\n')),protected:guarded,headers}
       records[archiveKey(path)]=index
     }
     out.push({path,data:'\ufeff'+csvBody})

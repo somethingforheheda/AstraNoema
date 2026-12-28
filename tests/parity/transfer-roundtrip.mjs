@@ -114,8 +114,12 @@ test('Workspace archive keeps bodies and row identity for escaped and duplicate 
       'same',
       '未命名',
       '',
+      '\t',
+      '\n- agenda',
+      'alpha\nbeta',
     ]
     const notes = ['Normal', '=2+3', '- item', '+region', '@march', "'@march", "'=10+1", "'- item", '+13', '-12', '']
+    notes.push('\t', '\n- agenda', 'line one\nline two')
     const order = names.map((_, i) => 'row' + i)
     const pages = {
       paper: note('paper', 'Restore source', [
@@ -153,8 +157,10 @@ test('Workspace archive keeps bodies and row identity for escaped and duplicate 
         page: 'paper',
         title: 'Tickets',
         columns: [
-          { id: 'title', name: 'Title', type: 'title', width: 183, options: [] },
+          { id: 'title', name: '- Topic', type: 'title', width: 183, options: [] },
           { id: 'detail', name: 'Detail', type: 'text', width: 171, options: [] },
+          { id: 'amount', name: '=Cost', type: 'text', width: 150, options: [] },
+          { id: 'quoted', name: "'=Cost", type: 'text', width: 150, options: [] },
         ],
         order,
         templates: [],
@@ -178,6 +184,8 @@ test('Workspace archive keeps bodies and row identity for escaped and duplicate 
     const packed = await readZip(new Blob([buffer]))
     const csv = packed.find((f) => f.path.includes('Tickets ') && f.path.endsWith('.csv'))
     const matrix = parseCSVRows(await (await csv.read()).text())
+    assert.deepEqual(matrix[0], ["'- Topic", 'Detail', "'=Cost", "'=Cost"])
+    assert.deepEqual(db.columns.map((c) => c.name), ['- Topic', 'Detail', '=Cost', "'=Cost"])
     assert.equal(matrix[3][0], "'- important")
     assert.equal(matrix[6][0], "'=demo")
     assert.equal(matrix[2][1], "'=2+3")

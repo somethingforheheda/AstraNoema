@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import type {Database} from '../web/types.js'
+import type {Database,NotebookDoc} from '../web/types.js'
 import {readZip,writeZip,directoryFiles} from '../public/archive.js'
 import {resolveLink,relativePath,prepareMigration,saveMigration,exportEntries,parseCSVRows,parseCSVTable,inferCSVColumnType,formatSafeCSV,parseCSVCellValue} from '../public/migration.js'
 import {block,display,delimited,pages,validateDoc,importedCaption,workspace,newPage,createDB,col,row} from '../public/model.js'
@@ -482,4 +482,75 @@ test('ZIP restores only proven CSV guards, even across repeated round trips, pre
   // no longer establish which apostrophes were added during the export.
   const edited=entries.map(e=>e===csv?{...e,data:String(e.data).replace('normal','changed')}:e)
   assert.deepEqual((await read(edited)).values,['changed',...guarded.slice(1)])
+})
+
+function casesZIP(titles:string[],headers=['Title','Memo']){
+  const source=workspace()
+  const owner=newPage('Sheet',null,{database:true})
+  source.pages[owner.id]=owner
+  source.home=owner.id
+  const columns=headers.map((name,i)=>col(i?'text':'title',name))
+  const b=createDB(source,owner,'Sheet',columns)
+  owner.blocks=[b]
+  titles.forEach((title,i)=>{
+    const p=row(source,source.dbs[b.db],title,{[columns[1].id]:title==='word'?'=tag':'tag'+i})
+    p.blocks=[block('text','body'+i)]
+  })
+  return exportEntries(source,pages(source),p=>'# '+(p.title||'未命名')+'\n\n'+p.blocks[0].html,display,delimited,()=>null)
+}
+async function readCasesZIP(entries: ReturnType<typeof exportEntries>){
+  const plan=await stage(entries)
+  const doc:NotebookDoc=plan.doc,db=Object.values(doc.dbs)[0]
+  return {headers:db.columns.map(c=>c.name),separate:plan.separateRecordNotes,rows:db.order.map(id=>{
+    const p=doc.pages[id]
+    return [p.title,p.props[db.columns[1].id],p.blocks.map(b=>b.html).join('|')]
+  }),extra:Object.values(doc.pages).filter(p=>!p.db&&!p.database&&p.id!==doc.home).map(p=>[p.title,p.blocks.map(b=>b.html).join('|')])}
+}
+test('workspace ZIP handles header collisions', async()=>{
+  const headers=['- 队列','@主持', "'@主持",'+hours','=B1','- cost',"'- cost",' =tag']
+  for(const titles of [['Task'],[]]){
+    const entries=casesZIP(titles,headers)
+    const csv=entries.find(e=>e.path.endsWith('.csv'))!
+    const first=parseCSVRows(csv.data)[0]
+    assert.deepEqual(first.slice(1,3),["'@主持","'@主持"])
+    const result=await readCasesZIP(entries)
+    assert.deepEqual(result.headers,headers)
+    const plain=await readCasesZIP(entries.filter(e=>e.path!=='boundless-layout.json'))
+    assert.deepEqual(plain.headers.slice(1,3),["'@主持","'@主持 2"])
+  }
+})
+test('workspace ZIP handles whitespace headings',async()=>{
+  const titles=['\t','  ','\r=1','\n- agenda','alpha\nbeta','  +one',"'@me"]
+  const result=await readCasesZIP(casesZIP(titles).reverse())
+  assert.deepEqual(result.rows,titles.map((s,i)=>[s.replace(/\r/g,'\n'),'tag'+i,'body'+i]))
+  assert.deepEqual(result.extra,[])
+})
+for (const kind of ['no-index','external-edit'])test('workspace ZIP handles legacy spaces '+kind,async()=>{
+  const titles=['pa','  =task','\t=2','\t@memo',' +7','\t12','word']
+  let entries=casesZIP(titles)
+  if(kind==='no-index')entries=entries.filter(e=>e.path!=='boundless-layout.json')
+  else entries=entries.map(e=>e.path.endsWith('.csv')?{...e,data:String(e.data).replace('tag0','changed')}:e)
+  const result=await readCasesZIP(entries.reverse())
+  assert.deepEqual(result.rows,titles.map((s,i)=>[s,s==='word'?"'=tag":kind==='external-edit'&&!i?'changed':'tag'+i,'body'+i]))
+  assert.deepEqual(result.extra,[])
+})
+test('workspace ZIP handles literal Untitled before localized unnamed placeholder',async()=>{
+  const titles=['','Untitled','未命名']
+  const result=await readCasesZIP(casesZIP(titles).filter(e=>e.path!=='boundless-layout.json').reverse())
+  assert.deepEqual(result.rows,titles.map((s,i)=>[s,'tag'+i,'body'+i]))
+  assert.deepEqual(result.extra,[])
+})
+test('workspace ZIP handles old ambiguous guard',async()=>{
+  const titles=['@ticket',"'@ticket"]
+  const entries=casesZIP(titles)
+  const bare=entries.filter(e=>e.path!=='boundless-layout.json')
+  const before=await readCasesZIP(bare)
+  const reversed=await readCasesZIP([...bare].reverse())
+  const intact=await readCasesZIP([...entries].reverse())
+  assert.deepEqual(intact.rows,titles.map((s,i)=>[s,'tag'+i,'body'+i]))
+  for(const result of [before,reversed]){
+    assert.equal(result.separate,2)
+    assert.deepEqual(result.rows,[["'@ticket","tag0",""],["'@ticket","tag1",""]])
+    assert.deepEqual(result.extra.sort(),[["'@ticket","body1"],["@ticket","body0"]].sort())
+  }
 })

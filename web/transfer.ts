@@ -788,6 +788,7 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
       plan.root.columnLayout?note(L('已读取分栏布局、页面图标和数据库视图。','Column layout, icons and database views loaded.')):
         plan.notes>1?note(L('按目录还原页面层级。普通 Markdown 导出不包含原始封面、分栏和视图设置。','Folders restore the page hierarchy. Plain Markdown omits cover, column and view settings.')):null,
       plan.unresolved?note(plan.unresolved+L(' 个本地链接找不到文件，将保留原文。',' unresolved local links will remain as text.')):null,
+      plan.separateRecordNotes?note(plan.separateRecordNotes+L(' 份正文无法区分对应的同名记录，将保留为独立页面。',' record notes have ambiguous titles and will be kept as separate pages.')):null,
       ...warningNotes(warnings),
       line(),note(S.store?.private?L('点击「导入」后，页面和引用的文件会保存到私有服务器。','Import saves the pages and referenced files on your private server.'):
         L('页面和引用的文件会保存在当前浏览器中。','Pages and referenced files will be saved in this browser.'))),
