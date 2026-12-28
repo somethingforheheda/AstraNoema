@@ -180,6 +180,12 @@ def test_static_assets_use_etag_revalidation_while_api_stays_no_store(server):
     assert owner.get("/mode.json").headers["cache-control"] == "no-store"
     assert owner.get("/").headers["cache-control"] == "no-store"
     assert owner.post("/api/team", json={"action": "me"}).headers["cache-control"] == "no-store"
+    style = owner.get("/database.css")
+    rev = style.headers["etag"].strip('"')
+    assert len(rev) == 24 and f'href="/database.css?v={rev}"' in owner.get("/").text
+    versioned = owner.get("/database.css?v=" + rev)
+    assert versioned.status_code == 200 and versioned.content == style.content
+    assert owner.post("/api/team", json={"action": "sync"}).headers["x-boundless-db-css"] == rev
 
 
 def test_opening_excerpt_is_private_projected_bounded_and_revocable(server):

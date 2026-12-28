@@ -1,4 +1,5 @@
 import { isRecord as record } from './values'
+import { watchDatabaseStyle } from './database-style'
 import type { Registration, SiteActor } from './site-route'
 import { clearTabSessionState, clearTeamCache, clearWorkspaceCache, currentGeneration, sameCacheLogin, stopLocalCache } from './cache-session'
 
@@ -322,6 +323,7 @@ export async function send<T = Data>(
   const deleting = team && action === 'workspace-delete'
   const scope = deleting ? boundWorkspace() : undefined
   if (deleting && !scope) throw new Issue(409, '工作空间尚未确认')
+  const checkStyle = endpoint === '/api/team' && action === 'sync' ? watchDatabaseStyle() : undefined
   const { response, current, sameLogin } = await post(
     endpoint, JSON.stringify({ ...body, action }), signal, {}, undefined, team ? action : undefined,
   )
@@ -340,6 +342,7 @@ export async function send<T = Data>(
     sameLogin()
   } else {
     current()
+    checkStyle?.(response)
     if (scope) {
       if (scope !== boundWorkspace() || !record(data) || data.ok !== true) throw new Issue(502, '未确认工作空间删除结果')
       if (closedWorkspace === scope) return data

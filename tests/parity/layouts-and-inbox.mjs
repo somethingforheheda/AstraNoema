@@ -110,6 +110,110 @@ async function dragCardToSection(page, rowId, targetSectionLocator) {
   )
 }
 
+test('A reconnected tab picks up database CSS without replacing the editor or losing input', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = await apiClient(base, authenticated)
+    const { rev, access } = await api('sync')
+    const chart = { id: 'plot', type: 'database', db: 'work', views: [
+      mkView('trend', 'Report', 'chart', { chart: 'column', group: 'title', chartValue: 'hours', chartAgg: 'sum' }),
+    ] }
+    const pages = {
+      account: mkPage('account', 'Monthly report', null, [{ id: 'lead', type: 'text', html: 'Original' }, chart]),
+      alternate: mkPage('alternate', 'Other note', null, [{ id: 'other', type: 'text', html: 'Example' }]),
+      week: mkPage('week', 'Week one', 'account', [], { db: 'work', num: 1, props: { hours: 12 } }),
+    }
+    const work = { id: 'work', page: 'account', title: 'Monthly totals', columns: [
+      mkCol('title', 'title', 'Week'), mkCol('hours', 'number', 'Hours'),
+    ], order: ['week'], seq: 1, templates: [] }
+    await api('commit', { since: rev, access, versions: { pages: {}, dbs: {} }, request: randomUUID(), delta: { pages, dbs: { work } } })
+    const page = await openPage(browser, base, cookie)
+    const prior = 'a'.repeat(24)
+    const broken = 'b'.repeat(24)
+    const stale = '.database.layout-chart>.db-canvas{--overshoot:180px}.column-chart{justify-content:flex-start}'
+    const isSync = r => r.url() === base + '/api/team' && r.postDataJSON()?.action === 'sync'
+    const styles = []
+    let version = prior
+    let navigations = 0
+    try {
+      page.setDefaultTimeout(5500)
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (request.isNavigationRequest()) {
+          navigations++
+          const response = await route.fetch()
+          const body = (await response.text()).replace(/href="\/database\.css[^"]*"/, 'href="/database.css?v=' + prior + '"')
+          return route.fulfill({ response, body })
+        }
+        if (url.pathname === '/database.css') {
+          const v = url.searchParams.get('v')
+          styles.push(v)
+          if (v === broken) return route.abort()
+          if (v === prior) {
+            const response = await route.fetch()
+            return route.fulfill({ response, body: await response.text() + stale })
+          }
+        }
+        if (isSync(request) && version) {
+          const response = await route.fetch()
+          const headers = { ...response.headers(), 'x-boundless-db-css': version }
+          return route.fulfill({ response, headers })
+        }
+        return route.continue()
+      })
+      const reveal = async (id) => {
+        await page.locator('#sidebar .side-page[data-page="' + id + '"] .page-open').first().click()
+        await waitForEditor(page, id)
+      }
+      const sync = async next => {
+        version = next
+        const done = page.waitForResponse(r => isSync(r.request()))
+        await page.evaluate(() => window.dispatchEvent(new Event('online')))
+        return (await done).headers()['x-boundless-db-css']
+      }
+      await page.goto(base + '/#/account')
+      await waitForEditor(page, 'account')
+      await reveal('alternate')
+      await reveal('account')
+      const panel = page.locator('#scroll .chart-panel')
+      const overflow = () => panel.evaluate(el =>
+        el.getBoundingClientRect().right - el.closest('.doc').querySelector('.page-title').getBoundingClientRect().right)
+      assert.ok(await overflow() > 100)
+      await sync(prior)
+      assert.deepEqual(styles, [prior])
+      const lead = page.locator('#scroll .b-text .rich').first()
+      await lead.click()
+      await page.keyboard.press('End')
+      await page.keyboard.insertText(' retained')
+      const original = await lead.elementHandle()
+      const latest = await sync('')
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('.column-chart')).justifyContent === 'space-around')
+      assert.ok(Math.abs(await overflow()) <= 1)
+      assert.match(latest, /^[a-f0-9]{24}$/)
+      await sync('')
+      assert.deepEqual(styles, [prior, latest])
+      const failure = page.waitForEvent('requestfailed', req => req.url().endsWith('?v=' + broken))
+      await sync(broken)
+      await failure
+      await page.waitForFunction(() => document.querySelectorAll('link[href^="/database.css"]').length === 1)
+      assert.ok(Math.abs(await overflow()) <= 1, 'failed CSS load must leave the working sheet active')
+      await sync(broken)
+      await sync('invalid')
+      await sync('')
+      assert.deepEqual(styles, [prior, latest, broken])
+      assert.equal(navigations, 1)
+      assert.equal(await original.evaluate(el => el === document.activeElement && el.textContent.includes('retained')), true)
+      const saved = page.waitForResponse(r => r.url() === base + '/api/team' && r.request().postDataJSON()?.action === 'commit')
+      await page.keyboard.insertText(' text')
+      await saved
+      assert.match((await api('sync')).doc.pages.account.blocks[0].html, /retained text/)
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
 test('Inline charts fit the reading column and keep dense bars and long values accessible', async () => {
   await withWorkspace(async (base, browser) => {
     const { authenticated, cookie } = await newOwner(base)

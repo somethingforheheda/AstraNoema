@@ -108,6 +108,13 @@ impl App {
             let tag = format!("\"{}\"", &digest(&data)[..24]);
             files.insert(format!("/{file}"), Asset { data, mime, tag });
         }
+        let entry = entry.replace(
+            "href=\"/database.css\"",
+            &format!(
+                "href=\"/database.css?v={}\"",
+                files["/database.css"].tag.trim_matches('"')
+            ),
+        );
         // Never scan the public directory. The full subsets are loaded only
         // when a browser without the corresponding local face requests one.
         let mut fonts = HashMap::new();
@@ -607,10 +614,19 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
             }
             db_lane(&app, !dispatch::read(cmd)).await?
         };
+        let syncing = cmd == "sync";
         return blocking(move || {
             let _lane = lane;
             let _payload = payload;
-            dispatch::api(&app, &r, &h, m)
+            let mut reply = dispatch::api(&app, &r, &h, m)?;
+            if syncing {
+                add_header(
+                    &mut reply,
+                    "x-boundless-db-css",
+                    app.files["/database.css"].tag.trim_matches('"'),
+                )?;
+            }
+            Ok(reply)
         })
         .await;
     }
