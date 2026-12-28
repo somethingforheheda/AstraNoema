@@ -4,6 +4,7 @@ import {icon} from './icons.js'
 import {panelViewport, panelPosition, lockPanel} from './panels.js'
 import {makePicker, closePicker} from './picker.js'
 import {clamp, colors} from './model.js'
+import {startSkin} from './skin.js'
 function $(selector, root = document) {
   return root ? root.querySelector(selector) : null;
 }
@@ -1165,6 +1166,7 @@ function bindGripInput() {
   window.addEventListener("bl:end", pointer);
 }
 function initUI() {
+  startSkin();
   bindComposition(window);
   bindGripInput();
   window.addEventListener("bl:end", () => pruneModals(true));

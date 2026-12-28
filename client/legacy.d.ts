@@ -321,6 +321,10 @@ declare module '*/public/rich.js' {
   ): void
 }
 
+declare module '*/public/skin.js' {
+  export const startSkin: typeof import('../web/skin.ts').startSkin
+  export const skinPicker: typeof import('../web/skin.ts').skinPicker
+}
 declare module '*/public/ui.js' {
   type Page = import('./net').Page
   type Child = Node | string | number | boolean | null | undefined | readonly Child[]

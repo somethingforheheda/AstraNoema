@@ -1,6 +1,7 @@
 import { S, exportAll, page, editing, canManagePage, showHistory } from '../public/state.js'
 import { workspaceName } from '../public/model.js'
 import { animateUI, motionPreference } from '../public/motion.js'
+import { skinPicker } from '../public/skin.js'
 import {
   type Child,
   L,
@@ -232,6 +233,7 @@ function preferencesPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel
           ),
           theme,
         ),
+        skinPicker(pref.lang === 'en'),
         setRow(
           L('高对比度', 'High contrast'),
           L(
@@ -1220,7 +1222,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       subtitle: '选择你心仪的外观、动效和界面语言',
       subtitleEn: 'Choose your preferred appearance, motion, and display language',
       glyph: 'palette',
-      keywords: '偏好 外观 主题 深色 浅色 暗黑 系统 语言 英文 中文 动效 动画 快捷键 preferences appearance theme dark light language motion contrast shortcuts',
+      keywords: '偏好 外观 主题 皮肤 雾松 宣纸 晴海 星野 杏暮 石墨 深色 浅色 暗黑 系统 语言 英文 中文 动效 动画 快捷键 preferences appearance theme skin dark light language motion contrast shortcuts',
     },
     {
       id: '存储与缓存',

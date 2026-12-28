@@ -1,6 +1,7 @@
 import { base, workspaceBase, isPublicPath, config, expire, clearExpiredLogin, isLoginScreen } from './net'
 import { startTeamCache, watchTabSession, workspaceLogin } from './cache-session'
 import { homeVisit, siteHome } from './site-route'
+import { startSkin } from '../public/skin.js'
 import './team.css'
 import './agent.css'
 import './portrait.css'
@@ -57,6 +58,7 @@ function showFirstPage(first: { title: string; icon: string; lines: string[][]; 
 }
 
 async function boot() {
+  startSkin()
   watchTabSession()
   window.boundlessPath = base
   const [fragment, params] = location.hash.split('?')

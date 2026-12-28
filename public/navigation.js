@@ -2,6 +2,7 @@
 import {S, hasPageAccess, viewOwner, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {pageFontPicker} from './font-picker.js'
+import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
 import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput, captureFocusHint, restoreFocus, isFocusableVisible, rebindMenuIn, menuAnchoredIn} from './ui.js'
@@ -354,6 +355,7 @@ function workspaceMenu(target) {
       preferences();
       workspaceMenu(r);
     }, "btn " + (pref.theme === mode ? "active" : "")))),
+    skinPicker(pref.lang === "en"),
     toggle(L("\u51CF\u5C11\u52A8\u6001\u6548\u679C", "Reduce motion"), !!pref.reduceMotion, (on) => {
       pref.reduceMotion = on;
       preferences();

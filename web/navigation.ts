@@ -1,6 +1,7 @@
 import {S,hasPageAccess,viewOwner,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {pageFontPicker} from './font-picker.js'
+import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
 import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,dayKey,pageSearchText} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
@@ -295,6 +296,7 @@ function workspaceMenu(target:MenuAnchor){
     line(),label(L('外观','Appearance')),div('choices',...[
       ['sun','light',L('浅色','Light')],['moon','dark',L('深色','Dark')],['monitor','system',L('系统','System')]
     ].map(([ic,mode,txt])=>btn(ic,txt,()=>{pref.theme=mode;preferences();workspaceMenu(r)},'btn '+(pref.theme===mode?'active':'')))),
+    skinPicker(pref.lang==='en'),
     toggle(L('减少动态效果','Reduce motion'),!!pref.reduceMotion,(on:boolean)=>{pref.reduceMotion=on;preferences();motionPreference(on)}),
     item('language',L('界面语言','Language'),()=>{pref.lang=pref.lang==='zh'?'en':'zh';preferences();S.render()},L('English','简体中文')),
     line(),item('book',L('模板中心','Templates'),()=>S.templates?.()),

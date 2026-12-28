@@ -3,6 +3,7 @@ import {icon} from './icons.js'
 import {panelViewport,panelPosition,lockPanel} from './panels.js'
 import {makePicker,closePicker} from './picker.js'
 import {clamp,colors} from './model.js'
+import {startSkin} from './skin.js'
 export {icon}
 
 export interface LastColorPref {
@@ -1451,6 +1452,7 @@ function bindGripInput(): void {
   window.addEventListener('bl:end',pointer)
 }
 export function initUI(): void {
+  startSkin()
   bindComposition(window)
   bindGripInput()
   window.addEventListener('bl:end',()=>pruneModals(true))

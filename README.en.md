@@ -73,6 +73,7 @@ Every database record is a full page. Share one data source seamlessly across **
 ### 3. Multi-Workspace, Unified Settings & Real-Time Collaboration
 
 - Search **Settings** for accounts, members, appearance, devices, notifications, the sidebar, import and export, AI, MCP and activity logs. Each workspace has its own membership and page permissions.
+- In **Settings → Preferences → Appearance**, choose Pine, Rice paper, Ocean, Starlight, Apricot or Graphite. Each skin supports light, dark and system modes. Your browser remembers the choice across workspaces. Fonts and covers still belong to individual pages.
 - Click **+** beside **Shared** or choose **Start collaborating** to create a private page and open **Share**. Select people or groups, review access and confirm. For someone outside the workspace, use **Invite by link** and send the single-use link privately.
 - In **Settings → Teamspaces & groups**, create a teamspace. Use **+** beside its name to add a page, or drag a top-level page you own into a teamspace you can edit. Review access changes before confirming.
 - Start from a template and recover pages from history or Trash. Collaborate with live cursors, @mentions, block comments and incremental sync. Public links can allow viewing, commenting or editing.
