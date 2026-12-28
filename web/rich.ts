@@ -129,8 +129,9 @@ export function inlineMarkdown(text?: string | null): string {
 export const attachmentURL=(url?: string | null): boolean => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url||'')
 export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='markdown'): Block[] {
   const lines=source.replace(/\r\n?/g,'\n').split('\n')
-  // Plain clipboard text and .txt files keep one editable block per line.
-  const keepLines=mode==='lines'||mode==='paste'&&!lines.some(line=>
+  // TXT imports are literal, including indentation, empty lines and fences.
+  if(mode==='lines')return lines.map(line=>block('text',line))
+  const keepLines=mode==='paste'&&!lines.some(line=>
     /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line))
   if(!keepLines&&lines.at(-1)==='')lines.pop()
   const result: Block[]=[]

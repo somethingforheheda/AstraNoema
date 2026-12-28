@@ -44,7 +44,7 @@ export function parseImportedNote(text: unknown, filename = ''): { title: string
   const clean=String(text??'').replace(/^\uFEFF/,'')
   if(clean.includes('\u0000'))throw new TransferError('corrupt-source',L('笔记文件包含二进制控制字符，无法导入','Note contains binary null bytes'))
   const safeName=typeof filename==='string'?filename.replaceAll('\\','/').split('/').pop()?.replace(/[\u0000-\u001f\u007f]+/g,'').replace(/\.[^.]+$/,'').replace(/^[.\s]+|[.\s]+$/g,'')||'':''
-  const head=clean.match(/^# ([^\r\n]+)(?:\r\n?|\n|$)/)
+  const head=/\.txt$/i.test(filename)?null:clean.match(/^# ([^\r\n]+)(?:\r\n?|\n|$)/)
   const title=head?.[1]?.trim()||safeName||'Untitled'
   const body=head?clean.slice(head[0].length).replace(/^(?:[ \t]*(?:\r\n?|\n))+/,''):clean
   return {title,body}

@@ -112,7 +112,8 @@ function inlineMarkdown(text) {
 const attachmentURL = (url) => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url || "");
 function parseMarkdown(source, mode = "markdown") {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
-  const keepLines = mode === "lines" || mode === "paste" && !lines.some((line) => /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line));
+  if (mode === "lines") return lines.map((line) => block("text", line));
+  const keepLines = mode === "paste" && !lines.some((line) => /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line));
   if (!keepLines && lines.at(-1) === "") lines.pop();
   const result = [];
   let code = null;

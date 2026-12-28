@@ -456,7 +456,7 @@ function splicePastedBlocks(target, before, after, parsed, richTypes) {
   if (after) {
     const last = out[out.length - 1];
     if (inlineMergeable(last)) last.html = (last.html || "") + after;
-    else out.push(block("text", after));
+    else out.push(block("text", "", { html: after }));
   }
   const base = (target.depth || 0) + Number(toggle && !target.closed);
   const indent = toggle ? out[1]?.depth || 0 : 0;

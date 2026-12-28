@@ -74,6 +74,214 @@ function waitTeamAction(page, baseUrl, action, predicate) {
   )
 }
 
+test('Rich suffixes survive pasting a fenced block, divider or Markdown table', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = makeApi(base, authenticated)
+    const cases = [
+      ['code', '~~~js\nlet a = 2\n~~~', '<strong>右边</strong>'],
+      ['divider', 'section\n---', '&amp; &lt;literal&gt;'],
+      ['table', '| A | B |\n| --- | --- |\n| x | y |', '<em>尾部 &amp; 文本</em>'],
+    ]
+    const blocks = cases.map(([id, , suffix]) => ({id, type:'text', html:'左边' + suffix}))
+    const page = {id:'paste', title:'Paste', parent:null, blocks, props:{}, created:Date.now(), updated:Date.now()}
+    await commitDelta(api, {pages:{paste:page},dbs:{}})
+    const p = await openPage(browser, base, cookie)
+    try {
+      await p.goto(base + '/#/paste')
+      await waitForEditor(p, 'paste')
+      for (const [id, data] of cases) {
+        const editor = p.locator('#scroll [data-bid="' + id + '"] .rich').first()
+        const saving = waitTeamAction(p, base, 'commit')
+        await editor.evaluate((node, text) => {
+          node.focus()
+          getSelection().collapse(node.firstChild, 2)
+          const clipboardData = new DataTransfer()
+          clipboardData.setData('text/plain', text)
+          node.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData}))
+        }, data)
+        await saving
+      }
+      const after = (await api('sync')).doc.pages.paste.blocks
+      await p.reload()
+      await waitForEditor(p, 'paste')
+      const suffixes = cases.map(([type]) => after[after.findIndex(b => b.type === type)+1])
+      assert.deepEqual(suffixes.map(b => b.html), cases.map(c => c[2]))
+      for (const b of suffixes) {
+        const el = p.locator('#scroll [data-bid="' + b.id + '"] .rich')
+        assert.equal(await el.innerHTML(), b.html)
+      }
+    } finally {
+      await p.context().close()
+    }
+  })
+})
+
+test('TXT files keep literal markup and blank lines when imported beside Markdown', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = makeApi(base, authenticated)
+    const initial = await api('sync')
+    const p = await openPage(browser, base, cookie)
+    try {
+      await p.goto(base + '/')
+      await waitForEditor(p)
+      await p.locator('#sidebar [aria-label="工作区工具"]').click()
+      await p.locator('#pop button').filter({hasText:'导入'}).first().click()
+      const [chooser] = await Promise.all([
+        p.waitForEvent('filechooser'),
+        p.locator('#dialog button').filter({hasText:'Markdown 或纯文本'}).click(),
+      ])
+      const lines = ['# Original', '', '  - **留住星号**', '[ ] 待办', '    indent', 'a & b <c>', '~~~', 'const n = 1', '~~~', '']
+      const saving = waitTeamAction(p, base, 'commit')
+      await chooser.setFiles([
+        {name:'Literal.TXT',mimeType:'text/plain',buffer:Buffer.from('\uFEFF'+lines.join('\r\n'))},
+        {name:'Format.md',mimeType:'text/markdown',buffer:Buffer.from('# Formatted\n\n- **List**')},
+      ])
+      await saving
+      const added = Object.values((await api('sync')).doc.pages).filter(v => !initial.doc.pages[v.id])
+      assert.equal(added.length, 2)
+      const md = added.find(page => page.title === 'Formatted')
+      assert.equal(md.blocks[0].type, 'bullet')
+      assert.equal(md.blocks[0].html, '<strong>List</strong>')
+      const txt = added.find(page => page.id !== md.id)
+      assert.deepEqual([txt.title,txt.blocks.map(b => b.type)], ['Literal',lines.map(()=>'text')])
+      await p.goto(base + '/#/' + txt.id)
+      await p.reload()
+      await waitForEditor(p, txt.id)
+      assert.deepEqual(await p.locator('#scroll .block.b-text .rich').allTextContents(), lines)
+    } finally {
+      await p.context().close()
+    }
+  })
+})
+
+test('Dropping at a nested block edge keeps the whole branch collapsible', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = makeApi(base, authenticated)
+    const blocks = [
+      {id:'parent',type:'toggle',html:'Group'},
+      {id:'child',type:'text',depth:1,html:'First'},
+      {id:'sibling',type:'text',depth:1,html:'Second'},
+      {id:'outside',type:'text',html:'Move'},
+      {id:'tail',type:'text',html:'End'},
+    ]
+    const nested = {id:'nested',parent:null,title:'Nested',blocks,props:{},created:Date.now(),updated:Date.now()}
+    await commitDelta(api, {pages:{nested},dbs:{}})
+    const p = await openPage(browser, base, cookie)
+    try {
+      await p.goto(base + '/#/nested')
+      await waitForEditor(p, 'nested')
+      const row = id => p.locator('#scroll .block[data-bid="'+id+'"]')
+      const dragToEdge = async (src, dst) => {
+        const box = await row(dst).boundingBox()
+        const saved = waitTeamAction(p, base, 'commit')
+        await row(src).hover()
+        await row(src).locator('.grip').dragTo(row(dst), {
+          targetPosition:{x:box.width-6,y:box.height-5}, timeout:4500,
+        })
+        await saved
+      }
+      await dragToEdge('outside','child')
+      const saved = waitTeamAction(p, base, 'commit')
+      await row('parent').locator('.toggle-marker').click()
+      await saved
+      await p.reload()
+      await waitForEditor(p, 'nested')
+      const closed = (await api('sync')).doc.pages.nested.blocks
+      assert.equal(closed[0].closed,true)
+      assert.deepEqual(closed.map(b => [b.id,b.depth||0,!!b.columns]), [
+        ['parent',0,false],['child',1,false],['outside',1,false],['sibling',1,false],['tail',0,false],
+      ])
+      assert.deepEqual(await p.locator('#scroll .block[data-bid]:visible').evaluateAll(nodes=>nodes.map(n=>n.dataset.bid)),['parent','tail'])
+      await dragToEdge('tail','parent')
+      const cols = (await api('sync')).doc.pages.nested.blocks
+      assert.ok(cols[0].columns && cols.every(b=>b.columns===cols[0].columns))
+      assert.notEqual(cols[0].side,cols.at(-1).side)
+    } finally {
+      await p.context().close()
+    }
+  })
+})
+
+test('Copying a new inline database while its first save is queued keeps a linked view', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = makeApi(base, authenticated)
+    const blocks = ['start','early','late','unrelated'].map(id=>({id,type:'text',html:''}))
+    const host = {id:'host',title:'Host',parent:null,blocks,props:{},created:Date.now(),updated:Date.now()}
+    await commitDelta(api, {pages:{host},dbs:{}})
+    const p = await openPage(browser, base, cookie)
+    const resume = Promise.withResolvers()
+    try {
+      await p.goto(base + '/#/host')
+      await waitForEditor(p, 'host')
+      const creates = req => {
+        if (req.url()!==base+'/api/team'||req.method()!=='POST') return false
+        const data = req.postDataJSON()
+        return data?.action==='commit' && Object.keys(data.delta?.dbs||{}).length>0
+      }
+      await p.route('**/api/team', async route => {
+        if (creates(route.request())) await resume.promise
+        await route.continue()
+      })
+      const row = id => p.locator('#scroll .block[data-bid="'+id+'"]')
+      await row('start').locator('.rich').click()
+      await Promise.all([
+        p.waitForRequest(creates,{timeout:10000}),
+        (async () => {
+          await p.keyboard.type('/database')
+          await p.keyboard.press('Enter')
+        })(),
+      ])
+      await row('start').locator('.db-canvas').waitFor()
+      await row('start').locator('.db-title').hover()
+      await row('start').locator('.grip').click({modifiers:['Shift']})
+      const clip = await p.evaluate(() => {
+        const clipboardData = new DataTransfer()
+        document.body.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData}))
+        return Object.fromEntries([...clipboardData.types].map(k=>[k,clipboardData.getData(k)]))
+      })
+      const paste = async (id, contents=clip) => {
+        const el = row(id).locator('.rich')
+        await el.click()
+        await el.evaluate((node, items)=>{
+          const clipboardData = new DataTransfer()
+          for(const [k,v] of Object.entries(items))clipboardData.setData(k,v)
+          node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}))
+        },contents)
+      }
+      await paste('early')
+      const earlySaved = waitTeamAction(p,base,'commit',b=>b.delta?.pages?.host?.blocks?.filter(v=>v.type==='database'||v.html).length>=2)
+      resume.resolve()
+      await earlySaved
+      const lateSaved = waitTeamAction(p,base,'commit')
+      await paste('late')
+      await lateSaved
+      const mime = 'application/x-boundless-blocks'
+      const foreign = {...JSON.parse(clip[mime]),workspace:'elsewhere'}
+      const unrelatedSaved = waitTeamAction(p,base,'commit')
+      await paste('unrelated',{...clip,[mime]:JSON.stringify(foreign)})
+      await unrelatedSaved
+      const stored = (await api('sync')).doc.pages.host.blocks
+      assert.equal(stored.at(-1).type,'text')
+      assert.ok(!stored.at(-1).db)
+      const result = stored.slice(0,-1).filter(b=>b.type==='database'||b.html)
+      await p.reload()
+      await waitForEditor(p,'host')
+      assert.deepEqual(result.map(b=>[b.type,b.db,!!b.linked]),[
+        ['database',result[0].db,false],['database',result[0].db,true],['database',result[0].db,true],
+      ])
+      assert.equal(new Set(result.map(b=>b.views[0].id)).size,3)
+      assert.equal(await p.locator('#scroll .block.b-database').count(),3)
+    } finally {
+      resume.resolve()
+      await p.context().close()
+    }
+  })
+})
+
 async function marqueeSelectBlocks(page, firstBid, lastBid) {
   const firstEl = page.locator(`#scroll .block[data-bid="${firstBid}"]`).first()
   const lastEl = page.locator(`#scroll .block[data-bid="${lastBid}"]`).first()

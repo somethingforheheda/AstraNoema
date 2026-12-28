@@ -34,7 +34,7 @@ function parseImportedNote(text, filename = "") {
   const clean = String(text ?? "").replace(/^\uFEFF/, "");
   if (clean.includes("\0")) throw new TransferError("corrupt-source", L("\u7B14\u8BB0\u6587\u4EF6\u5305\u542B\u4E8C\u8FDB\u5236\u63A7\u5236\u5B57\u7B26\uFF0C\u65E0\u6CD5\u5BFC\u5165", "Note contains binary null bytes"));
   const safeName = typeof filename === "string" ? filename.replaceAll("\\", "/").split("/").pop()?.replace(/[\u0000-\u001f\u007f]+/g, "").replace(/\.[^.]+$/, "").replace(/^[.\s]+|[.\s]+$/g, "") || "" : "";
-  const head = clean.match(/^# ([^\r\n]+)(?:\r\n?|\n|$)/);
+  const head = /\.txt$/i.test(filename) ? null : clean.match(/^# ([^\r\n]+)(?:\r\n?|\n|$)/);
   const title2 = head?.[1]?.trim() || safeName || "Untitled";
   const body = head ? clean.slice(head[0].length).replace(/^(?:[ \t]*(?:\r\n?|\n))+/, "") : clean;
   return { title: title2, body };

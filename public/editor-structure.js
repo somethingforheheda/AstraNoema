@@ -499,7 +499,7 @@ function createEditorStructure(host) {
       if (!file && (S.drag?.type !== "block" || S.drag.page !== p.id || S.drag.id === b.id)) return;
       stop(e);
       const r = pos(el);
-      const side = !file && !b.columns && b.type !== "database" && (e.clientX < r.left + 26 ? "left" : e.clientX > r.right - 30 ? "right" : "");
+      const side = !file && !b.columns && !b.depth && b.type !== "database" && (e.clientX < r.left + 26 ? "left" : e.clientX > r.right - 30 ? "right" : "");
       markEdge(el, side || (e.clientY < r.top + r.height / 2 ? "before" : "after"));
       dt.dropEffect = file ? "copy" : "move";
     };

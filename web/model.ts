@@ -452,7 +452,8 @@ export function splicePastedBlocks(target:Block, before: string, after: string, 
   if(after){
     const last=out[out.length-1]
     if(inlineMergeable(last))last.html=(last.html||'')+after
-    else out.push(block('text',after))
+    // splitAt already returns sanitized HTML, just like the rich branch above.
+    else out.push(block('text','',{html:after}))
   }
   // Rebase the first inserted row as a sibling of a closed toggle or a child of an open one.
   const base=(target.depth||0)+Number(toggle&&!target.closed)

@@ -150,6 +150,17 @@ export function readBlockClipboard(clip:DataTransfer|null,p:Page|null|undefined)
   const source=sameScope&&doc&&typeof data.source==='string'&&Object.hasOwn(doc.pages,data.source)?doc.pages[data.source]:null
   const assets=new Set(source?.blocks.flatMap(b=>b.media?.asset?[b.media.asset]:[]))
   const team=S.team
+  const canLinkDatabase=(db:Database)=>{
+    if(!team)return true
+    if(team.info.schemaLocked?.[db.id])return false
+    const role=team.info.dbRoles?.[db.id]
+    if(role!==undefined)return role>=4
+    // Only the live source of a new, unacknowledged database can supply its role.
+    // A missing role on an existing database must never fall back to page permissions.
+    return !!(S.base && !Object.hasOwn(S.base.dbs,db.id) && source && source.id===db.page &&
+      !db.locked && !db.trash && !source.locked && team.canEdit(source) && canEditStructure(source) &&
+      source.blocks.some(b=>b.type==='database' && b.db===db.id && !b.linked))
+  }
   const canUseAsset=(key:unknown):key is string=>sameScope&&validAsset(key)&&(!team||!!(
     source&&team.role(source)>0&&(assets.has(key)||lastOwnedCut&&
       data.ticket===lastOwnedCut.ticket&&ownsHistory(source)&&lastOwnedCut.assets.has(assetKey(team,source,key)))))
@@ -240,7 +251,7 @@ export function readBlockClipboard(clip:DataTransfer|null,p:Page|null|undefined)
     }else if((type==='page'||type==='link')&&sameScope&&canEditStructure(p)&&doc&&typeof rawBlock.page==='string'&&Object.hasOwn(doc.pages,rawBlock.page)){
       next={id:nextId(),type:'link',html:'',depth,page:rawBlock.page}
     }else if(type==='database'&&sameScope&&canEditStructure(p)&&doc&&typeof rawBlock.db==='string'&&Object.hasOwn(doc.dbs,rawBlock.db)&&
-      (!S.team||S.team.info.dbRoles?.[rawBlock.db]>=4&&!S.team.info.schemaLocked?.[rawBlock.db])){
+      canLinkDatabase(doc.dbs[rawBlock.db])){
       const first=record(rawBlock.views)&&rawBlock.views[0]
       const view=rawBlock.view||(record(first)?first.id:undefined)
       const original=source?.blocks.find(b=>b.db===rawBlock.db&&b.views?.[0]?.id===view)
