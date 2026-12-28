@@ -1,6 +1,6 @@
 // Auto-generated from web/migration.ts by ops/web-build.ts. Do not edit directly.
 import {workspace, newPage, block, createDB, col, row, delimited, inferType, normalizeDateText, parseCell, setCell, escapeText, validateDoc, uid, newView, colors, importedCaption, trashed, markdownFence} from './model.js'
-import {filePath} from './archive.js'
+import {filePath, textCRC32} from './archive.js'
 const directory = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const base = (path) => path.split("/").at(-1) ?? "";
 const stem = (path) => path.replace(/\.[^./]+$/, "").replace(/([a-f0-9]{32})_all$/i, "$1");
@@ -13,9 +13,12 @@ function archiveRecordIndex(input) {
   const valid = (key) => typeof key === "string" && /^[a-f0-9]{32}$/.test(key);
   for (const [key, entry] of Object.entries(input)) {
     if (!valid(key) || !entry || typeof entry !== "object") continue;
-    const { title, rows } = entry;
+    const { title, rows, csv } = entry;
     if (typeof title !== "number" || !Number.isSafeInteger(title) || title < 0 || !Array.isArray(rows) || !rows.every(valid) || new Set(rows).size !== rows.length) continue;
     result[key] = { title, rows };
+    if (csv && Number.isSafeInteger(csv.width) && csv.width > title && Number.isSafeInteger(csv.crc) && csv.crc >= 0 && csv.crc <= 4294967295 && Array.isArray(csv.protected) && csv.protected.every((v, i, a) => Number.isSafeInteger(v) && v >= 0 && v < rows.length * csv.width && (!i || a[i - 1] < v))) {
+      result[key].csv = { width: csv.width, crc: csv.crc, protected: csv.protected };
+    }
   }
   return result;
 }
@@ -354,10 +357,15 @@ function protectSpreadsheetCell(s) {
   return /^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s) ? "'" + s : s;
 }
 function formatSafeCSV(rows, sep = ",") {
-  return rows.map((r) => r.map((cell) => {
+  return encodeSafeCSV(rows, sep);
+}
+function encodeSafeCSV(rows, sep, onProtect) {
+  return rows.map((r, y) => r.map((cell, x) => {
     let s = cell == null ? "" : String(cell);
     if (s.includes("\r")) s = s.replace(/\r\n?/g, "\n");
-    s = protectSpreadsheetCell(s);
+    const guarded = protectSpreadsheetCell(s);
+    if (s !== guarded) onProtect?.(y, x);
+    s = guarded;
     if (s === "" && r.length === 1) return '""';
     return s.includes(sep) || /[\n\r\t;"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }).join(sep)).join("\r\n");
@@ -365,7 +373,15 @@ function formatSafeCSV(rows, sep = ",") {
 function importTable(doc, p, source, raw, getFile, settings, index) {
   const boundless = isBoundlessExport(source.path);
   const { top: names, rows } = parseCSVTable(raw, source.path, "\u5217 ", "\u8868\u683C\u6CA1\u6709\u5217\u540D " + base(source.path), boundless);
-  const binding = boundless && index && index.rows.length === rows.length && index.title < names.length ? index : void 0;
+  const matchesCSV = !index?.csv || index.csv.width === names.length && index.csv.crc === textCRC32(raw);
+  const binding = boundless && index && matchesCSV && index.rows.length === rows.length && index.title < names.length ? index : void 0;
+  if (binding?.csv) for (const position of binding.csv.protected) {
+    const fields = rows[Math.floor(position / names.length)], i = position % names.length;
+    const rawValue = fields[i];
+    if (i !== binding.title && rawValue.startsWith("'") && protectSpreadsheetCell(rawValue.slice(1)) === rawValue) {
+      fields[i] = rawValue.slice(1);
+    }
+  }
   const configured = binding?.title ?? names.findIndex((x) => settings?.schema?.[x]?.type === "title");
   const initial = configured >= 0 ? configured : Math.max(0, names.findIndex((x) => /^(名称|名字|标题|姓名|name|title)$/i.test(x)));
   function attached(value) {
@@ -930,8 +946,16 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
         return display(doc, record, c);
       }));
     }
-    const csvBody = encodeRows && encodeRows !== delimited ? encodeRows(matrix, ",", true) : formatSafeCSV(matrix, ",");
-    if (keys.length) records[archiveKey(path)] = { title: db.columns.findIndex((c) => c.type === "title"), rows: keys };
+    const title = db.columns.findIndex((c) => c.type === "title"), width = db.columns.length;
+    const guarded = [];
+    const csvBody = encodeRows && encodeRows !== delimited && encodeRows !== formatSafeCSV ? encodeRows(matrix, ",", true) : encodeSafeCSV(matrix, ",", (y, x) => {
+      if (y > 0 && x !== title) guarded.push((y - 1) * width + x);
+    });
+    if (keys.length) {
+      const index = { title, rows: keys };
+      if (guarded.length) index.csv = { width, crc: textCRC32(csvBody.replace(/\r\n?/g, "\n")), protected: guarded };
+      records[archiveKey(path)] = index;
+    }
     out.push({ path, data: "\uFEFF" + csvBody });
   }
   for (const [id, path] of assets) out.push({ path, data: (signal) => loadFile(id, signal) });

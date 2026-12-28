@@ -115,6 +115,7 @@ test('Workspace archive keeps bodies and row identity for escaped and duplicate 
       '未命名',
       '',
     ]
+    const notes = ['Normal', '=2+3', '- item', '+region', '@march', "'@march", "'=10+1", "'- item", '+13', '-12', '']
     const order = names.map((_, i) => 'row' + i)
     const pages = {
       paper: note('paper', 'Restore source', [
@@ -143,7 +144,7 @@ test('Workspace archive keeps bodies and row identity for escaped and duplicate 
         parent: 'paper',
         db: 'tickets',
         num: i + 1,
-        props: i === 10 ? {} : { detail: 'ref' + i },
+        props: notes[i] ? { detail: notes[i] } : {},
       })
     })
     const dbs = {
@@ -179,15 +180,18 @@ test('Workspace archive keeps bodies and row identity for escaped and duplicate 
     const matrix = parseCSVRows(await (await csv.read()).text())
     assert.equal(matrix[3][0], "'- important")
     assert.equal(matrix[6][0], "'=demo")
+    assert.equal(matrix[2][1], "'=2+3")
+    assert.equal(matrix[3][1], "'- item")
+    // On disk these two values are identical. The archive tracks which one
+    // received a protective apostrophe and which came from the user.
+    assert.equal(matrix[5][1], "'@march")
+    assert.equal(matrix[6][1], "'@march")
     assert.deepEqual(titles, names)
     assert.deepEqual(
       bodies,
       names.map((_, i) => 'Body ' + i),
     )
-    assert.deepEqual(
-      fields,
-      names.map((_, i) => (i === 10 ? '' : 'ref' + i)),
-    )
+    assert.deepEqual(fields, notes)
     assert.equal(orphans.length, 0)
   }))
 

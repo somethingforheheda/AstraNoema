@@ -1,7 +1,7 @@
 import type {Block,Column,ColumnOption,Database,MediaRef,NotebookDoc,Page,TeamPerson,View} from './types.js'
 import type {ArchiveSource,ZipEntry} from './archive.js'
 import {workspace,newPage,block,createDB,col,row,delimited,inferType,normalizeDateText,parseCell,setCell,escapeText,validateDoc,uid,newView,colors,importedCaption,trashed,markdownFence} from './model.js'
-import {filePath} from './archive.js'
+import {filePath,textCRC32} from './archive.js'
 
 export interface ParsedCsvTable {
   top: string[]
@@ -120,7 +120,11 @@ interface LayoutManifest {
   assets?: Record<string, unknown>
   records?: unknown
 }
-interface RecordIndex { title: number; rows: string[] }
+interface RecordIndex {
+  title: number
+  rows: string[]
+  csv?: {width:number; crc:number; protected:number[]}
+}
 interface FileResolver {
   (path: string, url: string, attach: false): ArchiveSource | null
   (path: string, url: string, attach: true): MigrationMediaRef | null
@@ -149,10 +153,15 @@ export function archiveRecordIndex(input: unknown): Record<string,RecordIndex> {
   const valid=(key:unknown):key is string=>typeof key==='string'&&/^[a-f0-9]{32}$/.test(key)
   for(const [key,entry] of Object.entries(input)){
     if(!valid(key)||!entry||typeof entry!=='object')continue
-    const {title,rows}=entry as Partial<RecordIndex>
+    const {title,rows,csv}=entry as Partial<RecordIndex>
     if(typeof title!=='number'||!Number.isSafeInteger(title)||title<0||!Array.isArray(rows)||
       !rows.every(valid)||new Set(rows).size!==rows.length)continue
     result[key]={title,rows}
+    if(csv&&Number.isSafeInteger(csv.width)&&csv.width>title&&Number.isSafeInteger(csv.crc)&&
+      csv.crc>=0&&csv.crc<=0xffffffff&&Array.isArray(csv.protected)&&
+      csv.protected.every((v,i,a)=>Number.isSafeInteger(v)&&v>=0&&v<rows.length*csv.width&&(!i||a[i-1]<v))){
+      result[key].csv={width:csv.width,crc:csv.crc,protected:csv.protected}
+    }
   }
   return result
 }
@@ -459,10 +468,15 @@ function protectSpreadsheetCell(s: string): string {
   return /^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s) ? "'" + s : s
 }
 export function formatSafeCSV(rows: readonly (readonly unknown[])[], sep = ','): string {
-  return rows.map(r => r.map(cell => {
+  return encodeSafeCSV(rows,sep)
+}
+function encodeSafeCSV(rows: readonly (readonly unknown[])[], sep: string, onProtect?: (row:number,col:number)=>void): string {
+  return rows.map((r,y) => r.map((cell,x) => {
     let s = cell == null ? '' : String(cell)
     if (s.includes('\r')) s = s.replace(/\r\n?/g, '\n')
-    s = protectSpreadsheetCell(s)
+    const guarded = protectSpreadsheetCell(s)
+    if (s !== guarded) onProtect?.(y,x)
+    s = guarded
     if (s === '' && r.length === 1) return '""'
     return s.includes(sep) || /[\n\r\t;"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
   }).join(sep)).join('\r\n')
@@ -471,7 +485,17 @@ export function formatSafeCSV(rows: readonly (readonly unknown[])[], sep = ','):
 function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw: string,getFile: FileResolver,settings?: LayoutPageSettings,index?: RecordIndex): ImportedTable{
   const boundless=isBoundlessExport(source.path)
   const {top:names,rows}=parseCSVTable(raw,source.path,'列 ','表格没有列名 '+base(source.path),boundless)
-  const binding=boundless&&index&&index.rows.length===rows.length&&index.title<names.length?index:undefined
+  const matchesCSV=!index?.csv||(index.csv.width===names.length&&index.csv.crc===textCRC32(raw))
+  const binding=boundless&&index&&matchesCSV&&index.rows.length===rows.length&&index.title<names.length?index:undefined
+  // An intentional apostrophe and a spreadsheet guard look identical in CSV.
+  // Only undo a recorded guard in the matching, unmodified workspace export.
+  if(binding?.csv)for(const position of binding.csv.protected){
+    const fields=rows[Math.floor(position/names.length)],i=position%names.length
+    const rawValue=fields[i]
+    if(i!==binding.title&&rawValue.startsWith("'")&&protectSpreadsheetCell(rawValue.slice(1))===rawValue){
+      fields[i]=rawValue.slice(1)
+    }
+  }
   const configured=binding?.title??names.findIndex(x=>settings?.schema?.[x]?.type==='title')
   const initial=configured>=0?configured:Math.max(0,names.findIndex(x=>/^(名称|名字|标题|姓名|name|title)$/i.test(x)))
   function attached(value: string): (ArchiveSource | null)[]{
@@ -1040,8 +1064,16 @@ export function exportEntries(
         return display(doc,record,c)
       }))
     }
-    const csvBody=encodeRows&&encodeRows!==delimited?encodeRows(matrix,',',true):formatSafeCSV(matrix,',')
-    if(keys.length)records[archiveKey(path)]={title:db.columns.findIndex(c=>c.type==='title'),rows:keys}
+    const title=db.columns.findIndex(c=>c.type==='title'),width=db.columns.length
+    const guarded:number[]=[]
+    const csvBody=encodeRows&&encodeRows!==delimited&&encodeRows!==formatSafeCSV?encodeRows(matrix,',',true):encodeSafeCSV(matrix,',',(y,x)=>{
+      if(y>0&&x!==title)guarded.push((y-1)*width+x)
+    })
+    if(keys.length){
+      const index:RecordIndex={title,rows:keys}
+      if(guarded.length)index.csv={width,crc:textCRC32(csvBody.replace(/\r\n?/g,'\n')),protected:guarded}
+      records[archiveKey(path)]=index
+    }
     out.push({path,data:'\ufeff'+csvBody})
   }
   for(const [id,path] of assets)out.push({path,data:(signal?: AbortSignal)=>loadFile(id,signal)})

@@ -450,3 +450,36 @@ test('older workspace CSV guards are matched to their own Markdown, with ordinar
   assert.deepEqual(restored.map(p=>p.blocks[0].html),['Read 0','Read 1','Read 2','Read 3','Read 4'])
   assert.deepEqual(records('Other').map(p=>p.title),["'+external"])
 })
+
+test('ZIP restores only proven CSV guards, even across repeated round trips, preserving standalone files',async()=>{
+  const doc=workspace()
+  const owner=newPage('Sheet',null,{database:true})
+  doc.pages[owner.id]=owner
+  doc.home=owner.id
+  const note=col('text','Memo')
+  const b=createDB(doc,owner,'Sheet',[col('title','Name'),note])
+  owner.blocks=[b]
+  const samples=['normal','=SUM(1,2)','- text','+86 123','@someone',"'@someone","'=SUM(1,2)","''words",'-42','0','  +line\nnext']
+  const guarded=samples.map((s,i)=>[1,2,3,4,10].includes(i)?"'"+s:s)
+  for(const [i,value] of samples.entries()){
+    const p=row(doc,doc.dbs[b.db],'Record '+i,{[note.id]:value})
+    p.blocks=[block('text','body '+i)]
+  }
+  const exportSheet=d=>exportEntries(d,pages(d),p=>'# '+p.title+'\n\n'+p.blocks[0].html,display,delimited,()=>null)
+  const read=async entries=>{
+    const {doc}=await stage(entries)
+    const db=Object.values<Database>(doc.dbs)[0]
+    return {doc,values:db.order.map(id=>doc.pages[id].props[db.columns[1].id])}
+  }
+  const entries=exportSheet(doc)
+  const csv=entries.find(f=>f.path.endsWith('.csv'))
+  assert.deepEqual(parseCSVRows(csv.data).slice(1).map(r=>r[1]),guarded)
+  const once=await read(entries)
+  assert.deepEqual(once.values,samples)
+  assert.deepEqual((await read(exportSheet(once.doc))).values,samples)
+  assert.deepEqual((await read(entries.filter(e=>e.path!=='boundless-layout.json'))).values,guarded)
+  // If a spreadsheet has been edited outside the app, its row positions can
+  // no longer establish which apostrophes were added during the export.
+  const edited=entries.map(e=>e===csv?{...e,data:String(e.data).replace('normal','changed')}:e)
+  assert.deepEqual((await read(edited)).values,['changed',...guarded.slice(1)])
+})

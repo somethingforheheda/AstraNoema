@@ -10,6 +10,9 @@ function update(crc, data) {
   for (let i = 0; i < data.length; i++) crc = crc >>> 8 ^ crcTable[(crc ^ data[i]) & 255];
   return crc;
 }
+function textCRC32(text) {
+  return (update(limit, enc.encode(text)) ^ limit) >>> 0;
+}
 function ensure(ok, reason = "ZIP \u6587\u4EF6\u4E0D\u5B8C\u6574\u6216\u683C\u5F0F\u4E0D\u652F\u6301") {
   if (!ok) throw Error(reason);
 }
@@ -257,4 +260,4 @@ async function writeZip(entries, progress, signal) {
   end.setUint32(16, offset, true);
   return new Blob([...files, ...central, end], { type: "application/zip" });
 }
-export {directoryFiles, filePath, readZip, writeZip}
+export {directoryFiles, filePath, readZip, textCRC32, writeZip}

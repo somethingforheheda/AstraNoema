@@ -16,6 +16,10 @@ function update(crc: number,data: Uint8Array): number{
   for(let i=0;i<data.length;i++)crc=(crc>>>8)^crcTable[(crc^data[i])&255]
   return crc
 }
+// Detect edited CSV files before reusing positional metadata from an export.
+export function textCRC32(text: string): number {
+  return (update(limit,enc.encode(text))^limit)>>>0
+}
 function ensure(ok: unknown,reason='ZIP 文件不完整或格式不支持'): asserts ok{
   if(!ok)throw Error(reason)
 }
