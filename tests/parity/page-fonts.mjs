@@ -14,7 +14,8 @@ const note = id => ({
 
 async function openMenu(page) {
   await page.locator('#bar [aria-label="更多操作"]').click()
-  await page.locator('#pop [aria-label="外观和布局"]').click()
+  // Keep the submenu focused while preview fonts load, even if it repositions.
+  await page.locator('#pop [aria-label="外观和布局"]').press('ArrowRight')
   await page.locator(preview).waitFor()
 }
 

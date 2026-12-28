@@ -570,6 +570,9 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
         const bar = page.locator(`.database .time-row[data-row="${rOwner}"] .time-entry`)
         const rightHandle = bar.locator('.time-handle.right')
         await rightHandle.waitFor({ state: 'visible' })
+        // The view slides further than half the width of a resize handle.
+        // Resolve the pointer target after the canvas settles, before reading its coordinates.
+        await rightHandle.hover()
 
         const origGridCol = await bar.evaluate((el) => el.style.gridColumn)
         let cancelCommits = 0

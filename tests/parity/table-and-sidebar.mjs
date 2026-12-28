@@ -518,8 +518,11 @@ test('Table, lightbox and sidebar interactions across reloads', async t => {
       await checkMenu()
       assert.deepEqual((await ids()).slice(0, 5), columnOrder.slice(0, 5))
 
-      await saved(page, 'commit', () => item('备注').click(),
-        pages => mainView(pages)?.hidden?.includes('note'))
+      // A slower "hide all" response can arrive after this click and also contains note.
+      await saved(page, 'commit', () => item('备注').click(), pages => {
+        const hidden = mainView(pages)?.hidden
+        return hidden?.length === 1 && hidden[0] === 'note'
+      })
       const view = mainView((await sync()).doc.pages)
       assert.deepEqual(view.hidden, ['note'])
       assert.deepEqual(view.columnOrder, columnOrder)
