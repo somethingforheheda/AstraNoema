@@ -5,6 +5,7 @@ import {S,change,title} from './state.js'
 import {cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
+import {clockPart,reversedRange} from './calendar-range.js'
 import {compileFormula,analyzeFormula,tokenizeFormula,functionCatalog,inspectFormulaCaret} from './formula.js'
 import {$,h,div,span,btn,ib,grow,icon,input,field,select,checkbox,pageIcon,tag,item,label,line,note,toggle,modal,modalHead,closeModal,pop,dismiss,pos,confirmAction,toast,copyText,L,pref,stop,submenu} from './ui.js'
 import {mediaPicker,mediaKind,previewNode,fileList,lightbox,sendFiles} from './media.js'
@@ -177,9 +178,10 @@ export function dateLabel(raw:unknown,c?:Column|{dateFormat:string}){
   if(!raw)return ''
   return dayRange(raw).filter(Boolean).map((part:unknown)=>{
     const str=String(part)
-    const moment=new Date(str.length===10?str+'T00:00:00':str)
+    const clock=clockPart(str)
+    const moment=new Date(str.slice(0,10)+(clock||'T00:00:00'))
     if(isNaN(+moment))return str
-    const timed=str.includes('T')
+    const timed=clock.startsWith('T')
     const lang=L('zh-CN','en-US')
     const fmt=c?.dateFormat||'long'
     const key=dayKey(moment)
@@ -449,7 +451,7 @@ function datePicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
   if(!S.doc)return
   const initial=cell(S.doc,rows[0],c)
   let [start,end]:string[]=dayRange(initial)
-  let timed=start.includes('T'),range=!!end,endpoint=0
+  let timed=clockPart(start).startsWith('T')||clockPart(end).startsWith('T'),range=!!end,endpoint=0
   let month=new Date((start||dayKey()).slice(0,10)+'T12:00')
   if(!Number.isFinite(+month))month=new Date()
   let modified=false
@@ -464,9 +466,12 @@ function datePicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
   const dates=div('date-inputs',a)
   let shown: Date,days: {key:string,button:HTMLButtonElement}[]=[]
   function update(){
-    const type=timed?'datetime-local':'date'
-    if(a.type!==type)a.type=b.type=type
-    a.value=start;b.value=end
+    for(const [field,stamp] of [[a,start],[b,end]] as const){
+      const clock=clockPart(stamp)
+      const type=timed&&(!stamp||clock.startsWith('T'))?'datetime-local':'date'
+      if(field.type!==type)field.type=type
+      field.value=stamp.slice(0,10)+(type==='date'?'':clock.slice(0,6))
+    }
     if(!range)b.remove()
     else if(!b.parentNode)dates.append(b)
     draw()
@@ -474,9 +479,9 @@ function datePicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
   function turn(n:number){month=new Date(month.getFullYear(),month.getMonth()+n,1);draw()}
   function pick(key:string){
     modified=true
-    const fmt=(old:string)=>key+(timed?'T'+(old.slice(11,16)||'09:00'):'')
-    if(range&&endpoint===1){end=fmt(end);if(start&&end<start)[start,end]=[end,start];endpoint=0}
-    else{start=fmt(start);if(range&&(!end||end<start))end=start;endpoint=1}
+    const fmt=(old:string)=>key+(old?old.slice(10):timed?'T09:00':'')
+    if(range&&endpoint===1){end=fmt(end);if(start&&reversedRange(start,end))[start,end]=[end,start];endpoint=0}
+    else{start=fmt(start);if(range&&(!end||reversedRange(start,end)))end=start;endpoint=1}
     if(!range&&!timed){dismiss('escape');commit(ctx,rows,c,start)}
     else update()
   }
@@ -501,14 +506,14 @@ function datePicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
   }
   const save=(reason:string)=>{
     if(reason==='escape'||!modified)return
-    if(range&&end&&end<start)[start,end]=[end,start]
+    if(range&&end&&reversedRange(start,end))[start,end]=[end,start]
     commit(ctx,rows,c,range&&end&&start?{start,end}:start)
   }
   update()
   const panel=pop(target,[dates,header,cal,line(),
     toggle(L('结束日期','End date'),range,(v:boolean)=>{range=v;if(range){start=start||(dayKey()+(timed?'T09:00':''));end=end||start;endpoint=1}modified=true;update()},'calendar'),
     toggle(L('包含时间','Include time'),timed,(v:boolean)=>{
-      timed=v;const fmt=(x:string)=>v?(x.includes('T')?x.slice(0,16):x.slice(0,10)+'T09:00'):x.slice(0,10)
+      timed=v;const fmt=(x:string)=>x.slice(0,10)+(v?(clockPart(x)||'T09:00'):'')
       start=fmt(start||dayKey());end=end?fmt(end):'';modified=true;update()
     },'clock'),line(),div('row',btn(null,L('清除','Clear'),()=>{dismiss('escape');commit(ctx,rows,c,'')},'btn subtle'),
       btn(null,L('今天','Today'),()=>pick(dayKey()),'btn subtle'),grow(),btn(null,L('完成','Done'),()=>dismiss(),'btn primary'))],

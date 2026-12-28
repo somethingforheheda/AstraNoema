@@ -210,6 +210,7 @@ function monthView(ctx, c, month, weekStart, card) {
     const { page, part, lane, range } = entry;
     const node = card(ctx, page, "calendar");
     place(node, part, lane);
+    node.dataset.calendarSegment = page.id + "/" + keys[0] + "/" + part.week;
     node.dataset.start = keys[part.first];
     node.dataset.end = keys[part.last];
     node.dataset.tip = range.invalidEnd ? L("\u7ED3\u675F\u65E5\u671F\u65E0\u6548\uFF0C\u8BF7\u6253\u5F00\u8BB0\u5F55\u4FEE\u6B63", "Open this record to correct its end date") : dateLabel(spanValue(range), c);

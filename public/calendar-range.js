@@ -2,22 +2,45 @@
 import {dayKey, dayRange, plusDays} from './model.js'
 const laneCount = 4;
 const day = (stamp) => stamp.slice(0, 10);
+function calendarDay(stamp) {
+  const key = day(stamp);
+  return key && dayKey(key) === key ? key : "";
+}
+function clockPart(stamp) {
+  return stamp.length <= 10 ? "" : stamp.slice(10).replace(/^ /, "T").replace(/^T(\d):/, "T0$1:");
+}
+function crossesMidnight(start, end) {
+  if (start.length <= 10 || end.length <= 10) return false;
+  const clock = (stamp) => {
+    const suffix = clockPart(stamp);
+    return Date.parse("2000-01-02" + suffix + (/(?:Z|[+-]\d\d:?\d\d)$/i.test(suffix) ? "" : "Z"));
+  };
+  return clock(start) > clock(end);
+}
+function reversedRange(start, end) {
+  return day(start) === day(end) ? crossesMidnight(start, end) : day(start) > day(end);
+}
 function readSpan(value) {
   const [start, until] = dayRange(value);
   const end = until || start;
-  if (!start || dayKey(day(start)) !== day(start)) return;
-  if (day(start) > day(end) || until && dayKey(day(end)) !== day(end)) {
+  if (!calendarDay(start)) return;
+  if (until && (!calendarDay(end) || reversedRange(start, end))) {
     return { start, end: start, invalidEnd: true };
   }
   return { start, end };
 }
 function spanValue({ start, end }) {
-  return start === end ? start : { start, end };
+  if (start === end) return start;
+  if (day(start) === day(end)) {
+    if (start.length === 10) return end;
+    if (end.length === 10) return start;
+  }
+  return { start, end };
 }
 function resizeSpan(span, edge, target) {
   const { start, end } = span;
   const left = day(start), right = day(end);
-  const overnight = start.slice(10) > end.slice(10);
+  const overnight = crossesMidnight(start, end);
   if (edge === "left") {
     const limit2 = overnight ? plusDays(-1, right) : right;
     return { start: (target > limit2 ? limit2 : target) + start.slice(10), end };
@@ -58,4 +81,4 @@ function reserveLane(occupied, segment) {
   }
   return -1;
 }
-export {laneCount, monthWindow, moveSpan, readSpan, reserveLane, resizeSpan, spanValue}
+export {calendarDay, clockPart, laneCount, monthWindow, moveSpan, readSpan, reserveLane, resizeSpan, reversedRange, spanValue}

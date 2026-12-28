@@ -460,7 +460,7 @@ function positions(root, selector, key) {
   if (items.length > 650) return null;
   const result = /* @__PURE__ */ new Map();
   for (const el of items) {
-    const id = el.dataset[key];
+    const id = key === "row" ? el.dataset.calendarSegment || el.dataset.row : el.dataset[key];
     if (!id) continue;
     const r = el.getBoundingClientRect();
     if (r.bottom < -120 || r.top > innerHeight + 120 || r.right < 0 || r.left > innerWidth || !r.height) continue;

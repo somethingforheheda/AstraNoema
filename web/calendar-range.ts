@@ -7,20 +7,49 @@ export type Segment = { first: number; last: number; week: number; head: boolean
 export const laneCount = 4
 const day = (stamp: string) => stamp.slice(0, 10)
 
+export function calendarDay(stamp: string) {
+  const key = day(stamp)
+  return key && dayKey(key) === key ? key : ''
+}
+
+// Some CSV and Markdown imports separate the day and time with a space.
+// Preserve the source spelling on drag; only normalize for comparisons/UI.
+export function clockPart(stamp: string) {
+  return stamp.length <= 10 ? '' : stamp.slice(10).replace(/^ /, 'T').replace(/^T(\d):/, 'T0$1:')
+}
+
+function crossesMidnight(start: string, end: string) {
+  if (start.length <= 10 || end.length <= 10) return false
+  const clock = (stamp: string) => {
+    const suffix = clockPart(stamp)
+    return Date.parse('2000-01-02' + suffix + (/(?:Z|[+-]\d\d:?\d\d)$/i.test(suffix) ? '' : 'Z'))
+  }
+  return clock(start) > clock(end)
+}
+
+export function reversedRange(start: string, end: string) {
+  return day(start) === day(end) ? crossesMidnight(start, end) : day(start) > day(end)
+}
+
 export function readSpan(value: unknown): DisplaySpan | undefined {
   const [start, until] = dayRange(value)
   const end = until || start
-  if (!start || dayKey(day(start)) !== day(start)) return
+  if (!calendarDay(start)) return
   // Legacy imports may have an impossible or reversed end. Keep an entry
   // at its valid start so it can be opened and corrected, without writing it.
-  if (day(start) > day(end) || (until && dayKey(day(end)) !== day(end))) {
+  if (until && (!calendarDay(end) || reversedRange(start, end))) {
     return { start, end: start, invalidEnd: true }
   }
   return { start, end }
 }
 
 export function spanValue({ start, end }: Span) {
-  return start === end ? start : { start, end }
+  if (start === end) return start
+  if (day(start) === day(end)) {
+    if (start.length === 10) return end
+    if (end.length === 10) return start
+  }
+  return { start, end }
 }
 
 // Keep wall-clock times and offsets attached to their own endpoints. Only
@@ -28,7 +57,7 @@ export function spanValue({ start, end }: Span) {
 export function resizeSpan(span: Span, edge: Edge, target: string): Span {
   const { start, end } = span
   const left = day(start), right = day(end)
-  const overnight = start.slice(10) > end.slice(10)
+  const overnight = crossesMidnight(start, end)
   if (edge === 'left') {
     const limit = overnight ? plusDays(-1, right) : right
     return { start: (target > limit ? limit : target) + start.slice(10), end }

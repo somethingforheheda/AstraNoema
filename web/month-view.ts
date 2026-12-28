@@ -222,6 +222,9 @@ export function monthView(ctx: DatabaseContext, c: Column, month: Date, weekStar
     const { page, part, lane, range } = entry
     const node = card(ctx, page, 'calendar')
     place(node, part, lane)
+    // The same row can have multiple visible pieces. A new month's grid
+    // should not reuse the geometry of last month's overlapping days.
+    node.dataset.calendarSegment = page.id + '/' + keys[0] + '/' + part.week
     node.dataset.start = keys[part.first]
     node.dataset.end = keys[part.last]
     node.dataset.tip = range.invalidEnd ? L('结束日期无效，请打开记录修正', 'Open this record to correct its end date') : dateLabel(spanValue(range), c)

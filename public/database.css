@@ -346,9 +346,10 @@
 @media(prefers-reduced-motion:no-preference){:root:not([data-still]) .calendar-resize:before{transition:opacity .13s}}
 @media(hover:none),(pointer:coarse){
   .calendar-resize{width:16px}
+  .calendar-resize.left{left:-4px}.calendar-resize.right{right:-4px}
   .calendar-resize:before{opacity:.52}
-  .calendar-grid .record-calendar:has(.calendar-resize.left){padding-left:13px}
-  .calendar-grid .record-calendar:has(.calendar-resize.right){padding-right:13px}
+  .calendar-grid .record-calendar:has(.calendar-resize.left){padding-left:10px}
+  .calendar-grid .record-calendar:has(.calendar-resize.right){padding-right:10px}
 }
 @media print{.calendar-resize,.calendar-ghost,.calendar-resize-tip{display:none!important}}
 .timeline-grid{width:max-content;min-width:100%;border-bottom:1px solid var(--border)}
@@ -635,7 +636,10 @@
   .board .card-section{width:min(82vw,290px)}
   .board-cards-scroll{max-height:calc(var(--vvh,100dvh) - 210px - env(safe-area-inset-bottom))}
   .calendar-layout{min-width:520px}
+  .calendar-layout:not(.timeline-view){min-width:560px}
   .calendar-grid{--day-height:86px}
+  .month-cell .date-number{white-space:nowrap;font-size:12px;padding:0}
+  .month-cell .date-number .icon-btn{width:22px;min-width:22px}
   .month-cell{padding:3px}
   .timeline-view .time-row{grid-template-columns:118px repeat(var(--days),minmax(var(--day-col,30px),1fr))}
   .chart-panel{min-width:0;padding:14px 12px}

@@ -3,6 +3,7 @@ import {S, change, title} from './state.js'
 import {cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
+import {clockPart, reversedRange} from './calendar-range.js'
 import {compileFormula, analyzeFormula, tokenizeFormula, functionCatalog, inspectFormulaCaret} from './formula.js'
 import {$, h, div, span, btn, ib, grow, icon, input, field, select, checkbox, pageIcon, tag, item, label, line, note, toggle, modal, modalHead, closeModal, pop, dismiss, pos, confirmAction, toast, copyText, L, pref, stop, submenu} from './ui.js'
 import {mediaPicker, mediaKind, previewNode, fileList, lightbox, sendFiles} from './media.js'
@@ -138,9 +139,10 @@ function dateLabel(raw, c) {
   if (!raw) return "";
   return dayRange(raw).filter(Boolean).map((part) => {
     const str = String(part);
-    const moment = new Date(str.length === 10 ? str + "T00:00:00" : str);
+    const clock = clockPart(str);
+    const moment = new Date(str.slice(0, 10) + (clock || "T00:00:00"));
     if (isNaN(+moment)) return str;
-    const timed = str.includes("T");
+    const timed = clock.startsWith("T");
     const lang = L("zh-CN", "en-US");
     const fmt = c?.dateFormat || "long";
     const key = dayKey(moment);
@@ -457,7 +459,7 @@ function datePicker(ctx, rows, c, target) {
   if (!S.doc) return;
   const initial = cell(S.doc, rows[0], c);
   let [start, end] = dayRange(initial);
-  let timed = start.includes("T"), range = !!end, endpoint = 0;
+  let timed = clockPart(start).startsWith("T") || clockPart(end).startsWith("T"), range = !!end, endpoint = 0;
   let month = /* @__PURE__ */ new Date((start || dayKey()).slice(0, 10) + "T12:00");
   if (!Number.isFinite(+month)) month = /* @__PURE__ */ new Date();
   let modified = false;
@@ -493,10 +495,12 @@ function datePicker(ctx, rows, c, target) {
   const dates = div("date-inputs", a);
   let shown, days = [];
   function update() {
-    const type = timed ? "datetime-local" : "date";
-    if (a.type !== type) a.type = b.type = type;
-    a.value = start;
-    b.value = end;
+    for (const [field2, stamp] of [[a, start], [b, end]]) {
+      const clock = clockPart(stamp);
+      const type = timed && (!stamp || clock.startsWith("T")) ? "datetime-local" : "date";
+      if (field2.type !== type) field2.type = type;
+      field2.value = stamp.slice(0, 10) + (type === "date" ? "" : clock.slice(0, 6));
+    }
     if (!range) b.remove();
     else if (!b.parentNode) dates.append(b);
     draw();
@@ -507,14 +511,14 @@ function datePicker(ctx, rows, c, target) {
   }
   function pick(key) {
     modified = true;
-    const fmt = (old) => key + (timed ? "T" + (old.slice(11, 16) || "09:00") : "");
+    const fmt = (old) => key + (old ? old.slice(10) : timed ? "T09:00" : "");
     if (range && endpoint === 1) {
       end = fmt(end);
-      if (start && end < start) [start, end] = [end, start];
+      if (start && reversedRange(start, end)) [start, end] = [end, start];
       endpoint = 0;
     } else {
       start = fmt(start);
-      if (range && (!end || end < start)) end = start;
+      if (range && (!end || reversedRange(start, end))) end = start;
       endpoint = 1;
     }
     if (!range && !timed) {
@@ -542,7 +546,7 @@ function datePicker(ctx, rows, c, target) {
   }
   const save = (reason) => {
     if (reason === "escape" || !modified) return;
-    if (range && end && end < start) [start, end] = [end, start];
+    if (range && end && reversedRange(start, end)) [start, end] = [end, start];
     commit(ctx, rows, c, range && end && start ? { start, end } : start);
   };
   update();
@@ -565,7 +569,7 @@ function datePicker(ctx, rows, c, target) {
       }, "calendar"),
       toggle(L("\u5305\u542B\u65F6\u95F4", "Include time"), timed, (v) => {
         timed = v;
-        const fmt = (x) => v ? x.includes("T") ? x.slice(0, 16) : x.slice(0, 10) + "T09:00" : x.slice(0, 10);
+        const fmt = (x) => x.slice(0, 10) + (v ? clockPart(x) || "T09:00" : "");
         start = fmt(start || dayKey());
         end = end ? fmt(end) : "";
         modified = true;

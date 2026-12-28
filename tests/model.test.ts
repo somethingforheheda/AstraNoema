@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {exampleWorkspace} from '../public/seed.js'
 import {compileFormula} from '../public/formula.js'
 import {mergeChanges,collectMedia} from '../public/storage.js'
+import {clockPart,readSpan,resizeSpan,spanValue} from '../public/calendar-range.js'
 import {cell,query,col,column,renameOption,removeColumn,groupBy,calculate,parseCell,delimited,parseDelimited,
   newView,visibleCols,validateDoc,clone,value,movePage,trashPage,trashDatabase,purgePage,purgeDatabase,restorePage,trashed,copyPage,dayKey,
   safeURL,newPage,createDB,workspace,workspaceName,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,inferType,normalizeDateText,parsePersonCell} from '../public/model.js'
@@ -107,6 +108,18 @@ test('two tab merge never silently overrides conflicting content',()=>{
   assert.deepEqual(mergeChanges(d,a,b).conflicts,['pages.library.title'])
   const m={asset:'a',mime:'image/png'}
   assert.equal(collectMedia({x:m,y:[m]}).get('a').length,2)
+})
+test('calendar boundary edits compare actual times, including imported space separators and offsets',()=>{
+  const start='2026-06-10T09:30'
+  const shrink=(end:string)=>spanValue(resizeSpan({start,end},'right','2026-06-10'))
+  assert.equal(clockPart('2026-06-10 9:30'),'T09:30')
+  assert.equal(shrink('2026-06-12'),start)
+  assert.deepEqual(shrink('2026-06-12 18:15'),{start,end:'2026-06-10 18:15'})
+  assert.deepEqual(shrink('2026-06-12 06:00'),{start,end:'2026-06-11 06:00'})
+  assert.deepEqual(resizeSpan({start:start+'+08:00',end:'2026-06-12T03:00Z'},'right','2026-06-10'),
+    {start:start+'+08:00',end:'2026-06-10T03:00Z'})
+  assert.equal(readSpan({start,end:'2026-06-10T08:30'})?.invalidEnd,true)
+  assert.equal(readSpan('2026-02-30'),undefined)
 })
 test('date ranges stay atomic across tabs but changes to other properties still merge',()=>{
   const {d,first}=fixture(),id=first.id

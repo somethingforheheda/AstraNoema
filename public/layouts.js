@@ -1,6 +1,7 @@
 // Auto-generated from web/layouts.ts by ops/web-build.ts. Do not edit directly.
 import {S, title} from './state.js'
 import {monthView} from './month-view.js'
+import {calendarDay} from './calendar-range.js'
 import {cell, column, empty, groupBy, dayKey, dayRange, plusDays, clamp, tagTypes, col, newView, readOnly, row, setCell, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
 import {viewChange, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
@@ -839,7 +840,7 @@ function calendar(ctx, timeline = false) {
   const missing = [];
   for (let i = 0; i < rows.length; i++) {
     const raw = cell(doc, rows[i], c);
-    if (empty(raw) || !timeline && !dayKey(dayRange(raw)[0].slice(0, 10))) missing.push(rows[i]);
+    if (empty(raw) || !timeline && !calendarDay(dayRange(raw)[0])) missing.push(rows[i]);
   }
   const root = div("calendar-layout" + (timeline ? " timeline-view scale-" + scaleKey : ""));
   const scalePicker = timeline ? div("timeline-scales", ["day", "week", "month", "quarter"].map((k) => {
