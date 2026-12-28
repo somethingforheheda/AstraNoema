@@ -222,6 +222,22 @@ test('Table, lightbox and sidebar interactions across reloads', async t => {
       }
     })
 
+    await scenario('opening and reloading a page keeps navigation focus without a frame around the document', gridId, async page => {
+      const checkFocus = async () => {
+        const doc = page.locator('#scroll > [data-doc]')
+        assert.ok(await doc.evaluate(el => el === document.activeElement && !el.isContentEditable))
+        assert.equal(await doc.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+      }
+      await checkFocus()
+      await reload(page, gridId)
+      await checkFocus()
+      await page.keyboard.press('Tab')
+      assert.ok(await page.evaluate(() => {
+        const el = document.activeElement
+        return el.matches('button:focus-visible') && getComputedStyle(el).outlineStyle !== 'none'
+      }), 'keyboard focus must still be visible on the next control')
+    })
+
     await scenario('sidebar limits, inline expansion and immediate reload', privateIds[0], async page => {
       const section = key => page.locator('#sidebar [data-section="' + key + '"]')
       const personal = section('private')

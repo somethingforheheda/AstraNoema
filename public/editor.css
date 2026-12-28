@@ -19,6 +19,8 @@
 .font-xingkai{--body-font:var(--face-xingkai);--sample-font:bn-xingkai-sample,var(--sans)}
 .font-weibei{--body-font:var(--face-weibei);--sample-font:bn-weibei-sample,var(--sans)}
 .doc{position:relative;min-height:100%;font:16px/1.5 var(--sans);--gutter:clamp(64px,7.2%,96px);--measure:692px;--size:16px;container-type:inline-size}
+/* Navigation focuses the document for scrolling. Keep focus rings on its controls. */
+#scroll>.doc[tabindex="-1"]:focus{outline:none}
 :root{--face-default:var(--sans);--face-serif:var(--serif);--face-mono:var(--mono)}
 .font-default{--body-font:var(--face-default)}.font-serif{--body-font:var(--face-serif)}.font-mono{--body-font:var(--face-mono)}
 .doc.compact{--size:14px}
