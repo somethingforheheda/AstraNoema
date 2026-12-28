@@ -190,3 +190,86 @@ test('Workspace archive keeps bodies and row identity for escaped and duplicate 
     )
     assert.equal(orphans.length, 0)
   }))
+
+const body = (id, type, html, extra = {}) => ({ id, type, html, ...extra })
+for (const archive of [false, true]) {
+  test('Inline code and links round trip through ' + (archive ? 'ZIP' : 'Markdown'), async () =>
+    withWorkspace(async (base, browser) => {
+      const samples = [
+        '*.ts',
+        '*.js',
+        'a * b * c',
+        'x**2+y**2',
+        'a~~b~~',
+        'a ` b',
+        '`two`',
+        '``',
+        ' a ',
+        '<span>',
+      ]
+      const code = samples
+        .map((s) => '<code>' + s.replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</code>')
+        .join(' and ')
+      const links = [
+        'https://example.invalid/context_(change_(log))',
+        'https://example.invalid/docs/*x*/read?a=1&amp;b=2',
+        'https://example.invalid/note)part',
+        'https://example.invalid/(part',
+      ]
+      const html = links.map((href, i) => '<a href="' + href + '">link [' + i + ']</a>').join(', ')
+      const paper = note('paper', 'Markdown formatting', [
+        body('code', 'text', code),
+        body('links', 'text', html),
+        body('tail', 'text', '<strong>real</strong> <em>format</em>'),
+      ])
+      const { restored, before } = await transfer(base, browser, { paper }, {}, archive)
+      const after = restored.blocks.map((b) => b.html)
+      assert.equal(after[0], before.pages.paper.blocks[0].html)
+      assert.deepEqual(
+        Array.from(after[1].matchAll(/<a [^>]*href="([^"]+)"/g), (m) => m[1]),
+        links,
+      )
+      assert.equal(after[2], '<strong>real</strong> <em>format</em>')
+    }),
+  )
+  test(
+    'Multiline quotes, list items and separate tables survive ' + (archive ? 'ZIP' : 'Markdown'),
+    async () =>
+      withWorkspace(async (base, browser) => {
+        const table = { widths: [160, 160], header: true }
+        const blocks = [
+          body('q', 'quote', 'Quote<br>continued'),
+          body('note', 'callout', 'Note<br>more', { emoji: '💡' }),
+          body('parent', 'bullet', 'Parent'),
+          body('list', 'bullet', 'Nested<br><br>detail', { depth: 1 }),
+          body('num', 'number', 'One<br>again'),
+          body('todo', 'todo', 'Done<br>follow up', { checked: true }),
+          body('t1', 'table', '', {
+            ...table,
+            cells: [
+              ['A', 'B'],
+              ['x &lt;br&gt; y', '<strong>a<br>b</strong>'],
+            ],
+          }),
+          body('t2', 'table', '', {
+            ...table,
+            cells: [
+              ['X', 'Y'],
+              ['a|b', 'xx<br>yy'],
+            ],
+          }),
+        ]
+        const paper = note('paper', 'Mixed content', blocks)
+        const { restored } = await transfer(base, browser, { paper }, {}, archive)
+        const structure = (b) => [
+          b.type,
+          b.depth || 0,
+          b.html || '',
+          b.emoji || '',
+          b.checked || false,
+          b.cells || null,
+        ]
+        assert.deepEqual(restored.blocks.map(structure), blocks.map(structure))
+      }),
+  )
+}

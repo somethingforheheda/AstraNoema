@@ -9,6 +9,7 @@ import {
   readExportAsset, validateImportFile, readUtf8Text, preflightArchiveSources, sanitizeImportedDoc,
 } from '../public/transfer-checks.js'
 import { safeFilename, parseImportedNote, parseCSV, setupTransfer } from '../public/transfer.js'
+import { codeSpan, inlineMarkup, encodeTableCell, markdownCells } from '../public/markdown-inline.js'
 import { parseMarkdown } from '../public/rich.js'
 import { prepareMigration, saveMigration, exportEntries, relativePath } from '../public/migration.js'
 import { workspace, newPage, block, createDB, col, row, display, delimited, pages, validateDoc } from '../public/model.js'
@@ -43,6 +44,25 @@ function makeSimpleDocWithAttachment(assetKey = 'assetkey00001') {
 // ---------------------------------------------------------------------------
 // 1. Legitimate ZIP / Markdown / CSV / .ink Regression Preservation
 // ---------------------------------------------------------------------------
+
+test('inline code and escaped link targets keep literal punctuation and meaningful spaces', () => {
+  for (const sample of ['*.ts', '**/*.md', 'a~~b~~', 'x`y', '`start', 'end`', 'a``b', '  words  ', '  ']) {
+    assert.equal(inlineMarkup(codeSpan(sample)), '<code>' + sample + '</code>')
+  }
+  assert.equal(inlineMarkup('**`a*b*c` and `*`**'), '<strong><code>a*b*c</code> and <code>*</code></strong>')
+  assert.equal(inlineMarkup('[a [label]](https://example.invalid/abc_(d(e))?x=1&y=2)'),
+    '<a href="https://example.invalid/abc_(d(e))?x=1&amp;y=2">a [label]</a>')
+  assert.equal(inlineMarkup('[`1*2*3`](https://example.invalid/file\\)tail)'), '<a href="https://example.invalid/file)tail"><code>1*2*3</code></a>')
+  assert.equal(inlineMarkup('unmatched ` and **bold**'), 'unmatched ` and <strong>bold</strong>')
+  assert.equal(inlineMarkup('[broken](https://example.invalid/('), '[broken](https://example.invalid/(')
+})
+
+test('table cells round trip escapes, adjacent separators and literal break spellings', () => {
+  const row = ['before<br>after', 'x<BR />y', 'one\ntwo', 'ab|cd', '', 'a\\|b', 'trail\\', '\\<br>', '**a\nb**']
+  const text = '| ' + row.map(encodeTableCell).join(' | ') + ' |'
+  assert.deepEqual(markdownCells(text), row)
+  assert.deepEqual(markdownCells('| a <BR> b | next |'), ['a \n b', 'next'])
+})
 
 test('Markdown joins prose inside paragraphs and keeps structured blocks separate across line endings', () => {
   for (const eol of ['\n', '\r\n', '\r']) {

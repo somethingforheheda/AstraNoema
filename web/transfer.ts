@@ -1,3 +1,4 @@
+import {codeSpan, encodeTableCell} from './markdown-inline.js'
 import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types.js'
 import type {DirectoryFileLike} from './archive.js'
 import {pageFont, type PageFont} from './page-fonts.js'
@@ -67,11 +68,12 @@ function md(html: string,options?: MarkdownOptions): string{
           const path=ref&&options.relativePage(ref)
           return path?'['+content+']('+path+')':content
         }
-        const href=el.getAttribute('href');return href?'['+content+']('+href+')':content
+        const href=el.getAttribute('href')
+        return href?'['+content+']('+href.replace(/[()]/g,'\\$&')+')':content
       }
       case 'SPAN':return el.dataset?.blEquation==='1'?'$'+content+'$':content
       case 'BR':return '\n'
-      case 'CODE':return '`'+content+'`'
+      case 'CODE':return codeSpan(content)
       default:return content
     }
   }
@@ -79,7 +81,7 @@ function md(html: string,options?: MarkdownOptions): string{
 }
 function mdTable(rows: readonly (readonly string[])[]): string{
   if(!rows.length)return ''
-  const line=(r: readonly string[]): string=>'| '+r.map(v=>String(v||'').replace(/\|/g,'\\|').replaceAll('\n','<br>')).join(' | ')+' |'
+  const line=(r: readonly string[]): string=>'| '+r.map(v=>encodeTableCell(String(v||''))).join(' | ')+' |'
   return [line(rows[0]),line(rows[0].map(()=>'---')),...rows.slice(1).map(line)].join('\n')
 }
 function exportCell(doc: NotebookDoc, p: Page, c: Column): string {
@@ -121,7 +123,7 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
     const record={...p,db:p.db}
     for(const c of doc.dbs[p.db]?.columns.slice(1)||[])out.push('- **'+c.name+'** '+display(doc,record,c))
   }
-  let n=0,previousText=false
+  let n=0,previousText=false,previousTable=false
   for(const b of p.blocks){
     const txt=md(b.html||'',options),pad='  '.repeat(b.depth||0)
     if(b.type!=='number')n=0
@@ -131,7 +133,8 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
       case 'todo':raw='- ['+(b.checked?'x':' ')+'] '+txt;break
       case 'bullet':raw='- '+txt;break
       case 'number':raw=(++n)+'. '+txt;break
-      case 'quote':case 'callout':raw='> '+(b.emoji?b.emoji+' ':'')+txt;break
+      case 'quote':raw='> '+txt;break
+      case 'callout':raw='> '+(b.emoji?b.emoji+' ':'')+txt;break
       case 'divider':raw='---';break
       case 'code':{
         const content=b.html==='<br>'?'\n':plain(b.html),language=String(b.language||'')
@@ -167,15 +170,21 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
       case 'table':raw=mdTable((b.cells||[]).map(r=>r.map(v=>md(v,options))));break
       case 'toggle':raw='- '+txt;break
     }
-    if((options.archive||b.type==='text')&&b.type!=='code'&&b.type!=='table'){
-      const prefix=b.type==='quote'||b.type==='callout'?'> ':''
-      raw=raw.replaceAll('\n','\n'+pad+prefix)
+    if(b.type==='quote'||b.type==='callout'){
+      raw=raw.replaceAll('\n','  \n'+pad+'> ')
+      if(b.type==='callout')raw='> [!NOTE]\n'+pad+raw
+    }else if(['bullet','number','todo','toggle'].includes(b.type)){
+      const indent=b.type==='number'?' '.repeat(String(n).length+2):'  '
+      raw=raw.replaceAll('\n','  \n'+pad+indent)
+    }else if((options.archive||b.type==='text')&&b.type!=='code'&&b.type!=='table'){
+      raw=raw.replaceAll('\n','\n'+pad)
     }
     // A single newline inside a paragraph represents a hard break.
     const paragraph=b.type==='text'&&!!raw.trim()
-    if(!options.archive&&previousText&&paragraph)out.push('')
+    if(!options.archive&&((previousText&&paragraph)||(previousTable&&b.type==='table')))out.push('')
     out.push(pad+raw)
     previousText=paragraph
+    previousTable=b.type==='table'
   }
   return out.join(options.archive?'\n\n':'\n')
 }

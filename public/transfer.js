@@ -1,4 +1,5 @@
 // Auto-generated from web/transfer.ts by ops/web-build.ts. Do not edit directly.
+import {codeSpan, encodeTableCell} from './markdown-inline.js'
 import {pageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
 import {S, title, change, replaceWorkspace, exportAll, flush, pageURL} from './state.js'
@@ -67,14 +68,14 @@ function md(html, options) {
           return path ? "[" + content + "](" + path + ")" : content;
         }
         const href = el.getAttribute("href");
-        return href ? "[" + content + "](" + href + ")" : content;
+        return href ? "[" + content + "](" + href.replace(/[()]/g, "\\$&") + ")" : content;
       }
       case "SPAN":
         return el.dataset?.blEquation === "1" ? "$" + content + "$" : content;
       case "BR":
         return "\n";
       case "CODE":
-        return "`" + content + "`";
+        return codeSpan(content);
       default:
         return content;
     }
@@ -83,7 +84,7 @@ function md(html, options) {
 }
 function mdTable(rows) {
   if (!rows.length) return "";
-  const line2 = (r) => "| " + r.map((v) => String(v || "").replace(/\|/g, "\\|").replaceAll("\n", "<br>")).join(" | ") + " |";
+  const line2 = (r) => "| " + r.map((v) => encodeTableCell(String(v || ""))).join(" | ") + " |";
   return [line2(rows[0]), line2(rows[0].map(() => "---")), ...rows.slice(1).map(line2)].join("\n");
 }
 function exportCell(doc, p, c) {
@@ -123,7 +124,7 @@ function toMarkdown(p, options = {}) {
     const record = { ...p, db: p.db };
     for (const c of doc.dbs[p.db]?.columns.slice(1) || []) out.push("- **" + c.name + "** " + display(doc, record, c));
   }
-  let n = 0, previousText = false;
+  let n = 0, previousText = false, previousTable = false;
   for (const b of p.blocks) {
     const txt = md(b.html || "", options), pad = "  ".repeat(b.depth || 0);
     if (b.type !== "number") n = 0;
@@ -144,6 +145,8 @@ function toMarkdown(p, options = {}) {
         raw = ++n + ". " + txt;
         break;
       case "quote":
+        raw = "> " + txt;
+        break;
       case "callout":
         raw = "> " + (b.emoji ? b.emoji + " " : "") + txt;
         break;
@@ -200,14 +203,20 @@ function toMarkdown(p, options = {}) {
         raw = "- " + txt;
         break;
     }
-    if ((options.archive || b.type === "text") && b.type !== "code" && b.type !== "table") {
-      const prefix = b.type === "quote" || b.type === "callout" ? "> " : "";
-      raw = raw.replaceAll("\n", "\n" + pad + prefix);
+    if (b.type === "quote" || b.type === "callout") {
+      raw = raw.replaceAll("\n", "  \n" + pad + "> ");
+      if (b.type === "callout") raw = "> [!NOTE]\n" + pad + raw;
+    } else if (["bullet", "number", "todo", "toggle"].includes(b.type)) {
+      const indent = b.type === "number" ? " ".repeat(String(n).length + 2) : "  ";
+      raw = raw.replaceAll("\n", "  \n" + pad + indent);
+    } else if ((options.archive || b.type === "text") && b.type !== "code" && b.type !== "table") {
+      raw = raw.replaceAll("\n", "\n" + pad);
     }
     const paragraph = b.type === "text" && !!raw.trim();
-    if (!options.archive && previousText && paragraph) out.push("");
+    if (!options.archive && (previousText && paragraph || previousTable && b.type === "table")) out.push("");
     out.push(pad + raw);
     previousText = paragraph;
+    previousTable = b.type === "table";
   }
   return out.join(options.archive ? "\n\n" : "\n");
 }

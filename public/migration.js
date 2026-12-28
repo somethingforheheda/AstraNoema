@@ -672,7 +672,8 @@ async function prepareMigration(sources, title, parse, signal, notify) {
         continue;
       }
       if (!line.trim()) {
-        flush();
+        if (boundless && line && pending.at(-1)?.endsWith("  ")) pending.push(line);
+        else flush();
         continue;
       }
       const match = line.trim().match(/^(!?)\[((?:[^\]]|\](?!\())*)\]\((.+)\)$/);

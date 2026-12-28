@@ -17,7 +17,7 @@ else:
 ROOT=Path(__file__).resolve().parents[1]
 # Keep release inputs explicit, even inside docs and tests.
 PUBLIC = """
-calendar-range.js calendar-edit.js month-view.js timeline-row.js font-picker.js page-fonts.js font-licenses.txt
+markdown-inline.js calendar-range.js calendar-edit.js month-view.js timeline-row.js font-picker.js page-fonts.js font-licenses.txt
 database-rows.js database-cells.js database-table.js editor-structure.js local-edits.js editor-commands.js database-grid-ops.js database-selection.js
 app.js archive.js backup.js base.css blocks.js cells.js code-block.js column-drag.js database.css database.js database-summary.js diagram-renderer.js diagram-worker.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
 formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js media-preload.js media-lifecycle.js motion.js motion.css migration.js model.js
@@ -92,7 +92,7 @@ fake_provider.py qa_team.py team_process.py team_load.py team_mcp.py paint.ts pa
 agent-bench/package-lock.json agent-bench/package.json agent-bench/requirements.in agent-bench/vercel.ts
 """.split()
 WEB_TS = """
-calendar-range.ts calendar-edit.ts month-view.ts timeline-row.ts font-picker.ts page-fonts.ts
+markdown-inline.ts calendar-range.ts calendar-edit.ts month-view.ts timeline-row.ts font-picker.ts page-fonts.ts
 media-preload.ts media-lifecycle.ts
 database-rows.ts database-cells.ts database-table.ts editor-structure.ts local-edits.ts editor-commands.ts database-grid-ops.ts database-selection.ts database-types.ts
 access.ts app.ts archive.ts backup.ts blocks.ts cells.ts code-block.ts column-drag.ts database.ts database-summary.ts diagram-renderer.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts

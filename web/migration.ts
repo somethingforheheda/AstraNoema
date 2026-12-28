@@ -784,7 +784,13 @@ export async function prepareMigration(
         continue
       }
       // Keep Notion's same-paragraph line joining inside paragraph boundaries.
-      if(!line.trim()){flush();continue}
+      if(!line.trim()){
+        // Spaces in the middle of an exported list item can represent an
+        // explicit empty continuation. A blank separator has no indentation.
+        if(boundless&&line&&pending.at(-1)?.endsWith('  '))pending.push(line)
+        else flush()
+        continue
+      }
       // Older workspace exports leave square brackets in file names and
       // captions unescaped. Only a closing bracket followed by '(' ends the label.
       const match=line.trim().match(/^(!?)\[((?:[^\]]|\](?!\())*)\]\((.+)\)$/)

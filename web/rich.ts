@@ -1,3 +1,4 @@
+import {inlineMarkup, markdownCells} from './markdown-inline.js'
 import {S,title} from './state.js'
 import {block,escapeText,safeURL,colors,markdownFence} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,item,input,grow,pos,pop,dismiss,tip,L,pref,preferences,stop,toast,copyText,inputSession} from './ui.js'
@@ -120,15 +121,9 @@ export function textHTML(text?: string | null): string {
 }
 export function inlineMarkdown(text?: string | null): string {
   const raw=text??''
-  const escaped=escapeText(raw)
-  // Literal lines need no temporary DOM. Keep markup and HTML normalization on the sanitizer path.
-  if(escaped===raw&&!/[`*~\[\r\0\u00a0]/.test(raw))return escaped
-  return cleanHTML(escaped
-    .replace(/`([^`]+)`/g,'<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
-    .replace(/~~([^~]+)~~/g,'<s>$1</s>')
-    .replace(/(^|[^*])\*([^*]+)\*/g,'$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2">$1</a>'))
+  // Plain text does not need DOM normalization.
+  if(!/[`*~\[\r\0\u00a0&<>"]/.test(raw))return raw
+  return cleanHTML(inlineMarkup(raw))
 }
 // Markdown copied without the structured clipboard has no account or workspace identity.
 export const attachmentURL=(url?: string | null): boolean => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url||'')
@@ -156,7 +151,7 @@ export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='
     if(marker){code={marker,lang:line.trim().slice(marker.length).trim()||'Plain text',lines:[]};continue}
     if(!keepLines&&!line.trim())continue
     if(/^\s*\|.+\|\s*$/.test(line)&&/^\s*\|[\s:|-]+\|\s*$/.test(lines[i+1]||'')){
-      const parse=(rowLine: string): string[] => rowLine.trim().slice(1,-1).split(/(?<!\\)\|/).map((x: string)=>x.trim().replaceAll('\\|','|').split(/<br\s*\/?>/i).map(inlineMarkdown).join('<br>'))
+      const parse=(rowLine: string): string[] => markdownCells(rowLine).map(x=>inlineMarkdown(x).replaceAll('\n','<br>'))
       const cells=[parse(line)];i++
       while(/^\s*\|.+\|\s*$/.test(lines[i+1]||''))cells.push(parse(lines[++i]))
       const n=Math.max(...cells.map(x=>x.length))
@@ -175,7 +170,26 @@ export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='
     else if(/^\d+[.)]\s/.test(txt)){type='number';txt=txt.replace(/^\d+[.)]\s/,'')}
     else if(/^>\s?/.test(txt)){type='quote';txt=txt.replace(/^>\s?/,'')}
     else if(/^(-{3,}|\*{3,}|_{3,})\s*$/.test(txt)){type='divider';txt=''}
-    const html=inlineMarkdown(txt)
+    // A hard break and the same continuation prefix keep a second line in
+    // its list item or quote. A nested item without the break stays separate.
+    let emoji=''
+    if(!keepLines&&['quote','bullet','number','todo'].includes(type)){
+      const pad=line.slice(0,line.length-line.trimStart().length)
+      const prefix=pad+(type==='quote'?'> ':type==='number'?' '.repeat(line.trimStart().length-txt.length):'  ')
+      if(type==='quote'&&txt==='[!NOTE]'&&lines[i+1]?.startsWith(prefix)){
+        type='callout'
+        txt=lines[++i].slice(prefix.length)
+        emoji=txt.match(/^((?:\p{Extended_Pictographic}|\p{Regional_Indicator})\S{0,23}) /u)?.[1]||''
+        if(emoji)txt=txt.slice(emoji.length+1)
+      }
+      const continuations:string[]=[]
+      while(txt.endsWith('  ')&&lines[i+1]?.startsWith(prefix)){
+        continuations.push(txt.slice(0,-2))
+        txt=lines[++i].slice(prefix.length)
+      }
+      if(continuations.length)txt=continuations.join('\n')+'\n'+txt
+    }
+    const html=inlineMarkdown(txt).replaceAll('\n','<br>')
     const prose=!keepLines&&type==='text'&&!/^(?:!?\[[^\]]*\]\(.+\)|https?:\/\/\S+)\s*$/i.test(txt)
     if(prose&&previous?.depth===depth){
       if(breakChars&&previous.html)previous.html=previous.html.slice(0,-breakChars)
@@ -183,6 +197,7 @@ export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='
       paragraph=previous
     }else{
       const entry: Block=block(type,'',{html,depth,checked})
+      if(emoji)entry.emoji=emoji
       result.push(entry)
       if(prose)paragraph=entry
     }
