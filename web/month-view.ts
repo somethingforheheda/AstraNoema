@@ -1,6 +1,6 @@
 import type { DatabaseContext } from './database-types.js'
 import type { Column, Page } from './types.js'
-import { captureDateResize, dateEditor, sameSpan as same } from './calendar-edit.js'
+import { captureDateResize, dateEditor, sameSpan } from './calendar-edit.js'
 import { S, title } from './state.js'
 import { cell, dayKey, plusDays } from './model.js'
 import { btn, div, grow, ib, icon, item, L, pageIcon, pop, span, stop } from './ui.js'
@@ -94,7 +94,7 @@ export function monthView(ctx: DatabaseContext, c: Column, month: Date, weekStar
     grid.querySelectorAll('.range-source').forEach(node => node.classList.remove('range-source'))
   }
   function show(page: Page, range: Span, lane: number) {
-    if (same(preview, range)) return
+    if (sameSpan(preview, range)) return
     clearPreview()
     preview = range
     for (const node of grid.querySelectorAll<HTMLElement>('.record-calendar'))
@@ -122,7 +122,7 @@ export function monthView(ctx: DatabaseContext, c: Column, month: Date, weekStar
       const key = dayAt(ev.clientX, ev.clientY)
       if (!key) { clearPreview(); tip.hidden = true; return }
       const next = resizeSpan(range, edge, key)
-      if (!same(preview, next)) {
+      if (!sameSpan(preview, next)) {
         show(page, next, lane)
         const days = 1 + (Date.parse(next.end.slice(0, 10)) - Date.parse(next.start.slice(0, 10))) / 86400000
         tip.textContent = dateLabel(spanValue(next), c) + ' · ' + days + L(' 天', days === 1 ? ' day' : ' days')

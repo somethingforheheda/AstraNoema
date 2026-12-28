@@ -407,13 +407,14 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
           const startX = box.x + box.width / 2
           const startY = box.y + box.height / 2
 
-          await rightHandle.evaluate(
-            (el, { x, y }) => {
-              el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1 }))
-              window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x + 100, clientY: y, pointerId: 1 }))
-            },
-            { x: startX, y: startY },
-          )
+          // Real input creates an active primary pointer eligible for capture.
+          // Keep its id for the cancellation event the browser API cannot send.
+          await rightHandle.evaluate(el => {
+            el.addEventListener('pointerdown', ev => { el.dataset.testPointer = String(ev.pointerId) }, {once:true})
+          })
+          await page.mouse.move(startX, startY)
+          await page.mouse.down()
+          await page.mouse.move(startX + 100, startY, { steps: 5 })
 
           // Preview tooltip and extended span must appear while dragging.
           const tip = bar.locator('.timeline-resize-tip')
@@ -422,11 +423,12 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
           assert.notEqual(previewGridCol, origGridCol, 'pointermove should preview extended timeline bar')
 
           // pointercancel removes tooltip, restores original span, and detaches listeners.
-          await page.evaluate(({ x, y }) => {
-            window.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, cancelable: true, clientX: x + 100, clientY: y, pointerId: 1 }))
-            window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x + 220, clientY: y, pointerId: 1 }))
-            window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x + 220, clientY: y, pointerId: 1 }))
-          }, { x: startX, y: startY })
+          await rightHandle.evaluate(el => {
+            const pointerId = Number(el.dataset.testPointer)
+            el.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, isPrimary: true, pointerId }))
+          })
+          await page.mouse.move(startX + 220, startY, { steps: 4 })
+          await page.mouse.up()
 
           assert.equal(await page.locator('.database .timeline-resize-tip').count(), 0)
           assert.equal(await bar.evaluate((el) => el.style.gridColumn), origGridCol)
@@ -441,16 +443,13 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
         // Positive control: normal pointerdown -> pointermove -> pointerup commits and survives reload.
         const box2 = await rightHandle.boundingBox()
         assert.ok(box2)
-        await waitCommit(page, baseUrl, () =>
-          rightHandle.evaluate(
-            (el, { x, y }) => {
-              el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 2 }))
-              window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x + 80, clientY: y, pointerId: 2 }))
-              window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x + 80, clientY: y, pointerId: 2 }))
-            },
-            { x: box2.x + box2.width / 2, y: box2.y + box2.height / 2 },
-          ),
-        )
+        await waitCommit(page, baseUrl, async () => {
+          const x = box2.x + box2.width / 2, y = box2.y + box2.height / 2
+          await page.mouse.move(x, y)
+          await page.mouse.down()
+          await page.mouse.move(x + 80, y, { steps: 6 })
+          await page.mouse.up()
+        })
         await page.reload({ waitUntil: 'domcontentloaded' })
         await waitForEditor(page, mainId)
         const afterResize = await ownerApi('sync')

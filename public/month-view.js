@@ -1,5 +1,5 @@
 // Auto-generated from web/month-view.ts by ops/web-build.ts. Do not edit directly.
-import {captureDateResize, dateEditor, sameSpan as same} from './calendar-edit.js'
+import {captureDateResize, dateEditor, sameSpan} from './calendar-edit.js'
 import {S, title} from './state.js'
 import {cell, dayKey, plusDays} from './model.js'
 import {btn, div, grow, ib, icon, item, L, pageIcon, pop, span, stop} from './ui.js'
@@ -87,7 +87,7 @@ function monthView(ctx, c, month, weekStart, card) {
     grid.querySelectorAll(".range-source").forEach((node) => node.classList.remove("range-source"));
   }
   function show(page, range, lane) {
-    if (same(preview, range)) return;
+    if (sameSpan(preview, range)) return;
     clearPreview();
     preview = range;
     for (const node of grid.querySelectorAll(".record-calendar"))
@@ -118,7 +118,7 @@ function monthView(ctx, c, month, weekStart, card) {
         return;
       }
       const next = resizeSpan(range, edge, key);
-      if (!same(preview, next)) {
+      if (!sameSpan(preview, next)) {
         show(page, next, lane);
         const days2 = 1 + (Date.parse(next.end.slice(0, 10)) - Date.parse(next.start.slice(0, 10))) / 864e5;
         tip.textContent = dateLabel(spanValue(next), c) + " \xB7 " + days2 + L(" \u5929", days2 === 1 ? " day" : " days");
