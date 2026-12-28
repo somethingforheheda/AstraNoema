@@ -15,7 +15,7 @@ export function planNode(
   pane: HTMLElement,
   remember: (pid: string, audience: string) => void,
   readonly: () => boolean,
-  conversation: { current(): string; remember(revision: string): void; track(id: string): () => void },
+  conversation: { current(): string; history(): string; signal: AbortSignal; remember(revision: string): void; track(id: string): () => void },
 ) {
   mergePlanState(plan)
   draft.operations = plan.operations
@@ -29,7 +29,7 @@ export function planNode(
   const choices = new Map<string, HTMLElement>()
   draft.control = el
   if (plan.independent && !plan.status) draft.selected = selection
-  const actions = planActions(plan, () => paneLive(pane) && el.isConnected, readonly)
+  const actions = planActions(plan, () => paneLive(pane) && el.isConnected, readonly, conversation)
   const { append, shared, isLive, liveAppendLine } = actions
   const openPreview = quiet('查看预览', () => { if (isLive()) stage.show(draft, true) }, 'eye')
   const issue = sub()
@@ -137,6 +137,7 @@ export function planNode(
   }
 
   const finished = () => {
+    delete el.dataset.pendingReview
     delete el.dataset.reviewChoice
     renderedStatus = plan.status || ''
     draft.status = plan.status
@@ -301,8 +302,12 @@ export function planNode(
     el.addEventListener('bl:approval', updateChoice)
     updateChoice()
   }
-  confirmBtn.classList.add('bl-requires-write')
-  once?.classList.add('bl-requires-write')
+  const refreshAccess = () => el.classList.toggle('bl-plan-readonly', readonly())
+  el.dataset.pendingReview = ''
+  refreshAccess()
+  el.addEventListener('bl:plan-access', refreshAccess)
+  confirmBtn.classList.add('bl-plan-write')
+  once?.classList.add('bl-plan-write')
   const discardControl = planBtn('放弃', actions.discard, 'btn small')
   discardBtn = discardControl
   syncState()

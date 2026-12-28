@@ -2018,3 +2018,19 @@ def test_legacy_undo_uses_saved_version_when_chat_gone(models, commented):
     with site.db() as db:
         pending = db.execute("SELECT 1 FROM ai_undo WHERE id=?", (key,)).fetchone()
         assert bool(pending) == commented
+
+def test_plan_record_title_matches_the_value_written_by_the_tool():
+    import notebook_api as api
+    from team.ai_review import operation_info
+
+    source = api.make_page("List")
+    doc = {"pages": {source["id"]: source}, "dbs": {}, "home": source["id"]}
+    board = api.write_note(doc, "create_database", {
+        "page_id": source["id"], "title": "Board", "title_column": "任务名称",
+    }, None)
+    row = api.write_note(doc, "create_record", {"database_id": board["database_id"], "title": "Before"}, None)
+    for key, title in [("任务名称", "By name"), ("title", "By id"), ("任务名称", None)]:
+        args = {"page_id": row["id"], "properties": {key: title}}
+        result = api.write_note(doc, "update_record", args, None)
+        receipt = operation_info("update_record", args, result, doc)
+        assert receipt["fields"]["title"] == doc["pages"][row["id"]]["title"] == (title or "")

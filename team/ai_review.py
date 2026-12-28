@@ -103,8 +103,9 @@ def operation_info(operation, args, result, doc):
         }
     if operation in ("create_record", "update_record") and db:
         fields = args.get("properties", {})
+        record = doc["pages"][page]
         values["fields"] = {
-            col["id"]: doc["pages"][page].get("props", {}).get(col["id"])
+            col["id"]: record["title"] if col["type"] == "title" else record.get("props", {}).get(col["id"])
             for col in doc["dbs"][db]["columns"]
             if col["name"] in fields
             or col["id"] in fields

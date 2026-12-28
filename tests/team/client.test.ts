@@ -3020,3 +3020,50 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
   const lockedPanel = renderLayout(makeCtx(seededRows, { configLocked: true }))
   assert.ok(!allNodes(lockedPanel).some((n) => n.className?.includes('chart-controls')))
 })
+
+test('the preview uses the proposed record title, including stored plans with null title fields', () => {
+  const doc = {
+    dbs: {
+      d: {
+        id: 'd',
+        page: 'host',
+        title: 'Queue',
+        order: ['r'],
+        columns: [
+          { id: 'title', name: '任务名称', type: 'title' },
+          { id: 'memo', name: '说明', type: 'text' },
+        ],
+      },
+    },
+    pages: {
+      host: {
+        id: 'host',
+        blocks: [{ type: 'database', db: 'd', views: [{ id: 'table', layout: 'table', name: 'View' }] }],
+      },
+      r: { id: 'r', db: 'd', parent: 'host', title: 'Before', props: { memo: 'memo' } },
+    },
+  }
+  const update = (
+    properties: Record<string, unknown>,
+    fields?: Record<string, unknown>,
+    title?: string,
+  ) => ({
+    tool: 'update_record',
+    target: 'r',
+    database: 'd',
+    arguments: { page_id: 'r', properties, title },
+    fields,
+  })
+  for (const [op, expected] of [
+    [update({ 任务名称: 'After' }, { title: null }), 'After'],
+    [update({ title: 'By id' }, undefined), 'By id'],
+    [update({ 任务名称: 'Raw' }, { title: 'Normalized' }), 'Normalized'],
+    [update({ 任务名称: null }, { title: '' }), ''],
+    [update({ memo: 'Revised' }, undefined, 'Explicit title'), 'Explicit title'],
+    [update({ memo: 'Revised' }, undefined), 'Before'],
+  ] as const) {
+    const preview = previewModel(doc, 'd', [op])
+    assert.equal(preview.rows[0].raw.title, expected)
+    assert.equal(doc.pages.r.title, 'Before')
+  }
+})

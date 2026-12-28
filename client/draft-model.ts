@@ -274,7 +274,16 @@ export function previewModel(
     const props: UnknownRecord = isRecord(p?.props) ? { ...p.props } : {}
     const incoming = isRecord(a.properties) ? a.properties : {}
     const fields = isRecord(op.fields) ? op.fields : undefined
+    let rowTitle = asString(a.title) ?? p?.title ?? ''
     for (const col of columns) {
+      if (col.type === 'title') {
+        // Stored plans used to carry null for the title field. Property
+        // updates are applied after the explicit title by the record writer.
+        const key = Object.hasOwn(incoming, col.id) ? col.id : col.name
+        const proposed = Object.hasOwn(incoming, key) ? incoming[key] : undefined
+        rowTitle = asString(fields?.[col.id]) ?? (proposed === null ? '' : asString(proposed) ?? rowTitle)
+        continue
+      }
       if (fields && Object.hasOwn(fields, col.id)) props[col.id] = fields[col.id]
       else if (Object.hasOwn(incoming, col.id)) props[col.id] = incoming[col.id]
       else if (Object.hasOwn(incoming, col.name)) props[col.id] = incoming[col.name]
@@ -286,7 +295,7 @@ export function previewModel(
       id: key,
       db: did,
       parent,
-      title: asString(a.title) ?? p?.title ?? '',
+      title: rowTitle,
       blocks: Array.isArray(p?.blocks) ? p.blocks : [],
       props,
       trash: false,

@@ -75,7 +75,8 @@ function plan(value: unknown): value is ChatPlan {
     }
   }
   const { targets, status, reviewReason, rememberPage, approval } = value
-  return (targets == null || (Array.isArray(targets) && targets.every(t => record(t) && typeof t.id === 'string'))) &&
+  return (targets == null || (Array.isArray(targets) && targets.every(t => record(t) &&
+    typeof t.id === 'string' && (t.new === undefined || typeof t.new === 'boolean')))) &&
     (status == null || typeof status === 'string') &&
     (reviewReason == null || typeof reviewReason === 'string') &&
     (rememberPage == null || typeof rememberPage === 'string') &&

@@ -1,22 +1,43 @@
 import { S, title, change, viewOwner } from '../public/state.js'
 import { toast, confirmAction } from '../public/ui.js'
 import { parseMarkdown, plain } from '../public/rich.js'
-import { ai, checkAiWrite, type Page } from './net'
+import { ai, checkAiWrite, Issue, type Page } from './net'
 import { clean } from './widgets'
 import { availableSource } from './ai-sources'
 import { appendTarget } from './append-preview'
 import { beginPlanAction, failPlanAction, finishPlanAction, mergePlanState, type Draft, type Stage } from './draft'
-import { refreshAfter } from './chat-api'
+import { loadChat, refreshAfter } from './chat-api'
 import { chatOwner } from './chat-session'
 import { SourceChanged, type ChatPlan } from './chat-requests'
 
 // One action lease per workspace, user and plan. A detached card cannot
 // issue a write, but another open card can still consume a verified receipt.
-export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: () => boolean) {
+export function planActions(
+  plan: ChatPlan, mounted: () => boolean, readOnly: () => boolean,
+  conversation?: { history(): string; signal: AbortSignal },
+) {
   const owner = chatOwner(), team = S.team
   const isLive = () => owner.current() && mounted()
   const append = appendTarget(plan.operations)
   const shared = plan.audience === 'public' || plan.audience === 'shared'
+
+  // A 409 can mean a real content conflict or a decision from another tab.
+  // Only a matching receipt from this conversation may settle the card.
+  async function reconcileDecision(error: unknown, pending: () => boolean) {
+    if (!conversation || !(error instanceof Issue) || error.status !== 409 || !pending() || !isLive()) return false
+    const id = conversation.history(), access = team.access
+    if (!id) return false
+    const history = await loadChat(id, conversation.signal).catch(() => undefined)
+    if (!pending() || !isLive() || team.access !== access || conversation.history() !== id) return false
+    const fresh = history?.messages.find(entry => entry.plan?.id === plan.id)?.plan
+    if (!fresh?.status || fresh.status === plan.status ||
+        !['已执行', '已放弃', '已撤销', '计划已过期'].includes(fresh.status)) return false
+    finishPlanAction(plan.id, {
+      status: fresh.status, undoUntil: fresh.undoUntil ?? 0,
+      selected: fresh.independent ? fresh.operations.flatMap(op => op.record ? [op.record] : []) : undefined,
+    })
+    return true
+  }
 
   const liveAppendLine = () => {
     if (!append || plan.operations.length !== 1) return null
@@ -90,7 +111,7 @@ export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: ()
       if (isLive() && plan.status === '已执行')
         return synced ? '已写入笔记，可在这条对话中撤销' : '服务器已写入，等待页面重新同步'
     } catch (err) {
-      if (!pending()) return
+      if (await reconcileDecision(err, pending) || !pending()) return
       failPlanAction(plan.id)
       throw err
     }
@@ -124,7 +145,8 @@ export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: ()
       finishPlanAction(plan.id, { status: '已撤销', undoUntil: 0 })
       if (isLive()) return synced ? '已撤销代理的修改' : '服务器已撤销，等待页面重新同步'
     } catch (error) {
-      if (pending()) failPlanAction(plan.id, error instanceof Error && error.message || '撤销未完成，请重试')
+      if (!await reconcileDecision(error, pending) && pending())
+        failPlanAction(plan.id, error instanceof Error && error.message || '撤销未完成，请重试')
     }
   }
 
@@ -136,7 +158,7 @@ export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: ()
       await ai('discard', { id: plan.id })
       if (pending()) finishPlanAction(plan.id, { status: '已放弃', undoUntil: 0 })
     } catch (err) {
-      if (!pending()) return
+      if (await reconcileDecision(err, pending) || !pending()) return
       failPlanAction(plan.id)
       throw err
     }

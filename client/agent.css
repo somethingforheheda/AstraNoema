@@ -819,10 +819,11 @@
   transform: translateY(-3px) rotate(45deg);
 }
 .bl-readonly-info,
+.bl-plan-readonly .bl-plan-write,
 .bl-readonly .bl-requires-write {
   display: none;
 }
-.bl-readonly .bl-readonly-info {
+.bl-plan-readonly .bl-readonly-info {
   display: block;
 }
 .bl-attached-names {

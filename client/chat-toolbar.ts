@@ -355,6 +355,8 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     lastSourceSig = sources.signature()
     if (!sources.wholePage || policy() === 'readonly') sources.layoutOnly = false
     view.pane.classList.toggle('bl-readonly', policy() === 'readonly')
+    for (const card of feed.querySelectorAll('.bl-plan[data-pending-review]'))
+      card.dispatchEvent(new Event('bl:plan-access'))
     const offer = policy() === 'review' && !approval.chatGrant
     if (offerReview !== offer) {
       offerReview = offer

@@ -101,7 +101,9 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
     if (entry.plan) {
       const plan = entry.plan
       const markdown = plan.operations[0]?.arguments.markdown
-      const card = planNode(plan, stage, draft, view.pane, allowPage, () => editor.policy() === 'readonly', {
+      const card = planNode(plan, stage, draft, view.pane, allowPage, () => editor.planReadOnly(plan), {
+        history: () => session.id,
+        signal: session.signal,
         current: () => session.live && editor.policy() === 'review' && !session.approval.chatGrant ? session.id : '',
         track: id => session.approval.trackOffer(id),
         remember: revision => {

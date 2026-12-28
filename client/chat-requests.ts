@@ -91,7 +91,7 @@ export type ChatActivity = {
 export type ChatPlan = {
   id: string
   operations: ChatOperation[]
-  targets?: { id: string }[]
+  targets?: { id: string; new?: boolean }[]
   status?: string
   revision?: number
   expires?: number

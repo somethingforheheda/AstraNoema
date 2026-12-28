@@ -9,7 +9,7 @@ import { currentSelection, type Selection } from './inline'
 import { ai, type Page } from './net'
 import { routineTime, type QuickTask } from './page-context'
 import { ChatSources, type SourceOptions } from './chat-sources'
-import { prepareRequest, type Approval } from './chat-requests'
+import { prepareRequest, type Approval, type ChatPlan } from './chat-requests'
 import { promptFocus } from './chat-view'
 import type { ChatSession } from './chat-session'
 import {
@@ -86,6 +86,16 @@ export class ChatInput {
   persona = (): Persona | undefined =>
     this.agent ? cfg.agents.find((entry: Persona) => entry.id === this.agent) : undefined
   locked = () => cfg.defaults.approval === 'readonly' || this.sources.readOnly()
+  // Follow-page mode determines the next prompt, not the scope of an
+  // already issued proposal. Explicit read-only settings still apply.
+  planReadOnly(plan: ChatPlan) {
+    if (cfg.defaults.approval === 'readonly' || this.session.approval.readonly ||
+        this.sources.agentUnavailable || this.sources.grant?.allowEdits === false) return true
+    if (!plan.targets?.length) return this.policy() === 'readonly'
+    const existing = plan.targets.filter(target => !target.new)
+    if (!existing.length) return !S.team.info.canCreate
+    return existing.some(({ id }) => !this.sources.availableById(id) || !S.team.canEdit(S.doc.pages[id]))
+  }
   policy = () => this.session.approval.policy(this.locked(), this.agent, this.sources.consentTarget)
   canDesign = (page?: Page) => this.sources.availablePage(page) && this.policy() !== 'readonly' && S.team.canEdit(page)
 
