@@ -1,9 +1,10 @@
 import type {Anchor,DatabaseContext,Person} from './database-types.js'
 import type {Column,MediaRef,Page} from './types.js'
 import {S,title} from './state.js'
+import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
-import {cell,column,empty,groupBy,dayKey,dayRange,plusDays,clamp,tagTypes,col,newView,readOnly,row,setCell,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
+import {cell,column,viewDateColumn,empty,groupBy,dayKey,dayRange,plusDays,tagTypes,col,newView,readOnly,row,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
 import {$,h,div,span,grow,append,btn,ib,icon,item,checkbox,pageIcon,label,input,select,line,note,pop,pos,toast,L,pref,preferences,stop} from './ui.js'
 import {viewChange,recordChange,cellContent,editCell,monthText,labelFor,typeIcon,fileDrop,dateLabel,formatNumber} from './properties.js'
 import {mediaKind,previewNode,mediaPicker,fileList} from './media.js'
@@ -394,20 +395,6 @@ function card(ctx:DatabaseContext,p:Page,kind='card',extraCls='',boardGroup?:Boa
   }
   return node
 }
-function dropTarget(ctx:DatabaseContext,el:HTMLElement,move:(source:Page,e:DragEvent)=>void){
-  if(ctx.locked)return
-  el.addEventListener('dragover',e=>{
-    if(S.drag?.type==='dbrow'&&S.drag.db===ctx.db.id){stop(e);el.classList.add('drop-over')}
-  })
-  el.addEventListener('dragleave',e=>{if(!(e.relatedTarget instanceof Node&&el.contains(e.relatedTarget)))el.classList.remove('drop-over')})
-  el.addEventListener('drop',e=>{
-    if(S.drag?.type!=='dbrow'||S.drag.db!==ctx.db.id)return
-    stop(e);el.classList.remove('drop-over')
-    const source=S.drag.row&&S.doc?.pages[S.drag.row];S.drag=null
-    if(!source||source.locked)return
-    viewChange(ctx,()=>move(source,e))
-  })
-}
 function groupDropTarget(ctx:DatabaseContext,el:HTMLElement,opts:BoardGroup&{itemSelector?:string}){
   if(ctx.locked)return
   const {db}=ctx
@@ -779,63 +766,11 @@ function cards(ctx:DatabaseContext){
   return renderBoardView(ctx)
 }
 
-function dayDiff(a:string,b:string){return Math.round((Date.parse(a.slice(0,10))-Date.parse(b.slice(0,10)))/86400000)}
-function dateShift(v:unknown,next:string){
-  const [a,b]=dayRange(v)
-  if(!a)return next
-  const days=dayDiff(next,a),start=next+a.slice(10)
-  return b?{start,end:plusDays(days,b.slice(0,10)+'T12:00')+b.slice(10)}:start
-}
-function resizeTimelineBar(ctx:DatabaseContext,p:Page,c:Column,edge:'left'|'right',origStart:string,origEnd:string,dayKeys:string[],dayWidth:number,e:PointerEvent){
-  stop(e)
-  const startX=e.clientX
-  let curStart=origStart,curEnd=origEnd||origStart
-  const bar=e.target instanceof Element?e.target.closest<HTMLElement>('.time-entry'):null
-  const tipEl=span('timeline-resize-tip',curStart+' → '+curEnd)
-  bar?.append(tipEl)
-  const onMove=(ev:PointerEvent)=>{
-    const deltaDays=Math.round((ev.clientX-startX)/Math.max(18,dayWidth))
-    if(edge==='left'){
-      const candidate=plusDays(deltaDays,origStart.slice(0,10)+'T12:00')
-      curStart=candidate<=curEnd.slice(0,10)?candidate+origStart.slice(10):curEnd
-    }else{
-      const baseEnd=origEnd||origStart
-      const candidate=plusDays(deltaDays,baseEnd.slice(0,10)+'T12:00')
-      curEnd=candidate>=curStart.slice(0,10)?candidate+baseEnd.slice(10):curStart
-    }
-    const first=dayKeys[0],total=dayKeys.length
-    const sIdx=clamp(dayDiff(curStart,first),0,total-1)
-    const eIdx=clamp(dayDiff(curEnd,first),0,total-1)
-    if(bar)bar.style.gridColumn=(sIdx+2)+' / '+(Math.max(sIdx,eIdx)+3)
-    tipEl.textContent=curStart.slice(0,10)+' → '+curEnd.slice(0,10)
-  }
-  const cleanup=()=>{
-    window.removeEventListener('pointermove',onMove)
-    window.removeEventListener('pointerup',onUp)
-    window.removeEventListener('pointercancel',onCancel)
-    tipEl.remove()
-  }
-  const onCancel=()=>{
-    cleanup()
-    S.render('db:'+ctx.db.id)
-  }
-  const onUp=()=>{
-    cleanup()
-    if(!S.doc)return
-    const next=curStart.slice(0,10)===curEnd.slice(0,10)?curStart:{start:curStart,end:curEnd}
-    if(JSON.stringify(next)!==JSON.stringify(cell(S.doc,p,c))){
-      viewChange(ctx,()=>{if(S.doc)setCell(S.doc,p,c,next)},L('调整日期范围','Resize date range'))
-    }
-  }
-  window.addEventListener('pointermove',onMove)
-  window.addEventListener('pointerup',onUp)
-  window.addEventListener('pointercancel',onCancel)
-}
 function calendar(ctx:DatabaseContext,timeline=false){
   const {db,v,rows}=ctx
   const doc=S.doc
   if(!doc)return div('empty-state')
-  const c:Column|undefined=column(db,v.date)||db.columns.find(colItem=>colItem.type==='date')
+  const c=viewDateColumn(db,v)
   if(!c)return div('empty-state',icon('calendar',26),L('请先添加日期属性','Add a Date property first'))
   const date=S.month[v.id]||new Date()
   const scaleKey=scaleState.get(v.id)||'month'
@@ -880,54 +815,14 @@ function calendar(ctx:DatabaseContext,timeline=false){
       if(s10<=lastDayKey&&e10>=first)visibleRows.push(p)
     }
 
-    const renderTimelineRow=(p:Page)=>{
-      const [s,end]=dayRange(cell(doc,p,c)),e=end||s
-      const lineRow=div('time-row',btn(pageIcon(p,16),title(p),()=>ctx.open(p),'time-name'))
-      lineRow.dataset.row=p.id
-      // Single lightweight hit-track replaces 21-90 per-row day buttons (15x DOM reduction!)
-      const track=div('time-track')
-      track.style.gridColumn='2 / '+(days+2)
-      const dayAtEvent=(ev:MouseEvent)=>{
-        const r=track.getBoundingClientRect()
-        if(!r.width)return first
-        const idx=clamp(Math.floor(((ev.clientX-r.left)/r.width)*days),0,days-1)
-        return dayKeys[idx]
-      }
-      track.onclick=(ev:MouseEvent)=>{
-        if(ev.target!==track)return
-        if(!ctx.locked&&!p.locked)viewChange(ctx,()=>{if(S.doc)setCell(S.doc,p,c,dateShift(cell(S.doc,p,c),dayAtEvent(ev)))})
-      }
-      dropTarget(ctx,track,(source,ev)=>{if(S.doc)setCell(S.doc,source,c,dateShift(cell(S.doc,source,c),dayAtEvent(ev)))})
-      if(todayIdx>=0){
-        const todayLine=div('time-today-line')
-        todayLine.style.left=((todayIdx/days)*100)+'%'
-        track.append(todayLine)
-      }
-      lineRow.append(track)
-      if(s){
-        const start=clamp(dayDiff(s,first),0,days-1),last=clamp(dayDiff(e,first),0,days-1)
-        const bar=h('div',{class:'time-entry',role:'button',tabindex:0,'data-tip':dateLabel(cell(doc,p,c),c),onclick:(ev:MouseEvent)=>{
-          if(!(ev.target instanceof Element&&ev.target.closest('.time-handle')))ctx.open(p)
-        }},span('truncate',title(p)))
-        bar.style.gridColumn=(start+2)+' / '+(Math.max(start,last)+3)
-        if(!p.locked&&!ctx.locked){
-          ctx.drag(p,bar)
-          const leftH=h('span',{class:'time-handle left',onpointerdown:(ev:PointerEvent)=>resizeTimelineBar(ctx,p,c,'left',s,end,dayKeys,cfg.minCol,ev)})
-          const rightH=h('span',{class:'time-handle right',onpointerdown:(ev:PointerEvent)=>resizeTimelineBar(ctx,p,c,'right',s,end,dayKeys,cfg.minCol,ev)})
-          bar.prepend(leftH)
-          bar.append(rightH)
-        }
-        lineRow.append(bar)
-      }
-      return lineRow
-    }
-
+    const renderTimelineRow=timelineRows(ctx,doc,c,root,dayKeys,todayIdx)
+    const addByDay=()=>!ctx.locked&&!ctx.orderLocked&&!S.team?.columnLocked(ctx,c)
     const axis=div('time-row time-top',div('time-name',column(db,'title')?.name))
     for(let i=0;i<days;i++){
       const key=dayKeys[i]
       const dayNum=key.slice(8)
       const labelText=dayNum==='01'||i===0?key.slice(5):String(Number(dayNum))
-      axis.append(btn(null,labelText,()=>!ctx.locked&&!ctx.orderLocked&&ctx.add({day:key}),'time-day'+(key===todayStr?' current-day':''),key))
+      axis.append(btn(null,labelText,()=>addByDay()&&ctx.add({day:key}),'time-day'+(key===todayStr?' current-day':''),key))
     }
 
     if(visibleRows.length<=VIRTUAL_TIMELINE_THRESHOLD&&!fullPage){

@@ -2,7 +2,7 @@ import type {Anchor,DatabaseContext,DatabaseView,FilterState,Person,Rule,Sort} f
 import type {Column,Database,Page,TeamDatabaseTools,View} from './types.js'
 import type {ElementProps,PopoverElement,RectLike,UIElement} from './ui.js'
 import {S,change,title,pageURL} from './state.js'
-import {column,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
+import {column,viewDateColumn,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,item,line,label,note,pop,dismiss,pos,toast,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
 import {typeIcon,typeName,viewChange,recordChange,propertySettings,chooseColumnType} from './properties.js'
 import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters} from './view-filters.js'
@@ -605,7 +605,7 @@ function layoutOptions(ctx:DatabaseContext){
   }
   if(['calendar','timeline'].includes(v.layout)){
     const props=db.columns.filter(c=>c.type==='date')
-    options.push(field(L('日期属性','Show by'),select(props.map(c=>[c.id,c.name,{icon:'calendar'}]),v.date||props[0]?.id,(id:string)=>save('date',id))),
+    options.push(field(L('日期属性','Show by'),select(props.map(c=>[c.id,c.name,{icon:'calendar'}]),viewDateColumn(db,v)?.id,(id:string)=>save('date',id))),
       toggle(L('周日为一周开始','Start week on Sunday'),v.sunday??(pref.weekStart===0),(x:boolean)=>save('sunday',x)))
   }
   if(v.layout==='chart'){

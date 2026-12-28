@@ -176,6 +176,10 @@ function recordTree(rows, collapsed = () => false) {
   return result;
 }
 const column = (db, id) => db?.columns.find((c) => c.id === id);
+function viewDateColumn(db, v) {
+  const selected = column(db, v.date);
+  return selected?.type === "date" ? selected : db.columns.find((c) => c.type === "date");
+}
 function orderChildren(parent, list) {
   if (list.length < 2 || !parent?.blocks?.length) return list;
   const pending = new Map(list.map((p) => [p.id, p]));
@@ -1548,7 +1552,10 @@ function seedForView(doc, db, v, group, day, baseProps, title = "") {
       props[c.id] = groupValue(doc, c, group);
     }
   }
-  if (v.date && day && column(db, v.date)?.type === "date") props[v.date] = day;
+  if (day) {
+    const date = v.layout === "calendar" || v.layout === "timeline" ? viewDateColumn(db, v) : column(db, v.date);
+    if (date?.type === "date") props[date.id] = day;
+  }
   return props;
 }
 function parseDelimited(text, delimiter = ",") {
@@ -1625,4 +1632,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, workspace, workspaceName}

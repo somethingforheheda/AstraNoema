@@ -170,6 +170,12 @@ export function recordTree(rows:readonly Page[],collapsed:(p:Page)=>boolean=()=>
   return result
 }
 export const column=(db:Database|null|undefined,id:string|undefined)=>db?.columns.find(c=>c.id===id)
+// A deleted or converted date property leaves existing calendar views unbound.
+// Rendering, property settings and day-specific inserts must agree on the fallback.
+export function viewDateColumn(db:Database,v:Pick<View,'date'>) {
+  const selected=column(db,v.date)
+  return selected?.type==='date'?selected:db.columns.find(c=>c.type==='date')
+}
 // The server persists root order separately. Child links in the parent
 // are authoritative even if the records were loaded in creation order.
 export function orderChildren(parent:Page|null|undefined,list:Page[]):Page[]{
@@ -1517,7 +1523,10 @@ export function seedForView(doc:NotebookDoc,db:Database,v:View,group?:string,day
       props[c.id]=groupValue(doc,c,group)
     }
   }
-  if(v.date&&day&&column(db,v.date)?.type==='date')props[v.date]=day
+  if(day){
+    const date=v.layout==='calendar'||v.layout==='timeline'?viewDateColumn(db,v):column(db,v.date)
+    if(date?.type==='date')props[date.id]=day
+  }
   return props
 }
 export function parseDelimited(text:string,delimiter=','){

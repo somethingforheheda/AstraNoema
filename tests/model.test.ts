@@ -109,6 +109,25 @@ test('two tab merge never silently overrides conflicting content',()=>{
   const m={asset:'a',mime:'image/png'}
   assert.equal(collectMedia({x:m,y:[m]}).get('a').length,2)
 })
+test('date-specific creation follows the calendar and timeline after a column changes',async()=>{
+  const {seedForView,viewDateColumn}=await import('../public/model.js')
+  const {d,db}=fixture()
+  const due=col('date','Due'),alternate=col('date','Backup')
+  db.columns=[db.columns[0],due,alternate]
+  for(const layout of ['calendar','timeline']){
+    const v=newView(layout,'Dates',{date:alternate.id})
+    const day='2027-01-04'
+    const create=()=>seedForView(d,db,v,undefined,day)
+    assert.equal(create()[alternate.id],day)
+    assert.equal(seedForView(d,db,v)[alternate.id],undefined)
+    for(const removed of [undefined,'gone',db.columns[0].id]){
+      v.date=removed
+      assert.equal(viewDateColumn(db,v),due)
+      assert.deepEqual(create(),{[due.id]:day})
+    }
+  }
+  assert.deepEqual(seedForView(d,db,newView('table'),undefined,'2027-01-04'),{})
+})
 test('calendar boundary edits compare actual times, including imported space separators and offsets',()=>{
   const start='2026-06-10T09:30'
   const shrink=(end:string)=>spanValue(resizeSpan({start,end},'right','2026-06-10'))

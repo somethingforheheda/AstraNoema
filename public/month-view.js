@@ -1,8 +1,9 @@
 // Auto-generated from web/month-view.ts by ops/web-build.ts. Do not edit directly.
+import {captureDateResize, dateEditor, sameSpan as same} from './calendar-edit.js'
 import {S, title} from './state.js'
-import {cell, column, dayKey, plusDays, setCell} from './model.js'
+import {cell, dayKey, plusDays} from './model.js'
 import {btn, div, grow, ib, icon, item, L, pageIcon, pop, span, stop} from './ui.js'
-import {calendarGrid, dateLabel, recordChange, weekLabels} from './properties.js'
+import {calendarGrid, dateLabel, weekLabels} from './properties.js'
 import {monthWindow, moveSpan, readSpan, reserveLane, resizeSpan, spanValue} from './calendar-range.js'
 function place(el, part, lane) {
   el.style.gridRow = String(part.week + 2);
@@ -10,9 +11,6 @@ function place(el, part, lane) {
   el.style.setProperty("--lane", String(lane));
   el.classList.toggle("continues-before", !part.head);
   el.classList.toggle("continues-after", !part.tail);
-}
-function same(a, b) {
-  return a?.start === b?.start && a?.end === b?.end && a?.invalidEnd === b?.invalidEnd;
 }
 function monthView(ctx, c, month, weekStart, card) {
   const doc = S.doc, team = S.team;
@@ -37,12 +35,7 @@ function monthView(ctx, c, month, weekStart, card) {
       }
     }
   }
-  const writable = (page) => c.type === "date" && !ctx.locked && !page.locked && !page.trash && !ctx.db.trash && page.db === ctx.db.id && doc.pages[page.id] === page && (!team || !team.ended && team.access === ctx.access && team.canEdit(page) && !team.columnLocked(ctx, c));
-  const current = (page, previous) => !previous?.invalidEnd && grid.isConnected && S.doc === doc && S.team === team && ctx.root.contains(grid) && doc.dbs[ctx.db.id] === ctx.db && column(ctx.db, c.id) === c && ctx.v.layout === "calendar" && writable(page) && same(readSpan(cell(doc, page, c)), previous);
-  const save = (page, previous, next) => {
-    if (same(previous, next) || !current(page, previous)) return;
-    recordChange(ctx, page, false, () => setCell(doc, page, c, spanValue(next)));
-  };
+  const { writable, current, save } = dateEditor(ctx, doc, c, grid);
   const cells = days.map(({ d, key, other }, i) => {
     const add = !ctx.locked && !ctx.orderLocked && c.type === "date" && !team?.columnLocked(ctx, c);
     const day = div(
@@ -110,15 +103,9 @@ function monthView(ctx, c, month, weekStart, card) {
   function resize(entry, edge, handle, e) {
     const { page, range, lane } = entry;
     if (e.button || !e.isPrimary || !current(page, range)) return;
-    stop(e);
-    const id = e.pointerId;
-    handle.setPointerCapture(id);
-    const events = new AbortController();
-    const opts = { signal: events.signal, capture: true };
     const tip = span("calendar-resize-tip", "");
     tip.setAttribute("role", "status");
     const finish = () => {
-      events.abort();
       grid.classList.remove("is-resizing");
       tip.remove();
       clearPreview();
@@ -144,33 +131,7 @@ function monthView(ctx, c, month, weekStart, card) {
     tip.hidden = true;
     document.body.append(tip);
     grid.classList.add("is-resizing");
-    window.addEventListener("pointermove", (ev) => {
-      if (ev.pointerId !== id) return;
-      if (!current(page, range)) return finish();
-      if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) >= 3 || preview) update(ev);
-    }, opts);
-    window.addEventListener("pointerup", (ev) => {
-      if (ev.pointerId !== id) return;
-      stop(ev);
-      const next = preview && current(page, range) ? update(ev) : void 0;
-      finish();
-      if (next) save(page, range, next);
-    }, opts);
-    window.addEventListener("pointercancel", (ev) => {
-      if (ev.pointerId === id) finish();
-    }, opts);
-    window.addEventListener("lostpointercapture", (ev) => {
-      if (ev.pointerId === id) finish();
-    }, opts);
-    window.addEventListener("blur", finish, opts);
-    window.addEventListener("bl:end", finish, opts);
-    window.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        stop(ev);
-        ev.stopImmediatePropagation();
-        finish();
-      }
-    }, opts);
+    captureDateResize(handle, e, () => current(page, range), update, finish, (next) => save(page, range, next));
   }
   function grip(entry, edge) {
     const { page, range } = entry;

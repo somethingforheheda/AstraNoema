@@ -1,0 +1,133 @@
+// Auto-generated from web/timeline-row.ts by ops/web-build.ts. Do not edit directly.
+import {captureDateResize, dateEditor} from './calendar-edit.js'
+import {moveSpan, readSpan, resizeSpan} from './calendar-range.js'
+import {cell, clamp, plusDays} from './model.js'
+import {dateLabel} from './properties.js'
+import {S, title} from './state.js'
+import {btn, div, h, pageIcon, span, stop} from './ui.js'
+function timelineRows(ctx, doc, c, root, days, today) {
+  const { writable, current, save } = dateEditor(ctx, doc, c, root);
+  const first = days[0], last = days[days.length - 1];
+  const firstTime = Date.parse(first);
+  const index = (value) => clamp((Date.parse(value.slice(0, 10)) - firstTime) / 864e5, 0, days.length - 1);
+  const place = (bar, range) => {
+    bar.style.gridColumn = index(range.start) + 2 + " / " + (index(range.end) + 3);
+  };
+  const dayAt = (track, ev) => {
+    const r = track.getBoundingClientRect();
+    if (!r.width || ev.clientX < r.left || ev.clientX >= r.right) return "";
+    return days[Math.floor((ev.clientX - r.left) * days.length / r.width)];
+  };
+  const columnAt = (track, ev) => {
+    const rect = track.getBoundingClientRect();
+    return (ev.clientX - rect.left) * days.length / rect.width;
+  };
+  let move;
+  const drop = (ev) => {
+    const data = S.drag;
+    if (data?.type !== "dbrow" || data.db !== ctx.db.id || !data.row) return;
+    const hit = ev.target instanceof Element && ev.target.closest(".time-track,.time-entry");
+    if (!hit) return;
+    const track = hit.closest(".time-row")?.querySelector(".time-track");
+    if (!track) return;
+    const page = doc.pages[data.row], source = move?.page.id === data.row ? move : void 0;
+    const key = dayAt(track, ev);
+    const before = source ? source.range : page && readSpan(cell(doc, page, c));
+    if (!page || !key || !current(page, before)) return;
+    stop(ev);
+    if (ev.type !== "drop") return;
+    S.drag = null;
+    move = void 0;
+    const start = before?.start.slice(0, 10);
+    const target = source && start ? plusDays(Math.round(columnAt(track, ev) - source.anchor), start) : key;
+    if (target) save(page, before, before && start ? moveSpan(before, start, target) : { start: key, end: key });
+  };
+  if (!ctx.locked) {
+    root.addEventListener("dragover", drop);
+    root.addEventListener("drop", drop);
+  }
+  return (page) => {
+    const raw = cell(doc, page, c), range = readSpan(raw);
+    const row = div("time-row", btn(pageIcon(page, 16), title(page), () => ctx.open(page), "time-name"));
+    row.dataset.row = page.id;
+    const track = div("time-track");
+    track.style.gridColumn = "2 / " + (days.length + 2);
+    track.onclick = (ev) => {
+      if (ev.target !== track || !current(page, range)) return;
+      const key = dayAt(track, ev);
+      if (key) save(page, range, range ? moveSpan(range, range.start.slice(0, 10), key) : { start: key, end: key });
+    };
+    if (today >= 0) {
+      const line = div("time-today-line");
+      line.style.left = today / days.length * 100 + "%";
+      track.append(line);
+    }
+    row.append(track);
+    if (!range) return row;
+    const bar = h("div", {
+      class: "time-entry",
+      role: "button",
+      tabindex: 0,
+      "data-tip": dateLabel(raw, c),
+      onclick: (ev) => {
+        if (!(ev.target instanceof Element && ev.target.closest(".time-handle"))) ctx.open(page);
+      }
+    }, span("truncate", title(page)));
+    place(bar, range);
+    row.append(bar);
+    if (!writable(page) || range.invalidEnd) return row;
+    ctx.drag(page, bar);
+    let anchor;
+    bar.addEventListener("pointerdown", (ev) => {
+      anchor = columnAt(track, ev);
+    });
+    bar.addEventListener("dragstart", (ev) => {
+      if (!current(page, range)) {
+        stop(ev);
+        S.drag = null;
+        return;
+      }
+      move = { page, range, anchor: anchor ?? columnAt(track, ev) };
+    });
+    bar.addEventListener("dragend", () => {
+      move = void 0;
+      anchor = void 0;
+    });
+    const grip = (edge) => {
+      const handle = span("time-handle " + edge);
+      handle.onpointerdown = (e) => {
+        if (e.button !== 0 || !e.isPrimary || !current(page, range)) return;
+        const start = columnAt(track, e);
+        const endpoint = edge === "left" ? range.start : range.end;
+        const tip = span("timeline-resize-tip", "");
+        tip.hidden = true;
+        bar.append(tip);
+        const preview = (ev) => {
+          const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".time-track,.time-entry");
+          if (!under || !root.contains(under) || !dayAt(track, ev)) {
+            place(bar, range);
+            tip.hidden = true;
+            return;
+          }
+          const delta = Math.round(columnAt(track, ev) - start);
+          const day = plusDays(delta, endpoint.slice(0, 10));
+          if (!day) return;
+          const next = resizeSpan(range, edge, day);
+          place(bar, next);
+          tip.hidden = false;
+          tip.textContent = next.start.slice(0, 10) + " \u2192 " + next.end.slice(0, 10);
+          return next;
+        };
+        captureDateResize(handle, e, () => current(page, range), preview, () => {
+          tip.remove();
+          place(bar, range);
+        }, (next) => save(page, range, next));
+      };
+      return handle;
+    };
+    if (range.start.slice(0, 10) >= first) bar.prepend(grip("left"));
+    if (range.end.slice(0, 10) <= last) bar.append(grip("right"));
+    return row;
+  };
+}
+export {timelineRows}

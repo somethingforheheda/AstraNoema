@@ -1,6 +1,6 @@
 // Auto-generated from web/views.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, pageURL} from './state.js'
-import {column, col, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
+import {column, viewDateColumn, col, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
 import {$, $$, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu, pageIcon} from './ui.js'
 import {typeIcon, typeName, viewChange, recordChange, propertySettings, chooseColumnType} from './properties.js'
 import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters} from './view-filters.js'
@@ -741,7 +741,7 @@ function layoutOptions(ctx) {
   if (["calendar", "timeline"].includes(v.layout)) {
     const props = db.columns.filter((c) => c.type === "date");
     options.push(
-      field(L("\u65E5\u671F\u5C5E\u6027", "Show by"), select(props.map((c) => [c.id, c.name, { icon: "calendar" }]), v.date || props[0]?.id, (id) => save("date", id))),
+      field(L("\u65E5\u671F\u5C5E\u6027", "Show by"), select(props.map((c) => [c.id, c.name, { icon: "calendar" }]), viewDateColumn(db, v)?.id, (id) => save("date", id))),
       toggle(L("\u5468\u65E5\u4E3A\u4E00\u5468\u5F00\u59CB", "Start week on Sunday"), v.sunday ?? pref.weekStart === 0, (x) => save("sunday", x))
     );
   }
