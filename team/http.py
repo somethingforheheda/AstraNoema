@@ -78,12 +78,27 @@ def _modules():
     return modules, links
 
 
+_STATIC_ETAGS = {}
+
+
+def _static_etag(path):
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    tag = _STATIC_ETAGS.get(key)
+    if tag is None:
+        tag = f'"{hashlib.sha256(path.read_bytes()).hexdigest()[:24]}"'
+        _STATIC_ETAGS[key] = tag
+    return tag
+
+
 MODULES, PRELOAD = _modules()
+DB_STYLE = _static_etag(WEB / "database.css").strip('"')
 ENTRY = (
     (WEB / "index.html")
     .read_text()
     .replace("./", "/")
     .replace('src="/app.js"', 'src="/team.js"')
+    .replace('href="/database.css"', f'href="/database.css?v={DB_STYLE}"')
     .replace("</head>", PRELOAD + '<link rel="stylesheet" href="/team.css"></head>')
 )
 AUTH = {"login", "join", "setup", "claim"}
@@ -988,6 +1003,8 @@ async def api(r):
             if cmd in ("workspace-create", "workspace-update", "workspace-delete") and site.primary is not site:
                 site.primary.live.broadcast()
     res = JSONResponse(data)
+    if cmd == "sync":
+        res.headers["X-Boundless-Db-Css"] = DB_STYLE
     if cmd == "workspace-delete" and ws:
         res.delete_cookie(cookie(site, cookie_scope(ws, "")), path=cookie_path(ws, ""))
     return res
@@ -1028,19 +1045,6 @@ async def mcp(r):
     if args is not None and not (isinstance(result, dict) and result.get("dry_run")):
         site.live.broadcast()
     return JSONResponse(result)
-
-
-_STATIC_ETAGS = {}
-
-
-def _static_etag(path):
-    st = path.stat()
-    key = (str(path), st.st_mtime_ns, st.st_size)
-    tag = _STATIC_ETAGS.get(key)
-    if tag is None:
-        tag = f'"{hashlib.sha256(path.read_bytes()).hexdigest()[:24]}"'
-        _STATIC_ETAGS[key] = tag
-    return tag
 
 
 async def static(r):
