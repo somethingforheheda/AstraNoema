@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { newOwner, waitForEditor, withWorkspace } from './browser.mjs'
+import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
 
 const mkCol = (id, type, name, extra = {}) => ({ id, type, name, width: 170, options: [], ...extra })
 const mkPage = (id, title, parent, blocks, extra = {}) => ({
@@ -109,6 +109,96 @@ async function dragCardToSection(page, rowId, targetSectionLocator) {
     [srcHandle, dstHandle],
   )
 }
+
+test('Inline charts fit the reading column and keep dense bars and long values accessible', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = await apiClient(base, authenticated)
+    const { rev, access } = await api('sync')
+    const pages = {}, dbs = {}
+    const reports = { weekly: 3, yearly: 16, narrow: 3, donut: 3, line: 3 }
+    const groups = ['Development and research across regions', 'Operations', 'Design']
+    for (const [id, count] of Object.entries(reports)) {
+      const db = id + 'db'
+      const legend = id === 'donut' || id === 'line'
+      const view = mkView(id + 'view', 'Hours', 'chart', {
+        chart: legend ? id : 'column', group: legend ? 'team' : 'title', chartValue: 'hours', chartAgg: 'sum',
+      })
+      const intro = { id: id + 'intro', type: 'text', html: 'Review' }
+      const chart = { id: id + 'chart', type: 'database', db, views: [view] }
+      if (id === 'narrow') {
+        Object.assign(intro, { columns: 'pair', side: 0, columnRatio: 80 })
+        Object.assign(chart, { columns: 'pair', side: 1 })
+      }
+      pages[id] = mkPage(id, 'Work report', null, [intro, chart], { full: id === 'yearly' })
+      const measure = id === 'weekly' ? 'Focus hours' : 'TotalUninterruptedFocusHoursDuringTheCurrentReportingPeriod'
+      const columns = [mkCol('title', 'title', 'Week'), mkCol('hours', 'number', measure)]
+      if (legend) columns.push(mkCol('team', 'select', 'Team', { options: groups.map(name => ({ name, color: 'green' })) }))
+      const order = Array.from({ length: count }, (_, i) => id + 'row' + i)
+      order.forEach((key, i) => {
+        const props = legend ? { team: groups[i], hours: 98765432.1 + i } : { hours: i + 10 }
+        pages[key] = mkPage(key, 'Week ' + (i + 1), id, [], { db, num: i + 1, props })
+      })
+      dbs[db] = { id: db, page: id, title: 'Trend', columns, order, seq: count, templates: [] }
+    }
+    await api('commit', { since: rev, access, versions: { pages: {}, dbs: {} }, request: randomUUID(), delta: { pages, dbs } })
+    const page = await openPage(browser, base, cookie)
+    try {
+      for (const id of Object.keys(reports)) {
+        await page.goto(base + '/#/' + id)
+        await waitForEditor(page, id)
+        for (const width of [1470, 375]) {
+          await page.setViewportSize({ width, height: 880 })
+          const panel = page.locator('#scroll .chart-panel')
+          const bounds = await panel.evaluate(el => {
+            const { left, right } = el.getBoundingClientRect()
+            const frame = el.closest('.column') || el.closest('.doc').querySelector('.page-title')
+            const area = frame.getBoundingClientRect()
+            return [left - area.left, right - area.right, el.scrollWidth - el.clientWidth]
+          })
+          assert.ok(bounds.every(n => Math.abs(n) <= 1), id + ' at ' + width + ': ' + bounds)
+          if (id === 'donut' || id === 'line') {
+            const entries = panel.locator('.legend-item')
+            assert.equal(await entries.count(), groups.length)
+            assert.ok(await entries.evaluateAll(rows => rows.every(row => row.scrollWidth <= row.clientWidth + 1)))
+            const labels = panel.locator(id === 'line' ? '.line-chart text' : '.donut-num')
+            assert.equal(await labels.count(), id === 'line' ? 5 : 1)
+            assert.ok(await labels.evaluateAll(nodes => nodes.every(node => {
+              const box = node.getBoundingClientRect()
+              const area = node.parentElement.getBoundingClientRect()
+              return box.left >= area.left - 1 && box.right <= area.right + 1
+            })), 'axis and total stay within the plot')
+            await entries.filter({ hasText: groups[0] }).click()
+            await page.locator('#pop .popover').first().waitFor()
+            assert.match(await page.locator('#pop').innerText(), /Week 1/)
+            await page.keyboard.press('Escape')
+            continue
+          }
+          const plot = panel.locator('.column-chart')
+          assert.equal(await plot.locator('.col-fill').count(), reports[id])
+          const edgeSpace = () => plot.evaluate(el => {
+            const box = el.getBoundingClientRect()
+            const items = el.querySelectorAll('.col-fill')
+            return [
+              items[0].getBoundingClientRect().left - box.left,
+              box.right - items[items.length - 1].getBoundingClientRect().right,
+            ]
+          })
+          const [first, last] = await edgeSpace()
+          if (id === 'weekly') {
+            assert.ok(first >= 0 && Math.abs(first - last) <= 1, 'sparse bars should be centered')
+          } else if (id === 'yearly' && width === 375) {
+            assert.ok(first >= 0 && last < 0)
+            await plot.evaluate(el => { el.scrollLeft = el.scrollWidth })
+            assert.ok((await edgeSpace())[1] >= 0, 'last bar should be reachable')
+          }
+        }
+      }
+    } finally {
+      await page.context().close()
+    }
+  })
+})
 
 test('Board, form, timeline, rich links and notifications', async (t) => {
   await withWorkspace(async (baseUrl, browser) => {

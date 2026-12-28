@@ -1137,7 +1137,10 @@ function chart(ctx:DatabaseContext){
     return it
   }))
   if(v.chart==='donut'){
-    const disk=div('donut',div('donut-core',span('donut-num',formatNumber(values.reduce<number>((a,b)=>a+(Number(b)||0),0),data)),span('muted',L('合计','Total'))))
+    const sum=formatNumber(values.reduce<number>((a,b)=>a+(Number(b)||0),0),data)
+    const amount=span('donut-num',sum)
+    amount.style.setProperty('--digits',String(Math.max(1,sum.length)))
+    const disk=div('donut',div('donut-core',amount,span('muted',L('合计','Total'))))
     let offset=0
     const stops=values.map((n,i)=>{
       const previous=offset;offset+=Math.abs(Number(n)||0)/(total||1)*100
@@ -1147,15 +1150,20 @@ function chart(ctx:DatabaseContext){
     panel.append(div('donut-view',disk,legend))
   }else if(v.chart==='line'){
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
-    svg.setAttribute('class','line-chart');svg.setAttribute('viewBox','0 0 620 216')
+    svg.setAttribute('class','line-chart')
     const make=(name:'text'|'line'|'circle'|'polyline',attrs:Record<string,string|number>)=>{const node=document.createElementNS('http://www.w3.org/2000/svg',name);for(const [k,val] of Object.entries(attrs))node.setAttribute(k,String(val));svg.append(node);return node}
     const nums=values.map(x=>Number(x)||0)
     const lo=Math.min(...nums,0),hi=Math.max(...nums,1)
+    // Leave space for long axis labels without measuring a detached SVG.
+    let extraLeft=0
     for(let i=0;i<5;i++){
       const val=hi-(hi-lo)*i/4
+      const label=String(Math.round(val*100)/100)
+      extraLeft=Math.max(extraLeft,label.length*7-36)
       make('line',{x1:46,x2:606,y1:12+46*i,y2:12+46*i,stroke:'var(--border2)'})
-      make('text',{x:36,y:16+46*i,'text-anchor':'end',fill:'currentColor','font-size':11}).textContent=String(Math.round(val*100)/100)
+      make('text',{x:36,y:16+46*i,'text-anchor':'end',fill:'currentColor','font-size':11}).textContent=label
     }
+    svg.setAttribute('viewBox',`${-extraLeft} 0 ${620+extraLeft} 216`)
     const points=nums.map((n,i)=>[50+548*i/Math.max(nums.length-1,1),12+(hi-n)/(hi-lo)*184])
     make('polyline',{class:'line-path',pathLength:'100',points:points.map(p=>p.join(',')).join(' '),fill:'none',stroke:'var(--blue-txt)','stroke-width':'2.3'})
     points.forEach(([cx,cy],i)=>{
