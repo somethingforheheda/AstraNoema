@@ -1376,7 +1376,8 @@ function columnMenu(ctx, c, target) {
     }
   } });
   let glyph = c.glyph || "";
-  const desc = makeTextarea({ class: "input column-description", value: c.description || "", placeholder: L("\u6DFB\u52A0\u5C5E\u6027\u8BF4\u660E\u2026", "Add a description\u2026"), rows: 2, readOnly: locked, "aria-label": L("\u5C5E\u6027\u8BF4\u660E", "Property description") });
+  const showDescription = !locked || !!c.description?.trim();
+  const desc = makeTextarea({ class: "input column-description", value: c.description || "", placeholder: locked ? "" : L("\u6DFB\u52A0\u5C5E\u6027\u8BF4\u660E\u2026", "Add a description\u2026"), rows: 2, readOnly: locked, "aria-label": L("\u5C5E\u6027\u8BF4\u660E", "Property description") });
   const choose = div("column-icons");
   desc.hidden = choose.hidden = true;
   const info = ib("info", L("\u5C5E\u6027\u8BF4\u660E", "Property description"), () => {
@@ -1402,7 +1403,7 @@ function columnMenu(ctx, c, target) {
     const symbol = key ? icon(key, 16) : typeIcon(c.type);
     choose.append(ib(symbol, key ? L("\u5C5E\u6027\u56FE\u6807", "Property icon") + " \xB7 " + key : L("\u9ED8\u8BA4\u56FE\u6807", "Default icon"), () => setGlyph(key), "tiny"));
   }
-  const head = div("column-edit", mark, div("column-input", name, info));
+  const head = div("column-edit", mark, div("column-input", name, showDescription ? info : null));
   const checked = (on) => on ? icon("check", 15) : null;
   const order = dbCtx ? filteredView(dbCtx).sorts : [];
   const sorting = () => [
@@ -1442,7 +1443,7 @@ function columnMenu(ctx, c, target) {
   ];
   const box = pop(r, [
     head,
-    desc,
+    showDescription ? desc : null,
     choose,
     dbCtx && !locked && dbCtx.v.layout === "table" ? [
       item("pin", dbCtx.v.freeze === c.id ? L("\u53D6\u6D88\u51BB\u7ED3", "Unfreeze") : L("\u51BB\u7ED3\u81F3\u6B64\u5217", "Freeze up to here"), () => runConfig(dbCtx, c.id, (live, liveCol) => {

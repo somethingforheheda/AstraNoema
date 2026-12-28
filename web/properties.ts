@@ -1127,7 +1127,8 @@ export function columnMenu(ctx:PropertyContext,c:Column,target:Target){
   const r=pos(target),locked=ctx.configLocked,primary=c.type==='title'
   const name=input(c.name,L('属性名称','Property name'),null,{readOnly:locked,onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);dismiss()}}})
   let glyph=c.glyph||''
-  const desc=makeTextarea({class:'input column-description',value:c.description||'',placeholder:L('添加属性说明…','Add a description…'),rows:2,readOnly:locked,'aria-label':L('属性说明','Property description')})
+  const showDescription=!locked||!!c.description?.trim()
+  const desc=makeTextarea({class:'input column-description',value:c.description||'',placeholder:locked?'':L('添加属性说明…','Add a description…'),rows:2,readOnly:locked,'aria-label':L('属性说明','Property description')})
   const choose=div('column-icons')
   desc.hidden=choose.hidden=true
   const info=ib('info',L('属性说明','Property description'),()=>{
@@ -1153,7 +1154,7 @@ export function columnMenu(ctx:PropertyContext,c:Column,target:Target){
     const symbol=key?icon(key,16):typeIcon(c.type)
     choose.append(ib(symbol,key?L('属性图标','Property icon')+' · '+key:L('默认图标','Default icon'),()=>setGlyph(key),'tiny'))
   }
-  const head=div('column-edit',mark,div('column-input',name,info))
+  const head=div('column-edit',mark,div('column-input',name,showDescription?info:null))
   const checked=(on:boolean)=>on?icon('check',15):null
   const order=dbCtx?filteredView(dbCtx).sorts:[]
   const sorting=()=>[
@@ -1177,7 +1178,7 @@ export function columnMenu(ctx:PropertyContext,c:Column,target:Target){
     hiddenCount?item('eye',L('恢复已隐藏的列 ('+hiddenCount+')','Restore hidden ('+hiddenCount+')'),()=>runConfig(dbCtx,null,live=>{live.v.hidden=[]})):null,
     item('wrap',L('内容换行显示','Wrap content'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>{live.v.wrap[liveCol.id]=!(live.v.wrap[liveCol.id]??live.v.wrapAll)}),checked(dbCtx.v.wrap[c.id]??dbCtx.v.wrapAll))
   ]
-  const box=pop(r,[head,desc,choose,
+  const box=pop(r,[head,showDescription?desc:null,choose,
     dbCtx&&!locked&&dbCtx.v.layout==='table'?[
       item('pin',dbCtx.v.freeze===c.id?L('取消冻结','Unfreeze'):L('冻结至此列','Freeze up to here'),()=>runConfig(dbCtx,c.id,(live,liveCol)=>{live.v.freeze=live.v.freeze===liveCol.id?'':liveCol.id})),
       submenu('sigma',L('计算','Calculate'),()=>calcOptions(dbCtx,c)),

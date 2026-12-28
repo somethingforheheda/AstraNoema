@@ -79,7 +79,7 @@ client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.
 """.split()
 PARITY = """
 calendar-range.mjs database-fixture.mjs database-edits.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
-teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs share-invite.mjs share-invite-live.mjs
+teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
 block-workflows.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs

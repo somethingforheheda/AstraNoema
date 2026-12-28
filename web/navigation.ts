@@ -1349,7 +1349,14 @@ export function renderBar(){
   }
   toggle.onpointerleave=()=>clearTimeout(S.hoverTimer)
   const indicator=div('save-indicator')
-  const back=history.state?.boundlessBack?ib('left',L('返回','Back'),()=>history.back(),'mobile-back'):null
+  // The narrow public view has no sidebar or ancestor crumbs. A direct link
+  // also has no in-app history, so step up inside the same published tree.
+  const parent=S.team?.public?trail.at(-2):undefined
+  const back=history.state?.boundlessBack?ib('left',L('返回','Back'),()=>history.back(),'mobile-back'):
+    parent&&hasPageAccess(parent)&&!trashed(S.doc,parent)?
+      ib('left',L('返回上级页面','Back to parent'),()=>{
+        if(S.team?.public&&page()===p&&hasPageAccess(parent)&&!trashed(S.doc,parent))S.navigate(parent,{replace:true})
+      },'mobile-back'):null
   const bar=$('#bar')
   const hadBarFocus=!!(bar&&document.activeElement&&bar.contains(document.activeElement))
   const wasOpenToggle=!!(document.activeElement instanceof Element&&document.activeElement.closest('.side-open-toggle'))

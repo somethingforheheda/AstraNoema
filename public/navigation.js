@@ -1550,7 +1550,10 @@ function renderBar() {
   };
   toggle2.onpointerleave = () => clearTimeout(S.hoverTimer);
   const indicator = div("save-indicator");
-  const back = history.state?.boundlessBack ? ib("left", L("\u8FD4\u56DE", "Back"), () => history.back(), "mobile-back") : null;
+  const parent = S.team?.public ? trail.at(-2) : void 0;
+  const back = history.state?.boundlessBack ? ib("left", L("\u8FD4\u56DE", "Back"), () => history.back(), "mobile-back") : parent && hasPageAccess(parent) && !trashed(S.doc, parent) ? ib("left", L("\u8FD4\u56DE\u4E0A\u7EA7\u9875\u9762", "Back to parent"), () => {
+    if (S.team?.public && page() === p && hasPageAccess(parent) && !trashed(S.doc, parent)) S.navigate(parent, { replace: true });
+  }, "mobile-back") : null;
   const bar = $("#bar");
   const hadBarFocus = !!(bar && document.activeElement && bar.contains(document.activeElement));
   const wasOpenToggle = !!(document.activeElement instanceof Element && document.activeElement.closest(".side-open-toggle"));

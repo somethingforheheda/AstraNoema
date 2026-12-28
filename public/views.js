@@ -318,7 +318,10 @@ function renderRules(ctx, bar) {
   const controls = [];
   for (const s of state.sorts) {
     const c = column(ctx.db, s.col);
-    if (c) controls.push(btn(s.desc ? "desc" : "asc", c.name, (_e, t) => sorts(ctx, t), "pill filter-chip", "", 14));
+    if (!c) continue;
+    const chip = btn(s.desc ? "desc" : "asc", c.name, (_e, t) => sorts(ctx, t), "pill filter-chip", "", 14);
+    chip.disabled = ctx.configLocked;
+    controls.push(chip);
   }
   controls.push(...ruleButtons(ctx, state));
   if (!ctx.configLocked) {
