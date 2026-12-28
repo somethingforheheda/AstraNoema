@@ -640,6 +640,18 @@ def apply(site, s, key, msg, append_starts):
     return rev
 
 
+def _check_database_sources(s, delta):
+    # A record edit may neither change its host nor expose it in the
+    # connection's projection. Read the current lock inside the write transaction.
+    databases = set(delta.get("dbs", {}))
+    for pid, page in delta.get("pages", {}).items():
+        did = s.pages[pid]["dbid"] if pid in s.pages else (page or {}).get("db")
+        if did:
+            databases.add(did)
+    for pid in {s.dbs[did]["page"] for did in databases if did in s.dbs}:
+        need(not raw(s.db, "pages", pid).get("locked"), "数据库所属页面已锁定", 423)
+
+
 def resolve(site, s, id, action, lookup):
     """Only the website's ordinary authenticated account can resolve a proposal."""
     from .agents import undo
@@ -683,6 +695,7 @@ def resolve(site, s, id, action, lookup):
                 and set(versions["dbs"]) <= view.dids,
                 "修改目标已超出当前授权范围",
             )
+            _check_database_sources(s, data["message"]["delta"])
             if data.get("explicit_revision") is not None:
                 need(
                     data["explicit_revision"] == current(s.db),

@@ -900,6 +900,21 @@ def remove_saved_line(site, s, request):
     return result
 
 
+def _undo_new_row_fields(props, original):
+    # Only rows created by this action can lose values from the temporary
+    # schema. Keep all other fields and original multi-select choices in Trash.
+    for cid, value in list(props.items()):
+        col = original.get(cid)
+        if not col:
+            del props[cid]
+        elif col["type"] in ("select", "status", "multi"):
+            choices = {o["name"] for o in col["options"]}
+            if isinstance(value, list):
+                props[cid] = [v for v in value if v in choices]
+            elif value and value not in choices:
+                del props[cid]
+
+
 def undo(site, s, id, *, source="agent"):
     """Revert a single accepted plan. Later edits always take precedence."""
     from .core import audit
@@ -924,6 +939,11 @@ def undo(site, s, id, *, source="agent"):
     versions = {"pages": {}, "dbs": {}}
     delta = data["before"]
     created = {k for k, v in delta["pages"].items() if v is None}
+    old_columns = {
+        did: {c["id"]: c for c in old["columns"]}
+        for did, old in delta["dbs"].items() if old is not None
+    }
+    inline = []
     for kind, tbl in [("pages", s.pages), ("dbs", s.dbs)]:
         for key in delta[kind]:
             need(key in tbl, issue, 409)
@@ -949,6 +969,8 @@ def undo(site, s, id, *, source="agent"):
         need(all(k in created for k, r in s.pages.items() if r["parent"] == key), issue, 409)
         page = project_page(s, raw(db, "pages", key))
         page["trash"] = stamp
+        if page.get("db") in old_columns:
+            _undo_new_row_fields(page["props"], old_columns[page["db"]])
         delta["pages"][key] = page
     for did, old in delta["dbs"].items():
         db_now = project_db(s, raw(db, "dbs", did))
@@ -976,6 +998,7 @@ def undo(site, s, id, *, source="agent"):
                     trash=stamp,
                     removed=dict(index=idx, block=block, rows=db_now["order"] + db_now["templates"]),
                 )
+                inline.append(did)
                 delta["dbs"][did] = db_now
         else:
             old["seq"] = max(old["seq"], db_now["seq"])
@@ -986,6 +1009,10 @@ def undo(site, s, id, *, source="agent"):
             del delta["dbs"][did]
     guard_write(site, s, delta)
     result = save(s, dict(delta=delta, versions=versions, label="撤销 AI 修改"), strict=True)
+    # Normal block deletion keeps referenced data. Undo of a creation must
+    # instead be all-or-nothing. Abort before the enclosing transaction commits.
+    for did in inline:
+        need(raw(db, "dbs", did).get("trash"), "新建数据库已被引用，请先移除引用再撤销", 409)
     db.execute("DELETE FROM ai_undo WHERE id=?", (id,))
     audit(db, s.u, "ai-undo", id)
     plan_state(site, s, id, "已撤销")

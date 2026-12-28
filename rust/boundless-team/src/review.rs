@@ -519,6 +519,46 @@ fn undo_append(s: &Scope, pid: &str, before: &J, ids: &J, rev: i64) -> Result<J>
     ensure(!blocks.is_empty(), 409, STALE)?;
     Ok(live)
 }
+// Only newly-created records are being retired here. Keep valid values
+// recoverable in Trash without preventing restoration of the old schema.
+fn undo_new_row_fields(old: &J, did: &str, created: &HashSet<String>, pages: &mut J) -> Result<()> {
+    let columns: HashMap<_, _> = old["columns"]
+        .items()
+        .iter()
+        .map(|c| {
+            let allowed = matches!(c["type"].s(), "select" | "status" | "multi").then(|| {
+                c["options"]
+                    .items()
+                    .iter()
+                    .map(|o| o["name"].s())
+                    .collect::<HashSet<_>>()
+            });
+            (c["id"].s(), allowed)
+        })
+        .collect();
+    for id in created {
+        let p = &mut pages[id];
+        if p["db"].s() != did {
+            continue;
+        }
+        p["props"]
+            .map_mut()?
+            .retain(|key, value| match columns.get(key.as_str()) {
+                None => false,
+                Some(None) => true,
+                Some(Some(choices)) => {
+                    if let Some(items) = value.as_array_mut() {
+                        items.retain(|v| choices.contains(v.s()));
+                        true
+                    } else {
+                        !value.yes() || choices.contains(value.s())
+                    }
+                }
+            });
+    }
+    Ok(())
+}
+
 pub(crate) fn undo(hub: &Hub, s: &Scope, id: &str, channel: Channel) -> Result<i64> {
     let (created, blob): (i64, Vec<u8>) =
         s.db.query_row(
@@ -595,6 +635,7 @@ pub(crate) fn undo(hub: &Hub, s: &Scope, id: &str, channel: Channel) -> Result<i
         p["trash"] = stamp.into();
         delta["pages"][k] = p;
     }
+    let mut inline = Vec::new();
     for (did, mut old) in delta["dbs"].take().entries().clone() {
         let mut db_now = project_db(s, raw(s.db, "dbs", &did)?)?;
         if old.is_null() {
@@ -619,8 +660,12 @@ pub(crate) fn undo(hub: &Hub, s: &Scope, id: &str, channel: Channel) -> Result<i
                 continue;
             }
             db_now.merge(json!({"trash":stamp,"removed":{"block":b,"index":idx,"rows":rows}}));
+            inline.push(did.clone());
             old = db_now;
         } else {
+            if old["columns"] != db_now["columns"] {
+                undo_new_row_fields(&old, &did, &created_pages, &mut delta["pages"])?;
+            }
             old["seq"] = old["seq"].n().max(db_now["seq"].n()).into();
             for key in ["order", "templates"] {
                 for id in map_strings(&db_now[key]) {
@@ -641,10 +686,41 @@ pub(crate) fn undo(hub: &Hub, s: &Scope, id: &str, channel: Channel) -> Result<i
         &json!({"delta":delta,"versions":v,"label":"撤销 AI 修改"}),
         true,
     )?;
+    // Ordinary block deletion may retain a referenced database. An undo
+    // must restore everything or roll the entire transaction back.
+    for did in inline {
+        ensure(
+            raw(s.db, "dbs", &did)?["trash"].yes(),
+            409,
+            "新建数据库已被引用，请先移除引用再撤销",
+        )?;
+    }
     s.db.execute("DELETE FROM ai_undo WHERE id=?", [id])?;
     audit(s.db, &s.u.id, "ai-undo", id)?;
     Ok(saved.rev)
 }
+fn check_database_sources(s: &Scope, delta: &J) -> Result<()> {
+    // A database-only grant may not include the host in the proposal.
+    let dbs = delta["dbs"].entries().keys().map(String::as_str);
+    let rows = delta["pages"].entries().iter().map(|(id, page)| {
+        s.cat
+            .pages
+            .get(id)
+            .map_or_else(|| page["db"].s(), |p| p.dbid.as_str())
+    });
+    let mut seen = HashSet::new();
+    for db in dbs.chain(rows).filter_map(|id| s.cat.dbs.get(id)) {
+        if seen.insert(&db.page) {
+            ensure(
+                !raw(s.db, "pages", &db.page)?["locked"].yes(),
+                423,
+                "数据库所属页面已锁定",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve(hub: &Hub, s: &Scope, m: &J) -> Result<J> {
     check_user(s)?;
     let id = m["id"].s();
@@ -693,6 +769,7 @@ pub fn resolve(hub: &Hub, s: &Scope, m: &J) -> Result<J> {
                 403,
                 "修改目标已超出当前授权范围",
             )?;
+            check_database_sources(s, &data["message"]["delta"])?;
             if !data["explicit_revision"].is_null() {
                 ensure(
                     data["explicit_revision"] == current(s.db)?,

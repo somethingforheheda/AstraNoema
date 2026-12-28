@@ -4,10 +4,12 @@ import pytest
 from starlette.testclient import TestClient
 
 from conftest import add, commit, post
-from test_mcp_writes import activity, blocks, new_note
+from test_mcp_writes import RIGHTS, activity, blocks, new_note
 from test_remote_mcp import Remote
 from test_tool_policy import connect
 from team.tool_policy import TTL
+
+import notebook_api as api
 
 
 def test_legacy_pat_defaults_to_review_and_never_lists_the_token(server):
@@ -224,3 +226,127 @@ def test_can_turn_off_trust_when_one_saved_target_becomes_ineligible(server, kin
     post(owner, "mcp-restrict", id=key, previousApproval="trusted", grant=dict(spec, approval="ask"))
     assert call("append_markdown", **args)["requiresApproval"]
     assert pid not in str(call("list_pages"))
+
+def db_fixture(owner):
+    state = post(owner, "sync")
+    doc = state["doc"]
+    host = doc["home"]
+    created = api.write_note(doc, "create_database", {
+        "page_id": host, "title": "Board", "title_column": "Task",
+        "columns": [{"name": "phase", "type": "select", "options": ["Planned"]},
+                    {"name": "tags", "type": "multi", "options": ["Base"]},
+                    {"name": "memo", "type": "text"}],
+    }, None)
+    did = created["database_id"]
+    row = api.write_note(doc, "create_record", {"database_id": did, "title": "Keep"}, None)["id"]
+    commit(owner, state, doc["pages"], doc["dbs"])
+    return host, did, row
+
+
+@pytest.mark.parametrize("kind", ["option", "column", "multi"])
+def test_schema_undo_keeps_existing_fields(server, kind):
+    app, user, _ = server
+    _, did, keep = db_fixture(user)
+    old = post(user, "sync")
+    before = old["doc"]["dbs"][did]["columns"]
+    keys = {col["name"]: col["id"] for col in before}
+    conn = Remote(app, user, dict(all=True, rights=RIGHTS, approval="trusted"))
+    props = {"memo": "Still valid", "phase": "Planned"}
+    if kind == "option":
+        props["phase"] = "Deferred"
+    if kind == "multi":
+        props["tags"] = ["Base", "Extra"]
+    args = dict(database_id=did, title="Undo me", properties=props)
+    if kind == "column":
+        props["Added"] = "Temporary"
+        result = conn.tool("batch", operations=[
+            {"tool": "add_property", "arguments": {"database_id": did, "column": {"name": "Added", "type": "text"}}},
+            {"tool": "create_record", "arguments": args},
+        ], if_revision=old["rev"])
+    else:
+        result = conn.tool("create_record", **args)
+    applied = post(user, "sync")["doc"]
+    new_id = next(pid for pid, page in applied["pages"].items() if page["title"] == "Undo me")
+    assert applied["dbs"][did]["columns"] != before
+    action = result["activityId"]
+    post(user, "mcp-review", id=action, decision="undo")
+    final = post(user, "sync")["doc"]
+    assert final["dbs"][did]["columns"] == before
+    reverted = final["pages"][new_id]
+    assert reverted["trash"]
+    assert reverted["props"][keys["memo"]] == "Still valid"
+    if kind == "multi":
+        assert reverted["props"][keys["tags"]] == ["Base"]
+    if kind == "option":
+        assert not reverted["props"].get(keys["phase"])
+    if kind == "column":
+        assert set(reverted["props"]) <= set(keys.values())
+    assert final["pages"][keep] == old["doc"]["pages"][keep]
+    assert activity(user, action)["status"] == "undone"
+
+
+@pytest.mark.parametrize("kind", ["record", "database", "owner"])
+def test_review_checks_the_current_database_source(server, kind):
+    app, owner, _ = server
+    host, did, row = db_fixture(owner)
+    user = owner
+    if kind != "owner":
+        user = add(app, owner, "editor")
+        post(owner, "grant", page=host, role=4, target=post(user, "sync")["user"]["id"])
+    scope = {"dbs": [did]} if kind == "database" else {"all": True}
+    conn = Remote(app, user, dict(**scope, rights=RIGHTS, approval="ask"))
+    if kind == "database":
+        queued = conn.tool("create_record", database_id=did, title="Pending row")
+    else:
+        queued = conn.tool("append_markdown", page_id=row, markdown="New words")
+    assert queued["pending"]
+    state = post(owner, "sync")
+    root = state["doc"]["pages"][host]
+    root["locked"] = True
+    commit(owner, state, {host: root})
+    previous = post(owner, "sync")
+    result = user.post("/api/team", json={"action": "mcp-review", "id": queued["approvalId"], "decision": "approve"})
+    assert result.status_code in (409, 423), result.status_code
+    final = post(owner, "sync")
+    assert final["doc"] == previous["doc"] and final["rev"] == previous["rev"]
+    assert activity(user, queued["approvalId"])["status"] != "applied"
+
+
+@pytest.mark.parametrize("through_record", [False, True])
+def test_undo_inline_database_with_later_link_is_atomic(server, through_record):
+    app, owner, _ = server
+    first = post(owner, "sync")
+    root = first["doc"]["home"]
+    remote = Remote(app, owner, dict(all=True, rights=RIGHTS, approval="trusted"))
+    if through_record:
+        created = remote.tool("batch", operations=[
+            {"tool": "create_database", "arguments": {"page_id": root, "title": "Referenced source"}},
+            {"tool": "create_record", "arguments": {"database_id": {"$from": "0.database_id"}, "title": "Row"}},
+        ], if_revision=first["rev"])
+    else:
+        created = remote.tool("create_database", page_id=root, title="Referenced source")
+    state = post(owner, "sync")
+    did = next(k for k, db in state["doc"]["dbs"].items() if db["title"] == "Referenced source")
+    source = next(block for block in state["doc"]["pages"][root]["blocks"] if block.get("db") == did)
+    page = api.make_page("Linked view")
+    if through_record:
+        target = state["doc"]["dbs"][did]["order"][0]
+        page["blocks"] = [api.make_block("text", f'<a href="#/{target}">See this row</a>')]
+    else:
+        page["blocks"] = [dict(source, linked=True, id=api.new_id())]
+    commit(owner, state, {page["id"]: page})
+    previous = post(owner, "sync")
+    action = created["activityId"]
+    post(owner, "mcp-review", status=409, id=action, decision="undo")
+    live = post(owner, "sync")
+    assert live["doc"] == previous["doc"] and live["rev"] == previous["rev"]
+    assert activity(owner, action)["status"] == "applied"
+    assert remote.tool("query_database", database_id=did)["total"] == int(through_record)
+    # Removing the link permits the same undo; an unsuccessful attempt
+    # must not consume the receipt.
+    page["blocks"] = [api.make_block("text", "No references")]
+    commit(owner, live, {page["id"]: page})
+    post(owner, "mcp-review", id=action, decision="undo")
+    final = post(owner, "sync")["doc"]
+    assert final["dbs"][did]["trash"]
+    assert all(b.get("db") != did for b in final["pages"][root]["blocks"])
