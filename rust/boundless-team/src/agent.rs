@@ -119,10 +119,17 @@ pub fn propose(hub: &Hub, s: &Scope, r: &J, mut body: J) -> Result<(J, bool)> {
     if !guard::rememberable(s, &d)? {
         d["rememberPage"] = J::Null
     }
+    if !guard::chat_target(s, r, &d)? {
+        d["chatTarget"] = J::Null;
+    }
     let stamp = now();
     let mut card = json!({"id":id,"expires":stamp+TTL,"independent":d["independent"],"audience":d["audience"],"approval":body["approval"]});
     if r["remember"].yes() {
-        card["rememberPage"] = d["rememberPage"].clone()
+        card["rememberPage"] = d["rememberPage"].clone();
+        card["chatTarget"] = d["chatTarget"].clone();
+    }
+    if r["approval"] == "review" && r["chatGrant"].yes() && !guard::chat_consent(s, r)? {
+        card["chatRevoked"] = true.into();
     }
     if body["reviewReason"].yes() {
         card["reviewReason"] = body["reviewReason"].clone()
@@ -142,7 +149,7 @@ pub fn propose(hub: &Hub, s: &Scope, r: &J, mut body: J) -> Result<(J, bool)> {
                 "任务已完成，未重复写入",
             )?;
         }
-        let page = decision == "page";
+        let page = matches!(decision, "page" | "chat");
         d["message"]["label"] = if page {
             "AI · 本次对话内编辑"
         } else {
@@ -161,7 +168,9 @@ pub fn propose(hub: &Hub, s: &Scope, r: &J, mut body: J) -> Result<(J, bool)> {
             },
         )?;
         card.merge(json!({"status":"已执行","automatic":true,"undoUntil":deadline,"revision":rev}));
-        if page {
+        if decision == "chat" {
+            card["usedChatConsent"] = true.into()
+        } else if page {
             card["usedPageConsent"] = true.into()
         }
     } else {
@@ -180,6 +189,9 @@ pub fn propose(hub: &Hub, s: &Scope, r: &J, mut body: J) -> Result<(J, bool)> {
             "INSERT INTO plans VALUES(?,?,?,?)",
             params![id, s.u.id, stamp, s.site.seal(&d)?],
         )?;
+        if d["chatTarget"].yes() {
+            s.db.execute("INSERT INTO ai_chat_offers(plan) VALUES(?)", [&id])?;
+        }
     }
     Ok((history::finish(s, r, &mut body, card, &d)?, auto))
 }
@@ -191,6 +203,10 @@ fn approve(hub: &Hub, s: &Scope, id: &str, m: &J) -> Result<J> {
         params![id, s.u.id, now() - TTL],
     )?
     .ok_or_else(|| err(409, "这个计划已处理或已过期"))?;
+    // A concurrent revocation can withdraw the offer before the approval
+    // arrives. Read it before deleting the plan (which cascades to the offer).
+    let can_grant = !m["rememberChat"].is_null()
+        && found(s.db, "SELECT 1 FROM ai_chat_offers WHERE plan=?", [id])?;
     need(
         s.db.execute(
             "DELETE FROM plans WHERE id=? AND user=?",
@@ -209,6 +225,26 @@ fn approve(hub: &Hub, s: &Scope, id: &str, m: &J) -> Result<J> {
         "请确认目标页面的共享范围",
     )?;
     let remember = m["rememberPage"] == true;
+    let chat = m["rememberChat"].s();
+    if !m["rememberChat"].is_null() {
+        need(s.u.member())?;
+        let target = d["chatTarget"].s();
+        ensure(
+            !remember
+                && ident(chat)
+                && ident(target)
+                && s.can_write(target)
+                && s.ai_ok(target)
+                && found(
+                    s.db,
+                    "SELECT 1 FROM plan_chat p JOIN chats c ON c.id=p.chat AND c.user=p.user
+                 WHERE p.id=? AND p.user=? AND p.chat=?",
+                    params![id, s.u.id, chat],
+                )?,
+            409,
+            "只能在当前对话记住授权",
+        )?;
+    }
     let mut remembered = J::Null;
     if remember {
         ensure(s.u.member(), 403, "只能确认当前可编辑页的修改")?;
@@ -229,8 +265,17 @@ fn approve(hub: &Hub, s: &Scope, id: &str, m: &J) -> Result<J> {
     }
     let omitted = choose(s, &mut d, &m["selected"])?;
     let (rev, deadline) = commit(hub, s, id, &d, "ai-approve")?;
+    let grant = if !can_grant {
+        None
+    } else {
+        s.db.execute(
+            "INSERT OR REPLACE INTO ai_chat_consent(user,chat,revision) VALUES(?,?,?)",
+            params![s.u.id, chat, id],
+        )?;
+        Some(id)
+    };
     history::change(s, id, "已执行", deadline, &omitted)?;
-    Ok(json!({"rev":rev,"undoUntil":deadline,"rememberPage":remembered}))
+    Ok(json!({"rev":rev,"undoUntil":deadline,"rememberPage":remembered,"chatGrant":grant}))
 }
 
 fn remove_line(hub: &Hub, s: &Scope, key: &str, m: &J) -> Result<J> {

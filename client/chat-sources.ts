@@ -181,6 +181,7 @@ export class ChatSources {
     }
     return {
       fields: { pages, dbs, explicitDbs, search, wholePage: target || undefined, blockIds, originPage },
+      explicitPages: [...approved].filter(id => pages.includes(id)),
       origin, excerpt, agent, layoutOnly: !!target && layoutOnly, omitted, readable, validate,
     }
   }

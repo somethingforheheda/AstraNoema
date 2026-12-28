@@ -111,6 +111,15 @@ impl Site {
         };
         // Additive, also for existing workspaces. No page or publish grants are rewritten.
         db.execute_batch(include_str!("general_access.sql"))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ai_chat_consent (
+                user TEXT NOT NULL, chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                revision TEXT NOT NULL, PRIMARY KEY(user,chat)
+            );
+            CREATE TABLE IF NOT EXISTS ai_chat_offers (
+                plan TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE
+            );",
+        )?;
         if id.is_empty() {
             db.execute_batch(include_str!("site_registry.sql"))?;
             db.execute_batch(crate::site_verification::SCHEMA)?;

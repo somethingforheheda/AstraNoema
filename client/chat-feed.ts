@@ -101,7 +101,15 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
     if (entry.plan) {
       const plan = entry.plan
       const markdown = plan.operations[0]?.arguments.markdown
-      const card = planNode(plan, stage, draft, view.pane, allowPage, () => editor.policy() === 'readonly')
+      const card = planNode(plan, stage, draft, view.pane, allowPage, () => editor.policy() === 'readonly', {
+        current: () => session.live && editor.policy() === 'review' && !session.approval.chatGrant ? session.id : '',
+        track: id => session.approval.trackOffer(id),
+        remember: revision => {
+          if (!session.live) return
+          session.approval.allowChat(revision)
+          draw()
+        },
+      })
       body.append(card)
       // Status text comes from the persisted result, even if a provider anticipated a second approval.
       if (
@@ -229,7 +237,7 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
       },
       async settle(response) {
         accepted()
-        if (response.forgetPage) draw()
+        if (response.forgetPage || response.plan?.chatRevoked) draw()
         return settlePlan(response.plan, draft, stage, current, turn.readable)
       },
       complete(response, notice) {

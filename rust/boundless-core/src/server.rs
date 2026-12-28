@@ -875,6 +875,7 @@ fn mime_for_path(p: &Path) -> Option<&'static str> {
         "css" => Some("text/css; charset=utf-8"),
         "svg" => Some("image/svg+xml"),
         "woff2" => Some("font/woff2"),
+        "txt" if p.file_name()?.to_str()? == "font-licenses.txt" => Some("text/plain; charset=utf-8"),
         "ico" => Some("image/x-icon"),
         "png" => Some("image/png"),
         _ => None,

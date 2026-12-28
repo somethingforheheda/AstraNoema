@@ -918,6 +918,10 @@ function mergeChanges(base, mine, theirs) {
       return order;
     }
     if (isRecord(a) && isRecord(b) && isRecord(c)) {
+      if (path.at(-2) === "props" && [a, b, c].every((v) => typeof v.start === "string" && (!has(v, "end") || typeof v.end === "string") && Object.keys(v).every((k) => k === "start" || k === "end"))) {
+        conflicts.push(path.join("."));
+        return clone(b);
+      }
       const out = /* @__PURE__ */ Object.create(null);
       for (const k of /* @__PURE__ */ new Set([...Object.keys(a), ...Object.keys(b), ...Object.keys(c)])) {
         if (FORBIDDEN_KEYS.has(k)) continue;

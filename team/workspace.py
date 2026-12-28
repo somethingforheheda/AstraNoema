@@ -910,6 +910,7 @@ def save(s, m, *, strict=False, inline_site=None):
     policy = False
     before = {}
     layouts = relation_layouts(s, changes.get("dbs", {}))
+    checked_sources = set()
     # Make changes against exactly the projection this user was allowed to see.
     for kind in FIELDS:
         for key, d in changes.get(kind, {}).items():
@@ -975,6 +976,15 @@ def save(s, m, *, strict=False, inline_site=None):
                     validate_db(d)
                 d = overlay(s, kind, old, view, d, creating, layouts)
                 if kind == "pages":
+                    # A source can be locked after a drag starts but before
+                    # this commit. Use the actual source, not a linked view
+                    # or the read-only projection of a content-only member.
+                    did = old.get("db")
+                    if did and not same_json(old["props"], d["props"]) and s.role(key) < FULL:
+                        source = s.dbs[did]["page"]
+                        if source not in checked_sources:
+                            need(not raw(db, "pages", source).get("locked"), "页面已锁定")
+                            checked_sources.add(source)
                     if changed_attrs(d, old, ["parent", "trash", "db"]):
                         policy = True
                     if d.get("db") in s.rules:

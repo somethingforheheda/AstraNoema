@@ -479,6 +479,13 @@ fn with_path(path: &[&str], mut p: Problem) -> Problem {
     }
     p
 }
+fn date_value(v: &J) -> bool {
+    v.get("start").is_some_and(J::is_string)
+        && v.get("end").is_none_or(J::is_string)
+        && v.entries()
+            .keys()
+            .all(|k| matches!(k.as_str(), "start" | "end"))
+}
 fn combine<'a>(
     base: Option<&'a J>,
     mine: Option<&'a J>,
@@ -511,6 +518,11 @@ fn combine<'a>(
         ));
     }
     if values.iter().all(|v| v.is_object()) {
+        // A date property is one edit. Independently taking each endpoint
+        // can turn two valid ranges into an inverted interval.
+        if matches!(path.as_slice(), [.., "props", _]) && values.into_iter().all(date_value) {
+            return Err(conflict_at(path));
+        }
         let mut out = json!({});
         let mut seen = HashSet::new();
         for k in [c, b, a].iter().flat_map(|v| v.entries().keys()) {
@@ -607,6 +619,26 @@ pub fn merge(a: &J, b: &J, c: &J) -> Result<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opposing_date_edits_conflict_without_blocking_independent_columns() {
+        let base = json!({"props":{"due":{"start":"2026-06-10","end":"2026-06-15"},"note":""}});
+        let mut left = base.clone();
+        let mut right = base.clone();
+        let mut note = base.clone();
+        left["props"]["due"]["start"] = "2026-06-14".into();
+        right["props"]["due"]["end"] = "2026-06-12".into();
+        note["props"]["note"] = "other".into();
+        let merged = merge(&base, &left, &note).unwrap();
+        assert_eq!(merged["props"]["due"], left["props"]["due"]);
+        assert_eq!(merged["props"]["note"], "other");
+        assert_eq!(merge(&base, &left, &left).unwrap(), left);
+        for (local, remote) in [(&left, &right), (&right, &left)] {
+            let conflict = merge(&base, local, remote).unwrap_err();
+            assert_eq!(conflict.0, 409);
+            assert_eq!(conflict.1["path"], "props.due");
+        }
+    }
+
     #[test]
     fn nested_spans_and_hidden_chart_inputs() {
         let base = r#"<span data-mark="red" class="color-red fg-mark">外层 <span data-mark="yellow" class="color-yellow bg-mark">内层</span> 后半段</span>"#;

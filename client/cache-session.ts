@@ -5,6 +5,10 @@ import { clearMediaOnSignOut, clearWorkspaceMedia } from './asset-bridge'
 import { localDatabase } from './indexed-db'
 const database = 'boundless-team-cache-v1'
 const sessionKey = 'boundless-team-session'
+const chatPrefix = 'bl:last-chat:v1'
+export function chatTabKey(workspace?: string) {
+  return workspace ? chatPrefix + ':' + workspace : chatPrefix
+}
 export const stores = ['meta', 'pages', 'dbs']
 export const allStores = [...stores, 'drafts']
 
@@ -98,6 +102,10 @@ function ownedBy(key: string, user: string) {
       (view.startsWith('boundless-view-') && view.endsWith('-' + user))
   }
   try {
+    if (key.startsWith(chatPrefix)) {
+      const saved: unknown = JSON.parse(sessionStorage.getItem(key) || 'null')
+      return Array.isArray(saved) && saved[1] === user && chatTabKey(saved[0]) === key
+    }
     const parts: unknown = JSON.parse(key.slice('boundless:filters:1:'.length))
     return Array.isArray(parts) && parts[String(parts[0]).startsWith('/w/') ? 1 : 0] === user
   } catch { return false }
@@ -108,7 +116,8 @@ function clearTabData(keepUser?: string) {
     if (typeof sessionStorage === 'undefined' || typeof sessionStorage.key !== 'function') return
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i)
-      if (!key || !(key.startsWith('play:') || key.startsWith('bl-edit:') || key.startsWith('boundless:filters:1:'))) continue
+      if (!key || !(key.startsWith('play:') || key.startsWith('bl-edit:') || key.startsWith('boundless:filters:1:') ||
+          key === chatPrefix || key.startsWith(chatPrefix + ':'))) continue
       if (!keepUser || !ownedBy(key, keepUser)) sessionStorage.removeItem(key)
     }
   } catch { /* sessionStorage is optional */ }
@@ -294,6 +303,7 @@ function stopWorkspace(scope: string) {
     sessionStorage.removeItem('bl-edit:' + scope)
     const playPrefix = 'play:' + childViewKey(scope) + ':'
     const [id, actor] = scope.slice((location.origin + '|/w/').length).split('|')
+    if (id) sessionStorage.removeItem(chatTabKey(id))
     const filterPrefix = id && actor ? 'boundless:filters:1:' + JSON.stringify(['/w/' + id, actor]).slice(0, -1) + ',' : ''
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i)

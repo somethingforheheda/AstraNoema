@@ -79,10 +79,12 @@ function plan(value: unknown): value is ChatPlan {
     (status == null || typeof status === 'string') &&
     (reviewReason == null || typeof reviewReason === 'string') &&
     (rememberPage == null || typeof rememberPage === 'string') &&
+    (value.chatTarget == null || typeof value.chatTarget === 'string') &&
     (value.audience == null || audience(value.audience)) &&
     (approval == null || (typeof approval === 'string' && ['ask', 'readonly', 'review', 'page'].includes(approval))) &&
     [value.revision, value.expires, value.undoUntil].every(n => n == null || Number.isSafeInteger(n)) &&
-    [value.independent, value.automatic, value.usedPageConsent].every(flag => flag == null || typeof flag === 'boolean')
+    [value.independent, value.automatic, value.usedPageConsent, value.usedChatConsent, value.chatRevoked]
+      .every(flag => flag == null || typeof flag === 'boolean')
 }
 
 function details(value: Record<string, unknown>): value is Record<string, unknown> & ReplyDetails {
@@ -106,6 +108,7 @@ function isReply(value: unknown): value is ChatReply {
 
 function isHistory(value: unknown): value is ChatHistory {
   if (!record(value) || !Array.isArray(value.messages)) return false
+  if (value.chatGrant != null && typeof value.chatGrant !== 'string') return false
   const consent = value.pageConsent
   if (consent != null && (!record(consent) || !Object.values(consent).every(audience))) return false
   return value.messages.every(message => record(message) &&

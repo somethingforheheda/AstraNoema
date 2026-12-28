@@ -214,6 +214,9 @@ def main():
         try:
             wait_ready(p_local, rs)
             idle_rss = sample_rss_mb(rs.pid)
+            for name in ('font-licenses.txt', 'bn-kai-sample.woff2'):
+                st, _, data = http_req('127.0.0.1', p_local, 'GET', '/' + name)
+                assert st == 200 and data == (ROOT / 'public' / name).read_bytes()
 
             # 1a. Security checks: locked by default on web port, host/proto guard, setup on loopback only
             st, _, body = http_req('127.0.0.1', p_web, 'GET', '/', headers={'Host': web_host, 'X-Forwarded-Proto': 'https'})

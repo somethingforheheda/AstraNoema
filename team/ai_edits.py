@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .ai_review import before_append, plain_addition
 from .core import need
 from .workspace import historical, project_page, raw
 
@@ -233,7 +234,10 @@ def request_kind(query, prior, thread, pid):
 
 def rememberable(plan, delta):
     """Only the current note can receive a single non-destructive text operation."""
-    pid = plan.whole
+    return text_target(plan, delta, plan.whole)
+
+
+def text_target(plan, delta, pid):
     if (
         not pid
         or plan.layout_only
@@ -249,8 +253,6 @@ def rememberable(plan, delta):
     if original.get("db") or original.get("database") or original.get("locked") or original.get("trash"):
         return None
     if op["tool"] == "append_markdown":
-        from .ai_review import plain_addition
-
         if op["arguments"].get("after_block_id") or not plain_addition(original, changed):
             return None
     else:
@@ -276,6 +278,84 @@ def rememberable(plan, delta):
         if "<a " in a.get("html", "").lower() or "<a " in b.get("html", "").lower():
             return None
     return pid
+
+
+def chat_consent(s, chat):
+    if not chat or not s.u.member:
+        return None
+    row = s.db.execute(
+        """SELECT a.revision FROM ai_chat_consent a JOIN chats c ON c.user=a.user AND c.id=a.chat
+           WHERE a.user=? AND a.chat=?""", (s.u.id, chat)
+    ).fetchone()
+    return row[0] if row else None
+
+
+CHILD_CONTENT = frozenset({
+    "text", "h1", "h2", "h3", "bullet", "number", "todo", "quote",
+    "divider", "code", "callout", "toggle", "table",
+})
+MANUAL_ONLY = re.compile(
+    r"不要|不用|无需|不需要|不允许|不能|不可|不想|不许|不再|别(?:再|帮我|给我|替我|直接|新|创|建|生|增|加|写|改)|"
+    r"请勿|禁止|暂不|先不|不(?:新建|创建|新增|添加|修改|写入|执行|保存)|仅供|只读|预览|"
+    r"删除|移除|清空|批量|逐一|覆盖|改权限|取消分享|"
+    r"\b(?:no|not|never|without|don['’]t|skip|preview|delete|remove|overwrite|replace all)\b",
+    re.I,
+)
+
+
+def chat_target(plan, delta):
+    """A conversation grant can follow an explicit page, never a whole subtree."""
+    if plan.layout_only or len(plan.operations) != 1 or delta.get("dbs"):
+        return None
+    op = plan.operations[0]
+    target = op.get("target")
+    if op["tool"] != "create_page":
+        return text_target(plan, delta, target)
+    parent = op["arguments"].get("parent_id")
+    if not parent or target in plan.original["pages"] or set(delta.get("pages", {})) != {parent, target}:
+        return None
+    original = plan.original["pages"][parent]
+    linked, child = delta["pages"][parent], delta["pages"][target]
+    if (
+        not linked or not child or child.get("parent") != parent
+        or any(original.get(k) for k in ("db", "database", "locked", "trash"))
+        or any(child.get(k) for k in ("db", "database", "locked", "trash", "template"))
+        or any(block.get("type") not in CHILD_CONTENT for block in child["blocks"])
+        or not linked["blocks"] or linked["blocks"][:-1] != before_append(original)
+        or linked["blocks"][-1].get("type") != "page" or linked["blocks"][-1].get("page") != target
+    ):
+        return None
+    return parent
+
+
+def allow_chat_edit(s, plan, card, request):
+    """Recheck the live grant, explicit sources and intent on each new request."""
+    pid = card.get("chatTarget")
+    revision = request.get("chatGrant")
+    if (not pid or not revision or not request.get("remember") or not request.get("runId")
+            or not s.can_write(pid) or not s.ai_ok(pid)
+            or revision != chat_consent(s, request.get("chat"))
+            or pid not in request.get("pages", [])
+            or (pid != request.get("wholePage") and pid not in request.get("explicitPages", []))
+            or any(request.get(k) for k in ("selected", "skill", "agent", "images", "search", "blockIds", "research"))
+            or any(step.get("kind") == "correction" for step in plan.log)):
+        return False
+    # A quoted title or a quoted example instruction is not the command.
+    text = re.sub(r'“[^”]{1,2000}”|「[^」]{1,2000}」|"[^"\n]{1,2000}"', "“文本”", request.get("prompt", "").strip())
+    if not text or RETRY.fullmatch(text) or DISCUSS.search(text) or MANUAL_ONLY.search(text):
+        return False
+    op = plan.operations[0]
+    if re.search(r"https?:|://|mailto:|\]\(|www\.|<|data:", str(op["arguments"]), re.I):
+        return False
+    if op["tool"] == "create_page":
+        return bool(re.search(
+            r"(?:创建|新建|增加|新增|建立|添加|加|建|生成).{0,28}(?:页|文档|笔记)|"
+            r"\b(?:create|add|make|write)\b.{0,40}\b(?:subpage|page|note)\b", text, re.I
+        ))
+    kind = edit_kind(text)
+    if op["tool"] == "append_markdown":
+        return kind == "append" or (kind == "edit" and bool(re.search(r"追加|写入|添|加|补|append", text, re.I)))
+    return kind == "edit"
 
 
 def permissions(s, chat):

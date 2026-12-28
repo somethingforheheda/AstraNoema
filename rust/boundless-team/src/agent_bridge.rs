@@ -48,6 +48,7 @@ impl Runs {
         let mut request = json!({});
         for k in [
             "pages",
+            "explicitPages",
             "dbs",
             "wholePage",
             "originPage",
@@ -58,6 +59,7 @@ impl Runs {
             "agent",
             "approval",
             "chat",
+            "chatGrant",
             "remember",
             "runId",
             "prompt",

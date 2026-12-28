@@ -189,6 +189,10 @@ CREATE TABLE IF NOT EXISTS ai_page_consent (
     pid TEXT NOT NULL, access INTEGER NOT NULL, audience TEXT NOT NULL,
     PRIMARY KEY(user,chat,pid)
 );
+CREATE TABLE IF NOT EXISTS ai_chat_consent (
+    user TEXT NOT NULL, chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL, PRIMARY KEY(user,chat)
+);
 CREATE TABLE IF NOT EXISTS ai_attempts (
     id TEXT PRIMARY KEY, user TEXT NOT NULL, chat TEXT NOT NULL, started INTEGER NOT NULL,
     mode TEXT NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL
@@ -196,6 +200,7 @@ CREATE TABLE IF NOT EXISTS ai_attempts (
 CREATE INDEX IF NOT EXISTS ai_attempt_chat ON ai_attempts(chat,started);
 CREATE INDEX IF NOT EXISTS ai_attempt_expiry ON ai_attempts(started);
 CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY,user TEXT,created INTEGER,data BLOB);
+CREATE TABLE IF NOT EXISTS ai_chat_offers (plan TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS model_usage (user TEXT,agent TEXT,category TEXT,stamp INTEGER);
 CREATE INDEX IF NOT EXISTS usage_user_index ON model_usage(user,stamp);
 CREATE INDEX IF NOT EXISTS usage_expiry_index ON model_usage(stamp);

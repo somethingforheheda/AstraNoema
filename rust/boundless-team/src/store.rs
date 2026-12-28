@@ -167,6 +167,7 @@ fn stage(s: &Scope, m: &J, strict: bool, created: &J) -> Result<(J, J, bool)> {
     let mut pending = json!({"pages":{},"dbs":{}});
     let mut before = json!({});
     let layouts = crate::overlay::relation_layouts(s, &delta["dbs"]);
+    let mut checked_sources = HashSet::new();
     for kind in ["pages", "dbs"] {
         let page = kind == "pages";
         for (id, data) in delta[kind].entries() {
@@ -250,6 +251,18 @@ fn stage(s: &Scope, m: &J, strict: bool, created: &J) -> Result<(J, J, bool)> {
                 schema::record(kind, &d)?;
                 d = crate::overlay::overlay(s, kind, &old, &view, d, created, &layouts)?;
                 if page {
+                    // Source-page locks also apply to in-flight property edits.
+                    // A locked view or a database structure lock is different.
+                    if old["db"].yes() && d["props"] != old["props"] && s.role(id) < FULL {
+                        let source = &s.cat.dbs.get(old["db"].s()).ok_or_else(denied)?.page;
+                        if checked_sources.insert(source) {
+                            ensure(
+                                !raw(s.db, "pages", source)?["locked"].yes(),
+                                403,
+                                "页面已锁定",
+                            )?;
+                        }
+                    }
                     policy |= !equal_keys(&d, &old, &["parent", "trash", "db"]);
                     if let Some(rule) = s.cat.rules.get(d["db"].s()) {
                         let k = rule["person"].s();

@@ -862,7 +862,7 @@ export function closeFlyout(focus=false,immediate=false): void {
 }
 // Database column menus have one level of secondary choices. Hover, click
 // and keyboard navigation open the same options. Phones expand them inline.
-export function submenu(name: IconInput, text: string, children: () => ChildNodeInput, {mobileSheet=false}: {mobileSheet?: boolean} = {}): UIButtonElement {
+export function submenu(name: IconInput, text: string, children: () => ChildNodeInput, {mobileSheet=false,onClose}: {mobileSheet?: boolean; onClose?: () => void} = {}): UIButtonElement {
   let timer: ReturnType<typeof setTimeout> | undefined
   const clear=()=>clearTimeout(timer)
   const button=btn(name,text,(e: MouseEvent)=>{
@@ -962,6 +962,7 @@ export function submenu(name: IconInput, text: string, children: () => ChildNode
     root.addEventListener('scroll',reposition)
     flyout={button,panel,layer,reposition,dispose(){
       clear()
+      onClose?.()
       releaseSheet()
       root.removeEventListener('scroll',reposition)
     }}

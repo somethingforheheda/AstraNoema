@@ -48,6 +48,11 @@ class TestNotebook(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body['version'], boundless.VERSION)
 
+    def test_font_notices_and_samples_are_available_in_both_modes(self):
+        for site in (self.public, self.private):
+            for name in ('font-licenses.txt', 'bn-kai-sample.woff2'):
+                self.assertEqual(self.request('/'+name, target=site), (200, (server.WEB/name).read_bytes()))
+
     def test_browser_static_only(self):
         self.assertEqual(self.request('/mode.json',target=self.public)[1]['mode'], 'browser')
         self.assertEqual(self.request('/mode.json')[1]['mode'], 'private')

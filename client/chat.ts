@@ -7,14 +7,14 @@ import { sidebarClosed, renderBar } from '../public/navigation.js'
 import { chatSettings, settings, update } from './ai-config'
 import { chatTransport, loadChat } from './chat-api'
 import { chatFeed } from './chat-feed'
-import { chatDrafts, historyDialog } from './chat-history'
+import { chatDrafts, historyDialog, lastChat, rememberChat } from './chat-history'
 import { ChatInput, type ChatOptions } from './chat-input'
 import { ChatSession } from './chat-session'
 import { chatToolbar } from './chat-toolbar'
 import { openingFocus } from './chat-view'
 import { previewStage } from './draft'
 import { type Selection, closeInlineWriter, currentSelection } from './inline'
-import type { Page } from './net'
+import { Issue, type Page } from './net'
 import type { QuickTask } from './page-context'
 import { paneLive, changePane, enterPane, installPaneResize } from './panels'
 import { hide, quiet, sidebarClosedIfNeeded, sub } from './widgets'
@@ -114,11 +114,16 @@ function chatLayout(full: () => boolean) {
 export async function chat(sel?: Selection, options: ChatOptions = {}) {
   if (S.team.public) return
   if (sel && !currentSelection(sel)) return toast('原文或权限已变化，请重新选择')
+  // Explicit New (id: ''), history links and dedicated inline tasks own
+  // their own destination. Only the generic AI entry resumes the last thread.
+  const resume = !sel && !Object.keys(options).length
+  const requested = resume ? lastChat() : options.id || ''
+  if (!resume && options.id === '') rememberChat('')
   closeModal()
   dismiss()
   let full = !!options.full
   // Reserve the requested draft before chatLayout closes the previous pane.
-  const session = new ChatSession(chatDrafts, options.id || '', !!options.restorePending, () => paneLive(view.pane))
+  const session = new ChatSession(chatDrafts, requested, resume || !!options.restorePending, () => paneLive(view.pane))
   const refresh = chatSettings().then(() => true, error => {
     if (session.live) fail(error)
     return false
@@ -134,7 +139,7 @@ export async function chat(sel?: Selection, options: ChatOptions = {}) {
     if ((event as CustomEvent).detail !== session.id || !session.live) return
     session.close()
     if (full) chatPage()
-    else void chat().catch(fail)
+    else void chat(undefined, { id: '' }).catch(fail)
   }, listening)
   function setViewMode(mode: 'side' | 'float' | 'full') {
     if (mode === 'full') {
@@ -314,6 +319,7 @@ export async function chat(sel?: Selection, options: ChatOptions = {}) {
   const messages = chatFeed(view, stage, editor, {
     visit, draw, submit,
     accepted() {
+      if (session.live) rememberChat(session.id)
       if (full) history.replaceState(history.state, '', '#/ai/' + session.id)
       void update().then(() => {
         if (session.live) toolbar.renderIdentity()
@@ -346,17 +352,28 @@ export async function chat(sel?: Selection, options: ChatOptions = {}) {
       loading?.remove()
       if (opened.kind === 'retry') {
         feed.append(quiet('重试', () => {
-          if (session.live) return chat(sel, { ...options, full })
+          if (session.live) return chat(sel, resume ? {} : { ...options, full })
         }, 'refresh'))
         return
       }
       editor.resume(opened.agent, !!opened.history)
       draw()
-      if (opened.history) messages.mount(opened.history)
+      if (opened.history) {
+        messages.mount(opened.history)
+        if (session.live) rememberChat(session.id)
+      }
     } catch (error) {
       if (session.live) {
+        if (resume && requested && error instanceof Issue && [403, 404, 410].includes(error.status)) {
+          if (lastChat() === requested) rememberChat('')
+          chatDrafts.take(session.owner.key(requested))
+          return chat(undefined, { id: '' })
+        }
         if (loading) loading.textContent = '无法打开这段对话'
-        feed.append(quiet('新建对话', () => chatPage(), 'edit'))
+        if (requested) feed.append(quiet('重试', () => {
+          if (session.live) return chat(sel, resume ? {} : { ...options, full })
+        }, 'refresh'))
+        feed.append(quiet('新建对话', () => open(), 'edit'))
         fail(error)
       }
       return

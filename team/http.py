@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 
 import notebook_api as notes
 from server import MAX_FILE, PART, WEB
+from ops.standalone import PAGE_FONTS
 
 from .access import (
     DAY,
@@ -1044,7 +1045,10 @@ def _static_etag(path):
 
 async def static(r):
     name = r.path_params["file"]
-    if name in ("team.css", "team.js", "math.js") or name in MODULES:
+    if name in PAGE_FONTS or name == "font-licenses.txt":
+        path = WEB / name
+        need(not path.is_symlink(), "不存在", 404)
+    elif name in ("team.css", "team.js", "math.js") or name in MODULES:
         path = STATIC / name
         need(not path.is_symlink(), "不存在", 404)
     elif name in (
@@ -1066,7 +1070,7 @@ async def static(r):
     inm = r.headers.get("if-none-match", "")
     if any(t.strip().removeprefix("W/") == etag for t in inm.split(",")):
         return Response(status_code=304, headers=headers)
-    res = FileResponse(path, headers=headers)
+    res = FileResponse(path, headers=headers, media_type="font/woff2" if name in PAGE_FONTS else None)
     res.headers["etag"] = etag
     return res
 

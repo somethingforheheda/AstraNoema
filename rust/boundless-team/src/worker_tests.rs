@@ -35,6 +35,7 @@ fn make_app(socket: PathBuf) -> (TempDir, Arc<App>, HeaderMap) {
         "public/database.css",
         "public/motion.css",
         "public/boundless.svg",
+        "public/font-licenses.txt",
         "public/favicon.ico",
         "public/apple-touch-icon.png",
     ] {

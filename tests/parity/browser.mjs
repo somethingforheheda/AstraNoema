@@ -13,7 +13,7 @@ import { launchIsolated } from '../headless.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
-export async function withWorkspace(test, { enableMcp = false } = {}) {
+export async function withWorkspace(test, { enableMcp = false, mockAI = false } = {}) {
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const { port } = probe.address()
@@ -25,6 +25,10 @@ export async function withWorkspace(test, { enableMcp = false } = {}) {
   if (enableMcp) env.BOUNDLESS_REMOTE_MCP = '1'
   const bin = env.BOUNDLESS_TEAM_BIN
   const app = bin ? [path.resolve(bin), '--root', root, '--ai-python', env.PYTHON || 'python3'] : [env.PYTHON || 'python3', '-B', '-m', 'team']
+  if (mockAI) {
+    assert.ok(bin, 'the in-process fake model requires the loopback Rust lab service')
+    app.push('--lab')
+  }
   const child = spawn(app[0], [...app.slice(1), '--data', dir, '--port', String(port)], {
     env,
     cwd: root,

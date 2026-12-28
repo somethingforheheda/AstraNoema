@@ -50,7 +50,7 @@ export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: ()
       : '撤销已过期，请在原页面核对')
   }
 
-  async function approve(selected: Set<string>, saveConsent: boolean, confirmed: () => boolean) {
+  async function approve(selected: Set<string>, saveConsent: boolean, stillCurrent: () => boolean, rememberChat?: string) {
     if (!isLive() || plan.status) return
     if (readOnly()) throw Error('代理当前只读，请先切换审批方式')
     if (Date.now() >= (plan.expires ?? 0)) {
@@ -58,7 +58,7 @@ export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: ()
       return
     }
     if (plan.independent && !selected.size) throw Error('请选择至少一条要写入的记录')
-    if (shared && !confirmed()) throw Error('请先核对并勾选目标页面的共享范围')
+    if (!stillCurrent()) throw Error('审批方式已变化，请重新核对计划')
     const pending = beginPlanAction(plan.id, 'approve')
     if (!pending) return
     const picked = plan.independent ? [...selected] : undefined
@@ -67,11 +67,12 @@ export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: ()
       await clean()
       if (!pending()) return
       if (!isLive() || plan.status) return failPlanAction(plan.id)
-      if (team.access !== access || readOnly() || (shared && !confirmed())) throw Error('权限已变化，请重新核对计划')
+      if (team.access !== access || readOnly() || !stillCurrent()) throw Error('权限已变化，请重新核对计划')
       if (Date.now() >= (plan.expires ?? 0)) return finishPlanAction(plan.id, { status: '计划已过期', undoUntil: 0 })
-      const ack = await ai<{ rev: number; undoUntil: number; rememberPage?: string }>('approve', {
+      const ack = await ai<{ rev: number; undoUntil: number; rememberPage?: string; chatGrant?: string }>('approve', {
         id: plan.id,
         shared,
+        rememberChat,
         rememberPage: saveConsent && !!plan.rememberPage && plan.approval !== 'page',
         selected: picked,
       })
@@ -82,6 +83,7 @@ export function planActions(plan: ChatPlan, mounted: () => boolean, readOnly: ()
         status: '已执行',
         undoUntil: ack.undoUntil,
         rememberPage: saveConsent && ack.rememberPage === plan.rememberPage ? ack.rememberPage : undefined,
+        chatGrant: rememberChat && ack.chatGrant === plan.id ? ack.chatGrant : undefined,
         audience: plan.audience,
         selected: picked,
       })

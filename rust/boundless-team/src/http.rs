@@ -6,7 +6,7 @@ use axum::{
     Router,
 };
 use std::{collections::VecDeque, net::IpAddr, time::Instant};
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 struct Asset {
     data: Bytes,
     mime: &'static str,
@@ -20,6 +20,7 @@ pub struct App {
     pub proposals: Arc<Semaphore>,
     entry: String,
     files: HashMap<String, Asset>,
+    fonts: HashMap<String, OnceCell<Asset>>,
     limits: Mutex<HashMap<String, VecDeque<Instant>>>,
     auth: Arc<Semaphore>,
     writes: Arc<Semaphore>,
@@ -79,6 +80,7 @@ impl App {
             "editor.css",
             "database.css",
             "motion.css",
+            "font-licenses.txt",
             "boundless.svg",
             "favicon.ico",
             "apple-touch-icon.png",
@@ -100,16 +102,26 @@ impl App {
                 Some("js") => "text/javascript; charset=utf-8",
                 Some("ico") => "image/x-icon",
                 Some("svg") => "image/svg+xml",
+                Some("txt") => "text/plain; charset=utf-8",
                 _ => "image/png",
             };
             let tag = format!("\"{}\"", &digest(&data)[..24]);
             files.insert(format!("/{file}"), Asset { data, mime, tag });
+        }
+        // Never scan the public directory. The full subsets are loaded only
+        // when a browser without the corresponding local face requests one.
+        let mut fonts = HashMap::new();
+        for name in ["kai", "fangsong", "rounded", "hand", "xingkai", "weibei"] {
+            for suffix in ["", "-sample"] {
+                fonts.insert(format!("/bn-{name}{suffix}.woff2"), OnceCell::new());
+            }
         }
         let lane = |n| Arc::new(Semaphore::new(n));
         Ok(Arc::new(Self {
             cfg,
             entry,
             files,
+            fonts,
             reg: Registry::new(site),
             live: live::Hub::new(),
             runs: Arc::default(),
@@ -144,8 +156,27 @@ impl App {
         q.push_back(t);
         Ok(())
     }
-    fn serve_file(&self, path: &str, h: &HeaderMap) -> Option<Response> {
-        let a = self.files.get(path)?;
+    async fn serve_file(&self, path: &str, h: &HeaderMap) -> Option<Response> {
+        let a = if let Some(font) = self.fonts.get(path) {
+            font.get_or_try_init(|| async {
+                let file = self.cfg.base.join("public").join(&path[1..]);
+                let meta = tokio::fs::symlink_metadata(&file).await?;
+                if !meta.is_file() {
+                    return Err(std::io::ErrorKind::NotFound.into());
+                }
+                let data = Bytes::from(tokio::fs::read(file).await?);
+                let tag = format!("\"{}\"", &digest(&data)[..24]);
+                Ok::<_, std::io::Error>(Asset {
+                    data,
+                    mime: "font/woff2",
+                    tag,
+                })
+            })
+            .await
+            .ok()?
+        } else {
+            self.files.get(path)?
+        };
         let matches = hdr(h, "if-none-match")
             .split(',')
             .any(|v| v.trim().strip_prefix("W/").unwrap_or(v.trim()) == a.tag);
@@ -335,7 +366,7 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
         return Ok(reply);
     }
     if read {
-        if let Some(reply) = app.serve_file(&path, &h) {
+        if let Some(reply) = app.serve_file(&path, &h).await {
             return Ok(reply);
         }
     }

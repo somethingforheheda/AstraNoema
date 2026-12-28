@@ -380,7 +380,10 @@ class Fake:
                     params = {"page_id": pages[0]["id"]}
                 elif "追加" in prompt and pages:
                     op = "append_markdown"
-                    params = {"page_id": pages[0]["id"], "markdown": "追加的内容"}
+                    target = next((p for p in pages if p["title"] and "@" + p["title"] in prompt), pages[0])
+                    params = {"page_id": target["id"], "markdown": "追加的内容"}
+                elif "子页" in prompt and source.get("current_page"):
+                    params["parent_id"] = source["current_page"]["page_id"]
                 args = {"operation": op, "arguments_json": json.dumps(params, ensure_ascii=False)}
             if tool:
                 call = {

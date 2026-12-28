@@ -570,6 +570,7 @@ export type PlanRecord = {
   status?: string
   undoUntil?: number
   rememberPage?: string
+  chatGrant?: string
   audience?: string
   selected?: string[]
   issue?: string

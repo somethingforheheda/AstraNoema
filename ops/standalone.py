@@ -13,6 +13,11 @@ import re
 
 ROOT=Path(__file__).resolve().parents[1]
 WEB=ROOT/'public'
+PAGE_FONTS = tuple(
+    'bn-' + name + suffix + '.woff2'
+    for name in ('kai', 'fangsong', 'rounded', 'hand', 'xingkai', 'weibei')
+    for suffix in ('', '-sample')
+)
 IMPORT=re.compile(r"^import \{([^{}]+)\} from '\./([a-z-]+\.js)'[ \t]*$",re.M)
 EXPORT=re.compile(r'^export (?:async )?(?:function|class|const) ([$\w]+)',re.M)
 REEXPORT=re.compile(r'^export \{([^{}]+)\}[ \t]*$',re.M)
@@ -91,6 +96,18 @@ def web_assets(settings):
 
 def generate():
     html,script,stylesheet=assets()
+    # Only the portable, single-file edition embeds fonts. Served pages
+    # let the browser choose a local face or download the selected family.
+    def embed(match):
+        name=match.group(1)
+        if name not in PAGE_FONTS or (WEB/name).is_symlink():
+            raise ValueError('Unknown page font')
+        return 'url("data:font/woff2;base64,'+base64.b64encode((WEB/name).read_bytes()).decode()+'")'
+    stylesheet=re.sub(r'url\("/(bn-[a-z-]+\.woff2)"\)',embed,stylesheet)
+    licenses=(WEB/'font-licenses.txt').read_text(encoding='utf-8')
+    if '*/' in licenses or '</style' in licenses.lower():
+        raise ValueError('Unexpected font notice')
+    stylesheet+='\n/* '+licenses+' */'
     # Keep the file edition usable without a server, worker permission, eval or a CDN.
     renderer=(WEB/'diagram-worker.js').read_text(encoding='utf-8')
     if '</script' in renderer.lower():
@@ -98,7 +115,7 @@ def generate():
     script+='\nfunction __BL_OFFLINE_DIAGRAM__(){\n'+renderer+'\nreturn BoundlessDiagram\n}\n'
     digest=base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     policy=("default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-"+digest+"'; "
-            "style-src 'unsafe-inline'; img-src data: blob: https:; media-src blob: https:; "
+            "style-src 'unsafe-inline'; font-src data:; img-src data: blob: https:; media-src blob: https:; "
             "frame-src https://www.youtube-nocookie.com https://player.vimeo.com https://player.bilibili.com; connect-src 'none'")
     meta='<meta http-equiv="Content-Security-Policy" content="'+policy+'"><meta name="referrer" content="no-referrer">'
     html=html.replace('<meta charset="utf-8">','<meta charset="utf-8">'+meta)

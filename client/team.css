@@ -280,7 +280,7 @@
   z-index: 2;
   transform: translateY(-2px);
 }
-.bl-scope {
+.bl-page-scope {
   height: 25px;
   padding: 0 7px;
   margin-left: 4px;
@@ -292,11 +292,11 @@
   max-width: 150px;
   flex: none;
 }
-.bl-scope .ic {
+.bl-page-scope .ic {
   flex: none;
   color: var(--hint);
 }
-.bl-scope:hover {
+.bl-page-scope:hover {
   color: var(--fg);
   background: var(--hover);
 }
@@ -312,7 +312,7 @@
   background: color-mix(in srgb, var(--blue-txt) 16%, transparent);
 }
 @container (max-width: 640px) {
-  .bl-scope {
+  .bl-page-scope {
     display: none;
   }
 }
@@ -692,7 +692,7 @@
     margin: 0;
   }
   .bl-permission,
-  .bl-scope {
+  .bl-page-scope {
     display: none !important;
   }
   .bl-modal .modal-body {
@@ -2102,9 +2102,6 @@
   }
   .bl-chat-page .bl-chat-selectors button {
     padding-inline: 3px;
-  }
-  .bl-chat-page .bl-chat-selectors .icon-btn {
-    display: none;
   }
 }
 @container (max-width: 370px) {

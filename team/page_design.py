@@ -8,7 +8,7 @@ from .core import need, uid
 
 COLORS = ("default", "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red")
 CONVERT = ("text", "h1", "h2", "h3", "bullet", "number", "quote", "callout")
-FONTS = ("default", "serif", "mono")
+FONTS = ("default", "serif", "mono", "kai", "fangsong", "rounded", "hand", "xingkai", "weibei")
 B = {"type": "boolean"}
 IDS = dict(type="array", items=api.IDENT, minItems=1, maxItems=500)
 

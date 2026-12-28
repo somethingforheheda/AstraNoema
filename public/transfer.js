@@ -1,4 +1,5 @@
 // Auto-generated from web/transfer.ts by ops/web-build.ts. Do not edit directly.
+import {pageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
 import {S, title, change, replaceWorkspace, exportAll, flush, pageURL} from './state.js'
 import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
@@ -355,15 +356,28 @@ function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set(
   flushRun();
   return parts.join("\n");
 }
+const exportFonts = {
+  default: "inherit",
+  serif: 'Georgia,"Songti SC",SimSun,"Noto Serif CJK SC",serif',
+  mono: '"SFMono-Regular",Consolas,"Liberation Mono",monospace',
+  kai: '"Kaiti SC",KaiTi,STKaiti,"LXGW WenKai",serif',
+  fangsong: 'STFangsong,FangSong,"Zhuque Fangsong",serif',
+  rounded: '"Yuanti SC",YouYuan,"Resource Han Rounded SC",sans-serif',
+  hand: '"Hannotate SC","Xiaolai SC",KaiTi,serif',
+  xingkai: '"Xingkai SC",STXingkai,"Zhi Mang Xing",KaiTi,serif',
+  weibei: '"Weibei SC",STWeibei,"Ma Shan Zheng",KaiTi,serif'
+};
 function toHTML(p, includeSubpages = false) {
   const subs = includeSubpages ? collectSubpages(p) : [];
   const subIds = new Set(subs.map((x) => x.id));
+  const fonts = new Set([p, ...subs].map((page) => pageFont(page.font)));
+  const fontCSS = [...fonts].map((id) => ".font-" + id + "{font-family:" + exportFonts[id] + "}").join("");
   const sections = [
-    "<article>" + pageHTMLSection(p, "h1", subIds) + "</article>",
-    ...subs.map((sub) => '<section id="sub-' + escHTML(sub.id) + '" class="subpage">' + pageHTMLSection(sub, "h2", subIds) + "</section>")
+    '<article class="font-' + pageFont(p.font) + '">' + pageHTMLSection(p, "h1", subIds) + "</article>",
+    ...subs.map((sub) => '<section id="sub-' + escHTML(sub.id) + '" class="subpage font-' + pageFont(sub.font) + '">' + pageHTMLSection(sub, "h2", subIds) + "</section>")
   ];
   const css = ':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}';
-  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escHTML(title(p)) + "</title><style>" + css + "</style></head><body>" + sections.join("\n") + "</body></html>";
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escHTML(title(p)) + "</title><style>" + css + fontCSS + "</style></head><body>" + sections.join("\n") + "</body></html>";
 }
 function toMarkdownBundle(p, includeSubpages = false) {
   if (!includeSubpages) return toMarkdown(p);

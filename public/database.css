@@ -311,15 +311,46 @@
 .record-list{display:flex;align-items:center;gap:9px;padding:5px 8px;min-height:38px;border-radius:5px;border-bottom:1px solid var(--border)}
 .record-list .card-fields{flex-wrap:nowrap;max-width:62%;overflow:hidden;gap:12px;margin-top:0}.record-list .card-name{align-items:center;flex:1}.record-list .card-prop{flex:none;max-width:170px}
 .calendar-layout{min-width:610px}.calendar-controls{display:flex;align-items:center;margin:7px 0;gap:4px}.month-title{font-size:16px;font-weight:590}
-.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--border);border-width:0 0 1px 1px}
+/* Only the seven day columns need to scroll. Keep Today and the month
+   arrows inside the visible width, including embedded calendars. */
+.db-canvas:has(>.calendar-layout:not(.timeline-view)){--bleed:0px;container:month-canvas / inline-size}
+.db-canvas .calendar-layout:not(.timeline-view){overflow:visible}
+.calendar-layout:not(.timeline-view)>.calendar-controls{position:sticky;left:0;max-width:100cqw;flex-wrap:wrap}
+@container month-canvas (max-width:340px){
+  .calendar-controls .month-title{font-size:14px}
+  .calendar-controls .btn.small:has(.i-calendar){order:1;margin-right:auto}
+}
+.calendar-grid{position:relative;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--border);border-width:0 0 1px 1px;--card-step:30px;--card-top:31px;--day-height:112px}
 .calendar-week{text-align:center;color:var(--muted);font-size:12px;padding:4px 0}
-.month-cell{min-height:112px;border:1px solid var(--border);border-width:1px 1px 0 0;padding:4px;min-width:0}
+.month-cell{position:relative;min-height:max(var(--day-height),calc(var(--card-top) + var(--slots,0) * var(--card-step) + 3px));border:1px solid var(--border);border-width:1px 1px 0 0;padding:4px;min-width:0}
+.calendar-more{position:absolute;left:4px;bottom:5px;max-width:calc(100% - 8px)}
 .month-cell.adjacent{background:color-mix(in srgb,var(--fg) 2%,var(--bg))}.adjacent .date-number span{color:var(--dim)}
 .date-number{display:flex;align-items:center;height:24px;font-size:13px;padding:0 3px}
 .date-number .icon-btn{visibility:hidden}.month-cell:hover .icon-btn{visibility:visible}
 .month-cell.current-day .date-number span:last-child{background:#dc5048;border-radius:15px;color:white;padding:1px 6px}
-.record-calendar{display:flex;flex-direction:column;gap:4px;font-size:12px;margin:3px 0;padding:4px 5px;border-radius:4px;box-shadow:0 0 0 1px var(--border2),0 1px 3px #0002;background:var(--row-color,var(--pop))}
-.record-calendar .card-name{gap:3px;align-items:center}
+.calendar-grid :is(.record-calendar,.calendar-ghost){display:flex;align-items:center;align-self:start;min-width:0;height:25px;margin:calc(var(--card-top) + var(--lane) * var(--card-step)) 4px 0;padding:3px 7px;font-size:12px;line-height:18px;border-radius:4px}
+.calendar-grid .record-calendar{box-shadow:0 0 0 1px var(--border2),0 1px 3px #0002;background:var(--row-color,var(--pop))}
+.calendar-grid .record-calendar:hover{background:color-mix(in srgb,var(--fg) 5%,var(--row-color,var(--pop)))}
+.record-calendar .card-name{gap:3px;align-items:center;min-width:0;width:100%}
+.calendar-grid .continues-after{margin-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
+.calendar-grid .continues-before{margin-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
+.calendar-resize{position:absolute;top:0;bottom:0;width:10px;display:grid;place-items:center;cursor:ew-resize;touch-action:none;z-index:1}
+.calendar-resize.left{left:-3px}.calendar-resize.right{right:-3px}
+.calendar-resize:before{content:"";width:3px;height:13px;border-radius:3px;background:var(--line-blue);opacity:0}
+.calendar-resize:focus-visible:before,.record-calendar:hover .calendar-resize:before{opacity:.9}
+.calendar-resize:hover:before,.calendar-resize:active:before{opacity:1}
+.calendar-grid .calendar-ghost{position:absolute;inset:0 0 auto;z-index:3;pointer-events:none;color:var(--fg);background:color-mix(in srgb,var(--line-blue) 14%,var(--pop));box-shadow:0 0 0 1.5px var(--line-blue),0 2px 6px #0002}
+.calendar-grid.is-resizing,.calendar-grid.is-resizing *{cursor:ew-resize;user-select:none}
+.calendar-grid .range-source{opacity:.3}
+.calendar-resize-tip{position:fixed;z-index:3000;pointer-events:none;padding:6px 9px;border-radius:6px;font:500 12px/1.5 var(--sans);color:var(--fg);background:var(--pop);box-shadow:var(--shadow);max-width:calc(100vw - 12px)}
+@media(prefers-reduced-motion:no-preference){:root:not([data-still]) .calendar-resize:before{transition:opacity .13s}}
+@media(hover:none),(pointer:coarse){
+  .calendar-resize{width:16px}
+  .calendar-resize:before{opacity:.52}
+  .calendar-grid .record-calendar:has(.calendar-resize.left){padding-left:13px}
+  .calendar-grid .record-calendar:has(.calendar-resize.right){padding-right:13px}
+}
+@media print{.calendar-resize,.calendar-ghost,.calendar-resize-tip{display:none!important}}
 .timeline-grid{width:max-content;min-width:100%;border-bottom:1px solid var(--border)}
 .time-row{display:grid;grid-template-columns:180px repeat(var(--days),minmax(33px,1fr));grid-template-rows:38px;border-top:1px solid var(--border);position:relative}
 .time-name,.time-day{display:flex;align-items:center;gap:6px;grid-row:1;border-right:1px solid var(--border);font-size:12px}
@@ -533,6 +564,7 @@
 .db-v-gutter .row-no{width:42px;flex:none;height:100%;border-right:1px solid var(--border)}
 .db-vcell{position:absolute;top:0;bottom:0;box-sizing:border-box}
 .db-vcell.frozen{position:sticky;top:auto;bottom:auto;flex:none;z-index:4;background:var(--row-color,var(--bg))}
+.db-vcell.frozen.in-range{background:color-mix(in srgb,var(--line-blue) 20%,var(--bg))}
 .db-vhead>.db-vcell.frozen{z-index:9;background:var(--bg)}
 .db-vsummary>.db-vcell.frozen{z-index:5;background:var(--bg)}
 .db-vrow .db-vcell.wrap{align-items:flex-start;height:auto;min-height:100%}
@@ -569,9 +601,6 @@
 .time-track{grid-row:1;position:relative;cursor:pointer;background-image:repeating-linear-gradient(to right,transparent 0,transparent calc(100% / var(--days) - 1px),var(--border) calc(100% / var(--days) - 1px),var(--border) calc(100% / var(--days)))}
 .time-today-line{position:absolute;top:0;bottom:0;width:1.5px;background:var(--red);opacity:.7;pointer-events:none}
 .stream-sentinel{height:1px;width:100%;flex:none}
-.record-calendar.span-start{border-top-right-radius:0;border-bottom-right-radius:0;margin-right:-4px;border-right:none}
-.record-calendar.span-mid{border-radius:0;margin-inline:-4px;border-inline:none;background:color-mix(in srgb,var(--blue) 14%,var(--pop))}
-.record-calendar.span-end{border-top-left-radius:0;border-bottom-left-radius:0;margin-left:-4px;border-left:none}
 .timeline-scales{display:inline-flex;gap:2px;padding:2px;background:var(--hover);border-radius:7px;margin-left:8px}
 .timeline-scales .btn{padding:2px 8px;height:24px;font-size:12px;color:var(--muted)}
 .timeline-scales .btn.active{background:var(--pop);color:var(--fg);box-shadow:0 1px 2px #0002}
@@ -606,7 +635,8 @@
   .board .card-section{width:min(82vw,290px)}
   .board-cards-scroll{max-height:calc(var(--vvh,100dvh) - 210px - env(safe-area-inset-bottom))}
   .calendar-layout{min-width:520px}
-  .month-cell{min-height:86px;padding:3px}
+  .calendar-grid{--day-height:86px}
+  .month-cell{padding:3px}
   .timeline-view .time-row{grid-template-columns:118px repeat(var(--days),minmax(var(--day-col,30px),1fr))}
   .chart-panel{min-width:0;padding:14px 12px}
   .chart-controls{width:100%}

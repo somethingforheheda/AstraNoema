@@ -1,4 +1,5 @@
 import type { Data, Page } from './net'
+import { pageFonts } from '../web/page-fonts.ts'
 import { isRecord, isStringList } from './values.ts'
 
 // Infer the request type only after the visible scope and account policy are known.
@@ -49,7 +50,9 @@ export function pageIntent(input: string) {
 
 type LayoutChange = { tool: string; arguments?: Data; selection?: unknown }
 export const layoutOperation = (op: LayoutChange) => op.tool === 'format_page' || op.tool === 'reorder_blocks'
-export const fontNames: Record<string, string> = { default: '默认字体', serif: '衬线字体', mono: '等宽字体' }
+export const fontNames: Record<string, string> = Object.fromEntries(
+  pageFonts.map(([id, name], i) => [id, i < 3 ? name + '字体' : name]),
+)
 export function layoutDescription(op: LayoutChange) {
   const a = op.arguments
   if (!isRecord(a)) return []

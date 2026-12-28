@@ -124,7 +124,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     ['readonly', '只读', '只查找和回答，不修改笔记'],
     ['ask', '每次确认', '每次写入前显示预览，等你确认'],
     ['page', '本页已允许', '仅此对话可直接追加或编辑本页文字。切换为每次确认即可关闭。'],
-    ['review', '为我审核', '仅自动执行明确提出的单项私人新增，其他操作先确认'],
+    ['review', '为我审核', '确认一次后，本对话可在明确选中的页面新增子页、追加和编辑文字，含公开页。删除和批量操作仍需确认。'],
   ] as const
   function approvalButton() {
     const current = modes.find(([id]) => id === policy())!
@@ -183,34 +183,27 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     updateSource()
     warn()
   })
-  const warn = () => {
+  const scopeNote = () => {
     const src = sources.resolve(ask.value)
     const planned = policy()
-    const detail =
-      editor.quickTask === 'research'
-        ? '深度剖析 · 可调用只读子代理核对资料，按实际请求计费'
-        : src.unavailable
-          ? '已附带的页面已不可用，请移除或重新选择'
-          : src.missing
-            ? '请先在左侧拖选区块'
-          : sources.search && !src.ids.length
-            ? '仅检索相关片段 · 此次只读'
-            : editor.quickTask === 'answer'
-              ? '此次只读 · 不会修改笔记'
-              : planned === 'readonly'
-                ? '代理只读 · 不会修改笔记'
-                : sources.layoutOnly
-                  ? '仅调整排版 · 不改文字 · 确认后应用'
-                  : planned === 'page' && src.id
-                    ? '已允许本次对话编辑此页文字 · 点击盾牌关闭'
-                    : planned === 'review'
-                      ? editor.agent || editor.skill || sources.ctx?.text || files.names().length || !!session.id
-                        ? '本次使用了附加材料、历史、技能或代理指令 · 写入前需要确认'
-                        : '仅自动新增一项低风险私人内容 · 其余操作先确认'
-                      : src.ids.length
-                        ? '仅处理选中的 ' + src.ids.length + ' 个区块 · 修改前先确认'
-                        : '仅使用已选来源 · 所有修改先预览'
-    info.textContent = (active('agent', editor.model) ? '' : '请先选择可用模型 · ') + detail
+    if (editor.quickTask === 'research') return '深度剖析 · 可调用只读子代理核对资料，按实际请求计费'
+    if (src.unavailable) return '已附带的页面已不可用，请移除或重新选择'
+    if (src.missing) return '请先在左侧拖选区块'
+    if (sources.search && !src.ids.length) return '仅检索相关片段 · 此次只读'
+    if (editor.quickTask === 'answer') return '此次只读 · 不会修改笔记'
+    if (planned === 'readonly') return '代理只读 · 不会修改笔记'
+    if (sources.layoutOnly) return '仅调整排版 · 不改文字 · 确认后应用'
+    if (src.ids.length) return '仅处理选中的 ' + src.ids.length + ' 个区块 · 修改前先确认'
+    if (planned === 'page' && src.id) return '已允许本次对话编辑此页文字 · 点击盾牌关闭'
+    if (planned !== 'review') return '仅使用已选来源 · 所有修改先预览'
+    if (editor.agent || editor.skill || sources.ctx?.text || files.names().length)
+      return '使用附加材料、技能或自定义代理时，写入前需要确认'
+    return approval.chatGrant
+      ? '本对话已授权 · 可编辑明确选中的页面，含公开页 · 点击盾牌关闭'
+      : '单项私人新增可直接执行 · 确认一次后，可在本对话中继续编辑'
+  }
+  const warn = () => {
+    info.textContent = (active('agent', editor.model) ? '' : '请先选择可用模型 · ') + scopeNote()
   }
   const addChip = (name: string, erase: () => void, glyph?: string) => {
     const b = btn(
@@ -352,6 +345,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     }
   }
   let lastSourceSig = ''
+  let offerReview = false
   function draw() {
     if (!session.live) return
     session.checkAccess()
@@ -361,6 +355,13 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
     lastSourceSig = sources.signature()
     if (!sources.wholePage || policy() === 'readonly') sources.layoutOnly = false
     view.pane.classList.toggle('bl-readonly', policy() === 'readonly')
+    const offer = policy() === 'review' && !approval.chatGrant
+    if (offerReview !== offer) {
+      offerReview = offer
+      for (const card of feed.querySelectorAll('.bl-plan[data-review-choice]')) {
+        card.dispatchEvent(new Event('bl:approval'))
+      }
+    }
     for (const action of feed.querySelectorAll<HTMLElement>('.bl-hello-page')) action.hidden = !availablePage(editing())
     renderIdentity()
     chips.replaceChildren()

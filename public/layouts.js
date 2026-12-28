@@ -1,8 +1,9 @@
 // Auto-generated from web/layouts.ts by ops/web-build.ts. Do not edit directly.
 import {S, title} from './state.js'
+import {monthView} from './month-view.js'
 import {cell, column, empty, groupBy, dayKey, dayRange, plusDays, clamp, tagTypes, col, newView, readOnly, row, setCell, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
-import {viewChange, recordChange, cellContent, editCell, calendarGrid, weekLabels, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
+import {viewChange, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
 import {plain} from './rich.js'
 import {filteredView} from './view-filters.js'
@@ -837,7 +838,8 @@ function calendar(ctx, timeline = false) {
   };
   const missing = [];
   for (let i = 0; i < rows.length; i++) {
-    if (empty(cell(doc, rows[i], c))) missing.push(rows[i]);
+    const raw = cell(doc, rows[i], c);
+    if (empty(raw) || !timeline && !dayKey(dayRange(raw)[0].slice(0, 10))) missing.push(rows[i]);
   }
   const root = div("calendar-layout" + (timeline ? " timeline-view scale-" + scaleKey : ""));
   const scalePicker = timeline ? div("timeline-scales", ["day", "week", "month", "quarter"].map((k) => {
@@ -864,8 +866,8 @@ function calendar(ctx, timeline = false) {
     const firstDate = new Date(date.getFullYear(), date.getMonth(), 1, 12);
     const days = cfg.days || new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
     const dayKeys = Array.from({ length: days }, (_, idx) => plusDays(idx, firstDate));
-    const first = dayKeys[0], lastDayKey = dayKeys[days - 1], todayStr2 = dayKey();
-    const todayIdx = dayKeys.indexOf(todayStr2);
+    const first = dayKeys[0], lastDayKey = dayKeys[days - 1], todayStr = dayKey();
+    const todayIdx = dayKeys.indexOf(todayStr);
     const fullPage = !!(ctx.p.database || ctx.expanded);
     const visibleRows = [];
     for (let i = 0; i < rows.length; i++) {
@@ -927,23 +929,23 @@ function calendar(ctx, timeline = false) {
       const key = dayKeys[i];
       const dayNum = key.slice(8);
       const labelText = dayNum === "01" || i === 0 ? key.slice(5) : String(Number(dayNum));
-      axis.append(btn(null, labelText, () => !ctx.locked && !ctx.orderLocked && ctx.add({ day: key }), "time-day" + (key === todayStr2 ? " current-day" : ""), key));
+      axis.append(btn(null, labelText, () => !ctx.locked && !ctx.orderLocked && ctx.add({ day: key }), "time-day" + (key === todayStr ? " current-day" : ""), key));
     }
     if (visibleRows.length <= VIRTUAL_TIMELINE_THRESHOLD && !fullPage) {
-      const grid2 = div("timeline-grid");
-      grid2.style.setProperty("--days", String(days));
-      grid2.style.setProperty("--day-col", cfg.minCol + "px");
-      grid2.append(axis);
-      for (let i = 0; i < visibleRows.length; i++) grid2.append(renderTimelineRow(visibleRows[i]));
-      root.append(grid2);
+      const grid = div("timeline-grid");
+      grid.style.setProperty("--days", String(days));
+      grid.style.setProperty("--day-col", cfg.minCol + "px");
+      grid.append(axis);
+      for (let i = 0; i < visibleRows.length; i++) grid.append(renderTimelineRow(visibleRows[i]));
+      root.append(grid);
     } else {
       const scroller = div("vlayout-scroll timeline-vscroll" + (fullPage ? " full-vscroll" : " inline-vscroll"));
-      const grid2 = div("timeline-grid timeline-vgrid");
-      grid2.style.setProperty("--days", String(days));
-      grid2.style.setProperty("--day-col", cfg.minCol + "px");
+      const grid = div("timeline-grid timeline-vgrid");
+      grid.style.setProperty("--days", String(days));
+      grid.style.setProperty("--day-col", cfg.minCol + "px");
       const body = div("vlayout-body timeline-vbody");
-      grid2.append(axis, body);
-      scroller.append(grid2);
+      grid.append(axis, body);
+      scroller.append(grid);
       const heights = new Int32Array(visibleRows.length);
       heights.fill(38);
       new VirtualLayoutHost({
@@ -961,50 +963,7 @@ function calendar(ctx, timeline = false) {
     if (!ctx.locked && !ctx.orderLocked) root.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ day: first }), "btn subtle"));
     return root;
   }
-  const grid = div("calendar-grid", weekLabels(weekStart).map((l) => div("calendar-week", l)));
-  const daySpecs = calendarGrid(date, (d, key, other) => ({ d, key, other }), weekStart);
-  const firstKey = daySpecs[0].key;
-  const lastKey = daySpecs[daySpecs.length - 1].key;
-  const buckets = Array.from({ length: daySpecs.length }, () => []);
-  const keyToIdx = /* @__PURE__ */ new Map();
-  for (let i = 0; i < daySpecs.length; i++) keyToIdx.set(daySpecs[i].key, i);
-  for (let i = 0; i < rows.length; i++) {
-    const p = rows[i];
-    const [startRaw, endRaw] = dayRange(cell(doc, p, c));
-    if (!startRaw) continue;
-    const start = startRaw.slice(0, 10), end = (endRaw || startRaw).slice(0, 10);
-    if (end < firstKey || start > lastKey) continue;
-    const sIdx = start <= firstKey ? 0 : keyToIdx.get(start) ?? 0;
-    const eIdx = end >= lastKey ? daySpecs.length - 1 : keyToIdx.get(end) ?? daySpecs.length - 1;
-    const entry = { p, start, end };
-    for (let d = sIdx; d <= eIdx; d++) buckets[d].push(entry);
-  }
-  const todayStr = dayKey();
-  const cells = daySpecs.map(({ d, key, other }, idx) => {
-    const here = buckets[idx];
-    const cellDiv = div(
-      "month-cell" + (other ? " adjacent" : "") + (todayStr === key ? " current-day" : ""),
-      div("date-number", !ctx.locked && !ctx.orderLocked ? ib("plus", L("\u5728\u6B64\u65E5\u671F\u65B0\u5EFA", "New on this date"), () => ctx.add({ day: key }), "tiny", 15) : null, grow(), span("", d.getDate() === 1 ? L(d.getMonth() + 1 + "\u67081\u65E5", d.toLocaleDateString("en", { month: "short", day: "numeric" })) : d.getDate()))
-    );
-    cellDiv.dataset.day = key;
-    for (const entry of here.slice(0, 4)) {
-      const multi = entry.start !== entry.end;
-      const spanCls = multi ? key === entry.start ? "span-start" : key === entry.end ? "span-end" : "span-mid" : "";
-      const el = card(ctx, entry.p, "calendar", spanCls);
-      if (multi) el.dataset.tip = dateLabel(cell(doc, entry.p, c), c);
-      cellDiv.append(el);
-    }
-    if (here.length > 4) cellDiv.append(btn(null, "+" + (here.length - 4) + L(" \u6761", " more"), (_e, t) => pop(t, here.slice(0, 100).map((x) => item(pageIcon(x.p), title(x.p), () => ctx.open(x.p)))), "btn small subtle"));
-    if (!ctx.locked && !ctx.orderLocked) cellDiv.ondblclick = (e) => {
-      if (e.target === cellDiv) ctx.add({ day: key });
-    };
-    dropTarget(ctx, cellDiv, (p) => {
-      if (S.doc) setCell(S.doc, p, c, dateShift(cell(S.doc, p, c), key));
-    });
-    return cellDiv;
-  });
-  grid.append(...cells);
-  root.append(grid);
+  root.append(monthView(ctx, c, date, weekStart, card));
   return root;
 }
 const chartTypes = [["column", "\u67F1\u72B6\u56FE", "Vertical bar"], ["bar", "\u6761\u5F62\u56FE", "Horizontal bar"], ["line", "\u6298\u7EBF\u56FE", "Line"], ["donut", "\u73AF\u5F62\u56FE", "Donut"]];

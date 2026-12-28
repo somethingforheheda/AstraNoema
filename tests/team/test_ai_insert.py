@@ -1121,3 +1121,162 @@ def test_edit_hints_never_exclude_followup_tools(models, prompt):
     assert page["blocks"][at + 1]["html"] == "二"
     if prompt == "重写当前页面":
         assert len(page["blocks"]) == at + 2
+
+def child_plan(parent, title):
+    return call("propose", dict(operation="create_page", arguments_json={
+        "parent_id": parent, "title": title, "markdown": "# 第一站\n\n> 吹海风\n\n- [ ] 带上相机",
+    }))
+
+
+def test_review_explicit_conversation_accepts_public_child_once_and_follows_selected_page(models):
+    app, c, site, _ = models
+    pid = example(c)
+    public(app, c, pid)
+    site.mock = Script(child_plan(pid, "行程一"), "待执行")
+    first = request(c, "generate", **append_req(pid, prompt="给我在这页面加新的子页面", approval="review",
+                                                runId="firstChild"))[-1]["finished"]
+    plan, chat = first["plan"], first["chat"]
+    assert plan["audience"] == "public" and plan["chatTarget"] == pid and not plan.get("automatic")
+    request(c, "approve", 409, id=plan["id"], shared=True, rememberChat="otherChat")
+    request(c, "approve", 409, id=plan["id"], rememberChat=chat)
+    grant = request(c, "approve", id=plan["id"], shared=True, rememberChat=chat)["chatGrant"]
+    assert grant == plan["id"] == request(c, "chat", id=chat)["chatGrant"]
+    child = plan["operations"][0]["target"]
+    data = dict(approval="review", chat=chat, chatGrant=grant)
+    site.mock = Script(child_plan(pid, "行程二"), "新增第二个子页")
+    next_plan = request(c, "generate", **append_req(pid, runId="anotherChild",
+                        prompt="再给这个页面加一个子页面", **data))[-1]["finished"]["plan"]
+    assert next_plan["automatic"] and next_plan["usedChatConsent"]
+    assert next_plan["operations"][0]["target"] in post(c, "sync")["doc"]["pages"]
+    site.mock = Script(at_end(child, "日落"), "已追加")
+    on_child = append_req(child, runId="childText", prompt="再加一行", **data)
+    result = request(c, "generate", **on_child)[-1]["finished"]["plan"]
+    assert result["usedChatConsent"] and result["automatic"]
+    assert post(c, "sync")["doc"]["pages"][child]["blocks"][-1]["html"] == "日落"
+    request(c, "generate", 409, **on_child)
+    request(c, "undo", id=result["id"])
+    assert post(c, "sync")["doc"]["pages"][child]["blocks"][-1]["html"] != "日落"
+    site.mock = Script(at_end(child, "只读来源"), "待核对")
+    implicit = append_req(pid, pages=[pid, child], runId="implicitOnly", prompt="在子页面末尾追加一句", **data)
+    pending = request(c, "generate", **implicit)[-1]["finished"]["plan"]
+    assert not pending.get("automatic")
+    request(c, "discard", id=pending["id"])
+    site.mock = Script(at_end(child, "明确引用"), "追加")
+    explicit = dict(implicit, runId="mentionedChild", explicitPages=[child], prompt="在 @行程一 末尾追加一句")
+    assert request(c, "generate", **explicit)[-1]["finished"]["plan"]["usedChatConsent"]
+    request(c, "forget-edit", chat=chat, conversation=True)
+    assert not request(c, "chat", id=chat).get("chatGrant")
+    site.mock = Script(at_end(child, "没有再次授权"), "请确认")
+    stale = request(c, "generate", **dict(on_child, runId="afterRevocation"))[-1]["finished"]["plan"]
+    assert not stale.get("automatic") and stale["chatRevoked"]
+    assert post(c, "sync")["doc"]["pages"][child]["blocks"][-1]["html"] == "明确引用"
+
+
+def test_review_conversation_never_inherits_old_ask_or_another_users_choice(models):
+    app, c, site, _ = models
+    pid = example(c)
+    other = add(app, c, "other-reviewer")
+    public(app, c, pid)
+    site.mock = Script(at_end(pid), "请核对")
+    result = request(c, "generate", **append_req(pid, approval="ask", runId="manualAsk"))[-1]["finished"]
+    key, chat = result["plan"]["id"], result["chat"]
+    request(c, "approve", 409, id=key, shared=True, rememberChat=chat)
+    request(c, "approve", id=key, shared=True)
+    assert not request(c, "chat", id=chat).get("chatGrant")
+    site.mock = Script(at_end(pid), "请审核")
+    review = request(c, "generate", **append_req(pid, chat=chat, approval="review", runId="reviewNew"))[-1]["finished"]["plan"]
+    assert review["chatTarget"] == pid
+    request(other, "approve", 409, id=review["id"], shared=True, rememberChat=chat)
+    grant = request(c, "approve", id=review["id"], shared=True, rememberChat=chat)["chatGrant"]
+    request(other, "chat", 403, id=chat)
+    for i, fields in enumerate([{}, {"chat": chat, "approval": "ask"}, {"chat": chat, "prompt": "只给建议，不要修改"}]):
+        site.mock = Script(at_end(pid, "不能自动"), "待核对")
+        body = append_req(pid, approval="review", runId="negative" + str(i), chatGrant=grant)
+        result = request(c, "generate", **(body | fields))[-1]
+        assert not (result.get("finished", {}).get("plan") or {}).get("automatic")
+    assert post(c, "sync")["doc"]["pages"][pid]["blocks"][-1]["html"] != "不能自动"
+    request(c, "delete-chat", id=chat)
+    request(c, "chat", 403, id=chat)
+
+
+def test_real_chat_review_grant_follows_pages_until_revoked(models):
+    """Use the shared test provider, including when it lives in a separate process."""
+    app, c, _site, _ = models
+    pid = example(c)
+    public(app, c, pid)
+
+    def submit(target, run, prompt, **kwargs):
+        data = append_req(target, prompt=prompt, approval="review", runId=run)
+        events = request(c, "generate", **(data | kwargs))
+        assert "finished" in events[-1], events[-1]
+        return events[-1]["finished"]
+
+    response = submit(pid, "firstConfirm", "给我在这页面加新的子页面")
+    plan, chat = response["plan"], response["chat"]
+    assert plan["audience"] == "public" and plan["chatTarget"] == pid and not plan.get("automatic")
+    request(c, "approve", 409, id=plan["id"], shared=True, rememberChat="different")
+    request(c, "approve", 409, id=plan["id"], rememberChat=chat)
+    grant = request(c, "approve", id=plan["id"], shared=True, rememberChat=chat)["chatGrant"]
+    assert grant == plan["id"] == request(c, "chat", id=chat)["chatGrant"]
+    ticket = dict(chat=chat, chatGrant=grant)
+    summary = submit(pid, "summaryOnly", "总结当前页", **ticket)
+    assert not summary.get("plan")
+    history = request(c, "chat", id=chat)
+    assert history["chatGrant"] == grant
+    assert history["messages"][-1]["readonly"] and history["messages"][-1]["transientReadOnly"]
+    before = set(post(c, "sync")["doc"]["pages"])
+    # Even a provider that ignores a negative instruction cannot turn it into a grant.
+    negative = submit(pid, "noChild", "先不要新建子页", **ticket).get("plan")
+    if negative:
+        assert not negative.get("automatic")
+        request(c, "discard", id=negative["id"])
+    assert set(post(c, "sync")["doc"]["pages"]) == before
+    second = submit(pid, "nextChild", "再新建一个子页", **ticket)["plan"]
+    assert second.get("automatic") and second.get("usedChatConsent")
+    target = second["operations"][0]["target"]
+    assert post(c, "sync")["doc"]["pages"][target]["parent"] == pid
+    previous = post(c, "sync")["doc"]["pages"][target]["blocks"]
+    added = submit(target, "newChildText", "在这页末尾追加一句", **ticket)["plan"]
+    assert added["automatic"] and added["usedChatConsent"]
+    assert post(c, "sync")["doc"]["pages"][target]["blocks"][-1]["html"] == "追加的内容"
+    request(c, "undo", id=added["id"])
+    assert post(c, "sync")["doc"]["pages"][target]["blocks"] == previous
+    pending = submit(pid, "anotherThread", "在页尾追加一句", chatGrant=grant)["plan"]
+    assert not pending.get("automatic")
+    request(c, "discard", id=pending["id"])
+    manual = submit(target, "forceConfirm", "在页尾追加一句", **ticket, approval="ask")["plan"]
+    assert not manual.get("automatic")
+    request(c, "discard", id=manual["id"])
+    request(c, "forget-edit", chat=chat, conversation=True)
+    assert not request(c, "chat", id=chat).get("chatGrant")
+    stale = submit(target, "staleTab", "在页尾追加一句", **ticket)["plan"]
+    assert not stale.get("automatic") and stale["chatRevoked"]
+    assert post(c, "sync")["doc"]["pages"][target]["blocks"] == previous
+
+
+def test_empty_public_chat_offer_can_be_withdrawn_before_approval_arrives(models):
+    app, c, _, _ = models
+    state = post(c, "sync")
+    pid = state["doc"]["home"]
+    page = state["doc"]["pages"][pid]
+    page["blocks"] = [make_block("text", "")]
+    commit(c, state, {pid: page})
+    public(app, c, pid)
+    data = append_req(pid, approval="review", runId="blankParent", prompt="在本页新建一个子页")
+    first = request(c, "generate", **data)[-1]["finished"]
+    plan, chat = first["plan"], first["chat"]
+    assert plan["chatTarget"] == pid and not plan.get("automatic")
+    key = plan["id"]
+    for bad in (True, False, 1, "", []):
+        request(c, "approve", 409, id=key, shared=True, rememberChat=bad)
+    request(c, "forget-edit", chat=chat, conversation=True, pendingPlans=[key])
+    ack = request(c, "approve", id=key, shared=True, rememberChat=chat)
+    assert not ack.get("chatGrant") and not request(c, "chat", id=chat).get("chatGrant")
+    child = plan["operations"][0]["target"]
+    assert post(c, "sync")["doc"]["pages"][child]["parent"] == pid
+    result = request(c, "generate", **(data | dict(chat=chat, runId="newOffer")))[-1]["finished"]
+    next_id = result["plan"]["id"]
+    assert request(c, "approve", id=next_id, shared=True, rememberChat=chat)["chatGrant"] == next_id
+    manual = dict(approval="ask", chat=chat, chatGrant="ignored", remember=False, runId="noOffer")
+    card = request(c, "generate", **(data | manual))[-1]["finished"]["plan"]
+    assert "chatTarget" not in card and not card.get("chatRevoked") and not card.get("automatic")

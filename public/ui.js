@@ -534,7 +534,7 @@ function closeFlyout(focus = false, immediate = false) {
   if (!immediate && !layer.matches(".submenu-sheet-layer") && !layer.querySelector(".submenu-inline")) retire(layer, "flyout");
   layer.remove();
 }
-function submenu(name, text, children, { mobileSheet = false } = {}) {
+function submenu(name, text, children, { mobileSheet = false, onClose } = {}) {
   let timer;
   const clear = () => clearTimeout(timer);
   const button = btn(name, text, (e) => {
@@ -633,6 +633,7 @@ function submenu(name, text, children, { mobileSheet = false } = {}) {
     root.addEventListener("scroll", reposition);
     flyout = { button, panel, layer, reposition, dispose() {
       clear();
+      onClose?.();
       releaseSheet();
       root.removeEventListener("scroll", reposition);
     } };

@@ -1,6 +1,7 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
 import {S, hasPageAccess, viewOwner, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
+import {pageFontPicker} from './font-picker.js'
 import {recentTracker, moveRecent} from './recents.js'
 import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput, captureFocusHint, restoreFocus, isFocusableVisible, rebindMenuIn, menuAnchoredIn} from './ui.js'
@@ -222,24 +223,16 @@ function pageMenu(p, target, short = false) {
   const footer = pageMenuMeta(p);
   if (S.team?.restrictedMenu(p, target, footer)) return;
   const r = pos(target);
-  const open = () => pageMenu(p, r, short);
-  const fontRow = div("font-row", ...[["default", L("\u9ED8\u8BA4", "Default")], ["serif", L("\u886C\u7EBF", "Serif")], ["mono", L("\u7B49\u5BBD", "Mono")]].map(([id, text]) => {
-    const b = btn(null, [span("font-preview", "Ag"), span("", text)], () => {
-      change(title(p), () => p.font = id, true, p);
-      open();
-    }, "font-btn " + id + ((p.font || "default") === id ? " selected" : ""));
-    return b;
-  }));
-  fontRow.dataset.search = L("\u5B57\u4F53", "Font");
   const locked = !!p.locked;
+  const fonts = !short && !p.database && !locked ? pageFontPicker(p) : null;
   const actions = (nodes) => nodes.flat(Infinity).filter((n) => n instanceof HTMLElement && !n.matches(".line"));
   const rowAnchor = () => {
     const opener = target instanceof MouseEvent ? target.target : target;
     return opener instanceof Element ? opener.closest(".side-page") || r : r;
   };
   const renameItems = locked ? [] : [item("pen", L("\u91CD\u547D\u540D", "Rename"), () => rename(p, short ? rowAnchor() : null)), item("smile", L("\u66F4\u6362\u56FE\u6807", "Change icon"), () => S.emoji(p, r))];
-  const appearance = actions([!short && !p.database && !locked ? [
-    fontRow,
+  const appearance = actions([fonts ? [
+    fonts.row,
     toggle(L("\u5C0F\u53F7\u6587\u672C", "Small text"), p.small, (v) => change(title(p), () => p.small = v, true, p), "paragraph"),
     toggle(L("\u5168\u5BBD", "Full width"), p.full, (v) => change(title(p), () => p.full = v, true, p), "maximize")
   ] : null, !short ? renameItems : null]);
@@ -282,6 +275,7 @@ function pageMenu(p, target, short = false) {
   const compact = viewHeight < 600, veryCompact = viewHeight < 550;
   let menu;
   function draw() {
+    fonts?.cancel();
     closeFlyout(false, true);
     body.replaceChildren();
     searchable.forEach((node) => node.classList.remove("current"));
@@ -296,7 +290,7 @@ function pageMenu(p, target, short = false) {
         common,
         appearance.length || ai.length ? [
           line(),
-          appearance.length ? submenu("type", L("\u5916\u89C2\u548C\u5E03\u5C40", "Appearance & layout"), () => appearance) : null,
+          appearance.length ? submenu("type", L("\u5916\u89C2\u548C\u5E03\u5C40", "Appearance & layout"), () => appearance, { onClose: fonts?.cancel }) : null,
           ai.length ? submenu("bulb", L("\u4E0E AI \u4E00\u8D77\u4F7F\u7528", "Use with AI"), () => ai) : null
         ] : null,
         collaboration.length && !veryCompact ? [line(), compact ? submenu("group", L("\u534F\u4F5C\u4E0E\u901A\u77E5", "Collaboration & alerts"), () => collaboration) : collaboration] : null,
@@ -311,7 +305,7 @@ function pageMenu(p, target, short = false) {
   menu = pop(
     r,
     [!short ? div("page-menu-search", icon("search", 15), searchBox) : null, body, line(), footer],
-    { align: "right", width: 290, cls: "page-menu", sheet: true, focus: !short && !small() ? searchBox : null }
+    { align: "right", width: 290, cls: "page-menu", sheet: true, focus: !short && !small() ? searchBox : null, close: fonts?.cancel }
   );
 }
 async function signOut() {

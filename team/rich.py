@@ -216,6 +216,11 @@ def _with_path(path, fn, *args):
         raise
 
 
+def _date_value(value):
+    return (isinstance(value.get("start"), str) and isinstance(value.get("end", ""), str)
+            and value.keys() <= {"start", "end"})
+
+
 def merge(base, mine, theirs, path=()):
     if same_json(mine, theirs) or same_json(base, theirs):
         return mine
@@ -227,6 +232,10 @@ def merge(base, mine, theirs, path=()):
     if key in ("html", "title") and all(isinstance(x, str) for x in [base, mine, theirs]):
         return _with_path(path, concurrent, base, mine, theirs, key == "title")
     if all(isinstance(x, dict) for x in [base, mine, theirs]):
+        # The two endpoints form one property. Both writers changed it:
+        # merging keys here could create a range neither user selected.
+        if len(path) >= 2 and path[-2] == "props" and all(map(_date_value, (base, mine, theirs))):
+            raise Problem("这里也被其他人改过，请对照后再保存", 409, path=".".join(path))
         result = {}
         for k in dict.fromkeys([*theirs, *mine, *base]):
             v = merge(base.get(k, MISSING), mine.get(k, MISSING), theirs.get(k, MISSING), (*path, k))

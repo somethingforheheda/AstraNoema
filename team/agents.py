@@ -14,6 +14,8 @@ from . import shared_agents
 from .access import Scope, account
 from .ai_edits import (
     appended_ids,
+    chat_consent,
+    chat_target,
     permissions,
     rememberable,
     stored_card,
@@ -113,7 +115,8 @@ Do not invent real issues, owners or status. If details are missing provide a us
 Summarize the proposed content briefly. Never claim it has been applied."""
 
 DESIGN_GUIDE = """For visual-only requests to redesign the page, create a concrete proposal with propose, preserving text and links.
-format_page: page_id, optional full (boolean), small (boolean), font (default/serif/mono), optional
+format_page: page_id, optional full (boolean), small (boolean), font (default/serif/mono,
+kai 楷体, fangsong 仿宋, rounded 圆体, hand 手札体, xingkai 行楷, weibei 魏碑), optional
 blocks (array of {block_id, type?, color?, background?, emoji?}). Use existing block IDs. Convert only among
 text, h1, h2, h3, bullet, number, quote and callout. Emoji is for callout only. Use color default, gray,
 brown, orange, yellow, green, blue, purple, pink or red. background:true uses the color as a highlight.
@@ -260,6 +263,7 @@ class Proposal:
         self.prefer_chart = ""
         self.images = ()
         self.excerpts_only = False
+        self.transient_read_only = False
         self.operations = []
         self.read = []
         self.log = []
@@ -622,6 +626,11 @@ class Proposal:
                     removed[pid] = sorted(gone)
         payload = {"delta": delta, "versions": versions, "label": "AI · 确认修改"}
         shared_agents.recheck(s, self.agent_binding, write=True)
+        chat_page = None
+        if not self.guest and not self.agent_binding and getattr(self, "review_pages", None):
+            candidate = chat_target(self, delta)
+            if candidate in self.review_pages and s.can_write(candidate) and s.ai_ok(candidate):
+                chat_page = candidate
         return dict(
             message=payload,
             agent_binding=self.agent_binding,
@@ -632,6 +641,7 @@ class Proposal:
             independent=independent_rows(self, delta),
             audience=exposure(s, delta),
             rememberPage=None if self.guest or self.agent_binding else rememberable(self, delta),
+            chatTarget=chat_page,
         )
 
     def card(self, proposal):
@@ -640,6 +650,7 @@ class Proposal:
             independent=proposal["independent"],
             audience=proposal["audience"],
             rememberPage=proposal["rememberPage"],
+            chatTarget=proposal.get("chatTarget"),
             targets=[
                 {"id": k, "title": v["title"], "new": k not in self.original["pages"]}
                 for k, v in proposal["message"]["delta"].get("pages", {}).items()
@@ -664,6 +675,8 @@ class Proposal:
         token, stamp = uid(), now()
         db.execute("DELETE FROM plans WHERE created<?", (stamp - 1800000,))
         db.execute("INSERT INTO plans VALUES(?,?,?,?)", (token, s.u.id, stamp, site.seal(data)))
+        if data.get("chatTarget"):
+            db.execute("INSERT INTO ai_chat_offers(plan) VALUES(?)", (token,))
         return {**self.card(data), "id": token, "expires": stamp + 1800000}
 
 
@@ -692,7 +705,8 @@ def plan_state(site, s, key, status, deadline=0, omitted=()):
 
 
 def approve(
-    site, s, id, accept, selected=None, confirmed=False, *, automatic=False, remember=False, using_chat=None
+    site, s, id, accept, selected=None, confirmed=False, *, automatic=False, remember=False, using_chat=None,
+    remember_chat=None, chat_request=None,
 ):
     from .core import audit, meta
     from .providers import settings
@@ -702,6 +716,11 @@ def approve(
         "SELECT * FROM plans WHERE id=? AND user=? AND created>?", (id, s.u.id, now() - 1800000)
     ).fetchone()
     need(row, "这个计划已处理或已过期", 409)
+    # Switching to manual review may reach us before the in-flight approval.
+    # Keep that one write but never re-enable the revoked conversation grant.
+    can_grant = remember_chat is not None and db.execute(
+        "SELECT 1 FROM ai_chat_offers WHERE plan=?", (id,)
+    ).fetchone() is not None
     db.execute("DELETE FROM plans WHERE id=?", (id,))
     if not accept:
         plan_state(site, s, id, "已放弃")
@@ -720,7 +739,7 @@ def approve(
         need(
             s.u.kind == "guest"
             and target
-            and not (automatic or using_chat or remember)
+            and not (automatic or using_chat or remember or remember_chat or chat_request)
             and all(d and d["page"] == target for d in databases.values())
             and all(
                 pid == target or (p and p.get("db") in databases)
@@ -734,6 +753,27 @@ def approve(
     rebase_writes(s, msg)
     guard_write(site, s, msg["delta"], data.get("whole"))
     pid = data.get("rememberPage")
+    if remember_chat is not None:
+        need(s.u.member)
+        need(ident(remember_chat), "只能在当前对话记住授权", 409)
+    if remember_chat or chat_request:
+        target = data.get("chatTarget")
+        need(
+            s.u.member and not (automatic or using_chat or remember or data.get("agent_binding"))
+            and target and s.can_write(target) and s.ai_ok(target) and len(data["ops"]) == 1,
+            "本次修改不能使用对话授权", 409,
+        )
+        if remember_chat:
+            need(not chat_request and db.execute(
+                """SELECT 1 FROM plan_chat p JOIN chats c ON c.id=p.chat AND c.user=p.user
+                   WHERE p.id=? AND p.user=? AND p.chat=?""",
+                (id, s.u.id, remember_chat),
+            ).fetchone(), "只能在当前对话记住授权", 409)
+        else:
+            need(chat_request.get("chatGrant") and chat_consent(s, chat_request.get("chat")) == chat_request["chatGrant"],
+                 "本次对话授权已改变", 409)
+            confirmed = True
+            msg["label"] = "AI · 本次对话内编辑"
     if using_chat:
         need(
             not automatic
@@ -792,9 +832,13 @@ def approve(
             "INSERT OR REPLACE INTO ai_page_consent VALUES(?,?,?,?,?)",
             (s.u.id, linked["chat"], pid, s.access, data["audience"]),
         )
-    audit(db, s.u, "ai-session-edit" if using_chat else "ai-review-add" if automatic else "ai-approve", id)
+    if can_grant:
+        db.execute("INSERT OR REPLACE INTO ai_chat_consent(user,chat,revision) VALUES(?,?,?)",
+                   (s.u.id, remember_chat, id))
+    audit(db, s.u, "ai-session-edit" if using_chat or chat_request else "ai-review-add" if automatic else "ai-approve", id)
     plan_state(site, s, id, "已执行", stamp + 1800000, omitted)
-    return result | dict(undoUntil=stamp + 1800000, rememberPage=pid if remember else None)
+    return result | dict(undoUntil=stamp + 1800000, rememberPage=pid if remember else None,
+                         chatGrant=id if can_grant else None)
 
 
 def remove_saved_line(site, s, request):

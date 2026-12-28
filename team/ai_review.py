@@ -142,7 +142,7 @@ def personal_only(s, sources):
     return not any(pid in visited for (pid,) in shared)
 
 
-def plain_addition(before, after):
+def before_append(before):
     # Only a sole, unstyled placeholder is displaced by an append.
     old = before["blocks"][:] if before else []
     if (
@@ -153,6 +153,11 @@ def plain_addition(before, after):
         and set(old[-1]) <= {"id", "type", "html", "depth"}
     ):
         old.pop()
+    return old
+
+
+def plain_addition(before, after):
+    old = before_append(before)
     blocks = after["blocks"]
     if blocks[: len(old)] != old:
         return False
@@ -227,9 +232,9 @@ def review_reason(s, plan, card, request):
             return "涉及数据库记录正文"
         if kind == "create_page":
             # Creating a subpage also inserts a link into its parent. It may only append.
-            original = before["blocks"]
+            original = before_append(before)
             linked = plan.doc["pages"][pid]["blocks"]
-            if linked[:-1] != original or linked[-1].get("page") != target:
+            if not linked or linked[:-1] != original or linked[-1].get("page") != target:
                 return "创建子页面会改变原有区块"
     if not plain_addition(plan.original["pages"].get(target), plan.doc["pages"][target]):
         return "包含特殊区块或影响原有内容"

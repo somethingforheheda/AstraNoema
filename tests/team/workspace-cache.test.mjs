@@ -125,6 +125,7 @@ test('gate and failed-boot tabs discard prior login state even without an editor
   const marker = 'bl-edit:' + origin + '|/w/mine|owner'
   const filter = 'boundless:filters:1:["/w/mine","owner","page"]'
   const play = 'play:boundless-view-mine-owner:file'
+  const chat = 'bl:last-chat:v1:mine'
   const tab = () => {
     const window = new EventTarget()
     const api = script.runInNewContext({
@@ -151,8 +152,12 @@ test('gate and failed-boot tabs discard prior login state even without an editor
     local.set('boundless:filters:1:["former","db"]', 'obsolete')
     local.set('bl-edit:' + origin + '|/w/other|former', 'obsolete')
     local.set('play:boundless-view-former:file', 'obsolete')
+    local.set('bl:last-chat:v1', JSON.stringify(['', 'former', 'stale']))
+    local.set(chat, JSON.stringify(['mine', 'owner', 'conversation']))
     for (const key of [marker, filter, play]) local.set(key, 'saved')
     await tab().visit('owner')
+    assert.equal(local.has('bl:last-chat:v1'), false)
+    assert.equal(JSON.parse(local.get(chat))[2], 'conversation')
     assert.ok(![...local.values()].includes('obsolete'))
     const inactive = tab()
     inactive.event('pageshow')

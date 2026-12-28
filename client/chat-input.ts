@@ -94,8 +94,13 @@ export class ChatInput {
     if (!session.editable || page !== sources.consentTarget || (next !== 'readonly' && this.locked()) ||
         (agent && (next === 'page' || next === 'review')) ||
         (next === 'page' && session.approval.audience(page) === undefined)) return false
+    const pendingPlans = session.approval.pendingPlans
+    const conversation = next !== 'review' && (!!session.approval.chatGrant || pendingPlans.length > 0)
     return session.approval.choose(next, page, async () => {
-      if (session.id) await ai('forget-edit', { chat: session.id, page })
+      if (session.id) await ai('forget-edit', {
+        chat: session.id, page: next === 'page' ? undefined : page, conversation,
+        pendingPlans: conversation && pendingPlans.length ? pendingPlans : undefined,
+      })
     })
   }
 
@@ -293,6 +298,7 @@ export class ChatInput {
       task, parts, skill, skillName: cfg.skills.find(s => s.id === skill)?.name,
       quickTask: forced, files: batch, policy: this.policy, model: () => needModel('agent', this.model),
       prompt: field.snapshot, stream: pref.aiAgentStream !== false, runId: uid(), chat: session.id,
+      chatGrant: session.approval.chatGrant,
     })
     if (!turn) return 'choose' as const
     if (turn.omitted)

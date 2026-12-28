@@ -23,7 +23,7 @@ from .agents import (
     sources,
     undo,
 )
-from .ai_edits import allow_reuse, permissions, request_kind, rewrite_request
+from .ai_edits import allow_chat_edit, allow_reuse, chat_consent, permissions, request_kind, rewrite_request
 from .ai_review import mode_for, review_reason
 from .automation import _site_active, fire, list_agents, manage, queue, recover
 from .chat_trace import HEADER, Attempt
@@ -164,12 +164,25 @@ def local(site, db, u, cmd, m):
     if cmd == "chat":
         cid = m.get("id")
         need(ident(cid), "对话不存在", 422)
-        return {"messages": chat_get(site, db, u, cid), "pageConsent": permissions(Scope(db, u), cid)}
+        scope = Scope(db, u)
+        return {"messages": chat_get(site, db, u, cid), "pageConsent": permissions(scope, cid),
+                "chatGrant": chat_consent(scope, cid)}
     if cmd == "forget-edit":
-        need(ident(m.get("chat")) and ident(m.get("page")), "请指定对话和页面", 422)
-        db.execute(
-            "DELETE FROM ai_page_consent WHERE user=? AND chat=? AND pid=?", (u.id, m["chat"], m["page"])
-        )
+        need(ident(m.get("chat")), "请指定对话", 422)
+        if m.get("conversation") is True:
+            pending = m.get("pendingPlans", [])
+            need(isinstance(pending, list) and all(ident(key) for key in pending), "无效的确认记录", 422)
+            db.executemany(
+                """DELETE FROM ai_chat_offers WHERE plan=? AND plan IN
+                   (SELECT id FROM plan_chat WHERE user=? AND chat=?)""",
+                ((key, u.id, m["chat"]) for key in pending),
+            )
+            db.execute("DELETE FROM ai_chat_consent WHERE user=? AND chat=?", (u.id, m["chat"]))
+        if m.get("page") or m.get("conversation") is not True:
+            need(ident(m.get("page")), "请指定页面", 422)
+            db.execute(
+                "DELETE FROM ai_page_consent WHERE user=? AND chat=? AND pid=?", (u.id, m["chat"], m["page"])
+            )
         return {"ok": True}
     if cmd == "delete-chat":
         db.execute("DELETE FROM ai_attempts WHERE chat=? AND user=?", (m.get("id"), u.id))
@@ -211,6 +224,7 @@ def local(site, db, u, cmd, m):
             m.get("selected"),
             m.get("shared") is True,
             remember=cmd == "approve" and m.get("rememberPage") is True,
+            remember_chat=m.get("rememberChat") if cmd == "approve" else None,
         )
     need(
         cmd
@@ -302,6 +316,7 @@ def content_messages(db, u, site, m, s, *, attempt=None):
         instruction += "\n" + skill
     if agent and not m.get("search"):
         approval = mode_for(m, u, prefs_now, s)
+        transient = False
         need(isinstance(pages, list) and len(pages) <= 40 and all(ident(k) for k in pages))
         need(isinstance(dbs, list) and len(dbs) <= 20 and all(ident(k) for k in dbs))
         if (
@@ -317,6 +332,9 @@ def content_messages(db, u, site, m, s, *, attempt=None):
                 re.IGNORECASE,
             )
         ):
+            # A request for a summary constrains this turn. Do not convert
+            # it to an explicit change of the conversation's shield setting.
+            transient = approval != "readonly"
             approval = "readonly"
             design = False
         if approval in ("review", "page") and m.get("runId") is not None:
@@ -327,6 +345,14 @@ def content_messages(db, u, site, m, s, *, attempt=None):
         if design:
             need(not plan.doc["pages"][whole].get("locked"), "当前页面已锁定")
         plan.approval = approval
+        plan.transient_read_only = transient
+        if approval == "review" and m.get("remember") and not m.get("agent") and not ids:
+            explicit = m.get("explicitPages", [])
+            need(isinstance(explicit, list) and all(ident(pid) and pid in pages for pid in explicit),
+                 "请核对指定的页面", 422)
+            plan.review_pages = set(explicit)
+            if whole:
+                plan.review_pages.add(whole)
         if plan.can_write and whole and s.can_write(whole) and not plan.doc["pages"][whole].get("locked"):
             # Wording guides the model. Only the explicit layout mode narrows the tools.
             direct = not skill and not m.get("agent") and not selected
@@ -664,15 +690,22 @@ async def execute(
                             card["approval"] = "ask"
                     use_page = policy == card["approval"] == "page" and allow_reuse(s, plan, card, m)
                     review = policy == plan.approval == "review"
+                    use_chat = review and allow_chat_edit(s, plan, card, m)
                     if not m.get("remember"):
                         card.pop("rememberPage", None)
+                        card.pop("chatTarget", None)
                     if review or use_page:
-                        reason = "" if use_page else review_reason(s, plan, card, m)
+                        reason = "" if use_page or use_chat else review_reason(s, plan, card, m)
+                        if review and m.get("chatGrant") and not use_chat:
+                            reason = "本次修改超出对话授权范围，请核对后执行"
+                            if chat_consent(s, m.get("chat")) != m["chatGrant"]:
+                                card["chatRevoked"] = True
+                                reason = "本次对话授权已关闭，请重新确认"
                         if reason:
                             card["reviewReason"] = reason
                         else:
                             if pending is not None:
-                                pending["decision"] = "page" if use_page else "review"
+                                pending["decision"] = "chat" if use_chat else "page" if use_page else "review"
                             else:
                                 if m.get("runId"):
                                     need(not reviewed(db, u, m["runId"]), "任务已完成，未重复写入", 409)
@@ -685,8 +718,9 @@ async def execute(
                                     s,
                                     card["id"],
                                     True,
-                                    automatic=review,
+                                    automatic=review and not use_chat,
                                     using_chat=m.get("chat") if use_page else None,
+                                    chat_request=m if use_chat else None,
                                 )
                                 card.update(
                                     status="已执行",
@@ -696,6 +730,8 @@ async def execute(
                                 )
                                 if use_page:
                                     card["usedPageConsent"] = True
+                                if use_chat:
+                                    card["usedChatConsent"] = True
                                 applied = True
                     elif policy == "page":
                         card["reviewReason"] = (
@@ -729,7 +765,8 @@ async def execute(
                     mode=m.get("mode", "chat"),
                     readonly=bool(plan and plan.approval == "readonly"),
                     transientReadOnly=bool(
-                        plan and plan.approval == "readonly" and m.get("transientReadOnly") is True
+                        plan and plan.approval == "readonly"
+                        and (plan.transient_read_only or m.get("transientReadOnly") is True)
                     ),
                 )
                 if pending is not None:

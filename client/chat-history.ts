@@ -8,12 +8,43 @@ import { face } from './agent-ui'
 import { action, box, flex, row, stack, sub } from './widgets'
 import { ChatDrafts } from './chat-drafts'
 import { chatOwner } from './chat-session'
+import { chatTabKey } from './cache-session'
 import type { ChatInput, Persona } from './chat-input'
 
 export const chatDrafts = new ChatDrafts()
+// Only a scoped locator survives a reload of this tab. Opening the pane
+// always reloads messages and permissions from the authenticated server.
+const key = () => chatTabKey(S.team?.info?.workspace?.id)
+let last: { scope: string; value: string } | undefined
+
+export function rememberChat(id: string) {
+  last = { scope: key(), value: id ? chatOwner().key(id) : '' }
+  try {
+    if (last.value) sessionStorage.setItem(last.scope, last.value)
+    else sessionStorage.removeItem(last.scope)
+  } catch { /* A storage-disabled browser can still reopen this pane. */ }
+}
+
+export function lastChat() {
+  try {
+    const scope = key()
+    const saved = last?.scope === scope ? last.value : sessionStorage.getItem(scope)
+    if (saved) {
+      const parsed: unknown = JSON.parse(saved)
+      if (Array.isArray(parsed) && typeof parsed[2] === 'string' && chatOwner().key(parsed[2]) === saved)
+        return parsed[2] as string
+    }
+  } catch { /* Missing or malformed tab state starts a fresh conversation. */ }
+  return ''
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('bl:end', () => chatDrafts.clear())
-  document.addEventListener('bl:clear-chat-drafts', () => chatDrafts.clear())
+  const clear = () => { rememberChat(''); chatDrafts.clear() }
+  window.addEventListener('bl:end', clear)
+  document.addEventListener('bl:clear-chat-drafts', clear)
+  document.addEventListener('bl:chat-deleted', event => {
+    if ((event as CustomEvent).detail === lastChat()) rememberChat('')
+  })
 }
 
 import type { ChatSummary } from './ai-settings-state'

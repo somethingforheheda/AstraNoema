@@ -143,6 +143,57 @@ async function reload(page, id) {
   await waitForEditor(page, id)
 }
 
+// Measure actual rendered text. Reading the DOM alone would miss an opaque overlay.
+async function textPixels(cell) {
+  const png = await cell.screenshot({ animations: 'disabled' })
+  return cell.evaluate(async (_, encoded) => {
+    const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
+    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+    const { width, height } = image
+    const ctx = new OffscreenCanvas(width, height).getContext('2d')
+    ctx.drawImage(image, 0, 0)
+    image.close()
+    // Skip the focus border, caret and menu button. Compare against the padding color.
+    const data = ctx.getImageData(5, 5, width - 38, height - 10).data
+    let count = 0
+    for (let i = 0; i < data.length; i += 4) {
+      if (Math.max(...[0, 1, 2].map(c => Math.abs(data[i + c] - data[c]))) > 90) count++
+    }
+    return count
+  }, png.toString('base64'))
+}
+
+async function rangeSelection(page, sync) {
+  const table = page.locator('#scroll [data-bid="simple"]')
+  const cell = coord => table.locator('[data-coord="' + coord + '"]')
+  const center = async coord => {
+    const b = await cell(coord).boundingBox()
+    return [b.x + b.width / 2, b.y + b.height / 2]
+  }
+  for (const [theme, first, last] of [['light', '2-2', '0-0'], ['dark', '0-0', '2-2']]) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value }, theme)
+    const baseline = await textPixels(cell('1-1'))
+    assert.ok(baseline > 30)
+    await page.mouse.move(...await center(first))
+    await page.mouse.down()
+    await page.mouse.move(...await center(last), { steps: 10 })
+    const during = await textPixels(cell('1-1'))
+    await page.mouse.up()
+    assert.equal(await table.locator('td.simple-picked').count(), 9)
+    const selected = await textPixels(cell('1-1'))
+    const copied = await cell(first).evaluate(el => {
+      const clipboardData = new DataTransfer()
+      el.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+      return clipboardData.getData('text/plain')
+    })
+    assert.equal(copied, fullCells.map(r => r.slice(0, 3).join('\t')).join('\r\n'))
+    await page.keyboard.press('Escape')
+    assert.equal(await table.locator('td.simple-picked').count(), 0)
+    assert.deepEqual((await sync()).doc.pages[tableId].blocks[0].cells, fullCells)
+    assert.ok(Math.min(during, selected) >= baseline * 0.8, theme + ' selection obscured text')
+  }
+}
+
 test('Table, lightbox and sidebar interactions across reloads', async t => {
   await withWorkspace(async (url, browser) => {
     const { owner, alice, bob, dave, order, columnOrder } = await seed(browser, url)
@@ -469,6 +520,9 @@ test('Table, lightbox and sidebar interactions across reloads', async t => {
       assert.equal(await menu.locator('input[aria-label="属性名称"]').inputValue(), '优先级')
       assert.equal(await edit.evaluate(el => el.isConnected), false)
     })
+
+    await scenario('dragging a range preserves visible text, TSV and stored values in both themes',
+      tableId, page => rangeSelection(page, sync))
 
     await scenario('two-step select all and bulk edits on a non-square simple table', tableId, async page => {
       const table = page.locator('#scroll [data-bid="simple"]')

@@ -1,5 +1,6 @@
 import {S,hasPageAccess,viewOwner,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
+import {pageFontPicker} from './font-picker.js'
 import {recentTracker,moveRecent} from './recents.js'
 import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,dayKey,pageSearchText} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
@@ -201,20 +202,15 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
   const footer=pageMenuMeta(p)
   if(S.team?.restrictedMenu(p,target,footer))return
   const r=pos(target)
-  const open=()=>pageMenu(p,r,short)
-  const fontRow=div('font-row',...[['default',L('默认','Default')],['serif',L('衬线','Serif')],['mono',L('等宽','Mono')]].map(([id,text])=>{
-    const b=btn(null,[span('font-preview','Ag'),span('',text)],()=>{change(title(p),()=>p.font=id,true,p);open()},'font-btn '+id+((p.font||'default')===id?' selected':''))
-    return b
-  }))
-  fontRow.dataset.search=L('字体','Font')
   const locked=!!p.locked
+  const fonts=!short&&!p.database&&!locked?pageFontPicker(p):null
   const actions=(nodes:unknown[])=>nodes.flat(Infinity).filter((n):n is HTMLElement=>n instanceof HTMLElement&&!n.matches('.line'))
   const rowAnchor=()=>{
     const opener=target instanceof MouseEvent?target.target:target
     return opener instanceof Element?opener.closest('.side-page')||r:r
   }
   const renameItems=locked?[]:[item('pen',L('重命名','Rename'),()=>rename(p,short?rowAnchor():null)),item('smile',L('更换图标','Change icon'),()=>S.emoji(p,r))]
-  const appearance=actions([!short&&!p.database&&!locked?[fontRow,toggle(L('小号文本','Small text'),p.small,(v:boolean)=>change(title(p),()=>p.small=v,true,p),'paragraph'),
+  const appearance=actions([fonts?[fonts.row,toggle(L('小号文本','Small text'),p.small,(v:boolean)=>change(title(p),()=>p.small=v,true,p),'paragraph'),
       toggle(L('全宽','Full width'),p.full,(v:boolean)=>change(title(p),()=>p.full=v,true,p),'maximize')]:null,!short?renameItems:null])
   const ai=short?[]:actions([S.team?.ai.pageItems(p)])
   const collaboration=actions([S.team?.pageItems(p,true)])
@@ -251,6 +247,7 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
   const compact=viewHeight<600,veryCompact=viewHeight<550
   let menu:{reposition?:()=>void}|undefined
   function draw(){
+    fonts?.cancel()
     closeFlyout(false,true)
     body.replaceChildren()
     searchable.forEach(node=>node.classList.remove('current'))
@@ -262,7 +259,7 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
       $('.item:not(:disabled):not(.unavailable):not([aria-disabled="true"])',body)?.classList.add('current')
     }else{
       append(body,common,
-        appearance.length||ai.length?[line(),appearance.length?submenu('type',L('外观和布局','Appearance & layout'),()=>appearance):null,
+        appearance.length||ai.length?[line(),appearance.length?submenu('type',L('外观和布局','Appearance & layout'),()=>appearance,{onClose:fonts?.cancel}):null,
           ai.length?submenu('bulb',L('与 AI 一起使用','Use with AI'),()=>ai):null]:null,
         collaboration.length&&!veryCompact?[line(),compact?submenu('group',L('协作与通知','Collaboration & alerts'),()=>collaboration):collaboration]:null,
         !veryCompact?[line(),management]:null,
@@ -272,7 +269,7 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
   }
   draw()
   menu=pop(r,[!short?div('page-menu-search',icon('search',15),searchBox):null,body,line(),footer],
-    {align:'right',width:290,cls:'page-menu',sheet:true,focus:!short&&!small()?searchBox:null})
+    {align:'right',width:290,cls:'page-menu',sheet:true,focus:!short&&!small()?searchBox:null,close:fonts?.cancel})
 }
 async function signOut(){
   if(S.team)return S.team.logout()

@@ -1,7 +1,28 @@
+/* Local faces first. OFL web subsets and provenance are in font-licenses.txt. */
+@font-face{font-family:bn-kai;src:local("STKaitiSC-Regular"),local("Kaiti SC Regular"),local("KaiTi"),local("STKaiti"),url("/bn-kai.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-kai-sample;src:local("STKaitiSC-Regular"),local("Kaiti SC Regular"),local("KaiTi"),local("STKaiti"),url("/bn-kai-sample.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-fangsong;src:local("STFangsong"),local("FangSong"),url("/bn-fangsong.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-fangsong-sample;src:local("STFangsong"),local("FangSong"),url("/bn-fangsong-sample.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-rounded;src:local("STYuanti-SC-Regular"),local("Yuanti SC Regular"),local("YouYuan"),url("/bn-rounded.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-rounded-sample;src:local("STYuanti-SC-Regular"),local("Yuanti SC Regular"),local("YouYuan"),url("/bn-rounded-sample.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-hand;src:local("HannotateSC-W5"),local("Hannotate SC Regular"),url("/bn-hand.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-hand-sample;src:local("HannotateSC-W5"),local("Hannotate SC Regular"),url("/bn-hand-sample.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-xingkai;src:local("STXingkaiSC-Light"),local("Xingkai SC Light"),local("STXingkai"),url("/bn-xingkai.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-xingkai-sample;src:local("STXingkaiSC-Light"),local("Xingkai SC Light"),local("STXingkai"),url("/bn-xingkai-sample.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-weibei;src:local("WeibeiSC-Bold"),local("Weibei SC Bold"),local("STWeibei"),url("/bn-weibei.woff2") format("woff2");font-display:swap}
+@font-face{font-family:bn-weibei-sample;src:local("WeibeiSC-Bold"),local("Weibei SC Bold"),local("STWeibei"),url("/bn-weibei-sample.woff2") format("woff2");font-display:swap}
+:root{--face-kai:bn-kai,var(--serif);--face-fangsong:bn-fangsong,var(--serif);--face-rounded:bn-rounded,var(--sans);--face-hand:bn-hand,var(--sans);--face-xingkai:bn-xingkai,var(--serif);--face-weibei:bn-weibei,var(--serif)}
+.font-kai{--body-font:var(--face-kai);--sample-font:bn-kai-sample,var(--sans)}
+.font-fangsong{--body-font:var(--face-fangsong);--sample-font:bn-fangsong-sample,var(--sans)}
+.font-rounded{--body-font:var(--face-rounded);--sample-font:bn-rounded-sample,var(--sans)}
+.font-hand{--body-font:var(--face-hand);--sample-font:bn-hand-sample,var(--sans)}
+.font-xingkai{--body-font:var(--face-xingkai);--sample-font:bn-xingkai-sample,var(--sans)}
+.font-weibei{--body-font:var(--face-weibei);--sample-font:bn-weibei-sample,var(--sans)}
 .doc{position:relative;min-height:100%;font:16px/1.5 var(--sans);--gutter:clamp(64px,7.2%,96px);--measure:692px;--size:16px;container-type:inline-size}
-.doc.font-serif{--body-font:var(--serif)}.doc.font-mono{--body-font:var(--mono)}
+:root{--face-default:var(--sans);--face-serif:var(--serif);--face-mono:var(--mono)}
+.font-default{--body-font:var(--face-default)}.font-serif{--body-font:var(--face-serif)}.font-mono{--body-font:var(--face-mono)}
 .doc.compact{--size:14px}
-.page-content{--inset:max(var(--gutter),calc((100% - var(--measure))/2));margin-inline:var(--inset);position:relative;padding-top:80px;font-size:var(--size);font-family:var(--body-font,var(--sans))}
+.page-content{--inset:max(var(--gutter),calc((100% - var(--measure))/2));margin-inline:var(--inset);position:relative;padding-top:80px;font-size:var(--size);font-family:var(--preview-font,var(--body-font,var(--sans)))}
 .doc.full .page-content{--inset:var(--gutter)}
 .doc.with-icon .page-content{padding-top:96px}
 .doc.with-cover .page-content{padding-top:34px}.doc.with-icon.with-cover .page-content{padding-top:0}
@@ -218,10 +239,13 @@
 .simple-grid td{border:1px solid var(--border2);position:relative;padding:0;vertical-align:top}
 .has-header tr:first-child td,.has-first td[data-col="0"]{background:var(--hover);font-weight:600}
 .simple-grid tr{height:36px}.simple-edit{overflow-wrap:anywhere;word-break:normal}
-.simple-grid td.simple-picked:after{content:"";position:absolute;inset:0;background:var(--focus);box-shadow:inset 0 0 0 1px var(--line-blue);pointer-events:none;z-index:2}
+/* Inset shadows paint above the cell tint but below text, links and the caret. */
+@media screen{.simple-grid td.simple-picked{box-shadow:inset 0 0 0 1px var(--line-blue),inset 0 0 0 100vmax color-mix(in srgb,var(--line-blue) 12%,transparent)}}
 .simple-cell-menu{opacity:0;position:absolute;right:5px;top:6px;background:var(--pop);box-shadow:var(--shadow);z-index:4;width:21px;height:21px}
-@media print{.simple-cell-menu,.simple-grid td.simple-picked:after{display:none}}
-.simple-edit{min-height:36px;padding:6px 9px}.simple-edit:focus{box-shadow:0 0 0 2px var(--line-blue);position:relative;z-index:1}
+@media print{.simple-cell-menu{display:none}}
+.simple-edit{min-height:36px;padding:6px 9px}
+/* A short editor can occupy only part of a merged or wrapped cell. */
+@media screen{.simple-table:not(.axis-dragging) .simple-grid td:has(>.simple-edit:focus)::after{content:"";position:absolute;inset:-1px;border:2px solid var(--line-blue);pointer-events:none;z-index:2}}
 .simple-grip,.simple-add-row,.simple-add-col,.simple-tools{opacity:0;position:absolute;background:var(--elev);z-index:2;border:1px solid var(--border2)}
 .simple-table .simple-grip{width:22px;height:14px;padding:0;cursor:grab;color:var(--hint);border-radius:5px;box-shadow:0 1px 2px #0000000a;pointer-events:none;touch-action:none;z-index:5}
 .simple-grip.row{left:-7px;top:calc(50% - 11px);width:14px;height:22px}
@@ -248,7 +272,6 @@
 :root:not([data-grip-keys]) .doc .b-table:has(.simple-table:hover,.simple-band,.handle-hot)>.block-handle{opacity:0;pointer-events:none;transition:none}
 .simple-table.axis-dragging,.simple-table.axis-dragging *{cursor:grabbing!important;user-select:none}
 .simple-table.axis-dragging .simple-resize{visibility:hidden}
-.simple-table.axis-dragging .simple-edit:focus{box-shadow:none}
 .simple-band{position:absolute;pointer-events:none;z-index:4;box-sizing:border-box;box-shadow:inset 0 0 0 1.5px var(--line-blue);background:color-mix(in srgb,var(--line-blue) 4%,transparent)}
 .simple-band.col{top:0;height:100%}
 .simple-band.row{left:0;width:100%}
@@ -368,7 +391,7 @@
 @media(hover:none){.doc-options,.media-tools,.cover-actions,.code-head .btn{opacity:1!important}
   .media-handle{opacity:1;touch-action:none}}
 @media print{.doc,.page-content,.doc.full .page-content{--inset:0;padding-top:0!important;margin:0!important}.doc{container-type:normal}.page-title{font-size:31px}.block{break-inside:avoid}.starter,.media-tools{display:none!important}.cover{max-height:180px}}
-.block.block-picked{box-shadow:inset 0 0 0 999px var(--focus);outline:1px solid var(--focus)}
+.block.block-picked{box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--line-blue) 12%,transparent);outline:1px solid var(--focus)}
 .block-toolbar.format-bar{left:50%;transform:translateX(-50%);bottom:max(28px,calc(12px + env(safe-area-inset-bottom)));height:42px;padding:5px 9px;gap:3px;white-space:nowrap}
 .block-toolbar .bulk-count{margin-right:3px}
 

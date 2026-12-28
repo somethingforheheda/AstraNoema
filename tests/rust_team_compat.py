@@ -221,6 +221,8 @@ if __name__ == "__main__":
             "tests/team/test_ai.py::test_select_independent_records_and_confirm_audience",
             "tests/team/test_ai.py::test_new_provider_group_resets_old_models_and_pauses_tasks",
             "tests/team/test_ai.py::test_chat_review_defaults_private_undo_and_replay",
+            "tests/team/test_ai_insert.py::test_real_chat_review_grant_follows_pages_until_revoked",
+            "tests/team/test_ai_insert.py::test_empty_public_chat_offer_can_be_withdrawn_before_approval_arrives",
             "tests/team/test_ai.py::test_no_automatic_edits_without_explicit_private_scope",
             "tests/team/test_ai.py::test_dashboard_stream_is_a_preview_until_accepted",
             "tests/team/test_ai.py::test_avatar_and_profile_for_shared_agent",

@@ -4,6 +4,7 @@ import type { ChatModel, PromptParts } from './chat-drafts'
 
 export type Approval = 'readonly' | 'ask' | 'review' | 'page'
 type RequestInput = {
+  chatGrant?: string
   task: string
   parts: PromptParts
   skill: string
@@ -19,6 +20,8 @@ type RequestInput = {
 }
 
 export type ChatRequest = ChatModel & ReturnType<typeof agentTurn> & {
+  chatGrant?: string
+  explicitPages?: string[]
   prompt: string
   skill: string
   selected: string
@@ -96,6 +99,9 @@ export type ChatPlan = {
   independent?: boolean
   automatic?: boolean
   usedPageConsent?: boolean
+  chatTarget?: string | null
+  usedChatConsent?: boolean
+  chatRevoked?: boolean
   rememberPage?: string | null
   approval?: Approval
   audience?: string
@@ -130,6 +136,9 @@ export function prepareRequest(sources: ChatSources, input: RequestInput) {
     ...input.model(),
     ...turn,
     ...fields,
+    ...(turn.approval === 'review' ? {
+      explicitPages: snapshot.explicitPages, chatGrant: input.chat ? input.chatGrant : undefined,
+    } : {}),
     prompt: input.task || input.skillName || '',
     skill: input.skill,
     selected,

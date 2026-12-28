@@ -1016,6 +1016,30 @@ def test_content_host_skips_only_updated_and_cannot_change_view(server):
     commit(editor, after, {host: touched}, status=403)
 
 
+def test_source_page_lock_rechecks_inflight_property_edit_not_unrelated_linked_view(server):
+    owner, editor, user, host, source, did, row_id, _ = linked_drag_fixture(server)
+    for pid in (host, source):
+        post(owner, "grant", page=pid, target=user, role=4)
+
+    def set_lock(pid, locked):
+        state = post(owner, "sync")
+        commit(owner, state, {pid: dict(state["doc"]["pages"][pid], locked=locked)})
+
+    def write(state, value, status):
+        row = state["doc"]["pages"][row_id]
+        commit(editor, state, {row_id: dict(row, props=dict(row["props"], body=value))}, status=status)
+
+    set_lock(host, True)
+    write(post(editor, "sync"), "first", 200)
+    stale = post(editor, "sync")
+    set_lock(source, True)
+    write(stale, "not saved", 403)
+    assert post(owner, "sync")["doc"]["pages"][row_id]["props"]["body"] == "first"
+    set_lock(source, False)
+    write(post(editor, "sync"), "last", 200)
+    assert post(owner, "sync")["doc"]["pages"][row_id]["props"]["body"] == "last"
+
+
 def test_locked_database_allows_row_only_change_but_locked_record_does_not(server):
     owner, editor, user, host, source, did, a, b = linked_drag_fixture(server)
     post(owner, "grant", page=host, target=user, role=1)

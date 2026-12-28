@@ -38,7 +38,7 @@ class Presence:
             "invites", "creators", "spaces", "requests", "space_requests", "apikeys", "mcp_actions",
             "anchors", "discussion", "public_discussions", "public_usage", "portrait_images",
         }
-        approvals = {"plans", "ai_undo", "plan_chat", "ai_page_consent"}
+        approvals = {"plans", "ai_undo", "plan_chat", "ai_page_consent", "ai_chat_consent", "ai_chat_offers"}
 
         def check(action, table, _column, _schema, _trigger):
             if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):

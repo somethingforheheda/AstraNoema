@@ -7,6 +7,7 @@ import {
 export type ChatHistory = {
   messages: (ReplyDetails & { role: string; text: string })[]
   pageConsent?: Record<string, string>
+  chatGrant?: string | null
 }
 
 // Capture identifiers, not the mutable info object. A newly mounted team
@@ -23,16 +24,36 @@ export function chatOwner() {
 export class ChatApproval {
   private pages = new Map<string, string>()
   private mode: Exclude<Approval, 'page'> = 'ask'
+  private grant?: string
+  private readonly offers = new Set<string>()
   private version = 0
 
   load(history: ChatHistory) {
     this.pages = new Map(Object.entries(history.pageConsent || {}))
     const last = history.messages.at(-1)
-    this.mode = last?.readonly && !last.transientReadOnly ? 'readonly' : 'ask'
+    this.grant = history.chatGrant || undefined
+    this.mode = last?.readonly && !last.transientReadOnly ? 'readonly' : this.grant && !last?.agent ? 'review' : 'ask'
     this.version++
   }
 
   get readonly() { return this.mode === 'readonly' }
+  get chatGrant() { return this.grant }
+  get pendingPlans() { return [...this.offers] }
+  trackOffer(id: string) {
+    this.offers.add(id)
+    return () => { this.offers.delete(id) }
+  }
+  get reviewing() { return this.mode === 'review' }
+  allowChat(revision: string) {
+    if (!this.reviewing) return
+    this.grant = revision
+    this.version++
+  }
+  forgetChat() {
+    this.grant = undefined
+    if (this.reviewing) this.mode = 'ask'
+    this.version++
+  }
   restoreReadOnly() {
     this.mode = 'readonly'
     this.version++
@@ -64,13 +85,18 @@ export class ChatApproval {
     const version = ++this.version
     this.mode = next === 'page' ? 'ask' : next
     const audience = this.pages.get(page)
-    if (next !== 'page' && page && audience !== undefined) {
-      this.pages.delete(page)
+    const grant = this.grant
+    const clearChat = next !== 'review' && (!!grant || this.offers.size > 0)
+    const clearPage = next !== 'page' && !!page && audience !== undefined
+    if (clearChat || clearPage) {
+      if (clearChat) this.grant = undefined
+      if (clearPage) this.pages.delete(page)
       try {
         await forget()
       } catch (error) {
         if (version !== this.version) return false
-        this.pages.set(page, audience)
+        if (clearPage) this.pages.set(page, audience)
+        if (clearChat) this.grant = grant
         this.mode = previous
         throw error
       }
@@ -180,6 +206,7 @@ export class ChatSession {
     const turn = this.requests.begin(reply => {
       this.conversation = reply.chat
       if (reply.forgetPage) this.approval.forget(reply.forgetPage)
+      if (reply.plan?.chatRevoked) this.approval.forgetChat()
     })
     if (turn) this.sequence++
     return turn

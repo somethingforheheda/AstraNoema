@@ -108,6 +108,24 @@ test('two tab merge never silently overrides conflicting content',()=>{
   const m={asset:'a',mime:'image/png'}
   assert.equal(collectMedia({x:m,y:[m]}).get('a').length,2)
 })
+test('date ranges stay atomic across tabs but changes to other properties still merge',()=>{
+  const {d,first}=fixture(),id=first.id
+  const range={start:'2026-06-10',end:'2026-06-15'}
+  first.props.due=range
+  const a=clone(d),b=clone(d)
+  a.pages[id].props.due={...range,start:'2026-06-14'}
+  b.pages[id].props.note='独立备注'
+  const combined=mergeChanges(d,a,b)
+  assert.deepEqual(combined.conflicts,[])
+  assert.equal(combined.doc.pages[id].props.note,'独立备注')
+  assert.deepEqual(combined.doc.pages[id].props.due,a.pages[id].props.due)
+  b.pages[id].props.due={...range,end:'2026-06-12'}
+  for(const [mine,theirs] of [[a,b],[b,a]]){
+    const result=mergeChanges(d,mine,theirs)
+    assert.deepEqual(result.conflicts,['pages.'+id+'.props.due'])
+    assert.deepEqual(result.doc.pages[id].props.due,mine.pages[id].props.due)
+  }
+})
 test('merges independent simultaneous appends without duplicated row numbers',()=>{
   const {d,db}=fixture(),a=clone(d),b=clone(d)
   const ra=row(a,a.dbs[db.id],'local'),rb=row(b,b.dbs[db.id],'remote')

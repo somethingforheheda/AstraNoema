@@ -6,6 +6,21 @@ from team.core import Problem
 from team.rich import merge
 
 
+def test_opposing_date_edits_conflict_without_blocking_independent_columns():
+    def record(start="2026-06-10", end="2026-06-15", note=""):
+        return {"props": {"due": {"start": start, "end": end}, "note": note}}
+
+    base = record()
+    left, right = record(start="2026-06-14"), record(end="2026-06-12")
+    assert merge(base, left, record(note="other")) == record(start="2026-06-14", note="other")
+    assert merge(base, left, left) == left
+    for local, remote in [(left, right), (right, left)]:
+        with pytest.raises(Problem) as conflict:
+            merge(base, local, remote)
+        assert conflict.value.status == 409
+        assert conflict.value.details["path"] == "props.due"
+
+
 @pytest.mark.parametrize("number,flag", [(0, False), (1, True)])
 def test_concurrent_checkbox_conversion_keeps_independent_edits(number, flag):
     def record(value, title="original"):

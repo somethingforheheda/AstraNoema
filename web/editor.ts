@@ -4,6 +4,7 @@ import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtr
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,promptText,toast,tip,L,stop,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
+import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML} from './blocks.js'
 import {mediaBlock,mediaPicker,previewNode,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {moving,animateUI} from './motion.js'
@@ -832,7 +833,7 @@ function emptyPageOptions(p:EditorPage):HTMLElement{
 }
 export function documentView(p:EditorPage,peek=false):HTMLElement{
   const root:HTMLElement=h('article',{class:'doc'+(p.columnLayout?' column-layout':'')+(p.full||p.database?' full':'')+(p.small?' compact':'')+(p.icon?' with-icon':'')+
-    (p.cover?' with-cover':'')+(p.database?' full-db':'')+(p.locked?' locked':'')+(peek?' peek-doc':'')+' font-'+(p.font||'default'),'data-doc':p.id})
+    (p.cover?' with-cover':'')+(p.database?' full-db':'')+(p.locked?' locked':'')+(peek?' peek-doc':'')+' font-'+pageFont(p.font),'data-doc':p.id})
   const header=pageHeader(p,{peek})
   if(p.notionLayout)root.classList.add('notion-layout')
   const content:HTMLElement=div('page-content',header)

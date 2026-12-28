@@ -507,11 +507,14 @@ fn plain_addition(before: &J, after: &J) -> bool {
 
 pub fn rememberable(s: &Scope, d: &J) -> Result<bool> {
     let pid = d["rememberPage"].s();
+    Ok(d.get("whole").is_none_or(|w| *w == pid) && text_change(s, d, pid)?)
+}
+
+fn text_change(s: &Scope, d: &J, pid: &str) -> Result<bool> {
     let edits = &d["message"]["delta"];
     if !s.u.member()
         || !ident(pid)
         || d["agent_binding"].yes()
-        || d.get("whole").is_some_and(|w| *w != pid)
         || d["ops"].items().len() != 1
         || edits["dbs"].yes()
         || edits["pages"].entries().len() != 1
@@ -556,6 +559,64 @@ pub fn rememberable(s: &Scope, d: &J) -> Result<bool> {
         && [old, new]
             .iter()
             .all(|v| !v["html"].s().to_ascii_lowercase().contains("<a ")))
+}
+
+// The source list includes descendants made available for reading. Only
+// the current page and explicitly attached pages are eligible write targets.
+pub fn chat_target(s: &Scope, r: &J, d: &J) -> Result<bool> {
+    let pid = d["chatTarget"].s();
+    if !ident(pid)
+        || !s.u.member()
+        || r["approval"] != "review"
+        || r["remember"] != true
+        || r["blockIds"].yes()
+        || r["agent"].yes()
+        || d["agent_binding"].yes()
+        || d["ops"].items().len() != 1
+        || !map_strings(&r["pages"]).any(|id| id == pid)
+        || (r["wholePage"] != pid && !map_strings(&r["explicitPages"]).any(|id| id == pid))
+        || !s.can_write(pid)
+        || !s.ai_ok(pid)
+    {
+        return Ok(false);
+    }
+    let op = &d["ops"][0];
+    if op["tool"] != "create_page" {
+        return text_change(s, d, pid);
+    }
+    let delta = &d["message"]["delta"];
+    let target = op["target"].s();
+    let child = &delta["pages"][target];
+    if op["arguments"]["parent_id"] != pid
+        || delta["dbs"].yes()
+        || !ident(target)
+        || s.cat.pages.contains_key(target)
+        || child["parent"] != pid
+        || ["db", "database", "trash", "locked", "template"]
+            .iter()
+            .any(|key| child[*key].yes())
+        || child["blocks"].items().iter().any(|b| {
+            !BLOCKS.contains(&b["type"].s())
+                && !matches!(
+                    b["type"].s(),
+                    "divider" | "code" | "callout" | "toggle" | "table"
+                )
+        })
+    {
+        return Ok(false);
+    }
+    parent_append(s, &delta["pages"], pid, target)
+}
+
+pub fn chat_consent(s: &Scope, r: &J) -> Result<bool> {
+    Ok(ident(r["chat"].s())
+        && ident(r["chatGrant"].s())
+        && found(
+            s.db,
+            "SELECT 1 FROM ai_chat_consent a JOIN chats c ON c.id=a.chat AND c.user=a.user
+         WHERE a.user=? AND a.chat=? AND a.revision=?",
+            params![s.u.id, r["chat"].s(), r["chatGrant"].s()],
+        )?)
 }
 
 pub fn consent(s: &Scope, chat: &str, d: &J) -> Result<bool> {
@@ -688,9 +749,10 @@ fn new_record(s: &Scope, d: &J, op: &J, target: &str) -> Result<bool> {
 // Worker classification may require a human. Only the HTTP request can opt
 // into automatic handling and only narrowly checked deltas can qualify.
 pub fn automatic(s: &Scope, r: &J, d: &J, decision: &str) -> Result<bool> {
+    let chat = decision == "chat";
     if !s.u.member()
-        || !matches!(decision, "review" | "page")
-        || r["approval"] != decision
+        || !matches!(decision, "review" | "page" | "chat")
+        || r["approval"] != if chat { "review" } else { decision }
         || d["ops"].items().len() != 1
         || [
             "images",
@@ -708,7 +770,7 @@ pub fn automatic(s: &Scope, r: &J, d: &J, decision: &str) -> Result<bool> {
     let op = &d["ops"][0];
     let args = &op["arguments"];
     let serialized = dump(args).to_ascii_lowercase();
-    if serialized.chars().count() > 5000
+    if (!chat && serialized.chars().count() > 5000)
         || args["after_block_id"].yes()
         || args["parent_record_id"].yes()
         || [
@@ -720,6 +782,14 @@ pub fn automatic(s: &Scope, r: &J, d: &J, decision: &str) -> Result<bool> {
         return Ok(false);
     }
     let target = op["target"].s();
+    if chat {
+        return Ok(ident(r["runId"].s())
+            && !r["prompt"].s().trim().is_empty()
+            && !r["readonly"].yes()
+            && !r["search"].yes()
+            && chat_target(s, r, d)?
+            && chat_consent(s, r)?);
+    }
     if decision == "page" {
         return Ok(r["remember"].yes()
             && ident(r["runId"].s())
@@ -729,7 +799,7 @@ pub fn automatic(s: &Scope, r: &J, d: &J, decision: &str) -> Result<bool> {
             && map_strings(&r["pages"]).any(|id| id == target)
             && consent(s, r["chat"].s(), d)?);
     }
-    if !private(s, r, d)? {
+    if r["chatGrant"].yes() || !private(s, r, d)? {
         return Ok(false);
     }
     let delta = &d["message"]["delta"];
@@ -767,6 +837,10 @@ pub fn automatic(s: &Scope, r: &J, d: &J, decision: &str) -> Result<bool> {
     if parent.is_empty() {
         return Ok(pages.entries().len() == 1);
     }
+    parent_append(s, pages, parent, target)
+}
+
+fn parent_append(s: &Scope, pages: &J, parent: &str, target: &str) -> Result<bool> {
     if pages.entries().len() != 2 || !s.can_write(parent) {
         return Ok(false);
     }
@@ -774,12 +848,17 @@ pub fn automatic(s: &Scope, r: &J, d: &J, decision: &str) -> Result<bool> {
     let linked = &pages[parent];
     Ok(!old["db"].yes()
         && !old["database"].yes()
+        && !old["locked"].yes()
+        && !old["trash"].yes()
         && only_blocks(&old, linked)
         && linked["blocks"]
             .items()
             .split_last()
             .is_some_and(|(last, prev)| {
-                prev == old["blocks"].items() && last["type"] == "page" && last["page"] == target
+                let original = old["blocks"].items();
+                (prev == original || (prev.is_empty() && crate::tool_write::empty_page(original)))
+                    && last["type"] == "page"
+                    && last["page"] == target
             }))
 }
 

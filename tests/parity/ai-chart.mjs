@@ -448,6 +448,31 @@ test('a generated formula must compile before it can replace the current express
   )
 })
 
+test('offline HTML preserves individual page font choices without referencing remote fonts', async t => {
+  const { page } = await fixture(t)
+  const files = await page.evaluate(() => {
+    const parent = app.page
+    const child = app.S.doc.pages.sub = { ...parent, id: 'sub', parent: parent.id, title: '子页' }
+    return [['serif', 'mono'], ['kai', 'weibei'], ['default', 'invalid-font-name']].map(([a, b]) => {
+      parent.font = a
+      child.font = b
+      return app.toHTML(parent, true)
+    })
+  })
+  const result = []
+  for (const html of files) {
+    assert.doesNotMatch(html, /@font-face|@import|invalid-font-name/i)
+    await page.setContent(html)
+    result.push(await page.locator('article,section.subpage').evaluateAll(els =>
+      els.map(el => getComputedStyle(el).fontFamily)))
+  }
+  assert.match(result[0][0], /Georgia|Songti/)
+  assert.match(result[0][1], /Consolas|monospace/)
+  assert.match(result[1][0], /Kaiti/i)
+  assert.match(result[1][1], /Weibei/i)
+  assert.equal(result[2][0], result[2][1])
+})
+
 test('Markdown export preserves equation and column boundaries and AI images remain user-opened links', async (t) => {
   const { page, calls } = await fixture(t)
   const out = await page.evaluate(() => {

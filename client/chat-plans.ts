@@ -15,6 +15,7 @@ export function planNode(
   pane: HTMLElement,
   remember: (pid: string, audience: string) => void,
   readonly: () => boolean,
+  conversation: { current(): string; remember(revision: string): void; track(id: string): () => void },
 ) {
   mergePlanState(plan)
   draft.operations = plan.operations
@@ -40,7 +41,8 @@ export function planNode(
   if (plan.reviewReason) el.append(manualReason)
   if (plan.automatic)
     el.append(
-      sub(plan.usedPageConsent ? '已按本次对话的本页授权写入' : '为我审核 · 个人私有内容，已自动新增'),
+      sub(plan.usedChatConsent ? '已按本次对话授权写入' :
+        plan.usedPageConsent ? '已按本次对话的本页授权写入' : '为我审核 · 个人私有内容，已自动新增'),
     )
   if (!plan.status && (plan.expires ?? 0) <= Date.now()) plan.status = '计划已过期'
   const planBtn = (txt: string, run: () => unknown, cls: string, ic?: string) =>
@@ -99,10 +101,9 @@ export function planNode(
       el.append(line)
     } else el.append(details)
   }
-  const permission = check(
-    plan.audience === 'public' ? '确认写入公开链接涉及的页面' : '确认写入其他人可能看到的内容',
-    false,
-  )
+  const permission = div('bl-manual-reason bl-audience-note', icon('info', 15),
+    plan.audience === 'public' ? '此页有公开链接，访问者可能看到写入的内容。' : '此页已共享，其他成员可能看到写入的内容。')
+  if (shared && plan.status === '已执行') el.append(permission)
   const result = div('bl-actions'),
     hint = sub('写入前将再次核对权限与原文版本。计划 30 分钟后失效。')
   let renderedStatus = ''
@@ -119,14 +120,11 @@ export function planNode(
       const disabled =
         busy ||
         !!plan.status ||
-        !!(plan.independent && !selection.size) ||
-        !!(shared && !permission.querySelector('input')?.checked)
+        !!(plan.independent && !selection.size)
       confirm.disabled = disabled
       if (once) once.disabled = disabled
     }
     if (discardBtn) discardBtn.disabled = busy || !!plan.status
-    const permInput = permission.querySelector('input')
-    if (permInput) permInput.disabled = busy || !!plan.status
     for (const node of choices.values()) {
       const box = node.querySelector<HTMLInputElement>('input[type="checkbox"]')
       if (box) box.disabled = busy || !!plan.status
@@ -139,12 +137,13 @@ export function planNode(
   }
 
   const finished = () => {
+    delete el.dataset.reviewChoice
     renderedStatus = plan.status || ''
     draft.status = plan.status
     manualReason.remove()
     hint.remove()
     el.querySelectorAll('details').forEach((d: HTMLDetailsElement) => (d.open = false))
-    permission.remove()
+    if (plan.status !== '已执行') permission.remove()
     el.querySelector('.bl-readonly-info')?.remove()
     result.replaceChildren()
     confirm = once = discardBtn = undoBtn = null
@@ -246,6 +245,7 @@ export function planNode(
         if (plan.status === '已执行') {
           const audience = rec?.audience || plan.audience
           if (rec?.rememberPage && audience) remember(rec.rememberPage, audience)
+          if (rec?.chatGrant) conversation.remember(rec.chatGrant)
           stage.settle(draft)
         }
         finished()
@@ -260,25 +260,51 @@ export function planNode(
     finished()
     return el
   }
-  const canRemember = !!(plan.rememberPage && plan.approval !== 'page')
-  if (canRemember) hint.textContent = '记住后，本次对话可继续在此页追加和编辑文字。可在输入框的盾牌菜单关闭。'
+  const eligible = !!plan.chatTarget && plan.approval === 'review'
+  const pageOnly = !!(plan.rememberPage && plan.approval !== 'page' && plan.approval !== 'review')
+  const ordinaryHint = hint.textContent
+  let chat = ''
+  if (pageOnly) hint.textContent = '记住后，本次对话可继续在此页追加和编辑文字。可在输入框的盾牌菜单关闭。'
   const approve = async (remember: boolean) => {
-    const notice = await actions.approve(selection, remember, () => !!permission.querySelector('input')?.checked)
-    if (notice && isLive()) toast(notice)
+    const saveChat = (remember && chat) || undefined
+    const untrack = saveChat ? conversation.track(plan.id) : undefined
+    try {
+      const notice = await actions.approve(selection, remember && pageOnly,
+        () => !saveChat || conversation.current() === saveChat, saveChat)
+      if (notice && isLive()) toast(notice)
+    } finally {
+      untrack?.()
+    }
   }
   const confirmBtn = planBtn(
-    canRemember ? '确认并记住本页' : '确认执行',
-    () => approve(canRemember),
+    pageOnly ? '确认并记住本页' : '确认执行',
+    () => approve(!!chat || pageOnly),
     'btn primary',
     'check',
   )
   confirm = confirmBtn
-  once = canRemember ? planBtn('仅本次', () => approve(false), 'btn small') : null
+  once = eligible || pageOnly ? planBtn('仅本次', () => approve(false), 'btn small') : null
+  if (eligible) {
+    // A pending card may outlive a change to the shield menu or another
+    // card's confirmation. The displayed action must match the live policy.
+    const updateChoice = () => {
+      chat = conversation.current()
+      const label = chat ? '确认并授权本次对话' : '确认执行'
+      confirmBtn.setAttribute('aria-label', label)
+      confirmBtn.querySelector('.truncate')?.replaceChildren(label)
+      if (once) once.hidden = !chat
+      hint.textContent = chat
+        ? '确认后，本对话可在你明确选中的页面新增子页、追加和编辑文字，含公开页。可在盾牌菜单关闭。'
+        : ordinaryHint
+    }
+    el.dataset.reviewChoice = ''
+    el.addEventListener('bl:approval', updateChoice)
+    updateChoice()
+  }
   confirmBtn.classList.add('bl-requires-write')
   once?.classList.add('bl-requires-write')
   const discardControl = planBtn('放弃', actions.discard, 'btn small')
   discardBtn = discardControl
-  permission.addEventListener('change', syncState)
   syncState()
   result.append(confirmBtn)
   if (once) result.append(once)

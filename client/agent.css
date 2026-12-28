@@ -1385,6 +1385,7 @@ body.resizing.bl-ai-resizing-height * {
   white-space: normal;
 }
 .bl-design-body {
+  font-family: var(--body-font, var(--sans));
   max-width: 690px;
   margin: auto;
   line-height: 1.55;
@@ -1395,12 +1396,6 @@ body.resizing.bl-ai-resizing-height * {
 }
 .bl-design-body.small {
   font-size: 14px;
-}
-.bl-design-body.font-serif {
-  font-family: var(--serif);
-}
-.bl-design-body.font-mono {
-  font-family: var(--mono);
 }
 .bl-design-columns {
   display: grid;
@@ -1777,16 +1772,26 @@ body.resizing.bl-ai-resizing-height * {
   height: 38px;
   border-radius: 21px;
 }
+/* Keep the model and its settings together when the pane, including a
+   floating pane on a desktop, cannot fit both sets of controls in one row. */
 @container (max-width:475px) {
-  .bl-pane .bl-askbox .bl-compose-actions:has(.bl-mode-row:has(.bl-effort)) {
+  .bl-pane .bl-askbox .bl-compose-actions:has(> .bl-mode-row > :is(.bl-effort, .icon-btn)),
+  .bl-pane .bl-askbox .bl-compose-actions:has(> .bl-scope.narrowed, > .bl-review.explicit ~ .bl-scope),
+  .bl-pane .bl-askbox .bl-chat-tools:has(> .bl-scope) {
     flex-wrap: wrap;
-    row-gap: 3px;
-  }
-  .bl-pane .bl-askbox .bl-compose-actions .bl-mode-row:has(.bl-effort) {
-    order: -1;
-    flex: 1 1 100%;
-    max-width: 100%;
-    width: 100%;
+    row-gap: 4px;
+    & > .bl-mode-row {
+      order: -1;
+      flex: 1 1 100%;
+      max-width: 100%;
+      width: 100%;
+    }
+    & > .bl-mode-row > .bl-model.btn {
+      max-width: 100%;
+    }
+    & > .bl-chat-selectors .bl-model .ic {
+      display: block;
+    }
   }
 }
 @media (max-width: 620px) {
@@ -1794,8 +1799,31 @@ body.resizing.bl-ai-resizing-height * {
     padding-bottom: max(13px, env(safe-area-inset-bottom));
     container-type: inline-size;
   }
+  .bl-pane:is([data-pane='chat'], [data-exiting-pane='chat']):not(.bl-start) > .bl-pane-foot {
+    gap: 6px;
+    max-height: 60%;
+  }
+  .bl-pane .bl-askbox > .bl-chiprow {
+    max-height: 70px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
   .bl-askbox .bl-prompt.input.bl-area {
     font-size: 16px;
+    max-height: min(116px, 19dvh);
+  }
+  .bl-pane .bl-askbox .bl-compose-actions > :is(.bl-review, .bl-scope) {
+    min-height: 32px;
+    height: auto;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .bl-pane .bl-askbox .bl-compose-actions .bl-submit,
+  .bl-pane .bl-askbox .bl-compose-actions .bl-stop {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
   }
   .bl-hello .item.bl-hello-action {
     height: 40px;

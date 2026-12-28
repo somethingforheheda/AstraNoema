@@ -486,7 +486,7 @@ class Team extends Sync {
       scope.pillIcon,
       span('truncate', scope.text),
       () => share(p),
-      'btn bl-scope' + (scope.published ? ' bl-scope-public' : ''),
+      'btn bl-page-scope' + (scope.published ? ' bl-scope-public' : ''),
       scope.tip,
       14,
     )
