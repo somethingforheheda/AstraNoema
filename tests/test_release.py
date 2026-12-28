@@ -223,6 +223,19 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(assets-runtime,set())
         self.assertEqual(build&runtime,set())
 
+    def test_single_user_docker_context_includes_public_assets(self):
+        root = Path(__file__).resolve().parents[1]
+        rules = [r for r in (root / '.dockerignore').read_text().splitlines() if r and not r.startswith('#')]
+        self.assertEqual(rules[0], '**')
+        included = set()
+        for rule in rules[1:]:
+            self.assertTrue(rule.startswith('!') and '**' not in rule)
+            for f in root.glob(rule[1:]):
+                if f.is_file():
+                    included.add(f.relative_to(root).as_posix())
+        assets = {name for name, _ in manifest(runtime=True) if name.startswith('public/')}
+        self.assertEqual(assets - included, set())
+
     def test_runtime_and_static_file(self):
         runtime=dict(manifest(runtime=True))
         for key in ['server.py','notebook_api.py','ops/standalone.py','ops/__init__.py',

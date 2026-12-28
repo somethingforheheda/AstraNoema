@@ -13,6 +13,8 @@
 !public/*.css
 !public/*.js
 !public/*.svg
+!public/bn-*.woff2
+!public/font-licenses.txt
 !public/apple-touch-icon.png
 !public/favicon.ico
 !ops/

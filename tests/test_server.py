@@ -9,6 +9,7 @@ import threading
 import unittest
 import boundless
 import server
+from ops.verify import verify
 
 
 class TestNotebook(unittest.TestCase):
@@ -52,6 +53,12 @@ class TestNotebook(unittest.TestCase):
         for site in (self.public, self.private):
             for name in ('font-licenses.txt', 'bn-kai-sample.woff2'):
                 self.assertEqual(self.request('/'+name, target=site), (200, (server.WEB/name).read_bytes()))
+
+    def test_release_verification_detects_missing_font_notice(self):
+        site = self.public
+        del site.web['/font-licenses.txt']
+        with self.assertRaisesRegex(ValueError, 'font-licenses.txt'):
+            verify('http://127.0.0.1:' + str(site.server_port), 'browser', assets=True)
 
     def test_browser_static_only(self):
         self.assertEqual(self.request('/mode.json',target=self.public)[1]['mode'], 'browser')

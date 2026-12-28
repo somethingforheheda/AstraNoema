@@ -54,6 +54,7 @@ def verify(url, expected, assets=False):
     print('HTML, CSS and JavaScript bundles verified')
     if assets:
         files=sorted(f for f in base.iterdir() if f.suffix in ('.js','.css','.svg','.html','.woff2') and not f.name.startswith('.'))
+        files.append(base/'font-licenses.txt')
         def identical(f):
             data=get('/'+f.name)
             if hashlib.sha256(data).digest()!=hashlib.sha256(f.read_bytes()).digest():
