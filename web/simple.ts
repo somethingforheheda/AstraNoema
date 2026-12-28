@@ -284,7 +284,7 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
       selectCells(clamp(i+(k==='ArrowDown'?1:k==='ArrowUp'?-1:0),0,m-1),clamp(j+(k==='ArrowRight'?1:k==='ArrowLeft'?-1:0),0,n-1))
       return
     }
-    if(selection&&['Delete','Backspace'].includes(k)){stop(event);clearText(selection);return}
+    if(selection&&['Delete','Backspace'].includes(k)){stop(event);clearText(selection,true);return}
     if(selection&&k==='Escape'){stop(event);clearHighlight();caret(el);return}
     if(selection&&!['Meta','Control','Shift','Alt'].includes(k)&&!event.metaKey&&!event.ctrlKey)clearHighlight()
     const region=spans.get(cellKey(y,x))

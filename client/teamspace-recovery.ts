@@ -84,6 +84,20 @@ export function showRejectedCreateRecovery(message: string, recoverable: { text:
     '已保留你刚才输入的内容，未创建私人页面。你可以复制或下载备份。',
     'Your typed content has been preserved and no private page was created. You can copy or download a backup.',
   )
+  showRecovery(heading, detail, note, content, 'teamspace-draft.txt')
+}
+
+export function showRejectedEditRecovery(content: string) {
+  showRecovery(
+    L('此页的修改未保存', 'Changes to this page were not saved'),
+    L('编辑权限已变化，页面已切换到服务器上的版本。', 'Edit access changed. The server version is now shown.'),
+    L('这是刚才修改的文字。请在关闭前复制或下载，关闭后不会保留副本。',
+      'Copy or download your edited text before closing. No copy will be kept after you close this window.'),
+    content, 'unsaved-edit.txt',
+  )
+}
+
+function showRecovery(heading: string, detail: string, note: string, content: string, filename: string) {
   if (typeof document.createElement !== 'function' || !$('#dialog')) {
     toast(detail)
     return
@@ -100,7 +114,7 @@ export function showRejectedCreateRecovery(message: string, recoverable: { text:
       div(
         'modal-foot',
         btn('download', L('下载备份', 'Download backup'), () => {
-          download(new Blob([content], { type: 'text/plain;charset=utf-8' }), 'teamspace-draft.txt')
+          download(new Blob([content], { type: 'text/plain;charset=utf-8' }), filename)
         }, 'btn border'),
         btn('duplicate', L('复制内容', 'Copy content'), () => {
           void copyText(content)

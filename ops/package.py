@@ -78,7 +78,7 @@ test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts edit
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
-calendar-range.mjs page-fonts.mjs chat-resume.mjs
+calendar-range.mjs collab-fixture.mjs page-fonts.mjs collab-editing.mjs chat-resume.mjs
 teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py

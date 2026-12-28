@@ -238,7 +238,7 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
     !p.db&&S.doc?.home!==p.id?item('home',L('设为主页','Set as home'),()=>change(title(p),()=>{if(S.doc)S.doc.home=p.id},'nav',null)):null,
     !short&&S.store?.private?item('id',L('复制页面 ID','Copy page ID'),()=>copyText(p.id)):null,
     !short&&matchMedia('(max-width:680px)').matches?S.mobilePageActions?.(p,r):null,
-    !short?[item('undo',L('撤销','Undo'),()=>undo(false),'⌘ Z',allowUndo(false)&&canUndo()?'':'unavailable'),item('redo',L('重做','Redo'),()=>undo(true),'⌘ ⇧ Z',allowUndo(true)&&canRedo()?'':'unavailable')]:null
+    !short?[item('undo',L('撤销','Undo'),()=>undo(false,!!S.team),'⌘ Z',allowUndo(false)&&canUndo()?'':'unavailable'),item('redo',L('重做','Redo'),()=>undo(true,!!S.team),'⌘ ⇧ Z',allowUndo(true)&&canRedo()?'':'unavailable')]:null
   ])
   const body=div('page-menu-actions')
   const searchable=[...common,...appearance,...ai,...collaboration,...management,...other]
@@ -1366,6 +1366,15 @@ function updateStatus(){
   const root=$('.save-indicator')
   if(!root||!S.doc)return
   const p=page()
+  const current=editing()
+  if(current&&S.status==='saved'&&S.team?.hasRejectedEdit?.(current.id)){
+    const message=L('此页的修改未保存','Changes to this page were not saved')
+    root.replaceChildren(btn(null,message,(_e:MouseEvent,b:HTMLButtonElement)=>{
+      if(S.team?.recoverRejectedEdit?.(current.id))return
+      pop(b,[note(L('编辑权限已变化，当前显示服务器上的版本。','Edit access changed. The server version is shown.'))],{align:'right'})
+    },'btn edit-state warn',message))
+    return
+  }
   const warn=S.disconnected||['offline','conflict'].includes(S.status)
   const name=!warn&&S.status==='saved'&&p?.updated?L('上次编辑 ','Last edited ')+editedTime(p.updated):statusText()
   const hadWarning=!!root.querySelector('.warn')

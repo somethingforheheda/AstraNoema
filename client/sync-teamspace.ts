@@ -1,4 +1,4 @@
-import type { Notebook, Page, State, Version } from './net'
+import type { Block, Notebook, Page, State, Version } from './net'
 import type { Changes, CreateInSpace, FullSnapshot } from './sync-contract'
 import { plain } from '../public/rich.js'
 
@@ -109,12 +109,16 @@ const blockKeys = new Set(['id', 'type', 'html', 'depth', 'checked'])
 const textTypes = new Set(['text', 'h1', 'h2', 'h3', 'todo', 'bullet', 'number', 'toggle', 'code', 'quote', 'callout'])
 const internal = /#\/|\/api\/assets\//i
 
+export function independentTextBlock(block: Block) {
+  return textTypes.has(block.type) && Object.keys(block).every(key => blockKeys.has(key)) &&
+    !block.html.replace(/<\/?(?:br|b|i|strong|em|s|del|strike|u|code|mark|sub|sup|kbd)>/gi, '').includes('<') &&
+    !internal.test(plain(block.html))
+}
+
 function independentText(page: Page) {
   return !page.parent && !page.icon && !internal.test(page.title) && !Object.keys(page.props).length &&
     Object.keys(page).every(key => pageKeys.has(key)) &&
-    page.blocks.every(block => textTypes.has(block.type) && Object.keys(block).every(key => blockKeys.has(key)) &&
-      !block.html.replace(/<\/?(?:br|b|i|strong|em|s|del|strike|u|code|mark|sub|sup|kbd)>/gi, '').includes('<') &&
-      !internal.test(plain(block.html)))
+    page.blocks.every(independentTextBlock)
 }
 
 // Keep ordinary words around a mention, without its rendered label or URL.

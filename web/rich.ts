@@ -8,6 +8,7 @@ export interface EditorMark {
   page: string
   bid: string
   peek: boolean
+  cell?: {coord: string; rows: number; cols: number}
   previous: string | undefined
   next: string | undefined
   anchor: number
@@ -271,14 +272,22 @@ function pointOffset(root: Node, node: Node, offset: number): number {
   }
   return count
 }
+function tableCell(el:HTMLElement){
+  const coord=el.dataset.coord
+  const table=el.closest('table')
+  if(coord&&/^\d+-\d+$/.test(coord)&&table&&el.matches('.simple-edit'))
+    return {coord,rows:table.rows.length,cols:table.rows[0]?.cells.length??0}
+}
 export function editorMark(el: EventTarget | Element | null = document.activeElement, withText=false): EditorMark | undefined {
-  if(!(el instanceof HTMLElement)||!el.matches('.rich[contenteditable],.page-title[contenteditable]')||!el.isContentEditable)return
+  if(!(el instanceof HTMLElement)||!el.isContentEditable)return
+  const cell=withText?tableCell(el):undefined
+  if(!cell&&!el.matches('.rich[contenteditable],.page-title[contenteditable]'))return
   const area=el.closest<HTMLElement>('[data-doc]')
   const s=getSelection()
   if(!area||!area.dataset.doc||!s?.rangeCount||!s.anchorNode||!s.focusNode||!el.contains(s.anchorNode)||!el.contains(s.focusNode))return
   const anchor=pointOffset(el,s.anchorNode,s.anchorOffset)
   const blockEl=el.closest<HTMLElement>('[data-bid]')
-  return {page:area.dataset.doc,bid:blockEl?.dataset.bid||'',peek:!!el.closest('#peek'),
+  return {page:area.dataset.doc,bid:blockEl?.dataset.bid||'',peek:!!el.closest('#peek'),cell,
     previous:(blockEl?.previousElementSibling as HTMLElement | null)?.dataset.bid,next:(blockEl?.nextElementSibling as HTMLElement | null)?.dataset.bid,
     anchor,focus:s.isCollapsed?anchor:pointOffset(el,s.focusNode,s.focusOffset),
     anchorRight:s.anchorNode.nodeType===3&&!s.anchorOffset,focusRight:s.focusNode.nodeType===3&&!s.focusOffset,
@@ -334,12 +343,25 @@ function textPoint(root: Node, at: number, right=false): [Node,number] {
   }
   return walk(root)||[root,root.childNodes.length]
 }
+// A peer editing a different paragraph can rebuild the whole document.
+// Never place input into a moved, replaced or read-only cell.
+export function rememberTableCaret(): (()=>void)|undefined {
+  const el=document.activeElement
+  if(!el?.matches?.('.simple-edit'))return
+  const mark=editorMark(el,true)
+  if(mark?.cell)return ()=>{if(!el.isConnected)restoreEditorMark(mark)}
+}
 export function restoreEditorMark(mark: EditorMark | null | undefined, historyEdit=false): void {
   if(!mark||mark.page!==(mark.peek?S.peekId:S.pageId)||isDetachedEditor())return
   const area=$(mark.peek?'#peek [data-doc]':'#scroll [data-doc]')
   if(area?.dataset.doc!==mark.page)return
   const find=(bid: string | undefined): HTMLElement | null => bid?$('[data-bid="'+CSS.escape(bid)+'"] .rich',area):null
-  const el=mark.bid?find(mark.bid):$('.page-title',area)
+  const el=mark.cell?$('[data-bid="'+CSS.escape(mark.bid)+'"] .simple-edit[data-coord="'+mark.cell.coord+'"]',area)
+    :mark.bid?find(mark.bid):$('.page-title',area)
+  if(mark.cell){
+    const current=el&&tableCell(el)
+    if(!current||current.rows!==mark.cell.rows||current.cols!==mark.cell.cols)return
+  }
   if(!el&&historyEdit){
     const prior=find(mark.previous),nearby=prior||find(mark.next)
     if(nearby?.isContentEditable)caret(nearby,prior?'end':0)
@@ -347,6 +369,7 @@ export function restoreEditorMark(mark: EditorMark | null | undefined, historyEd
   }
   if(!el?.isContentEditable||el.closest('[hidden],[inert],[aria-hidden="true"]'))return
   const after=editableText(el).all()
+  if(mark.cell&&!historyEdit&&after!==mark.text)return
   const anchor=shiftedPoint(mark.text,after,mark.anchor)
   const focus=shiftedPoint(mark.text,after,mark.focus)
   const [start,a]=textPoint(el,characterBoundary(after,anchor,anchor>focus),mark.anchorRight)

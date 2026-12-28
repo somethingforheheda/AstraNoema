@@ -507,6 +507,8 @@ export interface TeamSession {
   change(...args: unknown[]): unknown
   uploaded(id: string, result: UploadResult, stamp: number, changed: boolean): void
   canUndo(redo: boolean): boolean
+  hasRejectedEdit?(id: string): boolean
+  recoverRejectedEdit?(id: string): boolean
   undo(redo?: boolean, keyboard?: boolean): void
   flush(): Promise<void>
   initialize(): Promise<void>

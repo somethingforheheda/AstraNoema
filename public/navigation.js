@@ -266,7 +266,7 @@ function pageMenu(p, target, short = false) {
     }, "nav", null)) : null,
     !short && S.store?.private ? item("id", L("\u590D\u5236\u9875\u9762 ID", "Copy page ID"), () => copyText(p.id)) : null,
     !short && matchMedia("(max-width:680px)").matches ? S.mobilePageActions?.(p, r) : null,
-    !short ? [item("undo", L("\u64A4\u9500", "Undo"), () => undo(false), "\u2318 Z", allowUndo(false) && canUndo() ? "" : "unavailable"), item("redo", L("\u91CD\u505A", "Redo"), () => undo(true), "\u2318 \u21E7 Z", allowUndo(true) && canRedo() ? "" : "unavailable")] : null
+    !short ? [item("undo", L("\u64A4\u9500", "Undo"), () => undo(false, !!S.team), "\u2318 Z", allowUndo(false) && canUndo() ? "" : "unavailable"), item("redo", L("\u91CD\u505A", "Redo"), () => undo(true, !!S.team), "\u2318 \u21E7 Z", allowUndo(true) && canRedo() ? "" : "unavailable")] : null
   ]);
   const body = div("page-menu-actions");
   const searchable = [...common, ...appearance, ...ai, ...collaboration, ...management, ...other];
@@ -1567,6 +1567,15 @@ function updateStatus() {
   const root = $(".save-indicator");
   if (!root || !S.doc) return;
   const p = page();
+  const current = editing();
+  if (current && S.status === "saved" && S.team?.hasRejectedEdit?.(current.id)) {
+    const message = L("\u6B64\u9875\u7684\u4FEE\u6539\u672A\u4FDD\u5B58", "Changes to this page were not saved");
+    root.replaceChildren(btn(null, message, (_e, b) => {
+      if (S.team?.recoverRejectedEdit?.(current.id)) return;
+      pop(b, [note(L("\u7F16\u8F91\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u5F53\u524D\u663E\u793A\u670D\u52A1\u5668\u4E0A\u7684\u7248\u672C\u3002", "Edit access changed. The server version is shown."))], { align: "right" });
+    }, "btn edit-state warn", message));
+    return;
+  }
   const warn = S.disconnected || ["offline", "conflict"].includes(S.status);
   const name = !warn && S.status === "saved" && p?.updated ? L("\u4E0A\u6B21\u7F16\u8F91 ", "Last edited ") + editedTime(p.updated) : statusText();
   const hadWarning = !!root.querySelector(".warn");

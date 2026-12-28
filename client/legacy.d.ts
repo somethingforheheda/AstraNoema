@@ -312,6 +312,7 @@ declare module '*/public/rich.js' {
   export function parseMarkdown(source: string, mode?: 'markdown' | 'paste' | 'lines'): Block[]
   export function fillRich<T extends HTMLElement>(el: T, html: string): T
   export function offsetOf(el: Element): number
+  export function rememberTableCaret(): (() => void) | undefined
   export function caret(el: HTMLElement | null | undefined, offset?: 'all' | 'end' | number): void
   export function restoreRange(range?: Range | null): boolean
   export function wrapRange(

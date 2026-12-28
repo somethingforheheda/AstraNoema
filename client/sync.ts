@@ -4,11 +4,11 @@ import {
   type FullSnapshot, type Identity, type PresencePeer, type PresenceSignal, type Snapshot,
 } from './sync-contract'
 import {
-  SyncSession, assessSecurityReset, canRetainChat, collectCarryablePersonalPages, hasVisibleRoleChange,
+  SyncSession, assessSecurityReset, canRetainChat, planTextRecovery, hasVisibleRoleChange,
   verifyWorkspace, type ProfileKind,
 } from './sync-session'
 import { collectUncommittedSubtree, draftSpaces, partitionSpaceCommit, planQueuedSpaceDrafts, queuedCreations } from './sync-teamspace'
-import { extractRecoverableInput, pruneRejectedHistory, showRejectedCreateRecovery } from './teamspace-recovery'
+import { extractRecoverableInput, pruneRejectedHistory, showRejectedCreateRecovery, showRejectedEditRecovery } from './teamspace-recovery'
 import { planPageRebase } from './sync-rebase'
 import { membershipAsOf, SyncTransport } from './sync-transport'
 import {
@@ -19,7 +19,7 @@ import { applyChanges, caretAfterMerge, conflictChoices, mergeProjection, touche
 import { S, editing, resetPageView, syncOwner } from '../public/state.js'
 import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
-import { plain, offsetOf, caret, fillRich } from '../public/rich.js'
+import { plain, offsetOf, caret, fillRich, rememberTableCaret } from '../public/rich.js'
 import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
@@ -104,6 +104,18 @@ export class Sync {
   online: PresencePeer[] = []
   private readonly undoStack: HistoryEntry[] = []
   private readonly redoStack: HistoryEntry[] = []
+  // Local-only copies are valid just for the current permission projection.
+  private readonly rejectedEdits = new Map<string, string>()
+  hasRejectedEdit(id: string) {
+    return this.rejectedEdits.has(id)
+  }
+  recoverRejectedEdit(id: string) {
+    const text = this.rejectedEdits.get(id)
+    if (!text || !this.session.live || !this.info.roles[id] || editing()?.id !== id) return false
+    this.rejectedEdits.set(id, '')
+    showRejectedEditRecovery(text)
+    return true
+  }
   nextMeeting?: string
   private dirty = false
   private pending?: { body: Commit; serial: number; acknowledged?: boolean; deferred?: boolean }
@@ -141,6 +153,7 @@ export class Sync {
     this.focusTimer = 0
     this.pending = undefined
     this.pendingSpaces.clear()
+    this.rejectedEdits.clear()
     this.extra = false
     this.conflictQueue = []
     if (typeof this.socket?.close === 'function') this.socket.close()
@@ -532,6 +545,12 @@ export class Sync {
     if (!entry) return
     // A new child's creation belongs to the parent's keyboard history.
     const { pageId } = S
+    const current = S.peekId || pageId
+    if (keyboard && current && entry.host && entry.host !== current &&
+        !Object.hasOwn(entry.a.pages ?? {}, current) && !Object.hasOwn(entry.b.pages ?? {}, current)) {
+      toast(redo ? '请回到原页面重做' : '请回到原页面撤销')
+      return
+    }
     if (keyboard && !redo && !S.peekId && pageId && S.doc.pages[pageId]?.parent) {
       const before = entry.a.pages?.[pageId]
       if (before === null || (before?.trash && !entry.b.pages?.[pageId]?.trash)) return
@@ -766,14 +785,17 @@ export class Sync {
           if (!failedCreate) void this.refresh()
         }
         if (forced || aclChanged) {
-          // Remove revoked content immediately. Independently typed personal text on
-          // another page can safely resume when its original revision is unchanged.
-          const carry = collectCarryablePersonalPages(was, S.base, head, this.versions, this.access, Boolean(this.public))
+          const saved = capture()
+          const manualOnly = this.pendingAiWrite || !!data?.meeting
+          const { carry, rejected } = planTextRecovery(was, S.base, head, this.versions, this.access,
+            this.info, data?.delta ?? {}, manualOnly)
           const active = S.pageId
           const queued = planQueuedSpaceDrafts(was, S.base, head, this.versions, this.pendingSpaces,
-            failedCreate?.page, this.pendingAiWrite || !!data?.meeting)
+            failedCreate?.page, manualOnly)
           reload()
           if (!this.session.live) return
+          for (const [id, text] of rejected) this.rejectedEdits.set(id, text)
+          if (rejected.size) this.status('saved')
           if (Object.keys(carry).length || queued.spaces.size) {
             for (const [id, sid] of queued.spaces) this.pendingSpaces.set(id, sid)
             Object.assign(S.doc.pages, carry, queued.pages)
@@ -783,8 +805,12 @@ export class Sync {
             this.saveDraft()
             if (active && queued.spaces.has(active) && S.pageId !== active) S.navigate(S.doc.pages[active], { replace: true })
             else S.render()
+            if (saved && carry[saved.id]) restore(saved)
           }
+          const visible = S.peekId || S.pageId
           if (queued.text) showRejectedCreateRecovery(e.message, { text: queued.text, pages: [] })
+          else if (visible && this.recoverRejectedEdit(visible)) return
+          else if (rejected.size) toast('编辑权限已变化，受影响页面的修改未保存')
           else toast(e.message)
           return
         }
@@ -826,6 +852,7 @@ export class Sync {
   }
   apply(data: Snapshot, sent: Changes = {}, reset = false, keepChat = false) {
     if (!this.session.live) return
+    const restoreCell = rememberTableCaret()
     const saved = capture(),
       doc = S.doc,
       old = S.base,
@@ -857,6 +884,10 @@ export class Sync {
     // A reader can gain discussion or table access with no page data change.
     const visibleRoleChange = hasVisibleRoleChange([S.pageId, S.peekId], doc, this.info, data)
     this.updateInfo(data)
+    if (accessChanged || fullSync) this.rejectedEdits.clear()
+    for (const id of this.rejectedEdits.keys()) {
+      if (!this.info.roles[id] || sent.pages?.[id] || data.doc.pages[id]) this.rejectedEdits.delete(id)
+    }
     if (data.full) this.pruneWorkspaces(data)
     synchronizeAssets(data, old, membershipAsOf(data))
     const { affected, touchedDbs, conflicts, removed, schemaChanged, metadataChanged } =
@@ -936,7 +967,10 @@ export class Sync {
       // Home, favorites or workspace name changes already took the nav path.
       sidebar.dataset.structKey = sidebarStructureKey()
     }
-    if (affected.size || render) restore(saved)
+    if (affected.size || render) {
+      restore(saved)
+      if (!fullSync && !visibleRoleChange) restoreCell?.()
+    }
     if (this.online.length && (render || nav || affected.size)) S.team.paint?.()
     // Discussion events missed while disconnected do not advance document
     // revisions. Refresh after applying current access, even for an empty delta.

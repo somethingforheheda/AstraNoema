@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { waitForEditor, withWorkspace } from './browser.mjs'
+import { text, note, doc, prose, soon, setup, switchTo, saved, html } from './collab-fixture.mjs'
+test(
+  'A rejected save does not delete unrelated edits or replay revoked changes',
+  { timeout: 90000 },
+  async (t) =>
+    withWorkspace(async (base, browser) => {
+      const { admin, editor, grant, seed, open } = await setup(base, browser)
+      const cases = ['plain', 'paragraph', 'shared', 'both', 'downgrade', 'removed']
+      for (const kind of cases)
+        await t.test(kind, async () => {
+          const a = 'a_' + kind,
+            b = 'b_' + kind
+          const shared = kind === 'shared' || kind === 'both',
+            solo = kind === 'downgrade' || kind === 'removed'
+          await seed(admin, [note(a), ...(shared ? [note(b)] : [])])
+          await grant(a, 4)
+          if (!solo) {
+            if (shared) await grant(b, 4)
+            else await seed(editor, [note(b)])
+          }
+          const p = await open(a)
+          const intercepted = Promise.withResolvers(),
+            go = Promise.withResolvers()
+          const writes = [],
+            alerts = []
+          try {
+            await p.route('**/api/team', async (route) => {
+              const j = route.request().postDataJSON()
+              if (j?.action === 'commit') {
+                writes.push(Object.keys(j.delta.pages))
+                if (writes.length === 1) {
+                  intercepted.resolve()
+                  await go.promise
+                }
+              }
+              await route.continue().catch(() => {})
+            })
+            p.on('pageerror', (e) => alerts.push(String(e)))
+            const rejected = saved(p, 403)
+            await prose(p, a).click()
+            await p.keyboard.press('End')
+            await p.keyboard.insertText(' Rejected draft')
+            await Promise.race([
+              intercepted.promise,
+              delay(9000, null, { ref: false }).then(() => {
+                throw Error('save not dispatched')
+              }),
+            ])
+            assert.deepEqual(writes, [[a]])
+            if (!solo) {
+              await switchTo(p, b)
+              await prose(p, b).click()
+              await p.keyboard.press('End')
+              if (['paragraph', 'both'].includes(kind)) await p.keyboard.press('Enter')
+              await p.keyboard.insertText(' Keep this')
+              assert.match(await doc(p, b).innerText(), /Keep this/)
+            }
+            await grant(a, kind === 'removed' || kind === 'both' ? 0 : 1)
+            go.resolve()
+            await rejected
+            if (solo && kind === 'removed') await doc(p, a).waitFor({ state: 'detached' })
+            else if (solo) {
+              await p.locator('#dialog .bl-quote').filter({ hasText: 'Rejected draft' }).waitFor()
+              assert.equal(await prose(p, a).evaluate((e) => e.isContentEditable), false)
+              assert.match(
+                await p.locator('.save-indicator .edit-state').first().innerText(),
+                /未保存|not saved/i,
+              )
+              assert.equal(await prose(p, a).textContent(), 'Original')
+            } else {
+              await soon(async () => /Keep this/.test(await html(editor, b)), 'unrelated draft disappeared')
+              assert.deepEqual(writes, [[a], [b]])
+            }
+            const body = await p.locator('body').innerText()
+            assert.equal(await html(admin, a), 'Original')
+            assert.equal((await prose(p, b).count()) > 0, !solo)
+            assert.equal(
+              writes.slice(1).some((ids) => ids.includes(a)),
+              false,
+            )
+            assert.deepEqual(alerts, [])
+            if (!solo) {
+              const h = await html(editor, b)
+              if (kind === 'shared') {
+                await switchTo(p, a)
+                const warning = p.locator('.save-indicator .edit-state.warn')
+                await warning.click()
+                await p.locator('#dialog .bl-quote').filter({ hasText: 'Rejected draft' }).waitFor()
+                await p.keyboard.press('Escape')
+                await switchTo(p, b)
+              }
+              await p.reload()
+              await waitForEditor(p, b)
+              assert.match(h, /Keep this/, 'unrelated input must be stored')
+              assert.match(await doc(p, b).innerText(), /Keep this/)
+            } else if (kind === 'removed') assert.ok(!body.includes('Rejected draft'))
+            else {
+              await grant(a, 0)
+              await doc(p, a).waitFor({ state: 'detached' })
+              await p.getByText(/Rejected draft/).waitFor({ state: 'detached' })
+            }
+          } finally {
+            go.resolve()
+            await p.context().close()
+          }
+        })
+    }),
+)
+
+test('Cross-page shortcut must not change another note in the background', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, seed, open } = await setup(base, browser)
+    await seed(admin, [note('first'), note('other')])
+    const p = await open('first', true)
+    try {
+      const commits = []
+      p.on('request', (r) => {
+        if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit')
+          commits.push(Object.keys(r.postDataJSON().delta.pages))
+      })
+      await prose(p, 'first').click()
+      await p.keyboard.press('End')
+      const done = saved(p)
+      await p.keyboard.insertText(' saved')
+      await done
+      assert.equal(await html(admin, 'first'), 'Original saved')
+      await switchTo(p, 'other')
+      await p.keyboard.press('ControlOrMeta+z')
+      await delay(510)
+      const after = await html(admin, 'first')
+      const visible = await p.locator('#scroll [data-doc]').first().getAttribute('data-doc')
+      assert.equal(visible, 'other')
+      assert.equal(after, 'Original saved')
+      assert.deepEqual(commits, [['first']])
+      await switchTo(p, 'first')
+      const undone = saved(p)
+      await p.keyboard.press('ControlOrMeta+z')
+      await undone
+      assert.equal(await html(admin, 'first'), 'Original')
+      await switchTo(p, 'other')
+      await p.keyboard.press('ControlOrMeta+Shift+z')
+      await delay(480)
+      assert.equal(await html(admin, 'first'), 'Original')
+      await switchTo(p, 'first')
+      const redone = saved(p)
+      await p.keyboard.press('ControlOrMeta+Shift+z')
+      await redone
+      assert.equal(await html(admin, 'first'), 'Original saved')
+    } finally {
+      await p.context().close()
+    }
+  }))
+
+test('Simple table editor retains the caret after another author inserts a paragraph', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, grant, open } = await setup(base, browser)
+    const id = 'matrix'
+    await seed(admin, [
+      note(id, [
+        text('heading', 'Introduction'),
+        {
+          id: 'sheet',
+          type: 'table',
+          html: '',
+          cells: [
+            ['Task', 'Owner'],
+            ['ABC', 'Designer'],
+          ],
+          widths: [220, 180],
+          header: true,
+        },
+      ]),
+    ])
+    await grant(id, 4)
+    const [host, tab] = await Promise.all([open(id, true), open(id)])
+    try {
+      const cell = doc(tab, id).locator('.simple-edit[data-coord="1-0"]')
+      await cell.click()
+      await tab.keyboard.press('End')
+      const first = saved(tab)
+      await tab.keyboard.insertText('1')
+      await first
+      assert.ok(await cell.evaluate((el) => el === document.activeElement))
+      const peer = saved(host)
+      await prose(host, id).click()
+      await host.keyboard.press('End')
+      await host.keyboard.press('Enter')
+      await host.keyboard.insertText('Peer note')
+      await peer
+      await doc(tab, id).getByText('Peer note', { exact: true }).waitFor()
+      const focused = await cell.evaluate((el) => el === document.activeElement)
+      await tab.keyboard.insertText('2')
+      await soon(
+        async () =>
+          (await editor('sync')).doc.pages[id].blocks.find((x) => x.type === 'table').cells[1][0] ===
+          'ABC12',
+        'table continuation lost',
+      )
+      const final = (await editor('sync')).doc.pages[id].blocks.find((x) => x.type === 'table').cells[1][0]
+      assert.equal(final, 'ABC12')
+      assert.ok(focused)
+    } finally {
+      await host.context().close()
+      await tab.context().close()
+    }
+  }))
+
+test('Table input after local commands', async (t) =>
+  withWorkspace(async (base, browser) => {
+    const { admin, seed, open } = await setup(base, browser)
+    const id = 'table_key'
+    for (const action of ['undo', 'Backspace', 'Delete', 'redo', 'cut'])
+      await t.test(action, async () => {
+        const page = id + action
+        await seed(admin, [
+          note(page, [
+            text(page + '_p', 'Introduction'),
+            {
+              id: page + '_sheet',
+              type: 'table',
+              html: '',
+              cells: [
+                ['Task', 'Owner'],
+                ['ABC', 'Designer'],
+              ],
+              widths: [220, 180],
+              header: true,
+            },
+          ]),
+        ])
+        const p = await open(page, true)
+        try {
+          const cell = doc(p, page).locator('.simple-edit[data-coord="1-0"]')
+          await cell.click()
+          await p.keyboard.press('End')
+          if (action === 'undo' || action === 'redo') {
+            const save = saved(p)
+            await p.keyboard.insertText('1')
+            await save
+            const undone = saved(p)
+            await p.keyboard.press('ControlOrMeta+z')
+            await undone
+            if (action === 'redo') {
+              const redone = saved(p)
+              await p.keyboard.press('ControlOrMeta+Shift+z')
+              await redone
+            }
+          } else {
+            await p.keyboard.press('Shift+ArrowRight')
+            assert.equal(await doc(p, page).locator('td.simple-picked').count(), 2)
+            await p.keyboard.press(action === 'cut' ? 'ControlOrMeta+x' : action)
+          }
+          const focus = await p.evaluate(
+            () => document.activeElement?.dataset.coord || document.activeElement?.tagName,
+          )
+          await p.keyboard.insertText('Z')
+          await soon(
+            async () => (await admin('sync')).doc.pages[page].blocks[1].cells[1][0].includes('Z'),
+            'table edit not committed',
+          )
+          const final = (await admin('sync')).doc.pages[page].blocks[1].cells[1]
+          assert.equal(focus, '1-0')
+          assert.deepEqual(
+            final,
+            action === 'undo'
+              ? ['ABCZ', 'Designer']
+              : action === 'redo'
+                ? ['ABC1Z', 'Designer']
+                : ['Z', ''],
+          )
+          await p.reload()
+          await waitForEditor(p, page)
+          assert.equal(await cell.textContent(), final[0])
+        } finally {
+          await p.context().close()
+        }
+      })
+  }))

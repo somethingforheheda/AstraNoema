@@ -1,4 +1,6 @@
 import { same } from '../public/model.js'
+import { plain } from '../public/rich.js'
+import { independentTextBlock } from './sync-teamspace'
 import { config, expire, isPublicPath, Issue, type Notebook, type Page, type State, type Version } from './net'
 import type { Changes, Cursor, FullSnapshot, Identity, Snapshot } from './sync-contract'
 
@@ -167,16 +169,33 @@ export function canRetainChat(input: {
   return true
 }
 
-function withoutText(page: Page) {
-  return { ...page, title: '', updated: 0, blocks: page.blocks.map(block => ({ ...block, html: '' })) }
+// A newline can split an existing paragraph. Preserve both halves, but never
+// replay a move, a removed block or a newly attached page/database/file.
+function textOnlyEdit(page: Page, origin: Page) {
+  if (!same({ ...page, title: origin.title, updated: origin.updated, blocks: origin.blocks }, origin)) return false
+  const original = new Set(origin.blocks.map(block => block.id))
+  const seen = new Set<string>()
+  let index = 0
+  for (const block of page.blocks) {
+    if (seen.has(block.id)) return false
+    seen.add(block.id)
+    if (!original.has(block.id)) {
+      if (!independentTextBlock(block)) return false
+      continue
+    }
+    const before = origin.blocks[index++]
+    if (!before || !same({ ...block, html: '' }, { ...before, html: '' })) return false
+  }
+  return index === origin.blocks.length
 }
 
 // The server already filters mentions on read. A queued local edit can still
 // contain a rendered label from before another page was revoked. Only remove
 // that reference from the retry, leaving the rest of the edited block intact.
 function stripRevokedMentions(page: Page, origin: Page, base: Notebook, head: FullSnapshot): Page {
-  const blocks = page.blocks.map((block, index) => {
-    if (!block.html || block.html === origin.blocks[index]?.html || !/#\/|data-ref=/i.test(block.html)) return block
+  const previous = new Map(origin.blocks.map(block => [block.id, block.html]))
+  const blocks = page.blocks.map(block => {
+    if (!block.html || block.html === previous.get(block.id) || !/#\/|data-ref=/i.test(block.html)) return block
     const editable = document.createElement('template')
     editable.innerHTML = block.html
     let changed = false
@@ -192,19 +211,45 @@ function stripRevokedMentions(page: Page, origin: Page, base: Notebook, head: Fu
   return { ...page, blocks }
 }
 
-export function collectCarryablePersonalPages(
-  was: Notebook, base: Notebook, head: FullSnapshot, versions: Version, access: number, guest: boolean,
+// Only still-readable, unchanged text is eligible for a temporary copy.
+// Never put rejected input back into the document or the on-disk journal.
+function changedText(page: Page, origin: Page) {
+  const previous = new Map(origin.blocks.map(block => [block.id, block.html]))
+  const lines: string[] = []
+  if (page.title !== origin.title && !/#\/|\/api\/assets\//i.test(page.title)) lines.push(page.title)
+  for (const block of page.blocks) {
+    if (previous.get(block.id) !== block.html && independentTextBlock(block)) lines.push(plain(block.html))
+  }
+  return lines.filter(line => line.trim()).join('\n')
+}
+
+export function planTextRecovery(
+  was: Notebook, base: Notebook, head: FullSnapshot, versions: Version, access: number,
+  info: State, sent: Changes, automated: boolean,
 ) {
   const carry: Record<string, Page> = {}
-  if (head.access === access || guest) return carry
+  const rejected = new Map<string, string>()
+  if (automated || info.public || head.public || info.user.id !== head.user.id ||
+      info.workspace?.id !== head.workspace?.id) return { carry, rejected }
   for (const id of Object.keys(was.pages)) {
-    const page = was.pages[id], origin = base.pages[id]
-    if (!head.owners[id] || (head.roles[id] ?? 0) < 4 || page.locked || page.trash ||
-        head.versions.pages[id] !== versions.pages[id] || !origin ||
-        page.db || page.database || same(page, origin) || !same(head.doc.pages[id], origin)) continue
-    if (same(withoutText(page), withoutText(origin))) carry[id] = stripRevokedMentions(page, origin, base, head)
+    const page = was.pages[id], origin = base.pages[id], live = head.doc.pages[id]
+    if (!origin || !live || !head.roles[id] || (info.roles[id] ?? 0) < 4 || origin.locked ||
+        page.locked || page.trash || live.trash || page.db || page.database || page.template ||
+        same(page, origin)) continue
+    if (head.roles[id] < 4 || live.locked) {
+      const readable = same(live.blocks, origin.blocks) && live.title === origin.title
+      rejected.set(id, readable ? changedText(page, origin) : '')
+      continue
+    }
+    // Never loop on a rejected payload. A different unsent page can
+    // still be safe even when the access revision did not advance.
+    if ((head.access === access && sent.pages?.[id]) ||
+        info.owners[id] !== head.owners[id] || info.areas[id] !== head.areas[id] ||
+        head.versions.pages[id] !== versions.pages[id] || !same(live, origin)) continue
+    const clean = stripRevokedMentions(page, origin, base, head)
+    if (textOnlyEdit(clean, origin)) carry[id] = clean
   }
-  return carry
+  return { carry, rejected }
 }
 
 export function hasVisibleRoleChange(

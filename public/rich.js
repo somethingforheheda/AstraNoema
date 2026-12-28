@@ -267,8 +267,16 @@ function pointOffset(root, node, offset) {
   }
   return count;
 }
+function tableCell(el) {
+  const coord = el.dataset.coord;
+  const table = el.closest("table");
+  if (coord && /^\d+-\d+$/.test(coord) && table && el.matches(".simple-edit"))
+    return { coord, rows: table.rows.length, cols: table.rows[0]?.cells.length ?? 0 };
+}
 function editorMark(el = document.activeElement, withText = false) {
-  if (!(el instanceof HTMLElement) || !el.matches(".rich[contenteditable],.page-title[contenteditable]") || !el.isContentEditable) return;
+  if (!(el instanceof HTMLElement) || !el.isContentEditable) return;
+  const cell = withText ? tableCell(el) : void 0;
+  if (!cell && !el.matches(".rich[contenteditable],.page-title[contenteditable]")) return;
   const area = el.closest("[data-doc]");
   const s = getSelection();
   if (!area || !area.dataset.doc || !s?.rangeCount || !s.anchorNode || !s.focusNode || !el.contains(s.anchorNode) || !el.contains(s.focusNode)) return;
@@ -278,6 +286,7 @@ function editorMark(el = document.activeElement, withText = false) {
     page: area.dataset.doc,
     bid: blockEl?.dataset.bid || "",
     peek: !!el.closest("#peek"),
+    cell,
     previous: blockEl?.previousElementSibling?.dataset.bid,
     next: blockEl?.nextElementSibling?.dataset.bid,
     anchor,
@@ -334,12 +343,24 @@ function textPoint(root, at, right = false) {
   };
   return walk(root) || [root, root.childNodes.length];
 }
+function rememberTableCaret() {
+  const el = document.activeElement;
+  if (!el?.matches?.(".simple-edit")) return;
+  const mark = editorMark(el, true);
+  if (mark?.cell) return () => {
+    if (!el.isConnected) restoreEditorMark(mark);
+  };
+}
 function restoreEditorMark(mark, historyEdit = false) {
   if (!mark || mark.page !== (mark.peek ? S.peekId : S.pageId) || isDetachedEditor()) return;
   const area = $(mark.peek ? "#peek [data-doc]" : "#scroll [data-doc]");
   if (area?.dataset.doc !== mark.page) return;
   const find = (bid) => bid ? $('[data-bid="' + CSS.escape(bid) + '"] .rich', area) : null;
-  const el = mark.bid ? find(mark.bid) : $(".page-title", area);
+  const el = mark.cell ? $('[data-bid="' + CSS.escape(mark.bid) + '"] .simple-edit[data-coord="' + mark.cell.coord + '"]', area) : mark.bid ? find(mark.bid) : $(".page-title", area);
+  if (mark.cell) {
+    const current = el && tableCell(el);
+    if (!current || current.rows !== mark.cell.rows || current.cols !== mark.cell.cols) return;
+  }
   if (!el && historyEdit) {
     const prior = find(mark.previous), nearby = prior || find(mark.next);
     if (nearby?.isContentEditable) caret(nearby, prior ? "end" : 0);
@@ -347,6 +368,7 @@ function restoreEditorMark(mark, historyEdit = false) {
   }
   if (!el?.isContentEditable || el.closest('[hidden],[inert],[aria-hidden="true"]')) return;
   const after = editableText(el).all();
+  if (mark.cell && !historyEdit && after !== mark.text) return;
   const anchor = shiftedPoint(mark.text, after, mark.anchor);
   const focus = shiftedPoint(mark.text, after, mark.focus);
   const [start, a] = textPoint(el, characterBoundary(after, anchor, anchor > focus), mark.anchorRight);
@@ -674,4 +696,4 @@ function setupRich() {
     }
   }, { signal });
 }
-export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}
+export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, rememberTableCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}

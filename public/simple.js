@@ -304,7 +304,7 @@ function simpleTable(p, b, locked) {
     }
     if (selection && ["Delete", "Backspace"].includes(k)) {
       stop(event);
-      clearText(selection);
+      clearText(selection, true);
       return;
     }
     if (selection && k === "Escape") {
