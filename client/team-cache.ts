@@ -14,9 +14,9 @@ export { clearTeamCache, startTeamCache }
 const kinds = ['pages', 'dbs'] as const
 type CacheInfo = Access & Pick<State,'sidebar'|'outgoing'|'published'>
 function cacheFields(info: CacheInfo): CacheInfo {
-  const {roles, areas, owners, dbRoles, rules, schemaLocked, readOnly, records, aiBlocked,
+  const {roles, areas, owners, dbRoles, rules, schemaLocked, readOnly, records, aiBlocked, pageLocks,
     outgoing, published, sidebar} = info
-  return {roles, areas, owners, dbRoles, rules, schemaLocked, readOnly, records, aiBlocked,
+  return {roles, areas, owners, dbRoles, rules, schemaLocked, readOnly, records, aiBlocked, pageLocks: pageLocks ?? {},
     outgoing, published, sidebar}
 }
 

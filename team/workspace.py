@@ -404,6 +404,7 @@ def snapshot(s, since=0, access=0, *, sidebar_version=None):
         favorites=[k for k in info.get("favorites", []) if s.role(k)],
     )
     revisions = {"pages": {}, "dbs": {}}
+    page_locks = {}
     for kind, table, check in [("pages", s.pages, s.role), ("dbs", s.dbs, s.db_role)]:
         keys = [k for k, r in table.items() if r["rev"] > since and check(k)]
         for offset in range(0, len(keys), 400):
@@ -416,7 +417,12 @@ def snapshot(s, since=0, access=0, *, sidebar_version=None):
                 )
             }
             for key in batch:
-                data[kind][key] = project(s, kind, load(rows[key]["data"]))
+                original = load(rows[key]["data"])
+                # project_page also marks pages locked for content-only
+                # editors. Keep the explicit document lock separate.
+                if kind == "pages" and original.get("locked"):
+                    page_locks[key] = True
+                data[kind][key] = project(s, kind, original)
                 revisions[kind][key] = rows[key]["rev"]
     out = dict(doc=data, rev=rev, access=s.access, full=full, versions=revisions)
     # The server, not the saved draft, proves which epochs only refreshed
@@ -442,6 +448,7 @@ def snapshot(s, since=0, access=0, *, sidebar_version=None):
             if not u.public and s.ai_restricted
             else {},
             records={k: True for k in order if s.pages[k]["dbid"]},
+            pageLocks=page_locks,
             roles={k: s.role(k) for k in order},
             areas={k: s.area(k) for k in order},
             owners={k: s.pages[k]["owner"] == u.id for k in order},

@@ -789,8 +789,10 @@ class Scope:
             seen.add(cur)
             row = self.pages[cur]
             parent = row["parent"]
-            if row["space"] and row["space"] in self.spaces:
-                return row["space"]
+            if row["space"]:
+                # The creator may retain page access after leaving. Leaving
+                # does not move the page or revoke the team's access.
+                return row["space"] if row["space"] in self.spaces else "shared"
             if cur in self.outgoing or cur in self.published:
                 shared = True
             if not row["inherit"] or parent not in self.pages or not self.role(parent):

@@ -7,7 +7,7 @@ import type { IDMap, Notebook, Page, Person, State, Version } from './net'
 import { isLayout, type Layout } from './sidebar-layout.ts'
 
 export const accessKeys = [
-  'roles', 'areas', 'owners', 'dbRoles', 'rules', 'schemaLocked', 'readOnly', 'records', 'aiBlocked',
+  'roles', 'areas', 'owners', 'dbRoles', 'rules', 'schemaLocked', 'readOnly', 'records', 'aiBlocked', 'pageLocks',
 ] as const
 export type Access = Pick<State, (typeof accessKeys)[number]>
 export type Identity = Omit<State, keyof Access | 'registryAccessFloor' | 'published' | 'outgoing' | 'sidebar'>
@@ -155,7 +155,10 @@ function assertSnapshot(value: unknown, cursor?: Cursor, write = false): asserts
   contents(pages, versions.pages, value.roles, start, value.rev, true)
   contents(dbs, versions.dbs, value.dbRoles, start, value.rev, false)
   if (value.full || Object.keys(pages).length || Object.keys(dbs).length || accessKeys.some(k => k in value)) {
-    for (const key of accessKeys) check(object(value[key]))
+    for (const key of accessKeys) {
+      if (key === 'pageLocks' && value[key] === undefined) continue // older server
+      check(object(value[key]))
+    }
     const owners = value.owners, areas = value.areas, readOnly = value.readOnly
     check(object(owners) && object(areas) && object(readOnly))
     for (const key of Object.keys(pages)) check(typeof owners[key] === 'boolean' && isId(areas[key]))
@@ -164,6 +167,7 @@ function assertSnapshot(value: unknown, cursor?: Cursor, write = false): asserts
       Object.keys(areas).length === Object.keys(pages).length &&
       Object.keys(readOnly).length === Object.keys(dbs).length)
     for (const k of ['records', 'aiBlocked']) subset(value[k], pages, item => item === true)
+    if (value.pageLocks !== undefined) subset(value.pageLocks, pages, item => item === true)
     subset(value.rules, dbs, databaseAccess)
     subset(value.schemaLocked, dbs, item => item === true)
   }
@@ -187,17 +191,17 @@ export function decodeSnapshot(value: unknown, cursor?: Cursor, write = false): 
  * particular, a missing flag on a changed row must not survive forever. */
 export function mergeAccess(target: Access, delta: Increment) {
   for (const [key, fields] of [
-    ['pages', ['records', 'aiBlocked']],
+    ['pages', ['records', 'aiBlocked', 'pageLocks']],
     ['dbs', ['rules', 'schemaLocked']],
   ] as const) {
     for (const id in delta.doc[key]) {
       for (const field of fields) {
-        if (!Object.hasOwn(delta[field] ?? {}, id)) delete target[field][id]
+        if (!Object.hasOwn(delta[field] ?? {}, id)) delete target[field]?.[id]
       }
     }
   }
   for (const key of accessKeys) {
-    if (delta[key]) Object.assign(target[key], delta[key])
+    if (delta[key]) Object.assign(target[key] ??= {}, delta[key])
   }
 }
 

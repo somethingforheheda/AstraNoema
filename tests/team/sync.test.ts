@@ -574,6 +574,8 @@ test('sync checks permission maps, item IDs and revisions before publishing any 
   const cursor = {since: 1, access: 2}
   const packet = syncAck(doc, {delta: {pages: {[record.id]:record}, dbs:{[db.id]:db}}, ...cursor}, 4)
   assert.equal(decodeSnapshot(packet, cursor), packet)
+  assert.throws(() => decodeSnapshot({...packet,pageLocks:{outside:true}}, cursor), /同步数据/)
+  assert.throws(() => decodeSnapshot({...packet,pageLocks:{[record.id]:'yes'}}, cursor), /同步数据/)
   const rule = { person: '@creator', onlyAssigned: true, assigned: 0, columns: { amount: { default: 4, grants: { bob: 0 } } } }
   packet.rules[db.id] = rule
   assert.equal(decodeSnapshot(packet, cursor).rules[db.id].columns.amount.grants.bob, 0)

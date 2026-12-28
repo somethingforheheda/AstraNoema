@@ -81,6 +81,7 @@ export type State = {
   roles: IDMap<number>
   aiBlocked: IDMap<boolean>
   records: IDMap<boolean>
+  pageLocks?: IDMap<boolean>
   dbRoles: IDMap<number>
   owners: IDMap<boolean>
   rules: IDMap<DatabaseAccess>

@@ -174,7 +174,7 @@ export function canReplayRecords(
       !host.blocks.some(block => block.type === 'database' && block.db === id &&
         (block.linked || (hostRole === 3 && db.page === host.id)))) return false
   const source = doc.pages[db.page]
-  if (source?.locked && access.role(source) >= 4) return false
+  if (source?.locked && (access.role(source) >= 4 || access.info.pageLocks?.[source.id])) return false
   const prior = a.dbs?.[id], next = b.dbs?.[id]
   if (!prior && !next) return true
   // Trashing a saved insertion retains its number and ordering.

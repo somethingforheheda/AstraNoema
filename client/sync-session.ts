@@ -256,6 +256,14 @@ export function hasVisibleRoleChange(
   visible: (string | null)[], doc: Notebook, info: State, data: Snapshot,
 ) {
   const dbs = new Set(Object.keys(data.dbRoles || {}).filter(id => data.dbRoles?.[id] !== info.dbRoles[id]))
+  // A source lock can change on a projected read-only page without a
+  // role change. Invalidate its linked views without scanning page bodies.
+  for (const id of Object.keys(data.doc.pages)) {
+    if (!!data.pageLocks?.[id] !== !!info.pageLocks?.[id]) {
+      if (visible.includes(id)) return true
+      for (const block of data.doc.pages[id].blocks) if (block.db && !block.linked) dbs.add(block.db)
+    }
+  }
   return visible.some(id => {
     if (!id) return false
     if (data.roles?.[id] != null && data.roles[id] !== info.roles[id]) return true

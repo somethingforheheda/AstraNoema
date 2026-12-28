@@ -60,9 +60,8 @@ declare module '*/public/state.js' {
   type Access = import('./sync-contract').Access
   type State = import('./net').State
   type Permission = keyof Access | 'canCreate' | 'public' | 'share' | 'upload'
-  type SessionInfo = Omit<State, Permission | 'user' | 'workspace'> & {
-    readonly [K in Permission]: Readonly<State[K]>
-  } & {
+  type ReadonlyPermissions<T> = { readonly [K in keyof T]: Readonly<T[K]> }
+  type SessionInfo = Omit<State, Permission | 'user' | 'workspace'> & ReadonlyPermissions<Pick<State, Permission>> & {
     readonly user: Readonly<Omit<State['user'], 'portrait'>> & Pick<State['user'], 'portrait'>
     workspace?: Readonly<import('./net').WorkspaceSummary>
     sidebar?: import('./sidebar-layout').Layout

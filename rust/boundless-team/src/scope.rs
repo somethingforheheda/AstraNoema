@@ -457,6 +457,10 @@ impl<'a> Scope<'a> {
             if self.spaces.contains_key(&p.space) {
                 return p.space.clone();
             }
+            // Leaving a teamspace does not make its pages private.
+            if !p.space.is_empty() {
+                return "shared".into();
+            }
             shared |= self.outgoing.contains(cur) || self.published.contains_key(cur);
             if !p.inherit || self.role(&p.parent) == 0 {
                 return if shared || p.owner != self.u.id {

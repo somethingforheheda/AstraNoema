@@ -762,7 +762,7 @@ class Team extends Sync {
     if (role < 3) ctx.locked = true
     else if (hostReadOnly || role === 3) {
       const source = S.doc.pages[ctx.db.page]
-      ctx.locked = !!source?.locked && this.role(source) >= 4
+      ctx.locked = !!source?.locked && (this.role(source) >= 4 || !!this.info.pageLocks?.[source.id])
     }
     // A database lock can protect order without locking editable records.
     ctx.orderLocked = !!ctx.db.locked && role < 5

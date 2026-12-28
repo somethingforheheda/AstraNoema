@@ -323,7 +323,7 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
     )?;
     doc.pop();
     let mut versions = json!({"pages":{},"dbs":{}});
-    let mut metadata = json!({"aiBlocked":{},"records":{},"roles":{},"areas":{},"owners":{},"dbRoles":{},"rules":{},"schemaLocked":{},"readOnly":{}});
+    let mut metadata = json!({"aiBlocked":{},"records":{},"pageLocks":{},"roles":{},"areas":{},"owners":{},"dbRoles":{},"rules":{},"schemaLocked":{},"readOnly":{}});
     if full {
         extra.merge(details(s, reg)?);
         if !s.u.public() {
@@ -361,7 +361,12 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
                 continue;
             }
             let body = st.query_row([key], |row| row.get::<_, String>(0))?;
-            let item = project(s, kind, parse(&body)?)?;
+            let original = parse(&body)?;
+            // Save the actual lock before the read-only projection adds one.
+            if page && original["locked"].yes() {
+                metadata["pageLocks"][key] = true.into();
+            }
+            let item = project(s, kind, original)?;
             if !first {
                 doc.push(b',');
             }
