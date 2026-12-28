@@ -214,6 +214,82 @@ test('A reconnected tab picks up database CSS without replacing the editor or lo
   })
 })
 
+test('Inline calendars and other database views keep the reading column after the sidebar closes', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = await apiClient(base, authenticated)
+    const { rev, access } = await api('sync')
+    const types = ['calendar', 'timeline', 'gallery', 'board', 'list', 'form', 'table', 'chart']
+    const blocks = types.map((layout, i) => ({
+      id: 'db' + i, type: 'database', db: 'reports', linked: i !== 0,
+      views: [mkView('v' + i, layout, layout, { date: 'when', chart: 'column', group: 'title' })],
+    }))
+    const report = mkPage('report', 'Weekly planning', null, [
+      { id: 'intro', type: 'text', html: 'A short introduction' }, ...blocks,
+    ])
+    const event = mkPage('edge', 'Scheduled', 'report', [], { db: 'reports', num: 1, props: { when: monthDay(5) } })
+    const reports = {
+      id: 'reports', title: 'Schedule', page: 'report', order: ['edge'], seq: 1, templates: [],
+      columns: [mkCol('title', 'title', 'Title'), mkCol('when', 'date', 'Day'), mkCol('last', 'text', 'Last', { width: 740 })],
+    }
+    await api('commit', { since: rev, access, versions: { pages: {}, dbs: {} }, request: randomUUID(),
+      delta: { pages: { report, edge: event }, dbs: { reports } } })
+    const page = await openPage(browser, base, cookie)
+    try {
+      await page.setViewportSize({ width: 1470, height: 880 })
+      await page.goto(base + '/#/report')
+      await waitForEditor(page, 'report')
+      await page.locator('#scroll .calendar-grid').first().waitFor()
+      const bounds = () => page.evaluate(() => {
+        const host = document.querySelector('#scroll')
+        const side = host.querySelector('.page-title').getBoundingClientRect()
+        const mismatch = []
+        for (const db of host.querySelectorAll('.database')) {
+          const canvas = db.querySelector('.db-canvas')
+          const nodes = [db, db.querySelector('.db-toolbar'), canvas, db.querySelector('.calendar-controls')]
+          for (const node of nodes.filter(Boolean)) {
+            const box = node.getBoundingClientRect()
+            if (Math.abs(box.right - side.right) > 1 || (node !== canvas && Math.abs(box.left - side.left) > 1))
+              mismatch.push([db.className, node.className, Math.round(box.right - side.right)])
+          }
+        }
+        return { mismatch, count: host.querySelectorAll('.database').length, overflow: host.scrollWidth - host.clientWidth }
+      })
+      const check = async () => {
+        const state = await bounds()
+        assert.equal(state.count, types.length)
+        assert.deepEqual(state.mismatch, [])
+        assert.ok(state.overflow <= 1)
+      }
+      await check()
+      await page.locator('#sidebar .side-close-toggle').first().click()
+      await page.mouse.move(1100, 60)
+      await page.waitForFunction(() => {
+        const scroll = document.querySelector('#scroll')
+        return scroll.clientWidth >= innerWidth - 24 && !document.querySelector('#workspace.side-moving') &&
+          Math.abs(scroll.getBoundingClientRect().left) < 1
+      })
+      await check()
+      await page.setViewportSize({ width: 390, height: 830 })
+      await check()
+      const overflow = await page.evaluate(async () => {
+        const month = document.querySelector('#scroll .layout-calendar .db-canvas')
+        const table = document.querySelector('#scroll .layout-table .db-vscroll')
+        const controls = month.querySelector('.calendar-controls')
+        const left = controls.getBoundingClientRect().left
+        month.scrollLeft = month.scrollWidth
+        table.scrollLeft = table.scrollWidth
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+        return [month.scrollLeft, table.scrollLeft, Math.abs(controls.getBoundingClientRect().left - left),
+          Math.abs(month.getBoundingClientRect().right - month.querySelector('.calendar-grid').getBoundingClientRect().right)]
+      })
+      assert.ok(overflow[0] > 0 && overflow[1] > 0 && overflow[2] <= 1 && overflow[3] <= 1, JSON.stringify(overflow))
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
 test('Inline charts fit the reading column and keep dense bars and long values accessible', async () => {
   await withWorkspace(async (base, browser) => {
     const { authenticated, cookie } = await newOwner(base)
