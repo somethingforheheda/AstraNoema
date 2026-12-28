@@ -5,7 +5,20 @@ const directory = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const base = (path) => path.split("/").at(-1) ?? "";
 const stem = (path) => path.replace(/\.[^./]+$/, "").replace(/([a-f0-9]{32})_all$/i, "$1");
 const displayName = (name) => name.replace(/(?:\s+|^)(?:boundless-)?[a-f0-9]{32}(?:_all)?$/i, "").trim() || name;
-const isBoundlessExport = (path) => /\sboundless-[a-f0-9]{32}$/i.test(base(stem(path)));
+const archiveKey = (path) => base(stem(path)).match(/\sboundless-([a-f0-9]{32})$/i)?.[1] || "";
+const isBoundlessExport = (path) => !!archiveKey(path);
+function archiveRecordIndex(input) {
+  const result = {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) return result;
+  const valid = (key) => typeof key === "string" && /^[a-f0-9]{32}$/.test(key);
+  for (const [key, entry] of Object.entries(input)) {
+    if (!valid(key) || !entry || typeof entry !== "object") continue;
+    const { title, rows } = entry;
+    if (typeof title !== "number" || !Number.isSafeInteger(title) || title < 0 || !Array.isArray(rows) || !rows.every(valid) || new Set(rows).size !== rows.length) continue;
+    result[key] = { title, rows };
+  }
+  return result;
+}
 const markdownDepth = (line) => Math.min(8, Math.floor((line.match(/^\s*/)?.[0] ?? "").replace(/\t/g, "  ").length / 2));
 const ext = (path) => (path.split(".").at(-1) ?? "").toLowerCase();
 const mediaTypes = {
@@ -231,7 +244,7 @@ function parseCSVRows(text, sep = ",") {
   }
   return rows;
 }
-function parseCSVTable(text, filename = "", fallbackPrefix = "\u5217 ", emptyMessage = "\u8868\u683C\u4E3A\u7A7A") {
+function parseCSVTable(text, filename = "", fallbackPrefix = "\u5217 ", emptyMessage = "\u8868\u683C\u4E3A\u7A7A", keepEmptyRows = false) {
   const clean = String(text ?? "").replace(/^\uFEFF+/, "");
   const sep = detectCSVDelimiter(clean, filename);
   const parsed = parseCSVRows(clean, sep);
@@ -239,7 +252,7 @@ function parseCSVTable(text, filename = "", fallbackPrefix = "\u5217 ", emptyMes
   if (!parsed.length || !parsed[0].length) throw Error(emptyMessage);
   const rawHeader = parsed.shift();
   if (rawHeader.length) rawHeader[0] = rawHeader[0].replace(/^\uFEFF+/, "");
-  const dataRows = parsed.filter((r) => r.some((v) => String(v ?? "").trim()));
+  const dataRows = keepEmptyRows ? parsed : parsed.filter((r) => r.some((v) => String(v ?? "").trim()));
   let width = rawHeader.length;
   for (const r of dataRows) {
     for (let j = r.length - 1; j >= width; j--) {
@@ -337,17 +350,23 @@ function parseCSVCellValue(doc, c, raw, options) {
   if (c.type === "date") return parseCell(doc, c, normalizeDateText(text), options);
   return parseCell(doc, c, text, options);
 }
+function protectSpreadsheetCell(s) {
+  return /^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s) ? "'" + s : s;
+}
 function formatSafeCSV(rows, sep = ",") {
   return rows.map((r) => r.map((cell) => {
     let s = cell == null ? "" : String(cell);
     if (s.includes("\r")) s = s.replace(/\r\n?/g, "\n");
-    if (/^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s)) s = "'" + s;
+    s = protectSpreadsheetCell(s);
+    if (s === "" && r.length === 1) return '""';
     return s.includes(sep) || /[\n\r\t;"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }).join(sep)).join("\r\n");
 }
-function importTable(doc, p, source, raw, getFile, settings) {
-  const { top: names, rows } = parseCSVTable(raw, source.path, "\u5217 ", "\u8868\u683C\u6CA1\u6709\u5217\u540D " + base(source.path));
-  const configured = names.findIndex((x) => settings?.schema?.[x]?.type === "title");
+function importTable(doc, p, source, raw, getFile, settings, index) {
+  const boundless = isBoundlessExport(source.path);
+  const { top: names, rows } = parseCSVTable(raw, source.path, "\u5217 ", "\u8868\u683C\u6CA1\u6709\u5217\u540D " + base(source.path), boundless);
+  const binding = boundless && index && index.rows.length === rows.length && index.title < names.length ? index : void 0;
+  const configured = binding?.title ?? names.findIndex((x) => settings?.schema?.[x]?.type === "title");
   const initial = configured >= 0 ? configured : Math.max(0, names.findIndex((x) => /^(名称|名字|标题|姓名|name|title)$/i.test(x)));
   function attached(value) {
     return value.split(/,\s+/).map((part) => getFile(source.path, part.match(/^!?\[.*?\]\((.+)\)$/)?.[1] || part, false));
@@ -380,9 +399,11 @@ function importTable(doc, p, source, raw, getFile, settings) {
   if (settings?.singleToolbar === true) b.singleToolbar = true;
   const views = tableViews(db, settings);
   if (views.length) b.views = views;
-  for (const fields of rows) {
+  const byFile = /* @__PURE__ */ new Map();
+  for (const [position, fields] of rows.entries()) {
     const title = fields[initial] || "";
     const record = row(doc, db, title);
+    if (binding) byFile.set(binding.rows[position], record);
     metadata.set(record.id, new Set(names.map((name, i) => name + ": " + (fields[i] || ""))));
     columns.forEach((c, i) => {
       if (c === titleCol) return;
@@ -401,11 +422,38 @@ function importTable(doc, p, source, raw, getFile, settings) {
     bucket.push(record);
   }
   if (Array.isArray(settings?.recordOrder)) {
-    const order = new Map(settings.recordOrder.map((title, index) => [title, index]));
+    const order = new Map(settings.recordOrder.map((title, index2) => [title, index2]));
     db.order.sort((a, b2) => (order.get(doc.pages[a].title) ?? Infinity) - (order.get(doc.pages[b2].title) ?? Infinity));
     db.order.forEach((id, i) => doc.pages[id].num = i + 1);
   }
-  return { db, records, metadata };
+  return { db, records, metadata, boundless, byFile, assigned: /* @__PURE__ */ new Set() };
+}
+function takeRecord(table, path, label) {
+  const fileKey = table.boundless ? archiveKey(path) : "";
+  if (table.byFile.size && !table.byFile.has(fileKey)) return;
+  const queue = (key) => {
+    const matches = table.records.get(key);
+    while (matches?.length && table.assigned.has(matches[0].id)) matches.shift();
+    return matches?.shift();
+  };
+  if (!fileKey) {
+    const record2 = queue(label);
+    if (record2) table.assigned.add(record2.id);
+    return record2;
+  }
+  const blank = displayName(base(stem(path))) === "Untitled" && (label === "\u672A\u547D\u540D" || label === "Untitled");
+  const guarded = protectSpreadsheetCell(label);
+  const protectedTitle = (raw) => raw.startsWith("'") && raw.slice(1).normalize("NFC").trim() === label && protectSpreadsheetCell(raw.slice(1)) === raw;
+  let record = table.byFile.get(fileKey);
+  if (record) {
+    const original = record.title.normalize("NFC").trim();
+    if (table.assigned.has(record.id) || !(original === label || protectedTitle(record.title) || !original && blank)) record = void 0;
+  }
+  record ??= (blank ? queue("") : void 0) ?? queue(label) ?? (guarded !== label ? queue(guarded) : void 0);
+  if (!record) return;
+  table.assigned.add(record.id);
+  if (protectedTitle(record.title)) record.title = record.title.slice(1);
+  return record;
 }
 async function prepareMigration(sources, title, parse, signal, notify) {
   const doc = workspace();
@@ -415,12 +463,14 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   const all = new Map(sources.map((f) => [f.path, f]));
   const pages = /* @__PURE__ */ new Map(), byStem = /* @__PURE__ */ new Map(), dbs = /* @__PURE__ */ new Map(), notionAll = /* @__PURE__ */ new Map(), attachments = /* @__PURE__ */ new Map();
   let layout = {};
+  let records = {};
   const assetNames = /* @__PURE__ */ new Map();
   const manifest = sources.find((f) => ["boundless-layout.json", "inkstone-layout.json"].includes(base(f.path)));
   if (manifest && manifest.size <= 4 * 1024 * 1024) {
     const data = JSON.parse(await (await manifest.read(signal || void 0)).text());
     if (typeof data?.format === "string" && ["boundless-layout-v1", "inkstone-layout-v1"].includes(data.format)) {
       layout = data.pages || {};
+      if (data.format === "boundless-layout-v1") records = archiveRecordIndex(data.records);
       if (data.assets && typeof data.assets === "object" && !Array.isArray(data.assets)) {
         const manifestDir = directory(manifest.path);
         for (const [k, v] of Object.entries(data.assets)) {
@@ -517,8 +567,8 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     if (heading) text = text.slice(heading[0].length).replace(/^\n/, "");
     const label = (heading?.[1]?.trim() || name).normalize("NFC");
     const table = dbs.get(owner(directory(file.path)));
-    const queue = database ? null : table?.records.get(label);
-    const p = queue?.shift() || newPage(label, null, { blocks: [] });
+    const record = table && !database ? takeRecord(table, file.path, label) : void 0;
+    const p = record || newPage(label, null, { blocks: [] });
     const style = settings(file.path);
     if (notionId(file.path)) p.notionLayout = true;
     if (typeof style.icon === "string" && style.icon.length <= 24) p.icon = style.icon;
@@ -535,7 +585,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     if (database) {
       if (notionId(file.path) && /_all\.csv$/i.test(file.path)) notionAll.set(key, p);
       if (!byStem.has(key)) byStem.set(key, p);
-      const imported = importTable(doc, p, file, text, fileFor, style);
+      const imported = importTable(doc, p, file, text, fileFor, style, records[archiveKey(file.path)]);
       dbs.set(key, dbs.has(key) ? null : imported);
     } else {
       const existing = byStem.get(key);
@@ -841,6 +891,7 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
     return relativePath(from, target);
   }
   const out = [];
+  const records = {};
   for (const p of active) {
     if (p.database) continue;
     const path = notePath(p);
@@ -858,11 +909,13 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
   for (const db of Object.values(doc.dbs)) {
     if (db.trash || !ids.has(db.page)) continue;
     const path = tablePath(db);
+    const keys = [];
     const matrix = [db.columns.map((c) => c.name)];
     for (const id of db.order) {
       if (!ids.has(id)) continue;
       const record = doc.pages[id];
       if (!record) continue;
+      keys.push(archiveKey(notePath(record)));
       matrix.push(db.columns.map((c) => {
         if (c.type === "check" && record.props[c.id] == null) return "";
         if (c.type === "file") {
@@ -877,10 +930,11 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
       }));
     }
     const csvBody = encodeRows && encodeRows !== delimited ? encodeRows(matrix, ",", true) : formatSafeCSV(matrix, ",");
+    if (keys.length) records[archiveKey(path)] = { title: db.columns.findIndex((c) => c.type === "title"), rows: keys };
     out.push({ path, data: "\uFEFF" + csvBody });
   }
   for (const [id, path] of assets) out.push({ path, data: (signal) => loadFile(id, signal) });
-  if (assets.size) out.push({ path: "boundless-layout.json", data: JSON.stringify({ format: "boundless-layout-v1", pages: {}, assets: assetNames }) });
+  if (assets.size || Object.keys(records).length) out.push({ path: "boundless-layout.json", data: JSON.stringify({ format: "boundless-layout-v1", pages: {}, assets: assetNames, records }) });
   return out;
 }
-export {detectCSVDelimiter, exportEntries, formatSafeCSV, inferCSVColumnType, parseCSVCellValue, parseCSVRows, parseCSVTable, prepareMigration, relativePath, resolveLink, saveMigration}
+export {archiveRecordIndex, detectCSVDelimiter, exportEntries, formatSafeCSV, inferCSVColumnType, parseCSVCellValue, parseCSVRows, parseCSVTable, prepareMigration, relativePath, resolveLink, saveMigration}

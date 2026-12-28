@@ -3,6 +3,7 @@ import type { Block, Database, FilterRule, MediaRef, NotebookDoc, PageComment, S
 import type { ArchiveSource } from './archive.js'
 import type { BackupPlan, ClassifiedTransferError, TransferErrorKind } from './backup.js'
 import { filePath } from './archive.js'
+import { archiveRecordIndex } from './migration.js'
 import { L } from './ui.js'
 import { validateDoc, clone, has, safeURL, pages, block, escapeText } from './model.js'
 import {
@@ -803,7 +804,7 @@ export async function preflightArchiveSources(
             ),
           )
         const cleanBlob = new Blob(
-          [JSON.stringify({ format: parsed.format, pages: cleanPages, assets: cleanAssets })],
+          [JSON.stringify({ format: parsed.format, pages: cleanPages, assets: cleanAssets, records: archiveRecordIndex(parsed.records) })],
           { type: 'application/json' },
         )
         cleanManifest = {

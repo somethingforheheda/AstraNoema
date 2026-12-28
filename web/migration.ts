@@ -118,7 +118,9 @@ interface LayoutManifest {
   format?: string
   pages?: Record<string, LayoutPageSettings>
   assets?: Record<string, unknown>
+  records?: unknown
 }
+interface RecordIndex { title: number; rows: string[] }
 interface FileResolver {
   (path: string, url: string, attach: false): ArchiveSource | null
   (path: string, url: string, attach: true): MigrationMediaRef | null
@@ -127,6 +129,9 @@ interface ImportedTable {
   db: Database
   records: Map<string, MigrationPage[]>
   metadata: Map<string, Set<string>>
+  boundless: boolean
+  byFile: Map<string, MigrationPage>
+  assigned: Set<string>
 }
 
 const directory=(path: string): string=>path.slice(0,Math.max(0,path.lastIndexOf('/')))
@@ -134,7 +139,23 @@ const base=(path: string): string=>path.split('/').at(-1)??''
 const stem=(path: string): string=>path.replace(/\.[^./]+$/,'').replace(/([a-f0-9]{32})_all$/i,'$1')
 const displayName=(name: string): string=>name.replace(/(?:\s+|^)(?:boundless-)?[a-f0-9]{32}(?:_all)?$/i,'').trim()||name
 // The unprefixed 32-digit suffix belongs to the existing Notion importer.
-const isBoundlessExport=(path: string): boolean=>/\sboundless-[a-f0-9]{32}$/i.test(base(stem(path)))
+const archiveKey=(path: string): string=>base(stem(path)).match(/\sboundless-([a-f0-9]{32})$/i)?.[1]||''
+const isBoundlessExport=(path: string): boolean=>!!archiveKey(path)
+// Bind only filenames already present in this CSV's own directory. Never use a
+// path, a page id or a reference outside the import as an archive row locator.
+export function archiveRecordIndex(input: unknown): Record<string,RecordIndex> {
+  const result: Record<string,RecordIndex>={}
+  if(!input||typeof input!=='object'||Array.isArray(input))return result
+  const valid=(key:unknown):key is string=>typeof key==='string'&&/^[a-f0-9]{32}$/.test(key)
+  for(const [key,entry] of Object.entries(input)){
+    if(!valid(key)||!entry||typeof entry!=='object')continue
+    const {title,rows}=entry as Partial<RecordIndex>
+    if(typeof title!=='number'||!Number.isSafeInteger(title)||title<0||!Array.isArray(rows)||
+      !rows.every(valid)||new Set(rows).size!==rows.length)continue
+    result[key]={title,rows}
+  }
+  return result
+}
 const markdownDepth=(line: string): number=>Math.min(8,Math.floor((line.match(/^\s*/)?.[0]??'').replace(/\t/g,'  ').length/2))
 const ext=(path: string): string=>(path.split('.').at(-1)??'').toLowerCase()
 const mediaTypes: Record<string, string>={
@@ -320,7 +341,7 @@ export function parseCSVRows(text: unknown, sep = ','): string[][] {
   return rows
 }
 
-export function parseCSVTable(text: unknown, filename = '', fallbackPrefix = '列 ', emptyMessage = '表格为空'): ParsedCsvTable {
+export function parseCSVTable(text: unknown, filename = '', fallbackPrefix = '列 ', emptyMessage = '表格为空', keepEmptyRows=false): ParsedCsvTable {
   const clean = String(text ?? '').replace(/^\uFEFF+/, '')
   const sep = detectCSVDelimiter(clean, filename)
   const parsed = parseCSVRows(clean, sep)
@@ -328,7 +349,7 @@ export function parseCSVTable(text: unknown, filename = '', fallbackPrefix = '�
   if (!parsed.length || !parsed[0].length) throw Error(emptyMessage)
   const rawHeader = parsed.shift()!
   if (rawHeader.length) rawHeader[0] = rawHeader[0].replace(/^\uFEFF+/, '')
-  const dataRows = parsed.filter(r => r.some(v => String(v ?? '').trim()))
+  const dataRows = keepEmptyRows ? parsed : parsed.filter(r => r.some(v => String(v ?? '').trim()))
   let width = rawHeader.length
   for (const r of dataRows) {
     for (let j = r.length - 1; j >= width; j--) {
@@ -434,18 +455,24 @@ export function parseCSVCellValue(doc: NotebookDoc, c: Column, raw: unknown, opt
   return parseCell(doc, c, text, options)
 }
 
+function protectSpreadsheetCell(s: string): string {
+  return /^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s) ? "'" + s : s
+}
 export function formatSafeCSV(rows: readonly (readonly unknown[])[], sep = ','): string {
   return rows.map(r => r.map(cell => {
     let s = cell == null ? '' : String(cell)
     if (s.includes('\r')) s = s.replace(/\r\n?/g, '\n')
-    if (/^[\s]*[=+@\-\t\r]/.test(s) && !/^[-+]\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s)) s = "'" + s
+    s = protectSpreadsheetCell(s)
+    if (s === '' && r.length === 1) return '""'
     return s.includes(sep) || /[\n\r\t;"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
   }).join(sep)).join('\r\n')
 }
 
-function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw: string,getFile: FileResolver,settings?: LayoutPageSettings): ImportedTable{
-  const {top:names,rows}=parseCSVTable(raw,source.path,'列 ','表格没有列名 '+base(source.path))
-  const configured=names.findIndex(x=>settings?.schema?.[x]?.type==='title')
+function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw: string,getFile: FileResolver,settings?: LayoutPageSettings,index?: RecordIndex): ImportedTable{
+  const boundless=isBoundlessExport(source.path)
+  const {top:names,rows}=parseCSVTable(raw,source.path,'列 ','表格没有列名 '+base(source.path),boundless)
+  const binding=boundless&&index&&index.rows.length===rows.length&&index.title<names.length?index:undefined
+  const configured=binding?.title??names.findIndex(x=>settings?.schema?.[x]?.type==='title')
   const initial=configured>=0?configured:Math.max(0,names.findIndex(x=>/^(名称|名字|标题|姓名|name|title)$/i.test(x)))
   function attached(value: string): (ArchiveSource | null)[]{
     return value.split(/,\s+/).map(part=>getFile(source.path,part.match(/^!?\[.*?\]\((.+)\)$/)?.[1]||part,false))
@@ -479,9 +506,11 @@ function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw
   if(settings?.singleToolbar===true)b.singleToolbar=true
   const views=tableViews(db,settings)
   if(views.length)b.views=views
-  for(const fields of rows){
+  const byFile=new Map<string,MigrationPage>()
+  for(const [position,fields] of rows.entries()){
     const title=fields[initial]||''
     const record=row(doc,db,title) as MigrationPage
+    if(binding)byFile.set(binding.rows[position],record)
     metadata.set(record.id,new Set(names.map((name,i)=>name+': '+(fields[i]||''))))
     columns.forEach((c,i)=>{
       if(c===titleCol)return
@@ -504,7 +533,38 @@ function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw
     db.order.sort((a,b)=>(order.get(doc.pages[a].title)??Infinity)-(order.get(doc.pages[b].title)??Infinity))
     db.order.forEach((id,i)=>doc.pages[id].num=i+1)
   }
-  return {db,records,metadata}
+  return {db,records,metadata,boundless,byFile,assigned:new Set()}
+}
+
+function takeRecord(table: ImportedTable, path: string, label: string): MigrationPage | undefined {
+  const fileKey=table.boundless?archiveKey(path):''
+  if(table.byFile.size&&!table.byFile.has(fileKey))return
+  const queue=(key: string)=>{
+    const matches=table.records.get(key)
+    while(matches?.length&&table.assigned.has(matches[0].id))matches.shift()
+    return matches?.shift()
+  }
+  if(!fileKey){
+    const record=queue(label)
+    if(record)table.assigned.add(record.id)
+    return record
+  }
+  // Old archives have no index. An empty title was rendered as the localized
+  // placeholder; a leading apostrophe may be a CSV guard or real note text.
+  const blank=displayName(base(stem(path)))==='Untitled'&&(label==='未命名'||label==='Untitled')
+  const guarded=protectSpreadsheetCell(label)
+  const protectedTitle=(raw: string)=>raw.startsWith("'")&&raw.slice(1).normalize('NFC').trim()===label&&
+    protectSpreadsheetCell(raw.slice(1))===raw
+  let record=table.byFile.get(fileKey)
+  if(record){
+    const original=record.title.normalize('NFC').trim()
+    if(table.assigned.has(record.id)||!(original===label||protectedTitle(record.title)||(!original&&blank)))record=undefined
+  }
+  record??=(blank?queue(''):undefined)??queue(label)??(guarded!==label?queue(guarded):undefined)
+  if(!record)return
+  table.assigned.add(record.id)
+  if(protectedTitle(record.title))record.title=record.title.slice(1)
+  return record
 }
 
 // Build a separate tree in memory. Nothing is written to the user's workspace until confirmation.
@@ -521,12 +581,14 @@ export async function prepareMigration(
   const all=new Map<string, ArchiveSource>(sources.map(f=>[f.path,f]))
   const pages=new Map<string, MigrationPage>(),byStem=new Map<string, MigrationPage | null>(),dbs=new Map<string, ImportedTable | null>(),notionAll=new Map<string, MigrationPage>(),attachments=new Map<string, MigrationAttachment>()
   let layout: Record<string, LayoutPageSettings>={}
+  let records: Record<string,RecordIndex>={}
   const assetNames=new Map<string, string>()
   const manifest=sources.find(f=>['boundless-layout.json','inkstone-layout.json'].includes(base(f.path)))
   if(manifest&&manifest.size<=4*1024*1024){
     const data=JSON.parse(await (await manifest.read(signal||undefined)).text()) as LayoutManifest | null
     if(typeof data?.format==='string'&&['boundless-layout-v1','inkstone-layout-v1'].includes(data.format)){
       layout=data.pages||{}
+      if(data.format==='boundless-layout-v1')records=archiveRecordIndex(data.records)
       if(data.assets&&typeof data.assets==='object'&&!Array.isArray(data.assets)){
         const manifestDir=directory(manifest.path)
         for(const [k,v] of Object.entries(data.assets)){
@@ -620,8 +682,8 @@ export async function prepareMigration(
     if(heading)text=text.slice(heading[0].length).replace(/^\n/,'')
     const label=(heading?.[1]?.trim()||name).normalize('NFC')
     const table=dbs.get(owner(directory(file.path)))
-    const queue=database?null:table?.records.get(label)
-    const p=queue?.shift()||(newPage(label,null,{blocks:[]}) as MigrationPage)
+    const record=table&&!database?takeRecord(table,file.path,label):undefined
+    const p=record||(newPage(label,null,{blocks:[]}) as MigrationPage)
     const style=settings(file.path)
     if(notionId(file.path))p.notionLayout=true
     if(typeof style.icon==='string'&&style.icon.length<=24)p.icon=style.icon
@@ -638,7 +700,7 @@ export async function prepareMigration(
     if(database){
       if(notionId(file.path)&&/_all\.csv$/i.test(file.path))notionAll.set(key,p)
       if(!byStem.has(key))byStem.set(key,p)
-      const imported=importTable(doc,p,file,text,fileFor,style)
+      const imported=importTable(doc,p,file,text,fileFor,style,records[archiveKey(file.path)])
       dbs.set(key,dbs.has(key)?null:imported)
     }else{
       const existing=byStem.get(key)
@@ -937,6 +999,7 @@ export function exportEntries(
     return relativePath(from,target)
   }
   const out: ZipEntry[]=[]
+  const records: Record<string,RecordIndex>={}
   for(const p of active){
     if(p.database)continue
     const path=notePath(p)
@@ -949,11 +1012,13 @@ export function exportEntries(
   for(const db of Object.values(doc.dbs)){
     if(db.trash||!ids.has(db.page))continue
     const path=tablePath(db)
+    const keys:string[]=[]
     const matrix: string[][]=[db.columns.map(c=>c.name)]
     for(const id of db.order){
       if(!ids.has(id))continue
       const record=doc.pages[id]
       if(!record)continue
+      keys.push(archiveKey(notePath(record)))
       matrix.push(db.columns.map(c=>{
         if(c.type==='check'&&record.props[c.id]==null)return ''
         if(c.type==='file'){
@@ -970,9 +1035,10 @@ export function exportEntries(
       }))
     }
     const csvBody=encodeRows&&encodeRows!==delimited?encodeRows(matrix,',',true):formatSafeCSV(matrix,',')
+    if(keys.length)records[archiveKey(path)]={title:db.columns.findIndex(c=>c.type==='title'),rows:keys}
     out.push({path,data:'\ufeff'+csvBody})
   }
   for(const [id,path] of assets)out.push({path,data:(signal?: AbortSignal)=>loadFile(id,signal)})
-  if(assets.size)out.push({path:'boundless-layout.json',data:JSON.stringify({format:'boundless-layout-v1',pages:{},assets:assetNames})})
+  if(assets.size||Object.keys(records).length)out.push({path:'boundless-layout.json',data:JSON.stringify({format:'boundless-layout-v1',pages:{},assets:assetNames,records})})
   return out
 }

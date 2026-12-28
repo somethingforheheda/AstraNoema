@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
+import type {Database} from '../web/types.js'
 import {readZip,writeZip,directoryFiles} from '../public/archive.js'
 import {resolveLink,relativePath,prepareMigration,saveMigration,exportEntries,parseCSVRows,parseCSVTable,inferCSVColumnType,formatSafeCSV,parseCSVCellValue} from '../public/migration.js'
 import {block,display,delimited,pages,validateDoc,importedCaption,workspace,newPage,createDB,col,row} from '../public/model.js'
@@ -410,4 +411,42 @@ test('workspace ZIP restores bracketed attachment names and captions without joi
   assert.equal(page.blocks[0].type,'file')
   assert.equal(page.blocks[1].caption,'图 [1]')
   assert.equal(page.blocks[2].type,'text')
+})
+
+test('workspace ZIP pairs record bodies by file identity even when names collide and files are reordered',async()=>{
+  const original=workspace()
+  const owner=newPage('Ledger',null,{database:true})
+  original.pages[owner.id]=owner
+  original.home=owner.id
+  const b=createDB(original,owner,'Ledger',[col('title','Custom heading')])
+  owner.blocks=[b]
+  const names=['same','same','- draft',"'@target",'@target','Untitled','  =note','', '']
+  names.forEach((title,i)=>{
+    const p=row(original,original.dbs[b.db],title)
+    p.blocks=[block('text','entry '+i)]
+  })
+  const entries=exportEntries(original,pages(original),p=>'# '+(p.title||'未命名')+'\n\n'+p.blocks[0].html,display,delimited,()=>null)
+  const {doc}=await stage(entries.reverse())
+  const table=Object.values<Database>(doc.dbs)[0]
+  const records=table.order.map(id=>doc.pages[id])
+  assert.deepEqual(records.map(r=>r.title),names)
+  assert.deepEqual(records.map(r=>r.blocks[0].html),names.map((_,i)=>'entry '+i))
+})
+
+test('older workspace CSV guards are matched to their own Markdown, with ordinary imports unchanged',async()=>{
+  const ledger='Ledger boundless-'+'a'.repeat(32)
+  const entries=[
+    {path:ledger+'.csv',data:"Title,Tag\n'+one,1\n'@two,2\n,3\n未命名,4\n'=literal,5"},
+    ...['+one','@two','未命名','未命名',"'=literal"].map((title,i)=>({
+      path:ledger+'/'+(i===2?'Untitled':title)+' boundless-'+String(i).repeat(32)+'.md',
+      data:'# '+title+'\n\nRead '+i,
+    })),
+    {path:'Other.csv',data:"Title,Tag\n'+external,12\n,\n"},
+  ]
+  const {doc}=await stage(entries)
+  const records=title=>Object.values<Database>(doc.dbs).find(d=>d.title===title).order.map(id=>doc.pages[id])
+  const restored=records('Ledger')
+  assert.deepEqual(restored.map(p=>p.title),['+one','@two','','未命名',"'=literal"])
+  assert.deepEqual(restored.map(p=>p.blocks[0].html),['Read 0','Read 1','Read 2','Read 3','Read 4'])
+  assert.deepEqual(records('Other').map(p=>p.title),["'+external"])
 })

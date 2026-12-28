@@ -1,5 +1,6 @@
 // Auto-generated from web/transfer-checks.ts by ops/web-build.ts. Do not edit directly.
 import {filePath} from './archive.js'
+import {archiveRecordIndex} from './migration.js'
 import {L} from './ui.js'
 import {validateDoc, clone, has, safeURL, pages, block, escapeText} from './model.js'
 import {TransferError, stopAborted, isRecord, isBlob, isSafeIdentifier, isSimpleName, isValidMime, hasForbiddenProtoKey, stripForbiddenProtoKeys, sha256Hex, SHA256_HEX, FORBIDDEN_KEYS} from './backup.js'
@@ -625,7 +626,7 @@ async function preflightArchiveSources(rawSources, signal) {
             )
           );
         const cleanBlob = new Blob(
-          [JSON.stringify({ format: parsed.format, pages: cleanPages, assets: cleanAssets })],
+          [JSON.stringify({ format: parsed.format, pages: cleanPages, assets: cleanAssets, records: archiveRecordIndex(parsed.records) })],
           { type: "application/json" }
         );
         cleanManifest = {
