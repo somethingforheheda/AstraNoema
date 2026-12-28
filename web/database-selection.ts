@@ -190,7 +190,8 @@ export function reconcileRange(
     sel.clear()
     return null
   }
-  const row = rowIndex.get(active.p)
+  const position = sel.active?.row
+  const row = position != null && rows[position]?.id === active.p ? position : rowIndex.get(active.p)
   const col = cols.findIndex((c) => c.id === active.c)
   if (row === undefined || col < 0) {
     sel.clear()
@@ -369,10 +370,12 @@ export function findMountedCellElement(
   rowId: string,
   colId: string,
   rootDoc: Document = document,
+  drawnIdx?: number,
 ): HTMLElement | null {
   const dbEl = rootDoc.querySelector<HTMLElement>('.database[data-block="' + blockId + '"]')
   if (!dbEl) return null
-  return dbEl.querySelector<HTMLElement>('.db-row[data-row="' + rowId + '"] .db-cell[data-col="' + colId + '"]')
+  const position = drawnIdx == null ? '' : '[data-drawn-idx="' + drawnIdx + '"]'
+  return dbEl.querySelector<HTMLElement>('.db-row[data-row="' + rowId + '"]' + position + ' .db-cell[data-col="' + colId + '"]')
 }
 
 /**
@@ -400,7 +403,9 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
     return this.selections.get(blockId)
   }
 
-  getDrawnIndex(ctx: Ctx, rowId: string | undefined): number {
+  getDrawnIndex(ctx: Ctx, rowId: string | undefined, mounted?: HTMLElement | null): number {
+    const index = mounted ? Number(mounted.dataset.drawnIdx) : this.selections.get(ctx.b.id)?.active?.row
+    if (index != null && rowId && ctx.drawn[index]?.id === rowId) return index
     return getDrawnRowIndex(ctx.drawn, ctx.drawnIndex, rowId)
   }
 
@@ -653,7 +658,7 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
     const rowNodes = ctx.root.querySelectorAll<HTMLElement>('.db-row')
     for (let i = 0; i < rowNodes.length; i++) {
       const rowEl = rowNodes[i]
-      const y = this.getDrawnIndex(ctx, rowEl.dataset.row)
+      const y = this.getDrawnIndex(ctx, rowEl.dataset.row, rowEl)
       const cellNodes = rowEl.querySelectorAll<HTMLElement>('.db-cell')
       for (let j = 0; j < cellNodes.length; j++) {
         const el = cellNodes[j]
@@ -673,12 +678,13 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
   activateCell(el: HTMLElement | null, focus = true, extend = false, addNewRange = false): void {
     if (!el) return
     const block = el.closest<HTMLElement>('.database')?.dataset.block
-    const rowId = el.closest<HTMLElement>('.db-row')?.dataset.row
+    const row = el.closest<HTMLElement>('.db-row')
+    const rowId = row?.dataset.row
     const colId = el.dataset.col
     if (!block || !rowId || !colId) return
     const ctx = this.host.getContext(block)
     if (!ctx) return
-    const y = this.getDrawnIndex(ctx, rowId)
+    const y = this.getDrawnIndex(ctx, rowId, row)
     const x = Number(el.dataset.colIdx)
     if (y < 0 || x < 0) return
 

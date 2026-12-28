@@ -18,7 +18,8 @@ function reconcileRange(sel, active, previous, rows, cols, rowIndex) {
     sel.clear();
     return null;
   }
-  const row = rowIndex.get(active.p);
+  const position = sel.active?.row;
+  const row = position != null && rows[position]?.id === active.p ? position : rowIndex.get(active.p);
   const col = cols.findIndex((c) => c.id === active.c);
   if (row === void 0 || col < 0) {
     sel.clear();
@@ -154,10 +155,11 @@ function isCellCoveredByOverlay(target, state) {
   if (state.hasPickLayer) return true;
   return false;
 }
-function findMountedCellElement(blockId, rowId, colId, rootDoc = document) {
+function findMountedCellElement(blockId, rowId, colId, rootDoc = document, drawnIdx) {
   const dbEl = rootDoc.querySelector('.database[data-block="' + blockId + '"]');
   if (!dbEl) return null;
-  return dbEl.querySelector('.db-row[data-row="' + rowId + '"] .db-cell[data-col="' + colId + '"]');
+  const position = drawnIdx == null ? "" : '[data-drawn-idx="' + drawnIdx + '"]';
+  return dbEl.querySelector('.db-row[data-row="' + rowId + '"]' + position + ' .db-cell[data-col="' + colId + '"]');
 }
 class DatabaseSelectionController {
   selections = /* @__PURE__ */ new Map();
@@ -176,7 +178,9 @@ class DatabaseSelectionController {
   peekSelection(blockId) {
     return this.selections.get(blockId);
   }
-  getDrawnIndex(ctx, rowId) {
+  getDrawnIndex(ctx, rowId, mounted) {
+    const index = mounted ? Number(mounted.dataset.drawnIdx) : this.selections.get(ctx.b.id)?.active?.row;
+    if (index != null && rowId && ctx.drawn[index]?.id === rowId) return index;
     return getDrawnRowIndex(ctx.drawn, ctx.drawnIndex, rowId);
   }
   selectedIds(ctx) {
@@ -401,7 +405,7 @@ class DatabaseSelectionController {
     const rowNodes = ctx.root.querySelectorAll(".db-row");
     for (let i = 0; i < rowNodes.length; i++) {
       const rowEl = rowNodes[i];
-      const y = this.getDrawnIndex(ctx, rowEl.dataset.row);
+      const y = this.getDrawnIndex(ctx, rowEl.dataset.row, rowEl);
       const cellNodes = rowEl.querySelectorAll(".db-cell");
       for (let j = 0; j < cellNodes.length; j++) {
         const el = cellNodes[j];
@@ -420,12 +424,13 @@ class DatabaseSelectionController {
   activateCell(el, focus = true, extend = false, addNewRange = false) {
     if (!el) return;
     const block = el.closest(".database")?.dataset.block;
-    const rowId = el.closest(".db-row")?.dataset.row;
+    const row = el.closest(".db-row");
+    const rowId = row?.dataset.row;
     const colId = el.dataset.col;
     if (!block || !rowId || !colId) return;
     const ctx = this.host.getContext(block);
     if (!ctx) return;
-    const y = this.getDrawnIndex(ctx, rowId);
+    const y = this.getDrawnIndex(ctx, rowId, row);
     const x = Number(el.dataset.colIdx);
     if (y < 0 || x < 0) return;
     const sel = this.selectionFor(block);

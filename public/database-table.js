@@ -469,11 +469,20 @@ class VirtualTableController {
     const vw = this.vscroll.clientWidth || this.ctx.root?.clientWidth || window.innerWidth || 1200;
     return { vh, vw };
   }
+  flatPosition(rowId, drawnIndex) {
+    const positions = this.rowIdToFlat.get(rowId);
+    if (!Array.isArray(positions)) return positions;
+    const current = drawnIndex ?? this.environment.selectionStore.selectionFor(this.ctx.b.id).active?.row;
+    return positions.find((i) => {
+      const item2 = this.flatItems[i];
+      return item2.kind === "row" && item2.drawnIdx === current;
+    }) ?? positions[0];
+  }
   getPinnedIndices() {
     const pinnedRows = [], pinnedCols = [];
     const pin = (rowId, colId) => {
       if (rowId) {
-        const rIdx = this.rowIdToFlat.get(rowId);
+        const rIdx = this.flatPosition(rowId);
         if (rIdx !== void 0) pinnedRows.push(rIdx);
       }
       if (colId) {
@@ -701,6 +710,7 @@ class VirtualTableController {
       const el2 = pooled.el;
       el2.className = "db-row db-vitem db-vrow" + (isRowSelected ? " selected-row" : "") + (color ? " tinted color-" + color.color : "");
       el2.dataset.row = p.id;
+      el2.dataset.drawnIdx = String(item2.drawnIdx);
       el2.dataset.flatIdx = String(flatIdx);
       if (tree) el2.setAttribute("aria-level", String(tree.depth + 1));
       else el2.removeAttribute("aria-level");
@@ -733,6 +743,7 @@ class VirtualTableController {
       role: "row",
       "data-row": p.id,
       "data-flat-idx": String(flatIdx),
+      "data-drawn-idx": String(item2.drawnIdx),
       "aria-level": tree ? tree.depth + 1 : null
     });
     let checkEl = null, rowNoEl = null;
@@ -957,8 +968,8 @@ class VirtualTableController {
     }
     this.measureWrappedRows(pairs);
   }
-  scrollToCell(rowId, colId, rowStart = false) {
-    const flatIdx = this.rowIdToFlat.get(rowId);
+  scrollToCell(rowId, colId, rowStart = false, drawnIndex) {
+    const flatIdx = this.flatPosition(rowId, drawnIndex);
     if (flatIdx === void 0) return;
     const { vh, vw } = this.getViewportSize();
     const mapping = this.virtualizer.computeWindow(this.vscroll.scrollTop, vh, performance.now()).mapping;
@@ -1019,12 +1030,11 @@ class VirtualTableController {
     const wrapAffected = this.wrapColumns.some(({ c }) => depCols.has(c.id));
     const toMeasure = [];
     let totalAdjust = 0, heightsChanged = false;
-    for (const p of rows) {
-      const flatIdx = this.rowIdToFlat.get(p.id);
-      if (flatIdx === void 0) continue;
+    const patchRow = (p, flatIdx) => {
       const item2 = this.flatItems[flatIdx];
-      if (!item2 || item2.kind !== "row") continue;
+      if (!item2 || item2.kind !== "row") return;
       item2.p = p;
+      ctx.drawn[item2.drawnIdx] = p;
       const entry = this.mounted.get(flatIdx);
       const rowEntry = entry && isMountedRowEntry(entry) ? entry : void 0;
       if (wrapAffected) {
@@ -1041,7 +1051,7 @@ class VirtualTableController {
           }
         }
       }
-      if (!rowEntry) continue;
+      if (!rowEntry) return;
       for (const x of changedColIndices) {
         const node = rowEntry.colMap.get(x);
         if (node) {
@@ -1050,6 +1060,11 @@ class VirtualTableController {
           this.observeCell(rowEntry, node);
         }
       }
+    };
+    for (const p of rows) {
+      const positions = this.rowIdToFlat.get(p.id);
+      if (typeof positions === "number") patchRow(p, positions);
+      else if (positions) for (const index of positions) patchRow(p, index);
     }
     const summaries = this.footer ? [this.footer] : this.mounted.values();
     this.summary.patchSummaryEntries(summaries, changedColIndices, ctx, doc, this.metrics);

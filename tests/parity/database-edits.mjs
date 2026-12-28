@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { withWorkspace } from './browser.mjs'
+import { tableFixture, center } from './database-fixture.mjs'
+async function typeCell(p, loc, value) {
+  await loc.click()
+  await loc.press('F2')
+  const input = p.locator('#pop .cell-input')
+  await input.fill(value)
+  await input.press('Enter')
+}
+async function dragFill(p, anchor, tip, kind) {
+  await anchor.click()
+  const start = await center(anchor.locator('.fill-handle'))
+  const end = await center(tip)
+  await p.mouse.move(...start)
+  await p.mouse.down()
+  await p.mouse.move(...end, { steps: 9 })
+  const before = await p.locator('.db-cell.in-fill-preview').count()
+  if (kind === 'escape') await p.keyboard.press('Escape')
+  if (kind === 'outside') await p.mouse.move(1050, 830, { steps: 4 })
+  if (kind === 'blur') await p.evaluate(() => window.dispatchEvent(new Event('blur')))
+  const after = await p.locator('.db-cell.in-fill-preview').count()
+  await p.mouse.up()
+  return { before, after }
+}
+const amount = {
+  fields: [
+    ['score', 'number'],
+    ['memo', 'text'],
+  ],
+  rows: [2, 10, 20, 30, 40, 50].map((score, i) => ({
+    score,
+    memo: ['hidden', 'seed', 'abc', 'def', 'ghi', 'last'][i],
+  })),
+  view: { filters: [{ col: 'score', op: 'gte', value: '10' }], sorts: [{ col: 'score', desc: false }] },
+}
+test('Moving out of a filtered grid does not redirect keyboard input to the first row', async () =>
+  withWorkspace(async (base, browser) => {
+    const { p, props, cell, changes, errors, save, reload } = await tableFixture(base, browser, amount)
+    try {
+      assert.equal(await p.locator('.db-row[data-row]').count(), 5)
+      const flushed = save()
+      await typeCell(p, cell(3, 'score'), '5')
+      await flushed
+      await cell(3, 'score').waitFor({ state: 'detached' })
+      const next = await p.evaluate(() => document.activeElement?.closest('[data-row]')?.dataset.row)
+      await p.keyboard.type('888')
+      await p.keyboard.press('Enter')
+      await delay(490)
+      const scores = (await props()).map((x) => x.score)
+      assert.ok(!next || next === 'task4')
+      assert.deepEqual(scores, [2, 10, 20, 5, 40, 50])
+      assert.deepEqual(changes, [['task3']])
+      assert.deepEqual(errors, [])
+      await reload()
+      assert.equal(await cell(1, 'score').innerText(), '10')
+    } finally {
+      await p.context().close()
+    }
+  }))
+for (const mode of ['escape', 'outside', 'blur', 'commit'])
+  test('Grid fill ' + mode, async () =>
+    withWorkspace(async (base, browser) => {
+      const { p, props, cell, changes, errors, save, reload } = await tableFixture(base, browser, amount)
+      try {
+        const committed = mode === 'commit' ? save() : null
+        const preview = await dragFill(p, cell(1), cell(3), mode)
+        if (committed) await committed
+        else await delay(510)
+        const values = (await props()).map((x) => x.memo)
+        assert.equal(preview.before, 2)
+        assert.deepEqual(errors, [])
+        if (mode === 'commit') {
+          assert.deepEqual(changes.flat().sort(), ['task2', 'task3'])
+          assert.deepEqual(values, ['hidden', 'seed', 'seed', 'seed', 'ghi', 'last'])
+        } else {
+          assert.equal(preview.after, 0)
+          assert.deepEqual(changes, [])
+          assert.deepEqual(
+            values,
+            amount.rows.map((x) => x.memo),
+          )
+        }
+        await reload()
+        assert.equal(await cell(3).innerText(), mode === 'commit' ? 'seed' : 'def')
+      } finally {
+        await p.context().close()
+      }
+    }),
+  )
+for (const mode of ['first group', 'second group', 'series'])
+  test(mode + ': a grouped record has distinct visual positions and one persistent value', async () =>
+    withWorkspace(async (base, browser) => {
+      const rows = [
+        { score: 1, tags: ['alpha'], memo: 'hidden' },
+        { score: 11, tags: ['alpha', 'beta'], memo: 'initial' },
+        { score: 13, tags: ['alpha'], memo: 'read' },
+        { score: 17, tags: ['alpha'], memo: 'protected' },
+        { score: 23, tags: ['beta'], memo: 'elsewhere' },
+      ]
+      const { p, props, cell, changes, errors, save, reload } = await tableFixture(base, browser, {
+        fields: [...amount.fields, ['tags', 'multi', ['alpha', 'beta']]],
+        rows,
+        view: { filters: amount.view.filters, group: 'tags' },
+      })
+      try {
+        await cell(1, 'memo', 1).waitFor()
+        const visible = await p
+          .locator('.db-row[data-row]')
+          .evaluateAll((rows) => rows.map((x) => x.dataset.row))
+        assert.deepEqual(visible, ['task1', 'task2', 'task3', 'task1', 'task4'])
+        if (mode === 'series') {
+          const src = cell(1, 'score', 0)
+          const dst = cell(4, 'score')
+          await p.keyboard.down('Alt')
+          const fillSaved = save()
+          await dragFill(p, src, dst, 'commit')
+          await p.keyboard.up('Alt')
+          await fillSaved
+          const values = (await props()).map((r) => r.score)
+          assert.deepEqual(values, [1, 11, 12, 13, 14])
+          assert.deepEqual(changes.flat().sort(), ['task2', 'task3', 'task4'])
+          assert.deepEqual(errors, [])
+        } else if (mode === 'second group') {
+          const active = () =>
+            p.evaluate(() => [
+              document.activeElement?.closest('[data-row]')?.dataset.row,
+              Array.from(document.querySelectorAll('.db-row[data-row]')).findIndex((el) =>
+                el.contains(document.activeElement),
+              ),
+            ])
+          await cell(1, 'memo', 1).click()
+          const initial = await active()
+          await p.keyboard.press('ArrowUp')
+          const up = await active()
+          await p.keyboard.press('ArrowDown')
+          const down = await active()
+          await p.keyboard.press('ArrowDown')
+          const last = await active()
+          const saved = save()
+          await typeCell(p, cell(1, 'memo', 1), 'updated')
+          await saved
+          const copies = await p.locator('[data-row=task1] .db-cell[data-col=memo]').allInnerTexts()
+          assert.deepEqual(await active(), ['task4', 4])
+          changes.length = 0
+          const fillSaved = save()
+          const preview = await dragFill(p, cell(1, 'memo', 1), cell(4), 'commit')
+          await fillSaved
+          const values = (await props()).map((r) => r.memo)
+          assert.deepEqual(
+            [initial, up, down, last],
+            [
+              ['task1', 3],
+              ['task3', 2],
+              ['task1', 3],
+              ['task4', 4],
+            ],
+          )
+          assert.deepEqual(copies, ['updated', 'updated'])
+          assert.equal(preview.before, 1)
+          assert.deepEqual(changes, [['task4']])
+          assert.deepEqual(values, ['hidden', 'updated', 'read', 'protected', 'updated'])
+          assert.deepEqual(errors, [])
+        } else {
+          const saved = save()
+          await typeCell(p, cell(1), 'merged')
+          await saved
+          const copies = await p.locator('[data-row=task1] .db-cell[data-col=memo]').allInnerTexts()
+          changes.length = 0
+          const fillSaved = save()
+          const preview = await dragFill(p, cell(1), cell(2), 'commit')
+          await fillSaved
+          const values = (await props()).map((r) => r.memo)
+          assert.deepEqual(copies, ['merged', 'merged'])
+          assert.equal(preview.before, 1)
+          assert.deepEqual(changes, [['task2']])
+          assert.deepEqual(values, ['hidden', 'merged', 'merged', 'protected', 'elsewhere'])
+          assert.deepEqual(errors, [])
+        }
+        await reload()
+        assert.equal(await cell(3).innerText(), 'protected')
+        if (mode === 'series') {
+          assert.equal(await cell(1, 'score', 1).innerText(), '11')
+          assert.equal(await cell(4, 'score').innerText(), '14')
+        } else {
+          assert.equal(await cell(1, 'memo', 1).innerText(), mode === 'first group' ? 'merged' : 'updated')
+        }
+        assert.deepEqual(errors, [])
+      } finally {
+        await p.context().close()
+      }
+    }),
+  )

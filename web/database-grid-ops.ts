@@ -16,6 +16,7 @@ export interface EdgeAutoScrollerLike {
 }
 
 export interface FillDragState {
+  pointerId?: number
   block: string
   drawn: Page[]
   cols: Column[]
@@ -42,7 +43,7 @@ export interface FillAxisSlice {
 
 export interface GridScrollController {
   readonly vscroll: HTMLElement
-  scrollToCell(rowId: string, colId: string, rowStart?: boolean): void
+  scrollToCell(rowId: string, colId: string, rowStart?: boolean, drawnIndex?: number): void
 }
 
 export interface GridOpsHost<Ctx extends DatabaseSelectionContext = DatabaseSelectionContext> {
@@ -146,7 +147,8 @@ export function computeNextCellStep(
   rowCount: number,
   colCount: number,
 ): CellCoord | null {
-  if (rowCount <= 0 || colCount <= 0) return null
+  // A just-committed edit can remove the row from its own filter.
+  if (curRow < 0 || curRow >= rowCount || curCol < 0 || curCol >= colCount) return null
   let nextRow = curRow + dy
   let nextCol = curCol + dx
   if (nextCol >= colCount) {
@@ -215,10 +217,12 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     handle.setAttribute('aria-label', this.host.L('拖动填充序列', 'Drag to fill series'))
     handle.dataset.tip = this.host.L('拖动填充（按住 Alt 递增步长）', 'Drag to fill (hold Alt to increment)')
     handle.onpointerdown = (e: PointerEvent) => {
+      if (e.button !== 0 || !e.isPrimary || this.fillDrag) return
       this.host.stop(e)
       const rect = this.selection.selectionFor(ctx.b.id).primaryRange()
       if (!rect) return
       this.fillDrag = {
+        pointerId: e.pointerId,
         block: ctx.b.id,
         drawn: ctx.drawn,
         cols: ctx.cols,
@@ -274,17 +278,26 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (!ctx || !doc || ctx.locked || ctx.drawn !== drag.drawn || ctx.cols !== drag.cols) return
     const s = drag.source
     const t = drag.target
-    if (isSameRect(s, t) || !drag.axis) return
+    if (isSameRect(s, t) || !drag.axis || s.top < 0 || s.bottom >= ctx.drawn.length) return
     const vertical = drag.axis === 'vertical'
     const slice = vertical ? computeVerticalFillSlice(s, t) : computeHorizontalFillSlice(s, t)
     if (!slice) return
     const columns = ctx.cols.slice(vertical ? s.left : slice.start, (vertical ? s.right : slice.end) + 1)
     if (!columns.some(col => this.writable(ctx, col))) return
-    const rows = new Set<Page>()
-    for (let y = vertical ? slice.start : s.top; y <= (vertical ? slice.end : s.bottom); y++) {
+    // A multi-select group can display the same record twice. Walk the series
+    // in drag order, counting each destination once and never replacing a seed.
+    const destinations: Page[] = []
+    const seen = new Set<string>()
+    if (vertical) for (let y = s.top; y <= s.bottom; y++) seen.add(ctx.drawn[y].id)
+    const count = vertical ? slice.count : s.bottom - s.top + 1
+    for (let i = 0; i < count; i++) {
+      const y = vertical ? (slice.reverse ? slice.end - i : slice.start + i) : s.top + i
       const rec = ctx.drawn[y]
-      if (rec && rec.db === ctx.db.id && this.host.canEditPage(rec)) rows.add(rec)
+      if (!rec || seen.has(rec.id)) continue
+      seen.add(rec.id)
+      destinations.push(rec)
     }
+    const rows = new Set(destinations.filter(rec => rec.db === ctx.db.id && this.host.canEditPage(rec)))
     if (!rows.size) return
     const applied = this.host.changeRecords(
       ctx, rows,
@@ -297,12 +310,12 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
               const srcRow = ctx.drawn[y]
               srcVals.push(srcRow ? this.host.readCell(doc, srcRow, col) : undefined)
             }
-            const filled: unknown[] = computeFillSeries(srcVals, slice.count, col.type, {
+            const filled: unknown[] = computeFillSeries(srcVals, destinations.length, col.type, {
               reverse: slice.reverse,
               forceStep: altKey,
             })
-            for (let i = 0; i < slice.count; i++) {
-              const targetRow = ctx.drawn[slice.reverse ? slice.end - i : slice.start + i]
+            for (let i = 0; i < destinations.length; i++) {
+              const targetRow = destinations[i]
               if (rows.has(targetRow)) {
                 this.host.writeCell(doc, targetRow, col, this.host.cloneValue(filled[i]))
               }
@@ -312,9 +325,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
           const refCol = ctx.cols[s.left]
           const refType = refCol?.type ?? 'text'
           const people = this.host.getTeamPeople()
-          for (let y = s.top; y <= s.bottom; y++) {
-            const rec = ctx.drawn[y]
-            if (!rows.has(rec)) continue
+          for (const rec of rows) {
             const srcVals: unknown[] = []
             for (let x = s.left; x <= s.right; x++) {
               const srcCol = ctx.cols[x]
@@ -367,8 +378,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const targetRow = active.drawn[next.row]
     const targetCol = active.cols[next.col]
     const ctrl = this.host.getController(active.b.id)
-    if (ctrl) ctrl.scrollToCell(targetRow.id, targetCol.id, dx > 0 && next.col === 0)
-    const el = findMountedCellElement(active.b.id, targetRow.id, targetCol.id)
+    if (ctrl) ctrl.scrollToCell(targetRow.id, targetCol.id, dx > 0 && next.col === 0, next.row)
+    const el = findMountedCellElement(active.b.id, targetRow.id, targetCol.id, document, next.row)
     if (el) {
       if (!ctrl) el.scrollIntoView({block: 'nearest', inline: 'nearest'})
       this.selection.activateCell(el, true, extend)
@@ -575,8 +586,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       const first = ctx.drawn[0]
       const col0 = ctx.cols[0]
       if (first && col0) {
-        this.host.getController(ctx.b.id)?.scrollToCell(first.id, col0.id, true)
-        this.selection.activateCell(findMountedCellElement(ctx.b.id, first.id, col0.id), true, e.shiftKey)
+        this.host.getController(ctx.b.id)?.scrollToCell(first.id, col0.id, true, 0)
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, first.id, col0.id, document, 0), true, e.shiftKey)
       }
       return
     }
@@ -585,8 +596,9 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       const last = ctx.drawn[ctx.drawn.length - 1]
       const colLast = ctx.cols[ctx.cols.length - 1]
       if (last && colLast) {
-        this.host.getController(ctx.b.id)?.scrollToCell(last.id, colLast.id)
-        this.selection.activateCell(findMountedCellElement(ctx.b.id, last.id, colLast.id), true, e.shiftKey)
+        const idx = ctx.drawn.length - 1
+        this.host.getController(ctx.b.id)?.scrollToCell(last.id, colLast.id, false, idx)
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, last.id, colLast.id, document, idx), true, e.shiftKey)
       }
       return
     }
@@ -596,8 +608,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       const idx = computePageJumpRow(curIdx, e.key === 'PageDown' ? 1 : -1, ctx.drawn.length, 15)
       const target = idx >= 0 ? ctx.drawn[idx] : undefined
       if (target) {
-        this.host.getController(ctx.b.id)?.scrollToCell(target.id, col.id)
-        this.selection.activateCell(findMountedCellElement(ctx.b.id, target.id, col.id), true, e.shiftKey)
+        this.host.getController(ctx.b.id)?.scrollToCell(target.id, col.id, false, idx)
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, target.id, col.id, document, idx), true, e.shiftKey)
       }
       return
     }
@@ -634,7 +646,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (e.key === 'Enter' || e.key === 'F2' || e.key === ' ') {
       this.host.stop(e)
       this.host.getController(ctx.b.id)?.scrollToCell(page.id, col.id)
-      this.host.editCell(ctx, page, col, findMountedCellElement(ctx.b.id, page.id, col.id) ?? el, {
+      this.host.editCell(ctx, page, col, el, {
         select: e.key === 'Enter',
       })
       return
@@ -642,7 +654,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (e.key.length === 1 && col.type !== 'check') {
       this.host.stop(e)
       this.host.getController(ctx.b.id)?.scrollToCell(page.id, col.id)
-      this.host.editCell(ctx, page, col, findMountedCellElement(ctx.b.id, page.id, col.id) ?? el, {
+      this.host.editCell(ctx, page, col, el, {
         initial: e.key,
       })
     }
@@ -683,19 +695,34 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     }
   }
 
+  private fillPosition(drag: FillDragState, e: PointerEvent) {
+    const ctx = this.host.getContext(drag.block)
+    if (!ctx || ctx.locked || ctx.drawn !== drag.drawn || ctx.cols !== drag.cols) return
+    const cell = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('.db-cell')
+    if (!cell || cell.closest('.database') !== ctx.root) return
+    const row = cell.closest<HTMLElement>('.db-row')
+    const r = this.selection.getDrawnIndex(ctx, row?.dataset.row, row)
+    const c = Number(cell.dataset.colIdx)
+    if (r < 0 || !Number.isInteger(c) || c < 0 || c >= ctx.cols.length) return
+    return computeFillDragTarget(drag.source, r, c)
+  }
+
+  private clearFillPreview(): void {
+    for (const el of document.querySelectorAll('.db-cell.in-fill-preview')) el.classList.remove('in-fill-preview')
+  }
+
   private handlePointerMove(e: PointerEvent): void {
     if (this.fillDrag && (e.buttons & 1)) {
+      if (this.fillDrag.pointerId !== e.pointerId) return
       const ctrl = this.host.getController(this.fillDrag.block)
       const ctx = this.host.getContext(this.fillDrag.block)
       if (!ctx) return
       this.autoScroller.update(ctrl?.vscroll ?? null, e.clientX, e.clientY)
-      const hit = document.elementFromPoint(e.clientX, e.clientY)
-      const target = hit instanceof Element ? hit.closest<HTMLElement>('.db-cell') : null
-      if (!target || target.closest<HTMLElement>('.database')?.dataset.block !== this.fillDrag.block) return
-      const r = this.selection.getDrawnIndex(ctx, target.closest<HTMLElement>('.db-row')?.dataset.row)
-      const c = Number(target.dataset.colIdx)
-      if (r < 0 || c < 0) return
-      const next = computeFillDragTarget(this.fillDrag.source, r, c)
+      const next = this.fillPosition(this.fillDrag, e)
+      if (!next) {
+        this.clearFillPreview()
+        return
+      }
       this.fillDrag.axis = next.axis
       this.fillDrag.target = next.target
       const s = this.fillDrag.source
@@ -703,7 +730,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       const rowNodes = ctx.root.querySelectorAll<HTMLElement>('.db-row')
       for (let i = 0; i < rowNodes.length; i++) {
         const rowEl = rowNodes[i]
-        const ry = this.selection.getDrawnIndex(ctx, rowEl.dataset.row)
+        const ry = this.selection.getDrawnIndex(ctx, rowEl.dataset.row, rowEl)
         const cellNodes = rowEl.querySelectorAll<HTMLElement>('.db-cell')
         for (let j = 0; j < cellNodes.length; j++) {
           const cellEl = cellNodes[j]
@@ -730,17 +757,16 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     }
   }
 
-  private endDrag(e: PointerEvent): void {
+  private endDrag(e?: PointerEvent): void {
+    if (e && this.fillDrag && this.fillDrag.pointerId !== e.pointerId) return
     this.autoScroller.stop()
     if (this.fillDrag) {
       const drag = this.fillDrag
       this.fillDrag = null
-      const previewCells = document.querySelectorAll<HTMLElement>('.db-cell.in-fill-preview')
-      for (let i = 0; i < previewCells.length; i++) {
-        previewCells[i].classList.remove('in-fill-preview')
-      }
-      if (e.type !== 'pointercancel') {
-        this.applyFillDrag(drag, e.altKey)
+      this.clearFillPreview()
+      if (e?.type === 'pointerup') {
+        const hit = this.fillPosition(drag, e)
+        if (hit) this.applyFillDrag({ ...drag, ...hit }, e.altKey)
         this.suppressNextClick()
       }
     }
@@ -761,6 +787,12 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (this.listenersDisposer) return this.listenersDisposer
     const onPointerMove = (e: PointerEvent): void => this.handlePointerMove(e)
     const onEndDrag = (e: PointerEvent): void => this.endDrag(e)
+    const onBlur = (): void => this.endDrag()
+    const cancelFill = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || !this.fillDrag) return
+      this.host.stop(e)
+      this.endDrag()
+    }
     const onDragOver = (e: DragEvent): void => {
       if (this.host.getDragType() !== 'dbrow') return
       const vscroll = e.target instanceof Element ? e.target.closest<HTMLElement>('.db-vscroll') : null
@@ -780,6 +812,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     document.addEventListener('drop', onStopScroll, true)
     window.addEventListener('pointerup', onEndDrag)
     window.addEventListener('pointercancel', onEndDrag)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('keydown', cancelFill, true)
     document.addEventListener('pointerdown', onOutsidePointerDown, true)
     document.addEventListener('copy', onCopy)
     document.addEventListener('cut', onCut)
@@ -792,6 +826,9 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       document.removeEventListener('drop', onStopScroll, true)
       window.removeEventListener('pointerup', onEndDrag)
       window.removeEventListener('pointercancel', onEndDrag)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('keydown', cancelFill, true)
+      this.endDrag()
       document.removeEventListener('pointerdown', onOutsidePointerDown, true)
       document.removeEventListener('copy', onCopy)
       document.removeEventListener('cut', onCut)

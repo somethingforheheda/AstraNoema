@@ -136,7 +136,7 @@ export interface FlatItemsPlan {
   items: VirtualItem[]
   drawn: Page[]
   drawnIndex: Map<string, number>
-  rowIdToFlat: Map<string, number>
+  rowIdToFlat: Map<string, number | number[]>
   heights: Int32Array
   footerItem: SummaryItem | null
 }
@@ -235,7 +235,7 @@ export function buildTableFlatItems(
   const items: VirtualItem[]=[]
   const drawn: Page[]=[]
   const drawnIndex=new Map<string, number>()
-  const rowIdToFlat=new Map<string, number>()
+  const rowIdToFlat=new Map<string, number | number[]>()
   const nested=Boolean(db.subitems&&(!v.subitems||v.subitems==='nested'))
   let rowCounter=0
   let footerItem: SummaryItem | null=null
@@ -243,9 +243,14 @@ export function buildTableFlatItems(
   const pushRow=(p: Page, tree: RecordTreeNode | null, groupKey: string, subKey?: string): void=>{
     const dIdx=drawn.length
     drawn.push(p)
-    drawnIndex.set(p.id,dIdx)
+    if(!drawnIndex.has(p.id))drawnIndex.set(p.id,dIdx)
     const flatIdx=items.length
-    rowIdToFlat.set(p.id,flatIdx)
+    // A multi-select group may render the same record more than once.
+    // Keep the single-index fast path for ordinary (including large) tables.
+    const earlier=rowIdToFlat.get(p.id)
+    if(earlier===undefined)rowIdToFlat.set(p.id,flatIdx)
+    else if(typeof earlier==='number')rowIdToFlat.set(p.id,[earlier,flatIdx])
+    else earlier.push(flatIdx)
     items.push({kind:'row',key:'r:'+p.id+':'+groupKey+(subKey!==undefined?':'+subKey:''),p,rowNo:rowCounter++,drawnIdx:dIdx,groupKey,subKey,tree})
   }
 

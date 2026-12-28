@@ -80,9 +80,12 @@ function buildTableFlatItems(doc, ctx, baseHeight, hasWrapColumns, estimateWrapp
   const pushRow = (p, tree, groupKey, subKey) => {
     const dIdx = drawn.length;
     drawn.push(p);
-    drawnIndex.set(p.id, dIdx);
+    if (!drawnIndex.has(p.id)) drawnIndex.set(p.id, dIdx);
     const flatIdx = items.length;
-    rowIdToFlat.set(p.id, flatIdx);
+    const earlier = rowIdToFlat.get(p.id);
+    if (earlier === void 0) rowIdToFlat.set(p.id, flatIdx);
+    else if (typeof earlier === "number") rowIdToFlat.set(p.id, [earlier, flatIdx]);
+    else earlier.push(flatIdx);
     items.push({ kind: "row", key: "r:" + p.id + ":" + groupKey + (subKey !== void 0 ? ":" + subKey : ""), p, rowNo: rowCounter++, drawnIdx: dIdx, groupKey, subKey, tree });
   };
   const pushRowList = (list, groupKey, subKey) => {

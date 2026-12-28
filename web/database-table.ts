@@ -210,7 +210,7 @@ export class VirtualTableController{
   ctx: DatabaseContext
   virtualizer: VirtualizerLike
   flatItems: VirtualItem[]
-  rowIdToFlat: Map<string, number>
+  rowIdToFlat: Map<string, number | number[]>
   axes: SelectionAxes | null
   heightCache: Map<string, WrappedRowHeightRecord>
   pendingMeasurements: Map<number, MountedRowEntry>
@@ -627,11 +627,21 @@ export class VirtualTableController{
     return {vh,vw}
   }
 
+  private flatPosition(rowId: string, drawnIndex?: number): number | undefined {
+    const positions=this.rowIdToFlat.get(rowId)
+    if(!Array.isArray(positions))return positions
+    const current=drawnIndex??this.environment.selectionStore.selectionFor(this.ctx.b.id).active?.row
+    return positions.find(i=>{
+      const item=this.flatItems[i]
+      return item.kind==='row'&&item.drawnIdx===current
+    })??positions[0]
+  }
+
   getPinnedIndices(): {pinnedRows: number[]; pinnedCols: number[]} {
     const pinnedRows: number[]=[],pinnedCols: number[]=[]
     const pin=(rowId: string | null | undefined, colId: string | null | undefined): void=>{
       if(rowId){
-        const rIdx=this.rowIdToFlat.get(rowId)
+        const rIdx=this.flatPosition(rowId)
         if(rIdx!==undefined)pinnedRows.push(rIdx)
       }
       if(colId){
@@ -855,6 +865,7 @@ export class VirtualTableController{
       const el=pooled.el
       el.className='db-row db-vitem db-vrow'+(isRowSelected?' selected-row':'')+(color?' tinted color-'+color.color:'')
       el.dataset.row=p.id
+      el.dataset.drawnIdx=String(item.drawnIdx)
       el.dataset.flatIdx=String(flatIdx)
       if(tree)el.setAttribute('aria-level',String(tree.depth+1))
       else el.removeAttribute('aria-level')
@@ -883,7 +894,7 @@ export class VirtualTableController{
     }
     const el=h('div',{
       class:'db-row db-vitem db-vrow'+(isRowSelected?' selected-row':'')+(color?' tinted color-'+color.color:''),
-      role:'row','data-row':p.id,'data-flat-idx':String(flatIdx),'aria-level':tree?tree.depth+1:null,
+      role:'row','data-row':p.id,'data-flat-idx':String(flatIdx),'data-drawn-idx':String(item.drawnIdx),'aria-level':tree?tree.depth+1:null,
     })
     let checkEl: HTMLInputElement | null=null,rowNoEl: HTMLElement | null=null
     // Even with a zero-width touch gutter, attach the hold gesture to the row.
@@ -1120,8 +1131,8 @@ export class VirtualTableController{
     this.measureWrappedRows(pairs)
   }
 
-  scrollToCell(rowId: string, colId: string, rowStart=false): void {
-    const flatIdx=this.rowIdToFlat.get(rowId)
+  scrollToCell(rowId: string, colId: string, rowStart=false, drawnIndex?: number): void {
+    const flatIdx=this.flatPosition(rowId,drawnIndex)
     if(flatIdx===undefined)return
     const {vh,vw}=this.getViewportSize()
     const mapping=this.virtualizer.computeWindow(this.vscroll.scrollTop,vh,performance.now()).mapping
@@ -1184,12 +1195,11 @@ export class VirtualTableController{
     const wrapAffected=this.wrapColumns.some(({c})=>depCols.has(c.id))
     const toMeasure: Array<[number, MountedRowEntry]>=[]
     let totalAdjust=0,heightsChanged=false
-    for(const p of rows){
-      const flatIdx=this.rowIdToFlat.get(p.id)
-      if(flatIdx===undefined)continue
+    const patchRow=(p: Page,flatIdx: number)=>{
       const item=this.flatItems[flatIdx]
-      if(!item||item.kind!=='row')continue
+      if(!item||item.kind!=='row')return
       item.p=p
+      ctx.drawn[item.drawnIdx]=p
       const entry=this.mounted.get(flatIdx)
       const rowEntry=entry&&isMountedRowEntry(entry)?entry:undefined
       if(wrapAffected){
@@ -1201,7 +1211,7 @@ export class VirtualTableController{
           if(delta!==0){heightsChanged=true;totalAdjust+=scrollAdjust}
         }
       }
-      if(!rowEntry)continue
+      if(!rowEntry)return
       for(const x of changedColIndices){
         const node=rowEntry.colMap.get(x)
         if(node){
@@ -1210,6 +1220,11 @@ export class VirtualTableController{
           this.observeCell(rowEntry,node)
         }
       }
+    }
+    for(const p of rows){
+      const positions=this.rowIdToFlat.get(p.id)
+      if(typeof positions==='number')patchRow(p,positions)
+      else if(positions)for(const index of positions)patchRow(p,index)
     }
     // Include the sticky footer, even when the edited row scrolls out of view.
     const summaries: Iterable<PatchableSummaryEntry>=this.footer?[this.footer]:this.mounted.values()

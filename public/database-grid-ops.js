@@ -40,7 +40,7 @@ function computeHorizontalFillSlice(source, target) {
   return { reverse, start, end, count };
 }
 function computeNextCellStep(curRow, curCol, dy, dx, rowCount, colCount) {
-  if (rowCount <= 0 || colCount <= 0) return null;
+  if (curRow < 0 || curRow >= rowCount || curCol < 0 || curCol >= colCount) return null;
   let nextRow = curRow + dy;
   let nextCol = curCol + dx;
   if (nextCol >= colCount) {
@@ -89,10 +89,12 @@ class TableGridOpsController {
     handle.setAttribute("aria-label", this.host.L("\u62D6\u52A8\u586B\u5145\u5E8F\u5217", "Drag to fill series"));
     handle.dataset.tip = this.host.L("\u62D6\u52A8\u586B\u5145\uFF08\u6309\u4F4F Alt \u9012\u589E\u6B65\u957F\uFF09", "Drag to fill (hold Alt to increment)");
     handle.onpointerdown = (e) => {
+      if (e.button !== 0 || !e.isPrimary || this.fillDrag) return;
       this.host.stop(e);
       const rect = this.selection.selectionFor(ctx.b.id).primaryRange();
       if (!rect) return;
       this.fillDrag = {
+        pointerId: e.pointerId,
         block: ctx.b.id,
         drawn: ctx.drawn,
         cols: ctx.cols,
@@ -142,17 +144,24 @@ class TableGridOpsController {
     if (!ctx || !doc || ctx.locked || ctx.drawn !== drag.drawn || ctx.cols !== drag.cols) return;
     const s = drag.source;
     const t = drag.target;
-    if (isSameRect(s, t) || !drag.axis) return;
+    if (isSameRect(s, t) || !drag.axis || s.top < 0 || s.bottom >= ctx.drawn.length) return;
     const vertical = drag.axis === "vertical";
     const slice = vertical ? computeVerticalFillSlice(s, t) : computeHorizontalFillSlice(s, t);
     if (!slice) return;
     const columns = ctx.cols.slice(vertical ? s.left : slice.start, (vertical ? s.right : slice.end) + 1);
     if (!columns.some((col) => this.writable(ctx, col))) return;
-    const rows = /* @__PURE__ */ new Set();
-    for (let y = vertical ? slice.start : s.top; y <= (vertical ? slice.end : s.bottom); y++) {
+    const destinations = [];
+    const seen = /* @__PURE__ */ new Set();
+    if (vertical) for (let y = s.top; y <= s.bottom; y++) seen.add(ctx.drawn[y].id);
+    const count = vertical ? slice.count : s.bottom - s.top + 1;
+    for (let i = 0; i < count; i++) {
+      const y = vertical ? slice.reverse ? slice.end - i : slice.start + i : s.top + i;
       const rec = ctx.drawn[y];
-      if (rec && rec.db === ctx.db.id && this.host.canEditPage(rec)) rows.add(rec);
+      if (!rec || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      destinations.push(rec);
     }
+    const rows = new Set(destinations.filter((rec) => rec.db === ctx.db.id && this.host.canEditPage(rec)));
     if (!rows.size) return;
     const applied = this.host.changeRecords(
       ctx,
@@ -166,12 +175,12 @@ class TableGridOpsController {
               const srcRow = ctx.drawn[y];
               srcVals.push(srcRow ? this.host.readCell(doc, srcRow, col) : void 0);
             }
-            const filled = computeFillSeries(srcVals, slice.count, col.type, {
+            const filled = computeFillSeries(srcVals, destinations.length, col.type, {
               reverse: slice.reverse,
               forceStep: altKey
             });
-            for (let i = 0; i < slice.count; i++) {
-              const targetRow = ctx.drawn[slice.reverse ? slice.end - i : slice.start + i];
+            for (let i = 0; i < destinations.length; i++) {
+              const targetRow = destinations[i];
               if (rows.has(targetRow)) {
                 this.host.writeCell(doc, targetRow, col, this.host.cloneValue(filled[i]));
               }
@@ -181,9 +190,7 @@ class TableGridOpsController {
           const refCol = ctx.cols[s.left];
           const refType = refCol?.type ?? "text";
           const people = this.host.getTeamPeople();
-          for (let y = s.top; y <= s.bottom; y++) {
-            const rec = ctx.drawn[y];
-            if (!rows.has(rec)) continue;
+          for (const rec of rows) {
             const srcVals = [];
             for (let x = s.left; x <= s.right; x++) {
               const srcCol = ctx.cols[x];
@@ -224,8 +231,8 @@ class TableGridOpsController {
     const targetRow = active.drawn[next.row];
     const targetCol = active.cols[next.col];
     const ctrl = this.host.getController(active.b.id);
-    if (ctrl) ctrl.scrollToCell(targetRow.id, targetCol.id, dx > 0 && next.col === 0);
-    const el = findMountedCellElement(active.b.id, targetRow.id, targetCol.id);
+    if (ctrl) ctrl.scrollToCell(targetRow.id, targetCol.id, dx > 0 && next.col === 0, next.row);
+    const el = findMountedCellElement(active.b.id, targetRow.id, targetCol.id, document, next.row);
     if (el) {
       if (!ctrl) el.scrollIntoView({ block: "nearest", inline: "nearest" });
       this.selection.activateCell(el, true, extend);
@@ -402,8 +409,8 @@ class TableGridOpsController {
       const first = ctx.drawn[0];
       const col0 = ctx.cols[0];
       if (first && col0) {
-        this.host.getController(ctx.b.id)?.scrollToCell(first.id, col0.id, true);
-        this.selection.activateCell(findMountedCellElement(ctx.b.id, first.id, col0.id), true, e.shiftKey);
+        this.host.getController(ctx.b.id)?.scrollToCell(first.id, col0.id, true, 0);
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, first.id, col0.id, document, 0), true, e.shiftKey);
       }
       return;
     }
@@ -412,8 +419,9 @@ class TableGridOpsController {
       const last = ctx.drawn[ctx.drawn.length - 1];
       const colLast = ctx.cols[ctx.cols.length - 1];
       if (last && colLast) {
-        this.host.getController(ctx.b.id)?.scrollToCell(last.id, colLast.id);
-        this.selection.activateCell(findMountedCellElement(ctx.b.id, last.id, colLast.id), true, e.shiftKey);
+        const idx = ctx.drawn.length - 1;
+        this.host.getController(ctx.b.id)?.scrollToCell(last.id, colLast.id, false, idx);
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, last.id, colLast.id, document, idx), true, e.shiftKey);
       }
       return;
     }
@@ -423,8 +431,8 @@ class TableGridOpsController {
       const idx = computePageJumpRow(curIdx, e.key === "PageDown" ? 1 : -1, ctx.drawn.length, 15);
       const target = idx >= 0 ? ctx.drawn[idx] : void 0;
       if (target) {
-        this.host.getController(ctx.b.id)?.scrollToCell(target.id, col.id);
-        this.selection.activateCell(findMountedCellElement(ctx.b.id, target.id, col.id), true, e.shiftKey);
+        this.host.getController(ctx.b.id)?.scrollToCell(target.id, col.id, false, idx);
+        this.selection.activateCell(findMountedCellElement(ctx.b.id, target.id, col.id, document, idx), true, e.shiftKey);
       }
       return;
     }
@@ -460,7 +468,7 @@ class TableGridOpsController {
     if (e.key === "Enter" || e.key === "F2" || e.key === " ") {
       this.host.stop(e);
       this.host.getController(ctx.b.id)?.scrollToCell(page.id, col.id);
-      this.host.editCell(ctx, page, col, findMountedCellElement(ctx.b.id, page.id, col.id) ?? el, {
+      this.host.editCell(ctx, page, col, el, {
         select: e.key === "Enter"
       });
       return;
@@ -468,7 +476,7 @@ class TableGridOpsController {
     if (e.key.length === 1 && col.type !== "check") {
       this.host.stop(e);
       this.host.getController(ctx.b.id)?.scrollToCell(page.id, col.id);
-      this.host.editCell(ctx, page, col, findMountedCellElement(ctx.b.id, page.id, col.id) ?? el, {
+      this.host.editCell(ctx, page, col, el, {
         initial: e.key
       });
     }
@@ -496,19 +504,32 @@ class TableGridOpsController {
       this.selection.removeRows(ctx, this.selection.selectedRows(ctx));
     }
   }
+  fillPosition(drag, e) {
+    const ctx = this.host.getContext(drag.block);
+    if (!ctx || ctx.locked || ctx.drawn !== drag.drawn || ctx.cols !== drag.cols) return;
+    const cell = document.elementFromPoint(e.clientX, e.clientY)?.closest(".db-cell");
+    if (!cell || cell.closest(".database") !== ctx.root) return;
+    const row = cell.closest(".db-row");
+    const r = this.selection.getDrawnIndex(ctx, row?.dataset.row, row);
+    const c = Number(cell.dataset.colIdx);
+    if (r < 0 || !Number.isInteger(c) || c < 0 || c >= ctx.cols.length) return;
+    return computeFillDragTarget(drag.source, r, c);
+  }
+  clearFillPreview() {
+    for (const el of document.querySelectorAll(".db-cell.in-fill-preview")) el.classList.remove("in-fill-preview");
+  }
   handlePointerMove(e) {
     if (this.fillDrag && e.buttons & 1) {
+      if (this.fillDrag.pointerId !== e.pointerId) return;
       const ctrl2 = this.host.getController(this.fillDrag.block);
       const ctx = this.host.getContext(this.fillDrag.block);
       if (!ctx) return;
       this.autoScroller.update(ctrl2?.vscroll ?? null, e.clientX, e.clientY);
-      const hit2 = document.elementFromPoint(e.clientX, e.clientY);
-      const target2 = hit2 instanceof Element ? hit2.closest(".db-cell") : null;
-      if (!target2 || target2.closest(".database")?.dataset.block !== this.fillDrag.block) return;
-      const r = this.selection.getDrawnIndex(ctx, target2.closest(".db-row")?.dataset.row);
-      const c = Number(target2.dataset.colIdx);
-      if (r < 0 || c < 0) return;
-      const next = computeFillDragTarget(this.fillDrag.source, r, c);
+      const next = this.fillPosition(this.fillDrag, e);
+      if (!next) {
+        this.clearFillPreview();
+        return;
+      }
       this.fillDrag.axis = next.axis;
       this.fillDrag.target = next.target;
       const s = this.fillDrag.source;
@@ -516,7 +537,7 @@ class TableGridOpsController {
       const rowNodes = ctx.root.querySelectorAll(".db-row");
       for (let i = 0; i < rowNodes.length; i++) {
         const rowEl = rowNodes[i];
-        const ry = this.selection.getDrawnIndex(ctx, rowEl.dataset.row);
+        const ry = this.selection.getDrawnIndex(ctx, rowEl.dataset.row, rowEl);
         const cellNodes = rowEl.querySelectorAll(".db-cell");
         for (let j = 0; j < cellNodes.length; j++) {
           const cellEl = cellNodes[j];
@@ -543,16 +564,15 @@ class TableGridOpsController {
     }
   }
   endDrag(e) {
+    if (e && this.fillDrag && this.fillDrag.pointerId !== e.pointerId) return;
     this.autoScroller.stop();
     if (this.fillDrag) {
       const drag = this.fillDrag;
       this.fillDrag = null;
-      const previewCells = document.querySelectorAll(".db-cell.in-fill-preview");
-      for (let i = 0; i < previewCells.length; i++) {
-        previewCells[i].classList.remove("in-fill-preview");
-      }
-      if (e.type !== "pointercancel") {
-        this.applyFillDrag(drag, e.altKey);
+      this.clearFillPreview();
+      if (e?.type === "pointerup") {
+        const hit = this.fillPosition(drag, e);
+        if (hit) this.applyFillDrag({ ...drag, ...hit }, e.altKey);
         this.suppressNextClick();
       }
     }
@@ -571,6 +591,12 @@ class TableGridOpsController {
     if (this.listenersDisposer) return this.listenersDisposer;
     const onPointerMove = (e) => this.handlePointerMove(e);
     const onEndDrag = (e) => this.endDrag(e);
+    const onBlur = () => this.endDrag();
+    const cancelFill = (e) => {
+      if (e.key !== "Escape" || !this.fillDrag) return;
+      this.host.stop(e);
+      this.endDrag();
+    };
     const onDragOver = (e) => {
       if (this.host.getDragType() !== "dbrow") return;
       const vscroll = e.target instanceof Element ? e.target.closest(".db-vscroll") : null;
@@ -589,6 +615,8 @@ class TableGridOpsController {
     document.addEventListener("drop", onStopScroll, true);
     window.addEventListener("pointerup", onEndDrag);
     window.addEventListener("pointercancel", onEndDrag);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", cancelFill, true);
     document.addEventListener("pointerdown", onOutsidePointerDown, true);
     document.addEventListener("copy", onCopy);
     document.addEventListener("cut", onCut);
@@ -600,6 +628,9 @@ class TableGridOpsController {
       document.removeEventListener("drop", onStopScroll, true);
       window.removeEventListener("pointerup", onEndDrag);
       window.removeEventListener("pointercancel", onEndDrag);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("keydown", cancelFill, true);
+      this.endDrag();
       document.removeEventListener("pointerdown", onOutsidePointerDown, true);
       document.removeEventListener("copy", onCopy);
       document.removeEventListener("cut", onCut);
