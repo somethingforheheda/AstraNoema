@@ -1217,14 +1217,16 @@ function validateFormField(c, raw) {
   if (c.type === "url" && !safeURL(s)) return L("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u7F51\u5740\uFF08\u5982 https://\u2026\uFF09", "Enter a valid URL");
   return "";
 }
-function formChoices(c) {
+function formChoices(c, selected = []) {
   if (c.type === "multi") return { items: (c.options || []).map((o) => [o.name, o.name]) };
   if (c.type === "person" && S.team?.info.people) {
     return { items: S.team.info.people.filter((u) => !u.disabled && u.kind !== "anonymous").map((u) => [u.id, u.name]) };
   }
   if (c.type === "relation") {
     const ids = c.target ? S.doc?.dbs[c.target]?.order || [] : [];
-    const items = ids.slice(0, FORM_RELATION_CAP).map((id) => S.doc?.pages[id]).filter((p) => !!p && !p.trash).map((p) => [p.id, title(p)]);
+    const shown = new Set(ids.slice(0, FORM_RELATION_CAP));
+    for (const id of selected) if (ids.includes(id)) shown.add(id);
+    const items = [...shown].map((id) => S.doc?.pages[id]).filter((p) => !!p && !p.trash && p.db === c.target).map((p) => [p.id, title(p)]);
     return { items, total: ids.length };
   }
 }
@@ -1235,24 +1237,25 @@ function clearMountedForms() {
 function form(ctx) {
   const { doc, team } = S;
   const formCols = ctx.cols.filter((c) => !readOnly.includes(c.type));
-  const fields = formCols.map((c) => ({ c, choices: formChoices(c) }));
   const key = JSON.stringify([
     pref.lang,
-    ctx.access,
     ctx.locked,
     ctx.orderLocked,
-    ctx.configLocked,
     ctx.expanded,
+    team?.info.workspace?.id,
     team?.info.user?.id,
     team?.info.readOnly?.[ctx.db.id],
+    ctx.p.id,
+    ctx.b.id,
     ctx.db.id,
     ctx.db.page,
-    ctx.v,
-    fields
+    ctx.v.id,
+    ctx.v.layout,
+    formCols
   ]);
   const prior = ctx.root?.ownerDocument.querySelector('.database[data-block="' + CSS.escape(ctx.b.id) + '"] > .db-canvas > form.data-form');
+  const focused = document.activeElement;
   if (prior && mountedForms.get(prior)?.(ctx, key)) {
-    const focused = document.activeElement;
     if (focused instanceof HTMLElement && prior.contains(focused)) queueMicrotask(() => {
       if (focused.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true });
     });
@@ -1263,8 +1266,10 @@ function form(ctx) {
   const banner = div("form-feedback");
   banner.hidden = true;
   let submitted;
+  const refreshChoices = [];
   mountedForms.set(root, (next, nextKey) => {
-    if (key !== nextKey || S.doc !== doc || S.team !== team || ctx.p !== next.p || ctx.b !== next.b || ctx.v !== next.v) return false;
+    if (key !== nextKey || S.doc !== doc || S.team !== team) return false;
+    for (const refresh of refreshChoices) refresh();
     if (submitted && (doc?.pages[submitted.id] !== submitted || submitted.trash)) {
       banner.hidden = true;
       banner.replaceChildren();
@@ -1274,7 +1279,8 @@ function form(ctx) {
     return true;
   });
   const controls = div("stack form-fields");
-  for (const { c, choices } of fields) {
+  for (const c of formCols) {
+    const choices = formChoices(c);
     let fieldNode;
     const errEl = div("form-error");
     errEl.hidden = true;
@@ -1311,15 +1317,45 @@ function form(ctx) {
       resetters.push(draw);
     } else if (c.type === "check") fieldNode = checkbox(false, write, c.name);
     else if (choices) {
-      const { items, total } = choices;
-      fieldNode = div("form-multi", items.map(([k, text]) => h("label", "row", checkbox(false, (on) => {
-        const existing = props[c.id];
-        const arr = Array.isArray(existing) ? existing.filter((x) => typeof x === "string") : [];
-        write(on ? [...arr, k] : arr.filter((x) => x !== k));
-      }, text), c.type === "multi" ? labelFor(c, k) : c.type === "person" ? span("row", icon("person", 14), text) : text)));
-      if (total !== void 0 && total > FORM_RELATION_CAP) {
-        fieldNode.append(note(L("\u5DF2\u663E\u793A\u524D " + FORM_RELATION_CAP + " \u6761\uFF0C\u5171 " + total + " \u6761\u8BB0\u5F55", "Showing first " + FORM_RELATION_CAP + " of " + total + " records")));
-      }
+      fieldNode = div("form-multi");
+      const selected = () => {
+        const current = props[c.id];
+        return Array.isArray(current) ? current.filter((x) => typeof x === "string") : [];
+      };
+      let previous = "";
+      const nodes = /* @__PURE__ */ new Map();
+      const renderChoices = (list) => {
+        const signature = JSON.stringify(list);
+        if (signature === previous) return;
+        previous = signature;
+        const { items, total } = list;
+        const available = new Set(items.map(([k]) => k));
+        const old = selected(), kept = old.filter((k) => available.has(k));
+        if (kept.length !== old.length) {
+          write(kept);
+          errEl.textContent = L("\u6709\u9009\u9879\u5DF2\u5931\u6548\u5E76\u79FB\u9664\uFF0C\u8BF7\u6838\u5BF9\u5176\u4F59\u9009\u62E9\u3002", "Some choices are no longer available and were removed. Review your selection.");
+          errEl.hidden = false;
+        }
+        const rows = items.map(([k, text]) => {
+          const existing = nodes.get(k);
+          if (existing && existing.querySelector("input")?.getAttribute("aria-label") === text) return existing;
+          const tick = checkbox(kept.includes(k), (on) => {
+            const arr = selected();
+            write(on ? [...arr, k] : arr.filter((x) => x !== k));
+            errEl.hidden = true;
+          }, text);
+          const option = h("label", "row", tick, c.type === "multi" ? labelFor(c, k) : c.type === "person" ? span("row", icon("person", 14), text) : text);
+          nodes.set(k, option);
+          return option;
+        });
+        for (const k of nodes.keys()) if (!available.has(k)) nodes.delete(k);
+        fieldNode.replaceChildren(...rows);
+        if (total !== void 0 && total > FORM_RELATION_CAP) {
+          fieldNode.append(note(L("\u5DF2\u663E\u793A " + items.length + " \u6761\uFF0C\u5171 " + total + " \u6761\u8BB0\u5F55", "Showing " + items.length + " of " + total + " records")));
+        }
+      };
+      renderChoices(choices);
+      if (c.type !== "multi") refreshChoices.push(() => renderChoices(formChoices(c, selected()) || { items: [] }));
     } else if (tagTypes.includes(c.type)) {
       const picker = select([["", L("\u9009\u62E9\u9009\u9879\u2026", "Select\u2026"), { placeholder: true }], ...(c.options || []).map((o) => [o.name, o.name, { color: o.color }])], "", write, "input", { label: c.name });
       fieldNode = picker;
@@ -1376,6 +1412,7 @@ function form(ctx) {
       el.hidden = true;
     }
     for (const reset of resetters) reset();
+    for (const refresh of refreshChoices) refresh();
     banner.hidden = false;
     submitted = p;
     banner.className = "form-feedback success";

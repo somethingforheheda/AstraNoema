@@ -989,3 +989,109 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
     }
   })
 })
+
+test('a live form keeps compatible drafts and drops only unavailable choices before submission', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated } = await newOwner(base)
+    const admin = await apiClient(base, authenticated)
+    const member = await joinMember(base, admin, 'form_writer', 'Writer')
+    const grant = (page, role) => admin('grant', { page, target: member.id, role })
+    const update = async patch => {
+      const { rev, access, versions, doc } = await admin('sync')
+      await admin('commit', { since: rev, access, versions, request: randomUUID(), delta: patch(doc) })
+    }
+    const host = (id, name, db, layout) => mkPage(id, name, null, [{
+      id: 'block_' + id, type: 'database', html: '', db, views: [mkView('view_' + id, name, layout)],
+    }])
+    const title = mkCol('title', 'title', 'Subject')
+    const project = (id, name, num) => mkPage(id, name, 'projects', [], { db: 'projects_db', num })
+    await update(() => ({
+      pages: {
+        intake: host('intake', 'Intake', 'issues', 'form'),
+        projects: host('projects', 'Projects', 'projects_db', 'table'),
+        alpha: project('alpha', 'Alpha', 1),
+        extra: mkPage('extra', 'Separate material', null, [{ id: 'text_extra', type: 'text', html: 'Elsewhere' }]),
+      },
+      dbs: {
+        issues: { id: 'issues', page: 'intake', title: 'Issues', seq: 0, order: [], templates: [], columns: [
+          title, mkCol('detail', 'text', 'Details'), mkCol('project', 'relation', 'Project', { target: 'projects_db' }),
+        ] },
+        projects_db: { id: 'projects_db', page: 'projects', title: 'Projects', seq: 1, order: ['alpha'], templates: [], columns: [title] },
+      },
+    }))
+    await grant('projects', 4)
+    await grant('intake', 4)
+    const p = await openPage(browser, base, member.cookie)
+    const errors = []
+    p.on('pageerror', e => errors.push(e.message))
+    p.setDefaultTimeout(8000)
+    await p.emulateMedia({ reducedMotion: 'reduce' })
+    await p.goto(base + '/#/intake')
+    await waitForEditor(p, 'intake')
+    const form = p.locator('form.data-form')
+    const subject = form.locator('input[required]')
+    const description = form.locator('textarea')
+    const alpha = form.getByRole('checkbox', { name: 'Alpha', exact: true })
+    await subject.fill('Keep this title')
+    await alpha.check()
+    await description.fill('Keep the description')
+    const assertDraft = async () => {
+      assert.equal(await subject.inputValue(), 'Keep this title')
+      assert.equal(await description.inputValue(), 'Keep the description')
+      assert.equal(await alpha.isChecked(), true)
+    }
+    const linked = p.waitForResponse(async r => r.url() === base + '/api/team' &&
+      r.request().postDataJSON()?.action === 'sync' && !!(await r.json()).doc?.pages?.extra)
+    await grant('extra', 4)
+    await linked
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await assertDraft()
+    await update(doc => {
+      const intake = doc.pages.intake
+      intake.blocks.unshift({ id: 'info', type: 'text', html: 'Added by a peer' })
+      return { pages: { intake } }
+    })
+    await p.getByText('Added by a peer', { exact: true }).first().waitFor()
+    await assertDraft()
+    assert.equal(await description.evaluate(el => document.activeElement === el), true)
+    await update(doc => {
+      const db = doc.dbs.projects_db
+      const pages = {}
+      for (let n = 2; n <= 121; n++) {
+        const id = 'project_' + n
+        db.order.unshift(id)
+        pages[id] = project(id, 'Project ' + n, n)
+      }
+      db.seq = 121
+      return { pages, dbs: { projects_db: db } }
+    })
+    const added = form.getByRole('checkbox', { name: 'Project 121', exact: true })
+    await added.waitFor()
+    await assertDraft()
+    await added.check()
+    await update(doc => ({ pages: { alpha: { ...doc.pages.alpha, trash: Date.now(), removedAt: Date.now() } } }))
+    await alpha.waitFor({ state: 'detached' })
+    await form.locator('.form-error:visible').waitFor()
+    assert.equal(await added.isChecked(), true)
+    assert.equal(await description.inputValue(), 'Keep the description')
+    await waitCommit(p, base, () => form.locator('button[type=submit]').click())
+    await form.locator('.form-feedback.success').waitFor()
+    const { doc } = await admin('sync')
+    const order = doc.dbs.issues.order
+    assert.equal(order.length, 1)
+    assert.equal(doc.pages[order[0]].title, 'Keep this title')
+    assert.equal(doc.pages[order[0]].props.detail, 'Keep the description')
+    assert.deepEqual(doc.pages[order[0]].props.project, ['project_121'])
+    assert.equal(await added.isChecked(), false)
+    assert.equal(await subject.inputValue(), '')
+    await subject.fill('This must not transfer to another access scope')
+    await grant('intake', 1)
+    await form.locator('button[type=submit]:disabled').waitFor()
+    assert.equal(await subject.inputValue(), '')
+    await grant('intake', 4)
+    await form.locator('button[type=submit]:enabled').waitFor()
+    assert.equal(await subject.inputValue(), '')
+    assert.deepEqual(errors, [])
+    await p.context().close()
+  })
+})
