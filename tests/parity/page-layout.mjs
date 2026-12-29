@@ -487,11 +487,13 @@ test('locked template galleries allow ephemeral sorting without changing the sou
   })
 })
 
-test('record covers preserve the full photo on open, with an independent gallery crop and reversible override', async () => {
+test('record covers fill the banner by default, keep the gallery crop independent and allow fitting the original', async () => {
   await withWorkspace(async (base, browser) => {
     const {page, api, errors} = await fixture(base, browser, (pages) => {
       pages.drink0.icon = '🍋'
       pages.drink1.position = 23
+      pages.drink2.showcase = true
+      pages.drink2.coverMode = 'fit'
     })
     try {
       const cover = page.locator('#scroll .doc > .cover')
@@ -507,10 +509,26 @@ test('record covers preserve the full photo on open, with an independent gallery
       const thumb = tile.locator('.card-preview img')
       assert.equal(await fit(image), 'cover')
       assert.equal(await fit(thumb), 'cover')
+      const filled = async (img) => {
+        await img.evaluate((el) => el.decode())
+        const metrics = await img.evaluate(el => {
+          const r = el.getBoundingClientRect()
+          const page = el.closest('.doc').getBoundingClientRect()
+          return {
+            fit: getComputedStyle(el).objectFit,
+            width: r.width,
+            height: r.height,
+            edges: Math.abs(page.left - r.left) + Math.abs(page.right - r.right),
+          }
+        })
+        assert.equal(metrics.fit, 'cover')
+        assert.ok(metrics.edges < 2, JSON.stringify(metrics))
+        assert.ok(metrics.height > Math.min(0.52 * metrics.width, 250), JSON.stringify(metrics))
+      }
       await tile.click()
       const detail = page.locator('#peek .peek-panel .doc > .cover img')
       await detail.waitFor()
-      assert.equal(await fit(detail), 'scale-down')
+      await filled(detail)
       await detail.press('Enter')
       await page.locator('.lightbox-stage img').waitFor()
       await page.keyboard.press('Escape')
@@ -520,24 +538,19 @@ test('record covers preserve the full photo on open, with an independent gallery
       await detail.waitFor({state:'hidden'})
       await page.goto(base + '/#/drink0')
       await waitForEditor(page, 'drink0')
+      await filled(image)
+      await mode('完整显示')
       assert.equal(await fit(image), 'scale-down')
-      await mode('铺满横幅')
-      assert.equal(await fit(image), 'cover')
       await page.keyboard.press('Escape')
       await page.locator('#pop .cover-choices').waitFor({state:'hidden'})
-      assert.equal(await fit(image), 'scale-down')
-      await mode('铺满横幅')
-      await save()
-      assert.equal((await api('sync')).doc.pages.drink0.coverMode, 'fill')
-      await page.reload()
-      await waitForEditor(page,'drink0')
-      assert.equal(await fit(image), 'cover')
+      await filled(image)
+      assert.equal((await api('sync')).doc.pages.drink0.coverMode, undefined)
       await mode('完整显示')
       await save()
       assert.equal((await api('sync')).doc.pages.drink0.coverMode, 'fit')
-      await mode('自动')
-      await save()
-      assert.equal((await api('sync')).doc.pages.drink0.coverMode, undefined)
+      await page.reload()
+      await waitForEditor(page, 'drink0')
+      assert.equal(await fit(image), 'scale-down')
       await page.setViewportSize({width:390,height:820})
       await image.evaluate((img) => img.decode())
       const ok = await image.evaluate(img => {
@@ -547,13 +560,23 @@ test('record covers preserve the full photo on open, with an independent gallery
           rect.width <= img.naturalWidth && rect.bottom <= icon.top + 1
       })
       assert.ok(ok)
+      await mode('铺满横幅')
+      await save()
+      assert.equal((await api('sync')).doc.pages.drink0.coverMode, 'fill')
+      await page.reload()
+      await waitForEditor(page, 'drink0')
+      await filled(image)
+      await page.goto(base + '/#/drink2')
+      await waitForEditor(page, 'drink2')
+      assert.equal(await fit(image), 'scale-down')
       await page.goto(base + '/#/drink1')
       await waitForEditor(page, 'drink1')
-      assert.equal(await fit(image), 'cover')
+      await filled(image)
       assert.match(await image.evaluate(el => el.style.objectPosition), /23%/)
       await page.goto(base + '/#/cafe')
       await waitForEditor(page, 'cafe')
       assert.equal(await fit(thumb), 'cover')
+      assert.equal(await fit(page.locator('[data-block="linked"] .card-preview img').first()), 'contain')
       assert.deepEqual(errors, [])
     } finally {
       await page.context().close()
