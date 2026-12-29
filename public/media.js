@@ -1,5 +1,5 @@
 // Auto-generated from web/media.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, typing, title, finishUpload, checkConnection, viewOwner, editablePageTarget} from './state.js'
+import {S, change, changeSinglePage, typing, title, finishUpload, checkConnection, viewOwner, editablePageTarget} from './state.js'
 import {cancelUpload} from './storage.js'
 import {safeURL, clamp, importedCaption} from './model.js'
 import {placeUploads, uploadEntry, findUploads} from './uploads.js'
@@ -540,7 +540,7 @@ function pickBlockMedia(target, p, b) {
       delete slot.upload;
       slot.media = file;
       if (slot.type !== "file" && mediaKind(file) !== "file") slot.type = mediaKind(file);
-    }, true, page);
+    }, true, page, "", "page");
   }, { onFiles: (files) => {
     const match = locate();
     if (match) insertMedia(match.page, match.page.blocks.indexOf(match.slot), files, { target: b.id });
@@ -566,7 +566,7 @@ function editBlockLabel(p, b, key, heading) {
     change(title(page), () => {
       target[key] = next;
       applied = true;
-    }, true, page);
+    }, true, page, "", "page");
     return applied;
   });
 }
@@ -594,11 +594,25 @@ function mediaBlock(p, b, locked = false) {
       caption.hidden = !caption.innerText;
     }
   }, generated ? "" : b.caption || "");
+  const setLayout = (patch) => {
+    if (locked || !view.isConnected || p.locked || p.id !== (S.peekId || S.pageId) || S.team && !S.team.canEdit(p) || !p.blocks.includes(b) || b.media !== m) return false;
+    let applied = false;
+    changeSinglePage(p, () => {
+      Object.assign(b, patch);
+      applied = true;
+    });
+    if (!applied || S.doc?.pages[p.id] !== p) return false;
+    if ("align" in patch) view.className = "media-wrap align-" + patch.align;
+    else figure.style.width = patch.width + "%";
+    if (p.db) S.recordBodyChanged?.(p, true);
+    return true;
+  };
   const menu = (target) => {
     pop(target, [
       !locked && ["image", "video"].includes(kind) ? [div("choices", ...["Left", "Center", "Right"].map((x, i) => btn("align" + x, [L("\u9760\u5DE6", "Left"), L("\u5C45\u4E2D", "Center"), L("\u9760\u53F3", "Right")][i], () => {
         dismiss();
-        change(title(p), () => b.align = x.toLowerCase(), true, p);
+        const align = x.toLowerCase();
+        if ((b.align || "center") !== align) setLayout({ align });
       }, "btn " + ((b.align || "center") === x.toLowerCase() ? "active" : "")))), line()] : null,
       item("maximize", L("\u67E5\u770B\u539F\u4EF6", "View original"), () => lightbox(m, 0, kind, $("img", figure))),
       item(m.url ? "external" : "download", m.url ? L("\u6253\u5F00\u94FE\u63A5", "Open link") : L("\u4E0B\u8F7D", "Download"), () => saveMedia(m).catch(fail)),
@@ -651,10 +665,12 @@ function mediaBlock(p, b, locked = false) {
           figure.style.width = next + "%";
         }, () => {
           if (next === initial || !figure.isConnected || current() !== p || !p.blocks.includes(b) || b.media !== m || (b.width || 100) !== initial) return reset();
-          change(title(p), () => b.width = next, false, p);
+          if (!setLayout({ width: next })) reset();
         }, reset);
       };
-      handle.ondblclick = () => change(title(p), () => b.width = 100, true, p);
+      handle.ondblclick = () => {
+        if ((b.width || 100) !== 100) setLayout({ width: 100 });
+      };
       figure.append(handle);
     }
   }
@@ -736,13 +752,13 @@ function cancelSlot(p, b) {
     const at = p.blocks.indexOf(b);
     if (at < 0) return;
     if (p.blocks.length === 1 || b.columns || p.blocks[at + 1]?.type !== "text") return S.removeBlock?.(p, b);
-    change(title(p), () => p.blocks.splice(at, 1), false, p);
+    change(title(p), () => p.blocks.splice(at, 1), false, p, "", "page");
     for (const node of jobNodes(id)) {
       const row = node.closest(".block");
       if (row?.dataset.bid === b.id && row.closest("[data-doc]")?.dataset.doc === p.id) row.remove();
     }
   } else {
-    change(title(p), () => delete b.upload, false, p);
+    change(title(p), () => delete b.upload, false, p, "", "page");
     refreshSlot(p, b, id);
   }
   reconcileUploads();
@@ -896,7 +912,7 @@ async function insertMedia(p, at, files, opts = {}) {
       jobs.set(job.marker.id, job);
       if (["video", "image"].includes(job.kind)) job.url = URL.createObjectURL(job.file);
     }
-  }, true, p);
+  }, true, p, "", "page");
   if (line2) S.focusBlock?.(p, line2, 0);
   for (const job of batch) await runUpload(job);
 }

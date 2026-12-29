@@ -1,6 +1,6 @@
 import type {Block,MediaRef,Page} from './types.js'
 import type {PosTarget} from './ui.js'
-import {S,change,typing,title,finishUpload,checkConnection,viewOwner,editablePageTarget} from './state.js'
+import {S,change,changeSinglePage,typing,title,finishUpload,checkConnection,viewOwner,editablePageTarget} from './state.js'
 import {cancelUpload} from './storage.js'
 import {safeURL,clamp,importedCaption} from './model.js'
 import {placeUploads,uploadEntry,findUploads} from './uploads.js'
@@ -411,7 +411,7 @@ export function pickBlockMedia(target:MediaTarget,p:Page,b:Block){
       delete slot.upload
       slot.media=file
       if(slot.type!=='file'&&mediaKind(file)!=='file')slot.type=mediaKind(file)
-    },true,page)
+    },true,page,'','page')
   },{onFiles:files=>{
     const match=locate()
     if(match)insertMedia(match.page,match.page.blocks.indexOf(match.slot),files,{target:b.id})
@@ -437,7 +437,7 @@ export function editBlockLabel(p:Page,b:Block,key:'alt'|'href'|'name',heading:st
     }
     if((target[key]||'')===next)return true
     let applied=false
-    change(title(page),()=>{target[key]=next;applied=true},true,page)
+    change(title(page),()=>{target[key]=next;applied=true},true,page,'','page')
     return applied
   })
 }
@@ -454,10 +454,23 @@ export function mediaBlock(p:Page,b:Block,locked=false):HTMLElement{
   let caption=h('figcaption',{contenteditable:locked?'false':'plaintext-only','data-placeholder':L('添加说明…','Write a caption…'),
     hidden:!b.caption||!!generated,oninput:()=>typing(p,b.id+'caption',()=>b.caption=caption.innerText),onkeydown:(e:KeyboardEvent)=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey){stop(e);caption.blur()}},
     onblur:()=>{caption.hidden=!caption.innerText}},generated?'':b.caption||'')
+  const setLayout=(patch:{width:number}|{align:string})=>{
+    if(locked||!view.isConnected||p.locked||p.id!==(S.peekId||S.pageId)||S.team&&!S.team.canEdit(p)||
+       !p.blocks.includes(b)||b.media!==m)return false
+    let applied=false
+    changeSinglePage(p,()=>{Object.assign(b,patch);applied=true})
+    if(!applied||S.doc?.pages[p.id]!==p)return false
+    if('align' in patch)view.className='media-wrap align-'+patch.align
+    else figure.style.width=patch.width+'%'
+    if(p.db)S.recordBodyChanged?.(p,true)
+    return true
+  }
   const menu=(target:HTMLElement)=>{
     pop(target,[
       !locked&&['image','video'].includes(kind)?[div('choices',...['Left','Center','Right'].map((x,i)=>btn('align'+x,[L('靠左','Left'),L('居中','Center'),L('靠右','Right')][i],()=>{
-        dismiss();change(title(p),()=>b.align=x.toLowerCase(),true,p)
+        dismiss()
+        const align=x.toLowerCase()
+        if((b.align||'center')!==align)setLayout({align})
       },'btn '+((b.align||'center')===x.toLowerCase()?'active':'')))),line()]:null,
       item('maximize',L('查看原件','View original'),()=>lightbox(m,0,kind,$('img',figure))),
       item(m.url?'external':'download',m.url?L('打开链接','Open link'):L('下载','Download'),()=>saveMedia(m).catch(fail)),
@@ -504,10 +517,10 @@ export function mediaBlock(p:Page,b:Block,locked=false):HTMLElement{
           figure.style.width=next+'%'
         },()=>{
           if(next===initial||!figure.isConnected||current()!==p||!p.blocks.includes(b)||b.media!==m||(b.width||100)!==initial)return reset()
-          change(title(p),()=>b.width=next,false,p)
+          if(!setLayout({width:next}))reset()
         },reset)
       }
-      handle.ondblclick=()=>change(title(p),()=>b.width=100,true,p)
+      handle.ondblclick=()=>{if((b.width||100)!==100)setLayout({width:100})}
       figure.append(handle)
     }
   }
@@ -586,13 +599,13 @@ function cancelSlot(p:Page,b:Block){
     const at=p.blocks.indexOf(b)
     if(at<0)return
     if(p.blocks.length===1||b.columns||p.blocks[at+1]?.type!=='text')return S.removeBlock?.(p,b)
-    change(title(p),()=>p.blocks.splice(at,1),false,p)
+    change(title(p),()=>p.blocks.splice(at,1),false,p,'','page')
     for(const node of jobNodes(id)){
       const row=node.closest<HTMLElement>('.block')
       if(row?.dataset.bid===b.id&&row.closest<HTMLElement>('[data-doc]')?.dataset.doc===p.id)row.remove()
     }
   }else{
-    change(title(p),()=>delete b.upload,false,p)
+    change(title(p),()=>delete b.upload,false,p,'','page')
     refreshSlot(p,b,id)
   }
   reconcileUploads()
@@ -714,7 +727,7 @@ export async function insertMedia(p:Page,at:number,files:ArrayLike<File>,opts:{t
       jobs.set(job.marker.id,job)
       if(['video','image'].includes(job.kind))job.url=URL.createObjectURL(job.file)
     }
-  },true,p)
+  },true,p,'','page')
   if(line)S.focusBlock?.(p,line,0)
   for(const job of batch)await runUpload(job)
 }

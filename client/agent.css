@@ -1224,9 +1224,8 @@
   width: 34px;
   height: 4px;
 }
-body.resizing.bl-ai-resizing-height,
-body.resizing.bl-ai-resizing-height * {
-  cursor: row-resize !important;
+body.resizing.bl-ai-resizing-height::after {
+  cursor: row-resize;
 }
 .bl-pane.bl-moving-pane > .bl-ai-resize,
 .bl-ai-resize[hidden],

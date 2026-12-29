@@ -1,5 +1,5 @@
 // Auto-generated from web/simple.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, typing, title, canEditStructure, viewOwner} from './state.js'
+import {S, change, changeSinglePage, typing, title, canEditStructure, viewOwner} from './state.js'
 import {col, createDB, row, clamp, colors, same, trashed} from './model.js'
 import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, isComposingInput, submenu, closeFlyout, input, note, toast} from './ui.js'
 import {cleanHTML, fillRich, plain, caret, textHTML, colorList, privateRefs} from './rich.js'
@@ -28,6 +28,29 @@ function convert(p, b) {
 }
 function warnProtected() {
   toast(L("\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u9700\u8981\u4FDD\u7559\u5728\u539F\u5355\u5143\u683C\uFF0C\u672A\u5E94\u7528\u672C\u6B21\u64CD\u4F5C", "Protected references must stay in their original cells. No changes made."));
+}
+function editTable(p, b, root, mutate, repaint = true) {
+  if (!root.isConnected || p.locked || S.team && !S.team.canEdit(p) || !p.blocks.includes(b)) return;
+  const row2 = root.parentElement;
+  if (p.database || p.id !== (S.peekId || S.pageId) || S.expanded && !S.peekId || !row2?.classList.contains("b-table") || row2.dataset.bid !== b.id) {
+    change(title(p), mutate, repaint, p, "", "page");
+    return;
+  }
+  let applied = false;
+  changeSinglePage(p, () => {
+    mutate();
+    applied = true;
+  });
+  if (!applied || S.doc?.pages[p.id] !== p) return;
+  if (repaint) {
+    S.releaseBlocks?.();
+    if (!root.isConnected || root.parentElement !== row2) return S.render();
+    const left = root.scrollLeft;
+    const fresh = simpleTable(p, b, Boolean(p.locked || S.team && !S.team.canEdit(p)));
+    root.replaceWith(fresh);
+    if (left) fresh.scrollLeft = left;
+  }
+  if (p.db) S.recordBodyChanged?.(p, true);
 }
 function simpleTable(p, b, locked) {
   const root = div("simple-table");
@@ -58,7 +81,7 @@ function simpleTable(p, b, locked) {
       const i = axis === "row" ? y : x;
       return i >= index || i === copy;
     })) return;
-    tableEdit(root, axis, "insert", index, copy, () => change(title(p), () => transformAxis(b, axis, "insert", index, copy), true, p));
+    tableEdit(root, axis, "insert", index, copy, () => editTable(p, b, root, () => transformAxis(b, axis, "insert", index, copy)));
     focus(axis === "row" ? index : 0, axis === "col" ? index : 0);
   }
   function remove(axis, index) {
@@ -71,7 +94,7 @@ function simpleTable(p, b, locked) {
       return !(span && span.top === y && span.left === x && (row2 ? span.bottom > y : span.right > x));
     })) return;
     if ((row2 ? m : n) === 1) return S.removeBlock?.(p, b);
-    tableEdit(root, axis, "delete", index, -1, () => change(title(p), () => transformAxis(b, axis, "delete", index), true, p));
+    tableEdit(root, axis, "delete", index, -1, () => editTable(p, b, root, () => transformAxis(b, axis, "delete", index)));
   }
   let selection = null, start = null, end = null;
   function clearHighlight() {
@@ -96,7 +119,7 @@ function simpleTable(p, b, locked) {
   function clearText(r, refocus = false) {
     flushActive();
     if (blocked((y, x) => intersects(r, rectangle(y, x)))) return;
-    change(title(p), () => eachCell(r, (i, j) => b.cells[i][j] = ""), true, p);
+    editTable(p, b, root, () => eachCell(r, (i, j) => b.cells[i][j] = ""));
     if (refocus) focus(r.top, r.left);
   }
   function menuAction() {
@@ -126,8 +149,8 @@ function simpleTable(p, b, locked) {
       eachCell(r, (i, j) => {
         if ((i !== r.top || j !== r.left) && plain(b.cells[i][j]).trim()) loss = true;
       });
-      const apply = () => run(({ p: p2, b: b2 }) => {
-        change(title(p2), () => mergeCells(b2, r), true, p2);
+      const apply = () => run(({ p: p2, b: b2, root: root2 }) => {
+        editTable(p2, b2, root2, () => mergeCells(b2, r));
         focus(r.top, r.left, "end");
       });
       if (!loss) return apply();
@@ -138,14 +161,14 @@ function simpleTable(p, b, locked) {
       const active = multipleCells(r) ? void 0 : { fg: current2?.fg || "", bg: current2?.bg || "" };
       pop(
         anchor,
-        colorList((color, bg) => run(({ p: p2, b: b2 }) => change(title(p2), () => colorCells(b2, r, color, bg), true, p2)), active),
+        colorList((color, bg) => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => colorCells(b2, r, color, bg))), active),
         { width: 242, sheet: true, cls: "palette-pop" }
       );
     };
     pop(anchor, [
       label(r.bottom - r.top + 1 + " \xD7 " + (r.right - r.left + 1)),
       canMerge ? item("table", L("\u5408\u5E76\u5355\u5143\u683C", "Merge cells"), () => run(merge)) : null,
-      merged ? item("table", L("\u53D6\u6D88\u5408\u5E76", "Unmerge cells"), () => run(({ p: p2, b: b2 }) => change(title(p2), () => unmergeCells(b2, r), true, p2))) : null,
+      merged ? item("table", L("\u53D6\u6D88\u5408\u5E76", "Unmerge cells"), () => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => unmergeCells(b2, r)))) : null,
       item("palette", L("\u989C\u8272", "Color"), () => run(tint)),
       item("duplicate", L("\u590D\u5236\u6240\u9009\u5185\u5BB9", "Copy selection"), () => run(() => copyText(selectedText(r)))),
       item("x", L("\u6E05\u7A7A\u5185\u5BB9", "Clear contents"), () => run((t) => t.clearText(r))),
@@ -203,10 +226,10 @@ function simpleTable(p, b, locked) {
     const run = menuAction();
     const whole = (fn) => () => run(({ p: p2, b: b2 }) => protectedCells.length ? warnProtected() : fn?.(p2, b2));
     pop(target, [
-      toggle(L("\u6807\u9898\u884C", "Header row"), b.header, (v) => run(({ p: p2, b: b2 }) => change(title(p2), () => b2.header = v, true, p2)), "table"),
-      toggle(L("\u6807\u9898\u5217", "Header column"), b.first, (v) => run(({ p: p2, b: b2 }) => change(title(p2), () => b2.first = v, true, p2)), "panel"),
+      toggle(L("\u6807\u9898\u884C", "Header row"), b.header, (v) => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2.header = v)), "table"),
+      toggle(L("\u6807\u9898\u5217", "Header column"), b.first, (v) => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2.first = v)), "panel"),
       line(),
-      item("maximize", L("\u9002\u5E94\u9875\u9762\u5BBD\u5EA6", "Fit to page width"), () => run(({ p: p2, b: b2, root: root2 }) => change(title(p2), () => b2.widths.fill(Math.max(70, Math.floor((root2.clientWidth - 4) / n))), true, p2))),
+      item("maximize", L("\u9002\u5E94\u9875\u9762\u5BBD\u5EA6", "Fit to page width"), () => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2.widths.fill(Math.max(70, Math.floor((root2.clientWidth - 4) / n)))))),
       canEditStructure(p) ? item("table", L("\u8F6C\u6362\u4E3A\u6570\u636E\u5E93", "Turn into database"), whole(convert)) : null,
       item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), whole(S.duplicateBlock)),
       item("trash", L("\u5220\u9664\u8868\u683C", "Delete table"), whole(S.removeBlock), null, "danger")
@@ -247,10 +270,10 @@ function simpleTable(p, b, locked) {
     const choices = [
       ...i === 0 ? [toggle(row2 ? L("\u6807\u9898\u884C", "Header row") : L("\u6807\u9898\u5217", "Header column"), b[header], (v) => {
         dismiss();
-        run(({ p: p2, b: b2 }) => change(title(p2), () => b2[header] = v, true, p2));
+        run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2[header] = v));
       }, row2 ? "table" : "panel")] : [],
       submenu("paint", L("\u989C\u8272", "Color"), () => colorList((color, bg) => {
-        run(({ p: p2, b: b2 }) => change(title(p2), () => colorCells(b2, range, color, bg), true, p2));
+        run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => colorCells(b2, range, color, bg)));
       }), { mobileSheet: true }),
       item(row2 ? "up" : "insertLeft", row2 ? L("\u5728\u4E0A\u65B9\u63D2\u5165", "Insert above") : L("\u5728\u5DE6\u4FA7\u63D2\u5165", "Insert left"), act((t) => t.insert(axis, i))),
       item(row2 ? "down" : "insertRight", row2 ? L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below") : L("\u5728\u53F3\u4FA7\u63D2\u5165", "Insert right"), act((t) => t.insert(axis, i + 1))),
@@ -402,7 +425,7 @@ function simpleTable(p, b, locked) {
     const serial = S.editSerial, access = S.team?.access;
     const apply = () => {
       if (!root.isConnected || !interactive() || S.editSerial !== serial || S.team?.access !== access) return;
-      change(title(p), () => {
+      editTable(p, b, root, () => {
         if (one) {
           const value = textHTML(rows[0][0]);
           eachCell(region, (i, j) => {
@@ -416,7 +439,7 @@ function simpleTable(p, b, locked) {
         while (b.cells.length < height) b.cells.push([]);
         for (const line2 of b.cells) while (line2.length < width) line2.push("");
         rows.forEach((line2, i) => line2.forEach((value, j) => b.cells[y + i][x + j] = textHTML(value)));
-      }, true, p);
+      });
       focus(y, x);
     };
     const added = height * width - m * n;
@@ -488,7 +511,7 @@ function simpleTable(p, b, locked) {
             table.style.width = widths.reduce((s, w) => s + w, 0) + next - start2 + "px";
           }, () => {
             if (!valid() || next === start2) return reset();
-            change(title(p), () => widths[col2] = next, false, p);
+            editTable(p, b, root, () => widths[col2] = next, false);
             if (widths[col2] !== next) reset();
           }, reset);
         };
@@ -519,7 +542,7 @@ function simpleTable(p, b, locked) {
         const i = axis === "row" ? y : x;
         return i >= Math.min(from, to) && i <= Math.max(end2, to + end2 - from);
       })) return;
-      tableEdit(root, axis, "move", to, from, () => change(title(p), () => moveAxisBand(b, axis, from, end2, to), true, p), end2 - from + 1);
+      tableEdit(root, axis, "move", to, from, () => editTable(p, b, root, () => moveAxisBand(b, axis, from, end2, to)), end2 - from + 1);
     }
   });
   return root;

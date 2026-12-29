@@ -1379,11 +1379,12 @@ export function dragResize(event: PointerEvent | MouseEvent, update: (dx: number
   const ctrl=new AbortController()
   const options={signal:ctrl.signal,capture:true}
   const matches=(e: {pointerId?: number})=>id==null||e.pointerId==null||e.pointerId===id
-  let lastX=x,lastY=y
+  let lastX=x,lastY=y,moved=false
   const move=(e:PointerEvent)=>{
     if(!matches(e)||ctrl.signal.aborted)return
     if(handle&&!handle.isConnected)return abort()
     if(e.clientX===lastX&&e.clientY===lastY)return
+    if(!moved){moved=true;document.body.classList.add('resizing')}
     lastX=e.clientX;lastY=e.clientY
     update(lastX-x,lastY-y,e)
   }
@@ -1395,7 +1396,6 @@ export function dragResize(event: PointerEvent | MouseEvent, update: (dx: number
     else rollback?.()
   }
   const abort=()=>finish()
-  document.body.classList.add('resizing')
   window.addEventListener('pointermove',move,options)
   // Browsers can coalesce the last move. The release is authoritative, and
   // an update may itself abort if permissions or the active view changed.

@@ -381,6 +381,42 @@ function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],app
     if(!paint())S.render()
   }
 }
+// The surrounding rows and page metadata have already been compared. Keep
+// table handlers bound to the new block and media playback on the live node.
+function repaintTableOrMedia(p:EditorPage,index:number,next:Block,base?:Page):boolean{
+  if(p.database||p.id!==(S.peekId||S.pageId)||S.expanded&&!S.peekId)return false
+  const scope=S.peekId?'#peek .peek-overlay:not(.leaving)':'#scroll'
+  const body=$(scope+' [data-doc="'+CSS.escape(p.id)+'"] .blocks')
+  const view=body&&mountedBlocks.get(body)
+  if(!body||view?.page!==p)return false
+  const prior=p.blocks[index]
+  const row=body.querySelector<HTMLElement>('.block[data-bid="'+CSS.escape(prior.id)+'"]')
+  if(!row)return false
+  if(prior.type==='table'){
+    const table=row.querySelector<HTMLElement>(':scope > .simple-table')
+    if(!table||row.parentElement!==body||prior.columns||next.columns||!isTableBlock(next)||
+       prior.depth!==next.depth||!sameBlockAttributes(prior,next))return false
+    const left=table.scrollLeft
+    p.blocks[index]=next
+    const replacement=view.row(index)
+    const fresh=replacement?.querySelector<HTMLElement>(':scope > .simple-table')
+    if(!replacement||!fresh){p.blocks[index]=prior;return false}
+    row.replaceWith(replacement)
+    if(left)fresh.scrollLeft=left
+    return true
+  }
+  if(base?.blocks.includes(prior)||!same({...prior,align:undefined,width:undefined},{...next,align:undefined,width:undefined}))return false
+  const wrap=row.querySelector<HTMLElement>(':scope > .media-wrap')
+  const fig=wrap?.querySelector<HTMLElement>(':scope > .media-figure')
+  if(!wrap||!fig)return false
+  for(const field of ['align','width'] as const){
+    if(Object.hasOwn(next,field))Object.assign(prior,{[field]:next[field]})
+    else delete prior[field]
+  }
+  wrap.className='media-wrap align-'+(prior.align||'center')
+  fig.style.width=clamp(Number(prior.width)||100,12,100)+'%'
+  return true
+}
 // Replay produces a detached page. Retain the mounted page only when all
 // metadata and all blocks outside one small interval match it exactly.
 export function repaintParagraphHistory(prior:EditorPage):boolean{
@@ -403,17 +439,28 @@ export function repaintParagraphHistory(prior:EditorPage):boolean{
   }
   const old=prior.blocks,fresh=next.blocks,limit=Math.min(old.length,fresh.length)
   let index=0,tail=0
-  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html&&a.type===b.type&&a.depth===b.depth&&a.emoji===b.emoji&&sameBlockAttributes(a,b)
+  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html&&a.type===b.type&&a.depth===b.depth&&a.emoji===b.emoji&&
+    sameBlockAttributes(a,b)&&(a.type!=='table'||same(a,b))&&a.align===b.align&&a.width===b.width
   while(index<limit&&matches(old[index],fresh[index]))index++
   while(tail<limit-index&&matches(old[old.length-1-tail],fresh[fresh.length-1-tail]))tail++
   const remove=old.length-index-tail,add=fresh.length-index-tail
   if(!remove&&!add)return replayToggleHistory(prior,next,base)
   const attributes=remove===add&&old[index].id===fresh[index].id&&old[index].type===fresh[index].type&&
-    old[index].html===fresh[index].html&&old[index].depth===fresh[index].depth&&old[index].emoji===fresh[index].emoji&&!sameBlockAttributes(old[index],fresh[index])
+    old[index].html===fresh[index].html&&old[index].depth===fresh[index].depth&&old[index].emoji===fresh[index].emoji&&
+    old[index].align===fresh[index].align&&old[index].width===fresh[index].width&&!sameBlockAttributes(old[index],fresh[index])
   if(!attributes&&Math.max(remove,add)>LOCAL_PATCH_MAX)return false
   const changed=fresh.slice(index,index+add)
   if(!same(old.slice(0,index),fresh.slice(0,index))||
      !same(old.slice(index+remove),fresh.slice(index+add)))return false
+  if(remove===1&&add===1&&old[index].id===fresh[index].id&&old[index].type===fresh[index].type&&
+     (old[index].type==='table'||mediaTypes.includes(old[index].type))&&
+     repaintTableOrMedia(prior,index,fresh[index],base)){
+    prior.updated=next.updated
+    doc.pages[prior.id]=prior
+    S.releaseBlocks?.()
+    if(prior.db)S.recordBodyChanged?.(prior,true)
+    return true
+  }
   if(attributes){
     if(!replayBlockAttributes(prior,index,changed,base))return false
     prior.updated=next.updated
