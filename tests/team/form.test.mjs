@@ -15,6 +15,10 @@ test('a failed form submission keeps all fields for retry and never reports succ
     setAttribute(key, value) { if (key === 'class') this.className = value }
     append(...children) { this.children.push(...children) }
     replaceChildren(...children) { this.children = children }
+    querySelectorAll(names) {
+      const tags = names.split(',')
+      return this.descendants().filter(el=>tags.includes(el.tagName))
+    }
     descendants() {
       return [this, ...this.children.flatMap(child => child instanceof Control ? child.descendants() : [])]
     }
@@ -65,6 +69,9 @@ test('a failed form submission keeps all fields for retry and never reports succ
     b, p: host, db, cols, v: b.views[0], access: 1, locked: false, orderLocked: true,
     add: opts => addRow(ctx, opts),
   }
+  const lockedForm = renderLayout(ctx)
+  assert.ok(lockedForm.querySelectorAll('input,textarea,button').every(el => el.disabled))
+  ctx.orderLocked = false
   const form = renderLayout(ctx)
   const banner = form.children[0]
   const title = form.descendants().find(el => el.tagName === 'input')
@@ -76,6 +83,7 @@ test('a failed form submission keeps all fields for retry and never reports succ
   const submit = () => form.onsubmit(new Event('submit', {cancelable: true}))
   fill(title, '试用记录')
   fill(notes, '第一行\n第二行')
+  ctx.orderLocked = true
   submit()
   assert.equal(db.order.length, 0)
   assert.equal(form.resetCount, 0)

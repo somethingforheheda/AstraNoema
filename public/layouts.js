@@ -1403,8 +1403,8 @@ function form(ctx) {
   root.append(banner, controls, submit);
   root.onsubmit = (e) => {
     stop(e);
-    if (unavailable || !heading || ctx.locked || ctx.orderLocked || ctx.root && !root.isConnected) return;
-    if (team && formCols.some((c) => team.columnLocked(ctx, c))) {
+    if (ctx.root && !root.isConnected) return;
+    if (ctx.locked || ctx.orderLocked || !heading || team && formCols.some((c) => team.columnLocked(ctx, c))) {
       banner.hidden = false;
       banner.className = "form-feedback error";
       banner.replaceChildren(icon("alert", 15), span("", L("\u586B\u5199\u6743\u9650\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u6838\u5BF9\u8868\u5355\u540E\u91CD\u8BD5\u3002", "Field access changed. Review the form and try again.")));

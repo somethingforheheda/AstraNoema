@@ -2983,7 +2983,9 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
     S.commit = savedCommit
     S.team = savedTeam
   })
-  S.team = { change(_label: any, fn: any) { fn() } }
+  const savedContext = S.context
+  t.after(() => { S.context = savedContext })
+  S.team = { info: {readOnly:{}}, change(_label: any, fn: any) { fn() }, columnLocked: () => false, flush: async () => {} }
   const page = newPage('图表测试页')
   S.doc = { schema: 1, name: '无界笔记', home: page.id, pages: { [page.id]: page }, dbs: {}, favorites: [] }
   S.render = () => {}
@@ -3010,7 +3012,9 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
   })
 
   // 1. Truly empty DB shows inline quick controls + 3 onboarding buttons
-  const emptyPanel = renderLayout(makeCtx([]))
+  const ctx = { ...makeCtx([]), root: { isConnected: true } }
+  S.context = (id: string) => id === dbBlock.id ? ctx : null
+  const emptyPanel = renderLayout(ctx)
   const emptyNodes = allNodes(emptyPanel)
   assert.ok(emptyNodes.some((n) => n.dataset?.chartControl === 'type'))
   assert.ok(emptyNodes.some((n) => n.dataset?.chartControl === 'group'))
@@ -3019,6 +3023,14 @@ test('Manual chart UX: slash keywords, configureView defaults, inline controls, 
   assert.ok(sampleBtn, 'Empty chart should expose sample data button')
   assert.ok(emptyNodes.some((n) => n.tagName === 'BUTTON' && textOf(n).includes('切到数据表录入')))
 
+  // A locked view cannot append samples. A stale button cannot seed after a redraw.
+  const noRows = allNodes(renderLayout(makeCtx([], { orderLocked: true })))
+  assert.ok(!noRows.some(n => n.tagName === 'BUTTON' && textOf(n).includes('填入示例数据')))
+  ctx.root.isConnected = false
+  for (const fn of (sampleBtn.listeners.click || [])) fn({ stopPropagation() {} })
+  if (typeof sampleBtn.onclick === 'function') sampleBtn.onclick({ stopPropagation() {} })
+  assert.equal(db.order.length, 0)
+  ctx.root.isConnected = true
   // 2. Clicking "填入示例数据" seeds 3 records with category & numeric values
   for (const fn of (sampleBtn.listeners.click || [])) fn({ stopPropagation() {} })
   if (typeof sampleBtn.onclick === 'function') sampleBtn.onclick({ stopPropagation() {} })
