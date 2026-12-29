@@ -1,5 +1,5 @@
-import { S, title, change, undo } from '../public/state.js'
-import { clone, normalizeColumnGroups, same, sameBlockSlot, uid } from '../public/model.js'
+import { S, title, change, undo, afterPageSave, canArrangeDatabase, viewOwner } from '../public/state.js'
+import { clone, normalizeColumnGroups, same, sameBlockSlot, uid, visibleLabel } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { animateUI, flashCopied } from '../public/motion.js'
 import {
@@ -54,9 +54,25 @@ function historyBlockLine(b: Block, text: string) {
                 : null
   return name ? [icon(name, 16), ' ', text.slice(b.type === 'quote' ? 1 : 2)] : text
 }
+// A private marker indexes an invisible value in a specific live block or
+// table cell. It cannot be transferred from the old version to the new one.
+function hasPrivateSlot(b: Block) {
+  const projected = (s: unknown) => typeof s === 'string' && visibleLabel(s) !== s
+  return projected(b.html) || (b.type === 'table' && Array.isArray(b.cells) &&
+    b.cells.some(row => Array.isArray(row) && row.some(projected)))
+}
+function historyCopy(b: Block): Block {
+  const copy = clone(b)
+  if (copy.html) copy.html = visibleLabel(copy.html)
+  if (copy.type === 'table' && Array.isArray(copy.cells))
+    copy.cells = copy.cells.map(row => Array.isArray(row) ? row.map(visibleLabel) : row)
+  return copy
+}
 function restoredBlocks(current: Block[], history: Block[]) {
   const container = (b: Block) => b.type === 'database' || b.type === 'page'
-  const stillPresent = new Map(current.filter(container).map((b) => [b.id, b]))
+  const protectedIds = new Set(current.filter(hasPrivateSlot).map(b => b.id))
+  const stillPresent = new Map(current.filter(b => container(b) || protectedIds.has(b.id)).map(b => [b.id, b]))
+  const fixed = new Map(current.filter(b => b.type === 'database' && !canArrangeDatabase(b.db)).map(b => [b.id, b]))
   const used = new Set(stillPresent.keys())
   const next: Block[] = []
   const ratios = new Map<string, number>()
@@ -82,34 +98,46 @@ function restoredBlocks(current: Block[], history: Block[]) {
     )
       ratios.set(slot.columns, slot.columnRatio)
     let block: Block
-    if (container(slot)) {
-      const match = stillPresent.get(slot.id)
+    const match = stillPresent.get(slot.id)
+    if (match && protectedIds.has(slot.id)) {
+      // Retain the whole block, including the original cell coordinates.
+      block = clone(match)
+      stillPresent.delete(slot.id)
+    } else if (container(slot)) {
       if (!match || match.type !== slot.type || match.db !== slot.db || match.page !== slot.page) continue
       stillPresent.delete(slot.id)
-      // Restore the historical position, never the historical view or source.
       block = clone(match)
-      for (const key of ['depth', 'columns', 'side', 'columnRatio', 'columnCount', 'columnPath', 'columnWidths']) {
-        if (Object.hasOwn(slot, key)) block[key] = slot[key]
-        else delete block[key]
-      }
     } else {
-      block = clone(slot)
+      block = historyCopy(slot)
       // An older paragraph may have been converted to a live subpage in place.
       while (used.has(block.id)) block.id = uid()
       used.add(block.id)
     }
-    if (depth !== ancestors.length) block.depth = ancestors.length
+    if (!fixed.has(block.id)) {
+      if (match && block.id === match.id) {
+        // Restore the historical position, never the historical view or source.
+        for (const key of ['depth', 'columns', 'side', 'columnRatio', 'columnCount', 'columnPath', 'columnWidths']) {
+          if (Object.hasOwn(slot, key)) block[key] = clone(slot[key])
+          else delete block[key]
+        }
+      }
+      if (depth !== ancestors.length) block.depth = ancestors.length
+    }
     ancestors.push(depth)
     next.push(block)
   }
   normalizeColumnGroups(next, ratios)
-  // These live containers have no slot in the restored tree. Keep complete
+  // These retained blocks have no slot in the restored tree. Keep complete
   // columns together, but never let them complete a historical column group.
   const extras = Array.from(stillPresent.values(), (b): Block => clone(b))
   const oldGroups = new Set<string>()
   for (const b of next) if (typeof b.columns === 'string' && b.columns) oldGroups.add(b.columns)
   const renamed = new Map<string, string>()
   for (const b of extras) {
+    if (fixed.has(b.id)) {
+      if (typeof b.columns === 'string' && oldGroups.has(b.columns)) return
+      continue
+    }
     if (b.depth) b.depth = 0
     if (typeof b.columns === 'string' && b.columns && oldGroups.has(b.columns)) {
       let nextGroup = renamed.get(b.columns)
@@ -128,27 +156,56 @@ function restoredBlocks(current: Block[], history: Block[]) {
     delete b.columnPath
     delete b.columnWidths
   }
-  return next.concat(extras)
+  const result = next.concat(extras)
+  if (fixed.size) {
+    let prev: Block | undefined, prevDepth = 0
+    for (const b of result) {
+      const keep = fixed.get(b.id)
+      const max = sameBlockSlot(prev, b) ? prevDepth + 1 : 0
+      let depth = typeof b.depth === 'number' ? b.depth : 0
+      // Stop before changing anything if preserving an uneditable source
+      // would create an invalid indentation level or split its current columns.
+      if (keep && (!same(b, keep) || depth > max)) return
+      if (depth > max) b.depth = depth = max
+      prev = b
+      prevDepth = depth
+    }
+  }
+  return result
 }
+const pageFields = ['title', 'icon', 'cover', 'coverMode', 'position', 'small', 'full', 'font'] as const
 function restoreTeamPageSafe(live: Page, old: Page) {
   const nextBlocks = restoredBlocks(live.blocks || [], old.blocks || [])
+  if (!nextBlocks) {
+    toast(L('受保护的数据库无法保留当前排版，页面未修改', 'Cannot preserve the protected database layout. Page unchanged.'))
+    return
+  }
+  const restored = (p: Page) => [p.blocks, ...pageFields.map(k => p[k])]
+  const blocks = nextBlocks.length ? nextBlocks : [{ id: live.blocks?.[0]?.id || 'b1', type: 'text', html: '' }]
+  const wanted = restored({ ...old, blocks })
+  const matches = (p: Page) => same(restored(p), wanted)
+  if (matches(live)) return toast(L('可恢复的内容与当前页面相同', 'Restorable content already matches this page.'))
   change(
     '恢复页面版本',
     () => {
-      if (Object.hasOwn(old, 'title')) live.title = clone(old.title)
-      else Reflect.deleteProperty(live, 'title')
-      for (const key of ['icon', 'cover', 'position', 'small', 'full', 'font'] as const) {
-        if (Object.hasOwn(old, key)) live[key] = clone(old[key])
-        else delete live[key]
+      for (const key of pageFields) {
+        if (Object.hasOwn(old, key)) Reflect.set(live, key, clone(old[key]))
+        else Reflect.deleteProperty(live, key)
       }
-      if (!live.database) live.blocks = nextBlocks.length ? nextBlocks : [{ id: live.blocks?.[0]?.id || 'b1', type: 'text', html: '' }]
-      const firstDb = live.blocks[0]?.db
-      if (live.database && typeof firstDb === 'string' && S.doc.dbs[firstDb]) S.doc.dbs[firstDb].title = live.title
+      live.blocks = clone(blocks)
     },
     true,
     live,
   )
-  toast(L('已恢复页面内容', 'Page restored'), L('撤销', 'Undo'), () => undo())
+  const serial = S.editSerial, ownsView = viewOwner()
+  const current = () => ownsView() && S.editSerial === serial && S.doc.pages[live.id]
+  afterPageSave(live.id, matches, () => {
+    if (!current()) return
+    toast(L('已恢复页面内容', 'Page restored'), L('撤销', 'Undo'), () => {
+      const page = current()
+      if (page && matches(page)) undo()
+    })
+  })
 }
 
 type HistoryView = {
@@ -216,7 +273,7 @@ export async function showPageHistory({ page: p, version, revisions, current, re
     }, 'btn primary')
     const prompt = modal([
       modalHead(heading),
-      div('modal-body', L('将恢复标题、封面、排版和正文内容，并保留当前已有的子页面、内联数据库、属性和评论。恢复前的内容仍可在版本历史中查看。', 'Restores title, cover, layout, and body content while keeping existing subpages, inline databases, properties, and comments. Previous content remains in version history.')),
+      div('modal-body', L('将恢复标题、封面、排版和正文内容，并保留现有子页面、数据库、属性、评论和含受保护引用的区块。历史版本中已失效的私密引用只保留可见文字。恢复前的内容仍可在版本历史中查看。', 'Restores title, cover, layout, and body content while keeping current subpages, databases, properties, comments and blocks containing protected references. Old private references are kept as visible text only. Previous content remains in version history.')),
       div('modal-foot', btn(null, L('取消', 'Cancel'), () => { if (showing(prompt)) closeModal() }, 'btn border'), submit),
     ], {
       width: 410, title: heading, focus: false,

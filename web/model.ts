@@ -843,6 +843,11 @@ export function purgeDatabase(doc: NotebookDoc, db:Database): void {
   }
   delete doc.dbs[db.id]
 }
+// A projected label carries a slot number known only to its original
+// block. Copies keep the visible label as text, never the private slot.
+export const visibleLabel=(html:string)=>typeof html==='string'&&html.includes('data-bl-private')?
+  html.replace(/<span\b[^>]*\sdata-bl-private=["']\d+["'][^>]*>([^<]*)<\/span>/gi,'$1'):html
+
 // Copy one graph per action so references between multiple selected roots,
 // views, records and their children resolve within the same copy.
 function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false,access?:NewRecordAccess){
@@ -866,10 +871,6 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false,a
     copyContents(original.id,p.id,p.blocks,'')
     return p
   }
-  // A projected label carries a slot number known only to its original
-  // block. Copies keep the visible label as text, never the private slot.
-  const visibleLabel=(html:string)=>typeof html==='string'&&html.includes('data-bl-private')?
-    html.replace(/<span\b[^>]*\sdata-bl-private=["']\d+["'][^>]*>([^<]*)<\/span>/gi,'$1'):html
   function copyContents(sourceId:string,parent:string,blocks:Block[],suffix:string){
     for(const b of blocks){
       b.id=uid()

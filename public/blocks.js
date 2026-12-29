@@ -1,5 +1,5 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title, undo, canEditStructure} from './state.js'
+import {S, change, title, undo, canEditStructure, canArrangeDatabase} from './state.js'
 import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {plain, textHTML, cleanHTML, attachmentURL, colorList, privateRefs} from './rich.js'
@@ -176,13 +176,6 @@ function readBlockClipboard(clip, p) {
   const source = sameScope && doc && typeof data.source === "string" && Object.hasOwn(doc.pages, data.source) ? doc.pages[data.source] : null;
   const assets = new Set(source?.blocks.flatMap((b) => b.media?.asset ? [b.media.asset] : []));
   const team = S.team;
-  const canLinkDatabase = (db) => {
-    if (!team) return true;
-    if (team.info.schemaLocked?.[db.id]) return false;
-    const role = team.info.dbRoles?.[db.id];
-    if (role !== void 0) return role >= 4;
-    return !!(S.base && !Object.hasOwn(S.base.dbs, db.id) && source && source.id === db.page && !db.locked && !db.trash && !source.locked && team.canEdit(source) && canEditStructure(source) && source.blocks.some((b) => b.type === "database" && b.db === db.id && !b.linked));
-  };
   const canUseAsset = (key) => sameScope && validAsset(key) && (!team || !!(source && team.role(source) > 0 && (assets.has(key) || lastOwnedCut && data.ticket === lastOwnedCut.ticket && ownsHistory(source) && lastOwnedCut.assets.has(assetKey(team, source, key)))));
   let unavailable = false;
   const usedIds = new Set((p.blocks || []).map((x) => x.id));
@@ -295,7 +288,7 @@ function readBlockClipboard(clip, p) {
       }
     } else if ((type === "page" || type === "link") && sameScope && canEditStructure(p) && doc && typeof rawBlock.page === "string" && Object.hasOwn(doc.pages, rawBlock.page)) {
       next = { id: nextId(), type: "link", html: "", depth, page: rawBlock.page };
-    } else if (type === "database" && sameScope && canEditStructure(p) && doc && typeof rawBlock.db === "string" && Object.hasOwn(doc.dbs, rawBlock.db) && canLinkDatabase(doc.dbs[rawBlock.db])) {
+    } else if (type === "database" && sameScope && canEditStructure(p) && doc && typeof rawBlock.db === "string" && Object.hasOwn(doc.dbs, rawBlock.db) && canArrangeDatabase(rawBlock.db, source)) {
       const first = record(rawBlock.views) && rawBlock.views[0];
       const view = rawBlock.view || (record(first) ? first.id : void 0);
       const original = source?.blocks.find((b) => b.db === rawBlock.db && b.views?.[0]?.id === view);

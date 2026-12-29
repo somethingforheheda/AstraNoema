@@ -728,3 +728,71 @@ test('relation setup follows changes in target access and backfills without modi
     assert.equal(await page.locator('#pop button.picker[aria-label="关联到"]').first().isDisabled(),true)
   })
 })
+
+test('history preserves live private slots and restricted views, waits for save and supports undo', async () => {
+  await run(async ({ page, open, grant, update, read, save }) => {
+    const hidden = '<a href="#/private_note">Owner only</a>'
+    const cells = (id, text) => ({ id, type: 'table', widths: [120, 120], cells: [['a', text], ['b', 'c']] })
+    await update(({ pages: { mirror } }) => {
+      const view = mirror.blocks[0]
+      mirror.coverMode = 'fit'
+      mirror.blocks = [
+        { id: 'summary', type: 'toggle', html: 'Earlier', depth: 0 },
+        { ...view, depth: 1 },
+        cells('old_grid', hidden),
+        cells('current_grid', 'Old value'),
+        { id: 'same', type: 'text', html: 'Old paragraph' },
+      ]
+      const private_note = { ...mirror, id: 'private_note', title: 'Owner only', blocks: [] }
+      return { pages: { private_note, mirror } }
+    })
+    await grant('mirror', 5)
+    await grant('host', 3)
+    await update(({ pages: { mirror } }) => {
+      mirror.coverMode = 'fill'
+      mirror.blocks = [
+        { ...mirror.blocks[0], html: 'Now' },
+        { ...mirror.blocks[1], depth: 0 },
+        cells('current_grid', hidden),
+        { id: 'same', type: 'text', html: 'Current ' + hidden },
+        { id: 'extra', type: 'text', html: hidden },
+      ]
+      return { pages: { mirror } }
+    })
+    const before = (await read()).pages.mirror
+    await open('mirror')
+    await page.locator('.topbar button[aria-label="更多操作"], header button[aria-label="更多操作"]').first().click()
+    await page.locator('#pop .item').filter({ hasText: '版本历史' }).click()
+    await page.locator('#dialog .history-version').nth(1).click()
+    await page.locator('#dialog .modal-foot button').filter({ hasText: '恢复此版本' }).click()
+    const saved = page.locator('#toast .toast').filter({ hasText: '已恢复页面内容' })
+    let release
+    const hold = new Promise(resolve => { release = resolve })
+    const commit = request => request.url().endsWith('/api/team') && request.postDataJSON()?.action === 'commit'
+    await page.route('**/api/team', async route => {
+      if (commit(route.request())) await hold
+      await route.continue()
+    })
+    const response = page.waitForResponse(r => commit(r.request()))
+    try {
+      const request = page.waitForRequest(commit)
+      await page.locator('#dialog .modal-foot button').filter({ hasText: /^恢复$/ }).click()
+      await request
+      assert.equal(await saved.count(), 0)
+      assert.deepEqual((await read()).pages.mirror, before)
+    } finally {
+      release()
+    }
+    assert.equal((await response).status(), 200)
+    await saved.waitFor()
+    const after = (await read()).pages.mirror
+    assert.equal(after.coverMode, 'fit')
+    assert.equal(after.blocks[0].html, 'Earlier')
+    assert.deepEqual(after.blocks[1], before.blocks[1])
+    assert.equal(after.blocks[2].cells[0][1], '无权限的页面')
+    assert.deepEqual(after.blocks.slice(3), before.blocks.slice(2))
+    const undone = (await save(() => saved.locator('.toast-link').click())).pages.mirror
+    assert.deepEqual(undone.blocks, before.blocks)
+    assert.equal(undone.coverMode, 'fill')
+  })
+})

@@ -127,6 +127,16 @@ function hasPageAccess(p) {
   if (!S.base?.pages || Object.hasOwn(S.base.pages, p.id)) return false;
   return S.team.public ? !!(p.db && S.team.info.dbRoles[p.db] >= 3) : S.team.role(p) > 0;
 }
+function canArrangeDatabase(id, source) {
+  const { doc, team, base } = S;
+  if (!id || !doc || !Object.hasOwn(doc.dbs, id)) return false;
+  if (!team) return true;
+  const db = doc.dbs[id];
+  if (team.ended || team.public || team.info.schemaLocked?.[id] || db.locked || db.trash || doc.pages[db.page]?.locked) return false;
+  const role = team.info.dbRoles?.[id];
+  if (role !== void 0) return role >= 4;
+  return !!(base && !Object.hasOwn(base.dbs, id) && source && doc.pages[db.page] === source && !source.locked && team.canEdit(source) && canEditStructure(source) && source.blocks.some((b) => b.type === "database" && b.db === id && !b.linked));
+}
 function canDescribeDatabase(page2, db) {
   const { doc, team, base } = S;
   if (!doc || doc.pages[page2.id] !== page2 || doc.dbs[db.id] !== db || page2.locked || db.locked || doc.pages[db.page]?.locked) return false;
@@ -742,4 +752,4 @@ async function showHistory() {
     if (available()) fail(err);
   }
 }
-export {S, activatePage, afterPageSave, attachTeam, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}
+export {S, activatePage, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}

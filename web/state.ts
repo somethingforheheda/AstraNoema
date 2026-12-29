@@ -100,6 +100,23 @@ export function hasPageAccess(p:Page){
   return S.team.public?!!(p.db&&S.team.info.dbRoles[p.db]>=3):S.team.role(p)>0
 }
 
+// A database block stores the projected view of its source. Editing its
+// layout or making a new link requires rights on that source as well.
+export function canArrangeDatabase(id:string|undefined,source?:Page|null){
+  const {doc,team,base}=S
+  if(!id||!doc||!Object.hasOwn(doc.dbs,id))return false
+  if(!team)return true
+  const db=doc.dbs[id]
+  if(team.ended||team.public||team.info.schemaLocked?.[id]||db.locked||db.trash||doc.pages[db.page]?.locked)return false
+  const role=team.info.dbRoles?.[id]
+  if(role!==undefined)return role>=4
+  // Only a new database awaiting its first acknowledgement can inherit
+  // permissions from the live page that contains its original block.
+  return !!(base&&!Object.hasOwn(base.dbs,id)&&source&&doc.pages[db.page]===source&&
+    !source.locked&&team.canEdit(source)&&canEditStructure(source)&&
+    source.blocks.some(b=>b.type==='database'&&b.db===id&&!b.linked))
+}
+
 // A writable record or page does not imply a writable database schema.
 export function canDescribeDatabase(page:Page,db:Database){
   const {doc,team,base}=S

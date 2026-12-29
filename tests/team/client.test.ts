@@ -1280,6 +1280,28 @@ test('settings workspace sync, container-safe team history restore, Cmd+K quick 
     assert.deepEqual(page.comments, ['keep'])
   })
 
+  await t.test('history leaves the page intact when protected columns cannot be reconstructed', async () => {
+    const { S, team, page } = fixture(body => ({
+      history: body.rev ? body.rev === 2 ? page : old : [{ rev: 2 }, { rev: 1 }],
+    }))
+    page.blocks = [
+      { id: 'left', type: 'text', html: 'Live column', columns: 'pair', side: 0 },
+      { id: 'right', type: 'database', db: 'source', linked: true, columns: 'pair', side: 1 },
+    ]
+    S.base = structuredClone(S.doc)
+    const old = { ...page, title: 'Earlier', blocks: [{ id: 'left', type: 'text', html: 'Earlier column' }] }
+    let writes = 0
+    team.change = () => { writes++ }
+    await team.history(page)
+    find(dialog, 'history-index').children[1].click()
+    await tick()
+    button('恢复此版本').click()
+    button('恢复').click()
+    await tick()
+    assert.equal(writes, 0)
+    assert.deepEqual(structuredClone(page), S.base.pages[page.id])
+  })
+
   await t.test('command search highlights a runnable action and checks permission before creation', () => {
     const { S, team, info, search, closeModal } = fixture()
     const opened: string[] = []

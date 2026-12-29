@@ -140,6 +140,8 @@ declare module '*/public/state.js' {
   export function pageURL(p: {id: string}, params?: Record<string, string>): string
   export function title(p?: {title?: string} | null): string
   export function canManagePage(p?: Page | null): boolean
+  export function canArrangeDatabase(id?: string, source?: Page | null): boolean
+  export function afterPageSave(id: string, applied: (page: Page) => boolean, show: (page: Page) => void): void
   export function change(label: string, fn: () => void, refresh?: Refresh, page?: Page | null,
     group?: string, scope?: import('./sync-history').EditScope, marks?: TypingMarks): void
   export function undo(redo?: boolean, keyboard?: boolean): void
@@ -252,6 +254,7 @@ declare module '*/public/model.js' {
   export function blockSubtreeEnd(blocks: readonly Block[], start: number): number
   export function sameBlockSlot(a: Block | undefined | null, b: Block | undefined | null): boolean
   export function normalizeColumnGroups(blocks: Block[], ratios?: Map<string, number>): void
+  export function visibleLabel(html: string): string
   export function ancestors(doc: Pages | undefined | null, id: string | null | undefined): Page[]
   export function trashed(doc: Pages | undefined | null, page: Page | undefined | null): boolean
   export function pages(doc: Pages, withRows?: boolean): Page[]
