@@ -90,6 +90,98 @@ fn spans(
     }
     Ok(out)
 }
+// A deleted page link must not donate a discussion to a surviving copy of
+// its label. Compare the exact overlapping references relative to the quote,
+// irrespective of the current writer's ability to open those references.
+pub(crate) fn quote_references<'a>(
+    blocks: &'a [J],
+    parts: &[crate::rich::QuotePart<'_>],
+) -> Option<Vec<(i64, &'a str)>> {
+    use crate::rich::text_of;
+    let mut found = vec![];
+    let mut consumed = 0_i64;
+    for (b, part) in blocks.iter().zip(parts) {
+        let html = b["html"].s();
+        if html.contains('<') {
+            let mut byte = 0;
+            let mut at = 0;
+            for (r, _) in spans(html, Some(&|_| false), true).ok()? {
+                at += text_of(html.get(byte..r.start)?).chars().count();
+                if at >= part.offset + part.length {
+                    break;
+                }
+                let carrier = html.get(r.clone())?;
+                let end = at + text_of(carrier).chars().count();
+                if end > part.offset {
+                    found.push((consumed + at as i64 - part.offset as i64, carrier));
+                }
+                at = end;
+                byte = r.end;
+            }
+        }
+        consumed += part.length as i64;
+    }
+    Some(found)
+}
+
+// Only a complete quote inside a single unchanged run can cross a projection
+// boundary. A hidden label and its placeholder may even be identical.
+pub(crate) fn quote_offset(
+    s: &Scope,
+    html: &str,
+    mut visible: &str,
+    start: usize,
+    quote: &str,
+    from_visible: bool,
+) -> Option<usize> {
+    use crate::rich::text_of;
+    let hidden = spans(html, Some(&|id| s.role(id) > 0), s.u.public()).ok()?;
+    if hidden.is_empty() || html.to_ascii_lowercase().contains(MARK) || quote.is_empty() {
+        return None;
+    }
+    let body = text_of(html);
+    let mut raw = body.as_str();
+    let (mut previous, mut raw_at, mut shown_at) = (0, 0, 0);
+    let mut selected = None;
+    let end = html.len();
+    for (range, label) in hidden
+        .into_iter()
+        .chain(std::iter::once((end..end, String::new())))
+    {
+        let common = text_of(html.get(previous..range.start)?);
+        let protected = text_of(html.get(range.clone())?);
+        raw = raw.strip_prefix(&common)?.strip_prefix(&protected)?;
+        visible = visible.strip_prefix(&common)?.strip_prefix(&label)?;
+        let size = common.chars().count();
+        let (from, to) = if from_visible {
+            (shown_at, raw_at)
+        } else {
+            (raw_at, shown_at)
+        };
+        if (from..from + size).contains(&start) {
+            let local = start - from;
+            if !common
+                .chars()
+                .skip(local)
+                .take(quote.chars().count())
+                .eq(quote.chars())
+            {
+                return None;
+            }
+            selected = Some(to + local);
+        }
+        previous = range.end;
+        raw_at += size + protected.chars().count();
+        shown_at += size + label.chars().count();
+    }
+    // Segments must reproduce both actual texts, including entities and BRs.
+    if raw.is_empty() && visible.is_empty() {
+        selected
+    } else {
+        None
+    }
+}
+
 fn redact(v: &mut J, can: &dyn Fn(&str) -> bool, public: bool) -> Result<()> {
     let src = v.s();
     let hidden = spans(src, Some(can), public)?;

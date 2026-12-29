@@ -236,3 +236,75 @@ test('many highlights stay in the live document and ignore folded or removed tex
       await soon(async () => !(await highlights(p)).length, 'revoked paragraphs cannot stay highlighted')
     } finally { await p.context().close() }
   }))
+
+test('a visible duplicate keeps its own range beside a private inline link across access changes', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, open, grant } = await setup(base, browser)
+    const page = 'duplicate', privatePage = 'privatequote'
+    const label = '无权限的页面', secret = '链接里的潮汐时间'
+    const ref = '<a href="#/' + privatePage + '">' + secret + '</a>'
+    await seed(admin, [note(page, [text('line', ref + source + ref)]), { ...note(privatePage), title: secret }])
+    await grant(page, 4)
+    const { id } = await editor('comment', { ...payload(page, 'line'), offset: label.length + offset })
+    const privateEntry = await admin('comment', {
+      ...payload(page, 'line'), offset: '链接里的'.length, body: '另一个讨论', replacement: '敏感建议',
+    })
+    const reader = await open(page)
+    const allowed = [['line', prefix.length, target]]
+    const painted = count => reader.evaluate(count => {
+      const ranges = [...(CSS.highlights.get('bl-discussion') || [])]
+      return ranges.length === count && ranges.every(r =>
+        r.startContainer.isConnected && r.startContainer.parentElement?.closest('[data-bid="line"]'))
+    }, count)
+    try {
+      const restricted = async () => {
+        const data = await items(editor, page)
+        assert.equal(data.find(row => row.id === id).offset, label.length + offset)
+        const row = data.find(row => row.id === privateEntry.id)
+        assert.equal(row.offset, null)
+        assert.equal(row.proposal, null)
+        assert.equal(row.quote, '受保护的内容')
+        await soon(() => painted(1), 'only the live visible duplicate should be highlighted')
+        await check(reader, allowed)
+        await jump(reader, id, allowed)
+        assert.equal((await pane(reader).innerText()).includes('敏感建议'), false)
+      }
+      await restricted()
+      await grant(privatePage, 1)
+      await soon(() => painted(2), 'both selections are now visible')
+      assert.equal((await items(editor, page)).find(row => row.id === id).offset, secret.length + offset)
+      await grant(privatePage, 0)
+      await restricted()
+    } finally { await reader.context().close() }
+  }))
+
+test('a detached ordinary annotation and its reply survive joining paragraphs without a false highlight', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, open, grant } = await setup(base, browser)
+    const page = 'detached'
+    await seed(admin, [note(page, [text('left', target), text('right', target)])])
+    await grant(page, 4)
+    const { id } = await editor('comment', { ...payload(page, 'right'), offset: 0 })
+    const reply = await admin('comment', { page, parent: id, body: '回复仍在' })
+    const owner = await open(page, true), reader = await open(page)
+    try {
+      await check(reader, [['right', 0, target]])
+      await reader.locator('#bar [aria-label="评论"]').click()
+      await pane(reader).locator('textarea').last().fill('保留讨论草稿')
+      const ack = saved(owner)
+      await owner.locator('#scroll [data-bid="right"] .rich').fill('已经改写')
+      await ack
+      await check(reader, [])
+      await edit(owner, 'right', 0, 'Backspace')
+      for (const key of [null, 'ControlOrMeta+z', 'ControlOrMeta+Shift+z']) {
+        if (key) await history(owner, key)
+        const data = await items(editor, page)
+        assert.equal(data.find(row => row.id === id).bid, 'left')
+        assert.equal(data.find(row => row.id === id).offset, null)
+        assert.equal(data.find(row => row.id === reply.id).bid, 'left')
+        await pane(reader).getByText('回复仍在', { exact: true }).waitFor()
+        assert.equal(await pane(reader).locator('textarea').last().inputValue(), '保留讨论草稿')
+        await check(reader, [])
+      }
+    } finally { await owner.context().close(); await reader.context().close() }
+  }))

@@ -180,7 +180,7 @@ def discussion(s, pid):
         entry.pop("anchored")
         entry.pop("pos")
         if r["quote"] and r["bid"]:
-            entry["offset"] = position(visible[r["bid"]], r, blocks.get(r["bid"]))
+            entry["offset"] = position(s, visible[r["bid"]], r, blocks.get(r["bid"]))
             if r["anchored"] and r["pos"] is not None:
                 bid = r["bid"]
                 if r["pos"] + len(r["quote"]) > len(text_of(blocks[bid].get("html", ""))):
@@ -313,7 +313,7 @@ def comments(s, cmd, m):
             (cid, pid, u.id, bid, quote, body, now(), now(), parent, dump(proposal) if proposal else None),
         )
         if quote:
-            create_anchor(db, cid, pid, bid, quote, m.get("offset"), b)
+            create_anchor(s, cid, pid, bid, quote, m.get("offset"), b)
         if link:
             db.execute("INSERT INTO public_discussions VALUES(?,?)", (cid, link))
         mentions = set()

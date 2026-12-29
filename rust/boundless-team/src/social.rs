@@ -2,7 +2,7 @@ use crate::{
     auth::account,
     common::*,
     projection::project_page,
-    refs::MARK,
+    refs::{quote_offset, MARK},
     rich::{locate, quote_parts, shift, text_of},
     scope::Scope,
 };
@@ -287,12 +287,9 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
                 None
             } else if protected {
                 let original = &blocks[*indices.get(r["bid"].s()).ok_or_else(denied)?];
-                let body = text_of(original["html"].s());
-                if pos.is_some() && locate(&body, r["quote"].s(), None) == pos {
-                    shift(&body, &text, pos, r["quote"].s())
-                } else {
-                    None
-                }
+                pos.and_then(|at| {
+                    quote_offset(s, original["html"].s(), &text, at, r["quote"].s(), false)
+                })
             } else if r["anchored"].yes() {
                 pos.filter(|&start| {
                     text.chars()
@@ -425,7 +422,16 @@ fn new_comment(s: &Scope, pid: &str, m: &J) -> Result<J> {
             let at = locate(&visible, quote, m["offset"].as_u64().map(|n| n as usize))
                 .ok_or_else(|| err(409, "无法定位这段文字，请重新选中原文"))?;
             let original = block(&orig, &bid).ok_or_else(denied)?;
-            anchor = shift(&visible, &text_of(original["html"].s()), Some(at), quote);
+            anchor = if b["html"].s().contains(MARK) {
+                ensure(
+                    m["offset"].is_null() || m["offset"].as_u64() == Some(at as u64),
+                    409,
+                    "选区已更新，请重新选择",
+                )?;
+                quote_offset(s, original["html"].s(), &visible, at, quote, true)
+            } else {
+                shift(&visible, &text_of(original["html"].s()), Some(at), quote)
+            };
             ensure(
                 anchor.is_some(),
                 409,

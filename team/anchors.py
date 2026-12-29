@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 from notebook_api import text_of
 
 from .core import need
-from .inline_refs import MARK
+from .inline_refs import MARK, Spans, hidden
 
 
 def locate(body, quote, start=None):
@@ -52,14 +52,54 @@ def shift(old, new, start, quote):
     return None
 
 
-def create_anchor(db, cid, pid, bid, quote, start, projected):
+def _quote_offset(scope, html, visible, start, quote, *, from_visible):
+    """Map only a complete selection in an unchanged, visible run.
+
+    The hidden label and the placeholder may have the same text. Neither
+    searching for a duplicate nor diffing the two strings proves its identity.
+    """
+    private = hidden(scope, html)
+    if not private or MARK in html.lower() or not quote or type(start) is not int:
+        return None
+    raw = text_of(html)
+    previous = raw_at = shown_at = 0
+    selected = None
+    for first, end, label in [*private, (len(html), len(html), "")]:
+        common = text_of(html[previous:first])
+        protected = text_of(html[first:end])
+        if not raw.startswith(common + protected, raw_at) or not visible.startswith(common + label, shown_at):
+            return None
+        source, target = (shown_at, raw_at) if from_visible else (raw_at, shown_at)
+        if source <= start < source + len(common):
+            local = start - source
+            if not common.startswith(quote, local):
+                return None
+            selected = target + local
+        previous = end
+        raw_at += len(common) + len(protected)
+        shown_at += len(common) + len(label)
+    return selected if raw_at == len(raw) and shown_at == len(visible) else None
+
+
+def create_anchor(scope, cid, pid, bid, quote, start, projected):
     from .workspace import raw
 
-    visible = text_of(projected.get("html", ""))
+    db = scope.db
+    shown = projected.get("html", "")
+    visible = text_of(shown)
+    requested = start
     start = locate(visible, quote, start)
     need(start is not None, "无法定位这段文字，请重新选中原文", 409)
     source = next(b for b in raw(db, "pages", pid)["blocks"] if b["id"] == bid)
-    index = shift(visible, text_of(source.get("html", "")), start, quote)
+    if MARK in shown:
+        need(
+            requested is None or (type(requested) is int and requested == start),
+            "选区已更新，请重新选择",
+            409,
+        )
+        index = _quote_offset(scope, source.get("html", ""), visible, start, quote, from_visible=True)
+    else:
+        index = shift(visible, text_of(source.get("html", "")), start, quote)
     need(index is not None, "受保护的内容无法添加引用，请调整选区", 409)
     db.execute("INSERT INTO anchors VALUES(?,?,?,?)", (cid, pid, bid, index))
 
@@ -116,6 +156,28 @@ def _boundary(before, after):
     return split, {b["id"]: len(body) for b, body in zip(run, texts)}
 
 
+def _quote_references(blocks, indices, parts):
+    """The same text without the original reference isn't the original quotation."""
+    found = []
+    consumed = 0
+    for part in parts:
+        html = blocks[indices[part["bid"]]].get("html", "")
+        if "<" in html:
+            offset = part["offset"]
+            previous = at = 0
+            for first, end, _ in Spans(html, all_refs=True).matches:
+                at += len(text_of(html[previous:first]))
+                if at >= offset + part["length"]:
+                    break
+                carrier = html[first:end]
+                stop = at + len(text_of(carrier))
+                if stop > offset:
+                    found.append((consumed + at - offset, carrier))
+                previous, at = end, stop
+        consumed += part["length"]
+    return found
+
+
 def _follow(before, after, first, last, change, bid, start, quote):
     if bid not in first:
         return None
@@ -165,14 +227,21 @@ def _follow(before, after, first, last, change, bid, start, quote):
                 ids.append(key)
         return ids
 
-    return (bid, start) if lineage(parts) == lineage(moved) else None
+    if lineage(parts) != lineage(moved):
+        return None
+    original = before[first[parts[0]["bid"]]]
+    if (len(parts) > 1 or len(moved) > 1 or original.get("html") != after[last[bid]].get("html")) and (
+        _quote_references(before, first, parts) != _quote_references(after, last, moved)
+    ):
+        return None
+    return bid, start
 
 
 def update_anchors(db, pid, old, new):
     before, after = old["blocks"], new["blocks"]
     entries = db.execute(
         """SELECT a.cid,a.bid,a.pos,d.quote,d.proposal FROM anchors a JOIN discussion d ON d.id=a.cid
-               WHERE a.pid=? AND (a.pos IS NOT NULL OR (? AND d.proposal IS NOT NULL))""",
+               WHERE a.pid=? AND (a.pos IS NOT NULL OR ?)""",
         (pid, len(before) > len(after)),
     ).fetchall()
     if not entries:
@@ -182,8 +251,8 @@ def update_anchors(db, pid, old, new):
     change = _boundary(before, after)
     for cid, bid, start, quote, proposal in entries:
         if start is None:
-            # Undoing a split can remove a now-stale proposal's block. Keep
-            # its discussion on the verified survivor, never infer a position.
+            # A proven join can move any detached thread to its surviving
+            # block. Neither a quote nor a suggestion regains a position.
             if not change or change[0] or bid not in change[1]:
                 continue
             target, pos = next(iter(change[1])), None
@@ -204,7 +273,7 @@ def update_anchors(db, pid, old, new):
             db.execute("UPDATE anchors SET bid=?,pos=? WHERE cid=?", (target, pos, cid))
 
 
-def position(visible, row, original=None):
+def position(scope, visible, row, original):
     quote = row["quote"]
     if not quote:
         return None
@@ -212,13 +281,9 @@ def position(visible, row, original=None):
         return None
     shown = visible.get("html", "")
     if MARK in shown:
-        text = text_of(shown)
-        if original:
-            body = text_of(original.get("html", ""))
-            if row["pos"] is None or locate(body, quote) != row["pos"]:
-                return None
-            return shift(body, text, row["pos"], quote)
-        return locate(text, quote)
+        if not original:
+            return None
+        return _quote_offset(scope, original.get("html", ""), text_of(shown), row["pos"], quote, from_visible=False)
     if row["anchored"]:
         return row["pos"] if text_of(shown).startswith(quote, row["pos"]) else None
     return locate(text_of(shown), quote)

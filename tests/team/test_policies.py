@@ -7,7 +7,7 @@ import pytest
 
 from conftest import add, commit, post, public
 
-from notebook_api import make_block, make_page
+from notebook_api import make_block, make_page, text_of
 from server import PART
 from team.core import uid
 
@@ -783,6 +783,222 @@ def test_expired_suggestion_retains_thread_after_block_move_and_reauthorization(
         save(blocks)
         check(owner)
         check(peer)
+
+
+def test_detached_comment_survives_a_proven_join(server):
+    app, owner, _ = server
+    p = make_page("失效讨论")
+    pid = p["id"]
+    left = make_block(content="相同片段，")
+    right = make_block(content="相同片段")
+
+    def save(*blocks):
+        p["blocks"] = list(blocks)
+        commit(owner, post(owner, "sync"), {pid: p})
+
+    save(left, right)
+    peer = add(app, owner, "peerreview", "guest", pid, 4)
+    root = post(peer, "comment", page=pid, block=right["id"], quote="相同片段", offset=0, body="保留讨论")[
+        "id"
+    ]
+    reply = post(owner, "comment", page=pid, parent=root, body="保留回复")["id"]
+    changed = dict(right, html="已经改写")
+    joined = dict(left, html=left["html"] + changed["html"])
+    for blocks in ([left, changed], [joined], [left, changed], [joined]):
+        save(*blocks)
+        for who in (owner, peer):
+            rows = {r["id"]: r for r in post(who, "discussion", page=pid)["items"]}
+            assert set(rows) == {root, reply}
+            assert rows[root]["body"] == "保留讨论" and rows[reply]["body"] == "保留回复"
+            assert rows[root]["bid"] == rows[reply]["bid"] in {b["id"] for b in blocks}
+            assert rows[root]["offset"] is None and "parts" not in rows[root]
+            assert "相同片段" not in str(rows)
+
+
+@pytest.mark.parametrize("placement", ["after", "before", "middle", "both"])
+def test_visible_duplicate_comment_across_redaction(server, placement):
+    app, owner, _ = server
+    p, hidden = make_page("公开文字"), make_page("不可见")
+    pid = p["id"]
+    quote, label = "潮汐时间", "无权限的页面"
+    secret = "长🌊" + quote + "私密"
+    ref = f'<a href="#/{hidden["id"]}"><b>{secret}</b></a>'
+    first, second = "📚" + quote + "，", "第二处" + quote + "。"
+    pre = ref if placement in ("before", "both") else ""
+    mid = ref if placement == "middle" else ""
+    tail = ref if placement in ("after", "both") else ""
+    raw = pre + first + mid + second + tail
+    markup = pre + first + mid + second.replace(quote, "<strong>" + quote + "</strong>") + tail
+    b = make_block(content=markup)
+    p["blocks"] = [b]
+    commit(owner, post(owner, "sync"), {pid: p, hidden["id"]: hidden})
+    guest = add(app, owner, "editorpeer", "guest", pid, 4)
+    expected = len((pre + first + mid).replace(ref, secret) + "第二处")
+    visible = len((pre + first + mid).replace(ref, label) + "第二处")
+    args = {"page": pid, "block": b["id"], "quote": quote, "offset": visible, "body": "第二次出现"}
+    cid = post(guest, "comment", **args)["id"]
+    suggestion = post(guest, "comment", **args, replacement="经确认")["id"]
+    for who, at in [(owner, expected), (guest, visible)]:
+        rows = {r["id"]: r for r in post(who, "discussion", page=pid)["items"]}
+        for key in (cid, suggestion):
+            assert rows[key]["offset"] == at and rows[key]["quote"] == quote
+        assert rows[suggestion]["proposal"]["text"] == "经确认"
+        assert secret not in str(rows)
+    reviewer = guest if placement in ("after", "middle") else owner
+    post(reviewer, "review", page=pid, accept=True, id=suggestion)
+    after = post(owner, "sync")["doc"]["pages"][pid]["blocks"][0]["html"]
+    assert text_of(after) == (pre + first + mid + second.replace(quote, "经确认") + tail).replace(ref, secret)
+    assert text_of(after).count(secret) == raw.count(ref)
+
+
+def test_protected_selection_is_never_mapped_to_matching_visible_text(server):
+    app, owner, _ = server
+    p, hidden = make_page("普通文字"), make_page("私密")
+    pid = p["id"]
+    label = "无权限的页面"
+    prefix = "📚可见"
+    private = f'<a href="#/{hidden["id"]}">{label}</a>'
+    b = make_block(content=prefix + private + "可见" + label)
+    p["blocks"] = [b]
+    commit(owner, post(owner, "sync"), {pid: p, hidden["id"]: hidden})
+    peer = add(app, owner, "protectedpeer", "guest", pid, 4)
+    for start, quote in [(len(prefix), label), (1, "可见" + label), (len(prefix) + 1, label[1:])]:
+        fields = {"page": pid, "block": b["id"], "quote": quote, "offset": start, "body": "普通讨论"}
+        cid = post(owner, "comment", **fields, replacement="不可见建议")["id"]
+        item = next(r for r in post(peer, "discussion", page=pid)["items"] if r["id"] == cid)
+        assert item["offset"] is None and item["proposal"] is None and "parts" not in item
+        assert item["quote"] == "受保护的内容" and "不可见建议" not in str(item)
+        post(peer, "review", 409, page=pid, id=cid, accept=True)
+        post(peer, "comment", 409, **fields)
+    assert post(owner, "sync")["doc"]["pages"][pid]["blocks"] == [b]
+
+
+def test_duplicate_comment_preserves_entities_and_exact_visible_boundaries(server):
+    app, owner, _ = server
+    p, hidden = make_page("保留边界"), make_page("不可见")
+    pid = p["id"]
+    quote = "🌊&星"
+    secret = "机密里的🌊&星"
+    ref = f'<a data-ref="{hidden["id"]}"><em>机密里的🌊&amp;星</em></a>'
+    marked = "<strong>🌊</strong>&amp;星"
+    b = make_block(content=marked + ref + marked + "<br>结束")
+    p["blocks"] = [b]
+    commit(owner, post(owner, "sync"), {pid: p, hidden["id"]: hidden})
+    peer = add(app, owner, "boundarypeer", "guest", pid, 4)
+    label = "无权限的页面"
+    for at, raw in [(0, 0), (len(quote + label), len(quote + secret))]:
+        cid = post(peer, "comment", page=pid, block=b["id"], quote=quote, offset=at, body="边界")["id"]
+        for who, position in [(peer, at), (owner, raw)]:
+            item = next(r for r in post(who, "discussion", page=pid)["items"] if r["id"] == cid)
+            assert item["offset"] == position and item["quote"] == quote
+    # A stale explicit offset must not silently pick the sole remaining match.
+    post(peer, "comment", 409, page=pid, block=b["id"], quote="结束", offset=1, body="错误位置")
+    cid = post(
+        owner, "comment", page=pid, block=b["id"], quote=quote, offset=len(quote + "机密里的"), body="隐藏"
+    )["id"]
+    hidden_item = next(r for r in post(peer, "discussion", page=pid)["items"] if r["id"] == cid)
+    assert hidden_item["offset"] is None and hidden_item["quote"] == "受保护的内容"
+    assert secret not in str(post(peer, "discussion", page=pid))
+
+
+@pytest.mark.parametrize("private_first", [True, False])
+def test_deleted_private_occurrence_cannot_attach_to_a_visible_duplicate(server, private_first):
+    app, owner, _ = server
+    p, hidden = make_page("同名残句"), make_page("隐私")
+    pid = p["id"]
+    quote = "潮汐时间"
+    ref = f'<a href="#/{hidden["id"]}">{quote}</a>'
+    b = make_block(content=(ref + quote if private_first else quote + ref))
+    p["blocks"] = [b]
+    commit(owner, post(owner, "sync"), {pid: p, hidden["id"]: hidden})
+    peer = add(app, owner, "leftover", "guest", pid, 4)
+    cid = post(
+        owner,
+        "comment",
+        page=pid,
+        block=b["id"],
+        quote=quote,
+        body="讨论",
+        offset=0 if private_first else len(quote),
+        replacement="不可见建议",
+    )["id"]
+    for remaining in [None, quote]:
+        if remaining:
+            p["blocks"] = [dict(b, html=remaining)]
+            commit(owner, post(owner, "sync"), {pid: p})
+        item = post(peer, "discussion", page=pid)["items"][0]
+        assert item["offset"] is None and item["proposal"] is None
+        assert item["quote"] != quote and "不可见建议" not in str(item)
+        post(peer, "review", 409, page=pid, id=cid, accept=True)
+
+
+def test_identical_link_label_with_another_target_cannot_revive_a_suggestion(server):
+    app, owner, _ = server
+    p, private, shared = make_page("正文"), make_page("私有目标"), make_page("公开目标")
+    pid = p["id"]
+    quote = "相同标题"
+    ref = f'<a href="#/{private["id"]}">{quote}</a>'
+    b = make_block(content=ref)
+    p["blocks"] = [b]
+    commit(owner, post(owner, "sync"), {pid: p, private["id"]: private, shared["id"]: shared})
+    peer = add(app, owner, "changedtarget", "guest", pid, 4)
+    user = post(peer, "sync")["user"]["id"]
+    post(owner, "grant", page=shared["id"], role=1, target=user)
+    cid = post(
+        owner, "comment", page=pid, block=b["id"], body="讨论", quote=quote, offset=0, replacement="原建议"
+    )["id"]
+    # Editing outside the original reference preserves the precise location.
+    b["html"] = "📚" + ref
+    commit(owner, post(owner, "sync"), {pid: p})
+    assert post(owner, "discussion", page=pid)["items"][0]["offset"] == 1
+    for target in (shared, private):
+        if target is private:
+            post(owner, "grant", page=private["id"], role=1, target=user)
+        b["html"] = "📚" + ref.replace(private["id"], target["id"])
+        commit(owner, post(owner, "sync"), {pid: p})
+        for actor in (owner, peer):
+            item = post(actor, "discussion", page=pid)["items"][0]
+            assert item["offset"] is None and item["proposal"] is None and item["body"] == "讨论"
+            assert item["quote"] != quote and "原建议" not in str(item)
+            post(actor, "review", 409, page=pid, id=cid, accept=True)
+
+
+def test_public_comment_uses_visible_offsets_around_a_redacted_person(server):
+    app, owner, _ = server
+    head = post(owner, "sync")
+    person = head["user"]["id"]
+    p = make_page("匿名阅读")
+    pid = p["id"]
+    quote, label, name = "公开段", "工作区成员", "@真实用户名"
+    b = make_block(content=f'{quote}<span data-person="{person}">{name}</span>{quote}')
+    p["blocks"] = [b]
+    commit(owner, head, {pid: p})
+    visitor, path, _ = public(app, owner, pid)
+    post(
+        visitor,
+        "comment",
+        path=path,
+        page=pid,
+        block=b["id"],
+        body="访客讨论",
+        quote=quote,
+        offset=len(quote + label),
+    )
+    guest = post(visitor, "discussion", page=pid, path=path)["items"][0]
+    assert guest["offset"] == len(quote + label) and guest["quote"] == quote
+    assert name not in str(guest) and person not in str(guest)
+    assert post(owner, "discussion", page=pid)["items"][0]["offset"] == len(quote + name)
+    post(
+        visitor,
+        "comment",
+        409,
+        path,
+        page=pid,
+        block=b["id"],
+        body="受保护内容",
+        quote=label,
+        offset=len(quote),
+    )
 
 
 def test_preflight_public_scope_and_concurrent_change(server):

@@ -561,7 +561,7 @@ pub fn anchors(db: &Db, pid: &str, old: &J, new: &J) -> Result<()> {
     let rows = all(
         db,
         "SELECT a.cid,a.bid,a.pos,d.quote,d.proposal FROM anchors a JOIN discussion d ON d.id=a.cid
-         WHERE a.pid=? AND (a.pos IS NOT NULL OR (? AND d.proposal IS NOT NULL))",
+         WHERE a.pid=? AND (a.pos IS NOT NULL OR ?)",
         params![pid, before.len() > after.len()],
     )?;
     if rows.is_empty() {
@@ -584,8 +584,8 @@ pub fn anchors(db: &Db, pid: &str, old: &J, new: &J) -> Result<()> {
         let quote = r["quote"].s();
         let follow = || {
             let Some(start) = start else {
-                // Undoing a split can remove a stale proposal's block. Keep
-                // the discussion on the survivor without inferring a position.
+                // A proven join can move any detached thread to its surviving
+                // block. Neither a quote nor a suggestion regains a position.
                 return (!change.split && change.contains(bid)).then(|| (change.run[0].0, None));
             };
             let i = *first.get(bid)?;
@@ -604,9 +604,16 @@ pub fn anchors(db: &Db, pid: &str, old: &J, new: &J) -> Result<()> {
                 let prefix: String = quote.chars().take(parts[0].length).collect();
                 (bid, shift(&old, &new, Some(start), &prefix)?)
             };
-            let moved = quote_parts(after, *last.get(target)?, pos, quote)?;
+            let j = *last.get(target)?;
+            let moved = quote_parts(after, j, pos, quote)?;
             // Do not inherit annotations from an identical but unrelated paragraph.
             if change.lineage(&parts) != change.lineage(&moved) {
+                return None;
+            }
+            if (parts.len() > 1 || moved.len() > 1 || before[i]["html"] != after[j]["html"])
+                && refs::quote_references(&before[i..], &parts)?
+                    != refs::quote_references(&after[j..], &moved)?
+            {
                 return None;
             }
             // Follow the discussion, but expire suggestions that changed blocks.

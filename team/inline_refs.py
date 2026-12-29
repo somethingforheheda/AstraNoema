@@ -14,9 +14,10 @@ MISSING = "受保护的引用已变化，请保留原位置并刷新后重试"
 
 
 class Spans(HTMLParser):
-    def __init__(self, source, scope=None):
+    def __init__(self, source, scope=None, *, all_refs=False):
         super().__init__(convert_charrefs=False)
         self.scope = scope
+        self.all_refs = all_refs
         self.source = source
         self.start = None
         self.matches = []
@@ -36,17 +37,17 @@ class Spans(HTMLParser):
                 self.depth += 1
             return
         attrs = dict(attrs)
-        if self.scope is None:
+        if self.scope is None and not self.all_refs:
             if tag != "span" or MARK not in attrs:
                 return
             self.kind = attrs[MARK]
         elif tag == "a":
             href = attrs.get("href") or ""
             target = href[2:].partition("?")[0] if href.startswith("#/") else attrs.get("data-ref")
-            if not target or self.scope.role(target):
+            if not target or (not self.all_refs and self.scope.role(target)):
                 return
             self.kind = "无权限的页面"
-        elif tag == "span" and attrs.get("data-person") and self.scope.u.public:
+        elif tag == "span" and attrs.get("data-person") and (self.all_refs or self.scope.u.public):
             self.kind = "工作区成员"
         else:
             return
