@@ -230,12 +230,19 @@ function cellContent(ctx, p, c, options = {}) {
 function selectionChanged() {
   toast(L("\u6240\u9009\u8BB0\u5F55\u5DF2\u53D8\u66F4\uFF0C\u672C\u6B21\u672A\u4FDD\u5B58\u3002\u8BF7\u91CD\u65B0\u9009\u62E9\u8BB0\u5F55\u3002", "The selection changed. Nothing was saved. Select the records again."));
 }
+function writableSource(doc, db) {
+  const source = doc.pages[db.page], team = S.team;
+  if (!source || db.trash || trashed(doc, source)) return false;
+  if (!team) return !source.locked;
+  const role = team.role(source);
+  return role >= 3 && (team.info.dbRoles[db.id] ?? (team.public || S.base?.dbs[db.id] ? 0 : 5)) >= 3 && !(source.locked && (role >= 4 || team.info.pageLocks?.[source.id]));
+}
 function commit(ctx, rows, c, v, after) {
   if (ctx.locked || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) return;
   const doc = S.doc;
   if (!doc) return;
   const db = doc.dbs[ctx.db.id], current = column(db, c.id);
-  if (!db || db.trash || !current || current.type !== c.type) return;
+  if (!db || !current || current.type !== c.type || !writableSource(doc, db)) return selectionChanged();
   rows = rows.map((r) => doc.pages[r.id]);
   if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r))) return selectionChanged();
   c = current;
@@ -249,14 +256,14 @@ function pickerCells(ctx, rows, c) {
   const { doc, team } = S;
   if (!doc || !rows.length || ctx.locked) return null;
   const db = doc.dbs[ctx.db.id], host = doc.pages[ctx.p.id], current = column(db, c.id);
-  if (!db || db.trash || trashed(doc, host) || trashed(doc, doc.pages[db.page]) || !current || current.type !== c.type || current.target !== c.target || current.mirror !== c.mirror || current.single !== c.single || team?.columnLocked(ctx, current)) return null;
+  if (!db || trashed(doc, host) || !writableSource(doc, db) || !current || current.type !== c.type || current.target !== c.target || current.mirror !== c.mirror || current.single !== c.single || team?.columnLocked(ctx, current)) return null;
   if (ctx.detail) {
     if (host.db !== db.id || host.id !== S.pageId && host.id !== S.peekId) return null;
   } else {
     const mounted = S.context?.(ctx.b.id);
     if (!mounted?.root.isConnected || mounted.p !== host || mounted.db !== db || mounted.locked || mounted.v.id !== ctx.v.id || mounted.filterUser !== ctx.filterUser) return null;
   }
-  if (team && (team.role(host) < 1 || (team.info.dbRoles[db.id] ?? (team.public || S.base?.dbs[db.id] ? 0 : 5)) < 3)) return null;
+  if (team && team.role(host) < (!ctx.detail && ctx.b.linked ? 1 : 3)) return null;
   const records = rows.map((r) => doc.pages[r.id]);
   if (records.some((p) => !p || p.db !== db.id || trashed(doc, p) || p.locked || team && !team.canEdit(p))) return null;
   return { doc, db, records, current };
@@ -406,7 +413,7 @@ function relationPicker(ctx, rows, c, target) {
     if (!live || live.current.target !== destId) return null;
     const dest = live.doc.dbs[destId];
     if (!dest || dest.trash || trashed(live.doc, live.doc.pages[dest.page])) return null;
-    const canCreate = !dest.locked && !live.doc.pages[dest.page].locked && (!S.team || (S.team.info.dbRoles[dest.id] ?? (S.team.public || S.base?.dbs[dest.id] ? 0 : 5)) >= 3);
+    const canCreate = !dest.locked && writableSource(live.doc, dest);
     return { ...live, dest, canCreate };
   };
   const list = div("menu-scroll"), query = input("", L("\u641C\u7D22\u6216\u65B0\u5EFA\u9875\u9762\u2026", "Search or create page\u2026"), draw, { onkeydown: (e) => {

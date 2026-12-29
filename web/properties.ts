@@ -262,13 +262,23 @@ export function cellContent(ctx:PropertyContext,p:Page,c:Column,options:CellOpti
 function selectionChanged(){
   toast(L('所选记录已变更，本次未保存。请重新选择记录。','The selection changed. Nothing was saved. Select the records again.'))
 }
+// A projected role-3 source can be marked read-only because the editor
+// cannot change its layout. Only a real page lock blocks its record values.
+function writableSource(doc:NotebookDoc,db:Database){
+  const source=doc.pages[db.page],team=S.team
+  if(!source||db.trash||trashed(doc,source))return false
+  if(!team)return !source.locked
+  const role=team.role(source)
+  return role>=3&&(team.info.dbRoles[db.id]??(team.public||S.base?.dbs[db.id]?0:5))>=3&&
+    !(source.locked&&(role>=4||team.info.pageLocks?.[source.id]))
+}
 function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>void)|null){
   if(ctx.locked||readOnly.includes(c.type)||S.team?.columnLocked(ctx,c))return
   // A remote patch can replace a record while the picker stays mounted.
   const doc=S.doc
   if(!doc)return
   const db=doc.dbs[ctx.db.id],current=column(db,c.id)
-  if(!db||db.trash||!current||current.type!==c.type)return
+  if(!db||!current||current.type!==c.type||!writableSource(doc,db))return selectionChanged()
   rows=rows.map(r=>doc.pages[r.id])
   if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)))return selectionChanged()
   c=current
@@ -284,7 +294,7 @@ function pickerCells(ctx:PropertyContext,rows:Page[],c:Column){
   const {doc,team}=S
   if(!doc||!rows.length||ctx.locked)return null
   const db=doc.dbs[ctx.db.id],host=doc.pages[ctx.p.id],current=column(db,c.id)
-  if(!db||db.trash||trashed(doc,host)||trashed(doc,doc.pages[db.page])||!current||current.type!==c.type||
+  if(!db||trashed(doc,host)||!writableSource(doc,db)||!current||current.type!==c.type||
     current.target!==c.target||current.mirror!==c.mirror||current.single!==c.single||
     team?.columnLocked(ctx,current))return null
   if(ctx.detail){
@@ -294,7 +304,7 @@ function pickerCells(ctx:PropertyContext,rows:Page[],c:Column){
     if(!mounted?.root.isConnected||mounted.p!==host||mounted.db!==db||mounted.locked||
       mounted.v.id!==ctx.v.id||mounted.filterUser!==ctx.filterUser)return null
   }
-  if(team&&(team.role(host)<1||(team.info.dbRoles[db.id]??(team.public||S.base?.dbs[db.id]?0:5))<3))return null
+  if(team&&team.role(host)<(!ctx.detail&&ctx.b.linked?1:3))return null
   const records=rows.map(r=>doc.pages[r.id])
   if(records.some(p=>!p||p.db!==db.id||trashed(doc,p)||p.locked||team&&!team.canEdit(p)))return null
   return {doc,db,records,current}
@@ -423,8 +433,7 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
     if(!live||live.current.target!==destId)return null
     const dest=live.doc.dbs[destId]
     if(!dest||dest.trash||trashed(live.doc,live.doc.pages[dest.page]))return null
-    const canCreate=!dest.locked&&!live.doc.pages[dest.page].locked&&
-      (!S.team||(S.team.info.dbRoles[dest.id]??(S.team.public||S.base?.dbs[dest.id]?0:5))>=3)
+    const canCreate=!dest.locked&&writableSource(live.doc,dest)
     return {...live,dest,canCreate}
   }
   const list=div('menu-scroll'),query=input('',L('搜索或新建页面…','Search or create page…'),draw,{onkeydown:(e:KeyboardEvent)=>{

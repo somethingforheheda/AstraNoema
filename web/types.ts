@@ -460,6 +460,7 @@ export interface TeamDatabaseTools {
 
 export interface TeamSessionInfo {
   registryAccessFloor?: number
+  pageLocks?: Record<string, boolean>
   roles: Record<string, number>
   dbRoles: Record<string, number>
   readOnly: Record<string, string[]>

@@ -167,6 +167,16 @@ export async function bulkFields(t: TestContext, dom: ComponentDOM) {
     assert.deepEqual(Array.from(second.props[owner.id]), ['bea'])
     await save(0)
   })
+  await t.test('a real source lock cancels an already-open picker even when records remain unlocked', async () => {
+    const { owner, page, info, first, second, ctx, editCell, save } = table(ui)
+    editCell(ctx, ctx.rows, owner, el('button'))
+    page.locked = true
+    info.pageLocks = { [page.id]: true }
+    button('Cee', popup).click()
+    assert.deepEqual(Array.from(first.props[owner.id]), ['ali'])
+    assert.deepEqual(Array.from(second.props[owner.id]), ['bea'])
+    await save(0)
+  })
   await t.test('an empty timed range submits two 09:00 endpoints for the same day', async () => {
     const { dayKey, date, ctx, first, editCell, save } = table(ui)
     editCell(ctx, first, date, el('button'))
