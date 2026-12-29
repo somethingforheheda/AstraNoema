@@ -117,5 +117,148 @@ def measure():
     return metrics
 
 
+# Confusable topics, dates, codes and opposite rules. Evidence IDs are the
+# one-letter page ID followed by its one-based paragraph index.
+CONTRAST_ROWS = """
+a|望川工作室 · 2025 年第四季度|2025 年 11 月 13 日，插画集校样验收由蒋婷负责。|冬季讲座场地预算上限 4300 元，林工负责预订。|插画集本季度已完成装订。|周六南门可取纸质纪念册。
+b|望川工作室 · 2026 年第一季度|2026 年 2 月 7 日，插画集校样验收由祝安负责。|冬季讲座场地预算上限 5000 元，齐安负责预订。|插画集尚未完成装订。|本季度增加线上答疑。
+c|澄江工作室 · 2026 年第一季度|2 月 7 日的插画集校样验收由徐寻负责。|冬季讲座场地预算上限 3100 元，徐寻负责预订。|插画集已完成装订。|北门可取电子纪念册。
+d|望川工作室 · 2026 年第二季度|5 月 20 日，插画集校样验收交给范青。|场地预算上限调整为 6100 元。|插画集装订已完成，开始派送。|纸质纪念册不再寄出。
+e|山林手作课报名说明|印染课需要提前预约，门票免费。|篆刻课无需预约，门票每人 10 元。|剪纸课需要预约，凭借阅证入场。|陶艺课暂不开放预约。
+f|新桥手作课报名说明|印染课免预约，直接到服务台登记。|篆刻课必须预约，门票免费。|剪纸课已结束，禁止入场。|木刻课开放预约，每周三上线。
+g|松木空间 · 工作日安排|四楼 A 区允许饮食，禁止拍摄。|四楼 B 区禁止饮食，允许拍摄。|四楼 C 区允许饮食及拍摄。|五楼展厅提供投影仪，不提供音箱。
+h|松木空间 · 周末安排|四楼 A 区禁止饮食，允许拍摄。|四楼 B 区允许饮食，禁止录像。|四楼 C 区不允许拍摄。|五楼展厅不提供投影仪，但提供音箱。
+i|排班与认领|整理画册已完成。|整理账单未完成。|活动复盘已完成。|布置展台尚未完成。
+j|设备检修 · MC-02|领用前先做外观检查。|更换电池请联系唐工。|拆卸工具置于 2 号抽屉。|归还前要清理外壳。
+k|设备检修 · MC-03|领用前擦掉灰尘。|工具放在 3 号抽屉。|更换电池请联系罗工。|归还前要登记日期。
+l|工单归档|MC-02 工单已经关闭。|MC-03 工单待跟进。|MC-032 工单作废。|本周工单一共 13 件。
+m|木工课时间表|榫卯讲座每周六上午十点开始。|木雕实践每周日下午两点开始。|工作台使用完要擦除木屑。|木工教室在青榆路七号楼二层。
+n|活动交通|榫卯讲座安排免费班车，青榆路口签到。|周末户外实践乘公交到山顶公园。|木雕实践的讲义可在社团主页下载。
+o|手工书摊值班表|早班在八点半到台，大门九点打开。|晚班在二十点锁门，二十点半清点余货。|给下一班留两套零钱。|遇到下雨就挪到连廊。
+p|手工书摊商品介绍|手工装订入门套装每套 80 元。|老会员每周末享八折。|买赠的邮票单独包装。
+q|读书分享会 · 第一场|发言人蒋婷介绍《星空下的船》创作过程。|原作插图由魏玥绘制。|现场速记由路嘉负责。
+r|读书分享会 · 第二场|发言人林晗介绍《旧港口》创作过程。|现场速记由郁桐负责。|《旧港口》的插图由范青绘制。
+s|星云相册 · 桌面端 2.1|导出仅支持 PNG 格式。|撤销快捷键为 Ctrl+Z。|背景默认为暖灰色。
+t|星云相册 · 桌面端 2.2|导出支持 SVG 和 PNG 格式。|背景默认为蓝黑色。|快捷键恢复到默认值后需要重启。
+u|星云相册 · 手机版 2.2|导出只支持 JPEG 格式。|相册内可调背景颜色。|手势撤销要用双指轻点画布。
+v|短片创作 · 素材交接|字幕文件交给后期团队统一润色。|剪辑完成后导出预览文件，交由社团负责人确认。|终稿由影像组上传到社团主页。
+w|住宿须知 · 青桥旅舍|办理入住须出示预订成功的邮件。|房卡丢失在前台补办，费用为 20 元。|寄存的旅行箱在离店当天六点前取走。
+x|个人园艺笔记|换盆后先放到阴凉处缓苗，七天后再逐渐见光。|浇水时沿盆沿缓慢灌入，避免打湿叶心。|新栽的栀子花不宜在正午暴晒。
+""".strip().splitlines()
+CONTRAST_QUERIES = """
+date|望川工作室 2026 年第一季度谁负责插画集校样验收？|b1
+date|2025 年第四季度望川的讲座场地经费最多花多少？|a2
+date|澄江工作室 2026 年第一季度讲座场地预算多少？|c2
+date|望川工作室 2026 年第二季度谁接手了校样验收？|d1
+date|望川 2025-11-13 的插画集验收经手人|a1
+date|2026 年 2 月 7 日望川工作室谁检查校样？|b1
+date|2026Q1 澄江工作室的场地费用上限|c2
+date|2026 年一季度望川讲座场地由谁预订？|b2
+time|木工课周日什么时候开课？|m2
+time|周六的榫卯讲座都啥时候开始？|m1
+time|周末松木空间五楼有投影仪吗？|h4
+time|工作日松木空间五楼有音箱吗？|g4
+literal|《旧港口》的插图是谁画的？|r3
+literal|“星空下的船”这场分享会是谁在发言？|q1
+literal|第二场读书分享会谁做速记？|r2
+literal|第一场分享会的速记负责人|q3
+codes|MC-02 换电池该联系谁？|j2
+codes|mc-03 的工具在哪个抽屉？|k2
+codes|MC-03 工单的状态|l2
+codes|MC-02 与 MC-03 换电池分别找谁？|j2,k3
+codes|排除 MC-02，MC-03 更换电池联系人是谁？|k3
+codes|星云相册桌面端 2.1 能导出哪些格式？|s1
+codes|手机版 2.2 星云相册导出格式|u1
+codes|星云相册桌面 2.2 默认背景色|t2
+negation|山林手作课哪些课不需要预约？|e2
+negation|新桥手作课哪一门不用提前约？|f1
+negation|松木空间工作日四楼哪一区不能吃东西？|g2
+negation|松木空间周末四楼哪些区禁止拍摄？|h2,h3
+negation|松木空间平日四楼哪些区不允许拍照？|g1
+negation|排班与认领中哪些任务未完成？|i2,i4
+negation|排班与认领里已完成的事有几项？|i1,i3
+negation|2026 年第一季度哪个工作室还没完成插画集装订？|b3
+negation|山林的篆刻课不用预约吗？|e2
+negative_scope|我只看工作日，不含周末，松木空间五楼有投影仪吗？|g4
+negative_scope|不是山林，我想问新桥的篆刻课用预约吗？|f2
+negative_scope|不要手机版，星云相册桌面端 2.2 的导出格式|t1
+colloquial|青桥旅舍前台登记录入时要给他们看什么？|w1
+colloquial|住青桥时把开门的卡弄没了，重新办要多少钱？|w2
+colloquial|青桥旅舍寄放的箱子最晚几点拿？|w3
+colloquial|给花换个盆以后隔几天才能晒太阳？|x1
+colloquial|要怎么给这盆花补水才不会弄湿中间的叶子？|x2
+colloquial|拍完短片，谁负责把最终成片发到社团网站？|v3
+colloquial|短片的字幕由哪个组修改？|v1
+colloquial|手工书摊晚上几点打烊？|o2
+colloquial|手工书摊下雨天摆哪里？|o4
+colloquial|手工书摊买一份装订工具包花多少钱？|p1
+absent|望川工作室 2027 年第一季度的讲座场地预算是多少？|
+absent|澄江工作室 2025 年第四季度谁验收插画集？|
+absent|2026 年 8 月 7 日望川的校样验收人是谁？|
+absent|2026 年第三季度的插画集装订完成了吗？|
+absent|MC-04 的工具放在哪儿？|
+absent|MC-03 更换电池的保修费用是多少钱？|
+absent|星云相册桌面 3.8 怎么导出 PNG？|
+absent|“星空中的歌”分享会谁来做速记？|
+absent|青桥旅舍行李寄存的超时收费标准？|
+absent|山林手作课的茶艺课门票多少钱？|
+absent|新桥手作课的篆刻课有哪些材料必须自带？|
+absent|木工课周三的课程几点开始？|
+absent|手工书摊活动报名截止日期是哪一天？|
+absent|松木空间周末五楼的消防通道在哪？|
+absent|望川工作室哪个季度有纸质纪念册的电子发票？|
+absent|给栀子花换盆时铁铲的规格有要求吗？|
+absent|插画集装订用什么牌子的胶水？|
+absent|短片创作过程中的背景音乐由哪个乐团演奏？|
+absent|读书分享会第三场负责速记的是谁？|
+absent|MC-02 更换工具后还剩几节电池？|
+""".strip().splitlines()
+
+
+def contrast():
+    """Evaluate first evidence and completeness, including multi-paragraph answers."""
+    pages = {}
+    for row in CONTRAST_ROWS:
+        pid, title, *parts = row.split("|")
+        blocks = [{"id": pid + str(i), "html": text} for i, text in enumerate(parts, 1)]
+        pages[pid] = {"id": pid, "title": title, "blocks": blocks}
+
+    doc = {"pages": pages, "dbs": {}}
+    present = {"total": 0, "top1": 0, "top5": 0, "complete5": 0, "missed": []}
+    absent = {"total": 0, "false_hits": 0, "examples": []}
+    costs = []
+    for row in CONTRAST_QUERIES:
+        category, query, targets = row.split("|")
+        start = time.monotonic()
+        hits = excerpts(doc, set(pages), query)
+        costs.append((time.monotonic() - start) * 1000)
+        for hit in hits:
+            blocks = pages[hit["page"]]["blocks"]
+            assert next(b["html"] for b in blocks if b["id"] == hit["block"]) == hit["text"]
+        if category == "absent":
+            assert not targets
+            absent["total"] += 1
+            if hits:
+                absent["false_hits"] += 1
+                absent["examples"].append(query)
+            continue
+        expected = set(targets.split(","))
+        found = [hit["block"] for hit in hits[:5]]
+        present["total"] += 1
+        present["top1"] += bool(found and found[0] in expected)
+        present["top5"] += bool(expected.intersection(found))
+        present["complete5"] += expected.issubset(found)
+        if not expected.issubset(found):
+            present["missed"].append(
+                {"category": category, "query": query, "missing": sorted(expected.difference(found))}
+            )
+    return {
+        "present": present,
+        "absent": absent,
+        "p50_ms": round(statistics.median(costs), 3),
+        "p95_ms": round(sorted(costs)[int(len(costs) * 0.95)], 3),
+    }
+
+
 if __name__ == "__main__":
-    print(json.dumps(measure(), ensure_ascii=False, indent=2))
+    print(json.dumps({**measure(), "contrast": contrast()}, ensure_ascii=False, indent=2))

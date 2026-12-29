@@ -1,0 +1,279 @@
+"""Question constraints evaluated only on the current, already projected text.
+
+Dates and identifiers are literal selectors. A lookup for an *uncompleted*
+task is a filter, but "has the task been completed?" can be answered either way.
+No predicate below reads a page by ID or retains a query across requests.
+"""
+
+import re
+
+_EXCLUDE = re.compile(
+    r"(?:^|[\s,;。!?])(?:请)?(?:排除|忽略|不包括|不含|不要(?:看|查)?|别查|不看|不是)"
+    r"\s*([^,;。!?]{1,28}?)(?=,|;|。|而是|$)|除了?([^,;。!?]{1,24}?)(?:以外|之外)"
+)
+_QUOTES = re.compile(r"[《“「『\x22]([^》”」』\x22\n]{2,100})[》”」』\x22]")
+_DIGITS = "零一二三四五六七八九"
+_NUM = r"(?:\d{1,2}|[一二三四五六七八九十]{1,3})"
+_YMD = re.compile(r"(?<!\d)([12]\d{3})[./-](\d{1,2})[./-](\d{1,2})(?!\d)")
+_YQ = re.compile(r"([12]\d{3})\s*-?(?=q[1-4])")
+_YEAR = re.compile(r"(?<!\d)([12]\d{3})\s*年")
+_MONTH = re.compile(rf"(?<!\d)({_NUM})\s*月")
+_DAY = re.compile(rf"(?<!\d)({_NUM})\s*[日号]")
+_QUARTER = re.compile(r"([一二三四1-4])\s*季度|(?<![a-z])q([1-4])(?![a-z0-9-])")
+_WEEK = re.compile(r"(?:星期|礼拜|周)([一二三四五六日天末])|(?<![天个\d])工作日|平日")
+_WEEKDAYS = {c: {i} for i, c in enumerate("一二三四五六日", 1)}
+_WEEKDAYS.update({"天": {7}, "末": {6, 7}, None: {1, 2, 3, 4, 5}})
+_ORDINAL = re.compile(rf"第\s*({_NUM})\s*([期届章集场批轮卷版])")
+_VERSION = re.compile(r"(?<![a-z0-9.-])v?(\d{1,3}(?:\.\d{1,3}){1,3})(?![\d.%℃])")
+_RANGE = re.compile(r"\s*(?:至|到|[-~—])\s*第?\s*")
+_CALENDAR = (_YEAR, _MONTH, _DAY, _QUARTER, _WEEK, _ORDINAL, _VERSION)
+
+# Do not broaden a request to a namesake with another date. An exact title
+# fragment can anchor the entity even if the matching period is absent.
+_SEPARATOR = re.compile(r"还有|这个|那个|关于|只看|请问|是不是|能不能|[我查问谁了的是有吗需要用还和与哪或中里]")
+_TOPIC = re.compile(r"[\u3400-\u9fff]{3,}")
+_SELECT = re.compile(r"哪些|哪[一个项家门处位条几]|列出|筛出|找出|只要|所有|有哪些|有几项")
+_YES_NO = re.compile(r"是不是|是否|要不要|能不能|可不可以|[吗么]\s*$")
+_POLARITY = (
+    ("optional", r"无需|无须|不需要|不必|不用|(?<!避)免(?!费)"),
+    ("forbid", r"禁止|严禁|不允许|不准|不可(?:以)?|不能|不得|不支持|不提供"),
+    (
+        "pending",
+        r"(?:还)?没(?:有)?(?=完成|做完|交付|处理|提交|办完|确认)|还没(?:有)?|尚未|没有|未(?!来)|待(?=完成|处理|确认|提交|审批)",
+    ),
+    ("done", r"已经|已"),
+    ("permit", r"允许|可以|支持|提供|可(?=携|用|带|自由|拍|进)"),
+    ("required", r"必须|需要|务必"),
+)
+_RULE = re.compile("|".join(f"(?P<{name}>{s})" for name, s in _POLARITY))
+_CLAUSE = re.compile(r"[,;。!?、]|但(?:是)?|不过")
+_UNIT = r"[\d一二三四五六七八九十百千万两半]"
+_COST = re.compile(r"多少钱|多少(?:万?元|块钱)|费用多少|收费标准|经费.{0,8}多少|预算.{0,8}多少|价格多少")
+_PRICE = re.compile(
+    rf"{_UNIT}\s*(?:万?元|块钱?|万|人民币)|[¥$￥]|免费|免收|实报实销|按实|据实|额度|费用|收费|价格|预算"
+)
+_COUNTER = r"[个台节份件本场套张次位名人条项枚组种只辆家杯瓶支]"
+_COUNT = re.compile(
+    rf"(?:(?:还剩|剩下|剩余|总共|一共|共有|数量|数目).{{0,6}}|有(?=(?:多少|几){_COUNTER}))(?:多少|几)({_COUNTER})?"
+)
+_QUANTITY = re.compile(rf"{_UNIT}\s*{_COUNTER}?(?:[，,。.；;\s]|$)|没有|无剩余|全部|已用完")
+_SIGNALS = (
+    (
+        r"几点|几时|哪天|哪一[天日]|几号|什么时候|何时|日期|截止日",
+        rf"{_UNIT}\s*(?:[月日时点号年天周]|:\d)|(?:周|星期|礼拜)[一二三四五六末天日]|[上下]午|晚[上间]|当日|当天|每[日周月年]|次日|提前|之前|之后|截止|完成后|时段",
+    ),
+    (
+        r"多久|几(?:个)?(?:秒|分钟|小时|天|月|周|年)|多少(?:秒|分钟|小时|天|个月|月|周|年)",
+        rf"{_UNIT}\s*(?:个)?(?:毫秒|秒|分钟|小时|天|日|工作日|自然日|月|周|年)|每日|每周|每月|提前|当天|期间|时间|即时|立即",
+    ),
+    (r"标注|注明|出处|原始来源", r"作者|页码|出处|来源|原文|引用|引文"),
+    (
+        r"谁|哪位|负责人|联系人|哪个团队",
+        r"负责|联系|交给|交由|由.{1,15}(?:组织|处理|决定|主管|统一|确认|团队|组|经理)|经办|主管|当班|轮值|值班|组长|专人|牵头",
+    ),
+    (r"怎么|咋|如何", r"可以|可用|务必|请|需要|应当|保持|一旦|立即|须|首先|然后|之后|接着|处理"),
+    (r"要(?:给.{1,10})?看什么|出示|带什么|交什么|所需材料", r"材料|证明|凭|出示|携带|提交|带上|提供"),
+)
+_SIGNALS = ((_COST, _PRICE),) + tuple((re.compile(q), re.compile(v)) for q, v in _SIGNALS)
+# A specific requested attribute can distinguish a relevant answer from a
+# page about the right topic. Avoid treating question scaffolding as a noun.
+_OBJECT = re.compile(
+    r"(?:的|哪些)([\u3400-\u9fff]{2,10}?)(?:在哪.{0,5}|[有需]要求吗|多少钱|必须.{0,8}|怎么.{0,8}|$)$"
+)
+_GENERIC = re.compile(
+    r"^(?:格式|模型|状态|结果|时候|要求|问题|原因|内容|条件|事项|文件|名字|时间|步骤|流程|作用|办法|任务|方式|协议|信息|设备|事情|情况|安排|计划|时间表|活动)$"
+    r"|[几谁么吗了在能是否怎什哪何先从问后]"
+)
+
+
+def _number(token):
+    if token.isdigit():
+        return int(token)
+    if "十" in token:
+        hi, _, lo = token.partition("十")
+        return max(1, _DIGITS.find(hi)) * 10 + max(0, _DIGITS.find(lo))
+    return _DIGITS.find(token)
+
+
+def _slots(value):
+    """Canonical values for exact dates, ranges and ordinal labels."""
+    slots = {}
+    source = _YQ.sub(r"\1年", _YMD.sub(r"\1年\2月\3日", value))
+    for pattern in _CALENDAR:
+        prev, end = None, 0
+        for match in pattern.finditer(source):
+            if pattern is _WEEK:
+                days = _WEEKDAYS[match[1]]
+                slots.setdefault("weekday", set()).update(days)
+                if prev is not None and _RANGE.fullmatch(source[end : match.start()]):
+                    slots["weekday"].update(range(prev, min(days)))
+                prev, end = max(days), match.end()
+                continue
+            if pattern is _VERSION:
+                slots.setdefault("version", set()).add(match[1])
+                continue
+            unit = match[2] if pattern is _ORDINAL else pattern
+            number = _number(match[1] or match[2])
+            values = slots.setdefault(unit, set())
+            values.add(number)
+            if prev is not None and _RANGE.fullmatch(source[end : match.start()]) and 0 < number - prev < 100:
+                values.update(range(prev, number))
+            prev, end = number, match.end()
+    if _MONTH not in slots:
+        slots.pop(_DAY, None)
+    else:
+        slots.setdefault(_QUARTER, set()).update((m - 1) // 3 + 1 for m in slots[_MONTH])
+    return slots
+
+
+_DATE = re.compile(rf"(?:(?<!\d)([12]\d{{3}})\s*年\s*)?({_NUM})\s*月(?:\s*({_NUM})\s*[日号])?")
+
+
+def _date_range(text):
+    """An interval is not the product of independent month/day alternatives."""
+    source = _YMD.sub(r"\1年\2月\3日", text)
+    dates = list(_DATE.finditer(source))
+    if len(dates) != 2 or not _RANGE.fullmatch(source[dates[0].end() : dates[1].start()]):
+        return None
+    start, end = dates
+    year = int(start[1] or end[1] or 0)
+    return (
+        (year, _number(start[2]), _number(start[3]) if start[3] else 1),
+        (int(end[1] or year), _number(end[2]), _number(end[3]) if end[3] else 31),
+        bool(start[3] or end[3]),
+    )
+
+
+def _within(period, value):
+    low, high, need_day = period
+    source = _YMD.sub(r"\1年\2月\3日", value)
+    year = _YEAR.search(source)
+    for match in _DATE.finditer(source):
+        if need_day and not match[3]:
+            continue
+        y = int(match[1] or (year[1] if year else 0)) if low[0] else 0
+        day = _number(match[3]) if match[3] else 1
+        if low <= (y, _number(match[2]), day) <= high:
+            return True
+    return False
+
+
+def _status(phrase, groups):
+    if _YES_NO.search(phrase) or not (_SELECT.search(phrase) or re.search(r"(?:未|已|禁止|无需).{1,8}的", phrase)):
+        return None
+    found = list(_RULE.finditer(phrase))
+    if len(found) != 1:
+        return None
+    only = found[0]
+    action = re.sub(r"^(?:提前|再次|进行|需要)", "", phrase[only.end() :])
+    action = re.split(r"[\s的了有,;。]", action, maxsplit=1)[0]
+    alternatives = [g for g in groups if g.match(action)]
+    return only.lastgroup, action[:2] if len(action) >= 2 else "", alternatives
+
+
+class Query:
+    def __init__(self, phrase, groups):
+        stripped = _EXCLUDE.sub(" ", phrase).strip(" ,;")
+        self.text = stripped or phrase
+        self.excluded = (
+            [v.strip() for pair in _EXCLUDE.findall(phrase) for v in pair if v.strip()] if stripped else []
+        )
+        self.quotes = _QUOTES.findall(self.text)
+        self.slots = _slots(self.text)
+        # Space-separated keyword lists can ask for several facts, not
+        # every block has to repeat every field of the request.
+        self.keywords = len([p for p in self.text.split() if _TOPIC.search(p)]) >= 3
+        self.period = _date_range(self.text) if _MONTH in self.slots else None
+        if self.period:
+            for key in (_YEAR, _MONTH, _DAY, _QUARTER):
+                self.slots.pop(key, None)
+        # Two independent questions need not refer to the same period.
+        if (
+            self.slots
+            and not self.excluded
+            and "," in self.text
+            and any(
+                not _slots(part) and re.search(r"谁|怎么|什么|多少|几[天地时]|多久|哪", part)
+                for part in self.text.split(",")
+            )
+        ):
+            self.slots = {}
+        self.status = _status(self.text, groups)
+        self.signals = [pattern for q, pattern in _SIGNALS if q.search(self.text)]
+        self.selecting = bool(self.excluded or self.period or self.slots or self.quotes or self.status)
+        self.money = "," not in self.text and _COST.search(self.text)
+        self.clock = "," not in self.text and re.search(r"几点|几时", self.text)
+        self.quantity = _COUNT.search(self.text) if not self.status and "," not in self.text else None
+        self.object = ""
+        if not self.status and "," not in self.text and (match := _OBJECT.search(self.text)):
+            part = re.split(r"的|哪些", match[1])[-1]
+            # In “有哪些清洁安排”, the activity is required, the word 安排 is optional.
+            if len(part) >= 4:
+                part = re.sub(r"(?:安排|计划|事项|情况|信息|记录|要求|条件)$", "", part)
+            if 2 <= len(part) <= 6 and not _GENERIC.search(part) and not part.startswith("时候"):
+                self.object = part
+        self.aliases = [g for g in groups if self.object and g.search(self.object)]
+        self.mentions = set()
+        self.alternatives = (
+            re.findall(r"[\u3400-\u9fff]{2,5}(?=、|以及)", self.text) if "分别" in self.text else []
+        )
+        self.topics = []
+        if self.selecting:
+            stripped = self.text
+            for pattern in _CALENDAR:
+                stripped = pattern.sub(" ", stripped)
+            self.topics = _TOPIC.findall(_SEPARATOR.sub(" ", stripped))
+
+    def add_title(self, title):
+        if len(title) >= 3 and title in self.text:
+            self.mentions.add(title)
+        self.mentions.update(part for part in self.topics if part in title)
+
+    def possible(self, name, value):
+        """Require support for the named object, question or unit on the shortlist."""
+        pair = name + " " + value
+        if self.alternatives and not any(part[-2:] in pair for part in self.alternatives):
+            return False
+        if self.mentions and not any(part in pair for part in self.mentions):
+            return False
+        if self.clock and not re.search(
+            r"[0-9一二三四五六七八九十]\s*(?:[点时]|:\d)|早上|上午|下午|晚上|深夜|午间|凌晨|营业时间", value
+        ):
+            return False
+        if self.money and not _PRICE.search(value):
+            return False
+        if self.quantity:
+            unit = self.quantity[1]
+            if unit and unit not in value and not re.search(r"没有|无剩余|全部|已用完", value):
+                return False
+            countable = re.sub(r"[a-z][a-z0-9_-]*", "", value)
+            if not _QUANTITY.search(countable) and not (unit and re.search(_UNIT + r"\s*" + unit, countable)):
+                return False
+        if not self.object or any(g.search(pair) for g in self.aliases):
+            return True
+        return self.object[0] in pair and (len(self.object) < 4 or bool(set(self.object[-2:]).intersection(pair)))
+
+    def accepts(self, name, value, nearby=""):
+        """Resolve hard selectors before scoring so other periods cannot crowd out a match."""
+        pair = name + " " + value
+        if any(term in pair for term in self.excluded) or any(term not in pair for term in self.quotes):
+            return False
+        if self.keywords and nearby:
+            pair += " " + nearby
+        if self.period and not _within(self.period, pair):
+            return False
+        if self.slots:
+            slots = _slots(pair)
+            if any(not wanted.intersection(slots.get(k, ())) for k, wanted in self.slots.items()):
+                return False
+        if self.status:
+            status, target, alternatives = self.status
+            return any(
+                any(m.lastgroup == status for m in _RULE.finditer(clause))
+                and (not target or target in clause or any(g.search(clause) for g in alternatives))
+                for clause in _CLAUSE.split(value)
+            )
+        return True
+
+    def evidence(self, body):
+        return any(pattern.search(body) for pattern in self.signals)

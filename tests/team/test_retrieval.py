@@ -224,3 +224,134 @@ def test_distinct_rows_after_vector_budget_can_still_match_by_meaning(monkeypatc
         hits = retrieval.excerpts(fixture(), [], "半夜打滴滴回家要找领导审批吗？", rows=iter(rows))
         assert hits and hits[0]["block"] == "taxi"
         assert not retrieval.excerpts(fixture(), [], "杭州苏州之间的列车票多少钱？", rows=iter(rows))
+
+
+def _page(pid, title, *values):
+    return {
+        "id": pid,
+        "title": title,
+        "blocks": [{"id": f"{pid}_{n}", "html": text} for n, text in enumerate(values, 1)],
+    }
+
+
+def _blocks(rows, question, limit=12):
+    # The caller's projection is the only source of truth, even for metadata.
+    hits = retrieval.excerpts({"dbs": {}}, (), question, limit=limit, rows=iter(rows))
+    return [hit["block"] for hit in hits]
+
+
+def test_calendar_scope_combines_visible_title_and_paragraph_without_crossing_dates():
+    pages = [
+        _page("a", "蓝桥 2025 年第一季度会议", "2月5日安排宣讲。", "3月22日校对名单。"),
+        _page("b", "蓝桥 2026 年第一季度会议", "2月5日安排宣讲。", "3月23日校对名单。", "嘉宾名单未确认。"),
+        _page("d", "蓝桥 2026 年第二季度会议", "4月8日举行彩排。", "5月1日正式提交名单。"),
+    ]
+    assert _blocks(pages, "蓝桥 2026 年 2 月 5 日安排") == ["b_1"]
+    assert _blocks(pages, "蓝桥 2026 年第一季度会议谁校对名单？")[0] == "b_2"
+    assert set(_blocks(pages, "蓝桥 2026年2月12日至4月10日有哪些安排")) == {"b_2", "d_1"}
+    assert not _blocks(pages, "蓝桥 2026年第四季度名单")
+    assert not _blocks(pages, "蓝桥 2026年2月6日安排")
+
+
+def test_calendar_query_keeps_the_activity_when_an_optional_suffix_is_missing():
+    entries = [
+        _page("a", "楼层工作记录", "东区的周末清洁已完成。", "前台周末维修安排已确定。"),
+        _page("b", "其他记录", "东区的周一清洁还没完成。"),
+    ]
+    for suffix in ("安排", "计划", "记录"):
+        assert _blocks(entries, f"周末有哪些清洁{suffix}？") == ["a_1"]
+    assert not _blocks(entries, "周末有哪些供暖安排？")
+
+
+def test_polarity_applies_to_the_asked_action_and_not_to_a_yes_no_question():
+    pages = [
+        _page("a", "柚子计划", "装箱已经完成。", "班车尚未完成预订。", "出行名单已完成。", "灯具检修还没做完。"),
+        _page("b", "白梨计划", "采购清单未完成。"),
+    ]
+    assert set(_blocks(pages, "柚子计划还有哪些没做完的？")) == {"a_2", "a_4"}
+    assert set(_blocks(pages, "柚子计划已完成的事项")) == {"a_1", "a_3"}
+    assert set(_blocks(pages, "排除白梨计划，哪些任务未完成？")) == {"a_2", "a_4"}
+    assert _blocks(pages, "柚子计划班车已经完成预订了吗？")[0] == "a_2"
+    rules = [_page("c", "场地规则", "茶室禁止饮食，允许拍照。", "露台可饮食，禁止拍摄。")]
+    assert _blocks(rules, "哪些地方可以拍摄？") == ["c_1"]
+    assert _blocks(rules, "哪些地方不允许拍照？") == ["c_2"]
+
+
+def test_code_slots_and_missing_facts_are_checked_even_without_the_model(monkeypatch):
+    rows = [
+        _page("a", "仓库 RFID-12", "前台管理现有 12 件雨具。", "仓库楼层设计图交给王娜。", "入口有 2 台屏幕。"),
+        _page("b", "仓库 RFID-13", "前台管理现有 12 件雨具。", "仓库楼层设计图交给王燕。", "入口有 2 台屏幕。"),
+        _page("c", "管理公告", "RFID-12 借用公告。", "RFID-13 借用公告。", "RFID-130 楼层图交给管理员。"),
+    ]
+    for _ in range(2):
+        assert set(_blocks(rows, "RFID-12 和 RFID-13 仓库楼层设计图分别给谁？", 2)) == {"a_2", "b_2"}
+        assert _blocks(rows, "RFID-12前台还有多少件雨具？") == ["a_1"]
+        assert not _blocks(rows, "RFID-12 的打印机费用多少钱？")
+        assert not _blocks(rows, "RFID-12 有多少个电池？")
+        assert not _blocks(rows, "RFID-12 的电池在哪里换？")
+        assert not _blocks(rows, "《借用手续》的作者是谁？")
+        monkeypatch.setattr(semantic, "vocabulary", dict)
+
+
+def _snapshot(version, *paragraphs):
+    page = _page("sv1" + "a" * 32 + f"xyz{version}", f"青松观察笔记 · v{version}")
+    page["blocks"] = [
+        {"id": "sclink" + "0" * 64, "type": "text", "html": "青松观察笔记 · 书签标记"},
+        {"id": "scmeta" + "1" * 64, "type": "callout", "html": f"v{version} · 2026-12-01T00:00:00Z · 123456"},
+        {"id": "scpara" + "2" * 64, "type": "h1", "html": "青松观察笔记"},
+        *[{"id": "scpara" + str(i) * 64, "type": "text", "html": text} for i, text in enumerate(paragraphs, 3)],
+    ]
+    return page
+
+
+def test_source_paragraph_and_personal_annotation_never_inherit_each_others_provenance():
+    old = _snapshot(1, "春天针叶呈暗绿色。", "五月份可见红色幼果。")
+    new = _snapshot(2, "青松冬季覆盖薄雪。", "今年三月针叶呈浅绿色。")
+    para = new["blocks"][-1]
+    notes = _page("sn1" + "a" * 32 + "xyz", "青松观察笔记 · 批注")
+    notes["blocks"] = [
+        {"id": "sclog" + "e" * 64, "type": "callout", "html": "点击段落链接可查看对应版本的原文。"},
+        {
+            "id": "sccite" + "f" * 64,
+            "type": "text",
+            "html": f'<a href="#/{new["id"]}?block={para["id"]}">青松观察笔记 · v2</a> · 第 2 段',
+        },
+        {"id": "copy", "type": "quote", "html": para["html"]},
+        {"id": "comment", "type": "text", "html": "个人判断是温度升高。"},
+    ]
+    pages = [old, new, notes]
+    query = "v2 原文针叶什么颜色"
+    hits = retrieval.excerpts({"dbs": {}}, (), query, rows=iter(pages))
+    assert hits == [
+        {"page": new["id"], "title": new["title"], "text": para["html"], "block": para["id"], "number": 1}
+    ]
+    assert retrieval.materials(hits, query) == {
+        "片段": [{"title": new["title"], "text": para["html"], "number": 1}]
+    }
+    assert _blocks(pages, "我的批注") == ["comment"]
+    assert _blocks(pages, "青松观察笔记的批注") == ["comment"]
+    assert _blocks(pages, "v2 什么时候抓取") == [new["blocks"][1]["id"]]
+    assert not _blocks([dict(new, blocks=[para])], "v2 采集时间")
+    assert not _blocks([notes], query)
+    assert not _blocks([new], "v2 真菌种类有哪些")
+    assert _blocks([dict(new, blocks=new["blocks"][2:3])], "青松观察笔记") == [new["blocks"][2]["id"]]
+    unrelated = _page("plain", "无出处的记录", para["html"])
+    plain = retrieval.excerpts({"dbs": {}}, (), "针叶", rows=[unrelated])
+    assert retrieval.materials(plain, "针叶") == {"片段": [{"text": para["html"], "number": 1}]}
+
+
+def test_source_selection_in_chat_omits_headers_and_rejects_another_version(models):
+    _, c, site, _ = models
+    snapshot = post(c, "sync")
+    source = _snapshot(2, "青松冬季覆盖薄雪。", "今年三月针叶呈浅绿色。")
+    page = {**api.make_page(source["title"]), **source, "locked": True}
+    pid = page["id"]
+    commit(c, snapshot, {pid: page})
+    args = {"search": True, "pages": [pid]}
+    answer = request(c, "generate", prompt="v2 原文针叶什么颜色", **args)[-1]["finished"]
+    assert answer["citations"] == [{"page": pid, "block": page["blocks"][-1]["id"], "number": 1}]
+    calls = site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+    payload = json.dumps(json.loads(calls[-1]), ensure_ascii=False)
+    assert page["title"] in payload and "浅绿色" in payload
+    assert "书签标记" not in payload and "冬季覆盖薄雪" not in payload and "2026-12-01" not in payload
+    request(c, "generate", 422, prompt="v3 原文针叶什么颜色", **args)

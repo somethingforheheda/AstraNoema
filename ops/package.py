@@ -53,7 +53,7 @@ SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','op
 TEAM = """
 site_registry.py site_accounts.py site_verification.py site_admin.py storage_quota.py
 __init__.py __main__.py skills.py skill_files.py connections.py conflicts.py oauth.py remote_mcp.py shared_agents.py tool_policy.py access.py agent_graph.py agent_model.py agents.py anchors.py ai.py ai_edits.py ai_review.py automation.py chat_trace.py conversation.py core.py extraction.py files.py
-http.py worker.py inline_refs.py maintenance.py page_design.py pdf_evidence.py permissions.py portraits.py providers.py retrieval.py semantic.py zh_vectors.bin rich.py schema.py sidebar.py social.py
+http.py worker.py inline_refs.py maintenance.py page_design.py pdf_evidence.py permissions.py portraits.py providers.py retrieval.py retrieval_query.py semantic.py zh_vectors.bin rich.py schema.py sidebar.py social.py
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """

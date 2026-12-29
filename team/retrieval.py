@@ -6,10 +6,12 @@ import re
 import unicodedata
 from collections import Counter
 from functools import lru_cache
+from itertools import pairwise
 
 import notebook_api as api
 
 from . import semantic
+from .retrieval_query import Query
 
 
 def normalized(s):
@@ -35,7 +37,10 @@ _SCAFFOLD = re.compile(
     r"哪里|几时|哪些|哪个|哪位|何时|多少|多久|几点|谁来|负责|需要|应该|关于|帮我|"
     r"(?<![a-z])(?:what|where|when|are|the|is|can|which|how|and|who|why|do)(?![a-z])"
 )
-_COMMON = frozenset("有没有 可以 还有 一些 没有 需要 办法 哪里 一个 什么 然后 日期 时间 已经 记录 情况 方法 相关 东西".split())
+_COMMON = frozenset({
+    "有没有", "可以", "还有", "一些", "没有", "需要", "办法", "哪里", "一个", "什么",
+    "然后", "日期", "时间", "已经", "记录", "情况", "方法", "相关", "东西",
+})
 _CODE = re.compile(r"(?<![a-z0-9])[a-z]+[-_]?\d[a-z0-9_-]*(?![a-z0-9])")
 
 
@@ -46,7 +51,7 @@ _EQUIVALENTS = """
 工作区 工作空间 workspace
 权限 授权 访问范围
 共享 分享 协作
-访客 来宾 访客用户 guest
+访客 来宾 访客用户 外部成员 外部用户 guest
 只读 仅查看 只能看
 编辑 修改 改动
 收藏 星标 加星
@@ -76,6 +81,7 @@ _EQUIVALENTS = """
 项目 工程 project
 任务 待办 待处理 待做 todo
 遗留 未完成 没有完成 没做完
+完成 做完 办完
 负责人 经办人 责任人 对接人 owner
 周期 工期 所需时间 耗时
 进度 进展 完成度
@@ -83,10 +89,10 @@ _EQUIVALENTS = """
 推迟 延期 顺延 延后 延迟
 交付 交稿 交活
 周会 周例会 每周例会
-会议 例会 碰头会 开会
+会议 例会 碰头会 开会 周会
 会议记录 纪要 会议纪要
 方案 计划 策划
-复盘 回顾 总结
+复盘 回顾 总结 检讨
 问题 故障 异常 事故
 宕机 不可用 故障 停机
 根因 原因 缘由
@@ -159,9 +165,16 @@ _EQUIVALENTS = """
 功课 作业 课后练习
 提交 上交 呈交
 论文 学术文章 文献
-引用 参考文献 引文
+引用 参考文献 引文 出处 来源
 作者 撰稿人
 摄影 拍摄 拍照
+进食 用餐 吃饭 吃东西 饮食
+修补 修复 维修 修理
+流程 步骤 程序
+确认 核对 核实
+合作 协作 配合
+条件 条款
+生效 奏效 起效
 设备 器材 装备
 录音 音频
 降噪 杂音 噪声 噪音
@@ -175,10 +188,33 @@ def _pattern(term):
 _GROUPS = tuple(re.compile("|".join(_pattern(term) for term in row.split())) for row in _EQUIVALENTS)
 
 
-def _fields(doc, p):
+# Imported source snapshots and annotation notebooks use ordinary blocks.
+# Their generated labels must not displace the paragraph they describe or
+# cause a lookup through a link. Only the caller's projection is available.
+_SOURCE_PAGE = re.compile(r"(sv1|sn1)[a-f0-9]{32}[a-z0-9]+")
+_SOURCE_TEXT = re.compile(r"sc(?:para|meta)[a-f0-9]{64}")
+_SOURCE_LABEL = re.compile(r"sc(?:link|meta|log|cite)[a-f0-9]{64}")
+_SOURCE_INFO = re.compile(r"(?:抓取|采集|剪藏|摘录)(?:时间|日期)|(?:何时|什么时候|哪天)(?:抓取|采集|剪藏)|版本号|元数据|captured|metadata")
+
+
+def _fields(doc, p, role, include_info=False, notes_only=False):
+    source = bool(role)
+    redundant_title = source and any(
+        b["id"].startswith("scpara") and b.get("html") and b.get("type") != "h1"
+        for b in p["blocks"]
+    )
     for block in p["blocks"]:
+        if notes_only and role == "sn1" and block.get("type") == "quote":
+            continue
+        if role == "sv1" and include_info and not block["id"].startswith("scmeta"):
+            continue
+        if source and _SOURCE_LABEL.fullmatch(block["id"]) and not (include_info and role == "sv1"):
+            continue
         if block.get("html"):
-            yield block["id"], api.text_of(block["html"])
+            text = api.text_of(block["html"])
+            if redundant_title and block.get("type") == "h1" and text == p["title"].rsplit(" · v", 1)[0]:
+                continue
+            yield block["id"], text
     if p.get("db") in doc["dbs"]:
         props = api.record_props(doc["dbs"][p["db"]], p)
         yield "", " ".join(f"{k} {v}" for k, v in props.items() if v and not isinstance(v, dict))
@@ -211,12 +247,11 @@ def _merge(lexical, vectors, exact, limit):
     return heapq.nlargest(limit, ranks, key=lambda k: (k in exact, ranks[k]))
 
 
-
 # Keep the evidence atom small. A nearby paragraph or title may disambiguate
 # the subject, but only the matched, authorized paragraph becomes a citation.
-def _sections(doc, page):
+def _sections(doc, page, role, include_info=False, notes_only=False):
     batch, size = [], 0
-    for block, body in _fields(doc, page):
+    for block, body in _fields(doc, page, role, include_info, notes_only):
         for pos in range(0, len(body), 850):
             value = body[pos:pos + 930]
             if batch and (len(batch) >= 6 or size + len(value) > 300):
@@ -232,16 +267,125 @@ def _sections(doc, page):
 
 
 # Very common function words carry little evidence about the topic.
-_PARTICLES = frozenset("的嘛了呢吗和就里我有怎样办也会还去哪在做要到什么跟过用得不能很从下把来多少几后是前再一次这个时候们")
+_PARTICLES = frozenset(
+    "的嘛了呢吗和就里我有怎样办也会还去哪在做要到什么跟过用得不能很从下把来多少几后是前再一次这个时候们"
+)
+_FOCUS = re.compile(
+    r"是不是|能不能|要不要|有没有|可不可以|啥时候|为啥|咋|找谁|叫我|还要|一下|自己|东西|有啥|这次|请问|时候|什么|多少|哪里|[是谁能呢吗的了还后把才给怎样吧呀啥]"
+)
 _VECTOR_CHARS = 1_000_000
 _LATIN = re.compile(r"(?<![a-z0-9_])[a-z]{3,}(?![a-z0-9_])")
+
+
+def _supported_window(important, body_chars, paired, strength, focused, aliases, matches, clue):
+    """A weak vector vote requires an independent clue in the cited block."""
+    common = len(important & body_chars)
+    if aliases and (matches >= 2 or common >= 2 or clue and len(important) <= 6):
+        return True
+    if strength >= 0.45 and len(important & paired) >= 2:
+        return True
+    return strength >= 0.39 and common >= 2 and (focused >= 0.38 or common >= 3)
+
+
+def _refine(ordered, candidates, scores, *, intent, core, query, groups, chars, density, embedding, codes):
+    """Rerank only the bounded RRF shortlist, never the whole document again.
+
+    A matching page heading is context. The answer cue (date, amount, person,
+    etc.) must come from the cited window. Separate the raw question vector
+    from a second view with common question scaffolding removed.
+    """
+    focused = _FOCUS.sub(" ", core)
+    important = set("".join(semantic.CJK.findall(focused))) - _PARTICLES
+    denom = max(1, len(important))
+    target = semantic.encode(focused) if embedding else None
+    long_query = len(chars) >= 10
+    ranked = []
+    for rank, key in enumerate(ordered, 1):
+        item = candidates[key]
+        value, name = normalized(item["text"]), normalized(item["title"])
+        if not intent.possible(name, value):
+            continue
+        dense, title_sim, context, matches, aliases, lexical, fused = scores[key]
+        # A long missing object in a dense question is not answered by a
+        # familiar introductory phrase. Count aliases as supporting spans.
+        if (
+            density >= 10
+            and not codes
+            and not intent.status
+            and " " not in intent.text
+            and "," not in intent.text
+            and dense < 0.75
+        ):
+            pair = name + " " + value
+            visible = pair + " " + " ".join(term for g, term in groups if g.search(pair))
+            gaps = "".join(
+                a if a in chars and b in chars and a + b not in visible else " " for a, b in pairwise(core)
+            )
+            if max(map(len, gaps.split()), default=0) >= 6:
+                continue
+
+        body_chars = set(value)
+        paired = set("".join(w for w in tokens(value) if w in query and len(w) > 1))
+        heading = set("".join(w for w in tokens(name) if w in query and len(w) > 1))
+        cue = intent.evidence(value)
+        focused_sim = semantic.similarity(target, value) if target and len(value) <= 216 else 0.0
+        if (
+            not lexical
+            and not long_query
+            and not codes
+            and dense < 0.49
+            and not _supported_window(important, body_chars, paired, dense, focused_sim, aliases, matches, cue)
+        ):
+            continue
+        # Give content more credit than a repeated topic in the heading.
+        pairs = (len(important & paired) + 0.6 * len((important - paired) & heading)) / denom
+        coverage = (len(important & body_chars) + 0.7 * len((important - body_chars).intersection(name))) / denom
+        compound = any(len(term) >= 3 and term not in value and g.search(value) for g, term in groups)
+        evidence = 0.56 * dense + 0.28 * focused_sim + 1.15 * context + 0.18 * title_sim
+        lexical_score = 0.30 * pairs + 0.35 * coverage + (0.025 if long_query else 0.13) * min(3, matches)
+        score = evidence + lexical_score + 0.28 * cue + 0.29 * compound + 0.03 * fused + 0.065 / rank
+        ranked.append((score, key))
+
+    if not ranked:
+        return []
+    # A second fact on the same page can have few shared terms. Keep it,
+    # while pruning weak matches on unrelated pages. Exact code alternatives
+    # and date ranges can legitimately refer to more than one window.
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    best, (pid, _, _) = ranked[0]
+    selected = [
+        key
+        for score, key in ranked
+        if intent.status or intent.period or score >= best * (0.5 if key[0] == pid or codes else 0.76)
+    ]
+    if len(codes) > 1:
+        # Allocate one slot per code before filling in nearby details.
+        seen = set()
+        leaders = []
+        for _, key in ranked:
+            hit = candidates[key]
+            covered = codes.intersection(_CODE.findall(normalized(hit["title"] + " " + hit["text"])))
+            if covered - seen:
+                leaders.append(key)
+                seen.update(covered)
+        return leaders + [k for k in selected if k not in leaders]
+    return selected
 
 
 def excerpts(doc, ids, question, limit=12, *, rows=None):
     """Search a bounded selection, with lexical fallback on missing local data."""
     phrase = normalized(question[:300]).strip().strip("。!！?？")
+    constraints = Query(phrase, _GROUPS)
+    phrase = constraints.text
+    include_info = bool(_SOURCE_INFO.search(phrase))
+    if include_info:
+        topic = _SCAFFOLD.sub(" ", _SOURCE_INFO.sub(" ", _CODE.sub(" ", phrase)))
+        topic_tokens = {w for w in tokens(topic) if len(w) > 1}
+    notes_only = bool(re.search(r"批注|我的(?:想法|感想|手记)|personal notes?", phrase))
+    source_only = include_info or ("原文" in phrase and not notes_only)
     if not phrase or limit <= 0:
         return []
+    compact = re.sub(r"[\s·]+", "", phrase)
     raw = set(list(tokens(phrase))[:100])
     if not raw:
         return []
@@ -265,7 +409,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     remaining = _VECTOR_CHARS if embedding else 0
     df = Counter()
     candidates, lexical, vectors, exact = {}, {}, {}, set()
-    title_hits, opening_hits, support = set(), set(), {}
+    title_hits, opening_hits = set(), set()
+    details = {}
     total = 0
     if rows is None:
         rows = (doc["pages"][pid] for pid in sorted(ids))
@@ -295,13 +440,15 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         covered = len(chars.intersection(context)) / len(chars)
         return .50 * similarity(context[:240], reserve) + .30 * covered + .20 * pairs
 
-    def consider(source, block, pos, excerpt, strength, first, opening):
+    def consider(source, block, pos, excerpt, strength, first, opening, nearby=""):
         nonlocal total
-        pid, title, name, title_codes, title_score, title_words = source
+        pid, title, name, title_codes, title_score, title_words, same_title, role = source
         value = normalized(excerpt)
         heading = pos < 0
         found = codes.intersection(_CODE.findall(value)) if codes else set()
         if codes and not (found or title_codes):
+            return False
+        if constraints.selecting and not constraints.accepts(name, value, nearby):
             return False
         total += 1
         key = pid, block, pos
@@ -311,11 +458,18 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         matches = [(g, word) for g, word in groups if g.search(value)]
         aliases = {g for g, word in matches if word not in value}
         overlap = len(words)
-        title_match = opening and not heading and len(phrase) >= 3 and phrase == name
+        title_match = opening and not heading and same_title
+        metadata = include_info and role == "sv1" and block.startswith("scmeta") and _SOURCE_LABEL.fullmatch(block)
         # An exact code in the title also qualifies relevant paragraphs.
         # Independent alternatives (e.g. P0 and P1) may occur in separate blocks.
+        selected = constraints.selecting and (
+            constraints.status or constraints.quotes or (constraints.period and title_words) or
+            (words and title_words and (not long_query or strength >= minimum))
+        )
         if codes:
-            if not found and not (words or first):
+            if not found and not (
+                words or title_match or matches or first and (metadata or not chars or constraints.evidence(value))
+            ):
                 return False
             words.update(found or title_codes)
             lexical_hit = True
@@ -325,12 +479,13 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             )
             required = (.27 if len(groups) == 1 else .38) if aliases else .45
             lexical_hit = strong or bool(words or aliases) and (len(query) <= 2 or score >= required)
-            if long_query and not literal:
+            if long_query and not literal and not selected and not title_match:
                 if terms and len(terms.intersection(tokens(value + " " + name))) * 2 < len(terms):
                     return False
                 reinforcement = min(.12, len(aliases) * .06)
                 if embedding and strength + reinforcement < minimum and not (
-                    len(aliases) >= 2 or overlap >= 5 and not heading or score >= .70
+                    len(aliases) >= 2 or (aliases and density <= 5 and constraints.evidence(value))
+                    or (overlap >= 5 and not heading) or score >= .70
                 ):
                     return False
             elif not embedding and not strong and overlap >= 2:
@@ -352,38 +507,64 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         if long_query and not codes and not literal and not title_match and len(words) == 1 and not aliases:
             # A single common pair is not an independent lexical vote.
             lexical_hit = False
+        if metadata:
+            if topic_tokens and not topic_tokens.intersection(tokens(name)):
+                return False
+            lexical_hit = True
+            exact.add(key)
+        if selected or (
+            long_query and len(title_words) >= 2 and score >= .35 and strength >= minimum and constraints.evidence(value)
+        ):
+            lexical_hit = True
+            words.update(title_words)
         if lexical_hit:
             words.update(aliases)
             lexical[key] = words
             df.update(words.keys())
         if literal or title_match:
             exact.add(key)
-        if score >= (.28 if key in lexical else .49):
+        threshold = .28 if lexical_hit else .49
+        if not lexical_hit and not long_query:
+            threshold = .22 if aliases else .39
+        if embedding and (score >= threshold or (aliases and long_query and density <= 5 and constraints.evidence(value))):
             vectors[key] = score + .6 * strength
         if key in lexical or key in vectors:
-            support[key] = strength
-            candidates[key] = dict(page=pid, block=block, title=title, text=excerpt)
+            details[key] = (score, title_score, strength, len(matches), len(aliases), lexical_hit, lexical_hit and key in vectors)
+            candidates[key] = {"page": pid, "block": block, "title": title, "text": excerpt}
             return True
         return False
 
     for page in rows:
         pid, title = page["id"], page["title"][:500]
+        match = _SOURCE_PAGE.fullmatch(pid)
+        role = match[1] if match else ""
+        if (role == "sn1" and source_only) or (role == "sv1" and notes_only):
+            continue
         name = normalized(title)
+        if constraints.selecting:
+            constraints.add_title(name)
         title_codes = codes.intersection(_CODE.findall(name)) if codes else set()
         title_score = similarity(name, True) if title else 0
         title_words = set(tokens(name)).intersection(query) if name and len(chars) >= 3 else set()
-        source = pid, title, name, title_codes, title_score, title_words
+        canonical = re.sub(r"[\s·]+", "", name) if name else ""
+        same_title = len(phrase) >= 3 and (
+            compact == canonical or role == "sv1" and re.sub(r"v\d+$", "", canonical) == compact
+        )
+        if role == "sn1" and notes_only:
+            same_title |= compact in ("批注", "我的批注", "个人批注") or compact.replace("的批注", "批注") == canonical
+        source = pid, title, name, title_codes, title_score, title_words, same_title, role
         first, body = True, False
-        for section in _sections(doc, page):
+        for section in _sections(doc, page, role, include_info, notes_only):
             strength = 0
+            context = ""
             if long_query and embedding:
                 context = name[:90] + " " + " ".join(normalized(v) for _, _, v in section)
                 strength = context_strength(context, first)
             opening = first
             for block, pos, excerpt in section:
-                body |= consider(source, block, pos, excerpt, strength, first, opening)
+                body |= consider(source, block, pos, excerpt, strength, first, opening, context)
                 first = False
-        if title and not body and (first or phrase in name):
+        if title and not body and (first or phrase in name) and not (include_info and role == "sv1"):
             consider(source, "", -1, title, context_strength(name, True), True, True)
 
     def score(key):
@@ -392,7 +573,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             (v * 2.2 / (v + scale)) * math.log(1 + (total + .5) / (df[k] + .5))
             for k, v in lexical[key].items()
         )
-        return key in opening_hits, key in title_hits, key in exact, weight * (1 + support[key])
+        return key in opening_hits, key in title_hits, key in exact, weight * (1 + details[key][2])
 
     budget = max(36, limit * 5)
     text_order = heapq.nlargest(budget, (k for k in lexical if not exact or k in exact), key=score)
@@ -401,6 +582,11 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     seen = set()
     occupied = set()
     ordered = _merge(text_order, vector_order, exact, budget)
+    if not exact and ordered and (embedding or codes or constraints.selecting):
+        ordered = _refine(
+            ordered, candidates, details, intent=constraints, core=core, query=query,
+            groups=groups, chars=chars, density=density, embedding=embedding, codes=codes,
+        )
     # Give each namesake page one slot before adjoining paragraphs.
     ordered.sort(key=lambda k: (k in opening_hits, k in title_hits), reverse=True)
     for key in ordered:
@@ -423,10 +609,18 @@ def materials(hits, question):
     phrase = normalized(question[:300]).strip().strip("。!！?？")
     codes = set(_CODE.findall(phrase))
     parts = []
+    intent = Query(phrase, _GROUPS)
+    words = set(tokens(phrase))
     for hit in hits:
         part = {"number": hit["number"], "text": hit["text"] or hit["title"]}
         name = normalized(hit["title"])
-        if name and hit["title"] != part["text"] and (phrase in name or codes.intersection(_CODE.findall(name))):
+        if name and hit["title"] != part["text"] and (
+            phrase in name or codes.intersection(_CODE.findall(name)) or
+            len(name) >= 3 and name in phrase or
+            (intent.slots or intent.period) and len(words.intersection(tokens(name))) >= 2 or
+            _SOURCE_PAGE.fullmatch(hit["page"]) and hit["block"] and
+            (hit["page"].startswith("sn1") or _SOURCE_TEXT.fullmatch(hit["block"]))
+        ):
             part["title"] = hit["title"]
         parts.append(part)
     return {"片段": parts}
