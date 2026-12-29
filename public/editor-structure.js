@@ -129,10 +129,14 @@ function createEditorStructure(host) {
   function duplicateBlock(p, b) {
     const doc = S.doc;
     if (!doc || !host.blockEditable(p, b) || !canEditBlockTree(p, [b])) return;
+    const tree = host.subtree(p, b);
     let copy;
-    change(title(p), () => {
-      copy = duplicateTrees(doc, p, host.subtree(p, b), L(" \u526F\u672C", " copy"), S.team?.info)[0];
-    }, true, p);
+    const duplicate = () => {
+      copy = duplicateTrees(doc, p, tree, L(" \u526F\u672C", " copy"), S.team?.info)[0];
+      return copy;
+    };
+    if (tree.length === 1 && host.duplicateLeaf) host.duplicateLeaf(p, b, duplicate);
+    else change(title(p), duplicate, true, p);
     if (copy) host.focusBlock(p, copy);
   }
   function canRelocate(p, blocks) {

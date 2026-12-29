@@ -2,11 +2,11 @@ import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
 import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,isComposingInput} from './ui.js'
-import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
+import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,rowLookup,plainParagraph,paragraphNodes} from './blocks.js'
+import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,rowLookup,listNumber,canPatchParagraph,paragraphNodes} from './blocks.js'
 import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
@@ -123,6 +123,13 @@ const editorStructure=createEditorStructure({
   blockEditable,
   focusBlock,
   removeBlock,
+  duplicateLeaf:(p,b,copy)=>{
+    const items=[b]
+    editParagraphs(p,p.blocks.indexOf(b),1,items,()=>{
+      const added=copy()
+      if(added)items.push(added)
+    })
+  },
   openSlashMenu:(p,b,anchor)=>editorCommands.slashMenu(p,b,anchor),
   openComments:(p,b,quote)=>comments(p,b,quote),
 })
@@ -246,7 +253,9 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
 function indentBlocks(p:EditorPage,b:Block,direction:-1|1):void{
   if(!canEditBlockTree(p,[b]))return
   const run=subtree(p,b)
-  change(title(p),()=>indentTrees(p.blocks,run,direction),true,p)
+  const apply=()=>indentTrees(p.blocks,run,direction)
+  if(run.length===1)editParagraphs(p,p.blocks.indexOf(b),1,run,apply)
+  else change(title(p),apply,true,p)
   focusBlock(p,b)
 }
 function neighbor(p:EditorPage,b:Block,direction:-1|1):Block|undefined{
@@ -283,19 +292,19 @@ function joinProtected(p:EditorPage,left:Block,right:Block): boolean {
 function paintParagraphs(p:EditorPage,index:number,items:Block[],paint:(nodes:HTMLElement[])=>boolean){
   const nodes:HTMLElement[]=[]
   for(const [i,b] of items.entries()){
-    if(p.blocks[index+i]!==b)return false
-    const el=renderBlock(p,b,index+i,0)
+    if(p.blocks[index+i]!==b||!canPatchParagraph(b))return false
+    const el=renderBlock(p,b,index+i,listNumber(p.blocks,index+i))
     if(!el)return false
     nodes.push(el)
   }
   S.releaseBlocks?.()
   return paint(nodes)
 }
-function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],apply:()=>void){
-  const paint=items.every(plainParagraph)&&paragraphNodes(p,index,count)
-  if(!paint)return change(title(p),apply,true,p)
+function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],apply:()=>void,marks?:TypingMarks){
+  const paint=items.every(canPatchParagraph)&&paragraphNodes(p,index,count)
+  if(!paint)return change(title(p),apply,true,p,'','workspace',marks)
   let applied=false
-  change(title(p),()=>{apply();applied=true},false,p,'','page')
+  change(title(p),()=>{apply();applied=true},false,p,'','page',marks)
   if(applied&&S.doc?.pages[p.id]===p&&!paintParagraphs(p,index,items,paint))S.render()
 }
 // Replay produces a detached page. Retain the mounted page only when all
@@ -307,13 +316,13 @@ export function repaintParagraphHistory(prior:EditorPage):boolean{
      !same({...prior,updated:0,blocks:[]},{...next,updated:0,blocks:[]}))return false
   const old=prior.blocks,fresh=next.blocks,limit=Math.min(old.length,fresh.length)
   let index=0,tail=0
-  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html
+  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html&&a.type===b.type&&a.depth===b.depth
   while(index<limit&&matches(old[index],fresh[index]))index++
   while(tail<limit-index&&matches(old[old.length-1-tail],fresh[fresh.length-1-tail]))tail++
   const remove=old.length-index-tail,add=fresh.length-index-tail
   if(!remove&&!add||Math.max(remove,add)>24)return false
   const changed=fresh.slice(index,index+add)
-  if(!changed.every(plainParagraph)||!same(old.slice(0,index),fresh.slice(0,index))||
+  if(!changed.every(canPatchParagraph)||!same(old.slice(0,index),fresh.slice(0,index))||
      !same(old.slice(index+remove),fresh.slice(index+add)))return false
   const paint=paragraphNodes(prior,index,remove)
   if(!paint)return false
@@ -321,6 +330,23 @@ export function repaintParagraphHistory(prior:EditorPage):boolean{
   prior.updated=next.updated
   doc.pages[prior.id]=prior
   return paintParagraphs(prior,index,changed,paint)
+}
+// These local history marks never go over the wire. Enter and Backspace
+// can transfer the caret to a different editing host.
+function paragraphMarks(el:HTMLElement,source:Block,target:Block,offset:number):TypingMarks|undefined{
+  const before=editorMark(el)
+  if(!before||before.bid!==source.id)return
+  return {
+    before,
+    after:{...before,bid:target.id,previous:undefined,next:undefined,
+      anchor:offset,focus:offset,anchorRight:false,focusRight:false},
+    session:0,
+  }
+}
+function exitListOrQuote(p:EditorPage,b:Block,index:number){
+  if((b.type!=='quote'&&!lists.includes(b.type))||!blockEditable(p,b))return asType(p,b,'text')
+  editParagraphs(p,index,1,[b],()=>{b.type='text'})
+  focusBlock(p,b)
 }
 // Empty editors have no native selection to signal the second Select All.
 const emptySelection=new WeakSet<HTMLElement>()
@@ -386,7 +412,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     if(e.shiftKey||b.type==='code'&&!mod){document.execCommand('insertLineBreak');return}
     if(!text&&((b.depth||0)>0||[...lists,'quote','toggle','callout'].includes(b.type))){
       if(b.depth)indentBlocks(p,b,-1)
-      else asType(p,b,'text')
+      else exitListOrQuote(p,b,index)
       return
     }
     const [before,after]=splitAt(el)
@@ -404,22 +430,34 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     const next:Block=block(lists.includes(b.type)?b.type:'text','',{html:after,depth:(b.depth||0)+Number(nested)})
     if(b.columns)inheritSlot(next,b)
     const at=b.type==='toggle'&&b.closed?index+subtree(p,b).length:index+1
+    const marks=paragraphMarks(el,b,next,0)
+    // A return after a closed toggle only inserts a sibling. Leave its
+    // hidden descendants and the toggle's own DOM state untouched.
+    if(b.type==='toggle'&&b.closed&&!after&&!refs&&before===b.html){
+      editParagraphs(p,at,0,[next],()=>p.blocks.splice(at,0,next),marks)
+      focusBlock(p,next,0)
+      return
+    }
     editParagraphs(p,index,1,[b,next],()=>{
       b.html=before
       if(!before&&after&&/^h[123]$/.test(b.type)){next.type=b.type;b.type='text'}
       p.blocks.splice(at,0,next)
-    })
+    },marks)
     focusBlock(p,next,0);return
   }
   if(key==='Backspace'&&collapsed&&offset===0&&!mod&&!e.altKey){
     stop(e)
-    if(b.type!=='text'){asType(p,b,'text');return}
+    if(b.type!=='text'){exitListOrQuote(p,b,index);return}
     if(b.depth){indentBlocks(p,b,-1);return}
     const prev=p.blocks[index-1]
     if(prev&&canMergeBlocks(prev,b,richTypes)&&element(p,prev)){
       if(joinProtected(p,prev,b))return
       const old=plain(prev.html).length
-      editParagraphs(p,index-1,2,[prev],()=>{prev.html=(prev.html||'')+(b.html||'');p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)})
+      editParagraphs(p,index-1,2,[prev],()=>{
+        prev.html=(prev.html||'')+(b.html||'')
+        p.blocks.splice(index,1)
+        normalizeColumnGroups(p.blocks)
+      },paragraphMarks(el,b,prev,old))
       focusBlock(p,prev,old)
     }else if(prev&&!text&&blockSubtreeEnd(p.blocks,index)===index+1&&(!b.columns||p.blocks.some(x=>x!==b&&sameLane(x,b)))){removeBlock(p,b)}
     else if(!prev)caret($('[data-doc="'+p.id+'"] .page-title'))

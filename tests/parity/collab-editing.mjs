@@ -1007,3 +1007,220 @@ test('an older deletion toast cannot undo typing that followed the removal', asy
     } finally { await p.context().close() }
   })
 })
+
+test('long-note list returns, indent and duplicate preserve other paragraphs, numbers and pending tasks', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'list_tail'
+    const blocks = Array.from({ length: 144 }, (_, i) => text('line' + i, 'Line ' + i))
+    blocks.push(
+      { ...text('list', 'List end'), type: 'bullet' },
+      text('gap1', 'Gap'),
+      { ...text('task', 'Done'), type: 'todo', checked: true },
+      text('gap2', 'Gap'),
+      { ...text('num1', 'One'), type: 'number' },
+      { ...text('num2', 'Two'), type: 'number' },
+      text('end', 'Tail'),
+    )
+    await seed(admin, [note(id, blocks)])
+    await grant(id, 4)
+    const p = await open(id)
+    const field = bid => p.locator('[data-bid="' + bid + '"] .rich')
+    const place = async bid => field(bid).evaluate(el => {
+      el.scrollIntoView({block: 'center', behavior: 'instant'})
+      el.focus({preventScroll: true})
+      getSelection().collapse(el.firstChild, el.textContent.length)
+    })
+    const read = async () => (await admin('sync')).doc.pages[id].blocks
+    const edit = async key => {
+      await Promise.all([saved(p), p.keyboard.press(key)])
+      assert.ok(await p.evaluate(() => window.untouched.isConnected), key + ' rebuilt the article')
+      return read()
+    }
+    try {
+      const original = await read()
+      await field('line20').evaluate(el => { window.untouched = el })
+      for (const [bid, type] of [['list', 'bullet'], ['task', 'todo'], ['num2', 'number']]) {
+        await place(bid)
+        const current = await edit('Enter')
+        const index = current.findIndex(b => b.id === bid)
+        const added = current[index + 1]
+        assert.equal(added.type, type)
+        assert.ok(await field(added.id).evaluate(el => el === document.activeElement))
+        if (type === 'number') assert.deepEqual(await p.locator('.number-marker').allTextContents(), ['1.', '2.', '3.'])
+        if (type === 'bullet') {
+          assert.equal((await edit('Backspace'))[index + 1].type, 'text')
+          assert.equal((await edit('ControlOrMeta+z'))[index + 1].type, 'bullet')
+        }
+        if (type === 'todo') {
+          assert.equal(current[index].checked, true)
+          assert.ok(!added.checked)
+          assert.equal(await field(added.id).evaluate(el => el.classList.contains('done')), false)
+        }
+        assert.deepEqual(await edit('ControlOrMeta+z'), original)
+      }
+      await place('end')
+      assert.equal((await edit('Tab')).at(-1).depth, 1)
+      assert.equal(await field('end').evaluate(el => el.closest('.block').style.getPropertyValue('--indent')), '25px')
+      assert.equal((await edit('Shift+Tab')).at(-1).depth || 0, 0)
+      const copied = await edit('ControlOrMeta+d')
+      assert.notEqual(copied.at(-1).id, 'end')
+      assert.equal(copied.at(-1).html, 'Tail')
+      assert.ok(await field(copied.at(-1).id).evaluate(el => document.activeElement === el))
+      const result = await edit('ControlOrMeta+z')
+      assert.equal(result.length, original.length)
+      assert.equal(result.at(-1).id, 'end')
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.deepEqual(await p.locator('.number-marker').allTextContents(), ['1.', '2.'])
+      assert.equal(await field('end').innerText(), 'Tail')
+    } finally { await p.context().close() }
+  })
+})
+
+test('undo and redo follow a paragraph split but leave a deliberately moved caret alone', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'redo_split'
+    const blocks = Array.from({ length: 144 }, (_, i) => text('before' + i, 'Line ' + i))
+    blocks.push(text('split', '左🌿右'))
+    await seed(admin, [note(id, blocks)])
+    await grant(id, 4)
+    const p = await open(id)
+    const input = p.locator('[data-bid=split] .rich')
+    const cursor = () => p.evaluate(() => {
+      const el = document.activeElement
+      const range = getSelection().getRangeAt(0).cloneRange()
+      range.setStart(el, 0)
+      return [el.closest('[data-bid]')?.dataset.bid, range.toString().length]
+    })
+    const submit = async action => {
+      await Promise.all([saved(p), typeof action === 'string' ? p.keyboard.press(action) : action()])
+      return (await admin('sync')).doc.pages[id].blocks
+    }
+    try {
+      await input.evaluate(el => { el.focus(); getSelection().collapse(el.firstChild, 3) })
+      const split = await submit('Enter')
+      const next = split.at(-1).id
+      assert.deepEqual(await cursor(), [next, 0])
+      await submit(() => p.keyboard.insertText('中'))
+      await submit('ControlOrMeta+z')
+      await submit('ControlOrMeta+z')
+      assert.equal(await input.innerText(), '左🌿右')
+      assert.deepEqual(await cursor(), ['split', 3])
+      await submit('ControlOrMeta+Shift+z')
+      assert.deepEqual(await cursor(), [next, 0])
+      await submit('ControlOrMeta+Shift+z')
+      assert.deepEqual(await cursor(), [next, 1])
+      const edited = await submit(() => p.keyboard.insertText('文'))
+      assert.deepEqual(edited.slice(-2).map(b => b.html), ['左🌿', '中文右'])
+      for (let i = 0; i < 3; i++) await submit('ControlOrMeta+z')
+      await input.evaluate(el => getSelection().collapse(el.firstChild, 0))
+      await submit('ControlOrMeta+Shift+z')
+      assert.deepEqual(await cursor(), ['split', 0])
+    } finally { await p.context().close() }
+  })
+})
+
+test('partial edits renumber visible siblings, preserve hidden descendants and refresh both heading lists', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'mixed_lists'
+    const normal = Array.from({length: 128}, (_, i) => text('intro' + i, 'Paragraph ' + i))
+    const hidden = Array.from({length: 100}, (_, i) => ({ ...text('in' + i, 'Child ' + i), depth: 2 }))
+    const numbers = Array.from({length: 4}, (_, i) => ({ ...text('num' + i, 'List ' + i), type: 'number' }))
+    const blocks = [
+      { id: 'toc', type: 'toc', html: '' }, { ...text('head', 'First'), type: 'h1' }, ...normal,
+      { ...text('outer', 'Open'), type: 'toggle' },
+      { ...text('inner', 'Closed'), type: 'toggle', closed: true, depth: 1 },
+      ...hidden, { ...text('sibling', 'Sibling'), depth: 1 },
+      { ...text('target', 'Second'), type: 'h2' },
+      { ...text('task', 'Check'), type: 'todo' }, ...numbers, text('end', 'End'),
+    ]
+    await seed(admin, [note(id, blocks)])
+    await grant(id, 4)
+    const p = await open(id)
+    const field = bid => p.locator('#scroll [data-bid="' + bid + '"] .rich')
+    const place = async (bid, start = false) => field(bid).evaluate((el, start) => {
+      el.scrollIntoView({block: 'center', behavior: 'instant'})
+      el.focus({preventScroll: true})
+      getSelection().collapse(el.firstChild, start ? 0 : el.textContent.length)
+    }, start)
+    const edit = async key => {
+      await Promise.all([saved(p), p.keyboard.press(key)])
+      assert.ok(await p.evaluate(() => window.marker.isConnected), 'rebuilt page on ' + key)
+      return (await admin('sync')).doc.pages[id].blocks
+    }
+    const labels = () => p.locator('#scroll .number-marker').allTextContents()
+    const full = ['1.', '2.', '3.', '4.', '5.']
+    try {
+      await field('intro8').evaluate(el => { window.marker = el })
+      await place('task')
+      await edit('Enter')
+      assert.deepEqual(await labels(), full.slice(0, 4))
+      await edit('ControlOrMeta+z')
+      await place('num1')
+      await edit('Enter')
+      assert.deepEqual(await labels(), full)
+      await edit('Tab')
+      assert.deepEqual(await labels(), ['1.', '2.', '1.', '3.', '4.'])
+      await edit('Shift+Tab')
+      assert.deepEqual(await labels(), full)
+      await edit('ControlOrMeta+z')
+      assert.deepEqual(await labels(), ['1.', '2.', '1.', '3.', '4.'])
+      await edit('ControlOrMeta+z')
+      await edit('ControlOrMeta+z')
+      assert.deepEqual(await labels(), full.slice(0, 4))
+      await place('inner')
+      const nested = await edit('Enter')
+      const at = nested.findIndex(b => b.id === 'in99') + 1
+      assert.equal(nested[at].depth, 1)
+      assert.equal(nested[at + 1].id, 'sibling')
+      assert.ok(await field(nested[at].id).evaluate(el => document.activeElement === el))
+      assert.equal(await field('in0').count(), 0)
+      await edit('ControlOrMeta+z')
+      assert.equal(await field('in99').count(), 0)
+      await place('target', true)
+      const split = await edit('Enter')
+      const right = split[split.findIndex(b => b.id === 'target') + 1]
+      assert.equal(right.type, 'h2')
+      assert.equal(right.html, 'Second')
+      const toc = p.locator('#scroll .toc-row')
+      assert.deepEqual(await toc.allTextContents(), ['First', 'Second'])
+      assert.equal(await toc.last().getAttribute('data-toc-bid'), right.id)
+      await p.locator('#page-outline-list').waitFor({state: 'attached'})
+      await p.locator('.outline-rail').hover()
+      await p.locator('.outline-row[data-heading="' + right.id + '"]').waitFor()
+      await p.mouse.move(12, 14)
+      await place(right.id, true)
+      await edit('ControlOrMeta+z')
+      assert.equal(await toc.last().getAttribute('data-toc-bid'), 'target')
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.equal(await field('in0').count(), 0)
+      assert.deepEqual(await labels(), full.slice(0, 4))
+      assert.equal(await toc.last().getAttribute('data-toc-bid'), 'target')
+    } finally { await p.context().close() }
+  })
+})
+
+test('undo a join at the original right paragraph, redo at the text boundary', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'undo_join'
+    await seed(admin, [note(id, [text('left', '左句'), text('right', '右句')])])
+    await grant(id, 4)
+    const p = await open(id)
+    const right = p.locator('[data-bid=right] .rich')
+    const press = async key => { await Promise.all([saved(p), p.keyboard.press(key)]) }
+    try {
+      await right.evaluate(el => { el.focus(); getSelection().collapse(el.firstChild, 0) })
+      await press('Backspace')
+      await press('ControlOrMeta+z')
+      assert.ok(await right.evaluate(el => document.activeElement === el && getSelection().focusOffset === 0))
+      await press('ControlOrMeta+Shift+z')
+      await Promise.all([saved(p), p.keyboard.insertText('。')])
+      assert.equal((await admin('sync')).doc.pages[id].blocks[0].html, '左句。右句')
+    } finally { await p.context().close() }
+  })
+})

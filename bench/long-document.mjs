@@ -7,7 +7,8 @@ import { withWorkspace, newOwner, openPage, waitForEditor } from '../tests/parit
 
 const sizes = { short: 10, open400: 400, open2000: 2000, shut2000: 2000 }
 const ids = Object.keys(sizes)
-const tail = process.argv.includes('--tail')
+const listKeys = process.argv.includes('--tail-lists')
+const tail = listKeys || process.argv.includes('--tail')
 const legacy = process.argv.includes('--legacy')
 const count = Number(process.env.BOUNDLESS_BENCH_ROUNDS || 5)
 assert.ok(Number.isInteger(count) && count > 0 && count <= 50)
@@ -53,10 +54,34 @@ async function tailEdits(p, base, read) {
     if (!legacy) assert.ok(retained && yjs, name)
     const current = await read()
     assert.equal(current.length, initial.length + delta, name)
-    if (!delta) assert.deepEqual(current, initial)
+    if (name === 'indent') {
+      assert.equal(current.at(-1).depth, 1)
+      assert.deepEqual(current.slice(0, -1), initial.slice(0, -1))
+    } else if (!delta) assert.deepEqual(current, initial)
     console.log(JSON.stringify({ type: 'tail', run, name, nextFrame, retained, yjs, bytes: request.postDataBuffer().length }))
+    return current
   }
   for (let run = 0; run < count; run++) {
+    if (listKeys) {
+      for (const type of ['bullet', 'todo', 'number']) {
+        const id = 'tail_' + type
+        await focusEnd(p.locator('#scroll [data-bid="' + id + '"] .rich'))
+        const current = await measure(run, type, key('Enter'), 1)
+        const added = current[current.findIndex(b => b.id === id) + 1]
+        assert.equal(added.type, type)
+        assert.ok(!added.checked)
+        if (type === 'number') assert.deepEqual(await p.locator('.number-marker').allTextContents(), ['1.', '2.', '3.'])
+        await measure(run, 'undo_' + type, key('ControlOrMeta+z'), 0)
+      }
+      await focusEnd(last)
+      await measure(run, 'indent', key('Tab'), 0)
+      await measure(run, 'outdent', key('Shift+Tab'), 0)
+      const current = await measure(run, 'duplicate', key('ControlOrMeta+d'), 1)
+      assert.equal(current.at(-1).html, initial.at(-1).html)
+      assert.notEqual(current.at(-1).id, initial.at(-1).id)
+      await measure(run, 'undo_duplicate', key('ControlOrMeta+z'), 0)
+      continue
+    }
     await focusEnd(last)
     await measure(run, 'split', key('Enter'), 1)
     await measure(run, 'join', key('Backspace'), 0)
@@ -96,6 +121,13 @@ await withWorkspace(async (base, browser) => {
       : { id: 'paragraph' + i, type: 'text', html: phrase.repeat(4) + i })
     blocks[2046] = { id: 'quote', type: 'quote', html: '上一块是引文。' }
     blocks[2047] = { id: 'last', type: 'text', html: '这是最后一段。' }
+    if (listKeys) {
+      blocks[2036] = { id: 'tail_bullet', type: 'bullet', html: '列表末项' }
+      blocks[2040] = { id: 'tail_todo', type: 'todo', html: '已经完成', checked: true }
+      blocks[2044] = { id: 'tail_first', type: 'number', html: '有序列表首项' }
+      blocks[2045] = { id: 'tail_number', type: 'number', html: '有序列表末项' }
+      blocks[2047].depth = 0
+    }
     pages.tail = { id: 'tail', parent: null, blocks, props: {}, title: '末行测试', created: Date.now(), updated: Date.now() }
   } else for (const id of [...ids,'rest']) {
     const phrase = '雨天的木栈道有一点湿滑，河岸旁停着几辆自行车。'.repeat(4)
@@ -133,7 +165,7 @@ await withWorkspace(async (base, browser) => {
     await p.evaluate(() => document.fonts.ready)
     await tailEdits(p, base, async () => (await call('sync')).doc.pages.tail.blocks)
     assert.deepEqual(errors, [])
-    console.log(JSON.stringify({ type: 'verified', browser: browser.version(), edits: 6 * count, errors }))
+    console.log(JSON.stringify({ type: 'verified', browser: browser.version(), edits: (listKeys ? 10 : 6) * count, errors }))
     return
   }
   await p.goto(base+'/#/rest')

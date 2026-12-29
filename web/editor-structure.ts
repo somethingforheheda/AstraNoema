@@ -70,6 +70,7 @@ export interface EditorStructureHost {
   blockEditable(p: EditorPage, b: Block): boolean
   focusBlock(p: EditorPage, b: Block | string | null | undefined, at?: CaretTarget): void
   removeBlock(p: EditorPage, b: Block): void
+  duplicateLeaf?(p: EditorPage, b: Block, copy: () => Block | undefined): void
   openSlashMenu(p: EditorPage, b: Block, anchor: HTMLElement): void
   openComments(p: EditorPage, b?: Block | null, quote?: string): unknown
 }
@@ -230,10 +231,14 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
   function duplicateBlock(p: EditorPage, b: Block): void {
     const doc = S.doc
     if(!doc || !host.blockEditable(p, b) || !canEditBlockTree(p, [b]))return
+    const tree = host.subtree(p, b)
     let copy: Block | undefined
-    change(title(p), () => {
-      copy = duplicateTrees(doc, p, host.subtree(p, b), L(' 副本', ' copy'), S.team?.info)[0]
-    }, true, p)
+    const duplicate = () => {
+      copy = duplicateTrees(doc, p, tree, L(' 副本', ' copy'), S.team?.info)[0]
+      return copy
+    }
+    if(tree.length === 1 && host.duplicateLeaf)host.duplicateLeaf(p, b, duplicate)
+    else change(title(p), duplicate, true, p)
     if(copy)host.focusBlock(p, copy)
   }
 

@@ -331,34 +331,82 @@ export function requiresOriginal(blocks:readonly Block[]):boolean{
   toast(L('受保护的引用需要保留在原区块。可复制可见文字。','Protected references must stay in the original block. You can copy the visible text.'))
   return true
 }
-// Limit local patches to a contiguous set of independent paragraphs. A
-// list counter, fold boundary, database or column can affect other nodes.
+// Local edits keep the unmodified part of the article mounted. A list
+// must match the counter used by renderBlocks, even after a nested row.
 export const mountedBlocks=new WeakMap<HTMLElement,Page>()
-export function plainParagraph(b:Block|undefined){
-  return !!b&&(b.type==='text'||b.type==='quote')&&!b.depth&&!privateRefs(b.html)&&
-    Object.keys(b).every(key=>['id','type','html','depth'].includes(key))
+const paragraphTypes=new Set(['text','quote','bullet','todo','number','h1','h2','h3'])
+const paragraphFields=new Set(['id','type','html','depth','checked','color','bg'])
+export function canPatchParagraph(b:Block|undefined){
+  return !!b&&paragraphTypes.has(b.type)&&!privateRefs(b.html)&&Object.keys(b).every(key=>paragraphFields.has(key))
+}
+export function listNumber(blocks:Block[],index:number){
+  if(blocks[index]?.type!=='number')return 0
+  const depth=blocks[index].depth||0
+  let number=1
+  for(let i=index-1;i>=0;i--){
+    const prior=blocks[i].depth||0
+    if(prior>depth)continue
+    if(prior<depth||blocks[i].type!=='number')break
+    number++
+  }
+  return number
 }
 export function paragraphNodes(p:Page,index:number,count:number){
   if(index<0||count>24||p.blocks.length<120||p.locked||p.database||p.db||p.notionLayout||
      p.id!==S.pageId||S.peekId||S.expanded||p.blocks.some(x=>x.columns||x.type==='database'))return
   const after=p.blocks[index+count]
-  if(after?.depth||after?.type==='number'||index+count>p.blocks.length)return
+  if(index+count>p.blocks.length||after?.depth&&after.type==='number')return
   const body=$('[data-doc="'+p.id+'"] .blocks')
   if(!body||mountedBlocks.get(body)!==p)return
   const anchor=after?node(p,after):null
   if(after&&anchor?.parentElement!==body)return
+  // Only a flat suffix can be relabelled without rebuilding nested lists.
+  const suffix:HTMLElement[]=[]
+  if(after?.type==='number'){
+    let row:Element|null=anchor
+    for(let i=index+count;i<p.blocks.length;i++){
+      const b=p.blocks[i]
+      if(b.depth)return
+      if(b.type!=='number')break
+      if(!row||row.getAttribute('data-bid')!==b.id)return
+      const marker=row.querySelector<HTMLElement>('.number-marker')
+      if(!marker)return
+      suffix.push(marker)
+      row=row.nextElementSibling
+    }
+  }
   const previous:HTMLElement[]=[]
   for(let i=index;i<index+count;i++){
     const b=p.blocks[i]
-    if(!plainParagraph(b))return
+    if(!canPatchParagraph(b)||after?.depth&&b.depth!==after.depth)return
     const el=node(p,b)
     if(!el||el.parentElement!==body)return
     previous.push(el)
   }
   return (next:HTMLElement[])=>{
-    if(!body.isConnected||anchor&&anchor.parentElement!==body||previous.some(el=>el.parentElement!==body))return false
+    if(!body.isConnected||p.blocks[index+next.length]!==after||
+       anchor&&anchor.parentElement!==body||previous.some(el=>el.parentElement!==body))return false
+    // An indent can turn a visible paragraph into a hidden child of a
+    // closed toggle. Let the full renderer decide at that boundary.
+    if(after?.depth){
+      if(next.some((_,i)=>p.blocks[index+i]?.depth!==after.depth))return false
+    }else if(next.length&&p.blocks[index]?.depth){
+      const prev=p.blocks[index-1]
+      if(!prev||prev.type==='toggle'||node(p,prev)?.parentElement!==body)return false
+    }
+    const heading=(el:HTMLElement)=>el.matches('.b-h1,.b-h2,.b-h3')
+    const refreshOutline=previous.some(heading)
+    if(refreshOutline!==next.some(heading))return false
     for(const el of previous)el.remove()
     for(const el of next)body.insertBefore(el,anchor)
+    if(suffix.length){
+      let value=listNumber(p.blocks,index+next.length)
+      for(const marker of suffix){
+        const label=String(value++)+'.'
+        if(marker.textContent!==label)marker.textContent=label
+      }
+    }
+    if(refreshOutline)body.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
     return true
   }
 }
@@ -457,7 +505,7 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
         return toast(L('页面或编辑记录已变化，请按顺序撤销。','The page or edit history changed. Undo recent edits in order.'))
       // Clicking the toast takes focus away from the editor. Only put it
       // back if this undo actually brings back the deleted paragraph.
-      const id=focus&&items.length===1&&plainParagraph(items[0])?items[0].id:undefined
+      const id=focus&&items.length===1&&canPatchParagraph(items[0])?items[0].id:undefined
       const missing=id&&!S.doc?.pages[p.id]?.blocks.some(b=>b.id===id)
       undo()
       if(!missing||hasPop()||isModal()||(S.peekId||S.pageId)!==p.id)return

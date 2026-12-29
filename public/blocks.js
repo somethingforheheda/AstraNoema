@@ -366,29 +366,74 @@ function requiresOriginal(blocks) {
   return true;
 }
 const mountedBlocks = /* @__PURE__ */ new WeakMap();
-function plainParagraph(b) {
-  return !!b && (b.type === "text" || b.type === "quote") && !b.depth && !privateRefs(b.html) && Object.keys(b).every((key) => ["id", "type", "html", "depth"].includes(key));
+const paragraphTypes = /* @__PURE__ */ new Set(["text", "quote", "bullet", "todo", "number", "h1", "h2", "h3"]);
+const paragraphFields = /* @__PURE__ */ new Set(["id", "type", "html", "depth", "checked", "color", "bg"]);
+function canPatchParagraph(b) {
+  return !!b && paragraphTypes.has(b.type) && !privateRefs(b.html) && Object.keys(b).every((key) => paragraphFields.has(key));
+}
+function listNumber(blocks, index) {
+  if (blocks[index]?.type !== "number") return 0;
+  const depth = blocks[index].depth || 0;
+  let number = 1;
+  for (let i = index - 1; i >= 0; i--) {
+    const prior = blocks[i].depth || 0;
+    if (prior > depth) continue;
+    if (prior < depth || blocks[i].type !== "number") break;
+    number++;
+  }
+  return number;
 }
 function paragraphNodes(p, index, count) {
   if (index < 0 || count > 24 || p.blocks.length < 120 || p.locked || p.database || p.db || p.notionLayout || p.id !== S.pageId || S.peekId || S.expanded || p.blocks.some((x) => x.columns || x.type === "database")) return;
   const after = p.blocks[index + count];
-  if (after?.depth || after?.type === "number" || index + count > p.blocks.length) return;
+  if (index + count > p.blocks.length || after?.depth && after.type === "number") return;
   const body = $('[data-doc="' + p.id + '"] .blocks');
   if (!body || mountedBlocks.get(body) !== p) return;
   const anchor = after ? node(p, after) : null;
   if (after && anchor?.parentElement !== body) return;
+  const suffix = [];
+  if (after?.type === "number") {
+    let row = anchor;
+    for (let i = index + count; i < p.blocks.length; i++) {
+      const b = p.blocks[i];
+      if (b.depth) return;
+      if (b.type !== "number") break;
+      if (!row || row.getAttribute("data-bid") !== b.id) return;
+      const marker = row.querySelector(".number-marker");
+      if (!marker) return;
+      suffix.push(marker);
+      row = row.nextElementSibling;
+    }
+  }
   const previous = [];
   for (let i = index; i < index + count; i++) {
     const b = p.blocks[i];
-    if (!plainParagraph(b)) return;
+    if (!canPatchParagraph(b) || after?.depth && b.depth !== after.depth) return;
     const el = node(p, b);
     if (!el || el.parentElement !== body) return;
     previous.push(el);
   }
   return (next) => {
-    if (!body.isConnected || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
+    if (!body.isConnected || p.blocks[index + next.length] !== after || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
+    if (after?.depth) {
+      if (next.some((_, i) => p.blocks[index + i]?.depth !== after.depth)) return false;
+    } else if (next.length && p.blocks[index]?.depth) {
+      const prev = p.blocks[index - 1];
+      if (!prev || prev.type === "toggle" || node(p, prev)?.parentElement !== body) return false;
+    }
+    const heading = (el) => el.matches(".b-h1,.b-h2,.b-h3");
+    const refreshOutline = previous.some(heading);
+    if (refreshOutline !== next.some(heading)) return false;
     for (const el of previous) el.remove();
     for (const el of next) body.insertBefore(el, anchor);
+    if (suffix.length) {
+      let value = listNumber(p.blocks, index + next.length);
+      for (const marker of suffix) {
+        const label = String(value++) + ".";
+        if (marker.textContent !== label) marker.textContent = label;
+      }
+    }
+    if (refreshOutline) body.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
     return true;
   };
 }
@@ -484,7 +529,7 @@ function removeBlocks(p, roots, focus = false) {
     const restore = () => {
       if (!owner() || serial !== S.editSerial)
         return toast(L("\u9875\u9762\u6216\u7F16\u8F91\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u8BF7\u6309\u987A\u5E8F\u64A4\u9500\u3002", "The page or edit history changed. Undo recent edits in order."));
-      const id = focus && items.length === 1 && plainParagraph(items[0]) ? items[0].id : void 0;
+      const id = focus && items.length === 1 && canPatchParagraph(items[0]) ? items[0].id : void 0;
       const missing = id && !S.doc?.pages[p.id]?.blocks.some((b) => b.id === id);
       undo();
       if (!missing || hasPop() || isModal() || (S.peekId || S.pageId) !== p.id) return;
@@ -895,4 +940,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, requiresOriginal, rowLookup, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canPatchParagraph, canRemoveBlockTree, canReorderBlocks, copiedHTML, listNumber, mountedBlocks, paragraphNodes, readBlockClipboard, removeBlocks, requiresOriginal, rowLookup, selectBlocks, setupSelection}
