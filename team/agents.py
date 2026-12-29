@@ -110,6 +110,8 @@ edit_blocks: page_id, block_ids (consecutive IDs in document order), action.
 Use action 'before' or 'after' and markdown to insert, 'replace' and markdown to rewrite that range,
 'delete' to remove it, or 'move_before'/'move_after' with anchor_id to move it. Insert before the first
 block for top insertion. Never overwrite an existing paragraph to insert one. Keep nested groups intact.
+For insert or replace, target one column lane per call, including nested lanes. For a cross-lane delete,
+list every block of each affected column group explicitly. Move entire column groups together.
 Do not delete child pages or source databases. Use edit_block to convert one text block or check a todo.
 update_block: page_id, block_id and applicable fields: caption for media, alt for images, language for code,
 emoji for callouts, closed (boolean) for toggles. Use update_table for simple table cells.

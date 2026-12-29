@@ -209,6 +209,7 @@ if __name__ == "__main__":
             "tests/team/test_proposal_contract.py",
             "tests/team/test_gallery_covers.py::test_cover_mode_roundtrip_and_invalid_combinations",
             "tests/team/test_gallery_covers.py::test_sidebar_new_record_uses_selected_saved_image_and_undo",
+            "tests/team/test_page_layout.py::test_layout_chat_column_subtree",
             "tests/team/test_page_layout.py::test_menu_native_agent_multi_step_dashboard",
             "tests/team/test_page_layout.py::test_menu_native_agent_links_child_database_with_multiple_views",
             "tests/team/test_agent_handoff.py",

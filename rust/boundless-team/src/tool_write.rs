@@ -15,7 +15,61 @@ pub fn empty_page(items: &[J]) -> bool {
         && ensure_keys(b, &["id", "type", "html", "depth"]))
 }
 
-pub fn add(p: &mut J, blocks: Vec<J>, after: &str) -> Result<()> {
+// Match the editor's sameLane and blockSubtreeEnd. An indented first row in
+// another column belongs to that column, even on older imported pages.
+fn same_lane(a: &J, b: &J) -> bool {
+    if !a["columns"].yes() && !b["columns"].yes() {
+        return true;
+    }
+    if !a["columns"].is_string()
+        || a["columns"] != b["columns"]
+        || a["side"].n() != b["side"].n()
+        || [a, b]
+            .iter()
+            .any(|x| x.get("columnPath").is_some_and(|p| !p.is_array()))
+    {
+        return false;
+    }
+    let left = a["columnPath"].items();
+    let right = b["columnPath"].items();
+    left.len() < 3
+        && left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(x, y)| x["id"].yes() && x["id"] == y["id"] && x["side"] == y["side"])
+}
+
+fn subtree_end(items: &[J], index: usize) -> usize {
+    let root = &items[index];
+    let mut end = index + 1;
+    while end < items.len()
+        && items[end]["depth"].n() > root["depth"].n()
+        && same_lane(root, &items[end])
+    {
+        end += 1;
+    }
+    end
+}
+
+fn inherit_slot(b: &mut J, anchor: &J) {
+    if anchor["columns"].yes() {
+        for key in [
+            "columns",
+            "side",
+            "columnRatio",
+            "columnCount",
+            "columnWidths",
+            "columnPath",
+        ] {
+            if let Some(value) = anchor.get(key) {
+                b[key] = value.clone();
+            }
+        }
+    }
+}
+
+pub fn add(p: &mut J, mut blocks: Vec<J>, after: &str) -> Result<()> {
     let items = p["blocks"].list_mut()?;
     let at = if after.is_empty() {
         // Preserve trailing paragraphs on populated pages, even if blank.
@@ -24,11 +78,20 @@ pub fn add(p: &mut J, blocks: Vec<J>, after: &str) -> Result<()> {
         }
         items.len()
     } else {
-        items
+        let index = items
             .iter()
             .position(|b| b["id"] == after)
-            .ok_or_else(|| err(404, "Block not found"))?
-            + 1
+            .ok_or_else(|| err(404, "Block not found"))?;
+        let anchor = &items[index];
+        for b in &mut blocks {
+            let depth = anchor["depth"].n() + b["depth"].n();
+            require(depth <= 8, "Indentation exceeds 8 levels")?;
+            if depth > 0 {
+                b["depth"] = depth.into();
+            }
+            inherit_slot(b, anchor);
+        }
+        subtree_end(items, index)
     };
     items.splice(at..at, blocks);
     p["updated"] = now().into();
@@ -79,16 +142,12 @@ fn id_value(id: &str) -> J {
 }
 fn remove_tree(doc: &mut J, pid: &str, idx: usize, stamp: i64, keep_parent: bool) -> Result<J> {
     let entries = doc["pages"][pid]["blocks"].list_mut()?;
-    let depth = entries[idx]["depth"].n();
     require(
         !matches!(entries[idx]["type"].s(), "page" | "database")
             || (entries[idx]["type"] == "database" && entries[idx]["linked"].yes()),
         "Cannot remove a page or source database block",
     )?;
-    let mut end = idx + 1;
-    while end < entries.len() && entries[end]["depth"].n() > depth {
-        end += 1;
-    }
+    let end = subtree_end(entries, idx);
     let run = entries.drain(idx..end).collect::<Vec<_>>();
     if entries.is_empty() {
         entries.push(block("text", ""));
@@ -442,18 +501,7 @@ pub fn write(
                 "Select a toggle with room for a child",
             )?;
             link["depth"] = (depth + 1).into();
-            for k in [
-                "columns",
-                "side",
-                "columnRatio",
-                "columnCount",
-                "columnWidths",
-                "columnPath",
-            ] {
-                if let Some(value) = toggle.get(k) {
-                    link[k] = value.clone();
-                }
-            }
+            inherit_slot(&mut link, toggle);
             items.insert(at + 1, link);
         }
         if !doc["home"].yes() {

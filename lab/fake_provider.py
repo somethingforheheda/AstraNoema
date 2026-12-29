@@ -330,6 +330,14 @@ class Fake:
                         reply = json.loads(msgs[-1]["content"])
                         op, params = "create_record", {"database_id": reply["database_id"], "title": "示例列表记录"}
                     tool, args = "propose", {"operation": op, "arguments_json": json.dumps(params)}
+            elif source.get("current_page") and prompt in ("删除层级样例的折叠组", "在层级样例的折叠组后插入同栏列表"):
+                page = source["current_page"]
+                anchor = next((b for b in page["blocks"] if b.get("type") == "toggle"), None)
+                if anchor and not steps and self.write and source.get("can_propose"):
+                    params = dict(page_id=page["page_id"], block_ids=[anchor["block_id"]], action="delete")
+                    if "插入" in prompt:
+                        params.update(action="after", markdown="- 新列表\n  - 新子项")
+                    tool, args = "propose", dict(operation="edit_blocks", arguments_json=json.dumps(params))
             elif source.get("current_page") and "第一行插入" in prompt:
                 if not steps and self.write and source.get("can_propose"):
                     tool = "propose"

@@ -823,10 +823,50 @@ def find_block(p,bid):
     raise APIError('Block not found',404,'not_found')
 
 
+_COLUMN_SLOT = ('columns','side','columnRatio','columnCount','columnWidths','columnPath')
+
+
+def same_block_lane(a,b):
+    """Match the editor's sameLane. Widths are presentation, not lane identity."""
+    if not a.get('columns') and not b.get('columns'):
+        return True
+    if (not isinstance(a.get('columns'),str) or a['columns']!=b.get('columns')
+            or a.get('side',0)!=b.get('side',0)):
+        return False
+    left,right=a.get('columnPath',[]),b.get('columnPath',[])
+    return (isinstance(left,list) and isinstance(right,list) and len(left)==len(right)<3
+            and all(isinstance(x,dict) and isinstance(y,dict) and x.get('id') and x['id']==y.get('id')
+                    and x.get('side')==y.get('side') for x,y in zip(left,right)))
+
+
+def block_subtree_end(entries,index,end=None):
+    root=entries[index]
+    if end is None:
+        end=index+1
+    while (end<len(entries) and entries[end].get('depth',0)>root.get('depth',0)
+           and same_block_lane(root,entries[end])):
+        end+=1
+    return end
+
+
+def inherit_block_slot(block,anchor):
+    if anchor.get('columns'):
+        for key in _COLUMN_SLOT:
+            if key in anchor:
+                block[key]=copy.deepcopy(anchor[key])
+
+
 def add_blocks(page,blocks,after=None):
     entries=page['blocks']
     if after:
-        index=find_block(page,after)[0]+1
+        pos,anchor=find_block(page,after)
+        index=block_subtree_end(entries,pos)
+        for block in blocks:
+            depth=anchor.get('depth',0)+block.get('depth',0)
+            require(depth<=8,'Indentation exceeds 8 levels')
+            if depth:
+                block['depth']=depth
+            inherit_block_slot(block,anchor)
     else:
         index=len(entries)
         # Only an otherwise empty page has a replaceable insertion point.
@@ -1285,9 +1325,7 @@ def remove_tree(doc,p,index,stamp,keep_parent=False):
     root=entries[index]
     require(root['type'] not in ('page','database') or root['type']=='database' and root.get('linked'),
             'Cannot remove a page or source database block')
-    end=index+1
-    while end<len(entries) and entries[end].get('depth',0)>root.get('depth',0):
-        end+=1
+    end=block_subtree_end(entries,index)
     run=entries[index:end]
     del entries[index:end]
     if not entries:entries.append(make_block())
@@ -1340,9 +1378,7 @@ def write_note(doc,name,a,store):
             link=parent['blocks'].pop()
             require(link['type']=='page' and link.get('page')==p['id'],'Missing new page block')
             link['depth']=toggle.get('depth',0)+1
-            for key in ('columns','side','columnRatio','columnCount','columnWidths','columnPath'):
-                if key in toggle:
-                    link[key]=copy.deepcopy(toggle[key])
+            inherit_block_slot(link,toggle)
             parent['blocks'].insert(i+1,link)
         if not doc.get('home'):
             doc['home']=p['id']

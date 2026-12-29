@@ -140,6 +140,46 @@ def update_block(doc, args, selected):
     return {"block_id": bid}
 
 
+def _complete_column_groups(items, start, end):
+    """An explicit delete can span lanes only at the boundary of whole groups."""
+
+    def path(block):
+        outer = block.get("columns")
+        if not outer:
+            return ()
+        nested = block.get("columnPath", [])
+        need(isinstance(nested, list) and len(nested) < 3, "请逐栏选择区块", 422)
+        result = []
+        for slot in [{"id": outer, "side": block.get("side", 0)}, *nested]:
+            need(
+                isinstance(slot, dict) and isinstance(slot.get("id"), str) and slot["id"]
+                and type(slot.get("side")) is int and 0 <= slot["side"] < 6,
+                "请逐栏选择区块", 422,
+            )
+            result.append((slot["id"], slot["side"]))
+        return tuple(result)
+
+    lanes = [path(b) for b in items[start:end]]
+    # Sibling groups inside one shared outer lane can be removed independently.
+    level = 0
+    for slots in zip(*lanes):
+        if len(set(slots)) != 1:
+            break
+        level += 1
+
+    def group(lane):
+        if len(lane) > level:
+            return lane[:level], lane[level][0]
+
+    groups = {group(lane) for lane in lanes} - {None}
+    outer = {lane[0][0] for lane in lanes if lane}
+    return bool(groups) and all(
+        group(path(b)) not in groups
+        for i, b in enumerate(items)
+        if (i < start or i >= end) and isinstance(b.get("columns"), str) and b["columns"] in outer
+    )
+
+
 def edit_blocks(doc, args, selected):
     """Splice a bounded run in place. Never take a model-supplied block object or source URL."""
     api.check_schema(args, SPLICE)
@@ -160,13 +200,20 @@ def edit_blocks(doc, args, selected):
     need([b["id"] for b in old] == ids, "请按顺序选择连续区块", 422)
     first = old[0]
     depth = first.get("depth", 0)
-    if action == "delete":
-        while end < len(items) and items[end].get("depth",0)>depth:
-            end+=1
-        old=items[start:end]
+    one_lane = all(api.same_block_lane(first, b) for b in old[1:])
+    if writing:
+        need(one_lane, "插入或替换请逐栏指定区块", 422)
+    if action == "delete" and not one_lane:
+        need(_complete_column_groups(items, start, end), "跨栏删除请明确列出完整分栏组的全部区块", 422)
+    elif action == "delete":
+        end = api.block_subtree_end(items, start, end)
+        old = items[start:end]
         need(not selected or all(b["id"] in selected for b in old), "请一并选中下级区块")
+    if action == "after" and len(ids) == 1 and not selected:
+        end = api.block_subtree_end(items, start)
     if action != "before":
-        need(end == len(items) or items[end].get("depth", 0) <= depth, "请保留完整的缩进组", 422)
+        need(end == len(items) or items[end].get("depth", 0) <= depth
+             or not api.same_block_lane(old[-1], items[end]), "请保留完整的缩进组", 422)
     if action in ("delete", "replace") or moving:
         need(all(b.get("depth", 0) >= depth for b in old), "不能跨越缩进组", 422)
     if action in ("delete", "replace"):
@@ -199,9 +246,7 @@ def edit_blocks(doc, args, selected):
             for b in replacement:
                 b["depth"] = b.get("depth", 0) + depth
                 need(b["depth"] <= 8, "嵌套过深", 422)
-                for field in ("columns", "side", "columnRatio", "columnWidths", "columnPath"):
-                    if field in first:
-                        b[field] = first[field]
+                api.inherit_block_slot(b, first)
         if action == "before":
             end = start
         elif action == "after":

@@ -82,12 +82,12 @@ python3 -B boundless.py list --trash
 | `query_database` | 搜索和筛选数据库记录，可按单选、标签、数字等匹配 |
 | `create_page` | 创建顶层或嵌套页面，可包含 Markdown |
 | `update_page` | 改标题、图标或父页面 |
-| `append_markdown` | 追加，或在给定内容块后插入 Markdown |
+| `append_markdown` | 默认追加。指定 `after_block_id` 时，在该块及同栏下级内容之后插入，继承所在栏和缩进，保留 Markdown 的相对层级。总缩进超过 8 层时整次拒绝 |
 | `edit_block` | 仅更新指定文本块的文字、类型或待办勾选 |
 | `reorder_blocks` | 给出一页全部块 ID 的新顺序。缩进和分栏中的内容需整组移动 |
 | `replace_text` | 在单个格式片段内做精确替换。默认只允许唯一匹配 |
 | `update_table` | 修改简单表格、追加多行或设置合并区域。行列从 0 开始 |
-| `remove_block` | 移除块及下级内容，仍有引用的子页和数据库保留。删除页面本身请使用 `trash_page` |
+| `remove_block` | 移除块及同栏下级内容，相邻栏的缩进内容保留。仍有引用的子页和数据库保留。删除页面本身请使用 `trash_page` |
 | `trash_page`、`restore_page` | 将页面或记录移到回收站、恢复 |
 | `create_database` | 整页或内嵌数据库 |
 | `add_property` | 为未锁定的数据库添加属性 |

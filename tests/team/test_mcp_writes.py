@@ -28,6 +28,99 @@ def blocks(owner, pid):
     return post(owner, "sync")["doc"]["pages"][pid]["blocks"]
 
 
+def column_subtree(app, owner, nested):
+    """Older imported layouts can start a new column with an indented block."""
+    note = api.make_page("混合布局")
+    pid = note["id"]
+    source = api.make_page("原文 · v1", locked=True)
+    source["blocks"] = [api.make_block("text", "原文段落", id="scpara" + "3" * 64)]
+    commit(owner, post(owner, "sync"), {pid: note, source["id"]: source})
+    remote = Remote(app, owner, dict(pages=[pid, source["id"]], rights=RIGHTS, approval="trusted"))
+    asset = remote.tool("upload_attachment", page_id=pid, mime="text/plain", base64="bm90ZQ==")
+    remote.tool("attach_asset", page_id=pid, asset_id=asset["asset_id"], filename="摘录.txt",
+                if_revision=remote.tool("get_page", page_id=pid)["revision"])
+    state = post(owner, "sync")
+    page = state["doc"]["pages"][pid]
+    attachment = page["blocks"][-1]
+
+    def slot(side):
+        lane = dict(columns="outer", side=side, columnWidths=[3, 2], columnCount=2)
+        if nested:
+            lane.update(side=0, columnPath=[dict(id="inner", side=side, widths=[4, 5])])
+        return lane
+
+    sid = source["id"]
+    link = f'#/{sid}?block={source["blocks"][0]["id"]}'
+    citation = f'<a href="{link}" class="mention" data-ref="{sid}">原文 · v1</a> · 第 1 段'
+    attachment.update(depth=2, **slot(1))
+    rows = [
+        api.make_block("text", "本栏", **slot(0)),
+        api.make_block("toggle", "折叠组", id="parent", **slot(0)),
+        api.make_block("bullet", "子项", id="child", depth=1, **slot(0)),
+        api.make_block("text", citation, depth=1, **slot(1)),
+        attachment,
+        api.make_block("text", "另一栏", **slot(1)),
+    ]
+    if nested:
+        rows.append(api.make_block("text", "外层另一栏", columns="outer", side=1, columnWidths=[3, 2]))
+    page["blocks"] = rows + [api.make_block("text", "末尾", id="end")]
+    commit(owner, state, {pid: page})
+    return remote, pid, source, asset["asset_id"]
+
+
+def assert_column_edit(rows, before, deleting, depth=0):
+    if deleting:
+        assert rows == before[:1] + before[3:]
+    else:
+        assert rows[:3] + rows[5:] == before
+        assert [b["html"] for b in rows[3:5]] == ["新列表", "新子项"]
+        assert [b.get("depth", 0) for b in rows[3:5]] == [depth, depth + 1]
+        for key in ("columns", "side", "columnWidths", "columnCount", "columnPath"):
+            assert all(b.get(key) == before[1].get(key) for b in rows[3:5])
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("deleting", [False, True])
+def test_mcp_column_subtree(server, nested, deleting):
+    app, owner, _ = server
+    remote, pid, source, asset = column_subtree(app, owner, nested)
+    op = "remove_block" if deleting else "append_markdown"
+    args = dict(block_id="parent") if deleting else dict(after_block_id="parent", markdown="- 新列表\n  - 新子项")
+    args.update(page_id=pid, if_revision=remote.tool("get_page", page_id=pid)["revision"])
+    remote.tool(op, dry_run=True, **args)
+    # Another editor modifies the neighbouring lane between preview and apply.
+    state = post(owner, "sync")
+    page = state["doc"]["pages"][pid]
+    page["blocks"][5]["html"] = "协作者的更改"
+    commit(owner, state, {pid: page})
+    assert remote.tool(op, failed=True, **args)["status"] == 409
+    before = page["blocks"]
+    assert blocks(owner, pid) == before
+    for key in ("apply", "redo"):
+        args.update(if_revision=remote.tool("get_page", page_id=pid)["revision"], request_id=key)
+        receipt = remote.tool(op, **args)
+        if deleting:
+            assert receipt["removed_blocks"] == 2
+        assert_column_edit(blocks(owner, pid), before, deleting)
+        assert owner.get("/api/assets/" + asset).content == b"note"
+        assert post(owner, "sync")["doc"]["pages"][source["id"]] == source
+        post(owner, "mcp-review", id=receipt["activityId"], decision="undo")
+        assert remote.tool(op, **args)["replayed"]
+        assert blocks(owner, pid) == before
+    if not deleting:
+        args.update(after_block_id="child", request_id="child-sibling",
+                    if_revision=remote.tool("get_page", page_id=pid)["revision"])
+        remote.tool(op, **args)
+        assert_column_edit(blocks(owner, pid), before, False, depth=1)
+        state = post(owner, "sync")
+        page = state["doc"]["pages"][pid]
+        page["blocks"][2]["depth"] = 8
+        commit(owner, state, {pid: page})
+        args.update(request_id="too-deep", if_revision=remote.tool("get_page", page_id=pid)["revision"])
+        assert remote.tool(op, failed=True, **args)["status"] == 422
+        assert blocks(owner, pid) == page["blocks"]
+
+
 def test_existing_oauth_session_can_switch_from_ask_to_trusted_to_versioned(server):
     app, owner, _ = server
     pid, hidden, ids = new_note(owner)

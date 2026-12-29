@@ -2,9 +2,10 @@
 
 import copy
 
+import pytest
 from conftest import commit, post, request
 from test_agent_graph import Script, call
-from test_mcp_writes import RIGHTS, new_note
+from test_mcp_writes import RIGHTS, assert_column_edit, blocks, column_subtree, new_note
 from test_remote_mcp import Remote
 
 import notebook_api as api
@@ -353,6 +354,88 @@ def test_layout_chat_links_widgets_and_views(models):
         and tail[0]["views"][0]["fit"]
         and [x["kind"] for x in tail[1:]] == ["clock", "embed"]
     )
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_explicit_column_edits_preserve_complete_groups(nested):
+    from team.core import Problem
+    from team.page_design import edit_blocks
+
+    def row(name, side, depth=0):
+        slot = dict(columns="outer", side=side)
+        if nested:
+            slot.update(side=0, columnPath=[dict(id="inner", side=side, widths=[3, 2])])
+        return api.make_block("bullet", name, id=name, depth=depth, **slot)
+
+    group = [row("left", 0), row("parent", 0), row("child", 0, 1),
+             row("right", 1), row("sub", 1, 1), row("tail", 1)]
+    prefix = [api.make_block("text", "开头", columns="outer", side=0)] if nested else []
+    suffix = [api.make_block("text", "外栏", columns="outer", side=1)] if nested else []
+    outer = prefix + group + suffix
+    last = api.make_block("text", "末尾", id="end")
+    original = outer + [last]
+    note = api.make_page("分栏")
+    pid = note["id"]
+    doc = {"pages": {pid: note}}
+
+    def apply(action, rows, **options):
+        note["blocks"] = copy.deepcopy(original)
+        ids = [b["id"] for b in rows]
+        args = dict(page_id=pid, action=action, block_ids=ids, **options)
+        edit_blocks(doc, args, set(ids) | {"end"})
+        return note["blocks"]
+
+    for action in ("before", "after", "replace", "delete"):
+        options = {} if action == "delete" else {"markdown": "同栏新段"}
+        # The last target owns a child the model did not specify.
+        with pytest.raises(Problem, match="栏"):
+            apply(action, group[1:4], **options)
+        assert note["blocks"] == original
+    with pytest.raises(Problem, match="下级区块"):
+        apply("delete", group[1:2])
+    assert note["blocks"] == original
+    for action, index in (("before", 1), ("after", 3), ("replace", 1)):
+        result = apply(action, group[1:3], markdown="同栏新段")
+        at = len(prefix) + index
+        assert result[at]["html"] == "同栏新段" and api.same_block_lane(result[at], group[1])
+        expected = group[:1] + group[3:] if action == "replace" else group
+        assert result[:at] + result[at + 1:] == prefix + expected + suffix + [last]
+    assert apply("delete", group) == prefix + suffix + [last]
+    assert apply("delete", outer) == [last]
+    assert apply("move_after", outer, anchor_id="end") == [last] + outer
+
+
+@pytest.mark.parametrize("deleting", [False, True])
+def test_layout_chat_column_subtree(models, deleting):
+    app, owner, _, _ = models
+    remote, pid, source, asset = column_subtree(app, owner, nested=True)
+    prompt = "删除层级样例的折叠组" if deleting else "在层级样例的折叠组后插入同栏列表"
+
+    def preview():
+        reply = request(owner, "generate", mode="agent", model="quill", wholePage=pid,
+                        pages=[pid], prompt=prompt)[-1]["finished"]
+        plan = reply["plan"]
+        assert [op["tool"] for op in plan["operations"]] == ["edit_blocks"]
+        return plan["id"]
+
+    before = blocks(owner, pid)
+    pending = preview()
+    peer = remote.tool("remove_block", page_id=pid, block_id="parent",
+                       if_revision=remote.tool("get_page", page_id=pid)["revision"])
+    request(owner, "approve", 409, id=pending)
+    assert_column_edit(blocks(owner, pid), before, True)
+    post(owner, "mcp-review", id=peer["activityId"], decision="undo")
+    assert blocks(owner, pid) == before
+    for _ in range(2):
+        plan_id = preview()
+        assert blocks(owner, pid) == before
+        request(owner, "approve", id=plan_id)
+        assert_column_edit(blocks(owner, pid), before, deleting)
+        assert post(owner, "sync")["doc"]["pages"][source["id"]] == source
+        assert owner.get("/api/assets/" + asset).content == b"note"
+        request(owner, "undo", id=plan_id)
+        request(owner, "approve", 409, id=plan_id)
+        assert blocks(owner, pid) == before
 
 
 def test_menu_native_agent_multi_step_dashboard(models):

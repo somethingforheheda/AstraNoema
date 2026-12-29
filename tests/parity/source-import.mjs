@@ -362,6 +362,74 @@ test('source keys isolate people and workspaces and refuse a modified source eve
   assert.deepEqual(errors,[])
 }))
 
+test('a clipped citation in the next column survives the same subtree edit via keyboard and scoped tools',async()=>withWorkspace(async(base,browser)=>{
+  const {p,admin,seed,errors,outside}=await start(base,browser)
+  await article(p)
+  await confirm(p)
+  const {notes:[note],versions:[version]}=await captures(admin)
+  const [stamp,reference,personal]=note.blocks
+  const outer={columns:'outer',side:0,columnWidths:[3,2]}
+  const lane=side=>({...outer,columnPath:[{id:'inner',side,widths:[4,5]}]})
+  const original=[
+    stamp,
+    {id:'left',type:'text',html:'本栏',...lane(0)},
+    {id:'parent',type:'toggle',html:'折叠组',...lane(0)},
+    {id:'child',type:'bullet',html:'下级',depth:1,...lane(0)},
+    {...reference,depth:1,...lane(1)},
+    {...personal,depth:2,...lane(1)},
+    {id:'right',type:'text',html:'另一栏',...lane(1)},
+    {id:'other',type:'text',html:'外层另一栏',...outer,side:1},
+  ]
+  await seed(admin,[{...note,blocks:original}])
+  await p.reload()
+  await waitForEditor(p,note.id)
+  const read=async()=>(await captures(admin)).notes[0].blocks
+  const edit=async key=>{
+    await Promise.all([saved(p),p.keyboard.press(key)])
+    return read()
+  }
+  await p.locator('[data-bid=parent] .rich').press('Escape')
+  await p.locator('.block-toolbar').waitFor()
+  const removed=await edit('Backspace')
+  assert.deepEqual(removed,[...original.slice(0,2),...original.slice(4)])
+  assert.deepEqual(await edit('ControlOrMeta+z'),original)
+  assert.deepEqual(await edit('ControlOrMeta+Shift+z'),removed)
+  assert.deepEqual(await edit('ControlOrMeta+z'),original)
+
+  const {token}=await admin('api-create',{name:'引文验证',
+    grant:{rights:['read','update','delete'],pages:[note.id,version.id],approval:'trusted'}})
+  const tool=async(name,args={})=>{
+    const response=await fetch(base+'/api/v1/tools/'+name,{method:'POST',
+      headers:{'X-Boundless':'1','Content-Type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify({page_id:note.id,...args})})
+    assert.equal(response.status,200,name)
+    return response.json()
+  }
+  const receipt=await tool('remove_block',{block_id:'parent',if_revision:(await tool('get_page')).revision})
+  assert.deepEqual(await read(),removed)
+  await admin('mcp-review',{id:receipt.activityId,decision:'undo'})
+  assert.deepEqual(await read(),original)
+  await tool('append_markdown',{after_block_id:'parent',markdown:'- 同栏列表\n  - 叶子',
+    if_revision:(await tool('get_page')).revision})
+  const inserted=await read()
+  assert.deepEqual([...inserted.slice(0,4),...inserted.slice(6)],original)
+  assert.deepEqual(inserted.slice(4,6).map(b=>[b.html,b.depth,b.columnPath]),
+    [['同栏列表',0,lane(0).columnPath],['叶子',1,lane(0).columnPath]])
+  await p.reload()
+  await waitForEditor(p,note.id)
+  await article(p)
+  assert.equal(await submit(p).textContent(),'打开批注')
+  await confirm(p)
+  assert.deepEqual(await read(),inserted)
+  assert.deepEqual((await captures(admin)).versions,[version])
+  const anchor='#/'+version.id+'?block='+version.blocks[4].id
+  await p.locator('#scroll .rich a[href="'+anchor+'"]').first().click()
+  await waitForEditor(p,version.id)
+  assert.equal(new URL(p.url()).hash,anchor)
+  assert.deepEqual(errors,[])
+  assert.deepEqual(outside,[])
+},{enableMcp:true}))
+
 test('source preflight rejects missing fields, malformed and ambiguous records without a commit',async()=>withWorkspace(async(base,browser)=>{
   const {p,admin,errors,outside}=await start(base,browser)
   const startRev=(await admin('sync')).rev
