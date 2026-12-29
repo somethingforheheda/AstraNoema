@@ -5,9 +5,9 @@
 import type {Block, Column, Database, MediaRef, Page, View} from './types.js'
 import type {ChildContent, ColumnPlacementResult, InsertKindOptions, PopoverBox, RectLike} from './editor-commands.js'
 import {commandQuery} from './editor-commands.js'
-import {S, change, title, pageURL, canEditStructure} from './state.js'
+import {S, change, title, pageURL, canEditStructure, viewOwner} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
-import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
+import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, fail, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot,inheritSlot,slotOf,MAX_LEVELS,nestedSlots,levelOf,removeLevel} from './page-layout.js'
 import {plain, colorList} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
@@ -237,23 +237,63 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     if(copy)host.focusBlock(p, copy)
   }
 
+  // Team database hosts are immutable. Subpage placement can also change
+  // inherited access, so the whole subtree must be eligible before moving it.
+  function canRelocate(p: EditorPage, blocks: readonly Block[]): boolean {
+    const {doc,team} = S
+    if(!doc || doc.pages[p.id] !== p || trashed(doc,p))return false
+    for(const node of blocks){
+      if(node.type === 'database' && !node.linked && node.db){
+        if(team){
+          toast(L('内嵌数据库需保留在原页面。可在目标页面添加关联视图。', 'Keep the inline database here and add a linked view on the destination page.'))
+          return false
+        }
+        if(doc.dbs[node.db]?.page !== p.id)return false
+      }
+      if(node.type !== 'page' || !node.page)continue
+      const child = doc.pages[node.page]
+      if(!child || child.parent !== p.id || child.locked || child.trash || team && (team.role(child) < 5 || !team.canEdit(child))){
+        toast(L('请确认子页面仍在此处、未锁定，且你有完全访问权限。', 'Check that the subpage still belongs here, is unlocked and you have full access.'))
+        return false
+      }
+    }
+    return true
+  }
+
+  function afterRelocation(id: string, applied: (page: Page) => boolean, show: (page: Page) => void): void {
+    const ownsView = viewOwner()
+    const saved = () => {
+      if(!ownsView())return
+      const page = S.doc?.pages[id], base = S.base?.pages[id]
+      if(page && applied(page) && (!S.team || base && applied(base)))show(page)
+    }
+    if(S.team)void S.team.flush().then(saved).catch(fail)
+    else saved()
+  }
+
   function moveBlocks(p: EditorPage, roots: readonly Block[]): void {
     const list = roots.filter(b => host.blockEditable(p, b))
-    if(!list.length)return
-    if(!canEditBlockTree(p, list))return
+    if(!list.length || list.length !== roots.length || !canEditBlockTree(p, list))return
     const run: Block[] = blockTrees(p.blocks, list)
+    if(!canRelocate(p, run))return
+    const ownsView = viewOwner()
     const canMoveTo = (dest: EditorPage | null | undefined, batch: readonly Block[]): boolean => {
       const doc = S.doc
       return Boolean(
-        dest && doc && doc.pages[dest.id] === dest && !dest.locked && !dest.database && dest.id !== p.id &&
+        dest && doc && doc.pages[dest.id] === dest && !dest.locked && !dest.database && !trashed(doc,dest) && dest.id !== p.id &&
         (!S.team || S.team.canEdit(dest)) && (canEditStructure(dest) || !batch.some(x => structureCommand(x.type))) && !ancestors(doc, dest.id).some((x: Page) =>
           batch.some(y => y.type === 'page' && y.page === x.id || y.type === 'database' && !y.linked && y.db === x.db)),
       )
     }
     S.pickPage?.(L('移动到', 'Move to'), (dest: EditorPage) => {
-      if(!list.every(b => host.blockEditable(p, b)) || !canEditBlockTree(p, list))return
+      if(!ownsView())return
       const liveRun: Block[] = blockTrees(p.blocks, list)
-      if(!liveRun.length || !canMoveTo(dest, liveRun))return
+      if(!list.every(b => host.blockEditable(p, b)) || !canEditBlockTree(p, list) ||
+          liveRun.length !== run.length || run.some((node,index) => node !== liveRun[index]) || !canMoveTo(dest, liveRun)){
+        toast(L('区块或目标页面已变化，请重新选择。','The blocks or destination changed. Select them again.'))
+        return
+      }
+      if(!canRelocate(p, liveRun))return
       S.releaseBlocks?.()
       change(title(dest), () => {
         const doc = S.doc
@@ -272,7 +312,9 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         for(const b of liveRun)dest.blocks.push(b)
         p.updated = Date.now()
       }, true, dest)
-      toast(L('已移动到「', 'Moved to “') + title(dest) + L('」', '”'), L('打开', 'Open'), () => S.navigate(dest))
+      const moved = new Set(liveRun.map(node => node.id))
+      afterRelocation(dest.id, page => page.blocks.filter(node => moved.has(node.id)).length === moved.size, page =>
+        toast(L('已移动到「', 'Moved to “') + title(page) + L('」', '”'), L('打开', 'Open'), () => S.navigate(page)))
     }, (dest: EditorPage) => canMoveTo(dest, run))
   }
 
@@ -284,6 +326,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     if(!host.blockEditable(p, b) || !host.richTypes.includes(b.type) || !canEditStructure(p))return
     if(S.team && !S.team.canNew(p))return
     const run = host.subtree(p, b)
+    if(!canEditBlockTree(p, [b]) || !canRelocate(p, run))return
     const baseDepth = b.depth || 0
     const child: EditorPage = newPage(plain(b.html).trim(), p.id)
     if(pref.defaultFull)child.full = true
@@ -298,8 +341,8 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
           const copy: Block = {...x, depth: Math.max(0, (x.depth || 0) - baseDepth - 1)}
           delete copy.columns
           delete copy.side
-          if(copy.type === 'page' && copy.page && doc.pages[copy.page])doc.pages[copy.page].parent = child.id
-          if(copy.type === 'database' && !copy.linked && copy.db && doc.dbs[copy.db]){
+          if(copy.type === 'page' && copy.page && doc.pages[copy.page]?.parent === p.id)doc.pages[copy.page].parent = child.id
+          if(copy.type === 'database' && !copy.linked && copy.db && doc.dbs[copy.db]?.page === p.id){
             const db = doc.dbs[copy.db]
             for(const id of [...db.order, ...db.templates])if(doc.pages[id]?.parent === db.page)doc.pages[id].parent = child.id
             db.page = child.id
@@ -311,7 +354,8 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       p.blocks.splice(p.blocks.indexOf(b), run.length, linkBlock)
       if(!pref.open.includes(p.id)){pref.open.push(p.id); preferences()}
     }, true, p)
-    toast(L('已转换为子页面', 'Turned into page'), L('打开', 'Open'), () => S.navigate(child, {focus: true}))
+    afterRelocation(child.id, page => page.parent === p.id, page =>
+      toast(L('已转换为子页面', 'Turned into page'), L('打开', 'Open'), () => S.navigate(page, {focus: true})))
   }
 
   function asType(p: EditorPage, b: Block, type: string): void {

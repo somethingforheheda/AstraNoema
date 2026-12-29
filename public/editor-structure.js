@@ -1,8 +1,8 @@
 // Auto-generated from web/editor-structure.ts by ops/web-build.ts. Do not edit directly.
 import {commandQuery} from './editor-commands.js'
-import {S, change, title, pageURL, canEditStructure} from './state.js'
+import {S, change, title, pageURL, canEditStructure, viewOwner} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
-import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
+import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, fail, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot, inheritSlot, slotOf, MAX_LEVELS, nestedSlots, levelOf, removeLevel} from './page-layout.js'
 import {plain, colorList} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
@@ -135,21 +135,56 @@ function createEditorStructure(host) {
     }, true, p);
     if (copy) host.focusBlock(p, copy);
   }
+  function canRelocate(p, blocks) {
+    const { doc, team } = S;
+    if (!doc || doc.pages[p.id] !== p || trashed(doc, p)) return false;
+    for (const node of blocks) {
+      if (node.type === "database" && !node.linked && node.db) {
+        if (team) {
+          toast(L("\u5185\u5D4C\u6570\u636E\u5E93\u9700\u4FDD\u7559\u5728\u539F\u9875\u9762\u3002\u53EF\u5728\u76EE\u6807\u9875\u9762\u6DFB\u52A0\u5173\u8054\u89C6\u56FE\u3002", "Keep the inline database here and add a linked view on the destination page."));
+          return false;
+        }
+        if (doc.dbs[node.db]?.page !== p.id) return false;
+      }
+      if (node.type !== "page" || !node.page) continue;
+      const child = doc.pages[node.page];
+      if (!child || child.parent !== p.id || child.locked || child.trash || team && (team.role(child) < 5 || !team.canEdit(child))) {
+        toast(L("\u8BF7\u786E\u8BA4\u5B50\u9875\u9762\u4ECD\u5728\u6B64\u5904\u3001\u672A\u9501\u5B9A\uFF0C\u4E14\u4F60\u6709\u5B8C\u5168\u8BBF\u95EE\u6743\u9650\u3002", "Check that the subpage still belongs here, is unlocked and you have full access."));
+        return false;
+      }
+    }
+    return true;
+  }
+  function afterRelocation(id, applied, show) {
+    const ownsView = viewOwner();
+    const saved = () => {
+      if (!ownsView()) return;
+      const page = S.doc?.pages[id], base = S.base?.pages[id];
+      if (page && applied(page) && (!S.team || base && applied(base))) show(page);
+    };
+    if (S.team) void S.team.flush().then(saved).catch(fail);
+    else saved();
+  }
   function moveBlocks(p, roots) {
     const list = roots.filter((b) => host.blockEditable(p, b));
-    if (!list.length) return;
-    if (!canEditBlockTree(p, list)) return;
+    if (!list.length || list.length !== roots.length || !canEditBlockTree(p, list)) return;
     const run = blockTrees(p.blocks, list);
+    if (!canRelocate(p, run)) return;
+    const ownsView = viewOwner();
     const canMoveTo = (dest, batch) => {
       const doc = S.doc;
       return Boolean(
-        dest && doc && doc.pages[dest.id] === dest && !dest.locked && !dest.database && dest.id !== p.id && (!S.team || S.team.canEdit(dest)) && (canEditStructure(dest) || !batch.some((x) => structureCommand(x.type))) && !ancestors(doc, dest.id).some((x) => batch.some((y) => y.type === "page" && y.page === x.id || y.type === "database" && !y.linked && y.db === x.db))
+        dest && doc && doc.pages[dest.id] === dest && !dest.locked && !dest.database && !trashed(doc, dest) && dest.id !== p.id && (!S.team || S.team.canEdit(dest)) && (canEditStructure(dest) || !batch.some((x) => structureCommand(x.type))) && !ancestors(doc, dest.id).some((x) => batch.some((y) => y.type === "page" && y.page === x.id || y.type === "database" && !y.linked && y.db === x.db))
       );
     };
     S.pickPage?.(L("\u79FB\u52A8\u5230", "Move to"), (dest) => {
-      if (!list.every((b) => host.blockEditable(p, b)) || !canEditBlockTree(p, list)) return;
+      if (!ownsView()) return;
       const liveRun = blockTrees(p.blocks, list);
-      if (!liveRun.length || !canMoveTo(dest, liveRun)) return;
+      if (!list.every((b) => host.blockEditable(p, b)) || !canEditBlockTree(p, list) || liveRun.length !== run.length || run.some((node, index) => node !== liveRun[index]) || !canMoveTo(dest, liveRun)) {
+        toast(L("\u533A\u5757\u6216\u76EE\u6807\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "The blocks or destination changed. Select them again."));
+        return;
+      }
+      if (!canRelocate(p, liveRun)) return;
       S.releaseBlocks?.();
       change(title(dest), () => {
         const doc = S.doc;
@@ -168,7 +203,8 @@ function createEditorStructure(host) {
         for (const b of liveRun) dest.blocks.push(b);
         p.updated = Date.now();
       }, true, dest);
-      toast(L("\u5DF2\u79FB\u52A8\u5230\u300C", "Moved to \u201C") + title(dest) + L("\u300D", "\u201D"), L("\u6253\u5F00", "Open"), () => S.navigate(dest));
+      const moved = new Set(liveRun.map((node) => node.id));
+      afterRelocation(dest.id, (page) => page.blocks.filter((node) => moved.has(node.id)).length === moved.size, (page) => toast(L("\u5DF2\u79FB\u52A8\u5230\u300C", "Moved to \u201C") + title(page) + L("\u300D", "\u201D"), L("\u6253\u5F00", "Open"), () => S.navigate(page)));
     }, (dest) => canMoveTo(dest, run));
   }
   function moveBlock(p, b) {
@@ -178,6 +214,7 @@ function createEditorStructure(host) {
     if (!host.blockEditable(p, b) || !host.richTypes.includes(b.type) || !canEditStructure(p)) return;
     if (S.team && !S.team.canNew(p)) return;
     const run = host.subtree(p, b);
+    if (!canEditBlockTree(p, [b]) || !canRelocate(p, run)) return;
     const baseDepth = b.depth || 0;
     const child = newPage(plain(b.html).trim(), p.id);
     if (pref.defaultFull) child.full = true;
@@ -192,8 +229,8 @@ function createEditorStructure(host) {
           const copy = { ...x, depth: Math.max(0, (x.depth || 0) - baseDepth - 1) };
           delete copy.columns;
           delete copy.side;
-          if (copy.type === "page" && copy.page && doc.pages[copy.page]) doc.pages[copy.page].parent = child.id;
-          if (copy.type === "database" && !copy.linked && copy.db && doc.dbs[copy.db]) {
+          if (copy.type === "page" && copy.page && doc.pages[copy.page]?.parent === p.id) doc.pages[copy.page].parent = child.id;
+          if (copy.type === "database" && !copy.linked && copy.db && doc.dbs[copy.db]?.page === p.id) {
             const db = doc.dbs[copy.db];
             for (const id of [...db.order, ...db.templates]) if (doc.pages[id]?.parent === db.page) doc.pages[id].parent = child.id;
             db.page = child.id;
@@ -208,7 +245,7 @@ function createEditorStructure(host) {
         preferences();
       }
     }, true, p);
-    toast(L("\u5DF2\u8F6C\u6362\u4E3A\u5B50\u9875\u9762", "Turned into page"), L("\u6253\u5F00", "Open"), () => S.navigate(child, { focus: true }));
+    afterRelocation(child.id, (page) => page.parent === p.id, (page) => toast(L("\u5DF2\u8F6C\u6362\u4E3A\u5B50\u9875\u9762", "Turned into page"), L("\u6253\u5F00", "Open"), () => S.navigate(page, { focus: true })));
   }
   function asType(p, b, type) {
     if (!host.richTypes.includes(type) || b.type === type || !host.blockEditable(p, b)) return;
