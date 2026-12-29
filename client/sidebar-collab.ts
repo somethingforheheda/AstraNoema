@@ -33,6 +33,13 @@ export function guardCreateGesture(first: MouseEvent, pending?: AbortSignal) {
       if (Math.hypot(clientX - e.clientX, clientY - e.clientY) > 6) guard.abort()
     }, options)
     window.addEventListener('wheel', () => guard.abort(), { ...options, passive: true })
+  } else {
+    // After typing in the new page the next click is intentional, even if
+    // scrolling brought a different team's + under the original pointer.
+    window.addEventListener('input', event => {
+      if (event.isTrusted && event.target instanceof Element &&
+          event.target.closest('#scroll [data-doc] [contenteditable]')) guard.abort()
+    }, { capture: true, signal: guard.signal })
   }
   setTimeout(() => {
     if (!pending || pending.aborted || guard.signal.aborted) guard.abort()

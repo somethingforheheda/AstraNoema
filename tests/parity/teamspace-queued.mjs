@@ -39,6 +39,11 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
     try {
       page.on('dialog', d => d.accept())
       await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
+      // At this height both new-page buttons can be scrolled to one spot.
+      if (denied === 'PA') {
+        await page.setViewportSize({ width: 1280, height: 536 })
+        await page.emulateMedia({ reducedMotion: 'reduce' })
+      }
       await page.goto(base + '/#/' + original)
       await waitForEditor(page, original)
       await page.route('**/api/team', async route => {
@@ -47,7 +52,8 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
         attempts.push(msg.createInSpace?.space)
         if (attempts.length === 1) {
           received.resolve()
-          await release.promise
+          // A setup failure must not save the pending title into the next case.
+          if (!await release.promise) return route.abort()
         }
         const response = await route.fetch()
         results.push(response.status())
@@ -58,10 +64,32 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
         await title.fill('Revoked edit')
         await received.promise
       }
+      let previousPoint
       for (const [space, label] of spaces) {
-        await page.locator('#sidebar .bl-space[data-space="' + space + '"] > .bl-row > button.icon-btn').click()
+        const add = page.locator('#sidebar .bl-space[data-space="' + space + '"] > .bl-row > button.icon-btn')
+        if (denied === 'PA') {
+          // Reproduce the sidebar shifting after a creation. A real input in
+          // the new note separates intentional clicks at the same coordinates.
+          await add.hover()
+          const point = await add.evaluate(button => {
+            const list = button.closest('.side-list')
+            const center = () => button.getBoundingClientRect().top + button.offsetHeight / 2
+            list.scrollTop += center() - (list.getBoundingClientRect().bottom - 80)
+            const x = button.getBoundingClientRect().left + button.offsetWidth / 2
+            if (!button.contains(document.elementFromPoint(x, center()))) throw Error('new page button obscured')
+            return [x, center()]
+          })
+          const [x, y] = point
+          if (previousPoint) assert.ok(Math.hypot(x - previousPoint[0], y - previousPoint[1]) <= 2, 'buttons share one spot')
+          // A double click still creates one page. The click after editing
+          // must create a distinct page even at the same location.
+          await page.mouse.click(x, y, { clickCount: previousPoint ? 1 : 2 })
+          previousPoint = point
+        } else await add.click()
         if (!prior && space === a) await received.promise
-        ids.push(await title.evaluate(el => el.closest('[data-doc]').dataset.doc))
+        const id = await title.evaluate(el => el.closest('[data-doc]').dataset.doc)
+        assert.ok(id && !before.doc.pages[id] && !ids.includes(id), 'a new page opened in space ' + label)
+        ids.push(id)
         await title.fill(label + ' title')
         const body = page.locator('#scroll .blocks .rich').first()
         await body.fill(label + ' body')
@@ -75,7 +103,7 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
       }
       if (prior) await admin('grant', { page: original, target: user, role: 0 })
       for (const [id, label] of spaces) if (denied.includes(label)) await admin('membership', { id, user, role: 0 })
-      release.resolve()
+      release.resolve(true)
       const stop = Date.now() + 3500
       while (Date.now() < stop && results.length <= kept.length) await delay(30)
       await delay(280) // Include any debounced follow-up.
@@ -99,6 +127,10 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
       assert.deepEqual(backup, expected.length ? [expected.join('\n\n---\n\n')] : [])
       if (prior) assert.equal(await page.getByText('Revoked edit', { exact: true }).count(), 0)
       if (!backupOnly('B')) assert.equal(await title.evaluate(el => el.closest('[data-doc]').dataset.doc), ids[1])
-    } finally { release.resolve(); await context.close() }
+    } finally {
+      release.resolve(false)
+      await page.unrouteAll({ behavior: 'wait' })
+      await context.close()
+    }
   })
 }))
