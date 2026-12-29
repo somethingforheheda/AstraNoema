@@ -1,10 +1,10 @@
 import type {Anchor,DatabaseContext,DatabaseView,FilterState,Person,Rule,Sort} from './database-types.js'
 import type {Column,Database,Page,TeamDatabaseTools,View} from './types.js'
 import type {ElementProps,PopoverElement,RectLike,UIElement} from './ui.js'
-import {S,change,title,pageURL} from './state.js'
-import {column,viewDateColumn,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
+import {S,change,title,pageURL,viewOwner} from './state.js'
+import {column,viewDateColumn,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,item,line,label,note,pop,dismiss,pos,toast,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
-import {typeIcon,typeName,viewChange,recordChange,propertySettings,chooseColumnType} from './properties.js'
+import {typeIcon,typeName,viewChange,viewEditor,addChartMeasure,recordChange,propertySettings,chooseColumnType} from './properties.js'
 import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters} from './view-filters.js'
 import {animateUI} from './motion.js'
 import {validCardRatio} from './page-layout.js'
@@ -448,6 +448,7 @@ function quickFilter(ctx:DatabaseContext,target:Target,c:Column,index:number){
 function advancedFilters(ctx:DatabaseContext,target:Target,c?:Column|null,mode:FilterMode='filters',adding=false,prepared:FilterDraft|null=null){
   if(ctx.configLocked)return
   const {v,db}=ctx,r=pos(target),color=mode==='colors'
+  const edit=viewEditor(ctx)
   const root:FilterDraft=color?{filters:clone(v.colors||[]),logic:'and'}:clone(prepared||filterState(filteredView(ctx)))
   function add(prop:Column,group:RuleGroup=root){
     group.filters.push({col:prop.id,op:operators(prop)[0],value:'',...color?{color:colors[(group.filters.length+4)%colors.length]}:{}})
@@ -507,7 +508,7 @@ function advancedFilters(ctx:DatabaseContext,target:Target,c?:Column|null,mode:F
   function save(){
     dismiss()
     const rules=activeFilters(root.filters)
-    if(color)viewChange(ctx,()=>v.colors=rules)
+    if(color)edit(({v})=>v.colors=rules)
     else if(applyRules(ctx,{filters:rules,logic:root.logic})&&!rules.length)focusFilter(ctx)
   }
   draw()
@@ -543,8 +544,9 @@ export function sorts(ctx:DatabaseContext,target:Target,c?:Column){
 }
 function groups(ctx:DatabaseContext,target:Target,callback?:()=>void){
   const r=pos(target),{v,db}=ctx
-  const set=(id:string)=>{viewChange(ctx,()=>{v.group=id;if(!id||v.subGroup===id)delete v.subGroup;v.collapsed=[]});callback?.()}
-  const setSub=(id:string)=>{viewChange(ctx,()=>{if(!id)delete v.subGroup;else v.subGroup=id});callback?.()}
+  const edit=viewEditor(ctx)
+  const set=(id:string)=>{if(edit(({v})=>{v.group=id;if(!id||v.subGroup===id)delete v.subGroup;v.collapsed=[]}))callback?.()}
+  const setSub=(id:string)=>{if(edit(({v})=>{if(!id)delete v.subGroup;else v.subGroup=id}))callback?.()}
   const allowSub=Boolean(v.group&&['table','board'].includes(v.layout))
   const subMenu=()=>{
     const choices=db.columns.filter(c=>c.id!==v.group&&!['file'].includes(c.type))
@@ -556,22 +558,26 @@ function groups(ctx:DatabaseContext,target:Target,callback?:()=>void){
   pop(r,[head(L('分组依据','Group by'),callback),!['board','chart'].includes(v.layout)?item('x',L('不分组','None'),()=>set(''),!v.group?icon('check',15):null):null,
     db.columns.filter(c=>!['file'].includes(c.type)).map(c=>item(typeIcon(c),c.name,()=>set(c.id),c.id===v.group?icon('check',15):null)),
     allowSub?[line(),viewItem('group',L('子分组','Sub-group'),subMenu,column(db,v.subGroup)?.name||L('无','None'))]:null,
-    line(),toggle(L('隐藏空白分组','Hide empty groups'),v.hideEmpty??v.layout!=='board',(x:boolean)=>viewChange(ctx,()=>v.hideEmpty=x))],{align:'right',width:252})
+    line(),toggle(L('隐藏空白分组','Hide empty groups'),v.hideEmpty??v.layout!=='board',(x:boolean)=>edit(({v})=>v.hideEmpty=x))],{align:'right',width:252})
 }
 function properties(ctx:DatabaseContext,target:Target,mode:'visibility'|'edit'='visibility'){
-  const r=pos(target),{db,v}=ctx
+  const r=pos(target),{db}=ctx,apply=viewEditor(ctx)
+  let v=ctx.v
   const edit=mode==='edit'
   const cols:Column[]=edit?db.columns:[...visibleCols(db,v),...db.columns.filter(c=>v.hidden.includes(c.id)&&c.type!=='title')]
   const list=div('menu-scroll')
   const search=input('',L('搜索属性…','Find properties…'),draw)
-  function updateInPlace(fn: () => void){
+  function updateInPlace(fn: (v:DatabaseView) => void){
     const scrollTop=list.scrollTop
-    viewChange(ctx,fn)
+    const live=apply(({v})=>fn(v))
+    if(!live)return
+    ctx=live
+    v=live.v
     draw()
     list.scrollTop=scrollTop
   }
   function toggleCol(c:Column){
-    updateInPlace(()=>{v.hidden=v.hidden.includes(c.id)?v.hidden.filter(id=>id!==c.id):[...v.hidden,c.id]})
+    updateInPlace(v=>{v.hidden=v.hidden.includes(c.id)?v.hidden.filter(id=>id!==c.id):[...v.hidden,c.id]})
   }
   function draw(){
     const q=search.value.trim().toLowerCase()
@@ -587,17 +593,18 @@ function properties(ctx:DatabaseContext,target:Target,mode:'visibility'|'edit'='
   }
   draw()
   pop(r,[head(edit?L('编辑属性','Edit properties'):L('属性可见性','Property visibility'),()=>settings(ctx,r)),
-    div('pad',search),!edit?div('row',btn(null,L('全部显示','Show all'),()=>updateInPlace(()=>{v.hidden=[]}),'btn small subtle'),grow(),
-    btn(null,L('全部隐藏','Hide all'),()=>updateInPlace(()=>{v.hidden=db.columns.filter(c=>c.type!=='title').map(c=>c.id)}),'btn small subtle')):null,
+    div('pad',search),!edit?div('row',btn(null,L('全部显示','Show all'),()=>updateInPlace(v=>{v.hidden=[]}),'btn small subtle'),grow(),
+    btn(null,L('全部隐藏','Hide all'),()=>updateInPlace(v=>{v.hidden=db.columns.filter(c=>c.type!=='title').map(c=>c.id)}),'btn small subtle')):null,
     list,line(),item('plus',L('新建属性','New property'),()=>chooseColumnType(ctx,r))],{width:278,align:'right',focus:search})
 }
 function layoutOptions(ctx:DatabaseContext){
   const {db,v,b}=ctx
   const options=[]
-  const save=<K extends keyof DatabaseView>(key:K,value:DatabaseView[K])=>viewChange(ctx,()=>v[key]=value)
+  const edit=viewEditor(ctx)
+  const save=<K extends keyof DatabaseView>(key:K,value:DatabaseView[K])=>edit(({v})=>v[key]=value)
   options.push(field(L('打开页面的方式','Open pages in'),select([['side',L('侧边预览','Side peek'),{icon:'panelRight'}],['center',L('居中预览','Center peek'),{icon:'minimize'}],['full',L('整页','Full page'),{icon:'maximize'}]],v.peek||'side',(x:string)=>save('peek',x))))
   if(['table','list','board','gallery'].includes(v.layout))options.push(toggle(L('显示页面图标','Show page icon'),v.showPageIcon!==false,(x:boolean)=>save('showPageIcon',x),'smile'))
-  if(v.layout==='table')options.push(toggle(L('全部列自动换行','Wrap all columns'),v.wrapAll,(x:boolean)=>viewChange(ctx,()=>{v.wrapAll=x;v.wrap={}}),'wrap'),
+  if(v.layout==='table')options.push(toggle(L('全部列自动换行','Wrap all columns'),v.wrapAll,(x:boolean)=>edit(({v})=>{v.wrapAll=x;v.wrap={}}),'wrap'),
     toggle(L('垂直分隔线','Vertical lines'),v.lines!==false,(x:boolean)=>save('lines',x),'panel'),
     toggle(L('显示行号','Show row numbers'),v.rowNumbers,(x:boolean)=>save('rowNumbers',x),'hash'),
     toggle(L('紧凑行高','Compact rows'),v.compact,(x:boolean)=>save('compact',x),'list'))
@@ -619,7 +626,7 @@ function layoutOptions(ctx:DatabaseContext){
       promptText(L('水平和垂直焦点（0–100）','X and Y focus (0–100)'),(v.focusX??50)+','+(v.focusY??50),value=>{
         const coords=value.trim().split(/[,， ]+/)
         if(coords.length!==2||!coords.every(x=>/^\d{1,3}$/.test(x)&&Number(x)<=100))return toast(L('请输入两个 0 到 100 的整数','Enter two values from 0 to 100'))
-        viewChange(ctx,()=>{v.focusX=Number(coords[0]);v.focusY=Number(coords[1])})
+        edit(({v})=>{v.focusX=Number(coords[0]);v.focusY=Number(coords[1])})
       },'50,50')
     },span('muted',(v.focusX??50)+'% · '+(v.focusY??50)+'%')))
     options.push(field(L('卡片预览','Card preview'),select([['none',L('无','None')],['cover',L('页面封面','Page cover')],['content',L('页面内容','Page content')],...db.columns.filter(c=>c.type==='file').map(c=>[c.id,c.name])],
@@ -637,10 +644,10 @@ function layoutOptions(ctx:DatabaseContext){
       field(L('图表类型','Chart type'),select([['bar',L('条形图','Horizontal bar')],['column',L('柱状图','Vertical bar')],['line',L('折线图','Line')],['donut',L('环形图','Donut')]],v.chart||'bar',(x:string)=>save('chart',x))),
       field(L('统计值','Measure'),select([['',L('记录数','Count')],...db.columns.filter(c=>['number','formula','rollup'].includes(c.type)).map(c=>[c.id,c.name])],v.chartValue||'',(x:string)=>save('chartValue',x))),
       ...(v.chartValue?[field(L('聚合方式','Aggregation'),select([['sum',L('求和','Sum')],['avg',L('平均值','Average')],['median',L('中位数','Median')],['min',L('最小值','Min')],['max',L('最大值','Max')]],v.chartAgg||'sum',(x:string)=>save('chartAgg',x)))]:[]),
-      field(L('排序方式','Sort'),select([['default',L('默认顺序','Default')],['value_desc',L('按数值降序','Value desc')],['value_asc',L('按数值升序','Value asc')],['label_asc',L('按名称','Label A–Z')]],v.chartSort||'default',(x:string)=>viewChange(ctx,()=>{if(x==='default')delete v.chartSort;else v.chartSort=x}))))
+      field(L('排序方式','Sort'),select([['default',L('默认顺序','Default')],['value_desc',L('按数值降序','Value desc')],['value_asc',L('按数值升序','Value asc')],['label_asc',L('按名称','Label A–Z')]],v.chartSort||'default',(x:string)=>edit(({v})=>{if(x==='default')delete v.chartSort;else v.chartSort=x}))))
   }
   if(['gallery','board','list'].includes(v.layout)){
-    options.push(line(),toggle(L('展示模式','Presentation mode'),v.presentation,(on:boolean)=>viewChange(ctx,()=>{
+    options.push(line(),toggle(L('展示模式','Presentation mode'),v.presentation,(on:boolean)=>edit(({v})=>{
       v.presentation=on
       for(const key of ['showNew','showEdit','showCardAdd','showToolbar','showTabs'] as const)delete v[key]
     }),'image'))
@@ -649,38 +656,34 @@ function layoutOptions(ctx:DatabaseContext){
       ['showCardAdd','新建占位卡','Add card'],['showEdit','卡片编辑操作','Card editing controls'],
     ] as const)options.push(toggle(L(zh,en),v[key]??!v.presentation,(on:boolean)=>save(key,on)))
   }
-  if(!ctx.p.database&&!ctx.expanded)options.push(toggle(L('显示数据库标题','Show database title'),!(b.hideTitle??v.presentation),(x:boolean)=>viewChange(ctx,()=>b.hideTitle=!x)))
+  if(!ctx.p.database&&!ctx.expanded)options.push(toggle(L('显示数据库标题','Show database title'),!(b.hideTitle??v.presentation),(x:boolean)=>edit(({b})=>b.hideTitle=!x)))
   return options
 }
 function hasViewState(v:View):v is DatabaseView{
   return !!(v.filters&&v.sorts&&v.hidden&&v.widths&&v.wrap&&v.calc)
 }
 function layoutsMenu(ctx:DatabaseContext,target:Target,adding=false){
-  const r=pos(target),{v,b,db}=ctx
-  const choose=(kind:string)=>{
+  const r=pos(target),{v}=ctx,edit=viewEditor(ctx)
+  const choose=(kind:string)=>edit(({b,v,db})=>{
     if(adding){
       let name=layoutName(kind)
       for(let i=2;b.views.some(v=>v.name===name);i++)name=layoutName(kind)+' '+i
-      viewChange(ctx,()=>{
-        const next=S.configureView?.(db,kind,name)
-        if(!next||!hasViewState(next))return
-        b.views.push(next);pref.views[b.id]=next.id;preferences()
-      })
+      const next=S.configureView?.(db,kind,name)
+      if(!next||!hasViewState(next))return
+      b.views.push(next);pref.views[b.id]=next.id;preferences()
     }else{
-      viewChange(ctx,()=>{
-        const config=S.configureView?.(db,kind)
-        if(!config)return
-        if(!v.group&&config.group)v.group=config.group
-        if(!v.date&&config.date)v.date=config.date
-        if(kind==='chart'){
-          if(!v.chart&&config.chart)v.chart=config.chart
-          if(v.chartValue===undefined&&config.chartValue)v.chartValue=config.chartValue
-        }
-        S.rows.delete(b.id)
-        v.layout=kind
-      })
+      const config=S.configureView?.(db,kind)
+      if(!config)return
+      if(!v.group&&config.group)v.group=config.group
+      if(!v.date&&config.date)v.date=config.date
+      if(kind==='chart'){
+        if(!v.chart&&config.chart)v.chart=config.chart
+        if(v.chartValue===undefined&&config.chartValue)v.chartValue=config.chartValue
+      }
+      S.rows.delete(b.id)
+      v.layout=kind
     }
-  }
+  })
   pop(r,[head(adding?L('添加视图','New view'):L('布局','Layout'),adding?null:()=>settings(ctx,r)),
     div('layout-choices',Object.keys(layouts).map(k=>btn(k,layoutName(k),()=>{dismiss();choose(k)},'layout-choice '+(!adding&&v.layout===k?'selected':''),'',23))),
     !adding?[line(),layoutOptions(ctx)]:null],{width:309,sheet:true,align:'right'})
@@ -706,7 +709,7 @@ const displayOptions=(ctx:DatabaseContext)=>[
 // The view's name, icon and description belong to this view. A close with
 // no edits, or Escape, must not write to the database or rename its source.
 function viewIdentity(ctx:DatabaseContext){
-  const {v}=ctx,locked=ctx.configLocked
+  const {v}=ctx,locked=ctx.configLocked,edit=viewEditor(ctx)
   const original={name:v.name,description:v.description||'',glyph:v.glyph||''}
   let glyph=original.glyph
   const name=input(original.name,L('视图名称','View name'),null,{
@@ -762,22 +765,20 @@ function viewIdentity(ctx:DatabaseContext){
     if(description.value!==original.description)update.description=description.value.trim()
     if(glyph!==original.glyph)update.glyph=glyph
     if(!Object.keys(update).length)return
-    const live=currentView(ctx)
-    if(!live.root.isConnected||live.configLocked||live.v!==v||live.p!==S.doc?.pages[live.p.id])return
-    viewChange(live,()=>{
+    edit(({v})=>{
       for(const [key,value] of Object.entries(update) as [keyof IdentityChanges,string][]){if(value)v[key]=value;else delete v[key]}
     })
   }
   return {field,save,focus:!locked&&!matchMedia('(max-width:680px), (pointer:coarse)').matches?name:null}
 }
 function viewOptions(ctx:DatabaseContext,target:Target){
-  const r=pos(target),{p,b,v}=ctx
+  const r=pos(target),{p,b,v}=ctx,edit=viewEditor(ctx)
   pop(r,[
     item('settings',L('编辑视图','Edit view'),()=>settings(ctx,r)),
     submenu('eye',L('显示方式','Display as'),()=>displayOptions(ctx)),
-    !ctx.configLocked?[item('pen',L('重命名','Rename'),()=>promptText(L('视图名称','View name'),v.name,(name:string)=>{if(name.trim())viewChange(ctx,()=>v.name=name.trim())})),
+    !ctx.configLocked?[item('pen',L('重命名','Rename'),()=>promptText(L('视图名称','View name'),v.name,(name:string)=>{if(name.trim())edit(({v})=>v.name=name.trim())})),
     item('duplicate',L('复制视图','Duplicate view'),()=>{
-      viewChange(ctx,()=>{
+      edit(({b,v})=>{
         const other={...clone(v),id:uid(),name:v.name+L(' 副本',' copy')}
         b.views.splice(b.views.indexOf(v)+1,0,other)
         pref.views[b.id]=other.id;preferences()
@@ -787,19 +788,20 @@ function viewOptions(ctx:DatabaseContext,target:Target){
     S.team&&!S.team.public?S.team.pinViewItem(p,b,v):null,
     item('download',L('导出视图为 CSV','Export view as CSV'),()=>S.exportCSV?.(ctx)),
     !ctx.configLocked&&b.views.length>1?[line(),item('trash',L('删除视图','Delete view'),()=>confirmAction(L('删除视图？','Delete view?'),
-      L('记录会保留在其他视图中。','Records will stay available in other views.'),()=>viewChange(ctx,()=>{
+      L('记录会保留在其他视图中。','Records will stay available in other views.'),()=>edit(({b,v})=>{
+        if(b.views.length<2)return
         b.views=b.views.filter(x=>x.id!==v.id);pref.views[b.id]=b.views[0].id;preferences()
       }),L('删除','Delete'),true),null,'danger')]:null
   ],{width:220,sheet:true})
 }
 function subitems(ctx:DatabaseContext,r:Target){
-  const {db,v}=ctx
+  const {db,v}=ctx,edit=viewEditor(ctx)
   const nested=['table','list'].includes(v.layout)
   const options=[...(nested?[['nested',L('折叠嵌套','Nested in toggle')]]:[]),
     ['flat',L('平铺所有项目','Flattened list')],['parents',L('仅父项目','Parent items only')],['children',L('仅子项目','Sub-items only')]]
   const current=v.subitems||'nested'
   pop(r,[head(L('子项目','Sub-items'),()=>settings(ctx,r)),label(L('在此视图中显示','Show in this view')),
-    options.map(([id,text])=>item('list',text,()=>viewChange(ctx,()=>{db.subitems=true;v.subitems=id}),
+    options.map(([id,text])=>item('list',text,()=>edit(({db,v})=>{db.subitems=true;v.subitems=id}),
       db.subitems&&id===(!nested&&current==='nested'?'flat':current)?icon('check',15):null)),
     line(),note(L('点击行首六点添加子项目。按住 Alt 拖动记录到父项目也能建立层级。父项目进入回收站时，子项目会一起隐藏。','Use row options or Alt-drag a record onto its parent. Trashing a parent hides its sub-items.'))],
     {width:280,align:'right'})
@@ -840,16 +842,16 @@ function sourceMenu(ctx:DatabaseContext,r:Target){
   ],{width:286,align:'right',sheet:true})
 }
 function extraSettings(ctx:DatabaseContext,r:Target){
-  const {b,v}=ctx
+  const {b,v}=ctx,edit=viewEditor(ctx)
   pop(r,[head(L('更多设置','More settings'),()=>settings(ctx,r)),
     !ctx.configLocked?[
       item('plus',L('添加视图','Add view'),()=>layoutsMenu(ctx,r,true)),
       viewItem(viewIcon(v),L('当前视图选项','Current view options'),()=>viewOptions(ctx,r),v.name),
       !ctx.p.database&&!ctx.expanded?toggle(L('显示数据库标题','Show database title'),!b.hideTitle,(x:boolean)=>{
-        dismiss();viewChange(ctx,()=>b.hideTitle=!x)
+        dismiss();edit(({b})=>b.hideTitle=!x)
       },'type'):null,
       toggle(L('显示筛选和排序栏','Show filter and sort bar'),v.showRules,(value:boolean)=>{
-        S.showFilters.delete(filterKey(ctx));viewChange(ctx,()=>v.showRules=value)
+        edit(live=>{S.showFilters.delete(filterKey(live));live.v.showRules=value})
       },'filter'),
       viewItem('list',L('子项目','Sub-items'),()=>subitems(ctx,r))
     ]:null,
@@ -883,8 +885,13 @@ export function settings(ctx:DatabaseContext,target:Target){
   ctx=currentView(ctx)
   const r=pos(target),{b,v,db}=ctx,source=sourceBlock(S.doc,db)
   const page=S.doc.pages[db.page]
-  const identity=viewIdentity(ctx),effective=filteredView(ctx),tools=toolsFor(ctx)
+  const identity=viewIdentity(ctx),effective=filteredView(ctx),tools=toolsFor(ctx),ownsView=viewOwner()
   const back=()=>settings(ctx,r)
+  const edit=viewEditor(ctx)
+  const chartChange=(apply:(view:DatabaseView)=>void)=>{
+    const live=edit(({v})=>apply(v))
+    if(live)settings(live,r)
+  }
   const linked=b.linked&&page&&(source||!ctx.expanded)
   const origin=item('source',L('来源','Source'),()=>{if(linked)openSource(ctx)},
     span('meta truncate',db.title||title(page)),'view-source')
@@ -894,7 +901,7 @@ export function settings(ctx:DatabaseContext,target:Target){
     const cur=v.chart||'bar'
     pop(r,[head(L('图表类型','Chart type'),back),
       ...[['column',L('柱状图','Vertical bar')],['bar',L('条形图','Horizontal bar')],['line',L('折线图','Line')],['donut',L('环形图','Donut')]].map(([id,txt])=>
-        item('chart',txt,()=>{viewChange(ctx,()=>{v.chart=id});back()},cur===id?icon('check',15):null))
+        item('chart',txt,()=>chartChange(v=>{v.chart=id}),cur===id?icon('check',15):null))
     ],{width:252,align:'right',sheet:true})
   }
   const chartMeasureMenu=()=>{
@@ -902,19 +909,16 @@ export function settings(ctx:DatabaseContext,target:Target){
     const curAgg=v.chartAgg||'sum'
     const aggLabels: Record<string, string>={sum:L('求和','Sum'),avg:L('平均值','Average'),median:L('中位数','Median'),min:L('最小值','Min'),max:L('最大值','Max')}
     pop(r,[head(L('统计值','Measure'),back),
-      item('hash',L('记录数','Count'),()=>{viewChange(ctx,()=>{v.chartValue='';delete v.chartAgg});back()},!v.chartValue?icon('check',15):null),
-      ...numeric.map(c=>item('hash',(aggLabels[curAgg]||aggLabels.sum)+' · '+c.name,()=>{viewChange(ctx,()=>{v.chartValue=c.id;if(!v.chartAgg)v.chartAgg='sum'});back()},v.chartValue===c.id?icon('check',15):null)),
+      item('hash',L('记录数','Count'),()=>chartChange(v=>{v.chartValue='';delete v.chartAgg}),!v.chartValue?icon('check',15):null),
+      ...numeric.map(c=>item('hash',(aggLabels[curAgg]||aggLabels.sum)+' · '+c.name,()=>chartChange(v=>{v.chartValue=c.id;if(!v.chartAgg)v.chartAgg='sum'}),v.chartValue===c.id?icon('check',15):null)),
       ...(v.chartValue?[
         line(),label(L('聚合方式','Aggregation')),
-        ...Object.entries(aggLabels).map(([id,txt])=>item('sigma',txt,()=>{viewChange(ctx,()=>{v.chartAgg=id});back()},curAgg===id?icon('check',15):null))
+        ...Object.entries(aggLabels).map(([id,txt])=>item('sigma',txt,()=>chartChange(v=>{v.chartAgg=id}),curAgg===id?icon('check',15):null))
       ]:[]),
       line(),
       item('plus',L('新建数值列','New number property'),()=>{
-        let name=L('数值','Value')
-        for(let i=2;db.columns.some(c=>c.name===name);i++)name=L('数值 ','Value ')+i
-        viewChange(ctx,()=>{const created=col('number',name);db.columns.push(created);v.chartValue=created.id;v.chartAgg='sum'})
-        toast(L('已新建数值列并设为统计值','Added number property for chart'))
-        back()
+        const live=addChartMeasure(edit)
+        if(live)settings(live,r)
       })
     ],{width:262,align:'right',sheet:true})
   }
@@ -939,7 +943,11 @@ export function settings(ctx:DatabaseContext,target:Target){
     viewItem('more',L('更多设置','More settings'),()=>extraSettings(currentView(ctx),r)),
     line(),viewItem('database',L('管理数据源','Manage data sources'),()=>sourceMenu(currentView(ctx),r)),
     canLock(ctx)?toggle(L('锁定数据库','Lock database'),db.locked,(x:boolean)=>{
-      dismiss();viewChange(ctx,()=>db.locked=x)
+      dismiss()
+      const live:DatabaseContext|undefined=S.context?.(b.id)
+      if(!ownsView()||!live?.root.isConnected||live.p.id!==ctx.p.id||live.db.id!==db.id||
+        live.v.id!==v.id||!canLock(live))return toast(L('视图或权限已变化，请重新打开设置。','The view or permissions changed. Reopen settings.'))
+      if(!!live.db.locked!==x)viewChange(live,()=>live.db.locked=x)
     },db.locked?'lock':'unlock'):null
   ],{width:282,sheet:true,align:'right',cls:'view-settings-pop',alignRow:$('.view-identity',identity.field),focus:identity.focus,close:identity.save})
   panel.setAttribute('aria-label',L('视图设置','View settings'))
@@ -948,7 +956,7 @@ function canLock(ctx:DatabaseContext){
   const {db,locked}=ctx
   if(locked||!S.doc||S.doc.pages[db.page]?.locked)return false
   if(!S.team)return true
-  return !S.team.public&&(S.team.info.dbRoles[db.id]??5)>=4&&!S.team.info.schemaLocked[db.id]
+  return !S.team.public&&S.team.canEdit(ctx.p)&&(S.team.info.dbRoles[db.id]??(S.base?.dbs[db.id]?0:5))>=(db.locked?5:4)&&!S.team.info.schemaLocked[db.id]
 }
 export function recordTemplate(db:Database,id:string){
   const p=S.doc?.pages[id]

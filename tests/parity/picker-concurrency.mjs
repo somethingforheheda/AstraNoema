@@ -348,3 +348,49 @@ test('duplicating from record details preserves the database, subitem parent and
     assert.deepEqual((await read()).dbs.source.order, next.dbs.source.order)
   })
 })
+
+test('view settings survive prose edits and protect concurrent visibility and chart choices', async () => {
+  await run(async ({ page, open, update, receive, save, read }) => {
+    const grid = doc => doc.pages.host.blocks.find(b => b.id === 'grid')
+    await update(doc => {
+      const views = grid(doc).views
+      views.push({ ...views[0], id: 'chart', name: 'Overview', layout: 'chart', group: 'tags', chart: 'bar', chartValue: '' })
+      return { pages: { host: doc.pages.host } }
+    })
+    await open('host')
+    const item = text => page.locator('#pop .item').filter({ hasText: text }).first()
+    const insert = id => receive(doc => {
+      doc.pages.host.blocks.unshift({ id, type: 'text', html: 'Peer paragraph ' + id })
+      return { pages: { host: doc.pages.host } }
+    }, doc => doc?.pages?.host?.blocks[0]?.id === id)
+    await page.locator('[data-block=grid] .view-settings').click()
+    await item('属性是否可见').click()
+    await item('Memo').waitFor()
+    await insert('intro')
+    const first = await save(() => item('Memo').click())
+    assert.deepEqual(grid(first).views[0].hidden, ['memo'])
+    await receive(doc => {
+      grid(doc).views[0].hidden = ['staff']
+      return { pages: { host: doc.pages.host } }
+    }, doc => doc?.pages?.host && grid(doc).views[0].hidden?.includes('staff'))
+    await item('Memo').click()
+    await page.locator('#toast').getByText(/视图或权限已变化/).waitFor()
+    assert.deepEqual(grid(await read()).views[0].hidden, ['staff'])
+    await page.locator('[data-block=grid] .view-tab').filter({ hasText: 'Overview' }).click()
+    for (const path of ['settings', 'toolbar']) {
+      if (path === 'settings') {
+        await page.locator('[data-block=grid] .view-settings').click()
+        await item('统计值').click()
+      } else await page.locator('[data-block=grid] [data-chart-control=measure]').click()
+      await item('新建数值列').waitFor()
+      await insert(path)
+      const current = await save(() => item('新建数值列').click())
+      await page.locator('#toast').getByText(/已新建数值列/).first().waitFor()
+      const numbers = current.dbs.source.columns.filter(c => c.type === 'number')
+      assert.equal(numbers.length, path === 'settings' ? 1 : 2)
+      assert.equal(grid(current).views[1].chartValue, numbers.at(-1).id)
+      assert.equal(current.pages.host.blocks[0].id, path)
+      await page.keyboard.press('Escape')
+    }
+  })
+})

@@ -1,7 +1,7 @@
 import type {Anchor,DatabaseContext,DatabaseView,PropertyContext,RecordContext,ViewConfig} from './database-types.js'
 import type {Column,ColumnOption,Database,MediaRef,NotebookDoc,Page} from './types.js'
 import type {CellOrigin,ChildNodeInput,ElementProps,RectLike,UIElement} from './ui.js'
-import {S,change,title} from './state.js'
+import {S,change,title,viewOwner,afterPageSave} from './state.js'
 import {cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
@@ -129,6 +129,42 @@ function liveConfig(ctx:ViewConfig|RecordContext,colId:string|null){
   const c:Column|null=colId!=null?column(db,colId)??null:null
   if(colId!=null&&(!c||S.team?.columnLocked(mounted,c)))return null
   return {ctx:{...mounted,p,db},c}
+}
+// Settings menus can survive replacement of their host page. Resolve the
+// active view again on each click, while protecting concurrent view and
+// schema edits. Repeated toggles in the same panel use the last saved view.
+export function viewEditor(ctx:DatabaseContext){
+  const ownsView=viewOwner()
+  return (update:(live:DatabaseContext)=>void)=>{
+    const live=ownsView()&&!ctx.configLocked?liveConfig(ctx,null)?.ctx:null
+    if(!live||live.detail||live.configLocked||live.b.hideTitle!==ctx.b.hideTitle||
+       live.db.page!==ctx.db.page||live.db.subitems!==ctx.db.subitems||
+       live.v!==ctx.v&&!same(live.v,ctx.v)||
+       live.db.columns!==ctx.db.columns&&!same(live.db.columns,ctx.db.columns)){
+      dismiss()
+      toast(L('视图或权限已变化，本次未保存。请重新打开设置。','The view or permissions changed. Reopen settings and try again.'))
+      return
+    }
+    let applied=false
+    viewChange(live,()=>{update(live);applied=true})
+    if(!applied)return
+    ctx=live
+    return live
+  }
+}
+export function addChartMeasure(edit:ReturnType<typeof viewEditor>){
+  let created=''
+  const live=edit(({db,v})=>{
+    const next=col('number',uniqueName(db,L('数值','Value')))
+    db.columns.push(next)
+    created=v.chartValue=next.id
+    v.chartAgg='sum'
+  })
+  if(!live||!created)return
+  afterPageSave(live.p.id,p=>!!p.blocks.find(block=>block.id===live.b.id&&block.db===live.db.id)
+    ?.views?.some(view=>view.id===live.v.id&&view.chartValue===created),
+    ()=>toast(L('已新建数值列并设为统计值','Added number property for chart')))
+  return live
 }
 type Mounted<C>=C extends RecordContext?RecordContext:DatabaseContext
 type ConfigColumn<I>=I extends string?Column:null

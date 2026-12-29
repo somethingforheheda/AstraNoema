@@ -4,9 +4,9 @@ import {validCardRatio} from './page-layout.js'
 import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
-import {cell, column, viewDateColumn, empty, groupBy, dayKey, dayRange, plusDays, tagTypes, col, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
+import {cell, column, viewDateColumn, empty, groupBy, dayKey, dayRange, plusDays, tagTypes, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
-import {viewChange, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
+import {viewChange, viewEditor, addChartMeasure, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
 import {plain} from './rich.js'
 import {filteredView} from './view-filters.js'
@@ -975,54 +975,44 @@ function chartControl(ic, text, tooltip, role, fn) {
   return b;
 }
 function openChartTypeMenu(ctx, target) {
-  const cur = ctx.v.chart || "bar";
+  const cur = ctx.v.chart || "bar", edit = viewEditor(ctx);
   const curSort = ctx.v.chartSort || "default";
   pop(target, [
     label(L("\u56FE\u8868\u7C7B\u578B", "Chart type")),
-    ...chartTypes.map(([id, zh, en]) => item("chart", L(zh, en), () => viewChange(ctx, () => {
-      ctx.v.chart = id;
+    ...chartTypes.map(([id, zh, en]) => item("chart", L(zh, en), () => edit(({ v }) => {
+      v.chart = id;
     }), cur === id ? icon("check", 15) : null)),
     line(),
     label(L("\u6392\u5E8F\u65B9\u5F0F", "Sort bars")),
-    ...chartSorts.map(([id, zh, en]) => item("sort", L(zh, en), () => viewChange(ctx, () => {
-      if (id === "default") delete ctx.v.chartSort;
-      else ctx.v.chartSort = id;
+    ...chartSorts.map(([id, zh, en]) => item("sort", L(zh, en), () => edit(({ v }) => {
+      if (id === "default") delete v.chartSort;
+      else v.chartSort = id;
     }), curSort === id ? icon("check", 15) : null))
   ], { width: 210, align: "right" });
 }
 function openChartMeasureMenu(ctx, target) {
-  const { db, v } = ctx;
+  const { db, v } = ctx, edit = viewEditor(ctx);
   const numeric = db.columns.filter((c) => ["number", "formula", "rollup"].includes(c.type));
   const curAgg = v.chartAgg || "sum";
   pop(target, [
     label(L("\u7EDF\u8BA1\u503C", "Measure")),
-    item("hash", L("\u8BB0\u5F55\u6570", "Count"), () => viewChange(ctx, () => {
-      v.chartValue = "";
-      delete v.chartAgg;
+    item("hash", L("\u8BB0\u5F55\u6570", "Count"), () => edit(({ v: v2 }) => {
+      v2.chartValue = "";
+      delete v2.chartAgg;
     }), !v.chartValue ? icon("check", 15) : null),
-    ...numeric.map((c) => item("hash", chartAggLabel(curAgg) + " \xB7 " + c.name, () => viewChange(ctx, () => {
-      v.chartValue = c.id;
-      if (!v.chartAgg) v.chartAgg = "sum";
+    ...numeric.map((c) => item("hash", chartAggLabel(curAgg) + " \xB7 " + c.name, () => edit(({ v: v2 }) => {
+      v2.chartValue = c.id;
+      if (!v2.chartAgg) v2.chartAgg = "sum";
     }), v.chartValue === c.id ? icon("check", 15) : null)),
     ...v.chartValue ? [
       line(),
       label(L("\u805A\u5408\u65B9\u5F0F", "Aggregation")),
-      ...chartAggs.map(([id, zh, en]) => item("sigma", L(zh, en), () => viewChange(ctx, () => {
-        v.chartAgg = id;
+      ...chartAggs.map(([id, zh, en]) => item("sigma", L(zh, en), () => edit(({ v: v2 }) => {
+        v2.chartAgg = id;
       }), curAgg === id ? icon("check", 15) : null))
     ] : [],
     line(),
-    item("plus", L("\u65B0\u5EFA\u6570\u503C\u5217", "New number property"), () => {
-      let name = L("\u6570\u503C", "Value");
-      for (let i = 2; db.columns.some((c) => c.name === name); i++) name = L("\u6570\u503C ", "Value ") + i;
-      viewChange(ctx, () => {
-        const created = col("number", name);
-        db.columns.push(created);
-        v.chartValue = created.id;
-        v.chartAgg = "sum";
-      });
-      toast(L("\u5DF2\u65B0\u5EFA\u6570\u503C\u5217\u5E76\u8BBE\u4E3A\u7EDF\u8BA1\u503C", "Added number property for chart"));
-    })
+    item("plus", L("\u65B0\u5EFA\u6570\u503C\u5217", "New number property"), () => addChartMeasure(edit))
   ], { width: 242, align: "right" });
 }
 function openChartTable(ctx) {

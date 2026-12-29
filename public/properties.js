@@ -1,5 +1,5 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title} from './state.js'
+import {S, change, title, viewOwner, afterPageSave} from './state.js'
 import {cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
@@ -98,6 +98,41 @@ function liveConfig(ctx, colId) {
   const c = colId != null ? column(db, colId) ?? null : null;
   if (colId != null && (!c || S.team?.columnLocked(mounted, c))) return null;
   return { ctx: { ...mounted, p, db }, c };
+}
+function viewEditor(ctx) {
+  const ownsView = viewOwner();
+  return (update) => {
+    const live = ownsView() && !ctx.configLocked ? liveConfig(ctx, null)?.ctx : null;
+    if (!live || live.detail || live.configLocked || live.b.hideTitle !== ctx.b.hideTitle || live.db.page !== ctx.db.page || live.db.subitems !== ctx.db.subitems || live.v !== ctx.v && !same(live.v, ctx.v) || live.db.columns !== ctx.db.columns && !same(live.db.columns, ctx.db.columns)) {
+      dismiss();
+      toast(L("\u89C6\u56FE\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672C\u6B21\u672A\u4FDD\u5B58\u3002\u8BF7\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u3002", "The view or permissions changed. Reopen settings and try again."));
+      return;
+    }
+    let applied = false;
+    viewChange(live, () => {
+      update(live);
+      applied = true;
+    });
+    if (!applied) return;
+    ctx = live;
+    return live;
+  };
+}
+function addChartMeasure(edit) {
+  let created = "";
+  const live = edit(({ db, v }) => {
+    const next = col("number", uniqueName(db, L("\u6570\u503C", "Value")));
+    db.columns.push(next);
+    created = v.chartValue = next.id;
+    v.chartAgg = "sum";
+  });
+  if (!live || !created) return;
+  afterPageSave(
+    live.p.id,
+    (p) => !!p.blocks.find((block) => block.id === live.b.id && block.db === live.db.id)?.views?.some((view) => view.id === live.v.id && view.chartValue === created),
+    () => toast(L("\u5DF2\u65B0\u5EFA\u6570\u503C\u5217\u5E76\u8BBE\u4E3A\u7EDF\u8BA1\u503C", "Added number property for chart"))
+  );
+  return live;
 }
 function runConfig(ctx, colId, fn, mode) {
   const resolved = liveConfig(ctx, colId), before = colId != null ? column(ctx.db, colId) : null;
@@ -1627,4 +1662,4 @@ function rowProperties(p, db) {
   if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (_e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }
-export {aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, weekLabels}
+export {addChartMeasure, aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, viewEditor, weekLabels}
