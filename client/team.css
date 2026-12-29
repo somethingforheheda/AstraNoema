@@ -762,10 +762,12 @@
   translate: 0 0;
   transition: scale 65ms ease-out, translate 65ms ease-out;
 }
-#workspace:has(.full-vscroll .db-vfooter.has-calc) > .bl-floating-ai {
+/* Only full or expanded database pages can have the full-height summary.
+   Keep checks on the workspace anchored to the slots that mount those views. */
+#workspace:where(:has(> #main > #scroll > .doc:is(.full-db, .expanded-doc))):has(.full-vscroll .db-vfooter.has-calc) > .bl-floating-ai {
   bottom: calc(48px + env(safe-area-inset-bottom));
 }
-#workspace:has(.bl-pane) > .bl-floating-ai {
+#workspace:has(> .bl-pane, > :where(#main) > .bl-pane) > .bl-floating-ai {
   display: none;
 }
 .bl-team .side-list > .bl-row {
@@ -1580,12 +1582,12 @@
 #main:has(> .bl-chat-page) > :is(#bar, #scroll) {
   display: none;
 }
-#workspace:has(.bl-chat-page) .side-page.active:not(:hover) {
+#workspace:has(> :where(#main) > .bl-chat-page) .side-page.active:not(:hover) {
   background: none;
   color: inherit;
   font-weight: inherit;
 }
-#workspace:has(.bl-chat-page) .bl-new-chat {
+#workspace:has(> :where(#main) > .bl-chat-page) .bl-new-chat {
   background: var(--hover);
   color: var(--fg);
 }

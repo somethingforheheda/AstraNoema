@@ -88,7 +88,10 @@
 .block.drag-source{opacity:.34}
 /* Include the one-pixel margin between siblings in the lower block's hit area.
    This transparent strip is stable for the whole drag, independent of the marker. */
-.blocks:has(.block.drag-source,.block.motion-drag){--drag-gap:''}
+/* A direct row or a column contains each draggable block. Only look deeper
+   when columns are present, so a text edit needn't walk every icon and grip. */
+.blocks:has(>.block.drag-source,>.block.motion-drag),
+.blocks:where(:has(>.columns)):has(.block.drag-source,.block.motion-drag){--drag-gap:''}
 .block:not(:first-child)::before{
   content:var(--drag-gap,none);position:absolute;bottom:100%;height:1px;left:0;right:0
 }
@@ -513,7 +516,7 @@
 .block-sweeping .block-handle{visibility:hidden}
 .block-toolbar.format-bar{max-width:calc(100vw - 20px);overflow-x:auto;scrollbar-width:none;z-index:58}
 .block-toolbar>*{flex:none}
-#workspace:has(.bl-pane[data-pane="chat"])~.block-toolbar{bottom:18px}
+#workspace:has(>.bl-pane[data-pane="chat"],>:where(#main)>.bl-pane[data-pane="chat"])~.block-toolbar{bottom:18px}
 @media(max-width:980px){body:has(.bl-pane[data-pane="chat"]) .block-toolbar{display:none}}
 
 /* Native, offline dashboard blocks. Sizes follow the column, not the viewport. */

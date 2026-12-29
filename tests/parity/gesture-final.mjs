@@ -115,6 +115,23 @@ test('a partial drag cannot commit after the page or the editor role changes', a
     } finally { await p.context().close() }
   }))
 
+// The gap between rows is a drop target only for the duration of a drag.
+async function checkDragGap(p, from) {
+  const states = await p.locator('#scroll [data-bid="' + from + '"] .grip').evaluate(async grip => {
+    const last = grip.closest('.blocks').lastElementChild
+    const gap = () => getComputedStyle(last, '::before').content
+    const dataTransfer = new DataTransfer()
+    const send = event => grip.dispatchEvent(new DragEvent(event, { bubbles: true, cancelable: true, dataTransfer }))
+    const before = gap()
+    send('dragstart')
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const active = gap()
+    send('dragend')
+    return [before, active, gap()]
+  })
+  assert.deepEqual(states, ['none', '""', 'none'])
+}
+
 // Synthetic drag events let a single gesture hover the top edge then release
 // at the opposite edge without a second dragover in between.
 async function drop(p, from, to, mode) {
@@ -154,6 +171,7 @@ test('drop uses the latest edge and preserves nested lanes, touch cancellation a
     await seed(admin, [layout('layout'), long])
     const p = await open('layout', true)
     try {
+      await checkDragGap(p, 'l')
       await drop(p, 'center', 'east', 'escape')
       await drop(p, 'center', 'east', 'touchEscape')
       await Promise.all([saved(p), drop(p, 'center', 'l', 'nested')])
@@ -168,6 +186,7 @@ test('drop uses the latest edge and preserves nested lanes, touch cancellation a
       assert.equal(rows[5].columns, rows[6].columns)
       await p.evaluate(() => { location.hash = '#/long' })
       await waitForEditor(p, 'long')
+      await checkDragGap(p, 'b0')
       await Promise.all([saved(p), drop(p, 'b0', 'b2047', 'end')])
       assert.equal((await blocks(admin, 'long')).at(-1).id, 'b0')
       await Promise.all([saved(p), drop(p, 'b0', 'b1', 'touch')])
