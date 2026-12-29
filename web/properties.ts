@@ -951,11 +951,13 @@ export function chooseColumnType(ctx:PropertyContext,target:Target,c?:Column|nul
   pop(r,[div('pad',q),label(c?L('更改类型','Change type'):L('新建属性','New property')),list],{width:254,focus:q})
 }
 function addOption(ctx:PropertyContext,c:ChoiceColumn,target:Target,back:()=>void){
+  const update=propertyWriter(ctx,c)
   const name=input('',L('新选项','New option'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);save()}}})
   function save(){
     const s=name.value.trim()
     if(!s||c.options.some(o=>o.name===s))return
-    dismiss();viewChange(ctx,()=>c.options.push({name:s,color:colors[(c.options.length+4)%colors.length]}));back()
+    const options=[...c.options,{name:s,color:colors[(c.options.length+4)%colors.length]}]
+    if(update({options})){dismiss();back()}
   }
   pop(target,div('row pad',name,ib('plus',L('添加','Add'),save)),{focus:name,width:255})
 }
@@ -1294,17 +1296,56 @@ function relationSettings(ctx:PropertyContext,c:Column,again:()=>void){
     dest&&!reverseId&&canConfigure(dest)?item('both',L('创建双向关联','Add two-way relation'),makeTwoWay):
       reverseId?note(L('双向关联已开启','Two-way relation enabled')):null]
 }
-function rollupSettings(ctx:PropertyContext,c:Column,again:()=>void){
+// An open menu can outlive an entire database object when another member
+// adds a row. Check the settings the user saw, then patch just those fields.
+type PropertyPatch=Partial<Pick<Column,'format'|'style'|'max'|'color'|'prefix'|'dateFormat'|'options'|'rel'|'prop'|'aggregation'>>
+function propertyWriter(ctx:PropertyContext,c:Column){
+  const active=viewOwner(),expected=clone(c)
+  return (patch:PropertyPatch,allow?:(db:Database)=>boolean)=>{
+    const live=active()?liveConfig(ctx,c.id):null
+    const target=live?.c
+    const keys=Object.keys(patch) as (keyof PropertyPatch)[]
+    const check:(keyof Column)[]=['name','type',...keys]
+    if('max' in patch||'color' in patch)check.push('style')
+    if(expected.type==='rollup')check.push('rel','prop','aggregation')
+    if(!live||live.ctx.configLocked||!target||check.some(key=>!same(expected[key],target[key]))||
+       allow&&!allow(live.ctx.db)){
+      toast(L('属性或权限已变化，未保存。请重新打开设置。','Property or access changed. Reopen settings before saving.'))
+      return false
+    }
+    if(keys.every(key=>same(target[key],patch[key])))return true
+    let applied=false
+    viewChange(live.ctx,()=>{
+      Object.assign(target,clone(patch))
+      applied=true
+    })
+    if(applied)Object.assign(expected,clone(patch))
+    return applied
+  }
+}
+function rollupSettings(ctx:PropertyContext,c:Column,again:()=>void,update:ReturnType<typeof propertyWriter>){
   const rels=ctx.db.columns.filter(x=>x.type==='relation'&&x.target)
   const target=column(ctx.db,c.rel)?.target
   const dest=target?S.doc?.dbs[target]:undefined
   if(!rels.length)return note(L('请先添加并配置一个「关联」属性。','Create a relation first.'))
   const prop=column(dest,c.prop)
+  const targets=new Map(rels.map(r=>[r.id,r.target]))
+  const inputs=new Map(dest?.columns.map(p=>[p.id,{type:p.type,name:p.name}]))
+  const available=(db:Database,rel?:string,key?:string)=>{
+    if(!rel)return !key
+    const link=column(db,rel)
+    const other=link?.target&&S.doc?.dbs[link.target]
+    if(!other||other.trash||link?.type!=='relation'||link.target!==targets.get(rel))return false
+    if(!key)return true
+    const prior=inputs.get(key),now=column(other,key)
+    return !!prior&&!!now&&prior.type===now.type&&prior.name===now.name
+  }
   return [field(L('关联','Relation'),select([['',L('选择关联','Choose a relation'),{placeholder:true}],...rels.map(x=>[x.id,x.name,{icon:'arrowUpRight'}])],c.rel||'',(id:string)=>{
-    viewChange(ctx,()=>{c.rel=id;c.prop='';c.aggregation='count'});again()
+    if(update({rel:id,prop:'',aggregation:'count'},db=>available(db,id)))again()
   })),dest?field(L('目标属性','Target property'),select([['',L('选择属性','Property'),{placeholder:true}],...dest.columns.filter(x=>x!==c).map(x=>[x.id,x.name,{icon:types[x.type as keyof typeof types]?.[2]}])],c.prop||'',(id:string)=>{
-    viewChange(ctx,()=>{c.prop=id;c.aggregation='count'});again()
-  })):null,prop?field(L('计算方式','Calculate'),select(aggOptions(prop,true),c.aggregation||'count',(id:string)=>viewChange(ctx,()=>c.aggregation=id))):null]
+    if(update({prop:id,aggregation:'count'},db=>available(db,c.rel,id)))again()
+  })):null,prop?field(L('计算方式','Calculate'),select(aggOptions(prop,true),c.aggregation||'count',(id:string)=>
+    update({aggregation:id},db=>available(db,c.rel,c.prop)))):null]
 }
 export function propertySettings(ctx:PropertyContext,c:Column,target:Target,selectName=false){
   if(!c||ctx.configLocked)return
@@ -1312,6 +1353,7 @@ export function propertySettings(ctx:PropertyContext,c:Column,target:Target,sele
   if(!resolved||!resolved.c)return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
   ctx=resolved.ctx;c=resolved.c
   const r=pos(target),again=()=>propertySettings(ctx,c,r)
+  const update=propertyWriter(ctx,c)
   const name=input(c.name,L('属性名称','Property name'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);dismiss()}}})
   const body:ChildNodeInput[]=[div('row pad',typeIcon(c,20),name,ib('check',L('完成','Done'),()=>dismiss(),'tiny blue')),line(),
     c.type!=='title'?item('refresh',L('类型','Type'),()=>chooseColumnType(ctx,r,c),typeName(c.type)):note(L('每条记录的页面标题','Page title for each record'))]
@@ -1331,34 +1373,34 @@ export function propertySettings(ctx:PropertyContext,c:Column,target:Target,sele
         stop(e)
         const source=S.drag.o;S.drag=null
         if(source===o)return
-        viewChange(ctx,()=>{reorderList(c.options,source,o)})
-        again()
+        const options=c.options.slice()
+        if(reorderList(options,source,o)&&update({options}))again()
       }
       list.append(current)
     })
     body.push(list,item('plus',L('添加选项','Add option'),()=>addOption(ctx,c,r,again)))
   }
   if(c.type==='number'){
-    const format=select([['plain',L('数字','Number')],['comma',L('千位分隔','With commas')],['percent',L('百分比','Percent')],['CNY','¥ CNY'],['USD','$ USD'],['EUR','€ EUR'],['JPY','¥ JPY'],['GBP','£ GBP']],c.format||'plain',(v:string)=>viewChange(ctx,()=>c.format=v))
-    const mode=select([['number',L('数字','Number')],['bar',L('进度条','Bar')],['ring',L('圆环','Ring')]],c.style||'number',(v:string)=>{viewChange(ctx,()=>c.style=v);again()})
+    const format=select([['plain',L('数字','Number')],['comma',L('千位分隔','With commas')],['percent',L('百分比','Percent')],['CNY','¥ CNY'],['USD','$ USD'],['EUR','€ EUR'],['JPY','¥ JPY'],['GBP','£ GBP']],c.format||'plain',(v:string)=>update({format:v}))
+    const mode=select([['number',L('数字','Number')],['bar',L('进度条','Bar')],['ring',L('圆环','Ring')]],c.style||'number',(v:string)=>{if(update({style:v}))again()})
     body.push(line(),field(L('数字格式','Number format'),format),field(L('显示为','Show as'),mode))
     if(c.style&&c.style!=='number'){
       const max=input(c.max||100,'100',null,{type:'number',min:0.01,onchange:(e:Event)=>{
         if(!(e.target instanceof HTMLInputElement))return
         const nextMax=Math.max(0.01,Number(e.target.value)||100)
-        viewChange(ctx,()=>c.max=nextMax)
+        update({max:nextMax})
       }})
-      body.push(field(L('最大值','Divide by'),max),field(L('颜色','Color'),select(colors.map((key,i)=>[key,L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'][i],key),{color:key}]),c.color||'green',(v:string)=>viewChange(ctx,()=>c.color=v))))
+      body.push(field(L('最大值','Divide by'),max),field(L('颜色','Color'),select(colors.map((key,i)=>[key,L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'][i],key),{color:key}]),c.color||'green',(v:string)=>update({color:v}))))
     }
   }
-  if(['date','created','updated'].includes(c.type))body.push(field(L('日期格式','Date format'),select([['long',L('完整日期','Full date')],['short','YYYY-MM-DD'],['relative',L('相对日期','Relative')]],c.dateFormat||'long',(v:string)=>viewChange(ctx,()=>c.dateFormat=v))))
+  if(['date','created','updated'].includes(c.type))body.push(field(L('日期格式','Date format'),select([['long',L('完整日期','Full date')],['short','YYYY-MM-DD'],['relative',L('相对日期','Relative')]],c.dateFormat||'long',(v:string)=>update({dateFormat:v}))))
   if(c.type==='relation')body.push(relationSettings(ctx,c,again))
-  if(c.type==='rollup')body.push(rollupSettings(ctx,c,again))
+  if(c.type==='rollup')body.push(rollupSettings(ctx,c,again,update))
   if(c.type==='formula')body.push(item('sigma',L('编辑公式','Edit formula'),()=>formulaDialog(ctx,c)),note(c.formula||L('尚未设置公式','No formula yet')))
   if(c.type==='id')body.push(field(L('前缀','Prefix'),input(c.prefix||'','ID',null,{onchange:(e:Event)=>{
     if(!(e.target instanceof HTMLInputElement))return
     const nextPrefix=e.target.value
-    viewChange(ctx,()=>c.prefix=nextPrefix)
+    update({prefix:nextPrefix})
   }})))
   body.push(line(),btn(null,L('完成','Done'),()=>dismiss(),'btn primary wide-btn'))
   pop(r,body,{width:284,focus:selectName?name:null,select:selectName,close:(reason:string)=>{if(reason!=='escape')updateName(ctx,c,name.value)}})

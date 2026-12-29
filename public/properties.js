@@ -1060,6 +1060,7 @@ function chooseColumnType(ctx, target, c, near, after = true) {
   pop(r, [div("pad", q), label(c ? L("\u66F4\u6539\u7C7B\u578B", "Change type") : L("\u65B0\u5EFA\u5C5E\u6027", "New property")), list], { width: 254, focus: q });
 }
 function addOption(ctx, c, target, back) {
+  const update = propertyWriter(ctx, c);
   const name = input("", L("\u65B0\u9009\u9879", "New option"), null, { onkeydown: (e) => {
     if (e.key === "Enter") {
       stop(e);
@@ -1069,9 +1070,11 @@ function addOption(ctx, c, target, back) {
   function save() {
     const s = name.value.trim();
     if (!s || c.options.some((o) => o.name === s)) return;
-    dismiss();
-    viewChange(ctx, () => c.options.push({ name: s, color: colors[(c.options.length + 4) % colors.length] }));
-    back();
+    const options = [...c.options, { name: s, color: colors[(c.options.length + 4) % colors.length] }];
+    if (update({ options })) {
+      dismiss();
+      back();
+    }
   }
   pop(target, div("row pad", name, ib("plus", L("\u6DFB\u52A0", "Add"), save)), { focus: name, width: 255 });
 }
@@ -1473,26 +1476,51 @@ function relationSettings(ctx, c, again) {
     picker.disabled ? note(L("\u5207\u6362\u53CC\u5411\u5173\u8054\u524D\u9700\u8981\u80FD\u7F16\u8F91\u539F\u76EE\u6807\u5E93\u7684\u5C5E\u6027\u3002", "Changing this relation requires permission to edit the original database properties.")) : dest && !reverseId && canConfigure(dest) ? item("both", L("\u521B\u5EFA\u53CC\u5411\u5173\u8054", "Add two-way relation"), makeTwoWay) : reverseId ? note(L("\u53CC\u5411\u5173\u8054\u5DF2\u5F00\u542F", "Two-way relation enabled")) : null
   ];
 }
-function rollupSettings(ctx, c, again) {
+function propertyWriter(ctx, c) {
+  const active = viewOwner(), expected = clone(c);
+  return (patch, allow) => {
+    const live = active() ? liveConfig(ctx, c.id) : null;
+    const target = live?.c;
+    const keys = Object.keys(patch);
+    const check = ["name", "type", ...keys];
+    if ("max" in patch || "color" in patch) check.push("style");
+    if (expected.type === "rollup") check.push("rel", "prop", "aggregation");
+    if (!live || live.ctx.configLocked || !target || check.some((key) => !same(expected[key], target[key])) || allow && !allow(live.ctx.db)) {
+      toast(L("\u5C5E\u6027\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u3002\u8BF7\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u3002", "Property or access changed. Reopen settings before saving."));
+      return false;
+    }
+    if (keys.every((key) => same(target[key], patch[key]))) return true;
+    let applied = false;
+    viewChange(live.ctx, () => {
+      Object.assign(target, clone(patch));
+      applied = true;
+    });
+    if (applied) Object.assign(expected, clone(patch));
+    return applied;
+  };
+}
+function rollupSettings(ctx, c, again, update) {
   const rels = ctx.db.columns.filter((x) => x.type === "relation" && x.target);
   const target = column(ctx.db, c.rel)?.target;
   const dest = target ? S.doc?.dbs[target] : void 0;
   if (!rels.length) return note(L("\u8BF7\u5148\u6DFB\u52A0\u5E76\u914D\u7F6E\u4E00\u4E2A\u300C\u5173\u8054\u300D\u5C5E\u6027\u3002", "Create a relation first."));
   const prop = column(dest, c.prop);
+  const targets = new Map(rels.map((r) => [r.id, r.target]));
+  const inputs = new Map(dest?.columns.map((p) => [p.id, { type: p.type, name: p.name }]));
+  const available = (db, rel, key) => {
+    if (!rel) return !key;
+    const link = column(db, rel);
+    const other = link?.target && S.doc?.dbs[link.target];
+    if (!other || other.trash || link?.type !== "relation" || link.target !== targets.get(rel)) return false;
+    if (!key) return true;
+    const prior = inputs.get(key), now = column(other, key);
+    return !!prior && !!now && prior.type === now.type && prior.name === now.name;
+  };
   return [field(L("\u5173\u8054", "Relation"), select([["", L("\u9009\u62E9\u5173\u8054", "Choose a relation"), { placeholder: true }], ...rels.map((x) => [x.id, x.name, { icon: "arrowUpRight" }])], c.rel || "", (id) => {
-    viewChange(ctx, () => {
-      c.rel = id;
-      c.prop = "";
-      c.aggregation = "count";
-    });
-    again();
+    if (update({ rel: id, prop: "", aggregation: "count" }, (db) => available(db, id))) again();
   })), dest ? field(L("\u76EE\u6807\u5C5E\u6027", "Target property"), select([["", L("\u9009\u62E9\u5C5E\u6027", "Property"), { placeholder: true }], ...dest.columns.filter((x) => x !== c).map((x) => [x.id, x.name, { icon: types[x.type]?.[2] }])], c.prop || "", (id) => {
-    viewChange(ctx, () => {
-      c.prop = id;
-      c.aggregation = "count";
-    });
-    again();
-  })) : null, prop ? field(L("\u8BA1\u7B97\u65B9\u5F0F", "Calculate"), select(aggOptions(prop, true), c.aggregation || "count", (id) => viewChange(ctx, () => c.aggregation = id))) : null];
+    if (update({ prop: id, aggregation: "count" }, (db) => available(db, c.rel, id))) again();
+  })) : null, prop ? field(L("\u8BA1\u7B97\u65B9\u5F0F", "Calculate"), select(aggOptions(prop, true), c.aggregation || "count", (id) => update({ aggregation: id }, (db) => available(db, c.rel, c.prop)))) : null];
 }
 function propertySettings(ctx, c, target, selectName = false) {
   if (!c || ctx.configLocked) return;
@@ -1501,6 +1529,7 @@ function propertySettings(ctx, c, target, selectName = false) {
   ctx = resolved.ctx;
   c = resolved.c;
   const r = pos(target), again = () => propertySettings(ctx, c, r);
+  const update = propertyWriter(ctx, c);
   const name = input(c.name, L("\u5C5E\u6027\u540D\u79F0", "Property name"), null, { onkeydown: (e) => {
     if (e.key === "Enter") {
       stop(e);
@@ -1540,39 +1569,36 @@ function propertySettings(ctx, c, target, selectName = false) {
         const source = S.drag.o;
         S.drag = null;
         if (source === o) return;
-        viewChange(ctx, () => {
-          reorderList(c.options, source, o);
-        });
-        again();
+        const options = c.options.slice();
+        if (reorderList(options, source, o) && update({ options })) again();
       };
       list.append(current);
     });
     body.push(list, item("plus", L("\u6DFB\u52A0\u9009\u9879", "Add option"), () => addOption(ctx, c, r, again)));
   }
   if (c.type === "number") {
-    const format = select([["plain", L("\u6570\u5B57", "Number")], ["comma", L("\u5343\u4F4D\u5206\u9694", "With commas")], ["percent", L("\u767E\u5206\u6BD4", "Percent")], ["CNY", "\xA5 CNY"], ["USD", "$ USD"], ["EUR", "\u20AC EUR"], ["JPY", "\xA5 JPY"], ["GBP", "\xA3 GBP"]], c.format || "plain", (v) => viewChange(ctx, () => c.format = v));
+    const format = select([["plain", L("\u6570\u5B57", "Number")], ["comma", L("\u5343\u4F4D\u5206\u9694", "With commas")], ["percent", L("\u767E\u5206\u6BD4", "Percent")], ["CNY", "\xA5 CNY"], ["USD", "$ USD"], ["EUR", "\u20AC EUR"], ["JPY", "\xA5 JPY"], ["GBP", "\xA3 GBP"]], c.format || "plain", (v) => update({ format: v }));
     const mode = select([["number", L("\u6570\u5B57", "Number")], ["bar", L("\u8FDB\u5EA6\u6761", "Bar")], ["ring", L("\u5706\u73AF", "Ring")]], c.style || "number", (v) => {
-      viewChange(ctx, () => c.style = v);
-      again();
+      if (update({ style: v })) again();
     });
     body.push(line(), field(L("\u6570\u5B57\u683C\u5F0F", "Number format"), format), field(L("\u663E\u793A\u4E3A", "Show as"), mode));
     if (c.style && c.style !== "number") {
       const max = input(c.max || 100, "100", null, { type: "number", min: 0.01, onchange: (e) => {
         if (!(e.target instanceof HTMLInputElement)) return;
         const nextMax = Math.max(0.01, Number(e.target.value) || 100);
-        viewChange(ctx, () => c.max = nextMax);
+        update({ max: nextMax });
       } });
-      body.push(field(L("\u6700\u5927\u503C", "Divide by"), max), field(L("\u989C\u8272", "Color"), select(colors.map((key, i) => [key, L(["\u7070\u8272", "\u68D5\u8272", "\u6A59\u8272", "\u9EC4\u8272", "\u7EFF\u8272", "\u84DD\u8272", "\u7D2B\u8272", "\u7C89\u8272", "\u7EA2\u8272"][i], key), { color: key }]), c.color || "green", (v) => viewChange(ctx, () => c.color = v))));
+      body.push(field(L("\u6700\u5927\u503C", "Divide by"), max), field(L("\u989C\u8272", "Color"), select(colors.map((key, i) => [key, L(["\u7070\u8272", "\u68D5\u8272", "\u6A59\u8272", "\u9EC4\u8272", "\u7EFF\u8272", "\u84DD\u8272", "\u7D2B\u8272", "\u7C89\u8272", "\u7EA2\u8272"][i], key), { color: key }]), c.color || "green", (v) => update({ color: v }))));
     }
   }
-  if (["date", "created", "updated"].includes(c.type)) body.push(field(L("\u65E5\u671F\u683C\u5F0F", "Date format"), select([["long", L("\u5B8C\u6574\u65E5\u671F", "Full date")], ["short", "YYYY-MM-DD"], ["relative", L("\u76F8\u5BF9\u65E5\u671F", "Relative")]], c.dateFormat || "long", (v) => viewChange(ctx, () => c.dateFormat = v))));
+  if (["date", "created", "updated"].includes(c.type)) body.push(field(L("\u65E5\u671F\u683C\u5F0F", "Date format"), select([["long", L("\u5B8C\u6574\u65E5\u671F", "Full date")], ["short", "YYYY-MM-DD"], ["relative", L("\u76F8\u5BF9\u65E5\u671F", "Relative")]], c.dateFormat || "long", (v) => update({ dateFormat: v }))));
   if (c.type === "relation") body.push(relationSettings(ctx, c, again));
-  if (c.type === "rollup") body.push(rollupSettings(ctx, c, again));
+  if (c.type === "rollup") body.push(rollupSettings(ctx, c, again, update));
   if (c.type === "formula") body.push(item("sigma", L("\u7F16\u8F91\u516C\u5F0F", "Edit formula"), () => formulaDialog(ctx, c)), note(c.formula || L("\u5C1A\u672A\u8BBE\u7F6E\u516C\u5F0F", "No formula yet")));
   if (c.type === "id") body.push(field(L("\u524D\u7F00", "Prefix"), input(c.prefix || "", "ID", null, { onchange: (e) => {
     if (!(e.target instanceof HTMLInputElement)) return;
     const nextPrefix = e.target.value;
-    viewChange(ctx, () => c.prefix = nextPrefix);
+    update({ prefix: nextPrefix });
   } })));
   body.push(line(), btn(null, L("\u5B8C\u6210", "Done"), () => dismiss(), "btn primary wide-btn"));
   pop(r, body, { width: 284, focus: selectName ? name : null, select: selectName, close: (reason) => {

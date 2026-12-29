@@ -1,6 +1,6 @@
 // Auto-generated from web/editor-structure.ts by ops/web-build.ts. Do not edit directly.
 import {commandQuery} from './editor-commands.js'
-import {S, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave} from './state.js'
+import {S, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave, editablePageTarget} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, sameBlockSlot, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot, inheritSlot, slotOf, MAX_LEVELS, nestedSlots, levelOf, removeLevel} from './page-layout.js'
@@ -511,8 +511,19 @@ function createEditorStructure(host) {
     }
     if (type === "clock" || type === "month" || type === "embed") {
       const kind = type === "month" ? "calendar" : type;
-      if (kind === "embed") widgetSettings({ kind }, (options) => putBlock(p, b, block("widget", "", options), opts));
-      else putBlock(p, b, block("widget", "", { kind, tone: "cream" }), opts);
+      if (kind === "embed") {
+        const current = editablePageTarget(p);
+        const source = opts.source || { type: b.type, html: b.html };
+        widgetSettings({ kind }, (options) => {
+          const page = current(), target = page && host.byId(page, b.id);
+          if (!page || !target || !canInsertAt(page, target, source)) {
+            toast(L("\u63D2\u5165\u4F4D\u7F6E\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u3002\u8F93\u5165\u5185\u5BB9\u4ECD\u5728\u6B64\u5904\u3002", "The insertion point or access changed. Your draft is still here."));
+            return false;
+          }
+          const node = putBlock(page, target, block("widget", "", options), opts);
+          return !!node && page.blocks.includes(node);
+        });
+      } else putBlock(p, b, block("widget", "", { kind, tone: "cream" }), opts);
       return;
     }
     if (type === "bookmark" && !opts.url) {

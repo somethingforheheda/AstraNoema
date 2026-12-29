@@ -1016,3 +1016,118 @@ test('Markdown, bookmark and image prompts resolve live targets and retain draft
     assert.equal(latest.blocks.at(-1).html, 'New heading')
   })
 })
+
+test('property controls edit fresh columns after peer rows and refuse a changed setting or rollup source', async () => {
+  await run(async ({ page, open, update, receive, read, save }) => {
+    const col = (doc, id) => doc.dbs.source.columns.find(c => c.id === id)
+    await update(doc => {
+      col(doc, 'memo').type = 'number'
+      doc.dbs.source.columns.push(
+        { id: 'date', type: 'date', name: 'Date', options: [] },
+        { id: 'roll', type: 'rollup', name: 'Totals', options: [] },
+      )
+      return { dbs: { source: doc.dbs.source } }
+    })
+    await open('host')
+    const openProperty = async id => {
+      await page.locator('.head-cell[data-col="' + id + '"] .head-name').first().click()
+      await page.locator('#pop .item').filter({ hasText: '编辑属性' }).first().click()
+      await page.locator('#pop input[aria-label="属性名称"]').waitFor()
+    }
+    const choose = async (name, value) => {
+      await page.locator('#pop button.picker[aria-label="' + name + '"]').first().click()
+      await page.locator('[role=option]').filter({ hasText: value }).first().click()
+    }
+    const peer = (id, patch = () => {}) => receive(doc => {
+      const db = doc.dbs.source
+      db.order.push(id)
+      db.seq++
+      patch(doc)
+      return { pages: { [id]: { ...doc.pages.ticket, id, title: id, num: db.seq } }, dbs: { source: db } }
+    }, doc => doc?.dbs?.source?.order.includes(id))
+    await openProperty('memo')
+    await peer('row1')
+    const format = await save(() => choose('数字格式', '¥ CNY'))
+    assert.equal(col(format, 'memo').format, 'CNY')
+    assert.ok(format.dbs.source.order.includes('row1'))
+    const style = await save(() => choose('显示为', '进度条'))
+    assert.equal(col(style, 'memo').style, 'bar')
+    const maximum = page.locator('#pop input[type=number]')
+    await maximum.waitFor()
+    await peer('row2')
+    await maximum.fill('240')
+    const max = await save(() => maximum.press('Tab'))
+    assert.equal(col(max, 'memo').max, 240)
+    assert.equal(col(max, 'memo').format, 'CNY')
+    await page.keyboard.press('Escape')
+    await openProperty('date')
+    await peer('row3')
+    const date = await save(() => choose('日期格式', 'YYYY-MM-DD'))
+    assert.equal(col(date, 'date').dateFormat, 'short')
+    await page.keyboard.press('Escape')
+    await openProperty('roll')
+    await peer('row4')
+    const roll = await save(() => choose('关联', 'Project'))
+    assert.equal(col(roll, 'roll').rel, 'project')
+    const input = page.locator('#pop button.picker[aria-label="目标属性"]')
+    await input.waitFor()
+    await peer('row5')
+    const prop = await save(() => choose('目标属性', 'Title'))
+    assert.equal(col(prop, 'roll').prop, 'title')
+    await page.keyboard.press('Escape')
+    await openProperty('date')
+    await peer('row6', doc => { col(doc, 'date').dateFormat = 'relative' })
+    const commits = []
+    page.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') commits.push(r.method())
+    })
+    const stale = page.locator('#toast').getByText(/属性或权限已变化/)
+    await choose('日期格式', '完整日期')
+    await stale.waitFor()
+    assert.equal(col(await read(), 'date').dateFormat, 'relative')
+    await page.keyboard.press('Escape')
+    await openProperty('roll')
+    await peer('row7', doc => { col(doc, 'project').target = 'source' })
+    await choose('计算方式', /不为空|非空|原始值|显示原始/)
+    await stale.waitFor()
+    const latest = await read()
+    assert.equal(col(latest, 'roll').aggregation, 'count')
+    assert.equal(col(latest, 'project').target, 'source')
+    assert.deepEqual(commits, [])
+  })
+})
+
+test('widget settings survive a peer insertion but keep the draft when the same widget changes', async () => {
+  await run(async ({ page, open, receive, update, read, save }) => {
+    await update(({ pages: { ticket } }) => {
+      ticket.blocks.push({ id: 'clock', type: 'widget', kind: 'clock', tone: 'cream', caption: 'Clock' })
+      return { pages: { ticket } }
+    })
+    await open('ticket')
+    const clock = doc => doc.pages.ticket.blocks.find(b => b.id === 'clock')
+    const edit = async value => {
+      await page.locator('[data-bid=clock]').hover()
+      await page.locator('[data-bid=clock] [aria-label="小组件设置"]').click()
+      await caption.fill(value)
+    }
+    const caption = page.locator('#dialog .widget-form input[maxlength="160"]')
+    const apply = page.locator('#dialog .widget-form .primary')
+    await edit('New caption')
+    await receive(doc => {
+      doc.pages.ticket.blocks.unshift({ id: 'first', type: 'text', html: 'Another paragraph' })
+      return { pages: { ticket: doc.pages.ticket } }
+    }, doc => doc?.pages?.ticket?.blocks[0].id === 'first')
+    const current = await save(() => apply.click())
+    assert.equal(clock(current).caption, 'New caption')
+    assert.equal(current.pages.ticket.blocks[0].id, 'first')
+    await edit('Local draft')
+    await receive(doc => {
+      clock(doc).caption = 'Peer caption'
+      return { pages: { ticket: doc.pages.ticket } }
+    }, doc => doc?.pages?.ticket && clock(doc)?.caption === 'Peer caption')
+    await apply.click()
+    await page.locator('#toast').getByText(/小组件或权限已变化/).waitFor()
+    assert.equal(await caption.inputValue(), 'Local draft')
+    assert.equal(clock(await read()).caption, 'Peer caption')
+  })
+})

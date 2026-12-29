@@ -25,7 +25,7 @@ export function widgetURL(value: unknown): string {
   }
 }
 
-export function widgetSettings(src: Partial<Block>, onSave: (next: Partial<Block>) => void) {
+export function widgetSettings(src: Partial<Block>, onSave: (next: Partial<Block>) => boolean) {
   const kind = src.kind || 'clock',
     embed = kind === 'embed'
   let tone = tones.includes(src.tone || '') ? src.tone! : 'cream'
@@ -58,16 +58,16 @@ export function widgetSettings(src: Partial<Block>, onSave: (next: Partial<Block
       height.focus()
       return
     }
-    closeModal()
-    onSave({
+    const applied = onSave({
       kind,
       tone,
       ...(address ? { url: address } : {}),
       ...(height.value ? { height: Number(height.value) } : {}),
       ...(caption.value ? { caption: caption.value } : {}),
     })
+    if (applied && dialog.isConnected) closeModal()
   }
-  modal(
+  const dialog = modal(
     [
       modalHead(
         embed
@@ -239,7 +239,7 @@ function webEmbed(b: Block) {
   reset()
   return box
 }
-export function pageWidget(b: Block, save?: (next: Partial<Block>) => void) {
+export function pageWidget(b: Block, edit?: () => void) {
   const tone = tones.includes(b.tone || '') ? b.tone : 'cream'
   const body = div(
     'widget-body tone-' + tone,
@@ -247,8 +247,8 @@ export function pageWidget(b: Block, save?: (next: Partial<Block>) => void) {
   )
   if (typeof b.height === 'number' && Number.isFinite(b.height))
     body.style.height = Math.max(120, Math.min(1200, b.height)) + 'px'
-  const controls = save
-    ? ib('settings', L('小组件设置', 'Widget settings'), () => widgetSettings(b, save), 'widget-edit tiny')
+  const controls = edit
+    ? ib('settings', L('小组件设置', 'Widget settings'), edit, 'widget-edit tiny')
     : null
   return div('page-widget', body, controls, b.caption ? div('media-caption', b.caption) : null)
 }

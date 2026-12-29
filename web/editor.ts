@@ -1,10 +1,10 @@
 import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
-import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner} from './state.js'
+import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
 import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
-import {pageWidget} from './page-widgets.js'
+import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,plainParagraph,paragraphNodes} from './blocks.js'
 import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
@@ -661,12 +661,25 @@ function blockContents(p:EditorPage,b:Block,i:number,num:number):Node|null{
     link.oncontextmenu=(e:MouseEvent)=>{stop(e);S.pageMenu?.(dest,e,true)}
     return link
   }
-  if(b.type==='widget')return pageWidget(b,p.locked?undefined:next=>{
-    if(!blockEditable(p,b))return
-    change(title(p),()=>{
-      delete b.url;delete b.caption;delete b.height
-      Object.assign(b,next)
-    },true,p)
+  if(b.type==='widget')return pageWidget(b,p.locked?undefined:()=>{
+    const current=editablePageTarget(p)
+    const settings=(item:Partial<Block>)=>[item.kind,item.tone,item.url,item.caption,item.height]
+    const original=settings(b)
+    widgetSettings(b,next=>{
+      const live=current(),target=live&&byId(live,b.id)
+      if(!live||!target||target.type!=='widget'||!same(original,settings(target))){
+        toast(L('小组件或权限已变化，未保存。输入内容仍在此处。','The widget or access changed. Your draft is still here.'))
+        return false
+      }
+      if(same(original,settings(next)))return true
+      let applied=false
+      change(title(live),()=>{
+        delete target.url;delete target.caption;delete target.height
+        Object.assign(target,next)
+        applied=true
+      },true,live)
+      return applied
+    })
   })
   if(b.type==='bookmark'){
     const url=safeURL(b.url)

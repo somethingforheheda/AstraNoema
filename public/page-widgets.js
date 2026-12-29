@@ -49,16 +49,16 @@ function widgetSettings(src, onSave) {
       height.focus();
       return;
     }
-    closeModal();
-    onSave({
+    const applied = onSave({
       kind,
       tone,
       ...address ? { url: address } : {},
       ...height.value ? { height: Number(height.value) } : {},
       ...caption.value ? { caption: caption.value } : {}
     });
+    if (applied && dialog.isConnected) closeModal();
   };
-  modal(
+  const dialog = modal(
     [
       modalHead(
         embed ? L("\u5D4C\u5165\u7F51\u9875", "Embed web page") : kind === "clock" ? L("\u65F6\u949F", "Clock") : L("\u8FF7\u4F60\u6708\u5386", "Mini calendar")
@@ -217,7 +217,7 @@ function webEmbed(b) {
   reset();
   return box;
 }
-function pageWidget(b, save) {
+function pageWidget(b, edit) {
   const tone = tones.includes(b.tone || "") ? b.tone : "cream";
   const body = div(
     "widget-body tone-" + tone,
@@ -225,7 +225,7 @@ function pageWidget(b, save) {
   );
   if (typeof b.height === "number" && Number.isFinite(b.height))
     body.style.height = Math.max(120, Math.min(1200, b.height)) + "px";
-  const controls = save ? ib("settings", L("\u5C0F\u7EC4\u4EF6\u8BBE\u7F6E", "Widget settings"), () => widgetSettings(b, save), "widget-edit tiny") : null;
+  const controls = edit ? ib("settings", L("\u5C0F\u7EC4\u4EF6\u8BBE\u7F6E", "Widget settings"), edit, "widget-edit tiny") : null;
   return div("page-widget", body, controls, b.caption ? div("media-caption", b.caption) : null);
 }
 export {pageWidget, widgetSettings, widgetTypes, widgetURL}

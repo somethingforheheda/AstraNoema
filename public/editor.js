@@ -1,10 +1,10 @@
 // Auto-generated from web/editor.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner} from './state.js'
+import {S, change, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner, editablePageTarget} from './state.js'
 import {workspaceName, block, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, trashed, blockSubtreeEnd, indentTrees, newView, createDB, col, uid, clamp, safeURL, same, colors, parseDelimited, importedCaption} from './model.js'
 import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, toast, tip, L, stop, isComposingInput} from './ui.js'
 import {cleanHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, editorText, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
-import {pageWidget} from './page-widgets.js'
+import {pageWidget, widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, plainParagraph, paragraphNodes} from './blocks.js'
 import {mediaBlock, editBlockLabel, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
@@ -749,14 +749,27 @@ function blockContents(p, b, i, num) {
     };
     return link;
   }
-  if (b.type === "widget") return pageWidget(b, p.locked ? void 0 : (next) => {
-    if (!blockEditable(p, b)) return;
-    change(title(p), () => {
-      delete b.url;
-      delete b.caption;
-      delete b.height;
-      Object.assign(b, next);
-    }, true, p);
+  if (b.type === "widget") return pageWidget(b, p.locked ? void 0 : () => {
+    const current = editablePageTarget(p);
+    const settings = (item2) => [item2.kind, item2.tone, item2.url, item2.caption, item2.height];
+    const original = settings(b);
+    widgetSettings(b, (next) => {
+      const live = current(), target = live && byId(live, b.id);
+      if (!live || !target || target.type !== "widget" || !same(original, settings(target))) {
+        toast(L("\u5C0F\u7EC4\u4EF6\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u3002\u8F93\u5165\u5185\u5BB9\u4ECD\u5728\u6B64\u5904\u3002", "The widget or access changed. Your draft is still here."));
+        return false;
+      }
+      if (same(original, settings(next))) return true;
+      let applied = false;
+      change(title(live), () => {
+        delete target.url;
+        delete target.caption;
+        delete target.height;
+        Object.assign(target, next);
+        applied = true;
+      }, true, live);
+      return applied;
+    });
   });
   if (b.type === "bookmark") {
     const url = safeURL(b.url);
