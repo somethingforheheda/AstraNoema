@@ -32,11 +32,39 @@ def visible_layout(scope, layout):
         pid = key.split(":")[1]
         return scope.role(pid) and not scope.hidden(pid)
 
+    if "collections" in layout:
+        layout["collections"] = [
+            rule for rule in layout["collections"]
+            if not rule.get("parent") or visible("page:" + rule["parent"])
+        ]
     for tab in layout["tabs"]:
         for group in ("shortcuts", "sections"):
             tab[group] = [key for key in tab[group] if visible(key)]
         tab["options"] = {k: v for k, v in tab["options"].items() if k in tab["sections"]}
     return layout
+
+
+def _collections(scope, rules):
+    bad = "动态集合设置无效"
+    need(isinstance(rules, list) and len(rules) <= 32, bad, 422)
+    ids = set()
+    clean = []
+    for row in rules:
+        need(isinstance(row, dict) and ident(row.get("id")) and row["id"] not in ids, bad, 422)
+        ids.add(row["id"])
+        name, term, mode = row.get("name"), row.get("term"), row.get("scope")
+        days, parent, files = row.get("days"), row.get("parent"), row.get("files")
+        need(isinstance(name, str) and name.strip() and len(name) <= 48
+             and isinstance(term, str) and len(term) <= 128
+             and type(days) is int and days in (0, 1, 7, 14, 30, 90)
+             and mode in ("all", "root", "nested", "record", "tree")
+             and files in ("any", "with", "without") and type(row.get("favorite")) is bool
+             and (ident(parent) if mode == "tree" else parent == ""), bad, 422)
+        if mode == "tree":
+            need(scope.role(parent) and not scope.hidden(parent))
+        clean.append(dict(id=row["id"], name=name.strip(), term=term.strip(), days=days,
+                          scope=mode, parent=parent, files=files, favorite=row["favorite"]))
+    return clean
 
 
 def save_layout(scope, msg):
@@ -83,6 +111,9 @@ def save_layout(scope, msg):
         # sync does not carry sidebar changes made in another window.
         raise Problem("侧边栏已在其他窗口更新，请核对后重试", 409,
                       sidebar=visible_layout(scope, prefs.get("sidebar")), access=scope.access)
+    rules = _collections(scope, msg["collections"]) if "collections" in msg else prefs.get("sidebar", {}).get("collections")
     prefs["sidebar"] = dict(tabs=clean, version=version + 1)
+    if rules is not None:
+        prefs["sidebar"]["collections"] = rules
     db.execute("UPDATE users SET prefs=? WHERE id=?", (dump(prefs), user.id))
-    return prefs["sidebar"]
+    return visible_layout(scope, prefs["sidebar"])

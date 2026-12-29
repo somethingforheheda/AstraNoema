@@ -1172,6 +1172,7 @@ export class Sync {
       if (!fullSync && !visibleRoleChange) restoreCell?.()
     }
     if (affected.size || render || accessChanged) S.team.refreshPlanAccess?.()
+    if (affected.size || render || nav || accessChanged) document.dispatchEvent(new CustomEvent('ink:pages-changed'))
     if (this.online.length && (render || nav || affected.size)) S.team.paint?.()
     // Discussion events missed while disconnected do not advance document
     // revisions. Refresh after applying current access, even for an empty delta.

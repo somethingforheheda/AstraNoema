@@ -559,6 +559,7 @@ export interface TeamSession {
   createWorkspace(...args: unknown[]): unknown
   openInbox(...args: unknown[]): unknown
   settings(...args: unknown[]): unknown
+  saveCollections?(rules: import('./collection-schema.js').CollectionRule[], version: number): Promise<boolean>
   sidebar(...args: unknown[]): TeamSidebarView | null | undefined
   bar(...args: unknown[]): unknown[]
   barScope(...args: unknown[]): unknown

@@ -11,6 +11,7 @@ import { watchSession } from './widgets'
 import { members, share, makePrivate } from './members'
 import { inbox, reminder, unread, refresh as refreshSocial } from './social'
 import { cfg } from './ai-config'
+import type { CollectionRule } from '../web/collection-schema.ts'
 import { isLayout, type Options, type Tab } from './sidebar-layout'
 import { bindTeamSpaceDrop } from './sidebar-space-drop'
 import { guardCreateGesture, joinedTeamspaces, startCollab } from './sidebar-collab'
@@ -75,6 +76,7 @@ const limitText = (n: number) => n ? n + L(' 项', ' items') : L('全部', 'All'
 let draft: Tab[] | undefined
 let pending: Tab[] | undefined
 let saving = false
+let savingRules = false
 let dirty = false
 let version = 0
 let conflict = false
@@ -100,7 +102,7 @@ function sidebarSession() {
     }
   }
   pending = undefined
-  saving = false
+  saving = savingRules = false
   access = S.team.access
   ownsSidebar = watchSession()
   return ownsSidebar
@@ -120,7 +122,7 @@ function chooseTab(id: string) {
 }
 function customize() {
   sidebarSession()
-  if (saving) return toast(L('正在保存，请稍后再试', 'Saving, please try again shortly'))
+  if (saving || savingRules) return toast(L('正在保存，请稍后再试', 'Saving, please try again shortly'))
   if (!draft) {
     version = S.team.info.sidebar?.version || 0
     conflict = false
@@ -196,8 +198,50 @@ async function save(tabs: Tab[]) {
     }
   }
 }
+// Rule edits use the same optimistic version as pins. Never retry a stale copy
+// over changes from another tab, or acknowledge an old server ignoring rules.
+export async function saveCollections(collections: CollectionRule[], base: number) {
+  const team = S.team, owner = sidebarSession()
+  const current = () => owner === ownsSidebar && owner() && team.access === access
+  if (!current() || team.public) return false
+  if (draft || saving || savingRules) throw Error(L('请先完成侧边栏编辑', 'Finish editing the sidebar first'))
+  const outdated = L('侧边栏已更新，请重新打开集合', 'The sidebar changed. Reopen the collection.')
+  if ((team.info.sidebar?.version || 0) !== base) throw Error(outdated)
+  savingRules = true
+  try {
+    const saved = await send<unknown>('sidebar-save', { version: base, tabs: currentTabs(), collections })
+    if (!current()) return false
+    if (!isLayout(saved) || saved.version !== base + 1 || saved.version < (team.info.sidebar?.version || 0))
+      throw Error(outdated)
+    team.info.sidebar = saved
+    team.saveCacheMeta?.()
+    const rules = saved.collections
+    if (!rules || rules.length !== collections.length || collections.some((rule, i) =>
+      (Object.keys(rule) as (keyof CollectionRule)[]).some(key => rules[i][key] !== rule[key])))
+      throw Error(L('服务端未保存动态集合，请重新打开后重试', 'Collection was not saved. Reopen and retry.'))
+    return true
+  } catch (error) {
+    if (!current()) return false
+    if (error instanceof Issue && error.status === 409 && error.data.access === access) {
+      const { sidebar } = error.data
+      if (isLayout(sidebar) && sidebar.version >= (team.info.sidebar?.version || 0)) {
+        team.info.sidebar = sidebar
+        team.saveCacheMeta?.()
+      }
+      throw Error(outdated)
+    }
+    throw error
+  } finally {
+    if (current()) {
+      savingRules = false
+      renderSidebar()
+    }
+  }
+}
+
 function edit(update: (tab: Tab, tabs: Tab[]) => void) {
   sidebarSession()
+  if (savingRules) return toast(L('正在保存动态集合', 'Saving collection'))
   if (draft && saving) return
   const tabs = draft || structuredClone(currentTabs())
   update(currentTab(tabs), tabs)
@@ -809,6 +853,7 @@ export function sidebar(nav: Navigation) {
   const tab = currentTab(currentTabs())
   const list: HTMLElement = div('side-list bl-side-list')
   list.dataset.tab = tab.id + (draft ? ':edit' : '')
+  if (!draft && (tab.id === 'home' || tab.shortcuts.includes('library'))) list.dataset.collections = 'true'
   let footer
   if (draft) {
     list.append(editGroup(tab, 'shortcuts'), editGroup(tab, 'sections'))

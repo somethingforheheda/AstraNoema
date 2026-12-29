@@ -4,6 +4,7 @@
 // and page-less AI chat inbox notifications.
 import './page-layout.mjs'
 import './page-outline.mjs'
+import './collections.mjs'
 import './staged-pages.mjs'
 import './shared-index.mjs'
 import assert from 'node:assert/strict'

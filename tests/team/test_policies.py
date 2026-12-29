@@ -1699,3 +1699,36 @@ def test_relation_contract_hidden_target(server, hidden, change):
     else:
         commit(peer, post(peer, "sync"), {target: original})
     assert post(owner, "sync")["doc"]["pages"][rid]["props"] == {"body": [target]}
+
+
+def test_dynamic_collections_visible_versioned_and_private(server):
+    app, owner, _ = server
+    peer = add(app, owner, "collection-peer")
+    member = post(peer, "sync")["user"]["id"]
+    pid = post(owner, "sync")["doc"]["home"]
+    tabs = [dict(id="home", name="主页", shortcuts=["library"], sections=[], options={})]
+    rule = dict(id="reports", name="近两周的附件", scope="tree", parent=pid, days=14,
+                term="报告", files="with", favorite=False)
+    ordinary = dict(rule, id="other", name="收藏", scope="all", parent="", favorite=True)
+    post(peer, "sidebar-save", 403, version=0, tabs=tabs, collections=[rule])
+    post(owner, "grant", page=pid, target=member, role=1)
+    for bad in (None, {}, [rule, rule], [dict(rule, days=True)], [dict(rule, scope="all")],
+                [dict(rule, scope="foreign")], [dict(rule, days=15)], [dict(rule, parent="")],
+                [dict(rule, files="bad")], [dict(rule, name=" ")], [dict(rule, name="a"*49)],
+                [dict(rule, term="b"*129)], [dict(rule, favorite=1)],
+                [dict(rule, id=str(i)) for i in range(33)]):
+        post(peer, "sidebar-save", 422, version=0, tabs=tabs, collections=bad)
+    before = post(peer, "sync")
+    saved = post(peer, "sidebar-save", version=0, tabs=tabs, collections=[rule, ordinary])
+    assert saved["collections"] == [rule, ordinary]
+    assert post(owner, "sync")["sidebar"] is None
+    assert post(peer, "sync")["sidebar"] == saved
+    assert post(peer, "sync")["rev"] == before["rev"]
+    latest = post(peer, "sidebar-save", version=1, tabs=tabs)
+    assert latest == dict(saved, version=2)
+    post(owner, "grant", page=pid, target=member, role=0)
+    redacted = dict(latest, collections=[ordinary])
+    assert post(peer, "sync")["sidebar"] == redacted
+    conflict = post(peer, "sidebar-save", 409, version=1, tabs=tabs, collections=[])
+    assert conflict["sidebar"] == redacted
+    assert post(peer, "sidebar-save", version=2, tabs=tabs, collections=[])["collections"] == []

@@ -112,6 +112,46 @@ const SHORTCUTS: &[&str] = &[
 const SECTIONS: &[&str] = &[
     "recent", "favorite", "shared", "private", "spaces", "chats", "agents", "upcoming", "meetings",
 ];
+fn collections(s: &Scope, rules: &J) -> Result<J> {
+    const BAD: &str = "动态集合设置无效";
+    ensure(rules.is_array() && rules.items().len() <= 32, 422, BAD)?;
+    let mut ids = HashSet::new();
+    let mut clean = Vec::new();
+    for r in rules.items() {
+        let id = r["id"].s();
+        let name = text(&r["name"], 48, false)?.trim();
+        let term = text(&r["term"], 128, true)?.trim();
+        let scope = r["scope"].s();
+        let files = r["files"].s();
+        let parent = r["parent"].s();
+        ensure(
+            ident(id)
+                && ids.insert(id)
+                && !name.is_empty()
+                && matches!(r["days"].as_i64(), Some(0 | 1 | 7 | 14 | 30 | 90))
+                && matches!(scope, "all" | "root" | "nested" | "record" | "tree")
+                && matches!(files, "any" | "with" | "without")
+                && r["favorite"].is_boolean()
+                && r["parent"].is_string()
+                && if scope == "tree" {
+                    ident(parent)
+                } else {
+                    parent.is_empty()
+                },
+            422,
+            BAD,
+        )?;
+        if scope == "tree" {
+            need(s.role(parent) > 0 && !s.hidden(parent))?;
+        }
+        clean.push(
+            json!({"id":id, "name":name, "term":term, "days":r["days"], "scope":scope,
+            "parent":parent,"files":files, "favorite":r["favorite"]}),
+        );
+    }
+    Ok(J::Array(clean))
+}
+
 pub fn sidebar(s: &Scope, m: &J) -> Result<J> {
     need(!s.u.public())?;
     let tabs = m["tabs"].items();
@@ -207,9 +247,18 @@ pub fn sidebar(s: &Scope, m: &J) -> Result<J> {
         conflict.1["access"] = json!(s.cat.epoch);
         return Err(conflict);
     }
+    // Older clients only edit tabs. Preserve this account's saved rules.
+    let rules = if m.get("collections").is_some() {
+        collections(s, &m["collections"])?
+    } else {
+        p["sidebar"]["collections"].clone()
+    };
     p["sidebar"] = json!({"version":v+1,"tabs":clean});
+    if rules.is_array() {
+        p["sidebar"]["collections"] = rules;
+    }
     set_prefs(s.db, &s.u.id, &p)?;
-    Ok(p["sidebar"].take())
+    crate::projection::visible_layout(s, p["sidebar"].take())
 }
 const SECONDARY_READY_KEY: &str = "automation_secondary_ready";
 const LEGACY_BACKLOG_JOB_INFO: &str =

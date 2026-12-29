@@ -542,3 +542,15 @@ button.picker:disabled{cursor:not-allowed}
 /* High contrast mode */
 [data-contrast="high"][data-theme="dark"]{--fg:#ffffff;--muted:#c7cbd1;--border:#3c4048;--border2:#525864;--hover:#2a2e35}
 [data-contrast="high"][data-theme="light"]{--fg:#0b0d12;--muted:#3c424d;--border:#b8bfc9;--border2:#8e97a4;--hover:#e7ebf0}
+
+.collection-row{display:flex;align-items:center;gap:2px}
+.collection-row>.nav-btn{flex:1}
+.collection-row>.icon-btn{opacity:0}
+.collection-row:is(:hover,:focus-within)>.icon-btn,[data-section=collections] .side-section-head .icon-btn{visibility:visible;opacity:1}
+.collection-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.collection-edit .field[hidden]{display:none}
+.collection-parent{display:block;overflow:hidden;text-overflow:ellipsis;text-align:start;cursor:pointer;white-space:nowrap}
+.collection-parent:hover{background:var(--hover)}
+.collection-edit .modal-foot{align-items:center}
+.collection-count{margin-inline-end:6px}
+@media (hover:none){.collection-row>.icon-btn{opacity:1}}

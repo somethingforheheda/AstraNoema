@@ -1,6 +1,8 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
 import {S, hasPageAccess, viewOwner, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
+import {collectionSection, currentCollection, watchCollection} from './collections.js'
+import {collectionFilter} from './collection-rules.js'
 import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
@@ -641,7 +643,12 @@ function highlightText(source, q) {
 function search(initial = "", opts = {}) {
   const belongs = viewOwner(), index = S.team?.searchIndex;
   const headline = opts.title || (opts.library ? L("\u9875\u9762\u5E93", "Library") : L("\u641C\u7D22", "Search"));
-  const allowed = () => S.doc ? pages(S.doc).filter((p) => hasPageAccess(p) && (opts.allow ? opts.allow(p) : true)) : [];
+  const rule = opts.collection;
+  const allowed = () => {
+    if (!S.doc || rule && !currentCollection(rule)) return [];
+    const filter = rule ? collectionFilter(S.doc, rule) : opts.allow;
+    return pages(S.doc).filter((p) => hasPageAccess(p) && (!filter || filter(p)));
+  };
   let all = allowed(), rev = S.rev, edit = S.editSerial, access = S.team?.access || 0, sequence = 0, waiting = false, openWhenReady = 0, drawnKey = "";
   const box = input(initial, opts.title || L("\u641C\u7D22\u9875\u9762\u3001\u5185\u5BB9\u6216\u5FEB\u6377\u64CD\u4F5C\u2026", "Search pages, content or actions\u2026"), draw, { class: "search-box", autocomplete: "off" });
   const results = div("search-results");
@@ -697,7 +704,7 @@ function search(initial = "", opts = {}) {
       draw(void 0, void 0, true);
       return null;
     }
-    if (live.template || opts.allow && !opts.allow(live) || !matchesKind(live, kind.value)) {
+    if (live.template || opts.allow && !opts.allow(live) || !matchesKind(live, kind.value) || rule && (!currentCollection(rule) || !S.doc || !collectionFilter(S.doc, rule)(live))) {
       toast(L("\u8BE5\u9875\u9762\u5DF2\u4E0D\u5728\u5F53\u524D\u8303\u56F4\u5185", "This page is no longer in the current scope"));
       draw(void 0, void 0, true);
       return null;
@@ -869,7 +876,7 @@ function search(initial = "", opts = {}) {
         }
       }
       if (!matches.length && !matchedActions.length && !(opts.root && !q)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
-      if (!opts.pick && q && canCreate && !batch.exact) {
+      if (!opts.pick && !rule && q && canCreate && !batch.exact) {
         results.append(item("plus", L("\u65B0\u5EFA\u9875\u9762\u300C" + rawQ + "\u300D", 'Create page "' + rawQ + '"'), () => {
           closeModal();
           newNote(null, false, "", rawQ);
@@ -893,18 +900,34 @@ function search(initial = "", opts = {}) {
     });
   }
   draw();
+  let unwatch;
   const panel = modal([
     div("search-line", icon("search", 22), box, ib("x", L("\u5173\u95ED", "Close"), closeModal)),
     div("search-options", kind, sort, grow(), span("meta", headline)),
     askAI,
     results,
     div("search-footer", span("", L("\u2191\u2193 \u9009\u62E9\u3000\u21B5 \u6253\u5F00\u3000Esc \u5173\u95ED", "\u2191\u2193 Select\u3000\u21B5 Open\u3000Esc Close")), grow(), icon("page", 15), workspaceName(S.doc))
-  ], { cls: "search-modal", width: 680, arrows: true, focus: box, title: headline, close: () => {
+  ], { cls: "search-modal", width: 680, arrows: true, focus: box, title: headline, stack: opts.stack, close: () => {
+    unwatch?.();
     sequence++;
     waiting = false;
     openWhenReady = 0;
     index?.cancel?.();
   } });
+  if (rule) {
+    let day = dayKey();
+    unwatch = watchCollection(() => {
+      if (!box.isConnected || !usable()) return;
+      if (!currentCollection(rule)) {
+        closeModal();
+        return;
+      }
+      if (stale() || day !== dayKey()) {
+        day = dayKey();
+        draw(void 0, void 0, true);
+      }
+    });
+  }
   const guard = (event) => {
     if (!usable()) {
       event.preventDefault();
@@ -1443,6 +1466,15 @@ function renderSidebar() {
     btn("trash", L("\u56DE\u6536\u7AD9", "Trash"), () => trashView(), "nav-btn")
   );
   activeChildIndex = null;
+  if (!S.team?.public && (!custom || list.dataset.collections === "true")) {
+    const collections = collectionSection({
+      open: (r) => search("", { library: true, title: r.name, collection: r }),
+      pick: (accept) => search("", { title: L("\u9009\u62E9\u4E0A\u7EA7\u9875\u9762", "Choose a parent page"), pick: accept, stack: true }),
+      section,
+      redraw: renderSidebar
+    });
+    list.insertBefore(collections, list.querySelector(":scope > .side-section,:scope > .bl-side-utility"));
+  }
   const versions = ib("history", L("\u7248\u672C\u8BB0\u5F55", "Version history"), showHistory, "side-history", 19);
   versions.hidden = !canManagePage(page());
   root.replaceChildren(...[

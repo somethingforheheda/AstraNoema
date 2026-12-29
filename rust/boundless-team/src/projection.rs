@@ -197,6 +197,12 @@ pub fn visible_layout(s: &Scope, mut layout: J) -> Result<J> {
     if !layout.yes() {
         return Ok(J::Null);
     }
+    if let Some(rules) = layout.get_mut("collections").and_then(J::as_array_mut) {
+        rules.retain(|r| {
+            let parent = r["parent"].s();
+            parent.is_empty() || s.role(parent) > 0 && !s.hidden(parent)
+        });
+    }
     for tab in layout["tabs"].list_mut()? {
         for group in ["shortcuts", "sections"] {
             tab[group].list_mut()?.retain(|k| {

@@ -1,5 +1,8 @@
 import {S,hasPageAccess,viewOwner,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
+import {collectionSection,currentCollection,watchCollection} from './collections.js'
+import {collectionFilter} from './collection-rules.js'
+import type {CollectionRule} from './collection-schema.js'
 import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
@@ -13,7 +16,7 @@ import type {Database,NotebookDoc,Page,View} from './types.js'
 
 type MenuAnchor=Element|MouseEvent|Pick<DOMRect,'top'|'left'|'right'|'bottom'|'height'|'width'>
 type SearchOptions={
-  title?:string,library?:boolean,kind?:string,root?:boolean,
+  title?:string,library?:boolean,kind?:string,root?:boolean,stack?:boolean,collection?:CollectionRule,
   pick?:(page:Page|null)=>void,allow?:(page:Page)=>boolean
 }
 type SearchEntry={p:Page,score:number,at:number,index:number,weight:number}
@@ -542,7 +545,12 @@ export {hasPageAccess}
 export function search(initial='',opts:SearchOptions = {}){
   const belongs=viewOwner(),index=S.team?.searchIndex
   const headline=opts.title|| (opts.library?L('页面库','Library'):L('搜索','Search'))
-  const allowed=()=>S.doc?pages(S.doc).filter(p=>hasPageAccess(p)&&(opts.allow?opts.allow(p):true)):[]
+  const rule=opts.collection
+  const allowed=()=>{
+    if(!S.doc||rule&&!currentCollection(rule))return []
+    const filter=rule?collectionFilter(S.doc,rule):opts.allow
+    return pages(S.doc).filter(p=>hasPageAccess(p)&&(!filter||filter(p)))
+  }
   let all:Page[]=allowed(), rev=S.rev, edit=S.editSerial, access=S.team?.access||0, sequence=0, waiting=false, openWhenReady=0, drawnKey=''
   const box:HTMLInputElement=input(initial,opts.title||L('搜索页面、内容或快捷操作…','Search pages, content or actions…'),draw,{class:'search-box',autocomplete:'off'})
   const results=div('search-results')
@@ -593,7 +601,8 @@ export function search(initial='',opts:SearchOptions = {}){
       draw(undefined,undefined,true)
       return null
     }
-    if(live.template||(opts.allow&&!opts.allow(live))||!matchesKind(live,kind.value)){
+    if(live.template||(opts.allow&&!opts.allow(live))||!matchesKind(live,kind.value)||
+      rule&&(!currentCollection(rule)||!S.doc||!collectionFilter(S.doc,rule)(live))){
       toast(L('该页面已不在当前范围内','This page is no longer in the current scope'))
       draw(undefined,undefined,true)
       return null
@@ -751,7 +760,7 @@ export function search(initial='',opts:SearchOptions = {}){
         }
       }
       if(!matches.length&&!matchedActions.length&&!(opts.root&&!q))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
-      if(!opts.pick&&q&&canCreate&&!batch.exact){
+      if(!opts.pick&&!rule&&q&&canCreate&&!batch.exact){
         results.append(item('plus',L('新建页面「'+rawQ+'」','Create page "'+rawQ+'"'),()=>{closeModal();newNote(null,false,'',rawQ)},L('新页面','New'),'search-create'))
       }
       if(initial)activateFirst()
@@ -772,16 +781,26 @@ export function search(initial='',opts:SearchOptions = {}){
     })
   }
   draw()
+  let unwatch:(()=>void)|undefined
   const panel=modal([div('search-line',icon('search',22),box,ib('x',L('关闭','Close'),closeModal)),
     div('search-options',kind,sort,grow(),span('meta',headline)),
     askAI,results,
     div('search-footer',span('',L('↑↓ 选择　↵ 打开　Esc 关闭','↑↓ Select　↵ Open　Esc Close')),grow(),icon('page',15),workspaceName(S.doc))
-  ],{cls:'search-modal',width:680,arrows:true,focus:box,title:headline,close:()=>{
+  ],{cls:'search-modal',width:680,arrows:true,focus:box,title:headline,stack:opts.stack,close:()=>{
+    unwatch?.()
     sequence++
     waiting=false
     openWhenReady=0
     index?.cancel?.()
   }})
+  if(rule){
+    let day=dayKey()
+    unwatch=watchCollection(()=>{
+      if(!box.isConnected||!usable())return
+      if(!currentCollection(rule)){closeModal();return}
+      if(stale()||day!==dayKey()){day=dayKey();draw(undefined,undefined,true)}
+    })
+  }
   const guard=(event:Event)=>{if(!usable()){event.preventDefault();event.stopImmediatePropagation()}}
   panel.addEventListener('keydown',guard,true)
   panel.addEventListener('click',guard,true)
@@ -1260,6 +1279,14 @@ export function renderSidebar(){
     section('private',L('我的页面','Private'),renderChunkedTree(tree),[ib('plus',L('新建页面','New page'),()=>newNote(),'tiny')]),
     div('spacer'),btn('trash',L('回收站','Trash'),()=>trashView(),'nav-btn'))
   activeChildIndex=null
+  if(!S.team?.public&&(!custom||list.dataset.collections==='true')){
+    const collections=collectionSection({
+      open:r=>search('',{library:true,title:r.name,collection:r}),
+      pick:accept=>search('',{title:L('选择上级页面','Choose a parent page'),pick:accept,stack:true}),
+      section,redraw:renderSidebar
+    })
+    list.insertBefore(collections,list.querySelector(':scope > .side-section,:scope > .bl-side-utility'))
+  }
   const versions=ib('history',L('版本记录','Version history'),showHistory,'side-history',19)
   versions.hidden=!canManagePage(page())
   root.replaceChildren(...[

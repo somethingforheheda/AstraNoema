@@ -49,7 +49,7 @@ import {
   syncDiscussionPane,
   type DiscussionRead,
 } from './social'
-import { sidebar, pinViewItem, refreshSidebar, customizeSidebar } from './sidebar'
+import { sidebar, pinViewItem, refreshSidebar, customizeSidebar, saveCollections } from './sidebar'
 import { assistant } from './assistant'
 import { cfg } from './ai-config'
 import { label } from '../public/ui.js'
@@ -457,6 +457,7 @@ class Team extends Sync {
     void refresh(batch).catch(fail)
   }
   sidebar = sidebar
+  saveCollections = saveCollections
   pinViewItem = pinViewItem
   refreshSidebar = refreshSidebar
   workspaceButton() {
