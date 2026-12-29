@@ -1,5 +1,6 @@
 // Auto-generated from web/font-picker.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title} from './state.js'
+import {S} from './state.js'
+import {changePageAppearance} from './blocks.js'
 import {$$, btn, dismiss, div, L, span, stop} from './ui.js'
 import {pageFont, pageFonts} from './page-fonts.js'
 function pageFontPicker(page) {
@@ -35,9 +36,9 @@ function pageFontPicker(page) {
       const valid = current() && row.isConnected;
       dismiss("select");
       if (valid && current() && pageFont(page.font) !== id)
-        change(title(page), () => {
+        changePageAppearance(page, () => {
           page.font = id;
-        }, true, page, "", "page");
+        });
     }, "font-btn font-" + id + (selected === id ? " selected" : ""));
     button.setAttribute("aria-pressed", String(selected === id));
     button.setAttribute("aria-label", L(zh, en));

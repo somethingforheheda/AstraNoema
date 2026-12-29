@@ -7,7 +7,7 @@ import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,rowLookup,listNumber,paragraphNodes,LOCAL_PATCH_MAX} from './blocks.js'
-import {blockColorClass,changeBlockAttributes,sameBlockAttributes,replayBlockAttributes} from './blocks.js'
+import {blockColorClass,changeBlockAttributes,sameBlockAttributes,replayBlockAttributes,paintPageAppearance} from './blocks.js'
 import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
@@ -238,7 +238,7 @@ function applyBlockShortcut(
     else delete b.checked
     if(shortcut.type==='callout')b.emoji=b.emoji||shortcut.emoji||'💡'
   }
-  if(shortcut.type==='toggle'||shortcut.type==='callout')change(title(p),mutate,true,p,'','page',marks)
+  if(shortcut.type==='toggle')change(title(p),mutate,true,p,'','page',marks)
   else editParagraphs(p,index,1,[b],mutate,marks,p.db||p.notionLayout?'workspace':'page')
   focusBlock(p,b,caretAt)
   return true
@@ -386,17 +386,30 @@ function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],app
 export function repaintParagraphHistory(prior:EditorPage):boolean{
   const doc=S.doc,next=doc?.pages[prior.id],base=S.base?.pages[prior.id]
   if(!doc||!next||next===prior||base===prior||base?.blocks===prior.blocks||
-     readingOnly(next)||next.trash||
-     !same({...prior,updated:0,blocks:[]},{...next,updated:0,blocks:[]}))return false
+     readingOnly(next)||next.trash)return false
+  const withoutAppearance=(p:EditorPage)=>({...p,updated:0,blocks:[],small:undefined,full:undefined,font:undefined})
+  if(!same(withoutAppearance(prior),withoutAppearance(next)))return false
+  const styleChanged=prior.small!==next.small||prior.full!==next.full||prior.font!==next.font
+  if(styleChanged){
+    if(!same(prior.blocks,next.blocks)||!paintPageAppearance(next))return false
+    for(const key of ['small','full','font'] as const){
+      if(Object.hasOwn(next,key))Object.assign(prior,{[key]:next[key]})
+      else delete prior[key]
+    }
+    prior.updated=next.updated
+    doc.pages[prior.id]=prior
+    if(prior.db)S.recordBodyChanged?.(prior,true)
+    return true
+  }
   const old=prior.blocks,fresh=next.blocks,limit=Math.min(old.length,fresh.length)
   let index=0,tail=0
-  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html&&a.type===b.type&&a.depth===b.depth&&sameBlockAttributes(a,b)
+  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html&&a.type===b.type&&a.depth===b.depth&&a.emoji===b.emoji&&sameBlockAttributes(a,b)
   while(index<limit&&matches(old[index],fresh[index]))index++
   while(tail<limit-index&&matches(old[old.length-1-tail],fresh[fresh.length-1-tail]))tail++
   const remove=old.length-index-tail,add=fresh.length-index-tail
   if(!remove&&!add)return replayToggleHistory(prior,next,base)
   const attributes=remove===add&&old[index].id===fresh[index].id&&old[index].type===fresh[index].type&&
-    old[index].html===fresh[index].html&&old[index].depth===fresh[index].depth&&!sameBlockAttributes(old[index],fresh[index])
+    old[index].html===fresh[index].html&&old[index].depth===fresh[index].depth&&old[index].emoji===fresh[index].emoji&&!sameBlockAttributes(old[index],fresh[index])
   if(!attributes&&Math.max(remove,add)>LOCAL_PATCH_MAX)return false
   const changed=fresh.slice(index,index+add)
   if(!same(old.slice(0,index),fresh.slice(0,index))||
@@ -882,7 +895,7 @@ function renderRich(p:EditorPage,b:Block,i:number,num:number):HTMLElement{
       const doc=S.doc,page=doc?.pages[p.id],target=page&&byId(page,b.id)
       if(!ownsView()||!doc||!page||!target||trashed(doc,page)||target.type!=='callout'||target.emoji!==before||
          !blockEditable(page,target)||!element(page,target))return toast(L('标注或权限已变化，请重新选择。','The callout or its permissions changed. Select it again.'))
-      change(title(page),()=>target.emoji=x,true,page,'','page')
+      editParagraphs(page,page.blocks.indexOf(target),1,[target],()=>{target.emoji=x})
     })
   },'callout-icon'),el)
   if(b.type==='code')return codeBlock(p,b,el)
@@ -921,7 +934,7 @@ function blockContents(p:EditorPage,b:Block,i:number,num:number):Node|null{
         delete target.url;delete target.caption;delete target.height
         Object.assign(target,next)
         applied=true
-      },true,live)
+      },true,live,'','page')
       return applied
     })
   })
@@ -1134,8 +1147,8 @@ function comments(p:EditorPage,b?:Block|null,quote?:string):unknown{
     const entries=(p.comments||[]).filter((c:PageComment)=>(!b||b.id===c.block)&&!!c.resolved===resolved)
     list.replaceChildren(...entries.map((c:PageComment)=>div('comment',
       div('row',span('workspace-logo','星'),span('grow',activeWorkspaceName()),span('meta',new Date(c.time).toLocaleString()),
-        ib(c.resolved?'undo':'check',c.resolved?L('重新打开','Reopen'):L('解决','Resolve'),()=>{change(title(p),()=>c.resolved=!c.resolved,true,p);draw()},'tiny'),
-        ib('trash',L('删除','Delete'),()=>{change(title(p),()=>p.comments=(p.comments||[]).filter((x:PageComment)=>x!==c),true,p);draw()},'tiny')),
+        ib(c.resolved?'undo':'check',c.resolved?L('重新打开','Reopen'):L('解决','Resolve'),()=>{change(title(p),()=>c.resolved=!c.resolved,true,p,'','page');draw()},'tiny'),
+        ib('trash',L('删除','Delete'),()=>{change(title(p),()=>p.comments=(p.comments||[]).filter((x:PageComment)=>x!==c),true,p,'','page');draw()},'tiny')),
       c.block?btn(null,c.quote||plain(byId(p,c.block)?.html)||L('关联内容块','Linked block'),()=>{closeModal();if(c.block)jumpTo(p,c.block)},'btn small muted'):null,
       div('comment-body',c.text))))
     if(!entries.length)list.append(note(L('这里还没有评论。','No comments here yet.')))
@@ -1143,7 +1156,7 @@ function comments(p:EditorPage,b?:Block|null,quote?:string):unknown{
   const submit=():void=>{
     const body=(text.value||'').trim()
     if(!body)return
-    change(title(p),()=>{p.comments??=[];p.comments.push({id:uid(),block:b?.id||null,quote,text:body,time:Date.now()})},true,p)
+    change(title(p),()=>{p.comments??=[];p.comments.push({id:uid(),block:b?.id||null,quote,text:body,time:Date.now()})},true,p,'','page')
     text.value='';resolved=false;draw()
   }
   text.onkeydown=(e:KeyboardEvent)=>{if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key==='Enter'){stop(e);submit()}}
@@ -1187,7 +1200,7 @@ function emoji(p:EditorPage,target:PopTarget):void{
   const current=styleTarget(p,'icon')
   emojiPicker(target,(value:string)=>{
     const live=current()
-    if(live&&live.icon!==value)change(title(live),()=>live.icon=value,true,live)
+    if(live&&live.icon!==value)change(title(live),()=>live.icon=value,true,live,'','page')
   },true)
 }
 const covers:readonly string[]=['#34554e','#7b5360','#354560','#b89560','#58545d','#8d5541',
@@ -1205,7 +1218,7 @@ function coverMenu(p:EditorPage,target:PopTarget):void{
   const save=(v:PageCover|null):void=>{
     const live=current()
     if(!live)return
-    dismiss();change(title(live),()=>{live.cover=v;live.position=50;if(!v||v.preset!=null)delete live.coverMode},true,live)
+    dismiss();change(title(live),()=>{live.cover=v;live.position=50;if(!v||v.preset!=null)delete live.coverMode},true,live,'','page')
   }
   pop(r,[div('row pad',btn('upload',L('上传图片','Upload image'),()=>mediaPicker(pickerTarget,'image',([m]:MediaRef[])=>{if(m)save(m)}),'btn'),
     btn('link',L('链接','Link'),()=>mediaPicker(pickerTarget,'image',([m]:MediaRef[])=>{if(m)save(m)},{tab:'url'}),'btn'),grow(),
@@ -1268,7 +1281,7 @@ function adjustCover(p:EditorPage,wrap:HTMLElement,button:HTMLElement):void{
       if(mode!=='fit')live.position=Number(slider.value)
       if(mode)live.coverMode=mode
       else delete live.coverMode
-    },true,live)
+    },true,live,'','page')
   },'btn primary wide-btn')],{width:292,align:'center',close:()=>show(p.coverMode==='fit',p.position??50)})
 }
 export function coverView(p:EditorPage,mini=false):HTMLElement|null{
@@ -1394,7 +1407,7 @@ export function pageHeader(p:EditorPage,_options:PageHeaderOptions={}):HTMLEleme
       if(tail.length){
         const more:Block[]=parseMarkdown(tail.join('\n'),markdown||/^#{1,6}\s/.test(first)?'markdown':'paste')
         if(!more.length)return
-        change(title(p),()=>p.blocks.unshift(...more),true,p);focusBlock(p,more.at(-1))
+        change(title(p),()=>p.blocks.unshift(...more),true,p,'','page');focusBlock(p,more.at(-1))
       }
     }},p.title)
   titleEl.addEventListener('ink:composition-recovered',syncTitle)

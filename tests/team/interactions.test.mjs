@@ -103,6 +103,7 @@ const app = await build({
       export { computeColumnMetrics } from './public/db-virtual.js'
       export { newView } from './public/model.js'
       export { installPaneResize } from './client/panels.ts'
+      export { displayPlain } from './public/history.js'
       export { updateCounts, counts } from './client/social.ts'`, resolveDir:process.cwd(),
   },
   define: { __BL_SEARCH_MODULE__: '"/search.js"' },
@@ -110,7 +111,7 @@ const app = await build({
 })
 const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,canPlacePage,pageDropMode,bindComposition,isComposingInput,characterBoundary,
   singleHeading,blockShortcutPrefix,singleLineShortcut,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,columnPlacement,panelPosition,updateCounts,counts,
-  frozenColumns,cellScrollLeft,reconcileRange,SelectionModel,computeColumnMetrics,newView,installPaneResize}=await import(
+  frozenColumns,cellScrollLeft,reconcileRange,SelectionModel,computeColumnMetrics,newView,installPaneResize,displayPlain}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
 test('sidebar window is bounded and covers the viewport at both mobile and desktop row heights', () => {
@@ -971,4 +972,32 @@ test('relevance uses frequency, length and position while keeping exact titles a
   const batch=searchBatch(pages,'年报',new Map(),'relevance')
   batch.appendBody(()=>0,p=>p.id==='p3'?2:1)
   assert.deepEqual(batch.matches.map(m=>m.p.id),['p1','p0','p2','p3','p4'])
+})
+
+test('displayPlain fast-paths canonical palette spans and nested inline marks without DOM fallback', () => {
+  assert.equal(displayPlain(''), '')
+  assert.equal(displayPlain('<br>'), '')
+  assert.equal(displayPlain('普通文本 a > b'), '普通文本 a > b')
+  assert.equal(displayPlain('前 <b>加粗</b> <i>斜体</i> <code>x</code> <mark>高亮</mark> 后'), '前 加粗 斜体 x 高亮 后')
+  assert.equal(displayPlain('<span data-mark="red" class="color-red fg-mark">红字</span>'), '红字')
+  assert.equal(displayPlain('<span class="color-blue bg-mark" data-mark="blue">蓝底</span>'), '蓝底')
+  assert.equal(displayPlain('<span data-mark="" class="color-green fg-mark">空标</span>'), '空标')
+  assert.equal(
+    displayPlain('头 <b><span data-mark="orange" class="color-orange fg-mark"><i>嵌套</i></span></b><br>二行'),
+    '头 嵌套\n二行',
+  )
+  assert.equal(
+    displayPlain('<span data-mark="purple" class="color-purple bg-mark"><b>粗紫</b></span> 与 <s>删</s>'),
+    '粗紫 与 删',
+  )
+  // Entities, bare newline wrapper, links, scripts and unexpected attributes must fall back to plain().
+  for (const fallbackCase of [
+    'a &lt; b',
+    '<b><br></b>',
+    '<a href="https://example.com">链接</a>',
+    '<span data-mark="red" class="color-red fg-mark" onclick="evil()">点我</span>',
+    '<script>alert(1)</script>正文',
+  ]) {
+    assert.throws(() => displayPlain(fallbackCase), /createElement/, fallbackCase)
+  }
 })

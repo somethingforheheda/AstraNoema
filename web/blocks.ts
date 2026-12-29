@@ -1,5 +1,6 @@
 import type {Block,Database,MediaRef,Page,TeamSession,View} from './types.js'
 import {S,copyAccess,change,changeSinglePage,title,undo,viewOwner,canEditStructure,canArrangeDatabase} from './state.js'
+import {pageFont,pageFonts} from './page-fonts.js'
 import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp,clone,same,uid,colors,safeURL,sameBlockSlot,newView} from './model.js'
 import {$,$$,div,span,btn,ib,stop,toast,hasPop,isModal,L,copyText,confirmAction,pop} from './ui.js'
 import {plain,textHTML,cleanHTML,attachmentURL,colorList,privateRefs} from './rich.js'
@@ -390,6 +391,34 @@ export function changeBlockAttributes(p:Page,items:Block[],patch:BlockColor|{che
   if(paint&&p.db)S.recordBodyChanged?.(p,true)
   return true
 }
+const pageFontClasses=pageFonts.map(([id])=>'font-'+id)
+export function paintPageAppearance(p:Page):boolean{
+  if(p.database||p.id!==(S.peekId||S.pageId)||S.expanded&&!S.peekId)return false
+  const scope=p.id===S.peekId?'#peek .peek-overlay:not(.leaving)':'#scroll'
+  const article=$(scope+' .doc[data-doc="'+CSS.escape(p.id)+'"]')
+  if(!article)return false
+  article.classList.toggle('full',Boolean(p.full||p.database))
+  article.classList.toggle('compact',Boolean(p.small))
+  article.classList.remove(...pageFontClasses)
+  article.classList.add('font-'+pageFont(p.font))
+  return true
+}
+export function changePageAppearance(p:Page,mutate:()=>void):void{
+  if(!S.doc||S.doc.pages[p.id]!==p||p.locked||p.database||S.team&&(S.team.ended||!S.team.canEdit(p)))return
+  const scope=p.id===S.peekId?'#peek .peek-overlay:not(.leaving)':'#scroll'
+  const canLocal=p.id===(S.peekId||S.pageId)&&!(S.expanded&&!S.peekId)&&
+    Boolean($(scope+' .doc[data-doc="'+CSS.escape(p.id)+'"]'))
+  if(!canLocal){
+    change(title(p),mutate,true,p,'','page')
+    return
+  }
+  let applied=false
+  changeSinglePage(p,()=>{mutate();applied=true})
+  if(applied&&S.doc?.pages[p.id]===p){
+    if(!paintPageAppearance(p))S.render()
+    else if(p.db)S.recordBodyChanged?.(p,true)
+  }
+}
 export function sameBlockAttributes(a:Block,b:Block){
   return a.checked===b.checked&&a.color===b.color&&a.bg===b.bg
 }
@@ -418,11 +447,11 @@ export function replayBlockAttributes(p:Page,index:number,fresh:Block[],base?:Pa
   return true
 }
 export const LOCAL_PATCH_MAX=64
-const paragraphTypes=new Set(['text','quote','bullet','todo','number','h1','h2','h3'])
+const paragraphTypes=new Set(['text','quote','bullet','todo','number','h1','h2','h3','divider','callout'])
 export const isPatchableParagraphType=(type:string)=>paragraphTypes.has(type)
-const paragraphFields=new Set(['id','type','html','depth','checked','color','bg'])
+const paragraphFields=new Set(['id','type','html','depth','checked','color','bg','emoji'])
 const columnFields=new Set(['columns','side','columnRatio','columnCount','columnWidths','columnPath'])
-function canPatchParagraph(b:Block|undefined){
+export function canPatchParagraph(b:Block|undefined){
   return !!b&&paragraphTypes.has(b.type)&&!privateRefs(b.html)&&
     Object.keys(b).every(key=>paragraphFields.has(key)||!!b.columns&&typeof b.columns==='string'&&columnFields.has(key))
 }
@@ -552,7 +581,7 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
   const lastText=!after&&prior[0]?.type==='text'&&prior[0]===items[0]&&
     (count===1&&items.length===2||count===2&&items.length===1)?{...prior[0]}:undefined
   return ()=>{
-    if(!body.isConnected||p.blocks[index+items.length]!==after||!unchanged()||
+    if(!body.isConnected||items.length>LOCAL_PATCH_MAX||p.blocks[index+items.length]!==after||!unchanged()||
        anchor&&anchor.parentElement!==body||previous.some(el=>el.parentElement!==body))return false
     // A depth change right after a toggle could expose or hide the next row.
     const besideVisibleSibling=!count&&!!anchor&&!after?.columns&&!!after?.depth&&items.every(b=>b.depth===after.depth)
@@ -775,9 +804,27 @@ function run(p:Page,items:Block[],command:BlockCommand){
   release()
   if(typeof command==='object'){changeBlockAttributes(p,items,command);return}
   let after:[Block,Block|undefined]|undefined,chosen=items
-  change(title(p),()=>{
+  const contiguous=tree.every((b,i)=>b===p.blocks[start+i])
+  const createsExternal=command==='duplicate'&&tree.some(b=>b.type==='page'||b.type==='database')
+  let paint:(()=>boolean)|undefined
+  const added:Block[]=[]
+  if(command==='duplicate'&&doc){
+    if(!createsExternal&&contiguous&&!tree.some(b=>b.columns)&&tree.length<=LOCAL_PATCH_MAX&&tree.every(canPatchParagraph))
+      paint=paragraphNodes(p,last+1,0,added)
+  }else if(command==='indent'||command==='outdent'){
+    if(contiguous&&tree.length<=LOCAL_PATCH_MAX)paint=paragraphNodes(p,start,tree.length,tree)
+  }else if(ordered&&ordered.length===p.blocks.length){
+    let diffStart=0,diffEnd=ordered.length-1
+    while(diffStart<=diffEnd&&p.blocks[diffStart]===ordered[diffStart])diffStart++
+    while(diffEnd>=diffStart&&p.blocks[diffEnd]===ordered[diffEnd])diffEnd--
+    if(diffStart<=diffEnd&&diffEnd-diffStart+1<=LOCAL_PATCH_MAX)
+      paint=paragraphNodes(p,diffStart,diffEnd-diffStart+1,ordered.slice(diffStart,diffEnd+1))
+  }
+  let applied=false
+  const mutate=()=>{
     if(command==='duplicate'&&doc){
       chosen=duplicateTrees(doc,p,tree,L(' 副本',' copy'),copyAccess())
+      added.push(...chosen)
       after=[chosen[0],chosen.at(-1)]
     }else if(command==='indent'||command==='outdent'){
       indentTrees(p.blocks,tree,command==='outdent'?-1:1)
@@ -786,7 +833,11 @@ function run(p:Page,items:Block[],command:BlockCommand){
       p.blocks=ordered
       after=[items[0],items.at(-1)]
     }
-  },true,p)
+    applied=true
+  }
+  if(paint)changeSinglePage(p,mutate)
+  else change(title(p),mutate,true,p,'',createsExternal?'workspace':'page')
+  if(paint&&applied&&S.doc?.pages[p.id]===p&&!paint())S.render()
   if(after)selectBlocks(p,after[0],after[1],chosen.map(b=>b.id))
 }
 export function selectBlocks(p:Page,first:Block|undefined,last=first,ids:Iterable<string>|null=null){

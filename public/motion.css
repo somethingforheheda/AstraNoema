@@ -210,7 +210,7 @@
   #bar .favorite-action,#peek .peek-mode{display:none}
   #bar .breadcrumb{transition:opacity .16s ease}
   #bar:not(.past-title) .breadcrumb{opacity:0;visibility:hidden}
-  .doc:not(.peek-doc) .page-content{--inset:clamp(18px,6vw,26px)}
+  .doc:not(.peek-doc) .page-content{--inset:clamp(18px,6vw,26px);margin-inline:var(--inset)}
   .doc:not(.peek-doc):not(.with-cover) .page-content{padding-top:22px}
   .doc.with-icon:not(.peek-doc):not(.with-cover) .page-content{padding-top:9px}
   .doc .doc-options{display:none}

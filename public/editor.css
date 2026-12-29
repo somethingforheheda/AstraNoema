@@ -25,7 +25,10 @@
 .font-default{--body-font:var(--face-default)}.font-serif{--body-font:var(--face-serif)}.font-mono{--body-font:var(--face-mono)}
 .doc.compact{--size:14px}
 .page-content{--inset:max(var(--gutter),calc((100% - var(--measure))/2));margin-inline:var(--inset);position:relative;padding-top:80px;font-size:var(--size);font-family:var(--preview-font,var(--body-font,var(--sans)))}
-.doc.full .page-content{--inset:var(--gutter)}
+/* Set margin-inline directly on .doc.full instead of mutating inherited --inset,
+   avoiding full-document style recalculation across thousands of blocks. */
+.doc.full:where(:not(.peek-doc))>.page-content{margin-inline:var(--gutter)}
+.doc.full:where(.peek-doc)>.page-content{--inset:var(--gutter)}
 .doc.with-icon .page-content{padding-top:96px}
 .doc.with-cover .page-content{padding-top:34px}.doc.with-icon.with-cover .page-content{padding-top:0}
 .page-header{position:relative;margin-bottom:24px}
@@ -90,7 +93,7 @@
    via a direct container class rather than an inherited custom property so
    dragstart/dragend never invalidates all descendants inside a long document. */
 .blocks.bl-dragging>.block:not(:first-child)::before,
-.blocks.bl-dragging .column>.block:not(:first-child)::before{
+.blocks.bl-dragging>.columns .column>.block:not(:first-child)::before{
   content:'';position:absolute;bottom:100%;height:1px;left:0;right:0
 }
 .block.flash,.db-row.flash{animation:flash 1.65s}
@@ -459,7 +462,6 @@
 }
 @media(hover:none){.doc-options,.media-tools,.cover-actions,.code-head .btn{opacity:1!important}
   .media-handle{opacity:1;touch-action:none}}
-@media screen and (max-width:680px){.doc:not(.peek-doc) .page-content{margin-inline:var(--inset)}}
 @media print{.doc,.page-content,.doc.full .page-content{--inset:0;padding-top:0!important;margin:0!important}.doc{container-type:normal}.page-title{font-size:31px}.block{break-inside:avoid}.starter,.media-tools{display:none!important}.cover{max-height:180px}}
 .block.block-picked{box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--line-blue) 12%,transparent);outline:1px solid var(--focus)}
 .block-toolbar.format-bar{left:50%;transform:translateX(-50%);bottom:max(28px,calc(12px + env(safe-area-inset-bottom)));height:42px;padding:5px 9px;gap:3px;white-space:nowrap}
@@ -651,7 +653,8 @@
   .showcase .mini-month:not(:hover,:focus-within) .mini-month-head .icon-btn{opacity:0}
 }
 @container (min-width:821px){
-  .showcase.full .page-content{--inset:clamp(60px,7.5cqw,104px)}
+  .showcase.full:where(:not(.peek-doc))>.page-content{margin-inline:clamp(60px,7.5cqw,104px)}
+  .showcase.full:where(.peek-doc)>.page-content{--inset:clamp(60px,7.5cqw,104px)}
   .showcase.with-cover:not(.with-icon) .page-content{padding-top:20px}
   .showcase .page-header .page-emoji{font-size:76px;width:78px;height:78px;margin-left:0;line-height:1}
   .showcase.with-cover .page-emoji{margin-top:-39px;margin-bottom:9px}

@@ -1,4 +1,5 @@
-import { S, change, title } from './state.js'
+import { S } from './state.js'
+import { changePageAppearance } from './blocks.js'
 import { $$, btn, dismiss, div, L, span, stop } from './ui.js'
 import { pageFont, pageFonts } from './page-fonts.js'
 import type { PageFont } from './page-fonts.js'
@@ -39,7 +40,7 @@ export function pageFontPicker(page: Page) {
       const valid = current() && row.isConnected
       dismiss('select')
       if (valid && current() && pageFont(page.font) !== id)
-        change(title(page), () => { page.font = id }, true, page, '', 'page')
+        changePageAppearance(page, () => { page.font = id })
     }, 'font-btn font-' + id + (selected === id ? ' selected' : ''))
     button.setAttribute('aria-pressed', String(selected === id))
     button.setAttribute('aria-label', L(zh, en))

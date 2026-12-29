@@ -6,13 +6,20 @@ import {plain} from './rich.js'
 import {animateUI,flashCopied} from './motion.js'
 
 // Read-only text for the menu and history. Only flat, attribute-free
-// pairs are known to have the same text as the canonical editor parser.
+// pairs and canonical palette spans match the canonical editor parser.
+const plainSpan=/<span(?: data-mark(?:="[a-z]*")? class="color-[a-z]+ (?:fg|bg)-mark"| class="color-[a-z]+ (?:fg|bg)-mark" data-mark(?:="[a-z]*")?)>([^<]*)<\/span>/g
+const plainPair=/<(b|i|strong|em|u|mark|code|s|del|strike|kbd|sup|sub)>([^<]*)<\/\1>|<br[ \t\n\f]*\/?>/gi
 export function displayPlain(html?:string|null):string{
   if(!html||html==='<br>')return ''
   if(typeof html==='string'&&!/[&\0\r]/.test(html)){
     if(!html.includes('<'))return html
-    const text=html.replace(/<(b|i|strong|em|u|mark|code|s|del|strike|kbd|sup|sub)>([^<]*)<\/\1>|<br[ \t\n\f]*\/?>/gi,
-      (_,tag,body)=>tag?body:'\n')
+    let text=html
+    for(let pass=0;pass<4&&text.includes('<');pass++){
+      const before=text
+      if(text.includes('<span'))text=text.replace(plainSpan,'$1')
+      text=text.replace(plainPair,(_,tag,body)=>tag?body:'\n')
+      if(text===before)break
+    }
     if(!text.includes('<')&&text!=='\n')return text
   }
   return plain(html)

@@ -196,6 +196,8 @@ function restoreTeamPageSafe(live: Page, old: Page) {
     },
     true,
     live,
+    '',
+    'page',
   )
   const serial = S.editSerial, ownsView = viewOwner()
   const current = () => ownsView() && S.editSerial === serial && S.doc.pages[live.id]

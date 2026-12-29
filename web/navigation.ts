@@ -5,6 +5,7 @@ import {collectionFilter} from './collection-rules.js'
 import type {CollectionRule} from './collection-schema.js'
 import {phraseWeight,matchWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
+import {changePageAppearance} from './blocks.js'
 import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
 import {windowTitle,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restoreParent,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,moveTo,invalidateDB,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
@@ -297,9 +298,9 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
     return opener instanceof Element?opener.closest('.side-page')||r:r
   }
   const renameItems=locked?[]:[item('pen',L('重命名','Rename'),()=>rename(p,short?rowAnchor():null)),item('smile',L('更换图标','Change icon'),()=>S.emoji(p,r))]
-  const appearance=actions([fonts?[fonts.row,toggle(L('小号文本','Small text'),p.small,(v:boolean)=>change(title(p),()=>p.small=v,true,p),'paragraph'),
-      toggle(L('全宽','Full width'),p.full,(v:boolean)=>change(title(p),()=>p.full=v,true,p),'maximize'),
-      toggle(L('模板排版','Template layout'),p.showcase,(v:boolean)=>change(title(p),()=>p.showcase=v,true,p),'gallery')]:null,!short?renameItems:null])
+  const appearance=actions([fonts?[fonts.row,toggle(L('小号文本','Small text'),p.small,(v:boolean)=>changePageAppearance(p,()=>{p.small=v}),'paragraph'),
+      toggle(L('全宽','Full width'),p.full,(v:boolean)=>changePageAppearance(p,()=>{p.full=v}),'maximize'),
+      toggle(L('模板排版','Template layout'),p.showcase,(v:boolean)=>change(title(p),()=>p.showcase=v,true,p,'','page'),'gallery')]:null,!short?renameItems:null])
   const ai=short?[]:actions([S.team?.ai.pageItems(p)])
   const collaboration=actions([S.team?.pageItems(p,true)])
   const common=actions([
@@ -315,7 +316,7 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
     item('download',L('导出页面','Export page'),()=>S.export(p)),
     canManagePage(p)?toggle(L('锁定页面','Lock page'),locked,(v:boolean)=>{
       dismiss()
-      if(S.doc?.pages[p.id]===p&&canManagePage(p))change(title(p),()=>p.locked=v,true,p)
+      if(S.doc?.pages[p.id]===p&&canManagePage(p))change(title(p),()=>p.locked=v,true,p,'','page')
     },'lock'):null,
     canTrashPage(p)?item('trash',L('移到回收站','Move to trash'),()=>trash(p),null,'danger'):null
   ])

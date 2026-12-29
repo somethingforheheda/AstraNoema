@@ -7,7 +7,7 @@ import {simpleTable} from './simple.js'
 import {pageWidget, widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, rowLookup, listNumber, paragraphNodes, LOCAL_PATCH_MAX} from './blocks.js'
-import {blockColorClass, changeBlockAttributes, sameBlockAttributes, replayBlockAttributes} from './blocks.js'
+import {blockColorClass, changeBlockAttributes, sameBlockAttributes, replayBlockAttributes, paintPageAppearance} from './blocks.js'
 import {mediaBlock, editBlockLabel, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
 import {moving, animateUI, positions, reorder} from './motion.js'
@@ -222,7 +222,7 @@ function applyBlockShortcut(p, b, el, shortcut, nextHtml, caretAt, beforeMark) {
     else delete b.checked;
     if (shortcut.type === "callout") b.emoji = b.emoji || shortcut.emoji || "\u{1F4A1}";
   };
-  if (shortcut.type === "toggle" || shortcut.type === "callout") change(title(p), mutate, true, p, "", "page", marks);
+  if (shortcut.type === "toggle") change(title(p), mutate, true, p, "", "page", marks);
   else editParagraphs(p, index, 1, [b], mutate, marks, p.db || p.notionLayout ? "workspace" : "page");
   focusBlock(p, b, caretAt);
   return true;
@@ -359,15 +359,29 @@ function editParagraphs(p, index, count, items, apply, marks, fallback = "page")
 }
 function repaintParagraphHistory(prior) {
   const doc = S.doc, next = doc?.pages[prior.id], base = S.base?.pages[prior.id];
-  if (!doc || !next || next === prior || base === prior || base?.blocks === prior.blocks || readingOnly(next) || next.trash || !same({ ...prior, updated: 0, blocks: [] }, { ...next, updated: 0, blocks: [] })) return false;
+  if (!doc || !next || next === prior || base === prior || base?.blocks === prior.blocks || readingOnly(next) || next.trash) return false;
+  const withoutAppearance = (p) => ({ ...p, updated: 0, blocks: [], small: void 0, full: void 0, font: void 0 });
+  if (!same(withoutAppearance(prior), withoutAppearance(next))) return false;
+  const styleChanged = prior.small !== next.small || prior.full !== next.full || prior.font !== next.font;
+  if (styleChanged) {
+    if (!same(prior.blocks, next.blocks) || !paintPageAppearance(next)) return false;
+    for (const key of ["small", "full", "font"]) {
+      if (Object.hasOwn(next, key)) Object.assign(prior, { [key]: next[key] });
+      else delete prior[key];
+    }
+    prior.updated = next.updated;
+    doc.pages[prior.id] = prior;
+    if (prior.db) S.recordBodyChanged?.(prior, true);
+    return true;
+  }
   const old = prior.blocks, fresh = next.blocks, limit = Math.min(old.length, fresh.length);
   let index = 0, tail = 0;
-  const matches = (a, b) => a.id === b.id && a.html === b.html && a.type === b.type && a.depth === b.depth && sameBlockAttributes(a, b);
+  const matches = (a, b) => a.id === b.id && a.html === b.html && a.type === b.type && a.depth === b.depth && a.emoji === b.emoji && sameBlockAttributes(a, b);
   while (index < limit && matches(old[index], fresh[index])) index++;
   while (tail < limit - index && matches(old[old.length - 1 - tail], fresh[fresh.length - 1 - tail])) tail++;
   const remove = old.length - index - tail, add = fresh.length - index - tail;
   if (!remove && !add) return replayToggleHistory(prior, next, base);
-  const attributes = remove === add && old[index].id === fresh[index].id && old[index].type === fresh[index].type && old[index].html === fresh[index].html && old[index].depth === fresh[index].depth && !sameBlockAttributes(old[index], fresh[index]);
+  const attributes = remove === add && old[index].id === fresh[index].id && old[index].type === fresh[index].type && old[index].html === fresh[index].html && old[index].depth === fresh[index].depth && old[index].emoji === fresh[index].emoji && !sameBlockAttributes(old[index], fresh[index]);
   if (!attributes && Math.max(remove, add) > LOCAL_PATCH_MAX) return false;
   const changed = fresh.slice(index, index + add);
   if (!same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
@@ -937,7 +951,9 @@ function renderRich(p, b, i, num) {
     emojiPicker(t, (x) => {
       const doc = S.doc, page = doc?.pages[p.id], target = page && byId(page, b.id);
       if (!ownsView() || !doc || !page || !target || trashed(doc, page) || target.type !== "callout" || target.emoji !== before || !blockEditable(page, target) || !element(page, target)) return toast(L("\u6807\u6CE8\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "The callout or its permissions changed. Select it again."));
-      change(title(page), () => target.emoji = x, true, page, "", "page");
+      editParagraphs(page, page.blocks.indexOf(target), 1, [target], () => {
+        target.emoji = x;
+      });
     });
   }, "callout-icon"), el);
   if (b.type === "code") return codeBlock(p, b, el);
@@ -981,7 +997,7 @@ function blockContents(p, b, i, num) {
         delete target.height;
         Object.assign(target, next);
         applied = true;
-      }, true, live);
+      }, true, live, "", "page");
       return applied;
     });
   });
@@ -1212,11 +1228,11 @@ function comments(p, b, quote) {
         span("grow", activeWorkspaceName()),
         span("meta", new Date(c.time).toLocaleString()),
         ib(c.resolved ? "undo" : "check", c.resolved ? L("\u91CD\u65B0\u6253\u5F00", "Reopen") : L("\u89E3\u51B3", "Resolve"), () => {
-          change(title(p), () => c.resolved = !c.resolved, true, p);
+          change(title(p), () => c.resolved = !c.resolved, true, p, "", "page");
           draw();
         }, "tiny"),
         ib("trash", L("\u5220\u9664", "Delete"), () => {
-          change(title(p), () => p.comments = (p.comments || []).filter((x) => x !== c), true, p);
+          change(title(p), () => p.comments = (p.comments || []).filter((x) => x !== c), true, p, "", "page");
           draw();
         }, "tiny")
       ),
@@ -1234,7 +1250,7 @@ function comments(p, b, quote) {
     change(title(p), () => {
       p.comments ??= [];
       p.comments.push({ id: uid(), block: b?.id || null, quote, text: body, time: Date.now() });
-    }, true, p);
+    }, true, p, "", "page");
     text.value = "";
     resolved = false;
     draw();
@@ -1309,7 +1325,7 @@ function emoji(p, target) {
   const current = styleTarget(p, "icon");
   emojiPicker(target, (value) => {
     const live = current();
-    if (live && live.icon !== value) change(title(live), () => live.icon = value, true, live);
+    if (live && live.icon !== value) change(title(live), () => live.icon = value, true, live, "", "page");
   }, true);
 }
 const covers = [
@@ -1349,7 +1365,7 @@ function coverMenu(p, target) {
       live.cover = v;
       live.position = 50;
       if (!v || v.preset != null) delete live.coverMode;
-    }, true, live);
+    }, true, live, "", "page");
   };
   pop(r, [
     div(
@@ -1425,7 +1441,7 @@ function adjustCover(p, wrap, button) {
       if (mode !== "fit") live.position = Number(slider.value);
       if (mode) live.coverMode = mode;
       else delete live.coverMode;
-    }, true, live);
+    }, true, live, "", "page");
   }, "btn primary wide-btn")], { width: 292, align: "center", close: () => show(p.coverMode === "fit", p.position ?? 50) });
 }
 function coverView(p, mini = false) {
@@ -1588,7 +1604,7 @@ function pageHeader(p, _options = {}) {
       if (tail.length) {
         const more = parseMarkdown(tail.join("\n"), markdown || /^#{1,6}\s/.test(first) ? "markdown" : "paste");
         if (!more.length) return;
-        change(title(p), () => p.blocks.unshift(...more), true, p);
+        change(title(p), () => p.blocks.unshift(...more), true, p, "", "page");
         focusBlock(p, more.at(-1));
       }
     }

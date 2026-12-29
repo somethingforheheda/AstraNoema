@@ -7,7 +7,7 @@ import {clearSlot, inheritSlot, slotOf, MAX_LEVELS, nestedSlots, levelOf, remove
 import {plain, colorList, editorMark, restoreEditorMark} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal, changeBlockAttributes, isPatchableParagraphType, paragraphNodes, moveParagraphNodes} from './blocks.js'
+import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal, changeBlockAttributes, isPatchableParagraphType, canPatchParagraph, paragraphNodes, moveParagraphNodes} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 const isElement = (v) => v instanceof HTMLElement;
@@ -130,20 +130,24 @@ function createEditorStructure(host) {
     const doc = S.doc;
     if (!doc || !host.blockEditable(p, b) || !canEditBlockTree(p, [b])) return;
     const tree = host.subtree(p, b);
+    const start = p.blocks.indexOf(tree[0]), last = start + tree.length - 1;
+    const createsExternal = tree.some((x) => x.type === "page" || x.type === "database");
     let copy;
+    const added = [];
     const duplicate = () => {
-      copy = duplicateTrees(doc, p, tree, L(" \u526F\u672C", " copy"), copyAccess())[0];
+      const copies = duplicateTrees(doc, p, tree, L(" \u526F\u672C", " copy"), copyAccess());
+      added.push(...copies);
+      copy = copies[0];
       return copy;
     };
-    if (tree.length === 1 && host.duplicateLeaf) host.duplicateLeaf(p, b, duplicate);
-    else change(
-      title(p),
-      duplicate,
-      true,
-      p,
-      "",
-      tree.some((item2) => item2.type === "page" || item2.type === "database") ? "workspace" : "page"
-    );
+    if (tree.length === 1 && host.duplicateLeaf) {
+      host.duplicateLeaf(p, b, duplicate);
+    } else {
+      const contiguous = start >= 0 && tree.every((x, i) => x === p.blocks[start + i]);
+      const paint = !createsExternal && contiguous && !tree.some((x) => x.columns) && tree.every(canPatchParagraph) ? paragraphNodes(p, last + 1, 0, added) : void 0;
+      if (createsExternal) change(title(p), duplicate, true, p);
+      else changeRows(p, paint, duplicate);
+    }
     if (copy) host.focusBlock(p, copy);
   }
   function canRelocate(p, blocks) {
@@ -425,10 +429,29 @@ function createEditorStructure(host) {
       return;
     }
     const tail = opts.followText ? block() : null;
-    change(opts.label || title(p), () => {
+    const index = p.blocks.indexOf(b);
+    const after = index >= 0 ? blockSubtreeEnd(p.blocks, index) : -1;
+    const replace = index >= 0 && Boolean(opts.replace || !opts.below && b.type === "text" && after === index + 1 && !plain(b.html));
+    const at = replace ? index : after;
+    const remove = replace ? 1 : 0;
+    const extra = !tail && !host.richTypes.includes(next.type) && index >= 0 && at + remove === p.blocks.length ? block() : null;
+    const inserted = tail ? [next, tail] : extra ? [next, extra] : [next];
+    const paint = index >= 0 && !b.columns && !next.columns && !opts.label ? paragraphNodes(p, at, remove, inserted) : void 0;
+    let applied = false;
+    const mutate = () => {
       if (!placeBlocks(p.blocks, b, tail ? [next, tail] : [next], opts)) return;
-      if (!host.richTypes.includes(next.type) && p.blocks.at(-1) === next) p.blocks.push(block());
-    }, true, p);
+      if (!host.richTypes.includes(next.type) && p.blocks.at(-1) === next) p.blocks.push(extra || block());
+      applied = true;
+    };
+    if (paint) {
+      changeSinglePage(p, mutate);
+      if (applied && S.doc?.pages[p.id] === p) {
+        S.releaseBlocks?.();
+        if (!paint()) S.render();
+      }
+    } else {
+      change(opts.label || title(p), mutate, true, p, "", "page");
+    }
     host.focusBlock(p, tail || next, opts.select ? "all" : "end");
     return next;
   }
@@ -488,7 +511,7 @@ function createEditorStructure(host) {
     change(title(p), () => {
       for (const row of run) row.columnPath = [...path, { id, side: 0, widths }];
       p.blocks.splice(p.blocks.indexOf(b) + run.length, 0, ...created);
-    }, true, p);
+    }, true, p, "", "page");
     host.focusBlock(p, created[0]);
   }
   function insertKind(p, b, type, opts = {}) {
@@ -530,7 +553,7 @@ function createEditorStructure(host) {
       const created = Array.from({ length: count }, (_, side) => block("text", "", { columns: group, side }));
       change(title(p), () => {
         placeBlocks(p.blocks, b, created, opts);
-      }, true, p);
+      }, true, p, "", "page");
       host.focusBlock(p, created[0]);
       return;
     }

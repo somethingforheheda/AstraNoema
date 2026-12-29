@@ -5,6 +5,7 @@ import {collectionSection, currentCollection, watchCollection} from './collectio
 import {collectionFilter} from './collection-rules.js'
 import {phraseWeight, matchWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
+import {changePageAppearance} from './blocks.js'
 import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
 import {windowTitle, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restoreParent, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, moveTo, invalidateDB, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
@@ -313,9 +314,13 @@ function pageMenu(p, target, short = false) {
   const renameItems = locked ? [] : [item("pen", L("\u91CD\u547D\u540D", "Rename"), () => rename(p, short ? rowAnchor() : null)), item("smile", L("\u66F4\u6362\u56FE\u6807", "Change icon"), () => S.emoji(p, r))];
   const appearance = actions([fonts ? [
     fonts.row,
-    toggle(L("\u5C0F\u53F7\u6587\u672C", "Small text"), p.small, (v) => change(title(p), () => p.small = v, true, p), "paragraph"),
-    toggle(L("\u5168\u5BBD", "Full width"), p.full, (v) => change(title(p), () => p.full = v, true, p), "maximize"),
-    toggle(L("\u6A21\u677F\u6392\u7248", "Template layout"), p.showcase, (v) => change(title(p), () => p.showcase = v, true, p), "gallery")
+    toggle(L("\u5C0F\u53F7\u6587\u672C", "Small text"), p.small, (v) => changePageAppearance(p, () => {
+      p.small = v;
+    }), "paragraph"),
+    toggle(L("\u5168\u5BBD", "Full width"), p.full, (v) => changePageAppearance(p, () => {
+      p.full = v;
+    }), "maximize"),
+    toggle(L("\u6A21\u677F\u6392\u7248", "Template layout"), p.showcase, (v) => change(title(p), () => p.showcase = v, true, p, "", "page"), "gallery")
   ] : null, !short ? renameItems : null]);
   const ai = short ? [] : actions([S.team?.ai.pageItems(p)]);
   const collaboration = actions([S.team?.pageItems(p, true)]);
@@ -334,7 +339,7 @@ function pageMenu(p, target, short = false) {
     item("download", L("\u5BFC\u51FA\u9875\u9762", "Export page"), () => S.export(p)),
     canManagePage(p) ? toggle(L("\u9501\u5B9A\u9875\u9762", "Lock page"), locked, (v) => {
       dismiss();
-      if (S.doc?.pages[p.id] === p && canManagePage(p)) change(title(p), () => p.locked = v, true, p);
+      if (S.doc?.pages[p.id] === p && canManagePage(p)) change(title(p), () => p.locked = v, true, p, "", "page");
     }, "lock") : null,
     canTrashPage(p) ? item("trash", L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => trash(p), null, "danger") : null
   ]);
