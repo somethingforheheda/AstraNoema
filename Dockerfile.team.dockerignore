@@ -92,6 +92,7 @@
 !team/providers.py
 !team/remote_mcp.py
 !team/retrieval.py
+!team/retrieval_query.py
 !team/semantic.py
 !team/zh_vectors.bin
 !team/rich.py
