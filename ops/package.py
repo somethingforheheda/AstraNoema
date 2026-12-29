@@ -82,7 +82,7 @@ calendar-range.mjs database-fixture.mjs database-edits.mjs database-dates.mjs tr
 teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
-block-workflows.mjs page-layout.mjs page-outline.mjs staged-pages.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
+block-workflows.mjs page-layout.mjs page-outline.mjs staged-pages.mjs shared-index.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
 stage4_load_benchmark.py browser.mjs search-index.mjs shared-database.mjs workspace-features.mjs motion.mjs motion-fixture.mjs ai-chart.mjs app-lifecycle.mjs source-chooser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
 """.split()
 SOURCE.update('tests/parity/'+name for name in PARITY)

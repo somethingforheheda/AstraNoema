@@ -6,6 +6,14 @@ export class TextIndex {
   private text = new Map<string, string>()
   private last?: { query: string; result: [string, number][] }
 
+  // Share only the immutable rows. Each port owns its last query and
+  // prefix matches, and detaches the map before writing any private row.
+  fork(shareRows = false) {
+    const index = new TextIndex()
+    index.text = shareRows ? this.text : new Map(this.text)
+    return index
+  }
+
   set(rows: readonly (readonly [string, string | null])[]) {
     this.last = undefined
     for (const [id, value] of rows) {

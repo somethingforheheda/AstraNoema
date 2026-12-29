@@ -17,7 +17,12 @@ const databaseId = (page?: Page) => typeof page?.db === 'string' ? page.db : und
 // Do not copy a large document graph into a worker. Extract rendered text in
 // bounded idle slices, and transfer no props, ACLs, files or user credentials.
 export class WorkspaceSearch {
-  private worker?: Worker
+  private worker?: Worker | MessagePort
+  private shared?: SharedWorker
+  private phase?: 'opening' | 'build' | 'reuse' | 'published'
+  private handshake = 0
+  private urgent = false
+  private access = 0
   private scope?: { team: typeof S.team; user: string; workspace?: string }
   private links = new IncomingLinks()
   private parents = new Map<string, string | null>()
@@ -35,14 +40,33 @@ export class WorkspaceSearch {
   private records = false
   private closed = false
 
-  start() {
+  start(snapshot?: string) {
     if (this.worker || this.closed || typeof __BL_SEARCH_MODULE__ === 'undefined' || typeof Worker === 'undefined' ||
         !S.doc || !S.team || S.team.public || S.team.ended || Object.keys(S.doc.pages).length < 350) return
     try {
-      const worker = this.worker = new Worker(__BL_SEARCH_MODULE__, { type: 'module', name: 'Boundless Search' })
+      if (snapshot && typeof SharedWorker === 'function') {
+        try {
+          this.shared = new SharedWorker(__BL_SEARCH_MODULE__, { type: 'module', name: snapshot })
+          this.phase = 'opening'
+          this.access = S.team.access
+        } catch { this.shared = undefined }
+      }
+      const worker = this.worker = this.shared?.port ?? new Worker(__BL_SEARCH_MODULE__, { type: 'module', name: 'Boundless Search' })
       this.scope = {team: S.team, user: S.team.info.user.id, workspace: S.team.info.workspace?.id}
       worker.onmessage = ({data}: MessageEvent<unknown>) => {
-        if (this.currentWorker() !== worker || !this.job) return
+        if (this.currentWorker() !== worker) return
+        if (this.shared && data && typeof data === 'object' && 'state' in data) {
+          if (data.state === 'expedite' && this.phase === 'build') {
+            this.urgent = true
+            this.queue()
+          } else if (this.phase === 'opening' && (data.state === 'build' || data.state === 'reuse')) {
+            clearTimeout(this.handshake)
+            this.phase = data.state
+            this.queue()
+          }
+          return
+        }
+        if (!this.job) return
         if (!data || typeof data !== 'object' || !('id' in data)) return this.stop()
         if (this.job.id !== data.id) return
         if (!('rows' in data) || !Array.isArray(data.rows)) return this.stop()
@@ -55,11 +79,50 @@ export class WorkspaceSearch {
         }
         this.finish(matches)
       }
-      worker.onmessageerror = worker.onerror = () => this.stop()
-      window.addEventListener('bl:end', () => this.stop(), { once: true })
-      window.addEventListener('bl:cache-stop', () => this.stop(), { once: true })
-      this.queue()
-    } catch { this.stop() }
+      const failed = () => {
+        if (worker !== this.worker) return
+        if (this.shared) this.privateWorker()
+        else this.stop()
+      }
+      worker.onmessageerror = failed
+      if (this.shared) this.shared.onerror = failed
+      else (worker as Worker).onerror = failed
+      window.addEventListener('bl:end', this.shutdown, { once: true })
+      window.addEventListener('bl:cache-stop', this.shutdown, { once: true })
+      if (this.shared) {
+        window.addEventListener('pagehide', this.shutdown, {once:true})
+        this.handshake = window.setTimeout(failed, 2500)
+        worker.postMessage({state:'open'})
+      } else this.queue()
+    } catch { if (this.shared) this.privateWorker(); else this.stop() }
+  }
+
+  private readonly shutdown = () => this.stop()
+
+  private release() {
+    clearTimeout(this.handshake)
+    if (this.shared) {
+      const port = this.shared.port
+      port.onmessage = port.onmessageerror = null
+      this.shared.onerror = null
+      try { port.postMessage({state:'close'}) } catch { /* worker already gone */ }
+      port.close()
+    } else (this.worker as Worker | undefined)?.terminate()
+    this.worker = this.shared = this.phase = undefined
+    this.urgent = false
+  }
+
+  private privateWorker() {
+    this.release()
+    this.clearTicket()
+    this.pending.clear()
+    this.clearTree()
+    this.links = new IncomingLinks()
+    this.dirty = true
+    this.start()
+    if (!this.worker) this.finish(null)
+    else if (this.job) this.armDeadline()
+    return this.worker
   }
 
   // A replacement session may have the same page IDs as the previous one.
@@ -71,6 +134,7 @@ export class WorkspaceSearch {
       this.stop()
       return
     }
+    if (this.shared && this.access !== S.team.access) return this.privateWorker()
     return this.worker
   }
 
@@ -138,8 +202,7 @@ export class WorkspaceSearch {
       this.channel.port2.close()
       this.channel = undefined
     }
-    this.worker?.terminate()
-    this.worker = undefined
+    this.release()
     this.scope = undefined
     this.links = new IncomingLinks()
     this.clearTree()
@@ -150,6 +213,17 @@ export class WorkspaceSearch {
   invalidate(ids?: Iterable<string>, reset = false) {
     const worker = this.currentWorker()
     if (!worker) return
+    if (this.phase === 'opening') {
+      this.privateWorker()
+      return
+    }
+    if (this.phase) {
+      // Fence the port before the first local edit, even if the initial
+      // crawl is incomplete. No unacknowledged content can be published.
+      try { worker.postMessage({state:'detach'}) } catch { this.privateWorker(); return }
+      this.phase = undefined
+      this.urgent = false
+    }
     if (reset || !ids) {
       this.links = new IncomingLinks()
       this.clearTree()
@@ -185,8 +259,13 @@ export class WorkspaceSearch {
 
   private queue() {
     if (this.closed) return
+    if (this.phase === 'opening') {
+      if (this.job) this.worker?.postMessage({state:'expedite'})
+      return
+    }
+    const priority = this.job || this.urgent
     if (this.ticket || this.channelQueued) {
-      if (this.job && this.idle) this.clearTicket()
+      if (priority && this.idle) this.clearTicket()
       else return
     }
     const run = () => {
@@ -195,10 +274,10 @@ export class WorkspaceSearch {
       this.channelQueued = false
       try { this.slice() } catch { this.stop() }
     }
-    if (!this.job && typeof requestIdleCallback === 'function') {
+    if (!priority && typeof requestIdleCallback === 'function') {
       this.idle = true
       this.ticket = requestIdleCallback(run, { timeout: 120 })
-    } else if (this.job && typeof MessageChannel !== 'undefined') {
+    } else if (priority && typeof MessageChannel !== 'undefined') {
       if (!this.channel) this.channel = new MessageChannel()
       this.channel.port1.onmessage = () => {
         if (!this.channelQueued || this.closed) return
@@ -223,10 +302,11 @@ export class WorkspaceSearch {
     }
     const start = performance.now()
     const batch: [string, string | null][] = []
-    const maxRows = this.job ? 1500 : 200
+    let processed = 0
+    const maxRows = this.job || this.urgent ? 1500 : 200
     // Yield between foreground batches too, so a second query or cancellation
     // can pre-empt a long initial crawl without waiting for clamped timers.
-    const maxMs = this.job ? 8 : 4
+    const maxMs = this.job || this.urgent ? 8 : 4
     for (const id of this.pending) {
       const p = S.doc.pages[id]
       this.pending.delete(id)
@@ -234,14 +314,21 @@ export class WorkspaceSearch {
       const db = databaseId(live)
       this.track(id, p)
       this.links.index(id, live, db ? S.doc.dbs[db] : undefined)
-      batch.push([id, live ? pageSearchText(S.doc, live) : null])
-      if (batch.length >= maxRows || performance.now() - start >= maxMs) break
+      if (this.phase !== 'reuse') batch.push([id, live ? pageSearchText(S.doc, live) : null])
+      if (++processed >= maxRows || performance.now() - start >= maxMs) break
     }
     if (batch.length) worker.postMessage({rows: batch})
     if (this.pending.size) {
       if (this.job) this.armDeadline()
       this.queue()
-    } else this.send()
+    } else {
+      if (this.phase === 'build') {
+        worker.postMessage({state:'publish'})
+        this.phase = 'published'
+        this.urgent = false
+      }
+      this.send()
+    }
   }
 
   private send() {

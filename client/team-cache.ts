@@ -149,6 +149,11 @@ export class TeamCache {
 
   valid() { return active(this.token) }
 
+  searchScope(revision: number, access: number) {
+    if (!this.valid() || !Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(access)) return
+    return JSON.stringify(['boundless-search-v2', this.key, this.token, access, revision])
+  }
+
   async hasDraft(edit: Recovery) {
     try {
       const db = await openDb()

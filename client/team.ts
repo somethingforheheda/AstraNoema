@@ -261,7 +261,7 @@ class Team extends Sync {
     if (!this.public) {
       this.ai.ready()
       if (!this.waitForPages()) {
-        this.searchIndex.start()
+        this.startSearch()
         void this.checkDrafts().catch(fail)
       }
     }

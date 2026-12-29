@@ -165,6 +165,12 @@ export class Sync {
   get ended() { return this.session.ended }
   set ended(value: boolean) { if (value) this.session.end() }
 
+  protected startSearch() {
+    const scope = !this.dirty && !this.pending && !this.paused && !this.pages
+      ? this.cache?.searchScope(S.rev, this.access) : undefined
+    this.searchIndex.start(scope)
+  }
+
   private pages?: PageQueue
   private awaitingBodies = false
   bodyPending(id: string) { return this.pages?.has(id) === true }
@@ -228,7 +234,7 @@ export class Sync {
     queueMicrotask(() => {
       if (!this.session.live || this.pages) return
       this.scheduleCacheWrite(true, true)
-      this.searchIndex.start()
+      this.startSearch()
       void this.checkDrafts().catch(fail)
       document.dispatchEvent(new CustomEvent('ink:pages-ready'))
     })
