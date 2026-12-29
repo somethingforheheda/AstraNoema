@@ -39,3 +39,5 @@ node bench/long-document.mjs
 基准记录输入事件至第二个动画帧的时间、请求和回执的未压缩字节数、相同状态通知的样式重算时间和焦点。对照旧版时将同一脚本放入旧版源码的 bench 目录，使用 `--legacy` 关闭新版协议断言。通过 `BOUNDLESS_BENCH_ROUNDS` 设置每个页面每种动效的轮数。
 
 持续输入测试可用 `node bench/long-document.mjs --typing`，在同一长页连续输入 42 个字符，核对焦点、服务端最终正文和逐键时间。
+
+末行测试可用 `node bench/long-document.mjs --tail`，在 2,048 块、64 个章节的笔记末尾依次执行回车、退格合并、整块删除、撤销、菜单删除和撤销。计时从按键或点选菜单项到下一次动画帧回调。另行核对未编辑段落的节点、Yjs 请求、服务端正文和重新加载结果。鼠标进出正文时的样式计算可用 `node bench/long-document.mjs --hover` 单独测量。

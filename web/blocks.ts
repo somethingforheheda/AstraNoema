@@ -422,14 +422,25 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
     if(!removed||S.doc?.pages[p.id]!==p)return
     if(local&&!local([]))S.render()
     if(focus){
-      // Skip unmounted descendants of closed toggles and non-editable separators.
+      // Try the adjacent editor first. A closed toggle can hide thousands
+      // of preceding blocks. Index the mounted rows once if we need to skip it.
+      let mounted:Map<string,HTMLElement>|undefined
       const editable=(b:Block)=>{
-        const field=node(p,b)?.querySelector<HTMLElement>('.rich,.simple-edit,.db-title')
-        return field?.isContentEditable&&!field.closest('[hidden],[inert]')
+        const el=mounted?mounted.get(b.id):node(p,b)
+        const field=el?.querySelector<HTMLElement>('.rich,.simple-edit,.db-title')
+        if(field?.isContentEditable&&!field.closest('[hidden],[inert]'))return true
+        if(!mounted){
+          mounted=new Map()
+          for(const row of $$('[data-doc="'+p.id+'"] .block[data-bid]')){
+            if(row.dataset.bid)mounted.set(row.dataset.bid,row)
+          }
+        }
+        return false
       }
-      const prev=p.blocks.slice(0,index).reverse().find(editable)
-      const next=prev||p.blocks.slice(index).find(editable)
-      if(next)S.focusBlock?.(p,next,prev?'end':0)
+      let previous:Block|undefined,next:Block|undefined
+      for(let i=index-1;i>=0;i--)if(editable(p.blocks[i])){previous=p.blocks[i];break}
+      if(!previous)for(let i=index;i<p.blocks.length;i++)if(editable(p.blocks[i])){next=p.blocks[i];break}
+      if(previous||next)S.focusBlock?.(p,previous||next,previous?'end':0)
       else $('[data-doc="'+p.id+'"] .page-title')?.focus()
     }
     toast(retained?L('区块已移除，受保护的数据库及记录已保留','Block removed. Protected databases and records are retained.')
@@ -459,7 +470,9 @@ function run(p:Page,items:Block[],command:BlockCommand){
   if(start<0||last<0)return release()
   if(command==='copy'){copyText(markdown(p,tree));return}
   if(p.locked||S.team&&!S.team.canEdit(p))return
-  if(command==='delete')return removeBlocks(p,items)
+  // The toolbar goes away with the selection. Return typing to the nearest
+  // visible editor so the next key is not dispatched to the empty document.
+  if(command==='delete')return removeBlocks(p,items,true)
   const doc=S.doc
   if(command==='duplicate'&&!doc)return
   let ordered:Block[]|undefined

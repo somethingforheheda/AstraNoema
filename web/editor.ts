@@ -769,6 +769,7 @@ function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:numb
 export function renderBlocks(p:EditorPage):HTMLElement{
   // Only these missing nodes can safely skip a peer's text-only paint.
   const root=Object.assign(div('blocks'),{foldedBlocks:new Set<string>()})
+  if(p.blocks.length>=120&&!p.db&&!p.database&&!p.notionLayout)root.classList.add('long-prose')
   mountedBlocks.set(root,p)
   let closed:Block|undefined
   const counters:number[]=[]

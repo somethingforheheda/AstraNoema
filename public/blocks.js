@@ -445,13 +445,31 @@ function removeBlocks(p, roots, focus = false) {
     if (!removed || S.doc?.pages[p.id] !== p) return;
     if (local && !local([])) S.render();
     if (focus) {
+      let mounted;
       const editable = (b) => {
-        const field = node(p, b)?.querySelector(".rich,.simple-edit,.db-title");
-        return field?.isContentEditable && !field.closest("[hidden],[inert]");
+        const el = mounted ? mounted.get(b.id) : node(p, b);
+        const field = el?.querySelector(".rich,.simple-edit,.db-title");
+        if (field?.isContentEditable && !field.closest("[hidden],[inert]")) return true;
+        if (!mounted) {
+          mounted = /* @__PURE__ */ new Map();
+          for (const row of $$('[data-doc="' + p.id + '"] .block[data-bid]')) {
+            if (row.dataset.bid) mounted.set(row.dataset.bid, row);
+          }
+        }
+        return false;
       };
-      const prev = p.blocks.slice(0, index).reverse().find(editable);
-      const next = prev || p.blocks.slice(index).find(editable);
-      if (next) S.focusBlock?.(p, next, prev ? "end" : 0);
+      let previous, next;
+      for (let i = index - 1; i >= 0; i--) if (editable(p.blocks[i])) {
+        previous = p.blocks[i];
+        break;
+      }
+      if (!previous) {
+        for (let i = index; i < p.blocks.length; i++) if (editable(p.blocks[i])) {
+          next = p.blocks[i];
+          break;
+        }
+      }
+      if (previous || next) S.focusBlock?.(p, previous || next, previous ? "end" : 0);
       else $('[data-doc="' + p.id + '"] .page-title')?.focus();
     }
     toast(retained ? L("\u533A\u5757\u5DF2\u79FB\u9664\uFF0C\u53D7\u4FDD\u62A4\u7684\u6570\u636E\u5E93\u53CA\u8BB0\u5F55\u5DF2\u4FDD\u7559", "Block removed. Protected databases and records are retained.") : detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
@@ -486,7 +504,7 @@ function run(p, items, command) {
     return;
   }
   if (p.locked || S.team && !S.team.canEdit(p)) return;
-  if (command === "delete") return removeBlocks(p, items);
+  if (command === "delete") return removeBlocks(p, items, true);
   const doc = S.doc;
   if (command === "duplicate" && !doc) return;
   let ordered;

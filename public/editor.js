@@ -880,6 +880,7 @@ function laneDivider(p, grid, g, index) {
 }
 function renderBlocks(p) {
   const root = Object.assign(div("blocks"), { foldedBlocks: /* @__PURE__ */ new Set() });
+  if (p.blocks.length >= 120 && !p.db && !p.database && !p.notionLayout) root.classList.add("long-prose");
   mountedBlocks.set(root, p);
   let closed;
   const counters = [];

@@ -740,3 +740,136 @@ test('a peer sees the caret and reverse selection after hard breaks on the same 
     }
   })
 })
+
+test('long-note wrapping, find and tail edits survive a delayed save and a peer typing above', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, grant, seed, open } = await setup(base, browser)
+    const id = 'delayed_tail'
+    const blocks = Array.from({ length: 2048 }, (_, i) => text('line' + i, 'Paragraph ' + i + ' content'))
+    blocks[2046].type = 'quote'
+    blocks[2047].html = '试写末行'
+    await seed(admin, [note(id, blocks)])
+    await grant(id, 4)
+    const p = await open(id)
+    let release
+    const delayed = new Promise(resolve => { release = resolve })
+    const errors = []
+    p.on('pageerror', error => errors.push(error.message))
+    const read = async () => (await admin('sync')).doc.pages[id]
+    const tail = p.locator('[data-bid=line2047] .rich')
+    const field = index => p.locator('[data-bid=line' + index + '] .rich')
+    try {
+      // A native range and text search must still reach distant paragraphs.
+      assert.ok(await p.evaluate(() => window.find('Paragraph 1751 content')))
+      const rangeText = await field(1750).evaluate(el => {
+        const range = document.createRange()
+        range.setStart(el.firstChild, 0)
+        const end = document.querySelector('[data-bid=line1752] .rich')
+        range.setEnd(end, end.childNodes.length)
+        const selection = getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+        const text = selection.getRangeAt(0).toString()
+        selection.removeAllRanges()
+        return text
+      })
+      assert.match(rangeText, /1750 content[\s\S]*1751 content[\s\S]*1752 content/)
+      // Each paragraph is its own editing host. Test the editor's cross-block
+      // clipboard separately, without writing to the system clipboard.
+      await field(1750).click()
+      await p.keyboard.press('Escape')
+      await p.keyboard.press('Shift+ArrowDown')
+      await p.keyboard.press('Shift+ArrowDown')
+      const copied = await p.evaluate(() => {
+        const clipboardData = new DataTransfer()
+        document.body.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }))
+        return clipboardData.getData('text/plain')
+      })
+      assert.match(copied, /1750 content[\s\S]*1751 content[\s\S]*1752 content/)
+      await p.keyboard.press('Escape')
+      await field(1750).hover()
+      const grip = p.locator('[data-bid=line1750] .grip')
+      await grip.focus()
+      await grip.press('Enter')
+      await p.locator('#pop .block-menu').waitFor()
+      await p.keyboard.press('Escape')
+      const held = request => request.url().endsWith('/api/team') && request.postDataJSON()?.action === 'commit'
+      let first = true
+      await p.route('**/api/team', async route => {
+        if (first && held(route.request())) {
+          first = false
+          await delayed
+        }
+        await route.continue()
+      })
+      await tail.evaluate(el => {
+        el.scrollIntoView({ block: 'center', behavior: 'instant' })
+        el.focus({ preventScroll: true })
+        getSelection().collapse(el.firstChild, el.textContent.length)
+      })
+      const pending = p.waitForRequest(held)
+      await p.keyboard.insertText('。继续')
+      await pending
+      await p.keyboard.press('Enter')
+      await p.keyboard.insertText('移除这段')
+      await p.keyboard.press('Escape')
+      await p.locator('.block-toolbar').waitFor()
+      await p.keyboard.press('Backspace')
+      assert.equal(await tail.innerText(), '试写末行。继续')
+      assert.ok(await tail.evaluate(el => {
+        const caret = getSelection()
+        if (document.activeElement !== el || !caret.isCollapsed || !el.contains(caret.focusNode)) return false
+        const before = document.createRange()
+        before.selectNodeContents(el)
+        before.setEnd(caret.focusNode, caret.focusOffset)
+        return before.toString() === el.textContent
+      }))
+      await p.keyboard.press('Enter')
+      await p.keyboard.insertText('保留下一段')
+      const peer = await read()
+      peer.blocks[3].html = '同事的修改'.repeat(60)
+      await seed(admin, [peer])
+      release()
+      await soon(async () => {
+        const { blocks } = await read()
+        return blocks.length === 2049 && blocks.at(-1).html === '保留下一段' &&
+          blocks[2047].html === '试写末行。继续' && blocks[3].html === peer.blocks[3].html
+      }, 'typed content and peer change were not both saved')
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.equal(await tail.innerText(), '试写末行。继续')
+      assert.equal(await p.locator('#scroll .blocks > .block .rich').last().innerText(), '保留下一段')
+      assert.equal(await field(3).innerText(), peer.blocks[3].html)
+      assert.deepEqual(errors, [])
+    } finally {
+      release()
+      await p.context().close()
+    }
+  })
+})
+
+test('keyboard block removal returns the caret past folded descendants and dividers', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'folded_tail'
+    const hidden = Array.from({ length: 2000 }, (_, i) => ({ ...text('hidden' + i, 'child'), depth: 1 }))
+    const fold = { ...text('fold', 'Closed section'), type: 'toggle', closed: true }
+    await seed(admin, [note(id, [fold, ...hidden, { id: 'line', type: 'divider' }, text('last', 'Outdated')])])
+    await grant(id, 4)
+    const p = await open(id)
+    try {
+      await p.locator('[data-bid=last] .rich').press('Escape')
+      await p.locator('.block-toolbar').waitFor()
+      await Promise.all([saved(p), p.keyboard.press('Delete')])
+      const heading = p.locator('[data-bid=fold] .rich')
+      assert.ok(await heading.evaluate(el => document.activeElement === el))
+      await Promise.all([saved(p), p.keyboard.insertText(' continued')])
+      const current = (await admin('sync')).doc.pages[id].blocks
+      assert.equal(current[0].html, 'Closed section continued')
+      assert.equal(current[0].closed, true)
+      assert.equal(current.at(-1).type, 'divider')
+      assert.equal(current.length, 2002)
+      assert.equal(await p.locator('[data-bid=hidden1999]').count(), 0)
+    } finally { await p.context().close() }
+  })
+})

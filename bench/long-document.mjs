@@ -7,10 +7,77 @@ import { withWorkspace, newOwner, openPage, waitForEditor } from '../tests/parit
 
 const sizes = { short: 10, open400: 400, open2000: 2000, shut2000: 2000 }
 const ids = Object.keys(sizes)
+const tail = process.argv.includes('--tail')
 const legacy = process.argv.includes('--legacy')
 const count = Number(process.env.BOUNDLESS_BENCH_ROUNDS || 5)
 assert.ok(Number.isInteger(count) && count > 0 && count <= 50)
 assert.ok(process.env.BOUNDLESS_TEAM_BIN)
+
+// macOS End may scroll the document. Establish and check a real, visible
+// caret so a test cannot silently measure the cost of scrolling back.
+async function focusEnd(field) {
+  await field.evaluate(el => {
+    el.scrollIntoView({ block: 'center', behavior: 'instant' })
+    el.focus({ preventScroll: true })
+    getSelection().collapse(el, el.childNodes.length)
+  })
+  const box = await field.boundingBox()
+  assert.ok(box && box.y >= 0 && box.y + box.height <= field.page().viewportSize().height)
+}
+
+async function tailEdits(p, base, read) {
+  const last = p.locator('#scroll [data-bid=last] .rich')
+  const initial = await read()
+  const key = value => () => p.keyboard.press(value)
+  const measure = async (run, name, action, delta, event = 'keydown') => {
+    await p.evaluate(event => {
+      window.untouched = document.querySelector('#scroll [data-bid=paragraph100]')
+      window.nextFrame = new Promise(resolve => {
+        const start = e => {
+          if (['Shift', 'Meta', 'Control'].includes(e.key)) return
+          const t = performance.now()
+          document.removeEventListener(event, start, true)
+          requestAnimationFrame(() => resolve(+(performance.now() - t).toFixed(1)))
+        }
+        document.addEventListener(event, start, true)
+      })
+    }, event)
+    const ack = p.waitForResponse(r => r.url() === base + '/api/team' && r.request().postDataJSON()?.action === 'commit')
+    await action()
+    const nextFrame = await p.evaluate(() => window.nextFrame)
+    const response = await ack
+    assert.equal(response.status(), 200)
+    const request = response.request()
+    const retained = await p.evaluate(() => window.untouched.isConnected)
+    const yjs = !!request.postDataJSON().yjs?.tail
+    if (!legacy) assert.ok(retained && yjs, name)
+    const current = await read()
+    assert.equal(current.length, initial.length + delta, name)
+    if (!delta) assert.deepEqual(current, initial)
+    console.log(JSON.stringify({ type: 'tail', run, name, nextFrame, retained, yjs, bytes: request.postDataBuffer().length }))
+  }
+  for (let run = 0; run < count; run++) {
+    await focusEnd(last)
+    await measure(run, 'split', key('Enter'), 1)
+    await measure(run, 'join', key('Backspace'), 0)
+    await focusEnd(last)
+    await p.keyboard.press('Escape')
+    await p.locator('.block-toolbar').waitFor()
+    await measure(run, 'deleteSelected', key('Backspace'), -1)
+    await measure(run, 'undo', key('ControlOrMeta+z'), 0)
+    const block = p.locator('#scroll [data-bid=last]')
+    await block.hover({ position: { x: 6, y: 10 } })
+    await block.locator('.grip').click()
+    const remove = p.locator('#pop .item').filter({ hasText: /删除区块|Delete block/ })
+    await remove.waitFor()
+    await measure(run, 'deleteMenu', () => remove.click(), -1, 'click')
+    await measure(run, 'undoMenu', () => p.locator('#toast .toast-link').click(), 0, 'click')
+  }
+  await p.reload()
+  await waitForEditor(p, 'tail')
+  assert.equal(await last.textContent(), initial.at(-1).html)
+  assert.deepEqual(await read(), initial)
+}
 
 await withWorkspace(async (base, browser) => {
   const {cookie, authenticated} = await newOwner(base)
@@ -22,7 +89,15 @@ await withWorkspace(async (base, browser) => {
   }
   const start = await call('sync')
   const pages = {}
-  for (const id of [...ids,'rest']) {
+  if (tail) {
+    const phrase = '雨过天晴，远处的灯塔亮了起来。'
+    const blocks = Array.from({ length: 2048 }, (_, i) => i % 32 === 0
+      ? { id: 'heading' + i, type: 'h2', html: '第 ' + (1 + i / 32) + ' 节' }
+      : { id: 'paragraph' + i, type: 'text', html: phrase.repeat(4) + i })
+    blocks[2046] = { id: 'quote', type: 'quote', html: '上一块是引文。' }
+    blocks[2047] = { id: 'last', type: 'text', html: '这是最后一段。' }
+    pages.tail = { id: 'tail', parent: null, blocks, props: {}, title: '末行测试', created: Date.now(), updated: Date.now() }
+  } else for (const id of [...ids,'rest']) {
     const phrase = '雨天的木栈道有一点湿滑，河岸旁停着几辆自行车。'.repeat(4)
     const blocks = [
       {id:id+'top', type:'text', html:'Observation'},
@@ -51,6 +126,15 @@ await withWorkspace(async (base, browser) => {
     await p.locator('#sidebar .side-page[data-page="'+id+'"] .page-open').first().click()
     await waitForEditor(p,id)
     await delay(110)
+  }
+  if (tail) {
+    await p.goto(base + '/#/tail')
+    await waitForEditor(p, 'tail')
+    await p.evaluate(() => document.fonts.ready)
+    await tailEdits(p, base, async () => (await call('sync')).doc.pages.tail.blocks)
+    assert.deepEqual(errors, [])
+    console.log(JSON.stringify({ type: 'verified', browser: browser.version(), edits: 6 * count, errors }))
+    return
   }
   await p.goto(base+'/#/rest')
   await waitForEditor(p,'rest')
@@ -85,8 +169,7 @@ await withWorkspace(async (base, browser) => {
     await p.emulateMedia({reducedMotion:'no-preference'})
     await visit('open2000')
     const field = p.locator('#scroll .b-text .rich').first()
-    await field.click()
-    await p.keyboard.press('End')
+    await focusEnd(field)
     await p.evaluate(() => {
       window.timings = []
       addEventListener('input', () => {
@@ -147,8 +230,7 @@ await withWorkspace(async (base, browser) => {
       const id = ids[(run+i)%ids.length]
       await visit(id)
       const field=p.locator('#scroll .b-text .rich').first()
-      await field.click()
-      await p.keyboard.press('End')
+      await focusEnd(field)
       await p.evaluate(() => {
         window.elapsed = new Promise(resolve => {
           addEventListener('input', () => {
