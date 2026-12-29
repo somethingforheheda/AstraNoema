@@ -527,3 +527,109 @@ def test_collection_reference_keeps_the_recipient_and_asset_identifier_exact():
     prompt = "小河队领用的设备应该去哪里归还？"
     assert _blocks([dest, source], prompt, 2) == ["a_1", "b_1"]
     assert "b_1" not in _blocks([dest, source], prompt.replace("小河队", "小荷队"))
+
+
+def test_an_identifier_selects_the_assignment_and_the_requested_role_selects_the_contact():
+    order = _page("a", "交接单", "SF-72 的经办人是季云，接待人为宋露。")
+    desk = _page("b", "季云 · 联系卡", "办公分机为 3036。", "邮寄地址为园区三号楼。")
+    other = _page("c", "接待处", "宋露 分机 9968。", "季云冬 分机 3078。")
+    question = "工单 SF-72 的经办人办公分机是多少？"
+    for rows in ([order, desk, other], [other, desk, order]):
+        hits = retrieval.excerpts({"dbs": {}}, (), question, 2, rows=iter(rows))
+        assert [h["block"] for h in hits] == ["a_1", "b_1"]
+        material = retrieval.materials(hits, question)["片段"]
+        assert material[1] == {"title": desk["title"], "text": "办公分机为 3036。", "number": 2}
+    assert "b_1" not in _blocks([order, desk], question.replace("SF-72", "SF-7"))
+    assert "b_1" not in _blocks([order, desk], question.replace("经办人", "接待人"))
+    assert "b_1" not in _blocks([order, desk], question.replace("分机", "邮箱"))
+    assert "b_1" not in _blocks([order, desk], "只看选中这段，" + question)
+    assert "b_1" not in _blocks([order, desk], question, 1)
+
+
+def test_split_labels_retain_the_actual_locators_with_no_gap_heading_or_lane_crossing():
+    seed = _page("a", "海棠社外联", "协调人：", "应夏")
+    roster = _page("b", "联系表", "应夏", "分机 8102。")
+    roster["blocks"][0]["type"] = "h2"
+    q = "海棠社的协调人的分机是多少？"
+    assert _blocks([roster, seed], q, 4) == ["a_1", "a_2", "b_1", "b_2"]
+    assert "b_2" not in _blocks([roster, seed], q, 2)
+    for gap in ({"type": "h2", "html": "另一个人"}, {"type": "file", "html": ""}):
+        rows = [roster["blocks"][0], dict(id="gap", **gap), roster["blocks"][1]]
+        assert "b_2" not in _blocks([seed, {**roster, "blocks": rows}], q)
+    for side, b in enumerate(roster["blocks"]):
+        b.update(columns="outer", side=0, columnPath=[{"id": "inner", "side": side}])
+    assert "b_2" not in _blocks([seed, roster], q)
+    # The unfiltered backing document must never supply the missing name.
+    doc = {"pages": {"b": roster}, "dbs": {}}
+    hits = retrieval.excerpts(doc, ["b"], q, rows=iter([seed, {**roster, "blocks": roster["blocks"][1:]}]))
+    assert not any(h["page"] == "b" for h in hits)
+
+
+def test_complementary_attributes_keep_distinct_sources_and_refuse_duplicate_assignments(monkeypatch):
+    seed = _page("a", "石湖印染体验课", "联系人为赵林。")
+    phone = _page("b", "通讯表", "赵林，电话 18000001123。")
+    room = _page("c", "座位表", "赵林，工位为西厅 32 号。")
+    another = _page("d", "其他通讯表", "赵林，电话 18000002234。")
+    q = "石湖印染体验课联系人是谁，电话和工位分别是什么？"
+    for model in (True, False):
+        if not model:
+            monkeypatch.setattr(semantic, "encode", lambda *_: None)
+        for rows in ([seed, room, phone], [phone, room, seed]):
+            assert _blocks(rows, q, 3) == ["a_1", "b_1", "c_1"]
+        result = _blocks([seed, phone, room, another], q)
+        assert "b_1" not in result and "d_1" not in result
+        denied = _page("a", seed["title"], "联系人尚未指定，备选人是赵林。")
+        assert "b_1" not in _blocks([denied, phone], q)
+
+
+def test_code_flow_does_not_reuse_missing_or_ambiguous_evidence():
+    source = _page("a", "登记表", "PL-30 领取的物品编号为 SC-206。")
+    target = _page("b", "归还地点", "SC-206", "归还至湖边柜台。", "SC-2067 归还至二号柜。")
+    query = "PL-30 领用的物品去哪里归还？"
+    assert _blocks([target, source], query, 3) == ["a_1", "b_1", "b_2"]
+    assert "b_2" not in _blocks([target, source], "只在原文中查看" + query)
+    snapshot = {**target, "id": "sv1" + "8" * 48}
+    assert "b_2" not in _blocks([snapshot, source], query)
+    assert "b_2" not in _blocks([source], query)
+    ambiguous = _page("a", "登记表", "PL-30 领用的物品编号为 SC-206、SC-207。")
+    assert "b_2" not in _blocks([target, ambiguous], query)
+    common = _page("x", "其他记录", *[f"EE-{i} 归还至西门。" for i in range(256)])
+    assert "b_2" not in _blocks([target, source, common], query)
+
+
+def test_a_project_location_is_not_its_owners_address_and_people_in_different_clauses_are_separate():
+    seed = _page("a", "外联任务", "QF-53 的负责人是安岚。")
+    desk = _page("b", "安岚", "办公室在五楼 515 室。")
+    question = "QF-53 的负责人在哪里办公？"
+    assert _blocks([seed, desk], question, 2) == ["a_1", "b_1"]
+    assert "b_1" not in _blocks([seed, desk], "项目编号 QF-53 的地址在哪？")
+    stale = _page("a", "外联任务", "QF-53 的前任负责人是安岚。")
+    assert "b_1" not in _blocks([stale, desk], question)
+    for text in ("安岚正在外地，刘谦的办公室在 523 室。", "安岚的同事刘谦常驻 523 室。"):
+        assert "b_1" not in _blocks([seed, _page("b", "办公室", text)], question)
+    other = _page("b", "安岚", "刘谦", "办公室位于 523 室。")
+    other["blocks"][0]["type"] = "h2"
+    assert "b_2" not in _blocks([seed, other], question)
+    duplicate = _page("c", "安岚", "电话 13900001234。")
+    assert _blocks([seed, desk, duplicate], "QF-53 的负责人的电话和办公室在哪？") == ["a_1"]
+
+
+def test_numbered_chat_search_limits_evidence_to_the_current_selection(models):
+    _, client, site, _ = models
+    owner = api.make_page("受理信息", markdown="ZB-103 的申请人是蒋陆。")
+    contact = api.make_page("蒋陆", markdown="联系邮箱 jiang@example.invalid。")
+    commit(client, post(client, "sync"), {p["id"]: p for p in (owner, contact)})
+    args = {"search": True, "prompt": "ZB-103 的申请人是谁，邮箱是什么？"}
+
+    def ask(pages):
+        reply = request(client, "generate", pages=pages, **args)[-1]["finished"]
+        calls = site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+        return [x["page"] for x in reply["citations"]], json.dumps(json.loads(calls[-1]), ensure_ascii=False)
+
+    both = [owner["id"], contact["id"]]
+    pages, data = ask(both)
+    assert pages == both and "jiang@example.invalid" in data
+    pages, data = ask([owner["id"]])
+    assert pages == [owner["id"]] and "jiang@example.invalid" not in data
+    post(client, "ai-policy", page=contact["id"], deny=True)
+    request(client, "generate", status=403, pages=both, **args)

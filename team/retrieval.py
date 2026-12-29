@@ -203,7 +203,7 @@ def _fields(doc, p, role, include_info=False, notes_only=False):
         b["id"].startswith("scpara") and b.get("html") and b.get("type") != "h1"
         for b in p["blocks"]
     )
-    for block in p["blocks"]:
+    for index, block in enumerate(p["blocks"]):
         if notes_only and role == "sn1" and block.get("type") == "quote":
             continue
         if role == "sv1" and include_info and not block["id"].startswith("scmeta"):
@@ -214,10 +214,10 @@ def _fields(doc, p, role, include_info=False, notes_only=False):
             text = api.text_of(block["html"])
             if redundant_title and block.get("type") == "h1" and text == p["title"].rsplit(" · v", 1)[0]:
                 continue
-            yield block["id"], text
+            yield block["id"], text, index
     if p.get("db") in doc["dbs"]:
         props = api.record_props(doc["dbs"][p["db"]], p)
-        yield "", " ".join(f"{k} {v}" for k, v in props.items() if v and not isinstance(v, dict))
+        yield "", " ".join(f"{k} {v}" for k, v in props.items() if v and not isinstance(v, dict)), -1
 
 
 def _similarity(query, text):
@@ -251,14 +251,14 @@ def _merge(lexical, vectors, exact, limit):
 # the subject, but only the matched, authorized paragraph becomes a citation.
 def _sections(doc, page, role, include_info=False, notes_only=False):
     batch, size = [], 0
-    for block, body in _fields(doc, page, role, include_info, notes_only):
+    for block, body, index in _fields(doc, page, role, include_info, notes_only):
         for pos in range(0, len(body), 850):
             value = body[pos:pos + 930]
             if batch and (len(batch) >= 6 or size + len(value) > 300):
                 yield batch
                 batch, size = [], 0
             if value.strip():
-                batch.append((block, pos, value))
+                batch.append((block, pos, value, index))
                 size += len(value)
             if pos + 930 >= len(body):
                 break
@@ -501,7 +501,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     if codes:
         request = re.sub(r"分别|原文|请问|内容|相关|详细|详情|各自", " ", _FOCUS.sub(" ", _CODE.sub(" ", core)))
         aspects = {token for token in tokens(request) if len(token) > 1 and token not in _COMMON}
-    link = None if codes or source_only or notes_only or limit < 2 else EvidencePair.start(constraints, _CODE)
+    link = None if source_only or notes_only or limit < 2 else EvidencePair.start(constraints, _CODE)
     effective = {}
     terms = set(_LATIN.findall(core)) - {term for _, term in groups}
     chars = set("".join(semantic.CJK.findall(core))) - _PARTICLES
@@ -547,11 +547,16 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         covered = len(chars.intersection(context)) / len(chars)
         return .50 * similarity(context[:240], reserve) + .30 * covered + .20 * pairs
 
-    def consider(source, block, pos, excerpt, strength, first, opening, nearby=""):
+    def consider(source, block, pos, excerpt, strength, first, opening, nearby="", index=-1):
         nonlocal total
         pid, title, name, title_codes, title_score, title_words, same_title, role = source
         value = normalized(excerpt)
         heading = pos < 0
+        key = pid, block, pos
+        if link and block and not role and not link.overflow:
+            # A requested identifier constrains the assignment, not a contact
+            # card. Observe the already projected fragment before the code gate.
+            link.observe(key, title, name, excerpt, value, page["blocks"], index)
         if codes:
             qualified, direct = scope.advance(block, pos, value)
             if not qualified:
@@ -559,9 +564,6 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         if constraints.selecting and not constraints.accepts(name, value, nearby):
             return False
         total += 1
-        key = pid, block, pos
-        if link and block and not role:
-            link.observe(key, title, name, excerpt, value)
         score = similarity(value, opening)
         words = Counter(t for t in tokens(value) if t in query)
         literal = phrase in value
@@ -681,11 +683,11 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             strength = 0
             context = ""
             if long_query and embedding:
-                context = name[:90] + " " + " ".join(normalized(v) for _, _, v in section)
+                context = name[:90] + " " + " ".join(normalized(v) for _, _, v, _ in section)
                 strength = context_strength(context, first)
             opening = first
-            for block, pos, excerpt in section:
-                body |= consider(source, block, pos, excerpt, strength, first, opening, context)
+            for block, pos, excerpt, index in section:
+                body |= consider(source, block, pos, excerpt, strength, first, opening, context, index)
                 first = False
         if title and not body and (first or phrase in name) and not (include_info and role == "sv1"):
             consider(source, "", -1, title, context_strength(name, True), True, True)
@@ -710,10 +712,25 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             ordered, candidates, details, intent=constraints, core=core, query=query,
             groups=groups, chars=chars, density=density, embedding=embedding, codes=codes, effective=effective,
         )
-    if link and not exact and (pair := link.match()):
-        for key, label, text in reversed(pair):
+    if link and not exact:
+        pair, ordered = link.rerank(ordered, limit)
+    else:
+        pair = []
+    if pair:
+        # Keep all required locators. Budget optional windows per document
+        # only after a verified join, leaving the ordinary RRF fallback intact.
+        pinned = {}
+        counts = Counter()
+        for key, label, text in pair:
             candidates[key] = {"page": key[0], "block": key[1], "title": label, "text": text}
-            ordered.insert(0, key)
+            pinned[key] = None
+            counts[key[0]] += 1
+        for key in ordered:
+            if key in pinned or counts[key[0]] >= 3:
+                continue
+            pinned[key] = None
+            counts[key[0]] += 1
+        ordered = list(pinned)
     # Give each namesake page one slot before adjoining paragraphs.
     ordered.sort(key=lambda k: (k in opening_hits, k in title_hits), reverse=True)
     for key in ordered:
@@ -738,21 +755,25 @@ def materials(hits, question):
     parts = []
     intent = Query(phrase, _GROUPS)
     words = set(tokens(phrase))
-    link = None if codes else EvidencePair.start(intent, _CODE)
-    references = set()
+    link = EvidencePair.start(intent, _CODE)
+    reference = None
+    if link and len(hits) >= 2:
+        source = hits[0]["page"]
+        anchor = " ".join(normalized(hit["text"]) for hit in hits[:2] if hit["page"] == source)
+        names = link.names(anchor)
+        if len(names) == 1:
+            reference = names.pop()
     for hit in hits:
         part = {"number": hit["number"], "text": hit["text"] or hit["title"]}
         name = normalized(hit["title"])
         if name and hit["title"] != part["text"] and (
             phrase in name or codes.intersection(_CODE.findall(name)) or
-            hit["number"] == 2 and name in references or
+            reference and hit["page"] != source and link.identifies(name, reference) or
             len(name) >= 3 and name in phrase or
             (intent.slots or intent.period or intent.revision) and len(words.intersection(tokens(name))) >= 2 or
             _SOURCE_PAGE.fullmatch(hit["page"]) and hit["block"] and
             (hit["page"].startswith("sn1") or _SOURCE_TEXT.fullmatch(hit["block"]))
         ):
             part["title"] = hit["title"]
-        if link and hit["number"] == 1:
-            references = link.names(normalized(hit["text"]))
         parts.append(part)
     return {"片段": parts}

@@ -6,6 +6,7 @@ No predicate below reads a page by ID or retains a query across requests.
 """
 
 import re
+from typing import NamedTuple
 
 _EXCLUDE = re.compile(
     r"(?:^|[\s,;。!?])(?:请)?(?:排除|忽略|不包括|不含|不要(?:看|查)?|别查|不看|不是)"
@@ -367,101 +368,299 @@ class Query:
         return any(pattern.search(body) for pattern in self.signals)
 
 
-# One exact, explicitly named intermediate subject may connect two projected
-# paragraphs. A destination still has to supply the requested kind of fact.
-_LINK_REQUEST = re.compile(r"谁|哪[家本位个张名]|编号|代号|工单|书目|负责人|协调人|承办方|主持人|主讲人|归还")
+# One explicitly named subject may connect already projected paragraphs.
+# Do not carry a name into a different column, heading or unrelated sentence.
+_LINK_REQUEST = re.compile(r"谁|哪[家本位个张名]|编号|代号|工单|书目|归还")
+_LINK_ROLE = re.compile(
+    r"(?:负责|联系|联络|经办|对接|办理|申请|协调|主持|主讲|接待|值班|领队|发起|管理|审核|审批|签收|收件|登记)人"
+    r"|(?:承办|主办|签约|委托|供货|合作|执行|施工)(?:方|单位)|供应商|供货商|项目经理|讲师|导师|嘉宾|教练"
+)
+_LIMITED = re.compile(r"选中|选区|仅(?:看|限)|只(?:看|在)|(?:本|该|这|当前)[页段块]|原文|批注|手记")
+_UNASSIGNED = re.compile(r"(?:未|不|待|暂无|没有)(?:指定|安排|分配|决定|定下)|离职|不再|作废|并非|不是|前任|曾任|原任")
+_INDIRECT = re.compile(r"关联|对应|领用|领取|归还|借用|借出|名下|负责|承办|主持|主讲|推荐")
 _REFERENCE = re.compile(
     r"(?:人|方|单位|团队|公司|供应商|姓名|名称|代号)\s*(?:是|为|:)\s*([\u3400-\u9fff]{2,12})(?=$|[\s,。;.!])"
     r"|由([\u3400-\u9fff]{2,8}?)(?=担任|负责|主讲|主持|出任|牵头|承办|供应)"
     r"|《([^》\n]{2,60})》"
 )
+_PHONE = r"(?:电话|手机|分机|座机|联系).{0,10}\d{3,}"
+_EMAIL = r"@[a-z0-9.-]+"
 _LINK_FIELDS = (
-    (r"怎么联系|如何联系|联系方式|分机|电话|邮箱|邮件", r"@[a-z0-9.-]+|(?:电话|手机|分机|联系).{0,10}\d{3,}"),
+    (r"怎么联系|如何联系|联系方式", _EMAIL + "|" + _PHONE),
+    (r"分机", r"分机.{0,8}\d{3,}"),
+    (r"电话|手机|座机", _PHONE),
+    (r"邮箱|邮件|信箱", _EMAIL),
     (
-        r"哪里|哪[个间栋层]|在哪|地址|地点|房间|工位|窗口|归还",
-        r"\d+\s*[楼室层号]|工位|办公室|柜台|窗口|地址|位于|常驻|归还",
+        r"哪里|哪[间栋层]|在哪|地址|地点|房间|工位|办公室|窗口|归还",
+        (
+            r"\d+\s*[楼室层]|(?:工位|办公室|柜台|窗口|地址|地点|座位)\s*(?:是|为|在|:|\d)"
+            r"|位于|常驻|归还(?:到|至|于|在|\s)|(?:在|到|至|于)[\u3400-\u9fff0-9]{1,12}(?:楼|室|厅|柜台|窗口|归还)"
+        ),
     ),
     (r"任职|就职|哪个公司|哪家单位|所属机构", r"任职|就职|供职|所属机构|工作单位"),
     (r"代表作|作品|著作|写过", r"《[^》]+》|代表作|著作"),
     (r"作者|谁写|谁著", r"著者|作者|撰写|创作|所著|执笔"),
     (r"费用|价格|报价|预算|多少钱", _PRICE.pattern),
     (r"工期|多久|多长时间|几天|多少天", _DURATION_VALUE),
-    (r"几号|哪天|日期|什么时间|何时", _DATE_VALUE),
+    (r"几号|哪天|日期|什么时间|何时|几点", _DATE_VALUE),
 )
 _LINK_FIELDS = tuple((re.compile(ask), re.compile(answer)) for ask, answer in _LINK_FIELDS)
+_FIELD_START = re.compile(
+    r"^(?:其|该|办公|联系|个人|预计|应当|应|每.)?"
+    r"(?:电话|手机|分机|座机|邮箱|邮件|信箱|地址|地点|房间|工位|办公室|柜台|窗口|位于|常驻|归还"
+    r"|任职|就职|供职|所属|工作单位|作者|著作|代表作|报价|费用|价格|单价|预算|工期|日期|时间|[\d¥￥])"
+)
+_END = re.compile(r"[。;!?\n]")
+_DIRECTORY = re.compile(r"通讯|联络|联系|电话|分机|邮箱|名册|名录|工位|窗口|位置|地址|办公|座位")
+_ENTITY_LABEL = re.compile(r"^(?:姓名|编号|名称|工单|设备编号|登记人|联系人)\s*:\s*")
+_FIELD_LABEL = re.compile(r"^([\u3400-\u9fff]{2,10}?)(?:是|为|:|\s)")
+_BOUNDARY = re.compile(r"$|[\s,.。;:》·的在于由为]|常驻|任职|就职|供职|联系|电话|分机|手机|邮箱|地址|位于|工位|报价|价目")
+
+
+class _Fragment(NamedTuple):
+    key: tuple
+    title: str
+    text: str
+
+
+def _subject_at_boundary(text, subject):
+    pos = text.find(subject)
+    if pos <= 0:
+        return pos == 0
+    before = text[pos - 1]
+    return not "\u3400" <= before <= "\u9fff" or before in "在为于的由"
 
 
 class EvidencePair:
-    """Bounded, request-local join. No page lookup, no second read, no recursion."""
+    """One bounded join on an exact identity. Never fetch, infer or traverse other pages."""
 
     @classmethod
     def start(cls, intent, code):
-        if intent.selecting or intent.revision or not _LINK_REQUEST.search(intent.text):
+        if intent.selecting or intent.revision or intent.alternate or _LIMITED.search(intent.text):
+            return None
+        role = _LINK_ROLE.search(intent.text)
+        if not role and not _LINK_REQUEST.search(intent.text):
             return None
         fields = [answer for ask, answer in _LINK_FIELDS if ask.search(intent.text)]
-        topic = re.sub(r"^(?:麻烦|请问|帮我|我想|查一下|关于)+", "", intent.text)
-        subject = re.split(r"的|是|由|要|哪|何|怎么|如何|什么|编号|代号|应该|谁|[\s,;。!?]", topic, maxsplit=1)[0]
-        if not fields or len(subject) > 24 or not _TOPIC.fullmatch(subject):
+        if not fields:
             return None
-        role = re.search(r"([\u3400-\u9fff]{2})[人方](?=的|是|在|叫|[,。]|$)", intent.text)
-        return cls(code, fields, subject, role[1] if role else "")
+        codes = set(code.findall(intent.text))
+        if codes:
+            if len(codes) != 1 or (not role and not _INDIRECT.search(intent.text)):
+                return None
+            subject = codes.pop()
+            if re.fullmatch(r"q[1-4]|v\d+", subject):
+                return None
+        else:
+            topic = re.sub(r"^(?:麻烦|请问|帮我|我想|查一下|问一下|关于)+", "", intent.text)
+            subject = re.split(r"的|是|由|要|哪|何|怎么|如何|什么|编号|代号|应该|谁|[\s,;。!?]", topic, maxsplit=1)[0]
+            if role:
+                subject = re.sub(re.escape(role[0]) + r"(?:在|叫|去)?$", "", subject)
+            subject = re.sub(r"(?:推荐|指定|分配|选择)$", "", subject)
+            if len(subject) > 24 or not _TOPIC.fullmatch(subject):
+                return None
+        return cls(code, fields, subject, role[0] if role else "", intent.text)
 
-    def __init__(self, code, fields, subject, role):
+    def __init__(self, code, fields, subject, role, question=""):
         self.code = code
         self.fields = fields
-        # Action aliases apply only after an exact recipient. Keep original
-        # names, reference identifiers and the quoted text untouched.
+        self.question = question
         self.collect = len(subject) >= 5 and subject.endswith(("领用", "领取"))
         self.subject = subject[:-2] if self.collect else subject
+        self.identifier = bool(code.fullmatch(self.subject))
         self.role = role
+        if role:
+            self.label = re.compile(
+                re.escape(role) + r"(?:\s*(?:是|为|:|叫|由)\s*|\s+)([\u3400-\u9fff]{2,12})(?=$|[\s,。;.!])"
+            )
+            verb = re.sub(r"(?:人|方|单位)$", "", role)
+            self.assignment = re.compile(r"由([\u3400-\u9fff]{2,8}?)(?:担任|出任)?" + re.escape(verb))
         self.remaining = 300_000
+        self.blocks_left = 16_384
         self.seeds = []
         self.targets = []
+        self.previous = None
         self.overflow = False
+        self.complete = False
 
     def names(self, value):
+        if self.role:
+            return set(self.label.findall(value)) | set(self.assignment.findall(value))
         terms = {v for row in _REFERENCE.findall(value) for v in row if v}
-        terms.update(c for c in self.code.findall(value) if not re.fullmatch(r"q[1-4]|v\d+", c))
+        terms.update(c for c in self.code.findall(value) if c != self.subject and not re.fullmatch(r"q[1-4]|v\d+", c))
         return terms
 
-    def observe(self, key, title, name, excerpt, value):
+    @staticmethod
+    def identifies(value, term):
+        # Keep actual names and identifiers out of the global regexp cache.
+        pos = value.find(term)
+        while pos >= 0:
+            left = not pos or value[pos - 1].isspace() or value[pos - 1] in ",;。:《"
+            if left and _BOUNDARY.match(value, pos + len(term)):
+                return True
+            pos = value.find(term, pos + 1)
+        return False
+
+    def _subject(self, name, value):
+        subject = self.subject
+        if self.identifier:
+            return (
+                subject in value and subject in self.code.findall(value)
+                or subject in name and subject in self.code.findall(name)
+            )
+        if self.collect:
+            return any(subject + verb in value for verb in ("领取", "领用"))
+        return (
+            _subject_at_boundary(name, subject)
+            or _subject_at_boundary(value, subject)
+            or any(
+                _subject_at_boundary(name, subject[:pos]) and subject[pos:] in value
+                for pos in range(3, len(subject) - 1)
+            )
+        )
+
+    def _adjacent(self, current, value, blocks, index):
+        previous = self.previous
+        self.previous = None
+        if current.key[2] == 0 and len(value) <= 60:
+            label = value.strip()
+            if (
+                len(label) <= 16 or _ENTITY_LABEL.match(label) or label.rstrip(":") == self.subject
+                or self.role and label.endswith((self.role, self.role + ":"))
+            ):
+                self.previous = current, label
+        if previous and index > 0 and current.key[2] == 0:
+            row, text = previous
+            before, now = blocks[index - 1], blocks[index]
+            if (
+                row.key == (current.key[0], before["id"], 0)
+                and now.get("type") not in ("h1", "h2", "h3")
+                and all(before.get(k) == now.get(k) for k in ("columns", "side", "columnPath"))
+            ):
+                return row, text
+        return None, ""
+
+    def observe(self, key, title, name, excerpt, value, blocks=(), index=-1):
         if self.overflow:
             return
         self.remaining -= len(value)
-        if self.remaining < 0 or len(self.seeds) + len(self.targets) >= 256:
+        self.blocks_left -= 1
+        if self.remaining < 0 or self.blocks_left < 0:
             self.overflow = True
             return
-        subject = self.subject
-        same = (
-            subject in name
-            or subject in value
-            or any(subject[:pos] in name and subject[pos:] in value for pos in range(3, len(subject) - 1))
-        )
+        current = _Fragment(key, title, excerpt)
+        previous, prior = self._adjacent(current, value, blocks, index)
+
+        same = self._subject(name, value)
+        joined = value
+        evidence = [current]
+        if prior and (
+            not same and prior.rstrip(":") == self.subject
+            or self.role and prior.endswith((self.role, self.role + ":")) and _SUBJECT.fullmatch(value.strip(" 。"))
+        ):
+            joined = prior + " " + value
+            evidence = [previous, current]
+            same = self._subject(name, joined)
         if same:
-            if self.collect and not any(subject + verb in value for verb in ("领取", "领用")):
+            if self.role and self.role not in joined and self.role[:2] not in joined:
                 return
-            if self.role and self.role not in name and self.role not in value:
+            names = self.names(joined)
+            if not names or _UNAVAILABLE.search(joined) or _UNASSIGNED.search(joined):
                 return
-            names = self.names(value)
-            if len(names) == 1 and not _UNAVAILABLE.search(value):
-                self.seeds.append((names.pop(), key, title, excerpt))
-        elif any(f.search(value) for f in self.fields):
-            self.targets.append((key, title, name, excerpt, value))
+            if len(names) > 1 or self.identifier and self.role and set(self.code.findall(joined)) - {self.subject}:
+                self.overflow = True
+                return
+            self.seeds.append((names.pop(), evidence, joined))
+        else:
+            fields = {f for f in self.fields if f.search(value)}
+            if fields:
+                heading = bool(previous) and blocks[index - 1].get("type") in ("h1", "h2", "h3")
+                self.targets.append((current, name, value, fields, previous, prior, heading))
+        self.overflow = len(self.seeds) + len(self.targets) >= 256
+
+    def _attribute(self, value):
+        label = _FIELD_LABEL.match(value)
+        return _FIELD_START.match(value) or label and label[1] in self.question
+
+    def _local_fields(self, value, term, fields):
+        # Keep "name, phone, email" together. Stop on a new subject.
+        supported = set()
+        for sentence in _END.split(value):
+            active = False
+            for clause in sentence.split(","):
+                clause = clause.strip()
+                if self.identifies(clause, term):
+                    rest = clause.partition(term)[2].lstrip(" 》:")
+                    active = not rest.startswith("的") or self._attribute(rest[1:])
+                elif not active or not self._attribute(clause):
+                    active = False
+                if active:
+                    supported.update(f for f in fields if f.search(clause))
+        return supported
 
     def match(self):
         if self.overflow or len(self.seeds) != 1:
             return None
-        term, seed, title, excerpt = self.seeds[0]
-        if any(f.search(excerpt) for f in self.fields):
+        term, seed, source = self.seeds[0]
+        requested = {f for f in self.fields if not f.search(source)}
+        if not requested:
             return None
-        token = re.compile(
-            r"(?:^|[\s,;。:《])" + re.escape(term) + r"(?=$|[\s,.。;:》的在于由为]|常驻|任职|就职|供职)"
-        )
-        targets = [
-            (key, label, text)
-            for key, label, name, text, value in self.targets
-            if key[0] != seed[0] and (name == term or token.search(value))
-        ]
-        if len(targets) != 1:
+        targets = {}
+        titled, destinations = set(), {}
+        for row, name, value, fields, previous, prior, heading in self.targets:
+            if row.key[0] == seed[0].key[0] or _UNASSIGNED.search(value) or _UNAVAILABLE.search(value):
+                continue
+            target = [row]
+            if self.identifies(value, term):
+                fields = self._local_fields(value, term, fields)
+            else:
+                if not self._attribute(value):
+                    continue
+                if _ENTITY_LABEL.sub("", prior).strip(" :。") == term:
+                    target = [previous, row]
+                elif heading or not self.identifies(name, term):
+                    continue
+            for field in requested.intersection(fields):
+                if field in targets:
+                    return None
+                targets[field] = target
+                destinations[row.key[0]] = name
+                if name == term:
+                    titled.add(row.key[0])
+        if not targets:
             return None
-        return [(seed, title, excerpt), targets[0]]
+        # A name alone does not join unrelated project notes. Require
+        # complementary directories or one uniquely titled record.
+        if len(destinations) > 1 and not self.code.fullmatch(term) and (
+            len(titled) > 1 or any(name != term and not _DIRECTORY.search(name) for name in destinations.values())
+        ):
+            return None
+        self.complete = targets.keys() == requested
+        return list(dict.fromkeys(seed + [row for field in self.fields for row in targets.get(field, ())]))
+
+    def rerank(self, ordered, limit):
+        """Keep evidence atomic. A matching field alone cannot identify its owner."""
+        if self.overflow:
+            return [], ordered
+        if not self.seeds:
+            if not self.role:
+                return [], ordered
+            # A contact field without an assignment or the requested role
+            # cannot on its own answer a question about a specific project.
+            detached = {
+                row.key for row, name, value, *_ in self.targets
+                if self.role not in name and self.role not in value and self._attribute(value)
+            }
+            return [], [key for key in ordered if key not in detached]
+        pair = self.match()
+        if not pair or len(pair) > limit:
+            # A generic field can also win a lexical vote. Do not surface
+            # someone else's number when the heading was absent or ambiguous.
+            origins = {rows[0].key[0] for _, rows, _ in self.seeds}
+            other = {row.key for row, *_ in self.targets if row.key[0] not in origins}
+            seed = self.seeds[0][1] if pair else []
+            return seed, [key for key in ordered if key not in other]
+        if self.complete:
+            pages = {row.key[0] for row in pair}
+            ordered = [key for key in ordered if key[0] in pages]
+        return pair, ordered
