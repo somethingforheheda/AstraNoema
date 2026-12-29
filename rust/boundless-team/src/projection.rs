@@ -478,6 +478,7 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
         extra["sidebar"] = visible_layout(s, settings["sidebar"].clone())?;
     }
     let mut any = false;
+    let mut rebuilds = crate::y_document::MAX_REBUILDS;
     for (kind, sql) in [
         ("pages", "SELECT data FROM pages WHERE id=?"),
         ("dbs", "SELECT data FROM dbs WHERE id=?"),
@@ -519,7 +520,7 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
             }
             let update =
                 if page && !full && !s.u.public() && m["yProtocol"] == 1 && dump(&item) == body {
-                    crate::y_document::delta(s, key, last, since)?
+                    crate::y_document::delta(s, key, last, since, &item, &mut rebuilds)?
                 } else {
                     None
                 };

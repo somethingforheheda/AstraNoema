@@ -10,6 +10,12 @@ use yrs::{
 
 const MAX_FIELDS: usize = 4096;
 const MAX_WIRE: usize = 8 << 20;
+// Each journal retains up to 32 rows. A large text replica would otherwise
+// duplicate the whole UTF-8 paragraph in every row, on top of user history.
+const WARM_TEXT: usize = 4 << 10;
+const MAX_REBUILD_PAGE: usize = 2 << 20;
+const MAX_REBUILD_TEXT: usize = 64 << 10;
+pub const MAX_REBUILDS: usize = 4;
 const STALE: &str = "文档版本已变化，请同步后重试";
 fn check(ok: bool) -> Result<()> {
     ensure(ok, 422, "无效的 Yjs 文档更新")
@@ -107,7 +113,7 @@ fn edit_text(before: &str, edit: &J, prior: &J) -> Result<Leaf> {
     let text = body.get_string(&txn);
     // Bound causal history on frequently edited leaves. Future edits start
     // from the latest authorized text, never from another user's prior state.
-    let snapshot = if txn.state_vector().len() <= 32 && text.len() <= 16384 {
+    let snapshot = if txn.state_vector().len() <= 32 && text.len() <= WARM_TEXT {
         Some(B64.encode(txn.encode_state_as_update_v1(&StateVector::default())))
     } else {
         None
@@ -334,21 +340,120 @@ fn stored(s: &Scope, id: &str, last: i64, since: i64) -> Result<Option<J>> {
     wire.as_deref().map(parse).transpose()
 }
 
+// Rebuild one V1 update on a fresh, deterministic client seed. The common
+// prefix and suffix must be Unicode scalars, while Y.Text positions are UTF-16.
+fn splice_delta(before: &str, after: &str) -> Result<String> {
+    let equal_bytes = |left: char, right: char| (left == right).then_some(left.len_utf8());
+    let prefix: usize = before
+        .chars()
+        .zip(after.chars())
+        .map_while(|(a, b)| equal_bytes(a, b))
+        .sum();
+    let tail: usize = before[prefix..]
+        .chars()
+        .rev()
+        .zip(after[prefix..].chars().rev())
+        .map_while(|(a, b)| equal_bytes(a, b))
+        .sum();
+    let at = before[..prefix].encode_utf16().count() as u32;
+    let remove = before[prefix..before.len() - tail].encode_utf16().count() as u32;
+    let insert = &after[prefix..after.len() - tail];
+    let doc = replica(2);
+    let body = doc.get_or_insert_text("body");
+    seed(&doc, before)?;
+    let mut tx = doc.transact_mut();
+    if remove > 0 {
+        body.remove_range(&mut tx, at, remove);
+    }
+    if !insert.is_empty() {
+        body.insert(&mut tx, at, insert);
+    }
+    check(body.get_string(&tx) == after)?;
+    Ok(B64.encode(tx.encode_update_v1()))
+}
+
+fn leaf<'a>(page: &'a J, key: &str) -> Option<&'a str> {
+    if key == "title" {
+        return page["title"].as_str();
+    }
+    let id = key.strip_prefix("b:")?;
+    page["blocks"].items().iter().find(|b| b["id"] == id)?["html"].as_str()
+}
+
+// Large paragraphs have no durable native replica. Read at most one
+// authorized historical checkpoint after proving a continuous journal.
+fn rebuild(
+    s: &Scope,
+    id: &str,
+    base: i64,
+    latest: &mut J,
+    current: &J,
+    budget: &mut usize,
+) -> Result<bool> {
+    let key = latest["leaf"].s().to_owned();
+    let Some(after) = leaf(current, &key) else {
+        return Ok(false);
+    };
+    if *budget == 0 || after.len() > MAX_REBUILD_TEXT {
+        return Ok(false);
+    }
+    *budget -= 1;
+    let Some(size) = maybe::<i64>(
+        s.db,
+        "SELECT length(data) FROM versions WHERE kind='pages' AND id=? AND rev=? AND data IS NOT NULL",
+        params![id, base],
+    )? else {
+        return Ok(false);
+    };
+    if size > MAX_REBUILD_PAGE as i64 {
+        return Ok(false);
+    }
+    let Ok(page) = store::historical(s.db, "pages", id, base, MAX_REBUILD_PAGE) else {
+        return Ok(false);
+    };
+    if page["id"] != id || project_page(s, page.clone())? != page {
+        return Ok(false);
+    }
+    let Some(before) = leaf(&page, &key) else {
+        return Ok(false);
+    };
+    if before.len() > MAX_REBUILD_TEXT {
+        return Ok(false);
+    }
+    latest["text"][&key] = splice_delta(before, after)?.into();
+    latest["base"] = base.into();
+    // The next ordinary edit must start from the confirmed text. Its
+    // state vector cannot be inferred from a newly synthesized update.
+    latest.drop_key("continued");
+    latest.drop_key("retain");
+    Ok(true)
+}
+
 // Coalesce a missed burst using the server's trusted state vectors. We
 // never replay intermediate text (which may already have been deleted).
-fn catch_up(s: &Scope, id: &str, since: i64, latest: &mut J) -> Result<bool> {
+fn catch_up(
+    s: &Scope,
+    id: &str,
+    since: i64,
+    latest: &mut J,
+    current: &J,
+    budget: &mut usize,
+) -> Result<bool> {
     let key = latest["leaf"].s().to_owned();
     let snapshot = latest["state"][&key].s();
-    if key.is_empty() || snapshot.is_empty() {
+    let cold = snapshot.is_empty();
+    if key.is_empty() || (cold && *budget == 0) {
         return Ok(false);
     }
     let doc = replica(1);
-    apply(&doc, &B64.decode(snapshot).map_err(|_| internal())?)?;
+    if !cold {
+        apply(&doc, &B64.decode(snapshot).map_err(|_| internal())?)?;
+    }
     let mut cursor = latest["base"].n();
     let mut continued = latest["continued"][&key] == true;
     let mut vector = StateVector::default();
     for _ in 0..32 {
-        if !continued {
+        if !cold && !continued {
             return Ok(false);
         }
         let Some(record) = stored(s, id, cursor, cursor)? else {
@@ -364,6 +469,9 @@ fn catch_up(s: &Scope, id: &str, since: i64, latest: &mut J) -> Result<bool> {
         cursor = record["base"].n();
         continued = record["continued"][&key] == true;
         if cursor <= since {
+            if cold {
+                return rebuild(s, id, cursor, latest, current, budget);
+            }
             if continued {
                 let Some(base) = stored(s, id, cursor, cursor)? else {
                     return Ok(false);
@@ -391,11 +499,18 @@ fn catch_up(s: &Scope, id: &str, since: i64, latest: &mut J) -> Result<bool> {
     Ok(false)
 }
 
-pub fn delta(s: &Scope, id: &str, last: i64, since: i64) -> Result<Option<J>> {
+pub fn delta(
+    s: &Scope,
+    id: &str,
+    last: i64,
+    since: i64,
+    current: &J,
+    budget: &mut usize,
+) -> Result<Option<J>> {
     let Some(mut record) = stored(s, id, last, last)? else {
         return Ok(None);
     };
-    if record["base"].n() > since && !catch_up(s, id, since, &mut record)? {
+    if record["base"].n() > since && !catch_up(s, id, since, &mut record, current, budget)? {
         return Ok(None);
     }
     // Explicit allowlist: snapshots, seed clocks and internal data never leave the service.
@@ -411,6 +526,32 @@ pub fn delta(s: &Scope, id: &str, last: i64, since: i64) -> Result<Option<J>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuilt_splice_preserves_unicode_boundaries_and_can_be_replayed() {
+        let prefix = "复核🌲<strong>Résumé</strong>。".repeat(240);
+        for (a, b) in [
+            ("a😀b", "a🌐b"),
+            ("字🦉尾", "字尾"),
+            ("", "🌒"),
+            ("𐀀", "𐐀"),
+            ("重复重复", "重复"),
+            ("e\u{301}", "é"),
+            ("相同", "相同"),
+        ] {
+            let before = format!("{prefix}{a}末尾");
+            let after = format!("{prefix}{b}末尾");
+            let delta = B64.decode(splice_delta(&before, &after).unwrap()).unwrap();
+            assert!(delta.len() < 128);
+            let doc = replica(42);
+            let body = doc.get_or_insert_text("body");
+            seed(&doc, &before).unwrap();
+            for _ in 0..2 {
+                apply(&doc, &delta).unwrap();
+                assert_eq!(body.get_string(&doc.transact()), after);
+            }
+        }
+    }
 
     // Yjs 13.6.33, Y.Text("body"), seed 1 "中😀文". Client 42 deletes
     // UTF-16 units 1..3 and inserts "好" in the same transaction.

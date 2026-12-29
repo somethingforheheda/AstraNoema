@@ -101,6 +101,65 @@ test('Yjs browser and Yrs exchange incremental writes, receipts and peer updates
     assert.deepEqual(errors,[])
   }))
 
+test('large Y.Text leaves reconnect from the authorized revision without retaining deleted intermediate text',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 45000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, grant, open } = await setup(base, browser)
+    const id = 'ylongleaf'
+    const prefix = '松林🌿 Résumé。'.repeat(310)
+    const initial = note(id, [text('first', prefix + '🌙尾'), text('second', '保留这段')])
+    await seed(admin, [initial])
+    await grant(id, 4)
+    const original = await editor('sync')
+    const cursor = { since: original.rev, access: original.access }
+    const owner = await open(id, true)
+    const field = prose(owner, id)
+    async function append(suffix) {
+      const saving = saved(owner)
+      await field.fill(prefix + suffix)
+      const response = await saving
+      const wire = response.request().postDataJSON()
+      assert.ok(wire.yjs[id].text['b:first'].update)
+      assert.equal(wire.yjs[id].text['b:first'].continue, undefined)
+      const receipt = await response.json()
+      assert.equal(receipt.yjs[id].retain, undefined)
+      return { wire, rev: receipt.rev }
+    }
+    await append('🌙中间删除的临时字样尾')
+    await append('🌐尾')
+    const {wire, rev} = await append('🌐夏尾')
+    const page = (await admin('sync')).doc.pages[id]
+    assert.equal(page.blocks[0].html, prefix + '🌐夏尾')
+    const replay = await admin('commit', wire)
+    assert.ok(replay.duplicate)
+    assert.equal(replay.commit, rev)
+    const missed = await editor('sync', { ...cursor, yProtocol: 1 })
+    const delta = missed.yjs[id]
+    assert.equal(delta.base, original.versions.pages[id])
+    assert.deepEqual(Object.keys(delta).sort(), ['base', 'fields', 'text'])
+    const bytes = Buffer.from(delta.text['b:first'], 'base64')
+    assert.ok(bytes.length < 160 && !bytes.includes(Buffer.from('临时字样')))
+    const cold = new Y.Doc()
+    const leaf = cold.getText('body')
+    const actor = cold.clientID
+    cold.clientID = 1
+    leaf.insert(0, initial.blocks[0].html)
+    cold.clientID = actor
+    Y.applyUpdate(cold, bytes)
+    Y.applyUpdate(cold, bytes)
+    assert.equal(leaf.toString(), page.blocks[0].html)
+    cold.destroy()
+    assert.deepEqual((await editor('sync', cursor)).doc.pages[id], page)
+    assert.deepEqual((await admin('history', {page: id, rev: original.versions.pages[id]})).history, initial)
+    await grant(id, 0)
+    const denied = await editor('sync', { ...cursor, yProtocol: 1 })
+    assert.ok(!denied.doc.pages[id] && !denied.yjs?.[id])
+    await grant(id, 4)
+    const restored = await editor('sync', { ...cursor, yProtocol: 1 })
+    assert.ok(!restored.yjs?.[id])
+    assert.deepEqual(restored.doc.pages[id], page)
+  }))
+
 // Hold both requests until each editor has finished creating a native update
 // against the same base. Let the service choose the normal merge/undo policy.
 test('Concurrent Yjs edits in the same paragraph and different paragraphs survive history and reload',
