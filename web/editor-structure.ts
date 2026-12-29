@@ -5,9 +5,9 @@
 import type {Block, Column, Database, MediaRef, Page, View} from './types.js'
 import type {ChildContent, ColumnPlacementResult, InsertKindOptions, PopoverBox, RectLike} from './editor-commands.js'
 import {commandQuery} from './editor-commands.js'
-import {S, change, title, pageURL, canEditStructure, viewOwner} from './state.js'
+import {S, change, title, pageURL, canEditStructure, viewOwner, afterPageSave} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
-import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, fail, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
+import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot,inheritSlot,slotOf,MAX_LEVELS,nestedSlots,levelOf,removeLevel} from './page-layout.js'
 import {plain, colorList} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
@@ -260,17 +260,6 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     return true
   }
 
-  function afterRelocation(id: string, applied: (page: Page) => boolean, show: (page: Page) => void): void {
-    const ownsView = viewOwner()
-    const saved = () => {
-      if(!ownsView())return
-      const page = S.doc?.pages[id], base = S.base?.pages[id]
-      if(page && applied(page) && (!S.team || base && applied(base)))show(page)
-    }
-    if(S.team)void S.team.flush().then(saved).catch(fail)
-    else saved()
-  }
-
   function moveBlocks(p: EditorPage, roots: readonly Block[]): void {
     const list = roots.filter(b => host.blockEditable(p, b))
     if(!list.length || list.length !== roots.length || !canEditBlockTree(p, list))return
@@ -313,7 +302,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         p.updated = Date.now()
       }, true, dest)
       const moved = new Set(liveRun.map(node => node.id))
-      afterRelocation(dest.id, page => page.blocks.filter(node => moved.has(node.id)).length === moved.size, page =>
+      afterPageSave(dest.id, page => page.blocks.filter(node => moved.has(node.id)).length === moved.size, page =>
         toast(L('已移动到「', 'Moved to “') + title(page) + L('」', '”'), L('打开', 'Open'), () => S.navigate(page)))
     }, (dest: EditorPage) => canMoveTo(dest, run))
   }
@@ -354,7 +343,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       p.blocks.splice(p.blocks.indexOf(b), run.length, linkBlock)
       if(!pref.open.includes(p.id)){pref.open.push(p.id); preferences()}
     }, true, p)
-    afterRelocation(child.id, page => page.parent === p.id, page =>
+    afterPageSave(child.id, page => page.parent === p.id, page =>
       toast(L('已转换为子页面', 'Turned into page'), L('打开', 'Open'), () => S.navigate(page, {focus: true})))
   }
 

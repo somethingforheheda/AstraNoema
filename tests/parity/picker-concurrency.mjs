@@ -305,3 +305,46 @@ test('parent picker follows remote property edits but keeps a concurrent reassig
     assert.equal((await read()).pages.ticket.parent, 'host')
   })
 })
+
+test('duplicating from record details preserves the database, subitem parent and unique numbering', async () => {
+  await run(async ({ page, open, update, receive, save, read }) => {
+    await update(doc => {
+      const db = doc.dbs.source
+      db.subitems = true
+      db.order.push('part')
+      const part = { ...doc.pages.ticket, id: 'part', title: 'Step', parent: 'ticket', num: ++db.seq,
+        blocks: [{ id: 'custom', type: 'text', html: 'Step body' }] }
+      return { pages: { part }, dbs: { source: db } }
+    })
+    const duplicate = async () => {
+      await page.locator('#bar .more-action, #bar button[aria-label="页面选项"], #bar [data-tip*="更多"]').first().click()
+      await page.locator('#pop .item', { hasText: '创建副本' }).click()
+    }
+    await open('ticket')
+    const original = await read()
+    const first = await save(duplicate)
+    const order = first.dbs.source.order
+    assert.equal(order.length, 4)
+    const copy = first.pages[order[1]]
+    assert.equal(copy.db, 'source')
+    assert.equal(copy.parent, 'host')
+    assert.deepEqual(copy.props, first.pages.ticket.props)
+    assert.equal(copy.blocks[0].html, 'Ticket body')
+    assert.notEqual(copy.blocks[0].id, first.pages.ticket.blocks[0].id)
+    assert.ok(order.some(id => first.pages[id].parent === copy.id))
+    assert.deepEqual(first.pages.host, original.pages.host)
+    await waitForEditor(page, copy.id)
+    await open('part')
+    const next = await save(duplicate)
+    const copiedPart = next.pages[next.dbs.source.order[next.dbs.source.order.indexOf('part') + 1]]
+    assert.equal(copiedPart.parent, 'ticket')
+    assert.equal(copiedPart.blocks[0].html, 'Step body')
+    assert.equal(next.dbs.source.seq, 5)
+    assert.equal(new Set(next.dbs.source.order.map(id => next.pages[id].num)).size, 5)
+    await waitForEditor(page, copiedPart.id)
+    await receive(doc => ({ dbs: { source: { ...doc.dbs.source, locked: true } } }), doc => doc?.dbs?.source?.locked)
+    await duplicate()
+    await page.locator('#toast').getByText(/不允许创建副本/).waitFor()
+    assert.deepEqual((await read()).dbs.source.order, next.dbs.source.order)
+  })
+})
