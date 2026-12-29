@@ -84,7 +84,7 @@ The title column is automatic. Do not include it in columns. For a request to tu
 a database, set replace_body=true to replace the body in the same operation. Otherwise omit it.
 You can also combine rewrite_page, create_database, create_record, and other changes in one plan.
 Use the returned database_id and view_id for subsequent changes. Do not create a duplicate list or chart view.
-Types: text, number, date, select, multi, check, status, url. options is a list of strings.
+Types include text, number, date, select, multi, check, status, url, relation (target: selected or newly created database_id) and formula (formula: expression). options is a list of strings. Relations store lists of record IDs. Use a linked view filtered by the relation to show related records without copying them.
 add_property: database_id,column. create_record: database_id,title,properties (keyed by column name),markdown.
 update_record: page_id,title or properties. create_view: database_id,name,layout (table,board,gallery,calendar,timeline,list,chart,form), optional group_by, date_column, chart (bar,column,line,donut), chart_value.
 update_view: database_id,view_id, name or layout, optional group_by, date_column, chart (bar,column,line,donut), chart_value.
@@ -133,7 +133,9 @@ Image: width (12..100 percent), align (left/center/right). Toggle: closed. Datab
 At page level use cover_block_id for a copy of an existing image on this page, or cover_preset 0..11, clear_cover, cover_position (0..100), card_focus_x and card_focus_y (0..100).
 columns replaces all groups. Use [{lanes:[[id1],[id2,id3],[id4]],widths:[38,42,20]}] for 2..6 columns or {left:[...],right:[...]}. Use actual consecutive block IDs including databases, in original order. Keep descendants in their parent lane. To nest inside a lane, add a later group with nested:true using a consecutive subset of that lane (3 levels total). Omit columns to keep, [] to clear.
 reorder_blocks: page_id, block_ids (every block ID exactly once, preserving nested and column groups).
-Only propose these layout tools on the attached current page. Do not include any HTML, CSS or rewritten text
+For page covers use cover_mode=fit (entire photo or book, no upscale), fill (cropped banner), or auto (unpositioned records fit, notes fill). Gallery framing is separate: use the view's fit, preview and card_ratio.
+Use the attached page or a page or record created in this plan. For a new child or record under the attached whole page, cover_block_id may also refer to an existing saved local image block in current_page. Use only the requested images. Leave source blocks in place. Never pass media URLs or asset IDs. For a gallery use create_record, then format_page on its returned id, then link_database with preview=cover. Keep plans to 32 operations at most.
+For layout-only requests stay on the attached page. Do not include any HTML, CSS or rewritten text
 in a layout operation. Write operations require a review. If can_propose is false, only advise."""
 
 
@@ -412,6 +414,27 @@ class Proposal:
         self.used_dbs.update(self.db_ids)
         return hits
 
+    def _cover_source(self, args):
+        """A reviewed new child may reuse a saved image on its attached ancestor."""
+        target, bid = args["page_id"], args.get("cover_block_id")
+        if not bid or target == self.whole:
+            return None
+        if any(b["id"] == bid for b in self.doc["pages"][target]["blocks"]):
+            return None
+        need(self.writable_body and not self.guest and not self.block_ids, "请先选中含图片的可编辑整页")
+        # Only traverse nodes created in this proposal. A selected sibling,
+        # an existing child, or a linked database is not a destination.
+        while target != self.whole:
+            need(target in self.doc["pages"] and target not in self.original["pages"],
+                 "只能把本页图片用于本次新建的下级页面或记录")
+            target = self.doc["pages"][target].get("parent")
+        source = self.doc["pages"][self.whole]
+        image = next((b for b in source["blocks"] if b["id"] == bid), None)
+        need(image and image["type"] == "image" and not image.get("upload")
+             and (image.get("media") or {}).get("asset") and not image["media"].get("url"),
+             "请使用当前页已上传的图片", 422)
+        return source
+
     def prepare(self, operation, args):
         need(self.can_write and operation in ALLOWED)
         need(isinstance(args, dict) and len(self.operations) < 32, "计划最多包含 32 个操作", 422)
@@ -611,7 +634,7 @@ class Proposal:
             if replacing:
                 result["replaced"] = rewrite["replaced"]
         elif operation == "format_page":
-            result = format_page(view, args)
+            result = format_page(view, args, image_source=self._cover_source(args))
         else:
             result = api.write_note(view, operation, args, None)
         op = operation_info(operation, args, result, candidate)

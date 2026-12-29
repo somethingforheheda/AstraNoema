@@ -325,6 +325,7 @@ export interface Page {
   props: PageProps
   icon?: string
   cover?: PageCover | null
+  coverMode?: 'fit' | 'fill'
   position?: number
   full?: boolean
   small?: boolean

@@ -486,3 +486,77 @@ test('locked template galleries allow ephemeral sorting without changing the sou
     }
   })
 })
+
+test('record covers preserve the full photo on open, with an independent gallery crop and reversible override', async () => {
+  await withWorkspace(async (base, browser) => {
+    const {page, api, errors} = await fixture(base, browser, (pages) => {
+      pages.drink0.icon = '🍋'
+      pages.drink1.position = 23
+    })
+    try {
+      const cover = page.locator('#scroll .doc > .cover')
+      const image = cover.locator('img')
+      const fit = (locator) => locator.evaluate((node) => getComputedStyle(node).objectFit)
+      const mode = async (name) => {
+        await cover.hover()
+        await cover.getByRole('button', {name:'调整位置'}).click()
+        await page.locator('#pop').getByRole('button', {name, exact:true}).click()
+      }
+      const save = () => saved(page, () => page.locator('#pop').getByRole('button', {name:'保存位置'}).click())
+      const tile = page.locator('[data-block="menu"] .record-card').first()
+      const thumb = tile.locator('.card-preview img')
+      assert.equal(await fit(image), 'cover')
+      assert.equal(await fit(thumb), 'cover')
+      await tile.click()
+      const detail = page.locator('#peek .peek-panel .doc > .cover img')
+      await detail.waitFor()
+      assert.equal(await fit(detail), 'scale-down')
+      await detail.press('Enter')
+      await page.locator('.lightbox-stage img').waitFor()
+      await page.keyboard.press('Escape')
+      await page.locator('.lightbox-stage').waitFor({state:'hidden'})
+      assert.ok(await detail.isVisible())
+      await page.keyboard.press('Escape')
+      await detail.waitFor({state:'hidden'})
+      await page.goto(base + '/#/drink0')
+      await waitForEditor(page, 'drink0')
+      assert.equal(await fit(image), 'scale-down')
+      await mode('铺满横幅')
+      assert.equal(await fit(image), 'cover')
+      await page.keyboard.press('Escape')
+      await page.locator('#pop .cover-choices').waitFor({state:'hidden'})
+      assert.equal(await fit(image), 'scale-down')
+      await mode('铺满横幅')
+      await save()
+      assert.equal((await api('sync')).doc.pages.drink0.coverMode, 'fill')
+      await page.reload()
+      await waitForEditor(page,'drink0')
+      assert.equal(await fit(image), 'cover')
+      await mode('完整显示')
+      await save()
+      assert.equal((await api('sync')).doc.pages.drink0.coverMode, 'fit')
+      await mode('自动')
+      await save()
+      assert.equal((await api('sync')).doc.pages.drink0.coverMode, undefined)
+      await page.setViewportSize({width:390,height:820})
+      await image.evaluate((img) => img.decode())
+      const ok = await image.evaluate(img => {
+        const rect = img.getBoundingClientRect()
+        const icon = img.closest('.doc').querySelector('.page-emoji').getBoundingClientRect()
+        return Math.abs(rect.width / rect.height - img.naturalWidth/img.naturalHeight) < 0.02 &&
+          rect.width <= img.naturalWidth && rect.bottom <= icon.top + 1
+      })
+      assert.ok(ok)
+      await page.goto(base + '/#/drink1')
+      await waitForEditor(page, 'drink1')
+      assert.equal(await fit(image), 'cover')
+      assert.match(await image.evaluate(el => el.style.objectPosition), /23%/)
+      await page.goto(base + '/#/cafe')
+      await waitForEditor(page, 'cafe')
+      assert.equal(await fit(thumb), 'cover')
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})

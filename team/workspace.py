@@ -646,6 +646,7 @@ def overlay(s, kind, old, view, new, creating, layouts=None):
                     "full",
                     "small",
                     "showcase",
+                    "coverMode",
                     "primaryProperties",
                     "num",
                     "created",

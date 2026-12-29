@@ -210,6 +210,7 @@ pub fn overlay(
                     "full",
                     "small",
                     "showcase",
+                    "coverMode",
                     "primaryProperties",
                     "num",
                     "created",

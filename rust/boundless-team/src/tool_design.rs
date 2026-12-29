@@ -366,6 +366,9 @@ pub fn format(doc: &mut J, a: &J) -> Result<J> {
         p.drop_key("cover");
         p.drop_key("position");
     }
+    if clear || a.get("cover_preset").is_some() {
+        p.drop_key("coverMode");
+    }
     if let Some(bid) = a.get("cover_block_id") {
         let b = p["blocks"]
             .items()
@@ -382,6 +385,18 @@ pub fn format(doc: &mut J, a: &J) -> Result<J> {
     if let Some(preset) = a.get("cover_preset") {
         p["cover"] = json!({"preset":preset});
         p["position"] = 50.into();
+    }
+    if let Some(mode) = a.get("cover_mode") {
+        if mode == "auto" {
+            p.drop_key("coverMode");
+        } else {
+            require(
+                p["cover"].get("preset").is_none()
+                    && (p["cover"]["asset"].yes() || p["cover"]["url"].yes()),
+                "Choose an image cover first",
+            )?;
+            p["coverMode"] = mode.clone();
+        }
     }
     if let Some(pos) = a.get("cover_position") {
         require(p["cover"].yes(), "Set a cover first")?;

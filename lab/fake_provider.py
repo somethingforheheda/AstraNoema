@@ -257,6 +257,31 @@ class Fake:
             elif "演示分步" in prompt and steps == 1 and source.get("can_propose"):
                 tool = "propose"
                 args = dict(operation="create_page",arguments_json=json.dumps({"title":"设计周工作计划","markdown":"## 重点安排\n- [ ] 确定方向\n- [ ] 核对范围\n- [ ] 交付评审"}))
+            elif source.get("current_page") and "完整书封画廊演示" in prompt:
+                page = source["current_page"]
+                image = next((b for b in page["blocks"] if b.get("saved_image")), None)
+                if self.write and source.get("can_propose") and steps < 5 and image:
+                    results = [json.loads(m["content"]) for m in msgs if m["role"] == "tool"]
+                    if steps == 0:
+                        op, params = "create_database", {
+                            "page_id": page["page_id"], "title": "阅读清单", "title_column": "书名",
+                            "columns": [{"name": "状态", "type": "select", "options": ["在读", "读完"],
+                                         "option_colors": ["blue", "green"]}],
+                        }
+                    elif steps == 1:
+                        op, params = "create_record", {"database_id": results[0]["database_id"],
+                            "title": "午后读本", "properties": {"状态": "在读"}, "markdown": "## 阅读手记"}
+                    elif steps == 2:
+                        op, params = "format_page", {"page_id": results[1]["id"], "showcase": True,
+                            "cover_block_id": image["block_id"], "cover_mode": "fit", "primary_properties": ["状态"]}
+                    elif steps == 3:
+                        op, params = "link_database", {"page_id": page["page_id"], "database_id": results[0]["database_id"],
+                            "name": "在读书架", "layout": "gallery", "card_ratio": "16:9", "fit": True,
+                            "presentation": True, "preview": "cover", "show_tabs": True, "show_toolbar": True,
+                            "filters": [{"property": "状态", "op": "eq", "value": "在读"}]}
+                    else:
+                        op, params = "format_page", {"page_id": page["page_id"], "full": True, "showcase": True}
+                    tool, args = "propose", {"operation": op, "arguments_json": json.dumps(params)}
             elif source.get("current_page") and "模板数据库多视图演示" in prompt and tables:
                 page = source["current_page"]
                 anchor = next((b["block_id"] for b in page["blocks"] if b["type"] == "toggle"), None)

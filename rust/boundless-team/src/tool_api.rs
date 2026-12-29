@@ -285,6 +285,7 @@ pub fn query(doc: &J, name: &str, a: &J) -> Result<J> {
                 "cover_position":p["position"].as_i64().unwrap_or(50)}));
             for (key, field) in [
                 ("showcase", "showcase"),
+                ("cover_mode", "coverMode"),
                 ("primary_properties", "primaryProperties"),
                 ("card_focus_x", "cardFocusX"),
                 ("card_focus_y", "cardFocusY"),

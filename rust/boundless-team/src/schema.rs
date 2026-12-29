@@ -115,6 +115,8 @@ pub fn page(p: &J) -> Result<()> {
             && p["props"].is_object()
             && strings(p, &["icon", "font", "parent", "db"])
             && p.get("showcase").is_none_or(J::is_boolean)
+            && p.get("coverMode")
+                .is_none_or(|v| matches!(v.s(), "fit" | "fill"))
             && p.get("primaryProperties").is_none_or(ids)
             && ["parent", "db"]
                 .iter()

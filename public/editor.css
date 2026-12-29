@@ -44,6 +44,20 @@
 .cover-actions,.media-tools{display:flex;align-items:center;gap:1px;position:absolute;opacity:0;transition:opacity .12s;border-radius:6px;background:var(--pop);box-shadow:var(--shadow);font:13px var(--sans)}
 .cover-actions{right:var(--gutter);bottom:14px}
 .cover:hover .cover-actions,.cover:focus-within .cover-actions,.media-figure:hover .media-tools,.media-tools:focus-within{opacity:1}
+/* Page covers and gallery thumbnails have separate framing. */
+.cover>img[role=button]{cursor:zoom-in}
+.cover>img[role=button]:focus-visible{outline:2px solid var(--blue);outline-offset:-3px}
+.doc>.cover.cover-fit{height:clamp(232px,36vh,430px);background:linear-gradient(118deg,color-mix(in srgb,var(--cover-tone,var(--fg)) 18%,var(--bg)),color-mix(in srgb,var(--cover-tone,var(--fg)) 7%,var(--bg)) 52%,color-mix(in srgb,var(--cover-tone,var(--fg)) 22%,var(--bg)))}
+.doc>.cover.cover-fit>.media-object{position:absolute;inset:0;margin:auto;width:auto;height:auto;max-width:calc(100% - 36px);max-height:calc(100% - 36px);object-fit:scale-down;border-radius:5px;box-shadow:0 1px 4px #0002,0 9px 26px -7px #0003}
+.center .peek-panel .peek-doc>.cover.cover-fit{height:clamp(216px,32vh,342px)}
+.cover-choices{display:flex;align-items:stretch;gap:2px;padding:3px;margin:4px 4px 10px;background:var(--hover);border-radius:7px}
+.cover-choices .btn{flex:1 0 auto;justify-content:center}
+.cover-choices .btn[aria-pressed=true]{background:var(--pop);box-shadow:0 1px 3px #0002;color:var(--fg)}
+.cover-vertical .input{width:100%;cursor:ew-resize}
+@container (max-width:600px){
+  .doc>.cover.cover-fit{height:clamp(200px,min(68cqw,33vh),322px);max-height:none}
+}
+.doc.with-icon>.cover.cover-fit>.media-object{bottom:38px;max-height:calc(100% - 72px)}
 .cover-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;padding:6px}
 .cover-grid button{aspect-ratio:2.6;border-radius:4px}.cover-grid button:hover{opacity:.83}
 .emoji-grid{max-height:324px;overflow-y:auto}.emoji-row{display:grid;grid-template-columns:repeat(9,1fr);padding-inline:3px;gap:1px}
@@ -610,7 +624,7 @@
 }
 @media (min-width:681px){
   .center .peek-panel:has(.peek-doc.showcase){height:84.5dvh;width:min(92vw,960px);border-radius:12px}
-  .center .peek-panel .peek-doc.showcase .cover{height:clamp(128px,20vh,225px)}
+  .center .peek-panel .peek-doc.showcase .cover:not(.cover-fit){height:clamp(128px,20vh,225px)}
   .center .peek-panel .peek-doc.showcase .page-content{--inset:max(42px,calc((100% - 692px) / 2))}
   .center .peek-panel .peek-doc.showcase .page-title{font-size:40px}
 }

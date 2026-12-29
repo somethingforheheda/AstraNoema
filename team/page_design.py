@@ -76,6 +76,9 @@ def page_content(doc, pid, labels):
             node.update(kind=b.get("kind"), tone=b.get("tone"), caption=b.get("caption", ""))
         if kind in ("image", "video"):
             node.update(width=b.get("width", 100), align=b.get("align", "center"), has_link=bool(b.get("href")))
+            if kind == "image":
+                media = b.get("media") or {}
+                node["saved_image"] = bool(media.get("asset") and not media.get("url") and not b.get("upload"))
         if b.get("depth"):
             node["depth"] = b["depth"]
         if b.get("color") in COLORS:
@@ -92,6 +95,7 @@ def page_content(doc, pid, labels):
         primary_properties=page.get("primaryProperties", []) if page.get("db") in doc["dbs"] else [],
         font=page.get("font", "default"),
         has_cover=bool(page.get("cover")), cover_position=page.get("position", 50),
+        cover_mode=page.get("coverMode", "auto"),
         locked=bool(page.get("locked")),
     )
     if page.get("db") in doc["dbs"]:
@@ -238,10 +242,10 @@ def rewrite_page(doc, args, kind, original):
 
 
 
-def format_page(doc, args):
+def format_page(doc, args, *, image_source=None):
     api.check_schema(args, FORMAT)
     try:
-        return api.format_page(doc, args)
+        return api.format_page(doc, args, image_source=image_source)
     except api.APIError as exc:
         raise Problem(str(exc), exc.status) from exc
 

@@ -7,7 +7,7 @@ import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML,mountedBlocks,plainParagraph,paragraphNodes} from './blocks.js'
-import {mediaBlock,mediaPicker,previewNode,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
+import {mediaBlock,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
 import {moving,animateUI} from './motion.js'
@@ -912,32 +912,94 @@ function coverMenu(p:EditorPage,target:PopTarget):void{
       toJSON:()=>({left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height,x:r.left,y:r.top})}
   const save=(v:PageCover|null):void=>{
     if(S.doc?.pages[p.id]!==p||!canStylePage(p))return
-    dismiss();change(title(p),()=>{p.cover=v;p.position=50},true,p)
+    dismiss();change(title(p),()=>{p.cover=v;p.position=50;if(!v||v.preset!=null)delete p.coverMode},true,p)
   }
   pop(r,[div('row pad',btn('upload',L('上传图片','Upload image'),()=>mediaPicker(pickerTarget,'image',([m]:MediaRef[])=>{if(m)save(m)}),'btn'),
     btn('link',L('链接','Link'),()=>mediaPicker(pickerTarget,'image',([m]:MediaRef[])=>{if(m)save(m)},{tab:'url'}),'btn'),grow(),
     p.cover?btn(null,L('移除','Remove'),()=>save(null),'btn subtle'):null),
     line(),label(L('颜色','Color')),div('cover-grid',covers.map((bg,i)=>h('button',{style:{background:bg},'aria-label':L('封面 ','Cover ')+(i+1),onclick:()=>save({preset:i})})))],{width:378})
 }
+// Gallery cropping belongs to the view. Open records with their full image
+// unless the user has chosen a different mode or positioned a banner.
+function fitPageCover(p:Page,mode:Page['coverMode']):boolean{
+  return mode==='fit'||(!mode&&!!p.db&&(p.position??50)===50)
+}
+function coverTone(wrap:HTMLElement,img:HTMLImageElement):void{
+  // Sample a single colour only from local images. External images keep the
+  // neutral page background, without another fetch or a cross-origin canvas.
+  if(!wrap.classList.contains('cover-fit')||!img.naturalWidth||wrap.style.getPropertyValue('--cover-tone'))return
+  if(!img.src.startsWith('blob:')&&!img.src.startsWith(location.origin+'/'))return
+  const sample=document.createElement('canvas')
+  sample.width=sample.height=1
+  const ctx=sample.getContext('2d')
+  if(!ctx)return
+  try{
+    ctx.drawImage(img,0,0,1,1)
+    const [r,g,b,a]=ctx.getImageData(0,0,1,1).data
+    if(a>32)wrap.style.setProperty('--cover-tone','rgb('+r+' '+g+' '+b+')')
+  }catch{/* A redirected asset may be cross-origin. */}
+}
+function adjustCover(p:EditorPage,wrap:HTMLElement,button:HTMLElement):void{
+  let mode=p.coverMode
+  const show=(fit:boolean,position:number)=>{
+    wrap.classList.toggle('cover-fit',fit)
+    const img=wrap.querySelector('img')
+    if(img){
+      img.style.objectPosition='center '+position+'%'
+      if(fit)coverTone(wrap,img)
+    }
+  }
+  const text=L('垂直位置','Vertical position')
+  const slider=input(p.position??50,text,(v:string)=>show(false,Number(v)),{type:'range',min:0,max:100})
+  const controls=div('cover-vertical',label(text),slider)
+  const choices=div('cover-choices')
+  const sync=()=>{
+    const fit=fitPageCover(p,mode)
+    for(const child of choices.children)child.setAttribute('aria-pressed',String(child.getAttribute('data-mode')===(mode||'auto')))
+    controls.hidden=fit
+    slider.disabled=fit
+    show(fit,Number(slider.value))
+  }
+  const options=[['auto',L('自动','Auto')],['fit',L('完整显示','Fit image')],['fill',L('铺满横幅','Fill banner')]] as const
+  for(const [value,name] of options){
+    const b=btn(null,name,()=>{mode=value==='auto'?undefined:value;sync()},'btn small')
+    b.dataset.mode=value
+    choices.append(b)
+  }
+  sync()
+  pop(pos(button),[label(L('封面显示','Page cover')),choices,controls,btn(null,L('保存位置','Save position'),()=>{
+    dismiss()
+    if(S.doc?.pages[p.id]!==p||!canStylePage(p))return
+    change(title(p),()=>{
+      if(!fitPageCover(p,mode))p.position=Number(slider.value)
+      if(mode)p.coverMode=mode
+      else delete p.coverMode
+    },true,p)
+  },'btn primary wide-btn')],{width:292,align:'center',close:()=>show(fitPageCover(p,p.coverMode),p.position??50)})
+}
 export function coverView(p:EditorPage,mini=false):HTMLElement|null{
-  if(!p.cover)return null
+  const cover=p.cover
+  if(!cover)return null
   const wrap:HTMLElement=div(mini?'mini-cover':'cover')
-  if(p.cover.preset!=null)wrap.style.background=covers[p.cover.preset]||covers[0]
+  if(cover.preset!=null)wrap.style.background=covers[cover.preset]||covers[0]
   else{
-    const node:HTMLElement=previewNode(p.cover,'image',{eager:!mini})
+    const node=previewNode(cover,'image',{eager:!mini})
     node.style.objectPosition='center '+(p.position??50)+'%'
+    if(!mini&&node instanceof HTMLImageElement){
+      wrap.classList.toggle('cover-fit',fitPageCover(p,p.coverMode))
+      node.addEventListener('load',()=>coverTone(wrap,node))
+      node.setAttribute('role','button')
+      node.setAttribute('aria-label',L('查看完整封面','View full cover'))
+      node.tabIndex=0
+      node.onclick=e=>{stop(e);lightbox(cover,0,'image',node)}
+      node.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){stop(e);node.click()}}
+    }
     wrap.append(node)
   }
   if(!mini&&canStylePage(p)){
-    const adjust=():void=>{
-      const control:HTMLInputElement=input(p.position??50,'',(v:string)=>{const img:HTMLElement|null=$('img',wrap);if(img)img.style.objectPosition='center '+v+'%'},{type:'range',min:0,max:100})
-      pop(pos(wrap),[label(L('垂直位置','Vertical position')),control,btn(null,L('保存位置','Save position'),()=>{
-        dismiss()
-        if(S.doc?.pages[p.id]===p&&canStylePage(p))change(title(p),()=>p.position=Number(control.value),true,p)
-      },'btn primary wide-btn')],{align:'center'})
-    }
     const replace=btn(null,L('更换封面','Change cover'),(_e:MouseEvent,b:HTMLElement)=>coverMenu(p,b),'btn small')
-    wrap.append(div('cover-actions',replace,p.cover.preset==null?btn(null,L('调整位置','Reposition'),adjust,'btn small'):null))
+    const adjust=btn(null,L('调整位置','Reposition'),(_e:MouseEvent,b:HTMLElement)=>adjustCover(p,wrap,b),'btn small')
+    wrap.append(div('cover-actions',replace,cover.preset==null?adjust:null))
   }
   return wrap
 }

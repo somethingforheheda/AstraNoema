@@ -7,7 +7,7 @@ import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection, removeBlocks, canEditBlockTree, readBlockClipboard, copiedHTML, mountedBlocks, plainParagraph, paragraphNodes} from './blocks.js'
-import {mediaBlock, mediaPicker, previewNode, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
+import {mediaBlock, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
 import {moving, animateUI} from './motion.js'
 import {codeBlock} from './code-block.js'
@@ -1095,6 +1095,7 @@ function coverMenu(p, target) {
     change(title(p), () => {
       p.cover = v;
       p.position = 50;
+      if (!v || v.preset != null) delete p.coverMode;
     }, true, p);
   };
   pop(r, [
@@ -1114,28 +1115,95 @@ function coverMenu(p, target) {
     div("cover-grid", covers.map((bg, i) => h("button", { style: { background: bg }, "aria-label": L("\u5C01\u9762 ", "Cover ") + (i + 1), onclick: () => save({ preset: i }) })))
   ], { width: 378 });
 }
+function fitPageCover(p, mode) {
+  return mode === "fit" || !mode && !!p.db && (p.position ?? 50) === 50;
+}
+function coverTone(wrap, img) {
+  if (!wrap.classList.contains("cover-fit") || !img.naturalWidth || wrap.style.getPropertyValue("--cover-tone")) return;
+  if (!img.src.startsWith("blob:") && !img.src.startsWith(location.origin + "/")) return;
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 1;
+  const ctx = sample.getContext("2d");
+  if (!ctx) return;
+  try {
+    ctx.drawImage(img, 0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    if (a > 32) wrap.style.setProperty("--cover-tone", "rgb(" + r + " " + g + " " + b + ")");
+  } catch {
+  }
+}
+function adjustCover(p, wrap, button) {
+  let mode = p.coverMode;
+  const show = (fit, position) => {
+    wrap.classList.toggle("cover-fit", fit);
+    const img = wrap.querySelector("img");
+    if (img) {
+      img.style.objectPosition = "center " + position + "%";
+      if (fit) coverTone(wrap, img);
+    }
+  };
+  const text = L("\u5782\u76F4\u4F4D\u7F6E", "Vertical position");
+  const slider = input(p.position ?? 50, text, (v) => show(false, Number(v)), { type: "range", min: 0, max: 100 });
+  const controls = div("cover-vertical", label(text), slider);
+  const choices = div("cover-choices");
+  const sync = () => {
+    const fit = fitPageCover(p, mode);
+    for (const child of choices.children) child.setAttribute("aria-pressed", String(child.getAttribute("data-mode") === (mode || "auto")));
+    controls.hidden = fit;
+    slider.disabled = fit;
+    show(fit, Number(slider.value));
+  };
+  const options = [["auto", L("\u81EA\u52A8", "Auto")], ["fit", L("\u5B8C\u6574\u663E\u793A", "Fit image")], ["fill", L("\u94FA\u6EE1\u6A2A\u5E45", "Fill banner")]];
+  for (const [value, name] of options) {
+    const b = btn(null, name, () => {
+      mode = value === "auto" ? void 0 : value;
+      sync();
+    }, "btn small");
+    b.dataset.mode = value;
+    choices.append(b);
+  }
+  sync();
+  pop(pos(button), [label(L("\u5C01\u9762\u663E\u793A", "Page cover")), choices, controls, btn(null, L("\u4FDD\u5B58\u4F4D\u7F6E", "Save position"), () => {
+    dismiss();
+    if (S.doc?.pages[p.id] !== p || !canStylePage(p)) return;
+    change(title(p), () => {
+      if (!fitPageCover(p, mode)) p.position = Number(slider.value);
+      if (mode) p.coverMode = mode;
+      else delete p.coverMode;
+    }, true, p);
+  }, "btn primary wide-btn")], { width: 292, align: "center", close: () => show(fitPageCover(p, p.coverMode), p.position ?? 50) });
+}
 function coverView(p, mini = false) {
-  if (!p.cover) return null;
+  const cover = p.cover;
+  if (!cover) return null;
   const wrap = div(mini ? "mini-cover" : "cover");
-  if (p.cover.preset != null) wrap.style.background = covers[p.cover.preset] || covers[0];
+  if (cover.preset != null) wrap.style.background = covers[cover.preset] || covers[0];
   else {
-    const node = previewNode(p.cover, "image", { eager: !mini });
+    const node = previewNode(cover, "image", { eager: !mini });
     node.style.objectPosition = "center " + (p.position ?? 50) + "%";
+    if (!mini && node instanceof HTMLImageElement) {
+      wrap.classList.toggle("cover-fit", fitPageCover(p, p.coverMode));
+      node.addEventListener("load", () => coverTone(wrap, node));
+      node.setAttribute("role", "button");
+      node.setAttribute("aria-label", L("\u67E5\u770B\u5B8C\u6574\u5C01\u9762", "View full cover"));
+      node.tabIndex = 0;
+      node.onclick = (e) => {
+        stop(e);
+        lightbox(cover, 0, "image", node);
+      };
+      node.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          stop(e);
+          node.click();
+        }
+      };
+    }
     wrap.append(node);
   }
   if (!mini && canStylePage(p)) {
-    const adjust = () => {
-      const control = input(p.position ?? 50, "", (v) => {
-        const img = $("img", wrap);
-        if (img) img.style.objectPosition = "center " + v + "%";
-      }, { type: "range", min: 0, max: 100 });
-      pop(pos(wrap), [label(L("\u5782\u76F4\u4F4D\u7F6E", "Vertical position")), control, btn(null, L("\u4FDD\u5B58\u4F4D\u7F6E", "Save position"), () => {
-        dismiss();
-        if (S.doc?.pages[p.id] === p && canStylePage(p)) change(title(p), () => p.position = Number(control.value), true, p);
-      }, "btn primary wide-btn")], { align: "center" });
-    };
     const replace = btn(null, L("\u66F4\u6362\u5C01\u9762", "Change cover"), (_e, b) => coverMenu(p, b), "btn small");
-    wrap.append(div("cover-actions", replace, p.cover.preset == null ? btn(null, L("\u8C03\u6574\u4F4D\u7F6E", "Reposition"), adjust, "btn small") : null));
+    const adjust = btn(null, L("\u8C03\u6574\u4F4D\u7F6E", "Reposition"), (_e, b) => adjustCover(p, wrap, b), "btn small");
+    wrap.append(div("cover-actions", replace, cover.preset == null ? adjust : null));
   }
   return wrap;
 }

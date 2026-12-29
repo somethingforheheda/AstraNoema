@@ -147,6 +147,10 @@ curl -fsS -H 'X-Boundless: 1' -H 'Content-Type: application/json' \
 
 先调用 `get_page` 获取当前版本、图片和区块 ID。对已有页面使用 `format_page` 时，未提交的字段沿用原值。`full` 控制全宽，`small` 控制字号，`font` 控制字体。指定本页图片的 `cover_block_id` 可复制为封面，保留原图区块。也能选择 `cover_preset`（0 至 11）、`cover_position`（垂直位置 0 至 100）或 `clear_cover`。用 `card_focus_x`、`card_focus_y` 调整该页在画廊中的图片焦点，`clear_card_focus` 恢复视图默认值。
 
+页面封面和画廊卡片分别设置。对图片封面使用 `format_page.cover_mode`，传 `fit` 保留整张图并限制放大，传 `fill` 铺满横幅，传 `auto` 恢复默认。未单独调整位置的数据库记录默认完整显示，普通页面及已调过位置的记录保持横幅。打开一条记录后，点击封面可查看大图。画廊中的裁切与焦点由视图的 `fit`、`card_ratio` 和卡片的焦点控制。切换预设颜色或移除封面时会清除显示模式。
+
+侧边栏 AI 在整页写入计划中，可以把当前页已经上传的本地图片用于本次在该页下创建的记录或子页。创建后，用新页面 ID 调用 `format_page`，并把当前页图片的区块 ID 传给 `cover_block_id`。原图会保留。局部选区、访客、外部链接、其他已有页面和关联到外部的数据库不适用。MCP 的 `cover_block_id` 仍须来自目标页面。
+
 下面的示例把头两块放在左栏并再次分栏。使用前替换页面和区块 ID 以及版本。每个分组按文档顺序连续取块，缩进子项保留在父项所在的栏内。支持 2 至 6 栏、最多 3 层，每栏占比至少 5%。`columns` 传入整套排版，空数组恢复单栏，省略则保留现状。原有的 `left`、`right` 双栏写法仍可用。
 
 ```json

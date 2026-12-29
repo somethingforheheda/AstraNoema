@@ -1844,6 +1844,15 @@
                     "minimum": 0,
                     "maximum": 100
                   },
+                  "cover_mode": {
+                    "type": "string",
+                    "enum": [
+                      "auto",
+                      "fit",
+                      "fill"
+                    ],
+                    "description": "Page image only. fit shows the complete image without upscaling, fill crops the banner, auto follows the page layout. Gallery previews are independent."
+                  },
                   "card_focus_x": {
                     "type": "integer",
                     "minimum": 0,

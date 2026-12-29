@@ -85,6 +85,9 @@ export function layoutDescription(op: LayoutChange) {
   if (Array.isArray(a.blocks)) changes.push('调整 ' + a.blocks.length + ' 个区块样式')
   if (a.cover_block_id || typeof a.cover_preset === 'number') changes.push('设置页面封面')
   if (a.clear_cover) changes.push('移除封面')
+  if (a.cover_mode === 'fit') changes.push('完整显示封面')
+  if (a.cover_mode === 'fill') changes.push('封面铺满横幅')
+  if (a.cover_mode === 'auto') changes.push('封面跟随页面布局')
   if (typeof a.cover_position === 'number') changes.push('封面位置 ' + a.cover_position + '%')
   if (a.clear_card_focus || a.card_focus_x != null || a.card_focus_y != null) changes.push('调整卡片焦点')
   if (Array.isArray(a.columns)) changes.push(a.columns.length ? a.columns.length + ' 组分栏' : '恢复单栏')
@@ -213,6 +216,8 @@ export function layoutModel(page: Page, changes: readonly LayoutChange[], parse?
       const image = typeof a.cover_block_id === 'string' ? lookup.get(a.cover_block_id) : undefined
       if (image?.type === 'image' && image.media) { model.cover = image.media; model.position = 50 }
       if (typeof a.cover_preset === 'number') { model.cover = {preset:a.cover_preset}; model.position = 50 }
+      if (a.clear_cover || typeof a.cover_preset === 'number' || a.cover_mode === 'auto') delete model.coverMode
+      if (a.cover_mode === 'fit' || a.cover_mode === 'fill') model.coverMode = a.cover_mode
       if (model.cover && typeof a.cover_position === 'number') model.position = a.cover_position
       if (a.clear_card_focus) { delete model.cardFocusX; delete model.cardFocusY }
       if (typeof a.card_focus_x === 'number') model.cardFocusX = a.card_focus_x

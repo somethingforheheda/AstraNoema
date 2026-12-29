@@ -77,6 +77,7 @@ FORMAT_FIELDS = {
     "font": {**S, "enum": ["default","serif","mono","kai","fangsong","rounded","hand","xingkai","weibei"]},
     "cover_block_id": {**IDENT, "description": "Copy an image block from this page as cover. Its body block stays intact."},
     "cover_preset": {**I, "maximum": 11}, "clear_cover": B, "cover_position": PERCENT,
+    "cover_mode": {**S, "enum": ["auto","fit","fill"], "description": "Page image only. fit shows the complete image without upscaling, fill crops the banner, auto follows the page layout. Gallery previews are independent."},
     "card_focus_x": PERCENT, "card_focus_y": PERCENT, "clear_card_focus": B,
     "blocks": dict(type="array", items=STYLE, minItems=1, maxItems=500),
     "columns": dict(type="array", items=GROUP, maxItems=100,
@@ -627,6 +628,8 @@ def read_note(doc,name,args):
         result=page_meta(p)
         result.update(full=bool(p.get('full')),small=bool(p.get('small')),font=p.get('font','default'),
                       has_cover=bool(p.get('cover')),cover_position=p.get('position',50))
+        if 'coverMode' in p:
+            result['cover_mode']=p['coverMode']
         if 'showcase' in p:
             result['showcase']=p['showcase']
         if 'primaryProperties' in p:
@@ -969,7 +972,7 @@ def apply_columns(items,groups):
                 b['columnPath']=list(path[1:])
 
 
-def format_page(doc,args):
+def format_page(doc,args,*,image_source=None):
     page=get_page(doc,args['page_id'],write=True)
     require((FORMAT_FIELDS.keys()-{'page_id'}).intersection(args),'Supply layout changes')
     require(not page.get('database') or not ('columns' in args or 'blocks' in args),'Choose a note for block formatting')
@@ -990,12 +993,21 @@ def format_page(doc,args):
     if clear:
         page.pop('cover',None)
         page.pop('position',None)
+    if clear or 'cover_preset' in args:
+        page.pop('coverMode',None)
     if 'cover_block_id' in args:
-        _,image=find_block(page,args['cover_block_id'])
+        _,image=find_block(page if image_source is None else image_source,args['cover_block_id'])
         require(image['type']=='image' and image.get('media') and not image.get('upload'),'Select a saved image from this page')
         page.update(cover=copy.deepcopy(image['media']),position=50)
     if 'cover_preset' in args:
         page.update(cover={'preset':args['cover_preset']},position=50)
+    if 'cover_mode' in args:
+        if args['cover_mode']=='auto':
+            page.pop('coverMode',None)
+        else:
+            require(isinstance(page.get('cover'),dict) and 'preset' not in page['cover']
+                    and (page['cover'].get('asset') or page['cover'].get('url')),'Choose an image cover first')
+            page['coverMode']=args['cover_mode']
     if 'cover_position' in args:
         require(page.get('cover'),'Set a cover first')
         page['position']=args['cover_position']
