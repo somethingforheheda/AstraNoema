@@ -408,7 +408,9 @@ function undo(redo = false, keyboard = false) {
   const active = page();
   if (active && !keepView) history.replaceState(null, "", locationFor(active));
   schedule(redo ? L("\u91CD\u505A", "Redo") : L("\u64A4\u9500", "Undo"));
-  S.render("history", historySelection(saved.marks, redo), prior);
+  const selection = historySelection(saved.marks, redo);
+  if (prior) S.render("history", selection, prior);
+  else S.render("history", selection);
 }
 function acknowledged(result) {
   if (result.conflict || typeof result.rev !== "number" || !Number.isSafeInteger(result.rev) || result.rev < 0)
