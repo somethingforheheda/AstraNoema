@@ -993,7 +993,9 @@ function updateName(ctx:PropertyContext,c:Column,desired:string,metadata?:{descr
   })
 }
 function formulaDialog(ctx:PropertyContext,c:Column){
-  const colTypes=Object.fromEntries(ctx.db.columns.map(o=>[o.name,o.type]))
+  const ownsView=viewOwner(),original=c.formula||''
+  const originalColumns=ctx.db.columns.map(({id,name,type})=>({id,name,type}))
+  const colTypes=Object.fromEntries(originalColumns.map(o=>[o.name,o.type]))
   const text=makeTextarea({class:'input formula-input formula-textarea',spellcheck:false,rows:5,placeholder:'prop("数量") * prop("单价")',value:c.formula||''})
   const highlight=h('pre',{class:'formula-highlight','aria-hidden':'true'})
   const editorWrap=div('formula-editor-wrap',highlight,text)
@@ -1145,7 +1147,26 @@ function formulaDialog(ctx:PropertyContext,c:Column){
     return true
   }
 
-  const save=()=>{if(!draw())return;closeModal();viewChange(ctx,()=>c.formula=text.value.trim())}
+  const save=()=>{
+    if(!draw())return
+    const live=ownsView()?liveConfig(ctx,c.id):null
+    const target=live?.c,formula=text.value.trim()
+    // A row addition is harmless. A different formula or a renamed, retyped
+    // or replaced input property needs review before this draft can be saved.
+    const deps=new Set(analyzeFormula(formula,colTypes).dependencies)
+    const inputs=(columns:readonly Pick<Column,'id'|'name'|'type'>[])=>columns
+      .filter(col=>deps.has(col.name)).map(col=>[col.id,col.name,col.type])
+    if(!live||!target||live.ctx.configLocked||target.type!=='formula'||
+       (target.formula||'')!==original&&target.formula!==formula||
+       !same(inputs(originalColumns),inputs(live.ctx.db.columns))){
+      toast(L('公式、相关属性或权限已变化，未保存。请先复制草稿。','The formula, its inputs or access changed. Copy your draft before reopening.'))
+      return
+    }
+    if((target.formula||'')===formula)return closeModal()
+    let applied=false
+    viewChange(live.ctx,()=>{target.formula=formula;applied=true})
+    if(applied&&text.isConnected)closeModal()
+  }
   text.oninput=draw
   text.onscroll=()=>{highlight.scrollTop=text.scrollTop;highlight.scrollLeft=text.scrollLeft}
   text.onclick=draw

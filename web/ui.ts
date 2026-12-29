@@ -1261,15 +1261,27 @@ export function confirmAction(title: string, body: ChildNodeInput, run: () => un
   }
   modal([modalHead(title),div('modal-body',body),div('modal-foot',btn(null,L('取消','Cancel'),()=>closeModal(),'btn border'),submit)],{width:410,title,focus:false,stack:true,close})
 }
-export function promptText(title: string, initial: string, onSave: (value: string) => unknown, placeholder = '', multiline = false): void {
-  const save=(v: string): CatchableTask | null => {
-    const result=onSave(v)
-    return result&&typeof result==='object'?(result as CatchableTask):null
-  }
+function textDialog(title:string,initial:string,submit:(value:string)=>void,placeholder:string,multiline:boolean){
   const field: UIElement = multiline?h('textarea',{class:'input',value:initial,rows:5,placeholder}):input(initial,placeholder)
-  const go=()=>{const v=field.value||'';closeModal();const task=save(v);if(task?.catch)task.catch(fail)}
+  const go=()=>submit(field.value||'')
   field.addEventListener('keydown',(e: KeyboardEvent)=>{if(!isIME(e)&&e.key==='Enter'&&(!multiline||e.metaKey||e.ctrlKey)){stop(e);go()}})
   modal([modalHead(title),div('modal-body',field),div('modal-foot',btn(null,L('取消','Cancel'),()=>closeModal(),'btn border'),btn(null,L('完成','Done'),go,'btn primary'))],{width:420,title,select:true,stack:true})
+}
+export function promptText(title: string, initial: string, onSave: (value: string) => unknown, placeholder = '', multiline = false): void {
+  textDialog(title,initial,v=>{
+    closeModal()
+    const result=onSave(v)
+    const task=result&&typeof result==='object'?(result as CatchableTask):null
+    if(task?.catch)task.catch(fail)
+  },placeholder,multiline)
+}
+// Editable drafts stay available for copying or retrying after a peer change.
+// A handler that opens another dialog must never close that new dialog.
+export function promptEdit(title:string,initial:string,apply:(value:string)=>boolean,placeholder='',multiline=false){
+  textDialog(title,initial,v=>{
+    const active=modalStack.at(-1)
+    if(active&&apply(v)&&modalStack.at(-1)===active)closeModal()
+  },placeholder,multiline)
 }
 export function focusSoon(e: HTMLElement | null | undefined, select = false): void {
   if(!e)return

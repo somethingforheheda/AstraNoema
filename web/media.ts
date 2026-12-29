@@ -1,10 +1,10 @@
 import type {Block,MediaRef,Page} from './types.js'
 import type {PosTarget} from './ui.js'
-import {S,change,typing,title,finishUpload,checkConnection,viewOwner} from './state.js'
+import {S,change,typing,title,finishUpload,checkConnection,viewOwner,editablePageTarget} from './state.js'
 import {cancelUpload} from './storage.js'
 import {safeURL,clamp,importedCaption} from './model.js'
 import {placeUploads,uploadEntry,findUploads} from './uploads.js'
-import {$,$$,h,div,span,btn,ib,item,note,line,grow,icon,input,pop,pos,modal,dismiss,closeModal,promptText,fail,L,stop,download,pickFiles,dragResize,sizeText,focusSoon} from './ui.js'
+import {$,$$,h,div,span,btn,ib,item,note,line,grow,icon,input,pop,pos,modal,dismiss,closeModal,promptEdit,toast,fail,L,stop,download,pickFiles,dragResize,sizeText,focusSoon} from './ui.js'
 
 import {zoomImage,reveal,animateUI} from './motion.js'
 import {setMediaPreloadPolicy,getMediaPreloadPolicy} from './media-preload.js'
@@ -417,6 +417,31 @@ export function pickBlockMedia(target:MediaTarget,p:Page,b:Block){
     if(match)insertMedia(match.page,match.page.blocks.indexOf(match.slot),files,{target:b.id})
   }})
 }
+// Resolve the latest block, but never attach an old draft to a different
+// image or URL, or silently overwrite a collaborator's edit of the same field.
+export function editBlockLabel(p:Page,b:Block,key:'alt'|'href'|'name',heading:string){
+  const current=editablePageTarget(p)
+  const source=(block:Block)=>block.type==='bookmark'?block.url:block.media?.asset||block.media?.url
+  const id=b.id,type=b.type,original=b[key]||'',media=source(b)
+  promptEdit(heading,original,input=>{
+    const page=current(),target=page?.blocks.find(x=>x.id===id)
+    const next=key==='href'?safeURL(input):input
+    if(key==='href'&&input.trim()&&!next){
+      toast(L('请填写有效的网页链接，或留空移除链接','Enter a valid web address or leave it empty to remove the link.'))
+      return false
+    }
+    if(!page||!target||target.type!==type||source(target)!==media||
+       (target[key]||'')!==original&&target[key]!==next){
+      toast(L('区块或权限已变化，未保存。输入内容仍在此处。','The block or access changed. Your draft is still here.'))
+      return false
+    }
+    if((target[key]||'')===next)return true
+    let applied=false
+    change(title(page),()=>{target[key]=next;applied=true},true,page)
+    return applied
+  })
+}
+
 export function mediaBlock(p:Page,b:Block,locked=false):HTMLElement{
   const m=b.media,kind=toMediaKind(b.type)
   if(b.upload)return uploadSlot(p,b,locked,b.upload)
@@ -441,8 +466,8 @@ export function mediaBlock(p:Page,b:Block,locked=false):HTMLElement{
           if(generated==='paragraph'||following?.mediaCaption)return S.focusBlock?.(p,following,'end')
           caption.hidden=false;focusSoon(caption)
         }),
-        kind==='image'?item('link',L('添加链接','Add link'),()=>promptText(L('图片链接','Image link'),b.href||'',(url:string)=>change(title(p),()=>b.href=safeURL(url),true,p))):null,
-        kind==='image'?item('pen',L('替代文字','Alt text'),()=>promptText(L('替代文字','Alt text'),b.alt||'',(text:string)=>change(title(p),()=>b.alt=text,true,p))):null,
+        kind==='image'?item('link',L('添加链接','Add link'),()=>editBlockLabel(p,b,'href',L('图片链接','Image link'))):null,
+        kind==='image'?item('pen',L('替代文字','Alt text'),()=>editBlockLabel(p,b,'alt',L('替代文字','Alt text'))):null,
         line(),item('trash',L('删除','Delete'),()=>S.removeBlock?.(p,b),null,'danger')]:null
     ],{align:'right',width:225})
   }

@@ -1,13 +1,13 @@
 import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner} from './state.js'
 import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
-import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,promptText,toast,tip,L,stop,isComposingInput} from './ui.js'
+import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,plainParagraph,paragraphNodes} from './blocks.js'
-import {mediaBlock,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
+import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
 import {moving,animateUI} from './motion.js'
@@ -672,7 +672,7 @@ function blockContents(p:EditorPage,b:Block,i:number,num:number):Node|null{
     const url=safeURL(b.url)
     const link:HTMLElement=h('a',{class:'bookmark',href:url||null,target:'_blank',rel:'noopener noreferrer'},
       icon('link',21),div('grow',div('truncate bookmark-title',b.name||url),div('truncate muted',url)),icon('external',16))
-    if(!p.locked)link.oncontextmenu=(e:MouseEvent)=>{stop(e);promptText(L('书签名称','Bookmark name'),b.name||'',(v:string)=>change(title(p),()=>b.name=v,true,p))}
+    if(!p.locked)link.oncontextmenu=(e:MouseEvent)=>{stop(e);editBlockLabel(p,b,'name',L('书签名称','Bookmark name'))}
     return link
   }
   if(b.type==='toc')return div('toc',span('muted',L('页面标题会自动显示在这里','Headings will appear here')))

@@ -79,6 +79,17 @@ export function viewOwner(){
   const current=sessionOwner(),generation=viewGeneration
   return ()=>current()&&generation===viewGeneration&&S.pageId===pageId&&S.peekId===peekId
 }
+// A peer may replace the page object without leaving the current view.
+// Resolve it at submit time, retaining the original view and account.
+export function editablePageTarget(p:Page){
+  const ownsView=viewOwner(),id=p.id
+  return ()=>{
+    const {doc,team}=S
+    const live=doc?.pages[id]
+    if(!ownsView()||!live||live.locked||live.database||trashed(doc,live)||team&&!team.canEdit(live))return
+    return live
+  }
+}
 // Optimistic changes can still be rejected. A success message or automatic
 // navigation must reflect the acknowledged document in this workspace.
 export function afterPageSave(id:string,applied:(page:Page)=>boolean,show:(page:Page)=>void){

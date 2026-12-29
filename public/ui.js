@@ -944,18 +944,9 @@ function confirmAction(title, body, run, ok = L("\u786E\u8BA4", "Confirm"), dang
   };
   modal([modalHead(title), div("modal-body", body), div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), () => closeModal(), "btn border"), submit)], { width: 410, title, focus: false, stack: true, close });
 }
-function promptText(title, initial, onSave, placeholder = "", multiline = false) {
-  const save = (v) => {
-    const result = onSave(v);
-    return result && typeof result === "object" ? result : null;
-  };
+function textDialog(title, initial, submit, placeholder, multiline) {
   const field2 = multiline ? h("textarea", { class: "input", value: initial, rows: 5, placeholder }) : input(initial, placeholder);
-  const go = () => {
-    const v = field2.value || "";
-    closeModal();
-    const task = save(v);
-    if (task?.catch) task.catch(fail);
-  };
+  const go = () => submit(field2.value || "");
   field2.addEventListener("keydown", (e) => {
     if (!isIME(e) && e.key === "Enter" && (!multiline || e.metaKey || e.ctrlKey)) {
       stop(e);
@@ -963,6 +954,20 @@ function promptText(title, initial, onSave, placeholder = "", multiline = false)
     }
   });
   modal([modalHead(title), div("modal-body", field2), div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), () => closeModal(), "btn border"), btn(null, L("\u5B8C\u6210", "Done"), go, "btn primary"))], { width: 420, title, select: true, stack: true });
+}
+function promptText(title, initial, onSave, placeholder = "", multiline = false) {
+  textDialog(title, initial, (v) => {
+    closeModal();
+    const result = onSave(v);
+    const task = result && typeof result === "object" ? result : null;
+    if (task?.catch) task.catch(fail);
+  }, placeholder, multiline);
+}
+function promptEdit(title, initial, apply, placeholder = "", multiline = false) {
+  textDialog(title, initial, (v) => {
+    const active = modalStack.at(-1);
+    if (active && apply(v) && modalStack.at(-1) === active) closeModal();
+  }, placeholder, multiline);
 }
 function focusSoon(e, select2 = false) {
   if (!e) return;
@@ -1319,4 +1324,4 @@ function initUI() {
     }
   });
 }
-export {$, $$, L, append, bindComposition, btn, captureFocusHint, checkbox, closeFlyout, closeModal, confirmAction, copyText, dismiss, div, download, dragResize, fail, field, fileInput, focusFallback, focusSoon, focusableControls, grow, h, hasPop, ib, icon, initUI, input, inputSession, isComposingInput, isFocusableVisible, isModal, item, label, line, menuAnchoredIn, menuKeys, modal, modalHead, note, onBackdrop, pageIcon, pickFiles, pop, pos, pref, preferences, prettyTime, promptText, rebindMenu, rebindMenuIn, restoreFocus, select, sizeText, span, stop, submenu, tag, tip, toast, toggle}
+export {$, $$, L, append, bindComposition, btn, captureFocusHint, checkbox, closeFlyout, closeModal, confirmAction, copyText, dismiss, div, download, dragResize, fail, field, fileInput, focusFallback, focusSoon, focusableControls, grow, h, hasPop, ib, icon, initUI, input, inputSession, isComposingInput, isFocusableVisible, isModal, item, label, line, menuAnchoredIn, menuKeys, modal, modalHead, note, onBackdrop, pageIcon, pickFiles, pop, pos, pref, preferences, prettyTime, promptEdit, promptText, rebindMenu, rebindMenuIn, restoreFocus, select, sizeText, span, stop, submenu, tag, tip, toast, toggle}

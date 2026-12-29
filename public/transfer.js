@@ -2,11 +2,11 @@
 import {codeSpan, encodeTableCell} from './markdown-inline.js'
 import {pageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess} from './state.js'
+import {S, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
 import {importFingerprint, openReceipt} from './import-receipt.js'
 import {workspaceName, clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
-import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptText, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
+import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptEdit, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
 import {uniqueName, typeName} from './properties.js'
 import {readZip, writeZip, directoryFiles} from './archive.js'
 import {prepareMigration, saveMigration, exportEntries, parseCSVTable, inferCSVColumnType, parseCSVCellValue, formatSafeCSV} from './migration.js'
@@ -1178,15 +1178,24 @@ function aiTools(p) {
     p ? [
       item("duplicate", L("\u590D\u5236\u672C\u9875\u4E3A Markdown", "Copy page as Markdown"), () => S.copyMarkdown?.(p)),
       !p.database && !p.locked ? item("plus", L("\u5C06 Markdown \u8FFD\u52A0\u5230\u672C\u9875", "Append Markdown to page"), () => {
-        promptText(L("\u8FFD\u52A0 Markdown", "Append Markdown"), "", (v) => {
+        const current = editablePageTarget(p);
+        promptEdit(L("\u8FFD\u52A0 Markdown", "Append Markdown"), "", (v) => {
+          const live = current();
+          if (!live) {
+            toast(L("\u9875\u9762\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672A\u8FFD\u52A0\u3002\u8F93\u5165\u5185\u5BB9\u4ECD\u5728\u6B64\u5904\u3002", "The page or access changed. Your draft is still here."));
+            return false;
+          }
           const blocks = parseMarkdown(v);
-          if (!blocks.length) return;
-          change(title(p), () => {
-            const last = p.blocks.at(-1);
-            if (last?.type === "text" && !last.html && !last.columns) p.blocks.pop();
-            p.blocks.push(...blocks);
-          }, true, p);
-          S.jumpTo?.(p, blocks[0].id);
+          if (!blocks.length) return false;
+          let applied = false;
+          change(title(live), () => {
+            const last = live.blocks.at(-1);
+            if (last?.type === "text" && !last.html && !last.columns) live.blocks.pop();
+            live.blocks.push(...blocks);
+            applied = true;
+          }, true, live);
+          if (applied) afterPageSave(live.id, (page) => page.blocks.some((b) => b.id === blocks[0].id), (page) => S.jumpTo?.(page, blocks[0].id));
+          return applied;
         }, L("\u7C98\u8D34 AI \u6574\u7406\u597D\u7684 Markdown \u5185\u5BB9", "Paste Markdown here"), true);
       }) : null
     ] : null,

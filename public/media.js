@@ -1,9 +1,9 @@
 // Auto-generated from web/media.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, typing, title, finishUpload, checkConnection, viewOwner} from './state.js'
+import {S, change, typing, title, finishUpload, checkConnection, viewOwner, editablePageTarget} from './state.js'
 import {cancelUpload} from './storage.js'
 import {safeURL, clamp, importedCaption} from './model.js'
 import {placeUploads, uploadEntry, findUploads} from './uploads.js'
-import {$, $$, h, div, span, btn, ib, item, note, line, grow, icon, input, pop, pos, modal, dismiss, closeModal, promptText, fail, L, stop, download, pickFiles, dragResize, sizeText, focusSoon} from './ui.js'
+import {$, $$, h, div, span, btn, ib, item, note, line, grow, icon, input, pop, pos, modal, dismiss, closeModal, promptEdit, toast, fail, L, stop, download, pickFiles, dragResize, sizeText, focusSoon} from './ui.js'
 import {zoomImage, reveal, animateUI} from './motion.js'
 import {setMediaPreloadPolicy, getMediaPreloadPolicy} from './media-preload.js'
 import {mountMedia, watchImage, claimLiveMedia, bindMediaState, warmMediaUrl, requestVideoPreview, activateMediaPlayback, retryMedia, isMediaReleased, releaseMediaIn, sweepDetachedMedia} from './media-lifecycle.js'
@@ -546,6 +546,30 @@ function pickBlockMedia(target, p, b) {
     if (match) insertMedia(match.page, match.page.blocks.indexOf(match.slot), files, { target: b.id });
   } });
 }
+function editBlockLabel(p, b, key, heading) {
+  const current = editablePageTarget(p);
+  const source = (block) => block.type === "bookmark" ? block.url : block.media?.asset || block.media?.url;
+  const id = b.id, type = b.type, original = b[key] || "", media = source(b);
+  promptEdit(heading, original, (input2) => {
+    const page = current(), target = page?.blocks.find((x) => x.id === id);
+    const next = key === "href" ? safeURL(input2) : input2;
+    if (key === "href" && input2.trim() && !next) {
+      toast(L("\u8BF7\u586B\u5199\u6709\u6548\u7684\u7F51\u9875\u94FE\u63A5\uFF0C\u6216\u7559\u7A7A\u79FB\u9664\u94FE\u63A5", "Enter a valid web address or leave it empty to remove the link."));
+      return false;
+    }
+    if (!page || !target || target.type !== type || source(target) !== media || (target[key] || "") !== original && target[key] !== next) {
+      toast(L("\u533A\u5757\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u3002\u8F93\u5165\u5185\u5BB9\u4ECD\u5728\u6B64\u5904\u3002", "The block or access changed. Your draft is still here."));
+      return false;
+    }
+    if ((target[key] || "") === next) return true;
+    let applied = false;
+    change(title(page), () => {
+      target[key] = next;
+      applied = true;
+    }, true, page);
+    return applied;
+  });
+}
 function mediaBlock(p, b, locked = false) {
   const m = b.media, kind = toMediaKind(b.type);
   if (b.upload) return uploadSlot(p, b, locked, b.upload);
@@ -585,8 +609,8 @@ function mediaBlock(p, b, locked = false) {
           caption.hidden = false;
           focusSoon(caption);
         }),
-        kind === "image" ? item("link", L("\u6DFB\u52A0\u94FE\u63A5", "Add link"), () => promptText(L("\u56FE\u7247\u94FE\u63A5", "Image link"), b.href || "", (url) => change(title(p), () => b.href = safeURL(url), true, p))) : null,
-        kind === "image" ? item("pen", L("\u66FF\u4EE3\u6587\u5B57", "Alt text"), () => promptText(L("\u66FF\u4EE3\u6587\u5B57", "Alt text"), b.alt || "", (text) => change(title(p), () => b.alt = text, true, p))) : null,
+        kind === "image" ? item("link", L("\u6DFB\u52A0\u94FE\u63A5", "Add link"), () => editBlockLabel(p, b, "href", L("\u56FE\u7247\u94FE\u63A5", "Image link"))) : null,
+        kind === "image" ? item("pen", L("\u66FF\u4EE3\u6587\u5B57", "Alt text"), () => editBlockLabel(p, b, "alt", L("\u66FF\u4EE3\u6587\u5B57", "Alt text"))) : null,
         line(),
         item("trash", L("\u5220\u9664", "Delete"), () => S.removeBlock?.(p, b), null, "danger")
       ] : null
@@ -870,4 +894,4 @@ async function insertMedia(p, at, files, opts = {}) {
   if (line2) S.focusBlock?.(p, line2, 0);
   for (const job of batch) await runUpload(job);
 }
-export {embedURL, fileList, getMediaPreloadPolicy, insertMedia, lightbox, linkMedia, mediaBlock, mediaKind, mediaPicker, pickBlockMedia, previewNode, reconcileUploads, releaseMediaIn, saveMedia, sendFiles, setMediaPreloadPolicy}
+export {editBlockLabel, embedURL, fileList, getMediaPreloadPolicy, insertMedia, lightbox, linkMedia, mediaBlock, mediaKind, mediaPicker, pickBlockMedia, previewNode, reconcileUploads, releaseMediaIn, saveMedia, sendFiles, setMediaPreloadPolicy}

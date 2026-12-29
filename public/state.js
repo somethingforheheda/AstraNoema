@@ -110,6 +110,15 @@ function viewOwner() {
   const current = sessionOwner(), generation = viewGeneration;
   return () => current() && generation === viewGeneration && S.pageId === pageId && S.peekId === peekId;
 }
+function editablePageTarget(p) {
+  const ownsView = viewOwner(), id = p.id;
+  return () => {
+    const { doc, team } = S;
+    const live = doc?.pages[id];
+    if (!ownsView() || !live || live.locked || live.database || trashed(doc, live) || team && !team.canEdit(live)) return;
+    return live;
+  };
+}
 function afterPageSave(id, applied, show) {
   const ownsView = viewOwner();
   const saved = () => {
@@ -752,4 +761,4 @@ async function showHistory() {
     if (available()) fail(err);
   }
 }
-export {S, activatePage, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}
+export {S, activatePage, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editablePageTarget, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}

@@ -1,13 +1,13 @@
 // Auto-generated from web/editor.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner} from './state.js'
 import {workspaceName, block, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, trashed, blockSubtreeEnd, indentTrees, newView, createDB, col, uid, clamp, safeURL, same, colors, parseDelimited, importedCaption} from './model.js'
-import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, toast, tip, L, stop, isComposingInput} from './ui.js'
+import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, toast, tip, L, stop, isComposingInput} from './ui.js'
 import {cleanHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, editorText, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, plainParagraph, paragraphNodes} from './blocks.js'
-import {mediaBlock, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
+import {mediaBlock, editBlockLabel, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
 import {moving, animateUI} from './motion.js'
 import {codeBlock} from './code-block.js'
@@ -769,7 +769,7 @@ function blockContents(p, b, i, num) {
     );
     if (!p.locked) link.oncontextmenu = (e) => {
       stop(e);
-      promptText(L("\u4E66\u7B7E\u540D\u79F0", "Bookmark name"), b.name || "", (v) => change(title(p), () => b.name = v, true, p));
+      editBlockLabel(p, b, "name", L("\u4E66\u7B7E\u540D\u79F0", "Bookmark name"));
     };
     return link;
   }

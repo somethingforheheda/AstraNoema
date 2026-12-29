@@ -1111,7 +1111,9 @@ function updateName(ctx, c, desired, metadata) {
   });
 }
 function formulaDialog(ctx, c) {
-  const colTypes = Object.fromEntries(ctx.db.columns.map((o) => [o.name, o.type]));
+  const ownsView = viewOwner(), original = c.formula || "";
+  const originalColumns = ctx.db.columns.map(({ id, name, type }) => ({ id, name, type }));
+  const colTypes = Object.fromEntries(originalColumns.map((o) => [o.name, o.type]));
   const text = makeTextarea({ class: "input formula-input formula-textarea", spellcheck: false, rows: 5, placeholder: 'prop("\u6570\u91CF") * prop("\u5355\u4EF7")', value: c.formula || "" });
   const highlight = h("pre", { class: "formula-highlight", "aria-hidden": "true" });
   const editorWrap = div("formula-editor-wrap", highlight, text);
@@ -1281,8 +1283,21 @@ function formulaDialog(ctx, c) {
   }
   const save = () => {
     if (!draw()) return;
-    closeModal();
-    viewChange(ctx, () => c.formula = text.value.trim());
+    const live = ownsView() ? liveConfig(ctx, c.id) : null;
+    const target = live?.c, formula = text.value.trim();
+    const deps = new Set(analyzeFormula(formula, colTypes).dependencies);
+    const inputs = (columns) => columns.filter((col2) => deps.has(col2.name)).map((col2) => [col2.id, col2.name, col2.type]);
+    if (!live || !target || live.ctx.configLocked || target.type !== "formula" || (target.formula || "") !== original && target.formula !== formula || !same(inputs(originalColumns), inputs(live.ctx.db.columns))) {
+      toast(L("\u516C\u5F0F\u3001\u76F8\u5173\u5C5E\u6027\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u3002\u8BF7\u5148\u590D\u5236\u8349\u7A3F\u3002", "The formula, its inputs or access changed. Copy your draft before reopening."));
+      return;
+    }
+    if ((target.formula || "") === formula) return closeModal();
+    let applied = false;
+    viewChange(live.ctx, () => {
+      target.formula = formula;
+      applied = true;
+    });
+    if (applied && text.isConnected) closeModal();
   };
   text.oninput = draw;
   text.onscroll = () => {

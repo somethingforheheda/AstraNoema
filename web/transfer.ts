@@ -3,12 +3,12 @@ import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types
 import type {DirectoryFileLike} from './archive.js'
 import {pageFont, type PageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess} from './state.js'
+import {S,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
 import {importFingerprint,openReceipt} from './import-receipt.js'
 import type {ImportReceipt} from './import-receipt.js'
 import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
-import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
+import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptEdit,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
 import {uniqueName,typeName} from './properties.js'
 import {readZip,writeZip,directoryFiles} from './archive.js'
 import {prepareMigration,saveMigration,exportEntries,parseCSVTable,inferCSVColumnType,parseCSVCellValue,formatSafeCSV} from './migration.js'
@@ -990,15 +990,24 @@ function aiTools(p?: Page | null): void{
   modal([modalHead(L('AI 工具与 Markdown','AI tools & Markdown')),div('modal-body stack',
     p?[item('duplicate',L('复制本页为 Markdown','Copy page as Markdown'),()=>S.copyMarkdown?.(p)),
       !p.database&&!p.locked?item('plus',L('将 Markdown 追加到本页','Append Markdown to page'),()=>{
-        promptText(L('追加 Markdown','Append Markdown'),'',(v: string)=>{
+        const current=editablePageTarget(p)
+        promptEdit(L('追加 Markdown','Append Markdown'),'',(v: string)=>{
+          const live=current()
+          if(!live){
+            toast(L('页面或权限已变化，未追加。输入内容仍在此处。','The page or access changed. Your draft is still here.'))
+            return false
+          }
           const blocks=parseMarkdown(v) as Block[]
-          if(!blocks.length)return
-          change(title(p),()=>{
-            const last=p.blocks.at(-1)
-            if(last?.type==='text'&&!last.html&&!last.columns)p.blocks.pop()
-            p.blocks.push(...blocks)
-          },true,p)
-          S.jumpTo?.(p,blocks[0].id)
+          if(!blocks.length)return false
+          let applied=false
+          change(title(live),()=>{
+            const last=live.blocks.at(-1)
+            if(last?.type==='text'&&!last.html&&!last.columns)live.blocks.pop()
+            live.blocks.push(...blocks)
+            applied=true
+          },true,live)
+          if(applied)afterPageSave(live.id,page=>page.blocks.some(b=>b.id===blocks[0].id),page=>S.jumpTo?.(page,blocks[0].id))
+          return applied
         },L('粘贴 AI 整理好的 Markdown 内容','Paste Markdown here'),true)
       }):null]:null,
     item('upload',L('从文件导入笔记','Import notes from files'),importMenu),

@@ -893,3 +893,126 @@ test('a content-only writer may move paragraphs but cannot reorder nested links 
     assert.deepEqual(permitted.pages.ticket.blocks.map(b => b.id), ['link', 'content', 'first', 'a', 'second', 'b'])
   })
 })
+
+test('formula drafts follow new rows but cannot replace a concurrent formula or a retyped input', async () => {
+  await run(async ({ page, open, update, receive, save, read }) => {
+    await update(({ dbs: { source } }) => {
+      source.columns.push({ id: 'score', name: 'Score', type: 'formula', formula: '1 + 1', options: [] })
+      return { dbs: { source } }
+    })
+    await open('host')
+    const draft = page.locator('#dialog .formula-textarea')
+    const edit = async value => {
+      await page.locator('.head-cell[data-col=score] .head-name').first().click()
+      await page.locator('#pop .item').filter({ hasText: '编辑属性' }).first().click()
+      await page.locator('#pop .item').filter({ hasText: '编辑公式' }).first().click()
+      await draft.fill(value)
+    }
+    const score = doc => doc.dbs.source.columns.find(c => c.id === 'score')
+    await edit('2 + 2')
+    await receive(doc => {
+      const db = doc.dbs.source
+      db.order.push('other')
+      db.seq++
+      return { pages: { other: { ...doc.pages.ticket, id: 'other', num: db.seq, title: 'Other' } }, dbs: { source: db } }
+    }, doc => doc?.dbs?.source?.order.includes('other'))
+    const result = await save(() => draft.press('Control+Enter'))
+    assert.deepEqual(result.dbs.source.order, ['ticket', 'other'])
+    assert.equal(score(result).formula, '2 + 2')
+    const attempts = []
+    page.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') attempts.push(r.method())
+    })
+    await edit('3 + 3')
+    await receive(doc => {
+      score(doc).formula = '6 * 7'
+      return { dbs: { source: doc.dbs.source } }
+    }, doc => doc?.dbs?.source && score(doc).formula === '6 * 7')
+    await page.locator('#dialog .modal-foot .primary').click()
+    await page.locator('#toast').getByText(/请先复制草稿/).waitFor()
+    assert.equal(await draft.inputValue(), '3 + 3')
+    assert.equal(score(await read()).formula, '6 * 7')
+    await page.locator('#dialog .modal-foot .border').click()
+    await edit('prop("Memo")')
+    await receive(doc => {
+      doc.dbs.source.columns.find(c => c.id === 'memo').type = 'number'
+      return { dbs: { source: doc.dbs.source } }
+    }, doc => doc?.dbs?.source?.columns.some(c => c.id === 'memo' && c.type === 'number'))
+    await draft.press('Control+Enter')
+    assert.equal(await draft.inputValue(), 'prop("Memo")')
+    assert.equal(score(await read()).formula, '6 * 7')
+    assert.deepEqual(attempts, [])
+  })
+})
+
+test('Markdown, bookmark and image prompts resolve live targets and retain drafts after a conflicting edit', async () => {
+  await run(async ({ page, open, update, receive, read, save }) => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    await update(({ pages: { ticket } }) => {
+      ticket.blocks.push(
+        { id: 'site', type: 'bookmark', name: 'Old', url: 'https://example.com/' },
+        { id: 'image', type: 'image', media: { url: png, mime: 'image/png', name: 'pixel.png' }, alt: 'Old' },
+      )
+      return { pages: { ticket } }
+    })
+    await open('ticket')
+    const peer = async (id, patch = () => {}) => receive(({ pages: { ticket } }) => {
+      ticket.blocks.unshift({ id, type: 'text', html: id })
+      patch(ticket)
+      return { pages: { ticket } }
+    }, doc => doc?.pages?.ticket?.blocks[0].id === id)
+    const block = (record, id) => record.blocks.find(b => b.id === id)
+    const tools = async () => {
+      await page.locator('button[aria-label="工作区工具"]').first().click()
+      await page.locator('#pop .item').filter({ hasText: 'AI 工具与 Markdown' }).first().click()
+      await page.locator('#dialog .item').filter({ hasText: '将 Markdown 追加到本页' }).first().click()
+    }
+    const imageField = async label => {
+      await page.locator('[data-bid=image] .media-figure').hover()
+      await page.locator('[data-bid=image] .media-tools button').last().click()
+      await page.locator('#pop .item').filter({ hasText: label }).first().click()
+    }
+    const field = page.locator('#dialog .modal input:visible').first()
+    const draft = page.locator('#dialog .modal textarea:visible').first()
+    await tools()
+    await draft.fill('## New heading')
+    await peer('peer1')
+    const appended = await save(() => draft.press('Control+Enter'))
+    assert.equal(appended.pages.ticket.blocks[0].id, 'peer1')
+    assert.equal(appended.pages.ticket.blocks.at(-1).html, 'New heading')
+    if (await page.locator('#dialog .modal').count()) await page.keyboard.press('Escape')
+    await imageField('替代文字')
+    await field.fill('My alt')
+    await peer('peer2')
+    const alt = await save(() => field.press('Enter'))
+    assert.equal(block(alt.pages.ticket, 'image').alt, 'My alt')
+    await imageField('添加链接')
+    await field.fill('example.org/kept')
+    await peer('peer3')
+    const linked = await save(() => field.press('Enter'))
+    assert.equal(block(linked.pages.ticket, 'image').href, 'https://example.org/kept')
+    await page.locator('[data-bid=site] a.bookmark').click({ button: 'right' })
+    await field.fill('My title')
+    await peer('peer4', ticket => { block(ticket, 'site').name = 'Their title' })
+    await field.press('Enter')
+    await page.locator('#toast').getByText(/输入内容仍在此处/).waitFor()
+    assert.equal(await field.inputValue(), 'My title')
+    assert.equal(block((await read()).pages.ticket, 'site').name, 'Their title')
+    await page.keyboard.press('Escape')
+    await imageField('替代文字')
+    await field.fill('Draft for old image')
+    await peer('peer5', ticket => { ticket.blocks = ticket.blocks.filter(b => b.id !== 'image') })
+    await field.press('Enter')
+    assert.equal(await field.inputValue(), 'Draft for old image')
+    assert.ok(!block((await read()).pages.ticket, 'image'))
+    await page.keyboard.press('Escape')
+    await tools()
+    await draft.fill('Do not lose this text')
+    await peer('peer6', ticket => { ticket.locked = true })
+    await draft.press('Control+Enter')
+    assert.equal(await draft.inputValue(), 'Do not lose this text')
+    const latest = (await read()).pages.ticket
+    assert.equal(latest.blocks[0].id, 'peer6')
+    assert.equal(latest.blocks.at(-1).html, 'New heading')
+  })
+})
