@@ -563,6 +563,228 @@ def test_comment_anchor_repeated_unicode_and_collision(server):
     assert post(guest, "discussion", page=pid)["items"][-1]["offset"] is None
 
 
+def test_comment_spans_repeated_text_replies_and_stale_suggestions(server):
+    app, owner, _ = server
+    quote = "潮汐📚时间"
+    prefix = quote + "，第二处"
+    p = make_page("评论回归")
+    pid = p["id"]
+    first = make_block(content=prefix + quote + "。")
+
+    def save(*blocks):
+        p["blocks"] = list(blocks)
+        commit(owner, post(owner, "sync"), {pid: p})
+
+    save(first)
+    guest = add(app, owner, "commenter", "guest", pid, 2)
+    fields = {"page": pid, "block": first["id"], "quote": quote, "offset": len(prefix), "body": "第二处"}
+    cid = post(guest, "comment", **fields)["id"]
+    reply = post(owner, "comment", page=pid, parent=cid, body="原讨论")["id"]
+    proposal = post(guest, "comment", **fields, replacement="建议")["id"]
+
+    def entries():
+        return {r["id"]: r for r in post(guest, "discussion", page=pid)["items"]}
+
+    left = dict(first, html=prefix + "<b>潮汐</b>")
+    mid = make_block(content="📚")
+    tail = make_block(content="时间。")
+    save(left, mid, tail)
+    thread = entries()
+    assert thread[cid]["offset"] is None
+    assert thread[cid]["parts"] == [
+        {"bid": first["id"], "offset": len(prefix), "length": 2},
+        {"bid": mid["id"], "offset": 0, "length": 1},
+        {"bid": tail["id"], "offset": 0, "length": 2},
+    ]
+    assert thread[proposal]["offset"] is None and "parts" not in thread[proposal]
+    assert thread[proposal]["proposal"] is None and thread[proposal]["quote"] != quote
+    post(owner, "review", 409, page=pid, accept=True, id=proposal)
+    left["html"] = "新增前缀" + left["html"]
+    save(left, mid, tail)
+    assert entries()[cid]["parts"][0]["offset"] == len(prefix) + 4
+    whole = dict(first, html="新增前缀" + first["html"])
+    save(whole)
+    assert entries()[cid]["offset"] == len(prefix) + 4
+    split = make_block(content=quote + "。")
+    save(dict(first, html="新增前缀" + prefix), split)
+    thread = entries()
+    assert thread[cid]["bid"] == thread[reply]["bid"] == split["id"]
+    assert thread[cid]["offset"] == 0
+    save(whole)
+    assert entries()[cid]["offset"] == len(prefix) + 4
+    save(left, mid, tail)
+    save(left, dict(mid, id=uid()), tail)
+    stale = entries()[cid]
+    assert stale["offset"] is None and "parts" not in stale
+    assert entries()[reply]["body"] == "原讨论"
+
+
+def test_comment_does_not_move_to_duplicate_across_columns(server):
+    _, owner, _ = server
+    p = make_page("独立两栏")
+    pid = p["id"]
+    left = make_block(content="重复重复", columns="g", side=0)
+    right = make_block(content="右", columns="g", side=1)
+    p["blocks"] = [left, right]
+    commit(owner, post(owner, "sync"), {pid: p})
+    post(
+        owner,
+        "comment",
+        page=pid,
+        block=left["id"],
+        quote="重复",
+        offset=2,
+        body="第二处",
+    )
+    p["blocks"] = [
+        dict(left, html="重复"),
+        make_block(content="重复", columns="g", side=1),
+        right,
+    ]
+    commit(owner, post(owner, "sync"), {pid: p})
+    item = post(owner, "discussion", page=pid)["items"][0]
+    assert item["offset"] is None and "parts" not in item
+    assert item["body"] == "第二处"
+
+
+def test_split_comment_protects_hidden_tail_on_revocation_and_detach(server):
+    app, owner, _ = server
+    p = make_page("非公开引用")
+    pid = p["id"]
+    hidden = make_page("隐私后段")
+    ref = f'<a href="#/{hidden["id"]}">隐私后段</a>'
+    left = make_block(content="开头" + ref)
+    p["blocks"] = [left]
+    commit(owner, post(owner, "sync"), {pid: p, hidden["id"]: hidden})
+    guest = add(app, owner, "reader", "guest", pid, 4)
+    user = post(guest, "sync")["user"]["id"]
+    post(owner, "grant", page=hidden["id"], role=1, target=user)
+    comment = {"page": pid, "block": left["id"], "quote": "开头隐私后段", "offset": 0, "body": "可见讨论"}
+    post(guest, "comment", **comment)
+    suggestion = post(owner, "comment", **comment, replacement="保密建议")["id"]
+    tail = make_block(content=ref)
+    p["blocks"] = [dict(left, html="开头"), tail]
+    commit(owner, post(owner, "sync"), {pid: p})
+
+    def visible():
+        return post(guest, "discussion", page=pid)["items"][0]
+
+    def check_hidden():
+        item = visible()
+        assert item["body"] == "可见讨论"
+        assert "隐私后段" not in str(item) and "parts" not in item and item["offset"] is None
+        rows = post(guest, "discussion", page=pid)["items"]
+        assert "保密建议" not in str(rows) and "隐私后段" not in str(rows)
+
+    assert len(visible()["parts"]) == 2
+    post(owner, "grant", page=hidden["id"], role=0, target=user)
+    check_hidden()
+    assert len(post(owner, "discussion", page=pid)["items"][0]["parts"]) == 2
+    post(guest, "review", 409, page=pid, accept=True, id=suggestion)
+    post(owner, "grant", page=hidden["id"], role=1, target=user)
+    assert len(visible()["parts"]) == 2
+    post(owner, "grant", page=hidden["id"], role=0, target=user)
+    check_hidden()
+    tail["html"] = ref.replace("隐私后段", "后段改名")
+    commit(owner, post(owner, "sync"), {pid: p})
+    check_hidden()
+    post(owner, "grant", page=pid, role=0, target=user)
+    post(guest, "discussion", 403, page=pid)
+
+
+def test_comment_span_keeps_concurrent_edits_and_rejects_missing_paragraphs(server):
+    app, owner, _ = server
+    page = make_page("并发拆段")
+    pid = page["id"]
+    a = make_block(content="星念写作")
+    b = make_block(content="末段")
+    page["blocks"] = [a, b]
+    commit(owner, post(owner, "sync"), {pid: page})
+    peer = add(app, owner, "peerreview", "guest", pid, 4)
+    post(
+        owner,
+        "comment",
+        page=pid,
+        block=a["id"],
+        quote="星念写作",
+        offset=0,
+        body="讨论正文",
+    )
+    first, second = post(owner, "sync"), post(peer, "sync")
+    theirs = second["doc"]["pages"][pid]
+    right = make_block(content="写作")
+    page["blocks"] = [dict(a, html="星念"), right, b]
+    commit(owner, first, {pid: page})
+    theirs["blocks"][1]["html"] = "协作编辑末段"
+    commit(peer, second, {pid: theirs})
+    assert len(post(peer, "discussion", page=pid)["items"][0]["parts"]) == 2
+    current = post(owner, "sync")
+    doc = current["doc"]["pages"][pid]
+    assert doc["blocks"][-1]["html"] == "协作编辑末段"
+    doc["blocks"].insert(1, make_block(content=""))
+    commit(owner, current, {pid: doc})
+    for who in (owner, peer):
+        stale = post(who, "discussion", page=pid)["items"][0]
+        assert stale["offset"] is None and "parts" not in stale and stale["body"] == "讨论正文"
+        assert "星念写作" not in str(stale)
+        assert post(who, "sync")["doc"]["pages"][pid]["blocks"][-1]["html"] == "协作编辑末段"
+
+
+@pytest.mark.parametrize("operation", ["join", "split"])
+def test_expired_suggestion_retains_thread_after_block_move_and_reauthorization(server, operation):
+    app, owner, _ = server
+    p = make_page("建议保留讨论")
+    pid = p["id"]
+    quote, replacement = "旧引文", "建议替换"
+    left = make_block(content="📚前段。")
+    right = make_block(content=quote + "。")
+    whole = dict(left, html=left["html"] + right["html"])
+    before, after = ([left, right], [whole]) if operation == "join" else ([whole], [left, right])
+
+    def save(blocks):
+        p["blocks"] = blocks
+        commit(owner, post(owner, "sync"), {pid: p})
+
+    save(before)
+    peer = add(app, owner, "proposalpeer", "guest", pid, 4)
+    user = post(peer, "sync")["user"]["id"]
+    root = post(
+        peer, "comment", page=pid, block=before[-1]["id"], quote=quote,
+        offset=before[-1]["html"].index(quote), replacement=replacement, body="保留讨论",
+    )["id"]
+    reply = post(owner, "comment", page=pid, parent=root, body="保留回复")["id"]
+    save(after)
+
+    def check(actor, target=None):
+        entries = {row["id"]: row for row in post(actor, "discussion", page=pid)["items"]}
+        assert {root, reply} == set(entries)
+        item = entries[root]
+        assert item["bid"] == entries[reply]["bid"]
+        assert item["bid"] in {b["id"] for b in p["blocks"]}
+        if target is not None:
+            assert item["bid"] == target
+        assert item["body"] == "保留讨论" and entries[reply]["body"] == "保留回复"
+        assert entries[reply]["parent"] == root
+        assert item["offset"] is None and "parts" not in item and item["proposal"] is None
+        assert quote not in str(entries) and replacement not in str(entries)
+        post(actor, "review", 409, page=pid, accept=True, id=root)
+        assert post(actor, "sync")["doc"]["pages"][pid]["blocks"] == p["blocks"]
+
+    for actor in (owner, peer):
+        check(actor, after[-1]["id"])
+    post(owner, "grant", page=pid, role=0, target=user)
+    post(peer, "discussion", 403, page=pid)
+    post(peer, "review", 403, page=pid, accept=True, id=root)
+    post(owner, "grant", page=pid, role=4, target=user)
+    check(peer, after[-1]["id"])
+    # Replay the inverse page change and redo. No stale position can become
+    # valid again, even when the old paragraph ID and exact text reappear.
+    for blocks in (before, after):
+        save(blocks)
+        check(owner)
+        check(peer)
+
+
 def test_preflight_public_scope_and_concurrent_change(server):
     app, c, site = server
     a = post(c, "sync")

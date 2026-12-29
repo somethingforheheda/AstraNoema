@@ -1,5 +1,5 @@
 import { S, title, editing } from '../public/state.js'
-import { trashed } from '../public/model.js'
+import { sameBlockSlot, trashed } from '../public/model.js'
 import { formatLocalDateTimeInput, parseLocalDateTime, validScheduleTime } from './page-context'
 import {
   h,
@@ -45,7 +45,7 @@ import {
 import { paneLive } from './panels'
 import { share } from './members'
 import { cfg } from './ai-config'
-type Anchor = Partial<Pick<DiscussionEntry, 'bid' | 'quote' | 'offset' | 'resolved' | 'parent'>>
+type Anchor = Partial<Pick<DiscussionEntry, 'bid' | 'quote' | 'offset' | 'parts' | 'resolved' | 'parent'>>
 type DiscussionAction =
   | ['edit-comment', DiscussionEntry, {body: string}]
   | ['delete-comment', DiscussionEntry]
@@ -97,7 +97,7 @@ export function updateCounts(p: Page, items: readonly Anchor[]) {
 export type DiscussionRead = { page: string; access: number; read: Promise<Discussion> }
 // Offsets refer to the last confirmed block. A prefix edit can leave the
 // same quote at the old offset, but belonging to another occurrence.
-const anchors = new WeakMap<Anchor, { index: number; html: string }>()
+const anchors = new WeakMap<Anchor, { index: number; html: string[]; valid: () => boolean }>()
 export function readDiscussion(page: string): DiscussionRead {
   const access = S.team.access, active = watchSession()
   const read = send<unknown>('discussion', { page }).then(reply => {
@@ -105,10 +105,13 @@ export function readDiscussion(page: string): DiscussionRead {
     const data = discussionData(reply)
     const blocks: Block[] | undefined = S.base?.pages?.[page]?.blocks
     if (blocks && data.items.some(c => c.quote && c.bid)) {
+      const valid = () => active() && access === S.team.access && editing()?.id === page
       const indices = new Map(blocks.map((b, i) => [b.id, i]))
       for (const c of data.items) {
         const index = c.quote && c.bid ? indices.get(c.bid) : undefined
-        if (index !== undefined) anchors.set(c, { index, html: blocks[index].html })
+        if (index === undefined || c.parts?.some((part, i) => blocks[index + i]?.id !== part.bid)) continue
+        const html = c.parts ? c.parts.map((_, i) => blocks[index + i].html) : [blocks[index].html]
+        anchors.set(c, { index, html, valid })
       }
     }
     return data
@@ -389,15 +392,7 @@ function blockNode(p: Page, id: string) {
     document.querySelector<HTMLElement>(expr)
   )
 }
-function quoteRange(block: Element, p: Page, thread: Anchor) {
-  const { quote, offset } = thread
-  if (!quote || offset === null) return
-  const anchor = anchors.get(thread)
-  if (anchor) {
-    const saved = p.blocks[anchor.index]
-    const slot = saved?.id === thread.bid ? saved : p.blocks.find(b => b.id === thread.bid)
-    if (!slot || slot.html !== anchor.html) return
-  }
+function quoteRange(block: Element, quote: string, offset?: number) {
   const rich = block.querySelector('.rich')
   if (!rich) return
   const nodes: { node: Text; pos: number }[] = []
@@ -431,6 +426,35 @@ function quoteRange(block: Element, p: Page, thread: Anchor) {
   range.setEnd(last.node, end - last.pos)
   return range
 }
+// Use independent DOM ranges so the selection never includes drag handles,
+// comment badges or text from another lane. Reject the whole span on drift.
+function quoteRanges(block: Element, p: Page, thread: Anchor): Range[] {
+  const { quote, offset, parts } = thread
+  if (!quote || (!parts && offset === null)) return []
+  const anchor = anchors.get(thread)
+  if (!anchor?.valid()) return []
+  const index = p.blocks[anchor.index]?.id === thread.bid ? anchor.index : p.blocks.findIndex(b => b.id === thread.bid)
+  if (index < 0 || p.blocks[index].html !== anchor.html[0]) return []
+  if (!parts) {
+    const range = quoteRange(block, quote, offset ?? undefined)
+    return range ? [range] : []
+  }
+  const chars = Array.from(quote)
+  const ranges: Range[] = []
+  let consumed = 0
+  for (const [i, part] of parts.entries()) {
+    const b = p.blocks[index + i]
+    if (b?.id !== part.bid || b.html !== anchor.html[i] || b.type !== 'text' ||
+        (b.depth || 0) !== (p.blocks[index].depth || 0) || !sameBlockSlot(b, p.blocks[index])) return []
+    const row = i === 0 ? block : blockNode(p, part.bid)
+    if (!row || row.closest('[data-doc]') !== block.closest('[data-doc]')) return []
+    const range = quoteRange(row, chars.slice(consumed, consumed + part.length).join(''), part.offset)
+    if (!range) return []
+    ranges.push(range)
+    consumed += part.length
+  }
+  return ranges
+}
 export function paintQuotes(p: Page, items: readonly Anchor[]) {
   if (!('highlights' in CSS) || typeof Highlight === 'undefined') return
   CSS.highlights.get('bl-quote')?.forEach(range => {
@@ -441,8 +465,7 @@ export function paintQuotes(p: Page, items: readonly Anchor[]) {
   for (const thread of items) {
     if (thread.resolved || !thread.bid || !thread.quote || thread.parent) continue
     const block = blockNode(p, thread.bid)
-    const range = block && quoteRange(block, p, thread)
-    if (range) active.add(range)
+    if (block) for (const range of quoteRanges(block, p, thread)) active.add(range)
   }
   if (active.size) CSS.highlights.set('bl-discussion', active)
   else CSS.highlights.delete('bl-discussion')
@@ -450,8 +473,13 @@ export function paintQuotes(p: Page, items: readonly Anchor[]) {
 function jump(p: Page, thread: Anchor, notifyMissing = false) {
   const { bid: id, quote } = thread
   if (!id) return
-  const live = S.doc.pages[p.id] || p
+  const live = S.doc.pages[p.id]
+  if (!live || editing()?.id !== p.id || S.team.ended || !S.team.info.roles[p.id]) return
   if ('highlights' in CSS) CSS.highlights.delete('bl-quote')
+  if (quote && (!anchors.get(thread)?.valid() || (thread.offset === null && !thread.parts))) {
+    if (notifyMissing) toast('原选区已更新，请核对正文')
+    return
+  }
   let block = blockNode(live, id)
   if (!block && live.blocks?.some((b: Block) => b.id === id) && typeof S.jumpTo === 'function') {
     S.jumpTo(live, id, S.team.commentReveals)
@@ -462,17 +490,19 @@ function jump(p: Page, thread: Anchor, notifyMissing = false) {
     if (notifyMissing) toast('原内容块已移除或不可见')
     return
   }
+  const ranges = quote ? quoteRanges(block, live, thread) : []
+  if (quote && !ranges.length) {
+    if (notifyMissing) toast('原选区已更新，请核对正文')
+    return
+  }
   block.scrollIntoView({ behavior: pref.reduceMotion ? 'instant' : 'smooth', block: 'center' })
-  if (quote && 'highlights' in CSS && typeof Highlight !== 'undefined') {
-    const range = quoteRange(block, live, thread)
-    if (range) {
-      const saved = new Highlight(range)
-      saved.priority = 1
-      CSS.highlights.set('bl-quote', saved)
-      window.setTimeout(() => {
-        if (CSS.highlights.get('bl-quote') === saved) CSS.highlights.delete('bl-quote')
-      }, 3000)
-    }
+  if (ranges.length && 'highlights' in CSS && typeof Highlight !== 'undefined') {
+    const saved = new Highlight(...ranges)
+    saved.priority = 1
+    CSS.highlights.set('bl-quote', saved)
+    window.setTimeout(() => {
+      if (CSS.highlights.get('bl-quote') === saved) CSS.highlights.delete('bl-quote')
+    }, 3000)
   }
   if (!pref.reduceMotion)
     block.animate([{ background: 'var(--focus)' }, { background: 'transparent' }], { duration: 1300 })
@@ -644,6 +674,7 @@ export async function comments(
   function entry(c: DiscussionEntry) {
     const p = livePage()
     const role = currentRole()
+    const detached = c.offset === null && !c.parts
     const own = c.author === S.team.info.user.id
     const actions: HTMLButtonElement[] = []
     if (own && role >= 2)
@@ -681,7 +712,7 @@ export async function comments(
           : null,
       ),
       c.published && !S.team.public ? badge('公开链接讨论') : null,
-      c.quote
+      c.quote && !detached
         ? btn(
             null,
             c.quote,
@@ -689,11 +720,11 @@ export async function comments(
             'bl-quote' + (c.proposal ? ' bl-before' : ''),
           )
         : null,
-      c.quote && c.offset === null && !c.resolved ? sub('原选区已更新，请核对正文') : null,
+      c.quote && detached ? sub(c.quote === '受保护的内容' ? c.quote : '原选区已更新，请核对正文') : null,
       div('bl-text', c.body),
     )
     container.dataset.comment = c.id
-    if (c.proposal) {
+    if (c.proposal && !detached) {
       const status = c.proposal.status
       container.append(div('bl-preview', c.proposal.text || '删除这段文字'))
       if (status !== 'pending') container.append(badge(status === 'accepted' ? '已接受' : '已拒绝'))

@@ -422,32 +422,208 @@ pub fn revise(source: &str, edits: &[(String, String, Option<usize>)]) -> Result
     }
     Ok(original.render())
 }
-pub fn anchors(db: &Db, pid: &str, old: &J, new: &J) -> Result<()> {
-    let rows=all(db,"SELECT a.cid,a.bid,a.pos,d.quote FROM anchors a JOIN discussion d ON d.id=a.cid WHERE a.pid=? AND a.pos IS NOT NULL",[pid])?;
-    for r in rows {
-        let html = |p: &J| {
-            p["blocks"]
+fn same_lane(a: &J, b: &J) -> bool {
+    a["type"] == "text"
+        && b["type"] == "text"
+        && a["columns"] == b["columns"]
+        && a["side"].n() == b["side"].n()
+        && a["depth"].n() == b["depth"].n()
+        && a["columnPath"]
+            .items()
+            .iter()
+            .map(|s| (&s["id"], &s["side"]))
+            .eq(b["columnPath"]
                 .items()
                 .iter()
-                .find(|b| b["id"] == r["bid"])
-                .map(|b| b["html"].s().to_string())
-                .unwrap_or_default()
-        };
-        let before = html(old);
-        let after = html(new);
-        if before == after {
-            continue;
+                .map(|s| (&s["id"], &s["side"])))
+}
+pub struct QuotePart<'a> {
+    pub bid: &'a str,
+    pub offset: usize,
+    pub length: usize,
+}
+// A split quote keeps one logical start. Only follow text in consecutive
+// paragraphs of the same lane, never search nearby for a matching suffix.
+pub fn quote_parts<'a>(
+    blocks: &'a [J],
+    index: usize,
+    mut start: usize,
+    quote: &str,
+) -> Option<Vec<QuotePart<'a>>> {
+    let mut parts = vec![];
+    let mut rest = quote.chars().peekable();
+    let first = blocks.get(index)?;
+    for b in blocks[index..].iter().take(64) {
+        let mut length = 0;
+        for ch in text_of(b["html"].s()).chars().skip(start) {
+            if rest.peek().is_none() {
+                break;
+            }
+            if rest.next()? != ch {
+                return None;
+            }
+            length += 1;
         }
-        let at = shift(
-            &text_of(&before),
-            &text_of(&after),
-            Some(r["pos"].n() as usize),
-            r["quote"].s(),
-        );
-        if at != Some(r["pos"].n() as usize) {
+        let done = rest.peek().is_none();
+        if length == 0 || (!parts.is_empty() || !done) && !same_lane(first, b) {
+            return None;
+        }
+        parts.push(QuotePart {
+            bid: b["id"].s(),
+            offset: start,
+            length,
+        });
+        if done {
+            return Some(parts);
+        }
+        start = 0;
+    }
+    None
+}
+
+#[derive(Default)]
+struct Boundary<'a> {
+    split: bool,
+    run: Vec<(&'a str, usize)>,
+}
+impl<'a> Boundary<'a> {
+    // Prove one lossless split or join from persistent ID order and exact text.
+    fn detect(old: &'a [J], new: &'a [J]) -> Option<Self> {
+        let delta = old.len().abs_diff(new.len());
+        if !(1..64).contains(&delta) {
+            return None;
+        }
+        let split = old.len() < new.len();
+        let (short, long) = if split { (old, new) } else { (new, old) };
+        let edge = short
+            .iter()
+            .zip(long)
+            .take_while(|(a, b)| a["id"] == b["id"])
+            .count();
+        if edge == 0
+            || short[edge..]
+                .iter()
+                .zip(&long[edge + delta..])
+                .any(|(a, b)| a["id"] != b["id"])
+        {
+            return None;
+        }
+        let block = &short[edge - 1];
+        let mut run = vec![];
+        let mut joined = String::new();
+        for b in &long[edge - 1..edge + delta] {
+            if !same_lane(block, b) {
+                return None;
+            }
+            let text = text_of(b["html"].s());
+            run.push((b["id"].s(), text.chars().count()));
+            joined.push_str(&text);
+        }
+        (joined == text_of(block["html"].s())).then_some(Self { split, run })
+    }
+    fn contains(&self, bid: &str) -> bool {
+        self.run.iter().any(|(id, _)| *id == bid)
+    }
+    fn translate(&self, bid: &str, mut pos: usize) -> Option<(&'a str, usize)> {
+        for &(id, size) in &self.run {
+            if self.split {
+                if pos < size {
+                    return Some((id, pos));
+                }
+                pos -= size;
+            } else {
+                if id == bid {
+                    return Some((self.run[0].0, pos));
+                }
+                pos += size;
+            }
+        }
+        None
+    }
+    fn lineage(&self, parts: &[QuotePart<'a>]) -> Vec<&'a str> {
+        let mut ids: Vec<_> = parts
+            .iter()
+            .map(|p| {
+                if self.contains(p.bid) {
+                    self.run[0].0
+                } else {
+                    p.bid
+                }
+            })
+            .collect();
+        ids.dedup();
+        ids
+    }
+}
+pub fn anchors(db: &Db, pid: &str, old: &J, new: &J) -> Result<()> {
+    let before = old["blocks"].items();
+    let after = new["blocks"].items();
+    let rows = all(
+        db,
+        "SELECT a.cid,a.bid,a.pos,d.quote,d.proposal FROM anchors a JOIN discussion d ON d.id=a.cid
+         WHERE a.pid=? AND (a.pos IS NOT NULL OR (? AND d.proposal IS NOT NULL))",
+        params![pid, before.len() > after.len()],
+    )?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let first: HashMap<_, _> = before
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b["id"].s(), i))
+        .collect();
+    let last: HashMap<_, _> = after
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b["id"].s(), i))
+        .collect();
+    let change = Boundary::detect(before, after).unwrap_or_default();
+    for r in &rows {
+        let bid = r["bid"].s();
+        let start = r["pos"].as_u64().map(|n| n as usize);
+        let quote = r["quote"].s();
+        let follow = || {
+            let Some(start) = start else {
+                // Undoing a split can remove a stale proposal's block. Keep
+                // the discussion on the survivor without inferring a position.
+                return (!change.split && change.contains(bid)).then(|| (change.run[0].0, None));
+            };
+            let i = *first.get(bid)?;
+            let parts = quote_parts(before, i, start, quote)?;
+            let (target, pos) = if change.contains(bid) {
+                change.translate(bid, start)?
+            } else {
+                let j = *last.get(bid)?;
+                let old = text_of(before[i]["html"].s());
+                let new = text_of(after[j]["html"].s());
+                // Do not transfer a truncated repeated suffix to the same
+                // phrase in the surviving prefix after an unproven split.
+                if old.starts_with(&new) && start + parts[0].length > new.chars().count() {
+                    return None;
+                }
+                let prefix: String = quote.chars().take(parts[0].length).collect();
+                (bid, shift(&old, &new, Some(start), &prefix)?)
+            };
+            let moved = quote_parts(after, *last.get(target)?, pos, quote)?;
+            // Do not inherit annotations from an identical but unrelated paragraph.
+            if change.lineage(&parts) != change.lineage(&moved) {
+                return None;
+            }
+            // Follow the discussion, but expire suggestions that changed blocks.
+            let keep = !r["proposal"].yes() || (target == bid && moved.len() == 1);
+            Some((target, keep.then_some(pos)))
+        };
+        let (target, pos) = follow().unwrap_or((bid, None));
+        if target != bid {
             db.execute(
-                "UPDATE anchors SET pos=? WHERE cid=?",
-                params![at, r["cid"].s()],
+                "UPDATE discussion SET bid=? WHERE pid=? AND (id=? OR (parent=? AND quote=''))",
+                params![target, pid, r["cid"].s(), r["cid"].s()],
+            )?;
+        }
+        if target != bid || pos != start {
+            db.execute(
+                "UPDATE anchors SET bid=?,pos=? WHERE cid=?",
+                params![target, pos, r["cid"].s()],
             )?;
         }
     }

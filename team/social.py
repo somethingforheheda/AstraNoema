@@ -6,7 +6,7 @@ import re
 from notebook_api import text_of
 
 from .access import Scope, account
-from .anchors import create_anchor, position
+from .anchors import create_anchor, position, segments
 from .core import COMMENT, FULL, digest, dump, ident, load, need, now, text, uid
 from .inline_refs import MARK
 from .portraits import guest_key
@@ -160,6 +160,7 @@ def discussion(s, pid):
     original = raw(db, "pages", pid)
     visible = {b["id"]: b for b in project_page(s, copy.deepcopy(original))["blocks"]}
     blocks = {b["id"]: b for b in original["blocks"]}
+    indices = None
     skip = set()
     profiles = {}
     for r in db.execute(
@@ -180,8 +181,34 @@ def discussion(s, pid):
         entry.pop("pos")
         if r["quote"] and r["bid"]:
             entry["offset"] = position(visible[r["bid"]], r, blocks.get(r["bid"]))
-            if entry["offset"] is None and MARK in visible[r["bid"]].get("html", ""):
-                entry["quote"] = "受保护的内容"
+            if r["anchored"] and r["pos"] is not None:
+                bid = r["bid"]
+                if r["pos"] + len(r["quote"]) > len(text_of(blocks[bid].get("html", ""))):
+                    # Older viewers see a detached selection, never a partial quote.
+                    entry["offset"] = None
+                    if indices is None:
+                        indices = {bid: i for i, bid in enumerate(blocks)}
+                    parts = segments(original["blocks"], indices[bid], r["pos"], r["quote"])
+                    if (
+                        parts
+                        and not proposal
+                        and all(
+                            p["bid"] in visible
+                            and visible[p["bid"]].get("html", "") == blocks[p["bid"]].get("html", "")
+                            and MARK not in visible[p["bid"]].get("html", "")
+                            for p in parts
+                        )
+                    ):
+                        entry["parts"] = parts
+                    else:
+                        entry["quote"], proposal = "受保护的内容", None
+            # A detached range can have crossed a now hidden paragraph. Do
+            # not disclose its old quote or suggested replacement to anyone.
+            if entry["offset"] is None and "parts" not in entry:
+                if MARK in visible[r["bid"]].get("html", ""):
+                    entry["quote"] = "受保护的内容"
+                elif entry["quote"] == r["quote"]:
+                    entry["quote"] = "原选区已更新"
                 proposal = None
         if s.u.public and r["author"] != s.u.id:
             entry["author"] = digest(s.u.share + "|" + r["author"])[:24]

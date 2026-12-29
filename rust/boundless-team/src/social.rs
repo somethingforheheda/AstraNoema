@@ -3,7 +3,7 @@ use crate::{
     common::*,
     projection::project_page,
     refs::MARK,
-    rich::{locate, shift, text_of},
+    rich::{locate, quote_parts, shift, text_of},
     scope::Scope,
 };
 const PREFS: [&str; 7] = [
@@ -274,15 +274,64 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
                 None
             } else if protected {
                 let original = block(&orig, r["bid"].s()).ok_or_else(denied)?;
-                shift(&text_of(original["html"].s()), &text, pos, r["quote"].s())
+                let body = text_of(original["html"].s());
+                if pos.is_some() && locate(&body, r["quote"].s(), None) == pos {
+                    shift(&body, &text, pos, r["quote"].s())
+                } else {
+                    None
+                }
             } else if r["anchored"].yes() {
-                pos
+                pos.filter(|&start| {
+                    text.chars()
+                        .skip(start)
+                        .take(r["quote"].s().chars().count())
+                        .eq(r["quote"].s().chars())
+                })
             } else {
                 locate(&text, r["quote"].s(), None)
             };
             r["offset"] = json!(offset);
-            if offset.is_none() && protected {
-                r["quote"] = "受保护的内容".into();
+            if let Some(start) = pos.filter(|_| r["anchored"].yes()) {
+                let blocks = orig["blocks"].items();
+                let i = blocks
+                    .iter()
+                    .position(|b| b["id"] == r["bid"])
+                    .ok_or_else(denied)?;
+                if start.saturating_add(r["quote"].s().chars().count())
+                    > text_of(blocks[i]["html"].s()).chars().count()
+                {
+                    // Older viewers see a detached selection, never a partial quote.
+                    r["offset"] = J::Null;
+                    let parts = quote_parts(blocks, i, start, r["quote"].s()).filter(|parts| {
+                        prop.is_null()
+                            && parts.iter().enumerate().all(|(j, p)| {
+                                block(&view, p.bid).is_some_and(|b| {
+                                    b["html"] == blocks[i + j]["html"]
+                                        && !b["html"].s().contains(MARK)
+                                })
+                            })
+                    });
+                    if let Some(parts) = parts {
+                        r["parts"] = J::Array(
+                            parts
+                                .iter()
+                                .map(|p| json!({"bid":p.bid,"offset":p.offset,"length":p.length}))
+                                .collect(),
+                        );
+                    } else {
+                        r["quote"] = "受保护的内容".into();
+                        prop = J::Null;
+                    }
+                }
+            }
+            // An unavailable tail may have been protected when the range
+            // detached. Never send stale quotes or suggestions on that basis.
+            if r["offset"].is_null() && r.get("parts").is_none() {
+                if protected {
+                    r["quote"] = "受保护的内容".into();
+                } else if r["quote"] != "受保护的内容" {
+                    r["quote"] = "原选区已更新".into();
+                }
                 prop = J::Null;
             }
         }

@@ -19,6 +19,7 @@ export type DiscussionEntry = {
   bid?: string | null
   quote?: string | null
   offset?: number | null
+  parts?: { bid: string; offset: number; length: number }[]
   proposal?: Proposal | null
   reactions?: Record<string, Reaction> | null
 }
@@ -49,6 +50,20 @@ function entry(v: unknown): v is DiscussionEntry {
       !optional(v.parent) || !optional(v.portrait) || !optional(v.bid) || !optional(v.quote) ||
       (v.offset != null && !count(v.offset))) return false
   const { proposal, reactions } = v
+  if (v.parts !== undefined) {
+    if (!Array.isArray(v.parts) || v.parts.length < 2 || v.parts.length > 64 ||
+        !text(v.quote) || !v.quote || !v.bid || v.offset !== null || proposal != null) return false
+    const ids = new Set<string>()
+    let length = 0
+    for (const part of v.parts) {
+      if (!record(part) || !text(part.bid) || !part.bid || ids.has(part.bid) ||
+          !count(part.offset) || !count(part.length) || !part.length ||
+          (ids.size ? part.offset !== 0 : part.bid !== v.bid)) return false
+      ids.add(part.bid)
+      length += part.length
+    }
+    if (length !== Array.from(v.quote).length) return false
+  }
   if (proposal != null && (!record(proposal) || !text(proposal.text) ||
       !(proposal.status === 'pending' || proposal.status === 'accepted' || proposal.status === 'rejected'))) return false
   return reactions == null || (record(reactions) && Object.values(reactions).every(r =>
