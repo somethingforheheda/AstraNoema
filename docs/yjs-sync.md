@@ -36,7 +36,7 @@ npm run build:team
 cargo build --locked --manifest-path rust/Cargo.toml -p boundless-team --release
 export BOUNDLESS_TEAM_BIN="$PWD/rust/target/release/boundless-team"
 node --test tests/team/y-document.test.mjs
-node --test tests/parity/y-document.mjs
+node --test tests/parity/y-document.mjs tests/parity/comment-spans.mjs
 node bench/long-document.mjs
 ```
 
@@ -46,4 +46,6 @@ node bench/long-document.mjs
 
 末行测试可用 `node bench/long-document.mjs --tail`，在 2,048 块、64 个章节的笔记末尾依次执行回车、退格合并、整块删除、撤销、菜单删除和撤销。计时从按键或点选菜单项到下一次动画帧回调。另行核对未编辑段落的节点、Yjs 请求、服务端正文和重新加载结果。鼠标进出正文时的样式计算可用 `node bench/long-document.mjs --hover` 单独测量。
 
-列表末行测试可用 `node bench/long-document.mjs --tail-lists`。每轮在无序列表、已完成的待办和顶层编号列表末项按回车并撤销，再对文末段落缩进、取消缩进、复制和撤销。检查新待办状态、编号顺序、原段落内容、其他节点的复用和刷新后的结果。连续顶层编号可直接更新序号，段落拆分和合并会记住本地光标位置。涉及复杂嵌套、分栏、数据库或受保护引用时仍可能刷新整页。
+列表末行测试可用 `node bench/long-document.mjs --tail-lists`。每轮在无序列表、已完成的待办和顶层编号列表末项按回车并撤销，再对文末段落缩进、取消缩进、复制和撤销。检查新待办状态、编号顺序、原段落内容、其他节点的复用和刷新后的结果。连续顶层编号可直接更新序号，段落拆分和合并会记住本地光标位置。支持的嵌套列表、分栏和含数据库页面只更新改动范围，保留其他栏、表格和正文节点。若栏目结构、权限或受保护的引用发生变化，编辑器会重新核对页面，必要时刷新整页。
+
+同一页两人同时编辑的测试会等两份基于相同版本的原生更新都准备好再发送，核对同段和异段合并。另一组测试将光标放在第 2,049 块末尾，延迟确认其中一次写入，同时让另一位作者修改附近正文。测试继续输入或粘贴 128 个列表项后，核对双方正文、顺序、光标和重新加载结果。历史与评论另测连续拆分、合并、撤权及占位文字被移除的场景。
