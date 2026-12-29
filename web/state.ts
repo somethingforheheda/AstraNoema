@@ -158,7 +158,8 @@ export function pageURL(p:PageLink,params:Record<string,string>={}){
   return (location.protocol==='file:'?'':location.origin+location.pathname)+locationFor(p,params)
 }
 
-const undoStack:LocalEdit[]=[],redoStack:LocalEdit[]=[]
+type LocalHistory=LocalEdit&{singlePage?:true}
+const undoStack:LocalHistory[]=[],redoStack:LocalHistory[]=[]
 const finishedUploads=new Map<string,UploadResult>()
 let groupKey='',groupTime=0
 let serial=0,storedSerial=0,saving:Promise<void>|null=null
@@ -272,10 +273,17 @@ export function change(label:string|undefined,fn:()=>void,refresh:Refresh=true,p
                        group='',scope:EditScope='workspace',marks?:TypingMarks){
   return applyChange(label,fn,refresh,p,group,scope,marks)
 }
+// Only for operations that update an existing page in place and paint their
+// own changes. A normal 'page' hint still keeps its existing offline history.
+export function changeSinglePage(p:Page,fn:()=>void,marks?:TypingMarks){
+  return applyChange(title(p),fn,false,p,'','single-page',marks)
+}
 function applyChange(label:string|undefined,fn:()=>void,refresh:Refresh,p:Page|null|undefined,
-                     group:string,scope:EditScope,marks?:TypingMarks,rollback?:()=>void,typed?:TypedValue){
+                     group:string,scope:EditScope|'single-page',marks?:TypingMarks,rollback?:()=>void,typed?:TypedValue){
   const {doc,team}=S
   if(!doc||team?.ended||(p&&doc.pages[p.id]!==p))return
+  const single=scope==='single-page'&&p&&!p.database
+  if(scope==='single-page')scope='page'
   const dbId=p?.db
   if(dbId&&p&&(!refresh||typeof refresh!=='object'||refresh.kind!=='cell')){
     const apply=fn,priorTitle=p.title
@@ -286,12 +294,12 @@ function applyChange(label:string|undefined,fn:()=>void,refresh:Refresh,p:Page|n
   }
   if(team)return team.change(label||title(p),fn,refresh,p,group,scope,marks,typed)
   if(paused||lifetime.signal.aborted)return
-  const hint=editHint(refresh,p)
+  const hint=single?{pages:[p]}:editHint(refresh,p)
   const now=Date.now(),prior=undoStack.at(-1)
   const continuing=!!(prior&&group&&group===groupKey&&continuedInput(prior.marks,marks,now-groupTime<=1000))
   // A failed continuation rolls back only this edit. Do not pop a user's
   // previous input or invalidate their redo history before the edit succeeds.
-  const undoHint=continuing && p && !p.database && scope==='page' ? {pages:[p]}
+  const undoHint=single ? hint : continuing && p && !p.database && scope==='page' ? {pages:[p]}
     : hint && Object.keys(doc.pages).length>400 ? hint : null
   // Only a known single-field continuation can undo its own mutation. The
   // first edit still captures the group's full history and cursor selection.
@@ -308,7 +316,7 @@ function applyChange(label:string|undefined,fn:()=>void,refresh:Refresh,p:Page|n
   if(continuing&&prior){
     if(prior.marks&&marks)prior.marks={...marks,before:prior.marks.before}
   }else if(typeof before!=='function'){
-    undoStack.push(before)
+    undoStack.push(single?{...before,singlePage:true}:before)
     const limit=before.delta?60:Math.max(3,Math.min(80,Math.floor(36_000_000/before.snapshot.length)))
     if(undoStack.length>limit)undoStack.splice(0,undoStack.length-limit)
   }
@@ -358,10 +366,14 @@ export function undo(redo=false,keyboard=false){
   const from=redo?redoStack:undoStack,to=redo?undoStack:redoStack
   const saved=from.at(-1)
   if(!saved)return
+  const owner=peekId||pageId
+  const prior=saved.singlePage&&saved.delta&&owner&&saved.page===pageId&&saved.peek===peekId&&
+    saved.delta.pages[owner]&&Object.keys(saved.delta.pages).length===1&&!Object.keys(saved.delta.dbs).length
+    ?doc.pages[owner]:undefined
   let restored=doc
   if(saved.delta){
     const delta=journal.invert(doc,S.base,saved.delta)
-    to.push({delta,page:pageId,peek:peekId,marks:saved.marks})
+    to.push({delta,page:pageId,peek:peekId,marks:saved.marks,singlePage:saved.singlePage})
     replayDelta(doc,saved.delta)
   }else{
     restored=JSON.parse(saved.snapshot)
@@ -380,13 +392,18 @@ export function undo(redo=false,keyboard=false){
     }else applyUploads(restored,finishedUploads)
   }
   const destination=saved.page && !trashed(restored,restored.pages[saved.page]) ? saved.page : pageId
-  activatePage(destination)
-  if(saved.peek && !trashed(restored,restored.pages[saved.peek]))setPeek(saved.peek)
+  // A local edit inside the same preview must not reset its filtered
+  // navigation or the expanded database still mounted behind it.
+  const keepPeek=prior&&peekId&&destination===pageId&&!trashed(restored,restored.pages[peekId])
+  if(!keepPeek){
+    activatePage(destination)
+    if(saved.peek && !trashed(restored,restored.pages[saved.peek]))setPeek(saved.peek)
+  }
   groupKey=''
   const active=page()
-  if(active)history.replaceState(null,'',locationFor(active))
+  if(active&&!keepPeek)history.replaceState(null,'',locationFor(active))
   schedule(redo?L('重做','Redo'):L('撤销','Undo'))
-  S.render('history',historySelection(saved.marks,redo))
+  S.render('history',historySelection(saved.marks,redo),prior)
 }
 
 function acknowledged(result:CommitResult){

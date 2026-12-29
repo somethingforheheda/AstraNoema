@@ -1,12 +1,13 @@
 import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,activeWorkspaceName,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
-import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
+import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,dragResize,isComposingInput} from './ui.js'
 import {cleanHTML,typedHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,rowLookup,listNumber,paragraphNodes} from './blocks.js'
+import {blockColorClass,changeBlockAttributes,sameBlockAttributes,replayBlockAttributes} from './blocks.js'
 import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
@@ -309,18 +310,27 @@ function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],app
 export function repaintParagraphHistory(prior:EditorPage):boolean{
   const doc=S.doc,next=doc?.pages[prior.id],base=S.base?.pages[prior.id]
   if(!doc||!next||next===prior||base===prior||base?.blocks===prior.blocks||
-     prior.blocks.length<120||readingOnly(next)||next.trash||
+     readingOnly(next)||next.trash||
      !same({...prior,updated:0,blocks:[]},{...next,updated:0,blocks:[]}))return false
   const old=prior.blocks,fresh=next.blocks,limit=Math.min(old.length,fresh.length)
   let index=0,tail=0
-  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html&&a.type===b.type&&a.depth===b.depth
+  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html&&a.type===b.type&&a.depth===b.depth&&sameBlockAttributes(a,b)
   while(index<limit&&matches(old[index],fresh[index]))index++
   while(tail<limit-index&&matches(old[old.length-1-tail],fresh[fresh.length-1-tail]))tail++
   const remove=old.length-index-tail,add=fresh.length-index-tail
-  if(!remove&&!add||Math.max(remove,add)>24)return false
+  if(!remove&&!add)return false
+  const attributes=remove===add&&old[index].id===fresh[index].id&&!sameBlockAttributes(old[index],fresh[index])
+  if(!attributes&&(old.length<120||Math.max(remove,add)>24))return false
   const changed=fresh.slice(index,index+add)
   if(!same(old.slice(0,index),fresh.slice(0,index))||
      !same(old.slice(index+remove),fresh.slice(index+add)))return false
+  if(attributes){
+    if(!replayBlockAttributes(prior,index,changed,base))return false
+    prior.updated=next.updated
+    doc.pages[prior.id]=prior
+    S.releaseBlocks?.()
+    return true
+  }
   const paint=paragraphNodes(prior,index,remove,changed)
   if(!paint)return false
   old.splice(index,remove,...changed)
@@ -371,9 +381,13 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     if(lower==='e'&&!collapsed){stop(e);wrapRange(el,saveRange(),'code');return}
     if(lower==='s'&&e.shiftKey){stop(e);document.execCommand('strikeThrough');return}
     if(key==='Enter'&&['todo','toggle'].includes(b.type)){
+      if(b.type==='todo'&&(!el.isConnected||isComposingInput(el)))return
       stop(e)
-      if(b.type==='toggle')markClosed(p,b)
-      else change(title(p),()=>b.checked=!b.checked,true,p)
+      if(b.type==='todo'){
+        changeBlockAttributes(p,[b],{checked:!b.checked})
+        return
+      }
+      markClosed(p,b)
       focusBlock(p,b,offset);return
     }
     if(e.shiftKey&&['ArrowUp','ArrowDown'].includes(key)){
@@ -663,7 +677,12 @@ function markClosed(p:EditorPage,b:Block,trigger?:HTMLElement):void{
 function renderRich(p:EditorPage,b:Block,i:number,num:number):HTMLElement{
   const el=editable(p,b,!i&&p.blocks.length===1)
   if(b.type==='todo'){
-    const box:HTMLInputElement=checkbox(b.checked,(yes:boolean)=>{if(p.locked)return;change(title(p),()=>{b.checked=yes;el.classList.toggle('done',yes)},false,p)},L('完成待办','Complete to-do'))
+    const box:HTMLInputElement=checkbox(b.checked,(checked:boolean)=>{
+      if(!box.isConnected||!changeBlockAttributes(p,[b],{checked}))box.checked=!!b.checked
+    },L('完成待办','Complete to-do'))
+    box.onmousedown=e=>{
+      if(e.button===0&&document.activeElement===el&&!isComposingInput(el))e.preventDefault()
+    }
     box.disabled=!!p.locked
     return div('rich-wrap',span('marker',box),el)
   }
@@ -738,7 +757,7 @@ function blockContents(p:EditorPage,b:Block,i:number,num:number):Node|null{
 function renderBlock(p:EditorPage,b:Block,i:number,num:number):HTMLElement|null{
   const body=blockContents(p,b,i,num)
   if(!body)return null
-  const el:HTMLElement=h('div',{class:'block b-'+b.type+(b.color&&colors.includes(b.color)?' color-'+b.color+(b.bg?' bg-mark':' fg-mark'):''),
+  const el:HTMLElement=h('div',{class:'block b-'+b.type+blockColorClass(b),
     'data-bid':b.id,style:{'--indent':(b.depth||0)*25+'px'}})
   el.style.setProperty('--indent',(b.depth||0)*25+'px')
   if(b.mediaCaption||p.notionLayout&&importedCaption(p.blocks[i-1],b)==='paragraph')el.classList.add('media-caption')

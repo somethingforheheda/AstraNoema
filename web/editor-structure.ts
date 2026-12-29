@@ -9,10 +9,10 @@ import {S,copyAccess, change, title, pageURL, canEditStructure, canArrangeDataba
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, sameBlockSlot, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot,inheritSlot,slotOf,MAX_LEVELS,nestedSlots,levelOf,removeLevel} from './page-layout.js'
-import {plain, colorList} from './rich.js'
+import {plain, colorList, editorMark, restoreEditorMark} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal} from './blocks.js'
+import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal, changeBlockAttributes} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 
@@ -423,12 +423,16 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     const act = bindBlockAction(p,b)
     const text = plain(b.html || '') || (b.cells || []).flat().map(plain).join(' ')
     const quoted = options.selection
+    const mark = editable && host.richTypes.includes(b.type) && editorMark(host.element(p,b)?.querySelector('.rich') || null)
     const team = S.team?.blockItems(p, b, quoted)
     const kind = host.blockTypes[b.type]
     const presentation: HTMLElement[] = editable && host.richTypes.includes(b.type) ? [
       submenu('refresh', L('转换为', 'Turn into'), () => typeActions(p, b, act)),
       submenu('palette', L('区块颜色', 'Block color'), () => colorList((c: string, bg: boolean) => act((page,block) => {
-        change(title(page), () => {block.color = c; block.bg = !!c && bg}, true, page)
+        const applied = changeBlockAttributes(page, [block], {color: c, bg: !!c && bg})
+        if(applied && mark && mark.bid === b.id && p === page && b === block &&
+           (document.activeElement === target || document.activeElement === document.body))
+          restoreEditorMark(mark)
       }), {fg: b.bg ? '' : b.color || '', bg: b.bg ? b.color || '' : ''}), {mobileSheet: true}),
     ] : []
     if(editTree && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS-1){

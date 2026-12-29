@@ -360,7 +360,9 @@ export function preferences(): void {
     void rootEl.offsetHeight
     requestAnimationFrame(()=>rootEl.removeAttribute('data-theme-switching'))
   }
-  document.documentElement.lang=L('zh-CN','en')
+  // Even writing the same language can invalidate the entire text layout.
+  const lang=L('zh-CN','en')
+  if(rootEl.lang!==lang)rootEl.lang=lang
   $('#shade')?.setAttribute('aria-label',L('收起侧边栏','Close sidebar'))
   document.documentElement.style.setProperty('--sidebar',clamp(pref.sidebar,204,480)+'px')
   document.documentElement.style.setProperty('--peek',pref.width===720&&!pref.resizedPeek?'clamp(440px,50vw,1300px)':clamp(pref.width,380,1300)+'px')

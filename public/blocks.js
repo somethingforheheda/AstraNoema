@@ -1,5 +1,5 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
-import {S, copyAccess, change, title, undo, viewOwner, canEditStructure, canArrangeDatabase} from './state.js'
+import {S, copyAccess, change, changeSinglePage, title, undo, viewOwner, canEditStructure, canArrangeDatabase} from './state.js'
 import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, same, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {plain, textHTML, cleanHTML, attachmentURL, colorList, privateRefs} from './rich.js'
@@ -366,6 +366,82 @@ function requiresOriginal(blocks) {
   return true;
 }
 const mountedBlocks = /* @__PURE__ */ new WeakMap();
+function blockColorClass(b) {
+  return b.color && colors.includes(b.color) ? " color-" + b.color + (b.bg ? " bg-mark" : " fg-mark") : "";
+}
+function attributePainter(p, items) {
+  if (p.database || p.id !== (S.peekId || S.pageId)) return;
+  const body = $((S.peekId ? "#peek" : "#scroll") + ' [data-doc="' + p.id + '"] .blocks');
+  if (!body || mountedBlocks.get(body)?.page !== p) return;
+  const rows = items.length > 1 ? new Map($$(".block[data-bid]", body).map((row) => [row.dataset.bid, row])) : null;
+  const paints = [];
+  for (const block2 of items) {
+    const row = rows ? rows.get(block2.id) : $('.block[data-bid="' + block2.id + '"]', body);
+    if (!row || row.closest(".blocks") !== body || !row.classList.contains("b-" + block2.type)) return;
+    const old = blockColorClass(block2);
+    const box = block2.type === "todo" ? row.querySelector(":scope > .rich-wrap > .marker > input.tick") : null;
+    const field = box && row.querySelector(":scope > .rich-wrap > .rich");
+    if (block2.type === "todo" && (!box || !field)) return;
+    paints.push(() => {
+      const next = blockColorClass(block2);
+      if (old !== next) {
+        if (old) row.classList.remove(...old.trim().split(" "));
+        if (next) row.classList.add(...next.trim().split(" "));
+      }
+      if (box && field) {
+        box.checked = !!block2.checked;
+        field.classList.toggle("done", box.checked);
+      }
+    });
+  }
+  return () => {
+    for (const paint of paints) paint();
+  };
+}
+function changeBlockAttributes(p, items, patch) {
+  if (!items.length || p.locked || p.database || S.doc?.pages[p.id] !== p || p.id !== (S.peekId || S.pageId) || S.expanded && !S.peekId || S.team && !S.team.canEdit(p) || !canArrangeBlocks(p, items)) return false;
+  const owned = items.length > 1 ? new Set(p.blocks) : null;
+  if (items.some((b) => !(owned ? owned.has(b) : p.blocks.includes(b)) || "checked" in patch && b.type !== "todo")) return false;
+  const paint = attributePainter(p, items);
+  let changed = false;
+  const apply = () => {
+    for (const b of items) Object.assign(b, patch);
+    changed = true;
+  };
+  if (paint) changeSinglePage(p, apply);
+  else change(title(p), apply, true, p);
+  if (!changed || S.doc?.pages[p.id] !== p) return false;
+  paint?.();
+  return true;
+}
+function sameBlockAttributes(a, b) {
+  return a.checked === b.checked && a.color === b.color && a.bg === b.bg;
+}
+function replayBlockAttributes(p, index, fresh, base) {
+  if (S.expanded && !S.peekId) return false;
+  const rest = ({ checked, color: color2, bg, ...b }) => b;
+  const items = [], sources = [];
+  const baseline = new Set(base?.blocks);
+  for (const [i, next] of fresh.entries()) {
+    const b = p.blocks[index + i];
+    if (!b || b.id !== next.id || !same(rest(b), rest(next))) return false;
+    if (sameBlockAttributes(b, next)) continue;
+    if (baseline.has(b) || b.checked !== next.checked && b.type !== "todo") return false;
+    items.push(b);
+    sources.push(next);
+  }
+  if (!items.length || !canArrangeBlocks(p, items)) return false;
+  const paint = attributePainter(p, items);
+  if (!paint) return false;
+  items.forEach((b, i) => {
+    for (const field of ["checked", "color", "bg"]) {
+      if (!Object.hasOwn(sources[i], field)) delete b[field];
+      else Object.assign(b, { [field]: sources[i][field] });
+    }
+  });
+  paint();
+  return true;
+}
 const paragraphTypes = /* @__PURE__ */ new Set(["text", "quote", "bullet", "todo", "number", "h1", "h2", "h3"]);
 const paragraphFields = /* @__PURE__ */ new Set(["id", "type", "html", "depth", "checked", "color", "bg"]);
 const columnFields = /* @__PURE__ */ new Set(["columns", "side", "columnRatio", "columnCount", "columnWidths", "columnPath"]);
@@ -632,8 +708,12 @@ function run(p, items, command) {
   if (command === "up" || command === "down") {
     ordered = p.blocks.slice();
     if (!shiftSelectedBlocks(ordered, items, command === "up" ? -1 : 1) || !canReorderBlocks(p, ordered)) return;
-  } else if (!canArrangeBlocks(p, typeof command === "function" ? items : tree)) return;
+  } else if (!canArrangeBlocks(p, typeof command === "object" ? items : tree)) return;
   release();
+  if (typeof command === "object") {
+    changeBlockAttributes(p, items, command);
+    return;
+  }
   let after, chosen = items;
   change(title(p), () => {
     if (command === "duplicate" && doc) {
@@ -645,8 +725,6 @@ function run(p, items, command) {
     } else if (ordered) {
       p.blocks = ordered;
       after = [items[0], items.at(-1)];
-    } else if (typeof command === "function") {
-      for (const b of items) command(b);
     }
   }, true, p);
   if (after) selectBlocks(p, after[0], after[1], chosen.map((b) => b.id));
@@ -684,10 +762,7 @@ function selectBlocks(p, first, last = first, ids = null) {
         const active2 = same2 ? { fg: first2.bg ? "" : first2.color || "", bg: first2.bg ? first2.color || "" : "" } : void 0;
         pop(
           t,
-          colorList((color2, bg) => run(p, items, (b) => {
-            b.color = color2;
-            b.bg = !!color2 && bg;
-          }), active2),
+          colorList((color2, bg) => run(p, items, { color: color2, bg: !!color2 && bg }), active2),
           { width: 242, above: true, sheet: true, cls: "palette-pop" }
         );
       }),
@@ -996,4 +1071,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, copiedHTML, listNumber, mountedBlocks, paragraphNodes, readBlockClipboard, removeBlocks, requiresOriginal, rowLookup, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockColorClass, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, changeBlockAttributes, copiedHTML, listNumber, mountedBlocks, paragraphNodes, readBlockClipboard, removeBlocks, replayBlockAttributes, requiresOriginal, rowLookup, sameBlockAttributes, selectBlocks, setupSelection}

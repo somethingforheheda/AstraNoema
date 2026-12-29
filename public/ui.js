@@ -53,7 +53,8 @@ function preferences() {
     void rootEl.offsetHeight;
     requestAnimationFrame(() => rootEl.removeAttribute("data-theme-switching"));
   }
-  document.documentElement.lang = L("zh-CN", "en");
+  const lang = L("zh-CN", "en");
+  if (rootEl.lang !== lang) rootEl.lang = lang;
   $("#shade")?.setAttribute("aria-label", L("\u6536\u8D77\u4FA7\u8FB9\u680F", "Close sidebar"));
   document.documentElement.style.setProperty("--sidebar", clamp(pref.sidebar, 204, 480) + "px");
   document.documentElement.style.setProperty("--peek", pref.width === 720 && !pref.resizedPeek ? "clamp(440px,50vw,1300px)" : clamp(pref.width, 380, 1300) + "px");

@@ -281,9 +281,14 @@ function keepDraft() {
 function change(label2, fn, refresh = true, p = editing(), group = "", scope = "workspace", marks) {
   return applyChange(label2, fn, refresh, p, group, scope, marks);
 }
+function changeSinglePage(p, fn, marks) {
+  return applyChange(title(p), fn, false, p, "", "single-page", marks);
+}
 function applyChange(label2, fn, refresh, p, group, scope, marks, rollback, typed) {
   const { doc, team } = S;
   if (!doc || team?.ended || p && doc.pages[p.id] !== p) return;
+  const single = scope === "single-page" && p && !p.database;
+  if (scope === "single-page") scope = "page";
   const dbId = p?.db;
   if (dbId && p && (!refresh || typeof refresh !== "object" || refresh.kind !== "cell")) {
     const apply = fn, priorTitle = p.title;
@@ -294,10 +299,10 @@ function applyChange(label2, fn, refresh, p, group, scope, marks, rollback, type
   }
   if (team) return team.change(label2 || title(p), fn, refresh, p, group, scope, marks, typed);
   if (paused || lifetime.signal.aborted) return;
-  const hint = editHint(refresh, p);
+  const hint = single ? { pages: [p] } : editHint(refresh, p);
   const now = Date.now(), prior = undoStack.at(-1);
   const continuing = !!(prior && group && group === groupKey && continuedInput(prior.marks, marks, now - groupTime <= 1e3));
-  const undoHint = continuing && p && !p.database && scope === "page" ? { pages: [p] } : hint && Object.keys(doc.pages).length > 400 ? hint : null;
+  const undoHint = single ? hint : continuing && p && !p.database && scope === "page" ? { pages: [p] } : hint && Object.keys(doc.pages).length > 400 ? hint : null;
   const before = continuing && rollback ? rollback : snapshotFor(doc, undoHint, { page: S.pageId, peek: S.peekId, marks });
   if (!hint) materializeBase();
   const commitTrack = journal.stage(doc, S.base, hint);
@@ -316,7 +321,7 @@ function applyChange(label2, fn, refresh, p, group, scope, marks, rollback, type
   if (continuing && prior) {
     if (prior.marks && marks) prior.marks = { ...marks, before: prior.marks.before };
   } else if (typeof before !== "function") {
-    undoStack.push(before);
+    undoStack.push(single ? { ...before, singlePage: true } : before);
     const limit = before.delta ? 60 : Math.max(3, Math.min(80, Math.floor(36e6 / before.snapshot.length)));
     if (undoStack.length > limit) undoStack.splice(0, undoStack.length - limit);
   }
@@ -370,10 +375,12 @@ function undo(redo = false, keyboard = false) {
   const from = redo ? redoStack : undoStack, to = redo ? undoStack : redoStack;
   const saved = from.at(-1);
   if (!saved) return;
+  const owner = peekId || pageId;
+  const prior = saved.singlePage && saved.delta && owner && saved.page === pageId && saved.peek === peekId && saved.delta.pages[owner] && Object.keys(saved.delta.pages).length === 1 && !Object.keys(saved.delta.dbs).length ? doc.pages[owner] : void 0;
   let restored = doc;
   if (saved.delta) {
     const delta = journal.invert(doc, S.base, saved.delta);
-    to.push({ delta, page: pageId, peek: peekId, marks: saved.marks });
+    to.push({ delta, page: pageId, peek: peekId, marks: saved.marks, singlePage: saved.singlePage });
     replayDelta(doc, saved.delta);
   } else {
     restored = JSON.parse(saved.snapshot);
@@ -392,13 +399,16 @@ function undo(redo = false, keyboard = false) {
     } else applyUploads(restored, finishedUploads);
   }
   const destination = saved.page && !trashed(restored, restored.pages[saved.page]) ? saved.page : pageId;
-  activatePage(destination);
-  if (saved.peek && !trashed(restored, restored.pages[saved.peek])) setPeek(saved.peek);
+  const keepPeek = prior && peekId && destination === pageId && !trashed(restored, restored.pages[peekId]);
+  if (!keepPeek) {
+    activatePage(destination);
+    if (saved.peek && !trashed(restored, restored.pages[saved.peek])) setPeek(saved.peek);
+  }
   groupKey = "";
   const active = page();
-  if (active) history.replaceState(null, "", locationFor(active));
+  if (active && !keepPeek) history.replaceState(null, "", locationFor(active));
   schedule(redo ? L("\u91CD\u505A", "Redo") : L("\u64A4\u9500", "Undo"));
-  S.render("history", historySelection(saved.marks, redo));
+  S.render("history", historySelection(saved.marks, redo), prior);
 }
 function acknowledged(result) {
   if (result.conflict || typeof result.rev !== "number" || !Number.isSafeInteger(result.rev) || result.rev < 0)
@@ -777,4 +787,4 @@ async function showHistory() {
     if (available()) fail(err);
   }
 }
-export {S, activatePage, activeWorkspaceName, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, copyAccess, editablePageTarget, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}
+export {S, activatePage, activeWorkspaceName, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, changeSinglePage, checkConnection, continuedInput, copyAccess, editablePageTarget, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}
