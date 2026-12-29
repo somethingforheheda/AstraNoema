@@ -184,6 +184,10 @@ test('visible tag actions merge peer values and create options on the current sc
       ticket.props.tags = ['Alpha', 'Gamma', 'Beta']
       return { pages: { ticket } }
     }, doc => doc?.pages?.ticket?.props?.tags?.includes('Gamma'))
+    const commits = []
+    page.on('request', request => {
+      if (request.url().endsWith('/api/team') && request.postDataJSON()?.action === 'commit') commits.push(request)
+    })
     // Clicking what was an unchecked option should not reverse the peer's add.
     await option('Beta').click()
     await page.locator('#pop .chosen-tags').getByText('Gamma', { exact: true }).waitFor()
@@ -194,6 +198,7 @@ test('visible tag actions merge peer values and create options on the current sc
       return { dbs: { source } }
     }, doc => doc?.dbs?.source?.columns?.find(c => c.id === 'tags').options.some(o => o.name === 'Delta'))
     const input = page.locator('#pop .tag-input')
+    assert.equal(commits.length, 0, 'already-selected tags must not introduce a stale write')
     await input.fill('Epsilon')
     const doc = await save(() => option('Epsilon').click())
     const names = doc.dbs.source.columns.find(c => c.id === 'tags').options.map(o => o.name)

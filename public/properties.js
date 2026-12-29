@@ -266,12 +266,17 @@ function commitMulti(ctx, rows, c, added = [], removed = [], before) {
   if (!live) return selectionChanged();
   const { doc, db, records, current } = live;
   if (current.type === "person" && S.team && added.some((id) => !S.team?.info.people?.some((u) => u.id === id && !u.disabled && u.kind !== "anonymous"))) return selectionChanged();
+  const edits = [];
+  for (const rec of records) {
+    const existing = cell(doc, rec, current) || [];
+    if (!stringValues(existing)) return selectionChanged();
+    const next = applyMultiDelta(existing, added, removed);
+    if (!same(existing, next)) edits.push({ rec, next });
+  }
+  if (!before && !edits.length) return;
   change(current.name, () => {
     before?.();
-    for (const rec of records) {
-      const existing = cell(doc, rec, current) || [];
-      if (stringValues(existing)) setCell(doc, rec, current, applyMultiDelta(existing, added, removed));
-    }
+    for (const { rec, next } of edits) setCell(doc, rec, current, next);
   }, "db:" + db.id, records[0]);
 }
 function optionEdit(ctx, c, option, target, back) {
