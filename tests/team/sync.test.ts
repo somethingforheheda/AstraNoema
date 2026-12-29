@@ -1245,3 +1245,45 @@ for (const scenario of ['legacy', 'still-native', 'wrong-actor', 'other-rejectio
     assert.equal(probes,scenario==='other-rejection'?0:1)
   })
 }
+
+test('continuous block typing updates one detached undo record and respects new caret positions', t => {
+  const {team,doc}=twoPages()
+  t.after(()=>{team.ended=true})
+  const p=doc.pages.current, b=p.blocks[0]
+  const at=n=>({page:p.id,bid:b.id,anchor:n,focus:n})
+  typing(p,b.id,{block:b,html:'base甲'},'page',{before:at(4),after:at(5)})
+  const after=team.undoStack[0].b.pages.current
+  for (const [i,ch] of [...'乙丙丁'].entries())
+    typing(p,b.id,{block:b,html:b.html+ch},'page',{before:at(i+5),after:at(i+6)})
+  assert.equal(team.undoStack.length,1)
+  assert.equal(team.undoStack[0].b.pages.current,after)
+  assert.notEqual(after,p)
+  assert.equal(after.blocks[0].html,'base甲乙丙丁')
+  assert.equal(team.undoStack[0].a.pages.current.blocks[0].html,'base')
+  assert.equal(S.base.pages.current.blocks[0].html,'base')
+  typing(p,b.id,{block:b,html:'头base甲乙丙丁'},'page',{before:at(0),after:at(1)})
+  assert.equal(team.undoStack.length,2)
+  team.undo()
+  assert.equal(S.doc.pages.current.blocks[0].html,'base甲乙丙丁')
+  team.undo()
+  assert.equal(S.doc.pages.current.blocks[0].html,'base')
+  team.undo(true)
+  assert.equal(S.doc.pages.current.blocks[0].html,'base甲乙丙丁')
+})
+
+test('a changed block slot or page title cannot corrupt the previous typing checkpoint',t=>{
+  const {team,doc}=twoPages()
+  t.after(()=>{team.ended=true})
+  const p=doc.pages.current, b=p.blocks[0]
+  typing(p,'text',{block:b,html:'修改一'})
+  const first=team.undoStack[0].b.pages.current
+  p.blocks.unshift({id:'peer',type:'text',html:'同行增加'})
+  typing(p,'text',{block:b,html:'修改二'})
+  assert.equal(first.blocks[0].html,'修改一')
+  assert.equal(p.blocks[0].html,'同行增加')
+  assert.equal(p.blocks[1].html,'修改二')
+  typing(p,'title',{title:'标题'})
+  typing(p,'title',{title:'标题二'})
+  assert.equal(team.undoStack.at(-1).b.pages.current.title,'标题二')
+  assert.equal(team.undoStack.at(-1).a.pages.current.title,'current')
+})

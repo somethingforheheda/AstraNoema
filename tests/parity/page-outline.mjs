@@ -98,6 +98,20 @@ test('page outline follows scroll, opens collapsed headings locally, and release
   assert.deepEqual(await rows.evaluateAll(xs=>xs.map(x=>x.dataset.heading)),['writing','projects','reference','channels','inspiration'])
   await rows.nth(2).hover()
   await shot('outline-open')
+  const rename = async (id,html)=>{
+    const current=await call('sync')
+    const note=current.doc.pages[id]
+    note.blocks.find(b=>b.id==='projects').html=html
+    await call('commit',{since:current.rev,access:current.access,request:randomUUID(),
+      versions:{pages:{[id]:current.versions.pages[id]},dbs:{}},delta:{pages:{[id]:note}}})
+  }
+  await rename('desk','同事改名')
+  await p.locator('.outline-row[data-heading=projects]').filter({hasText:'同事改名'}).waitFor()
+  await rename('desk','')
+  await p.waitForFunction(()=>document.querySelectorAll('.outline-rail i').length===4)
+  await rename('desk','重新填入')
+  await p.locator('.outline-row[data-heading=projects]').filter({hasText:'重新填入'}).waitFor()
+  assert.equal(await panel.isVisible(),true)
   await rows.nth(1).click()
   await p.mouse.move(240,100)
   await show()
@@ -129,14 +143,14 @@ test('page outline follows scroll, opens collapsed headings locally, and release
   await visit('long')
   assert.equal(await p.locator('#scroll [data-bid=fold]').count(),0)
   const latest=await call('sync')
-  assert.equal(latest.rev,saved.rev)
+  assert.equal(latest.rev,saved.rev+3)
   assert.equal(latest.doc.pages.long.blocks.find(b=>b.id==='toggle').closed,true)
   await p.keyboard.press('Control+k')
   await p.locator('.search-box').fill('青屿信标')
   await p.locator('.search-item[data-hit=long]').click()
   await p.locator('#scroll [data-bid=passage].flash').waitFor({state:'visible'})
   assert.equal(new URL(p.url()).hash,'#/long?block=passage')
-  assert.equal((await call('sync')).rev,saved.rev)
+  assert.equal((await call('sync')).rev,latest.rev)
   await p.reload()
   await waitForEditor(p,'long')
   await p.locator('#scroll [data-bid=passage]').waitFor({state:'visible'})

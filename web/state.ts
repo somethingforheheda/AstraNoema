@@ -220,7 +220,7 @@ export function change(label:string|undefined,fn:()=>void,refresh:Refresh=true,p
   return applyChange(label,fn,refresh,p,group,scope,marks)
 }
 function applyChange(label:string|undefined,fn:()=>void,refresh:Refresh,p:Page|null|undefined,
-                     group:string,scope:EditScope,marks?:TypingMarks,rollback?:()=>void){
+                     group:string,scope:EditScope,marks?:TypingMarks,rollback?:()=>void,typed?:TypedValue){
   const {doc,team}=S
   if(!doc||team?.ended||(p&&doc.pages[p.id]!==p))return
   const dbId=p?.db
@@ -231,7 +231,7 @@ function applyChange(label:string|undefined,fn:()=>void,refresh:Refresh,p:Page|n
       if(p.title!==priorTitle)invalidateDB(doc.dbs[dbId],doc)
     }
   }
-  if(team)return team.change(label||title(p),fn,refresh,p,group,scope,marks)
+  if(team)return team.change(label||title(p),fn,refresh,p,group,scope,marks,typed)
   if(paused||lifetime.signal.aborted)return
   const hint=editHint(refresh,p)
   const now=Date.now(),prior=undoStack.at(-1)
@@ -272,10 +272,10 @@ export function typing(p:Page,key:string,edit:(()=>void)|TypedValue,scope:EditSc
     return applyChange(title(p),()=>{block.html=html},false,p,key,scope,marks,()=>{
       if(previous===undefined)delete block.html
       else block.html=previous
-    })
+    },edit)
   }
   const previous=p.title
-  applyChange(title(p),()=>{p.title=edit.title},false,p,key,scope,marks,()=>{p.title=previous})
+  applyChange(title(p),()=>{p.title=edit.title},false,p,key,scope,marks,()=>{p.title=previous},edit)
 }
 
 export function finishUpload(id:string,result:UploadResult){

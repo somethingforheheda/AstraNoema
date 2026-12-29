@@ -20,6 +20,36 @@ export type HistoryEntry = {
   marks?: TypingMarks
 }
 
+// The normal history entry owns a detached before/after pair. On uninterrupted
+// plain typing only the trailing text, timestamp and caret change. Object identity
+// and the edit serial guard against navigation, structural edits and peer updates.
+export type TextEdit = { block: Page['blocks'][number]; html: string } | { title: string }
+export type TextRun = {
+  page: Page; entry: HistoryEntry; serial: number; block?: Page['blocks'][number]; index: number
+}
+export function continueText(run: TextRun, edit: TextEdit, host: string | null, group: string, marks?: TypingMarks) {
+  const {entry, page, block, index} = run
+  const after = entry.b.pages?.[page.id]
+  const time = Date.now()
+  if (!group || group !== entry.group || host !== entry.host || !after || entry.ids?.length !== 1 ||
+      entry.ids[0] !== page.id || page.updated !== after.updated || page.blocks.length !== after.blocks.length ||
+      !continuedInput(entry.marks, marks, time - entry.time < 900)) return false
+  if ('block' in edit) {
+    const saved = after.blocks[index]
+    if (edit.block !== block || page.blocks[index] !== block || saved?.id !== block.id || saved.html !== block.html)
+      return false
+    if (edit.html === block.html) return true
+    saved.html = block.html = edit.html
+  } else {
+    if (block || page.title !== after.title) return false
+    if (edit.title === page.title) return true
+    after.title = page.title = edit.title
+  }
+  after.updated = page.updated = entry.time = time
+  if (entry.marks && marks) entry.marks = {...marks, before:entry.marks.before}
+  return true
+}
+
 type HistoryAccess = {
   info: State
   versions: Version

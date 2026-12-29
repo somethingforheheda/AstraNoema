@@ -139,6 +139,8 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
       const title = (node?.querySelector('.rich')?.textContent ?? plain(b.html)).trim()
       if (title) next.push({ id: b.id, level: Number(b.type[1]), title, node })
     }
+    const open = !list.hidden, wasPinned = pinned, top = list.scrollTop
+    const current = headings[selected]?.id, focus = rows.find(row => row === document.activeElement)?.dataset.heading
     hide()
     rows = []
     list.replaceChildren()
@@ -157,7 +159,13 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
     for (let i = 0; i < Math.min(24, next.length); i++) marks.push(document.createElement('i'))
     rail.replaceChildren(...marks)
     requested = lastStart = selected = -1
-    select(0)
+    select(Math.max(0, next.findIndex(h => h.id === current)))
+    if (open) {
+      pinned = wasPinned
+      show()
+      list.scrollTop = top
+      if (focus) (rows.find(row => row.dataset.heading === focus) ?? rows[selected])?.focus({preventScroll:true})
+    }
     measure = true
     schedule()
   }
@@ -167,6 +175,7 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
   const edited = (e: Event) => {
     if (e.target instanceof Element && e.target.closest('.b-h1,.b-h2,.b-h3')) collect()
   }
+  scroll.addEventListener('ink:outline-sync', collect, {signal})
   scroll.addEventListener('input', edited, {signal})
   scroll.addEventListener('compositionend', edited, {signal})
   scroll.addEventListener('ink:outline-jump', e => {

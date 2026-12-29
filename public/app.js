@@ -94,7 +94,7 @@ function route() {
       S.team.visit(p);
       if (small()) sidebarClosed(true);
       returnToPage(p.id, true);
-      reveal($("#scroll")?.firstElementChild, 0, 5, 190);
+      if (p.blocks.length <= 120) reveal($("#scroll")?.firstElementChild, 0, 5, 190);
       return;
     }
     if (view && block && p.blocks.find((b) => b.id === block)?.views?.some((v) => v.id === view)) {
@@ -432,7 +432,7 @@ function render(mode = true, target) {
   if (mode === "reset") {
     scroll.style.translate = "";
     if (databaseAfter(scroll, database)) return true;
-    reveal(scroll.firstElementChild, small() ? 12 : 0, small() ? 0 : 7, 225);
+    if (!p || p.blocks.length <= 120) reveal(scroll.firstElementChild, small() ? 12 : 0, small() ? 0 : 7, 225);
   } else {
     editorMove(before, scroll);
     if (beforePeek) editorMove(beforePeek, $("#peek"));

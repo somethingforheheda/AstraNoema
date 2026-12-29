@@ -12,7 +12,7 @@ import { extractRecoverableInput, pruneRejectedHistory, showRejectedCreateRecove
 import { planPageRebase } from './sync-rebase'
 import { membershipAsOf, SyncTransport } from './sync-transport'
 import {
-  canReplayRecords, captureEdit, editDelta, historyUpload, replayEdit,
+  canReplayRecords, captureEdit, continueText, type TextRun, type TextEdit, editDelta, historyUpload, replayEdit,
   type EditScope, type HistoryEntry, type TypingMarks, type UploadResult,
 } from './sync-history'
 import { applyChanges, caretAfterMerge, conflictChoices, mergeProjection, touchesRestrictedContent, type ConflictChoices, type SyncItem } from './sync-merge'
@@ -122,6 +122,7 @@ export class Sync {
   socket?: WebSocket
   online: PresencePeer[] = []
   private readonly undoStack: HistoryEntry[] = []
+  private typingRun?: TextRun
   private readonly redoStack: HistoryEntry[] = []
   // Local-only copies are valid just for the current permission projection.
   private readonly rejectedEdits = new Map<string, string>()
@@ -164,6 +165,7 @@ export class Sync {
   set ended(value: boolean) { if (value) this.session.end() }
 
   private cleanupEndedSession() {
+    this.typingRun = undefined
     clearTimeout(this.timer)
     this.timer = 0
     clearTimeout(this.draftTimer)
@@ -519,6 +521,7 @@ export class Sync {
     group = '',
     scope: EditScope = 'workspace',
     marks?: TypingMarks,
+    typed?: TextEdit,
   ) {
     if (!S.doc || !this.session.live || this.paused) return
     if (p && S.doc.pages[p.id] !== p) return
@@ -530,8 +533,20 @@ export class Sync {
       toast('当前页面没有编辑权限')
       return
     }
-    const edit = captureEdit(S.doc, p, scope, refresh)
     const host = S.peekId || S.pageId
+    const run = this.typingRun
+    this.typingRun = undefined
+    const direct = typed && !refresh && scope === 'page' && p && !p.db && !p.database && group
+    if (direct && run && run.page === p && run.entry === this.undoStack.at(-1) &&
+        run.serial === S.editSerial && S.base.pages[p.id] !== p &&
+        continueText(run, typed, host, group, marks)) {
+      this.redoStack.length = 0
+      this.recordWrite(label, run.entry.ids)
+      run.serial = S.editSerial
+      this.typingRun = run
+      return
+    }
+    const edit = captureEdit(S.doc, p, scope, refresh)
     if (!edit.ids) this.materializeBase()
     else if (this.baseShallow) edit.detach(S.base)
     try {
@@ -547,10 +562,17 @@ export class Sync {
     if (edit.record(S.doc, this.undoStack, host, group, marks)) {
       this.redoStack.length = 0
       this.recordWrite(label, edit.ids)
+      const entry = this.undoStack.at(-1)
+      if (direct && entry?.b.pages?.[p.id] && entry.ids?.length === 1) {
+        const block = 'block' in typed ? typed.block : undefined
+        const index = block ? p.blocks.indexOf(block) : -1
+        if (!block || index >= 0) this.typingRun = {page:p, entry, block, index, serial:S.editSerial}
+      }
     }
     if (refresh) S.render(refresh)
   }
   uploaded(id: string, result: UploadResult, stamp = Date.now(), changed = true) {
+    this.typingRun = undefined
     if (!this.session.live) return
     historyUpload(this.undoStack, id, result, stamp)
     historyUpload(this.redoStack, id, result, stamp)
@@ -579,6 +601,7 @@ export class Sync {
     return this.session.live && canReplayRecords(S.doc, this, host, entry, redo)
   }
   undo(redo = false, keyboard = false) {
+    this.typingRun = undefined
     if (!S.doc || !this.session.live || this.paused) return
     dismiss()
     const stack = redo ? this.redoStack : this.undoStack
@@ -909,6 +932,7 @@ export class Sync {
     }
   }
   apply(data: Snapshot, sent: Changes = {}, reset = false, keepChat = false, restoreLocal?: () => void) {
+    this.typingRun = undefined
     if (!this.session.live) return
     const restoreCell = rememberTableCaret()
     const saved = capture(),
@@ -1049,6 +1073,7 @@ export class Sync {
     if (this.conflictQueue.length === 1) this.resolveConflict()
   }
   private resolveConflict() {
+    this.typingRun = undefined
     const plan = this.conflictQueue[0]
     if (!plan || !this.session.live) return
     const { k, id, values: { local, remote, both } } = plan
@@ -1115,13 +1140,16 @@ export class Sync {
     if (!same(stripped(live), stripped(next))) return false
     const area = $('[data-doc="' + live.id + '"]')
     if (!area) return true
+    let headings = false
     for (let i = 0; i < live.blocks.length; i++) {
       const b = next.blocks[i]
       if (live.blocks[i].html === b.html) continue
       const el = $('[data-bid="' + b.id + '"] .rich', area)
       if (!el) return false
       fillRich(el, b.html)
+      if (/^h[123]$/.test(b.type)) headings = true
     }
+    if (headings) area.dispatchEvent(new CustomEvent('ink:outline-sync', {bubbles:true}))
     const h = $('.page-title', area)
     if (h && live.title !== next.title) h.textContent = next.title
     return true

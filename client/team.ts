@@ -352,10 +352,11 @@ class Team extends Sync {
     group = '',
     scope: 'page' | 'workspace' | { create: string } = 'workspace',
     marks?: import('./sync-history').TypingMarks,
+    typed?: import('./sync-history').TextEdit,
   ) {
     const active = editing()
     const prevLocked = active?.locked
-    super.change(label, fn, refresh, p, group, scope, marks)
+    super.change(label, fn, refresh, p, group, scope, marks, typed)
     const current = editing()
     if (!current || this.ended) return
     this.repaintQuotes()

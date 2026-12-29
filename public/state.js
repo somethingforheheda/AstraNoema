@@ -241,7 +241,7 @@ function keepDraft() {
 function change(label2, fn, refresh = true, p = editing(), group = "", scope = "workspace", marks) {
   return applyChange(label2, fn, refresh, p, group, scope, marks);
 }
-function applyChange(label2, fn, refresh, p, group, scope, marks, rollback) {
+function applyChange(label2, fn, refresh, p, group, scope, marks, rollback, typed) {
   const { doc, team } = S;
   if (!doc || team?.ended || p && doc.pages[p.id] !== p) return;
   const dbId = p?.db;
@@ -252,7 +252,7 @@ function applyChange(label2, fn, refresh, p, group, scope, marks, rollback) {
       if (p.title !== priorTitle) invalidateDB(doc.dbs[dbId], doc);
     };
   }
-  if (team) return team.change(label2 || title(p), fn, refresh, p, group, scope, marks);
+  if (team) return team.change(label2 || title(p), fn, refresh, p, group, scope, marks, typed);
   if (paused || lifetime.signal.aborted) return;
   const hint = editHint(refresh, p);
   const now = Date.now(), prior = undoStack.at(-1);
@@ -296,14 +296,14 @@ function typing(p, key, edit, scope = "page", marks) {
     }, false, p, key, scope, marks, () => {
       if (previous2 === void 0) delete block.html;
       else block.html = previous2;
-    });
+    }, edit);
   }
   const previous = p.title;
   applyChange(title(p), () => {
     p.title = edit.title;
   }, false, p, key, scope, marks, () => {
     p.title = previous;
-  });
+  }, edit);
 }
 function finishUpload(id, result) {
   if (!S.doc || S.team?.ended || !S.team && lifetime.signal.aborted) return [];
