@@ -156,10 +156,11 @@ jobs:
           python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --clients 4 --rounds 10
           python lab/team_load.py --clients 6 --pages 10000 --rounds 30
 
-  # Run Chromium with its sandbox enabled on an independent ARM64 host.
+  # Use the Intel pool for routine runs while hosted arm64 runners are backlogged.
+  # Keep Chromium sandboxed and exercise Apple Silicon on manual releases.
   browser:
     name: Isolated Chromium checks
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 60
     defaults:
       run:
