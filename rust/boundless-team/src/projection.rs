@@ -297,6 +297,71 @@ pub fn opening(s: &Scope, target: &str) -> Result<Option<J>> {
     ))
 }
 
+// Cold starts can defer the bodies of independent notes. Always send complete
+// records, templates, structural links and database definitions in the first
+// projection. Their contents influence other pages and the visible directory.
+fn independent_body(page: &J) -> bool {
+    !page["db"].yes()
+        && !page["database"].yes()
+        && !page["template"].yes()
+        && !page["trash"].yes()
+        && !page["blocks"].items().is_empty()
+        && page["blocks"].items().iter().all(|b| {
+            matches!(
+                b["type"].s(),
+                "text"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "quote"
+                    | "bullet"
+                    | "number"
+                    | "todo"
+                    | "callout"
+                    | "code"
+                    | "divider"
+                    | "toggle"
+            ) && !b["media"].yes()
+                && !b["db"].yes()
+                && !b["page"].yes()
+                && !b["html"].s().contains("data-ref")
+                && !b["html"].s().contains("#/")
+        })
+}
+
+// A new read transaction rechecks both the access epoch and each requested
+// page clock. Never serve an old body just because the directory was visible.
+pub fn page_bodies(s: &Scope, m: &J) -> Result<J> {
+    let ids = m["pages"]
+        .as_object()
+        .ok_or_else(|| err(422, "页面列表格式不正确"))?;
+    need(!s.u.public() && !ids.is_empty() && ids.len() <= 2048)?;
+    if m["user"] != s.u.id || m["workspace"] != s.site.id || m["access"] != s.cat.epoch {
+        return Err(err(409, "工作区已变化，请重新同步"));
+    }
+    let mut blocks = Map::new();
+    let mut size = 0;
+    let mut st = s.db.prepare_cached("SELECT data FROM pages WHERE id=?")?;
+    for (id, version) in ids {
+        if !ident(id) || s.role(id) == 0 || s.cat.page_rev(id) != Some(version.n()) {
+            return Err(err(409, "页面已变化，请重新同步"));
+        }
+        let body: String = st.query_row([id], |r| r.get(0))?;
+        if size > 0 && size + body.len() > 4 * 1024 * 1024 {
+            break;
+        }
+        size += body.len();
+        let mut page = project_page(s, parse(&body)?)?;
+        if !independent_body(&page) {
+            return Err(err(409, "页面已变化，请重新同步"));
+        }
+        blocks.insert(id.clone(), page["blocks"].take());
+    }
+    let mut result = json!({"user":s.u.id, "workspace":s.site.id, "access":s.cat.epoch});
+    result["blocks"] = J::Object(blocks);
+    Ok(result)
+}
+
 pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Response> {
     let rev = s.cat.rev;
     let since = m["since"].n();
@@ -304,6 +369,23 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
     let since = if full { 0 } else { since };
     let settings = prefs(s.db, &s.u.id)?;
     let home = visible_home(s, &settings);
+    let priority = m["openPages"].items();
+    let stage = full
+        && m["action"] == "sync"
+        && m["since"].is_null()
+        && !s.u.public()
+        && !priority.is_empty()
+        && priority.len() <= 10
+        && std::env::var("BOUNDLESS_STAGED_PAGES").as_deref() != Ok("0")
+        && s.cat.pages.len() >= 1000
+        && s.cat
+            .pages
+            .keys()
+            .filter(|k| s.role(k) > 0)
+            .take(1000)
+            .count()
+            == 1000;
+    let mut deferred = Vec::new();
     let favorites = settings["favorites"]
         .items()
         .iter()
@@ -366,7 +448,18 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
             if page && original["locked"].yes() {
                 metadata["pageLocks"][key] = true.into();
             }
-            let item = project(s, kind, original)?;
+            let mut item = project(s, kind, original)?;
+            if stage
+                && page
+                && key != home.s()
+                && !priority.iter().any(|id| id == key)
+                && s.cat.pages[key].dbid.is_empty()
+                && body.len() >= 192
+                && independent_body(&item)
+            {
+                deferred.push(J::String(key.clone()));
+                item["blocks"] = J::Array(Vec::new());
+            }
             let update =
                 if page && !full && !s.u.public() && m["yProtocol"] == 1 && dump(&item) == body {
                     crate::y_document::delta(s, key, last, since)?
@@ -441,6 +534,9 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
         if floor < s.cat.epoch {
             extra["registryAccessFloor"] = floor.into();
         }
+    }
+    if !deferred.is_empty() {
+        extra["deferredBodies"] = J::Array(deferred);
     }
     extra["versions"] = versions;
     // Write the metadata after the large document to avoid copying the

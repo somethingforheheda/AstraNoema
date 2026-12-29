@@ -350,6 +350,10 @@ function exportCSV(ctx: ExportContext): void{
   saveText((live.db.title||'Database')+' - '+live.v.name+'.csv','\ufeff'+formatSafeCSV(matrix(live),','),'text/csv')
 }
 function exportMenu(p: Page): void{
+  if(S.team?.waitForPages?.()){
+    toast(L('正在载入其余页面，完成后可以导出','Pages are still loading. Export will be available shortly.'))
+    return
+  }
   const doc=S.doc
   const dbs=p.blocks.filter((b): b is TransferBlock & {db: string}=>b.type==='database'&&Boolean(b.db&&doc?.dbs[b.db]))
   const subs=collectSubpages(p)
@@ -711,6 +715,7 @@ async function transferTask<T>(caption: string,run: TransferTaskRunner<T>): Prom
   }
 }
 async function exportReadable(): Promise<void>{
+  if(S.team?.waitForPages?.())return toast(L('页面还在加载，稍后可以导出','Please wait for pages to load before exporting.'))
   try{
     if(!S.doc)return
     const store=S.store

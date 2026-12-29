@@ -630,6 +630,7 @@ async function initialize() {
 }
 async function exportAll(doc = S.doc) {
   const { store, team } = S;
+  if (team?.waitForPages?.()) return toast(L("\u9875\u9762\u8FD8\u5728\u52A0\u8F7D\uFF0C\u7A0D\u540E\u53EF\u4EE5\u5907\u4EFD", "Please wait for pages to load before backing up."));
   const { signal } = lifetime;
   if (!store || !doc || team?.ended || !team && signal.aborted) return;
   const valid = currentView();

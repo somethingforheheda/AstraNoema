@@ -961,6 +961,14 @@ function emptyPageOptions(p:EditorPage):HTMLElement{
   return div('starter',label(L('开始使用','Get started with')),div('cluster',choices.map(([ic,text,fn])=>btn(ic,text,fn,'btn starter-btn'))))
 }
 export function documentView(p:EditorPage,peek=false):HTMLElement{
+  if(S.team?.bodyPending?.(p.id)){
+    S.team.requestPage?.(p.id)
+    return h('article',{class:'doc loading-doc','data-doc':p.id,'data-loading-page':p.id,'aria-busy':'true'},
+      div('page-content',div('page-title',title(p)),
+        div('muted',L('正在加载页面内容…','Loading page…')),
+        div('loading-lines',span(''),span(''),span(''))))
+  }
+  if(!peek)S.team?.requestPage?.(p.id)
   const root:HTMLElement=h('article',{class:'doc'+(p.columnLayout?' column-layout':'')+(p.full||p.database?' full':'')+(p.small?' compact':'')+(p.icon?' with-icon':'')+
     (p.cover?' with-cover':'')+(p.database?' full-db':'')+(p.locked?' locked':'')+(peek?' peek-doc':'')+' font-'+pageFont(p.font),'data-doc':p.id})
   const header=pageHeader(p,{peek})

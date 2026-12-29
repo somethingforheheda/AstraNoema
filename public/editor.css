@@ -540,3 +540,9 @@
 }
 @media (max-height:480px){.outline-rail{gap:5px}}
 @media print{.page-outline{display:none}}
+
+.loading-doc .page-title{margin-bottom:18px}
+.loading-lines{display:grid;gap:13px;margin-top:22px}
+.loading-lines span{height:11px;border-radius:3px;background:var(--hover);width:83%}
+.loading-lines span:nth-child(2){width:96%}
+.loading-lines span:last-child{width:56%}

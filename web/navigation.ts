@@ -116,6 +116,10 @@ export function trash(p:Page){
 }
 function duplicate(p:Page){
   if(!S.doc)return
+  if(S.team?.waitForPages?.()){
+    toast(L('请等其余页面加载完成后再创建副本','Please wait for all pages to load before duplicating.'))
+    return
+  }
   const rawParent=p.parent&&!p.db?S.doc.pages[p.parent]:null
   const canPlaceInParent=!!rawParent&&!rawParent.locked&&!rawParent.database&&(!S.team||S.team.canEdit(rawParent))
   const targetParent=canPlaceInParent?rawParent:null
@@ -657,7 +661,14 @@ export function search(initial='',opts:SearchOptions = {}){
     const rawQ=box.value.trim(), q=searchTerm(rawQ)
     if(!q)S.team?.searchIndex?.cancel?.()
     const ranked=sort.value==='relevance'
-    const work=q&&S.team?.searchIndex?.find(q,ranked)
+    const bodies=q?S.team?.waitForPages?.():undefined
+    const work=q&&(bodies?bodies.then(async ok=>{
+      // Wait for indexing to start after the last batch. A superseded query
+      // must not cancel the query that replaced it, or inherit its Enter.
+      await Promise.resolve()
+      if(!ok||id!==sequence||!box.isConnected||!usable()||stale())return null
+      return S.team?.searchIndex?.find(q,ranked)??null
+    }):S.team?.searchIndex?.find(q,ranked))
     const filter=kind.value
     const favorites=filter==='fav'?new Set(S.doc?.favorites):null
     const candidates=filter==='all'?all:all.filter(p=>matchesKind(p,filter,favorites))

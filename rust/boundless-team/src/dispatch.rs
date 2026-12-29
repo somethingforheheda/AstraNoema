@@ -65,6 +65,9 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
         if !u.public() && std::env::var("BOUNDLESS_YJS").as_deref() != Ok("0") {
             result["yProtocol"] = 1.into();
         }
+        if !u.public() && std::env::var("BOUNDLESS_STAGED_PAGES").as_deref() != Ok("0") {
+            result["stagedPages"] = 1.into();
+        }
         crate::site_identity::mode(app, r, h, Some(&u), &mut result)?;
         if !r.link.is_empty() {
             let normal = Route {
@@ -109,6 +112,7 @@ pub fn read(cmd: &str) -> bool {
         cmd,
         "portrait-photo"
             | "sync"
+            | "page-bodies"
             | "preview"
             | "public-preview"
             | "move-preview"
@@ -215,6 +219,7 @@ pub fn api(app: &App, r: &Route, h: &HeaderMap, m: J) -> Result<Response> {
         let u = &s.u;
         let data = match cmd {
             "sync" => return projection::snapshot(&s, reg, &m, json!({})),
+            "page-bodies" => projection::page_bodies(&s, &m)?,
             "me" => projection::details(&s, reg)?,
             "commit" => {
                 let (response, wrote) = commit(app, &s, m)?;

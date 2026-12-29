@@ -123,6 +123,10 @@ function trash(p) {
 }
 function duplicate(p) {
   if (!S.doc) return;
+  if (S.team?.waitForPages?.()) {
+    toast(L("\u8BF7\u7B49\u5176\u4F59\u9875\u9762\u52A0\u8F7D\u5B8C\u6210\u540E\u518D\u521B\u5EFA\u526F\u672C", "Please wait for all pages to load before duplicating."));
+    return;
+  }
   const rawParent = p.parent && !p.db ? S.doc.pages[p.parent] : null;
   const canPlaceInParent = !!rawParent && !rawParent.locked && !rawParent.database && (!S.team || S.team.canEdit(rawParent));
   const targetParent = canPlaceInParent ? rawParent : null;
@@ -760,7 +764,12 @@ function search(initial = "", opts = {}) {
     const rawQ = box.value.trim(), q = searchTerm(rawQ);
     if (!q) S.team?.searchIndex?.cancel?.();
     const ranked = sort.value === "relevance";
-    const work = q && S.team?.searchIndex?.find(q, ranked);
+    const bodies = q ? S.team?.waitForPages?.() : void 0;
+    const work = q && (bodies ? bodies.then(async (ok) => {
+      await Promise.resolve();
+      if (!ok || id !== sequence || !box.isConnected || !usable() || stale()) return null;
+      return S.team?.searchIndex?.find(q, ranked) ?? null;
+    }) : S.team?.searchIndex?.find(q, ranked));
     const filter = kind.value;
     const favorites = filter === "fav" ? new Set(S.doc?.favorites) : null;
     const candidates = filter === "all" ? all : all.filter((p) => matchesKind(p, filter, favorites));

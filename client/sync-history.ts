@@ -122,6 +122,9 @@ export function captureEdit(doc: Notebook, page: Page | undefined, scope: EditSc
   const before: Notebook = clone(projection(doc, ids))
   return {
     ids,
+    changedWhere(current: Notebook, pending: (id:string)=>boolean) {
+      return Object.entries(before.pages).some(([id, page]) => pending(id) && !same(page, current.pages[id]))
+    },
     detach(base: Notebook) {
       if (ids && page && base.pages[page.id] === page) base.pages[page.id] = before.pages[page.id]
     },

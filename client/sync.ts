@@ -1,4 +1,5 @@
 import { WorkspaceSearch } from './search'
+import { PageQueue } from './page-queue'
 import {
   buildCommitBody, emptyDelta, isId, mergeAccess, type Changes, type Commit, type CreateInSpace, type Cursor,
   type FullSnapshot, type Identity, type PresencePeer, type PresenceSignal, type Snapshot,
@@ -21,7 +22,7 @@ import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { applyUploads } from '../public/uploads.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
 import { plain, offsetOf, caret, fillRich, rememberTableCaret } from '../public/rich.js'
-import { $, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
+import { $, pref, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
   config,
@@ -164,8 +165,79 @@ export class Sync {
   get ended() { return this.session.ended }
   set ended(value: boolean) { if (value) this.session.end() }
 
+  private pages?: PageQueue
+  private awaitingBodies = false
+  bodyPending(id: string) { return this.pages?.has(id) === true }
+  waitForPages() { return this.pages?.ready }
+  requestPage(id: string) { this.pages?.prioritize(id) }
+
+  private startBodies(ids: string[]) {
+    const session = this.session
+    const user = this.info.user.id, workspace = this.info.workspace?.id ?? '', access = this.access
+    const current = () => session.live && this.pages === queue && this.access === access &&
+      this.info.user.id === user && (this.info.workspace?.id ?? '') === workspace
+    const queue: PageQueue = new PageQueue({user, workspace, access, versions:this.versions}, ids, {
+      live: current,
+      apply: (id, blocks) => {
+        const a = S.doc.pages[id], b = S.base.pages[id]
+        if (!a || !b || a.blocks.length || b.blocks.length) throw Error('页面版本已更改')
+        // Keep existing sidebar references intact. The next edit must detach
+        // the live page from its immutable base, as on a normal warm start.
+        a.blocks = blocks
+        if (a !== b) b.blocks = clone(blocks)
+        if (S.pageId === id || S.peekId === id) this.renderLoaded(id)
+      },
+      refresh: async () => { await this.refresh() },
+      fallback: async () => {
+        // Revalidate against the current account. A concurrent commit wins
+        // over this read. Never combine a newer edit with a partial base.
+        const head = await this.transport.readHead()
+        if (!current()) return
+        verifyWorkspace(head, user, false, workspace)
+        if (this.busy) await this.busy
+        if (!current() || this.busy || this.compose || head.rev < S.rev || head.access < this.access) return
+        if (this.pending || this.dirty || this.paused) {
+          await this.refresh()
+          return
+        }
+        this.apply(head)
+      },
+      retrying: () => toast('其余页面加载中断，联网后将继续'),
+      done: () => this.completeBodies(queue),
+    })
+    this.pages = queue
+    queue.wake()
+  }
+
+  private renderLoaded(id: string) {
+    queueMicrotask(() => {
+      if (!this.session.live || this.bodyPending(id) || (S.pageId !== id && S.peekId !== id)) return
+      if (!document.querySelector('[data-loading-page="'+CSS.escape(id)+'"]')) return
+      S.render()
+      if (S.pageId === id && !S.peekId) {
+        const block = new URLSearchParams(location.hash.split('?')[1]).get('block')
+        if (block && isId(block) && S.doc.pages[id]) S.jumpTo(S.doc.pages[id], block)
+      }
+    })
+  }
+
+  private completeBodies(queue: PageQueue) {
+    if (this.pages !== queue) return
+    this.pages = undefined
+    this.awaitingBodies = false
+    queueMicrotask(() => {
+      if (!this.session.live || this.pages) return
+      this.scheduleCacheWrite(true, true)
+      this.searchIndex.start()
+      void this.checkDrafts().catch(fail)
+      document.dispatchEvent(new CustomEvent('ink:pages-ready'))
+    })
+  }
+
   private cleanupEndedSession() {
     this.typingRun = undefined
+    this.pages?.close()
+    this.pages = undefined
     clearTimeout(this.timer)
     this.timer = 0
     clearTimeout(this.draftTimer)
@@ -212,7 +284,7 @@ export class Sync {
     const delta = full
       ? workspaceDelta(S.base, S.doc)
       : editDelta(S.base, S.doc, ids)
-    if (S.uploads) return
+    if (S.uploads || this.pages && Object.keys(delta.pages ?? {}).some(id => this.bodyPending(id))) return
     const edit = Object.keys(delta).length
       ? draftOf(
           delta,
@@ -335,7 +407,8 @@ export class Sync {
     }
   }
   private scheduleCacheWrite(full = false, urgent = false) {
-    this.cache?.schedule(() => !this.session.live || !S.base || this.public ? null : {
+    if (this.pages) return
+    this.cache?.schedule(() => !!this.pages || !this.session.live || !S.base || this.public ? null : {
       rev: S.rev, access: this.access, doc: S.base, versions: this.versions, info: this.info,
     }, full, urgent)
   }
@@ -367,7 +440,7 @@ export class Sync {
       Object.hasOwn(S.base.pages, p.id) ? 0 : 5)
   }
   canEdit(p: Page) {
-    return this.role(p) >= (p.db || this.info.records[p.id] ? 3 : 4) && !p.locked
+    return !this.bodyPending(p.id) && this.role(p) >= (p.db || this.info.records[p.id] ? 3 : 4) && !p.locked
   }
   pageArea(id: string): string | undefined {
     return this.info?.areas?.[id] ?? this.pendingSpaces.get(id)
@@ -441,7 +514,10 @@ export class Sync {
     }
     if (!head) {
       try {
-        head = await this.transport.readHead()
+        const requested = typeof location === 'undefined' ? '' : (location.hash ?? '').split('?')[0].slice(2)
+        const openPages = actor && config.stagedPages === 1
+          ? [...new Set([requested, ...(pref.recent ?? [])].filter(isId))].slice(0, 8) : []
+        head = await this.transport.readHead(actor && config.stagedPages === 1 ? (openPages.length ? openPages : ['~home']) : undefined)
       } catch (error) {
         if (!current() || this.session.handleAuthError(error)) return
         throw error
@@ -452,12 +528,15 @@ export class Sync {
     if (fenced && !this.cache?.valid()) throw Error('工作区账号已改变')
     if (this.info && (head.rev < S.rev || head.access < this.access)) throw Error('已忽略较早的工作区版本')
     if (actor) bindWorkspace(expectedWorkspaceId)
+    const deferred = head.deferredBodies
+    delete head.deferredBodies
     syncOwner.install(head.doc)
     this.updateInfo(head)
     this.setBaseDoc(S.doc)
     this.pruneWorkspaces(head)
     synchronizeAssets(head, undefined, membershipAsOf(head))
     this.cache?.beginJournal(S.store.tab)
+    if (deferred?.length) this.startBodies(deferred)
     if (!restored || head.rev !== cached?.rev || head.sidebar?.version !== cached?.info.sidebar?.version)
       this.scheduleCacheWrite(!restored, !!cached && !restored)
     this.status('saved')
@@ -483,7 +562,7 @@ export class Sync {
       }
       else void this.refresh()
     }, { signal })
-    window.addEventListener('online', () => void this.refresh(), { signal })
+    window.addEventListener('online', () => { this.pages?.wake(); void this.refresh() }, { signal })
     window.addEventListener('pageshow', (e) => {
       if (e.persisted) location.reload()
     }, { signal })
@@ -525,6 +604,11 @@ export class Sync {
   ) {
     if (!S.doc || !this.session.live || this.paused) return
     if (p && S.doc.pages[p.id] !== p) return
+    if (this.pages && (p && this.pages.has(p.id) || !p && scope === 'workspace')) {
+      if (p) this.requestPage(p.id)
+      toast('正在载入页面内容，请稍后重试')
+      return
+    }
     if (
       p &&
       this.role(p) < (p.db || this.info.records[p.id] ? 3 : 4) &&
@@ -551,6 +635,8 @@ export class Sync {
     else if (this.baseShallow) edit.detach(S.base)
     try {
       fn()
+      if (this.pages && !edit.ids && edit.changedWhere(S.doc, id => this.bodyPending(id)))
+        throw Error('其他页面还在加载，请稍后重试')
     } catch (error) {
       if (!this.session.live) return
       syncOwner.install(edit.rollback(S.doc))
@@ -733,6 +819,14 @@ export class Sync {
       createInSpace = prepared.createInSpace
       deferred = prepared.deferred
     }
+    if (this.pages && Object.keys(delta.pages ?? {}).some(id => this.bodyPending(id))) {
+      toast('等待页面正文加载后再保存')
+      if (!this.awaitingBodies) {
+        this.awaitingBodies = true
+        void this.pages.ready.then(ok => { if (ok && this.session.live) void this.flush() })
+      }
+      return
+    }
     const sent: Changes = retry?.body.delta || clone(delta)
     const cursor = (): Cursor => ({ since: S.rev, access: this.access })
     const started = cursor()
@@ -756,7 +850,7 @@ export class Sync {
       this.affected.clear()
       this.fullCheck = this.dirty
       const result = await this.transport.exchange(from, this.pending, isCurrent,
-        config.yProtocol === 1 && !this.public ? { pages: S.base.pages, versions: this.versions } : undefined)
+        config.yProtocol === 1 && !this.public ? { pages: S.base.pages, versions: this.versions, deferred: this.pages ? id => this.bodyPending(id) : undefined } : undefined)
       if (!result) return
       while (this.compose && isCurrent()) await new Promise(r => setTimeout(r, 45))
       if (!isCurrent() || !this.session.acceptsSnapshot(result, started, cursor(), !!data)) return
@@ -1026,6 +1120,13 @@ export class Sync {
     } else {
       for (const id of touchedDbs) invalidateDB(doc.dbs[id], doc)
     }
+    if (this.pages) {
+      if (fresh) {
+        const queue = this.pages
+        queue.close(!securityReset && !accessChanged)
+        this.completeBodies(queue)
+      } else this.pages.replace(Object.keys(data.doc.pages))
+    }
     if (fresh || affected.size || touchedDbs.size)
       this.searchIndex.invalidate(affected.keys(), fresh || Object.keys(data.doc.dbs || {}).length > 0)
     if (render) {
@@ -1160,7 +1261,8 @@ export class Sync {
     if (this.busy) await this.busy
     if (this.dirty && !this.paused && !this.compose && this.session.live) {
       await this.run(false)
-      if ((this.dirty || this.busy) && !this.paused && !S.disconnected && this.session.live) return this.flush()
+      if (!this.awaitingBodies && (this.dirty || this.busy) && !this.paused && !S.disconnected && this.session.live)
+        return this.flush()
     }
   }
   async refresh() {

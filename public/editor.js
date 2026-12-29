@@ -1204,6 +1204,20 @@ function emptyPageOptions(p) {
   return div("starter", label(L("\u5F00\u59CB\u4F7F\u7528", "Get started with")), div("cluster", choices.map(([ic, text, fn]) => btn(ic, text, fn, "btn starter-btn"))));
 }
 function documentView(p, peek = false) {
+  if (S.team?.bodyPending?.(p.id)) {
+    S.team.requestPage?.(p.id);
+    return h(
+      "article",
+      { class: "doc loading-doc", "data-doc": p.id, "data-loading-page": p.id, "aria-busy": "true" },
+      div(
+        "page-content",
+        div("page-title", title(p)),
+        div("muted", L("\u6B63\u5728\u52A0\u8F7D\u9875\u9762\u5185\u5BB9\u2026", "Loading page\u2026")),
+        div("loading-lines", span(""), span(""), span(""))
+      )
+    );
+  }
+  if (!peek) S.team?.requestPage?.(p.id);
   const root = h("article", { class: "doc" + (p.columnLayout ? " column-layout" : "") + (p.full || p.database ? " full" : "") + (p.small ? " compact" : "") + (p.icon ? " with-icon" : "") + (p.cover ? " with-cover" : "") + (p.database ? " full-db" : "") + (p.locked ? " locked" : "") + (peek ? " peek-doc" : "") + " font-" + pageFont(p.font), "data-doc": p.id });
   const header = pageHeader(p, { peek });
   if (p.notionLayout) root.classList.add("notion-layout");

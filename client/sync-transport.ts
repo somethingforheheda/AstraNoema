@@ -62,10 +62,15 @@ export class SyncTransport {
     return identity(await this.send('me'))
   }
 
-  async readHead() {
+  async readHead(openPages?: string[]) {
     this.documents.clear()
     const started = Date.now()
-    return checked(decodeSnapshot(await this.send('sync')), started)
+    const raw = openPages?.length
+      ? await send<unknown>('sync', {openPages}, undefined, this.signal)
+      : await this.send('sync')
+    const head = checked(decodeSnapshot(raw), started)
+    if (head.deferredBodies && !openPages?.length) throw Error('未返回完整工作区')
+    return head
   }
 
   async pull(cursor: Cursor & { sidebarVersion?: number }) {
@@ -80,13 +85,13 @@ export class SyncTransport {
   }
 
   async exchange(cursor: Cursor, pending: { body: Commit; acknowledged?: boolean } | undefined,
-    current: () => boolean, checkpoint?: { pages: IDMap<Page>; versions: Version }) {
+    current: () => boolean, checkpoint?: { pages: IDMap<Page>; versions: Version; deferred?: (id:string) => boolean }) {
     if (!current()) return
     const request = async (action: 'sync' | 'commit', body: Cursor) => {
       const raw = await this.send(action, checkpoint ? { ...body, yProtocol: 1 } as Cursor : body)
       if (!current() || !checkpoint) return raw
       try {
-        return expandUpdates(raw, checkpoint.pages, checkpoint.versions, cursor.access, this.documents)
+        return expandUpdates(raw, checkpoint.pages, checkpoint.versions, cursor.access, this.documents, checkpoint.deferred)
       } catch {
         // Never repeat an accepted mutation to recover a missing checkpoint.
         // Re-read the authorized projection from the original cursor instead.

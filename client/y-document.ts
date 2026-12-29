@@ -237,14 +237,14 @@ function decodePage(page: Page, patch: Record<string, unknown>, previous: Leaves
   return next
 }
 
-export function expandUpdates(packet: unknown, pages: IDMap<Page>, versions: Version, access: number, sessions?: ActiveDocuments) {
+export function expandUpdates(packet: unknown, pages: IDMap<Page>, versions: Version, access: number, sessions?: ActiveDocuments, deferred?: (id:string) => boolean) {
   if (isRecord(packet) && packet.full) sessions?.clear()
   if (!isRecord(packet) || !packet.yjs) return packet
   if (packet.full !== false || access !== packet.access || !isRecord(packet.yjs) ||
       !isRecord(packet.doc) || !isRecord(packet.doc.pages)) throw Error('文档同步范围已变化')
   const expanded = { ...packet.doc.pages }
   for (const [id, patch] of Object.entries(packet.yjs)) {
-    if (!isId(id) || !isRecord(patch) || !pages[id] || Object.hasOwn(expanded, id) ||
+    if (!isId(id) || !isRecord(patch) || !pages[id] || deferred?.(id) || Object.hasOwn(expanded, id) ||
         versions.pages[id] !== patch.base) throw Error('文档基线已改变')
     const leaves: Leaves = new Map()
     expanded[id] = decodePage(pages[id], patch, sessions?.read(id, versions.pages[id], access), leaves)

@@ -572,6 +572,7 @@ export async function initialize(){
 
 export async function exportAll(doc=S.doc){
   const {store,team}=S
+  if(team?.waitForPages?.())return toast(L('页面还在加载，稍后可以备份','Please wait for pages to load before backing up.'))
   const {signal}=lifetime
   if(!store||!doc||team?.ended||(!team&&signal.aborted))return
   const valid=currentView()

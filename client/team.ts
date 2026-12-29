@@ -260,8 +260,10 @@ class Team extends Sync {
     })
     if (!this.public) {
       this.ai.ready()
-      this.searchIndex.start()
-      void this.checkDrafts().catch(fail)
+      if (!this.waitForPages()) {
+        this.searchIndex.start()
+        void this.checkDrafts().catch(fail)
+      }
     }
     if (
       /^[\w-]+$/.test(requested) &&

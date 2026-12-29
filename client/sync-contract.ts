@@ -37,7 +37,7 @@ type Packet = {
   commit?: number
   duplicate?: boolean
 }
-export type FullSnapshot = Packet & State & { full: true }
+export type FullSnapshot = Packet & State & { full: true; deferredBodies?: string[] }
 export type Increment = Packet & Partial<Access> & { full: false; sidebar?: Layout | null }
 export type Snapshot = FullSnapshot | Increment
 
@@ -170,6 +170,13 @@ function assertSnapshot(value: unknown, cursor?: Cursor, write = false): asserts
     if (value.pageLocks !== undefined) subset(value.pageLocks, pages, item => item === true)
     subset(value.rules, dbs, databaseAccess)
     subset(value.schemaLocked, dbs, item => item === true)
+  }
+  if (value.deferredBodies !== undefined) {
+    check(value.full && !cursor && value.public === false && ids(value.deferredBodies))
+    for (const id of value.deferredBodies) {
+      const row = pages[id]
+      check(object(row) && !row.db && !row.database && !row.template && Array.isArray(row.blocks) && !row.blocks.length)
+    }
   }
   if (value.full) {
     check(doc.home === null || Object.hasOwn(pages, doc.home))

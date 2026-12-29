@@ -409,6 +409,10 @@ function exportCSV(ctx) {
   saveText((live.db.title || "Database") + " - " + live.v.name + ".csv", "\uFEFF" + formatSafeCSV(matrix(live), ","), "text/csv");
 }
 function exportMenu(p) {
+  if (S.team?.waitForPages?.()) {
+    toast(L("\u6B63\u5728\u8F7D\u5165\u5176\u4F59\u9875\u9762\uFF0C\u5B8C\u6210\u540E\u53EF\u4EE5\u5BFC\u51FA", "Pages are still loading. Export will be available shortly."));
+    return;
+  }
   const doc = S.doc;
   const dbs = p.blocks.filter((b) => b.type === "database" && Boolean(b.db && doc?.dbs[b.db]));
   const subs = collectSubpages(p);
@@ -798,6 +802,7 @@ async function transferTask(caption, run) {
   }
 }
 async function exportReadable() {
+  if (S.team?.waitForPages?.()) return toast(L("\u9875\u9762\u8FD8\u5728\u52A0\u8F7D\uFF0C\u7A0D\u540E\u53EF\u4EE5\u5BFC\u51FA", "Please wait for pages to load before exporting."));
   try {
     if (!S.doc) return;
     const store = S.store;

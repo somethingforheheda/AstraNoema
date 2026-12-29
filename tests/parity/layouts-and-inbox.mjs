@@ -4,6 +4,7 @@
 // and page-less AI chat inbox notifications.
 import './page-layout.mjs'
 import './page-outline.mjs'
+import './staged-pages.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
