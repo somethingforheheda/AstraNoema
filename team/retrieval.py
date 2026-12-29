@@ -340,7 +340,8 @@ def _refine(
     for rank, key in enumerate(ordered, 1):
         item = candidates[key]
         value, name = normalized(item["text"]), normalized(item["title"])
-        if not intent.possible(name, value):
+        single_code = len(codes) == 1 and not set(_CODE.findall(value)).difference(codes)
+        if not intent.possible(name, value, single_code=single_code):
             continue
         dense, title_sim, context, matches, aliases, lexical, fused = scores[key]
         new = intent.amended(name, value)

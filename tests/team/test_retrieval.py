@@ -258,6 +258,25 @@ def _blocks(rows, question, limit=12):
     return [hit["block"] for hit in hits]
 
 
+def test_numbered_event_date_must_be_attached_to_the_requested_action():
+    q = "文件 WB-113 的装订时间"
+    good = _page("p", "记录", "文件编号为 WB-113，已于今年春季装订并送交审阅。")
+    wrong = _page("z", "记录", "文件编号为 WB-1113，于去年秋天装订。")
+    assert _blocks([wrong, good], q) == ["p_1"]
+    assert _blocks([good], "WB-113 的装订日期") == ["p_1"]
+    for text in ("装订于2026年4月。", "预计下周一装订。", "4月6日完成装订。", "装订定在周四。", "3月装订。"):
+        assert _blocks([_page("a", "WB-113", text)], q) == ["a_1"]
+    for text in ("装订并送交审阅。", "周四审阅，等待装订。", "明天再讨论装订。", "上周审阅。装订要加封条。",
+                 "WB-114 周二装订。", "请确认装订费用，周三再议。", "今年夏天装运，计划重新装订。"):
+        assert not _blocks([_page("a", "WB-113", text)], q)
+    assert not _blocks([wrong], q)
+    assert not _blocks([good], "文件 WB-113 的装订地点")
+    assert not _blocks([good], "文件 WB-113 的装订价格")
+    assert not _blocks([good], "2025 年文件 WB-113 的装订日期")
+    assert not _blocks([good], q + "，排除送交审阅")
+    assert not _blocks([_page("b", "记录", "WB-113 等待确认，WB-114 周二装订。")], q)
+
+
 def test_calendar_scope_combines_visible_title_and_paragraph_without_crossing_dates():
     pages = [
         _page("a", "蓝桥 2025 年第一季度会议", "2月5日安排宣讲。", "3月22日校对名单。"),

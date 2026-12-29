@@ -199,6 +199,26 @@ def _status(phrase, groups):
     return only.lastgroup, action[:2] if len(action) >= 2 else "", alternatives
 
 
+# "装订时间" may be expressed by a date adjacent to the verb, without
+# repeating the field label. Keep the date attached to that verb, never a
+# different activity, page heading, or a neighbouring paragraph.
+_MOMENT = (
+    rf"(?:{_NUM}\s*[月日号点时]|[12]\d{{3}}\s*年|[上本下]周[一二三四五六日天末]?|(?:星期|周)[一二三四五六日天末]"
+    r"|[昨今明后]天|[去今明]年|[春夏秋冬][季天])"
+)
+_BEFORE_ACTION = re.compile(_MOMENT + r"\s*(?:正式|开始|进行|完成)?\s*$")
+_AFTER_ACTION = re.compile(r"^\s*(?:于|定在|定于|安排在|改到|推迟到|为|:)\s*" + _MOMENT)
+
+
+def _dated_action(label, value):
+    if len(label) < 4 or not label.endswith(("时间", "日期")):
+        return False
+    for match in re.finditer(re.escape(label[:-2]), value):
+        if _BEFORE_ACTION.search(value[:match.start()]) or _AFTER_ACTION.match(value[match.end():]):
+            return True
+    return False
+
+
 class Query:
     def __init__(self, phrase, groups):
         stripped = _EXCLUDE.sub(" ", phrase).strip(" ,;")
@@ -268,7 +288,7 @@ class Query:
             self.mentions.add(title)
         self.mentions.update(part for part in self.topics if part in title)
 
-    def possible(self, name, value):
+    def possible(self, name, value, *, single_code=False):
         """Require support for the named object, question or unit on the shortlist."""
         pair = name + " " + value
         if self.alternatives and not self.revision and not any(part[-2:] in pair for part in self.alternatives):
@@ -290,7 +310,9 @@ class Query:
                 return False
         if not self.object or any(g.search(pair) for g in self.aliases):
             return True
-        return self.object[0] in pair and (len(self.object) < 4 or bool(set(self.object[-2:]).intersection(pair)))
+        if self.object[0] in pair and (len(self.object) < 4 or set(self.object[-2:]).intersection(pair)):
+            return True
+        return single_code and _dated_action(self.object, value)
 
     def accepts(self, name, value, nearby=""):
         """Resolve hard selectors before scoring so other periods cannot crowd out a match."""
