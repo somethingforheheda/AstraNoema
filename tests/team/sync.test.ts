@@ -1388,3 +1388,76 @@ test('a concurrent insert loses its obsolete column level while nested widths su
     { id: 'd', columns: 'nested', side: 0, columnWidths: [2, 1] }, { id: 'e', columns: 'nested', side: 1, columnWidths: [2, 1] }])
   assert.equal(sub[0].columns, 'outer')
 })
+
+test('cross-page undo and redo are atomic when one target has been locked or downgraded', t => {
+  const { doc, team } = twoPages()
+  t.after(() => { team.ended = true; clearTimeout(team.timer) })
+  const { current, secondary } = doc.pages
+  change('move', () => {
+    current.title = 'Source'
+    secondary.title = 'Destination'
+  }, true, secondary)
+  const entry = team.undoStack.at(-1)
+  assert.equal(entry.ids, undefined)
+  const original = structuredClone(entry)
+  for (const role of [1, 3, 4]) {
+    team.info.roles.secondary = role
+    secondary.locked = role === 4
+    const before = structuredClone(doc)
+    assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
+    assert.deepEqual(entry, original)
+    assert.deepEqual(doc, before)
+  }
+  secondary.locked = false
+  const undone = replayEdit(doc, team, entry, false).doc
+  assert.equal(undone.pages.current.title, 'current')
+  assert.equal(undone.pages.secondary.title, 'secondary')
+  S.doc = undone
+  undone.pages.current.locked = true
+  const before = structuredClone(undone)
+  assert.throws(() => replayEdit(undone, team, entry, true), /访问权限/)
+  assert.deepEqual(structuredClone(undone), before)
+})
+
+test('workspace history verifies changed fields and physical source locks without blocking unrelated rows', t => {
+  const { doc, team, db, record } = sample()
+  t.after(() => { team.ended = true; clearTimeout(team.timer) })
+  const source = doc.pages[db.page], other = doc.pages.r_2
+  team.info.dbRoles[db.id] = 3
+  team.info.roles[source.id] = 3
+  source.locked = true
+  other.locked = true
+  const old = record.props.c_qty
+  change('batch', () => { record.props.c_qty = 721 }, 'db:' + db.id, null)
+  const entry = team.undoStack.at(-1)
+  assert.equal(entry.ids, undefined)
+  team.info.readOnly[db.id] = ['c_qty']
+  assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
+  team.info.readOnly[db.id] = ['unrelated']
+  team.info.pageLocks = { [source.id]: true }
+  assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
+  team.info.pageLocks = {}
+  team.info.dbRoles[db.id] = 0
+  assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
+  team.info.roles[record.id] = 3
+  for (const role of [3, 2]) {
+    team.info.dbRoles[db.id] = team.info.roles[source.id] = role
+    assert.equal(replayEdit(doc, team, entry, false).doc.pages[record.id].props.c_qty, old)
+  }
+})
+
+test('database schema replay respects a new database lock and reduced schema rights', t => {
+  const { team, doc, db } = sample()
+  t.after(() => { team.ended = true; clearTimeout(team.timer) })
+  const old = db.title
+  change('rename', () => { db.title = 'After' }, 'db:' + db.id, null)
+  const entry = team.undoStack.at(-1)
+  team.info.dbRoles[db.id] = 4
+  db.locked = true
+  assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
+  db.locked = false
+  team.info.schemaLocked[db.id] = true
+  assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
+  team.info.schemaLocked[db.id] = false
+  assert.equal(replayEdit(doc, team, entry, false).doc.dbs[db.id].title, old)
+})
