@@ -41,6 +41,12 @@ def test_extract_keeps_blank_page_and_raw_file_identity(models):
     assert result.json() == {"text": "Page one\n\nHarbour east", "pdf": {
         "digest": hashlib.sha256(raw).hexdigest(), "pageLengths": [8, 0, 12]
     }}
+    nul = document(r"Har\000bour east")
+    cleaned = c.post("/api/extract", headers=headers, content=nul)
+    assert cleaned.status_code == 200
+    assert cleaned.json() == {"text": "Page one\n\nHarbour east", "pdf": {
+        "digest": hashlib.sha256(nul).hexdigest(), "pageLengths": [8, 0, 12],
+    }}
     other = c.post("/api/extract", headers=headers, content=document("Harbour west"))
     assert other.json()["pdf"]["digest"] != result.json()["pdf"]["digest"]
     assert c.post("/api/extract", headers=headers, content=b"broken").status_code == 422

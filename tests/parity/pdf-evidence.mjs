@@ -66,7 +66,8 @@ test('a PDF answer opens physical page 3 across an empty page and checks reselec
         await button.click()
         await (await picker).setFiles(pdf)
       }
-      const original = file()
+      // An encoded NUL in a PDF text run must not fail later, on send.
+      const original = file('Har\\000bour east')
       const question = '核对样例第三页'
       // The app's connect-src deliberately excludes blob: fetches. Observe browser
       // object lifetimes without relaxing that policy or bypassing the real APIs.
@@ -120,7 +121,7 @@ test('a PDF answer opens physical page 3 across an empty page and checks reselec
       await other.locator('.bl-history-pop').getByText(question, { exact: true }).click()
       await other.locator('.bl-pdf-links button').click()
       const select = other.getByRole('button', { name: '选择原 PDF' })
-      const wrong = file('Harbour west')
+      const wrong = file('Har\\000bour west')
       assert.equal(wrong.buffer.length, original.buffer.length)
       await choose(other, select, wrong)
       await other.getByText(/文件版本不同/).waitFor()

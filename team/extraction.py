@@ -22,7 +22,9 @@ def extract_text(kind, raw, metadata=None):
             chunks = []
             length = 0
             for page in reader.pages:
-                value = page.extract_text() or ""
+                # PDF font mappings may emit a NUL for a missing glyph. The
+                # chat API rejects NUL, so normalize before measuring pages.
+                value = (page.extract_text() or "").replace("\x00", "")
                 chunks.append(value)
                 length += len(value)
                 need(length < 170000, "文字超过 17 万字，请拆分", 413)
