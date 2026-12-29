@@ -279,9 +279,12 @@ function editorText(root) {
   return parts.join("");
 }
 function pointOffset(root, node, offset) {
-  const width = (n) => n.nodeType === 3 ? n.length : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n instanceof Element ? n.querySelectorAll("br").length : 0);
-  let count = node.nodeType === 3 ? offset : 0;
-  if (node.nodeType !== 3) for (let i = 0; i < offset; i++) count += width(node.childNodes[i]);
+  const width = (n) => n.nodeType === 3 ? n.textContent?.length || 0 : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n instanceof Element ? n.querySelectorAll("br").length : 0);
+  let count = node.nodeType === 3 ? Math.min(Math.max(0, offset), width(node)) : 0;
+  if (node.nodeType !== 3) {
+    const end = Math.min(offset, node.childNodes.length);
+    for (let i = 0; i < end; i++) count += width(node.childNodes[i]);
+  }
   for (let cursor = node; cursor && cursor !== root; cursor = cursor.parentNode) {
     for (let prev = cursor.previousSibling; prev; prev = prev.previousSibling) count += width(prev);
   }

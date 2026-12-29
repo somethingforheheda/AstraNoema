@@ -1370,13 +1370,20 @@ test('settings workspace sync, container-safe team history restore, Cmd+K quick 
   })
 
   await t.test('typing a divider consumes the input and leaves a new writing block', () => {
-    const { page, renderBlocks, browser } = fixture()
+    const { page, renderBlocks, browser, pointOffset } = fixture()
     let rich = find(renderBlocks(page), 'rich')
+    const setText = (value: string) => {
+      rich.innerHTML = value
+      rich.replaceChildren(document.createTextNode(value))
+    }
     Object.assign(browser, { getSelection: () => ({
-      rangeCount: 1, anchorNode: rich, anchorOffset: rich.textContent.length,
+      rangeCount: 1, anchorNode: rich.firstChild, anchorOffset: rich.textContent.length,
       getRangeAt: () => ({ cloneRange: () => ({ selectNodeContents() {}, setEnd() {}, toString: () => rich.textContent }) }),
     }) })
-    rich.innerHTML = '---'
+    setText('---')
+    assert.equal(pointOffset(rich, rich, 0), 0)
+    assert.equal(pointOffset(rich, rich, 3), 3)
+    assert.equal(pointOffset(rich, rich.firstChild, 8), 3)
     const input = new Event('input', { cancelable: true })
     rich.dispatchEvent(input)
     assert.equal(input.defaultPrevented, true)
@@ -1384,7 +1391,7 @@ test('settings workspace sync, container-safe team history restore, Cmd+K quick 
     assert.equal(page.blocks[1].type, 'text')
     // The editor can also receive a synthetic input without preventDefault.
     rich = find(renderBlocks(page), 'rich')
-    rich.innerHTML = '```'
+    setText('```')
     rich.dispatchEvent({ type: 'input' })
     assert.equal(page.blocks[1].type, 'code')
   })

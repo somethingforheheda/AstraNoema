@@ -18,6 +18,7 @@ const built = await build({
     export { search, setupNav } from './public/navigation.js'
     export { templateGallery } from './public/templates.js'
     export { renderBlocks } from './public/editor.js'
+    export { pointOffset } from './public/rich.js'
     export { createEditorStructure } from './public/editor-structure.js'
     export { settings as viewSettings } from './public/views.js'
     export { newPage, createDB, col, newView, block, row, dayKey, types } from './public/model.js'
