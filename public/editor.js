@@ -1221,6 +1221,7 @@ function documentView(p, peek = false) {
   const root = h("article", { class: "doc" + (p.columnLayout ? " column-layout" : "") + (p.full || p.database ? " full" : "") + (p.small ? " compact" : "") + (p.icon ? " with-icon" : "") + (p.cover ? " with-cover" : "") + (p.database ? " full-db" : "") + (p.locked ? " locked" : "") + (peek ? " peek-doc" : "") + " font-" + pageFont(p.font), "data-doc": p.id });
   const header = pageHeader(p, { peek });
   if (p.notionLayout) root.classList.add("notion-layout");
+  if (p.showcase) root.classList.add("showcase");
   const content = div("page-content", header);
   if (p.template) content.prepend(div("template-banner", icon("page"), L("\u6B63\u5728\u7F16\u8F91\u6570\u636E\u5E93\u6A21\u677F", "Editing a database template")));
   const db = p.db ? S.doc?.dbs[p.db] : void 0;

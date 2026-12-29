@@ -2,7 +2,7 @@
 use crate::{
     common::*,
     markdown::{block, id},
-    tool_api::{page, require},
+    tool_api::{col, page, require, table},
     tool_write::add,
 };
 
@@ -307,7 +307,29 @@ fn style(b: &mut J, a: &J) -> Result<()> {
 }
 pub fn format(doc: &mut J, a: &J) -> Result<J> {
     let pid = a["page_id"].s();
-    page(doc, pid, true, false)?;
+    let current = page(doc, pid, true, false)?;
+    if let Some(keys) = a.get("primary_properties") {
+        require(
+            current["db"].yes(),
+            "Choose a database record for property layout",
+        )?;
+        let db = table(doc, current["db"].s(), false)?;
+        let mut seen = HashSet::new();
+        let mut ordered = Vec::new();
+        for key in map_strings(keys) {
+            let c = &col(db, key)?["id"];
+            require(
+                c != "title" && seen.insert(c.s()),
+                "Choose distinct non-title properties",
+            )?;
+            ordered.push(c.clone());
+        }
+        if ordered.is_empty() {
+            doc["pages"][pid].drop_key("primaryProperties");
+        } else {
+            doc["pages"][pid]["primaryProperties"] = J::Array(ordered);
+        }
+    }
     let p = &mut doc["pages"][pid];
     require(
         a.entries().keys().any(|k| {
@@ -322,7 +344,7 @@ pub fn format(doc: &mut J, a: &J) -> Result<J> {
         !p["database"].yes() || a.get("columns").is_none() && a.get("blocks").is_none(),
         "Choose a note for block formatting",
     )?;
-    for k in ["full", "small", "font"] {
+    for k in ["full", "small", "font", "showcase"] {
         if let Some(value) = a.get(k) {
             p[k] = value.clone();
         }

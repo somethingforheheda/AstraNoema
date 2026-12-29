@@ -1233,7 +1233,16 @@ export function rowProperties(p:Page,db:Database){
     if(children.length)root.append(div('prop-pair',span('prop-key',icon('list',16),L('子项目','Sub-items')),
       div('prop-value cluster',children.map(open))))
   }
-  for(const c of db.columns.filter(c=>c.type!=='title'&&!c.hideOnPage)){
+  const available=db.columns.filter(c=>c.type!=='title'&&!c.hideOnPage)
+  const order=new Set(Array.isArray(p.primaryProperties)?p.primaryProperties:[])
+  const byId=new Map(available.map(c=>[c.id,c]))
+  const primary=Array.from(order).flatMap(id=>byId.get(id)??[])
+  // A deleted column (or a property omitted by the server) should never
+  // make the rest of a record disappear. Keep each live editor mounted once.
+  const rest=primary.length?available.filter(c=>!order.has(c.id)):[]
+  const more=h('details',{class:'secondary-props'},
+    h('summary',{},L('另有 '+rest.length+' 个属性',rest.length+' more properties')))
+  for(const c of primary.length?[...primary,...rest]:available){
     const key=btn(typeIcon(c,17),c.name,(_e:MouseEvent,t:HTMLButtonElement)=>columnMenu(ctx,c,t),'prop-key')
     const value=h('div',{class:'prop-value '+(readOnly.includes(c.type)?'readonly':''),role:'button',tabindex:0,'aria-label':c.name,
       onclick:(e:MouseEvent)=>{if(!(e.target instanceof Element&&e.target.closest('a,button,input')))editCell(ctx,p,c,value)},
@@ -1247,8 +1256,10 @@ export function rowProperties(p:Page,db:Database){
         if(value.isConnected)uploadCellFiles(ctx,p,c,[...e.clipboardData.files])
       }
     }
-    root.append(div('prop-pair',key,value))
+    const section=primary.length&&!order.has(c.id)?more:root
+    section.append(div('prop-pair',key,value))
   }
+  if(rest.length)root.append(more)
   if(!ctx.configLocked)root.append(btn('plus',L('添加属性','Add a property'),(_e:MouseEvent,t:HTMLButtonElement)=>chooseColumnType(ctx,t),'btn subtle add-prop'))
   return root
 }

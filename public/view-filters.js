@@ -63,9 +63,19 @@ function store(key, draft) {
   } catch {
   }
 }
+const readerFilters = /* @__PURE__ */ new WeakMap();
+function canBrowse(ctx) {
+  return !ctx.configLocked || !!(ctx.p.showcase && ctx.v.presentation && ctx.v.showToolbar);
+}
 function attachFilters(ctx, user) {
   ctx.filterUser = user || "";
   ctx.personalFilters = null;
+  if (ctx.configLocked && canBrowse(ctx)) {
+    const draft2 = readerFilters.get(ctx.v);
+    if (draft2 && same(draft2.base, filterState(ctx.v)) && valid(ctx.db, draft2.state.filters) && draft2.state.sorts.every((s) => column(ctx.db, s.col))) ctx.personalFilters = clone(draft2.state);
+    else readerFilters.delete(ctx.v);
+    return;
+  }
   if (!user) return;
   const key = draftKey(ctx), draft = load(key);
   if (!draft) return;
@@ -76,10 +86,15 @@ function attachFilters(ctx, user) {
   ctx.personalFilters = clone(draft.state);
 }
 function keepFilters(ctx, proposed) {
-  if (!ctx.filterUser || ctx.configLocked) return;
+  if (!canBrowse(ctx) || !ctx.configLocked && !ctx.filterUser) return;
   const base = filterState(ctx.v);
   const state = proposed && filterState({ ...filteredView(ctx), ...proposed });
   ctx.personalFilters = state && !same(state, base) ? clone(state) : null;
+  if (ctx.configLocked) {
+    if (ctx.personalFilters) readerFilters.set(ctx.v, { base, state: ctx.personalFilters });
+    else readerFilters.delete(ctx.v);
+    return;
+  }
   store(draftKey(ctx), ctx.personalFilters ? { base, state: ctx.personalFilters } : null);
 }
-export {attachFilters, choiceFilter, choiceValues, filterKey, filterState, filteredView, keepFilters, singleProperty}
+export {attachFilters, canBrowse, choiceFilter, choiceValues, filterKey, filterState, filteredView, keepFilters, singleProperty}

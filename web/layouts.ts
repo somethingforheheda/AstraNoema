@@ -612,7 +612,7 @@ function renderListView(ctx:DatabaseContext){
 // Small presentation galleries often serve as a row of links. Let the cards
 // shrink a little to keep the row together, then distribute short rows evenly.
 // Observe the gallery rather than the viewport so this works in resized lanes.
-function balanceCards(blockId:string,root:HTMLElement){
+function balanceCards(blockId:string,root:HTMLElement,showcase:boolean){
   if(typeof ResizeObserver!=='function')return
   const grids=Array.from(root.querySelectorAll<HTMLElement>('.card-section>.cards')).filter(g=>g.childElementCount>1)
   if(!grids.length)return
@@ -624,8 +624,9 @@ function balanceCards(blockId:string,root:HTMLElement){
     cancelAnimationFrame(frame)
     frame=requestAnimationFrame(()=>{
       if(!root.isConnected)return
-      const gap=12,regular=Math.floor((width+gap)/(180+gap))
-      const capacity=Math.max(1,Math.floor((width+gap)/(132+gap)))
+      const gap=parseFloat(getComputedStyle(grids[0]).columnGap)||12
+      const regular=Math.floor((width+gap)/(180+gap))
+      const capacity=Math.max(1,Math.floor((width+gap)/((showcase?128:132)+gap)))
       for(const grid of grids){
         const count=grid.childElementCount
         const columns=Math.ceil(count/Math.ceil(count/capacity))
@@ -661,7 +662,7 @@ function renderGalleryView(ctx:DatabaseContext){
       }
       root.append(section)
     }
-    if(v.presentation&&v.cardSize==='small'&&!showCardAdd(ctx))balanceCards(ctx.b.id,root)
+    if(v.presentation&&v.cardSize==='small'&&!showCardAdd(ctx))balanceCards(ctx.b.id,root,!!ctx.p.showcase)
     return root
   }
 

@@ -191,6 +191,11 @@ export function addRow(ctx: DatabaseContext | null | undefined, options: AddRowO
 function databaseTitle(ctx: DatabaseContext): HTMLElement | null {
   const {db,b,p}=ctx
   if(!ctx.expanded&&(p.database||(b.hideTitle??ctx.v.presentation)))return null
+  if(p.showcase&&ctx.v.presentation&&!ctx.expanded){
+    const jump=btn(null,db.title,()=>b.linked?openSource(ctx):S.expandDB?.(p,b),'db-title db-title-link',b.linked?L('前往数据源','Open source'):L('展开为整页','Expand as full page'))
+    jump.dataset.source=db.id
+    return div('db-title-row',jump,ib('more',L('数据库操作','Database options'),(_e,t)=>settings(ctx,t),'db-name-more tiny'))
+  }
   const canEdit=()=>!ctx.configLocked&&canDescribeDatabase(p,db)
   const name=h('div',{class:'db-title',contenteditable:canEdit()?'plaintext-only':'false',role:'textbox','aria-label':L('数据库名称','Database title'),'data-placeholder':L('新数据库','New database'),
     oninput:()=>{
@@ -211,7 +216,8 @@ function databaseTitle(ctx: DatabaseContext): HTMLElement | null {
 
 function databaseHeading(ctx: DatabaseContext): HTMLElement[] {
   const name=databaseTitle(ctx)
-  const single=!!name&&!ctx.expanded&&ctx.b.views.length===1
+  ctx.root.classList.toggle('gallery-tools',!!(ctx.p.showcase&&ctx.v.presentation&&ctx.v.showToolbar&&!ctx.expanded))
+  const single=!!name&&!ctx.expanded&&ctx.b.views.length===1&&!(ctx.p.showcase&&ctx.v.showTabs)
   ctx.root.classList.toggle('single-toolbar',single)
   if(single)return [toolbar(ctx,name)]
   return [name,toolbar(ctx)].filter((node): node is HTMLElement=>Boolean(node))

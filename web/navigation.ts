@@ -220,7 +220,8 @@ function pageMenu(p:Page,target:MenuAnchor,short=false){
   }
   const renameItems=locked?[]:[item('pen',L('重命名','Rename'),()=>rename(p,short?rowAnchor():null)),item('smile',L('更换图标','Change icon'),()=>S.emoji(p,r))]
   const appearance=actions([fonts?[fonts.row,toggle(L('小号文本','Small text'),p.small,(v:boolean)=>change(title(p),()=>p.small=v,true,p),'paragraph'),
-      toggle(L('全宽','Full width'),p.full,(v:boolean)=>change(title(p),()=>p.full=v,true,p),'maximize')]:null,!short?renameItems:null])
+      toggle(L('全宽','Full width'),p.full,(v:boolean)=>change(title(p),()=>p.full=v,true,p),'maximize'),
+      toggle(L('模板排版','Template layout'),p.showcase,(v:boolean)=>change(title(p),()=>p.showcase=v,true,p),'gallery')]:null,!short?renameItems:null])
   const ai=short?[]:actions([S.team?.ai.pageItems(p)])
   const collaboration=actions([S.team?.pageItems(p,true)])
   const common=actions([

@@ -5,7 +5,7 @@ import {S,change,title,pageURL} from './state.js'
 import {column,viewDateColumn,col,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,item,line,label,note,pop,dismiss,pos,toast,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
 import {typeIcon,typeName,viewChange,recordChange,propertySettings,chooseColumnType} from './properties.js'
-import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters} from './view-filters.js'
+import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters,canBrowse} from './view-filters.js'
 import {animateUI} from './motion.js'
 import {validCardRatio} from './page-layout.js'
 import {QuerySession} from './db-query.js'
@@ -167,7 +167,7 @@ function currentView(ctx:DatabaseContext){
   return live&&(['p','db','v','b','filterUser','access'] as const).every(key=>live[key]===ctx[key])?live:ctx
 }
 function canApply(ctx:DatabaseContext){
-  if(!ctx.configLocked&&ctx.root.isConnected&&ctx.p===S.doc?.pages[ctx.p.id]&&ctx.b.views.includes(ctx.v)&&
+  if(canBrowse(ctx)&&ctx.root.isConnected&&ctx.p===S.doc?.pages[ctx.p.id]&&ctx.b.views.includes(ctx.v)&&
     (!ctx.filterUser||ctx.filterUser===S.team?.info.user.id))return true
   dismiss()
   toast(L('视图已更新，请重新打开筛选','The view changed. Please reopen its filters.'))
@@ -185,7 +185,7 @@ function applyRules(ctx:DatabaseContext,next:Partial<FilterState>){
   ctx=currentView(ctx)
   if(!canApply(ctx))return false
   const state=filterState({...filteredView(ctx),...next})
-  if(ctx.filterUser)keepFilters(ctx,state)
+  if(ctx.configLocked||ctx.filterUser)keepFilters(ctx,state)
   else change(ctx.db.title||title(ctx.p),()=>Object.assign(ctx.v,state),false,ctx.p)
   refreshResults(ctx)
   return true
@@ -196,12 +196,12 @@ function focusFilter(ctx:DatabaseContext){
 }
 function publishRules(ctx:DatabaseContext){
   ctx=currentView(ctx)
-  if(!ctx.personalFilters||!canApply(ctx))return
+  if(ctx.configLocked||!ctx.personalFilters||!canApply(ctx))return
   const state=clone(ctx.personalFilters)
   keepFilters(ctx,null)
   viewChange(ctx,()=>Object.assign(ctx.v,state))
 }
-function ruleText(db:Database,f:Rule){
+function ruleText(db:Database,f:Rule,describe=false){
   const c=singleProperty(db,f)
   if(!c&&unavailable(db,f.filters||[f]))return L('筛选属性不可用','Filter property unavailable')
   if(!c)return filterLeaves(f.filters||[f]).length+L(' 个条件',' rules')
@@ -219,10 +219,11 @@ function ruleText(db:Database,f:Rule){
     return c.name+' '+opText('between',c)+' '+(empty(leaf.value)?'…':leaf.value)+' – '+(empty(leaf.valueEnd)?'…':leaf.valueEnd)
   }
   const desc=names.join(L('、',', '))
+  if(describe&&op==='contains')return c.name+' '+opText(op,c)+' '+desc
   return c.name+(op==='eq'||op==='contains'&&(tagTypes.includes(c.type)||c.type==='person')?' · ':' '+opText(op,c)+' ')+desc
 }
 function filterChoices(ctx:DatabaseContext,target:Target){
-  if(ctx.configLocked)return
+  if(!canBrowse(ctx))return
   const r=pos(target)
   const results=div('menu-scroll')
   const state=filterState(filteredView(ctx))
@@ -252,7 +253,7 @@ function filtersMenu(ctx:DatabaseContext,target:Target){
 }
 function toggleFilters(ctx:DatabaseContext,target:Target){
   ctx=currentView(ctx)
-  if(ctx.configLocked)return
+  if(!canBrowse(ctx))return
   const hasRules=filteredView(ctx).filters.length||ctx.personalFilters
   if(!hasRules&&!filteredView(ctx).sorts.length){
     if(rulesOpen(ctx))showRules(ctx,false)
@@ -266,7 +267,7 @@ function ruleButtons(ctx:DatabaseContext,state:FilterState,chips=true){
   const rows=combined?[state]:state.filters
   return rows.map((rule,i)=>{
     const c=combined?null:singleProperty(ctx.db,rule)
-    const text=ruleText(ctx.db,rule)
+    const text=ruleText(ctx.db,rule,!!(ctx.p.showcase&&ctx.v.presentation))
     const open=(_:MouseEvent,target:HTMLButtonElement)=>c?quickFilter(ctx,target,c,i):advancedFilters(ctx,target)
     const label=c?text:L('高级筛选 · ','Advanced filter · ')+text
     const mark=c?typeIcon(c,15):icon('filter',15)
@@ -274,7 +275,7 @@ function ruleButtons(ctx:DatabaseContext,state:FilterState,chips=true){
     b.append(icon(chips?'down':'right',13))
     if(c)b.dataset.col=c.id
     b.setAttribute('aria-haspopup','dialog')
-    b.disabled=ctx.configLocked
+    b.disabled=!canBrowse(ctx)
     return b
   })
 }
@@ -299,16 +300,16 @@ export function renderRules(ctx:DatabaseContext,bar:HTMLElement){
     const c=column(ctx.db,s.col)
     if(!c)continue
     const chip=btn(s.desc?'desc':'asc',c.name,(_e:MouseEvent,t:HTMLButtonElement)=>sorts(ctx,t),'pill filter-chip','',14)
-    chip.disabled=ctx.configLocked
+    chip.disabled=!canBrowse(ctx)
     controls.push(chip)
   }
   controls.push(...ruleButtons(ctx,state))
-  if(!ctx.configLocked){
+  if(canBrowse(ctx)){
     controls.push(btn('plus',L('筛选','Filter'),(_e:MouseEvent,t:HTMLButtonElement)=>filterChoices(ctx,t),'btn small subtle filter-add',L('添加筛选条件','Add filter'),14))
     if(ctx.personalFilters){
       controls.push(div('filter-save-actions',
         btn(null,L('重置','Reset'),()=>{const live=currentView(ctx);keepFilters(live,null);refreshResults(live)},'btn small filter-reset',L('恢复已保存的筛选和排序','Restore saved filters and sorts')),
-        btn(null,L('为所有人保存','Save for everyone'),()=>publishRules(ctx),'btn small filter-publish',L('当前仅对你生效，点击后更新共享视图','Only you see these changes until you save'))))
+        ctx.configLocked?null:btn(null,L('为所有人保存','Save for everyone'),()=>publishRules(ctx),'btn small filter-publish',L('当前仅对你生效，点击后更新共享视图','Only you see these changes until you save'))))
     }
   }
   if(!controls.length){chips.remove();return}
@@ -316,7 +317,7 @@ export function renderRules(ctx:DatabaseContext,bar:HTMLElement){
 }
 export function filters(ctx:DatabaseContext,target:Target,c?:Column|null,mode:FilterMode='filters'){
   ctx=currentView(ctx)
-  if(ctx.configLocked)return
+  if(!canBrowse(ctx)||(ctx.configLocked&&mode==='colors'))return
   if(mode==='colors')return advancedFilters(ctx,target,c,mode)
   if(!c)return filtersMenu(ctx,target)
   const state=filterState(filteredView(ctx))
@@ -446,7 +447,7 @@ function quickFilter(ctx:DatabaseContext,target:Target,c:Column,index:number){
   })
 }
 function advancedFilters(ctx:DatabaseContext,target:Target,c?:Column|null,mode:FilterMode='filters',adding=false,prepared:FilterDraft|null=null){
-  if(ctx.configLocked)return
+  if(!canBrowse(ctx)||(ctx.configLocked&&mode==='colors'))return
   const {v,db}=ctx,r=pos(target),color=mode==='colors'
   const root:FilterDraft=color?{filters:clone(v.colors||[]),logic:'and'}:clone(prepared||filterState(filteredView(ctx)))
   function add(prop:Column,group:RuleGroup=root){
@@ -521,7 +522,7 @@ function advancedFilters(ctx:DatabaseContext,target:Target,c?:Column|null,mode:F
 }
 export function sorts(ctx:DatabaseContext,target:Target,c?:Column){
   ctx=currentView(ctx)
-  if(ctx.configLocked)return
+  if(!canBrowse(ctx))return
   const {db}=ctx,r=pos(target),rules:Sort[]=clone(filteredView(ctx).sorts)
   if(c&&!rules.find(s=>s.col===c.id))rules.push({col:c.id,desc:false})
   if(!rules.length)return colPicker(ctx,r,prop=>sorts(ctx,r,prop),()=>true,L('排序依据','Sort by'))
@@ -770,9 +771,15 @@ function viewIdentity(ctx:DatabaseContext){
   }
   return {field,save,focus:!locked&&!matchMedia('(max-width:680px), (pointer:coarse)').matches?name:null}
 }
+function dbSourceTitle(ctx:DatabaseContext){
+  const host=S.doc?.pages[ctx.db.page]
+  return host?title(host):ctx.db.title
+}
 function viewOptions(ctx:DatabaseContext,target:Target){
   const r=pos(target),{p,b,v}=ctx
   pop(r,[
+    b.linked?item('arrowUpRight',L('前往数据源','Open source'),()=>openSource(ctx),dbSourceTitle(ctx)):null,
+    item('database',L('管理数据源','Manage data sources'),()=>sourceMenu(ctx,r)),
     item('settings',L('编辑视图','Edit view'),()=>settings(ctx,r)),
     submenu('eye',L('显示方式','Display as'),()=>displayOptions(ctx)),
     !ctx.configLocked?[item('pen',L('重命名','Rename'),()=>promptText(L('视图名称','View name'),v.name,(name:string)=>{if(name.trim())viewChange(ctx,()=>v.name=name.trim())})),
@@ -1097,6 +1104,8 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
   }
   const actions=div('db-actions')
   const search=ib('search',L('搜索','Search'),()=>{S.query[b.id]='';S.render('db:'+db.id);queueMicrotask(()=>$('.database[data-block="'+b.id+'"] .db-search input')?.focus())},'search-action')
+  const compact=p.showcase&&v.presentation&&!ctx.expanded
+  let searchBox:HTMLElement|null=null
   if(S.query[b.id]!=null){
     const close=()=>{
       searchSessionFor(b.id).cancel()
@@ -1108,7 +1117,7 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
           $('.db-toolbar .search-action',root)?.focus({preventScroll:true})
       })
     }
-    const field=input(S.query[b.id],L('搜索…','Search…'),(txt:string)=>{
+    const field=input(S.query[b.id],compact?L('输入并搜索…','Type to search…'):L('搜索…','Search…'),(txt:string)=>{
       S.query[b.id]=txt
       const session=searchSessionFor(b.id)
       const delay=ctx.db.order.length>2000?85:20
@@ -1118,16 +1127,18 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
         if(live.root?.isConnected)S.redrawRows?.(live)
       })
     },{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Escape'){stop(e);close()}},class:'plain-input'})
-    actions.append(div('db-search',icon('search',16),field,ib('x',L('关闭搜索','Close search'),close,'tiny',14)))
+    searchBox=div('db-search',icon('search',16),field,ib('x',L('关闭搜索','Close search'),close,'tiny',14))
+    if(!compact)actions.append(searchBox)
   }
-  if(!ctx.configLocked){
+  if(canBrowse(ctx)){
     append(actions,ib('filter',L('筛选','Filter'),(_e:MouseEvent,t:HTMLButtonElement)=>toggleFilters(ctx,t),'filter-action',17),
       ib('sort',L('排序','Sort'),(_e:MouseEvent,t:HTMLButtonElement)=>sorts(ctx,t),'sort-action'+(v.sorts.length?' blue':''),17))
   }
   const tools=toolsFor(ctx)
   if(tools.automation)actions.append(ib('bolt',L('自动化','Automations'),(_e:MouseEvent,t:HTMLButtonElement)=>automationMenu(ctx,t),'automation-action',17))
   if(tools.fill)actions.append(ib('autofill',L('AI 自动填充','AI Autofill'),(_e:MouseEvent,t:HTMLButtonElement)=>fillMenu(ctx,t),'autofill-action',17))
-  if(S.query[b.id]==null)actions.append(search)
+  if(!searchBox)actions.append(search)
+  else if(compact)actions.append(searchBox)
   if(!p.database)actions.append(ib(ctx.expanded?'minimize':'maximize',ctx.expanded?L('返回页面','Back to page'):L('展开为整页','Expand as full page'),()=>S.expandDB?.(p,b),'expand-action',17))
   actions.append(ib(ctx.configLocked?'lock':'settings',L('视图设置','View settings'),(_e:MouseEvent,t:HTMLButtonElement)=>settings(ctx,t),'view-settings',18))
   if(!ctx.locked&&!ctx.orderLocked&&v.layout!=='form'){
@@ -1145,6 +1156,15 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
     for(const child of Array.from(actions.children))if(!child.matches('.new-split,.view-settings'))child.remove()
     if(ctx.configLocked)actions.querySelector('.view-settings')?.remove()
     else actions.querySelector('.view-settings')?.classList.add('presentation-gear')
+  }
+  if(compact&&showTools){
+    // The visible actions belong to this view. Keep configuration one click
+    // away without inserting a second title or changing the card positions.
+    actions.querySelectorAll('.automation-action,.autofill-action,.expand-action').forEach(el=>el.remove())
+    if(showTabs||inlineTitle)actions.querySelector('.view-settings')?.remove()
+    else actions.querySelector('.view-settings')?.classList.add('compact-settings')
+    tabs.querySelector('.add-view')?.remove()
+    inlineTitle?.querySelector('.add-view')?.remove()
   }
   if(!showTabs)inlineTitle?.querySelector('.add-view')?.remove()
   const row=div('toolbar',inlineTitle||(showTabs?[tabs,picker]:null),actions)

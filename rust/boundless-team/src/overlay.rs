@@ -188,14 +188,31 @@ pub fn overlay(
             new["comments"] = c.clone();
         }
     }
+    // A projected record may omit its layout along with protected fields.
+    if old["primaryProperties"] != view["primaryProperties"] {
+        need(new["primaryProperties"] == view["primaryProperties"])?;
+        new["primaryProperties"] = old["primaryProperties"].clone();
+    }
     if s.u.public() {
         ensure(
             equal_keys(
                 old,
                 &new,
                 &[
-                    "template", "database", "trash", "parent", "locked", "icon", "cover", "font",
-                    "full", "small", "num", "created",
+                    "template",
+                    "database",
+                    "trash",
+                    "parent",
+                    "locked",
+                    "icon",
+                    "cover",
+                    "font",
+                    "full",
+                    "small",
+                    "showcase",
+                    "primaryProperties",
+                    "num",
+                    "created",
                 ],
             ),
             403,

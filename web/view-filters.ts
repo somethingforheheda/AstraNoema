@@ -7,7 +7,7 @@ import {activeFilters,clone,column,same,tagTypes} from './model.js'
 type FilterState={filters:FilterRule[];logic:'and'|'or';sorts:SortRule[]}
 type Draft={base:FilterState;state:FilterState}
 type FilterContext={
-  db:Database; p:{id:string}; b:{id:string}
+  db:Database; p:{id:string;showcase?:boolean}; b:{id:string}
   v:View&Required<Pick<View,'filters'|'sorts'>>
   configLocked?:boolean; filterUser?:string; personalFilters?:FilterState|null
 }
@@ -84,9 +84,22 @@ function store(key:string,draft:Draft|null){
     else sessionStorage.removeItem(key)
   }catch{ /* Memory remains available when storage is disabled. */ }
 }
+// Reader changes are ephemeral. Key by the mounted view object so an ACL
+// refresh or new share never recovers another viewer's search or filters.
+const readerFilters=new WeakMap<View,Draft>()
+export function canBrowse(ctx:FilterContext){
+  return !ctx.configLocked||!!(ctx.p.showcase&&ctx.v.presentation&&ctx.v.showToolbar)
+}
 export function attachFilters(ctx:FilterContext,user:string|null|undefined){
   ctx.filterUser=user||''
   ctx.personalFilters=null
+  if(ctx.configLocked&&canBrowse(ctx)){
+    const draft=readerFilters.get(ctx.v)
+    if(draft&&same(draft.base,filterState(ctx.v))&&valid(ctx.db,draft.state.filters)&&
+      draft.state.sorts.every(s=>column(ctx.db,s.col)))ctx.personalFilters=clone(draft.state)
+    else readerFilters.delete(ctx.v)
+    return
+  }
   if(!user)return
   const key=draftKey(ctx),draft=load(key)
   if(!draft)return
@@ -98,9 +111,14 @@ export function attachFilters(ctx:FilterContext,user:string|null|undefined){
   ctx.personalFilters=clone(draft.state)
 }
 export function keepFilters(ctx:FilterContext,proposed:Partial<FilterState>|null){
-  if(!ctx.filterUser||ctx.configLocked)return
+  if(!canBrowse(ctx)||(!ctx.configLocked&&!ctx.filterUser))return
   const base=filterState(ctx.v)
   const state=proposed&&filterState({...filteredView(ctx),...proposed})
   ctx.personalFilters=state&&!same(state,base)?clone(state):null
+  if(ctx.configLocked){
+    if(ctx.personalFilters)readerFilters.set(ctx.v,{base,state:ctx.personalFilters})
+    else readerFilters.delete(ctx.v)
+    return
+  }
   store(draftKey(ctx),ctx.personalFilters?{base,state:ctx.personalFilters}:null)
 }

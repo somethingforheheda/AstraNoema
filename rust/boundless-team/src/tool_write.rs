@@ -421,6 +421,41 @@ pub fn write(
         if a["parent_id"].yes() {
             move_to(doc, &id, a["parent_id"].s())?;
         }
+        if let Some(anchor) = a.get("under_toggle_id") {
+            require(a["parent_id"].yes(), "Select a parent page for the toggle")?;
+            let items = doc["pages"][a["parent_id"].s()]["blocks"].list_mut()?;
+            let at = items
+                .iter()
+                .position(|b| b["id"] == *anchor)
+                .ok_or_else(|| err(404, "Block not found"))?;
+            let mut link = items
+                .pop()
+                .ok_or_else(|| err(422, "Missing new page block"))?;
+            require(
+                link["type"] == "page" && link["page"] == id,
+                "Missing new page block",
+            )?;
+            let toggle = items.get(at).ok_or_else(|| err(422, "Select a toggle"))?;
+            let depth = toggle["depth"].n();
+            require(
+                toggle["type"] == "toggle" && (0..8).contains(&depth),
+                "Select a toggle with room for a child",
+            )?;
+            link["depth"] = (depth + 1).into();
+            for k in [
+                "columns",
+                "side",
+                "columnRatio",
+                "columnCount",
+                "columnWidths",
+                "columnPath",
+            ] {
+                if let Some(value) = toggle.get(k) {
+                    link[k] = value.clone();
+                }
+            }
+            items.insert(at + 1, link);
+        }
         if !doc["home"].yes() {
             doc["home"] = id.as_str().into();
         }

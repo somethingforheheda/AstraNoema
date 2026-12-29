@@ -242,7 +242,8 @@ function pageMenu(p, target, short = false) {
   const appearance = actions([fonts ? [
     fonts.row,
     toggle(L("\u5C0F\u53F7\u6587\u672C", "Small text"), p.small, (v) => change(title(p), () => p.small = v, true, p), "paragraph"),
-    toggle(L("\u5168\u5BBD", "Full width"), p.full, (v) => change(title(p), () => p.full = v, true, p), "maximize")
+    toggle(L("\u5168\u5BBD", "Full width"), p.full, (v) => change(title(p), () => p.full = v, true, p), "maximize"),
+    toggle(L("\u6A21\u677F\u6392\u7248", "Template layout"), p.showcase, (v) => change(title(p), () => p.showcase = v, true, p), "gallery")
   ] : null, !short ? renameItems : null]);
   const ai = short ? [] : actions([S.team?.ai.pageItems(p)]);
   const collaboration = actions([S.team?.pageItems(p, true)]);

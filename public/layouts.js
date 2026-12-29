@@ -616,7 +616,7 @@ function renderListView(ctx) {
   });
   return scroller;
 }
-function balanceCards(blockId, root) {
+function balanceCards(blockId, root, showcase) {
   if (typeof ResizeObserver !== "function") return;
   const grids = Array.from(root.querySelectorAll(".card-section>.cards")).filter((g) => g.childElementCount > 1);
   if (!grids.length) return;
@@ -628,8 +628,9 @@ function balanceCards(blockId, root) {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
       if (!root.isConnected) return;
-      const gap = 12, regular = Math.floor((width + gap) / (180 + gap));
-      const capacity = Math.max(1, Math.floor((width + gap) / (132 + gap)));
+      const gap = parseFloat(getComputedStyle(grids[0]).columnGap) || 12;
+      const regular = Math.floor((width + gap) / (180 + gap));
+      const capacity = Math.max(1, Math.floor((width + gap) / ((showcase ? 128 : 132) + gap)));
       for (const grid of grids) {
         const count = grid.childElementCount;
         const columns = Math.ceil(count / Math.ceil(count / capacity));
@@ -667,7 +668,7 @@ function renderGalleryView(ctx) {
       }
       root.append(section);
     }
-    if (v.presentation && v.cardSize === "small" && !showCardAdd(ctx)) balanceCards(ctx.b.id, root);
+    if (v.presentation && v.cardSize === "small" && !showCardAdd(ctx)) balanceCards(ctx.b.id, root, !!ctx.p.showcase);
     return root;
   }
   const minCardW = v.cardSize === "small" ? 180 : v.cardSize === "large" ? 315 : 236;

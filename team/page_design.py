@@ -88,6 +88,8 @@ def page_content(doc, pid, labels):
         blocks=blocks,
         full=bool(page.get("full")),
         small=bool(page.get("small")),
+        showcase=bool(page.get("showcase")),
+        primary_properties=page.get("primaryProperties", []) if page.get("db") in doc["dbs"] else [],
         font=page.get("font", "default"),
         has_cover=bool(page.get("cover")), cover_position=page.get("position", 50),
         locked=bool(page.get("locked")),

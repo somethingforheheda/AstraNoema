@@ -110,8 +110,12 @@ pub fn project_page(s: &Scope, mut p: J) -> Result<J> {
             p["props"] = json!({});
             p.drop_key("db");
             p.drop_key("num");
+            p.drop_key("primaryProperties");
         } else {
             let cols = s.columns(&did)?;
+            if map_strings(&p["primaryProperties"]).any(|k| s.column(&did, k) == 0) {
+                p.drop_key("primaryProperties");
+            }
             p["props"].map_mut()?.retain(|k, v| {
                 let Some(c) = cols.get(k) else {
                     return false;

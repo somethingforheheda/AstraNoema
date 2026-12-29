@@ -323,8 +323,12 @@ def project_page(s, p):
             p["props"] = {}
             p.pop("db", None)
             p.pop("num", None)
+            p.pop("primaryProperties", None)
         else:
             cols = columns(s, did)
+            if any(not s.column(did, k) for k in p.get("primaryProperties", [])):
+                # A shared view must not disclose a hidden property ID.
+                p.pop("primaryProperties", None)
             for k, v in list(p["props"].items()):
                 typ = cols.get(k, {}).get("type")
                 if (not typ or not s.column(did, k) or typ == "person" and s.u.public
@@ -622,6 +626,9 @@ def overlay(s, kind, old, view, new, creating, layouts=None):
         need(new.get("comments") == view.get("comments"))
         if "comments" in old:
             new["comments"] = old["comments"]
+    if old.get("primaryProperties") != view.get("primaryProperties"):
+        need(new.get("primaryProperties") == view.get("primaryProperties"))
+        new["primaryProperties"] = old["primaryProperties"]
     if s.u.public:
         need(
             not changed_attrs(
@@ -638,6 +645,8 @@ def overlay(s, kind, old, view, new, creating, layouts=None):
                     "font",
                     "full",
                     "small",
+                    "showcase",
+                    "primaryProperties",
                     "num",
                     "created",
                 ],

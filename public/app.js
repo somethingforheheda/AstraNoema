@@ -16,6 +16,11 @@ const sessionActive = () => !lifetime.signal.aborted && S.team === editorTeam &&
 const small = () => matchMedia("(max-width:760px)").matches;
 const returnPoints = /* @__PURE__ */ new Map();
 let clearOutline;
+let clearPeekOutline;
+function releasePeekOutline() {
+  clearPeekOutline?.();
+  clearPeekOutline = void 0;
+}
 let cancelReturn;
 let lastPage;
 function leavePoint(el = document.activeElement) {
@@ -202,6 +207,7 @@ function closePeek() {
   setPeek(null);
   S.team?.ai.contextChanged?.();
   const peek = $("#peek");
+  releasePeekOutline();
   if (peek) peekOut(peek);
   if (peekRevision !== S.editSerial) render();
   else $$(".db-cell.focused,.db-cell.in-range").forEach((el) => el.classList.remove("focused", "in-range"));
@@ -261,6 +267,7 @@ function stepPeek(n) {
   }
 }
 function renderPeek() {
+  releasePeekOutline();
   const root = $("#peek"), p = S.peekId ? S.doc?.pages[S.peekId] : void 0;
   const hadPeekFocus = !!root?.contains(document.activeElement);
   if (!isAccessible(p)) {
@@ -284,6 +291,7 @@ function renderPeek() {
     const before = surfaceState(panel);
     const body = $(".peek-scroll", panel), scrollTop = body?.scrollTop || 0;
     const offset = body ? ($(".page-content", body)?.getBoundingClientRect().top || 0) - body.getBoundingClientRect().top : 0;
+    releasePeekOutline();
     peekOut(root, true);
     navigate(p);
     const dest = $("#scroll");
@@ -332,6 +340,13 @@ function renderPeek() {
   root.replaceChildren(overlay);
   const nextScroll = $("#peek .peek-scroll");
   if (prevTop && nextScroll) nextScroll.scrollTop = prevTop;
+  if (nextScroll && p.showcase) {
+    clearPeekOutline = mountOutline(nextScroll, p, (id) => {
+      const current = S.peekId ? S.doc?.pages[S.peekId] : void 0;
+      if (sessionActive() && current?.id === p.id && isAccessible(current))
+        jumpTo(current, id, void 0, "start");
+    });
+  }
   const dir = peekDir;
   peekDir = 1;
   peekIn(overlay, center, p.id, closePeek, prior, dir);
@@ -511,6 +526,7 @@ async function start() {
   const { signal } = lifetime;
   window.addEventListener("bl:end", () => {
     clearOutline?.();
+    releasePeekOutline();
     resetJumpReveals();
     lifetime.abort();
     cancelReturn?.();

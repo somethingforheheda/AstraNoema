@@ -148,6 +148,11 @@ function addRow(ctx, options = {}) {
 function databaseTitle(ctx) {
   const { db, b, p } = ctx;
   if (!ctx.expanded && (p.database || (b.hideTitle ?? ctx.v.presentation))) return null;
+  if (p.showcase && ctx.v.presentation && !ctx.expanded) {
+    const jump = btn(null, db.title, () => b.linked ? openSource(ctx) : S.expandDB?.(p, b), "db-title db-title-link", b.linked ? L("\u524D\u5F80\u6570\u636E\u6E90", "Open source") : L("\u5C55\u5F00\u4E3A\u6574\u9875", "Expand as full page"));
+    jump.dataset.source = db.id;
+    return div("db-title-row", jump, ib("more", L("\u6570\u636E\u5E93\u64CD\u4F5C", "Database options"), (_e, t) => settings(ctx, t), "db-name-more tiny"));
+  }
   const canEdit = () => !ctx.configLocked && canDescribeDatabase(p, db);
   const name = h("div", {
     class: "db-title",
@@ -184,7 +189,8 @@ function databaseTitle(ctx) {
 }
 function databaseHeading(ctx) {
   const name = databaseTitle(ctx);
-  const single = !!name && !ctx.expanded && ctx.b.views.length === 1;
+  ctx.root.classList.toggle("gallery-tools", !!(ctx.p.showcase && ctx.v.presentation && ctx.v.showToolbar && !ctx.expanded));
+  const single = !!name && !ctx.expanded && ctx.b.views.length === 1 && !(ctx.p.showcase && ctx.v.showTabs);
   ctx.root.classList.toggle("single-toolbar", single);
   if (single) return [toolbar(ctx, name)];
   return [name, toolbar(ctx)].filter((node) => Boolean(node));

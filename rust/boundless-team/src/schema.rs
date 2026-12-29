@@ -114,6 +114,8 @@ pub fn page(p: &J) -> Result<()> {
         p["title"].is_string()
             && p["props"].is_object()
             && strings(p, &["icon", "font", "parent", "db"])
+            && p.get("showcase").is_none_or(J::is_boolean)
+            && p.get("primaryProperties").is_none_or(ids)
             && ["parent", "db"]
                 .iter()
                 .all(|k| p[*k].is_null() || ident(p[*k].s()))

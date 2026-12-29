@@ -71,6 +71,16 @@ fn build_col(doc: &mut J, did: &str, def: &J) -> Result<J> {
         }
         _ => (),
     }
+    if let Some(palette) = def.get("option_colors") {
+        let opts = c["options"].list_mut()?;
+        require(
+            matches!(typ, "select" | "multi" | "status") && opts.len() == palette.items().len(),
+            "Supply one color per distinct option",
+        )?;
+        for (option, color) in opts.iter_mut().zip(palette.items()) {
+            option["color"] = color.clone();
+        }
+    }
     doc["dbs"][did]["columns"].list_mut()?.push(c.clone());
     Ok(c)
 }
@@ -559,6 +569,24 @@ pub fn view(doc: &mut J, a: &J, name: &str) -> Result<J> {
             hidden.push(c["id"].clone());
         }
         v["hidden"] = unique(&J::Array(hidden));
+    }
+    if let Some(keys) = a.get("column_order") {
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        for key in map_strings(keys) {
+            let cid = &col(d, key)?["id"];
+            require(seen.insert(cid.s()), "Duplicate property in column order")?;
+            order.push(cid.clone());
+        }
+        v["columnOrder"] = J::Array(order);
+    }
+    if let Some(widths) = a.get("column_widths") {
+        let mut seen = HashSet::new();
+        for item in widths.items() {
+            let key = col(d, item["property"].s())?["id"].s();
+            require(seen.insert(key), "Duplicate property in column widths")?;
+            v["widths"][key] = item["width"].clone();
+        }
     }
     if let Some(rules) = a.get("sorts") {
         let mut sorts = vec![];

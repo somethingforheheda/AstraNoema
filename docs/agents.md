@@ -174,6 +174,31 @@ curl -fsS -H 'X-Boundless: 1' -H 'Content-Type: application/json' \
 - `set_widget` 指定 `page_id` 和 `kind`（`clock`、`calendar` 或 `embed`）。省略 `block_id` 会追加组件，指定已有组件 ID 会替换该组件的设置。可用 `tone`（`cream`、`rose`、`sage`、`auto`）、`height`（120 至 1200 像素）和 `caption`。仅 `embed` 需要 `url`，读者点击后连接外部 HTTPS 站点。目标站点可能禁止嵌入。
 - 批量创建组件、关联视图再分栏时，可在 `lanes` 内用 `{"$from":"0.block_id"}` 引用第一步返回的块。`append_markdown` 的 `block_id` 指向本次插入的第一块。移除关联视图不会删除数据源。预演返回的临时 ID 不能直接用于正式提交。
 
+#### 带操作栏的模板页
+
+在 `format_page` 中设 `showcase: true` 开启模板排版，可与 `full: true` 一起使用。给记录传 `primary_properties`，可按给定顺序优先显示属性，并把其余可见属性放入折叠区。这里接受属性名或 ID，不含标题。空数组恢复默认。单独授权了记录正文时，站内 AI 只改正文样式。选择来源数据库后才能调整记录的属性排版。
+
+下面的示例在指定折叠块下插入「模板数据库」，让表格、画廊使用同一菜单。将占位符换成最新读取的父页、折叠块、数据库 ID 和版本。页面需可写，数据库需允许创建相应视图。
+
+```json
+{
+  "if_revision": 52,
+  "dry_run": true,
+  "request_id": "menu-layout-52",
+  "operations": [
+    {"tool":"create_page","arguments":{"parent_id":"parent","under_toggle_id":"toggle","title":"模板数据库"}},
+    {"tool":"format_page","arguments":{"page_id":{"$from":"0.id"},"showcase":true,"full":true}},
+    {"tool":"link_database","arguments":{"page_id":{"$from":"0.id"},"database_id":"menu","name":"表格","layout":"table","hide_title":false,"column_order":["title","类别","常做"],"column_widths":[{"property":"类别","width":200}]}},
+    {"tool":"create_view","arguments":{"page_id":{"$from":"0.id"},"block_id":{"$from":"2.block_id"},"database_id":"menu","name":"配方画廊","layout":"gallery","presentation":true,"show_toolbar":true,"show_tabs":true,"card_ratio":"16:9","preview":"cover","peek":"center","filters":[{"property":"常做","op":"checked"}]}}
+  ]
+}
+```
+
+- `under_toggle_id` 只用于新子页，必须指向 `parent_id` 页内的折叠块。子页排在已有折叠内容前面，继承该块的分栏位置。
+- `create_view` 和 `update_view` 同时接收 `page_id` 和 `block_id` 时作用于指定关联块。省略这两个值会操作源表。各视图独立保存筛选、排序、字段顺序和列宽。
+- `column_order` 依次列出属性名或 ID，未列出的字段沿用表结构顺序。`column_widths` 只改传入字段，宽度范围为 60 至 1200 像素。新建单选、多选和状态字段时，`option_colors` 可按去重后的非空选项顺序指定标签颜色。
+- `presentation: true` 配合 `show_toolbar: true` 和 `show_tabs: true` 可保留交互入口。只读访客在模板页临时调整筛选和排序，不会改写已保存视图。点当前标签可打开视图设置或查看数据源。
+
 ### Markdown 正文
 
 `create_page`、`create_record`、`append_markdown` 和批量内的同名操作共用同一套解析规则。普通段落之间用空行分隔，连续空行不会新增空白区块。同一段文字内换行保留为行内换行。代码围栏内的空行和缩进原样保留。读取 Markdown 时相邻普通段落也以空行分隔，便于再次写入。

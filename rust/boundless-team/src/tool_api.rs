@@ -284,6 +284,8 @@ pub fn query(doc: &J, name: &str, a: &J) -> Result<J> {
                 "font":p["font"].as_str().unwrap_or("default"), "has_cover":p["cover"].yes(),
                 "cover_position":p["position"].as_i64().unwrap_or(50)}));
             for (key, field) in [
+                ("showcase", "showcase"),
+                ("primary_properties", "primaryProperties"),
                 ("card_focus_x", "cardFocusX"),
                 ("card_focus_y", "cardFocusY"),
             ] {

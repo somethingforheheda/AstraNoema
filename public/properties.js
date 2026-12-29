@@ -1535,7 +1535,17 @@ function rowProperties(p, db) {
       div("prop-value cluster", children.map(open))
     ));
   }
-  for (const c of db.columns.filter((c2) => c2.type !== "title" && !c2.hideOnPage)) {
+  const available = db.columns.filter((c) => c.type !== "title" && !c.hideOnPage);
+  const order = new Set(Array.isArray(p.primaryProperties) ? p.primaryProperties : []);
+  const byId = new Map(available.map((c) => [c.id, c]));
+  const primary = Array.from(order).flatMap((id) => byId.get(id) ?? []);
+  const rest = primary.length ? available.filter((c) => !order.has(c.id)) : [];
+  const more = h(
+    "details",
+    { class: "secondary-props" },
+    h("summary", {}, L("\u53E6\u6709 " + rest.length + " \u4E2A\u5C5E\u6027", rest.length + " more properties"))
+  );
+  for (const c of primary.length ? [...primary, ...rest] : available) {
     const key = btn(typeIcon(c, 17), c.name, (_e, t) => columnMenu(ctx, c, t), "prop-key");
     const value2 = h(
       "div",
@@ -1564,8 +1574,10 @@ function rowProperties(p, db) {
         if (value2.isConnected) uploadCellFiles(ctx, p, c, [...e.clipboardData.files]);
       };
     }
-    root.append(div("prop-pair", key, value2));
+    const section = primary.length && !order.has(c.id) ? more : root;
+    section.append(div("prop-pair", key, value2));
   }
+  if (rest.length) root.append(more);
   if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (_e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }

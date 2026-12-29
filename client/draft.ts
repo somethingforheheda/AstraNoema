@@ -428,6 +428,7 @@ function designPreview(p: Page, ops: DraftOperation[], compare: boolean) {
     frame.className =
       'bl-design-body' +
       (next.full ? ' wide' : '') +
+      (next.showcase ? ' showcase' : '') +
       (next.small ? ' small' : '') +
       ' font-' +
       (font && Object.hasOwn(fontNames, font) ? font : 'default')

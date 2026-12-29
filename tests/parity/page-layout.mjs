@@ -344,3 +344,145 @@ test('narrow dashboard lanes keep calendar controls, list fields and clock marks
     }
   })
 })
+
+test('an interactive gallery aligns its caption, view tab and reader tools with the cards', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, api, errors } = await fixture(base, browser, (pages, db) => {
+      pages.cafe.showcase = true
+      pages.drink0.blocks = [
+        block('first', 'h1', { html: '材料' }),
+        ...Array.from({ length: 32 }, (_, i) => block('line' + i, 'text', { html: '内容 ' + i })),
+        block('last', 'h2', { html: '品鉴笔记' }),
+      ]
+      const right = { columns: 'season', side: 1, columnWidths: [3, 5] }
+      const controls = {
+        presentation: true,
+        showTabs: true,
+        showToolbar: true,
+        showPageIcon: true,
+        preview: 'cover',
+        cardRatio: '16:9',
+        peek: 'center',
+        name: 'Recipe Gallery',
+        filters: [{ col: 'picked', op: 'checked', value: '' }],
+      }
+      db.columns.push(
+        { id: 'picked', name: '今日', type: 'check', width: 120, options: [] },
+        { id: 'note', name: '备注', type: 'text', width: 200, options: [] },
+      )
+      for (const [i, key] of db.order.entries()) {
+        Object.assign(pages[key], {
+          showcase: true,
+          primaryProperties: ['picked'],
+          props: { picked: i < 2, note: '配方' },
+        })
+      }
+      pages.cafe.blocks = [
+        block('copy', 'text', { columns: 'season', side: 0, columnWidths: [3, 5], html: '备料' }),
+        block('heading', 'h1', { ...right, color: 'yellow', bg: true, html: '当季特调' }),
+        block('caption', 'text', { ...right, html: '<em>季节限定</em>' }),
+        { ...gallery('featured', controls), ...right, linked: true, hideTitle: true },
+        gallery('src', { ...controls, filters: [], name: '全部' }),
+      ]
+    })
+    try {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.setViewportSize({ width: 1462, height: 920 })
+      await page.locator('#sidebar .side-close-toggle').click()
+      const linked = page.locator('#scroll .database[data-block="featured"]')
+      const zone = linked.locator('.db-toolbar')
+      const tab = zone.getByRole('tab', { name: 'Recipe Gallery' })
+      const cards = linked.locator('.record-card')
+      await tab.waitFor()
+      await page.waitForFunction(() => document.querySelector('#scroll .doc')?.clientWidth === 1462)
+      const left = await page.locator('[data-bid="caption"] .rich').boundingBox()
+      const top = await page.locator('[data-bid="heading"]').boundingBox()
+      const first = await cards.first().boundingBox(),
+        label = await tab.boundingBox()
+      assert.ok(
+        Math.abs(label.x - left.x) < 1 && Math.abs(label.x - first.x) < 1,
+        JSON.stringify({ label, left, first }),
+      )
+      assert.ok(
+        Math.abs(label.y - top.y - 93) < 2 && Math.abs(first.y - label.y - 52) < 2,
+        JSON.stringify({ first, label, top }),
+      )
+      assert.equal(await zone.locator('.db-actions>button:visible').count(), 3)
+      assert.equal(await cards.count(), 2)
+      await zone.locator('.filter-action.blue').click()
+      await zone.locator('.filter-rule').waitFor()
+      const expanded = await cards.first().boundingBox()
+      assert.ok(Math.abs(expanded.y - label.y - 101) < 3, JSON.stringify({ expanded, label }))
+      await zone.locator('.filter-action').click()
+      await zone.locator('.sort-action').click()
+      await page.getByText('排序依据', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await zone.locator('.search-action').click()
+      const search = zone.locator('.db-search input')
+      const filter = await zone.locator('.filter-action').boundingBox()
+      const sort = await zone.locator('.sort-action').boundingBox()
+      const input = await search.boundingBox()
+      assert.ok(filter.x < sort.x && sort.x < input.x && Math.abs(sort.y - input.y) < 3)
+      await search.fill('配方 1')
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-block="featured"] .record-card').length === 1,
+      )
+      assert.match(await cards.first().innerText(), /配方 1/)
+      await search.press('Escape')
+      await tab.click()
+      await page.getByText('前往数据源', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await cards.first().click()
+      const panel = page.locator('.peek-panel')
+      const outline = panel.locator('.outline-rail')
+      assert.equal(await outline.getAttribute('aria-controls'), 'peek-outline-list')
+      await outline.click()
+      await panel.locator('[data-heading="last"]').click()
+      await page.waitForFunction(() => document.querySelector('.peek-scroll').scrollTop > 160)
+      await panel.locator('.secondary-props summary').click()
+      assert.equal(await panel.locator('.prop-pair:visible').count(), 2)
+      await saved(page, () => panel.locator('.prop-value[aria-label="今日"]').click())
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-block="featured"] .record-card').length === 1,
+      )
+      assert.equal((await api('sync')).doc.pages.drink0.props.picked, false)
+      assert.equal(await page.locator('#peek-outline-list').count(), 0)
+      assert.equal(await page.locator('[data-block="src"] .record-card').count(), 6)
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
+test('locked template galleries allow ephemeral sorting without changing the source or sharing drafts', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, api, errors } = await fixture(base, browser, (pages, db) => {
+      pages.cafe.showcase = true
+      pages.cafe.locked = true
+      pages.cafe.blocks = [
+        gallery('browse', { presentation: true, showTabs: true, showToolbar: true, peek: 'center' }),
+      ]
+      db.locked = true
+    })
+    try {
+      const original = (await api('sync')).doc
+      const section = page.locator('[data-block="browse"]')
+      const sort = section.locator('.sort-action')
+      await sort.click()
+      await page.getByText('排序依据', { exact: true }).waitFor()
+      await page.locator('.menu-scroll .item').filter({ hasText: '饮品' }).click()
+      await page.getByRole('button', { name: '完成', exact: true }).last().click()
+      await section.locator('.filter-reset').waitFor()
+      assert.equal(await section.locator('.filter-publish').count(), 0)
+      assert.equal(await section.locator('.new-split').count(), 0)
+      await section.locator('.filter-reset').click()
+      await section.locator('.filter-reset').waitFor({ state: 'hidden' })
+      assert.deepEqual((await api('sync')).doc, original)
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})

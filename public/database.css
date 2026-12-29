@@ -701,3 +701,74 @@
 .database:hover .presentation-gear,.db-actions>.presentation-gear:focus-visible,.db-actions>.presentation-gear[aria-expanded=true]{opacity:1}
 @media(hover:none){.db-actions>.presentation-gear{opacity:1}}
 @media print{.presentation-gear{display:none}}
+
+/* A presentation can still expose the tools a reader uses. */
+.gallery-tools .toolbar .search-action{order:0}
+.gallery-tools .db-actions .compact-settings{width:28px}
+.db-title-row .db-title-link{display:flex;align-items:center;outline-offset:1px;cursor:pointer;border-radius:6px;padding:0 4px;text-align:start}
+.db-title-link:hover{background:var(--hover)}
+.secondary-props>summary{cursor:pointer;color:var(--muted);font-size:14px;line-height:30px;border-radius:5px;padding-inline:8px}
+.secondary-props>summary:hover{background:var(--hover)}
+.secondary-props>summary:focus-visible{outline:2px solid var(--blue)}
+.showcase .row-props{padding:0 0 10px;margin:0 0 28px;position:relative}
+.showcase .row-props:has(>.secondary-props){padding-bottom:0;margin-bottom:10px;border:0}
+@media (hover:hover) and (min-width:900px){
+  .showcase .row-props>.add-prop{position:absolute;bottom:6px;inset-inline-end:0;opacity:0}
+  .showcase .row-props:not(:has(>.secondary-props))>.add-prop{bottom:auto;top:100%}
+  .showcase .row-props:is(:hover,:focus-within)>.add-prop{opacity:1;background:var(--pop)}
+}
+.showcase .row-props .prop-pair{margin:0;grid-template-columns:min(168px,33%) minmax(0,1fr);gap:0}
+.showcase .row-props :is(.prop-key,.prop-value){min-height:38px;padding:8px 6px 8px 0}
+.showcase .row-props .prop-key{font-size:14px}
+.showcase .row-props .prop-value{font-size:14px}
+.showcase .row-props .add-prop{color:var(--muted)}
+.showcase .db-title-row{margin-bottom:10px}
+.showcase .gallery-tools>.db-toolbar>.toolbar{height:auto;min-height:32px;margin-bottom:0}
+.showcase .gallery-tools .db-actions .icon-btn{height:28px;width:28px}
+.showcase .gallery-tools .db-tabs{gap:3px}
+.showcase .gallery-tools .view-tab{font-size:14px;height:32px;gap:9px;padding-inline:13px 11.5px;font-weight:500}
+.showcase .gallery-tools .view-tab.icon-only{padding-inline:12px}
+.showcase .gallery-tools :is(.view-tab,.mobile-view) .i-gallery path{d:path("M5 3.5h3a2 2 0 0 1 2 2V8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2Zm11 0h3a2 2 0 0 1 2 2V8a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2ZM5 14h3a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V16a2 2 0 0 1 2-2Zm11 0h3a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2V16a2 2 0 0 1 2-2Z")}
+.showcase .gallery-tools .db-search{width:clamp(120px,22cqw,178px);gap:6px}
+.showcase .gallery-tools .db-search:focus-within{background:transparent}
+.showcase .gallery-tools .db-search .plain-input{font-size:14px}
+.showcase .gallery-tools .rule-chips{border-top:1px solid var(--border2);margin-top:8px;padding:11px 0 3px}
+.showcase .gallery-tools .rule-chips .filter-chip{font-size:13px}
+.showcase .gallery-tools .rule-chips .filter-add{font-size:13px}
+.showcase .gallery-tools .view-tab.active{background:color-mix(in srgb,var(--fg) 6%,var(--bg));font-weight:500}
+.showcase .gallery-tools .db-toolbar:has(.rule-chips){margin-bottom:0}
+.showcase .gallery-tools .db-canvas>.cards-view:not(.vlayout-body){padding:0;margin:20px 0 0}
+.showcase .gallery-tools .db-canvas>.cards-view.list{margin-top:9px}
+.showcase .cards-view.gallery:not(.vlayout-body){--card-width:250px}
+.showcase .cards-view.gallery.size-small:not(.vlayout-body){--card-width:180px}
+.showcase .cards-view.gallery.size-large:not(.vlayout-body){--card-width:335px}
+.showcase .gallery:not(.vlayout-body) .cards{gap:16px}
+.showcase .gallery:not(.vlayout-body) .record-card{border-radius:10px;box-shadow:0 0 0 1px color-mix(in srgb,var(--fg) 9%,transparent),0 2px 4px #0001}
+.showcase .gallery:not(.vlayout-body) .card-content{padding:10px 11px 9px;font-size:15px;line-height:21px}
+.showcase .gallery:not(.vlayout-body) .card-name{font-weight:560}
+.showcase .gallery:not(.vlayout-body) .card-fields:not(:empty){margin-top:8px;min-height:26px;gap:4px 9px}
+.showcase .gallery:not(.vlayout-body) .card-preview{position:relative;border:0}
+.showcase .gallery:not(.vlayout-body) .card-preview::after{content:"";position:absolute;inset:auto 0 0;height:1px;background:color-mix(in srgb,var(--fg) 5%,transparent);pointer-events:none}
+.showcase .database.layout-gallery:not(.expanded)>.db-canvas:has(>.gallery:not(.vlayout-body)){overflow:visible}
+.showcase .gallery-tools .toolbar .db-actions>.icon-btn .ic{width:16px;height:16px}
+.showcase .gallery-tools .toolbar .db-actions{padding-inline-end:1px}
+.showcase .gallery-tools .view-tab .ic{width:17px;height:17px}
+:root[data-theme=light] .showcase .gallery-tools .view-tab.active{background:#f2f1f1}
+:root[data-theme=light] .showcase .gallery:not(.vlayout-body) .record-card{box-shadow:0 0 0 1px #19191913,0 2px 3px #19191908,0 4px 12px #19191904}
+.showcase .list:not(.vlayout-body) .record-list{min-height:32px;padding:3px 8px;border:0;font-size:14px}
+.showcase .list:not(.vlayout-body) .card-prop .tag{font-size:12px}
+@container db-toolbar (min-width:124px){
+  .gallery-tools .toolbar .db-actions>.sort-action{display:flex}
+}
+@container db-toolbar (max-width:440px){
+  .gallery-tools .toolbar:has(.db-search) .compact-settings{display:none}
+}
+@container (max-width:600px){
+  .showcase .gallery-tools .db-canvas>.cards-view.gallery{margin-top:12px}
+  .showcase .gallery-tools .db-actions>.icon-btn{width:32px;height:36px}
+  .showcase .gallery-tools .db-actions>.icon-btn .ic{width:17px;height:17px}
+  .showcase .gallery-tools .toolbar .mobile-view{max-width:min(65%,calc(100% - 104px))}
+  .showcase .gallery-tools .toolbar:has(.new-split){flex-wrap:wrap}
+  .showcase .gallery:not(.vlayout-body) .cards{gap:12px}
+  .showcase .gallery:not(.vlayout-body) .card-content{padding:8px;font-size:14px}
+}

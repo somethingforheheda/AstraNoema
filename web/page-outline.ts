@@ -27,14 +27,14 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
   const rail = document.createElement('button')
   const list = document.createElement('div')
   const label = L('页面目录', 'Page outline')
-  nav.className = 'page-outline'
+  nav.className = page.showcase ? 'page-outline template-outline' : 'page-outline'
   nav.setAttribute('aria-label', label)
   rail.type = 'button'
   rail.className = 'outline-rail'
   rail.setAttribute('aria-label', label)
-  rail.setAttribute('aria-controls', 'page-outline-list')
+  list.id = scroll.classList.contains('peek-scroll') ? 'peek-outline-list' : 'page-outline-list'
+  rail.setAttribute('aria-controls', list.id)
   rail.setAttribute('aria-expanded', 'false')
-  list.id = 'page-outline-list'
   list.className = 'outline-list'
   list.hidden = true
   nav.append(rail, list)
@@ -43,6 +43,7 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
   let headings: Heading[] = [], positions: Position[] = []
   let selected = -1, frame = 0, timer = 0, measure = true
   let pinned = false, requested = -1
+  let titleOffset = 0
   const marks: HTMLElement[] = []
   let rows: HTMLButtonElement[] = []
   let lastStart = -1
@@ -66,12 +67,21 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
     if (!nav.isConnected) return
     if (measure) {
       const origin = scroll.getBoundingClientRect().top - scroll.scrollTop
+      if (page.showcase && page.cover) {
+        const title = article.querySelector('.page-title')
+        titleOffset = title ? title.getBoundingClientRect().top - origin + scroll.offsetTop + 8 : 0
+      }
       positions = []
       headings.forEach(({ node }, index) => {
         if (node?.isConnected) positions.push({ index, y: node.getBoundingClientRect().top - origin })
       })
       positions.sort((a, b) => a.y - b.y || a.index - b.index)
       measure = false
+    }
+    // Start beside the title. The rail should not sit on a full-bleed cover.
+    if (titleOffset) {
+      const offset = Math.round(Math.max(0, titleOffset - scroll.scrollTop))
+      nav.style.top = offset ? 'max(clamp(68px,19%,210px),min(48%, ' + offset + 'px))' : ''
     }
     const end = scroll.scrollHeight - scroll.clientHeight
     // A jump to the right column or a short final section can share its

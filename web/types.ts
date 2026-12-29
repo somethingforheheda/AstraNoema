@@ -333,6 +333,8 @@ export interface Page {
   locked?: boolean
   template?: boolean
   notionLayout?: boolean
+  showcase?: boolean
+  primaryProperties?: string[]
   cardFocusX?: number
   cardFocusY?: number
   db?: string

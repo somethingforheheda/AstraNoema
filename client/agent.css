@@ -1981,3 +1981,6 @@ body.resizing.bl-ai-resizing-height * {
 .bl-pdf-nav { flex:1; flex-wrap:wrap }
 .bl-pdf-nav .bl-pdf-original { text-decoration:none; margin-inline-start:auto }
 .bl-pdf-text { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; padding:12px }
+
+.bl-design-body.showcase .bl-design-columns { gap:clamp(12px,3%,40px); margin-block:18px }
+.bl-design-body.showcase > h2 {font-size:2em;line-height:1.2}

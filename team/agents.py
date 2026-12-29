@@ -89,7 +89,9 @@ add_property: database_id,column. create_record: database_id,title,properties (k
 update_record: page_id,title or properties. create_view: database_id,name,layout (table,board,gallery,calendar,timeline,list,chart,form), optional group_by, date_column, chart (bar,column,line,donut), chart_value.
 update_view: database_id,view_id, name or layout, optional group_by, date_column, chart (bar,column,line,donut), chart_value.
 link_database: page_id, database_id, name, layout, optional filters, sorts, hidden, peek. Appends a new independent view of the selected source, never copies records. update_view on a linked block needs page_id and block_id too.
-View controls: card_size (small/medium/large), card_ratio (auto/original/16:9/4:3/1:1 or W:H), preview (none/cover/content/file property), fit, focus_x/y (0..100), show_page_icon, hide_title, presentation. Use presentation=true for uncluttered galleries, override show_toolbar, show_tabs, show_new, show_card_add or show_edit if requested.
+View controls: card_size (small/medium/large), card_ratio (auto/original/16:9/4:3/1:1 or W:H), preview (none/cover/content/file property), fit, focus_x/y (0..100), show_page_icon, hide_title, presentation. For an interactive template use format_page with showcase=true and full=true, then presentation=true with show_toolbar=true and show_tabs=true to keep the view name, filter, sort and search. For a title and no tabs, set hide_title=false and show_tabs=false.
+Use column_order (ordered property names or IDs) and column_widths [{property,width}] for view-specific tables. New choice properties can set option_colors (one color per distinct option). create_page accepts under_toggle_id to place a new subpage under an existing toggle on parent_id. To make a database hub on that subpage use link_database for each existing source, then create_view with its block_id, page_id and database_id for more tabs. Keep one source per dataset. Never copy rows to imitate linked views.
+Use presentation=true for uncluttered galleries, override show_toolbar, show_tabs, show_new, show_card_add or show_edit if requested.
 set_widget: page_id, kind=clock/calendar/embed, optional block_id to reconfigure, tone=cream/sage/rose/auto, height=120..1200, caption. For embed only, use the HTTPS URL explicitly supplied by the user. Do not invent external addresses.
 IDs must come from the selected sources or a previous proposed result. Use returned block_id values for later layout proposals in this plan.
 Return one short summary with sources. The application displays approval and write status separately."""
@@ -121,7 +123,8 @@ Do not invent real issues, owners or status. If details are missing provide a us
 Summarize the proposed content briefly. Never claim it has been applied."""
 
 DESIGN_GUIDE = """For visual-only requests to redesign the page, create a concrete proposal with propose, preserving text and links.
-format_page: page_id, optional full (boolean), small (boolean), font (default/serif/mono,
+format_page: page_id, optional full (boolean), small (boolean), showcase (boolean for spacious template styling),
+primary_properties (record only, ordered visible property names or IDs, extras are folded, [] restores all), font (default/serif/mono,
 kai 楷体, fangsong 仿宋, rounded 圆体, hand 手札体, xingkai 行楷, weibei 魏碑), optional
 blocks (array of {block_id, type?, color?, background?, emoji?}). Use existing block IDs. Convert only among
 text, h1, h2, h3, bullet, number, quote and callout. Emoji is for callout only. Use color default, gray,
@@ -533,6 +536,7 @@ class Proposal:
             )
         ):
             did, parent = self.record_guard
+            need("primary_properties" not in args, "调整记录属性排版时，请同时选中来源数据库")
             view = {
                 **candidate,
                 "dbs": {**candidate["dbs"], did: {"page": parent}},

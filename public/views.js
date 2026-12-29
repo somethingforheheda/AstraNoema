@@ -3,7 +3,7 @@ import {S, change, title, pageURL} from './state.js'
 import {column, viewDateColumn, col, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
 import {$, $$, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu, pageIcon} from './ui.js'
 import {typeIcon, typeName, viewChange, recordChange, propertySettings, chooseColumnType} from './properties.js'
-import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters} from './view-filters.js'
+import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters, canBrowse} from './view-filters.js'
 import {animateUI} from './motion.js'
 import {validCardRatio} from './page-layout.js'
 import {QuerySession} from './db-query.js'
@@ -180,7 +180,7 @@ function currentView(ctx) {
   return live && ["p", "db", "v", "b", "filterUser", "access"].every((key) => live[key] === ctx[key]) ? live : ctx;
 }
 function canApply(ctx) {
-  if (!ctx.configLocked && ctx.root.isConnected && ctx.p === S.doc?.pages[ctx.p.id] && ctx.b.views.includes(ctx.v) && (!ctx.filterUser || ctx.filterUser === S.team?.info.user.id)) return true;
+  if (canBrowse(ctx) && ctx.root.isConnected && ctx.p === S.doc?.pages[ctx.p.id] && ctx.b.views.includes(ctx.v) && (!ctx.filterUser || ctx.filterUser === S.team?.info.user.id)) return true;
   dismiss();
   toast(L("\u89C6\u56FE\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7B5B\u9009", "The view changed. Please reopen its filters."));
   return false;
@@ -197,7 +197,7 @@ function applyRules(ctx, next) {
   ctx = currentView(ctx);
   if (!canApply(ctx)) return false;
   const state = filterState({ ...filteredView(ctx), ...next });
-  if (ctx.filterUser) keepFilters(ctx, state);
+  if (ctx.configLocked || ctx.filterUser) keepFilters(ctx, state);
   else change(ctx.db.title || title(ctx.p), () => Object.assign(ctx.v, state), false, ctx.p);
   refreshResults(ctx);
   return true;
@@ -208,12 +208,12 @@ function focusFilter(ctx) {
 }
 function publishRules(ctx) {
   ctx = currentView(ctx);
-  if (!ctx.personalFilters || !canApply(ctx)) return;
+  if (ctx.configLocked || !ctx.personalFilters || !canApply(ctx)) return;
   const state = clone(ctx.personalFilters);
   keepFilters(ctx, null);
   viewChange(ctx, () => Object.assign(ctx.v, state));
 }
-function ruleText(db, f) {
+function ruleText(db, f, describe = false) {
   const c = singleProperty(db, f);
   if (!c && unavailable(db, f.filters || [f])) return L("\u7B5B\u9009\u5C5E\u6027\u4E0D\u53EF\u7528", "Filter property unavailable");
   if (!c) return filterLeaves(f.filters || [f]).length + L(" \u4E2A\u6761\u4EF6", " rules");
@@ -231,10 +231,11 @@ function ruleText(db, f) {
     return c.name + " " + opText("between", c) + " " + (empty(leaf.value) ? "\u2026" : leaf.value) + " \u2013 " + (empty(leaf.valueEnd) ? "\u2026" : leaf.valueEnd);
   }
   const desc = names.join(L("\u3001", ", "));
+  if (describe && op === "contains") return c.name + " " + opText(op, c) + " " + desc;
   return c.name + (op === "eq" || op === "contains" && (tagTypes.includes(c.type) || c.type === "person") ? " \xB7 " : " " + opText(op, c) + " ") + desc;
 }
 function filterChoices(ctx, target) {
-  if (ctx.configLocked) return;
+  if (!canBrowse(ctx)) return;
   const r = pos(target);
   const results = div("menu-scroll");
   const state = filterState(filteredView(ctx));
@@ -271,7 +272,7 @@ function filtersMenu(ctx, target) {
 }
 function toggleFilters(ctx, target) {
   ctx = currentView(ctx);
-  if (ctx.configLocked) return;
+  if (!canBrowse(ctx)) return;
   const hasRules = filteredView(ctx).filters.length || ctx.personalFilters;
   if (!hasRules && !filteredView(ctx).sorts.length) {
     if (rulesOpen(ctx)) showRules(ctx, false);
@@ -285,7 +286,7 @@ function ruleButtons(ctx, state, chips = true) {
   const rows = combined ? [state] : state.filters;
   return rows.map((rule, i) => {
     const c = combined ? null : singleProperty(ctx.db, rule);
-    const text = ruleText(ctx.db, rule);
+    const text = ruleText(ctx.db, rule, !!(ctx.p.showcase && ctx.v.presentation));
     const open = (_, target) => c ? quickFilter(ctx, target, c, i) : advancedFilters(ctx, target);
     const label2 = c ? text : L("\u9AD8\u7EA7\u7B5B\u9009 \xB7 ", "Advanced filter \xB7 ") + text;
     const mark = c ? typeIcon(c, 15) : icon("filter", 15);
@@ -293,7 +294,7 @@ function ruleButtons(ctx, state, chips = true) {
     b.append(icon(chips ? "down" : "right", 13));
     if (c) b.dataset.col = c.id;
     b.setAttribute("aria-haspopup", "dialog");
-    b.disabled = ctx.configLocked;
+    b.disabled = !canBrowse(ctx);
     return b;
   });
 }
@@ -321,11 +322,11 @@ function renderRules(ctx, bar) {
     const c = column(ctx.db, s.col);
     if (!c) continue;
     const chip = btn(s.desc ? "desc" : "asc", c.name, (_e, t) => sorts(ctx, t), "pill filter-chip", "", 14);
-    chip.disabled = ctx.configLocked;
+    chip.disabled = !canBrowse(ctx);
     controls.push(chip);
   }
   controls.push(...ruleButtons(ctx, state));
-  if (!ctx.configLocked) {
+  if (canBrowse(ctx)) {
     controls.push(btn("plus", L("\u7B5B\u9009", "Filter"), (_e, t) => filterChoices(ctx, t), "btn small subtle filter-add", L("\u6DFB\u52A0\u7B5B\u9009\u6761\u4EF6", "Add filter"), 14));
     if (ctx.personalFilters) {
       controls.push(div(
@@ -335,7 +336,7 @@ function renderRules(ctx, bar) {
           keepFilters(live, null);
           refreshResults(live);
         }, "btn small filter-reset", L("\u6062\u590D\u5DF2\u4FDD\u5B58\u7684\u7B5B\u9009\u548C\u6392\u5E8F", "Restore saved filters and sorts")),
-        btn(null, L("\u4E3A\u6240\u6709\u4EBA\u4FDD\u5B58", "Save for everyone"), () => publishRules(ctx), "btn small filter-publish", L("\u5F53\u524D\u4EC5\u5BF9\u4F60\u751F\u6548\uFF0C\u70B9\u51FB\u540E\u66F4\u65B0\u5171\u4EAB\u89C6\u56FE", "Only you see these changes until you save"))
+        ctx.configLocked ? null : btn(null, L("\u4E3A\u6240\u6709\u4EBA\u4FDD\u5B58", "Save for everyone"), () => publishRules(ctx), "btn small filter-publish", L("\u5F53\u524D\u4EC5\u5BF9\u4F60\u751F\u6548\uFF0C\u70B9\u51FB\u540E\u66F4\u65B0\u5171\u4EAB\u89C6\u56FE", "Only you see these changes until you save"))
       ));
     }
   }
@@ -347,7 +348,7 @@ function renderRules(ctx, bar) {
 }
 function filters(ctx, target, c, mode = "filters") {
   ctx = currentView(ctx);
-  if (ctx.configLocked) return;
+  if (!canBrowse(ctx) || ctx.configLocked && mode === "colors") return;
   if (mode === "colors") return advancedFilters(ctx, target, c, mode);
   if (!c) return filtersMenu(ctx, target);
   const state = filterState(filteredView(ctx));
@@ -484,7 +485,7 @@ function quickFilter(ctx, target, c, index) {
   });
 }
 function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepared = null) {
-  if (ctx.configLocked) return;
+  if (!canBrowse(ctx) || ctx.configLocked && mode === "colors") return;
   const { v, db } = ctx, r = pos(target), color = mode === "colors";
   const root = color ? { filters: clone(v.colors || []), logic: "and" } : clone(prepared || filterState(filteredView(ctx)));
   function add(prop, group = root) {
@@ -591,7 +592,7 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
 }
 function sorts(ctx, target, c) {
   ctx = currentView(ctx);
-  if (ctx.configLocked) return;
+  if (!canBrowse(ctx)) return;
   const { db } = ctx, r = pos(target), rules = clone(filteredView(ctx).sorts);
   if (c && !rules.find((s) => s.col === c.id)) rules.push({ col: c.id, desc: false });
   if (!rules.length) return colPicker(ctx, r, (prop) => sorts(ctx, r, prop), () => true, L("\u6392\u5E8F\u4F9D\u636E", "Sort by"));
@@ -957,9 +958,15 @@ function viewIdentity(ctx) {
   }
   return { field: field2, save, focus: !locked && !matchMedia("(max-width:680px), (pointer:coarse)").matches ? name : null };
 }
+function dbSourceTitle(ctx) {
+  const host = S.doc?.pages[ctx.db.page];
+  return host ? title(host) : ctx.db.title;
+}
 function viewOptions(ctx, target) {
   const r = pos(target), { p, b, v } = ctx;
   pop(r, [
+    b.linked ? item("arrowUpRight", L("\u524D\u5F80\u6570\u636E\u6E90", "Open source"), () => openSource(ctx), dbSourceTitle(ctx)) : null,
+    item("database", L("\u7BA1\u7406\u6570\u636E\u6E90", "Manage data sources"), () => sourceMenu(ctx, r)),
     item("settings", L("\u7F16\u8F91\u89C6\u56FE", "Edit view"), () => settings(ctx, r)),
     submenu("eye", L("\u663E\u793A\u65B9\u5F0F", "Display as"), () => displayOptions(ctx)),
     !ctx.configLocked ? [
@@ -1407,6 +1414,8 @@ function toolbar(ctx, inlineTitle = null) {
     S.render("db:" + db.id);
     queueMicrotask(() => $('.database[data-block="' + b.id + '"] .db-search input')?.focus());
   }, "search-action");
+  const compact = p.showcase && v.presentation && !ctx.expanded;
+  let searchBox = null;
   if (S.query[b.id] != null) {
     const close = () => {
       searchSessionFor(b.id).cancel();
@@ -1418,7 +1427,7 @@ function toolbar(ctx, inlineTitle = null) {
           $(".db-toolbar .search-action", root)?.focus({ preventScroll: true });
       });
     };
-    const field2 = input(S.query[b.id], L("\u641C\u7D22\u2026", "Search\u2026"), (txt) => {
+    const field2 = input(S.query[b.id], compact ? L("\u8F93\u5165\u5E76\u641C\u7D22\u2026", "Type to search\u2026") : L("\u641C\u7D22\u2026", "Search\u2026"), (txt) => {
       S.query[b.id] = txt;
       const session = searchSessionFor(b.id);
       const delay = ctx.db.order.length > 2e3 ? 85 : 20;
@@ -1433,9 +1442,10 @@ function toolbar(ctx, inlineTitle = null) {
         close();
       }
     }, class: "plain-input" });
-    actions.append(div("db-search", icon("search", 16), field2, ib("x", L("\u5173\u95ED\u641C\u7D22", "Close search"), close, "tiny", 14)));
+    searchBox = div("db-search", icon("search", 16), field2, ib("x", L("\u5173\u95ED\u641C\u7D22", "Close search"), close, "tiny", 14));
+    if (!compact) actions.append(searchBox);
   }
-  if (!ctx.configLocked) {
+  if (canBrowse(ctx)) {
     append(
       actions,
       ib("filter", L("\u7B5B\u9009", "Filter"), (_e, t) => toggleFilters(ctx, t), "filter-action", 17),
@@ -1445,7 +1455,8 @@ function toolbar(ctx, inlineTitle = null) {
   const tools = toolsFor(ctx);
   if (tools.automation) actions.append(ib("bolt", L("\u81EA\u52A8\u5316", "Automations"), (_e, t) => automationMenu(ctx, t), "automation-action", 17));
   if (tools.fill) actions.append(ib("autofill", L("AI \u81EA\u52A8\u586B\u5145", "AI Autofill"), (_e, t) => fillMenu(ctx, t), "autofill-action", 17));
-  if (S.query[b.id] == null) actions.append(search);
+  if (!searchBox) actions.append(search);
+  else if (compact) actions.append(searchBox);
   if (!p.database) actions.append(ib(ctx.expanded ? "minimize" : "maximize", ctx.expanded ? L("\u8FD4\u56DE\u9875\u9762", "Back to page") : L("\u5C55\u5F00\u4E3A\u6574\u9875", "Expand as full page"), () => S.expandDB?.(p, b), "expand-action", 17));
   actions.append(ib(ctx.configLocked ? "lock" : "settings", L("\u89C6\u56FE\u8BBE\u7F6E", "View settings"), (_e, t) => settings(ctx, t), "view-settings", 18));
   if (!ctx.locked && !ctx.orderLocked && v.layout !== "form") {
@@ -1462,6 +1473,13 @@ function toolbar(ctx, inlineTitle = null) {
     for (const child of Array.from(actions.children)) if (!child.matches(".new-split,.view-settings")) child.remove();
     if (ctx.configLocked) actions.querySelector(".view-settings")?.remove();
     else actions.querySelector(".view-settings")?.classList.add("presentation-gear");
+  }
+  if (compact && showTools) {
+    actions.querySelectorAll(".automation-action,.autofill-action,.expand-action").forEach((el) => el.remove());
+    if (showTabs || inlineTitle) actions.querySelector(".view-settings")?.remove();
+    else actions.querySelector(".view-settings")?.classList.add("compact-settings");
+    tabs.querySelector(".add-view")?.remove();
+    inlineTitle?.querySelector(".add-view")?.remove();
   }
   if (!showTabs) inlineTitle?.querySelector(".add-view")?.remove();
   const row2 = div("toolbar", inlineTitle || (showTabs ? [tabs, picker] : null), actions);

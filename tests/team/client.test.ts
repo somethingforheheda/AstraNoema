@@ -3092,7 +3092,7 @@ test('layout preview, slots and resize keep multi-column nesting lossless', asyn
     blocks: ids.map(id => ({id, type:'text', html:id})),
   }
   const layout = {
-    page_id: page.id, full:true, cover_preset:3,
+    page_id: page.id, full:true, showcase:true, cover_preset:3,
     columns:[
       {lanes:[['a','b','c'],['d'],['e'],['f'],['g']],widths:[40,15,15,15,15]},
       {lanes:[['a','b'],['c']],nested:true,widths:[3,2]},
@@ -3100,6 +3100,7 @@ test('layout preview, slots and resize keep multi-column nesting lossless', asyn
     ],
   }
   const copy = layoutModel(page,[{tool:'format_page', arguments:layout}])
+  assert.equal(copy.showcase,true)
   assert.deepEqual(copy.cover,{preset:3})
   assert.equal(copy.blocks[0].columnPath.length,2)
   assert.ok(!sameBlockSlot(copy.blocks[0],copy.blocks[1]))

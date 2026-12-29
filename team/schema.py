@@ -140,6 +140,8 @@ def validate_page(p):
         isinstance(p.get("title"), str)
         and isinstance(p.get("props"), dict)
         and strings(p, ("icon", "font", "parent", "db"))
+        and type(p.get("showcase", False)) is bool
+        and idlist(p.get("primaryProperties", []))
         and all(p.get(k) is None or ident(p[k]) for k in ("parent", "db"))
         and all(
             type(p.get(k)) in (float, int) and 0 <= p[k] < 8640000000000000 for k in ("created", "updated")

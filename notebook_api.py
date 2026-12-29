@@ -36,6 +36,8 @@ PAGE_INFO = {'title': S, 'icon': {**S, 'maxLength': 24}, 'parent_id': {**S, 'des
 PAGINATION = {'offset': I, 'limit': {**I, 'minimum': 1, 'maximum': 200}}
 COLUMN = {'type': 'object', 'required': ['name', 'type'], 'additionalProperties': False, 'properties': {
     'name': {**S, 'minLength': 1}, 'type': {**S, 'enum': list(TYPES)}, 'options': {'type': 'array', 'items': S},
+    'option_colors': {'type':'array','items':{**S,'enum':COLORS},'maxItems':500,
+                      'description':'One color for each distinct option, in order. Select, multi and status only.'},
     'target': {**S, 'description': 'Database ID for a relation.'},
     'formula': {**S, 'maxLength':2000, 'description':'Formula expression, evaluated by the web app.'},
     'relation': {**S,'description':'For rollup, relation column name or ID in this database.'},
@@ -70,6 +72,8 @@ GROUP = closed_object({
 })
 FORMAT_FIELDS = {
     **PAGE, "full": B, "small": B,
+    "showcase": {**B, "description": "Use spacious template styling. Combine presentation with show_toolbar and show_tabs for a compact interactive gallery."},
+    "primary_properties": {**IDS, "minItems": 0, "description": "Record only. Show these properties first and fold the others. Empty restores the default."},
     "font": {**S, "enum": ["default","serif","mono","kai","fangsong","rounded","hand","xingkai","weibei"]},
     "cover_block_id": {**IDENT, "description": "Copy an image block from this page as cover. Its body block stays intact."},
     "cover_preset": {**I, "maximum": 11}, "clear_cover": B, "cover_position": PERCENT,
@@ -104,6 +108,9 @@ VIEW_OPTIONS={
     'group_by':{**S,'description':'Property name or ID, empty string clears grouping.'},
     'date_column':{**S,'description':'Date property for timeline or calendar.'},
     'hidden':{'type':'array','items':IDENT,'description':'Hidden property names or IDs. The title stays visible.'},
+    'column_order': {**IDS, 'minItems':0, 'description':'Property names or IDs. Remaining columns follow in schema order.'},
+    'column_widths': dict(type='array', maxItems=500, items=closed_object(
+        {'property':IDENT,'width':{**I,'minimum':60,'maximum':1200}}, ['property','width'])),
     'peek':{**S,'enum':['side','center','full']},
     'wrap_all':B,
     'subitems':{**S,'enum':['nested','flat','parents','children']},
@@ -136,7 +143,8 @@ SPEC = {
                        {'page_id': IDENT,'include_settings':B, **PAGINATION}, []),
     'query_database': ('Read records in source order. Match exact property values and/or search text. Formula definitions are in list_databases.',
                        {**DB, 'where': O, 'query': S, **PAGINATION}, ['database_id']),
-    'create_page': ('Create a note with optional Markdown, parent and icon.', {**PAGE_INFO, 'markdown': S}, ['title']),
+    'create_page': ('Create a note with optional Markdown, parent and icon.', {**PAGE_INFO, 'markdown': S,
+                   'under_toggle_id': {**IDENT,'description':'Insert the new subpage as the first child of this parent page toggle.'}}, ['title']),
     'update_page': ('Rename, change the icon, or move a page. Omitting a field preserves its value.', {**PAGE, **PAGE_INFO}, ['page_id']),
     'append_markdown': ('Append Markdown or insert it after a specific block. Does not replace the current page. Returns block_ids and the first block_id for batch references.',
                         {**PAGE, 'markdown': S, 'after_block_id': IDENT}, ['page_id', 'markdown']),
@@ -165,8 +173,8 @@ SPEC = {
     'set_widget': ('Insert or reconfigure a native clock, calendar or click-to-load sandboxed web embed.', WIDGET_FIELDS, ['page_id','kind']),
     'link_database': ('Append an independent filtered view of an existing authorized database to page_id. Records remain in the source.',
                       {**PAGE, **DB, **VIEW_OPTIONS}, ['page_id','database_id','name','layout']),
-    'create_view': ('Add a view to a source database. Properties accept names or IDs. Does not copy rows.',
-                    {**DB,**VIEW_OPTIONS},['database_id','name','layout']),
+    'create_view': ('Add a view to a source database or pass page_id and block_id together for a linked block. Properties accept names or IDs. Does not copy rows.',
+                    {**DB,**BLOCK,**VIEW_OPTIONS},['database_id','name','layout']),
     'update_view': ('Configure a database view. For linked views supply page_id and block_id together. Omitted fields are preserved. Supplied filters, sorts and hidden lists replace their prior lists.',
                     {**DB,**BLOCK,'view_id':IDENT,**VIEW_OPTIONS},['database_id','view_id']),
     'create_record': ('Add a row to a database, optionally with a Markdown body.',
@@ -619,6 +627,10 @@ def read_note(doc,name,args):
         result=page_meta(p)
         result.update(full=bool(p.get('full')),small=bool(p.get('small')),font=p.get('font','default'),
                       has_cover=bool(p.get('cover')),cover_position=p.get('position',50))
+        if 'showcase' in p:
+            result['showcase']=p['showcase']
+        if 'primaryProperties' in p:
+            result['primary_properties']=p['primaryProperties']
         for axis in ('X','Y'):
             if 'cardFocus'+axis in p:
                 result['card_focus_'+axis.lower()]=p['cardFocus'+axis]
@@ -719,6 +731,12 @@ def build_col(doc,db,definition):
         for i,x in enumerate(dict.fromkeys(choices)):
             if x:
                 col['options'].append({'name':x,'color':(['gray','blue','green']+COLORS)[i%3] if t=='status' else COLORS[i%len(COLORS)]})
+    if 'option_colors' in definition:
+        palette=definition['option_colors']
+        require(t in ('select','multi','status') and len(palette)==len(col['options']),
+                'Supply one color per distinct option')
+        for option,color in zip(col['options'],palette):
+            option['color']=color
     db['columns'].append(col)
     return col
 
@@ -955,7 +973,16 @@ def format_page(doc,args):
     page=get_page(doc,args['page_id'],write=True)
     require((FORMAT_FIELDS.keys()-{'page_id'}).intersection(args),'Supply layout changes')
     require(not page.get('database') or not ('columns' in args or 'blocks' in args),'Choose a note for block formatting')
-    for name in ('full','small','font'):
+    if 'primary_properties' in args:
+        require(page.get('db'),'Choose a database record for property layout')
+        db=get_db(doc,page['db'])
+        keys=[get_col(db,key)['id'] for key in args['primary_properties']]
+        require('title' not in keys and len(keys)==len(set(keys)),'Choose distinct non-title properties')
+        if keys:
+            page['primaryProperties']=keys
+        else:
+            page.pop('primaryProperties',None)
+    for name in ('full','small','font','showcase'):
         if name in args:
             page[name]=args[name]
     clear=args.get('clear_cover',False)
@@ -1106,6 +1133,17 @@ def configure_view(doc,a,create,link=False):
         hidden=[get_col(db,key)['id'] for key in a['hidden']]
         require('title' not in hidden,'Cannot hide the title column')
         v['hidden']=list(dict.fromkeys(hidden))
+    if 'column_order' in a:
+        order=[get_col(db,key)['id'] for key in a['column_order']]
+        require(len(order)==len(set(order)),'Duplicate property in column order')
+        v['columnOrder']=order
+    if 'column_widths' in a:
+        seen=set()
+        for item in a['column_widths']:
+            col_id=get_col(db,item['property'])['id']
+            require(col_id not in seen,'Duplicate property in column widths')
+            seen.add(col_id)
+            v.setdefault('widths',{})[col_id]=item['width']
     if 'sorts' in a:
         v['sorts']=[dict(col=get_col(db,rule['property'])['id'],desc=rule.get('desc',False)) for rule in a['sorts']]
     if 'filters' in a:
@@ -1282,6 +1320,18 @@ def write_note(doc,name,a,store):
         doc['pages'][p['id']]=p
         if a.get('parent_id'):
             move_page(doc,p,a['parent_id'])
+        if 'under_toggle_id' in a:
+            require(a.get('parent_id'),'Select a parent page for the toggle')
+            parent=doc['pages'][a['parent_id']]
+            i,toggle=find_block(parent,a['under_toggle_id'])
+            require(toggle['type']=='toggle' and toggle.get('depth',0)<8,'Select a toggle with room for a child')
+            link=parent['blocks'].pop()
+            require(link['type']=='page' and link.get('page')==p['id'],'Missing new page block')
+            link['depth']=toggle.get('depth',0)+1
+            for key in ('columns','side','columnRatio','columnCount','columnWidths','columnPath'):
+                if key in toggle:
+                    link[key]=copy.deepcopy(toggle[key])
+            parent['blocks'].insert(i+1,link)
         if not doc.get('home'):
             doc['home']=p['id']
         return page_meta(p)

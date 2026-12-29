@@ -973,6 +973,7 @@ export function documentView(p:EditorPage,peek=false):HTMLElement{
     (p.cover?' with-cover':'')+(p.database?' full-db':'')+(p.locked?' locked':'')+(peek?' peek-doc':'')+' font-'+pageFont(p.font),'data-doc':p.id})
   const header=pageHeader(p,{peek})
   if(p.notionLayout)root.classList.add('notion-layout')
+  if(p.showcase)root.classList.add('showcase')
   const content:HTMLElement=div('page-content',header)
   if(p.template)content.prepend(div('template-banner',icon('page'),L('正在编辑数据库模板','Editing a database template')))
   const db=p.db?S.doc?.dbs[p.db]:undefined

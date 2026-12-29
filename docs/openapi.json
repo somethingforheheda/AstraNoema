@@ -477,6 +477,12 @@
                   "markdown": {
                     "type": "string"
                   },
+                  "under_toggle_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "Insert the new subpage as the first child of this parent page toggle."
+                  },
                   "if_revision": {
                     "type": "integer",
                     "minimum": 0,
@@ -1463,6 +1469,25 @@
                             "type": "string"
                           }
                         },
+                        "option_colors": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "green",
+                              "blue",
+                              "purple",
+                              "yellow",
+                              "orange",
+                              "pink",
+                              "gray",
+                              "red",
+                              "brown"
+                            ]
+                          },
+                          "maxItems": 500,
+                          "description": "One color for each distinct option, in order. Select, multi and status only."
+                        },
                         "target": {
                           "type": "string",
                           "description": "Database ID for a relation."
@@ -1624,6 +1649,25 @@
                           "type": "string"
                         }
                       },
+                      "option_colors": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "green",
+                            "blue",
+                            "purple",
+                            "yellow",
+                            "orange",
+                            "pink",
+                            "gray",
+                            "red",
+                            "brown"
+                          ]
+                        },
+                        "maxItems": 500,
+                        "description": "One color for each distinct option, in order. Select, multi and status only."
+                      },
                       "target": {
                         "type": "string",
                         "description": "Database ID for a relation."
@@ -1751,6 +1795,21 @@
                   },
                   "small": {
                     "type": "boolean"
+                  },
+                  "showcase": {
+                    "type": "boolean",
+                    "description": "Use spacious template styling. Combine presentation with show_toolbar and show_tabs for a compact interactive gallery."
+                  },
+                  "primary_properties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "minItems": 0,
+                    "maxItems": 500,
+                    "description": "Record only. Show these properties first and fold the others. Empty restores the default."
                   },
                   "font": {
                     "type": "string",
@@ -2298,6 +2357,41 @@
                     },
                     "description": "Hidden property names or IDs. The title stays visible."
                   },
+                  "column_order": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "minItems": 0,
+                    "maxItems": 500,
+                    "description": "Property names or IDs. Remaining columns follow in schema order."
+                  },
+                  "column_widths": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "property": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "width": {
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 1200
+                        }
+                      },
+                      "required": [
+                        "property",
+                        "width"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
                   "peek": {
                     "type": "string",
                     "enum": [
@@ -2459,7 +2553,7 @@
     "/api/v1/tools/create_view": {
       "post": {
         "operationId": "create_view",
-        "description": "Add a view to a source database. Properties accept names or IDs. Does not copy rows.",
+        "description": "Add a view to a source database or pass page_id and block_id together for a linked block. Properties accept names or IDs. Does not copy rows.",
         "parameters": [
           {
             "name": "X-Boundless",
@@ -2483,6 +2577,16 @@
                 "additionalProperties": false,
                 "properties": {
                   "database_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "page_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "block_id": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 120
@@ -2576,6 +2680,41 @@
                       "maxLength": 120
                     },
                     "description": "Hidden property names or IDs. The title stays visible."
+                  },
+                  "column_order": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "minItems": 0,
+                    "maxItems": 500,
+                    "description": "Property names or IDs. Remaining columns follow in schema order."
+                  },
+                  "column_widths": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "property": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "width": {
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 1200
+                        }
+                      },
+                      "required": [
+                        "property",
+                        "width"
+                      ],
+                      "additionalProperties": false
+                    }
                   },
                   "peek": {
                     "type": "string",
@@ -2869,6 +3008,41 @@
                       "maxLength": 120
                     },
                     "description": "Hidden property names or IDs. The title stays visible."
+                  },
+                  "column_order": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "minItems": 0,
+                    "maxItems": 500,
+                    "description": "Property names or IDs. Remaining columns follow in schema order."
+                  },
+                  "column_widths": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "property": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "width": {
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 1200
+                        }
+                      },
+                      "required": [
+                        "property",
+                        "width"
+                      ],
+                      "additionalProperties": false
+                    }
                   },
                   "peek": {
                     "type": "string",

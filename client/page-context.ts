@@ -77,6 +77,8 @@ export function layoutDescription(op: LayoutChange) {
   if (op.tool === 'reorder_blocks')
     return isStringList(a.block_ids) ? ['重新排列 ' + a.block_ids.length + ' 个区块'] : []
   const changes: string[] = []
+  if (typeof a.showcase === 'boolean') changes.push(a.showcase ? '模板排版' : '常规排版')
+  if (isStringList(a.primary_properties)) changes.push(a.primary_properties.length ? '优先显示 ' + a.primary_properties.length + ' 个属性' : '显示全部属性')
   if (typeof a.full === 'boolean') changes.push(a.full ? '全宽显示' : '标准宽度')
   if (typeof a.small === 'boolean') changes.push(a.small ? '小字号' : '标准字号')
   if (typeof a.font === 'string' && Object.hasOwn(fontNames,a.font)) changes.push(fontNames[a.font])
@@ -205,7 +207,7 @@ export function layoutModel(page: Page, changes: readonly LayoutChange[], parse?
       continue
     }
     if (!selected) {
-      for (const key of ['full', 'small'] as const) if (typeof a[key] === 'boolean') model[key] = a[key]
+      for (const key of ['full', 'small', 'showcase'] as const) if (typeof a[key] === 'boolean') model[key] = a[key]
       if (typeof a.font === 'string' && Object.hasOwn(fontNames,a.font)) model.font = a.font
       if (a.clear_cover) { delete model.cover; delete model.position }
       const image = typeof a.cover_block_id === 'string' ? lookup.get(a.cover_block_id) : undefined
