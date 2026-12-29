@@ -856,9 +856,17 @@ pub struct Saved {
     pub rev: i64,
     pub duplicate: bool,
 }
+// Keep the original fingerprint column readable by earlier releases.
+// The extra digest in the private receipt ignores outer JSON key order only.
+#[derive(Default)]
+struct SubmissionFingerprint {
+    exact: String,
+    envelope: String,
+}
+
 // Only the browser carries an unprefixed request id. Match the exact
 // submitted message before a live rebase can change its versions or delta.
-fn submission(s: &Scope, m: &J) -> Result<(String, Option<Saved>)> {
+fn submission(s: &Scope, m: &J) -> Result<(SubmissionFingerprint, Option<Saved>)> {
     let db = s.db;
     let u = &s.u;
     schema::validate(m, 0)?;
@@ -877,28 +885,32 @@ fn submission(s: &Scope, m: &J) -> Result<(String, Option<Saved>)> {
         "提交格式无效",
     )?;
     let rid = m["request"].s();
-    let mut fingerprint = String::new();
+    let mut fingerprint = SubmissionFingerprint::default();
     if m.get("request").is_some_and(|v| !v.is_null()) {
         need(ident(rid))?;
         // A relay can place "action" before the other envelope fields.
         // Preserve order within the delta (e.g. creation order and Y.Map operations).
         let envelope: std::collections::BTreeMap<_, _> = m.entries().iter().collect();
-        fingerprint = digest(serde_json::to_vec(&envelope)?);
+        fingerprint = SubmissionFingerprint {
+            exact: digest(dump(m)),
+            envelope: digest(serde_json::to_vec(&envelope)?),
+        };
         if let Some(prior) = one(
             db,
             "SELECT fingerprint,result FROM receipts WHERE uid=? AND request=?",
             params![u.id, rid],
         )? {
-            // Exact retries of receipts written before envelope normalization.
+            let result = parse(prior["result"].s())?;
             ensure(
-                prior["fingerprint"] == fingerprint || prior["fingerprint"] == digest(dump(m)),
+                prior["fingerprint"] == fingerprint.exact
+                    || result["envelope"] == fingerprint.envelope,
                 409,
                 "操作标识已使用",
             )?;
             return Ok((
                 fingerprint,
                 Some(Saved {
-                    rev: parse(prior["result"].s())?["rev"].n(),
+                    rev: result["rev"].n(),
                     duplicate: true,
                 }),
             ));
@@ -997,7 +1009,7 @@ fn commit_checked(
     s: &Scope,
     m: &J,
     strict: bool,
-    fingerprint: String,
+    fingerprint: SubmissionFingerprint,
     target_space: Option<(String, String)>,
 ) -> Result<Saved> {
     let db = s.db;
@@ -1084,7 +1096,12 @@ fn commit_checked(
     if !rid.is_empty() {
         db.execute(
             "INSERT INTO receipts VALUES(?,?,?,?)",
-            params![u.id, rid, fingerprint, dump(&json!({"rev":rev}))],
+            params![
+                u.id,
+                rid,
+                fingerprint.exact,
+                dump(&json!({"rev":rev,"envelope":fingerprint.envelope}))
+            ],
         )?;
         db.execute("DELETE FROM receipts WHERE uid=? AND instr(request, ':')=0 AND rowid NOT IN (SELECT rowid FROM receipts WHERE uid=? AND instr(request, ':')=0 ORDER BY rowid DESC LIMIT 512)",[&u.id,&u.id])?;
     }

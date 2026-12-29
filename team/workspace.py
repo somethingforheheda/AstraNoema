@@ -891,11 +891,15 @@ def save(s, m, *, strict=False, inline_site=None):
     rid = m.get("request")
     if rid is not None:
         need(ident(rid))
+        # Earlier releases compare the exact request. Like Rust, keep that
+        # fingerprint and compare outer field order separately for new receipts.
         fingerprint = digest(dump(m))
+        envelope = digest(dump(dict(sorted(m.items()))))
         receipt = db.execute("SELECT * FROM receipts WHERE uid=? AND request=?", (u.id, rid)).fetchone()
         if receipt:
-            need(fingerprint == receipt["fingerprint"], "操作标识已使用", 409)
-            return load(receipt["result"]) | {"duplicate": True}
+            saved = load(receipt["result"])
+            need(fingerprint == receipt["fingerprint"] or envelope == saved.get("envelope"), "操作标识已使用", 409)
+            return {"rev": saved["rev"], "duplicate": True}
     need(
         all(isinstance(changes.get(k, {}), dict) and isinstance(vs.get(k, {}), dict) for k in FIELDS),
         "提交格式无效",
@@ -1233,7 +1237,7 @@ def save(s, m, *, strict=False, inline_site=None):
         notify_edits(s, pending["pages"], before)
     result = dict(rev=rev)
     if rid:
-        db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (u.id, rid, fingerprint, dump(result)))
+        db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (u.id, rid, fingerprint, dump(result | {"envelope": envelope})))
         db.execute(
             "DELETE FROM receipts WHERE uid=? AND instr(request, ':')=0 AND rowid NOT IN (SELECT rowid FROM receipts WHERE uid=? AND instr(request, ':')=0 ORDER BY rowid DESC LIMIT 512)",
             (u.id, u.id),

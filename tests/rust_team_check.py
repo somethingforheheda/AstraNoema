@@ -238,6 +238,19 @@ def workspace_job_handoff(data):
     print("PASS secondary scheduler, task identity, isolated result and paused legacy backlog")
 
 
+def check_handoff_retry(user, req, ack):
+    # Replay the same commit after changing engines. The transport may have
+    # rearranged the outer fields, but the operation itself must still match.
+    rev = post(user, "sync")["rev"]
+    reordered = dict(reversed(list(req.items())))
+    for payload in (req, reordered):
+        replay = post(user, "commit", **payload)
+        assert replay["duplicate"] and replay["commit"] == ack["commit"]
+        assert "envelope" not in replay
+    post(user, "commit", 409, **reordered, label="Different operation")
+    assert post(user, "sync")["rev"] == rev
+
+
 def handoff(data):
     p = port()
     origin = f"http://127.0.0.1:{p}"
@@ -296,7 +309,7 @@ def handoff(data):
             for field in ("doc", "access", "rev", "user", "versions", "roles", "owners", "published"):
                 assert before[field] == new[field], field
             assert post(visitor, "sync", path=path)["doc"] == guest["doc"]
-            assert post(user, "commit", **req)["commit"] == ack["commit"]
+            check_handoff_retry(user, req, ack)
             assert rpc(mcp, auth["access_token"], "append_markdown", first)["replayed"]
             auth = oauth.refresh(mcp, client, auth["refresh_token"])
             last = {"request_id": uid(), "page_id": private["id"], "markdown": "Rust handoff 💡"}
@@ -326,7 +339,7 @@ def handoff(data):
             new = post(user, "sync")
             for field in ("doc", "access", "rev", "user", "versions", "roles", "owners", "published"):
                 assert before[field] == new[field], field
-            assert post(user, "commit", **req)["duplicate"]
+            check_handoff_retry(user, req, ack)
             assert post(visitor, "sync", path=path)["doc"] == public["doc"]
             assert rpc(mcp, auth["access_token"], "append_markdown", last)["replayed"]
             auth = oauth.refresh(mcp, client, auth["refresh_token"])
