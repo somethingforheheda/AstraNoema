@@ -1115,9 +1115,6 @@ function coverMenu(p, target) {
     div("cover-grid", covers.map((bg, i) => h("button", { style: { background: bg }, "aria-label": L("\u5C01\u9762 ", "Cover ") + (i + 1), onclick: () => save({ preset: i }) })))
   ], { width: 378 });
 }
-function fitPageCover(p, mode) {
-  return mode === "fit" || !mode && !!p.db && (p.position ?? 50) === 50;
-}
 function coverTone(wrap, img) {
   if (!wrap.classList.contains("cover-fit") || !img.naturalWidth || wrap.style.getPropertyValue("--cover-tone")) return;
   if (!img.src.startsWith("blob:") && !img.src.startsWith(location.origin + "/")) return;
@@ -1147,16 +1144,16 @@ function adjustCover(p, wrap, button) {
   const controls = div("cover-vertical", label(text), slider);
   const choices = div("cover-choices");
   const sync = () => {
-    const fit = fitPageCover(p, mode);
-    for (const child of choices.children) child.setAttribute("aria-pressed", String(child.getAttribute("data-mode") === (mode || "auto")));
+    const fit = mode === "fit";
+    for (const child of choices.children) child.setAttribute("aria-pressed", String(child.getAttribute("data-mode") === (mode || "fill")));
     controls.hidden = fit;
     slider.disabled = fit;
     show(fit, Number(slider.value));
   };
-  const options = [["auto", L("\u81EA\u52A8", "Auto")], ["fit", L("\u5B8C\u6574\u663E\u793A", "Fit image")], ["fill", L("\u94FA\u6EE1\u6A2A\u5E45", "Fill banner")]];
+  const options = [["fill", L("\u94FA\u6EE1\u6A2A\u5E45", "Fill banner")], ["fit", L("\u5B8C\u6574\u663E\u793A", "Fit image")]];
   for (const [value, name] of options) {
     const b = btn(null, name, () => {
-      mode = value === "auto" ? void 0 : value;
+      mode = value;
       sync();
     }, "btn small");
     b.dataset.mode = value;
@@ -1167,11 +1164,11 @@ function adjustCover(p, wrap, button) {
     dismiss();
     if (S.doc?.pages[p.id] !== p || !canStylePage(p)) return;
     change(title(p), () => {
-      if (!fitPageCover(p, mode)) p.position = Number(slider.value);
+      if (mode !== "fit") p.position = Number(slider.value);
       if (mode) p.coverMode = mode;
       else delete p.coverMode;
     }, true, p);
-  }, "btn primary wide-btn")], { width: 292, align: "center", close: () => show(fitPageCover(p, p.coverMode), p.position ?? 50) });
+  }, "btn primary wide-btn")], { width: 292, align: "center", close: () => show(p.coverMode === "fit", p.position ?? 50) });
 }
 function coverView(p, mini = false) {
   const cover = p.cover;
@@ -1182,7 +1179,8 @@ function coverView(p, mini = false) {
     const node = previewNode(cover, "image", { eager: !mini });
     node.style.objectPosition = "center " + (p.position ?? 50) + "%";
     if (!mini && node instanceof HTMLImageElement) {
-      wrap.classList.toggle("cover-fit", fitPageCover(p, p.coverMode));
+      if (p.db) wrap.classList.add("record-cover");
+      wrap.classList.toggle("cover-fit", p.coverMode === "fit");
       node.addEventListener("load", () => coverTone(wrap, node));
       node.setAttribute("role", "button");
       node.setAttribute("aria-label", L("\u67E5\u770B\u5B8C\u6574\u5C01\u9762", "View full cover"));

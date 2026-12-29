@@ -919,11 +919,7 @@ function coverMenu(p:EditorPage,target:PopTarget):void{
     p.cover?btn(null,L('移除','Remove'),()=>save(null),'btn subtle'):null),
     line(),label(L('颜色','Color')),div('cover-grid',covers.map((bg,i)=>h('button',{style:{background:bg},'aria-label':L('封面 ','Cover ')+(i+1),onclick:()=>save({preset:i})})))],{width:378})
 }
-// Gallery cropping belongs to the view. Open records with their full image
-// unless the user has chosen a different mode or positioned a banner.
-function fitPageCover(p:Page,mode:Page['coverMode']):boolean{
-  return mode==='fit'||(!mode&&!!p.db&&(p.position??50)===50)
-}
+// Opening a record uses its own banner. A gallery's framing stays on the card.
 function coverTone(wrap:HTMLElement,img:HTMLImageElement):void{
   // Sample a single colour only from local images. External images keep the
   // neutral page background, without another fetch or a cross-origin canvas.
@@ -954,15 +950,15 @@ function adjustCover(p:EditorPage,wrap:HTMLElement,button:HTMLElement):void{
   const controls=div('cover-vertical',label(text),slider)
   const choices=div('cover-choices')
   const sync=()=>{
-    const fit=fitPageCover(p,mode)
-    for(const child of choices.children)child.setAttribute('aria-pressed',String(child.getAttribute('data-mode')===(mode||'auto')))
+    const fit=mode==='fit'
+    for(const child of choices.children)child.setAttribute('aria-pressed',String(child.getAttribute('data-mode')===(mode||'fill')))
     controls.hidden=fit
     slider.disabled=fit
     show(fit,Number(slider.value))
   }
-  const options=[['auto',L('自动','Auto')],['fit',L('完整显示','Fit image')],['fill',L('铺满横幅','Fill banner')]] as const
+  const options=[['fill',L('铺满横幅','Fill banner')],['fit',L('完整显示','Fit image')]] as const
   for(const [value,name] of options){
-    const b=btn(null,name,()=>{mode=value==='auto'?undefined:value;sync()},'btn small')
+    const b=btn(null,name,()=>{mode=value;sync()},'btn small')
     b.dataset.mode=value
     choices.append(b)
   }
@@ -971,11 +967,11 @@ function adjustCover(p:EditorPage,wrap:HTMLElement,button:HTMLElement):void{
     dismiss()
     if(S.doc?.pages[p.id]!==p||!canStylePage(p))return
     change(title(p),()=>{
-      if(!fitPageCover(p,mode))p.position=Number(slider.value)
+      if(mode!=='fit')p.position=Number(slider.value)
       if(mode)p.coverMode=mode
       else delete p.coverMode
     },true,p)
-  },'btn primary wide-btn')],{width:292,align:'center',close:()=>show(fitPageCover(p,p.coverMode),p.position??50)})
+  },'btn primary wide-btn')],{width:292,align:'center',close:()=>show(p.coverMode==='fit',p.position??50)})
 }
 export function coverView(p:EditorPage,mini=false):HTMLElement|null{
   const cover=p.cover
@@ -986,7 +982,8 @@ export function coverView(p:EditorPage,mini=false):HTMLElement|null{
     const node=previewNode(cover,'image',{eager:!mini})
     node.style.objectPosition='center '+(p.position??50)+'%'
     if(!mini&&node instanceof HTMLImageElement){
-      wrap.classList.toggle('cover-fit',fitPageCover(p,p.coverMode))
+      if(p.db)wrap.classList.add('record-cover')
+      wrap.classList.toggle('cover-fit',p.coverMode==='fit')
       node.addEventListener('load',()=>coverTone(wrap,node))
       node.setAttribute('role','button')
       node.setAttribute('aria-label',L('查看完整封面','View full cover'))

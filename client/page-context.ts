@@ -87,7 +87,7 @@ export function layoutDescription(op: LayoutChange) {
   if (a.clear_cover) changes.push('移除封面')
   if (a.cover_mode === 'fit') changes.push('完整显示封面')
   if (a.cover_mode === 'fill') changes.push('封面铺满横幅')
-  if (a.cover_mode === 'auto') changes.push('封面跟随页面布局')
+  if (a.cover_mode === 'auto') changes.push('恢复默认横幅')
   if (typeof a.cover_position === 'number') changes.push('封面位置 ' + a.cover_position + '%')
   if (a.clear_card_focus || a.card_focus_x != null || a.card_focus_y != null) changes.push('调整卡片焦点')
   if (Array.isArray(a.columns)) changes.push(a.columns.length ? a.columns.length + ' 组分栏' : '恢复单栏')
