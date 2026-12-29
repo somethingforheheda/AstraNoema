@@ -1,3 +1,9 @@
+<p align="center">
+  <strong><a href="https://notes.qijixing.fun/s/eyx_O2HKXfqOeLXh6r9eoksIoNEikffLxvuEyI3wB8U/">Browse the sample notebook (Chinese) ↗</a> · No sign-in required</strong><br />
+  Explore five templates for coffee recipes, weekly meals, garden plants, daily routines, and tracking books and shows.<br />
+  Use the outline to jump from the first stop to the last in a river journal. The top of the sample page links to the bug tracker.
+</p>
+
 <div align="center">
   <img src="public/boundless.svg" alt="AstraNoema" width="76" height="76" />
   <h1>AstraNoema · 星念笔记</h1>

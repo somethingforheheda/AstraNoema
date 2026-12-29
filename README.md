@@ -1,3 +1,9 @@
+<p align="center">
+  <strong><a href="https://notes.qijixing.fun/s/eyx_O2HKXfqOeLXh6r9eoksIoNEikffLxvuEyI3wB8U/">在线浏览笔记示例 ↗</a> · 无需登录</strong><br />
+  在「槐花小馆」翻咖啡配方，在「橘子厨房」看一周菜单，还有植物图鉴、日程打卡和阅读追剧手帐。<br />
+  打开长文《一条河的十六站》，用目录从第一站跳到最后一站。示例页顶部也有「提 Bug」入口。
+</p>
+
 <div align="center">
   <img src="public/boundless.svg" alt="星念笔记 · AstraNoema" width="76" height="76" />
   <h1>星念笔记 · AstraNoema</h1>
