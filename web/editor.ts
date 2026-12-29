@@ -206,6 +206,7 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
       typing(p,b.id,()=>{prior.caption='';b.mediaCaption=true;b.html=html},'page',marks)
     }else typing(p,b.id,{block:b,html},'page',marks)
   }
+  if(!e.bubbles&&/^h[123]$/.test(b.type))el.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
   // A late IME commit still updates its original block, never the new menu.
   if(e.isComposing||b.type==='code'||e.type==='compositionend'&&el!==document.activeElement)return
   if(S.team?.onText(p,b,el))return
@@ -614,10 +615,7 @@ function blockContents(p:EditorPage,b:Block,i:number,num:number):Node|null{
     if(!p.locked)link.oncontextmenu=(e:MouseEvent)=>{stop(e);promptText(L('书签名称','Bookmark name'),b.name||'',(v:string)=>change(title(p),()=>b.name=v,true,p))}
     return link
   }
-  if(b.type==='toc'){
-    const heads=p.blocks.filter(x=>/^h[123]$/.test(x.type)&&x.html)
-    return div('toc',heads.length?heads.map(x=>h('button',{class:'toc-row',style:{paddingLeft:12*(Number(x.type.at(-1))-1)+'px'},onclick:()=>jumpTo(p,x.id)},plain(x.html))):span('muted',L('页面标题会自动显示在这里','Headings will appear here')))
-  }
+  if(b.type==='toc')return div('toc',span('muted',L('页面标题会自动显示在这里','Headings will appear here')))
   return fillRich(div('rich'),b.html)
 }
 function renderBlock(p:EditorPage,b:Block,i:number,num:number):HTMLElement|null{
@@ -706,13 +704,17 @@ function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:numb
   return handle
 }
 export function renderBlocks(p:EditorPage):HTMLElement{
-  const root:HTMLElement=div('blocks')
+  // Only these missing nodes can safely skip a peer's text-only paint.
+  const root=Object.assign(div('blocks'),{foldedBlocks:new Set<string>()})
   let closed:Block|undefined
   const counters:number[]=[]
   const elements=new Map<Block,HTMLElement>()
   p.blocks.forEach((b,i)=>{
     const depth=b.depth||0
-    if(closed&&sameLane(b,closed)&&depth>(closed.depth||0))return
+    if(closed&&sameLane(b,closed)&&depth>(closed.depth||0)){
+      root.foldedBlocks.add(b.id)
+      return
+    }
     closed=b.type==='toggle'&&toggleClosed(p,b)?b:undefined
     if(i&&!sameLane(b,p.blocks[i-1]))counters.length=0
     counters.length=depth+1

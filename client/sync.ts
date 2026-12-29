@@ -1131,10 +1131,18 @@ export class Sync {
           nav = true
           if (next.db || (S.pageId && doc.pages[S.pageId]?.blocks.some(block => block.page === id))) render = true
         }
-        for (let i = 0; i < live.blocks.length; i++) live.blocks[i].html = next.blocks[i].html
+        let headings = false
+        for (let i = 0; i < live.blocks.length; i++) {
+          const block = live.blocks[i]
+          if (block.html === next.blocks[i].html) continue
+          block.html = next.blocks[i].html
+          if (/^h[123]$/.test(block.type)) headings = true
+        }
         live.title = next.title
         live.updated = next.updated
         doc.pages[id] = live
+        // A folded heading has no DOM node. Update the model before collecting it.
+        if (headings) $('[data-doc="' + id + '"]')?.dispatchEvent(new CustomEvent('ink:outline-sync', {bubbles:true}))
       } else {
         nav = true
         if (id === S.pageId || id === S.peekId || next.db) render = true
@@ -1171,7 +1179,9 @@ export class Sync {
         const dbIds = new Set([...affected.keys()].map((id) => doc.pages[id]?.db).filter(Boolean))
         for (const dbId of dbIds) S.render('db:' + dbId)
       } else {
-        S.render()
+        const keepPosition = !fullSync && !accessChanged && !visibleRoleChange &&
+          (affected.has(S.pageId || '') || affected.has(S.peekId || ''))
+        S.render(keepPosition ? 'peer' : true)
       }
     } else if (nav) {
       renderSidebar()
@@ -1281,16 +1291,15 @@ export class Sync {
     if (!same(stripped(live), stripped(next))) return false
     const area = $('[data-doc="' + live.id + '"]')
     if (!area) return true
-    let headings = false
+    const body = area.querySelector<HTMLElement & {foldedBlocks?: Set<string>}>('.blocks')
     for (let i = 0; i < live.blocks.length; i++) {
       const b = next.blocks[i]
       if (live.blocks[i].html === b.html) continue
+      if (body?.foldedBlocks?.has(b.id)) continue
       const el = $('[data-bid="' + b.id + '"] .rich', area)
       if (!el) return false
       fillRich(el, b.html)
-      if (/^h[123]$/.test(b.type)) headings = true
     }
-    if (headings) area.dispatchEvent(new CustomEvent('ink:outline-sync', {bubbles:true}))
     const h = $('.page-title', area)
     if (h && live.title !== next.title) h.textContent = next.title
     return true

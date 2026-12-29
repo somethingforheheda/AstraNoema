@@ -340,7 +340,7 @@ function renderPeek() {
   root.replaceChildren(overlay);
   const nextScroll = $("#peek .peek-scroll");
   if (prevTop && nextScroll) nextScroll.scrollTop = prevTop;
-  if (nextScroll && p.showcase) {
+  if (nextScroll) {
     clearPeekOutline = mountOutline(nextScroll, p, (id) => {
       const current = S.peekId ? S.doc?.pages[S.peekId] : void 0;
       if (sessionActive() && current?.id === p.id && isAccessible(current))
@@ -369,6 +369,24 @@ function followTitle(scroll) {
     if (sessionActive() && entry.target.isConnected) bar.classList.toggle("past-title", entry.boundingClientRect.bottom <= scroll.getBoundingClientRect().top);
   }, { root: scroll });
   titleObserver.observe(title2);
+}
+function readingAnchor(scroll) {
+  if (!scroll || scroll.scrollTop <= 0) return;
+  const doc = scroll.querySelector("[data-doc]");
+  if (!doc) return;
+  const viewport = scroll.getBoundingClientRect();
+  for (const [x, y] of [[0.5, 0.5], [0.25, 0.35], [0.75, 0.65], [0.5, 0.2]]) {
+    const hit = document.elementsFromPoint(viewport.left + viewport.width * x, viewport.top + viewport.height * y).find((el) => el.matches(".block[data-bid]") && doc.contains(el));
+    const bid = hit?.getAttribute("data-bid");
+    if (!hit || !bid) continue;
+    const offset = hit.getBoundingClientRect().top - viewport.top;
+    return (next) => {
+      const article = next?.querySelector("[data-doc]");
+      if (!next || !article || article.dataset.doc !== doc.dataset.doc) return;
+      const target = article.querySelector('.block[data-bid="' + CSS.escape(bid) + '"]');
+      if (target) next.scrollTop += target.getBoundingClientRect().top - next.getBoundingClientRect().top - offset;
+    };
+  }
 }
 function render(mode = true, target) {
   if (!sessionActive() || !S.doc) return;
@@ -410,6 +428,8 @@ function render(mode = true, target) {
   clearOutline?.();
   clearOutline = void 0;
   const top = mode === "reset" ? 0 : scroll.scrollTop, prev = mode === "reset" ? 0 : $("#peek .peek-scroll")?.scrollTop || 0;
+  const restoreTop = mode === "peer" ? readingAnchor(scroll) : void 0;
+  const restorePeek = mode === "peer" && S.peekId ? readingAnchor($("#peek .peek-scroll")) : void 0;
   const before = mode === "reset" ? null : editorPositions(scroll);
   const beforePeek = S.peekId && mode !== "reset" ? editorPositions($("#peek")) : null;
   const offsets = mode === "reset" ? null : new Map($$("[data-scroll-key]").map((x) => [x.dataset.scrollKey, x.scrollLeft]));
@@ -444,6 +464,8 @@ function render(mode = true, target) {
   if (mark) restoreEditorMark(mark, true);
   const peekScroll = S.peekId ? $("#peek .peek-scroll") : null;
   if (peekScroll) peekScroll.scrollTop = prev;
+  restoreTop?.(scroll);
+  restorePeek?.(peekScroll);
   if (mode === "reset") {
     scroll.style.translate = "";
     if (databaseAfter(scroll, database)) return true;

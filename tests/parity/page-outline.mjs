@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { withWorkspace, newOwner, openPage, waitForEditor } from './browser.mjs'
+import { setup, saved } from './collab-fixture.mjs'
 
 const b=(id,type,html,extra={})=>({id,type,html,...extra})
 function sample(id,title,blocks,options={}) {
@@ -189,4 +190,59 @@ test('page outline follows scroll, opens collapsed headings locally, and release
   assert.equal(await rail.isVisible(),false)
   assert.deepEqual(errors,[])
   await p.context().close()
+}))
+
+test('inline and floating outlines track folded changes without displacing a long-page reader',async()=>withWorkspace(async(base,browser)=>{
+  const {admin,grant,seed,open}=await setup(base,browser)
+  const id='reader'
+  const blocks=[
+    b('contents','toc',''),b('start','h1','开篇'),b('folded','toggle','附录',{closed:true}),
+    b('inner','h2','旧标题',{depth:1}),b('hidden','text','旧段落',{depth:1}),
+    ...Array.from({length:990},(_,i)=>b('p'+i,'text','段落 '+i)),b('other','toc','')
+  ]
+  await seed(admin,[sample(id,'千段阅读',blocks)])
+  await grant(id,4)
+  const p=await open(id)
+  try {
+    const peer=async edit=>{
+      const current=(await admin('sync')).doc.pages[id]
+      edit(current.blocks)
+      await seed(admin,[current])
+    }
+    const rail=p.locator('.outline-rail')
+    const rows=p.locator('[data-bid=contents] .toc-row')
+    const anchor=p.locator('[data-bid=p601]')
+    const savedTitle=saved(p)
+    await p.locator('[data-bid=start] .rich').fill('第一部分')
+    await savedTitle
+    assert.deepEqual(await rows.allTextContents(),['第一部分','旧标题'])
+    await anchor.evaluate(el=>{window.readerBlock=el})
+    await peer(list=>{
+      list.find(x=>x.id==='inner').html='<strong>新标题</strong>'
+      list.find(x=>x.id==='hidden').html='新段落'
+    })
+    await p.locator('[data-bid=other] .toc-row').filter({hasText:'新标题'}).waitFor()
+    assert.deepEqual(await rows.allTextContents(),['第一部分','新标题'])
+    assert.equal(await p.evaluate(()=>window.readerBlock.isConnected),true)
+    assert.equal(await p.locator('[data-bid=inner]').count(),0)
+    await rail.click()
+    assert.deepEqual(await p.locator('.outline-row').allTextContents(),['第一部分','新标题'])
+    await p.keyboard.press('Escape')
+    await peer(list=>{list.find(x=>x.id==='inner').html=''})
+    await p.waitForFunction(()=>!document.querySelector('.outline-rail'))
+    assert.deepEqual(await rows.allTextContents(),['第一部分'])
+    await anchor.evaluate(el=>el.scrollIntoView({block:'center'}))
+    const top=()=>anchor.evaluate(el=>el.getBoundingClientRect().top)
+    const initial=await top()
+    await peer(list=>list.splice(5,0,...Array.from({length:5},(_,i)=>b('new'+i,'text','前置段落'))))
+    await p.locator('[data-bid=new4]').waitFor()
+    assert.ok(Math.abs(await top()-initial)<2)
+    await peer(list=>list.splice(5,5))
+    await p.locator('[data-bid=new4]').waitFor({state:'detached'})
+    assert.ok(Math.abs(await top()-initial)<2)
+    await peer(list=>{list.find(x=>x.id==='inner').html='恢复章节'})
+    await rows.filter({hasText:'恢复章节'}).click()
+    assert.equal(await p.locator('[data-bid=hidden] .rich').textContent(),'新段落')
+    assert.equal((await admin('sync')).doc.pages[id].blocks[2].closed,true)
+  } finally { await p.context().close() }
 }))

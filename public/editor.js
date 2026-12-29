@@ -197,6 +197,7 @@ function editInput(e, p, b, el) {
       }, "page", marks);
     } else typing(p, b.id, { block: b, html }, "page", marks);
   }
+  if (!e.bubbles && /^h[123]$/.test(b.type)) el.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
   if (e.isComposing || b.type === "code" || e.type === "compositionend" && el !== document.activeElement) return;
   if (S.team?.onText(p, b, el)) return;
   const text = editorText(el), at = offsetOf(el);
@@ -720,10 +721,7 @@ function blockContents(p, b, i, num) {
     };
     return link;
   }
-  if (b.type === "toc") {
-    const heads = p.blocks.filter((x) => /^h[123]$/.test(x.type) && x.html);
-    return div("toc", heads.length ? heads.map((x) => h("button", { class: "toc-row", style: { paddingLeft: 12 * (Number(x.type.at(-1)) - 1) + "px" }, onclick: () => jumpTo(p, x.id) }, plain(x.html))) : span("muted", L("\u9875\u9762\u6807\u9898\u4F1A\u81EA\u52A8\u663E\u793A\u5728\u8FD9\u91CC", "Headings will appear here")));
-  }
+  if (b.type === "toc") return div("toc", span("muted", L("\u9875\u9762\u6807\u9898\u4F1A\u81EA\u52A8\u663E\u793A\u5728\u8FD9\u91CC", "Headings will appear here")));
   return fillRich(div("rich"), b.html);
 }
 function renderBlock(p, b, i, num) {
@@ -826,13 +824,16 @@ function laneDivider(p, grid, g, index) {
   return handle;
 }
 function renderBlocks(p) {
-  const root = div("blocks");
+  const root = Object.assign(div("blocks"), { foldedBlocks: /* @__PURE__ */ new Set() });
   let closed;
   const counters = [];
   const elements = /* @__PURE__ */ new Map();
   p.blocks.forEach((b, i) => {
     const depth = b.depth || 0;
-    if (closed && sameLane(b, closed) && depth > (closed.depth || 0)) return;
+    if (closed && sameLane(b, closed) && depth > (closed.depth || 0)) {
+      root.foldedBlocks.add(b.id);
+      return;
+    }
     closed = b.type === "toggle" && toggleClosed(p, b) ? b : void 0;
     if (i && !sameLane(b, p.blocks[i - 1])) counters.length = 0;
     counters.length = depth + 1;

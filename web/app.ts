@@ -336,7 +336,7 @@ function renderPeek(){
   root.replaceChildren(overlay)
   const nextScroll=$('#peek .peek-scroll')
   if(prevTop&&nextScroll)nextScroll.scrollTop=prevTop
-  if(nextScroll&&p.showcase){
+  if(nextScroll){
     clearPeekOutline=mountOutline(nextScroll,p,id=>{
       const current=S.peekId?S.doc?.pages[S.peekId]:undefined
       if(sessionActive()&&current?.id===p.id&&isAccessible(current))
@@ -364,6 +364,27 @@ function followTitle(scroll:HTMLElement){
     if(sessionActive()&&entry.target.isConnected)bar.classList.toggle('past-title',entry.boundingClientRect.bottom<=scroll.getBoundingClientRect().top)
   },{root:scroll})
   titleObserver.observe(title)
+}
+// A peer can insert or delete paragraphs before the viewport. Keep one
+// visible paragraph in place, even when the scroll container is replaced.
+function readingAnchor(scroll:HTMLElement|null){
+  if(!scroll||scroll.scrollTop<=0)return
+  const doc=scroll.querySelector<HTMLElement>('[data-doc]')
+  if(!doc)return
+  const viewport=scroll.getBoundingClientRect()
+  for(const [x,y] of [[.5,.5],[.25,.35],[.75,.65],[.5,.2]]){
+    const hit=document.elementsFromPoint(viewport.left+viewport.width*x,viewport.top+viewport.height*y)
+      .find(el=>el.matches('.block[data-bid]')&&doc.contains(el))
+    const bid=hit?.getAttribute('data-bid')
+    if(!hit||!bid)continue
+    const offset=hit.getBoundingClientRect().top-viewport.top
+    return (next:HTMLElement|null)=>{
+      const article=next?.querySelector<HTMLElement>('[data-doc]')
+      if(!next||!article||article.dataset.doc!==doc.dataset.doc)return
+      const target=article.querySelector<HTMLElement>('.block[data-bid="'+CSS.escape(bid)+'"]')
+      if(target)next.scrollTop+=target.getBoundingClientRect().top-next.getBoundingClientRect().top-offset
+    }
+  }
 }
 function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|SelectionTarget){
   if(!sessionActive()||!S.doc)return
@@ -414,6 +435,8 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
   clearOutline?.()
   clearOutline=undefined
   const top=mode==='reset'?0:scroll.scrollTop,prev=mode==='reset'?0:$('#peek .peek-scroll')?.scrollTop||0
+  const restoreTop=mode==='peer'?readingAnchor(scroll):undefined
+  const restorePeek=mode==='peer'&&S.peekId?readingAnchor($('#peek .peek-scroll')):undefined
   const before=mode==='reset'?null:editorPositions(scroll)
   const beforePeek=S.peekId&&mode!=='reset'?editorPositions($('#peek')):null
   const offsets=mode==='reset'?null:new Map($$('[data-scroll-key]').map(x=>[x.dataset.scrollKey,x.scrollLeft]))
@@ -445,6 +468,8 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
   if(mark)restoreEditorMark(mark,true)
   const peekScroll=S.peekId?$('#peek .peek-scroll'):null
   if(peekScroll)peekScroll.scrollTop=prev
+  restoreTop?.(scroll)
+  restorePeek?.(peekScroll)
   if(mode==='reset'){
     scroll.style.translate=''
     if(databaseAfter(scroll,database))return true

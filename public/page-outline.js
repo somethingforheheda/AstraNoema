@@ -16,6 +16,9 @@ function mountOutline(scroll, page, jump) {
   const content = scroll.firstElementChild;
   if (!(content instanceof HTMLElement) || content.dataset.doc !== page.id || page.database) return;
   const article = content;
+  const floating = !scroll.classList.contains("peek-scroll") || !!page.showcase;
+  const contents = article.querySelectorAll(".b-toc > .toc");
+  if (!floating && !contents.length || !page.blocks.some((b) => /^h[123]$/.test(b.type))) return;
   const nav = document.createElement("nav");
   const rail = document.createElement("button");
   const list = document.createElement("div");
@@ -138,6 +141,30 @@ function mountOutline(scroll, page, jump) {
       const title = (node?.querySelector(".rich")?.textContent ?? plain(b.html)).trim();
       if (title) next.push({ id: b.id, level: Number(b.type[1]), title, node });
     }
+    for (const toc of contents) {
+      const focused = toc.contains(document.activeElement) ? document.activeElement.dataset.tocBid : void 0;
+      const links = next.map((h) => {
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "toc-row";
+        link.dataset.tocBid = h.id;
+        link.style.paddingLeft = 12 * (h.level - 1) + "px";
+        link.textContent = h.title;
+        link.onclick = () => {
+          if (article.isConnected) jump(h.id);
+        };
+        return link;
+      });
+      if (links.length) toc.replaceChildren(...links);
+      else {
+        const hint = document.createElement("span");
+        hint.className = "muted";
+        hint.textContent = L("\u9875\u9762\u6807\u9898\u4F1A\u81EA\u52A8\u663E\u793A\u5728\u8FD9\u91CC", "Headings will appear here");
+        toc.replaceChildren(hint);
+      }
+      if (focused) links.find((link) => link.dataset.tocBid === focused)?.focus({ preventScroll: true });
+    }
+    if (!floating) return;
     const open = !list.hidden, wasPinned = pinned, top = list.scrollTop;
     const current = headings[selected]?.id, focus = rows.find((row) => row === document.activeElement)?.dataset.heading;
     hide();
@@ -168,7 +195,6 @@ function mountOutline(scroll, page, jump) {
     measure = true;
     schedule();
   }
-  if (!page.blocks.some((b) => /^h[123]$/.test(b.type))) return;
   const edited = (e) => {
     if (e.target instanceof Element && e.target.closest(".b-h1,.b-h2,.b-h3")) collect();
   };

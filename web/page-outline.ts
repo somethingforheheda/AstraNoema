@@ -18,11 +18,15 @@ export function sectionAt(positions: Position[], y: number) {
   return positions[i]?.index ?? 0
 }
 
-// Kept outside the article so the index never participates in editing, copy or export.
+// The inline table and floating rail share one list, including headings under
+// closed toggles. Only the floating rail lives outside the article.
 export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string) => void) {
   const content = scroll.firstElementChild
   if (!(content instanceof HTMLElement) || content.dataset.doc !== page.id || page.database) return
   const article = content
+  const floating = !scroll.classList.contains('peek-scroll') || !!page.showcase
+  const contents = article.querySelectorAll<HTMLElement>('.b-toc > .toc')
+  if ((!floating && !contents.length) || !page.blocks.some(b => /^h[123]$/.test(b.type))) return
   const nav = document.createElement('nav')
   const rail = document.createElement('button')
   const list = document.createElement('div')
@@ -149,6 +153,28 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
       const title = (node?.querySelector('.rich')?.textContent ?? plain(b.html)).trim()
       if (title) next.push({ id: b.id, level: Number(b.type[1]), title, node })
     }
+    for (const toc of contents) {
+      const focused = toc.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.tocBid : undefined
+      const links = next.map(h => {
+        const link = document.createElement('button')
+        link.type = 'button'
+        link.className = 'toc-row'
+        link.dataset.tocBid = h.id
+        link.style.paddingLeft = 12 * (h.level - 1) + 'px'
+        link.textContent = h.title
+        link.onclick = () => { if (article.isConnected) jump(h.id) }
+        return link
+      })
+      if (links.length) toc.replaceChildren(...links)
+      else {
+        const hint = document.createElement('span')
+        hint.className = 'muted'
+        hint.textContent = L('页面标题会自动显示在这里', 'Headings will appear here')
+        toc.replaceChildren(hint)
+      }
+      if (focused) links.find(link => link.dataset.tocBid === focused)?.focus({preventScroll:true})
+    }
+    if (!floating) return
     const open = !list.hidden, wasPinned = pinned, top = list.scrollTop
     const current = headings[selected]?.id, focus = rows.find(row => row === document.activeElement)?.dataset.heading
     hide()
@@ -181,7 +207,6 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
   }
 
   // Listen to heading edits only. A normal keystroke must not scan a long document.
-  if (!page.blocks.some(b => /^h[123]$/.test(b.type))) return
   const edited = (e: Event) => {
     if (e.target instanceof Element && e.target.closest('.b-h1,.b-h2,.b-h3')) collect()
   }
