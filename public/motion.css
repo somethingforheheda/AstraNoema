@@ -198,7 +198,7 @@
   .tpl-item:hover .tpl-item-icon,.tpl-item.active .tpl-item-icon{transform:scale(1.12) rotate(-3deg)}
   .tpl-cat{transition:background-color 120ms ease,border-color 140ms ease,color 120ms ease,scale 220ms var(--release)}
   .tpl-cat:not(.active):hover{background:var(--hover);color:var(--fg);border-color:color-mix(in srgb,var(--text) 18%,transparent)}
-  :is(.modal-head,.bl-set-head) .icon-btn:has(>.i-x):not(:disabled):hover>.ic{transform:rotate(90deg) scale(1.06)}
+  :is(.modal-head,.bl-set-head) .icon-btn:not(:disabled):hover>.ic.i-x{transform:rotate(90deg) scale(1.06)}
   .format-bar,.block-toolbar{animation:motion-rise .15s var(--settle)}
 }
 

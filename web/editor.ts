@@ -1,6 +1,6 @@
 import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner} from './state.js'
-import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,colors,parseDelimited,importedCaption} from './model.js'
+import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,promptText,toast,tip,L,stop,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
@@ -270,6 +270,70 @@ function joinProtected(p:EditorPage,left:Block,right:Block): boolean {
   focusBlock(p,right,at)
   return true
 }
+// A split or join between top-level paragraphs changes at most two
+// neighbouring nodes. Keep the other editors and their handlers mounted.
+const mountedBlocks=new WeakMap<HTMLElement,EditorPage>()
+function plainParagraph(b:Block|undefined){
+  return b?.type==='text'&&!b.depth&&!privateRefs(b.html)&&
+    Object.keys(b).every(key=>['id','type','html','depth'].includes(key))
+}
+function paragraphPage(p:EditorPage){
+  return p.blocks.length>=120&&!p.locked&&!p.database&&!p.db&&!p.notionLayout&&
+    p.id===S.pageId&&!S.peekId&&!S.expanded&&!p.blocks.some(x=>x.columns||x.type==='database')
+}
+function paragraphNodes(p:EditorPage,index:number,count:number){
+  const left=p.blocks[index],right=p.blocks[index+1]
+  if(!plainParagraph(left)||count===2&&!plainParagraph(right)||p.blocks[index+count]?.depth)return
+  const first=element(p,left),body=first?.parentElement
+  if(!first||!body||mountedBlocks.get(body)!==p)return
+  const second=first.nextElementSibling
+  if(count===2&&second?.getAttribute('data-bid')!==right.id)return
+  return (length:number)=>{
+    const nodes:HTMLElement[]=[]
+    for(let i=index;i<index+length;i++){
+      const node=renderBlock(p,p.blocks[i],i,0)
+      if(!node)return false
+      nodes.push(node)
+    }
+    S.releaseBlocks?.()
+    if(count===2)second?.remove()
+    first.replaceWith(...nodes)
+    return true
+  }
+}
+function editParagraphPair(p:EditorPage,index:number,insert:Block|null,apply:()=>void){
+  const paint=paragraphPage(p)&&(!insert||plainParagraph(insert))&&paragraphNodes(p,index,insert?1:2)
+  if(!paint)return change(title(p),apply,true,p)
+  let applied=false
+  change(title(p),()=>{apply();applied=true},false,p,'','page')
+  if(applied&&S.doc?.pages[p.id]===p&&!paint(insert?2:1))S.render()
+}
+// History produces a detached page. Reuse the live objects only if the
+// page metadata and every block outside one paragraph edit still match.
+export function repaintParagraphHistory(prior:EditorPage):boolean{
+  const doc=S.doc,next=doc?.pages[prior.id],base=S.base?.pages[prior.id]
+  if(!doc||!next||next===prior||base===prior||base?.blocks===prior.blocks||
+     !paragraphPage(prior)||readingOnly(next)||next.trash||
+     !same({...prior,updated:0,blocks:[]},{...next,updated:0,blocks:[]}))return false
+  const old=prior.blocks,fresh=next.blocks,delta=fresh.length-old.length
+  if(Math.abs(delta)>1)return false
+  let index=0
+  if(delta){
+    while(index<Math.min(old.length,fresh.length)&&old[index].id===fresh[index].id)index++
+    index--
+  }else index=old.findIndex((b,i)=>!same(b,fresh[i]))
+  if(index<0||old[index].id!==fresh[index].id)return false
+  const remove=delta<0?2:1,add=delta>0?2:1
+  const changed=fresh.slice(index,index+add)
+  if(changed.length!==add||!changed.every(plainParagraph)||!same(old.slice(0,index),fresh.slice(0,index))||
+     !same(old.slice(index+remove),fresh.slice(index+add)))return false
+  const paint=paragraphNodes(prior,index,remove)
+  if(!paint)return false
+  old.splice(index,remove,...changed)
+  prior.updated=next.updated
+  doc.pages[prior.id]=prior
+  return paint(add)
+}
 // Empty editors have no native selection to signal the second Select All.
 const emptySelection=new WeakSet<HTMLElement>()
 function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
@@ -352,11 +416,11 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     const next:Block=block(lists.includes(b.type)?b.type:'text','',{html:after,depth:(b.depth||0)+Number(nested)})
     if(b.columns)inheritSlot(next,b)
     const at=b.type==='toggle'&&b.closed?index+subtree(p,b).length:index+1
-    change(title(p),()=>{
+    editParagraphPair(p,index,next,()=>{
       b.html=before
       if(!before&&after&&/^h[123]$/.test(b.type)){next.type=b.type;b.type='text'}
       p.blocks.splice(at,0,next)
-    },true,p)
+    })
     focusBlock(p,next,0);return
   }
   if(key==='Backspace'&&collapsed&&offset===0&&!mod&&!e.altKey){
@@ -367,7 +431,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     if(prev&&canMergeBlocks(prev,b,richTypes)&&element(p,prev)){
       if(joinProtected(p,prev,b))return
       const old=plain(prev.html).length
-      change(title(p),()=>{prev.html=(prev.html||'')+(b.html||'');p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)},true,p)
+      editParagraphPair(p,index-1,null,()=>{prev.html=(prev.html||'')+(b.html||'');p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)})
       focusBlock(p,prev,old)
     }else if(prev&&!text&&blockSubtreeEnd(p.blocks,index)===index+1&&(!b.columns||p.blocks.some(x=>x!==b&&sameLane(x,b)))){removeBlock(p,b)}
     else if(!prev)caret($('[data-doc="'+p.id+'"] .page-title'))
@@ -382,14 +446,14 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
         return
       }
       if(joinProtected(p,b,next))return
-      change(title(p),()=>{
+      editParagraphPair(p,index,null,()=>{
         if(next.type==='toggle'&&next.closed){
           for(const child of subtree(p,next).slice(1))child.depth=Math.max(0,(child.depth||0)-1)
         }
         b.html=(b.html||'')+(next.html||'')
         p.blocks.splice(index+1,1)
         normalizeColumnGroups(p.blocks)
-      },true,p)
+      })
       focusBlock(p,b,offset)
     }
     return
@@ -628,9 +692,12 @@ function renderBlock(p:EditorPage,b:Block,i:number,num:number):HTMLElement|null{
   if(!p.locked){
     const grip:HTMLButtonElement=ib('grip',tip(L('拖动排序','Drag to move'),L('点击查看操作','Click for menu')),(e:MouseEvent,t:HTMLElement)=>e.shiftKey?S.extendBlocks?.(p,b):blockMenu(p,b,t),'tiny grip',18)
     const handle:HTMLElement=div('block-handle',ib('plus',L('添加内容块','Add a block'),(_e:MouseEvent,t:HTMLElement)=>editorCommands.slashMenu(p,b,t),'tiny',17),grip)
+    if(b.type==='table')handle.classList.add('table-handle')
     el.append(handle)
     dragBlock(p,b,el,grip)
   }
+  if(b.upload)el.classList.add('uploading')
+  if(p.showcase&&b.type==='text')el.classList.add('showcase-text')
   el.append(body)
   const decoration=S.team?.ai.decoration(p,b)
   if(decoration instanceof Node)el.append(decoration)
@@ -706,6 +773,7 @@ function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:numb
 export function renderBlocks(p:EditorPage):HTMLElement{
   // Only these missing nodes can safely skip a peer's text-only paint.
   const root=Object.assign(div('blocks'),{foldedBlocks:new Set<string>()})
+  mountedBlocks.set(root,p)
   let closed:Block|undefined
   const counters:number[]=[]
   const elements=new Map<Block,HTMLElement>()

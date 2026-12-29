@@ -70,8 +70,9 @@
 .block.drag-source{opacity:.34}
 /* Include the one-pixel margin between siblings in the lower block's hit area.
    This transparent strip is stable for the whole drag, independent of the marker. */
-.blocks:has(.block.drag-source,.block.motion-drag) .block+.block::before{
-  content:'';position:absolute;bottom:100%;height:1px;left:0;right:0
+.blocks:has(.block.drag-source,.block.motion-drag){--drag-gap:''}
+.block:not(:first-child)::before{
+  content:var(--drag-gap,none);position:absolute;bottom:100%;height:1px;left:0;right:0
 }
 .block.flash,.db-row.flash{animation:flash 1.65s}
 @keyframes flash{0%,60%{background:var(--focus)}100%{background:transparent}}
@@ -287,7 +288,7 @@
 .simple-table .simple-cell-menu{pointer-events:none}
 .simple-table:not(.axis-dragging):not(:has(.handle-hot,.simple-band)) td:hover .simple-cell-menu,.simple-cell-menu:focus-visible{opacity:1;pointer-events:auto}
 :root .simple-table:is(.axis-dragging,:has(.simple-band,.handle-hot)) :is(.simple-cell-menu,.simple-add-row,.simple-add-col,.simple-tools){opacity:0;pointer-events:none;transition:none}
-:root:not([data-grip-keys]) .doc .b-table:is([data-over-grid],:has(.simple-band,.handle-hot))>.block-handle{opacity:0;pointer-events:none;transition:none}
+:root:not([data-grip-keys]) .doc .b-table:is([data-over-grid],:has(.simple-band,.handle-hot))>.table-handle{opacity:0;pointer-events:none;transition:none}
 .simple-table.axis-dragging,.simple-table.axis-dragging *{cursor:grabbing!important;user-select:none}
 .simple-table.axis-dragging .simple-resize{visibility:hidden}
 .simple-band{position:absolute;pointer-events:none;z-index:4;box-sizing:border-box;box-shadow:inset 0 0 0 1.5px var(--line-blue);background:color-mix(in srgb,var(--line-blue) 4%,transparent)}
@@ -350,7 +351,7 @@
 .upload-slot.align-left{justify-content:flex-start}.upload-slot.align-right{justify-content:flex-end}
 .upload-card{position:relative;display:grid;grid-template-columns:minmax(0,1fr);align-items:center;background:var(--hover);color:var(--text);border-radius:5px;overflow:hidden;min-width:min(100%,240px);max-width:100%}
 .upload-card.visual{justify-items:center;min-height:112px;max-height:85vh;background:#161719;color:#fafafa}
-.upload-card.visual>.ic{opacity:.52;margin-bottom:52px}
+.upload-card.visual>.ic{opacity:var(--upload-icon-opacity,.52);margin-bottom:52px}
 .upload-preview{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;opacity:0}
 .upload-preview.ready{opacity:.73}
 .upload-details{padding:10px 14px;display:grid;gap:6px;min-width:0;width:100%;font:14px/1.5 var(--sans)}
@@ -364,8 +365,8 @@
 .upload-details progress::-webkit-progress-value{background:#4397ed;border-radius:5px;transition:width .12s linear}
 .upload-reason{overflow-wrap:anywhere}.upload-card.failed .btn{flex:none}
 .upload-card.failed.visual .btn{border-color:#ffffff52;color:inherit}
-.upload-card:has(.upload-preview.ready)>.ic{opacity:0}
-.block:has(>.upload-slot)+.block .rich{scroll-margin-block:36px}
+.upload-card:has(.upload-preview.ready){--upload-icon-opacity:0}
+.uploading+.block .rich{scroll-margin-block:36px}
 .video-embed{aspect-ratio:16/9;border:none}.media-tools{top:7px;right:7px;z-index:3}
 .media-audio .media-tools,.media-file .media-tools,.video-link~.media-tools{top:-18px}
 .lightbox-stage>.video-link{width:min(520px,90%);background:var(--pop);color:var(--text)}
@@ -577,7 +578,8 @@
 .showcase .blocks>.columns:first-child .column>.b-image:first-child .media-figure{padding-top:8px}
 .showcase .column .b-widget+.b-widget{margin-top:-2px}
 .showcase .column .b-database+.b-text{padding-block:8px 0}
-.showcase .column .b-database+.b-text+.b-text{padding-block:0 8px}
+/* Do not invalidate every ordinary paragraph when a sibling is inserted. */
+.showcase .column .b-database+.showcase-text+.b-text{padding-block:0 8px}
 .showcase .column .page-widget{padding-block:6px}
 .showcase .widget-body.tone-cream{--paper:#f8ecde;--ink:#966951;--accent:#9f6b53;border-radius:2px}
 .showcase .widget-body.tone-cream [aria-current=date]{background:#f8f6f6;color:var(--ink);border-radius:4px}

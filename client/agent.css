@@ -1801,8 +1801,8 @@ body.resizing.bl-ai-resizing-height * {
     & > .bl-mode-row > .bl-model.btn {
       max-width: 100%;
     }
-    & > .bl-chat-selectors .bl-model .ic {
-      display: block;
+    & > .bl-chat-selectors .bl-model {
+      --wrapped-model-icon: block;
     }
   }
 }

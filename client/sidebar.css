@@ -116,10 +116,15 @@
   .bl-side-list .side-section-head .icon-btn {
     transition: opacity 145ms ease, translate 165ms var(--settle), background-color 115ms ease, color 120ms ease, scale 220ms var(--release);
   }
-  .bl-side-list .side-section-head:not(:hover, :focus-within, :has([aria-expanded=true].icon-btn)) .icon-btn,
-  .bl-sort-row:not(:hover, :focus-within, :has([aria-expanded=true])) .icon-btn:not(.bl-sort-grip) {
-    opacity: 0;
-    translate: 3px 0;
+  .bl-side-list .side-section-head:not(:hover, :focus-within, :has([aria-expanded=true].icon-btn)),
+  .bl-sort-row:not(:hover, :focus-within, :has([aria-expanded=true])) {
+    --side-action-opacity: 0;
+    --side-action-offset: 3px 0;
+  }
+  .bl-side-list .side-section-head .icon-btn,
+  .bl-sort-row .icon-btn:not(.bl-sort-grip) {
+    opacity: var(--side-action-opacity, 1);
+    translate: var(--side-action-offset, none);
   }
   .bl-side-list .side-section-head:hover .icon-btn:nth-last-child(2) { transition-delay: 18ms }
   .bl-side-list .side-section-head:hover .icon-btn:nth-last-child(1) { transition-delay: 34ms }

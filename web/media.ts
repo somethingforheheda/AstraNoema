@@ -539,6 +539,7 @@ function refreshSlot(p:Page,b:Block,id:string){
     el.classList.remove('b-video','b-image','b-audio','b-file')
     el.classList.add('b-'+b.type)
     const next=mediaBlock(p,b,p.locked)
+    el.classList.toggle('uploading',!!b.upload)
     slot.replaceWith(next)
     const media=next.querySelector('video,img,audio')
     if(!media)reveal(next,0,4)

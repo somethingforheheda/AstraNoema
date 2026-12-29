@@ -734,6 +734,9 @@ export class Sync {
     }
     if (!entry.ids) this.materializeBase()
     try {
+      // Only a single-page replay may reuse the existing article. Access,
+      // conflicts and document validity are still checked by replayEdit.
+      const prior = entry.ids?.length === 1 && entry.ids[0] === pageId && !S.peekId ? S.doc.pages[pageId] : undefined
       const { doc, selection } = replayEdit(S.doc, this, entry, redo, this.pending?.body.delta)
       syncOwner.install(doc)
       stack.pop()
@@ -741,7 +744,7 @@ export class Sync {
       destination.push(entry)
       entry.group = ''
       this.recordWrite(redo ? '重做' : '撤销', entry.ids)
-      S.render('history', selection)
+      S.render('history', selection, prior)
     } catch (error) {
       fail(error)
     }

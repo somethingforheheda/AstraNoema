@@ -2109,7 +2109,7 @@
     max-width: calc(100% - 138px);
   }
   .bl-chat-page .bl-model .ic {
-    display: none;
+    display: var(--wrapped-model-icon, none);
   }
 }
 @media (max-width: 420px) {

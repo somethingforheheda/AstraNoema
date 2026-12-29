@@ -478,3 +478,69 @@ test('paragraph splits and merges preserve a redacted reference on its original 
     }
   })
 })
+
+test('long paragraphs split, join and replay without rebuilding unrelated editors', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, grant, seed, open } = await setup(base, browser)
+    const id = 'paragraphs'
+    const blocks = Array.from({ length: 1000 }, (_, i) => text('para' + i, '正文 ' + i))
+    blocks[600].html = '开头🌿结尾'
+    await seed(admin, [note(id, blocks)])
+    await grant(id, 4)
+    const p = await open(id)
+    const errors = []
+    p.on('pageerror', e => errors.push(e.message))
+    try {
+      const left = p.locator('[data-bid=para600] .rich')
+      const right = p.locator('[data-bid=para600] + .block .rich')
+      await p.locator('[data-bid=para602]').evaluate(el => { window.neighbor = el })
+      const current = async () => (await admin('sync')).doc.pages[id].blocks
+      const press = async key => {
+        await Promise.all([saved(p), p.keyboard.press(key)])
+        assert.ok(await p.evaluate(() => window.neighbor.isConnected), key)
+      }
+      await left.evaluate(el => {
+        el.scrollIntoView({ block: 'center' })
+        el.focus()
+        getSelection().collapse(el.firstChild, 4)
+      })
+      await press('Enter')
+      const split = await current()
+      const inserted = split[601].id
+      assert.equal(split.length, 1001)
+      assert.equal(split[600].html, '开头🌿')
+      assert.equal(split[601].html, '结尾')
+      assert.ok(await right.evaluate(el => el === document.activeElement && getSelection().focusOffset === 0))
+      await press('ControlOrMeta+z')
+      assert.equal((await current())[600].html, '开头🌿结尾')
+      assert.ok(await left.evaluate(el => el === document.activeElement))
+      await press('ControlOrMeta+Shift+z')
+      assert.equal((await current())[601].id, inserted)
+      assert.equal(await right.textContent(), '结尾')
+      await right.focus()
+      await p.keyboard.press('Home')
+      await press('Backspace')
+      assert.equal((await current())[600].html, '开头🌿结尾')
+      await press('ControlOrMeta+z')
+      await left.focus()
+      await p.keyboard.press('End')
+      await press('Delete')
+      assert.equal((await current()).length, 1000)
+      const neighbor = p.locator('[data-bid=para601] .rich')
+      await neighbor.evaluate(el => {
+        el.focus()
+        getSelection().collapse(el.firstChild, el.textContent.length)
+      })
+      await Promise.all([saved(p), p.keyboard.insertText('邻段编辑')])
+      assert.equal((await current())[601].html, '正文 601邻段编辑')
+      await press('ControlOrMeta+z')
+      await press('ControlOrMeta+Shift+z')
+      assert.equal((await current())[601].html, '正文 601邻段编辑')
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.equal(await left.textContent(), '开头🌿结尾')
+      assert.equal(await neighbor.textContent(), '正文 601邻段编辑')
+      assert.deepEqual(errors, [])
+    } finally { await p.context().close() }
+  })
+})

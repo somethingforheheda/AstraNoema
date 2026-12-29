@@ -93,7 +93,7 @@ declare module '*/public/state.js' {
     cell: { block: string; p: string; c: string; anchor?: { p: string; c: string } } | null
     rows: Map<string, Set<string>>
     drag: Drag | null
-    render(mode?: Exclude<Refresh, null>, target?: string | null | SelectionTarget): void
+    render(mode?: Exclude<Refresh, null>, target?: string | null | SelectionTarget, prior?: Page): void
     navigate(page: Page | null | undefined, options?: NavigationOptions): void
     newPage(parent?: Page | null, database?: boolean, kind?: string, title?: string): Page | undefined
     pickPage(title: string, pick: (page: Page) => void, allow?: (page: Page) => boolean, root?: false): void

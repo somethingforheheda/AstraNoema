@@ -150,7 +150,11 @@ textarea.input{resize:vertical}
 [data-panel-lock=gutter]{scrollbar-gutter:stable}
 .popover:has(> :is(.menu-scroll,.bl-options,.emoji-grid,.rules-list)),.popover.quick-pop,.quick-pop>.quick-body{display:flex;flex-direction:column;min-height:0}
 .popover>.quick-body[hidden]{display:none}
-.popover:has(> :is(.menu-scroll,.bl-options,.emoji-grid,.rules-list))>:not(.menu-scroll,.bl-options,.emoji-grid,.rules-list),.quick-pop>:not(.quick-body),.quick-pop .quick-body>:not(.menu-scroll){flex-shrink:0}
+/* Keep :has() on the component. A universal descendant invalidates
+   unrelated controls throughout the article on every paragraph insertion. */
+.popover:has(> :is(.menu-scroll,.bl-options,.emoji-grid,.rules-list)){--menu-fixed-shrink:0}
+:where(.popover>:not(.menu-scroll,.bl-options,.emoji-grid,.rules-list)){flex-shrink:var(--menu-fixed-shrink,1)}
+.quick-pop>:not(.quick-body),.quick-pop .quick-body>:not(.menu-scroll){flex-shrink:0}
 .popover>:is(.menu-scroll,.bl-options,.emoji-grid,.rules-list),.quick-pop .quick-choices{max-height:none;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .popover .menu-scroll:not(.quick-choices):not(.popover>.menu-scroll){overflow:visible;max-height:none}
 :is(.icon-btn,.view-tab,.btn,.pill)[aria-expanded=true]:not(.picker,.filter-chip){background:var(--hover)}

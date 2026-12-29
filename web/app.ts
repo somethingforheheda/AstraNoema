@@ -3,7 +3,7 @@ import {pages,trashed,clamp} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,grow,pref,preferences,initUI,onBackdrop,fail,copyText,closeModal,isModal,hasPop,dismiss,stop,dragResize,tip,L,captureFocusHint,restoreFocus,isFocusableVisible,isComposingInput,rebindMenuIn} from './ui.js'
 import {setupNav,renderSidebar,syncSidebarActive,revealSidebarPage,renderBar,syncWindowTitle,topActions,sidebarClosed,search,recordVisit,hasPageAccess} from './navigation.js'
 import {setupDB,renderDatabase,refreshDatabase} from './database.js'
-import {setupEditor,documentView,jumpTo,resetJumpReveals} from './editor.js'
+import {setupEditor,documentView,jumpTo,resetJumpReveals,repaintParagraphHistory} from './editor.js'
 import {mountOutline} from './page-outline.js'
 import {caret,editorMark,restoreEditorMark} from './rich.js'
 import {setupTransfer} from './transfer.js'
@@ -386,7 +386,7 @@ function readingAnchor(scroll:HTMLElement|null){
     }
   }
 }
-function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|SelectionTarget){
+function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|SelectionTarget,prior?:Page){
   if(!sessionActive()||!S.doc)return
   reconcileUploads()
   // A targeted redraw cannot leave the previous page or row mounted after
@@ -409,7 +409,13 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
     if(to&&from&&to.page===mark.page&&to.bid===mark.bid&&to.peek===mark.peek&&
       (to.anchor===to.focus||from.anchor===mark.anchor&&from.focus===mark.focus))mark=to
   }
-  if(mode==='history')$('#format')?.replaceChildren()
+  if(mode==='history'){
+    $('#format')?.replaceChildren()
+    if(prior&&repaintParagraphHistory(prior)){
+      if(mark)restoreEditorMark(mark,true)
+      return
+    }
+  }
   validPageOrParent()
   const p:Page|undefined=page()
   lastPage=p?{id:p.id,parent:p.parent}:undefined
