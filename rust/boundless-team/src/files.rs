@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 const MB: u64 = 1 << 20;
-fn location(base: &Path, id: &str, relative: &str) -> Result<PathBuf> {
+pub(crate) fn location(base: &Path, id: &str, relative: &str) -> Result<PathBuf> {
     let (dir, file) = relative.split_once('/').ok_or_else(invalid)?;
     let (stem, ext) = file.split_once('.').ok_or_else(invalid)?;
     need(

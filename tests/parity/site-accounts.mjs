@@ -431,3 +431,81 @@ test('site refresh updates pristine policies but preserves edits and closes on l
   assert.equal(await f.page.locator('.bl-site-account').count(), 0)
   assert.equal(await f.button('保存站点设置').count(), 0)
 })
+
+const usageReport = {
+  workspaces: 2, storageBytes: 400 * MiB, incompleteWorkspaces: 1,
+  usedBytes: 240 * MiB + 1, partialBytes: 10 * MiB,
+  currentBytes: 130 * MiB + 1, trashBytes: 50 * MiB, historyBytes: 40 * MiB, unverifiedBytes: 20 * MiB,
+  shared: { currentTrashBytes: 4 * MiB, currentHistoryBytes: 7 * MiB, trashHistoryBytes: 3 * MiB,
+    sameCategoryBytes: 1 * MiB, allBytes: 5 * MiB },
+  privateName: 'Never display this sample',
+}
+
+test('storage audit is manual and separate from the local cache, with no target supplied for self', async t => {
+  const f = await fixture(t, browser)
+  const { go, page, open, state, button, calls, width } = f
+  const requests = () => calls.filter(call => call.path === '/api/site')
+  const local = { ...actor, kind: 'member' }
+  await go('/w/private/', { actor: local })
+  await open('存储与缓存')
+  assert.equal(await button('查看附件明细').count(), 0)
+  await go('/w/private/', { actor: local, siteActor: local })
+  state.post = ({ path }) => path === '/api/site' ? usageReport : {}
+  await open('存储与缓存')
+  assert.equal(requests().length, 0)
+  await button('查看附件明细').click()
+  const report = page.locator('.bl-storage-report')
+  await report.waitFor()
+  assert.equal(requests().length, 1)
+  assert.deepEqual(requests()[0].data, { action: 'storage-audit' })
+  assert.equal(requests()[0].actor, local.id)
+  assert.equal(requests()[0].path, '/api/site')
+  assert.match(await report.textContent(), /250.0 MiB.*400.0 MiB/)
+  assert.doesNotMatch(await report.textContent(), /Never display/)
+  assert.match(await report.textContent(), /其中多处引用 20.0 MiB/)
+  await report.locator('summary').click()
+  await report.getByRole('checkbox', { name: '精确到字节' }).check()
+  assert.match(await report.textContent(), /136,314,881 B/)
+  assert.match(await report.textContent(), /三类共有5,242,880 B/)
+  assert.equal(requests().length, 1)
+  await page.setViewportSize({ width: 320, height: 650 })
+  for (const selector of ['.bl-settings-body', '.bl-storage-audit', '.bl-storage-report']) await width(selector)
+  state.post = ({ path }) => path === '/api/site' ? { ...usageReport, usedBytes: 1 } : {}
+  await button('刷新附件明细').click()
+  await page.getByText('未能核对附件用量，请重试。').waitFor()
+  assert.equal(await report.count(), 0)
+  await open('存储与缓存', 'en', 'light')
+  state.post = ({ path }) => path === '/api/site' ? usageReport : {}
+  await button('View storage details').click()
+  await report.waitFor()
+  assert.match(await report.textContent(), /2 workspaces/)
+  await width('.bl-storage-report')
+  const pending = Promise.withResolvers(), started = Promise.withResolvers()
+  state.post = ({ path }) => { if (path !== '/api/site') return {}; started.resolve(); return pending.promise }
+  await button('Refresh storage details').click()
+  await started.promise
+  await page.evaluate(() => window.app.switchActor())
+  pending.resolve(usageReport)
+  await page.waitForFunction(() => document.querySelector('.bl-storage-audit [role=status]')?.textContent === '')
+  assert.equal(await report.count(), 0)
+})
+
+test('storage audit requires deliberate admin action and carries only the selected account ID', async t => {
+  const f = await fixture(t, browser)
+  const { complete, row, actions } = adminState(f)
+  const previous = f.state.post
+  f.state.post = call => call.data.action === 'admin-storage-audit' ? usageReport : previous(call)
+  await f.go('/', { actor, siteAdmin: true })
+  await f.open()
+  await complete()
+  const account = row('sample-user-5')
+  await account.locator('summary').press('Enter')
+  assert.equal(actions('admin-storage-audit').length, 0)
+  await account.getByRole('button', { name: '查看附件明细' }).click()
+  await account.locator('.bl-storage-report').waitFor()
+  assert.deepEqual(actions('admin-storage-audit')[0].data, { action: 'admin-storage-audit', user: 'u5' })
+  assert.equal(actions('admin-storage-audit')[0].actor, actor.id)
+  assert.equal(actions('admin-quota').length, 0)
+  await f.page.setViewportSize({ width: 320, height: 650 })
+  for (const selector of ['.bl-site-panel', '.bl-site-editor', '.bl-storage-report']) await f.width(selector)
+})

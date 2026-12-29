@@ -7,9 +7,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-from conftest import add, post, public
+from conftest import add, commit, connect, post, public
 from test_remote_mcp import Remote, pages
+from test_site_accounts import action, mode, policy, signup
 
+import notebook_api as api
 from server import PART
 from team.storage_quota import _limits, file_limit, usage
 
@@ -368,3 +370,194 @@ def test_personal_connection_receipt_stays_with_its_upload_grant(server):
     assert a.client.get(url).json() == receipt
     assert b.client.get(url).json() == {"offset": 0}
     assert totals(site) == (len(data), 0)
+
+
+def _audit(client, actor):
+    report = action(client, "storage-audit", actor)
+    assert set(report) == {
+        "workspaces", "storageBytes", "usedBytes", "partialBytes", "currentBytes", "trashBytes",
+        "historyBytes", "unverifiedBytes", "shared", "incompleteWorkspaces",
+    }
+    assert set(report["shared"]) == {
+        "sameCategoryBytes", "currentTrashBytes", "currentHistoryBytes", "trashHistoryBytes", "allBytes",
+    }
+    assert sum(report[k] for k in ("currentBytes", "trashBytes", "historyBytes", "unverifiedBytes")) == report["usedBytes"]
+    assert sum(report["shared"].values()) <= report["usedBytes"] - report["unverifiedBytes"]
+    assert all(type(v) is int and v >= 0 for k, v in report.items() if k != "shared")
+    assert all(type(v) is int and v >= 0 for v in report["shared"].values())
+    return report
+
+
+def _upload(c, data, path=""):
+    res = c.post(path + "/api/assets", content=data, headers={"Content-Type": "video/mp4"})
+    assert res.status_code == 200
+    return res.json()["id"]
+
+
+def _video(asset):
+    return api.make_block("video", media={"asset": asset, "mime": "video/mp4"})
+
+
+def test_storage_audit_deduplication_history_trash_restore_and_permanent_page_deletion(server):
+    _, client, site = server
+    owner = owner_id(site)
+    live = _upload(client, b"video")
+    assert _upload(client, b"video") == live
+    original = _upload(client, b"film")
+    _upload(client, b"new")  # A file awaiting its first page save remains unverified.
+    page, second = api.make_page("A"), api.make_page("B")
+    a, b = page["id"], second["id"]
+    page["blocks"] = [_video(live), _video(live), _video(original)]
+    second["blocks"] = [_video(live)]
+    commit(client, post(client, "sync"), {a: page, b: second})
+
+    def verify(current, trash, history, unknown, **links):
+        report = _audit(client, owner)
+        assert report["incompleteWorkspaces"] == 0
+        assert (report["usedBytes"], report["partialBytes"]) == totals(site) == (12, 0)
+        assert (report["currentBytes"], report["trashBytes"], report["historyBytes"], report["unverifiedBytes"]) == (
+            current, trash, history, unknown,
+        )
+        assert {k: v for k, v in report["shared"].items() if v} == links
+
+    verify(9, 0, 0, 3, sameCategoryBytes=5)
+    shorter = {**page, "blocks": [_video(live)]}
+    commit(client, post(client, "sync"), {a: shorter})
+    verify(5, 0, 4, 3, currentHistoryBytes=5)
+    commit(client, post(client, "sync"), {b: {**second, "trash": 123}})
+    verify(5, 0, 4, 3, allBytes=5)
+    commit(client, post(client, "sync"), {a: {**shorter, "trash": 124}})
+    verify(0, 5, 4, 3, trashHistoryBytes=5)
+    commit(client, post(client, "sync"), {a: page})
+    verify(9, 0, 0, 3, allBytes=5, currentHistoryBytes=4)
+    commit(client, post(client, "sync"), {a: {**page, "trash": 125}})
+    commit(client, post(client, "sync"), {a: None, b: None})
+    verify(0, 0, 0, 12)
+    with site.store.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 3
+
+
+def test_storage_audit_child_follows_trashed_ancestor_and_never_double_counts_shared_files(server):
+    _, client, site = server
+    owner = owner_id(site)
+    shared, nested = _upload(client, b"abcd"), _upload(client, b"nested")
+    parent, other = api.make_page("Parent"), api.make_page("Other")
+    child = api.make_page("Child", parent=parent["id"])
+    parent["blocks"] = [api.make_block("page", page=child["id"])]
+    child["blocks"] = [_video(shared), _video(nested)]
+    other["blocks"] = [_video(shared)]
+    commit(client, post(client, "sync"), {p["id"]: p for p in (parent, child, other)})
+    commit(client, post(client, "sync"), {parent["id"]: {**parent, "trash": 123}})
+    report = _audit(client, owner)
+    assert (report["currentBytes"], report["trashBytes"], report["historyBytes"]) == (4, 6, 0)
+    assert report["shared"]["currentTrashBytes"] == 4
+    commit(client, post(client, "sync"), {parent["id"]: parent})
+    restored = _audit(client, owner)
+    assert restored["currentBytes"] == 10 and restored["shared"]["sameCategoryBytes"] == 4
+
+
+def test_storage_audit_owned_stores_only_and_site_authorization(server):
+    app, admin, site = server
+    owner = policy(admin, "open")
+    member = connect(app)
+    home = signup(member, "storage.audit")
+    account = mode(member, home)["siteActor"]["id"]
+    other = post(member, "workspace-create", name="Private workspace", path=home)["url"][:-1]
+    asset = _upload(member, b"abc", home)
+    assert _upload(member, b"abc", other) == asset
+    _upload(admin, b"other")
+    for path in (home, other):
+        state = post(member, "sync", path=path)
+        pid = state["doc"]["home"]
+        page = state["doc"]["pages"][pid]
+        page["blocks"] = [_video(asset)]
+        commit(member, state, {pid: page}, path=path)
+    report = _audit(member, account)
+    assert report["workspaces"] == 2 and report["currentBytes"] == 6 and not sum(report["shared"].values())
+    assert report["storageBytes"] == 500 << 20
+    assert action(admin, "admin-storage-audit", owner, user=account) == report
+    assert _audit(admin, owner)["usedBytes"] == 5
+    # Uploading to another owner's account must never charge the uploader.
+    code = post(admin, "invite", kind="member")["code"]
+    action(member, "accept", account, workspace="", invite=code)
+    assert _upload(member, b"abc") == asset
+    assert _audit(member, account) == report
+    assert _audit(admin, owner)["usedBytes"] == 8
+    pid = post(admin, "sync")["doc"]["home"]
+    visitor, _, _ = public(app, admin, pid)
+    action(visitor, "storage-audit", owner, 401)
+    action(member, "admin-storage-audit", account, 403, user=owner)
+    action(member, "storage-audit", account, 422, user=owner)
+    action(member, "storage-audit", account, 422, workspace=other)
+    action(member, "storage-audit", owner, 401)
+    action(member, "storage-audit", expected=401)
+    action(connect(app), "storage-audit", owner, 401)
+    action(admin, "admin-storage-audit", owner, 404, user="absent")
+    action(admin, "admin-storage-audit", owner, 422, user=account, workspace=other)
+    assert member.post("/api/site", json={"action": "storage-audit"}, headers={
+        "Authorization": "Bearer invalid", "X-Actor": account,
+    }).status_code == 403
+    post(member, "workspace-delete", path=other, confirm="Private workspace")
+    assert _audit(member, account)["currentBytes"] == 3
+    action(admin, "admin-ban", owner, user=account, banned=True)
+    action(member, "storage-audit", account, 401)
+    assert action(admin, "admin-storage-audit", owner, user=account)["usedBytes"] == 3
+
+
+def test_storage_audit_neither_sweeps_expired_uploads_nor_counts_published_hardlinks_twice(server):
+    _, client, site = server
+    owner = owner_id(site)
+    chunk, tail = b"s" * PART, b"end"
+    total = PART + len(tail)
+    url = parts(chunk, tail)
+    fp = url.rsplit("/", 1)[1]
+    path = site.store.parts / owner / (fp + ".part")
+    assert put(client, url, chunk, total).status_code == 200
+    past = time.time() - 8 * 86400
+    os.utime(path, (past, past))
+    report = _audit(client, owner)
+    assert not report["usedBytes"] and report["partialBytes"] == PART
+    assert path.stat().st_size == PART
+    completed = put(client, url, tail, total, PART).json()["id"]
+    with site.store.connect() as db:
+        relative = db.execute("SELECT path FROM assets WHERE id=?", (completed,)).fetchone()[0]
+        os.link(site.store.path.parent / relative, path)
+        db.execute("INSERT INTO quota_parts VALUES (?,?)", (owner, fp))
+    report = _audit(client, owner)
+    assert (report["usedBytes"], report["partialBytes"]) == (total, 0)
+    assert path.stat().st_nlink == 2
+
+
+def test_storage_audit_unverified_edges_and_unknown_versions_are_not_repaired(server):
+    _, client, site = server
+    owner = owner_id(site)
+    attachment = _upload(client, b"file")
+    page = api.make_page("Unpublished")
+    page["blocks"] = [_video(attachment)]
+    pid = page["id"]
+    commit(client, post(client, "sync"), {pid: page})
+    assert _audit(client, owner)["currentBytes"] == 4
+    with site.db(True) as db:
+        db.execute("DELETE FROM refs WHERE pid=?", (pid,))
+    uncertain = _audit(client, owner)
+    assert uncertain["unverifiedBytes"] == 4 and uncertain["incompleteWorkspaces"] == 1
+    with site.db(True) as db:
+        assert not db.execute("SELECT 1 FROM refs WHERE pid=?", (pid,)).fetchone()
+        db.execute("INSERT INTO refs VALUES(?,?)", (pid, attachment))
+        db.execute("PRAGMA user_version=900")
+    uncertain = _audit(client, owner)
+    assert uncertain["unverifiedBytes"] == 4 and uncertain["incompleteWorkspaces"] == 1
+    with site.db(True) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 900
+        db.execute("PRAGMA user_version=0")
+    with site.store.connect() as index:
+        path = index.execute("SELECT path FROM assets WHERE id=?", (attachment,)).fetchone()[0]
+        index.execute("UPDATE assets SET path=? WHERE id=?", ("files/inconsistent.bin", attachment))
+    uncertain = _audit(client, owner)
+    assert uncertain["unverifiedBytes"] == 4 and uncertain["incompleteWorkspaces"] == 1
+    with site.store.connect() as index:
+        index.execute("UPDATE assets SET path=? WHERE id=?", (path, attachment))
+        index.execute("UPDATE quota_total SET bytes=8")
+    uncertain = _audit(client, owner)
+    assert uncertain["usedBytes"] == uncertain["unverifiedBytes"] == 8
+    assert totals(site) == (8, 0)

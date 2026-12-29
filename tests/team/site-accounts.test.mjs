@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { build } from 'esbuild'
-import { MiB, maxBytes, maxSpaces, overview, fromMiB, sameQuota } from '../../client/site-data.ts'
+import { MiB, maxBytes, maxSpaces, overview, readStorageAudit, fromMiB, sameQuota } from '../../client/site-data.ts'
 import { homeVisit, siteHome, inviteTarget } from '../../client/site-route.ts'
 
 const quota = { storageBytes: 500 * MiB, fileBytes: 100 * MiB, workspaceLimit: 3 }
@@ -116,4 +116,28 @@ test('a delayed administration read cannot cross an account replacement', async 
   api.config.actor = { id: 'other' }
   resolve(Response.json(demo))
   await assert.rejects(pending, { status: 401 })
+})
+
+test('storage audit reconciles quota bytes without duplicating shared files or forwarding private fields', () => {
+  const data = {
+    workspaces: 2, incompleteWorkspaces: 0, storageBytes: 500 * MiB, usedBytes: 100, partialBytes: 10,
+    currentBytes: 60, trashBytes: 10, historyBytes: 25, unverifiedBytes: 5,
+    shared: { currentTrashBytes: 4, currentHistoryBytes: 30, trashHistoryBytes: 10, sameCategoryBytes: 1, allBytes: 25 },
+  }
+  assert.deepEqual(readStorageAudit({ ...data, paths: ['not projected'], shared: { ...data.shared, owner: 'hidden' } }), data)
+  for (const corrupt of [
+    d => { delete d.shared },
+    d => { d.partialBytes = -1 },
+    d => { d.usedBytes += 10 },
+    d => { d.incompleteWorkspaces = 3 },
+    d => { d.currentBytes = null },
+    d => { d.shared.allBytes = 30 },
+    d => { d.shared.trashHistoryBytes = 11 },
+    d => { d.shared.sameCategoryBytes = 27 },
+    d => { d.partialBytes = Number.MAX_SAFE_INTEGER },
+  ]) {
+    const sample = structuredClone(data)
+    corrupt(sample)
+    assert.throws(() => readStorageAudit(sample))
+  }
 })

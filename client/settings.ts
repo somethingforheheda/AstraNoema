@@ -1250,8 +1250,8 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
       group: '账号',
       title: '存储与缓存',
       titleEn: 'Storage & cache',
-      subtitle: '管理当前工作空间在此设备上缓存的附件',
-      subtitleEn: 'Manage attachments cached on this device for this workspace',
+      subtitle: '查看账号附件用量，管理当前工作空间的本机缓存',
+      subtitleEn: 'Review account storage and manage this workspace’s local cache',
       glyph: 'database',
       keywords: '存储 缓存 附件 空间 容量 清理 预加载 固定 图片 音频 视频 storage cache attachments preload Wi-Fi pin',
       visible: cacheMember,
@@ -1476,9 +1476,14 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
     if (tab === '偏好') return preferencesPanel(refresh, isAlive)
     if (tab === '存储与缓存') {
       if (!cacheMember()) return { content: sub(L('当前账号不可用', 'Unavailable for this account')) }
-      const [{ cachePanel }, { storageControls }] = await Promise.all([import('./cache-panel'), import('./asset-client')])
+      const [{ cachePanel }, { storageControls }, { storageAuditPanel }] = await Promise.all([
+        import('./cache-panel'), import('./asset-client'), import('./storage-audit'),
+      ])
       const live = () => isAlive() && cacheMember()
-      return { content: live() ? await cachePanel(storageControls(), live) : null }
+      if (!live()) return { content: null }
+      const cache = await cachePanel(storageControls(), live)
+      if (!live() || config.siteActor?.id !== t.info.user.id) return { content: live() ? cache : null }
+      return { content: [storageAuditPanel({ live }), setSection(L('本机缓存', 'Local cache'), cache)] }
     }
     if (tab === '团队与群组') {
       const [{ teamspaceSettings }, info] = await Promise.all([import('./teamspace-settings'), infoRead(fresh)])

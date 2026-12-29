@@ -87,3 +87,31 @@ export function fromMiB(amount: number) {
     throw new RangeError('Invalid byte limit')
   return bytes
 }
+
+// Mirror the two quota counters. Shared bytes describe overlap and are
+// already included in the exclusive categories. Never project extra fields.
+export function readStorageAudit(value: unknown) {
+  check(isRecord(value) && isRecord(value.shared))
+  const totals = usage(value)
+  const currentBytes = number(value.currentBytes)
+  const trashBytes = number(value.trashBytes)
+  const historyBytes = number(value.historyBytes)
+  const unverifiedBytes = number(value.unverifiedBytes)
+  const shared = {
+    sameCategoryBytes: number(value.shared.sameCategoryBytes),
+    currentTrashBytes: number(value.shared.currentTrashBytes),
+    currentHistoryBytes: number(value.shared.currentHistoryBytes),
+    trashHistoryBytes: number(value.shared.trashHistoryBytes),
+    allBytes: number(value.shared.allBytes),
+  }
+  check(Number.isSafeInteger(totals.usedBytes + totals.partialBytes))
+  check(currentBytes + trashBytes + historyBytes + unverifiedBytes === totals.usedBytes)
+  check(shared.currentTrashBytes + shared.currentHistoryBytes + shared.allBytes <= currentBytes)
+  check(shared.trashHistoryBytes <= trashBytes)
+  check(Object.values(shared).reduce((sum, v) => sum + v, 0) <= totals.usedBytes - unverifiedBytes)
+  return {
+    ...totals, currentBytes, trashBytes, historyBytes, unverifiedBytes, shared,
+    storageBytes: number(value.storageBytes, maxBytes),
+    incompleteWorkspaces: number(value.incompleteWorkspaces, totals.workspaces),
+  }
+}

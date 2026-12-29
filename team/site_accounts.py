@@ -1,6 +1,6 @@
 """Public signup and site administration. Only server-side identities can join."""
 
-from . import site_admin, site_registry as registry, site_verification
+from . import site_admin, site_registry as registry, site_verification, storage_audit
 from .access import accept_site_user, credentials, eligible, identify, issue, username, verify
 from .core import Actor, ident, need, now, text, uid
 
@@ -108,8 +108,14 @@ def api(primary, m, token, peer, device, actor_id):
         return signup(primary, m, token, peer, device)
     if action == "accept":
         return join(primary, m, token, actor_id), None
-    need(action in ("admin-overview", "admin-settings", "admin-quota", "admin-ban"), "数据格式不正确", 400)
-    with primary.db(action != "admin-overview") as db:
+    if action == "storage-audit":
+        with primary.db() as db:
+            principal = registry.assert_actor(db, token, actor_id)
+            need(set(m) == {"action"}, "站点请求无效", 422)
+            return storage_audit.audit_storage(primary, db, principal["id"]), None
+    read = action in ("admin-overview", "admin-storage-audit")
+    need(read or action in ("admin-settings", "admin-quota", "admin-ban"), "数据格式不正确", 400)
+    with primary.db(not read) as db:
         principal = registry.identity(db, token)
         need(principal, "请重新登录", 401)
         need(not actor_id or actor_id == principal["id"], "登录账号已切换，请重新加载", 401)

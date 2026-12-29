@@ -1,4 +1,5 @@
 import { L, btn, div, h, input, prettyTime, sizeText, span } from '../public/ui.js'
+import { storageAuditPanel } from './storage-audit'
 import { actionForm, quotaFields, submitButton } from './site-quota'
 import type { ApplyEdit, Overview, SiteUser } from './site-data'
 
@@ -50,7 +51,7 @@ function accountEditor(account: SiteUser, self: string, edit: ApplyEdit) {
     L(' · 填 0 表示不限', ' · Use 0 for no limit')),
     controls,
   )
-  const editor = div('bl-site-editor bl-stack', form)
+  const editor = div('bl-site-editor bl-stack', storageAuditPanel({ target: account.id }), form)
   if (!account.siteAdmin && account.id !== self) editor.append(banAction(account, edit))
   return editor
 }

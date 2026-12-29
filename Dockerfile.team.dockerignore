@@ -122,6 +122,7 @@
 !team/site_verification.py
 !team/social.py
 !team/storage_quota.py
+!team/storage_audit.py
 !team/tool_policy.py
 !team/tools.py
 !team/usage.py

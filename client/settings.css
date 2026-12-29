@@ -526,3 +526,74 @@
     padding: 12px;
   }
 }
+
+/* The account's server-side allocation is distinct from the local cache. */
+.bl-storage-audit {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--muted);
+}
+.bl-storage-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 14px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.bl-storage-audit > .bl-storage-line { row-gap: 10px }
+.bl-storage-audit .bl-set-row-copy { flex: 1 1 200px }
+.bl-storage-report {
+  margin-top: 12px;
+  display: grid;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.bl-storage-report strong { color: var(--fg); font-weight: 560 }
+.bl-storage-report > .bl-storage-line:first-child strong:first-child { font-size: 18px }
+.bl-storage-report label { display: flex; align-items: center; gap: 5px; cursor: pointer }
+.bl-storage-report input { margin: 0; accent-color: var(--blue) }
+.bl-storage-meter {
+  display: flex;
+  height: 9px;
+  margin: 3px 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--active);
+}
+.bl-storage-current { --category-color: var(--line-blue) }
+.bl-storage-trash { --category-color: var(--t-orange) }
+.bl-storage-history { --category-color: var(--t-purple) }
+.bl-storage-upload { --category-color: var(--t-green) }
+.bl-storage-unknown { --category-color: var(--muted) }
+.bl-storage-meter > span,
+.bl-storage-report > .bl-storage-line > span::before { background: var(--category-color) }
+.bl-storage-report > .bl-storage-line > span::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 7px;
+}
+.bl-storage-shared {
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+  padding-top: 8px;
+}
+.bl-storage-shared summary { cursor: pointer; color: var(--fg); list-style: none }
+.bl-storage-shared summary::-webkit-details-marker { display: none }
+.bl-storage-shared summary::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  vertical-align: 2px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.bl-storage-shared[open] summary::before { transform: rotate(45deg) }
+.bl-storage-shared > div { margin: 6px 0 0 16px }

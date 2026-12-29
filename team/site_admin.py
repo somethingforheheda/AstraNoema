@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import storage_quota
+from . import storage_audit, storage_quota
 from .core import Actor, audit, ident, need, now, text
 
 # The ID, not a matching username, links a registered user with a primary invitation.
@@ -41,6 +41,7 @@ _FIELDS = {
     "admin-overview": {"action", "offset", "limit", "query"},
     "admin-settings": {"action", "registration", "defaults"},
     "admin-quota": {"action", "user", "quota"},
+    "admin-storage-audit": {"action", "user"},
     "admin-ban": {"action", "user", "banned"},
 }
 
@@ -210,6 +211,8 @@ def handle(primary, db, u, m) -> dict:
             "账号不存在",
             404,
         )
+        if action == "admin-storage-audit":
+            return storage_audit.audit_storage(primary, db, target)
         if action == "admin-quota":
             _update_quota(db, target, m)
         else:

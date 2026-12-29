@@ -705,7 +705,7 @@ async def site_api(r):
         primary.limits.rate(("social", r.client.host), 80)
     token = r.cookies.get(cookie(primary, ""))
     lane = primary.hashing if action == "register" else (
-        primary.read_lanes if action == "admin-overview" else primary.write_lane
+        primary.read_lanes if action in ("admin-overview", "admin-storage-audit", "storage-audit") else primary.write_lane
     )
     async with lane:
         result, session = await run_in_threadpool(

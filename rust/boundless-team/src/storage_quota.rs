@@ -5,6 +5,10 @@ use crate::{common::*, site::Site};
 use rusqlite::OpenFlags;
 use std::{fs, io::ErrorKind, os::unix::fs::MetadataExt};
 
+#[path = "storage_audit.rs"]
+mod audit;
+pub use audit::audit_storage;
+
 const OWNER: &str = "SELECT id FROM users WHERE kind='owner' ORDER BY rowid LIMIT 1";
 const COUNTERS: &str = "
 CREATE TABLE quota_parts (uploader TEXT, fp TEXT, PRIMARY KEY(uploader,fp));

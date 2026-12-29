@@ -51,14 +51,14 @@ SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','op
 # The opt-in team service has its own Python and frontend build. Only its source
 # is included in a source release. The single-user deployment bundle is unchanged.
 TEAM = """
-site_registry.py site_accounts.py site_verification.py site_admin.py storage_quota.py
+site_registry.py site_accounts.py site_verification.py site_admin.py storage_quota.py storage_audit.py
 __init__.py __main__.py skills.py skill_files.py connections.py conflicts.py oauth.py remote_mcp.py shared_agents.py tool_policy.py access.py agent_graph.py agent_model.py agents.py anchors.py ai.py ai_edits.py ai_review.py automation.py chat_trace.py conversation.py core.py extraction.py files.py
 http.py worker.py inline_refs.py maintenance.py page_design.py pdf_evidence.py permissions.py portraits.py providers.py retrieval.py retrieval_query.py semantic.py zh_vectors.bin rich.py schema.py sidebar.py social.py
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
 teamspace-settings.ts teamspace-settings.css sidebar-space-drop.ts sidebar-collab.ts share-invite.ts share-invite.css share-panel.ts share-panel.css share-publish.ts
-auth-form.ts register.ts site-admin.ts site-admin.css site-data.ts site-quota.ts site-route.ts site-users.ts
+auth-form.ts register.ts site-admin.ts site-admin.css site-data.ts storage-audit.ts site-quota.ts site-route.ts site-users.ts
 publish-preview.ts publish-preview.css
 asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client.ts asset-preload.ts asset-sources.ts asset-contract.ts asset-db.ts asset-pump.ts asset-http.ts
 cache-panel.ts cache-panel-contract.ts cache-panel.css database-style.ts
@@ -119,7 +119,7 @@ boundless-team/src/reach.rs boundless-team/src/refs.rs boundless-team/src/review
 boundless-team/src/rich.rs boundless-team/src/y_document.rs boundless-team/src/schema.rs boundless-team/src/schema.sql boundless-team/src/general_access.sql
 boundless-team/src/scope.rs boundless-team/src/sharing.rs boundless-team/src/site.rs
 boundless-team/src/site_registry.sql boundless-team/src/site_identity.rs boundless-team/src/site_verification.rs
-boundless-team/src/site_admin.rs boundless-team/src/site_accounts.rs boundless-team/src/storage_quota.rs
+boundless-team/src/site_admin.rs boundless-team/src/site_accounts.rs boundless-team/src/storage_quota.rs boundless-team/src/storage_audit.rs
 boundless-team/src/social.rs boundless-team/src/store.rs boundless-team/src/tool_api.rs
 boundless-team/src/tool_db.rs boundless-team/src/tool_design.rs boundless-team/src/tool_scope.rs boundless-team/src/tool_write.rs
 boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/worker_tests.rs boundless-team/src/workspaces.rs

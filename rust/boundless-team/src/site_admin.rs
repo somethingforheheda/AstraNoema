@@ -212,6 +212,7 @@ pub fn handle(primary: &Site, db: &Db, u: &Actor, m: &J) -> Result<J> {
         "admin-overview" => &["action", "offset", "limit", "query"],
         "admin-settings" => &["action", "registration", "defaults"],
         "admin-quota" => &["action", "user", "quota"],
+        "admin-storage-audit" => &["action", "user"],
         "admin-ban" => &["action", "user", "banned"],
         _ => return Err(err(422, "站点请求无效")),
     };
@@ -236,6 +237,9 @@ pub fn handle(primary: &Site, db: &Db, u: &Actor, m: &J) -> Result<J> {
             404,
             "账号不存在",
         )?;
+        if action == "admin-storage-audit" {
+            return storage_quota::audit_storage(primary, db, target);
+        }
         if action == "admin-quota" {
             update_quota(db, target, m)?;
         } else {

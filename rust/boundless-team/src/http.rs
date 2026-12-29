@@ -598,7 +598,14 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
             if cmd == "accept" {
                 app.rate(format!("social:{host}"), 80)?;
             }
-            db_lane(&app, cmd != "admin-overview").await?
+            db_lane(
+                &app,
+                !matches!(
+                    cmd,
+                    "admin-overview" | "admin-storage-audit" | "storage-audit"
+                ),
+            )
+            .await?
         };
         return blocking(move || {
             let _lane = lane;

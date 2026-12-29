@@ -226,8 +226,18 @@ pub fn api(app: &App, h: &HeaderMap, m: &J, peer: &str) -> Result<Response> {
             app.live.broadcast(None, "sync");
             result
         }
-        action @ ("admin-overview" | "admin-settings" | "admin-ban" | "admin-quota") => {
-            let out = tx(&mut *primary.db()?, action != "admin-overview", |db| {
+        "storage-audit" => tx(&mut *primary.db()?, false, |db| {
+            let person = identity::assert_actor(db, &app.cfg, h)?;
+            ensure(ensure_keys(m, &["action"]), 422, "站点请求无效")?;
+            crate::storage_quota::audit_storage(primary, db, person["id"].s())
+        })?,
+        action @ ("admin-overview"
+        | "admin-storage-audit"
+        | "admin-settings"
+        | "admin-ban"
+        | "admin-quota") => {
+            let read = matches!(action, "admin-overview" | "admin-storage-audit");
+            let out = tx(&mut *primary.db()?, !read, |db| {
                 let principal =
                     identity::identity(db, &app.cfg, h)?.ok_or_else(|| err(401, "请重新登录"))?;
                 let actor_id = hdr(h, "x-actor");
