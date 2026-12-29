@@ -1511,7 +1511,7 @@
   pointer-events: auto;
 }
 @media (hover: hover) {
-  .bl-skill-menu:has(.bl-skill-option:hover) .bl-skill-option:not(:hover) .icon-btn {
+  .bl-skill-menu[data-over-item] .bl-skill-option:not(:hover) .icon-btn {
     opacity: 0;
     pointer-events: none;
     transition-duration: 0s;

@@ -48,9 +48,14 @@ try {
     assert.notEqual(effect,'none',child+' must animate when hovered')
   }
   await hoverEffects('.side-page.tree','.side-actions')
+  assert.equal(await page.locator('.side-list[data-over-item]').count(),1)
   await hoverEffects('.db-row .type-title','.open-row')
+  assert.equal(await page.locator('.side-list[data-over-item]').count(),0)
+  assert.equal(await page.locator('#scroll .database[data-over-row]').count(),1)
+  assert.equal(await page.locator('#scroll .doc[data-over-content]').count(),1)
   const emoji=page.locator('#scroll .page-emoji')
   await emoji.hover()
+  assert.equal(await page.locator('.database[data-over-row]').count(),0)
   assert.ok(await emoji.evaluate(el=>{window.qa.end(el);return +getComputedStyle(el).scale>1}))
   await page.mouse.move(1,1)
   for (const group of ['peeks','charts','surfaces','editor','groups','panes','revisions','sidebarAndSettings']) {

@@ -1451,10 +1451,47 @@ function bindGripInput(): void {
   window.addEventListener('pointerdown',pointer,{capture:true,passive:true})
   window.addEventListener('bl:end',pointer)
 }
+// Chromium can invalidate a whole article on a hover change even when the
+// relational hover rule belongs to a different panel. Keep the same scopes,
+// but only change a flag when the pointer crosses a scope boundary.
+function bindControlScopes(){
+  const active=new Map<string,Element>()
+  function set(key:string,node:Element|null|undefined){
+    const old=active.get(key)
+    if(node===old)return
+    old?.removeAttribute(key)
+    if(node){
+      node.setAttribute(key,'')
+      active.set(key,node)
+    }else active.delete(key)
+  }
+  function clear(){
+    for(const [key,node] of active)node.removeAttribute(key)
+    active.clear()
+  }
+  const signal=new AbortController()
+  window.addEventListener('pointerover',event=>{
+    if(event.pointerType==='touch'||!(event.target instanceof Element))return clear()
+    const node=event.target
+    const block=node.closest('.block')
+    const part=block||node.closest('.cover,.page-header')
+    const row=node.closest('.db-row,.record-list,.record-card,.record-calendar')
+    set('data-over-content',part?.closest('.doc'))
+    set('data-over-row',row?.closest('.database'))
+    set('data-over-child',block?.parentElement?.closest('.block'))
+    set('data-over-grid',node.closest('.simple-table,.db-canvas')?.closest('.block'))
+    set('data-over-item',node.closest('.side-page,.bl-skill-option')?.closest('.side-list,.bl-skill-menu'))
+  },{capture:true,passive:true,signal:signal.signal})
+  window.addEventListener('pointerout',event=>{
+    if(!event.relatedTarget)clear()
+  },{capture:true,passive:true,signal:signal.signal})
+  window.addEventListener('bl:end',()=>{signal.abort();clear()},{once:true})
+}
 export function initUI(): void {
   startSkin()
   bindComposition(window)
   bindGripInput()
+  bindControlScopes()
   window.addEventListener('bl:end',()=>pruneModals(true))
   initMotion(pref)
   preferences()

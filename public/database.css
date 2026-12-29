@@ -293,17 +293,17 @@
 /* Hover takes precedence over a retained cell or record focus. Keep checked
    row selectors available, independently of the transient row controls. */
 @media(hover:hover){
-  :where(.doc,.database):has(:is(.block,.page-header,.cover,.db-row,.record-list,.record-card,.record-calendar):hover) :is(
+  :is(.doc[data-over-content],.database[data-over-row]) :is(
     .type-title:not(:hover) .open-row,
     :is(.record-list,.record-card):not(:hover) .card-actions
   ){display:none}
-  :root:not([data-grip-keys]) :where(.doc,.database):has(:is(.block,.page-header,.cover,.db-row,.record-list,.record-card,.record-calendar):hover) :is(
+  :root:not([data-grip-keys]) :is(.doc[data-over-content],.database[data-over-row]) :is(
     :is(.db-row,.record-list):not(:hover,.selected-row) .row-tools,
     :is(.db-row,.record-list):not(:hover) .row-tools button,
     .db-cell:not(:hover) .sub-leaf
   ){opacity:0;transition-duration:0s}
-  .doc:has(:is(.block,.page-header,.cover):hover) .database:not(:hover) .db-name-more:not([aria-expanded=true]),
-  .doc:has(:is(.block,.page-header,.cover):hover) .database:not(:hover) .add-view:not([aria-expanded=true],.view-tab:only-of-type+.add-view){opacity:0;transition-duration:0s}
+  .doc[data-over-content] .database:not(:hover) .db-name-more:not([aria-expanded=true]),
+  .doc[data-over-content] .database:not(:hover) .add-view:not([aria-expanded=true],.view-tab:only-of-type+.add-view){opacity:0;transition-duration:0s}
 }
 .card-add{display:flex;align-items:center;gap:6px;min-height:33px;color:var(--hint);border-radius:6px;padding:6px}
 .card-add:hover{background:var(--hover);color:var(--fg)}.gallery .card-add{border:1px solid var(--border2);justify-content:center}

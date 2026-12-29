@@ -288,4 +288,4 @@
 .hold-ready{background-color:var(--focus)!important;box-shadow:inset 0 0 0 1px var(--line-blue);border-radius:5px;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
 
 /* Keep the block handle on the database header, never on the row canvas. */
-:root:not([data-grip-keys]) .doc .b-database:has(> .database .db-canvas:hover)>.block-handle{opacity:0;pointer-events:none}
+:root:not([data-grip-keys]) .doc .b-database[data-over-grid]>.block-handle{opacity:0;pointer-events:none}

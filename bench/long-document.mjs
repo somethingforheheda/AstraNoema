@@ -92,7 +92,10 @@ await withWorkspace(async (base, browser) => {
     assert.ok(writes.length > 0 && (legacy || writes.every(x => x.yjs)))
     assert.equal(await field.evaluate(e=>document.activeElement===e),true)
     assert.deepEqual(errors,[])
-    console.log(JSON.stringify({ type:'typing', browser:browser.version(), timings, writes, persisted:true, focused:true }))
+    const sorted=[...timings].sort((a,b)=>a-b)
+    const percentile=q=>sorted[Math.ceil(sorted.length*q)-1]
+    console.log(JSON.stringify({ type:'typing', browser:browser.version(), timings, writes, persisted:true, focused:true,
+      p50:percentile(.50),p95:percentile(.95),max:sorted.at(-1),over50:sorted.filter(v=>v>50).length }))
     return
   }
   for (const motion of ['no-preference','reduce']) {
