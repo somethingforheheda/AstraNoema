@@ -1461,3 +1461,27 @@ test('database schema replay respects a new database lock and reduced schema rig
   team.info.schemaLocked[db.id] = false
   assert.equal(replayEdit(doc, team, entry, false).doc.dbs[db.id].title, old)
 })
+
+test('undo and redo at repeated edges preserve a unique full paragraph and a peer edit at the other end', () => {
+  const replay = (from, to, current) => reconcile({ html: from }, { html: to }, { html: current }).html
+  const blank = '＿'.repeat(16)
+  for (const text of ['试写🌿' + blank, '<b>试写</b>' + blank, 'x' + 'a'.repeat(4000)]) {
+    const peer = '甲在开头写字　', word = '乙在结尾写字🛶'
+    const undone = replay(text + word, text, peer + text + word)
+    assert.equal(undone, peer + text)
+    assert.equal(replay(text, text + word, undone), peer + text + word)
+    assert.equal(replay(text, text.slice(0, -2), peer + text), peer + text.slice(0, -2))
+  }
+  const head = blank + '行尾🛶'
+  assert.equal(replay(head, '🌿' + head, head + '同事补充'), '🌿' + head + '同事补充')
+})
+
+test('repeated fragments cannot choose between duplicate paragraphs or replay over the same edge', () => {
+  const base = '终点 ' + '＿'.repeat(15)
+  const replay = current => reconcile({ html: base }, { html: base + '乙' }, { html: current })
+  for (const other of [base + base, base + '，' + base, base + '甲', base.slice(0,-2) + '甲', '甲' + base + '丙']) {
+    assert.throws(() => replay(other), /已保留共享内容/)
+  }
+  const run = '＿'.repeat(18)
+  assert.throws(() => reconcile({ title: run }, { title: run + '乙' }, { title: '＿' + run }), /已保留共享内容/)
+})

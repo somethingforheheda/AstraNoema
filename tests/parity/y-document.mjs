@@ -222,3 +222,47 @@ test('an in-flight paragraph stays with the same page after a move between two e
     await tab.reload()
     await soon(async () => await prose(tab,id).textContent() === '保留这一段', 'reload after move')
   }))
+
+test('a composing writer can undo and redo beside a peer prefix on a repeated fill-in line',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 45000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, seed, open, grant } = await setup(base, browser)
+    const id = 'ime_repeat', original = '终点试写　' + '＿'.repeat(16)
+    const prefix = '上游来信🌿　', phrase = '今日傍晚🛶'
+    await seed(admin, [note(id, [text('last', original)])])
+    await grant(id, 4)
+    const a = await open(id, true), b = await open(id)
+    const field = prose(a, id), remote = prose(b, id)
+    const driver = await a.context().newCDPSession(a)
+    const errors = [], writes = []
+    for (const p of [a, b]) p.on('pageerror', error => errors.push(error.message))
+    a.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') writes.push(r.postDataJSON())
+    })
+    await field.click()
+    await field.evaluate(el => getSelection().collapse(el, el.childNodes.length))
+    for (const text of ['jin', 'jintian']) {
+      await driver.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    }
+    await Promise.all([saved(b), remote.fill(prefix + original)])
+    assert.equal(await field.innerText(), original + 'jintian')
+    assert.equal(writes.length, 0)
+    const both = prefix + original + phrase
+    for (const [label, action, expected] of [
+      ['compose', () => driver.send('Input.insertText', { text: phrase }), both],
+      ['undo', () => a.keyboard.press('ControlOrMeta+z'), prefix + original],
+      ['redo', () => a.keyboard.press('ControlOrMeta+Shift+z'), both],
+    ]) {
+      await Promise.all([saved(a), action()])
+      await soon(async () => await field.innerText() === expected && await remote.innerText() === expected, label)
+      assert.equal((await admin('sync')).doc.pages[id].blocks[0].html, expected)
+      assert.equal(await field.evaluate(el => el === document.activeElement), true)
+    }
+    assert.equal(writes.length, 3)
+    assert.ok(writes.every(data => data.yjs?.[id]))
+    for (const p of [a, b]) {
+      await p.reload()
+      await soon(async () => await prose(p, id).innerText() === both, 'reopen')
+    }
+    assert.deepEqual(errors, [])
+  }))

@@ -72,7 +72,18 @@ function rebaseText(from: string, to: string, current: string) {
     left = from.slice(Math.max(0, l - 10), l)
   const match = left + removed + right,
     offset = current.indexOf(match)
-  if (!match || offset < 0 || current.lastIndexOf(match) !== offset) return
+  if (!match || offset < 0) return
+  if (current.indexOf(match, offset + 1) !== -1) {
+    // A fill-in line can end in many identical characters. Only widen the
+    // anchor when the entire original is still unique and a peer added text
+    // solely on the opposite side of the edit. Never pick a repeated span.
+    const extra = current.length - from.length
+    if (extra > 0 && l && current.endsWith(from) && current.indexOf(from) === extra)
+      return current.slice(0, extra) + to
+    if (extra > 0 && r && current.startsWith(from) && current.indexOf(from, 1) === -1)
+      return to + current.slice(from.length)
+    return
+  }
   return current.slice(0, offset) + left + added + right + current.slice(offset + match.length)
 }
 
