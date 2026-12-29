@@ -633,3 +633,26 @@ def test_numbered_chat_search_limits_evidence_to_the_current_selection(models):
     assert pages == [owner["id"]] and "jiang@example.invalid" not in data
     post(client, "ai-policy", page=contact["id"], deny=True)
     request(client, "generate", status=403, pages=both, **args)
+
+
+def test_named_assignment_suffix_and_multiple_card_fields_use_one_explicit_name():
+    card = _page("b", "活动中心职员信息", "姓名：游安宁", "电话：18000000031", "邮箱：an@example.invalid", "办公地点：上河楼 219 室")
+    question = "工单 CM-418 的负责人是谁，电话和办公地点是什么？"
+    for suffix in ("担任", "出任", "兼任"):
+        source = _page("a", "制作安排", f"CM-418 负责人由游安宁{suffix}。")
+        assert _blocks([source, card], question, 5) == ["a_1", "b_1", "b_2", "b_4"]
+        assert _blocks([card, source], "CM-418 的负责人办公地点在哪？", 3) == ["a_1", "b_1", "b_4"]
+
+
+def test_card_scope_stops_on_a_new_record_unrelated_block_heading_or_column():
+    source = _page("a", "制作安排", "CM-418 负责人是游安宁。")
+    card = _page("b", "活动中心", "姓名：游安宁", "分机：8901", "办公地点：上河楼 219 室")
+    q = "CM-418 的负责人办公地点在哪？"
+    assert _blocks([source, card], q, 3) == ["a_1", "b_1", "b_3"]
+    for boundary in ({"html": "姓名：顾宁"}, {"html": "会议记录"}, {"html": "", "type": "file"},
+                     {"html": "电话：13800000555", "type": "h2"}):
+        rows = card["blocks"][:2] + [dict(id="gap", **boundary), card["blocks"][2]]
+        assert "b_3" not in _blocks([source, {**card, "blocks": rows}], q)
+    assert "b_3" not in _blocks([source, {**card, "blocks": card["blocks"][1:]}], q)
+    card["blocks"][2].update(columns="outer", side=1)
+    assert "b_3" not in _blocks([source, card], q)

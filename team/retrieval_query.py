@@ -413,6 +413,11 @@ _FIELD_START = re.compile(
 _END = re.compile(r"[。;!?\n]")
 _DIRECTORY = re.compile(r"通讯|联络|联系|电话|分机|邮箱|名册|名录|工位|窗口|位置|地址|办公|座位")
 _ENTITY_LABEL = re.compile(r"^(?:姓名|编号|名称|工单|设备编号|登记人|联系人)\s*:\s*")
+_CARD_NAME = re.compile(r"(?:姓名|联系人|登记人)\s*:\s*[\u3400-\u9fff]{2,6}。?")
+_CARD_FIELD = re.compile(
+    r"(?:(?:工作|联系|办公|个人)?(?:电话|手机号?|分机|座机|邮箱|地址|地点|工位|房间)|办公室|工作单位|所属机构)"
+    r"\s*(?:[:是为]|\s)\s*[^,;。!?\n]{1,64}。?"
+)
 _FIELD_LABEL = re.compile(r"^([\u3400-\u9fff]{2,10}?)(?:是|为|:|\s)")
 _BOUNDARY = re.compile(r"$|[\s,.。;:》·的在于由为]|常驻|任职|就职|供职|联系|电话|分机|手机|邮箱|地址|位于|工位|报价|价目")
 
@@ -471,10 +476,11 @@ class EvidencePair:
         self.role = role
         if role:
             self.label = re.compile(
-                re.escape(role) + r"(?:\s*(?:是|为|:|叫|由)\s*|\s+)([\u3400-\u9fff]{2,12})(?=$|[\s,。;.!])"
+                re.escape(role)
+                + r"(?:\s*(?:是|为|:|叫|由)\s*|\s+)([\u3400-\u9fff]{2,12}?)(?:担任|出任|兼任)?(?=$|[\s,。;.!])"
             )
             verb = re.sub(r"(?:人|方|单位)$", "", role)
-            self.assignment = re.compile(r"由([\u3400-\u9fff]{2,8}?)(?:担任|出任)?" + re.escape(verb))
+            self.assignment = re.compile(r"由([\u3400-\u9fff]{2,8}?)(?:担任|出任|兼任)?" + re.escape(verb))
         self.remaining = 300_000
         self.blocks_left = 16_384
         self.seeds = []
@@ -528,15 +534,21 @@ class EvidencePair:
                 len(label) <= 16 or _ENTITY_LABEL.match(label) or label.rstrip(":") == self.subject
                 or self.role and label.endswith((self.role, self.role + ":"))
             ):
-                self.previous = current, label
+                self.previous = current, label, current.key, 0
         if previous and index > 0 and current.key[2] == 0:
-            row, text = previous
+            row, text, last, count = previous
             before, now = blocks[index - 1], blocks[index]
             if (
-                row.key == (current.key[0], before["id"], 0)
+                last == (current.key[0], before["id"], 0)
                 and now.get("type") not in ("h1", "h2", "h3")
                 and all(before.get(k) == now.get(k) for k in ("columns", "side", "columnPath"))
             ):
+                # Carry an explicit identity across a short, contiguous run of
+                # labelled card fields. Only requested fields become evidence.
+                if count < 4 and len(value) <= 80 and _CARD_NAME.fullmatch(text) and _CARD_FIELD.fullmatch(value.strip()):
+                    self.previous = row, text, current.key, count + 1
+                elif count:
+                    return None, ""
                 return row, text
         return None, ""
 
