@@ -3110,7 +3110,7 @@ test('layout preview, slots and resize keep multi-column nesting lossless', asyn
   normalizeColumnGroups(innerOnly)
   assert.deepEqual(innerOnly[0].columnWidths,[3,2])
   assert.equal(innerOnly[1].side,1)
-  assert.equal(page.blocks[0].columns,undefined)
+  assert.ok(page.blocks.every(block => !Object.hasOwn(block, 'columns')))
   for(const weights of [[38,42,20],[1,1,1,1,1,1],[5,5,30,30,30]]) {
     for(let i=0;i<weights.length-1;i++){
       for(const d of [-1,0,.18,1]){
