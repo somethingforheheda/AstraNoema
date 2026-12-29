@@ -161,7 +161,7 @@ function insertColumnWritable(scoped, db, next, near, after = true) {
   for (const v of allViews(scoped, db)) cleanOrder(db, v);
   insertColumn(scoped, db, next, near, after);
 }
-function recordChange(ctx, source, order, fn) {
+function recordChange(ctx, source, order, fn, edit) {
   const { db } = ctx;
   if (ctx.locked || !S.doc || S.doc.dbs[db.id] !== db || db.trash || S.doc.pages[ctx.p.id] !== ctx.p) return;
   if (source && (S.doc.pages[source.id] !== source || source.db !== db.id || source.locked || source.trash)) return;
@@ -171,7 +171,8 @@ function recordChange(ctx, source, order, fn) {
       return toast(L("\u5F53\u524D\u6743\u9650\u65E0\u6CD5\u4FEE\u6539\u8BB0\u5F55", "You cannot edit this record"));
     if (order && db.locked && role < 5) return toast(L("\u6570\u636E\u5E93\u5DF2\u9501\u5B9A", "Database is locked"));
   }
-  change(db.title || title(ctx.p), fn, "db:" + db.id, null);
+  const loaded = edit === "date" && source && !order && !S.team?.bodyPending?.(source.id) && !S.team?.bodyPending?.(ctx.p.id);
+  change(db.title || title(ctx.p), fn, "db:" + db.id, null, "", loaded ? "loaded" : "workspace");
 }
 function uniqueName(db, desired, ignore) {
   let s = desired, n = 2;

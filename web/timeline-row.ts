@@ -1,7 +1,7 @@
 import type { DatabaseContext } from './database-types.js'
 import type { Column, NotebookDoc, Page } from './types.js'
 import type { DisplaySpan, Edge, Span } from './calendar-range.js'
-import { captureDateResize, dateEditor } from './calendar-edit.js'
+import { captureDateResize, dateEditor, dateHandle } from './calendar-edit.js'
 import { moveSpan, readSpan, resizeSpan } from './calendar-range.js'
 import { cell, clamp, plusDays } from './model.js'
 import { dateLabel } from './properties.js'
@@ -79,6 +79,12 @@ export function timelineRows(
       onclick: (ev: MouseEvent) => {
         if (!(ev.target instanceof Element && ev.target.closest('.time-handle'))) ctx.open(page)
       },
+      onkeydown: (ev: KeyboardEvent) => {
+        if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) {
+          stop(ev)
+          ctx.open(page)
+        }
+      },
     }, span('truncate', title(page)))
     place(bar, range)
     row.append(bar)
@@ -94,7 +100,7 @@ export function timelineRows(
     bar.addEventListener('dragend', () => { move = undefined; anchor = undefined })
 
     const grip = (edge: Edge) => {
-      const handle = span('time-handle ' + edge)
+      const handle = dateHandle(ctx, page, range, edge, 'time-handle', save)
       handle.onpointerdown = e => {
         if (e.button !== 0 || !e.isPrimary || !current(page, range)) return
         const start = columnAt(track, e)

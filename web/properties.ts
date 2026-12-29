@@ -203,7 +203,7 @@ function insertColumnWritable(scoped:NotebookDoc,db:Database,next:Column,near?:s
 }
 // Only use for edits whose target is the source database or one of its
 // records. View configuration still goes through viewChange and the host.
-export function recordChange(ctx:DatabaseContext,source:Page|null|undefined,order:boolean,fn:()=>void){
+export function recordChange(ctx:DatabaseContext,source:Page|null|undefined,order:boolean,fn:()=>void,edit?:'date'){
   const {db}=ctx
   if(ctx.locked||!S.doc||S.doc.dbs[db.id]!==db||db.trash||S.doc.pages[ctx.p.id]!==ctx.p)return
   if(source&&(S.doc.pages[source.id]!==source||source.db!==db.id||source.locked||source.trash))return
@@ -215,7 +215,10 @@ export function recordChange(ctx:DatabaseContext,source:Page|null|undefined,orde
   }
   // Passing the host as the write target stamps its updated time even if
   // only a source record changed. The normal diff, undo and server checks stay in force.
-  change(db.title||title(ctx.p),fn,'db:'+db.id,null)
+  // The calendar editor has already resolved the visible date property
+  // and record. Other edits may depend on pages outside this database.
+  const loaded=edit==='date'&&source&&!order&&!S.team?.bodyPending?.(source.id)&&!S.team?.bodyPending?.(ctx.p.id)
+  change(db.title||title(ctx.p),fn,'db:'+db.id,null,'',loaded?'loaded':'workspace')
 }
 export function uniqueName(db:Pick<Database,'columns'>,desired:string,ignore?:Column){
   let s=desired,n=2

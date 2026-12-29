@@ -645,6 +645,7 @@
 .time-handle.left{left:0;border-radius:4px 0 0 4px}
 .time-handle.right{right:0;border-radius:0 4px 4px 0}
 .time-handle:hover{background:color-mix(in srgb,var(--blue) 45%,transparent)}
+.time-handle:focus-visible{outline:2px solid var(--line-blue);outline-offset:1px;background:color-mix(in srgb,var(--blue) 45%,transparent)}
 .timeline-resize-tip{position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);white-space:nowrap;padding:2px 7px;border-radius:4px;background:var(--pop);color:var(--fg);border:1px solid var(--border2);font-size:11px;box-shadow:var(--shadow);z-index:12}
 .chart-total{font-size:12px;font-weight:450;color:var(--muted)}
 .form-error{color:var(--red);font-size:12px;margin-top:4px}

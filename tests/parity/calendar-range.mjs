@@ -4,7 +4,7 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
 
-async function fixture(base, browser) {
+async function fixture(base, browser, large = false) {
   const { authenticated, cookie } = await newOwner(base)
   const api = async (action, data = {}) => {
     const res = await fetch(base + '/api/team', {
@@ -48,9 +48,27 @@ async function fixture(base, browser) {
   const init = await api('sync')
   await api('commit', { since: init.rev, access: init.access, versions: { pages: {}, dbs: {} },
     request: randomUUID(), delta: { pages, dbs } })
-  const commits = [], errors = []
+  if (large) {
+    for (let i = 0; i < 1000; i += 200) {
+      const docs = Object.fromEntries(Array.from({ length: 200 }, (_, j) => {
+        const id = 'library' + (i + j)
+        return [id, { ...common, id, parent: null, title: id, blocks: [
+          { id: id + 'b', type: 'text', html: '独立笔记，保留正文。'.repeat(30) + id },
+        ] }]
+      }))
+      const head = await api('sync', { openPages: ['trip'] })
+      await api('commit', { since: head.rev, access: head.access, versions: { pages: {}, dbs: {} },
+        request: randomUUID(), delta: { pages: docs } })
+    }
+    const partial = await api('sync', { openPages: ['trip'] })
+    assert.ok(partial.deferredBodies.includes('library999'))
+  }
+  const commits = [], errors = [], reads = []
   page.on('request', r => {
-    if (r.url() === base + '/api/team' && r.postDataJSON()?.action === 'commit') commits.push(r.postDataJSON().delta)
+    if (r.url() !== base + '/api/team' || r.method() !== 'POST') return
+    const data = r.postDataJSON()
+    if (data.action === 'commit') commits.push(data.delta)
+    if (data.action === 'page-bodies') reads.push(...Object.keys(data.pages))
   })
   page.on('pageerror', e => errors.push(e.message))
   await page.goto(base + '/#/trip')
@@ -81,8 +99,64 @@ async function fixture(base, browser) {
     assert.equal(commits.length, before + 1)
     assert.deepEqual(Object.keys(commits.at(-1).pages), [id])
   }
-  return { page, card, day, key, save, startDrag, state, errors, commits }
+  return { page, card, day, key, save, startDrag, state, errors, commits, api, reads }
 }
+
+test('calendar move saves the first edit without draining 1,000 deferred note bodies',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN }, async () => withWorkspace(async (base, browser) => {
+    const { page, key, save, reads, state, commits, errors } = await fixture(base, browser, true)
+    const before = await state()
+    await save('photo', '', 3, key(3))
+    const after = await state()
+    assert.ok(reads.length <= 16, 'unrelated body reads: ' + reads.length)
+    assert.deepEqual(Object.keys(commits[0].pages), ['photo'])
+    for (let i = 0; i < 1000; i++) assert.deepEqual(after['library' + i], before['library' + i])
+    assert.deepEqual(errors, [])
+    await page.context().close()
+  }))
+
+test('open calendar overflow follows peer edits, keeps the focused row and dismisses when no events are hidden', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, day, key, api, errors, commits } = await fixture(base, browser)
+    const more = day(9).locator('.calendar-more'), menu = page.locator('#pop .popover')
+    const peer = async patches => {
+      const head = await api('sync')
+      const pages = Object.fromEntries(Object.entries(patches).map(([id, patch]) =>
+        [id, { ...head.doc.pages[id], ...patch }]))
+      await api('commit', { since: head.rev, access: head.access, versions: head.versions,
+        request: randomUUID(), delta: { pages } })
+    }
+    await more.click()
+    const last = menu.getByRole('button', { name: '活动 5', exact: true })
+    await last.focus()
+    await peer({ crowd4: { trash: Date.now(), removedAt: Date.now() }, crowd5: { title: '林间晚餐' } })
+    await more.filter({ hasText: '+1' }).waitFor()
+    const renamed = menu.getByRole('button', { name: '林间晚餐', exact: true })
+    await renamed.waitFor()
+    assert.equal(await menu.getByRole('button').count(), 1)
+    assert.equal(await more.getAttribute('aria-expanded'), 'true')
+    assert.ok(await renamed.evaluate(el => document.activeElement === el))
+    await peer({ crowd5: { title: '傍晚散步' } })
+    const current = menu.getByRole('button', { name: '傍晚散步', exact: true })
+    await current.waitFor()
+    await page.keyboard.press('Escape')
+    assert.ok(await more.evaluate(el => document.activeElement === el))
+    await more.click()
+    await current.waitFor()
+    await current.click()
+    await page.locator('#peek [data-doc="crowd5"]').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('#peek [data-doc="crowd5"]').waitFor({ state: 'detached' })
+    await more.click()
+    await current.waitFor()
+    await peer({ crowd5: { props: { due: key(11) } } })
+    await more.waitFor({ state: 'detached' })
+    await menu.waitFor({ state: 'detached' })
+    assert.equal(await page.locator('#peek .peek-panel').count(), 0)
+    assert.deepEqual(commits, [])
+    assert.deepEqual(errors, [])
+  })
+})
 
 test('monthly calendar spans lanes, resizes either end, cancels cleanly and saves the record', async () => {
   await withWorkspace(async (base, browser) => {

@@ -1,5 +1,5 @@
 // Auto-generated from web/timeline-row.ts by ops/web-build.ts. Do not edit directly.
-import {captureDateResize, dateEditor} from './calendar-edit.js'
+import {captureDateResize, dateEditor, dateHandle} from './calendar-edit.js'
 import {moveSpan, readSpan, resizeSpan} from './calendar-range.js'
 import {cell, clamp, plusDays} from './model.js'
 import {dateLabel} from './properties.js'
@@ -71,6 +71,12 @@ function timelineRows(ctx, doc, c, root, days, today) {
       "data-tip": dateLabel(raw, c),
       onclick: (ev) => {
         if (!(ev.target instanceof Element && ev.target.closest(".time-handle"))) ctx.open(page);
+      },
+      onkeydown: (ev) => {
+        if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) {
+          stop(ev);
+          ctx.open(page);
+        }
       }
     }, span("truncate", title(page)));
     place(bar, range);
@@ -94,7 +100,7 @@ function timelineRows(ctx, doc, c, root, days, today) {
       anchor = void 0;
     });
     const grip = (edge) => {
-      const handle = span("time-handle " + edge);
+      const handle = dateHandle(ctx, page, range, edge, "time-handle", save);
       handle.onpointerdown = (e) => {
         if (e.button !== 0 || !e.isPrimary || !current(page, range)) return;
         const start = columnAt(track, e);

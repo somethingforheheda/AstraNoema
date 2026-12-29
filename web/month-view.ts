@@ -1,9 +1,9 @@
 import type { DatabaseContext } from './database-types.js'
 import type { Column, Page } from './types.js'
-import { captureDateResize, dateEditor, sameSpan } from './calendar-edit.js'
-import { S, title } from './state.js'
-import { cell, dayKey, plusDays } from './model.js'
-import { btn, div, grow, ib, icon, item, L, pageIcon, pop, span, stop } from './ui.js'
+import { captureDateResize, dateEditor, dateHandle, sameSpan } from './calendar-edit.js'
+import { S, hasPageAccess, sessionOwner, title } from './state.js'
+import { cell, dayKey, trashed } from './model.js'
+import { btn, dismiss, div, grow, ib, icon, item, L, pageIcon, pop, span, stop } from './ui.js'
 import { calendarGrid, dateLabel, weekLabels } from './properties.js'
 import { monthWindow, moveSpan, readSpan, reserveLane, resizeSpan, spanValue } from './calendar-range.js'
 import type { DisplaySpan, Edge, Segment, Span } from './calendar-range.js'
@@ -11,6 +11,62 @@ import type { DisplaySpan, Edge, Segment, Span } from './calendar-range.js'
 type CalendarCard = (ctx: DatabaseContext, page: Page, kind: 'calendar') => HTMLElement
 type Entry = { page: Page; range: DisplaySpan }
 type Placed = Entry & { part: Segment; lane: number }
+
+type Overflow = { ctx: DatabaseContext; rows: Page[] }
+const overflowDays = new WeakMap<HTMLElement, Overflow>()
+
+function moreEvents(ctx: DatabaseContext, key: string, rows: Page[]) {
+  const button = btn(null, '+' + rows.length + L(' 条', ' more'), (_e, anchor) => showOverflow(anchor, key, ctx), 'btn small subtle calendar-more')
+  button.dataset.menuAction = 'calendar-more-' + key
+  button.setAttribute('aria-haspopup', 'dialog')
+  overflowDays.set(button, { ctx, rows })
+  return button
+}
+
+// The calendar grid remounts when a peer changes a row. Follow the new
+// overflow button for this date and this view only while its menu is open.
+function showOverflow(anchor: HTMLElement, key: string, original: DatabaseContext) {
+  const owns = sessionOwner(), panel = anchor.closest('#peek,#scroll') || document
+  const db = '.database[data-block="' + CSS.escape(original.b.id) + '"][data-db="' + CSS.escape(original.db.id) + '"]'
+  const entries = ({ ctx, rows }: Overflow) => rows.map(p => {
+    const entry = item(pageIcon(p), title(p), () => {
+      const doc = S.doc
+      if (owns() && anchor.isConnected && ctx.root.contains(anchor) && doc && doc.pages[p.id] === p &&
+          hasPageAccess(p) && !trashed(doc, p) && ctx.access === S.team?.access) ctx.open(p)
+    })
+    entry.dataset.calendarRow = p.id
+    return entry
+  })
+  // Observe only direct children along the trigger's parent chain. Edits
+  // inside unrelated notes do not require monitoring the entire workspace.
+  const watch = () => {
+    observer.disconnect()
+    for (let el = anchor.parentElement; el; el = el.parentElement) observer.observe(el, { childList: true })
+  }
+  const observer = new MutationObserver(() => {
+    if (anchor.isConnected) return
+    if (box !== document.querySelector('#pop > .popover')) return observer.disconnect()
+    const next = panel.querySelector<HTMLElement>(db + ' .month-cell[data-day="' + key + '"] .calendar-more')
+    const live = next && overflowDays.get(next)
+    const focused = box.contains(document.activeElement)
+    const id = focused ? (document.activeElement as HTMLElement)?.dataset.calendarRow : undefined
+    if (!next || !live || !owns() || live.ctx.p.id !== original.p.id || live.ctx.v.id !== original.v.id ||
+        live.ctx.access !== S.team?.access) {
+      dismiss('calendar-refresh')
+      if (focused && owns()) panel.querySelector<HTMLElement>(db)?.focus({ preventScroll: true })
+      return
+    }
+    anchor = next
+    const items = entries(live)
+    box.replaceChildren(...items)
+    box.bindTrigger?.(next)
+    if (focused) (items.find(el => el.dataset.calendarRow === id) || items[0])?.focus({ preventScroll: true })
+    watch()
+  })
+  const box = pop(anchor, entries(overflowDays.get(anchor)!), { close: () => observer.disconnect() })
+  box.setAttribute('aria-label', key + L(' 的更多活动', ' · More events'))
+  watch()
+}
 
 function place(el: HTMLElement, part: Segment, lane: number) {
   el.style.gridRow = String(part.week + 2)
@@ -60,9 +116,7 @@ export function monthView(ctx: DatabaseContext, c: Column, month: Date, weekStar
     day.style.gridColumn = String(i % 7 + 1)
     day.style.gridRow = String(row + 2)
     day.style.setProperty('--slots', String(week.lanes.length + Number(week.more)))
-    if (hidden[i].length) day.append(btn(null, '+' + hidden[i].length + L(' 条', ' more'), (_e, anchor) => {
-      pop(anchor, hidden[i].map(p => item(pageIcon(p), title(p), () => ctx.open(p))))
-    }, 'btn small subtle calendar-more'))
+    if (hidden[i].length) day.append(moreEvents(ctx, key, hidden[i]))
     if (add) day.ondblclick = e => { if (e.target === day) ctx.add({ day: key }) }
     grid.append(day)
     return day
@@ -142,39 +196,8 @@ export function monthView(ctx: DatabaseContext, c: Column, month: Date, weekStar
 
   function grip(entry: Placed, edge: Edge) {
     const { page, range } = entry
-    const start = edge === 'left'
-    const handle = span('calendar-resize ' + edge)
-    // Pointer capture re-enters the handle. Don't queue the card's original
-    // date tooltip over the live date range that follows the pointer.
-    handle.dataset.tip = ''
-    const label = start ? L('调整开始日期', 'Resize start date') : L('调整结束日期', 'Resize end date')
-    handle.setAttribute('aria-label', label + ' · ' + title(page))
-    handle.setAttribute('role', 'slider')
-    const value = (start ? range.start : range.end).slice(0, 10)
-    const ordinal = (stamp: string) => String(Date.parse(stamp.slice(0, 10)) / 86400000)
-    const min = resizeSpan(range, edge, '0000-01-01'), max = resizeSpan(range, edge, '9999-12-31')
-    handle.setAttribute('aria-valuetext', value)
-    handle.setAttribute('aria-valuenow', ordinal(value))
-    handle.setAttribute('aria-valuemin', ordinal(start ? min.start : min.end))
-    handle.setAttribute('aria-valuemax', ordinal(start ? max.start : max.end))
-    handle.tabIndex = 0
+    const handle = dateHandle(ctx, page, range, edge, 'calendar-resize', save)
     handle.onpointerdown = e => resize(entry, edge, handle, e)
-    handle.onclick = handle.ondblclick = stop
-    handle.onkeydown = e => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      stop(e)
-      const delta = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 7 : 1)
-      const key = plusDays(delta, value)
-      const parent = ctx.root.parentElement
-      if (!key || !parent) return
-      save(page, range, resizeSpan(range, edge, key))
-      // recordChange remounts this database. Keep repeated arrow presses on
-      // the same record and edge in this instance, not another linked view.
-      if (!handle.isConnected && document.activeElement === document.body) {
-        const id = CSS.escape(page.id)
-        parent.querySelector<HTMLElement>('.record-calendar[data-row="' + id + '"] .calendar-resize.' + edge)?.focus({ preventScroll: true })
-      }
-    }
     return handle
   }
 

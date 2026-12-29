@@ -77,6 +77,71 @@ const due = {
   rows: [{ due: dateAt(5, 7) }, { due: { start: key(3), end: key(12) } }],
   view: { layout: 'timeline', date: 'due' },
 }
+test('Timeline keyboard sliders preserve focus, time of day and range limits', async () =>
+  withWorkspace(async (base, browser) => {
+    const night = n => ({ start: key(5) + 'T22:00', end: key(n) + 'T06:00' })
+    const { p, errors, props, changes, save, reload, send } = await tableFixture(base, browser, {
+      ...due, rows: [{ due: night(7) }, { due: { start: key(10), end: key(8) } }],
+    })
+    const row = p.locator('.time-row[data-row=task0]')
+    const right = row.locator('.time-handle.right'), left = row.locator('.time-handle.left')
+    const ordinal = n => String(Date.parse(key(n)) / 86400000)
+    assert.equal(await row.getByRole('slider').count(), 2)
+    assert.equal(await right.getAttribute('tabindex'), '0')
+    assert.match(await right.getAttribute('aria-label'), /结束日期.*Item 0/)
+    assert.match(await left.getAttribute('aria-label'), /开始日期.*Item 0/)
+    assert.equal(await right.getAttribute('aria-valuetext'), key(7))
+    assert.equal(await right.getAttribute('aria-valuenow'), ordinal(7))
+    assert.equal(await right.getAttribute('aria-valuemin'), ordinal(6))
+    assert.equal(await left.getAttribute('aria-valuemax'), ordinal(6))
+    assert.equal(await p.locator('.time-row[data-row=task1] .time-handle').count(), 0)
+    await right.focus()
+    for (const [arrow, end] of [['ArrowLeft', 6], ['ArrowRight', 7], ['Shift+ArrowRight', 14], ['Shift+ArrowLeft', 7]]) {
+      await Promise.all([save(), p.keyboard.press(arrow)])
+      assert.deepEqual((await props())[0].due, night(end))
+      assert.ok(await right.evaluate(el => document.activeElement === el))
+      assert.equal(await right.getAttribute('aria-valuetext'), key(end))
+    }
+    await left.focus()
+    await Promise.all([save(), p.keyboard.press('ArrowRight')])
+    const expected = { start: key(6) + 'T22:00', end: key(7) + 'T06:00' }
+    assert.deepEqual((await props())[0].due, expected)
+    assert.ok(await left.evaluate(el => document.activeElement === el))
+    await p.keyboard.press('ArrowRight')
+    await delay(550)
+    assert.equal(changes.length, 5)
+    assert.ok(changes.every(ids => ids.length === 1 && ids[0] === 'task0'))
+    assert.equal(await p.locator('#peek .peek-panel').count(), 0)
+    await reload()
+    assert.deepEqual((await props())[0].due, expected)
+    const head = await send('sync')
+    await send('commit', { since: head.rev, access: head.access, request: randomUUID(),
+      versions: head.versions, delta: { pages: { task0: { ...head.doc.pages.task0, locked: true } } } })
+    await right.waitFor({ state: 'detached' })
+    assert.equal(await row.getByRole('slider').count(), 0)
+    await row.locator('.time-entry').press('Enter')
+    await p.locator('#peek [data-doc="task0"]').waitFor()
+    assert.equal(changes.length, 5)
+    assert.deepEqual(errors, [])
+  }))
+
+test('Timeline keyboard resizing keeps the selected row in a scrolled virtual view', async () =>
+  withWorkspace(async (base, browser) => {
+    const { p, save, props, changes, errors } = await tableFixture(base, browser, {
+      ...due, rows: Array.from({ length: 72 }, () => ({ due: dateAt(12, 15) })),
+    })
+    const scroll = p.locator('.timeline-vscroll')
+    await scroll.evaluate(el => { el.scrollTop = el.scrollHeight })
+    const slider = p.locator('.time-row[data-row=task69] .time-handle.right')
+    await slider.focus()
+    await Promise.all([save(), p.keyboard.press('ArrowUp')])
+    assert.ok(await slider.evaluate(el => document.activeElement === el))
+    assert.deepEqual((await props())[69].due, dateAt(12, 16))
+    assert.ok(await scroll.evaluate(el => el.scrollTop > 0))
+    assert.deepEqual(changes, [['task69']])
+    assert.deepEqual(errors, [])
+  }))
+
 async function shift(p, index, edge, days, abort = '') {
   const row = p.locator('.time-row[data-row=task' + index + ']')
   const track = row.locator('.time-track'),

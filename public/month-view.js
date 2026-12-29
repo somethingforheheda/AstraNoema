@@ -1,10 +1,56 @@
 // Auto-generated from web/month-view.ts by ops/web-build.ts. Do not edit directly.
-import {captureDateResize, dateEditor, sameSpan} from './calendar-edit.js'
-import {S, title} from './state.js'
-import {cell, dayKey, plusDays} from './model.js'
-import {btn, div, grow, ib, icon, item, L, pageIcon, pop, span, stop} from './ui.js'
+import {captureDateResize, dateEditor, dateHandle, sameSpan} from './calendar-edit.js'
+import {S, hasPageAccess, sessionOwner, title} from './state.js'
+import {cell, dayKey, trashed} from './model.js'
+import {btn, dismiss, div, grow, ib, icon, item, L, pageIcon, pop, span, stop} from './ui.js'
 import {calendarGrid, dateLabel, weekLabels} from './properties.js'
 import {monthWindow, moveSpan, readSpan, reserveLane, resizeSpan, spanValue} from './calendar-range.js'
+const overflowDays = /* @__PURE__ */ new WeakMap();
+function moreEvents(ctx, key, rows) {
+  const button = btn(null, "+" + rows.length + L(" \u6761", " more"), (_e, anchor) => showOverflow(anchor, key, ctx), "btn small subtle calendar-more");
+  button.dataset.menuAction = "calendar-more-" + key;
+  button.setAttribute("aria-haspopup", "dialog");
+  overflowDays.set(button, { ctx, rows });
+  return button;
+}
+function showOverflow(anchor, key, original) {
+  const owns = sessionOwner(), panel = anchor.closest("#peek,#scroll") || document;
+  const db = '.database[data-block="' + CSS.escape(original.b.id) + '"][data-db="' + CSS.escape(original.db.id) + '"]';
+  const entries = ({ ctx, rows }) => rows.map((p) => {
+    const entry = item(pageIcon(p), title(p), () => {
+      const doc = S.doc;
+      if (owns() && anchor.isConnected && ctx.root.contains(anchor) && doc && doc.pages[p.id] === p && hasPageAccess(p) && !trashed(doc, p) && ctx.access === S.team?.access) ctx.open(p);
+    });
+    entry.dataset.calendarRow = p.id;
+    return entry;
+  });
+  const watch = () => {
+    observer.disconnect();
+    for (let el = anchor.parentElement; el; el = el.parentElement) observer.observe(el, { childList: true });
+  };
+  const observer = new MutationObserver(() => {
+    if (anchor.isConnected) return;
+    if (box !== document.querySelector("#pop > .popover")) return observer.disconnect();
+    const next = panel.querySelector(db + ' .month-cell[data-day="' + key + '"] .calendar-more');
+    const live = next && overflowDays.get(next);
+    const focused = box.contains(document.activeElement);
+    const id = focused ? document.activeElement?.dataset.calendarRow : void 0;
+    if (!next || !live || !owns() || live.ctx.p.id !== original.p.id || live.ctx.v.id !== original.v.id || live.ctx.access !== S.team?.access) {
+      dismiss("calendar-refresh");
+      if (focused && owns()) panel.querySelector(db)?.focus({ preventScroll: true });
+      return;
+    }
+    anchor = next;
+    const items = entries(live);
+    box.replaceChildren(...items);
+    box.bindTrigger?.(next);
+    if (focused) (items.find((el) => el.dataset.calendarRow === id) || items[0])?.focus({ preventScroll: true });
+    watch();
+  });
+  const box = pop(anchor, entries(overflowDays.get(anchor)), { close: () => observer.disconnect() });
+  box.setAttribute("aria-label", key + L(" \u7684\u66F4\u591A\u6D3B\u52A8", " \xB7 More events"));
+  watch();
+}
 function place(el, part, lane) {
   el.style.gridRow = String(part.week + 2);
   el.style.gridColumn = part.first % 7 + 1 + " / span " + (part.last - part.first + 1);
@@ -55,9 +101,7 @@ function monthView(ctx, c, month, weekStart, card) {
     day.style.gridColumn = String(i % 7 + 1);
     day.style.gridRow = String(row + 2);
     day.style.setProperty("--slots", String(week.lanes.length + Number(week.more)));
-    if (hidden[i].length) day.append(btn(null, "+" + hidden[i].length + L(" \u6761", " more"), (_e, anchor) => {
-      pop(anchor, hidden[i].map((p) => item(pageIcon(p), title(p), () => ctx.open(p))));
-    }, "btn small subtle calendar-more"));
+    if (hidden[i].length) day.append(moreEvents(ctx, key, hidden[i]));
     if (add) day.ondblclick = (e) => {
       if (e.target === day) ctx.add({ day: key });
     };
@@ -137,35 +181,8 @@ function monthView(ctx, c, month, weekStart, card) {
   }
   function grip(entry, edge) {
     const { page, range } = entry;
-    const start = edge === "left";
-    const handle = span("calendar-resize " + edge);
-    handle.dataset.tip = "";
-    const label = start ? L("\u8C03\u6574\u5F00\u59CB\u65E5\u671F", "Resize start date") : L("\u8C03\u6574\u7ED3\u675F\u65E5\u671F", "Resize end date");
-    handle.setAttribute("aria-label", label + " \xB7 " + title(page));
-    handle.setAttribute("role", "slider");
-    const value = (start ? range.start : range.end).slice(0, 10);
-    const ordinal = (stamp) => String(Date.parse(stamp.slice(0, 10)) / 864e5);
-    const min = resizeSpan(range, edge, "0000-01-01"), max = resizeSpan(range, edge, "9999-12-31");
-    handle.setAttribute("aria-valuetext", value);
-    handle.setAttribute("aria-valuenow", ordinal(value));
-    handle.setAttribute("aria-valuemin", ordinal(start ? min.start : min.end));
-    handle.setAttribute("aria-valuemax", ordinal(start ? max.start : max.end));
-    handle.tabIndex = 0;
+    const handle = dateHandle(ctx, page, range, edge, "calendar-resize", save);
     handle.onpointerdown = (e) => resize(entry, edge, handle, e);
-    handle.onclick = handle.ondblclick = stop;
-    handle.onkeydown = (e) => {
-      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      stop(e);
-      const delta = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 7 : 1);
-      const key = plusDays(delta, value);
-      const parent = ctx.root.parentElement;
-      if (!key || !parent) return;
-      save(page, range, resizeSpan(range, edge, key));
-      if (!handle.isConnected && document.activeElement === document.body) {
-        const id = CSS.escape(page.id);
-        parent.querySelector('.record-calendar[data-row="' + id + '"] .calendar-resize.' + edge)?.focus({ preventScroll: true });
-      }
-    };
     return handle;
   }
   let move;

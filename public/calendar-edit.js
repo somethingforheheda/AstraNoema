@@ -1,9 +1,9 @@
 // Auto-generated from web/calendar-edit.ts by ops/web-build.ts. Do not edit directly.
-import {readSpan, spanValue} from './calendar-range.js'
-import {cell, setCell, viewDateColumn} from './model.js'
+import {readSpan, resizeSpan, spanValue} from './calendar-range.js'
+import {cell, plusDays, setCell, viewDateColumn} from './model.js'
 import {recordChange} from './properties.js'
-import {S} from './state.js'
-import {stop} from './ui.js'
+import {S, title} from './state.js'
+import {L, span, stop} from './ui.js'
 function sameSpan(a, b) {
   return a?.start === b?.start && a?.end === b?.end && a?.invalidEnd === b?.invalidEnd;
 }
@@ -13,9 +13,49 @@ function dateEditor(ctx, doc, c, grid) {
   const current = (page, previous) => !previous?.invalidEnd && grid.isConnected && S.doc === doc && S.team === team && ctx.root.contains(grid) && doc.dbs[ctx.db.id] === ctx.db && ctx.v === view && view.layout === layout && viewDateColumn(ctx.db, view) === c && writable(page) && sameSpan(readSpan(cell(doc, page, c)), previous);
   const save = (page, previous, next) => {
     if (sameSpan(previous, next) || !current(page, previous)) return;
-    recordChange(ctx, page, false, () => setCell(doc, page, c, spanValue(next)));
+    recordChange(ctx, page, false, () => setCell(doc, page, c, spanValue(next)), "date");
   };
   return { writable, current, save };
+}
+function dateHandle(ctx, page, range, edge, cls, save) {
+  const start = edge === "left";
+  const handle = span(cls + " " + edge);
+  handle.dataset.tip = "";
+  handle.tabIndex = 0;
+  handle.onclick = handle.ondblclick = stop;
+  const label = start ? L("\u8C03\u6574\u5F00\u59CB\u65E5\u671F", "Resize start date") : L("\u8C03\u6574\u7ED3\u675F\u65E5\u671F", "Resize end date");
+  handle.setAttribute("aria-label", label + " \xB7 " + title(page));
+  handle.setAttribute("role", "slider");
+  handle.setAttribute("aria-orientation", "horizontal");
+  const value = (start ? range.start : range.end).slice(0, 10);
+  const ordinal = (stamp) => String(Date.parse(stamp.slice(0, 10)) / 864e5);
+  const min = resizeSpan(range, edge, "0000-01-01"), max = resizeSpan(range, edge, "9999-12-31");
+  handle.setAttribute("aria-valuetext", value);
+  handle.setAttribute("aria-valuenow", ordinal(value));
+  handle.setAttribute("aria-valuemin", ordinal(start ? min.start : min.end));
+  handle.setAttribute("aria-valuemax", ordinal(start ? max.start : max.end));
+  handle.onkeydown = (e) => {
+    if (e.altKey || e.metaKey || e.ctrlKey || e.isComposing) return;
+    const direction = e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : 0;
+    if (!direction) return;
+    stop(e);
+    const key = plusDays(direction * (e.shiftKey ? 7 : 1), value);
+    const parent = ctx.root.parentElement;
+    if (!key || !parent) return;
+    const focused = document.activeElement === handle;
+    save(page, range, resizeSpan(range, edge, key));
+    if (!focused || handle.isConnected || document.activeElement !== document.body) return;
+    const root = parent.querySelector('.database[data-block="' + CSS.escape(ctx.b.id) + '"][data-db="' + CSS.escape(ctx.db.id) + '"]');
+    const row = (cls === "time-handle" ? ".time-row" : ".record-calendar") + '[data-row="' + CSS.escape(page.id) + '"]';
+    const restore = () => {
+      if (!root?.isConnected || document.activeElement !== document.body) return;
+      const target = root.querySelector(row + " ." + cls + "." + edge) || root.querySelector(row + (cls === "time-handle" ? " .time-name" : "")) || root;
+      target.focus({ preventScroll: true });
+    };
+    if (root?.querySelector(".timeline-vscroll")) requestAnimationFrame(restore);
+    else restore();
+  };
+  return handle;
 }
 function captureDateResize(handle, start, valid, preview, cleanup, save) {
   const id = start.pointerId;
@@ -56,4 +96,4 @@ function captureDateResize(handle, start, valid, preview, cleanup, save) {
     }
   }, opts);
 }
-export {captureDateResize, dateEditor, sameSpan}
+export {captureDateResize, dateEditor, dateHandle, sameSpan}
