@@ -217,10 +217,7 @@ export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='
 export function offsetOf(el: Element): number {
   const s=getSelection()
   if(!s||!s.rangeCount||!s.anchorNode||!el.contains(s.anchorNode))return 0
-  const r=s.getRangeAt(0).cloneRange()
-  r.selectNodeContents(el)
-  r.setEnd(s.anchorNode,s.anchorOffset)
-  return r.toString().length
+  return pointOffset(el,s.anchorNode,s.anchorOffset)
 }
 const clusters=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null
 // A text diff can land between the components of a flag, skin tone or ZWJ
@@ -250,7 +247,7 @@ export function caret(el: HTMLElement | null | undefined, offset: 'end'|'all'|nu
   if(offset==='all'){}
   else if(offset==='end')range.collapse(false)
   else{
-    const target=characterBoundary(el.textContent||'',Number(offset)||0)
+    const target=characterBoundary(editorText(el),Number(offset)||0)
     const [node,at]=textPoint(el,target)
     range.setStart(node,at);range.collapse(true)
   }
@@ -265,16 +262,18 @@ export function caret(el: HTMLElement | null | undefined, offset: 'end'|'all'|nu
 }
 // DOM nodes are replaced on undo and navigation. A block ID and two text
 // offsets survive formatting changes, including selections made backwards.
-function editableText(root: Node): {prefix: (node: Node, offset: number) => string; all: () => string} {
-  const prefix=(node: Node, offset: number): string => {
-    const range=document.createRange()
-    range.setStart(root,0)
-    range.setEnd(node,offset)
-    const part=range.cloneContents()
-    for(const br of part.querySelectorAll('br'))br.replaceWith('\n')
-    return part.textContent||''
+// Range.toString() and textContent omit hard line breaks. Use the same
+// UTF-16 coordinates for capture, clipping, keyboard navigation and restore.
+export function editorText(root: Element): string {
+  if(!root.firstElementChild||!root.querySelector('br'))return root.textContent||''
+  const parts:string[]=[]
+  function read(node: Node): void {
+    if(node.nodeType===3)parts.push(node.textContent||'')
+    else if(node.nodeName==='BR')parts.push('\n')
+    else for(const child of node.childNodes)read(child)
   }
-  return {prefix,all:()=>prefix(root,root.childNodes.length)}
+  read(root)
+  return parts.join('')
 }
 // Do not clone an entire editable subtree twice per keystroke. Include hard
 // breaks and preserve which side of an inline-format boundary the caret used.
@@ -318,7 +317,7 @@ export function editorMark(el: EventTarget | Element | null = document.activeEle
     next:next?.dataset.bid||next?.querySelector<HTMLElement>('[data-bid]')?.dataset.bid,
     anchor,focus:s.isCollapsed?anchor:pointOffset(el,s.focusNode,s.focusOffset),
     anchorRight:s.anchorNode.nodeType===3&&!s.anchorOffset,focusRight:s.focusNode.nodeType===3&&!s.focusOffset,
-    text:withText?editableText(el).all():undefined}
+    text:withText?editorText(el):undefined}
 }
 // These marks are local history metadata only. They never include the note
 // text or live DOM nodes and are discarded with the associated undo record.
@@ -395,7 +394,7 @@ export function restoreEditorMark(mark: EditorMark | null | undefined, historyEd
     return
   }
   if(!el?.isContentEditable||el.closest('[hidden],[inert],[aria-hidden="true"]'))return
-  const after=editableText(el).all()
+  const after=editorText(el)
   if(mark.cell&&!historyEdit&&after!==mark.text)return
   const anchor=shiftedPoint(mark.text,after,mark.anchor)
   const focus=shiftedPoint(mark.text,after,mark.focus)

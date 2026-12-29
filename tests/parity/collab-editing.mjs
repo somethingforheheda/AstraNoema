@@ -377,3 +377,53 @@ test('an open simple table menu follows a moved table but refuses to delete chan
     } finally { await page.context().close() }
   })
 })
+
+test('multiline caret and backwards selections count line breaks on block moves and peer renders', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'multiline'
+    const lines = Array.from({ length: 10 }, (_, i) => 'L' + String(i + 1).padStart(2, '0'))
+    await seed(admin, [note(id, [
+      { ...text('code', lines.join('<br>')), type: 'code', language: 'Plain text' },
+      text('body', '第一行<br>🌊第二行<br>保留这行'), text('bottom', 'Last'),
+    ])])
+    await grant(id, 4)
+    const page = await open(id)
+    const code = page.locator('#scroll [data-bid=code] .rich')
+    const body = page.locator('#scroll [data-bid=body] .rich')
+    const end = el => {
+      el.focus()
+      getSelection().collapse(el, el.childNodes.length)
+    }
+    async function peerInsert(key) {
+      const remote = (await admin('sync')).doc.pages[id]
+      remote.blocks.push(text(key, 'Peer paragraph'))
+      await seed(admin, [remote])
+      await page.locator('#scroll [data-bid="' + key + '"]').waitFor()
+    }
+    try {
+      await code.evaluate(end)
+      await Promise.all([saved(page), page.keyboard.press('ControlOrMeta+Shift+ArrowDown')])
+      await Promise.all([saved(page), page.keyboard.insertText(' local')])
+      assert.equal(await code.innerText(), lines.join('\n') + ' local')
+      await peerInsert('peer1')
+      await Promise.all([saved(page), page.keyboard.insertText(' after peer')])
+      assert.equal(await code.innerText(), lines.join('\n') + ' local after peer')
+      await body.evaluate(el => {
+        el.focus()
+        const node = el.lastChild
+        getSelection().setBaseAndExtent(node, node.length, node, 2)
+      })
+      await peerInsert('peer2')
+      assert.deepEqual(await body.evaluate(el => {
+        const s = getSelection()
+        return [el === document.activeElement, s.toString(), s.anchorOffset > s.focusOffset]
+      }), [true, '这行', true])
+      await Promise.all([saved(page), page.keyboard.insertText('段落')])
+      await page.reload()
+      await waitForEditor(page, id)
+      assert.equal(await body.innerText(), '第一行\n🌊第二行\n保留段落')
+      assert.equal(await code.innerText(), lines.join('\n') + ' local after peer')
+    } finally { await page.context().close() }
+  })
+})

@@ -221,10 +221,7 @@ function parseMarkdown(source, mode = "markdown") {
 function offsetOf(el) {
   const s = getSelection();
   if (!s || !s.rangeCount || !s.anchorNode || !el.contains(s.anchorNode)) return 0;
-  const r = s.getRangeAt(0).cloneRange();
-  r.selectNodeContents(el);
-  r.setEnd(s.anchorNode, s.anchorOffset);
-  return r.toString().length;
+  return pointOffset(el, s.anchorNode, s.anchorOffset);
 }
 const clusters = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(void 0, { granularity: "grapheme" }) : null;
 function characterBoundary(text, point, forward = false) {
@@ -251,7 +248,7 @@ function caret(el, offset = "end") {
   if (offset === "all") {
   } else if (offset === "end") range.collapse(false);
   else {
-    const target = characterBoundary(el.textContent || "", Number(offset) || 0);
+    const target = characterBoundary(editorText(el), Number(offset) || 0);
     const [node, at] = textPoint(el, target);
     range.setStart(node, at);
     range.collapse(true);
@@ -266,16 +263,16 @@ function caret(el, offset = "end") {
     if (r.bottom > view.bottom - 22) scroller.scrollTop += r.bottom - view.bottom + 65;
   }
 }
-function editableText(root) {
-  const prefix = (node, offset) => {
-    const range = document.createRange();
-    range.setStart(root, 0);
-    range.setEnd(node, offset);
-    const part = range.cloneContents();
-    for (const br of part.querySelectorAll("br")) br.replaceWith("\n");
-    return part.textContent || "";
-  };
-  return { prefix, all: () => prefix(root, root.childNodes.length) };
+function editorText(root) {
+  if (!root.firstElementChild || !root.querySelector("br")) return root.textContent || "";
+  const parts = [];
+  function read(node) {
+    if (node.nodeType === 3) parts.push(node.textContent || "");
+    else if (node.nodeName === "BR") parts.push("\n");
+    else for (const child of node.childNodes) read(child);
+  }
+  read(root);
+  return parts.join("");
 }
 function pointOffset(root, node, offset) {
   const width = (n) => n.nodeType === 3 ? n.length : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n instanceof Element ? n.querySelectorAll("br").length : 0);
@@ -321,7 +318,7 @@ function editorMark(el = document.activeElement, withText = false) {
     focus: s.isCollapsed ? anchor : pointOffset(el, s.focusNode, s.focusOffset),
     anchorRight: s.anchorNode.nodeType === 3 && !s.anchorOffset,
     focusRight: s.focusNode.nodeType === 3 && !s.focusOffset,
-    text: withText ? editableText(el).all() : void 0
+    text: withText ? editorText(el) : void 0
   };
 }
 const beforeTyping = /* @__PURE__ */ new WeakMap();
@@ -395,7 +392,7 @@ function restoreEditorMark(mark, historyEdit = false) {
     return;
   }
   if (!el?.isContentEditable || el.closest('[hidden],[inert],[aria-hidden="true"]')) return;
-  const after = editableText(el).all();
+  const after = editorText(el);
   if (mark.cell && !historyEdit && after !== mark.text) return;
   const anchor = shiftedPoint(mark.text, after, mark.anchor);
   const focus = shiftedPoint(mark.text, after, mark.focus);
@@ -724,4 +721,4 @@ function setupRich() {
     }
   }, { signal });
 }
-export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, rememberTableCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}
+export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, editorText, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, rememberTableCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}

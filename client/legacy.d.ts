@@ -313,7 +313,10 @@ declare module '*/public/rich.js' {
   export function inlineMarkdown(source: string): string
   export function parseMarkdown(source: string, mode?: 'markdown' | 'paste' | 'lines'): Block[]
   export function fillRich<T extends HTMLElement>(el: T, html: string): T
+  export function editorText(el: Element): string
   export function offsetOf(el: Element): number
+  export function editorMark(el: Element): {page: string; bid: string; peek: boolean; anchor: number; focus: number; anchorRight: boolean; focusRight: boolean} | undefined
+  export function restoreEditorMark(mark: NonNullable<ReturnType<typeof editorMark>>): void
   export function rememberTableCaret(): (() => void) | undefined
   export function caret(el: HTMLElement | null | undefined, offset?: 'all' | 'end' | number): void
   export function restoreRange(range?: Range | null): boolean

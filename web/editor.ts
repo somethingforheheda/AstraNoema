@@ -2,7 +2,7 @@ import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner} from './state.js'
 import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,promptText,toast,tip,L,stop,isComposingInput} from './ui.js'
-import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,pointOffset,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
+import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
@@ -198,7 +198,7 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   // A late IME commit still updates its original block, never the new menu.
   if(e.isComposing||b.type==='code'||e.type==='compositionend'&&el!==document.activeElement)return
   if(S.team?.onText(p,b,el))return
-  const text=el.textContent||'',at=offsetOf(el)
+  const text=editorText(el),at=offsetOf(el)
   if(!editorCommands.isLiteralSlash(e,p,b,text)&&at===text.length&&/^[/／][^/／\n]{0,25}$/.test(text)){
     editorCommands.slashMenu(p,b,el,text.slice(1),true)
     return
@@ -243,7 +243,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   if(S.team?.onKey(e,p,b,el))return
   if(e.isComposing||e.keyCode===229||p.locked||editorCommands.commandKeys(e,el))return
   const key=e.key,mod=e.metaKey||e.ctrlKey,selection=getSelection()
-  const index=p.blocks.indexOf(b),offset=offsetOf(el),text=el.textContent||''
+  const index=p.blocks.indexOf(b),offset=offsetOf(el),text=editorText(el)
   const collapsed=Boolean(selection?.isCollapsed)
   if(mod&&!e.altKey&&key.toLowerCase()==='a'&&!text){
     stop(e)
@@ -254,7 +254,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   if(key!=='Control'&&key!=='Meta')emptySelection.delete(el)
   if(mod&&!e.altKey){
     const lower=key.toLowerCase()
-    if(lower==='a'&&!collapsed&&selection?.rangeCount&&selection.getRangeAt(0).toString()===text&&text){
+    if(lower==='a'&&!collapsed&&selection?.rangeCount&&selection.getRangeAt(0).toString()===el.textContent&&el.textContent){
       stop(e);S.selectBlocks?.(p,p.blocks[0],p.blocks.at(-1));return
     }
     if(lower==='d'){stop(e);duplicateBlock(p,b);return}
@@ -317,7 +317,6 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     focusBlock(p,next,0);return
   }
   if(key==='Backspace'&&collapsed&&offset===0&&!mod&&!e.altKey){
-    if(text.length&&selection?.anchorNode&&pointOffset(el,selection.anchorNode,selection.anchorOffset)>0)return
     stop(e)
     if(b.type!=='text'){asType(p,b,'text');return}
     if(b.depth){indentBlocks(p,b,-1);return}

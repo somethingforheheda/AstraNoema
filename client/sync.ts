@@ -21,7 +21,7 @@ import { S, editing, resetPageView, syncOwner } from '../public/state.js'
 import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { applyUploads } from '../public/uploads.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
-import { plain, offsetOf, caret, fillRich, rememberTableCaret } from '../public/rich.js'
+import { plain, offsetOf, editorText, editorMark, restoreEditorMark, caret, fillRich, rememberTableCaret } from '../public/rich.js'
 import { $, pref, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
@@ -71,7 +71,7 @@ function omitLocalUploads(delta: Changes, base: Notebook) {
 }
 
 const kinds = ['pages', 'dbs'] as const
-type Caret = { database: boolean; id: string; block: string; index: number; before: string }
+type Caret = { database: boolean; id: string; block: string; index: number; before: string; range?: ReturnType<typeof editorMark> }
 function capture(): Caret | undefined {
   const el = document.activeElement as HTMLElement
   const id = el?.closest<HTMLElement>('[data-doc]')?.dataset.doc
@@ -81,7 +81,8 @@ function capture(): Caret | undefined {
     database: el.matches('.db-title'),
     block: el.closest<HTMLElement>('[data-bid]')?.dataset.bid || '',
     index: offsetOf(el),
-    before: el.textContent || '',
+    before: editorText(el),
+    range: getSelection()?.isCollapsed === false ? editorMark(el) : undefined,
   }
 }
 function restore(c?: Caret) {
@@ -90,7 +91,14 @@ function restore(c?: Caret) {
     '[data-doc="' + c.id + '"] ' + (c.block ? '[data-bid="' + c.block + '"] ' + (c.database ? '.db-title' : '.rich') : '.page-title'),
   )
   if (!el?.isContentEditable) return
-  const after = el.textContent || ''
+  const after = editorText(el)
+  if (c.range) {
+    const live = document.activeElement === el ? editorMark(el) : undefined
+    const { anchor, focus } = c.range
+    if (c.before === after && live?.anchor === anchor && live.focus === focus) return
+    return restoreEditorMark({ ...c.range,
+      anchor: caretAfterMerge(c.before, after, anchor), focus: caretAfterMerge(c.before, after, focus) })
+  }
   if (c.before === after && document.activeElement === el && offsetOf(el) === c.index) return
   caret(el, caretAfterMerge(c.before, after, c.index))
 }
