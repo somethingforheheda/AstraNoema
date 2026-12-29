@@ -145,7 +145,7 @@ Copy the prompt for your edition below to an AI coding agent with SSH access to 
 
 ```text
 Deploy and verify AstraNoema Rust Team Edition on my Linux server over my existing SSH connection.
-Repository https://github.com/somethingforheheda/boundless-notes
+Repository https://github.com/somethingforheheda/AstraNoema
 Read docs/rust-team.md, docs/team.md, docs/remote-mcp.md and SECURITY.md.
 Check the host, data path, installed version and dedicated domain. Ask before installing software,
 creating credentials, or changing security settings or shared services. Keep passwords, private keys
@@ -182,7 +182,7 @@ and model keys out of chat. Leave other projects alone and do not reboot the hos
 
 ```text
 Deploy the AstraNoema team edition over my existing SSH connection.
-Repository https://github.com/somethingforheheda/boundless-notes
+Repository https://github.com/somethingforheheda/AstraNoema
 Read docs/team.md, docs/remote-mcp.md and SECURITY.md. Confirm the host, project directory and domain first.
 Identify existing data and back it up. Keep other projects untouched. Never reboot the host.
 Ask before installing software, creating credentials or changing shared services or security settings.
@@ -210,7 +210,7 @@ Keep passwords, private keys and model credentials out of chat.
 
 ```text
 Deploy AstraNoema on my Linux server. Run the commands and verify the result.
-Repository https://github.com/somethingforheheda/boundless-notes
+Repository https://github.com/somethingforheheda/AstraNoema
 
 I want the same notes on every computer, with notes and attachments stored on the server.
 Use my existing SSH connection. If needed, ask for my SSH alias or user@host and whether I have a subdomain.
@@ -320,7 +320,7 @@ Open [http://127.0.0.1:18646/](http://127.0.0.1:18646/), write a sample note, an
 <summary><strong>Copy this prompt to an AI agent for an isolated local trial</strong></summary>
 
 ```text
-Try the Rust single-user backend from https://github.com/somethingforheheda/boundless-notes on my computer.
+Try the Rust single-user backend from https://github.com/somethingforheheda/AstraNoema on my computer.
 Check out main, record the commit, and read docs/rust-core.md. Check for Rust, Cargo, a C compiler,
 and an available port. Ask me before installing missing tools. Use a fresh temporary data directory,
 bind to loopback only, keep AI off, and leave all existing notebooks alone.

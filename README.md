@@ -139,7 +139,7 @@ docker compose -f compose.team.yaml up -d --no-build --wait team
 
 ```text
 请通过已有 SSH 连接，在我的 Linux 服务器上部署星念笔记 Rust 团队版并验收。
-仓库 https://github.com/somethingforheheda/boundless-notes
+仓库 https://github.com/somethingforheheda/AstraNoema
 先读 docs/rust-team.md、docs/team.md、docs/remote-mcp.md 和 SECURITY.md。
 确认目标主机、数据目录、已有版本和专用域名。安装软件、创建凭据、修改安全设置或共享服务前先问我。
 不要索取密码、私钥或模型 Key，不改其他项目，不重启主机。
@@ -171,7 +171,7 @@ docker compose -f compose.team.yaml up -d --no-build --wait team
 <summary><strong>Python 团队版部署提示词（沿用原有 Python 服务）</strong></summary>
 
 ```text
-请通过已有 SSH 连接帮我部署星念笔记团队版，仓库为 https://github.com/somethingforheheda/boundless-notes 。
+请通过已有 SSH 连接帮我部署星念笔记团队版，仓库为 https://github.com/somethingforheheda/AstraNoema 。
 先读 docs/team.md、docs/remote-mcp.md 与 SECURITY.md。确认服务器、独立目录和域名。如已有数据，先确认版本和备份。
 不要覆盖旧库、改动其他项目或重启主机。安装软件、创建凭据、修改安全设置和共享服务前先征求同意。
 不要让我把密码、私钥或模型 Key 发到对话里。
@@ -198,7 +198,7 @@ docker compose -f compose.team.yaml up -d --no-build --wait team
 
 ```text
 请直接帮我部署星念笔记（AstraNoema），执行命令并验证结果。
-仓库 https://github.com/somethingforheheda/boundless-notes
+仓库 https://github.com/somethingforheheda/AstraNoema
 
 我要在不同电脑上打开同一套笔记，笔记和附件都保存在我的 Linux 服务器上。
 使用已有 SSH 连接。缺少信息时，先问我 SSH 别名（或用户名@主机）和可用的子域名。
@@ -305,7 +305,7 @@ cargo run --locked --release --manifest-path rust/Cargo.toml -p boundless-core -
 <summary><strong>复制给 AI，在本机隔离试用 Rust 内核</strong></summary>
 
 ```text
-请在本机试运行 https://github.com/somethingforheheda/boundless-notes 的 Rust 单人版。
+请在本机试运行 https://github.com/somethingforheheda/AstraNoema 的 Rust 单人版。
 从 main 获取源码，阅读 docs/rust-core.md，记录提交号。检查 Rust、Cargo、C 编译器和空闲端口。
 缺少工具时先问我。使用新的临时数据目录，仅监听本机，保持 AI 关闭，不连接已有笔记。
 按 README 启动服务，检查首页和 /api/health，用示例笔记验证重启后可读。
