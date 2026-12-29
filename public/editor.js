@@ -169,8 +169,14 @@ function warnReference() {
 function editInput(e, p, b, el) {
   if (el.dataset.slashHint) delete el.dataset.slashHint;
   const marks = typingMarks(el);
-  const html = cleanHTML(el.innerHTML);
-  if (privateRefs(b.html) !== privateRefs(html)) {
+  let html = cleanHTML(el.innerHTML);
+  const existing = privateRefs(b.html), incoming = privateRefs(html);
+  if (!existing && incoming) {
+    if (e.isComposing) return;
+    for (const foreign of el.querySelectorAll("span[data-bl-private]")) foreign.remove();
+    html = cleanHTML(el.innerHTML);
+    toast(L("\u5DF2\u8DF3\u8FC7\u5176\u4ED6\u533A\u5757\u7684\u53D7\u4FDD\u62A4\u5F15\u7528", "Skipped protected references from another block."));
+  } else if (existing !== incoming) {
     if (e.isComposing) return;
     const at2 = marks?.before.anchor ?? offsetOf(el);
     fillRich(el, b.html);

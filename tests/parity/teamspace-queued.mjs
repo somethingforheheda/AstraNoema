@@ -69,6 +69,8 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
           el.insertAdjacentHTML('beforeend', '<a href="#/' + id + '">Old page label</a>' +
             '<span data-bl-private="1234">Protected detail</span><span data-person="111111111111111111111111">Member</span>')
           el.dispatchEvent(new InputEvent('input', { bubbles: true }))
+          if (!el.querySelector('a') || el.querySelector('[data-bl-private]') || !el.textContent.startsWith('A body'))
+            throw Error('A foreign slot must not discard the editable part of the draft')
         }, original)
       }
       if (prior) await admin('grant', { page: original, target: user, role: 0 })

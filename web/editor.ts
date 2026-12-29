@@ -184,8 +184,16 @@ function warnReference(){
 function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   if(el.dataset.slashHint)delete el.dataset.slashHint
   const marks=typingMarks(el)
-  const html=cleanHTML(el.innerHTML)
-  if(privateRefs(b.html)!==privateRefs(html)){
+  let html=cleanHTML(el.innerHTML)
+  const existing=privateRefs(b.html),incoming=privateRefs(html)
+  if(!existing&&incoming){
+    // A foreign slot has no backing reference on this block. Drop that
+    // placeholder alone, retaining user input and ordinary local links.
+    if(e.isComposing)return
+    for(const foreign of el.querySelectorAll('span[data-bl-private]'))foreign.remove()
+    html=cleanHTML(el.innerHTML)
+    toast(L('已跳过其他区块的受保护引用','Skipped protected references from another block.'))
+  }else if(existing!==incoming){
     if(e.isComposing)return
     const at=marks?.before.anchor??offsetOf(el)
     fillRich(el,b.html)
