@@ -182,10 +182,66 @@ const editorCommands=createEditorCommands<Block,EditorPage>({
 })
 export const slashChoices=editorCommands.slashChoices
 export {bindCommandSearch,chartTypeForQuery,columnPlacement,configureView,placeBlocks}
+export interface BlockShortcut{
+  type:string
+  checked?:boolean
+  emoji?:string
+}
+const textShortcuts:Readonly<Record<string,BlockShortcut>>={
+  '#':{type:'h1'},'##':{type:'h2'},'###':{type:'h3'},
+  '-':{type:'bullet'},'*':{type:'bullet'},'+':{type:'bullet'},
+  '1.':{type:'number'},'1)':{type:'number'},
+  '>':{type:'toggle'},'"':{type:'quote'},'|':{type:'quote'},
+  '!':{type:'callout',emoji:'💡'},'！':{type:'callout',emoji:'💡'},
+}
+export function blockShortcutPrefix(blockType:string,prefix:unknown):BlockShortcut|null{
+  if(typeof prefix!=='string'||!prefix||prefix.length>5||/[\r\n]/.test(prefix))return null
+  const normalized=prefix.replaceAll('\u00a0',' ')
+  if(blockType==='text'&&Object.hasOwn(textShortcuts,normalized))return textShortcuts[normalized]
+  const task=/^([-*+] )?\[([ xX]?)\]$/.exec(normalized)
+  if(!task||blockType!=='text'&&(blockType!=='bullet'||task[1]))return null
+  return {type:'todo',checked:/[xX]/.test(task[2])}
+}
+export function singleLineShortcut(blockType:string,text:unknown):(BlockShortcut&{body:string})|null{
+  if(typeof text!=='string'||!text||/[\r\n]/.test(text))return null
+  const normalized=text.replaceAll('\u00a0',' ')
+  const m=/^(#{1,3}|[-*+]\s+\[[ xX]?\]|\[[ xX]?\]|1[.)]|[-*+>"|!！])[ \t]+(\S.*)$/.exec(normalized)
+  if(!m)return null
+  const prefix=m[1].replace(/\s+/g,' ')
+  const matched=blockShortcutPrefix(blockType,prefix)
+  return matched?{...matched,body:text.slice(-m[2].length)}:null
+}
 // Some IMEs and accessibility tools commit an entire line as a single input.
 export function singleHeading(text:unknown):{type:string;title:string}|null{
   const match=typeof text==='string'&&/^(#{1,3})[ \t]+(\S[^\n\r]*)$/.exec(text)
   return match?{type:'h'+match[1].length,title:match[2]}:null
+}
+function applyBlockShortcut(
+  p:EditorPage,b:Block,el:HTMLElement,shortcut:BlockShortcut,nextHtml:string,
+  caretAt:CaretTarget,beforeMark?:ReturnType<typeof editorMark>,
+):boolean{
+  if(p.locked||!blockEditable(p,b))return false
+  if(privateRefs(b.html)!==privateRefs(nextHtml))return false
+  const index=p.blocks.indexOf(b)
+  if(index<0)return false
+  const before=beforeMark??editorMark(el)
+  const targetOffset=caretAt==='end'?plain(nextHtml).length:Number(caretAt)||0
+  const marks:TypingMarks|undefined=before&&before.bid===b.id?{
+    before,
+    after:{...before,previous:undefined,next:undefined,anchor:targetOffset,focus:targetOffset,anchorRight:false,focusRight:false},
+    session:0,
+  }:undefined
+  const mutate=()=>{
+    b.type=shortcut.type
+    b.html=nextHtml
+    if(shortcut.type==='todo')b.checked=!!shortcut.checked
+    else delete b.checked
+    if(shortcut.type==='callout')b.emoji=b.emoji||shortcut.emoji||'💡'
+  }
+  if(shortcut.type==='toggle'||shortcut.type==='callout')change(title(p),mutate,true,p,'','page',marks)
+  else editParagraphs(p,index,1,[b],mutate,marks,p.db||p.notionLayout?'workspace':'page')
+  focusBlock(p,b,caretAt)
+  return true
 }
 function warnReference(){
   toast(L('受保护的引用需要保留在原区块，请在引用前后编辑。','Keep protected references in the original block. Edit the text around them.'))
@@ -215,12 +271,24 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     warnReference()
     return
   }
-  const heading=!e.isComposing&&e.inputType==='insertText'&&b.type==='text'&&!b.html&&
-    e.data===el.textContent&&!el.children.length&&singleHeading(e.data)
-  if(heading){
-    change(title(p),()=>{b.type=heading.type;b.html=textHTML(heading.title)},true,p,'','page')
-    focusBlock(p,b)
-    return
+  // Never replace the block during composition or on compositionend: a pointer
+  // click confirms pending IME text before focus moves to the clicked target.
+  // Ordinary keystrokes must not trigger a second scan of a long paragraph.
+  if(!settled&&!e.isComposing&&e.inputType==='insertText'&&(b.type==='text'||b.type==='bullet')&&
+     (e.data==null||/[ \u00a0]$/.test(e.data)||!b.html&&e.data.length>1)&&!isComposingInput(el)){
+    const sel=getSelection()
+    if(sel?.isCollapsed&&sel.anchorNode&&el.contains(sel.anchorNode)){
+      const at=offsetOf(el)
+      if(!b.html&&!el.children.length&&at===el.textContent?.length){
+        const whole=singleLineShortcut(b.type,el.textContent)
+        if(whole&&applyBlockShortcut(p,b,el,whole,inlineMarkdown(whole.body),'end',marks?.before))return
+      }
+      if(at>=2&&at<=6){
+        const before=editorText(el).slice(0,at)
+        const shortcut=/[ \u00a0]$/.test(before)&&blockShortcutPrefix(b.type,before.slice(0,-1))
+        if(shortcut&&applyBlockShortcut(p,b,el,shortcut,splitAt(el)[1],0,marks?.before))return
+      }
+    }
   }
   if(settled&&html===(b.html||''))return
   const serial=S.editSerial
@@ -248,14 +316,17 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     insertKind(p,b,text==='---'?'divider':'code',{replace:true})
     return
   }
-  if(at===text.length&&e.inputType==='insertText'&&/[*~`]$/.test(text)&&getSelection()?.anchorNode?.nodeType===3){
-    const token=text.match(/(\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|`([^`\n]+)`|(?<!\*)\*([^*\s](?:[^*\n]*[^*\s])?)\*)$/)
-    if(token){
-      const r=saveRange()
-      if(r&&r.startOffset>=token[0].length){
-        const tag=token[2]?'strong':token[3]?'s':token[4]?'code':'em'
-        r.setStart(r.startContainer,r.startOffset-token[0].length)
-        wrapRange(el,r,tag,{},token[2]||token[3]||token[4]||token[5]||'')
+  if(!settled&&e.inputType==='insertText'&&getSelection()?.isCollapsed&&getSelection()?.anchorNode?.nodeType===3){
+    const head=text.slice(0,at)
+    if(/[*~`]$/.test(head)){
+      const token=head.match(/(\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|`([^`\n]+)`|(?<!\*)\*([^*\s](?:[^*\n]*[^*\s])?)\*)$/)
+      if(token){
+        const r=saveRange()
+        if(r&&r.startOffset>=token[0].length){
+          const tag=token[2]?'strong':token[3]?'s':token[4]?'code':'em'
+          r.setStart(r.startContainer,r.startOffset-token[0].length)
+          wrapRange(el,r,tag,{},token[2]||token[3]||token[4]||token[5]||'')
+        }
       }
     }
   }
@@ -298,9 +369,9 @@ function joinProtected(p:EditorPage,left:Block,right:Block): boolean {
   return true
 }
 // Keep unaffected editor nodes and closures alive through ordinary edits.
-function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],apply:()=>void,marks?:TypingMarks){
+function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],apply:()=>void,marks?:TypingMarks,fallback:'workspace'|'page'='workspace'){
   const paint=paragraphNodes(p,index,count,items)
-  if(!paint)return change(title(p),apply,true,p,'','workspace',marks)
+  if(!paint)return change(title(p),apply,true,p,'',fallback,marks)
   let applied=false
   const update=()=>{apply();applied=true}
   if(p.db||p.notionLayout)changeSinglePage(p,update,marks)
@@ -324,7 +395,8 @@ export function repaintParagraphHistory(prior:EditorPage):boolean{
   while(tail<limit-index&&matches(old[old.length-1-tail],fresh[fresh.length-1-tail]))tail++
   const remove=old.length-index-tail,add=fresh.length-index-tail
   if(!remove&&!add)return replayToggleHistory(prior,next,base)
-  const attributes=remove===add&&old[index].id===fresh[index].id&&!sameBlockAttributes(old[index],fresh[index])
+  const attributes=remove===add&&old[index].id===fresh[index].id&&old[index].type===fresh[index].type&&
+    old[index].html===fresh[index].html&&old[index].depth===fresh[index].depth&&!sameBlockAttributes(old[index],fresh[index])
   if(!attributes&&(old.length<120&&!prior.db&&!prior.notionLayout||Math.max(remove,add)>24))return false
   const changed=fresh.slice(index,index+add)
   if(!same(old.slice(0,index),fresh.slice(0,index))||
@@ -357,10 +429,10 @@ function paragraphMarks(el:HTMLElement,source:Block,target:Block,offset:number):
     session:0,
   }
 }
-function exitListOrQuote(p:EditorPage,b:Block,index:number){
-  if((b.type!=='quote'&&!lists.includes(b.type))||!blockEditable(p,b))return asType(p,b,'text')
-  editParagraphs(p,index,1,[b],()=>{b.type='text'})
-  focusBlock(p,b)
+function exitListOrQuote(p:EditorPage,b:Block,index:number,at:CaretTarget='end'){
+  if(!['quote',...lists,'h1','h2','h3'].includes(b.type)||!blockEditable(p,b))return asType(p,b,'text')
+  editParagraphs(p,index,1,[b],()=>{b.type='text';delete b.checked})
+  focusBlock(p,b,at)
 }
 // Empty editors have no native selection to signal the second Select All.
 const emptySelection=new WeakSet<HTMLElement>()
@@ -412,11 +484,11 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     else asType(p,b,type)
     return
   }
-  if(key===' '&&b.type==='text'&&collapsed&&offset===text.length){
-    const shortcuts:Readonly<Record<string,string>>={'#':'h1','##':'h2','###':'h3','-':'bullet','*':'bullet','+':'bullet','1.':'number','1)':'number','[]':'todo','[ ]':'todo','[x]':'todo','[X]':'todo','>':'toggle','"':'quote','|':'quote','！':'callout','!':'callout'}
-    const kind=shortcuts[text]
-    if(typeof kind==='string'){
-      stop(e);change(title(p),()=>{b.type=kind;b.html='';if(kind==='todo')b.checked=text==='[x]'||text==='[X]';if(kind==='callout'&&!b.emoji)b.emoji='💡'},true,p);focusBlock(p,b);return
+  if(key===' '&&!mod&&!e.altKey&&collapsed&&offset>0&&offset<=5&&(b.type==='text'||b.type==='bullet')&&!isComposingInput(el)){
+    const shortcut=blockShortcutPrefix(b.type,text.slice(0,offset))
+    if(shortcut){
+      const [,after]=splitAt(el)
+      if(applyBlockShortcut(p,b,el,shortcut,after,0)){stop(e);return}
     }
   }
   if(key==='Tab'){
@@ -465,7 +537,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   }
   if(key==='Backspace'&&collapsed&&offset===0&&!mod&&!e.altKey){
     stop(e)
-    if(b.type!=='text'){exitListOrQuote(p,b,index);return}
+    if(b.type!=='text'){exitListOrQuote(p,b,index,0);return}
     if(b.depth){indentBlocks(p,b,-1);return}
     const prev=p.blocks[index-1]
     if(prev&&canMergeBlocks(prev,b,richTypes)&&element(p,prev)){

@@ -79,7 +79,7 @@ test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts edit
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
-ime-composition.mjs block-attributes.mjs
+ime-composition.mjs markdown-shortcuts.mjs block-attributes.mjs
 calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
 teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs

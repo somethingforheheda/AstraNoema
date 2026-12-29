@@ -96,7 +96,7 @@ const app = await build({
       export { sidebarRange, sidebarShift, searchTerm, searchBatch, canPlacePage, pageDropMode } from './public/navigation.js'
       export { bindComposition, isComposingInput } from './public/ui.js'
       export { characterBoundary } from './public/rich.js'
-      export { singleHeading, slashChoices, bindCommandSearch, canInsertAt, placeBlocks, columnPlacement } from './public/editor.js'
+      export { singleHeading, blockShortcutPrefix, singleLineShortcut, slashChoices, bindCommandSearch, canInsertAt, placeBlocks, columnPlacement } from './public/editor.js'
       export { panelPosition } from './public/panels.js'
       export { frozenColumns, cellScrollLeft, reconcileRange } from './public/database.js'
       export { SelectionModel } from './public/db-interact.js'
@@ -109,7 +109,7 @@ const app = await build({
   loader: { '.css':'empty' }, bundle:true, write:false, format:'esm',
 })
 const {S,WorkspaceSearch,sidebarRange,sidebarShift,searchTerm,searchBatch,canPlacePage,pageDropMode,bindComposition,isComposingInput,characterBoundary,
-  singleHeading,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,columnPlacement,panelPosition,updateCounts,counts,
+  singleHeading,blockShortcutPrefix,singleLineShortcut,slashChoices,bindCommandSearch,canInsertAt,placeBlocks,columnPlacement,panelPosition,updateCounts,counts,
   frozenColumns,cellScrollLeft,reconcileRange,SelectionModel,computeColumnMetrics,newView,installPaneResize}=await import(
   'data:text/javascript;base64,'+Buffer.from(app.outputFiles[0].contents).toString('base64'))
 
@@ -264,6 +264,46 @@ test('quoted page search and plain single-line headings are normalized without m
   assert.deepEqual(singleHeading('###  test'), {type:'h3',title:'test'})
   for(const word of ['### ', '#### too deep', '#x', '  # x', '中间 # 标题', '# a\nb', null])
     assert.equal(singleHeading(word),null)
+})
+
+test('Markdown line-start shortcut helpers cover all prefixes and reject prose, code or multiline', () => {
+  assert.deepEqual(blockShortcutPrefix('text', '-'), {type:'bullet'})
+  assert.deepEqual(blockShortcutPrefix('text', '*'), {type:'bullet'})
+  assert.deepEqual(blockShortcutPrefix('text', '+'), {type:'bullet'})
+  assert.deepEqual(blockShortcutPrefix('text', '1.'), {type:'number'})
+  assert.deepEqual(blockShortcutPrefix('text', '1)'), {type:'number'})
+  assert.deepEqual(blockShortcutPrefix('text', '#'), {type:'h1'})
+  assert.deepEqual(blockShortcutPrefix('text', '##'), {type:'h2'})
+  assert.deepEqual(blockShortcutPrefix('text', '###'), {type:'h3'})
+  assert.deepEqual(blockShortcutPrefix('text', '[]'), {type:'todo',checked:false})
+  assert.deepEqual(blockShortcutPrefix('text', '[ ]'), {type:'todo',checked:false})
+  assert.deepEqual(blockShortcutPrefix('text', '[\u00a0]'), {type:'todo',checked:false})
+  assert.deepEqual(blockShortcutPrefix('text', '[x]'), {type:'todo',checked:true})
+  assert.deepEqual(blockShortcutPrefix('text', '- [ ]'), {type:'todo',checked:false})
+  assert.deepEqual(blockShortcutPrefix('text', '-\u00a0[\u00a0]'), {type:'todo',checked:false})
+  assert.deepEqual(blockShortcutPrefix('text', '- [x]'), {type:'todo',checked:true})
+  assert.deepEqual(blockShortcutPrefix('text', '>'), {type:'toggle'})
+  assert.deepEqual(blockShortcutPrefix('text', '"'), {type:'quote'})
+  assert.deepEqual(blockShortcutPrefix('text', '|'), {type:'quote'})
+  assert.deepEqual(blockShortcutPrefix('text', '!'), {type:'callout',emoji:'💡'})
+  assert.deepEqual(blockShortcutPrefix('text', '！'), {type:'callout',emoji:'💡'})
+  assert.deepEqual(blockShortcutPrefix('bullet', '[ ]'), {type:'todo',checked:false})
+  assert.deepEqual(blockShortcutPrefix('bullet', '[x]'), {type:'todo',checked:true})
+  for (const [kind, raw] of [
+    ['text', 'foo -'], ['text', 'a-b'], ['text', '--'], ['text', '2.'], ['text', '####'],
+    ['text', 'line1\n-'], ['code', '-'], ['h1', '-'], ['bullet', '-'], ['quote', '-'],
+  ]) assert.equal(blockShortcutPrefix(kind, raw), null, `${kind}:${raw}`)
+
+  assert.deepEqual(singleLineShortcut('text', '- 列表项'), {type:'bullet',body:'列表项'})
+  assert.deepEqual(singleLineShortcut('text', '- [ ] 待办任务'), {type:'todo',checked:false,body:'待办任务'})
+  assert.deepEqual(singleLineShortcut('text', '- [x] **已完成**'), {type:'todo',checked:true,body:'**已完成**'})
+  assert.deepEqual(singleLineShortcut('text', '1.\u00a0第一项'), {type:'number',body:'第一项'})
+  assert.deepEqual(singleLineShortcut('text', '> 折叠内容'), {type:'toggle',body:'折叠内容'})
+  assert.deepEqual(singleLineShortcut('text', '" 引用文字'), {type:'quote',body:'引用文字'})
+  assert.deepEqual(singleLineShortcut('text', '## 标题二'), {type:'h2',body:'标题二'})
+  assert.deepEqual(singleLineShortcut('bullet', '[x] 勾选'), {type:'todo',checked:true,body:'勾选'})
+  for (const raw of ['- ', 'a - b', 'foo-bar baz', '#### deep', 'first\n- second', '-'])
+    assert.equal(singleLineShortcut('text', raw), null, raw)
 })
 
 test('sidebar reveal is minimal and respects visible rows', () => {

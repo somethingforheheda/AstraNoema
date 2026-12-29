@@ -167,9 +167,65 @@ const editorCommands = createEditorCommands({
   querySelectorAll: (selector, root = document) => Array.from(root.querySelectorAll(selector))
 });
 const slashChoices = editorCommands.slashChoices;
+const textShortcuts = {
+  "#": { type: "h1" },
+  "##": { type: "h2" },
+  "###": { type: "h3" },
+  "-": { type: "bullet" },
+  "*": { type: "bullet" },
+  "+": { type: "bullet" },
+  "1.": { type: "number" },
+  "1)": { type: "number" },
+  ">": { type: "toggle" },
+  '"': { type: "quote" },
+  "|": { type: "quote" },
+  "!": { type: "callout", emoji: "\u{1F4A1}" },
+  "\uFF01": { type: "callout", emoji: "\u{1F4A1}" }
+};
+function blockShortcutPrefix(blockType, prefix) {
+  if (typeof prefix !== "string" || !prefix || prefix.length > 5 || /[\r\n]/.test(prefix)) return null;
+  const normalized = prefix.replaceAll("\xA0", " ");
+  if (blockType === "text" && Object.hasOwn(textShortcuts, normalized)) return textShortcuts[normalized];
+  const task = /^([-*+] )?\[([ xX]?)\]$/.exec(normalized);
+  if (!task || blockType !== "text" && (blockType !== "bullet" || task[1])) return null;
+  return { type: "todo", checked: /[xX]/.test(task[2]) };
+}
+function singleLineShortcut(blockType, text) {
+  if (typeof text !== "string" || !text || /[\r\n]/.test(text)) return null;
+  const normalized = text.replaceAll("\xA0", " ");
+  const m = /^(#{1,3}|[-*+]\s+\[[ xX]?\]|\[[ xX]?\]|1[.)]|[-*+>"|!！])[ \t]+(\S.*)$/.exec(normalized);
+  if (!m) return null;
+  const prefix = m[1].replace(/\s+/g, " ");
+  const matched = blockShortcutPrefix(blockType, prefix);
+  return matched ? { ...matched, body: text.slice(-m[2].length) } : null;
+}
 function singleHeading(text) {
   const match = typeof text === "string" && /^(#{1,3})[ \t]+(\S[^\n\r]*)$/.exec(text);
   return match ? { type: "h" + match[1].length, title: match[2] } : null;
+}
+function applyBlockShortcut(p, b, el, shortcut, nextHtml, caretAt, beforeMark) {
+  if (p.locked || !blockEditable(p, b)) return false;
+  if (privateRefs(b.html) !== privateRefs(nextHtml)) return false;
+  const index = p.blocks.indexOf(b);
+  if (index < 0) return false;
+  const before = beforeMark ?? editorMark(el);
+  const targetOffset = caretAt === "end" ? plain(nextHtml).length : Number(caretAt) || 0;
+  const marks = before && before.bid === b.id ? {
+    before,
+    after: { ...before, previous: void 0, next: void 0, anchor: targetOffset, focus: targetOffset, anchorRight: false, focusRight: false },
+    session: 0
+  } : void 0;
+  const mutate = () => {
+    b.type = shortcut.type;
+    b.html = nextHtml;
+    if (shortcut.type === "todo") b.checked = !!shortcut.checked;
+    else delete b.checked;
+    if (shortcut.type === "callout") b.emoji = b.emoji || shortcut.emoji || "\u{1F4A1}";
+  };
+  if (shortcut.type === "toggle" || shortcut.type === "callout") change(title(p), mutate, true, p, "", "page", marks);
+  else editParagraphs(p, index, 1, [b], mutate, marks, p.db || p.notionLayout ? "workspace" : "page");
+  focusBlock(p, b, caretAt);
+  return true;
 }
 function warnReference() {
   toast(L("\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u9700\u8981\u4FDD\u7559\u5728\u539F\u533A\u5757\uFF0C\u8BF7\u5728\u5F15\u7528\u524D\u540E\u7F16\u8F91\u3002", "Keep protected references in the original block. Edit the text around them."));
@@ -195,14 +251,20 @@ function editInput(e, p, b, el) {
     warnReference();
     return;
   }
-  const heading = !e.isComposing && e.inputType === "insertText" && b.type === "text" && !b.html && e.data === el.textContent && !el.children.length && singleHeading(e.data);
-  if (heading) {
-    change(title(p), () => {
-      b.type = heading.type;
-      b.html = textHTML(heading.title);
-    }, true, p, "", "page");
-    focusBlock(p, b);
-    return;
+  if (!settled && !e.isComposing && e.inputType === "insertText" && (b.type === "text" || b.type === "bullet") && (e.data == null || /[ \u00a0]$/.test(e.data) || !b.html && e.data.length > 1) && !isComposingInput(el)) {
+    const sel = getSelection();
+    if (sel?.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode)) {
+      const at2 = offsetOf(el);
+      if (!b.html && !el.children.length && at2 === el.textContent?.length) {
+        const whole = singleLineShortcut(b.type, el.textContent);
+        if (whole && applyBlockShortcut(p, b, el, whole, inlineMarkdown(whole.body), "end", marks?.before)) return;
+      }
+      if (at2 >= 2 && at2 <= 6) {
+        const before = editorText(el).slice(0, at2);
+        const shortcut = /[ \u00a0]$/.test(before) && blockShortcutPrefix(b.type, before.slice(0, -1));
+        if (shortcut && applyBlockShortcut(p, b, el, shortcut, splitAt(el)[1], 0, marks?.before)) return;
+      }
+    }
   }
   if (settled && html === (b.html || "")) return;
   const serial = S.editSerial;
@@ -234,14 +296,17 @@ function editInput(e, p, b, el) {
     insertKind(p, b, text === "---" ? "divider" : "code", { replace: true });
     return;
   }
-  if (at === text.length && e.inputType === "insertText" && /[*~`]$/.test(text) && getSelection()?.anchorNode?.nodeType === 3) {
-    const token = text.match(/(\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|`([^`\n]+)`|(?<!\*)\*([^*\s](?:[^*\n]*[^*\s])?)\*)$/);
-    if (token) {
-      const r = saveRange();
-      if (r && r.startOffset >= token[0].length) {
-        const tag = token[2] ? "strong" : token[3] ? "s" : token[4] ? "code" : "em";
-        r.setStart(r.startContainer, r.startOffset - token[0].length);
-        wrapRange(el, r, tag, {}, token[2] || token[3] || token[4] || token[5] || "");
+  if (!settled && e.inputType === "insertText" && getSelection()?.isCollapsed && getSelection()?.anchorNode?.nodeType === 3) {
+    const head = text.slice(0, at);
+    if (/[*~`]$/.test(head)) {
+      const token = head.match(/(\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|`([^`\n]+)`|(?<!\*)\*([^*\s](?:[^*\n]*[^*\s])?)\*)$/);
+      if (token) {
+        const r = saveRange();
+        if (r && r.startOffset >= token[0].length) {
+          const tag = token[2] ? "strong" : token[3] ? "s" : token[4] ? "code" : "em";
+          r.setStart(r.startContainer, r.startOffset - token[0].length);
+          wrapRange(el, r, tag, {}, token[2] || token[3] || token[4] || token[5] || "");
+        }
       }
     }
   }
@@ -277,9 +342,9 @@ function joinProtected(p, left, right) {
   focusBlock(p, right, at);
   return true;
 }
-function editParagraphs(p, index, count, items, apply, marks) {
+function editParagraphs(p, index, count, items, apply, marks, fallback = "workspace") {
   const paint = paragraphNodes(p, index, count, items);
-  if (!paint) return change(title(p), apply, true, p, "", "workspace", marks);
+  if (!paint) return change(title(p), apply, true, p, "", fallback, marks);
   let applied = false;
   const update = () => {
     apply();
@@ -302,7 +367,7 @@ function repaintParagraphHistory(prior) {
   while (tail < limit - index && matches(old[old.length - 1 - tail], fresh[fresh.length - 1 - tail])) tail++;
   const remove = old.length - index - tail, add = fresh.length - index - tail;
   if (!remove && !add) return replayToggleHistory(prior, next, base);
-  const attributes = remove === add && old[index].id === fresh[index].id && !sameBlockAttributes(old[index], fresh[index]);
+  const attributes = remove === add && old[index].id === fresh[index].id && old[index].type === fresh[index].type && old[index].html === fresh[index].html && old[index].depth === fresh[index].depth && !sameBlockAttributes(old[index], fresh[index]);
   if (!attributes && (old.length < 120 && !prior.db && !prior.notionLayout || Math.max(remove, add) > 24)) return false;
   const changed = fresh.slice(index, index + add);
   if (!same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
@@ -340,12 +405,13 @@ function paragraphMarks(el, source, target, offset) {
     session: 0
   };
 }
-function exitListOrQuote(p, b, index) {
-  if (b.type !== "quote" && !lists.includes(b.type) || !blockEditable(p, b)) return asType(p, b, "text");
+function exitListOrQuote(p, b, index, at = "end") {
+  if (!["quote", ...lists, "h1", "h2", "h3"].includes(b.type) || !blockEditable(p, b)) return asType(p, b, "text");
   editParagraphs(p, index, 1, [b], () => {
     b.type = "text";
+    delete b.checked;
   });
-  focusBlock(p, b);
+  focusBlock(p, b, at);
 }
 const emptySelection = /* @__PURE__ */ new WeakSet();
 function blockKey(e, p, b, el) {
@@ -416,19 +482,14 @@ function blockKey(e, p, b, el) {
     else asType(p, b, type);
     return;
   }
-  if (key === " " && b.type === "text" && collapsed && offset === text.length) {
-    const shortcuts = { "#": "h1", "##": "h2", "###": "h3", "-": "bullet", "*": "bullet", "+": "bullet", "1.": "number", "1)": "number", "[]": "todo", "[ ]": "todo", "[x]": "todo", "[X]": "todo", ">": "toggle", '"': "quote", "|": "quote", "\uFF01": "callout", "!": "callout" };
-    const kind = shortcuts[text];
-    if (typeof kind === "string") {
-      stop(e);
-      change(title(p), () => {
-        b.type = kind;
-        b.html = "";
-        if (kind === "todo") b.checked = text === "[x]" || text === "[X]";
-        if (kind === "callout" && !b.emoji) b.emoji = "\u{1F4A1}";
-      }, true, p);
-      focusBlock(p, b);
-      return;
+  if (key === " " && !mod && !e.altKey && collapsed && offset > 0 && offset <= 5 && (b.type === "text" || b.type === "bullet") && !isComposingInput(el)) {
+    const shortcut = blockShortcutPrefix(b.type, text.slice(0, offset));
+    if (shortcut) {
+      const [, after] = splitAt(el);
+      if (applyBlockShortcut(p, b, el, shortcut, after, 0)) {
+        stop(e);
+        return;
+      }
     }
   }
   if (key === "Tab") {
@@ -487,7 +548,7 @@ function blockKey(e, p, b, el) {
   if (key === "Backspace" && collapsed && offset === 0 && !mod && !e.altKey) {
     stop(e);
     if (b.type !== "text") {
-      exitListOrQuote(p, b, index);
+      exitListOrQuote(p, b, index, 0);
       return;
     }
     if (b.depth) {
@@ -1677,4 +1738,4 @@ function setupEditor() {
     if (last) focusBlock(p, last);
   });
 }
-export {bindCommandSearch, canInsertAt, chartTypeForQuery, columnPlacement, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, placeBlocks, renderBlocks, repaintParagraphHistory, resetJumpReveals, setupEditor, singleHeading, slashChoices}
+export {bindCommandSearch, blockShortcutPrefix, canInsertAt, chartTypeForQuery, columnPlacement, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, placeBlocks, renderBlocks, repaintParagraphHistory, resetJumpReveals, setupEditor, singleHeading, singleLineShortcut, slashChoices}

@@ -499,8 +499,7 @@ function columnPatch(view, body, index, count, items, group) {
     const next = view.columns(start, limit);
     if (!next) return false;
     const selector = ".b-h1,.b-h2,.b-h3";
-    const outline = !!grid.querySelector(selector);
-    if (outline !== !!next.querySelector(selector)) return false;
+    const outline = !!grid.querySelector(selector) || !!next.querySelector(selector);
     grid.replaceWith(next);
     if (outline) body.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
     return true;
@@ -571,8 +570,8 @@ function paragraphNodes(p, index, count, items = []) {
       if (!el) return false;
       next.push(el);
     }
-    const refreshOutline = previous.some(heading);
-    if (refreshOutline !== next.some(heading) || !relabel(p.blocks, index + items.length, anchor)) return false;
+    const refreshOutline = previous.some(heading) || next.some(heading);
+    if (!relabel(p.blocks, index + items.length, anchor)) return false;
     if (previous.length) {
       for (let i = 1; i < previous.length; i++) previous[i].remove();
       if (previous[0] === next[0]) previous[0].after(...next.slice(1));

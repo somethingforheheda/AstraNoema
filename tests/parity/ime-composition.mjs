@@ -2,6 +2,7 @@
 // the actual IME mutations. For the missing-end scenarios, hide just the
 // requested completion notification, leaving the underlying DOM untouched.
 import assert from 'node:assert/strict'
+import './markdown-shortcuts.mjs'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitForEditor, withWorkspace } from './browser.mjs'
@@ -487,3 +488,53 @@ test('plain insertion after a bare compositionstart restores the next Enter comm
     await soon(async () => (await content()).join('|') === '甲x|乙', 'compositionstart left the field locked')
   })
 })
+
+test('Markdown markers at the start of existing paragraphs preserve their suffix and put the caret before it',
+  async () => withWorkspace(async (base, browser) => {
+    const link = '<a href="https://example.invalid/note" target="_blank" rel="noopener noreferrer">参考</a>'
+    const body = '原有<strong>加粗</strong><br>' + link + '🌱'
+    const { tab, page } = await paper(base, browser, [
+      text('line', ''), text('styled', body), text('title', '旧标题'), text('mid', '段中'), text('task', '任务'),
+    ])
+    try {
+      const get = async id => (await page()).blocks.find(b => b.id === id)
+      const marker = async (id, prefix, type) => {
+        const field = rich(tab, id)
+        await place(field, 0)
+        await tab.keyboard.type(prefix)
+        await Promise.all([saved(tab), tab.keyboard.press('Space')])
+        await soon(async () => (await get(id)).type === type, 'expected ' + type + ' for ' + id)
+        assert.ok(await field.evaluate(el => {
+          const s = getSelection(), r = document.createRange()
+          if (document.activeElement !== el || !s.isCollapsed || !el.contains(s.anchorNode)) return false
+          r.selectNodeContents(el)
+          r.setEnd(s.anchorNode, s.anchorOffset)
+          return !r.toString()
+        }))
+      }
+      await rich(tab, 'line').click()
+      await Promise.all([saved(tab), tab.keyboard.insertText('已经写好的内容')])
+      await marker('line', '-', 'bullet')
+      assert.equal((await get('line')).html, '已经写好的内容')
+      await Promise.all([saved(tab), tab.keyboard.insertText('保留')])
+      assert.equal((await get('line')).html, '保留已经写好的内容')
+      await marker('styled', '-', 'bullet')
+      assert.equal((await get('styled')).html, body)
+      await Promise.all([saved(tab), tab.keyboard.press('ControlOrMeta+z')])
+      assert.equal((await get('styled')).type, 'text')
+      assert.equal((await get('styled')).html, '-' + body)
+      await Promise.all([saved(tab), tab.keyboard.press('ControlOrMeta+Shift+z')])
+      assert.equal((await get('styled')).type, 'bullet')
+      await marker('title', '##', 'h2')
+      await marker('task', '[x]', 'todo')
+      assert.ok((await get('task')).checked)
+      await place(rich(tab, 'mid'), 1)
+      await Promise.all([saved(tab), tab.keyboard.type('- ')])
+      assert.equal((await get('mid')).type, 'text')
+      await tab.reload()
+      await waitForEditor(tab, 'paper')
+      assert.equal(await tab.locator('#scroll [data-bid=styled].b-bullet .rich').innerHTML(), body)
+      assert.equal(await rich(tab, 'title').textContent(), '旧标题')
+      assert.equal(await rich(tab, 'task').textContent(), '任务')
+    } finally { await tab.context().close() }
+  }))
