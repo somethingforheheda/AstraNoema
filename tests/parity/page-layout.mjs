@@ -37,7 +37,7 @@ const gallery = (id, extra) => block(id, 'database', { db: 'drinks', views: [vie
 const svg =
   '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520"><rect width="800" height="520" fill="#edf2df"/><path d="M265 34h270l-34 446H300z" fill="#5f7f4a"/></svg>'
 
-async function fixture(base, browser) {
+async function fixture(base, browser, configure) {
   const { cookie, authenticated } = await newOwner(base)
   const api = async (action, payload = {}) => {
     const res = await fetch(base + '/api/team', {
@@ -103,6 +103,7 @@ async function fixture(base, browser) {
       cover: image,
     })
   }
+  configure?.(pages, db)
   await api('commit', {
     since: rev,
     access,
@@ -284,6 +285,59 @@ test('nested menu and slash commands create editable blocks with persistent posi
       assert.equal(data.blocks[0].columnPath.length, 2)
       assert.equal(data.blocks[0].html, '今日推荐')
       assert.equal(data.blocks.at(-1).side, 5)
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
+test('narrow dashboard lanes keep calendar controls, list fields and clock marks within their blocks', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, errors } = await fixture(base, browser, (pages, db) => {
+      const column = side => ({ columns: 'dashboard', side, columnWidths: [38, 42, 20] })
+      db.columns.push(
+        { id: 'category', name: '归类', type: 'text', width: 110, options: [] },
+        { id: 'state', name: '余量', type: 'text', width: 110, options: [] },
+        { id: 'restock', name: '已备好', type: 'check', width: 80, options: [] },
+      )
+      for (const id of db.order) pages[id].props = { category: '咖啡', state: '需要补货', restock: true }
+      pages.cafe.blocks = [
+        { ...gallery('list', { layout: 'list', presentation: true }), ...column(0) },
+        block('middle', 'text', { html: '实验', ...column(1) }),
+        block('clock', 'widget', { kind: 'clock', ...column(2) }),
+        block('month', 'widget', { kind: 'calendar', ...column(2) }),
+      ]
+    })
+    try {
+      const grid = page.locator('#scroll .columns-3')
+      const calendar = grid.locator('.mini-month')
+      await calendar.waitFor()
+      const month = calendar.locator('.calendar-today')
+      const label = await month.innerText()
+      for (const width of [1440, 1120, 880, 680, 390, 1440]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        const overflow = await grid.locator('.widget-body,.mini-month,.mini-month-grid,.card-fields').evaluateAll(
+          nodes => nodes.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className),
+        )
+        assert.deepEqual(overflow, [], 'no hidden content at ' + width)
+        assert.equal(await grid.locator('.widget-dial i').count(), 60)
+        assert.equal(await grid.locator('.record-list').first().locator('.card-prop').count(), 3)
+        if (width === 880) {
+          const lastDay = calendar.locator('.mini-month-grid span').last()
+          const next = calendar.getByRole('button', { name: '下个月' })
+          for (const control of [lastDay, next]) {
+            const box = await control.boundingBox()
+            const outline = await calendar.boundingBox()
+            assert.ok(box.x + box.width <= outline.x + outline.width + 1)
+          }
+          await next.click()
+          assert.notEqual(await month.innerText(), label)
+          await month.click()
+          assert.equal(await month.innerText(), label)
+        }
+      }
       assert.deepEqual(errors, [])
     } finally {
       await page.context().close()

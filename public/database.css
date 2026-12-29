@@ -310,6 +310,15 @@
 .board .new-group{flex:none;margin-top:5px}.cards-view.list .cards{gap:0}
 .record-list{display:flex;align-items:center;gap:9px;padding:5px 8px;min-height:38px;border-radius:5px;border-bottom:1px solid var(--border)}
 .record-list .card-fields{flex-wrap:nowrap;max-width:62%;overflow:hidden;gap:12px;margin-top:0}.record-list .card-name{align-items:center;flex:1}.record-list .card-prop{flex:none;max-width:170px}
+/* Inline list fields can flow below the title. Windowed rows keep their measured layout. */
+.cards-view.list:not(.vlayout-body)>.card-section{container:inline-list / inline-size}
+@container inline-list (max-width:300px){
+  .record-list{flex-wrap:wrap;gap:3px 6px}
+  .record-list .card-name{flex:1 0 80%}
+  .record-list .card-name .truncate{white-space:normal;overflow-wrap:anywhere}
+  .record-list .card-fields:not(:empty){flex:1 0 100%;max-width:100%;flex-wrap:wrap;gap:3px 8px}
+  .record-list .card-prop{max-width:min(100%,170px)}
+}
 .calendar-layout{min-width:610px}.calendar-controls{display:flex;align-items:center;margin:7px 0;gap:4px}.month-title{font-size:16px;font-weight:590}
 /* Only the seven day columns need to scroll. Keep Today and the month
    arrows inside the visible width, including embedded calendars. */
