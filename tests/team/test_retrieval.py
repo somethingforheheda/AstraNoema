@@ -98,3 +98,83 @@ def test_semantic_search_in_chat_cites_only_selected_block_and_rechecks_policy(m
     request(c, "generate", 422, search=True, pages=[pid], prompt="火星探测器计划去哪里")
     post(c, "ai-policy", page=pid, deny=True)
     request(c, "generate", 403, **args)
+
+
+def test_codes_can_be_split_across_blocks_or_present_only_in_a_title():
+    doc = fixture()
+    rows = [
+        dict(id="triage", title="故障处置", blocks=[
+            dict(id="a", html="S1 暂停服务，五分钟内通知值班工程师。"),
+            dict(id="b", html="S2 局部故障，半小时内通知服务负责人。"),
+            dict(id="other", html="S20 的服务通知也在这里。"),
+        ]),
+        dict(id="audit", title="Q4 故障恢复月报", blocks=[
+            dict(id="c", html="本季度集群故障次数已经下降至两次。"),
+            dict(id="unrelated", html="周末安排团建。"),
+        ]),
+    ]
+    hits = retrieval.excerpts(doc, [], "Ｓ１ 和 S2 分别多久通知？", rows=iter(rows))
+    assert {h["block"] for h in hits} == {"a", "b"}
+    hits = retrieval.excerpts(doc, [], "Q4 集群故障降到几次", rows=iter(rows))
+    assert [(h["page"], h["block"]) for h in hits] == [("audit", "c")]
+    assert not retrieval.excerpts(doc, [], "S3 故障发生后多久通知？", rows=iter(rows))
+
+
+def test_title_match_keeps_authorized_bodies_separate_and_beats_an_incidental_mention():
+    doc = fixture()
+    rows = [
+        dict(id="ref", title="目录", blocks=[dict(id="link", html="费用政策请看《差旅手册》。")]),
+        dict(id="east", title="差旅手册", blocks=[dict(id="e", html="东区仅限二等座。")]),
+        dict(id="west", title="差旅手册", blocks=[dict(id="w", html="西区可报销卧铺。")]),
+        dict(id="old", title="历次版本", blocks=[]),
+        dict(id="new", title="历次版本", blocks=[]),
+    ]
+    hits = retrieval.excerpts(doc, [], "差旅手册", rows=iter(rows), limit=2)
+    assert {h["block"] for h in hits} == {"e", "w"}
+    assert [h["page"] for h in retrieval.excerpts(doc, [], "历次版本", rows=iter(rows))] == ["old", "new"]
+    assert {h["block"] for h in retrieval.excerpts(doc, [], "差旅手册", rows=rows[1:2])} == {"e"}
+    leave = [dict(id="leave", title="产假与育儿假政策", blocks=[
+        dict(id="application", html="正式员工按当地法定天数享受带薪休假，提前 30 天提交申请。")])]
+    assert retrieval.excerpts(doc, [], "生娃休假规定", rows=leave)[0]["block"] == "application"
+
+
+def test_nearby_topics_and_overlapping_bigrams_do_not_establish_the_answer():
+    doc = fixture()
+    rows = [
+        dict(id="air", title="周末空调", blocks=[
+            dict(id="sat", html="写字楼物业在双休日默认关闭中央空调，周末加班须周五 16 点前申请。")]),
+        dict(id="invoice", title="对公开票规范", blocks=[
+            dict(id="tax", html="供应商开具的增值税专用发票必须核对税号并附验收签收单。")]),
+    ]
+    assert not retrieval.excerpts(doc, [], "写字楼年度消防疏散演习在哪天举行？", rows=rows)
+    assert not retrieval.excerpts(doc, [], "海外短信验证码供应商主备切换阈值是多少？", rows=rows)
+    assert retrieval.excerpts(doc, [], "供应商", rows=rows)[0]["block"] == "tax"
+
+
+def test_long_selection_does_not_exhaust_the_last_pages_semantic_window(monkeypatch):
+    doc = fixture()
+    monkeypatch.setattr(retrieval, "_VECTOR_CHARS", 300)
+    padding = "本节仅记录日常办公楼层保洁巡检排班与绿植浇水频次登记事项。" * 14
+    rows = [
+        dict(id="a", title="日常巡检", blocks=[dict(id="pad", html=padding)]),
+        dict(id="z", title="夜间网约车核销", blocks=[
+            dict(id="z1", html="晚间 22 点至次日凌晨 5 点因航班延误产生的网约车费用，凭电子行程单据实报销，无须额外审批。")]),
+    ]
+    hits = retrieval.excerpts(doc, [], "半夜飞机晚点打滴滴回家需要找领导特批吗？", rows=iter(rows))
+    assert hits and hits[0]["block"] == "z1"
+
+
+def test_title_code_reaches_the_model_with_body_and_excludes_unrelated_data(models):
+    _, c, site, _ = models
+    snapshot = post(c, "sync")
+    pid = snapshot["doc"]["home"]
+    p = snapshot["doc"]["pages"][pid]
+    p["title"] = "Q4 集群月报"
+    item = api.make_block("text", "本季度线上故障次数从 13 次下降至两次。")
+    p["blocks"] = [item, api.make_block("text", "本地收藏的邮票。")]
+    commit(c, snapshot, {pid: p})
+    answer = request(c, "generate", search=True, pages=[pid], prompt="Q4 线上故障减少了几次")[-1]["finished"]
+    assert answer["citations"] == [dict(page=pid, block=item["id"], number=1)]
+    calls = site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+    payload = json.dumps(json.loads(calls[-1]), ensure_ascii=False)
+    assert "Q4 集群月报" in payload and "下降至两次" in payload and "本地收藏的邮票" not in payload

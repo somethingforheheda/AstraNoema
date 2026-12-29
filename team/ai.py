@@ -411,11 +411,11 @@ def content_messages(db, u, site, m, s, *, attempt=None):
                     yield page
 
             if m.get("search"):
-                from .retrieval import excerpts
+                from .retrieval import excerpts, materials as evidence_materials
 
                 hits = excerpts(doc, (), query, rows=rows())
                 need(hits, "所选笔记中未找到相关片段，请更换关键词或扩大已选范围", 422)
-                materials = {"片段": [{"number": h["number"], "text": h["text"] or h["title"]} for h in hits]}
+                materials = evidence_materials(hits, query)
                 citations = [{"page": h["page"], "block": h["block"], "number": h["number"]} for h in hits]
                 if agent:
                     # An excerpt query never grants read_page access, even if
