@@ -1180,6 +1180,35 @@ function sameTableGrid(a: unknown, b: unknown, c: unknown): a is string[][] {
     grid.every(row => isStringArray(row) && row.length === width))
 }
 
+// Insert each missing ID after the first occurrence of its immediate predecessor.
+// A discarded predecessor means the front, even when an earlier ID survived.
+// The links preserve repeats in the preferred order without rescanning or splicing it.
+function completeMergeOrder(preferred: readonly string[], extra: readonly string[], kept?: (id: string) => boolean): string[] {
+  type Link = { id: string; next?: Link }
+  const head: Link = { id: '' }
+  const first = new Map<string, Link>()
+  let tail = head
+  for (const id of preferred) {
+    tail = tail.next = { id }
+    if (!first.has(id)) first.set(id, tail)
+  }
+  let previous = head
+  for (const id of extra) {
+    const found = first.get(id)
+    if (found) previous = found
+    else if (kept && !kept(id)) previous = head
+    else {
+      const entry: Link = { id, next: previous.next }
+      previous.next = entry
+      previous = entry
+      first.set(id, entry)
+    }
+  }
+  const order: string[] = []
+  for (let item = head.next; item; item = item.next) order.push(item.id)
+  return order
+}
+
 // Merge non-overlapping edits from other tabs, preserving order for ID-addressed lists.
 export function mergeChanges<T extends NotebookDoc = NotebookDoc>(base: T, mine: T, theirs: T): MergeResult<T> {
   const conflicts: string[] = []
@@ -1201,18 +1230,11 @@ export function mergeChanges<T extends NotebookDoc = NotebookDoc>(base: T, mine:
       const remoteSet = new Set(c)
       const kept = (id: string): boolean => !baseSet.has(id) || (localSet.has(id) && remoteSet.has(id))
       const shared = (x: readonly string[]): string[] => x.filter((id) => baseSet.has(id) && kept(id))
-      const localMoved = !same(shared(a), shared(b))
-      const remoteMoved = !same(shared(a), shared(c))
-      if (localMoved && remoteMoved && !same(shared(b), shared(c))) conflicts.push(path.join('.'))
-      const order = (localMoved ? b : c).filter(kept)
-      const extra = localMoved ? c : b
-      for (let i = 0; i < extra.length; i++) {
-        const id = extra[i]
-        if (!kept(id) || order.includes(id)) continue
-        const previous = order.indexOf(extra[i - 1])
-        order.splice(previous + 1, 0, id)
-      }
-      return order
+      const original = shared(a), local = shared(b), remote = shared(c)
+      const localMoved = !same(original, local)
+      const remoteMoved = !same(original, remote)
+      if (localMoved && remoteMoved && !same(local, remote)) conflicts.push(path.join('.'))
+      return completeMergeOrder((localMoved ? b : c).filter(kept), localMoved ? c : b, kept)
     }
     if (isRecord(a) && isRecord(b) && isRecord(c)) {
       // Keep the same atomic date-field boundary as the team backends.
@@ -1252,18 +1274,17 @@ export function mergeChanges<T extends NotebookDoc = NotebookDoc>(base: T, mine:
       const orig = ids(a)
       const local = ids(b)
       const remote = ids(c)
-      const sharedLocal = local.filter((id) => orig.includes(id))
-      const sharedRemote = remote.filter((id) => orig.includes(id))
-      const localMoved = !same(orig, sharedLocal)
-      const remoteMoved = !same(orig, sharedRemote)
-      if (localMoved && remoteMoved && !same(sharedLocal, sharedRemote)) conflicts.push(path.join('.'))
-      const arr = [...(localMoved ? local : remote)]
-      for (const order of localMoved ? [remote] : [local]) {
-        for (let i = 0; i < order.length; i++) {
-          if (arr.includes(order[i])) continue
-          const prev = arr.indexOf(order[i - 1])
-          arr.splice(prev + 1, 0, order[i])
-        }
+      // Concurrent text edits usually leave the three ID sequences identical.
+      let arr = orig
+      if (orig.length !== local.length || orig.length !== remote.length ||
+          orig.some((id, i) => id !== local[i] || id !== remote[i])) {
+        const originalIds = new Set(orig)
+        const sharedLocal = local.filter((id) => originalIds.has(id))
+        const sharedRemote = remote.filter((id) => originalIds.has(id))
+        const localMoved = !same(orig, sharedLocal)
+        const remoteMoved = !same(orig, sharedRemote)
+        if (localMoved && remoteMoved && !same(sharedLocal, sharedRemote)) conflicts.push(path.join('.'))
+        arr = localMoved ? completeMergeOrder(local, remote) : completeMergeOrder(remote, local)
       }
       const ordered = arr.map((id) => byId[id])
       if (leafKey === 'blocks') collapseMergedLanes(a, ordered)

@@ -509,6 +509,86 @@ test('Iter 6: mergeChanges reports conflicts on opposite concurrent block reorde
   assert.deepEqual(clean.doc.pages[p.id].blocks.map(b => b.id), ['b2', 'b1', 'b3', 'b4'])
 })
 
+test('block merge keeps the first anchor of repeated IDs, insertions, surviving edits and conflict order', () => {
+  const base = workspace()
+  base.pages.paper = newPage('Paper', null, { id: 'paper' })
+  const version = (ids: string) => {
+    const d = clone(base)
+    d.pages.paper.blocks = [...ids].map(id => ({ id, type: 'text', html: id }))
+    return d
+  }
+  const local = version('acd'), remote = version('dbxyac')
+  local.pages.paper.blocks[1].html = '本地修改'
+  remote.pages.paper.blocks[0].html = '远端修改'
+  const merged = mergeChanges(version('abcd'), local, remote)
+  assert.deepEqual(merged.conflicts, [])
+  assert.deepEqual(merged.doc.pages.paper.blocks.map(b => b.html), ['远端修改', 'x', 'y', 'a', '本地修改'])
+  // Repeats in a historical order must not disappear or move an insertion to the last identical ID.
+  const repeated = mergeChanges(version('ab'), version('bbaba'), version('zaaybx'))
+  assert.deepEqual(repeated.conflicts, ['pages.paper.blocks'])
+  assert.equal(repeated.doc.pages.paper.blocks.map(b => b.id).join(''), 'zbxbayba')
+})
+
+test('merging a removed outer lane keeps both nested lanes and an independent edit', () => {
+  const base = workspace()
+  base.pages.paper = newPage('Paper', null, { id: 'paper', blocks: [
+    ...[0, 1].map(side => ({
+      id: 'left' + side, type: 'text' as const, html: 'nested' + side, columns: 'outer', side: 0,
+      columnWidths: [3, 1], columnPath: [{ id: 'inner', side, widths: [1, 2] }],
+    })),
+    { id: 'right', type: 'text', html: 'other', columns: 'outer', side: 1, columnWidths: [3, 1] },
+  ] })
+  const local = clone(base), remote = clone(base)
+  local.pages.paper.blocks[1].html = '改'
+  remote.pages.paper.blocks.pop()
+  const result = mergeChanges(base, local, remote)
+  assert.deepEqual(result.conflicts, [])
+  assert.deepEqual(result.doc.pages.paper.blocks.map(b => [b.id, b.html, b.columns, b.side, b.columnWidths, b.columnPath]), [
+    ['left0', 'nested0', 'inner', 0, [1, 2], undefined],
+    ['left1', '改', 'inner', 1, [1, 2], undefined],
+  ])
+  assert.equal(base.pages.paper.blocks[0].columns, 'outer')
+})
+
+test('an independent tail edit survives a long contiguous insert without reordering its siblings', () => {
+  const base = workspace()
+  const rows = Array.from({ length: 2049 }, (_, i) => ({ id: 'old' + i, type: 'text' as const, html: String(i) }))
+  const list = Array.from({ length: 2048 }, (_, i) => ({ id: 'new' + i, type: 'bullet' as const, html: String(i) }))
+  base.pages.paper = newPage('Paper', null, { id: 'paper', blocks: rows })
+  const local = clone(base), remote = clone(base)
+  local.pages.paper.blocks.splice(1024, 0, ...list)
+  remote.pages.paper.blocks.at(-1)!.html = '末行'
+  const result = mergeChanges(base, local, remote)
+  assert.deepEqual(result.conflicts, [])
+  const merged = result.doc.pages.paper.blocks
+  assert.deepEqual(merged.map(b => b.id), local.pages.paper.blocks.map(b => b.id))
+  assert.equal(merged.at(-1)!.html, '末行')
+})
+
+test('merging ordered IDs preserves runs after a removed predecessor, repeats and conflicts', () => {
+  const combine = (initial: string[], local: string[], remote: string[]) => {
+    const doc = workspace()
+    const result = mergeChanges(
+      {...doc,favorites:initial},
+      {...doc,favorites:local},
+      {...doc,favorites:remote},
+    )
+    return [result.doc.favorites,result.conflicts]
+  }
+  assert.deepEqual(combine(['a','b','c'],['a','b','x','y','c'],['a','c','z']),
+    [['x','y','a','c','z'],[]])
+  assert.deepEqual(combine(['a','b'],['a','x','x','y','b'],['a','z','z','b']),
+    [['a','x','y','z','z','b'],[]])
+  assert.deepEqual(combine(['a','b','c'],['b','a','c'],['c','b','a']),
+    [['b','a','c'],['favorites']])
+  assert.deepEqual(combine([],['one','two'],['three','four']),
+    [['one','two','three','four'],[]])
+  const many = Array.from({length:10000},(_,i)=>'page'+i)
+  const inserts = Array.from({length:2500},(_,i)=>'insert'+i)
+  const merged = combine(many,[many[0],...inserts,...many.slice(1)],[...many,'end'])
+  assert.deepEqual(merged,[[many[0],...inserts,...many.slice(1),'end'],[]])
+})
+
 test('moving selections respects parents, intact columns, relative order and depth limits',async()=>{
   const {shiftSelectedBlocks,indentTrees,blockTrees,extractTrees}=await import('../public/model.js')
   const p={id:'p'},a={id:'a',depth:1},b={id:'b',depth:1}
