@@ -11,7 +11,7 @@ import {
 import { collectUncommittedSubtree, draftSpaces, partitionSpaceCommit, planQueuedSpaceDrafts, queuedCreations } from './sync-teamspace'
 import { extractRecoverableInput, pruneRejectedHistory, showRejectedCreateRecovery, showRejectedEditRecovery } from './teamspace-recovery'
 import { planPageRebase } from './sync-rebase'
-import { membershipAsOf, SyncTransport } from './sync-transport'
+import { membershipAsOf, retryDelay, SyncTransport } from './sync-transport'
 import {
   canReplayRecords, captureEdit, continueText, type TextRun, type TextEdit, editDelta, historyUpload, replayEdit,
   type EditScope, type HistoryEntry, type TypingMarks, type UploadResult,
@@ -258,13 +258,15 @@ export class Sync {
     if (typeof this.socket?.close === 'function') this.socket.close()
   }
 
+  private offlineFailures = 0
+
   private markOffline() {
     syncOwner.setOffline(true)
     this.extra = false
     this.saveDraft()
     this.status('offline')
     clearTimeout(this.timer)
-    this.timer = window.setTimeout(() => this.refresh(), 3000)
+    this.timer = window.setTimeout(() => this.refresh(), retryDelay(this.offlineFailures++, 3000))
   }
 
   private noteWrite(ids?: string[]) {
@@ -568,7 +570,13 @@ export class Sync {
       }
       else void this.refresh()
     }, { signal })
-    window.addEventListener('online', () => { this.pages?.wake(); void this.refresh() }, { signal })
+    window.addEventListener('online', () => {
+      this.pages?.wake()
+      this.transport.online()
+      if (S.disconnected) { clearTimeout(this.timer); this.timer = 0 }
+      this.offlineFailures = 0
+      void this.refresh()
+    }, { signal })
     window.addEventListener('pageshow', (e) => {
       if (e.persisted) location.reload()
     }, { signal })
@@ -864,6 +872,7 @@ export class Sync {
       if (!this.session.live) return
       if (this.pending?.body === data) this.pending = undefined
       const reconnected = Boolean(S.disconnected)
+      this.offlineFailures = 0
       syncOwner.setOffline(false)
       if (reconnected) document.dispatchEvent(new CustomEvent('ink:reconnected'))
       if (!this.dirty && !this.paused) {
@@ -1366,11 +1375,16 @@ export class Sync {
           S.team.paint?.()
         }
       },
-      onClose: () => {
+      onClose: denied => {
         this.online = []
         document.querySelector('[data-pane="chat"]')?.dispatchEvent(new Event('bl:presence'))
         S.team.paint?.()
-        void this.refresh()
+        // A permission refusal requires a fresh authorized projection. A
+        // socket that is still denied must not spin on the network timer.
+        const epoch = this.access
+        void this.refresh().then(() => {
+          if (denied && isCurrent() && this.access !== epoch && !S.disconnected) this.connect()
+        })
       },
       onReconnect: () => this.connect(),
     })

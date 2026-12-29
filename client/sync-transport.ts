@@ -7,11 +7,18 @@ import {
 } from './sync-contract'
 import { restoreSnapshot, type Cached } from './team-cache'
 
+// Equal jitter keeps a fleet of tabs from retrying on the same boundaries,
+// including after the exponential delay reaches its one-minute limit.
+export function retryDelay(failures: number, first = 1600, sample = Math.random()) {
+  const upper = Math.min(60000, first * 2 ** Math.min(10, Math.max(0, failures)))
+  return Math.round(upper * (0.5 + 0.5 * sample))
+}
+
 type LiveHandlers = {
   isCurrent(): boolean
   onOpen(): void
   onPacket(packet: LivePacket): void
-  onClose(): void
+  onClose(denied: boolean): void
   onReconnect(): void
 }
 
@@ -32,13 +39,15 @@ function checked<T extends Snapshot>(value: T, started?: number): T {
 export class SyncTransport {
   private readonly signal: AbortSignal
   private reconnectTimer = 0
+  private failures = 0
+  private reconnect?: () => void
   private readonly documents = new ActiveDocuments()
   private readonly wire = new WeakMap<Commit, YCommit>()
 
   constructor(signal: AbortSignal) {
     this.signal = signal
     signal.addEventListener('abort', () => this.documents.clear(), { once: true })
-    signal.addEventListener('abort', () => clearTimeout(this.reconnectTimer), { once: true })
+    signal.addEventListener('abort', () => this.cancelReconnect(), { once: true })
   }
 
   private send(action: 'me' | 'sync' | 'commit', body?: Cursor | Commit) {
@@ -138,24 +147,45 @@ export class SyncTransport {
     if (current()) return snap
   }
 
-  connectLive(handlers: LiveHandlers) {
+  private cancelReconnect() {
     clearTimeout(this.reconnectTimer)
+    this.reconnect = undefined
+  }
+
+  online() {
+    if (this.signal.aborted || !this.reconnect) return
+    this.failures = 0
+    this.reconnect()
+  }
+
+  connectLive(handlers: LiveHandlers) {
+    this.cancelReconnect()
+    let opened: number | undefined
     const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + base + '/live')
     socket.onopen = () => {
-      if (handlers.isCurrent()) handlers.onOpen()
+      if (!handlers.isCurrent()) return
+      opened = Date.now()
+      handlers.onOpen()
     }
     socket.onmessage = event => {
       if (!handlers.isCurrent()) return
       const packet = decodeLivePacket(event.data)
       if (packet) handlers.onPacket(packet)
     }
-    socket.onclose = () => {
-      if (!handlers.isCurrent()) return
-      handlers.onClose()
-      if (!handlers.isCurrent()) return
-      this.reconnectTimer = window.setTimeout(() => {
+    socket.onclose = event => {
+      if (!handlers.isCurrent() || this.signal.aborted) return
+      const denied = [1008, 4401, 4403, 4404].includes(event?.code)
+      handlers.onClose(denied)
+      if (denied || !handlers.isCurrent() || this.signal.aborted) return
+      if (opened !== undefined && Date.now() - opened >= 10000) this.failures = 0
+      const resume = () => {
+        if (this.reconnect !== resume || this.signal.aborted) return
+        this.cancelReconnect()
         if (handlers.isCurrent()) handlers.onReconnect()
-      }, 2200)
+      }
+      this.reconnect = resume
+      if (typeof navigator === 'undefined' || navigator.onLine !== false)
+        this.reconnectTimer = window.setTimeout(resume, retryDelay(this.failures++))
     }
     return socket
   }

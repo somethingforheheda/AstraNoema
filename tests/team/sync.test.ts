@@ -16,7 +16,7 @@ const built = await build({
   stdin: {
     contents: `export {Sync} from './client/sync.ts'
       export {config as runtime} from './client/net.ts'
-      export {SyncTransport} from './client/sync-transport.ts'
+      export {SyncTransport, retryDelay} from './client/sync-transport.ts'
       export {statusText} from './public/state.js'
       export {decodeSnapshot, identity} from './client/sync-contract.ts'
       export {captureEdit, replayEdit} from './client/sync-history.ts'
@@ -31,7 +31,7 @@ const built = await build({
   format: 'esm',
 })
 const {
-  Sync, SyncTransport, runtime, statusText, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
+  Sync, SyncTransport, retryDelay, runtime, statusText, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
   captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
@@ -1245,6 +1245,72 @@ for (const scenario of ['legacy', 'still-native', 'wrong-actor', 'other-rejectio
     assert.equal(probes,scenario==='other-rejection'?0:1)
   })
 }
+
+test('retry budget spreads a twenty-tab restart and resets only on stable connections', () => {
+  const sockets=[], pending=new Map()
+  const globals={WebSocket:globalThis.WebSocket,setTimeout:globalThis.setTimeout,clearTimeout:globalThis.clearTimeout}
+  let n=0
+  globalThis.WebSocket=class {constructor(){sockets.push(this)}} as unknown as typeof WebSocket
+  globalThis.setTimeout=((fn,ms)=>{pending.set(++n,{fn,ms});return n}) as unknown as typeof setTimeout
+  globalThis.clearTimeout=((key)=>{pending.delete(key)}) as typeof clearTimeout
+  try {
+    assert.equal(retryDelay(0,1600,0),800)
+    assert.equal(retryDelay(1,1600,1),3200)
+    assert.equal(retryDelay(40,1600,1),60000)
+    const buckets=new Map()
+    for(let i=0;i<20;i++) {
+      let now=0,attempt=0
+      while(now<120000) {
+        now+=retryDelay(attempt,1600,((i*7+attempt*11)%20)/20)
+        const slot=Math.floor(now/1000)
+        buckets.set(slot,(buckets.get(slot)||0)+1)
+        attempt++
+      }
+      assert.ok(attempt<=10)
+    }
+    assert.ok(Math.max(...buckets.values())<20)
+    const lifetime=new AbortController(),transport=new SyncTransport(lifetime.signal)
+    let again=0,rejected=0
+    const open=()=>transport.connectLive({isCurrent:()=>true,onOpen(){},onPacket(){},
+      onClose(denied){if(denied)rejected++},onReconnect(){again++}})
+    const close=(code=1006)=>sockets.at(-1).onclose({code})
+    open();close()
+    let [timer]=pending.values()
+    assert.ok(timer.ms>=800 && timer.ms<=1600)
+    timer.fn()
+    assert.equal(again,1)
+    open();close()
+    ;[timer]=pending.values()
+    assert.ok(timer.ms>=1600 && timer.ms<=3200)
+    transport.online()
+    timer.fn()
+    assert.equal(again,2,'online and the old timer cannot both reconnect')
+    open();close()
+    ;[timer]=pending.values()
+    timer.fn()
+    const realNow=Date.now
+    try {
+      let now=realNow()
+      Date.now=()=>now
+      open();sockets.at(-1).onopen()
+      now+=11000
+      close()
+      ;[timer]=pending.values()
+      assert.ok(timer.ms>=800 && timer.ms<=1600)
+    } finally {Date.now=realNow}
+    open();close(4403)
+    transport.online()
+    assert.equal(rejected,1)
+    assert.equal(pending.size,0)
+    assert.equal(again,3)
+    open();close()
+    ;[timer]=pending.values()
+    lifetime.abort()
+    timer.fn();transport.online()
+    assert.equal(pending.size,0)
+    assert.equal(again,3)
+  } finally {Object.assign(globalThis,globals)}
+})
 
 test('continuous block typing updates one detached undo record and respects new caret positions', t => {
   const {team,doc}=twoPages()
