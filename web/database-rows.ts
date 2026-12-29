@@ -3,8 +3,8 @@ import type {Anchor, DatabaseBlock, DatabaseContext as SharedDatabaseContext, Da
 import type {SummaryColumnMetrics, SummaryItem} from './database-summary.js'
 import {SUMMARY_GROUP_HEIGHT, hasActiveSummary} from './database-summary.js'
 import {findMountedCellElement} from './database-selection.js'
-import {S, title, pageURL} from './state.js'
-import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB} from './model.js'
+import {S, title, pageURL, viewOwner, canDescribeDatabase} from './state.js'
+import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB, sourceBlock} from './model.js'
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
 import {editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
@@ -173,13 +173,42 @@ export function foldedKey(ctx: Pick<ViewConfig, 'v'>, p: Page): string {
   return 'item:'+ctx.v.id+':'+p.id
 }
 
-export function parentPicker(ctx: ViewConfig, p: Page, r: Anchor): void {
+type ParentContext = Omit<ViewConfig, 'detail'> & {detail?: boolean}
+
+export function parentPicker(ctx: ParentContext, p: Page, r: Anchor): void {
   if(ctx.configLocked||p.locked||!S.doc||!ctx.v)return
-  const choose=(next: Page | null): void=>{
+  const ownsView=viewOwner(),previous=p.parent,sourceId=ctx.db.page
+  const live=()=>{
+    const doc=S.doc
+    if(!doc||!ownsView())return null
+    const db=doc.dbs[ctx.db.id],record=doc.pages[p.id],host=doc.pages[ctx.p.id]
+    const source=db&&doc.pages[db.page]
+    if(!db||db.trash||db.page!==sourceId||!source||trashed(doc,source)||!canDescribeDatabase(source,db)||
+      !record||record.db!==db.id||record.template||record.locked||record.parent!==previous||
+      trashed(doc,record)||!db.order.includes(record.id)||!host||host.locked||trashed(doc,host)||
+      S.team&&!S.team.canEdit(record))return null
+    if(ctx.detail){
+      if(host!==record||sourceBlock(doc,db)?.id!==ctx.b.id)return null
+    }else{
+      const current=S.context?.(ctx.b.id)
+      if(!current?.root.isConnected||current.p!==host||current.db!==db||current.v.id!==ctx.v.id||
+        current.filterUser!==ctx.filterUser||current.configLocked||current.locked)return null
+    }
+    return {doc,db,record,host}
+  }
+  const eligible=(doc:NotebookDoc,db:Database,x:Page|null|undefined):x is Page=>!!x&&x.db===db.id&&
+    !x.template&&!x.locked&&!trashed(doc,x)&&!ancestors(doc,x.id).some(a=>a.id===p.id)
+  const changed=()=>toast(L('父项目或权限已变化，本次未保存。请重新选择。','The parent or permissions changed. Select a parent again.'))
+  const choose=(id: string | null): void=>{
     dismiss()
-    viewChange(ctx,()=>{
-      const doc=requireDoc()
-      if(!setRecordParent(doc,p,next))throw Error(L('无法更改父项目','Unable to change the parent item'))
+    const target=live()
+    if(!target){changed();return}
+    const {doc,db,record,host}=target
+    const next=id?doc.pages[id]:null
+    if(id&&(!db.order.includes(id)||!eligible(doc,db,next))){changed();return}
+    if(record.parent===(next?.id||db.page))return
+    viewChange({p:host,db,v:ctx.v},()=>{
+      if(!setRecordParent(doc,record,next))throw Error(L('无法更改父项目','Unable to change the parent item'))
       if(next)S.collapsed.delete(foldedKey(ctx,next))
     })
     if(S.peekId)S.render()
@@ -187,15 +216,15 @@ export function parentPicker(ctx: ViewConfig, p: Page, r: Anchor): void {
   const choices=div('menu-scroll')
   const find=input('',L('查找父项目…','Find parent item…'),draw)
   function draw(): void {
-    const doc=S.doc
-    if(!doc)return
+    const target=live()
+    if(!target){choices.replaceChildren(note(L('父项目或权限已变化','The parent or permissions changed')));return}
+    const {doc,db}=target
     const q=find.value.toLowerCase()
-    const results=ctx.db.order
+    const results=db.order
       .map(id=>doc.pages[id])
-      .filter((x): x is Page=>Boolean(x)&&!x.locked&&!trashed(doc,x)&&
-        title(x).toLowerCase().includes(q)&&!ancestors(doc,x.id).some(a=>a.id===p.id))
+      .filter((x): x is Page=>eligible(doc,db,x)&&title(x).toLowerCase().includes(q))
       .slice(0,80)
-    choices.replaceChildren(...results.map(x=>item('page',title(x),()=>choose(x),p.parent===x.id?icon('check',15):null)))
+    choices.replaceChildren(...results.map(x=>item('page',title(x),()=>choose(x.id),previous===x.id?icon('check',15):null)))
     if(!results.length)choices.append(note(L('没有可选的父项目','No parent items available')))
   }
   draw()

@@ -86,7 +86,7 @@ async function run(work) {
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
     }
     try {
-      await work({ page, open, cell, option, save, receive, read, grant })
+      await work({ page, open, cell, option, save, receive, read, grant, update })
       assert.deepEqual(errors, [])
     } finally {
       await page.context().close()
@@ -268,5 +268,40 @@ test('a content editor can restore an offline row exactly once without touching 
     await row.waitFor()
     assert.equal(await restore.count(), 0)
     assert.deepEqual((await read()).dbs.source.order, order)
+  })
+})
+
+test('parent picker follows remote property edits but keeps a concurrent reassignment', async () => {
+  await run(async ({ page, open, update, receive, read, save }) => {
+    await update(doc => {
+      const db = doc.dbs.source
+      db.subitems = true
+      db.order.push('sibling')
+      const sibling = { ...doc.pages.ticket, id: 'sibling', title: 'Parent candidate', num: ++db.seq, blocks: [] }
+      return { pages: { sibling }, dbs: { source: db } }
+    })
+    await open('ticket')
+    const edit = page.locator('.row-props[data-record=ticket] [data-tip="更改父项目"]')
+    await edit.click()
+    const sibling = page.locator('#pop .item').filter({ hasText: 'Parent candidate' })
+    await sibling.waitFor()
+    await receive(doc => {
+      const ticket = doc.pages.ticket
+      ticket.props.memo = 'Peer note'
+      return { pages: { ticket } }
+    }, doc => doc?.pages?.ticket?.props?.memo === 'Peer note')
+    const doc = await save(() => sibling.click())
+    assert.equal(doc.pages.ticket.parent, 'sibling')
+    assert.equal(doc.pages.ticket.props.memo, 'Peer note')
+    await edit.click()
+    await sibling.waitFor()
+    await receive(doc => {
+      const ticket = doc.pages.ticket
+      ticket.parent = 'host'
+      return { pages: { ticket } }
+    }, doc => doc?.pages?.ticket?.parent === 'host')
+    await sibling.click()
+    await page.getByText('父项目或权限已变化', { exact: false }).first().waitFor()
+    assert.equal((await read()).pages.ticket.parent, 'host')
   })
 })
