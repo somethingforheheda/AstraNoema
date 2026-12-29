@@ -18,6 +18,13 @@ const index = await build({
   target: ['es2022', 'safari16.4'],
   minify: true,
 })
+const liveWorker = (await build({
+  absWorkingDir: root, entryPoints: ['client/live-worker.ts'], outdir,
+  entryNames: 'bl-[hash]', bundle: true, write: false, format: 'esm',
+  target: ['es2022', 'safari16.4'], minify: true,
+})).outputFiles[0]
+const liveWorkerName = basename(liveWorker.path)
+if (!chunk.test(liveWorkerName)) throw Error('Unexpected live worker filename')
 const mediaWorker = (await build({
   absWorkingDir: root, entryPoints: ['workers/asset-worker.ts'], outdir,
   entryNames: 'bl-[hash]', bundle: true, write: false, format: 'iife',
@@ -51,6 +58,7 @@ const built = await build({
     __BL_PDF_WORKER__: JSON.stringify('/' + basename(pdf.path)),
     __BL_OCR_WORKER__: JSON.stringify('/' + ocrWorker),
     __BL_MEDIA_WORKER__: JSON.stringify('/' + mediaWorkerName + '?bn=media-v1'),
+    __BL_LIVE_MODULE__: JSON.stringify('/' + liveWorkerName),
     __BL_SEARCH_MODULE__: JSON.stringify('/' + workerName),
     __BL_DIAGRAM_MODULE__: JSON.stringify('/' + diagramName),
   },
@@ -79,7 +87,7 @@ const built = await build({
 })
 
 const files = built.metafile.outputs
-const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName, diagramName, mediaWorkerName, basename(pdf.path), ocrWorker).sort()
+const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName, liveWorkerName, diagramName, mediaWorkerName, basename(pdf.path), ocrWorker).sort()
 function basenameOnly(key: string) { return basename(key) }
 function graph(entry: string) {
   const visited = new Set<string>()
@@ -110,6 +118,7 @@ await mkdir(outdir, {recursive:true})
 if (new Set(parts).size !== parts.length) throw Error('Duplicate module filename')
 await writeFile(worker.path, worker.contents)
 await writeFile(mediaWorker.path, mediaWorker.contents)
+await writeFile(liveWorker.path, liveWorker.contents)
 await writeFile(pdf.path, pdf.contents)
 await writeFile(ocr.path, ocr.contents)
 await writeFile(resolve(outdir, diagramName), diagram)

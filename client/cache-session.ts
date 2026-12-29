@@ -37,6 +37,12 @@ export function currentGeneration(): string {
   return generation
 }
 
+// Include a workspace's membership lease as well as the login generation.
+// Rejoining the same workspace must never attach to a retired tab group.
+export function livePartition() {
+  return active(generation) ? JSON.stringify([generation,lease]) : ''
+}
+
 // A workspace can be closed while its parent login remains unchanged.
 export function sameCacheLogin(token: string): boolean {
   return !!token && !stopped && token === generation && stamp() === token

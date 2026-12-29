@@ -133,7 +133,7 @@ export class Sync {
   info!: State
   access = 0
   versions: Version = { pages: {}, dbs: {} }
-  socket?: WebSocket
+  socket?: import('./live-pool').LiveLink
   online: PresencePeer[] = []
   private readonly undoStack: HistoryEntry[] = []
   private typingRun?: TextRun
@@ -633,6 +633,13 @@ export class Sync {
     if (!this.session.live) return
     syncOwner.acknowledge(data.rev)
     if (data.full) {
+      if (config.sharedLive === 1 && this.access !== data.access && this.socket) {
+        const previous = this.socket
+        previous.close()
+        queueMicrotask(() => {
+          if (this.session.live && this.socket === previous) this.connect()
+        })
+      }
       this.access = data.access
       const { doc: _doc, versions, ...info } = data
       this.versions = versions
@@ -1473,6 +1480,8 @@ export class Sync {
         })
       },
       onReconnect: () => this.connect(),
+    }, this.public || !this.info ? undefined : {
+      user: this.info.user.id, workspace: this.info.workspace?.id ?? '', access: this.access,
     })
     previous?.close?.()
   }

@@ -101,10 +101,9 @@ impl Hub {
             .collect())
     }
     fn put(&self, p: &Peer) -> Result<()> {
-        self.peers
-            .lock()
-            .map_err(|_| internal())?
-            .insert(p.id.clone(), p.clone());
+        let mut peers = self.peers.lock().map_err(|_| internal())?;
+        need(peers.contains_key(&p.id) || peers.len() < CONNECTION_LIMIT)?;
+        peers.insert(p.id.clone(), p.clone());
         Ok(())
     }
 }
@@ -121,113 +120,274 @@ impl Drop for Joined {
         }
     }
 }
-async fn refresh(app: &Arc<App>, r: &Route, h: &HeaderMap, p: &mut Peer) -> Result<bool> {
-    let (a, r, h, pid, row) = (
-        app.clone(),
-        r.clone(),
-        h.clone(),
-        p.page.clone(),
-        p.row.clone(),
-    );
-    let (actor, valid, valid_row) = blocking(move || {
-        let site = a.reg.resolve(&r.ws)?;
-        tx(&mut *site.db()?, false, |db| {
-            let actor = who(&a.cfg, &a.reg, &r, &h, db)?;
-            let s = Scope::new(&site, db, actor.clone())?;
-            Ok((
-                actor,
-                pid.is_empty() || s.role(&pid) > 0,
-                s.role(&row) > 0 && s.cat.pages.get(&row).is_some_and(|v| !v.dbid.is_empty()),
-            ))
-        })
-    })
-    .await?;
-    need(p.actor.id == actor.id)?;
-    p.actor = actor;
-    if !valid {
-        p.page.clear();
-        p.pos = json!({});
-    }
-    if !valid || !valid_row {
-        p.row.clear();
-    }
-    app.live.put(p)?;
-    Ok(valid)
+// One physical socket can carry several browser tabs. A tab has its own
+// peer ID, page, cursor, editing row and lifetime. It never chooses a server
+// peer ID. Unpooled clients, including public visitors, retain the old wire.
+const CHANNEL_LIMIT: usize = 16;
+pub const CONNECTION_LIMIT: usize = 120;
+
+pub fn sharing_enabled() -> bool {
+    std::env::var("BOUNDLESS_SHARED_LIVE").as_deref() != Ok("0")
 }
+
+struct Channels {
+    app: Arc<App>,
+    route: Route,
+    headers: HeaderMap,
+    actor: Actor,
+    pooled: bool,
+    tabs: HashMap<String, (Peer, Joined)>,
+}
+
+impl Channels {
+    fn join(&mut self, channel: &str) -> Result<()> {
+        need(self.tabs.len() < CHANNEL_LIMIT)?;
+        let peer = Peer {
+            id: uid(),
+            ws: self.route.ws.clone(),
+            actor: self.actor.clone(),
+            page: String::new(),
+            row: String::new(),
+            pos: json!({}),
+        };
+        let lease = Joined {
+            app: self.app.clone(),
+            id: peer.id.clone(),
+        };
+        self.app.live.put(&peer)?;
+        self.tabs.insert(channel.to_owned(), (peer, lease));
+        Ok(())
+    }
+
+    // Reauthorize the connection and its page set in one database snapshot.
+    // No cached membership or page grant is used to issue a presence packet.
+    async fn check(&mut self, only: Option<&str>) -> Result<bool> {
+        let requested: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|(id, _)| only.is_none_or(|key| key == id.as_str()))
+            .map(|(id, (p, _))| (id.clone(), p.page.clone(), p.row.clone()))
+            .collect();
+        let (app, route, headers) = (self.app.clone(), self.route.clone(), self.headers.clone());
+        let (actor, grants) = blocking(move || {
+            let site = app.reg.resolve(&route.ws)?;
+            tx(&mut *site.db()?, false, |db| {
+                let actor = who(&app.cfg, &app.reg, &route, &headers, db)?;
+                let scope = Scope::new(&site, db, actor.clone())?;
+                let grants = requested
+                    .iter()
+                    .map(|(channel, page, row)| {
+                        (
+                            channel.clone(),
+                            page.is_empty() || scope.role(page) > 0,
+                            !row.is_empty()
+                                && scope.role(row) > 0
+                                && scope.cat.pages.get(row).is_some_and(|p| !p.dbid.is_empty()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                Ok((actor, grants))
+            })
+        })
+        .await?;
+        need(actor.id == self.actor.id && actor.public() == self.actor.public())?;
+        self.actor = actor;
+        let mut all_allowed = true;
+        for (channel, page, row) in grants {
+            let (p, _) = self.tabs.get_mut(&channel).ok_or_else(internal)?;
+            p.actor = self.actor.clone();
+            if !page {
+                self.app.live.presence(p);
+                p.page.clear();
+                p.pos = json!({});
+                all_allowed = false;
+            }
+            if !page || !row {
+                p.row.clear();
+            }
+            self.app.live.put(p)?;
+        }
+        Ok(all_allowed)
+    }
+
+    async fn signal(&mut self, message: &J) -> Result<()> {
+        need(message["user"] == self.actor.id)?;
+        let channel = if self.pooled {
+            let id = message["channel"].s();
+            need(ident(id) && id.len() <= 64)?;
+            if message["leave"] == true {
+                self.tabs.remove(id);
+                return Ok(());
+            }
+            if !self.tabs.contains_key(id) {
+                self.join(id)?;
+            }
+            id
+        } else {
+            ""
+        };
+        let (p, _) = self.tabs.get_mut(channel).ok_or_else(internal)?;
+        let target = message["page"].s();
+        need(!message["page"].yes() || ident(target))?;
+        let row = if !target.is_empty() && ident(message["row"].s()) {
+            message["row"].s()
+        } else {
+            ""
+        };
+        let changed = target != p.page || row != p.row;
+        if target != p.page {
+            self.app.live.presence(p);
+        }
+        p.page = target.to_owned();
+        p.row = row.to_owned();
+        p.pos = json!({});
+        if ident(message["block"].s()) {
+            p.pos["block"] = message["block"].clone();
+        }
+        for k in ["start", "end"] {
+            if message[k].as_u64().is_some_and(|v| v < 5_000_000) {
+                p.pos[k] = message[k].clone();
+            }
+        }
+        if changed {
+            self.check(Some(channel)).await?;
+        } else {
+            self.app.live.put(p)?;
+        }
+        self.app.live.presence(&self.tabs[channel].0);
+        Ok(())
+    }
+
+    async fn packet(&mut self, pending: &mut BTreeSet<&'static str>, presence: bool) -> Result<J> {
+        let mut body = json!({});
+        if presence {
+            let allowed = self.check(None).await?;
+            if !allowed {
+                pending.clear();
+                pending.insert("sync");
+            }
+            let mut pages = HashMap::new();
+            for (p, _) in self.tabs.values() {
+                if (self.pooled && p.page.is_empty()) || pages.contains_key(&p.page) {
+                    continue;
+                }
+                let visible = if pending.contains("portraits") {
+                    let app = self.app.clone();
+                    let viewer = p.clone();
+                    blocking(move || {
+                        tx(&mut *app.reg.resolve(&viewer.ws)?.db()?, false, |db| {
+                            app.live.visible(&viewer, Some(db))
+                        })
+                    })
+                    .await?
+                } else {
+                    self.app.live.visible(p, None)?
+                };
+                pages.insert(p.page.clone(), visible);
+            }
+            if self.pooled {
+                // Serialize each distinct page only once. The worker forwards
+                // just the requesting tab's channel and current page.
+                let channels = self
+                    .tabs
+                    .iter()
+                    .filter(|(_, (p, _))| !p.page.is_empty())
+                    .map(|(id, (p, _))| (id.as_str(), p.page.as_str()))
+                    .collect::<HashMap<_, _>>();
+                body = json!({"channels":channels,"peers":pages});
+            } else if allowed {
+                let p = &self.tabs[""].0;
+                body = json!({"page":p.page,"presence":pages.get(&p.page)});
+            }
+        }
+        body["events"] = json!(pending);
+        Ok(body)
+    }
+}
+
+async fn write_packet(socket: &mut WebSocket, value: J) -> Result<()> {
+    timeout(
+        Delay::from_secs(8),
+        socket.send(Message::Text(dump(&value).into())),
+    )
+    .await
+    .map_err(|_| internal())?
+    .map_err(|_| internal())
+}
+
 pub async fn session(mut socket: WebSocket, app: Arc<App>, r: Route, h: HeaderMap, actor: Actor) {
-    let mut p = Peer {
-        id: uid(),
-        ws: r.ws.clone(),
-        actor,
-        page: String::new(),
-        row: String::new(),
-        pos: json!({}),
-    };
-    let _guard = Joined {
-        app: app.clone(),
-        id: p.id.clone(),
-    };
     let mut rx = app.live.sender.subscribe();
+    let mut views = Channels {
+        app,
+        route: r,
+        headers: h,
+        actor,
+        pooled: false,
+        tabs: HashMap::new(),
+    };
     let mut pending = BTreeSet::new();
     let mut due = Instant::now() + Delay::from_secs(15);
     let mut next_check = due;
     let mut rate = std::collections::VecDeque::new();
-    let run:Result<()>=async{
- app.live.put(&p)?;
- loop{
- tokio::select!{
- biased;
- _=tokio::time::sleep_until(due.min(next_check))=>{
- if Instant::now()>=next_check{pending.insert("ping");}
- let with_presence=pending.contains("presence")||pending.contains("ping")||pending.contains("portraits");
- let mut body=json!({});
- if with_presence{
- if refresh(&app,&r,&h,&mut p).await?{
- let visible=if pending.contains("portraits"){
- let a=app.clone();let v=p.clone();
- blocking(move||tx(&mut *a.reg.resolve(&v.ws)?.db()?,false,|d|a.live.visible(&v,Some(d)))).await?
- }else{app.live.visible(&p,None)?};
- body=json!({"page":p.page,"presence":visible});
- }else{pending.clear();pending.insert("sync");}
- next_check=Instant::now()+Delay::from_secs(15);
- }
- body["events"]=json!(pending);
- timeout(Delay::from_secs(8),socket.send(Message::Text(dump(&body).into()))).await.map_err(|_|internal())?.map_err(|_|internal())?;
- pending.clear();due=Instant::now()+Delay::from_secs(15);
- },
- msg=socket.recv()=>{
- let Some(Ok(msg))=msg else{return Ok(())};
- let text=match msg{Message::Text(t)=>t,Message::Close(_)=>return Ok(()),Message::Ping(_)|Message::Pong(_)=>continue,_=>return Err(invalid())};
- need(text.chars().count()<1800)?;
- let m=parse(&text)?;
- need(m["user"]==p.actor.id)?;
- let stamp=Instant::now();
- while rate.front().is_some_and(|v|stamp.duration_since(*v)>Delay::from_secs(5)){rate.pop_front();}
- need(rate.len()<300)?;rate.push_back(stamp);
- let target=m["page"].s();need(!m["page"].yes()||ident(target))?;
- let row=if !target.is_empty()&&ident(m["row"].s()){m["row"].s()}else{""};
- let changed=target!=p.page||row!=p.row;
- if target!=p.page{app.live.presence(&p);}
- p.page=target.to_owned();p.row=row.to_owned();
- p.pos=json!({});
- if ident(m["block"].s()){p.pos["block"]=m["block"].clone();}
- for k in ["start","end"]{if m[k].as_u64().is_some_and(|v|v<5000000){p.pos[k]=m[k].clone();}}
- if changed{refresh(&app,&r,&h,&mut p).await?;}else{app.live.put(&p)?;}
- app.live.presence(&p);
- },
- ack=rx.recv()=>{
- let event=match ack{
- Ok(ev) if ev.ws.as_ref().is_none_or(|w|w==&p.ws)&&ev.page.as_ref().is_none_or(|k|k==&p.page)=>ev.event,
- Ok(_)=>continue,
- Err(broadcast::error::RecvError::Lagged(_))=>"sync",
- Err(_)=>return Ok(())
- };
- if pending.is_empty(){due=Instant::now()+Delay::from_millis(if event=="presence"{16}else{4});}
- pending.insert(event);
- }
- }
- }
- }.await;
+    let mut first = true;
+    let run: Result<()> = async {
+        views.join("")?;
+        loop {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(due.min(next_check)) => {
+                    if Instant::now() >= next_check { pending.insert("ping"); }
+                    let presence = ["presence", "ping", "portraits"].iter().any(|e|pending.contains(e));
+                    let packet = views.packet(&mut pending,presence).await?;
+                    if presence { next_check = Instant::now() + Delay::from_secs(15); }
+                    write_packet(&mut socket,packet).await?;
+                    pending.clear();
+                    due=Instant::now()+Delay::from_secs(15);
+                },
+                msg = socket.recv() => {
+                    let Some(Ok(msg)) = msg else { return Ok(()) };
+                    let text = match msg {
+                        Message::Text(t)=>t,
+                        Message::Close(_)=>return Ok(()),
+                        Message::Ping(_)|Message::Pong(_)=>continue,
+                        _=>return Err(invalid()),
+                    };
+                    need(text.chars().count()<1800)?;
+                    let m=parse(&text)?;
+                    let stamp=Instant::now();
+                    while rate.front().is_some_and(|v|stamp.duration_since(*v)>Delay::from_secs(5)){rate.pop_front();}
+                    need(rate.len()<300)?;
+                    rate.push_back(stamp);
+                    if first && m["pool"]==1 {
+                        need(!views.actor.public() && views.route.link.is_empty() &&
+                            m["user"]==views.actor.id && m["workspace"]==views.route.ws)?;
+                        if !sharing_enabled() {
+                            write_packet(&mut socket,json!({"pool":0})).await?;
+                            return Ok(());
+                        }
+                        views.check(None).await?;
+                        views.tabs.clear();
+                        views.pooled=true;
+                        write_packet(&mut socket,json!({"pool":1})).await?;
+                    } else {
+                        views.signal(&m).await?;
+                    }
+                    first=false;
+                },
+                ack=rx.recv()=>{
+                    let event=match ack {
+                        Ok(ev) if ev.ws.as_ref().is_none_or(|w|w==&views.route.ws) &&
+                            ev.page.as_ref().is_none_or(|page|views.tabs.values().any(|(p,_)|page==&p.page))=>ev.event,
+                        Ok(_)=>continue,
+                        Err(broadcast::error::RecvError::Lagged(_))=>"sync",
+                        Err(_)=>return Ok(()),
+                    };
+                    if pending.is_empty(){ due=Instant::now()+Delay::from_millis(if event=="presence"{16}else{4}); }
+                    pending.insert(event);
+                }
+            }
+        }
+    }.await;
     if run.is_err() {
         let _ = socket
             .send(Message::Close(Some(CloseFrame {

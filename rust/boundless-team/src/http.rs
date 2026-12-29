@@ -146,7 +146,7 @@ impl App {
             uploads: lane(1),
             requests: lane(120),
             payloads: lane(96),
-            sockets: lane(120),
+            sockets: lane(live::CONNECTION_LIMIT),
         }))
     }
     fn rate(&self, key: String, max: usize) -> Result<()> {

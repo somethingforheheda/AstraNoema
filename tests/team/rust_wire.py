@@ -225,3 +225,59 @@ def test_worker_sees_live_edits_and_notifies_on_commit(models):
         request(browser, "approve", id=plan["id"], shared=True)
         assert "sync" in ws.receive_json()["events"]
         assert post(peer, "sync")["doc"]["pages"][pid]["title"] == "更新后的计划"
+
+
+def test_shared_live_keeps_channels_independent_and_revalidates_access(server):
+    app, owner, _ = server
+    state = post(owner, "sync")
+    first = state["doc"]["home"]
+    second = api.make_page(title="Hidden on the wire", markdown="A separate draft")
+    commit(owner, state, {second["id"]: second})
+    peer = add(app, owner, "two_tabs")
+    user = post(peer, "me")["user"]["id"]
+    for page in [first, second["id"]]:
+        post(owner, "grant", page=page, target=user, role=4)
+    snap = post(owner, "sync")
+    a, b = snap["doc"]["pages"][first]["blocks"][:2]
+    assert peer.get("/mode.json").json()["sharedLive"] == 1
+
+    with peer.websocket_connect("/live", headers={"origin": ORIGIN}) as stream:
+        stream.send_json({"pool": 1, "user": user, "workspace": ""})
+        assert stream.receive_json() == {"pool": 1}
+
+        def position(channel, page, block):
+            stream.send_json({"user": user, "channel": channel, "page": page, "block": block, "start": 2, "end": 4})
+
+        def wait_for(expected):
+            for _ in range(12):
+                packet = stream.receive_json()
+                assert "Hidden on the wire" not in str(packet) and "A separate draft" not in str(packet)
+                if packet.get("channels") == expected:
+                    return packet["peers"]
+            pytest.fail("missing pooled presence")
+
+        position("one", first, a["id"])
+        position("two", first, b["id"])
+        position("three", second["id"], second["blocks"][0]["id"])
+        positions = wait_for({"one": first, "two": first, "three": second["id"]})
+        assert {p["block"] for p in positions[first]} == {a["id"], b["id"]}
+        assert all(p["start"] == 2 and p["end"] == 4 and "row" not in p for p in positions[first])
+        assert len(positions[second["id"]]) == 1
+        # A tab cannot accidentally retire its sibling's conflict guard.
+        for offset in (0, 1):
+            page = copy.deepcopy(snap["doc"]["pages"][first])
+            page["blocks"][offset]["html"] = "Another writer"
+            post(owner, "commit", 409, aiWrite=True, versions=snap["versions"], delta={"pages": {first: page}})
+        stream.send_json({"user": user, "channel": "one", "leave": True})
+        positions = wait_for({"two": first, "three": second["id"]})
+        assert [p["block"] for p in positions[first]] == [b["id"]]
+        allowed = copy.deepcopy(snap["doc"]["pages"][first])
+        allowed["blocks"][0]["html"] = "Released"
+        post(owner, "commit", aiWrite=True, versions=snap["versions"], delta={"pages": {first: allowed}})
+        assert "sync" in stream.receive_json()["events"]
+        post(owner, "grant", page=second["id"], target=user, role=0)
+        assert second["id"] not in post(peer, "sync")["doc"]["pages"]
+        position("two", first, b["id"])
+        positions = wait_for({"two": first})
+        assert second["id"] not in positions
+        assert positions[first][0]["block"] == b["id"]

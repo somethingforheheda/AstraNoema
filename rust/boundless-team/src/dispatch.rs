@@ -65,6 +65,9 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
         if !u.public() && std::env::var("BOUNDLESS_YJS").as_deref() != Ok("0") {
             result["yProtocol"] = 1.into();
         }
+        if !u.public() && crate::live::sharing_enabled() {
+            result["sharedLive"] = 1.into();
+        }
         if !u.public() && std::env::var("BOUNDLESS_STAGED_PAGES").as_deref() != Ok("0") {
             result["stagedPages"] = 1.into();
             result["bodySearch"] = 1.into();

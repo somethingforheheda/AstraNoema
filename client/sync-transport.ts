@@ -1,5 +1,6 @@
 import { validateDoc } from '../public/model.js'
 import { base, config, Issue, send, type IDMap, type Page, type Version } from './net'
+import { sharedLink, type LiveLink, type LiveScope } from './live-pool'
 import { ActiveDocuments, encodeCommit, expandUpdates, type YCommit } from './y-document'
 import {
   checkCursor, decodeLivePacket, decodeSnapshot, encodePresenceSignal, identity,
@@ -40,6 +41,7 @@ export class SyncTransport {
   private readonly signal: AbortSignal
   private reconnectTimer = 0
   private failures = 0
+  private dedicated = false
   private reconnect?: () => void
   private readonly documents = new ActiveDocuments()
   private readonly wire = new WeakMap<Commit, YCommit>()
@@ -158,23 +160,22 @@ export class SyncTransport {
     this.reconnect()
   }
 
-  connectLive(handlers: LiveHandlers) {
+  connectLive(handlers: LiveHandlers, scope?: LiveScope): LiveLink {
     this.cancelReconnect()
     let opened: number | undefined
-    const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + base + '/live')
-    socket.onopen = () => {
+    const open = () => {
       if (!handlers.isCurrent()) return
       opened = Date.now()
       handlers.onOpen()
     }
-    socket.onmessage = event => {
+    const message = (data: unknown) => {
       if (!handlers.isCurrent()) return
-      const packet = decodeLivePacket(event.data)
+      const packet = decodeLivePacket(data)
       if (packet) handlers.onPacket(packet)
     }
-    socket.onclose = event => {
+    const close = (code: number) => {
       if (!handlers.isCurrent() || this.signal.aborted) return
-      const denied = [1008, 4401, 4403, 4404].includes(event?.code)
+      const denied = [1008, 4401, 4403, 4404].includes(code)
       handlers.onClose(denied)
       if (denied || !handlers.isCurrent() || this.signal.aborted) return
       if (opened !== undefined && Date.now() - opened >= 10000) this.failures = 0
@@ -187,10 +188,26 @@ export class SyncTransport {
       if (typeof navigator === 'undefined' || navigator.onLine !== false)
         this.reconnectTimer = window.setTimeout(resume, retryDelay(this.failures++))
     }
+    if (scope && config.sharedLive === 1 && !config.public && !this.dedicated &&
+        config.actor?.id === scope.user && base === (scope.workspace ? '/w/' + scope.workspace : '')) {
+      const link = sharedLink(scope, {
+        valid: () => handlers.isCurrent() && !this.signal.aborted,
+        open, message, close,
+        fallback: () => {
+          this.dedicated = true
+          if (handlers.isCurrent() && !this.signal.aborted) handlers.onReconnect()
+        },
+      })
+      if (link) return link
+    }
+    const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + base + '/live')
+    socket.onopen = open
+    socket.onmessage = event => message(event.data)
+    socket.onclose = event => close(event?.code)
     return socket
   }
 
-  sendPresence(socket: WebSocket | undefined, signal: PresenceSignal) {
+  sendPresence(socket: LiveLink | undefined, signal: PresenceSignal) {
     if (socket?.readyState !== 1 || this.signal.aborted) return
     const frame = encodePresenceSignal(signal)
     if (frame) socket.send(frame)

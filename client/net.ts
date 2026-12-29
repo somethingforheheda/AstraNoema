@@ -119,6 +119,7 @@ type RuntimeConfig = import('../public/storage.js').NotebookStore['config'] & {
   yProtocol?: number
   stagedPages?: number
   bodySearch?: number
+  sharedLive?: number
   actor?: Readonly<Person> | null
   lab?: boolean
   public?: boolean
@@ -174,6 +175,13 @@ function headers(id?: string) {
 type JsonRoute = '/api/team' | '/api/ai' | '/api/site'
 type TextRoute = '/api/extract' | '/api/transcribe'
 
+type SharedRead = (text: string, signal?: AbortSignal) => Promise<Response | undefined> | undefined
+let sharedRead: SharedRead | undefined
+export function bindSharedReads(read: SharedRead) {
+  sharedRead = read
+  return () => { if (sharedRead === read) sharedRead = undefined }
+}
+
 // Capture the owner BEFORE fetch, including an unauthenticated start. The
 // server may respond after a fresh session has already opened in this tab.
 export async function post(
@@ -201,10 +209,19 @@ export async function post(
   }
   current()
   const removal = teamAction === 'workspace-delete' && scope ? currentGeneration() : ''
-  const response = await fetch(site ? route : base + route, {
-    method: 'POST', headers: { ...headers(id ?? account?.id), ...content }, body, signal,
-    ...(site && { redirect: 'error' }),
-  })
+  // Share only the exact, read-only wire actions. Each tab still verifies
+  // its own live identity and authorization before decoding the response.
+  const grouped = sharedRead && route === '/api/team' && !site && !isPublicPath && !config.public &&
+    (teamAction === 'sync' || teamAction === 'page-bodies') && typeof body === 'string'
+    ? sharedRead(body, signal) : undefined
+  let response = grouped ? await grouped : undefined
+  if (!response) {
+    current()
+    response = await fetch(site ? route : base + route, {
+      method: 'POST', headers: { ...headers(id ?? account?.id), ...content }, body, signal,
+      ...(site && { redirect: 'error' }),
+    })
+  }
   // A sibling's directory or a concurrent sync may report the deletion
   // before the initiating tab gets its acknowledgement. Only this in-flight
   // success may finish, for the original workspace and login.
