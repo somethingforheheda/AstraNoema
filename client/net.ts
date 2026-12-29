@@ -378,6 +378,36 @@ export async function send<T = Data>(
   }
   return data
 }
+// Browsers cap fetch keepalive request bodies at 64 KiB. Keep headroom for
+// headers and UTF-8 expansion while keeping the same actor and session fences.
+const KEEPALIVE_MAX_BYTES = 60_000
+export function sendKeepalive(action: 'commit', body: Data): boolean {
+  if (isPublicPath || config.public) return false
+  const owner = config.actor
+  const id = owner?.id
+  if (expired || expiringLogin || !owner || !id || owner === signedOut) return false
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
+  let payload: string
+  try {
+    payload = JSON.stringify({ ...body, action })
+  } catch {
+    return false
+  }
+  if (payload.length > KEEPALIVE_MAX_BYTES) return false
+  if (payload.length * 3 > KEEPALIVE_MAX_BYTES && new TextEncoder().encode(payload).byteLength > KEEPALIVE_MAX_BYTES)
+    return false
+  try {
+    void fetch(base + '/api/team', {
+      method: 'POST',
+      headers: headers(id),
+      body: payload,
+      keepalive: true,
+    }).catch(() => {})
+    return true
+  } catch {
+    return false
+  }
+}
 export const ai = <T = Data>(action: string, data: Data = {}, signal?: AbortSignal) =>
   send<T>(action, data, '/api/ai', signal)
 

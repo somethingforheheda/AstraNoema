@@ -1,5 +1,5 @@
 import { validateDoc } from '../public/model.js'
-import { base, config, Issue, send, type IDMap, type Page, type Version } from './net'
+import { base, config, Issue, send, sendKeepalive, type IDMap, type Page, type Version } from './net'
 import { sharedLink, type LiveLink, type LiveScope } from './live-pool'
 import { ActiveDocuments, encodeCommit, expandUpdates, type YCommit } from './y-document'
 import {
@@ -147,6 +147,19 @@ export class SyncTransport {
       ? checked(decodeSnapshot(await request('sync', cursor), cursor), started)
       : await this.pull(cursor)
     if (current()) return snap
+  }
+
+  keepaliveCommit(
+    body: Commit,
+    checkpoint?: { pages: IDMap<Page>; versions: Version; deferred?: (id: string) => boolean },
+  ): boolean {
+    if (this.signal.aborted) return false
+    let encoded = this.wire.get(body)
+    if (!encoded) {
+      encoded = checkpoint ? encodeCommit(body, checkpoint.pages, this.documents) : body
+      this.wire.set(body, encoded)
+    }
+    return sendKeepalive('commit', checkpoint ? { ...encoded, yProtocol: 1 } : encoded)
   }
 
   private cancelReconnect() {

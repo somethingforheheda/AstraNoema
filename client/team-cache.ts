@@ -4,8 +4,8 @@ import type { Notebook, Page, State, Version } from './net'
 import { canIndex, pagePositions, preparePositions } from './search-cache'
 import { decodePositions, positionScope, searchFormat, type SearchSnapshot } from './search-positions'
 import {
-  active, allStores, cachedWorkspaceScopes, clearTeamCache, currentGeneration, done, openDb, retireWorkspaceScope,
-  startTeamCache, stores,
+  active, allStores, cachedDb, cachedWorkspaceScopes, clearTeamCache, currentGeneration, done,
+  draftSpoolPrefix, dropCachedDb, openDb, retireWorkspaceScope, startTeamCache, stores,
 } from './cache-session'
 import { sameCacheAccess } from './cache-access'
 import { accessKeys as requiredMaps, isId, mergeAccess, type Access, type FullSnapshot, type Increment, type Identity } from './sync-contract'
@@ -147,8 +147,8 @@ export class TeamCache {
         read(tx.objectStore('imports').getAllKeys()),
       ])
       if (!active(this.token) || !current()) return
-      // Add dormant scopes known only to IDB. Recheck the opening time
-      // below so a fresh membership can supersede this snapshot.
+      // Add dormant scopes known only to IDB. Recheck the
+      // opening time below so a fresh membership can supersede this snapshot.
       for (const key of keys) if (typeof key === 'string') scopes.add(key)
       for (const group of [edits, imports]) for (const key of group)
         if (typeof key === 'string') scopes.add(key.split('\0')[0])
@@ -172,6 +172,7 @@ export class TeamCache {
   beginJournal(tab: string) {
     if (!active(this.token)) return
     this.journal = tab
+    void openDb()
     try {
       const marker = 'bl-edit:' + this.key
       this.previous = sessionStorage.getItem(marker) || ''
@@ -250,11 +251,91 @@ export class TeamCache {
     else window.setTimeout(run, 120)
   }
 
+  private spoolKey(key: string) {
+    return draftSpoolPrefix + key
+  }
+
+  private writeSpool(record: Recovery): string {
+    if (!active(this.token)) return ''
+    try {
+      if (typeof localStorage === 'undefined') return ''
+      const text = JSON.stringify(record)
+      if (text.length > 262_144) return ''
+      const sk = this.spoolKey(record.key)
+      localStorage.setItem(sk, text)
+      if (!active(this.token)) {
+        localStorage.removeItem(sk)
+        return ''
+      }
+      return text
+    } catch {
+      return ''
+    }
+  }
+
+  private readSpoolKey(key: string): Recovery | null {
+    try {
+      if (typeof localStorage === 'undefined') return null
+      const raw = localStorage.getItem(this.spoolKey(key))
+      if (!raw) return null
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Recovery
+      localStorage.removeItem(this.spoolKey(key))
+      return null
+    } catch {
+      try { localStorage.removeItem(this.spoolKey(key)) } catch { /* ignore */ }
+      return null
+    }
+  }
+
+  private removeSpool(key: string, expected?: Recovery): boolean {
+    try {
+      if (typeof localStorage === 'undefined') return false
+      const sk = this.spoolKey(key)
+      if (!expected) {
+        const had = localStorage.getItem(sk) !== null
+        if (had) localStorage.removeItem(sk)
+        return had
+      }
+      const existing = this.readSpoolKey(key)
+      if (!existing) return false
+      if (existing.generation !== this.token || (Number(existing.at) || 0) <= expected.at) {
+        localStorage.removeItem(sk)
+        return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  private readScopeSpool(): Recovery[] {
+    const out: Recovery[] = []
+    if (!active(this.token)) return out
+    try {
+      if (typeof localStorage === 'undefined' || typeof localStorage.key !== 'function') return out
+      const prefix = draftSpoolPrefix + this.key + '\0'
+      const matched: string[] = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i)
+        if (key?.startsWith(prefix)) matched.push(key.slice(draftSpoolPrefix.length))
+      }
+      for (const key of matched) {
+        const entry = this.readSpoolKey(key)
+        if (entry) out.push(entry)
+      }
+    } catch { /* localStorage is optional */ }
+    return out
+  }
+
   async hasDraft(edit: Recovery) {
     try {
+      if (!active(this.token)) return false
+      const key = this.key + '\0' + edit.tab
+      const spooled = this.readSpoolKey(key)
+      if (spooled?.generation === this.token && spooled.at === edit.at) return true
       const db = await openDb()
       if (!db || !active(this.token)) return false
-      const key = this.key + '\0' + edit.tab
       const current = await read(db.transaction('drafts', 'readonly').objectStore('drafts').get(key))
       return active(this.token) && current?.generation === this.token && current.at === edit.at
     } catch {
@@ -262,13 +343,38 @@ export class TeamCache {
     }
   }
 
-  async journalWrite(edit: PendingEdit | null, remove?: Recovery) {
+  async journalWrite(edit: PendingEdit | null, remove?: Recovery, urgent = false) {
     if (!this.journal || !active(this.token)) return false
+    const key = this.key + '\0' + (remove?.tab ?? this.journal)
+    let mirror = ''
+    let removedSpool = false
+    if (edit) {
+      const record: Recovery = { ...edit, tab: this.journal, generation: this.token, key }
+      // IndexedDB commits asynchronously and Chromium can abort uncommitted
+      // transactions during reload/close. Mirror urgent unload drafts into the
+      // generation-fenced spool until the corresponding transaction commits.
+      if (urgent) mirror = this.writeSpool(record)
+    } else {
+      removedSpool = this.removeSpool(key, remove)
+    }
     try {
-      const db = await openDb()
-      if (!db || !active(this.token)) return false
-      const key = this.key + '\0' + (remove?.tab ?? this.journal)
-      const tx = db.transaction('drafts', 'readwrite')
+      // Start the IndexedDB transaction synchronously when a handle is already
+      // open so beforeunload/pagehide drafts queue before the document tears down.
+      let db = cachedDb()
+      let tx: IDBTransaction | undefined
+      if (db) {
+        try {
+          tx = db.transaction('drafts', 'readwrite')
+        } catch {
+          dropCachedDb(db)
+          db = null
+        }
+      }
+      if (!tx) {
+        db = await openDb()
+        if (!db || !active(this.token)) return !!mirror || removedSpool
+        tx = db.transaction('drafts', 'readwrite')
+      }
       const ready = done(tx)
       const table = tx.objectStore('drafts')
       if (edit) {
@@ -280,22 +386,44 @@ export class TeamCache {
         }
       } else if (remove) {
         const existing = await read(table.get(key))
-        if (existing?.at === remove.at && existing?.generation === this.token && active(this.token)) table.delete(key)
+        if (existing?.generation === this.token && (Number(existing.at) || 0) <= remove.at && active(this.token))
+          table.delete(key)
       } else table.delete(key)
-      return await ready
+      const saved = await ready
+      if (saved && mirror && active(this.token)) {
+        // A second unload signal may already have written a newer snapshot,
+        // even within the same millisecond. Only retire this exact copy.
+        try {
+          const sk = this.spoolKey(key)
+          if (localStorage.getItem(sk) === mirror) localStorage.removeItem(sk)
+        } catch { /* a later server acknowledgment can still retire it */ }
+      }
+      return saved || !!mirror || removedSpool
     } catch {
-      return false
+      return !!mirror || removedSpool
     }
   }
 
   async recoverable(access: number, rev: number, registryAccessFloor?: number): Promise<Recovery[]> {
     if (!this.journal || !active(this.token)) return []
     try {
+      const spooled = this.readScopeSpool()
       const db = await openDb()
-      if (!db || !active(this.token)) return []
-      const table = db.transaction('drafts', 'readonly').objectStore('drafts')
-      const edits: Recovery[] = await read(table.getAll(prefixRange(this.key)))
-      if (!edits.length || !active(this.token)) return []
+      if (!active(this.token)) return []
+      let idbEdits: Recovery[] = []
+      if (db) {
+        const table = db.transaction('drafts', 'readonly').objectStore('drafts')
+        idbEdits = await read(table.getAll(prefixRange(this.key)))
+      }
+      if (!active(this.token)) return []
+      const merged = new Map<string, Recovery>()
+      for (const d of [...idbEdits, ...spooled]) {
+        if (!d?.key || typeof d.key !== 'string') continue
+        const prev = merged.get(d.key)
+        if (!prev || (Number(d.at) || 0) >= (Number(prev.at) || 0)) merged.set(d.key, d)
+      }
+      const edits = [...merged.values()]
+      if (!edits.length) return []
       const leases = await globalThis.navigator?.locks?.query?.().catch(() => undefined)
       const holding = new Set(leases?.held?.map(l => l.name))
       const available = []

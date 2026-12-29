@@ -1,6 +1,7 @@
 // Lost replies are different from unsent uploads. Keep the first create
 // response behind a gate while the actual editor queues its next two edits.
 import assert from 'node:assert/strict'
+import './unload-last-save.mjs'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'

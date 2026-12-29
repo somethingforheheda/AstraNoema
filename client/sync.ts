@@ -309,7 +309,7 @@ export class Sync {
     this.draftTimer = window.setTimeout(() => this.saveDraft(), 70)
   }
 
-  private saveDraft() {
+  private saveDraft(urgent = false) {
     clearTimeout(this.draftTimer)
     this.draftTimer = 0
     if (!this.cache?.valid() || !this.session.live || this.public || (!this.pending && !this.dirty)) return
@@ -339,7 +339,7 @@ export class Sync {
     }
     this.hasDraft = !!edit
     const journal = edit && this.paused ? { ...edit, needsReview: true } : edit
-    void this.cache.journalWrite(journal).then(ok => {
+    void this.cache.journalWrite(journal, undefined, urgent).then(ok => {
       if (!ok && this.hasDraft && S.disconnected && !this.draftWarning && this.session.live) {
         this.draftWarning = true
         toast('此设备无法保存离线草稿，请保留当前标签页', null, null, 8000)
@@ -615,14 +615,19 @@ export class Sync {
     window.boundlessName = (id) => this.info.people.find((p) => p.id === id)?.name || '成员'
     window.addEventListener('beforeunload', (e) => {
       if (this.session.live && (this.dirty || this.pending || S.uploads)) {
-        this.saveDraft()
+        this.saveDraft(true)
+        // Chromium can finish closing a tab before pagehide gets a chance
+        // to send anything. Start the idempotent save while the page is live.
+        this.flushOnUnload()
         e.preventDefault()
         e.returnValue = ''
       }
     }, { signal })
     window.addEventListener('pagehide', () => {
-      this.saveDraft()
-      if (this.dirty) void this.flush()
+      this.saveDraft(true)
+      if (this.public || S.uploads) {
+        if (this.dirty) void this.flush()
+      } else this.flushOnUnload()
     }, { signal })
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -973,6 +978,55 @@ export class Sync {
     }
   }
 
+  private prepareDelta(delta: Changes) {
+    if (this.fullCheck) Object.assign(delta, workspaceDelta(S.base, S.doc))
+    else {
+      const changes: Record<string, Page> = {}
+      for (const id of this.affected) if (S.doc.pages[id]) changes[id] = S.doc.pages[id]
+      delta.pages = changes
+    }
+    return partitionSpaceCommit(delta, queuedCreations(delta, this.pendingSpaces, S.base, this.versions))
+  }
+
+  private flushOnUnload() {
+    if (!this.session.live || this.public || this.paused || this.compose || S.uploads) return
+    const checkpoint = config.yProtocol === 1 && !this.public
+      ? { pages: S.base.pages, versions: this.versions, deferred: this.pages ? (id: string) => this.bodyPending(id) : undefined }
+      : undefined
+    // If a single commit is already in flight with no newer local edits, resend
+    // the exact request ID with keepalive so unload cancellation cannot drop it.
+    if (!this.dirty && this.pending && !this.pending.acknowledged) {
+      this.transport.keepaliveCommit(this.pending.body, checkpoint)
+      return
+    }
+    // When both an in-flight commit and newer dirty edits exist, leave the full
+    // delta to the synchronous IndexedDB draft rather than racing two commits.
+    if (!this.dirty || this.pending) return
+    const delta: Changes = {}
+    const prepared = this.prepareDelta(delta)
+    if (prepared.deferred) return
+    if (this.pages && Object.keys(delta.pages ?? {}).some(id => this.bodyPending(id))) return
+    const sent: Changes = clone(delta)
+    if (!Object.keys(sent).length && !this.nextMeeting && !this.pendingAiWrite && !prepared.createInSpace) return
+    omitLocalUploads(sent, S.base)
+    const data = buildCommitBody({
+      cursor: { since: S.rev, access: this.access },
+      delta: sent,
+      currentVersions: this.versions,
+      requestId: uid(),
+      reason: this.reason,
+      meeting: this.nextMeeting,
+      aiWrite: this.pendingAiWrite,
+      createInSpace: prepared.createInSpace,
+    })
+    if (!this.transport.keepaliveCommit(data, checkpoint)) return
+    this.nextMeeting = undefined
+    this.pendingAiWrite = false
+    this.pending = { body: data, serial: S.editSerial, deferred: false }
+    // Keep the normal dirty flag and timer. If navigation is cancelled the
+    // next exchange must still obtain an acknowledgment for this same ID.
+  }
+
   private async request(pull: boolean) {
     const retry = this.pending
     const dirty = this.dirty || !!retry
@@ -983,13 +1037,7 @@ export class Sync {
     let createInSpace: CreateInSpace | undefined
     let deferred = false
     if (dirty && !retry) {
-      if (this.fullCheck) Object.assign(delta, workspaceDelta(S.base, S.doc))
-      else {
-        const changes: Record<string, Page> = {}
-        for (const id of this.affected) if (S.doc.pages[id]) changes[id] = S.doc.pages[id]
-        delta.pages = changes
-      }
-      const prepared = partitionSpaceCommit(delta, queuedCreations(delta, this.pendingSpaces, S.base, this.versions))
+      const prepared = this.prepareDelta(delta)
       createInSpace = prepared.createInSpace
       deferred = prepared.deferred
     }

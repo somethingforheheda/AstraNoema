@@ -81,7 +81,7 @@ client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs co
 PARITY = """
 ime-composition.mjs markdown-shortcuts.mjs block-attributes.mjs
 calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
-teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
+teamspace-create.mjs unload-last-save.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
 block-workflows.mjs toggle-branches.mjs gesture-final.mjs page-layout.mjs page-outline.mjs collections.mjs import-resume.mjs pdf-evidence.mjs ocr-scan.jpg typst-preview.mjs staged-pages.mjs page-demand.mjs shared-index.mjs shared-live.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs comment-spans.mjs

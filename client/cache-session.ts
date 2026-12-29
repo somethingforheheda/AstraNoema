@@ -13,10 +13,12 @@ export const stores = ['meta', 'pages', 'dbs']
 export const allStores = [...stores, 'drafts', 'imports']
 
 let connection: Promise<IDBDatabase | null> | undefined
+let opened: IDBDatabase | null = null
 let generation = ''
 let stopped = false
 let cleanup: Promise<void> | undefined
 const workspacePrefix = 'bl-workspace:'
+export const draftSpoolPrefix = 'bl-draft:'
 let fence = ''
 let lease = ''
 let retired = false
@@ -53,6 +55,15 @@ export function active(token: string): boolean {
     (!fence || (!!lease && stamp(fence) === lease))
 }
 
+export function cachedDb(): IDBDatabase | null {
+  return opened
+}
+
+export function dropCachedDb(db: IDBDatabase) {
+  if (opened === db) opened = null
+  connection = undefined
+}
+
 export function openDb(): Promise<IDBDatabase | null> {
   const factory = localDatabase()
   if (!factory) return Promise.resolve(null)
@@ -67,6 +78,7 @@ export function openDb(): Promise<IDBDatabase | null> {
     const abandon = () => {
       abandoned = true
       clearTimeout(timeout)
+      connection = undefined
       resolve(null)
     }
     const timeout = window.setTimeout(abandon, 1600)
@@ -78,16 +90,22 @@ export function openDb(): Promise<IDBDatabase | null> {
         db.close()
         return
       }
+      opened = db
       db.onversionchange = () => {
+        if (opened === db) opened = null
         db.close()
         connection = undefined
       }
       db.onclose = () => {
+        if (opened === db) opened = null
         connection = undefined
       }
       resolve(db)
     }
-  }).catch(() => null)
+  }).catch(() => {
+    connection = undefined
+    return null
+  })
   return connection
 }
 
@@ -182,6 +200,7 @@ function clearAccountLocalStorage(token: string, user: string) {
       if (!key) continue
       if (
         key.startsWith(workspacePrefix) ||
+        key.startsWith(draftSpoolPrefix) ||
         key.startsWith('bn-media-pref:') ||
         key === 'bn-media-cleared' ||
         (key.startsWith('boundless-view-') && (!user || (key !== ownView && !key.endsWith(ownChildSuffix))))
@@ -269,14 +288,31 @@ export function cachedWorkspaceScopes(token: string, before = performance.timeOr
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i)
+      if (key?.startsWith(draftSpoolPrefix)) {
+        const scope = key.slice(draftSpoolPrefix.length).split('\0')[0]
+        if (childOf(scope, token) && marker(workspacePrefix + scope, token).created < before && !scopes.includes(scope))
+          scopes.push(scope)
+        continue
+      }
       if (!key?.startsWith(workspacePrefix)) continue
       const scope = key.slice(workspacePrefix.length)
       if (!childOf(scope, token)) continue
       const { created } = marker(key, token)
-      if (created && created < before) scopes.push(scope)
+      if (created && created < before && !scopes.includes(scope)) scopes.push(scope)
     }
   } catch { /* storage can become unavailable */ }
   return scopes
+}
+
+function clearScopeDraftSpool(scope: string) {
+  try {
+    if (typeof localStorage === 'undefined' || typeof localStorage.key !== 'function') return
+    const prefix = draftSpoolPrefix + scope + '\0'
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(prefix)) localStorage.removeItem(key)
+    }
+  } catch { /* localStorage is optional */ }
 }
 
 export function retireWorkspaceScope(scope: string, token: string, before = Infinity): boolean {
@@ -284,6 +320,7 @@ export function retireWorkspaceScope(scope: string, token: string, before = Infi
   const key = workspacePrefix + scope
   const { epoch, created } = marker(key, token)
   if (created >= before) return false
+  clearScopeDraftSpool(scope)
   try { localStorage.removeItem(childViewKey(scope)) } catch { /* optional view preferences */ }
   if (epoch && !created) return true
   try {

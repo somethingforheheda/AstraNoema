@@ -382,3 +382,36 @@ test('only the acknowledged deletion returns after the same workspace has alread
     await assert.rejects(child.send('workspace-delete'), { status: scenario === 'actor' ? 409 : 401 })
   }
 })
+
+test('only urgent edits are mirrored and a finished IDB write retires only its own snapshot', async () => {
+  const { tab, storage, fill } = browser()
+  const { cache } = await tab('x')
+  const key = 'bl-draft:' + origin + '|/w/x|owner\0tab'
+  const ordinary = cache.journalWrite({ at: 1 })
+  assert.equal(storage.has(key), false)
+  assert.equal(await ordinary, true)
+  const first = cache.journalWrite({ at: 2, delta: 'old' }, undefined, true)
+  const next = cache.journalWrite({ at: 2, delta: 'new' }, undefined, true)
+  assert.equal(JSON.parse(storage.get(key)).delta, 'new')
+  assert.equal(await first, true)
+  assert.equal(JSON.parse(storage.get(key)).delta, 'new')
+  assert.equal(await next, true)
+  assert.equal(storage.has(key), false)
+  fill()
+  assert.equal(await cache.journalWrite({ at: 3 }, undefined, true), true)
+  assert.equal(storage.has(key), false)
+})
+
+test('retiring a workspace clears its unload copy even before IDB opens or commits', async () => {
+  const { tab, storage } = browser()
+  const child = await tab('x'), main = await tab('')
+  const scope = origin + '|/w/x|owner'
+  const key = 'bl-draft:' + scope + '\0tab'
+  const writing = child.cache.journalWrite({ at: 2 }, undefined, true)
+  assert.equal(storage.has(key), true)
+  assert.equal(main.retireWorkspaceScope(scope, main.currentGeneration()), true)
+  assert.equal(storage.has(key), false)
+  await writing
+  assert.equal(await child.cache.journalWrite({ at: 3 }, undefined, true), false)
+  assert.equal(storage.has(key), false)
+})
