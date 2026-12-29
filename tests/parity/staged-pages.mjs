@@ -80,7 +80,10 @@ test('large cold starts prioritize the linked page, isolate delayed reads and pr
     for(const kind of ['md','zip']){
       await tab.locator('#sidebar .bl-side-settings').click()
       await tab.locator('#dialog .bl-settings-nav-btn',{hasText:/^(导入|Import)$/}).click()
-      const choice=tab.locator('#dialog button').filter({hasText:kind==='md'?/Markdown|选择.*md/i:/选择 \.zip|ZIP|Notion/i}).first()
+      // Match the format heading. Both the ZIP description and the folder
+      // import mention Markdown, and the drop zone accepts several formats.
+      const heading=kind==='md'?/^Markdown (?:或纯文本|or plain text)$/:/^Notion .*\(\.zip\)$/
+      const choice=tab.locator('#dialog button.bl-set-card').filter({has:tab.locator('strong',{hasText:heading})})
       if(kind==='md'){
         const [picker]=await Promise.all([tab.waitForEvent('filechooser'),choice.click()])
         await picker.setFiles({name:'blocked.md',mimeType:'text/markdown',buffer:Buffer.from('# 稍后导入')})

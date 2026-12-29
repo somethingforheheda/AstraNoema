@@ -5,6 +5,7 @@ import {cancelUpload} from './storage.js'
 import {S, sessionOwner, activeWorkspaceName, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
 import {importFingerprint, openReceipt} from './import-receipt.js'
 import {openSourceImport} from './source-import.js'
+import {openCalendarImport} from './calendar-import.js'
 import {clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
 import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptEdit, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
@@ -1082,6 +1083,10 @@ async function handleDroppedFiles(fileList) {
     openSourceImport(files[0]);
     return;
   }
+  if (files.length === 1 && /\.ics$/i.test(files[0].name)) {
+    openCalendarImport(files[0]);
+    return;
+  }
   const zip = files.find((f) => /\.zip$/i.test(f.name));
   if (zip) {
     await importExported(false, [zip]);
@@ -1117,7 +1122,7 @@ async function handleDroppedFiles(fileList) {
     ;
     return;
   }
-  toast(L("\u6682\u4E0D\u652F\u6301\u8BE5\u6587\u4EF6\u683C\u5F0F\uFF0C\u8BF7\u62D6\u5165 .md\u3001.csv\u3001.zip \u6216 .ink \u6587\u4EF6", "Unsupported file type. Drop .md, .csv, .zip or .ink files."));
+  toast(L("\u8BF7\u62D6\u5165\u7B14\u8BB0\u3001\u8868\u683C\u3001\u5355\u4E2A .ics \u65E5\u5386\u6216\u5907\u4EFD\u6587\u4EF6\u3002", "Drop notes, a table, a single .ics calendar or a backup."));
 }
 function importMenu() {
   const choose = async (type, many, fn) => {
@@ -1136,7 +1141,7 @@ function importMenu() {
       class: "import-dropzone",
       onclick: async () => {
         try {
-          const files = await pickFiles(".md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json", true);
+          const files = await pickFiles(".md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json,.ics", true);
           if (files.length) await handleDroppedFiles(files);
         } catch (e) {
           fail(e);
@@ -1160,7 +1165,7 @@ function importMenu() {
       }
     },
     div("import-dropzone-title", icon("upload", 18), span("", L("\u62D6\u62FD\u6587\u4EF6\u5230\u6B64\u5904\uFF0C\u6216\u70B9\u51FB\u9009\u62E9\u6587\u4EF6", "Drop files here, or click to browse"))),
-    div("meta", L("\u81EA\u52A8\u8BC6\u522B .md / .txt\u3001.csv / .tsv\u3001Notion .zip \u4E0E .ink \u5907\u4EFD", "Auto-detects .md/.txt, .csv/.tsv, Notion .zip & .ink backups"))
+    div("meta", L("\u652F\u6301\u6587\u7AE0\u3001\u8868\u683C\u3001.ics \u65E5\u5386\u3001Notion .zip \u4E0E .ink \u5907\u4EFD", "Articles, tables, .ics calendars, Notion .zip and .ink backups"))
   );
   modal([modalHead(L("\u5BFC\u5165", "Import")), div(
     "modal-body",
@@ -1168,6 +1173,9 @@ function importMenu() {
     line(),
     item("book", L("\u7F51\u9875\u526A\u85CF\u4E0E\u8BFB\u4E66\u6458\u5F55", "Web clips and highlights"), () => openSourceImport()),
     note(L("\u7C98\u8D34\u6B63\u6587\u6216\u5BFC\u5165\u6587\u7AE0\u4E0E\u4E66\u6458\uFF0C\u4FDD\u7559\u6765\u6E90\u548C\u4E2A\u4EBA\u6279\u6CE8\u3002", "Paste an article or import highlights with sources and personal notes.")),
+    line(),
+    item("calendar", L("\u53EA\u8BFB\u65E5\u5386\u540C\u6B65", "Read-only calendar sync"), () => openCalendarImport()),
+    note(L("\u4ECE .ics \u6587\u4EF6\u521B\u5EFA\u6216\u66F4\u65B0\u72EC\u7ACB\u7684\u79C1\u6709\u65E5\u5386\u3002", "Create or update a private calendar from an .ics file.")),
     line(),
     item("archive", L("Notion \u5BFC\u51FA\u5305 (.zip)", "Notion export (.zip)"), () => importExported()),
     item("upload", L("\u5BFC\u5165\u5DF2\u89E3\u538B\u7684\u6587\u4EF6\u5939", "Import an extracted folder"), () => importExported(true)),
@@ -1196,12 +1204,13 @@ async function importKind(kind) {
     }
   };
   if (kind === "source") return openSourceImport();
+  if (kind === "calendar") return openCalendarImport();
   if (kind === "zip") return importExported(false);
   if (kind === "folder") return importExported(true);
   if (kind === "md") return choose(".md,.markdown,.txt", true, filesToNotes);
   if (kind === "csv") return chooseCSV();
   if (kind === "ink") return choose(".ink", false, ([file]) => importBackup(file));
-  if (kind === "any") return choose(".md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json", true, handleDroppedFiles);
+  if (kind === "any") return choose(".md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json,.ics", true, handleDroppedFiles);
 }
 function setupTransfer() {
   Object.assign(S, { export: exportMenu, exportCSV, exportReadable, toHTML, importFiles: importMenu, importDrop: handleDroppedFiles, importKind, canMergeCSV, mergeCSV: chooseCSV, copyMarkdown: (p) => copyText(toMarkdown(p)), aiTools });

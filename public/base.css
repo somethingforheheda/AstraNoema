@@ -572,3 +572,18 @@ button.picker:disabled{cursor:not-allowed}
 .source-import-status{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 .source-import-status.failure{flex-basis:100%;color:var(--red)}
 @media(max-width:430px){.source-import-files .btn{font-size:13px;padding-inline:5px}.source-import-files .btn .ic{display:none}}
+.calendar-import-body,.calendar-import-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.calendar-import-tools,.calendar-import .modal-foot{display:flex;flex-wrap:wrap;gap:8px}
+.calendar-import-tools .btn{height:36px;flex:1 1 auto}
+.calendar-import-source,.calendar-import-status{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.calendar-import-source:empty{display:none}
+.calendar-import-status.failure{flex-basis:100%;color:var(--red)}
+.calendar-import-range{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.calendar-import-range input{min-width:0;width:100%}
+.calendar-import-check{display:flex;align-items:center;gap:8px;padding:3px;font-size:13px;cursor:pointer}
+.calendar-import-preview{max-height:270px;overflow:auto;border:1px solid var(--border);border-radius:9px;padding:10px}
+.calendar-import-line{display:grid;grid-template-columns:151px minmax(0,1fr) auto;gap:7px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.calendar-import-line strong{color:var(--fg);font-weight:510}
+.calendar-import-clock{font-variant-numeric:tabular-nums;color:var(--muted);flex:none}
+.record-calendar.continues-before .calendar-import-clock{display:none}
+@media(max-width:460px){.calendar-import-range{gap:3px;grid-template-columns:repeat(2,minmax(0,1fr))}.calendar-import-line{grid-template-columns:1fr auto}.calendar-import-line>:first-child{grid-column:1/-1}}

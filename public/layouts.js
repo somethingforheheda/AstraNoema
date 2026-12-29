@@ -4,6 +4,7 @@ import {validCardRatio} from './page-layout.js'
 import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
+import {openCalendarImport} from './calendar-import.js'
 import {assignablePerson, cell, column, viewDateColumn, empty, groupBy, dayKey, dayRange, plusDays, tagTypes, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
 import {canEditMirror, viewChange, viewEditor, addChartMeasure, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
@@ -358,6 +359,9 @@ function preview(ctx, p) {
   } else if (p.cover) append(area, S.coverView?.(p, true));
   return area;
 }
+function syncedCalendar(ctx) {
+  return ctx.p.id === ctx.db.page && /^ics1[a-f0-9]{32}/.test(ctx.p.id) && /^ical[in][a-f0-9]{64}$/.test(ctx.p.blocks[0]?.id || "");
+}
 function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
   const list = kind === "list", banner = kind === "calendar";
   const edit = ctx.v.showEdit ?? !ctx.v.presentation;
@@ -403,6 +407,10 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
     props.append(val);
   }
   const name = div("card-name", ctx.v.showPageIcon === false ? null : pageIcon(p, banner ? 14 : 17), span(list || banner ? "truncate" : "card-heading", title(p)));
+  if (banner && syncedCalendar(ctx)) {
+    const clock = String(p.props.icalStart || "").match(/^\d{4}-\d\d-\d\d (\d\d:\d\d):\d\d$/);
+    if (clock) name.prepend(span("calendar-import-clock", clock[1]));
+  }
   const tools = div("card-actions", ib("more", L("\u66F4\u591A", "More"), (_e, t) => ctx.menu(p, t), "tiny", 16));
   if (banner) node.append(name);
   else if (list) append(node, name, grow(), props, tools);
@@ -892,6 +900,7 @@ function calendar(ctx, timeline = false) {
     span("month-title", monthText(date)),
     scalePicker,
     grow(),
+    !timeline && syncedCalendar(ctx) && (!S.team || !S.team.public && S.team.info.owners[ctx.p.id]) ? btn("calendar", L("\u66F4\u65B0\u65E5\u5386", "Update calendar"), () => openCalendarImport(void 0, ctx.p), "btn small subtle") : null,
     missing.length ? btn("calendar", L("\u65E0\u65E5\u671F ", "No date ") + missing.length, (_e, t) => pop(t, [label(c.name), missing.slice(0, 100).map((p) => item(pageIcon(p), title(p), () => ctx.open(p)))], { align: "right" }), "btn small subtle") : null,
     ib("left", L("\u4E0A\u4E00\u5468\u671F", "Previous"), () => move(-1), "tiny", 15),
     btn(null, L("\u4ECA\u5929", "Today"), () => move(0), "btn small"),

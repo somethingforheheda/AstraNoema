@@ -17,7 +17,7 @@ else:
 ROOT=Path(__file__).resolve().parents[1]
 # Keep release inputs explicit, even inside docs and tests.
 PUBLIC = """
-markdown-inline.js calendar-range.js calendar-edit.js month-view.js timeline-row.js font-picker.js page-fonts.js font-licenses.txt
+markdown-inline.js calendar-feed.js calendar-import.js calendar-projection.js calendar-range.js calendar-edit.js month-view.js timeline-row.js font-picker.js page-fonts.js font-licenses.txt
 database-rows.js database-cells.js database-table.js editor-structure.js local-edits.js editor-commands.js database-grid-ops.js database-selection.js
 app.js archive.js backup.js base.css blocks.js cells.js import-receipt.js collection-schema.js collection-rules.js collections.js code-block.js column-drag.js page-layout.js page-outline.js page-widgets.js database.css database.js database-summary.js diagram-renderer.js diagram-worker.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
 formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js media-preload.js media-lifecycle.js motion.js motion.css migration.js model.js
@@ -78,7 +78,7 @@ test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts edit
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
-calendar-range.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
+calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
 teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
@@ -92,7 +92,7 @@ fake_provider.py qa_team.py team_process.py team_load.py team_mcp.py paint.ts pa
 agent-bench/package-lock.json agent-bench/package.json agent-bench/requirements.in agent-bench/vercel.ts
 """.split()
 WEB_TS = """
-markdown-inline.ts calendar-range.ts calendar-edit.ts month-view.ts timeline-row.ts font-picker.ts page-fonts.ts
+markdown-inline.ts calendar-feed.ts calendar-import.ts calendar-projection.ts calendar-range.ts calendar-edit.ts month-view.ts timeline-row.ts font-picker.ts page-fonts.ts
 media-preload.ts media-lifecycle.ts
 database-rows.ts database-cells.ts database-table.ts editor-structure.ts local-edits.ts editor-commands.ts database-grid-ops.ts database-selection.ts database-types.ts
 access.ts app.ts archive.ts backup.ts blocks.ts cells.ts import-receipt.ts collection-schema.ts collection-rules.ts collections.ts code-block.ts column-drag.ts page-layout.ts page-outline.ts page-widgets.ts database.ts database-summary.ts diagram-renderer.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts search-rank.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts

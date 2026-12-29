@@ -6,6 +6,7 @@ import {cancelUpload} from './storage.js'
 import {S,sessionOwner,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
 import {importFingerprint,openReceipt} from './import-receipt.js'
 import {openSourceImport} from './source-import.js'
+import {openCalendarImport} from './calendar-import.js'
 import type {ImportReceipt} from './import-receipt.js'
 import {clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
@@ -961,6 +962,7 @@ async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefi
   const files=Array.from(fileList).filter((f): f is File=>isBlob(f)&&typeof (f as {name?: unknown}).name==='string')
   if(!files.length)return
   if(files.length===1&&/\.(html?|json)$/i.test(files[0].name)){openSourceImport(files[0]);return}
+  if(files.length===1&&/\.ics$/i.test(files[0].name)){openCalendarImport(files[0]);return}
   const zip=files.find(f=>/\.zip$/i.test(f.name))
   if(zip){await importExported(false,[zip]);return}
   const ink=files.find(f=>/\.ink$/i.test(f.name))
@@ -969,7 +971,7 @@ async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefi
   if(csv){closeModal();const current=csvTarget();try{const maxBytes=Number(S.store?.config?.maxDocument)||DEFAULT_TEXT_MAX;csvDialog(csv,await readUtf8Text(validateImportFile(csv,'csv',{maxBytes}),csv.name,maxBytes),null,current)}catch(e){reportTransferError(e)};return}
   const docs=files.filter(f=>/\.(md|markdown|txt)$/i.test(f.name))
   if(docs.length){closeModal();try{await filesToNotes(docs)}catch(e){reportTransferError(e)};return}
-  toast(L('暂不支持该文件格式，请拖入 .md、.csv、.zip 或 .ink 文件','Unsupported file type. Drop .md, .csv, .zip or .ink files.'))
+  toast(L('请拖入笔记、表格、单个 .ics 日历或备份文件。','Drop notes, a table, a single .ics calendar or a backup.'))
 }
 function importMenu(): void{
   const choose=async(type: string,many: boolean,fn: (files: File[])=>Promise<void>|void): Promise<void>=>{
@@ -979,19 +981,21 @@ function importMenu(): void{
   const dropzone=h('button',{
     type:'button',
     class:'import-dropzone',
-    onclick:async()=>{try{const files=await pickFiles('.md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json',true);if(files.length)await handleDroppedFiles(files)}catch(e){fail(e)}},
+    onclick:async()=>{try{const files=await pickFiles('.md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json,.ics',true);if(files.length)await handleDroppedFiles(files)}catch(e){fail(e)}},
     ondragenter:(e: DragEvent)=>{e.preventDefault();dropzone.classList.add('drag-over')},
     ondragover:(e: DragEvent)=>{e.preventDefault();dropzone.classList.add('drag-over')},
     ondragleave:(e: DragEvent)=>{if(e.target===dropzone)dropzone.classList.remove('drag-over')},
     ondrop:(e: DragEvent)=>{e.preventDefault();dropzone.classList.remove('drag-over');void handleDroppedFiles(e.dataTransfer?.files)},
   },
     div('import-dropzone-title',icon('upload',18),span('',L('拖拽文件到此处，或点击选择文件','Drop files here, or click to browse'))),
-    div('meta',L('自动识别 .md / .txt、.csv / .tsv、Notion .zip 与 .ink 备份','Auto-detects .md/.txt, .csv/.tsv, Notion .zip & .ink backups')),
+    div('meta',L('支持文章、表格、.ics 日历、Notion .zip 与 .ink 备份','Articles, tables, .ics calendars, Notion .zip and .ink backups')),
   ) as HTMLButtonElement
   modal([modalHead(L('导入','Import')),div('modal-body',
     dropzone,line(),
     item('book',L('网页剪藏与读书摘录','Web clips and highlights'),()=>openSourceImport()),
     note(L('粘贴正文或导入文章与书摘，保留来源和个人批注。','Paste an article or import highlights with sources and personal notes.')),line(),
+    item('calendar',L('只读日历同步','Read-only calendar sync'),()=>openCalendarImport()),
+    note(L('从 .ics 文件创建或更新独立的私有日历。','Create or update a private calendar from an .ics file.')),line(),
     item('archive',L('Notion 导出包 (.zip)','Notion export (.zip)'),()=>importExported()),
     item('upload',L('导入已解压的文件夹','Import an extracted folder'),()=>importExported(true)),
     note(L('请选择 Markdown & CSV 格式。会在新页面中还原层级、表格和引用的附件。导入前可查看数量。','Use Markdown & CSV. Preview the pages, tables and linked files before adding them under a new page.')),line(),
@@ -1005,12 +1009,13 @@ async function importKind(kind: string): Promise<void>{
     try{const files=await pickFiles(type,many);if(files.length)await fn(files)}catch(e){reportTransferError(e)}
   }
   if(kind==='source')return openSourceImport()
+  if(kind==='calendar')return openCalendarImport()
   if(kind==='zip')return importExported(false)
   if(kind==='folder')return importExported(true)
   if(kind==='md')return choose('.md,.markdown,.txt',true,filesToNotes)
   if(kind==='csv')return chooseCSV()
   if(kind==='ink')return choose('.ink',false,([file]: File[])=>importBackup(file))
-  if(kind==='any')return choose('.md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json',true,handleDroppedFiles)
+  if(kind==='any')return choose('.md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json,.ics',true,handleDroppedFiles)
 }
 export function setupTransfer(): void{
   Object.assign(S,{export:exportMenu,exportCSV,exportReadable,toHTML,importFiles:importMenu,importDrop:handleDroppedFiles,importKind,canMergeCSV,mergeCSV:chooseCSV,copyMarkdown:(p: TransferPage)=>copyText(toMarkdown(p)),aiTools})

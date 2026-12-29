@@ -786,8 +786,8 @@ function importPanel(): TabPanel {
     div(
       'meta',
       L(
-        '自动识别 .md / .txt、.csv / .tsv、Notion .zip 与 .ink 备份',
-        'Detects .md / .txt, .csv / .tsv, Notion .zip, and .ink backups automatically',
+        '支持文章、表格、.ics 日历、Notion .zip 与 .ink 备份',
+        'Articles, tables, .ics calendars, Notion .zip and .ink backups',
       ),
     ),
   )
@@ -811,6 +811,13 @@ function importPanel(): TabPanel {
                 'Paste text or import HTML and reading highlights with sources, versions and personal notes.',
               ),
             ),
+          ),
+          h(
+            'button',
+            { type: 'button', class: 'bl-set-card', onclick: () => runKind('calendar') },
+            icon('calendar', 20),
+            h('strong', '', L('只读日历同步', 'Read-only calendar sync')),
+            h('span', '', L('从 .ics 文件创建或更新独立的私有日历。', 'Create or update a private calendar from an .ics file.')),
           ),
           h(
             'button',
