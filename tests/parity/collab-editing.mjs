@@ -1386,3 +1386,98 @@ test('nested lists and small columns patch locally without displacing the surrou
     } finally { await p.context().close() }
   })
 })
+
+
+test('a short page with a long formatted tail preserves the visible caret through IME, return, empty join and history',
+  { timeout: 60000 }, () => withWorkspace(async (base, browser) => {
+    const { admin, seed, open } = await setup(base, browser)
+    const id = 'oversized_last'
+    const body = '星念长段测试Mix🌲。'.repeat(2150)
+    const markup = '<strong>前缀</strong><br>' + body
+    const rows = Array.from({ length: 9 }, (_, i) => text('before' + i, '保留段落 ' + i))
+    await seed(admin, [note(id, [...rows, text('large', markup)])])
+    const read = async () => (await admin('sync')).doc.pages[id].blocks
+    const p = await open(id, true)
+    try {
+      const large = p.locator('#scroll [data-bid="large"] .rich')
+      const cdp = await p.context().newCDPSession(p)
+      const end = () => large.evaluate(el => {
+        el.scrollIntoView({ block: 'end', behavior: 'instant' })
+        el.focus({ preventScroll: true })
+        getSelection().collapse(el.lastChild, el.lastChild.length)
+      })
+      await end()
+      for (const input of ['xing', 'xingnian'])
+        await cdp.send('Input.imeSetComposition', { text: input, selectionStart: input.length, selectionEnd: input.length })
+      await delay(350)
+      assert.equal((await read()).at(-1).html, markup, 'the candidate cannot be saved as committed text')
+      await Promise.all([saved(p), cdp.send('Input.insertText', { text: '星念' })])
+      const expected = await read()
+      assert.deepEqual(expected.slice(0, -1), rows)
+      assert.equal(expected.at(-1).html, markup + '星念')
+      await large.evaluate(el => {
+        window.longEditor = el
+        window.unrelated = document.querySelector('#scroll [data-bid="before3"]')
+      })
+      const check = async empty => p.evaluate(empty => {
+        const el = document.activeElement, sel = getSelection()
+        if (!window.longEditor.isConnected || !window.unrelated.isConnected || !el.matches('.rich') ||
+            !sel.isCollapsed || !el.contains(sel.focusNode)) return false
+        if (empty ? !!el.textContent : el !== window.longEditor) return false
+        const r = empty ? el.getBoundingClientRect() : sel.getRangeAt(0).getBoundingClientRect()
+        const v = document.getElementById('scroll').getBoundingClientRect()
+        return r.height > 0 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1 &&
+          (empty ? sel.focusOffset === 0 : sel.focusNode === el.lastChild && sel.focusOffset === el.lastChild.length)
+      }, empty)
+      await end()
+      await Promise.all([saved(p), p.keyboard.press('Enter')])
+      assert(await check(true), 'only the new last row is added and focused')
+      assert.deepEqual((await read()).slice(0, -1), expected)
+      await Promise.all([saved(p), p.keyboard.press('Backspace')])
+      assert(await check(false), 'the unchanged formatted editor and its visible end survive the join')
+      assert.deepEqual(await read(), expected)
+      await p.locator('#scroll .page-title').focus()
+      await Promise.all([saved(p), p.keyboard.press('ControlOrMeta+z')])
+      const split = await read()
+      assert.equal(split.length, expected.length + 1)
+      assert.deepEqual(split.slice(0, -1), expected)
+      assert.equal(split.at(-1).html, '')
+      await Promise.all([saved(p), p.keyboard.press('ControlOrMeta+Shift+z')])
+      assert.deepEqual(await read(), expected)
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.equal(await large.locator('strong').textContent(), '前缀')
+      assert.equal(await large.locator('br').count(), 1)
+      assert.equal(await large.textContent(), '前缀' + body + '星念')
+    } finally { await p.context().close() }
+  }))
+
+test('return and empty join preserve the first-row placeholder and long-prose boundaries',
+  { timeout: 45000 }, () => withWorkspace(async (base, browser) => {
+    const { admin, seed, open } = await setup(base, browser)
+    const cases = [1, 119]
+    await seed(admin, cases.map(n => note('threshold_' + n,
+      Array.from({ length: n }, (_, i) => text('row_' + i, '段落 ' + i)))))
+    for (const n of cases) {
+      const id = 'threshold_' + n
+      const p = await open(id, true)
+      try {
+        const entries = p.locator('#scroll .blocks > .b-text .rich')
+        const check = async count => {
+          assert.equal(await entries.count(), count)
+          assert.equal(await entries.first().evaluate(el => el.classList.contains('first')), count === 1)
+          assert.equal(await p.locator('#scroll .blocks.long-prose').count(), count >= 120 ? 1 : 0)
+        }
+        await check(n)
+        await entries.last().evaluate(el => {
+          el.focus()
+          getSelection().collapse(el.lastChild, el.lastChild.length)
+        })
+        await Promise.all([saved(p), p.keyboard.press('Enter')])
+        await check(n + 1)
+        await Promise.all([saved(p), p.keyboard.press('Backspace')])
+        await check(n)
+        assert.equal(await entries.last().textContent(), '段落 ' + (n - 1))
+      } finally { await p.context().close() }
+    }
+  }))

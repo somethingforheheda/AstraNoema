@@ -430,7 +430,13 @@ function columnPatch(view, body, index, count, items, group) {
   };
 }
 function paragraphNodes(p, index, count, items = []) {
-  if (index < 0 || index + count > p.blocks.length || count > 24 || items.length > 24 || p.blocks.length < 120 || p.locked || p.database || p.db || p.notionLayout || p.id !== S.pageId || S.peekId || S.expanded) return;
+  if (index < 0 || index + count > p.blocks.length || count > 24 || items.length > 24 || p.locked || p.database || p.db || p.notionLayout || p.id !== S.pageId || S.peekId || S.expanded) return;
+  const short = p.blocks.length < 120;
+  if (short) {
+    const tail = p.blocks[index];
+    const empty = count === 1 && items.length === 2 ? items[1] : count === 2 && items.length === 1 ? p.blocks[index + 1] : null;
+    if (!index || index + count !== p.blocks.length || index + items.length >= 120 || !tail || tail !== items[0] || tail.type !== "text" || tail.depth || tail.columns || !empty || empty.type !== "text" || empty.depth || empty.columns || empty.html) return;
+  }
   const body = $('[data-doc="' + p.id + '"] .blocks');
   const view = body && mountedBlocks.get(body);
   if (!body || !view || view.page !== p) return;
@@ -441,7 +447,7 @@ function paragraphNodes(p, index, count, items = []) {
   const preserved = p.blocks.length - count;
   const otherColumns = count > items.length ? p.blocks.filter((b) => b.columns && b.columns !== group) : [];
   const slots = otherColumns.map(slotOf);
-  const unchanged = () => p.blocks.length === preserved + items.length && p.blocks.length >= 120 && otherColumns.every((b, i) => same(slots[i], slotOf(b)));
+  const unchanged = () => p.blocks.length === preserved + items.length && p.blocks.length < 120 === short && otherColumns.every((b, i) => same(slots[i], slotOf(b)));
   if (typeof group === "string" && group) {
     const repaint = columnPatch(view, body, index, count, items, group);
     if (repaint) return () => unchanged() && repaint();
@@ -459,7 +465,7 @@ function paragraphNodes(p, index, count, items = []) {
   }
   const lastText = !after && prior[0]?.type === "text" && prior[0] === items[0] && (count === 1 && items.length === 2 || count === 2 && items.length === 1) ? { ...prior[0] } : void 0;
   return () => {
-    if (!body.isConnected || p.blocks[index + items.length] !== after || !unchanged() || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
+    if (!body.isConnected || p.blocks[index + items.length] !== after || !unchanged() || short && (!lastText || !same(lastText, items[0])) || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
     const besideVisibleSibling = !count && !!anchor && after.depth && items.every((b) => b.depth === after.depth);
     if ((p.blocks[index]?.depth || 0) > oldDepth && !besideVisibleSibling) {
       const prev = p.blocks[index - 1];

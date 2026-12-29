@@ -410,8 +410,18 @@ function columnPatch(view:Mounted,body:HTMLElement,index:number,count:number,ite
   }
 }
 export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]){
-  if(index<0||index+count>p.blocks.length||count>24||items.length>24||p.blocks.length<120||
+  if(index<0||index+count>p.blocks.length||count>24||items.length>24||
      p.locked||p.database||p.db||p.notionLayout||p.id!==S.pageId||S.peekId||S.expanded)return
+  // One paragraph can fill many screens even on a short page. Enter at
+  // its end and joining the empty last row need not lay it out again.
+  const short=p.blocks.length<120
+  if(short){
+    const tail=p.blocks[index]
+    const empty=count===1&&items.length===2?items[1]:count===2&&items.length===1?p.blocks[index+1]:null
+    if(!index||index+count!==p.blocks.length||index+items.length>=120||
+       !tail||tail!==items[0]||tail.type!=='text'||tail.depth||tail.columns||
+       !empty||empty.type!=='text'||empty.depth||empty.columns||empty.html)return
+  }
   const body=$('[data-doc="'+p.id+'"] .blocks')
   const view=body&&mountedBlocks.get(body)
   if(!body||!view||view.page!==p)return
@@ -423,7 +433,7 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
   // Joins and removals can also normalize a malformed column layout elsewhere.
   const otherColumns=count>items.length?p.blocks.filter(b=>b.columns&&b.columns!==group):[]
   const slots=otherColumns.map(slotOf)
-  const unchanged=()=>p.blocks.length===preserved+items.length&&p.blocks.length>=120&&
+  const unchanged=()=>p.blocks.length===preserved+items.length&&(p.blocks.length<120)===short&&
     otherColumns.every((b,i)=>same(slots[i],slotOf(b)))
   if(typeof group==='string'&&group){
     const repaint=columnPatch(view,body,index,count,items,group)
@@ -446,6 +456,7 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
     (count===1&&items.length===2||count===2&&items.length===1)?{...prior[0]}:undefined
   return ()=>{
     if(!body.isConnected||p.blocks[index+items.length]!==after||!unchanged()||
+       short&&(!lastText||!same(lastText,items[0]))||
        anchor&&anchor.parentElement!==body||previous.some(el=>el.parentElement!==body))return false
     // A depth change right after a toggle could expose or hide the next row.
     const besideVisibleSibling=!count&&!!anchor&&after.depth&&items.every(b=>b.depth===after.depth)
