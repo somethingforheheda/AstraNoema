@@ -2,7 +2,13 @@
 //! the affected Y.Text leaves, not all 2,000 paragraphs on a one-letter edit.
 //! Structural changes form one sparse Y.Map transaction. Only native updates
 //! reproduced from the authorized baseline may enter the committed journal.
-use crate::{common::*, projection::project_page, schema, scope::Scope, store};
+use crate::{
+    common::*,
+    projection::{project_checkpoint, project_page},
+    schema,
+    scope::Scope,
+    store,
+};
 use yrs::{
     updates::decoder::Decode, Doc, GetString, Map as YMap, OffsetKind, Options, Out, ReadTxn,
     StateVector, Text, Transact, Update,
@@ -284,7 +290,7 @@ pub fn expand(s: &Scope, m: &mut J) -> Result<Vec<Candidate>> {
         } else {
             store::historical(s.db, "pages", id, base, 64 << 20)?
         };
-        let projected = project_page(s, raw.clone())?;
+        let (projected, uniform) = project_checkpoint(s, raw.clone())?;
         let complete = raw == projected;
         let previous = if patch["text"]
             .entries()
@@ -296,7 +302,12 @@ pub fn expand(s: &Scope, m: &mut J) -> Result<Vec<Candidate>> {
         } else {
             J::Null
         };
-        let (page, wire) = materialize(projected, patch, &previous)?;
+        let (page, mut wire) = materialize(projected, patch, &previous)?;
+        // Server-only proof. The recipient must also see the complete final
+        // page in this access epoch. No client field can assert this property.
+        if uniform && raw["parent"] == page["parent"] {
+            wire["uniformBase"] = true.into();
+        }
         m["delta"]["pages"][id] = page;
         if complete && head == base {
             log.push(Candidate {
@@ -380,6 +391,39 @@ fn leaf<'a>(page: &'a J, key: &str) -> Option<&'a str> {
     page["blocks"].items().iter().find(|b| b["id"] == id)?["html"].as_str()
 }
 
+// Native updates assume identical seeds, including UTF-16 offsets. A reader
+// might have had a placeholder that the author has since removed. Restrict
+// historical reads across direct updates, catch-up and reconstruction.
+fn visible_checkpoint(s: &Scope, id: &str, base: i64, budget: &mut usize) -> Result<Option<J>> {
+    if *budget == 0 {
+        return Ok(None);
+    }
+    *budget -= 1;
+    let Some(size) = maybe::<i64>(
+        s.db,
+        "SELECT length(data) FROM versions WHERE kind='pages' AND id=? AND rev=? AND data IS NOT NULL",
+        params![id, base],
+    )? else {
+        return Ok(None);
+    };
+    if size > MAX_REBUILD_PAGE as i64 {
+        return Ok(None);
+    }
+    let Ok(page) = store::historical(s.db, "pages", id, base, MAX_REBUILD_PAGE) else {
+        return Ok(None);
+    };
+    if page["id"] != id || !project_page(s, page.clone()).is_ok_and(|visible| visible == page) {
+        return Ok(None);
+    }
+    Ok(Some(page))
+}
+
+fn same_base(s: &Scope, id: &str, first: &J, budget: &mut usize) -> Result<bool> {
+    // Entries written by an older server carry no proof. Verify those too.
+    Ok(first["uniformBase"] == true
+        || visible_checkpoint(s, id, first["base"].n(), budget)?.is_some())
+}
+
 // Large paragraphs have no durable native replica. Read at most one
 // authorized historical checkpoint after proving a continuous journal.
 fn rebuild(
@@ -397,23 +441,9 @@ fn rebuild(
     if *budget == 0 || after.len() > MAX_REBUILD_TEXT {
         return Ok(false);
     }
-    *budget -= 1;
-    let Some(size) = maybe::<i64>(
-        s.db,
-        "SELECT length(data) FROM versions WHERE kind='pages' AND id=? AND rev=? AND data IS NOT NULL",
-        params![id, base],
-    )? else {
+    let Some(page) = visible_checkpoint(s, id, base, budget)? else {
         return Ok(false);
     };
-    if size > MAX_REBUILD_PAGE as i64 {
-        return Ok(false);
-    }
-    let Ok(page) = store::historical(s.db, "pages", id, base, MAX_REBUILD_PAGE) else {
-        return Ok(false);
-    };
-    if page["id"] != id || project_page(s, page.clone())? != page {
-        return Ok(false);
-    }
     let Some(before) = leaf(&page, &key) else {
         return Ok(false);
     };
@@ -472,6 +502,10 @@ fn catch_up(
             if cold {
                 return rebuild(s, id, cursor, latest, current, budget);
             }
+            // Validate the earliest missed base, not the last journal row.
+            if !same_base(s, id, &record, budget)? {
+                return Ok(false);
+            }
             if continued {
                 let Some(base) = stored(s, id, cursor, cursor)? else {
                     return Ok(false);
@@ -507,10 +541,18 @@ pub fn delta(
     current: &J,
     budget: &mut usize,
 ) -> Result<Option<J>> {
+    if !s.can_write(id) {
+        return Ok(None);
+    }
     let Some(mut record) = stored(s, id, last, last)? else {
         return Ok(None);
     };
-    if record["base"].n() > since && !catch_up(s, id, since, &mut record, current, budget)? {
+    let compatible = if record["base"].n() > since {
+        catch_up(s, id, since, &mut record, current, budget)?
+    } else {
+        same_base(s, id, &record, budget)?
+    };
+    if !compatible {
         return Ok(None);
     }
     // Explicit allowlist: snapshots, seed clocks and internal data never leave the service.

@@ -173,30 +173,39 @@ test('Concurrent Yjs edits in the same paragraph and different paragraphs surviv
     const field = (p, bid) => p.locator('#scroll [data-bid="' + bid + '"] .rich')
     const origin = (await admin('sync')).versions.pages[id]
     for (const which of ['one', 'two']) {
-      const gate = Promise.withResolvers()
-      const pending = Promise.withResolvers()
-      const hold = async route => {
-        const data = route.request().postDataJSON()
-        if (data.action === 'commit') {
-          pending.resolve(data)
-          await gate.promise
+      // Pause at the caller. Layering a page route over the existing
+      // context route races service worker activation and route removal.
+      await b.evaluate(() => {
+        const original = window.fetch, gate = Promise.withResolvers()
+        const pending = window.pendingYjs = {
+          release:gate.resolve,
+          restore:() => { gate.resolve(); window.fetch = original; delete window.pendingYjs },
         }
-        await route.continue().catch(() => {})
-      }
-      await b.route('**/api/team', hold)
+        window.fetch = async (input, init) => {
+          if (String(input).endsWith('/api/team') && typeof init?.body === 'string') {
+            const body = JSON.parse(init.body)
+            if (body.action === 'commit' && !pending.first) {
+              pending.first = body
+              await gate.promise
+            }
+          }
+          return original.call(window, input, init)
+        }
+      })
       try {
         const peerSaved = saved(b)
         const before = (await admin('sync')).doc.pages[id]
         const left = before.blocks[0].html
         const right = before.blocks[which === 'one' ? 0 : 1].html
         await field(b, which).fill(right + '，乙')
-        const waiting = await pending.promise
+        await b.waitForFunction(() => !!window.pendingYjs.first)
+        const waiting = await b.evaluate(() => window.pendingYjs.first)
         assert.ok(waiting.yjs?.[id]?.text['b:' + which])
         const ownerSaved = saved(a)
         await field(a, 'one').fill('甲，' + left)
         const first = (await ownerSaved).request().postDataJSON()
         assert.equal(first.yjs[id].base, waiting.yjs[id].base)
-        gate.resolve()
+        await b.evaluate(() => window.pendingYjs.release())
         await peerSaved
         const expected = ['甲，' + left + (which === 'one' ? '，乙' : ''), before.blocks[1].html + (which === 'two' ? '，乙' : '')]
         const result = (await editor('sync')).doc.pages[id].blocks.map(x => x.html)
@@ -206,8 +215,7 @@ test('Concurrent Yjs edits in the same paragraph and different paragraphs surviv
             (await field(tab,'two').textContent()) === expected[1], 'both editors should converge')
         }
       } finally {
-        gate.resolve()
-        await b.unroute('**/api/team', hold)
+        await b.evaluate(() => window.pendingYjs.restore())
       }
     }
     const history = await admin('history', { page: id, rev: origin })
@@ -415,4 +423,74 @@ test('A peer edit in a delayed Yjs receipt preserves new typing and a pasted lis
     assert.equal(await tail.textContent(),'末行甲乙丙')
     assert.deepEqual(await writer.locator('#scroll .b-bullet .rich').allTextContents(), list)
     assert.deepEqual(errors,[])
+  }))
+
+test('a peer whose original paragraph hid a reference receives matching text after deletion and reconnect',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 60000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, grant, open } = await setup(base, browser)
+    const hidden = note('private_source')
+    hidden.title = '冰川记录'
+    const cases = [
+      ['warm_history', '清晨', '<a class="page-ref" data-ref="private_source">冰川记录</a>'],
+      ['long_history', '森林🦉'.repeat(480), '<a href="#/private_source">冰川记录</a>'],
+    ]
+    const pages = cases.map(([id, prefix, link]) =>
+      note(id, [text('first', prefix + ' ' + link + ' 山谷'), text('other', '不动这段')]))
+    await seed(admin, [hidden, ...pages])
+    for (const {id} of pages) await grant(id, 4)
+    for (const [id, prefix] of cases) {
+      const first = await editor('sync')
+      const peer = first.doc.pages[id]
+      assert.match(peer.blocks[0].html, /data-bl-private/)
+      assert.doesNotMatch(JSON.stringify(peer), /冰川记录|private_source/)
+      const reader = await open(id)
+      const owner = await open(id, true)
+      const errors = []
+      for (const p of [reader, owner]) p.on('pageerror', err => errors.push(err.message))
+      try {
+        const cursor = { since:first.rev, access:first.access, yProtocol:1 }
+        const next = prefix + ' 更新 山谷'
+        for (const expected of [next, next + '！']) {
+          const saving = saved(owner)
+          await prose(owner, id).fill(expected)
+          const response = await saving
+          const body = response.request().postDataJSON()
+          assert.ok(body.yjs?.[id]?.text?.['b:first']?.update, 'Yjs save is required')
+          const ack = await response.json()
+          assert.ok(ack.yjs?.[id]?.text?.['b:first'], 'an editor with a full base can use a delta')
+          assert.ok(Object.keys(ack.yjs[id]).every(k => ['base','text','fields','continued','retain'].includes(k)))
+          if (expected !== next && id === 'warm_history') assert.equal(body.yjs[id].text['b:first'].continue, true)
+          const catchup = await editor('sync', cursor)
+          const actual = (await admin('sync')).doc.pages[id]
+          assert.equal(actual.blocks[0].html, expected)
+          assert.ok(!catchup.yjs?.[id], 'never replay unredacted offsets on a projected base')
+          assert.deepEqual(catchup.doc.pages[id], actual)
+          assert.doesNotMatch(JSON.stringify(catchup), /冰川记录|private_source/)
+          await soon(async () => await prose(reader,id).textContent() === expected, 'live peer receives the exact current paragraph')
+        }
+        const save = saved(reader)
+        await prose(reader, id).evaluate(el => {
+          el.focus()
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          range.collapse(false)
+          const selection = getSelection()
+          selection.removeAllRanges()
+          selection.addRange(range)
+        })
+        await reader.keyboard.insertText(' 续写')
+        await save
+        const final = next + '！ 续写'
+        await soon(async () => await prose(owner,id).textContent() === final, 'peer can continue at the correct offset')
+        await reader.reload()
+        await soon(async () => await prose(reader,id).textContent() === final, 'confirmed text survives reload')
+        assert.deepEqual((await admin('sync')).doc.pages[id].blocks,
+          [text('first', final), text('other', '不动这段')])
+        assert.deepEqual(errors, [])
+      } finally {
+        await reader.context().close()
+        await owner.context().close()
+      }
+    }
   }))

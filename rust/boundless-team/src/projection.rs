@@ -92,7 +92,15 @@ pub fn project_db(s: &Scope, mut d: J) -> Result<J> {
     }
     Ok(d)
 }
-pub fn project_page(s: &Scope, mut p: J) -> Result<J> {
+pub fn project_page(s: &Scope, p: J) -> Result<J> {
+    project_checkpoint(s, p).map(|(page, _)| page)
+}
+
+// While doing the normal projection, notice any data that could look different
+// to another writer. Use the very same reference parser for table cells and
+// rich text. A parent is checked separately against the final visible page.
+pub(crate) fn project_checkpoint(s: &Scope, mut p: J) -> Result<(J, bool)> {
+    let conditional = std::cell::Cell::new(p["db"].yes() || p.get("comments").is_some());
     let role = s.role(p["id"].s());
     need(role > 0)?;
     if s.role(p["parent"].s()) == 0 {
@@ -139,12 +147,25 @@ pub fn project_page(s: &Scope, mut p: J) -> Result<J> {
     }
     let blocks = p["blocks"].list_mut()?;
     blocks.retain(|b| match b["type"].s() {
-        "database" => s.db_role(b["db"].s()) > 0,
-        "page" | "link" => s.role(b["page"].s()) > 0,
+        "database" => {
+            conditional.set(true);
+            s.db_role(b["db"].s()) > 0
+        }
+        "page" | "link" => {
+            conditional.set(true);
+            s.role(b["page"].s()) > 0
+        }
         _ => true,
     });
     for b in blocks {
-        refs::project(b, &|p| s.role(p) > 0, s.u.public())?;
+        refs::project(
+            b,
+            &|p| {
+                conditional.set(true);
+                s.role(p) > 0
+            },
+            s.u.public(),
+        )?;
         if b["type"] == "database" && s.cat.rules.contains_key(b["db"].s()) {
             let did = b["db"].s();
             let cols = s.columns(did)?;
@@ -160,7 +181,7 @@ pub fn project_page(s: &Scope, mut p: J) -> Result<J> {
             }
         }
     }
-    Ok(p)
+    Ok((p, !conditional.get()))
 }
 pub fn project(s: &Scope, kind: &str, v: J) -> Result<J> {
     if kind == "pages" {
