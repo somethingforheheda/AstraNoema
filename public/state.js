@@ -399,14 +399,14 @@ function undo(redo = false, keyboard = false) {
     } else applyUploads(restored, finishedUploads);
   }
   const destination = saved.page && !trashed(restored, restored.pages[saved.page]) ? saved.page : pageId;
-  const keepPeek = prior && peekId && destination === pageId && !trashed(restored, restored.pages[peekId]);
-  if (!keepPeek) {
+  const keepView = prior && owner && destination === pageId && (peekId || !S.expanded && !S.drag) && !trashed(restored, restored.pages[owner]);
+  if (!keepView) {
     activatePage(destination);
     if (saved.peek && !trashed(restored, restored.pages[saved.peek])) setPeek(saved.peek);
   }
   groupKey = "";
   const active = page();
-  if (active && !keepPeek) history.replaceState(null, "", locationFor(active));
+  if (active && !keepView) history.replaceState(null, "", locationFor(active));
   schedule(redo ? L("\u91CD\u505A", "Redo") : L("\u64A4\u9500", "Undo"));
   S.render("history", historySelection(saved.marks, redo), prior);
 }

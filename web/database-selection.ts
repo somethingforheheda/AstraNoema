@@ -771,6 +771,12 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
     }
   }
 
+  releaseBlock(blockId: string): void {
+    this.selections.delete(blockId)
+    this.host.getRowSelectionMap().delete(blockId)
+    if (this.host.getActiveCell()?.block === blockId) this.host.setActiveCell(null)
+  }
+
   retainOnly(keepBlockId?: string | null): void {
     for (const id of [...this.selections.keys()]) {
       if (id !== keepBlockId) this.selections.delete(id)

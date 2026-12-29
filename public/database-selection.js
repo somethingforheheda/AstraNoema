@@ -507,6 +507,11 @@ class DatabaseSelectionController {
       if (ctx) this.updateSelected(ctx);
     }
   }
+  releaseBlock(blockId) {
+    this.selections.delete(blockId);
+    this.host.getRowSelectionMap().delete(blockId);
+    if (this.host.getActiveCell()?.block === blockId) this.host.setActiveCell(null);
+  }
   retainOnly(keepBlockId) {
     for (const id of [...this.selections.keys()]) {
       if (id !== keepBlockId) this.selections.delete(id);

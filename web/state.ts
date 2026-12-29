@@ -392,16 +392,17 @@ export function undo(redo=false,keyboard=false){
     }else applyUploads(restored,finishedUploads)
   }
   const destination=saved.page && !trashed(restored,restored.pages[saved.page]) ? saved.page : pageId
-  // A local edit inside the same preview must not reset its filtered
-  // navigation or the expanded database still mounted behind it.
-  const keepPeek=prior&&peekId&&destination===pageId&&!trashed(restored,restored.pages[peekId])
-  if(!keepPeek){
+  // A replay in the same mounted document must not clear a neighboring
+  // table's selection, or reset a preview's filter and background view.
+  const keepView=prior&&owner&&destination===pageId&&(peekId||!S.expanded&&!S.drag)&&
+    !trashed(restored,restored.pages[owner])
+  if(!keepView){
     activatePage(destination)
     if(saved.peek && !trashed(restored,restored.pages[saved.peek]))setPeek(saved.peek)
   }
   groupKey=''
   const active=page()
-  if(active&&!keepPeek)history.replaceState(null,'',locationFor(active))
+  if(active&&!keepView)history.replaceState(null,'',locationFor(active))
   schedule(redo?L('重做','Redo'):L('撤销','Undo'))
   S.render('history',historySelection(saved.marks,redo),prior)
 }

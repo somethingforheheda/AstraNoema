@@ -246,6 +246,17 @@ function buildContext(p, b, v, db, root, expanded = false) {
     revision: S.rev,
     serial: S.editSerial,
     access: S.team?.access,
+    releaseDetached() {
+      const id = ctx.b.id;
+      if (ctx.root.isConnected || contexts.get(id) !== ctx) return false;
+      controllers.get(id)?.destroy();
+      controllers.delete(id);
+      destroyLayout(id);
+      selectionStore.releaseBlock(id);
+      if (editingCell?.block === id) editingCell = null;
+      contexts.delete(id);
+      return true;
+    },
     open(record, options = {}) {
       return S.openRow(record, { ctx, mode: v.peek || "side", ...options });
     },

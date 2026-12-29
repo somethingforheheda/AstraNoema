@@ -11,7 +11,8 @@ import {blockColorClass,changeBlockAttributes,sameBlockAttributes,replayBlockAtt
 import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
-import {moving,animateUI} from './motion.js'
+import type {DatabaseContext} from './database-types.js'
+import {moving,animateUI,positions,reorder} from './motion.js'
 import {codeBlock} from './code-block.js'
 import {templateGallery} from './templates.js'
 import {bindCommandSearch,createEditorCommands} from './editor-commands.js'
@@ -322,7 +323,7 @@ export function repaintParagraphHistory(prior:EditorPage):boolean{
   while(index<limit&&matches(old[index],fresh[index]))index++
   while(tail<limit-index&&matches(old[old.length-1-tail],fresh[fresh.length-1-tail]))tail++
   const remove=old.length-index-tail,add=fresh.length-index-tail
-  if(!remove&&!add)return false
+  if(!remove&&!add)return replayToggleHistory(prior,next,base)
   const attributes=remove===add&&old[index].id===fresh[index].id&&!sameBlockAttributes(old[index],fresh[index])
   if(!attributes&&(old.length<120&&!prior.db&&!prior.notionLayout||Math.max(remove,add)>24))return false
   const changed=fresh.slice(index,index+add)
@@ -386,14 +387,14 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     if(lower==='e'&&!collapsed){stop(e);wrapRange(el,saveRange(),'code');return}
     if(lower==='s'&&e.shiftKey){stop(e);document.execCommand('strikeThrough');return}
     if(key==='Enter'&&['todo','toggle'].includes(b.type)){
-      if(b.type==='todo'&&(!el.isConnected||isComposingInput(el)))return
+      if(!el.isConnected||isComposingInput(el))return
       stop(e)
       if(b.type==='todo'){
         changeBlockAttributes(p,[b],{checked:!b.checked})
         return
       }
-      markClosed(p,b)
-      focusBlock(p,b,offset);return
+      if(!markClosed(p,b))focusBlock(p,b,offset)
+      return
     }
     if(e.shiftKey&&['ArrowUp','ArrowDown'].includes(key)){
       stop(e)
@@ -661,23 +662,112 @@ function toggleClosed(p:EditorPage,b:Block):boolean{
   readingToggles.delete(b)
   return !!b.closed
 }
-function markClosed(p:EditorPage,b:Block,trigger?:HTMLElement):void{
-  if(trigger&&!trigger.isConnected||S.doc?.pages[p.id]!==p||!p.blocks.includes(b)||S.team&&S.team.role(p)<1)return
+// A toggle only owns the consecutive deeper rows in its own column. Its
+// neighbors and all their mounted editors, views and grips stay in place.
+function paintToggle(p:EditorPage,b:Block):boolean{
+  if(S.doc?.pages[p.id]!==p||p.id!==(S.peekId||S.pageId)||S.expanded&&!S.peekId||
+     S.team&&S.team.role(p)<1||p.database)return false
+  const body=$<HTMLElement&{foldedBlocks?:Set<string>}>(
+    (S.peekId?'#peek':'#scroll')+' [data-doc="'+CSS.escape(p.id)+'"] .blocks')
+  if(!body?.foldedBlocks||mountedBlocks.get(body)?.page!==p)return false
+  const row=$<HTMLElement>('.b-toggle[data-bid="'+CSS.escape(b.id)+'"]',body)
+  const marker=row?.querySelector<HTMLButtonElement>(':scope > .rich-wrap > .toggle-marker')
+  const index=p.blocks.indexOf(b)
+  if(!row||!marker||row.closest('.blocks')!==body||index<0||
+     row.parentElement!==body&&!row.parentElement?.classList.contains('column'))return false
+  const closed=toggleClosed(p,b)
+  if(marker.getAttribute('aria-expanded')===String(!closed))return true
+  const children=p.blocks.slice(index+1,blockSubtreeEnd(p.blocks,index))
+  const before=p.blocks.length<=650?positions(body,'.block[data-bid]','bid'):null
+  const folded=body.foldedBlocks
+  if(closed){
+    let current:Element|null=row.nextElementSibling
+    const visible:Element[]=[]
+    const releases:Array<()=>boolean>=[]
+    for(const child of children){
+      if(folded.has(child.id))continue
+      if(!current||current.getAttribute('data-bid')!==child.id)return false
+      if(child.type==='database'){
+        const ctx:DatabaseContext|undefined=S.context?.(child.id)
+        if(!ctx?.releaseDetached||ctx.p!==p||ctx.b!==child||ctx.root.parentElement!==current||
+           !child.db||S.doc.dbs[child.db]!==ctx.db||ctx.access!==S.team?.access||
+           ctx.v.layout==='form'||ctx.root.contains(document.activeElement))return false
+        releases.push(ctx.releaseDetached)
+      }
+      visible.push(current)
+      current=current.nextElementSibling
+    }
+    const losingFocus=visible.some(el=>el.contains(document.activeElement))
+    for(const el of visible)el.remove()
+    for(const release of releases)if(!release())return false
+    for(const child of children)folded.add(child.id)
+    if(losingFocus)marker.focus({preventScroll:true})
+  }else{
+    if(!children.every(child=>folded.has(child.id)&&
+        (child.type!=='database'||child.db&&S.doc?.dbs[child.db]&&!S.context?.(child.id))))return false
+    const {elements,foldedBlocks}=visibleBlockRows(p,children,index+1)
+    const fragment=document.createDocumentFragment()
+    for(const el of elements.values())fragment.append(el)
+    row.after(fragment)
+    for(const child of children)if(!foldedBlocks.has(child.id))folded.delete(child.id)
+  }
+  marker.replaceChildren(icon(closed?'right':'down',15))
+  marker.setAttribute('aria-expanded',String(!closed))
+  S.releaseBlocks?.()
+  body.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
+  if(before)reorder(before,body,'.block[data-bid]','bid',212)
+  return true
+}
+// The normal paragraph comparison ignores closed. Reuse the existing
+// objects only if toggling this single field explains the entire replay.
+function replayToggleHistory(p:EditorPage,next:EditorPage,base?:Page):boolean{
+  const index=p.blocks.findIndex((b,i)=>b.type==='toggle'&&b.closed!==next.blocks[i].closed)
+  const b=p.blocks[index],doc=S.doc
+  if(!b||!doc||base?.blocks.includes(b))return false
+  const source=next.blocks[index]
+  const update=(target:Block)=>{
+    if(Object.hasOwn(source,'closed'))target.closed=source.closed
+    else delete target.closed
+  }
+  const expected=p.blocks.slice()
+  expected[index]={...b}
+  update(expected[index])
+  if(!same(expected,next.blocks))return false
+  update(b)
+  jumpReveals.delete(b)
+  S.team?.commentReveals?.delete(b)
+  p.updated=next.updated
+  doc.pages[p.id]=p
+  const local=paintToggle(p,b)
+  if(local&&p.db)S.recordBodyChanged?.(p,true)
+  return local
+}
+function markClosed(p:EditorPage,b:Block,trigger?:HTMLElement):boolean{
+  if(trigger&&!trigger.isConnected||isComposingInput()||S.doc?.pages[p.id]!==p||p.id!==(S.peekId||S.pageId)||
+     !p.blocks.includes(b)||S.team&&S.team.role(p)<1)return true
   const host=trigger?.closest('#peek,#scroll')||document
   const refocus=trigger===document.activeElement
   const opened=toggleClosed(p,b)
-  if(jumpReveals.delete(b)||S.team?.commentReveals?.delete(b)){
-    S.render()
-    S.team?.repaintQuotes?.()
+  if(jumpReveals.has(b)||S.team?.commentReveals?.has(b)){
+    jumpReveals.delete(b)
+    S.team?.commentReveals?.delete(b)
   }else if(readingOnly(p)){
     readingToggles.set(b,!opened)
-    S.render()
-  }else change(title(p),()=>b.closed=!opened,true,p)
+  }else{
+    let applied=false
+    changeSinglePage(p,()=>{b.closed=!opened;applied=true})
+    if(!applied||S.doc?.pages[p.id]!==p)return true
+    if(p.db)S.recordBodyChanged?.(p,true)
+  }
+  const local=paintToggle(p,b)
+  if(!local)S.render()
+  S.team?.repaintQuotes?.()
   const marker=$('[data-doc="'+CSS.escape(p.id)+'"] .block[data-bid="'+CSS.escape(b.id)+'"] .toggle-marker',host)
   if(refocus&&document.activeElement===document.body&&S.doc?.pages[p.id]===p&&(!S.team||S.team.role(p)>=1))
     marker?.focus({preventScroll:true})
   const svg=marker?.querySelector('svg')
   if(svg)animateUI(svg,[{rotate:opened?'-90deg':'90deg'},{rotate:'0deg'}],170)
+  return local
 }
 function renderRich(p:EditorPage,b:Block,i:number,num:number):HTMLElement{
   const el=editable(p,b,!i&&p.blocks.length===1)
@@ -851,10 +941,9 @@ export function renderBlocks(p:EditorPage):HTMLElement{
   })
   return root
 }
-function renderBlockRange(p:EditorPage,items:Block[],first:number):HTMLElement{
+function visibleBlockRows(p:EditorPage,items:Block[],first:number){
   // Only these missing nodes can safely skip a peer's text-only paint.
-  const root=Object.assign(div('blocks'),{foldedBlocks:new Set<string>()})
-  if(p.blocks.length>=120&&!p.db&&!p.database&&!p.notionLayout)root.classList.add('long-prose')
+  const foldedBlocks=new Set<string>()
   let closed:Block|undefined
   const counters:number[]=[]
   const elements=new Map<Block,HTMLElement>()
@@ -862,7 +951,7 @@ function renderBlockRange(p:EditorPage,items:Block[],first:number):HTMLElement{
     const i=first+offset
     const depth=b.depth||0
     if(closed&&sameLane(b,closed)&&depth>(closed.depth||0)){
-      root.foldedBlocks.add(b.id)
+      foldedBlocks.add(b.id)
       return
     }
     closed=b.type==='toggle'&&toggleClosed(p,b)?b:undefined
@@ -872,6 +961,12 @@ function renderBlockRange(p:EditorPage,items:Block[],first:number):HTMLElement{
     const el=renderBlock(p,b,i,counters[depth])
     if(el)elements.set(b,el)
   })
+  return {foldedBlocks,elements}
+}
+function renderBlockRange(p:EditorPage,items:Block[],first:number):HTMLElement{
+  const {foldedBlocks,elements}=visibleBlockRows(p,items,first)
+  const root=Object.assign(div('blocks'),{foldedBlocks})
+  if(p.blocks.length>=120&&!p.db&&!p.database&&!p.notionLayout)root.classList.add('long-prose')
   function draw(items:Block[],parent:HTMLElement,depth:number){
     partition(items,depth,b=>{
       const el=elements.get(b)
@@ -923,12 +1018,20 @@ function highlightJump(target:HTMLElement,smooth:boolean){
 }
 export function jumpTo(p:EditorPage,id:string,reveal?:WeakSet<object>,align:ScrollLogicalPosition='center'):void{
   let target=element(p,id)
-  if(!target&&byId(p,id)){
-    for(const b of p.blocks)if(b.type==='toggle'&&toggleClosed(p,b)&&subtree(p,b).some(x=>x.id===id)){
-      if(reveal)reveal.add(b)
-      else jumpReveals.add(b)
+  if(!target){
+    const index=p.blocks.findIndex(b=>b.id===id)
+    if(index<0)return
+    const overrides=reveal||jumpReveals
+    let outer:Block|undefined
+    for(let i=0;i<index;i++){
+      const b=p.blocks[i]
+      if(b.type!=='toggle'||!toggleClosed(p,b)||blockSubtreeEnd(p.blocks,i)<=index)continue
+      outer??=b
+      overrides.add(b)
     }
-    S.render();target=element(p,id)
+    if(!outer||!paintToggle(p,outer))S.render()
+    if(!reveal)S.team?.repaintQuotes?.()
+    target=element(p,id)
   }
   if(!target)return
   const smooth=moving()

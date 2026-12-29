@@ -14,6 +14,7 @@ type BaseContext={p:Page;db:Database;locked:boolean;configLocked:boolean;access?
 type AddRecord={group?:string;day?:string;template?:string|null;props?:Record<string,unknown>;title?:string;silent?:boolean}
 export type DatabaseContext=BaseContext&{
   detail?:false;b:DatabaseBlock;v:DatabaseView;root:HTMLElement;expanded?:boolean;orderLocked?:boolean
+  releaseDetached?:()=>boolean
   filterUser?:string;personalFilters?:FilterState|null;rows:Page[];cols:Column[];drawn:Page[];drawnIndex:Map<string,number>
   open:(record:Page,options?:{focus?:boolean})=>void;add:(options?:AddRecord)=>Page|undefined;select:(record:Page)=>void
   menu:(record:Page,at:Anchor)=>void;move:(record:Page,key:string,column?:Column)=>void
