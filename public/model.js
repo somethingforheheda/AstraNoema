@@ -1222,17 +1222,32 @@ function normalizeDateText(raw) {
     (_, y, m, d, hh, mm) => `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}${hh ? `T${hh.padStart(2, "0")}:${mm}` : ""}`
   );
 }
-function parsePersonCell(raw, people = []) {
-  const s = stringify(raw).trim();
-  if (!s || !Array.isArray(people) || !people.length) return [];
-  const eligible = people.filter(assignablePerson);
-  const out = [];
-  for (const token of s.split(/[,，、;；]/).map((x) => x.trim()).filter(Boolean)) {
-    const lower = token.toLowerCase();
-    const hit = eligible.find((p) => p.id === token || p.name && String(p.name).trim().toLowerCase() === lower || p.email && String(p.email).trim().toLowerCase() === lower);
-    if (hit && !out.includes(hit.id)) out.push(hit.id);
+function personMatcher(people = []) {
+  const identifiers = /* @__PURE__ */ new Map(), names = /* @__PURE__ */ new Map();
+  for (const person of Array.isArray(people) ? people : []) {
+    if (!person?.id) continue;
+    const id = assignablePerson(person) ? person.id : null;
+    identifiers.set(person.id, id);
+    if (!id) continue;
+    for (const alias of [person.name, person.email]) {
+      const key = String(alias || "").trim().toLowerCase();
+      if (key) names.set(key, names.has(key) && names.get(key) !== id ? null : id);
+    }
   }
-  return out;
+  return (raw) => {
+    const s = stringify(raw).trim();
+    const ids = /* @__PURE__ */ new Set();
+    let unmatched = false;
+    for (const token of s.split(/[,，、;；\n]/).map((x) => x.trim()).filter(Boolean)) {
+      const id = identifiers.has(token) ? identifiers.get(token) : names.get(token.toLowerCase());
+      if (id) ids.add(id);
+      else unmatched = true;
+    }
+    return { ids: [...ids], unmatched: unmatched || !!s && !ids.size };
+  };
+}
+function parsePersonCell(raw, people = []) {
+  return personMatcher(people)(raw).ids;
 }
 const currencyPrefix = /^([+-]?)\s*(?:(?:CN|JP)?[¥￥]|(?:US)?\$|€|£|CNY|RMB|JPY|USD|EUR|GBP)\s*/i;
 const decimalCell = /^([+-]?)((?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e([+-]?\d+))?(\s*%)?$/i;
@@ -1686,4 +1701,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, workspace, workspaceName}

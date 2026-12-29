@@ -652,3 +652,79 @@ test('option rename checks the affected locked rows and read-only filters withou
     assert.equal((await read()).pages.ticket.locked,true)
   })
 })
+
+test('converting text to people resolves unique members and keeps the original column on incomplete matches', async () => {
+  await run(async ({page,open,update,save,read,owner})=>{
+    await update(({pages})=>{
+      pages.ticket.props.memo='Writer, Missing'
+      return {pages:{ticket:pages.ticket}}
+    })
+    const convert=async()=>{
+      await page.locator('.head-cell[data-col=memo] .head-name').click()
+      await page.locator('#pop .item').filter({hasText:/更改类型|Change type/}).first().click()
+      await page.locator('#pop .item').filter({hasText:/人员|Person/}).first().click()
+      await page.locator('#dialog .modal button').filter({hasText:/^更改$|^Change$/}).click()
+    }
+    await open('host')
+    await convert()
+    await page.locator('.toast').filter({hasText:/无法唯一匹配|matched uniquely/}).waitFor()
+    const kept=await read()
+    assert.equal(kept.dbs.source.columns.find(c=>c.id==='memo').type,'text')
+    assert.equal(kept.pages.ticket.props.memo,'Writer, Missing')
+    await update(({pages})=>{
+      pages.ticket.props.memo='Writer'
+      return {pages:{ticket:pages.ticket}}
+    })
+    await page.reload()
+    await waitForEditor(page,'host')
+    const member=(await owner('sync')).people.find(p=>p.name==='Writer')
+    const changed=await save(convert)
+    assert.equal(changed.dbs.source.columns.find(c=>c.id==='memo').type,'person')
+    assert.deepEqual(changed.pages.ticket.props.memo,[member.id])
+  })
+})
+
+test('relation setup follows changes in target access and backfills without modifying locked source rows', async () => {
+  await run(async ({page,open,grant,update,save,read})=>{
+    await update(({pages})=>{
+      pages.ticket.props.project=['first']
+      pages.ticket.locked=true
+      return {pages:{ticket:pages.ticket}}
+    })
+    const before=(await read()).pages.ticket
+    const openSettings=async()=>{
+      await page.locator('.head-cell[data-col=project] .head-name').click()
+      await page.locator('#pop .item').filter({hasText:/编辑属性|Edit property/}).first().click()
+      await page.locator('#pop .picker').first().waitFor()
+    }
+    const button=page.locator('#pop .item').filter({hasText:/创建双向关联|Add two-way/})
+    await open('host')
+    await openSettings()
+    const old=await button.elementHandle()
+    const role=async level=>{
+      const pending=page.waitForResponse(async r=>r.url().endsWith('/api/team') &&
+        r.request().postDataJSON()?.action==='sync' && (await r.json()).dbRoles?.projects===level)
+      await grant('target',level)
+      await pending
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    }
+    await role(1)
+    if(await old.evaluate(el=>el.isConnected))await old.click()
+    await page.keyboard.press('Escape')
+    await openSettings()
+    assert.equal(await button.count(),0)
+    assert.equal((await read()).dbs.projects.columns.length,1)
+    await page.keyboard.press('Escape')
+    await role(5)
+    await openSettings()
+    const snap=await save(()=>button.click())
+    const link=snap.dbs.source.columns.find(c=>c.id==='project')
+    assert.equal(snap.dbs.projects.columns.find(c=>c.id===link.mirror)?.mirror,'project')
+    assert.deepEqual(snap.pages.first.props[link.mirror],['ticket'])
+    assert.deepEqual(snap.pages.ticket,before)
+    await page.keyboard.press('Escape')
+    await role(1)
+    await openSettings()
+    assert.equal(await page.locator('#pop button.picker[aria-label="关联到"]').first().isDisabled(),true)
+  })
+})

@@ -1,6 +1,6 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, viewOwner, afterPageSave} from './state.js'
-import {assignablePerson, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart, reversedRange} from './calendar-range.js'
@@ -988,6 +988,17 @@ function changeType(ctx, colItem, type, target) {
   const initial = liveConfig(ctx, colItem.id);
   if (!initial) return toast(L("\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u83DC\u5355", "Database or permissions changed. Reopen the menu."));
   const run = () => {
+    const assignments = /* @__PURE__ */ new Map();
+    if (type === "person") {
+      const doc2 = S.doc, live = liveConfig(ctx, colItem.id);
+      if (!doc2 || !live?.c || live.c.type !== colItem.type) return selectionChanged();
+      const match = personMatcher(S.team?.info.people);
+      for (const p of Object.values(doc2.pages)) if (p.db === live.ctx.db.id) {
+        const result = match(display(doc2, p, live.c));
+        if (result.unmatched) return toast(L("\u6709\u6210\u5458\u65E0\u6CD5\u552F\u4E00\u5339\u914D\uFF0C\u8BF7\u68C0\u67E5\u59D3\u540D\u6216\u4F7F\u7528\u6210\u5458 ID\u3002\u539F\u5217\u5DF2\u4FDD\u7559\u3002", "Some people could not be matched uniquely. Check names or use member IDs. The column was kept."));
+        assignments.set(p.id, result.ids);
+      }
+    }
     const resolved = runConfig(ctx, colItem.id, (live, c, scoped) => {
       const current = S.doc;
       if (!current || type === c.type || c.type === "title") return;
@@ -1001,7 +1012,7 @@ function changeType(ctx, colItem, type, target) {
       Object.assign(c, copy);
       for (const [p, raw] of entries) {
         delete p.props[c.id];
-        if (!readOnly.includes(type)) setCell(current, p, c, parseCell(current, c, raw));
+        if (!readOnly.includes(type)) setCell(current, p, c, type === "person" ? assignments.get(p.id) : parseCell(current, c, raw));
       }
       for (const v of allViews(scoped, live.db)) {
         delete v.calc[c.id];
@@ -1013,7 +1024,7 @@ function changeType(ctx, colItem, type, target) {
   };
   if (initial.ctx.db.order.some((id) => !empty(cell(doc, doc.pages[id], initial.c)))) confirmAction(
     L("\u66F4\u6539\u5C5E\u6027\u7C7B\u578B\uFF1F", "Change property type?"),
-    L("\u65E0\u6CD5\u8F6C\u6362\u7684\u503C\u5C06\u88AB\u6E05\u7A7A\u3002\u53EF\u7528\u64A4\u9500\u6062\u590D\u3002", "Incompatible values will be cleared. You can undo this."),
+    type === "person" ? L("\u5C06\u6309\u6210\u5458\u59D3\u540D\u3001\u90AE\u7BB1\u6216 ID \u5339\u914D\u3002\u65E0\u6CD5\u552F\u4E00\u5339\u914D\u65F6\u4F1A\u4FDD\u7559\u6574\u5217\u539F\u503C\u3002", "Match names, emails or member IDs. The column stays intact if a name cannot be matched uniquely.") : L("\u65E0\u6CD5\u8F6C\u6362\u7684\u503C\u5C06\u88AB\u6E05\u7A7A\u3002\u53EF\u7528\u64A4\u9500\u6062\u590D\u3002", "Incompatible values will be cleared. You can undo this."),
     run,
     L("\u66F4\u6539", "Change")
   );
@@ -1375,37 +1386,76 @@ function relationSettings(ctx, c, again) {
   const doc = S.doc;
   if (!doc) return [];
   const targets = Object.values(doc.dbs).filter((d) => !d.trash && !trashed(doc, doc.pages[d.page]));
-  const dest = c.target ? doc.dbs[c.target] : void 0;
+  const owns = viewOwner(), targetId = c.target, reverseId = c.mirror;
+  const dest = targetId ? doc.dbs[targetId] : void 0;
+  const resolve = () => {
+    const doc2 = S.doc, live = owns() ? liveConfig(ctx, c.id) : null;
+    if (!doc2 || !live?.c || live.c.type !== "relation" || live.c.target !== targetId || live.c.mirror !== reverseId) return;
+    const dest2 = targetId ? doc2.dbs[targetId] : void 0;
+    if (reverseId && (!canConfigure(dest2) || column(dest2, reverseId)?.mirror !== live.c.id)) return;
+    return { doc: doc2, live: live.ctx, col: live.c, dest: dest2 };
+  };
+  const links = (doc2) => Object.values(doc2.pages).flatMap((p) => {
+    const ids = p.db === ctx.db.id ? p.props[c.id] : null;
+    return Array.isArray(ids) && ids.length ? [{ id: p.id, ids: ids.slice() }] : [];
+  });
   const switchTarget = (id) => {
-    if (!id || id === c.target) return;
+    if (!id || id === targetId) return;
+    const initial = resolve();
+    if (!initial) return selectionChanged();
+    const previous = links(initial.doc);
     const run = () => {
-      viewChange(ctx, () => {
-        const mirror = c.mirror && column(dest, c.mirror);
+      const current = resolve(), target = current?.doc.dbs[id];
+      if (!current || !target || target.trash || trashed(current.doc, current.doc.pages[target.page]) || !same(links(current.doc), previous)) return selectionChanged();
+      const { doc: doc2, live, col: col2, dest: dest2 } = current;
+      if (previous.some((row2) => !canWritePage(doc2.pages[row2.id]))) return selectionChanged();
+      viewChange(live, () => {
+        const mirror = column(dest2, reverseId);
         if (mirror) delete mirror.mirror;
-        delete c.mirror;
-        for (const p of Object.values(doc.pages)) if (p.db === ctx.db.id) delete p.props[c.id];
-        c.target = id;
+        delete col2.mirror;
+        for (const row2 of previous) delete doc2.pages[row2.id].props[col2.id];
+        col2.target = id;
       });
       again();
     };
-    if (c.target && ctx.db.order.some((id2) => {
-      const refs = doc.pages[id2]?.props[c.id];
-      return Array.isArray(refs) && refs.length;
-    })) confirmAction(L("\u5207\u6362\u6570\u636E\u5E93\uFF1F", "Change database?"), L("\u5C06\u79FB\u9664\u8FD9\u4E00\u5217\u4E2D\u7684\u539F\u6709\u5173\u8054\u3002", "Existing links in this column will be cleared."), run);
+    if (previous.length) confirmAction(L("\u5207\u6362\u6570\u636E\u5E93\uFF1F", "Change database?"), L("\u5C06\u79FB\u9664\u8FD9\u4E00\u5217\u4E2D\u7684\u539F\u6709\u5173\u8054\u3002", "Existing links in this column will be cleared."), run);
     else run();
   };
+  const picker = select([["", L("\u9009\u62E9\u6570\u636E\u5E93", "Choose database"), { placeholder: true }], ...targets.map((x) => [x.id, x.title || title(doc.pages[x.page]), { icon: "table" }])], targetId || "", switchTarget);
+  if (reverseId && !canConfigure(dest)) picker.disabled = true;
+  const makeTwoWay = () => {
+    const current = resolve();
+    if (!current?.dest || !canConfigure(current.dest) || current.col.mirror) return selectionChanged();
+    const { doc: doc2, dest: dest2, live } = current;
+    const reverse = /* @__PURE__ */ new Map();
+    for (const row2 of links(doc2)) {
+      if (doc2.pages[row2.id].template) continue;
+      for (const id of row2.ids) {
+        const target = doc2.pages[id];
+        if (!target || target.db !== dest2.id || trashed(doc2, target) || !canWritePage(target)) return selectionChanged();
+        const ids = reverse.get(target) || /* @__PURE__ */ new Set();
+        ids.add(row2.id);
+        reverse.set(target, ids);
+      }
+    }
+    viewChange(live, () => {
+      const other = col("relation", uniqueName(dest2, live.db.title || title(live.p)), 200, { target: live.db.id, mirror: current.col.id });
+      dest2.columns.push(other);
+      current.col.mirror = other.id;
+      for (const [page, ids] of reverse) {
+        page.props[other.id] = [...ids];
+        page.updated = Date.now();
+      }
+      invalidateDB(dest2, doc2);
+    });
+    again();
+  };
   return [
-    field(L("\u5173\u8054\u5230", "Related to"), select([["", L("\u9009\u62E9\u6570\u636E\u5E93", "Choose database"), { placeholder: true }], ...targets.map((x) => [x.id, x.title || title(doc.pages[x.page]), { icon: "table" }])], c.target || "", switchTarget)),
-    toggle(L("\u53EA\u5141\u8BB8\u4E00\u4E2A\u9875\u9762", "Limit to one page"), c.single, (v) => viewChange(ctx, () => c.single = v)),
-    dest && !c.mirror && !dest.locked ? item("both", L("\u521B\u5EFA\u53CC\u5411\u5173\u8054", "Add two-way relation"), () => {
-      viewChange(ctx, () => {
-        const other = col("relation", uniqueName(dest, ctx.db.title || title(ctx.p)), 200, { target: ctx.db.id, mirror: c.id });
-        dest.columns.push(other);
-        c.mirror = other.id;
-        for (const p of Object.values(doc.pages).filter((x) => x.db === ctx.db.id && !x.template)) if (p.props[c.id]) setCell(doc, p, c, p.props[c.id]);
-      });
-      again();
-    }) : c.mirror ? note(L("\u53CC\u5411\u5173\u8054\u5DF2\u5F00\u542F", "Two-way relation enabled")) : null
+    field(L("\u5173\u8054\u5230", "Related to"), picker),
+    toggle(L("\u53EA\u5141\u8BB8\u4E00\u4E2A\u9875\u9762", "Limit to one page"), c.single, (v) => runConfig(ctx, c.id, (_, current) => {
+      current.single = v;
+    })),
+    picker.disabled ? note(L("\u5207\u6362\u53CC\u5411\u5173\u8054\u524D\u9700\u8981\u80FD\u7F16\u8F91\u539F\u76EE\u6807\u5E93\u7684\u5C5E\u6027\u3002", "Changing this relation requires permission to edit the original database properties.")) : dest && !reverseId && canConfigure(dest) ? item("both", L("\u521B\u5EFA\u53CC\u5411\u5173\u8054", "Add two-way relation"), makeTwoWay) : reverseId ? note(L("\u53CC\u5411\u5173\u8054\u5DF2\u5F00\u542F", "Two-way relation enabled")) : null
   ];
 }
 function rollupSettings(ctx, c, again) {

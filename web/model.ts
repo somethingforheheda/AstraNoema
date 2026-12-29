@@ -1230,17 +1230,34 @@ export function normalizeDateText(raw:unknown): string {
     (_, y, m, d, hh, mm) => `${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}${hh?`T${hh.padStart(2,'0')}:${mm}`:''}`
   )
 }
-export function parsePersonCell(raw:unknown,people:readonly ChoicePerson[]=[]):string[]{
-  const s=stringify(raw).trim()
-  if(!s||!Array.isArray(people)||!people.length)return []
-  const eligible=people.filter(assignablePerson)
-  const out: string[]=[]
-  for(const token of s.split(/[,，、;；]/).map(x=>x.trim()).filter(Boolean)){
-    const lower=token.toLowerCase()
-    const hit=eligible.find(p=>p.id===token||(p.name&&String(p.name).trim().toLowerCase()===lower)||(p.email&&String(p.email).trim().toLowerCase()===lower))
-    if(hit&&!out.includes(hit.id))out.push(hit.id)
+// Build the directory once for a whole column conversion. A display name
+// shared by two people must not pick whichever account happens to come first.
+export function personMatcher(people:readonly ChoicePerson[]=[]){
+  const identifiers=new Map<string,string|null>(),names=new Map<string,string|null>()
+  for(const person of Array.isArray(people)?people:[]){
+    if(!person?.id)continue
+    const id=assignablePerson(person)?person.id:null
+    identifiers.set(person.id,id)
+    if(!id)continue
+    for(const alias of [person.name,person.email]){
+      const key=String(alias||'').trim().toLowerCase()
+      if(key)names.set(key,names.has(key)&&names.get(key)!==id?null:id)
+    }
   }
-  return out
+  return (raw:unknown)=>{
+    const s=stringify(raw).trim()
+    const ids=new Set<string>()
+    let unmatched=false
+    for(const token of s.split(/[,，、;；\n]/).map(x=>x.trim()).filter(Boolean)){
+      const id=identifiers.has(token)?identifiers.get(token):names.get(token.toLowerCase())
+      if(id)ids.add(id)
+      else unmatched=true
+    }
+    return {ids:[...ids],unmatched:unmatched||!!s&&!ids.size}
+  }
+}
+export function parsePersonCell(raw:unknown,people:readonly ChoicePerson[]=[]):string[]{
+  return personMatcher(people)(raw).ids
 }
 // Accept the currency labels produced by the Chinese and English table views.
 // Keep signs and units at the edges so malformed numbers cannot be joined.

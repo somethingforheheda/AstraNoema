@@ -2,7 +2,7 @@ import type {Anchor,DatabaseContext,DatabaseView,PropertyContext,RecordContext,V
 import type {Column,ColumnOption,Database,MediaRef,NotebookDoc,Page} from './types.js'
 import type {CellOrigin,ChildNodeInput,ElementProps,RectLike,UIElement} from './ui.js'
 import {S,change,title,viewOwner,afterPageSave} from './state.js'
-import {assignablePerson,cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
+import {assignablePerson,personMatcher,cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart,reversedRange} from './calendar-range.js'
@@ -880,6 +880,19 @@ function changeType(ctx:PropertyContext,colItem:Column,type:string,target:Target
   const initial=liveConfig(ctx,colItem.id)
   if(!initial)return toast(L('数据库或权限已更新，请重新打开菜单','Database or permissions changed. Reopen the menu.'))
   const run=()=>{
+    // Validate all assignments before changing either the type or a cell.
+    // A partially matched list would otherwise silently drop unknown names.
+    const assignments=new Map<string,string[]>()
+    if(type==='person'){
+      const doc=S.doc,live=liveConfig(ctx,colItem.id)
+      if(!doc||!live?.c||live.c.type!==colItem.type)return selectionChanged()
+      const match=personMatcher(S.team?.info.people)
+      for(const p of Object.values(doc.pages))if(p.db===live.ctx.db.id){
+        const result=match(display(doc,p,live.c))
+        if(result.unmatched)return toast(L('有成员无法唯一匹配，请检查姓名或使用成员 ID。原列已保留。','Some people could not be matched uniquely. Check names or use member IDs. The column was kept.'))
+        assignments.set(p.id,result.ids)
+      }
+    }
     const resolved=runConfig(ctx,colItem.id,(live,c,scoped)=>{
       const current=S.doc
       if(!current||type===c.type||c.type==='title')return
@@ -893,7 +906,7 @@ function changeType(ctx:PropertyContext,colItem:Column,type:string,target:Target
       Object.assign(c,copy)
       for(const [p,raw] of entries){
         delete p.props[c.id]
-        if(!readOnly.includes(type))setCell(current,p,c,parseCell(current,c,raw))
+        if(!readOnly.includes(type))setCell(current,p,c,type==='person'?assignments.get(p.id):parseCell(current,c,raw))
       }
       for(const v of allViews(scoped,live.db) as DatabaseView[]){
         delete v.calc[c.id]
@@ -904,6 +917,7 @@ function changeType(ctx:PropertyContext,colItem:Column,type:string,target:Target
     if(resolved?.c)propertySettings(resolved.ctx,resolved.c,target)
   }
   if(initial.ctx.db.order.some(id=>!empty(cell(doc,doc.pages[id],initial.c))))confirmAction(L('更改属性类型？','Change property type?'),
+    type==='person'?L('将按成员姓名、邮箱或 ID 匹配。无法唯一匹配时会保留整列原值。','Match names, emails or member IDs. The column stays intact if a name cannot be matched uniquely.'):
     L('无法转换的值将被清空。可用撤销恢复。','Incompatible values will be cleared. You can undo this.'),run,L('更改','Change'))
   else run()
 }
@@ -1186,31 +1200,78 @@ function relationSettings(ctx:PropertyContext,c:Column,again:()=>void){
   const doc=S.doc
   if(!doc)return []
   const targets=Object.values(doc.dbs).filter(d=>!d.trash&&!trashed(doc,doc.pages[d.page]))
-  const dest=c.target?doc.dbs[c.target]:undefined
+  const owns=viewOwner(),targetId=c.target,reverseId=c.mirror
+  const dest=targetId?doc.dbs[targetId]:undefined
+  const resolve=()=>{
+    const doc=S.doc,live=owns()?liveConfig(ctx,c.id):null
+    if(!doc||!live?.c||live.c.type!=='relation'||live.c.target!==targetId||live.c.mirror!==reverseId)return
+    const dest=targetId?doc.dbs[targetId]:undefined
+    if(reverseId&&(!canConfigure(dest)||column(dest,reverseId)?.mirror!==live.c.id))return
+    return {doc,live:live.ctx,col:live.c,dest}
+  }
+  const links=(doc:NotebookDoc)=>Object.values(doc.pages).flatMap(p=>{
+    const ids=p.db===ctx.db.id?p.props[c.id]:null
+    return Array.isArray(ids)&&ids.length?[{id:p.id,ids:ids.slice()}]:[]
+  })
   const switchTarget=(id:string)=>{
-    if(!id||id===c.target)return
+    if(!id||id===targetId)return
+    const initial=resolve()
+    if(!initial)return selectionChanged()
+    const previous=links(initial.doc)
     const run=()=>{
-      viewChange(ctx,()=>{
-        const mirror=c.mirror&&column(dest,c.mirror)
+      const current=resolve(),target=current?.doc.dbs[id]
+      if(!current||!target||target.trash||trashed(current.doc,current.doc.pages[target.page])||
+        !same(links(current.doc),previous))return selectionChanged()
+      const {doc,live,col,dest}=current
+      if(previous.some(row=>!canWritePage(doc.pages[row.id])))return selectionChanged()
+      viewChange(live,()=>{
+        const mirror=column(dest,reverseId)
         if(mirror)delete mirror.mirror
-        delete c.mirror
-        for(const p of Object.values(doc.pages))if(p.db===ctx.db.id)delete p.props[c.id]
-        c.target=id
+        delete col.mirror
+        for(const row of previous)delete doc.pages[row.id].props[col.id]
+        col.target=id
       })
       again()
     }
-    if(c.target&&ctx.db.order.some(id=>{const refs=doc.pages[id]?.props[c.id];return Array.isArray(refs)&&refs.length}))confirmAction(L('切换数据库？','Change database?'),L('将移除这一列中的原有关联。','Existing links in this column will be cleared.'),run)
+    if(previous.length)confirmAction(L('切换数据库？','Change database?'),L('将移除这一列中的原有关联。','Existing links in this column will be cleared.'),run)
     else run()
   }
-  return [field(L('关联到','Related to'),select([['',L('选择数据库','Choose database'),{placeholder:true}],...targets.map(x=>[x.id,x.title||title(doc.pages[x.page]),{icon:'table'}])],c.target||'',switchTarget)),
-    toggle(L('只允许一个页面','Limit to one page'),c.single,(v:boolean)=>viewChange(ctx,()=>c.single=v)),
-    dest&&!c.mirror&&!dest.locked?item('both',L('创建双向关联','Add two-way relation'),()=>{
-      viewChange(ctx,()=>{
-        const other=col('relation',uniqueName(dest,ctx.db.title||title(ctx.p)),200,{target:ctx.db.id,mirror:c.id})
-        dest.columns.push(other);c.mirror=other.id
-        for(const p of Object.values(doc.pages).filter(x=>x.db===ctx.db.id&&!x.template))if(p.props[c.id])setCell(doc,p,c,p.props[c.id])
-      });again()
-    }):c.mirror?note(L('双向关联已开启','Two-way relation enabled')):null]
+  const picker=select([['',L('选择数据库','Choose database'),{placeholder:true}],...targets.map(x=>[x.id,x.title||title(doc.pages[x.page]),{icon:'table'}])],targetId||'',switchTarget)
+  if(reverseId&&!canConfigure(dest))picker.disabled=true
+  const makeTwoWay=()=>{
+    const current=resolve()
+    if(!current?.dest||!canConfigure(current.dest)||current.col.mirror)return selectionChanged()
+    const {doc,dest,live}=current
+    // Backfill only the destination. Existing source rows, including locked
+    // rows, already hold the link and must not get a fresh update timestamp.
+    const reverse=new Map<Page,Set<string>>()
+    for(const row of links(doc)){
+      if(doc.pages[row.id].template)continue
+      for(const id of row.ids){
+        const target=doc.pages[id]
+        if(!target||target.db!==dest.id||trashed(doc,target)||!canWritePage(target))return selectionChanged()
+        const ids=reverse.get(target)||new Set<string>()
+        ids.add(row.id)
+        reverse.set(target,ids)
+      }
+    }
+    viewChange(live,()=>{
+      const other=col('relation',uniqueName(dest,live.db.title||title(live.p)),200,{target:live.db.id,mirror:current.col.id})
+      dest.columns.push(other)
+      current.col.mirror=other.id
+      for(const [page,ids] of reverse){
+        page.props[other.id]=[...ids]
+        page.updated=Date.now()
+      }
+      invalidateDB(dest,doc)
+    })
+    again()
+  }
+  return [field(L('关联到','Related to'),picker),
+    toggle(L('只允许一个页面','Limit to one page'),c.single,(v:boolean)=>runConfig(ctx,c.id,(_,current)=>{current.single=v})),
+    picker.disabled?note(L('切换双向关联前需要能编辑原目标库的属性。','Changing this relation requires permission to edit the original database properties.')):
+    dest&&!reverseId&&canConfigure(dest)?item('both',L('创建双向关联','Add two-way relation'),makeTwoWay):
+      reverseId?note(L('双向关联已开启','Two-way relation enabled')):null]
 }
 function rollupSettings(ctx:PropertyContext,c:Column,again:()=>void){
   const rels=ctx.db.columns.filter(x=>x.type==='relation'&&x.target)

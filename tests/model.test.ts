@@ -6,7 +6,7 @@ import {mergeChanges,collectMedia} from '../public/storage.js'
 import {clockPart,readSpan,resizeSpan,spanValue} from '../public/calendar-range.js'
 import {cell,query,col,column,renameOption,removeColumn,groupBy,calculate,parseCell,delimited,parseDelimited,
   newView,visibleCols,validateDoc,clone,value,movePage,trashPage,trashDatabase,purgePage,purgeDatabase,restorePage,trashed,copyPage,dayKey,
-  safeURL,newPage,createDB,workspace,workspaceName,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,searchTarget,inferType,normalizeDateText,parsePersonCell} from '../public/model.js'
+  safeURL,newPage,createDB,workspace,workspaceName,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,searchTarget,inferType,normalizeDateText,parsePersonCell,personMatcher} from '../public/model.js'
 function fixture(){
   const d=validateDoc(exampleWorkspace()),p=d.pages.library,b=p.blocks[1],db=d.dbs[b.db],v=b.views[0]
   return {d,p,b,db,v,first:d.pages[db.order[0]]}
@@ -433,6 +433,22 @@ test('Iter 4 (Wave 11): movePage forbids nesting into full-page databases & page
   assert.doesNotMatch(txt, /<b>|<a href/)
   assert.match(txt, /Notion API Docs/)
   assert.match(txt, /developers\.notion\.com/)
+})
+
+test('person matching prefers IDs, distinguishes homonyms and reports partial conversions', () => {
+  const match=personMatcher([
+    {id:'p1',name:'同名',email:'one@example.com'},
+    {id:'p2',name:'同名',email:'two@example.com'},
+    {id:'inactive',name:'前成员',disabled:true},
+    {id:'visitor',name:'访客',kind:'anonymous'},
+    {id:'p3',name:'p1'},
+    {id:'p4',name:'inactive'},
+  ])
+  assert.deepEqual(match('p1、TWO@example.COM，p1'),{ids:['p1','p2'],unmatched:false})
+  assert.deepEqual(match('同名'),{ids:[],unmatched:true})
+  assert.deepEqual(match('one@example.com, missing'),{ids:['p1'],unmatched:true})
+  assert.deepEqual(match('前成员, inactive, 访客'),{ids:[],unmatched:true})
+  assert.deepEqual(match('  '),{ids:[],unmatched:false})
 })
 
 test('Iter 5: normalizeDateText, parseCell date/time/range & parsePersonCell', () => {
