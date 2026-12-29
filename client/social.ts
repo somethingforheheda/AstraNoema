@@ -428,7 +428,7 @@ function quoteRange(block: Element, quote: string, offset?: number) {
 }
 // Use independent DOM ranges so the selection never includes drag handles,
 // comment badges or text from another lane. Reject the whole span on drift.
-function quoteRanges(block: Element, p: Page, thread: Anchor): Range[] {
+function quoteRanges(block: Element, p: Page, thread: Anchor, lookup: (id: string) => Element | null): Range[] {
   const { quote, offset, parts } = thread
   if (!quote || (!parts && offset === null)) return []
   const anchor = anchors.get(thread)
@@ -446,7 +446,7 @@ function quoteRanges(block: Element, p: Page, thread: Anchor): Range[] {
     const b = p.blocks[index + i]
     if (b?.id !== part.bid || b.html !== anchor.html[i] || b.type !== 'text' ||
         (b.depth || 0) !== (p.blocks[index].depth || 0) || !sameBlockSlot(b, p.blocks[index])) return []
-    const row = i === 0 ? block : blockNode(p, part.bid)
+    const row = i === 0 ? block : lookup(part.bid)
     if (!row || row.closest('[data-doc]') !== block.closest('[data-doc]')) return []
     const range = quoteRange(row, chars.slice(consumed, consumed + part.length).join(''), part.offset)
     if (!range) return []
@@ -455,6 +455,24 @@ function quoteRanges(block: Element, p: Page, thread: Anchor): Range[] {
   }
   return ranges
 }
+// Index only this paint and this page. A permission change, fold or
+// navigation cannot reuse an element from a previous editor projection.
+function paintLookup(p: Page, threads: readonly Anchor[]) {
+  const direct = (id: string) => blockNode(p, id)
+  if (threads.reduce((n, t) => n + (t.parts?.length || 1), 0) < 8) return direct
+  const nodes = new Map<string, Element>()
+  const selector = '[data-doc="' + cssEscape(p.id) + '"] [data-bid]'
+  const priority = (node: Element) => S.peekId === p.id && node.matches('#peek ' + selector)
+    ? 2 : node.matches('#scroll ' + selector) ? 1 : 0
+  for (const node of document.querySelectorAll(selector)) {
+    const id = node.getAttribute('data-bid')!
+    // During transitions the same page can exist in both the main editor
+    // and the peek panel. Preserve blockNode's exact priority for ties.
+    const previous = nodes.get(id)
+    if (!previous || priority(node) > priority(previous)) nodes.set(id, node)
+  }
+  return (id: string) => nodes.get(id) ?? null
+}
 export function paintQuotes(p: Page, items: readonly Anchor[]) {
   if (!('highlights' in CSS) || typeof Highlight === 'undefined') return
   CSS.highlights.get('bl-quote')?.forEach(range => {
@@ -462,10 +480,11 @@ export function paintQuotes(p: Page, items: readonly Anchor[]) {
       CSS.highlights.delete('bl-quote')
   })
   const active = new Highlight()
-  for (const thread of items) {
-    if (thread.resolved || !thread.bid || !thread.quote || thread.parent) continue
-    const block = blockNode(p, thread.bid)
-    if (block) for (const range of quoteRanges(block, p, thread)) active.add(range)
+  const threads = items.filter(t => !t.resolved && t.bid && t.quote && !t.parent && (t.offset !== null || t.parts))
+  const lookup = paintLookup(p, threads)
+  for (const thread of threads) {
+    const block = lookup(thread.bid!)
+    if (block) for (const range of quoteRanges(block, p, thread, lookup)) active.add(range)
   }
   if (active.size) CSS.highlights.set('bl-discussion', active)
   else CSS.highlights.delete('bl-discussion')
@@ -490,7 +509,7 @@ function jump(p: Page, thread: Anchor, notifyMissing = false) {
     if (notifyMissing) toast('原内容块已移除或不可见')
     return
   }
-  const ranges = quote ? quoteRanges(block, live, thread) : []
+  const ranges = quote ? quoteRanges(block, live, thread, id => blockNode(live, id)) : []
   if (quote && !ranges.length) {
     if (notifyMissing) toast('原选区已更新，请核对正文')
     return

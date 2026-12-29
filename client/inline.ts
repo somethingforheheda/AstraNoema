@@ -1100,9 +1100,11 @@ export function onKey(e: KeyboardEvent, p: Page, b: Block, el: HTMLElement) {
   return false
 }
 export function onText(p: Page, b: Block, el: HTMLElement) {
-  const raw = el.textContent || ''
-  if (!raw.match(/.+[\/／](skill|技能)$/i) || !availableSource(p) || !S.team.canEdit(p)) return false
-  const cut = raw.endsWith('技能') ? 3 : 6
+  // Only one non-line-break character before the longest suffix (/skill)
+  // matters. Trying a greedy prefix at every offset stalled long paragraphs.
+  const suffix = (el.textContent || '').slice(-7)
+  if (!/.[\/／](?:skill|技能)$/i.test(suffix) || !availableSource(p) || !S.team.canEdit(p)) return false
+  const cut = suffix.endsWith('技能') ? 3 : 6
   pop(
     el,
     skills().map((s) =>

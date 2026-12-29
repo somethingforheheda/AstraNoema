@@ -199,3 +199,40 @@ test('revoking access to just the referenced page clears a collaborator’s open
       assert.equal((await items(admin, page)).find(r => r.id === id).parts.length, 2)
     } finally { await p.context().close() }
   }))
+
+test('many highlights stay in the live document and ignore folded or removed text after repaint', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const page = 'indexedcomments'
+    const rows = Array.from({ length: 12 }, (_, i) => text('row' + i, source))
+    const folded = { ...text('fold', '折叠'), type: 'toggle', closed: true }
+    const child = { ...text('hidden', source), depth: 1 }
+    await seed(admin, [note(page, [...rows, folded, child, text('tail', '末段')])])
+    await grant(page, 4)
+    for (const row of [...rows, child]) await admin('comment', payload(page, row.id))
+    const expected = rows.map(r => [r.id, prefix.length, target])
+    const p = await open(page)
+    try {
+      await check(p, expected)
+      // During transitions a stale copy can precede the real editor.
+      await p.evaluate(() => {
+        const doc = document.querySelector('#scroll [data-doc="indexedcomments"]')
+        const copy = doc.cloneNode(false)
+        copy.hidden = true
+        copy.id = 'departing-copy'
+        for (const id of ['row0', 'row6']) copy.append(doc.querySelector('[data-bid="' + id + '"]').cloneNode(true))
+        document.body.prepend(copy)
+      })
+      await edit(p, 'tail', 2, 'x')
+      await check(p, expected)
+      assert.equal(await p.evaluate(() => [...CSS.highlights.get('bl-discussion')].every(r =>
+        r.startContainer.parentElement.closest('#scroll'))), true)
+      await p.evaluate(() => document.getElementById('departing-copy').remove())
+      const changed = (await admin('sync')).doc.pages[page]
+      changed.blocks.splice(3, 1)
+      await seed(admin, [changed])
+      await check(p, expected.filter(([id]) => id !== 'row3'))
+      await grant(page, 0)
+      await soon(async () => !(await highlights(p)).length, 'revoked paragraphs cannot stay highlighted')
+    } finally { await p.context().close() }
+  }))

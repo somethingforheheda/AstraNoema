@@ -17,7 +17,7 @@ const bundle = await build({
       export { parseCSV, parseImportedNote, safeFilename } from './public/transfer.js'
       export { cfg, stream, update } from './client/ai-config'
       export { config, readTextResult, send } from './client/net'
-      export { applyResult, decoration, slash, emptyChoices } from './client/inline'
+      export { applyResult, decoration, slash, emptyChoices, onText } from './client/inline'
     `,
   },
   bundle: true,
@@ -247,6 +247,28 @@ test('a partial answer, server error and disconnected stream cannot be mistaken 
     assert.equal(requests.length, 1)
     assert.deepEqual(seen, expected)
   }
+})
+test('inline skill shortcuts require a preceding character on the same line, even on long paragraphs', () => {
+  const { app, team, p, requests } = workspace()
+  let matched = false
+  team.canEdit = () => {
+    matched = true
+    return false
+  }
+  const check = (textContent, expected) => {
+    matched = false
+    assert.equal(app.onText(p, p.blocks[0], { textContent }), false)
+    assert.equal(matched, expected, JSON.stringify(textContent.slice(-16)))
+  }
+  for (const command of ['/skill', '／SKiLl', '/技能', '／技能']) {
+    for (const prefix of ['', '甲\r', '甲\n', '甲\r\n', '甲\u2028', '甲\u2029']) check(prefix + command, false)
+    for (const prefix of ['字', '🌊', '甲\n乙', '星念笔记', '段'.repeat(22000)]) check(prefix + command, true)
+    for (const extra of [' ', 's', '\n']) check('甲' + command + extra, false)
+  }
+  check('段'.repeat(22000), false)
+  team.info.aiBlocked = { root: true }
+  check('星念笔记/skill', false)
+  assert.deepEqual(requests, [])
 })
 test('blocked pages and their descendants keep math commands but cannot send inline AI content', async () => {
   const { app, team, p, requests, selection } = workspace()

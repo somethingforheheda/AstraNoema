@@ -251,11 +251,24 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
     let mut skip = HashSet::new();
     let mut data = vec![];
     let sql="SELECT d.*,p.link,a.cid AS anchored,a.pos FROM discussion d LEFT JOIN public_discussions p ON d.id=p.cid LEFT JOIN anchors a ON a.cid=d.id WHERE d.pid=? ORDER BY d.rowid";
-    for mut r in all(db, sql, [pid])? {
+    let rows = all(db, sql, [pid])?;
+    // Only this user's projection can supply visible blocks. Keep the raw
+    // indices separate for checking positions and the full span of a quote.
+    let blocks = orig["blocks"].items();
+    let mut visible = HashMap::new();
+    let mut indices = HashMap::new();
+    if rows
+        .iter()
+        .any(|r| r["bid"].yes() && (!u.public() || r["link"] == u.share))
+    {
+        visible.extend(view["blocks"].items().iter().map(|b| (b["id"].s(), b)));
+        indices.extend(blocks.iter().enumerate().map(|(i, b)| (b["id"].s(), i)));
+    }
+    for mut r in rows {
         if u.public() && r["link"] != u.share {
             continue;
         }
-        let b = block(&view, r["bid"].s());
+        let b = visible.get(r["bid"].s()).copied();
         if r["bid"].yes() && b.is_none() || skip.contains(r["parent"].s()) {
             skip.insert(r["id"].s().to_owned());
             continue;
@@ -273,7 +286,7 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
             let offset = if r["anchored"].yes() && pos.is_none() {
                 None
             } else if protected {
-                let original = block(&orig, r["bid"].s()).ok_or_else(denied)?;
+                let original = &blocks[*indices.get(r["bid"].s()).ok_or_else(denied)?];
                 let body = text_of(original["html"].s());
                 if pos.is_some() && locate(&body, r["quote"].s(), None) == pos {
                     shift(&body, &text, pos, r["quote"].s())
@@ -291,12 +304,8 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
                 locate(&text, r["quote"].s(), None)
             };
             r["offset"] = json!(offset);
-            if let Some(start) = pos.filter(|_| r["anchored"].yes()) {
-                let blocks = orig["blocks"].items();
-                let i = blocks
-                    .iter()
-                    .position(|b| b["id"] == r["bid"])
-                    .ok_or_else(denied)?;
+            if let Some(start) = pos.filter(|_| r["anchored"].yes() && offset.is_none()) {
+                let i = *indices.get(r["bid"].s()).ok_or_else(denied)?;
                 if start.saturating_add(r["quote"].s().chars().count())
                     > text_of(blocks[i]["html"].s()).chars().count()
                 {
@@ -305,7 +314,7 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
                     let parts = quote_parts(blocks, i, start, r["quote"].s()).filter(|parts| {
                         prop.is_null()
                             && parts.iter().enumerate().all(|(j, p)| {
-                                block(&view, p.bid).is_some_and(|b| {
+                                visible.get(p.bid).is_some_and(|b| {
                                     b["html"] == blocks[i + j]["html"]
                                         && !b["html"].s().contains(MARK)
                                 })
