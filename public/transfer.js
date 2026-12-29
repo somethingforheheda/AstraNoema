@@ -2,7 +2,7 @@
 import {codeSpan, encodeTableCell} from './markdown-inline.js'
 import {pageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S, sessionOwner, activeWorkspaceName, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
+import {S, sessionOwner, viewOwner, activeWorkspaceName, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
 import {importFingerprint, openReceipt, receiptDigest} from './import-receipt.js'
 import {applyCSV, checkMarkdown, issueLabels, mappingProof, outputProof, planCSV} from './import-plan.js'
 import {openSourceImport} from './source-import.js'
@@ -878,12 +878,13 @@ async function chooseCSV(ctx) {
     reportTransferError(e);
   }
 }
-function importTarget(kind = "archive") {
+function importTarget() {
   const team = S.team, store = S.store, actor = team?.info.user.id, workspace = team?.info.workspace?.id;
+  const access = team?.access;
   const check = () => {
     if (store !== S.store || team !== S.team || team?.ended || team?.paused || team?.info.user.id !== actor || team?.info.workspace?.id !== workspace)
       throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
-    if (kind === "archive") requireImportReady();
+    if (team?.access !== access) throw new TransferError("conflict", L("\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u6587\u4EF6\u3002", "Permissions changed. Select the files again."));
     if (team?.public) throw Error(L("\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u65B0\u5EFA\u9875\u9762\u6743\u9650", "You do not have permission to create pages"));
     if (S.team && !S.team.canNew(null)) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
   };
@@ -985,7 +986,7 @@ function checkImportPages(ids, dbs = []) {
   if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
 }
 async function filesToNotes(files) {
-  const check = importTarget("notes");
+  const check = importTarget();
   const owns = sessionOwner(), landing = S.pageId, peek = S.peekId;
   if (!Array.isArray(files) || !files.length) return;
   const maxDoc = Number(S.store?.config?.maxDocument) || 0, maxSingle = maxDoc || DEFAULT_TEXT_MAX;
@@ -1136,7 +1137,12 @@ async function exportReadable() {
 async function importExported(folder = false, presetFiles = null) {
   closeModal();
   try {
-    const check = importTarget();
+    const current = importTarget();
+    let applying = false;
+    const check = () => {
+      current();
+      if (applying) requireImportReady();
+    };
     const chosen = presetFiles ?? await pickFiles(folder ? "" : ".zip", folder, folder);
     if (!Array.isArray(chosen) || !chosen.length) return;
     check();
@@ -1160,17 +1166,21 @@ async function importExported(folder = false, presetFiles = null) {
     const maxFile = S.store?.config?.maxFile;
     if (maxFile && maxFile > 0 && plan.media.some((item2) => item2.src.size > maxFile))
       throw new TransferError("limit", L("\u5BFC\u5165\u7684\u9644\u4EF6\u8D85\u8FC7\u5355\u6587\u4EF6\u5927\u5C0F\u9650\u5236", "An imported attachment exceeds the file size limit"));
-    const max = S.store?.config?.maxDocument;
-    if (max && new Blob([JSON.stringify(S.doc), JSON.stringify(plan.doc)]).size > max - 1024) {
-      throw new TransferError("limit", L("\u6587\u5B57\u548C\u8868\u683C\u8D85\u8FC7\u5F53\u524D\u5DE5\u4F5C\u533A\u5BB9\u91CF\uFF0C\u8BF7\u62C6\u6210\u51E0\u6B21\u5BFC\u5165\u6216\u8C03\u6574\u5143\u6570\u636E\u4E0A\u9650\u3002", "The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection."));
-    }
+    const capacity = () => {
+      const max = S.store?.config?.maxDocument;
+      if (max && new Blob([JSON.stringify(S.doc), JSON.stringify(plan.doc)]).size > max - 1024)
+        throw new TransferError("limit", L("\u6587\u5B57\u548C\u8868\u683C\u8D85\u8FC7\u5F53\u524D\u5DE5\u4F5C\u533A\u5BB9\u91CF\uFF0C\u8BF7\u62C6\u6210\u51E0\u6B21\u5BFC\u5165\u6216\u8C03\u6574\u5143\u6570\u636E\u4E0A\u9650\u3002", "The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection."));
+    };
+    capacity();
     const add = async () => {
       check();
+      const origin = viewOwner(), initialHash = globalThis.location?.hash;
+      plan.root.title = name.value.trim() || plan.root.title;
+      capacity();
       const free = () => checkImportPages(Object.keys(plan.doc.pages), Object.keys(plan.doc.dbs));
       free();
       await receipt?.prepare(plan.root.id);
       check();
-      plan.root.title = name.value.trim() || plan.root.title;
       if (plan.media.length) {
         if (S.team && !S.team.info.upload) throw new TransferError("permission", "\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
         const baseStore = S.store;
@@ -1202,6 +1212,7 @@ async function importExported(folder = false, presetFiles = null) {
       }
       check();
       if (plan.media.length && S.team && !S.team.info.upload) throw new TransferError("permission", "\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
+      capacity();
       free();
       await receipt?.submitted(plan.sourcePages);
       check();
@@ -1214,20 +1225,47 @@ async function importExported(folder = false, presetFiles = null) {
         Object.assign(doc.dbs, plan.doc.dbs);
         if (!doc.home) doc.home = plan.root.id;
       }, false, null);
-      if (!S.doc?.pages[plan.root.id]) return;
-      S.navigate(plan.root);
+      if (!S.doc?.pages[plan.root.id]) throw new TransferError("conflict", L("\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9\u5BFC\u5165\u3002", "Content changed. Check the import again."));
       await flush();
       check();
       if (S.status !== "saved" || !S.base?.pages[plan.root.id])
         throw Error(L("\u5C1A\u672A\u786E\u8BA4\u5BFC\u5165\uFF0C\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001", "Import not confirmed. Check your sync status."));
       await receipt?.committed();
       check();
+      const target = S.doc.pages[plan.root.id];
+      if (origin() && initialHash === globalThis.location?.hash && !$("#dialog .modal") && target && !trashed(S.doc, target) && hasPageAccess(target)) S.navigate(target);
       toast(warnings.length ? L("\u5DF2\u6DFB\u52A0\u5230\u65B0\u9875\u9762\uFF08\u542B " + warnings.length + " \u9879\u964D\u7EA7\u63D0\u793A\uFF0C\u53EF\u64A4\u9500\u672C\u6B21\u5BFC\u5165\uFF09", "Added with " + warnings.length + " warnings.") : L("\u5DF2\u6DFB\u52A0\u5230\u65B0\u9875\u9762\uFF0C\u53EF\u64A4\u9500\u672C\u6B21\u5BFC\u5165", "Added as a new page. You can undo this import."));
     };
+    const labelSave = resume ? L("\u7EE7\u7EED\u5BFC\u5165", "Resume import") : L("\u5BFC\u5165", "Import");
     const save = async () => {
-      if ($("#dialog .modal") !== dialog) return;
-      closeModal();
+      const visible = () => $("#dialog .modal") === dialog;
+      if (!visible() || submit.disabled) return;
+      submit.disabled = true;
+      name.disabled = true;
       try {
+        current();
+        if (S.team) {
+          submit.textContent = L("\u6B63\u5728\u6838\u5BF9\u2026", "Checking\u2026");
+          const connected = await S.team.connected();
+          if (!visible()) return;
+          current();
+          if (!connected || S.disconnected) throw new TransferError("conflict", L("\u8BF7\u8054\u7F51\u540E\u518D\u5BFC\u5165\u3002", "Reconnect before importing."));
+          if (plan.media.length && !S.team.info.upload) throw new TransferError("permission", "\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20");
+          const ready = S.team.waitForPages?.();
+          if (ready) {
+            submit.textContent = L("\u6B63\u5728\u8F7D\u5165\u9875\u9762\u2026", "Loading pages\u2026");
+            const complete = await ready;
+            if (!visible()) return;
+            current();
+            const refreshed = complete && await S.team.connected();
+            if (!visible()) return;
+            current();
+            if (!refreshed || S.disconnected) throw new TransferError("conflict", L("\u9875\u9762\u672A\u52A0\u8F7D\u5B8C\u6210\uFF0C\u8BF7\u91CD\u8BD5\u3002", "Some pages are unavailable. Retry."));
+          }
+        }
+        applying = true;
+        check();
+        closeModal();
         if (receipt) await receipt.exclusive(add);
         else await add();
       } catch (e) {
@@ -1235,8 +1273,16 @@ async function importExported(folder = false, presetFiles = null) {
         if (receipt?.previous?.phase === "preparing" && receipt.previous.completed) {
           toast((info.abort ? "" : info.message + " ") + L("\u8FDB\u5EA6\u5DF2\u4FDD\u7559\uFF0C\u91CD\u65B0\u9009\u62E9\u76F8\u540C\u7684\u6587\u4EF6\u5373\u53EF\u7EE7\u7EED", "Select the same files to resume"), null, null, 6e3);
         } else if (!info.abort) fail(Error(info.message));
+      } finally {
+        if (visible()) {
+          applying = false;
+          submit.disabled = false;
+          name.disabled = false;
+          submit.textContent = labelSave;
+        }
       }
     };
+    const submit = btn(null, labelSave, save, "btn primary");
     const rows = [
       [L("Markdown \u6587\u4EF6", "Markdown files"), plan.notes],
       [L("\u6570\u636E\u5E93", "Databases"), plan.tables],
@@ -1272,7 +1318,7 @@ async function importExported(folder = false, presetFiles = null) {
         line(),
         note(S.store?.private ? L("\u70B9\u51FB\u300C\u5BFC\u5165\u300D\u540E\uFF0C\u9875\u9762\u548C\u5F15\u7528\u7684\u6587\u4EF6\u4F1A\u4FDD\u5B58\u5230\u79C1\u6709\u670D\u52A1\u5668\u3002", "Import saves the pages and referenced files on your private server.") : L("\u9875\u9762\u548C\u5F15\u7528\u7684\u6587\u4EF6\u4F1A\u4FDD\u5B58\u5728\u5F53\u524D\u6D4F\u89C8\u5668\u4E2D\u3002", "Pages and referenced files will be saved in this browser."))
       ),
-      div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), btn(null, resume ? L("\u7EE7\u7EED\u5BFC\u5165", "Resume import") : L("\u5BFC\u5165", "Import"), save, "btn primary"))
+      div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), submit)
     ], { width: 460, focus: name });
   } catch (e) {
     reportTransferError(e);

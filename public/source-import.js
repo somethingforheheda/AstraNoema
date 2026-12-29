@@ -8,19 +8,21 @@ import {btn, closeModal, div, field, grow, h, input, L, modal, modalHead, note, 
 const notReady = () => Error(L("\u8BF7\u5148\u786E\u8BA4\u767B\u5F55\u3001\u8054\u7F51\u548C\u4FDD\u5B58\u72B6\u6001\uFF0C\u518D\u7EE7\u7EED\u5BFC\u5165\u3002", "Check your session, connection and saved changes before continuing."));
 const stale = () => new DOMException("Cancelled", "AbortError");
 const sourcePath = () => JSON.stringify([location.origin, S.team ? ["team", S.team.info.workspace?.id || "", S.team.info.user.id] : [S.store?.private ? "server" : "browser", window.boundlessPath || ""]]);
-function sourcePages(key) {
+function verifyPage(p, key, pending = false) {
   const { doc, team } = S;
   if (!doc) throw notReady();
-  const pages = Object.values(doc.pages).filter((p) => sourceRole(p.id, key));
-  for (const p of pages) {
-    if (trashed(doc, p) || !hasPageAccess(p) || team && (!team.info.owners[p.id] || team.role(p) !== 5 || team.info.areas[p.id] !== "mine" || team.bodyPending?.(p.id))) throw sourceConflict();
-    if (team && sourceRole(p.id, key) === "notes") {
-      const published = team.info.published;
-      const outgoing = team.info.outgoing;
-      if (!team.canEdit(p) || outgoing?.[p.id] || (published?.[p.id] || 0) > Date.now())
-        throw Error(L("\u6279\u6CE8\u9875\u5DF2\u5171\u4EAB\u6216\u4E0D\u53EF\u7F16\u8F91\u3002\u8BF7\u5148\u6838\u5BF9\u6743\u9650\uFF0C\u5DF2\u4FDD\u5B58\u7684\u6279\u6CE8\u4FDD\u6301\u4E0D\u53D8\u3002", "The notes page is shared or not editable. Check permissions first. Your notes are unchanged."));
-    }
+  if (trashed(doc, p) || !hasPageAccess(p) || team && (!team.info.owners[p.id] || team.role(p) !== 5 || team.info.areas[p.id] !== "mine" || !pending && team.bodyPending?.(p.id))) throw sourceConflict();
+  if (team && sourceRole(p.id, key) === "notes") {
+    const published = team.info.published;
+    const outgoing = team.info.outgoing;
+    if (!team.canEdit(p) || outgoing?.[p.id] || (published?.[p.id] || 0) > Date.now())
+      throw Error(L("\u6279\u6CE8\u9875\u5DF2\u5171\u4EAB\u6216\u4E0D\u53EF\u7F16\u8F91\u3002\u8BF7\u5148\u6838\u5BF9\u6743\u9650\uFF0C\u5DF2\u4FDD\u5B58\u7684\u6279\u6CE8\u4FDD\u6301\u4E0D\u53D8\u3002", "The notes page is shared or not editable. Check permissions first. Your notes are unchanged."));
   }
+}
+function sourcePages(key) {
+  if (!S.doc) throw notReady();
+  const pages = Object.values(S.doc.pages).filter((p) => sourceRole(p.id, key));
+  for (const p of pages) verifyPage(p, key);
   return pages.sort((a, b) => a.id.localeCompare(b.id));
 }
 async function completePages(check, ids) {
@@ -28,11 +30,22 @@ async function completePages(check, ids) {
   if (ready && !await ready) throw notReady();
   check();
 }
-async function previewSource(source, check, citation) {
-  const key = await sourceKey(sourcePath(), source);
+async function readSources(keys, check) {
   check();
-  const pending = Object.keys(S.doc.pages).filter((id) => sourceRole(id, key) && S.team?.bodyPending?.(id));
-  if (pending.length) await completePages(check, pending);
+  if (!S.team?.bodyPending) return;
+  const wanted = new Map(keys.map((key) => [key.slice(0, 32), key]));
+  const pending = [];
+  for (const p of Object.values(S.doc.pages)) {
+    if (!p.id.startsWith("sv1") && !p.id.startsWith("sn1")) continue;
+    const key = wanted.get(p.id.slice(3, 35));
+    if (!key) continue;
+    verifyPage(p, key, true);
+    if (S.team.bodyPending(p.id)) pending.push(p.id);
+  }
+  for (let i = 0; i < pending.length; i += 128) await completePages(check, pending.slice(i, i + 128));
+}
+async function previewSource(source, key, check, citation) {
+  check();
   const pages = sourcePages(key), before = JSON.stringify(pages);
   const plan = await planSource(source, key, pages, citation);
   check();
@@ -122,7 +135,7 @@ function openPage(id, block) {
   S.navigate(live, { block });
 }
 function openSourceImport(file) {
-  const owns = sessionOwner();
+  const owns = sessionOwner(), access = S.team?.access;
   if (S.team && (S.team.public || !S.team.canNew(null))) return;
   const caption = L("\u7F51\u9875\u526A\u85CF\u4E0E\u8BFB\u4E66\u6458\u5F55", "Web clips and highlights");
   const body = div("modal-body source-import-body"), footer = div("modal-foot");
@@ -142,7 +155,7 @@ function openSourceImport(file) {
   } });
   function check() {
     if (cancelled || !dialog.isConnected || !owns()) throw stale();
-    if (!S.doc || S.team && (S.team.paused || S.team.public || !S.team.info.canCreate)) throw notReady();
+    if (!S.doc || S.team && (S.team.access !== access || S.team.paused || S.team.public || !S.team.info.canCreate)) throw notReady();
   }
   function message(text, error = false) {
     status.textContent = text;
@@ -231,11 +244,13 @@ function openSourceImport(file) {
     }
   };
   async function versions() {
-    await completePages(check, Object.keys(S.doc.pages).filter((id) => /^sv1[a-f0-9]{32}/.test(id)));
+    const visible = (p) => /^sv1[a-f0-9]{32}/.test(p.id) && p.locked && !trashed(S.doc, p) && hasPageAccess(p) && (!S.team || S.team.info.owners[p.id]);
+    const pending = Object.values(S.doc.pages).filter((p) => visible(p) && S.team?.bodyPending?.(p.id) && !S.team.independentBodyPending?.(p.id)).map((p) => p.id);
+    if (pending.length) await completePages(check, pending);
     const current = S.pageId || "";
     const family = current.match(/^s[nv]1([a-f0-9]{32})/)?.[1];
     const related = (id) => Number(!!family && id.startsWith("sv1" + family));
-    const list = Object.values(S.doc.pages).filter((p) => /^sv1[a-f0-9]{32}/.test(p.id) && p.blocks[0]?.type === "bookmark" && p.blocks[1]?.emoji === "\u{1F553}" && !trashed(S.doc, p) && hasPageAccess(p) && (!S.team || S.team.info.owners[p.id])).sort((a, b) => related(b.id) - related(a.id) || b.created - a.created);
+    const list = Object.values(S.doc.pages).filter((p) => visible(p) && p.blocks[0]?.type === "bookmark" && p.blocks[1]?.emoji === "\u{1F553}").sort((a, b) => related(b.id) - related(a.id) || b.created - a.created);
     if (!list.length) throw Error(L("\u8FD8\u6CA1\u6709\u53EF\u5F15\u7528\u7684\u7F51\u9875\u539F\u6587\u3002", "No web clips available yet."));
     const excerpt = div("source-import-passage");
     const show = (id) => {
@@ -258,7 +273,7 @@ function openSourceImport(file) {
         if (!p || !hasPageAccess(p)) throw sourceConflict();
         const article = previousArticle(p);
         const key = await sourceKey(sourcePath(), article.source);
-        check();
+        await readSources([key], check);
         if (sourceRole(p.id, key) !== "version" || !sourcePages(key).includes(p)) throw sourceConflict();
         showCapture(article, "", true);
         previousId = p.id;
@@ -317,7 +332,10 @@ function openSourceImport(file) {
   }
   async function preview(reading, reference) {
     const list = [];
-    for (const source of reading.sources) list.push(await previewSource(source, check, reference));
+    const path = sourcePath();
+    const keys = await Promise.all(reading.sources.map((source) => sourceKey(path, source)));
+    await readSources(keys, check);
+    for (const [i, source] of reading.sources.entries()) list.push(await previewSource(source, keys[i], check, reference));
     check();
     if (reference && previousId && list[0].plan.opening.page !== previousId) throw sourceConflict();
     const writes = list.filter((row) => row.plan.citations || row.plan.snapshot).length;

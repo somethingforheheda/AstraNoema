@@ -813,6 +813,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
         public: false,
         info: { user: { id: 'u1' }, workspace: { id: 'w1' }, canCreate: true, upload: true },
         canNew: () => t.info.canCreate,
+        connected: async () => true,
         flush: async () => {},
         change: (_label: string, fn: () => void) => {
           changeCalls++

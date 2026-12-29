@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
+import { writeZip } from '../../public/archive.js'
+import { note, setup } from './collab-fixture.mjs'
 import { withWorkspace, newOwner, openPage, waitForEditor } from './browser.mjs'
 
 const pageOf = i => ({
@@ -114,10 +116,18 @@ test('large cold starts prioritize the linked page, isolate delayed reads and pr
     const imported=await call('sync')
     for(const [id,original] of Object.entries(full.doc.pages))assert.deepEqual(imported.doc.pages[id],original)
     writes.length=0
-    // ZIP import still requires the complete graph before any upload.
+    // ZIP previews can use local files before the first prefetch completes.
+    // An explicit write waits for the full graph. Cancel during this wait.
     const archive=await importChoice(/^Notion .*\(\.zip\)$/)
-    await archive.click()
-    await tab.locator('#toast').filter({hasText:/稍后再导入|before importing/}).waitFor()
+    const zip=await writeZip([{path:'sample.md',data:'# 样例\n\n[附件](sample.bin)'},{path:'sample.bin',data:'fixture'}])
+    const [picker]=await Promise.all([tab.waitForEvent('filechooser'),archive.click()])
+    await picker.setFiles({name:'sample.zip',mimeType:'application/zip',buffer:Buffer.from(await zip.arrayBuffer())})
+    await tab.locator('#dialog .import-sources').first().waitFor()
+    assert.equal(batches.length,1)
+    const confirm=tab.locator('#dialog .modal-foot .primary')
+    await confirm.click()
+    await confirm.filter({hasText:/正在载入页面|Loading pages/}).waitFor()
+    await tab.getByRole('button',{name:/^(取消|Cancel)$/}).first().click()
     await tab.locator('#dialog .modal').waitFor({state:'hidden'})
     assert.equal(await tab.locator('#scroll [data-doc]').getAttribute('data-doc'),'focus301')
     assert.equal(writes.length,0)
@@ -148,6 +158,8 @@ test('large cold starts prioritize the linked page, isolate delayed reads and pr
     await tab.evaluate(()=>location.hash='#/focus17')
     await waitForEditor(tab,'focus17')
     assert.equal(await tab.locator('#scroll [data-bid=b17] .rich').textContent(),'新正文来自另一位编辑者')
+    assert.equal(uploads.length,0)
+    assert.equal(writes.length,1)
     assert.deepEqual(errors,[])
     console.log('batch lengths',batches.map(k=>k.length))
     // Simulate a version rollback between the first response and the body reads.
@@ -175,3 +187,112 @@ test('large cold starts prioritize the linked page, isolate delayed reads and pr
     await rolled.context().close()
   } finally {resume();await tab.context().close()}
 }))
+
+test('archive parsing stays local until confirmation and an access change during hydration prevents all uploads',
+  {skip:!process.env.BOUNDLESS_TEAM_BIN,timeout:45000},async()=>withWorkspace(async(base,browser)=>{
+    const {admin,editor,grant,open,seed}=await setup(base,browser)
+    for(let i=0;i<1000;i+=200)await seed(editor,Array.from({length:200},(_,k)=>pageOf(i+k)))
+    await seed(admin,[note('shared')])
+    await grant('shared',4)
+    const initial=await editor('sync')
+    const tab=await open('focus301')
+    const writes=[],uploads=[],bodies=[],errors=[]
+    tab.on('pageerror',e=>errors.push(e.message))
+    tab.on('request',req=>{
+      if(req.method()!=='POST')return
+      if(req.url().startsWith(base+'/api/assets'))uploads.push('upload')
+      if(req.url()!==base+'/api/team')return
+      const q=req.postDataJSON()
+      if(q.action==='commit')writes.push(q.delta)
+      if(q.action==='page-bodies'&&!q.prefetch)bodies.push(Object.keys(q.pages).length)
+    })
+    await tab.evaluate(()=>{
+      const send=window.fetch.bind(window)
+      const hold=new Promise(resolve=>{window.releasePages=resolve})
+      window.fetch=async(url,init)=>{
+        const q=String(url).endsWith('/api/team')&&typeof init?.body==='string'?JSON.parse(init.body):{}
+        const response=await send(url,init)
+        if(q.action==='page-bodies'&&!q.prefetch){
+          window.zipBodiesArrived=true
+          await hold
+        }
+        return response
+      }
+    })
+    const choose=async files=>{
+      await tab.locator('#sidebar [aria-label="工作区工具"],#sidebar [aria-label="Workspace tools"]').first().click()
+      await tab.locator('#pop button').filter({hasText:/导入|Import/}).first().click()
+      const item=tab.locator('#dialog button').filter({hasText:/^Notion .*\(\.zip\)$/})
+      const [input]=await Promise.all([tab.waitForEvent('filechooser'),item.click()])
+      await input.setFiles(files)
+    }
+    const zip=await writeZip([{path:'sample.md',data:'# 小记\n\n[附件](hello.bin)'},{path:'hello.bin',data:'test fixture'}])
+    const archive={name:'portable.zip',mimeType:'application/zip',buffer:Buffer.from(await zip.arrayBuffer())}
+    const preview=async()=>{
+      await choose(archive)
+      await tab.locator('#dialog .import-sources').first().waitFor()
+    }
+    try{
+      await choose([])
+      await choose({...archive,buffer:Buffer.from('broken')})
+      await tab.locator('#toast').filter({hasText:/ZIP|压缩包/}).waitFor()
+      await preview()
+      await tab.keyboard.press('Escape')
+      await preview()
+      assert.deepEqual(bodies,[])
+      assert.deepEqual(writes,[])
+      assert.deepEqual(uploads,[])
+      const confirm=tab.locator('#dialog .modal-foot .primary')
+      await confirm.click()
+      await tab.waitForFunction(()=>window.zipBodiesArrived)
+      assert.equal(await confirm.isDisabled(),true)
+      assert.equal(bodies.length,1)
+      assert.deepEqual(writes,[])
+      assert.deepEqual(uploads,[])
+      const changed=tab.waitForResponse(async r=>{
+        if(r.url()!==base+'/api/team'||r.request().postDataJSON()?.action!=='sync')return false
+        return (await r.json()).access>initial.access
+      })
+      await grant('shared',0)
+      await changed
+      await tab.evaluate(()=>window.releasePages())
+      await tab.waitForFunction(()=>!document.querySelector('#dialog .modal')||document.querySelector('#toast')?.textContent.includes('权限'))
+      const after=await editor('sync')
+      assert.equal(after.doc.pages.shared,undefined)
+      assert.deepEqual(writes,[])
+      assert.deepEqual(uploads,[])
+      for(let i=0;i<1000;i++)assert.deepEqual(after.doc.pages['focus'+i],initial.doc.pages['focus'+i])
+      // Starting again with fresh authority still permits the intended import.
+      await tab.reload()
+      await waitForEditor(tab,'focus301')
+      await preview()
+      // Hold a successful response. A late receipt must not redirect the
+      // user back to the archive root after they opened another page.
+      await tab.evaluate(()=>{
+        const send=window.fetch.bind(window)
+        const hold=new Promise(resolve=>{window.releaseZipCommit=resolve})
+        window.fetch=async(url,init)=>{
+          const response=await send(url,init)
+          if(String(url).endsWith('/api/team')&&typeof init?.body==='string'&&
+             JSON.parse(init.body).action==='commit')await hold
+          return response
+        }
+      })
+      const saved=tab.waitForResponse(r=>r.url()===base+'/api/team'&&r.request().postDataJSON()?.action==='commit')
+      await confirm.click()
+      assert.equal((await saved).status(),200)
+      await tab.evaluate(()=>{location.hash='#/focus702'})
+      await waitForEditor(tab,'focus702')
+      await tab.evaluate(()=>window.releaseZipCommit())
+      await tab.locator('#toast').filter({hasText:/已添加到新页面|Added (?:with|as)/}).waitFor()
+      assert.equal(new URL(tab.url()).hash,'#/focus702')
+      await waitForEditor(tab,'focus702')
+      assert.equal(writes.length,1)
+      assert.equal(uploads.length,1)
+      assert.ok(Object.keys(writes[0].pages).every(id=>!initial.doc.pages[id]))
+      assert.deepEqual(errors,[])
+    }finally{
+      await tab.evaluate(()=>window.releasePages?.()).catch(()=>{})
+      await tab.context().close()
+    }
+  }))

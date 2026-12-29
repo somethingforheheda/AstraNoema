@@ -1,4 +1,5 @@
 import type {Capture,Citation,Reading,Source,SourcePlan} from './source-reader.js'
+import type {Page} from './types.js'
 import {captureArticle,readHighlights,planSource,previousArticle,sourceByteLimit,sourceKey,sourceRole,sourceURL,sourceConflict} from './source-reader.js'
 import {openReceipt} from './import-receipt.js'
 import {readUtf8Text} from './transfer-checks.js'
@@ -12,22 +13,24 @@ const notReady=()=>Error(L('请先确认登录、联网和保存状态，再继�
 const stale=()=>new DOMException('Cancelled','AbortError')
 const sourcePath=()=>JSON.stringify([location.origin,S.team?['team',S.team.info.workspace?.id||'',S.team.info.user.id]:
   [S.store?.private?'server':'browser',window.boundlessPath||'']])
-function sourcePages(key:string){
+function verifyPage(p:Page,key:string,pending=false){
   const {doc,team}=S
   if(!doc)throw notReady()
-  const pages=Object.values(doc.pages).filter(p=>sourceRole(p.id,key))
-  for(const p of pages){
-    if(trashed(doc,p)||!hasPageAccess(p)||team&&(!team.info.owners[p.id]||team.role(p)!==5||
-       team.info.areas[p.id]!=='mine'||team.bodyPending?.(p.id)))throw sourceConflict()
-    // Imported quotations and notes must never silently reach a reader
-    // who was granted access after the user first captured this source.
-    if(team&&sourceRole(p.id,key)==='notes'){
-      const published=team.info.published as Record<string,number>|undefined
-      const outgoing=team.info.outgoing as Record<string,boolean>|undefined
-      if(!team.canEdit(p)||outgoing?.[p.id]||(published?.[p.id]||0)>Date.now())
-        throw Error(L('批注页已共享或不可编辑。请先核对权限，已保存的批注保持不变。','The notes page is shared or not editable. Check permissions first. Your notes are unchanged.'))
-    }
+  if(trashed(doc,p)||!hasPageAccess(p)||team&&(!team.info.owners[p.id]||team.role(p)!==5||
+      team.info.areas[p.id]!=='mine'||!pending&&team.bodyPending?.(p.id)))throw sourceConflict()
+  // Imported quotations and notes must never silently reach a reader
+  // who was granted access after the user first captured this source.
+  if(team&&sourceRole(p.id,key)==='notes'){
+    const published=team.info.published as Record<string,number>|undefined
+    const outgoing=team.info.outgoing as Record<string,boolean>|undefined
+    if(!team.canEdit(p)||outgoing?.[p.id]||(published?.[p.id]||0)>Date.now())
+      throw Error(L('批注页已共享或不可编辑。请先核对权限，已保存的批注保持不变。','The notes page is shared or not editable. Check permissions first. Your notes are unchanged.'))
   }
+}
+function sourcePages(key:string){
+  if(!S.doc)throw notReady()
+  const pages=Object.values(S.doc.pages).filter(p=>sourceRole(p.id,key))
+  for(const p of pages)verifyPage(p,key)
   return pages.sort((a,b)=>a.id.localeCompare(b.id))
 }
 async function completePages(check:Check,ids?:readonly string[]){
@@ -35,11 +38,24 @@ async function completePages(check:Check,ids?:readonly string[]){
   if(ready&&!await ready)throw notReady()
   check()
 }
-async function previewSource(source:Source,check:Check,citation?:Citation):Promise<Preview>{
-  const key=await sourceKey(sourcePath(),source)
+// Group only the requested source families. Plan and revalidate each
+// document separately after the shared, clock-checked read.
+async function readSources(keys:string[],check:Check){
   check()
-  const pending=Object.keys(S.doc!.pages).filter(id=>sourceRole(id,key)&&S.team?.bodyPending?.(id))
-  if(pending.length)await completePages(check,pending)
+  if(!S.team?.bodyPending)return
+  const wanted=new Map(keys.map(key=>[key.slice(0,32),key]))
+  const pending:string[]=[]
+  for(const p of Object.values(S.doc!.pages)){
+    if(!p.id.startsWith('sv1')&&!p.id.startsWith('sn1'))continue
+    const key=wanted.get(p.id.slice(3,35))
+    if(!key)continue
+    verifyPage(p,key,true)
+    if(S.team.bodyPending(p.id))pending.push(p.id)
+  }
+  for(let i=0;i<pending.length;i+=128)await completePages(check,pending.slice(i,i+128))
+}
+async function previewSource(source:Source,key:string,check:Check,citation?:Citation):Promise<Preview>{
+  check()
   const pages=sourcePages(key),before=JSON.stringify(pages)
   const plan=await planSource(source,key,pages,citation)
   check()
@@ -132,7 +148,7 @@ function openPage(id:string,block?:string){
 // File reads, IDB receipts, body hydration and saves can all outlive the
 // dialog. Every async completion is scoped to this view of this account.
 export function openSourceImport(file?:File){
-  const owns=sessionOwner()
+  const owns=sessionOwner(),access=S.team?.access
   if(S.team&&(S.team.public||!S.team.canNew(null)))return
   const caption=L('网页剪藏与读书摘录','Web clips and highlights')
   const body=div('modal-body source-import-body'),footer=div('modal-foot')
@@ -150,7 +166,7 @@ export function openSourceImport(file?:File){
   const dialog=modal([modalHead(caption),body,footer],{title:caption,cls:'source-import',width:552,focus:url,close:()=>{cancelled=true}})
   function check(){
     if(cancelled||!dialog.isConnected||!owns())throw stale()
-    if(!S.doc||S.team&&(S.team.paused||S.team.public||!S.team.info.canCreate))throw notReady()
+    if(!S.doc||S.team&&(S.team.access!==access||S.team.paused||S.team.public||!S.team.info.canCreate))throw notReady()
   }
   function message(text:string,error=false){
     status.textContent=text
@@ -223,12 +239,18 @@ export function openSourceImport(file?:File){
   }
 
   async function versions(){
-    await completePages(check,Object.keys(S.doc!.pages).filter(id=>/^sv1[a-f0-9]{32}/.test(id)))
+    // A web version starts with a bookmark. A pending independent body at
+    // this exact version cannot be a web clip. Unknown protocols hydrate
+    // pending candidates before inspection, even if the user renamed them.
+    const visible=(p:Page)=>/^sv1[a-f0-9]{32}/.test(p.id)&&p.locked&&!trashed(S.doc!,p)&&
+      hasPageAccess(p)&&(!S.team||S.team.info.owners[p.id])
+    const pending=Object.values(S.doc!.pages).filter(p=>visible(p)&&S.team?.bodyPending?.(p.id)&&
+      !S.team.independentBodyPending?.(p.id)).map(p=>p.id)
+    if(pending.length)await completePages(check,pending)
     const current=S.pageId||''
     const family=current.match(/^s[nv]1([a-f0-9]{32})/)?.[1]
     const related=(id:string)=>Number(!!family&&id.startsWith('sv1'+family))
-    const list=Object.values(S.doc!.pages).filter(p=>/^sv1[a-f0-9]{32}/.test(p.id)&&p.blocks[0]?.type==='bookmark'&&
-      p.blocks[1]?.emoji==='🕓'&&!trashed(S.doc,p)&&hasPageAccess(p)&&(!S.team||S.team.info.owners[p.id]))
+    const list=Object.values(S.doc!.pages).filter(p=>visible(p)&&p.blocks[0]?.type==='bookmark'&&p.blocks[1]?.emoji==='🕓')
       .sort((a,b)=>related(b.id)-related(a.id)||b.created-a.created)
     if(!list.length)throw Error(L('还没有可引用的网页原文。','No web clips available yet.'))
     const excerpt=div('source-import-passage')
@@ -244,7 +266,7 @@ export function openSourceImport(file?:File){
         if(!p||!hasPageAccess(p))throw sourceConflict()
         const article=previousArticle(p)
         const key=await sourceKey(sourcePath(),article.source)
-        check()
+        await readSources([key],check)
         if(sourceRole(p.id,key)!=='version'||!sourcePages(key).includes(p))throw sourceConflict()
         showCapture(article,'',true)
         previousId=p.id
@@ -293,7 +315,10 @@ export function openSourceImport(file?:File){
   }
   async function preview(reading:Reading,reference?:Citation){
     const list:Preview[]=[]
-    for(const source of reading.sources)list.push(await previewSource(source,check,reference))
+    const path=sourcePath()
+    const keys=await Promise.all(reading.sources.map(source=>sourceKey(path,source)))
+    await readSources(keys,check)
+    for(const [i,source] of reading.sources.entries())list.push(await previewSource(source,keys[i],check,reference))
     check()
     if(reference&&previousId&&list[0].plan.opening.page!==previousId)throw sourceConflict()
     const writes=list.filter(row=>row.plan.citations||row.plan.snapshot).length

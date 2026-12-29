@@ -92,6 +92,10 @@ async function transfer(base, browser, pages, dbs = {}, archive = false) {
     const restored = added.find((v) => v.title === pages.paper.title)
     assert.ok(restored)
     await p.goto(base + '/#/' + restored.id)
+    // The saved archive opens its root. A same-document goto can observe
+    // that pushState before the requested child is rendered. Confirm both
+    // the actual destination and its persistence after reload.
+    await waitForEditor(p, restored.id)
     await p.reload()
     await waitForEditor(p, restored.id)
     assert.deepEqual(bad, [])

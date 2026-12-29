@@ -188,6 +188,12 @@ export class Sync {
   private pages?: PageQueue
   private awaitingBodies = false
   bodyPending(id: string) { return this.pages?.has(id) === true }
+  // stagedPages v1 only defers independent bodies (projection.rs). A
+  // bookmark, embedded database or page link always travels with the head.
+  // Don't use this shortcut outside the current access epoch and page clock.
+  independentBodyPending(id: string) {
+    return config.stagedPages === 1 && this.pages?.tracksVersion(id, this.versions.pages[id]) === true
+  }
   waitForPages(ids?: readonly string[]) { return ids ? this.pages?.ensure(ids) : this.pages?.drain() }
   matchPages(query: string, eligible: readonly Page[]) {
     return this.pages?.search(query, new Set(eligible.map(page => page.id)))

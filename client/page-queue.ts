@@ -62,6 +62,9 @@ export class PageQueue {
     return this.ready
   }
   has(id: string) { return this.pending.has(id) }
+  tracksVersion(id: string, version: number) {
+    return this.live() && Number.isSafeInteger(version) && version > 0 && this.pending.get(id) === version
+  }
   missing() { return new Set(this.pending.keys()) }
 
   // Draft recovery, source imports and explicit page sets must not cancel

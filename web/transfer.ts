@@ -3,7 +3,7 @@ import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types
 import type {DirectoryFileLike} from './archive.js'
 import {pageFont, type PageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S,sessionOwner,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
+import {S,sessionOwner,viewOwner,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
 import {importFingerprint,openReceipt,receiptDigest} from './import-receipt.js'
 import {applyCSV,checkMarkdown,issueLabels,mappingProof,outputProof,planCSV} from './import-plan.js'
 import type {Diagnostics} from './import-plan.js'
@@ -774,12 +774,13 @@ async function chooseCSV(ctx?: CSVMergeContext|null){
   }catch(e){reportTransferError(e)}
 }
 // File reads and native pickers can outlive the selected workspace.
-function importTarget(kind:'archive'|'notes'='archive'){
+function importTarget(){
   const team=S.team,store=S.store,actor=team?.info.user.id,workspace=team?.info.workspace?.id
+  const access=team?.access
   const check=()=>{
     if(store!==S.store||team!==S.team||team?.ended||team?.paused||team?.info.user.id!==actor||team?.info.workspace?.id!==workspace)
       throw new DOMException('已取消','AbortError')
-    if(kind==='archive')requireImportReady()
+    if(team?.access!==access)throw new TransferError('conflict',L('权限已变化，请重新选择文件。','Permissions changed. Select the files again.'))
     if(team?.public)throw Error(L('当前账号没有新建页面权限','You do not have permission to create pages'))
     if(S.team&&!S.team.canNew(null))throw new DOMException('已取消','AbortError')
   }
@@ -869,7 +870,7 @@ function checkImportPages(ids:string[],dbs:string[]=[]){
   if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
 }
 async function filesToNotes(files: readonly File[]){
-  const check=importTarget('notes')
+  const check=importTarget()
   const owns=sessionOwner(),landing=S.pageId,peek=S.peekId
   if(!Array.isArray(files)||!files.length)return
   const maxDoc=Number(S.store?.config?.maxDocument)||0,maxSingle=maxDoc||DEFAULT_TEXT_MAX
@@ -1000,7 +1001,15 @@ async function exportReadable(): Promise<void>{
 async function importExported(folder = false, presetFiles: File[] | null = null): Promise<void>{
   closeModal()
   try{
-    const check=importTarget()
+    // Parsing, diagnostics and duplicate detection use the selected files
+    // and directory only. A full workspace is required before the first
+    // upload and throughout the eventual write.
+    const current=importTarget()
+    let applying=false
+    const check=()=>{
+      current()
+      if(applying)requireImportReady()
+    }
     const chosen: File[]=presetFiles??await pickFiles(folder?'':'.zip',folder,folder)
     if(!Array.isArray(chosen)||!chosen.length)return
     check()
@@ -1024,17 +1033,21 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
     const maxFile=S.store?.config?.maxFile
     if(maxFile&&maxFile>0&&plan.media.some(item=>item.src.size>maxFile))
       throw new TransferError('limit',L('导入的附件超过单文件大小限制','An imported attachment exceeds the file size limit'))
-    const max=S.store?.config?.maxDocument
-    if(max&&new Blob([JSON.stringify(S.doc),JSON.stringify(plan.doc)]).size>max-1024){
-      throw new TransferError('limit',L('文字和表格超过当前工作区容量，请拆成几次导入或调整元数据上限。','The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection.'))
+    const capacity=()=>{
+      const max=S.store?.config?.maxDocument
+      if(max&&new Blob([JSON.stringify(S.doc),JSON.stringify(plan.doc)]).size>max-1024)
+        throw new TransferError('limit',L('文字和表格超过当前工作区容量，请拆成几次导入或调整元数据上限。','The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection.'))
     }
+    capacity()
     const add=async()=>{
         check()
+        const origin=viewOwner(),initialHash=globalThis.location?.hash
+        plan.root.title=name.value.trim()||plan.root.title
+        capacity()
         const free=()=>checkImportPages(Object.keys(plan.doc.pages),Object.keys(plan.doc.dbs))
         free()
         await receipt?.prepare(plan.root.id)
         check()
-        plan.root.title=name.value.trim()||plan.root.title
         if(plan.media.length){
           if(S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
           const baseStore=S.store
@@ -1064,6 +1077,7 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
         }
         check()
         if(plan.media.length&&S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
+        capacity()
         free()
         await receipt?.submitted(plan.sourcePages)
         check()
@@ -1075,19 +1089,48 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
           Object.assign(doc.pages,plan.doc.pages);Object.assign(doc.dbs,plan.doc.dbs)
           if(!doc.home)doc.home=plan.root.id
         },false,null)
-        if(!S.doc?.pages[plan.root.id])return
-        S.navigate(plan.root);await flush()
+        if(!S.doc?.pages[plan.root.id])throw new TransferError('conflict',L('内容已变化，请重新核对导入。','Content changed. Check the import again.'))
+        await flush()
         check()
         if(S.status!=='saved'||!S.base?.pages[plan.root.id])
           throw Error(L('尚未确认导入，请检查同步状态','Import not confirmed. Check your sync status.'))
         await receipt?.committed()
         check()
+        const target=S.doc.pages[plan.root.id]
+        if(origin()&&initialHash===globalThis.location?.hash&&!$('#dialog .modal')&&
+           target&&!trashed(S.doc,target)&&hasPageAccess(target))S.navigate(target)
         toast(warnings.length?L('已添加到新页面（含 '+warnings.length+' 项降级提示，可撤销本次导入）','Added with '+warnings.length+' warnings.'):L('已添加到新页面，可撤销本次导入','Added as a new page. You can undo this import.'))
     }
+    const labelSave=resume?L('继续导入','Resume import'):L('导入','Import')
     const save=async()=>{
-      if($('#dialog .modal')!==dialog)return
-      closeModal()
+      const visible=()=>$('#dialog .modal')===dialog
+      if(!visible()||submit.disabled)return
+      submit.disabled=true
+      name.disabled=true
       try{
+        current()
+        if(S.team){
+          submit.textContent=L('正在核对…','Checking…')
+          const connected=await S.team.connected()
+          if(!visible())return
+          current()
+          if(!connected||S.disconnected)throw new TransferError('conflict',L('请联网后再导入。','Reconnect before importing.'))
+          if(plan.media.length&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
+          const ready=S.team.waitForPages?.()
+          if(ready){
+            submit.textContent=L('正在载入页面…','Loading pages…')
+            const complete=await ready
+            if(!visible())return
+            current()
+            const refreshed=complete&&await S.team.connected()
+            if(!visible())return
+            current()
+            if(!refreshed||S.disconnected)throw new TransferError('conflict',L('页面未加载完成，请重试。','Some pages are unavailable. Retry.'))
+          }
+        }
+        applying=true
+        check()
+        closeModal()
         if(receipt)await receipt.exclusive(add)
         else await add()
       }catch(e){
@@ -1095,8 +1138,16 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
         if(receipt?.previous?.phase==='preparing'&&receipt.previous.completed){
           toast((info.abort?'':info.message+' ')+L('进度已保留，重新选择相同的文件即可继续','Select the same files to resume'),null,null,6000)
         }else if(!info.abort)fail(Error(info.message))
+      }finally{
+        if(visible()){
+          applying=false
+          submit.disabled=false
+          name.disabled=false
+          submit.textContent=labelSave
+        }
       }
     }
+    const submit=btn(null,labelSave,save,'btn primary')
     const rows=[[L('Markdown 文件','Markdown files'),plan.notes],[L('数据库','Databases'),plan.tables],
       [L('记录','Records'),plan.rows],[L('引用的附件','Referenced files'),plan.media.length+' · '+sizeText(plan.mediaBytes)]]
     const dialog=modal([modalHead(resume?L('继续上次导入','Resume import'):L('导入为新页面','Import as new page')),div('modal-body stack',
@@ -1120,7 +1171,7 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
       ...warningNotes(warnings),
       line(),note(S.store?.private?L('点击「导入」后，页面和引用的文件会保存到私有服务器。','Import saves the pages and referenced files on your private server.'):
         L('页面和引用的文件会保存在当前浏览器中。','Pages and referenced files will be saved in this browser.'))),
-      div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,resume?L('继续导入','Resume import'):L('导入','Import'),save,'btn primary'))],{width:460,focus:name})
+      div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),submit)],{width:460,focus:name})
   }catch(e){reportTransferError(e)}
 }
 async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefined){

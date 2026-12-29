@@ -449,3 +449,96 @@ test('source preflight rejects missing fields, malformed and ambiguous records w
   assert.deepEqual(errors,[])
   assert.deepEqual(outside,[])
 }))
+
+test('a cold version picker skips deferred reading highlights and a book preview batches just its own sources',
+  {skip:!process.env.BOUNDLESS_TEAM_BIN,timeout:60000},async()=>withWorkspace(async(base,browser)=>{
+    const {admin,grant,open,seed}=await setup(base,browser)
+    for(let i=0;i<1000;i+=200)await seed(admin,Array.from({length:200},(_,j)=>{
+      const id='journal'+(i+j)
+      return {id,title:id,created:1,updated:1,parent:null,props:{},
+        blocks:[{id:'entry'+id,type:'text',html:'无关的航海日记。'.repeat(12)}]}
+    }))
+    const initial=await open('journal327',true)
+    await article(initial)
+    await confirm(initial)
+    const books=Array.from({length:6},(_,i)=>book(150+i,i?'海岛 '+i:'水面笔记',
+      [highlight(500+i,'书摘条目 '+i,10+i)]))
+    await openImport(initial)
+    await file(initial,'highlights.json',reading(...books))
+    await confirm(initial)
+    await initial.context().close()
+    const before=await captures(admin)
+    const origin=before.versions.find(v=>v.blocks[0].type==='bookmark')
+    const snapshot=i=>before.versions.find(v=>v.blocks[2].html.endsWith('书摘条目 '+i))
+    const staged=await admin('sync',{openPages:['journal327']})
+    assert.equal(staged.deferredBodies.includes(origin.id),false)
+    assert.equal(snapshot(0).title,origin.title)
+    for(let i=0;i<books.length;i++)assert.ok(staged.deferredBodies.includes(snapshot(i).id))
+    const tab=await open('journal327',true)
+    const reads=[],writes=[],errors=[]
+    tab.on('pageerror',e=>errors.push(e.message))
+    tab.on('request',r=>{
+      if(r.url()!==base+'/api/team'||r.method()!=='POST')return
+      const data=r.postDataJSON()
+      if(data.action==='page-bodies'&&!data.prefetch)reads.push(Object.keys(data.pages))
+      if(data.action==='commit')writes.push('commit')
+    })
+    await openImport(tab)
+    await action(tab,'引用旧版').click()
+    const picker=dialog(tab).getByRole('combobox',{name:'原文版本'})
+    await picker.waitFor()
+    assert.equal(await picker.evaluate(el=>el.value),origin.id)
+    await action(tab,'选择版本').click()
+    await dialog(tab).locator('textarea').first().waitFor()
+    assert.equal(await dialog(tab).getByRole('textbox',{name:'原始网址'}).inputValue(),sourceURL)
+    await tab.keyboard.press('Escape')
+    assert.deepEqual(reads,[])
+    for(const pass of [0,1]){
+      await openImport(tab)
+      await file(tab,'books.json',reading(...books.slice(0,4)))
+      assert.equal(await inspect(tab).count(),4)
+      assert.match(await inspect(tab).first().innerText(),/无需重复/)
+      assert.equal(reads.length,1,'redundant reads on pass '+pass)
+      assert.deepEqual(new Set(reads[0]),new Set([0,1,2,3].map(i=>snapshot(i).id)))
+      await tab.keyboard.press('Escape')
+    }
+
+    // The delayed response was authorized when sent. Its contents must
+    // never be used once access changes, even if the related tab is gone.
+    await tab.evaluate(()=>{
+      const send=window.fetch.bind(window)
+      const hold=new Promise(resolve=>{window.resumeBookCheck=resolve})
+      window.fetch=async(url,init)=>{
+        if(!String(url).endsWith('/api/team')||typeof init?.body!=='string'||
+           JSON.parse(init.body).action!=='page-bodies')return send(url,init)
+        const response=await send(url,init)
+        window.bookReadArrived=true
+        await hold
+        return response
+      }
+    })
+    try{
+      await openImport(tab)
+      const [chooser]=await Promise.all([tab.waitForEvent('filechooser'),action(tab,'导入书摘').click()])
+      await chooser.setFiles({name:'delayed.json',mimeType:'application/json',buffer:Buffer.from(reading(...books.slice(-2)))})
+      await tab.waitForFunction(()=>window.bookReadArrived)
+      const note=before.notes.find(p=>p.id.startsWith('sn1'+snapshot(4).id.slice(3,35)))
+      const changed=tab.waitForResponse(async r=>{
+        if(r.url()!==base+'/api/team'||r.request().postDataJSON()?.action!=='sync')return false
+        return (await r.json()).access>staged.access
+      })
+      await grant(note.id,1)
+      await changed
+      await tab.evaluate(()=>window.resumeBookCheck())
+      await tab.waitForFunction(()=>!document.querySelector('.source-import')||document.querySelector('.source-import-status.failure'))
+      assert.equal(await inspect(tab).count(),0)
+      assert.deepEqual(writes,[])
+      const end=await captures(admin)
+      assert.deepEqual(end.versions,before.versions)
+      assert.deepEqual(end.notes,before.notes)
+      assert.deepEqual(errors,[])
+    }finally{
+      await tab.evaluate(()=>window.resumeBookCheck?.()).catch(()=>{})
+      await tab.context().close()
+    }
+  }))

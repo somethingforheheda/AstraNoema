@@ -398,6 +398,7 @@ test('team .ink import succeeds and mid-upload permission drop in ZIP import abo
       public: false,
       info: { user: { id: 'u1' }, workspace: { id: 'w1' }, canCreate: true, upload: true },
       canNew: () => team.info.canCreate,
+      connected: async () => true,
       flush: async () => {},
       change: (_l: string, fn: () => void) => fn(),
       prepareImportCopy: (d: any) => {

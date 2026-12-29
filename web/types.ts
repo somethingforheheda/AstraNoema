@@ -514,6 +514,7 @@ export interface TeamSession {
   bodyPending?: (id: string) => boolean
   requestPage?: (id: string) => void
   matchPages?: (query:string, eligible:readonly Page[]) => Promise<Map<string,DeferredHit>|null> | undefined
+  independentBodyPending?: (id: string) => boolean
   cancelPageSearch?: () => void
   waitForPages?: (ids?: readonly string[]) => Promise<boolean> | undefined
   importScope?: () => Promise<import('./import-receipt.js').ReceiptScope|undefined> | undefined
