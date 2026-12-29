@@ -571,6 +571,7 @@ export type PlanRecord = {
   undoUntil?: number
   rememberPage?: string
   chatGrant?: string
+  grantChatId?: string
   audience?: string
   selected?: string[]
   issue?: string

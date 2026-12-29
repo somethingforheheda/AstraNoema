@@ -659,7 +659,7 @@ export class VirtualTableController{
   }
 
   renderHeader(visibleCols: VisibleColumnRange): void {
-    const ctx=this.ctx,{v,cols,rows}=ctx,metrics=this.metrics
+    const ctx=this.ctx,{v,cols}=ctx,metrics=this.metrics
     const effectiveView=filteredView(ctx)
     const colKey=visibleCols.mountedIndices.join(',')+'|'+metrics.frozenCount+'|'+metrics.gutterWidth+'|'+ctx.locked+'|'+ctx.configLocked+'|'+JSON.stringify(effectiveView.sorts)
     if(colKey===this.lastColKey){
@@ -678,10 +678,11 @@ export class VirtualTableController{
       gutter.style.width=metrics.gutterWidth+'px'
       if(!ctx.locked){
         const picked=this.environment.selectionStore.selectedCount(ctx.b.id)
-        const boxes=checkbox(picked===rows.length&&rows.length>0,(yes)=>{
+        const count=ctx.drawnIndex.size
+        const boxes=checkbox(picked===count&&count>0,(yes)=>{
           this.environment.selectionStore.selectAllRows(ctx,yes)
         },L('选择所有行','Select all rows'))
-        if(picked>0&&picked<rows.length)boxes.indeterminate=true
+        if(picked>0&&picked<count)boxes.indeterminate=true
         gutter.append(span('row-tools check-all',boxes))
       }
       if(v.rowNumbers)gutter.append(span('row-no','#'))
@@ -779,7 +780,15 @@ export class VirtualTableController{
           const cur=this.ctx
           const order=columnOrderForMove(cur.db.columns,v.columnOrder,id,target,after)
           if(!order)return
-          viewChange(cur,()=>{v.columnOrder=order})
+          const pinned=requestedFrozenCount(cur)
+          viewChange(cur,()=>{
+            // Freeze a position, not the property being dragged across it.
+            if(pinned&&v.freeze&&cur.cols[pinned-1]?.id===v.freeze){
+              const visible=new Set(cur.cols.map(c=>c.id))
+              v.freeze=order.filter(key=>visible.has(key))[pinned-1]
+            }
+            v.columnOrder=order
+          })
           // If the drop crossed the pin boundary the saved scroll offset can
           // now put the moved column under a sticky cell. Keep it in view.
           const next=this.environment.controllers.get(cur.b.id)

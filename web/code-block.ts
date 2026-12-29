@@ -271,6 +271,7 @@ export function codeBlock(page: Page, block: Block, editor: HTMLElement, render 
         return
       }
       change(title(page), () => { block.language = name }, true, page, '', 'page')
+      S.focusBlock?.(page, block)
     },
     'btn small subtle code-lang', { label: L('代码语言', 'Code language'), search: L('搜索语言…', 'Find a language…') },
   )

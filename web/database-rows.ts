@@ -153,7 +153,7 @@ export interface DatabaseRowsHost<Ctx extends DatabaseRowsContext = DatabaseRows
   hasSelectedRow(blockId: string, rowId: string): boolean
   selectedRows(ctx: Ctx): Page[]
   clearSelectedRows(ctx: Ctx): void
-  selectRow(ctx: Ctx, rec: Page | undefined, checked: boolean, shift: boolean): void
+  selectRow(ctx: Ctx, rec: Page | undefined, checked: boolean, shift: boolean, index?: number): void
   duplicateRows(ctx: Ctx, rows: readonly Page[]): void
   removeRows(ctx: Ctx, rows: readonly Page[]): void
   activateCell(el: HTMLElement, focus?: boolean): void
@@ -456,7 +456,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
     const check=checkbox(
       this.host.hasSelectedRow(ctx.b.id,p.id),
       (yes, e)=>{
-        this.host.selectRow(live(),record(),yes,Boolean(e.shiftKey)||Boolean(live().shiftSelecting))
+        this.host.selectRow(live(),record(),yes,Boolean(e.shiftKey)||Boolean(live().shiftSelecting),Number(el.dataset.drawnIdx))
       },
       L('选择记录','Select row'),
     )

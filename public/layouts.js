@@ -444,9 +444,11 @@ function estimateCardHeight(ctx, isGallery) {
   const visibleProps = Math.min(5, Math.max(0, ctx.cols.length - 1));
   return previewH + 52 + visibleProps * 22;
 }
-function renderListItemNode(ctx, entry, nested, keyFor, groupKey) {
+function renderListItemNode(ctx, entry, nested, keyFor, groupKey, drawnIdx) {
   const p = "p" in entry ? entry.p : entry;
   const node = card(ctx, p, "list");
+  node.dataset.drawnIdx = String(drawnIdx);
+  node.classList.toggle("selected-row", !!S.rows.get(ctx.b.id)?.has(p.id));
   if (nested && "p" in entry) {
     const { count, closed, depth } = entry;
     const arrow = count ? ib(closed ? "right" : "down", L("\u5C55\u5F00\u6216\u6536\u8D77\u5B50\u9879\u76EE", "Toggle sub-items"), () => {
@@ -474,6 +476,8 @@ function renderListView(ctx) {
   if (!doc) return div("empty-state");
   const c = column(db, v.group);
   const groups = groupBy(doc, rows, c, !(v.hideEmpty ?? true));
+  ctx.drawn = [];
+  ctx.drawnIndex = /* @__PURE__ */ new Map();
   if (!groups.length) return div("cards-view list", emptyCardSection(ctx));
   const nested = db.subitems && (!v.subitems || v.subitems === "nested");
   const keyFor = (p) => "item:" + v.id + ":" + p.id;
@@ -483,12 +487,19 @@ function renderListView(ctx) {
     if (c) flat.push({ kind: "group", key, items, closed });
     if (!closed) {
       const visible = nested ? recordTree(items, (p) => S.collapsed.has(keyFor(p))) : items;
-      for (let i = 0; i < visible.length; i++) flat.push({ kind: "row", entry: visible[i], groupKey: key });
+      for (const entry of visible) {
+        const p = "p" in entry ? entry.p : entry;
+        const drawnIdx = ctx.drawn.length;
+        ctx.drawn.push(p);
+        if (!ctx.drawnIndex.has(p.id)) ctx.drawnIndex.set(p.id, drawnIdx);
+        flat.push({ kind: "row", entry, groupKey: key, drawnIdx });
+      }
       if (!ctx.locked && !ctx.orderLocked) flat.push({ kind: "add", groupKey: key });
     }
   }
   const fullPage = !!(ctx.p.database || ctx.expanded);
   if (flat.length <= VIRTUAL_LIST_THRESHOLD && !fullPage) {
+    let drawnIdx = 0;
     const root = div("cards-view list size-" + (v.cardSize || "medium"));
     for (const [key, items] of groups) {
       const closed = !!c && S.collapsed.has(v.id + ":" + key);
@@ -497,7 +508,7 @@ function renderListView(ctx) {
       if (!closed) {
         const contents = div("cards");
         const visible = nested ? recordTree(items, (p) => S.collapsed.has(keyFor(p))) : items;
-        for (const entry of visible) contents.append(renderListItemNode(ctx, entry, nested, keyFor, key));
+        for (const entry of visible) contents.append(renderListItemNode(ctx, entry, nested, keyFor, key, drawnIdx++));
         if (!ctx.locked && !ctx.orderLocked) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
         section.append(contents);
         if (c) groupDropTarget(ctx, section, { c, key, itemSelector: ".record-list" });
@@ -532,7 +543,7 @@ function renderListView(ctx) {
       if (it.kind === "add") {
         return btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? it.groupKey : void 0 }), "card-add");
       }
-      return renderListItemNode(ctx, it.entry, nested, keyFor, it.groupKey);
+      return renderListItemNode(ctx, it.entry, nested, keyFor, it.groupKey, it.drawnIdx);
     }
   });
   return scroller;

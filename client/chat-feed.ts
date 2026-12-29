@@ -101,6 +101,7 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
     if (entry.plan) {
       const plan = entry.plan
       const markdown = plan.operations[0]?.arguments.markdown
+      const modeVersion = session.approval.modeVersion
       const card = planNode(plan, stage, draft, view.pane, allowPage, () => editor.planReadOnly(plan), {
         history: () => session.id,
         signal: session.signal,
@@ -108,7 +109,8 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
         track: id => session.approval.trackOffer(id),
         remember: revision => {
           if (!session.live) return
-          session.approval.allowChat(revision)
+          if (editor.agent || editor.locked()) return
+          session.approval.allowChat(revision, modeVersion)
           draw()
         },
       })
@@ -238,6 +240,7 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
         view.pane.removeEventListener('bl:page-change', onLeavePage)
       },
       async settle(response) {
+        submission.release()
         accepted()
         if (response.forgetPage || response.plan?.chatRevoked) draw()
         return settlePlan(response.plan, draft, stage, current, turn.readable)
@@ -261,6 +264,7 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
         submission.complete()
       },
       interrupt(error, retry) {
+        submission.release()
         stage.cancel(draft)
         log.finish(true)
         open.hidden = true

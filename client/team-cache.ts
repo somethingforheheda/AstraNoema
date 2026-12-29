@@ -149,6 +149,18 @@ export class TeamCache {
 
   valid() { return active(this.token) }
 
+  async hasDraft(edit: Recovery) {
+    try {
+      const db = await openDb()
+      if (!db || !active(this.token)) return false
+      const key = this.key + '\0' + edit.tab
+      const current = await read(db.transaction('drafts', 'readonly').objectStore('drafts').get(key))
+      return active(this.token) && current?.generation === this.token && current.at === edit.at
+    } catch {
+      return false
+    }
+  }
+
   async journalWrite(edit: PendingEdit | null, remove?: Recovery) {
     if (!this.journal || !active(this.token)) return false
     try {

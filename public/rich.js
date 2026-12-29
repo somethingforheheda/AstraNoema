@@ -301,13 +301,22 @@ function editorMark(el = document.activeElement, withText = false) {
   if (!area || !area.dataset.doc || !s?.rangeCount || !s.anchorNode || !s.focusNode || !el.contains(s.anchorNode) || !el.contains(s.focusNode)) return;
   const anchor = pointOffset(el, s.anchorNode, s.anchorOffset);
   const blockEl = el.closest("[data-bid]");
+  let previous = blockEl?.previousElementSibling;
+  let next = blockEl?.nextElementSibling;
+  if (withText && blockEl) {
+    const group = blockEl.closest(".columns");
+    if (!previous && group) previous = group.previousElementSibling;
+    if (!next && group) next = group.nextElementSibling;
+    while (previous && !previous.querySelector(".rich")) previous = previous.previousElementSibling;
+    while (next && !next.querySelector(".rich")) next = next.nextElementSibling;
+  }
   return {
     page: area.dataset.doc,
     bid: blockEl?.dataset.bid || "",
     peek: !!el.closest("#peek"),
     cell,
-    previous: blockEl?.previousElementSibling?.dataset.bid,
-    next: blockEl?.nextElementSibling?.dataset.bid,
+    previous: previous?.dataset.bid || Array.from(previous?.querySelectorAll("[data-bid]") || []).at(-1)?.dataset.bid,
+    next: next?.dataset.bid || next?.querySelector("[data-bid]")?.dataset.bid,
     anchor,
     focus: s.isCollapsed ? anchor : pointOffset(el, s.focusNode, s.focusOffset),
     anchorRight: s.anchorNode.nodeType === 3 && !s.anchorOffset,
@@ -376,12 +385,12 @@ function restoreEditorMark(mark, historyEdit = false) {
   if (area?.dataset.doc !== mark.page) return;
   const find = (bid) => bid ? $('[data-bid="' + CSS.escape(bid) + '"] .rich', area) : null;
   const el = mark.cell ? $('[data-bid="' + CSS.escape(mark.bid) + '"] .simple-edit[data-coord="' + mark.cell.coord + '"]', area) : mark.bid ? find(mark.bid) : $(".page-title", area);
-  if (mark.cell) {
-    const current = el && tableCell(el);
+  if (mark.cell && el) {
+    const current = tableCell(el);
     if (!current || current.rows !== mark.cell.rows || current.cols !== mark.cell.cols) return;
   }
   if (!el && historyEdit) {
-    const prior = find(mark.previous), nearby = prior || find(mark.next);
+    const prior = find(mark.bid) || find(mark.previous), nearby = prior || find(mark.next);
     if (nearby?.isContentEditable) caret(nearby, prior ? "end" : 0);
     return;
   }
@@ -715,4 +724,4 @@ function setupRich() {
     }
   }, { signal });
 }
-export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, rememberTableCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}
+export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, rememberTableCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}

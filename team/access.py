@@ -789,7 +789,7 @@ class Scope:
             seen.add(cur)
             row = self.pages[cur]
             parent = row["parent"]
-            if row["space"]:
+            if not parent and row["space"]:
                 # The creator may retain page access after leaving. Leaving
                 # does not move the page or revoke the team's access.
                 return row["space"] if row["space"] in self.spaces else "shared"
@@ -892,7 +892,7 @@ def sharing(site, scope, cmd, m):
             public=public,
             general=general,
             inherit=bool(row["inherit"]),
-            space=row["space"],
+            space=None if row["parent"] else row["space"],
             people=people,
             requests=requests,
             editRequests=[
@@ -903,7 +903,7 @@ def sharing(site, scope, cmd, m):
     if cmd == "dismiss-request":
         db.execute("DELETE FROM requests WHERE pid=? AND user=?", (pid, m.get("target")))
     elif cmd == "make-private":
-        need(row["owner"] == u.id and not row["dbid"] and not row["space"])
+        need(row["owner"] == u.id and not row["dbid"] and (row["parent"] or not row["space"]))
         need(m.get("access") == scope.access, "权限已变化，请重新核对", 409)
         db.execute("DELETE FROM acl WHERE pid=?", (pid,))
         db.execute("DELETE FROM invites WHERE pid=?", (pid,))
@@ -1014,9 +1014,21 @@ def sharing(site, scope, cmd, m):
     elif cmd == "transfer":
         target = sharing_target(db, m.get("target"))
         need(u.id == row["owner"] and target.member and target.id != u.id and scope.role(pid) == FULL)
-        db.execute("UPDATE pages SET owner=? WHERE id=?", (target.id, pid))
+        # Materialize before changing owners. Other authors keep their own pages.
+        owned = db.execute(
+            """WITH RECURSIVE edges(parent,child) AS (
+                SELECT parent,id FROM pages WHERE parent IS NOT NULL
+                UNION ALL SELECT dbs.page,pages.id FROM pages JOIN dbs ON pages.dbid=dbs.id
+            ), subtree(id) AS (
+                SELECT ? UNION SELECT child FROM edges JOIN subtree ON edges.parent=subtree.id
+            )
+            SELECT pages.id FROM pages JOIN subtree USING(id) WHERE owner=?""",
+            (pid, u.id),
+        ).fetchall()
+        for (item,) in owned:
+            db.execute("UPDATE pages SET owner=? WHERE id=?", (target.id, item))
+            revoke_links(db, page=item)
         db.execute("INSERT OR REPLACE INTO acl VALUES(?,?,?)", (pid, u.id, EDIT))
-        revoke_links(db, page=pid)
     elif cmd == "rules":
         did = m.get("db")
         need(did in scope.dbs and scope.dbs[did]["page"] == pid)

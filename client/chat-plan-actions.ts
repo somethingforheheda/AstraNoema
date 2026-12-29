@@ -73,7 +73,10 @@ export function planActions(
 
   async function approve(selected: Set<string>, saveConsent: boolean, stillCurrent: () => boolean, rememberChat?: string) {
     if (!isLive() || plan.status) return
-    if (readOnly()) throw Error('代理当前只读，请先切换审批方式')
+    if (readOnly()) {
+      if (plan.targets?.some(t => !t.new && S.doc.pages[t.id]?.locked)) throw Error('目标页面已锁定，请先解锁')
+      throw Error('当前无法写入，请检查目标页面权限和审批方式')
+    }
     if (Date.now() >= (plan.expires ?? 0)) {
       finishPlanAction(plan.id, { status: '计划已过期', undoUntil: 0 })
       return
@@ -105,6 +108,7 @@ export function planActions(
         undoUntil: ack.undoUntil,
         rememberPage: saveConsent && ack.rememberPage === plan.rememberPage ? ack.rememberPage : undefined,
         chatGrant: rememberChat && ack.chatGrant === plan.id ? ack.chatGrant : undefined,
+        grantChatId: rememberChat,
         audience: plan.audience,
         selected: picked,
       })

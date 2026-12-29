@@ -524,7 +524,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
               const who = personLabel(target)
               confirmAction(
                 L('移交页面', 'Transfer page'),
-                L(who + ' 将获得页面所有权，当前公开链接会关闭。', who + ' will become the page owner and the current public link will be disabled.'),
+                L(who + ' 将接收此页面及你在其下拥有的子页面和数据库记录。这些页面的公开链接会关闭。', who + ' will own this page and its subpages and database records that you own. Their public links will close.'),
                 () => set('transfer', { target: target.id }),
                 L('确认移交', 'Transfer'),
                 false,

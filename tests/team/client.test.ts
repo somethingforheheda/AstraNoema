@@ -229,10 +229,17 @@ test('editing a row in a draft preserves existing values and references, even fo
   assert.equal(model.rows[0].fields.memo, '新值')
   assert.equal(model.rows[0].raw.done, true)
   ops.push({ tool: 'update_view', arguments: { view_id: 'v', name: '列表' } })
-  model = previewModel(doc, 'd', ops, 1)
+  model = previewModel(doc, 'd', ops)
+  assert.equal(model.views.length, 1)
+  assert.equal(model.active.name, '列表')
   assert.equal(model.active.layout, 'list')
   assert.equal(model.rows.length, 2)
   assert.equal(model.rows[1].fields.memo, '保留')
+  const create = [{ tool: 'create_view', view: { id: 'chart', layout: 'chart', name: '趋势' } }]
+  const proposed = previewModel(doc, 'd', create)
+  assert.deepEqual(proposed.views.map(v => v.id), ['v', 'chart'])
+  assert.equal(proposed.active.id, 'chart')
+  assert.equal(previewModel(doc, 'd', create, 0).active.id, 'v')
   assert.equal(JSON.stringify(doc), original)
 })
 test('the historical preview accepts former plans with only page and record ids', () => {

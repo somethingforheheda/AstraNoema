@@ -645,6 +645,7 @@ function layoutsMenu(ctx:DatabaseContext,target:Target,adding=false){
           if(!v.chart&&config.chart)v.chart=config.chart
           if(v.chartValue===undefined&&config.chartValue)v.chartValue=config.chartValue
         }
+        S.rows.delete(b.id)
         v.layout=kind
       })
     }

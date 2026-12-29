@@ -62,11 +62,17 @@ impl Catalog {
 
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
+            let parent = field(r, 3)?;
             let p = Page {
                 owner: field(r, 1)?,
                 dbid: field(r, 2)?,
-                parent: field(r, 3)?,
-                space: field(r, 4)?,
+                // A nested page follows its parent, including legacy rows with stale space IDs.
+                space: if parent.is_empty() {
+                    field(r, 4)?
+                } else {
+                    String::new()
+                },
+                parent,
                 inherit: r.get(5)?,
                 trash: r.get(6)?,
             };

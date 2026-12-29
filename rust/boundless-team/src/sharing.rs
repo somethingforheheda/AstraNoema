@@ -494,17 +494,32 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
         "link" | "web-link" => publish(s, pid, m, cmd == "web-link")?,
         "transfer" => {
             need(row.owner == u.id && target != u.id && sharing_target(db, target)?.member())?;
-            db.execute("UPDATE pages SET owner=? WHERE id=?", [target, pid])?;
+            // Include database records, but never transfer another author's pages.
+            let owned = db
+                .prepare(
+                    "WITH RECURSIVE edges(parent,child) AS (
+                        SELECT parent,id FROM pages WHERE parent IS NOT NULL
+                        UNION ALL SELECT dbs.page,pages.id FROM pages JOIN dbs ON pages.dbid=dbs.id
+                    ), subtree(id) AS (
+                        SELECT ? UNION SELECT child FROM edges JOIN subtree ON edges.parent=subtree.id
+                    )
+                    SELECT pages.id FROM pages JOIN subtree USING(id) WHERE owner=?",
+                )?
+                .query_map(params![pid, u.id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for item in owned {
+                db.execute("UPDATE pages SET owner=? WHERE id=?", [target, &item])?;
+                db.execute(
+                    "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE pid=?)",
+                    [&item],
+                )?;
+                db.execute("DELETE FROM web_links WHERE pid=?", [&item])?;
+                db.execute("DELETE FROM links WHERE pid=?", [&item])?;
+            }
             db.execute(
                 "INSERT OR REPLACE INTO acl VALUES(?,?,?)",
                 params![pid, u.id, EDIT],
             )?;
-            db.execute(
-                "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE pid=?)",
-                [pid],
-            )?;
-            db.execute("DELETE FROM web_links WHERE pid=?", [pid])?;
-            db.execute("DELETE FROM links WHERE pid=?", [pid])?;
         }
         "rules" => set_rules(s, pid, m)?,
         _ => return Err(missing()),

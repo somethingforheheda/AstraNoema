@@ -49,6 +49,7 @@ export class ChatInput {
   readonly field: PromptField
   readonly files: ReturnType<typeof attachFiles>
   readonly focus: ReturnType<typeof promptFocus>
+  private detached?: Pick<ChatDraft, 'parts' | 'files'> & { at: number }
   private edits = 0
   private prefix = ''
   private personaId: string
@@ -132,8 +133,12 @@ export class ChatInput {
   private park() {
     const { session, sources, field, files, quickTask, skill, agent, model } = this
     if (!session.ready || !session.owner.current()) return
+    const pending = this.detached
+    const restore = pending && canRestoreTurn(pending.at, this.edits, field.value, files.names().length)
     const saved = session.drafts.park(session.id, {
-      ...sources.snapshot(), parts: field.snapshot(), files: files.draft(),
+      ...sources.snapshot(),
+      parts: restore ? pending.parts : field.snapshot(),
+      files: restore ? pending.files : files.draft(),
       quickTask, skill, agent, model, readonly: session.approval.readonly,
     }, () => active('agent'))
     if (!saved) toast('附件和草稿合计超过 64 MiB，无法暂存这份草稿')
@@ -157,7 +162,7 @@ export class ChatInput {
   private resumeDraft(draft: ChatDraft) {
     // Keep the chosen provider even when only the typed text can be recovered.
     if (draft.model) this.model = draft.model
-    if (draft.readonly) this.session.approval.restoreReadOnly()
+    this.session.approval.restoreDraftMode(draft.readonly)
     const allowed = this.sources.restore(draft)
     this.field.restore(restoreDraftParts(draft.parts, id => title(S.doc.pages[id]), !allowed).parts)
     if (!allowed) return toast('草稿的来源已变化，请重新选择材料')
@@ -317,6 +322,7 @@ export class ChatInput {
     return {
       turn, names: batch.names,
       detach: () => {
+        this.detached = { at: submittedAt, parts, files: files.draft() }
         batch.detach()
         if (field.value.trim() === task && this.edits === submittedAt) {
           field.value = ''
@@ -324,6 +330,7 @@ export class ChatInput {
           this.prefix = ''
         }
       },
+      release: () => { this.detached = undefined },
       restore: () => {
         if (!session.live || !canRestoreTurn(submittedAt, this.edits, field.value, files.names().length)) return
         this.restorePrompt(parts)

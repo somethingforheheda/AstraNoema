@@ -313,6 +313,7 @@ function codeBlock(page, block, editor, render = renderDiagram) {
       change(title(page), () => {
         block.language = name;
       }, true, page, "", "page");
+      S.focusBlock?.(page, block);
     },
     "btn small subtle code-lang",
     { label: L("\u4EE3\u7801\u8BED\u8A00", "Code language"), search: L("\u641C\u7D22\u8BED\u8A00\u2026", "Find a language\u2026") }

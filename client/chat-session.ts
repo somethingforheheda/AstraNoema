@@ -44,8 +44,15 @@ export class ChatApproval {
     return () => { this.offers.delete(id) }
   }
   get reviewing() { return this.mode === 'review' }
-  allowChat(revision: string) {
-    if (!this.reviewing) return
+  get modeVersion() { return this.version }
+  allowChat(revision: string, mountedVersion: number) {
+    // A reopened conversation may still be waiting for its approval receipt.
+    // Never override a newer choice or a different consent.
+    if (this.grant && this.grant !== revision) return
+    if (!this.reviewing) {
+      if (this.mode !== 'ask' || this.version !== mountedVersion) return
+      this.mode = 'review'
+    }
     this.grant = revision
     this.version++
   }
@@ -54,8 +61,10 @@ export class ChatApproval {
     if (this.reviewing) this.mode = 'ask'
     this.version++
   }
-  restoreReadOnly() {
-    this.mode = 'readonly'
+  restoreDraftMode(readonly: boolean) {
+    if (readonly) this.mode = 'readonly'
+    else if (this.readonly) this.mode = 'ask'
+    else return
     this.version++
   }
   changingAgent() {

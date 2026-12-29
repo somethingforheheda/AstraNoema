@@ -788,6 +788,7 @@ function layoutsMenu(ctx, target, adding = false) {
           if (!v.chart && config.chart) v.chart = config.chart;
           if (v.chartValue === void 0 && config.chartValue) v.chartValue = config.chartValue;
         }
+        S.rows.delete(b.id);
         v.layout = kind;
       });
     }

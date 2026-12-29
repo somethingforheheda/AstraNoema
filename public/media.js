@@ -96,20 +96,24 @@ async function sendFiles(files, callback) {
   }
   if (result.length) callback(result);
 }
+const uploadsDisabled = () => S.store?.config.team && !S.store.config.upload;
+const uploadNotice = () => L("\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20", "File uploads are disabled on this page.");
 function mediaPicker(target, kind, callback, opts = {}) {
   const r = pos(target);
   const receive = (files) => opts.onFiles ? opts.onFiles(files) : sendFiles(files, callback);
-  let tab = opts.tab || "upload";
+  const disabled = uploadsDisabled();
+  let tab = disabled ? "url" : opts.tab || "upload";
   function show() {
     const tabItems = [["upload", L("\u4E0A\u4F20", "Upload")], ["url", L("\u5D4C\u5165\u94FE\u63A5", "Embed link")]];
     const switcher = div(
       "tabs",
-      ...tabItems.map(([key, name]) => btn(null, name, () => {
+      ...tabItems.filter(([key]) => !disabled || key !== "upload").map(([key, name]) => btn(null, name, () => {
         tab = key;
         show();
       }, "tab-btn " + (tab === key ? "selected" : "")))
     );
     const body = div("media-picker-body");
+    if (disabled) body.append(note(uploadNotice()));
     let focus;
     if (tab === "upload") {
       const choose = btn(null, opts.multiple ? L("\u9009\u62E9\u6587\u4EF6", "Choose files") : L("\u9009\u62E9", "Choose ") + kindName(kind), async () => {
@@ -405,6 +409,11 @@ function lightbox(media, index = 0, kind, origin = null) {
   let zoom = 1, rotation = 0, dx = 0, dy = 0;
   const scale = span("zoom-display", "100%");
   const draw = () => {
+    const rotated = rotation % 180 !== 0;
+    const maxX = (rotated ? content.offsetHeight : content.offsetWidth) * Math.max(0, zoom - 1) / 2;
+    const maxY = (rotated ? content.offsetWidth : content.offsetHeight) * Math.max(0, zoom - 1) / 2;
+    dx = clamp(dx, -maxX, maxX);
+    dy = clamp(dy, -maxY, maxY);
     content.style.transform = "translate(" + dx + "px," + dy + "px) rotate(" + rotation + "deg) scale(" + zoom + ")";
     scale.textContent = Math.round(zoom * 100) + "%";
   };
@@ -439,8 +448,9 @@ function lightbox(media, index = 0, kind, origin = null) {
     };
     content.onpointerdown = (e) => {
       if (e.button !== 0) return;
-      const x = e.clientX - dx, y = e.clientY - dy;
       content.setPointerCapture?.(e.pointerId);
+      if (zoom <= 1) return;
+      const x = e.clientX - dx, y = e.clientY - dy;
       content.onpointermove = (ev) => {
         dx = ev.clientX - x;
         dy = ev.clientY - y;
@@ -838,6 +848,10 @@ async function runUpload(job) {
 }
 async function insertMedia(p, at, files, opts = {}) {
   if (p.database || p.locked || !files?.length || p !== S.doc?.pages[p.id] || S.status === "conflict") return;
+  if (uploadsDisabled()) {
+    fail(new Error(uploadNotice()));
+    return;
+  }
   const anchor = p.blocks[at];
   const target = opts.target || (files.length === 1 && anchor && !anchor.media && !anchor.upload && Object.hasOwn(types, anchor.type) ? anchor.id : null);
   const batch = Array.from(files, (file) => {

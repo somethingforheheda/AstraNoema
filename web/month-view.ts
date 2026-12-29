@@ -71,6 +71,8 @@ export function monthView(ctx: DatabaseContext, c: Column, month: Date, weekStar
   // Read actual cell boundaries, including the half-pixel rounding of grid
   // tracks. Geometry stays fixed during feedback, even across week breaks.
   function dayAt(x: number, y: number) {
+    const clip = grid.closest('.db-canvas')?.getBoundingClientRect()
+    if (clip && (x < clip.left || x >= clip.right || y < clip.top || y >= clip.bottom)) return ''
     const bounds = grid.getBoundingClientRect()
     if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return ''
     let week = 0

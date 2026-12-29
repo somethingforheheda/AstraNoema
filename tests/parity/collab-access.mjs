@@ -136,3 +136,44 @@ test('A content editor can change records only when the database source is unloc
       await p.context().close()
     }
   }))
+
+test('Transfer follows owned subpages and database records, preserving other authors', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, editor, uid, seed, grant } = await setup(base, browser)
+    const view = { id: 'allrows', name: 'All', layout: 'table', filters: [], sorts: [], hidden: [], widths: {}, wrap: {}, calc: {} }
+    const parent = note('parent')
+    const child = { ...note('child', [{ id: 'sheet', type: 'database', html: '', db: 'tasks', views: [view] }]), parent: parent.id }
+    const row = { ...note('record'), parent: child.id, db: 'tasks', num: 1 }
+    const columns = [{ id: 'title', name: 'Task', type: 'title', width: 180, options: [] }]
+    await commit(admin, {
+      pages: { parent, child, record: row },
+      dbs: { tasks: { id: 'tasks', title: 'Tasks', page: child.id, seq: 1, order: [row.id], columns, templates: [] } },
+    })
+    await grant(parent.id, 4)
+    await seed(editor, [{ ...note('contribution'), parent: parent.id }])
+    await admin('transfer', { page: parent.id, target: uid })
+    const received = await editor('sync')
+    for (const key of ['parent', 'child', 'record', 'contribution']) assert.equal(received.owners[key], true)
+    await editor('make-private', { page: parent.id, access: received.access })
+    const previous = await admin('sync')
+    for (const key of ['parent', 'child', 'record']) assert.equal(previous.doc.pages[key], undefined)
+    await editor('transfer', { page: parent.id, target: previous.user.id })
+    const returned = await admin('sync')
+    assert.equal(returned.owners.record, true)
+  }))
+
+test('A moved page inherits its new space and does not return to the former space when detached', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin } = await setup(base, browser)
+    const space = async name => (await admin('space', { name, visibility: 'private' })).id
+    const a = await space('Source'), b = await space('Destination')
+    const moving = note('moving'), folder = note('folder')
+    await commit(admin, { pages: { moving, folder } })
+    await admin('move-space', { page: moving.id, space: a })
+    await admin('move-space', { page: folder.id, space: b })
+    await commit(admin, { pages: { moving: { ...moving, parent: folder.id } } })
+    assert.equal((await admin('sync')).areas.moving, b)
+    assert.equal((await admin('sharing', { page: moving.id })).space, null)
+    await commit(admin, { pages: { moving } })
+    assert.equal((await admin('sync')).areas.moving, 'mine')
+  }))

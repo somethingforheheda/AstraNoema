@@ -477,7 +477,7 @@ def save_record(db, kind, key, d, rev, owner=None, space=None):
         validate_page(d)
         db.execute(
             """INSERT INTO pages(id,parent,dbid,owner,space,trash,sort,rev,data) VALUES(?,?,?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM pages),?,?)
-                   ON CONFLICT(id) DO UPDATE SET parent=excluded.parent,dbid=excluded.dbid,trash=excluded.trash,rev=excluded.rev,data=excluded.data""",
+                   ON CONFLICT(id) DO UPDATE SET parent=excluded.parent,dbid=excluded.dbid,space=CASE WHEN excluded.parent IS NULL AND pages.parent IS NULL THEN pages.space END,trash=excluded.trash,rev=excluded.rev,data=excluded.data""",
             (key, d.get("parent"), d.get("db"), owner, space, int(bool(d.get("trash"))), rev, value),
         )
         db.execute(

@@ -736,7 +736,11 @@ function editCell(ctx, record, c, target, options = {}) {
     control.style.height = clamp(control.scrollHeight, 36, 300) + "px";
     control.closest(".popover")?.reposition?.();
   };
-  control.oninput = resize;
+  let explicit = false;
+  control.oninput = () => {
+    explicit = true;
+    resize();
+  };
   let composing = false;
   control.addEventListener("compositionstart", () => {
     composing = true;
@@ -747,6 +751,7 @@ function editCell(ctx, record, c, target, options = {}) {
   control.onkeydown = (e) => {
     if (e.isComposing || composing || e.keyCode === 229) return;
     if (e.key === "Enter" && !e.shiftKey || e.key === "Tab") {
+      explicit = true;
       stop(e);
       const tab = e.key === "Tab";
       dismiss();
@@ -763,7 +768,7 @@ function editCell(ctx, record, c, target, options = {}) {
   };
   function save(reason) {
     S.setEditingCell?.(null);
-    if (!S.doc || reason === "escape" || control.value === stringify(v)) return;
+    if (!S.doc || reason === "escape" || control.value === stringify(v) && (rows.length === 1 || !explicit)) return;
     const raw = control.value;
     const next = parseCell(S.doc, c, raw);
     if (c.type === "number" && raw.trim() && next === "") {

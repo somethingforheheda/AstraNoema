@@ -110,6 +110,7 @@ async function boot() {
         .then(r => r.ok ? r.json() : null)
         .then(live => {
           if (live?.actor?.id !== cfg.actor.id) expire('当前账号已退出或已切换', false, 'reset')
+          else expire('登录状态已更新，请重新打开工作区', false, 'retry')
         })
         .catch(() => expire('需要重新验证当前账号', false))
     }, loginScope)

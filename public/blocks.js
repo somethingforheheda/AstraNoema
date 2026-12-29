@@ -362,8 +362,16 @@ function removeBlocks(p, roots, focus = false) {
       normalizeColumnGroups(p.blocks);
       if (!p.blocks.length) p.blocks.push(block());
     }, true, p);
-    const prev = p.blocks[Math.max(0, index - 1)];
-    if (focus && prev && !prev.html) S.focusBlock?.(p, prev);
+    if (focus) {
+      const editable = (b) => {
+        const field = node(p, b)?.querySelector(".rich,.simple-edit,.db-title");
+        return field?.isContentEditable && !field.closest("[hidden],[inert]");
+      };
+      const prev = p.blocks.slice(0, index).reverse().find(editable);
+      const next = prev || p.blocks.slice(index).find(editable);
+      if (next) S.focusBlock?.(p, next, prev ? "end" : 0);
+      else $('[data-doc="' + p.id + '"] .page-title')?.focus();
+    }
     toast(retained ? L("\u533A\u5757\u5DF2\u79FB\u9664\uFF0C\u53D7\u4FDD\u62A4\u7684\u6570\u636E\u5E93\u53CA\u8BB0\u5F55\u5DF2\u4FDD\u7559", "Block removed. Protected databases and records are retained.") : detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
   };
   if (!pages.length && !count) return run2();

@@ -132,7 +132,7 @@ export function previewModel(
   doc: Pick<Notebook, 'pages' | 'dbs'> | null | undefined,
   did: string,
   ops: readonly DraftOperation[],
-  tab = 0,
+  tab?: number,
 ): PreviewModelResult {
   const docPages = doc?.pages || {}
   const docDbs = doc?.dbs || {}
@@ -204,7 +204,11 @@ export function previewModel(
           chartValue: columnId(asString(base?.chart_value)),
         }
       : { ...mainView }
-  const views: ModelView[] = [firstView]
+  const changesViews = ops.some(op => op.tool === 'create_view' || op.tool === 'update_view')
+  const source = !creation && current && changesViews ? sourceBlock(safeDoc, current)?.views : undefined
+  const views: ModelView[] = (source || []).map(view => ({ ...mainView, ...parseViewPatch(view) }))
+  if (!views.length && (creation || !changesViews)) views.push(firstView)
+  let proposedTab: number | undefined
   const records = new Map<string, DraftOperation>()
   for (const op of ops) {
     const a = opArgs(op)
@@ -214,11 +218,15 @@ export function previewModel(
     }
     if (op.tool === 'create_view' || op.tool === 'update_view') {
       const viewId = asString(a.view_id)
-      const existing = current && viewId ? sourceBlock(safeDoc, current)?.views?.find((v) => v.id === viewId) : undefined
+      const existing = viewId ? views.find(v => v.id === viewId) : undefined
       const opViewPatch = parseViewPatch(op.view)
       let nextView: ModelView
       if (opViewPatch) {
-        nextView = { ...mainView, ...opViewPatch, layout: opViewPatch.layout || mainView.layout }
+        nextView = {
+          ...mainView, ...existing, ...opViewPatch,
+          id: opViewPatch.id || viewId,
+          layout: opViewPatch.layout || existing?.layout || mainView.layout,
+        }
       } else {
         const extraArgs: UnknownRecord = {}
         for (const [k, v] of Object.entries(a)) {
@@ -265,7 +273,9 @@ export function previewModel(
         }
       }
       const i = views.findIndex((v) => Boolean(v.id) && v.id === nextView.id)
-      views[i < 0 ? views.length : i] = nextView
+      const index = i < 0 ? views.length : i
+      views[index] = nextView
+      if (!creation) proposedTab ??= index
     }
     if (op.tool !== 'create_record' && op.tool !== 'update_record') continue
     const key = asString(op.target) || asString(a.page_id) || asString(op.record)
@@ -303,11 +313,11 @@ export function previewModel(
     }
     records.set(key, op)
   }
-  const safeTab = Number.isFinite(tab) ? Math.trunc(tab) : 0
+  const safeTab = tab !== undefined && Number.isFinite(tab) ? Math.trunc(tab) : proposedTab ?? 0
   const idx = Math.min(Math.max(safeTab, 0), views.length - 1),
     active = views[idx]
   // Show existing records only in view/structure previews. A record-only plan focuses on its exact changes.
-  const withContext = !base && (views.length > 1 || !records.size)
+  const withContext = !base && (changesViews || !records.size)
   const order = new Set<string>(withContext ? current?.order : [])
   for (const id of records.keys()) order.add(id)
   db.order = [...order]

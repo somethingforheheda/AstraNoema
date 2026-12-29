@@ -278,7 +278,7 @@ function editableText(root: Node): {prefix: (node: Node, offset: number) => stri
 }
 // Do not clone an entire editable subtree twice per keystroke. Include hard
 // breaks and preserve which side of an inline-format boundary the caret used.
-function pointOffset(root: Node, node: Node, offset: number): number {
+export function pointOffset(root: Node, node: Node, offset: number): number {
   const width=(n: Node): number => n.nodeType===3?(n as Text).length:n.nodeName==='BR'?1:
     (n.textContent||'').length+(n instanceof Element?n.querySelectorAll('br').length:0)
   let count=node.nodeType===3?offset:0
@@ -303,8 +303,19 @@ export function editorMark(el: EventTarget | Element | null = document.activeEle
   if(!area||!area.dataset.doc||!s?.rangeCount||!s.anchorNode||!s.focusNode||!el.contains(s.anchorNode)||!el.contains(s.focusNode))return
   const anchor=pointOffset(el,s.anchorNode,s.anchorOffset)
   const blockEl=el.closest<HTMLElement>('[data-bid]')
+  // Structural undo may remove a whole column group or a divider with its trailing line.
+  let previous=blockEl?.previousElementSibling as HTMLElement|null
+  let next=blockEl?.nextElementSibling as HTMLElement|null
+  if(withText&&blockEl){
+    const group=blockEl.closest('.columns')
+    if(!previous&&group)previous=group.previousElementSibling as HTMLElement|null
+    if(!next&&group)next=group.nextElementSibling as HTMLElement|null
+    while(previous&&!previous.querySelector('.rich'))previous=previous.previousElementSibling as HTMLElement|null
+    while(next&&!next.querySelector('.rich'))next=next.nextElementSibling as HTMLElement|null
+  }
   return {page:area.dataset.doc,bid:blockEl?.dataset.bid||'',peek:!!el.closest('#peek'),cell,
-    previous:(blockEl?.previousElementSibling as HTMLElement | null)?.dataset.bid,next:(blockEl?.nextElementSibling as HTMLElement | null)?.dataset.bid,
+    previous:previous?.dataset.bid||Array.from(previous?.querySelectorAll<HTMLElement>('[data-bid]')||[]).at(-1)?.dataset.bid,
+    next:next?.dataset.bid||next?.querySelector<HTMLElement>('[data-bid]')?.dataset.bid,
     anchor,focus:s.isCollapsed?anchor:pointOffset(el,s.focusNode,s.focusOffset),
     anchorRight:s.anchorNode.nodeType===3&&!s.anchorOffset,focusRight:s.focusNode.nodeType===3&&!s.focusOffset,
     text:withText?editableText(el).all():undefined}
@@ -374,12 +385,12 @@ export function restoreEditorMark(mark: EditorMark | null | undefined, historyEd
   const find=(bid: string | undefined): HTMLElement | null => bid?$('[data-bid="'+CSS.escape(bid)+'"] .rich',area):null
   const el=mark.cell?$('[data-bid="'+CSS.escape(mark.bid)+'"] .simple-edit[data-coord="'+mark.cell.coord+'"]',area)
     :mark.bid?find(mark.bid):$('.page-title',area)
-  if(mark.cell){
-    const current=el&&tableCell(el)
+  if(mark.cell&&el){
+    const current=tableCell(el)
     if(!current||current.rows!==mark.cell.rows||current.cols!==mark.cell.cols)return
   }
   if(!el&&historyEdit){
-    const prior=find(mark.previous),nearby=prior||find(mark.next)
+    const prior=find(mark.bid)||find(mark.previous),nearby=prior||find(mark.next)
     if(nearby?.isContentEditable)caret(nearby,prior?'end':0)
     return
   }

@@ -334,8 +334,17 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
       normalizeColumnGroups(p.blocks)
       if(!p.blocks.length)p.blocks.push(block())
     },true,p)
-    const prev=p.blocks[Math.max(0,index-1)]
-    if(focus&&prev&&!prev.html)S.focusBlock?.(p,prev)
+    if(focus){
+      // Skip unmounted descendants of closed toggles and non-editable separators.
+      const editable=(b:Block)=>{
+        const field=node(p,b)?.querySelector<HTMLElement>('.rich,.simple-edit,.db-title')
+        return field?.isContentEditable&&!field.closest('[hidden],[inert]')
+      }
+      const prev=p.blocks.slice(0,index).reverse().find(editable)
+      const next=prev||p.blocks.slice(index).find(editable)
+      if(next)S.focusBlock?.(p,next,prev?'end':0)
+      else $('[data-doc="'+p.id+'"] .page-title')?.focus()
+    }
     toast(retained?L('区块已移除，受保护的数据库及记录已保留','Block removed. Protected databases and records are retained.')
       :detached.length&&!pages.length&&!count
       ?keepParent?L('已移除页面块，仍被引用的子页面保留原共享权限','Page block removed. Referenced subpages keep their shared access.')

@@ -82,7 +82,9 @@ export interface DatabaseSelectionContext {
   locked: boolean
   configLocked: boolean
   orderLocked?: boolean
+  v: {layout: string}
   last?: Page
+  lastIndex?: number
   shiftSelecting?: boolean
   open(record: Page, options?: {mode?: string; focus?: boolean}): unknown
   select(record: Page): void
@@ -258,10 +260,10 @@ export function isCellFillHandleTarget(
   return rowIdx === rect.bottom && colIdx === rect.right
 }
 
-export function computeShiftRowRange<T>(rows: readonly T[], anchor: T | undefined, target: T): T[] {
+export function computeShiftRowRange<T>(rows: readonly T[], anchor: T | undefined, target: T, start?: number, end?: number): T[] {
   if (anchor === undefined) return [target]
-  const a = rows.indexOf(anchor)
-  const b = rows.indexOf(target)
+  const a = start != null && rows[start] === anchor ? start : rows.indexOf(anchor)
+  const b = end != null && rows[end] === target ? end : rows.indexOf(target)
   if (a < 0 || b < 0) return [target]
   return rows.slice(Math.min(a, b), Math.max(a, b) + 1)
 }
@@ -427,18 +429,26 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
     return this.host.getRowSelectionMap().get(blockId)?.has(rowId) ?? false
   }
 
+  // The render plan excludes folded rows but can repeat a record in several groups.
+  // Keep bulk actions in query order and visit each visible record once.
+  private visibleRows(ctx: Ctx): Page[] {
+    if (ctx.locked || !['table', 'list'].includes(ctx.v.layout)) return []
+    const visible = ctx.drawnIndex ?? new Set(ctx.drawn.map(row => row.id))
+    return visible.size === ctx.rows.length ? ctx.rows : ctx.rows.filter(row => visible.has(row.id))
+  }
+
   selectedRows(ctx: Ctx): Page[] {
     const set = this.selectedIds(ctx)
     if (!set.size) return []
-    return ctx.rows.filter((rec) => set.has(rec.id))
+    return this.visibleRows(ctx).filter((rec) => set.has(rec.id))
   }
 
-  selectRow(ctx: Ctx, page: Page | undefined, yes: boolean, shift = false): void {
+  selectRow(ctx: Ctx, page: Page | undefined, yes: boolean, shift = false, index?: number): void {
     if (ctx.locked || !page) return
     const set = this.selectedIds(ctx)
-    const list = ctx.drawn?.length ? ctx.drawn : ctx.rows
+    const list = ctx.drawn
     if (shift && ctx.last) {
-      const range = computeShiftRowRange(list, ctx.last, page)
+      const range = computeShiftRowRange(list, ctx.last, page, ctx.lastIndex, index)
       for (let i = 0; i < range.length; i++) {
         if (yes) set.add(range[i].id)
         else set.delete(range[i].id)
@@ -449,6 +459,7 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
       set.delete(page.id)
     }
     ctx.last = page
+    ctx.lastIndex = index
     this.updateSelected(ctx)
   }
 
@@ -458,14 +469,23 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
 
   selectAllRows(ctx: Ctx, yes: boolean): void {
     const rowsMap = this.host.getRowSelectionMap()
-    rowsMap.set(ctx.b.id, new Set(yes ? ctx.rows.map((rec) => rec.id) : []))
+    rowsMap.set(ctx.b.id, new Set(yes ? this.visibleRows(ctx).map((rec) => rec.id) : []))
     this.updateSelected(ctx)
   }
 
   updateSelected(ctx: Ctx): void {
     const set = this.selectedIds(ctx)
     const root = ctx.root
-    if (ctx.locked) set.clear()
+    const rows = set.size ? this.visibleRows(ctx) : []
+    const summary = computeRowSelectionSync(set, rows)
+    if (summary.picked.length !== set.size) {
+      set.clear()
+      for (const row of summary.picked) set.add(row.id)
+    }
+    if (!set.size || (ctx.last && !ctx.drawn.includes(ctx.last))) {
+      ctx.last = undefined
+      ctx.lastIndex = undefined
+    }
     const rowNodes = root.querySelectorAll<HTMLElement>('.db-row,.record-list')
     for (let i = 0; i < rowNodes.length; i++) {
       const el = rowNodes[i]
@@ -474,7 +494,6 @@ export class DatabaseSelectionController<Ctx extends DatabaseSelectionContext = 
       const box = el.querySelector<HTMLInputElement>('.row-selector input')
       if (box) box.checked = active
     }
-    const summary = computeRowSelectionSync(set, ctx.rows)
     const {picked, available, allChecked, indeterminate} = summary
     const wasSelecting = root.classList.contains('selecting-rows')
     root.classList.toggle('selecting-rows', picked.length > 0)

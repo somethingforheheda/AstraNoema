@@ -1161,6 +1161,7 @@ test('offline saveDraft and checkDrafts reload recovery restores pending teamspa
     schedule() {},
     prune: async () => {},
     journalWrite: async () => true,
+    hasDraft: async entry => entry === recoveredEntry,
     recoverable: async () => [recoveredEntry],
   }
   const calls = []
@@ -1211,6 +1212,7 @@ test('offline saveDraft and checkDrafts reload recovery restores pending teamspa
     schedule() {},
     prune: async () => {},
     journalWrite: async () => true,
+    hasDraft: async entry => entry === recoveredEntry,
     recoverable: async () => [recoveredEntry],
   }
   await sessionC.sync.checkDrafts()

@@ -581,3 +581,24 @@ test('a live document permission update cancels a stalled stream before its next
   assert.equal(chat.id, '')
   run.finish()
 })
+
+test('a pending conversation receipt may restore review only before a newer decision', async () => {
+  const approval = new ChatApproval()
+  approval.load({ messages: [] })
+  approval.allowChat('receipt', approval.modeVersion)
+  assert.equal(approval.reviewing, true)
+  assert.equal(approval.chatGrant, 'receipt')
+  const version = approval.modeVersion
+  await approval.choose('ask', '', async () => {})
+  approval.allowChat('receipt', version)
+  assert.equal(approval.chatGrant, undefined)
+  assert.equal(approval.reviewing, false)
+})
+
+test('a draft can leave read-only history without overriding a mandatory restriction', () => {
+  const approval = new ChatApproval()
+  approval.load({ messages: [{ role: 'assistant', text: 'ok', readonly: true }] })
+  approval.restoreDraftMode(false)
+  assert.equal(approval.policy(false, '', ''), 'ask')
+  assert.equal(approval.policy(true, '', ''), 'readonly')
+})

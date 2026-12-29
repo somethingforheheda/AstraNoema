@@ -2,7 +2,7 @@ import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner} from './state.js'
 import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,promptText,toast,tip,L,stop,isComposingInput} from './ui.js'
-import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
+import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,pointOffset,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML} from './blocks.js'
@@ -80,7 +80,12 @@ export function focusBlock(p:EditorPage,b:Block|string|null|undefined,at:CaretTa
     const target=element(p,b)
     if(!target)return
     const field:HTMLElement|null=$('.rich,.simple-edit,.db-title',target)
-    if(!field){target.scrollIntoView({block:'nearest'});return}
+    if(!field){
+      const pending=$('.bl-db-loading',target)
+      if(pending){pending.tabIndex=-1;pending.focus({preventScroll:true})}
+      target.scrollIntoView({block:'nearest'})
+      return
+    }
     if(field.closest('.code-source[hidden]')){
       $('.code-views [aria-pressed="true"]',target)?.focus({preventScroll:true})
       target.scrollIntoView({block:'nearest'})
@@ -223,15 +228,24 @@ function neighbor(p:EditorPage,b:Block,direction:-1|1):Block|undefined{
     i+=direction
   }
 }
+// Empty editors have no native selection to signal the second Select All.
+const emptySelection=new WeakSet<HTMLElement>()
 function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   if(S.team?.onKey(e,p,b,el))return
   if(e.isComposing||e.keyCode===229||p.locked||editorCommands.commandKeys(e,el))return
   const key=e.key,mod=e.metaKey||e.ctrlKey,selection=getSelection()
   const index=p.blocks.indexOf(b),offset=offsetOf(el),text=el.textContent||''
   const collapsed=Boolean(selection?.isCollapsed)
+  if(mod&&!e.altKey&&key.toLowerCase()==='a'&&!text){
+    stop(e)
+    if(emptySelection.delete(el))S.selectBlocks?.(p,p.blocks[0],p.blocks.at(-1))
+    else emptySelection.add(el)
+    return
+  }
+  if(key!=='Control'&&key!=='Meta')emptySelection.delete(el)
   if(mod&&!e.altKey){
     const lower=key.toLowerCase()
-    if(lower==='a'&&!collapsed&&selection?.toString()===text&&text){
+    if(lower==='a'&&!collapsed&&selection?.rangeCount&&selection.getRangeAt(0).toString()===text&&text){
       stop(e);S.selectBlocks?.(p,p.blocks[0],p.blocks.at(-1));return
     }
     if(lower==='d'){stop(e);duplicateBlock(p,b);return}
@@ -246,9 +260,10 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     }
     if(e.shiftKey&&['ArrowUp','ArrowDown'].includes(key)){
       stop(e)
-      let moved=false
-      change(title(p),()=>{moved=shiftBlockSubtree(p.blocks,index,key==='ArrowUp'?-1:1)},true,p)
-      if(moved)focusBlock(p,b,offset)
+      const ordered=p.blocks.slice()
+      if(!shiftBlockSubtree(ordered,index,key==='ArrowUp'?-1:1))return
+      change(title(p),()=>{p.blocks=ordered},true,p)
+      focusBlock(p,b,offset)
       return
     }
   }
@@ -293,7 +308,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     focusBlock(p,next,0);return
   }
   if(key==='Backspace'&&collapsed&&offset===0&&!mod&&!e.altKey){
-    if(el.innerHTML.includes('<br>')&&text.length&&selection?.anchorNode!==el.firstChild&&selection?.anchorNode!==el)return
+    if(text.length&&selection?.anchorNode&&pointOffset(el,selection.anchorNode,selection.anchorOffset)>0)return
     stop(e)
     if(b.type!=='text'){asType(p,b,'text');return}
     if(b.depth){indentBlocks(p,b,-1);return}
@@ -455,7 +470,9 @@ function editable(p:EditorPage,b:Block,first=false):HTMLElement{
     'data-placeholder':p.locked?'':placeholder,spellcheck:b.type!=='code',dir:'auto',
     oncompositionstart:()=>{delete el.dataset.slashHint},
     oninput:(e:BlockInputEvent)=>editInput(e,p,b,el),oncompositionend:(e:CompositionEvent)=>{if(el.isConnected)editInput(e,p,b,el)},
-    onkeydown:(e:KeyboardEvent)=>blockKey(e,p,b,el),onpaste:(e:ClipboardEvent)=>pasteBlock(e,p,b,el),onblur:()=>{if(!el.textContent&&el.innerHTML==='<br>')el.replaceChildren()}
+    onpointerdown:()=>{emptySelection.delete(el)},
+    onkeydown:(e:KeyboardEvent)=>blockKey(e,p,b,el),onpaste:(e:ClipboardEvent)=>pasteBlock(e,p,b,el),
+    onblur:()=>{emptySelection.delete(el);if(!el.textContent&&el.innerHTML==='<br>')el.replaceChildren()}
   }),b.html)
   return el
 }
@@ -472,7 +489,7 @@ function toggleClosed(p:EditorPage,b:Block):boolean{
 function markClosed(p:EditorPage,b:Block,trigger?:HTMLElement):void{
   if(trigger&&!trigger.isConnected||S.doc?.pages[p.id]!==p||!p.blocks.includes(b)||S.team&&S.team.role(p)<1)return
   const host=trigger?.closest('#peek,#scroll')||document
-  const refocus=(readingOnly(p)||S.team?.commentReveals?.has(b))&&trigger===document.activeElement
+  const refocus=trigger===document.activeElement
   const opened=toggleClosed(p,b)
   if(S.team?.commentReveals?.delete(b)){
     S.render()
@@ -893,7 +910,9 @@ export function setupEditor():void{
     change(title(p),()=>{
       if(anchor&&p.blocks.includes(anchor)){
         const idx=p.blocks.indexOf(anchor),after=blockSubtreeEnd(p.blocks,idx),depth=anchor.depth||0
-        if(depth||anchor.columns){
+        const selected=new Set(picked?.ids)
+        const whole=anchor.columns&&p.blocks.every(x=>x.columns!==anchor.columns||selected.has(x.id))
+        if(!whole&&(depth||anchor.columns)){
           for(const x of copied){
             delete x.columns;delete x.side;delete x.columnRatio;delete x.columnCount
             x.depth=clamp(depth+(x.depth||0),0,8)

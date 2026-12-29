@@ -54,7 +54,10 @@ export function planNode(
         try {
           await run()
         } catch (err) {
-          if (isLive()) fail(err)
+          if (isLive()) {
+            el.dispatchEvent(new Event('bl:plan-access'))
+            fail(err)
+          }
         } finally {
           if (isLive()) syncState()
         }
@@ -246,7 +249,7 @@ export function planNode(
         if (plan.status === '已执行') {
           const audience = rec?.audience || plan.audience
           if (rec?.rememberPage && audience) remember(rec.rememberPage, audience)
-          if (rec?.chatGrant) conversation.remember(rec.chatGrant)
+          if (rec?.chatGrant && rec.grantChatId === conversation.history()) conversation.remember(rec.chatGrant)
           stage.settle(draft)
         }
         finished()

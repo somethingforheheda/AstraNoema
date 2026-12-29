@@ -644,14 +644,15 @@ export function editCell(ctx:PropertyContext,record:Page|Page[],c:Column,target:
     control.style.height='auto';control.style.height=clamp(control.scrollHeight,36,300)+'px'
     control.closest<HTMLElement&{reposition?:()=>void}>('.popover')?.reposition?.()
   }
-  control.oninput=resize
+  let explicit=false
+  control.oninput=()=>{explicit=true;resize()}
   let composing=false
   control.addEventListener('compositionstart',()=>{composing=true})
   control.addEventListener('compositionend',()=>{composing=false})
   control.onkeydown=e=>{
     if(e.isComposing||composing||e.keyCode===229)return
     if((e.key==='Enter'&&!e.shiftKey)||e.key==='Tab'){
-      stop(e);const tab=e.key==='Tab';dismiss()
+      explicit=true;stop(e);const tab=e.key==='Tab';dismiss()
       if(!ctx.detail)S.stepCell?.(ctx,p,c,tab?0:1,tab?(e.shiftKey?-1:1):0)
     }
   }
@@ -661,7 +662,7 @@ export function editCell(ctx:PropertyContext,record:Page|Page[],c:Column,target:
   }
   function save(reason:string){
     S.setEditingCell?.(null)
-    if(!S.doc||reason==='escape'||control.value===stringify(v))return
+    if(!S.doc||reason==='escape'||(control.value===stringify(v)&&(rows.length===1||!explicit)))return
     const raw=control.value
     const next=parseCell(S.doc,c,raw)
     if(c.type==='number'&&raw.trim()&&next===''){toast(L('数字格式无效，已保留原值','Invalid number. Original value kept.'));return}

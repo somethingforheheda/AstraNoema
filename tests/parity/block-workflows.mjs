@@ -74,6 +74,38 @@ function waitTeamAction(page, baseUrl, action, predicate) {
   )
 }
 
+test('Moving past a boundary, deleting after a divider and selecting multiline text keep keyboard control', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated, cookie } = await newOwner(base)
+    const api = makeApi(base, authenticated)
+    const blocks = [
+      { id: 'first', type: 'text', html: 'First' },
+      { id: 'line', type: 'divider', html: '' },
+      { id: 'empty', type: 'text', html: '' },
+      { id: 'last', type: 'text', html: '<strong>One</strong><br>Two' },
+    ]
+    const page = { id: 'keys', title: 'Keys', parent: null, blocks, props: {}, created: Date.now(), updated: Date.now() }
+    await commitDelta(api, { pages: { keys: page } })
+    const p = await openPage(browser, base, cookie)
+    await p.goto(base + '/#/keys')
+    await waitForEditor(p, 'keys')
+    const rich = id => p.locator('#scroll [data-bid="' + id + '"] .rich')
+    await rich('first').click()
+    await p.keyboard.press('ControlOrMeta+Shift+ArrowUp')
+    assert.ok(await rich('first').evaluate(el => document.activeElement === el))
+    await rich('empty').click()
+    await p.keyboard.press('Backspace')
+    await p.keyboard.type('!')
+    assert.equal(await rich('first').textContent(), 'First!')
+    await rich('last').click()
+    await p.keyboard.press('ControlOrMeta+Shift+ArrowDown')
+    assert.ok(await rich('last').evaluate(el => document.activeElement === el))
+    await p.keyboard.press('ControlOrMeta+a')
+    await p.keyboard.press('ControlOrMeta+a')
+    assert.equal(await p.locator('#scroll .block.block-picked').count(), 3)
+  })
+})
+
 test('Rich suffixes survive pasting a fenced block, divider or Markdown table', async () => {
   await withWorkspace(async (base, browser) => {
     const { authenticated, cookie } = await newOwner(base)
@@ -231,11 +263,13 @@ test('Copying a new inline database while its first save is queued keeps a linke
       await Promise.all([
         p.waitForRequest(creates,{timeout:10000}),
         (async () => {
-          await p.keyboard.type('/database')
+          await row('start').locator('.rich').fill('/database')
+          await p.locator('#pop .slash-item.current[data-command="database"]').waitFor({ timeout: 5000 })
           await p.keyboard.press('Enter')
         })(),
       ])
       await row('start').locator('.db-canvas').waitFor()
+      await row('start').locator('.db-title:focus').waitFor({ timeout: 5000 })
       await row('start').locator('.db-title').hover()
       await row('start').locator('.grip').click({modifiers:['Shift']})
       const clip = await p.evaluate(() => {

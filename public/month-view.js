@@ -65,6 +65,8 @@ function monthView(ctx, c, month, weekStart, card) {
     return day;
   });
   function dayAt(x, y) {
+    const clip = grid.closest(".db-canvas")?.getBoundingClientRect();
+    if (clip && (x < clip.left || x >= clip.right || y < clip.top || y >= clip.bottom)) return "";
     const bounds = grid.getBoundingClientRect();
     if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return "";
     let week = 0;

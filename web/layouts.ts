@@ -17,7 +17,7 @@ import {AdaptiveVirtualizer,toVisualTop,computeGridMetrics} from './db-virtual.j
 type Groups=[string,Page[]][]
 type NestedRow={p:Page;count:number;closed:boolean;depth:number}
 type GroupRow={kind:'group';key:string;items:Page[];closed:boolean}|{kind:'add';groupKey:string}
-type ListRow=GroupRow|{kind:'row';entry:Page|NestedRow;groupKey:string}
+type ListRow=GroupRow|{kind:'row';entry:Page|NestedRow;groupKey:string;drawnIdx:number}
 type GalleryRow=GroupRow|{kind:'gridRow';items:Page[];cols:number;groupKey:string}
 type GroupColumn=Column|null|undefined
 type BoardGroup={c:GroupColumn;key:string;subCol?:GroupColumn;subKey?:string}
@@ -450,9 +450,11 @@ function estimateCardHeight(ctx:DatabaseContext,isGallery:boolean){
   return previewH+52+visibleProps*22
 }
 
-function renderListItemNode(ctx:DatabaseContext,entry:Page|NestedRow,nested:boolean|undefined,keyFor:(p:Page)=>string,groupKey:string){
+function renderListItemNode(ctx:DatabaseContext,entry:Page|NestedRow,nested:boolean|undefined,keyFor:(p:Page)=>string,groupKey:string,drawnIdx:number){
   const p='p' in entry?entry.p:entry
   const node=card(ctx,p,'list')
+  node.dataset.drawnIdx=String(drawnIdx)
+  node.classList.toggle('selected-row',!!S.rows.get(ctx.b.id)?.has(p.id))
   if(nested&&'p' in entry){
     const {count,closed,depth}=entry
     const arrow=count?ib(closed?'right':'down',L('展开或收起子项目','Toggle sub-items'),()=>{
@@ -479,6 +481,8 @@ function renderListView(ctx:DatabaseContext){
   if(!doc)return div('empty-state')
   const c:GroupColumn=column(db,v.group)
   const groups:Groups=groupBy(doc,rows,c,!(v.hideEmpty??true))
+  ctx.drawn=[]
+  ctx.drawnIndex=new Map()
   if(!groups.length)return div('cards-view list',emptyCardSection(ctx))
   const nested=db.subitems&&(!v.subitems||v.subitems==='nested')
   const keyFor=(p:Page)=>'item:'+v.id+':'+p.id
@@ -488,12 +492,19 @@ function renderListView(ctx:DatabaseContext){
     if(c)flat.push({kind:'group',key,items,closed})
     if(!closed){
       const visible=nested?recordTree(items,(p:Page)=>S.collapsed.has(keyFor(p))):items
-      for(let i=0;i<visible.length;i++)flat.push({kind:'row',entry:visible[i],groupKey:key})
+      for(const entry of visible){
+        const p='p' in entry?entry.p:entry
+        const drawnIdx=ctx.drawn.length
+        ctx.drawn.push(p)
+        if(!ctx.drawnIndex.has(p.id))ctx.drawnIndex.set(p.id,drawnIdx)
+        flat.push({kind:'row',entry,groupKey:key,drawnIdx})
+      }
       if(!ctx.locked&&!ctx.orderLocked)flat.push({kind:'add',groupKey:key})
     }
   }
   const fullPage=!!(ctx.p.database||ctx.expanded)
   if(flat.length<=VIRTUAL_LIST_THRESHOLD&&!fullPage){
+    let drawnIdx=0
     const root=div('cards-view list size-'+(v.cardSize||'medium'))
     for(const [key,items] of groups){
       const closed=!!c&&S.collapsed.has(v.id+':'+key)
@@ -502,7 +513,7 @@ function renderListView(ctx:DatabaseContext){
       if(!closed){
         const contents=div('cards')
         const visible=nested?recordTree(items,(p:Page)=>S.collapsed.has(keyFor(p))):items
-        for(const entry of visible)contents.append(renderListItemNode(ctx,entry,nested,keyFor,key))
+        for(const entry of visible)contents.append(renderListItemNode(ctx,entry,nested,keyFor,key,drawnIdx++))
         if(!ctx.locked&&!ctx.orderLocked)contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
         section.append(contents)
         if(c)groupDropTarget(ctx,section,{c,key,itemSelector:'.record-list'})
@@ -539,7 +550,7 @@ function renderListView(ctx:DatabaseContext){
       if(it.kind==='add'){
         return btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?it.groupKey:undefined}),'card-add')
       }
-      return renderListItemNode(ctx,it.entry,nested,keyFor,it.groupKey)
+      return renderListItemNode(ctx,it.entry,nested,keyFor,it.groupKey,it.drawnIdx)
     }
   })
   return scroller

@@ -297,7 +297,7 @@ class DatabaseRowsController {
     const check = checkbox(
       this.host.hasSelectedRow(ctx.b.id, p.id),
       (yes, e) => {
-        this.host.selectRow(live(), record(), yes, Boolean(e.shiftKey) || Boolean(live().shiftSelecting));
+        this.host.selectRow(live(), record(), yes, Boolean(e.shiftKey) || Boolean(live().shiftSelecting), Number(el.dataset.drawnIdx));
       },
       L("\u9009\u62E9\u8BB0\u5F55", "Select row")
     );

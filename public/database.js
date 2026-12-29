@@ -125,7 +125,7 @@ const rowsController = new DatabaseRowsController({
   clearSelectedRows: (ctx) => {
     selectionStore.selectedIds(ctx).clear();
   },
-  selectRow: (ctx, rec, checked, shift) => selectionStore.selectRow(ctx, rec, checked, shift),
+  selectRow: (ctx, rec, checked, shift, index) => selectionStore.selectRow(ctx, rec, checked, shift, index),
   duplicateRows: (ctx, rows) => selectionStore.duplicateRows(ctx, rows),
   removeRows: (ctx, rows) => selectionStore.removeRows(ctx, rows),
   activateCell: (el, focus) => selectionStore.activateCell(el, focus),

@@ -274,6 +274,7 @@ const gateEnMessages: Record<string, string> = {
   '登录账号已切换，请重新加载': 'Your account changed. Reload to continue.',
   '当前账号或工作区已切换': 'Your account or workspace changed.',
   '当前账号已退出或已切换': 'You were signed out or switched accounts.',
+  '登录状态已更新，请重新打开工作区': 'Your login changed. Reopen this workspace.',
   '需要重新验证当前账号': 'Please verify your account again.',
   '当前工作空间已不可用': 'This workspace is no longer available.',
   '工作空间不存在或已删除': 'This workspace does not exist or has been deleted.',

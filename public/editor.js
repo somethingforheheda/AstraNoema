@@ -2,7 +2,7 @@
 import {S, change, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner} from './state.js'
 import {workspaceName, block, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, trashed, blockSubtreeEnd, indentTrees, newView, createDB, col, uid, clamp, safeURL, colors, parseDelimited, importedCaption} from './model.js'
 import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, toast, tip, L, stop, isComposingInput} from './ui.js'
-import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks} from './rich.js'
+import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, pointOffset, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection, removeBlocks, canEditBlockTree, readBlockClipboard, copiedHTML} from './blocks.js'
@@ -66,6 +66,11 @@ function focusBlock(p, b, at = "end") {
     if (!target) return;
     const field = $(".rich,.simple-edit,.db-title", target);
     if (!field) {
+      const pending = $(".bl-db-loading", target);
+      if (pending) {
+        pending.tabIndex = -1;
+        pending.focus({ preventScroll: true });
+      }
       target.scrollIntoView({ block: "nearest" });
       return;
     }
@@ -217,15 +222,23 @@ function neighbor(p, b, direction) {
     i += direction;
   }
 }
+const emptySelection = /* @__PURE__ */ new WeakSet();
 function blockKey(e, p, b, el) {
   if (S.team?.onKey(e, p, b, el)) return;
   if (e.isComposing || e.keyCode === 229 || p.locked || editorCommands.commandKeys(e, el)) return;
   const key = e.key, mod = e.metaKey || e.ctrlKey, selection = getSelection();
   const index = p.blocks.indexOf(b), offset = offsetOf(el), text = el.textContent || "";
   const collapsed = Boolean(selection?.isCollapsed);
+  if (mod && !e.altKey && key.toLowerCase() === "a" && !text) {
+    stop(e);
+    if (emptySelection.delete(el)) S.selectBlocks?.(p, p.blocks[0], p.blocks.at(-1));
+    else emptySelection.add(el);
+    return;
+  }
+  if (key !== "Control" && key !== "Meta") emptySelection.delete(el);
   if (mod && !e.altKey) {
     const lower = key.toLowerCase();
-    if (lower === "a" && !collapsed && selection?.toString() === text && text) {
+    if (lower === "a" && !collapsed && selection?.rangeCount && selection.getRangeAt(0).toString() === text && text) {
       stop(e);
       S.selectBlocks?.(p, p.blocks[0], p.blocks.at(-1));
       return;
@@ -259,11 +272,12 @@ function blockKey(e, p, b, el) {
     }
     if (e.shiftKey && ["ArrowUp", "ArrowDown"].includes(key)) {
       stop(e);
-      let moved = false;
+      const ordered = p.blocks.slice();
+      if (!shiftBlockSubtree(ordered, index, key === "ArrowUp" ? -1 : 1)) return;
       change(title(p), () => {
-        moved = shiftBlockSubtree(p.blocks, index, key === "ArrowUp" ? -1 : 1);
+        p.blocks = ordered;
       }, true, p);
-      if (moved) focusBlock(p, b, offset);
+      focusBlock(p, b, offset);
       return;
     }
   }
@@ -326,7 +340,7 @@ function blockKey(e, p, b, el) {
     return;
   }
   if (key === "Backspace" && collapsed && offset === 0 && !mod && !e.altKey) {
-    if (el.innerHTML.includes("<br>") && text.length && selection?.anchorNode !== el.firstChild && selection?.anchorNode !== el) return;
+    if (text.length && selection?.anchorNode && pointOffset(el, selection.anchorNode, selection.anchorOffset) > 0) return;
     stop(e);
     if (b.type !== "text") {
       asType(p, b, "text");
@@ -545,9 +559,13 @@ function editable(p, b, first = false) {
     oncompositionend: (e) => {
       if (el.isConnected) editInput(e, p, b, el);
     },
+    onpointerdown: () => {
+      emptySelection.delete(el);
+    },
     onkeydown: (e) => blockKey(e, p, b, el),
     onpaste: (e) => pasteBlock(e, p, b, el),
     onblur: () => {
+      emptySelection.delete(el);
       if (!el.textContent && el.innerHTML === "<br>") el.replaceChildren();
     }
   }), b.html);
@@ -564,7 +582,7 @@ function toggleClosed(p, b) {
 function markClosed(p, b, trigger) {
   if (trigger && !trigger.isConnected || S.doc?.pages[p.id] !== p || !p.blocks.includes(b) || S.team && S.team.role(p) < 1) return;
   const host = trigger?.closest("#peek,#scroll") || document;
-  const refocus = (readingOnly(p) || S.team?.commentReveals?.has(b)) && trigger === document.activeElement;
+  const refocus = trigger === document.activeElement;
   const opened = toggleClosed(p, b);
   if (S.team?.commentReveals?.delete(b)) {
     S.render();
@@ -1154,7 +1172,9 @@ function setupEditor() {
     change(title(p), () => {
       if (anchor && p.blocks.includes(anchor)) {
         const idx = p.blocks.indexOf(anchor), after = blockSubtreeEnd(p.blocks, idx), depth = anchor.depth || 0;
-        if (depth || anchor.columns) {
+        const selected = new Set(picked?.ids);
+        const whole = anchor.columns && p.blocks.every((x) => x.columns !== anchor.columns || selected.has(x.id));
+        if (!whole && (depth || anchor.columns)) {
           for (const x of copied) {
             delete x.columns;
             delete x.side;

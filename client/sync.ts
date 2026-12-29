@@ -70,13 +70,14 @@ function omitLocalUploads(delta: Changes, base: Notebook) {
 }
 
 const kinds = ['pages', 'dbs'] as const
-type Caret = { id: string; block: string; index: number; before: string }
+type Caret = { database: boolean; id: string; block: string; index: number; before: string }
 function capture(): Caret | undefined {
   const el = document.activeElement as HTMLElement
   const id = el?.closest<HTMLElement>('[data-doc]')?.dataset.doc
-  if (!id || !el.matches('.rich,.page-title')) return
+  if (!id || !el.matches('.rich,.page-title,.db-title')) return
   return {
     id,
+    database: el.matches('.db-title'),
     block: el.closest<HTMLElement>('[data-bid]')?.dataset.bid || '',
     index: offsetOf(el),
     before: el.textContent || '',
@@ -85,9 +86,9 @@ function capture(): Caret | undefined {
 function restore(c?: Caret) {
   if (!c) return
   const el = $(
-    '[data-doc="' + c.id + '"] ' + (c.block ? '[data-bid="' + c.block + '"] .rich' : '.page-title'),
+    '[data-doc="' + c.id + '"] ' + (c.block ? '[data-bid="' + c.block + '"] ' + (c.database ? '.db-title' : '.rich') : '.page-title'),
   )
-  if (!el) return
+  if (!el?.isContentEditable) return
   const after = el.textContent || ''
   if (c.before === after && document.activeElement === el && offsetOf(el) === c.index) return
   caret(el, caretAfterMerge(c.before, after, c.index))
@@ -264,8 +265,15 @@ export class Sync {
         if (!cache.valid() || !this.session.live || this.paused) return
         const resumeEpoch = this.session.epoch
         await this.refresh()
+        const available = await cache.hasDraft(edit)
         if (!cache.valid() || !this.session.live || this.session.epoch !== resumeEpoch || this.paused || !dialog.isConnected || $('#dialog .modal') !== dialog) return
         if (this.dirty || this.pending || S.disconnected) return toast('请在同步完成后重试')
+        if (!available) {
+          closeModal()
+          toast('草稿已被处理或无法读取，请重新检查')
+          void this.checkDrafts()
+          return
+        }
         const next = plan()
         if (next.status !== 'ready') {
           closeModal()
@@ -669,6 +677,7 @@ export class Sync {
     })
     if (!this.session.live) return true
     for (const p of plans) if (p.review) this.queueConflict('pages', p.id, p.previous, p.live, p.server)
+    if (this.dirty) this.saveDraft()
     return true
   }
 
@@ -756,7 +765,7 @@ export class Sync {
         const aclChanged = !sameCacheAccess(this.access, head.access, registryFloor(head)) || reset.securityReset
         // A narrower projection still clears chat and revoked items in apply().
         // Keep the conflict choice for edits to another, still-writable page.
-        const ordinary = !reset.accessChanged && !failedCreate && !this.pendingSpaces.size &&
+        const ordinary = !failedCreate && !this.pendingSpaces.size &&
           !this.public && !this.pendingAiWrite && !data?.meeting
         if (e.status === 409 && (!aclChanged || ordinary) && this.rebaseConflict(was, head, reset, data)) return
         if (failedCreate && !aclChanged) {
@@ -954,7 +963,7 @@ export class Sync {
         this.queueConflict(conflict.kind, conflict.id, conflict.previous, conflict.live, conflict.server)
     }
 
-    let render = visibleRoleChange || removed || schemaChanged
+    let render = visibleRoleChange || accessChanged || removed || schemaChanged
     let nav = fresh || metadataChanged || schemaChanged || confirmedSpace
     for (const [id, live] of affected) {
       const next = doc.pages[id]
@@ -987,6 +996,7 @@ export class Sync {
       const onlyDbPages =
         editingPop &&
         !visibleRoleChange &&
+        !accessChanged &&
         affected.size > 0 &&
         [...affected.keys()].every((id) => doc.pages[id]?.db) &&
         !affected.has(S.pageId || '') &&
@@ -1008,6 +1018,7 @@ export class Sync {
       restore(saved)
       if (!fullSync && !visibleRoleChange) restoreCell?.()
     }
+    if (affected.size || render || accessChanged) S.team.refreshPlanAccess?.()
     if (this.online.length && (render || nav || affected.size)) S.team.paint?.()
     // Discussion events missed while disconnected do not advance document
     // revisions. Refresh after applying current access, even for an empty delta.

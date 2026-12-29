@@ -504,12 +504,13 @@
 .db-canvas:has(>.db-vscroll){overflow:visible;margin-left:0;padding-left:0;padding-bottom:0;width:calc(100% + var(--overshoot,0px))}
 .db-vscroll{position:relative;overflow:auto;scrollbar-color:color-mix(in srgb,var(--muted) 35%,transparent) transparent;overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;border-radius:4px}
 @media screen and (min-width:681px){
-  .b-database .db-canvas:has(>.db-vscroll:not(.full-vscroll) .row-tools){
+  .b-database:not(.column *) .db-canvas:has(>.db-vscroll:not(.full-vscroll) .row-tools){
     --table-bleed:min(70px,max(0px,50cqw - 50%));
     margin-left:calc(-1 * var(--table-bleed));
     width:calc(100% + var(--overshoot,0px) + var(--table-bleed));
   }
 }
+.column .b-database .database>.db-canvas{--bleed:0px;--table-bleed:0px}
 /* Give a full-page table exactly the space below its actual title and toolbar.
    Only a standalone table owns the remaining height. Inline views keep flowing. */
 @media screen{

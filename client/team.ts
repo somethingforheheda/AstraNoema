@@ -282,6 +282,10 @@ class Team extends Sync {
     }
     this.countCurrent()
   }
+  refreshPlanAccess() {
+    for (const card of document.querySelectorAll('.bl-plan[data-pending-review]'))
+      card.dispatchEvent(new Event('bl:plan-access'))
+  }
   updated(refreshSocial = false) {
     document.body.classList.toggle('bl-limited', !this.info.canCreate)
     this.signal()
@@ -302,7 +306,11 @@ class Team extends Sync {
     this.followedBlock = ''
     this.online = []
     this.signal()
-    if (document.querySelector('[data-pane="comments"]')) hide()
+    const pane = document.querySelector('#workspace .bl-pane')
+    const paneKind = pane?.getAttribute('data-pane')
+    if (paneKind === 'comments' || ((paneKind === 'inbox' || paneKind === 'chat') && matchMedia('(max-width: 980px)').matches)) {
+      hide()
+    }
     this.ai.onVisit?.(p)
     queueMicrotask(() => this.countCurrent())
   }

@@ -106,15 +106,19 @@ export async function sendFiles(files:readonly File[]|FileList,callback:ReceiveM
   finally{info.remove();if(!holder.childElementCount)holder.remove();S.uploads--}
   if(result.length)callback(result)
 }
+const uploadsDisabled=()=>S.store?.config.team&&!S.store.config.upload
+const uploadNotice=()=>L('此页面未开放附件上传','File uploads are disabled on this page.')
 export function mediaPicker(target:MediaTarget,kind:MediaKind,callback:ReceiveMedia,opts:PickerOptions={}){
   const r=pos(target)
   const receive=(files:File[])=>opts.onFiles?opts.onFiles(files):sendFiles(files,callback)
-  let tab=opts.tab||'upload'
+  const disabled=uploadsDisabled()
+  let tab=disabled?'url':opts.tab||'upload'
   function show(){
     const tabItems:readonly ['upload'|'url',string][]=[['upload',L('上传','Upload')],['url',L('嵌入链接','Embed link')]]
     const switcher=div('tabs',
-      ...tabItems.map(([key,name])=>btn(null,name,()=>{tab=key;show()},'tab-btn '+(tab===key?'selected':''))))
+      ...tabItems.filter(([key])=>!disabled||key!=='upload').map(([key,name])=>btn(null,name,()=>{tab=key;show()},'tab-btn '+(tab===key?'selected':''))))
     const body=div('media-picker-body')
+    if(disabled)body.append(note(uploadNotice()))
     let focus
     if(tab==='upload'){
       const choose=btn(null,opts.multiple?L('选择文件','Choose files'):L('选择','Choose ')+kindName(kind),async()=>{
@@ -338,6 +342,10 @@ export function lightbox(media:MediaRef|MediaRef[],index=0,kind?:MediaKind,origi
   let zoom=1,rotation=0,dx=0,dy=0
   const scale=span('zoom-display','100%')
   const draw=()=>{
+    const rotated=rotation%180!==0
+    const maxX=(rotated?content.offsetHeight:content.offsetWidth)*Math.max(0,zoom-1)/2
+    const maxY=(rotated?content.offsetWidth:content.offsetHeight)*Math.max(0,zoom-1)/2
+    dx=clamp(dx,-maxX,maxX);dy=clamp(dy,-maxY,maxY)
     content.style.transform='translate('+dx+'px,'+dy+'px) rotate('+rotation+'deg) scale('+zoom+')'
     scale.textContent=Math.round(zoom*100)+'%'
   }
@@ -350,8 +358,10 @@ export function lightbox(media:MediaRef|MediaRef[],index=0,kind?:MediaKind,origi
     const endPan=()=>{content.onpointermove=null;content.onpointerup=null;content.onpointercancel=null;content.onlostpointercapture=null}
     content.onpointerdown=e=>{
       if(e.button!==0)return
-      const x=e.clientX-dx,y=e.clientY-dy
+      // Keep pointer-up on the image even at 100%, or a swipe clicks the backdrop.
       content.setPointerCapture?.(e.pointerId)
+      if(zoom<=1)return
+      const x=e.clientX-dx,y=e.clientY-dy
       content.onpointermove=ev=>{dx=ev.clientX-x;dy=ev.clientY-y;draw()}
       content.onpointerup=endPan
       content.onpointercancel=endPan
@@ -658,6 +668,7 @@ async function runUpload(job:UploadJob){
 }
 export async function insertMedia(p:Page,at:number,files:ArrayLike<File>,opts:{target?:string;before?:boolean}={}){
   if(p.database||p.locked||!files?.length||p!==S.doc?.pages[p.id]||S.status==='conflict')return
+  if(uploadsDisabled()){fail(new Error(uploadNotice()));return}
   const anchor=p.blocks[at]
   const target=opts.target||(files.length===1&&anchor&&!anchor.media&&!anchor.upload&&Object.hasOwn(types,anchor.type)?anchor.id:null)
   const batch=Array.from(files,(file):UploadJob=>{

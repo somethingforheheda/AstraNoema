@@ -31,8 +31,16 @@ function pending(render: () => HTMLElement | undefined) {
       await load()
       if (!host.isConnected || S.team?.ended) return
       const node = render()
-      if (node) host.replaceWith(node)
-      else host.remove()
+      if (!node) return host.remove()
+      const focused = document.activeElement === host
+      host.replaceWith(node)
+      if (focused) {
+        const title = node.querySelector<HTMLElement>('.db-title[contenteditable="plaintext-only"]')
+        if (title) {
+          title.focus({ preventScroll: true })
+          getSelection()?.collapse(title, title.childNodes.length)
+        }
+      }
     } catch {
       if (host.isConnected) host.replaceChildren(btn('refresh', '重新加载数据库', replace, 'btn border'))
     }

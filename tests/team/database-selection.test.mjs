@@ -232,3 +232,28 @@ test('a column drag moves the visible property and leaves hidden fields, the sou
   for(const [id,target] of [['missing','a'],['a','missing'],['b','b'],['a','title']])
     assert.equal(columnOrderForMove(columns,saved,id,target,true),null)
 })
+
+test('folded rows do not participate in select all or reappear after expanding', () => {
+  const { ctx, selection, control } = fixture()
+  selection.selectAllRows(ctx, true)
+  assert.equal(selection.selectedCount(ctx.b.id), 2)
+  assert.equal(selection.hasSelectedRow(ctx.b.id, ctx.rows[1].id), false)
+  ctx.drawn = []
+  selection.updateSelected(ctx)
+  ctx.drawn = ctx.rows
+  selection.updateSelected(ctx)
+  assert.equal(selection.selectedCount(ctx.b.id), 0)
+  assert.equal(control('Move to trash'), undefined)
+})
+
+test('range starts at the clicked occurrence and bulk edits only include distinct rows', () => {
+  const { ctx, selection } = fixture()
+  const [a,b,c] = ctx.rows
+  ctx.drawn = [a,b,a,c]
+  selection.selectRow(ctx, a, true, false, 2)
+  selection.selectRow(ctx, c, true, true, 3)
+  assert.deepEqual(selection.selectedRows(ctx), [a,c])
+  ctx.v.layout = 'board'
+  selection.updateSelected(ctx)
+  assert.equal(selection.selectedCount(ctx.b.id), 0)
+})

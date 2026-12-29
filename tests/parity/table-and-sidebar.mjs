@@ -344,7 +344,17 @@ test('Table, lightbox and sidebar interactions across reloads', async t => {
       await page.keyboard.press('0')
       assert.deepEqual(await transform(), [1, 0, 0, 1, 0, 0])
 
+      const originalBox = await image.boundingBox()
+      const startX = originalBox.x + originalBox.width / 2, startY = originalBox.y + originalBox.height / 2
+      await page.mouse.move(startX, startY)
+      await page.mouse.down()
+      await page.mouse.move(startX + 250, startY + 200)
+      await page.mouse.up()
+      assert.deepEqual(await transform(), [1, 0, 0, 1, 0, 0], 'unzoomed images stay centered')
       for (const event of ['pointercancel', 'lostpointercapture']) {
+        await page.keyboard.press('0')
+        await image.dblclick()
+        assert.equal(await zoom.innerText(), '200%')
         const box = await image.boundingBox()
         const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2)
         const [dx, dy] = (await transform()).slice(4)

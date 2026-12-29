@@ -138,6 +138,7 @@
 @media(max-width:760px){
   #workspace.closed.side-moving #shade{display:block;position:fixed;inset:0;pointer-events:none;z-index:17;background:var(--veil)}
   #sidebar{touch-action:pan-y pinch-zoom;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  #sidebar .side-list,#sidebar button{touch-action:pan-y pinch-zoom}
   #bar,.peek-bar{padding-top:env(safe-area-inset-top);height:calc(var(--bar) + env(safe-area-inset-top))}
   .side-top .icon-btn,.peek-bar .icon-btn,#bar .icon-btn{min-width:32px;min-height:36px}
 }
@@ -205,7 +206,7 @@
 @media screen and (max-width:680px){
   #bar{padding-inline:12px;gap:3px}
   #bar .icon-btn{width:36px;height:40px}
-  #bar .favorite-action{display:none}
+  #bar .favorite-action,#peek .peek-mode{display:none}
   #bar .breadcrumb{transition:opacity .16s ease}
   #bar:not(.past-title) .breadcrumb{opacity:0;visibility:hidden}
   .doc:not(.peek-doc) .page-content{--inset:clamp(18px,6vw,26px)}
@@ -257,6 +258,7 @@
   html.kb-open .database.selecting-rows .bulk-bar{display:none}
 }
 @media screen and (max-width:375px){
+  #peek .favorite-action,#peek .bl-public-register{display:none}
   .toolbar .db-actions>.icon-btn{width:30px}
   .toolbar .new-split{margin-left:1px}
   .mobile-view{gap:4px;padding-inline:8px}
