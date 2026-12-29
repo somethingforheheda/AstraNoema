@@ -53,7 +53,16 @@ fn references(primary: &Site, db: &Db, folder: &Path) -> Result<References> {
     if root == primary.root {
         return read(db);
     }
-    let file = root.join("team.sqlite3");
+    // SQLite NOFOLLOW checks ancestors too (e.g. /var on macOS). Resolve
+    // only the trusted data root. Keep every component below it, including
+    // workspaces/<id>, subject to NOFOLLOW at the moment SQLite opens it.
+    need(!primary.root.is_symlink() && !root.is_symlink())?;
+    let child_path = root.strip_prefix(&primary.root).map_err(|_| invalid())?;
+    let file = primary
+        .root
+        .canonicalize()?
+        .join(child_path)
+        .join("team.sqlite3");
     need(!file.is_symlink() && file.is_file())?;
     let child = Db::open_with_flags(
         file,

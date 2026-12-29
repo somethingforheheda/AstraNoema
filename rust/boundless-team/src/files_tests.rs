@@ -15,6 +15,9 @@ impl Drop for TestSite {
 impl TestSite {
     fn new(ws_id: &str) -> Self {
         let root = std::env::temp_dir().join(format!("bnt-files-{}", uid()));
+        Self::in_directory(root, ws_id)
+    }
+    fn in_directory(root: PathBuf, ws_id: &str) -> Self {
         let site = Site::open(root.clone(), ws_id.to_owned(), true).unwrap();
         let db = site.db().unwrap();
         db.execute_batch(
@@ -553,6 +556,52 @@ async fn guest_public_secondary_revocation_and_missing_file_guards() {
     )
     .unwrap_err();
     assert_eq!(missing.0, 404);
+}
+
+#[test]
+fn attachment_audit_accepts_a_mounted_parent_but_rejects_links_inside_the_workspace() {
+    use std::os::unix::fs::symlink;
+    let temp = TestSite::new("");
+    let volume = temp.root.join("volume");
+    fs::create_dir(&volume).unwrap();
+    let mount = temp.root.join("mounted");
+    symlink(&volume, &mount).unwrap();
+    let home = TestSite::in_directory(mount.join("data"), "");
+    let child = TestSite::in_directory(home.root.join("workspaces/w1"), "w1");
+    home.db
+        .execute_batch(
+            "INSERT INTO workspaces(id,name,owner,created) VALUES ('w1','Notes','u_owner',1);",
+        )
+        .unwrap();
+    child.seed_asset_page(&[0; 2048], "image/png");
+    let audit = || storage_quota::audit_storage(&home.site, &home.db, "u_owner");
+    let report = audit().unwrap();
+    assert_eq!(report["usedBytes"], 2048);
+    assert_eq!(report["currentBytes"], 2048);
+    assert_eq!(report["unverifiedBytes"], 0);
+    assert_eq!(report["incompleteWorkspaces"], 0);
+
+    // Even a link to a valid sibling database cannot be used to classify the files.
+    let shadow = home.root.join("workspaces/w2");
+    drop(Site::open(shadow.clone(), "w2".into(), true).unwrap());
+    let database = shadow.join("team.sqlite3");
+    fs::rename(&database, shadow.join("original.sqlite3")).unwrap();
+    symlink(child.root.join("team.sqlite3"), &database).unwrap();
+    home.db
+        .execute_batch(
+            "INSERT INTO workspaces(id,name,owner,created) VALUES ('w2','Shadow','u_owner',2);",
+        )
+        .unwrap();
+    let invalid = audit().unwrap();
+    assert_eq!(invalid["incompleteWorkspaces"], 1);
+    assert_eq!(invalid["currentBytes"], 2048);
+    symlink(&child.root, home.root.join("workspaces/w3")).unwrap();
+    home.db
+        .execute_batch(
+            "INSERT INTO workspaces(id,name,owner,created) VALUES ('w3','Other','u_owner',3);",
+        )
+        .unwrap();
+    assert!(audit().is_err());
 }
 
 #[test]
