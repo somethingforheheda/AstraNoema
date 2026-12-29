@@ -1,11 +1,11 @@
 import type {Anchor,DatabaseContext,Person} from './database-types.js'
 import type {Column,MediaRef,Page} from './types.js'
-import {S,title} from './state.js'
+import {S,title,afterPageSave} from './state.js'
 import {validCardRatio} from './page-layout.js'
 import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
-import {cell,column,viewDateColumn,empty,groupBy,dayKey,dayRange,plusDays,tagTypes,newView,readOnly,row,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
+import {assignablePerson,cell,column,viewDateColumn,empty,groupBy,dayKey,dayRange,plusDays,tagTypes,newView,readOnly,row,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
 import {$,h,div,span,grow,append,btn,ib,icon,item,checkbox,pageIcon,label,input,select,line,note,pop,pos,toast,L,pref,preferences,stop} from './ui.js'
 import {viewChange,viewEditor,addChartMeasure,recordChange,cellContent,editCell,monthText,labelFor,typeIcon,fileDrop,dateLabel,formatNumber} from './properties.js'
 import {mediaKind,previewNode,mediaPicker,fileList} from './media.js'
@@ -259,14 +259,19 @@ class VirtualLayoutHost {
   }
 }
 
-export function groupLocked(ctx:DatabaseContext,c:GroupColumn): boolean {
-  return !!c&&(readOnly.includes(c.type)||c.type==='title'||!!S.team?.columnLocked(ctx,c))
+export function canAddInGroup(ctx:DatabaseContext,c:GroupColumn,key?:string): boolean {
+  if(!c||key===undefined)return true
+  if(S.team?.columnLocked(ctx,c))return false
+  return c.type!=='person'||!key||!S.team||!!S.team.info.people?.some(p=>p.id===key&&assignablePerson(p))
+}
+export function groupLocked(ctx:DatabaseContext,c:GroupColumn,key?:string): boolean {
+  return !!c&&(readOnly.includes(c.type)||c.type==='title'||!canAddInGroup(ctx,c,key))
 }
 export function isRegroup(p:Page,c:GroupColumn,key:string|undefined): boolean {
   return !!S.doc&&!!c&&key!=null&&!groupBy(S.doc,[p],c).some(([k])=>k===key)
 }
 export function toastReadOnlyGroup(){
-  toast(L('该分组属性为只读，无法通过拖动修改。','This grouping property is read-only and cannot be changed by dragging.'))
+  toast(L('该分组为只读或已不可用，无法移动记录。','This group is read-only or unavailable.'))
 }
 export function toastSortOrder(ctx:DatabaseContext){
   if(ctx.orderLocked)return toast(L('数据库已锁定，无法调整行顺序。','The database is locked for reordering.'))
@@ -275,7 +280,7 @@ export function toastSortOrder(ctx:DatabaseContext){
 export function groupDropInfo(ctx:DatabaseContext,source:Page,c:GroupColumn,key:string|undefined,subCol?:GroupColumn,subKey?:string){
   const regroupPrimary=isRegroup(source,c,key)
   const regroupSub=isRegroup(source,subCol,subKey)
-  const locked=(regroupPrimary&&groupLocked(ctx,c))||(regroupSub&&groupLocked(ctx,subCol))
+  const locked=(regroupPrimary&&groupLocked(ctx,c,key))||(regroupSub&&groupLocked(ctx,subCol,subKey))
   const fixedOrder=ctx.orderLocked||filteredView(ctx).sorts.length>0
   return {key,subCol,subKey,regroupPrimary,regroupSub,regroup:regroupPrimary||regroupSub,locked,fixedOrder}
 }
@@ -314,7 +319,7 @@ function groupHeader(ctx:DatabaseContext,c:GroupColumn,key:string,rows:Page[],ex
   lbl.dataset.groupKey=uid
   lbl.setAttribute('aria-expanded',String(!closed))
   return div('group-heading',lbl,grow(),
-    showCardAdd(ctx)?ib('plus',L('新建页面','New page'),()=>ctx.add({group:key,...(extraAddProps?{props:extraAddProps}:{})}),'tiny',17):null)
+    showCardAdd(ctx)&&canAddInGroup(ctx,c,key)?ib('plus',L('新建页面','New page'),()=>ctx.add({group:key,...(extraAddProps?{props:extraAddProps}:{})}),'tiny',17):null)
 }
 function focalPosition(p:Page,v:DatabaseContext['v']){
   const percent=(n:unknown)=>typeof n==='number'&&Number.isFinite(n)?Math.min(100,Math.max(0,n)):50
@@ -552,7 +557,7 @@ function renderListView(ctx:DatabaseContext){
         if(!ctx.drawnIndex.has(p.id))ctx.drawnIndex.set(p.id,drawnIdx)
         flat.push({kind:'row',entry,groupKey:key,drawnIdx})
       }
-      if(showCardAdd(ctx))flat.push({kind:'add',groupKey:key})
+      if(showCardAdd(ctx)&&canAddInGroup(ctx,c,key))flat.push({kind:'add',groupKey:key})
     }
   }
   const fullPage=!!(ctx.p.database||ctx.expanded)
@@ -567,7 +572,7 @@ function renderListView(ctx:DatabaseContext){
         const contents=div('cards')
         const visible=nested?recordTree(items,(p:Page)=>S.collapsed.has(keyFor(p))):items
         for(const entry of visible)contents.append(renderListItemNode(ctx,entry,nested,keyFor,key,drawnIdx++))
-        if(showCardAdd(ctx))contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
+        if(showCardAdd(ctx)&&canAddInGroup(ctx,c,key))contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
         section.append(contents)
         if(c)groupDropTarget(ctx,section,{c,key,itemSelector:'.record-list'})
       }
@@ -656,7 +661,7 @@ function renderGalleryView(ctx:DatabaseContext){
       if(!closed){
         const contents=div('cards')
         for(const p of items)contents.append(card(ctx,p,'card'))
-        if(showCardAdd(ctx))contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
+        if(showCardAdd(ctx)&&canAddInGroup(ctx,c,key))contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
         section.append(contents)
         if(c)groupDropTarget(ctx,section,{c,key,itemSelector:'.record-card'})
       }
@@ -686,7 +691,7 @@ function renderGalleryView(ctx:DatabaseContext){
         for(let i=0;i<items.length;i+=cols){
           out.push({kind:'gridRow',items:items.slice(i,i+cols),cols,groupKey:key})
         }
-        if(showCardAdd(ctx))out.push({kind:'add',groupKey:key})
+        if(showCardAdd(ctx)&&canAddInGroup(ctx,c,key))out.push({kind:'add',groupKey:key})
       }
     }
     return out
@@ -777,7 +782,7 @@ function renderBoardColumn(ctx:DatabaseContext,c:GroupColumn,key:string,items:Pa
       })
     }
     section.append(contents)
-    if(showCardAdd(ctx)){
+    if(showCardAdd(ctx)&&canAddInGroup(ctx,c,key)&&canAddInGroup(ctx,subCol,subKey)){
       section.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined,...(extraProps?{props:extraProps}:{})}),'card-add'))
     }
     groupDropTarget(ctx,section,{c,key,subCol,subKey,itemSelector:'.record-card'})
@@ -1017,13 +1022,14 @@ function openChartTable(ctx:DatabaseContext){
 }
 function seedChartSample(ctx:DatabaseContext){
   const {db,v}=ctx
-  if(ctx.locked||db.order.length)return
-  viewChange(ctx,()=>{
+  if(ctx.locked||ctx.orderLocked||db.order.length||!ctx.root.isConnected||S.context?.(ctx.b.id)!==ctx)return
+  const created:string[]=[]
+  const insert=()=>{
     if(!S.doc)return
     const prop=column(db,v.group)
     const data=column(db,v.chartValue)
     let keys:(string|number|boolean)[]=[L('分类 A','Category A'),L('分类 B','Category B'),L('分类 C','Category C')]
-    if(prop?.options&&['select','multi','status'].includes(prop.type)){
+    if(prop?.options&&tagTypes.includes(prop.type)&&!S.team?.columnLocked(ctx,prop)){
       const options=prop.options
       if(!options.length&&!ctx.configLocked){
         options.push({name:String(keys[0]),color:'blue'},{name:String(keys[1]),color:'green'},{name:String(keys[2]),color:'orange'})
@@ -1039,14 +1045,23 @@ function seedChartSample(ctx:DatabaseContext){
     const nums=[120,185,95]
     for(let i=0;i<3;i++){
       const props:Record<string,unknown>={}
-      if(prop&&prop.id!=='title'&&!readOnly.includes(prop.type)){
+      // Leave real people, files and related records unassigned. Sample
+      // labels are only meaningful on scalar or enumerated group fields.
+      if(prop&&!S.team?.columnLocked(ctx,prop)&&(['text','check','date','number'].includes(prop.type)||
+        tagTypes.includes(prop.type)&&prop.options?.length)){
         props[prop.id]=prop.type==='multi'?[keys[i]]:keys[i]
       }
-      if(data&&data.type==='number'&&data.id!==prop?.id)props[data.id]=nums[i]
-      row(S.doc,db,prop?.id==='title'?String(keys[i]):L('示例 ','Sample ')+(i+1),props,{},S.team?.info)
+      if(data?.type==='number'&&data.id!==prop?.id&&!S.team?.columnLocked(ctx,data))props[data.id]=nums[i]
+      const name=prop?.type==='title'?String(keys[i]):L('示例 ','Sample ')+(i+1)
+      created.push(row(S.doc,db,name,props,{},S.team?.info).id)
     }
+  }
+  if(ctx.configLocked)recordChange(ctx,null,true,insert)
+  else viewChange(ctx,insert)
+  if(created.length===3)afterPageSave(created[0],p=>p.db===db.id&&!p.trash,()=>{
+    if(created.every(id=>S.doc?.pages[id]?.db===db.id&&(!S.team||S.base?.pages[id]?.db===db.id)))
+      toast(L('已填入 3 条示例数据，可切到数据表修改','Added 3 sample rows. Edit them in the table view.'))
   })
-  toast(L('已填入 3 条示例数据，可切到数据表修改','Added 3 sample rows — edit them in the table view'))
 }
 function chart(ctx:DatabaseContext){
   const {rows,v,db}=ctx
@@ -1117,10 +1132,11 @@ function chart(ctx:DatabaseContext){
   if(!rows.length){
     const hasAny=db.order.length>0
     const canTable=ctx.b.views.some(x=>x.layout==='table')||!ctx.configLocked
-    const actions=!hasAny&&!ctx.locked?div('chart-empty-actions',
+    const canAppend=!ctx.locked&&!ctx.orderLocked
+    const actions=!hasAny&&(canAppend||canTable)?div('chart-empty-actions',
       canTable?btn('table',L('切到数据表录入','Edit in table'),()=>openChartTable(ctx),'btn primary small'):null,
-      btn('plus',L('新建记录','New record'),()=>ctx.add(),'btn border small'),
-      btn('chart',L('填入示例数据','Fill sample data'),()=>seedChartSample(ctx),'btn subtle small'),
+      canAppend?btn('plus',L('新建记录','New record'),()=>ctx.add(),'btn border small'):null,
+      canAppend?btn('chart',L('填入示例数据','Fill sample data'),()=>seedChartSample(ctx),'btn subtle small'):null,
     ):null
     panel.append(div('empty-state chart-empty',
       span('',hasAny?L('没有符合条件的记录','No matching records'):L('暂无数据，录入记录后图表会自动生成','No data yet — add records to populate this chart')),
@@ -1221,7 +1237,9 @@ let mountedForms=new WeakMap<HTMLFormElement,(next:DatabaseContext,key:string)=>
 export function clearMountedForms(){mountedForms=new WeakMap()}
 function form(ctx:DatabaseContext){
   const {doc,team}=S
-  const formCols=ctx.cols.filter(c=>!readOnly.includes(c.type))
+  const formCols=ctx.cols.filter(c=>!readOnly.includes(c.type)&&!team?.columnLocked(ctx,c))
+  const heading=formCols.find(c=>c.type==='title')
+  const unavailable=!!(ctx.locked||ctx.orderLocked||!heading)
   // A new access revision elsewhere, host text edits and refreshed relation
   // choices preserve the draft. Changes of identity or write scope do not.
   const key=JSON.stringify([pref.lang,ctx.locked,ctx.orderLocked,ctx.expanded,
@@ -1332,11 +1350,17 @@ function form(ctx:DatabaseContext){
     },{type:['number','date','email','url'].includes(c.type)?c.type:'text',step:c.type==='number'?'any':null,required:c.type==='title'?'':null})
     controls.append(div('form-field',div('form-title',typeIcon(c),c.name,c.type==='title'?span('danger','*'):null),fieldNode,errEl))
   }
-  const submit=h('button',{type:'submit',class:'btn primary',disabled:ctx.locked},L('提交','Submit'))
+  const submit=h('button',{type:'submit',class:'btn primary',disabled:unavailable},L('提交','Submit'))
   root.append(banner,controls,submit)
   root.onsubmit=e=>{
     stop(e)
-    if(ctx.locked||ctx.root&&!root.isConnected)return
+    if(unavailable||!heading||ctx.locked||ctx.orderLocked||ctx.root&&!root.isConnected)return
+    if(team&&formCols.some(c=>team.columnLocked(ctx,c))){
+      banner.hidden=false
+      banner.className='form-feedback error'
+      banner.replaceChildren(icon('alert',15),span('',L('填写权限已变更，请核对表单后重试。','Field access changed. Review the form and try again.')))
+      return
+    }
     let valid=true
     for(const c of formCols){
       if(['title','number','email','url'].includes(c.type)){
@@ -1352,9 +1376,9 @@ function form(ctx:DatabaseContext){
       banner.replaceChildren(icon('alert',15),span('',L('请先修正标红字段后再提交','Please fix the highlighted fields before submitting')))
       return
     }
-    const name=String(props.title||'').trim()
+    const name=String(props[heading.id]||'').trim()
     const payload={...props}
-    delete payload.title
+    delete payload[heading.id]
     const p=ctx.add({title:name,props:payload,template:null,silent:true})
     // Permission or ordering changes can reject insertion while the form is open.
     if(!p){
@@ -1375,7 +1399,7 @@ function form(ctx:DatabaseContext){
     banner.replaceChildren(icon('check',15),span('',L('记录已提交：','Submitted: ')+name),grow(),btn(null,L('打开记录','Open'),()=>ctx.open(p),'btn small'))
     toast(L('记录已添加','Page added'),L('打开','Open'),()=>ctx.open(p))
   }
-  if(ctx.locked)root.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLTextAreaElement|HTMLSelectElement>('input,button,textarea,select').forEach(t=>t.disabled=true)
+  if(unavailable)root.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLTextAreaElement|HTMLSelectElement>('input,button,textarea,select').forEach(t=>t.disabled=true)
   return root
 }
 export function renderLayout(ctx:DatabaseContext){

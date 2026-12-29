@@ -86,7 +86,7 @@ async function run(work) {
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
     }
     try {
-      await work({ page, open, cell, option, save, receive, read, grant, update })
+      await work({ page, open, cell, option, save, receive, read, grant, update, owner })
       assert.deepEqual(errors, [])
     } finally {
       await page.context().close()
@@ -483,5 +483,71 @@ test('row menu refuses a stale insertion after access is reduced', async () => {
     }
     assert.deepEqual((await read()).dbs.source.order,['ticket'])
     assert.deepEqual(writes,[])
+  })
+})
+
+test('content permissions keep read-only answers and defaults out of forms and appended rows', async () => {
+  await run(async ({ page, update, open, save, read, owner }) => {
+    await update(({dbs,pages}) => {
+      const db = dbs.source
+      db.columns.push({id:'review', name:'Review', type:'status', options:[{name:'Pending', color:'gray'}]})
+      const views = pages.host.blocks[0].views
+      views.push({...views[0], layout:'form', id:'intake', name:'Intake'})
+      return {dbs:{source:db}, pages:{host:pages.host}}
+    })
+    await owner('rules',{page:'host',db:'source',rules:{columns:{
+      memo:{default:1,grants:{}}, review:{default:1,grants:{}},
+    }}})
+    await open('host')
+    await save(() => page.locator('.db-row[data-row=ticket] [data-col=title]').evaluate(el => {
+      el.focus()
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain','First title\nSecond title')
+      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}))
+    }))
+    const after = await read()
+    assert.deepEqual(after.dbs.source.order.map(id=>after.pages[id].title),['First title','Second title'])
+    const appended = after.pages[after.dbs.source.order[1]]
+    assert.ok(!Object.hasOwn(appended.props,'review'))
+    await page.locator('.view-tab').filter({hasText:'Intake'}).click()
+    const form = page.locator('form.data-form')
+    await form.waitFor()
+    assert.equal(await form.locator('textarea').count(),0)
+    assert.equal(await form.locator('.form-field').filter({hasText:'Review'}).count(),0)
+    await form.locator('input[required]').fill('Submitted title')
+    const data = await save(() => form.locator('button[type=submit]').click())
+    const entry = data.pages[data.dbs.source.order.at(-1)]
+    assert.equal(entry.title,'Submitted title')
+    assert.ok(!Object.hasOwn(entry.props,'review'))
+    await form.locator('.form-feedback.success').waitFor()
+  })
+})
+
+test('chart samples use record permissions and leave member groups unassigned', async () => {
+  await run(async ({ page, update, grant, open, save, owner }) => {
+    await update(() => {
+      const fixture=fixtures(), db=fixture.dbs.projects, host=fixture.pages.target
+      Object.assign(host,{id:'samples'})
+      Object.assign(host.blocks[0],{id:'sampleChart',db:'example'})
+      Object.assign(host.blocks[0].views[0],{id:'chartView',layout:'chart',chart:'bar',group:'who'})
+      Object.assign(db,{id:'example',page:host.id,seq:0,order:[]})
+      db.columns.push(
+        {id:'who',name:'Who',type:'person',options:[]},
+        {id:'review',name:'Review',type:'status',options:[{name:'Waiting',color:'gray'}]},
+      )
+      return {dbs:{example:db},pages:{samples:host}}
+    })
+    await owner('rules',{page:'samples',db:'example',rules:{columns:{review:{default:1,grants:{}}}}})
+    await grant('samples',3)
+    await open('samples')
+    const seed = page.locator('.chart-empty-actions button').filter({hasText:/填入示例数据|Fill sample data/})
+    const result = await save(() => seed.click())
+    const rows = result.dbs.example.order
+    assert.equal(rows.length,3)
+    for(const id of rows){
+      assert.equal(result.pages[id].props.who,undefined)
+      assert.equal(result.pages[id].props.review,undefined)
+    }
+    assert.equal(await page.locator('#dialog .modal').count(),0)
   })
 })

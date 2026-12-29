@@ -8,7 +8,7 @@ import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
 import {editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
-import {groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
+import {canAddInGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {touchMove, markEdge, animateUI} from './motion.js'
 import {filteredView} from './view-filters.js'
 
@@ -235,7 +235,7 @@ export function parentPicker(ctx: ParentContext, p: Page, r: Anchor): void {
 
 export function moveGroup(ctx: DatabaseRowsContext, p: Page, key: string, c: Column | undefined=column(ctx.db,ctx.v.group)): void {
   const doc=S.doc
-  if(!doc||!c||p.locked||groupLocked(ctx,c)||!isRegroup(p,c,key))return
+  if(!doc||!c||p.locked||groupLocked(ctx,c,key)||!isRegroup(p,c,key))return
   setCell(doc,p,c,groupValue(doc,c,key))
 }
 
@@ -303,7 +303,7 @@ export function buildTableFlatItems(
     }else{
       pushRowList(rows,key)
     }
-    if(!ctx.locked&&!ctx.orderLocked){
+    if(!ctx.locked&&!ctx.orderLocked&&canAddInGroup(ctx,prop,key)){
       // Pure visual guides. No blank records in counts, filters, exports or sync.
       if(!db.order.length&&!ctx.p.database&&!ctx.expanded&&!ctx.b.linked&&!prop&&
          !S.query[ctx.b.id]&&!filteredView(ctx).filters?.length){
@@ -399,6 +399,10 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
   addRow(ctx: Ctx | null | undefined, options: AddRowOptions = {}): Page | undefined {
     if(!ctx?.db||ctx.locked||ctx.orderLocked||!S.doc)return
     const {db,v}=ctx
+    if(!canAddInGroup(ctx,column(db,v.group),options.group)){
+      toast(L('这个分组为只读或已不可用，请选择其他分组。','Choose another group. This group is read-only or unavailable.'))
+      return
+    }
     const requested=options.template
     const id=requested===undefined?db.default:typeof requested==='string'?requested:requested?.id
     const template: Page | null=id&&db.templates.includes(id)?recordTemplate(db,id):null
@@ -605,7 +609,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
       },'btn group-label','',14)
       lbl.dataset.groupKey=groupUid
       lbl.setAttribute('aria-expanded',String(!item.closed))
-      el.append(div('group-heading',lbl,!ctx.locked&&!ctx.orderLocked?ib('plus',L('在此组新建','New page in group'),()=>ctx.add({group:item.groupKey,inline:true}),'tiny',16):null))
+      el.append(div('group-heading',lbl,!ctx.locked&&!ctx.orderLocked&&canAddInGroup(ctx,item.prop,item.groupKey)?ib('plus',L('在此组新建','New page in group'),()=>ctx.add({group:item.groupKey,inline:true}),'tiny',16):null))
       if(!ctx.locked&&item.prop){
         el.ondragover=e=>{
           const drag=S.drag,doc=S.doc
@@ -614,7 +618,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
           if(!source||source.locked)return
           stop(e)
           const regroup=isRegroup(source,item.prop,item.groupKey)
-          el.classList.toggle('drop-over',regroup&&!groupLocked(liveCtx,item.prop))
+          el.classList.toggle('drop-over',regroup&&!groupLocked(liveCtx,item.prop,item.groupKey))
         }
         el.ondragleave=e=>{if(!isContainedNode(el,e.relatedTarget))el.classList.remove('drop-over')}
         el.ondrop=e=>{
@@ -624,7 +628,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
           const liveCtx=this.host.getContext(ctx.b.id)||ctx,source=doc.pages[drag.row];S.drag=null
           if(!source||source.locked)return
           if(!isRegroup(source,item.prop,item.groupKey))return
-          if(groupLocked(liveCtx,item.prop))return toastReadOnlyGroup()
+          if(groupLocked(liveCtx,item.prop,item.groupKey))return toastReadOnlyGroup()
           recordChange(liveCtx,source,false,()=>moveGroup(liveCtx,source,item.groupKey))
         }
       }
