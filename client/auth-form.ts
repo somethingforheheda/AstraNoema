@@ -25,7 +25,8 @@ export function errorText(error: unknown, fallback = L('操作失败，请重试
 }
 
 export function authPage() {
-  const signature = div('bl-signature', '无界笔记', span('', 'Boundless'))
+  document.title = L('星念 · AstraNoema', 'AstraNoema · 星念')
+  const signature = div('bl-signature', '星念', span('', '· AstraNoema'))
   const panel = div('bl-gate')
   const boot = document.querySelector('#boot')
   if (boot) boot.replaceWith(panel)

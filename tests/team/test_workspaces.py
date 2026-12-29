@@ -24,6 +24,31 @@ def _api(client, action, body=None, prefix=""):
     )
 
 
+def test_product_name_is_a_display_default_and_never_renames_notes_or_child_workspaces(tmp_path):
+    site = Site(tmp_path / "team", origin="http://testserver", lab=True)
+    with TestClient(app_for(site), base_url="http://testserver") as owner:
+        _setup_owner(owner)
+        brand = "星念 · AstraNoema"
+        initial = _api(owner, "sync").json()
+        pages = initial["doc"]["pages"]
+        assert initial["doc"]["name"] == initial["workspace"]["name"] == brand
+        assert any(p["title"] == "欢迎使用星念" for p in pages.values())
+        legacy = "无界笔记"
+        child = _api(owner, "workspace-create", {"name": legacy}).json()
+        prefix = f"/w/{child['id']}"
+        for stored in ("墨页", legacy, "自己的无界笔记"):
+            assert _api(owner, "workspace-update", {"name": stored}).status_code == 200
+            snap = _api(owner, "sync").json()
+            expected = brand if stored != "自己的无界笔记" else stored
+            assert snap["doc"]["name"] == snap["workspace"]["name"] == expected
+            assert snap["doc"]["pages"] == pages
+            assert [w["name"] for w in snap["workspaces"]] == [expected, legacy]
+            with site.db() as db:
+                assert db.execute("SELECT v FROM meta WHERE k='name'").fetchone()[0] == stored
+            child_snap = _api(owner, "sync", prefix=prefix).json()
+            assert child_snap["doc"]["name"] == child_snap["workspace"]["name"] == legacy
+
+
 def test_multi_workspace_create_isolate_rename_public_links_and_delete(tmp_path):
     site = Site(tmp_path / "team", origin="http://testserver", lab=True)
     app = app_for(site)
@@ -121,7 +146,7 @@ def test_multi_workspace_create_isolate_rename_public_links_and_delete(tmp_path)
     assert child_entry["icon"] == "🧪"
 
     # 8. Delete safety: primary workspace cannot be deleted; wrong confirm name fails; exact name succeeds
-    assert _api(owner, "workspace-delete", {"confirm": "无界笔记"}).status_code == 400
+    assert _api(owner, "workspace-delete", {"confirm": "星念 · AstraNoema"}).status_code == 400
     assert _api(owner, "workspace-delete", {"confirm": "wrong"}, prefix=prefix).status_code == 422
     deleted = _api(owner, "workspace-delete", {"confirm": "新研发空间"}, prefix=prefix)
     assert deleted.status_code == 200

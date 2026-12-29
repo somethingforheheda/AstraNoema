@@ -51,7 +51,7 @@ export class WorkspaceSearch {
           this.access = S.team.access
         } catch { this.shared = undefined }
       }
-      const worker = this.worker = this.shared?.port ?? new Worker(__BL_SEARCH_MODULE__, { type: 'module', name: 'Boundless Search' })
+      const worker = this.worker = this.shared?.port ?? new Worker(__BL_SEARCH_MODULE__, { type: 'module', name: 'AstraNoema Search' })
       this.scope = {team: S.team, user: S.team.info.user.id, workspace: S.team.info.workspace?.id}
       worker.onmessage = ({data}: MessageEvent<unknown>) => {
         if (this.currentWorker() !== worker) return

@@ -248,7 +248,8 @@ declare module '*/public/model.js' {
   export function same(a: unknown, b: unknown): boolean
   export function empty(value: unknown): boolean
   export function validateDoc(input: unknown): Notebook
-  export function workspaceName(doc: Pick<Notebook, 'name'> | null): string
+  export const productName: string
+  export function workspaceName(doc: Pick<Notebook, 'name'> | null, primary?: boolean): string
   export function newPage(title?: string, parent?: string | null, extra?: Partial<Page>): Page
   export function block(type?: string, text?: string, options?: Partial<Block>): Block
   export function blockSubtreeEnd(blocks: readonly Block[], start: number): number

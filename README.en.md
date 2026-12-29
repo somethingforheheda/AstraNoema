@@ -1,7 +1,8 @@
 <div align="center">
-  <img src="public/boundless.svg" alt="Boundless Notes" width="76" height="76" />
-  <h1>Boundless · 无界笔记</h1>
-  <p><strong>An open-source, self-hosted modern Notion alternative</strong></p>
+  <img src="public/boundless.svg" alt="AstraNoema" width="76" height="76" />
+  <h1>AstraNoema · 星念</h1>
+  <p><strong>A workspace that thinks.</strong></p>
+  <p>An open-source, self-hosted modern Notion alternative</p>
   <p>Block Editor · 3-Column &amp; KaTeX Equations · 8-View Databases &amp; Native Charts · Multi-Workspace Real-Time Collaboration · Resumable Large Uploads · Built-in AI &amp; Remote MCP</p>
   <p>
     <a href="#45-second-product-demo">▶ 45-Second Demo</a> ·
@@ -20,7 +21,7 @@
 
 ---
 
-**Boundless** brings documents, databases, and live collaboration into one self-hosted workspace. You control the storage for your notes and attachments. When you use an external AI provider, Boundless sends the selected content to that provider.
+**AstraNoema** brings documents, databases, and live collaboration into one self-hosted workspace. You control the storage for your notes and attachments. When you use an external AI provider, AstraNoema sends the selected content to that provider.
 
 **Team Edition now runs on Rust.** The Rust server handles notes, access control, attachments, live collaboration and remote MCP. Enable a separate Python worker for built-in AI. Existing Python team workspaces use the same data format.
 
@@ -30,7 +31,7 @@
 
 > Click the animated preview below to open the full 45-second HD video with audio ([`docs/assets/boundless-demo.mp4`](docs/assets/boundless-demo.mp4), 1280×720).
 
-[![Boundless Notes Product Demo — Click to watch full video with audio](docs/assets/demo-preview.gif)](docs/assets/boundless-demo.mp4)
+[![AstraNoema Product Demo — Click to watch full video with audio](docs/assets/demo-preview.gif)](docs/assets/boundless-demo.mp4)
 
 | Chapter | What’s Shown |
 | --- | --- |
@@ -49,7 +50,7 @@
 
 Every page is built from draggable, nestable blocks supporting 2- and 3-column layouts, inline and display KaTeX math formulas, callouts, toggles, syntax blocks, table of contents, web bookmarks, merged-cell simple tables, multi-block turn-into/move actions, and scroll-preserving sidebar navigation.
 
-![Boundless modern workspace with 3-column cards, KaTeX equation, and native column chart](docs/assets/shot-workspace.png)
+![AstraNoema modern workspace with 3-column cards, KaTeX equation, and native column chart](docs/assets/shot-workspace.png)
 
 ### 2. 8-View Databases & Native Interactive Charts (Manual + AI)
 
@@ -143,7 +144,7 @@ Copy the prompt for your edition below to an AI coding agent with SSH access to 
 <summary><strong>Deploy Rust Team Edition (recommended, optional built-in AI)</strong></summary>
 
 ```text
-Deploy and verify Boundless Rust Team Edition on my Linux server over my existing SSH connection.
+Deploy and verify AstraNoema Rust Team Edition on my Linux server over my existing SSH connection.
 Repository https://github.com/somethingforheheda/boundless-notes
 Read docs/rust-team.md, docs/team.md, docs/remote-mcp.md and SECURITY.md.
 Check the host, data path, installed version and dedicated domain. Ask before installing software,
@@ -180,7 +181,7 @@ and model keys out of chat. Leave other projects alone and do not reboot the hos
 <summary><strong>Deploy the Python team server</strong></summary>
 
 ```text
-Deploy the Boundless team edition over my existing SSH connection.
+Deploy the AstraNoema team edition over my existing SSH connection.
 Repository https://github.com/somethingforheheda/boundless-notes
 Read docs/team.md, docs/remote-mcp.md and SECURITY.md. Confirm the host, project directory and domain first.
 Identify existing data and back it up. Keep other projects untouched. Never reboot the host.
@@ -208,7 +209,7 @@ Keep passwords, private keys and model credentials out of chat.
 <summary><strong>Python Single-User Deployment Prompt (Personal Server · Local stdio MCP)</strong></summary>
 
 ```text
-Deploy Boundless on my Linux server. Run the commands and verify the result.
+Deploy AstraNoema on my Linux server. Run the commands and verify the result.
 Repository https://github.com/somethingforheheda/boundless-notes
 
 I want the same notes on every computer, with notes and attachments stored on the server.

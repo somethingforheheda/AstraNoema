@@ -1,5 +1,5 @@
 // Auto-generated from web/storage.ts by ops/web-build.ts. Do not edit directly.
-import {uid, clone, same, safeURL, has, validateDoc} from './model.js'
+import {uid, clone, same, safeURL, has, validateDoc, productName} from './model.js'
 import {levelOf, MAX_LEVELS, removeLevel} from './page-layout.js'
 import {readInkEnvelope, isRecord, isBlob, isSafeIdentifier, FORBIDDEN_KEYS, TransferError} from './backup.js'
 function validateInkEnvelope(file, config = {}, signal, localize) {
@@ -249,7 +249,7 @@ function checkBackupDoc(value, localize = (zh, _en) => zh) {
   return doc;
 }
 function completeLegacyBackup(doc) {
-  doc.name ??= "\u65E0\u754C\u7B14\u8BB0";
+  doc.name ??= productName;
   doc.home ??= null;
   const missingSeq = /* @__PURE__ */ new Set();
   for (const db of Object.values(doc.dbs)) {
@@ -404,7 +404,7 @@ class NotebookStore {
     if (!isHeadMeta(meta)) invalidLocal("\u7D22\u5F15");
     const doc = {
       schema: meta.schema ?? 1,
-      name: meta.name ?? "\u65E0\u754C\u7B14\u8BB0",
+      name: meta.name ?? productName,
       home: meta.home ?? null,
       favorites: meta.favorites ?? [],
       pages: readShards(pageList, meta.pageOrder, isStoredPage, "\u9875\u9762"),
@@ -579,7 +579,7 @@ class NotebookStore {
               }
             }
             const prevMeta = {
-              name: headMeta.name ?? "\u65E0\u754C\u7B14\u8BB0",
+              name: headMeta.name ?? productName,
               home: headMeta.home ?? null,
               favorites: headMeta.favorites || []
             };

@@ -968,7 +968,7 @@ fn spawn_proposal_sweeper(proposals: Arc<ProposalStore>) {
     });
 }
 
-/// Start Boundless Core embedded inside a desktop host (e.g. Tauri 2.0 on Windows/macOS).
+/// Start AstraNoema Core embedded inside a desktop host (e.g. Tauri 2.0 on Windows/macOS).
 /// Pass `port: 0` to bind an OS-assigned loopback port (`127.0.0.1:<ephemeral>`).
 pub async fn start_embedded(cfg: ServerConfig) -> Result<EmbeddedHandle, String> {
     let is_private = cfg.mode == "private";
@@ -1078,13 +1078,13 @@ pub async fn serve_standalone(cfg: ServerConfig) -> Result<(), String> {
         let web_listener = tokio::net::TcpListener::bind(web_addr)
             .await
             .map_err(|e| e.to_string())?;
-        println!("Boundless Rust-Core web-access on {web_addr}");
+        println!("AstraNoema Rust-Core web-access on {web_addr}");
         tokio::spawn(async move {
             let _ = axum::serve(web_listener, web_app).await;
         });
     }
 
-    println!("Boundless Rust-Core ({}) on {addr}", cfg.mode);
+    println!("AstraNoema Rust-Core ({}) on {addr}", cfg.mode);
     axum::serve(listener, primary_app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

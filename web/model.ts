@@ -110,11 +110,18 @@ export function newPage(title='',parent:string|null=null,extra:Partial<Page>={})
   return {id,parent,title,created:now,updated:now,icon:'',blocks:[block()],props:{},...extra}
 }
 // Render the original default name without rewriting existing workspaces or backup contents.
-export function workspaceName(doc:Pick<NotebookDoc,'name'>|null){
-  return !doc?.name||doc.name==='墨页'?'无界笔记':doc.name
+export const productName='星念 · AstraNoema'
+// Older local notebooks keep their original name on disk. Named team
+// workspaces can use the old product name as a custom label.
+export function workspaceName(doc:Pick<NotebookDoc,'name'>|null,primary=true){
+  const name=doc?.name
+  return !name||primary&&(name==='墨页'||name==='无界笔记')?productName:name
+}
+export function windowTitle(subject:string,name:string){
+  return subject+' · '+name+(name===productName||name==='星念'||name==='AstraNoema'?'':' · '+productName)
 }
 export function workspace(_name?:string):NotebookDoc{
-  return {schema:1,name:'无界笔记',home:null,pages:{},dbs:{},favorites:[]}
+  return {schema:1,name:productName,home:null,pages:{},dbs:{},favorites:[]}
 }
 const defaultWidths:Record<string,number>={title:280,text:210,url:245,check:110,number:135,date:185,created:200,updated:200,relation:200}
 export function col(type='text',name=types[type][0],width?:number,extra:Partial<Column>={}):Column&Required<Pick<Column,'width'|'options'>>{

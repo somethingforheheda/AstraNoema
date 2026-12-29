@@ -1,4 +1,4 @@
-import {S,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,canDescribeDatabase,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
+import {S,activeWorkspaceName,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,canDescribeDatabase,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection,currentCollection,watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
@@ -7,7 +7,7 @@ import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
-import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restoreParent,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,moveTo,invalidateDB,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
+import {windowTitle,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restoreParent,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,moveTo,invalidateDB,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 
@@ -322,11 +322,11 @@ function workspaceMenu(target:MenuAnchor){
   if(!S.store||!S.doc)return
   const r=pos(target)
   pop(r,[
-    S.team?.accountItems(),label(workspaceName(S.doc)),div('workspace-info',icon(S.store.private?'server':'monitor',20),
+    S.team?.accountItems(),label(activeWorkspaceName()),div('workspace-info',icon(S.store.private?'server':'monitor',20),
       div('stack',span('',S.store.private?L('私有工作区','Private workspace'):L('浏览器工作区','Browser workspace')),
         span('note',S.store.config.authenticated?L('通过 HTTPS 保存到服务器','Saved via HTTPS'):S.store.private?L('通过 SSH 保存到服务器','Saved on the server via SSH'):L('仅保存在此浏览器。清除网站数据前请先导出。','Stored here only. Back up before clearing site data.')))),
     S.store.config.authenticated?item('lock',L('退出登录','Sign out'),signOut):null,
-    S.team&&!S.team.admin?null:item('pen',L('工作区名称','Workspace name'),()=>promptText(L('工作区名称','Workspace name'),workspaceName(S.doc),(v:string)=>{if(v.trim())change(v,()=>{if(S.doc)S.doc.name=v.trim()},'nav',null)})),
+    S.team&&!S.team.admin?null:item('pen',L('工作区名称','Workspace name'),()=>promptText(L('工作区名称','Workspace name'),activeWorkspaceName(),(v:string)=>{if(v.trim())change(v,()=>{if(S.doc)S.doc.name=v.trim()},'nav',null)})),
     line(),label(L('外观','Appearance')),div('choices',...[
       ['sun','light',L('浅色','Light')],['moon','dark',L('深色','Dark')],['monitor','system',L('系统','System')]
     ].map(([ic,mode,txt])=>btn(ic,txt,()=>{pref.theme=mode;preferences();workspaceMenu(r)},'btn '+(pref.theme===mode?'active':'')))),
@@ -739,7 +739,7 @@ export function search(initial='',opts:SearchOptions = {}){
     },'btn subtle search-more')
     more.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')e.stopPropagation()}
     results.replaceChildren()
-    if(opts.root&&!q)results.append(item('home',workspaceName(S.doc),()=>{closeModal();opts.pick?.(null)}))
+    if(opts.root&&!q)results.append(item('home',activeWorkspaceName(),()=>{closeModal();opts.pick?.(null)}))
     results.append(more)
     function appendRows(){
       if(matches.length){
@@ -759,7 +759,7 @@ export function search(initial='',opts:SearchOptions = {}){
         if(p.db&&S.doc?.dbs[p.db])trailParts.push(S.doc.dbs[p.db].title||L('未命名数据库','Untitled database'))
         const trail=trailParts.join(' / ')
         const highlighted=detail?highlightText(detail,q):null
-        const sub=detail?(trail?[trail,' · ',highlighted]:highlighted):(trail||workspaceName(S.doc))
+        const sub=detail?(trail?[trail,' · ',highlighted]:highlighted):(trail||activeWorkspaceName())
         const row=item(pageIcon(p,20),div('grow',div('truncate result-name',highlightText(title(p),q)),div('truncate result-sub',sub)),
           (e:MouseEvent)=>{
             const live=resolveHit(p)
@@ -832,7 +832,7 @@ export function search(initial='',opts:SearchOptions = {}){
   const panel=modal([div('search-line',icon('search',22),box,ib('x',L('关闭','Close'),closeModal)),
     div('search-options',kind,sort,grow(),span('meta',headline)),
     askAI,results,
-    div('search-footer',span('',L('↑↓ 选择　↵ 打开　Esc 关闭','↑↓ Select　↵ Open　Esc Close')),grow(),icon('page',15),workspaceName(S.doc))
+    div('search-footer',span('',L('↑↓ 选择　↵ 打开　Esc 关闭','↑↓ Select　↵ Open　Esc Close')),grow(),icon('page',15),activeWorkspaceName())
   ],{cls:'search-modal',width:680,arrows:true,focus:box,title:headline,stack:opts.stack,close:()=>{
     unwatch?.()
     sequence++
@@ -1351,7 +1351,7 @@ export function renderSidebar(){
     div('side-bottom',
       S.team&&!S.team.public
         ?S.team.profileButton()
-        :btn(null,[S.team?.workspaceLogo?.()||h('img',{class:'workspace-logo',src:$('link[rel="icon"][type="image/svg+xml"]')?.href||'/boundless.svg?v=2',alt:'',width:20,height:20}),span('truncate',workspaceName(S.doc)),icon('down',13)],(_e:MouseEvent,b:HTMLButtonElement)=>workspaceMenu(b),'btn'),
+        :btn(null,[S.team?.workspaceLogo?.()||h('img',{class:'workspace-logo',src:$('link[rel="icon"][type="image/svg+xml"]')?.href||'/boundless.svg?v=2',alt:'',width:20,height:20}),span('truncate',activeWorkspaceName()),icon('down',13)],(_e:MouseEvent,b:HTMLButtonElement)=>workspaceMenu(b),'btn'),
       ib('help',L('帮助和快捷键','Help & shortcuts'),shortcutHelp),ib('grid',L('工作区工具','Workspace tools'),(_e:MouseEvent,b:HTMLButtonElement)=>sidebarMore(b))),size].filter(Boolean))
   root.dataset.structKey=sidebarStructureKey()
   const offset=tabPositions.get(list.dataset.tab||'')||0
@@ -1420,7 +1420,7 @@ export function topActions(p:Page|null|undefined){
     ib('more',L('更多操作','Actions'),(_e:MouseEvent,b:HTMLButtonElement)=>pageMenu(p,b),'',19)]
 }
 export function syncWindowTitle(p=page(),chat=!!S.team?.ai.inChatPage()){
-  const next=(chat?L('无界 AI','Boundless AI'):title(p))+' · '+workspaceName(S.doc)
+  const next=windowTitle(chat?L('星念 AI','AstraNoema AI'):title(p),activeWorkspaceName())
   if(document.title!==next)document.title=next
 }
 export function renderBar(){

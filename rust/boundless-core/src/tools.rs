@@ -80,7 +80,7 @@ pub fn tools_catalog() -> Value {
         ("get_page", true, "Read a page by ID with blocks and properties."),
         ("list_databases", true, "List database schemas and columns."),
         ("query_database", true, "Read database records with optional exact filters and query."),
-        ("eval_formula", true, "Evaluate a Boundless Formula 2.0 expression natively in Rust using live clock (optional tz_offset_min in -720..=840; defaults to BOUNDLESS_TZ_OFFSET_MIN or 0 UTC)."),
+        ("eval_formula", true, "Evaluate an AstraNoema Formula 2.0 expression natively in Rust using live clock (optional tz_offset_min in -720..=840; defaults to BOUNDLESS_TZ_OFFSET_MIN or 0 UTC)."),
         ("create_page", false, "Create a note page with optional parent and icon."),
         ("update_page", false, "Rename or update icon of an unlocked page (requires if_revision)."),
         ("trash_page", false, "Soft-delete a page or database record (requires if_revision)."),

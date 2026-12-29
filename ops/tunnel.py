@@ -50,7 +50,7 @@ def main():
     ap.add_argument('host',help='user@host or existing SSH alias')
     ap.add_argument('--port',type=int,default=18644)
     ap.add_argument('--remote-port',type=int,default=18644)
-    ap.add_argument('--ensure',choices=['private','both'],help='Start only missing Boundless services on a managed Linux deployment')
+    ap.add_argument('--ensure',choices=['private','both'],help='Start only missing AstraNoema services on a managed Linux deployment')
     ap.add_argument('--open',action='store_true',help='Also open the private workspace')
     ap.add_argument('--reconnect',action='store_true',help='Retry an interrupted SSH session until explicitly stopped')
     ap.add_argument('--watch',action='store_true',help=argparse.SUPPRESS)

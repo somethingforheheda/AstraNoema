@@ -16,7 +16,7 @@ else:
 def verify(url, expected, assets=False):
     site=urlsplit(url)
     if site.scheme not in ('https','http') or not site.hostname or site.path not in ('','/') or site.username:
-        raise ValueError('Pass the base URL of this Boundless site')
+        raise ValueError('Pass the base URL of this AstraNoema site')
     if expected=='private' and site.hostname not in ('localhost','127.0.0.1'):
         raise ValueError('Use the local address of the private service or SSH tunnel')
     base=Path(__file__).resolve().parents[1]/'public'

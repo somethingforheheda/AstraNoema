@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Real-browser (Google Chrome via playwright-core) benchmark runner for Boundless Notes.
+// Real-browser (Google Chrome via playwright-core) benchmark runner for AstraNoema.
 // Measures in-memory render-to-frame time, initial render, scroll FPS & jank%, cell edit P50/P95, filter, sort, search,
 // formula recalculation, DOM node count, JS heap, long tasks, and memory delta after repeated ops.
 

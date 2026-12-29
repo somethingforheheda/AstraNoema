@@ -134,7 +134,7 @@ def snapshot(database, output, *, parts=False, reserve=0):
     with contextlib.closing(sqlite3.connect(database.resolve().as_uri()+'?mode=ro', uri=True)) as src:
         tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {'versions', 'assets'}.issubset(tables):
-            raise ValueError('Not a Boundless database')
+            raise ValueError('Not an AstraNoema database')
         legacy = 'chunks' in tables
         total = src.execute('SELECT coalesce(sum(size),0) FROM assets').fetchone()[0]
         required = total + database.stat().st_size * (3 if legacy else 1) + reserve

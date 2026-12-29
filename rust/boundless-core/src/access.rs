@@ -188,7 +188,7 @@ impl AccessGate {
     pub fn render_panel(&self, setup: bool) -> AuthReply {
         let html_path = self.repo_root.join("access.html");
         let tpl = fs::read_to_string(&html_path).unwrap_or_else(|_| {
-            "<!doctype html><html><body data-mode=\"%%STATE%%\">Boundless Access (%%HOST%%, min %%MIN%%)</body></html>".into()
+            "<!doctype html><html><body data-mode=\"%%STATE%%\">AstraNoema Access (%%HOST%%, min %%MIN%%)</body></html>".into()
         });
         let ready = self.is_ready();
         let state = if setup {

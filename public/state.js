@@ -96,6 +96,7 @@ function page() {
 function editing() {
   return S.peekId && S.doc?.pages[S.peekId] || page();
 }
+const activeWorkspaceName = (doc = S.doc) => workspaceName(doc, !S.team?.info?.workspace?.id);
 const title = (p) => p?.title || L("\u672A\u547D\u540D", "Untitled");
 const locked = (p) => !!p?.locked;
 const canManagePage = (p) => !S.team || !!p && !S.team.ended && !S.team.public && S.team.role(p) === 5;
@@ -668,7 +669,7 @@ async function exportAll(doc = S.doc) {
   });
   if (S.store !== store || S.team !== team || team?.ended || !team && signal.aborted) return;
   if (team && !valid()) return toast(L("\u6743\u9650\u6216\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u5BFC\u51FA", "Access or content changed, please export again"));
-  download(result, workspaceName(doc) + "-" + (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) + ".ink");
+  download(result, activeWorkspaceName(doc) + "-" + (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) + ".ink");
   toast(L("\u5907\u4EFD\u5DF2\u5BFC\u51FA\uFF0C\u5305\u542B\u9875\u9762\u548C\u9644\u4EF6", "Exported pages and media"));
 }
 function replaceWorkspace(input, label2) {
@@ -761,4 +762,4 @@ async function showHistory() {
     if (available()) fail(err);
   }
 }
-export {S, activatePage, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editablePageTarget, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}
+export {S, activatePage, activeWorkspaceName, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editablePageTarget, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}

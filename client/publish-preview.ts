@@ -42,7 +42,7 @@ export function publishPreview(pid: string): HTMLElement {
       div('bl-publish-preview-bar',
         span({ class: 'bl-publish-preview-tab', dir: 'auto' }, name),
         icon('search', 12), icon('more', 12),
-        span('bl-publish-preview-brand', icon('forever', 13), L('无界笔记', 'Boundless')),
+        span('bl-publish-preview-brand', icon('forever', 13), L('星念', 'AstraNoema')),
       ),
       div('bl-publish-preview-paper' + (lines.length ? '' : ' is-empty'),
         div({ class: 'bl-publish-preview-name', dir: 'auto' }, name), ...lines),

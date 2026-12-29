@@ -25,7 +25,7 @@ import {
   $$,
 } from '../public/ui.js'
 import { sidebarClosed } from '../public/navigation.js'
-import { uid, workspaceName, trashed } from '../public/model.js'
+import { uid, productName, workspaceName, trashed } from '../public/model.js'
 import { isRecord, isStringList } from './values'
 import type { PresencePeer } from './sync-contract'
 import type { DiscussionEntry } from './social-data'
@@ -450,10 +450,11 @@ class Team extends Sync {
   workspaceButton() {
     if (this.public) return this.profileButton()
     const ws = this.info?.workspace
-    const name = ws?.name || workspaceName(S.doc)
+    const name = ws?.name || workspaceName(S.doc, !ws?.id)
+    const label = !ws?.id && name === productName ? L('星念', 'AstraNoema') : name
     return btn(
       null,
-      [workspaceGlyph(ws, true), span('truncate', name), icon('down', 13)],
+      [workspaceGlyph(ws, true), span({ class: 'truncate', title: name }, label), icon('down', 13)],
       (_e: Event, target: HTMLElement) => workspaceSwitcherMenu(target, false),
       'btn small bl-ws-top',
       L('切换工作空间与设置', 'Switch workspaces and open settings'),

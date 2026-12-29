@@ -1,6 +1,6 @@
 import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
-import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
-import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
+import {S,activeWorkspaceName,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
+import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
@@ -911,7 +911,7 @@ function comments(p:EditorPage,b?:Block|null,quote?:string):unknown{
   const draw=():void=>{
     const entries=(p.comments||[]).filter((c:PageComment)=>(!b||b.id===c.block)&&!!c.resolved===resolved)
     list.replaceChildren(...entries.map((c:PageComment)=>div('comment',
-      div('row',span('workspace-logo','B'),span('grow',workspaceName(S.doc)),span('meta',new Date(c.time).toLocaleString()),
+      div('row',span('workspace-logo','星'),span('grow',activeWorkspaceName()),span('meta',new Date(c.time).toLocaleString()),
         ib(c.resolved?'undo':'check',c.resolved?L('重新打开','Reopen'):L('解决','Resolve'),()=>{change(title(p),()=>c.resolved=!c.resolved,true,p);draw()},'tiny'),
         ib('trash',L('删除','Delete'),()=>{change(title(p),()=>p.comments=(p.comments||[]).filter((x:PageComment)=>x!==c),true,p);draw()},'tiny')),
       c.block?btn(null,c.quote||plain(byId(p,c.block)?.html)||L('关联内容块','Linked block'),()=>{closeModal();if(c.block)jumpTo(p,c.block)},'btn small muted'):null,
@@ -1135,7 +1135,7 @@ export function pageHeader(p:EditorPage,_options:PageHeaderOptions={}):HTMLEleme
       const rename=db&&db.page===p.id&&canDescribeDatabase(p,db)
       typing(p,p.id+'-title',rename?()=>{p.title=next;db.title=next}:{title:next},'page',typingMarks(titleEl))
       $$('[data-page="'+p.id+'"] .page-open>.truncate').forEach((x:Element)=>{x.textContent=title(p);x.parentElement?.setAttribute('aria-label',title(p))})
-      if(p.id===S.pageId){document.title=title(p)+' · '+workspaceName(S.doc);const last:Element|null=$('.breadcrumb .crumb:last-child .truncate');if(last){last.textContent=title(p);last.parentElement?.setAttribute('aria-label',title(p))}}
+      if(p.id===S.pageId){document.title=windowTitle(title(p),activeWorkspaceName());const last:Element|null=$('.breadcrumb .crumb:last-child .truncate');if(last){last.textContent=title(p);last.parentElement?.setAttribute('aria-label',title(p))}}
     },onblur:()=>{if(!titleEl.textContent)titleEl.replaceChildren()},
     onkeydown:(e:KeyboardEvent)=>{
       if(p.locked||e.isComposing||e.keyCode===229||!['Enter','ArrowDown'].includes(e.key))return

@@ -143,7 +143,7 @@ impl<'a> View<'a> {
         let favorites = map_strings(&prefs["favorites"])
             .filter(|k| s.role(k) > 0)
             .collect::<Vec<_>>();
-        let mut doc = json!({"schema":1,"pages":{},"dbs":{},"home":home,"favorites":favorites,"name":meta(s.db,"name")?});
+        let mut doc = json!({"schema":1,"pages":{},"dbs":{},"home":home,"favorites":favorites,"name":crate::workspaces::display_name(s.db,&s.site.id)?});
         for id in s.cat.pages.keys() {
             if s.role(id) == 0 {
                 continue;

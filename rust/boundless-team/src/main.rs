@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Rust HTTP server for the existing Boundless team database.
+//! Rust HTTP server for the existing AstraNoema team database.
 mod admin;
 mod agent;
 mod agent_bridge;
@@ -192,7 +192,7 @@ async fn run() -> Result<()> {
             });
         }
     }
-    println!("Boundless Team · Rust · ready");
+    println!("AstraNoema Team · Rust · ready");
     tokio::select! {_=term.recv()=>(),_=int.recv()=>(),_=tasks.join_next()=>return Err(internal())}
     stop.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(15), async {

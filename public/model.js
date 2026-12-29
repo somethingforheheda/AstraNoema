@@ -106,11 +106,16 @@ function newPage(title = "", parent = null, extra = {}) {
   const id = uid(), now = Date.now();
   return { id, parent, title, created: now, updated: now, icon: "", blocks: [block()], props: {}, ...extra };
 }
-function workspaceName(doc) {
-  return !doc?.name || doc.name === "\u58A8\u9875" ? "\u65E0\u754C\u7B14\u8BB0" : doc.name;
+const productName = "\u661F\u5FF5 \xB7 AstraNoema";
+function workspaceName(doc, primary = true) {
+  const name = doc?.name;
+  return !name || primary && (name === "\u58A8\u9875" || name === "\u65E0\u754C\u7B14\u8BB0") ? productName : name;
+}
+function windowTitle(subject, name) {
+  return subject + " \xB7 " + name + (name === productName || name === "\u661F\u5FF5" || name === "AstraNoema" ? "" : " \xB7 " + productName);
 }
 function workspace(_name) {
-  return { schema: 1, name: "\u65E0\u754C\u7B14\u8BB0", home: null, pages: {}, dbs: {}, favorites: [] };
+  return { schema: 1, name: productName, home: null, pages: {}, dbs: {}, favorites: [] };
 }
 const defaultWidths = { title: 280, text: 210, url: 245, check: 110, number: 135, date: 185, created: 200, updated: 200, relation: 200 };
 function col(type = "text", name = types[type][0], width, extra = {}) {
@@ -1714,4 +1719,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}

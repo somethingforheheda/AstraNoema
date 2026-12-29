@@ -68,7 +68,7 @@
   margin-bottom: 5px;
 }
 .bl-auth h1 {
-  font-size: 30px;
+  font-size: clamp(23px, 7.2vw, 30px);
   letter-spacing: -0.04em;
   line-height: 1.25;
   font-weight: 720;
@@ -109,8 +109,8 @@
   font-weight: 550;
 }
 .bl-signature span {
-  font-weight: 450;
-  color: var(--hint);
+  font-weight: 500;
+  letter-spacing: .015em;
 }
 .bl-error {
   color: var(--red);
@@ -2271,11 +2271,11 @@
   margin-right: 5px;
 }
 
-.bl-ws-top {
+.btn.small.bl-ws-top {
   min-width: 0;
   max-width: 156px;
-  gap: 6px;
-  padding: 0 7px;
+  gap: 3px;
+  padding: 0 3px;
   font-weight: 600;
   color: var(--fg);
 }

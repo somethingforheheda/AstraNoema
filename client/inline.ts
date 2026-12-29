@@ -1,5 +1,6 @@
 import { S, change, title } from '../public/state.js'
 import {
+  L,
   h,
   div,
   span,
@@ -823,7 +824,7 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Sel
       ),
     )
     pop(trigger, [
-      item('boundlessAI', '问无界 AI', () => S.team.ai.chat(sel)),
+      item('boundlessAI', L('问星念 AI', 'Ask AstraNoema AI'), () => S.team.ai.chat(sel)),
       options.length ? [line(), label('技能'), div('bl-skill-menu', options)] : null,
       line(),
       item('settings', '管理技能', () => settings('技能')),
@@ -888,7 +889,7 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Sel
 export function blockItems(p: Page, b: Block, selection?: Selection) {
   if (!supported.includes(b.type) || !availableSource(p)) return []
   const source = selection ?? selected(p, [b])
-  const ask = item('boundlessAI', '问无界 AI', () => S.team.ai.chat(source))
+  const ask = item('boundlessAI', L('问星念 AI', 'Ask AstraNoema AI'), () => S.team.ai.chat(source))
   if (!S.team.canEdit(p)) return [ask]
   const availableSkills = skills()
   return [

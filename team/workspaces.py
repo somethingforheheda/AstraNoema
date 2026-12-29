@@ -15,6 +15,7 @@ from . import site_registry
 
 from .core import (
     Actor, Problem, Site, access_changed, audit, dump, ident, load, meta, need, now, registry_access_floor, text,
+    workspace_display_name,
 )
 from .workspace import seed
 
@@ -25,7 +26,7 @@ def _meta_opt(db, key, default=""):
 
 
 def _workspace_meta(db):
-    name = _meta_opt(db, "name", "无界笔记") or "无界笔记"
+    name = workspace_display_name(db, _meta_opt(db, "name"))
     icon = _meta_opt(db, "icon", "")
     members = db.execute(
         "SELECT COUNT(*) FROM users WHERE disabled=0 AND kind!='anonymous'"
@@ -467,7 +468,7 @@ class WorkspaceManager:
 
     def update(self, site: Site, db, u: Actor, name=None, icon=None) -> dict:
         need(not u.public and u.admin, "仅管理员可修改工作空间设置", 403)
-        cur_name = _meta_opt(db, "name", "无界笔记")
+        cur_name = _meta_opt(db, "name", "星念 · AstraNoema")
         cur_icon = _meta_opt(db, "icon", "")
         next_name = cur_name if name is None else text(name, 65).strip()
         need(not any(c in next_name for c in "\n\r"), "工作空间名称格式无效", 422)

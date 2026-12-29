@@ -213,6 +213,8 @@ class TestNoteAPI(unittest.TestCase):
         out=[json.loads(s)['result'] for s in reply.stdout.splitlines()]
         self.assertEqual(len(out),5)
         self.assertEqual(out[0]['protocolVersion'],'2025-11-25')
+        self.assertEqual(out[0]['serverInfo']['name'],'boundless-notes')
+        self.assertEqual(out[0]['serverInfo']['title'],'星念 · AstraNoema')
         self.assertEqual(len(out[1]['tools']),len(SPEC))
         self.assertEqual(out[3]['structuredContent']['results'][0]['title'],'created via MCP')
         self.assertTrue(out[4]['isError'])

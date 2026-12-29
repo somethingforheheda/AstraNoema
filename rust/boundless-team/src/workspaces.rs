@@ -7,15 +7,26 @@ use crate::{
     scope::Scope,
     site::*,
 };
+// A display alias for the original primary workspace only. Keep the
+// stored name intact, including same-named user-created workspaces.
+pub fn display_name(db: &Db, id: &str) -> Result<String> {
+    let name = meta(db, "name")?;
+    if name.is_empty() || id.is_empty() && matches!(name.as_str(), "墨页" | "无界笔记") {
+        Ok("星念 · AstraNoema".into())
+    } else {
+        Ok(name)
+    }
+}
+
 pub fn info(db: &Db, id: &str) -> Result<J> {
     let count: i64 = scalar(
         db,
         "SELECT count(*) FROM users WHERE disabled=0 AND kind!='anonymous'",
         [],
     )?;
-    let name = meta(db, "name")?;
+    let name = display_name(db, id)?;
     Ok(
-        json!({"id":id,"name":if name.is_empty(){"无界笔记"}else{&name},"icon":meta(db,"icon")?,"isPrimary":id.is_empty(),"members":count,"url":if id.is_empty(){"/".to_string()}else{format!("/w/{id}/")}}),
+        json!({"id":id,"name":name,"icon":meta(db,"icon")?,"isPrimary":id.is_empty(),"members":count,"url":if id.is_empty(){"/".to_string()}else{format!("/w/{id}/")}}),
     )
 }
 // A pre-registry release may have admitted a workspace-local member during

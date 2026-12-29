@@ -1,4 +1,4 @@
-# 无界笔记 Rust 独立核心服务（个人版可选实验实现）
+# 星念 Rust 独立核心服务（个人版可选实验实现）
 
 `rust/` 目录提供一个**可选、实验性**、零 `unsafe`（全 crate `#![forbid(unsafe_code)]`）的 Rust + Axum 个人版核心服务实现，目标是在**关闭 AI 时允许个人版脱离 Python**完成启动、笔记读写、流式附件存储、密码门禁、公式计算与在线热备；实测已验证个人版 `notebook.sqlite3` 版本历史、内容寻址附件与 `web-access.sqlite3` 密码库在 Python `server.py` 与 Rust `boundless-core` 间可双向读写与删原目录隔离恢复，同时作为未来 **Windows / macOS（Tauri 2.0）桌面客户端** 的可嵌入本地内核。
 

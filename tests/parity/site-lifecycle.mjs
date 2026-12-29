@@ -81,7 +81,7 @@ async function register(page, who) {
   await button(page, '注册账号').click()
   // The registration chunk is loaded on demand. Wait for its own form
   // before entering anything into fields also present on the login screen.
-  await page.getByRole('heading', { name: '注册无界笔记' }).waitFor()
+  await page.getByRole('heading', { name: '注册星念' }).waitFor()
   const form = await fillAccount(page, who)
   await button(form, '使用文字题').click()
   const question = await form.locator('.bl-challenge-prompt').innerText()

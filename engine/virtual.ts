@@ -1,4 +1,4 @@
-// Bidirectional virtualization math engine for Boundless Notes V3.
+// Bidirectional virtualization math engine for AstraNoema V3.
 // Provides O(log N) dynamic row heights (Fenwick Tree), scroll height compression for 100k+ rows,
 // scroll anchoring compensation, adaptive velocity-aware overscan, and multi-column freeze metrics.
 

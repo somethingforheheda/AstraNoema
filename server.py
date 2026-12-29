@@ -1,4 +1,4 @@
-"""Boundless. A static public website and a separate loopback-only notebook."""
+"""AstraNoema. A static public website and a separate loopback-only notebook."""
 import argparse
 import contextlib
 import datetime
@@ -379,7 +379,7 @@ class NotebookHTTP(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'Boundless'
+    server_version = 'AstraNoema'
     sys_version = ''
 
     def log_message(self, fmt, *args):
@@ -627,7 +627,7 @@ def main():
             web=stack.enter_context(make_server('private',args.web_port,args.data,shared=server.store,gate=server.setup))
             threading.Thread(target=web.serve_forever,daemon=True).start()
             stack.callback(web.shutdown)
-        print('Boundless %s on %s:%s' % (args.mode, *server.server_address), flush=True)
+        print('AstraNoema %s on %s:%s' % (args.mode, *server.server_address), flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

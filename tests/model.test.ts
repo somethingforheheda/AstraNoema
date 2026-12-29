@@ -6,7 +6,7 @@ import {mergeChanges,collectMedia} from '../public/storage.js'
 import {clockPart,readSpan,resizeSpan,spanValue} from '../public/calendar-range.js'
 import {cell,query,col,column,renameOption,removeColumn,groupBy,calculate,parseCell,delimited,parseDelimited,
   newView,visibleCols,validateDoc,clone,value,movePage,trashPage,trashDatabase,purgePage,purgeDatabase,restorePage,trashed,copyPage,dayKey,
-  safeURL,newPage,createDB,workspace,workspaceName,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,searchTarget,inferType,normalizeDateText,parsePersonCell,personMatcher} from '../public/model.js'
+  safeURL,newPage,createDB,workspace,workspaceName,windowTitle,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,searchTarget,inferType,normalizeDateText,parsePersonCell,personMatcher} from '../public/model.js'
 function fixture(){
   const d=validateDoc(exampleWorkspace()),p=d.pages.library,b=p.blocks[1],db=d.dbs[b.db],v=b.views[0]
   return {d,p,b,db,v,first:d.pages[db.order[0]]}
@@ -262,11 +262,18 @@ test('sub-items stay with parents across filtering, duplicates, soft deletion an
 })
 
 test('branding keeps existing workspace data and custom names intact',()=>{
-  assert.equal(workspace().name,'无界笔记')
-  const legacy=Object.freeze({name:'墨页'})
-  assert.equal(workspaceName(legacy),'无界笔记')
-  assert.equal(legacy.name,'墨页')
+  const product='星念 · AstraNoema'
+  assert.equal(workspace().name,product)
+  for(const name of ['墨页','无界笔记']){
+    const legacy=Object.freeze({name})
+    assert.equal(workspaceName(legacy),product)
+    assert.equal(workspaceName(legacy,false),name)
+    assert.equal(legacy.name,name)
+  }
   assert.equal(workspaceName({name:'自定义空间'}),'自定义空间')
+  assert.equal(windowTitle('新页面',product),'新页面 · 星念 · AstraNoema')
+  assert.equal(windowTitle('第一篇','自定义空间'),'第一篇 · 自定义空间 · 星念 · AstraNoema')
+  assert.equal(windowTitle('星念 AI','星念'),'星念 AI · 星念')
 })
 
 test('delete trees include every hidden descendant once and stop at the next sibling',async()=>{

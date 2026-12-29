@@ -96,7 +96,7 @@ def main():
             signal.signal(signal.SIGTERM, finish)
             signal.signal(signal.SIGINT, finish)
             with running(tmp, args.port, binary=args.rust, mock=True) as process:
-                print("Boundless Rust QA ready on 127.0.0.1:" + str(args.port), flush=True)
+                print("AstraNoema Rust QA ready on 127.0.0.1:" + str(args.port), flush=True)
                 raise SystemExit(process.wait())
         app = app_for(site)
         if args.measure:
@@ -113,7 +113,7 @@ def main():
                 return FileResponse(root / "lab/paint.js")
 
             app.routes.append(Route("/lab/paint.js", measure))
-        print("Boundless QA ready on 127.0.0.1:" + str(args.port), flush=True)
+        print("AstraNoema QA ready on 127.0.0.1:" + str(args.port), flush=True)
         uvicorn.run(
             app,
             host="127.0.0.1",

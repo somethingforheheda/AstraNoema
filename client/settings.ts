@@ -228,8 +228,8 @@ function preferencesPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel
         setRow(
           L('外观主题', 'Theme'),
           L(
-            '在此设备上选择无界笔记的外观，切换工作空间时自动保持一致。',
-            'Choose how Boundless Notes looks on this device. Syncs across workspaces.',
+            '在此设备上选择星念的外观，切换工作空间时自动保持一致。',
+            'Choose how AstraNoema looks on this device. Applies across workspaces.',
           ),
           theme,
         ),

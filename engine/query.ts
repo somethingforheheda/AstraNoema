@@ -1,4 +1,4 @@
-// Decoupled, strictly typed database query & indexing engine for Boundless Notes V3.
+// Decoupled, strictly typed database query & indexing engine for AstraNoema V3.
 // Zero external runtime dependencies; compiled to public/db-query.js for standalone/team compatibility.
 // Tuned for 10k-100k+ rows via zero-allocation fast property access, title-first short-circuit search,
 // prefix-narrowing search cache, Schwartzian sort caches, and incremental invalidation.

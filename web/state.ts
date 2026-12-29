@@ -61,6 +61,7 @@ export function page(): Page|undefined {
 export function editing(): Page|undefined {
   return (S.peekId && S.doc?.pages[S.peekId]) || page()
 }
+export const activeWorkspaceName=(doc=S.doc)=>workspaceName(doc,!S.team?.info?.workspace?.id)
 export const title=(p?:Pick<Page,'title'>|null)=>p?.title||L('未命名','Untitled')
 export const locked=(p?:Pick<Page,'locked'>|null)=>!!p?.locked
 export const canManagePage=(p?:Page|null)=>!S.team||!!p&&!S.team.ended&&!S.team.public&&S.team.role(p)===5
@@ -621,7 +622,7 @@ export async function exportAll(doc=S.doc){
   })
   if(S.store!==store||S.team!==team||team?.ended||(!team&&signal.aborted))return
   if(team&&!valid())return toast(L('权限或内容已变化，请重新导出','Access or content changed, please export again'))
-  download(result,workspaceName(doc)+'-'+new Date().toISOString().slice(0,10)+'.ink')
+  download(result,activeWorkspaceName(doc)+'-'+new Date().toISOString().slice(0,10)+'.ink')
   toast(L('备份已导出，包含页面和附件','Exported pages and media'))
 }
 export function replaceWorkspace(input:unknown,label?:string){

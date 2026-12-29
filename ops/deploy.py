@@ -21,7 +21,7 @@ if root.is_symlink() or root.resolve()!=root:
 root.mkdir(exist_ok=True)
 marker=root/'.boundless-project'
 if any(root.iterdir()) and (not marker.is_file() or marker.read_text()!='boundless-notes\n'):
-    raise RuntimeError('Existing directory is not managed by Boundless')
+    raise RuntimeError('Existing directory is not managed by AstraNoema')
 if not marker.is_file():
     marker.write_text('boundless-notes\n')
 os.chdir(root)

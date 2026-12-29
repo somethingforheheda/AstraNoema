@@ -174,7 +174,7 @@ def migrate(src, out, access=None, allow_unclaimed=False):
             need(head and head[0] == info["revision"], "工作区在复制期间已修改", 409)
             latest = load(gzip.decompress(head[1]))
             validate_document(latest)
-            db.execute("UPDATE meta SET v=? WHERE k='name'", (latest.get("name") or "无界笔记",))
+            db.execute("UPDATE meta SET v=? WHERE k='name'", (latest.get("name") or "星念 · AstraNoema",))
             prefs = {"home": latest.get("home"), "favorites": latest.get("favorites", [])}
             db.execute("UPDATE users SET prefs=? WHERE id=?", (dump(prefs), owner))
             previous = {}
@@ -340,13 +340,13 @@ def copy_site(src, out, *, restore=False, vault=None):
             need(media <= keys, "团队版本中有附件缺失", 422)
         if not restore:
             (dst / "BACKUP").write_text(
-                "Boundless Team offline copy. Restore into a new directory before use.\n"
+                "AstraNoema Team offline copy. Restore into a new directory before use.\n"
             )
         return summary | dict(verified=True, vault_required=protected)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="无界笔记 · 离线迁移与备份")
+    parser = argparse.ArgumentParser(description="星念 · AstraNoema · 离线迁移与备份")
     cmds = parser.add_subparsers(dest="cmd", required=True)
     for command in ("inspect", "migrate", "backup", "restore"):
         sub = cmds.add_parser(command)

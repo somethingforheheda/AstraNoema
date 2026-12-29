@@ -450,7 +450,7 @@ def test_meeting_rehearsal_never_posts_without_confirmation(models):
     answer = "".join(row.get("text", "") for row in output)
     assert "讨论要点" in answer and "周五定选题" in answer and "- [ ]" in answer
     assert s["rev"] == post(c, "sync")["rev"]
-    assert "欢迎使用无界笔记" not in site.mock.calls[-1][3].decode()
+    assert all(s not in site.mock.calls[-1][3].decode() for s in ("欢迎使用星念", "欢迎使用无界笔记"))
     post(c, "ai-policy", page=pid, deny=True)
     sent = len(site.mock.calls)
     request(c, "generate", 403, originPage=pid, skill="meeting", selected=transcript)
@@ -736,7 +736,7 @@ def test_docx_attachment_is_extracted_locally_before_model_call(models):
     assert not site.mock.calls
     result = request(c, "generate", mode="chat", selected=r.json()["text"], prompt="阅读文件")
     assert "隔离的文档示例" in "".join(row.get("text", "") for row in result)
-    assert "欢迎使用无界笔记" not in site.mock.calls[-1][3].decode()
+    assert all(s not in site.mock.calls[-1][3].decode() for s in ("欢迎使用星念", "欢迎使用无界笔记"))
 
 
 @pytest.mark.parametrize("upstream", ["sse", "plain"])

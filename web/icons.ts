@@ -141,7 +141,7 @@ const paths={
   grid:'M4 3h5v5H4zm11 0h5v5h-5zM4 15h5v5H4zm11 0h5v5h-5z',
   sortDown:'M12 3v18m-6-6 6 6 6-6',sortUp:'M12 21V3M6 9l6-6 6 6'
 }
-// Dawn (19) is reserved for Boundless AI. The six user-configurable agents
+// Dawn (19) is reserved for AstraNoema AI. The six user-configurable agents
 // still draw their accessories on the original 24-unit face.
 const sunburst=Array.from({length:13},(_,i)=>{
   const a=(i-6)*14.5*Math.PI/180

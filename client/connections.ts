@@ -346,9 +346,9 @@ export async function consent(actor: Pick<Person, 'name'> | Data, id: string) {
   preferences()
   const card = div('mc-consent'),
     main = div('mc-screen', card)
-  document.title = '授权连接 · 无界笔记'
+  document.title = '授权连接 · 星念 · AstraNoema'
   document.querySelector('#boot')?.replaceWith(main)
-  const back = btn(null, '返回无界笔记', () => location.replace('/'), 'btn border')
+  const back = btn(null, '返回星念', () => location.replace('/'), 'btn border')
   try {
     const [app, catalog] = await Promise.all([
       send<OAuthInfo>('oauth-info', { id }),
@@ -368,7 +368,7 @@ export async function consent(actor: Pick<Person, 'name'> | Data, id: string) {
     card.append(
       row(
         h('img', { src: '/boundless.svg', width: 32, height: 32, alt: '' }),
-        flex(h('strong', '', '无界笔记')),
+        flex(h('strong', '', '星念 · AstraNoema')),
         badge(asString(actor.name)),
       ),
       h('h1', '', app.name + ' 请求访问你的笔记'),

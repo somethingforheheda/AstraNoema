@@ -1,4 +1,4 @@
-// Boundless Notes V3 Formula 2.0 Engine (Lexer with spans, AST, static dependency graph,
+// AstraNoema V3 Formula 2.0 Engine (Lexer with spans, AST, static dependency graph,
 // cycle detection, function registry, type inference, and memoized incremental evaluation).
 // Strictly zero eval / new Function; compiled to public/db-formula.js.
 
@@ -494,13 +494,13 @@ const FUNCTION_CATALOG_LIST: FunctionMeta[] = [
   { name: 'contains', category: 'text', signature: 'contains(文本, 子串)', description: '判断文本是否包含指定子串', example: 'contains(prop("任务名称"), "引擎")', minArgs: 2, maxArgs: 2, returnType: 'boolean' },
   { name: 'replace', category: 'text', signature: 'replace(文本, 查找, 替换)', description: '替换首个匹配子串', example: 'replace(prop("任务名称"), "旧", "新")', minArgs: 3, maxArgs: 3, returnType: 'string' },
   { name: 'replaceAll', category: 'text', signature: 'replaceAll(文本, 查找, 替换)', description: '替换全部匹配子串', example: 'replaceAll("a-b-c", "-", "_")', minArgs: 3, maxArgs: 3, returnType: 'string' },
-  { name: 'lower', category: 'text', signature: 'lower(文本)', description: '转换为小写', example: 'lower("Boundless")', minArgs: 1, maxArgs: 1, returnType: 'string' },
+  { name: 'lower', category: 'text', signature: 'lower(文本)', description: '转换为小写', example: 'lower("AstraNoema")', minArgs: 1, maxArgs: 1, returnType: 'string' },
   { name: 'upper', category: 'text', signature: 'upper(文本)', description: '转换为大写', example: 'upper("v3")', minArgs: 1, maxArgs: 1, returnType: 'string' },
   { name: 'trim', category: 'text', signature: 'trim(文本)', description: '去除首尾空白字符', example: 'trim(prop("备注"))', minArgs: 1, maxArgs: 1, returnType: 'string' },
   { name: 'split', category: 'text', signature: 'split(文本, 分隔符)', description: '按分隔符拆分为列表', example: 'split("a,b,c", ",")', minArgs: 2, maxArgs: 2, returnType: 'list' },
   { name: 'join', category: 'text', signature: 'join(列表, [分隔符])', description: '用分隔符将列表拼接为文本', example: 'join(prop("标签"), " / ")', minArgs: 1, maxArgs: 2, returnType: 'string' },
   { name: 'slice', category: 'text', signature: 'slice(文本或列表, 起始, [结束])', description: '截取子串或子列表', example: 'slice(prop("任务名称"), 0, 10)', minArgs: 2, maxArgs: 3, returnType: 'any' },
-  { name: 'substring', category: 'text', signature: 'substring(文本, 起始, [结束])', description: '按索引提取子字符串', example: 'substring("Boundless", 0, 5)', minArgs: 2, maxArgs: 3, returnType: 'string' },
+  { name: 'substring', category: 'text', signature: 'substring(文本, 起始, [结束])', description: '按索引提取子字符串', example: 'substring("AstraNoema", 0, 5)', minArgs: 2, maxArgs: 3, returnType: 'string' },
   { name: 'repeat', category: 'text', signature: 'repeat(文本, 次数)', description: '重复文本指定次数', example: 'repeat("★", 5)', minArgs: 2, maxArgs: 2, returnType: 'string' },
   { name: 'today', category: 'date', signature: 'today()', description: '返回当前本地日期 (YYYY-MM-DD)', example: 'dateBetween(prop("截止日期"), today(), "days")', minArgs: 0, maxArgs: 0, returnType: 'date', volatile: true },
   { name: 'now', category: 'date', signature: 'now()', description: '返回当前时间戳 (ISO)', example: 'formatDate(now(), "YYYY-MM-DD HH:mm")', minArgs: 0, maxArgs: 0, returnType: 'date', volatile: true },

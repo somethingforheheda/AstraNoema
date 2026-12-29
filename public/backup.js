@@ -126,7 +126,7 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
   if (!isBlob(file) || file.size < 21)
     throw new TransferError(
       "corrupt-source",
-      L("\u8BF7\u4F7F\u7528\u65E0\u754C\u7B14\u8BB0\u5BFC\u51FA\u7684 .ink \u5907\u4EFD", "Choose a valid .ink backup")
+      L("\u8BF7\u4F7F\u7528\u661F\u5FF5\u5BFC\u51FA\u7684 .ink \u5907\u4EFD", "Choose a valid .ink backup")
     );
   let header;
   try {
@@ -138,7 +138,7 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
     if (cause instanceof TransferError) throw cause;
     throw new TransferError(
       "corrupt-source",
-      L("\u8BF7\u4F7F\u7528\u65E0\u754C\u7B14\u8BB0\u5BFC\u51FA\u7684 .ink \u5907\u4EFD", "Choose a valid .ink backup"),
+      L("\u8BF7\u4F7F\u7528\u661F\u5FF5\u5BFC\u51FA\u7684 .ink \u5907\u4EFD", "Choose a valid .ink backup"),
       { cause }
     );
   }
@@ -146,7 +146,7 @@ async function readInkEnvelope(validateDoc, file, config = {}, signal, L = origi
   if (!/^INKSTONE1\n\d{10}\n$/.test(header))
     throw new TransferError(
       "corrupt-source",
-      L("\u8BF7\u4F7F\u7528\u65E0\u754C\u7B14\u8BB0\u5BFC\u51FA\u7684 .ink \u5907\u4EFD", "Choose a valid .ink backup")
+      L("\u8BF7\u4F7F\u7528\u661F\u5FF5\u5BFC\u51FA\u7684 .ink \u5907\u4EFD", "Choose a valid .ink backup")
     );
   const len = Number(header.slice(10, 20));
   if (!Number.isSafeInteger(len) || len < 2 || len > file.size - 21)

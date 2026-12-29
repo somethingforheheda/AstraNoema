@@ -27,7 +27,7 @@ def root_paths(folder):
     if active!=root and active.resolve().parent!=root/'releases':
         raise RuntimeError('Unexpected release location')
     if not all((active/f).is_file() for f in ('server.py','notebook_api.py','public/index.html','ops/linux.py')):
-        raise RuntimeError('Not a Boundless project')
+        raise RuntimeError('Not an AstraNoema project')
     return root,active
 
 
@@ -92,7 +92,7 @@ def start(root,active,mode):
             time.sleep(.2)
         raise RuntimeError('Installed project service failed its health check: '+mode)
     if state['LoadState']!='not-found':
-        raise RuntimeError('An existing Boundless unit is not ready. Check its status.')
+        raise RuntimeError('An existing AstraNoema unit is not ready. Check its status.')
     check_port(mode)
     owner=pwd.getpwnam('nobody')
     command=['systemd-run','--unit='+NAMES[mode],'--collect','--quiet','--service-type=exec',

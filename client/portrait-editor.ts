@@ -1,5 +1,5 @@
 import { S } from '../public/state.js'
-import { h, div, span, btn, ib, icon, modal, modalHead, closeModal, grow, toast, fail } from '../public/ui.js'
+import { L, h, div, span, btn, ib, icon, modal, modalHead, closeModal, grow, toast, fail } from '../public/ui.js'
 import { send, type Person } from './net'
 import { avatar, watchSession } from './widgets'
 import {
@@ -543,7 +543,7 @@ function launchPortraitEditor({ user, agentPick }: Subject, back: () => void) {
           agentPick.onSelect('dawn')
         },
         'btn small border',
-        '恢复默认无界 AI 头像',
+        L('恢复默认星念 AI 头像', 'Restore the default AstraNoema AI avatar'),
         16,
       )
     : null

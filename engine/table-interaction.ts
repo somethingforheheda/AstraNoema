@@ -1,5 +1,5 @@
 // Excel-grade table selection, multi-range management, Fill Handle series inference,
-// and edge auto-scrolling utilities for Boundless Notes V3.
+// and edge auto-scrolling utilities for AstraNoema V3.
 // Zero external dependencies; compiled to public/db-interact.js.
 
 export interface CellCoord {

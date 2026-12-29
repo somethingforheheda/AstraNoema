@@ -1,4 +1,4 @@
-// Deterministic synthetic dataset generator for Boundless Notes benchmarks & tests.
+// Deterministic synthetic dataset generator for AstraNoema benchmarks & tests.
 // Generates workspaces with Chinese long text, emoji, dates, multi-select tags,
 // status, relations, rollups, formulas, nulls, groups, inline SVG mock images, and deep sub-items.
 
@@ -83,7 +83,7 @@ function makeDate(rand, idx) {
 }
 
 /**
- * Build a complete Boundless workspace document matching schema: 1.
+ * Build a complete AstraNoema workspace document matching schema: 1.
  */
 export function generateWorkspace({ rows = 1000, cols = 20, seed = 20261223 } = {}) {
   const t0 = performance.now()
@@ -318,7 +318,7 @@ export function generateWorkspace({ rows = 1000, cols = 20, seed = 20261223 } = 
   return {
     doc: {
       schema: 1,
-      name: 'Boundless Bench',
+      name: 'AstraNoema Bench',
       home: homeId,
       pages,
       dbs,

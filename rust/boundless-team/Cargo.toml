@@ -3,7 +3,7 @@ name = "boundless-team"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Team server for Boundless Notes. Native SQLite, collaboration and OAuth with a private AI worker."
+description = "Team server for AstraNoema. Native SQLite, collaboration and OAuth with a private AI worker."
 
 [dependencies]
 boundless-formula = {path = "../boundless-formula"}

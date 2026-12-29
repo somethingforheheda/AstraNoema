@@ -1,7 +1,8 @@
 <div align="center">
-  <img src="public/boundless.svg" alt="无界笔记 · Boundless" width="76" height="76" />
-  <h1>无界笔记 · Boundless</h1>
-  <p><strong>开源、可私有部署的现代 Notion 替代品</strong></p>
+  <img src="public/boundless.svg" alt="星念 · AstraNoema" width="76" height="76" />
+  <h1>星念 · AstraNoema</h1>
+  <p><strong>会思考的工作空间。</strong></p>
+  <p>开源、可私有部署的现代 Notion 替代品</p>
   <p>块编辑器 · 三栏排版与 KaTeX 公式 · 8 视图数据库与原生图表 · 多工作区实时协作 · 大文件断点续传 · 内置 AI 与远程 MCP</p>
   <p>
     <a href="#45-秒产品演示">▶ 45 秒新版演示</a> ·
@@ -20,7 +21,7 @@
 
 ---
 
-**无界笔记（Boundless）** 把文档、多维表格和实时协作放在同一个自托管工作区里。笔记和附件由你保管。使用外部 AI 时，所选内容会发送给你配置的模型服务。
+**星念（AstraNoema）** 把文档、多维表格和实时协作放在同一个自托管工作区里。笔记和附件由你保管。使用外部 AI 时，所选内容会发送给你配置的模型服务。
 
 **团队版现已支持 Rust。** 日常笔记、权限校验、附件、实时协作和远程 MCP 都由 Rust 服务处理。需要内置 AI 时，再启用独立的 Python 进程。已有 Python 团队版可以沿用工作区数据。
 
@@ -30,7 +31,7 @@
 
 > 点击下方动图可直接打开带配乐的完整版演示视频（[`docs/assets/boundless-demo.mp4`](docs/assets/boundless-demo.mp4)，1280×720 · 45 秒）。
 
-[![无界笔记新版产品演示（点击观看完整有声视频）](docs/assets/demo-preview.gif)](docs/assets/boundless-demo.mp4)
+[![星念新版产品演示（点击观看完整有声视频）](docs/assets/demo-preview.gif)](docs/assets/boundless-demo.mp4)
 
 | 时间段 | 演示内容 |
 | --- | --- |
@@ -49,7 +50,7 @@
 
 每个页面由可自由拖放、嵌套与批量转换的内容块组成，支持两栏 / 三栏自由分栏、行内与块级 KaTeX 数学公式、标注框、折叠块、代码块、目录、网页书签、合并单元格简单表格，以及带侧边栏滚动位置保持的顺滑导航体验。
 
-![无界笔记现代工作区：三栏指标卡片、KaTeX 数学公式与原生柱状图](docs/assets/shot-workspace.png)
+![星念现代工作区：三栏指标卡片、KaTeX 数学公式与原生柱状图](docs/assets/shot-workspace.png)
 
 ### 2. 8 视图数据库与原生可视化图表（手动 & AI 均原生支持）
 
@@ -137,7 +138,7 @@ docker compose -f compose.team.yaml up -d --no-build --wait team
 <summary><strong>Rust 团队版部署提示词（推荐，内置 AI 可选）</strong></summary>
 
 ```text
-请通过已有 SSH 连接，在我的 Linux 服务器上部署无界笔记 Rust 团队版并验收。
+请通过已有 SSH 连接，在我的 Linux 服务器上部署星念 Rust 团队版并验收。
 仓库 https://github.com/somethingforheheda/boundless-notes
 先读 docs/rust-team.md、docs/team.md、docs/remote-mcp.md 和 SECURITY.md。
 确认目标主机、数据目录、已有版本和专用域名。安装软件、创建凭据、修改安全设置或共享服务前先问我。
@@ -170,7 +171,7 @@ docker compose -f compose.team.yaml up -d --no-build --wait team
 <summary><strong>Python 团队版部署提示词（沿用原有 Python 服务）</strong></summary>
 
 ```text
-请通过已有 SSH 连接帮我部署无界笔记团队版，仓库为 https://github.com/somethingforheheda/boundless-notes 。
+请通过已有 SSH 连接帮我部署星念团队版，仓库为 https://github.com/somethingforheheda/boundless-notes 。
 先读 docs/team.md、docs/remote-mcp.md 与 SECURITY.md。确认服务器、独立目录和域名。如已有数据，先确认版本和备份。
 不要覆盖旧库、改动其他项目或重启主机。安装软件、创建凭据、修改安全设置和共享服务前先征求同意。
 不要让我把密码、私钥或模型 Key 发到对话里。
@@ -196,7 +197,7 @@ docker compose -f compose.team.yaml up -d --no-build --wait team
 <summary><strong>Python 单人版部署提示词（轻量个人自托管 · 本机 stdio MCP）</strong></summary>
 
 ```text
-请直接帮我部署无界笔记（Boundless），执行命令并验证结果。
+请直接帮我部署星念（AstraNoema），执行命令并验证结果。
 仓库 https://github.com/somethingforheheda/boundless-notes
 
 我要在不同电脑上打开同一套笔记，笔记和附件都保存在我的 Linux 服务器上。

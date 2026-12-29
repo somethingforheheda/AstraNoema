@@ -1,5 +1,6 @@
 import { S, type NavigationOptions } from '../public/state.js'
 import {
+  L,
   btn, closeModal, copyText, dismiss, div, fail, grow, h, ib, icon, item, line, pop, pref, preferences, toast,
 } from '../public/ui.js'
 import { trashed, uid } from '../public/model.js'
@@ -58,13 +59,13 @@ export function chatPage(id = '', fromHistory = false, options: ChatOptions = {}
 function chatLayout(full: () => boolean) {
   hide(true)
   sidebarClosedIfNeeded()
-  const heading = h('h3', '', '无界 AI')
+  const heading = h('h3', '', L('星念 AI', 'AstraNoema AI'))
   const content = div('bl-pane-body')
   const bottom = div('bl-pane-foot')
   const head = div('')
   const pane = h(
     'section',
-    { class: 'bl-pane', 'data-pane': 'chat', 'aria-label': '无界 AI' },
+    { class: 'bl-pane', 'data-pane': 'chat', 'aria-label': L('星念 AI', 'AstraNoema AI') },
     head,
     content,
     bottom,

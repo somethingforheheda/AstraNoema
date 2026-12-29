@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Embeddable Rust + Axum core library for Boundless Notes.
+//! Embeddable Rust + Axum core library for AstraNoema.
 //!
 //! Can run either as a standalone CLI server (`boundless-core`) or be embedded
 //! directly inside a future macOS / Windows desktop shell (e.g. Tauri 2.0) on a

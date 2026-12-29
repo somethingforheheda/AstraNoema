@@ -3,7 +3,7 @@ name = "boundless-core"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Standalone zero-Python Rust + Axum core server for Boundless Notes with optional narrow AI sidecar boundary"
+description = "Standalone zero-Python Rust + Axum core server for AstraNoema with optional narrow AI sidecar boundary"
 
 [dependencies]
 axum = "0.8"

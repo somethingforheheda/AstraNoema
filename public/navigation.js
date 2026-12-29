@@ -1,5 +1,5 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
-import {S, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, canEditStructure, canDescribeDatabase, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
+import {S, activeWorkspaceName, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, canEditStructure, canDescribeDatabase, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection, currentCollection, watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
@@ -7,7 +7,7 @@ import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
-import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restoreParent, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, moveTo, invalidateDB, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
+import {windowTitle, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restoreParent, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, moveTo, invalidateDB, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput, captureFocusHint, restoreFocus, isFocusableVisible, rebindMenuIn, menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 import {setupSideMotion, slideSidebar, pulse, flashCopied, positions, reorder, motionPreference, reveal, animateUI} from './motion.js'
@@ -356,7 +356,7 @@ function workspaceMenu(target) {
   const r = pos(target);
   pop(r, [
     S.team?.accountItems(),
-    label(workspaceName(S.doc)),
+    label(activeWorkspaceName()),
     div(
       "workspace-info",
       icon(S.store.private ? "server" : "monitor", 20),
@@ -367,7 +367,7 @@ function workspaceMenu(target) {
       )
     ),
     S.store.config.authenticated ? item("lock", L("\u9000\u51FA\u767B\u5F55", "Sign out"), signOut) : null,
-    S.team && !S.team.admin ? null : item("pen", L("\u5DE5\u4F5C\u533A\u540D\u79F0", "Workspace name"), () => promptText(L("\u5DE5\u4F5C\u533A\u540D\u79F0", "Workspace name"), workspaceName(S.doc), (v) => {
+    S.team && !S.team.admin ? null : item("pen", L("\u5DE5\u4F5C\u533A\u540D\u79F0", "Workspace name"), () => promptText(L("\u5DE5\u4F5C\u533A\u540D\u79F0", "Workspace name"), activeWorkspaceName(), (v) => {
       if (v.trim()) change(v, () => {
         if (S.doc) S.doc.name = v.trim();
       }, "nav", null);
@@ -835,7 +835,7 @@ function search(initial = "", opts = {}) {
       if (e.key === "Enter" || e.key === " ") e.stopPropagation();
     };
     results.replaceChildren();
-    if (opts.root && !q) results.append(item("home", workspaceName(S.doc), () => {
+    if (opts.root && !q) results.append(item("home", activeWorkspaceName(), () => {
       closeModal();
       opts.pick?.(null);
     }));
@@ -858,7 +858,7 @@ function search(initial = "", opts = {}) {
         if (p.db && S.doc?.dbs[p.db]) trailParts.push(S.doc.dbs[p.db].title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database"));
         const trail = trailParts.join(" / ");
         const highlighted = detail ? highlightText(detail, q) : null;
-        const sub = detail ? trail ? [trail, " \xB7 ", highlighted] : highlighted : trail || workspaceName(S.doc);
+        const sub = detail ? trail ? [trail, " \xB7 ", highlighted] : highlighted : trail || activeWorkspaceName();
         const row = item(
           pageIcon(p, 20),
           div("grow", div("truncate result-name", highlightText(title(p), q)), div("truncate result-sub", sub)),
@@ -948,7 +948,7 @@ function search(initial = "", opts = {}) {
     div("search-options", kind, sort, grow(), span("meta", headline)),
     askAI,
     results,
-    div("search-footer", span("", L("\u2191\u2193 \u9009\u62E9\u3000\u21B5 \u6253\u5F00\u3000Esc \u5173\u95ED", "\u2191\u2193 Select\u3000\u21B5 Open\u3000Esc Close")), grow(), icon("page", 15), workspaceName(S.doc))
+    div("search-footer", span("", L("\u2191\u2193 \u9009\u62E9\u3000\u21B5 \u6253\u5F00\u3000Esc \u5173\u95ED", "\u2191\u2193 Select\u3000\u21B5 Open\u3000Esc Close")), grow(), icon("page", 15), activeWorkspaceName())
   ], { cls: "search-modal", width: 680, arrows: true, focus: box, title: headline, stack: opts.stack, close: () => {
     unwatch?.();
     sequence++;
@@ -1537,7 +1537,7 @@ function renderSidebar() {
     custom?.footer,
     div(
       "side-bottom",
-      S.team && !S.team.public ? S.team.profileButton() : btn(null, [S.team?.workspaceLogo?.() || h("img", { class: "workspace-logo", src: $('link[rel="icon"][type="image/svg+xml"]')?.href || "/boundless.svg?v=2", alt: "", width: 20, height: 20 }), span("truncate", workspaceName(S.doc)), icon("down", 13)], (_e, b) => workspaceMenu(b), "btn"),
+      S.team && !S.team.public ? S.team.profileButton() : btn(null, [S.team?.workspaceLogo?.() || h("img", { class: "workspace-logo", src: $('link[rel="icon"][type="image/svg+xml"]')?.href || "/boundless.svg?v=2", alt: "", width: 20, height: 20 }), span("truncate", activeWorkspaceName()), icon("down", 13)], (_e, b) => workspaceMenu(b), "btn"),
       ib("help", L("\u5E2E\u52A9\u548C\u5FEB\u6377\u952E", "Help & shortcuts"), shortcutHelp),
       ib("grid", L("\u5DE5\u4F5C\u533A\u5DE5\u5177", "Workspace tools"), (_e, b) => sidebarMore(b))
     ),
@@ -1613,7 +1613,7 @@ function topActions(p) {
   ];
 }
 function syncWindowTitle(p = page(), chat = !!S.team?.ai.inChatPage()) {
-  const next = (chat ? L("\u65E0\u754C AI", "Boundless AI") : title(p)) + " \xB7 " + workspaceName(S.doc);
+  const next = windowTitle(chat ? L("\u661F\u5FF5 AI", "AstraNoema AI") : title(p), activeWorkspaceName());
   if (document.title !== next) document.title = next;
 }
 function renderBar() {

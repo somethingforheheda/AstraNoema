@@ -1,4 +1,4 @@
-import { btn, div, h, icon, span } from '../public/ui.js'
+import { L, btn, div, h, icon, span } from '../public/ui.js'
 import { decodeLook, encodeLook, portraitUrl, presets, randomLook, type Style } from './portraits'
 
 // Map legacy preset names onto the custom portrait library so old agents render cleanly too.
@@ -69,7 +69,7 @@ export function appearance(initial = 'dawn', onCustomize?: () => void) {
     return choice
   })
   const options = div({ class: 'bl-avatar-styles', role: 'group', 'aria-label': '代理头像' }, choices)
-  const reset = btn('undo', '恢复默认', () => set('dawn'), 'btn small border', '恢复默认无界 AI 头像', 14)
+  const reset = btn('undo', '恢复默认', () => set('dawn'), 'btn small border', L('恢复默认星念 AI 头像', 'Restore the default AstraNoema AI avatar'), 14)
   reset.disabled = value === 'dawn'
   const actions = div(
     'bl-avatar-actions',

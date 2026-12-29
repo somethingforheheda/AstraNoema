@@ -32,7 +32,7 @@ def served_origin(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Boundless Team · local service")
+    parser = argparse.ArgumentParser(description="AstraNoema Team · local service")
     parser.add_argument("--data", type=Path, default=Path(".team-data"))
     parser.add_argument("--port", type=int, default=29664)
     parser.add_argument(
@@ -50,7 +50,7 @@ def main():
             if eligible(db) or db.execute("SELECT 1 FROM meta WHERE k='claim'").fetchone():
                 parser.error("请先通过本机服务完成所有者设置或旧数据认领，再指定 --origin")
         site.cli_host = "127.0.0.1:" + str(args.port)
-    print("Boundless Team · " + site.origin, flush=True)
+    print("AstraNoema Team · " + site.origin, flush=True)
     uvicorn.run(
         app_for(site),
         host="127.0.0.1",

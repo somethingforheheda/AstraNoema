@@ -1,1 +1,1 @@
-"""Project-specific packaging, deployment and backup helpers for Boundless."""
+"""Project-specific packaging, deployment and backup helpers for AstraNoema."""

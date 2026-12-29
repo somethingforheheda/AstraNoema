@@ -407,7 +407,7 @@ export class Sync {
           btn('download', '下载草稿', () => {
             if (!cache.valid() || !this.session.live) return
             const current = plan()
-            if (current.delta) download(new Blob([JSON.stringify(current.delta, null, 2)]), 'boundless-draft.json')
+            if (current.delta) download(new Blob([JSON.stringify(current.delta, null, 2)]), 'astranoema-draft.json')
           }, 'btn border'),
           btn(null, '稍后', closeModal, 'btn border'),
           ready ? btn(null, '恢复修改', () => void resume().catch(fail), 'btn primary') : null),
@@ -1048,7 +1048,7 @@ export class Sync {
             div('modal-body', e.message, '。可以先导出本次修改。重新载入会丢弃未同步的修改。'),
             div(
               'modal-foot',
-              btn('download', '导出修改', () => download(new Blob([JSON.stringify(changes)]), 'boundless-draft.json'), 'btn border'),
+              btn('download', '导出修改', () => download(new Blob([JSON.stringify(changes)]), 'astranoema-draft.json'), 'btn border'),
               btn('refresh', '重新载入', () => {
                 if (!this.paused || !isCurrent() || resolved) return
                 resolved = true
@@ -1290,7 +1290,7 @@ export class Sync {
         ),
         div(
           'modal-foot',
-          btn('download', '备份草稿', () => download(new Blob([readableDraft(local)]), 'boundless-draft.txt'), 'btn border'),
+          btn('download', '备份草稿', () => download(new Blob([readableDraft(local)]), 'astranoema-draft.txt'), 'btn border'),
           both && btn(null, '保留两边内容', () => choose(both), 'btn border'),
           btn(null, '采用共享版本', () => choose(remote), 'btn border'),
           btn(null, '采用我的版本', () => choose(local), 'btn primary'),

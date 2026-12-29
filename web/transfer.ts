@@ -3,10 +3,10 @@ import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types
 import type {DirectoryFileLike} from './archive.js'
 import {pageFont, type PageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
+import {S,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
 import {importFingerprint,openReceipt} from './import-receipt.js'
 import type {ImportReceipt} from './import-receipt.js'
-import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
+import {clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptEdit,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
 import {uniqueName,typeName} from './properties.js'
@@ -804,7 +804,7 @@ async function exportReadable(): Promise<void>{
     if(!entries.length)return toast(L('没有可导出的页面','No pages to export'))
     const zip=await transferTask(L('正在打包 Markdown 和附件','Exporting Markdown & attachments'),
       (signal,update)=>writeZip(entries,update,signal))
-    download(zip,safeFilename(workspaceName(doc)+'-'+new Date().toISOString().slice(0,10)+'.zip','workspace.zip'))
+    download(zip,safeFilename(activeWorkspaceName(doc)+'-'+new Date().toISOString().slice(0,10)+'.zip','workspace.zip'))
     toast(L('已打包 ','Packed ')+entries.length+L(' 个文件',' files'))
   }catch(e){reportTransferError(e)}
 }

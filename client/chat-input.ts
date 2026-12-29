@@ -1,5 +1,5 @@
 import { S, title } from '../public/state.js'
-import { confirmAction, pref, stop, toast } from '../public/ui.js'
+import { L, confirmAction, pref, stop, toast } from '../public/ui.js'
 import { uid } from '../public/model.js'
 import { active, cfg, needModel } from './ai-config'
 import type { AgentGrant } from './ai-sources'
@@ -69,7 +69,7 @@ export class ChatInput {
     if (this.sources.removed) toast('已移除不可用的 AI 来源')
     const ask = this.field = promptField(
       options.prompt || (this.sources.layoutOnly ? designPrompt : ''),
-      env.full() ? '询问无界 AI' : '询问任何问题，输入 @ 引用页面',
+      env.full() ? L('询问星念 AI', 'Ask AstraNoema AI') : '询问任何问题，输入 @ 引用页面',
       page => { if (this.sources.availablePage(page)) env.visit(page) },
       this.sources.availablePage,
     )

@@ -402,9 +402,9 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
         .filter(|p| s.role(p.s()) > 0)
         .collect::<Vec<_>>();
     let name = if s.u.member() {
-        meta(s.db, "name")?
+        crate::workspaces::display_name(s.db, &s.site.id)?
     } else {
-        "无界笔记".into()
+        "星念 · AstraNoema".into()
     };
     // Serialize each visible record while the read transaction is pinned. Never
     // materialize a second full document when a workspace has many rows.

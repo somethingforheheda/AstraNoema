@@ -16,7 +16,7 @@ import type {
   WorkspaceDelta,
 } from './types.js'
 import type { BackupPlan, StoreConfigLike } from './backup.js'
-import { uid, clone, same, safeURL, has, validateDoc } from './model.js'
+import { uid, clone, same, safeURL, has, validateDoc, productName } from './model.js'
 import { levelOf, MAX_LEVELS, removeLevel } from './page-layout.js'
 import { readInkEnvelope, isRecord, isBlob, isSafeIdentifier, FORBIDDEN_KEYS, TransferError } from './backup.js'
 
@@ -365,7 +365,7 @@ function checkBackupDoc(value: unknown, localize = (zh: string, _en: string) => 
 // Old v1 files may omit timestamps and the sequence counter. Keep preview
 // and cancelled plans untouched; apply defaults only to a successful restore.
 function completeLegacyBackup(doc: NotebookDoc): void {
-  doc.name ??= '无界笔记'
+  doc.name ??= productName
   doc.home ??= null
   const missingSeq = new Set<string>()
   for (const db of Object.values(doc.dbs)) {
@@ -576,7 +576,7 @@ export class NotebookStore {
     if (!isHeadMeta(meta)) invalidLocal('索引')
     const doc: NotebookDoc = {
       schema: meta.schema ?? 1,
-      name: meta.name ?? '无界笔记',
+      name: meta.name ?? productName,
       home: meta.home ?? null,
       favorites: meta.favorites ?? [],
       pages: readShards(pageList, meta.pageOrder, isStoredPage, '页面'),
@@ -765,7 +765,7 @@ export class NotebookStore {
               }
             }
             const prevMeta: UndoMetaSnapshot = {
-              name: headMeta.name ?? '无界笔记',
+              name: headMeta.name ?? productName,
               home: headMeta.home ?? null,
               favorites: headMeta.favorites || [],
             }

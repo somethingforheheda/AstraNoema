@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Boundless (loopback)",
+    "title": "AstraNoema (loopback)",
     "version": "1.4.0"
   },
   "servers": [

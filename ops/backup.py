@@ -71,7 +71,7 @@ def create(folder,out):
 def manifest(reader):
     prefix=reader.read(21)
     if not re.fullmatch(rb'INKSTONE1\n[0-9]{10}\n',prefix):
-        raise ValueError('Not a Boundless backup')
+        raise ValueError('Not an AstraNoema backup')
     length=int(prefix[10:20])
     if server.MAX_DOCUMENT and length>server.MAX_DOCUMENT+2097152:
         raise ValueError('Manifest exceeds INK_MAX_WORKSPACE_BYTES')

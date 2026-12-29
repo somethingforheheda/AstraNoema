@@ -228,7 +228,7 @@ def openapi():
                          '409':{'description':'Revision or idempotency conflict'},
                          '422':{'description':'Incorrect arguments'},
                          '423':{'description':'Page or database is locked'}}}}
-    return {'openapi':'3.1.0','info':{'title':'Boundless (loopback)','version':'1.4.0'},
+    return {'openapi':'3.1.0','info':{'title':'AstraNoema (loopback)','version':'1.4.0'},
             'servers':[{'url':'http://127.0.0.1:18644'}],'paths':paths}
 
 
@@ -490,7 +490,7 @@ def make_page(title='',parent=None,icon='',markdown='',**extra):
 
 
 def new_doc():
-    return dict(schema=1,name='无界笔记',home=None,pages={},dbs={},favorites=[])
+    return dict(schema=1,name='星念 · AstraNoema',home=None,pages={},dbs={},favorites=[])
 
 
 def page_hidden(doc,page):
@@ -619,7 +619,7 @@ def slice_results(items,args):
 
 def read_note(doc,name,args):
     if name=='workspace_info':
-        return {'name':'无界笔记' if doc['name']=='墨页' else doc['name'],'homepage':doc.get('home'),
+        return {'name':'星念 · AstraNoema' if doc['name']=='墨页' else doc['name'],'homepage':doc.get('home'),
                 'page_count':sum(not p.get('db') and not page_hidden(doc,p) for p in doc['pages'].values()),
                 'record_count':sum(bool(p.get('db')) and not p.get('template') and not page_hidden(doc,p) for p in doc['pages'].values()),
                 'database_count':sum(not d.get('trash') and not page_hidden(doc,doc['pages'].get(d.get('page'))) for d in doc['dbs'].values())}
