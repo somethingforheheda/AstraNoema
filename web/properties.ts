@@ -278,22 +278,41 @@ function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>v
     after?.()
   },hint,rows[0])
 }
+// A picker can outlive a remote replacement of the host, the rows or either
+// database. Resolve its logical targets together before any mutation.
+function pickerCells(ctx:PropertyContext,rows:Page[],c:Column){
+  const {doc,team}=S
+  if(!doc||!rows.length||ctx.locked)return null
+  const db=doc.dbs[ctx.db.id],host=doc.pages[ctx.p.id],current=column(db,c.id)
+  if(!db||db.trash||trashed(doc,host)||trashed(doc,doc.pages[db.page])||!current||current.type!==c.type||
+    current.target!==c.target||current.mirror!==c.mirror||current.single!==c.single||
+    team?.columnLocked(ctx,current))return null
+  if(ctx.detail){
+    if(host.db!==db.id||host.id!==S.pageId&&host.id!==S.peekId)return null
+  }else{
+    const mounted=S.context?.(ctx.b.id)
+    if(!mounted?.root.isConnected||mounted.p!==host||mounted.db!==db||mounted.locked||
+      mounted.v.id!==ctx.v.id||mounted.filterUser!==ctx.filterUser)return null
+  }
+  if(team&&(team.role(host)<1||(team.info.dbRoles[db.id]??(team.public||S.base?.dbs[db.id]?0:5))<3))return null
+  const records=rows.map(r=>doc.pages[r.id])
+  if(records.some(p=>!p||p.db!==db.id||trashed(doc,p)||p.locked||team&&!team.canEdit(p)))return null
+  return {doc,db,records,current}
+}
 function commitMulti(ctx:PropertyContext,rows:Page[],c:Column,added:string[]=[],removed:string[]=[],before?:(()=>void)|null){
-  const doc=S.doc
-  if(!doc)return
-  const db=doc.dbs[ctx.db.id],current=column(db,c.id)
-  if(!db||db.trash||ctx.locked||doc.pages[db.page]?.locked||!current||current.type!==c.type||S.team?.columnLocked(ctx,c))return
-  rows=rows.map(r=>doc.pages[r.id])
-  if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)))return selectionChanged()
-  c=current
-  viewChange({...ctx,db},()=>{
+  const live=pickerCells(ctx,rows,c)
+  if(!live)return selectionChanged()
+  const {doc,db,records,current}=live
+  if(current.type==='person'&&S.team&&added.some(id=>!S.team?.info.people?.some(u=>u.id===id&&!u.disabled&&u.kind!=='anonymous')))return selectionChanged()
+  // A linked host can be read-only while its source records are writable.
+  // Use the current record for both identity and permission checks.
+  change(current.name,()=>{
     before?.()
-    for(const rec of rows){
-      if(rec.locked)continue
-      const existing=cell(doc,rec,c)||[]
-      if(stringValues(existing))setCell(doc,rec,c,applyMultiDelta(existing,added,removed))
+    for(const rec of records){
+      const existing=cell(doc,rec,current)||[]
+      if(stringValues(existing))setCell(doc,rec,current,applyMultiDelta(existing,added,removed))
     }
-  })
+  },'db:'+db.id,records[0])
 }
 function optionEdit(ctx:PropertyContext,c:ChoiceColumn,option:ColumnOption,target:Target,back?:()=>void){
   const r=pos(target)
@@ -326,7 +345,8 @@ function bindCellPicker(panel:CellPanel|null,ctx:PropertyContext,rows:Page[],c:C
 function tagsPicker(ctx:PropertyContext,rows:Page[],c:ChoiceColumn,target:Target,initial=''){
   const r=pos(target),multi=c.type==='multi'
   const selected=():string[]=>{
-    const value=S.doc&&cell(S.doc,rows[0],c)
+    const live=pickerCells(ctx,rows,c)
+    const value=live&&cell(live.doc,live.records[0],live.current)
     if(multi)return stringValues(value)?[...value]:[]
     return typeof value==='string'&&value?[value]:[]
   }
@@ -341,32 +361,46 @@ function tagsPicker(ctx:PropertyContext,rows:Page[],c:ChoiceColumn,target:Target
   }})
   const reopen=()=>tagsPicker(ctx,rows,c,r)
   function choose(name:string,remove=false,newName=false){
-    const prev=selected()
-    const addOption=newName?()=>c.options.push({name,color:colors[(c.options.length+4)%colors.length]}):null
+    const live=pickerCells(ctx,rows,c)
+    if(!live||!isChoiceColumn(live.current))return selectionChanged()
+    const current=live.current
+    const found=current.options.find(o=>newName?o.name.toLowerCase()===name.toLowerCase():o.name===name)
+    if(newName&&found)name=found.name
+    if(newName&&!found&&(ctx.configLocked||!liveConfig(ctx,c.id)))return selectionChanged()
+    if(!newName&&name&&!remove&&!found)return selectionChanged()
+    const addOption=newName&&!found?()=>{
+      current.options.push({name,color:colors[(current.options.length+4)%colors.length]})
+      invalidateDB(live.db,live.doc)
+    }:null
     if(!multi){
       dismiss()
       commit(ctx,rows,c,remove?'':name,addOption)
       return
     }
-    const removing=remove||prev.includes(name)
-    commitMulti(ctx,rows,c,removing?[]:[name],removing?[name]:[],addOption)
+    // Preserve the user's visible add/remove intent if a peer chose the
+    // same item before this click. Apply that delta to the latest values.
+    commitMulti(ctx,rows,c,remove?[]:[name],remove?[name]:[],addOption)
     text.value='';draw();text.focus()
   }
   function draw(){
+    const live=pickerCells(ctx,rows,c)
+    if(!live||!isChoiceColumn(live.current))return
+    const current=live.current
     const q=text.value.trim().toLowerCase(),items=selected()
     chips.replaceChildren(...items.map(name=>{
-      const chip=labelFor(c,name)
+      const chip=labelFor(current,name)
       chip.append(ib('x',L('移除','Remove'),()=>choose(name,true),'tiny',12))
       return chip
     }))
     results.replaceChildren(label(L('选择选项或创建一个','Select an option or create one')))
-    for(const o of c.options.filter(o=>o.name.toLowerCase().includes(q))){
-      const option=item(null,labelFor(c,o.name),()=>choose(o.name),items.includes(o.name)?icon('check',15):null,'tag-option keep')
-      const handle=ib('more',L('编辑选项','Edit option'),(_e:MouseEvent,t:HTMLButtonElement)=>optionEdit(ctx,c,o,t,reopen),'tiny',16)
+    for(const o of current.options.filter(o=>o.name.toLowerCase().includes(q))){
+      const checked=items.includes(o.name)
+      const option=item(null,labelFor(current,o.name),()=>choose(o.name,multi&&checked),checked?icon('check',15):null,'tag-option keep')
+      const handle=ib('more',L('编辑选项','Edit option'),(_e:MouseEvent,t:HTMLButtonElement)=>optionEdit(ctx,current,o,t,reopen),'tiny',16)
       results.append(div('option-line',option,!ctx.configLocked?handle:null))
     }
-    if(q&&!c.options.some(o=>o.name.toLowerCase()===q)&&!ctx.configLocked){
-      results.append(item('plus',[span('',L('新建','Create')),tag(text.value.trim(),colors[(c.options.length+4)%colors.length])],()=>choose(text.value.trim(),false,true),null,'tag-option keep'))
+    if(q&&!current.options.some(o=>o.name.toLowerCase()===q)&&!ctx.configLocked){
+      results.append(item('plus',[span('',L('新建','Create')),tag(text.value.trim(),colors[(current.options.length+4)%colors.length])],()=>choose(text.value.trim(),false,true),null,'tag-option keep'))
     }
     if(!multi&&items.length)results.append(item('x',L('清空','Clear'),()=>choose('',true),null,'keep'))
     $('.tag-option',results)?.classList.add('current')
@@ -378,15 +412,24 @@ function tagsPicker(ctx:PropertyContext,rows:Page[],c:ChoiceColumn,target:Target
 function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
   const r=pos(target),destination=c.target&&S.doc?.dbs[c.target]
   if(!destination)return toast(L('请在属性设置中选择目标数据库。','Choose a database in property settings.'))
-  const dest=destination
-  const canCreateInDest=!dest.locked&&!S.doc?.pages[dest.page]?.locked&&(!S.team||(S.team.info?.dbRoles?.[dest.id]??5)>=3)
+  const destId=destination.id
+  const resolve=()=>{
+    const live=pickerCells(ctx,rows,c)
+    if(!live||live.current.target!==destId)return null
+    const dest=live.doc.dbs[destId]
+    if(!dest||dest.trash||trashed(live.doc,live.doc.pages[dest.page]))return null
+    const canCreate=!dest.locked&&!live.doc.pages[dest.page].locked&&
+      (!S.team||(S.team.info.dbRoles[dest.id]??(S.team.public||S.base?.dbs[dest.id]?0:5))>=3)
+    return {...live,dest,canCreate}
+  }
   const list=div('menu-scroll'),query=input('',L('搜索或新建页面…','Search or create page…'),draw,{onkeydown:(e:KeyboardEvent)=>{
     if(e.key==='Enter'&&!e.isComposing){stop(e);($('.current',list)||$('.item',list))?.click()}
   }})
   function draw(){
-    const doc=S.doc
-    if(!doc)return
-    const selected=cell(doc,rows[0],c)
+    const live=resolve()
+    if(!live){list.replaceChildren(note(L('关联或权限已变更，请重新打开。','The relation or access changed. Reopen the picker.')));return}
+    const {doc,dest,current,records}=live
+    const selected=cell(doc,records[0],current)
     if(!stringValues(selected))return
     const selectedSet=new Set(selected)
     const term=query.value.trim(),lower=term.toLowerCase()
@@ -395,16 +438,22 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
     let shown=0,totalMatches=0
     const appendCandidate=(id: string)=>{
       const p=doc.pages[id]
-      if(trashed(S.doc,p))return
+      if(!p||p.db!==dest.id||trashed(doc,p))return
       if(lower&&!title(p).toLowerCase().includes(lower))return
       totalMatches++
       if(shown>=MAX_SHOWN)return
       shown++
       list.append(item(pageIcon(p),title(p),()=>{
-        const removing=selected.includes(id)
-        if(c.single)commit(ctx,rows,c,removing?[]:[id])
-        else commitMulti(ctx,rows,c,removing?[]:[id],removing?[id]:[])
-        if(c.single)dismiss();else{query.value='';draw();query.focus()}
+        const latest=resolve()
+        const target=latest?.doc.pages[id]
+        if(!latest||!target||target.db!==destId||trashed(latest.doc,target)){
+          draw()
+          return selectionChanged()
+        }
+        const removing=selectedSet.has(id)
+        if(latest.current.single)commit(ctx,rows,latest.current,removing?[]:[id])
+        else commitMulti(ctx,rows,latest.current,removing?[]:[id],removing?[id]:[])
+        if(latest.current.single)dismiss();else{query.value='';draw();query.focus()}
       },selectedSet.has(id)?icon('check',15):null,'keep'))
     }
     // Always surface already-linked records first, then cap remaining candidates for 100k DBs
@@ -418,20 +467,26 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
     if(totalMatches>shown){
       list.append(note(L('已显示前 '+shown+' 条，共 '+totalMatches+' 条；输入关键词精确定位','Showing first '+shown+' of '+totalMatches+'; type to filter')))
     }
-    if(term&&canCreateInDest)list.append(item('plus',L('新建 ','Create ')+term,()=>{
-      viewChange(ctx,()=>{
-        if(!S.doc)return
-        const p=row(S.doc,dest,term)
-        for(const rec of rows){
-          if(rec.locked)continue
-          const existing=cell(S.doc,rec,c)||[]
-          if(!stringValues(existing))continue
-          setCell(S.doc,rec,c,c.single?[p.id]:[...new Set([...existing,p.id])])
+    if(term&&live.canCreate)list.append(item('plus',L('新建 ','Create ')+term,()=>{
+      const latest=resolve()
+      if(!latest?.canCreate)return selectionChanged()
+      const {doc,db,records,current,dest}=latest
+      // Allocate and link in one change, using the same live document for
+      // both the new page and the target database's order and sequence.
+      change(current.name,()=>{
+        const p=row(doc,dest,term)
+        for(const rec of records){
+          const existing=cell(doc,rec,current)||[]
+          if(stringValues(existing))setCell(doc,rec,current,current.single?[p.id]:applyMultiDelta(existing,[p.id]))
         }
-      })
-      if(c.single)dismiss();else{query.value='';draw();query.focus()}
+      },'db:'+db.id,records[0])
+      if(current.single)dismiss();else{query.value='';draw();query.focus()}
     },null,'keep'))
-    if(selected.length)list.append(item('x',L('清除关联','Clear relations'),()=>commit(ctx,rows,c,[])))
+    if(selected.length)list.append(item('x',L('清除关联','Clear relations'),()=>{
+      const latest=resolve()
+      if(!latest)return selectionChanged()
+      commit(ctx,rows,latest.current,[])
+    }))
     $('.item',list)?.classList.add('current')
   }
   draw()

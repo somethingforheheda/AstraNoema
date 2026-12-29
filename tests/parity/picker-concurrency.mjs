@@ -1,0 +1,204 @@
+// A visible picker may outlive one or more incoming row/database versions.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
+
+function fixtures() {
+  const page = (id, title, extra = {}) => ({
+    id, created: 1, updated: 1, title, parent: null, props: {}, blocks: [], ...extra,
+  })
+  const block = (id, db, linked = false) => ({
+    id, type: 'database', db, linked, html: '',
+    views: [{ id: id + '_view', layout: 'table', name: 'Table', filters: [], sorts: [], hidden: [], widths: {}, wrap: {}, calc: {} }],
+  })
+  const title = { id: 'title', name: 'Title', type: 'title', width: 150, options: [] }
+  const options = ['Alpha', 'Beta', 'Gamma'].map(name => ({ name, color: 'blue' }))
+  return {
+    dbs: {
+      source: { id: 'source', page: 'host', title: 'Tickets', order: ['ticket'], seq: 1, templates: [], columns: [
+        title, { id: 'tags', name: 'Tags', type: 'multi', options, width: 150 },
+        { id: 'project', name: 'Project', type: 'relation', target: 'projects', width: 160, options: [] },
+        { id: 'memo', name: 'Memo', type: 'text', width: 120, options: [] },
+        { id: 'staff', name: 'Staff', type: 'person', width: 135, options: [] },
+      ] },
+      projects: { id: 'projects', page: 'target', title: 'Projects', order: ['first'], seq: 1, templates: [], columns: [title] },
+    },
+    pages: {
+      host: page('host', 'Ticket list', { blocks: [block('grid', 'source')] }),
+      mirror: page('mirror', 'Dashboard', { blocks: [block('mirror_grid', 'source', true)] }),
+      ticket: page('ticket', 'Example', { parent: 'host', db: 'source', num: 1, props: { tags: ['Alpha'] },
+        blocks: [{ type: 'text', id: 'content', html: 'Ticket body' }] }),
+      target: page('target', 'Project list', { blocks: [block('targets', 'projects')] }),
+      first: page('first', 'Original project', { parent: 'target', db: 'projects', num: 1 }),
+    },
+  }
+}
+
+async function run(work) {
+  await withWorkspace(async (base, browser) => {
+    const { headers, authenticated } = await newOwner(base)
+    const url = base + '/api/team'
+    const owner = async (action, fields = {}) => {
+      const response = await fetch(url, { method: 'POST', headers: authenticated, body: JSON.stringify({ action, ...fields }) })
+      assert.equal(response.status, 200, action)
+      return response.json()
+    }
+    const { code } = await owner('invite', { kind: 'member', role: 4 })
+    const page = await openPage(browser, base)
+    const joined = await page.request.post(url, { headers, data: {
+      action: 'join', invite: code, username: 'writer', name: 'Writer', password: randomUUID(),
+    } })
+    assert.equal(joined.status(), 200)
+    const read = async () => (await owner('sync')).doc
+    const user = (await (await page.request.post(url, { headers, data: { action: 'sync' } })).json()).user.id
+    const grant = (id, role) => owner('grant', { page: id, role, target: user })
+    const update = async patch => {
+      const { rev, access, versions, doc } = await owner('sync')
+      await owner('commit', { since: rev, access, versions, delta: patch(doc), request: randomUUID() })
+    }
+    await update(fixtures)
+    await grant('target', 4)
+    await grant('host', 4)
+    await grant('mirror', 1)
+    const errors = []
+    page.on('pageerror', err => errors.push(err.message))
+    page.setDefaultTimeout(8500)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const open = async id => {
+      await page.goto(base + '/#/' + id)
+      await waitForEditor(page, id)
+    }
+    const cell = id => page.locator('.db-row[data-row=ticket] .db-cell[data-col="' + id + '"]')
+    const option = name => page.locator('#pop .tag-option').filter({ hasText: name })
+    const save = async act => {
+      const pending = page.waitForResponse(r => r.url() === url && r.request().postDataJSON()?.action === 'commit')
+      await act()
+      const response = await pending
+      assert.equal(response.status(), 200)
+      return read()
+    }
+    const receive = async (patch, predicate) => {
+      const ready = page.waitForResponse(async r => r.url() === url && r.request().postDataJSON()?.action === 'sync'
+        && predicate((await r.json()).doc))
+      await update(patch)
+      await ready
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    }
+    try {
+      await work({ page, open, cell, option, save, receive, read, grant })
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+}
+
+test('multi-select saves after host and detail replacements, including inside a read-only linked page', async () => {
+  await run(async ({ page, open, cell, option, save, receive, read }) => {
+    await open('host')
+    await cell('tags').click()
+    await option('Beta').waitFor()
+    await receive(doc => {
+      const host = doc.pages.host
+      host.blocks.unshift({ id: 'intro', type: 'text', html: 'New intro' })
+      return { pages: { host } }
+    }, doc => doc?.pages?.host?.blocks[0]?.id === 'intro')
+    let doc = await save(() => option('Beta').click())
+    assert.deepEqual(doc.pages.ticket.props.tags, ['Alpha', 'Beta'])
+    await page.keyboard.press('Escape')
+    await open('ticket')
+    await page.locator('.row-props[data-record=ticket] .prop-value[aria-label=Tags]').click()
+    await option('Gamma').waitFor()
+    await receive(doc => {
+      const ticket = doc.pages.ticket
+      ticket.props.memo = 'Also saved'
+      ticket.props.tags = ['Beta']
+      return { pages: { ticket } }
+    }, doc => doc?.pages?.ticket?.props?.memo === 'Also saved')
+    doc = await save(() => option('Gamma').click())
+    assert.deepEqual(doc.pages.ticket.props.tags, ['Beta', 'Gamma'])
+    assert.equal(doc.pages.ticket.props.memo, 'Also saved')
+    await page.keyboard.press('Escape')
+    await open('mirror')
+    const mirror = (await read()).pages.mirror
+    await cell('tags').click()
+    doc = await save(() => option('Alpha').click())
+    assert.deepEqual(doc.pages.ticket.props.tags, ['Beta', 'Gamma', 'Alpha'])
+    assert.deepEqual(doc.pages.mirror, mirror)
+    await page.keyboard.press('Escape')
+    await cell('staff').click()
+    doc = await save(() => page.locator('#pop .item').filter({ hasText: 'Writer' }).click())
+    assert.equal(doc.pages.ticket.props.staff.length, 1)
+    await cell('project').click()
+    doc = await save(() => page.locator('#pop .item').filter({ hasText: 'Original project' }).click())
+    assert.deepEqual(doc.pages.ticket.props.project, ['first'])
+    assert.deepEqual(doc.pages.mirror, mirror)
+  })
+})
+
+test('creating from an open relation picker uses the new order and preserves a peer addition', async () => {
+  await run(async ({ page, open, cell, receive, save, grant, read }) => {
+    await open('host')
+    await cell('project').click()
+    const input = page.locator('#pop input')
+    await input.fill('New project')
+    const create = page.locator('#pop .item').filter({ hasText: 'New project' })
+    await create.waitFor()
+    await receive(doc => {
+      const projects = doc.dbs.projects
+      projects.seq++
+      projects.order.push('peer')
+      return { pages: { peer: { ...doc.pages.first, id: 'peer', title: 'Another project', num: projects.seq } }, dbs: { projects } }
+    }, doc => !!doc?.pages?.peer)
+    const doc = await save(() => create.click())
+    const order = doc.dbs.projects.order
+    assert.deepEqual(order.slice(0, 2), ['first', 'peer'])
+    assert.equal(order.length, 3)
+    assert.equal(doc.pages[order[2]].num, 3)
+    assert.equal(doc.pages[order[2]].title, 'New project')
+    assert.deepEqual(doc.pages.ticket.props.project, [order[2]])
+    assert.equal(await page.locator('#dialog .modal').count(), 0)
+    await page.keyboard.press('Escape')
+    await cell('project').click({ position: { x: 4, y: 4 } })
+    await input.fill('Must not be created')
+    const old = await page.locator('#pop .item').filter({ hasText: 'Must not be created' }).elementHandle()
+    const revoked = page.waitForResponse(async r => r.url().endsWith('/api/team') &&
+      r.request().postDataJSON()?.action === 'sync' && (await r.json()).dbRoles?.projects === 1)
+    await grant('target', 1)
+    await revoked
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    if (await old.evaluate(el => el.isConnected)) await old.click()
+    assert.deepEqual((await read()).dbs.projects.order, order)
+    assert.equal(await page.locator('#dialog .modal').count(), 0)
+  })
+})
+
+test('visible tag actions merge peer values and create options on the current schema', async () => {
+  await run(async ({ page, open, cell, option, save, receive, read }) => {
+    await open('host')
+    await cell('tags').click()
+    await option('Beta').waitFor()
+    await receive(doc => {
+      const ticket = doc.pages.ticket
+      ticket.props.tags = ['Alpha', 'Gamma', 'Beta']
+      return { pages: { ticket } }
+    }, doc => doc?.pages?.ticket?.props?.tags?.includes('Gamma'))
+    // Clicking what was an unchecked option should not reverse the peer's add.
+    await option('Beta').click()
+    await page.locator('#pop .chosen-tags').getByText('Gamma', { exact: true }).waitFor()
+    assert.ok((await page.locator('#pop .chosen-tags').innerText()).includes('Beta'))
+    await receive(doc => {
+      const source = doc.dbs.source
+      source.columns.find(c => c.id === 'tags').options.push({ name: 'Delta', color: 'green' })
+      return { dbs: { source } }
+    }, doc => doc?.dbs?.source?.columns?.find(c => c.id === 'tags').options.some(o => o.name === 'Delta'))
+    const input = page.locator('#pop .tag-input')
+    await input.fill('Epsilon')
+    const doc = await save(() => option('Epsilon').click())
+    const names = doc.dbs.source.columns.find(c => c.id === 'tags').options.map(o => o.name)
+    assert.deepEqual(names, ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'])
+    assert.deepEqual(doc.pages.ticket.props.tags, ['Alpha', 'Gamma', 'Beta', 'Epsilon'])
+    assert.deepEqual((await read()).pages.ticket.props.tags, doc.pages.ticket.props.tags)
+  })
+})

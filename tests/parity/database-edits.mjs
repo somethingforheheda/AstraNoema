@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import './picker-concurrency.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { withWorkspace } from './browser.mjs'
 import { tableFixture, center } from './database-fixture.mjs'
