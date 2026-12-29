@@ -6,7 +6,7 @@ import { IncomingLinks } from './search-core'
 
 declare const __BL_SEARCH_MODULE__: string
 type Result = Map<string, number> | null
-type Pending = { id: number; query: string; resolve: (answer: Result) => void }
+type Pending = { id: number; query: string; ranked: boolean; resolve: (answer: Result) => void }
 
 const hasComputed = (db: ModelDatabase) =>
   db.columns?.some(c => c.type === 'relation' || c.type === 'formula' || c.type === 'rollup')
@@ -247,9 +247,9 @@ export class WorkspaceSearch {
   private send() {
     const worker = this.currentWorker()
     if (!this.job || !worker) return
-    const { id, query } = this.job
+    const { id, query, ranked } = this.job
     this.armDeadline()
-    try { worker.postMessage({ id, query }) } catch { this.stop() }
+    try { worker.postMessage({ id, query, ranked }) } catch { this.stop() }
   }
 
   incoming(target: string) {
@@ -257,11 +257,11 @@ export class WorkspaceSearch {
     return this.links.get(target).map(id => S.doc.pages[id]).filter(visible)
   }
 
-  find(query: string): Promise<Result> | undefined {
+  find(query: string, ranked = false): Promise<Result> | undefined {
     if (!this.currentWorker() || !query) return
     this.finish(null)
     return new Promise<Result>(resolve => {
-      this.job = {query, id: ++this.seq, resolve}
+      this.job = {query, ranked, id: ++this.seq, resolve}
       this.armDeadline()
       if (!this.pending.size && !this.dirty && !this.records) this.send()
       else this.queue()

@@ -1,5 +1,6 @@
 import {S,hasPageAccess,viewOwner,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
+import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
@@ -15,7 +16,7 @@ type SearchOptions={
   title?:string,library?:boolean,kind?:string,root?:boolean,
   pick?:(page:Page|null)=>void,allow?:(page:Page)=>boolean
 }
-type SearchEntry={p:Page,score:number,at:number,index:number}
+type SearchEntry={p:Page,score:number,at:number,index:number,weight:number}
 const small=()=>matchMedia('(max-width:760px)').matches
 function recent():Page[]{
   const doc=S.doc
@@ -487,24 +488,26 @@ export function searchBatch(candidates:readonly Page[],q:string,order:ReadonlyMa
   const collator=sort==='title'?new Intl.Collator('zh'):null
   function compare(a:SearchEntry,b:SearchEntry){
     if(a.score!==b.score)return a.score-b.score
+    if(sort==='relevance'&&q&&a.weight!==b.weight)return b.weight-a.weight
     if(collator)return collator.compare(title(a.p),title(b.p))
     if(sort==='recent'&&a.index!==b.index)return a.index-b.index
     return b.p.updated-a.p.updated
   }
-  const entry=(p:Page,score:number,at=-1)=>({p,score,at,index:order.get(p.id)??9999})
+  const entry=(p:Page,score:number,at=-1,weight=0)=>({p,score,at,weight,index:order.get(p.id)??9999})
   let exact=false
   for(const p of candidates){
     const name=title(p).toLowerCase()
     if(q&&!name.includes(q)){remaining.push(p);continue}
     if(name===q)exact=true
-    matches.push(entry(p,q&&!name.startsWith(q)?1:0))
+    const weight=sort==='relevance'&&q?(name===q?3:1/(1+name.indexOf(q))+q.length/Math.max(name.length,1)):0
+    matches.push(entry(p,q&&!name.startsWith(q)?1:0,-1,weight))
   }
   matches.sort(compare)
-  function appendBody(offset:(p:Page)=>number){
+  function appendBody(offset:(p:Page)=>number,rank?:(p:Page,at:number)=>number){
     const tail=[]
     for(const p of remaining){
       const at=offset(p)
-      if(at>=0)tail.push(entry(p,2,at))
+      if(at>=0)tail.push(entry(p,2,at,rank?.(p,at)))
     }
     remaining.length=0
     for(const result of tail.sort(compare))matches.push(result)
@@ -541,7 +544,7 @@ export function search(initial='',opts:SearchOptions = {}){
   const results=div('search-results')
   const askAI=S.team&&!S.team.public&&!opts.pick?
     btn('bulb',L('用 AI 查询所选来源','Ask AI about selected sources'),()=>S.team?.ai.chat(undefined,{prompt:box.value,search:true}),'item search-ai'):null
-  const sort=select([['recent',L('最近访问','Recently visited'),{icon:'history',menuOnly:true}],['edited',L('最后编辑','Last edited'),{icon:'clock',menuOnly:true}],['title',L('按名称','Name'),{icon:'type',menuOnly:true}]],opts.library?'edited':'recent',draw,'search-filter',{label:L('结果排序','Sort results')})
+  const sort=select([['recent',L('最近访问','Recently visited'),{icon:'history',menuOnly:true}],['relevance',L('相关度','Relevance'),{icon:'search',menuOnly:true}],['edited',L('最后编辑','Last edited'),{icon:'clock',menuOnly:true}],['title',L('按名称','Name'),{icon:'type',menuOnly:true}]],opts.library?'edited':'recent',draw,'search-filter',{label:L('结果排序','Sort results')})
   const kind=select([['all',L('全部','All')],['notes',L('页面','Pages')],['db',L('含数据库','Databases')],['row',L('数据库条目','Database pages')],['fav',L('收藏','Favorites')]].filter(([id])=>id!=='fav'||!S.team?.public).map(([id,name],i)=>[id,name,{icon:['grid','page','table','list','star'][i],menuOnly:true}]),opts.kind||'all',draw,'search-filter',{label:L('内容类型','Content type')})
   const order=new Map(recent().map((p,i)=>[p.id,i]))
   const textById=new Map<string,string>()
@@ -653,7 +656,8 @@ export function search(initial='',opts:SearchOptions = {}){
     }
     const rawQ=box.value.trim(), q=searchTerm(rawQ)
     if(!q)S.team?.searchIndex?.cancel?.()
-    const work=q&&S.team?.searchIndex?.find(q)
+    const ranked=sort.value==='relevance'
+    const work=q&&S.team?.searchIndex?.find(q,ranked)
     const filter=kind.value
     const favorites=filter==='fav'?new Set(S.doc?.favorites):null
     const candidates=filter==='all'?all:all.filter(p=>matchesKind(p,filter,favorites))
@@ -719,12 +723,13 @@ export function search(initial='',opts:SearchOptions = {}){
     function finish(hits?:Map<string,number>|null){
       const initial=!waiting||!count
       waiting=false
+      const weights=ranked&&hits?new Map(Array.from(hits.keys(),(key,i)=>[key,hits.size-i] as const)):null
       batch.appendBody(p=>{
         if(hits)return hits.get(p.id)??-1
         let text=textById.get(p.id)
         if(text===undefined){text=contents(p);textById.set(p.id,text)}
         return text.toLowerCase().indexOf(q)
-      })
+      },ranked?(p,at)=>weights?.get(p.id)??phraseWeight(textById.get(p.id)?.toLowerCase()??'',q,at):undefined)
       results.setAttribute('aria-busy','false')
       appendRows()
       const matchedActions=q&&quickActions.length?quickActions.filter(a=>(a.name+' '+a.keys).toLowerCase().includes(q)).slice(0,5):[]

@@ -560,3 +560,6 @@ interface Window {
   boundlessName: (id: string) => string
 }
 declare module '*.css'
+declare module '*/public/search-rank.js' {
+  export function phraseWeight(text: string, term: string, first: number): number
+}

@@ -499,7 +499,7 @@ export interface TeamAIExtension {
 export interface TeamSearchIndex {
   incoming: (pageId: string) => Page[] | undefined
   cancel?: () => void
-  find: (query: string) => Promise<Map<string, number>|null> | undefined
+  find: (query: string, ranked?: boolean) => Promise<Map<string, number>|null> | undefined
 }
 
 // The team bridge is attached at bootstrap. Permissions always come from

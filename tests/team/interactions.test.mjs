@@ -908,3 +908,14 @@ test('a new grid follows the complete outer tree and never takes a toggle or chi
   assert.ok(placeBlocks(rows,target,layout,{replace:true}))
   assert.deepEqual(rows.map(x=>x.id),['single','b','after'])
 })
+
+test('relevance uses frequency, length and position while keeping exact titles and original prefix order', () => {
+  const index = new TextIndex()
+  index.set([['long','日常'.repeat(1500)+'年报'],['short','年报'],['focus','年报 年报'],['none','日常']])
+  assert.deepEqual(index.search('年报',true),[['focus',0],['short',0],['long',3000]])
+  assert.deepEqual(index.search('年报'),[['long',3000],['short',0],['focus',0]])
+  const pages=['年报稿件','年报','我的年报','上年总结','年度总结'].map((title,i)=>({id:'p'+i,title,updated:i}))
+  const batch=searchBatch(pages,'年报',new Map(),'relevance')
+  batch.appendBody(()=>0,p=>p.id==='p3'?2:1)
+  assert.deepEqual(batch.matches.map(m=>m.p.id),['p1','p0','p2','p3','p4'])
+})

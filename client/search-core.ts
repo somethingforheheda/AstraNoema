@@ -1,3 +1,5 @@
+import { phraseWeight } from '../public/search-rank.js'
+
 // Documents stay in this worker's memory for the lifetime of the workspace.
 // Substring matching works equally for single Han characters and longer terms.
 export class TextIndex {
@@ -11,7 +13,7 @@ export class TextIndex {
       else this.text.set(id, value.toLowerCase())
     }
   }
-  search(query: string): [string, number][] {
+  search(query: string, ranked = false): [string, number][] {
     const q = query.toLowerCase()
     const result: [string, number][] = []
     if (!q) return result
@@ -26,7 +28,10 @@ export class TextIndex {
       }
     } else this.text.forEach((text, id) => visit(id, text))
     this.last = {query: q, result}
-    return result
+    if (!ranked || result.length < 2) return result
+    // Keep the prefix cache in insertion order when switching sort modes.
+    const weights = new Map(result.map(([id, at]) => [id, phraseWeight(this.text.get(id)!, q, at)]))
+    return result.slice().sort((a, b) => weights.get(b[0])! - weights.get(a[0])!)
   }
 }
 

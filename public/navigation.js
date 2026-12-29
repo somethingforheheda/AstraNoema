@@ -1,6 +1,7 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
 import {S, hasPageAccess, viewOwner, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
+import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
@@ -584,11 +585,12 @@ function searchBatch(candidates, q, order, sort) {
   const collator = sort === "title" ? new Intl.Collator("zh") : null;
   function compare(a, b) {
     if (a.score !== b.score) return a.score - b.score;
+    if (sort === "relevance" && q && a.weight !== b.weight) return b.weight - a.weight;
     if (collator) return collator.compare(title(a.p), title(b.p));
     if (sort === "recent" && a.index !== b.index) return a.index - b.index;
     return b.p.updated - a.p.updated;
   }
-  const entry = (p, score, at = -1) => ({ p, score, at, index: order.get(p.id) ?? 9999 });
+  const entry = (p, score, at = -1, weight = 0) => ({ p, score, at, weight, index: order.get(p.id) ?? 9999 });
   let exact = false;
   for (const p of candidates) {
     const name = title(p).toLowerCase();
@@ -597,14 +599,15 @@ function searchBatch(candidates, q, order, sort) {
       continue;
     }
     if (name === q) exact = true;
-    matches.push(entry(p, q && !name.startsWith(q) ? 1 : 0));
+    const weight = sort === "relevance" && q ? name === q ? 3 : 1 / (1 + name.indexOf(q)) + q.length / Math.max(name.length, 1) : 0;
+    matches.push(entry(p, q && !name.startsWith(q) ? 1 : 0, -1, weight));
   }
   matches.sort(compare);
-  function appendBody(offset) {
+  function appendBody(offset, rank) {
     const tail = [];
     for (const p of remaining) {
       const at = offset(p);
-      if (at >= 0) tail.push(entry(p, 2, at));
+      if (at >= 0) tail.push(entry(p, 2, at, rank?.(p, at)));
     }
     remaining.length = 0;
     for (const result of tail.sort(compare)) matches.push(result);
@@ -639,7 +642,7 @@ function search(initial = "", opts = {}) {
   const box = input(initial, opts.title || L("\u641C\u7D22\u9875\u9762\u3001\u5185\u5BB9\u6216\u5FEB\u6377\u64CD\u4F5C\u2026", "Search pages, content or actions\u2026"), draw, { class: "search-box", autocomplete: "off" });
   const results = div("search-results");
   const askAI = S.team && !S.team.public && !opts.pick ? btn("bulb", L("\u7528 AI \u67E5\u8BE2\u6240\u9009\u6765\u6E90", "Ask AI about selected sources"), () => S.team?.ai.chat(void 0, { prompt: box.value, search: true }), "item search-ai") : null;
-  const sort = select([["recent", L("\u6700\u8FD1\u8BBF\u95EE", "Recently visited"), { icon: "history", menuOnly: true }], ["edited", L("\u6700\u540E\u7F16\u8F91", "Last edited"), { icon: "clock", menuOnly: true }], ["title", L("\u6309\u540D\u79F0", "Name"), { icon: "type", menuOnly: true }]], opts.library ? "edited" : "recent", draw, "search-filter", { label: L("\u7ED3\u679C\u6392\u5E8F", "Sort results") });
+  const sort = select([["recent", L("\u6700\u8FD1\u8BBF\u95EE", "Recently visited"), { icon: "history", menuOnly: true }], ["relevance", L("\u76F8\u5173\u5EA6", "Relevance"), { icon: "search", menuOnly: true }], ["edited", L("\u6700\u540E\u7F16\u8F91", "Last edited"), { icon: "clock", menuOnly: true }], ["title", L("\u6309\u540D\u79F0", "Name"), { icon: "type", menuOnly: true }]], opts.library ? "edited" : "recent", draw, "search-filter", { label: L("\u7ED3\u679C\u6392\u5E8F", "Sort results") });
   const kind = select([["all", L("\u5168\u90E8", "All")], ["notes", L("\u9875\u9762", "Pages")], ["db", L("\u542B\u6570\u636E\u5E93", "Databases")], ["row", L("\u6570\u636E\u5E93\u6761\u76EE", "Database pages")], ["fav", L("\u6536\u85CF", "Favorites")]].filter(([id]) => id !== "fav" || !S.team?.public).map(([id, name], i) => [id, name, { icon: ["grid", "page", "table", "list", "star"][i], menuOnly: true }]), opts.kind || "all", draw, "search-filter", { label: L("\u5185\u5BB9\u7C7B\u578B", "Content type") });
   const order = new Map(recent().map((p, i) => [p.id, i]));
   const textById = /* @__PURE__ */ new Map();
@@ -756,7 +759,8 @@ function search(initial = "", opts = {}) {
     }
     const rawQ = box.value.trim(), q = searchTerm(rawQ);
     if (!q) S.team?.searchIndex?.cancel?.();
-    const work = q && S.team?.searchIndex?.find(q);
+    const ranked = sort.value === "relevance";
+    const work = q && S.team?.searchIndex?.find(q, ranked);
     const filter = kind.value;
     const favorites = filter === "fav" ? new Set(S.doc?.favorites) : null;
     const candidates = filter === "all" ? all : all.filter((p) => matchesKind(p, filter, favorites));
@@ -833,6 +837,7 @@ function search(initial = "", opts = {}) {
     function finish(hits) {
       const initial2 = !waiting || !count;
       waiting = false;
+      const weights = ranked && hits ? new Map(Array.from(hits.keys(), (key, i) => [key, hits.size - i])) : null;
       batch.appendBody((p) => {
         if (hits) return hits.get(p.id) ?? -1;
         let text = textById.get(p.id);
@@ -841,7 +846,7 @@ function search(initial = "", opts = {}) {
           textById.set(p.id, text);
         }
         return text.toLowerCase().indexOf(q);
-      });
+      }, ranked ? (p, at) => weights?.get(p.id) ?? phraseWeight(textById.get(p.id)?.toLowerCase() ?? "", q, at) : void 0);
       results.setAttribute("aria-busy", "false");
       appendRows();
       const matchedActions = q && quickActions.length ? quickActions.filter((a) => (a.name + " " + a.keys).toLowerCase().includes(q)).slice(0, 5) : [];
