@@ -1037,16 +1037,30 @@ def test_mcp_batch_failure_at_call_and_review_leaves_zero_partial_writes(server)
     commit(owner, snap, {pid: locked})
     after_lock = post(owner, "sync")
 
-    post(owner, "mcp-review", 409, id=queued["approvalId"], decision="approve")
+    for decision in ("approve", "reject"):
+        conflict = post(owner, "mcp-review", 409, id=queued["approvalId"], decision=decision)
+        assert conflict["code"] == "revision_conflict" and conflict["revision"] == after_lock["rev"]
+    activity = post(owner, "mcp-connections")["activity"]
+    stale = next(row for row in activity if row["id"] == queued["approvalId"])
+    assert stale["status"] == "stale" and not stale["targets"] and not stale["details"]
     after_fail_approve = post(owner, "sync")
     assert after_fail_approve["rev"] == after_lock["rev"]
     assert after_fail_approve["doc"] == after_lock["doc"]
     assert all(p["title"] != "待审批批量页" for p in after_fail_approve["doc"]["pages"].values())
 
-    # 5h: Rejecting the pending batch leaves zero writes and prevents later approve.
-    rejected = post(owner, "mcp-review", id=queued["approvalId"], decision="reject")
+    # 5h: Reject a fresh, valid batch. The stale batch above has no pending decision.
+    fresh = tool(
+        "batch",
+        if_revision=after_lock["rev"],
+        operations=[
+            {"tool": "create_page", "arguments": {"title": "待拒绝的批量页"}},
+            {"tool": "create_page", "arguments": {"title": "同批次的另一页"}},
+        ],
+    )
+    assert fresh["pending"] and fresh["approvalId"] != queued["approvalId"]
+    rejected = post(owner, "mcp-review", id=fresh["approvalId"], decision="reject")
     assert rejected["status"] == "rejected"
-    post(owner, "mcp-review", 409, id=queued["approvalId"], decision="approve")
+    post(owner, "mcp-review", 409, id=fresh["approvalId"], decision="approve")
     assert post(owner, "sync")["rev"] == after_lock["rev"]
     assert post(owner, "sync")["doc"] == after_lock["doc"]
 
@@ -1112,7 +1126,8 @@ def test_mcp_stale_precondition_checked_before_page_loading(server):
 
 
 @pytest.mark.parametrize("audience", ["public", "shared"])
-def test_mcp_new_subrecord_inherits_parent_review(server, audience):
+@pytest.mark.parametrize("approval", ["ask", "review"])
+def test_mcp_new_subrecord_inherits_parent_review(server, audience, approval):
     app, owner, _ = server
     pid, _ = seed_blocks(owner)
     did, (rid,) = make_inline_db(owner, pid)
@@ -1125,11 +1140,23 @@ def test_mcp_new_subrecord_inherits_parent_review(server, audience):
     else:
         peer = add(app, owner, "reader")
         post(owner, "grant", page=rid, target=post(peer, "me")["user"]["id"], role=1)
-    tool = mcp_pat_tool(app, owner, pages=[pid], dbs=[did], approval="review")
-    result = tool("create_record", database_id=did, parent_record_id=rid, title="新子记录")
-    assert result["pending"] and result["audience"] == audience
-    assert "新子记录" not in str(post(owner, "sync")["doc"])
-    post(owner, "mcp-review", id=result["approvalId"], decision="approve")
+    tool = mcp_pat_tool(app, owner, pages=[pid], dbs=[did], approval=approval)
+    before = post(owner, "sync")
+    args = dict(database_id=did, parent_record_id=rid, title="新子记录")
+    if approval == "review":
+        missing = tool("create_record", 409, **args)
+        assert missing["code"] == "revision_required" and missing["revision"] == before["rev"]
+    args["if_revision"] = before["rev"]
+    preview = tool("create_record", dry_run=True, **args)
+    assert preview["audience"] == audience and preview["requiresApproval"] == (approval == "ask")
+    assert post(owner, "sync")["doc"] == before["doc"]
+    result = tool("create_record", **args)
+    if approval == "ask":
+        assert result["pending"] and result["audience"] == audience
+        assert post(owner, "sync")["doc"] == before["doc"]
+        post(owner, "mcp-review", id=result["approvalId"], decision="approve")
+    else:
+        assert not result.get("pending") and result["revision"] == before["rev"] + 1
     doc = post(owner, "sync")["doc"]
     assert [p["parent"] for p in doc["pages"].values() if p["title"] == "新子记录"] == [rid]
 
