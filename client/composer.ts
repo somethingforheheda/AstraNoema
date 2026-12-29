@@ -374,14 +374,16 @@ export function promptField(
     field.removeAttribute('data-empty')
     close()
   })
-  field.addEventListener('compositionend', () => {
+  const finishComposition = () => {
     composing = false
     syncPlaceholder()
     pendingCommit = true
     queueMicrotask(() => {
       if (pendingCommit && !composing && field.isConnected) changed()
     })
-  })
+  }
+  field.addEventListener('compositionend', finishComposition)
+  field.addEventListener('ink:composition-recovered', finishComposition)
   field.addEventListener('input', (e) => {
     syncPlaceholder()
     if (composing || (e as InputEvent).isComposing) return

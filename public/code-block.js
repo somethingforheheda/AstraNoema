@@ -268,10 +268,12 @@ function addPreview({ root, header, source, editor, wrap, key, block, current, r
     editor.addEventListener("compositionstart", () => {
       composing = true;
     }, { signal });
-    editor.addEventListener("compositionend", () => {
+    const finish = () => {
       composing = false;
       schedule(240, true);
-    }, { signal });
+    };
+    editor.addEventListener("compositionend", finish, { signal });
+    editor.addEventListener("ink:composition-recovered", finish, { signal });
     editor.addEventListener("input", () => schedule(), { signal });
     const edits = new MutationObserver(() => schedule());
     edits.observe(editor, { characterData: true, subtree: true, childList: true });

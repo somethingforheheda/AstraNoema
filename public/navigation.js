@@ -797,6 +797,7 @@ function search(initial = "", opts = {}) {
   }
   box.addEventListener("compositionstart", pauseForComposition);
   box.addEventListener("compositionend", () => draw());
+  box.addEventListener("ink:composition-recovered", () => draw());
   box.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || isComposingInput(box)) return;
     const first = $(".search-item", results);

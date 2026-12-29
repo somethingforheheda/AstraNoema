@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import './ime-composition.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitForEditor, withWorkspace } from './browser.mjs'
 import { text, note, doc, prose, soon, setup, switchTo, saved, html } from './collab-fixture.mjs'

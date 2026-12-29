@@ -190,6 +190,10 @@ function warnReference(){
 }
 function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   if(el.dataset.slashHint)delete el.dataset.slashHint
+  // The browser owns marked text. Keep it out of history, local drafts and
+  // remote writes until the composition has ended or an ordinary edit resumes.
+  if(isComposingInput(el)&&(e.isComposing||/composition/i.test(e.inputType||'')))return
+  const settled=e.type==='compositionend'||e.type==='ink:composition-recovered'
   const marks=typingMarks(el)
   let html=cleanHTML(el.innerHTML)
   const existing=privateRefs(b.html),incoming=privateRefs(html)
@@ -215,15 +219,14 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     focusBlock(p,b)
     return
   }
-  if(e.type!=='compositionend'||html!==b.html){
-    const prior=p.notionLayout&&b.type==='text'&&!b.mediaCaption?p.blocks[p.blocks.indexOf(b)-1]:undefined
-    if(prior&&importedCaption(prior,b)==='paragraph'){
-      typing(p,b.id,()=>{prior.caption='';b.mediaCaption=true;b.html=html},'page',marks)
-    }else typing(p,b.id,{block:b,html},'page',marks)
-  }
+  if(settled&&html===(b.html||''))return
+  const prior=p.notionLayout&&b.type==='text'&&!b.mediaCaption?p.blocks[p.blocks.indexOf(b)-1]:undefined
+  if(prior&&importedCaption(prior,b)==='paragraph'){
+    typing(p,b.id,()=>{prior.caption='';b.mediaCaption=true;b.html=html},'page',marks)
+  }else typing(p,b.id,{block:b,html},'page',marks)
   if(!e.bubbles&&/^h[123]$/.test(b.type))el.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
   // A late IME commit still updates its original block, never the new menu.
-  if(e.isComposing||b.type==='code'||e.type==='compositionend'&&el!==document.activeElement)return
+  if(e.isComposing||b.type==='code'||settled&&el!==document.activeElement)return
   if(S.team?.onText(p,b,el))return
   const text=editorText(el),at=offsetOf(el)
   if(!editorCommands.isLiteralSlash(e,p,b,text)&&at===text.length&&/^[/／][^/／\n]{0,25}$/.test(text)){
@@ -602,13 +605,20 @@ function pasteBlock(e:ClipboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   focusBlock(p,last,richTypes.includes(last.type)?at:0)
 }
 function editable(p:EditorPage,b:Block,first=false):HTMLElement{
+  function settle(e:Event){
+    el.removeEventListener('ink:composition-recovered',settle)
+    if(el.isConnected&&S.doc?.pages[p.id]===p&&!p.locked)editInput(e,p,b,el)
+  }
   const hint=placeholders[b.type]
   const placeholder=hint?L(hint[0],hint[1]):L('输入「/」使用命令','Type ‘/’ for commands')
   const el:HTMLElement=fillRich(h('div',{class:'rich'+(first?' first':'')+(b.checked&&b.type==='todo'?' done':''),
     contenteditable:!p.locked,role:'textbox','aria-multiline':'true','aria-label':placeholder,
     'data-placeholder':p.locked?'':placeholder,spellcheck:b.type!=='code',dir:'auto',
-    oncompositionstart:()=>{delete el.dataset.slashHint},
-    oninput:(e:BlockInputEvent)=>editInput(e,p,b,el),oncompositionend:(e:CompositionEvent)=>{if(el.isConnected)editInput(e,p,b,el)},
+    oncompositionstart:()=>{
+      delete el.dataset.slashHint
+      el.addEventListener('ink:composition-recovered',settle,{once:true})
+    },
+    oninput:(e:BlockInputEvent)=>editInput(e,p,b,el),oncompositionend:settle,
     onpointerdown:()=>{emptySelection.delete(el)},
     onkeydown:(e:KeyboardEvent)=>blockKey(e,p,b,el),onpaste:(e:ClipboardEvent)=>pasteBlock(e,p,b,el),
     onblur:()=>{emptySelection.delete(el);if(!el.textContent&&el.innerHTML==='<br>')el.replaceChildren()}
@@ -1131,16 +1141,20 @@ export function pageHeader(p:EditorPage,_options:PageHeaderOptions={}):HTMLEleme
     canStylePage(p)&&!p.cover?btn('image',L('添加封面','Add cover'),(_e:MouseEvent,t:HTMLElement)=>coverMenu(p,t),'btn small subtle'):null,
     btn('comment',commentLabel(p),()=>comments(p),'btn small subtle'))
   const placeholder=p.database?L('新数据库','New database'):L('未命名','New page')
+  function syncTitle(){
+    if(!titleEl.isConnected||p.locked||S.doc?.pages[p.id]!==p||isComposingInput(titleEl))return
+    const next=(titleEl.textContent||'').replace(/[\r\n]/g,'')
+    const marks=typingMarks(titleEl)
+    if(next===p.title)return
+    const dbId=p.blocks[0]?.db
+    const db=p.database&&dbId?S.doc?.dbs[dbId]:undefined
+    const rename=db&&db.page===p.id&&canDescribeDatabase(p,db)
+    typing(p,p.id+'-title',rename?()=>{p.title=next;db.title=next}:{title:next},'page',marks)
+    $$('[data-page="'+p.id+'"] .page-open>.truncate').forEach((x:Element)=>{x.textContent=title(p);x.parentElement?.setAttribute('aria-label',title(p))})
+    if(p.id===S.pageId){document.title=windowTitle(title(p),activeWorkspaceName());const last:Element|null=$('.breadcrumb .crumb:last-child .truncate');if(last){last.textContent=title(p);last.parentElement?.setAttribute('aria-label',title(p))}}
+  }
   const titleEl:HTMLElement=h('h1',{class:'page-title',role:'textbox','aria-label':L('页面标题','Page title'),dir:'auto',contenteditable:p.locked?'false':'plaintext-only','data-placeholder':placeholder,
-    oninput:()=>{
-      const next=(titleEl.textContent||'').replace(/[\r\n]/g,'')
-      const dbId=p.blocks[0]?.db
-      const db=p.database&&dbId?S.doc?.dbs[dbId]:undefined
-      const rename=db&&db.page===p.id&&canDescribeDatabase(p,db)
-      typing(p,p.id+'-title',rename?()=>{p.title=next;db.title=next}:{title:next},'page',typingMarks(titleEl))
-      $$('[data-page="'+p.id+'"] .page-open>.truncate').forEach((x:Element)=>{x.textContent=title(p);x.parentElement?.setAttribute('aria-label',title(p))})
-      if(p.id===S.pageId){document.title=windowTitle(title(p),activeWorkspaceName());const last:Element|null=$('.breadcrumb .crumb:last-child .truncate');if(last){last.textContent=title(p);last.parentElement?.setAttribute('aria-label',title(p))}}
-    },onblur:()=>{if(!titleEl.textContent)titleEl.replaceChildren()},
+    oninput:syncTitle,oncompositionend:syncTitle,onblur:()=>{if(!titleEl.textContent)titleEl.replaceChildren()},
     onkeydown:(e:KeyboardEvent)=>{
       if(p.locked||e.isComposing||e.keyCode===229||!['Enter','ArrowDown'].includes(e.key))return
       stop(e)
@@ -1175,6 +1189,7 @@ export function pageHeader(p:EditorPage,_options:PageHeaderOptions={}):HTMLEleme
         change(title(p),()=>p.blocks.unshift(...more),true,p);focusBlock(p,more.at(-1))
       }
     }},p.title)
+  titleEl.addEventListener('ink:composition-recovered',syncTitle)
   root.append(buttons,titleEl)
   const dbId=p.blocks[0]?.db
   const db=p.database&&dbId?S.doc?.dbs[dbId]:undefined

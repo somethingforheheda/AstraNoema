@@ -332,11 +332,11 @@ function editorMark(el = document.activeElement, withText = false) {
 }
 const beforeTyping = /* @__PURE__ */ new WeakMap();
 function typingMarks(el) {
-  const before = beforeTyping.get(el);
+  const mark = beforeTyping.get(el);
   beforeTyping.delete(el);
-  if (!before) return;
-  const after = editorMark(el);
-  if (after && before.page === after.page && before.bid === after.bid && before.peek === after.peek) return { before, after, session: inputSession(el) };
+  if (!mark) return;
+  const { before, session } = mark, after = editorMark(el);
+  if (after && before.page === after.page && before.bid === after.bid && before.peek === after.peek) return { before, after, session };
 }
 function shiftedPoint(before, after, point) {
   if (before == null || before === after) return Math.min(point, after.length);
@@ -711,8 +711,10 @@ function setupRich() {
   window.addEventListener("bl:end", () => controller.abort(), { once: true, signal });
   document.addEventListener("beforeinput", (e) => {
     if (!e.target) return;
+    const session = inputSession(e.target);
+    if (session && beforeTyping.get(e.target)?.session === session) return;
     const before = editorMark(e.target);
-    if (before && !e.defaultPrevented) beforeTyping.set(e.target, before);
+    if (before && !e.defaultPrevented) beforeTyping.set(e.target, { before, session });
     else beforeTyping.delete(e.target);
   }, { signal });
   document.addEventListener("focusout", (e) => {

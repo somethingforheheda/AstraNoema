@@ -9,7 +9,7 @@ import {
   SyncSession, assessSecurityReset, canRetainChat, planTextRecovery, hasVisibleRoleChange,
   verifyWorkspace, type ProfileKind,
 } from './sync-session'
-import { collectUncommittedSubtree, draftSpaces, partitionSpaceCommit, planQueuedSpaceDrafts, queuedCreations } from './sync-teamspace'
+import { collectUncommittedSubtree, draftSpaces, independentTextBlock, partitionSpaceCommit, planQueuedSpaceDrafts, queuedCreations } from './sync-teamspace'
 import { extractRecoverableInput, pruneRejectedHistory, showRejectedCreateRecovery, showRejectedEditRecovery } from './teamspace-recovery'
 import { planPageRebase } from './sync-rebase'
 import { membershipAsOf, retryDelay, SyncTransport } from './sync-transport'
@@ -842,7 +842,7 @@ export class Sync {
   private syncHint() {
     // A scheduled commit also pulls the current projection. Socket echoes
     // during a typing run must not turn it into one save per keystroke.
-    if (!this.queuedInput()) void this.refresh()
+    if (this.compose || !this.queuedInput()) void this.refresh()
   }
   private rebaseConflict(was: Notebook, head: FullSnapshot, reset: ReturnType<typeof assessSecurityReset>, sent?: Commit) {
     const result = planPageRebase({
@@ -898,6 +898,73 @@ export class Sync {
     return true
   }
 
+  // A live notification can mean a normal remote edit or access loss. Read
+  // only the server projection while an IME owns the DOM. Never send the
+  // candidate, update the editor with ordinary text, or wait behind a parked
+  // write acknowledgement to remove a revoked projection.
+  private checkingComposition?: Promise<void>
+  private checkAgain = false
+  private checkCompositionAccess() {
+    if (this.checkingComposition) {
+      this.checkAgain = true
+      return this.checkingComposition
+    }
+    const epoch = this.session.epoch
+    const cursor = { since: S.rev, access: this.access }
+    const current = () => this.session.live && this.session.epoch === epoch && this.access === cursor.access
+    this.checkingComposition = this.transport.pull(cursor).then(async result => {
+      if (!current() || !this.compose) return
+      // A document lock can arrive as a normal delta without changing the
+      // access epoch. Obtain the authoritative full projection before reset.
+      const head = !result.full && this.newPageLocks(result).length
+        ? await this.transport.pull({ since: 0, access: cursor.access }) : result
+      if (current()) this.applyCompositionAccess(head, cursor)
+    }).catch(error => {
+      if (current() && !this.session.handleAuthError(error)) this.markOffline()
+    }).finally(() => {
+      this.checkingComposition = undefined
+      const rerun = this.checkAgain
+      this.checkAgain = false
+      if (rerun && this.session.live && this.compose) void this.checkCompositionAccess()
+    })
+    return this.checkingComposition
+  }
+
+  private newPageLocks(data: Snapshot) {
+    return Object.keys(data.pageLocks ?? {}).filter(id =>
+      data.pageLocks?.[id] && !this.info.pageLocks?.[id] && this.info.roles[id] >= 3)
+  }
+
+  private applyCompositionAccess(head: Snapshot, started: Cursor) {
+    if (!this.compose || !head.full || !this.session.live || head.rev < S.rev || head.access < this.access ||
+        !this.session.acceptsSnapshot(head, started, { since: S.rev, access: this.access }, false)) return
+    const reset = assessSecurityReset(head, this.info, this.access, S.base)
+    if (!reset.securityReset && !this.newPageLocks(head).length) return
+    // A full security reset invalidates older receipts. Reconcile still-
+    // writable local work with this head rather than resending an old payload
+    // containing a revoked page. Only unchanged, still-readable text can be
+    // offered for manual recovery on downgrade.
+    const pending = this.pending?.body
+    const { rejected } = planTextRecovery(S.doc, S.base, head, this.versions, this.access, this.info,
+      pending?.delta ?? {}, this.pendingAiWrite || !!pending?.aiWrite || !!pending?.meeting)
+    this.pending = undefined
+    this.dirty ||= !!pending
+    this.apply(head)
+    if (!this.session.live) return
+    for (const [id, text] of rejected) this.rejectedEdits.set(id, text)
+    if (!this.dirty || this.paused) return
+    if (Object.keys(workspaceDelta(S.base, S.doc)).length) {
+      this.pendingAiWrite ||= !!pending?.aiWrite
+      this.noteWrite()
+      this.fullCheck = true
+      this.schedule('保留可编辑页面上的修改')
+    } else {
+      this.dirty = this.fullCheck = false
+      this.acknowledgeDraft()
+      this.status('saved')
+    }
+  }
+
   private async request(pull: boolean) {
     const retry = this.pending
     const dirty = this.dirty || !!retry
@@ -951,6 +1018,7 @@ export class Sync {
       const result = await this.transport.exchange(from, this.pending, isCurrent,
         config.yProtocol === 1 && !this.public ? { pages: S.base.pages, versions: this.versions, deferred: this.pages ? id => this.bodyPending(id) : undefined } : undefined)
       if (!result) return
+      if (isCurrent()) this.applyCompositionAccess(result, started)
       while (this.compose && isCurrent()) await new Promise(r => setTimeout(r, 45))
       if (!isCurrent() || !this.session.acceptsSnapshot(result, started, cursor(), !!data)) return
       this.apply(result, sent)
@@ -982,6 +1050,7 @@ export class Sync {
         let head: FullSnapshot
         try {
           head = await this.transport.readHead()
+          if (isCurrent()) this.applyCompositionAccess(head, started)
           while (this.compose && isCurrent()) await new Promise(r => setTimeout(r, 45))
           if (!isCurrent() || !this.session.acceptsSnapshot(head, started, cursor(), false)) return
         } catch (headErr: unknown) {
@@ -1135,7 +1204,13 @@ export class Sync {
       old = S.base,
       prevRev = S.rev
     const fresh = data.full
-    const { accessChanged, revoked, restricted, securityReset } = assessSecurityReset(data, this.info, this.access, old)
+    const protection = assessSecurityReset(data, this.info, this.access, old)
+    if (data.full && this.compose) {
+      const locked = this.newPageLocks(data)
+      for (const id of locked) protection.revoked.add(id)
+      if (locked.length) protection.securityReset = true
+    }
+    const { accessChanged, revoked, restricted, securityReset } = protection
     const fullSync = fresh && (reset || securityReset)
     if (fullSync || accessChanged) this.session.invalidate()
     if (fullSync) {
@@ -1243,7 +1318,17 @@ export class Sync {
     }
     if (fresh || affected.size || touchedDbs.size)
       this.searchIndex.invalidate(affected.keys(), fresh || Object.keys(data.doc.dbs || {}).length > 0)
-    if (render) {
+    // A grant on another page can be revoked while this unchanged text
+    // editor still owns the candidate window. Refresh the surrounding chrome
+    // without replacing the editor or resetting its native selection.
+    const current = S.pageId && doc.pages[S.pageId]
+    const keepEditor = fullSync && !reset && !visibleRoleChange && !S.peekId && current &&
+      isComposingInput(document.activeElement) && document.activeElement?.matches('.rich, .page-title') &&
+      !affected.has(current.id) && !touchesRestrictedContent(current.id, current, { revoked, restricted }) &&
+      this.canEdit(current) && !current.db && !current.database && !current.parent &&
+      !Object.keys(current.props).length && current.blocks.every(independentTextBlock)
+    if (keepEditor) S.render('nav')
+    else if (render) {
       const editingPop = !fullSync && document.querySelector('#pop .cell-input')
       const onlyDbPages =
         editingPop &&
@@ -1268,7 +1353,7 @@ export class Sync {
       // Home, favorites or workspace name changes already took the nav path.
       sidebar.dataset.structKey = sidebarStructureKey()
     }
-    if (affected.size || render) {
+    if (!keepEditor && (affected.size || render)) {
       restore(saved)
       if (!fullSync && !visibleRoleChange) restoreField?.()
     }
@@ -1394,6 +1479,7 @@ export class Sync {
   }
   async refresh() {
     if (!this.session.live) return
+    if (this.compose) return this.checkCompositionAccess()
     if (this.busy) {
       this.extra = true
       return this.busy

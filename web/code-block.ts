@@ -227,7 +227,9 @@ function addPreview({ root, header, source, editor, wrap, key, block, current, r
     if (!current()) return
     const events = new AbortController(), { signal } = events
     editor.addEventListener('compositionstart', () => { composing = true }, { signal })
-    editor.addEventListener('compositionend', () => { composing = false; schedule(240, true) }, { signal })
+    const finish = () => { composing = false; schedule(240, true) }
+    editor.addEventListener('compositionend', finish, { signal })
+    editor.addEventListener('ink:composition-recovered', finish, { signal })
     editor.addEventListener('input', () => schedule(), { signal })
     // Remote text-only sync uses fillRich without dispatching an input event.
     const edits = new MutationObserver(() => schedule())

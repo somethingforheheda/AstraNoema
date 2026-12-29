@@ -811,6 +811,7 @@ export function editCell(ctx:PropertyContext,record:Page|Page[],c:Column,target:
   let composing=false
   control.addEventListener('compositionstart',()=>{composing=true})
   control.addEventListener('compositionend',()=>{composing=false})
+  control.addEventListener('ink:composition-recovered',()=>{composing=false})
   control.onkeydown=e=>{
     if(e.isComposing||composing||e.keyCode===229)return
     if((e.key==='Enter'&&!e.shiftKey)||e.key==='Tab'){

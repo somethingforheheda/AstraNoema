@@ -175,6 +175,8 @@ function warnReference() {
 }
 function editInput(e, p, b, el) {
   if (el.dataset.slashHint) delete el.dataset.slashHint;
+  if (isComposingInput(el) && (e.isComposing || /composition/i.test(e.inputType || ""))) return;
+  const settled = e.type === "compositionend" || e.type === "ink:composition-recovered";
   const marks = typingMarks(el);
   let html = cleanHTML(el.innerHTML);
   const existing = privateRefs(b.html), incoming = privateRefs(html);
@@ -200,18 +202,17 @@ function editInput(e, p, b, el) {
     focusBlock(p, b);
     return;
   }
-  if (e.type !== "compositionend" || html !== b.html) {
-    const prior = p.notionLayout && b.type === "text" && !b.mediaCaption ? p.blocks[p.blocks.indexOf(b) - 1] : void 0;
-    if (prior && importedCaption(prior, b) === "paragraph") {
-      typing(p, b.id, () => {
-        prior.caption = "";
-        b.mediaCaption = true;
-        b.html = html;
-      }, "page", marks);
-    } else typing(p, b.id, { block: b, html }, "page", marks);
-  }
+  if (settled && html === (b.html || "")) return;
+  const prior = p.notionLayout && b.type === "text" && !b.mediaCaption ? p.blocks[p.blocks.indexOf(b) - 1] : void 0;
+  if (prior && importedCaption(prior, b) === "paragraph") {
+    typing(p, b.id, () => {
+      prior.caption = "";
+      b.mediaCaption = true;
+      b.html = html;
+    }, "page", marks);
+  } else typing(p, b.id, { block: b, html }, "page", marks);
   if (!e.bubbles && /^h[123]$/.test(b.type)) el.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
-  if (e.isComposing || b.type === "code" || e.type === "compositionend" && el !== document.activeElement) return;
+  if (e.isComposing || b.type === "code" || settled && el !== document.activeElement) return;
   if (S.team?.onText(p, b, el)) return;
   const text = editorText(el), at = offsetOf(el);
   if (!editorCommands.isLiteralSlash(e, p, b, text) && at === text.length && /^[/／][^/／\n]{0,25}$/.test(text)) {
@@ -668,6 +669,10 @@ function pasteBlock(e, p, b, el) {
   focusBlock(p, last, richTypes.includes(last.type) ? at : 0);
 }
 function editable(p, b, first = false) {
+  function settle(e) {
+    el.removeEventListener("ink:composition-recovered", settle);
+    if (el.isConnected && S.doc?.pages[p.id] === p && !p.locked) editInput(e, p, b, el);
+  }
   const hint = placeholders[b.type];
   const placeholder = hint ? L(hint[0], hint[1]) : L("\u8F93\u5165\u300C/\u300D\u4F7F\u7528\u547D\u4EE4", "Type \u2018/\u2019 for commands");
   const el = fillRich(h("div", {
@@ -681,11 +686,10 @@ function editable(p, b, first = false) {
     dir: "auto",
     oncompositionstart: () => {
       delete el.dataset.slashHint;
+      el.addEventListener("ink:composition-recovered", settle, { once: true });
     },
     oninput: (e) => editInput(e, p, b, el),
-    oncompositionend: (e) => {
-      if (el.isConnected) editInput(e, p, b, el);
-    },
+    oncompositionend: settle,
     onpointerdown: () => {
       emptySelection.delete(el);
     },
@@ -1336,6 +1340,31 @@ function pageHeader(p, _options = {}) {
     btn("comment", commentLabel(p), () => comments(p), "btn small subtle")
   );
   const placeholder = p.database ? L("\u65B0\u6570\u636E\u5E93", "New database") : L("\u672A\u547D\u540D", "New page");
+  function syncTitle() {
+    if (!titleEl.isConnected || p.locked || S.doc?.pages[p.id] !== p || isComposingInput(titleEl)) return;
+    const next = (titleEl.textContent || "").replace(/[\r\n]/g, "");
+    const marks = typingMarks(titleEl);
+    if (next === p.title) return;
+    const dbId2 = p.blocks[0]?.db;
+    const db2 = p.database && dbId2 ? S.doc?.dbs[dbId2] : void 0;
+    const rename = db2 && db2.page === p.id && canDescribeDatabase(p, db2);
+    typing(p, p.id + "-title", rename ? () => {
+      p.title = next;
+      db2.title = next;
+    } : { title: next }, "page", marks);
+    $$('[data-page="' + p.id + '"] .page-open>.truncate').forEach((x) => {
+      x.textContent = title(p);
+      x.parentElement?.setAttribute("aria-label", title(p));
+    });
+    if (p.id === S.pageId) {
+      document.title = windowTitle(title(p), activeWorkspaceName());
+      const last = $(".breadcrumb .crumb:last-child .truncate");
+      if (last) {
+        last.textContent = title(p);
+        last.parentElement?.setAttribute("aria-label", title(p));
+      }
+    }
+  }
   const titleEl = h("h1", {
     class: "page-title",
     role: "textbox",
@@ -1343,28 +1372,8 @@ function pageHeader(p, _options = {}) {
     dir: "auto",
     contenteditable: p.locked ? "false" : "plaintext-only",
     "data-placeholder": placeholder,
-    oninput: () => {
-      const next = (titleEl.textContent || "").replace(/[\r\n]/g, "");
-      const dbId2 = p.blocks[0]?.db;
-      const db2 = p.database && dbId2 ? S.doc?.dbs[dbId2] : void 0;
-      const rename = db2 && db2.page === p.id && canDescribeDatabase(p, db2);
-      typing(p, p.id + "-title", rename ? () => {
-        p.title = next;
-        db2.title = next;
-      } : { title: next }, "page", typingMarks(titleEl));
-      $$('[data-page="' + p.id + '"] .page-open>.truncate').forEach((x) => {
-        x.textContent = title(p);
-        x.parentElement?.setAttribute("aria-label", title(p));
-      });
-      if (p.id === S.pageId) {
-        document.title = windowTitle(title(p), activeWorkspaceName());
-        const last = $(".breadcrumb .crumb:last-child .truncate");
-        if (last) {
-          last.textContent = title(p);
-          last.parentElement?.setAttribute("aria-label", title(p));
-        }
-      }
-    },
+    oninput: syncTitle,
+    oncompositionend: syncTitle,
     onblur: () => {
       if (!titleEl.textContent) titleEl.replaceChildren();
     },
@@ -1409,6 +1418,7 @@ function pageHeader(p, _options = {}) {
       }
     }
   }, p.title);
+  titleEl.addEventListener("ink:composition-recovered", syncTitle);
   root.append(buttons, titleEl);
   const dbId = p.blocks[0]?.db;
   const db = p.database && dbId ? S.doc?.dbs[dbId] : void 0;

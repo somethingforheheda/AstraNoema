@@ -1425,11 +1425,14 @@ export const isComposingInput=(target?:EventTarget|null): boolean => !!imeTarget
 export const inputSession=(target:EventTarget|null): number => isComposingInput(target)?imeId:0
 export function bindComposition(root:Window): void {
   let watcher:MutationObserver|undefined
-  const finish=(target:EventTarget|null)=>{
+  let sawPreedit=false
+  const finish=(target:EventTarget|null,recovered=true)=>{
     if(!target||target!==imeTarget)return
     imeTarget=null
+    sawPreedit=false
     watcher?.disconnect()
     watcher=undefined
+    if(recovered&&(target as Node).isConnected)target.dispatchEvent(new Event('ink:composition-recovered'))
     root.dispatchEvent(new Event('ink:composition-finished'))
   }
   root.addEventListener('compositionstart',e=>{
@@ -1445,9 +1448,24 @@ export function bindComposition(root:Window): void {
     }
   },true)
   for(const name of ['compositionend','focusout']){
-    root.addEventListener(name,e=>finish(e.target),true)
+    root.addEventListener(name,e=>finish(e.target,name!=='compositionend'),true)
   }
+  // Some IMEs close their candidate window without delivering compositionend.
+  // A plain edit in the same field is authoritative. Final composition input
+  // can lack isComposing, so leave its composition-specific types alone.
+  const input=(e:InputEvent)=>{
+    if(!imeTarget||e.target!==imeTarget)return
+    if(e.isComposing||/composition/i.test(e.inputType)){
+      if(e.isTrusted&&e.isComposing)sawPreedit=true
+    }else if(e.inputType)finish(e.target)
+  }
+  root.addEventListener('beforeinput',input,true)
+  root.addEventListener('input',e=>input(e as InputEvent),true)
   root.addEventListener('keydown',e=>{
+    // A real keyboard can go straight from an IME edit to Enter or Backspace
+    // without a plain beforeinput. Recover before the block command runs.
+    if(sawPreedit&&e.isTrusted&&e.isComposing===false&&e.keyCode&&e.keyCode!==229&&
+       !['Shift','Alt','Control','Meta','Dead','Process','Unidentified'].includes(e.key))finish(e.target)
     if(!(e.isComposing||e.keyCode===229||isComposingInput(e.target)))return
     const target=e.target&&typeof e.target==='object'?(e.target as {closest?: (sel: string) => unknown}):null
     if(!target?.closest?.('input,textarea,[contenteditable=true],[contenteditable=plaintext-only]'))return

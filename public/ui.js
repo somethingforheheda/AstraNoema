@@ -1133,11 +1133,14 @@ const isComposingInput = (target) => !!imeTarget && (!target || imeTarget === ta
 const inputSession = (target) => isComposingInput(target) ? imeId : 0;
 function bindComposition(root) {
   let watcher;
-  const finish = (target) => {
+  let sawPreedit = false;
+  const finish = (target, recovered = true) => {
     if (!target || target !== imeTarget) return;
     imeTarget = null;
+    sawPreedit = false;
     watcher?.disconnect();
     watcher = void 0;
+    if (recovered && target.isConnected) target.dispatchEvent(new Event("ink:composition-recovered"));
     root.dispatchEvent(new Event("ink:composition-finished"));
   };
   root.addEventListener("compositionstart", (e) => {
@@ -1153,9 +1156,18 @@ function bindComposition(root) {
     }
   }, true);
   for (const name of ["compositionend", "focusout"]) {
-    root.addEventListener(name, (e) => finish(e.target), true);
+    root.addEventListener(name, (e) => finish(e.target, name !== "compositionend"), true);
   }
+  const input2 = (e) => {
+    if (!imeTarget || e.target !== imeTarget) return;
+    if (e.isComposing || /composition/i.test(e.inputType)) {
+      if (e.isTrusted && e.isComposing) sawPreedit = true;
+    } else if (e.inputType) finish(e.target);
+  };
+  root.addEventListener("beforeinput", input2, true);
+  root.addEventListener("input", (e) => input2(e), true);
   root.addEventListener("keydown", (e) => {
+    if (sawPreedit && e.isTrusted && e.isComposing === false && e.keyCode && e.keyCode !== 229 && !["Shift", "Alt", "Control", "Meta", "Dead", "Process", "Unidentified"].includes(e.key)) finish(e.target);
     if (!(e.isComposing || e.keyCode === 229 || isComposingInput(e.target))) return;
     const target = e.target && typeof e.target === "object" ? e.target : null;
     if (!target?.closest?.("input,textarea,[contenteditable=true],[contenteditable=plaintext-only]")) return;
