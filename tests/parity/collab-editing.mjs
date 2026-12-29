@@ -517,15 +517,24 @@ test('long paragraphs split, join and replay without rebuilding unrelated editor
       await press('ControlOrMeta+Shift+z')
       assert.equal((await current())[601].id, inserted)
       assert.equal(await right.textContent(), '结尾')
-      await right.focus()
-      await p.keyboard.press('Home')
+      const atStart = el => el === document.activeElement && getSelection().isCollapsed &&
+        el.contains(getSelection().focusNode) && getSelection().focusOffset === 0
+      assert.ok(await right.evaluate(atStart))
       await press('Backspace')
       assert.equal((await current())[600].html, '开头🌿结尾')
       await press('ControlOrMeta+z')
-      await left.focus()
-      await p.keyboard.press('End')
+      assert.ok(await right.evaluate(atStart))
+      // Home/End scroll the document on macOS. Put the caret exactly at
+      // the join point, including both UTF-16 units of the emoji.
+      await left.evaluate(el => {
+        el.focus()
+        getSelection().collapse(el.firstChild, el.firstChild.length)
+      })
+      assert.equal(await left.evaluate(el => getSelection().focusOffset), 4)
       await press('Delete')
-      assert.equal((await current()).length, 1000)
+      const joined = await current()
+      assert.equal(joined.length, 1000)
+      assert.equal(joined[600].html, '开头🌿结尾')
       const neighbor = p.locator('[data-bid=para601] .rich')
       await neighbor.evaluate(el => {
         el.focus()
