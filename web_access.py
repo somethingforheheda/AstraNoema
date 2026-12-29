@@ -87,37 +87,43 @@ class Access:
             return h.reply(429,{'error':'请稍后重试'})
         try:
             with self.connection() as db:
-                user = db.execute('SELECT salt,verifier,scheme FROM owner WHERE id=1').fetchone()
-                if setup:
-                    if user:
-                        return h.reply(409,{'error':'已完成初始化'})
-                    salt = os.urandom(32)
-                    scheme='scrypt-17' if hasattr(hashlib,'scrypt') else 'pbkdf2-sha256-600000'
-                    db.execute('INSERT INTO owner VALUES(1,?,?,?)',(salt,password_hash(password,salt,scheme),scheme))
-                    db.commit()
-                    return h.reply(201,{'ok':True})
-                if not user:
-                    return h.reply(403,{'error':'站点尚未开放'})
-                now = int(time.time())
-                while self.attempts and self.attempts[0] <= now-60:
-                    self.attempts.popleft()
-                if len(self.attempts)>=15:
-                    return h.reply(429,{'error':'尝试次数较多，请一分钟后再试'})
-                self.attempts.append(now)
-                if not hmac.compare_digest(password_hash(password,user[0],user[2]),user[1]):
-                    return h.reply(401,{'error':'密码不正确'})
-                raw = secrets.token_urlsafe(32)
-                remember = payload.get('remember') is True
-                ttl = 30*86400 if remember else SESSION
-                db.execute('DELETE FROM sessions WHERE expires<=?',(now,))
-                db.execute('INSERT INTO sessions VALUES (?,?)',(hashlib.sha256(raw.encode()).digest(),now+ttl))
-                db.commit()
-                value = COOKIE+'='+raw+'; Path=/; HttpOnly; Secure; SameSite=Lax'
-                if remember:
-                    value += '; Max-Age='+str(ttl)
-                return h.reply(200,{'ok':True},headers={'Set-Cookie':value})
+                status, body, headers = self._authenticate(db, setup, password, payload)
         finally:
             self.lock.release()
+        # A client may submit the next request as soon as it sees the reply.
+        # Finish the transaction and release the gate before publishing it.
+        return h.reply(status, body, headers=headers)
+
+    def _authenticate(self, db, setup, password, payload):
+        user = db.execute('SELECT salt,verifier,scheme FROM owner WHERE id=1').fetchone()
+        if setup:
+            if user:
+                return 409, {'error':'已完成初始化'}, None
+            salt = os.urandom(32)
+            scheme='scrypt-17' if hasattr(hashlib,'scrypt') else 'pbkdf2-sha256-600000'
+            db.execute('INSERT INTO owner VALUES(1,?,?,?)',(salt,password_hash(password,salt,scheme),scheme))
+            db.commit()
+            return 201, {'ok':True}, None
+        if not user:
+            return 403, {'error':'站点尚未开放'}, None
+        now = int(time.time())
+        while self.attempts and self.attempts[0] <= now-60:
+            self.attempts.popleft()
+        if len(self.attempts)>=15:
+            return 429, {'error':'尝试次数较多，请一分钟后再试'}, None
+        self.attempts.append(now)
+        if not hmac.compare_digest(password_hash(password,user[0],user[2]),user[1]):
+            return 401, {'error':'密码不正确'}, None
+        raw = secrets.token_urlsafe(32)
+        remember = payload.get('remember') is True
+        ttl = 30*86400 if remember else SESSION
+        db.execute('DELETE FROM sessions WHERE expires<=?',(now,))
+        db.execute('INSERT INTO sessions VALUES (?,?)',(hashlib.sha256(raw.encode()).digest(),now+ttl))
+        db.commit()
+        value = COOKIE+'='+raw+'; Path=/; HttpOnly; Secure; SameSite=Lax'
+        if remember:
+            value += '; Max-Age='+str(ttl)
+        return 200, {'ok':True}, {'Set-Cookie':value}
 
     def handle(self, h, route, local=False):
         """Return True only when the notebook handler may serve this request."""

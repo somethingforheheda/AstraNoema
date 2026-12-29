@@ -66,6 +66,23 @@ class TestWebAccess(unittest.TestCase):
         self.assertEqual(self.req('/setup',{'password':password},True)[0],201)
         self.assertEqual(self.req('/login',{'password':password})[0],200)
 
+    def test_setup_reply_follows_commit_and_release(self):
+        gate=self.local.setup
+        observed=[]
+
+        class Reply:
+            def reply(self, status, body, headers=None):
+                observed.append((status, gate.lock.locked(), gate.ready()))
+
+        # Overlapping work still gets a busy response. A completed response
+        # must be immediately followed by a usable, committed state.
+        with gate.lock:
+            gate.authenticate(Reply(),True,self.payload)
+        gate.authenticate(Reply(),True,self.payload)
+        gate.authenticate(Reply(),True,self.payload)
+        gate.authenticate(Reply(),False,self.payload)
+        self.assertEqual(observed,[(429,True,False),(201,False,True),(409,False,True),(200,False,True)])
+
     def test_shared_store_login_and_revocation(self):
         self.assertEqual(self.req('/setup',self.payload,True)[0],201)
         self.assertEqual(self.req('/setup',self.payload,True)[0],409)
