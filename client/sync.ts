@@ -351,7 +351,14 @@ export class Sync {
     clearTimeout(this.draftTimer)
     this.draftTimer = 0
     if (this.hasDraft) void this.cache?.journalWrite(null)
-    if (this.recovered) void this.cache?.journalWrite(null, this.recovered)
+    if (this.recovered && this.cache) {
+      // A different closed tab may have its own draft. Wait for this exact
+      // journal to retire, then recheck access and ask before replaying it.
+      const cache = this.cache, epoch = this.session.epoch
+      void cache.journalWrite(null, this.recovered).then(ok => {
+        if (ok && cache === this.cache && this.session.epoch === epoch) return this.checkDrafts()
+      }).catch(fail)
+    }
     this.hasDraft = false
     this.journalAll = false
     this.journalIds.clear()

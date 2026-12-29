@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { note, setup, disconnectWrites } from './collab-fixture.mjs'
 import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
 
 async function until(check) {
@@ -117,3 +118,60 @@ test('teamspace reload after losing a create receipt', { timeout: 45000 }, async
     } finally { release.resolve(); await context.close() }
   })
 }))
+
+// A saved recovery must advance to a new prompt, never auto-apply another tab's journal.
+test('recovering two closed tabs requires two separate confirmations without reloading', { timeout: 45000 },
+  async () => withWorkspace(async (base, browser) => {
+    const { admin, seed, open } = await setup(base, browser)
+    const ids = ['draftA', 'draftB']
+    await seed(admin, ids.map(id => note(id)))
+    const first = await open(ids[0], true)
+    const context = first.context()
+    context.setDefaultTimeout(7000)
+    const release = Promise.withResolvers()
+    try {
+      const other = await context.newPage()
+      await other.goto(base + '/#/' + ids[1])
+      await waitForEditor(other, ids[1])
+      await Promise.all([disconnectWrites(first), disconnectWrites(other)])
+      for (const [i, page] of [first, other].entries()) {
+        await page.locator('#scroll .rich').first().fill('未同步 ' + ids[i])
+        await until(async () => (await journals(page)).length === i + 1)
+      }
+      await Promise.all([first.close(), other.close()])
+      const reopened = await context.newPage()
+      let writes = 0
+      const submitted = Promise.withResolvers()
+      await reopened.route('**/api/team', async route => {
+        if (route.request().postDataJSON().action !== 'commit') return route.continue()
+        if (++writes === 1) {
+          submitted.resolve()
+          await release.promise
+        }
+        await route.continue().catch(() => {})
+      })
+      await reopened.goto(base + '/#/' + ids[0])
+      const recover = reopened.getByRole('button', { name: '恢复修改', exact: true })
+      const changed = async () => {
+        const { doc } = await admin('sync')
+        return ids.filter(id => doc.pages[id].blocks[0].html === '未同步 ' + id)
+      }
+      await recover.click()
+      await submitted.promise
+      assert.equal(await recover.count(), 0)
+      assert.deepEqual(await changed(), [])
+      release.resolve()
+      await until(async () => (await journals(reopened)).length === 1)
+      await recover.waitFor()
+      assert.equal(writes, 1)
+      assert.equal((await changed()).length, 1)
+      await recover.click()
+      await until(async () => !(await journals(reopened)).length)
+      assert.equal(writes, 2)
+      assert.deepEqual(await changed(), ids)
+      assert.equal(await recover.count(), 0)
+    } finally {
+      release.resolve()
+      await context.close()
+    }
+  }))

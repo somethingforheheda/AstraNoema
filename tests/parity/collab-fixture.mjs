@@ -87,4 +87,20 @@ const saved = (tab, code = 200) =>
   )
 const html = async (api, id) => (await api('sync')).doc.pages[id]?.blocks.map((b) => b.html).join('|')
 
-export { text, note, doc, prose, soon, setup, switchTo, saved, html }
+// A commit can start in pagehide after Chromium has detached request routing.
+// Fail writes in this document only, including its final flush. Reads, caches,
+// and the next document's recovery request still use the real transport.
+async function disconnectWrites(page) {
+  await page.evaluate(() => {
+    const send = window.fetch
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/api/team') && typeof options?.body === 'string' &&
+          JSON.parse(options.body).action === 'commit') {
+        return Promise.reject(new TypeError('Failed to fetch'))
+      }
+      return send.call(window, url, options)
+    }
+  })
+}
+
+export { text, note, doc, prose, soon, setup, switchTo, saved, html, disconnectWrites }

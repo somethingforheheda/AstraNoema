@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { newOwner, openPage, withWorkspace, waitForEditor } from './browser.mjs'
-import { note, text, soon, saved, setup } from './collab-fixture.mjs'
+import { note, text, soon, saved, setup, disconnectWrites } from './collab-fixture.mjs'
 
 const native = { skip: !process.env.BOUNDLESS_TEAM_BIN }
 const doc = n => note('log'+n, [text('front'+n,'记录 '+n),
@@ -189,6 +189,7 @@ test('partial directories keep confirmed pages across tabs, queries and reloads 
       }
     })
     await goto(a,'log877')
+    await disconnectWrites(a)
     blocked=true
     await a.locator('#scroll [data-bid=front877] .rich').fill('本机尚未发送的航海记录')
     await soon(async()=>(await cache(a))?.drafts.some(ids=>ids.includes('log877')),'journal not created')
@@ -197,6 +198,7 @@ test('partial directories keep confirmed pages across tabs, queries and reloads 
     await a.reload()
     const recover=a.getByRole('button',{name:'恢复修改',exact:true})
     await recover.waitFor()
+    assert.equal((await api('sync')).doc.pages.log877.blocks[0].html,doc(877).blocks[0].html)
     blocked=false
     await recover.click()
     await soon(async()=>!(await cache(a))?.drafts.length,'journal not retired')
