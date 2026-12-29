@@ -71,6 +71,26 @@ async function typeAtTail(p, cdp, base, read, fixture, call) {
   assert.equal(Buffer.byteLength(text), tailBytes)
   assert.ok(original.at(-1).html === html && await target.innerHTML() === html, 'markup changed during setup')
   assert.equal(await target.locator(palette ? 'span[data-mark]' : 'b,mark').count(), tailMarks)
+  if (palette) {
+    // A shaping boundary must not move lines, adjacent marks or the final caret.
+    const [colored, baseline] = await target.evaluate(el => {
+      const marks = el.querySelectorAll('span[data-mark]')
+      const end = document.createRange()
+      end.setStart(el.lastChild, el.lastChild.length)
+      end.collapse(true)
+      const box = r => [r.x, r.y, r.width, r.height]
+      const positions = () => [
+        box(el.getBoundingClientRect()), box(end.getBoundingClientRect()),
+        ...[0, Math.floor(marks.length / 2), marks.length - 1].map(i => box(marks[i].getBoundingClientRect())),
+      ]
+      const actual = positions()
+      const style = document.createElement('style')
+      style.textContent = '#scroll [data-bid=typing_tail] span[data-mark]{margin-inline:0!important}'
+      document.head.append(style)
+      try { return [actual, positions()] } finally { style.remove() }
+    })
+    assert.deepEqual(colored, baseline, 'color marks changed the layout or end caret')
+  }
   const observed = await target.evaluate(el => {
     el.scrollIntoView({block:'end', behavior:'instant'})
     el.focus({preventScroll:true})
