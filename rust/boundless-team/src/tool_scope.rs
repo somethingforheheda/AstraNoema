@@ -123,7 +123,13 @@ impl<'a> View<'a> {
         }
         if matches!(
             name,
-            "edit_block" | "update_table" | "reorder_blocks" | "format_page" | "set_widget" | "replace_text" | "append_markdown"
+            "edit_block"
+                | "update_table"
+                | "reorder_blocks"
+                | "format_page"
+                | "set_widget"
+                | "replace_text"
+                | "append_markdown"
         ) && s.cat.pages.get(target).is_some_and(|p| p.dbid.is_empty())
         {
             return self.single_page(target, false);

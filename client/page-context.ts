@@ -1,4 +1,4 @@
-import type { Data, Page } from './net'
+import type { Block, Data, Page } from './net'
 import { validWeights, MAX_LANES, MAX_LEVELS } from '../web/page-layout.ts'
 import type { ColumnLevel } from '../web/page-layout.ts'
 import { pageFonts } from '../web/page-fonts.ts'
@@ -50,7 +50,23 @@ export function pageIntent(input: string) {
   }
 }
 
-type LayoutChange = { tool: string; arguments?: Data; selection?: unknown }
+// A request to place a linked view needs a source even when the rest of
+// the request only describes the layout. Never infer it from quoted copy.
+export function requestsLinkedView(input: string) {
+  const task = input.replace(/“[^”]*”|「[^」]*」|"[^"]*"|\x60[^\x60]*\x60/g, '…')
+  if (/(?:不要|不用|不想|不必|无需|不能|别|勿|禁止|只读|仅排版|只排版|建议|如何|怎么|是否|假设|如果)|\b(?:not|never|without|avoid|how|why|don't)\b/i.test(task)) return false
+  return /(?:放|摆|加|建|做|插入|创建|新增)[^，。！？\n]{0,16}(?:关联|链接)(?:的)?(?:数据库|数据源|画廊|视图|看板|列表|表格)|\b(?:place|put|create|insert|add)\b.{0,42}\blinked (?:database|view|gallery|board|list|table)\b/i.test(task)
+}
+
+type LayoutChange = {
+  tool: string
+  arguments?: Data
+  selection?: unknown
+  block?: unknown
+  blocks?: unknown
+  database?: unknown
+  view?: unknown
+}
 export const layoutOperation = (op: LayoutChange) => op.tool === 'format_page' || op.tool === 'reorder_blocks'
 export const fontNames: Record<string, string> = Object.fromEntries(
   pageFonts.map(([id, name], i) => [id, i < 3 ? name + '字体' : name]),
@@ -118,14 +134,65 @@ function modelColumns(page: Page, groups: unknown[], selected: Set<string> | nul
   }
 }
 
+// A later format_page may refer to IDs assigned earlier in this plan. Build
+// presentation-only blocks in order. A widget preview must never load its URL.
+type PreviewParser = (source: string) => Block[]
+function pendingBlocks(op: LayoutChange, a: Data, parse?: PreviewParser): Block[] {
+  if (op.tool === 'append_markdown' && isStringList(op.blocks) && typeof a.markdown === 'string') {
+    const ids = op.blocks
+    const parsed = parse?.(a.markdown)
+    return ids.map((id, i) => parsed?.length === ids.length
+      ? { ...parsed[i], id }
+      : { id, type: 'text', html: '新增内容 ' + (i + 1) })
+  }
+  const id = op.block
+  if (typeof id !== 'string' || !id) return []
+  if (op.tool === 'set_widget' && typeof a.kind === 'string' && ['clock','calendar','embed'].includes(a.kind))
+    return [{ id, type: 'widget', html: '', kind: a.kind, caption: typeof a.caption === 'string' ? a.caption : '' }]
+  if (op.tool === 'link_database' || op.tool === 'create_database') {
+    const db = op.database ?? a.database_id
+    if (typeof db !== 'string') return []
+    return [{ id, type: 'database', html: '', db, linked: op.tool === 'link_database',
+      name: a.title, views: isRecord(op.view) ? [{ ...op.view }] : [] }]
+  }
+  return []
+}
+
 // Use copies of this page's layout fields. Never reparent live editor nodes.
-export function layoutModel(page: Page, changes: readonly LayoutChange[]) {
+export function layoutModel(page: Page, changes: readonly LayoutChange[], parse?: PreviewParser) {
   const blocks = page.blocks.map(block => ({ ...block }))
   const lookup = new Map(blocks.map(block => [block.id, block]))
   const model: Page = { ...page, blocks }
   for (const change of changes) {
     const a = change.arguments
-    if (!layoutOperation(change) || !isRecord(a) || a.page_id !== page.id) continue
+    if (!isRecord(a) || a.page_id !== page.id) continue
+    if (!layoutOperation(change)) {
+      if (change.selection != null) continue
+      const incoming = pendingBlocks(change, a, parse)
+      if (!incoming.length) continue
+      if (change.tool === 'set_widget' && a.block_id === incoming[0].id) {
+        const current = lookup.get(incoming[0].id)
+        if (current?.type === 'widget') Object.assign(current, incoming[0])
+        continue
+      }
+      // The saved version of a reviewed plan already contains its new blocks.
+      if (incoming.some(b => lookup.has(b.id)) || new Set(incoming.map(b => b.id)).size !== incoming.length) continue
+      const list = model.blocks
+      const after = typeof a.after_block_id === 'string' ? a.after_block_id : ''
+      let at = list.length
+      if (after) {
+        at = list.findIndex(b => b.id === after) + 1
+        if (!at) continue
+      } else if (list.length === 1 && list[0].type === 'text' && !list[0].html && !list[0].depth &&
+        Object.keys(list[0]).every(k => ['id','type','html','depth'].includes(k))) {
+        lookup.delete(list[0].id)
+        list.pop()
+        at = 0
+      }
+      list.splice(at, 0, ...incoming)
+      for (const b of incoming) lookup.set(b.id, b)
+      continue
+    }
     if (change.selection != null && !isStringList(change.selection)) continue
     const selected = change.selection ? new Set(change.selection) : null
     if (change.tool === 'reorder_blocks') {
@@ -429,7 +496,7 @@ export function expandPageSubtrees(
   rootPageIds: Iterable<string>,
   existingPages: Iterable<string> = [],
   existingDbs: Iterable<string> = [],
-  { pageLimit = 40, dbLimit = 20, maxRecords = 800 } = {},
+  { pageLimit = 40, dbLimit = 20, maxRecords = 800, descendants = true } = {},
 ): { pages: string[]; dbs: string[]; omitted: number } {
   const pagesSet = new Set<string>()
   for (const pid of existingPages) {
@@ -447,7 +514,7 @@ export function expandPageSubtrees(
     }
   }
   let omitted = 0
-  if (doc?.pages && queue.length) {
+  if (descendants && doc?.pages && queue.length) {
     const byParent = new Map<string, string[]>()
     for (const p of Object.values(doc.pages)) {
       if (!p || p.trash || p.db || !p.parent || aiBlocked?.[p.id]) continue
@@ -504,7 +571,7 @@ export function requestScope(
   doc: SourceDocument,
   blocked: Record<string, boolean>,
   current: string,
-  expand: boolean,
+  expand: boolean | 'owned',
   references: Iterable<string>,
   databases: Iterable<string>,
 ) {
@@ -520,5 +587,7 @@ export function requestScope(
       throw Error('引用的数据库已不可用，请重新选择')
     if (table.order.length > 800) throw Error('单个数据库最多支持 800 条记录，请减少来源')
   }
-  return expandPageSubtrees(doc, blocked, current && expand ? [current] : [], pages, dbs)
+  return expandPageSubtrees(doc, blocked, current && expand ? [current] : [], pages, dbs, {
+    descendants: expand === true,
+  })
 }

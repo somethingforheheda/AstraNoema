@@ -1,7 +1,7 @@
 import { S, title, type NavigationOptions } from '../public/state.js'
 import { layouts, types, colors, dayKey, trashed, type ModelColumn } from '../public/model.js'
 import { div, h, btn, ib, icon, span, grow } from '../public/ui.js'
-import { plain } from '../public/rich.js'
+import { parseMarkdown, plain } from '../public/rich.js'
 import {
   previewModel,
   databaseKey,
@@ -360,13 +360,13 @@ function tablePreview(
 
 function designPreview(p: Page, ops: DraftOperation[], compare: boolean) {
   const result = div('bl-draft-note bl-design')
-  const proposed = layoutModel(p, ops)
+  const proposed = layoutModel(p, ops, parseMarkdown)
   const frame = div('bl-design-body')
   const switcher = div('bl-draft-tabs')
   const change = btn(null, '调整后', () => draw(true), 'btn small')
   const original = btn(null, '原页面', () => draw(false), 'btn small')
   if (compare) switcher.append(change, original)
-  switcher.append(grow(), sub(ops.flatMap(layoutDescription).join(' · ')))
+  switcher.append(grow(), sub(ops.filter(layoutOperation).flatMap(layoutDescription).join(' · ')))
   result.append(switcher, frame)
   function piece(b: UnknownRecord) {
     const type = asString(b.type) || ''
@@ -387,7 +387,7 @@ function designPreview(p: Page, ops: DraftOperation[], compare: boolean) {
       const firstView = Array.isArray(b.views) && isRecord(b.views[0]) ? b.views[0] : undefined
       node.append(
         icon('table', 17),
-        span('', asString(table?.title) || '数据库'),
+        span('', asString(table?.title) || asString(b.name) || '数据库'),
         grow(),
         sub([asString(firstView?.name),asString(firstView?.cardRatio),firstView?.presentation ? '展示模式' : ''].filter(Boolean).join(' · ')),
       )
@@ -825,7 +825,7 @@ export function previewStage(pane: HTMLElement, visit: (page: Page, options?: Na
             designPreview(
               p,
               ops.filter(
-                (x) => layoutOperation(x) && (asString(x.target) || asString(opArgs(x).page_id) || '') === target,
+                (x) => (asString(x.target) || asString(opArgs(x).page_id) || '') === target,
               ),
               status === '等待确认',
             ),

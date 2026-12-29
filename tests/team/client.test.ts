@@ -793,7 +793,7 @@ test('only full page roots expand; manual pages, mentions, blocks and layout nev
     format: 'esm',
     write: false,
   })
-  const { requestScope } = await import(
+  const { requestScope, requestsLinkedView } = await import(
     'data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].contents).toString('base64')
   )
   const pages = {},
@@ -812,6 +812,14 @@ test('only full page roots expand; manual pages, mentions, blocks and layout nev
     assert.deepEqual(x.dbs, [])
     assert.deepEqual(x.pages, current ? [current, 'mentioned'] : ['mentioned'])
   }
+  for (const s of ['用分栏，放一个菜单关联画廊和时钟', '左栏摆个关联视图', 'Place a linked gallery in this layout'])
+    assert.equal(requestsLinkedView(s), true, s)
+  for (const s of ['分栏，保留关联画廊', '排版时不要放关联视图', '给时钟分栏', '“放一个菜单关联画廊”这句加粗',
+    '怎么放一个关联表格？', 'Do not place a linked view', '仅排版，放一个关联画廊'])
+    assert.equal(requestsLinkedView(s), false, s)
+  const local = requestScope(doc, {}, 'current', 'owned', ['mentioned'], [])
+  assert.deepEqual(local, {pages:['current','mentioned'],dbs:['tcurrent'],omitted:0})
+  assert.throws(() => requestScope(doc, {current:true}, 'current', 'owned', [], []), /不可用/)
   const x = requestScope(doc, { child1: true }, 'current', true, ['mentioned'], ['tother'])
   assert.deepEqual(x.pages.slice(0, 2), ['current', 'mentioned'])
   assert.ok(!x.pages.includes('other') && !x.pages.includes('child1'))
@@ -3122,4 +3130,26 @@ test('layout preview, slots and resize keep multi-column nesting lossless', asyn
   }
   assert.ok(validCardRatio('original') && validCardRatio('16:9'))
   assert.ok(!validCardRatio('0:1') && !validCardRatio('3:99'))
+})
+
+test('pending gallery, note and widget IDs survive layout projection without using live media', () => {
+  const first = {id:'a',type:'text',html:'Intro'}
+  const page = {id:'here', title:'Menu', blocks:[first]}
+  const add = (tool, block, args, extra = {}) => ({tool, block, arguments:{page_id:'here',...args}, ...extra})
+  const ops = [
+    add('link_database','g',{database_id:'db'},{view:{name:'Linked',layout:'gallery'}}),
+    add('append_markdown','line',{markdown:'Today',after_block_id:'a'},{blocks:['line']}),
+    add('set_widget','w',{kind:'clock'}),
+    add('set_widget','w',{block_id:'w',kind:'embed',url:'https://example.org'}),
+    add('set_widget','ignored',{page_id:'elsewhere',kind:'calendar'}),
+    add('format_page',null,{columns:[{lanes:[['a','line'],['g'],['w']],widths:[38,42,20]}]}),
+  ]
+  const model = layoutModel(page,ops,() => [{id:'parsed',type:'text',html:'Today'}])
+  assert.deepEqual(model.blocks.map(b => [b.id,b.side]), [['a',0],['line',0],['g',1],['w',2]])
+  assert.equal(model.blocks[1].html, 'Today')
+  assert.equal(model.blocks[2].views[0].name, 'Linked')
+  assert.equal(model.blocks[3].kind,'embed')
+  assert.ok(!Object.hasOwn(model.blocks[3],'url'))
+  assert.equal(layoutModel(model,ops).blocks.length,4)
+  assert.deepEqual(page.blocks,[{id:'a',type:'text',html:'Intro'}])
 })

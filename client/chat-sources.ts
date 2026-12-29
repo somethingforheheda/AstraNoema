@@ -1,6 +1,6 @@
 import { S, editing, title } from '../public/state.js'
 import { allowedDatabase, allowedPage, availableDatabase, availableSource, type AgentGrant } from './ai-sources'
-import { requestScope, scopeFor, type BlockPick, type ScopeChoice } from './page-context'
+import { requestScope, requestsLinkedView, scopeFor, type BlockPick, type ScopeChoice } from './page-context'
 import type { Page } from './net'
 import type { Selection } from './inline'
 import type { ChatDraft, PromptParts } from './chat-drafts'
@@ -145,7 +145,12 @@ export class ChatSources {
     if (![...approved].every(this.availableById) || !explicitDbs.every(this.availableDatabase))
       throw Error(grant?.fixed ? '有来源不在当前代理的授权范围内，请移除后再发送' : '来源或权限已变化，请重新选择')
     const target = search ? '' : source.id
-    const expand = !grant?.fixed && !!target && !source.ids.length && !layoutOnly && !source.design
+    // Only the ordinary whole-page conversation may use an implicit database.
+    // For a combined layout + linked view request, keep subpages out of scope.
+    const whole = !grant?.fixed && !!target && !source.ids.length && !layoutOnly
+    const expand = whole && (source.design
+      ? !explicitDbs.length && requestsLinkedView(task) && 'owned'
+      : true)
     const scope = () => requestScope(S.doc, S.team.info.aiBlocked, source.id, expand, approved, explicitDbs)
     const { pages, dbs, omitted } = scope()
     const revision = S.rev
