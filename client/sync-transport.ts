@@ -1,5 +1,6 @@
 import { validateDoc } from '../public/model.js'
-import { base, send } from './net'
+import { base, send, type IDMap, type Page, type Version } from './net'
+import { ActiveDocuments, encodeCommit, expandUpdates, type YCommit } from './y-document'
 import {
   checkCursor, decodeLivePacket, decodeSnapshot, encodePresenceSignal, identity,
   type Commit, type Cursor, type Identity, type LivePacket, type PresenceSignal, type Snapshot,
@@ -31,9 +32,12 @@ function checked<T extends Snapshot>(value: T, started?: number): T {
 export class SyncTransport {
   private readonly signal: AbortSignal
   private reconnectTimer = 0
+  private readonly documents = new ActiveDocuments()
+  private readonly wire = new WeakMap<Commit, YCommit>()
 
   constructor(signal: AbortSignal) {
     this.signal = signal
+    signal.addEventListener('abort', () => this.documents.clear(), { once: true })
     signal.addEventListener('abort', () => clearTimeout(this.reconnectTimer), { once: true })
   }
 
@@ -46,6 +50,7 @@ export class SyncTransport {
   }
 
   async readHead() {
+    this.documents.clear()
     const started = Date.now()
     return checked(decodeSnapshot(await this.send('sync')), started)
   }
@@ -62,19 +67,42 @@ export class SyncTransport {
   }
 
   async exchange(cursor: Cursor, pending: { body: Commit; acknowledged?: boolean } | undefined,
-    current: () => boolean) {
+    current: () => boolean, checkpoint?: { pages: IDMap<Page>; versions: Version }) {
     if (!current()) return
+    const request = async (action: 'sync' | 'commit', body: Cursor) => {
+      const raw = await this.send(action, checkpoint ? { ...body, yProtocol: 1 } as Cursor : body)
+      if (!current() || !checkpoint) return raw
+      try {
+        return expandUpdates(raw, checkpoint.pages, checkpoint.versions, cursor.access, this.documents)
+      } catch {
+        // Never repeat an accepted mutation to recover a missing checkpoint.
+        // Re-read the authorized projection from the original cursor instead.
+        this.documents.clear()
+        const full = await this.send('sync', cursor)
+        if (action === 'commit' && raw && typeof raw === 'object' && 'commit' in raw)
+          return { ...(full as object), commit: raw.commit }
+        return full
+      }
+    }
     if (pending && !pending.acknowledged) {
       const body = pending.body
       const started = Date.now()
-      const receipt = checked(decodeSnapshot(await this.send('commit', body), body, true), started)
+      let encoded = this.wire.get(body)
+      if (!encoded) {
+        encoded = checkpoint ? encodeCommit(body, checkpoint.pages, this.documents) : body
+        this.wire.set(body, encoded)
+      }
+      const receipt = checked(decodeSnapshot(await request('commit', encoded), body, true), started)
       if (!current()) return
       if (!receipt.duplicate || receipt.rev !== receipt.commit) return receipt
       // A cached acknowledgement can predate peer edits. On a failed
       // catch-up, retry only the read from this commit's original cursor.
       pending.acknowledged = true
     }
-    const snap = await this.pull(cursor)
+    const started = Date.now()
+    const snap = checkpoint
+      ? checked(decodeSnapshot(await request('sync', cursor), cursor), started)
+      : await this.pull(cursor)
     if (current()) return snap
   }
 

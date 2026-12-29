@@ -1,3 +1,4 @@
+import { changedPages } from './changed-pages.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
@@ -45,7 +46,7 @@ test('newly typed mention on an existing note during revocation', { timeout: 400
     await page.route('**/api/team', async route => {
       const msg = route.request().postDataJSON()
       if (msg.action !== 'commit') return route.continue()
-      writes.push(msg.delta.pages)
+      writes.push(changedPages(msg))
       if (writes.length === 1) {
         received.resolve()
         await release.promise
@@ -68,7 +69,7 @@ test('newly typed mention on an existing note during revocation', { timeout: 400
     })
     await admin('membership', { id: space, user, role: 0 })
     const settled = page.waitForResponse(r => r.url() === base + '/api/team' && r.status() === 200 &&
-      r.request().postDataJSON()?.action === 'commit' && r.request().postDataJSON()?.delta?.pages?.personal)
+      r.request().postDataJSON()?.action === 'commit' && changedPages(r.request().postDataJSON())?.personal)
     release.resolve()
     await settled
     const head = await edit('sync')

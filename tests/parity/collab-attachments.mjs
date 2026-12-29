@@ -1,3 +1,4 @@
+import { changedPages } from './changed-pages.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -58,7 +59,7 @@ test('File lifetime follows the target block', { timeout: 85000 }, async (t) =>
           await a.route('**/api/team', async (r) => {
             const data = r.request().postDataJSON()
             if (data?.action === 'commit') {
-              const img = data.delta.pages?.[id]?.blocks.find((x) => x.id === block)
+              const img = changedPages(data)?.[id]?.blocks.find((x) => x.id === block)
               requests.push(img?.upload ? 'marker' : img?.media ? 'media' : 'text')
               if (++count === 1 && mode !== 'during') {
                 pending.resolve()

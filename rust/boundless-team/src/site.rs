@@ -112,7 +112,13 @@ impl Site {
         // Additive, also for existing workspaces. No page or publish grants are rewritten.
         db.execute_batch(include_str!("general_access.sql"))?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS ai_chat_consent (
+            "CREATE TABLE IF NOT EXISTS page_updates (
+                pid TEXT NOT NULL, rev INTEGER NOT NULL, base INTEGER NOT NULL, epoch INTEGER NOT NULL,
+                wire TEXT NOT NULL, PRIMARY KEY(pid,rev)
+            );
+            CREATE TRIGGER IF NOT EXISTS drop_page_updates AFTER DELETE ON pages
+            BEGIN DELETE FROM page_updates WHERE pid=OLD.id; END;
+            CREATE TABLE IF NOT EXISTS ai_chat_consent (
                 user TEXT NOT NULL, chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                 revision TEXT NOT NULL, PRIMARY KEY(user,chat)
             );

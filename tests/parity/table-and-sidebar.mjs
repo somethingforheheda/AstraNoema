@@ -1,3 +1,4 @@
+import { changedPages } from './changed-pages.mjs'
 // Local disposable Team server. Each check gets a fresh browser profile.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -130,7 +131,7 @@ async function saved(page, action, interact, accepts = () => true) {
     page.waitForResponse(res => {
       if (res.url() !== new URL('/api/team', page.url()).href || res.request().method() !== 'POST') return false
       const body = res.request().postDataJSON()
-      return body.action === action && accepts(body.delta?.pages)
+      return body.action === action && accepts(changedPages(body))
     }),
     interact(),
   ])

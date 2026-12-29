@@ -62,6 +62,9 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
             Err(e) => return Err(e),
         };
         let mut result = json!({"app":"boundless-notes","mode":"private","authenticated":true,"team":true,"version":"2.0.0-local","partBytes":PART,"maxFile":cfg.max_file,"delta":true,"actor":u.info(),"public":u.public(),"lab":cfg.lab});
+        if !u.public() && std::env::var("BOUNDLESS_YJS").as_deref() != Ok("0") {
+            result["yProtocol"] = 1.into();
+        }
         crate::site_identity::mode(app, r, h, Some(&u), &mut result)?;
         if !r.link.is_empty() {
             let normal = Route {
@@ -171,7 +174,9 @@ fn commit(app: &App, s: &Scope, mut m: J) -> Result<(Response, bool)> {
                 | "更新 AI 区块"
                 | "完成会议速记"
         );
-    let saved = if ai {
+    let saved = if m.get("yjs").is_some() {
+        store::save_yjs(&app.live, s, &mut m, ai)?
+    } else if ai {
         store::save_inline(&app.live, s, &mut m)?
     } else {
         store::save(s, &m, false)?

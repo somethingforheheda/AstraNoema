@@ -1105,7 +1105,7 @@ let tipTimer, tipNode = null;
 function hideTip() {
   clearTimeout(tipTimer);
   const t = $("#tooltip");
-  if (t) t.hidden = true;
+  if (t && !t.hidden) t.hidden = true;
   tipNode = null;
 }
 let imeTarget = null, imeId = 0;

@@ -26,7 +26,7 @@ skin.js templates.js transfer-checks.js transfer.js ui.js uploads.js view-filter
 """.split()
 PUBLIC.extend(PAGE_FONTS)
 DOCS = """
-benchmarks.md team-container.md agents.md remote-mcp.md database-v3.md rust-core.md rust-team.md deploy.md guide.md migrate.md openapi.json
+benchmarks.md team-container.md agents.md remote-mcp.md database-v3.md rust-core.md rust-team.md yjs-sync.md deploy.md guide.md migrate.md openapi.json
 assets/boundless-demo.mp4 assets/demo-preview.gif assets/demo-poster.png
 assets/shot-workspace.png assets/shot-charts.png assets/shot-slash-chart.png
 assets/shot-settings.png assets/shot-ai.png assets/shot-mcp.png
@@ -63,7 +63,7 @@ publish-preview.ts publish-preview.css
 asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client.ts asset-preload.ts asset-sources.ts asset-contract.ts asset-db.ts asset-pump.ts asset-http.ts
 cache-panel.ts cache-panel-contract.ts cache-panel.css database-style.ts
 chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
-sync-session.ts sync-rebase.ts teamspace-recovery.ts sync-teamspace.ts sync-merge.ts sync-transport.ts sync-history.ts
+sync-session.ts sync-rebase.ts teamspace-recovery.ts sync-teamspace.ts sync-merge.ts sync-transport.ts y-document.ts sync-history.ts
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts cache-access.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-core.ts search-worker.ts search.ts
 mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts member-data.ts page-history.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css social-data.ts writing-answer.ts values.ts sidebar-layout.ts sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
@@ -75,10 +75,10 @@ headless.test.mjs logout.test.mjs workspace-cache.test.mjs social-data.test.mjs 
 test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
 test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
 test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts editor-fixture.ts widget-behavior.ts test_parity_harness.py cache.test.mjs interactions.test.mjs
-client.test.ts client.test.mjs sync.test.ts sync.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
+client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
-calendar-range.mjs database-fixture.mjs database-edits.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
+calendar-range.mjs database-fixture.mjs database-edits.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
 teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
@@ -116,7 +116,7 @@ boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdow
 boundless-team/src/mcp.rs boundless-team/src/missing.html boundless-team/src/oauth.rs
 boundless-team/src/overlay.rs boundless-team/src/preferences.rs boundless-team/src/projection.rs
 boundless-team/src/reach.rs boundless-team/src/refs.rs boundless-team/src/review.rs
-boundless-team/src/rich.rs boundless-team/src/schema.rs boundless-team/src/schema.sql boundless-team/src/general_access.sql
+boundless-team/src/rich.rs boundless-team/src/y_document.rs boundless-team/src/schema.rs boundless-team/src/schema.sql boundless-team/src/general_access.sql
 boundless-team/src/scope.rs boundless-team/src/sharing.rs boundless-team/src/site.rs
 boundless-team/src/site_registry.sql boundless-team/src/site_identity.rs boundless-team/src/site_verification.rs
 boundless-team/src/site_admin.rs boundless-team/src/site_accounts.rs boundless-team/src/storage_quota.rs
@@ -126,7 +126,7 @@ boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/wo
 """.split()
 SOURCE.update({'ops/diagram/'+name for name in ('package.json','package-lock.json','tsconfig.json','worker.ts','build.mjs')})
 SOURCE.update({'tsconfig.media.json','workers/asset-worker.ts'})
-SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
+SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/long-document.mjs','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
                'requirements-team.txt','requirements-team-dev.txt','docs/team.md','docs/team-validation.md'})
 for prefix,names in [('team/',TEAM),('client/',TEAM_UI),('web/',WEB_TS),('tests/team/',TEAM_TESTS),('lab/',TEAM_LAB),('rust/',RUST_CORE)]:
     SOURCE.update(prefix+name for name in names)

@@ -1,3 +1,4 @@
+import { changedPages } from './changed-pages.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -88,7 +89,7 @@ test('font trial is ephemeral and saved page faces work without native fonts', a
     if (await page.locator('#pop .page-menu').count()) await page.keyboard.press('Escape')
     for (const id of [...families, 'serif', 'mono', 'default']) {
       await openMenu(page)
-      const saved = page.waitForResponse(r => r.url() === base + '/api/team' && r.request().postDataJSON()?.delta?.pages?.typeface?.font === id)
+      const saved = page.waitForResponse(r => r.url() === base + '/api/team' && changedPages(r.request().postDataJSON())?.typeface?.font === id)
       await page.locator(name(id)).click()
       assert.equal((await saved).status(), 200)
       const current = (await api('sync')).doc.pages

@@ -367,14 +367,24 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
                 metadata["pageLocks"][key] = true.into();
             }
             let item = project(s, kind, original)?;
-            if !first {
-                doc.push(b',');
+            let update =
+                if page && !full && !s.u.public() && m["yProtocol"] == 1 && dump(&item) == body {
+                    crate::y_document::delta(s, key, last, since)?
+                } else {
+                    None
+                };
+            if let Some(update) = update {
+                extra["yjs"][key] = update;
+            } else {
+                if !first {
+                    doc.push(b',');
+                }
+                first = false;
+                serde_json::to_writer(&mut doc, key)?;
+                doc.push(b':');
+                serde_json::to_writer(&mut doc, &item)?;
             }
-            first = false;
             any = true;
-            serde_json::to_writer(&mut doc, key)?;
-            doc.push(b':');
-            serde_json::to_writer(&mut doc, &item)?;
             versions[kind][key] = J::from(last);
             if page {
                 let row = &s.cat.pages[key];

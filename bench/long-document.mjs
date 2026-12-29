@@ -1,0 +1,153 @@
+// Synthetic only. Use BOUNDLESS_TEAM_BIN and CHROME_PATH as in tests/parity.
+// Compare the same four pages before/after, including an identical folded tree.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { withWorkspace, newOwner, openPage, waitForEditor } from '../tests/parity/browser.mjs'
+
+const sizes = { short: 10, open400: 400, open2000: 2000, shut2000: 2000 }
+const ids = Object.keys(sizes)
+const legacy = process.argv.includes('--legacy')
+const count = Number(process.env.BOUNDLESS_BENCH_ROUNDS || 5)
+assert.ok(Number.isInteger(count) && count > 0 && count <= 50)
+assert.ok(process.env.BOUNDLESS_TEAM_BIN)
+
+await withWorkspace(async (base, browser) => {
+  const {cookie, authenticated} = await newOwner(base)
+  async function call(action, args = {}) {
+    const response = await fetch(base+'/api/team', {method:'POST', headers:authenticated,
+      body:JSON.stringify({action, ...args})})
+    assert.equal(response.status,200)
+    return response.json()
+  }
+  const start = await call('sync')
+  const pages = {}
+  for (const id of [...ids,'rest']) {
+    const phrase = '雨天的木栈道有一点湿滑，河岸旁停着几辆自行车。'.repeat(4)
+    const blocks = [
+      {id:id+'top', type:'text', html:'Observation'},
+      {id:id+'summary', type:'toggle', html:'Details', closed:id==='shut2000'},
+      ...Array.from({length:sizes[id]||1}, (_,i) => ({id:id+'body'+i,type:'text',depth:1,html:phrase+i})),
+    ]
+    pages[id]={id,parent:null,blocks,props:{},title:'Research '+id,created:Date.now(),updated:Date.now()}
+  }
+  await call('commit',{since:start.rev,access:start.access,versions:{pages:{},dbs:{}},request:randomUUID(),delta:{pages}})
+  const p = await openPage(browser,base,cookie)
+  const errors = []
+  p.on('pageerror', err => errors.push(err.message))
+  await p.context().route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin === base) return route.continue()
+    errors.push(url.origin)
+    return route.abort()
+  })
+  const cdp = await p.context().newCDPSession(p)
+  await cdp.send('Performance.enable')
+  async function style() {
+    const {metrics} = await cdp.send('Performance.getMetrics')
+    return metrics.find(m=>m.name==='RecalcStyleDuration').value * 1000
+  }
+  async function visit(id) {
+    await p.locator('#sidebar .side-page[data-page="'+id+'"] .page-open').first().click()
+    await waitForEditor(p,id)
+    await delay(110)
+  }
+  await p.goto(base+'/#/rest')
+  await waitForEditor(p,'rest')
+  await delay(1200)
+  if (process.argv.includes('--typing')) {
+    await p.emulateMedia({reducedMotion:'no-preference'})
+    await visit('open2000')
+    const field = p.locator('#scroll .b-text .rich').first()
+    await field.click()
+    await p.keyboard.press('End')
+    await p.evaluate(() => {
+      window.timings = []
+      addEventListener('input', () => {
+        const t = performance.now()
+        window.elapsed = new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          window.timings.push(+(performance.now() - t).toFixed(1))
+          resolve()
+        })))
+      }, { capture: true })
+    })
+    const writes = []
+    p.on('request', r => {
+      if (r.url() === base+'/api/team' && r.postDataJSON()?.action === 'commit')
+        writes.push({bytes:r.postDataBuffer().length, yjs:!!r.postDataJSON().yjs})
+    })
+    const input = '长文连续输入时保持光标位置。'.repeat(3)
+    for (const ch of input) {
+      await p.keyboard.insertText(ch)
+      await p.evaluate(() => window.elapsed)
+    }
+    const expected = 'Observation'+input
+    for (let i=0; i<30; i++) {
+      await delay(160)
+      if ((await call('sync')).doc.pages.open2000.blocks[0].html === expected) break
+    }
+    assert.equal((await call('sync')).doc.pages.open2000.blocks[0].html,expected)
+    const timings = await p.evaluate(() => window.timings)
+    assert.equal(timings.length,input.length)
+    assert.ok(writes.length > 0 && (legacy || writes.every(x => x.yjs)))
+    assert.equal(await field.evaluate(e=>document.activeElement===e),true)
+    assert.deepEqual(errors,[])
+    console.log(JSON.stringify({ type:'typing', browser:browser.version(), timings, writes, persisted:true, focused:true }))
+    return
+  }
+  for (const motion of ['no-preference','reduce']) {
+    await p.emulateMedia({reducedMotion:motion})
+    await visit('open2000')
+    await delay(900)
+    const button = p.locator('.save-indicator .edit-state')
+    await button.focus()
+    for (let i=0;i<30;i++) {
+      const before = await style()
+      const retained = await button.evaluate(async old => {
+        document.dispatchEvent(new CustomEvent('ink:status'))
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))
+        return old.isConnected && old===document.activeElement
+      })
+      const styleMs = +(await style()-before).toFixed(3)
+      if (!legacy) assert.ok(retained)
+      console.log(JSON.stringify({type:'status',motion,i,styleMs,retained}))
+      if (!retained) await button.focus()
+    }
+    await visit('rest')
+    for (let run=0;run<count;run++) for (let i=0;i<ids.length;i++) {
+      const id = ids[(run+i)%ids.length]
+      await visit(id)
+      const field=p.locator('#scroll .b-text .rich').first()
+      await field.click()
+      await p.keyboard.press('End')
+      await p.evaluate(() => {
+        window.elapsed = new Promise(resolve => {
+          addEventListener('input', () => {
+            const t = performance.now()
+            requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(performance.now()-t)))
+          }, {capture:true, once:true})
+        })
+      })
+      const done = p.waitForResponse(r=>r.url()===base+'/api/team' && r.request().postDataJSON()?.action==='commit')
+      await p.keyboard.insertText('文')
+      const response = await done
+      assert.equal(response.status(),200)
+      const request = response.request()
+      const bytes = request.postDataBuffer().length
+      const receipt = (await response.body()).length
+      const data = request.postDataJSON()
+      if (!legacy) {
+        assert.ok(data.yjs?.[id]?.text?.['b:'+id+'top']?.update)
+        assert.ok(bytes<8192 && receipt<8192)
+      }
+      const editFrames = await p.evaluate(()=>window.elapsed)
+      console.log(JSON.stringify({type:'edit',motion,run,id,editFrames:+editFrames.toFixed(1),bytes,receipt}))
+      await visit('rest')
+      await delay(100)
+    }
+  }
+  const final = await call('sync')
+  for (const id of ids) assert.equal(final.doc.pages[id].blocks[0].html,'Observation'+'文'.repeat(count*2))
+  assert.deepEqual(errors,[])
+  console.log(JSON.stringify({type:'verified',browser:browser.version(),edits:ids.length*count*2,errors}))
+})

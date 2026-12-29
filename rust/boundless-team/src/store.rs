@@ -880,13 +880,21 @@ fn submission(s: &Scope, m: &J) -> Result<(String, Option<Saved>)> {
     let mut fingerprint = String::new();
     if m.get("request").is_some_and(|v| !v.is_null()) {
         need(ident(rid))?;
-        fingerprint = digest(dump(m));
+        // A relay can place "action" before the other envelope fields.
+        // Preserve order within the delta (e.g. creation order and Y.Map operations).
+        let envelope: std::collections::BTreeMap<_, _> = m.entries().iter().collect();
+        fingerprint = digest(serde_json::to_vec(&envelope)?);
         if let Some(prior) = one(
             db,
             "SELECT fingerprint,result FROM receipts WHERE uid=? AND request=?",
             params![u.id, rid],
         )? {
-            ensure(prior["fingerprint"] == fingerprint, 409, "操作标识已使用")?;
+            // Exact retries of receipts written before envelope normalization.
+            ensure(
+                prior["fingerprint"] == fingerprint || prior["fingerprint"] == digest(dump(m)),
+                409,
+                "操作标识已使用",
+            )?;
             return Ok((
                 fingerprint,
                 Some(Saved {
@@ -954,6 +962,23 @@ pub fn save(s: &Scope, m: &J, strict: bool) -> Result<Saved> {
     }
     let target_space = create_in_space(s, m)?;
     commit_checked(s, m, strict, fingerprint, target_space)
+}
+
+pub fn save_yjs(hub: &crate::live::Hub, s: &Scope, m: &mut J, ai: bool) -> Result<Saved> {
+    // Fingerprint the exact request before hydrating the user's projection.
+    let (fingerprint, replay) = submission(s, m)?;
+    if let Some(saved) = replay {
+        return Ok(saved);
+    }
+    let log = crate::y_document::expand(s, m)?;
+    let target_space = create_in_space(s, m)?;
+    if ai {
+        crate::live::rebase(s, m)?;
+        crate::live::guard(hub, s, &m["delta"])?;
+    }
+    let saved = commit_checked(s, m, false, fingerprint, target_space)?;
+    crate::y_document::journal(s, m, saved.rev, log)?;
+    Ok(saved)
 }
 
 pub fn save_inline(hub: &crate::live::Hub, s: &Scope, m: &mut J) -> Result<Saved> {

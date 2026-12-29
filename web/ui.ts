@@ -1385,7 +1385,7 @@ let tipTimer: ReturnType<typeof setTimeout> | undefined,tipNode: HTMLElement | n
 function hideTip(): void {
   clearTimeout(tipTimer)
   const t=$('#tooltip')
-  if(t)t.hidden=true
+  if(t&&!t.hidden)t.hidden=true
   tipNode=null
 }
 // While a candidate window is open, navigation/commit keys belong to the IME.

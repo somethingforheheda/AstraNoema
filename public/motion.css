@@ -50,8 +50,9 @@
   .emoji-btn:not(:disabled):hover{scale:1.14}
   .doc-options{transition:opacity 150ms ease,translate 175ms var(--settle)}
   .page-header:not(:hover):not(:focus-within) .doc-options:not(:focus-within){translate:0 3px}
-  .block-handle{transition:opacity 130ms ease,translate 155ms var(--settle)}
-  .block:not(:hover)>.block-handle:not(:has(>button:focus-visible)){translate:-4px 0}
+  /* Only the active handle needs a transition. Idle transforms create a
+     rendering layer for every paragraph, even when its controls are hidden. */
+  .block:hover>.block-handle{transition:opacity 130ms ease}
   .code-head>.btn:not(:first-child){transition:opacity 150ms ease,translate 165ms var(--settle),background-color 115ms ease,color 120ms ease,scale 220ms var(--release)}
   .code-block:not(:hover):not(:focus-within) .code-head>.btn:not(:first-child){translate:4px 0}
   .code-head>.btn.active{color:var(--fg);background:var(--hover)}

@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict'
+import * as Y from 'yjs'
+import { test } from 'node:test'
+import { withWorkspace } from './browser.mjs'
+import { setup, note, text, prose, saved, soon } from './collab-fixture.mjs'
+
+test('Yjs browser and Yrs exchange incremental writes, receipts and peer updates on a long page',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 80000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, open, grant } = await setup(base, browser)
+    const id = 'ylong'
+    const blocks = [text('first','正文😀起点'), ...Array.from({length: 2000}, (_, i) => text('body'+i, '这段无需发送。'.repeat(16)+i))]
+    await seed(admin, [note(id,blocks)])
+    await grant(id,4)
+    const a = await open(id,true), b = await open(id)
+    const errors = []
+    a.on('response', async r => {
+      if (r.url().endsWith('/api/team') && r.status() >= 400) console.log('rejected', r.status(), await r.text())
+    })
+    const packets = []
+    for (const p of [a,b]) p.on('pageerror', err => errors.push(err.message))
+    b.on('response', async r => {
+      if (!r.url().endsWith('/api/team') || r.request().postDataJSON()?.action !== 'sync') return
+      const data = await r.json().catch(() => null)
+      if (data?.yjs?.[id]) packets.push(data)
+    })
+    const field = prose(a,id)
+    async function write(next, label) {
+      const waiting = saved(a)
+      await field.fill(next)
+      const r = await waiting
+      const body = r.request().postDataJSON()
+      const response = await r.json()
+      const upload = Buffer.byteLength(JSON.stringify(body)), download = Buffer.byteLength(JSON.stringify(response))
+      console.log(label, {upload, download})
+      assert.ok(body.yjs?.[id]?.text?.['b:first']?.update, 'Yjs text update')
+      assert.ok(response.yjs?.[id]?.text?.['b:first'], 'Yrs receipt')
+      assert.ok(upload < 8192 && download < 8192)
+      assert.equal((await admin('sync')).doc.pages[id].blocks[0].html,next)
+      await soon(async () => await prose(b,id).textContent() === next, 'peer did not converge')
+      return {body, response}
+    }
+    const initial = await editor('sync')
+    const { body, response } = await write('正文😀起点好', 'insert')
+    // Playwright can deliver the response body after the peer DOM has painted.
+    await soon(() => packets.some(packet => packet.rev === response.rev), 'missing peer Yjs response')
+    const duplicate = await a.evaluate(async body => {
+      const r = await fetch('/api/team', {method:'POST', headers:{'Content-Type':'application/json','X-Boundless':'1'}, body: JSON.stringify(body)})
+      return r.json()
+    }, { action: body.action, ...body })
+    assert.equal(duplicate.duplicate, true)
+    assert.equal(duplicate.commit, response.commit)
+    const second = await write('正文😀起点好呀', 'continued insert')
+    assert.equal(second.body.yjs[id].text['b:first'].continue, true)
+    assert.equal(second.response.yjs[id].continued['b:first'], true)
+    assert.equal(second.response.yjs[id].state, undefined)
+    // A third editor missed both writes and has only the initial projection.
+    const behind = await editor('sync', {yProtocol:1,since:initial.rev,access:initial.access})
+    const batch = behind.yjs[id]
+    assert.equal(batch.base, initial.versions.pages[id])
+    assert.equal(batch.continued, undefined)
+    assert.equal(batch.state, undefined)
+    const cold = new Y.Doc()
+    const leaf = cold.getText('body')
+    const actor = cold.clientID
+    cold.clientID = 1
+    leaf.insert(0, blocks[0].html)
+    cold.clientID = actor
+    const update = Buffer.from(batch.text['b:first'], 'base64')
+    Y.applyUpdate(cold,update)
+    Y.applyUpdate(cold,update)
+    assert.equal(leaf.toString(), '正文😀起点好呀')
+    cold.destroy()
+    await write('正文🌐起点好', 'replace')
+    await write('正文🌐起点', 'delete')
+    await field.click()
+    const undo = saved(a)
+    await a.keyboard.press('ControlOrMeta+z')
+    await undo
+    const stored = (await editor('sync')).doc.pages[id]
+    assert.equal(stored.blocks.length, blocks.length)
+    assert.ok(stored.blocks[0].html !== '正文🌐起点')
+    await a.reload()
+    await soon(async () => await prose(a,id).textContent() === stored.blocks[0].html, 'reload')
+    await prose(a,id).focus()
+    await a.keyboard.press('End')
+    const split = saved(a)
+    await a.keyboard.press('Enter')
+    const receipt = await split
+    const change = receipt.request().postDataJSON()
+    const splice = JSON.parse(change.yjs[id].fields.values.order)
+    assert.equal(splice.insert.length, 1)
+    assert.equal(splice.remove, 0)
+    assert.ok(Buffer.byteLength(JSON.stringify(change)) < 8192)
+    assert.ok(Buffer.byteLength(await receipt.body()) < 8192)
+    const confirmed = (await admin('sync')).doc.pages[id]
+    assert.equal(confirmed.blocks.length, blocks.length + 1)
+    assert.equal(confirmed.blocks[1].id, splice.insert[0])
+    assert.equal(confirmed.blocks.at(-1).id, blocks.at(-1).id)
+    await soon(async () => await b.locator('#scroll [data-bid="' + splice.insert[0] + '"]').count() > 0, 'peer order')
+    assert.deepEqual(errors,[])
+  }))
+
+// Hold both requests until each editor has finished creating a native update
+// against the same base. Let the service choose the normal merge/undo policy.
+test('Concurrent Yjs edits in the same paragraph and different paragraphs survive history and reload',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 60000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, open, grant } = await setup(base, browser)
+    const id = 'yconcurrent'
+    await seed(admin, [note(id, [text('one', '共享正文'), text('two', '第二段')])])
+    await grant(id, 4)
+    const a = await open(id, true), b = await open(id)
+    const field = (p, bid) => p.locator('#scroll [data-bid="' + bid + '"] .rich')
+    const origin = (await admin('sync')).versions.pages[id]
+    for (const which of ['one', 'two']) {
+      const gate = Promise.withResolvers()
+      const pending = Promise.withResolvers()
+      const hold = async route => {
+        const data = route.request().postDataJSON()
+        if (data.action === 'commit') {
+          pending.resolve(data)
+          await gate.promise
+        }
+        await route.continue().catch(() => {})
+      }
+      await b.route('**/api/team', hold)
+      try {
+        const peerSaved = saved(b)
+        const before = (await admin('sync')).doc.pages[id]
+        const left = before.blocks[0].html
+        const right = before.blocks[which === 'one' ? 0 : 1].html
+        await field(b, which).fill(right + '，乙')
+        const waiting = await pending.promise
+        assert.ok(waiting.yjs?.[id]?.text['b:' + which])
+        const ownerSaved = saved(a)
+        await field(a, 'one').fill('甲，' + left)
+        const first = (await ownerSaved).request().postDataJSON()
+        assert.equal(first.yjs[id].base, waiting.yjs[id].base)
+        gate.resolve()
+        await peerSaved
+        const expected = ['甲，' + left + (which === 'one' ? '，乙' : ''), before.blocks[1].html + (which === 'two' ? '，乙' : '')]
+        const result = (await editor('sync')).doc.pages[id].blocks.map(x => x.html)
+        assert.deepEqual(result, expected)
+        for (const tab of [a, b]) {
+          await soon(async () => (await field(tab,'one').textContent()) === expected[0] &&
+            (await field(tab,'two').textContent()) === expected[1], 'both editors should converge')
+        }
+      } finally {
+        gate.resolve()
+        await b.unroute('**/api/team', hold)
+      }
+    }
+    const history = await admin('history', { page: id, rev: origin })
+    assert.equal(history.history.blocks[0].html, '共享正文')
+    await b.reload()
+    await soon(async () => await field(b,'one').textContent() === '甲，甲，共享正文，乙', 'concurrent reload')
+  }))
+
+for (const operation of ['Enter', 'ControlOrMeta+Shift+ArrowDown'])
+test('revoking a different page preserves in-flight ' + operation,
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 30000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, open, grant } = await setup(base, browser)
+    const id = 'activeedit', other = 'otherview'
+    await seed(admin, [note(id, [text('one', '第一段'), text('two', '第二段')]), note(other)])
+    await grant(id, 4)
+    await grant(other, 4)
+    const tab = await open(id)
+    let held = false
+    await tab.route('**/api/team', async route => {
+      if (!held && route.request().postDataJSON()?.action === 'commit') {
+        held = true
+        await grant(other, 0)
+      }
+      await route.continue().catch(() => {})
+    })
+    const stale = saved(tab, 409)
+    await prose(tab, id).focus()
+    await tab.keyboard.press('End')
+    await tab.keyboard.press(operation)
+    const initial = (await stale).request().postDataJSON()
+    const added = operation === 'Enter' ? JSON.parse(initial.yjs[id].fields.values.order).insert[0] : 'one'
+    await soon(async () => {
+      const head = await editor('sync')
+      return !head.doc.pages[other] && head.doc.pages[id].blocks[1]?.id === added
+    }, 'unrelated access change lost an edit')
+    await tab.reload()
+    await soon(async () => await tab.locator('#scroll [data-bid="' + added + '"]').count() > 0, 'reload after grant change')
+  }))
+
+test('an in-flight paragraph stays with the same page after a move between two editable teamspaces',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 30000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, open, uid } = await setup(base, browser)
+    const space = async name => {
+      const { id } = await admin('space', { name, visibility: 'private', role: 4, kind: 'space' })
+      await admin('membership', { id, user: uid, role: 4 })
+      return id
+    }
+    const from = await space('From')
+    const to = await space('To')
+    const id = 'movednote'
+    await seed(admin, [note(id)])
+    await admin('move-space', { page: id, space: from })
+    const tab = await open(id)
+    let held = false
+    await tab.route('**/api/team', async route => {
+      if (!held && route.request().postDataJSON()?.action === 'commit') {
+        held = true
+        await admin('move-space', { page: id, space: to })
+      }
+      await route.continue().catch(() => {})
+    })
+    const stale = saved(tab, 409)
+    await prose(tab, id).fill('保留这一段')
+    await stale
+    await soon(async () => {
+      const head = await editor('sync')
+      return head.areas[id] === to && head.doc.pages[id].blocks[0].html === '保留这一段'
+    }, 'page move lost an edit')
+    await tab.reload()
+    await soon(async () => await prose(tab,id).textContent() === '保留这一段', 'reload after move')
+  }))

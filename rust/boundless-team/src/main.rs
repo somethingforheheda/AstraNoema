@@ -43,6 +43,7 @@ mod tool_scope;
 mod tool_write;
 mod worker;
 mod workspaces;
+mod y_document;
 
 use common::*;
 use site::{Config, Site};

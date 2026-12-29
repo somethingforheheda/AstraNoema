@@ -646,7 +646,17 @@ export class Sync {
     const { ids, plans, advanced, local } = result
     if (reset.securityReset && plans.some(p => touchesRestrictedContent(p.id, p.live, reset))) return false
     if (!plans.some(p => p.review)) {
-      if (!advanced || sent?.aiWrite || this.pendingAiWrite || sent?.meeting) return false
+      // An ACL-only 409 can leave the edited page at the same revision.
+      // Retry only on a fresh epoch and an identical, still-writable projection.
+      // Never replay a relocation, a newly restricted reference or an AI action.
+      const samePage = reset.accessChanged && plans.every(({ id, previous, live, server }) =>
+        head.versions.pages[id] === this.versions.pages[id] && same(previous, server) &&
+        this.info.owners[id] === head.owners[id] &&
+        (this.info.areas[id] === head.areas[id] ||
+          (this.info.spaces.some(space => space.id === this.info.areas[id] && space.role >= 4) &&
+           head.spaces.some(space => space.id === head.areas[id] && space.role >= 4))) &&
+        previous.parent === live.parent && previous.db === live.db)
+      if ((!advanced && !samePage) || sent?.aiWrite || this.pendingAiWrite || sent?.meeting) return false
       this.paused = false
       this.apply(head)
       if (!this.paused) this.schedule('合并改动')
@@ -707,7 +717,9 @@ export class Sync {
     const isCurrent = this.session.watch('sync')
     let data = retry?.body
     try {
-      if (dirty && !retry) {
+      // Choosing the shared version can leave no local changes. Pull once
+      // to acknowledge the draft without creating a spurious history entry.
+      if (dirty && !retry && (Object.keys(sent).length || this.nextMeeting || this.pendingAiWrite || createInSpace || deferred)) {
         omitLocalUploads(sent, S.base)
         data = buildCommitBody({
           cursor: from, delta: sent, currentVersions: this.versions, requestId: uid(),
@@ -720,7 +732,8 @@ export class Sync {
       this.dirty = (!!retry && retry.serial !== S.editSerial) || Boolean(this.pending?.deferred)
       this.affected.clear()
       this.fullCheck = this.dirty
-      const result = await this.transport.exchange(from, this.pending, isCurrent)
+      const result = await this.transport.exchange(from, this.pending, isCurrent,
+        config.yProtocol === 1 && !this.public ? { pages: S.base.pages, versions: this.versions } : undefined)
       if (!result) return
       while (this.compose && isCurrent()) await new Promise(r => setTimeout(r, 45))
       if (!isCurrent() || !this.session.acceptsSnapshot(result, started, cursor(), !!data)) return

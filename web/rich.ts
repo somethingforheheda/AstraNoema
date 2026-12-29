@@ -563,7 +563,7 @@ export function colorList(callback: (color: string, background: boolean) => unkn
 function selectionUI(): void {
   const root=$('#format')
   if(!root||$('#pop')?.firstChild||$('#dialog')?.firstChild)return
-  root.replaceChildren()
+  if(root.firstChild)root.replaceChildren()
   const s=getSelection()
   if(!s||!s.rangeCount||s.isCollapsed||!s.anchorNode||!s.toString().trim())return
   const startNode=s.anchorNode.nodeType===1?(s.anchorNode as Element):s.anchorNode.parentElement

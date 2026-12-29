@@ -1372,28 +1372,48 @@ export function renderBar(){
   if(bar)rebindMenuIn(bar)
   if(barHint&&bar)restoreFocus(null,barHint,bar)
 }
+function saveWarning(){
+  return S.disconnected||['offline','conflict'].includes(S.status)
+}
+function rejectedPage(){
+  const p=editing()
+  return p&&S.status==='saved'&&S.team?.hasRejectedEdit?.(p.id)?p:undefined
+}
+function openStatus(_e:MouseEvent,b:HTMLButtonElement){
+  const rejected=rejectedPage()
+  if(rejected){
+    if(S.team?.recoverRejectedEdit?.(rejected.id))return
+    pop(b,[note(L('编辑权限已变化，当前显示服务器上的版本。','Edit access changed. The server version is shown.'))],{align:'right'})
+    return
+  }
+  const warn=saveWarning()
+  pop(b,[label(statusText()),S.error?note(S.error):null,
+    S.disconnected&&S.store?.config.authenticated?note(L('请检查网络或重新登录。','Check the connection or sign in again.')):
+    S.disconnected?note(L('请检查 SSH 连接。连接恢复后会自动重试加载附件。','Check the SSH tunnel. Attachments retry on reconnect.')):note(S.store?.private?L('仅此私有入口访问服务器数据。','Your workspace is saved through SSH.'):L('仅保存在当前浏览器。请定期导出备份。','Stored in this browser. Back up regularly.')),line(),
+    warn?item('refresh',L('立即重试','Retry now'),()=>{checkConnection();flush()}):null,item('download',L('导出备份','Back up'),()=>exportAll().catch(fail)),canManagePage(editing())?item('history',L('历史版本','Version history'),showHistory):null],{align:'right'})
+}
 function updateStatus(){
   const root=$('.save-indicator')
   if(!root||!S.doc)return
-  const p=page()
-  const current=editing()
-  if(current&&S.status==='saved'&&S.team?.hasRejectedEdit?.(current.id)){
-    const message=L('此页的修改未保存','Changes to this page were not saved')
-    root.replaceChildren(btn(null,message,(_e:MouseEvent,b:HTMLButtonElement)=>{
-      if(S.team?.recoverRejectedEdit?.(current.id))return
-      pop(b,[note(L('编辑权限已变化，当前显示服务器上的版本。','Edit access changed. The server version is shown.'))],{align:'right'})
-    },'btn edit-state warn',message))
+  const p=page(),rejected=rejectedPage(),warn=!!rejected||saveWarning()
+  const name=rejected?L('此页的修改未保存','Changes to this page were not saved'):
+    !warn&&S.status==='saved'&&p?.updated?L('上次编辑 ','Last edited ')+editedTime(p.updated):statusText()
+  const hint=rejected?name:[statusText(),prettyTime(p?.updated,true)].filter(Boolean).join('\n')
+  // A child-list mutation here invalidates :has() selectors across a long document.
+  // Keep the button and its text node while the bar is mounted, including during retries.
+  const status=root.querySelector<HTMLButtonElement>('button.edit-state')
+  if(!status){
+    root.append(btn(null,name,openStatus,'btn edit-state'+(warn?' warn':''),hint))
     return
   }
-  const warn=S.disconnected||['offline','conflict'].includes(S.status)
-  const name=!warn&&S.status==='saved'&&p?.updated?L('上次编辑 ','Last edited ')+editedTime(p.updated):statusText()
-  const hadWarning=!!root.querySelector('.warn')
-  const status=btn(null,name,(_e:MouseEvent,b:HTMLButtonElement)=>pop(b,[label(statusText()),S.error?note(S.error):null,
-    S.disconnected&&S.store?.config.authenticated?note(L('请检查网络或重新登录。','Check the connection or sign in again.')):
-    S.disconnected?note(L('请检查 SSH 连接。连接恢复后会自动重试加载附件。','Check the SSH tunnel. Attachments retry on reconnect.')):note(S.store?.private?L('仅此私有入口访问服务器数据。','Your workspace is saved through SSH.'):L('仅保存在当前浏览器。请定期导出备份。','Stored in this browser. Back up regularly.')),line(),
-    warn?item('refresh',L('立即重试','Retry now'),()=>{checkConnection();flush()}):null,item('download',L('导出备份','Back up'),()=>exportAll().catch(fail)),canManagePage(editing())?item('history',L('历史版本','Version history'),showHistory):null],{align:'right'}),'btn edit-state'+(warn?' warn':''),[statusText(),prettyTime(p?.updated,true)].filter(Boolean).join('\n'))
-  root.replaceChildren(status)
-  if(hadWarning!==warn)reveal(status,0,-3,155)
+  const text=status.querySelector('.truncate')?.firstChild
+  if(text&&text.nodeValue!==name)text.nodeValue=name
+  if(status.getAttribute('aria-label')!==name)status.setAttribute('aria-label',name)
+  if(status.dataset.tip!==hint)status.dataset.tip=hint
+  if(status.classList.contains('warn')!==warn){
+    status.classList.toggle('warn',warn)
+    reveal(status,0,-3,155)
+  }
 }
 export function setupNav(){
   Object.assign(S,{search,newPage:newNote,trash,duplicate,pageMenu,rename,favorite,shortcuts:shortcutHelp,workspaceMenu,

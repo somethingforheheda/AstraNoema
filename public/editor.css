@@ -50,7 +50,7 @@
 .emoji-btn,.callout-icon{display:grid;place-items:center;border-radius:5px;aspect-ratio:1;font:18px/1.25 'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif;overflow:visible}
 .emoji-btn:hover,.callout-icon:hover{background:var(--hover)}
 .blocks{position:relative}.block{position:relative;min-width:0;padding:3px 2px;margin:1px -2px 1px calc(var(--indent) - 2px);border-radius:3px;line-height:1.5}
-.block-handle{position:absolute;right:100%;top:auto;height:24px;height:1lh;padding-right:3px;display:flex;align-items:center;opacity:0;transition:opacity .1s;z-index:3;user-select:none}
+.block-handle{position:absolute;right:100%;top:auto;height:24px;height:1lh;padding-right:3px;display:flex;align-items:center;opacity:0;z-index:3;user-select:none}
 .block-handle button{font:14px/1 var(--sans)}
 .b-database>.block-handle{height:36px}
 .b-callout>.block-handle{margin-top:15px}
@@ -301,8 +301,7 @@
 /* A pointer moving to another editing target should hide the old target's
    temporary controls, without removing its caret or selection. */
 @media(hover:hover){
-  :root:not([data-grip-keys]) .doc:has(.block:hover) .block:not(:hover)>.block-handle,
-  .block:has(.block:hover)>.block-handle,
+  .block:hover:has(.block:hover)>.block-handle{opacity:0;transition:none}
   .doc:has(:is(.block,.cover):hover) .page-header:not(:hover) .doc-options,
   .doc:has(:is(.block,.cover,.page-header):hover) .cover:not(:hover) .cover-actions,
   .doc:has(:is(.block,.cover,.page-header):hover) .media-figure:not(:hover) .media-tools,

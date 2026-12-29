@@ -1,3 +1,4 @@
+import { changedPages } from './changed-pages.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
@@ -71,7 +72,7 @@ async function fixture(base, browser) {
     await startDrag(id, edge, n)
     assert.equal(commits.length, before, 'pointer motion must not save intermediate dates')
     const saved = page.waitForResponse(r => r.url() === base + '/api/team' &&
-      r.request().postDataJSON()?.delta?.pages?.[id]?.props?.due)
+      changedPages(r.request().postDataJSON())?.[id]?.props?.due)
     await page.mouse.up()
     assert.equal((await saved).status(), 200)
     const current = await state()
@@ -169,7 +170,7 @@ test('calendar keyboard adjustments keep focus on the edited edge and both overn
     await edge.focus()
     for (const [arrow, end] of [['ArrowLeft', 6], ['ArrowRight', 7]]) {
       const saved = page.waitForResponse(r => r.url() === base + '/api/team' &&
-        r.request().postDataJSON()?.delta?.pages?.train?.props?.due)
+        changedPages(r.request().postDataJSON())?.train?.props?.due)
       await page.keyboard.press(arrow)
       assert.equal((await saved).status(), 200)
       assert.deepEqual((await state()).train.props.due, { start: key(5) + 'T20:00', end: key(end) + 'T09:30' })

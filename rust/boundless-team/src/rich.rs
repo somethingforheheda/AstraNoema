@@ -1,5 +1,5 @@
-//! Rich text edits are reconstructed from the stored version. No client can
-//! submit an encoded Yrs update or read another user's tombstones.
+//! Concurrent formatting and overlapping edits are reconstructed from the
+//! stored version after y_document validates and materializes native updates.
 use crate::{common::*, refs};
 use html5gum::Token;
 use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag};

@@ -1569,23 +1569,22 @@ function renderBar() {
   if (bar) rebindMenuIn(bar);
   if (barHint && bar) restoreFocus(null, barHint, bar);
 }
-function updateStatus() {
-  const root = $(".save-indicator");
-  if (!root || !S.doc) return;
-  const p = page();
-  const current = editing();
-  if (current && S.status === "saved" && S.team?.hasRejectedEdit?.(current.id)) {
-    const message = L("\u6B64\u9875\u7684\u4FEE\u6539\u672A\u4FDD\u5B58", "Changes to this page were not saved");
-    root.replaceChildren(btn(null, message, (_e, b) => {
-      if (S.team?.recoverRejectedEdit?.(current.id)) return;
-      pop(b, [note(L("\u7F16\u8F91\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u5F53\u524D\u663E\u793A\u670D\u52A1\u5668\u4E0A\u7684\u7248\u672C\u3002", "Edit access changed. The server version is shown."))], { align: "right" });
-    }, "btn edit-state warn", message));
+function saveWarning() {
+  return S.disconnected || ["offline", "conflict"].includes(S.status);
+}
+function rejectedPage() {
+  const p = editing();
+  return p && S.status === "saved" && S.team?.hasRejectedEdit?.(p.id) ? p : void 0;
+}
+function openStatus(_e, b) {
+  const rejected = rejectedPage();
+  if (rejected) {
+    if (S.team?.recoverRejectedEdit?.(rejected.id)) return;
+    pop(b, [note(L("\u7F16\u8F91\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u5F53\u524D\u663E\u793A\u670D\u52A1\u5668\u4E0A\u7684\u7248\u672C\u3002", "Edit access changed. The server version is shown."))], { align: "right" });
     return;
   }
-  const warn = S.disconnected || ["offline", "conflict"].includes(S.status);
-  const name = !warn && S.status === "saved" && p?.updated ? L("\u4E0A\u6B21\u7F16\u8F91 ", "Last edited ") + editedTime(p.updated) : statusText();
-  const hadWarning = !!root.querySelector(".warn");
-  const status = btn(null, name, (_e, b) => pop(b, [
+  const warn = saveWarning();
+  pop(b, [
     label(statusText()),
     S.error ? note(S.error) : null,
     S.disconnected && S.store?.config.authenticated ? note(L("\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u91CD\u65B0\u767B\u5F55\u3002", "Check the connection or sign in again.")) : S.disconnected ? note(L("\u8BF7\u68C0\u67E5 SSH \u8FDE\u63A5\u3002\u8FDE\u63A5\u6062\u590D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5\u52A0\u8F7D\u9644\u4EF6\u3002", "Check the SSH tunnel. Attachments retry on reconnect.")) : note(S.store?.private ? L("\u4EC5\u6B64\u79C1\u6709\u5165\u53E3\u8BBF\u95EE\u670D\u52A1\u5668\u6570\u636E\u3002", "Your workspace is saved through SSH.") : L("\u4EC5\u4FDD\u5B58\u5728\u5F53\u524D\u6D4F\u89C8\u5668\u3002\u8BF7\u5B9A\u671F\u5BFC\u51FA\u5907\u4EFD\u3002", "Stored in this browser. Back up regularly.")),
@@ -1596,9 +1595,27 @@ function updateStatus() {
     }) : null,
     item("download", L("\u5BFC\u51FA\u5907\u4EFD", "Back up"), () => exportAll().catch(fail)),
     canManagePage(editing()) ? item("history", L("\u5386\u53F2\u7248\u672C", "Version history"), showHistory) : null
-  ], { align: "right" }), "btn edit-state" + (warn ? " warn" : ""), [statusText(), prettyTime(p?.updated, true)].filter(Boolean).join("\n"));
-  root.replaceChildren(status);
-  if (hadWarning !== warn) reveal(status, 0, -3, 155);
+  ], { align: "right" });
+}
+function updateStatus() {
+  const root = $(".save-indicator");
+  if (!root || !S.doc) return;
+  const p = page(), rejected = rejectedPage(), warn = !!rejected || saveWarning();
+  const name = rejected ? L("\u6B64\u9875\u7684\u4FEE\u6539\u672A\u4FDD\u5B58", "Changes to this page were not saved") : !warn && S.status === "saved" && p?.updated ? L("\u4E0A\u6B21\u7F16\u8F91 ", "Last edited ") + editedTime(p.updated) : statusText();
+  const hint = rejected ? name : [statusText(), prettyTime(p?.updated, true)].filter(Boolean).join("\n");
+  const status = root.querySelector("button.edit-state");
+  if (!status) {
+    root.append(btn(null, name, openStatus, "btn edit-state" + (warn ? " warn" : ""), hint));
+    return;
+  }
+  const text = status.querySelector(".truncate")?.firstChild;
+  if (text && text.nodeValue !== name) text.nodeValue = name;
+  if (status.getAttribute("aria-label") !== name) status.setAttribute("aria-label", name);
+  if (status.dataset.tip !== hint) status.dataset.tip = hint;
+  if (status.classList.contains("warn") !== warn) {
+    status.classList.toggle("warn", warn);
+    reveal(status, 0, -3, 155);
+  }
 }
 function setupNav() {
   Object.assign(S, {

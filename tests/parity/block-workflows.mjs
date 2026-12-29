@@ -1,3 +1,4 @@
+import { changedPages } from './changed-pages.mjs'
 // Block editing, permissions and persistence on a fresh workspace.
 // 1. Reminder quick preset ("1 小时后"), automatic refresh into sidebar agenda, and cancel/archive persistence
 // 2. Relation picker destination creation permission (canCreateInDest) and multi-row bulk relation edit safety
@@ -287,7 +288,7 @@ test('Copying a new inline database while its first save is queued keeps a linke
         },contents)
       }
       await paste('early')
-      const earlySaved = waitTeamAction(p,base,'commit',b=>b.delta?.pages?.host?.blocks?.filter(v=>v.type==='database'||v.html).length>=2)
+      const earlySaved = waitTeamAction(p,base,'commit',b=>changedPages(b)?.host?.blocks?.some(v=>v.type==='database'&&v.linked))
       resume.resolve()
       await earlySaved
       const lateSaved = waitTeamAction(p,base,'commit')
@@ -936,7 +937,7 @@ test('Block workflows and persisted page structure', async (t) => {
           await mentionChoice.waitFor({ state: 'visible', timeout: 10000 })
           await Promise.all([
             waitTeamAction(page, baseUrl, 'commit', (body) =>
-              JSON.stringify(body.delta?.pages?.[mentionSrcId]?.blocks || '').includes(
+              JSON.stringify(changedPages(body)?.[mentionSrcId]?.blocks || '').includes(
                 `data-ref=\\"${targetId}\\"`,
               ),
             ),
@@ -1020,7 +1021,7 @@ test('Block workflows and persisted page structure', async (t) => {
             await colRich.click()
             await Promise.all([
               waitTeamAction(page, baseUrl, 'commit', (body) =>
-                JSON.stringify(body.delta?.pages?.[pid]?.blocks || '').includes(texts[i]),
+                JSON.stringify(changedPages(body)?.[pid]?.blocks || '').includes(texts[i]),
               ),
               page.keyboard.type(texts[i]),
             ])

@@ -600,7 +600,7 @@ function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "De
 function selectionUI() {
   const root = $("#format");
   if (!root || $("#pop")?.firstChild || $("#dialog")?.firstChild) return;
-  root.replaceChildren();
+  if (root.firstChild) root.replaceChildren();
   const s = getSelection();
   if (!s || !s.rangeCount || s.isCollapsed || !s.anchorNode || !s.toString().trim()) return;
   const startNode = s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement;

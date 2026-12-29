@@ -1,3 +1,4 @@
+import { changedPages } from './changed-pages.mjs'
 // Synthetic full-page and linked databases only. Run with CHROME_PATH and optionally BOUNDLESS_TEAM_BIN.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -102,7 +103,8 @@ await withWorkspace(async (origin, browser) => {
     ])
     assert.equal(reply.status(), 200, 'commit failed: HTTP ' + reply.status())
     await reply.finished()
-    return reply.request().postDataJSON().delta
+    const body = reply.request().postDataJSON()
+    return { ...body.delta, pages: changedPages(body) }
   }
   function editable(el) {
     return el.evaluate((node) => node.isContentEditable)
@@ -148,7 +150,8 @@ await withWorkspace(async (origin, browser) => {
     const next = 'Renamed ' + id
     const changed = await save(tab, () => view.title.fill(next))
     assert.equal(changed.dbs?.['db_' + id], undefined)
-    assert.equal(changed.pages[id].title, next)
+    assert.ok(changed.pages[id])
+    assert.equal((await owner('sync')).doc.pages[id].title, next)
     await verify(id, next, id)
     await tab.close()
   }
