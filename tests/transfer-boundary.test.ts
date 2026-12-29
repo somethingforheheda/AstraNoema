@@ -895,6 +895,13 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     assert.equal(JSON.stringify(S.doc), snap)
     delete store.config.maxFile
 
+    // Decompression may take more than one frame under parallel test load.
+    // Abort at the intended upload boundary, never before the first read.
+    async function waitForSecondUpload() {
+      const deadline = Date.now() + 2000
+      while (uploadCalls < 2 && Date.now() < deadline) await waitTick(5)
+      assert.equal(uploadCalls, 2)
+    }
     // 2) Mid-upload Cancel button click after 1st attachment -> stops remaining uploads, 0 writes
     resetState()
     let releaseSecond!: () => void
@@ -908,8 +915,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitTick(15)
-    assert.equal(uploadCalls, 2)
+    await waitForSecondUpload()
     findModalBtn('取消')!.click()
     await waitTick()
     releaseSecond?.()
@@ -930,7 +936,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitTick(15)
+    await waitForSecondUpload()
     dispatchWinEvent('bl:end')
     await waitTick()
     assert.equal(uploadCalls, 2)
