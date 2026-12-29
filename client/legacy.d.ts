@@ -321,6 +321,7 @@ declare module '*/public/history.js' {
 declare module '*/public/rich.js' {
   type Block = import('./net').Block
   export function plain(html?: string | null): string
+  export function isBlankStarterPage(page: import('./net').Page): boolean
   export function cleanHTML(html?: string | null): string
   export function inlineMarkdown(source: string): string
   export function parseMarkdown(source: string, mode?: 'markdown' | 'paste' | 'lines'): Block[]

@@ -2,7 +2,7 @@
 import {S, activeWorkspaceName, change, changeSinglePage, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner, editablePageTarget} from './state.js'
 import {windowTitle, block, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, trashed, blockSubtreeEnd, canIndentTrees, indentTrees, newView, createDB, col, uid, clamp, safeURL, same, parseDelimited, importedCaption} from './model.js'
 import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, toast, tip, L, stop, dragResize, isComposingInput} from './ui.js'
-import {cleanHTML, typedHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRange, insertRich, wrapRange, toggleInlineCode, isFormatInput, dispatchFormatInput, splitAt, caret, editorText, offsetOf, pointOffset, textPoint, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks, editorMark} from './rich.js'
+import {cleanHTML, typedHTML, fillRich, plain, isBlankStarterPage, privateRefs, textHTML, saveRange, restoreRange, insertRich, wrapRange, toggleInlineCode, isFormatInput, dispatchFormatInput, splitAt, caret, editorText, offsetOf, pointOffset, textPoint, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks, editorMark} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget, widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
@@ -1715,7 +1715,7 @@ function emptyPageOptions(p) {
     ...teamChoices,
     ...canEditStructure(p) ? [["table", L("\u6570\u636E\u5E93", "Database"), () => {
       const doc = S.doc;
-      if (!doc || doc.pages[p.id] !== p || p.locked || !canEditStructure(p)) return;
+      if (!doc || !canEditStructure(p)) return;
       change(title(p), () => {
         p.database = true;
         p.full = true;
@@ -1729,7 +1729,23 @@ function emptyPageOptions(p) {
       ["book", L("\u6A21\u677F\u4E2D\u5FC3", "Templates"), () => templateGallery(p)]
     ] : []
   ];
-  return div("starter", label(L("\u5F00\u59CB\u4F7F\u7528", "Get started with")), div("cluster", choices.map(([ic, text, fn]) => btn(ic, text, fn, "btn starter-btn"))));
+  const activate = (fn) => {
+    if (!choicesEl.isConnected || S.doc?.pages[p.id] !== p || S.team && !S.team.canEdit(p)) return;
+    const body = choicesEl.previousElementSibling;
+    const field = body?.querySelector(".rich");
+    if (!isBlankStarterPage(p) || field && (isComposingInput(field) || field.textContent)) {
+      choicesEl.hidden = true;
+      toast(L("\u9875\u9762\u5DF2\u6709\u5185\u5BB9\uFF0C\u5DF2\u4FDD\u7559\u6B63\u6587", "Page content has changed. Your text was kept."));
+      return;
+    }
+    fn();
+  };
+  const choicesEl = div(
+    "starter",
+    label(L("\u5F00\u59CB\u4F7F\u7528", "Get started with")),
+    div("cluster", choices.map(([ic, text, fn]) => btn(ic, text, () => activate(fn), "btn starter-btn")))
+  );
+  return choicesEl;
 }
 function documentView(p, peek = false) {
   if (S.team?.bodyPending?.(p.id)) {
@@ -1765,10 +1781,10 @@ function documentView(p, peek = false) {
   }
   const body = renderBlocks(p);
   content.append(body);
-  if (!p.db && !p.database && !p.locked && p.blocks.length === 1 && p.blocks[0].type === "text" && !plain(p.blocks[0].html)) {
+  if (isBlankStarterPage(p) && !readingOnly(p)) {
     const choices = emptyPageOptions(p);
     body.addEventListener("input", () => {
-      choices.hidden = p.blocks.length !== 1 || p.blocks[0].type !== "text" || !!$(".rich", body)?.textContent;
+      choices.hidden = !!$(".rich", body)?.textContent || !isBlankStarterPage(p);
     });
     content.append(choices);
   }

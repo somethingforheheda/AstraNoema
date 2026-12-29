@@ -3,7 +3,7 @@ import {S, change, title} from './state.js'
 import {newPage, block, createDB, col, newView, row, setCell, dayKey, plusDays, trashed} from './model.js'
 import {div, span, h, btn, icon, input, modal, modalHead, closeModal, toast, L, grow, pref} from './ui.js'
 import {animateUI} from './motion.js'
-import {plain} from './rich.js'
+import {isBlankStarterPage} from './rich.js'
 const TEMPLATES = [
   {
     id: "daily",
@@ -275,7 +275,7 @@ function templateGallery(targetPage = null) {
   const targetId = targetPage?.id;
   const liveTarget = () => targetId ? S.doc?.pages[targetId] : null;
   const canCreateNew = () => current() && (!team || !!team.info.canCreate);
-  const canEditTarget = (page) => current() && page && (S.peekId || S.pageId) === targetId && !trashed(S.doc, page) && !page.locked && !page.database && !page.db && (!team || team.canEdit(page)) && page.blocks.length === 1 && page.blocks[0].type === "text" && !plain(page.blocks[0].html);
+  const canEditTarget = (page) => current() && page && (S.peekId || S.pageId) === targetId && !trashed(S.doc, page) && (!team || team.canEdit(page)) && isBlankStarterPage(page);
   let activeCat = "\u5168\u90E8";
   let activeId = TEMPLATES[0].id;
   let renderedId = "";

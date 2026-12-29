@@ -22,7 +22,7 @@ import { S, editing, resetPageView, syncOwner } from '../public/state.js'
 import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { applyUploads } from '../public/uploads.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
-import { plain, offsetOf, pointOffset, editorText, editorMark, restoreEditorMark, caret, fillRich, rememberFieldCaret } from '../public/rich.js'
+import { plain, isBlankStarterPage, offsetOf, pointOffset, editorText, editorMark, restoreEditorMark, caret, fillRich, rememberFieldCaret } from '../public/rich.js'
 import { $, pref, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
@@ -865,6 +865,16 @@ export class Sync {
     if (!result) return false
     const { ids, plans, advanced, local } = result
     if (reset.securityReset && plans.some(p => touchesRestrictedContent(p.id, p.live, reset))) return false
+    if (local) {
+      if (sent?.aiWrite || this.pendingAiWrite || sent?.meeting) return false
+      for (const id of local.pages) {
+        const page = was.pages[id]
+        if (reset.securityReset && touchesRestrictedContent(id, page, reset)) return false
+        const parent = page.parent
+        if (parent && !local.pages.has(parent) && (reset.revoked.has(parent) ||
+            this.info.areas[parent] !== head.areas[parent] || this.info.owners[parent] !== head.owners[parent])) return false
+      }
+    }
     if (!plans.some(p => p.review)) {
       // An ACL-only 409 can leave the edited page at the same revision.
       // Retry only on a fresh epoch and an identical, still-writable projection.
@@ -1470,7 +1480,7 @@ export class Sync {
     this.typingRun = undefined
     const plan = this.conflictQueue[0]
     if (!plan || !this.session.live) return
-    const { k, id, values: { local, remote, both, cells } } = plan
+    const { k, id, values: { local, remote, both, cells, localProtected } } = plan
     this.paused = true
     this.dirty = true
     this.status('conflict')
@@ -1487,11 +1497,15 @@ export class Sync {
       else this.schedule('合并改动')
       S.render()
     }
-    const note = cells?.length
-      ? '有 ' + cells.length + ' 个单元格被同时编辑。其他单元格的改动已合并。'
-      : both
-        ? '两边都改了同一段。保留两边会把你的版本放在共享段落及其子项后面。'
-        : '请对比两个版本，选择要保留的内容。你可以先下载草稿。'
+    let note = '请对比两个版本，选择要保留的内容。你可以先下载草稿。'
+    if (cells?.length) note = '有 ' + cells.length + ' 个单元格被同时编辑。其他单元格的改动已合并。'
+    else if (both) note = '两边都改了同一段。保留两边会把你的版本放在共享段落及其子项后面。'
+    if (localProtected) {
+      note = '共享版本含有受保护的引用，无法直接覆盖。'
+      if (both && cells?.length) note += '保留两边会保留共享单元格和引用，并把你的文字另起一行放在同一格内。'
+      else if (both) note += '保留两边会保留共享段落和引用，并把你的文字放到后面。'
+      else note += '请先备份草稿，再采用共享版本。'
+    }
     const preview = (p: SyncItem) => {
       const blocks = p.blocks
       if (!cells?.length || !Array.isArray(blocks)) return readableDraft(p)
@@ -1518,9 +1532,9 @@ export class Sync {
         div(
           'modal-foot',
           btn('download', '备份草稿', () => download(new Blob([readableDraft(local)]), 'astranoema-draft.txt'), 'btn border'),
-          both && btn(null, '保留两边内容', () => choose(both), 'btn border'),
-          btn(null, '采用共享版本', () => choose(remote), 'btn border'),
-          btn(null, '采用我的版本', () => choose(local), 'btn primary'),
+          both && btn(null, '保留两边内容', () => choose(both), localProtected ? 'btn primary' : 'btn border'),
+          btn(null, '采用共享版本', () => choose(remote), localProtected && !both ? 'btn primary' : 'btn border'),
+          !localProtected && btn(null, '采用我的版本', () => choose(local), 'btn primary'),
         ),
       ],
       {
@@ -1546,6 +1560,10 @@ export class Sync {
     const area = $('[data-doc="' + live.id + '"]')
     if (!area) return true
     const body = area.querySelector<HTMLElement & {foldedBlocks?: Set<string>}>('.blocks')
+    const starter = body?.nextElementSibling instanceof HTMLElement && body.nextElementSibling.classList.contains('starter')
+      ? body.nextElementSibling : null
+    const blank = isBlankStarterPage(next) && this.canEdit(next)
+    if (blank && !starter) return false
     for (let i = 0; i < live.blocks.length; i++) {
       const b = next.blocks[i]
       if (live.blocks[i].html === b.html) continue
@@ -1554,6 +1572,7 @@ export class Sync {
       if (!el) return false
       fillRich(el, b.html)
     }
+    if (starter) starter.hidden = !blank
     const h = $('.page-title', area)
     if (h && live.title !== next.title) h.textContent = next.title
     return true

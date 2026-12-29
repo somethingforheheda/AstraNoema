@@ -148,6 +148,13 @@ function plain(html) {
   el.innerHTML = cleanHTML(html).replace(/<br\s*\/?>/gi, "\n");
   return el.textContent || "";
 }
+function isBlankStarterPage(page) {
+  if (page.db || page.database || page.locked || page.blocks.length !== 1) return false;
+  const b = page.blocks[0];
+  if (b.type !== "text" || b.columns || b.media || b.upload || b.page || b.db) return false;
+  const html = b.html;
+  return !html || html === "<br>" || html.startsWith("<") && !/<a\b|data-(?:bl-private|bl-equation|person)\b/i.test(html) && !plain(html);
+}
 function textHTML(text) {
   return escapeText(text ?? "").replace(/\r?\n/g, "<br>");
 }
@@ -976,4 +983,4 @@ function setupRich() {
     }
   }, { signal });
 }
-export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, dispatchFormatInput, editorMark, editorText, fillRich, inlineMarkdown, insertRich, isFormatInput, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, privateRefs, rememberFieldCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, textPoint, toggleInlineCode, typedHTML, typingMarks, wrapRange}
+export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, dispatchFormatInput, editorMark, editorText, fillRich, inlineMarkdown, insertRich, isBlankStarterPage, isFormatInput, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, privateRefs, rememberFieldCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, textPoint, toggleInlineCode, typedHTML, typingMarks, wrapRange}

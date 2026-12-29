@@ -21,7 +21,9 @@ const built = await build({
       export {statusText} from './public/state.js'
       export {decodeSnapshot, identity} from './client/sync-contract.ts'
       export {captureEdit, replayEdit} from './client/sync-history.ts'
-      export {conflictChoices, mergeProjection, reconcile} from './client/sync-merge.ts'
+      export {conflictChoices, mergeProjection, reconcile, touchesRestrictedContent} from './client/sync-merge.ts'
+      export {planPageRebase} from './client/sync-rebase.ts'
+      export {workspaceDelta} from './public/storage.js'
       export {S, change, typing, finishUpload} from './public/state.js'
       export {sidebarStructureKey} from './public/navigation.js'
       export {setCell, query, cell} from './public/model.js'`,
@@ -33,7 +35,7 @@ const built = await build({
 })
 const {
   PageQueue, Sync, SyncTransport, retryDelay, runtime, statusText, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
-  captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile,
+  captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile, touchesRestrictedContent, planPageRebase, workspaceDelta,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
 )
@@ -1784,4 +1786,118 @@ test('a server without matching support still completes an explicit local fallba
   assert.deepEqual(seen.map(row=>row.action),['page-matches','page-bodies'])
   assert.equal(applied.length,4)
   assert.equal(await queue.ready,true)
+})
+
+test('conflictChoices aligns data-bl-private placeholders across keep-both, peer removal, peer addition and table cells', () => {
+  const priv = '<span data-bl-private="0" contenteditable="false">无权限的页面</span>'
+  const page = html => ({
+    id: 'page', title: 'Shared', props: {}, blocks: [{ id: 'b1', type: 'text', html }],
+  })
+  // 1) Both sides keep the same protected ref -> keep-both flattens only the newly duplicated copy.
+  const sameRef = conflictChoices('pages', page('Old ' + priv + ' end'), page('Mine ' + priv + ' end'), page('Theirs ' + priv + ' end'))
+  assert.equal(sameRef.localProtected, undefined)
+  assert.equal(sameRef.local.blocks[0].html, 'Mine ' + priv + ' end')
+  assert.equal(sameRef.both.blocks.length, 2)
+  assert.equal(sameRef.both.blocks[0].id, 'b1')
+  assert.equal(sameRef.both.blocks[0].html, 'Theirs ' + priv + ' end')
+  assert.notEqual(sameRef.both.blocks[1].id, 'b1')
+  assert.equal(sameRef.both.blocks[1].html, 'Mine 无权限的页面 end')
+  assert.equal(/data-bl-private/i.test(sameRef.both.blocks[1].html), false)
+
+  // 2) Peer removed the protected ref -> local flattens stale placeholder so adopting local can save cleanly.
+  const removedRef = conflictChoices('pages', page('Old ' + priv + ' end'), page('Mine ' + priv + ' end'), page('Theirs plain end'))
+  assert.equal(removedRef.localProtected, undefined)
+  assert.equal(removedRef.local.blocks[0].html, 'Mine 无权限的页面 end')
+  assert.equal(removedRef.both.blocks[0].html, 'Theirs plain end')
+  assert.equal(removedRef.both.blocks[1].html, 'Mine 无权限的页面 end')
+
+  // 3) Peer added a protected ref -> local cannot overwrite original block; keep-both stays valid.
+  const addedRef = conflictChoices('pages', page('Old end'), page('Mine end'), page('Theirs ' + priv + ' end'))
+  assert.equal(addedRef.localProtected, true)
+  assert.equal(addedRef.both.blocks[0].id, 'b1')
+  assert.equal(addedRef.both.blocks[0].html, 'Theirs ' + priv + ' end')
+  assert.equal(addedRef.both.blocks[1].html, 'Mine end')
+
+  // 4) Table cells: peer removed ref -> local cell flattened; peer added ref -> localProtected flagged.
+  const tbl = cell => ({ id: 'page', title: 'Table', props: {}, blocks: [{ id: 't1', type: 'table', cells: [[cell, 'ok']] }] })
+  const tblRemoved = conflictChoices('pages', tbl('Old ' + priv), tbl('Mine ' + priv), tbl('Theirs plain'))
+  assert.equal(tblRemoved.localProtected, undefined)
+  assert.equal(tblRemoved.local.blocks[0].cells[0][0], 'Mine 无权限的页面')
+  const tblAdded = conflictChoices('pages', tbl('Old'), tbl('Mine'), tbl('Theirs ' + priv))
+  assert.equal(tblAdded.localProtected, true)
+  assert.deepEqual(tblAdded.both.blocks[0].cells[0], ['Theirs ' + priv + '<br>Mine', 'ok'])
+  assert.deepEqual(tblAdded.remote.blocks[0].cells[0], ['Theirs ' + priv, 'ok'])
+  const literal = 'Tutorial data-bl-private="3" and <b>markup</b>'
+  const mixed = conflictChoices('pages', page('Before ' + priv), page(literal + ' ' + priv), page('Other'))
+  assert.equal(mixed.local.blocks[0].html, literal + ' 无权限的页面')
+  assert.equal(mixed.both.blocks[1].html, literal + ' 无权限的页面')
+  const addedRow = tbl('Theirs')
+  addedRow.blocks[0].cells.push(['new', priv])
+  const differentShape = conflictChoices('pages', tbl('Old'), tbl('Mine'), addedRow)
+  assert.equal(differentShape.localProtected, true)
+  assert.deepEqual(differentShape.remote, addedRow)
+})
+
+test('new table drafts check revoked page references in each cell', () => {
+  const page = { id:'p', blocks:[{id:'t',type:'table',cells:[['plain','<a href="#/gone?block=c">link</a>']]}] }
+  const policy = { revoked:new Set(['other']), restricted:new Set() }
+  assert.equal(touchesRestrictedContent('p', page, policy), false)
+  policy.revoked.add('gone')
+  assert.equal(touchesRestrictedContent('p', page, policy), true)
+})
+
+test('planPageRebase preserves uncommitted private and child pages alongside a 409-conflicting edited page and fences permissions', () => {
+  const makePage = (id: string, html: string, parent: string | null = null): Record<string, any> => ({
+    id, title: id, parent, props: {}, blocks: [{ id: id + '_b', type: 'text', html }],
+  })
+  const baseDoc: { schema: number; name: string; home: string; favorites: string[]; pages: Record<string, any>; dbs: Record<string, any> } = {
+    schema: 1, name: 'W', home: 'sh', favorites: [], pages: { sh: makePage('sh', 'Origin tail') }, dbs: {},
+  }
+  const wasDoc = structuredClone(baseDoc)
+  wasDoc.pages.sh.blocks[0].html = 'Mine tail'
+  wasDoc.pages.priv = makePage('priv', 'Offline private note')
+  wasDoc.pages.child = makePage('child', 'Offline child note', 'sh')
+  const headDoc = structuredClone(baseDoc)
+  headDoc.pages.sh.blocks[0].html = 'Theirs tail'
+  const makeHead = (overrides = {}) => ({
+    rev: 2, access: 1, full: true, public: false, canCreate: true,
+    user: { id: 'u1', name: 'U', kind: 'member' }, people: [], spaces: [],
+    doc: headDoc, versions: { pages: { sh: 2 }, dbs: {} },
+    roles: { sh: 4 }, areas: { sh: 'shared' }, owners: { sh: false },
+    dbRoles: {}, readOnly: {}, rules: {}, schemaLocked: {}, aiBlocked: {}, records: {},
+    ...overrides,
+  })
+  const versions = { pages: { sh: 1 }, dbs: {} }
+  const changes = workspaceDelta(baseDoc, wasDoc)
+  assert.ok(changes.page_order, 'adding new pages introduces page_order in workspaceDelta')
+
+  const ok = planPageRebase({ was: wasDoc, base: baseDoc, head: makeHead(), versions, changes, pending: new Map() })
+  assert.ok(ok, 'should rebase conflicting sh while preserving uncommitted priv and child')
+  assert.deepEqual(ok.ids, ['sh'])
+  assert.equal(ok.plans[0].review, true)
+  assert.deepEqual([...ok.local.pages].sort(), ['child', 'priv'])
+
+  // Refuse when top-level creation is disallowed, parent is locked/downgraded, or existing order changed.
+  assert.equal(planPageRebase({ was: wasDoc, base: baseDoc, head: makeHead({ canCreate: false }), versions, changes, pending: new Map() }), undefined)
+  assert.equal(planPageRebase({ was: wasDoc, base: baseDoc, head: makeHead({ roles: { sh: 3 } }), versions, changes, pending: new Map() }), undefined)
+  const lockedHead = structuredClone(headDoc)
+  lockedHead.pages.sh.locked = true
+  assert.equal(planPageRebase({ was: wasDoc, base: baseDoc, head: makeHead({ doc: lockedHead }), versions, changes, pending: new Map() }), undefined)
+  // Refuse when no existing page advanced on the server (avoids retry loop on non-version 409).
+  assert.equal(planPageRebase({ was: wasDoc, base: baseDoc, head: makeHead({ versions: { pages: { sh: 1 }, dbs: {} } }), versions, changes, pending: new Map() }), undefined)
+
+  const attempt = (overrides = {}, edits = changes) =>
+    planPageRebase({ was: wasDoc, base: baseDoc, head: makeHead(overrides), versions, changes: edits, pending: new Map() })
+  const moved = structuredClone(headDoc)
+  moved.pages.sh.parent = 'other_workspace_root'
+  assert.equal(attempt({ doc: moved }), undefined)
+  assert.equal(attempt({ public: true }), undefined)
+  assert.equal(attempt({ versions: { pages: { sh:2, priv:1 }, dbs:{} } }), undefined)
+  assert.equal(attempt({}, { ...changes, page_order:['priv','sh','sh','child'] }), undefined)
+  assert.equal(attempt({}, { ...changes, name:'different' }), undefined)
+  const nested = structuredClone(wasDoc)
+  nested.pages.grand = makePage('grand','Three levels','child')
+  const branch = planPageRebase({was:nested,base:baseDoc,head:makeHead(),versions,
+    changes:workspaceDelta(baseDoc,nested),pending:new Map()})
+  assert.deepEqual([...branch.local.pages].sort(), ['child','grand','priv'])
 })

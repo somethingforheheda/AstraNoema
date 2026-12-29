@@ -1,6 +1,6 @@
 import { isRecord as record } from './values'
 import * as Y from 'yjs'
-import { blockSubtreeEnd, clone, same, uid } from '../public/model.js'
+import { blockSubtreeEnd, clone, same, uid, visibleLabel } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { mergeChanges } from '../public/storage.js'
 import type { Block, Notebook, Page } from './net'
@@ -138,20 +138,100 @@ export function cellGrid(value: unknown): value is string[][] {
   return Array.isArray(value) && value.every(row => Array.isArray(row) && row.every(cell => typeof cell === 'string'))
 }
 
+// The server restores a projected reference by block ID, and within a simple
+// table by row and column. Only compare the ordered slots, never their labels.
+function privateMarks(html?: string): string {
+  if (!html?.includes('data-bl-private')) return ''
+  return Array.from(html.matchAll(/<span\b[^>]*\sdata-bl-private=["'](\d+)["']/gi), m => m[1]).join(',')
+}
+
+function alignProtectedRefs(candidate: SyncItem, server: SyncItem) {
+  if (candidate === server || !Array.isArray(candidate.blocks) || !Array.isArray(server.blocks))
+    return { item: candidate, blocked: false }
+  const remaining = new Map<string, Block>(server.blocks.map((b: Block) => [b.id, b]))
+  let blocked = false, changed = false
+  function align(value: string, shared?: string) {
+    const slots = privateMarks(shared)
+    if (slots === privateMarks(value)) return value
+    // The author removed the protected link. Preserve the collaborator's
+    // visible text. A newly required slot cannot be reconstructed locally.
+    if (!slots) return visibleLabel(value)
+    blocked = true
+    return value
+  }
+  const blocks = candidate.blocks.map((b: Block) => {
+    const shared = remaining.get(b.id)
+    remaining.delete(b.id)
+    const html = align(b.html, shared?.html)
+    let next = b
+    if (html !== b.html) next = { ...next, html }
+    const mine = b.type === 'table' && cellGrid(b.cells) ? b.cells : []
+    const theirs = shared?.type === 'table' && cellGrid(shared.cells) ? shared.cells : []
+    let cells = mine
+    for (let r = 0; r < Math.max(mine.length, theirs.length); r++) {
+      const row = mine[r] ?? [], other = theirs[r] ?? []
+      for (let c = 0; c < Math.max(row.length, other.length); c++) {
+        const value = align(row[c], other[c])
+        if (value === row[c]) continue
+        if (cells === mine) cells = mine.slice()
+        if (cells[r] === row) cells[r] = row.slice()
+        cells[r][c] = value
+      }
+    }
+    if (cells !== mine) next = { ...next, cells }
+    if (next !== b) changed = true
+    return next
+  })
+  for (const b of remaining.values()) {
+    if (privateMarks(b.html) || b.type === 'table' && cellGrid(b.cells) &&
+        b.cells.some(row => row.some(cell => privateMarks(cell)))) blocked = true
+  }
+  return { item: changed ? { ...candidate, blocks } : candidate, blocked }
+}
+
 export type ConflictChoices = {
   local: SyncItem
   remote: SyncItem
   both?: SyncItem
   cells?: { block: number; row: number; column: number }[]
+  localProtected?: boolean
 }
 
 export function conflictChoices(k: Collection, previous: SyncItem, live: SyncItem, server: SyncItem): ConflictChoices {
+  const finalize = (choices: ConflictChoices): ConflictChoices => {
+    if (k !== 'pages') return choices
+    const mine = alignProtectedRefs(choices.local, server)
+    const shared = alignProtectedRefs(choices.remote, server)
+    const combined = choices.both && alignProtectedRefs(choices.both, server)
+    const result: ConflictChoices = { ...choices, local: mine.item, remote: shared.blocked ? server : shared.item }
+    if (combined?.blocked) delete result.both
+    else if (combined) result.both = combined.item
+    if (mine.blocked) {
+      result.localProtected = true
+      // The original cell must keep its reference. Offer an explicit, lossless
+      // choice for plain text on a second line in that same simple-table cell.
+      if (!shared.blocked && choices.cells?.length && Array.isArray(mine.item.blocks) && Array.isArray(shared.item.blocks)) {
+        const both = { ...shared.item, blocks: clone(shared.item.blocks) }
+        let added = false
+        for (const { block, row, column } of choices.cells) {
+          const text = visibleLabel(mine.item.blocks[block].cells[row][column])
+          const grid = both.blocks[block].cells
+          if (text && text !== grid[row][column]) {
+            grid[row][column] = [grid[row][column], text].filter(Boolean).join('<br>')
+            added = true
+          }
+        }
+        if (added) result.both = both
+      }
+    }
+    return result
+  }
   const whole = { local: live, remote: server }
-  if (k !== 'pages' || live.database || server.database) return whole
+  if (k !== 'pages' || live.database || server.database) return finalize(whole)
   const base = { item: previous }, mine = { item: live }, theirs = { item: server }
   const unresolved = new Set<string>()
   const local = reconcile(base, mine, theirs, unresolved).item
-  if (!unresolved.size) return { local, remote: local }
+  if (!unresolved.size) return finalize({ local, remote: local })
 
   // Duplicate only unresolved rich text. References, attachment ownership and
   // competing structural edits require an explicit choice between versions.
@@ -194,15 +274,17 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
       let id = uid()
       while (ids.has(id)) id = uid()
       ids.add(id)
-      both.blocks.splice(blockSubtreeEnd(both.blocks, i), 0, { ...b, id })
+      // Server-side protected ref placeholders belong only to their original
+      // block ID. Keep the shared block's live refs and flatten the new copy.
+      both.blocks.splice(blockSubtreeEnd(both.blocks, i), 0, { ...b, id, html: visibleLabel(b.html) })
     }
     if (!unresolved.size) {
-      if (!cells.length) return { local, remote, both }
+      if (!cells.length) return finalize({ local, remote, both })
       // Show both complete versions when prose is disputed as well.
-      return both.blocks.length === local.blocks.length ? { local, remote, cells } : { local, remote }
+      return finalize(both.blocks.length === local.blocks.length ? { local, remote, cells } : { local, remote })
     }
   }
-  return whole
+  return finalize(whole)
 }
 
 function applyRows<T>(target: Record<string, T>, rows: Record<string, T | null> | undefined) {
@@ -292,11 +374,15 @@ type MergePolicy = {
 export function touchesRestrictedContent(
   id: string, page: Page | undefined, { revoked, restricted }: Pick<MergePolicy, 'revoked' | 'restricted'>,
 ) {
+  const referencesRevoked = (html: string) => {
+    for (const m of html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g)) if (revoked.has(m[1])) return true
+    return false
+  }
   return revoked.has(id) || restricted.has(id) ||
     !!(page?.db && restricted.has(page.db)) || !!page?.blocks.some(block =>
       (block.db && restricted.has(block.db)) || (block.page && revoked.has(block.page)) ||
-      (revoked.size > 0 && block.html && Array.from(block.html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g), m => m[1])
-        .some(ref => revoked.has(ref))))
+      (revoked.size > 0 && ((block.html && referencesRevoked(block.html)) ||
+        (block.type === 'table' && cellGrid(block.cells) && block.cells.some(row => row.some(referencesRevoked))))))
 }
 type Conflict = { kind: Collection; id: string; previous: SyncItem; live: SyncItem; server: SyncItem }
 

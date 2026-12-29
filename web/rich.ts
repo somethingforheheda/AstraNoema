@@ -171,6 +171,15 @@ export function plain(html?: string | null): string {
   el.innerHTML=cleanHTML(html).replace(/<br\s*\/?>/gi,'\n')
   return el.textContent||''
 }
+// Local edits, remote paints and clicks must all agree about starter actions.
+// A projected mention or an equation can have an empty display label.
+export function isBlankStarterPage(page: Page): boolean {
+  if(page.db||page.database||page.locked||page.blocks.length!==1)return false
+  const b=page.blocks[0]
+  if(b.type!=='text'||b.columns||b.media||b.upload||b.page||b.db)return false
+  const html=b.html
+  return !html||html==='<br>'||html.startsWith('<')&&!/<a\b|data-(?:bl-private|bl-equation|person)\b/i.test(html)&&!plain(html)
+}
 export function textHTML(text?: string | null): string {
   return escapeText(text??'').replace(/\r?\n/g,'<br>')
 }

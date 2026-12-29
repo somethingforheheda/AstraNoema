@@ -3,7 +3,7 @@ import {S,copyAccess,change,changeSinglePage,title,undo,viewOwner,canEditStructu
 import {pageFont,pageFonts} from './page-fonts.js'
 import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,canIndentTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp,clone,same,uid,colors,safeURL,sameBlockSlot,newView} from './model.js'
 import {$,$$,div,span,btn,ib,stop,toast,hasPop,isModal,L,copyText,confirmAction,pop} from './ui.js'
-import {plain,textHTML,cleanHTML,attachmentURL,colorList,privateRefs} from './rich.js'
+import {plain,textHTML,cleanHTML,attachmentURL,colorList,privateRefs,isBlankStarterPage} from './rich.js'
 import {toMarkdown} from './transfer.js'
 import {clearSlot,validWeights,slotOf,MAX_LANES,nestedSlots} from './page-layout.js'
 import {widgetTypes,widgetURL} from './page-widgets.js'
@@ -556,7 +556,7 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
         node(p,first)?.querySelector('.rich')?.classList.toggle('first',sole)
       if(ordinary){
         const starter=body.nextElementSibling
-        const show=sole&&first.type==='text'&&!plain(first.html)
+        const show=sole&&isBlankStarterPage(p)&&(!S.team||S.team.canEdit(p))
         if(starter instanceof HTMLElement&&starter.classList.contains('starter'))starter.hidden=!show
         else if(show)return false // A newly empty page needs its initial actions.
       }
