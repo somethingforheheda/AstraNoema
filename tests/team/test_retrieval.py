@@ -178,3 +178,21 @@ def test_title_code_reaches_the_model_with_body_and_excludes_unrelated_data(mode
     calls = site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
     payload = json.dumps(json.loads(calls[-1]), ensure_ascii=False)
     assert "Q4 集群月报" in payload and "下降至两次" in payload and "本地收藏的邮票" not in payload
+
+
+def test_short_question_can_match_a_title_and_a_later_authorized_block():
+    doc = fixture()
+    page = dict(id="floor", title="实木地板防潮保养与划痕修补", blocks=[
+        dict(id="first", html="实木地板怕干裂，保持室内湿度适宜。"),
+        dict(id="care", html="日常拖地务必拧干拖布，轻微划痕可以用同色蜡笔填平。"),
+    ])
+    hits = retrieval.excerpts(doc, [], "地板划了咋修补", rows=[page])
+    assert "care" in {hit["block"] for hit in hits[:5]}
+    travel = dict(id="travel", title="日本旅行签证材料清单", blocks=[
+        dict(id="intro", html="在职人员提交在职证明。"),
+        dict(id="account", html="财力证明须提交近六个月银行活期流水。"),
+    ])
+    assert retrieval.excerpts(doc, [], "日本签证流水多少", rows=[travel])[0]["block"] == "account"
+    doc["pages"]["travel"] = travel
+    selected = dict(travel, blocks=[dict(id="allowed", html="图片要求是白底免冠证件照。")])
+    assert not retrieval.excerpts(doc, ["travel"], "银行流水覆盖多少个月？", rows=[selected])

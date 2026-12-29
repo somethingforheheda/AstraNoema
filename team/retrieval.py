@@ -292,8 +292,9 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         covered = len(chars.intersection(context)) / len(chars)
         return .50 * similarity(context[:240], reserve) + .30 * covered + .20 * pairs
 
-    def consider(pid, block, pos, title, excerpt, strength, first, title_codes, title_score):
+    def consider(source, block, pos, excerpt, strength, first):
         nonlocal total
+        pid, title, name, title_codes, title_score, title_words = source
         value = normalized(excerpt)
         heading = pos < 0
         found = codes.intersection(_CODE.findall(value)) if codes else set()
@@ -307,7 +308,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         matches = [(g, word) for g, word in groups if g.search(value)]
         aliases = {g for g, word in matches if word not in value}
         overlap = len(words)
-        title_match = first and not heading and len(phrase) >= 3 and phrase == normalized(title)
+        title_match = first and not heading and len(phrase) >= 3 and phrase == name
         # An exact code in the title also qualifies relevant paragraphs.
         # Independent alternatives (e.g. P0 and P1) may occur in separate blocks.
         if codes:
@@ -322,7 +323,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             required = (.27 if len(groups) == 1 else .38) if aliases else .45
             lexical_hit = strong or bool(words or aliases) and (len(query) <= 2 or score >= required)
             if long_query and not literal:
-                if terms and len(terms.intersection(tokens(value + " " + normalized(title)))) * 2 < len(terms):
+                if terms and len(terms.intersection(tokens(value + " " + name))) * 2 < len(terms):
                     return False
                 reinforcement = min(.12, len(aliases) * .06)
                 if embedding and strength + reinforcement < minimum and not (
@@ -331,9 +332,18 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
                     return False
             elif not embedding and not strong and overlap >= 2:
                 lexical_hit = True
-        if title_match or not long_query and first and not heading and title_score >= .52 and (words or score >= .35):
+        if title_match:
             title_hits.add(key)
             lexical_hit = True
+        if not heading and not codes and not long_query:
+            # A compact question often has its subject in the page name and
+            # its predicate in a later paragraph. Rank the combined clues.
+            extra = set(words).difference(title_words)
+            topical = (title_words and (score >= .32 or extra)) or (title_score >= .54 and words)
+            if topical and (words or title_score >= .54 and chars.intersection(value)):
+                words.update(title_words)
+                lexical_hit = True
+                score += .40 * title_score
         if long_query and not codes and not literal and not title_match and len(words) == 1 and not aliases:
             # A single common pair is not an independent lexical vote.
             lexical_hit = False
@@ -356,15 +366,19 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         name = normalized(title)
         title_codes = codes.intersection(_CODE.findall(name)) if codes else set()
         title_score = similarity(name, True) if title else 0
+        title_words = set(tokens(name)).intersection(query) if name and len(chars) >= 3 else set()
+        source = pid, title, name, title_codes, title_score, title_words
         first, body = True, False
         for section in _sections(doc, page):
-            context = name[:90] + " " + " ".join(normalized(v) for _, _, v in section)
-            strength = context_strength(context, first)
+            strength = 0
+            if long_query and embedding:
+                context = name[:90] + " " + " ".join(normalized(v) for _, _, v in section)
+                strength = context_strength(context, first)
             for block, pos, excerpt in section:
-                body |= consider(pid, block, pos, title, excerpt, strength, first, title_codes, title_score)
+                body |= consider(source, block, pos, excerpt, strength, first)
                 first = False
-        if title and not body and (first or not long_query or phrase in name):
-            consider(pid, "", -1, title, title, context_strength(name, True), True, title_codes, title_score)
+        if title and not body and (first or phrase in name):
+            consider(source, "", -1, title, context_strength(name, True), True)
 
     def score(key):
         scale = 1 + len(candidates[key]["text"]) / 1200
