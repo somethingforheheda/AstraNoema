@@ -521,6 +521,7 @@ class EvidencePair:
         self.previous = None
         self.overflow = False
         self.complete = False
+        self.phone_lines = {}
 
     def names(self, value):
         if self.role:
@@ -671,6 +672,11 @@ class EvidencePair:
                     continue
             for field in requested.intersection(fields):
                 if field in targets:
+                    # A single named record may provide a mobile and a desk
+                    # number, but two records (or two of one kind) conflict.
+                    if field.pattern == _PHONE and self.phone_lines.get(targets[field][-1].key) == row.key:
+                        targets[field].append(row)
+                        continue
                     return None
                 targets[field] = target
                 destinations[row.key[0]] = name
@@ -726,6 +732,7 @@ _REVOCATION = re.compile(
     rf"(?:上述|本次|该|这次|此次|以上|前述)(?:任命|变更|通知|调整|安排|决定|修订).{{0,10}}?(?:{_WITHDRAWN.pattern})"
 )
 _PROPOSED = re.compile(r"拟(?:任|由|将|把)|建议|候选|待核实|计划|是否|[?？]|[不未](?:将|把|应|得)|暂定|不宜|禁止|考虑|拒绝")
+_NOTICE_PREFIX = re.compile(r"[0-9.年月日/\s-]*(?:补充|备注|更正|说明|更新)?")
 _CHANGE_TITLE = re.compile(r"变更|修订|调整|更正|更新|定稿|决议")
 _CHANGE_PREFIX = re.compile(rf"^(?:请问|关于|按|根据|在)?\s*{_NOW}(?:方案|安排|通知|规定)?(?:的|中|里)?[\s,:]*")
 _CHANGE_SUFFIX = re.compile(rf"的?{_NOW}?的?$")
@@ -743,6 +750,7 @@ class _RevisionPair(EvidencePair):
     def __init__(self, code, fields, subject, role, question):
         super().__init__(code, fields, subject, role, question)
         self.withdrawn = False
+        self.revoked_pages = set()
         self.replaced = {}
         self.pending = None
         self.cards = {}
@@ -819,8 +827,27 @@ class _RevisionPair(EvidencePair):
         self.overflow |= len(self.cards) >= 256
 
     def _associate(self, current, name, value, previous, prior):
-        if self.seeds and current.key[0] == self.seeds[-1][1][0].key[0] and _REVOCATION.match(value):
-            self.withdrawn = True
+        # A dated correction may precede the original entry in a log. A
+        # separate notice must identify the subject, even if it omits the role.
+        if _REVOCATION.search(value):
+            self.revoked_pages.add(current.key[0])
+            for part in _CLAUSE.split(value):
+                notice = _REVOCATION.search(part)
+                if not notice:
+                    continue
+                if self.identifier:
+                    mentioned = set(self.code.findall(part)) or set(self.code.findall(name))
+                    relevant = mentioned == {self.subject}
+                else:
+                    prefix = part[:notice.start()].rstrip(" 的:")
+                    lead, found, rest = name.partition(self.subject)
+                    relevant = (
+                        prefix.endswith(self.subject) and _CHANGE_LEAD.search(prefix[:-len(self.subject)])
+                        or found and _CHANGE_LEAD.search(lead) and _NOTICE_PREFIX.fullmatch(prefix)
+                        and (_ABBREVIATION.match(rest) or rest in ("补充公告", "补充说明"))
+                    )
+                if relevant:
+                    self.withdrawn = True
         evidence = [current]
         if self.pending:
             rows, prefix = self.pending
@@ -885,21 +912,31 @@ class _RevisionPair(EvidencePair):
             return
         wanted = kinds.pop()
         cards = {}
-        for _, _, value, fields, previous, prior, _ in self.targets:
+        for row, _, value, fields, previous, prior, _ in self.targets:
             if (
                 previous and phone in fields and _CARD_NAME.fullmatch(prior) and _CARD_FIELD.fullmatch(value)
                 and (label := re.match(r"^(?:工作|联系|办公|个人)?(电话|手机|座机|分机)", value))
             ):
-                cards.setdefault(previous.key, []).append((label[1], fields))
+                cards.setdefault(previous.key, []).append((label[1], fields, row.key))
         for entries in cards.values():
-            if sum(kind == wanted for kind, _ in entries) == 1:
-                for kind, fields in entries:
-                    if kind != wanted:
-                        fields.discard(phone)
+            labels = [kind for kind, _, _ in entries]
+            if wanted == "电话" and "电话" not in labels:
+                lines = [key for kind, _, key in entries if kind in ("手机", "座机")]
+                if len(lines) == 2 and set(labels) >= {"手机", "座机"}:
+                    self.phone_lines[lines[0]] = lines[1]
+                    for kind, fields, _ in entries:
+                        if kind == "分机":
+                            fields.discard(phone)
+                continue
+            for kind, fields, _ in entries:
+                if kind != wanted:
+                    fields.discard(phone)
 
     def rerank(self, ordered, limit):
         # Only an explicit "from X to Y" retires another current assignment.
         # A withdrawal, two unresolved changes or a partial label fail closed.
+        if any(rows[0].key[0] in self.revoked_pages for _, rows, _ in self.seeds):
+            self.withdrawn = True
         self.seeds = [seed for seed in self.seeds if seed[0] not in self.replaced]
         if self.replaced:
             # Accept only a single directed line of succession. Distinct

@@ -797,6 +797,73 @@ def test_chat_current_role_never_keeps_a_contact_after_authorization_changes(mod
     assert ask(list(pages))[0] == [owner["id"], contact["id"]]
 
 
+def test_current_assignment_checks_all_visible_withdrawals_in_either_page_order():
+    q = "南桥画社现任负责人的电话是多少？"
+    changed = "南桥画社负责人由程北改为甘云。"
+    card = _page("d", "通讯表", "姓名：甘云", "办公电话：8612")
+    appointment = _page("n", "调整公告", changed)
+    for pages in (
+        [_page("n", "调整公告", changed, "6 月 8 日补充：上述任命已撤回。")],
+        [_page("n", "调整公告", "上述任命已撤回。", changed)],
+        [appointment, _page("x", "补充通知", "南桥画社本次任命已撤回。")],
+        [appointment, _page("x", "南桥画社补充公告", "本次任命已撤销。")],
+        [appointment, _page("x", "南桥画社补充公告", "6 月 8 日补充：该任命已撤回。")],
+    ):
+        for rows in ([*pages, card], [card, *reversed(pages)]):
+            assert not any(block.startswith("d_") for block in _blocks(rows, q))
+    unrelated = _page("x", "北湾画社补充公告", "北湾画社本次任命已撤销。")
+    similar = _page("y", "南桥画社分馆", "南桥画社分馆本次任命已撤销。")
+    assert _blocks([appointment, unrelated, similar, card], q) == ["n_1", "d_1", "d_2"]
+    change = _page("n", "通知", "TG-25 经办人改为甘云。")
+    q = "TG-25 最新经办人的电话？"
+    assert "d_2" in _blocks([change, card, _page("x", "补充", "TG-251 本次任命已撤销。")], q)
+    assert "d_2" not in _blocks([change, card, _page("x", "补充", "TG-25 本次任命已撤销。")], q)
+
+
+def test_generic_phone_can_cite_two_distinct_lines_from_one_unambiguous_card():
+    q = "南桥画社现任负责人的电话是多少？"
+    change = _page("n", "调整公告", "南桥画社负责人由程北改为甘云。")
+    mobile, desk = "工作手机：6601", "办公座机：7702"
+    for entries in ([mobile, desk], [desk, mobile]):
+        card = _page("d", "通讯表", "姓名：甘云", *entries)
+        assert _blocks([change, card], q) == ["n_1", "d_1", "d_2", "d_3"]
+        assert _blocks([card, change], q, 3) == ["n_1"]
+        for label, line in (("手机", mobile), ("座机", desk)):
+            assert _blocks([card, change], q.replace("电话", label)) == [
+                "n_1", "d_1", "d_" + str(entries.index(line) + 2),
+            ]
+    first = _page("d", "通讯表", "姓名：甘云", mobile)
+    second = _page("e", "联络簿", "姓名：甘云", desk)
+    assert _blocks([change, first, second], q) == ["n_1"]
+    assert _blocks([change, _page("d", "通讯表", "姓名：甘云", mobile, "手机：9300", desk)], q) == ["n_1"]
+    assert _blocks([change, _page("d", "通讯表", "姓名：甘云", desk, "姓名：白浩", mobile)], q) == [
+        "n_1", "d_1", "d_2",
+    ]
+
+
+def test_chat_withdrawal_discards_directory_evidence_before_the_model_call(models):
+    _, client, site, _ = models
+    notice = api.make_page("变更", markdown="松鸣文社协调人改为石莹。")
+    card = api.make_page("通讯表", markdown="姓名：石莹\n\n工作手机：4410\n\n办公座机：5510")
+    revoked = api.make_page("松鸣文社补充公告", markdown="2026年2月8日补充：本次任命已撤回。")
+    pages = {p["id"]: p for p in (notice, card, revoked)}
+    commit(client, post(client, "sync"), pages)
+
+    def calls():
+        return site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+
+    base = [notice["id"], card["id"]]
+    args = {"search": True, "prompt": "松鸣文社现任协调人的电话？"}
+    event = request(client, "generate", pages=base, **args)[-1]["finished"]
+    body = json.dumps(json.loads(calls()[-1]), ensure_ascii=False)
+    assert {c["page"] for c in event["citations"]} == set(base)
+    assert "4410" in body and "5510" in body
+    before = len(calls())
+    for ids in ([revoked["id"], *base], [*base, revoked["id"]]):
+        request(client, "generate", pages=ids, status=422, **args)
+        assert len(calls()) == before
+
+
 def test_revised_phone_matches_one_exact_label_inside_one_named_card():
     update = _page("r", "人事通知", "桂树读书会的主持人改为江羽。")
     q = "桂树读书会现任主持人的电话是多少？"
