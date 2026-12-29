@@ -319,16 +319,35 @@ export function editorText(root: Element): string {
   read(root)
   return parts.join('')
 }
-// Do not clone an entire editable subtree twice per keystroke. Include hard
-// breaks and preserve which side of an inline-format boundary the caret used.
+// textContent excludes hard breaks. Visit only the element descendants of
+// preceding wrappers, without creating a selector result for each one.
+function inlineBreaks(parent: Element): number {
+  let count=0
+  for(let child=parent.firstElementChild;child;child=child.nextElementSibling){
+    if(child.nodeName==='BR')count++
+    else if(child.firstElementChild)count+=inlineBreaks(child)
+  }
+  return count
+}
 export function pointOffset(root: Node, node: Node, offset: number): number {
-  const width=(n: Node): number => n.nodeType===3?(n.textContent?.length||0):n.nodeName==='BR'?1:
-    (n.textContent||'').length+(n instanceof Element?n.querySelectorAll('br').length:0)
+  const width=(n: Node): number => n.nodeType===3?((n as Text).length??n.textContent?.length??0):n.nodeName==='BR'?1:
+    (n.textContent||'').length+(n instanceof Element?inlineBreaks(n):0)
   // A saved selection may predate a normalization that shortened this node.
-  let count=node.nodeType===3?Math.min(Math.max(0,offset),width(node)):0
+  const length=node.nodeType===3?width(node):0
+  let count=node.nodeType===3?Math.min(Math.max(0,offset),length):0
+  // A caret in the final text run leaves only its own suffix to subtract.
+  // Read the current tree on every call, including during native composition.
+  if(root instanceof Element&&root.ownerDocument&&root.firstElementChild&&
+     (node.nodeType===3||node===root&&offset>=root.childNodes.length)){
+    let tail: Node=node
+    while(tail!==root&&!tail.nextSibling&&tail.parentNode)tail=tail.parentNode
+    // A transient comment has its own width as a direct sibling, but it is
+    // absent from its parent's textContent. Use the general path in that case.
+    if(tail===root&&!root.ownerDocument.createTreeWalker(root,NodeFilter.SHOW_COMMENT).nextNode())
+      return (root.textContent||'').length+root.getElementsByTagName('br').length-(length-count)
+  }
   if(node.nodeType!==3){
-    const end=Math.min(offset,node.childNodes.length)
-    for(let i=0;i<end;i++)count+=width(node.childNodes[i])
+    for(let child=node.firstChild,i=0;child&&i<offset;child=child.nextSibling,i++)count+=width(child)
   }
   for(let cursor: Node | null = node;cursor&&cursor!==root;cursor=cursor.parentNode){
     for(let prev=cursor.previousSibling;prev;prev=prev.previousSibling)count+=width(prev)

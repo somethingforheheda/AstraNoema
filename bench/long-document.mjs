@@ -8,10 +8,14 @@ import { withWorkspace, newOwner, openPage, waitForEditor } from '../tests/parit
 const sizes = { short: 10, open400: 400, open2000: 2000, shut2000: 2000 }
 const ids = Object.keys(sizes)
 const listKeys = process.argv.includes('--tail-lists')
+const burst = process.argv.includes('--tail-burst')
 const terminal = process.argv.includes('--tail-typing')
 const tail = terminal || listKeys || process.argv.includes('--tail')
 const tailBytes = Number(process.env.BOUNDLESS_BENCH_TAIL_BYTES || 65536)
+const tailMarks = Number(process.env.BOUNDLESS_BENCH_TAIL_MARKS || 0)
+assert.ok(!burst || terminal, '--tail-burst requires --tail-typing')
 if (terminal) {
+  assert.ok(Number.isSafeInteger(tailMarks) && tailMarks >= 0)
   assert.ok(!listKeys, 'run tail modes separately')
   assert.ok(Number.isInteger(tailBytes) && tailBytes >= 3 && tailBytes <= 262144)
 }
@@ -32,15 +36,33 @@ async function focusEnd(field) {
   assert.ok(box && box.y >= 0 && box.y + box.height <= field.page().viewportSize().height)
 }
 
-// Isolate the cost of the last paragraph from the cost of the whole page.
+// Keep exactly the same visible UTF-8 bytes at every markup density. Leave
+// unmarked text between runs and at both ends for a reproducible native caret.
+function tailFixture(phrase) {
+  const chars = Math.floor(tailBytes / 3)
+  const text = phrase.repeat(Math.ceil(chars / phrase.length)).slice(0, chars) + '.'.repeat(tailBytes % 3)
+  const parts = tailMarks * 2 + 1
+  assert.ok(parts <= text.length, 'tail needs at least two characters per mark plus one')
+  let html = ''
+  for (let i = 0; i < parts; i++) {
+    const value = text.slice(Math.floor(i * text.length / parts), Math.floor((i + 1) * text.length / parts))
+    const tag = i % 4 === 1 ? 'b' : 'mark'
+    html += i % 2 ? '<' + tag + '>' + value + '</' + tag + '>' : value
+  }
+  return {text, html}
+}
+
 // A large paragraph can be taller than the viewport. Check the collapsed
 // range, not the row's bounding box. Never use the user's clipboard or IME.
-async function typeAtTail(p, cdp, base, read) {
+async function typeAtTail(p, cdp, base, read, fixture, call) {
   const original = await read()
   const target = p.locator('#scroll [data-bid=typing_tail] .rich')
-  const text = original.at(-1).html
+  const {text, html} = fixture
+  const info = {tailBytes, tailMarks, htmlBytes:Buffer.byteLength(html)}
   assert.equal(original.length, 2049)
   assert.equal(Buffer.byteLength(text), tailBytes)
+  assert.ok(original.at(-1).html === html && await target.innerHTML() === html, 'markup changed during setup')
+  assert.equal(await target.locator('b,mark').count(), tailMarks)
   const observed = await target.evaluate(el => {
     el.scrollIntoView({block:'end', behavior:'instant'})
     el.focus({preventScroll:true})
@@ -49,29 +71,58 @@ async function typeAtTail(p, cdp, base, read) {
     const area = document.querySelector('#scroll').getBoundingClientRect()
     const r = selection.getRangeAt(0).getBoundingClientRect()
     window.untouched = document.querySelector('#scroll [data-bid=paragraph100]')
+    // Do not wrap DOM prototypes. Measure the real capture-to-bubble span,
+    // including the editor's synchronous compositionend handler.
+    window.tailTasks = []
+    new PerformanceObserver(list => {
+      for (const task of list.getEntries()) window.tailTasks.push({start:task.startTime, ms:task.duration})
+    }).observe({type:'longtask'})
+    let serial = 0
+    for (const type of ['keydown','compositionupdate','compositionend']) {
+      window.addEventListener(type, e => {
+        if (e.target !== el || (type === 'compositionupdate' && !/^[a-z]+$/.test(e.data))) return
+        const at = performance.now()
+        const item = {type, serial:++serial}
+        window.tailFrame = new Promise(resolve => requestAnimationFrame(() => {
+          item.first = performance.now() - at
+          resolve(item)
+        }))
+        window.tailSecond = new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          resolve(performance.now() - at)
+        })))
+        window.addEventListener(type, () => {item.sync = performance.now() - at}, {once:true})
+      }, true)
+    }
     return r.height > 0 && r.top >= area.top && r.bottom <= area.bottom + 1
   })
   assert.ok(observed, 'the last caret must be visible')
-  const measure = async (run, name, type, action, expected) => {
-    await p.evaluate(type => {
-      window.times = new Promise(resolve => {
-        window.addEventListener(type, () => {
-          const start = performance.now()
-          requestAnimationFrame(() => {
-            const first = performance.now() - start
-            requestAnimationFrame(() => resolve({first, second:performance.now() - start}))
-          })
-        }, {capture:true, once:true})
-      })
-    }, type)
-    const receipt = p.waitForResponse(r => r.url() === base + '/api/team' && r.request().postDataJSON()?.action === 'commit')
-    await action()
-    const {first, second} = await p.evaluate(() => window.times)
-    const response = await receipt
-    assert.equal(response.status(), 200, name)
+  const key = value => () => p.keyboard.press(value)
+  const preedit = value => () => cdp.send('Input.imeSetComposition', {
+    text:value, selectionStart:value.length, selectionEnd:value.length,
+  })
+  const commit = value => () => cdp.send('Input.insertText', {text:value})
+  const write = r => r.url() === base + '/api/team' && r.request().postDataJSON()?.action === 'commit'
+  const receipt = async pending => {
+    const response = await pending
+    assert.equal(response.status(), 200)
     await response.finished()
     const request = response.request()
     const yjs = !!request.postDataJSON().yjs?.tail?.text?.['b:typing_tail']
+    if (!legacy) assert.ok(yjs, 'expected a text delta')
+    return {yjs, requestBytes:request.postDataBuffer().length}
+  }
+  let last = 0
+  const step = async (type, action) => {
+    const at = performance.now()
+    await action()
+    const sample = await p.evaluate(() => window.tailFrame)
+    const wall = performance.now() - at
+    assert.ok(sample && sample.type === type && sample.serial > last, 'missing ' + type)
+    if (type === 'compositionend') assert.ok(Number.isFinite(sample.sync), 'missing composition handler span')
+    last = sample.serial
+    return {first:+sample.first.toFixed(1), wall:+wall.toFixed(1), sync:sample.sync == null ? null : +sample.sync.toFixed(1)}
+  }
+  const verify = async suffix => {
     const state = await target.evaluate(el => {
       const selection = getSelection()
       const range = document.createRange()
@@ -83,29 +134,149 @@ async function typeAtTail(p, cdp, base, read) {
         atEnd:range.toString() === el.textContent,
       }
     })
-    assert.ok(state.focused && state.atEnd, name + ' lost the end caret')
-    if (!legacy) assert.ok(yjs && state.retained, name + ' fell back to the whole page')
-    assert.ok((await target.textContent()) === expected, name + ' DOM mismatch')
+    assert.ok(state.focused && state.atEnd, 'lost the end caret')
+    if (!legacy) assert.ok(state.retained, 'recreated an unrelated paragraph')
+    assert.ok(await target.textContent() === text + suffix && await target.innerHTML() === html + suffix, 'DOM mismatch')
     const stored = await read()
-    assert.deepEqual(stored.slice(0, -1), original.slice(0, -1))
+    assert.deepEqual(stored.slice(0,-1), original.slice(0,-1))
     assert.equal(stored.at(-1).id, 'typing_tail')
-    assert.ok(stored.at(-1).html === expected, name + ' persistence mismatch')
-    console.log(JSON.stringify({type:'tail-typing', run, name, tailBytes, first:+first.toFixed(1),
-      second:+second.toFixed(1), yjs, ...state, requestBytes:request.postDataBuffer().length}))
+    assert.ok(stored.at(-1).html === html + suffix, 'persistence mismatch')
+    return state
   }
-  for (let run = 0; run < count; run++) {
-    await measure(run, 'latin', 'keydown', () => p.keyboard.press('a'), text + 'a')
-    await measure(run, 'delete-latin', 'keydown', () => p.keyboard.press('Backspace'), text)
-    await cdp.send('Input.imeSetComposition', {text:'xing', selectionStart:4, selectionEnd:4})
+  const measure = async (run, name, type, action, suffix) => {
+    const pending = p.waitForResponse(write)
+    const frame = await step(type, action)
+    const second = await p.evaluate(() => window.tailSecond)
+    const wire = await receipt(pending)
+    const state = await verify(suffix)
+    console.log(JSON.stringify({type:'tail-typing', run, name, ...info, ...frame, second:+second.toFixed(1), ...wire, ...state}))
+  }
+  const counters = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(m=>[m.name,m.value]))
+  const series = async (run, mode) => {
+    const pre = [], confirmed = [], writes = []
+    const monitor = r => { if (write(r)) writes.push(r) }
+    p.on('response', monitor)
+    const before = await counters()
+    const start = await p.evaluate(()=>performance.now())
+    let suffix = ''
+    try {
+      for (const [input,word] of [['xin','星念'],['hai','海岸'],['fen','风声'],['qin','晴天'],['yun','云层'],['lin','林间']]) {
+        for (let i=1; i<=input.length; i++) pre.push(await step('compositionupdate', preedit(input.slice(0,i))))
+        const pending = mode === 'settled' ? p.waitForResponse(write) : null
+        const frame = await step('compositionend', commit(word))
+        confirmed.push({...frame, second:+(await p.evaluate(()=>window.tailSecond)).toFixed(1)})
+        suffix += word
+        if (pending) await pending
+      }
+      const end = await p.evaluate(()=>performance.now())
+      const after = await counters()
+      const delta = {}
+      for (const k of ['TaskDuration','ScriptDuration','LayoutDuration','RecalcStyleDuration','LayoutCount']) {
+        delta[k] = +((after[k]-before[k]) * (k.endsWith('Duration') ? 1000 : 1)).toFixed(2)
+      }
+      // Let a rapid sequence coalesce naturally. Poll only after timing stops.
+      const until = Date.now()+10000
+      while ((await read()).at(-1).html !== html + suffix) {
+        assert.ok(Date.now()<until, 'burst did not persist')
+        await delay(50)
+      }
+      await verify(suffix)
+      const bytes = (await Promise.all(writes.map(receipt))).map(w=>w.requestBytes)
+      assert.ok(bytes.length && (mode !== 'settled' || bytes.length===confirmed.length))
+      const tasks = await p.evaluate(([from,to]) => window.tailTasks.filter(t=>t.start>=from && t.start<=to).map(t=>t.ms),[start,end])
+      console.log(JSON.stringify({type:'tail-burst', run, mode, ...info, pre, confirmed, delta, tasks, bytes}))
+    } finally {
+      p.off('response', monitor)
+    }
+    await target.evaluate((el,suffix)=>{
+      const node=el.lastChild, end=node.length
+      getSelection().setBaseAndExtent(node,end,node,end-suffix.length)
+    },suffix)
+    assert.equal(await p.evaluate(()=>getSelection().toString()),suffix)
+    await measure(run, 'delete-'+mode, 'keydown', key('Backspace'), '')
+  }
+  for (let run=0; run<count; run++) {
+    await measure(run, 'latin', 'keydown', key('a'), 'a')
+    await measure(run, 'delete-latin', 'keydown', key('Backspace'), '')
+    await step('compositionupdate', preedit('xing'))
     await delay(420)
-    assert.ok((await read()).at(-1).html === text, 'the candidate must stay local')
-    await measure(run, 'ime', 'compositionend', () => cdp.send('Input.insertText', {text:'星'}), text + '星')
-    await measure(run, 'delete-han', 'keydown', () => p.keyboard.press('Backspace'), text)
+    assert.ok((await read()).at(-1).html === html, 'the candidate must stay local')
+    await measure(run, 'ime', 'compositionend', commit('星'), '星')
+    await measure(run, 'delete-han', 'keydown', key('Backspace'), '')
+    if (burst) for (const mode of (run%2 ? ['rapid','settled'] : ['settled','rapid'])) await series(run,mode)
   }
   await p.reload()
   await waitForEditor(p,'tail')
-  assert.ok((await target.textContent()) === text)
+  assert.ok(await target.textContent() === text && await target.innerHTML() === html)
   assert.deepEqual(await read(), original)
+  if (burst) await checkTail(p, target, original, read, call, key, preedit, commit, write)
+}
+
+// Exercise the same projection outside the measured windows. The temporary
+// owner locks the test page while a marked word is still local.
+async function checkTail(p, target, original, read, call, key, preedit, commit, write) {
+  const html = original.at(-1).html
+  const save = async action => {
+    const [reply] = await Promise.all([p.waitForResponse(write), action()])
+    assert.equal(reply.status(),200)
+    if (!legacy) assert.ok(reply.request().postDataJSON().yjs?.tail)
+    return read()
+  }
+  const atEnd = () => target.evaluate(el => {
+    el.scrollIntoView({block:'end',behavior:'instant'})
+    el.focus({preventScroll:true})
+    getSelection().collapse(el.lastChild,el.lastChild.length)
+  })
+  await atEnd()
+  const replaced = await target.evaluate(el => {
+    const sample = el.cloneNode(true)
+    const inMark = el.lastElementChild?.firstChild?.length > 1
+    const node = root => inMark ? root.lastElementChild.firstChild : root.lastChild
+    const end = node(el).length
+    getSelection().setBaseAndExtent(node(el),end,node(el),end-1)
+    node(sample).replaceData(end-1,1,'测')
+    return sample.innerHTML
+  })
+  await preedit('ce')()
+  const changed = await save(commit('测'))
+  assert.ok(changed.at(-1).html === replaced && await target.innerHTML() === replaced, 'IME lost formatting')
+  assert.deepEqual(await save(key('ControlOrMeta+z')),original)
+  assert.deepEqual(await save(key('ControlOrMeta+Shift+z')),changed)
+  assert.deepEqual(await save(key('ControlOrMeta+z')),original)
+  await atEnd()
+  const pasted = await save(() => target.evaluate(el => {
+    const data = new DataTransfer()
+    data.setData('text/plain','字样')
+    data.setData('text/html','<b>字</b><mark>样</mark>')
+    el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+  }))
+  const appended = html + '<b>字</b><mark>样</mark>'
+  assert.ok(pasted.at(-1).html === appended && await target.innerHTML() === appended, 'paste lost formatting')
+  assert.deepEqual(await save(key('ControlOrMeta+z')),original)
+  await atEnd()
+  const split = await save(key('Enter'))
+  assert.deepEqual(split.slice(0,-1),original)
+  assert.equal(split.at(-1).html,'')
+  assert.deepEqual(await save(key('Backspace')),original)
+  await atEnd()
+  await preedit('lin')()
+  assert.ok((await target.textContent()).endsWith('lin'))
+  const head = await call('sync')
+  assert.deepEqual(head.doc.pages.tail.blocks,original)
+  const tail = {...head.doc.pages.tail,locked:true,updated:Date.now()}
+  await call('commit',{since:head.rev,access:head.access,request:randomUUID(),
+    versions:{pages:{tail:head.versions.pages.tail},dbs:{}},delta:{pages:{tail}}})
+  await p.waitForFunction(() => {
+    const field = document.querySelector('#scroll [data-bid=typing_tail] .rich')
+    return field && !field.isContentEditable
+  })
+  assert.ok(await target.innerHTML() === html, 'lock retained the marked word')
+  await p.reload()
+  await waitForEditor(p,'tail')
+  assert.ok(await target.innerHTML() === html && await target.evaluate(el => !el.isContentEditable))
+  assert.deepEqual(await read(),original)
+  console.log(JSON.stringify({type:'tail-checks',tailBytes,tailMarks,selection:true,paste:true,undoRedo:true,
+    splitJoin:true,locked:true,reloaded:true}))
 }
 
 async function tailEdits(p, base, read) {
@@ -196,6 +367,7 @@ await withWorkspace(async (base, browser) => {
   }
   const start = await call('sync')
   const pages = {}
+  let fixture
   if (tail) {
     const phrase = '雨过天晴，远处的灯塔亮了起来。'
     const blocks = Array.from({ length: 2048 }, (_, i) => i % 32 === 0
@@ -204,9 +376,8 @@ await withWorkspace(async (base, browser) => {
     blocks[2046] = { id: 'quote', type: 'quote', html: '上一块是引文。' }
     blocks[2047] = { id: 'last', type: 'text', html: '这是最后一段。' }
     if (terminal) {
-      const chars = Math.floor(tailBytes / 3)
-      const html = phrase.repeat(Math.ceil(chars / phrase.length)).slice(0, chars) + '.'.repeat(tailBytes % 3)
-      blocks.push({id:'typing_tail', type:'text', html})
+      fixture = tailFixture(phrase)
+      blocks.push({id:'typing_tail', type:'text', html:fixture.html})
     }
     if (listKeys) {
       blocks[2036] = { id: 'tail_bullet', type: 'bullet', html: '列表末项' }
@@ -251,10 +422,10 @@ await withWorkspace(async (base, browser) => {
     await waitForEditor(p, 'tail')
     await p.evaluate(() => document.fonts.ready)
     const read = async () => (await call('sync')).doc.pages.tail.blocks
-    if (terminal) await typeAtTail(p, cdp, base, read)
+    if (terminal) await typeAtTail(p, cdp, base, read, fixture, call)
     else await tailEdits(p, base, read)
     assert.deepEqual(errors, [])
-    console.log(JSON.stringify({ type: 'verified', browser: browser.version(), edits: (terminal ? 4 : listKeys ? 10 : 6) * count, errors }))
+    console.log(JSON.stringify({ type: 'verified', browser: browser.version(), edits: (burst ? 18 : terminal ? 4 : listKeys ? 10 : 6) * count + (burst ? 8 : 0), errors }))
     return
   }
   await p.goto(base+'/#/rest')

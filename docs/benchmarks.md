@@ -81,6 +81,19 @@ BOUNDLESS_BENCH_TAIL_BYTES=65536 node bench/long-document.mjs --tail-typing
 
 默认末段为 64 KiB，允许 3 到 262,144 字节。使用项目专用测试浏览器及独立服务，模拟的是网页收到的输入事件。实际系统候选窗口不在计时范围。普通段落的回车、合并和整块删除另用 `--tail` 测试。
 
+用 `BOUNDLESS_BENCH_TAIL_MARKS` 设置末段行内元素总数。默认 0，依次交替加粗和高亮，两端及标注之间留有普通文字。至少需要 2 × 标注数 + 1 个字符。`tailBytes` 只计可见文字，`htmlBytes` 包含标签。例如 64 KiB 同一段文字加 1,800 处标注后，HTML 为 83,536 字节。
+
+```sh
+for marks in 0 200 600 1800; do
+  BOUNDLESS_BENCH_TAIL_MARKS=$marks BOUNDLESS_BENCH_TAIL_BYTES=65536 BOUNDLESS_BENCH_ROUNDS=3 \
+    node bench/long-document.mjs --tail-typing --tail-burst > "tail-$marks.jsonl"
+done
+```
+
+`--tail-burst` 在原有四次按键后加入两组连续输入，逐轮交换先后次序。每组按六个双字词执行 18 次拼音更新和 6 次确认。`settled` 每词等待保存回执，`rapid` 仅等待帧回调，允许保存请求合并。两组都核对 Yjs、服务器 HTML、光标与原节点，反选并删除追加的文字。计时之外还验证选区组词替换、撤销重做、模拟 HTML 粘贴、回车与退格、组词期间远端锁页和重载。粘贴使用临时事件，不读取系统剪贴板。
+
+`tail-burst` 中 `pre` 与 `confirmed` 分别记录每次拼音更新和确认。时间单位为毫秒。`first` 和 `second` 从浏览器捕获事件到相应帧回调，拼音更新只等首帧。`wall` 从发出指令到收到首帧结果，包含协议往返和浏览器调度。`sync` 是事件捕获至冒泡的耗时，事件未冒泡时为空，按键的默认编辑行为可能发生在其后。`delta` 记录整组主线程、脚本、布局及样式耗时和布局次数，`tasks` 列出此间启动的长任务时长，`bytes` 列出实际保存请求的字节数。对比版本时用相同脚本、浏览器和服务，交替切换版本顺序，分开统计两种输入节奏。
+
 ## 十万行虚拟表格
 
 ```sh

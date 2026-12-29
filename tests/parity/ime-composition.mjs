@@ -433,6 +433,37 @@ test('clicking away commits IME markers literally, while keyboard shortcuts stil
   })
 })
 
+test('IME undo restores a backward UTF-16 selection after nested breaks without scanning each sibling', async () => {
+  await withWorkspace(async (base, browser) => {
+    const prefix = '行<strong>星<br><i>念🌱</i></strong>'.repeat(80) + '<br>'
+    const body = prefix + '尾🌿叶'
+    const { tab, content } = await paper(base, browser, [text('marked', body)])
+    const field = rich(tab, 'marked')
+    const { compose, insert } = await ime(tab)
+    await field.evaluate(el => {
+      window.breakScans = 0
+      for (const child of el.querySelectorAll('strong')) {
+        child.querySelectorAll = function (selector) {
+          if (selector === 'br') window.breakScans++
+          return Element.prototype.querySelectorAll.call(this, selector)
+        }
+      }
+      el.focus()
+      getSelection().setBaseAndExtent(el.lastChild, 4, el.lastChild, 1)
+    })
+    await compose('yu')
+    await Promise.all([saved(tab), insert('雨')])
+    assert.deepEqual(await content(), [prefix + '尾雨'])
+    await Promise.all([saved(tab), tab.keyboard.press('ControlOrMeta+z')])
+    assert.deepEqual(await content(), [body])
+    assert.deepEqual(await field.evaluate(el => {
+      const s = getSelection()
+      return [s.anchorNode === el.lastChild, s.anchorOffset, s.focusOffset, s.toString()]
+    }), [true, 4, 1, '🌿叶'])
+    assert.equal(await tab.evaluate(() => window.breakScans), 0)
+  })
+})
+
 test('plain insertion after a bare compositionstart restores the next Enter command', async () => {
   await withWorkspace(async (base, browser) => {
     const { tab, content } = await paper(base, browser, [text('line', '甲乙')])

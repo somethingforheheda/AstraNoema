@@ -310,12 +310,26 @@ function editorText(root) {
   read(root);
   return parts.join("");
 }
+function inlineBreaks(parent) {
+  let count = 0;
+  for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.nodeName === "BR") count++;
+    else if (child.firstElementChild) count += inlineBreaks(child);
+  }
+  return count;
+}
 function pointOffset(root, node, offset) {
-  const width = (n) => n.nodeType === 3 ? n.textContent?.length || 0 : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n instanceof Element ? n.querySelectorAll("br").length : 0);
-  let count = node.nodeType === 3 ? Math.min(Math.max(0, offset), width(node)) : 0;
+  const width = (n) => n.nodeType === 3 ? n.length ?? n.textContent?.length ?? 0 : n.nodeName === "BR" ? 1 : (n.textContent || "").length + (n instanceof Element ? inlineBreaks(n) : 0);
+  const length = node.nodeType === 3 ? width(node) : 0;
+  let count = node.nodeType === 3 ? Math.min(Math.max(0, offset), length) : 0;
+  if (root instanceof Element && root.ownerDocument && root.firstElementChild && (node.nodeType === 3 || node === root && offset >= root.childNodes.length)) {
+    let tail = node;
+    while (tail !== root && !tail.nextSibling && tail.parentNode) tail = tail.parentNode;
+    if (tail === root && !root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_COMMENT).nextNode())
+      return (root.textContent || "").length + root.getElementsByTagName("br").length - (length - count);
+  }
   if (node.nodeType !== 3) {
-    const end = Math.min(offset, node.childNodes.length);
-    for (let i = 0; i < end; i++) count += width(node.childNodes[i]);
+    for (let child = node.firstChild, i = 0; child && i < offset; child = child.nextSibling, i++) count += width(child);
   }
   for (let cursor = node; cursor && cursor !== root; cursor = cursor.parentNode) {
     for (let prev = cursor.previousSibling; prev; prev = prev.previousSibling) count += width(prev);
