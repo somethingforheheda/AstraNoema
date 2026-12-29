@@ -609,6 +609,34 @@ function renderListView(ctx:DatabaseContext){
   return scroller
 }
 
+// Small presentation galleries often serve as a row of links. Let the cards
+// shrink a little to keep the row together, then distribute short rows evenly.
+// Observe the gallery rather than the viewport so this works in resized lanes.
+function balanceCards(blockId:string,root:HTMLElement){
+  if(typeof ResizeObserver!=='function')return
+  const grids=Array.from(root.querySelectorAll<HTMLElement>('.card-section>.cards')).filter(g=>g.childElementCount>1)
+  if(!grids.length)return
+  let width=-1,frame=0
+  const observer=new ResizeObserver(([entry])=>{
+    const next=entry.contentRect.width
+    if(next===width||!next)return
+    width=next
+    cancelAnimationFrame(frame)
+    frame=requestAnimationFrame(()=>{
+      if(!root.isConnected)return
+      const gap=12,regular=Math.floor((width+gap)/(180+gap))
+      const capacity=Math.max(1,Math.floor((width+gap)/(132+gap)))
+      for(const grid of grids){
+        const count=grid.childElementCount
+        const columns=Math.ceil(count/Math.ceil(count/capacity))
+        grid.style.gridTemplateColumns=count<=regular?'':'repeat('+columns+',minmax(0,1fr))'
+      }
+    })
+  })
+  observer.observe(root)
+  registerLayoutController(blockId,{destroy:()=>{observer.disconnect();cancelAnimationFrame(frame)}})
+}
+
 function renderGalleryView(ctx:DatabaseContext){
   const {db,v,rows}=ctx
   const doc=S.doc
@@ -633,6 +661,7 @@ function renderGalleryView(ctx:DatabaseContext){
       }
       root.append(section)
     }
+    if(v.presentation&&v.cardSize==='small'&&!showCardAdd(ctx))balanceCards(ctx.b.id,root)
     return root
   }
 

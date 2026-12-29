@@ -391,6 +391,7 @@
 .lightbox .prev,.lightbox .next{position:absolute;top:50%;background:#3339;width:40px;height:40px;border-radius:99px;z-index:3}.lightbox .next{right:15px}.lightbox .prev{left:15px}
 @container (max-width:820px){.page-content{--inset:56px}.doc.full .page-content{--inset:56px}.page-title{font-size:36px}}
 @container (max-width:600px){
+  .doc.full:has(>.page-content .columns)>.cover{max-height:clamp(112px,36cqw,190px)}
   .page-content,.doc.full .page-content{--inset:26px;padding-top:38px}.doc.with-icon .page-content{padding-top:44px}
   .page-title{font-size:32px}.page-emoji{height:68px;width:68px;font-size:46px;line-height:1.35;margin-bottom:6px}
   .doc-options{min-height:25px;height:auto;flex-wrap:wrap;margin:0 0 5px -4px}

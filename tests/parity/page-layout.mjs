@@ -69,6 +69,7 @@ async function fixture(base, browser) {
     }),
     gallery('menu', {
       cardRatio: '16:9',
+      cardSize: 'small',
       presentation: true,
       focusX: 20,
       focusY: 60,
@@ -175,6 +176,28 @@ test('dashboard layout, gallery controls, widgets, responsive rendering and pers
       assert.equal(await menu.locator('.record-card').count(), 6)
       assert.equal(await menu.locator('.card-add,.new-split,.db-tabs,.db-title,.card-actions').count(), 0)
       assert.equal(await menu.locator('.view-settings').count(), 1)
+      const cardRows = () => menu.locator('.record-card').evaluateAll((cards) => {
+        const rows = new Map()
+        for (const el of cards) {
+          const y = Math.round(el.getBoundingClientRect().top)
+          rows.set(y, (rows.get(y) || 0) + 1)
+        }
+        return [...rows.values()]
+      })
+      const expectRows = async (width, counts) => {
+        await page.setViewportSize({ width, height: 900 })
+        await page.waitForFunction(
+          (n) => getComputedStyle(document.querySelector('[data-block="menu"] .cards')).gridTemplateColumns.split(' ').length === n,
+          counts[0],
+          { timeout: 5000 },
+        )
+        assert.deepEqual(await cardRows(), counts)
+      }
+      await expectRows(1440, [6])
+      await expectRows(1280, [6])
+      await expectRows(390, [2, 2, 2])
+      assert.ok((await page.locator('#scroll .cover').first().boundingBox()).height <= 150)
+      await expectRows(1440, [6])
       const preview = menu.locator('.card-preview').first()
       const size = await preview.boundingBox()
       assert.ok(Math.abs(size.width / size.height - 16 / 9) < 0.03)

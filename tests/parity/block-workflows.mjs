@@ -250,6 +250,9 @@ test('Copying a new inline database while its first save is queued keeps a linke
     try {
       await p.goto(base + '/#/host')
       await waitForEditor(p, 'host')
+      // Install the route after the media worker takes control. Chromium can
+      // otherwise deliver the first commit without the page route seeing it.
+      await p.waitForFunction(() => !!navigator.serviceWorker.controller)
       const creates = req => {
         if (req.url()!==base+'/api/team'||req.method()!=='POST') return false
         const data = req.postDataJSON()
