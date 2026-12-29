@@ -44,13 +44,14 @@ test('large cold starts prioritize the linked page, isolate delayed reads and pr
   console.log('cold snapshot bytes',size(full),size(staged))
   assert.ok(size(staged)<size(full)*.4)
   const tab=await openPage(browser,base,cookie)
-  const errors=[],batches=[],writes=[]
+  const errors=[],batches=[],writes=[],uploads=[]
   let resume, started, slow = new Promise(r=>{resume=r}), first = new Promise(r=>{started=r})
   tab.on('pageerror',e=>errors.push(e.message))
   tab.setDefaultTimeout(7500)
   await tab.route('**/*',async route=>{
     const req=route.request()
     if(new URL(req.url()).origin!==base){errors.push('unexpected origin');return route.abort()}
+    if(req.url().endsWith('/api/assets')&&req.method()==='POST')uploads.push(req.url())
     if(req.url().endsWith('/api/team') && req.method()==='POST'){
       const data=req.postDataJSON()
       if(data?.action==='page-bodies'){
@@ -74,6 +75,22 @@ test('large cold starts prioritize the linked page, isolate delayed reads and pr
     let timer
     try { await Promise.race([first,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('no staged reads')),5000)})]) }
     finally { clearTimeout(timer) }
+    // Do not upload orphaned files or navigate to rejected import targets
+    // while only a subset of the notebook bodies has been received.
+    for(const kind of ['md','zip']){
+      await tab.locator('#sidebar .bl-side-settings').click()
+      await tab.locator('#dialog .bl-settings-nav-btn',{hasText:/^(导入|Import)$/}).click()
+      const choice=tab.locator('#dialog button').filter({hasText:kind==='md'?/Markdown|选择.*md/i:/选择 \.zip|ZIP|Notion/i}).first()
+      if(kind==='md'){
+        const [picker]=await Promise.all([tab.waitForEvent('filechooser'),choice.click()])
+        await picker.setFiles({name:'blocked.md',mimeType:'text/markdown',buffer:Buffer.from('# 稍后导入')})
+      }else await choice.click()
+      await tab.locator('#toast').filter({hasText:/稍后再导入|before importing/}).waitFor()
+      await tab.locator('#dialog .modal').waitFor({state:'hidden'})
+      assert.equal(await tab.locator('#scroll [data-doc]').getAttribute('data-doc'),'focus301')
+      assert.equal(writes.length,0)
+      assert.equal(uploads.length,0)
+    }
     const input=tab.locator('#scroll [data-bid=b301] .rich')
     await input.fill('在后台补齐前输入的文字')
     await tab.waitForFunction(()=>document.querySelector('.edit-state')?.textContent?.includes('上次编辑'))

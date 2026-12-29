@@ -105,19 +105,22 @@ export class TeamCache {
       const db = await openDb()
       if (!db || !active(this.token)) return
       const tx = db.transaction(allStores, 'readwrite')
-      const [keys, edits] = await Promise.all([
+      const [keys, edits, imports] = await Promise.all([
         read(tx.objectStore('meta').getAllKeys()),
         read(tx.objectStore('drafts').getAllKeys()),
+        read(tx.objectStore('imports').getAllKeys()),
       ])
       if (!active(this.token) || !current()) return
       // Add dormant scopes known only to IDB. Recheck the opening time
       // below so a fresh membership can supersede this snapshot.
       for (const key of keys) if (typeof key === 'string') scopes.add(key)
-      for (const key of edits) if (typeof key === 'string') scopes.add(key.split('\0')[0])
+      for (const group of [edits, imports]) for (const key of group)
+        if (typeof key === 'string') scopes.add(key.split('\0')[0])
       for (const scope of scopes) {
         if (valid.has(scope) || !retireWorkspaceScope(scope, this.token, before)) continue
         removeScope(tx, scope)
         tx.objectStore('drafts').delete(prefixRange(scope))
+        tx.objectStore('imports').delete(prefixRange(scope))
       }
     } catch {
       /* A full sync still checks access before reading any scope. */
@@ -148,6 +151,12 @@ export class TeamCache {
   }
 
   valid() { return active(this.token) }
+
+  async importScope() {
+    const db = this.valid() && await openDb()
+    if (!db || !this.valid()) return
+    return { db, store: 'imports', scope: this.key + '\0' + this.token, active: () => this.valid() }
+  }
 
   searchScope(revision: number, access: number) {
     if (!this.valid() || !Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(access)) return

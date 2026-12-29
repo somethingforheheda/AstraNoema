@@ -508,6 +508,7 @@ export interface TeamSession {
   bodyPending?: (id: string) => boolean
   requestPage?: (id: string) => void
   waitForPages?: () => Promise<boolean> | undefined
+  importScope?: () => Promise<import('./import-receipt.js').ReceiptScope|undefined> | undefined
   readonly public: boolean
   readonly ended?: boolean
   readonly paused?: boolean

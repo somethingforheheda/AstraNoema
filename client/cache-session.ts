@@ -10,7 +10,7 @@ export function chatTabKey(workspace?: string) {
   return workspace ? chatPrefix + ':' + workspace : chatPrefix
 }
 export const stores = ['meta', 'pages', 'dbs']
-export const allStores = [...stores, 'drafts']
+export const allStores = [...stores, 'drafts', 'imports']
 
 let connection: Promise<IDBDatabase | null> | undefined
 let generation = ''
@@ -52,7 +52,7 @@ export function openDb(): Promise<IDBDatabase | null> {
   if (!factory) return Promise.resolve(null)
   if (connection) return connection
   connection = new Promise<IDBDatabase | null>((resolve) => {
-    const req = factory.open(database, 2)
+    const req = factory.open(database, 3)
     req.onupgradeneeded = () => {
       for (const name of allStores)
         if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name)
@@ -332,7 +332,7 @@ export async function clearWorkspaceCache(workspace: string, user: string) {
       const ready = done(tx)
       tx.objectStore('meta').delete(scope)
       const rows = IDBKeyRange.bound(scope + '\0', scope + '\0\uffff')
-      for (const name of ['pages', 'dbs', 'drafts']) tx.objectStore(name).delete(rows)
+      for (const name of ['pages', 'dbs', 'drafts', 'imports']) tx.objectStore(name).delete(rows)
       await ready
     }
   } catch { /* the server deletion has already succeeded */ }

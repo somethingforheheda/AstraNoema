@@ -924,6 +924,24 @@ export class NotebookStore {
     }
     return { asset, name: fileName || '文件', mime: target.type || 'application/octet-stream', size: target.size }
   }
+  // A prior import may have lost access to an unreferenced upload. Recheck
+  // it in the current workspace, without transferring the file a second time.
+  async hasUpload(key: string, size: number, signal?: AbortSignal) {
+    if (!ASSET_ID_RE.test(key) || size <= 0) return false
+    checkUpload(signal)
+    if (!this.private) {
+      const blob = await this.readStore<unknown>('assets', key)
+      return isBlob(blob) && blob.size === size
+    }
+    const r = await fetch(prefix() + '/api/assets/' + key, {
+      method: 'HEAD', cache: 'no-store', headers, signal,
+    })
+    if (r.status === 401) {
+      notifyLoginRequired()
+      throw Error('登录已过期，请重新登录')
+    }
+    return r.ok && Number(r.headers.get('content-length')) === size
+  }
   async blob(key: string, signal?: AbortSignal): Promise<Blob> {
     if (signal?.aborted) throw new DOMException('已取消', 'AbortError')
     if (typeof key !== 'string' || !ASSET_ID_RE.test(key)) throw Error('附件编号无效')

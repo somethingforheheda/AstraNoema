@@ -33,6 +33,8 @@ export interface MigrationAttachment {
 export interface MigrationPlan {
   doc: NotebookDoc
   root: MigrationPage
+  /** Page ids in canonical source path order, including view aliases. */
+  sourcePages?: string[]
   media: MigrationAttachment[]
   unresolved: number
   separateRecordNotes: number
@@ -45,7 +47,7 @@ export type MarkdownBlockParser = (source: string) => MigrationBlock[]
 export type MigrationProgressCallback = (done: number, total: number, path: string) => void
 export type MigrationUploadProgressCallback = (index: number, total: number, name: string, ratio?: number) => void
 export interface MigrationUploadStore {
-  upload(file: File, progress?: (ratio: number) => void, signal?: AbortSignal): Promise<{ asset: string }>
+  upload(file: File, progress?: (ratio: number) => void, signal?: AbortSignal, source?: MigrationAttachment): Promise<{ asset: string }>
 }
 export interface ArchiveMarkdownOptions {
   doc: NotebookDoc
@@ -978,7 +980,8 @@ export async function prepareMigration(
   for(const p of Object.values(doc.pages))if(!p.blocks.length)p.blocks.push(block())
   validateDoc(doc)
   const media=[...attachments.values()]
-  return {doc,root,media,unresolved,separateRecordNotes,mediaBytes:media.reduce((n,m)=>n+m.src.size,0),
+  const sourcePages=[...pages.keys()].sort().map(path=>pages.get(path)!.id)
+  return {doc,root,media,sourcePages,unresolved,separateRecordNotes,mediaBytes:media.reduce((n,m)=>n+m.src.size,0),
     rows:Object.values(doc.pages).filter(p=>p.db).length,tables:Object.keys(doc.dbs).length,notes:notes.length}
 }
 export async function saveMigration(
@@ -1014,7 +1017,7 @@ export async function saveMigration(
     ensureActive(signal)
     staged.delete(i)
     const data=new File([blob],media.name,{type:media.mime})
-    const saved=await store.upload(data,n=>notify?.(step,steps,media.name,n),signal||undefined)
+    const saved=await store.upload(data,n=>notify?.(step,steps,media.name,n),signal||undefined,item)
     assets.push(saved.asset)
   }
   ensureActive(signal)

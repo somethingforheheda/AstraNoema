@@ -179,7 +179,7 @@ test('an acknowledged global exit wins over the pending primary check for a chil
     await exit
     probe.resolve(Response.json({ team: true, ready: true }))
     await new Promise((resolve) => setImmediate(resolve))
-    assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+    assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts', 'imports'])
   }
 })
 
@@ -199,7 +199,7 @@ test('an acknowledged logout still redirects when a concurrent sync returns 401 
   assert.deepEqual(f.requests, ['sync', 'logout'])
   assert.deepEqual(f.gates, [])
   assert.deepEqual(f.visits, ['/'])
-  assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+  assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts', 'imports'])
 })
 
 test('a pending logout cannot clear or navigate a replacement session, even for the same login ID', async () => {
@@ -339,7 +339,7 @@ test('only a matching 401 during logout JSON decoding joins the pending cache cl
       complete()
       await exit
       assert.deepEqual(f.visits, ['/'])
-      assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+      assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts', 'imports'])
     }
   }
 })
@@ -370,7 +370,7 @@ for (const [handoff, scenario] of [
     if (handoff === 'never') {
       await exit
       assert.deepEqual(f.visits, ['/'])
-      assert.deepEqual(f.clears, ['files', 'parts', 'meta', 'pages', 'dbs', 'drafts'])
+      assert.deepEqual(f.clears, ['files', 'parts', 'meta', 'pages', 'dbs', 'drafts', 'imports'])
       assert.equal(f.mediaActive(), false)
     } else {
       await assert.rejects(exit, { status: 401 })
@@ -397,7 +397,7 @@ test('site login without a primary workspace row also identifies the owner of ch
       const complete = await f.opening.promise
       complete()
       await new Promise((resolve) => setImmediate(resolve))
-      assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+      assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts', 'imports'])
     }
   }
 })
@@ -410,6 +410,6 @@ test('a child 401 clears cached stores when primary mode confirms a different si
   complete()
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(f.gates, ['bl-gate'])
-  assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts'])
+  assert.deepEqual(f.clears, ['meta', 'pages', 'dbs', 'drafts', 'imports'])
   assert.notEqual(f.token(), 'owner|first')
 })

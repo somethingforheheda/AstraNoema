@@ -717,6 +717,27 @@ class NotebookStore {
     }
     return { asset, name: fileName || "\u6587\u4EF6", mime: target.type || "application/octet-stream", size: target.size };
   }
+  // A prior import may have lost access to an unreferenced upload. Recheck
+  // it in the current workspace, without transferring the file a second time.
+  async hasUpload(key, size, signal) {
+    if (!ASSET_ID_RE.test(key) || size <= 0) return false;
+    checkUpload(signal);
+    if (!this.private) {
+      const blob = await this.readStore("assets", key);
+      return isBlob(blob) && blob.size === size;
+    }
+    const r = await fetch(prefix() + "/api/assets/" + key, {
+      method: "HEAD",
+      cache: "no-store",
+      headers,
+      signal
+    });
+    if (r.status === 401) {
+      notifyLoginRequired();
+      throw Error("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55");
+    }
+    return r.ok && Number(r.headers.get("content-length")) === size;
+  }
   async blob(key, signal) {
     if (signal?.aborted) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
     if (typeof key !== "string" || !ASSET_ID_RE.test(key)) throw Error("\u9644\u4EF6\u7F16\u53F7\u65E0\u6548");

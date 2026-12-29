@@ -175,6 +175,7 @@ export class Sync {
   private awaitingBodies = false
   bodyPending(id: string) { return this.pages?.has(id) === true }
   waitForPages() { return this.pages?.ready }
+  importScope() { return this.public || !this.session.live ? undefined : this.cache?.importScope() }
   requestPage(id: string) { this.pages?.prioritize(id) }
 
   private startBodies(ids: string[]) {

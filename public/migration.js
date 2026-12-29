@@ -853,10 +853,12 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   for (const p of Object.values(doc.pages)) if (!p.blocks.length) p.blocks.push(block());
   validateDoc(doc);
   const media = [...attachments.values()];
+  const sourcePages = [...pages.keys()].sort().map((path) => pages.get(path).id);
   return {
     doc,
     root,
     media,
+    sourcePages,
     unresolved,
     separateRecordNotes,
     mediaBytes: media.reduce((n, m) => n + m.src.size, 0),
@@ -894,7 +896,7 @@ async function saveMigration(plan, store, signal, notify) {
     ensureActive(signal);
     staged.delete(i);
     const data = new File([blob], media.name, { type: media.mime });
-    const saved = await store.upload(data, (n) => notify?.(step, steps, media.name, n), signal || void 0);
+    const saved = await store.upload(data, (n) => notify?.(step, steps, media.name, n), signal || void 0, item);
     assets.push(saved.asset);
   }
   ensureActive(signal);

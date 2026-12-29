@@ -3,7 +3,9 @@ import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types
 import type {DirectoryFileLike} from './archive.js'
 import {pageFont, type PageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S,title,change,replaceWorkspace,exportAll,flush,pageURL} from './state.js'
+import {S,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess} from './state.js'
+import {importFingerprint,openReceipt} from './import-receipt.js'
+import type {ImportReceipt} from './import-receipt.js'
 import {workspaceName,clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptText,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
@@ -421,6 +423,9 @@ function exportMenu(p: Page): void{
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn('download',L('导出','Export'),runExport,'btn primary')),
   ],{width:480})
 }
+function requireImportReady(){
+  if(S.team?.waitForPages?.())throw new TransferError('conflict',L('页面还在加载，稍后再导入','Wait for pages to finish loading before importing.'))
+}
 async function importBackup(file: unknown): Promise<void>{
   try{
     const store=S.store,team=S.team,actor=team?.info.user.id,workspaceId=team?.info.workspace?.id
@@ -428,6 +433,7 @@ async function importBackup(file: unknown): Promise<void>{
     const changed=()=>Error(L('工作区或内容已更改，请重新选择备份。','The workspace or its contents changed. Select the backup again.'))
     const current=()=>{
       if(S.store!==store||S.team!==team||team?.ended||team?.paused||actor!==team?.info.user.id||workspaceId!==team?.info.workspace?.id)throw changed()
+      requireImportReady()
       if(team&&(team.public||!team.info.canCreate))throw Error('需要成员权限才能导入工作区')
     }
     current()
@@ -549,6 +555,7 @@ function csvTarget(ctx?: CSVMergeContext|null): ()=>boolean{
   }
 }
 function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|null|undefined, current: ()=>boolean): void{
+  requireImportReady()
   const stale=()=>toast(L('工作区、目标数据库或权限已变化，请重新导入。','The workspace, database or permissions changed. Reopen the import.'))
   const initialDoc=S.doc
   if(!current()||!initialDoc)return stale()
@@ -638,6 +645,7 @@ function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|nul
     div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,L('导入','Import'),run,'btn primary'))],{width:540})
 }
 async function chooseCSV(ctx?: CSVMergeContext|null){
+  try{requireImportReady()}catch(e){reportTransferError(e);return}
   const current=csvTarget(ctx)
   if(!current())return toast(L('当前没有导入权限','Import is not available'))
   const [file]=await pickFiles('.csv,.tsv')
@@ -653,11 +661,65 @@ function importTarget(){
   const check=()=>{
     if(store!==S.store||team!==S.team||team?.ended||team?.paused||team?.info.user.id!==actor||team?.info.workspace?.id!==workspace)
       throw new DOMException('已取消','AbortError')
+    requireImportReady()
     if(team?.public)throw Error(L('当前账号没有新建页面权限','You do not have permission to create pages'))
     if(S.team&&!S.team.canNew(null))throw new DOMException('已取消','AbortError')
   }
   check()
   return check
+}
+async function importReceipt(kind:'zip'|'folder'|'notes',files:readonly File[],check:()=>void,
+    signal?:AbortSignal,progress?:TransferProgressCallback){
+  const store=S.store,team=S.team
+  const context=team?await team.importScope?.():store?.local?{
+    db:store.local,store:'workspace',scope:'imports-'+(store.private?'server':'local')+'-'+pathPrefix(),
+    active:()=>store===S.store&&!S.team
+  }:undefined
+  check()
+  if(!context)return
+  const id=await importFingerprint(kind,files,signal,progress)
+  check()
+  return openReceipt(context,id)
+}
+
+async function confirmNewImport(receipt:ImportReceipt|undefined,check:()=>void){
+  const prior=receipt?.previous
+  if(!receipt||!prior||prior.phase==='preparing')return true
+  const known=await receipt.targets()
+  check()
+  const target=(id:string)=>{
+    const doc=S.doc
+    const p=doc&&Object.hasOwn(doc.pages,id)&&doc.pages[id]
+    return p&&!p.template&&!trashed(doc,p)&&hasPageAccess(p)?p:null
+  }
+  const available=[...new Set(known)].filter(id=>target(id))
+  const existing=target(prior.root)||target(available[0])
+  const heading=existing?L('已导入这批文件','Already imported'):
+    prior.phase==='submitted'?L('上次提交还需核对','Check the previous import'):L('上次导入的页面已不可用','Previous import unavailable')
+  return new Promise<boolean>(resolve=>{
+    const open=existing&&btn(null,L('打开原页','Open page'),()=>{
+      try{
+        check()
+        const live=target(existing.id)
+        closeModal()
+        if(live)S.navigate(live)
+        else toast(L('页面已移除或权限已变化','Page unavailable or access changed'))
+      }catch(e){reportTransferError(e)}
+    },'btn primary')
+    modal([modalHead(heading),div('modal-body',existing?
+      note(available.length?L('找到了 '+available.length+' 个文件对应的页面。打开原页可保留后续编辑。','Located pages for '+available.length+' files. Open the original to keep your edits.'):
+        L('打开原页可保留后续编辑。','Open the original to keep your edits.')):
+      note(L('请先确认同步状态和回收站。另存一份会创建新的独立页面。','Check sync and trash first. Saving a copy creates new pages.'))),
+      div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn subtle'),grow(),
+        btn(null,L('另存一份','Import another copy'),()=>{resolve(true);closeModal()},'btn border'),open)],
+    {width:420,title:heading,cls:'import-replay',close:()=>resolve(false)})
+  })
+}
+
+function checkImportPages(ids:string[],dbs:string[]=[]){
+  if(!S.doc||ids.some(id=>Object.hasOwn(S.doc!.pages,id))||dbs.some(id=>Object.hasOwn(S.doc!.dbs,id)))
+    throw new TransferError('conflict',L('导入目标已变化，请重新选择文件','Import target changed. Select the files again.'))
+  if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
 }
 async function filesToNotes(files: readonly File[]){
   const check=importTarget()
@@ -677,16 +739,33 @@ async function filesToNotes(files: readonly File[]){
     return p
   }))
   if(!notes.length)return
+  const receipt=files.length>1?await importReceipt('notes',files,check):undefined
   check()
-  if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
-  change(L('导入笔记','Import notes'),()=>{
-    const doc=S.doc
-    if(!doc)return
-    for(const p of notes)doc.pages[p.id]=p
-    if(!doc.home)doc.home=notes[0].id
-  },false,null)
-  S.navigate(notes[0])
-  await flush()
+  if(!await confirmNewImport(receipt,check))return
+  const add=async()=>{
+    check()
+    const ids=notes.map(n=>n.id)
+    checkImportPages(ids)
+    await receipt?.prepare(notes[0].id)
+    check()
+    await receipt?.submitted(notes.map((p,i)=>({name:files[i].name,id:p.id}))
+      .sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(row=>row.id))
+    check()
+    checkImportPages(ids)
+    change(L('导入笔记','Import notes'),()=>{
+      const doc=S.doc
+      if(!doc)return
+      for(const p of notes)doc.pages[p.id]=p
+      if(!doc.home)doc.home=notes[0].id
+    },false,null)
+    if(!ids.every(id=>S.doc?.pages[id]))return
+    S.navigate(notes[0])
+    await flush()
+    check()
+    if(receipt&&S.status==='saved'&&ids.every(id=>S.base?.pages[id]))await receipt.committed()
+  }
+  if(receipt)await receipt.exclusive(add)
+  else await add()
 }
 async function transferTask<T>(caption: string,run: TransferTaskRunner<T>): Promise<T>{
   const controller=new AbortController(),progress=h('progress',{class:'transfer-meter',max:1,value:0}) as HTMLProgressElement
@@ -740,14 +819,18 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
     else if(!chosen.every(f=>isBlob(f)))throw new TransferError('corrupt-source',L('文件夹包含无效文件项','Folder contains an invalid file'))
     const rawLabel=folder?String((chosen[0] as DirectoryFileLike).webkitRelativePath||chosen[0].name||'').split('/')[0]:String(chosen[0].name||'').replace(/\.zip$/i,'')
     const label=safeFilename(rawLabel,L('导入的笔记','Imported notes'))
-    const {plan,warnings}=await transferTask(L('正在读取笔记和表格','Reading notes and tables'),async(signal,update)=>{
+    const {plan,warnings,receipt}=await transferTask(L('正在读取笔记和表格','Reading notes and tables'),async(signal,update)=>{
       const rawSrc=folder?directoryFiles(chosen as DirectoryFileLike[]):await readZip(chosen[0],signal)
       const pre=await preflightArchiveSources(rawSrc,signal)
       const p=await prepareMigration(pre.sources,label,parseMarkdown,signal,(i,total,name)=>update(i-1,total,name,1))
       const san=sanitizeImportedDoc(p.doc,{mode:'migration',pendingMedia:new Set<object>(p.media.map(m=>m.media)),inPlace:true})
-      return {plan:p,warnings:[...pre.warnings,...san.warnings]}
+      const receipt=await importReceipt(folder?'folder':'zip',chosen,check,signal,update)
+      return {plan:p,warnings:[...pre.warnings,...san.warnings],receipt}
     })
     check()
+    if(!await confirmNewImport(receipt,check))return
+    check()
+    const resume=receipt?.previous?.phase==='preparing'?receipt.previous:null
     const name=input(plan.root.title,L('导入页面名称','Import page title')) as HTMLInputElement
     const maxFile=S.store?.config?.maxFile
     if(maxFile&&maxFile>0&&plan.media.some(item=>item.src.size>maxFile))
@@ -756,12 +839,12 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
     if(max&&new Blob([JSON.stringify(S.doc),JSON.stringify(plan.doc)]).size>max-1024){
       throw new TransferError('limit',L('文字和表格超过当前工作区容量，请拆成几次导入或调整元数据上限。','The combined notes exceed the workspace metadata limit. Adjust the limit or reduce the selection.'))
     }
-    const save=async()=>{
-      if($('#dialog .modal')!==dialog)return
-      closeModal()
-      try{
+    const add=async()=>{
         check()
-        if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
+        const free=()=>checkImportPages(Object.keys(plan.doc.pages),Object.keys(plan.doc.dbs))
+        free()
+        await receipt?.prepare(plan.root.id)
+        check()
         plan.root.title=name.value.trim()||plan.root.title
         if(plan.media.length){
           if(S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
@@ -776,28 +859,61 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
             }
           })
           await transferTask(L('导入引用的附件','Importing referenced files'),
-            (signal,update)=>saveMigration(plan,uploadStore,signal,update))
+            (signal,update)=>saveMigration(plan,{
+              upload:async(file,progress,abort,source)=>{
+                check()
+                if(S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
+                const send=()=>uploadStore.upload(file,progress,abort)
+                if(!receipt||!source)return send()
+                return receipt.upload(source.src.path,file,id=>{
+                  check()
+                  return baseStore.hasUpload(id,file.size,abort)
+                },send)
+              }
+            },signal,update))
           for(const m of plan.media)if(!isAssetKey(m.media.asset))throw new TransferError('invalid-response',L('附件上传未返回有效的附件 ID，已取消写入','Upload missing valid asset ID'))
         }
         check()
         if(plan.media.length&&S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
-        if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
+        free()
+        await receipt?.submitted(plan.sourcePages)
+        check()
+        free()
+        if(plan.media.length&&S.team&&!S.team.info.upload)throw new TransferError('permission','此页面未开放附件上传')
         change(L('导入工作区','Import pages'),()=>{
           const doc=S.doc
           if(!doc)return
           Object.assign(doc.pages,plan.doc.pages);Object.assign(doc.dbs,plan.doc.dbs)
           if(!doc.home)doc.home=plan.root.id
         },false,null)
+        if(!S.doc?.pages[plan.root.id])return
         S.navigate(plan.root);await flush()
         check()
         if(S.status!=='saved'||!S.base?.pages[plan.root.id])
           throw Error(L('尚未确认导入，请检查同步状态','Import not confirmed. Check your sync status.'))
+        await receipt?.committed()
+        check()
         toast(warnings.length?L('已添加到新页面（含 '+warnings.length+' 项降级提示，可撤销本次导入）','Added with '+warnings.length+' warnings.'):L('已添加到新页面，可撤销本次导入','Added as a new page. You can undo this import.'))
-      }catch(e){reportTransferError(e)}
+    }
+    const save=async()=>{
+      if($('#dialog .modal')!==dialog)return
+      closeModal()
+      try{
+        if(receipt)await receipt.exclusive(add)
+        else await add()
+      }catch(e){
+        const info=classifyTransferError(e)
+        if(receipt?.previous?.phase==='preparing'&&receipt.previous.completed){
+          toast((info.abort?'':info.message+' ')+L('进度已保留，重新选择相同的文件即可继续','Select the same files to resume'),null,null,6000)
+        }else if(!info.abort)fail(Error(info.message))
+      }
     }
     const rows=[[L('Markdown 文件','Markdown files'),plan.notes],[L('数据库','Databases'),plan.tables],
       [L('记录','Records'),plan.rows],[L('引用的附件','Referenced files'),plan.media.length+' · '+sizeText(plan.mediaBytes)]]
-    const dialog=modal([modalHead(L('导入为新页面','Import as new page')),div('modal-body stack',
+    const dialog=modal([modalHead(resume?L('继续上次导入','Resume import'):L('导入为新页面','Import as new page')),div('modal-body stack',
+      resume?note(L('上次已上传 '+resume.completed+' 个附件。将核对已上传的文件，继续剩余部分。',resume.completed+' files uploaded. We will check them before resuming.')):null,
+      !receipt?note(L('当前浏览器无法保留导入进度。','Import progress is unavailable in this browser.')):
+        !resume&&plan.media.length?note(L('如果上传中断，请在本浏览器重新选择同一批文件继续。','If interrupted, reselect the same files in this browser to resume.')):null,
       field(L('页面名称','Page title'),name),line(),
       rows.map(([key,n])=>div('row',span('',key),grow(),span('meta',n))),
       plan.root.columnLayout?note(L('已读取分栏布局、页面图标和数据库视图。','Column layout, icons and database views loaded.')):
@@ -807,7 +923,7 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
       ...warningNotes(warnings),
       line(),note(S.store?.private?L('点击「导入」后，页面和引用的文件会保存到私有服务器。','Import saves the pages and referenced files on your private server.'):
         L('页面和引用的文件会保存在当前浏览器中。','Pages and referenced files will be saved in this browser.'))),
-      div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,L('导入','Import'),save,'btn primary'))],{width:460,focus:name})
+      div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,resume?L('继续导入','Resume import'):L('导入','Import'),save,'btn primary'))],{width:460,focus:name})
   }catch(e){reportTransferError(e)}
 }
 async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefined){

@@ -213,7 +213,7 @@ test('workspace deletion fences sleeping editors and deletes only the verified d
   const docs = { lower: key + '\0', upper: key + '\0\uffff' }
   const media = { lower: [scope], upper: [scope, []] }
   assert.deepEqual(removed, [
-    ['meta', key], ['pages', docs], ['dbs', docs], ['drafts', docs],
+    ['meta', key], ['pages', docs], ['dbs', docs], ['drafts', docs], ['imports', docs],
     ['files', media], ['parts', media], ['scopes', scope], ['scopes', [scope, 'lease']],
   ])
   assert.deepEqual(messages.map(m => [m.type, m.scope, m.lease?.generation]), [['bn-media:cancel', scope, 'lease']])

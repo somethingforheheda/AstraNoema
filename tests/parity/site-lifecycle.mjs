@@ -58,7 +58,7 @@ async function checkCache(page, current, forbidden = []) {
     })
     const db = await value(indexedDB.open('boundless-team-cache-v1'))
     try {
-      const stores = ['meta', 'pages', 'dbs', 'drafts']
+      const stores = ['meta', 'pages', 'dbs', 'drafts', 'imports']
       const tx = db.transaction(stores)
       const all = await Promise.all(stores.map(store => value(tx.objectStore(store).getAllKeys())))
       const keys = all.flat()
