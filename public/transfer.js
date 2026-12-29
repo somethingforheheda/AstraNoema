@@ -4,6 +4,7 @@ import {pageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
 import {S, activeWorkspaceName, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
 import {importFingerprint, openReceipt} from './import-receipt.js'
+import {openSourceImport} from './source-import.js'
 import {clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
 import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptEdit, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
@@ -1048,6 +1049,10 @@ async function handleDroppedFiles(fileList) {
   if (!fileList || typeof fileList.length !== "number" && typeof fileList[Symbol.iterator] !== "function") return;
   const files = Array.from(fileList).filter((f) => isBlob(f) && typeof f.name === "string");
   if (!files.length) return;
+  if (files.length === 1 && /\.(html?|json)$/i.test(files[0].name)) {
+    openSourceImport(files[0]);
+    return;
+  }
   const zip = files.find((f) => /\.zip$/i.test(f.name));
   if (zip) {
     await importExported(false, [zip]);
@@ -1102,7 +1107,7 @@ function importMenu() {
       class: "import-dropzone",
       onclick: async () => {
         try {
-          const files = await pickFiles(".md,.markdown,.txt,.csv,.tsv,.zip,.ink", true);
+          const files = await pickFiles(".md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json", true);
           if (files.length) await handleDroppedFiles(files);
         } catch (e) {
           fail(e);
@@ -1132,6 +1137,9 @@ function importMenu() {
     "modal-body",
     dropzone,
     line(),
+    item("book", L("\u7F51\u9875\u526A\u85CF\u4E0E\u8BFB\u4E66\u6458\u5F55", "Web clips and highlights"), () => openSourceImport()),
+    note(L("\u7C98\u8D34\u6B63\u6587\u6216\u5BFC\u5165\u6587\u7AE0\u4E0E\u4E66\u6458\uFF0C\u4FDD\u7559\u6765\u6E90\u548C\u4E2A\u4EBA\u6279\u6CE8\u3002", "Paste an article or import highlights with sources and personal notes.")),
+    line(),
     item("archive", L("Notion \u5BFC\u51FA\u5305 (.zip)", "Notion export (.zip)"), () => importExported()),
     item("upload", L("\u5BFC\u5165\u5DF2\u89E3\u538B\u7684\u6587\u4EF6\u5939", "Import an extracted folder"), () => importExported(true)),
     note(L("\u8BF7\u9009\u62E9 Markdown & CSV \u683C\u5F0F\u3002\u4F1A\u5728\u65B0\u9875\u9762\u4E2D\u8FD8\u539F\u5C42\u7EA7\u3001\u8868\u683C\u548C\u5F15\u7528\u7684\u9644\u4EF6\u3002\u5BFC\u5165\u524D\u53EF\u67E5\u770B\u6570\u91CF\u3002", "Use Markdown & CSV. Preview the pages, tables and linked files before adding them under a new page.")),
@@ -1158,12 +1166,13 @@ async function importKind(kind) {
       reportTransferError(e);
     }
   };
+  if (kind === "source") return openSourceImport();
   if (kind === "zip") return importExported(false);
   if (kind === "folder") return importExported(true);
   if (kind === "md") return choose(".md,.markdown,.txt", true, filesToNotes);
   if (kind === "csv") return chooseCSV();
   if (kind === "ink") return choose(".ink", false, ([file]) => importBackup(file));
-  if (kind === "any") return choose(".md,.markdown,.txt,.csv,.tsv,.zip,.ink", true, handleDroppedFiles);
+  if (kind === "any") return choose(".md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json", true, handleDroppedFiles);
 }
 function setupTransfer() {
   Object.assign(S, { export: exportMenu, exportCSV, exportReadable, toHTML, importFiles: importMenu, importDrop: handleDroppedFiles, importKind, canMergeCSV, mergeCSV: chooseCSV, copyMarkdown: (p) => copyText(toMarkdown(p)), aiTools });

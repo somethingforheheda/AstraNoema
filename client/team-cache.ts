@@ -1,6 +1,8 @@
 // Only server-confirmed pages are cached. Every read still needs a successful
 // sync and identity check before the document is handed to the editor.
-import type { Notebook, State, Version } from './net'
+import type { Notebook, Page, State, Version } from './net'
+import { canIndex, pagePositions, preparePositions } from './search-cache'
+import { decodePositions, positionScope, searchFormat, type SearchSnapshot } from './search-positions'
 import {
   active, allStores, cachedWorkspaceScopes, clearTeamCache, currentGeneration, done, openDb, retireWorkspaceScope,
   startTeamCache, stores,
@@ -32,7 +34,7 @@ type Manifest = Stamp & {
   versions: Version
   info: CacheInfo
 }
-type Row<T> = { id: string; version: number; value: T }
+type Row<T> = { id: string; version: number; value: T; positions?: string }
 export type Cached = Stamp & { pages: Notebook['pages']; dbs: Notebook['dbs']; versions: Version; info: CacheInfo }
 
 function read<T>(req: IDBRequest<T>) {
@@ -54,7 +56,8 @@ function assertValid(ok: unknown): asserts ok {
   if (!ok) throw new Error('Incomplete team cache')
 }
 
-export function unpackRows<T extends {id:string}>(ids: string[], versions: Record<string, number>, rows: Row<T>[], rev: number) {
+export function unpackRows<T extends {id:string}>(ids: string[], versions: Record<string, number>, rows: Row<T>[], rev: number,
+  capture?: (byId: Map<string, Row<T>>) => void) {
   // IDB returns rows in key order. Reconstruct the exact server order and
   // reject even a same-length substitution or a stale body with a newer tag.
   assertValid(Array.isArray(ids) && ids.length === rows.length && Object.keys(versions).length === ids.length)
@@ -71,6 +74,7 @@ export function unpackRows<T extends {id:string}>(ids: string[], versions: Recor
     )
     result[id] = row.value
   }
+  capture?.(byId)
   return result
 }
 
@@ -80,6 +84,8 @@ export class TeamCache {
   // Advances only on successful commit. Missing, skipped or aborted writes
   // force a rebuild from confirmed state on the next successful write.
   private checkpoint = ''
+  private writeEpoch = 0
+  private loaded?: { access: number; rows: Map<string, Row<Page>> }
   private timer = 0
   private rebuild = true
   constructor(
@@ -158,9 +164,60 @@ export class TeamCache {
     return { db, store: 'imports', scope: this.key + '\0' + this.token, active: () => this.valid() }
   }
 
-  searchScope(revision: number, access: number) {
+  searchScope(revision: number, access: number): SearchSnapshot | undefined {
     if (!this.valid() || !Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(access)) return
-    return JSON.stringify(['boundless-search-v2', this.key, this.token, access, revision])
+    const loaded = this.loaded
+    this.loaded = undefined
+    const rows = loaded?.access === access ? loaded.rows : undefined
+    const scope = positionScope(this.key, this.token, access)
+    const pending = new Map<string, number>()
+    return {
+      name: JSON.stringify(['boundless-search-v3', searchFormat, this.key, this.token, access, revision]),
+      read: (page, version) => {
+        const row = rows?.get(page.id)
+        if (row?.value !== page || row.version !== version) return
+        const hint = decodePositions(scope, row.id, version, row.positions)
+        if (hint === undefined && canIndex(row.value)) {
+          if (!pending.size) this.repairPositions(access, scope, pending)
+          pending.set(row.id, version)
+        }
+        return hint
+      },
+    }
+  }
+
+  // Earlier clients stored just the page. Repair absent or damaged filters
+  // after authorization, in bounded background transactions. Re-read the
+  // committed row, never the editor object (it can now contain a draft).
+  private repairPositions(access: number, scope: number, pending: Map<string, number>) {
+    const run = async () => {
+      try {
+        const db = await openDb()
+        if (!db || !active(this.token)) return
+        const tx = db.transaction(['meta','pages'], 'readwrite')
+        const ready = done(tx)
+        const meta: Manifest | undefined = await read(tx.objectStore('meta').get(this.key))
+        if (!active(this.token) || meta?.scopeKey !== this.key || meta.access !== access ||
+            meta.generation !== this.token || meta.checkpoint !== this.checkpoint) return
+        const table = tx.objectStore('pages')
+        const batch: Promise<void>[] = []
+        for (const [id, version] of pending) {
+          pending.delete(id)
+          if (meta.versions.pages[id] !== version || !meta.info.roles[id]) continue
+          const key = this.key + '\0' + id
+          batch.push(read<Row<Page>>(table.get(key)).then(row => {
+            if (row?.id !== id || row.value?.id !== id || row.version !== version || !active(this.token)) return
+            const positions = pagePositions(scope, row.value, version)
+            if (positions) table.put({...row, positions}, key)
+          }))
+          if (batch.length >= 96) break
+        }
+        await Promise.all(batch)
+        if (await ready && pending.size) this.repairPositions(access, scope, pending)
+      } catch { /* A failed optional write leaves the committed rows intact. */ }
+    }
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 800 })
+    else window.setTimeout(run, 120)
   }
 
   async hasDraft(edit: Recovery) {
@@ -262,7 +319,9 @@ export class TeamCache {
         access: meta.access,
         info: meta.info,
         versions: meta.versions,
-        pages: unpackRows(meta.pageOrder, meta.versions.pages, pages, meta.rev),
+        pages: unpackRows(meta.pageOrder, meta.versions.pages, pages, meta.rev, rows => {
+          if (pages.length >= 350) this.loaded = { access: meta.access, rows }
+        }),
         dbs: unpackRows(meta.dbIds, meta.versions.dbs, dbs, meta.rev),
       }
       for (const k of requiredMaps) assertValid(meta.info[k] && typeof meta.info[k] === 'object')
@@ -278,15 +337,24 @@ export class TeamCache {
 
   schedule(state: () => Confirmed | null, full = false, urgent = false) {
     if (!active(this.token)) return
+    this.writeEpoch++
     this.rebuild ||= full
     clearTimeout(this.timer)
     if (urgent) void this.save(state)
     else this.timer = window.setTimeout(() => void this.save(state), full ? 120 : 140)
   }
 
-  private async save(state: () => Confirmed | null) {
+  private async save(state: () => Confirmed | null, withPositions = true): Promise<void> {
     let tx: IDBTransaction | undefined
+    let wrotePositions = false
     try {
+      const epoch = this.writeEpoch
+      const first = withPositions && this.rebuild && !this.checkpoint && active(this.token) ? state() : null
+      const prepared = first && !first.info.public && first.info.user.id === this.user
+        ? await preparePositions(positionScope(this.key, this.token, first.access), first.doc, first.versions,
+            first.info.roles, () => epoch === this.writeEpoch && active(this.token)).catch(() => undefined)
+        : undefined
+      if (epoch !== this.writeEpoch) return
       const db = await openDb()
       if (!db || !active(this.token)) return
       tx = db.transaction(stores, 'readwrite')
@@ -337,6 +405,8 @@ export class TeamCache {
         (previous.info.sidebar?.version || 0) > (meta.info.sidebar?.version || 0)
       )
         meta.info.sidebar = previous.info.sidebar
+      const scope = positionScope(this.key, this.token, access)
+      let inlineBudget = 128
       for (const k of kinds) {
         const ids = k === 'pages' ? meta.pageOrder : meta.dbIds
         const table = tx.objectStore(k)
@@ -345,8 +415,17 @@ export class TeamCache {
           const version = versions[k][id]
           const value = doc[k][id]
           assertValid(value?.id === id && Number.isSafeInteger(version) && version > 0 && version <= rev)
-          if (replace || previous.versions[k][id] !== version)
-            table.put({ id, version, value }, this.key + '\0' + id)
+          if (replace || previous.versions[k][id] !== version) {
+            let positions: string | undefined
+            if (withPositions && k === 'pages' && ids.length >= 350 && info.roles[id]) {
+              if (prepared && first?.access === access && first.rev === rev)
+                positions = prepared.get(id)
+              else if (!replace && inlineBudget-- > 0)
+                positions = pagePositions(scope, doc.pages[id], version, doc)
+            }
+            if (positions) wrotePositions = true
+            table.put(positions ? { id, version, value, positions } : { id, version, value }, this.key + '\0' + id)
+          }
         }
         if (!replace) {
           for (const id of Object.keys(previous.versions[k]))
@@ -354,15 +433,19 @@ export class TeamCache {
         }
       }
       metadata.put(meta, this.key)
-      if (!(await finished)) throw new Error('Aborted team cache write')
+      if (!(await finished)) throw tx.error ?? new Error('Aborted team cache write')
       this.checkpoint = meta.checkpoint
       this.rebuild = false
-    } catch {
+    } catch (error) {
       try {
         tx?.abort()
       } catch {
         /* already inactive */
       }
+      // A low storage budget must discard the optional index before any of
+      // the existing cache recovery paths run.
+      if (wrotePositions && (error as {name?: string})?.name === 'QuotaExceededError' && active(this.token))
+        return this.save(state, false)
       this.checkpoint = ''
       this.rebuild = true
       // On quota failures remove the old scope as well. A revoked page

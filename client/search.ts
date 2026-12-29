@@ -2,11 +2,13 @@ import { pageSearchText, trashed } from '../public/model.js'
 import type { ModelDatabase } from '../public/model.js'
 import type { Page } from './net'
 import { S } from '../public/state.js'
-import { IncomingLinks } from './search-core'
+import { IncomingLinks, type SearchRow } from './search-core'
+import { plainText } from './search-cache'
+import type { SearchSnapshot } from './search-positions'
 
 declare const __BL_SEARCH_MODULE__: string
 type Result = Map<string, number> | null
-type Pending = { id: number; query: string; ranked: boolean; resolve: (answer: Result) => void }
+type Pending = { id: number; query: string; ranked: boolean; candidates?: string[]; resolve: (answer: Result) => void }
 
 const hasComputed = (db: ModelDatabase) =>
   db.columns?.some(c => c.type === 'relation' || c.type === 'formula' || c.type === 'rollup')
@@ -22,7 +24,8 @@ export class WorkspaceSearch {
   private phase?: 'opening' | 'build' | 'reuse' | 'published'
   private handshake = 0
   private urgent = false
-  private access = 0
+  private access?: number
+  private snapshot?: SearchSnapshot
   private scope?: { team: typeof S.team; user: string; workspace?: string }
   private links = new IncomingLinks()
   private parents = new Map<string, string | null>()
@@ -40,15 +43,16 @@ export class WorkspaceSearch {
   private records = false
   private closed = false
 
-  start(snapshot?: string) {
+  start(snapshot?: SearchSnapshot) {
     if (this.worker || this.closed || typeof __BL_SEARCH_MODULE__ === 'undefined' || typeof Worker === 'undefined' ||
         !S.doc || !S.team || S.team.public || S.team.ended || Object.keys(S.doc.pages).length < 350) return
     try {
+      this.snapshot = snapshot
+      this.access = snapshot ? S.team.access : undefined
       if (snapshot && typeof SharedWorker === 'function') {
         try {
-          this.shared = new SharedWorker(__BL_SEARCH_MODULE__, { type: 'module', name: snapshot })
+          this.shared = new SharedWorker(__BL_SEARCH_MODULE__, { type: 'module', name: snapshot.name })
           this.phase = 'opening'
-          this.access = S.team.access
         } catch { this.shared = undefined }
       }
       const worker = this.worker = this.shared?.port ?? new Worker(__BL_SEARCH_MODULE__, { type: 'module', name: 'AstraNoema Search' })
@@ -69,6 +73,14 @@ export class WorkspaceSearch {
         if (!this.job) return
         if (!data || typeof data !== 'object' || !('id' in data)) return this.stop()
         if (this.job.id !== data.id) return
+        if ('candidates' in data) {
+          if (this.job.candidates || !Array.isArray(data.candidates) || !data.candidates.length) return this.stop()
+          // Only extract current plaintext for the candidate pages. The
+          // worker forks its private map before accepting these rows.
+          this.job.candidates = data.candidates
+          this.queue()
+          return
+        }
         if (!('rows' in data) || !Array.isArray(data.rows)) return this.stop()
         const matches = new Map<string, number>()
         for (const pair of data.rows) {
@@ -109,11 +121,16 @@ export class WorkspaceSearch {
       port.close()
     } else (this.worker as Worker | undefined)?.terminate()
     this.worker = this.shared = this.phase = undefined
+    this.snapshot = this.access = undefined
     this.urgent = false
   }
 
   private privateWorker() {
     this.release()
+    if (this.job) {
+      this.job.id = ++this.seq
+      this.job.candidates = undefined
+    }
     this.clearTicket()
     this.pending.clear()
     this.clearTree()
@@ -134,7 +151,7 @@ export class WorkspaceSearch {
       this.stop()
       return
     }
-    if (this.shared && this.access !== S.team.access) return this.privateWorker()
+    if (this.access !== undefined && this.access !== S.team.access) return this.privateWorker()
     return this.worker
   }
 
@@ -213,6 +230,7 @@ export class WorkspaceSearch {
   invalidate(ids?: Iterable<string>, reset = false) {
     const worker = this.currentWorker()
     if (!worker) return
+    this.snapshot = undefined
     if (this.phase === 'opening') {
       this.privateWorker()
       return
@@ -252,6 +270,7 @@ export class WorkspaceSearch {
     // Ignore responses generated against a previous workspace revision.
     if (this.job) {
       this.job.id = ++this.seq
+      this.job.candidates = undefined
       this.armDeadline()
     }
     this.queue()
@@ -294,6 +313,25 @@ export class WorkspaceSearch {
   private slice() {
     const worker = this.currentWorker()
     if (!worker) return
+    // Candidate verification is a query-local operation. Superseded searches
+    // simply drop any remaining work; they never delay a replacement query.
+    const candidates = this.job?.candidates
+    if (candidates?.length) {
+      const start = performance.now()
+      const confirm: SearchRow[] = []
+      while (candidates.length) {
+        const id = candidates.pop()
+        if (typeof id !== 'string' || !Object.hasOwn(S.doc.pages, id)) return this.stop()
+        const page = S.doc.pages[id]
+        confirm.push([id, visible(page) ? pageSearchText(S.doc, page) : null])
+        if (confirm.length >= 1500 || performance.now() - start >= 6) break
+      }
+      worker.postMessage({confirm})
+      this.armDeadline()
+      if (candidates.length) this.queue()
+      else this.send()
+      return
+    }
     if (this.dirty || this.records) {
       const computed = new Set(Object.values(S.doc.dbs).filter(hasComputed).map(db => db.id))
       for (const id of Object.keys(S.doc.pages))
@@ -301,7 +339,7 @@ export class WorkspaceSearch {
       this.dirty = this.records = false
     }
     const start = performance.now()
-    const batch: [string, string | null][] = []
+    const batch: SearchRow[] = []
     let processed = 0
     const maxRows = this.job || this.urgent ? 1500 : 200
     // Yield between foreground batches too, so a second query or cancellation
@@ -314,7 +352,14 @@ export class WorkspaceSearch {
       const db = databaseId(live)
       this.track(id, p)
       this.links.index(id, live, db ? S.doc.dbs[db] : undefined)
-      if (this.phase !== 'reuse') batch.push([id, live ? pageSearchText(S.doc, live) : null])
+      if (this.phase !== 'reuse') {
+        const plain = live && plainText(live)
+        if (plain !== undefined) batch.push([id, plain])
+        else {
+          const hint = live && this.snapshot?.read(live, S.team.versions.pages[id])
+          batch.push(hint ? [id, hint, true] : [id, live ? pageSearchText(S.doc, live) : null])
+        }
+      }
       if (++processed >= maxRows || performance.now() - start >= maxMs) break
     }
     if (batch.length) worker.postMessage({rows: batch})
@@ -322,6 +367,7 @@ export class WorkspaceSearch {
       if (this.job) this.armDeadline()
       this.queue()
     } else {
+      this.snapshot = undefined
       if (this.phase === 'build') {
         worker.postMessage({state:'publish'})
         this.phase = 'published'
@@ -350,7 +396,10 @@ export class WorkspaceSearch {
     return new Promise<Result>(resolve => {
       this.job = {query, ranked, id: ++this.seq, resolve}
       this.armDeadline()
-      if (!this.pending.size && !this.dirty && !this.records) this.send()
+      if (!this.pending.size && !this.dirty && !this.records) {
+        this.clearTicket()
+        this.send()
+      }
       else this.queue()
     })
   }

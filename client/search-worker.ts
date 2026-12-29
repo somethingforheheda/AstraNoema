@@ -1,14 +1,20 @@
-import { TextIndex } from './search-core'
+import { TextIndex, type SearchRow } from './search-core'
 
 type Packet = {
   id: number; query?: string; ranked?: boolean; clear?: boolean
-  rows?: [string, string | null][]
+  rows?: SearchRow[]
+  confirm?: SearchRow[]
   state?: 'open' | 'publish' | 'detach' | 'close' | 'expedite'
 }
 
 function answer(index: TextIndex, message: Packet) {
   if (message.rows) index.set(message.rows)
-  if (message.query) return {id: message.id, rows: index.search(message.query, message.ranked === true)}
+  if (message.confirm) index.set(message.confirm)
+  if (message.query) {
+    const candidates: string[] = []
+    const rows = index.search(message.query, message.ranked === true, candidates)
+    return candidates.length ? { id: message.id, candidates } : { id: message.id, rows }
+  }
 }
 
 // Each named worker represents one confirmed revision in one login and ACL
@@ -72,7 +78,7 @@ function serveShared() {
         reading = false
         return
       }
-      if (data.rows && reading) {
+      if ((data.rows || data.confirm) && reading) {
         index = index.fork()
         reading = false
       }

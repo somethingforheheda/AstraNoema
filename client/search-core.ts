@@ -1,9 +1,13 @@
 import { phraseWeight } from '../public/search-rank.js'
+import { exactTerm, openPositions, positions, positionLimit } from './search-positions.ts'
+
+export type SearchRow = readonly [id: string, text: string | null, positionsOnly?: true]
+type Indexed = string | ReturnType<typeof openPositions>
 
 // Documents stay in this worker's memory for the lifetime of the workspace.
 // Substring matching works equally for single Han characters and longer terms.
 export class TextIndex {
-  private text = new Map<string, string>()
+  private text = new Map<string, Indexed>()
   private last?: { query: string; result: [string, number][] }
 
   // Share only the immutable rows. Each port owns its last query and
@@ -14,18 +18,28 @@ export class TextIndex {
     return index
   }
 
-  set(rows: readonly (readonly [string, string | null])[]) {
+  set(rows: readonly SearchRow[]) {
     this.last = undefined
-    for (const [id, value] of rows) {
+    for (const [id, value, filter] of rows) {
       if (value === null || !value.length) this.text.delete(id)
-      else this.text.set(id, value.toLowerCase())
+      else this.text.set(id, filter ? openPositions(value) : value.toLowerCase())
     }
   }
-  search(query: string, ranked = false): [string, number][] {
+  search(query: string, ranked = false, candidates?: string[]): [string, number][] {
     const q = query.toLowerCase()
     const result: [string, number][] = []
     if (!q) return result
-    const visit = (id: string, text: string) => {
+    let probe: string | undefined
+    const visit = (id: string, text: Indexed) => {
+      if (typeof text !== 'string') {
+        if (q.length > positionLimit) return
+        const at = text.bytes.indexOf(probe ??= positions(q))
+        if (at < 0) return
+        if (exactTerm(text.known,q)) return void result.push([id,at])
+        if (!candidates) throw Error('Search requires live page text')
+        candidates.push(id)
+        return
+      }
       const pos = text.indexOf(q)
       if (pos >= 0) result.push([id, pos])
     }
@@ -35,10 +49,15 @@ export class TextIndex {
         if (text !== undefined) visit(id, text)
       }
     } else this.text.forEach((text, id) => visit(id, text))
+    // A partial result must never become a prefix cache entry.
+    if (candidates?.length) return []
     this.last = {query: q, result}
     if (!ranked || result.length < 2) return result
     // Keep the prefix cache in insertion order when switching sort modes.
-    const weights = new Map(result.map(([id, at]) => [id, phraseWeight(this.text.get(id)!, q, at)]))
+    const weights = new Map(result.map(([id, at]) => {
+      const src = this.text.get(id)!
+      return [id, typeof src === 'string' ? phraseWeight(src, q, at) : phraseWeight(src.bytes, probe!, at)]
+    }))
     return result.slice().sort((a, b) => weights.get(b[0])! - weights.get(a[0])!)
   }
 }
@@ -81,7 +100,8 @@ export class IncomingLinks {
     }
     for (const b of page.blocks || []) {
       if (b.page) add(b.page)
-      if (typeof b.html === 'string' && b.html) for (const hit of b.html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g)) add(hit[1])
+      if (typeof b.html === 'string' && (b.html.includes('#/') || b.html.includes('data-ref="')))
+        for (const hit of b.html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g)) add(hit[1])
     }
     for (const col of db?.columns || []) {
       if (col.type !== 'relation') continue

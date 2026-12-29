@@ -800,6 +800,20 @@ function importPanel(): TabPanel {
           'bl-set-cards',
           h(
             'button',
+            { type: 'button', class: 'bl-set-card', onclick: () => runKind('source') },
+            icon('book', 20),
+            h('strong', '', L('网页剪藏与读书摘录', 'Web clips and highlights')),
+            h(
+              'span',
+              '',
+              L(
+                '粘贴正文、导入 HTML 或书摘，保留原网址、版本、段落引用和个人批注。',
+                'Paste text or import HTML and reading highlights with sources, versions and personal notes.',
+              ),
+            ),
+          ),
+          h(
+            'button',
             { type: 'button', class: 'bl-set-card', onclick: () => runKind('zip') },
             icon('archive', 20),
             h('strong', '', L('Notion 导出包 (.zip)', 'Notion export (.zip)')),

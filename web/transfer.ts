@@ -5,6 +5,7 @@ import {pageFont, type PageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
 import {S,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
 import {importFingerprint,openReceipt} from './import-receipt.js'
+import {openSourceImport} from './source-import.js'
 import type {ImportReceipt} from './import-receipt.js'
 import {clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
@@ -930,6 +931,7 @@ async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefi
   if(!fileList||(typeof (fileList as {length?: unknown}).length!=='number'&&typeof (fileList as Iterable<File>)[Symbol.iterator]!=='function'))return
   const files=Array.from(fileList).filter((f): f is File=>isBlob(f)&&typeof (f as {name?: unknown}).name==='string')
   if(!files.length)return
+  if(files.length===1&&/\.(html?|json)$/i.test(files[0].name)){openSourceImport(files[0]);return}
   const zip=files.find(f=>/\.zip$/i.test(f.name))
   if(zip){await importExported(false,[zip]);return}
   const ink=files.find(f=>/\.ink$/i.test(f.name))
@@ -948,7 +950,7 @@ function importMenu(): void{
   const dropzone=h('button',{
     type:'button',
     class:'import-dropzone',
-    onclick:async()=>{try{const files=await pickFiles('.md,.markdown,.txt,.csv,.tsv,.zip,.ink',true);if(files.length)await handleDroppedFiles(files)}catch(e){fail(e)}},
+    onclick:async()=>{try{const files=await pickFiles('.md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json',true);if(files.length)await handleDroppedFiles(files)}catch(e){fail(e)}},
     ondragenter:(e: DragEvent)=>{e.preventDefault();dropzone.classList.add('drag-over')},
     ondragover:(e: DragEvent)=>{e.preventDefault();dropzone.classList.add('drag-over')},
     ondragleave:(e: DragEvent)=>{if(e.target===dropzone)dropzone.classList.remove('drag-over')},
@@ -959,6 +961,8 @@ function importMenu(): void{
   ) as HTMLButtonElement
   modal([modalHead(L('导入','Import')),div('modal-body',
     dropzone,line(),
+    item('book',L('网页剪藏与读书摘录','Web clips and highlights'),()=>openSourceImport()),
+    note(L('粘贴正文或导入文章与书摘，保留来源和个人批注。','Paste an article or import highlights with sources and personal notes.')),line(),
     item('archive',L('Notion 导出包 (.zip)','Notion export (.zip)'),()=>importExported()),
     item('upload',L('导入已解压的文件夹','Import an extracted folder'),()=>importExported(true)),
     note(L('请选择 Markdown & CSV 格式。会在新页面中还原层级、表格和引用的附件。导入前可查看数量。','Use Markdown & CSV. Preview the pages, tables and linked files before adding them under a new page.')),line(),
@@ -971,12 +975,13 @@ async function importKind(kind: string): Promise<void>{
   const choose=async(type: string, many: boolean, fn: (files: File[])=>Promise<void>|void)=>{
     try{const files=await pickFiles(type,many);if(files.length)await fn(files)}catch(e){reportTransferError(e)}
   }
+  if(kind==='source')return openSourceImport()
   if(kind==='zip')return importExported(false)
   if(kind==='folder')return importExported(true)
   if(kind==='md')return choose('.md,.markdown,.txt',true,filesToNotes)
   if(kind==='csv')return chooseCSV()
   if(kind==='ink')return choose('.ink',false,([file]: File[])=>importBackup(file))
-  if(kind==='any')return choose('.md,.markdown,.txt,.csv,.tsv,.zip,.ink',true,handleDroppedFiles)
+  if(kind==='any')return choose('.md,.markdown,.txt,.csv,.tsv,.zip,.ink,.html,.htm,.json',true,handleDroppedFiles)
 }
 export function setupTransfer(): void{
   Object.assign(S,{export:exportMenu,exportCSV,exportReadable,toHTML,importFiles:importMenu,importDrop:handleDroppedFiles,importKind,canMergeCSV,mergeCSV:chooseCSV,copyMarkdown:(p: TransferPage)=>copyText(toMarkdown(p)),aiTools})

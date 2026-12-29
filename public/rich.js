@@ -733,8 +733,11 @@ function setupRich() {
     if (!a || !a.closest(".rich,.simple-edit")) return;
     const ref = a.dataset.ref;
     if (ref && S.doc?.pages[ref]) {
+      const href = a.getAttribute("href") || "";
+      const target = href.startsWith("#/" + ref + "?") ? new URLSearchParams(href.slice(ref.length + 3)).get("block") : null;
       stop(e);
-      S.navigate(S.doc.pages[ref]);
+      if (target && /^[a-zA-Z0-9_-]{1,120}$/.test(target)) S.navigate(S.doc.pages[ref], { block: target });
+      else S.navigate(S.doc.pages[ref]);
       return;
     }
     if (a.isContentEditable && a.href && safeURL(a.href)) {
