@@ -1,3 +1,4 @@
+import { accessGuide, accountNotice, liveGuide } from './access-guide'
 import { S, viewOwner } from '../public/state.js'
 import { trashed } from '../public/model.js'
 import { L, btn, div, h, ib, icon, input, span, toast } from '../public/ui.js'
@@ -210,7 +211,7 @@ export function shareInvite({ page, selected, meta, groups, back, invite }: Opti
       search.focus()
       collapse()
     }
-    reviewAccess({ page, targets: [...picked.values()], preview, cancel, back, live })
+    reviewAccess({ page, meta, targets: [...picked.values()], preview, cancel, back, live })
   }
   search.onfocus = () => suggest()
   search.onclick = () => { if (choices.hidden) suggest() }
@@ -222,19 +223,22 @@ export function shareInvite({ page, selected, meta, groups, back, invite }: Opti
   return root
 }
 
-type Review = Pick<Options, 'page' | 'back'> & {
+type Review = Pick<Options, 'page' | 'back' | 'meta'> & {
   targets: Candidate[]
   preview: HTMLDivElement
   cancel: () => void
   live: () => boolean
 }
 
-function reviewAccess({ page, targets, preview, cancel, back, live }: Review) {
+function reviewAccess({ page, meta, targets, preview, cancel, back, live }: Review) {
   const team = S.team
-  const database = page.blocks.some(b => b.type === 'database')
+  const database = !!page.db || page.blocks.some(b => b.type === 'database')
   const full = targets.every(t => t.kind !== 'guest')
   const roles = [1, 2, ...(database ? [3] : []), 4, ...(full ? [5] : [])]
-  const role = chooser(levels(roles), 1, () => {}, L('邀请权限', 'Invitation access'))
+  const guide = liveGuide()
+  const describe = (value: string) => guide.replaceChildren(accessGuide(page, { role: +value }), accountNotice(meta, +value))
+  const role = chooser(levels(roles), 1, describe, L('邀请权限', 'Invitation access'))
+  describe(role.value)
   const status = div({ class: 'bl-sub', role: 'status', 'aria-live': 'polite' })
   let busy = false
   let stopped = false
@@ -251,7 +255,7 @@ function reviewAccess({ page, targets, preview, cancel, back, live }: Review) {
     div('bl-invite-review',
       row(flex(h('strong', '', L('核对邀请对象', 'Review recipients'))), role),
       div('bl-invite-targets', targets.map(recipient)),
-      status,
+      guide, status,
       row(stop, done),
     ),
   )
@@ -284,7 +288,7 @@ function reviewAccess({ page, targets, preview, cancel, back, live }: Review) {
         const recipient = directory(fresh, team.info.spaces, team.info.user.id, team.info.people)
           .find(item => item.id === target.id)
         if (!recipient || recipient.kind !== target.kind || recipient.name !== target.name ||
-          (permission === 3 && !S.doc.pages[page.id].blocks.some(b => b.type === 'database'))) {
+          (permission === 3 && !S.doc.pages[page.id].db && !S.doc.pages[page.id].blocks.some(b => b.type === 'database'))) {
           throw Error(L('对象或权限已变化，请重新核对。', 'The recipient or permissions changed. Review the list again.'))
         }
         if (recipient.existing) {

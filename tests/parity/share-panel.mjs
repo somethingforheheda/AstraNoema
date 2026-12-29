@@ -1,4 +1,5 @@
 // Exercise both entry points against actual persisted page and access records.
+import './access-paths.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'

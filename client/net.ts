@@ -99,7 +99,7 @@ export type State = {
   upload: boolean
   public: boolean
   canCreate: boolean
-  share: null | { records: boolean; children: boolean }
+  share: null | { records: boolean; children: boolean; general?: boolean; noCreate?: string[] }
 }
 export type { Snapshot } from './sync-contract'
 export class Issue extends Error {
@@ -120,6 +120,7 @@ type RuntimeConfig = import('../public/storage.js').NotebookStore['config'] & {
   stagedPages?: number
   bodySearch?: number
   sharedLive?: number
+  checkAccount?: boolean
   actor?: Readonly<Person> | null
   lab?: boolean
   public?: boolean

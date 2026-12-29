@@ -57,7 +57,7 @@ http.py worker.py inline_refs.py maintenance.py page_design.py pdf_evidence.py p
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
-teamspace-settings.ts teamspace-settings.css sidebar-space-drop.ts sidebar-collab.ts share-invite.ts share-invite.css share-panel.ts share-panel.css share-publish.ts
+teamspace-settings.ts teamspace-settings.css sidebar-space-drop.ts sidebar-collab.ts share-invite.ts share-invite.css share-panel.ts share-panel.css access-guide.ts access-guide.css share-publish.ts
 auth-form.ts register.ts site-admin.ts site-admin.css site-data.ts storage-audit.ts site-quota.ts site-route.ts site-users.ts
 publish-preview.ts publish-preview.css
 asset-session.ts asset-retention.ts asset-policy.ts asset-bridge.ts asset-client.ts asset-preload.ts asset-sources.ts asset-contract.ts asset-db.ts asset-pump.ts asset-http.ts
@@ -76,12 +76,12 @@ headless.test.mjs live-pool.test.mjs search-positions.test.mjs logout.test.mjs w
 test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
 test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
 test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts editor-fixture.ts widget-behavior.ts test_parity_harness.py cache.test.mjs interactions.test.mjs
-client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
+client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_access_paths.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
 ime-composition.mjs markdown-shortcuts.mjs block-attributes.mjs
 calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
-teamspace-create.mjs unload-last-save.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
+teamspace-create.mjs unload-last-save.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs access-paths.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
 block-workflows.mjs toggle-branches.mjs gesture-final.mjs page-layout.mjs page-outline.mjs collections.mjs import-resume.mjs pdf-evidence.mjs ocr-scan.jpg typst-preview.mjs staged-pages.mjs page-demand.mjs shared-index.mjs shared-live.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs comment-spans.mjs

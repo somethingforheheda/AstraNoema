@@ -40,7 +40,7 @@ fn describe(s: &Scope, pid: &str) -> Result<J> {
     }
     Ok(J::Array(why))
 }
-fn preview(s: &Scope, pid: &str, target: &str) -> Result<J> {
+fn preview(s: &Scope, pid: &str, target: &str, proposed_role: Option<&J>) -> Result<J> {
     let u = sharing_target(s.db, target)?;
     need(
         !u.public()
@@ -54,6 +54,29 @@ fn preview(s: &Scope, pid: &str, target: &str) -> Result<J> {
     let view = s.for_user(u)?;
     let role = view.role(pid);
     let mut out = json!({"role":role,"name":view.u.name,"why":if role>0{describe(&view,pid)?}else{json!([])},"tables":[],"childCount":0});
+    if let Some(value) = proposed_role {
+        // A fresh resolver keeps the current role cache and stored ACL intact.
+        // Only return the hypothetical level, never its projected data.
+        let mut next = level(value, if view.u.member() { FULL } else { EDIT })?;
+        let mut proposed = s.for_user(view.u.clone())?;
+        for row in all(
+            s.db,
+            "SELECT subject,role FROM acl WHERE pid=? AND subject<>?",
+            [pid, target],
+        )? {
+            let key = row["subject"].s();
+            if proposed.spaces.contains_key(key) || key == "members" && proposed.u.member() {
+                next = next.max(row["role"].n());
+            }
+        }
+        proposed.grants.remove(pid);
+        if next > 0 {
+            proposed.grants.insert(pid.to_owned(), next);
+        }
+        out["afterRole"] = proposed.role(pid).into();
+        out["access"] = s.cat.epoch.into();
+        return Ok(out);
+    }
     if role == 0 {
         return Ok(out);
     }
@@ -73,10 +96,24 @@ fn preview(s: &Scope, pid: &str, target: &str) -> Result<J> {
         let rows = map_strings(&d["order"])
             .filter(|i| s.role(i) > 0 && !view.hidden(i))
             .collect::<Vec<_>>();
+        let source = &s.cat.dbs[did].page;
+        let locked = raw(s.db, "pages", source)?["locked"].yes();
+        let add = !locked
+            && (!d["locked"].yes() || view.db_role(did) == FULL)
+            && view.db_role(did) >= CONTENT;
+        let mut edit = false;
+        if !locked {
+            for id in &rows {
+                if view.can_write(id) && !raw(s.db, "pages", id)?["locked"].yes() {
+                    edit = true;
+                    break;
+                }
+            }
+        }
         let cols = d["columns"]
             .items()
             .iter()
-            .map(|c| json!({"name":c["name"],"edit":view.column(did,c["id"].s())>=CONTENT}))
+            .map(|c| json!({"name":c["name"],"edit":(edit || add) && view.column(did,c["id"].s())>=CONTENT && !matches!(c["type"].s(),"formula"|"rollup"|"created"|"updated"|"id")}))
             .collect::<Vec<_>>();
         let mut samples = vec![];
         for i in rows.iter().take(4) {
@@ -84,7 +121,7 @@ fn preview(s: &Scope, pid: &str, target: &str) -> Result<J> {
         }
         out["tables"]
             .list_mut()?
-            .push(json!({"title":d["title"],"rows":rows.len(),"columns":cols,"samples":samples}));
+            .push(json!({"title":d["title"],"source":did,"role":view.db_role(did),"linked":b["linked"].yes(),"add":add,"edit":edit,"rows":rows.len(),"columns":cols,"samples":samples}));
     }
     Ok(out)
 }
@@ -209,6 +246,68 @@ pub fn links(s: &Scope) -> Result<J> {
     items.sort_by_key(|i| std::cmp::Reverse(i["expires"].n()));
     Ok(json!({"links":items, "access":s.cat.epoch}))
 }
+// Only the owner's own live routes. Project each route on its own so a
+// child, record, ordinary URL and linked view keep their real boundaries.
+// Return labels and effective levels only, never another page's code or ID.
+fn public_paths(s: &Scope, pid: &str) -> Result<Vec<J>> {
+    let mut paths = vec![];
+    if s.cat.pages[pid].owner != s.u.id || s.hidden(pid) || s.published.is_empty() {
+        return Ok(paths);
+    }
+    let scope = |children: bool, records: bool, general: bool| {
+        s.preview(
+            json!({"pid":pid,"role":VIEW,"children":children,"records":records,"general":general}),
+        )
+    };
+    let subtree = scope(true, true, false)?;
+    let mut parts = None;
+    let mut parents = HashSet::new();
+    let mut parent = pid;
+    while let Some(row) = s.cat.pages.get(parent).filter(|p| p.inherit) {
+        parent = &row.parent;
+        if parent.is_empty() || !parents.insert(parent) {
+            break;
+        }
+    }
+    let entries = all(s.db, "SELECT pid,role,children,records,general,expires FROM access_links WHERE creator=? AND pid<>? AND expires>? ORDER BY pid,general", params![s.u.id,pid,now()])?;
+    for entry in entries {
+        let other = entry["pid"].s();
+        if !s.published.contains_key(other) || s.hidden(other) {
+            continue;
+        }
+        let up = parents.contains(other);
+        if !up && subtree.role(other) == 0 {
+            continue;
+        }
+        let actor = s.preview(entry.clone())?;
+        if actor.role(other) == 0 || up && actor.role(pid) == 0 {
+            continue;
+        }
+        let title: String = raw(s.db, "pages", other)?["title"]
+            .s()
+            .chars()
+            .take(80)
+            .collect();
+        let mut item = json!({"up":up,"title":title,"role":entry["role"],"general":entry["general"].yes(),"expires":entry["expires"]});
+        if !up {
+            if parts.is_none() {
+                parts = Some((
+                    scope(true, false, false)?,
+                    scope(false, true, false)?,
+                    scope(false, true, true)?,
+                ));
+            }
+            if let Some((pages, records, ordinary)) = &parts {
+                item["children"] = (records.role(other) == 0).into();
+                item["records"] = (pages.role(other) == 0).into();
+                item["ordinary"] = (ordinary.role(other) > 0).into();
+            }
+        }
+        paths.push(item);
+    }
+    Ok(paths)
+}
+
 fn settings(s: &Scope, pid: &str) -> Result<J> {
     let row = &s.cat.pages[pid];
     let db = s.db;
@@ -241,7 +340,7 @@ fn settings(s: &Scope, pid: &str) -> Result<J> {
  if grants.get(id).is_some()||pending||id==row.owner||p["kind"]!="guest"{people.push(p);}
  }
     Ok(
-        json!({"grants":grants,"hasInvites":found(db,"SELECT 1 FROM invites WHERE pid=? AND expires>?",params![pid,now()])?,
+        json!({"grants":grants,"why":describe(s,pid)?,"paths":public_paths(s,pid)?,"hasInvites":found(db,"SELECT 1 FROM invites WHERE pid=? AND expires>?",params![pid,now()])?,
  "access":s.cat.epoch,"aiPrivate":s.cat.ai_private.contains(pid),"owner":row.owner,"public":public,"general":general,"inherit":row.inherit,"space":if row.space.is_empty(){J::Null}else{J::from(row.space.as_str())},"people":people,"requests":requests,"editRequests":edits}),
     )
 }
@@ -398,7 +497,7 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
     let row = &s.cat.pages[pid];
     match cmd {
         "sharing" => return settings(s, pid),
-        "preview" => return preview(s, pid, target),
+        "preview" => return preview(s, pid, target, m.get("proposedRole")),
         "public-preview" => return public_preview(s, pid, m, m["general"] == true),
         "move-preview" => return move_preview(s, pid, m["space"].s()),
         "dismiss-request" => {
@@ -422,6 +521,9 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
             }
         }
         "grant" => {
+            if let Some(expected) = m.get("expectedAccess") {
+                ensure(*expected == s.cat.epoch, 409, "权限已变化，请重新核对")?;
+            }
             ensure(target != row.owner, 422, "无法移除页面所有者")?;
             let role = level(&m["role"], FULL)?;
             if target != "members" && !s.spaces.contains_key(target) {

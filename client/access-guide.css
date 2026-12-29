@@ -1,0 +1,67 @@
+.bl-rights-live, .bl-rights, .bl-rights-source, .bl-rights-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--label);
+}
+.bl-rights {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--hover) 60%, transparent);
+}
+.bl-rights-heading { color: var(--fg); font-size: 13px; font-weight: 600 }
+.bl-rights-line { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: baseline; gap: 8px }
+.bl-rights-line > strong { min-width: 3em; color: var(--fg); font-weight: 560 }
+.bl-rights-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,150px),1fr));
+  column-gap: 18px;
+  padding-block: 4px;
+  border-block: 1px solid var(--border);
+}
+.bl-rights-item { display:flex; align-items:baseline; gap:6px; justify-content:space-between; padding:3px 0 }
+.bl-rights-item b { color:var(--fg); font-weight:580; flex-shrink:0 }
+.bl-rights-item[data-allowed="true"] b { color:var(--blue-txt) }
+.bl-rights-note { color:var(--label) }
+.bl-rights-alert, .bl-paths {
+  color: var(--text);
+  background: var(--focus);
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+.bl-rights-alert { background: color-mix(in srgb, #d79718 11%, transparent) }
+.bl-rights-identity { color:var(--fg); font-size:13px; font-weight:570; line-height:1.5 }
+.bl-share-list .bl-grant-caption { margin:-6px 0 2px 42px; color:var(--label); font-size:12px; line-height:1.45 }
+.bl-share-main .bl-grant-summary { display:grid; min-width:0; gap:6px }
+.bl-anon .btn.bl-visitor-access {
+  background:var(--hover);
+  color:var(--label);
+  min-height:28px;
+  font-size:12px;
+  flex:none;
+  padding-inline:8px;
+  gap:4px;
+}
+.bl-anon .btn.bl-visitor-access:hover { background:var(--focus); color:var(--blue-txt) }
+@container (max-width: 555px) {
+  .bl-anon .btn.bl-visitor-access { padding-inline:5px; min-height:32px }
+  .bl-anon .btn.bl-visitor-access .ic { display:none }
+}
+@container (max-width: 380px) {
+  .bl-anon .btn.bl-visitor-access { font-size:11px }
+  .bl-anon .bl-guest-badge { display:none }
+}
+@media (max-width: 480px) {
+  .bl-rights { padding:9px }
+  .bl-share-list .bl-grant-caption { margin-left:38px }
+  .bl-rights-grid { column-gap:12px }
+  .bl-share-dialog .bl-publish-actions { position:sticky; bottom:-14px; padding-block:8px 12px; margin-bottom:-12px; background:var(--pop) }
+}

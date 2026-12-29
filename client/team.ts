@@ -30,7 +30,8 @@ import { isRecord, isStringList } from './values'
 import type { PresencePeer } from './sync-contract'
 import type { DiscussionEntry } from './social-data'
 import { viewOwner } from '../public/state.js'
-import { send, config, workspaceBase, type Page, type Person, type Block, type Data, type Snapshot } from './net'
+import { accessGuide } from './access-guide'
+import { send, base, config, workspaceBase, type Page, type Person, type Block, type Data, type Snapshot } from './net'
 import { avatar, tone, sub, labels, button, box, hide, clean } from './widgets'
 import { share, members, historyPage, cancelShareRead } from './members'
 import { forgetCollabRetry, showCollabProgress } from './sidebar-collab'
@@ -513,7 +514,26 @@ class Team extends Sync {
           L('仅供本地验收', 'For local testing only'),
         ),
       )
-    if (r < 4) elements.push(span('bl-permission', labels[r]))
+    if (this.public) {
+      const visitor = btn('globe', L('访客 · ', 'Guest · ') + labels[r], () => {
+        const page = S.doc?.pages[p.id]
+        const scope = this.info.share
+        if (!page || !this.role(page) || this.ended || !scope) return
+        const root = S.doc.home && S.doc.pages[S.doc.home]
+        const via = scope.general ? L('原页链接', 'Page link') : L('发布链接', 'Published link')
+        const through = root && root.id !== p.id
+          ? L('从「' + title(root) + '」进入 · ', 'Via “' + title(root) + '” · ') : ''
+        box(L('当前访问权限', 'Current access'), [
+          div('bl-rights-identity', through + via + L(' · 访客', ' · Guest')),
+          accessGuide(page, { role: this.role(page), guest: true, current: true, ...scope,
+            uploads: this.info.upload, heading: labels[this.role(page)] }),
+          sub(L('本次访问只使用当前链接。单独打开其他发布网址时，按那条链接重新核对权限。',
+            'Only this link applies here. Opening a separate published URL checks that link independently.')),
+        ])
+      }, 'btn small bl-visitor-access')
+      visitor.setAttribute('aria-haspopup', 'dialog')
+      elements.push(visitor)
+    } else if (r < 4) elements.push(span('bl-permission', labels[r]))
     if (!this.public) {
       const scope = this.pageScope(p)
       const trigger = btn(scope.shareIcon, L('共享', 'Share'), () => share(p),
@@ -559,6 +579,36 @@ class Team extends Sync {
       )
     elements.push(ib('more', L('更多操作', 'Actions'), (_: unknown, t: HTMLElement) => menu(t)))
     return elements
+  }
+  // The account may have access to B without access to the public root A.
+  // Direct loads already consult mode.json. Apply the same choice on internal
+  // navigation, before mounting an editable visitor view of the destination.
+  private routeCheck = 0
+  preferAccount(id: string, hash: string, resume: () => void) {
+    const check = ++this.routeCheck
+    if (!this.public || !config.checkAccount || !S.pageId || id === S.pageId || id === S.peekId) return false
+    const visit = viewOwner()
+    const current = () => check === this.routeCheck && visit() && !this.ended
+    void (async () => {
+      const res = await fetch(base + '/mode.json?' + new URLSearchParams({ page: id }), { cache: 'no-store' })
+      if (!current()) return
+      if (!res.ok) {
+        await this.refresh()
+        if (current()) throw Error(L('无法核对目标页权限', 'Could not verify page access'))
+        return
+      }
+      const mode = await res.json()
+      if (!current()) return
+      if (mode.accountPage !== id) return resume()
+      await this.flush()
+      if (!current()) return
+      if (S.status !== 'saved' || S.uploads) {
+        toast(L('请先保存当前页面再切换到账号', 'Save this page before switching to your account'))
+        return
+      }
+      location.assign(workspaceBase + '/' + hash)
+    })().catch(error => { if (current()) fail(error) })
+    return true
   }
   openAsAccount(p: Page) {
     // Open a separate, authenticated workspace. Never forward the link code,
@@ -776,7 +826,7 @@ class Team extends Sync {
       ctx.locked = !!source?.locked && (this.role(source) >= 4 || !!this.info.pageLocks?.[source.id])
     }
     // A database lock can protect order without locking editable records.
-    ctx.orderLocked = !!ctx.db.locked && role < 5
+    ctx.orderLocked = !!ctx.db.locked && role < 5 || !!this.info.share?.noCreate?.includes(ctx.db.id)
     if (hostReadOnly || role < 4 || this.public || this.info.schemaLocked[ctx.db.id]) ctx.configLocked = true
   }
   columnLocked(ctx: { db: { id: string } }, c: { id: string }) {

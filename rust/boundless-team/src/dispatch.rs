@@ -82,6 +82,7 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
             headers.remove("x-actor");
             if let Ok(acc) = who(cfg, &app.reg, &normal, &headers, db) {
                 let public = Scope::new(&site, db, u)?;
+                result["checkAccount"] = true.into();
                 let pid = if target.is_empty() {
                     public.link["pid"].s()
                 } else {

@@ -1,7 +1,7 @@
 """Explain an effective grant without returning another account's workspace."""
 
 from .access import Scope, account, sharing_target
-from .core import EDIT, FULL, need
+from .core import EDIT, FULL, level, need
 from .workspace import project_db, project_page, raw
 
 
@@ -43,6 +43,20 @@ def preview(s, m):
     result = dict(
         role=role, name=target.name, why=describe(view, pid) if role else [], tables=[], childCount=0
     )
+    if "proposedRole" in m:
+        # Simulate changing this one direct grant on a fresh resolver. Never
+        # change the stored ACL or return data from the hypothetical scope.
+        new = level(m["proposedRole"], FULL if target.member else EDIT)
+        proposed = Scope(db, target, s)
+        remaining = [
+            value for subject, value in db.execute("SELECT subject,role FROM acl WHERE pid=?", (pid,))
+            if subject != target.id and (subject in proposed.spaces or subject == "members" and target.member)
+        ]
+        if new:
+            remaining.append(new)
+        proposed.grants[pid] = remaining
+        result.update(afterRole=proposed.role(pid), access=s.access)
+        return result
     if not role:
         return result
     page = project_page(view, raw(db, "pages", pid))
@@ -53,10 +67,25 @@ def preview(s, m):
         did = b["db"]
         data = project_db(view, raw(db, "dbs", did))
         rows = [item for item in data["order"] if s.role(item) and not view.hidden(item)]
-        cols = [dict(name=c["name"], edit=view.column(did, c["id"]) >= 3) for c in data["columns"]]
+        source = s.dbs[did]["page"]
+        source_locked = bool(raw(db, "pages", source).get("locked"))
+        writable = not source_locked and any(
+            view.can_write(item) and not raw(db, "pages", item).get("locked") for item in rows
+        )
+        add = view.db_role(did) >= 3 and not source_locked and (not data.get("locked") or view.db_role(did) == FULL)
+        cols = [
+            dict(name=c["name"], edit=(writable or add) and view.column(did, c["id"]) >= 3
+                 and c["type"] not in ("formula", "rollup", "created", "updated", "id"))
+            for c in data["columns"]
+        ]
         result["tables"].append(
             dict(
                 title=data["title"],
+                source=did,
+                role=view.db_role(did),
+                linked=bool(b.get("linked")),
+                add=add,
+                edit=writable,
                 rows=len(rows),
                 columns=cols,
                 samples=[raw(db, "pages", i)["title"] for i in rows[:4]],
@@ -104,7 +133,7 @@ def move_preview(s, m):
 
 def public_preview(s, m, *, general=None):
     """Dry-run the same role resolver used for a real visit. No link or account is created."""
-    from .core import Actor, digest, dump, level
+    from .core import Actor, digest, dump
     from .workspace import assets
 
     pid = m["page"]
@@ -154,3 +183,57 @@ def public_preview(s, m, *, general=None):
         total=1 + len(pages) + len(rows),
         scopeHash=fingerprint,
     )
+
+
+def public_paths(s, pid):
+    """Other active links the owner can manage. Never return another link code."""
+    from .core import Actor, now
+
+    if s.pages[pid]["owner"] != s.u.id or s.hidden(pid) or not s.published:
+        return []
+    visitor = Actor("preview-anonymous", "访客", "anonymous")
+
+    def project(**args):
+        return Scope(s.db, visitor, s, public_preview=args)
+
+    # Ask the same resolver as a visit. In particular a database row is
+    # not an ordinary child and an unrelated linked view grants nothing.
+    def scope(children=False, records=False, general=False):
+        return project(pid=pid, role=1, children=children, records=records, general=general)
+
+    subtree = scope(True, True)
+    pages = records = ordinary = None
+    parents = set()
+    parent = pid
+    while parent in s.pages and s.pages[parent]["inherit"]:
+        parent = s.pages[parent]["parent"]
+        if not parent or parent in parents:
+            break
+        parents.add(parent)
+    paths = []
+    for entry in s.db.execute(
+        """SELECT pid,role,children,records,general,expires FROM access_links
+           WHERE creator=? AND pid<>? AND expires>? ORDER BY pid,general""",
+        (s.u.id, pid, now()),
+    ):
+        other = entry["pid"]
+        if other not in s.published or s.hidden(other):
+            continue
+        up = other in parents
+        if not up and not subtree.role(other):
+            continue
+        actor = project(**dict(entry))
+        if not actor.role(other) or (up and not actor.role(pid)):
+            continue
+        item = dict(
+            up=up, title=(raw(s.db, "pages", other).get("title") or "")[:80],
+            role=entry["role"], general=bool(entry["general"]), expires=entry["expires"],
+        )
+        if not up:
+            pages = pages or scope(True)
+            records = records or scope(False, True)
+            ordinary = ordinary or scope(False, True, True)
+            item.update(children=not records.role(other), records=not pages.role(other),
+                        ordinary=bool(ordinary.role(other)))
+        paths.append(item)
+    return paths

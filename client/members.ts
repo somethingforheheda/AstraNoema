@@ -1,3 +1,4 @@
+import { accessGuide, accountNotice, entryNotice, liveGuide, otherEntry, publicLevel } from './access-guide'
 import { generalAccess } from './general-access'
 import {
   readActivityEntries, readMembersInfo, type ActivityInfo, type MembersInfo,
@@ -46,6 +47,7 @@ import {
   box,
   chooser,
   levels,
+  accessSummary,
   labels,
   kinds,
   check,
@@ -93,7 +95,7 @@ async function inDialog<T>(field: HTMLElement, request: () => Promise<T>, valid 
   }
 }
 
-export function invite(page?: Page, team?: Space) {
+export function invite(page?: Page, team?: Space, meta?: SharingResponse) {
   const visit = viewOwner(), session = watchSession()
   const valid = () => session() && (!page || (visit() && !!S.doc?.pages[page.id] &&
     !trashed(S.doc, S.doc.pages[page.id]) && S.team.role(S.doc.pages[page.id]) === 5 && S.team.info.canCreate))
@@ -122,11 +124,20 @@ export function invite(page?: Page, team?: Space) {
   )
   const help = sub(page ? guestHelp : memberHelp)
   const output = stack()
+  const guide = liveGuide()
+  const explain = () => {
+    output.replaceChildren()
+    if (!page) return
+    const role = Number(permission.value)
+    guide.replaceChildren(accessGuide(page, { role }))
+    if (meta) guide.append(accountNotice(meta, role))
+  }
   const permission = chooser(
-    levels(team?.default_role === 3 || page?.blocks.some((b) => b.type === 'database') ? [1, 2, 3, 4] : [1, 2, 4]),
+    levels(team?.default_role === 3 || page?.db || page?.blocks.some((b) => b.type === 'database') ? [1, 2, 3, 4] : [1, 2, 4]),
     page ? 2 : team?.default_role || 4,
-    () => output.replaceChildren(),
+    explain,
   )
+  explain()
   const ttl = chooser(
     [
       ['60', L('1 小时', '1 hour'), { icon: 'clock' }],
@@ -178,7 +189,7 @@ export function invite(page?: Page, team?: Space) {
         page || team ? field(L('权限', 'Access'), permission) : null,
         field(L('有效期', 'Expires'), ttl),
       ),
-      help,
+      help, page ? guide : null,
       create,
       output,
     ],
@@ -193,12 +204,12 @@ export function makePrivate(p: Page, access = S.team.access, cancel?: () => void
   confirmAction(
     L('将「' + title(p) + '」设为私人页面？', 'Make "' + title(p) + '" private?'),
     L(
-      '将移除本页的成员和群组授权，撤销待使用的邀请，并关闭公开链接。' +
+      '将移除本页的账号和群组授权，撤销待使用的邀请，同时关闭原页通用访问和独立发布链接。' +
         (p.parent ? '本页也将停止继承父页面权限。' : '') +
-        '继承本页权限的子页面会随之更新，子页面的独立授权会保留。',
-      'Removes member and group grants, revokes pending invites, and turns off the public link.' +
+        '子页独立授权和单独发布的链接会保留。',
+      'Removes member and group grants, revokes pending invites, and turns off both general access and the published link.' +
         (p.parent ? ' Also stops inheriting parent access.' : '') +
-        ' Inheriting subpages update automatically. Explicit subpage grants remain.',
+        ' Independent subpage grants and published links remain.',
     ),
     async () => {
       await write('make-private', { page: p.id, access })
@@ -267,7 +278,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   await clean()
   if (!activeRead()) return
   p = S.doc.pages[p.id]
-  const copyPage = (web = false) => button(web ? L('复制链接', 'Copy link') : L('复制内部链接', 'Copy internal link'), (b: HTMLElement) => { copyText(location.origin + workspaceBase + '/#/' + p.id); flashCopied(b) }, 'btn border', 'link')
+  const copyPage = () => button(L('复制页面链接', 'Copy page link'), (b: HTMLElement) => { copyText(location.origin + workspaceBase + '/#/' + p.id); flashCopied(b) }, 'btn border', 'link')
   if (S.team.role(p) < 5 || !S.team.info.canCreate) {
     const access = await send<MyAccessResponse>('my-access', { page: p.id }, undefined, signal)
     if (!activeRead()) return
@@ -275,7 +286,9 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     box(L('共享「' + title(p) + '」', 'Share "' + title(p) + '"'), [
       row(avatar(S.team.info.user), flex(S.team.info.user.name + L('（我）', ' (You)')), badge(labels[access.role])),
       ...access.why.map(([why, level]) => row(flex(reasonLabel(why)), labels[level])),
-      sub(L('内部链接仅供已获得权限的账号使用。', 'Internal links only work for accounts with access.')),
+      accessGuide(p, { role: access.role, current: true, heading: L('当前账号权限', 'Current account access') }),
+      sub(L('账号权限由个人、群组、工作区和继承授权共同决定。公开链接不会提升账号权限。若已开启通用访问，持原页链接的访客可查看公开范围内的内容。',
+        'Personal, group, workspace and inherited grants determine your access. Public links do not upgrade it. With general access enabled, visitors can read the shared scope at the page URL.')),
     ], [
       access.role < 4 ? access.pending ? badge(L('已申请编辑权限', 'Edit access requested')) : action(
         L('申请编辑权限', 'Request edit access'),
@@ -338,13 +351,47 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       dialog?.removeAttribute('aria-busy')
     }
   }
-  const canRecord = !!p.blocks.find((b) => b.type === 'database')
+  const canRecord = !!p.db || !!S.team.info.records?.[page] || p.blocks.some(b => b.type === 'database')
   const opts = (full = false, remove = false) =>
     levels([...(remove ? [0] : []), 1, 2, ...(canRecord ? [3] : []), 4, ...(full ? [5] : [])])
   // Guests who request access through an inherited grant can also appear
   // in the new-grant picker. They have the same ceiling as existing guests.
   const allowFull = (id: string) => people.find(u => u.id === id)?.kind !== 'guest'
-  const invitation = shareInvite({ page: p, selected, meta, groups, back, invite: () => invite(p) })
+  const invitation = shareInvite({ page: p, selected, meta, groups, back, invite: () => invite(p, undefined, meta) })
+  const grant = async (target: string, name: string, role: number, field?: HTMLElement) => {
+    const previous = +meta.grants[target] || 0
+    if (role === previous) return
+    // The picker represents saved access while the preview is loading, after
+    // cancellation, and if the authorization changed before confirmation.
+    if (field instanceof HTMLButtonElement) field.value = String(previous)
+    const lower = role < previous
+    const source = field && people.some(u => u.id === target)
+    const actual = source ? await inDialog(field, () =>
+      send<AccessPreviewResponse>('preview', { page, target, proposedRole: role })) : undefined
+    if (source && !actual) return
+    if (actual?.access !== undefined && actual.access !== meta.access) {
+      back()
+      return toast(L('权限已变化，请重新核对', 'Access changed. Review it again.'))
+    }
+    const effective = actual?.afterRole ?? role
+    const others = actual?.why.filter(([why]) => why !== '直接授权') ?? []
+    confirmAction(
+      L('调整' + name + '的权限？', 'Change access for ' + name + '?'),
+      stack(
+        div('', name + ' · ' + labels[previous] + ' → ' + (role ? labels[role] : L('移除此授权', 'Remove this grant'))),
+        actual ? sub(L('当前有效权限 · ', 'Current effective access · ') + labels[actual.role]) : null,
+        ...others.map(([why, level]) => row(flex(reasonLabel(why)), labels[level])),
+        accessGuide(p, { role: effective, heading: actual?.afterRole !== undefined
+          ? L('调整后账号实际权限 · ', 'Effective account access after change · ') + labels[effective]
+          : L('本项授权范围', 'This grant') }),
+        accountNotice(meta, effective),
+        lower && (otherEntry(meta) || !actual) ? div('bl-rights-note',
+          !actual ? L('其他个人、群组或继承授权仍可能提供更高权限。', 'Other grants may still provide more access.') : '',
+          entryNotice(meta, 'grant')) : null,
+      ),
+      () => set('grant', { target, role, expectedAccess: meta.access }), L('确认调整', 'Confirm change'), !role, back,
+    )
+  }
   const list = div('bl-stack bl-share-list')
   for (const u of owners) {
     const name = u.name + (u.id === S.team.info.user.id ? L('（你）', ' (You)') : '')
@@ -360,15 +407,16 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     // A grant is visible to page managers even if its group isn't in
     // their membership scope. Match the invitation picker and the server.
     const editable = !!u || (group?.role ?? 0) > 0
-    const access = editable
+    const access: HTMLElement = editable
       ? chooser(
           opts(allowFull(id), true),
           role,
-          (v: string) => set('grant', { target: id, role: +v }),
+          (v: string) => grant(id, t, +v, access),
           L(t + ' 的权限', 'Access for ' + t),
         )
       : div({ class: 'bl-owner-access', title: L('仅已加入该团队的页面管理者可调整', 'Only page managers in this team can change access') }, labels[+role])
-    list.append(row(flex(u ? person(u) : t), access))
+    list.append(row(flex(u ? person(u) : t), access), div('bl-grant-caption',
+      u ? L('个人授权 · ', 'Direct grant · ') : L('群组授权 · ', 'Group grant · '), accessSummary(+role)))
   }
   for (const id of meta.requests) {
     const u = people.find((x) => x.id === id)
@@ -389,21 +437,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   const everyone = chooser(
     [['0', L('无额外授权', 'No extra access'), { icon: 'lock', description: L('按个人、群组和继承权限访问', 'Access by individual, group, and inherited grants') }], ...opts(true)],
     meta.grants.members || 0,
-    (v: string) => {
-      const role = Number(v)
-      if (!role) return set('grant', { target: 'members', role })
-      confirmAction(
-        L('授权给工作区全体成员？', 'Grant access to everyone in the workspace?'),
-        L(
-          '所有当前和以后加入的成员都将获得「' + title(p) + '」的' + labels[role] + '权限。访客需单独邀请。',
-          'Set permissions for all current and future members of this workspace to “' + labels[role] + '” on “' + title(p) + '”. Invite guests separately.',
-        ),
-        () => set('grant', { target: 'members', role }),
-        L('确认授权', 'Grant access'),
-        false,
-        back,
-      )
-    },
+    (v: string) => grant('members', L('工作区全体成员（含以后加入的成员）', 'All current and future members'), +v, everyone),
     L('工作区全体成员的权限', 'Workspace members access'),
   )
   const common = stack()
@@ -412,7 +446,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
   const generalLive = !!meta.general && meta.general.expires > Date.now()
   const general = own ? generalAccess({
     page: p, grant: meta.general, access: meta.access,
-    alsoPublished: !!link && link.expires > Date.now(),
+    meta,
     grantedToWorkspace: !!(meta.grants.members || meta.space),
     preview: (field, records) => {
       const revision = ++publicRevision
@@ -425,8 +459,11 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     },
     save: args => set('web-link', args),
   }) : null
-  if (p.parent && !p.db && own)
-    common.append(check(L('继承父页面的访问权限', 'Inherit parent page access'), meta.inherit, (on: boolean) => set('inherit', { on })))
+  if (p.parent && !p.db && own) {
+    common.append(check(L('继承父页面的访问权限', 'Inherit parent page access'), meta.inherit, (on: boolean) => set('inherit', { on })),
+      sub(L('开启后，允许包含子页的上级发布链接也能访问本页。关闭继承会切断这些入口，保留本页的直接授权和独立链接。',
+        'Inheritance also admits parent links that include children. Turning it off keeps direct grants and this page’s own links.')))
+  }
   if (own && !p.parent && !p.db && groups.some((g) => g.kind === 'space' && g.role >= 4)) {
     common.append(
       row(
@@ -489,7 +526,7 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       sub(L('限制从文档、来源选择器及自动任务发起的模型请求。', 'Restricts model requests from editor, source picker, and automations.')),
     )
     publish = publishPanel({
-      page: p, link, generalLive, back, save: args => set('link',args),
+      page: p, meta, generalLive, back, save: args => set('link',args),
       preview: (field,policy) => {
         const revision = ++publicRevision
         const current = () => revision === publicRevision && visit() && session() && active === '发布'
@@ -549,7 +586,10 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       const schema = result.tables.map((t) =>
         stack(
           h('strong', '', t.title || L('数据库', 'Database')),
-          sub(t.rows + L(' 条可见记录', ' visible records')),
+          sub([t.linked ? L('关联视图', 'Linked view') : L('源数据库', 'Source database'),
+            t.role ? labels[t.role] : '', t.rows + L(' 条可见记录', ' visible records'),
+            t.edit ? L('可修改获准记录', 'Can edit permitted rows') : L('无可修改的现有记录', 'No editable existing rows'),
+            t.add ? L('可新增', 'Can add') : L('不能新增', 'Cannot add')].filter(Boolean).join(' · ')),
           row(...t.columns.map((c) => badge(c.name + (c.edit ? '' : L(' · 只读', ' · Read-only'))))),
           sub(t.samples.join(L('、', ', '))),
         ),
@@ -563,7 +603,9 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
           ...result.why.map(([reason, level]) => row(flex(reasonLabel(reason)), labels[level])),
           result.role
             ? sub(L('可见子页面 ' + result.childCount + ' 个', result.childCount + ' visible subpages'))
-            : sub(L('此人当前不能访问该页面', 'This member cannot currently access this page')),
+            : sub(L('这个账号没有本页的内部权限。', 'This account has no internal access to this page.')),
+          accessGuide(p, { role: result.role, owner: target === meta.owner, tables: result.tables }),
+          accountNotice(meta, result.role),
           ...schema,
         ],
         quiet(
@@ -576,7 +618,8 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
     L('搜索成员…', 'Search members…'),
   )
   if (people.length > 1) common.prepend(preview)
-  common.prepend(div('bl-row bl-access-row', icon('people', 18), flex(L('工作区全体成员', 'Everyone in workspace')), everyone))
+  common.prepend(div('bl-row bl-access-row', icon('people', 18), flex(L('工作区全体成员', 'Everyone in workspace')), everyone),
+    sub(meta.grants.members ? accessSummary(meta.grants.members) : L('个人、群组和继承权限仍有效。', 'Direct, group and inherited grants still apply.')))
   const stopSharing = own && !meta.space && !p.db && (
           Object.keys(meta.grants).length ||
           generalLive || (!!link && link.expires > Date.now()) ||
@@ -585,17 +628,25 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
         ) ?
           button(L('停止共享', 'Stop sharing'), () => makePrivate(p, meta.access, back), 'btn danger') : null
   if (stopSharing) common.append(stopSharing)
+  const reasons = [...new Set((meta.why ?? []).map(([why]) => reasonLabel(why)))]
+  const identity = L('当前账号 · ', 'Your account · ') + labels[5] +
+    (reasons.length ? ' · ' + reasons.join(' / ') : '')
   const shared = div('bl-share-main',
     invitation,
+    div('bl-grant-summary', div('bl-rights-identity', identity),
+      p.locked ? sub(L('当前页已锁定，编辑前需解锁。', 'Unlock the page before editing.')) : null,
+      sub(own ? L('可编辑、管理邀请与公开链接。', 'Can edit and manage invitations and public links.') :
+        L('可编辑和管理共享，只有页面所有者能管理公开链接。', 'Can edit and share. Only the page owner manages public links.'))),
     list,
     general,
     p.parent && meta.inherit ? sub(L('同时继承父页面的访问权限', 'Also inherits access from parent page')) : null,
     meta.space ? sub(L('可通过所属团队空间获得访问权限', 'Accessible through its teamspace')) : null,
-    link && link.expires > Date.now() ? row(
+    publicLevel(meta) && link ? row(
       icon('globe', 17),
       flex(L('已公开 · ', 'Public · ') + labels[link.role]),
       quiet(L('管理链接', 'Manage link'), () => share(p, '', '发布')),
     ) : null,
+    accountNotice(meta),
   )
   const copy = button(L('拷贝链接', 'Copy link'), (b) => {
     copyText(location.origin + workspaceBase + '/#/' + p.id)

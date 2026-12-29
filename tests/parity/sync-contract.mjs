@@ -313,8 +313,9 @@ test('sync-contract validates live me/sync/commit responses and permission bound
         pHead.schemaLocked[dbId],
         [...pHead.readOnly[dbId]].sort(),
       ],
-      [true, { records: true, children: true }, undefined, undefined, undefined, true, ['assignee', 'note']],
+      [true, { records: true, children: true, general: false, noCreate: [] }, undefined, undefined, undefined, true, ['assignee', 'note']],
     )
+    assert.deepEqual(pHead.share, pMe.share)
     const pPage = structuredClone(pHead.doc.pages[hostId])
     pPage.blocks[0].html = 'Public Edit'
     pHead = await anon.commit(pHead, { pages: { [hostId]: pPage } }, {}, sharePath)

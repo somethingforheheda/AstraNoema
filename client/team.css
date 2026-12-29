@@ -1,3 +1,5 @@
+@import "./access-guide.css";
+
 .bl-gate {
   height: 100%;
   display: flex;

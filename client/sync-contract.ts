@@ -85,7 +85,9 @@ function assertIdentity(value: unknown): asserts value is Identity {
     Object.values(value.notifyPrefs).every(flag => typeof flag === 'boolean'))
   if (value.public) {
     check(!value.canCreate && object(value.share) && typeof value.share.children === 'boolean' &&
-      typeof value.share.records === 'boolean' && !value.people.length && !value.spaces.length)
+      typeof value.share.records === 'boolean' && !value.people.length && !value.spaces.length &&
+      (value.share.general === undefined || typeof value.share.general === 'boolean') &&
+      (value.share.noCreate === undefined || ids(value.share.noCreate)))
   } else check(value.share === null)
   if (value.workspace !== undefined) check(workspace(value.workspace))
   if (value.workspaces !== undefined) check(Array.isArray(value.workspaces) && value.workspaces.every(workspace))

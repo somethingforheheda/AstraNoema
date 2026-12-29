@@ -477,6 +477,13 @@ def details(s, site=None):
         canCreate=u.member,
         share=dict(records=bool(s.link["records"]), children=bool(s.link["children"])) if s.link else None,
     )
+    if s.link:
+        # Disclose the effective action, not the assignment rule or person.
+        out["share"]["general"] = bool(s.link["general"])
+        out["share"]["noCreate"] = sorted(
+            did for did, rule in s.rules.items()
+            if rule.get("person") and rule.get("onlyAssigned") and s.db_role(did) >= 3
+        )
     if not u.public:
         out["notifyPrefs"] = get_notify_prefs(db, u.id)
     if site is not None and site.manager is not None:
@@ -955,6 +962,7 @@ async def settings(r):
             if acc:
                 with contextlib.suppress(Problem):
                     shared = Scope(db, user)
+                    result["checkAccount"] = True
                     target = target or shared.link["pid"]
                     if ident(target) and shared.role(target):
                         personal = Scope(db, acc, shared)

@@ -1,5 +1,7 @@
+import { accessGuide, entryNotice, liveGuide, routeNotice } from './access-guide'
+import type { SharingResponse } from './member-data'
 import { title } from '../public/state.js'
-import { type Option, confirmAction, div, h, icon, L, prettyTime } from '../public/ui.js'
+import { type Option, confirmAction, div, fail, h, icon, L, prettyTime } from '../public/ui.js'
 import { type Data, type Page } from './net'
 import { check, chooser, flex, quiet, row, stack, sub } from './widgets'
 
@@ -11,14 +13,14 @@ interface GeneralOptions {
   page: Page
   grant: GeneralGrant | null
   access: number
-  alsoPublished: boolean
+  meta: SharingResponse
   grantedToWorkspace: boolean
   preview: (field: HTMLElement, records: boolean) => Promise<Data | undefined>
   save: (policy: Data) => Promise<void>
 }
 
 // A page URL stays the same. The independent grant only permits guest reads.
-export function generalAccess({ page, grant, access, alsoPublished, grantedToWorkspace, preview, save }: GeneralOptions) {
+export function generalAccess({ page, grant, access, meta, grantedToWorkspace, preview, save }: GeneralOptions) {
   const live = !!grant && grant.expires > Date.now()
   const label = L('通用访问权限', 'General access')
   const people = chooser([
@@ -38,13 +40,17 @@ export function generalAccess({ page, grant, access, alsoPublished, grantedToWor
   if (live) group.append(sub(L('持有页面链接即可免登录查看', 'Anyone with the page link can view without signing in') +
     (grant.records ? L(' · 含记录', ' · Includes records') : '') +
     (grant.expires < 253402300799000 ? ' · ' + prettyTime(grant.expires, true) : '')))
+  const entry = (records: boolean) => ({ guest: true, general: true, role: 1, records })
+  if (live) group.append(accessGuide(page, entry(!!grant.records)))
+  else group.append(sub((grant ? L('原页链接已过期。', 'Page link expired. ') : '') +
+    L('拷贝原页链接不会增加权限，只有已获授权的账号可以打开。', 'Copying the page URL grants nothing. Only accounts with existing access can open it.')))
   return group
 
   function turnOff() {
     confirmAction(
       L('关闭链接访问？', 'Turn off link access?'),
-      L('原页面链接将仅供已有权限的账号使用。', 'Only accounts with existing access will be able to use the page link.') +
-        (alsoPublished ? L('「发布」中的公开链接仍然有效。', 'The separate Publish link will remain active.') : ''),
+      stack(div('', L('原页链接将仅供已有权限的账号使用。', 'Only accounts with access can use the original URL.')),
+        div('bl-rights-alert', entryNotice(meta, 'general'))),
       () => save({ role: 0, access }),
       L('关闭链接访问', 'Turn off link access'), true,
     )
@@ -60,8 +66,10 @@ export function generalAccess({ page, grant, access, alsoPublished, grantedToWor
     const include = live && !!grant?.records
     let summary = await preview(field, include)
     if (!summary) return
-    const scope = sub()
+    const scope = sub(), guide = liveGuide()
     const describe = () => {
+      const current = entry(!!records.querySelector('input')?.checked)
+      guide.replaceChildren(accessGuide(page, current), routeNotice(meta, current))
       scope.textContent = summary ? [
         L('当前页，不含子页面', 'This page without subpages'),
         summary.files ? summary.files + L(' 份附件', ' files') : '',
@@ -69,7 +77,6 @@ export function generalAccess({ page, grant, access, alsoPublished, grantedToWor
         summary.missing ? summary.missing + L(' 个数据库视图不显示', ' database views hidden') : '',
       ].filter(Boolean).join(' · ') : L('正在核对分享范围…', 'Checking access…')
     }
-    describe()
     const records = check(L('包含本页源数据库的现有及后续记录', 'Include current and future records in source databases on this page'), include, async (value: boolean) => {
       const field = records.querySelector('input')!
       const submit = records.closest('.modal')?.querySelector('.modal-foot .primary') as HTMLButtonElement | null
@@ -82,18 +89,20 @@ export function generalAccess({ page, grant, access, alsoPublished, grantedToWor
         summary = await preview(records, value)
       } catch (error) {
         summary = last
-        throw error
+        field.checked = !value
+        fail(error)
       } finally {
         field.disabled = false
         if (submit) submit.disabled = !summary
         describe()
       }
     })
+    describe()
     const body = stack(
       h('div', '', L('持有「' + title(page) + '」页面链接的任何人，包括以前收到链接的人，均可免登录查看。', 'Anyone with a link to “' + title(page) + '”, including links shared earlier, can view without signing in.')),
       row(icon('eye', 16), flex(L('仅查看', 'View only')), days),
       include || page.blocks.some(b => b.type === 'database' && !b.linked) ? records : null,
-      scope,
+      scope, guide,
     )
     confirmAction(L('确认链接访问范围', 'Confirm link access'), body, () => {
       if (!summary?.scopeHash) throw Error(L('分享范围仍在核对，请重试', 'Access is still being checked. Try again.'))

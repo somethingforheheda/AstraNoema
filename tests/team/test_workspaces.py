@@ -444,7 +444,7 @@ def test_general_web_access_is_independent_of_published_links(server):
     assert visitor.get(web + "/").status_code == visitor.get(old + "/").status_code == 200
     state = post(visitor, "sync", path=web)
     assert state["public"] and not state["upload"]
-    assert state["share"] == {"records": False, "children": False}
+    assert state["share"] == {"records": False, "children": False, "general": True, "noCreate": []}
     post(visitor, "comment", 403, path=web, page=pid, body="Read only")
     assert "guestCode" not in _open_page(visitor, pid, path=old)
     post(owner, "link", page=pid, role=0)

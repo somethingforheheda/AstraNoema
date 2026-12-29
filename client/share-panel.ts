@@ -66,7 +66,13 @@ function helpContent() {
       'Copying a restricted page link grants no access. Confirm public link access to allow viewing without signing in.')),
     describe('globe', L('发布到网络', 'Publish to web'), L(
       '发布会生成独立的公开链接。可以单独设置访问范围、有效期或停止发布。关闭一种链接不会关闭另一种。',
-      'Publishing creates a separate public link with its own scope and expiration. Turning off one link leaves the other unchanged.')))
+      'Publishing creates a separate public link with its own scope and expiration. Turning off one link leaves the other unchanged.')),
+    describe('shield', L('同时收到邀请和链接', 'Invitation and link'), L(
+      '账号已有权限时按账号进入。退出登录后仍可能使用公开链接。限制某个人前，请一并检查原页、发布和上级页面的链接。',
+      'Account access takes priority. Signed-out visitors can still use public links. Check the page URL, published links and parent pages before restricting someone.')),
+    describe('page', L('从 A 页打开 B 页', 'Opening B from A'), L(
+      '沿着允许继承的子页进入 B，沿用 A 的范围。点正文里的 B 独立网址，按 B 那条链接进入。停用一个入口不会关闭其他入口。',
+      'An inheriting child B uses the scope of A. A separate URL pasted into A uses the access of that URL. Disabling one route keeps the others.')))
 }
 
 export function sharePanel(opts: Panel) {

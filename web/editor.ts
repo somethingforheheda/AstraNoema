@@ -707,7 +707,7 @@ function editable(p:EditorPage,b:Block,first=false):HTMLElement{
   const hint=placeholders[b.type]
   const placeholder=hint?L(hint[0],hint[1]):L('输入「/」使用命令','Type ‘/’ for commands')
   const el:HTMLElement=fillRich(h('div',{class:'rich'+(first?' first':'')+(b.checked&&b.type==='todo'?' done':''),
-    contenteditable:!p.locked,role:'textbox','aria-multiline':'true','aria-label':placeholder,
+    contenteditable:!p.locked,role:'textbox','aria-readonly':p.locked?'true':null,'aria-multiline':'true','aria-label':placeholder,
     'data-placeholder':p.locked?'':placeholder,spellcheck:b.type!=='code',dir:'auto',
     oncompositionstart:()=>{
       delete el.dataset.slashHint
@@ -1347,7 +1347,7 @@ export function pageHeader(p:EditorPage,_options:PageHeaderOptions={}):HTMLEleme
     $$('[data-page="'+p.id+'"] .page-open>.truncate').forEach((x:Element)=>{x.textContent=title(p);x.parentElement?.setAttribute('aria-label',title(p))})
     if(p.id===S.pageId){document.title=windowTitle(title(p),activeWorkspaceName());const last:Element|null=$('.breadcrumb .crumb:last-child .truncate');if(last){last.textContent=title(p);last.parentElement?.setAttribute('aria-label',title(p))}}
   }
-  const titleEl:HTMLElement=h('h1',{class:'page-title',role:'textbox','aria-label':L('页面标题','Page title'),dir:'auto',contenteditable:p.locked?'false':'plaintext-only','data-placeholder':placeholder,
+  const titleEl:HTMLElement=h('h1',{class:'page-title',role:'textbox','aria-readonly':p.locked?'true':null,'aria-label':L('页面标题','Page title'),dir:'auto',contenteditable:p.locked?'false':'plaintext-only','data-placeholder':placeholder,
     oninput:syncTitle,oncompositionend:syncTitle,onblur:()=>{if(!titleEl.textContent)titleEl.replaceChildren()},
     onkeydown:(e:KeyboardEvent)=>{
       if(p.locked||e.isComposing||e.keyCode===229||!['Enter','ArrowDown'].includes(e.key))return

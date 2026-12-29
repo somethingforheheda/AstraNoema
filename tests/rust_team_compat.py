@@ -184,6 +184,7 @@ if __name__ == "__main__":
         "storage_quota",
         "workspace",
         "policies",
+        "access_paths",
         "workspaces",
         "live",
         "portraits",

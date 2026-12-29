@@ -851,6 +851,8 @@ def sharing(site, scope, cmd, m):
         return dict(role=scope.role(pid), why=describe(scope, pid), pending=bool(pending))
     need(u.member and scope.role(pid) == FULL)
     if cmd == "sharing":
+        from .permissions import describe, public_paths
+
         link = db.execute("SELECT * FROM links WHERE pid=?", (pid,)).fetchone()
         public = None
         if link and row["owner"] == u.id:
@@ -885,6 +887,8 @@ def sharing(site, scope, cmd, m):
         ]
         return dict(
             grants=grants,
+            why=describe(scope, pid),
+            paths=public_paths(scope, pid),
             hasInvites=has_invites,
             access=scope.access,
             aiPrivate=pid in scope.ai_restricted,
@@ -912,6 +916,8 @@ def sharing(site, scope, cmd, m):
         if row["parent"]:
             db.execute("UPDATE pages SET inherit=0 WHERE id=?", (pid,))
     elif cmd == "grant":
+        if "expectedAccess" in m:
+            need(m["expectedAccess"] == scope.access, "权限已变化，请重新核对", 409)
         subject = m.get("target")
         need(subject != row["owner"], "无法移除页面所有者", 422)
         role = level(m.get("role"))

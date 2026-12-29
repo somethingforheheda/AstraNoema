@@ -759,6 +759,7 @@ function editable(p, b, first = false) {
     class: "rich" + (first ? " first" : "") + (b.checked && b.type === "todo" ? " done" : ""),
     contenteditable: !p.locked,
     role: "textbox",
+    "aria-readonly": p.locked ? "true" : null,
     "aria-multiline": "true",
     "aria-label": placeholder,
     "data-placeholder": p.locked ? "" : placeholder,
@@ -1527,6 +1528,7 @@ function pageHeader(p, _options = {}) {
   const titleEl = h("h1", {
     class: "page-title",
     role: "textbox",
+    "aria-readonly": p.locked ? "true" : null,
     "aria-label": L("\u9875\u9762\u6807\u9898", "Page title"),
     dir: "auto",
     contenteditable: p.locked ? "false" : "plaintext-only",

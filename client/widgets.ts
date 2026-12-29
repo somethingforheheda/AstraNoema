@@ -296,13 +296,14 @@ export function chooser(
 const access: readonly [string, string, string][] = [
   ['hidden', '移除这项授权，其他授权仍然有效', 'Remove this grant. Other permissions still apply.'],
   ['eye', '可以阅读内容，不能评论或修改', 'Can read content, cannot comment or edit'],
-  ['comment', '可以阅读、评论和回复', 'Can read, comment, and reply'],
-  ['table', '可以编辑记录，不能修改数据库结构', 'Can edit records, cannot change database schema'],
-  ['pen', '可以修改内容和调整顺序', 'Can edit content and reorder blocks'],
-  ['shield', '可以编辑内容和管理访问权限', 'Can edit content and manage access'],
+  ['comment', '可评论和回复，不能修改正文或记录', 'Comment and reply. No page or record edits.'],
+  ['table', '可增改和回收获准记录，不能改普通正文或字段', 'Add, edit or trash permitted records. No page or field changes.'],
+  ['pen', '可改正文和未受保护的数据库，不能管理共享', 'Edit pages and unprotected databases. No sharing controls.'],
+  ['shield', '可编辑并管理共享，公开链接由页面所有者管理', 'Edit and manage sharing. The page owner controls public links.'],
 ]
+export const accessSummary = (role: number) => L(access[role][1], access[role][2])
 export const levels = (arr: readonly number[]) =>
-  arr.map<Option>((i) => [String(i), labels[i], { icon: access[i][0], description: L(access[i][1], access[i][2]) }])
+  arr.map<Option>((i) => [String(i), labels[i], { icon: access[i][0], description: accessSummary(i) }])
 export function check(txt: string, value: boolean, run: (checked: boolean) => unknown = () => {}) {
   const field = h('input', { type: 'checkbox', checked: value })
   field.onchange = async () => {

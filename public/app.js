@@ -122,8 +122,13 @@ function focusPageTarget() {
   if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
   target.focus({ preventScroll: true });
 }
-function navigate(requested, opts = {}) {
+function navigate(requested, opts = {}, checked = false) {
   if (!sessionActive() || !S.doc) return;
+  if (!checked && S.team?.public && isAccessible(requested) && S.team.preferAccount?.(
+    requested.id,
+    opts.history === false && location.hash.startsWith("#/" + requested.id) ? location.hash : locationFor(requested, opts.block ? { block: opts.block } : {}),
+    () => navigate(requested, opts, true)
+  )) return;
   cancelReturn?.();
   leavePoint();
   S.team?.ai.leaveChatPage();
@@ -228,12 +233,13 @@ function closePeek() {
   else $$(".db-cell.focused,.db-cell.in-range").forEach((el) => el.classList.remove("focused", "in-range"));
   restorePeekOrigin(origin, hint);
 }
-function openRow(requested, opts = {}) {
+function openRow(requested, opts = {}, checked = false) {
   if (!requested || !sessionActive()) return;
   const p = S.doc?.pages[requested.id];
   if (!isAccessible(p)) return;
   dismiss("close");
   if (S.team?.ai.inChatPage() || opts.mode === "full" || p.id === S.pageId || !p.db) return navigate(p, opts);
+  if (!checked && S.team?.public && S.team.preferAccount?.(p.id, locationFor(p), () => openRow(p, opts, true))) return;
   if (!S.peekId) {
     peekRevision = S.editSerial;
     peekOrigin = document.activeElement;

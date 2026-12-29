@@ -254,7 +254,20 @@ pub fn details(s: &Scope, reg: &Registry) -> Result<J> {
     "share":if s.u.public(){json!({"records":s.link["records"].yes(),"children":s.link["children"].yes()})}else{J::Null},
     "workspace":crate::workspaces::info(s.db,&s.site.id)?
     });
-    if !s.u.public() {
+    if s.u.public() {
+        let mut restricted: Vec<_> = s
+            .cat
+            .rules
+            .iter()
+            .filter(|(did, rule)| {
+                rule["person"].yes() && rule["onlyAssigned"].yes() && s.db_role(did) >= CONTENT
+            })
+            .map(|(did, _)| did)
+            .collect();
+        restricted.sort_unstable();
+        data["share"]["general"] = s.link["general"].yes().into();
+        data["share"]["noCreate"] = json!(restricted);
+    } else {
         data["notifyPrefs"] = crate::social::notify_prefs(&prefs(s.db, &s.u.id)?);
         data["workspaces"] = crate::workspaces::list(reg, s)?;
     }

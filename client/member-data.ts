@@ -27,7 +27,20 @@ type SharingGeneralGrant = GeneralGrant & {
   role?: number
 }
 
+export type OtherAccessPath = {
+  up: boolean
+  title: string
+  role: number
+  expires: number
+  general: boolean
+  children?: boolean
+  records?: boolean
+  ordinary?: boolean
+}
+
 export type SharingResponse = {
+  paths?: OtherAccessPath[]
+  why?: AccessReason[]
   grants: Record<string, number>
   hasInvites: boolean
   access: number
@@ -69,6 +82,11 @@ type PreviewColumn = {
 }
 
 type PreviewTable = {
+  source?: string
+  role?: number
+  linked?: boolean
+  edit?: boolean
+  add?: boolean
   title: string
   rows: number
   columns: PreviewColumn[]
@@ -77,6 +95,8 @@ type PreviewTable = {
 
 export type AccessPreviewResponse = {
   role: number
+  afterRole?: number
+  access?: number
   name: string
   why: AccessReason[]
   tables: PreviewTable[]
@@ -116,7 +136,7 @@ export type ActivityInfo = {
 }
 
 export type ShareActionArgs = {
-  grant: { target: string; role: number }
+  grant: { target: string; role: number; expectedAccess?: number }
   'dismiss-request': { target: string }
   'web-link': Data
   inherit: { on: boolean }
