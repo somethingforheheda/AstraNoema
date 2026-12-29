@@ -320,7 +320,7 @@ export class ChatInput {
       toast('已达范围上限，仅包含 ' + turn.request.pages.length + ' 页和 ' + turn.request.dbs.length + ' 个数据库')
     const submittedAt = this.edits
     return {
-      turn, names: batch.names,
+      turn, names: batch.names, pdfs: batch.pdfs,
       detach: () => {
         this.detached = { at: submittedAt, parts, files: files.draft() }
         batch.detach()

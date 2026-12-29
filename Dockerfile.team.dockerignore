@@ -86,6 +86,7 @@
 !team/inline_refs.py
 !team/oauth.py
 !team/page_design.py
+!team/pdf_evidence.py
 !team/permissions.py
 !team/portraits.py
 !team/providers.py

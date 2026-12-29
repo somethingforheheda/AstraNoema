@@ -1960,3 +1960,24 @@ body.resizing.bl-ai-resizing-height * {
   align-self: center;
   color: var(--muted);
 }
+
+.bl-pdf-inline {
+  display: inline;
+  padding: 1px 5px;
+  margin-inline: 2px;
+  border-radius: 4px;
+  background: var(--focus);
+  color: var(--accent);
+  font-size: .86em;
+  line-height: inherit;
+  white-space: normal;
+}
+.bl-pdf-inline:hover { text-decoration: underline }
+.bl-pdf-links { margin-top: 6px; gap: 4px }
+.bl-pdf-content { min-width: 0 }
+.bl-pdf-title, .bl-pdf-nav { display:flex; align-items:center; gap:6px; min-width:0 }
+.bl-pdf-title { justify-content:space-between; margin-bottom:12px; font-weight:550 }
+.bl-pdf-title .bl-sub { white-space:nowrap; font-weight:400 }
+.bl-pdf-nav { flex:1; flex-wrap:wrap }
+.bl-pdf-nav .bl-pdf-original { text-decoration:none; margin-inline-start:auto }
+.bl-pdf-text { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; padding:12px }

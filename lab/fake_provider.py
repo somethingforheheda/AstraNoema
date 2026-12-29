@@ -421,6 +421,8 @@ class Fake:
                         else "已完成所选资料的阅读。"
                     )
                 )
+                if prompt == "核对样例第三页" and "[PDF1:3]" in source["task"]:
+                    summary = "船队将在东岸汇合 [PDF1:3]。"
                 out = response({"role": "assistant", "content": summary})
             if obj.get("stream") and self.agent_stream != "plain":
 

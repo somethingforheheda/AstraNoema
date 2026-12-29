@@ -1,3 +1,4 @@
+import { isPDFCitation } from './pdf-evidence'
 import { columnLanes } from './page-context'
 import { isRecord as record } from './values'
 import { S } from '../public/state.js'
@@ -92,6 +93,7 @@ function plan(value: unknown): value is ChatPlan {
 function details(value: Record<string, unknown>): value is Record<string, unknown> & ReplyDetails {
   const { sources, citations, readonly, transientReadOnly, agent, skippedRecords, mode } = value
   return (sources == null || strings(sources)) &&
+    (value.pdfCitations == null || (Array.isArray(value.pdfCitations) && value.pdfCitations.length <= 32 && value.pdfCitations.every(isPDFCitation))) &&
     (citations == null || (Array.isArray(citations) && citations.every(hit =>
       record(hit) && typeof hit.page === 'string' && Number.isSafeInteger(hit.number) &&
       (hit.block == null || typeof hit.block === 'string')))) &&

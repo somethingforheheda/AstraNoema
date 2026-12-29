@@ -31,6 +31,7 @@ from .conversation import Conversation
 from .core import Problem, dump, ident, load, need, now, text, uid
 from .http import check, payload, resolve_site, who
 from .page_design import link_labels, selected_doc
+from . import pdf_evidence
 from .providers import EndpointMissing, Gateway, credentials, gateway, prefs, settings
 from .usage import guard, has_sources
 
@@ -449,6 +450,10 @@ def content_messages(db, u, site, m, s, *, attempt=None):
         data["处理范围"] = "仅限所选区块" if ids else "当前整页"
         if not agent:
             memory += "\n用户已随请求添加当前页面。当前页和左侧页面均指向这个 ID。仅使用提供的内容，链接标签不代表已读取其目标。"
+    selected, thread.pdf_documents = pdf_evidence.prepare(selected, m.get("pdfFiles"))
+    if thread.pdf_documents:
+        memory += pdf_evidence.INSTRUCTION
+        instruction += pdf_evidence.INSTRUCTION
     if selected:
         data["选中材料"] = selected
     if materials:
@@ -668,6 +673,9 @@ async def execute(
                 result["activity"] = activity
             if citations:
                 result["citations"] = citations
+            pdf_refs = pdf_evidence.references(answer, thread.pdf_documents)
+            if pdf_refs:
+                result["pdfCitations"] = pdf_refs
             if plan:
                 policy = mode_for(m, u, settings(db, u.id), s)
                 if policy == "readonly":
@@ -769,6 +777,8 @@ async def execute(
                         and (plan.transient_read_only or m.get("transientReadOnly") is True)
                     ),
                 )
+                if pdf_refs:
+                    reply["pdfCitations"] = pdf_refs
                 if pending is not None:
                     # Rust attaches the card it actually validated and sealed.
                     reply.pop("plan", None)

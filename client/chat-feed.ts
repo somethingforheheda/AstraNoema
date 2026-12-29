@@ -8,6 +8,7 @@ import { appendTarget } from './append-preview'
 import { appendAnswer, canAppend, settlePlan } from './chat-plan-actions'
 import { pageIntent } from './page-context'
 import { richAnswer } from './answer'
+import { pdfReader } from './pdf-reader'
 import { planNode } from './chat-plans'
 import { changePane } from './panels'
 import { quiet, sub, stack, row } from './widgets'
@@ -28,6 +29,7 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
   stage: Stage, editor: ChatInput, { visit, draw, submit, accepted }: Actions) {
   const { content: feed } = view
   const { session } = editor
+  const pdfs = pdfReader(session.signal, () => session.live)
   function allowPage(id: string, audience: string) {
     if (!session.live) return
     session.approval.allow(id, audience)
@@ -45,6 +47,7 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
     if (entry.skippedRecords) body.append(sub('已跳过 ' + entry.skippedRecords + ' 条受保护记录'))
     const prose = richAnswer(entry.text)
     body.append(prose)
+    if (entry.pdfCitations?.length) body.append(pdfs.links(prose, entry.pdfCitations))
     if (entry.sources?.length || entry.citations?.length) {
       const refs = div('bl-chiprow')
       const cited = new Set<string>()
@@ -249,6 +252,7 @@ export function chatFeed(view: { pane: HTMLElement; content: HTMLElement; readon
         if (!turn.readable()) throw new SourceChanged()
         if (notice) toast(notice)
         log.finish()
+        pdfs.remember(submission.pdfs)
         const node = answerNode({ ...response, text: response.answer }, request.prompt, true, draft, log.root, turn.origin)
         const existing = response.plan?.id
           ? feed.querySelector(`.bl-plan[data-plan-id="${CSS.escape(response.plan.id)}"]`)

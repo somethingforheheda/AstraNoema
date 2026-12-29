@@ -1,6 +1,7 @@
 """Explicit file context only. No URL fetches or persistence."""
 
 import asyncio
+import hashlib
 import io
 import zipfile
 
@@ -10,7 +11,7 @@ from .core import Problem, need
 from .http import check, resolve_site, who
 
 
-def extract_text(kind, raw):
+def extract_text(kind, raw, metadata=None):
     try:
         if kind == "pdf":
             import pypdf
@@ -26,6 +27,11 @@ def extract_text(kind, raw):
                 length += len(value)
                 need(length < 170000, "文字超过 17 万字，请拆分", 413)
             out = "\n".join(chunks)
+            if metadata is not None:
+                metadata["pdf"] = {
+                    "digest": hashlib.sha256(raw).hexdigest(),
+                    "pageLengths": [len(page) for page in chunks],
+                }
         elif kind == "docx":
             from xml.etree import ElementTree
 
@@ -63,4 +69,6 @@ async def extract(r):
         need(len(data) <= 15 << 20, "文件太大", 413)
     kind = r.headers.get("X-Document-Type")
     async with site.model_slots:
-        return JSONResponse({"text": await asyncio.to_thread(extract_text, kind, data)})
+        metadata = {}
+        value = await asyncio.to_thread(extract_text, kind, data, metadata)
+        return JSONResponse({"text": value, **metadata})

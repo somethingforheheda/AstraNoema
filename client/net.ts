@@ -240,11 +240,13 @@ export async function post(
 
 export async function readTextResult(
   route: TextRoute, file: Blob, signal: AbortSignal, content: Record<string, string>,
+  details?: (data: Record<string, unknown>, text: string) => void,
 ) {
   const { response, current } = await post(route, file, signal, content)
   const data: unknown = await response.json()
   current()
   if (!record(data) || typeof data.text !== 'string') throw new Issue(502, '未收到有效的文本结果')
+  details?.(data, data.text)
   return data.text
 }
 

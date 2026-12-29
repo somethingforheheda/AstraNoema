@@ -1,6 +1,7 @@
 import { div, h, btn, closeModal, grow, ib, icon, pickFiles, sizeText, span, stop, toast } from '../public/ui.js'
 import { box, quiet, sub } from './widgets'
 import { readTextResult } from './net'
+import { readPDFMetadata, type PDFMetadata, type PDFSource } from './pdf-evidence'
 
 const supported = '.md,.txt,.csv,.json,.pdf,.docx,.png,.jpg,.jpeg,.gif,.webp'
 const isImage = (file: File) => /^image\/(jpeg|png|webp|gif)$/.test(file.type)
@@ -10,6 +11,7 @@ type Attachment = {
   pending: boolean
   error?: string
   text?: string
+  pdf?: PDFMetadata
   image?: string
 }
 
@@ -29,11 +31,12 @@ async function extract(file: File, signal: AbortSignal) {
   }
   if (/\.(pdf|docx)$/i.test(file.name)) {
     if (file.size > 15 << 20) throw Error('文档超过 15 MB，请拆分后再试')
+    let pdf: PDFMetadata | undefined
     const text = await readTextResult('/api/extract', file, signal, {
       'Content-Type': 'application/octet-stream',
       'X-Document-Type': /\.pdf$/i.test(file.name) ? 'pdf' : 'docx',
-    })
-    return { text }
+    }, (data, body) => { pdf = readPDFMetadata(data.pdf, body) })
+    return { text, pdf }
   }
   if (!/\.(md|txt|csv|json)$/i.test(file.name)) throw Error('支持 PDF、Word、图片和文本文件')
   if (file.size > 600000) throw Error('文本过长，请分段添加')
@@ -73,6 +76,10 @@ export function attachFiles(
         const result = await extract(entry.file, entry.abort.signal)
         if (!entries.includes(entry)) return
         Object.assign(entry, result)
+        if (entry.pdf && entries.some(x => x !== entry && x.file.name === entry.file.name && x.pdf?.digest === entry.pdf?.digest)) {
+          remove(entry)
+          return
+        }
       } catch (error) {
         if (!entries.includes(entry)) return
         entry.error = error instanceof Error ? error.message : '无法添加文件'
@@ -156,7 +163,8 @@ export function attachFiles(
       if (
         entries.some(
           (x) =>
-            x.file.name === file.name && x.file.size === file.size && x.file.lastModified === file.lastModified,
+            x.file === file || (!/\.pdf$/i.test(file.name) && x.file.name === file.name &&
+              x.file.size === file.size && x.file.lastModified === file.lastModified),
         )
       )
         continue
@@ -214,7 +222,8 @@ export function attachFiles(
     tray,
     draft() {
       // Regenerate image previews from the local File on resume instead of retaining two copies.
-      return entries.map(({ file, pending, error, text, image }) => ({ file, pending: pending || !!image, error, text }))
+      return entries.map(({ file, pending, error, text, image, pdf }) =>
+        ({ file, pending: pending || !!image, error, text, ...(pdf ? { pdf } : {}) }))
     },
     resume(saved: Omit<Attachment, 'abort'>[]) {
       if (closed || entries.length || !saved.length) return
@@ -225,9 +234,13 @@ export function attachFiles(
     snapshot() {
       // A request owns this batch even after its composer has been cleared.
       const batch = entries.slice()
+      const inputs = batch.filter(x => x.text)
+      const pdfs: PDFSource[] = inputs.flatMap((x, slot) =>
+        x.pdf && x.text ? [{ ...x.pdf, slot, file: x.file, text: x.text }] : [])
       return {
+        pdfs,
         names: batch.map((x) => x.file.name),
-        text: batch.filter((x) => x.text).map((x) => '文件 ' + x.file.name + '\n' + x.text),
+        text: inputs.map((x) => '文件 ' + x.file.name + '\n' + x.text),
         images: batch.flatMap((x) => (x.image ? [x.image] : [])),
         detach() {
           if (!batch.length) return

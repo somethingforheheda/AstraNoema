@@ -1,3 +1,4 @@
+import { describePDFs, type PDFInput, type PDFCitation, type PDFSource } from './pdf-evidence'
 import { agentTurn, type QuickTask } from './page-context'
 import { SourceChanged, type ChatSources } from './chat-sources'
 import type { ChatModel, PromptParts } from './chat-drafts'
@@ -10,7 +11,7 @@ type RequestInput = {
   skill: string
   skillName?: string
   quickTask: QuickTask
-  files: { text: string[]; images: string[] }
+  files: { text: string[]; images: string[]; pdfs?: PDFSource[] }
   policy(): Approval
   model(): ChatModel
   prompt(): PromptParts
@@ -25,6 +26,7 @@ export type ChatRequest = ChatModel & ReturnType<typeof agentTurn> & {
   prompt: string
   skill: string
   selected: string
+  pdfFiles?: PDFInput[]
   images: string[]
   agentStream: boolean
   runId: string
@@ -109,6 +111,7 @@ export type ChatPlan = {
 }
 
 export type ReplyDetails = {
+  pdfCitations?: PDFCitation[]
   sources?: string[]
   citations?: { page: string; block?: string; number: number }[]
   activity?: ChatActivity[]
@@ -131,6 +134,7 @@ export function prepareRequest(sources: ChatSources, input: RequestInput) {
   const { fields, origin, omitted, readable } = snapshot
   const selected = [snapshot.excerpt, ...input.files.text].filter(Boolean).join('\n')
   if (selected.length > 180000) throw Error('所选材料超过 18 万字，请减少文件后再试')
+  const pdfFiles = describePDFs(snapshot.excerpt || '', input.files.text, input.files.pdfs)
   const turn = agentTurn(input.policy(), input.quickTask, fields.search)
   const request: ChatRequest = {
     ...input.model(),
@@ -142,6 +146,7 @@ export function prepareRequest(sources: ChatSources, input: RequestInput) {
     prompt: input.task || input.skillName || '',
     skill: input.skill,
     selected,
+    ...(pdfFiles ? { pdfFiles } : {}),
     images: [...input.files.images],
     agentStream: input.stream,
     runId: input.runId,

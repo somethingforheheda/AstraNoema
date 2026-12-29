@@ -1,6 +1,7 @@
 // Real toolbar, pane lifecycle and browser storage. No external model or saved credentials.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import './pdf-evidence.mjs'
 import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
 
 test('the floating entry resumes a verified conversation and its unsent draft, but New stays blank', async () => {
