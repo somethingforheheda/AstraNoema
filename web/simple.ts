@@ -3,7 +3,7 @@ import type {RectLike} from './ui.js'
 import {S,change,typing,title,canEditStructure,viewOwner} from './state.js'
 import {col,createDB,row,clamp,colors,same,trashed} from './model.js'
 import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,isComposingInput,submenu,closeFlyout,input,note,toast} from './ui.js'
-import {cleanHTML,fillRich,plain,caret,textHTML,colorList} from './rich.js'
+import {cleanHTML,fillRich,plain,caret,textHTML,colorList,privateRefs} from './rich.js'
 import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand,serializeTableRange,parseTableClipboard,pasteTouches} from './cells.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis,tableHandles} from './table-drag.js'
@@ -48,11 +48,6 @@ function convert(p:Page,b:TableBlock){
     }
     p.blocks.splice(p.blocks.indexOf(b),1,next)
   },true,p)
-}
-// The team server restores these ordinals from the original cell at the same coordinates.
-function privateRefs(html:string){
-  if(!S.team||!html?.includes('data-bl-private'))return ''
-  return Array.from(html.matchAll(/<span\b[^>]*\sdata-bl-private="(\d+)"/gi),m=>m[1]).join(',')
 }
 function warnProtected(){
   toast(L('受保护的引用需要保留在原单元格，未应用本次操作','Protected references must stay in their original cells. No changes made.'))

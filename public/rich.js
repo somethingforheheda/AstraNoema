@@ -96,6 +96,10 @@ function fillRich(el, html) {
   }
   return el;
 }
+function privateRefs(html) {
+  if (!S.team || !html?.includes("data-bl-private")) return "";
+  return Array.from(html.matchAll(/<span\b[^>]*\sdata-bl-private="(\d+)"/gi), (m) => m[1]).join(",");
+}
 function plain(html) {
   const el = document.createElement("div");
   el.innerHTML = cleanHTML(html).replace(/<br\s*\/?>/gi, "\n");
@@ -721,4 +725,4 @@ function setupRich() {
     }
   }, { signal });
 }
-export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, editorText, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, rememberTableCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}
+export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, editorText, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, privateRefs, rememberTableCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, typingMarks, wrapRange}

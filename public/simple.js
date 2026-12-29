@@ -2,7 +2,7 @@
 import {S, change, typing, title, canEditStructure, viewOwner} from './state.js'
 import {col, createDB, row, clamp, colors, same, trashed} from './model.js'
 import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, isComposingInput, submenu, closeFlyout, input, note, toast} from './ui.js'
-import {cleanHTML, fillRich, plain, caret, textHTML, colorList} from './rich.js'
+import {cleanHTML, fillRich, plain, caret, textHTML, colorList, privateRefs} from './rich.js'
 import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis, moveAxisBand, serializeTableRange, parseTableClipboard, pasteTouches} from './cells.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis, tableHandles} from './table-drag.js'
@@ -25,10 +25,6 @@ function convert(p, b) {
     }
     p.blocks.splice(p.blocks.indexOf(b), 1, next);
   }, true, p);
-}
-function privateRefs(html) {
-  if (!S.team || !html?.includes("data-bl-private")) return "";
-  return Array.from(html.matchAll(/<span\b[^>]*\sdata-bl-private="(\d+)"/gi), (m) => m[1]).join(",");
 }
 function warnProtected() {
   toast(L("\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u9700\u8981\u4FDD\u7559\u5728\u539F\u5355\u5143\u683C\uFF0C\u672A\u5E94\u7528\u672C\u6B21\u64CD\u4F5C", "Protected references must stay in their original cells. No changes made."));

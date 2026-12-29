@@ -2,7 +2,7 @@
 import {S, change, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner} from './state.js'
 import {workspaceName, block, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, trashed, blockSubtreeEnd, indentTrees, newView, createDB, col, uid, clamp, safeURL, colors, parseDelimited, importedCaption} from './model.js'
 import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, promptText, toast, tip, L, stop, isComposingInput} from './ui.js'
-import {cleanHTML, fillRich, plain, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, editorText, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks} from './rich.js'
+import {cleanHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, editorText, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
@@ -163,10 +163,21 @@ function singleHeading(text) {
   const match = typeof text === "string" && /^(#{1,3})[ \t]+(\S[^\n\r]*)$/.exec(text);
   return match ? { type: "h" + match[1].length, title: match[2] } : null;
 }
+function warnReference() {
+  toast(L("\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u9700\u8981\u4FDD\u7559\u5728\u539F\u533A\u5757\uFF0C\u8BF7\u5728\u5F15\u7528\u524D\u540E\u7F16\u8F91\u3002", "Keep protected references in the original block. Edit the text around them."));
+}
 function editInput(e, p, b, el) {
   if (el.dataset.slashHint) delete el.dataset.slashHint;
   const marks = typingMarks(el);
   const html = cleanHTML(el.innerHTML);
+  if (privateRefs(b.html) !== privateRefs(html)) {
+    if (e.isComposing) return;
+    const at2 = marks?.before.anchor ?? offsetOf(el);
+    fillRich(el, b.html);
+    if (document.activeElement === el) caret(el, at2);
+    warnReference();
+    return;
+  }
   const heading = !e.isComposing && e.inputType === "insertText" && b.type === "text" && !b.html && e.data === el.textContent && !el.children.length && singleHeading(e.data);
   if (heading) {
     change(title(p), () => {
@@ -229,6 +240,21 @@ function neighbor(p, b, direction) {
     if (element(p, next) && richTypes.includes(next.type)) return next;
     i += direction;
   }
+}
+function joinProtected(p, left, right) {
+  if (!privateRefs(right.html)) return false;
+  const index = p.blocks.indexOf(left);
+  if (left.type !== "text" || right.type !== "text" || left.depth || right.depth || left.columns || right.columns || privateRefs(left.html) || p.comments?.some((comment) => comment.block === left.id) || Object.keys(left).some((key) => !["id", "type", "html", "depth"].includes(key)) || index < 0 || p.blocks[index + 1] !== right) {
+    warnReference();
+    return true;
+  }
+  const at = plain(left.html).length;
+  change(title(p), () => {
+    right.html = (left.html || "") + (right.html || "");
+    p.blocks.splice(index, 1);
+  }, true, p);
+  focusBlock(p, right, at);
+  return true;
 }
 const emptySelection = /* @__PURE__ */ new WeakSet();
 function blockKey(e, p, b, el) {
@@ -329,6 +355,20 @@ function blockKey(e, p, b, el) {
       return;
     }
     const [before, after] = splitAt(el);
+    const refs = privateRefs(b.html);
+    if (refs && refs !== privateRefs(before)) {
+      if (b.type !== "text" || b.columns || privateRefs(before) || privateRefs(after) !== refs) {
+        warnReference();
+        return;
+      }
+      const left = block("text", "", { html: before, depth: b.depth || 0 });
+      change(title(p), () => {
+        b.html = after;
+        p.blocks.splice(index, 0, left);
+      }, true, p);
+      focusBlock(p, b, 0);
+      return;
+    }
     const nested = b.type === "toggle" && !b.closed && (b.depth || 0) < 8;
     const next = block(lists.includes(b.type) ? b.type : "text", "", { html: after, depth: (b.depth || 0) + Number(nested) });
     if (b.columns) inheritSlot(next, b);
@@ -356,6 +396,7 @@ function blockKey(e, p, b, el) {
     }
     const prev = p.blocks[index - 1];
     if (prev && canMergeBlocks(prev, b, richTypes) && element(p, prev)) {
+      if (joinProtected(p, prev, b)) return;
       const old = plain(prev.html).length;
       change(title(p), () => {
         prev.html = (prev.html || "") + (b.html || "");
@@ -372,6 +413,11 @@ function blockKey(e, p, b, el) {
     const next = p.blocks[index + 1];
     if (next && canMergeBlocks(b, next, richTypes) && element(p, next)) {
       stop(e);
+      if (next.type === "toggle" && next.closed && !canEditBlockTree(p, [next])) {
+        toast(L("\u6298\u53E0\u5185\u5BB9\u5305\u542B\u53D7\u4FDD\u62A4\u7684\u533A\u5757\uFF0C\u65E0\u6CD5\u5408\u5E76\u3002", "This toggle contains protected blocks and cannot be merged."));
+        return;
+      }
+      if (joinProtected(p, b, next)) return;
       change(title(p), () => {
         if (next.type === "toggle" && next.closed) {
           for (const child of subtree(p, next).slice(1)) child.depth = Math.max(0, (child.depth || 0) - 1);
@@ -426,8 +472,7 @@ function pasteBlock(e, p, b, el) {
     const toggle2 = b.type === "toggle";
     const base = (b.depth || 0) + Number(toggle2 && !b.closed);
     const retained = !toggle2 && !before2 && after2 ? after2 : before2;
-    const markers = (src) => src?.match(/data-bl-private=/gi)?.length || 0;
-    if (markers(b.html) !== markers(retained)) {
+    if (privateRefs(b.html) !== privateRefs(retained)) {
       toast(L("\u8BF7\u5728\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u540E\u7C98\u8D34", "Paste after the protected reference"));
       return;
     }
@@ -524,6 +569,10 @@ function pasteBlock(e, p, b, el) {
   const parsed = pastedTable ? [pastedTable] : parseMarkdown(markdown || text, markdown ? "markdown" : "paste");
   if (!parsed.length) return;
   const blocks = splicePastedBlocks(b, before, after, parsed, richTypes);
+  if (privateRefs(b.html) !== privateRefs(blocks.find((x) => x.id === b.id)?.html)) {
+    warnReference();
+    return;
+  }
   change(title(p), () => {
     const idx = p.blocks.indexOf(b);
     if (b.type === "toggle" && b.closed && blocks.length > 1) {

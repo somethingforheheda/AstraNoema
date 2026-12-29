@@ -111,6 +111,12 @@ export function fillRich<T extends HTMLElement>(el: T, html?: string | null): T 
   }
   return el
 }
+// Hidden page and member labels are projected as numbered spans. Saving
+// them under a different block or cell cannot restore the original value.
+export function privateRefs(html?:string): string {
+  if(!S.team||!html?.includes('data-bl-private'))return ''
+  return Array.from(html.matchAll(/<span\b[^>]*\sdata-bl-private="(\d+)"/gi),m=>m[1]).join(',')
+}
 export function plain(html?: string | null): string {
   const el=document.createElement('div')
   el.innerHTML=cleanHTML(html).replace(/<br\s*\/?>/gi,'\n')

@@ -2,7 +2,7 @@ import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner} from './state.js'
 import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,promptText,toast,tip,L,stop,isComposingInput} from './ui.js'
-import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
+import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
@@ -178,10 +178,21 @@ export function singleHeading(text:unknown):{type:string;title:string}|null{
   const match=typeof text==='string'&&/^(#{1,3})[ \t]+(\S[^\n\r]*)$/.exec(text)
   return match?{type:'h'+match[1].length,title:match[2]}:null
 }
+function warnReference(){
+  toast(L('受保护的引用需要保留在原区块，请在引用前后编辑。','Keep protected references in the original block. Edit the text around them.'))
+}
 function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   if(el.dataset.slashHint)delete el.dataset.slashHint
   const marks=typingMarks(el)
   const html=cleanHTML(el.innerHTML)
+  if(privateRefs(b.html)!==privateRefs(html)){
+    if(e.isComposing)return
+    const at=marks?.before.anchor??offsetOf(el)
+    fillRich(el,b.html)
+    if(document.activeElement===el)caret(el,at)
+    warnReference()
+    return
+  }
   const heading=!e.isComposing&&e.inputType==='insertText'&&b.type==='text'&&!b.html&&
     e.data===el.textContent&&!el.children.length&&singleHeading(e.data)
   if(heading){
@@ -236,6 +247,27 @@ function neighbor(p:EditorPage,b:Block,direction:-1|1):Block|undefined{
     if(element(p,next)&&richTypes.includes(next.type))return next
     i+=direction
   }
+}
+// Joining into the previous block normally removes the right block ID.
+// A protected reference must stay in that ID. Only replace a plain,
+// unannotated left paragraph when doing the join in reverse.
+function joinProtected(p:EditorPage,left:Block,right:Block): boolean {
+  if(!privateRefs(right.html))return false
+  const index=p.blocks.indexOf(left)
+  if(left.type!=='text'||right.type!=='text'||left.depth||right.depth||left.columns||right.columns||
+    privateRefs(left.html)||p.comments?.some(comment=>comment.block===left.id)||
+    Object.keys(left).some(key=>!['id','type','html','depth'].includes(key))||
+    index<0||p.blocks[index+1]!==right){
+    warnReference()
+    return true
+  }
+  const at=plain(left.html).length
+  change(title(p),()=>{
+    right.html=(left.html||'')+(right.html||'')
+    p.blocks.splice(index,1)
+  },true,p)
+  focusBlock(p,right,at)
+  return true
 }
 // Empty editors have no native selection to signal the second Select All.
 const emptySelection=new WeakSet<HTMLElement>()
@@ -305,6 +337,16 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
       return
     }
     const [before,after]=splitAt(el)
+    const refs=privateRefs(b.html)
+    if(refs&&refs!==privateRefs(before)){
+      // Insert on the left instead of transferring the right-hand references
+      // to a new block. Never divide or discard a protected group.
+      if(b.type!=='text'||b.columns||privateRefs(before)||privateRefs(after)!==refs){warnReference();return}
+      const left=block('text','',{html:before,depth:b.depth||0})
+      change(title(p),()=>{b.html=after;p.blocks.splice(index,0,left)},true,p)
+      focusBlock(p,b,0)
+      return
+    }
     const nested=b.type==='toggle'&&!b.closed&&(b.depth||0)<8
     const next:Block=block(lists.includes(b.type)?b.type:'text','',{html:after,depth:(b.depth||0)+Number(nested)})
     if(b.columns)inheritSlot(next,b)
@@ -322,6 +364,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     if(b.depth){indentBlocks(p,b,-1);return}
     const prev=p.blocks[index-1]
     if(prev&&canMergeBlocks(prev,b,richTypes)&&element(p,prev)){
+      if(joinProtected(p,prev,b))return
       const old=plain(prev.html).length
       change(title(p),()=>{prev.html=(prev.html||'')+(b.html||'');p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)},true,p)
       focusBlock(p,prev,old)
@@ -333,6 +376,11 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     const next=p.blocks[index+1]
     if(next&&canMergeBlocks(b,next,richTypes)&&element(p,next)){
       stop(e)
+      if(next.type==='toggle'&&next.closed&&!canEditBlockTree(p,[next])){
+        toast(L('折叠内容包含受保护的区块，无法合并。','This toggle contains protected blocks and cannot be merged.'))
+        return
+      }
+      if(joinProtected(p,b,next))return
       change(title(p),()=>{
         if(next.type==='toggle'&&next.closed){
           for(const child of subtree(p,next).slice(1))child.depth=Math.max(0,(child.depth||0)-1)
@@ -374,8 +422,7 @@ function pasteBlock(e:ClipboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     const base=(b.depth||0)+Number(toggle&&!b.closed)
     // A protected reference must stay with its original block ID on save.
     const retained=!toggle&&!before&&after?after:before
-    const markers=(src:string|undefined):number=>src?.match(/data-bl-private=/gi)?.length||0
-    if(markers(b.html)!==markers(retained)){toast(L('请在受保护的引用后粘贴','Paste after the protected reference'));return}
+    if(privateRefs(b.html)!==privateRefs(retained)){toast(L('请在受保护的引用后粘贴','Paste after the protected reference'));return}
     const leafEmpty=!toggle&&b.type==='text'&&!before&&!after&&subtree(p,b).length===1
     const keepGrid=leafEmpty&&!b.columns&&base===0
     for(const x of copied){
@@ -456,6 +503,7 @@ function pasteBlock(e:ClipboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   const parsed:Block[]=pastedTable?[pastedTable]:parseMarkdown(markdown||text,markdown?'markdown':'paste')
   if(!parsed.length)return
   const blocks:Block[]=splicePastedBlocks(b,before,after,parsed,richTypes)
+  if(privateRefs(b.html)!==privateRefs(blocks.find(x=>x.id===b.id)?.html)){warnReference();return}
   change(title(p),()=>{
     const idx=p.blocks.indexOf(b)
     if(b.type==='toggle'&&b.closed&&blocks.length>1){

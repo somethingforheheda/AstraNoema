@@ -394,3 +394,30 @@ test('view settings survive prose edits and protect concurrent visibility and ch
     }
   })
 })
+
+test('Delete does not lower a protected link inside a closed toggle on a content-only record', async () => {
+  await run(async ({ page, update, grant, open, read, save }) => {
+    await update(doc => {
+      const ticket = doc.pages.ticket
+      ticket.blocks.push(
+        { id: 'fold', type: 'toggle', html: 'Hidden', closed: true },
+        { id: 'hidden', type: 'link', page: 'target', depth: 1, html: '' },
+      )
+      return { pages: { ticket } }
+    })
+    await grant('host', 3)
+    await open('ticket')
+    const field = page.locator('[data-bid=content] .rich')
+    await field.evaluate(el => {
+      el.focus()
+      getSelection().collapse(el, el.childNodes.length)
+    })
+    const before = (await read()).pages.ticket
+    await page.keyboard.press('Delete')
+    await page.locator('#toast').getByText(/折叠内容包含受保护的区块/).waitFor()
+    assert.deepEqual((await read()).pages.ticket, before)
+    const after = await save(() => page.keyboard.insertText(' continued'))
+    assert.equal(after.pages.ticket.blocks[0].html, 'Ticket body continued')
+    assert.deepEqual(after.pages.ticket.blocks.slice(1), before.blocks.slice(1))
+  })
+})

@@ -427,3 +427,54 @@ test('multiline caret and backwards selections count line breaks on block moves 
     } finally { await page.context().close() }
   })
 })
+
+test('paragraph splits and merges preserve a redacted reference on its original block', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, grant, open } = await setup(base, browser)
+    const secret = '<a class="mention" data-ref="hidden_page" href="#/hidden_page">Private page</a>'
+    const original = 'Before ' + secret + ' after'
+    await seed(admin, [note('hidden_page')])
+    for (const key of ['Enter', 'Backspace', 'Delete']) {
+      const id = 'redacted_' + key, first = id + '_a', second = id + '_b'
+      await seed(admin, [note(id, [text(first, 'Start'), text(second, original)])])
+      await grant(id, 4)
+      const p = await open(id)
+      const live = async () => (await admin('sync')).doc.pages[id].blocks
+      try {
+        const reference = p.locator('[data-bid="' + second + '"] [data-bl-private="0"]')
+        await reference.waitFor()
+        const field = p.locator('[data-bid="' + (key === 'Delete' ? first : second) + '"] .rich')
+        await field.evaluate((el, end) => {
+          el.focus()
+          getSelection().collapse(el, end ? el.childNodes.length : 0)
+        }, key === 'Delete')
+        await Promise.all([saved(p), p.keyboard.press(key)])
+        const expected = await live()
+        assert.equal(expected.length, key === 'Enter' ? 3 : 1)
+        assert.equal(expected.at(-1).id, second)
+        assert.equal(expected.at(-1).html, (key === 'Enter' ? '' : 'Start') + original)
+        assert.equal(await reference.count(), 1)
+        await Promise.all([saved(p), p.keyboard.press('ControlOrMeta+z')])
+        assert.equal((await live()).at(-1).html, original)
+        await Promise.all([saved(p), p.keyboard.press('ControlOrMeta+Shift+z')])
+        assert.deepEqual(await live(), expected)
+        const projected = (await editor('sync')).doc.pages[id]
+        assert.doesNotMatch(JSON.stringify(projected), /hidden_page|Private page/)
+        await reference.evaluate(el => {
+          const parent = el.closest('.rich')
+          parent.focus()
+          const r = document.createRange()
+          r.selectNode(el)
+          const selection = getSelection()
+          selection.removeAllRanges()
+          selection.addRange(r)
+        })
+        await p.keyboard.press('Backspace')
+        await p.locator('#toast').getByText(/受保护的引用需要保留/).waitFor()
+        assert.equal(await reference.count(), 1)
+        assert.equal(await p.locator('#dialog .modal').count(), 0)
+        assert.deepEqual(await live(), expected)
+      } finally { await p.context().close() }
+    }
+  })
+})
