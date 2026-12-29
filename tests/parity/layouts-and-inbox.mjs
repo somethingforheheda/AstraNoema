@@ -1095,3 +1095,87 @@ test('a live form keeps compatible drafts and drops only unavailable choices bef
     await p.context().close()
   })
 })
+
+test('signed charts share a zero axis and never turn losses into positive donut sectors', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { cookie, authenticated } = await newOwner(base)
+    const owner = await apiClient(base, authenticated)
+    const { rev, access } = await owner('sync')
+    const dbs = {}, pages = {}
+    const cases = { both: [100, 0, -50, -10000], debit: [-12, -6], small: [0, 0.25, -0.5], none: [0, 0] }
+    for (const [id, values] of Object.entries(cases)) {
+      const db = 'db_' + id
+      const views = ['bar', 'column', 'donut'].map(chart => mkView(id + chart, chart, 'chart', {
+        chart, group: 'title', chartValue: 'amount', chartAgg: 'sum',
+      }))
+      pages[id] = mkPage(id, '收支统计', null, [{ id: 'block_' + id, type: 'database', db, views }])
+      const order = values.map((_, i) => id + '_' + i)
+      order.forEach((row, i) => {
+        pages[row] = mkPage(row, '第 ' + (i + 1) + ' 组', id, [], { db, num: i + 1, props: { amount: values[i] } })
+      })
+      dbs[db] = { id: db, page: id, title: '月报', seq: values.length, templates: [], order, columns: [
+        mkCol('title', 'title', '分组'), mkCol('amount', 'number', '净值'),
+      ] }
+    }
+    await owner('commit', { since: rev, access, versions: { pages: {}, dbs: {} }, request: randomUUID(), delta: { pages, dbs } })
+    const page = await openPage(browser, base, cookie)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    page.setDefaultTimeout(6500)
+    const panel = page.locator('.chart-panel')
+    const chooseChart = async type => {
+      const picker = page.locator('.database .mobile-view:visible')
+      if (!await picker.count()) return switchView(page, type)
+      await picker.click()
+      await page.locator('#pop .item').filter({ hasText: type }).first().click()
+    }
+    for (const [id, values] of Object.entries(cases)) {
+      await page.goto(base + '/#/' + id)
+      await waitForEditor(page, id)
+      await panel.waitFor()
+      const low = Math.min(0, ...values), high = Math.max(0, ...values)
+      const range = high - low || 1
+      for (const type of ['bar', 'column']) {
+        await chooseChart(type)
+        const prefix = type === 'bar' ? 'bar' : 'col'
+        const tracks = panel.locator('.' + prefix + '-space')
+        await tracks.first().waitFor()
+        for (const width of [1360, 390]) {
+          await page.setViewportSize({ width, height: 830 })
+          const sizes = await tracks.evaluateAll((elements, horizontal) => elements.map(el => {
+            const box = el.getBoundingClientRect(), fill = el.firstElementChild.getBoundingClientRect()
+            const value = Number(el.parentElement.querySelector(horizontal ? '.bar-value' : '.col-val').textContent.replaceAll(',', ''))
+            const start = horizontal ? fill.left - box.left : box.bottom - fill.bottom
+            const available = horizontal ? box.width : box.height
+            const length = horizontal ? fill.width : fill.height
+            const axis = horizontal ? (value < 0 ? fill.right : fill.left) : (value < 0 ? fill.top : fill.bottom)
+            return { start, available, length, axis, value }
+          }), type === 'bar')
+          assert.equal(sizes.length, values.length)
+          for (const { available, start, length, axis, value } of sizes) {
+            assert.ok(available > 30 && Number.isFinite(value), JSON.stringify(sizes))
+            assert.ok(Math.abs(length - available * Math.abs(value) / range) < 1, JSON.stringify(sizes))
+            assert.ok(Math.abs(start - available * (Math.min(0, value) - low) / range) < 1, JSON.stringify(sizes))
+            assert.ok(Math.abs(axis - sizes[0].axis) < 1, JSON.stringify(sizes))
+          }
+          if (process.env.BN_SHOTS && id === 'small')
+            await panel.screenshot({ path: process.env.BN_SHOTS + '/signed-' + type + '-' + width + '.png' })
+        }
+      }
+      await chooseChart('donut')
+      await panel.locator('.donut').waitFor()
+      assert.equal(await panel.locator('.chart-note').count(), low < 0 ? 1 : 0)
+      assert.equal(await panel.locator('.donut').evaluate(el => getComputedStyle(el).backgroundImage), 'none')
+      assert.equal(await panel.locator('.legend-item').count(), values.length)
+      assert.equal(Number((await panel.locator('.donut-num').innerText()).replaceAll(',', '')), values.reduce((a, b) => a + b, 0))
+      if (process.env.BN_SHOTS && id === 'small')
+        await panel.screenshot({ path: process.env.BN_SHOTS + '/signed-donut-390.png' })
+      await panel.locator('.legend-item').first().click()
+      await page.locator('#pop .item').first().waitFor()
+      await page.keyboard.press('Escape')
+    }
+    assert.deepEqual(errors, [])
+    await page.context().close()
+  })
+})

@@ -1093,8 +1093,26 @@ function chart(ctx:DatabaseContext){
   const groups:Groups=entries.map(e=>[e.key,e.items])
   const values=entries.map(e=>e.value)
   const fmtVal=(val:unknown)=>val===''||val==null?'—':formatNumber(val,data)
-  const max=Math.max(1,...values.map(x=>Math.abs(Number(x)||0)))
-  const total=values.reduce<number>((s,x)=>s+Math.abs(Number(x)||0),0)
+  const nums=values.map(x=>Number.isFinite(Number(x))?Number(x):0)
+  const low=Math.min(0,...nums),high=Math.max(0,...nums)
+  const signed=low<0
+  // Scale the endpoints first so equal and opposite large values cannot
+  // overflow the range. Each group uses the same zero and the same unit.
+  const unit=Math.max(-low,high)||1
+  const extent=high/unit-low/unit||1
+  const percent=(n:number)=>n/unit/extent*100+'%'
+  const zero=percent(-low)
+  const bar=(i:number,vertical=false)=>{
+    const n=nums[i]
+    const length=percent(Math.abs(n))
+    const origin=percent(Math.min(n,0)-low)
+    const prefix=vertical?'col':'bar'
+    const fill=h('div',{class:prefix+'-fill'+(n<0?' negative':''),
+      style:vertical?{height:length,bottom:origin,background:palette[i]}:{width:length,left:origin,background:palette[i]}})
+    const space=div(prefix+'-space',fill)
+    if(signed)space.style.setProperty('--chart-zero',zero)
+    return space
+  }
   const palette=groups.map(([key],i)=>'var(--t-'+(prop?.options?.find(o=>o.name===key)?.color||['blue','green','orange','purple','yellow','pink','red','brown','gray'][i%9])+')')
   const panel=div('chart-panel')
   const measureTitle=data?(chartAggLabel(aggMode)+' · '+data.name):L('记录数','Count')
@@ -1125,23 +1143,24 @@ function chart(ctx:DatabaseContext){
     return it
   }))
   if(v.chart==='donut'){
-    const sum=formatNumber(values.reduce<number>((a,b)=>a+(Number(b)||0),0),data)
+    const total=nums.reduce((a,b)=>a+b,0)
+    const sum=formatNumber(total,data)
     const amount=span('donut-num',sum)
     amount.style.setProperty('--digits',String(Math.max(1,sum.length)))
     const disk=div('donut',div('donut-core',amount,span('muted',L('合计','Total'))))
     let offset=0
-    const stops=values.map((n,i)=>{
-      const previous=offset;offset+=Math.abs(Number(n)||0)/(total||1)*100
+    const stops=signed?[]:nums.map((n,i)=>{
+      const previous=offset;offset+=n/(total||1)*100
       return palette[i]+' '+previous+'% '+offset+'%'
     })
-    disk.style.background=total?'conic-gradient('+stops.join(',')+')':'var(--hover)'
+    disk.style.background=!signed&&total?'conic-gradient('+stops.join(',')+')':'var(--hover)'
+    if(signed)panel.append(div('chart-note muted',L('数据含负数，仅显示合计和各组数值。切换到条形图可查看正负方向。','Negative values are present. Showing totals and values only. Use bars to compare directions.')))
     panel.append(div('donut-view',disk,legend))
   }else if(v.chart==='line'){
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
     svg.setAttribute('class','line-chart')
     const make=(name:'text'|'line'|'circle'|'polyline',attrs:Record<string,string|number>)=>{const node=document.createElementNS('http://www.w3.org/2000/svg',name);for(const [k,val] of Object.entries(attrs))node.setAttribute(k,String(val));svg.append(node);return node}
-    const nums=values.map(x=>Number(x)||0)
-    const lo=Math.min(...nums,0),hi=Math.max(...nums,1)
+    const lo=low,hi=Math.max(high,1)
     // Leave space for long axis labels without measuring a detached SVG.
     let extraLeft=0
     for(let i=0;i<5;i++){
@@ -1162,18 +1181,18 @@ function chart(ctx:DatabaseContext){
     })
     panel.append(svg,legend)
   }else if(v.chart==='column'){
-    panel.append(div('column-chart',groups.map(([key],i)=>{
+    panel.append(div('column-chart'+(signed?' signed':''),groups.map(([key],i)=>{
       const it=btn(null,[
         span('col-val',fmtVal(values[i])),
-        div('col-space',h('div',{class:'col-fill',style:{height:Math.max(2,Math.abs(Number(values[i])||0)/max*100)+'%',background:palette[i]}})),
+        bar(i,true),
         div('col-name',groupLabel(ctx,prop,key))
       ],(_e:MouseEvent,t:HTMLButtonElement)=>show(i,t),'col-item')
       it.style.setProperty('--i',String(Math.min(i,10)))
       return it
     })))
   }else{
-    panel.append(div('bar-chart',groups.map(([key],i)=>{
-      const it=btn(null,[div('bar-name',groupLabel(ctx,prop,key)),div('bar-space',h('div',{class:'bar-fill',style:{width:Math.abs(Number(values[i])||0)/max*100+'%',background:palette[i]}})),span('bar-value',fmtVal(values[i]))],(_e:MouseEvent,t:HTMLButtonElement)=>show(i,t),'bar-item')
+    panel.append(div('bar-chart'+(signed?' signed':''),groups.map(([key],i)=>{
+      const it=btn(null,[div('bar-name',groupLabel(ctx,prop,key)),bar(i),span('bar-value',fmtVal(values[i]))],(_e:MouseEvent,t:HTMLButtonElement)=>show(i,t),'bar-item')
       it.style.setProperty('--i',String(Math.min(i,10)))
       return it
     })))

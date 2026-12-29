@@ -1111,8 +1111,26 @@ function chart(ctx) {
   const groups = entries.map((e) => [e.key, e.items]);
   const values = entries.map((e) => e.value);
   const fmtVal = (val) => val === "" || val == null ? "\u2014" : formatNumber(val, data);
-  const max = Math.max(1, ...values.map((x) => Math.abs(Number(x) || 0)));
-  const total = values.reduce((s, x) => s + Math.abs(Number(x) || 0), 0);
+  const nums = values.map((x) => Number.isFinite(Number(x)) ? Number(x) : 0);
+  const low = Math.min(0, ...nums), high = Math.max(0, ...nums);
+  const signed = low < 0;
+  const unit = Math.max(-low, high) || 1;
+  const extent = high / unit - low / unit || 1;
+  const percent = (n) => n / unit / extent * 100 + "%";
+  const zero = percent(-low);
+  const bar = (i, vertical = false) => {
+    const n = nums[i];
+    const length = percent(Math.abs(n));
+    const origin = percent(Math.min(n, 0) - low);
+    const prefix = vertical ? "col" : "bar";
+    const fill = h("div", {
+      class: prefix + "-fill" + (n < 0 ? " negative" : ""),
+      style: vertical ? { height: length, bottom: origin, background: palette[i] } : { width: length, left: origin, background: palette[i] }
+    });
+    const space = div(prefix + "-space", fill);
+    if (signed) space.style.setProperty("--chart-zero", zero);
+    return space;
+  };
   const palette = groups.map(([key], i) => "var(--t-" + (prop?.options?.find((o) => o.name === key)?.color || ["blue", "green", "orange", "purple", "yellow", "pink", "red", "brown", "gray"][i % 9]) + ")");
   const panel = div("chart-panel");
   const measureTitle = data ? chartAggLabel(aggMode) + " \xB7 " + data.name : L("\u8BB0\u5F55\u6570", "Count");
@@ -1147,17 +1165,19 @@ function chart(ctx) {
     return it;
   }));
   if (v.chart === "donut") {
-    const sum = formatNumber(values.reduce((a, b) => a + (Number(b) || 0), 0), data);
+    const total = nums.reduce((a, b) => a + b, 0);
+    const sum = formatNumber(total, data);
     const amount = span("donut-num", sum);
     amount.style.setProperty("--digits", String(Math.max(1, sum.length)));
     const disk = div("donut", div("donut-core", amount, span("muted", L("\u5408\u8BA1", "Total"))));
     let offset = 0;
-    const stops = values.map((n, i) => {
+    const stops = signed ? [] : nums.map((n, i) => {
       const previous = offset;
-      offset += Math.abs(Number(n) || 0) / (total || 1) * 100;
+      offset += n / (total || 1) * 100;
       return palette[i] + " " + previous + "% " + offset + "%";
     });
-    disk.style.background = total ? "conic-gradient(" + stops.join(",") + ")" : "var(--hover)";
+    disk.style.background = !signed && total ? "conic-gradient(" + stops.join(",") + ")" : "var(--hover)";
+    if (signed) panel.append(div("chart-note muted", L("\u6570\u636E\u542B\u8D1F\u6570\uFF0C\u4EC5\u663E\u793A\u5408\u8BA1\u548C\u5404\u7EC4\u6570\u503C\u3002\u5207\u6362\u5230\u6761\u5F62\u56FE\u53EF\u67E5\u770B\u6B63\u8D1F\u65B9\u5411\u3002", "Negative values are present. Showing totals and values only. Use bars to compare directions.")));
     panel.append(div("donut-view", disk, legend));
   } else if (v.chart === "line") {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1168,8 +1188,7 @@ function chart(ctx) {
       svg.append(node);
       return node;
     };
-    const nums = values.map((x) => Number(x) || 0);
-    const lo = Math.min(...nums, 0), hi = Math.max(...nums, 1);
+    const lo = low, hi = Math.max(high, 1);
     let extraLeft = 0;
     for (let i = 0; i < 5; i++) {
       const val = hi - (hi - lo) * i / 4;
@@ -1190,18 +1209,18 @@ function chart(ctx) {
     });
     panel.append(svg, legend);
   } else if (v.chart === "column") {
-    panel.append(div("column-chart", groups.map(([key], i) => {
+    panel.append(div("column-chart" + (signed ? " signed" : ""), groups.map(([key], i) => {
       const it = btn(null, [
         span("col-val", fmtVal(values[i])),
-        div("col-space", h("div", { class: "col-fill", style: { height: Math.max(2, Math.abs(Number(values[i]) || 0) / max * 100) + "%", background: palette[i] } })),
+        bar(i, true),
         div("col-name", groupLabel(ctx, prop, key))
       ], (_e, t) => show(i, t), "col-item");
       it.style.setProperty("--i", String(Math.min(i, 10)));
       return it;
     })));
   } else {
-    panel.append(div("bar-chart", groups.map(([key], i) => {
-      const it = btn(null, [div("bar-name", groupLabel(ctx, prop, key)), div("bar-space", h("div", { class: "bar-fill", style: { width: Math.abs(Number(values[i]) || 0) / max * 100 + "%", background: palette[i] } })), span("bar-value", fmtVal(values[i]))], (_e, t) => show(i, t), "bar-item");
+    panel.append(div("bar-chart" + (signed ? " signed" : ""), groups.map(([key], i) => {
+      const it = btn(null, [div("bar-name", groupLabel(ctx, prop, key)), bar(i), span("bar-value", fmtVal(values[i]))], (_e, t) => show(i, t), "bar-item");
       it.style.setProperty("--i", String(Math.min(i, 10)));
       return it;
     })));
