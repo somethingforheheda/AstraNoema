@@ -259,6 +259,9 @@ export function cellContent(ctx:PropertyContext,p:Page,c:Column,options:CellOpti
   if(['formula','rollup'].includes(c.type)&&text.startsWith('⚠ '))return span('cell-text danger',icon('alert',15),' ',text.slice(2))
   return span('cell-text',text)
 }
+function selectionChanged(){
+  toast(L('所选记录已变更，本次未保存。请重新选择记录。','The selection changed. Nothing was saved. Select the records again.'))
+}
 function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>void)|null){
   if(ctx.locked||readOnly.includes(c.type)||S.team?.columnLocked(ctx,c))return
   // A remote patch can replace a record while the picker stays mounted.
@@ -267,7 +270,7 @@ function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>v
   const db=doc.dbs[ctx.db.id],current=column(db,c.id)
   if(!db||db.trash||!current||current.type!==c.type)return
   rows=rows.map(r=>doc.pages[r.id])
-  if(rows.some(r=>!r||r.db!==db.id||trashed(S.doc,r)))return
+  if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)))return selectionChanged()
   c=current
   const hint={type:'db',db:ctx.db.id,kind:'cell',rows,colId:c.id,delta:!after&&rows.length===1&&c.type!=='relation',multiDelta:!after&&rows.length<=200&&c.type!=='relation'}
   change(c.name,()=>{
@@ -281,7 +284,7 @@ function commitMulti(ctx:PropertyContext,rows:Page[],c:Column,added:string[]=[],
   const db=doc.dbs[ctx.db.id],current=column(db,c.id)
   if(!db||db.trash||ctx.locked||doc.pages[db.page]?.locked||!current||current.type!==c.type||S.team?.columnLocked(ctx,c))return
   rows=rows.map(r=>doc.pages[r.id])
-  if(rows.some(r=>!r||r.db!==db.id||trashed(S.doc,r)))return
+  if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)))return selectionChanged()
   c=current
   viewChange({...ctx,db},()=>{
     before?.()
@@ -506,8 +509,10 @@ function datePicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
   }
   const save=(reason:string)=>{
     if(reason==='escape'||!modified)return
-    if(range&&end&&reversedRange(start,end))[start,end]=[end,start]
-    commit(ctx,rows,c,range&&end&&start?{start,end}:start)
+    if(a.validity?.badInput||range&&b.validity?.badInput)
+      return toast(L('日期还没填完整，已保留原值','Incomplete date. Original value kept.'))
+    if(range&&start&&end&&reversedRange(start,end))[start,end]=[end,start]
+    commit(ctx,rows,c,range&&end?(start?{start,end}:end):start)
   }
   update()
   const panel=pop(target,[dates,header,cal,line(),

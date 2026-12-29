@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { withWorkspace } from './browser.mjs'
 import { tableFixture, center } from './database-fixture.mjs'
@@ -143,3 +144,35 @@ for (const [mode, edge, delta, expected] of [
       }
     }),
   )
+
+test('range endpoints stay editable and a missing bulk target is never silently ignored',async()=>withWorkspace(async(base,browser)=>{
+  const { p, props, cell, changes, errors, save, reload, send }=await tableFixture(base,browser,{
+    fields:[['due','date']],
+    rows:[{due:{start:'2026-12-13',end:'2026-12-16'}},{due:'2026-12-18'}],
+  })
+  p.setDefaultTimeout(5500)
+  await cell(0,'due').click()
+  const picker=p.locator('#pop .date-pop')
+  await picker.locator('.date-inputs input').first().fill('')
+  const pending=save()
+  await picker.getByText('完成',{exact:true}).click()
+  await pending
+  await reload()
+  assert.equal((await props())[0].due,'2026-12-16')
+  for(const id of ['task0','task1'])
+    await p.locator('.db-row[data-row="'+id+'"] .row-selector input').click({force:true})
+  await p.locator('.bulk-bar button',{hasText:'编辑属性'}).click()
+  await p.locator('#pop .item',{hasText:'due'}).click()
+  await picker.waitFor()
+  const s=await send('sync')
+  const peer={...s.doc.pages.task1,trash:Date.now(),removedAt:Date.now()}
+  await send('commit',{since:s.rev,access:s.access,request:randomUUID(),
+    versions:{pages:{task1:s.versions.pages.task1},dbs:{}},delta:{pages:{task1:peer}}})
+  await p.locator('.db-row[data-row=task1]').waitFor({state:'detached'})
+  const before=changes.length
+  await picker.locator('.day[data-tip="2026-12-26"]').click()
+  await p.locator('#toast',{hasText:'所选记录已变更'}).waitFor()
+  assert.equal(changes.length,before)
+  assert.equal((await props())[0].due,'2026-12-16')
+  assert.deepEqual(errors,[])
+}))

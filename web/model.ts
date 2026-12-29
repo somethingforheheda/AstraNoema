@@ -1168,6 +1168,26 @@ export function setCell(doc:NotebookDoc,p:Page,c:Column,v:unknown){
   }
   if(c.type==='relation'&&c.mirror&&c.target)invalidateDB(doc.dbs[c.target],doc)
 }
+// Some CSV and Markdown imports separate the day and time with a space.
+// Preserve the source spelling on drag; only normalize for comparisons/UI.
+export function clockPart(stamp: string) {
+  return stamp.length <= 10 ? '' : stamp.slice(10).replace(/^ /, 'T').replace(/^T(\d):/, 'T0$1:')
+}
+
+export function crossesMidnight(start: string, end: string) {
+  if (start.length <= 10 || end.length <= 10) return false
+  const clock = (stamp: string) => {
+    const suffix = clockPart(stamp)
+    return Date.parse('2000-01-02' + suffix + (/(?:Z|[+-]\d\d:?\d\d)$/i.test(suffix) ? '' : 'Z'))
+  }
+  return clock(start) > clock(end)
+}
+
+export function reversedRange(start: string, end: string) {
+  const a=start.slice(0,10), b=end.slice(0,10)
+  return a === b ? crossesMidnight(start, end) : a > b
+}
+
 export function normalizeDateText(raw:unknown): string {
   return stringify(raw).trim().replace(
     /(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?/g,
@@ -1224,7 +1244,9 @@ export function parseCell(doc:NotebookDoc,c:Pick<Column,'type'|'target'|'options
       if(Number.isNaN(Date.parse(x)))return ''
       return dayKey(new Date(x))
     }
-    return fix(end)&&fix(start)?{start:fix(start),end:fix(end)}:fix(start)
+    const a=fix(start),b=fix(end)
+    if(!a||!b)return a
+    return reversedRange(a,b)?{start:b,end:a}:{start:a,end:b}
   }
   if(c.type==='relation'){
     const db=c.target&&doc.dbs[c.target]

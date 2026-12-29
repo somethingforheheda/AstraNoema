@@ -1,4 +1,4 @@
-import { dayKey, dayRange, plusDays } from './model.js'
+import { dayKey, dayRange, plusDays, clockPart, crossesMidnight, reversedRange } from './model.js'
 
 export type Span = { start: string; end: string }
 export type DisplaySpan = Span & { invalidEnd?: boolean }
@@ -12,24 +12,7 @@ export function calendarDay(stamp: string) {
   return key && dayKey(key) === key ? key : ''
 }
 
-// Some CSV and Markdown imports separate the day and time with a space.
-// Preserve the source spelling on drag; only normalize for comparisons/UI.
-export function clockPart(stamp: string) {
-  return stamp.length <= 10 ? '' : stamp.slice(10).replace(/^ /, 'T').replace(/^T(\d):/, 'T0$1:')
-}
-
-function crossesMidnight(start: string, end: string) {
-  if (start.length <= 10 || end.length <= 10) return false
-  const clock = (stamp: string) => {
-    const suffix = clockPart(stamp)
-    return Date.parse('2000-01-02' + suffix + (/(?:Z|[+-]\d\d:?\d\d)$/i.test(suffix) ? '' : 'Z'))
-  }
-  return clock(start) > clock(end)
-}
-
-export function reversedRange(start: string, end: string) {
-  return day(start) === day(end) ? crossesMidnight(start, end) : day(start) > day(end)
-}
+export {clockPart,reversedRange}
 
 export function readSpan(value: unknown): DisplaySpan | undefined {
   const [start, until] = dayRange(value)

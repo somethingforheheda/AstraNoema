@@ -1,24 +1,10 @@
 // Auto-generated from web/calendar-range.ts by ops/web-build.ts. Do not edit directly.
-import {dayKey, dayRange, plusDays} from './model.js'
+import {dayKey, dayRange, plusDays, clockPart, crossesMidnight, reversedRange} from './model.js'
 const laneCount = 4;
 const day = (stamp) => stamp.slice(0, 10);
 function calendarDay(stamp) {
   const key = day(stamp);
   return key && dayKey(key) === key ? key : "";
-}
-function clockPart(stamp) {
-  return stamp.length <= 10 ? "" : stamp.slice(10).replace(/^ /, "T").replace(/^T(\d):/, "T0$1:");
-}
-function crossesMidnight(start, end) {
-  if (start.length <= 10 || end.length <= 10) return false;
-  const clock = (stamp) => {
-    const suffix = clockPart(stamp);
-    return Date.parse("2000-01-02" + suffix + (/(?:Z|[+-]\d\d:?\d\d)$/i.test(suffix) ? "" : "Z"));
-  };
-  return clock(start) > clock(end);
-}
-function reversedRange(start, end) {
-  return day(start) === day(end) ? crossesMidnight(start, end) : day(start) > day(end);
 }
 function readSpan(value) {
   const [start, until] = dayRange(value);

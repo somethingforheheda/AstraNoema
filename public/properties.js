@@ -227,6 +227,9 @@ function cellContent(ctx, p, c, options = {}) {
   if (["formula", "rollup"].includes(c.type) && text.startsWith("\u26A0 ")) return span("cell-text danger", icon("alert", 15), " ", text.slice(2));
   return span("cell-text", text);
 }
+function selectionChanged() {
+  toast(L("\u6240\u9009\u8BB0\u5F55\u5DF2\u53D8\u66F4\uFF0C\u672C\u6B21\u672A\u4FDD\u5B58\u3002\u8BF7\u91CD\u65B0\u9009\u62E9\u8BB0\u5F55\u3002", "The selection changed. Nothing was saved. Select the records again."));
+}
 function commit(ctx, rows, c, v, after) {
   if (ctx.locked || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) return;
   const doc = S.doc;
@@ -234,7 +237,7 @@ function commit(ctx, rows, c, v, after) {
   const db = doc.dbs[ctx.db.id], current = column(db, c.id);
   if (!db || db.trash || !current || current.type !== c.type) return;
   rows = rows.map((r) => doc.pages[r.id]);
-  if (rows.some((r) => !r || r.db !== db.id || trashed(S.doc, r))) return;
+  if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r))) return selectionChanged();
   c = current;
   const hint = { type: "db", db: ctx.db.id, kind: "cell", rows, colId: c.id, delta: !after && rows.length === 1 && c.type !== "relation", multiDelta: !after && rows.length <= 200 && c.type !== "relation" };
   change(c.name, () => {
@@ -248,7 +251,7 @@ function commitMulti(ctx, rows, c, added = [], removed = [], before) {
   const db = doc.dbs[ctx.db.id], current = column(db, c.id);
   if (!db || db.trash || ctx.locked || doc.pages[db.page]?.locked || !current || current.type !== c.type || S.team?.columnLocked(ctx, c)) return;
   rows = rows.map((r) => doc.pages[r.id]);
-  if (rows.some((r) => !r || r.db !== db.id || trashed(S.doc, r))) return;
+  if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r))) return selectionChanged();
   c = current;
   viewChange({ ...ctx, db }, () => {
     before?.();
@@ -546,8 +549,10 @@ function datePicker(ctx, rows, c, target) {
   }
   const save = (reason) => {
     if (reason === "escape" || !modified) return;
-    if (range && end && reversedRange(start, end)) [start, end] = [end, start];
-    commit(ctx, rows, c, range && end && start ? { start, end } : start);
+    if (a.validity?.badInput || range && b.validity?.badInput)
+      return toast(L("\u65E5\u671F\u8FD8\u6CA1\u586B\u5B8C\u6574\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Incomplete date. Original value kept."));
+    if (range && start && end && reversedRange(start, end)) [start, end] = [end, start];
+    commit(ctx, rows, c, range && end ? start ? { start, end } : end : start);
   };
   update();
   const panel = pop(

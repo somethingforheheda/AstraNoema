@@ -109,7 +109,7 @@ export async function tableFixture(base, browser, { fields, rows, view, extraVie
     await p.reload()
     await waitForEditor(p, host)
   }
-  return { p, props, cell, changes, errors, save, sync, reload }
+  return { p, props, cell, changes, errors, save, sync, reload, send }
 }
 export const center = async (loc) => {
   await loc.waitFor()

@@ -1172,6 +1172,21 @@ function setCell(doc, p, c, v) {
   }
   if (c.type === "relation" && c.mirror && c.target) invalidateDB(doc.dbs[c.target], doc);
 }
+function clockPart(stamp) {
+  return stamp.length <= 10 ? "" : stamp.slice(10).replace(/^ /, "T").replace(/^T(\d):/, "T0$1:");
+}
+function crossesMidnight(start, end) {
+  if (start.length <= 10 || end.length <= 10) return false;
+  const clock = (stamp) => {
+    const suffix = clockPart(stamp);
+    return Date.parse("2000-01-02" + suffix + (/(?:Z|[+-]\d\d:?\d\d)$/i.test(suffix) ? "" : "Z"));
+  };
+  return clock(start) > clock(end);
+}
+function reversedRange(start, end) {
+  const a = start.slice(0, 10), b = end.slice(0, 10);
+  return a === b ? crossesMidnight(start, end) : a > b;
+}
 function normalizeDateText(raw) {
   return stringify(raw).trim().replace(
     /(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?/g,
@@ -1224,7 +1239,9 @@ function parseCell(doc, c, raw, { add = true, people = null } = {}) {
       if (Number.isNaN(Date.parse(x))) return "";
       return dayKey(new Date(x));
     };
-    return fix(end) && fix(start) ? { start: fix(start), end: fix(end) } : fix(start);
+    const a = fix(start), b = fix(end);
+    if (!a || !b) return a;
+    return reversedRange(a, b) ? { start: b, end: a } : { start: a, end: b };
   }
   if (c.type === "relation") {
     const db = c.target && doc.dbs[c.target];
@@ -1640,4 +1657,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clone, col, colors, column, consumeCellEdits, copyPage, createDB, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, workspace, workspaceName}

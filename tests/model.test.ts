@@ -445,6 +445,11 @@ test('Iter 5: normalizeDateText, parseCell date/time/range & parsePersonCell', (
   assert.equal(parseCell(doc, { type: 'date' }, '2026年12月25日 14:30'), '2026-12-25T14:30')
   assert.deepEqual(parseCell(doc, { type: 'date' }, '2026年12月25日 → 2026年12月28日'), { start: '2026-12-25', end: '2026-12-28' })
   assert.equal(parseCell(doc, { type: 'date' }, '2026-02-31'), '')
+  for(const separator of [' → ',' 至 ',' ～ ',' - '])
+    assert.deepEqual(parseCell(doc,{type:'date'},'2026-12-25'+separator+'2026-12-12'),
+      {start:'2026-12-12',end:'2026-12-25'})
+  assert.deepEqual(parseCell(doc,{type:'date'},'2026-12-25 19:30 → 2026-12-25 8:30'),
+    {start:'2026-12-25T08:30',end:'2026-12-25T19:30'})
 
   const people = [
     { id: 'u1', name: '王宁', email: 'wn@example.com', role: 'owner' },
