@@ -236,7 +236,9 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   const match=text.slice(0,at).match(/[@＠]([^@＠\s]{0,36})$/)
   if(match){editorCommands.mention(p,b,el,match);return}
   editorCommands.dismissIfFor(el)
-  if(at===text.length&&b.type==='text'&&['---','```'].includes(text)){
+  // A pointer can confirm IME text before focus reaches the next block.
+  // Replacing the current block during that click would remove its target.
+  if(!settled&&at===text.length&&b.type==='text'&&['---','```'].includes(text)){
     e?.preventDefault?.()
     insertKind(p,b,text==='---'?'divider':'code',{replace:true})
     return

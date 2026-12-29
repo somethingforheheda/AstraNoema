@@ -321,3 +321,75 @@ test('a missing end event cannot strand the inline chat mention picker', async (
     assert.deepEqual(prompts, [])
   })
 })
+
+test('cancelled preedit keeps a pending redo, the prior undo and unrelated long-page nodes', async () => {
+  await withWorkspace(async (base, browser) => {
+    const rows = Array.from({ length: 145 }, (_, i) => text('line' + i, '正文' + i))
+    const { tab, content, admin } = await paper(base, browser, [...rows, text('tail', '基线')])
+    const { compose, insert } = await ime(tab)
+    const field = rich(tab, 'tail')
+    await field.scrollIntoViewIfNeeded()
+    await place(field, 2)
+    await rich(tab, 'line73').evaluate(el => { window.keepParagraph = el })
+    const writes = []
+    tab.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') writes.push(1)
+    })
+    const key = async value => Promise.all([saved(tab), tab.keyboard.press(value)])
+    await Promise.all([saved(tab), insert('A')])
+    await delay(950) // Separate the two edits across the 900 ms typing group.
+    await Promise.all([saved(tab), insert('B')])
+    await key('ControlOrMeta+z')
+    assert.equal((await content()).at(-1), '基线A')
+    await delay(950)
+    const rev = (await admin('sync')).rev, count = writes.length
+    await compose('n')
+    await compose('ni')
+    await compose('')
+    await delay(350)
+    assert.equal(writes.length, count)
+    assert.equal((await admin('sync')).rev, rev)
+    await key('ControlOrMeta+Shift+z')
+    assert.equal((await content()).at(-1), '基线AB')
+    await key('ControlOrMeta+z')
+    assert.equal((await content()).at(-1), '基线A')
+    await key('ControlOrMeta+z')
+    assert.equal((await content()).at(-1), '基线')
+    assert.ok(await rich(tab, 'line73').evaluate(el => el === window.keepParagraph))
+  })
+})
+
+test('clicking away commits IME markers literally, while keyboard shortcuts still convert them', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { tab, page } = await paper(base, browser, ['dash', 'destination', 'ticks', 'divider', 'code']
+      .map(id => text(id, id === 'destination' ? '下一段' : '')))
+    const { compose } = await ime(tab)
+    const destination = rich(tab, 'destination')
+    await destination.evaluate(el => { window.destinationField = el })
+    for (const [id, marker] of [['dash', '---'], ['ticks', '```']]) {
+      await rich(tab, id).click()
+      await compose(marker)
+      await Promise.all([saved(tab), destination.click()])
+      assert.ok(await destination.evaluate(el => el === window.destinationField && el === document.activeElement))
+      const block = (await page()).blocks.find(b => b.id === id)
+      assert.equal(block?.type, 'text')
+      assert.equal(block.html, marker)
+    }
+    for (const [id, marker] of [['divider', '---'], ['code', '```']]) {
+      await rich(tab, id).click()
+      await tab.keyboard.type(marker)
+      await soon(async () => (await page()).blocks.some(b => b.id === id && b.type === id), id + ' shortcut')
+    }
+  })
+})
+
+test('plain insertion after a bare compositionstart restores the next Enter command', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { tab, content } = await paper(base, browser, [text('line', '甲乙')])
+    await place(rich(tab, 'line'), 1)
+    await rich(tab, 'line').evaluate(el => el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
+    await tab.keyboard.insertText('x')
+    await tab.keyboard.press('Enter')
+    await soon(async () => (await content()).join('|') === '甲x|乙', 'compositionstart left the field locked')
+  })
+})

@@ -225,7 +225,7 @@ function editInput(e, p, b, el) {
     return;
   }
   editorCommands.dismissIfFor(el);
-  if (at === text.length && b.type === "text" && ["---", "```"].includes(text)) {
+  if (!settled && at === text.length && b.type === "text" && ["---", "```"].includes(text)) {
     e?.preventDefault?.();
     insertKind(p, b, text === "---" ? "divider" : "code", { replace: true });
     return;
