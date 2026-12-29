@@ -1,5 +1,5 @@
 import {S,copyAccess,activeWorkspaceName,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,canDescribeDatabase,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
-import {pageHistory} from './history.js'
+import {displayPlain,pageHistory} from './history.js'
 import {collectionSection,currentCollection,watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
 import type {CollectionRule} from './collection-schema.js'
@@ -9,7 +9,7 @@ import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
 import {windowTitle,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restoreParent,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,moveTo,invalidateDB,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
-import {plain} from './rich.js'
+import {AdaptiveVirtualizer,toVisualTop} from './db-virtual.js'
 
 import {setupSideMotion,slideSidebar,pulse,flashCopied,positions,reorder,motionPreference,reveal,animateUI} from './motion.js'
 import type {Column,Database,DeferredHit,NotebookDoc,Page,View} from './types.js'
@@ -239,13 +239,47 @@ function editedTime(stamp:number){
   if(minutes<10080)return relative.format(-Math.floor(minutes/1440),'day')
   return prettyTime(stamp)
 }
+function* menuText(p:Page){
+  for(const b of p.blocks){
+    if(b.html)yield displayPlain(b.html)
+    if(b.caption)yield b.caption
+    for(const row of b.cells||[])for(const value of row)if(value)yield displayPlain(value)
+  }
+}
 function pageMenuMeta(p:Page){
-  let count=0
-  for(const b of p.blocks)for(const text of [plain(b.html||''),b.caption||'',...(b.cells||[]).flat().map(plain)])
-    count+=Array.from(text.replace(/\s/g,'')).length
   const last=div('page-menu-date',prettyTime(p.updated,true))
+  const summary=span('meta',L('正在统计字数…','Counting characters…'))
   const footer=div('page-menu-meta',span('meta',L('上次编辑日期','Last edited')),
-    last,span('meta',L('正文 ','Content: ')+count+L(' 字',' characters')))
+    last,summary)
+  const current=viewOwner()
+  function update(page:Page){
+    if(S.team?.bodyPending?.(page.id)){
+      summary.textContent=L('正文尚未载入','Content not loaded')
+      return
+    }
+    const parts=menuText(page),stamp=page.updated,serial=S.editSerial
+    let count=0
+    function step(){
+      const until=performance.now()+3
+      do{
+        const next=parts.next()
+        if(next.done){
+          summary.textContent=L('正文 ','Content: ')+count+L(' 字',' characters')
+          return
+        }
+        const compact=next.value.replace(/\s/g,'')
+        count+=/[\ud800-\udbff]/.test(compact)?Array.from(compact).length:compact.length
+      }while(performance.now()<until)
+      requestAnimationFrame(()=>{
+        const live=S.doc?.pages[page.id]
+        if(!current()||!summary.closest('#pop')||!live||!hasPageAccess(live))return
+        if(page===live&&stamp===live.updated&&serial===S.editSerial)step()
+        else update(live)
+      })
+    }
+    step()
+  }
+  update(p)
   if(S.team?.lastEdit)void S.team.lastEdit(p).then((edit:{name?:string,stamp?:number}|null|undefined)=>{
     if(edit?.name&&last.closest('#pop'))last.textContent=edit.name+' · '+prettyTime(edit.stamp||p.updated,true)
   })
@@ -385,11 +419,111 @@ function shortcutHelp(){
   ]
   modal([modalHead(L('快捷键','Keyboard shortcuts')),div('modal-body',commands.map(([k,v])=>div('shortcut-row',span('',v),h('kbd','',k))))],{width:500})
 }
+// Trash hints wrap at narrow widths. Keep the rows in normal flow, measuring
+// their true heights. A focused action stays mounted when scrolling away.
+function trashWindow(list:HTMLElement,total:number,make:(index:number)=>HTMLElement,top:number,refresh:()=>void){
+  function item(i:number){
+    const row=make(i)
+    row.dataset.trashIndex=String(i)
+    row.setAttribute('role','listitem')
+    row.setAttribute('aria-posinset',String(i+1))
+    row.setAttribute('aria-setsize',String(total))
+    return row
+  }
+  list.setAttribute('role','list')
+  if(total<=48||typeof ResizeObserver==='undefined'){
+    list.replaceChildren(...Array.from({length:total},(_,i)=>item(i)))
+    list.scrollTop=top
+    return
+  }
+  const host=div('trash-window'),mounted=new Map<number,HTMLElement>()
+  const doc=S.doc,access=S.team?.access
+  list.tabIndex=0
+  Object.assign(host.style,{display:'grid',gridTemplateColumns:'minmax(0,1fr)',overflowAnchor:'none'})
+  const virtual=new AdaptiveVirtualizer(6,12)
+  virtual.resetUniform(total,64)
+  let frame=0,anchor=0,adjust=0
+  function schedule(){
+    if(!frame)frame=requestAnimationFrame(()=>{
+      frame=0
+      if(!host.isConnected)return
+      if(doc!==S.doc||access!==S.team?.access)return refresh()
+      draw(list.scrollTop+adjust)
+    })
+  }
+  const observer=new ResizeObserver(entries=>{
+    for(const entry of entries){
+      if(entry.target===list){schedule();continue}
+      const row=entry.target as HTMLElement,i=Number(row.dataset.trashIndex)
+      const height=entry.borderBoxSize?.[0]?.blockSize||row.offsetHeight
+      if(!height||mounted.get(i)!==row)continue
+      const {delta,scrollAdjust}=virtual.updateHeight(i,height,anchor)
+      if(delta){adjust+=scrollAdjust;schedule()}
+    }
+  })
+  function draw(y:number){
+    const height=list.clientHeight||520
+    const atEnd=list.scrollTop>0&&list.scrollTop+height>=list.scrollHeight-1
+    const active=document.activeElement?.closest<HTMLElement>('[data-trash-index]')
+    const pinned=active&&host.contains(active)?[Number(active.dataset.trashIndex)]:undefined
+    const view=virtual.computeWindow(y,height,performance.now(),pinned)
+    const keep=new Set(view.mountedIndices)
+    anchor=view.anchorIndex
+    for(const [i,row] of mounted){
+      if(keep.has(i))continue
+      observer.unobserve(row)
+      mounted.delete(i)
+      row.remove()
+    }
+    let next:Element|null=host.firstElementChild,offset=0
+    for(const i of view.mountedIndices){
+      let row=mounted.get(i)
+      if(!row){
+        row=item(i)
+        mounted.set(i,row)
+        host.insertBefore(row,next)
+        observer.observe(row)
+      }else next=row.nextElementSibling
+      const gap=Math.max(0,toVisualTop(virtual.tree.offsetOf(i),y,view.mapping)-offset)
+      row.style.marginTop=gap+'px'
+      offset+=gap+virtual.tree.get(i)
+    }
+    host.style.paddingBottom=Math.max(0,view.mapping.virtualHeight-offset)+'px'
+    if(atEnd)list.scrollTop=list.scrollHeight
+    else if(adjust)list.scrollTop=y
+    adjust=0
+  }
+  draw(top)
+  list.replaceChildren(host)
+  list.scrollTop=top
+  // Native animated End aims at the old estimate. More wrapping during
+  // that animation can otherwise leave the last rows off screen.
+  function jump(event:KeyboardEvent){
+    if(event.defaultPrevented||event.isComposing||event.altKey||event.metaKey||event.ctrlKey||
+       event.key!=='Home'&&event.key!=='End')return
+    event.preventDefault()
+    adjust=0
+    list.scrollTop=event.key==='Home'?0:list.scrollHeight
+  }
+  list.addEventListener('keydown',jump)
+  list.addEventListener('scroll',schedule,{passive:true})
+  observer.observe(list)
+  return ()=>{
+    list.removeAttribute('tabindex')
+    list.removeEventListener('keydown',jump)
+    list.removeEventListener('scroll',schedule)
+    observer.disconnect()
+    cancelAnimationFrame(frame)
+  }
+}
 function trashView(initialQuery = '', initialKind = 'all'){
   const list=div('trash-list')
+  list.setAttribute('aria-label',L('回收站','Trash'))
+  const current=viewOwner()
   const filters=div('trash-filters')
   const foot=div('modal-foot trash-foot')
   let kind=initialKind
+  let release:(()=>void)|undefined,previous=''
   const searchBox=input(initialQuery,L('搜索回收站中的页面或数据库…','Search pages or databases in trash…'),render)
   const canRestore=(p:Page)=>{
     const {doc,team}=S
@@ -430,8 +564,18 @@ function trashView(initialQuery = '', initialKind = 'all'){
   }
   function render(){
     const doc=S.doc
-    if(!doc)return
+    if(!doc||!current()){
+      release?.()
+      list.replaceChildren()
+      filters.replaceChildren()
+      foot.replaceChildren()
+      return
+    }
     const term=searchBox.value.trim().toLowerCase()
+    const key=kind+':'+term,top=previous===key?list.scrollTop:0
+    previous=key
+    release?.()
+    release=undefined
     const allDbs=Object.values(doc.dbs).filter((db):db is Database & {trash:number}=>!!db.trash&&!!db.removed).sort((a,b)=>b.trash-a.trash)
     const allPages=Object.values(doc.pages).filter((p):p is Page & {trash:number}=>!!p.trash&&!(p.db&&doc.dbs[p.db]?.trash)).sort((a,b)=>b.trash-a.trash)
     const totalAll=allDbs.length+allPages.length
@@ -445,15 +589,21 @@ function trashView(initialQuery = '', initialKind = 'all'){
       ['pages',L('页面','Pages'),allPages.length],
       ['dbs',L('数据库','Databases'),allDbs.length],
     ]
-    filters.replaceChildren(...filterTabs.map(([id,txt,n])=>btn(null,txt+' ('+n+')',()=>{kind=id;render()},'btn small trash-chip'+(kind===id?' active':''))))
+    filters.replaceChildren(...filterTabs.map(([id,txt,n])=>{
+      const tab=btn(null,txt+' ('+n+')',()=>{
+        kind=id;render()
+        $('.active',filters)?.focus({preventScroll:true})
+      },'btn small trash-chip'+(kind===id?' active':''))
+      tab.setAttribute('aria-pressed',String(kind===id))
+      return tab
+    }))
 
-    const rows=[]
-    for(const db of showDbs){
+    const dbRow=(db:typeof showDbs[number])=>{
       const host=doc.pages[db.page]
       const parentTable=blockingDatabase(doc,host)
       const restorable=!parentTable&&canRestoreDb(db)
       const purgeable=canPurgeDb(db)
-      rows.push(div('trash-row',icon('table',18),
+      return div('trash-row',icon('table',18),
         div('grow',
           div('truncate',db.title||L('未命名数据库','Untitled database')),
           div('trash-meta',span('',dbOriginOf(db)),span('','·'),span('',prettyTime(db.trash,true))),
@@ -468,13 +618,13 @@ function trashView(initialQuery = '', initialKind = 'all'){
           (db.title||L('未命名数据库','Untitled database'))+L(' 及其全部记录将被彻底移除，无法恢复。',' and all its records will be removed permanently.'),
           ()=>{if(S.doc?.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))return
             change(L('永久删除数据库','Delete database permanently'),()=>S.doc&&purgeDatabase(S.doc,db,canClean),true,null);trashView(searchBox.value,kind)},
-          L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
+          L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null)
     }
-    for(const p of showPages){
+    const pageRow=(p:typeof showPages[number])=>{
       const parentTable=blockingDatabase(doc,p)
       const restorable=!parentTable&&canRestore(p)
       const purgeable=canPurgePage(p)
-      rows.push(div('trash-row',pageIcon(p),
+      return div('trash-row',pageIcon(p),
         div('grow',
           div('truncate',title(p)),
           div('trash-meta',span('',originOf(p)),span('','·'),span('',prettyTime(p.trash,true))),
@@ -494,27 +644,29 @@ function trashView(initialQuery = '', initialKind = 'all'){
           title(p)+L(' 及其子页面将从工作区彻底移除。',' and its subpages will be removed permanently.'),
           ()=>{if(S.doc?.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p))return
             change(L('永久删除','Delete permanently'),()=>S.doc&&purgePage(S.doc,p,undefined,canClean),true,null);trashView(searchBox.value,kind)},
-          L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
+          L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null)
     }
 
-    if(!rows.length){
+    const shownCount=showDbs.length+showPages.length
+    if(!shownCount){
+      list.removeAttribute('role')
       list.replaceChildren(div('empty-state',icon('trash',32),
         totalAll?L('没有匹配的回收站项目','No matching items in trash'):L('回收站为空','No pages in trash')))
-    }else list.replaceChildren(...rows)
+    }else release=trashWindow(list,shownCount,i=>
+      i<showDbs.length?dbRow(showDbs[i]):pageRow(showPages[i-showDbs.length]),top,render)
 
-    // Restore containers first. A filtered list must never implicitly
-    // untrash an outer database just to show one of its nested tables.
-    const restorableDbs=showDbs.filter(canRestoreDb).sort((a,b)=>
-      ancestors(doc,a.page).length-ancestors(doc,b.page).length)
-    const restorablePages=showPages.filter(p=>canRestore(p))
     const purgeableDbs=allDbs.filter(db=>canPurgeDb(db))
     const purgeablePages=allPages.filter(p=>canPurgePage(p))
     const purgeCount=purgeableDbs.length+purgeablePages.length
-    const shownCount=rows.length
     const summaryText=totalAll===shownCount
       ?L('共 '+totalAll+' 项','Total '+totalAll)
       :L('显示 '+shownCount+' / '+totalAll+' 项','Showing '+shownCount+' / '+totalAll)
     const restoreBtn=btn('undo',L('全部恢复','Restore all'),()=>{
+      // Restore all filtered results, including offscreen rows. Containers
+      // must be restored first, without untrashing a filtered-out database.
+      const restorableDbs=showDbs.filter(canRestoreDb).sort((a,b)=>
+        ancestors(doc,a.page).length-ancestors(doc,b.page).length)
+      const restorablePages=showPages.filter(canRestore)
       let count=0
       change(L('批量恢复','Restore all'),()=>{
         if(!S.doc)return
@@ -524,8 +676,8 @@ function trashView(initialQuery = '', initialKind = 'all'){
       if(count)toast(L('已恢复 ','Restored ')+count+L(' 项',' items'))
       render()
     },'btn border')
-    restoreBtn.disabled=!restorableDbs.some(db=>!blockingDatabase(doc,doc.pages[db.page]))&&
-      !restorablePages.some(p=>!blockingDatabase(doc,p))
+    restoreBtn.disabled=!showDbs.some(db=>canRestoreDb(db)&&!blockingDatabase(doc,doc.pages[db.page]))&&
+      !showPages.some(p=>canRestore(p)&&!blockingDatabase(doc,p))
     const skippedOthers=totalAll-purgeCount
     const emptyBtn=btn('trash',L('清空回收站','Empty trash'),()=>confirmAction(
       L('清空回收站？','Empty trash?'),
@@ -547,7 +699,8 @@ function trashView(initialQuery = '', initialKind = 'all'){
     foot.replaceChildren(span('meta trash-summary',summaryText),grow(),restoreBtn,emptyBtn)
   }
   render()
-  modal([modalHead(L('回收站','Trash')),div('modal-body stack',div('trash-toolbar',searchBox,filters),list),foot],{width:620})
+  modal([modalHead(L('回收站','Trash')),div('modal-body stack',div('trash-toolbar',searchBox,filters),list),foot],
+    {width:620,close:()=>release?.()})
 }
 export function searchTerm(value:string){
   const term=value.trim()

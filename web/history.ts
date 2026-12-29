@@ -5,15 +5,58 @@ import {clone,block} from './model.js'
 import {plain} from './rich.js'
 import {animateUI,flashCopied} from './motion.js'
 
+// Read-only text for the menu and history. Only flat, attribute-free
+// pairs are known to have the same text as the canonical editor parser.
+export function displayPlain(html?:string|null):string{
+  if(!html||html==='<br>')return ''
+  if(typeof html==='string'&&!/[&\0\r]/.test(html)){
+    if(!html.includes('<'))return html
+    const text=html.replace(/<(b|i|strong|em|u|mark|code|s|del|strike|kbd|sup|sub)>([^<]*)<\/\1>|<br[ \t\n\f]*\/?>/gi,
+      (_,tag,body)=>tag?body:'\n')
+    if(!text.includes('<')&&text!=='\n')return text
+  }
+  return plain(html)
+}
+
+export function historyPreview(){
+  return div({class:'history-preview',tabindex:0,role:'region','aria-label':L('版本预览','Version preview')})
+}
+
+// Keep all selectable text and block boundaries in the document. The
+// browser can skip layout of distant groups until scrolling or native find.
+export function historyBody<T extends {type:string}>(blocks:readonly T[],textOf:(b:T)=>string,line:(b:T,text:string)=>unknown){
+  const content=document.createDocumentFragment(),text:string[]=[]
+  const size=32
+  // Leave at least two groups at their natural height so End and thumb
+  // dragging can reach the real last line, even with many wrapped lines.
+  const boundary='contentVisibility' in document.documentElement.style
+    ?Math.max(0,Math.floor(blocks.length/size)-2)*size:0
+  let parent:HTMLElement|DocumentFragment=content
+  for(const [i,b] of blocks.entries()){
+    if(i===boundary)parent=content
+    else if(i<boundary&&i%size===0){
+      parent=div('version-group')
+      parent.style.contentVisibility='auto'
+      parent.style.containIntrinsicBlockSize='auto '+size*3.5+'em'
+      content.append(parent)
+    }
+    const value=textOf(b)
+    text.push(value)
+    const row=div('version-block kind-'+b.type,line(b,value))
+    if(boundary&&i<=boundary&&i%size===0)row.style.marginBlockStart='0'
+    parent.append(row)
+  }
+  return {content,text}
+}
 function previewText(doc:NotebookDoc,b:Block):string{
   if(b.type==='database')return '▦ '+((b.db&&doc.dbs[b.db]?.title)||L('数据库','Database'))
   if(b.type==='page'||b.type==='link')return '↗ '+title(b.page?doc.pages[b.page]:undefined)
   if(b.type==='divider')return '────────'
-  if(b.type==='table')return (b.cells??[]).map(r=>r.map(plain).join('  │  ')).join('\n')
+  if(b.type==='table')return (b.cells??[]).map(r=>r.map(displayPlain).join('  │  ')).join('\n')
   if(b.media)return '⧉ '+(b.media.name||'')+(b.caption?' · '+b.caption:'')
   if(b.type==='bookmark')return b.url||''
   const prefix=b.type==='todo'?(b.checked?'✓ ':'□ '):b.type==='bullet'?'• ':b.type==='quote'?'▎':''
-  return prefix+plain(b.html||'')
+  return prefix+displayPlain(b.html)
 }
 function previewLine(b:Block,text:string){
   if(b.type==='divider')return h('hr')
@@ -52,7 +95,7 @@ export async function pageHistory(p:Page){
     if(!S.store)return
     const store=S.store
     const versions=await store.history()
-    const list=div('history-index'),preview=div('history-preview'),footer=div('modal-foot')
+    const list=div('history-index'),preview=historyPreview(),footer=div('modal-foot')
     if(!versions.length)return toast(L('尚无历史版本','No history yet'))
     let sequence=0
     async function pick(v:typeof versions[number],el:Element){
@@ -76,14 +119,14 @@ export async function pageHistory(p:Page){
         footer.replaceChildren()
         return
       }
-      const entries=old.blocks.map(b=>({b,text:previewText(doc,b)}))
+      const {content,text}=historyBody(old.blocks,b=>previewText(doc,b),previewLine)
       const time=new Date(v.edited).toLocaleString(L('zh-CN','en-US'))
       preview.replaceChildren(span('muted',time+' · v'+v.rev),h('h2','version-title',old.icon||'',title(old)),
-        ...entries.map(x=>div('version-block kind-'+x.b.type,previewLine(x.b,x.text))))
+        content)
       preview.scrollTop=0
       if(switching)animateUI(preview,[{opacity:0.55,translate:'0 4px'},{opacity:1,translate:'0 0'}],165)
       footer.replaceChildren()
-      footer.append(btn('duplicate',L('复制纯文本','Copy text'),(_e:MouseEvent,t:HTMLButtonElement)=>{copyText([title(old),...entries.map(x=>x.text)].join('\n'));flashCopied(t)},'btn subtle'),
+      footer.append(btn('duplicate',L('复制纯文本','Copy text'),(_e:MouseEvent,t:HTMLButtonElement)=>{copyText([title(old),...text].join('\n'));flashCopied(t)},'btn subtle'),
         grow(),btn(null,L('工作区版本','Workspace history'),showHistory,'btn border'))
       if(!p.locked&&v.rev!==S.rev&&!p.database){
         footer.append(btn(null,L('恢复本页','Restore page'),()=>confirmAction(L('恢复这一页？','Restore this page?'),

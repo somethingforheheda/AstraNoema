@@ -311,6 +311,13 @@ declare module '*/public/navigation.js' {
   export function search(initial?: string, options?: SearchOptions): void
 }
 
+declare module '*/public/history.js' {
+  type Block = import('./net').Block
+  export function displayPlain(html?: string | null): string
+  export function historyPreview(): HTMLElement
+  export function historyBody(blocks: readonly Block[], textOf: (b: Block) => string, line: (b: Block, text: string) => unknown):
+    { content: DocumentFragment; text: string[] }
+}
 declare module '*/public/rich.js' {
   type Block = import('./net').Block
   export function plain(html?: string | null): string

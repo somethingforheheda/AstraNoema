@@ -4,15 +4,51 @@ import {h, div, span, btn, grow, icon, note, modal, modalHead, toast, copyText, 
 import {clone, block} from './model.js'
 import {plain} from './rich.js'
 import {animateUI, flashCopied} from './motion.js'
+function displayPlain(html) {
+  if (!html || html === "<br>") return "";
+  if (typeof html === "string" && !/[&\0\r]/.test(html)) {
+    if (!html.includes("<")) return html;
+    const text = html.replace(
+      /<(b|i|strong|em|u|mark|code|s|del|strike|kbd|sup|sub)>([^<]*)<\/\1>|<br[ \t\n\f]*\/?>/gi,
+      (_, tag, body) => tag ? body : "\n"
+    );
+    if (!text.includes("<") && text !== "\n") return text;
+  }
+  return plain(html);
+}
+function historyPreview() {
+  return div({ class: "history-preview", tabindex: 0, role: "region", "aria-label": L("\u7248\u672C\u9884\u89C8", "Version preview") });
+}
+function historyBody(blocks, textOf, line) {
+  const content = document.createDocumentFragment(), text = [];
+  const size = 32;
+  const boundary = "contentVisibility" in document.documentElement.style ? Math.max(0, Math.floor(blocks.length / size) - 2) * size : 0;
+  let parent = content;
+  for (const [i, b] of blocks.entries()) {
+    if (i === boundary) parent = content;
+    else if (i < boundary && i % size === 0) {
+      parent = div("version-group");
+      parent.style.contentVisibility = "auto";
+      parent.style.containIntrinsicBlockSize = "auto " + size * 3.5 + "em";
+      content.append(parent);
+    }
+    const value = textOf(b);
+    text.push(value);
+    const row = div("version-block kind-" + b.type, line(b, value));
+    if (boundary && i <= boundary && i % size === 0) row.style.marginBlockStart = "0";
+    parent.append(row);
+  }
+  return { content, text };
+}
 function previewText(doc, b) {
   if (b.type === "database") return "\u25A6 " + (b.db && doc.dbs[b.db]?.title || L("\u6570\u636E\u5E93", "Database"));
   if (b.type === "page" || b.type === "link") return "\u2197 " + title(b.page ? doc.pages[b.page] : void 0);
   if (b.type === "divider") return "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500";
-  if (b.type === "table") return (b.cells ?? []).map((r) => r.map(plain).join("  \u2502  ")).join("\n");
+  if (b.type === "table") return (b.cells ?? []).map((r) => r.map(displayPlain).join("  \u2502  ")).join("\n");
   if (b.media) return "\u29C9 " + (b.media.name || "") + (b.caption ? " \xB7 " + b.caption : "");
   if (b.type === "bookmark") return b.url || "";
   const prefix = b.type === "todo" ? b.checked ? "\u2713 " : "\u25A1 " : b.type === "bullet" ? "\u2022 " : b.type === "quote" ? "\u258E" : "";
-  return prefix + plain(b.html || "");
+  return prefix + displayPlain(b.html);
 }
 function previewLine(b, text) {
   if (b.type === "divider") return h("hr");
@@ -53,7 +89,7 @@ async function pageHistory(p) {
     if (!S.store) return;
     const store = S.store;
     const versions = await store.history();
-    const list = div("history-index"), preview = div("history-preview"), footer = div("modal-foot");
+    const list = div("history-index"), preview = historyPreview(), footer = div("modal-foot");
     if (!versions.length) return toast(L("\u5C1A\u65E0\u5386\u53F2\u7248\u672C", "No history yet"));
     let sequence = 0;
     async function pick(v, el) {
@@ -77,19 +113,19 @@ async function pageHistory(p) {
         footer.replaceChildren();
         return;
       }
-      const entries = old.blocks.map((b) => ({ b, text: previewText(doc, b) }));
+      const { content, text } = historyBody(old.blocks, (b) => previewText(doc, b), previewLine);
       const time = new Date(v.edited).toLocaleString(L("zh-CN", "en-US"));
       preview.replaceChildren(
         span("muted", time + " \xB7 v" + v.rev),
         h("h2", "version-title", old.icon || "", title(old)),
-        ...entries.map((x) => div("version-block kind-" + x.b.type, previewLine(x.b, x.text)))
+        content
       );
       preview.scrollTop = 0;
       if (switching) animateUI(preview, [{ opacity: 0.55, translate: "0 4px" }, { opacity: 1, translate: "0 0" }], 165);
       footer.replaceChildren();
       footer.append(
         btn("duplicate", L("\u590D\u5236\u7EAF\u6587\u672C", "Copy text"), (_e, t) => {
-          copyText([title(old), ...entries.map((x) => x.text)].join("\n"));
+          copyText([title(old), ...text].join("\n"));
           flashCopied(t);
         }, "btn subtle"),
         grow(),
@@ -118,4 +154,4 @@ async function pageHistory(p) {
     fail(err);
   }
 }
-export {pageHistory}
+export {displayPlain, historyBody, historyPreview, pageHistory}

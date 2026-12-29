@@ -1,6 +1,6 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
 import {S, copyAccess, activeWorkspaceName, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, canEditStructure, canDescribeDatabase, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
-import {pageHistory} from './history.js'
+import {displayPlain, pageHistory} from './history.js'
 import {collectionSection, currentCollection, watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
 import {phraseWeight, matchWeight} from './search-rank.js'
@@ -9,7 +9,7 @@ import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
 import {windowTitle, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restoreParent, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, moveTo, invalidateDB, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput, captureFocusHint, restoreFocus, isFocusableVisible, rebindMenuIn, menuAnchoredIn} from './ui.js'
-import {plain} from './rich.js'
+import {AdaptiveVirtualizer, toVisualTop} from './db-virtual.js'
 import {setupSideMotion, slideSidebar, pulse, flashCopied, positions, reorder, motionPreference, reveal, animateUI} from './motion.js'
 const small = () => matchMedia("(max-width:760px)").matches;
 function recent() {
@@ -249,17 +249,51 @@ function editedTime(stamp) {
   if (minutes < 10080) return relative.format(-Math.floor(minutes / 1440), "day");
   return prettyTime(stamp);
 }
+function* menuText(p) {
+  for (const b of p.blocks) {
+    if (b.html) yield displayPlain(b.html);
+    if (b.caption) yield b.caption;
+    for (const row of b.cells || []) for (const value of row) if (value) yield displayPlain(value);
+  }
+}
 function pageMenuMeta(p) {
-  let count = 0;
-  for (const b of p.blocks) for (const text of [plain(b.html || ""), b.caption || "", ...(b.cells || []).flat().map(plain)])
-    count += Array.from(text.replace(/\s/g, "")).length;
   const last = div("page-menu-date", prettyTime(p.updated, true));
+  const summary = span("meta", L("\u6B63\u5728\u7EDF\u8BA1\u5B57\u6570\u2026", "Counting characters\u2026"));
   const footer = div(
     "page-menu-meta",
     span("meta", L("\u4E0A\u6B21\u7F16\u8F91\u65E5\u671F", "Last edited")),
     last,
-    span("meta", L("\u6B63\u6587 ", "Content: ") + count + L(" \u5B57", " characters"))
+    summary
   );
+  const current = viewOwner();
+  function update(page2) {
+    if (S.team?.bodyPending?.(page2.id)) {
+      summary.textContent = L("\u6B63\u6587\u5C1A\u672A\u8F7D\u5165", "Content not loaded");
+      return;
+    }
+    const parts = menuText(page2), stamp = page2.updated, serial = S.editSerial;
+    let count = 0;
+    function step() {
+      const until = performance.now() + 3;
+      do {
+        const next = parts.next();
+        if (next.done) {
+          summary.textContent = L("\u6B63\u6587 ", "Content: ") + count + L(" \u5B57", " characters");
+          return;
+        }
+        const compact = next.value.replace(/\s/g, "");
+        count += /[\ud800-\udbff]/.test(compact) ? Array.from(compact).length : compact.length;
+      } while (performance.now() < until);
+      requestAnimationFrame(() => {
+        const live = S.doc?.pages[page2.id];
+        if (!current() || !summary.closest("#pop") || !live || !hasPageAccess(live)) return;
+        if (page2 === live && stamp === live.updated && serial === S.editSerial) step();
+        else update(live);
+      });
+    }
+    step();
+  }
+  update(p);
   if (S.team?.lastEdit) void S.team.lastEdit(p).then((edit) => {
     if (edit?.name && last.closest("#pop")) last.textContent = edit.name + " \xB7 " + prettyTime(edit.stamp || p.updated, true);
   });
@@ -456,11 +490,112 @@ function shortcutHelp() {
   ];
   modal([modalHead(L("\u5FEB\u6377\u952E", "Keyboard shortcuts")), div("modal-body", commands.map(([k, v]) => div("shortcut-row", span("", v), h("kbd", "", k))))], { width: 500 });
 }
+function trashWindow(list, total, make, top, refresh) {
+  function item2(i) {
+    const row = make(i);
+    row.dataset.trashIndex = String(i);
+    row.setAttribute("role", "listitem");
+    row.setAttribute("aria-posinset", String(i + 1));
+    row.setAttribute("aria-setsize", String(total));
+    return row;
+  }
+  list.setAttribute("role", "list");
+  if (total <= 48 || typeof ResizeObserver === "undefined") {
+    list.replaceChildren(...Array.from({ length: total }, (_, i) => item2(i)));
+    list.scrollTop = top;
+    return;
+  }
+  const host = div("trash-window"), mounted = /* @__PURE__ */ new Map();
+  const doc = S.doc, access = S.team?.access;
+  list.tabIndex = 0;
+  Object.assign(host.style, { display: "grid", gridTemplateColumns: "minmax(0,1fr)", overflowAnchor: "none" });
+  const virtual = new AdaptiveVirtualizer(6, 12);
+  virtual.resetUniform(total, 64);
+  let frame = 0, anchor = 0, adjust = 0;
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!host.isConnected) return;
+      if (doc !== S.doc || access !== S.team?.access) return refresh();
+      draw(list.scrollTop + adjust);
+    });
+  }
+  const observer = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.target === list) {
+        schedule();
+        continue;
+      }
+      const row = entry.target, i = Number(row.dataset.trashIndex);
+      const height = entry.borderBoxSize?.[0]?.blockSize || row.offsetHeight;
+      if (!height || mounted.get(i) !== row) continue;
+      const { delta, scrollAdjust } = virtual.updateHeight(i, height, anchor);
+      if (delta) {
+        adjust += scrollAdjust;
+        schedule();
+      }
+    }
+  });
+  function draw(y) {
+    const height = list.clientHeight || 520;
+    const atEnd = list.scrollTop > 0 && list.scrollTop + height >= list.scrollHeight - 1;
+    const active = document.activeElement?.closest("[data-trash-index]");
+    const pinned = active && host.contains(active) ? [Number(active.dataset.trashIndex)] : void 0;
+    const view = virtual.computeWindow(y, height, performance.now(), pinned);
+    const keep = new Set(view.mountedIndices);
+    anchor = view.anchorIndex;
+    for (const [i, row] of mounted) {
+      if (keep.has(i)) continue;
+      observer.unobserve(row);
+      mounted.delete(i);
+      row.remove();
+    }
+    let next = host.firstElementChild, offset = 0;
+    for (const i of view.mountedIndices) {
+      let row = mounted.get(i);
+      if (!row) {
+        row = item2(i);
+        mounted.set(i, row);
+        host.insertBefore(row, next);
+        observer.observe(row);
+      } else next = row.nextElementSibling;
+      const gap = Math.max(0, toVisualTop(virtual.tree.offsetOf(i), y, view.mapping) - offset);
+      row.style.marginTop = gap + "px";
+      offset += gap + virtual.tree.get(i);
+    }
+    host.style.paddingBottom = Math.max(0, view.mapping.virtualHeight - offset) + "px";
+    if (atEnd) list.scrollTop = list.scrollHeight;
+    else if (adjust) list.scrollTop = y;
+    adjust = 0;
+  }
+  draw(top);
+  list.replaceChildren(host);
+  list.scrollTop = top;
+  function jump(event) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    adjust = 0;
+    list.scrollTop = event.key === "Home" ? 0 : list.scrollHeight;
+  }
+  list.addEventListener("keydown", jump);
+  list.addEventListener("scroll", schedule, { passive: true });
+  observer.observe(list);
+  return () => {
+    list.removeAttribute("tabindex");
+    list.removeEventListener("keydown", jump);
+    list.removeEventListener("scroll", schedule);
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  };
+}
 function trashView(initialQuery = "", initialKind = "all") {
   const list = div("trash-list");
+  list.setAttribute("aria-label", L("\u56DE\u6536\u7AD9", "Trash"));
+  const current = viewOwner();
   const filters = div("trash-filters");
   const foot = div("modal-foot trash-foot");
   let kind = initialKind;
+  let release, previous = "";
   const searchBox = input(initialQuery, L("\u641C\u7D22\u56DE\u6536\u7AD9\u4E2D\u7684\u9875\u9762\u6216\u6570\u636E\u5E93\u2026", "Search pages or databases in trash\u2026"), render);
   const canRestore = (p) => {
     const { doc, team } = S;
@@ -500,8 +635,18 @@ function trashView(initialQuery = "", initialKind = "all") {
   }
   function render() {
     const doc = S.doc;
-    if (!doc) return;
+    if (!doc || !current()) {
+      release?.();
+      list.replaceChildren();
+      filters.replaceChildren();
+      foot.replaceChildren();
+      return;
+    }
     const term = searchBox.value.trim().toLowerCase();
+    const key = kind + ":" + term, top = previous === key ? list.scrollTop : 0;
+    previous = key;
+    release?.();
+    release = void 0;
     const allDbs = Object.values(doc.dbs).filter((db) => !!db.trash && !!db.removed).sort((a, b) => b.trash - a.trash);
     const allPages = Object.values(doc.pages).filter((p) => !!p.trash && !(p.db && doc.dbs[p.db]?.trash)).sort((a, b) => b.trash - a.trash);
     const totalAll = allDbs.length + allPages.length;
@@ -514,17 +659,21 @@ function trashView(initialQuery = "", initialKind = "all") {
       ["pages", L("\u9875\u9762", "Pages"), allPages.length],
       ["dbs", L("\u6570\u636E\u5E93", "Databases"), allDbs.length]
     ];
-    filters.replaceChildren(...filterTabs.map(([id, txt, n]) => btn(null, txt + " (" + n + ")", () => {
-      kind = id;
-      render();
-    }, "btn small trash-chip" + (kind === id ? " active" : ""))));
-    const rows = [];
-    for (const db of showDbs) {
+    filters.replaceChildren(...filterTabs.map(([id, txt, n]) => {
+      const tab = btn(null, txt + " (" + n + ")", () => {
+        kind = id;
+        render();
+        $(".active", filters)?.focus({ preventScroll: true });
+      }, "btn small trash-chip" + (kind === id ? " active" : ""));
+      tab.setAttribute("aria-pressed", String(kind === id));
+      return tab;
+    }));
+    const dbRow = (db) => {
       const host = doc.pages[db.page];
       const parentTable = blockingDatabase(doc, host);
       const restorable = !parentTable && canRestoreDb(db);
       const purgeable = canPurgeDb(db);
-      rows.push(div(
+      return div(
         "trash-row",
         icon("table", 18),
         div(
@@ -550,13 +699,13 @@ function trashView(initialQuery = "", initialKind = "all") {
           true,
           () => trashView(searchBox.value, kind)
         ), "danger") : null
-      ));
-    }
-    for (const p of showPages) {
+      );
+    };
+    const pageRow = (p) => {
       const parentTable = blockingDatabase(doc, p);
       const restorable = !parentTable && canRestore(p);
       const purgeable = canPurgePage(p);
-      rows.push(div(
+      return div(
         "trash-row",
         pageIcon(p),
         div(
@@ -589,23 +738,24 @@ function trashView(initialQuery = "", initialKind = "all") {
           true,
           () => trashView(searchBox.value, kind)
         ), "danger") : null
-      ));
-    }
-    if (!rows.length) {
+      );
+    };
+    const shownCount = showDbs.length + showPages.length;
+    if (!shownCount) {
+      list.removeAttribute("role");
       list.replaceChildren(div(
         "empty-state",
         icon("trash", 32),
         totalAll ? L("\u6CA1\u6709\u5339\u914D\u7684\u56DE\u6536\u7AD9\u9879\u76EE", "No matching items in trash") : L("\u56DE\u6536\u7AD9\u4E3A\u7A7A", "No pages in trash")
       ));
-    } else list.replaceChildren(...rows);
-    const restorableDbs = showDbs.filter(canRestoreDb).sort((a, b) => ancestors(doc, a.page).length - ancestors(doc, b.page).length);
-    const restorablePages = showPages.filter((p) => canRestore(p));
+    } else release = trashWindow(list, shownCount, (i) => i < showDbs.length ? dbRow(showDbs[i]) : pageRow(showPages[i - showDbs.length]), top, render);
     const purgeableDbs = allDbs.filter((db) => canPurgeDb(db));
     const purgeablePages = allPages.filter((p) => canPurgePage(p));
     const purgeCount = purgeableDbs.length + purgeablePages.length;
-    const shownCount = rows.length;
     const summaryText = totalAll === shownCount ? L("\u5171 " + totalAll + " \u9879", "Total " + totalAll) : L("\u663E\u793A " + shownCount + " / " + totalAll + " \u9879", "Showing " + shownCount + " / " + totalAll);
     const restoreBtn = btn("undo", L("\u5168\u90E8\u6062\u590D", "Restore all"), () => {
+      const restorableDbs = showDbs.filter(canRestoreDb).sort((a, b) => ancestors(doc, a.page).length - ancestors(doc, b.page).length);
+      const restorablePages = showPages.filter(canRestore);
       let count = 0;
       change(L("\u6279\u91CF\u6062\u590D", "Restore all"), () => {
         if (!S.doc) return;
@@ -615,18 +765,18 @@ function trashView(initialQuery = "", initialKind = "all") {
       if (count) toast(L("\u5DF2\u6062\u590D ", "Restored ") + count + L(" \u9879", " items"));
       render();
     }, "btn border");
-    restoreBtn.disabled = !restorableDbs.some((db) => !blockingDatabase(doc, doc.pages[db.page])) && !restorablePages.some((p) => !blockingDatabase(doc, p));
+    restoreBtn.disabled = !showDbs.some((db) => canRestoreDb(db) && !blockingDatabase(doc, doc.pages[db.page])) && !showPages.some((p) => canRestore(p) && !blockingDatabase(doc, p));
     const skippedOthers = totalAll - purgeCount;
     const emptyBtn = btn("trash", L("\u6E05\u7A7A\u56DE\u6536\u7AD9", "Empty trash"), () => confirmAction(
       L("\u6E05\u7A7A\u56DE\u6536\u7AD9\uFF1F", "Empty trash?"),
       L("\u5C06\u6C38\u4E45\u5220\u9664\u56DE\u6536\u7AD9\u4E2D\u5C5E\u4E8E\u4F60\u7684 ", "Permanently delete your ") + purgeCount + L(" \u9879\u5185\u5BB9\uFF08\u542B\u5B50\u9875\u9762\u548C\u6570\u636E\u5E93\uFF09\uFF0C\u6B64\u64CD\u4F5C\u4E0D\u53EF\u64A4\u9500\u3002", " items (including subpages and databases). This cannot be undone.") + (skippedOthers > 0 ? L("\uFF08\u53E6\u6709 " + skippedOthers + " \u9879\u4ED6\u4EBA\u6240\u6709\u7684\u5171\u4EAB\u5185\u5BB9\u5C06\u88AB\u4FDD\u7559\uFF09", " (" + skippedOthers + " shared items owned by others will be kept.)") : ""),
       () => {
-        const current = S.doc;
-        if (!current) return;
-        if (purgeableDbs.some((db) => current.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) || purgeablePages.some((p) => current.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p))) return;
+        const current2 = S.doc;
+        if (!current2) return;
+        if (purgeableDbs.some((db) => current2.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) || purgeablePages.some((p) => current2.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p))) return;
         change(L("\u6E05\u7A7A\u56DE\u6536\u7AD9", "Empty trash"), () => {
-          for (const db of purgeableDbs) purgeDatabase(current, db, canClean);
-          for (const p of purgeablePages) if (current.pages[p.id]) purgePage(current, p, void 0, canClean);
+          for (const db of purgeableDbs) purgeDatabase(current2, db, canClean);
+          for (const p of purgeablePages) if (current2.pages[p.id]) purgePage(current2, p, void 0, canClean);
         }, true, null);
         toast(L("\u5DF2\u6E05\u7A7A\u56DE\u6536\u7AD9", "Trash emptied"));
         trashView(searchBox.value, kind);
@@ -639,7 +789,10 @@ function trashView(initialQuery = "", initialKind = "all") {
     foot.replaceChildren(span("meta trash-summary", summaryText), grow(), restoreBtn, emptyBtn);
   }
   render();
-  modal([modalHead(L("\u56DE\u6536\u7AD9", "Trash")), div("modal-body stack", div("trash-toolbar", searchBox, filters), list), foot], { width: 620 });
+  modal(
+    [modalHead(L("\u56DE\u6536\u7AD9", "Trash")), div("modal-body stack", div("trash-toolbar", searchBox, filters), list), foot],
+    { width: 620, close: () => release?.() }
+  );
 }
 function searchTerm(value) {
   const term = value.trim();

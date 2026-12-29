@@ -334,7 +334,8 @@ async function revisions() {
   let release
   async function read(rev) {
     if(rev===1)await new Promise(resolve=>{release=resolve})
-    return {...home,title:'Revision '+rev,blocks:[block('text','Text '+rev)]}
+    const lines=Array.from({length:256},(_,i)=>block('text','',{html:'<b>段落 '+i+'</b> &amp; 🍃<br>第二行'}))
+    return {...home,title:'Revision '+rev,blocks:[block('text','Text '+rev),...lines,block('text','末页 '+rev)]}
   }
   store.history=async()=>versions
   store.load=async rev=>({doc:{pages:{host:await read(rev)}}})
@@ -366,7 +367,14 @@ async function revisions() {
       await until(()=>preview.textContent.includes('Text 1'),'new revision')
       check(!preview.hasAttribute('aria-busy'),'finished loading revision')
       glide(preview,'revision preview')
+      const lines=all('.version-block',preview)
+      check(lines.length===258&&lines[1].textContent==='段落 0 & 🍃\n第二行','all rich history rows remain readable')
+      const selection=getSelection()
+      selection.setBaseAndExtent(lines.at(-1).firstChild,4,lines[0].firstChild,0)
+      check(selection.toString().includes('段落 173 & 🍃\n第二行')&&selection.toString().endsWith('末页 1'),'select across groups')
+      selection.removeAllRanges()
       copied(q('#dialog .modal-foot button'),'Text 1')
+      check(window.qa.copied.endsWith('末页 1')&&!window.qa.copied.includes('末页 2'),'copies only the selected version in full')
       ui.closeModal();end(document)
     }
     S.team.info.canCreate=false

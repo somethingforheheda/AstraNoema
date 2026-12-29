@@ -178,6 +178,61 @@ test('A moved page inherits its new space and does not return to the former spac
     assert.equal((await admin('sync')).areas.moving, 'mine')
   }))
 
+test('trash keeps focus and ordering in a bounded list but restores every filtered match', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, seed, open } = await setup(base, browser)
+    const now = Date.now()
+    const deleted = Array.from({ length: 150 }, (_, i) => ({
+      ...note('old' + i), title: (i < 90 ? '归档' : '保留') + i, trash: now - i * 1000,
+    }))
+    await seed(admin, [note('active'), ...deleted])
+    const p = await open('active', true)
+    try {
+      await p.locator('#sidebar .bl-side-trash').click()
+      const list = p.locator('#dialog .trash-list')
+      const rows = list.locator('.trash-row')
+      const first = rows.first().locator('[aria-label="恢复"]')
+      await first.focus()
+      assert.equal(await rows.first().locator('.truncate').innerText(), '归档0')
+      assert.ok(await rows.count() < 60)
+      await p.keyboard.press('End')
+      await list.locator('[aria-posinset="150"]').waitFor()
+      assert.equal(await rows.last().locator('.truncate').innerText(), '保留149')
+      assert.equal(await first.evaluate(el => el === document.activeElement), true)
+      assert.ok(await rows.count() < 60)
+      await p.locator('#dialog input').first().fill('归档')
+      await list.locator('[aria-posinset="1"][aria-setsize="90"]').waitFor()
+      assert.equal(await list.evaluate(el => el.scrollTop), 0)
+      assert.match(await p.locator('#dialog .trash-summary').innerText(), /90 \/ 150/)
+      const restore = p.locator('#dialog .trash-foot button[aria-label="全部恢复"]')
+      await Promise.all([saved(p), restore.click()])
+      const { doc } = await admin('sync')
+      for (const [i, page] of deleted.entries()) assert.equal(!!doc.pages[page.id].trash, i >= 90)
+      await list.locator('.empty-state').waitFor()
+    } finally {
+      await p.context().close()
+    }
+  }))
+
+test('page menu counts Unicode scalars, literal captions, entities and rich table cells', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, seed, open } = await setup(base, browser)
+    const rich = '<b>风🍃</b><br><mark>月</mark> 下'
+    const lines = Array.from({ length: 128 }, (_, i) => text('line' + i, rich))
+    lines.push({ ...text('tail', '<u>水<i>色</i></u>&amp;&nbsp;e\u0301'), caption: '图 <甲>' })
+    lines.push({ id: 'grid', type: 'table', html: '', widths: [150, 150], cells: [['<b>春</b>', '日 &lt; 🌞']] })
+    await seed(admin, [note('paper', lines)])
+    const p = await open('paper', true)
+    try {
+      await p.locator('#bar button[aria-label="更多操作"]').first().click()
+      const meta = p.locator('#pop .page-menu-meta')
+      const count = 128 * 4 + Array.from('水色&e\u0301图<甲>春日<🌞').length
+      await soon(async () => (await meta.innerText()).includes('正文 ' + count + ' 字'), 'wrong page character count')
+    } finally {
+      await p.context().close()
+    }
+  }))
+
 test('trash restores only writable placements and never edits a read-only referrer on purge', async () =>
   withWorkspace(async (base, browser) => {
     const { admin, editor, grant, open } = await setup(base, browser)

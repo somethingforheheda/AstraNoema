@@ -1,6 +1,6 @@
 import { S, title, change, undo, afterPageSave, canArrangeDatabase, viewOwner } from '../public/state.js'
 import { clone, normalizeColumnGroups, same, sameBlockSlot, uid, visibleLabel } from '../public/model.js'
-import { plain } from '../public/rich.js'
+import { displayPlain, historyBody, historyPreview } from '../public/history.js'
 import { animateUI, flashCopied } from '../public/motion.js'
 import {
   h, icon, append, div, span, btn, grow, modal, modalHead, closeModal, isModal, hasPop,
@@ -23,7 +23,7 @@ function historyBlockText(b: Block): string {
   if (b.type === 'divider') return '────────'
   if (b.type === 'table') {
     const rows = Array.isArray(b.cells) ? b.cells.filter((r): r is unknown[] => Array.isArray(r)) : []
-    return rows.map((r) => r.map((cell) => plain(typeof cell === 'string' ? cell : null)).join('  │  ')).join('\n')
+    return rows.map((r) => r.map((cell) => displayPlain(typeof cell === 'string' ? cell : null)).join('  │  ')).join('\n')
   }
   if (isRecord(b.media)) {
     const mediaName = nonEmptyString(b.media.name) || L('附件', 'Attachment')
@@ -32,7 +32,7 @@ function historyBlockText(b: Block): string {
   }
   if (b.type === 'bookmark') return nonEmptyString(b.name) || nonEmptyString(b.url) || L('网页书签', 'Web bookmark')
   const prefix = b.type === 'todo' ? (b.checked ? '✓ ' : '□ ') : b.type === 'bullet' ? '• ' : b.type === 'quote' ? '▎' : ''
-  return prefix + plain(b.html || '')
+  return prefix + displayPlain(b.html)
 }
 function historyBlockLine(b: Block, text: string) {
   if (b.type === 'divider') return h('hr')
@@ -229,7 +229,7 @@ export async function showPageHistory({ page: p, version, revisions, current, re
     return
   }
   const list = div('history-index')
-  const preview = div('history-preview')
+  const preview = historyPreview()
   const footer = div('modal-foot')
   const latestRev = revisions[0]?.rev
   let seq = 0
@@ -302,12 +302,12 @@ export async function showPageHistory({ page: p, version, revisions, current, re
       if (old?.id !== id) throw Error(L('历史版本不可用，请重新加载', 'Version unavailable, please reload'))
       preview.style.opacity = ''
       preview.removeAttribute('aria-busy')
-      const entries = (old.blocks || []).map(b => ({ b, text: historyBlockText(b) }))
+      const { content, text } = historyBody(old.blocks || [], historyBlockText, historyBlockLine)
       const meta = (r.name ? r.name + ' · ' : '') + prettyTime(r.stamp, true) + ' · v' + r.rev + (r.label ? ' · ' + r.label : '')
       preview.replaceChildren(
         span('muted', meta),
         h('h2', 'version-title', nonEmptyString(old.icon), old.title || L('无标题', 'Untitled')),
-        ...entries.map(x => div('version-block kind-' + x.b.type, historyBlockLine(x.b, x.text))),
+        content,
       )
       preview.scrollTop = 0
       if (switching) animateUI(preview, [{ opacity: 0.55, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], 165)
@@ -317,7 +317,7 @@ export async function showPageHistory({ page: p, version, revisions, current, re
         footer,
         btn('duplicate', L('复制纯文本', 'Copy plain text'), (_e: Event, t: HTMLElement) => {
           if (!selected()) return
-          copyText([old.title || L('无标题', 'Untitled'), ...entries.map(x => x.text)].join('\n'))
+          copyText([old.title || L('无标题', 'Untitled'), ...text].join('\n'))
           flashCopied(t)
         }, 'btn subtle'),
         grow(),
