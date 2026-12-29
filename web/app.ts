@@ -3,7 +3,8 @@ import {pages,trashed,clamp} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,grow,pref,preferences,initUI,onBackdrop,fail,copyText,closeModal,isModal,hasPop,dismiss,stop,dragResize,tip,L,captureFocusHint,restoreFocus,isFocusableVisible,isComposingInput,rebindMenuIn} from './ui.js'
 import {setupNav,renderSidebar,syncSidebarActive,revealSidebarPage,renderBar,syncWindowTitle,topActions,sidebarClosed,search,recordVisit,hasPageAccess} from './navigation.js'
 import {setupDB,renderDatabase,refreshDatabase} from './database.js'
-import {setupEditor,documentView,jumpTo} from './editor.js'
+import {setupEditor,documentView,jumpTo,resetJumpReveals} from './editor.js'
+import {mountOutline} from './page-outline.js'
 import {caret,editorMark,restoreEditorMark} from './rich.js'
 import {setupTransfer} from './transfer.js'
 import {reconcileUploads} from './media.js'
@@ -32,6 +33,7 @@ const small=()=>matchMedia('(max-width:760px)').matches
 // DOM node in history.state, localStorage, or the synchronized notebook.
 type ReturnPoint={top:number,mark?:ReturnType<typeof editorMark>}
 const returnPoints=new Map<string,ReturnPoint>()
+let clearOutline: (()=>void)|undefined
 let cancelReturn: (()=>void)|undefined
 let lastPage: {id:string,parent?:string|null}|undefined
 function leavePoint(el:Element|null=document.activeElement){
@@ -141,7 +143,7 @@ function navigate(requested:Page|null|undefined,opts:NavigationOptions={}){
   S.team?.ai.leaveChatPage()
   clearTimeout(S.hoverTimer)
   S.releaseBlocks?.()
-  if(S.pageId!==requested?.id)S.store?.release()
+  if(S.pageId!==requested?.id){S.store?.release();resetJumpReveals()}
   dismiss()
   while(isModal())closeModal()
   if(!sessionActive()||!S.doc)return
@@ -394,6 +396,8 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
     renderPeek()
     return
   }
+  clearOutline?.()
+  clearOutline=undefined
   const top=mode==='reset'?0:scroll.scrollTop,prev=mode==='reset'?0:$('#peek .peek-scroll')?.scrollTop||0
   const before=mode==='reset'?null:editorPositions(scroll)
   const beforePeek=S.peekId&&mode!=='reset'?editorPositions($('#peek')):null
@@ -410,7 +414,14 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
     if(S.expanded){
       const root=h('article',{class:'doc full expanded-doc','data-doc':p.id},div('page-content',renderDatabase(p,S.expanded,true)))
       scroll.replaceChildren(root)
-    }else scroll.replaceChildren(documentView(p))
+    }else {
+      scroll.replaceChildren(documentView(p))
+      clearOutline=mountOutline(scroll,p,id=>{
+        const current=page()
+        if(sessionActive()&&current?.id===p.id&&!S.peekId&&isAccessible(current))
+          jumpTo(current,id,undefined,'start')
+      })
+    }
   }
   renderPeek()
   if(offsets)for(const el of $$('[data-scroll-key]'))el.scrollLeft=offsets.get(el.dataset.scrollKey)||0
@@ -463,6 +474,8 @@ function keys(e:KeyboardEvent){
 async function start(){
   const {signal}=lifetime
   window.addEventListener('bl:end',()=>{
+    clearOutline?.()
+    resetJumpReveals()
     lifetime.abort()
     cancelReturn?.()
     titleObserver?.disconnect()

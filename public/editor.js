@@ -572,7 +572,12 @@ function editable(p, b, first = false) {
 }
 const readingToggles = /* @__PURE__ */ new WeakMap();
 const readingOnly = (p) => Boolean(p.locked || S.team && !S.team.canEdit(p));
+let jumpReveals = /* @__PURE__ */ new WeakSet();
+function resetJumpReveals() {
+  jumpReveals = /* @__PURE__ */ new WeakSet();
+}
 function toggleClosed(p, b) {
+  if (jumpReveals.has(b)) return false;
   if (S.team?.commentReveals?.has(b)) return false;
   if (readingOnly(p)) return readingToggles.get(b) ?? !!b.closed;
   readingToggles.delete(b);
@@ -583,9 +588,9 @@ function markClosed(p, b, trigger) {
   const host = trigger?.closest("#peek,#scroll") || document;
   const refocus = trigger === document.activeElement;
   const opened = toggleClosed(p, b);
-  if (S.team?.commentReveals?.delete(b)) {
+  if (jumpReveals.delete(b) || S.team?.commentReveals?.delete(b)) {
     S.render();
-    S.team.repaintQuotes?.();
+    S.team?.repaintQuotes?.();
   } else if (readingOnly(p)) {
     readingToggles.set(b, !opened);
     S.render();
@@ -808,19 +813,19 @@ function renderBlocks(p) {
   draw(p.blocks, root, 0);
   return root;
 }
-function jumpTo(p, id, reveal) {
+function jumpTo(p, id, reveal, align = "center") {
   let target = element(p, id);
   if (!target && byId(p, id)) {
     for (const b of p.blocks) if (b.type === "toggle" && toggleClosed(p, b) && subtree(p, b).some((x) => x.id === id)) {
       if (reveal) reveal.add(b);
-      else if (readingOnly(p)) readingToggles.set(b, false);
-      else b.closed = false;
+      else jumpReveals.add(b);
     }
     S.render();
     target = element(p, id);
   }
   if (!target) return;
-  target.scrollIntoView({ behavior: moving() ? "smooth" : "instant", block: "center" });
+  target.scrollIntoView({ behavior: moving() ? "smooth" : "instant", block: align });
+  if (align === "start") target.dispatchEvent(new CustomEvent("ink:outline-jump", { bubbles: true, detail: id }));
   target.classList.add("flash");
   setTimeout(() => target.classList.remove("flash"), 1600);
 }
@@ -1272,4 +1277,4 @@ function setupEditor() {
     if (last) focusBlock(p, last);
   });
 }
-export {bindCommandSearch, canInsertAt, chartTypeForQuery, columnPlacement, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, placeBlocks, renderBlocks, setupEditor, singleHeading, slashChoices}
+export {bindCommandSearch, canInsertAt, chartTypeForQuery, columnPlacement, configureView, coverView, documentView, focusBlock, jumpTo, pageHeader, placeBlocks, renderBlocks, resetJumpReveals, setupEditor, singleHeading, slashChoices}

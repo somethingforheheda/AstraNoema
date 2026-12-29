@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import { withWorkspace, newOwner, openPage, waitForEditor } from './browser.mjs'
+
+const b=(id,type,html,extra={})=>({id,type,html,...extra})
+function sample(id,title,blocks,options={}) {
+  return {id,title,blocks,parent:null,props:{},created:Date.now(),updated:Date.now(),...options}
+}
+const section=(id,html,side)=>b(id,'h2',html,{columns:'lanes',side})
+const text=(id,html,side)=>b(id,'text',html,{columns:'lanes',side})
+const desk=sample('desk','个人项目与技术笔记',[
+  b('guide','callout','写作选题、资料摘录、项目开发，都从这里开始。',{emoji:'💡',color:'blue',bg:true}),
+  section('writing','✍️ 写作与素材',0),
+  text('drafts','<strong>🗃️  我的文章</strong>',0),
+  text('intro','选题、文字草稿与发布记录。',0),
+  text('library','<strong>📚  收藏的文章与工具</strong>',0),
+  text('topics','资料分类、阅读笔记和参考链接。',0),
+  text('work','<strong>🗞️  创作日报</strong>',0),
+  text('brief','从每日素材中整理值得分享的想法。',0),
+  text('samples','<strong>🧪  模型测评素材</strong>',0),
+  text('evaluate','测试案例、提示词和效果复盘。',0),
+  section('projects','🛠️ 项目与想法',1),
+  text('design','<strong>🛠️  编辑器核心交互</strong>',1),
+  text('features','滚动定位、段落跳转与页面目录。',1),
+  section('reference','🧰 开发参考',1),
+  text('samples2','<strong>📎  开发笔记与设计记录</strong>',1),
+  section('channels','🔑 账号渠道',1),
+  text('links','<strong>🔑  发布渠道清单</strong>',1),
+  b('gap','divider',''),
+  b('inspiration','h2','🎨 生图灵感与提示词'),
+  b('prompts','text','收集画面构想、构图参考和可复用的提示词。'),
+  b('idea1','callout','<strong>画面灵感库</strong><br>收集光影、材质与色彩。',{columns:'ideas',side:0,emoji:'🌄',color:'purple',bg:true}),
+  b('idea2','callout','<strong>提示词实验</strong><br>记录构图和生成效果。',{columns:'ideas',side:1,emoji:'🔎',color:'yellow',bg:true}),
+],{full:true})
+const long=sample('long','长文索引',[
+  b('a','h1','<b>第一部分</b>'),
+  b('empty','h2','<br>'),
+  ...Array.from({length:30},(_,i)=>b('t'+i,'text','第一部分正文 '+i)),
+  b('d','h2','第二部分'),
+  b('toggle','toggle','收起的章节',{closed:true}),
+  b('fold','h3','第三部分',{depth:1}),
+  b('passage','text','这一段有一枚「青屿信标」',{depth:1}),
+  ...Array.from({length:30},(_,i)=>b('p'+i,'text','第二部分正文 '+i)),
+  b('e','h1','第一部分'),
+  ...Array.from({length:10},(_,i)=>b('z'+i,'text','末尾 '+i)),
+])
+const tiny=sample('tiny','短篇',[b('only','h1','只有一个标题')])
+test('page outline follows scroll, opens collapsed headings locally, and releases stale lists',async()=>withWorkspace(async(base,browser)=>{
+  const {cookie,authenticated}=await newOwner(base)
+  async function call(action,args={}) {
+    const response=await fetch(base+'/api/team',{method:'POST',headers:authenticated,body:JSON.stringify({action,...args})})
+    const out=await response.json()
+    assert.equal(response.status,200,JSON.stringify(out).slice(0,300))
+    return out
+  }
+  const start=await call('sync')
+  await call('commit',{since:start.rev,access:start.access,versions:{pages:{},dbs:{}},request:randomUUID(),delta:{pages:{desk,long,tiny}}})
+  const saved=await call('sync')
+  const p=await openPage(browser,base,cookie)
+  const errors=[]
+  p.on('pageerror',e=>errors.push(e.message))
+  await p.route('**/*',route=>{
+    if(new URL(route.request().url()).origin===base)return route.continue()
+    errors.push('unexpected network request')
+    return route.abort()
+  })
+  p.setDefaultTimeout(4500)
+  await p.setViewportSize({width:1240,height:795})
+  await p.emulateMedia({reducedMotion:'reduce'})
+  await p.addInitScript(()=>localStorage.setItem('boundless-appearance', JSON.stringify({theme:'light'})))
+  await p.goto(base+'/#/desk')
+  await waitForEditor(p,'desk')
+  const rail=p.locator('.outline-rail'), panel=p.locator('.outline-list')
+  const rows=p.locator('.outline-row')
+  const current=p.locator('.outline-row[aria-current="location"]')
+  const show=async()=>{
+    const box=await rail.boundingBox()
+    assert.ok(box)
+    await p.mouse.move(box.x+box.width/2,box.y+12)
+    await panel.waitFor({state:'visible'})
+  }
+  const visit=async id=>{
+    await p.locator('#sidebar .side-page[data-page="'+id+'"] .page-open').first().click()
+    await waitForEditor(p,id)
+  }
+  const shot=async name=>{
+    if(process.env.BN_OUTLINE_SHOTS)await p.screenshot({path:process.env.BN_OUTLINE_SHOTS+'/'+name+'.png'})
+  }
+  await rail.waitFor({state:'visible'})
+  assert.equal(await rail.locator('i').count(),5)
+  assert.equal(await panel.isVisible(),false)
+  await p.mouse.move(1,1)
+  await p.evaluate(()=>document.fonts.ready)
+  await p.locator('#scroll').evaluate(e=>{e.scrollTop=174})
+  await shot('outline')
+  await show()
+  assert.deepEqual(await rows.evaluateAll(xs=>xs.map(x=>x.dataset.heading)),['writing','projects','reference','channels','inspiration'])
+  await rows.nth(2).hover()
+  await shot('outline-open')
+  await rows.nth(1).click()
+  await p.mouse.move(240,100)
+  await show()
+  assert.equal(await current.getAttribute('data-heading'),'projects')
+  await p.mouse.move(240,100)
+  await panel.waitFor({state:'hidden'})
+  await rail.focus()
+  await p.keyboard.press('Enter')
+  await p.keyboard.press('End')
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.heading),'inspiration')
+  await p.keyboard.press('Escape')
+  assert.ok(await rail.evaluate(e=>e===document.activeElement))
+  await visit('long')
+  assert.equal(await rail.locator('i').count(),4)
+  await show()
+  assert.equal(await current.textContent(),'第一部分')
+  assert.deepEqual(await rows.allTextContents(),['第一部分','第二部分','第三部分','第一部分'])
+  await p.locator('[data-heading=fold]').click()
+  await p.locator('#scroll [data-bid=fold]').waitFor({state:'visible'})
+  assert.ok(await p.locator('#scroll [data-bid=fold]').evaluate(n=>Math.abs(n.getBoundingClientRect().top-document.getElementById('scroll').getBoundingClientRect().top)<120))
+  await p.mouse.move(250,160)
+  await p.locator('#scroll').evaluate(n=>n.scrollTop=n.scrollHeight)
+  await p.waitForFunction(()=>document.querySelector('.outline-rail i:last-child')?.classList.contains('current'))
+  await show()
+  assert.equal(await current.getAttribute('data-heading'),'e')
+  await p.mouse.move(300,210)
+  await visit('tiny')
+  assert.equal(await rail.count(),0)
+  await visit('long')
+  assert.equal(await p.locator('#scroll [data-bid=fold]').count(),0)
+  const latest=await call('sync')
+  assert.equal(latest.rev,saved.rev)
+  assert.equal(latest.doc.pages.long.blocks.find(b=>b.id==='toggle').closed,true)
+  const heading=p.locator('[data-bid=d] .rich').first()
+  await heading.fill('新的小标题')
+  await show()
+  assert.equal(await rows.nth(1).innerText(),'新的小标题')
+  await p.mouse.move(20,5)
+  await panel.waitFor({state:'hidden'})
+  await p.setViewportSize({width:390,height:844})
+  await rail.click()
+  await panel.waitFor({state:'visible'})
+  await shot('outline-narrow')
+  await rows.last().click()
+  await panel.waitFor({state:'hidden'})
+  await p.emulateMedia({media:'print'})
+  assert.equal(await rail.isVisible(),false)
+  assert.deepEqual(errors,[])
+  await p.context().close()
+}))

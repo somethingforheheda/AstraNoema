@@ -513,3 +513,30 @@
 .widget-load{border:1px solid currentColor;padding-inline:14px}
 .widget-invalid{padding:14px}
 @media print{.widget-edit,.embed-consent .btn,.mini-month-head .icon-btn{display:none}}
+
+/* Page outline stays in the margin of the active note, including split-screen layouts. */
+#main{position:relative}
+.page-outline{position:absolute;inset-inline-end:10px;top:clamp(68px,19%,210px);z-index:4;font:12.5px/1.4 var(--sans);user-select:none}
+.outline-rail{display:flex;flex-direction:column;align-items:flex-end;gap:10px;padding:10px 8px 10px 12px;min-height:38px;border-radius:8px}
+.outline-rail i{display:block;width:14px;height:2px;background:var(--border2);border-radius:3px;flex:none}
+.outline-rail i[data-level="2"]{width:12px}
+.outline-rail i[data-level="3"]{width:9px}
+.outline-rail i.current{background:var(--label)}
+.outline-list{position:absolute;top:0;inset-inline-end:0;width:clamp(206px,17vw,272px);max-height:min(64dvh,540px);overflow:auto;overscroll-behavior:contain;padding:13px 12px;background:var(--pop);box-shadow:var(--shadow);border-radius:12px}
+.outline-row{display:block;width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;border-radius:5px;padding:4px 7px;line-height:16px;color:var(--muted);font-weight:450}
+.outline-row[aria-current]{color:var(--blue-txt);font-weight:550}
+.outline-row:is(:hover,:focus-visible){background:var(--hover)}
+.page-outline.open .outline-rail{opacity:0}
+#main:has(> .bl-chat-page,> .bl-draft-stage)>.page-outline,#scroll[hidden]~.page-outline{display:none}
+@media (max-width:760px),(pointer:coarse){
+  .page-outline{inset-inline-end:0}
+  .outline-rail{padding:12px 5px 12px 8px;gap:8px}
+  .outline-rail i{width:10px}
+  .outline-rail i[data-level="2"]{width:8px}
+  .outline-rail i[data-level="3"]{width:6px}
+  .outline-list{inset-inline-end:5px;width:min(76vw,280px);padding:9px}
+  .outline-row{font-size:14px;line-height:20px;padding-block:10px}
+  #scroll:focus-within~.page-outline:not(.open){opacity:.6}
+}
+@media (max-height:480px){.outline-rail{gap:5px}}
+@media print{.page-outline{display:none}}

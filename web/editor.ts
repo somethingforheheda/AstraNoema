@@ -489,7 +489,11 @@ function editable(p:EditorPage,b:Block,first=false):HTMLElement{
 // and saves. Different pages may legitimately contain the same block ID.
 const readingToggles=new WeakMap<Block,boolean>()
 const readingOnly=(p:EditorPage):boolean=>Boolean(p.locked||S.team&&!S.team.canEdit(p))
+// Navigating to a collapsed heading must not change the saved document.
+let jumpReveals=new WeakSet<Block>()
+export function resetJumpReveals(){jumpReveals=new WeakSet<Block>()}
 function toggleClosed(p:EditorPage,b:Block):boolean{
+  if(jumpReveals.has(b))return false
   if(S.team?.commentReveals?.has(b))return false
   if(readingOnly(p))return readingToggles.get(b)??!!b.closed
   readingToggles.delete(b)
@@ -500,9 +504,9 @@ function markClosed(p:EditorPage,b:Block,trigger?:HTMLElement):void{
   const host=trigger?.closest('#peek,#scroll')||document
   const refocus=trigger===document.activeElement
   const opened=toggleClosed(p,b)
-  if(S.team?.commentReveals?.delete(b)){
+  if(jumpReveals.delete(b)||S.team?.commentReveals?.delete(b)){
     S.render()
-    S.team.repaintQuotes?.()
+    S.team?.repaintQuotes?.()
   }else if(readingOnly(p)){
     readingToggles.set(b,!opened)
     S.render()
@@ -690,18 +694,18 @@ export function renderBlocks(p:EditorPage):HTMLElement{
   draw(p.blocks,root,0)
   return root
 }
-export function jumpTo(p:EditorPage,id:string,reveal?:WeakSet<object>):void{
+export function jumpTo(p:EditorPage,id:string,reveal?:WeakSet<object>,align:ScrollLogicalPosition='center'):void{
   let target=element(p,id)
   if(!target&&byId(p,id)){
     for(const b of p.blocks)if(b.type==='toggle'&&toggleClosed(p,b)&&subtree(p,b).some(x=>x.id===id)){
       if(reveal)reveal.add(b)
-      else if(readingOnly(p))readingToggles.set(b,false)
-      else b.closed=false
+      else jumpReveals.add(b)
     }
     S.render();target=element(p,id)
   }
   if(!target)return
-  target.scrollIntoView({behavior:moving()?'smooth':'instant',block:'center'})
+  target.scrollIntoView({behavior:moving()?'smooth':'instant',block:align})
+  if(align==='start')target.dispatchEvent(new CustomEvent('ink:outline-jump',{bubbles:true,detail:id}))
   target.classList.add('flash')
   setTimeout(()=>target.classList.remove('flash'),1600)
 }
