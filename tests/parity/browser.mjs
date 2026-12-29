@@ -99,6 +99,19 @@ export async function openPage(browser, url, cookie) {
   return context.newPage()
 }
 
+export function cacheRecords(page, store) {
+  return page.evaluate(async name => {
+    const read = request => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const db = await read(indexedDB.open('boundless-team-cache-v1'))
+    try {
+      return await read(db.transaction(name).objectStore(name).getAll())
+    } finally { db.close() }
+  }, store)
+}
+
 // Await the read itself on every attempt. An asynchronous page predicate can
 // return a truthy Promise before the underlying IndexedDB request completes.
 export async function waitForReadback(read, matches, message, timeout = 6000) {

@@ -198,19 +198,22 @@ test('2,049-block color page keeps DOM identity on appearance toggle/undo/redo a
 
       // 5) Page menu character count & Version History preview render exact plain text without raw HTML spans.
       await page.locator('#bar [aria-label="更多操作"]').click()
-      const menuMeta = await page.locator('#pop .page-menu').innerText()
-      assert.match(menuMeta, /\d+\s*字/, 'page menu should display exact character count')
+      // Long pages count in animation-frame slices. Compare the final number
+      // against the fixture's visible text rather than matching a placeholder.
+      const revised = ['修订版首段 橙标', '嵌套蓝\n次行', '实体 a < b & c 外链', '点我尾']
+      const visible = v2Blocks.map((_, i) => revised[i] ?? (
+        i % 3 === 0 ? '前缀 红字' + i + ' 尾' : i % 3 === 1 ? '蓝底' + i + ' 段落' : '普通行 k' + i + ' 绿字'
+      ))
+      const expected = Array.from(visible.join('').replace(/\s/g, '')).length
+      const summary = page.locator('#pop .page-menu-meta .meta').filter({ hasText: /^正文 \d+ 字$/ })
+      await summary.waitFor({ state: 'visible' })
+      assert.equal(await summary.innerText(), '正文 ' + expected + ' 字')
       await page.locator('#pop .item', { hasText: '版本历史' }).click()
       const preview = page.locator('#dialog .history-preview')
       await preview.locator('.version-block').first().waitFor()
       const firstFour = await preview.locator('.version-block').evaluateAll(els =>
         els.slice(0, 4).map(el => el.textContent.trim()))
-      assert.deepEqual(firstFour, [
-        '修订版首段 橙标',
-        '嵌套蓝\n次行',
-        '实体 a < b & c 外链',
-        '点我尾',
-      ])
+      assert.deepEqual(firstFour, revised)
       await page.keyboard.press('Escape')
 
       assert.equal(externalRequests, 0)

@@ -9,17 +9,8 @@ import { importFingerprint } from '../../public/import-receipt.js'
 import { checkMarkdown, planCSV } from '../../public/import-plan.js'
 import { parseCSVTable } from '../../public/migration.js'
 import { col } from '../../public/model.js'
-import { withWorkspace, newOwner, waitForEditor, waitForReadback } from './browser.mjs'
+import { withWorkspace, newOwner, waitForEditor, waitForReadback, cacheRecords } from './browser.mjs'
 import { setup } from './collab-fixture.mjs'
-
-function cacheRecords(page,store){
-  return page.evaluate(async name=>{
-    const read=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})
-    const db=await read(indexedDB.open('boundless-team-cache-v1'))
-    try{return await read(db.transaction(name).objectStore(name).getAll())}
-    finally{db.close()}
-  },store)
-}
 
 const pack=async (first='first')=>Buffer.from(await (await writeZip([
   {path:'notes.md',data:'# 笔记\n\n[甲](a.bin)\n\n[乙](b.bin)\n\n导入中断后继续'},

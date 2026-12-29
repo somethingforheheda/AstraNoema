@@ -1,7 +1,7 @@
 // Dedicated browser, temporary Rust/Python service, synthetic reading material.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { withWorkspace, waitForEditor } from './browser.mjs'
+import { withWorkspace, waitForEditor, waitForReadback, cacheRecords } from './browser.mjs'
 import { setup, saved, soon } from './collab-fixture.mjs'
 
 const sourceURL='https://example.invalid/read/stream?edition=1#opening'
@@ -232,13 +232,8 @@ test('highlights resume by source across exports and keep earlier versions and m
     await confirm(p)
     assert.equal((await captures(admin)).head.rev,final.head.rev)
   }
-  const receipts=await p.evaluate(async()=>{
-    const read=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})
-    const db=await read(indexedDB.open('boundless-team-cache-v1'))
-    try{return await read(db.transaction('imports').objectStore('imports').getAll())}
-    finally{db.close()}
-  })
-  assert.ok(receipts.some(r=>r.phase==='committed'&&r.root===live.id))
+  const receipts=await waitForReadback(()=>cacheRecords(p,'imports'),
+    rows=>rows.some(r=>r.phase==='committed'&&r.root===live.id),'clip import receipt was not confirmed')
   assert.doesNotMatch(JSON.stringify(receipts),/synthetic-next|纸与墨|读后感|手动改名|夏天/)
   assert.deepEqual(errors,[])
   assert.deepEqual(outside,[])
@@ -395,6 +390,13 @@ test('a clipped citation in the next column survives the same subtree edit via k
   assert.deepEqual(await edit('ControlOrMeta+z'),original)
   assert.deepEqual(await edit('ControlOrMeta+Shift+z'),removed)
   assert.deepEqual(await edit('ControlOrMeta+z'),original)
+
+  // The HTTP response can arrive before the editor consumes it. Let the
+  // keyboard undo finish before another writer changes the same page.
+  await p.locator('.save-indicator .edit-state').filter({hasText:/上次编辑|Last edited/}).waitFor({state:'attached'})
+  await waitForReadback(()=>cacheRecords(p,'drafts'),
+    rows=>rows.every(row=>!Object.hasOwn(row.delta?.pages??{},note.id)),'keyboard undo still had a pending draft')
+  assert.deepEqual(await read(),original)
 
   const {token}=await admin('api-create',{name:'引文验证',
     grant:{rights:['read','update','delete'],pages:[note.id,version.id],approval:'trusted'}})
