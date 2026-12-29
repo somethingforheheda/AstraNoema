@@ -420,3 +420,110 @@ def test_identifier_context_stops_at_headings_ambiguous_codes_and_page_boundarie
     price = _page("d", "单人票", "WT-21 大厅。", "票价是每人 30 元。", "WT-22 展厅。", "票价是每人 30 元。")
     assert _blocks([price], "WT-22 的票价？") == ["d_4"]
     assert set(_blocks([price], "WT-22 和 WT-21 的票价分别是多少？", 2)) == {"d_2", "d_4"}
+
+
+def test_implicit_reference_matches_exactly_one_authorized_fact_even_in_reverse_input_order():
+    assigned = _page("owner", "白塔露天剧场本周交接", "本周演出协调人是蒋琴。")
+    office = _page("desk", "楼内工位表", "蒋琴常驻二号楼 406 室。", "蒋琴妍常驻六号楼 503 室。")
+    ambiguous = _page("other", "新楼工位", "蒋琴常驻三号楼 507 室。")
+    question = "白塔露天剧场本周的协调人是谁，在哪个房间可以找到她？"
+    for order in ([assigned, office], [office, assigned]):
+        assert _blocks(order, question, 2) == ["owner_1", "desk_1"]
+    assert "desk_1" not in _blocks([office, ambiguous, assigned], question)
+    assert "desk_1" not in _blocks([office, assigned], question.replace("剧场", "影院"))
+    selected = {**office, "blocks": office["blocks"][1:]}
+    doc = {"pages": {"desk": office}, "dbs": {}}
+    hits = retrieval.excerpts(doc, ["desk"], question, rows=iter([assigned, selected]))
+    assert not any(h["page"] == "desk" for h in hits)
+
+
+def test_exact_bridge_uses_only_projected_titles_and_excludes_confusable_identifiers():
+    doc = {"dbs": {}}
+    note = _page("booking", "松石画展项目组", "本展的承办方为山海艺廊。")
+    destination = _page("gallery", "山海艺廊", "联系邮箱是 hello@example.invalid。", "内部排班未选入。")
+    question = "松石画展承办方的邮箱是什么？"
+    hits = retrieval.excerpts(doc, (), question, rows=[note, destination])
+    assert [h["block"] for h in hits[:2]] == ["booking_1", "gallery_1"]
+    material = retrieval.materials(hits, question)["片段"]
+    assert material[1] == {"title": "山海艺廊", "number": 2, "text": "联系邮箱是 hello@example.invalid。"}
+    assert "排班" not in str(material)
+    order = _page("order", "竹园走廊维修", "维修派单编号为 YH-70。")
+    schedule = _page("schedule", "施工周期登记", "YH-70 预计工期四天。", "YH-700 预计七个工作日。")
+    query = "竹园走廊维修要几天，查一下对应工单"
+    assert _blocks([schedule, order], query, 2) == ["order_1", "schedule_1"]
+    assert "schedule_2" not in _blocks([order, {**schedule, "blocks": schedule["blocks"][1:]}], query)
+
+
+def test_cross_page_search_in_chat_never_reuses_previously_authorized_contacts(models):
+    _, client, site, _ = models
+    state = post(client, "sync")
+    pid = state["doc"]["home"]
+    page = state["doc"]["pages"][pid]
+    page["title"] = "松石画展项目组"
+    page["blocks"] = [api.make_block("text", "本展的承办方为山海艺廊。")]
+    gallery = api.make_page("山海艺廊")
+    gallery["blocks"] = [
+        api.make_block("text", "联系邮箱是 hello@example.invalid。"),
+        api.make_block("text", "日常照明时间分为冬季和夏季。"),
+    ]
+    commit(client, state, {pid: page, gallery["id"]: gallery})
+    question = "松石画展承办方的邮箱是什么？"
+
+    def ask(pages):
+        response = request(client, "generate", prompt=question, pages=pages, search=True)[-1]["finished"]
+        calls = (
+            site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+        )
+        return response["citations"], json.dumps(json.loads(calls[-1]), ensure_ascii=False)
+
+    both = [gallery["id"], pid]
+    refs, data = ask(both)
+    assert [(x["page"], x["block"]) for x in refs] == [
+        (pid, page["blocks"][0]["id"]),
+        (gallery["id"], gallery["blocks"][0]["id"]),
+    ]
+    assert "hello@example.invalid" in data and "日常照明" not in data
+    refs, data = ask([pid])
+    assert [x["page"] for x in refs] == [pid] and "hello@example.invalid" not in data
+    post(client, "ai-policy", page=gallery["id"], deny=True)
+    request(client, "generate", 403, prompt=question, pages=both, search=True)
+
+
+def test_revised_attachments_under_a_short_project_name_do_not_mix_similar_products():
+    old = _page("a", "白帆站台早期设计书", "白帆站台的检票口和候车点分别是北侧和一楼。")
+    changed = _page("b", "白帆项目 · 复核纪要", "值班安排保持不变。", "候车点改到二楼。", "检票口调整为南侧。")
+    other = _page("c", "白帆航站楼 · 复核纪要", "白帆航站楼候车点调整到三楼，检票口改到东侧。")
+    request = "白帆站台最新的检票口和候车点分别在哪？"
+    for rows in ([old, changed, other], [other, changed, old]):
+        assert set(_blocks(rows, request, 2)) == {"b_2", "b_3"}
+        assert "c_1" not in _blocks(rows, request)
+    assert _blocks([old, other], request) == ["a_1"]
+    assert set(_blocks([changed, other], request, 2)) == {"b_2", "b_3"}
+    exact = _page("d", "白帆站台变更通知", "候车点改到长廊，检票口调整为西侧。")
+    assert _blocks([old, other, changed, exact], request, 1) == ["d_1"]
+
+
+def test_final_specs_are_not_suppressed_by_a_more_literal_title_on_the_draft():
+    pages = [
+        _page("a", "晨露调光灯 · 草案", "晨露调光灯亮度为 300 流明，显色指数为 90。"),
+        _page("b", "晨露模组 定型结论", "亮度 500 流明。", "显色指数为 96。"),
+        _page("c", "晚霞模组 定型结论", "亮度 700 流明，显色指数为 97。"),
+    ]
+    assert set(_blocks(pages, "晨露调光灯最终亮度和显色指数是多少？", 2)) == {"b_1", "b_2"}
+
+
+def test_asking_for_two_properties_of_a_code_does_not_prefer_incidental_meeting_decisions():
+    rows = [
+        _page("a", "材料台账", "NH-113 需冷藏。", "储存温度为 5℃。", "保质期为 28 天。"),
+        _page("b", "后勤评审决议", "NH-113 的温度计采购和安装工作顺延。"),
+    ]
+    for order in (rows, rows[::-1]):
+        assert set(_blocks(order, "NH-113 储存温度和保质期是多少？", 2)) == {"a_2", "a_3"}
+
+
+def test_collection_reference_keeps_the_recipient_and_asset_identifier_exact():
+    source = _page("a", "小河队借出单", "小河队领取的照明设备编号是 EX-71。")
+    dest = _page("b", "设备归还位置", "EX-71 应归还到北柜。", "EX-710 应归还到南柜。")
+    prompt = "小河队领用的设备应该去哪里归还？"
+    assert _blocks([dest, source], prompt, 2) == ["a_1", "b_1"]
+    assert "b_1" not in _blocks([dest, source], prompt.replace("小河队", "小荷队"))

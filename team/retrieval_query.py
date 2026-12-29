@@ -37,11 +37,16 @@ _YES_NO = re.compile(r"是不是|是否|要不要|能不能|可不可以|[吗么
 # A proposed date inside a confirmation question is supporting evidence,
 # not necessarily the date of the correction being requested.
 _UPDATE = re.compile(
-    r"最终|最后|最新|现行|目前|现在|如今|变化|变更|新定|修订|更正|调整后|改后|新方案|延期|改期|更新后|改到|改成|改为|改至"
+    r"最终|最后|最新|现行|目前|现在|如今|变化|变更|新定|修订|更正|调整后|改后|新方案|定型|定版|延期|改期|更新后|改到|改成|改为|改至"
 )
 _DISPUTED = re.compile(r"还是|还按|仍然|仍是|仍为|照旧|不变吗|是不是|是否|吗[?，,。]")
 _AMENDMENT = re.compile(
-    r"修订|更正|调整|变更|决议|敲定|换成|改为|改至|改到|改用|改由|改成|改在|修正|勘误|定稿|最终|确认稿|终稿|替换|取代|延期|延至|新规|补充通知|新版|不再|作废"
+    r"修订|更正|调整|变更|决议|评审纪要|复核结果|定型|定版|敲定|换成|改为|改至|改到|改用|改由|改成|改在|修正|勘误|定稿|最终|确认稿|终稿|替换|取代|延期|延至|新规|补充通知|新版|不再|作废"
+)
+# A shortened Chinese project name must end at a real boundary. The same
+# first two characters in a different event, place or product are not an alias.
+_ABBREVIATION = re.compile(
+    r"(?:$|[^\u3400-\u9fff]|项目|工程|模组|产品|计划|版本|方案|系列|评审|复核|修订|纪要|周报|更正|变更|定型|定版|调整|更新|公告|通知)"
 )
 _SUPERSEDED = re.compile(r"旧版|旧稿|原版|初稿|草案|草稿|原定|原计划|暂定|此前|作废|废止")
 _ALTERNATE = re.compile(r"备选|替补|候补|备用|备援|替代|第二家|第二位")
@@ -73,14 +78,16 @@ _COUNT = re.compile(
     rf"(?:(?:还剩|剩下|剩余|总共|一共|共有|数量|数目).{{0,6}}|有(?=(?:多少|几){_COUNTER}))(?:多少|几)({_COUNTER})?"
 )
 _QUANTITY = re.compile(rf"{_UNIT}\s*{_COUNTER}?(?:[，,。.；;\s]|$)|没有|无剩余|全部|已用完")
+_DATE_VALUE = rf"{_UNIT}\s*(?:[月日时点号年天周]|:\d)|(?:周|星期|礼拜)[一二三四五六末天日]|[上下]午|晚[上间]|当日|当天|每[日周月年]|次日|提前|之前|之后|截止|完成后|时段"
+_DURATION_VALUE = rf"{_UNIT}\s*(?:个)?(?:毫秒|秒|分钟|小时|天|日|工作日|自然日|月|周|年)|每日|每周|每月|提前|当天|期间|时间|即时|立即"
 _SIGNALS = (
     (
         r"几点|几时|哪天|哪一[天日]|几号|什么时候|何时|日期|截止日",
-        rf"{_UNIT}\s*(?:[月日时点号年天周]|:\d)|(?:周|星期|礼拜)[一二三四五六末天日]|[上下]午|晚[上间]|当日|当天|每[日周月年]|次日|提前|之前|之后|截止|完成后|时段",
+        _DATE_VALUE,
     ),
     (
         r"多久|几(?:个)?(?:秒|分钟|小时|天|月|周|年)|多少(?:秒|分钟|小时|天|个月|月|周|年)",
-        rf"{_UNIT}\s*(?:个)?(?:毫秒|秒|分钟|小时|天|日|工作日|自然日|月|周|年)|每日|每周|每月|提前|当天|期间|时间|即时|立即",
+        _DURATION_VALUE,
     ),
     (r"哪里|在哪|何处|哪儿|地点|地址", r"地点|地址|位置|位于|场所"),
     (r"标注|注明|出处|原始来源", r"作者|页码|出处|来源|原文|引用|引文"),
@@ -182,6 +189,9 @@ def _status(phrase, groups):
     if len(found) != 1:
         return None
     only = found[0]
+    # In a location question 可以 can describe a way to find someone.
+    if only.lastgroup == "permit" and re.search(r"哪里|在哪|何处", phrase[: only.start()]):
+        return None
     action = re.sub(r"^(?:提前|再次|进行|需要)", "", phrase[only.end() :])
     action = re.split(r"[\s的了有,;。]", action, maxsplit=1)[0]
     alternatives = [g for g in groups if g.match(action)]
@@ -204,7 +214,6 @@ class Query:
             for field in (_YEAR, _MONTH, _DAY, _QUARTER, "weekday"):
                 if field in self.slots:
                     self.contested[field] = self.slots.pop(field)
-        self.combined = bool(re.search(r"[\u3400-\u9fff]{2,}(?:和|与|及|、|以及)[\u3400-\u9fff]{2,}", self.text))
         # Space-separated keyword lists can ask for several facts, not
         # every block has to repeat every field of the request.
         self.keywords = len([p for p in self.text.split() if _TOPIC.search(p)]) >= 3
@@ -319,13 +328,24 @@ class Query:
                     return part[pos : min(end, pos + 4)]
                 if not fallback:
                     fallback = part[pos:end]
+                    # Keep enough of an explicit name to distinguish an
+                    # abbreviated project title from a longer namesake.
+                    if not pos and len(part) >= 4 and any(self.abbreviation(t, fallback) for t in titles):
+                        return part[:4]
         return fallback
 
+    @staticmethod
+    def abbreviation(title, prefix):
+        pos = title.find(prefix)
+        if pos < 0 or (pos and _SUBJECT.fullmatch(title[pos - 1 : pos + 1])):
+            return False
+        return bool(_ABBREVIATION.match(title, pos + len(prefix)))
+
     def amended(self, name, value):
-        return bool((self.revision or self.combined) and (_AMENDMENT.search(name) or _AMENDMENT.search(value)))
+        return bool(self.revision and (_AMENDMENT.search(name) or _AMENDMENT.search(value)))
 
     def old(self, name, value):
-        return bool((self.revision or self.combined) and (_SUPERSEDED.search(name) or _SUPERSEDED.search(value)))
+        return bool(self.revision and (_SUPERSEDED.search(name) or _SUPERSEDED.search(value)))
 
     def date_clue(self, value):
         if not self.contested:
@@ -345,3 +365,103 @@ class Query:
 
     def evidence(self, body):
         return any(pattern.search(body) for pattern in self.signals)
+
+
+# One exact, explicitly named intermediate subject may connect two projected
+# paragraphs. A destination still has to supply the requested kind of fact.
+_LINK_REQUEST = re.compile(r"谁|哪[家本位个张名]|编号|代号|工单|书目|负责人|协调人|承办方|主持人|主讲人|归还")
+_REFERENCE = re.compile(
+    r"(?:人|方|单位|团队|公司|供应商|姓名|名称|代号)\s*(?:是|为|:)\s*([\u3400-\u9fff]{2,12})(?=$|[\s,。;.!])"
+    r"|由([\u3400-\u9fff]{2,8}?)(?=担任|负责|主讲|主持|出任|牵头|承办|供应)"
+    r"|《([^》\n]{2,60})》"
+)
+_LINK_FIELDS = (
+    (r"怎么联系|如何联系|联系方式|分机|电话|邮箱|邮件", r"@[a-z0-9.-]+|(?:电话|手机|分机|联系).{0,10}\d{3,}"),
+    (
+        r"哪里|哪[个间栋层]|在哪|地址|地点|房间|工位|窗口|归还",
+        r"\d+\s*[楼室层号]|工位|办公室|柜台|窗口|地址|位于|常驻|归还",
+    ),
+    (r"任职|就职|哪个公司|哪家单位|所属机构", r"任职|就职|供职|所属机构|工作单位"),
+    (r"代表作|作品|著作|写过", r"《[^》]+》|代表作|著作"),
+    (r"作者|谁写|谁著", r"著者|作者|撰写|创作|所著|执笔"),
+    (r"费用|价格|报价|预算|多少钱", _PRICE.pattern),
+    (r"工期|多久|多长时间|几天|多少天", _DURATION_VALUE),
+    (r"几号|哪天|日期|什么时间|何时", _DATE_VALUE),
+)
+_LINK_FIELDS = tuple((re.compile(ask), re.compile(answer)) for ask, answer in _LINK_FIELDS)
+
+
+class EvidencePair:
+    """Bounded, request-local join. No page lookup, no second read, no recursion."""
+
+    @classmethod
+    def start(cls, intent, code):
+        if intent.selecting or intent.revision or not _LINK_REQUEST.search(intent.text):
+            return None
+        fields = [answer for ask, answer in _LINK_FIELDS if ask.search(intent.text)]
+        topic = re.sub(r"^(?:麻烦|请问|帮我|我想|查一下|关于)+", "", intent.text)
+        subject = re.split(r"的|是|由|要|哪|何|怎么|如何|什么|编号|代号|应该|谁|[\s,;。!?]", topic, maxsplit=1)[0]
+        if not fields or len(subject) > 24 or not _TOPIC.fullmatch(subject):
+            return None
+        role = re.search(r"([\u3400-\u9fff]{2})[人方](?=的|是|在|叫|[,。]|$)", intent.text)
+        return cls(code, fields, subject, role[1] if role else "")
+
+    def __init__(self, code, fields, subject, role):
+        self.code = code
+        self.fields = fields
+        # Action aliases apply only after an exact recipient. Keep original
+        # names, reference identifiers and the quoted text untouched.
+        self.collect = len(subject) >= 5 and subject.endswith(("领用", "领取"))
+        self.subject = subject[:-2] if self.collect else subject
+        self.role = role
+        self.remaining = 300_000
+        self.seeds = []
+        self.targets = []
+        self.overflow = False
+
+    def names(self, value):
+        terms = {v for row in _REFERENCE.findall(value) for v in row if v}
+        terms.update(c for c in self.code.findall(value) if not re.fullmatch(r"q[1-4]|v\d+", c))
+        return terms
+
+    def observe(self, key, title, name, excerpt, value):
+        if self.overflow:
+            return
+        self.remaining -= len(value)
+        if self.remaining < 0 or len(self.seeds) + len(self.targets) >= 256:
+            self.overflow = True
+            return
+        subject = self.subject
+        same = (
+            subject in name
+            or subject in value
+            or any(subject[:pos] in name and subject[pos:] in value for pos in range(3, len(subject) - 1))
+        )
+        if same:
+            if self.collect and not any(subject + verb in value for verb in ("领取", "领用")):
+                return
+            if self.role and self.role not in name and self.role not in value:
+                return
+            names = self.names(value)
+            if len(names) == 1 and not _UNAVAILABLE.search(value):
+                self.seeds.append((names.pop(), key, title, excerpt))
+        elif any(f.search(value) for f in self.fields):
+            self.targets.append((key, title, name, excerpt, value))
+
+    def match(self):
+        if self.overflow or len(self.seeds) != 1:
+            return None
+        term, seed, title, excerpt = self.seeds[0]
+        if any(f.search(excerpt) for f in self.fields):
+            return None
+        token = re.compile(
+            r"(?:^|[\s,;。:《])" + re.escape(term) + r"(?=$|[\s,.。;:》的在于由为]|常驻|任职|就职|供职)"
+        )
+        targets = [
+            (key, label, text)
+            for key, label, name, text, value in self.targets
+            if key[0] != seed[0] and (name == term or token.search(value))
+        ]
+        if len(targets) != 1:
+            return None
+        return [(seed, title, excerpt), targets[0]]

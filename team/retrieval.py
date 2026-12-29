@@ -11,7 +11,7 @@ from itertools import pairwise
 import notebook_api as api
 
 from . import semantic
-from .retrieval_query import Query
+from .retrieval_query import EvidencePair, Query
 
 
 def normalized(s):
@@ -331,9 +331,10 @@ def _refine(
     ranked = []
     anchors = {}
     amended = set()
+    abbreviated = set()
     proposed = set()
     subject_name = ""
-    if (intent.revision or intent.combined) and not codes:
+    if intent.revision and not codes:
         titles = {normalized(candidates[k]["title"]) for k in ordered}
         subject_name = intent.topic(focused, titles)
     for rank, key in enumerate(ordered, 1):
@@ -344,7 +345,7 @@ def _refine(
         dense, title_sim, context, matches, aliases, lexical, fused = scores[key]
         new = intent.amended(name, value)
         subject = 0
-        if intent.revision or new:
+        if intent.revision:
             if codes:
                 subject = 1
             else:
@@ -354,6 +355,13 @@ def _refine(
                         break
             if new and subject:
                 amended.add(key)
+                if (
+                    not codes
+                    and subject < len(subject_name)
+                    and intent.abbreviation(name, subject_name[:subject])
+                    and (intent.evidence(value) or query.intersection(tokens(value)))
+                ):
+                    abbreviated.add(key)
         # A long missing object in a dense question is not answered by a
         # familiar introductory phrase. Count aliases as supporting spans.
         if (
@@ -410,6 +418,12 @@ def _refine(
     threshold = max(anchors.values(), default=0)
     relevant = {k for k, size in anchors.items() if size >= threshold}
     if intent.revision and relevant:
+        # A full-name draft cannot veto an update under a shorter project
+        # title. Prefer exact amendments when they are already available.
+        if threshold < len(subject_name) and abbreviated:
+            relevant = abbreviated
+        elif not amended.intersection(relevant):
+            relevant.update(abbreviated)
         ranked = [(score, k) for score, k in ranked if k in relevant]
     if not ranked:
         return []
@@ -487,6 +501,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     if codes:
         request = re.sub(r"分别|原文|请问|内容|相关|详细|详情|各自", " ", _FOCUS.sub(" ", _CODE.sub(" ", core)))
         aspects = {token for token in tokens(request) if len(token) > 1 and token not in _COMMON}
+    link = None if codes or source_only or notes_only or limit < 2 else EvidencePair.start(constraints, _CODE)
     effective = {}
     terms = set(_LATIN.findall(core)) - {term for _, term in groups}
     chars = set("".join(semantic.CJK.findall(core))) - _PARTICLES
@@ -545,6 +560,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             return False
         total += 1
         key = pid, block, pos
+        if link and block and not role:
+            link.observe(key, title, name, excerpt, value)
         score = similarity(value, opening)
         words = Counter(t for t in tokens(value) if t in query)
         literal = phrase in value
@@ -560,7 +577,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             (words and title_words and (not long_query or strength >= minimum))
         )
         if (
-            (constraints.revision or constraints.combined)
+            constraints.revision
             and (title_codes or title_words or len(words) >= 2)
             and (constraints.date_clue(value) or constraints.amended(name, value) and (words or constraints.evidence(value)))
         ):
@@ -693,6 +710,10 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             ordered, candidates, details, intent=constraints, core=core, query=query,
             groups=groups, chars=chars, density=density, embedding=embedding, codes=codes, effective=effective,
         )
+    if link and not exact and (pair := link.match()):
+        for key, label, text in reversed(pair):
+            candidates[key] = {"page": key[0], "block": key[1], "title": label, "text": text}
+            ordered.insert(0, key)
     # Give each namesake page one slot before adjoining paragraphs.
     ordered.sort(key=lambda k: (k in opening_hits, k in title_hits), reverse=True)
     for key in ordered:
@@ -717,16 +738,21 @@ def materials(hits, question):
     parts = []
     intent = Query(phrase, _GROUPS)
     words = set(tokens(phrase))
+    link = None if codes else EvidencePair.start(intent, _CODE)
+    references = set()
     for hit in hits:
         part = {"number": hit["number"], "text": hit["text"] or hit["title"]}
         name = normalized(hit["title"])
         if name and hit["title"] != part["text"] and (
             phrase in name or codes.intersection(_CODE.findall(name)) or
+            hit["number"] == 2 and name in references or
             len(name) >= 3 and name in phrase or
             (intent.slots or intent.period or intent.revision) and len(words.intersection(tokens(name))) >= 2 or
             _SOURCE_PAGE.fullmatch(hit["page"]) and hit["block"] and
             (hit["page"].startswith("sn1") or _SOURCE_TEXT.fullmatch(hit["block"]))
         ):
             part["title"] = hit["title"]
+        if link and hit["number"] == 1:
+            references = link.names(normalized(hit["text"]))
         parts.append(part)
     return {"片段": parts}
