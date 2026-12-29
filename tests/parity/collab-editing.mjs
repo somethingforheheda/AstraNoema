@@ -367,14 +367,21 @@ test('an open simple table menu follows a moved table but refuses to delete chan
       const current = (await editor('sync')).doc.pages[id]
       assert.equal(current.blocks[0].html, 'Other paragraph')
       assert.equal(current.blocks[1].header, true)
-      await tools.click({ force: true })
+      // The switch intentionally keeps this menu open. A forced click through
+      // it can hit the moved switch itself and undo the just-saved change.
+      await page.keyboard.press('Escape')
+      await choice('标题行').waitFor({ state: 'detached' })
+      await page.mouse.move(4, 4)
+      await tools.click()
       await choice('删除表格').waitFor()
       current.blocks[1].cells[0][1] = 'New value'
       await seed(admin, [current])
       await page.locator('[data-bid=grid]').getByText('New value', { exact: true }).waitFor()
       await choice('删除表格').click()
       await page.locator('#toast').getByText(/表格或权限已变化/).waitFor()
-      assert.equal((await admin('sync')).doc.pages[id].blocks[1].cells[0][1], 'New value')
+      const kept = (await admin('sync')).doc.pages[id].blocks[1]
+      assert.equal(kept.cells[0][1], 'New value')
+      assert.equal(kept.header, true)
       assert.deepEqual(errors, [])
     } finally { await page.context().close() }
   })

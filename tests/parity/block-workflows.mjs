@@ -7,6 +7,7 @@ import { changedPages } from './changed-pages.mjs'
 // 5. Three-column layout creation (/columns3 -> .columns.columns-3) and reload persistence
 import assert from 'node:assert/strict'
 import './toggle-branches.mjs'
+import './long-doc-local-edits.mjs'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'

@@ -441,12 +441,16 @@ function initMotion(pref) {
   let source;
   function reset() {
     source?.classList.remove("motion-drag");
+    source?.closest(".blocks")?.classList.remove("bl-dragging");
     source = null;
     document.querySelectorAll(".drop-before,.drop-after,.drop-over,.drop-left,.drop-right").forEach((el) => el.classList.remove("drop-before", "drop-after", "drop-over", "drop-left", "drop-right"));
   }
   document.addEventListener("dragstart", (e) => {
     source = e.target.closest(".db-row,.record-card,.record-list,.side-page,.block,.view-tab");
-    requestAnimationFrame(() => source?.classList.add("motion-drag"));
+    requestAnimationFrame(() => {
+      source?.classList.add("motion-drag");
+      source?.closest(".blocks")?.classList.add("bl-dragging");
+    });
   }, true);
   document.addEventListener("dragend", reset, true);
   document.addEventListener("drop", () => setTimeout(reset, 0), true);
@@ -879,6 +883,7 @@ function touchMove(handle, source, kind, start, stop, selector, menu) {
     if (dragged) {
       dragTime = performance.now();
       source.classList.remove("motion-drag");
+      source.closest(".blocks")?.classList.remove("bl-dragging");
       stop();
     }
   };
@@ -917,6 +922,7 @@ function touchMove(handle, source, kind, start, stop, selector, menu) {
       dragged = true;
       start();
       source.classList.add("motion-drag");
+      source.closest(".blocks")?.classList.add("bl-dragging");
       ghost = document.createElement("div");
       ghost.className = "move-preview";
       ghost.inert = true;

@@ -409,7 +409,7 @@ function changeBlockAttributes(p, items, patch) {
     changed = true;
   };
   if (paint) changeSinglePage(p, apply);
-  else change(title(p), apply, true, p);
+  else change(title(p), apply, true, p, "", "page");
   if (!changed || S.doc?.pages[p.id] !== p) return false;
   paint?.();
   if (paint && p.db) S.recordBodyChanged?.(p, true);
@@ -443,11 +443,19 @@ function replayBlockAttributes(p, index, fresh, base) {
   paint();
   return true;
 }
+const LOCAL_PATCH_MAX = 64;
 const paragraphTypes = /* @__PURE__ */ new Set(["text", "quote", "bullet", "todo", "number", "h1", "h2", "h3"]);
+const isPatchableParagraphType = (type) => paragraphTypes.has(type);
 const paragraphFields = /* @__PURE__ */ new Set(["id", "type", "html", "depth", "checked", "color", "bg"]);
 const columnFields = /* @__PURE__ */ new Set(["columns", "side", "columnRatio", "columnCount", "columnWidths", "columnPath"]);
 function canPatchParagraph(b) {
   return !!b && paragraphTypes.has(b.type) && !privateRefs(b.html) && Object.keys(b).every((key) => paragraphFields.has(key) || !!b.columns && typeof b.columns === "string" && columnFields.has(key));
+}
+function bodyAnchor(p, body, target) {
+  if (!target) return null;
+  const el = node(p, target);
+  const anchor = target.columns ? el?.closest('.columns[data-level="0"]') ?? null : el;
+  return anchor && anchor.parentElement === body ? anchor : null;
 }
 function listNumber(blocks, index) {
   if (blocks[index]?.type !== "number") return 0;
@@ -506,17 +514,11 @@ function columnPatch(view, body, index, count, items, group) {
   };
 }
 function paragraphNodes(p, index, count, items = []) {
-  if (index < 0 || index + count > p.blocks.length || count > 24 || items.length > 24 || p.locked || p.database || p.id !== (S.peekId || S.pageId) || S.expanded && !S.peekId) return;
+  if (index < 0 || index + count > p.blocks.length || count > LOCAL_PATCH_MAX || items.length > LOCAL_PATCH_MAX || p.locked || p.database || p.id !== (S.peekId || S.pageId) || S.expanded && !S.peekId) return;
   const record2 = !!p.db;
   const ordinary = !record2 && !p.notionLayout;
   const size = p.blocks.length, proposed = size - count + items.length;
-  if (!ordinary && (!proposed || !record2 && Math.min(size, proposed) <= 1 || S.team && !S.team.canEdit(p) || p.notionLayout && p.blocks[index - 1]?.media)) return;
-  const short = ordinary && p.blocks.length < 120;
-  if (short) {
-    const tail = p.blocks[index];
-    const empty = count === 1 && items.length === 2 ? items[1] : count === 2 && items.length === 1 ? p.blocks[index + 1] : null;
-    if (!index || index + count !== p.blocks.length || index + items.length >= 120 || !tail || tail !== items[0] || tail.type !== "text" || tail.depth || tail.columns || !empty || empty.type !== "text" || empty.depth || empty.columns || empty.html) return;
-  }
+  if (!proposed || S.team && !S.team.canEdit(p) || p.notionLayout && (!record2 && Math.min(size, proposed) <= 1 || p.blocks[index - 1]?.media)) return;
   const body = $((S.peekId ? "#peek " : "#scroll ") + '[data-doc="' + p.id + '"] .blocks');
   const view = body && mountedBlocks.get(body);
   if (!body || !view || view.page !== p) return;
@@ -527,13 +529,21 @@ function paragraphNodes(p, index, count, items = []) {
   const preserved = p.blocks.length - count;
   const otherColumns = count > items.length ? p.blocks.filter((b) => b.columns && b.columns !== group) : [];
   const slots = otherColumns.map(slotOf);
-  const unchanged = () => p.blocks.length === preserved + items.length && (!ordinary || p.blocks.length < 120 === short) && otherColumns.every((b, i) => same(slots[i], slotOf(b)));
+  const unchanged = () => p.blocks.length === preserved + items.length && otherColumns.every((b, i) => same(slots[i], slotOf(b)));
   const painted = () => {
-    if (record2) {
-      if (size === 1 !== (p.blocks.length === 1) && canPatchParagraph(p.blocks[0]))
-        node(p, p.blocks[0])?.querySelector(".rich")?.classList.toggle("first", p.blocks.length === 1);
-      S.recordBodyChanged?.(p, true);
+    if (ordinary) body.classList.toggle("long-prose", p.blocks.length >= 120);
+    if (size === 1 || p.blocks.length === 1) {
+      const sole = p.blocks.length === 1, first = p.blocks[0];
+      if (first && canPatchParagraph(first))
+        node(p, first)?.querySelector(".rich")?.classList.toggle("first", sole);
+      if (ordinary) {
+        const starter = body.nextElementSibling;
+        const show = sole && first.type === "text" && !plain(first.html);
+        if (starter instanceof HTMLElement && starter.classList.contains("starter")) starter.hidden = !show;
+        else if (show) return false;
+      }
     }
+    if (record2) S.recordBodyChanged?.(p, true);
     return true;
   };
   if (typeof group === "string" && group) {
@@ -541,9 +551,9 @@ function paragraphNodes(p, index, count, items = []) {
     if (repaint) return () => unchanged() && repaint() && painted();
     return;
   }
-  if (after?.columns || prior.some((b) => b.columns) || items.some((b) => b.columns)) return;
-  const anchor = after ? node(p, after) : null;
-  if (after && anchor?.parentElement !== body) return;
+  if (prior.some((b) => b.columns) || items.some((b) => b.columns)) return;
+  const anchor = bodyAnchor(p, body, after);
+  if (after && !anchor) return;
   const oldDepth = prior[0]?.depth || 0;
   const previous = [];
   for (const b of prior) {
@@ -553,8 +563,8 @@ function paragraphNodes(p, index, count, items = []) {
   }
   const lastText = !after && prior[0]?.type === "text" && prior[0] === items[0] && (count === 1 && items.length === 2 || count === 2 && items.length === 1) ? { ...prior[0] } : void 0;
   return () => {
-    if (!body.isConnected || p.blocks[index + items.length] !== after || !unchanged() || short && (!lastText || !same(lastText, items[0])) || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
-    const besideVisibleSibling = !count && !!anchor && after.depth && items.every((b) => b.depth === after.depth);
+    if (!body.isConnected || p.blocks[index + items.length] !== after || !unchanged() || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
+    const besideVisibleSibling = !count && !!anchor && !after?.columns && !!after?.depth && items.every((b) => b.depth === after.depth);
     if ((p.blocks[index]?.depth || 0) > oldDepth && !besideVisibleSibling) {
       const prev = p.blocks[index - 1];
       if (!prev || prev.type === "toggle" || node(p, prev)?.parentElement !== body) return false;
@@ -579,6 +589,53 @@ function paragraphNodes(p, index, count, items = []) {
     } else for (const el of next) body.insertBefore(el, anchor);
     if (refreshOutline) body.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
     return painted();
+  };
+}
+function moveParagraphNodes(p, sourceIdx, items, afterDest) {
+  if (sourceIdx < 0 || !items.length || items.length > LOCAL_PATCH_MAX || sourceIdx + items.length > p.blocks.length || p.locked || p.database || p.id !== (S.peekId || S.pageId) || S.expanded && !S.peekId) return;
+  const record2 = !!p.db;
+  if (!record2 && p.blocks.length <= 1 || S.team && !S.team.canEdit(p) || p.notionLayout) return;
+  if (items.some((b, i) => p.blocks[sourceIdx + i] !== b || b.columns || !canPatchParagraph(b))) return;
+  if (afterDest && items.includes(afterDest)) return;
+  const body = $((S.peekId ? "#peek " : "#scroll ") + '[data-doc="' + p.id + '"] .blocks');
+  const view = body && mountedBlocks.get(body);
+  if (!body || !view || view.page !== p) return;
+  const oldEls = [];
+  for (const b of items) {
+    const el = node(p, b);
+    if (!el || el.parentElement !== body) return;
+    oldEls.push(el);
+  }
+  const destAnchor = bodyAnchor(p, body, afterDest);
+  if (afterDest && !destAnchor) return;
+  const oldAfter = p.blocks[sourceIdx + items.length];
+  const oldAfterAnchor = bodyAnchor(p, body, oldAfter);
+  if (oldAfter && !oldAfterAnchor) return;
+  const size = p.blocks.length;
+  return () => {
+    if (!body.isConnected || p.blocks.length !== size || destAnchor && destAnchor.parentElement !== body || oldEls.some((el) => el.parentElement !== body)) return false;
+    const finalIdx = p.blocks.indexOf(items[0]);
+    if (finalIdx < 0 || finalIdx + items.length > p.blocks.length || items.some((b, i) => p.blocks[finalIdx + i] !== b || b.columns || !canPatchParagraph(b)) || p.blocks[finalIdx + items.length] !== afterDest) return false;
+    const prevBlock = p.blocks[finalIdx - 1];
+    if ((items[0].depth || 0) > 0 && (!prevBlock || prevBlock.type === "toggle" || node(p, prevBlock)?.parentElement !== body)) return false;
+    const next = [];
+    for (let i = 0; i < items.length; i++) {
+      const el = view.row(finalIdx + i);
+      if (!el) return false;
+      next.push(el);
+    }
+    const refreshOutline = oldEls.some(heading) || next.some(heading);
+    for (const el of oldEls) el.remove();
+    if (destAnchor) destAnchor.before(...next);
+    else body.append(...next);
+    if (oldAfter && oldAfterAnchor && oldAfterAnchor.parentElement === body) {
+      const oldIdx = p.blocks.indexOf(oldAfter);
+      if (oldIdx < 0 || !relabel(p.blocks, oldIdx, oldAfterAnchor)) return false;
+    }
+    if (!relabel(p.blocks, finalIdx + items.length, destAnchor)) return false;
+    if (refreshOutline) body.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
+    if (record2) S.recordBodyChanged?.(p, true);
+    return true;
   };
 }
 function rowLookup(p) {
@@ -632,7 +689,8 @@ function removeBlocks(p, roots, focus = false) {
     if (requiresOriginal(items)) return;
     release();
     const index = p.blocks.indexOf(items[0]);
-    const local = !pages.length && !detached.length && !sources.length && !plan.orphans.length && items.every((b, i) => b === p.blocks[index + i]) && paragraphNodes(p, index, items.length);
+    const singlePage = !pages.length && !detached.length && !sources.length && !plan.orphans.length && !dbs.length && !orphans.length;
+    const local = singlePage && items.every((b, i) => b === p.blocks[index + i]) && paragraphNodes(p, index, items.length);
     let removed = false;
     const remove = () => {
       for (const page of pages) {
@@ -648,7 +706,7 @@ function removeBlocks(p, roots, focus = false) {
       removed = true;
     };
     if (local && (p.db || p.notionLayout)) changeSinglePage(p, remove);
-    else change(title(p), remove, !local, p, "", local ? "page" : "workspace");
+    else change(title(p), remove, !local, p, "", singlePage ? "page" : "workspace");
     if (!removed || S.doc?.pages[p.id] !== p) return;
     if (local && !local()) S.render();
     if (focus) {
@@ -1085,4 +1143,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockColorClass, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, changeBlockAttributes, copiedHTML, listNumber, mountedBlocks, paragraphNodes, readBlockClipboard, removeBlocks, replayBlockAttributes, requiresOriginal, rowLookup, sameBlockAttributes, selectBlocks, setupSelection}
+export {BLOCK_CLIP, LOCAL_PATCH_MAX, blockColorClass, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, changeBlockAttributes, copiedHTML, isPatchableParagraphType, listNumber, mountedBlocks, moveParagraphNodes, paragraphNodes, readBlockClipboard, removeBlocks, replayBlockAttributes, requiresOriginal, rowLookup, sameBlockAttributes, selectBlocks, setupSelection}

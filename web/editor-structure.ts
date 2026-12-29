@@ -5,14 +5,14 @@
 import type {Block, Column, Database, MediaRef, Page, View} from './types.js'
 import type {ChildContent, ColumnPlacementResult, InsertKindOptions, PopoverBox, RectLike} from './editor-commands.js'
 import {commandQuery} from './editor-commands.js'
-import {S,copyAccess, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave, editablePageTarget} from './state.js'
+import {S,copyAccess, change, changeSinglePage, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave, editablePageTarget} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, sameBlockSlot, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot,inheritSlot,slotOf,MAX_LEVELS,nestedSlots,levelOf,removeLevel} from './page-layout.js'
 import {plain, colorList, editorMark, restoreEditorMark} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal, changeBlockAttributes} from './blocks.js'
+import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal, changeBlockAttributes, isPatchableParagraphType, paragraphNodes, moveParagraphNodes} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 
@@ -238,7 +238,9 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       return copy
     }
     if(tree.length === 1 && host.duplicateLeaf)host.duplicateLeaf(p, b, duplicate)
-    else change(title(p), duplicate, true, p)
+    // Duplicating a child page or source table also creates workspace entries.
+    else change(title(p), duplicate, true, p, '',
+      tree.some(item => item.type === 'page' || item.type === 'database') ? 'workspace' : 'page')
     if(copy)host.focusBlock(p, copy)
   }
 
@@ -352,13 +354,21 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       toast(L('已转换为子页面', 'Turned into page'), L('打开', 'Open'), () => S.navigate(page, {focus: true})))
   }
 
+  function changeRows(p: EditorPage, paint: (() => boolean) | undefined, apply: () => void) {
+    if(!paint)return change(title(p), apply, true, p, '', 'page')
+    let applied = false
+    const mutate = () => { apply(); applied = true }
+    if(p.db || p.notionLayout)changeSinglePage(p, mutate)
+    else change(title(p), mutate, false, p, '', 'page')
+    if(applied && S.doc?.pages[p.id] === p){
+      S.releaseBlocks?.()
+      if(!paint())S.render()
+    }
+  }
+
   function asType(p: EditorPage, b: Block, type: string): void {
     if(!host.richTypes.includes(type) || b.type === type || !host.blockEditable(p, b))return
-    change(title(p), () => {
-      b.type = type
-      if(type === 'todo')b.checked = false
-      if(type === 'callout')b.emoji = b.emoji || '💡'
-    }, true, p)
+    turnBlocksType(p, [b], type)
     host.focusBlock(p, b)
   }
 
@@ -366,13 +376,17 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     if(!host.richTypes.includes(type))return
     const targets = items.filter(b => host.blockEditable(p, b) && host.richTypes.includes(b.type) && b.type !== type)
     if(!targets.length)return
-    change(title(p), () => {
+    const start = p.blocks.indexOf(targets[0])
+    const contiguous = start >= 0 && targets.every((b, i) => p.blocks[start + i] === b)
+    const paint = contiguous && isPatchableParagraphType(type) ? paragraphNodes(p, start, targets.length, targets) : undefined
+    changeRows(p, paint, () => {
       for(const b of targets){
         b.type = type
         if(type === 'todo')b.checked = false
+        else delete b.checked
         if(type === 'callout')b.emoji = b.emoji || '💡'
       }
-    }, true, p)
+    })
   }
 
   // Popovers outlive a peer's page reorder. Resolve the intended tree again
@@ -469,7 +483,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         if(!group || !host.blockEditable(p,b))return
         const targets=p.blocks.filter(x=>x.columns===b.columns&&levelOf(x,depth)?.id===group)
         if(!canArrangeBlocks(p,targets))return toast(L('请保留受保护区块所在的分栏','Keep the columns containing protected blocks.'))
-        change(title(p), () => {for(const x of targets)removeLevel(x,depth)},true,p)
+        change(title(p), () => {for(const x of targets)removeLevel(x,depth)},true,p,'','page')
       }) : null,
     ].filter(isElement)
     const groups: HTMLElement[][] = [presentation, editingActions, collaboration, ai].filter(items => items.length > 0)
@@ -684,9 +698,11 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         e.stopPropagation()
         const drag = begin()
         const controller = new AbortController(), {signal} = controller
+        const blocksRoot = el.closest('.blocks')
         const finish = () => {
           controller.abort()
           el.classList.remove('drag-source')
+          blocksRoot?.classList.remove('bl-dragging')
           if(S.drag && S.drag !== drag)return
           clearSource()
           $$('.drop-before,.drop-after,.drop-left,.drop-right').forEach(mark => markEdge(mark))
@@ -701,7 +717,12 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
           e.dataTransfer.setData('text/plain', plain(b.html) || b.type)
           e.dataTransfer.setDragImage(el, 12, 10)
         }
-        requestAnimationFrame(() => {if(S.drag === drag && el.isConnected)el.classList.add('drag-source')})
+        requestAnimationFrame(() => {
+          if(S.drag === drag && el.isConnected){
+            el.classList.add('drag-source')
+            blocksRoot?.classList.add('bl-dragging')
+          }
+        })
       }
     }
     if(p.database)return
@@ -753,7 +774,14 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         toast(L('此处缩进过深，已保留原位置', 'Too deeply nested. Blocks left in place.'))
         return
       }
-      change(title(p), () => {
+      const sourceIdx = p.blocks.indexOf(source)
+      const destRun = host.subtree(p, b)
+      const destIdx = p.blocks.indexOf(b)
+      const afterDest = before ? b : p.blocks[destIdx + destRun.length]
+      const canLocal = !side && !blockColumnGroup(b) && !items.some(blockColumnGroup) &&
+        b.type !== 'toggle' && !items.some(x => x.type === 'toggle')
+      const paint = canLocal ? moveParagraphNodes(p, sourceIdx, items, afterDest) : undefined
+      changeRows(p, paint, () => {
         const ratios = new Map<string, number>()
         for(const x of p.blocks){
           const colGroup = blockColumnGroup(x)
@@ -777,7 +805,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
           : (before ? targetIdx : targetIdx + targetRun.length)
         p.blocks = p.blocks.slice(0, insertAt).concat(items, p.blocks.slice(insertAt))
         normalizeColumnGroups(p.blocks, ratios)
-      }, true, p)
+      })
     }
   }
 

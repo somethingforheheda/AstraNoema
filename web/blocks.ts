@@ -384,7 +384,7 @@ export function changeBlockAttributes(p:Page,items:Block[],patch:BlockColor|{che
     changed=true
   }
   if(paint)changeSinglePage(p,apply)
-  else change(title(p),apply,true,p)
+  else change(title(p),apply,true,p,'','page')
   if(!changed||S.doc?.pages[p.id]!==p)return false
   paint?.()
   if(paint&&p.db)S.recordBodyChanged?.(p,true)
@@ -417,12 +417,20 @@ export function replayBlockAttributes(p:Page,index:number,fresh:Block[],base?:Pa
   paint()
   return true
 }
+export const LOCAL_PATCH_MAX=64
 const paragraphTypes=new Set(['text','quote','bullet','todo','number','h1','h2','h3'])
+export const isPatchableParagraphType=(type:string)=>paragraphTypes.has(type)
 const paragraphFields=new Set(['id','type','html','depth','checked','color','bg'])
 const columnFields=new Set(['columns','side','columnRatio','columnCount','columnWidths','columnPath'])
 function canPatchParagraph(b:Block|undefined){
   return !!b&&paragraphTypes.has(b.type)&&!privateRefs(b.html)&&
     Object.keys(b).every(key=>paragraphFields.has(key)||!!b.columns&&typeof b.columns==='string'&&columnFields.has(key))
+}
+function bodyAnchor(p:Page,body:HTMLElement,target:Block|undefined):HTMLElement|null{
+  if(!target)return null
+  const el=node(p,target)
+  const anchor=target.columns?el?.closest<HTMLElement>('.columns[data-level="0"]')??null:el
+  return anchor&&anchor.parentElement===body?anchor:null
 }
 export function listNumber(blocks:Block[],index:number){
   if(blocks[index]?.type!=='number')return 0
@@ -487,25 +495,14 @@ function columnPatch(view:Mounted,body:HTMLElement,index:number,count:number,ite
   }
 }
 export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]){
-  if(index<0||index+count>p.blocks.length||count>24||items.length>24||
+  if(index<0||index+count>p.blocks.length||count>LOCAL_PATCH_MAX||items.length>LOCAL_PATCH_MAX||
      p.locked||p.database||p.id!==(S.peekId||S.pageId)||S.expanded&&!S.peekId)return
   const record=!!p.db
   const ordinary=!record&&!p.notionLayout
   const size=p.blocks.length,proposed=size-count+items.length
-  // Imported paragraphs can also be the previous image's caption. A
-  // standalone empty page has starter choices outside the block list.
-  if(!ordinary&&(!proposed||!record&&Math.min(size,proposed)<=1||S.team&&!S.team.canEdit(p)||
-      p.notionLayout&&p.blocks[index-1]?.media))return
-  // One paragraph can fill many screens even on a short page. Enter at
-  // its end and joining the empty last row need not lay it out again.
-  const short=ordinary&&p.blocks.length<120
-  if(short){
-    const tail=p.blocks[index]
-    const empty=count===1&&items.length===2?items[1]:count===2&&items.length===1?p.blocks[index+1]:null
-    if(!index||index+count!==p.blocks.length||index+items.length>=120||
-       !tail||tail!==items[0]||tail.type!=='text'||tail.depth||tail.columns||
-       !empty||empty.type!=='text'||empty.depth||empty.columns||empty.html)return
-  }
+  // An imported paragraph may be the previous image's caption.
+  if(!proposed||S.team&&!S.team.canEdit(p)||
+      p.notionLayout&&(!record&&Math.min(size,proposed)<=1||p.blocks[index-1]?.media))return
   const body=$((S.peekId?'#peek ':'#scroll ')+'[data-doc="'+p.id+'"] .blocks')
   const view=body&&mountedBlocks.get(body)
   if(!body||!view||view.page!==p)return
@@ -517,14 +514,22 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
   // Joins and removals can also normalize a malformed column layout elsewhere.
   const otherColumns=count>items.length?p.blocks.filter(b=>b.columns&&b.columns!==group):[]
   const slots=otherColumns.map(slotOf)
-  const unchanged=()=>p.blocks.length===preserved+items.length&&(!ordinary||(p.blocks.length<120)===short)&&
+  const unchanged=()=>p.blocks.length===preserved+items.length&&
     otherColumns.every((b,i)=>same(slots[i],slotOf(b)))
   const painted=()=>{
-    if(record){
-      if((size===1)!==(p.blocks.length===1)&&canPatchParagraph(p.blocks[0]))
-        node(p,p.blocks[0])?.querySelector('.rich')?.classList.toggle('first',p.blocks.length===1)
-      S.recordBodyChanged?.(p,true)
+    if(ordinary)body.classList.toggle('long-prose',p.blocks.length>=120)
+    if(size===1||p.blocks.length===1){
+      const sole=p.blocks.length===1,first=p.blocks[0]
+      if(first&&canPatchParagraph(first))
+        node(p,first)?.querySelector('.rich')?.classList.toggle('first',sole)
+      if(ordinary){
+        const starter=body.nextElementSibling
+        const show=sole&&first.type==='text'&&!plain(first.html)
+        if(starter instanceof HTMLElement&&starter.classList.contains('starter'))starter.hidden=!show
+        else if(show)return false // A newly empty page needs its initial actions.
+      }
     }
+    if(record)S.recordBodyChanged?.(p,true)
     return true
   }
   if(typeof group==='string'&&group){
@@ -532,9 +537,9 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
     if(repaint)return ()=>unchanged()&&repaint()&&painted()
     return
   }
-  if(after?.columns||prior.some(b=>b.columns)||items.some(b=>b.columns))return
-  const anchor=after?node(p,after):null
-  if(after&&anchor?.parentElement!==body)return
+  if(prior.some(b=>b.columns)||items.some(b=>b.columns))return
+  const anchor=bodyAnchor(p,body,after)
+  if(after&&!anchor)return
   const oldDepth=prior[0]?.depth||0
   const previous:HTMLElement[]=[]
   for(const b of prior){
@@ -548,10 +553,9 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
     (count===1&&items.length===2||count===2&&items.length===1)?{...prior[0]}:undefined
   return ()=>{
     if(!body.isConnected||p.blocks[index+items.length]!==after||!unchanged()||
-       short&&(!lastText||!same(lastText,items[0]))||
        anchor&&anchor.parentElement!==body||previous.some(el=>el.parentElement!==body))return false
     // A depth change right after a toggle could expose or hide the next row.
-    const besideVisibleSibling=!count&&!!anchor&&after.depth&&items.every(b=>b.depth===after.depth)
+    const besideVisibleSibling=!count&&!!anchor&&!after?.columns&&!!after?.depth&&items.every(b=>b.depth===after.depth)
     if((p.blocks[index]?.depth||0)>oldDepth&&!besideVisibleSibling){
       const prev=p.blocks[index-1]
       if(!prev||prev.type==='toggle'||node(p,prev)?.parentElement!==body)return false
@@ -573,6 +577,57 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
     }else for(const el of next)body.insertBefore(el,anchor)
     if(refreshOutline)body.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
     return painted()
+  }
+}
+export function moveParagraphNodes(p:Page,sourceIdx:number,items:Block[],afterDest:Block|undefined){
+  if(sourceIdx<0||!items.length||items.length>LOCAL_PATCH_MAX||sourceIdx+items.length>p.blocks.length||
+     p.locked||p.database||p.id!==(S.peekId||S.pageId)||S.expanded&&!S.peekId)return
+  const record=!!p.db
+  if(!record&&p.blocks.length<=1||S.team&&!S.team.canEdit(p)||p.notionLayout)return
+  if(items.some((b,i)=>p.blocks[sourceIdx+i]!==b||b.columns||!canPatchParagraph(b)))return
+  if(afterDest&&items.includes(afterDest))return
+  const body=$((S.peekId?'#peek ':'#scroll ')+'[data-doc="'+p.id+'"] .blocks')
+  const view=body&&mountedBlocks.get(body)
+  if(!body||!view||view.page!==p)return
+  const oldEls:HTMLElement[]=[]
+  for(const b of items){
+    const el=node(p,b)
+    if(!el||el.parentElement!==body)return
+    oldEls.push(el)
+  }
+  const destAnchor=bodyAnchor(p,body,afterDest)
+  if(afterDest&&!destAnchor)return
+  const oldAfter=p.blocks[sourceIdx+items.length]
+  const oldAfterAnchor=bodyAnchor(p,body,oldAfter)
+  if(oldAfter&&!oldAfterAnchor)return
+  const size=p.blocks.length
+  return ()=>{
+    if(!body.isConnected||p.blocks.length!==size||destAnchor&&destAnchor.parentElement!==body||
+       oldEls.some(el=>el.parentElement!==body))return false
+    const finalIdx=p.blocks.indexOf(items[0])
+    if(finalIdx<0||finalIdx+items.length>p.blocks.length||
+       items.some((b,i)=>p.blocks[finalIdx+i]!==b||b.columns||!canPatchParagraph(b))||
+       p.blocks[finalIdx+items.length]!==afterDest)return false
+    const prevBlock=p.blocks[finalIdx-1]
+    if((items[0].depth||0)>0&&(!prevBlock||prevBlock.type==='toggle'||node(p,prevBlock)?.parentElement!==body))return false
+    const next:HTMLElement[]=[]
+    for(let i=0;i<items.length;i++){
+      const el=view.row(finalIdx+i)
+      if(!el)return false
+      next.push(el)
+    }
+    const refreshOutline=oldEls.some(heading)||next.some(heading)
+    for(const el of oldEls)el.remove()
+    if(destAnchor)destAnchor.before(...next)
+    else body.append(...next)
+    if(oldAfter&&oldAfterAnchor&&oldAfterAnchor.parentElement===body){
+      const oldIdx=p.blocks.indexOf(oldAfter)
+      if(oldIdx<0||!relabel(p.blocks,oldIdx,oldAfterAnchor))return false
+    }
+    if(!relabel(p.blocks,finalIdx+items.length,destAnchor))return false
+    if(refreshOutline)body.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
+    if(record)S.recordBodyChanged?.(p,true)
+    return true
   }
 }
 // Most key presses only need the adjacent row. When a scan continues
@@ -634,8 +689,8 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
     if(requiresOriginal(items))return
     release()
     const index=p.blocks.indexOf(items[0])
-    const local=!pages.length&&!detached.length&&!sources.length&&!plan.orphans.length&&
-      items.every((b,i)=>b===p.blocks[index+i])&&paragraphNodes(p,index,items.length)
+    const singlePage=!pages.length&&!detached.length&&!sources.length&&!plan.orphans.length&&!dbs.length&&!orphans.length
+    const local=singlePage&&items.every((b,i)=>b===p.blocks[index+i])&&paragraphNodes(p,index,items.length)
     let removed=false
     const remove=()=>{
       for(const page of pages){
@@ -651,7 +706,7 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
       removed=true
     }
     if(local&&(p.db||p.notionLayout))changeSinglePage(p,remove)
-    else change(title(p),remove,!local,p,'',local?'page':'workspace')
+    else change(title(p),remove,!local,p,'',singlePage?'page':'workspace')
     if(!removed||S.doc?.pages[p.id]!==p)return
     if(local&&!local())S.render()
     if(focus){

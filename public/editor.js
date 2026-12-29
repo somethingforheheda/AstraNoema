@@ -6,7 +6,7 @@ import {cleanHTML, typedHTML, fillRich, plain, privateRefs, textHTML, saveRange,
 import {simpleTable} from './simple.js'
 import {pageWidget, widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, rowLookup, listNumber, paragraphNodes} from './blocks.js'
+import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, rowLookup, listNumber, paragraphNodes, LOCAL_PATCH_MAX} from './blocks.js'
 import {blockColorClass, changeBlockAttributes, sameBlockAttributes, replayBlockAttributes} from './blocks.js'
 import {mediaBlock, editBlockLabel, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
@@ -116,7 +116,7 @@ const editorStructure = createEditorStructure({
     editParagraphs(p, p.blocks.indexOf(b), 1, items, () => {
       const added = copy();
       if (added) items.push(added);
-    });
+    }, void 0, b.type === "page" || b.type === "database" ? "workspace" : "page");
   },
   openSlashMenu: (p, b, anchor) => editorCommands.slashMenu(p, b, anchor),
   openComments: (p, b, quote) => comments(p, b, quote)
@@ -338,11 +338,11 @@ function joinProtected(p, left, right) {
   change(title(p), () => {
     right.html = (left.html || "") + (right.html || "");
     p.blocks.splice(index, 1);
-  }, true, p);
+  }, true, p, "", "page");
   focusBlock(p, right, at);
   return true;
 }
-function editParagraphs(p, index, count, items, apply, marks, fallback = "workspace") {
+function editParagraphs(p, index, count, items, apply, marks, fallback = "page") {
   const paint = paragraphNodes(p, index, count, items);
   if (!paint) return change(title(p), apply, true, p, "", fallback, marks);
   let applied = false;
@@ -368,7 +368,7 @@ function repaintParagraphHistory(prior) {
   const remove = old.length - index - tail, add = fresh.length - index - tail;
   if (!remove && !add) return replayToggleHistory(prior, next, base);
   const attributes = remove === add && old[index].id === fresh[index].id && old[index].type === fresh[index].type && old[index].html === fresh[index].html && old[index].depth === fresh[index].depth && !sameBlockAttributes(old[index], fresh[index]);
-  if (!attributes && (old.length < 120 && !prior.db && !prior.notionLayout || Math.max(remove, add) > 24)) return false;
+  if (!attributes && Math.max(remove, add) > LOCAL_PATCH_MAX) return false;
   const changed = fresh.slice(index, index + add);
   if (!same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
   if (attributes) {
@@ -468,9 +468,12 @@ function blockKey(e, p, b, el) {
       stop(e);
       const ordered = p.blocks.slice();
       if (!shiftBlockSubtree(ordered, index, key === "ArrowUp" ? -1 : 1) || !canReorderBlocks(p, ordered)) return;
-      change(title(p), () => {
+      let lo = 0, hi = ordered.length;
+      while (lo < hi && p.blocks[lo] === ordered[lo]) lo++;
+      while (hi > lo && p.blocks[hi - 1] === ordered[hi - 1]) hi--;
+      if (lo < hi) editParagraphs(p, lo, hi - lo, ordered.slice(lo, hi), () => {
         p.blocks = ordered;
-      }, true, p);
+      }, void 0, "page");
       focusBlock(p, b, offset);
       return;
     }
@@ -520,7 +523,7 @@ function blockKey(e, p, b, el) {
       change(title(p), () => {
         b.html = after;
         p.blocks.splice(index, 0, left);
-      }, true, p);
+      }, true, p, "", "page");
       focusBlock(p, b, 0);
       return;
     }
@@ -646,8 +649,12 @@ function pasteBlock(e, p, b, el) {
       x.depth = clamp(base + (x.depth || 0), 0, 8);
       if (b.columns) inheritSlot(x, b);
     }
-    const tail = after2 ? block("text", "", { html: after2, depth: base, ...slotOf(b) }) : null;
-    change(title(p), () => {
+    const prepend = !toggle2 && !before2 && !!after2;
+    const tail = after2 && !prepend ? block("text", "", { html: after2, depth: base, ...slotOf(b) }) : null;
+    const startIdx2 = p.blocks.indexOf(b);
+    const canLocal = !toggle2 && startIdx2 >= 0 && !b.columns && !copied.some((x) => x.columns) && subtree(p, b).length === 1;
+    const nextItems = leafEmpty ? copied : prepend ? [...copied, b] : [b, ...copied, ...tail ? [tail] : []];
+    const applyCopied = () => {
       const idx = p.blocks.indexOf(b);
       if (idx < 0) return;
       if (leafEmpty) {
@@ -656,7 +663,7 @@ function pasteBlock(e, p, b, el) {
         b.html = before2;
         const at2 = b.closed ? idx + subtree(p, b).length : idx + 1;
         p.blocks.splice(at2, 0, ...copied, ...tail ? [tail] : []);
-      } else if (!before2 && after2) {
+      } else if (prepend) {
         b.html = after2;
         p.blocks.splice(idx, 0, ...copied);
       } else {
@@ -665,9 +672,11 @@ function pasteBlock(e, p, b, el) {
         p.blocks.splice(at2, 0, ...copied, ...tail ? [tail] : []);
       }
       normalizeColumnGroups(p.blocks);
-    }, true, p);
-    const last2 = tail || copied.at(-1);
-    if (last2) focusBlock(p, last2, richTypes.includes(last2.type) ? tail ? 0 : "end" : 0);
+    };
+    if (canLocal) editParagraphs(p, startIdx2, 1, nextItems, applyCopied, void 0, "page");
+    else change(title(p), applyCopied, true, p, "", "page");
+    const last2 = prepend ? b : tail || copied.at(-1);
+    if (last2) focusBlock(p, last2, richTypes.includes(last2.type) && !tail && !prepend ? "end" : 0);
     return;
   }
   let pastedTable;
@@ -712,10 +721,10 @@ function pasteBlock(e, p, b, el) {
   if (!pastedTable && !toggleMarkdown && !text.includes("\n") && !text.includes("\r")) {
     const heading = b.type === "text" && !el.textContent && singleHeading(text);
     if (heading && (!html || cleanHTML(html) === textHTML(text))) {
-      change(title(p), () => {
+      editParagraphs(p, p.blocks.indexOf(b), 1, [b], () => {
         b.type = heading.type;
         b.html = inlineMarkdown(heading.title);
-      }, true, p, "", "page");
+      });
       focusBlock(p, b);
     } else if (html) {
       insertRich(html);
@@ -734,15 +743,20 @@ function pasteBlock(e, p, b, el) {
     warnReference();
     return;
   }
-  change(title(p), () => {
+  const startIdx = p.blocks.indexOf(b);
+  const splitClosed = b.type === "toggle" && b.closed && blocks.length > 1;
+  const applyPaste = () => {
     const idx = p.blocks.indexOf(b);
+    if (idx < 0) return;
     if (b.type === "toggle" && b.closed && blocks.length > 1) {
       const runLen = subtree(p, b).length;
       p.blocks = p.blocks.slice(0, idx).concat(blocks[0], p.blocks.slice(idx + 1, idx + runLen), blocks.slice(1), p.blocks.slice(idx + runLen));
     } else {
       p.blocks = p.blocks.slice(0, idx).concat(blocks, p.blocks.slice(idx + 1));
     }
-  }, true, p);
+  };
+  if (!splitClosed && startIdx >= 0) editParagraphs(p, startIdx, 1, blocks, applyPaste, void 0, "page");
+  else change(title(p), applyPaste, true, p, "", "page");
   const last = blocks.at(-1);
   if (!last) return;
   const at = after ? Math.max(0, plain(last.html).length - plain(after).length) : "end";
@@ -1036,7 +1050,7 @@ function laneDivider(p, grid, g, index) {
     if (g.items.some((b, i) => p.blocks[at + i] !== b)) return;
     change(title(p), () => {
       for (const b of g.items) setWeights(b, g.depth, weights);
-    }, true, p);
+    }, true, p, "", "page");
   };
   handle.ondblclick = (e) => {
     stop(e);
@@ -1663,7 +1677,7 @@ function documentView(p, peek = false) {
   if (!p.db && !p.database && !p.locked && p.blocks.length === 1 && p.blocks[0].type === "text" && !plain(p.blocks[0].html)) {
     const choices = emptyPageOptions(p);
     body.addEventListener("input", () => {
-      choices.hidden = !!$(".rich", body)?.textContent;
+      choices.hidden = p.blocks.length !== 1 || p.blocks[0].type !== "text" || !!$(".rich", body)?.textContent;
     });
     content.append(choices);
   }
@@ -1716,7 +1730,10 @@ function setupEditor() {
     const picked = S.blockSelection?.();
     const anchor = picked && picked.page === p.id && picked.ids.length ? byId(p, picked.ids.at(-1)) : null;
     S.releaseBlocks?.();
-    change(title(p), () => {
+    const anchorIdx = anchor && p.blocks.includes(anchor) ? blockSubtreeEnd(p.blocks, p.blocks.indexOf(anchor)) : -1;
+    const canLocalPaste = !copied.some((x) => x.columns) && (anchorIdx >= 0 && !anchor?.columns && !anchor?.depth || anchorIdx < 0 && p.blocks.length > 1);
+    const pasteAt = anchorIdx >= 0 ? anchorIdx : p.blocks.length;
+    const applyDocPaste = () => {
       if (anchor && p.blocks.includes(anchor)) {
         const idx = p.blocks.indexOf(anchor), after = blockSubtreeEnd(p.blocks, idx), depth = anchor.depth || 0;
         const selected = new Set(picked?.ids);
@@ -1735,7 +1752,9 @@ function setupEditor() {
         p.blocks.push(...copied);
       }
       normalizeColumnGroups(p.blocks);
-    }, true, p);
+    };
+    if (canLocalPaste) editParagraphs(p, pasteAt, 0, copied, applyDocPaste, void 0, "page");
+    else change(title(p), applyDocPaste, true, p, "", "page");
     const last = copied.at(-1);
     if (last) focusBlock(p, last);
   });

@@ -1,13 +1,13 @@
 // Auto-generated from web/editor-structure.ts by ops/web-build.ts. Do not edit directly.
 import {commandQuery} from './editor-commands.js'
-import {S, copyAccess, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave, editablePageTarget} from './state.js'
+import {S, copyAccess, change, changeSinglePage, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave, editablePageTarget} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, sameBlockSlot, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot, inheritSlot, slotOf, MAX_LEVELS, nestedSlots, levelOf, removeLevel} from './page-layout.js'
 import {plain, colorList, editorMark, restoreEditorMark} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal, changeBlockAttributes} from './blocks.js'
+import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal, changeBlockAttributes, isPatchableParagraphType, paragraphNodes, moveParagraphNodes} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 const isElement = (v) => v instanceof HTMLElement;
@@ -136,7 +136,14 @@ function createEditorStructure(host) {
       return copy;
     };
     if (tree.length === 1 && host.duplicateLeaf) host.duplicateLeaf(p, b, duplicate);
-    else change(title(p), duplicate, true, p);
+    else change(
+      title(p),
+      duplicate,
+      true,
+      p,
+      "",
+      tree.some((item2) => item2.type === "page" || item2.type === "database") ? "workspace" : "page"
+    );
     if (copy) host.focusBlock(p, copy);
   }
   function canRelocate(p, blocks) {
@@ -241,26 +248,40 @@ function createEditorStructure(host) {
     }, true, p);
     afterPageSave(child.id, (page) => page.parent === p.id, (page) => toast(L("\u5DF2\u8F6C\u6362\u4E3A\u5B50\u9875\u9762", "Turned into page"), L("\u6253\u5F00", "Open"), () => S.navigate(page, { focus: true })));
   }
+  function changeRows(p, paint, apply) {
+    if (!paint) return change(title(p), apply, true, p, "", "page");
+    let applied = false;
+    const mutate = () => {
+      apply();
+      applied = true;
+    };
+    if (p.db || p.notionLayout) changeSinglePage(p, mutate);
+    else change(title(p), mutate, false, p, "", "page");
+    if (applied && S.doc?.pages[p.id] === p) {
+      S.releaseBlocks?.();
+      if (!paint()) S.render();
+    }
+  }
   function asType(p, b, type) {
     if (!host.richTypes.includes(type) || b.type === type || !host.blockEditable(p, b)) return;
-    change(title(p), () => {
-      b.type = type;
-      if (type === "todo") b.checked = false;
-      if (type === "callout") b.emoji = b.emoji || "\u{1F4A1}";
-    }, true, p);
+    turnBlocksType(p, [b], type);
     host.focusBlock(p, b);
   }
   function turnBlocksType(p, items, type) {
     if (!host.richTypes.includes(type)) return;
     const targets = items.filter((b) => host.blockEditable(p, b) && host.richTypes.includes(b.type) && b.type !== type);
     if (!targets.length) return;
-    change(title(p), () => {
+    const start = p.blocks.indexOf(targets[0]);
+    const contiguous = start >= 0 && targets.every((b, i) => p.blocks[start + i] === b);
+    const paint = contiguous && isPatchableParagraphType(type) ? paragraphNodes(p, start, targets.length, targets) : void 0;
+    changeRows(p, paint, () => {
       for (const b of targets) {
         b.type = type;
         if (type === "todo") b.checked = false;
+        else delete b.checked;
         if (type === "callout") b.emoji = b.emoji || "\u{1F4A1}";
       }
-    }, true, p);
+    });
   }
   function bindBlockAction(p, b) {
     const ownsView = viewOwner();
@@ -348,7 +369,7 @@ function createEditorStructure(host) {
         if (!canArrangeBlocks(p, targets)) return toast(L("\u8BF7\u4FDD\u7559\u53D7\u4FDD\u62A4\u533A\u5757\u6240\u5728\u7684\u5206\u680F", "Keep the columns containing protected blocks."));
         change(title(p), () => {
           for (const x of targets) removeLevel(x, depth);
-        }, true, p);
+        }, true, p, "", "page");
       }) : null
     ].filter(isElement);
     const groups = [presentation, editingActions, collaboration, ai].filter((items) => items.length > 0);
@@ -562,9 +583,11 @@ function createEditorStructure(host) {
         e.stopPropagation();
         const drag = begin();
         const controller = new AbortController(), { signal } = controller;
+        const blocksRoot = el.closest(".blocks");
         const finish = () => {
           controller.abort();
           el.classList.remove("drag-source");
+          blocksRoot?.classList.remove("bl-dragging");
           if (S.drag && S.drag !== drag) return;
           clearSource();
           $$(".drop-before,.drop-after,.drop-left,.drop-right").forEach((mark) => markEdge(mark));
@@ -584,7 +607,10 @@ function createEditorStructure(host) {
           e.dataTransfer.setDragImage(el, 12, 10);
         }
         requestAnimationFrame(() => {
-          if (S.drag === drag && el.isConnected) el.classList.add("drag-source");
+          if (S.drag === drag && el.isConnected) {
+            el.classList.add("drag-source");
+            blocksRoot?.classList.add("bl-dragging");
+          }
         });
       };
     }
@@ -636,7 +662,13 @@ function createEditorStructure(host) {
         toast(L("\u6B64\u5904\u7F29\u8FDB\u8FC7\u6DF1\uFF0C\u5DF2\u4FDD\u7559\u539F\u4F4D\u7F6E", "Too deeply nested. Blocks left in place."));
         return;
       }
-      change(title(p), () => {
+      const sourceIdx = p.blocks.indexOf(source);
+      const destRun = host.subtree(p, b);
+      const destIdx = p.blocks.indexOf(b);
+      const afterDest = before ? b : p.blocks[destIdx + destRun.length];
+      const canLocal = !side && !blockColumnGroup(b) && !items.some(blockColumnGroup) && b.type !== "toggle" && !items.some((x) => x.type === "toggle");
+      const paint = canLocal ? moveParagraphNodes(p, sourceIdx, items, afterDest) : void 0;
+      changeRows(p, paint, () => {
         const ratios = /* @__PURE__ */ new Map();
         for (const x of p.blocks) {
           const colGroup = blockColumnGroup(x);
@@ -663,7 +695,7 @@ function createEditorStructure(host) {
         const insertAt = side ? side === "right" ? targetIdx + targetRun.length : targetIdx : before ? targetIdx : targetIdx + targetRun.length;
         p.blocks = p.blocks.slice(0, insertAt).concat(items, p.blocks.slice(insertAt));
         normalizeColumnGroups(p.blocks, ratios);
-      }, true, p);
+      });
     };
   }
   return {

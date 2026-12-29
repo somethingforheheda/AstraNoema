@@ -421,12 +421,12 @@ export function initMotion(pref:{reduceMotion?:boolean}){
   },true)
   let source:Target
   function reset(){
-    source?.classList.remove('motion-drag');source=null
+    source?.classList.remove('motion-drag');source?.closest('.blocks')?.classList.remove('bl-dragging');source=null
     document.querySelectorAll('.drop-before,.drop-after,.drop-over,.drop-left,.drop-right').forEach(el=>el.classList.remove('drop-before','drop-after','drop-over','drop-left','drop-right'))
   }
   document.addEventListener('dragstart',e=>{
     source=(e.target as Element).closest('.db-row,.record-card,.record-list,.side-page,.block,.view-tab')
-    requestAnimationFrame(()=>source?.classList.add('motion-drag'))
+    requestAnimationFrame(()=>{source?.classList.add('motion-drag');source?.closest('.blocks')?.classList.add('bl-dragging')})
   },true)
   document.addEventListener('dragend',reset,true)
   // Native drops still need the insertion markers in their target handler.
@@ -806,7 +806,7 @@ export function touchMove(handle:HTMLElement,source:HTMLElement,kind:DragKind,st
     if(down?.id!=null&&handle.hasPointerCapture(down.id))handle.releasePointerCapture(down.id)
     cancelAnimationFrame(frame);frame=0;pan=null
     clear();ghost?.remove();ghost=null;last=null;down=null
-    if(dragged){dragTime=performance.now();source.classList.remove('motion-drag');stop()}
+    if(dragged){dragTime=performance.now();source.classList.remove('motion-drag');source.closest('.blocks')?.classList.remove('bl-dragging');stop()}
   }
   handle.classList.add('touch-grip')
   handle.addEventListener('click',e=>{
@@ -830,7 +830,7 @@ export function touchMove(handle:HTMLElement,source:HTMLElement,kind:DragKind,st
   function move(e:Point){
     if(!dragged){
       if(Math.hypot(e.clientX-down!.x,e.clientY-down!.y)<8)return
-      dragged=true;start();source.classList.add('motion-drag')
+      dragged=true;start();source.classList.add('motion-drag');source.closest('.blocks')?.classList.add('bl-dragging')
       ghost=document.createElement('div');ghost.className='move-preview';ghost.inert=true
       ghost.textContent=(source.querySelector('.card-name,.row-name,.rich,.page-link-name,.db-title')?.textContent||handle.ariaLabel||'').slice(0,56)
       if(!ghost.textContent)ghost.append(icon('grip',16))
