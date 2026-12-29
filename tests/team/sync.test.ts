@@ -1402,13 +1402,13 @@ test('cross-page undo and redo are atomic when one target has been locked or dow
   const original = structuredClone(entry)
   for (const role of [1, 3, 4]) {
     team.info.roles.secondary = role
-    secondary.locked = role === 4
+    Object.assign(secondary, { locked: role === 4 })
     const before = structuredClone(doc)
     assert.throws(() => replayEdit(doc, team, entry, false), /访问权限/)
     assert.deepEqual(entry, original)
     assert.deepEqual(doc, before)
   }
-  secondary.locked = false
+  Object.assign(secondary, { locked: false })
   const undone = replayEdit(doc, team, entry, false).doc
   assert.equal(undone.pages.current.title, 'current')
   assert.equal(undone.pages.secondary.title, 'secondary')
