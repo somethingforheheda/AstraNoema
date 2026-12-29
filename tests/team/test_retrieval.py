@@ -820,6 +820,35 @@ def test_current_assignment_checks_all_visible_withdrawals_in_either_page_order(
     assert "d_2" not in _blocks([change, card, _page("x", "补充", "TG-25 本次任命已撤销。")], q)
 
 
+def test_a_withdrawal_names_its_own_topic_in_a_shared_log_or_personnel_title():
+    q = "墨云书社现任负责人的电话是多少？"
+    entry = "墨云书社负责人由云和改为桑原。"
+    card = _page("d", "通讯表", "姓名：桑原", "办公电话：8250")
+    for order in ((entry, "晴湾书社本次任命已撤回。"), ("晴湾书社本次任命已撤回。", entry)):
+        meeting = _page("m", "联合纪要", *order)
+        assert "d_2" in _blocks([meeting, card], q)
+    for title in ("墨云书社人事通知", "墨云书社的任免通知", "墨云书社人事公告"):
+        announcement = _page("m", title, "2026年2月3日补充：本次任命已撤回。")
+        changed = _page("x", "调整", entry)
+        for rows in ([changed, announcement, card], [card, announcement, changed]):
+            assert "d_2" not in _blocks(rows, q)
+    for text in ("该任命尚未生效。", "备注：上述任命已撤销。", "墨云书社本次任命已撤回。", "上述书社本次任命已撤销。"):
+        assert "d_2" not in _blocks([_page("m", "联合纪要", entry, text), card], q)
+    similar = _page("m", "墨云书社分社人事通知", "该任命已撤销。")
+    assert "d_2" in _blocks([_page("x", "调整", entry), similar, card], q)
+
+
+def test_plan_in_a_proper_name_is_distinct_from_a_proposal():
+    q = "青帆计划现任负责人的电话是多少？"
+    card = _page("d", "通讯表", "姓名：桑原", "办公电话：8250")
+    change = "青帆计划负责人由云和改为桑原。"
+    for title in ("通知", "青帆计划通知"):
+        assert "d_2" in _blocks([_page("n", title, change), card], q)
+    for title, text in (("人员建议", change), ("通知", "青帆计划负责人计划改为桑原。"),
+                        ("拟任", change), ("通知", "青帆计划负责人改为桑原。待核实。")):
+        assert "d_2" not in _blocks([_page("n", title, text), card], q)
+
+
 def test_generic_phone_can_cite_two_distinct_lines_from_one_unambiguous_card():
     q = "南桥画社现任负责人的电话是多少？"
     change = _page("n", "调整公告", "南桥画社负责人由程北改为甘云。")
@@ -1083,3 +1112,77 @@ def test_preamble_does_not_turn_a_named_subject_into_an_unbound_property():
         assert _blocks([page], "我想了解松香剧场的开放时间是什么？") == ["a_1"]
     hotels = [_page("a", "柏树酒店", "入住时间为九点。"), _page("b", "梅花酒店住宿指南", "入住时间为下午。")]
     assert not _blocks(hotels, "麦田旅行团入住酒店的入住时间是什么？")
+
+
+def test_named_destination_allows_a_particle_between_the_action_and_noun():
+    q = "青鸟号列车停靠的站台的发车时间和载重量是多少？"
+    source = _page("a", "行程", "青鸟号列车停靠朝露站台。")
+    target = _page("b", "朝露站台", "发车时间为五点。", "载重量为二十吨。")
+    twin = _page("c", "玉珠站台", "载重量为九十吨。")
+    for rows in ([source, target, twin], [twin, target, source]):
+        for question in (q, q.replace("停靠的", "停靠")):
+            assert _blocks(rows, question) == ["a_1", "b_1", "b_2"]
+    for text in ("青鸟号列车经过朝露站台。", "青鸟号列车停靠朝露站台，已取消。"):
+        assert set(_blocks([_page("a", "行程", text), target], q)) <= {"a_1"}
+
+
+def test_role_chain_pins_the_next_projected_page_and_optional_block():
+    q = "流水工程负责人所在小组使用的船坞的预约电话是多少？"
+    assignment = _page("a", "任命记录", "流水工程负责人由王妍担任。")
+    team = _page("b", "成员列表", "王妍属于蓝海组。")
+    target = _page("d", "船山船坞", "预约电话为 000-123。", "预约电话为 000-456。")
+    other = _page("e", "船山船坞", "预约电话为 000-789。")
+    source = _page("c", "使用记录", '蓝海组使用 <a href="#/d?block=d_2">船山船坞</a>。')
+    rows = [assignment, team, source, target, other]
+    for view in (rows, rows[::-1]):
+        assert _blocks(view, q, 4) == ["a_1", "b_1", "c_1", "d_2"]
+        assert set(_blocks(view, q, 3)) <= {"a_1"}
+    doc = {"dbs": {}, "pages": {p["id"]: p for p in rows}}
+    partial = {**target, "blocks": target["blocks"][:1]}
+    for view in (rows[:3] + [other], rows[:3] + [partial], rows[:3] + [partial, other]):
+        hits = retrieval.excerpts(doc, list(doc["pages"]), q, rows=iter(view))
+        assert all(hit["page"] == "a" for hit in hits)
+    direct = _page("c", "使用记录", '蓝海组使用 <a href="#/d">船山船坞</a>。')
+    assert _blocks([assignment, team, direct, partial, other], q) == ["a_1", "b_1", "c_1", "d_1"]
+    assert set(_blocks([assignment, team, direct, target], q)) <= {"a_1"}
+
+
+def test_single_number_selectors_bind_the_same_clause_with_no_date_or_attribute_substitution():
+    q = "9月20日派工单 HR-65 对应的水泵最大流量是多少？"
+    assignment = "9月20日派工单 HR-65 对应水泵为东区-M8"
+    source = _page("a", "派工表", assignment + "，其余工作另行通知。")
+    reference = _page("b", "水泵规格", "东区-M8 最大流量为 75。")
+    for rows in ([reference, source], [source, reference]):
+        assert _blocks(rows, q, 2) == ["a_1", "b_1"]
+        assert set(_blocks(rows, q, 1)) <= {"a_1"}
+    for value in (
+        assignment.replace("水泵", "阀门"), assignment.replace("20日", "21日"),
+        assignment.replace("对应", "暂缓，其他班组对应"), assignment + "，改为西区-M9。",
+        "9月20日准备完毕。" + assignment.replace("20日", "21日"),
+    ):
+        assert "b_1" not in _blocks([_page("a", "派工表", value), reference], q)
+    for prefix in ("9月21日", "第八批"):
+        assert "b_1" not in _blocks([source, {**reference, "title": prefix + "水泵规格"}], q)
+    for prefix in ("仅限选区", "只看批注", "排除水泵规格，"):
+        assert "b_1" not in _blocks([source, reference], prefix + q)
+
+
+def test_current_holder_can_lead_to_a_named_facility_only_after_an_explicit_revision():
+    q = "按最新安排，东岭学社负责人所在团队所借用的实验室开放时段是什么？"
+    change = "东岭学社负责人由石源改由周倩担任。"
+    pages = [
+        _page("a", "会议记录", change), _page("b", "成员分组", "周倩属于绿藤组。"),
+        _page("c", "绿藤组", "借用清河实验室。"), _page("d", "清河实验室", "开放时段为下午。"),
+        _page("x", "石源", "开放时段为上午。"),
+    ]
+    for rows in (pages, pages[::-1]):
+        assert _blocks(rows, q, 4) == ["a_1", "b_1", "c_1", "d_1"]
+        assert set(_blocks(rows, q, 3)) <= {"a_1"}
+    for source in (
+        _page("a", "会议记录", "东岭学社负责人由周倩担任。"),
+        _page("a", "会议记录", change, "上述任命已撤回。"),
+        _page("a", "会议记录", change, change.replace("周倩", "韩野")),
+    ):
+        assert set(_blocks([source, *pages[1:]], q)) <= {"a_1"}
+    for i in range(4):
+        assert set(_blocks(pages[:i] + pages[i + 1:], q)) <= {"a_1"}
