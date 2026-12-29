@@ -15,6 +15,7 @@ const surfaces = { '#pop': { firstElementChild: null }, '#tooltip': { hidden: tr
 const built = await build({
   stdin: {
     contents: `export {Sync} from './client/sync.ts'
+      export {PageQueue} from './client/page-queue.ts'
       export {config as runtime} from './client/net.ts'
       export {SyncTransport, retryDelay} from './client/sync-transport.ts'
       export {statusText} from './public/state.js'
@@ -31,7 +32,7 @@ const built = await build({
   format: 'esm',
 })
 const {
-  Sync, SyncTransport, retryDelay, runtime, statusText, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
+  PageQueue, Sync, SyncTransport, retryDelay, runtime, statusText, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
   captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
@@ -1548,4 +1549,134 @@ test('a long-page receipt preserves a typing run without mutating its submitted 
   assert.notEqual(team.typingRun, run)
   await team.flush()
   assert.equal(calls[2].delta.pages.current.blocks[0].html, 'peer')
+})
+
+function stagedQueue(t, fetch, overrides = {}) {
+  const ids = ['a', 'b', 'c', 'other']
+  const owner = {user:'me', workspace:'here', access:7}
+  const versions = {pages:Object.fromEntries(ids.map(id => [id, 13])), dbs:{}}
+  const seen = [], applied = [], progress = []
+  let fallback = 0
+  const queue = new PageQueue({...owner, versions}, ids, {
+    live: () => true, done() {}, retrying() {}, async refresh() {},
+    apply: (id, blocks) => { applied.push([id,blocks[0].html]) },
+    async fallback() { fallback++ },
+    progress: loaded => progress.push(loaded),
+    ...overrides,
+  }, true)
+  const reply = pages => Response.json({...owner,blocks: Object.fromEntries(
+    Object.keys(pages).map(id=>[id, [{id:id+'_line', type:'text', html:'saved '+id}]])
+  )})
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    const data = JSON.parse(init.body)
+    seen.push(data)
+    return fetch(data, init.signal, reply)
+  })
+  t.after(() => queue.close())
+  return {queue, seen, applied, progress, fallback:()=>fallback, owner}
+}
+
+test('overlapping page sets share only pending IDs and still collect a truncated reply', async t => {
+  const gates = [pendingResponse(),pendingResponse()]
+  const {queue, seen, applied} = stagedQueue(t, (req, _, reply) => {
+    const index = seen.length - 1
+    return gates[index]?.promise ?? reply(req.pages)
+  })
+  const one = queue.ensure(['a','a','b'])
+  const two = queue.ensure(['b','c'])
+  const three = queue.ensure(['b'])
+  const requested = seen.map(row=>row.pages)
+  // The server may cap a reply before the last requested ID.
+  const blocks = id => [{id:id+'_line',type:'text',html:'saved '+id}]
+  const respond = (i,id)=>gates[i].resolve(Response.json({
+    user:'me', workspace:'here', access:7, blocks:{[id]:blocks(id)},
+  }))
+  respond(1,'c')
+  respond(0,'a')
+  assert.deepEqual(await Promise.all([one,two,three]), [true,true,true])
+  assert.deepEqual(requested,[{a:13,b:13},{c:13}])
+  assert.deepEqual(seen.map(row=>row.pages),[{a:13,b:13},{c:13},{b:13}])
+  assert.deepEqual(applied.sort(),[['a','saved a'],['b','saved b'],['c','saved c']])
+  assert.deepEqual([...queue.missing()],['other'])
+})
+
+test('shared selected reads cannot survive an access change or replace a fresher body', async t => {
+  const gate = pendingResponse()
+  const {queue, seen, applied, owner} = stagedQueue(t, () => gate.promise)
+  const one = queue.ensure(['a','b'])
+  const two = queue.ensure(['b'])
+  queue.replace(['a'])
+  queue.close()
+  gate.resolve(Response.json({...owner,blocks:{b:[{id:'old',type:'text',html:'old'}]}}))
+  assert.deepEqual(await Promise.all([one,two]),[false,false])
+  assert.equal(seen.length,1)
+  assert.deepEqual(applied,[])
+})
+
+test('a failed selected read can be retried and an obsolete page cannot publish its reply', async t => {
+  const stale = pendingResponse()
+  const {queue, seen, applied} = stagedQueue(t, (req, signal, reply) => {
+    if (seen.length === 1) return Response.json({error:'permission changed'}, {status:403})
+    if (req.pages.a) return stale.promise
+    return reply(req.pages)
+  })
+  assert.equal(await queue.ensure(['b']),false)
+  assert.equal(await queue.ensure(['b']),true)
+  queue.prioritize('a')
+  queue.prioritize('c')
+  stale.resolve(Response.json({user:'me',workspace:'here',access:7,blocks:{a:[{id:'old',type:'text',html:'old'}]}}))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(applied,[['b','saved b'],['c','saved c']])
+  assert.deepEqual([...queue.missing()],['a','other'])
+})
+
+test('switching pages cancels a pending transient retry and never starts a workspace drain', async t => {
+  const {queue, seen, applied, fallback} = stagedQueue(t, (req, signal, reply) =>
+    req.pages.a?Response.json({error:'temporarily busy'},{status:503}):reply(req.pages))
+  queue.prioritize('a')
+  await new Promise(resolve=>setImmediate(resolve))
+  queue.prioritize('b')
+  await new Promise(resolve=>setTimeout(resolve,400))
+  assert.deepEqual(seen.map(row=>row.pages),[{a:13},{b:13}])
+  assert.deepEqual(applied,[['b','saved b']])
+  assert.equal(fallback(),0)
+})
+
+test('one interrupted search reports partial coverage, can retry, and never hydrates other pages', async t => {
+  let online = false
+  const {queue, seen, owner, applied, fallback} = stagedQueue(t, (req, signal, reply) => {
+    if(req.action==='page-bodies')return reply(req.pages)
+    if(!online)throw new TypeError('Failed to fetch')
+    return Response.json({...owner,through:'a',matches:{a:{block:'a_line',at:1,count:1,length:8,detail:'a渡口'}}})
+  })
+  const eligible = new Set(['a'])
+  assert.equal(await queue.search('渡口',eligible),'unavailable')
+  assert.equal(seen.length,3)
+  online = true
+  const result = await queue.search('渡口',eligible)
+  assert.equal(result.get('a').block,'a_line')
+  assert.deepEqual(seen.map(row=>row.pages),Array.from({length:4},()=>({a:13})))
+  assert.deepEqual(applied,[])
+  assert.equal(fallback(),0)
+})
+
+test('cancelling a failed search interrupts its backoff without replaying it', async t => {
+  const {queue, seen} = stagedQueue(t, (req, signal, reply) =>
+    req.action==='page-bodies'?reply(req.pages):Response.json({}, {status:429}))
+  const search = queue.search('first',new Set(['a']))
+  await new Promise(resolve=>setTimeout(resolve,80))
+  queue.cancelSearch()
+  assert.equal(await search,null)
+  await new Promise(resolve=>setTimeout(resolve,350))
+  assert.equal(seen.length,1)
+  assert.equal(seen[0].action,'page-matches')
+})
+
+test('a server without matching support still completes an explicit local fallback', async t => {
+  const {queue, seen, applied} = stagedQueue(t,(req, signal, reply)=>
+    req.action==='page-matches'?Response.json({}, {status:422}):reply(req.pages))
+  assert.equal(await queue.search('渡口',new Set(['a'])),null)
+  assert.deepEqual(seen.map(row=>row.action),['page-matches','page-bodies'])
+  assert.equal(applied.length,4)
+  assert.equal(await queue.ready,true)
 })

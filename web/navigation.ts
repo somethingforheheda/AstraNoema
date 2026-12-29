@@ -759,6 +759,7 @@ export function search(initial='',opts:SearchOptions = {}){
     team?.cancelPageSearch?.()
     // Unloaded independent notes have no links, databases or unresolved
     // properties. Keep title hits instant and fetch only matching snippets.
+    let incomplete=false
     let remote:Map<string,DeferredHit>|null=null
     const query=q&&team?.matchPages?.(q,candidates)
     // A body can arrive between the worker reply and a slower page search.
@@ -766,7 +767,8 @@ export function search(initial='',opts:SearchOptions = {}){
     const missing=query?new Set(candidates.filter(p=>team?.bodyPending?.(p.id)).map(p=>p.id)):undefined
     const bodies=q&&!query?team?.waitForPages?.():undefined
     const work=q&&(query?Promise.all([query,index?.find(q)]).then(([rows,hits])=>{
-      remote=rows
+      incomplete=rows==='unavailable'
+      remote=rows==='unavailable'?new Map():rows
       return hits??null
     }):bodies?bodies.then(async ok=>{
       // Wait for indexing to start after the last batch. A superseded query
@@ -879,8 +881,20 @@ export function search(initial='',opts:SearchOptions = {}){
           results.append(item(a.ic,span('truncate',highlightText(a.name,q)),()=>{closeModal();a.run()},a.hint||null,'search-action'))
         }
       }
-      if(!matches.length&&!matchedActions.length&&!(opts.root&&!q))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
-      if(!opts.pick&&!rule&&q&&canCreate&&!batch.exact){
+      if(incomplete){
+        // Show the confirmed local matches, but do not act on a queued Enter
+        // or offer to create a duplicate based on an incomplete result.
+        openWhenReady=0
+        const retry=btn(null,L('重试','Retry'),()=>{
+          box.focus({preventScroll:true})
+          draw(undefined,undefined,true)
+        },'btn small subtle search-retry')
+        retry.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')e.stopPropagation()}
+        results.prepend(h('div',{role:'status',class:'cluster search-partial'},
+          span('grow meta',L('部分页面的正文暂时无法搜索','Some pages could not be searched')),retry))
+      }
+      if(!incomplete&&!matches.length&&!matchedActions.length&&!(opts.root&&!q))results.append(div('empty-state',icon('search',26),L('没有找到匹配的页面','No matching pages')))
+      if(!incomplete&&!opts.pick&&!rule&&q&&canCreate&&!batch.exact){
         results.append(item('plus',L('新建页面「'+rawQ+'」','Create page "'+rawQ+'"'),()=>{closeModal();newNote(null,false,'',rawQ)},L('新页面','New'),'search-create'))
       }
       if(initial)activateFirst()

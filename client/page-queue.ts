@@ -1,6 +1,7 @@
 import { type Block, type Notebook, type Page, type Version, Issue, send } from './net'
 import { isRecord } from './values'
 import { isId } from './sync-contract'
+import { retryDelay } from './sync-transport'
 import { validateDoc } from '../public/model.js'
 
 type BodyHit = { at: number; length: number; count: number; detail: string; block: string }
@@ -23,6 +24,33 @@ type Hooks = {
   retrying(): void
 }
 
+function temporary(error: unknown) {
+  if (error instanceof Issue)
+    return [408, 425, 429].includes(error.status) || (error.status >= 500 && error.status !== 501)
+  return error instanceof TypeError || error instanceof DOMException &&
+    (error.name === 'NetworkError' || error.name === 'TimeoutError')
+}
+function unsupported(error: unknown) {
+  return error instanceof Issue && [400, 404, 405, 422, 501].includes(error.status)
+}
+
+// Aborted searches and obsolete navigation never sit through a retry timer.
+// Resuming connectivity wakes a parked read without resubmitting a write.
+function pause(signal: AbortSignal, ms: number, reconnect = true) {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise<void>(resolve => {
+    function finish() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      if (reconnect) window.removeEventListener?.('online', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal.addEventListener('abort', finish, {once:true})
+    if (reconnect) window.addEventListener?.('online', finish, {once:true})
+  })
+}
+
 // Directory entries remain read-only until their bodies arrive. Each task
 // is bound to the session, workspace, access epoch and original page clocks.
 export class PageQueue {
@@ -36,6 +64,7 @@ export class PageQueue {
   private attempts = 0
   private searching?: AbortController
   private readonly selective = new AbortController()
+  private readonly reading = new Map<string, Promise<void>>()
   private warming = false
   private draining = false
   private settle!: (ok: boolean) => void
@@ -73,10 +102,15 @@ export class PageQueue {
     let conflicts = 0
     const remaining = new Set(ids.filter(id => this.pending.has(id)))
     while (this.live() && remaining.size) {
-      const batch = Array.from(remaining).filter(id => this.pending.has(id)).slice(0, 128)
+      const batch: string[] = []
+      for (const id of remaining) {
+        if (this.pending.has(id)) batch.push(id)
+        else remaining.delete(id)
+        if (batch.length === 128) break
+      }
       if (!batch.length) return true
       try {
-        await this.fetch(batch, this.selective.signal)
+        await this.selected(batch)
         for (const id of batch) if (!this.pending.has(id)) remaining.delete(id)
         conflicts = 0
       } catch (error) {
@@ -84,11 +118,44 @@ export class PageQueue {
         if (error instanceof Issue && error.status === 409 && conflicts++ < 3) {
           try { await this.hooks.refresh(); continue } catch { return false }
         }
-        if (error instanceof Issue && [400, 404, 422].includes(error.status)) return this.drain()
+        if (unsupported(error)) return this.drain()
         return false
       }
     }
     return this.live() || this.ready
+  }
+  // Share only explicit page-set reads in this queue. A slow prefetch must
+  // never hold up opening a page, and navigating away must not cancel imports.
+  private async selected(batch: string[]) {
+    const jobs = new Set<Promise<void>>()
+    const fresh: string[] = []
+    for (const id of batch) {
+      const job = this.reading.get(id)
+      if (job) jobs.add(job)
+      else fresh.push(id)
+    }
+    if (fresh.length) {
+      const job = this.loadSelected(fresh).finally(() => {
+        for (const id of fresh) this.reading.delete(id)
+      })
+      for (const id of fresh) this.reading.set(id, job)
+      jobs.add(job)
+    }
+    await Promise.all(jobs)
+  }
+  private async loadSelected(ids: string[]) {
+    const signal = this.selective.signal
+    for (let n = 0; this.live() && !signal.aborted; n++) {
+      const needed = ids.filter(id => this.pending.has(id))
+      if (!needed.length) return
+      try {
+        await this.fetch(needed, signal)
+        return
+      } catch (error) {
+        if (!temporary(error) || n >= 2) throw error
+        await pause(signal, retryDelay(n, 240))
+      }
+    }
   }
   private live() { return !this.closed && this.hooks.live() }
 
@@ -111,11 +178,18 @@ export class PageQueue {
         return
       } catch (error) {
         if (!this.live() || signal.aborted) return
-        if (error instanceof Issue && error.status === 409 && n < 3) {
-          try { await this.hooks.refresh(); continue } catch { /* reconnect below */ }
+        if (error instanceof Issue && error.status === 409) {
+          try {
+            await this.hooks.refresh()
+            if (!n) continue
+          } catch { /* keep the selected page active during reconnect */ }
+        } else if (!temporary(error)) {
+          void this.drain()
+          return
         }
-        void this.drain()
-        return
+        if (!this.live() || signal.aborted || !this.pending.has(id)) return
+        if (n === 1) this.hooks.retrying()
+        await pause(signal, retryDelay(n, 240))
       }
     }
   }
@@ -131,9 +205,11 @@ export class PageQueue {
     this.warming = false
     const ids: string[] = []
     for (const id of this.pending.keys()) {
+      if (warm && (id === this.foreground?.id || this.reading.has(id))) continue
       ids.push(id)
       if (ids.length >= (warm ? 16 : 2048)) break
     }
+    if (!ids.length) return
     const request = this.background = new AbortController()
     let delay = 0
     try {
@@ -149,7 +225,7 @@ export class PageQueue {
           // A busy peer can advance a different page on each round. Rebase
           // the directory; never turn simple version races into a full pull.
           await this.hooks.refresh()
-        } else if (!warm || error instanceof Issue && [400, 404, 422].includes(error.status)) {
+        } else if (!warm || unsupported(error)) {
           await this.hooks.fallback()
         }
       } catch {
@@ -167,38 +243,43 @@ export class PageQueue {
     this.searching?.abort()
     this.searching = undefined
   }
-  search(query: string, eligible: ReadonlySet<string>): Promise<Map<string, BodyHit> | null> | undefined {
+  search(query: string, eligible: ReadonlySet<string>): Promise<Map<string, BodyHit> | 'unavailable' | null> | undefined {
     this.cancelSearch()
     if (!this.onDemand || !query || query.length > 512 || query.includes('\0')) return
     const request = this.searching = new AbortController()
     const signal = request.signal
-    return new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, 55)
-      signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, {once:true})
-    }).then(async () => {
-      for (let attempt = 0; this.live() && !signal.aborted; attempt++) {
+    return pause(signal, 55, false).then(async () => {
+      let conflicts = 0, failures = 0
+      while (this.live() && !signal.aborted) {
         try {
           return await this.matches(query, eligible, signal)
         } catch (error) {
           if (signal.aborted || !this.live()) return null
-          if (error instanceof Issue && error.status === 409 && attempt < 3) {
+          if (error instanceof Issue && error.status === 409 && conflicts++ < 3) {
             await this.hooks.refresh()
-            if (attempt > 0) await new Promise(resolve => setTimeout(resolve, Math.min(1000, attempt * 200)))
+            if (conflicts > 1) await pause(signal, (conflicts - 1) * 200)
             continue
           }
-          // The server may have rolled back since /mode.json. Let the
-          // original fully local search run after its documents are ready.
+          if (temporary(error) && failures < 2) {
+            await pause(signal, retryDelay(failures++, 240))
+            continue
+          }
+          if (!unsupported(error)) return 'unavailable' as const
+          // An older service cannot search deferred pages. Only a protocol
+          // downgrade requires loading all bodies and searching locally.
           await this.drain()
           break
         }
       }
       return null
-    }).catch(async () => {
-      if (!signal.aborted && this.live()) await this.drain()
-      return null
-    }).finally(() => { if (this.searching === request) this.searching = undefined })
+    }).catch(() => signal.aborted || !this.live() ? null : 'unavailable' as const)
+      .finally(() => { if (this.searching === request) this.searching = undefined })
   }
-  private async matches(query: string, eligible: ReadonlySet<string>, signal: AbortSignal) {
+  private async matches(query: string, eligible: ReadonlySet<string>, parent: AbortSignal) {
+    const attempt = new AbortController()
+    const signal = attempt.signal
+    const cancel = () => attempt.abort()
+    parent.addEventListener('abort', cancel, {once:true})
     const ids = Array.from(this.pending.keys()).filter(id => eligible.has(id))
     const hits = new Map<string, BodyHit>()
     let cursor = 0
@@ -232,8 +313,14 @@ export class PageQueue {
       }
     }
     // At most two read transactions in flight, even for a very large space.
-    await Promise.all([read(), read()])
-    return this.live() && !signal.aborted ? hits : null
+    try {
+      await Promise.all([read(), read()])
+      return this.live() && !signal.aborted ? hits : null
+    } finally {
+      // If one lane failed, retire its sibling before the next attempt.
+      parent.removeEventListener('abort', cancel)
+      cancel()
+    }
   }
   private owns(result: unknown): result is Record<string, unknown> {
     return isRecord(result) && result.user === this.owner.user &&
@@ -283,6 +370,7 @@ export class PageQueue {
     this.foreground?.controller.abort()
     this.background?.abort()
     this.selective.abort()
+    this.reading.clear()
     this.pending.clear()
     this.settle(ok)
   }

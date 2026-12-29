@@ -850,12 +850,14 @@ function search(initial = "", opts = {}) {
     const favorites = filter === "fav" ? new Set(S.doc?.favorites) : null;
     const candidates = filter === "all" ? all : all.filter((p) => matchesKind(p, filter, favorites));
     team?.cancelPageSearch?.();
+    let incomplete = false;
     let remote = null;
     const query = q && team?.matchPages?.(q, candidates);
     const missing = query ? new Set(candidates.filter((p) => team?.bodyPending?.(p.id)).map((p) => p.id)) : void 0;
     const bodies = q && !query ? team?.waitForPages?.() : void 0;
     const work = q && (query ? Promise.all([query, index?.find(q)]).then(([rows, hits]) => {
-      remote = rows;
+      incomplete = rows === "unavailable";
+      remote = rows === "unavailable" ? /* @__PURE__ */ new Map() : rows;
       return hits ?? null;
     }) : bodies ? bodies.then(async (ok) => {
       await Promise.resolve();
@@ -986,8 +988,24 @@ function search(initial = "", opts = {}) {
           }, a.hint || null, "search-action"));
         }
       }
-      if (!matches.length && !matchedActions.length && !(opts.root && !q)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
-      if (!opts.pick && !rule && q && canCreate && !batch.exact) {
+      if (incomplete) {
+        openWhenReady = 0;
+        const retry = btn(null, L("\u91CD\u8BD5", "Retry"), () => {
+          box.focus({ preventScroll: true });
+          draw(void 0, void 0, true);
+        }, "btn small subtle search-retry");
+        retry.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+        };
+        results.prepend(h(
+          "div",
+          { role: "status", class: "cluster search-partial" },
+          span("grow meta", L("\u90E8\u5206\u9875\u9762\u7684\u6B63\u6587\u6682\u65F6\u65E0\u6CD5\u641C\u7D22", "Some pages could not be searched")),
+          retry
+        ));
+      }
+      if (!incomplete && !matches.length && !matchedActions.length && !(opts.root && !q)) results.append(div("empty-state", icon("search", 26), L("\u6CA1\u6709\u627E\u5230\u5339\u914D\u7684\u9875\u9762", "No matching pages")));
+      if (!incomplete && !opts.pick && !rule && q && canCreate && !batch.exact) {
         results.append(item("plus", L("\u65B0\u5EFA\u9875\u9762\u300C" + rawQ + "\u300D", 'Create page "' + rawQ + '"'), () => {
           closeModal();
           newNote(null, false, "", rawQ);

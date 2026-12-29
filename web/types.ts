@@ -513,7 +513,7 @@ export interface TeamSession {
   previewTypst?(panel: HTMLElement, session: { source: string; signal: AbortSignal; live: () => boolean }): Promise<void>
   bodyPending?: (id: string) => boolean
   requestPage?: (id: string) => void
-  matchPages?: (query:string, eligible:readonly Page[]) => Promise<Map<string,DeferredHit>|null> | undefined
+  matchPages?: (query:string, eligible:readonly Page[]) => Promise<Map<string,DeferredHit>|'unavailable'|null> | undefined
   independentBodyPending?: (id: string) => boolean
   cancelPageSearch?: () => void
   waitForPages?: (ids?: readonly string[]) => Promise<boolean> | undefined

@@ -327,3 +327,85 @@ test('exporting and duplicating a branch read just its own delayed children',nat
     assert.deepEqual(problems,[])
   } finally { await tab.context().close() }
 }))
+
+test('a transient foreground failure retries only the chosen body even after the first prefetch',
+  native,async()=>withWorkspace(async(base,browser)=>{
+    const {editor,open}=await setup(base,browser)
+    await library(editor)
+    const tab=await open('log75')
+    const loads=[],errors=[]
+    tab.on('pageerror',e=>errors.push(e.message))
+    try {
+      await soon(async()=>(await cache(tab))?.ids.includes('log1'),'no cached prefetch')
+      await tab.route('**/api/team',r=>{
+        const q=r.request().postDataJSON()
+        if(q.action==='page-bodies'&&!q.prefetch) {
+          const keys=Object.keys(q.pages)
+          loads.push(keys)
+          if(loads.length===1)return r.fulfill({status:503,json:{error:'暂时不可用'}})
+        }
+        return r.continue()
+      })
+      await goto(tab,'log984')
+      await soon(async()=>(await cache(tab))?.ids.includes('log984'),'selected body not cached')
+      const saved=await cache(tab)
+      console.log('after a transient navigation error',loads.map(batch=>batch.length),'still deferred',saved.missing)
+      assert.deepEqual(loads.map(batch=>batch.length),[1,1])
+      assert.ok(loads.every(ids=>ids[0]==='log984'))
+      assert.ok(saved.missing>970)
+      assert.deepEqual(errors,[])
+    } finally {await tab.context().close()}
+  }))
+
+test('an interrupted remote search preserves local results, offers retry and does not open or create a note',
+  native,async()=>withWorkspace(async(base,browser)=>{
+    const {editor,open}=await setup(base,browser)
+    await library(editor)
+    const tab=await open('log75')
+    const queries=[],loads=[],errors=[]
+    tab.on('pageerror',e=>errors.push(e.message))
+    let offline=true
+    try {
+      await soon(async()=>(await cache(tab))?.ids.includes('log1'),'no cached prefetch')
+      await tab.route('**/api/team',r=>{
+        const q=r.request().postDataJSON()
+        if(q.action==='page-bodies'&&!q.prefetch)loads.push(Object.keys(q.pages))
+        if(q.action==='page-matches'){
+          queries.push(q.query)
+          if(offline)return r.fulfill({status:503,json:{error:'暂时不可用'}})
+        }
+        return r.continue()
+      })
+      await tab.keyboard.press('ControlOrMeta+k')
+      const box=tab.locator('.search-box')
+      await box.fill('银杏渡口')
+      await box.press('Enter')
+      await soon(async()=>loads.length>0||await tab.locator('.search-retry').count(),'no retry offered')
+      console.log('after a transient search error',loads.map(batch=>batch.length),'attempts',queries.length)
+      assert.equal(loads.length,0)
+      assert.equal(queries.length,3)
+      assert.ok(tab.url().endsWith('#/log75'))
+      const results=tab.locator('.search-results')
+      await results.locator('.search-retry').waitFor()
+      assert.equal(await results.getAttribute('aria-busy'),'false')
+      assert.equal(await results.locator('.search-create,.empty-state').count(),0)
+      assert.equal(await results.locator('[data-hit]').count(),0)
+      assert.match(await results.innerText(),/部分页面|Some pages/)
+      // A locally loaded body still participates when remote matches fail.
+      await box.fill('航标75')
+      await results.locator('.search-retry').waitFor()
+      await visible(tab,'log75').waitFor()
+      assert.equal(await visible(tab,'log750').count(),0)
+      offline=false
+      await results.locator('.search-retry').click()
+      await visible(tab,'log750').waitFor()
+      assert.equal(await results.locator('.search-retry').count(),0)
+      assert.equal(loads.length,0)
+      await box.fill('银杏渡口')
+      await visible(tab,'log970').waitFor()
+      await box.press('Enter')
+      await tab.locator('#scroll [data-bid=last970]').waitFor({state:'visible'})
+      assert.deepEqual(loads,[['log970']])
+      assert.deepEqual(errors,[])
+    } finally {await tab.context().close()}
+  }))
