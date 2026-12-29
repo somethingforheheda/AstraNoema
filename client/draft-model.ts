@@ -204,7 +204,7 @@ export function previewModel(
           chartValue: columnId(asString(base?.chart_value)),
         }
       : { ...mainView }
-  const changesViews = ops.some(op => op.tool === 'create_view' || op.tool === 'update_view')
+  const changesViews = ops.some(op => op.tool === 'create_view' || op.tool === 'update_view' || op.tool === 'link_database')
   const source = !creation && current && changesViews ? sourceBlock(safeDoc, current)?.views : undefined
   const views: ModelView[] = (source || []).map(view => ({ ...mainView, ...parseViewPatch(view) }))
   if (!views.length && (creation || !changesViews)) views.push(firstView)
@@ -216,7 +216,7 @@ export function previewModel(
       const prop = op.column || a.column || (a.name && a.type ? a : null)
       if (prop) append(prop)
     }
-    if (op.tool === 'create_view' || op.tool === 'update_view') {
+    if (op.tool === 'create_view' || op.tool === 'update_view' || op.tool === 'link_database') {
       const viewId = asString(a.view_id)
       const existing = viewId ? views.find(v => v.id === viewId) : undefined
       const opViewPatch = parseViewPatch(op.view)

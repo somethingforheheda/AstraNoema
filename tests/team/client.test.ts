@@ -3074,3 +3074,52 @@ test('the preview uses the proposed record title, including stored plans with nu
     assert.equal(doc.pages.r.title, 'Before')
   }
 })
+
+test('layout preview, slots and resize keep multi-column nesting lossless', async () => {
+  const { normalizeColumnGroups, sameBlockSlot } = await import('../../public/model.js')
+  const { resizePair, partition, validWeights, validCardRatio } = await import('../../public/page-layout.js')
+  const ids = Array.from('abcdefg')
+  const page = {
+    id: 'p', title: 'café', props: {},
+    blocks: ids.map(id => ({id, type:'text', html:id})),
+  }
+  const layout = {
+    page_id: page.id, full:true, cover_preset:3,
+    columns:[
+      {lanes:[['a','b','c'],['d'],['e'],['f'],['g']],widths:[40,15,15,15,15]},
+      {lanes:[['a','b'],['c']],nested:true,widths:[3,2]},
+      {lanes:[['a'],['b']],nested:true},
+    ],
+  }
+  const copy = layoutModel(page,[{tool:'format_page', arguments:layout}])
+  assert.deepEqual(copy.cover,{preset:3})
+  assert.equal(copy.blocks[0].columnPath.length,2)
+  assert.ok(!sameBlockSlot(copy.blocks[0],copy.blocks[1]))
+  const order = []
+  function walk(list,depth) {
+    partition(list,depth,b=>order.push(b.id),g=>g.lanes.forEach(lane=>walk(lane,depth+1)))
+  }
+  walk(copy.blocks,0)
+  assert.deepEqual(order,ids)
+  const remaining = copy.blocks.filter(b => b.id!=='a' && b.id!=='f')
+  normalizeColumnGroups(remaining)
+  assert.deepEqual(remaining[0].columnWidths,[40,15,15,15])
+  assert.equal(remaining[0].columnPath.length,1)
+  assert.equal(remaining.at(-1).side,3)
+  const innerOnly = remaining.slice(0,2)
+  normalizeColumnGroups(innerOnly)
+  assert.deepEqual(innerOnly[0].columnWidths,[3,2])
+  assert.equal(innerOnly[1].side,1)
+  assert.equal(page.blocks[0].columns,undefined)
+  for(const weights of [[38,42,20],[1,1,1,1,1,1],[5,5,30,30,30]]) {
+    for(let i=0;i<weights.length-1;i++){
+      for(const d of [-1,0,.18,1]){
+        const next=resizePair(weights,i,d)
+        assert.equal(next.reduce((a,b)=>a+b,0),10000)
+        assert.ok(validWeights(next))
+      }
+    }
+  }
+  assert.ok(validCardRatio('original') && validCardRatio('16:9'))
+  assert.ok(!validCardRatio('0:1') && !validCardRatio('3:99'))
+})

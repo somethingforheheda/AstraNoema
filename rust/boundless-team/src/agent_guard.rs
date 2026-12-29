@@ -25,6 +25,8 @@ const TOOLS: &[&str] = &[
     "update_block",
     "update_table",
     "format_page",
+    "link_database",
+    "set_widget",
     "reorder_blocks",
     "replace_text",
     "create_database",

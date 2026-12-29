@@ -1,4 +1,6 @@
 import type { Data, Page } from './net'
+import { validWeights, MAX_LANES, MAX_LEVELS } from '../web/page-layout.ts'
+import type { ColumnLevel } from '../web/page-layout.ts'
 import { pageFonts } from '../web/page-fonts.ts'
 import { isRecord, isStringList } from './values.ts'
 
@@ -63,12 +65,57 @@ export function layoutDescription(op: LayoutChange) {
   if (typeof a.small === 'boolean') changes.push(a.small ? '小字号' : '标准字号')
   if (typeof a.font === 'string' && Object.hasOwn(fontNames,a.font)) changes.push(fontNames[a.font])
   if (Array.isArray(a.blocks)) changes.push('调整 ' + a.blocks.length + ' 个区块样式')
-  if (Array.isArray(a.columns)) changes.push(a.columns.length ? a.columns.length + ' 组双栏' : '恢复单栏')
+  if (a.cover_block_id || typeof a.cover_preset === 'number') changes.push('设置页面封面')
+  if (a.clear_cover) changes.push('移除封面')
+  if (typeof a.cover_position === 'number') changes.push('封面位置 ' + a.cover_position + '%')
+  if (a.clear_card_focus || a.card_focus_x != null || a.card_focus_y != null) changes.push('调整卡片焦点')
+  if (Array.isArray(a.columns)) changes.push(a.columns.length ? a.columns.length + ' 组分栏' : '恢复单栏')
+  for (const block of Array.isArray(a.blocks) ? a.blocks : []) if (isRecord(block)) {
+    if (block.display) changes.push('调整视图外观')
+    if (typeof block.href === 'string') changes.push(block.href ? '图片链接 ' + block.href : '移除图片链接')
+  }
   return changes
 }
 
-function columnPair(value: unknown): value is { left: string[]; right: string[] } {
-  return isRecord(value) && isStringList(value.left) && isStringList(value.right)
+export function columnLanes(value: unknown): string[][] | null {
+  if (!isRecord(value) || (value.nested != null && typeof value.nested !== 'boolean')) return null
+  const lanes = value.lanes ?? [value.left, value.right]
+  if (!Array.isArray(lanes) || lanes.length < 2 || lanes.length > MAX_LANES ||
+      !lanes.every(l => isStringList(l) && l.length > 0) ||
+      (value.lanes != null && ('left' in value || 'right' in value))) return null
+  if (value.widths !== undefined && (!validWeights(value.widths) || value.widths.length !== lanes.length)) return null
+  return lanes
+}
+
+function modelColumns(page: Page, groups: unknown[], selected: Set<string> | null) {
+  const positions = new Map(page.blocks.map((b, i) => [b.id, i]))
+  const paths = new Map<string, ColumnLevel[]>()
+  for (const [index, group] of groups.entries()) {
+    const lanes = columnLanes(group)
+    if (!lanes || !isRecord(group)) return
+    const start = positions.get(lanes[0][0])
+    const parent = paths.get(lanes[0][0])
+    if (start == null || Boolean(parent) !== Boolean(group.nested) || (parent?.length ?? 0) >= MAX_LEVELS) return
+    let at = start
+    const widths = validWeights(group.widths) ? group.widths : lanes.map(() => 1)
+    for (const [side, ids] of lanes.entries()) {
+      const path = [...(parent ?? []), { id: 'draft-' + index, side, widths }]
+      for (const id of ids) {
+        if (positions.get(id) !== at++ || (selected && !selected.has(id)) || paths.get(id) !== parent) return
+        paths.set(id, path)
+      }
+    }
+  }
+  for (const block of page.blocks) {
+    if (selected && !selected.has(block.id)) continue
+    for (const key of ['columns','side','columnRatio','columnCount','columnWidths','columnPath']) delete block[key]
+    const path = paths.get(block.id)
+    if (!path) continue
+    block.columns = path[0].id
+    block.side = path[0].side
+    block.columnWidths = path[0].widths
+    if (path.length > 1) block.columnPath = path.slice(1)
+  }
 }
 
 // Use copies of this page's layout fields. Never reparent live editor nodes.
@@ -93,38 +140,41 @@ export function layoutModel(page: Page, changes: readonly LayoutChange[]) {
     if (!selected) {
       for (const key of ['full', 'small'] as const) if (typeof a[key] === 'boolean') model[key] = a[key]
       if (typeof a.font === 'string' && Object.hasOwn(fontNames,a.font)) model.font = a.font
+      if (a.clear_cover) { delete model.cover; delete model.position }
+      const image = typeof a.cover_block_id === 'string' ? lookup.get(a.cover_block_id) : undefined
+      if (image?.type === 'image' && image.media) { model.cover = image.media; model.position = 50 }
+      if (typeof a.cover_preset === 'number') { model.cover = {preset:a.cover_preset}; model.position = 50 }
+      if (model.cover && typeof a.cover_position === 'number') model.position = a.cover_position
+      if (a.clear_card_focus) { delete model.cardFocusX; delete model.cardFocusY }
+      if (typeof a.card_focus_x === 'number') model.cardFocusX = a.card_focus_x
+      if (typeof a.card_focus_y === 'number') model.cardFocusY = a.card_focus_y
     }
     for (const patch of Array.isArray(a.blocks) ? a.blocks : []) {
       if (!isRecord(patch) || typeof patch.block_id !== 'string') continue
       const block = lookup.get(patch.block_id)
       if (!block || (selected && !selected.has(block.id))) continue
       if (typeof patch.type === 'string' && patch.type) block.type = patch.type
+      if (typeof patch.closed === 'boolean') block.closed = patch.closed
+      if (typeof patch.width === 'number') block.width = patch.width
+      if (typeof patch.align === 'string') block.align = patch.align
+      if (typeof patch.hide_title === 'boolean') block.hideTitle = patch.hide_title
+      const display = patch.display
+      if (isRecord(display) && Array.isArray(block.views)) {
+        block.views = block.views.map((v, i) => {
+          if (!isRecord(v) || (display.view_id ? display.view_id !== v.id : i !== 0)) return v
+          const next = {...v}
+          for (const key of ['card_ratio','card_size','preview','fit','focus_x','focus_y','presentation','show_toolbar','show_page_icon','show_tabs','show_new','show_card_add','show_edit'])
+            if (key in display) next[key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())] = display[key]
+          return next
+        })
+      }
       if (typeof patch.emoji === 'string' && patch.emoji) block.emoji = patch.emoji
       if (typeof patch.color === 'string' && patch.color) {
         block.color = patch.color === 'default' ? undefined : patch.color
         block.bg = patch.background === true
       } else if (typeof patch.background === 'boolean') block.bg = patch.background
     }
-    if (!Array.isArray(a.columns) || !a.columns.every(columnPair)) continue
-    const targets = a.columns.flatMap(pair => [...pair.left, ...pair.right])
-    if (new Set(targets).size !== targets.length ||
-        targets.some(id => !lookup.has(id) || (selected && !selected.has(id)))) continue
-    for (const block of blocks) {
-      if (selected && !selected.has(block.id)) continue
-      delete block.columns
-      delete block.side
-    }
-    a.columns.forEach((pair, index) => {
-      for (const [side, keys] of [pair.left, pair.right].entries()) {
-        for (const key of keys) {
-          const block = lookup.get(key)
-          if (block) {
-            block.columns = 'draft-' + index
-            block.side = side
-          }
-        }
-      }
-    })
+    if (Array.isArray(a.columns)) modelColumns(model, a.columns, selected)
   }
   return model
 }

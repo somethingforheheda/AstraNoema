@@ -1,4 +1,5 @@
 // Parse external files and server replies without publishing anything to the editor.
+import { slotOf } from './page-layout.js'
 import type { Block, Database, FilterRule, MediaRef, NotebookDoc, PageComment, SortRule } from './types.js'
 import type { ArchiveSource } from './archive.js'
 import type { BackupPlan, ClassifiedTransferError, TransferErrorKind } from './backup.js'
@@ -1162,10 +1163,7 @@ export function sanitizeImportedDoc(
           }
           if (typeof b.depth === 'number' && Number.isInteger(b.depth) && b.depth > 0) deg.depth = b.depth
           if (typeof b.columns === 'string' && b.columns) {
-            deg.columns = b.columns
-            if (typeof b.side === 'number') deg.side = b.side
-            if (typeof b.columnRatio === 'number' && Number.isFinite(b.columnRatio))
-              deg.columnRatio = b.columnRatio
+            Object.assign(deg, slotOf(b))
           }
           kept.push(deg)
           continue

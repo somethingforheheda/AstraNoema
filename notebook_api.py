@@ -17,7 +17,7 @@ import uuid
 
 READS = {'workspace_info', 'list_pages', 'search_notes', 'get_page', 'list_databases', 'query_database'}
 GUARDED = {'update_page', 'edit_block', 'remove_block', 'replace_text', 'update_record','update_table',
-           'trash_page', 'restore_page', 'batch', 'add_property','create_view','update_view','reorder_blocks'}
+           'trash_page', 'restore_page', 'batch', 'add_property','create_view','update_view','reorder_blocks','format_page','link_database','set_widget'}
 TEXT_BLOCKS = {'text', 'h1', 'h2', 'h3', 'todo', 'bullet', 'number', 'toggle', 'quote', 'callout', 'code'}
 TYPES = ('text', 'number', 'select', 'multi', 'status', 'date', 'check', 'url', 'email',
          'phone', 'file', 'relation', 'created', 'updated', 'id', 'formula', 'rollup')
@@ -43,7 +43,62 @@ COLUMN = {'type': 'object', 'required': ['name', 'type'], 'additionalProperties'
     'aggregation':{**S,'enum':['all','uniqueValues','count','empty','filled','unique','percent','percentEmpty',
                               'checked','unchecked','percentChecked','sum','avg','median','min','max','range','earliest','latest']}}}
 NO_VALUE={'checked','unchecked','empty','notEmpty','thisWeek','thisMonth','lastMonth','last7','next7'}
+def closed_object(fields, required=()):
+    return dict(type="object", properties=fields, required=list(required), additionalProperties=False)
+
+
+CONVERT = ["text", "h1", "h2", "h3", "bullet", "number", "quote", "callout"]
+FORMAT_COLORS = ["default", *COLORS]
+IDS = dict(type="array", items=IDENT, minItems=1, maxItems=500)
+PERCENT = {**I, "maximum": 100}
+STYLE = closed_object({
+    "block_id": IDENT, "type": {**S, "enum": CONVERT},
+    "color": {**S, "enum": FORMAT_COLORS}, "background": B,
+    "emoji": {**S, "minLength": 1, "maxLength": 12}, "closed": B,
+    "width": {**PERCENT, "minimum": 12, "description": "Image or video width in percent."},
+    "align": {**S, "enum": ["left", "center", "right"]},
+    "href": {**S, "maxLength": 2048, "description": "HTTPS link on an image. Empty clears."},
+    "hide_title": B,
+}, ["block_id"])
+GROUP = closed_object({
+    "left": IDS, "right": IDS,
+    "lanes": dict(type="array", minItems=2, maxItems=6, items=IDS,
+                  description="Ordered columns, each a list of contiguous block IDs. Keep outline children with their parent."),
+    "widths": dict(type="array", minItems=2, maxItems=6, items={**I, "minimum": 1, "maximum": 10000},
+                   description="Relative weights, one per lane, for example [38,42,20]."),
+    "nested": {**B, "description": "Nest inside one existing lane. Define the outer group first. Three levels maximum."},
+})
+FORMAT_FIELDS = {
+    **PAGE, "full": B, "small": B,
+    "font": {**S, "enum": ["default","serif","mono","kai","fangsong","rounded","hand","xingkai","weibei"]},
+    "cover_block_id": {**IDENT, "description": "Copy an image block from this page as cover. Its body block stays intact."},
+    "cover_preset": {**I, "maximum": 11}, "clear_cover": B, "cover_position": PERCENT,
+    "card_focus_x": PERCENT, "card_focus_y": PERCENT, "clear_card_focus": B,
+    "blocks": dict(type="array", items=STYLE, minItems=1, maxItems=500),
+    "columns": dict(type="array", items=GROUP, maxItems=100,
+                    description="Replace column layout, in document order. Omit to preserve, [] clears. Use lanes or left/right."),
+}
+WIDGET_FIELDS = {
+    **PAGE, "block_id": {**IDENT, "description":"Omit to append. Supply an existing widget ID to replace its settings."},
+    "kind": {**S, "enum": ["clock", "calendar", "embed"]},
+    "url": {**S, "minLength": 1, "maxLength": 2048, "description":"Public HTTPS page, required for embed only. Loads after viewer consent."},
+    "tone": {**S, "enum": ["cream", "sage", "rose", "auto"]},
+    "height": {**I, "minimum": 120, "maximum": 1200},
+    "caption": {**S, "maxLength": 160},
+}
+DISPLAY_KEYS = {
+    "card_size": "cardSize", "card_ratio": "cardRatio", "fit": "fit",
+    "show_page_icon": "showPageIcon", "focus_x": "focusX", "focus_y": "focusY",
+    "presentation": "presentation", "show_toolbar": "showToolbar", "show_tabs": "showTabs",
+    "show_new": "showNew", "show_card_add": "showCardAdd", "show_edit": "showEdit",
+}
 VIEW_OPTIONS={
+    **{k: B for k in DISPLAY_KEYS},
+    'hide_title': B,
+    'card_size': {**S, 'enum': ['small','medium','large']},
+    'card_ratio': {**S, 'maxLength': 9, 'description':'auto (legacy), original, or W:H such as 16:9, 4:3, 1:1.'},
+    'focus_x': PERCENT, 'focus_y': PERCENT,
+    'preview': {**IDENT, 'description':'none, content, cover, or a file property name/ID.'},
     'name':{**S,'minLength':1},
     'layout':{**S,'enum':['table','board','list','gallery','calendar','timeline','chart','form']},
     'group_by':{**S,'description':'Property name or ID, empty string clears grouping.'},
@@ -62,6 +117,11 @@ VIEW_OPTIONS={
     'chart':{**S,'enum':['bar','column','line','donut']},
     'chart_value':{**S,'description':'Numeric property to sum. Empty string counts rows.'}
 }
+# A visual-only request can style an existing view without receiving its schema or records.
+STYLE["properties"]["display"] = closed_object({
+    **{k: VIEW_OPTIONS[k] for k in DISPLAY_KEYS},
+    "view_id": IDENT, "preview": {**S,"enum":["none","cover","content"]},
+})
 RECORD_FIELDS = {'title': S, 'properties': {**O, 'description': 'Map column names or IDs to values. Use arrays for multi or relation, boolean for check, YYYY-MM-DD for date.'},
                  'parent_record_id':{**S,'description':'Optional parent record ID in the same database. Empty string moves a sub-item to the top level.'}}
 SPEC = {
@@ -78,7 +138,7 @@ SPEC = {
                        {**DB, 'where': O, 'query': S, **PAGINATION}, ['database_id']),
     'create_page': ('Create a note with optional Markdown, parent and icon.', {**PAGE_INFO, 'markdown': S}, ['title']),
     'update_page': ('Rename, change the icon, or move a page. Omitting a field preserves its value.', {**PAGE, **PAGE_INFO}, ['page_id']),
-    'append_markdown': ('Append Markdown or insert it after a specific block. Does not replace the current page.',
+    'append_markdown': ('Append Markdown or insert it after a specific block. Does not replace the current page. Returns block_ids and the first block_id for batch references.',
                         {**PAGE, 'markdown': S, 'after_block_id': IDENT}, ['page_id', 'markdown']),
     'edit_block': ('Update one text block, heading or task. text is plain text. Set checked to toggle a task.',
                    {**BLOCK, 'text': S, 'checked': B, 'type': {**S, 'enum': sorted(TEXT_BLOCKS)}}, ['page_id','block_id']),
@@ -94,17 +154,21 @@ SPEC = {
                       'header':B,'first_column':B}, ['page_id','block_id']),
     'replace_text': ('Replace an exact, unique text fragment in a text block. Existing formatting is preserved. Use all=true for multiple matches.',
                      {**PAGE, 'block_id': IDENT, 'old': {**S, 'minLength': 1}, 'new': S, 'all': B}, ['page_id','old','new']),
-    'remove_block': ('Remove a block and its nested contents. Only unreferenced owned subpages and databases go to Trash. Use trash_page for a page itself.',
+    'remove_block': ('Remove a block (including a linked view) and its nested contents. Only unreferenced owned subpages and databases go to Trash. Use trash_page for a page itself.',
                      BLOCK, ['page_id','block_id']),
     'trash_page': ('Move a page or row to Trash. Descendants are hidden. No permanent deletion.', PAGE, ['page_id']),
     'restore_page': ('Restore a page or row from Trash, including any trashed ancestors.', PAGE, ['page_id']),
     'create_database': ('Create an inline database on a page, or a full database at root when page_id is omitted.',
                         {'page_id': IDENT, 'title': S, 'title_column': S, 'columns': {'type':'array','items':COLUMN}}, ['title']),
     'add_property': ('Add a column to an unlocked database.', {**DB, 'column': COLUMN}, ['database_id','column']),
+    'format_page': ('Style a page without rewriting text. Set cover, full width, fonts, block styles, image placement and weighted nested columns. Read get_page for block IDs first.', FORMAT_FIELDS, ['page_id']),
+    'set_widget': ('Insert or reconfigure a native clock, calendar or click-to-load sandboxed web embed.', WIDGET_FIELDS, ['page_id','kind']),
+    'link_database': ('Append an independent filtered view of an existing authorized database to page_id. Records remain in the source.',
+                      {**PAGE, **DB, **VIEW_OPTIONS}, ['page_id','database_id','name','layout']),
     'create_view': ('Add a view to a source database. Properties accept names or IDs. Does not copy rows.',
                     {**DB,**VIEW_OPTIONS},['database_id','name','layout']),
-    'update_view': ('Configure a source database view. Unspecified settings are preserved. Supplied filters, sorts and hidden lists replace their prior lists.',
-                    {**DB,'view_id':IDENT,**VIEW_OPTIONS},['database_id','view_id']),
+    'update_view': ('Configure a database view. For linked views supply page_id and block_id together. Omitted fields are preserved. Supplied filters, sorts and hidden lists replace their prior lists.',
+                    {**DB,**BLOCK,'view_id':IDENT,**VIEW_OPTIONS},['database_id','view_id']),
     'create_record': ('Add a row to a database, optionally with a Markdown body.',
                       {**DB, **RECORD_FIELDS, 'markdown': S}, ['database_id','title']),
     'update_record': ('Edit only supplied properties of a database page. Null clears a property.',
@@ -483,14 +547,17 @@ def record_props(db,p):
 
 def block_meta(doc,b):
     out={'id':b['id'],'type':b['type'],'text':text_of(b.get('html'))}
-    for name in ('checked','depth','columns','side','language','caption','media','alt','emoji','url','name','page','db','linked','closed'):
+    for name in ('checked','depth','columns','side','language','caption','media','alt','emoji','url','name','page','db','linked','closed','columnWidths','columnPath','columnRatio','columnCount',
+                 'color','bg','width','align','href','hideTitle','kind','tone','height'):
         if name in b:
             out[name]=b[name]
     if b['type']=='table':
         out['cells']=[[text_of(v) for v in r] for r in b['cells']]
         out.update(merges=b.get('merges',[]),header=bool(b.get('header')),first_column=bool(b.get('first')))
     if b['type']=='database' and b.get('db') in doc['dbs']:
-        out.update(database_id=b['db'],title=doc['dbs'][b['db']]['title'])
+        out.update(database_id=b['db'],title=doc['dbs'][b['db']]['title'],
+                   views=[{k:v[k] for k in ('id','name','layout','preview',*DISPLAY_KEYS.values()) if k in v}
+                          for v in b.get('views',[])])
     if b['type'] in ('page','link'):
         out['text']=doc['pages'].get(b.get('page'),{}).get('title','')
     return out
@@ -517,6 +584,8 @@ def block_md(doc,b):
         return '['+doc['pages'].get(b['page'],{}).get('title','')+'](#/'+b['page']+')'
     if kind=='database':
         return '[Database: '+doc['dbs'].get(b['db'],{}).get('title','')+'](boundless:database/'+b['db']+')'
+    if kind=='widget':
+        return '[Widget: '+b.get('kind','')+'] '+b.get('caption','')
     if kind=='bookmark':
         return '['+b.get('name','')+']('+b.get('url','')+')'
     if b.get('media'):
@@ -548,6 +617,11 @@ def read_note(doc,name,args):
     if name=='get_page':
         p=get_page(doc,args['page_id'])
         result=page_meta(p)
+        result.update(full=bool(p.get('full')),small=bool(p.get('small')),font=p.get('font','default'),
+                      has_cover=bool(p.get('cover')),cover_position=p.get('position',50))
+        for axis in ('X','Y'):
+            if 'cardFocus'+axis in p:
+                result['card_focus_'+axis.lower()]=p['cardFocus'+axis]
         if p.get('db') in doc['dbs']:
             result['properties']=record_props(doc['dbs'][p['db']],p)
         opts={'limit':200,**args}
@@ -800,11 +874,177 @@ def resolve_refs(value,results):
     return {k:resolve_refs(v,results) for k,v in value.items()}
 
 
-def configure_view(doc,a,create):
+def valid_ratio(value):
+    if value in ('auto','original'):
+        return True
+    if not re.fullmatch(r'[1-9][0-9]{0,3}:[1-9][0-9]{0,3}',value):
+        return False
+    w,h=map(int,value.split(':'))
+    return h <= 4*w and w <= 5*h
+
+
+def design_url(value):
+    # No HTML, credentials, relative paths or local endpoints. The service never fetches this URL.
+    match=re.fullmatch(r"https://([A-Za-z0-9.-]+)(?::443)?(?:[/?#][^\s\\\x00-\x1f\x7f]*)?",value)
+    if not match:
+        return False
+    labels=match[1].lower().split('.')
+    return (len(labels)>1 and labels[-1] not in ('localhost','local','internal','lan','home')
+            and labels[-1].isalpha() and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in labels))
+
+
+def set_widget(doc,args):
+    page=get_page(doc,args['page_id'],write=True)
+    require(not page.get('database'),'Widgets belong in page bodies')
+    is_embed=args['kind']=='embed'
+    require(('url' in args)==is_embed and (not is_embed or design_url(args['url'])),'Only embeds take a public HTTPS URL')
+    if 'block_id' in args:
+        _,b=find_block(page,args['block_id'])
+        require(b['type']=='widget','Select an existing widget')
+    else:
+        b=make_block('widget')
+        add_blocks(page,[b])
+    for k in ('kind','url','tone','height','caption'):
+        b.pop(k,None)
+        if k in args:
+            b[k]=args[k]
+    page['updated']=timestamp()
+    return {'page_id':page['id'],'block_id':b['id'],'kind':b['kind']}
+
+
+def apply_columns(items,groups):
+    """Keep flat stable block IDs. Nesting is a path below the legacy outer column slot."""
+    ids=[b['id'] for b in items]
+    positions={bid:i for i,bid in enumerate(ids)}
+    paths={}
+    for g in groups:
+        if 'lanes' in g:
+            require('left' not in g and 'right' not in g,'Choose lanes or left/right')
+            lanes=g['lanes']
+        else:
+            require('left' in g and 'right' in g,'Supply lanes or left/right')
+            lanes=[g['left'],g['right']]
+        weights=g.get('widths',[1]*len(lanes))
+        require(len(weights)==len(lanes) and 20*min(weights)>=sum(weights),'Supply one weight per column (minimum 5%)')
+        chosen=[bid for lane in lanes for bid in lane]
+        first=positions.get(chosen[0],-1)
+        end=first+len(chosen)
+        require(first>=0 and ids[first:end]==chosen,'Columns must be contiguous in document order')
+        require(end==len(items) or not items[end].get('depth'),'Keep indentation groups together')
+        parent=paths.get(chosen[0],())
+        require(bool(parent)==g.get('nested',False) and len(parent)<3 and
+                all(paths.get(key,())==parent for key in chosen),'Use disjoint groups or nest inside one lane, up to three levels')
+        gid=new_id()
+        for side,lane in enumerate(lanes):
+            require(not items[positions[lane[0]]].get('depth'),'Keep descendants in their parent column')
+            path=parent+({'id':gid,'side':side,'widths':weights},)
+            for bid in lane:
+                paths[bid]=path
+    for b in items:
+        for key in ('columns','side','columnRatio','columnCount','columnWidths','columnPath'):
+            b.pop(key,None)
+        path=paths.get(b['id'])
+        if path:
+            slot=path[0]
+            b.update(columns=slot['id'],side=slot['side'],columnWidths=slot['widths'])
+            if len(path)>1:
+                b['columnPath']=list(path[1:])
+
+
+def format_page(doc,args):
+    page=get_page(doc,args['page_id'],write=True)
+    require((FORMAT_FIELDS.keys()-{'page_id'}).intersection(args),'Supply layout changes')
+    require(not page.get('database') or not ('columns' in args or 'blocks' in args),'Choose a note for block formatting')
+    for name in ('full','small','font'):
+        if name in args:
+            page[name]=args[name]
+    clear=args.get('clear_cover',False)
+    require(sum([clear,'cover_block_id' in args,'cover_preset' in args])<=1,'Choose one cover source')
+    if clear:
+        page.pop('cover',None)
+        page.pop('position',None)
+    if 'cover_block_id' in args:
+        _,image=find_block(page,args['cover_block_id'])
+        require(image['type']=='image' and image.get('media') and not image.get('upload'),'Select a saved image from this page')
+        page.update(cover=copy.deepcopy(image['media']),position=50)
+    if 'cover_preset' in args:
+        page.update(cover={'preset':args['cover_preset']},position=50)
+    if 'cover_position' in args:
+        require(page.get('cover'),'Set a cover first')
+        page['position']=args['cover_position']
+    for axis in ('X','Y'):
+        key='card_focus_'+axis.lower()
+        if args.get('clear_card_focus'):
+            require(key not in args,'Choose focus or clear')
+            page.pop('cardFocus'+axis,None)
+        elif key in args:
+            page['cardFocus'+axis]=args[key]
+    blocks={b['id']:b for b in page['blocks']}
+    seen=set()
+    for style in args.get('blocks',[]):
+        bid=style['block_id']
+        require(bid in blocks and bid not in seen and len(style)>1,'Unknown, repeated or empty block style')
+        seen.add(bid)
+        b=blocks[bid]
+        if 'type' in style and style['type']!=b['type']:
+            require(b['type'] in CONVERT and not any(b.get(k) for k in ('aiSpec','agentId','mediaCaption')),
+                    'Preserve special block types')
+            b['type']=style['type']
+        if 'color' in style or 'background' in style:
+            require(b['type'] in TEXT_BLOCKS or b['type'] in ('page','link'),'Block does not support colors')
+            if style.get('color')=='default':
+                require(not style.get('background'),'Specify a background color')
+                b.pop('color',None)
+                b.pop('bg',None)
+            else:
+                color=style.get('color',b.get('color'))
+                require(color in COLORS,'Specify a color')
+                b.update(color=color,bg=style.get('background',False))
+        if 'display' in style:
+            patch=style['display']
+            require(b['type']=='database' and patch.keys()-{'view_id'},'Choose a database view to style')
+            view=next((v for v in b['views'] if 'view_id' not in patch or v['id']==patch['view_id']),None)
+            require(view,'View not found')
+            apply_display(view,patch)
+        for key,types in [('emoji',('callout',)),('closed',('toggle',)),('align',('image','video')),
+                          ('width',('image','video')),('href',('image',)),('hide_title',('database',))]:
+            if key in style:
+                require(b['type'] in types,'Unsupported '+key+' for this block')
+                require(key!='href' or not style[key] or design_url(style[key]),'Use a public HTTPS image link')
+                b['hideTitle' if key=='hide_title' else key]=style[key]
+    if 'columns' in args:
+        apply_columns(page['blocks'],args['columns'])
+    page['updated']=timestamp()
+    return {'id':page['id'],'page_id':page['id'],'styled_blocks':len(seen)}
+
+
+def apply_display(view,patch):
+    if 'card_ratio' in patch:
+        require(valid_ratio(patch['card_ratio']),'Card ratio must be auto, original or W:H between 1:4 and 5:1')
+    for field,key in DISPLAY_KEYS.items():
+        if field in patch:
+            view[key]=patch[field]
+    if patch.get('preview') in ('none','cover','content'):
+        view['preview']=patch['preview']
+
+
+def configure_view(doc,a,create,link=False):
     db=get_db(doc,a['database_id'],structure=True)
-    page=doc['pages'][db['page']]
-    source=next((b for b in page['blocks'] if b.get('db')==db['id'] and not b.get('linked')),None)
-    require(source,'Source database view not found',404,'not_found')
+    if link or 'page_id' in a or 'block_id' in a:
+        require('page_id' in a and (link or 'block_id' in a),'Supply both page_id and block_id for a linked view')
+        require('subitems' not in a,'Only the source database can change subitems')
+        page=get_page(doc,a['page_id'],write=True)
+        require(not page.get('database'),'Choose a note for a linked view')
+        if link:
+            source=make_block('database',db=db['id'],linked=True,views=[])
+            add_blocks(page,[source])
+        else:
+            _,source=find_block(page,a['block_id'])
+            require(source.get('linked') and source.get('db')==db['id'] and source['type']=='database','Expected a linked view of this database')
+    else:
+        page=doc['pages'][db['page']]
+        source=next((b for b in page['blocks'] if b.get('db')==db['id'] and not b.get('linked')),None)
+        require(source,'Source database view not found',404,'not_found')
     views=source['views']
     if create:
         v=dict(id=new_id(),name='',layout='table',filters=[],sorts=[],hidden=[],widths={},wrap={},calc={})
@@ -820,6 +1060,13 @@ def configure_view(doc,a,create):
     for key in ('layout','peek','logic','chart'):
         if key in a:
             v[key]=a[key]
+    if 'hide_title' in a:
+        source['hideTitle']=a['hide_title']
+    apply_display(v,a)
+    if 'preview' in a and a['preview'] not in ('none','cover','content'):
+        col=get_col(db,a['preview'])
+        require(col['type']=='file','Preview must be a file property')
+        v['preview']=col['id']
     if 'subitems' in a:
         db['subitems']=True
         v['subitems']=a['subitems']
@@ -986,7 +1233,8 @@ def referenced_nodes(pages,dbs,candidate_pages,candidate_dbs,pins=()):
 def remove_tree(doc,p,index,stamp,keep_parent=False):
     entries=p['blocks']
     root=entries[index]
-    require(root['type'] not in ('page','database'),'Cannot remove a page or database block')
+    require(root['type'] not in ('page','database') or root['type']=='database' and root.get('linked'),
+            'Cannot remove a page or source database block')
     end=index+1
     while end<len(entries) and entries[end].get('depth',0)>root.get('depth',0):
         end+=1
@@ -1055,8 +1303,12 @@ def write_note(doc,name,a,store):
         b=make_block('database',db=db['id'],views=[view])
         add_blocks(p,[b])
         return {'database_id':db['id'],'page_id':p['id'],'block_id':b['id'],'view_id':view['id'],'columns':db['columns']}
-    if name in ('create_view','update_view'):
-        return configure_view(doc,a,name=='create_view')
+    if name in ('create_view','update_view','link_database'):
+        return configure_view(doc,a,name!='update_view',link=name=='link_database')
+    if name=='format_page':
+        return format_page(doc,a)
+    if name=='set_widget':
+        return set_widget(doc,a)
     if name=='add_property':
         db=get_db(doc,a['database_id'],structure=True)
         c=build_col(doc,db,a['column'])
@@ -1115,6 +1367,7 @@ def write_note(doc,name,a,store):
         require(blocks,'Markdown is empty')
         add_blocks(p,blocks,a.get('after_block_id'))
         result['block_ids']=[b['id'] for b in blocks]
+        result['block_id']=blocks[0]['id']
     elif name=='reorder_blocks':
         reorder_blocks(p,a['block_ids'])
         result['block_ids']=a['block_ids']

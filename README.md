@@ -104,7 +104,7 @@
 | 模式 | 适用场景 | 数据与附件位置 | 核心能力 |
 | --- | --- | --- | --- |
 | **团队版（Team）** | 多人协作、多工作区、内置 AI、远程 MCP（推荐） | 独立服务器目录（SQLite WAL + 独立附件库） | 可配置注册方式、权限与配额、Yjs 实时协同、多工作区、内置 AI、OAuth 远程 MCP、大文件断点续传 |
-| **单人私有版（Private）** | 个人跨电脑自托管、本机 CLI 与 stdio MCP | 服务器 `data/` 目录（SQLite + 分类型附件目录） | 零前端构建、仅需 Python 3.9+、SSH 隧道或可选 HTTPS 单人密码、24 个本地 MCP 工具 |
+| **单人私有版（Private）** | 个人跨电脑自托管、本机 CLI 与 stdio MCP | 服务器 `data/` 目录（SQLite + 分类型附件目录） | 零前端构建、仅需 Python 3.9+、SSH 隧道或可选 HTTPS 单人密码、27 个本地 MCP 工具 |
 | **单文件网页版（Standalone）** | 离线试用、纯静态网站托管 | 当前浏览器 IndexedDB（`.ink` 备份迁移） | 单个自包含 `dist/boundless.html`，无需后端服务器 |
 
 单人私有版现在有两种后端。默认的 Python 后端提供本地 CLI 和 stdio MCP。[实验性的 Rust 后端](#rust-core)可独立运行，支持流式附件传输、公式计算和在线备份。团队版的 Rust 服务和 Python 服务沿用同一套团队数据格式。
@@ -327,7 +327,7 @@ cargo run --locked --release --manifest-path rust/Cargo.toml -p boundless-core -
 - **AI 与 MCP 生态**：
   - 团队版内置 AI 助手（每账号独立模型与加密 Key、Responses/Chat 自动降级兼容、页面/选区精准上下文、原生页面图表创建、流式预览与撤销、共享自定义代理与定时任务）。
   - 团队版 HTTPS 远程 MCP（浏览器 OAuth 细粒度授权、通用配置提示词、审批与撤销日志）。
-  - 单人版命令行客户端 `boundless.py` 与标准输入输出 MCP（24 个工具，支持 `--read-only`、预演、版本冲突检查与原子批量写入）：
+  - 单人版命令行客户端 `boundless.py` 与标准输入输出 MCP（27 个工具，支持 `--read-only`、预演、版本冲突检查与原子批量写入）：
 
 ```sh
 python3 -B boundless.py info
@@ -336,7 +336,7 @@ python3 -B boundless.py create "今日记录" --text "- [ ] 整理周报"
 python3 -B boundless.py --read-only mcp
 ```
 
-详见 [24 个工具与本地 MCP 指南](docs/agents.md) 及 [OpenAPI 3.1 定义](docs/openapi.json)。
+详见 [27 个工具与本地 MCP 指南](docs/agents.md) 及 [OpenAPI 3.1 定义](docs/openapi.json)。
 
 ---
 

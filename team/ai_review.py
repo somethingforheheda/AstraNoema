@@ -16,6 +16,8 @@ NAMES = {
     "edit_block": "编辑段落",
     "rewrite_page": "重写整页正文",
     "format_page": "调整页面排版",
+    "set_widget": "设置小组件",
+    "link_database": "关联数据库视图",
     "reorder_blocks": "调整区块顺序",
     "update_table": "编辑简单表格",
     "replace_text": "替换文字",
@@ -78,7 +80,9 @@ def operation_info(operation, args, result, doc):
         values["columns"] = preview_columns(doc["dbs"][db]["columns"])
     if operation == "add_property":
         values["column"] = preview_columns([result["column"]])[0]
-    if operation in ("create_database", "create_view", "update_view"):
+    if operation in ("link_database", "set_widget"):
+        values["block"] = result["block_id"]
+    if operation in ("create_database", "create_view", "update_view", "link_database"):
         view = result["view"]
         values["view"] = {
             key: view[key]
@@ -98,6 +102,8 @@ def operation_info(operation, args, result, doc):
                 "chartValue",
                 "chartAgg",
                 "chartSort",
+                "preview", "cardSize", "cardRatio", "fit", "focusX", "focusY", "presentation",
+                "showToolbar", "showTabs", "showEdit", "showCardAdd", "showNew", "showPageIcon", "peek",
             )
             if key in view
         }

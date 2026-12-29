@@ -168,6 +168,8 @@ if __name__ == "__main__":
     # require the dedicated integration scenarios instead of this adapter.
     omit = [
         "test_active_collaborator_blocks_conflicting_edits",
+        "test_layout_chat",
+        "test_menu_native_agent_multi_step_dashboard",
         "test_proxy_origin_is_optional_and_browser_auth_remains_separate",
         "test_revocation_and_expiration",
         "test_expired_pending_grants_removed_without_affecting_active_users",
@@ -187,6 +189,7 @@ if __name__ == "__main__":
         "oauth",
         "remote_mcp",
         "mcp_writes",
+        "page_layout",
         "mcp_history",
         "tool_policy",
         "restore_roundtrip",
@@ -200,6 +203,7 @@ if __name__ == "__main__":
         selected = [
             "tests/team/rust_wire.py",
             "tests/team/test_proposal_contract.py",
+            "tests/team/test_page_layout.py::test_menu_native_agent_multi_step_dashboard",
             "tests/team/test_agent_handoff.py",
             "tests/team/test_ai.py::test_provider_probe_rejects_stale_form_and_lists_models_without_charging",
             "tests/team/test_ai.py::test_legacy_undo_uses_saved_version_when_chat_gone",

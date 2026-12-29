@@ -4,6 +4,8 @@ import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, 
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {plain, textHTML, cleanHTML, attachmentURL, colorList} from './rich.js'
 import {toMarkdown} from './transfer.js'
+import {clearSlot, validWeights, slotOf, MAX_LANES, nestedSlots} from './page-layout.js'
+import {widgetTypes, widgetURL} from './page-widgets.js'
 import {spanIndex} from './cells.js'
 let current = null;
 const active = () => current && S.doc?.pages[current.page];
@@ -81,7 +83,13 @@ const clipFields = [
   "side",
   "columnRatio",
   "columnCount",
-  "mediaCaption"
+  "columnPath",
+  "columnWidths",
+  "mediaCaption",
+  "kind",
+  "tone",
+  "height",
+  "hideTitle"
 ];
 function clipFieldsOf(src, fields) {
   const item = {};
@@ -97,7 +105,7 @@ function serializeCopiedBlocks(p, tree, ticket) {
   const blocks = [];
   for (const b of tree) {
     const depth = b.depth || 0;
-    if (!anchor || !sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { columns: b.columns, side: b.side, depth };
+    if (!anchor || !sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { ...slotOf(b), depth };
     const item = clipFieldsOf(b, clipFields);
     if (item.html) item.html = printable(item.html);
     if (b.type === "table" && b.cells) item.cells = b.cells.map((row) => row.map(printable));
@@ -108,12 +116,7 @@ function serializeCopiedBlocks(p, tree, ticket) {
       item.view = b.views?.[0]?.id;
     }
     item.depth = clamp(depth - anchor.depth, 0, 8);
-    if (partial.has(item.columns)) {
-      delete item.columns;
-      delete item.side;
-      delete item.columnRatio;
-      delete item.columnCount;
-    }
+    if (partial.has(item.columns)) clearSlot(item);
     blocks.push(item);
   }
   if (!blocks.length) return "";
@@ -247,6 +250,15 @@ function readBlockClipboard(clip, p) {
         const href = safeURL(rawBlock.href);
         if (href) next.href = href;
       }
+    } else if (type === "widget" && typeof rawBlock.kind === "string" && widgetTypes.includes(rawBlock.kind)) {
+      const url = widgetURL(rawBlock.url);
+      if (rawBlock.kind !== "embed" || url) {
+        next = { id: nextId(), type, html: "", depth, kind: rawBlock.kind };
+        if (rawBlock.kind === "embed") next.url = url;
+        if (typeof rawBlock.tone === "string" && ["sage", "rose", "cream", "auto"].includes(rawBlock.tone)) next.tone = rawBlock.tone;
+        if (typeof rawBlock.caption === "string") next.caption = rawBlock.caption.slice(0, 160);
+        if (finite(rawBlock.height)) next.height = clamp(rawBlock.height, 120, 1200);
+      }
     } else if (type === "divider" || type === "toc") {
       next = { id: nextId(), type, html: "", depth };
     } else if (type === "bookmark") {
@@ -288,7 +300,7 @@ function readBlockClipboard(clip, p) {
       const view = rawBlock.view || (record(first) ? first.id : void 0);
       const original = source?.blocks.find((b) => b.db === rawBlock.db && b.views?.[0]?.id === view);
       const views = (original?.views?.length ? clone(original.views) : [newView()]).map((v) => ({ ...v, id: uid() }));
-      next = { id: nextId(), type: "database", html: "", depth, db: rawBlock.db, linked: true, views };
+      next = { id: nextId(), type: "database", html: "", depth, db: rawBlock.db, linked: true, views, ...rawBlock.hideTitle ? { hideTitle: true } : {} };
     }
     if (!next) {
       unavailable = true;
@@ -301,7 +313,13 @@ function readBlockClipboard(clip, p) {
         colGroups.set(rawBlock.columns, group);
       }
       next.columns = group;
-      next.side = clamp(Math.trunc(Number(rawBlock.side)) || 0, 0, 2);
+      next.side = clamp(Math.trunc(Number(rawBlock.side)) || 0, 0, MAX_LANES - 1);
+      if (validWeights(rawBlock.columnWidths)) next.columnWidths = rawBlock.columnWidths;
+      const levels = nestedSlots({ columns: group, columnPath: rawBlock.columnPath });
+      if (levels.length) next.columnPath = levels.map((slot) => {
+        if (!colGroups.has(slot.id)) colGroups.set(slot.id, uid());
+        return { id: colGroups.get(slot.id), side: slot.side, ...validWeights(slot.widths) ? { widths: slot.widths } : {} };
+      });
       if (rawBlock.columnCount === 2 || rawBlock.columnCount === 3) next.columnCount = rawBlock.columnCount;
       if (Number.isFinite(rawBlock.columnRatio)) next.columnRatio = clamp(Number(rawBlock.columnRatio), 20, 80);
     }
@@ -618,7 +636,7 @@ function beginMarquee(e) {
   if (!e.isPrimary || e.button !== 0 || e.pointerType === "touch" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || isModal() || hasPop() || S.drag) return;
   const origin = isElement(e.target) ? e.target : null;
   const doc = origin?.closest("article[data-doc]") || null, scroller = doc?.closest(".scroller") || null;
-  if (!origin || !doc || !scroller || origin.closest("input,textarea,select,button:not(.page-link),a,.block-handle,.simple-table,.database,.page-header,.page-title,.cover,.starter,.row-props,.media-tools,.media-handle,video,audio,iframe,.code-head,.bl-inline-writer,.block-comment,.toc,.resize")) return;
+  if (!origin || !doc || !scroller || origin.closest("input,textarea,select,button:not(.page-link),a,.block-handle,.simple-table,.database,.page-header,.page-title,.cover,.starter,.row-props,.media-tools,.media-handle,video,audio,iframe,.code-head,.bl-inline-writer,.block-comment,.toc,.resize,.lane-divider")) return;
   const docId = doc.dataset.doc;
   const p = docId ? S.doc?.pages[docId] : void 0;
   if (!p || p.database) return;

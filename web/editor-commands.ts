@@ -369,9 +369,9 @@ export function createEditorCommands<
     const group =
       host.isDatabaseCommand(id) || id === 'linked'
         ? 'database'
-        : host.mediaTypes.includes(id) || id === 'bookmark'
+        : host.mediaTypes.includes(id) || ['bookmark','clock','month','embed'].includes(id)
           ? 'media'
-          : ['toc', 'columns', 'columns3', 'date', 'link', 'code'].includes(id)
+          : ['toc', 'columns', 'columns3', 'columns4', 'columns5', 'columns6', 'date', 'link', 'code'].includes(id)
             ? 'advanced'
             : 'basic'
     return {
@@ -571,10 +571,10 @@ export function createEditorCommands<
 
     function populate(groups: readonly SlashGroupResult[]): void {
       const nodes = document.createDocumentFragment()
-      // The current block format supports one level of columns. State the
+      // Slash commands add an independent grid. State the
       // destination before the user chooses a layout inside a tree or grid.
       const destination = groups.some((g) =>
-        g.rows.some((c) => c.id === 'columns' || c.id === 'columns3'),
+        g.rows.some((c) => /^columns[3-6]?$/.test(c.id)),
       )
         ? host.columnPlacement(p.blocks, b)
         : null
@@ -606,7 +606,7 @@ export function createEditorCommands<
           const glyph = host.icon(c.icon, 18)
           glyph.classList.add('block-type-icon')
           const where =
-            locationHint && (c.id === 'columns' || c.id === 'columns3')
+            locationHint && (/^columns[3-6]?$/.test(c.id))
               ? host.span('slash-location truncate', locationHint)
               : null
           const suffix = where || (c.shortcut ? host.span('slash-key', c.shortcut) : null)

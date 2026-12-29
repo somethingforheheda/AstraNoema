@@ -184,7 +184,7 @@ function slashAnchor(el) {
 function createEditorCommands(host) {
   const builtins = Object.entries(host.blockTypes).map(([id, spec]) => {
     const [iconName = "", zh = "", en = "", hint = "", other = ""] = spec;
-    const group = host.isDatabaseCommand(id) || id === "linked" ? "database" : host.mediaTypes.includes(id) || id === "bookmark" ? "media" : ["toc", "columns", "columns3", "date", "link", "code"].includes(id) ? "advanced" : "basic";
+    const group = host.isDatabaseCommand(id) || id === "linked" ? "database" : host.mediaTypes.includes(id) || ["bookmark", "clock", "month", "embed"].includes(id) ? "media" : ["toc", "columns", "columns3", "columns4", "columns5", "columns6", "date", "link", "code"].includes(id) ? "advanced" : "basic";
     return {
       id,
       icon: id === "page" ? "page" : iconName,
@@ -341,7 +341,7 @@ function createEditorCommands(host) {
     function populate(groups) {
       const nodes2 = document.createDocumentFragment();
       const destination = groups.some(
-        (g) => g.rows.some((c) => c.id === "columns" || c.id === "columns3")
+        (g) => g.rows.some((c) => /^columns[3-6]?$/.test(c.id))
       ) ? host.columnPlacement(p.blocks, b) : null;
       const locationHint = !destination ? "" : destination.kind === "columns" ? host.L("\u5728\u5F53\u524D\u5206\u680F\u4E0B\u65B9", "Below these columns") : destination.kind === "tree" ? host.L("\u5728\u6574\u7EC4\u5185\u5BB9\u4E0B\u65B9", "Below this group") : host.L("\u5728\u5F53\u524D\u5757\u4E0B\u65B9", "Below this block");
       buttons = [];
@@ -361,7 +361,7 @@ function createEditorCommands(host) {
           const name = c.id === "meeting" && group === "suggestions" ? host.L("\u901F\u8BB0\u5458", "Meeting notes") : host.L(c.zh, c.en);
           const glyph = host.icon(c.icon, 18);
           glyph.classList.add("block-type-icon");
-          const where = locationHint && (c.id === "columns" || c.id === "columns3") ? host.span("slash-location truncate", locationHint) : null;
+          const where = locationHint && /^columns[3-6]?$/.test(c.id) ? host.span("slash-location truncate", locationHint) : null;
           const suffix = where || (c.shortcut ? host.span("slash-key", c.shortcut) : null);
           const choice = host.item(glyph, name, (_e, node) => execute(c, node), suffix, "slash-item keep");
           choice.dataset.command = c.id;

@@ -1,4 +1,5 @@
 // Auto-generated from web/transfer-checks.ts by ops/web-build.ts. Do not edit directly.
+import {slotOf} from './page-layout.js'
 import {filePath} from './archive.js'
 import {archiveRecordIndex} from './migration.js'
 import {L} from './ui.js'
@@ -930,10 +931,7 @@ function sanitizeImportedDoc(rawDoc, opts = {}) {
           };
           if (typeof b.depth === "number" && Number.isInteger(b.depth) && b.depth > 0) deg.depth = b.depth;
           if (typeof b.columns === "string" && b.columns) {
-            deg.columns = b.columns;
-            if (typeof b.side === "number") deg.side = b.side;
-            if (typeof b.columnRatio === "number" && Number.isFinite(b.columnRatio))
-              deg.columnRatio = b.columnRatio;
+            Object.assign(deg, slotOf(b));
           }
           kept.push(deg);
           continue;

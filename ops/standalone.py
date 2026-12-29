@@ -116,7 +116,7 @@ def generate():
     digest=base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     policy=("default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-"+digest+"'; "
             "style-src 'unsafe-inline'; font-src data:; img-src data: blob: https:; media-src blob: https:; "
-            "frame-src https://www.youtube-nocookie.com https://player.vimeo.com https://player.bilibili.com; connect-src 'none'")
+            "frame-src https:; connect-src 'none'")
     meta='<meta http-equiv="Content-Security-Policy" content="'+policy+'"><meta name="referrer" content="no-referrer">'
     html=html.replace('<meta charset="utf-8">','<meta charset="utf-8">'+meta)
     html=html.replace('</head>','<style>'+stylesheet+'</style>\n</head>')

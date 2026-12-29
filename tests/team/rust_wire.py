@@ -82,7 +82,10 @@ def test_tools_round_trip(server):
     assert post(browser, "sync")["doc"]["pages"][spare]["trash"]
     use("restore_page", page_id=spare)
     assert not post(browser, "sync")["doc"]["pages"][spare].get("trash")
-    assert seen == remote.names() and len(seen) == 25
+    use("format_page", page_id=pid, full=True, columns=[])
+    use("set_widget", page_id=pid, kind="clock", tone="cream")
+    use("link_database", page_id=pid, database_id=did, name="关联", layout="gallery", presentation=True)
+    assert seen == remote.names() and len(seen) == len(api.tools()) + 1
 
 
 def test_real_websocket_blocks_only_conflicting_changes(server):

@@ -1,5 +1,6 @@
 // Auto-generated from web/layouts.ts by ops/web-build.ts. Do not edit directly.
 import {S, title} from './state.js'
+import {validCardRatio} from './page-layout.js'
 import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
@@ -248,6 +249,9 @@ function groupLabel(_ctx, c, key) {
   if (["date", "created", "updated"].includes(c.type)) return span("truncate", dateLabel(key, { dateFormat: "short" }));
   return span("truncate", String(key));
 }
+function showCardAdd(ctx) {
+  return !ctx.locked && !ctx.orderLocked && (ctx.v.showCardAdd ?? !ctx.v.presentation);
+}
 function groupHeader(ctx, c, key, rows, extraAddProps) {
   const uid = ctx.v.id + ":" + key, closed = S.collapsed.has(uid);
   const toggle = () => {
@@ -266,13 +270,69 @@ function groupHeader(ctx, c, key, rows, extraAddProps) {
     "group-heading",
     lbl,
     grow(),
-    !ctx.locked && !ctx.orderLocked ? ib("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: key, ...extraAddProps ? { props: extraAddProps } : {} }), "tiny", 17) : null
+    showCardAdd(ctx) ? ib("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: key, ...extraAddProps ? { props: extraAddProps } : {} }), "tiny", 17) : null
+  );
+}
+function focalPosition(p, v) {
+  const percent = (n) => typeof n === "number" && Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 50;
+  return [percent(p.cardFocusX ?? v.focusX), percent(p.cardFocusY ?? v.focusY ?? (v.preview === "cover" ? p.position : void 0))];
+}
+function cropOptions(ctx, p, node, target) {
+  const [x, y] = focalPosition(p, ctx.v);
+  const area = node.querySelector(".card-preview");
+  if (!area) return;
+  const initial = area.style.getPropertyValue("--card-focus");
+  let saved = false;
+  const draw = () => area.style.setProperty("--card-focus", horizontal.value + "% " + vertical.value + "%");
+  const horizontal = input(x, L("\u6A2A\u5411\u7126\u70B9", "Horizontal focus"), draw, { type: "range", min: 0, max: 100 });
+  const vertical = input(y, L("\u7EB5\u5411\u7126\u70B9", "Vertical focus"), draw, { type: "range", min: 0, max: 100 });
+  const save = (clear = false) => {
+    saved = true;
+    recordChange(ctx, p, false, () => {
+      if (clear) {
+        delete p.cardFocusX;
+        delete p.cardFocusY;
+      } else {
+        p.cardFocusX = Number(horizontal.value);
+        p.cardFocusY = Number(vertical.value);
+      }
+    });
+  };
+  pop(
+    target,
+    [
+      label(L("\u8C03\u6574\u5361\u7247\u7126\u70B9", "Card focus")),
+      div("card-focus-controls", L("\u6C34\u5E73", "Horizontal"), horizontal, L("\u5782\u76F4", "Vertical"), vertical),
+      item("undo", L("\u8DDF\u968F\u89C6\u56FE", "Use view defaults"), () => save(true)),
+      item("check", L("\u4FDD\u5B58\u7126\u70B9", "Save focus"), () => save())
+    ],
+    { width: 235, close: () => {
+      if (!saved) area.style.setProperty("--card-focus", initial);
+    } }
   );
 }
 function preview(ctx, p) {
   const v = ctx.v, mode = v.preview ?? (v.layout === "gallery" ? "content" : "none");
   if (mode === "none") return null;
   const area = div("card-preview" + (v.fit ? " fit" : ""));
+  const [x, y] = focalPosition(p, v);
+  area.style.setProperty("--card-focus", x + "% " + y + "%");
+  const ratio = v.cardRatio;
+  if (validCardRatio(ratio) && ratio !== "auto") {
+    area.style.height = "auto";
+    area.style.aspectRatio = ratio === "original" ? "16 / 9" : ratio.replace(":", " / ");
+    if (ratio === "original") {
+      const set = (el) => {
+        if (el instanceof HTMLImageElement && el.naturalWidth && el.naturalHeight)
+          area.style.aspectRatio = el.naturalWidth + " / " + el.naturalHeight;
+        if (el instanceof HTMLVideoElement && el.videoWidth && el.videoHeight)
+          area.style.aspectRatio = el.videoWidth + " / " + el.videoHeight;
+      };
+      area.addEventListener("load", (e) => set(e.target), true);
+      area.addEventListener("loadedmetadata", (e) => set(e.target), true);
+      queueMicrotask(() => set(area.querySelector("img,video")));
+    }
+  }
   if (mode === "cover") {
     append(area, S.coverView?.(p, true));
     return area;
@@ -295,6 +355,7 @@ function preview(ctx, p) {
 }
 function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
   const list = kind === "list", banner = kind === "calendar";
+  const edit = ctx.v.showEdit ?? !ctx.v.presentation;
   const color = ctx.v.colors?.find((f) => S.doc && matches(S.doc, p, column(ctx.db, f.col), f));
   const node = h("div", {
     class: "record-" + kind + (extraCls ? " " + extraCls : "") + (color ? " tinted color-" + color.color : ""),
@@ -316,8 +377,10 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
       }
     },
     oncontextmenu: (e) => {
-      stop(e);
-      ctx.menu(p, e);
+      if (edit) {
+        stop(e);
+        ctx.menu(p, e);
+      }
     }
   });
   const props = div("card-fields");
@@ -327,8 +390,10 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
     const raw = cell(S.doc, p, c);
     if (empty(raw)) continue;
     const val = h("div", { class: "card-prop", "data-tip": c.name, onclick: (e) => {
-      stop(e);
-      editCell(ctx, p, c, val);
+      if (edit) {
+        stop(e);
+        editCell(ctx, p, c, val);
+      }
     } }, cellContent(ctx, p, c, { plain: true, hasVal: true, val: raw }));
     props.append(val);
   }
@@ -337,7 +402,10 @@ function card(ctx, p, kind = "card", extraCls = "", boardGroup) {
   if (banner) node.append(name);
   else if (list) append(node, name, grow(), props, tools);
   else append(node, preview(ctx, p), div("card-content", name, props), tools);
-  if (!ctx.locked && !p.locked) {
+  if (!edit) tools.remove();
+  if (edit && !ctx.locked && !p.locked) {
+    if (!list && !banner && !ctx.v.fit && node.querySelector(".card-preview") && (p.cover || p.blocks.some((b) => b.type === "image") || ctx.v.preview))
+      tools.prepend(ib("image", L("\u8C03\u6574\u5361\u7247\u7126\u70B9", "Adjust card focus"), (_e, t) => cropOptions(ctx, p, node, t), "tiny", 16));
     ctx.drag(p, node);
     if (ctx.v.layout === "board") {
       const grip = ib("grip", L("\u62D6\u52A8\u5361\u7247", "Drag card"), null, "tiny card-grip", 16);
@@ -460,14 +528,14 @@ function renderListItemNode(ctx, entry, nested, keyFor, groupKey, drawnIdx) {
     arrow.style.marginLeft = Math.min(depth * 18, 120) + "px";
     node.prepend(arrow);
   }
-  if (!ctx.locked) node.prepend(ctx.rowTools(p, node, groupKey));
+  if (!ctx.locked && (ctx.v.showEdit ?? !ctx.v.presentation)) node.prepend(ctx.rowTools(p, node, groupKey));
   return node;
 }
 function emptyCardSection(ctx) {
   return div(
     "card-section",
     filteredView(ctx).filters.length || S.query[ctx.b.id] ? div("db-empty-hint", L("\u6CA1\u6709\u7B26\u5408\u5F53\u524D\u7B5B\u9009\u6216\u641C\u7D22\u6761\u4EF6\u7684\u8BB0\u5F55", "No pages match the current filters or search")) : null,
-    !ctx.locked && !ctx.orderLocked ? btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add(), "card-add") : null
+    showCardAdd(ctx) ? btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add(), "card-add") : null
   );
 }
 function renderListView(ctx) {
@@ -494,7 +562,7 @@ function renderListView(ctx) {
         if (!ctx.drawnIndex.has(p.id)) ctx.drawnIndex.set(p.id, drawnIdx);
         flat.push({ kind: "row", entry, groupKey: key, drawnIdx });
       }
-      if (!ctx.locked && !ctx.orderLocked) flat.push({ kind: "add", groupKey: key });
+      if (showCardAdd(ctx)) flat.push({ kind: "add", groupKey: key });
     }
   }
   const fullPage = !!(ctx.p.database || ctx.expanded);
@@ -509,7 +577,7 @@ function renderListView(ctx) {
         const contents = div("cards");
         const visible = nested ? recordTree(items, (p) => S.collapsed.has(keyFor(p))) : items;
         for (const entry of visible) contents.append(renderListItemNode(ctx, entry, nested, keyFor, key, drawnIdx++));
-        if (!ctx.locked && !ctx.orderLocked) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
+        if (showCardAdd(ctx)) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
         section.append(contents);
         if (c) groupDropTarget(ctx, section, { c, key, itemSelector: ".record-list" });
       }
@@ -566,7 +634,7 @@ function renderGalleryView(ctx) {
       if (!closed) {
         const contents = div("cards");
         for (const p of items) contents.append(card(ctx, p, "card"));
-        if (!ctx.locked && !ctx.orderLocked) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
+        if (showCardAdd(ctx)) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
         section.append(contents);
         if (c) groupDropTarget(ctx, section, { c, key, itemSelector: ".record-card" });
       }
@@ -592,7 +660,7 @@ function renderGalleryView(ctx) {
         for (let i = 0; i < items.length; i += cols) {
           out.push({ kind: "gridRow", items: items.slice(i, i + cols), cols, groupKey: key });
         }
-        if (!ctx.locked && !ctx.orderLocked) out.push({ kind: "add", groupKey: key });
+        if (showCardAdd(ctx)) out.push({ kind: "add", groupKey: key });
       }
     }
     return out;
@@ -679,7 +747,7 @@ function renderBoardColumn(ctx, c, key, items, subCol, subKey) {
       });
     }
     section.append(contents);
-    if (!ctx.locked && !ctx.orderLocked) {
+    if (showCardAdd(ctx)) {
       section.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0, ...extraProps ? { props: extraProps } : {} }), "card-add"));
     }
     groupDropTarget(ctx, section, { c, key, subCol, subKey, itemSelector: ".record-card" });

@@ -143,6 +143,8 @@ export interface SortRule {
   desc?: boolean
 }
 
+import type {ColumnLevel} from './page-layout.js'
+
 export interface Block {
   id: string
   type: string
@@ -182,11 +184,16 @@ export interface Block {
   side?: number
   columnRatio?: number
   columnCount?: number
+  columnWidths?: number[]
+  columnPath?: ColumnLevel[]
+  kind?: string
+  tone?: string
+  height?: number
   trash?: number
 }
 
 // Layout and neighbouring identities recorded before moving a block to trash.
-export interface RemovedSlot extends Pick<Block, 'id' | 'depth' | 'columns' | 'side' | 'columnRatio'> {
+export interface RemovedSlot extends Pick<Block, 'id' | 'depth' | 'columns' | 'side' | 'columnRatio' | 'columnWidths' | 'columnPath'> {
   parent?: string
   prev?: string
   next?: string
@@ -257,6 +264,15 @@ export interface View {
   end?: string
   cover?: string
   cardSize?: string
+  cardRatio?: string
+  focusX?: number
+  focusY?: number
+  presentation?: boolean
+  showToolbar?: boolean
+  showTabs?: boolean
+  showNew?: boolean
+  showCardAdd?: boolean
+  showEdit?: boolean
   frozen?: number
   freeze?: string
   subitems?: string | boolean
@@ -317,6 +333,8 @@ export interface Page {
   locked?: boolean
   template?: boolean
   notionLayout?: boolean
+  cardFocusX?: number
+  cardFocusY?: number
   db?: string
   num?: number
   trash?: number

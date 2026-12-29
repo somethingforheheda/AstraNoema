@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 
 import notebook_api as api
 
@@ -47,6 +48,8 @@ ALLOWED = {
     "update_block",
     "update_table",
     "format_page",
+    "link_database",
+    "set_widget",
     "reorder_blocks",
     "replace_text",
     "create_database",
@@ -85,7 +88,10 @@ Types: text, number, date, select, multi, check, status, url. options is a list 
 add_property: database_id,column. create_record: database_id,title,properties (keyed by column name),markdown.
 update_record: page_id,title or properties. create_view: database_id,name,layout (table,board,gallery,calendar,timeline,list,chart,form), optional group_by, date_column, chart (bar,column,line,donut), chart_value.
 update_view: database_id,view_id, name or layout, optional group_by, date_column, chart (bar,column,line,donut), chart_value.
-IDs must come from the selected sources or a previous proposed result.
+link_database: page_id, database_id, name, layout, optional filters, sorts, hidden, peek. Appends a new independent view of the selected source, never copies records. update_view on a linked block needs page_id and block_id too.
+View controls: card_size (small/medium/large), card_ratio (auto/original/16:9/4:3/1:1 or W:H), preview (none/cover/content/file property), fit, focus_x/y (0..100), show_page_icon, hide_title, presentation. Use presentation=true for uncluttered galleries, override show_toolbar, show_tabs, show_new, show_card_add or show_edit if requested.
+set_widget: page_id, kind=clock/calendar/embed, optional block_id to reconfigure, tone=cream/sage/rose/auto, height=120..1200, caption. For embed only, use the HTTPS URL explicitly supplied by the user. Do not invent external addresses.
+IDs must come from the selected sources or a previous proposed result. Use returned block_id values for later layout proposals in this plan.
 Return one short summary with sources. The application displays approval and write status separately."""
 
 PAGE_GUIDE = """The user has attached current_page. 'This page', 'left page', '整页' and '当前页' refer to its page_id.
@@ -120,9 +126,9 @@ kai 楷体, fangsong 仿宋, rounded 圆体, hand 手札体, xingkai 行楷, wei
 blocks (array of {block_id, type?, color?, background?, emoji?}). Use existing block IDs. Convert only among
 text, h1, h2, h3, bullet, number, quote and callout. Emoji is for callout only. Use color default, gray,
 brown, orange, yellow, green, blue, purple, pink or red. background:true uses the color as a highlight.
-For two-column layout only, columns is the complete list of {left:[block IDs],right:[block IDs]} groups.
-Each group needs consecutive top-level blocks, in original order, left followed by right. Keep databases
-outside columns. Omit columns to keep, [] to clear. Omit unchanged fields. Preserve original wording.
+Image: width (12..100 percent), align (left/center/right). Toggle: closed. Database: hide_title, display {view_id?,card_size?,card_ratio?,show_page_icon?,preview? (cover/content/none),fit?,focus_x?,focus_y?,presentation?,show_toolbar?,show_tabs?,show_new?,show_card_add?,show_edit?}. Omit view_id to style the first view.
+At page level use cover_block_id for a copy of an existing image on this page, or cover_preset 0..11, clear_cover, cover_position (0..100), card_focus_x and card_focus_y (0..100).
+columns replaces all groups. Use [{lanes:[[id1],[id2,id3],[id4]],widths:[38,42,20]}] for 2..6 columns or {left:[...],right:[...]}. Use actual consecutive block IDs including databases, in original order. Keep descendants in their parent lane. To nest inside a lane, add a later group with nested:true using a consecutive subset of that lane (3 levels total). Omit columns to keep, [] to clear.
 reorder_blocks: page_id, block_ids (every block ID exactly once, preserving nested and column groups).
 Only propose these layout tools on the attached current page. Do not include any HTML, CSS or rewritten text
 in a layout operation. Write operations require a review. If can_propose is false, only advise."""
@@ -258,6 +264,7 @@ class Proposal:
         self.agent_binding = None
         self.guest = bool(getattr(s, "u", None) and not s.u.member)
         self.intent = ""
+        self.request_urls = set()
         self.rewrite = ""
         self.prefer_list = False
         self.prefer_chart = ""
@@ -454,7 +461,19 @@ class Proposal:
         layout = operation in ("format_page", "reorder_blocks")
         need(not self.layout_only or layout, "只允许调整排版")
         if layout:
-            need(self.whole and self.whole == args.get("page_id"), "只能调整当前所选页面")
+            target = args.get("page_id")
+            created = target in self.doc["pages"] and target not in self.original["pages"]
+            need((self.whole and self.whole == target) or (created and not self.layout_only and not self.block_ids),
+                 "只能调整当前所选页面或本次新建的页面")
+            if self.layout_only and operation == "format_page":
+                need(not any("href" in x for x in args.get("blocks", [])), "美化模式保留原链接")
+        if operation == "set_widget" and args.get("kind") == "embed":
+            need(args.get("url") in self.request_urls, "请在请求里提供要嵌入的 HTTPS 地址")
+        if operation == "format_page":
+            api.check_schema(args, api.closed_object(api.FORMAT_FIELDS, ["page_id"]))
+            for patch in args.get("blocks", []):
+                if patch.get("href"):
+                    need(patch["href"] in self.request_urls, "请在请求里提供图片链接")
         if operation == "update_table":
             need(
                 self.whole
@@ -504,6 +523,8 @@ class Proposal:
                 "replace_text",
                 "update_table",
                 "format_page",
+                "set_widget",
+                "link_database",
                 "reorder_blocks",
                 "rewrite_page",
                 "edit_blocks",
@@ -1074,6 +1095,8 @@ async def run_agent(
         plan.read.extend(r["id"] for r in result["results"])
         return bounded(dump(result))
 
+    # Never accept URLs injected by a retrieved page or a model-generated tool result.
+    plan.request_urls = {u.rstrip(".,;!?)，。；！？）") for u in re.findall(r'https://[^\s<>"\x27“”「」]+', prompt)}
     pending_corrections = set()
 
     async def propose(operation: str, arguments_json: str) -> str:
@@ -1109,7 +1132,7 @@ async def run_agent(
         return (
             encoded
             if len(encoded) <= 2000
-            else dump({k: result[k] for k in ("id", "database_id", "page_id", "view_id") if k in result})
+            else dump({k: result[k] for k in ("id", "database_id", "page_id", "view_id", "block_id", "block_ids") if k in result})
         )
 
     tools = [] if plan.excerpts_only else [read_page, search_notes]
@@ -1124,7 +1147,7 @@ async def run_agent(
         if plan.layout_only:
             extra += "Use propose(operation, arguments_json) with a JSON-encoded object. Only format_page and reorder_blocks are allowed. Submit a concrete visual improvement, preserve wording and do not print a substitute document. The app handles approvals."
         else:
-            extra += GUIDE
+            extra += GUIDE + "\nUse format_page.blocks[].href for an image link only when the user supplies the exact HTTPS address. Empty clears it.\n"
             if plan.agent_binding and plan.agent_binding["fixed"]:
                 extra += "\nOnly the listed sources are authorized. Use parent_id for a new subpage and page_id for an inline database. Never create a root-level page or database."
             if plan.rewrite:

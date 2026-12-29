@@ -16,6 +16,7 @@ import {
 import { paneLive, changePane, enterDraft, exitDraft } from './panels'
 import { richAnswer } from './answer'
 import { appendTarget, inlineAppend } from './append-preview'
+import { partition, tracks } from '../web/page-layout.ts'
 import { layoutDescription, layoutOperation, layoutModel, fontNames } from './page-context'
 import { reveal } from '../public/motion.js'
 import { badge, sub, row, quiet } from './widgets'
@@ -32,6 +33,8 @@ export const tools: Record<string, string> = {
   update_block: '修改区块属性',
   update_table: '编辑简单表格',
   format_page: '调整页面排版',
+  link_database: '关联数据库视图',
+  set_widget: '设置小组件',
   reorder_blocks: '调整区块顺序',
   replace_text: '替换文字',
   create_database: '新建数据库',
@@ -73,6 +76,7 @@ const DATABASE_TOOLS = new Set([
   'create_record',
   'update_record',
   'create_view',
+  'link_database',
   'update_view',
   'add_property',
 ])
@@ -333,6 +337,10 @@ function tablePreview(
     table.append(body)
     result.append(div('bl-draft-scroll', table))
   }
+  if (active.layout === 'gallery' || active.layout === 'board') {
+    const details = [asString(active.cardRatio), active.fit ? '完整显示图片' : '', active.presentation ? '展示模式' : '']
+    if (details.some(Boolean)) result.append(sub(details.filter(Boolean).join(' · ')))
+  }
   const note = withContext
     ? '此视图有 ' + total + ' 条记录'
     : changes
@@ -381,9 +389,17 @@ function designPreview(p: Page, ops: DraftOperation[], compare: boolean) {
         icon('table', 17),
         span('', asString(table?.title) || '数据库'),
         grow(),
-        sub(asString(firstView?.name) || ''),
+        sub([asString(firstView?.name),asString(firstView?.cardRatio),firstView?.presentation ? '展示模式' : ''].filter(Boolean).join(' · ')),
       )
+    } else if (type === 'widget') {
+      node.append(icon(b.kind === 'calendar' ? 'calendar' : b.kind === 'clock' ? 'clock' : 'external', 16),
+        span('', asString(b.caption) || (b.kind === 'clock' ? '时钟' : b.kind === 'calendar' ? '迷你月历' : '嵌入网页')))
     } else if (kind === 'object') {
+      if (type === 'image') {
+        const width = asNumber(b.width) ?? 100
+        node.style.width = Math.min(100, Math.max(12, width)) + '%'
+        node.style.marginInline = b.align === 'left' ? '0 auto' : b.align === 'right' ? 'auto 0' : 'auto'
+      }
       const media = isRecord(b.media) ? b.media : undefined
       node.append(
         icon('page', 16),
@@ -418,24 +434,21 @@ function designPreview(p: Page, ops: DraftOperation[], compare: boolean) {
     frame.replaceChildren(
       h('h2', '', asString(next.icon) || icon('page', 22), title({ title: asString(next.title) })),
     )
-    let group = '',
-      pair: HTMLElement[] = []
-    const nextBlocks = Array.isArray(next.blocks) ? next.blocks : []
-    for (const block of nextBlocks) {
-      if (!isRecord(block)) continue
-      const cols = asString(block.columns)
-      if (cols) {
-        if (group !== cols) {
-          pair = [div(''), div('')]
-          frame.append(div('bl-design-columns', pair))
-          group = cols
+    if (next.cover) frame.prepend(div('bl-design-cover', icon('image', 18), '页面封面 · ' + (asNumber(next.position) ?? 50) + '%'))
+    const nextBlocks = after ? proposed.blocks : p.blocks
+    const drawGroup = (items: Block[], parent: HTMLElement, depth: number) => {
+      partition(items, depth, b => parent.append(piece(b)), g => {
+        const columns = div('bl-design-columns')
+        columns.style.gridTemplateColumns = tracks(g.weights)
+        for (const lane of g.lanes) {
+          const child = div('')
+          drawGroup(lane, child, depth + 1)
+          columns.append(child)
         }
-        pair[block.side === 1 ? 1 : 0].append(piece(block))
-      } else {
-        group = ''
-        frame.append(piece(block))
-      }
+        parent.append(columns)
+      })
     }
+    drawGroup(nextBlocks, frame, 0)
     if (frame.isConnected) reveal(frame, 0, 4, 188)
   }
   draw(true)
@@ -481,6 +494,10 @@ function pagePreview(op: DraftOperation) {
   const argIcon = asString(args.icon)
   const name = op.tool === 'create_page' ? argTitle : p ? title(p) : argTitle
   el.append(h('h2', '', argIcon || asString(p?.icon) || icon('page', 22), name || '页面'))
+  if (op.tool === 'set_widget') {
+    el.append(sub(args.kind === 'embed' ? '嵌入网页 · ' + asString(args.url) : args.kind === 'clock' ? '本地时钟' : '迷你月历'))
+    if (args.caption) el.append(sub(asString(args.caption) || ''))
+  }
   if (op.tool === 'update_page') {
     if (argTitle != null) el.append(h('ins', '', argTitle))
     if (argIcon != null) el.append(sub(argIcon ? '图标 · ' + argIcon : '移除图标'))

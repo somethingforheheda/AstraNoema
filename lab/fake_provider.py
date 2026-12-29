@@ -257,6 +257,21 @@ class Fake:
             elif "演示分步" in prompt and steps == 1 and source.get("can_propose"):
                 tool = "propose"
                 args = dict(operation="create_page",arguments_json=json.dumps({"title":"设计周工作计划","markdown":"## 重点安排\n- [ ] 确定方向\n- [ ] 核对范围\n- [ ] 交付评审"}))
+            elif source.get("current_page") and "咖啡手帐分栏演示" in prompt and tables:
+                if self.write and source.get("can_propose") and steps < 3:
+                    page_id = source["current_page"]["page_id"]
+                    menu = tables[0]["id"]
+                    if steps == 0:
+                        op, params = "link_database", {"page_id": page_id, "database_id": menu,
+                            "name": "常做", "layout": "gallery", "card_ratio": "16:9", "presentation": True}
+                    elif steps == 1:
+                        op, params = "set_widget", {"page_id": page_id, "kind": "clock", "tone": "cream"}
+                    else:
+                        ids = [json.loads(m["content"])["block_id"] for m in msgs if m["role"] == "tool"]
+                        op, params = "format_page", {"page_id": page_id, "full": True, "columns": [
+                            {"lanes": [[source["current_page"]["blocks"][-1]["block_id"]], [ids[0]], [ids[1]]],
+                             "widths": [38, 42, 20]}]}
+                    tool, args = "propose", {"operation": op, "arguments_json": json.dumps(params)}
             elif source.get("current_page") and "列表数据库" in prompt:
                 if self.write and source.get("can_propose") and steps < 3:
                     page_id = source["current_page"]["page_id"]

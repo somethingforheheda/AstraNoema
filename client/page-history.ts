@@ -88,7 +88,7 @@ function restoredBlocks(current: Block[], history: Block[]) {
       stillPresent.delete(slot.id)
       // Restore the historical position, never the historical view or source.
       block = clone(match)
-      for (const key of ['depth', 'columns', 'side', 'columnRatio', 'columnCount']) {
+      for (const key of ['depth', 'columns', 'side', 'columnRatio', 'columnCount', 'columnPath', 'columnWidths']) {
         if (Object.hasOwn(slot, key)) block[key] = slot[key]
         else delete block[key]
       }
@@ -125,6 +125,8 @@ function restoredBlocks(current: Block[], history: Block[]) {
     delete b.side
     delete b.columnRatio
     delete b.columnCount
+    delete b.columnPath
+    delete b.columnWidths
   }
   return next.concat(extras)
 }

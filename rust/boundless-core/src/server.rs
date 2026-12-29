@@ -35,8 +35,7 @@ use tokio_util::io::ReaderStream;
 
 const CSP: &str = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; \
 script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
-media-src 'self' blob: https:; frame-src blob: https://www.youtube-nocookie.com \
-https://player.vimeo.com https://player.bilibili.com; connect-src 'self'; font-src 'self'; worker-src 'self' blob:";
+media-src 'self' blob: https:; frame-src blob: https:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:";
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {

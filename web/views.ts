@@ -7,6 +7,7 @@ import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,it
 import {typeIcon,typeName,viewChange,recordChange,propertySettings,chooseColumnType} from './properties.js'
 import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters} from './view-filters.js'
 import {animateUI} from './motion.js'
+import {validCardRatio} from './page-layout.js'
 import {QuerySession} from './db-query.js'
 
 type Target=Anchor|RectLike
@@ -601,6 +602,26 @@ function layoutOptions(ctx:DatabaseContext){
     toggle(L('显示行号','Show row numbers'),v.rowNumbers,(x:boolean)=>save('rowNumbers',x),'hash'),
     toggle(L('紧凑行高','Compact rows'),v.compact,(x:boolean)=>save('compact',x),'list'))
   if(['gallery','board'].includes(v.layout)){
+    const ratio=validCardRatio(v.cardRatio)?v.cardRatio:'auto'
+    const sizes:[string,string][]=[['auto',L('默认高度','Default height')],['original',L('原图比例','Original')],['16:9','16:9'],['4:3','4:3'],['1:1','1:1'],['3:4','3:4']]
+    if(!sizes.some(([key])=>key===ratio))sizes.push([ratio,ratio])
+    sizes.push(['custom',L('自定义…','Custom…')])
+    const choose=(choice:string)=>{
+      if(choice!=='custom')return save('cardRatio',choice)
+      promptText(L('图片比例（宽:高）','Aspect ratio (W:H)'),ratio.includes(':')?ratio:'3:2',value=>{
+        const parsed=value.trim().replace('：',':')
+        if(!validCardRatio(parsed))return toast(L('请输入 1:4 至 5:1 之间的宽高比','Enter a ratio between 1:4 and 5:1'))
+        save('cardRatio',parsed)
+      },'3:2')
+    }
+    options.push(field(L('图片比例','Aspect ratio'),select(sizes,ratio,choose)))
+    if(!v.fit)options.push(item('image',L('默认裁切焦点','Default focus'),()=>{
+      promptText(L('水平和垂直焦点（0–100）','X and Y focus (0–100)'),(v.focusX??50)+','+(v.focusY??50),value=>{
+        const coords=value.trim().split(/[,， ]+/)
+        if(coords.length!==2||!coords.every(x=>/^\d{1,3}$/.test(x)&&Number(x)<=100))return toast(L('请输入两个 0 到 100 的整数','Enter two values from 0 to 100'))
+        viewChange(ctx,()=>{v.focusX=Number(coords[0]);v.focusY=Number(coords[1])})
+      },'50,50')
+    },span('muted',(v.focusX??50)+'% · '+(v.focusY??50)+'%')))
     options.push(field(L('卡片预览','Card preview'),select([['none',L('无','None')],['cover',L('页面封面','Page cover')],['content',L('页面内容','Page content')],...db.columns.filter(c=>c.type==='file').map(c=>[c.id,c.name])],
       v.preview??(v.layout==='gallery'?'content':'none'),(x:string)=>save('preview',x))),
       field(L('卡片大小','Card size'),select([['small',L('小','Small')],['medium',L('中','Medium')],['large',L('大','Large')]],v.cardSize||'medium',(x:string)=>save('cardSize',x))),
@@ -618,7 +639,17 @@ function layoutOptions(ctx:DatabaseContext){
       ...(v.chartValue?[field(L('聚合方式','Aggregation'),select([['sum',L('求和','Sum')],['avg',L('平均值','Average')],['median',L('中位数','Median')],['min',L('最小值','Min')],['max',L('最大值','Max')]],v.chartAgg||'sum',(x:string)=>save('chartAgg',x)))]:[]),
       field(L('排序方式','Sort'),select([['default',L('默认顺序','Default')],['value_desc',L('按数值降序','Value desc')],['value_asc',L('按数值升序','Value asc')],['label_asc',L('按名称','Label A–Z')]],v.chartSort||'default',(x:string)=>viewChange(ctx,()=>{if(x==='default')delete v.chartSort;else v.chartSort=x}))))
   }
-  if(!ctx.p.database&&!ctx.expanded)options.push(toggle(L('显示数据库标题','Show database title'),!b.hideTitle,(x:boolean)=>viewChange(ctx,()=>b.hideTitle=!x)))
+  if(['gallery','board','list'].includes(v.layout)){
+    options.push(line(),toggle(L('展示模式','Presentation mode'),v.presentation,(on:boolean)=>viewChange(ctx,()=>{
+      v.presentation=on
+      for(const key of ['showNew','showEdit','showCardAdd','showToolbar','showTabs'] as const)delete v[key]
+    }),'image'))
+    for(const [key,zh,en] of [
+      ['showToolbar','工具栏','Toolbar'],['showTabs','视图标签','View tabs'],['showNew','新建按钮','New button'],
+      ['showCardAdd','新建占位卡','Add card'],['showEdit','卡片编辑操作','Card editing controls'],
+    ] as const)options.push(toggle(L(zh,en),v[key]??!v.presentation,(on:boolean)=>save(key,on)))
+  }
+  if(!ctx.p.database&&!ctx.expanded)options.push(toggle(L('显示数据库标题','Show database title'),!(b.hideTitle??v.presentation),(x:boolean)=>viewChange(ctx,()=>b.hideTitle=!x)))
   return options
 }
 function hasViewState(v:View):v is DatabaseView{
@@ -1106,7 +1137,18 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
   picker.append(icon('down',15))
   picker.setAttribute('aria-haspopup','dialog')
   picker.setAttribute('aria-label',L('切换视图，当前为','Switch view, current view ')+v.name)
-  const row=div('toolbar',inlineTitle||[tabs,picker],actions)
+  // Keep a keyboard-reachable exit even with every display control hidden.
+  const showTools=(v.showToolbar??!v.presentation)||S.query[b.id]!=null||ctx.expanded
+  const showTabs=(v.showTabs??!v.presentation)||ctx.expanded
+  if(!(v.showNew??!v.presentation))actions.querySelector('.new-split')?.remove()
+  if(!showTools){
+    for(const child of Array.from(actions.children))if(!child.matches('.new-split,.view-settings'))child.remove()
+    if(ctx.configLocked)actions.querySelector('.view-settings')?.remove()
+    else actions.querySelector('.view-settings')?.classList.add('presentation-gear')
+  }
+  if(!showTabs)inlineTitle?.querySelector('.add-view')?.remove()
+  const row=div('toolbar',inlineTitle||(showTabs?[tabs,picker]:null),actions)
+  if(!inlineTitle&&!showTabs&&!showTools&&!actions.querySelector('.new-split'))row.classList.add('presentation-toolbar')
   const bar=div('db-toolbar',row)
   bar.setAttribute('role','group')
   bar.setAttribute('aria-label',L('视图','View')+' · '+v.name)
@@ -1117,7 +1159,7 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
     const action=$('.'+role,bar)
     if(action)action.dataset.menuAction=role
   }
-  renderRules(ctx,bar)
+  if(showTools)renderRules(ctx,bar)
   if(!inlineTitle)queueMicrotask(()=>{
     const active=$('.active',tabs)
     if(active&&(active.offsetLeft<tabs.scrollLeft||active.offsetLeft+active.offsetWidth>tabs.scrollLeft+tabs.clientWidth))tabs.scrollLeft=Math.max(0,active.offsetLeft-5)

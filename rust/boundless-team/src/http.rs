@@ -236,7 +236,7 @@ pub fn protect(cfg: &Config, mut r: Response) -> Response {
     ] {
         h.insert(k, axum::http::HeaderValue::from_static(v));
     }
-    let csp=format!("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' {}; img-src 'self' blob: data: https:; media-src 'self' blob: https:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",cfg.origin.replacen("http","ws",1));
+    let csp=format!("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' {}; img-src 'self' blob: data: https:; media-src 'self' blob: https:; frame-src https:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",cfg.origin.replacen("http","ws",1));
     if let Ok(v) = csp.parse() {
         h.insert("content-security-policy", v);
     }

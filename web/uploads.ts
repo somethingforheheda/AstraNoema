@@ -9,6 +9,7 @@ import type {
   UploadPlacementEntry,
   UploadResult,
 } from './types.js'
+import { slotOf, sameLane } from './page-layout.js'
 import { block, uid, trashed, blockSubtreeEnd, column, has } from './model.js'
 
 const FORBIDDEN_IDS = new Set(['__proto__', 'prototype', 'constructor'])
@@ -73,13 +74,7 @@ export function placeUploads(
   if (target && (!anchor || anchor.id !== target || entries.length !== 1)) {
     throw Error('上传位置已改变')
   }
-  const style: { depth: number; columns?: string | Block[][]; side?: number } = {
-    depth: anchor?.depth || 0,
-  }
-  if (anchor?.columns) {
-    style.columns = anchor.columns
-    style.side = anchor.side
-  }
+  const style = { depth: anchor?.depth || 0, ...(anchor ? slotOf(anchor) : {}) }
   const blank = (b: Block | undefined): b is Block => b?.type === 'text' && (!b.html || b.html === '<br>')
   const after = blockSubtreeEnd(blocks, at) as number
   let cursor = before || blank(anchor) ? at : after
@@ -95,7 +90,7 @@ export function placeUploads(
     cursor += slots.length
   }
   const next = blocks[cursor]
-  if (blank(next) && next.columns === style.columns && next.side === style.side && (next.depth || 0) === style.depth) {
+  if (blank(next) && sameLane(next,style) && (next.depth || 0) === style.depth) {
     return next
   }
   const line = block('text', '', style) as Block

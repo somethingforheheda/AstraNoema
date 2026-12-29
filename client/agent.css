@@ -1398,6 +1398,17 @@ body.resizing.bl-ai-resizing-height * {
 .bl-design-body.small {
   font-size: 14px;
 }
+.bl-design-cover {
+  display:flex;
+  gap:8px;
+  align-items:center;
+  justify-content:center;
+  min-height:82px;
+  background:var(--alt);
+  color:var(--muted);
+  border-radius:6px;
+}
+.bl-design-columns > div {min-width:0}
 .bl-design-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1473,7 +1484,7 @@ body.resizing.bl-ai-resizing-height * {
 }
 @container (max-width:550px) {
   .bl-design-columns {
-    grid-template-columns: 1fr;
+    grid-template-columns: 1fr !important;
     gap: 0;
   }
 }

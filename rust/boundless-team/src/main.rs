@@ -39,6 +39,7 @@ mod storage_quota;
 mod store;
 mod tool_api;
 mod tool_db;
+mod tool_design;
 mod tool_scope;
 mod tool_write;
 mod worker;

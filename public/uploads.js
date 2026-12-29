@@ -1,4 +1,5 @@
 // Auto-generated from web/uploads.ts by ops/web-build.ts. Do not edit directly.
+import {slotOf, sameLane} from './page-layout.js'
 import {block, uid, trashed, blockSubtreeEnd, column, has} from './model.js'
 const FORBIDDEN_IDS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
 function resolveFileDestination(doc, target) {
@@ -31,13 +32,7 @@ function placeUploads(page, at, entries, options = {}) {
   if (target && (!anchor || anchor.id !== target || entries.length !== 1)) {
     throw Error("\u4E0A\u4F20\u4F4D\u7F6E\u5DF2\u6539\u53D8");
   }
-  const style = {
-    depth: anchor?.depth || 0
-  };
-  if (anchor?.columns) {
-    style.columns = anchor.columns;
-    style.side = anchor.side;
-  }
+  const style = { depth: anchor?.depth || 0, ...anchor ? slotOf(anchor) : {} };
   const blank = (b) => b?.type === "text" && (!b.html || b.html === "<br>");
   const after = blockSubtreeEnd(blocks, at);
   let cursor = before || blank(anchor) ? at : after;
@@ -53,7 +48,7 @@ function placeUploads(page, at, entries, options = {}) {
     cursor += slots.length;
   }
   const next = blocks[cursor];
-  if (blank(next) && next.columns === style.columns && next.side === style.side && (next.depth || 0) === style.depth) {
+  if (blank(next) && sameLane(next, style) && (next.depth || 0) === style.depth) {
     return next;
   }
   const line = block("text", "", style);

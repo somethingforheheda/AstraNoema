@@ -1155,7 +1155,7 @@ def app_for(site, *, live_factory=Live, ai_only=False):
                 "Cross-Origin-Resource-Policy": "same-origin",
                 "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' "
                 + site.origin.replace("http", "ws", 1)
-                + "; img-src 'self' blob: data: https:; media-src 'self' blob: https:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+                + "; img-src 'self' blob: data: https:; media-src 'self' blob: https:; frame-src https:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
             }
         )
         return res

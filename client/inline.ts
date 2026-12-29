@@ -137,6 +137,8 @@ function inheritLayout(anchor: Block, items: Block[], replacing: boolean) {
   for (const b of items) {
     if (typeof anchor.columns === 'string' && anchor.columns) {
       b.columns = anchor.columns
+      if (anchor.columnPath) b.columnPath = anchor.columnPath
+      if (anchor.columnWidths) b.columnWidths = anchor.columnWidths
       if (typeof anchor.side === 'number') b.side = anchor.side
     }
     if (replacing || depth) b.depth = depth + blockDepth(b)

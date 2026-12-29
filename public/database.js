@@ -147,7 +147,7 @@ function addRow(ctx, options = {}) {
 }
 function databaseTitle(ctx) {
   const { db, b, p } = ctx;
-  if (p.database && !ctx.expanded || b.hideTitle && !ctx.expanded) return null;
+  if (!ctx.expanded && (p.database || (b.hideTitle ?? ctx.v.presentation))) return null;
   const canEdit = () => !ctx.configLocked && canDescribeDatabase(p, db);
   const name = h("div", {
     class: "db-title",

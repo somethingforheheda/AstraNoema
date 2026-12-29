@@ -395,16 +395,54 @@ fn filters(doc: &J, d: &J, rules: &J) -> Result<J> {
     }
     Ok(J::Array(list))
 }
-pub fn view(doc: &mut J, a: &J, create: bool) -> Result<J> {
+pub fn view(doc: &mut J, a: &J, name: &str) -> Result<J> {
+    let create = name != "update_view";
     let did = a["database_id"].s();
-    let d = table(doc, did, true)?;
-    let pid = d["page"].s().to_owned();
+    let source = table(doc, did, true)?["page"].s().to_owned();
+    let link = name == "link_database";
+    let linked = link || a.get("page_id").is_some() || a.get("block_id").is_some();
+    let mut bid = a["block_id"].clone();
+    let pid = if linked {
+        require(
+            a["page_id"].yes() && (link || bid.yes()),
+            "Supply both page_id and block_id for a linked view",
+        )?;
+        require(
+            a.get("subitems").is_none(),
+            "Only the source database can change subitems",
+        )?;
+        let target = a["page_id"].s();
+        require(
+            !page(doc, target, true, false)?["database"].yes(),
+            "Choose a note for a linked view",
+        )?;
+        if link {
+            let mut b = block("database", "");
+            b.merge(json!({"db":did,"linked":true,"views":[]}));
+            bid = b["id"].clone();
+            add(&mut doc["pages"][target], vec![b], "")?;
+        }
+        target.to_owned()
+    } else {
+        source
+    };
+    let d = &doc["dbs"][did];
     let (index, b) = doc["pages"][&pid]["blocks"]
         .items()
         .iter()
         .enumerate()
-        .find(|(_, b)| b["db"] == did && !b["linked"].yes())
-        .ok_or_else(|| err(404, "Source database view not found"))?;
+        .find(|(_, b)| {
+            if linked {
+                b["id"] == bid
+            } else {
+                b["db"] == did && !b["linked"].yes()
+            }
+        })
+        .ok_or_else(|| err(404, "Database view not found"))?;
+    require(
+        b["type"] == "database" && b["db"] == did && b["linked"].yes() == linked,
+        "Expected a linked view of this database",
+    )?;
     let views = b["views"].items();
     let mut v = if create {
         empty_view()
@@ -413,7 +451,13 @@ pub fn view(doc: &mut J, a: &J, create: bool) -> Result<J> {
             a.entries().keys().any(|k| {
                 !matches!(
                     k.as_str(),
-                    "view_id" | "database_id" | "if_revision" | "dry_run" | "request_id"
+                    "view_id"
+                        | "database_id"
+                        | "page_id"
+                        | "block_id"
+                        | "if_revision"
+                        | "dry_run"
+                        | "request_id"
                 )
             }),
             "No view changes supplied",
@@ -439,6 +483,15 @@ pub fn view(doc: &mut J, a: &J, create: bool) -> Result<J> {
         if let Some(value) = a.get(k) {
             v[k] = value.clone();
         }
+    }
+    crate::tool_design::display(&mut v, a)?;
+    if let Some(key) = a
+        .get("preview")
+        .filter(|k| !matches!(k.s(), "none" | "cover" | "content"))
+    {
+        let field = col(d, key.s())?;
+        require(field["type"] == "file", "Preview must be a file property")?;
+        v["preview"] = field["id"].clone();
     }
     if let Some(wrap) = a.get("wrap_all") {
         v["wrapAll"] = wrap.clone();
@@ -523,6 +576,9 @@ pub fn view(doc: &mut J, a: &J, create: bool) -> Result<J> {
     }
     let p = &mut doc["pages"][&pid];
     p["updated"] = now().into();
+    if let Some(hide) = a.get("hide_title") {
+        p["blocks"][index]["hideTitle"] = hide.clone();
+    }
     let views = p["blocks"][index]["views"].list_mut()?;
     if create {
         views.push(v);

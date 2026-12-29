@@ -81,8 +81,9 @@ fn remove_tree(doc: &mut J, pid: &str, idx: usize, stamp: i64, keep_parent: bool
     let entries = doc["pages"][pid]["blocks"].list_mut()?;
     let depth = entries[idx]["depth"].n();
     require(
-        !matches!(entries[idx]["type"].s(), "page" | "database"),
-        "Cannot remove a page or database block",
+        !matches!(entries[idx]["type"].s(), "page" | "database")
+            || (entries[idx]["type"] == "database" && entries[idx]["linked"].yes()),
+        "Cannot remove a page or source database block",
     )?;
     let mut end = idx + 1;
     while end < entries.len() && entries[end]["depth"].n() > depth {
@@ -427,7 +428,9 @@ pub fn write(
     }
     match name {
         "create_database" => return tool_db::create(doc, a),
-        "create_view" | "update_view" => return tool_db::view(doc, a, name == "create_view"),
+        "create_view" | "update_view" | "link_database" => return tool_db::view(doc, a, name),
+        "format_page" => return crate::tool_design::format(doc, a),
+        "set_widget" => return crate::tool_design::widget(doc, a),
         "add_property" => return tool_db::property(doc, a),
         "create_record" | "update_record" => {
             return tool_db::record(doc, a, name == "create_record")
@@ -486,6 +489,7 @@ pub fn write(
             )?;
             let items = markdown::blocks(a["markdown"].s())?;
             require(!items.is_empty(), "Markdown is empty")?;
+            result["block_id"] = items[0]["id"].clone();
             result["block_ids"] = J::Array(items.iter().map(|b| b["id"].clone()).collect());
             add(&mut doc["pages"][id], items, a["after_block_id"].s())?;
         }

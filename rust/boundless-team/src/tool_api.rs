@@ -280,6 +280,17 @@ pub fn query(doc: &J, name: &str, a: &J) -> Result<J> {
         "get_page" => {
             let p = page(doc, a["page_id"].s(), false, false)?;
             let mut out = meta_page(p);
+            out.merge(json!({"full":p["full"].yes(), "small":p["small"].yes(),
+                "font":p["font"].as_str().unwrap_or("default"), "has_cover":p["cover"].yes(),
+                "cover_position":p["position"].as_i64().unwrap_or(50)}));
+            for (key, field) in [
+                ("card_focus_x", "cardFocusX"),
+                ("card_focus_y", "cardFocusY"),
+            ] {
+                if let Some(value) = p.get(field) {
+                    out[key] = value.clone();
+                }
+            }
             if let Some(d) = doc["dbs"].get(p["db"].s()) {
                 out["properties"] = record_props(d, p);
             }

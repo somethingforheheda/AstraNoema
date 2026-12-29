@@ -615,7 +615,7 @@
     "/api/v1/tools/append_markdown": {
       "post": {
         "operationId": "append_markdown",
-        "description": "Append Markdown or insert it after a specific block. Does not replace the current page.",
+        "description": "Append Markdown or insert it after a specific block. Does not replace the current page. Returns block_ids and the first block_id for batch references.",
         "parameters": [
           {
             "name": "X-Boundless",
@@ -1147,7 +1147,7 @@
     "/api/v1/tools/remove_block": {
       "post": {
         "operationId": "remove_block",
-        "description": "Remove a block and its nested contents. Only unreferenced owned subpages and databases go to Trash. Use trash_page for a page itself.",
+        "description": "Remove a block (including a linked view) and its nested contents. Only unreferenced owned subpages and databases go to Trash. Use trash_page for a page itself.",
         "parameters": [
           {
             "name": "X-Boundless",
@@ -1715,6 +1715,747 @@
         }
       }
     },
+    "/api/v1/tools/format_page": {
+      "post": {
+        "operationId": "format_page",
+        "description": "Style a page without rewriting text. Set cover, full width, fonts, block styles, image placement and weighted nested columns. Read get_page for block IDs first.",
+        "parameters": [
+          {
+            "name": "X-Boundless",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ],
+              "default": "1"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "page_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "full": {
+                    "type": "boolean"
+                  },
+                  "small": {
+                    "type": "boolean"
+                  },
+                  "font": {
+                    "type": "string",
+                    "enum": [
+                      "default",
+                      "serif",
+                      "mono",
+                      "kai",
+                      "fangsong",
+                      "rounded",
+                      "hand",
+                      "xingkai",
+                      "weibei"
+                    ]
+                  },
+                  "cover_block_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "Copy an image block from this page as cover. Its body block stays intact."
+                  },
+                  "cover_preset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 11
+                  },
+                  "clear_cover": {
+                    "type": "boolean"
+                  },
+                  "cover_position": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "card_focus_x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "card_focus_y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "clear_card_focus": {
+                    "type": "boolean"
+                  },
+                  "blocks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "block_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "h1",
+                            "h2",
+                            "h3",
+                            "bullet",
+                            "number",
+                            "quote",
+                            "callout"
+                          ]
+                        },
+                        "color": {
+                          "type": "string",
+                          "enum": [
+                            "default",
+                            "green",
+                            "blue",
+                            "purple",
+                            "yellow",
+                            "orange",
+                            "pink",
+                            "gray",
+                            "red",
+                            "brown"
+                          ]
+                        },
+                        "background": {
+                          "type": "boolean"
+                        },
+                        "emoji": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 12
+                        },
+                        "closed": {
+                          "type": "boolean"
+                        },
+                        "width": {
+                          "type": "integer",
+                          "minimum": 12,
+                          "maximum": 100,
+                          "description": "Image or video width in percent."
+                        },
+                        "align": {
+                          "type": "string",
+                          "enum": [
+                            "left",
+                            "center",
+                            "right"
+                          ]
+                        },
+                        "href": {
+                          "type": "string",
+                          "maxLength": 2048,
+                          "description": "HTTPS link on an image. Empty clears."
+                        },
+                        "hide_title": {
+                          "type": "boolean"
+                        },
+                        "display": {
+                          "type": "object",
+                          "properties": {
+                            "card_size": {
+                              "type": "string",
+                              "enum": [
+                                "small",
+                                "medium",
+                                "large"
+                              ]
+                            },
+                            "card_ratio": {
+                              "type": "string",
+                              "maxLength": 9,
+                              "description": "auto (legacy), original, or W:H such as 16:9, 4:3, 1:1."
+                            },
+                            "fit": {
+                              "type": "boolean"
+                            },
+                            "show_page_icon": {
+                              "type": "boolean"
+                            },
+                            "focus_x": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 100
+                            },
+                            "focus_y": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 100
+                            },
+                            "presentation": {
+                              "type": "boolean"
+                            },
+                            "show_toolbar": {
+                              "type": "boolean"
+                            },
+                            "show_tabs": {
+                              "type": "boolean"
+                            },
+                            "show_new": {
+                              "type": "boolean"
+                            },
+                            "show_card_add": {
+                              "type": "boolean"
+                            },
+                            "show_edit": {
+                              "type": "boolean"
+                            },
+                            "view_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "preview": {
+                              "type": "string",
+                              "enum": [
+                                "none",
+                                "cover",
+                                "content"
+                              ]
+                            }
+                          },
+                          "required": [],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "block_id"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 500
+                  },
+                  "columns": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "left": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 120
+                          },
+                          "minItems": 1,
+                          "maxItems": 500
+                        },
+                        "right": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 120
+                          },
+                          "minItems": 1,
+                          "maxItems": 500
+                        },
+                        "lanes": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 6,
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "minItems": 1,
+                            "maxItems": 500
+                          },
+                          "description": "Ordered columns, each a list of contiguous block IDs. Keep outline children with their parent."
+                        },
+                        "widths": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 6,
+                          "items": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 10000
+                          },
+                          "description": "Relative weights, one per lane, for example [38,42,20]."
+                        },
+                        "nested": {
+                          "type": "boolean",
+                          "description": "Nest inside one existing lane. Define the outer group first. Three levels maximum."
+                        }
+                      },
+                      "required": [],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 100,
+                    "description": "Replace column layout, in document order. Omit to preserve, [] clears. Use lanes or left/right."
+                  },
+                  "if_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Read the current revision first. Outdated writes return a conflict."
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "description": "Preview without saving."
+                  },
+                  "request_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional idempotency key for safe retries."
+                  }
+                },
+                "required": [
+                  "page_id",
+                  "if_revision"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace revision and result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "422": {
+            "description": "Incorrect arguments"
+          },
+          "423": {
+            "description": "Page or database is locked"
+          }
+        }
+      }
+    },
+    "/api/v1/tools/set_widget": {
+      "post": {
+        "operationId": "set_widget",
+        "description": "Insert or reconfigure a native clock, calendar or click-to-load sandboxed web embed.",
+        "parameters": [
+          {
+            "name": "X-Boundless",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ],
+              "default": "1"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "page_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "block_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "Omit to append. Supply an existing widget ID to replace its settings."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "clock",
+                      "calendar",
+                      "embed"
+                    ]
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Public HTTPS page, required for embed only. Loads after viewer consent."
+                  },
+                  "tone": {
+                    "type": "string",
+                    "enum": [
+                      "cream",
+                      "sage",
+                      "rose",
+                      "auto"
+                    ]
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 120,
+                    "maximum": 1200
+                  },
+                  "caption": {
+                    "type": "string",
+                    "maxLength": 160
+                  },
+                  "if_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Read the current revision first. Outdated writes return a conflict."
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "description": "Preview without saving."
+                  },
+                  "request_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional idempotency key for safe retries."
+                  }
+                },
+                "required": [
+                  "page_id",
+                  "kind",
+                  "if_revision"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace revision and result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "422": {
+            "description": "Incorrect arguments"
+          },
+          "423": {
+            "description": "Page or database is locked"
+          }
+        }
+      }
+    },
+    "/api/v1/tools/link_database": {
+      "post": {
+        "operationId": "link_database",
+        "description": "Append an independent filtered view of an existing authorized database to page_id. Records remain in the source.",
+        "parameters": [
+          {
+            "name": "X-Boundless",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ],
+              "default": "1"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "page_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "database_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "card_size": {
+                    "type": "string",
+                    "enum": [
+                      "small",
+                      "medium",
+                      "large"
+                    ]
+                  },
+                  "card_ratio": {
+                    "type": "string",
+                    "maxLength": 9,
+                    "description": "auto (legacy), original, or W:H such as 16:9, 4:3, 1:1."
+                  },
+                  "fit": {
+                    "type": "boolean"
+                  },
+                  "show_page_icon": {
+                    "type": "boolean"
+                  },
+                  "focus_x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "focus_y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "presentation": {
+                    "type": "boolean"
+                  },
+                  "show_toolbar": {
+                    "type": "boolean"
+                  },
+                  "show_tabs": {
+                    "type": "boolean"
+                  },
+                  "show_new": {
+                    "type": "boolean"
+                  },
+                  "show_card_add": {
+                    "type": "boolean"
+                  },
+                  "show_edit": {
+                    "type": "boolean"
+                  },
+                  "hide_title": {
+                    "type": "boolean"
+                  },
+                  "preview": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "none, content, cover, or a file property name/ID."
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "layout": {
+                    "type": "string",
+                    "enum": [
+                      "table",
+                      "board",
+                      "list",
+                      "gallery",
+                      "calendar",
+                      "timeline",
+                      "chart",
+                      "form"
+                    ]
+                  },
+                  "group_by": {
+                    "type": "string",
+                    "description": "Property name or ID, empty string clears grouping."
+                  },
+                  "date_column": {
+                    "type": "string",
+                    "description": "Date property for timeline or calendar."
+                  },
+                  "hidden": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "description": "Hidden property names or IDs. The title stays visible."
+                  },
+                  "peek": {
+                    "type": "string",
+                    "enum": [
+                      "side",
+                      "center",
+                      "full"
+                    ]
+                  },
+                  "wrap_all": {
+                    "type": "boolean"
+                  },
+                  "subitems": {
+                    "type": "string",
+                    "enum": [
+                      "nested",
+                      "flat",
+                      "parents",
+                      "children"
+                    ]
+                  },
+                  "logic": {
+                    "type": "string",
+                    "enum": [
+                      "and",
+                      "or"
+                    ]
+                  },
+                  "filters": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "property",
+                        "op"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "property": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "op": {
+                          "type": "string",
+                          "enum": [
+                            "eq",
+                            "neq",
+                            "contains",
+                            "excludes",
+                            "starts",
+                            "ends",
+                            "gt",
+                            "gte",
+                            "lt",
+                            "lte",
+                            "checked",
+                            "empty",
+                            "last7",
+                            "lastMonth",
+                            "next7",
+                            "notEmpty",
+                            "thisMonth",
+                            "thisWeek",
+                            "unchecked"
+                          ]
+                        },
+                        "value": {
+                          "type": "string",
+                          "description": "Text, number as text, date in YYYY-MM-DD, today, tomorrow, yesterday or related page ID."
+                        }
+                      }
+                    }
+                  },
+                  "sorts": {
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "property"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "property": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "desc": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "chart": {
+                    "type": "string",
+                    "enum": [
+                      "bar",
+                      "column",
+                      "line",
+                      "donut"
+                    ]
+                  },
+                  "chart_value": {
+                    "type": "string",
+                    "description": "Numeric property to sum. Empty string counts rows."
+                  },
+                  "if_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Read the current revision first. Outdated writes return a conflict."
+                  },
+                  "dry_run": {
+                    "type": "boolean",
+                    "description": "Preview without saving."
+                  },
+                  "request_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional idempotency key for safe retries."
+                  }
+                },
+                "required": [
+                  "page_id",
+                  "database_id",
+                  "name",
+                  "layout",
+                  "if_revision"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace revision and result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "422": {
+            "description": "Incorrect arguments"
+          },
+          "423": {
+            "description": "Page or database is locked"
+          }
+        }
+      }
+    },
     "/api/v1/tools/create_view": {
       "post": {
         "operationId": "create_view",
@@ -1745,6 +2486,62 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 120
+                  },
+                  "card_size": {
+                    "type": "string",
+                    "enum": [
+                      "small",
+                      "medium",
+                      "large"
+                    ]
+                  },
+                  "card_ratio": {
+                    "type": "string",
+                    "maxLength": 9,
+                    "description": "auto (legacy), original, or W:H such as 16:9, 4:3, 1:1."
+                  },
+                  "fit": {
+                    "type": "boolean"
+                  },
+                  "show_page_icon": {
+                    "type": "boolean"
+                  },
+                  "focus_x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "focus_y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "presentation": {
+                    "type": "boolean"
+                  },
+                  "show_toolbar": {
+                    "type": "boolean"
+                  },
+                  "show_tabs": {
+                    "type": "boolean"
+                  },
+                  "show_new": {
+                    "type": "boolean"
+                  },
+                  "show_card_add": {
+                    "type": "boolean"
+                  },
+                  "show_edit": {
+                    "type": "boolean"
+                  },
+                  "hide_title": {
+                    "type": "boolean"
+                  },
+                  "preview": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "none, content, cover, or a file property name/ID."
                   },
                   "name": {
                     "type": "string",
@@ -1940,7 +2737,7 @@
     "/api/v1/tools/update_view": {
       "post": {
         "operationId": "update_view",
-        "description": "Configure a source database view. Unspecified settings are preserved. Supplied filters, sorts and hidden lists replace their prior lists.",
+        "description": "Configure a database view. For linked views supply page_id and block_id together. Omitted fields are preserved. Supplied filters, sorts and hidden lists replace their prior lists.",
         "parameters": [
           {
             "name": "X-Boundless",
@@ -1968,10 +2765,76 @@
                     "minLength": 1,
                     "maxLength": 120
                   },
+                  "page_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "block_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
                   "view_id": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 120
+                  },
+                  "card_size": {
+                    "type": "string",
+                    "enum": [
+                      "small",
+                      "medium",
+                      "large"
+                    ]
+                  },
+                  "card_ratio": {
+                    "type": "string",
+                    "maxLength": 9,
+                    "description": "auto (legacy), original, or W:H such as 16:9, 4:3, 1:1."
+                  },
+                  "fit": {
+                    "type": "boolean"
+                  },
+                  "show_page_icon": {
+                    "type": "boolean"
+                  },
+                  "focus_x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "focus_y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "presentation": {
+                    "type": "boolean"
+                  },
+                  "show_toolbar": {
+                    "type": "boolean"
+                  },
+                  "show_tabs": {
+                    "type": "boolean"
+                  },
+                  "show_new": {
+                    "type": "boolean"
+                  },
+                  "show_card_add": {
+                    "type": "boolean"
+                  },
+                  "show_edit": {
+                    "type": "boolean"
+                  },
+                  "hide_title": {
+                    "type": "boolean"
+                  },
+                  "preview": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "none, content, cover, or a file property name/ID."
                   },
                   "name": {
                     "type": "string",

@@ -3,7 +3,9 @@ import {commandQuery} from './editor-commands.js'
 import {S, change, title, pageURL, canEditStructure} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
+import {clearSlot, inheritSlot, slotOf, MAX_LEVELS, nestedSlots, levelOf, removeLevel} from './page-layout.js'
 import {plain, colorList} from './rich.js'
+import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
 import {canEditBlockTree} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
@@ -112,9 +114,7 @@ function placeBlocks(blocks, b, items, opts = {}) {
   for (const node of items) {
     node.depth = depth;
     if (b.columns && !node.columns) {
-      node.columns = b.columns;
-      node.side = b.side;
-      if (b.columnRatio != null) node.columnRatio = b.columnRatio;
+      inheritSlot(node, b);
     }
   }
   if (replace && items[0].type !== "page") items[0].id = b.id;
@@ -201,7 +201,7 @@ function createEditorStructure(host) {
           return copy;
         });
       }
-      const linkBlock = block("page", "", { page: child.id, depth: baseDepth, ...b.columns ? { columns: b.columns, side: b.side } : {} });
+      const linkBlock = block("page", "", { page: child.id, depth: baseDepth, ...slotOf(b) });
       p.blocks.splice(p.blocks.indexOf(b), run.length, linkBlock);
       if (!pref.open.includes(p.id)) {
         pref.open.push(p.id);
@@ -269,6 +269,9 @@ function createEditorStructure(host) {
         }, true, p);
       }, { fg: b.bg ? "" : b.color || "", bg: b.bg ? b.color || "" : "" }), { mobileSheet: true })
     ] : [];
+    if (editable && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS - 1) {
+      presentation.push(submenu("panel", L("\u5D4C\u5957\u5206\u680F", "Nest columns"), () => [2, 3, 4, 5, 6].map((count) => item("panel", L(count + " \u680F", count + " columns"), () => nestColumns(p, b, count))), { mobileSheet: true }));
+    }
     const docWidth = editable ? host.element(p, b)?.closest(".doc")?.clientWidth ?? 0 : 0;
     const compact = matchMedia("(max-width:680px), (hover:none), (pointer:coarse)").matches || docWidth > 0 && docWidth <= 600;
     const editingActions = [];
@@ -295,13 +298,11 @@ function createEditorStructure(host) {
       !p.database ? item("checkSquare", L("\u9009\u62E9\u5185\u5BB9\u5757", "Select block"), () => S.selectBlocks?.(p, b)) : null,
       S.store?.private ? item("id", L("\u590D\u5236\u5185\u5BB9\u5757 ID", "Copy block ID"), () => copyText(b.id)) : null,
       editable && b.columns ? item("text", L("\u53D6\u6D88\u5206\u680F", "Remove columns"), () => {
-        const group = b.columns;
+        const depth = nestedSlots(b).length;
+        const group = levelOf(b, depth)?.id;
         if (group && host.blockEditable(p, b)) change(title(p), () => {
-          for (const x of p.blocks) if (x.columns === group) {
-            delete x.columns;
-            delete x.side;
-            delete x.columnRatio;
-          }
+          const targets = p.blocks.filter((x) => x.columns === b.columns && levelOf(x, depth)?.id === group);
+          for (const x of targets) removeLevel(x, depth);
         }, true, p);
       }) : null
     ].filter(isElement);
@@ -404,6 +405,17 @@ function createEditorStructure(host) {
       }, title(doc.pages[db.page]))) : note(L("\u8BF7\u5148\u65B0\u5EFA\u4E00\u4E2A\u6570\u636E\u5E93\u3002", "Create a database first.")))
     ], { width: 470 });
   }
+  function nestColumns(p, b, count) {
+    if (!host.blockEditable(p, b) || !b.columns || b.depth || nestedSlots(b).length >= MAX_LEVELS - 1) return;
+    const run = host.subtree(p, b);
+    const path = nestedSlots(b), id = uid(), widths = Array(count).fill(1);
+    const created = Array.from({ length: count - 1 }, (_, i) => block("text", "", { ...slotOf(b), columnPath: [...path, { id, side: i + 1, widths }] }));
+    change(title(p), () => {
+      for (const row of run) row.columnPath = [...path, { id, side: 0, widths }];
+      p.blocks.splice(p.blocks.indexOf(b) + run.length, 0, ...created);
+    }, true, p);
+    host.focusBlock(p, created[0]);
+  }
   function insertKind(p, b, type, opts = {}) {
     dismiss();
     if (!host.blockEditable(p, b) || structureCommand(type) && !canEditStructure(p)) return;
@@ -437,14 +449,20 @@ function createEditorStructure(host) {
       S.navigate(child, { focus: true });
       return;
     }
-    if (type === "columns" || type === "columns3") {
-      const count = type === "columns3" ? 3 : 2;
+    if (/^columns[3-6]?$/.test(type)) {
+      const count = Number(type.slice(7)) || 2;
       const group = uid();
       const created = Array.from({ length: count }, (_, side) => block("text", "", { columns: group, side }));
       change(title(p), () => {
         placeBlocks(p.blocks, b, created, opts);
       }, true, p);
       host.focusBlock(p, created[0]);
+      return;
+    }
+    if (type === "clock" || type === "month" || type === "embed") {
+      const kind = type === "month" ? "calendar" : type;
+      if (kind === "embed") widgetSettings({ kind }, (options) => putBlock(p, b, block("widget", "", options), opts));
+      else putBlock(p, b, block("widget", "", { kind, tone: "cream" }), opts);
       return;
     }
     if (type === "bookmark" && !opts.url) {
@@ -544,14 +562,11 @@ function createEditorStructure(host) {
         }
         for (const x of items) {
           x.depth = (x.depth || 0) + shift;
-          delete x.columnRatio;
-          if (group) {
+          clearSlot(x);
+          if (side) {
             x.columns = group;
-            x.side = side ? 1 - (b.side ?? 0) : b.side;
-          } else {
-            delete x.columns;
-            delete x.side;
-          }
+            x.side = 1 - (b.side ?? 0);
+          } else if (group) inheritSlot(x, b);
         }
         const targetIdx = p.blocks.indexOf(b);
         const insertAt = side ? side === "right" ? targetIdx + targetRun.length : targetIdx : before ? targetIdx : targetIdx + targetRun.length;

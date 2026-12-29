@@ -4,6 +4,8 @@ import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,inden
 import {$,$$,div,span,btn,ib,stop,toast,hasPop,isModal,L,copyText,confirmAction,pop} from './ui.js'
 import {plain,textHTML,cleanHTML,attachmentURL,colorList} from './rich.js'
 import {toMarkdown} from './transfer.js'
+import {clearSlot,validWeights,slotOf,MAX_LANES,nestedSlots} from './page-layout.js'
+import {widgetTypes,widgetURL} from './page-widgets.js'
 import {spanIndex} from './cells.js'
 
 
@@ -16,7 +18,8 @@ type PastedBlock=Pick<Block,'id'|'type'|'html'|'depth'|'checked'|'closed'|'emoji
   'media'|'caption'|'url'|'name'|'cells'|'widths'|'header'|'page'|'db'|'linked'|'views'>&{
   mediaCaption?:boolean;noWrap?:boolean;bg?:boolean;first?:boolean;merges?:Extents[]
   width?:number;align?:string;alt?:string;href?:string;cellColors?:Record<string,{fg?:string;bg?:string}>
-  columns?:string;side?:number;columnCount?:number;columnRatio?:number
+  columns?:string;side?:number;columnCount?:number;columnRatio?:number;columnWidths?:number[];columnPath?:Block['columnPath']
+  kind?:string;tone?:string;height?:number;hideTitle?:boolean
 }
 
 let current:SelectionState|null=null
@@ -70,7 +73,7 @@ export function copiedHTML(value:unknown,sameScope:boolean):string{
 }
 // Keep application-specific settings and protected reference markers out of the clipboard.
 const clipFields=['type','html','closed','checked','emoji','language','noWrap','color','bg','caption','width','align','alt','href',
-  'url','name','cells','widths','header','first','merges','cellColors','page','db','columns','side','columnRatio','columnCount','mediaCaption'] as const
+  'url','name','cells','widths','header','first','merges','cellColors','page','db','columns','side','columnRatio','columnCount','columnPath','columnWidths','mediaCaption','kind','tone','height','hideTitle'] as const
 type SerializedBlock=Partial<Pick<Block,typeof clipFields[number]>> & {label?:string;view?:string;depth?:number;media?:MediaRef}
 function clipFieldsOf<T extends object,K extends keyof T>(src:T,fields:readonly K[]){
   const item:Partial<Pick<T,K>>={}
@@ -82,11 +85,11 @@ function serializeCopiedBlocks(p:Page,tree:Block[],ticket?:string){
   if(!tree.length)return ''
   const selected=new Set(tree),partial=new Set<Block['columns']>()
   for(const x of p.blocks)if(x.columns&&!selected.has(x))partial.add(x.columns)
-  let anchor:{columns:Block['columns'];side?:number;depth:number}|null=null
+  let anchor:(ReturnType<typeof slotOf<Block>>&{depth:number})|null=null
   const blocks:SerializedBlock[]=[]
   for(const b of tree){
     const depth=b.depth||0
-    if(!anchor||!sameBlockSlot(anchor,b)||depth<=anchor.depth)anchor={columns:b.columns,side:b.side,depth}
+    if(!anchor||!sameBlockSlot(anchor,b)||depth<=anchor.depth)anchor={...slotOf(b),depth}
     const item:SerializedBlock=clipFieldsOf(b,clipFields)
     if(item.html)item.html=printable(item.html)
     if(b.type==='table'&&b.cells)item.cells=b.cells.map(row=>row.map(printable))
@@ -97,7 +100,7 @@ function serializeCopiedBlocks(p:Page,tree:Block[],ticket?:string){
       item.view=b.views?.[0]?.id
     }
     item.depth=clamp(depth-anchor.depth,0,8)
-    if(partial.has(item.columns)){delete item.columns;delete item.side;delete item.columnRatio;delete item.columnCount}
+    if(partial.has(item.columns))clearSlot(item)
     blocks.push(item)
   }
   if(!blocks.length)return ''
@@ -219,6 +222,15 @@ export function readBlockClipboard(clip:DataTransfer|null,p:Page|null|undefined)
       if(typeof rawBlock.align==='string'&&['left','center','right'].includes(rawBlock.align))next.align=rawBlock.align
       if(typeof rawBlock.alt==='string'&&rawBlock.alt)next.alt=rawBlock.alt
       if(typeof rawBlock.href==='string'){const href=safeURL(rawBlock.href);if(href)next.href=href}
+    }else if(type==='widget'&&typeof rawBlock.kind==='string'&&widgetTypes.includes(rawBlock.kind)){
+      const url=widgetURL(rawBlock.url)
+      if(rawBlock.kind!=='embed'||url){
+        next={id:nextId(),type,html:'',depth,kind:rawBlock.kind}
+        if(rawBlock.kind==='embed')next.url=url
+        if(typeof rawBlock.tone==='string'&&['sage','rose','cream','auto'].includes(rawBlock.tone))next.tone=rawBlock.tone
+        if(typeof rawBlock.caption==='string')next.caption=rawBlock.caption.slice(0,160)
+        if(finite(rawBlock.height))next.height=clamp(rawBlock.height,120,1200)
+      }
     }else if(type==='divider'||type==='toc'){
       next={id:nextId(),type,html:'',depth}
     }else if(type==='bookmark'){
@@ -256,7 +268,7 @@ export function readBlockClipboard(clip:DataTransfer|null,p:Page|null|undefined)
       const view=rawBlock.view||(record(first)?first.id:undefined)
       const original=source?.blocks.find(b=>b.db===rawBlock.db&&b.views?.[0]?.id===view)
       const views=(original?.views?.length?clone(original.views):[newView()]).map((v:View)=>({...v,id:uid()}))
-      next={id:nextId(),type:'database',html:'',depth,db:rawBlock.db,linked:true,views}
+      next={id:nextId(),type:'database',html:'',depth,db:rawBlock.db,linked:true,views,...(rawBlock.hideTitle?{hideTitle:true}:{})}
     }
     if(!next){
       unavailable=true
@@ -266,7 +278,13 @@ export function readBlockClipboard(clip:DataTransfer|null,p:Page|null|undefined)
       let group=colGroups.get(rawBlock.columns)
       if(!group){group=uid();colGroups.set(rawBlock.columns,group)}
       next.columns=group
-      next.side=clamp(Math.trunc(Number(rawBlock.side))||0,0,2)
+      next.side=clamp(Math.trunc(Number(rawBlock.side))||0,0,MAX_LANES-1)
+      if(validWeights(rawBlock.columnWidths))next.columnWidths=rawBlock.columnWidths
+      const levels=nestedSlots({columns:group,columnPath:rawBlock.columnPath as Block['columnPath']})
+      if(levels.length)next.columnPath=levels.map(slot=>{
+        if(!colGroups.has(slot.id))colGroups.set(slot.id,uid())
+        return {id:colGroups.get(slot.id)!,side:slot.side,...(validWeights(slot.widths)?{widths:slot.widths}:{})}
+      })
       if(rawBlock.columnCount===2||rawBlock.columnCount===3)next.columnCount=rawBlock.columnCount
       if(Number.isFinite(rawBlock.columnRatio))next.columnRatio=clamp(Number(rawBlock.columnRatio),20,80)
     }
@@ -543,7 +561,7 @@ function beginMarquee(e:PointerEvent){
      isModal()||hasPop()||S.drag)return
   const origin=isElement(e.target)?e.target:null
   const doc=origin?.closest<HTMLElement>('article[data-doc]')||null,scroller=doc?.closest<HTMLElement>('.scroller')||null
-  if(!origin||!doc||!scroller||origin.closest('input,textarea,select,button:not(.page-link),a,.block-handle,.simple-table,.database,.page-header,.page-title,.cover,.starter,.row-props,.media-tools,.media-handle,video,audio,iframe,.code-head,.bl-inline-writer,.block-comment,.toc,.resize'))return
+  if(!origin||!doc||!scroller||origin.closest('input,textarea,select,button:not(.page-link),a,.block-handle,.simple-table,.database,.page-header,.page-title,.cover,.starter,.row-props,.media-tools,.media-handle,video,audio,iframe,.code-head,.bl-inline-writer,.block-comment,.toc,.resize,.lane-divider'))return
   const docId=doc.dataset.doc
   const p=docId?S.doc?.pages[docId]:undefined
   if(!p||p.database)return

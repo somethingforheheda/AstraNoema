@@ -4,14 +4,17 @@ import {workspaceName,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtr
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,promptText,toast,tip,L,stop,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,pointOffset,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
+import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
 import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML} from './blocks.js'
 import {mediaBlock,mediaPicker,previewNode,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
+import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
+import type {LaneGroup} from './page-layout.js'
 import {moving,animateUI} from './motion.js'
 import {codeBlock} from './code-block.js'
 import {templateGallery} from './templates.js'
 import {bindCommandSearch,createEditorCommands} from './editor-commands.js'
-import {blockColumnGroup,chartTerms,chartTypeForQuery,columnPlacement,configureView,createEditorStructure,databaseCommand,placeBlocks,structureCommand} from './editor-structure.js'
+import {chartTerms,chartTypeForQuery,columnPlacement,configureView,createEditorStructure,databaseCommand,placeBlocks,structureCommand} from './editor-structure.js'
 import type {BlockTypeTuple,CaretTarget,EditorPage,PopTarget} from './editor-structure.js'
 
 interface PageHeaderOptions{
@@ -62,6 +65,12 @@ const blockTypes:Readonly<Record<string,BlockTypeTuple>>={
   toc:['list','目录','Table of contents','自动收集当前页标题','toc'],
   columns:['panel','两栏','2 columns','并排排版','columns 2col 两栏 分栏'],
   columns3:['panel','三栏','3 columns','三列并排排版','columns3 3col 三栏 分栏'],
+  columns4:['panel','四栏','4 columns','四列并排排版','columns4 4col 四栏 分栏'],
+  columns5:['panel','五栏','5 columns','五列并排排版','columns5 5col 五栏 分栏'],
+  columns6:['panel','六栏','6 columns','六列并排排版','columns6 6col 六栏 分栏'],
+  clock:['clock','时钟','Clock','本地模拟时钟','时间 挂钟 clock widget'],
+  month:['calendar','迷你月历','Mini calendar','小型月历与今日标记','日历 月份 month widget'],
+  embed:['external','嵌入网页','Embed web page','点击加载外部网页小组件','网页 嵌入 embed widget'],
   date:['calendar','今天的日期','Today','插入今天的日期','today 今天'],
 }
 const richTypes:string[]=['text','h1','h2','h3','todo','bullet','number','toggle','quote','callout','code']
@@ -298,7 +307,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     const [before,after]=splitAt(el)
     const nested=b.type==='toggle'&&!b.closed&&(b.depth||0)<8
     const next:Block=block(lists.includes(b.type)?b.type:'text','',{html:after,depth:(b.depth||0)+Number(nested)})
-    if(b.columns){next.columns=b.columns;next.side=b.side}
+    if(b.columns)inheritSlot(next,b)
     const at=b.type==='toggle'&&b.closed?index+subtree(p,b).length:index+1
     change(title(p),()=>{
       b.html=before
@@ -317,7 +326,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
       const old=plain(prev.html).length
       change(title(p),()=>{prev.html=(prev.html||'')+(b.html||'');p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)},true,p)
       focusBlock(p,prev,old)
-    }else if(prev&&!text&&blockSubtreeEnd(p.blocks,index)===index+1&&(!b.columns||p.blocks.some(x=>x!==b&&x.columns===b.columns&&(x.side||0)===(b.side||0)))){removeBlock(p,b)}
+    }else if(prev&&!text&&blockSubtreeEnd(p.blocks,index)===index+1&&(!b.columns||p.blocks.some(x=>x!==b&&sameLane(x,b)))){removeBlock(p,b)}
     else if(!prev)caret($('[data-doc="'+p.id+'"] .page-title'))
     return
   }
@@ -371,11 +380,11 @@ function pasteBlock(e:ClipboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     const leafEmpty=!toggle&&b.type==='text'&&!before&&!after&&subtree(p,b).length===1
     const keepGrid=leafEmpty&&!b.columns&&base===0
     for(const x of copied){
-      if(!keepGrid){delete x.columns;delete x.side;delete x.columnRatio;delete x.columnCount}
+      if(!keepGrid){clearSlot(x)}
       x.depth=clamp(base+(x.depth||0),0,8)
-      if(b.columns){x.columns=b.columns;x.side=b.side}
+      if(b.columns)inheritSlot(x,b)
     }
-    const tail:Block|null=after?block('text','',{html:after,depth:base,...(b.columns?{columns:b.columns,side:b.side}:{})}):null
+    const tail:Block|null=after?block('text','',{html:after,depth:base,...slotOf(b)}):null
     change(title(p),()=>{
       const idx=p.blocks.indexOf(b)
       if(idx<0)return
@@ -540,6 +549,13 @@ function blockContents(p:EditorPage,b:Block,i:number,num:number):Node|null{
     link.oncontextmenu=(e:MouseEvent)=>{stop(e);S.pageMenu?.(dest,e,true)}
     return link
   }
+  if(b.type==='widget')return pageWidget(b,p.locked?undefined:next=>{
+    if(!blockEditable(p,b))return
+    change(title(p),()=>{
+      delete b.url;delete b.caption;delete b.height
+      Object.assign(b,next)
+    },true,p)
+  })
   if(b.type==='bookmark'){
     const url=safeURL(b.url)
     const link:HTMLElement=h('a',{class:'bookmark',href:url||null,target:'_blank',rel:'noopener noreferrer'},
@@ -573,40 +589,105 @@ function renderBlock(p:EditorPage,b:Block,i:number,num:number):HTMLElement|null{
   if(count)el.append(btn('comment',String(count),()=>comments(p,b),'btn small block-comment'))
   return el
 }
+// Drag changes only the live tracks. Pointer-up or keyboard edits commit once.
+function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:number){
+  const handle=document.createElement('div')
+  handle.className='lane-divider'
+  handle.tabIndex=0
+  handle.role='separator'
+  handle.setAttribute('aria-orientation','vertical')
+  handle.setAttribute('aria-label',L('调整第 '+(index+1)+' 栏宽度','Resize column '+(index+1)))
+  handle.title=L('拖动或按方向键调整，双击均分','Drag or use arrows to resize. Double-click to equalize.')
+  const show=(weights:number[])=>{
+    grid.style.gridTemplateColumns=tracks(weights)
+    const percent=Math.round(weights[index]/weights.reduce((a,b)=>a+b,0)*100)
+    handle.setAttribute('aria-valuenow',String(percent))
+    handle.dataset.value=percent+'%'
+  }
+  show(g.weights)
+  const commit=(weights:number[])=>{
+    if(!grid.isConnected||!blockEditable(p,g.items[0])||!canEditStructure(p))return
+    const at=p.blocks.indexOf(g.items[0])
+    if(g.items.some((b,i)=>p.blocks[at+i]!==b))return
+    change(title(p),()=>{for(const b of g.items)setWeights(b,g.depth,weights)},true,p)
+  }
+  handle.ondblclick=e=>{stop(e);commit(g.weights.map(()=>1))}
+  handle.onkeydown=e=>{
+    if(!['ArrowLeft','ArrowRight','Home'].includes(e.key))return
+    stop(e)
+    const id=g.items[0].id
+    commit(e.key==='Home'?g.weights.map(()=>1):resizePair(g.weights,index,(e.key==='ArrowLeft'?-1:1)*(e.shiftKey ? 0.05 : 0.01)))
+    const gridNow=element(p,id)?.closest('.columns')
+    let target=gridNow
+    while(target&&Number(target.getAttribute('data-level'))>g.depth)target=target.parentElement?.closest('.columns')??null
+    target?.querySelectorAll<HTMLElement>(':scope > .column > .lane-divider')[index]?.focus({preventScroll:true})
+  }
+  handle.onpointerdown=e=>{
+    if(e.button!==0||!e.isPrimary)return
+    stop(e)
+    const start=e.clientX, width=Array.from(grid.children).reduce((sum,n)=>sum+n.getBoundingClientRect().width,0)
+    if(!width)return
+    const pointer=e.pointerId
+    handle.setPointerCapture(pointer)
+    handle.classList.add('dragging')
+    let next=g.weights
+    const finish=(save:boolean)=>{
+      handle.onpointermove=handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=null
+      window.removeEventListener('keydown',cancel,true)
+      window.removeEventListener('blur',reset)
+      if(handle.hasPointerCapture(pointer))handle.releasePointerCapture(pointer)
+      handle.classList.remove('dragging')
+      show(g.weights)
+      if(save&&next!==g.weights)commit(next)
+    }
+    const reset=()=>finish(false)
+    const cancel=(ev:KeyboardEvent)=>{if(ev.key==='Escape'){stop(ev);reset()}}
+    window.addEventListener('keydown',cancel,true)
+    window.addEventListener('blur',reset)
+    handle.onpointermove=ev=>{
+      if(ev.pointerId!==pointer)return
+      next=Math.abs(ev.clientX-start)<1?g.weights:resizePair(g.weights,index,(ev.clientX-start)/width)
+      show(next)
+    }
+    handle.onpointerup=ev=>{if(ev.pointerId===pointer)finish(true)}
+    handle.onpointercancel=handle.onlostpointercapture=reset
+  }
+  return handle
+}
 export function renderBlocks(p:EditorPage):HTMLElement{
   const root:HTMLElement=div('blocks')
-  let closedDepth=-1,closedSlot='',group:string|null=null,columns:HTMLElement|null=null
+  let closed:Block|undefined
   const counters:number[]=[]
+  const elements=new Map<Block,HTMLElement>()
   p.blocks.forEach((b,i)=>{
     const depth=b.depth||0
-    const colGroup=blockColumnGroup(b)
-    const slot=(colGroup||'')+':'+(colGroup?(b.side||0):0)
-    if(closedDepth!==-1&&slot===closedSlot&&depth>closedDepth)return
-    closedDepth=b.type==='toggle'&&toggleClosed(p,b)?depth:-1
-    closedSlot=closedDepth!==-1?slot:''
+    if(closed&&sameLane(b,closed)&&depth>(closed.depth||0))return
+    closed=b.type==='toggle'&&toggleClosed(p,b)?b:undefined
+    if(i&&!sameLane(b,p.blocks[i-1]))counters.length=0
     counters.length=depth+1
     counters[depth]=b.type==='number'?(counters[depth]||0)+1:0
-    const el=renderBlock(p,b,i,counters[depth]);if(!el)return
-    if(colGroup){
-      if(group!==colGroup||!columns){
-        group=colGroup
-        let maxSide=1,ratioHint:number|undefined=b.columnRatio
-        for(let j=i;j<p.blocks.length&&blockColumnGroup(p.blocks[j])===group;j++){
-          maxSide=Math.max(maxSide,p.blocks[j].side||0)
-          if(typeof ratioHint!=='number'||!Number.isFinite(ratioHint))ratioHint=p.blocks[j].columnRatio
-        }
-        const count=Math.min(3,Math.max(2,maxSide+1))
-        const nextColumns:HTMLElement=div('columns'+(count===3?' columns-3':''),...Array.from({length:count},()=>div('column')))
-        if(count===2&&typeof ratioHint==='number'&&Number.isFinite(ratioHint)){
-          const ratio=Math.min(80,Math.max(20,ratioHint))
-          nextColumns.style.gridTemplateColumns='minmax(0,'+ratio+'fr) minmax(0,'+(100-ratio)+'fr)'
-        }
-        columns=nextColumns
-        root.append(nextColumns)
-      }
-      columns.children[clamp(b.side||0,0,columns.children.length-1)].append(el)
-    }else{group=null;columns=null;root.append(el)}
+    const el=renderBlock(p,b,i,counters[depth])
+    if(el)elements.set(b,el)
   })
+  function draw(items:Block[],parent:HTMLElement,depth:number){
+    partition(items,depth,b=>{
+      const el=elements.get(b)
+      if(el)parent.append(el)
+    },group=>{
+      const grid=div('columns columns-'+group.lanes.length)
+      grid.dataset.level=String(depth)
+      grid.style.gridTemplateColumns=tracks(group.weights)
+      group.lanes.forEach((lane,i)=>{
+        const column=div('column')
+        draw(lane,column,depth+1)
+        grid.append(column)
+        if(i<group.lanes.length-1&&!p.locked&&canEditStructure(p))
+          column.append(laneDivider(p,grid,group,i))
+      })
+      parent.append(grid)
+    })
+  }
+  draw(p.blocks,root,0)
   return root
 }
 export function jumpTo(p:EditorPage,id:string,reveal?:WeakSet<object>):void{
@@ -914,9 +995,9 @@ export function setupEditor():void{
         const whole=anchor.columns&&p.blocks.every(x=>x.columns!==anchor.columns||selected.has(x.id))
         if(!whole&&(depth||anchor.columns)){
           for(const x of copied){
-            delete x.columns;delete x.side;delete x.columnRatio;delete x.columnCount
+            clearSlot(x)
             x.depth=clamp(depth+(x.depth||0),0,8)
-            if(anchor.columns){x.columns=anchor.columns;x.side=anchor.side}
+            if(anchor.columns)inheritSlot(x,anchor)
           }
         }
         p.blocks.splice(after,0,...copied)

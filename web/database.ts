@@ -190,7 +190,7 @@ export function addRow(ctx: DatabaseContext | null | undefined, options: AddRowO
 }
 function databaseTitle(ctx: DatabaseContext): HTMLElement | null {
   const {db,b,p}=ctx
-  if(p.database&&!ctx.expanded||b.hideTitle&&!ctx.expanded)return null
+  if(!ctx.expanded&&(p.database||(b.hideTitle??ctx.v.presentation)))return null
   const canEdit=()=>!ctx.configLocked&&canDescribeDatabase(p,db)
   const name=h('div',{class:'db-title',contenteditable:canEdit()?'plaintext-only':'false',role:'textbox','aria-label':L('数据库名称','Database title'),'data-placeholder':L('新数据库','New database'),
     oninput:()=>{

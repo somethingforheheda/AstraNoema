@@ -1,6 +1,7 @@
 import type {Anchor,DatabaseContext,Person} from './database-types.js'
 import type {Column,MediaRef,Page} from './types.js'
 import {S,title} from './state.js'
+import {validCardRatio} from './page-layout.js'
 import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
@@ -293,6 +294,10 @@ export function groupLabel(_ctx:DatabaseContext,c:GroupColumn,key:string){
   if(['date','created','updated'].includes(c.type))return span('truncate',dateLabel(key,{dateFormat:'short'}))
   return span('truncate',String(key))
 }
+function showCardAdd(ctx:DatabaseContext){
+  return !ctx.locked&&!ctx.orderLocked&&(ctx.v.showCardAdd??!ctx.v.presentation)
+}
+
 function groupHeader(ctx:DatabaseContext,c:GroupColumn,key:string,rows:Page[],extraAddProps?:Record<string,unknown>){
   const uid=ctx.v.id+':'+key,closed=S.collapsed.has(uid)
   const toggle=()=>{
@@ -309,12 +314,56 @@ function groupHeader(ctx:DatabaseContext,c:GroupColumn,key:string,rows:Page[],ex
   lbl.dataset.groupKey=uid
   lbl.setAttribute('aria-expanded',String(!closed))
   return div('group-heading',lbl,grow(),
-    !ctx.locked&&!ctx.orderLocked?ib('plus',L('新建页面','New page'),()=>ctx.add({group:key,...(extraAddProps?{props:extraAddProps}:{})}),'tiny',17):null)
+    showCardAdd(ctx)?ib('plus',L('新建页面','New page'),()=>ctx.add({group:key,...(extraAddProps?{props:extraAddProps}:{})}),'tiny',17):null)
+}
+function focalPosition(p:Page,v:DatabaseContext['v']){
+  const percent=(n:unknown)=>typeof n==='number'&&Number.isFinite(n)?Math.min(100,Math.max(0,n)):50
+  return [percent(p.cardFocusX??v.focusX),percent(p.cardFocusY??v.focusY??(v.preview==='cover'?p.position:undefined))]
+}
+function cropOptions(ctx:DatabaseContext,p:Page,node:HTMLElement,target:HTMLElement){
+  const [x,y]=focalPosition(p,ctx.v)
+  const area=node.querySelector<HTMLElement>('.card-preview')
+  if(!area)return
+  const initial=area.style.getPropertyValue('--card-focus')
+  let saved=false
+  const draw=()=>area.style.setProperty('--card-focus',horizontal.value+'% '+vertical.value+'%')
+  const horizontal=input(x,L('横向焦点','Horizontal focus'),draw,{type:'range',min:0,max:100})
+  const vertical=input(y,L('纵向焦点','Vertical focus'),draw,{type:'range',min:0,max:100})
+  const save=(clear=false)=>{
+    saved=true
+    recordChange(ctx,p,false,()=>{
+      if(clear){delete p.cardFocusX;delete p.cardFocusY}
+      else{p.cardFocusX=Number(horizontal.value);p.cardFocusY=Number(vertical.value)}
+    })
+  }
+  pop(target,[label(L('调整卡片焦点','Card focus')),
+    div('card-focus-controls',L('水平','Horizontal'),horizontal,L('垂直','Vertical'),vertical),
+    item('undo',L('跟随视图','Use view defaults'),()=>save(true)),item('check',L('保存焦点','Save focus'),()=>save())],
+    {width:235,close:()=>{if(!saved)area.style.setProperty('--card-focus',initial)}})
 }
 function preview(ctx:DatabaseContext,p:Page){
   const v=ctx.v,mode=v.preview??(v.layout==='gallery'?'content':'none')
   if(mode==='none')return null
   const area=div('card-preview'+(v.fit?' fit':''))
+  const [x,y]=focalPosition(p,v)
+  area.style.setProperty('--card-focus',x+'% '+y+'%')
+  const ratio=v.cardRatio
+  if(validCardRatio(ratio)&&ratio!=='auto'){
+    area.style.height='auto'
+    area.style.aspectRatio=ratio==='original'?'16 / 9':ratio.replace(':',' / ')
+    if(ratio==='original'){
+      // Uploaded media can arrive asynchronously, including cover thumbnails.
+      const set=(el:EventTarget|null)=>{
+        if(el instanceof HTMLImageElement&&el.naturalWidth&&el.naturalHeight)
+          area.style.aspectRatio=el.naturalWidth+' / '+el.naturalHeight
+        if(el instanceof HTMLVideoElement&&el.videoWidth&&el.videoHeight)
+          area.style.aspectRatio=el.videoWidth+' / '+el.videoHeight
+      }
+      area.addEventListener('load',e=>set(e.target),true)
+      area.addEventListener('loadedmetadata',e=>set(e.target),true)
+      queueMicrotask(()=>set(area.querySelector('img,video')))
+    }
+  }
   if(mode==='cover'){append(area,S.coverView?.(p,true));return area}
   const files=p.props[mode]
   const file=mode==='content'?p.blocks.find(b=>b.type==='image'&&b.media)?.media:
@@ -332,18 +381,19 @@ function preview(ctx:DatabaseContext,p:Page){
 }
 function card(ctx:DatabaseContext,p:Page,kind='card',extraCls='',boardGroup?:BoardGroup){
   const list=kind==='list',banner=kind==='calendar'
+  const edit=ctx.v.showEdit??!ctx.v.presentation
   const color=ctx.v.colors?.find(f=>S.doc&&matches(S.doc,p,column(ctx.db,f.col),f))
   const node:HTMLElement=h('div',{class:'record-'+kind+(extraCls?' '+extraCls:'')+(color?' tinted color-'+color.color:''),role:'button',tabindex:0,'data-row':p.id,'aria-label':title(p),
     onclick:(e:MouseEvent)=>{if(!(e.target instanceof Element&&e.target.closest('a,button,input,.row-tools'))){e.stopPropagation();if(list&&ctx.root.classList.contains('selecting-rows'))ctx.select(p);else ctx.open(p)}},
     onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'&&e.target===node){stop(e);ctx.open(p)}},
-    oncontextmenu:(e:MouseEvent)=>{stop(e);ctx.menu(p,e)}})
+    oncontextmenu:(e:MouseEvent)=>{if(edit){stop(e);ctx.menu(p,e)}}})
   const props=div('card-fields')
   if(!banner)for(const c of ctx.cols){
     if(c.type==='title')continue
     if(!S.doc)continue
     const raw=cell(S.doc,p,c)
     if(empty(raw))continue
-    const val=h('div',{class:'card-prop','data-tip':c.name,onclick:(e:MouseEvent)=>{stop(e);editCell(ctx,p,c,val)}},cellContent(ctx,p,c,{plain:true,hasVal:true,val:raw}))
+    const val=h('div',{class:'card-prop','data-tip':c.name,onclick:(e:MouseEvent)=>{if(edit){stop(e);editCell(ctx,p,c,val)}}},cellContent(ctx,p,c,{plain:true,hasVal:true,val:raw}))
     props.append(val)
   }
   const name=div('card-name',ctx.v.showPageIcon===false?null:pageIcon(p,banner?14:17),span(list||banner?'truncate':'card-heading',title(p)))
@@ -351,7 +401,10 @@ function card(ctx:DatabaseContext,p:Page,kind='card',extraCls='',boardGroup?:Boa
   if(banner)node.append(name)
   else if(list)append(node,name,grow(),props,tools)
   else append(node,preview(ctx,p),div('card-content',name,props),tools)
-  if(!ctx.locked&&!p.locked){
+  if(!edit)tools.remove()
+  if(edit&&!ctx.locked&&!p.locked){
+    if(!list&&!banner&&!ctx.v.fit&&node.querySelector('.card-preview')&&(p.cover||p.blocks.some(b=>b.type==='image')||ctx.v.preview))
+      tools.prepend(ib('image',L('调整卡片焦点','Adjust card focus'),(_e:MouseEvent,t:HTMLButtonElement)=>cropOptions(ctx,p,node,t),'tiny',16))
     ctx.drag(p,node)
     if(ctx.v.layout==='board'){
       const grip=ib('grip',L('拖动卡片','Drag card'),null,'tiny card-grip',16)
@@ -464,7 +517,7 @@ function renderListItemNode(ctx:DatabaseContext,entry:Page|NestedRow,nested:bool
     arrow.style.flex='0 0 18px';arrow.style.marginLeft=Math.min(depth*18,120)+'px'
     node.prepend(arrow)
   }
-  if(!ctx.locked)node.prepend(ctx.rowTools(p,node,groupKey))
+  if(!ctx.locked&&(ctx.v.showEdit??!ctx.v.presentation))node.prepend(ctx.rowTools(p,node,groupKey))
   return node
 }
 
@@ -472,7 +525,7 @@ function emptyCardSection(ctx:DatabaseContext){
   return div('card-section',
     filteredView(ctx).filters.length||S.query[ctx.b.id]
       ?div('db-empty-hint',L('没有符合当前筛选或搜索条件的记录','No pages match the current filters or search')):null,
-    !ctx.locked&&!ctx.orderLocked?btn('plus',L('新建页面','New page'),()=>ctx.add(),'card-add'):null)
+    showCardAdd(ctx)?btn('plus',L('新建页面','New page'),()=>ctx.add(),'card-add'):null)
 }
 
 function renderListView(ctx:DatabaseContext){
@@ -499,7 +552,7 @@ function renderListView(ctx:DatabaseContext){
         if(!ctx.drawnIndex.has(p.id))ctx.drawnIndex.set(p.id,drawnIdx)
         flat.push({kind:'row',entry,groupKey:key,drawnIdx})
       }
-      if(!ctx.locked&&!ctx.orderLocked)flat.push({kind:'add',groupKey:key})
+      if(showCardAdd(ctx))flat.push({kind:'add',groupKey:key})
     }
   }
   const fullPage=!!(ctx.p.database||ctx.expanded)
@@ -514,7 +567,7 @@ function renderListView(ctx:DatabaseContext){
         const contents=div('cards')
         const visible=nested?recordTree(items,(p:Page)=>S.collapsed.has(keyFor(p))):items
         for(const entry of visible)contents.append(renderListItemNode(ctx,entry,nested,keyFor,key,drawnIdx++))
-        if(!ctx.locked&&!ctx.orderLocked)contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
+        if(showCardAdd(ctx))contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
         section.append(contents)
         if(c)groupDropTarget(ctx,section,{c,key,itemSelector:'.record-list'})
       }
@@ -574,7 +627,7 @@ function renderGalleryView(ctx:DatabaseContext){
       if(!closed){
         const contents=div('cards')
         for(const p of items)contents.append(card(ctx,p,'card'))
-        if(!ctx.locked&&!ctx.orderLocked)contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
+        if(showCardAdd(ctx))contents.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined}),'card-add'))
         section.append(contents)
         if(c)groupDropTarget(ctx,section,{c,key,itemSelector:'.record-card'})
       }
@@ -603,7 +656,7 @@ function renderGalleryView(ctx:DatabaseContext){
         for(let i=0;i<items.length;i+=cols){
           out.push({kind:'gridRow',items:items.slice(i,i+cols),cols,groupKey:key})
         }
-        if(!ctx.locked&&!ctx.orderLocked)out.push({kind:'add',groupKey:key})
+        if(showCardAdd(ctx))out.push({kind:'add',groupKey:key})
       }
     }
     return out
@@ -694,7 +747,7 @@ function renderBoardColumn(ctx:DatabaseContext,c:GroupColumn,key:string,items:Pa
       })
     }
     section.append(contents)
-    if(!ctx.locked&&!ctx.orderLocked){
+    if(showCardAdd(ctx)){
       section.append(btn('plus',L('新建页面','New page'),()=>ctx.add({group:c?key:undefined,...(extraProps?{props:extraProps}:{})}),'card-add'))
     }
     groupDropTarget(ctx,section,{c,key,subCol,subKey,itemSelector:'.record-card'})

@@ -292,8 +292,34 @@ fn text_md(s: &str) -> String {
 pub fn block_meta(doc: &J, b: &J) -> J {
     let mut out = json!({"id":b["id"],"type":b["type"],"text":text_of(b["html"].s())});
     for k in [
-        "checked", "depth", "columns", "side", "language", "caption", "media", "alt", "emoji",
-        "url", "name", "page", "db", "linked", "closed",
+        "checked",
+        "depth",
+        "columns",
+        "side",
+        "language",
+        "caption",
+        "media",
+        "alt",
+        "emoji",
+        "url",
+        "name",
+        "page",
+        "db",
+        "linked",
+        "closed",
+        "columnWidths",
+        "columnPath",
+        "columnRatio",
+        "columnCount",
+        "color",
+        "bg",
+        "width",
+        "align",
+        "href",
+        "hideTitle",
+        "kind",
+        "tone",
+        "height",
     ] {
         if let Some(v) = b.get(k) {
             out[k] = v.clone();
@@ -301,7 +327,7 @@ pub fn block_meta(doc: &J, b: &J) -> J {
     }
     match b["type"].s(){
  "table"=>out.merge(json!({"cells":b["cells"].items().iter().map(|r|r.items().iter().map(|v|text_of(v.s())).collect::<Vec<_>>()).collect::<Vec<_>>(),"merges":b.get("merges").cloned().unwrap_or_else(||json!([])),"header":b["header"].yes(),"first_column":b["first"].yes()})),
- "database" if doc["dbs"].get(b["db"].s()).is_some()=>out.merge(json!({"database_id":b["db"],"title":doc["dbs"][b["db"].s()]["title"]})),
+ "database" if doc["dbs"].get(b["db"].s()).is_some()=>out.merge(json!({"database_id":b["db"],"title":doc["dbs"][b["db"].s()]["title"],"views":b["views"].items().iter().map(crate::tool_design::summary).collect::<Vec<_>>()})),
  "page"|"link"=>out["text"]=doc["pages"][b["page"].s()]["title"].s().into(),
  _=>()
  }
@@ -374,6 +400,7 @@ pub fn block_md(doc: &J, b: &J) -> String {
                 b["db"].s()
             )
         }
+        "widget" => return format!("[Widget: {}] {}", b["kind"].s(), b["caption"].s()),
         "bookmark" => return format!("[{}]({})", b["name"].s(), b["url"].s()),
         _ if b["media"].yes() => {
             let m = &b["media"];

@@ -679,3 +679,16 @@
   :where(.doc:not(.full-db,.expanded-doc)) .database.layout-timeline:not(.expanded) .timeline-view{min-width:0;overflow-x:auto}
   :where(.doc:not(.full-db,.expanded-doc)) .timeline-view>.calendar-controls{position:sticky;left:0;flex-wrap:wrap}
 }
+
+.card-preview .media-object{object-position:var(--card-focus,50% 50%)!important}
+.card-preview[style*="aspect-ratio"]{min-height:0;position:relative}
+.card-preview[style*="aspect-ratio"]>:is(.mini-cover,.media-object,.card-excerpt){position:absolute;inset:0;max-height:100%}
+.card-focus-controls{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:10px;padding:10px;font-size:13px}
+.card-focus-controls input{min-width:0;height:22px;padding:0;box-shadow:none}
+.database .db-toolbar:has(>.presentation-toolbar){height:0;margin:0;overflow:visible;container-type:normal;z-index:3}
+.database .toolbar.presentation-toolbar{position:absolute;right:0;top:3px;min-height:0;height:0;margin:0;padding:0}
+.db-actions>.presentation-gear{opacity:0;background:var(--pop);box-shadow:var(--shadow)}
+.presentation-toolbar .db-actions>.presentation-gear{position:absolute;top:4px;right:6px}
+.database:hover .presentation-gear,.db-actions>.presentation-gear:focus-visible,.db-actions>.presentation-gear[aria-expanded=true]{opacity:1}
+@media(hover:none){.db-actions>.presentation-gear{opacity:1}}
+@media print{.presentation-gear{display:none}}

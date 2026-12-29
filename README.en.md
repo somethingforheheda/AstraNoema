@@ -104,7 +104,7 @@ Every database record is a full page. Share one data source seamlessly across **
 | Edition | Best For | Storage | Highlights |
 | --- | --- | --- | --- |
 | **Team Edition** | Teams, multi-workspace, built-in AI & Remote MCP (Recommended) | Dedicated server dir (SQLite WAL + media store) | Registration controls, quotas, page permissions, Yjs live collaboration, multiple workspaces, AI, OAuth Remote MCP and resumable uploads |
-| **Single-User Private** | Personal self-hosted notebook & local stdio MCP | Server `data/` dir (SQLite + typed media folders) | Zero frontend build, Python 3.9+ only, SSH tunnel or optional HTTPS password login, 24 local MCP & CLI tools |
+| **Single-User Private** | Personal self-hosted notebook & local stdio MCP | Server `data/` dir (SQLite + typed media folders) | Zero frontend build, Python 3.9+ only, SSH tunnel or optional HTTPS password login, 27 local MCP & CLI tools |
 | **Standalone HTML** | Instant offline trials or static hosting | Browser IndexedDB (portable `.ink` backups) | Single self-contained `dist/boundless.html` with no backend required |
 
 The single-user edition has two backends. The default Python backend includes the local CLI and stdio MCP. The [experimental Rust backend](#rust-core) supports streaming attachments, formula evaluation, and online backups. The Rust and Python team servers share the same team data format.
@@ -353,7 +353,7 @@ python3 -B boundless.py create "Reading log" --text "- [ ] Review architecture d
 python3 -B boundless.py --read-only mcp
 ```
 
-Remove `--read-only` only when granting write access. All mutations check optimistic revisions, move deletions to Trash, and support atomic `batch` writes. See the [24-tool Agent Guide](docs/agents.md) and [OpenAPI 3.1 Schema](docs/openapi.json).
+Remove `--read-only` only when granting write access. All mutations check optimistic revisions, move deletions to Trash, and support atomic `batch` writes. See the [27-tool Agent Guide](docs/agents.md) and [OpenAPI 3.1 Schema](docs/openapi.json).
 
 ---
 

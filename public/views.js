@@ -5,6 +5,7 @@ import {$, $$, h, div, span, append, grow, icon, btn, ib, input, select, field, 
 import {typeIcon, typeName, viewChange, recordChange, propertySettings, chooseColumnType} from './properties.js'
 import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters} from './view-filters.js'
 import {animateUI} from './motion.js'
+import {validCardRatio} from './page-layout.js'
 import {QuerySession} from './db-query.js'
 function makeTextarea(props) {
   const el = h("textarea", props);
@@ -731,6 +732,29 @@ function layoutOptions(ctx) {
     toggle(L("\u7D27\u51D1\u884C\u9AD8", "Compact rows"), v.compact, (x) => save("compact", x), "list")
   );
   if (["gallery", "board"].includes(v.layout)) {
+    const ratio = validCardRatio(v.cardRatio) ? v.cardRatio : "auto";
+    const sizes = [["auto", L("\u9ED8\u8BA4\u9AD8\u5EA6", "Default height")], ["original", L("\u539F\u56FE\u6BD4\u4F8B", "Original")], ["16:9", "16:9"], ["4:3", "4:3"], ["1:1", "1:1"], ["3:4", "3:4"]];
+    if (!sizes.some(([key]) => key === ratio)) sizes.push([ratio, ratio]);
+    sizes.push(["custom", L("\u81EA\u5B9A\u4E49\u2026", "Custom\u2026")]);
+    const choose = (choice) => {
+      if (choice !== "custom") return save("cardRatio", choice);
+      promptText(L("\u56FE\u7247\u6BD4\u4F8B\uFF08\u5BBD:\u9AD8\uFF09", "Aspect ratio (W:H)"), ratio.includes(":") ? ratio : "3:2", (value) => {
+        const parsed = value.trim().replace("\uFF1A", ":");
+        if (!validCardRatio(parsed)) return toast(L("\u8BF7\u8F93\u5165 1:4 \u81F3 5:1 \u4E4B\u95F4\u7684\u5BBD\u9AD8\u6BD4", "Enter a ratio between 1:4 and 5:1"));
+        save("cardRatio", parsed);
+      }, "3:2");
+    };
+    options.push(field(L("\u56FE\u7247\u6BD4\u4F8B", "Aspect ratio"), select(sizes, ratio, choose)));
+    if (!v.fit) options.push(item("image", L("\u9ED8\u8BA4\u88C1\u5207\u7126\u70B9", "Default focus"), () => {
+      promptText(L("\u6C34\u5E73\u548C\u5782\u76F4\u7126\u70B9\uFF080\u2013100\uFF09", "X and Y focus (0\u2013100)"), (v.focusX ?? 50) + "," + (v.focusY ?? 50), (value) => {
+        const coords = value.trim().split(/[,， ]+/);
+        if (coords.length !== 2 || !coords.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 100)) return toast(L("\u8BF7\u8F93\u5165\u4E24\u4E2A 0 \u5230 100 \u7684\u6574\u6570", "Enter two values from 0 to 100"));
+        viewChange(ctx, () => {
+          v.focusX = Number(coords[0]);
+          v.focusY = Number(coords[1]);
+        });
+      }, "50,50");
+    }, span("muted", (v.focusX ?? 50) + "% \xB7 " + (v.focusY ?? 50) + "%")));
     options.push(
       field(L("\u5361\u7247\u9884\u89C8", "Card preview"), select(
         [["none", L("\u65E0", "None")], ["cover", L("\u9875\u9762\u5C01\u9762", "Page cover")], ["content", L("\u9875\u9762\u5185\u5BB9", "Page content")], ...db.columns.filter((c) => c.type === "file").map((c) => [c.id, c.name])],
@@ -759,7 +783,20 @@ function layoutOptions(ctx) {
       })))
     );
   }
-  if (!ctx.p.database && !ctx.expanded) options.push(toggle(L("\u663E\u793A\u6570\u636E\u5E93\u6807\u9898", "Show database title"), !b.hideTitle, (x) => viewChange(ctx, () => b.hideTitle = !x)));
+  if (["gallery", "board", "list"].includes(v.layout)) {
+    options.push(line(), toggle(L("\u5C55\u793A\u6A21\u5F0F", "Presentation mode"), v.presentation, (on) => viewChange(ctx, () => {
+      v.presentation = on;
+      for (const key of ["showNew", "showEdit", "showCardAdd", "showToolbar", "showTabs"]) delete v[key];
+    }), "image"));
+    for (const [key, zh, en] of [
+      ["showToolbar", "\u5DE5\u5177\u680F", "Toolbar"],
+      ["showTabs", "\u89C6\u56FE\u6807\u7B7E", "View tabs"],
+      ["showNew", "\u65B0\u5EFA\u6309\u94AE", "New button"],
+      ["showCardAdd", "\u65B0\u5EFA\u5360\u4F4D\u5361", "Add card"],
+      ["showEdit", "\u5361\u7247\u7F16\u8F91\u64CD\u4F5C", "Card editing controls"]
+    ]) options.push(toggle(L(zh, en), v[key] ?? !v.presentation, (on) => save(key, on)));
+  }
+  if (!ctx.p.database && !ctx.expanded) options.push(toggle(L("\u663E\u793A\u6570\u636E\u5E93\u6807\u9898", "Show database title"), !(b.hideTitle ?? v.presentation), (x) => viewChange(ctx, () => b.hideTitle = !x)));
   return options;
 }
 function hasViewState(v) {
@@ -1418,7 +1455,17 @@ function toolbar(ctx, inlineTitle = null) {
   picker.append(icon("down", 15));
   picker.setAttribute("aria-haspopup", "dialog");
   picker.setAttribute("aria-label", L("\u5207\u6362\u89C6\u56FE\uFF0C\u5F53\u524D\u4E3A", "Switch view, current view ") + v.name);
-  const row2 = div("toolbar", inlineTitle || [tabs, picker], actions);
+  const showTools = (v.showToolbar ?? !v.presentation) || S.query[b.id] != null || ctx.expanded;
+  const showTabs = (v.showTabs ?? !v.presentation) || ctx.expanded;
+  if (!(v.showNew ?? !v.presentation)) actions.querySelector(".new-split")?.remove();
+  if (!showTools) {
+    for (const child of Array.from(actions.children)) if (!child.matches(".new-split,.view-settings")) child.remove();
+    if (ctx.configLocked) actions.querySelector(".view-settings")?.remove();
+    else actions.querySelector(".view-settings")?.classList.add("presentation-gear");
+  }
+  if (!showTabs) inlineTitle?.querySelector(".add-view")?.remove();
+  const row2 = div("toolbar", inlineTitle || (showTabs ? [tabs, picker] : null), actions);
+  if (!inlineTitle && !showTabs && !showTools && !actions.querySelector(".new-split")) row2.classList.add("presentation-toolbar");
   const bar = div("db-toolbar", row2);
   bar.setAttribute("role", "group");
   bar.setAttribute("aria-label", L("\u89C6\u56FE", "View") + " \xB7 " + v.name);
@@ -1429,7 +1476,7 @@ function toolbar(ctx, inlineTitle = null) {
     const action = $("." + role, bar);
     if (action) action.dataset.menuAction = role;
   }
-  renderRules(ctx, bar);
+  if (showTools) renderRules(ctx, bar);
   if (!inlineTitle) queueMicrotask(() => {
     const active = $(".active", tabs);
     if (active && (active.offsetLeft < tabs.scrollLeft || active.offsetLeft + active.offsetWidth > tabs.scrollLeft + tabs.clientWidth)) tabs.scrollLeft = Math.max(0, active.offsetLeft - 5);

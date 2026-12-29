@@ -4,42 +4,11 @@ from __future__ import annotations
 
 import notebook_api as api
 
-from .core import need, uid
+from .core import Problem, need
 
-COLORS = ("default", "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red")
-CONVERT = ("text", "h1", "h2", "h3", "bullet", "number", "quote", "callout")
-FONTS = ("default", "serif", "mono", "kai", "fangsong", "rounded", "hand", "xingkai", "weibei")
-B = {"type": "boolean"}
-IDS = dict(type="array", items=api.IDENT, minItems=1, maxItems=500)
-
-
-def obj(fields, required=()):
-    return dict(type="object", properties=fields, required=list(required), additionalProperties=False)
-
-
-STYLE = obj(
-    {
-        "block_id": api.IDENT,
-        "type": {"type": "string", "enum": CONVERT},
-        "color": {"type": "string", "enum": COLORS},
-        "background": B,
-        "emoji": {"type": "string", "minLength": 1, "maxLength": 12},
-    },
-    ["block_id"],
-)
-FORMAT = obj(
-    {
-        "page_id": api.IDENT,
-        "full": B,
-        "small": B,
-        "font": {"type": "string", "enum": FONTS},
-        "blocks": dict(type="array", items=STYLE, maxItems=500, minItems=1),
-        "columns": dict(
-            type="array", items=obj({"left": IDS, "right": IDS}, ["left", "right"]), maxItems=100
-        ),
-    },
-    ["page_id"],
-)
+B, IDS, COLORS = api.B, api.IDS, api.FORMAT_COLORS
+obj = api.closed_object
+FORMAT = obj(api.FORMAT_FIELDS, ["page_id"])
 
 
 def link_labels(s, p):
@@ -70,7 +39,10 @@ def link_labels(s, p):
                 titles[index] = None
         item = {"label": titles[index] or "受限内容"}
         if database and titles[index]:
-            item["views"] = [{"name": v["name"], "layout": v["layout"]} for v in block["views"]]
+            item["views"] = [
+                {k: v[k] for k in ("id", "name", "layout", "cardSize", "cardRatio", "fit", "presentation") if k in v}
+                for v in block["views"]
+            ]
         labels[block["id"]] = item
     return labels
 
@@ -84,6 +56,8 @@ def page_content(doc, pid, labels):
         node = {"block_id": b["id"], "type": kind}
         if kind in ("page", "link", "database"):
             node.update(labels.get(b["id"], {"label": "页面链接" if kind != "database" else "数据库"}))
+            if kind == "database" and b["db"] in doc["dbs"]:
+                node.update(database_id=b["db"], linked=bool(b.get("linked")))
         elif b.get("media") or kind in ("image", "video", "audio", "file", "pdf", "embed", "bookmark"):
             # No binary content, internal download handles or presigned media URLs.
             node["text"] = b.get("caption") or b.get("name") or (b.get("media") or {}).get("name", "")
@@ -91,7 +65,17 @@ def page_content(doc, pid, labels):
             node["text"] = api.block_md(doc, b)
         if b.get("columns") and isinstance(b["columns"], str):
             node["column_group"] = groups.setdefault(b["columns"], len(groups) + 1)
-            node["side"] = "right" if b.get("side") == 1 else "left"
+            side = b.get("side", 0)
+            node["side"] = ("left", "right")[side] if side in (0, 1) else str(side + 1)
+            node["lane"] = side
+            if b.get("columnWidths"):
+                node["widths"] = b["columnWidths"]
+            if b.get("columnPath"):
+                node["column_path"] = b["columnPath"]
+        if kind == "widget":
+            node.update(kind=b.get("kind"), tone=b.get("tone"), caption=b.get("caption", ""))
+        if kind in ("image", "video"):
+            node.update(width=b.get("width", 100), align=b.get("align", "center"), has_link=bool(b.get("href")))
         if b.get("depth"):
             node["depth"] = b["depth"]
         if b.get("color") in COLORS:
@@ -105,7 +89,7 @@ def page_content(doc, pid, labels):
         full=bool(page.get("full")),
         small=bool(page.get("small")),
         font=page.get("font", "default"),
-        has_cover=bool(page.get("cover")),
+        has_cover=bool(page.get("cover")), cover_position=page.get("position", 50),
         locked=bool(page.get("locked")),
     )
     if page.get("db") in doc["dbs"]:
@@ -209,7 +193,7 @@ def edit_blocks(doc, args, selected):
             for b in replacement:
                 b["depth"] = b.get("depth", 0) + depth
                 need(b["depth"] <= 8, "嵌套过深", 422)
-                for field in ("columns", "side", "columnRatio"):
+                for field in ("columns", "side", "columnRatio", "columnWidths", "columnPath"):
                     if field in first:
                         b[field] = first[field]
         if action == "before":
@@ -253,73 +237,11 @@ def rewrite_page(doc, args, kind, original):
 
 
 def format_page(doc, args):
-    """No text, html, URLs, references or CSS declarations can be supplied."""
     api.check_schema(args, FORMAT)
-    p = api.get_page(doc, args["page_id"], write=True)
-    need(len(args) > 1, "未指定版式", 422)
-    for name in ("full", "small", "font"):
-        if name in args:
-            p[name] = args[name]
-    blocks = {b["id"]: b for b in p["blocks"]}
-    seen = set()
-    for style in args.get("blocks", []):
-        bid = style["block_id"]
-        need(bid in blocks and bid not in seen and len(style) > 1, "请核对区块", 422)
-        seen.add(bid)
-        b = blocks[bid]
-        need(b["type"] in api.TEXT_BLOCKS or b["type"] in ("page", "link"), "区块不支持这些样式", 422)
-        if "type" in style and style["type"] != b["type"]:
-            need(
-                b["type"] in CONVERT
-                and not b.get("aiSpec")
-                and not b.get("agentId")
-                and not b.get("mediaCaption"),
-                "保留特殊区块类型",
-                422,
-            )
-            b["type"] = style["type"]
-        if "color" in style:
-            if style["color"] == "default":
-                b.pop("color", None)
-                b.pop("bg", None)
-            else:
-                b["color"] = style["color"]
-                b["bg"] = style.get("background", False)
-        if "background" in style and (style.get("color") != "default" or style["background"]):
-            need(b.get("color") and b.get("color") != "default", "请指定颜色", 422)
-            b["bg"] = style["background"]
-        if "emoji" in style:
-            need(b["type"] == "callout", "仅标注支持图标", 422)
-            b["emoji"] = style["emoji"]
-    if "columns" in args:
-        # Replace only the column membership. Database views, record identity,
-        # nested outlines and inline styles must survive a page design request.
-        ids = list(blocks)
-        positions = {key: i for i, key in enumerate(ids)}
-        assigned = set()
-        for b in p["blocks"]:
-            b.pop("columns", None)
-            b.pop("side", None)
-            b.pop("columnRatio", None)
-        for group in args["columns"]:
-            chosen = group["left"] + group["right"]
-            first = positions.get(chosen[0], -1)
-            end = first + len(chosen)
-            need(
-                first >= 0 and ids[first:end] == chosen and not assigned.intersection(chosen),
-                "分栏应连续且不能重复",
-                422,
-            )
-            need(end == len(ids) or not blocks[ids[end]].get("depth"), "不能拆开缩进组", 422)
-            gid = uid()
-            for i, bid in enumerate(chosen):
-                b = blocks[bid]
-                need(not b.get("depth") and b["type"] != "database", "数据库和嵌套区块保留原布局", 422)
-                b["columns"] = gid
-                b["side"] = int(i >= len(group["left"]))
-                assigned.add(bid)
-    p["updated"] = api.timestamp()
-    return {"id": p["id"]}
+    try:
+        return api.format_page(doc, args)
+    except api.APIError as exc:
+        raise Problem(str(exc), exc.status) from exc
 
 
 def selected_doc(doc, pid, ids, *, allow_removed=False):

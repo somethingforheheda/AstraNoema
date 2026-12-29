@@ -404,8 +404,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Security-Policy',
             "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; "
             "script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
-            "media-src 'self' blob: https:; frame-src blob: https://www.youtube-nocookie.com "
-            "https://player.vimeo.com https://player.bilibili.com; connect-src 'self'; font-src 'self'; worker-src 'self' blob:")
+            "media-src 'self' blob: https:; frame-src blob: https:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:")
         if len(body) > 1200 and media.startswith(('application/json', 'text/')) and 'gzip' in self.headers.get('Accept-Encoding', ''):
             body = gzip.compress(body, compresslevel=4)
             self.send_header('Content-Encoding', 'gzip')

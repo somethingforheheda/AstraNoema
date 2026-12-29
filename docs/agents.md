@@ -91,6 +91,9 @@ python3 -B boundless.py list --trash
 | `trash_page`、`restore_page` | 将页面或记录移到回收站、恢复 |
 | `create_database` | 整页或内嵌数据库 |
 | `add_property` | 为未锁定的数据库添加属性 |
+| `format_page` | 设置页宽、封面、字体、区块颜色、图片和多层分栏，保留正文与区块 ID |
+| `set_widget` | 插入或更新时钟、月历和点击后加载的网页组件 |
+| `link_database` | 在目标页添加独立视图，沿用来源数据库的记录 |
 | `create_view`、`update_view` | 建立或调整表格、看板等视图，配置筛选、排序、日期、分组和隐藏列 |
 | `create_record`、`update_record` | 按属性名或 ID 设置值，未提供的字段保持不变 |
 | `attach_asset` | 将已上传的文件挂到页面或记录的文件列 |
@@ -139,6 +142,37 @@ curl -fsS -H 'X-Boundless: 1' -H 'Content-Type: application/json' \
 - `create_record` 和 `update_record` 的 `parent_record_id` 指向同库中的父记录。用空字符串将子项目移回顶层。`query_database` 按数据源顺序返回记录。读取 `parent_id` 即可重建层级。
 - 添加公式列时，使用 `{"type":"formula","name":"双倍","formula":"prop(\"页数\") * 2"}`。添加汇总列时，提供 `relation`、`property` 和 `aggregation`。公式的语法和计算结果在浏览器中检查。
 - 简单表格的 `merges` 使用 `[{"top":0,"left":0,"bottom":0,"right":2}]` 这种含首尾坐标的数组。示例表示第一行前三列。工具拒绝覆盖有内容的格子。保留左上角的值，在授权后明确清空其余格，或传入空数组取消全部合并。
+
+### 页面排版与关联视图
+
+先调用 `get_page` 获取当前版本、图片和区块 ID。对已有页面使用 `format_page` 时，未提交的字段沿用原值。`full` 控制全宽，`small` 控制字号，`font` 控制字体。指定本页图片的 `cover_block_id` 可复制为封面，保留原图区块。也能选择 `cover_preset`（0 至 11）、`cover_position`（垂直位置 0 至 100）或 `clear_cover`。用 `card_focus_x`、`card_focus_y` 调整该页在画廊中的图片焦点，`clear_card_focus` 恢复视图默认值。
+
+下面的示例把头两块放在左栏并再次分栏。使用前替换页面和区块 ID 以及版本。每个分组按文档顺序连续取块，缩进子项保留在父项所在的栏内。支持 2 至 6 栏、最多 3 层，每栏占比至少 5%。`columns` 传入整套排版，空数组恢复单栏，省略则保留现状。原有的 `left`、`right` 双栏写法仍可用。
+
+```json
+{
+  "page_id": "page",
+  "if_revision": 51,
+  "dry_run": true,
+  "full": true,
+  "cover_block_id": "image",
+  "blocks": [
+    {"block_id":"heading","type":"h2","color":"brown","background":true},
+    {"block_id":"image","width":70,"align":"right"},
+    {"block_id":"menu","hide_title":true,"display":{"presentation":true,"card_ratio":"16:9","fit":true}}
+  ],
+  "columns": [
+    {"lanes":[["heading","intro"],["menu"],["image"]],"widths":[38,42,20]},
+    {"lanes":[["heading"],["intro"]],"nested":true,"widths":[1,2]}
+  ]
+}
+```
+
+- `blocks` 按 `block_id` 局部更新。图片和视频的 `width` 为 12 至 100 的百分数，`align` 为 `left`、`center` 或 `right`。图片链接用 `href`，空串移除。折叠状态用 `closed`，标注图标用 `emoji`。
+- `link_database` 需要 `page_id`、`database_id`、`name`、`layout`。目标页和数据源都应在当前授权范围内。使用返回的 `block_id`、`view_id` 和上述两个 ID 调用 `update_view` 可单独调整关联视图。更新源视图时只传数据库和视图 ID。关联视图共享记录，各自保存筛选、排序和外观。
+- 创建或更新视图时可指定 `card_size`、`preview`、`fit`、`show_page_icon`、`hide_title`、`focus_x` 和 `focus_y`。`card_ratio` 支持 `auto`、`original` 及 1:4 到 5:1 的宽高比。`presentation` 可收起操作区，`show_toolbar`、`show_tabs`、`show_new`、`show_card_add`、`show_edit` 单独控制显示。展示设置不改变访问权限。`format_page` 中数据库块的 `display` 默认作用于首个视图，指定 `view_id` 可切换目标。
+- `set_widget` 指定 `page_id` 和 `kind`（`clock`、`calendar` 或 `embed`）。省略 `block_id` 会追加组件，指定已有组件 ID 会替换该组件的设置。可用 `tone`（`cream`、`rose`、`sage`、`auto`）、`height`（120 至 1200 像素）和 `caption`。仅 `embed` 需要 `url`，读者点击后连接外部 HTTPS 站点。目标站点可能禁止嵌入。
+- 批量创建组件、关联视图再分栏时，可在 `lanes` 内用 `{"$from":"0.block_id"}` 引用第一步返回的块。`append_markdown` 的 `block_id` 指向本次插入的第一块。移除关联视图不会删除数据源。预演返回的临时 ID 不能直接用于正式提交。
 
 ### Markdown 正文
 

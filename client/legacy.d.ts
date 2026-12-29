@@ -231,6 +231,9 @@ declare module '*/public/model.js' {
     group?: string
     chart?: string
     chartValue?: string
+    cardRatio?: string
+    fit?: boolean
+    presentation?: boolean
   }
   export type ModelDatabase = { id: string; page: string; columns: ModelColumn[]; order: string[] }
   export const types: Record<string, [string, string, string]>

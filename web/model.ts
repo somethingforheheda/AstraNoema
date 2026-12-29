@@ -2,10 +2,11 @@ import type {Block,Column,Database,FilterRule,MediaRef,NotebookDoc,Page,PageProp
 import type {FormulaDependencyGraph,FormulaRunner,PageRef} from '../engine/formula-engine.js'
 import type {QueryOptions} from '../engine/query.js'
 import {compileFormula,executeBytecode,pageReference,getFormulaGraph,getCachedComputed,setCachedComputed,invalidateFormulaRecord,invalidateFormulaDatabase,invalidateCrossDatabaseDependents} from './formula.js'
+import {clearSlot,inheritSlot,normalizeLanes,sameLane,slotOf} from './page-layout.js'
 import {spanIndex} from './cells.js'
 import {activeFilterNodes,UNARY_FILTERS,queryDatabase,groupRows,groupRowsNested,aggregateValues,evaluateFilterMatch,getTableIndex,invalidateDatabaseIndex,invalidateRecordIndex} from './db-query.js'
 
-type LayoutSlot=Pick<Block,'columns'|'side'|'depth'|'columnRatio'>
+type LayoutSlot=Pick<Block,'columns'|'side'|'depth'|'columnRatio'|'columnWidths'|'columnPath'|'columnCount'>
 type GroupId=NonNullable<Block['columns']>
 type DatabaseBlock=Block&{db:string}
 type Removal={items:Block[],children:Page[],detached:Page[],sources:DatabaseBlock[],orphans:Database[]}
@@ -100,7 +101,7 @@ export function markdownFence(line:string,open=''):string{
 export function importedCaption(b:Block,next?:Block) {
   if(!b?.media||!b.caption||b.alt!==b.caption)return ''
   if(next?.type==='text'&&next.html===escapeText(b.caption)&&
-      next.columns===b.columns&&next.side===b.side)return 'paragraph'
+      sameLane(next,b))return 'paragraph'
   const original=b.media.name?.replace(/ \d+(?=\.[a-z0-9]+$)/i,'')
   return original===b.caption&&original!==b.media.name?'filename':''
 }
@@ -243,7 +244,7 @@ function copySlotKey<K extends keyof LayoutSlot>(result:LayoutSlot,slot:LayoutSl
 }
 function atPageSlot<T extends Pick<Block,'id'>>(link:T,slot?:LayoutSlot|null):T&LayoutSlot{
   const result:T&LayoutSlot={...link}
-  for(const key of ['columns','side','depth','columnRatio'] as const)copySlotKey(result,slot,key)
+  for(const key of ['columns','side','depth','columnRatio','columnCount','columnWidths','columnPath'] as const)copySlotKey(result,slot,key)
   return result
 }
 export function movePage(doc:NotebookDoc,p:Page,to:string|null,sibling:string|null=null,after=false):boolean{
@@ -293,32 +294,17 @@ export function canMergeBlocks(a:Block|null|undefined,b:Block|null|undefined,ric
   if(!a||!b)return false
   if(!richTypes.includes(a.type)||!richTypes.includes(b.type))return false
   if((a.type==='code')!==(b.type==='code'))return false
-  if((a.columns||'')!==(b.columns||''))return false
-  if(a.columns&&(a.side||0)!==(b.side||0))return false
-  return true
+  return sameLane(a,b)
 }
 export function normalizeColumnGroups(blocks:Block[],ratios:Map<GroupId,number>=new Map()):void{
-  const groups=new Map<GroupId,Block[]>()
-  for(const b of blocks){
-    if(b?.columns){
-      let list=groups.get(b.columns)
-      if(!list){list=[];groups.set(b.columns,list)}
-      if(b.columnRatio!==undefined&&Number.isFinite(b.columnRatio)&&!ratios.has(b.columns))ratios.set(b.columns,b.columnRatio)
-      list.push(b)
-    }
-  }
-  for(const [id,list] of groups){
-    const sides=[...new Set(list.map(x=>x.side||0))].sort((a,b)=>a-b)
-    if(sides.length===2&&ratios.has(id))list[0].columnRatio=ratios.get(id)
-    if(sides.length<=1){
-      for(const x of list){delete x.columns;delete x.side;delete x.columnRatio}
-    }else if(sides.some((s,i)=>s!==i)){
-      const remap=new Map(sides.map((s,i)=>[s,i]))
-      for(const x of list)x.side=remap.get(x.side||0)??0
-    }
+  normalizeLanes(blocks)
+  const assigned=new Set<GroupId>()
+  for(const b of blocks)if(b.columns&&!b.columnWidths&&!assigned.has(b.columns)){
+    const ratio=ratios.get(b.columns)
+    if(ratio!=null){b.columnRatio=ratio;assigned.add(b.columns)}
   }
 }
-export const sameBlockSlot=(a:LayoutSlot|null|undefined,b:LayoutSlot|null|undefined)=>!!a&&!!b&&(a.columns||'')===(b.columns||'')&&(!a.columns||(a.side||0)===(b.side||0))
+export const sameBlockSlot=(a:LayoutSlot|null|undefined,b:LayoutSlot|null|undefined)=>!!a&&!!b&&sameLane(a,b)
 
 export function blockSubtreeEnd(blocks:Block[],start:number){
   const root=blocks[start]
@@ -461,7 +447,7 @@ export function splicePastedBlocks(target:Block, before: string, after: string, 
   for(let i=0;i<out.length;i++){
     const x=out[i]
     if(!(keptPrefix&&i===0))x.depth=clamp(base+Math.max(0,(x.depth||0)-indent),0,8)
-    if(target.columns){x.columns=target.columns;x.side=target.side}
+    if(target.columns)inheritSlot(x,target)
   }
   return out
 }
@@ -687,8 +673,7 @@ function restoreAtSlot(doc:NotebookDoc,blocks:Block[],source:Block,index:number|
   if(at<0){
     // Old backups, a missing parent, or a vanished column cannot prove
     // a nested position. Never split another subtree or column grid.
-    delete node.depth;delete node.columns;delete node.side
-    delete node.columnRatio;delete node.columnCount
+    delete node.depth;clearSlot(node)
     at=index!==undefined&&Number.isInteger(index)&&index>=0?Math.min(index,blocks.length):blocks.length
     while(at<blocks.length&&((blocks[at].depth||0)>0||
       blocks[at].columns&&blocks[at].columns===blocks[at-1]?.columns))at++
@@ -966,9 +951,9 @@ export function extractTrees(page:Page,tree:Block[],destination?:Page){
     if(b.columns&&b.columnRatio!==undefined&&Number.isFinite(b.columnRatio)&&!ratios.has(b.columns))ratios.set(b.columns,b.columnRatio)
     if(!selected.has(b)){anchor=null;continue}
     const depth=b.depth||0
-    if(!anchor||!sameBlockSlot(anchor,b)||depth<=anchor.depth)anchor={columns:b.columns,side:b.side,depth}
+    if(!anchor||!sameBlockSlot(anchor,b)||depth<=anchor.depth)anchor={...slotOf(b),depth}
     b.depth=depth-anchor.depth
-    if(b.columns&&partial.has(b.columns)){delete b.columns;delete b.side;delete b.columnRatio}
+    if(b.columns&&partial.has(b.columns))clearSlot(b)
     else if(b.columns&&existing.has(b.columns)){
       if(!remap.has(b.columns))remap.set(b.columns,uid())
       b.columns=remap.get(b.columns)

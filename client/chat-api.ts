@@ -1,3 +1,4 @@
+import { columnLanes } from './page-context'
 import { isRecord as record } from './values'
 import { S } from '../public/state.js'
 import { ai } from './net'
@@ -31,10 +32,10 @@ function operation(value: unknown): value is ChatOperation {
   const args = value.arguments
   if (value.tool === 'append_markdown' && typeof args.markdown !== 'string') return false
   if (['reorder_blocks', 'edit_blocks'].includes(value.tool) && !strings(args.block_ids)) return false
-  // A format_page column is a pair of block lists, not a database property.
+  // Column layouts are ordered lanes of block IDs.
   if (value.tool === 'create_database' && !optionalList(args.columns, chatColumn)) return false
   if (value.tool === 'format_page' && (
-    !optionalList(args.columns, pair => record(pair) && strings(pair.left) && strings(pair.right)) ||
+    !optionalList(args.columns, group => columnLanes(group) !== null) ||
     !optionalList(args.blocks, block => record(block) && typeof block.block_id === 'string')
   )) return false
   return [value.target, value.record, value.database].every(id => id == null || typeof id === 'string') &&

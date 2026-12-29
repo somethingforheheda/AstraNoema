@@ -83,6 +83,12 @@ export function explainAction(op: ChatOperation, operations: ChatOperation[]) {
     type: '段落类型',
     all: '全部匹配',
     hidden: '隐藏字段',
+    kind: '组件', tone: '配色', height: '高度', url: '网页地址',
+    preview: '卡片预览', card_size: '卡片大小', card_ratio: '图片比例',
+    focus_x: '水平焦点', focus_y: '垂直焦点', presentation: '展示模式',
+    show_toolbar: '工具栏', show_tabs: '视图标签', show_new: '新建按钮',
+    show_card_add: '新建占位卡', show_edit: '编辑操作', show_page_icon: '页面图标',
+    hide_title: '隐藏标题', fit: '完整显示图片',
     peek: '打开方式',
     wrap_all: '自动换行',
     subitems: '子项',
@@ -106,7 +112,7 @@ export function explainAction(op: ChatOperation, operations: ChatOperation[]) {
     add('整页替换', '将替换原有 ' + op.replaced + ' 个区块，旧正文可从版本历史恢复。子页面和源数据库保留。')
   if (layoutOperation(op)) {
     add('版式', layoutDescription(op).join(' · '))
-    add('原文', '保留文字、链接和附件')
+    add('原文', '保留文字和附件')
     return body
   }
   if (op.tool === 'update_table') {

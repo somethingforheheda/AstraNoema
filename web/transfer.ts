@@ -11,6 +11,8 @@ import {uniqueName,typeName} from './properties.js'
 import {readZip,writeZip,directoryFiles} from './archive.js'
 import {prepareMigration,saveMigration,exportEntries,parseCSVTable,inferCSVColumnType,parseCSVCellValue,formatSafeCSV} from './migration.js'
 import type {ClassifiedTransferError} from './backup.js'
+import {partition,tracks} from './page-layout.js'
+import {widgetURL} from './page-widgets.js'
 import type {TransferBlock} from './transfer-checks.js'
 import {isRecord,isBlob,stopAborted,collectAssetKeys,TransferError} from './backup.js'
 import {DEFAULT_TEXT_MAX,validateBackupPlan,classifyTransferError,preflightArchiveSources,sanitizeImportedDoc,isAssetKey,createValidatedUploadStore,readExportAsset,validateImportFile,readUtf8Text} from './transfer-checks.js'
@@ -151,6 +153,12 @@ export function toMarkdown(p: TransferPage,options: MarkdownOptions = {}): strin
         const href=dest&&doc&&!trashed(doc,dest)?(options.relativePage?options.relativePage(dest):pageURL(dest)):''
         raw=href?'['+title(dest)+']('+href+')':'';break
       }
+      case 'widget':{
+        const name=b.caption||(b.kind==='clock'?L('时钟','Clock'):b.kind==='calendar'?L('月历','Calendar'):L('嵌入网页','Web embed'))
+        const url=b.kind==='embed'?widgetURL(b.url):''
+        raw=url?'['+name+']('+url+')':'['+name+']'
+        break
+      }
       case 'bookmark':raw=b.url?'['+(b.name||b.url)+']('+b.url+')':(b.name||'');break
       case 'image':case 'video':case 'audio':case 'file':{
         const m=b.media
@@ -263,6 +271,12 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
           if(ctx)out.push('<h3>'+escHTML(ctx.db.title||L('数据库','Database'))+'</h3>'+htmlTable(matrix(ctx,doc)))
           break
         }
+        case 'widget':{
+          const name=escHTML(b.caption||(b.kind==='clock'?L('时钟','Clock'):b.kind==='calendar'?L('月历','Calendar'):L('嵌入网页','Web embed')))
+          const url=b.kind==='embed'?widgetURL(b.url):''
+          out.push('<p'+indent+'>'+(url?'<a href="'+escHTML(url)+'">'+name+'</a>':name)+'</p>')
+          break
+        }
         case 'bookmark':out.push('<p'+indent+'><a href="'+escHTML(safeURL(b.url)||'#')+'">'+escHTML(b.name||b.url)+'</a></p>');break
         case 'image':{
           const src=mediaHref(b.media)
@@ -284,26 +298,22 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
     }
     return out.join('\n')
   }
-  const allBlocks=(p.blocks||[]) as TransferBlock[]
-  let run: TransferBlock[]=[]
-  const flushRun=()=>{
-    if(!run.length)return
-    const rendered=renderBlocks(run)
-    if(rendered)parts.push(rendered)
-    run=[]
+  const renderLanes=(blocks:TransferBlock[],depth:number):string=>{
+    const out:string[]=[]
+    let run:TransferBlock[]=[]
+    function flush(){
+      if(run.length)out.push(renderBlocks(run))
+      run=[]
+    }
+    partition(blocks,depth,b=>run.push(b),g=>{
+      flush()
+      const cols=g.lanes.map(lane=>'<div class="col">'+renderLanes(lane,depth+1)+'</div>').join('')
+      out.push('<div class="columns columns-'+g.lanes.length+'" style="grid-template-columns:'+tracks(g.weights)+'">'+cols+'</div>')
+    })
+    flush()
+    return out.join('\n')
   }
-  for(let i=0;i<allBlocks.length;i++){
-    const b=allBlocks[i]
-    if(b.columns){
-      flushRun()
-      const groupId=b.columns,group: TransferBlock[]=[b]
-      while(allBlocks[i+1]?.columns===groupId)group.push(allBlocks[++i])
-      const count=Math.max(2,Math.min(3,Math.max(...group.map(x=>x.side||0))+1))
-      const cols=Array.from({length:count},(_,side)=>'<div class="col">'+renderBlocks(group.filter(x=>(x.side||0)===side))+'</div>').join('')
-      parts.push('<div class="columns columns-'+count+'">'+cols+'</div>')
-    }else run.push(b)
-  }
-  flushRun()
+  parts.push(renderLanes(p.blocks||[],0))
   return parts.join('\n')
 }
 // Standalone exports may be opened offline. Use installed faces only and
@@ -326,7 +336,7 @@ export function toHTML(p: Page, includeSubpages = false): string{
   const fontCSS=[...fonts].map(id=>'.font-'+id+'{font-family:'+exportFonts[id]+'}').join('')
   const sections=['<article class="font-'+pageFont(p.font)+'">'+pageHTMLSection(p,'h1',subIds)+'</article>',
     ...subs.map(sub=>'<section id="sub-'+escHTML(sub.id)+'" class="subpage font-'+pageFont(sub.font)+'">'+pageHTMLSection(sub,'h2',subIds)+'</section>')]
-  const css=':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}'
+  const css=':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr!important}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}'
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escHTML(title(p))+'</title><style>'+css+fontCSS+'</style></head><body>'+sections.join('\n')+'</body></html>'
 }
 function toMarkdownBundle(p: Page,includeSubpages=false): string{
