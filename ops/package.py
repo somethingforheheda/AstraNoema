@@ -132,7 +132,7 @@ chi_sim.traineddata.gz cmaps.json.gz eng.traineddata.gz pdf.min.mjs pdf.worker.m
 tesseract-core-lstm.cjs tesseract-core-lstm.wasm.gz
 '''.split()
 SOURCE.update('client/vendor/pdf/'+filename for filename in PDF_VENDOR)
-SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/long-document.mjs','bench/priority-open.mjs','bench/semantic-retrieval.py','ops/zh-vectors.py','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
+SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/long-document.mjs','bench/long-document-structure.mjs','bench/priority-open.mjs','bench/semantic-retrieval.py','ops/zh-vectors.py','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
                'requirements-team.txt','requirements-team-dev.txt','docs/team.md','docs/team-validation.md'})
 for prefix,names in [('team/',TEAM),('client/',TEAM_UI),('web/',WEB_TS),('tests/team/',TEAM_TESTS),('lab/',TEAM_LAB),('rust/',RUST_CORE)]:
     SOURCE.update(prefix+name for name in names)

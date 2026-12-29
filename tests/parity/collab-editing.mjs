@@ -1233,3 +1233,136 @@ test('undo a join at the original right paragraph, redo at the text boundary', a
     } finally { await p.context().close() }
   })
 })
+
+// A column divider captures the full set of rows, and table cells retain
+// their own state. Exercise both controls after unrelated local edits.
+test('nested lists and small columns patch locally without displacing the surrounding article or database', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, open } = await setup(base, browser)
+    const id = 'complex_tail'
+    const numbered = (name, depth = 0) => ({ ...text(name, name), type: 'number', depth })
+    const lane = (name, side) => ({ ...text(name, '栏内🌱段落'), columns: 'two', side, columnWidths: [3, 2] })
+    const view = {
+      id: 'main', name: '表格', layout: 'table', filters: [], sorts: [], hidden: [], calc: {}, widths: {}, wrap: {},
+    }
+    const blocks = [
+      { ...text('first', '开头'), type: 'h2' },
+      ...Array.from({ length: 145 }, (_, i) => text('line' + i, '正文' + i)),
+      { ...text('source', ''), type: 'database', db: 'table', views: [view] },
+      lane('left', 0), lane('right', 1),
+      { ...text('section', '层级'), type: 'h2' },
+      numbered('a'), numbered('ab', 1), numbered('abc', 2), numbered('ad', 1), numbered('ade', 2),
+      numbered('b'), text('end', '末行测试'),
+    ]
+    const row = { ...note('item'), parent: id, db: 'table', num: 1, props: { memo: '保留' } }
+    const db = {
+      id: 'table', page: id, title: '项目表', seq: 1, order: ['item'], templates: [],
+      columns: ['title', 'memo'].map(key => ({
+        id: key, name: key, type: key === 'title' ? key : 'text', width: 135, options: [],
+      })),
+    }
+    const start = await admin('sync')
+    await admin('commit', {
+      since: start.rev, access: start.access, versions: start.versions,
+      delta: { pages: { [id]: note(id, blocks), item: row }, dbs: { table: db } },
+    })
+    const p = await open(id, true)
+    const errors = []
+    p.on('pageerror', e => errors.push(e.message))
+    const read = async () => (await admin('sync')).doc.pages[id].blocks
+    const original = await read()
+    const cell = p.locator('#scroll [data-row=item] [data-col=memo]')
+    const field = bid => p.locator('#scroll [data-bid="' + bid + '"] .rich')
+    const numbers = () => p.locator('#scroll .number-marker').allTextContents()
+    const focus = async (bid, at = null) => field(bid).evaluate((el, at) => {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' })
+      el.focus({ preventScroll: true })
+      getSelection().collapse(el.firstChild, at ?? el.textContent.length)
+    }, at)
+    const edit = async key => {
+      await Promise.all([saved(p), p.keyboard.press(key)])
+      assert.ok(await p.evaluate(() => window.untouched.every(node => node.isConnected)), key)
+    }
+    try {
+      await cell.waitFor()
+      await p.evaluate(() => {
+        window.untouched = [document.querySelector('[data-bid=line73]'), document.querySelector('[data-row=item]')]
+      })
+      assert.deepEqual(await numbers(), ['1.', '1.', '1.', '2.', '1.', '2.'])
+      await focus('a')
+      await edit('Enter')
+      assert.deepEqual(await numbers(), ['1.', '2.', '1.', '1.', '2.', '1.', '3.'])
+      await edit('ControlOrMeta+z')
+      await edit('ControlOrMeta+Shift+z')
+      await edit('ControlOrMeta+z')
+      await focus('ad')
+      await edit('Tab')
+      assert.deepEqual(await numbers(), ['1.', '1.', '1.', '2.', '1.', '2.'])
+      assert.deepEqual((await read()).filter(b => ['ad', 'ade'].includes(b.id)).map(b => b.depth), [2, 3])
+      await edit('ControlOrMeta+z')
+      await focus('abc')
+      await edit('Enter')
+      assert.deepEqual(await numbers(), ['1.', '1.', '1.', '2.', '2.', '1.', '2.'])
+      await edit('ControlOrMeta+z')
+      await focus('end')
+      await p.keyboard.press('Escape')
+      await edit('Backspace')
+      await edit('ControlOrMeta+z')
+      assert.deepEqual(await read(), original)
+      await focus('end')
+      const cdp = await p.context().newCDPSession(p)
+      const committed = saved(p)
+      for (const value of ['x', 'xi', 'xing'])
+        await cdp.send('Input.imeSetComposition', { text: value, selectionStart: value.length, selectionEnd: value.length })
+      await cdp.send('Input.insertText', { text: '星' })
+      await committed
+      assert.equal(await field('end').textContent(), '末行测试星')
+      await edit('ControlOrMeta+z')
+      await focus('left', 4)
+      await edit('Enter')
+      const next = await read()
+      const left = next.findIndex(row => row.id === 'left')
+      const added = next[left + 1]
+      assert.equal(added.side, 0)
+      assert.equal(added.columns, 'two')
+      assert.equal(added.html, '段落')
+      await edit('Backspace')
+      assert.deepEqual(await read(), original)
+      await edit('ControlOrMeta+z')
+      assert.equal(await field(added.id).textContent(), '段落')
+      await edit('ControlOrMeta+Shift+z')
+      assert.deepEqual(await read(), original)
+      // Removing the last item in one lane normalizes its sibling. This
+      // crosses the isolated-group boundary and must still repaint correctly.
+      await focus('left')
+      await p.keyboard.press('Escape')
+      await Promise.all([saved(p), p.keyboard.press('Backspace')])
+      assert.equal(await p.locator('#scroll .columns').count(), 0)
+      assert.equal((await read()).find(b => b.id === 'right').columns, undefined)
+      await Promise.all([saved(p), p.keyboard.press('ControlOrMeta+z')])
+      assert.deepEqual(await read(), original)
+      await cell.evaluate(node => { window.untouched = [node] })
+      await focus('left', 4)
+      await edit('Enter')
+      const divider = p.locator('#scroll .lane-divider')
+      await Promise.all([saved(p), divider.press('ArrowRight')])
+      const updated = (await read()).filter(b => b.columns === 'two')
+      assert.equal(updated.length, 3)
+      assert.ok(updated.every(b => b.columnWidths[0] > b.columnWidths[1] && b.columnWidths[0] !== 3))
+      await focus('end', 2)
+      await cell.evaluate(node => { window.untouched = [node] })
+      await edit('Enter')
+      await cell.click()
+      await cell.press('F2')
+      const input = p.locator('#pop .cell-input')
+      await input.fill('已编辑')
+      await Promise.all([saved(p), input.press('Enter')])
+      assert.equal((await admin('sync')).doc.pages.item.props.memo, '已编辑')
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.equal(await field('end').textContent(), '末行')
+      assert.deepEqual(await numbers(), ['1.', '1.', '1.', '2.', '1.', '2.'])
+      assert.deepEqual(errors, [])
+    } finally { await p.context().close() }
+  })
+})

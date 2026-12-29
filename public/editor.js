@@ -6,7 +6,7 @@ import {cleanHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRan
 import {simpleTable} from './simple.js'
 import {pageWidget, widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, rowLookup, listNumber, canPatchParagraph, paragraphNodes} from './blocks.js'
+import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, rowLookup, listNumber, paragraphNodes} from './blocks.js'
 import {mediaBlock, editBlockLabel, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
 import {moving, animateUI} from './motion.js'
@@ -245,8 +245,7 @@ function indentBlocks(p, b, direction) {
   if (!canEditBlockTree(p, [b])) return;
   const run = subtree(p, b);
   const apply = () => indentTrees(p.blocks, run, direction);
-  if (run.length === 1) editParagraphs(p, p.blocks.indexOf(b), 1, run, apply);
-  else change(title(p), apply, true, p);
+  editParagraphs(p, p.blocks.indexOf(b), run.length, run, apply);
   focusBlock(p, b);
 }
 function neighbor(p, b, direction) {
@@ -273,26 +272,18 @@ function joinProtected(p, left, right) {
   focusBlock(p, right, at);
   return true;
 }
-function paintParagraphs(p, index, items, paint) {
-  const nodes = [];
-  for (const [i, b] of items.entries()) {
-    if (p.blocks[index + i] !== b || !canPatchParagraph(b)) return false;
-    const el = renderBlock(p, b, index + i, listNumber(p.blocks, index + i));
-    if (!el) return false;
-    nodes.push(el);
-  }
-  S.releaseBlocks?.();
-  return paint(nodes);
-}
 function editParagraphs(p, index, count, items, apply, marks) {
-  const paint = items.every(canPatchParagraph) && paragraphNodes(p, index, count);
+  const paint = paragraphNodes(p, index, count, items);
   if (!paint) return change(title(p), apply, true, p, "", "workspace", marks);
   let applied = false;
   change(title(p), () => {
     apply();
     applied = true;
   }, false, p, "", "page", marks);
-  if (applied && S.doc?.pages[p.id] === p && !paintParagraphs(p, index, items, paint)) S.render();
+  if (applied && S.doc?.pages[p.id] === p) {
+    S.releaseBlocks?.();
+    if (!paint()) S.render();
+  }
 }
 function repaintParagraphHistory(prior) {
   const doc = S.doc, next = doc?.pages[prior.id], base = S.base?.pages[prior.id];
@@ -305,13 +296,14 @@ function repaintParagraphHistory(prior) {
   const remove = old.length - index - tail, add = fresh.length - index - tail;
   if (!remove && !add || Math.max(remove, add) > 24) return false;
   const changed = fresh.slice(index, index + add);
-  if (!changed.every(canPatchParagraph) || !same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
-  const paint = paragraphNodes(prior, index, remove);
+  if (!same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
+  const paint = paragraphNodes(prior, index, remove, changed);
   if (!paint) return false;
   old.splice(index, remove, ...changed);
   prior.updated = next.updated;
   doc.pages[prior.id] = prior;
-  return paintParagraphs(prior, index, changed, paint);
+  S.releaseBlocks?.();
+  return paint();
 }
 function paragraphMarks(el, source, target, offset) {
   const before = editorMark(el);
@@ -933,13 +925,25 @@ function laneDivider(p, grid, g, index) {
   return handle;
 }
 function renderBlocks(p) {
+  const root = renderBlockRange(p, p.blocks, 0);
+  mountedBlocks.set(root, {
+    page: p,
+    row: (i) => renderBlock(p, p.blocks[i], i, listNumber(p.blocks, i)),
+    columns: (start, end) => {
+      const group = renderBlockRange(p, p.blocks.slice(start, end), start);
+      return group.childElementCount === 1 ? group.querySelector(":scope > .columns") : null;
+    }
+  });
+  return root;
+}
+function renderBlockRange(p, items, first) {
   const root = Object.assign(div("blocks"), { foldedBlocks: /* @__PURE__ */ new Set() });
   if (p.blocks.length >= 120 && !p.db && !p.database && !p.notionLayout) root.classList.add("long-prose");
-  mountedBlocks.set(root, p);
   let closed;
   const counters = [];
   const elements = /* @__PURE__ */ new Map();
-  p.blocks.forEach((b, i) => {
+  items.forEach((b, offset) => {
+    const i = first + offset;
     const depth = b.depth || 0;
     if (closed && sameLane(b, closed) && depth > (closed.depth || 0)) {
       root.foldedBlocks.add(b.id);
@@ -952,8 +956,8 @@ function renderBlocks(p) {
     const el = renderBlock(p, b, i, counters[depth]);
     if (el) elements.set(b, el);
   });
-  function draw(items, parent, depth) {
-    partition(items, depth, (b) => {
+  function draw(items2, parent, depth) {
+    partition(items2, depth, (b) => {
       const el = elements.get(b);
       if (el) parent.append(el);
     }, (group) => {
@@ -971,7 +975,7 @@ function renderBlocks(p) {
       parent.append(grid);
     });
   }
-  draw(p.blocks, root, 0);
+  draw(items, root, 0);
   return root;
 }
 let cancelHighlight;

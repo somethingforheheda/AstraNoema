@@ -6,7 +6,7 @@ import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,ins
 import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,rowLookup,listNumber,canPatchParagraph,paragraphNodes} from './blocks.js'
+import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,rowLookup,listNumber,paragraphNodes} from './blocks.js'
 import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
@@ -254,8 +254,7 @@ function indentBlocks(p:EditorPage,b:Block,direction:-1|1):void{
   if(!canEditBlockTree(p,[b]))return
   const run=subtree(p,b)
   const apply=()=>indentTrees(p.blocks,run,direction)
-  if(run.length===1)editParagraphs(p,p.blocks.indexOf(b),1,run,apply)
-  else change(title(p),apply,true,p)
+  editParagraphs(p,p.blocks.indexOf(b),run.length,run,apply)
   focusBlock(p,b)
 }
 function neighbor(p:EditorPage,b:Block,direction:-1|1):Block|undefined{
@@ -289,23 +288,15 @@ function joinProtected(p:EditorPage,left:Block,right:Block): boolean {
   return true
 }
 // Keep unaffected editor nodes and closures alive through ordinary edits.
-function paintParagraphs(p:EditorPage,index:number,items:Block[],paint:(nodes:HTMLElement[])=>boolean){
-  const nodes:HTMLElement[]=[]
-  for(const [i,b] of items.entries()){
-    if(p.blocks[index+i]!==b||!canPatchParagraph(b))return false
-    const el=renderBlock(p,b,index+i,listNumber(p.blocks,index+i))
-    if(!el)return false
-    nodes.push(el)
-  }
-  S.releaseBlocks?.()
-  return paint(nodes)
-}
 function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],apply:()=>void,marks?:TypingMarks){
-  const paint=items.every(canPatchParagraph)&&paragraphNodes(p,index,count)
+  const paint=paragraphNodes(p,index,count,items)
   if(!paint)return change(title(p),apply,true,p,'','workspace',marks)
   let applied=false
   change(title(p),()=>{apply();applied=true},false,p,'','page',marks)
-  if(applied&&S.doc?.pages[p.id]===p&&!paintParagraphs(p,index,items,paint))S.render()
+  if(applied&&S.doc?.pages[p.id]===p){
+    S.releaseBlocks?.()
+    if(!paint())S.render()
+  }
 }
 // Replay produces a detached page. Retain the mounted page only when all
 // metadata and all blocks outside one small interval match it exactly.
@@ -322,14 +313,15 @@ export function repaintParagraphHistory(prior:EditorPage):boolean{
   const remove=old.length-index-tail,add=fresh.length-index-tail
   if(!remove&&!add||Math.max(remove,add)>24)return false
   const changed=fresh.slice(index,index+add)
-  if(!changed.every(canPatchParagraph)||!same(old.slice(0,index),fresh.slice(0,index))||
+  if(!same(old.slice(0,index),fresh.slice(0,index))||
      !same(old.slice(index+remove),fresh.slice(index+add)))return false
-  const paint=paragraphNodes(prior,index,remove)
+  const paint=paragraphNodes(prior,index,remove,changed)
   if(!paint)return false
   old.splice(index,remove,...changed)
   prior.updated=next.updated
   doc.pages[prior.id]=prior
-  return paintParagraphs(prior,index,changed,paint)
+  S.releaseBlocks?.()
+  return paint()
 }
 // These local history marks never go over the wire. Enter and Backspace
 // can transfer the caret to a different editing host.
@@ -819,14 +811,26 @@ function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:numb
   return handle
 }
 export function renderBlocks(p:EditorPage):HTMLElement{
+  const root=renderBlockRange(p,p.blocks,0)
+  mountedBlocks.set(root,{
+    page:p,
+    row:i=>renderBlock(p,p.blocks[i],i,listNumber(p.blocks,i)),
+    columns:(start,end)=>{
+      const group=renderBlockRange(p,p.blocks.slice(start,end),start)
+      return group.childElementCount===1?group.querySelector<HTMLElement>(':scope > .columns'):null
+    },
+  })
+  return root
+}
+function renderBlockRange(p:EditorPage,items:Block[],first:number):HTMLElement{
   // Only these missing nodes can safely skip a peer's text-only paint.
   const root=Object.assign(div('blocks'),{foldedBlocks:new Set<string>()})
   if(p.blocks.length>=120&&!p.db&&!p.database&&!p.notionLayout)root.classList.add('long-prose')
-  mountedBlocks.set(root,p)
   let closed:Block|undefined
   const counters:number[]=[]
   const elements=new Map<Block,HTMLElement>()
-  p.blocks.forEach((b,i)=>{
+  items.forEach((b,offset)=>{
+    const i=first+offset
     const depth=b.depth||0
     if(closed&&sameLane(b,closed)&&depth>(closed.depth||0)){
       root.foldedBlocks.add(b.id)
@@ -858,7 +862,7 @@ export function renderBlocks(p:EditorPage):HTMLElement{
       parent.append(grid)
     })
   }
-  draw(p.blocks,root,0)
+  draw(items,root,0)
   return root
 }
 // A jump through thousands of blocks can take most of the highlight's

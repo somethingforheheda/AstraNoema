@@ -368,14 +368,16 @@ function requiresOriginal(blocks) {
 const mountedBlocks = /* @__PURE__ */ new WeakMap();
 const paragraphTypes = /* @__PURE__ */ new Set(["text", "quote", "bullet", "todo", "number", "h1", "h2", "h3"]);
 const paragraphFields = /* @__PURE__ */ new Set(["id", "type", "html", "depth", "checked", "color", "bg"]);
+const columnFields = /* @__PURE__ */ new Set(["columns", "side", "columnRatio", "columnCount", "columnWidths", "columnPath"]);
 function canPatchParagraph(b) {
-  return !!b && paragraphTypes.has(b.type) && !privateRefs(b.html) && Object.keys(b).every((key) => paragraphFields.has(key));
+  return !!b && paragraphTypes.has(b.type) && !privateRefs(b.html) && Object.keys(b).every((key) => paragraphFields.has(key) || !!b.columns && typeof b.columns === "string" && columnFields.has(key));
 }
 function listNumber(blocks, index) {
   if (blocks[index]?.type !== "number") return 0;
   const depth = blocks[index].depth || 0;
   let number = 1;
   for (let i = index - 1; i >= 0; i--) {
+    if (!sameBlockSlot(blocks[i], blocks[index])) break;
     const prior = blocks[i].depth || 0;
     if (prior > depth) continue;
     if (prior < depth || blocks[i].type !== "number") break;
@@ -383,56 +385,98 @@ function listNumber(blocks, index) {
   }
   return number;
 }
-function paragraphNodes(p, index, count) {
-  if (index < 0 || count > 24 || p.blocks.length < 120 || p.locked || p.database || p.db || p.notionLayout || p.id !== S.pageId || S.peekId || S.expanded || p.blocks.some((x) => x.columns || x.type === "database")) return;
-  const after = p.blocks[index + count];
-  if (index + count > p.blocks.length || after?.depth && after.type === "number") return;
+function relabel(blocks, index, row) {
+  const counters = [];
+  for (let i = index; i < blocks.length; i++) {
+    const b = blocks[i], depth = b.depth || 0;
+    if (b.columns || !depth && b.type !== "number") break;
+    if (!row || row.getAttribute("data-bid") !== b.id) return false;
+    counters.length = depth + 1;
+    if (b.type === "number") {
+      const marker = row.querySelector(".number-marker");
+      if (!marker) return false;
+      const prior = counters[depth];
+      const value = prior == null ? listNumber(blocks, i) : prior + 1;
+      counters[depth] = value;
+      const label = String(value) + ".";
+      if (marker.textContent !== label) marker.textContent = label;
+    } else counters[depth] = 0;
+    row = row.nextElementSibling;
+  }
+  return true;
+}
+const heading = (el) => el.matches(".b-h1,.b-h2,.b-h3");
+function columnPatch(view, body, index, count, items, group) {
+  const p = view.page;
+  let start = index, end = index + count;
+  while (start > 0 && p.blocks[start - 1].columns === group) start--;
+  while (end < p.blocks.length && p.blocks[end].columns === group) end++;
+  const eligible = (b) => b.columns === group && canPatchParagraph(b);
+  if (end === start || end - start > 48 || !p.blocks.slice(start, end).every(eligible) || !items.every(eligible) || p.blocks.some((b, i) => b.columns === group && (i < start || i >= end))) return;
+  const grid = node(p, p.blocks[start])?.closest('.columns[data-level="0"]');
+  if (!grid || grid.parentElement !== body || grid.querySelector(".dragging")) return;
+  const before = p.blocks[start - 1], after = p.blocks[end];
+  return () => {
+    const limit = end + items.length - count;
+    if (!body.isConnected || grid.parentElement !== body || limit <= start || limit - start > 48 || items.some((b, i) => p.blocks[index + i] !== b) || p.blocks[start - 1] !== before || p.blocks[limit] !== after || !p.blocks.slice(start, limit).every(eligible)) return false;
+    const next = view.columns(start, limit);
+    if (!next) return false;
+    const selector = ".b-h1,.b-h2,.b-h3";
+    const outline = !!grid.querySelector(selector);
+    if (outline !== !!next.querySelector(selector)) return false;
+    grid.replaceWith(next);
+    if (outline) body.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
+    return true;
+  };
+}
+function paragraphNodes(p, index, count, items = []) {
+  if (index < 0 || index + count > p.blocks.length || count > 24 || items.length > 24 || p.blocks.length < 120 || p.locked || p.database || p.db || p.notionLayout || p.id !== S.pageId || S.peekId || S.expanded) return;
   const body = $('[data-doc="' + p.id + '"] .blocks');
-  if (!body || mountedBlocks.get(body) !== p) return;
+  const view = body && mountedBlocks.get(body);
+  if (!body || !view || view.page !== p) return;
+  const prior = p.blocks.slice(index, index + count);
+  if (!prior.every(canPatchParagraph) || !items.every(canPatchParagraph)) return;
+  const group = (prior[0] || items[0])?.columns;
+  const after = p.blocks[index + count];
+  const preserved = p.blocks.length - count;
+  const otherColumns = count > items.length ? p.blocks.filter((b) => b.columns && b.columns !== group) : [];
+  const slots = otherColumns.map(slotOf);
+  const unchanged = () => p.blocks.length === preserved + items.length && p.blocks.length >= 120 && otherColumns.every((b, i) => same(slots[i], slotOf(b)));
+  if (typeof group === "string" && group) {
+    const repaint = columnPatch(view, body, index, count, items, group);
+    if (repaint) return () => unchanged() && repaint();
+    return;
+  }
+  if (after?.columns || prior.some((b) => b.columns) || items.some((b) => b.columns)) return;
   const anchor = after ? node(p, after) : null;
   if (after && anchor?.parentElement !== body) return;
-  const suffix = [];
-  if (after?.type === "number") {
-    let row = anchor;
-    for (let i = index + count; i < p.blocks.length; i++) {
-      const b = p.blocks[i];
-      if (b.depth) return;
-      if (b.type !== "number") break;
-      if (!row || row.getAttribute("data-bid") !== b.id) return;
-      const marker = row.querySelector(".number-marker");
-      if (!marker) return;
-      suffix.push(marker);
-      row = row.nextElementSibling;
-    }
-  }
+  const oldDepth = prior[0]?.depth || 0;
   const previous = [];
-  for (let i = index; i < index + count; i++) {
-    const b = p.blocks[i];
-    if (!canPatchParagraph(b) || after?.depth && b.depth !== after.depth) return;
+  for (const b of prior) {
     const el = node(p, b);
     if (!el || el.parentElement !== body) return;
     previous.push(el);
   }
-  return (next) => {
-    if (!body.isConnected || p.blocks[index + next.length] !== after || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
-    if (after?.depth) {
-      if (next.some((_, i) => p.blocks[index + i]?.depth !== after.depth)) return false;
-    } else if (next.length && p.blocks[index]?.depth) {
+  return () => {
+    if (!body.isConnected || p.blocks[index + items.length] !== after || !unchanged() || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
+    const besideVisibleSibling = !count && !!anchor && after.depth && items.every((b) => b.depth === after.depth);
+    if ((p.blocks[index]?.depth || 0) > oldDepth && !besideVisibleSibling) {
       const prev = p.blocks[index - 1];
       if (!prev || prev.type === "toggle" || node(p, prev)?.parentElement !== body) return false;
     }
-    const heading = (el) => el.matches(".b-h1,.b-h2,.b-h3");
-    const refreshOutline = previous.some(heading);
-    if (refreshOutline !== next.some(heading)) return false;
-    for (const el of previous) el.remove();
-    for (const el of next) body.insertBefore(el, anchor);
-    if (suffix.length) {
-      let value = listNumber(p.blocks, index + next.length);
-      for (const marker of suffix) {
-        const label = String(value++) + ".";
-        if (marker.textContent !== label) marker.textContent = label;
-      }
+    const next = [];
+    for (const [i, b] of items.entries()) {
+      if (p.blocks[index + i] !== b || b.columns || !canPatchParagraph(b)) return false;
+      const el = view.row(index + i);
+      if (!el) return false;
+      next.push(el);
     }
+    const refreshOutline = previous.some(heading);
+    if (refreshOutline !== next.some(heading) || !relabel(p.blocks, index + items.length, anchor)) return false;
+    if (previous.length) {
+      for (let i = 1; i < previous.length; i++) previous[i].remove();
+      previous[0].replaceWith(...next);
+    } else for (const el of next) body.insertBefore(el, anchor);
     if (refreshOutline) body.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
     return true;
   };
@@ -504,7 +548,7 @@ function removeBlocks(p, roots, focus = false) {
       removed = true;
     }, !local, p, "", local ? "page" : "workspace");
     if (!removed || S.doc?.pages[p.id] !== p) return;
-    if (local && !local([])) S.render();
+    if (local && !local()) S.render();
     if (focus) {
       const lookup = rowLookup(p);
       const editable = (b) => {
@@ -940,4 +984,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canPatchParagraph, canRemoveBlockTree, canReorderBlocks, copiedHTML, listNumber, mountedBlocks, paragraphNodes, readBlockClipboard, removeBlocks, requiresOriginal, rowLookup, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, copiedHTML, listNumber, mountedBlocks, paragraphNodes, readBlockClipboard, removeBlocks, requiresOriginal, rowLookup, selectBlocks, setupSelection}

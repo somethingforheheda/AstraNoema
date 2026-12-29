@@ -57,6 +57,18 @@ export CHROME_PATH="/path/to/chrome-headless-shell"
 
 以下本机用例只用合成数据。保持 Python 断言开启，若脚本失败，先检查数据一致性。P50 和 P95 取样本按耗时升序排列后第 ⌈0.50 × n⌉ 和第 ⌈0.95 × n⌉ 项。每组只有一次的读数按单次值报告。
 
+## 长文的列表、分栏与末段
+
+在临时团队服务测量每个按键到下一帧及第二帧回调的时间。默认生成 7 页，每页 2,048 块，分别覆盖普通段落、密集标题、两种嵌套编号、上文有分栏、上文有数据库和栏内编辑。页面首开耗时和保存耗时与按键计时分开。每轮还会核对未编辑的段落是否保留、Yjs 增量保存、撤销重做后的显示与最终读回。
+
+```sh
+export BOUNDLESS_TEAM_BIN="$PWD/rust/target/release/boundless-team"
+node bench/long-document-structure.mjs
+BOUNDLESS_BENCH_WIDTH=390 BOUNDLESS_BENCH_ROUNDS=2 node bench/long-document-structure.mjs
+```
+
+一次只运行一组测试。要与此前整页重绘的版本对照，可在旧版的独立副本使用同一脚本并加 `--legacy`，仅放宽对旧版保留节点和增量协议的要求。用 `BOUNDLESS_BENCH_PAGES=deep,database,lane` 可只测其中三种页面。
+
 ## 十万行虚拟表格
 
 ```sh

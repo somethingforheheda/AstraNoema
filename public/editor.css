@@ -555,7 +555,14 @@
   .outline-rail i[data-level="3"]{width:6px}
   .outline-list{inset-inline-end:5px;width:min(76vw,280px);padding:9px}
   .outline-row{font-size:14px;line-height:20px;padding-block:10px}
-  #scroll:focus-within~.page-outline:not(.open){opacity:.6}
+  /* Chromium can invalidate every block's icon buttons when :focus-within
+     changes on the entire scroller. Match the focused element directly. */
+  @supports selector(:has(:focus)){
+    #scroll:is(:focus,:has(:focus))~.page-outline:not(.open){opacity:.6}
+  }
+  @supports not selector(:has(:focus)){
+    #scroll:focus-within~.page-outline:not(.open){opacity:.6}
+  }
 }
 @media (max-height:480px){.outline-rail{gap:5px}}
 @media print{.page-outline{display:none}}
