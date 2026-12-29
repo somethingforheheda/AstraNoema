@@ -166,7 +166,7 @@ function detectCSVDelimiter(text, filename = "") {
   if (semis > 0 && commas === 0) return ";";
   return ",";
 }
-function parseCSVRows(text, sep = ",") {
+function parseCSVRows(text, sep = ",", starts) {
   const src = String(text ?? "").replace(/^\uFEFF+/, "");
   const rows = [];
   let line = [];
@@ -197,7 +197,9 @@ function parseCSVRows(text, sep = ",") {
     return { value: out, next: j, closed: false };
   };
   const isFieldEnd = (idx) => idx >= n || src[idx] === sep || src[idx] === "\r" || src[idx] === "\n";
+  let physical = 1;
   while (i < n) {
+    if (starts && !line.length) starts.push(physical);
     let cell = "";
     let wsEnd = i;
     while (wsEnd < n && (src[wsEnd] === " " || sep !== "	" && src[wsEnd] === "	")) wsEnd++;
@@ -229,6 +231,7 @@ function parseCSVRows(text, sep = ",") {
     } else if (!usedLenientQuote) {
       while (i < n && src[i] !== sep && src[i] !== "\r" && src[i] !== "\n") cell += src[i++];
     }
+    if (starts && cell.includes("\n")) physical += cell.split("\n").length - 1;
     line.push(cell);
     if (i < n && src[i] === sep) {
       i++;
@@ -238,6 +241,7 @@ function parseCSVRows(text, sep = ",") {
         line = [];
       }
     } else if (i < n && (src[i] === "\r" || src[i] === "\n")) {
+      physical++;
       if (src[i] === "\r" && src[i + 1] === "\n") i += 2;
       else i++;
       rows.push(line);
@@ -249,18 +253,28 @@ function parseCSVRows(text, sep = ",") {
   }
   return rows;
 }
-function parseCSVTable(text, filename = "", fallbackPrefix = "\u5217 ", emptyMessage = "\u8868\u683C\u4E3A\u7A7A", keepEmptyRows = false) {
-  return csvTable(text, filename, fallbackPrefix, emptyMessage, keepEmptyRows);
+function parseCSVTable(text, filename = "", fallbackPrefix = "\u5217 ", emptyMessage = "\u8868\u683C\u4E3A\u7A7A", keepEmptyRows = false, origin) {
+  return csvTable(text, filename, fallbackPrefix, emptyMessage, keepEmptyRows, void 0, origin);
 }
-function csvTable(text, filename, fallbackPrefix, emptyMessage, keepEmptyRows, index) {
+function csvTable(text, filename, fallbackPrefix, emptyMessage, keepEmptyRows, index, origin) {
   const clean = String(text ?? "").replace(/^\uFEFF+/, "");
   const sep = detectCSVDelimiter(clean, filename);
-  const parsed = parseCSVRows(clean, sep);
-  while (parsed.length && parsed[0].length === 1 && !parsed[0][0].trim()) parsed.shift();
-  if (!parsed.length || !parsed[0].length) throw Error(emptyMessage);
-  const rawHeader = parsed.shift();
+  const starts = origin ? [] : void 0;
+  const parsed = parseCSVRows(clean, sep, starts);
+  const header = parsed.findIndex((row2) => row2.length !== 1 || !!row2[0].trim());
+  if (header < 0 || !parsed[header].length) throw Error(emptyMessage);
+  const rawHeader = parsed[header];
   if (rawHeader.length) rawHeader[0] = rawHeader[0].replace(/^\uFEFF+/, "");
-  const dataRows = keepEmptyRows ? parsed : parsed.filter((r) => r.some((v) => String(v ?? "").trim()));
+  const dataRows = parsed.filter((r, i) => {
+    if (i <= header || !keepEmptyRows && !r.some((v) => v.trim())) return false;
+    if (origin && starts) origin.lines.push(starts[i]);
+    return true;
+  });
+  if (origin && starts) {
+    origin.heading = starts[header];
+    origin.headers = [...rawHeader];
+    origin.blanks = parsed.length - dataRows.length - 1;
+  }
   let width = rawHeader.length;
   for (const r of dataRows) {
     for (let j = r.length - 1; j >= width; j--) {
@@ -385,10 +399,11 @@ function encodeSafeCSV(rows, sep, onProtect) {
     return s.includes(sep) || /[\n\r\t;"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }).join(sep)).join("\r\n");
 }
-function importTable(doc, p, source, raw, getFile, settings, index) {
+function importTable(doc, p, source, raw, getFile, describe, warn, settings, index) {
   const boundless = isBoundlessExport(source.path);
   const matched = boundless && index && (!index.csv || index.csv.crc === textCRC32(raw)) ? index : void 0;
-  const { top: names, rows } = csvTable(raw, source.path, "\u5217 ", "\u8868\u683C\u6CA1\u6709\u5217\u540D " + base(source.path), boundless, matched);
+  const origin = { headers: [], lines: [], heading: 1, blanks: 0 };
+  const { top: names, rows } = csvTable(raw, source.path, "\u5217 ", "\u8868\u683C\u6CA1\u6709\u5217\u540D " + base(source.path), boundless, matched, origin);
   const binding = matched && (!matched.csv || matched.csv.width === names.length) && matched.rows.length === rows.length && matched.title < names.length ? matched : void 0;
   if (binding?.csv) for (const position of binding.csv.protected) {
     const fields = rows[Math.floor(position / names.length)], i = position % names.length;
@@ -417,6 +432,13 @@ function importTable(doc, p, source, raw, getFile, settings, index) {
     }
     return c;
   });
+  for (const [i, c] of columns.entries()) {
+    const header = origin.headers[i] || "", path = source.path;
+    describe({ path, column: i + 1, source: header, name: c.name, type: c.type });
+    if (c.name !== header && !binding?.csv?.headers?.includes(i)) warn({ path, line: origin.heading, column: i + 1, kind: "header" });
+    if (c.type === "text" && settings?.schema?.[c.name]?.type === "date")
+      warn({ path, line: origin.heading, column: i + 1, kind: "plain-date" });
+  }
   const titleCol = columns[initial];
   p.database = true;
   p.full = true;
@@ -597,6 +619,18 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   }
   const docs = [...tables.sort((a, b) => Number(/_all\.csv$/i.test(b.path)) - Number(/_all\.csv$/i.test(a.path))), ...notes.sort((a, b) => a.path.split("/").length - b.path.split("/").length)];
   const bodies = [];
+  const sourceWarnings = [];
+  const sourceFields = [];
+  let fieldCount = 0;
+  const describe = (field) => {
+    fieldCount++;
+    if (sourceFields.length < 120) sourceFields.push(field);
+  };
+  let warningCount = 0;
+  const warn = (entry) => {
+    warningCount++;
+    if (sourceWarnings.length < 120) sourceWarnings.push(entry);
+  };
   const recordNames = new Set(notes.filter((f) => isBoundlessExport(f.path)).map((f) => directory(f.path) + "/" + displayName(base(stem(f.path)))));
   let separateRecordNotes = 0;
   let counter = 0;
@@ -611,6 +645,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       continue;
     }
     let text = (await (await file.read(signal || void 0)).text()).replace(/^\uFEFF+/, "").replace(/\r\n?/g, "\n");
+    const original = text;
     const table = dbs.get(owner(directory(file.path)));
     const indexed = table && !database ? indexedHeading(table, file.path, text) : void 0;
     const heading = !database && indexed === void 0 ? text.match(/^# (.+)(?:\n|$)/) : null;
@@ -619,7 +654,10 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     const raw = (indexed ?? heading?.[1] ?? name).normalize("NFC");
     const label = indexed !== void 0 ? raw.trim() : raw.trim() || name.normalize("NFC");
     const ambiguous = table && !database && ambiguousGuard(table, file.path, raw, recordNames);
-    if (ambiguous) separateRecordNotes++;
+    if (ambiguous) {
+      separateRecordNotes++;
+      warn({ path: file.path, line: 1, kind: "ambiguous" });
+    }
     const record = table && !database && !ambiguous ? takeRecord(table, file.path, label, raw) : void 0;
     const p = record || newPage(label, null, { blocks: [] });
     const style = settings(file.path);
@@ -638,7 +676,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     if (database) {
       if (notionId(file.path) && /_all\.csv$/i.test(file.path)) notionAll.set(key, p);
       if (!byStem.has(key)) byStem.set(key, p);
-      const imported = importTable(doc, p, file, text, fileFor, style, records[archiveKey(file.path)]);
+      const imported = importTable(doc, p, file, text, fileFor, describe, warn, style, records[archiveKey(file.path)]);
       dbs.set(key, dbs.has(key) ? null : imported);
     } else {
       const existing = byStem.get(key);
@@ -646,7 +684,8 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       const meta = table?.metadata.get(p.id);
       const prefix = text.match(/^([\s\S]+?)(?:\n\n|\n?$)/);
       if (notionId(file.path) && meta && prefix && prefix[1].split("\n").every((line) => meta.has(line))) text = text.slice(prefix[0].length);
-      bodies.push({ p, file, text });
+      const firstLine = original.slice(0, original.length - text.length).split("\n").length;
+      bodies.push({ p, file, text, firstLine });
     }
   }
   for (const [path, source] of views) {
@@ -666,7 +705,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   }
   let unresolved = 0;
   const inlines = [];
-  for (const { p, file, text } of bodies) {
+  for (const { p, file, text, firstLine } of bodies) {
     ensureActive(signal);
     const boundless = isBoundlessExport(file.path);
     const out = [], pending = [];
@@ -702,13 +741,17 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       }
       pending.length = 0;
     };
-    for (const line of text.split("\n")) {
+    let start = firstLine;
+    for (const [position, line] of text.split("\n").entries()) {
       const marker = markdownFence(line, fence);
+      if (marker && !fence) start = firstLine + position;
       if (marker) fence = fence ? "" : marker;
       if (marker || fence) {
         pending.push(line);
         continue;
       }
+      const simplified = markdownLoss(line);
+      if (simplified) warn({ path: file.path, line: firstLine + position, kind: simplified });
       if (/^\s*<aside[ >]/i.test(line)) {
         flush();
         aside = [];
@@ -763,6 +806,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
           continue;
         }
         unresolved++;
+        warn({ path: file.path, line: firstLine + position, kind: "unresolved" });
       }
       if (match || /^\s*https?:\/\/\S+\s*$/i.test(line)) {
         flush();
@@ -770,6 +814,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
         flush();
       } else pending.push(line);
     }
+    if (fence) warn({ path: file.path, line: start, kind: "fence" });
     if (aside) pending.push(...aside);
     flush();
     p.blocks = out;
@@ -799,10 +844,10 @@ async function prepareMigration(sources, title, parse, signal, notify) {
       }
     });
     if (Array.isArray(style.columns)) for (const group of style.columns) {
-      const { start, split, end, ratio } = group;
-      if (typeof start !== "number" || typeof split !== "number" || typeof end !== "number" || ![start, split, end].every(Number.isInteger) || start < 0 || start >= split || split >= end || end > out.length) continue;
+      const { start: start2, split, end, ratio } = group;
+      if (typeof start2 !== "number" || typeof split !== "number" || typeof end !== "number" || ![start2, split, end].every(Number.isInteger) || start2 < 0 || start2 >= split || split >= end || end > out.length) continue;
       const columns = uid();
-      for (let i = start; i < end; i++) Object.assign(out[i], { columns, side: i < split ? 0 : 1, columnRatio: typeof ratio === "number" && Number.isFinite(ratio) ? Math.max(20, Math.min(80, ratio)) : 50 });
+      for (let i = start2; i < end; i++) Object.assign(out[i], { columns, side: i < split ? 0 : 1, columnRatio: typeof ratio === "number" && Number.isFinite(ratio) ? Math.max(20, Math.min(80, ratio)) : 50 });
     }
     if (out.some((b) => b.columns)) {
       p.columnLayout = true;
@@ -853,12 +898,22 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   for (const p of Object.values(doc.pages)) if (!p.blocks.length) p.blocks.push(block());
   validateDoc(doc);
   const media = [...attachments.values()];
-  const sourcePages = [...pages.keys()].sort().map((path) => pages.get(path).id);
+  const inlineHosts = new Map(inlines.map(({ target, p }) => [target.id, p.id]));
+  const sourcePaths = [...pages.keys()].sort();
+  const sourcePages = sourcePaths.map((path) => {
+    const id = pages.get(path).id;
+    return inlineHosts.get(id) || id;
+  });
   return {
     doc,
     root,
     media,
     sourcePages,
+    sourcePaths,
+    sourceFields,
+    fieldCount,
+    sourceWarnings,
+    warningCount,
     unresolved,
     separateRecordNotes,
     mediaBytes: media.reduce((n, m) => n + m.src.size, 0),
@@ -866,6 +921,10 @@ async function prepareMigration(sources, title, parse, signal, notify) {
     tables: Object.keys(doc.dbs).length,
     notes: notes.length
   };
+}
+function markdownLoss(line) {
+  if (/^\s*#{4,6}\s+/.test(line)) return "heading";
+  if (line.trim() && (line.match(/^\s+/)?.[0] || "").replace(/\t/g, "  ").length >= 18) return "depth";
 }
 async function saveMigration(plan, store, signal, notify) {
   const assets = [], staged = /* @__PURE__ */ new Map();
@@ -1003,4 +1062,4 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
   if (assets.size || Object.keys(records).length) out.push({ path: "boundless-layout.json", data: JSON.stringify({ format: "boundless-layout-v1", pages: {}, assets: assetNames, records }) });
   return out;
 }
-export {archiveRecordIndex, detectCSVDelimiter, exportEntries, formatSafeCSV, inferCSVColumnType, parseCSVCellValue, parseCSVRows, parseCSVTable, prepareMigration, relativePath, resolveLink, saveMigration}
+export {archiveRecordIndex, detectCSVDelimiter, exportEntries, formatSafeCSV, inferCSVColumnType, markdownLoss, parseCSVCellValue, parseCSVRows, parseCSVTable, prepareMigration, relativePath, resolveLink, saveMigration}

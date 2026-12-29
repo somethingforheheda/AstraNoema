@@ -4,16 +4,19 @@ import type {DirectoryFileLike} from './archive.js'
 import {pageFont, type PageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
 import {S,sessionOwner,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
-import {importFingerprint,openReceipt} from './import-receipt.js'
+import {importFingerprint,openReceipt,receiptDigest} from './import-receipt.js'
+import {applyCSV,checkMarkdown,issueLabels,mappingProof,outputProof,planCSV} from './import-plan.js'
+import type {Diagnostics} from './import-plan.js'
+import type {CsvOrigin} from './migration.js'
 import {openSourceImport} from './source-import.js'
 import {openCalendarImport} from './calendar-import.js'
 import type {ImportReceipt} from './import-receipt.js'
-import {clone,col,createDB,block,newPage,row,types,readOnly,display,visibleCols,delimited,setCell,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
+import {clone,block,newPage,types,readOnly,display,visibleCols,delimited,query,trashed,safeURL,pages,validateDoc,markdownFence} from './model.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptEdit,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
-import {uniqueName,typeName} from './properties.js'
+import {typeName} from './properties.js'
 import {readZip,writeZip,directoryFiles} from './archive.js'
-import {prepareMigration,saveMigration,exportEntries,parseCSVTable,inferCSVColumnType,parseCSVCellValue,formatSafeCSV} from './migration.js'
+import {prepareMigration,saveMigration,exportEntries,parseCSVTable,inferCSVColumnType,formatSafeCSV} from './migration.js'
 import type {ClassifiedTransferError} from './backup.js'
 import {partition,tracks} from './page-layout.js'
 import {widgetURL} from './page-widgets.js'
@@ -539,7 +542,7 @@ async function importBackup(file: unknown): Promise<void>{
       closeModal()
       void restore().catch(reportTransferError)
     },team?'btn primary':'btn danger-fill')
-    const dialog=modal([modalHead(heading),div('modal-body stack',div('',summary),
+    const dialog=modal([modalHead(heading),div('modal-body stack',div('import-origin',validFile.name),div('',summary),
       ...warningNotes(sanitized.warnings),
       note(team?'原有笔记保持不变。人员和共享权限需在导入后重新指定。':
         L('当前内容会保留在工作区历史版本中。也可以先下载一份备份。','The current workspace is kept in version history. You may also download it first.')),
@@ -548,11 +551,26 @@ async function importBackup(file: unknown): Promise<void>{
       div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),submit)],{width:430,title:heading,focus:false})
   }catch(e){reportTransferError(e)}
 }
-export function parseCSV(text: unknown,file?: {name?: string}|null): {top: string[];rows: string[][]}{
+function locations(report:Diagnostics,expand=true){
+  if(!report.count)return
+  const heading=L('需核对 '+report.count+' 项转换',report.count+' conversions to review')
+  return h('details',{class:'import-issues',open:expand},h('summary','',heading),
+    report.issues.map(item=>{
+      const place=[item.path,L('第 '+item.line+' 行','Line '+item.line),item.column?L('第 '+item.column+' 列','Column '+item.column):'']
+      return div('import-issue',h('strong','',place.filter(Boolean).join(' · ')),span('',L(...issueLabels[item.kind])),
+        item.sample?h('code','',item.sample):null)
+    }),
+    report.count>report.issues.length?note(L('仅列出前 '+report.issues.length+' 项。','Showing the first '+report.issues.length+' entries.')):null)
+}
+function sourceList(paths:string[],targets:string[]){
+  return h('details','import-sources',h('summary','',L('来源文件','Source files')+' · '+paths.length),
+    paths.slice(0,120).map((name,i)=>div('import-source',span('',name),span('',targets[i]||''))),
+    paths.length>120?note(L('仅列出前 120 个文件。','Showing the first 120 files.')):null)
+}
+export function parseCSV(text: unknown,file?: {name?: string}|null,origin?:CsvOrigin): {top: string[];rows: string[][]}{
   if(typeof text!=='string')throw new TransferError('corrupt-source',L('CSV 内容必须是文本','CSV content must be text'))
   if(text.includes('\u0000'))throw new TransferError('corrupt-source',L('CSV 文件包含二进制控制字符，无法导入','CSV contains binary null bytes'))
-  const parsed=parseCSVTable(text,file?.name||'',L('列 ','Column '),L('表格为空','Empty table'))
-  return {top:parsed.top,rows:parsed.rows.filter(r=>r.some(v=>String(v||'').trim()))}
+  return parseCSVTable(text,file?.name||'',L('列 ','Column '),L('表格为空','Empty table'),false,origin)
 }
 // Merging writes new records and the source DB's index. A linked host
 // only provides the entry point; its own layout and timestamp stay untouched.
@@ -578,21 +596,33 @@ function csvWritable(db: Database,c?: Column | null): boolean{
 function csvTarget(ctx?: CSVMergeContext|null): ()=>boolean{
   const {team,store,pageId,peekId,doc}=S,user=team?.info.user.id,workspace=team?.info.workspace?.id
   const source=ctx&&doc?.pages[ctx.db.page]
+  const shape=ctx&&JSON.stringify(ctx.db)
+  // A peer can update the title without advancing its timestamp. Check the
+  // acknowledged projection separately from the currently displayed row.
+  const rows=ctx?.db.order.map(id=>{
+    const p=doc?.pages[id]
+    return {id,p,confirmed:S.base?.pages[id],updated:p?.updated,title:p?.title}
+  })
+  const access=team?.access
   return ()=>{
     if(S.team!==team||S.store!==store||S.doc!==doc||team?.ended||team?.paused||team?.public||
       team?.info.user.id!==user||team?.info.workspace?.id!==workspace)return false
-    if(!ctx)return !team||team.info.canCreate
-    return S.pageId===pageId&&S.peekId===peekId&&source===doc?.pages[ctx.db.page]&&canMergeCSV(ctx)
+    if(!ctx)return !team||team.info.canCreate&&team.access===access
+    return S.pageId===pageId&&S.peekId===peekId&&source===doc?.pages[ctx.db.page]&&canMergeCSV(ctx)&&
+      team?.access===access&&shape===JSON.stringify(ctx.db)&&
+      !!rows?.every(({id,p,confirmed,updated,title})=>p===doc?.pages[id]&&confirmed===S.base?.pages[id]&&
+        updated===p?.updated&&title===p?.title)
   }
 }
-function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|null|undefined, current: ()=>boolean): void{
-  requireImportReady()
+async function csvDialog(file:File, text:string, ctx:CSVMergeContext|null|undefined, current:()=>boolean){
   const stale=()=>toast(L('工作区、目标数据库或权限已变化，请重新导入。','The workspace, database or permissions changed. Reopen the import.'))
   const initialDoc=S.doc
   if(!current()||!initialDoc)return stale()
-  const {top,rows}=parseCSV(text,file)
+  const origin:CsvOrigin={headers:[],heading:1,lines:[],blanks:0}
+  const {top,rows}=parseCSV(text,file,origin)
   const db=ctx?.db
   const people=S.team?.info?.people||[]
+  const directory=JSON.stringify(people)
   const allowNew=csvSchemaWritable(db)
   const shapes=new Map(db?.columns.map(c=>[c.id,c.type])||[])
   const editableCols=db?db.columns.filter(c=>csvWritable(db,c)):[]
@@ -600,8 +630,10 @@ function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|nul
   const hasExplicitTitleMatch=!!(titleCol&&top.some(name=>name===titleCol.name))
   const claimed=new Set<string>()
   const fields: CSVFieldDraft[]=top.map((name,i)=>{
-    const known=editableCols.find(c=>c.name===name&&!claimed.has(c.id))
+    const matches=editableCols.filter(c=>c.name===name&&!claimed.has(c.id))
+    const known=matches.length===1?matches[0]:undefined
     let target=known?.id||''
+    if(matches.length>1)target='skip'
     if(!target&&db?.columns.some(c=>c.name===name&&!csvWritable(db,c)))target='skip'
     if(!target&&!i&&db&&titleCol&&!hasExplicitTitleMatch&&!claimed.has(titleCol.id))target=titleCol.id
     if(!target&&!allowNew)target='skip'
@@ -612,95 +644,150 @@ function csvDialog(file: {name?: string}, text: string, ctx: CSVMergeContext|nul
   })
   const typeMeta: Record<string, string[]>=types
   const typesList=Object.keys(types).filter(t=>!readOnly.includes(t)&&!['relation','file','title',...(people.length?[]:['person'])].includes(t))
-  const controls=div('csv-fields')
-  function draw(): void{
-    controls.replaceChildren(...fields.map((f,i)=>{
-      const name=input(f.name,L('名称','Name'),(v: string)=>{f.name=v})
-      const kind=select((!db&&!i?['title']:typesList).map(k=>[k,typeName(k),{icon:typeMeta[k]?.[2]}]),f.type,(next: string)=>{f.type=next},'input',{label:L('列类型','Column type')+' · '+f.name})
-      const mapping=db?select([...(allowNew?[['',L('新建列','New property')]]:[]),['skip',L('跳过','Skip')],...editableCols.map(c=>[c.id,c.name,{icon:typeMeta[c.type]?.[2]}])],f.target,(id: string)=>{f.target=id;draw()},'input',{label:L('导入到','Import into')+' · '+f.name}):null
-      return div('row',name,mapping,!f.target?kind:null)
-    }))
-  }
-  function run(): void{
-    if($('#dialog .modal')!==dialog)return
-    if(!current())return stale()
-    const add=allowNew&&csvSchemaWritable(db)
-    if(db&&fields.some(f=>{
-      if(!f.target)return !add
+  const check=()=>{
+    if(!current()||fields.some(f=>f.type==='person'||db?.columns.find(c=>c.id===f.target)?.type==='person')&&
+       directory!==JSON.stringify(S.team?.info.people||[])||db&&fields.some(f=>{
+      if(!f.target)return !allowNew||!csvSchemaWritable(db)
       if(f.target==='skip')return false
       const col=db.columns.find(c=>c.id===f.target)
       return !col||!editableCols.includes(col)||!csvWritable(db,col)||shapes.get(f.target)!==col.type
-    }))return stale()
+    }))throw Error(L('工作区、目标数据库或权限已变化，请重新导入。','The workspace, database or permissions changed. Reopen the import.'))
+  }
+  const receipt=await importReceipt('csv',[file],check,undefined,undefined,db?.id)
+  check()
+  const options={people,allowNew,readOnly:db&&S.team?S.team.info.readOnly[db.id]||[]:[]}
+  const convert=()=>planCSV(file.name,{top,rows,origin},fields,db,options)
+  let plan=convert()
+  const firstMapping=receipt?.previous?.mapping?await mappingProof(plan):undefined
+  check()
+  if(!await confirmNewImport(receipt,check,{mapping:firstMapping,merge:!!db,path:file.name}))return
+  check()
+  const owns=sessionOwner(),landing=S.pageId,peek=S.peekId
+  const controls=div('csv-fields'),summary=div('import-csv-summary')
+  const buildSummary=()=>{
+    const report=locations(plan)
+    const detail=plan.columns.map((c,i)=>div('import-source',
+      span('',(i+1)+' · '+(origin.headers[i]||L('空列名','Blank header'))),
+      span('',c?c.name+' · '+typeName(c.type):L('跳过','Skip'))))
+    summary.replaceChildren(h('details','import-sources',h('summary','',L('原始字段与目标属性','Source and destination fields')+' · '+top.length),...detail))
+    if(report)summary.append(report)
+  }
+  function refresh(){
+    if(!current())return stale()
+    plan=convert()
+    buildSummary()
+  }
+  const destinations=editableCols.map((c,i)=>[c.id,
+    editableCols.some(o=>o!==c&&o.name===c.name)?c.name+' · '+(i+1)+' · '+typeName(c.type):c.name,
+    {icon:typeMeta[c.type]?.[2]}])
+  function draw(){
+    controls.replaceChildren(...fields.map((f,i)=>{
+      const name=input(f.name,L('名称','Name'),v=>{f.name=v},{readOnly:!!f.target,onchange:refresh})
+      const kind=select((!db&&!i?['title']:typesList).map(k=>[k,typeName(k),{icon:typeMeta[k]?.[2]}]),f.type,
+        next=>{f.type=next;refresh()},'input',{label:L('列类型','Column type')+' · '+f.name})
+      const mapping=db?select([...(allowNew?[['',L('新建列','New property')]]:[]),['skip',L('跳过','Skip')],...destinations],
+        f.target,id=>{f.target=id;draw();refresh()},'input',{label:L('导入到','Import into')+' · '+top[i]}):null
+      return div('row',name,mapping,!f.target?kind:null)
+    }))
+  }
+  let busy=false
+  async function run(){
+    if($('#dialog .modal')!==dialog||busy)return
     const mapped=fields.map(f=>f.target).filter(id=>id&&id!=='skip')
     if(new Set(mapped).size!==mapped.length)return toast(L('请将各列映射到不同的属性','Choose a different property for each column'))
     if(fields.every(f=>f.target==='skip'))return toast(L('请至少导入一列','Choose at least one column'))
-    let target: Page | undefined,applied=false
-    change(L('导入 CSV','Import CSV'),()=>{
-      const doc=S.doc
-      if(!doc)return
-      let table: Database | undefined=db
-      if(!table){
-        const created=newPage((file.name||'').replace(/\.[^.]*$/,''),null,{database:true,full:true}) as Page
-        target=created
-        doc.pages[created.id]=created
-        const dbBlock=createDB(doc,created,created.title,[]) as Block
-        created.blocks=[dbBlock]
-        table=dbBlock.db?doc.dbs[dbBlock.db]:undefined
+    if(db&&!rows.length)return toast(L('没有可追加的记录','No records to append'))
+    const live=()=>{
+      if($('#dialog .modal')!==dialog)throw new DOMException('Cancelled','AbortError')
+      check()
+    }
+    async function add(){
+      live()
+      const {host,records}=plan
+      const pages=host?[host,...records]:records
+      const ids=pages.map(p=>p.id),dbIds=host?[plan.db.id]:[]
+      checkImportPages(ids,dbIds)
+      if(receipt){
+        await flush()
+        live()
+        if(S.team&&!await S.team.connected()||S.disconnected||S.status!=='saved')
+          throw Error(L('请在保存完成后重试','Wait until changes are saved and retry'))
+        live()
+        const [mapping,output]=await Promise.all([mappingProof(plan),outputProof(pages)])
+        live()
+        checkImportPages(ids,dbIds)
+        await receipt.prepare(ids[0],{mapping,output})
+        live()
+        await receipt.submitted(ids)
+        live()
+        checkImportPages(ids,dbIds)
       }
-      if(!table)return
-      const mapping=fields.map((f,i): Column | null=>{
-        if(f.target==='skip')return null
-        if(f.target)return table.columns.find(c=>c.id===f.target)||null
-        const newCol=col(!db&&!i?'title':f.type==='title'?'text':f.type,uniqueName(table,f.name||top[i])) as Column
-        table.columns.push(newCol);return newCol
-      })
-      const protectedIds=db&&S.team?S.team.info.readOnly[db.id]||[]:[]
-      for(const cells of rows){
-        const p=row(doc,table) as Page
-        for(const id of protectedIds)delete p.props[id]
-        cells.forEach((v,i)=>{
-          if(!S.doc||!mapping[i])return
-          setCell(S.doc,p,mapping[i],parseCSVCellValue(S.doc,mapping[i],v,{people:S.team?.info.people||[],add}))
-        })
+      let applied=false
+      change(L('导入 CSV','Import CSV'),()=>{
+        applyCSV(S.doc!,plan,db)
+        applied=true
+      },!!ctx,null,'','loaded')
+      if(!applied)return
+      closeModal()
+      if(receipt||host){
+        await flush()
+        if(!owns())return
+        const confirmed=S.base?.dbs[plan.db.id]
+        const order=new Set(confirmed?.order)
+        if(S.status!=='saved'||!confirmed||!ids.every(id=>S.base?.pages[id])||records.some(p=>!order.has(p.id)))
+          throw Error(L('未确认导入，请核对同步后重选同一文件。','Import unconfirmed. Check sync and reselect this file.'))
+        await receipt?.committed()
+        if(host&&owns()&&S.pageId===landing&&S.peekId===peek&&S.doc?.pages[host.id]&&hasPageAccess(S.doc.pages[host.id]))
+          S.navigate(S.doc.pages[host.id])
       }
-      applied=true
-    },!!ctx,null)
-    if(!applied)return
-    closeModal()
-    if(target)S.navigate(target)
-    toast(L('导入了 ','Imported ')+rows.length+L(' 条记录',' pages'))
+      if(owns())toast(L('导入了 '+rows.length+' 条记录','Imported '+rows.length+' records'))
+    }
+    try{
+      live()
+      busy=true
+      controls.inert=true
+      submit.disabled=true
+      if(receipt)await receipt.exclusive(add)
+      else await add()
+    }catch(e){if(owns())reportTransferError(e)}
+    finally{busy=false;controls.inert=false;submit.disabled=false}
   }
   draw()
+  buildSummary()
+  const submit=btn(null,L('导入','Import'),()=>void run(),'btn primary')
   const dialog=modal([modalHead((db?L('合并 CSV','Merge CSV'):L('导入数据库','Import database'))+' · '+rows.length+L(' 行',' rows')),
-    div('modal-body stack',note(L('第一行用作列名。检查列类型后导入。','First row is used for headers. Check each type before importing.')),controls),
-    div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn(null,L('导入','Import'),run,'btn primary'))],{width:540})
+    div('modal-body stack',div('import-origin',file.name+' → '+(db?.title||L('新数据库','New database'))),
+      note(L('第 '+origin.heading+' 行用作列名。检查列类型后导入。','Line '+origin.heading+' contains headers. Check each type before importing.')),
+      origin.blanks?note(L('跳过 '+origin.blanks+' 个空行。','Omitting '+origin.blanks+' blank rows.')):null,
+      controls,summary,
+      !receipt?note(L('当前浏览器无法保留导入回执。','Import receipts are unavailable in this browser.')):null),
+    div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),submit)],{width:560})
 }
 async function chooseCSV(ctx?: CSVMergeContext|null){
-  try{requireImportReady()}catch(e){reportTransferError(e);return}
   const current=csvTarget(ctx)
   if(!current())return toast(L('当前没有导入权限','Import is not available'))
   const [file]=await pickFiles('.csv,.tsv')
   if(!file)return
   try{
     const maxBytes=Number(S.store?.config?.maxDocument)||DEFAULT_TEXT_MAX
-    csvDialog(file,await readUtf8Text(validateImportFile(file,'csv',{maxBytes}),file.name,maxBytes),ctx,current)
+    await csvDialog(file,await readUtf8Text(validateImportFile(file,'csv',{maxBytes}),file.name,maxBytes),ctx,current)
   }catch(e){reportTransferError(e)}
 }
 // File reads and native pickers can outlive the selected workspace.
-function importTarget(){
+function importTarget(kind:'archive'|'notes'='archive'){
   const team=S.team,store=S.store,actor=team?.info.user.id,workspace=team?.info.workspace?.id
   const check=()=>{
     if(store!==S.store||team!==S.team||team?.ended||team?.paused||team?.info.user.id!==actor||team?.info.workspace?.id!==workspace)
       throw new DOMException('已取消','AbortError')
-    requireImportReady()
+    if(kind==='archive')requireImportReady()
     if(team?.public)throw Error(L('当前账号没有新建页面权限','You do not have permission to create pages'))
     if(S.team&&!S.team.canNew(null))throw new DOMException('已取消','AbortError')
   }
   check()
   return check
 }
-async function importReceipt(kind:'zip'|'folder'|'notes',files:readonly File[],check:()=>void,
-    signal?:AbortSignal,progress?:TransferProgressCallback){
+async function importReceipt(kind:'zip'|'folder'|'notes'|'csv',files:readonly File[],check:()=>void,
+    signal?:AbortSignal,progress?:TransferProgressCallback,target=''){
   const store=S.store,team=S.team
   const context=team?await team.importScope?.():store?.local?{
     db:store.local,store:'workspace',scope:'imports-'+(store.private?'server':'local')+'-'+pathPrefix(),
@@ -710,13 +797,27 @@ async function importReceipt(kind:'zip'|'folder'|'notes',files:readonly File[],c
   if(!context)return
   const id=await importFingerprint(kind,files,signal,progress)
   check()
+  if(id&&(kind==='notes'||kind==='csv')){
+    const source=await receiptDigest([kind,target,files.map(file=>file.name.normalize('NFC')).sort()])
+    const fingerprint=kind==='csv'?await receiptDigest([kind,target,/\.tsv$/i.test(files[0].name),id]):id
+    check()
+    return openReceipt(context,fingerprint,source)
+  }
   return openReceipt(context,id)
 }
 
-async function confirmNewImport(receipt:ImportReceipt|undefined,check:()=>void){
-  const prior=receipt?.previous
+async function confirmNewImport(receipt:ImportReceipt|undefined,check:()=>void,info?:{path:string,mapping?:string,merge?:boolean}){
+  const prior=receipt?.previous||receipt?.sameName
   if(!receipt||!prior||prior.phase==='preparing')return true
-  const known=await receipt.targets()
+  const different=!receipt.previous
+  const known=different?[]:await receipt.targets()
+  check()
+  if(info&&S.team){
+    if(!await S.team.connected())throw Error(L('请先恢复连接，核对上次导入。','Reconnect to verify the last import.'))
+    check()
+    const ready=S.team.waitForPages?.(known.filter(id=>S.team?.bodyPending?.(id)))
+    if(ready&&!await ready)throw Error(L('导入的页面还在加载。','Imported pages are still loading.'))
+  }
   check()
   const target=(id:string)=>{
     const doc=S.doc
@@ -725,7 +826,17 @@ async function confirmNewImport(receipt:ImportReceipt|undefined,check:()=>void){
   }
   const available=[...new Set(known)].filter(id=>target(id))
   const existing=target(prior.root)||target(available[0])
-  const heading=existing?L('已导入这批文件','Already imported'):
+  const incomplete=!different&&(!known.length||available.length!==new Set(known).size||!target(prior.root))
+  const edited=!different&&!incomplete&&prior.output&&prior.output!==await outputProof(known.map(id=>target(id)!))
+  const remapped=!!(info?.mapping&&prior.mapping&&info.mapping!==prior.mapping)
+  check()
+  // If the acknowledgement was lost, compare against the confirmed
+  // projection before promoting the local receipt. Never resend a write.
+  if(!different&&prior.phase==='submitted'&&prior.output&&!incomplete&&!edited&&known.every(id=>S.base?.pages[id])){
+    if(prior.output===await outputProof(known.map(id=>S.base!.pages[id])))await receipt.committed()
+    check()
+  }
+  const heading=different?L('同名文件内容已变化','Same filename, different contents'):existing?L('已导入这批文件','Already imported'):
     prior.phase==='submitted'?L('上次提交还需核对','Check the previous import'):L('上次导入的页面已不可用','Previous import unavailable')
   return new Promise<boolean>(resolve=>{
     const open=existing&&btn(null,L('打开原页','Open page'),()=>{
@@ -737,12 +848,17 @@ async function confirmNewImport(receipt:ImportReceipt|undefined,check:()=>void){
         else toast(L('页面已移除或权限已变化','Page unavailable or access changed'))
       }catch(e){reportTransferError(e)}
     },'btn primary')
-    modal([modalHead(heading),div('modal-body',existing?
-      note(available.length?L('找到了 '+available.length+' 个文件对应的页面。打开原页可保留后续编辑。','Located pages for '+available.length+' files. Open the original to keep your edits.'):
-        L('打开原页可保留后续编辑。','Open the original to keep your edits.')):
+    modal([modalHead(heading),div('modal-body',
+      info?div('import-origin',info.path):null,
+      different?note(L('同名文件曾经导入。请核对版本，原有内容会保留。','A file with this name was imported before. Check the version. Existing content will be kept.')):null,
+      incomplete?note(L('上次导入的部分记录或回执不可用。请先检查权限、回收站和保存状态。','Some earlier records or receipts are missing. Check access, trash and sync.')):null,
+      edited?note(L('导入后的内容或位置已变化，打开原页可核对后续编辑。','The imported content or its location changed. Open the original to review edits.')):null,
+      remapped?note(L('当前默认字段映射与上次不同。','The current default mapping differs from the last import.')):null,
+      info?.merge?note(L('再次追加会创建新的记录，不会替换已有记录。','Appending again creates new records and keeps the existing ones.')):null,
+      existing?(!different&&!edited&&!incomplete?note(L('已找到上次导入的内容，打开原页即可查看。','Open the original to review your earlier import.')):null):
       note(L('请先确认同步状态和回收站。另存一份会创建新的独立页面。','Check sync and trash first. Saving a copy creates new pages.'))),
       div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn subtle'),grow(),
-        btn(null,L('另存一份','Import another copy'),()=>{resolve(true);closeModal()},'btn border'),open)],
+        btn(null,info?.merge?L('再追加一份','Append another copy'):L('另存一份','Import another copy'),()=>{resolve(true);closeModal()},'btn border'),open)],
     {width:420,title:heading,cls:'import-replay',close:()=>resolve(false)})
   })
 }
@@ -753,7 +869,8 @@ function checkImportPages(ids:string[],dbs:string[]=[]){
   if(S.status==='conflict')throw new TransferError('conflict',L('请先处理保存冲突','Resolve save conflicts first'))
 }
 async function filesToNotes(files: readonly File[]){
-  const check=importTarget()
+  const check=importTarget('notes')
+  const owns=sessionOwner(),landing=S.pageId,peek=S.peekId
   if(!Array.isArray(files)||!files.length)return
   const maxDoc=Number(S.store?.config?.maxDocument)||0,maxSingle=maxDoc||DEFAULT_TEXT_MAX
   let totalBytes=0
@@ -762,38 +879,79 @@ async function filesToNotes(files: readonly File[]){
     if(maxDoc&&(totalBytes+=v.size)>maxDoc)throw new TransferError('limit',L('所选文件总大小超过工作区容量限制','Selected files exceed workspace size limit'))
     return v
   })
-  const notes=await Promise.all(validated.map(async file=>{
-    const parsed=parseImportedNote(await readUtf8Text(file,file.name||'',maxSingle),file.name||'')
+  const report:Diagnostics={count:0,issues:[]}
+  const first=new Set<string>(),repeated=new Set<string>()
+  for(const file of files){
+    if(first.has(file.name))repeated.add(file.name)
+    first.add(file.name)
+  }
+  const names=files.map((file,i)=>repeated.has(file.name)?file.name+' · #'+(i+1):file.name)
+  const notes=await Promise.all(validated.map(async(file,i)=>{
+    const source=await readUtf8Text(file,file.name||'',maxSingle)
+    const parsed=parseImportedNote(source,file.name||'')
+    if(!/\.txt$/i.test(file.name||''))checkMarkdown(report,names[i],source,parsed.body)
     const p=newPage(parsed.title,null,{full:!!pref.defaultFull,small:!!pref.defaultSmall}) as Page
     p.blocks=parseMarkdown(parsed.body,/\.txt$/i.test(file.name||'')?'lines':'markdown')
     if(!p.blocks.length)p.blocks=[block()]
     return p
   }))
   if(!notes.length)return
-  const receipt=files.length>1?await importReceipt('notes',files,check):undefined
+  const receipt=await importReceipt('notes',files,check)
   check()
-  if(!await confirmNewImport(receipt,check))return
+  if(!await confirmNewImport(receipt,check,{path:files.length===1?names[0]:L(files.length+' 个文件',files.length+' files')}))return
+  check()
+  const titles=notes.map(p=>p.title)
+  const details=()=>div('modal-body stack',sourceList(names,titles),locations(report))
+  if(report.count){
+    const confirmed=await new Promise<boolean>(resolve=>{
+      modal([modalHead(L('核对笔记转换','Review note conversion')),details(),div('modal-foot',
+        btn(null,L('取消','Cancel'),closeModal,'btn border'),
+        btn(null,L('确认导入','Import'),()=>{resolve(true);closeModal()},'btn primary'))],
+      {width:520,cls:'import-notes',close:()=>resolve(false)})
+    })
+    if(!confirmed)return
+  }
+  const sorted=notes.map((p,i)=>({name:files[i].name,p})).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(r=>r.p)
+  const proof=receipt?await outputProof(sorted):undefined
+  check()
   const add=async()=>{
     check()
     const ids=notes.map(n=>n.id)
+    if(receipt){
+      await flush()
+      check()
+      if(S.team&&!await S.team.connected()||S.disconnected||S.status!=='saved')
+        throw Error(L('请在保存完成后重试','Wait until changes are saved and retry'))
+      check()
+    }
     checkImportPages(ids)
-    await receipt?.prepare(notes[0].id)
+    await receipt?.prepare(notes[0].id,{output:proof})
     check()
-    await receipt?.submitted(notes.map((p,i)=>({name:files[i].name,id:p.id}))
-      .sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(row=>row.id))
+    await receipt?.submitted(sorted.map(p=>p.id))
     check()
     checkImportPages(ids)
+    // Stand-alone text files create roots. No contents of an unrelated
+    // deferred page or implicit links in the open note are part of the edit.
+    const scope=S.doc?.home?{create:ids}:'loaded'
     change(L('导入笔记','Import notes'),()=>{
       const doc=S.doc
       if(!doc)return
       for(const p of notes)doc.pages[p.id]=p
       if(!doc.home)doc.home=notes[0].id
-    },false,null)
+    },false,null,'',scope)
     if(!ids.every(id=>S.doc?.pages[id]))return
-    S.navigate(notes[0])
     await flush()
     check()
-    if(receipt&&S.status==='saved'&&ids.every(id=>S.base?.pages[id]))await receipt.committed()
+    if(S.status!=='saved'||!ids.every(id=>S.base?.pages[id]))
+      throw Error(L('未确认导入，请核对同步后重选同一文件。','Import unconfirmed. Check sync and reselect this file.'))
+    await receipt?.committed()
+    check()
+    const target=S.doc?.pages[notes[0].id]
+    if(target&&S.pageId===landing&&S.peekId===peek&&hasPageAccess(target)&&!trashed(S.doc,target))S.navigate(target)
+    if(owns()&&S.status==='saved')toast(L('已导入 '+notes.length+' 页','Imported '+notes.length+' pages'),L('查看来源','View sources'),()=>{
+      if(owns()&&ids.every(id=>S.doc?.pages[id]&&hasPageAccess(S.doc.pages[id])&&!trashed(S.doc,S.doc.pages[id])))
+        modal([modalHead(L('导入来源','Import sources')),details()],{width:520})
+    },5200)
   }
   if(receipt)await receipt.exclusive(add)
   else await add()
@@ -947,6 +1105,14 @@ async function importExported(folder = false, presetFiles: File[] | null = null)
         !resume&&plan.media.length?note(L('如果上传中断，请在本浏览器重新选择同一批文件继续。','If interrupted, reselect the same files in this browser to resume.')):null,
       field(L('页面名称','Page title'),name),line(),
       rows.map(([key,n])=>div('row',span('',key),grow(),span('meta',n))),
+      plan.sourcePaths&&plan.sourcePages?sourceList(plan.sourcePaths,plan.sourcePages.map(id=>plan.doc.pages[id]?.title||'')):null,
+      plan.sourceFields?.length?h('details','import-sources import-archive-fields',
+        h('summary','',L('原始字段与目标属性','Source and destination fields')+' · '+plan.fieldCount),
+        plan.sourceFields.map(field=>div('import-source',
+          span('',field.path+' · '+field.column+' · '+(field.source||L('空列名','Blank header'))),
+          span('',field.name+' · '+typeName(field.type)))),
+        (plan.fieldCount||0)>120?note(L('仅列出前 120 个字段。','Showing the first 120 fields.')):null):null,
+      plan.sourceWarnings?.length?locations({issues:plan.sourceWarnings,count:plan.warningCount||plan.sourceWarnings.length}):null,
       plan.root.columnLayout?note(L('已读取分栏布局、页面图标和数据库视图。','Column layout, icons and database views loaded.')):
         plan.notes>1?note(L('按目录还原页面层级。普通 Markdown 导出不包含原始封面、分栏和视图设置。','Folders restore the page hierarchy. Plain Markdown omits cover, column and view settings.')):null,
       plan.unresolved?note(plan.unresolved+L(' 个本地链接找不到文件，将保留原文。',' unresolved local links will remain as text.')):null,
@@ -968,7 +1134,7 @@ async function handleDroppedFiles(fileList: FileList|readonly File[]|null|undefi
   const ink=files.find(f=>/\.ink$/i.test(f.name))
   if(ink){closeModal();await importBackup(ink);return}
   const csv=files.find(f=>/\.(csv|tsv)$/i.test(f.name))
-  if(csv){closeModal();const current=csvTarget();try{const maxBytes=Number(S.store?.config?.maxDocument)||DEFAULT_TEXT_MAX;csvDialog(csv,await readUtf8Text(validateImportFile(csv,'csv',{maxBytes}),csv.name,maxBytes),null,current)}catch(e){reportTransferError(e)};return}
+  if(csv){closeModal();const current=csvTarget();try{const maxBytes=Number(S.store?.config?.maxDocument)||DEFAULT_TEXT_MAX;await csvDialog(csv,await readUtf8Text(validateImportFile(csv,'csv',{maxBytes}),csv.name,maxBytes),null,current)}catch(e){reportTransferError(e)};return}
   const docs=files.filter(f=>/\.(md|markdown|txt)$/i.test(f.name))
   if(docs.length){closeModal();try{await filesToNotes(docs)}catch(e){reportTransferError(e)};return}
   toast(L('请拖入笔记、表格、单个 .ics 日历或备份文件。','Drop notes, a table, a single .ics calendar or a backup.'))

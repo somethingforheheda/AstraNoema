@@ -19,7 +19,7 @@ ROOT=Path(__file__).resolve().parents[1]
 PUBLIC = """
 markdown-inline.js calendar-feed.js calendar-import.js calendar-projection.js calendar-range.js calendar-edit.js month-view.js timeline-row.js font-picker.js page-fonts.js font-licenses.txt
 database-rows.js database-cells.js database-table.js editor-structure.js local-edits.js editor-commands.js database-grid-ops.js database-selection.js
-app.js archive.js backup.js base.css blocks.js cells.js import-receipt.js collection-schema.js collection-rules.js collections.js code-block.js column-drag.js page-layout.js page-outline.js page-widgets.js database.css database.js database-summary.js diagram-renderer.js diagram-worker.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
+app.js archive.js backup.js base.css blocks.js cells.js import-plan.js import-receipt.js collection-schema.js collection-rules.js collections.js code-block.js column-drag.js page-layout.js page-outline.js page-widgets.js database.css database.js database-summary.js diagram-renderer.js diagram-worker.js db-formula.js db-interact.js db-query.js db-virtual.js editor.css editor.js
 formula.js history.js icons.js index.html boundless.svg apple-touch-icon.png favicon.ico layouts.js media.js media-preload.js media-lifecycle.js motion.js motion.css migration.js model.js
 navigation.js search-rank.js panels.js picker.js properties.js recents.js rich.js seed.js simple.js table-drag.js state.js storage.js
 skin.js source-reader.js source-import.js templates.js transfer-checks.js transfer.js ui.js uploads.js view-filters.js views.js
@@ -95,7 +95,7 @@ WEB_TS = """
 markdown-inline.ts calendar-feed.ts calendar-import.ts calendar-projection.ts calendar-range.ts calendar-edit.ts month-view.ts timeline-row.ts font-picker.ts page-fonts.ts
 media-preload.ts media-lifecycle.ts
 database-rows.ts database-cells.ts database-table.ts editor-structure.ts local-edits.ts editor-commands.ts database-grid-ops.ts database-selection.ts database-types.ts
-access.ts app.ts archive.ts backup.ts blocks.ts cells.ts import-receipt.ts collection-schema.ts collection-rules.ts collections.ts code-block.ts column-drag.ts page-layout.ts page-outline.ts page-widgets.ts database.ts database-summary.ts diagram-renderer.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts search-rank.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
+access.ts app.ts archive.ts backup.ts blocks.ts cells.ts import-plan.ts import-receipt.ts collection-schema.ts collection-rules.ts collections.ts code-block.ts column-drag.ts page-layout.ts page-outline.ts page-widgets.ts database.ts database-summary.ts diagram-renderer.ts db-formula.d.ts db-interact.d.ts db-query.d.ts db-virtual.d.ts editor.ts formula.ts history.ts icons.ts layouts.ts media.ts migration.ts model.ts motion.ts navigation.ts search-rank.ts panels.ts picker.ts properties.ts recents.ts rich.ts seed.ts simple.ts table-drag.ts state.ts storage.ts templates.ts transfer-checks.ts transfer.ts types.ts ui.ts uploads.ts view-filters.ts views.ts
 skin.ts source-reader.ts source-import.ts
 """.split()
 RUST_CORE = """

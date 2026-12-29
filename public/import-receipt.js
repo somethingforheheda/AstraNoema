@@ -7,7 +7,7 @@ const validHash = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 function validReceipt(value) {
   if (!value || typeof value !== "object") return false;
   const r = value;
-  return r.version === 1 && validHash(r.fingerprint) && validId(r.attempt) && validId(r.stamp) && validId(r.root) && (r.phase === "preparing" || r.phase === "submitted" || r.phase === "committed") && Number.isSafeInteger(r.at) && typeof r.completed === "number" && Number.isSafeInteger(r.completed) && r.completed >= 0 && r.completed < 65535;
+  return r.version === 1 && validHash(r.fingerprint) && validId(r.attempt) && validId(r.stamp) && validId(r.root) && (r.phase === "preparing" || r.phase === "submitted" || r.phase === "committed") && Number.isSafeInteger(r.at) && [r.source, r.mapping, r.output].every((v) => v === void 0 || validHash(v)) && typeof r.completed === "number" && Number.isSafeInteger(r.completed) && r.completed >= 0 && r.completed < 65535;
 }
 function abort() {
   throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
@@ -16,6 +16,9 @@ const enc = new TextEncoder();
 async function hash(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, "0")).join("");
+}
+function receiptDigest(value) {
+  return hash(enc.encode(JSON.stringify(value)));
 }
 async function importFingerprint(kind, files, signal, progress) {
   if (!globalThis.crypto?.subtle || !files.length) return;
@@ -29,7 +32,7 @@ async function importFingerprint(kind, files, signal, progress) {
       parts.push(await hash(await file.slice(start, end).arrayBuffer()));
       progress?.(i, files.length, file.name, end / file.size);
     }
-    const path = kind === "zip" ? "" : kind === "folder" ? file.webkitRelativePath || file.name : file.name;
+    const path = kind === "zip" || kind === "csv" ? "" : kind === "folder" ? file.webkitRelativePath || file.name : file.name;
     list.push(await hash(enc.encode(JSON.stringify([path, file.size, parts]))));
   }
   if (signal?.aborted) abort();
@@ -42,17 +45,24 @@ class ImportReceipt {
   header;
   assets;
   current;
+  related;
+  source;
   context;
   fingerprint;
-  constructor(context, fingerprint) {
+  constructor(context, fingerprint, source) {
     this.context = context;
     this.fingerprint = fingerprint;
+    if (source !== void 0 && !validHash(source)) throw Error("\u65E0\u6CD5\u6838\u5BF9\u5BFC\u5165\u6765\u6E90");
+    this.source = source;
     this.prefix = context.scope + "\0import-v1\0";
     this.header = this.prefix + "m\0" + fingerprint;
     this.assets = this.prefix + "a\0" + fingerprint + "\0";
   }
   get previous() {
     return this.current;
+  }
+  get sameName() {
+    return this.related;
   }
   check() {
     if (!this.context.active()) abort();
@@ -94,7 +104,10 @@ class ImportReceipt {
         }
         const rows = all.result.filter(validReceipt).sort((a, b) => b.at - a.at);
         for (const [i, r] of rows.entries()) {
-          if (Date.now() - r.at <= retention && (i < maxReceipts || r.fingerprint === this.fingerprint)) continue;
+          if (Date.now() - r.at <= retention && (i < maxReceipts || r.fingerprint === this.fingerprint)) {
+            if (!this.related && this.source && r.source === this.source && r.fingerprint !== this.fingerprint && r.phase !== "preparing") this.related = r;
+            continue;
+          }
           table.delete(this.prefix + "m\0" + r.fingerprint);
           table.delete(range(this.prefix + "a\0" + r.fingerprint + "\0"));
         }
@@ -104,7 +117,7 @@ class ImportReceipt {
       return Date.now() - raw.at <= retention ? raw : void 0;
     });
   }
-  async advance(phase, root, asset, fresh = false, targets) {
+  async advance(phase, root, asset, fresh = false, targets, proof) {
     this.current = await this.run("readwrite", this.header, (raw, table) => {
       const prior = this.current;
       if (prior ? !validReceipt(raw) || raw.stamp !== prior.stamp : raw !== void 0) throw busy();
@@ -120,6 +133,14 @@ class ImportReceipt {
         at: Date.now(),
         completed: fresh ? 0 : prior?.completed || 0
       };
+      if (this.source) next.source = this.source;
+      for (const key of ["mapping", "output"]) {
+        const value = proof?.[key] || (!fresh ? prior?.[key] : void 0);
+        if (value !== void 0) {
+          if (!validHash(value)) throw Error("\u65E0\u6CD5\u6838\u5BF9\u5BFC\u5165\u6458\u8981");
+          next[key] = value;
+        }
+      }
       if (targets) table.put({ attempt: next.attempt, ids: targets }, this.assets + "pages");
       if (asset) {
         const req = table.get(asset.key);
@@ -136,8 +157,8 @@ class ImportReceipt {
       return next;
     });
   }
-  async prepare(root) {
-    await this.advance("preparing", root, void 0, this.current?.phase !== "preparing");
+  async prepare(root, proof) {
+    await this.advance("preparing", root, void 0, !!proof || this.current?.phase !== "preparing", void 0, proof);
   }
   async submitted(targets = []) {
     await this.advance("submitted", this.current.root, void 0, false, targets);
@@ -177,10 +198,10 @@ class ImportReceipt {
     });
   }
 }
-async function openReceipt(context, fingerprint) {
+async function openReceipt(context, fingerprint, source) {
   if (!context || !fingerprint) return;
-  const receipt = new ImportReceipt(context, fingerprint);
+  const receipt = new ImportReceipt(context, fingerprint, source);
   await receipt.read();
   return receipt;
 }
-export {ImportReceipt, importFingerprint, openReceipt}
+export {ImportReceipt, importFingerprint, openReceipt, receiptDigest}

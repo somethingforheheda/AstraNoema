@@ -7,6 +7,10 @@ export interface ParsedCsvTable {
   top: string[]
   rows: string[][]
 }
+export type CsvOrigin = { headers:string[]; heading:number; lines:number[]; blanks:number }
+export type MigrationWarning = { path:string; line:number; column?:number;
+  kind:'unresolved'|'ambiguous'|'heading'|'depth'|'fence'|'header'|'plain-date' }
+type SourceField={path:string,column:number,source:string,name:string,type:string}
 export interface CsvParseCellOptions {
   add?: boolean
   people?: readonly TeamPerson[] | null
@@ -35,6 +39,11 @@ export interface MigrationPlan {
   root: MigrationPage
   /** Page ids in canonical source path order, including view aliases. */
   sourcePages?: string[]
+  sourcePaths?: string[]
+  sourceFields?: SourceField[]
+  fieldCount?: number
+  sourceWarnings?: MigrationWarning[]
+  warningCount?: number
   media: MigrationAttachment[]
   unresolved: number
   separateRecordNotes: number
@@ -270,7 +279,7 @@ export function detectCSVDelimiter(text: unknown, filename = ''): string {
   return ','
 }
 
-export function parseCSVRows(text: unknown, sep = ','): string[][] {
+export function parseCSVRows(text: unknown, sep = ',', starts?:number[]): string[][] {
   const src = String(text ?? '').replace(/^\uFEFF+/, '')
   const rows: string[][] = []
   let line: string[] = []
@@ -300,7 +309,9 @@ export function parseCSVRows(text: unknown, sep = ','): string[][] {
 
   const isFieldEnd = (idx: number) => idx >= n || src[idx] === sep || src[idx] === '\r' || src[idx] === '\n'
 
+  let physical=1
   while (i < n) {
+    if(starts&&!line.length)starts.push(physical)
     let cell = ''
     let wsEnd = i
     while (wsEnd < n && (src[wsEnd] === ' ' || (sep !== '\t' && src[wsEnd] === '\t'))) wsEnd++
@@ -335,6 +346,7 @@ export function parseCSVRows(text: unknown, sep = ','): string[][] {
       while (i < n && src[i] !== sep && src[i] !== '\r' && src[i] !== '\n') cell += src[i++]
     }
 
+    if(starts&&cell.includes('\n'))physical+=cell.split('\n').length-1
     line.push(cell)
     if (i < n && src[i] === sep) {
       i++
@@ -344,6 +356,7 @@ export function parseCSVRows(text: unknown, sep = ','): string[][] {
         line = []
       }
     } else if (i < n && (src[i] === '\r' || src[i] === '\n')) {
+      physical++
       if (src[i] === '\r' && src[i + 1] === '\n') i += 2
       else i++
       rows.push(line)
@@ -356,18 +369,28 @@ export function parseCSVRows(text: unknown, sep = ','): string[][] {
   return rows
 }
 
-export function parseCSVTable(text: unknown, filename = '', fallbackPrefix = '列 ', emptyMessage = '表格为空', keepEmptyRows=false): ParsedCsvTable {
-  return csvTable(text,filename,fallbackPrefix,emptyMessage,keepEmptyRows)
+export function parseCSVTable(text: unknown, filename = '', fallbackPrefix = '列 ', emptyMessage = '表格为空', keepEmptyRows=false,origin?:CsvOrigin): ParsedCsvTable {
+  return csvTable(text,filename,fallbackPrefix,emptyMessage,keepEmptyRows,undefined,origin)
 }
-function csvTable(text: unknown, filename: string, fallbackPrefix: string, emptyMessage: string, keepEmptyRows: boolean, index?: RecordIndex): ParsedCsvTable {
+function csvTable(text: unknown, filename: string, fallbackPrefix: string, emptyMessage: string, keepEmptyRows: boolean, index?: RecordIndex,origin?:CsvOrigin): ParsedCsvTable {
   const clean = String(text ?? '').replace(/^\uFEFF+/, '')
   const sep = detectCSVDelimiter(clean, filename)
-  const parsed = parseCSVRows(clean, sep)
-  while (parsed.length && parsed[0].length === 1 && !parsed[0][0].trim()) parsed.shift()
-  if (!parsed.length || !parsed[0].length) throw Error(emptyMessage)
-  const rawHeader = parsed.shift()!
+  const starts=origin?[] as number[]:undefined
+  const parsed = parseCSVRows(clean, sep,starts)
+  const header=parsed.findIndex(row=>row.length!==1||!!row[0].trim())
+  if (header<0 || !parsed[header].length) throw Error(emptyMessage)
+  const rawHeader = parsed[header]
   if (rawHeader.length) rawHeader[0] = rawHeader[0].replace(/^\uFEFF+/, '')
-  const dataRows = keepEmptyRows ? parsed : parsed.filter(r => r.some(v => String(v ?? '').trim()))
+  const dataRows=parsed.filter((r,i)=>{
+    if(i<=header||!keepEmptyRows&&!r.some(v=>v.trim()))return false
+    if(origin&&starts)origin.lines.push(starts[i])
+    return true
+  })
+  if(origin&&starts){
+    origin.heading=starts[header]
+    origin.headers=[...rawHeader]
+    origin.blanks=parsed.length-dataRows.length-1
+  }
   let width = rawHeader.length
   for (const r of dataRows) {
     for (let j = r.length - 1; j >= width; j--) {
@@ -503,10 +526,12 @@ function encodeSafeCSV(rows: readonly (readonly unknown[])[], sep: string, onPro
   }).join(sep)).join('\r\n')
 }
 
-function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw: string,getFile: FileResolver,settings?: LayoutPageSettings,index?: RecordIndex): ImportedTable{
+function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw: string,getFile: FileResolver,
+    describe:(field:SourceField)=>void,warn:(warning:MigrationWarning)=>void,settings?: LayoutPageSettings,index?: RecordIndex): ImportedTable{
   const boundless=isBoundlessExport(source.path)
   const matched=boundless&&index&&(!index.csv||index.csv.crc===textCRC32(raw))?index:undefined
-  const {top:names,rows}=csvTable(raw,source.path,'列 ','表格没有列名 '+base(source.path),boundless,matched)
+  const origin:CsvOrigin={headers:[],lines:[],heading:1,blanks:0}
+  const {top:names,rows}=csvTable(raw,source.path,'列 ','表格没有列名 '+base(source.path),boundless,matched,origin)
   const binding=matched&&(!matched.csv||matched.csv.width===names.length)&&matched.rows.length===rows.length&&matched.title<names.length?matched:undefined
   // An intentional apostrophe and a spreadsheet guard look identical in CSV.
   // Only undo a recorded guard in the matching, unmodified workspace export.
@@ -539,6 +564,13 @@ function importTable(doc: NotebookDoc,p: MigrationPage,source: ArchiveSource,raw
     }
     return c
   })
+  for(const [i,c] of columns.entries()){
+    const header=origin.headers[i]||'',path=source.path
+    describe({path,column:i+1,source:header,name:c.name,type:c.type})
+    if(c.name!==header&&!binding?.csv?.headers?.includes(i))warn({path,line:origin.heading,column:i+1,kind:'header'})
+    if(c.type==='text'&&settings?.schema?.[c.name]?.type==='date')
+      warn({path,line:origin.heading,column:i+1,kind:'plain-date'})
+  }
   const titleCol=columns[initial]
   p.database=true;p.full=true
   const b=createDB(doc,p,p.title,[titleCol,...columns.filter(c=>c!==titleCol)]) as MigrationBlock
@@ -734,7 +766,19 @@ export async function prepareMigration(
     return entry.media
   }
   const docs=[...tables.sort((a,b)=>Number(/_all\.csv$/i.test(b.path))-Number(/_all\.csv$/i.test(a.path))),...notes.sort((a,b)=>a.path.split('/').length-b.path.split('/').length)]
-  const bodies: {p: MigrationPage; file: ArchiveSource; text: string}[]=[]
+  const bodies: {p: MigrationPage; file: ArchiveSource; text: string; firstLine:number}[]=[]
+  const sourceWarnings:MigrationWarning[]=[]
+  const sourceFields:SourceField[]=[]
+  let fieldCount=0
+  const describe=(field:SourceField)=>{
+    fieldCount++
+    if(sourceFields.length<120)sourceFields.push(field)
+  }
+  let warningCount=0
+  const warn=(entry:MigrationWarning)=>{
+    warningCount++
+    if(sourceWarnings.length<120)sourceWarnings.push(entry)
+  }
   const recordNames=new Set(notes.filter(f=>isBoundlessExport(f.path)).map(f=>directory(f.path)+'/'+displayName(base(stem(f.path)))))
   let separateRecordNotes=0
   let counter=0
@@ -745,6 +789,7 @@ export async function prepareMigration(
     const allPage=notionAll.get(key)
     if(database&&/\.csv$/i.test(file.path)&&!/_all\.csv$/i.test(file.path)&&allPage){pages.set(file.path,allPage);continue}
     let text=(await (await file.read(signal||undefined)).text()).replace(/^\uFEFF+/,'').replace(/\r\n?/g,'\n')
+    const original=text
     const table=dbs.get(owner(directory(file.path)))
     const indexed=table&&!database?indexedHeading(table,file.path,text):undefined
     const heading=!database&&indexed===undefined?text.match(/^# (.+)(?:\n|$)/):null
@@ -753,7 +798,10 @@ export async function prepareMigration(
     const raw=(indexed??heading?.[1]??name).normalize('NFC')
     const label=indexed!==undefined?raw.trim():raw.trim()||name.normalize('NFC')
     const ambiguous=table&&!database&&ambiguousGuard(table,file.path,raw,recordNames)
-    if(ambiguous)separateRecordNotes++
+    if(ambiguous){
+      separateRecordNotes++
+      warn({path:file.path,line:1,kind:'ambiguous'})
+    }
     const record=table&&!database&&!ambiguous?takeRecord(table,file.path,label,raw):undefined
     const p=record||(newPage(label,null,{blocks:[]}) as MigrationPage)
     const style=settings(file.path)
@@ -772,7 +820,7 @@ export async function prepareMigration(
     if(database){
       if(notionId(file.path)&&/_all\.csv$/i.test(file.path))notionAll.set(key,p)
       if(!byStem.has(key))byStem.set(key,p)
-      const imported=importTable(doc,p,file,text,fileFor,style,records[archiveKey(file.path)])
+      const imported=importTable(doc,p,file,text,fileFor,describe,warn,style,records[archiveKey(file.path)])
       dbs.set(key,dbs.has(key)?null:imported)
     }else{
       const existing=byStem.get(key)
@@ -782,7 +830,8 @@ export async function prepareMigration(
       const meta=table?.metadata.get(p.id)
       const prefix=text.match(/^([\s\S]+?)(?:\n\n|\n?$)/)
       if(notionId(file.path)&&meta&&prefix&&prefix[1].split('\n').every(line=>meta.has(line)))text=text.slice(prefix[0].length)
-      bodies.push({p,file,text})
+      const firstLine=original.slice(0,original.length-text.length).split('\n').length
+      bodies.push({p,file,text,firstLine})
     }
   }
   for(const [path,source] of views){
@@ -801,7 +850,7 @@ export async function prepareMigration(
   }
   let unresolved=0
   const inlines: {p: MigrationPage; target: MigrationPage; db: Database}[]=[]
-  for(const {p,file,text} of bodies){
+  for(const {p,file,text,firstLine} of bodies){
     ensureActive(signal)
     const boundless=isBoundlessExport(file.path)
     const out: MigrationBlock[]=[],pending: string[]=[]
@@ -839,10 +888,14 @@ export async function prepareMigration(
       }
       pending.length=0
     }
-    for(const line of text.split('\n')){
+    let start=firstLine
+    for(const [position,line] of text.split('\n').entries()){
       const marker=markdownFence(line,fence)
+      if(marker&&!fence)start=firstLine+position
       if(marker)fence=fence?'':marker
       if(marker||fence){pending.push(line);continue}
+      const simplified=markdownLoss(line)
+      if(simplified)warn({path:file.path,line:firstLine+position,kind:simplified})
       if(/^\s*<aside[ >]/i.test(line)){flush();aside=[]}
       if(aside){
         aside.push(line.replace(/<[^>]*>/g,'').trim())
@@ -899,10 +952,12 @@ export async function prepareMigration(
           continue
         }
         unresolved++
+        warn({path:file.path,line:firstLine+position,kind:'unresolved'})
       }
       if(match||/^\s*https?:\/\/\S+\s*$/i.test(line)){flush();pending.push(line);flush()}
       else pending.push(line)
     }
+    if(fence)warn({path:file.path,line:start,kind:'fence'})
     if(aside)pending.push(...aside)
     flush();p.blocks=out
     const style=settings(file.path)
@@ -980,9 +1035,20 @@ export async function prepareMigration(
   for(const p of Object.values(doc.pages))if(!p.blocks.length)p.blocks.push(block())
   validateDoc(doc)
   const media=[...attachments.values()]
-  const sourcePages=[...pages.keys()].sort().map(path=>pages.get(path)!.id)
-  return {doc,root,media,sourcePages,unresolved,separateRecordNotes,mediaBytes:media.reduce((n,m)=>n+m.src.size,0),
+  // Inline tables are folded into their parent. Receipts and source previews
+  // must point at that surviving host, not the discarded intermediate page.
+  const inlineHosts=new Map(inlines.map(({target,p})=>[target.id,p.id]))
+  const sourcePaths=[...pages.keys()].sort()
+  const sourcePages=sourcePaths.map(path=>{
+    const id=pages.get(path)!.id
+    return inlineHosts.get(id)||id
+  })
+  return {doc,root,media,sourcePages,sourcePaths,sourceFields,fieldCount,sourceWarnings,warningCount,unresolved,separateRecordNotes,mediaBytes:media.reduce((n,m)=>n+m.src.size,0),
     rows:Object.values(doc.pages).filter(p=>p.db).length,tables:Object.keys(doc.dbs).length,notes:notes.length}
+}
+export function markdownLoss(line:string):'heading'|'depth'|undefined{
+  if(/^\s*#{4,6}\s+/.test(line))return 'heading'
+  if(line.trim()&&(line.match(/^\s+/)?.[0]||'').replace(/\t/g,'  ').length>=18)return 'depth'
 }
 export async function saveMigration(
   plan: MigrationPlan,

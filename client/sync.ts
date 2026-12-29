@@ -358,18 +358,24 @@ export class Sync {
     const epoch = this.session.epoch
     const drafts = await cache.recoverable(this.access, S.rev, registryFloor(this.info))
     for (const edit of drafts) {
+      let verifyOnly = false
       if (this.pages) {
         if (!cache.valid() || !this.session.live || this.session.epoch !== epoch || isModal()) return
-        // Only a simple journal can be replayed without the workspace graph.
-        // In particular, never compare an empty placeholder with a real edit.
+        // A lost acknowledgement can leave a journal for rows and their
+        // database. Verify confirmed targets without loading unrelated notes.
+        // Only simple journals can actually be replayed on a partial graph.
         const pages = edit.delta?.pages
         const ids = Object.keys(pages ?? {})
-        if (ids.length !== 1 || Object.keys(edit.delta ?? {}).length !== 1 || !S.doc.pages[ids[0]] ||
-            S.doc.pages[ids[0]].database || S.doc.pages[ids[0]].db || !isRecord(pages) || !pages[ids[0]]) {
+        const dbs = edit.delta?.dbs
+        if (!ids.length || !isRecord(pages) || !ids.every(id => isId(id) && S.doc.pages[id] && pages[id]) ||
+            Object.keys(edit.delta ?? {}).some(k => k !== 'pages' && k !== 'dbs' && k !== 'page_order') ||
+            dbs !== undefined && (!isRecord(dbs) || !Object.keys(dbs).every(id => isId(id) && S.doc.dbs[id] && dbs[id]))) {
           void this.pages.drain()
           return
         }
-        if (!await this.pages.ensure(ids) || this.bodyPending(ids[0])) return
+        verifyOnly = ids.length !== 1 || Object.keys(edit.delta).length !== 1 ||
+          !!S.doc.pages[ids[0]].database || !!S.doc.pages[ids[0]].db
+        if (!await this.pages.ensure(ids) || ids.some(id => this.bodyPending(id))) return
       }
       if (!cache.valid() || !this.session.live || this.session.epoch !== epoch || this.dirty || this.pending || this.paused || isModal()) return
       const plan = () => planDraft(edit, S.doc, this.versions, this.info, S.rev, this.access)
@@ -378,6 +384,10 @@ export class Sync {
       if (candidate.status === 'current' || candidate.status === 'discard') {
         void cache.journalWrite(null, edit)
         continue
+      }
+      if (verifyOnly && this.pages) {
+        void this.pages.drain()
+        return
       }
       const resume = async () => {
         if (!cache.valid() || !this.session.live || this.paused) return

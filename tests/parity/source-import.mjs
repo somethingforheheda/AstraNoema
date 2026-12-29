@@ -176,17 +176,28 @@ test('highlights resume by source across exports and keep earlier versions and m
   assert.match(await inspect(p).first().innerText(),/新增 1 条，订正 1 条，已有 1 条/)
   await shot('book')
   // Interrupt the batch after the first write reached the disposable server.
-  const once=async r=>{
-    if(r.request().postDataJSON()?.action!=='commit')return r.continue()
-    const response=await r.fetch()
-    assert.equal(response.status(),200)
-    await p.keyboard.press('Escape')
-    await r.fulfill({response})
-  }
-  await p.route('**/api/team',once)
+  // Hold the actual reply until cancellation. Installing and removing a
+  // second route during a request can race the fixture's same-origin guard.
+  await p.evaluate(()=>{
+    const original=window.fetch
+    const pending=Promise.withResolvers()
+    window.resumeReply=()=>pending.resolve()
+    window.fetch=async function(url,options){
+      if(!String(url).endsWith('/api/team')||typeof options?.body!=='string'||
+         JSON.parse(options.body).action!=='commit')return original.call(window,url,options)
+      window.fetch=original
+      const response=await original.call(window,url,options)
+      window.savedStatus=response.status
+      await pending.promise
+      return response
+    }
+  })
   await Promise.all([saved(p),submit(p).click()])
-  await p.unroute('**/api/team',once)
+  await p.waitForFunction(()=>Number.isInteger(window.savedStatus))
+  assert.equal(await p.evaluate(()=>window.savedStatus),200)
+  await p.keyboard.press('Escape')
   await dialog(p).waitFor({state:'detached'})
+  await p.evaluate(()=>window.resumeReply())
   const partial=await captures(admin)
   assert.equal(partial.notes.length,1)
   assert.equal(partial.versions.length,2)

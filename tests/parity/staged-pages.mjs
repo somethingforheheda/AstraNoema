@@ -75,25 +75,53 @@ test('large cold starts prioritize the linked page, isolate delayed reads and pr
     let timer
     try { await Promise.race([first,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('no staged reads')),5000)})]) }
     finally { clearTimeout(timer) }
-    // Do not upload orphaned files or navigate to rejected import targets
-    // while only a subset of the notebook bodies has been received.
-    for(const kind of ['md','zip']){
+    // Only the selected text files are new roots. Keep the first page-body
+    // read blocked to prove neither saving nor replay waits for the library.
+    const importChoice=async heading=>{
       await tab.locator('#sidebar .bl-side-settings').click()
       await tab.locator('#dialog .bl-settings-nav-btn',{hasText:/^(导入|Import)$/}).click()
-      // Match the format heading. Both the ZIP description and the folder
-      // import mention Markdown, and the drop zone accepts several formats.
-      const heading=kind==='md'?/^Markdown (?:或纯文本|or plain text)$/:/^Notion .*\(\.zip\)$/
-      const choice=tab.locator('#dialog button.bl-set-card').filter({has:tab.locator('strong',{hasText:heading})})
-      if(kind==='md'){
-        const [picker]=await Promise.all([tab.waitForEvent('filechooser'),choice.click()])
-        await picker.setFiles({name:'blocked.md',mimeType:'text/markdown',buffer:Buffer.from('# 稍后导入')})
-      }else await choice.click()
-      await tab.locator('#toast').filter({hasText:/稍后再导入|before importing/}).waitFor()
-      await tab.locator('#dialog .modal').waitFor({state:'hidden'})
-      assert.equal(await tab.locator('#scroll [data-doc]').getAttribute('data-doc'),'focus301')
-      assert.equal(writes.length,0)
-      assert.equal(uploads.length,0)
+      return tab.locator('#dialog button.bl-set-card').filter({has:tab.locator('strong',{hasText:heading})})
     }
+    const chooseNotes=async files=>{
+      const choice=await importChoice(/^Markdown (?:或纯文本|or plain text)$/)
+      const [picker]=await Promise.all([tab.waitForEvent('filechooser'),choice.click()])
+      await picker.setFiles(files)
+    }
+    const single={name:'new.md',mimeType:'text/markdown',buffer:Buffer.from('# 新建笔记\n\n独立的文字')}
+    const plain={name:'plain.txt',mimeType:'text/plain',buffer:Buffer.from('  Literal text')}
+    for(const files of [[single],[plain,{...single,name:'other.md'}]]){
+      const pending=tab.waitForResponse(r=>r.url()===base+'/api/team'&&r.request().postDataJSON().action==='commit')
+      await chooseNotes(files)
+      assert.equal((await pending).status(),200)
+      const delta=writes.at(-1).delta
+      const ids=Object.keys(delta.pages)
+      assert.deepEqual(Object.keys(delta),['pages'])
+      assert.equal(ids.length,files.length)
+      assert.ok(ids.every(id=>!full.doc.pages[id]&&delta.pages[id].parent===null))
+      const root=ids.find(id=>delta.pages[id].title===(files.length===1?'新建笔记':'plain'))
+      await waitForEditor(tab,root)
+      await chooseNotes([...files].reverse())
+      await tab.locator('#dialog .import-replay').waitFor()
+      await tab.keyboard.press('Escape')
+      await tab.evaluate(()=>{location.hash='#/focus301'})
+      await waitForEditor(tab,'focus301')
+    }
+    await chooseNotes([plain,{name:'bad.md',mimeType:'text/markdown',buffer:Buffer.from([0,255,255])}])
+    await tab.locator('#toast').filter({hasText:/UTF|二进制|文本|编码/}).waitFor()
+    assert.equal(writes.length,2)
+    assert.equal(uploads.length,0)
+    assert.equal(batches.length,1)
+    const imported=await call('sync')
+    for(const [id,original] of Object.entries(full.doc.pages))assert.deepEqual(imported.doc.pages[id],original)
+    writes.length=0
+    // ZIP import still requires the complete graph before any upload.
+    const archive=await importChoice(/^Notion .*\(\.zip\)$/)
+    await archive.click()
+    await tab.locator('#toast').filter({hasText:/稍后再导入|before importing/}).waitFor()
+    await tab.locator('#dialog .modal').waitFor({state:'hidden'})
+    assert.equal(await tab.locator('#scroll [data-doc]').getAttribute('data-doc'),'focus301')
+    assert.equal(writes.length,0)
+    assert.equal(uploads.length,0)
     const input=tab.locator('#scroll [data-bid=b301] .rich')
     await input.fill('在后台补齐前输入的文字')
     await tab.waitForFunction(()=>document.querySelector('.edit-state')?.textContent?.includes('上次编辑'))

@@ -3,15 +3,16 @@ import {codeSpan, encodeTableCell} from './markdown-inline.js'
 import {pageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
 import {S, sessionOwner, activeWorkspaceName, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
-import {importFingerprint, openReceipt} from './import-receipt.js'
+import {importFingerprint, openReceipt, receiptDigest} from './import-receipt.js'
+import {applyCSV, checkMarkdown, issueLabels, mappingProof, outputProof, planCSV} from './import-plan.js'
 import {openSourceImport} from './source-import.js'
 import {openCalendarImport} from './calendar-import.js'
-import {clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
+import {clone, block, newPage, types, readOnly, display, visibleCols, delimited, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
 import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptEdit, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
-import {uniqueName, typeName} from './properties.js'
+import {typeName} from './properties.js'
 import {readZip, writeZip, directoryFiles} from './archive.js'
-import {prepareMigration, saveMigration, exportEntries, parseCSVTable, inferCSVColumnType, parseCSVCellValue, formatSafeCSV} from './migration.js'
+import {prepareMigration, saveMigration, exportEntries, parseCSVTable, inferCSVColumnType, formatSafeCSV} from './migration.js'
 import {partition, tracks} from './page-layout.js'
 import {widgetURL} from './page-widgets.js'
 import {isRecord, isBlob, stopAborted, collectAssetKeys, TransferError} from './backup.js'
@@ -237,11 +238,11 @@ function collectSubpages(root, seen = /* @__PURE__ */ new Set()) {
   if (!doc) return out;
   seen.add(root.id);
   const children = /* @__PURE__ */ new Map();
-  for (const row2 of Object.values(doc.pages)) {
-    if (!row2?.parent || row2.db || row2.template || row2.trash) continue;
-    let group = children.get(row2.parent);
-    if (!group) children.set(row2.parent, group = []);
-    group.push(row2);
+  for (const row of Object.values(doc.pages)) {
+    if (!row?.parent || row.db || row.template || row.trash) continue;
+    let group = children.get(row.parent);
+    if (!group) children.set(row.parent, group = []);
+    group.push(row);
   }
   const stack = [...children.get(root.id) || []].reverse();
   while (stack.length) {
@@ -607,6 +608,7 @@ async function importBackup(file) {
       modalHead(heading),
       div(
         "modal-body stack",
+        div("import-origin", validFile.name),
         div("", summary),
         ...warningNotes(sanitized.warnings),
         note(team ? "\u539F\u6709\u7B14\u8BB0\u4FDD\u6301\u4E0D\u53D8\u3002\u4EBA\u5458\u548C\u5171\u4EAB\u6743\u9650\u9700\u5728\u5BFC\u5165\u540E\u91CD\u65B0\u6307\u5B9A\u3002" : L("\u5F53\u524D\u5185\u5BB9\u4F1A\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u5386\u53F2\u7248\u672C\u4E2D\u3002\u4E5F\u53EF\u4EE5\u5148\u4E0B\u8F7D\u4E00\u4EFD\u5907\u4EFD\u3002", "The current workspace is kept in version history. You may also download it first.")),
@@ -619,11 +621,38 @@ async function importBackup(file) {
     reportTransferError(e);
   }
 }
-function parseCSV(text, file) {
+function locations(report, expand = true) {
+  if (!report.count) return;
+  const heading = L("\u9700\u6838\u5BF9 " + report.count + " \u9879\u8F6C\u6362", report.count + " conversions to review");
+  return h(
+    "details",
+    { class: "import-issues", open: expand },
+    h("summary", "", heading),
+    report.issues.map((item2) => {
+      const place = [item2.path, L("\u7B2C " + item2.line + " \u884C", "Line " + item2.line), item2.column ? L("\u7B2C " + item2.column + " \u5217", "Column " + item2.column) : ""];
+      return div(
+        "import-issue",
+        h("strong", "", place.filter(Boolean).join(" \xB7 ")),
+        span("", L(...issueLabels[item2.kind])),
+        item2.sample ? h("code", "", item2.sample) : null
+      );
+    }),
+    report.count > report.issues.length ? note(L("\u4EC5\u5217\u51FA\u524D " + report.issues.length + " \u9879\u3002", "Showing the first " + report.issues.length + " entries.")) : null
+  );
+}
+function sourceList(paths, targets) {
+  return h(
+    "details",
+    "import-sources",
+    h("summary", "", L("\u6765\u6E90\u6587\u4EF6", "Source files") + " \xB7 " + paths.length),
+    paths.slice(0, 120).map((name, i) => div("import-source", span("", name), span("", targets[i] || ""))),
+    paths.length > 120 ? note(L("\u4EC5\u5217\u51FA\u524D 120 \u4E2A\u6587\u4EF6\u3002", "Showing the first 120 files.")) : null
+  );
+}
+function parseCSV(text, file, origin) {
   if (typeof text !== "string") throw new TransferError("corrupt-source", L("CSV \u5185\u5BB9\u5FC5\u987B\u662F\u6587\u672C", "CSV content must be text"));
   if (text.includes("\0")) throw new TransferError("corrupt-source", L("CSV \u6587\u4EF6\u5305\u542B\u4E8C\u8FDB\u5236\u63A7\u5236\u5B57\u7B26\uFF0C\u65E0\u6CD5\u5BFC\u5165", "CSV contains binary null bytes"));
-  const parsed = parseCSVTable(text, file?.name || "", L("\u5217 ", "Column "), L("\u8868\u683C\u4E3A\u7A7A", "Empty table"));
-  return { top: parsed.top, rows: parsed.rows.filter((r) => r.some((v) => String(v || "").trim())) };
+  return parseCSVTable(text, file?.name || "", L("\u5217 ", "Column "), L("\u8868\u683C\u4E3A\u7A7A", "Empty table"), false, origin);
 }
 function canMergeCSV({ p, b, db }) {
   const { team, doc } = S, source = doc?.pages[db.page], host = doc?.pages[p.id];
@@ -643,20 +672,27 @@ function csvWritable(db, c) {
 function csvTarget(ctx) {
   const { team, store, pageId, peekId, doc } = S, user = team?.info.user.id, workspace = team?.info.workspace?.id;
   const source = ctx && doc?.pages[ctx.db.page];
+  const shape = ctx && JSON.stringify(ctx.db);
+  const rows = ctx?.db.order.map((id) => {
+    const p = doc?.pages[id];
+    return { id, p, confirmed: S.base?.pages[id], updated: p?.updated, title: p?.title };
+  });
+  const access = team?.access;
   return () => {
     if (S.team !== team || S.store !== store || S.doc !== doc || team?.ended || team?.paused || team?.public || team?.info.user.id !== user || team?.info.workspace?.id !== workspace) return false;
-    if (!ctx) return !team || team.info.canCreate;
-    return S.pageId === pageId && S.peekId === peekId && source === doc?.pages[ctx.db.page] && canMergeCSV(ctx);
+    if (!ctx) return !team || team.info.canCreate && team.access === access;
+    return S.pageId === pageId && S.peekId === peekId && source === doc?.pages[ctx.db.page] && canMergeCSV(ctx) && team?.access === access && shape === JSON.stringify(ctx.db) && !!rows?.every(({ id, p, confirmed, updated, title: title2 }) => p === doc?.pages[id] && confirmed === S.base?.pages[id] && updated === p?.updated && title2 === p?.title);
   };
 }
-function csvDialog(file, text, ctx, current) {
-  requireImportReady();
+async function csvDialog(file, text, ctx, current) {
   const stale = () => toast(L("\u5DE5\u4F5C\u533A\u3001\u76EE\u6807\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u5BFC\u5165\u3002", "The workspace, database or permissions changed. Reopen the import."));
   const initialDoc = S.doc;
   if (!current() || !initialDoc) return stale();
-  const { top, rows } = parseCSV(text, file);
+  const origin = { headers: [], heading: 1, lines: [], blanks: 0 };
+  const { top, rows } = parseCSV(text, file, origin);
   const db = ctx?.db;
   const people = S.team?.info?.people || [];
+  const directory = JSON.stringify(people);
   const allowNew = csvSchemaWritable(db);
   const shapes = new Map(db?.columns.map((c) => [c.id, c.type]) || []);
   const editableCols = db ? db.columns.filter((c) => csvWritable(db, c)) : [];
@@ -664,8 +700,10 @@ function csvDialog(file, text, ctx, current) {
   const hasExplicitTitleMatch = !!(titleCol && top.some((name) => name === titleCol.name));
   const claimed = /* @__PURE__ */ new Set();
   const fields = top.map((name, i) => {
-    const known = editableCols.find((c) => c.name === name && !claimed.has(c.id));
+    const matches = editableCols.filter((c) => c.name === name && !claimed.has(c.id));
+    const known = matches.length === 1 ? matches[0] : void 0;
     let target = known?.id || "";
+    if (matches.length > 1) target = "skip";
     if (!target && db?.columns.some((c) => c.name === name && !csvWritable(db, c))) target = "skip";
     if (!target && !i && db && titleCol && !hasExplicitTitleMatch && !claimed.has(titleCol.id)) target = titleCol.id;
     if (!target && !allowNew) target = "skip";
@@ -676,110 +714,183 @@ function csvDialog(file, text, ctx, current) {
   });
   const typeMeta = types;
   const typesList = Object.keys(types).filter((t) => !readOnly.includes(t) && !["relation", "file", "title", ...people.length ? [] : ["person"]].includes(t));
-  const controls = div("csv-fields");
+  const check = () => {
+    if (!current() || fields.some((f) => f.type === "person" || db?.columns.find((c) => c.id === f.target)?.type === "person") && directory !== JSON.stringify(S.team?.info.people || []) || db && fields.some((f) => {
+      if (!f.target) return !allowNew || !csvSchemaWritable(db);
+      if (f.target === "skip") return false;
+      const col = db.columns.find((c) => c.id === f.target);
+      return !col || !editableCols.includes(col) || !csvWritable(db, col) || shapes.get(f.target) !== col.type;
+    })) throw Error(L("\u5DE5\u4F5C\u533A\u3001\u76EE\u6807\u6570\u636E\u5E93\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u5BFC\u5165\u3002", "The workspace, database or permissions changed. Reopen the import."));
+  };
+  const receipt = await importReceipt("csv", [file], check, void 0, void 0, db?.id);
+  check();
+  const options = { people, allowNew, readOnly: db && S.team ? S.team.info.readOnly[db.id] || [] : [] };
+  const convert = () => planCSV(file.name, { top, rows, origin }, fields, db, options);
+  let plan = convert();
+  const firstMapping = receipt?.previous?.mapping ? await mappingProof(plan) : void 0;
+  check();
+  if (!await confirmNewImport(receipt, check, { mapping: firstMapping, merge: !!db, path: file.name })) return;
+  check();
+  const owns = sessionOwner(), landing = S.pageId, peek = S.peekId;
+  const controls = div("csv-fields"), summary = div("import-csv-summary");
+  const buildSummary = () => {
+    const report = locations(plan);
+    const detail = plan.columns.map((c, i) => div(
+      "import-source",
+      span("", i + 1 + " \xB7 " + (origin.headers[i] || L("\u7A7A\u5217\u540D", "Blank header"))),
+      span("", c ? c.name + " \xB7 " + typeName(c.type) : L("\u8DF3\u8FC7", "Skip"))
+    ));
+    summary.replaceChildren(h("details", "import-sources", h("summary", "", L("\u539F\u59CB\u5B57\u6BB5\u4E0E\u76EE\u6807\u5C5E\u6027", "Source and destination fields") + " \xB7 " + top.length), ...detail));
+    if (report) summary.append(report);
+  };
+  function refresh() {
+    if (!current()) return stale();
+    plan = convert();
+    buildSummary();
+  }
+  const destinations = editableCols.map((c, i) => [
+    c.id,
+    editableCols.some((o) => o !== c && o.name === c.name) ? c.name + " \xB7 " + (i + 1) + " \xB7 " + typeName(c.type) : c.name,
+    { icon: typeMeta[c.type]?.[2] }
+  ]);
   function draw() {
     controls.replaceChildren(...fields.map((f, i) => {
       const name = input(f.name, L("\u540D\u79F0", "Name"), (v) => {
         f.name = v;
-      });
-      const kind = select((!db && !i ? ["title"] : typesList).map((k) => [k, typeName(k), { icon: typeMeta[k]?.[2] }]), f.type, (next) => {
-        f.type = next;
-      }, "input", { label: L("\u5217\u7C7B\u578B", "Column type") + " \xB7 " + f.name });
-      const mapping = db ? select([...allowNew ? [["", L("\u65B0\u5EFA\u5217", "New property")]] : [], ["skip", L("\u8DF3\u8FC7", "Skip")], ...editableCols.map((c) => [c.id, c.name, { icon: typeMeta[c.type]?.[2] }])], f.target, (id) => {
-        f.target = id;
-        draw();
-      }, "input", { label: L("\u5BFC\u5165\u5230", "Import into") + " \xB7 " + f.name }) : null;
+      }, { readOnly: !!f.target, onchange: refresh });
+      const kind = select(
+        (!db && !i ? ["title"] : typesList).map((k) => [k, typeName(k), { icon: typeMeta[k]?.[2] }]),
+        f.type,
+        (next) => {
+          f.type = next;
+          refresh();
+        },
+        "input",
+        { label: L("\u5217\u7C7B\u578B", "Column type") + " \xB7 " + f.name }
+      );
+      const mapping = db ? select(
+        [...allowNew ? [["", L("\u65B0\u5EFA\u5217", "New property")]] : [], ["skip", L("\u8DF3\u8FC7", "Skip")], ...destinations],
+        f.target,
+        (id) => {
+          f.target = id;
+          draw();
+          refresh();
+        },
+        "input",
+        { label: L("\u5BFC\u5165\u5230", "Import into") + " \xB7 " + top[i] }
+      ) : null;
       return div("row", name, mapping, !f.target ? kind : null);
     }));
   }
-  function run() {
-    if ($("#dialog .modal") !== dialog) return;
-    if (!current()) return stale();
-    const add = allowNew && csvSchemaWritable(db);
-    if (db && fields.some((f) => {
-      if (!f.target) return !add;
-      if (f.target === "skip") return false;
-      const col2 = db.columns.find((c) => c.id === f.target);
-      return !col2 || !editableCols.includes(col2) || !csvWritable(db, col2) || shapes.get(f.target) !== col2.type;
-    })) return stale();
+  let busy = false;
+  async function run() {
+    if ($("#dialog .modal") !== dialog || busy) return;
     const mapped = fields.map((f) => f.target).filter((id) => id && id !== "skip");
     if (new Set(mapped).size !== mapped.length) return toast(L("\u8BF7\u5C06\u5404\u5217\u6620\u5C04\u5230\u4E0D\u540C\u7684\u5C5E\u6027", "Choose a different property for each column"));
     if (fields.every((f) => f.target === "skip")) return toast(L("\u8BF7\u81F3\u5C11\u5BFC\u5165\u4E00\u5217", "Choose at least one column"));
-    let target, applied = false;
-    change(L("\u5BFC\u5165 CSV", "Import CSV"), () => {
-      const doc = S.doc;
-      if (!doc) return;
-      let table = db;
-      if (!table) {
-        const created = newPage((file.name || "").replace(/\.[^.]*$/, ""), null, { database: true, full: true });
-        target = created;
-        doc.pages[created.id] = created;
-        const dbBlock = createDB(doc, created, created.title, []);
-        created.blocks = [dbBlock];
-        table = dbBlock.db ? doc.dbs[dbBlock.db] : void 0;
+    if (db && !rows.length) return toast(L("\u6CA1\u6709\u53EF\u8FFD\u52A0\u7684\u8BB0\u5F55", "No records to append"));
+    const live = () => {
+      if ($("#dialog .modal") !== dialog) throw new DOMException("Cancelled", "AbortError");
+      check();
+    };
+    async function add() {
+      live();
+      const { host, records } = plan;
+      const pages2 = host ? [host, ...records] : records;
+      const ids = pages2.map((p) => p.id), dbIds = host ? [plan.db.id] : [];
+      checkImportPages(ids, dbIds);
+      if (receipt) {
+        await flush();
+        live();
+        if (S.team && !await S.team.connected() || S.disconnected || S.status !== "saved")
+          throw Error(L("\u8BF7\u5728\u4FDD\u5B58\u5B8C\u6210\u540E\u91CD\u8BD5", "Wait until changes are saved and retry"));
+        live();
+        const [mapping, output] = await Promise.all([mappingProof(plan), outputProof(pages2)]);
+        live();
+        checkImportPages(ids, dbIds);
+        await receipt.prepare(ids[0], { mapping, output });
+        live();
+        await receipt.submitted(ids);
+        live();
+        checkImportPages(ids, dbIds);
       }
-      if (!table) return;
-      const mapping = fields.map((f, i) => {
-        if (f.target === "skip") return null;
-        if (f.target) return table.columns.find((c) => c.id === f.target) || null;
-        const newCol = col(!db && !i ? "title" : f.type === "title" ? "text" : f.type, uniqueName(table, f.name || top[i]));
-        table.columns.push(newCol);
-        return newCol;
-      });
-      const protectedIds = db && S.team ? S.team.info.readOnly[db.id] || [] : [];
-      for (const cells of rows) {
-        const p = row(doc, table);
-        for (const id of protectedIds) delete p.props[id];
-        cells.forEach((v, i) => {
-          if (!S.doc || !mapping[i]) return;
-          setCell(S.doc, p, mapping[i], parseCSVCellValue(S.doc, mapping[i], v, { people: S.team?.info.people || [], add }));
-        });
+      let applied = false;
+      change(L("\u5BFC\u5165 CSV", "Import CSV"), () => {
+        applyCSV(S.doc, plan, db);
+        applied = true;
+      }, !!ctx, null, "", "loaded");
+      if (!applied) return;
+      closeModal();
+      if (receipt || host) {
+        await flush();
+        if (!owns()) return;
+        const confirmed = S.base?.dbs[plan.db.id];
+        const order = new Set(confirmed?.order);
+        if (S.status !== "saved" || !confirmed || !ids.every((id) => S.base?.pages[id]) || records.some((p) => !order.has(p.id)))
+          throw Error(L("\u672A\u786E\u8BA4\u5BFC\u5165\uFF0C\u8BF7\u6838\u5BF9\u540C\u6B65\u540E\u91CD\u9009\u540C\u4E00\u6587\u4EF6\u3002", "Import unconfirmed. Check sync and reselect this file."));
+        await receipt?.committed();
+        if (host && owns() && S.pageId === landing && S.peekId === peek && S.doc?.pages[host.id] && hasPageAccess(S.doc.pages[host.id]))
+          S.navigate(S.doc.pages[host.id]);
       }
-      applied = true;
-    }, !!ctx, null);
-    if (!applied) return;
-    closeModal();
-    if (target) S.navigate(target);
-    toast(L("\u5BFC\u5165\u4E86 ", "Imported ") + rows.length + L(" \u6761\u8BB0\u5F55", " pages"));
+      if (owns()) toast(L("\u5BFC\u5165\u4E86 " + rows.length + " \u6761\u8BB0\u5F55", "Imported " + rows.length + " records"));
+    }
+    try {
+      live();
+      busy = true;
+      controls.inert = true;
+      submit.disabled = true;
+      if (receipt) await receipt.exclusive(add);
+      else await add();
+    } catch (e) {
+      if (owns()) reportTransferError(e);
+    } finally {
+      busy = false;
+      controls.inert = false;
+      submit.disabled = false;
+    }
   }
   draw();
+  buildSummary();
+  const submit = btn(null, L("\u5BFC\u5165", "Import"), () => void run(), "btn primary");
   const dialog = modal([
     modalHead((db ? L("\u5408\u5E76 CSV", "Merge CSV") : L("\u5BFC\u5165\u6570\u636E\u5E93", "Import database")) + " \xB7 " + rows.length + L(" \u884C", " rows")),
-    div("modal-body stack", note(L("\u7B2C\u4E00\u884C\u7528\u4F5C\u5217\u540D\u3002\u68C0\u67E5\u5217\u7C7B\u578B\u540E\u5BFC\u5165\u3002", "First row is used for headers. Check each type before importing.")), controls),
-    div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), btn(null, L("\u5BFC\u5165", "Import"), run, "btn primary"))
-  ], { width: 540 });
+    div(
+      "modal-body stack",
+      div("import-origin", file.name + " \u2192 " + (db?.title || L("\u65B0\u6570\u636E\u5E93", "New database"))),
+      note(L("\u7B2C " + origin.heading + " \u884C\u7528\u4F5C\u5217\u540D\u3002\u68C0\u67E5\u5217\u7C7B\u578B\u540E\u5BFC\u5165\u3002", "Line " + origin.heading + " contains headers. Check each type before importing.")),
+      origin.blanks ? note(L("\u8DF3\u8FC7 " + origin.blanks + " \u4E2A\u7A7A\u884C\u3002", "Omitting " + origin.blanks + " blank rows.")) : null,
+      controls,
+      summary,
+      !receipt ? note(L("\u5F53\u524D\u6D4F\u89C8\u5668\u65E0\u6CD5\u4FDD\u7559\u5BFC\u5165\u56DE\u6267\u3002", "Import receipts are unavailable in this browser.")) : null
+    ),
+    div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), submit)
+  ], { width: 560 });
 }
 async function chooseCSV(ctx) {
-  try {
-    requireImportReady();
-  } catch (e) {
-    reportTransferError(e);
-    return;
-  }
   const current = csvTarget(ctx);
   if (!current()) return toast(L("\u5F53\u524D\u6CA1\u6709\u5BFC\u5165\u6743\u9650", "Import is not available"));
   const [file] = await pickFiles(".csv,.tsv");
   if (!file) return;
   try {
     const maxBytes = Number(S.store?.config?.maxDocument) || DEFAULT_TEXT_MAX;
-    csvDialog(file, await readUtf8Text(validateImportFile(file, "csv", { maxBytes }), file.name, maxBytes), ctx, current);
+    await csvDialog(file, await readUtf8Text(validateImportFile(file, "csv", { maxBytes }), file.name, maxBytes), ctx, current);
   } catch (e) {
     reportTransferError(e);
   }
 }
-function importTarget() {
+function importTarget(kind = "archive") {
   const team = S.team, store = S.store, actor = team?.info.user.id, workspace = team?.info.workspace?.id;
   const check = () => {
     if (store !== S.store || team !== S.team || team?.ended || team?.paused || team?.info.user.id !== actor || team?.info.workspace?.id !== workspace)
       throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
-    requireImportReady();
+    if (kind === "archive") requireImportReady();
     if (team?.public) throw Error(L("\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u65B0\u5EFA\u9875\u9762\u6743\u9650", "You do not have permission to create pages"));
     if (S.team && !S.team.canNew(null)) throw new DOMException("\u5DF2\u53D6\u6D88", "AbortError");
   };
   check();
   return check;
 }
-async function importReceipt(kind, files, check, signal, progress) {
+async function importReceipt(kind, files, check, signal, progress, target = "") {
   const store = S.store, team = S.team;
   const context = team ? await team.importScope?.() : store?.local ? {
     db: store.local,
@@ -791,12 +902,26 @@ async function importReceipt(kind, files, check, signal, progress) {
   if (!context) return;
   const id = await importFingerprint(kind, files, signal, progress);
   check();
+  if (id && (kind === "notes" || kind === "csv")) {
+    const source = await receiptDigest([kind, target, files.map((file) => file.name.normalize("NFC")).sort()]);
+    const fingerprint = kind === "csv" ? await receiptDigest([kind, target, /\.tsv$/i.test(files[0].name), id]) : id;
+    check();
+    return openReceipt(context, fingerprint, source);
+  }
   return openReceipt(context, id);
 }
-async function confirmNewImport(receipt, check) {
-  const prior = receipt?.previous;
+async function confirmNewImport(receipt, check, info) {
+  const prior = receipt?.previous || receipt?.sameName;
   if (!receipt || !prior || prior.phase === "preparing") return true;
-  const known = await receipt.targets();
+  const different = !receipt.previous;
+  const known = different ? [] : await receipt.targets();
+  check();
+  if (info && S.team) {
+    if (!await S.team.connected()) throw Error(L("\u8BF7\u5148\u6062\u590D\u8FDE\u63A5\uFF0C\u6838\u5BF9\u4E0A\u6B21\u5BFC\u5165\u3002", "Reconnect to verify the last import."));
+    check();
+    const ready = S.team.waitForPages?.(known.filter((id) => S.team?.bodyPending?.(id)));
+    if (ready && !await ready) throw Error(L("\u5BFC\u5165\u7684\u9875\u9762\u8FD8\u5728\u52A0\u8F7D\u3002", "Imported pages are still loading."));
+  }
   check();
   const target = (id) => {
     const doc = S.doc;
@@ -805,7 +930,15 @@ async function confirmNewImport(receipt, check) {
   };
   const available = [...new Set(known)].filter((id) => target(id));
   const existing = target(prior.root) || target(available[0]);
-  const heading = existing ? L("\u5DF2\u5BFC\u5165\u8FD9\u6279\u6587\u4EF6", "Already imported") : prior.phase === "submitted" ? L("\u4E0A\u6B21\u63D0\u4EA4\u8FD8\u9700\u6838\u5BF9", "Check the previous import") : L("\u4E0A\u6B21\u5BFC\u5165\u7684\u9875\u9762\u5DF2\u4E0D\u53EF\u7528", "Previous import unavailable");
+  const incomplete = !different && (!known.length || available.length !== new Set(known).size || !target(prior.root));
+  const edited = !different && !incomplete && prior.output && prior.output !== await outputProof(known.map((id) => target(id)));
+  const remapped = !!(info?.mapping && prior.mapping && info.mapping !== prior.mapping);
+  check();
+  if (!different && prior.phase === "submitted" && prior.output && !incomplete && !edited && known.every((id) => S.base?.pages[id])) {
+    if (prior.output === await outputProof(known.map((id) => S.base.pages[id]))) await receipt.committed();
+    check();
+  }
+  const heading = different ? L("\u540C\u540D\u6587\u4EF6\u5185\u5BB9\u5DF2\u53D8\u5316", "Same filename, different contents") : existing ? L("\u5DF2\u5BFC\u5165\u8FD9\u6279\u6587\u4EF6", "Already imported") : prior.phase === "submitted" ? L("\u4E0A\u6B21\u63D0\u4EA4\u8FD8\u9700\u6838\u5BF9", "Check the previous import") : L("\u4E0A\u6B21\u5BFC\u5165\u7684\u9875\u9762\u5DF2\u4E0D\u53EF\u7528", "Previous import unavailable");
   return new Promise((resolve) => {
     const open = existing && btn(null, L("\u6253\u5F00\u539F\u9875", "Open page"), () => {
       try {
@@ -821,12 +954,21 @@ async function confirmNewImport(receipt, check) {
     modal(
       [
         modalHead(heading),
-        div("modal-body", existing ? note(available.length ? L("\u627E\u5230\u4E86 " + available.length + " \u4E2A\u6587\u4EF6\u5BF9\u5E94\u7684\u9875\u9762\u3002\u6253\u5F00\u539F\u9875\u53EF\u4FDD\u7559\u540E\u7EED\u7F16\u8F91\u3002", "Located pages for " + available.length + " files. Open the original to keep your edits.") : L("\u6253\u5F00\u539F\u9875\u53EF\u4FDD\u7559\u540E\u7EED\u7F16\u8F91\u3002", "Open the original to keep your edits.")) : note(L("\u8BF7\u5148\u786E\u8BA4\u540C\u6B65\u72B6\u6001\u548C\u56DE\u6536\u7AD9\u3002\u53E6\u5B58\u4E00\u4EFD\u4F1A\u521B\u5EFA\u65B0\u7684\u72EC\u7ACB\u9875\u9762\u3002", "Check sync and trash first. Saving a copy creates new pages."))),
+        div(
+          "modal-body",
+          info ? div("import-origin", info.path) : null,
+          different ? note(L("\u540C\u540D\u6587\u4EF6\u66FE\u7ECF\u5BFC\u5165\u3002\u8BF7\u6838\u5BF9\u7248\u672C\uFF0C\u539F\u6709\u5185\u5BB9\u4F1A\u4FDD\u7559\u3002", "A file with this name was imported before. Check the version. Existing content will be kept.")) : null,
+          incomplete ? note(L("\u4E0A\u6B21\u5BFC\u5165\u7684\u90E8\u5206\u8BB0\u5F55\u6216\u56DE\u6267\u4E0D\u53EF\u7528\u3002\u8BF7\u5148\u68C0\u67E5\u6743\u9650\u3001\u56DE\u6536\u7AD9\u548C\u4FDD\u5B58\u72B6\u6001\u3002", "Some earlier records or receipts are missing. Check access, trash and sync.")) : null,
+          edited ? note(L("\u5BFC\u5165\u540E\u7684\u5185\u5BB9\u6216\u4F4D\u7F6E\u5DF2\u53D8\u5316\uFF0C\u6253\u5F00\u539F\u9875\u53EF\u6838\u5BF9\u540E\u7EED\u7F16\u8F91\u3002", "The imported content or its location changed. Open the original to review edits.")) : null,
+          remapped ? note(L("\u5F53\u524D\u9ED8\u8BA4\u5B57\u6BB5\u6620\u5C04\u4E0E\u4E0A\u6B21\u4E0D\u540C\u3002", "The current default mapping differs from the last import.")) : null,
+          info?.merge ? note(L("\u518D\u6B21\u8FFD\u52A0\u4F1A\u521B\u5EFA\u65B0\u7684\u8BB0\u5F55\uFF0C\u4E0D\u4F1A\u66FF\u6362\u5DF2\u6709\u8BB0\u5F55\u3002", "Appending again creates new records and keeps the existing ones.")) : null,
+          existing ? !different && !edited && !incomplete ? note(L("\u5DF2\u627E\u5230\u4E0A\u6B21\u5BFC\u5165\u7684\u5185\u5BB9\uFF0C\u6253\u5F00\u539F\u9875\u5373\u53EF\u67E5\u770B\u3002", "Open the original to review your earlier import.")) : null : note(L("\u8BF7\u5148\u786E\u8BA4\u540C\u6B65\u72B6\u6001\u548C\u56DE\u6536\u7AD9\u3002\u53E6\u5B58\u4E00\u4EFD\u4F1A\u521B\u5EFA\u65B0\u7684\u72EC\u7ACB\u9875\u9762\u3002", "Check sync and trash first. Saving a copy creates new pages."))
+        ),
         div(
           "modal-foot",
           btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn subtle"),
           grow(),
-          btn(null, L("\u53E6\u5B58\u4E00\u4EFD", "Import another copy"), () => {
+          btn(null, info?.merge ? L("\u518D\u8FFD\u52A0\u4E00\u4EFD", "Append another copy") : L("\u53E6\u5B58\u4E00\u4EFD", "Import another copy"), () => {
             resolve(true);
             closeModal();
           }, "btn border"),
@@ -843,7 +985,8 @@ function checkImportPages(ids, dbs = []) {
   if (S.status === "conflict") throw new TransferError("conflict", L("\u8BF7\u5148\u5904\u7406\u4FDD\u5B58\u51B2\u7A81", "Resolve save conflicts first"));
 }
 async function filesToNotes(files) {
-  const check = importTarget();
+  const check = importTarget("notes");
+  const owns = sessionOwner(), landing = S.pageId, peek = S.peekId;
   if (!Array.isArray(files) || !files.length) return;
   const maxDoc = Number(S.store?.config?.maxDocument) || 0, maxSingle = maxDoc || DEFAULT_TEXT_MAX;
   let totalBytes = 0;
@@ -852,37 +995,84 @@ async function filesToNotes(files) {
     if (maxDoc && (totalBytes += v.size) > maxDoc) throw new TransferError("limit", L("\u6240\u9009\u6587\u4EF6\u603B\u5927\u5C0F\u8D85\u8FC7\u5DE5\u4F5C\u533A\u5BB9\u91CF\u9650\u5236", "Selected files exceed workspace size limit"));
     return v;
   });
-  const notes = await Promise.all(validated.map(async (file) => {
-    const parsed = parseImportedNote(await readUtf8Text(file, file.name || "", maxSingle), file.name || "");
+  const report = { count: 0, issues: [] };
+  const first = /* @__PURE__ */ new Set(), repeated = /* @__PURE__ */ new Set();
+  for (const file of files) {
+    if (first.has(file.name)) repeated.add(file.name);
+    first.add(file.name);
+  }
+  const names = files.map((file, i) => repeated.has(file.name) ? file.name + " \xB7 #" + (i + 1) : file.name);
+  const notes = await Promise.all(validated.map(async (file, i) => {
+    const source = await readUtf8Text(file, file.name || "", maxSingle);
+    const parsed = parseImportedNote(source, file.name || "");
+    if (!/\.txt$/i.test(file.name || "")) checkMarkdown(report, names[i], source, parsed.body);
     const p = newPage(parsed.title, null, { full: !!pref.defaultFull, small: !!pref.defaultSmall });
     p.blocks = parseMarkdown(parsed.body, /\.txt$/i.test(file.name || "") ? "lines" : "markdown");
     if (!p.blocks.length) p.blocks = [block()];
     return p;
   }));
   if (!notes.length) return;
-  const receipt = files.length > 1 ? await importReceipt("notes", files, check) : void 0;
+  const receipt = await importReceipt("notes", files, check);
   check();
-  if (!await confirmNewImport(receipt, check)) return;
+  if (!await confirmNewImport(receipt, check, { path: files.length === 1 ? names[0] : L(files.length + " \u4E2A\u6587\u4EF6", files.length + " files") })) return;
+  check();
+  const titles = notes.map((p) => p.title);
+  const details = () => div("modal-body stack", sourceList(names, titles), locations(report));
+  if (report.count) {
+    const confirmed = await new Promise((resolve) => {
+      modal(
+        [modalHead(L("\u6838\u5BF9\u7B14\u8BB0\u8F6C\u6362", "Review note conversion")), details(), div(
+          "modal-foot",
+          btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"),
+          btn(null, L("\u786E\u8BA4\u5BFC\u5165", "Import"), () => {
+            resolve(true);
+            closeModal();
+          }, "btn primary")
+        )],
+        { width: 520, cls: "import-notes", close: () => resolve(false) }
+      );
+    });
+    if (!confirmed) return;
+  }
+  const sorted = notes.map((p, i) => ({ name: files[i].name, p })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0).map((r) => r.p);
+  const proof = receipt ? await outputProof(sorted) : void 0;
+  check();
   const add = async () => {
     check();
     const ids = notes.map((n) => n.id);
+    if (receipt) {
+      await flush();
+      check();
+      if (S.team && !await S.team.connected() || S.disconnected || S.status !== "saved")
+        throw Error(L("\u8BF7\u5728\u4FDD\u5B58\u5B8C\u6210\u540E\u91CD\u8BD5", "Wait until changes are saved and retry"));
+      check();
+    }
     checkImportPages(ids);
-    await receipt?.prepare(notes[0].id);
+    await receipt?.prepare(notes[0].id, { output: proof });
     check();
-    await receipt?.submitted(notes.map((p, i) => ({ name: files[i].name, id: p.id })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0).map((row2) => row2.id));
+    await receipt?.submitted(sorted.map((p) => p.id));
     check();
     checkImportPages(ids);
+    const scope = S.doc?.home ? { create: ids } : "loaded";
     change(L("\u5BFC\u5165\u7B14\u8BB0", "Import notes"), () => {
       const doc = S.doc;
       if (!doc) return;
       for (const p of notes) doc.pages[p.id] = p;
       if (!doc.home) doc.home = notes[0].id;
-    }, false, null);
+    }, false, null, "", scope);
     if (!ids.every((id) => S.doc?.pages[id])) return;
-    S.navigate(notes[0]);
     await flush();
     check();
-    if (receipt && S.status === "saved" && ids.every((id) => S.base?.pages[id])) await receipt.committed();
+    if (S.status !== "saved" || !ids.every((id) => S.base?.pages[id]))
+      throw Error(L("\u672A\u786E\u8BA4\u5BFC\u5165\uFF0C\u8BF7\u6838\u5BF9\u540C\u6B65\u540E\u91CD\u9009\u540C\u4E00\u6587\u4EF6\u3002", "Import unconfirmed. Check sync and reselect this file."));
+    await receipt?.committed();
+    check();
+    const target = S.doc?.pages[notes[0].id];
+    if (target && S.pageId === landing && S.peekId === peek && hasPageAccess(target) && !trashed(S.doc, target)) S.navigate(target);
+    if (owns() && S.status === "saved") toast(L("\u5DF2\u5BFC\u5165 " + notes.length + " \u9875", "Imported " + notes.length + " pages"), L("\u67E5\u770B\u6765\u6E90", "View sources"), () => {
+      if (owns() && ids.every((id) => S.doc?.pages[id] && hasPageAccess(S.doc.pages[id]) && !trashed(S.doc, S.doc.pages[id])))
+        modal([modalHead(L("\u5BFC\u5165\u6765\u6E90", "Import sources")), details()], { width: 520 });
+    }, 5200);
   };
   if (receipt) await receipt.exclusive(add);
   else await add();
@@ -1062,6 +1252,19 @@ async function importExported(folder = false, presetFiles = null) {
         field(L("\u9875\u9762\u540D\u79F0", "Page title"), name),
         line(),
         rows.map(([key, n]) => div("row", span("", key), grow(), span("meta", n))),
+        plan.sourcePaths && plan.sourcePages ? sourceList(plan.sourcePaths, plan.sourcePages.map((id) => plan.doc.pages[id]?.title || "")) : null,
+        plan.sourceFields?.length ? h(
+          "details",
+          "import-sources import-archive-fields",
+          h("summary", "", L("\u539F\u59CB\u5B57\u6BB5\u4E0E\u76EE\u6807\u5C5E\u6027", "Source and destination fields") + " \xB7 " + plan.fieldCount),
+          plan.sourceFields.map((field2) => div(
+            "import-source",
+            span("", field2.path + " \xB7 " + field2.column + " \xB7 " + (field2.source || L("\u7A7A\u5217\u540D", "Blank header"))),
+            span("", field2.name + " \xB7 " + typeName(field2.type))
+          )),
+          (plan.fieldCount || 0) > 120 ? note(L("\u4EC5\u5217\u51FA\u524D 120 \u4E2A\u5B57\u6BB5\u3002", "Showing the first 120 fields.")) : null
+        ) : null,
+        plan.sourceWarnings?.length ? locations({ issues: plan.sourceWarnings, count: plan.warningCount || plan.sourceWarnings.length }) : null,
         plan.root.columnLayout ? note(L("\u5DF2\u8BFB\u53D6\u5206\u680F\u5E03\u5C40\u3001\u9875\u9762\u56FE\u6807\u548C\u6570\u636E\u5E93\u89C6\u56FE\u3002", "Column layout, icons and database views loaded.")) : plan.notes > 1 ? note(L("\u6309\u76EE\u5F55\u8FD8\u539F\u9875\u9762\u5C42\u7EA7\u3002\u666E\u901A Markdown \u5BFC\u51FA\u4E0D\u5305\u542B\u539F\u59CB\u5C01\u9762\u3001\u5206\u680F\u548C\u89C6\u56FE\u8BBE\u7F6E\u3002", "Folders restore the page hierarchy. Plain Markdown omits cover, column and view settings.")) : null,
         plan.unresolved ? note(plan.unresolved + L(" \u4E2A\u672C\u5730\u94FE\u63A5\u627E\u4E0D\u5230\u6587\u4EF6\uFF0C\u5C06\u4FDD\u7559\u539F\u6587\u3002", " unresolved local links will remain as text.")) : null,
         plan.separateRecordNotes ? note(plan.separateRecordNotes + L(" \u4EFD\u6B63\u6587\u65E0\u6CD5\u533A\u5206\u5BF9\u5E94\u7684\u540C\u540D\u8BB0\u5F55\uFF0C\u5C06\u4FDD\u7559\u4E3A\u72EC\u7ACB\u9875\u9762\u3002", " record notes have ambiguous titles and will be kept as separate pages.")) : null,
@@ -1104,7 +1307,7 @@ async function handleDroppedFiles(fileList) {
     const current = csvTarget();
     try {
       const maxBytes = Number(S.store?.config?.maxDocument) || DEFAULT_TEXT_MAX;
-      csvDialog(csv, await readUtf8Text(validateImportFile(csv, "csv", { maxBytes }), csv.name, maxBytes), null, current);
+      await csvDialog(csv, await readUtf8Text(validateImportFile(csv, "csv", { maxBytes }), csv.name, maxBytes), null, current);
     } catch (e) {
       reportTransferError(e);
     }

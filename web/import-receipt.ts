@@ -4,7 +4,9 @@ import {uid} from './model.js'
 
 export type ReceiptScope={db:IDBDatabase,store:string,scope:string,active:()=>boolean}
 type Phase='preparing'|'submitted'|'committed'
-type Receipt={version:1,fingerprint:string,attempt:string,stamp:string,phase:Phase,root:string,at:number,completed:number}
+type Receipt={version:1,fingerprint:string,attempt:string,stamp:string,phase:Phase,root:string,at:number,completed:number,
+  source?:string,mapping?:string,output?:string}
+type Proof=Pick<Receipt,'mapping'|'output'>
 type Item={asset:string,size:number}
 const retention=30*86400000
 const maxReceipts=20
@@ -15,6 +17,7 @@ function validReceipt(value:unknown):value is Receipt{
   const r=value as Partial<Receipt>
   return r.version===1&&validHash(r.fingerprint)&&validId(r.attempt)&&validId(r.stamp)&&validId(r.root)&&
     (r.phase==='preparing'||r.phase==='submitted'||r.phase==='committed')&&Number.isSafeInteger(r.at)&&
+    [r.source,r.mapping,r.output].every(v=>v===undefined||validHash(v))&&
     typeof r.completed==='number'&&Number.isSafeInteger(r.completed)&&r.completed>=0&&r.completed<65535
 }
 function abort(){throw new DOMException('已取消','AbortError')}
@@ -23,11 +26,14 @@ async function hash(bytes:BufferSource){
   const digest=await crypto.subtle.digest('SHA-256',bytes)
   return Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')
 }
+export function receiptDigest(value:unknown){
+  return hash(enc.encode(JSON.stringify(value)))
+}
 
 // Hash bounded slices. A renamed ZIP is the same source, while folder paths
 // and individual Markdown names affect page hierarchy and titles.
 export async function importFingerprint(
-  kind:'zip'|'folder'|'notes', files:readonly File[], signal?:AbortSignal,
+  kind:'zip'|'folder'|'notes'|'csv', files:readonly File[], signal?:AbortSignal,
   progress?:(index:number,count:number,name:string,ratio:number)=>void,
 ){
   if(!globalThis.crypto?.subtle||!files.length)return
@@ -41,7 +47,7 @@ export async function importFingerprint(
       parts.push(await hash(await file.slice(start,end).arrayBuffer()))
       progress?.(i,files.length,file.name,end/file.size)
     }
-    const path=kind==='zip'?'':kind==='folder'?file.webkitRelativePath||file.name:file.name
+    const path=kind==='zip'||kind==='csv'?'':kind==='folder'?file.webkitRelativePath||file.name:file.name
     list.push(await hash(enc.encode(JSON.stringify([path,file.size,parts]))))
   }
   if(signal?.aborted)abort()
@@ -57,16 +63,21 @@ export class ImportReceipt {
   private readonly header:string
   private readonly assets:string
   private current?:Receipt
+  private related?:Receipt
+  private readonly source?:string
   private readonly context:ReceiptScope
   private readonly fingerprint:string
-  constructor(context:ReceiptScope,fingerprint:string){
+  constructor(context:ReceiptScope,fingerprint:string,source?:string){
     this.context=context
     this.fingerprint=fingerprint
+    if(source!==undefined&&!validHash(source))throw Error('无法核对导入来源')
+    this.source=source
     this.prefix=context.scope+'\0import-v1\0'
     this.header=this.prefix+'m\0'+fingerprint
     this.assets=this.prefix+'a\0'+fingerprint+'\0'
   }
   get previous(){return this.current}
+  get sameName(){return this.related}
   private check(){
     if(!this.context.active())abort()
   }
@@ -91,7 +102,10 @@ export class ImportReceipt {
         if(!this.context.active()){table.transaction.abort();return}
         const rows=all.result.filter(validReceipt).sort((a,b)=>b.at-a.at)
         for(const [i,r] of rows.entries()){
-          if(Date.now()-r.at<=retention&&(i<maxReceipts||r.fingerprint===this.fingerprint))continue
+          if(Date.now()-r.at<=retention&&(i<maxReceipts||r.fingerprint===this.fingerprint)){
+            if(!this.related&&this.source&&r.source===this.source&&r.fingerprint!==this.fingerprint&&r.phase!=='preparing')this.related=r
+            continue
+          }
           table.delete(this.prefix+'m\0'+r.fingerprint)
           table.delete(range(this.prefix+'a\0'+r.fingerprint+'\0'))
         }
@@ -101,7 +115,7 @@ export class ImportReceipt {
       return Date.now()-raw.at<=retention?raw:undefined
     })
   }
-  private async advance(phase:Phase,root:string,asset?:{key:string,item:Item},fresh=false,targets?:readonly string[]){
+  private async advance(phase:Phase,root:string,asset?:{key:string,item:Item},fresh=false,targets?:readonly string[],proof?:Proof){
     this.current=await this.run('readwrite',this.header,(raw,table)=>{
       const prior=this.current
       if(prior?(!validReceipt(raw)||raw.stamp!==prior.stamp):raw!==undefined)throw busy()
@@ -110,6 +124,14 @@ export class ImportReceipt {
       const next:Receipt={
         version:1,fingerprint:this.fingerprint,attempt:fresh||!prior?uid():prior.attempt,
         stamp:uid(),phase,root,at:Date.now(),completed:fresh?0:prior?.completed||0,
+      }
+      if(this.source)next.source=this.source
+      for(const key of ['mapping','output'] as const){
+        const value=proof?.[key]||(!fresh?prior?.[key]:undefined)
+        if(value!==undefined){
+          if(!validHash(value))throw Error('无法核对导入摘要')
+          next[key]=value
+        }
       }
       // Keep the input-to-page mapping out of the small header scan.
       // One ordered vector is enough to resolve original files after a move.
@@ -126,8 +148,8 @@ export class ImportReceipt {
       return next
     })
   }
-  async prepare(root:string){
-    await this.advance('preparing',root,undefined,this.current?.phase!=='preparing')
+  async prepare(root:string,proof?:Proof){
+    await this.advance('preparing',root,undefined,!!proof||this.current?.phase!=='preparing',undefined,proof)
   }
   async submitted(targets:readonly string[]=[]){
     await this.advance('submitted',this.current!.root,undefined,false,targets)
@@ -167,9 +189,9 @@ export class ImportReceipt {
   }
 }
 
-export async function openReceipt(context:ReceiptScope|undefined,fingerprint:string|undefined){
+export async function openReceipt(context:ReceiptScope|undefined,fingerprint:string|undefined,source?:string){
   if(!context||!fingerprint)return
-  const receipt=new ImportReceipt(context,fingerprint)
+  const receipt=new ImportReceipt(context,fingerprint,source)
   await receipt.read()
   return receipt
 }

@@ -389,6 +389,19 @@ button.picker:disabled{cursor:not-allowed}
 .import-dropzone{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;padding:20px 16px;border:1.5px dashed var(--border2);border-radius:10px;background:var(--hover);color:var(--fg);cursor:pointer;transition:border-color .15s,background .15s;margin-bottom:8px;text-align:center}
 .import-dropzone:hover,.import-dropzone.drag-over{border-color:var(--blue);background:var(--focus)}
 .import-dropzone-title{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:550}
+.import-origin{overflow-wrap:anywhere;font-size:13px;font-weight:550}
+.import-sources,.import-issues{min-width:0;font-size:13px;overflow-wrap:anywhere}
+.import-sources summary,.import-issues summary{cursor:pointer;padding:6px 0;color:var(--muted)}
+.import-issues summary{color:var(--fg);font-weight:550}
+.import-issue,.import-source{display:grid;gap:4px 12px;padding:7px 8px;border-bottom:1px solid var(--border)}
+.import-source{grid-template-columns:repeat(2,minmax(0,1fr))}
+.import-issue strong{font-weight:550}
+.import-issue code{font-size:12px;white-space:pre-wrap;color:var(--muted)}
+.import-issues{border-radius:7px;background:var(--hover);padding:2px 10px}
+.import-issue:last-child,.import-source:last-child{border-bottom:none}
+.import-source span:last-child{color:var(--muted)}
+.csv-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+.csv-fields .row>*{min-width:0;flex:1 1 0}
 .tpl-modal{display:flex;flex-direction:column;overflow:hidden}
 .tpl-shell{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:450px;max-height:70dvh;border-top:1px solid var(--border)}
 .tpl-nav{display:flex;flex-direction:column;gap:10px;padding:14px;border-right:1px solid var(--border);background:var(--side);min-height:0}
