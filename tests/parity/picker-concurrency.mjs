@@ -618,3 +618,37 @@ test('a one-way relation can link a readable destination without writing back', 
     assert.deepEqual(linked.pages.first,original)
   })
 })
+
+test('option rename checks the affected locked rows and read-only filters without blocking independent names', async () => {
+  await run(async ({ page, open, update, save, read })=>{
+    await update(({pages})=>{
+      const {mirror,ticket}=pages
+      mirror.blocks[0].views[0].filters=[{col:'tags',op:'contains',value:'Beta'}]
+      ticket.locked=true
+      return {pages:{ticket,mirror}}
+    })
+    await open('host')
+    const rename=async (label,next)=>{
+      await page.locator('.head-cell[data-col=tags] .head-name').click()
+      await page.locator('#pop .item').filter({hasText:/编辑属性|Edit property/}).first().click()
+      await page.locator('#pop .item').filter({hasText:label}).first().click()
+      const name=page.locator('#pop .popover input').first()
+      await name.fill(next)
+      await name.press('Enter')
+    }
+    const writes=[]
+    page.on('request',r=>{
+      if(r.url().endsWith('/api/team')&&r.postDataJSON()?.action==='commit')writes.push(r.method())
+    })
+    for (const tag of ['Alpha','Beta']){
+      await rename(tag,tag+' changed')
+      await page.locator('.toast').filter({hasText:/仍在使用这个选项|still uses this option/i}).first().waitFor()
+      assert.deepEqual(writes,[])
+    }
+    const state=await save(()=>rename('Gamma','Delta'))
+    assert.deepEqual(state.dbs.source.columns.find(c=>c.id==='tags').options.map(v=>v.name),['Alpha','Beta','Delta'])
+    assert.deepEqual(state.pages.ticket.props.tags,['Alpha'])
+    assert.equal(state.pages.mirror.blocks[0].views[0].filters[0].value,'Beta')
+    assert.equal((await read()).pages.ticket.locked,true)
+  })
+})
