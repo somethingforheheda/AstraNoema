@@ -732,3 +732,119 @@ test('Account settings, concurrent sidebar edits, discussions and equations', as
 
   assert.deepEqual(pageErrors, [], `unexpected browser page errors: ${pageErrors.join(' | ')}`)
 })
+
+test('several live cursors preserve local composition, caret geometry, follow mode and access boundaries', async () =>
+  withWorkspace(async (base, browser) => {
+    const { headers, cookie, authenticated } = await newOwner(base)
+    const admin = (action, fields) => apiCall(base, authenticated, action, fields)
+    const owner = { cookie, id: (await admin('me')).user.id }
+    const page = 'shared_cursors'
+    const blocks = [
+      { id: 'local', type: 'text', html: '本地' },
+      { id: 'line', type: 'text', html: '前行<br>ABCDE' },
+      { id: 'other', type: 'text', html: '另一位同伴' },
+      {
+        id: 'masked',
+        type: 'text',
+        html: '引文<a class="mention" data-ref="hidden" href="#/hidden">保密标题</a>末尾',
+      },
+    ]
+    await seedPages(base, authenticated, {
+      [page]: makePage(page, '多人光标', { blocks }),
+      hidden: makePage('hidden', '保密标题'),
+    })
+    async function add(username) {
+      const { code } = await admin('invite', { kind: 'member', role: 4 })
+      const user = await joinUser(base, headers, { invite: code, username, name: username })
+      await admin('grant', { page, target: user.id, role: 4 })
+      return user
+    }
+    const local = await add('writer'),
+      guest = await add('partner')
+    // Independent live connections keep their selections while the active
+    // browser owns the IME. The server projects both through the page grant.
+    async function sender(user) {
+      const tab = await openPage(browser, base, user.cookie)
+      await tab.goto(base + '/mode.json')
+      await tab.evaluate(
+        () =>
+          new Promise((resolve, reject) => {
+            const socket = (window.sender = new WebSocket(location.origin.replace(/^http/, 'ws') + '/live'))
+            socket.onopen = () => resolve()
+            socket.onerror = () => reject(Error('local presence unavailable'))
+          }),
+      )
+      return (block, start, end = start) =>
+        tab.evaluate((packet) => window.sender.send(JSON.stringify(packet)), {
+          page,
+          user: user.id,
+          block,
+          start,
+          end,
+        })
+    }
+    const first = await sender(owner),
+      second = await sender(guest)
+    const p = await openPage(browser, base, local.cookie)
+    await p.goto(base + '/#/' + page)
+    await waitForEditor(p, page)
+    await p.evaluate(() => document.fonts.ready)
+    const line = p.locator('#scroll [data-bid=line]')
+    const field = p.locator('#scroll [data-bid=local] .rich')
+    await first('line', 7, 4)
+    await second('other', 1)
+    await p.waitForFunction(() => document.querySelectorAll('#scroll .bl-caret').length === 2)
+    await line.locator('.bl-selection-range').waitFor()
+    const offsets = await line.evaluate((row) => {
+      const text = row.querySelector('.rich').lastChild
+      const r = document.createRange()
+      r.setStart(text, 1)
+      r.setEnd(text, 4)
+      const expected = r.getBoundingClientRect()
+      const caret = row.querySelector('.bl-caret').getBoundingClientRect()
+      const selected = row.querySelector('.bl-selection-range').getBoundingClientRect()
+      return [caret.left - expected.left, caret.top - expected.top, selected.width - expected.width]
+    })
+    assert.ok(
+      offsets.every((v) => Math.abs(v) < 2),
+      String(offsets),
+    )
+    const follow = p.locator('.bl-follow[aria-label*="partner"]')
+    await follow.click()
+    assert.equal(await follow.getAttribute('aria-pressed'), 'true')
+    await field.evaluate((el) => {
+      el.focus()
+      getSelection().collapse(el.firstChild, 2)
+    })
+    const driver = await p.context().newCDPSession(p)
+    await driver.send('Input.imeSetComposition', { text: 'xing', selectionStart: 4, selectionEnd: 4 })
+    await first('masked', 9)
+    await second('other', 3, 0)
+    await p.locator('#scroll [data-bid=masked] .bl-caret').waitFor()
+    await p.locator('#scroll [data-bid=other] .bl-selection-range').waitFor()
+    assert.equal(await follow.getAttribute('aria-pressed'), 'false')
+    assert.equal(await field.evaluate((el) => document.activeElement === el && el.textContent === '本地xing'), true)
+    assert.ok(!(await p.locator('#scroll').innerHTML()).includes('保密标题'))
+    async function persisted(value, run) {
+      await run()
+      const until = Date.now() + 8000
+      while ((await admin('sync')).doc.pages[page].blocks[0].html !== value) {
+        assert.ok(Date.now() < until, 'local edit was not persisted')
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      assert.equal(await field.textContent(), value)
+    }
+    await persisted('本地星', () => driver.send('Input.insertText', { text: '星' }))
+    await persisted('本地', () => p.keyboard.press('ControlOrMeta+z'))
+    await persisted('本地星', () => p.keyboard.press('ControlOrMeta+Shift+z'))
+    await admin('grant', { page, target: guest.id, role: 0 })
+    await follow.waitFor({ state: 'detached' })
+    await p.locator('#scroll [data-bid=other] .bl-location').first().waitFor({ state: 'detached' })
+    await first('line', 3)
+    await line.locator('.bl-caret').waitFor()
+    assert.equal(await p.locator('#scroll .bl-caret').count(), 1)
+    assert.equal(await p.locator('#scroll .bl-selection-range').count(), 0)
+    const result = (await admin('sync')).doc.pages[page].blocks
+    assert.equal(result[0].html, '本地星')
+    assert.equal(result[3].html, blocks[3].html)
+  }))

@@ -440,6 +440,10 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
     if(!el||el.parentElement!==body)return
     previous.push(el)
   }
+  // Enter at the very end and joining an empty final line can leave the
+  // preceding editor unchanged. Keep its focus, layout and event handlers.
+  const lastText=!after&&prior[0]?.type==='text'&&prior[0]===items[0]&&
+    (count===1&&items.length===2||count===2&&items.length===1)?{...prior[0]}:undefined
   return ()=>{
     if(!body.isConnected||p.blocks[index+items.length]!==after||!unchanged()||
        anchor&&anchor.parentElement!==body||previous.some(el=>el.parentElement!==body))return false
@@ -452,6 +456,7 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
     const next:HTMLElement[]=[]
     for(const [i,b] of items.entries()){
       if(p.blocks[index+i]!==b||b.columns||!canPatchParagraph(b))return false
+      if(!i&&lastText&&b===prior[0]&&same(b,lastText)){next.push(previous[0]);continue}
       const el=view.row(index+i)
       if(!el)return false
       next.push(el)
@@ -460,7 +465,8 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
     if(refreshOutline!==next.some(heading)||!relabel(p.blocks,index+items.length,anchor))return false
     if(previous.length){
       for(let i=1;i<previous.length;i++)previous[i].remove()
-      previous[0].replaceWith(...next)
+      if(previous[0]===next[0])previous[0].after(...next.slice(1))
+      else previous[0].replaceWith(...next)
     }else for(const el of next)body.insertBefore(el,anchor)
     if(refreshOutline)body.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
     return true

@@ -592,23 +592,18 @@ class Team extends Sync {
     }
     // Pointer and text selection packets can arrive many times per second.
     // Keep the buttons, focus and decoded portraits while only cursors move.
+    const visible = users.slice(0, 10)
     const key = JSON.stringify([
       this.following,
       users.length,
-      ...users.slice(0, 10).map((u) => [u.id, u.name, u.portrait]),
+      ...visible.map((u) => [u.id, u.name, u.portrait]),
     ])
     const updateBar = this.rosters.get(bar) !== key
     if (updateBar) {
       this.rosters.set(bar, key)
       bar.replaceChildren()
-    }
-    if (!updateBar && !users.length) return
-    $$('.bl-location').forEach((node: HTMLElement) => node.remove())
-    const viewport: HTMLElement | null = $(S.peekId ? '#peek .peek-scroll' : '#scroll')
-    const doc = viewport?.querySelector('[data-doc="' + p.id + '"]')
-    for (const user of users.slice(0, 10)) {
-      const selected = this.following === user.id
-      if (updateBar) {
+      for (const user of visible) {
+        const selected = this.following === user.id
         const follow = () => {
           this.following = selected ? '' : user.id
           this.followedBlock = ''
@@ -629,6 +624,17 @@ class Team extends Sync {
         target.setAttribute('aria-pressed', String(selected))
         bar.append(target)
       }
+      if (users.length > 10) bar.append(span('bl-badge', '+' + (users.length - 10)))
+    } else if (!users.length) return
+
+    // The overlays are absolutely positioned outside the editable fields.
+    // Read every range before changing any overlay, so one peer's marker
+    // cannot force another layout for the next peer in this same packet.
+    const viewport: HTMLElement | null = $(S.peekId ? '#peek .peek-scroll' : '#scroll')
+    const doc = viewport?.querySelector('[data-doc="' + p.id + '"]')
+    const overlays: [HTMLElement, HTMLElement][] = []
+    for (const user of visible) {
+      const selected = this.following === user.id
       if (!doc || !user.block || typeof user.start !== 'number') {
         if (selected) this.followedBlock = ''
         continue
@@ -641,8 +647,8 @@ class Team extends Sync {
       if (!caret.height) continue
       const origin = marker.getBoundingClientRect()
       const color = tone(user.id)
-      const paintRect = (rect: DOMRect, cls: string, name?: string) => marker.append(
-        h('span', {
+      const paintRect = (rect: DOMRect, cls: string, name?: string) => overlays.push([
+        marker, h('span', {
           class: 'bl-location bl-cursor ' + cls,
           'aria-hidden': 'true',
           style: {
@@ -653,7 +659,7 @@ class Team extends Sync {
             height: rect.height + 'px',
           },
         }, name ? span('bl-cursor-name', name) : null),
-      )
+      ])
       for (const rect of selection) paintRect(rect, 'bl-selection-range')
       paintRect(caret, 'bl-caret', user.name)
       if (selected && viewport) {
@@ -667,7 +673,6 @@ class Team extends Sync {
         }
       }
     }
-    if (updateBar && users.length > 10) bar.append(span('bl-badge', '+' + (users.length - 10)))
     // A partially visible avatar can be selected after scrolling the roster.
     // Reveal its outline without moving the document or the adjacent actions.
     if (updateBar && this.following && bar.scrollWidth > bar.clientWidth) {
@@ -679,6 +684,8 @@ class Team extends Sync {
         else if (face.right > bounds.right - inset) bar.scrollLeft += Math.ceil(face.right - bounds.right + inset)
       }
     }
+    $$('.bl-location').forEach((node: HTMLElement) => node.remove())
+    for (const [marker, overlay] of overlays) marker.append(overlay)
   }
   lastEdit(p: Page) {
     return this.latestEditor(p)

@@ -1235,6 +1235,12 @@ export class Sync {
     const currentSidebar = oldKey && oldKey === sidebarStructureKey()
     // A reader can gain discussion or table access with no page data change.
     const visibleRoleChange = hasVisibleRoleChange([S.pageId, S.peekId], doc, this.info, data)
+    // Qualify the active editor against its old permissions before updating them.
+    const id = S.pageId
+    const textPage = id && !S.peekId && !this.public && !visibleRoleChange && !data.full &&
+      data.access === this.access && sent.pages?.[id] && doc.pages[id] && this.canEdit(doc.pages[id]) &&
+      this.info.areas[id] === data.areas?.[id] && this.info.owners[id] === data.owners?.[id] &&
+      !this.info.records[id] && !this.info.aiBlocked[id] ? id : undefined
     this.updateInfo(data)
     if (accessChanged || fullSync) this.rejectedEdits.clear()
     for (const id of this.rejectedEdits.keys()) {
@@ -1243,7 +1249,7 @@ export class Sync {
     if (data.full) this.pruneWorkspaces(data)
     synchronizeAssets(data, old, membershipAsOf(data))
     const { affected, touchedDbs, conflicts, removed, schemaChanged, metadataChanged } =
-      mergeProjection(doc, old, data, sent, { dirty: this.dirty, reset, fullSync, revoked, restricted })
+      mergeProjection(doc, old, data, sent, { dirty: this.dirty, reset, fullSync, revoked, restricted, textPage })
     let confirmedSpace = false
     if (reset) {
       this.pendingSpaces.clear()

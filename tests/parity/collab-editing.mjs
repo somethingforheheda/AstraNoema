@@ -574,6 +574,25 @@ test('editing at the end of a long note retains the article through deletion, un
     }
     try {
       await p.locator('[data-bid=tail_10]').evaluate(el => { window.canary = el })
+      await last.evaluate(el => {
+        window.lastHost = el
+        el.focus()
+        getSelection().collapse(el.firstChild, el.firstChild.length)
+      })
+      await submit(press('Enter'))
+      assert.ok(await last.evaluate(el => el === window.lastHost))
+      assert.equal((await read()).at(-1).html, '')
+      await submit(press('Backspace'))
+      assert.ok(await last.evaluate(el => el === window.lastHost && document.activeElement === el &&
+        getSelection().focusNode === el.firstChild && getSelection().focusOffset === el.textContent.length))
+      assert.deepEqual(await read(), original)
+      await last.evaluate(el => getSelection().collapse(el.firstChild, 2))
+      await submit(press('Enter'))
+      assert.equal(await last.textContent(), '终点')
+      assert.equal((await read()).at(-1).html, '试写')
+      await submit(press('Backspace'))
+      assert.equal(await last.textContent(), '终点试写')
+      assert.deepEqual(await read(), original)
       await last.click()
       await p.keyboard.press('Escape')
       await submit(press('Backspace'))

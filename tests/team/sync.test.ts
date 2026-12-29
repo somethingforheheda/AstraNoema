@@ -1154,6 +1154,76 @@ test('an acknowledged clear of home adopts the returned default without dropping
   assert.deepEqual(S.doc.favorites, ['current'])
 })
 
+test('a long-page receipt merges independent text with the same timestamps and ownership as general replay', () => {
+  const original = {
+    id: 'page', parent: 'parent', title: '笔记', props: {}, created: 1, updated: 100,
+    blocks: Array.from({length: 512}, (_, i) => ({
+      id: 'line' + i, type: i % 32 ? 'text' : 'h2', html: '第' + i + '段', depth: 0,
+    })),
+  }
+  original.blocks[3].html = '<strong>保持原样</strong>'
+  for (const [localTime, remoteTime, expected] of [[100, 90, 90], [80, 100, 80], [130, 110, 130], [80, 90, 90]]) {
+    const page = structuredClone(original), peer = structuredClone(original)
+    page.blocks[511].html = '星念🌿'
+    peer.blocks[509].html = '远端'
+    page.updated = localTime
+    peer.updated = remoteTime
+    const wrap = p => ({schema:1, pages:{page:p}, dbs:{}, home:'page', name:'Demo', favorites:[]})
+    const doc = wrap(page), base = wrap(structuredClone(original))
+    const head = syncAck(doc, {delta:{pages:{page:peer}}, access:1}, 2)
+    const expectedPage = reconcile({item:original}, {item:page}, {item:peer}).item
+    const result = mergeProjection(doc, base, head, {pages:{page:original}}, {
+      dirty:true, reset:false, fullSync:false, revoked:new Set(), restricted:new Set(), textPage:'page',
+    })
+    const merged = doc.pages.page
+    assert.deepEqual(result.conflicts, [])
+    assert.equal(result.affected.get('page'), page)
+    assert.deepEqual(merged, expectedPage)
+    assert.equal(Object.getPrototypeOf(merged), null)
+    assert.equal(merged.updated, expected)
+    assert.deepEqual(base.pages.page,peer)
+    for (const src of [original,page,peer,base.pages.page]) {
+      assert.notEqual(merged,src)
+      assert.notEqual(merged.props,src.props)
+      assert.notEqual(merged.blocks,src.blocks)
+      assert.ok(merged.blocks.every((block, i) => block !== src.blocks[i]))
+    }
+    merged.blocks[509].html = '合并后的新输入'
+    assert.equal(peer.blocks[509].html,'远端')
+    assert.equal(base.pages.page.blocks[509].html,'远端')
+    assert.equal(page.blocks[509].html,'第509段')
+    assert.equal(original.blocks[511].html,'第511段')
+  }
+})
+
+test('long-page receipts keep overlapping edits, structure and access resets on the general merge semantics', () => {
+  function run(kind, textPage) {
+    const old = {
+      id:'page', title:'笔记', props:{}, updated:1,
+      blocks:Array.from({length:512},(_,i) => ({id:'line'+i,type:'text',html:'段落'+i})),
+    }
+    const wrap = p => ({schema:1, pages:{page:p}, dbs:{}, home:'page', name:'Demo', favorites:[]})
+    const doc = wrap(structuredClone(old)), base = wrap(structuredClone(old)), peer = structuredClone(old)
+    doc.pages.page.blocks[511].html = '我的末行'
+    peer.blocks[509].html = '远端修改'
+    if (kind === 'overlap') peer.blocks[511].html = '对方的末行'
+    if (kind === 'reorder') peer.blocks.reverse()
+    if (kind === 'heading') peer.title = '标题修改'
+    if (kind === 'columns') Object.assign(peer.blocks[511], {columns:'side',side:1})
+    if (kind === 'locked') Object.assign(peer,{locked:true})
+    const head = syncAck(doc, {delta:{pages:{page:peer}}, access:1}, 2)
+    const revoked = kind === 'revoked'
+    if (revoked) Object.assign(head,{full:true,roles:{page:1},access:2})
+    const changes = mergeProjection(doc, base, head, {pages:{page:old}}, {
+      dirty:true, reset:false, fullSync:revoked, revoked:new Set(revoked ? ['page'] : []), restricted:new Set(), textPage,
+    })
+    if (revoked) assert.equal(doc.pages.page.blocks[511].html,'段落511')
+    return { changes, doc, base }
+  }
+  for (const kind of ['overlap','reorder','heading','columns','locked','revoked'])
+    assert.deepEqual(run(kind,'page'), run(kind,undefined), kind)
+})
+
 test('a stale checkpoint replays disjoint peer and local text before saving again', async t => {
   const { team, doc, full } = twoPages()
   const prior = globalThis.fetch

@@ -4,7 +4,7 @@ import { blockSubtreeEnd, clone, same, uid } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { mergeChanges } from '../public/storage.js'
 import type { Block, Notebook, Page } from './net'
-import type { Changes, Snapshot } from './sync-contract'
+import { isId, type Changes, type Snapshot } from './sync-contract'
 
 function minimalDiff(a: string, b: string) {
   let l = 0,
@@ -225,7 +225,64 @@ export function applyChanges(doc: Notebook, delta: Changes) {
   if (delta.favorites !== undefined) doc.favorites = [...delta.favorites]
 }
 
+// Only simultaneous edits to distinct, plain text blocks on an otherwise
+// identical page qualify. Leave overlap, structural changes and all replays
+// to reconcile(), which also handles conflict paths and nested columns.
+const textPageKeys = new Set(['id', 'title', 'parent', 'created', 'icon', 'small', 'full'])
+const textTypes = new Set(['text', 'quote', 'bullet', 'number', 'h1', 'h2', 'h3'])
+const complexText = /<(?!\/?(?:strong|b|i|u|em|s|del|code|mark|sub|sup|kbd|br)>)|#\/|\/api\/assets\//i
+
+function matchingKeys(a: object, b: object, c: object) {
+  const keys = Object.keys(a), left = Object.keys(b), right = Object.keys(c)
+  if (keys.length === left.length && keys.length === right.length &&
+      keys.every((key, i) => key === left[i] && key === right[i])) return keys
+}
+
+function mergeDisjointText(a: Page, b: Page, c: Page): Page | undefined {
+  const count = a.blocks.length
+  if (count < 512 || b.blocks.length !== count || c.blocks.length !== count || !isId(a.id)) return
+  const start = a.updated, local = b.updated, remote = c.updated
+  if (typeof start !== 'number' || typeof local !== 'number' || typeof remote !== 'number' ||
+      ![start, local, remote].every(v => Number.isSafeInteger(v) && v > 0)) return
+  const keys = matchingKeys(a, b, c)
+  if (!keys || !keys.every(key => {
+    if (key === 'blocks' || key === 'updated') return true
+    if (key === 'props') return [a, b, c].every(p => record(p.props) &&
+      Object.getPrototypeOf(p.props) === Object.prototype && !Object.keys(p.props).length)
+    const value = a[key]
+    return textPageKeys.has(key) && Object.is(value, b[key]) && Object.is(value, c[key]) &&
+      (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isSafeInteger(value))
+  })) return
+
+  const ids = new Set<string>(), blocks: Block[] = []
+  let mine = false, theirs = false
+  for (let i = 0; i < count; i++) {
+    const old = a.blocks[i], left = b.blocks[i], right = c.blocks[i]
+    if (!old || !left || !right || !textTypes.has(old.type) || !isId(old.id) || ids.has(old.id)) return
+    ids.add(old.id)
+    const fields = matchingKeys(old, left, right)
+    if (!fields || !fields.every(k => k === 'html' ||
+      ((k === 'id' || k === 'type' || (k === 'depth' && old.depth === 0)) &&
+        Object.is(old[k], left[k]) && Object.is(old[k], right[k])))) return
+    const l = old.html !== left.html, r = old.html !== right.html
+    if ((l && r) || typeof old.html !== 'string' || complexText.test(old.html)) return
+    const next = r ? right : left
+    if ((l || r) && (old.type.startsWith('h') || typeof next.html !== 'string' ||
+        old.html.includes('<') || next.html.includes('<') || complexText.test(next.html))) return
+    mine ||= l
+    theirs ||= r
+    blocks.push(next)
+  }
+  if (!mine || !theirs) return
+  // The generic merger takes a one-sided change before comparing timestamps.
+  // Clone the selected blocks as a single graph, keeping the page's null
+  // prototype and the detached ownership expected by undo and the renderer.
+  const updated = local === start ? remote : remote === start ? local : Math.max(local, remote)
+  return Object.assign(Object.create(null), clone({ ...a, blocks, updated }))
+}
+
 type MergePolicy = {
+  textPage?: string
   dirty: boolean
   reset: boolean
   fullSync: boolean
@@ -265,13 +322,16 @@ export function mergeProjection(doc: Notebook, base: Notebook, data: Snapshot, s
     }
   }
 
-  function resolve<T extends SyncItem>(kind: Collection, id: string, previous: T | undefined, live: T | undefined, server: T) {
+  function resolve<T extends SyncItem>(
+    kind: Collection, id: string, previous: T | undefined, live: T | undefined, server: T,
+    textMerge?: (before: T, mine: T, theirs: T) => T | undefined,
+  ) {
     const page = kind === 'pages' ? doc.pages[id] : undefined
     const overwrite = fullSync && (reset || touchesRestrictedContent(id, page, policy))
     if ((!overwrite && live && same(previous, server)) || same(live, server)) return
     if (overwrite || !previous || !live || same(previous, live)) return server
     try {
-      return reconcile({ item: previous }, { item: live }, { item: server }).item
+      return textMerge?.(previous, live, server) ?? reconcile({ item: previous }, { item: live }, { item: server }).item
     } catch {
       conflicts.push({ kind, id, previous, live, server })
     }
@@ -279,7 +339,12 @@ export function mergeProjection(doc: Notebook, base: Notebook, data: Snapshot, s
 
   for (const [id, server] of Object.entries(data.doc.pages)) {
     const live = doc.pages[id]
-    const next = resolve('pages', id, sent.pages?.[id] || base.pages[id], live, server)
+    const pending = sent.pages?.[id]
+    const text = policy.textPage === id && policy.dirty && !data.full && !reset && !fullSync &&
+      !policy.revoked.size && !policy.restricted.size && !data.duplicate &&
+      !!pending && pending.id === id && (data.roles?.[id] ?? 0) >= 4 &&
+      !data.pageLocks?.[id] && !data.records?.[id] && !data.aiBlocked?.[id]
+    const next = resolve('pages', id, pending || base.pages[id], live, server, text ? mergeDisjointText : undefined)
     base.pages[id] = clone(server)
     if (!next) continue
     affected.set(id, live)
