@@ -504,6 +504,9 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         aspects = {token for token in tokens(request) if len(token) > 1 and token not in _COMMON}
     link = None if source_only or notes_only or limit < 2 else EvidencePair.start(constraints, _CODE)
     extra_facts = None if source_only or notes_only or limit < 2 else Complement.start(constraints, _CODE, groups)
+    if extra_facts and extra_facts.chain:
+        # The requested field belongs to the facility, not to the person.
+        link = None
     effective = {}
     terms = set(_LATIN.findall(core)) - {term for _, term in groups}
     chars = set("".join(semantic.CJK.findall(core))) - _PARTICLES
@@ -724,6 +727,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         pair = []
     if not pair and not exact and extra_facts and not (link and link.overflow):
         related = extra_facts.match()
+        if extra_facts.chain:
+            ordered = [key for key in ordered if key == extra_facts.origin]
         if 1 < len(related) <= limit:
             # A fully attributed answer supersedes field-only semantic
             # neighbours, including a similarly named manual or model number.
@@ -772,21 +777,27 @@ def materials(hits, question):
     words = set(tokens(phrase))
     link = EvidencePair.start(intent, _CODE)
     reference = None
-    lead = normalized(hits[0]["text"]) if len(hits) > 1 and Complement.start(intent, _CODE) else ""
+    context = Complement.start(intent, _CODE) if len(hits) > 1 else None
+    lead = normalized(hits[0]["text"]) if context else ""
     lead_codes = set(_CODE.findall(lead))
     if link and len(hits) >= 2:
         source = hits[0]["page"]
-        anchor = " ".join(normalized(hit["text"]) for hit in hits[:2] if hit["page"] == source)
+        width = 3 if link.revised else 2
+        anchor = " ".join(normalized(hit["text"]) for hit in hits[:width] if hit["page"] == source)
         names = link.names(anchor)
         if len(names) == 1:
             reference = names.pop()
     for hit in hits:
         part = {"number": hit["number"], "text": hit["text"] or hit["title"]}
         name = normalized(hit["title"])
+        if context and context.chain and parts:
+            lead = normalized(parts[-1]["text"])
+            lead_codes = set(_CODE.findall(lead))
         if name and hit["title"] != part["text"] and (
             phrase in name or codes.intersection(_CODE.findall(name)) or
+            reference and link.revised and hit["page"] == source or
             reference and hit["page"] != source and link.identifies(name, reference) or
-            lead and hit["number"] > 1 and (len(name) >= 3 and name in lead or lead_codes.intersection(_CODE.findall(name))) or
+            context and lead and hit["number"] > 1 and (context.references(name, lead) or lead_codes.intersection(_CODE.findall(name))) or
             len(name) >= 3 and name in phrase or
             (intent.slots or intent.period or intent.revision) and len(words.intersection(tokens(name))) >= 2 or
             _SOURCE_PAGE.fullmatch(hit["page"]) and hit["block"] and

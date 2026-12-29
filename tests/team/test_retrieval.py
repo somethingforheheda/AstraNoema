@@ -695,6 +695,129 @@ def test_card_scope_stops_on_a_new_record_unrelated_block_heading_or_column():
     assert "b_3" not in _blocks([source, card], q)
 
 
+def test_current_role_links_only_the_new_holder_and_the_selected_contact_fields(monkeypatch):
+    initial = _page("a", "原定排班", "松岳画社由傅冬协调。")
+    change = _page("b", "分工通知", "现行方案将松岳画社协调人改为柯竹。")
+    former = _page("c", "个人通联", "傅冬，分机 3106。")
+    current = _page("d", "名录", "姓名：柯竹", "电话：6210", "邮箱：ke@example.invalid", "工位：三层 312 室")
+    similar = _page("e", "名录", "柯竹青，电话 3094。")
+    pages = [initial, change, former, current, similar]
+    q = "松岳画社最新协调人的联系电话和工位是什么？"
+    for local in (True, False):
+        if not local:
+            monkeypatch.setattr(semantic, "encode", lambda *_: None)
+        for ordered in (pages, pages[::-1]):
+            assert _blocks(ordered, q, 4) == ["b_1", "d_1", "d_2", "d_4"]
+            assert _blocks(ordered, q, 2) == ["b_1"]
+            assert _blocks(ordered, "松岳画社的现任协调人的邮箱是什么？") == ["b_1", "d_1", "d_3"]
+
+
+def test_revision_precedence_must_be_explicit_and_not_be_withdrawn():
+    old = _page("prev", "通告", "山麓巡检队现行负责人为纪空。")
+    new = _page("cur", "记录", "山麓巡检队负责人从纪空变更为姚立。")
+    phone = _page("card", "通讯表", "姓名：纪空，电话：3662。", "姓名：姚立，电话：5382。")
+    q = "调整后，山麓巡检队负责人的电话是多少？"
+    for rows in ([old, phone, new], [new, phone, old]):
+        assert _blocks(rows, q) == ["cur_1", "card_2"]
+        for veto in ("山麓巡检队现行负责人为宋紫。", "撤销山麓巡检队负责人任命。", "山麓巡检队负责人调整暂不生效。"):
+            reject = _page("x", "决定", veto)
+            for pages in ([*rows, reject], [reject, *rows]):
+                assert not any(b.startswith("card_") for b in _blocks(pages, q))
+    for notice in (
+        _page("p", "通告", "计划将山麓巡检队负责人改为姚立。"),
+        _page("p", "通告", "山麓巡检队负责人改为姚立。上述任命已撤回。"),
+        _page("p", "通告", "山麓巡检队负责人改为姚立。", "本次变更已取消。"),
+        _page("p", "旧版", "山麓巡检队负责人由姚立担任。"),
+        _page("p", "最新排班", "山麓巡检队负责人为姚立、纪空。"),
+    ):
+        assert not any(b.startswith("card_") for b in _blocks([phone, notice], q))
+
+
+def test_current_contact_requires_exact_role_identifier_and_one_unambiguous_card():
+    note = _page("r", "受理单", "JG-219 经办人改为苗康，接待人是杨前。")
+    card = _page("m", "苗康", "办公分机 2718。")
+    other = _page("o", "杨前", "办公分机 6112。")
+    q = "JG-219 现行经办人的分机是多少？"
+    assert _blocks([other, note, card], q) == ["r_1", "m_1"]
+    for ask in (q.replace("219", "21"), q.replace("经办人", "审批人"), "只看选中段，" + q):
+        assert "m_1" not in _blocks([note, card], ask)
+    for ambiguous in (
+        [card, _page("z", "苗康", "邮箱：other@example.invalid")],
+        [_page("m", "通讯表", "姓名：苗康", "分机：2718", "姓名：苗康", "邮箱：m@example.invalid")],
+        [_page("m", "苗康", "姓名：杨前", "办公分机 6112。")],
+        [_page("m", "通讯表", "姓名：苗康 / 姓名：杨前 / 分机：6112。")],
+        [_page("m", "旧版通讯录", "苗康，分机 9837。")],
+    ):
+        assert _blocks([note, *ambiguous], q) == ["r_1"]
+    conflict = _page("x", "变更", "JG-219 和 JG-218 的经办人改为苗康。")
+    assert "m_1" not in _blocks([conflict, card], q)
+
+
+def test_split_revision_uses_only_visible_adjacent_anchors_and_preserves_titles():
+    note = _page("r", "榆林苗圃的最新安排", "签收人：", "孟葵")
+    card = _page("m", "孟葵", "办公电话：7781。")
+    q = "榆林苗圃现行签收人的电话？"
+    hits = retrieval.excerpts({"dbs": {}}, (), q, 3, rows=iter([card, note]))
+    assert [h["block"] for h in hits] == ["r_1", "r_2", "m_1"]
+    evidence = retrieval.materials(hits, q)["片段"]
+    assert evidence[0]["title"] == note["title"] and evidence[2]["title"] == card["title"]
+    assert "m_1" not in _blocks([note, card], q, 2)
+    for extra in ({"type": "h2"}, {"columns": "pair", "side": 1}):
+        broken = {**note, "blocks": [note["blocks"][0], {**note["blocks"][1], **extra}]}
+        assert "m_1" not in _blocks([broken, card], q)
+    doc = {"pages": {"r": note, "m": card}, "dbs": {}}
+    selected = {**note, "blocks": note["blocks"][:1]}
+    hits = retrieval.excerpts(doc, ["r", "m"], q, rows=iter([selected, card]))
+    assert not any(h["page"] == "m" for h in hits)
+
+
+def test_chat_current_role_never_keeps_a_contact_after_authorization_changes(models):
+    _, client, site, _ = models
+    old = api.make_page("初始排班", markdown="紫荆温室负责人是辛凡。")
+    owner = api.make_page("通知", markdown="紫荆温室改由高昊负责。")
+    contact = api.make_page("高昊", markdown="邮箱：hao@example.invalid。")
+    other = api.make_page("辛凡", markdown="邮箱：old@example.invalid。")
+    pages = {p["id"]: p for p in (other, old, contact, owner)}
+    commit(client, post(client, "sync"), pages)
+    args = {"search": True, "prompt": "紫荆温室最新负责人的邮箱是什么？"}
+
+    def ask(ids):
+        answer = request(client, "generate", pages=ids, **args)[-1]["finished"]
+        calls = site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+        return [c["page"] for c in answer["citations"]], json.dumps(json.loads(calls[-1]), ensure_ascii=False)
+
+    selected, text = ask(list(pages))
+    assert selected == [owner["id"], contact["id"]]
+    assert "hao@example.invalid" in text and "old@example.invalid" not in text
+    selected, text = ask([owner["id"], other["id"], old["id"]])
+    assert selected == [owner["id"]] and "example.invalid" not in text
+    post(client, "ai-policy", page=contact["id"], deny=True)
+    request(client, "generate", status=403, pages=list(pages), **args)
+    post(client, "ai-policy", page=contact["id"], deny=False)
+    assert ask(list(pages))[0] == [owner["id"], contact["id"]]
+
+
+def test_revised_phone_matches_one_exact_label_inside_one_named_card():
+    update = _page("r", "人事通知", "桂树读书会的主持人改为江羽。")
+    q = "桂树读书会现任主持人的电话是多少？"
+    for order in (["分机：8812", "电话：6739"], ["电话：6739", "分机：8812"]):
+        card = _page("card", "通讯表", "姓名：江羽", *order)
+        line = "card_" + str(2 + order.index("电话：6739"))
+        ext = "card_" + str(2 + order.index("分机：8812"))
+        assert _blocks([update, card], q) == ["r_1", "card_1", line]
+        assert _blocks([card, update], q.replace("电话", "分机")) == ["r_1", "card_1", ext]
+        assert _blocks([card, update], q.replace("电话", "电话和分机")) == ["r_1", "card_1", ext, line]
+    duplicate = _page("card", "通讯表", "姓名：江羽", "分机：8812", "电话：6739", "电话：6219")
+    assert _blocks([update, duplicate], q) == ["r_1"]
+    labeled = _page("card", "通讯表", "姓名：江羽", "办公分机：2185", "工作电话：6819")
+    assert _blocks([update, labeled], q) == ["r_1", "card_1", "card_3"]
+    competing = _page("card", "通讯表", "姓名：江羽", "工作电话：3946", "办公电话：6819")
+    for lines in (competing["blocks"], [competing["blocks"][0], *reversed(competing["blocks"][1:])]):
+        assert _blocks([update, {**competing, "blocks": lines}], q) == ["r_1"]
+    split = _page("other", "通讯表", "姓名：江羽", "分机：8812")
+    assert _blocks([update, card, split], q) == ["r_1"]
+
+
 def test_related_material_needs_the_asked_object_and_an_unambiguous_property():
     q = "青溪花园使用的填料渗透系数是多少？"
     source = _page("a", "青溪花园", "填料采用海浪砂。")
@@ -811,3 +934,85 @@ def test_material_search_in_chat_only_uses_a_projected_reference_and_rechecks_re
     post(client, "ai-policy", page=manual["id"], deny=True)
     request(client, "generate", 403, pages=both, **args)
     assert model_requests() == calls
+
+
+def test_indirect_code_uses_the_whole_component_identifier_in_either_page_order():
+    q = "施工单 HX-318 对应阀门的最大流量是多少？"
+    task = _page("a", "水渠施工", "HX-318 对应阀门为南线-Q6。")
+    parts = _page("b", "阀门说明", "北线-Q6 最大流量为 35。", "南线-Q6 最大流量为 26。")
+    other = _page("c", "西线-Q6", "最大流量为 75。")
+    for rows in ([task, other, parts], [parts, other, task]):
+        assert _blocks(rows, q) == ["a_1", "b_2"]
+    assert "c_1" not in _blocks([task, other], q)
+    for value in ("HX-3180 对应阀门为南线-Q6。", "HX-318 对应水管为南线-Q6。", "HX-318 对应阀门不是南线-Q6。"):
+        assert "b_2" not in _blocks([_page("a", "水渠施工", value), parts], q)
+
+
+def test_numbered_mandatory_list_checks_status_at_the_destination_only():
+    q = "集训 YL-33 使用的清单需要准备哪些证件？"
+    plan = _page("a", "集训安排", "YL-33 使用报到清单。")
+    guide = _page("b", "报到清单", "必备证件：学员证、训练证。")
+    assert _blocks([guide, plan], q) == ["a_1", "b_1"]
+    for text in ("证件：学生证。", "可选证件：学生证。", "必备证件：无需出示。", "必备材料：笔和纸。"):
+        assert "b_1" not in _blocks([plan, _page("b", guide["title"], text)], q)
+    for prefix in ("只看选区", "排除报到清单，", "明年3月", "只看原文", "《复训计划》"):
+        assert "b_1" not in _blocks([plan, guide], prefix + q)
+    assert not _blocks([guide], q)
+    assert "b_1" not in _blocks([plan, guide], q, 1)
+
+
+def test_clause_bound_named_object_matches_one_qualified_title_and_multiple_properties():
+    q = "墨竹影社租用场馆的开门时间和票价分别是多少？"
+    record = _page("a", "项目周记", "本周整理道具，墨竹影社计划租用松柏3号场馆，另行通知。")
+    venue = _page("b", "松柏3号场馆管理规定", "开门时间为九时，票价30元。")
+    other = _page("c", "松柏31号场馆管理规定", "开门时间为七时，票价60元。")
+    for rows in ([record, venue, other], [other, venue, record]):
+        hits = retrieval.excerpts({"dbs": {}}, (), q, limit=2, rows=iter(rows))
+        assert [x["block"] for x in hits] == ["a_1", "b_1"]
+        assert retrieval.materials(hits, q)["片段"][1]["title"] == venue["title"]
+    for text in ("墨竹影社组织活动，其他社团租用松柏3号场馆。", "墨竹影社租用松柏3号场馆，已取消。"):
+        assert "b_1" not in _blocks([_page("a", record["title"], text), venue], q)
+    twin = _page("d", "松柏3号场馆", "票价为 70 元。")
+    assert not {"b_1", "d_1"}.intersection(_blocks([record, venue, twin], q))
+    assert "c_1" not in _blocks([record, other], q)
+
+
+def test_role_path_requires_each_visible_edge_and_the_exact_requested_property():
+    q = "石桥项目负责人所在组使用车间的入场要求是什么？"
+    pages = [
+        _page("a", "会议记录", "石桥项目负责人由林峰担任。"),
+        _page("b", "分配记录", "林峰属于蓝星组。"),
+        _page("c", "蓝星组", "使用北区车间。"),
+        _page("d", "周知", "北区车间入场须穿防静电服。"),
+    ]
+    doc = {"dbs": {}, "pages": {p["id"]: p for p in pages}}
+    for rows in (pages, pages[::-1]):
+        assert _blocks(rows, q, 4) == ["a_1", "b_1", "c_1", "d_1"]
+        assert set(_blocks(rows, q, 3)) <= {"a_1"}
+    for i in range(len(pages)):
+        view = pages[:i] + pages[i+1:]
+        hits = retrieval.excerpts(doc, list(doc["pages"]), q, rows=iter(view))
+        assert all(x["page"] == "a" for x in hits)
+    assert set(_blocks(pages, q.replace("入场要求", "入场时间"))) <= {"a_1"}
+    for conflict in (_page("e", "人员", "林峰属于绿树组。"), _page("e", "蓝星组", "使用南区车间。")):
+        assert set(_blocks([*pages, conflict], q)) <= {"a_1"}
+
+
+def test_facility_property_does_not_fall_back_to_the_assignees_own_contact_details():
+    q = "蔷薇画展负责人的团队使用展厅的联系电话是什么？"
+    staff = _page("a", "工作周报", "蔷薇画展负责人是王申。")
+    team = _page("b", "分组表", "王申所在组使用春季展厅。")
+    hall = _page("c", "春季展厅", "联系电话为 100-200。")
+    private = _page("d", "王申", "联系电话为 800-900。")
+    assert _blocks([private, hall, team, staff], q) == ["a_1", "b_1", "c_1"]
+    for text in ("王申使用春季展厅。", "王申所在组不使用春季展厅。", "王申明所在组使用春季展厅。"):
+        assert set(_blocks([staff, _page("b", "分组表", text), hall, private], q)) <= {"a_1"}
+    assert set(_blocks([staff, team, private], q)) <= {"a_1"}
+
+
+def test_preamble_does_not_turn_a_named_subject_into_an_unbound_property():
+    for title in ("松香剧场", "松香剧场参观说明", "松香剧场管理规定", "北岸松香剧场"):
+        page = _page("a", title, "开放时间为九点。")
+        assert _blocks([page], "我想了解松香剧场的开放时间是什么？") == ["a_1"]
+    hotels = [_page("a", "柏树酒店", "入住时间为九点。"), _page("b", "梅花酒店住宿指南", "入住时间为下午。")]
+    assert not _blocks(hotels, "麦田旅行团入住酒店的入住时间是什么？")

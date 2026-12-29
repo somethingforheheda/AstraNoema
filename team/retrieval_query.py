@@ -461,11 +461,16 @@ def _subject_at_boundary(text, subject):
 class EvidencePair:
     """One bounded join on an exact identity. Never fetch, infer or traverse other pages."""
 
+    revised = False
+
     @classmethod
     def start(cls, intent, code):
-        if intent.selecting or intent.revision or intent.alternate or _LIMITED.search(intent.text):
+        if intent.selecting or intent.alternate or _LIMITED.search(intent.text):
             return None
         role = _LINK_ROLE.search(intent.text)
+        revised = intent.revision or bool(role and _CURRENT.search(intent.text))
+        if revised and (not role or _FORMER.search(intent.text) or len(set(_LINK_ROLE.findall(intent.text))) != 1):
+            return None
         if not role and not _LINK_REQUEST.search(intent.text):
             return None
         fields = [answer for ask, answer in _LINK_FIELDS if ask.search(intent.text)]
@@ -478,6 +483,12 @@ class EvidencePair:
             subject = codes.pop()
             if re.fullmatch(r"q[1-4]|v\d+", subject):
                 return None
+        elif revised:
+            topic = _CHANGE_PREFIX.sub("", intent.text[:role.start()])
+            topic = re.sub(r"^(?:麻烦|请问|帮我|我想|查一下|问一下|关于)+", "", topic)
+            subject = _CHANGE_SUFFIX.sub("", topic.strip()).strip()
+            if len(subject) > 24 or not _TOPIC.fullmatch(subject):
+                return None
         else:
             topic = re.sub(r"^(?:麻烦|请问|帮我|我想|查一下|问一下|关于)+", "", intent.text)
             subject = re.split(r"的|是|由|要|哪|何|怎么|如何|什么|编号|代号|应该|谁|[\s,;。!?]", topic, maxsplit=1)[0]
@@ -486,7 +497,7 @@ class EvidencePair:
             subject = re.sub(r"(?:推荐|指定|分配|选择)$", "", subject)
             if len(subject) > 24 or not _TOPIC.fullmatch(subject):
                 return None
-        return cls(code, fields, subject, role[0] if role else "", intent.text)
+        return (_RevisionPair if revised else cls)(code, fields, subject, role[0] if role else "", intent.text)
 
     def __init__(self, code, fields, subject, role, question=""):
         self.code = code
@@ -585,6 +596,14 @@ class EvidencePair:
         current = _Fragment(key, title, excerpt)
         previous, prior = self._adjacent(current, value, blocks, index)
 
+        if not self._associate(current, name, value, previous, prior):
+            fields = {f for f in self.fields if f.search(value)}
+            if fields:
+                heading = bool(previous) and blocks[index - 1].get("type") in ("h1", "h2", "h3")
+                self.targets.append((current, name, value, fields, previous, prior, heading))
+        self.overflow = self.overflow or len(self.seeds) + len(self.targets) >= 256
+
+    def _associate(self, current, name, value, previous, prior):
         same = self._subject(name, value)
         joined = value
         evidence = [current]
@@ -597,20 +616,15 @@ class EvidencePair:
             same = self._subject(name, joined)
         if same:
             if self.role and self.role not in joined and self.role[:2] not in joined:
-                return
+                return True
             names = self.names(joined)
             if not names or _UNAVAILABLE.search(joined) or _UNASSIGNED.search(joined):
-                return
+                return True
             if len(names) > 1 or self.identifier and self.role and set(self.code.findall(joined)) - {self.subject}:
                 self.overflow = True
-                return
+                return True
             self.seeds.append((names.pop(), evidence, joined))
-        else:
-            fields = {f for f in self.fields if f.search(value)}
-            if fields:
-                heading = bool(previous) and blocks[index - 1].get("type") in ("h1", "h2", "h3")
-                self.targets.append((current, name, value, fields, previous, prior, heading))
-        self.overflow = len(self.seeds) + len(self.targets) >= 256
+        return same
 
     def _attribute(self, value):
         label = _FIELD_LABEL.match(value)
@@ -642,7 +656,8 @@ class EvidencePair:
         targets = {}
         titled, destinations = set(), {}
         for row, name, value, fields, previous, prior, heading in self.targets:
-            if row.key[0] == seed[0].key[0] or _UNASSIGNED.search(value) or _UNAVAILABLE.search(value):
+            same_page = row.key[0] == seed[0].key[0]
+            if (same_page and not self.revised) or _UNASSIGNED.search(value) or _UNAVAILABLE.search(value):
                 continue
             target = [row]
             if self.identifies(value, term):
@@ -652,7 +667,7 @@ class EvidencePair:
                     continue
                 if _ENTITY_LABEL.sub("", prior).strip(" :。") == term:
                     target = [previous, row]
-                elif heading or not self.identifies(name, term):
+                elif same_page or heading or not self.identifies(name, term):
                     continue
             for field in requested.intersection(fields):
                 if field in targets:
@@ -700,11 +715,238 @@ class EvidencePair:
         return pair, ordered
 
 
+# Temporal signals only qualify an explicit subject + role assignment.
+# Never infer chronology from page order, dates on contact cards or a score.
+_NOW = r"(?:现任|新任|现行|最新|目前|现在|当前|如今|最终|(?:调整|修订|变更|更正|更新)后)"
+_CURRENT = re.compile(_NOW)
+_SWITCH = r"(?:改|换|调整|变更|更换|更正|修订|更新)(?:成|为|由)"
+_FORMER = re.compile(r"初始|最初|旧任|前任|曾任|原任|原先|原来|(?:调整|修订|变更|更正|更新)前|旧(?:安排|方案|排班|通讯录)")
+_WITHDRAWN = re.compile(r"撤回|撤销|取消|无效|失效|作废|废止|卸任|离任|辞任|尚未|未定|暂缓|待确认|[未不]生效")
+_REVOCATION = re.compile(
+    rf"(?:上述|本次|该|这次|此次|以上|前述)(?:任命|变更|通知|调整|安排|决定|修订).{{0,10}}?(?:{_WITHDRAWN.pattern})"
+)
+_PROPOSED = re.compile(r"拟(?:任|由|将|把)|建议|候选|待核实|计划|是否|[?？]|[不未](?:将|把|应|得)|暂定|不宜|禁止|考虑|拒绝")
+_CHANGE_TITLE = re.compile(r"变更|修订|调整|更正|更新|定稿|决议")
+_CHANGE_PREFIX = re.compile(rf"^(?:请问|关于|按|根据|在)?\s*{_NOW}(?:方案|安排|通知|规定)?(?:的|中|里)?[\s,:]*")
+_CHANGE_SUFFIX = re.compile(rf"的?{_NOW}?的?$")
+_CHANGE_LEAD = re.compile(rf"(?:^|[\s:·。]|将|把|关于|{_NOW})$")
+_CHANGE_INTRO = re.compile(rf"^(?:的|{_NOW}|已|现|[\s:])+")
+_CHANGE_END = re.compile(rf"{_SWITCH}\s*:?$")
+_NAME = r"([\u3400-\u9fff]{2,12}?)"
+
+
+class _RevisionPair(EvidencePair):
+    """A declared change and its unambiguous, currently visible contact card."""
+
+    revised = True
+
+    def __init__(self, code, fields, subject, role, question):
+        super().__init__(code, fields, subject, role, question)
+        self.withdrawn = False
+        self.replaced = {}
+        self.pending = None
+        self.cards = {}
+        self.appointment = re.compile(
+            re.escape(role) + rf"\s*(?:(?:从|由){_NAME})?(?:已|现|{_NOW})?"
+            + rf"(?:({_SWITCH})\s*:?|是|为|:|叫|由|\s)\s*{_NAME}(?:担任|出任|兼任)?"
+        )
+        verb = re.sub(r"(?:人|方|单位)$", "", role)
+        self.delegation = re.compile(r"(改?由)" + _NAME + r"(?:担任|出任|兼任)?" + re.escape(verb) + r"人?")
+
+    def _statement(self, clause):
+        value = _CHANGE_INTRO.sub("", clause).strip(" .")
+        if match := self.appointment.fullmatch(value):
+            old, verb, current = match.groups()
+            return current, old, bool(verb)
+        if match := self.delegation.fullmatch(value):
+            return match[2], None, match[1] == "改由"
+        return None, None, False
+
+    def _about(self, title, clause):
+        prefix, found, suffix = clause.partition(self.subject)
+        if self.identifier:
+            codes = set(self.code.findall(clause))
+            if (codes or set(self.code.findall(title))) != {self.subject}:
+                return None
+        elif found:
+            if not _CHANGE_LEAD.search(prefix) and not _WITHDRAWN.search(prefix):
+                return None
+        else:
+            lead, hit, rest = title.partition(self.subject)
+            rest = rest.removeprefix("的")
+            if not hit or not _CHANGE_LEAD.search(lead) or (
+                rest and not _ABBREVIATION.match(rest) and not rest.startswith(self.role) and not _CURRENT.match(rest)
+            ):
+                return None
+        return suffix if found else clause
+
+    def names(self, value):
+        return {person for part in _CLAUSE.split(value) if (statement := self._about(self.subject, part))
+                and (person := self._statement(statement)[0])}
+
+    def _attribute(self, value):
+        # Every recognised card label must also participate in uniqueness.
+        return _CARD_FIELD.fullmatch(value.strip()) or super()._attribute(value)
+
+    def _local_fields(self, value, term, fields):
+        # A punctuation separator can stand for a line break within a single
+        # labelled record. Do not let a second identity supply its fields.
+        if _ENTITY_LABEL.match(value):
+            parts = [part.strip() for part in re.split(r"[,;/]", value)]
+            if len(parts) > 1 and _CARD_NAME.fullmatch(parts[0]):
+                if not all(_CARD_FIELD.fullmatch(part) for part in parts[1:]):
+                    return set()
+                value = ",".join(parts)
+        return super()._local_fields(value, term, fields)
+
+    def _card(self, row, name, value):
+        # Two explicit records cannot be made unique just because one happens
+        # to contain the requested field. Count identities, not contact fields.
+        label = _CARD_NAME.match(value)
+        if label and value[label.end():].lstrip()[:1] in ("", ",", ";", "/"):
+            term, identity = _ENTITY_LABEL.sub("", label[0]).strip(" 。"), row.key
+        elif _CARD_FIELD.fullmatch(value) and _SUBJECT.fullmatch(name):
+            term, identity = name, None
+        else:
+            return
+        if _SUPERSEDED.search(name) or _FORMER.search(name):
+            return
+        old_page, old_label = self.cards.get(term, (row.key[0], None))
+        if old_page != row.key[0] or old_label and identity and old_label != identity:
+            self.cards[term] = (None, None)
+        else:
+            self.cards[term] = (old_page, identity or old_label)
+        self.overflow |= len(self.cards) >= 256
+
+    def _associate(self, current, name, value, previous, prior):
+        if self.seeds and current.key[0] == self.seeds[-1][1][0].key[0] and _REVOCATION.match(value):
+            self.withdrawn = True
+        evidence = [current]
+        if self.pending:
+            rows, prefix = self.pending
+            self.pending = None
+            if previous == rows[-1] and _SUBJECT.fullmatch(value.strip(" 。")):
+                value = prefix + " " + value
+                evidence = rows + evidence
+            else:
+                self.withdrawn = True
+        elif prior and prior.rstrip(": ") == self.subject:
+            value = prior + " " + value
+            evidence = [previous, current]
+        if self.subject not in name and self.subject not in value:
+            self._card(current, name, value.strip())
+            return False
+
+        if self.subject in name and self.role in name and _WITHDRAWN.search(name + " " + value):
+            self.withdrawn = True
+        scoped = follow = False
+        for clause in re.split(r"[,;。!?]", value):
+            clause = clause.strip()
+            contextual = follow and clause.startswith(("现改由", "改由"))
+            follow = False
+            if self.role not in clause and ("由" not in clause or self.role[:2] not in clause):
+                continue
+            statement = clause if contextual else self._about(name, clause)
+            if not statement:
+                continue
+            scoped = follow = True
+            context = name + " " + clause
+            if (_WITHDRAWN.search(context) or _UNAVAILABLE.search(clause) or _UNASSIGNED.search(clause)
+                    or _REVOCATION.search(value)):
+                self.withdrawn = True
+                continue
+            if (_SUPERSEDED.search(context) or _FORMER.search(context) or _ALTERNATE.search(context)
+                    or _PROPOSED.search(name + " " + value)):
+                continue
+            if statement.rstrip(": ").endswith(self.role) or _CHANGE_END.search(statement):
+                self.pending = evidence, value
+                continue
+            person, old, changed = self._statement(statement)
+            if not (changed or _CURRENT.search(context) or _CHANGE_TITLE.search(name)
+                    or _CURRENT.fullmatch(value.partition(",")[0].strip())):
+                continue
+            if not person:
+                if self.role in clause:
+                    self.withdrawn = True
+                continue
+            if old and changed and self.replaced.setdefault(old, person) != person:
+                self.withdrawn = True
+            self.seeds.append((person, evidence, value))
+        if not scoped:
+            self._card(current, name, value.strip())
+        return scoped
+
+    def _exact_number(self):
+        # A direct line and an extension both match the phone signal. Prefer
+        # an explicit label only inside the very same identified card.
+        phone = next((field for field in self.fields if field.pattern == _PHONE), None)
+        kinds = set(re.findall(r"电话|手机|座机", self.question))
+        if not phone or len(kinds) != 1:
+            return
+        wanted = kinds.pop()
+        cards = {}
+        for _, _, value, fields, previous, prior, _ in self.targets:
+            if (
+                previous and phone in fields and _CARD_NAME.fullmatch(prior) and _CARD_FIELD.fullmatch(value)
+                and (label := re.match(r"^(?:工作|联系|办公|个人)?(电话|手机|座机|分机)", value))
+            ):
+                cards.setdefault(previous.key, []).append((label[1], fields))
+        for entries in cards.values():
+            if sum(kind == wanted for kind, _ in entries) == 1:
+                for kind, fields in entries:
+                    if kind != wanted:
+                        fields.discard(phone)
+
+    def rerank(self, ordered, limit):
+        # Only an explicit "from X to Y" retires another current assignment.
+        # A withdrawal, two unresolved changes or a partial label fail closed.
+        self.seeds = [seed for seed in self.seeds if seed[0] not in self.replaced]
+        if self.replaced:
+            # Accept only a single directed line of succession. Distinct
+            # branches and cycles do not define a trustworthy latest holder.
+            predecessors = {new: old for old, new in self.replaced.items()}
+            cursor = self.seeds[0][0] if len(self.seeds) == 1 else None
+            while cursor in predecessors:
+                cursor = predecessors.pop(cursor)
+            if predecessors or len(set(self.replaced.values())) != len(self.replaced):
+                self.withdrawn = True
+        detached = {row.key for row, *_ in self.targets}
+        if self.pending or self.withdrawn or self.overflow or len(self.seeds) != 1:
+            return [], [key for key in ordered if key not in detached]
+        person, seed, _ = self.seeds[0]
+        self.targets = [
+            target for target in self.targets
+            if not any(pattern.search(target[1] + " " + target[2]) for pattern in
+                       (_FORMER, _SUPERSEDED, _WITHDRAWN, _ALTERNATE))
+            and not (not self.identifies(target[2], person) and _ENTITY_LABEL.match(target[5]) and
+                     _ENTITY_LABEL.sub("", target[5]).strip(" :。") != person)
+        ]
+        self._exact_number()
+        pair = None if self.cards.get(person) == (None, None) else self.match()
+        if pair and len(pair) <= limit:
+            return pair, []
+        return (seed if len(seed) <= limit else []), []
+
+
 # A second vote needs an explicit subject AND a requested property. Candidate
 # keys are always locators in the caller's single pass, never a lookup request.
 _LINK = re.compile(r"""<a\b[^<>]{0,512}\shref=["']#/([A-Za-z0-9_-]+)(?:\?block=([A-Za-z0-9_-]+))?["']""")
 _RELATION = re.compile(r"采用|使用|用的|选[定用购]|指定|配备|购[买入]|采购|订购|预订|预约|参[见照考]|提到|引用|依据|按照|目的地|教[材具]|型号|批号|要求")
-_BINDING = re.compile(r"(?:^.{1,28}?(?:是|为|:)|采用|使用|选[定用购]|配备|指定|是|为|:)\s*([\u3400-\u9fff]{3,16})[。.]?$")
+_TAGGED = re.compile(r"[\u3400-\u9fff]{2,16}[-_][a-z]+[-_]?\d[a-z0-9_-]*")
+_BINDING = re.compile(r"(?:^.{1,28}?(?:是|为|:)|采用|使用|选[定用购]|配备|指定|是|为|:)\s*("
+                      + _TAGGED.pattern + r"|[\u3400-\u9fff]{3,16})[。.]?$")
+_REQUIRED = re.compile(r"(?:需要|必须|务必)[\u3400-\u9fff]{0,5}?(?:哪些|哪几[种类项份个])([\u3400-\u9fff]{2,8})$")
+_MANDATORY = re.compile(r"^(?:必[备带交填需]|所需|必须|需要|务必|应当)(?:准备|携带|带|提交|出示|提供)?的?")
+_OPTIONAL = re.compile(r"无需|无须|不必|不需|可选|选填|非必")
+_TOPIC_OBJECT = re.compile(r"^([\u3400-\u9fff]{7,28})的")
+_DOC_KIND = re.compile(r"(?:管理|使用|技术|票务|安全|通行|入场|住宿|操作)?(?:规定|规则|参数|指南|手册|说明|须知|指引|办法|时刻表)$")
+_DESTINATION = re.compile(r"[\u3400-\u9fffa-z0-9_-]{3,22}")
+_ASPECT = re.compile(r"计划|已经|准备|即将|将|已")
+_UNIT_NAME = r"(?:工作组|小组|部门|团队|班组|单位|组|机构|公司|班级)"
+_MEMBERSHIP = re.compile(r"(?:(?:所在|所属)的?" + _UNIT_NAME + r"|属于|加入|隶属于?)(?:是|为|:)?")
+_ROLE_PATH = re.compile(r"的?(?:(?:所在|所属)?的?" + _UNIT_NAME + r"的?)?"
+                        r"(使用|采用|借用|租用|参考|领用|选用|配备)的?([\u3400-\u9fff]{2,8})的([\u3400-\u9fff]{2,20})$")
+_DUTY = re.compile(r"^([\u3400-\u9fff]{2,8}?)(?:必须|须|需|应当)(?=\S)")
 _LABEL = re.compile(r"^([\u3400-\u9fff]{2,12}?)(?:\s*(?:是|为|:|在|不超过|不少于|需要|应当)\s*|\s+|(?=\d))(\S.{0,120})")
 _TIME_ACTION = re.compile(r"^([\u3400-\u9fff]{2,8}?(?:后|时))(?:需要|应当|先|必须|请)")
 _GENERIC_LABEL = re.compile(r"^(?:是的|计划|资料|情况|型号|编号|名称|项目|内容|信息|详情|活动|说明|记录|时间|要求|条件|位置)$")
@@ -720,17 +962,41 @@ class Complement:
     @classmethod
     def start(cls, intent, code, groups=()):
         q = intent.text
-        if (intent.selecting or intent.revision or intent.alternate or _LIMITED.search(q)
-                or _LINK_ROLE.search(q) or len(q) < 8 or not (_RELATION.search(q) or re.search("分别|[和与及,]", q))):
+        if intent.revision or intent.alternate or _LIMITED.search(q) or len(q) < 8:
             return None
         values = set(code.findall(q))
         if len(values) > 1 or any(re.fullmatch(r"q[1-4]|v\d+", value) for value in values):
             return None
         prefix = re.sub(r"^(?:麻烦|请问|请|帮我|查一下|关于|哪个.{1,6}是给)+", "", q)
-        return cls(q, code, values.pop() if values else "", prefix, groups)
+        chain = None
+        if role := _LINK_ROLE.search(prefix):
+            path = _ROLE_PATH.fullmatch(prefix, role.end())
+            source = next(iter(values), prefix[:role.start()].rstrip("的 "))
+            if (not path or intent.selecting or re.search("新任|现任|当前", q)
+                    or not values and not _TOPIC.fullmatch(source)):
+                return None
+            via_group = bool(prefix[role.end():path.start(1)].strip("的"))
+            chain = (EvidencePair(code, (), source, role[0], q), *path.groups(), via_group)
+        stem = _TOPIC_OBJECT.match(prefix) if not values else None
+        if not (chain or stem or _RELATION.search(q) or values and _INDIRECT.search(q) or re.search("分别|[和与及,]", q)):
+            return None
+        # Only a request for a mandatory list can defer its status check to
+        # the destination. A date, quoted subject or exclusion still binds.
+        required = _REQUIRED.search(q) if values else None
+        if required and _OPTIONAL.search(q):
+            return None
+        if intent.selecting and (not required or not intent.status or intent.status[0] != "required"
+                                 or intent.period or intent.slots or intent.quotes or intent.excluded):
+            return None
+        return cls(q, code, values.pop() if values else "", prefix, groups, required[1] if required else "", stem[1] if stem else "", chain)
 
-    def __init__(self, q, code, identifier, prefix, groups):
+    def __init__(self, q, code, identifier, prefix, groups, required, stem, chain):
         self.q, self.code, self.identifier, self.prefix = q, code, identifier, prefix
+        self.chain = chain
+        self.origin = None
+        self.stem = stem
+        self.required = required
+        self.relation = _RELATION.search(q) or identifier and _INDIRECT.search(q)
         self.groups = groups
         self.rows = []
         self.left = 300_000
@@ -753,14 +1019,19 @@ class Complement:
         topic_in_text = self.identifier in value if self.identifier else value.startswith(self.prefix[:3])
         # A later subject may name this page, a code in the text or the
         # block itself. Check every admissible form before discarding it.
-        if (
+        if self.chain:
+            owner, _, kind, _, _ = self.chain
+            if not (owner.role in value or kind in value or kind in name or _MEMBERSHIP.search(value)):
+                return
+        elif (
             not topic_in_text
+            and not (self.stem and self.stem[:3] in value)
             and not (self.topic and any(pair in value for pair in self.probes))
             and not self.attribute(value, "")
             and not (self.topic and self.attribute(value, self.topic))
             and not (name and value.startswith(name) and self.attribute(value, name))
         ):
-            code = self.code.match(value)
+            code = self.code.match(value) or ("-" in value[:18] or "_" in value[:18]) and _TAGGED.match(value)
             if not code or not self.attribute(value, code[0]):
                 return
         self.left -= len(value) + len(name)
@@ -794,6 +1065,11 @@ class Complement:
         if text.startswith(term):
             text = text[len(term):].lstrip(" 的:")
         text = text.removeprefix("每日")
+        if self.required:
+            label = _LABEL.match(text) if _MANDATORY.match(text) else None
+            if label and _MANDATORY.sub("", label[1]) == self.required and not _OPTIONAL.search(text):
+                return self.required
+            return ""
         # Every accepted label begins with a query pair or uses an alias.
         if not self.groups and text[:2] not in self.q:
             return ""
@@ -817,6 +1093,8 @@ class Complement:
 
     def _terms(self, subject):
         question = self.q.replace(subject, " ")
+        if self.identifier:
+            question = _INDIRECT.sub(" ", question)
         question = re.sub(r"采用|使用|指定|参考|购买|引用|要求|什么|哪种|哪个|多少|分别|(?<=[\u3400-\u9fff])(?<!的)型号", " ", question)
         return tuple(pair for i in range(len(question) - 1) if (pair := question[i:i + 2]).isalnum())
 
@@ -827,22 +1105,115 @@ class Complement:
             return False
         return any(pair in value for pair in self._terms(subject))
 
+    def references(self, name, lead):
+        if len(name) >= (2 if self.chain else 3) and name in lead:
+            return True
+        core = _DOC_KIND.sub("", name)
+        kind = self.chain[2] if self.chain else self.stem[-2:]
+        return kind and len(core) >= 4 and core.endswith(kind) and core in lead
+
+    def _role_chain(self, safe):
+        # Only one path is admissible: assignment -> [membership] ->
+        # explicit use of a named object -> its requested property.
+        owner, verb, kind, field, via_group = self.chain
+        requested = re.split(r"是|有哪|多少|怎么|在哪|什么|如何|哪[些几]", field, 1)[0]
+        term, path, end = owner.subject, [], False
+        for hop in range(4):
+            if self.titles.get(term, 0) > 1:
+                return []
+            options = []
+            for row, name, value, refs in safe:
+                if refs:
+                    continue
+                if value.startswith(term):
+                    tail = value[len(term):].lstrip(" 的:")
+                elif name == term or end and _DOC_KIND.sub("", name) == term:
+                    tail = value
+                else:
+                    continue
+                tail = tail.strip(" 。")
+                if end:
+                    duty = _DUTY.match(tail)
+                    label = self.attribute(tail, "")
+                    if label and label == requested or duty and requested in (duty[1] + word for word in ("要求", "规定", "规则", "须知")):
+                        options.append((row, "", False))
+                elif not hop:
+                    if tail.startswith((owner.role, "由")):
+                        options.extend((row, person, False) for person in owner.names(tail))
+                else:
+                    group = _MEMBERSHIP.match(tail)
+                    if hop == 1 and via_group and not group:
+                        continue
+                    rest = tail[group.end():].lstrip() if group else tail
+                    if rest.startswith(verb):
+                        destination = rest[len(verb):].lstrip("的为是: ")
+                        if (destination.endswith(kind) and len(destination) > len(kind)
+                                and _DESTINATION.fullmatch(destination) and "或" not in destination):
+                            options.append((row, destination, True))
+                    elif hop == 1 and group and _TOPIC.fullmatch(rest):
+                        options.append((row, rest, False))
+            if len(options) != 1 or any(old.key[0] == options[0][0].key[0] for old in path):
+                return []
+            row, term, end = options[0]
+            path.append(row)
+            if not hop:
+                self.origin = row.key
+            if not term:
+                return path
+        return []
+
+    def _clause_links(self, safe):
+        # The clause must repeat the complete subject and action. Only the
+        # inserted object name can vary, and it must end in the queried noun.
+        stem = self.stem
+        for row, _, value, refs in safe:
+            if refs or stem[:3] not in value:
+                continue
+            for part in _CLAUSE.split(value):
+                part = part.strip()
+                if not part.startswith(stem[:3]) or not part.endswith(stem[-2:]):
+                    continue
+                # Do not strip an aspect marker from a name. It may appear
+                # only between a repeated subject and the same predicate.
+                for mark in _ASPECT.finditer(part, 3, len(stem)):
+                    i = mark.start()
+                    if part.startswith(stem[:i]) and part.startswith(stem[i:i+2], mark.end()):
+                        part = part[:i] + part[mark.end():]
+                        break
+                at = next((i for i, (a, b) in enumerate(zip(stem, part)) if a != b), len(stem))
+                term = part[at:]
+                if (at >= 5 and 2 <= len(stem) - at <= 6 and len(part) >= len(stem) + 2
+                        and term.endswith(stem[at:]) and _DESTINATION.fullmatch(term) and "或" not in term):
+                    yield row, "", "", term
+
     def match(self):
         if not self.rows:
             return []
         safe = [row for row in self.rows if not any(
             rule.search(row[1] + " " + row[2]) for rule in (_UNAVAILABLE, _UNASSIGNED, _UNCERTAIN, _SUPERSEDED, _ALTERNATE)
         )]
+        if self.chain:
+            return self._role_chain(safe)
+        if self.stem:
+            # Reject an unrelated object's field only when a generic final
+            # pair is all it shares. Preserve a directly named subject even
+            # after a question preamble or a category prefix in the title.
+            for row, name, value, _ in self.rows:
+                if (name.find(self.stem[-2:]) > 0 and self.stem[-3:] not in name + value
+                        and self.stem[:3] not in name + value and self.attribute(value, "")):
+                    self.unbound.add(row.key)
+            if clauses := list(self._clause_links(safe)):
+                return self._resolve(safe, clauses, True)
         subjects = [(self.subject(name, value), row, value, refs) for row, name, value, refs in safe]
         subject = min(
             (item[0] for item in subjects if item[0]),
             key=lambda term: (self.q.find(term), -len(term)),
             default="",
         )
-        if _RELATION.search(self.q):
-            self.unbound = {
+        if self.relation:
+            self.unbound.update(
                 row.key for topic, row, value, _ in subjects if (not topic or topic != subject) and self.attribute(value, "")
-            }
+            )
         if not subject:
             return []
         direct, links = {}, []
@@ -859,24 +1230,40 @@ class Complement:
                 if len(refs) == 1:
                     links.append((row, *refs[0], ""))
                 continue
-            if not _RELATION.search(self.q):
+            if not self.relation:
                 continue
             codes = set(self.code.findall(value)) - {self.identifier}
             books = re.findall(r"《([^》]{2,32})》", value)
+            target = _BINDING.search(value)
             if codes or books:
                 if len(codes) + len(books) == 1:
-                    links.append((row, "", "", (codes or books).pop()))
-            elif (target := _BINDING.search(value)) and target[1] != subject:
+                    term = (codes or books).pop()
+                    if target and _TAGGED.fullmatch(target[1]) and target[1].endswith(term):
+                        term = target[1]
+                    elif _TAGGED.search(value):
+                        continue
+                    links.append((row, "", "", term))
+            elif target and target[1] != subject:
                 links.append((row, "", "", target[1]))
         if len(direct) >= 2 and all(len(entries) == 1 for entries in direct.values()):
             rows = [direct[label][0] for label in sorted(direct, key=lambda field: self.q.find(field))]
             if len({r.key[0] for r in rows}) > 1:
                 return rows
+        return self._resolve(safe, links)
+
+    def _resolve(self, safe, links, named=False):
         if len(links) != 1:
             return []
         source, pid, bid, term = links[0]
         self.target = source.key[0], pid, term
-        if term and not self.code.fullmatch(term) and self.titles.get(term) != 1:
+        token = self.code.search(term) if not named else None
+        title = term
+        if named:
+            names = [name for name in self.titles if name == term or name.startswith(term) and _DOC_KIND.fullmatch(name[len(term):])]
+            if len(names) != 1:
+                return []
+            title = names[0]
+        if term and not token and self.titles.get(title) != 1:
             return []
         fields = {}
         for row, name, value, _ in safe:
@@ -885,16 +1272,23 @@ class Complement:
             if pid:
                 if row.key[0] != pid or bid and row.key[1] != bid:
                     continue
-            elif self.code.fullmatch(term):
-                if set(self.code.findall(name + " " + value)) != {term}:
+            elif token:
+                if set(self.code.findall(name + " " + value)) != {token[0]}:
                     continue
-            elif name != term:
+                if (tag := _TAGGED.match(name)) and tag[0] != term:
+                    continue
+                if term != token[0] and not (name.startswith(term) or value.startswith(term)):
+                    continue
+            elif name != title:
                 continue
-            if label := self.attribute(value, term):
+            for clause in _CLAUSE.split(value) if named else (value,):
+                label = self.attribute(clause.strip(), term)
+                if not label:
+                    break
                 if label in fields:
                     return []
                 fields[label] = row
-        return [source, *(fields[label] for label in sorted(fields, key=self.q.find))] if fields else []
+        return [source, *dict.fromkeys(fields[label] for label in sorted(fields, key=self.q.find))] if fields else []
 
     def detached(self, key, name):
         if key in self.unbound:
@@ -902,4 +1296,6 @@ class Complement:
         if not self.target or self.target[0] == key[0]:
             return False
         _, pid, term = self.target
-        return key[0] == pid if pid else term == name or term in self.code.findall(name)
+        if pid:
+            return key[0] == pid
+        return term == name or term in self.code.findall(name) or self.stem and _DOC_KIND.sub("", name) == term
