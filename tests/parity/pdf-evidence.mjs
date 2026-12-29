@@ -159,28 +159,12 @@ test('a PDF answer opens physical page 3 across an empty page and checks reselec
     }, { mockAI: true })
   })
 
-// Embed synthetic pixels without a text layer. Page 2 is intentionally blank.
-// Use one bundled face for every line. Host fallback fonts can change how
-// the OCR engine segments even the adjacent Chinese lines in this scan.
-async function scannedFile(tab, mixed = false, width = 1100) {
-  const jpeg = await tab.evaluate(async () => {
-    const font = await new FontFace('ScanFixture', 'url(/bn-rounded.woff2)').load()
-    document.fonts.add(font)
-    const canvas = document.createElement('canvas')
-    canvas.width = 1100
-    canvas.height = 550
-    const ctx = canvas.getContext('2d')
-    ctx.fillStyle = 'white'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.fillStyle = 'black'
-    ctx.font = '50px ScanFixture'
-    ctx.fillText('星念测试文件', 85, 170)
-    ctx.fillText('长江大桥欢迎您', 85, 390)
-    ctx.font = 'bold 48px ScanFixture'
-    ctx.fillText('HELLO WORLD 2048', 85, 280)
-    return canvas.toDataURL('image/jpeg', 0.96).split(',')[1]
-  })
-  const bytes = Buffer.from(jpeg, 'base64').toString('latin1')
+// One synthetic scan printed in bn-rounded (82 px and bold 78 px), saved
+// at the renderer's 2449 x 1224 output size. Canvas text rasterization can
+// differ by host even with the same webfont. Both PDF variants embed the
+// identical JPEG with no text layer, leaving page 2 intentionally blank.
+async function scannedFile(mixed = false, width = 2449) {
+  const bytes = await readFile(new URL('./ocr-scan.jpg', import.meta.url), 'latin1')
   const page = content => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 550 275] ' +
     '/Resources << /Font << /F1 6 0 R >> /XObject << /Scan 7 0 R >> >> /Contents ' + content + ' 0 R >>'
   const stream = (data, dict = '') => '<< ' + dict + ' /Length ' + data.length + ' >>\nstream\n' + data + '\nendstream'
@@ -189,7 +173,7 @@ async function scannedFile(tab, mixed = false, width = 1100) {
     '<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>',
     page(8), page(9), page(10), '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     stream(bytes, '/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8 ' +
-      '/Filter /DCTDecode /Width ' + width + ' /Height 550'),
+      '/Filter /DCTDecode /Width ' + width + ' /Height 1224'),
     stream(mixed ? 'BT /F1 26 Tf 35 180 Td (Native heading) Tj ET' : scan), stream(''), stream(scan),
   ]
   let pdf = '%PDF-1.4\n'
@@ -273,7 +257,7 @@ test('offline rendering and opt-in OCR preserve native pages, byte identity and 
       const transcript = page.locator('.bl-pdf-text')
       const status = page.locator('.bl-pdf-status')
       const mode = value => page.evaluate(value => { window.recognition.mode = value }, value)
-      const scan = await scannedFile(page)
+      const scan = await scannedFile()
       await add(scan)
       await canvas.waitFor()
       assert.equal(await page.evaluate(() => window.recognition.created), 0)
@@ -315,7 +299,7 @@ test('offline rendering and opt-in OCR preserve native pages, byte identity and 
       await pane.locator('.bl-file-open:enabled').click()
       await button('移除附件').click()
 
-      const mixed = await scannedFile(page, true)
+      const mixed = await scannedFile(true)
       await add(mixed)
       await canvas.waitFor()
       assert.equal(await transcript.innerText(), 'Native heading')
@@ -352,7 +336,7 @@ test('offline rendering and opt-in OCR preserve native pages, byte identity and 
       await canvas.waitFor({ state: 'detached' })
 
       // A decoded scan over 16 megapixels falls back to the verified original.
-      await add(await scannedFile(page, false, 40000))
+      await add(await scannedFile(false, 40000))
       await page.getByText(/超出预览限制|无法预览这一页/).waitFor()
       assert.match(await page.locator('.bl-pdf-original').getAttribute('href'), /#page=1$/)
       await button('移除附件').click()
