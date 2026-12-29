@@ -745,12 +745,16 @@ function blockingDatabase(doc, p) {
   }
   return null;
 }
+function restoreParent(doc, p) {
+  const parent = !p.db && p.parent && doc.pages[p.parent];
+  return parent && !parent.blocks.some((b) => b.type === "page" && b.page === p.id) ? parent : void 0;
+}
 function restorePage(doc, p) {
   if (!p || doc.pages[p.id] !== p || blockingDatabase(doc, p)) return false;
   for (const a of ancestors(doc, p.id)) {
     delete a.trash;
-    const parent = a.parent && doc.pages[a.parent];
-    if (parent && !a.db && !parent.blocks.some((b) => b.type === "page" && b.page === a.id)) {
+    const parent = restoreParent(doc, a);
+    if (parent) {
       const link = block("page", "", { page: a.id });
       if (a.removedSlot?.id) link.id = a.removedSlot.id;
       restoreAtSlot(doc, parent.blocks, link, a.removedAt, a.removedSlot);
@@ -800,39 +804,48 @@ function restoreDatabase(doc, db) {
   invalidateDB(db, doc);
   return true;
 }
-function purgePage(doc, p, seen = /* @__PURE__ */ new Set()) {
+function purgePage(doc, p, seen = /* @__PURE__ */ new Set(), canClean) {
   if (!p || seen.has(p.id)) return;
   seen.add(p.id);
-  for (const child of Object.values(doc.pages)) if (child.parent === p.id) purgePage(doc, child, seen);
+  for (const child of Object.values(doc.pages)) if (child.parent === p.id) purgePage(doc, child, seen, canClean);
   const db = p.db && doc.dbs[p.db];
   if (db) {
     for (const k of ["templates", "order"]) db[k] = db[k].filter((id) => id !== p.id);
     if (db.default === p.id) db.default = "";
   }
   for (const db2 of Object.values(doc.dbs)) if (db2.page === p.id) delete doc.dbs[db2.id];
+  const refers = (b) => b.type === "page" && b.page === p.id;
+  const changed = /* @__PURE__ */ new Set();
   for (const other of Object.values(doc.pages)) {
-    other.blocks = other.blocks.filter((b) => !(b.type === "page" && b.page === p.id));
-    for (const c of other.db ? doc.dbs[other.db]?.columns || [] : []) {
+    if (other.blocks.some(refers) && (!canClean || canClean(other))) other.blocks = other.blocks.filter((b) => !refers(b));
+    const source = other.db && doc.dbs[other.db];
+    if (!source) continue;
+    for (const c of source.columns) {
       if (c.type !== "relation") continue;
       const links = other.props[c.id];
-      if (Array.isArray(links)) other.props[c.id] = links.filter((id) => id !== p.id);
+      if (!Array.isArray(links) || !links.includes(p.id) || canClean && !canClean(other, c)) continue;
+      other.props[c.id] = links.filter((id) => id !== p.id);
+      changed.add(source);
     }
   }
+  for (const affected of changed) invalidateDB(affected, doc);
   doc.favorites = doc.favorites.filter((id) => id !== p.id);
   if (doc.home === p.id) doc.home = null;
   if (db) invalidateDB(db, doc);
   delete doc.pages[p.id];
 }
-function purgeDatabase(doc, db) {
+function purgeDatabase(doc, db, canClean) {
   if (!db || !doc.dbs[db.id]) return;
   invalidateDB(db, doc);
   const ids = /* @__PURE__ */ new Set([...db.order || [], ...db.templates || [], ...db.removed?.rows || []]);
+  const removed = /* @__PURE__ */ new Set();
   for (const id of ids) {
     const record = doc.pages[id];
-    if (record) purgePage(doc, record);
+    if (record) purgePage(doc, record, removed, canClean);
   }
+  const refers = (b) => b.type === "database" && b.db === db.id;
   for (const other of Object.values(doc.pages)) {
-    other.blocks = other.blocks.filter((b) => !(b.type === "database" && b.db === db.id));
+    if (other.blocks.some(refers) && (!canClean || canClean(other))) other.blocks = other.blocks.filter((b) => !refers(b));
   }
   delete doc.dbs[db.id];
 }
@@ -1701,4 +1714,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, workspace, workspaceName}

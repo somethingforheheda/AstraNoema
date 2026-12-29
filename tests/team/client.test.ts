@@ -1302,6 +1302,24 @@ test('settings workspace sync, container-safe team history restore, Cmd+K quick 
     assert.deepEqual(structuredClone(page), S.base.pages[page.id])
   })
 
+  await t.test('a role-3 record remains editable without becoming a parent for moved pages', () => {
+    const { S, team, page, info, newPage, canPlacePage } = fixture()
+    const record = newPage('Record')
+    record.db = 'data'
+    S.doc.pages[record.id] = record
+    info.roles[record.id] = 3
+    assert.equal(team.canEdit(record), true)
+    assert.equal(canPlacePage(page, record), false)
+    assert.equal(team.canNew(record), false)
+    info.roles[record.id] = 4
+    assert.equal(canPlacePage(page, record), true)
+    assert.equal(team.canNew(record), true)
+    page.parent = record.id
+    info.roles[record.id] = 3
+    assert.equal(canPlacePage(page, null), false)
+    assert.equal(canPlacePage(page, record), false)
+  })
+
   await t.test('command search highlights a runnable action and checks permission before creation', () => {
     const { S, team, info, search, closeModal } = fixture()
     const opened: string[] = []

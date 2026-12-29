@@ -15,7 +15,7 @@ const built = await build({
     contents: `
     export { S } from './public/state.js'
     export { pref, closeModal, dismiss } from './public/ui.js'
-    export { search, setupNav } from './public/navigation.js'
+    export { search, setupNav, canPlacePage } from './public/navigation.js'
     export { templateGallery } from './public/templates.js'
     export { renderBlocks } from './public/editor.js'
     export { pointOffset } from './public/rich.js'

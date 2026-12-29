@@ -755,12 +755,17 @@ export function blockingDatabase(doc:NotebookDoc,p:Page|null|undefined){
   }
   return null
 }
+// Restore only needs to edit a parent when its subpage block is missing.
+export function restoreParent(doc:NotebookDoc,p:Page){
+  const parent=!p.db&&p.parent&&doc.pages[p.parent]
+  return parent&&!parent.blocks.some(b=>b.type==='page'&&b.page===p.id)?parent:undefined
+}
 export function restorePage(doc:NotebookDoc,p:Page|null|undefined){
   if(!p||doc.pages[p.id]!==p||blockingDatabase(doc,p))return false
   for(const a of ancestors(doc,p.id)){
     delete a.trash
-    const parent=a.parent&&doc.pages[a.parent]
-    if(parent&&!a.db&&!parent.blocks.some(b=>b.type==='page'&&b.page===a.id)){
+    const parent=restoreParent(doc,a)
+    if(parent){
       const link=block('page','',{page:a.id})
       if(a.removedSlot?.id)link.id=a.removedSlot.id
       restoreAtSlot(doc,parent.blocks,link,a.removedAt,a.removedSlot)
@@ -807,39 +812,51 @@ export function restoreDatabase(doc:NotebookDoc,db:Database){
   invalidateDB(db,doc)
   return true
 }
-export function purgePage(doc:NotebookDoc,p:Page|null|undefined,seen=new Set<string>()):void{
+type CanCleanReference=(page:Page,column?:Column)=>boolean
+export function purgePage(doc:NotebookDoc,p:Page|null|undefined,seen=new Set<string>(),canClean?:CanCleanReference):void{
   if(!p||seen.has(p.id))return
   seen.add(p.id)
-  for(const child of Object.values(doc.pages))if(child.parent===p.id)purgePage(doc,child,seen)
+  for(const child of Object.values(doc.pages))if(child.parent===p.id)purgePage(doc,child,seen,canClean)
   const db=p.db&&doc.dbs[p.db]
   if(db){
     for(const k of ['templates','order'] as const)db[k]=db[k].filter(id=>id!==p.id)
     if(db.default===p.id)db.default=''
   }
   for(const db of Object.values(doc.dbs))if(db.page===p.id)delete doc.dbs[db.id]
+  // A team member may own the target but only be able to read its referrers.
+  // Leave those pages untouched. The server omits links to purged records.
+  const refers=(b:Block)=>b.type==='page'&&b.page===p.id
+  const changed=new Set<Database>()
   for(const other of Object.values(doc.pages)){
-    other.blocks=other.blocks.filter(b=>!(b.type==='page'&&b.page===p.id))
-    for(const c of other.db?doc.dbs[other.db]?.columns||[]:[]){
+    if(other.blocks.some(refers)&&(!canClean||canClean(other)))other.blocks=other.blocks.filter(b=>!refers(b))
+    const source=other.db&&doc.dbs[other.db]
+    if(!source)continue
+    for(const c of source.columns){
       if(c.type!=='relation')continue
       const links=other.props[c.id]
-      if(Array.isArray(links))other.props[c.id]=links.filter(id=>id!==p.id)
+      if(!Array.isArray(links)||!links.includes(p.id)||canClean&&!canClean(other,c))continue
+      other.props[c.id]=links.filter(id=>id!==p.id)
+      changed.add(source)
     }
   }
+  for(const affected of changed)invalidateDB(affected,doc)
   doc.favorites=doc.favorites.filter(id=>id!==p.id)
   if(doc.home===p.id)doc.home=null
   if(db)invalidateDB(db,doc)
   delete doc.pages[p.id]
 }
-export function purgeDatabase(doc: NotebookDoc, db:Database): void {
+export function purgeDatabase(doc:NotebookDoc,db:Database,canClean?:CanCleanReference):void{
   if(!db||!doc.dbs[db.id])return
   invalidateDB(db,doc)
   const ids=new Set([...(db.order||[]),...(db.templates||[]),...(db.removed?.rows||[])])
+  const removed=new Set<string>()
   for(const id of ids){
     const record=doc.pages[id]
-    if(record)purgePage(doc,record)
+    if(record)purgePage(doc,record,removed,canClean)
   }
+  const refers=(b:Block)=>b.type==='database'&&b.db===db.id
   for(const other of Object.values(doc.pages)){
-    other.blocks=other.blocks.filter(b=>!(b.type==='database'&&b.db===db.id))
+    if(other.blocks.some(refers)&&(!canClean||canClean(other)))other.blocks=other.blocks.filter(b=>!refers(b))
   }
   delete doc.dbs[db.id]
 }

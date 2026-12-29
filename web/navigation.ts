@@ -1,4 +1,4 @@
-import {S,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
+import {S,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection,currentCollection,watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
@@ -7,12 +7,12 @@ import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
-import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,moveTo,invalidateDB,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
+import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restoreParent,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,moveTo,invalidateDB,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 
 import {setupSideMotion,slideSidebar,pulse,flashCopied,positions,reorder,motionPreference,reveal,animateUI} from './motion.js'
-import type {Database,NotebookDoc,Page,View} from './types.js'
+import type {Column,Database,NotebookDoc,Page,View} from './types.js'
 
 type MenuAnchor=Element|MouseEvent|Pick<DOMRect,'top'|'left'|'right'|'bottom'|'height'|'width'>
 type SearchOptions={
@@ -149,7 +149,7 @@ function duplicate(p:Page){
     return
   }
   const rawParent=p.parent?S.doc.pages[p.parent]:null
-  const canPlaceInParent=!!rawParent&&!rawParent.locked&&!rawParent.database&&(!S.team||S.team.canEdit(rawParent))
+  const canPlaceInParent=!!rawParent&&!rawParent.locked&&!rawParent.database&&canEditStructure(rawParent)&&(!S.team||S.team.canEdit(rawParent))
   const targetParent=canPlaceInParent?rawParent:null
   if(S.team&&!S.team.canNew(targetParent))return
   let copy:Page|undefined
@@ -168,7 +168,7 @@ function duplicate(p:Page){
 function movablePage(p:Page){
   if(!p||p.db||p.trash||p.locked||S.doc?.pages[p.id]!==p)return false
   const old=p.parent?S.doc.pages[p.parent]:null
-  return !old?.locked&&(!S.team||(!S.team.public&&S.team.canEdit(p)&&(!old||S.team.canEdit(old))))
+  return !old?.locked&&(!S.team||(!S.team.public&&S.team.canEdit(p)&&(!old||S.team.canEdit(old)&&canEditStructure(old))))
 }
 export function pageDropMode(r:Pick<DOMRect,'top'|'bottom'|'height'>,y:number,canNest:boolean){
   if(!canNest)return y-r.top<r.height/2?'before':'after'
@@ -179,7 +179,7 @@ export function canPlacePage(p:Page,dest:Page|null){
   if(S.team&&(p.parent||null)!==(dest?.id||null)&&S.team.role(p)<5)return false
   if(!dest)return !S.team||S.team.info.canCreate
   return dest===S.doc?.pages[dest.id]&&!dest.locked&&!dest.database&&!trashed(S.doc,dest)
-    &&(!S.team||S.team.canEdit(dest))&&!ancestors(S.doc,dest.id).some(a=>a.id===p.id)
+    &&canEditStructure(dest)&&(!S.team||S.team.canEdit(dest))&&!ancestors(S.doc,dest.id).some(a=>a.id===p.id)
 }
 function chooseParent(p:Page){
   if(!movablePage(p))return
@@ -372,12 +372,29 @@ function trashView(initialQuery = '', initialKind = 'all'){
   const foot=div('modal-foot trash-foot')
   let kind=initialKind
   const searchBox=input(initialQuery,L('搜索回收站中的页面或数据库…','Search pages or databases in trash…'),render)
-  const canRestore=(p:Page)=>!!p&&S.doc?.pages[p.id]===p&&!p.locked&&(!S.team||S.team.canEdit(p)&&
-    ancestors(S.doc,p.id).every(a=>!a.trash||S.team?.canEdit(a)))
+  const canRestore=(p:Page)=>{
+    const {doc,team}=S
+    if(!p||!doc||doc.pages[p.id]!==p||p.locked)return false
+    if(!team)return true
+    if(!team.canEdit(p)||team.public||team.ended)return false
+    return ancestors(doc,p.id).every(a=>{
+      if((a.trash||a.removedAt!=null||a.removedSlot)&&!team.canEdit(a))return false
+      const parent=restoreParent(doc,a)
+      return !parent||team.canEdit(parent)&&canEditStructure(parent)
+    })
+  }
+  const canClean=(p:Page,column?:Column)=>{
+    const {doc,team}=S
+    if(!team)return true
+    if(!doc||team.ended||team.public||!team.canEdit(p))return false
+    if(!column)return canEditStructure(p)
+    const db=p.db&&doc.dbs[p.db]
+    return !!db&&!db.locked&&!doc.pages[db.page]?.locked&&!team.columnLocked({db},column)
+  }
   const canRestoreDb=(db:Database)=>S.doc?.dbs[db.id]===db&&!!db.trash&&!!db.removed&&canRestore(S.doc.pages[db.page])&&
-    (!S.team||S.team.info.dbRoles?.[db.id]>=(db.locked?5:4))
-  function blockedHint(parent:Database|null|undefined){
-    if(!parent)return null
+    (!S.team||canEditStructure(S.doc.pages[db.page])&&S.team.info.dbRoles?.[db.id]>=(db.locked?5:4))
+  function blockedHint(parent:Database|null|undefined,restorable:boolean){
+    if(!parent)return restorable?null:div('trash-meta',L('请先解除锁定或取得相关页面和数据库的编辑权限','Unlock the affected pages or databases, or request edit access.'))
     const name=parent.title||L('未命名数据库','Untitled database')
     return div('trash-meta',L('请先恢复上层数据库「'+name+'」','Restore the parent database “'+name+'” first'))
   }
@@ -421,7 +438,7 @@ function trashView(initialQuery = '', initialKind = 'all'){
         div('grow',
           div('truncate',db.title||L('未命名数据库','Untitled database')),
           div('trash-meta',span('',dbOriginOf(db)),span('','·'),span('',prettyTime(db.trash,true))),
-          blockedHint(parentTable)),
+          blockedHint(parentTable,restorable)),
         restorable?ib('undo',L('恢复数据库','Restore database'),()=>{
           if(!S.doc||!canRestoreDb(db)||blockingDatabase(S.doc,S.doc.pages[db.page]))return render()
           change(L('恢复数据库','Restore database'),()=>S.doc&&restoreDatabase(S.doc,db),true,S.doc.pages[db.page])
@@ -431,7 +448,7 @@ function trashView(initialQuery = '', initialKind = 'all'){
           L('永久删除数据库？','Permanently delete database?'),
           (db.title||L('未命名数据库','Untitled database'))+L(' 及其全部记录将被彻底移除，无法恢复。',' and all its records will be removed permanently.'),
           ()=>{if(S.doc?.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))return
-            change(L('永久删除数据库','Delete database permanently'),()=>S.doc&&purgeDatabase(S.doc,db),true,null);trashView(searchBox.value,kind)},
+            change(L('永久删除数据库','Delete database permanently'),()=>S.doc&&purgeDatabase(S.doc,db,canClean),true,null);trashView(searchBox.value,kind)},
           L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
     }
     for(const p of showPages){
@@ -442,18 +459,22 @@ function trashView(initialQuery = '', initialKind = 'all'){
         div('grow',
           div('truncate',title(p)),
           div('trash-meta',span('',originOf(p)),span('','·'),span('',prettyTime(p.trash,true))),
-          blockedHint(parentTable)),
+          blockedHint(parentTable,restorable)),
         restorable?ib('undo',L('恢复','Restore'),()=>{
           if(!S.doc||!canRestore(p)||!p.trash||blockingDatabase(S.doc,p))return render()
           change(L('恢复页面','Restore page'),()=>S.doc&&restorePage(S.doc,p),true,null)
           render()
-          if(!p.trash)toast(L('已恢复「'+title(p)+'」','Restored "'+title(p)+'"'),L('打开','Open'),()=>{closeModal();S.navigate(p)})
+          afterPageSave(p.id,live=>!live.trash,live=>
+            toast(L('已恢复「'+title(live)+'」','Restored "'+title(live)+'"'),L('打开','Open'),()=>{
+              const target=S.doc?.pages[p.id]
+              if(target&&!trashed(S.doc,target)){closeModal();S.navigate(target)}
+            }))
         }):null,
         purgeable?ib('trash',L('永久删除','Delete permanently'),()=>confirmAction(
           L('永久删除页面？','Permanently delete?'),
           title(p)+L(' 及其子页面将从工作区彻底移除。',' and its subpages will be removed permanently.'),
           ()=>{if(S.doc?.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p))return
-            change(L('永久删除','Delete permanently'),()=>S.doc&&purgePage(S.doc,p),true,null);trashView(searchBox.value,kind)},
+            change(L('永久删除','Delete permanently'),()=>S.doc&&purgePage(S.doc,p,undefined,canClean),true,null);trashView(searchBox.value,kind)},
           L('永久删除','Delete permanently'),true,()=>trashView(searchBox.value,kind)),'danger'):null))
     }
 
@@ -497,8 +518,8 @@ function trashView(initialQuery = '', initialKind = 'all'){
         if(purgeableDbs.some(db=>current.dbs[db.id]!==db||!db.trash||!canPurgeDb(db)||protectTables(null,db))||
           purgeablePages.some(p=>current.pages[p.id]!==p||!p.trash||!canPurgePage(p)||protectTables(p)))return
         change(L('清空回收站','Empty trash'),()=>{
-          for(const db of purgeableDbs)purgeDatabase(current,db)
-          for(const p of purgeablePages)if(current.pages[p.id])purgePage(current,p)
+          for(const db of purgeableDbs)purgeDatabase(current,db,canClean)
+          for(const p of purgeablePages)if(current.pages[p.id])purgePage(current,p,undefined,canClean)
         },true,null)
         toast(L('已清空回收站','Trash emptied'))
         trashView(searchBox.value,kind)
@@ -1114,7 +1135,7 @@ function sidePage(p:Page,section:string,depth=0,tree=section==='tree',parentKey=
   if(expandable)arrow.setAttribute('aria-expanded',String(isOpen))
   const openBtn=btn(null,title(p),go,'page-open')
   if(S.pageId===p.id&&!S.expanded)openBtn.setAttribute('aria-current','page')
-  const canAddSub=!p.locked&&!p.database&&(!S.team||(!S.team.public&&S.team.canEdit(p)))
+  const canAddSub=!p.locked&&!p.database&&canEditStructure(p)&&(!S.team||S.team.canEdit(p))
   const movable=tree&&movablePage(p)
   const clearDrop=()=>row.classList.remove('drop-before','drop-after','drop-over')
   const dropSource=()=>{
@@ -1129,7 +1150,7 @@ function sidePage(p:Page,section:string,depth=0,tree=section==='tree',parentKey=
     ondragover:(e:DragEvent)=>{
       const source=dropSource()
       if(!source){clearDrop();return}
-      const r=pos(row),canNest=!p.database&&!p.locked&&(!S.team||S.team.canEdit(p))
+      const r=pos(row),canNest=!p.database&&!p.locked&&canEditStructure(p)&&(!S.team||S.team.canEdit(p))
       const mode=pageDropMode(r,e.clientY,canNest)
       const dest=mode==='over'?p:(p.parent?S.doc?.pages[p.parent]||null:null)
       if(!canPlacePage(source,dest)){clearDrop();return}

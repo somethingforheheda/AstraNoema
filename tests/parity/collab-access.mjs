@@ -177,3 +177,62 @@ test('A moved page inherits its new space and does not return to the former spac
     await commit(admin, { pages: { moving } })
     assert.equal((await admin('sync')).areas.moving, 'mine')
   }))
+
+test('trash restores only writable placements and never edits a read-only referrer on purge', async () =>
+  withWorkspace(async (base, browser) => {
+    const { admin, editor, grant, open } = await setup(base, browser)
+    const parent = note('container', [{ id: 'present', type: 'page', page: 'attached' }])
+    const child = id => ({ ...note(id), parent: parent.id, trash: Date.now() })
+    const table = (id, db) => ({ id, type: 'database', db, html: '', views: [
+      { id: id + '_view', layout: 'table', name: 'Table', filters: [], sorts: [], hidden: [], widths: {}, wrap: {}, calc: {} },
+    ] })
+    const title = { id: 'title', name: 'Name', type: 'title', options: [] }
+    await commit(editor, {
+      pages: {
+        mine: note('mine', [table('records', 'source')]),
+        obsolete: { ...note('obsolete'), db: 'source', parent: 'mine', num: 1 },
+      },
+      dbs: { source: { id: 'source', page: 'mine', title: 'Source', order: ['obsolete'], templates: [], seq: 1, columns: [title] } },
+    })
+    await editor('grant', { page: 'mine', target: (await admin('sync')).user.id, role: 1 })
+    await commit(admin, {
+      pages: {
+        container: parent, attached: child('attached'), detached: child('detached'),
+        theirs: note('theirs', [table('their_view', 'other')]),
+        referrer: { ...note('referrer'), db: 'other', parent: 'theirs', num: 1, props: { links: ['obsolete'] } },
+      },
+      dbs: { other: { id: 'other', page: 'theirs', title: 'Read only', order: ['referrer'], seq: 1, templates: [],
+        columns: [title, { id: 'links', type: 'relation', target: 'source', name: 'Links', options: [] }] } },
+    })
+    await grant('container', 1)
+    await grant('attached', 5)
+    await grant('detached', 5)
+    await grant('theirs', 1)
+    const record = (await editor('sync')).doc.pages.obsolete
+    await commit(editor, { pages: { obsolete: { ...record, trash: Date.now() } } })
+    const before = await admin('sync')
+    const p = await open('mine')
+    try {
+      const trash = p.locator('#sidebar button').filter({ hasText: '回收站' }).first()
+      if (await trash.isVisible()) await trash.click()
+      else {
+        await p.locator('#sidebar .side-foot button[aria-label="更多"], #sidebar button[aria-label="更多操作"]').last().click()
+        await p.locator('#pop .item').filter({ hasText: '回收站' }).first().click()
+      }
+      const row = id => p.locator('#dialog .trash-row').filter({ hasText: 'Page ' + id })
+      await row('detached').waitFor()
+      assert.equal(await row('detached').locator('[aria-label="恢复"]').count(), 0)
+      await Promise.all([saved(p), row('attached').locator('[aria-label="恢复"]').click()])
+      await row('obsolete').locator('[aria-label="永久删除"]').click()
+      await Promise.all([saved(p), p.locator('#dialog .modal-foot button').filter({ hasText: '永久删除' }).click()])
+      const after = await admin('sync')
+      assert.ok(after.doc.pages.detached.trash)
+      assert.ok(!after.doc.pages.attached.trash)
+      assert.equal(after.versions.pages.container, before.versions.pages.container)
+      assert.equal(after.doc.pages.obsolete, undefined)
+      assert.equal(after.versions.pages.referrer, before.versions.pages.referrer)
+      assert.ok(!after.doc.pages.referrer.props.links?.includes('obsolete'))
+    } finally {
+      await p.context().close()
+    }
+  }))

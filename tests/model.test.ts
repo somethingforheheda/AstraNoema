@@ -850,3 +850,22 @@ test('search resolves the live block boundary with normalized spacing and single
     assert.equal(pageSearchText(doc,p),'甲 乙')
   }
 })
+
+test('purging a record cleans only permitted incoming relations',()=>{
+  const d=workspace(),host=newPage()
+  d.pages[host.id]=host
+  const source=d.dbs[createDB(d,host,'A',[col('title')]).db]
+  const db=d.dbs[createDB(d,host,'B',[col('title'),
+    col('relation','Writable',120,{id:'yes',target:source.id}),
+    col('relation','Locked',120,{id:'no',target:source.id})]).db]
+  const a=row(d,source,'a'),b=row(d,source,'b')
+  const links=[a.id,b.id]
+  const editable=row(d,db,'Editable',{yes:[...links],no:[...links]})
+  const locked=row(d,db,'Read only',{yes:[...links],no:[...links]})
+  const snapshot=clone(locked)
+  purgePage(d,a,undefined,(p,c)=>p===editable&&c?.id==='yes')
+  assert.deepEqual(editable.props.yes,[b.id])
+  assert.deepEqual(editable.props.no,links)
+  assert.deepEqual(locked,snapshot)
+  assert.deepEqual(source.order,[b.id])
+})

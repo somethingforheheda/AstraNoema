@@ -449,7 +449,7 @@ export class Sync {
     return this.info.public
   }
   canNew(parent?: Page) {
-    const ok = parent ? !this.public && this.canEdit(parent) : this.info.canCreate
+    const ok = parent ? !this.public && this.role(parent) >= 4 && this.canEdit(parent) : this.info.canCreate
     if (!ok) toast('当前权限无法在这里创建页面')
     return ok
   }

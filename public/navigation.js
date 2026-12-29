@@ -1,5 +1,5 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
-import {S, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
+import {S, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, canEditStructure, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection, currentCollection, watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
@@ -7,7 +7,7 @@ import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
-import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, moveTo, invalidateDB, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
+import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restoreParent, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, moveTo, invalidateDB, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput, captureFocusHint, restoreFocus, isFocusableVisible, rebindMenuIn, menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 import {setupSideMotion, slideSidebar, pulse, flashCopied, positions, reorder, motionPreference, reveal, animateUI} from './motion.js'
@@ -150,7 +150,7 @@ function duplicate(p) {
     return;
   }
   const rawParent = p.parent ? S.doc.pages[p.parent] : null;
-  const canPlaceInParent = !!rawParent && !rawParent.locked && !rawParent.database && (!S.team || S.team.canEdit(rawParent));
+  const canPlaceInParent = !!rawParent && !rawParent.locked && !rawParent.database && canEditStructure(rawParent) && (!S.team || S.team.canEdit(rawParent));
   const targetParent = canPlaceInParent ? rawParent : null;
   if (S.team && !S.team.canNew(targetParent)) return;
   let copy;
@@ -169,7 +169,7 @@ function duplicate(p) {
 function movablePage(p) {
   if (!p || p.db || p.trash || p.locked || S.doc?.pages[p.id] !== p) return false;
   const old = p.parent ? S.doc.pages[p.parent] : null;
-  return !old?.locked && (!S.team || !S.team.public && S.team.canEdit(p) && (!old || S.team.canEdit(old)));
+  return !old?.locked && (!S.team || !S.team.public && S.team.canEdit(p) && (!old || S.team.canEdit(old) && canEditStructure(old)));
 }
 function pageDropMode(r, y, canNest) {
   if (!canNest) return y - r.top < r.height / 2 ? "before" : "after";
@@ -179,7 +179,7 @@ function canPlacePage(p, dest) {
   if (!movablePage(p)) return false;
   if (S.team && (p.parent || null) !== (dest?.id || null) && S.team.role(p) < 5) return false;
   if (!dest) return !S.team || S.team.info.canCreate;
-  return dest === S.doc?.pages[dest.id] && !dest.locked && !dest.database && !trashed(S.doc, dest) && (!S.team || S.team.canEdit(dest)) && !ancestors(S.doc, dest.id).some((a) => a.id === p.id);
+  return dest === S.doc?.pages[dest.id] && !dest.locked && !dest.database && !trashed(S.doc, dest) && canEditStructure(dest) && (!S.team || S.team.canEdit(dest)) && !ancestors(S.doc, dest.id).some((a) => a.id === p.id);
 }
 function chooseParent(p) {
   if (!movablePage(p)) return;
@@ -444,10 +444,28 @@ function trashView(initialQuery = "", initialKind = "all") {
   const foot = div("modal-foot trash-foot");
   let kind = initialKind;
   const searchBox = input(initialQuery, L("\u641C\u7D22\u56DE\u6536\u7AD9\u4E2D\u7684\u9875\u9762\u6216\u6570\u636E\u5E93\u2026", "Search pages or databases in trash\u2026"), render);
-  const canRestore = (p) => !!p && S.doc?.pages[p.id] === p && !p.locked && (!S.team || S.team.canEdit(p) && ancestors(S.doc, p.id).every((a) => !a.trash || S.team?.canEdit(a)));
-  const canRestoreDb = (db) => S.doc?.dbs[db.id] === db && !!db.trash && !!db.removed && canRestore(S.doc.pages[db.page]) && (!S.team || S.team.info.dbRoles?.[db.id] >= (db.locked ? 5 : 4));
-  function blockedHint(parent) {
-    if (!parent) return null;
+  const canRestore = (p) => {
+    const { doc, team } = S;
+    if (!p || !doc || doc.pages[p.id] !== p || p.locked) return false;
+    if (!team) return true;
+    if (!team.canEdit(p) || team.public || team.ended) return false;
+    return ancestors(doc, p.id).every((a) => {
+      if ((a.trash || a.removedAt != null || a.removedSlot) && !team.canEdit(a)) return false;
+      const parent = restoreParent(doc, a);
+      return !parent || team.canEdit(parent) && canEditStructure(parent);
+    });
+  };
+  const canClean = (p, column) => {
+    const { doc, team } = S;
+    if (!team) return true;
+    if (!doc || team.ended || team.public || !team.canEdit(p)) return false;
+    if (!column) return canEditStructure(p);
+    const db = p.db && doc.dbs[p.db];
+    return !!db && !db.locked && !doc.pages[db.page]?.locked && !team.columnLocked({ db }, column);
+  };
+  const canRestoreDb = (db) => S.doc?.dbs[db.id] === db && !!db.trash && !!db.removed && canRestore(S.doc.pages[db.page]) && (!S.team || canEditStructure(S.doc.pages[db.page]) && S.team.info.dbRoles?.[db.id] >= (db.locked ? 5 : 4));
+  function blockedHint(parent, restorable) {
+    if (!parent) return restorable ? null : div("trash-meta", L("\u8BF7\u5148\u89E3\u9664\u9501\u5B9A\u6216\u53D6\u5F97\u76F8\u5173\u9875\u9762\u548C\u6570\u636E\u5E93\u7684\u7F16\u8F91\u6743\u9650", "Unlock the affected pages or databases, or request edit access."));
     const name = parent.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database");
     return div("trash-meta", L("\u8BF7\u5148\u6062\u590D\u4E0A\u5C42\u6570\u636E\u5E93\u300C" + name + "\u300D", "Restore the parent database \u201C" + name + "\u201D first"));
   }
@@ -495,7 +513,7 @@ function trashView(initialQuery = "", initialKind = "all") {
           "grow",
           div("truncate", db.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database")),
           div("trash-meta", span("", dbOriginOf(db)), span("", "\xB7"), span("", prettyTime(db.trash, true))),
-          blockedHint(parentTable)
+          blockedHint(parentTable, restorable)
         ),
         restorable ? ib("undo", L("\u6062\u590D\u6570\u636E\u5E93", "Restore database"), () => {
           if (!S.doc || !canRestoreDb(db) || blockingDatabase(S.doc, S.doc.pages[db.page])) return render();
@@ -507,7 +525,7 @@ function trashView(initialQuery = "", initialKind = "all") {
           (db.title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database")) + L(" \u53CA\u5176\u5168\u90E8\u8BB0\u5F55\u5C06\u88AB\u5F7B\u5E95\u79FB\u9664\uFF0C\u65E0\u6CD5\u6062\u590D\u3002", " and all its records will be removed permanently."),
           () => {
             if (S.doc?.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) return;
-            change(L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93", "Delete database permanently"), () => S.doc && purgeDatabase(S.doc, db), true, null);
+            change(L("\u6C38\u4E45\u5220\u9664\u6570\u636E\u5E93", "Delete database permanently"), () => S.doc && purgeDatabase(S.doc, db, canClean), true, null);
             trashView(searchBox.value, kind);
           },
           L("\u6C38\u4E45\u5220\u9664", "Delete permanently"),
@@ -527,23 +545,26 @@ function trashView(initialQuery = "", initialKind = "all") {
           "grow",
           div("truncate", title(p)),
           div("trash-meta", span("", originOf(p)), span("", "\xB7"), span("", prettyTime(p.trash, true))),
-          blockedHint(parentTable)
+          blockedHint(parentTable, restorable)
         ),
         restorable ? ib("undo", L("\u6062\u590D", "Restore"), () => {
           if (!S.doc || !canRestore(p) || !p.trash || blockingDatabase(S.doc, p)) return render();
           change(L("\u6062\u590D\u9875\u9762", "Restore page"), () => S.doc && restorePage(S.doc, p), true, null);
           render();
-          if (!p.trash) toast(L("\u5DF2\u6062\u590D\u300C" + title(p) + "\u300D", 'Restored "' + title(p) + '"'), L("\u6253\u5F00", "Open"), () => {
-            closeModal();
-            S.navigate(p);
-          });
+          afterPageSave(p.id, (live) => !live.trash, (live) => toast(L("\u5DF2\u6062\u590D\u300C" + title(live) + "\u300D", 'Restored "' + title(live) + '"'), L("\u6253\u5F00", "Open"), () => {
+            const target = S.doc?.pages[p.id];
+            if (target && !trashed(S.doc, target)) {
+              closeModal();
+              S.navigate(target);
+            }
+          }));
         }) : null,
         purgeable ? ib("trash", L("\u6C38\u4E45\u5220\u9664", "Delete permanently"), () => confirmAction(
           L("\u6C38\u4E45\u5220\u9664\u9875\u9762\uFF1F", "Permanently delete?"),
           title(p) + L(" \u53CA\u5176\u5B50\u9875\u9762\u5C06\u4ECE\u5DE5\u4F5C\u533A\u5F7B\u5E95\u79FB\u9664\u3002", " and its subpages will be removed permanently."),
           () => {
             if (S.doc?.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p)) return;
-            change(L("\u6C38\u4E45\u5220\u9664", "Delete permanently"), () => S.doc && purgePage(S.doc, p), true, null);
+            change(L("\u6C38\u4E45\u5220\u9664", "Delete permanently"), () => S.doc && purgePage(S.doc, p, void 0, canClean), true, null);
             trashView(searchBox.value, kind);
           },
           L("\u6C38\u4E45\u5220\u9664", "Delete permanently"),
@@ -586,8 +607,8 @@ function trashView(initialQuery = "", initialKind = "all") {
         if (!current) return;
         if (purgeableDbs.some((db) => current.dbs[db.id] !== db || !db.trash || !canPurgeDb(db) || protectTables(null, db)) || purgeablePages.some((p) => current.pages[p.id] !== p || !p.trash || !canPurgePage(p) || protectTables(p))) return;
         change(L("\u6E05\u7A7A\u56DE\u6536\u7AD9", "Empty trash"), () => {
-          for (const db of purgeableDbs) purgeDatabase(current, db);
-          for (const p of purgeablePages) if (current.pages[p.id]) purgePage(current, p);
+          for (const db of purgeableDbs) purgeDatabase(current, db, canClean);
+          for (const p of purgeablePages) if (current.pages[p.id]) purgePage(current, p, void 0, canClean);
         }, true, null);
         toast(L("\u5DF2\u6E05\u7A7A\u56DE\u6536\u7AD9", "Trash emptied"));
         trashView(searchBox.value, kind);
@@ -1231,7 +1252,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
   if (expandable) arrow.setAttribute("aria-expanded", String(isOpen));
   const openBtn = btn(null, title(p), go, "page-open");
   if (S.pageId === p.id && !S.expanded) openBtn.setAttribute("aria-current", "page");
-  const canAddSub = !p.locked && !p.database && (!S.team || !S.team.public && S.team.canEdit(p));
+  const canAddSub = !p.locked && !p.database && canEditStructure(p) && (!S.team || S.team.canEdit(p));
   const movable = tree && movablePage(p);
   const clearDrop = () => row.classList.remove("drop-before", "drop-after", "drop-over");
   const dropSource = () => {
@@ -1273,7 +1294,7 @@ function sidePage(p, section2, depth = 0, tree = section2 === "tree", parentKey 
           clearDrop();
           return;
         }
-        const r = pos(row), canNest = !p.database && !p.locked && (!S.team || S.team.canEdit(p));
+        const r = pos(row), canNest = !p.database && !p.locked && canEditStructure(p) && (!S.team || S.team.canEdit(p));
         const mode = pageDropMode(r, e.clientY, canNest);
         const dest = mode === "over" ? p : p.parent ? S.doc?.pages[p.parent] || null : null;
         if (!canPlacePage(source, dest)) {
