@@ -6,7 +6,7 @@ import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,ins
 import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,plainParagraph,paragraphNodes} from './blocks.js'
+import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,rowLookup,plainParagraph,paragraphNodes} from './blocks.js'
 import {mediaBlock,editBlockLabel,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
@@ -250,10 +250,11 @@ function indentBlocks(p:EditorPage,b:Block,direction:-1|1):void{
   focusBlock(p,b)
 }
 function neighbor(p:EditorPage,b:Block,direction:-1|1):Block|undefined{
+  const lookup=rowLookup(p)
   let i=p.blocks.indexOf(b)+direction
   while(i>=0&&i<p.blocks.length){
     const next=p.blocks[i]
-    if(element(p,next)&&richTypes.includes(next.type))return next
+    if(richTypes.includes(next.type)&&lookup(next))return next
     i+=direction
   }
 }
@@ -1137,7 +1138,7 @@ export function pageHeader(p:EditorPage,_options:PageHeaderOptions={}):HTMLEleme
   const db=p.database&&dbId?S.doc?.dbs[dbId]:undefined
   if(db?.description){
     const editable=()=>db.page===p.id&&canDescribeDatabase(p,db)
-    root.append(h('div',{class:'db-description',contenteditable:editable()?'plaintext-only':'false',
+    root.append(h('div',{class:'db-description','data-description-db':db.id,contenteditable:editable()?'plaintext-only':'false',
       oninput:(e:Event)=>{
         const target=e.target
         if(!(target instanceof HTMLElement))return

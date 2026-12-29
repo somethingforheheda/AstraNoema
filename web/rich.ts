@@ -9,6 +9,7 @@ export interface EditorMark {
   page: string
   bid: string
   peek: boolean
+  descriptionDb?: string
   cell?: {coord: string; rows: number; cols: number}
   previous: string | undefined
   next: string | undefined
@@ -306,7 +307,8 @@ function tableCell(el:HTMLElement){
 export function editorMark(el: EventTarget | Element | null = document.activeElement, withText=false): EditorMark | undefined {
   if(!(el instanceof HTMLElement)||!el.isContentEditable)return
   const cell=withText?tableCell(el):undefined
-  if(!cell&&!el.matches('.rich[contenteditable],.page-title[contenteditable]'))return
+  const descriptionDb=withText?el.dataset.descriptionDb:undefined
+  if(!cell&&!descriptionDb&&!el.matches('.rich[contenteditable],.page-title[contenteditable]'))return
   const area=el.closest<HTMLElement>('[data-doc]')
   const s=getSelection()
   if(!area||!area.dataset.doc||!s?.rangeCount||!s.anchorNode||!s.focusNode||!el.contains(s.anchorNode)||!el.contains(s.focusNode))return
@@ -322,7 +324,7 @@ export function editorMark(el: EventTarget | Element | null = document.activeEle
     while(previous&&!previous.querySelector('.rich'))previous=previous.previousElementSibling as HTMLElement|null
     while(next&&!next.querySelector('.rich'))next=next.nextElementSibling as HTMLElement|null
   }
-  return {page:area.dataset.doc,bid:blockEl?.dataset.bid||'',peek:!!el.closest('#peek'),cell,
+  return {page:area.dataset.doc,bid:blockEl?.dataset.bid||'',peek:!!el.closest('#peek'),cell,descriptionDb,
     previous:previous?.dataset.bid||Array.from(previous?.querySelectorAll<HTMLElement>('[data-bid]')||[]).at(-1)?.dataset.bid,
     next:next?.dataset.bid||next?.querySelector<HTMLElement>('[data-bid]')?.dataset.bid,
     anchor,focus:s.isCollapsed?anchor:pointOffset(el,s.focusNode,s.focusOffset),
@@ -380,12 +382,13 @@ export function textPoint(root: Node, at: number, right=false): [Node,number] {
   return walk(root)||[root,root.childNodes.length]
 }
 // A peer editing a different paragraph can rebuild the whole document.
-// Never place input into a moved, replaced or read-only cell.
-export function rememberTableCaret(): (()=>void)|undefined {
+// Table cells and full-page descriptions are local editing surfaces.
+// Never send their selection as a collaborator's page-title cursor.
+export function rememberFieldCaret(): (()=>void)|undefined {
   const el=document.activeElement
-  if(!el?.matches?.('.simple-edit'))return
+  if(!el?.matches?.('.simple-edit,.db-description'))return
   const mark=editorMark(el,true)
-  if(mark?.cell)return ()=>{if(!el.isConnected)restoreEditorMark(mark)}
+  if(mark?.cell||mark?.descriptionDb)return ()=>{if(!el.isConnected)restoreEditorMark(mark)}
 }
 export function restoreEditorMark(mark: EditorMark | null | undefined, historyEdit=false): void {
   if(!mark||mark.page!==(mark.peek?S.peekId:S.pageId)||isDetachedEditor())return
@@ -393,12 +396,13 @@ export function restoreEditorMark(mark: EditorMark | null | undefined, historyEd
   if(area?.dataset.doc!==mark.page)return
   const find=(bid: string | undefined): HTMLElement | null => bid?$('[data-bid="'+CSS.escape(bid)+'"] .rich',area):null
   const el=mark.cell?$('[data-bid="'+CSS.escape(mark.bid)+'"] .simple-edit[data-coord="'+mark.cell.coord+'"]',area)
+    :mark.descriptionDb?$('.db-description[data-description-db="'+CSS.escape(mark.descriptionDb)+'"]',area)
     :mark.bid?find(mark.bid):$('.page-title',area)
   if(mark.cell&&el){
     const current=tableCell(el)
     if(!current||current.rows!==mark.cell.rows||current.cols!==mark.cell.cols)return
   }
-  if(!el&&historyEdit){
+  if(!el&&historyEdit&&!mark.descriptionDb){
     const prior=find(mark.bid)||find(mark.previous),nearby=prior||find(mark.next)
     if(nearby?.isContentEditable)caret(nearby,prior?'end':0)
     return

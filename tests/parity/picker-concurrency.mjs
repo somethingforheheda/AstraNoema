@@ -1131,3 +1131,60 @@ test('widget settings survive a peer insertion but keep the draft when the same 
     assert.equal(clock(await read()).caption, 'Peer caption')
   })
 })
+
+test('database description keeps its caret and reversed selection across peer row additions', async () => {
+  await run(async ({ page, open, save, receive, update, grant, read }) => {
+    await update(({ pages: { host }, dbs: { source } }) => {
+      host.database = true
+      host.full = true
+      source.description = '开头🌱中间结尾'
+      return { pages: { host }, dbs: { source } }
+    })
+    await grant('host', 5)
+    await open('host')
+    const description = page.locator('#scroll .db-description')
+    const range = async (anchor, focus) => description.evaluate((el, [a, f]) => {
+      el.focus()
+      getSelection().setBaseAndExtent(el.firstChild, a, el.firstChild, f)
+    }, [anchor, focus])
+    const add = async id => {
+      await receive(({ dbs: { source } }) => {
+        source.order.push(id)
+        const row = { id, title: id, db: source.id, parent: 'host', num: ++source.seq, props: {}, blocks: [], created: 1, updated: 1 }
+        return { pages: { [id]: row }, dbs: { source } }
+      }, doc => doc?.pages?.[id]?.id === id)
+      await page.locator('.db-row[data-row="' + id + '"]').waitFor()
+    }
+    await range(4, 4)
+    const first = await save(() => page.keyboard.insertText('甲'))
+    assert.equal(first.dbs.source.description, '开头🌱甲中间结尾')
+    await add('added1')
+    assert.ok(await description.evaluate(el => document.activeElement === el), 'description lost focus')
+    const second = await save(() => page.keyboard.insertText('乙'))
+    assert.equal(second.dbs.source.description, '开头🌱甲乙中间结尾')
+    await range(8, 6)
+    await add('added2')
+    assert.deepEqual(await description.evaluate(el => {
+      const s = getSelection()
+      return [el === document.activeElement, s.toString(), s.anchorOffset, s.focusOffset]
+    }), [true, '中间', 8, 6])
+    const third = await save(() => page.keyboard.insertText('正文'))
+    assert.equal(third.dbs.source.description, '开头🌱甲乙正文结尾')
+    await page.keyboard.press('ControlOrMeta+a')
+    await save(() => page.keyboard.press('Backspace'))
+    await add('added3')
+    assert.ok(await page.evaluate(() => document.activeElement.matches('.db-description')), 'empty description lost focus')
+    const replaced = await save(() => page.keyboard.insertText('重写说明'))
+    assert.equal(replaced.dbs.source.description, '重写说明')
+    await receive(({ dbs: { source } }) => {
+      source.locked = true
+      return { dbs: { source } }
+    }, doc => doc?.dbs?.source?.locked)
+    assert.equal(await description.evaluate(el => el.isContentEditable), false)
+    assert.equal(await description.evaluate(el => document.activeElement === el), false)
+    await page.keyboard.insertText('不应写入')
+    const doc = await read()
+    assert.equal(doc.dbs.source.description, '重写说明')
+    assert.equal(doc.pages.host.title, first.pages.host.title)
+  })
+})

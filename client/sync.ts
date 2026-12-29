@@ -21,7 +21,7 @@ import { S, editing, resetPageView, syncOwner } from '../public/state.js'
 import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { applyUploads } from '../public/uploads.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
-import { plain, offsetOf, pointOffset, editorText, editorMark, restoreEditorMark, caret, fillRich, rememberTableCaret } from '../public/rich.js'
+import { plain, offsetOf, pointOffset, editorText, editorMark, restoreEditorMark, caret, fillRich, rememberFieldCaret } from '../public/rich.js'
 import { $, pref, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
@@ -1078,7 +1078,7 @@ export class Sync {
     const run = this.typingRun
     this.typingRun = undefined
     if (!this.session.live) return
-    const restoreCell = rememberTableCaret()
+    const restoreField = rememberFieldCaret()
     const saved = capture(),
       doc = S.doc,
       old = S.base,
@@ -1219,7 +1219,7 @@ export class Sync {
     }
     if (affected.size || render) {
       restore(saved)
-      if (!fullSync && !visibleRoleChange) restoreCell?.()
+      if (!fullSync && !visibleRoleChange) restoreField?.()
     }
     if (affected.size || render || accessChanged) S.team.refreshPlanAccess?.()
     if (affected.size || render || nav || accessChanged) document.dispatchEvent(new CustomEvent('ink:pages-changed'))

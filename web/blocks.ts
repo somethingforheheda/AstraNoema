@@ -1,5 +1,5 @@
 import type {Block,Database,MediaRef,Page,TeamSession,View} from './types.js'
-import {S,change,title,undo,canEditStructure,canArrangeDatabase} from './state.js'
+import {S,change,title,undo,viewOwner,canEditStructure,canArrangeDatabase} from './state.js'
 import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp,clone,same,uid,colors,safeURL,sameBlockSlot,newView} from './model.js'
 import {$,$$,div,span,btn,ib,stop,toast,hasPop,isModal,L,copyText,confirmAction,pop} from './ui.js'
 import {plain,textHTML,cleanHTML,attachmentURL,colorList,privateRefs} from './rich.js'
@@ -362,6 +362,24 @@ export function paragraphNodes(p:Page,index:number,count:number){
     return true
   }
 }
+// Most key presses only need the adjacent row. When a scan continues
+// through folded children, index visible rows once for this action.
+export function rowLookup(p:Page){
+  let first=true,rows:Map<string,HTMLElement>|undefined
+  return (b:Block)=>{
+    if(first){
+      first=false
+      return node(p,b)
+    }
+    if(!rows){
+      rows=new Map()
+      for(const el of $$('[data-doc="'+p.id+'"] .block[data-bid]')){
+        if(el.dataset.bid)rows.set(el.dataset.bid,el)
+      }
+    }
+    return rows.get(b.id)
+  }
+}
 export function removeBlocks(p:Page,roots:Block[],focus=false){
   if(!roots.length||p.locked||p.database||!S.doc)return
   const plan:Removal=blockRemoval(S.doc,p,roots)
@@ -422,20 +440,10 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
     if(!removed||S.doc?.pages[p.id]!==p)return
     if(local&&!local([]))S.render()
     if(focus){
-      // Try the adjacent editor first. A closed toggle can hide thousands
-      // of preceding blocks. Index the mounted rows once if we need to skip it.
-      let mounted:Map<string,HTMLElement>|undefined
+      const lookup=rowLookup(p)
       const editable=(b:Block)=>{
-        const el=mounted?mounted.get(b.id):node(p,b)
-        const field=el?.querySelector<HTMLElement>('.rich,.simple-edit,.db-title')
-        if(field?.isContentEditable&&!field.closest('[hidden],[inert]'))return true
-        if(!mounted){
-          mounted=new Map()
-          for(const row of $$('[data-doc="'+p.id+'"] .block[data-bid]')){
-            if(row.dataset.bid)mounted.set(row.dataset.bid,row)
-          }
-        }
-        return false
+        const field=lookup(b)?.querySelector<HTMLElement>('.rich,.simple-edit,.db-title')
+        return field?.isContentEditable&&!field.closest('[hidden],[inert]')
       }
       let previous:Block|undefined,next:Block|undefined
       for(let i=index-1;i>=0;i--)if(editable(p.blocks[i])){previous=p.blocks[i];break}
@@ -443,11 +451,25 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
       if(previous||next)S.focusBlock?.(p,previous||next,previous?'end':0)
       else $('[data-doc="'+p.id+'"] .page-title')?.focus()
     }
+    const owner=viewOwner(),serial=S.editSerial
+    const restore=()=>{
+      if(!owner()||serial!==S.editSerial)
+        return toast(L('页面或编辑记录已变化，请按顺序撤销。','The page or edit history changed. Undo recent edits in order.'))
+      // Clicking the toast takes focus away from the editor. Only put it
+      // back if this undo actually brings back the deleted paragraph.
+      const id=focus&&items.length===1&&plainParagraph(items[0])?items[0].id:undefined
+      const missing=id&&!S.doc?.pages[p.id]?.blocks.some(b=>b.id===id)
+      undo()
+      if(!missing||hasPop()||isModal()||(S.peekId||S.pageId)!==p.id)return
+      const page=S.doc?.pages[p.id],restored=page?.blocks.find(b=>b.id===id)
+      if(page&&!page.locked&&restored&&node(page,restored)?.querySelector<HTMLElement>('.rich')?.isContentEditable)
+        S.focusBlock?.(page,restored,'end')
+    }
     toast(retained?L('区块已移除，受保护的数据库及记录已保留','Block removed. Protected databases and records are retained.')
       :detached.length&&!pages.length&&!count
       ?keepParent?L('已移除页面块，仍被引用的子页面保留原共享权限','Page block removed. Referenced subpages keep their shared access.')
         :L('已移除页面块，仍被引用的子页面已移到顶层保留','Page block removed. Referenced subpages moved to top level.')
-      :L('内容块已删除','Blocks removed'),L('撤销','Undo'),()=>undo())
+      :L('内容块已删除','Blocks removed'),L('撤销','Undo'),restore)
   }
   if(!pages.length&&!count)return run()
   const detail=[

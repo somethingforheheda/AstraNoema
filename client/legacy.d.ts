@@ -322,7 +322,7 @@ declare module '*/public/rich.js' {
   export function textPoint(root: Node, offset: number): [Node, number]
   export function editorMark(el: Element): {page: string; bid: string; peek: boolean; anchor: number; focus: number; anchorRight: boolean; focusRight: boolean} | undefined
   export function restoreEditorMark(mark: NonNullable<ReturnType<typeof editorMark>>): void
-  export function rememberTableCaret(): (() => void) | undefined
+  export function rememberFieldCaret(): (() => void) | undefined
   export function caret(el: HTMLElement | null | undefined, offset?: 'all' | 'end' | number): void
   export function restoreRange(range?: Range | null): boolean
   export function wrapRange(

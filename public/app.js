@@ -403,7 +403,7 @@ function render(mode = true, target, prior) {
   let mark = mode === "history" ? editorMark(document.activeElement, true) : void 0;
   if (mark && target && typeof target === "object" && mode === "history") {
     const { from, to } = target;
-    if (to && from && to.page === mark.page && to.bid === mark.bid && to.peek === mark.peek && (to.anchor === to.focus || from.anchor === mark.anchor && from.focus === mark.focus)) mark = to;
+    if (to && from && to.page === mark.page && to.bid === mark.bid && to.peek === mark.peek && to.descriptionDb === mark.descriptionDb && (to.anchor === to.focus || from.anchor === mark.anchor && from.focus === mark.focus)) mark = to;
   }
   if (mode === "history") {
     $("#format")?.replaceChildren();

@@ -406,7 +406,7 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
     const {from,to}=target
     // If the user deliberately moved the caret after replacing a range,
     // remap that new caret instead of reselecting text on their behalf.
-    if(to&&from&&to.page===mark.page&&to.bid===mark.bid&&to.peek===mark.peek&&
+    if(to&&from&&to.page===mark.page&&to.bid===mark.bid&&to.peek===mark.peek&&to.descriptionDb===mark.descriptionDb&&
       (to.anchor===to.focus||from.anchor===mark.anchor&&from.focus===mark.focus))mark=to
   }
   if(mode==='history'){

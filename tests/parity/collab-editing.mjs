@@ -585,6 +585,13 @@ test('editing at the end of a long note retains the article through deletion, un
       assert.ok(focused.every(id => id === 'end' || id === 'quote'), 'focus briefly jumped to another section')
       await submit(() => p.locator('#toast .toast-link').click())
       assert.deepEqual(await read(), original)
+      assert.ok(await last.evaluate(el => {
+        const selection = getSelection()
+        if (document.activeElement !== el || !selection.isCollapsed || !el.contains(selection.focusNode)) return false
+        const range = selection.getRangeAt(0).cloneRange()
+        range.setStart(el, 0)
+        return range.toString() === el.textContent
+      }), 'toast undo should return to the end of the restored paragraph')
       await last.evaluate(el => { el.focus(); getSelection().collapse(el, 0) })
       await submit(press('Backspace'))
       assert.equal((await read()).at(-1).html, '上一块是引文。终点试写')
@@ -926,6 +933,77 @@ test('cover display, replacement and icon apply to the same page after peer layo
       await p.locator('#pop .cover-grid button').nth(1).click()
       await p.locator('#toast').getByText(/页面样式或权限已变化/).waitFor()
       assert.equal((await read()).cover.preset, 4)
+    } finally { await p.context().close() }
+  })
+})
+
+test('arrow navigation across a folded section avoids looking up every hidden child', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'arrow_fold'
+    const before = Array.from({ length: 1500 }, (_, i) => text('before' + i, 'Line ' + i))
+    const hidden = Array.from({ length: 2000 }, (_, i) => ({ ...text('hidden' + i, 'child'), depth: 1 }))
+    const fold = { ...text('fold', 'Folded'), type: 'toggle', closed: true }
+    await seed(admin, [note(id, [...before, fold, ...hidden, { id: 'line', type: 'divider' }, text('after', 'After')])])
+    await grant(id, 4)
+    const p = await open(id)
+    try {
+      const queries = []
+      const field = bid => p.locator('[data-bid="' + bid + '"] .rich')
+      await field('after').evaluate(el => {
+        el.scrollIntoView({ block: 'center', behavior: 'instant' })
+        el.focus({ preventScroll: true })
+        getSelection().collapse(el.firstChild, 2)
+        const find = document.querySelector
+        document.querySelector = function (selector) {
+          if (selector.includes('.block[data-bid=')) window.rowReads++
+          return find.call(this, selector)
+        }
+      })
+      const press = async (key, bid, offset) => {
+        await p.evaluate(() => { window.rowReads = 0 })
+        await p.keyboard.press(key)
+        const result = await p.evaluate(() => {
+          const el = document.activeElement
+          const range = getSelection().getRangeAt(0).cloneRange()
+          range.setStart(el, 0)
+          return { reads: window.rowReads, bid: el.closest('[data-bid]')?.dataset.bid, offset: range.toString().length }
+        })
+        queries.push(result.reads)
+        assert.equal(result.bid, bid)
+        assert.equal(result.offset, offset)
+      }
+      await press('ArrowUp', 'fold', 2)
+      await press('ArrowDown', 'after', 2)
+      await field('after').evaluate(el => getSelection().collapse(el.firstChild, 0))
+      await press('ArrowLeft', 'fold', 6)
+      await press('ArrowRight', 'after', 0)
+      assert.ok(queries.every(n => n < 12), 'per-key block queries ' + queries.join(', '))
+      assert.equal(await p.locator('[data-bid=hidden0]').count(), 0)
+    } finally { await p.context().close() }
+  })
+})
+
+test('an older deletion toast cannot undo typing that followed the removal', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'stale_undo'
+    await seed(admin, [note(id, [text('one', 'Keep'), text('two', 'Remove')])])
+    await grant(id, 4)
+    const p = await open(id)
+    const first = p.locator('[data-bid=one] .rich')
+    try {
+      await p.locator('[data-bid=two] .rich').press('Escape')
+      await p.locator('.block-toolbar').waitFor()
+      await Promise.all([saved(p), p.keyboard.press('Backspace')])
+      await Promise.all([saved(p), p.keyboard.insertText(' writing')])
+      assert.equal(await first.innerText(), 'Keep writing')
+      await p.locator('#toast .toast-link').click()
+      assert.equal(await first.innerText(), 'Keep writing')
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.equal(await first.innerText(), 'Keep writing')
+      assert.equal((await admin('sync')).doc.pages[id].blocks.length, 1)
     } finally { await p.context().close() }
   })
 })

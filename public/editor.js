@@ -6,7 +6,7 @@ import {cleanHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRan
 import {simpleTable} from './simple.js'
 import {pageWidget, widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, plainParagraph, paragraphNodes} from './blocks.js'
+import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, rowLookup, plainParagraph, paragraphNodes} from './blocks.js'
 import {mediaBlock, editBlockLabel, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
 import {moving, animateUI} from './motion.js'
@@ -241,10 +241,11 @@ function indentBlocks(p, b, direction) {
   focusBlock(p, b);
 }
 function neighbor(p, b, direction) {
+  const lookup = rowLookup(p);
   let i = p.blocks.indexOf(b) + direction;
   while (i >= 0 && i < p.blocks.length) {
     const next = p.blocks[i];
-    if (element(p, next) && richTypes.includes(next.type)) return next;
+    if (richTypes.includes(next.type) && lookup(next)) return next;
     i += direction;
   }
 }
@@ -1371,6 +1372,7 @@ function pageHeader(p, _options = {}) {
     const editable2 = () => db.page === p.id && canDescribeDatabase(p, db);
     root.append(h("div", {
       class: "db-description",
+      "data-description-db": db.id,
       contenteditable: editable2() ? "plaintext-only" : "false",
       oninput: (e) => {
         const target = e.target;

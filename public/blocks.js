@@ -1,5 +1,5 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title, undo, canEditStructure, canArrangeDatabase} from './state.js'
+import {S, change, title, undo, viewOwner, canEditStructure, canArrangeDatabase} from './state.js'
 import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, same, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {plain, textHTML, cleanHTML, attachmentURL, colorList, privateRefs} from './rich.js'
@@ -392,6 +392,22 @@ function paragraphNodes(p, index, count) {
     return true;
   };
 }
+function rowLookup(p) {
+  let first = true, rows;
+  return (b) => {
+    if (first) {
+      first = false;
+      return node(p, b);
+    }
+    if (!rows) {
+      rows = /* @__PURE__ */ new Map();
+      for (const el of $$('[data-doc="' + p.id + '"] .block[data-bid]')) {
+        if (el.dataset.bid) rows.set(el.dataset.bid, el);
+      }
+    }
+    return rows.get(b.id);
+  };
+}
 function removeBlocks(p, roots, focus = false) {
   if (!roots.length || p.locked || p.database || !S.doc) return;
   const plan = blockRemoval(S.doc, p, roots);
@@ -445,18 +461,10 @@ function removeBlocks(p, roots, focus = false) {
     if (!removed || S.doc?.pages[p.id] !== p) return;
     if (local && !local([])) S.render();
     if (focus) {
-      let mounted;
+      const lookup = rowLookup(p);
       const editable = (b) => {
-        const el = mounted ? mounted.get(b.id) : node(p, b);
-        const field = el?.querySelector(".rich,.simple-edit,.db-title");
-        if (field?.isContentEditable && !field.closest("[hidden],[inert]")) return true;
-        if (!mounted) {
-          mounted = /* @__PURE__ */ new Map();
-          for (const row of $$('[data-doc="' + p.id + '"] .block[data-bid]')) {
-            if (row.dataset.bid) mounted.set(row.dataset.bid, row);
-          }
-        }
-        return false;
+        const field = lookup(b)?.querySelector(".rich,.simple-edit,.db-title");
+        return field?.isContentEditable && !field.closest("[hidden],[inert]");
       };
       let previous, next;
       for (let i = index - 1; i >= 0; i--) if (editable(p.blocks[i])) {
@@ -472,7 +480,19 @@ function removeBlocks(p, roots, focus = false) {
       if (previous || next) S.focusBlock?.(p, previous || next, previous ? "end" : 0);
       else $('[data-doc="' + p.id + '"] .page-title')?.focus();
     }
-    toast(retained ? L("\u533A\u5757\u5DF2\u79FB\u9664\uFF0C\u53D7\u4FDD\u62A4\u7684\u6570\u636E\u5E93\u53CA\u8BB0\u5F55\u5DF2\u4FDD\u7559", "Block removed. Protected databases and records are retained.") : detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), () => undo());
+    const owner = viewOwner(), serial = S.editSerial;
+    const restore = () => {
+      if (!owner() || serial !== S.editSerial)
+        return toast(L("\u9875\u9762\u6216\u7F16\u8F91\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u8BF7\u6309\u987A\u5E8F\u64A4\u9500\u3002", "The page or edit history changed. Undo recent edits in order."));
+      const id = focus && items.length === 1 && plainParagraph(items[0]) ? items[0].id : void 0;
+      const missing = id && !S.doc?.pages[p.id]?.blocks.some((b) => b.id === id);
+      undo();
+      if (!missing || hasPop() || isModal() || (S.peekId || S.pageId) !== p.id) return;
+      const page = S.doc?.pages[p.id], restored = page?.blocks.find((b) => b.id === id);
+      if (page && !page.locked && restored && node(page, restored)?.querySelector(".rich")?.isContentEditable)
+        S.focusBlock?.(page, restored, "end");
+    };
+    toast(retained ? L("\u533A\u5757\u5DF2\u79FB\u9664\uFF0C\u53D7\u4FDD\u62A4\u7684\u6570\u636E\u5E93\u53CA\u8BB0\u5F55\u5DF2\u4FDD\u7559", "Block removed. Protected databases and records are retained.") : detached.length && !pages.length && !count ? keepParent ? L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u4FDD\u7559\u539F\u5171\u4EAB\u6743\u9650", "Page block removed. Referenced subpages keep their shared access.") : L("\u5DF2\u79FB\u9664\u9875\u9762\u5757\uFF0C\u4ECD\u88AB\u5F15\u7528\u7684\u5B50\u9875\u9762\u5DF2\u79FB\u5230\u9876\u5C42\u4FDD\u7559", "Page block removed. Referenced subpages moved to top level.") : L("\u5185\u5BB9\u5757\u5DF2\u5220\u9664", "Blocks removed"), L("\u64A4\u9500", "Undo"), restore);
   };
   if (!pages.length && !count) return run2();
   const detail = [
@@ -875,4 +895,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, requiresOriginal, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, requiresOriginal, rowLookup, selectBlocks, setupSelection}
