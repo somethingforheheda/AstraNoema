@@ -2,7 +2,7 @@
 import {S, change, title, undo, canEditStructure} from './state.js'
 import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
-import {plain, textHTML, cleanHTML, attachmentURL, colorList} from './rich.js'
+import {plain, textHTML, cleanHTML, attachmentURL, colorList, privateRefs} from './rich.js'
 import {toMarkdown} from './transfer.js'
 import {clearSlot, validWeights, slotOf, MAX_LANES, nestedSlots} from './page-layout.js'
 import {widgetTypes, widgetURL} from './page-widgets.js'
@@ -335,6 +335,33 @@ const protectedBlock = (b) => ["database", "page", "link"].includes(b.type);
 function canEditBlockTree(p, roots) {
   return canEditStructure(p) || !blockTrees(p.blocks, roots).some(protectedBlock);
 }
+const mountedBlocks = /* @__PURE__ */ new WeakMap();
+function plainParagraph(b) {
+  return !!b && (b.type === "text" || b.type === "quote") && !b.depth && !privateRefs(b.html) && Object.keys(b).every((key) => ["id", "type", "html", "depth"].includes(key));
+}
+function paragraphNodes(p, index, count) {
+  if (index < 0 || count > 24 || p.blocks.length < 120 || p.locked || p.database || p.db || p.notionLayout || p.id !== S.pageId || S.peekId || S.expanded || p.blocks.some((x) => x.columns || x.type === "database")) return;
+  const after = p.blocks[index + count];
+  if (after?.depth || after?.type === "number" || index + count > p.blocks.length) return;
+  const body = $('[data-doc="' + p.id + '"] .blocks');
+  if (!body || mountedBlocks.get(body) !== p) return;
+  const anchor = after ? node(p, after) : null;
+  if (after && anchor?.parentElement !== body) return;
+  const previous = [];
+  for (let i = index; i < index + count; i++) {
+    const b = p.blocks[i];
+    if (!plainParagraph(b)) return;
+    const el = node(p, b);
+    if (!el || el.parentElement !== body) return;
+    previous.push(el);
+  }
+  return (next) => {
+    if (!body.isConnected || anchor && anchor.parentElement !== body || previous.some((el) => el.parentElement !== body)) return false;
+    for (const el of previous) el.remove();
+    for (const el of next) body.insertBefore(el, anchor);
+    return true;
+  };
+}
 function removeBlocks(p, roots, focus = false) {
   if (!roots.length || p.locked || p.database || !S.doc) return;
   const plan = blockRemoval(S.doc, p, roots);
@@ -368,6 +395,8 @@ function removeBlocks(p, roots, focus = false) {
     }
     release();
     const index = p.blocks.indexOf(items[0]);
+    const local = !pages.length && !detached.length && !sources.length && !plan.orphans.length && items.every((b, i) => b === p.blocks[index + i]) && paragraphNodes(p, index, items.length);
+    let removed = false;
     change(title(p), () => {
       for (const page of pages) {
         page.removedAt = index;
@@ -379,7 +408,10 @@ function removeBlocks(p, roots, focus = false) {
       p.blocks = p.blocks.filter((b) => !chosen.has(b));
       normalizeColumnGroups(p.blocks);
       if (!p.blocks.length) p.blocks.push(block());
-    }, true, p);
+      removed = true;
+    }, !local, p, "", local ? "page" : "workspace");
+    if (!removed || S.doc?.pages[p.id] !== p) return;
+    if (local && !local([])) S.render();
     if (focus) {
       const editable = (b) => {
         const field = node(p, b)?.querySelector(".rich,.simple-edit,.db-title");
@@ -790,4 +822,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockHits, canEditBlockTree, copiedHTML, readBlockClipboard, removeBlocks, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockHits, canEditBlockTree, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, selectBlocks, setupSelection}

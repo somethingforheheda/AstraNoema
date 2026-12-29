@@ -544,3 +544,55 @@ test('long paragraphs split, join and replay without rebuilding unrelated editor
     } finally { await p.context().close() }
   })
 })
+
+test('editing at the end of a long note retains the article through deletion, undo and repeated returns', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'tail'
+    const blocks = Array.from({ length: 144 }, (_, i) => text('tail_' + i, '正文 ' + i))
+    blocks.push({ ...text('quote', '上一块是引文。'), type: 'quote' }, text('end', '终点试写'))
+    await seed(admin, [note(id, blocks)])
+    await grant(id, 4)
+    const p = await open(id)
+    const last = p.locator('[data-bid=end] .rich')
+    const read = async () => (await admin('sync')).doc.pages[id].blocks
+    const original = await read()
+    const press = key => () => p.keyboard.press(key)
+    const submit = async action => {
+      await Promise.all([saved(p), action()])
+      assert.ok(await p.evaluate(() => window.canary.isConnected))
+    }
+    try {
+      await p.locator('[data-bid=tail_10]').evaluate(el => { window.canary = el })
+      await last.click()
+      await p.keyboard.press('Escape')
+      await submit(press('Backspace'))
+      assert.equal((await read()).at(-1).id, 'quote')
+      await submit(press('ControlOrMeta+z'))
+      assert.deepEqual(await read(), original)
+      await p.locator('[data-bid=end]').hover()
+      await p.locator('[data-bid=end] .grip').click()
+      await submit(() => p.locator('#pop .item', { hasText: '删除区块' }).click())
+      await submit(() => p.locator('#toast .toast-link').click())
+      assert.deepEqual(await read(), original)
+      await last.evaluate(el => { el.focus(); getSelection().collapse(el, 0) })
+      await submit(press('Backspace'))
+      assert.equal((await read()).at(-1).html, '上一块是引文。终点试写')
+      await submit(press('ControlOrMeta+z'))
+      await submit(() => p.locator('#scroll .page-end').click())
+      assert.equal((await read()).length, original.length + 1)
+      await submit(press('Backspace'))
+      for (let i = 0; i < 5; i++) await p.keyboard.press('Enter')
+      await p.keyboard.insertText('尾')
+      await soon(async () => (await read()).at(-1).html === '尾', 'tail typing was not committed')
+      for (let i = 0; i < 6; i++) await p.keyboard.press('Backspace')
+      await soon(async () => (await read()).length === original.length, 'extra empty blocks')
+      assert.ok(await p.evaluate(() => window.canary.isConnected))
+      assert.ok(await last.evaluate(el => el === document.activeElement))
+      await p.reload()
+      await waitForEditor(p, id)
+      assert.deepEqual(await read(), original)
+      assert.equal(await last.textContent(), '终点试写')
+    } finally { await p.context().close() }
+  })
+})

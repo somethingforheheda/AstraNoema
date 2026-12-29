@@ -6,7 +6,7 @@ import {cleanHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRan
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection, removeBlocks, canEditBlockTree, readBlockClipboard, copiedHTML} from './blocks.js'
+import {setupSelection, removeBlocks, canEditBlockTree, readBlockClipboard, copiedHTML, mountedBlocks, plainParagraph, paragraphNodes} from './blocks.js'
 import {mediaBlock, mediaPicker, previewNode, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
 import {moving, animateUI} from './motion.js'
@@ -93,7 +93,7 @@ function focusBlock(p, b, at = "end") {
 }
 function addText(p, idx, depth = 0) {
   const next = block("text", "", { depth });
-  change(title(p), () => p.blocks.splice(idx, 0, next), true, p);
+  editParagraphs(p, idx, 0, [next], () => p.blocks.splice(idx, 0, next));
   focusBlock(p, next);
 }
 function removeBlock(p, b) {
@@ -257,63 +257,45 @@ function joinProtected(p, left, right) {
   focusBlock(p, right, at);
   return true;
 }
-const mountedBlocks = /* @__PURE__ */ new WeakMap();
-function plainParagraph(b) {
-  return b?.type === "text" && !b.depth && !privateRefs(b.html) && Object.keys(b).every((key) => ["id", "type", "html", "depth"].includes(key));
+function paintParagraphs(p, index, items, paint) {
+  const nodes = [];
+  for (const [i, b] of items.entries()) {
+    if (p.blocks[index + i] !== b) return false;
+    const el = renderBlock(p, b, index + i, 0);
+    if (!el) return false;
+    nodes.push(el);
+  }
+  S.releaseBlocks?.();
+  return paint(nodes);
 }
-function paragraphPage(p) {
-  return p.blocks.length >= 120 && !p.locked && !p.database && !p.db && !p.notionLayout && p.id === S.pageId && !S.peekId && !S.expanded && !p.blocks.some((x) => x.columns || x.type === "database");
-}
-function paragraphNodes(p, index, count) {
-  const left = p.blocks[index], right = p.blocks[index + 1];
-  if (!plainParagraph(left) || count === 2 && !plainParagraph(right) || p.blocks[index + count]?.depth) return;
-  const first = element(p, left), body = first?.parentElement;
-  if (!first || !body || mountedBlocks.get(body) !== p) return;
-  const second = first.nextElementSibling;
-  if (count === 2 && second?.getAttribute("data-bid") !== right.id) return;
-  return (length) => {
-    const nodes = [];
-    for (let i = index; i < index + length; i++) {
-      const node = renderBlock(p, p.blocks[i], i, 0);
-      if (!node) return false;
-      nodes.push(node);
-    }
-    S.releaseBlocks?.();
-    if (count === 2) second?.remove();
-    first.replaceWith(...nodes);
-    return true;
-  };
-}
-function editParagraphPair(p, index, insert, apply) {
-  const paint = paragraphPage(p) && (!insert || plainParagraph(insert)) && paragraphNodes(p, index, insert ? 1 : 2);
+function editParagraphs(p, index, count, items, apply) {
+  const paint = items.every(plainParagraph) && paragraphNodes(p, index, count);
   if (!paint) return change(title(p), apply, true, p);
   let applied = false;
   change(title(p), () => {
     apply();
     applied = true;
   }, false, p, "", "page");
-  if (applied && S.doc?.pages[p.id] === p && !paint(insert ? 2 : 1)) S.render();
+  if (applied && S.doc?.pages[p.id] === p && !paintParagraphs(p, index, items, paint)) S.render();
 }
 function repaintParagraphHistory(prior) {
   const doc = S.doc, next = doc?.pages[prior.id], base = S.base?.pages[prior.id];
-  if (!doc || !next || next === prior || base === prior || base?.blocks === prior.blocks || !paragraphPage(prior) || readingOnly(next) || next.trash || !same({ ...prior, updated: 0, blocks: [] }, { ...next, updated: 0, blocks: [] })) return false;
-  const old = prior.blocks, fresh = next.blocks, delta = fresh.length - old.length;
-  if (Math.abs(delta) > 1) return false;
-  let index = 0;
-  if (delta) {
-    while (index < Math.min(old.length, fresh.length) && old[index].id === fresh[index].id) index++;
-    index--;
-  } else index = old.findIndex((b, i) => !same(b, fresh[i]));
-  if (index < 0 || old[index].id !== fresh[index].id) return false;
-  const remove = delta < 0 ? 2 : 1, add = delta > 0 ? 2 : 1;
+  if (!doc || !next || next === prior || base === prior || base?.blocks === prior.blocks || prior.blocks.length < 120 || readingOnly(next) || next.trash || !same({ ...prior, updated: 0, blocks: [] }, { ...next, updated: 0, blocks: [] })) return false;
+  const old = prior.blocks, fresh = next.blocks, limit = Math.min(old.length, fresh.length);
+  let index = 0, tail = 0;
+  const matches = (a, b) => a.id === b.id && a.html === b.html;
+  while (index < limit && matches(old[index], fresh[index])) index++;
+  while (tail < limit - index && matches(old[old.length - 1 - tail], fresh[fresh.length - 1 - tail])) tail++;
+  const remove = old.length - index - tail, add = fresh.length - index - tail;
+  if (!remove && !add || Math.max(remove, add) > 24) return false;
   const changed = fresh.slice(index, index + add);
-  if (changed.length !== add || !changed.every(plainParagraph) || !same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
+  if (!changed.every(plainParagraph) || !same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
   const paint = paragraphNodes(prior, index, remove);
   if (!paint) return false;
   old.splice(index, remove, ...changed);
   prior.updated = next.updated;
   doc.pages[prior.id] = prior;
-  return paint(add);
+  return paintParagraphs(prior, index, changed, paint);
 }
 const emptySelection = /* @__PURE__ */ new WeakSet();
 function blockKey(e, p, b, el) {
@@ -432,7 +414,7 @@ function blockKey(e, p, b, el) {
     const next = block(lists.includes(b.type) ? b.type : "text", "", { html: after, depth: (b.depth || 0) + Number(nested) });
     if (b.columns) inheritSlot(next, b);
     const at = b.type === "toggle" && b.closed ? index + subtree(p, b).length : index + 1;
-    editParagraphPair(p, index, next, () => {
+    editParagraphs(p, index, 1, [b, next], () => {
       b.html = before;
       if (!before && after && /^h[123]$/.test(b.type)) {
         next.type = b.type;
@@ -457,7 +439,7 @@ function blockKey(e, p, b, el) {
     if (prev && canMergeBlocks(prev, b, richTypes) && element(p, prev)) {
       if (joinProtected(p, prev, b)) return;
       const old = plain(prev.html).length;
-      editParagraphPair(p, index - 1, null, () => {
+      editParagraphs(p, index - 1, 2, [prev], () => {
         prev.html = (prev.html || "") + (b.html || "");
         p.blocks.splice(index, 1);
         normalizeColumnGroups(p.blocks);
@@ -477,7 +459,7 @@ function blockKey(e, p, b, el) {
         return;
       }
       if (joinProtected(p, b, next)) return;
-      editParagraphPair(p, index, null, () => {
+      editParagraphs(p, index, 2, [b], () => {
         if (next.type === "toggle" && next.closed) {
           for (const child of subtree(p, next).slice(1)) child.depth = Math.max(0, (child.depth || 0) - 1);
         }

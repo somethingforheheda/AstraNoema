@@ -6,7 +6,7 @@ import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,ins
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML} from './blocks.js'
+import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML,mountedBlocks,plainParagraph,paragraphNodes} from './blocks.js'
 import {mediaBlock,mediaPicker,previewNode,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
@@ -106,7 +106,7 @@ export function focusBlock(p:EditorPage,b:Block|string|null|undefined,at:CaretTa
 }
 function addText(p:EditorPage,idx:number,depth=0):void{
   const next:Block=block('text','',{depth})
-  change(title(p),()=>p.blocks.splice(idx,0,next),true,p)
+  editParagraphs(p,idx,0,[next],()=>p.blocks.splice(idx,0,next))
   focusBlock(p,next)
 }
 function removeBlock(p:EditorPage,b:Block):void{
@@ -270,69 +270,48 @@ function joinProtected(p:EditorPage,left:Block,right:Block): boolean {
   focusBlock(p,right,at)
   return true
 }
-// A split or join between top-level paragraphs changes at most two
-// neighbouring nodes. Keep the other editors and their handlers mounted.
-const mountedBlocks=new WeakMap<HTMLElement,EditorPage>()
-function plainParagraph(b:Block|undefined){
-  return b?.type==='text'&&!b.depth&&!privateRefs(b.html)&&
-    Object.keys(b).every(key=>['id','type','html','depth'].includes(key))
-}
-function paragraphPage(p:EditorPage){
-  return p.blocks.length>=120&&!p.locked&&!p.database&&!p.db&&!p.notionLayout&&
-    p.id===S.pageId&&!S.peekId&&!S.expanded&&!p.blocks.some(x=>x.columns||x.type==='database')
-}
-function paragraphNodes(p:EditorPage,index:number,count:number){
-  const left=p.blocks[index],right=p.blocks[index+1]
-  if(!plainParagraph(left)||count===2&&!plainParagraph(right)||p.blocks[index+count]?.depth)return
-  const first=element(p,left),body=first?.parentElement
-  if(!first||!body||mountedBlocks.get(body)!==p)return
-  const second=first.nextElementSibling
-  if(count===2&&second?.getAttribute('data-bid')!==right.id)return
-  return (length:number)=>{
-    const nodes:HTMLElement[]=[]
-    for(let i=index;i<index+length;i++){
-      const node=renderBlock(p,p.blocks[i],i,0)
-      if(!node)return false
-      nodes.push(node)
-    }
-    S.releaseBlocks?.()
-    if(count===2)second?.remove()
-    first.replaceWith(...nodes)
-    return true
+// Keep unaffected editor nodes and closures alive through ordinary edits.
+function paintParagraphs(p:EditorPage,index:number,items:Block[],paint:(nodes:HTMLElement[])=>boolean){
+  const nodes:HTMLElement[]=[]
+  for(const [i,b] of items.entries()){
+    if(p.blocks[index+i]!==b)return false
+    const el=renderBlock(p,b,index+i,0)
+    if(!el)return false
+    nodes.push(el)
   }
+  S.releaseBlocks?.()
+  return paint(nodes)
 }
-function editParagraphPair(p:EditorPage,index:number,insert:Block|null,apply:()=>void){
-  const paint=paragraphPage(p)&&(!insert||plainParagraph(insert))&&paragraphNodes(p,index,insert?1:2)
+function editParagraphs(p:EditorPage,index:number,count:number,items:Block[],apply:()=>void){
+  const paint=items.every(plainParagraph)&&paragraphNodes(p,index,count)
   if(!paint)return change(title(p),apply,true,p)
   let applied=false
   change(title(p),()=>{apply();applied=true},false,p,'','page')
-  if(applied&&S.doc?.pages[p.id]===p&&!paint(insert?2:1))S.render()
+  if(applied&&S.doc?.pages[p.id]===p&&!paintParagraphs(p,index,items,paint))S.render()
 }
-// History produces a detached page. Reuse the live objects only if the
-// page metadata and every block outside one paragraph edit still match.
+// Replay produces a detached page. Retain the mounted page only when all
+// metadata and all blocks outside one small interval match it exactly.
 export function repaintParagraphHistory(prior:EditorPage):boolean{
   const doc=S.doc,next=doc?.pages[prior.id],base=S.base?.pages[prior.id]
   if(!doc||!next||next===prior||base===prior||base?.blocks===prior.blocks||
-     !paragraphPage(prior)||readingOnly(next)||next.trash||
+     prior.blocks.length<120||readingOnly(next)||next.trash||
      !same({...prior,updated:0,blocks:[]},{...next,updated:0,blocks:[]}))return false
-  const old=prior.blocks,fresh=next.blocks,delta=fresh.length-old.length
-  if(Math.abs(delta)>1)return false
-  let index=0
-  if(delta){
-    while(index<Math.min(old.length,fresh.length)&&old[index].id===fresh[index].id)index++
-    index--
-  }else index=old.findIndex((b,i)=>!same(b,fresh[i]))
-  if(index<0||old[index].id!==fresh[index].id)return false
-  const remove=delta<0?2:1,add=delta>0?2:1
+  const old=prior.blocks,fresh=next.blocks,limit=Math.min(old.length,fresh.length)
+  let index=0,tail=0
+  const matches=(a:Block,b:Block)=>a.id===b.id&&a.html===b.html
+  while(index<limit&&matches(old[index],fresh[index]))index++
+  while(tail<limit-index&&matches(old[old.length-1-tail],fresh[fresh.length-1-tail]))tail++
+  const remove=old.length-index-tail,add=fresh.length-index-tail
+  if(!remove&&!add||Math.max(remove,add)>24)return false
   const changed=fresh.slice(index,index+add)
-  if(changed.length!==add||!changed.every(plainParagraph)||!same(old.slice(0,index),fresh.slice(0,index))||
+  if(!changed.every(plainParagraph)||!same(old.slice(0,index),fresh.slice(0,index))||
      !same(old.slice(index+remove),fresh.slice(index+add)))return false
   const paint=paragraphNodes(prior,index,remove)
   if(!paint)return false
   old.splice(index,remove,...changed)
   prior.updated=next.updated
   doc.pages[prior.id]=prior
-  return paint(add)
+  return paintParagraphs(prior,index,changed,paint)
 }
 // Empty editors have no native selection to signal the second Select All.
 const emptySelection=new WeakSet<HTMLElement>()
@@ -416,7 +395,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     const next:Block=block(lists.includes(b.type)?b.type:'text','',{html:after,depth:(b.depth||0)+Number(nested)})
     if(b.columns)inheritSlot(next,b)
     const at=b.type==='toggle'&&b.closed?index+subtree(p,b).length:index+1
-    editParagraphPair(p,index,next,()=>{
+    editParagraphs(p,index,1,[b,next],()=>{
       b.html=before
       if(!before&&after&&/^h[123]$/.test(b.type)){next.type=b.type;b.type='text'}
       p.blocks.splice(at,0,next)
@@ -431,7 +410,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     if(prev&&canMergeBlocks(prev,b,richTypes)&&element(p,prev)){
       if(joinProtected(p,prev,b))return
       const old=plain(prev.html).length
-      editParagraphPair(p,index-1,null,()=>{prev.html=(prev.html||'')+(b.html||'');p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)})
+      editParagraphs(p,index-1,2,[prev],()=>{prev.html=(prev.html||'')+(b.html||'');p.blocks.splice(index,1);normalizeColumnGroups(p.blocks)})
       focusBlock(p,prev,old)
     }else if(prev&&!text&&blockSubtreeEnd(p.blocks,index)===index+1&&(!b.columns||p.blocks.some(x=>x!==b&&sameLane(x,b)))){removeBlock(p,b)}
     else if(!prev)caret($('[data-doc="'+p.id+'"] .page-title'))
@@ -446,7 +425,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
         return
       }
       if(joinProtected(p,b,next))return
-      editParagraphPair(p,index,null,()=>{
+      editParagraphs(p,index,2,[b],()=>{
         if(next.type==='toggle'&&next.closed){
           for(const child of subtree(p,next).slice(1))child.depth=Math.max(0,(child.depth||0)-1)
         }

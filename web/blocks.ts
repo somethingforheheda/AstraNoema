@@ -2,7 +2,7 @@ import type {Block,Database,MediaRef,Page,TeamSession,View} from './types.js'
 import {S,change,title,undo,canEditStructure} from './state.js'
 import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp,clone,uid,colors,safeURL,sameBlockSlot,newView} from './model.js'
 import {$,$$,div,span,btn,ib,stop,toast,hasPop,isModal,L,copyText,confirmAction,pop} from './ui.js'
-import {plain,textHTML,cleanHTML,attachmentURL,colorList} from './rich.js'
+import {plain,textHTML,cleanHTML,attachmentURL,colorList,privateRefs} from './rich.js'
 import {toMarkdown} from './transfer.js'
 import {clearSlot,validWeights,slotOf,MAX_LANES,nestedSlots} from './page-layout.js'
 import {widgetTypes,widgetURL} from './page-widgets.js'
@@ -302,6 +302,37 @@ const protectedBlock=(b:Block)=>['database','page','link'].includes(b.type)
 export function canEditBlockTree(p:Page,roots:Block[]){
   return canEditStructure(p)||!blockTrees(p.blocks,roots).some(protectedBlock)
 }
+// Limit local patches to a contiguous set of independent paragraphs. A
+// list counter, fold boundary, database or column can affect other nodes.
+export const mountedBlocks=new WeakMap<HTMLElement,Page>()
+export function plainParagraph(b:Block|undefined){
+  return !!b&&(b.type==='text'||b.type==='quote')&&!b.depth&&!privateRefs(b.html)&&
+    Object.keys(b).every(key=>['id','type','html','depth'].includes(key))
+}
+export function paragraphNodes(p:Page,index:number,count:number){
+  if(index<0||count>24||p.blocks.length<120||p.locked||p.database||p.db||p.notionLayout||
+     p.id!==S.pageId||S.peekId||S.expanded||p.blocks.some(x=>x.columns||x.type==='database'))return
+  const after=p.blocks[index+count]
+  if(after?.depth||after?.type==='number'||index+count>p.blocks.length)return
+  const body=$('[data-doc="'+p.id+'"] .blocks')
+  if(!body||mountedBlocks.get(body)!==p)return
+  const anchor=after?node(p,after):null
+  if(after&&anchor?.parentElement!==body)return
+  const previous:HTMLElement[]=[]
+  for(let i=index;i<index+count;i++){
+    const b=p.blocks[i]
+    if(!plainParagraph(b))return
+    const el=node(p,b)
+    if(!el||el.parentElement!==body)return
+    previous.push(el)
+  }
+  return (next:HTMLElement[])=>{
+    if(!body.isConnected||anchor&&anchor.parentElement!==body||previous.some(el=>el.parentElement!==body))return false
+    for(const el of previous)el.remove()
+    for(const el of next)body.insertBefore(el,anchor)
+    return true
+  }
+}
 export function removeBlocks(p:Page,roots:Block[],focus=false){
   if(!roots.length||p.locked||p.database||!S.doc)return
   const plan:Removal=blockRemoval(S.doc,p,roots)
@@ -340,6 +371,9 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
     }
     release()
     const index=p.blocks.indexOf(items[0])
+    const local=!pages.length&&!detached.length&&!sources.length&&!plan.orphans.length&&
+      items.every((b,i)=>b===p.blocks[index+i])&&paragraphNodes(p,index,items.length)
+    let removed=false
     change(title(p),()=>{
       for(const page of pages){
         page.removedAt=index
@@ -351,7 +385,10 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
       p.blocks=p.blocks.filter(b=>!chosen.has(b))
       normalizeColumnGroups(p.blocks)
       if(!p.blocks.length)p.blocks.push(block())
-    },true,p)
+      removed=true
+    },!local,p,'',local?'page':'workspace')
+    if(!removed||S.doc?.pages[p.id]!==p)return
+    if(local&&!local([]))S.render()
     if(focus){
       // Skip unmounted descendants of closed toggles and non-editable separators.
       const editable=(b:Block)=>{
