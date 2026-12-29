@@ -86,7 +86,7 @@ async function run(work) {
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
     }
     try {
-      await work({ page, open, cell, option, save, receive, read, grant, update })
+      await work({ page, open, cell, option, save, receive, read, grant, update, owner })
       assert.deepEqual(errors, [])
     } finally {
       await page.context().close()
@@ -419,5 +419,236 @@ test('Delete does not lower a protected link inside a closed toggle on a content
     const after = await save(() => page.keyboard.insertText(' continued'))
     assert.equal(after.pages.ticket.blocks[0].html, 'Ticket body continued')
     assert.deepEqual(after.pages.ticket.blocks.slice(1), before.blocks.slice(1))
+  })
+})
+
+test('row menu follows a peer redraw and refuses the same command once the record is removed', async () => {
+  await run(async ({ page, open, cell, receive, save, read }) => {
+    await open('host')
+    const menu = async () => {
+      await cell('title').hover()
+      await page.locator('.db-row[data-row=ticket] .row-grip').click()
+    }
+    const insert = page.locator('#pop .item').filter({ hasText: /在下方插入|Insert below/ })
+    await menu()
+    await receive(doc => {
+      doc.pages.host.blocks.unshift({ id: 'peer_intro', type: 'text', html: 'Peer intro' })
+      return { pages: { host: doc.pages.host } }
+    }, doc => doc?.pages.host?.blocks[0].id === 'peer_intro')
+    const saved = await save(() => insert.click())
+    const {order} = saved.dbs.source
+    assert.equal(order.length, 2)
+    assert.equal(order[0], 'ticket')
+    assert.equal(saved.pages.host.blocks[0].id, 'peer_intro')
+    await page.keyboard.press('Escape')
+    await menu()
+    const commits = []
+    page.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') commits.push(r.method())
+    })
+    await receive(doc => {
+      doc.pages.ticket.trash = Date.now()
+      return {pages:{ticket:doc.pages.ticket}}
+    }, doc => doc && (!doc.pages.ticket || !!doc.pages.ticket.trash))
+    await cell('title').waitFor({ state: 'detached' })
+    // The host can close the menu itself when the anchor disappears.
+    if (await insert.count()) {
+      await insert.click()
+      await page.locator('.toast').filter({hasText:/行菜单|row menu/i}).waitFor()
+    }
+    assert.deepEqual(commits, [])
+    assert.deepEqual((await read()).dbs.source.order, order)
+  })
+})
+
+test('row menu refuses a stale insertion after access is reduced', async () => {
+  await run(async ({ page, open, cell, grant, read }) => {
+    await open('host')
+    await cell('title').hover()
+    await page.locator('.db-row[data-row=ticket] .row-grip').click()
+    const insert = page.locator('#pop .item').filter({hasText:/在下方插入|Insert below/})
+    const pending = await insert.elementHandle()
+    const writes = []
+    page.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') writes.push(r.method())
+    })
+    const reduced = page.waitForResponse(async r => r.url().endsWith('/api/team') &&
+      r.request().postDataJSON()?.action === 'sync' && (await r.json()).dbRoles?.source === 1)
+    await grant('host',1)
+    await reduced
+    await page.evaluate(() => new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    if (await pending.evaluate(el => el.isConnected)) {
+      await pending.click()
+      await page.locator('.toast').filter({hasText:/行菜单|row menu/i}).waitFor()
+    }
+    assert.deepEqual((await read()).dbs.source.order,['ticket'])
+    assert.deepEqual(writes,[])
+  })
+})
+
+test('content permissions keep read-only answers and defaults out of forms and appended rows', async () => {
+  await run(async ({ page, update, open, save, read, owner }) => {
+    await update(({dbs,pages}) => {
+      const db = dbs.source
+      db.columns.push({id:'review', name:'Review', type:'status', options:[{name:'Pending', color:'gray'}]})
+      const views = pages.host.blocks[0].views
+      views.push({...views[0], layout:'form', id:'intake', name:'Intake'})
+      return {dbs:{source:db}, pages:{host:pages.host}}
+    })
+    await owner('rules',{page:'host',db:'source',rules:{columns:{
+      memo:{default:1,grants:{}}, review:{default:1,grants:{}},
+    }}})
+    await open('host')
+    await save(() => page.locator('.db-row[data-row=ticket] [data-col=title]').evaluate(el => {
+      el.focus()
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain','First title\nSecond title')
+      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}))
+    }))
+    const after = await read()
+    assert.deepEqual(after.dbs.source.order.map(id=>after.pages[id].title),['First title','Second title'])
+    const appended = after.pages[after.dbs.source.order[1]]
+    assert.ok(!Object.hasOwn(appended.props,'review'))
+    await page.locator('.view-tab').filter({hasText:'Intake'}).click()
+    const form = page.locator('form.data-form')
+    await form.waitFor()
+    assert.equal(await form.locator('textarea').count(),0)
+    assert.equal(await form.locator('.form-field').filter({hasText:'Review'}).count(),0)
+    await form.locator('input[required]').fill('Submitted title')
+    const data = await save(() => form.locator('button[type=submit]').click())
+    const entry = data.pages[data.dbs.source.order.at(-1)]
+    assert.equal(entry.title,'Submitted title')
+    assert.ok(!Object.hasOwn(entry.props,'review'))
+    await form.locator('.form-feedback.success').waitFor()
+  })
+})
+
+test('chart samples use record permissions and leave member groups unassigned', async () => {
+  await run(async ({ page, update, grant, open, save, owner }) => {
+    await update(() => {
+      const fixture=fixtures(), db=fixture.dbs.projects, host=fixture.pages.target
+      Object.assign(host,{id:'samples'})
+      Object.assign(host.blocks[0],{id:'sampleChart',db:'example'})
+      Object.assign(host.blocks[0].views[0],{id:'chartView',layout:'chart',chart:'bar',group:'who'})
+      Object.assign(db,{id:'example',page:host.id,seq:0,order:[]})
+      db.columns.push(
+        {id:'who',name:'Who',type:'person',options:[]},
+        {id:'review',name:'Review',type:'status',options:[{name:'Waiting',color:'gray'}]},
+      )
+      return {dbs:{example:db},pages:{samples:host}}
+    })
+    await owner('rules',{page:'samples',db:'example',rules:{columns:{review:{default:1,grants:{}}}}})
+    await grant('samples',3)
+    await open('samples')
+    const seed = page.locator('.chart-empty-actions button').filter({hasText:/填入示例数据|Fill sample data/})
+    const result = await save(() => seed.click())
+    const rows = result.dbs.example.order
+    assert.equal(rows.length,3)
+    for(const id of rows){
+      assert.equal(result.pages[id].props.who,undefined)
+      assert.equal(result.pages[id].props.review,undefined)
+    }
+    assert.equal(await page.locator('#dialog .modal').count(),0)
+  })
+})
+
+test('two-way relation writes require access on the reverse field, including when clearing or refreshing the picker', async () => {
+  await run(async ({ page, open, cell, update, grant, read, save }) => {
+    await update(({dbs})=>{
+      const {source,projects}=dbs
+      source.columns.find(c=>c.id==='project').mirror='issues'
+      projects.columns.push({id:'issues',name:'Issues',type:'relation',target:'source',mirror:'project',options:[]})
+      return {dbs:{source,projects}}
+    })
+    await grant('target',1)
+    await open('host')
+    const choose = page.locator('#pop .item').filter({hasText:'Original project'})
+    const notice = page.locator('#pop').getByText(/双向关联需要|two-way relation requires/i)
+    const writes=[]
+    page.on('request', r=>{
+      if(r.url().endsWith('/api/team') && r.postDataJSON()?.action==='commit') writes.push(r.method())
+    })
+    await cell('project').click()
+    await notice.waitFor()
+    assert.equal(await choose.count(),0)
+    await page.keyboard.press('Escape')
+    assert.equal(writes.length,0)
+    const role = async level=>{
+      const pending=page.waitForResponse(async r=>r.url().endsWith('/api/team')&&
+        r.request().postDataJSON()?.action==='sync' && (await r.json()).dbRoles?.projects===level)
+      await grant('target',level)
+      await pending
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    }
+    await role(4)
+    await cell('project').click()
+    const old=await choose.elementHandle()
+    await role(1)
+    if(await old.evaluate(el=>el.isConnected))await old.click()
+    await page.keyboard.press('Escape')
+    assert.equal(writes.length,0)
+    assert.deepEqual((await read()).pages.ticket.props.project||[],[])
+    await role(4)
+    await cell('project').click()
+    const linked=await save(()=>choose.click())
+    assert.deepEqual(linked.pages.ticket.props.project,['first'])
+    assert.deepEqual(linked.pages.first.props.issues,['ticket'])
+    await page.keyboard.press('Escape')
+    await role(1)
+    await cell('project').focus()
+    await page.keyboard.press('Delete')
+    await cell('project').click({position:{x:3,y:5}})
+    await notice.waitFor()
+    assert.equal(await page.locator('#pop .item').count(),0)
+    const unchanged=await read()
+    assert.equal(writes.length,1)
+    assert.deepEqual(unchanged.pages.first.props.issues,['ticket'])
+    assert.deepEqual(unchanged.pages.ticket.props.project,['first'])
+  })
+})
+
+test('a one-way relation can link a readable destination without writing back', async () => {
+  await run(async ({ page, open, cell, grant, save, read }) => {
+    await grant('target',1)
+    await open('host')
+    const original=(await read()).pages.first
+    await cell('project').click()
+    const linked=await save(()=>page.locator('#pop .item').filter({hasText:'Original project'}).click())
+    assert.deepEqual(linked.pages.ticket.props.project,['first'])
+    assert.deepEqual(linked.pages.first,original)
+  })
+})
+
+test('option rename checks the affected locked rows and read-only filters without blocking independent names', async () => {
+  await run(async ({ page, open, update, save, read })=>{
+    await update(({pages})=>{
+      const {mirror,ticket}=pages
+      mirror.blocks[0].views[0].filters=[{col:'tags',op:'contains',value:'Beta'}]
+      ticket.locked=true
+      return {pages:{ticket,mirror}}
+    })
+    await open('host')
+    const rename=async (label,next)=>{
+      await page.locator('.head-cell[data-col=tags] .head-name').click()
+      await page.locator('#pop .item').filter({hasText:/编辑属性|Edit property/}).first().click()
+      await page.locator('#pop .item').filter({hasText:label}).first().click()
+      const name=page.locator('#pop .popover input').first()
+      await name.fill(next)
+      await name.press('Enter')
+    }
+    const writes=[]
+    page.on('request',r=>{
+      if(r.url().endsWith('/api/team')&&r.postDataJSON()?.action==='commit')writes.push(r.method())
+    })
+    for (const tag of ['Alpha','Beta']){
+      await rename(tag,tag+' changed')
+      await page.locator('.toast').filter({hasText:/仍在使用这个选项|still uses this option/i}).first().waitFor()
+      assert.deepEqual(writes,[])
+    }
+    const state=await save(()=>rename('Gamma','Delta'))
+    assert.deepEqual(state.dbs.source.columns.find(c=>c.id==='tags').options.map(v=>v.name),['Alpha','Beta','Delta'])
+    assert.deepEqual(state.pages.ticket.props.tags,['Alpha'])
+    assert.equal(state.pages.mirror.blocks[0].views[0].filters[0].value,'Beta')
+    assert.equal((await read()).pages.ticket.locked,true)
   })
 })

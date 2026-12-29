@@ -1,12 +1,12 @@
 // Auto-generated from web/layouts.ts by ops/web-build.ts. Do not edit directly.
-import {S, title} from './state.js'
+import {S, title, afterPageSave} from './state.js'
 import {validCardRatio} from './page-layout.js'
 import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
-import {cell, column, viewDateColumn, empty, groupBy, dayKey, dayRange, plusDays, tagTypes, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
+import {assignablePerson, cell, column, viewDateColumn, empty, groupBy, dayKey, dayRange, plusDays, tagTypes, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
-import {viewChange, viewEditor, addChartMeasure, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
+import {canEditMirror, viewChange, viewEditor, addChartMeasure, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
 import {plain} from './rich.js'
 import {filteredView} from './view-filters.js'
@@ -215,14 +215,19 @@ class VirtualLayoutHost {
     this.clearMounted();
   }
 }
-function groupLocked(ctx, c) {
-  return !!c && (readOnly.includes(c.type) || c.type === "title" || !!S.team?.columnLocked(ctx, c));
+function canAddInGroup(ctx, c, key) {
+  if (!c || key === void 0) return true;
+  if (S.team?.columnLocked(ctx, c) || key && S.doc && !canEditMirror(S.doc, c, key)) return false;
+  return c.type !== "person" || !key || !S.team || !!S.team.info.people?.some((p) => p.id === key && assignablePerson(p));
+}
+function groupLocked(ctx, c, key) {
+  return !!c && (readOnly.includes(c.type) || c.type === "title" || !canAddInGroup(ctx, c, key));
 }
 function isRegroup(p, c, key) {
   return !!S.doc && !!c && key != null && !groupBy(S.doc, [p], c).some(([k]) => k === key);
 }
 function toastReadOnlyGroup() {
-  toast(L("\u8BE5\u5206\u7EC4\u5C5E\u6027\u4E3A\u53EA\u8BFB\uFF0C\u65E0\u6CD5\u901A\u8FC7\u62D6\u52A8\u4FEE\u6539\u3002", "This grouping property is read-only and cannot be changed by dragging."));
+  toast(L("\u8BE5\u5206\u7EC4\u4E3A\u53EA\u8BFB\u6216\u5DF2\u4E0D\u53EF\u7528\uFF0C\u65E0\u6CD5\u79FB\u52A8\u8BB0\u5F55\u3002", "This group is read-only or unavailable."));
 }
 function toastSortOrder(ctx) {
   if (ctx.orderLocked) return toast(L("\u6570\u636E\u5E93\u5DF2\u9501\u5B9A\uFF0C\u65E0\u6CD5\u8C03\u6574\u884C\u987A\u5E8F\u3002", "The database is locked for reordering."));
@@ -231,7 +236,7 @@ function toastSortOrder(ctx) {
 function groupDropInfo(ctx, source, c, key, subCol, subKey) {
   const regroupPrimary = isRegroup(source, c, key);
   const regroupSub = isRegroup(source, subCol, subKey);
-  const locked = regroupPrimary && groupLocked(ctx, c) || regroupSub && groupLocked(ctx, subCol);
+  const locked = regroupPrimary && groupLocked(ctx, c, key) || regroupSub && groupLocked(ctx, subCol, subKey);
   const fixedOrder = ctx.orderLocked || filteredView(ctx).sorts.length > 0;
   return { key, subCol, subKey, regroupPrimary, regroupSub, regroup: regroupPrimary || regroupSub, locked, fixedOrder };
 }
@@ -270,7 +275,7 @@ function groupHeader(ctx, c, key, rows, extraAddProps) {
     "group-heading",
     lbl,
     grow(),
-    showCardAdd(ctx) ? ib("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: key, ...extraAddProps ? { props: extraAddProps } : {} }), "tiny", 17) : null
+    showCardAdd(ctx) && canAddInGroup(ctx, c, key) ? ib("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: key, ...extraAddProps ? { props: extraAddProps } : {} }), "tiny", 17) : null
   );
 }
 function focalPosition(p, v) {
@@ -562,7 +567,7 @@ function renderListView(ctx) {
         if (!ctx.drawnIndex.has(p.id)) ctx.drawnIndex.set(p.id, drawnIdx);
         flat.push({ kind: "row", entry, groupKey: key, drawnIdx });
       }
-      if (showCardAdd(ctx)) flat.push({ kind: "add", groupKey: key });
+      if (showCardAdd(ctx) && canAddInGroup(ctx, c, key)) flat.push({ kind: "add", groupKey: key });
     }
   }
   const fullPage = !!(ctx.p.database || ctx.expanded);
@@ -577,7 +582,7 @@ function renderListView(ctx) {
         const contents = div("cards");
         const visible = nested ? recordTree(items, (p) => S.collapsed.has(keyFor(p))) : items;
         for (const entry of visible) contents.append(renderListItemNode(ctx, entry, nested, keyFor, key, drawnIdx++));
-        if (showCardAdd(ctx)) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
+        if (showCardAdd(ctx) && canAddInGroup(ctx, c, key)) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
         section.append(contents);
         if (c) groupDropTarget(ctx, section, { c, key, itemSelector: ".record-list" });
       }
@@ -662,7 +667,7 @@ function renderGalleryView(ctx) {
       if (!closed) {
         const contents = div("cards");
         for (const p of items) contents.append(card(ctx, p, "card"));
-        if (showCardAdd(ctx)) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
+        if (showCardAdd(ctx) && canAddInGroup(ctx, c, key)) contents.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0 }), "card-add"));
         section.append(contents);
         if (c) groupDropTarget(ctx, section, { c, key, itemSelector: ".record-card" });
       }
@@ -689,7 +694,7 @@ function renderGalleryView(ctx) {
         for (let i = 0; i < items.length; i += cols) {
           out.push({ kind: "gridRow", items: items.slice(i, i + cols), cols, groupKey: key });
         }
-        if (showCardAdd(ctx)) out.push({ kind: "add", groupKey: key });
+        if (showCardAdd(ctx) && canAddInGroup(ctx, c, key)) out.push({ kind: "add", groupKey: key });
       }
     }
     return out;
@@ -776,7 +781,7 @@ function renderBoardColumn(ctx, c, key, items, subCol, subKey) {
       });
     }
     section.append(contents);
-    if (showCardAdd(ctx)) {
+    if (showCardAdd(ctx) && canAddInGroup(ctx, c, key) && canAddInGroup(ctx, subCol, subKey)) {
       section.append(btn("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => ctx.add({ group: c ? key : void 0, ...extraProps ? { props: extraProps } : {} }), "card-add"));
     }
     groupDropTarget(ctx, section, { c, key, subCol, subKey, itemSelector: ".record-card" });
@@ -1036,13 +1041,14 @@ function openChartTable(ctx) {
 }
 function seedChartSample(ctx) {
   const { db, v } = ctx;
-  if (ctx.locked || db.order.length) return;
-  viewChange(ctx, () => {
+  if (ctx.locked || ctx.orderLocked || db.order.length || !ctx.root.isConnected || S.context?.(ctx.b.id) !== ctx) return;
+  const created = [];
+  const insert = () => {
     if (!S.doc) return;
     const prop = column(db, v.group);
     const data = column(db, v.chartValue);
     let keys = [L("\u5206\u7C7B A", "Category A"), L("\u5206\u7C7B B", "Category B"), L("\u5206\u7C7B C", "Category C")];
-    if (prop?.options && ["select", "multi", "status"].includes(prop.type)) {
+    if (prop?.options && tagTypes.includes(prop.type) && !S.team?.columnLocked(ctx, prop)) {
       const options = prop.options;
       if (!options.length && !ctx.configLocked) {
         options.push({ name: String(keys[0]), color: "blue" }, { name: String(keys[1]), color: "green" }, { name: String(keys[2]), color: "orange" });
@@ -1058,14 +1064,20 @@ function seedChartSample(ctx) {
     const nums = [120, 185, 95];
     for (let i = 0; i < 3; i++) {
       const props = {};
-      if (prop && prop.id !== "title" && !readOnly.includes(prop.type)) {
+      if (prop && !S.team?.columnLocked(ctx, prop) && (["text", "check", "date", "number"].includes(prop.type) || tagTypes.includes(prop.type) && prop.options?.length)) {
         props[prop.id] = prop.type === "multi" ? [keys[i]] : keys[i];
       }
-      if (data && data.type === "number" && data.id !== prop?.id) props[data.id] = nums[i];
-      row(S.doc, db, prop?.id === "title" ? String(keys[i]) : L("\u793A\u4F8B ", "Sample ") + (i + 1), props);
+      if (data?.type === "number" && data.id !== prop?.id && !S.team?.columnLocked(ctx, data)) props[data.id] = nums[i];
+      const name = prop?.type === "title" ? String(keys[i]) : L("\u793A\u4F8B ", "Sample ") + (i + 1);
+      created.push(row(S.doc, db, name, props, {}, S.team?.info).id);
     }
+  };
+  if (ctx.configLocked) recordChange(ctx, null, true, insert);
+  else viewChange(ctx, insert);
+  if (created.length === 3) afterPageSave(created[0], (p) => p.db === db.id && !p.trash, () => {
+    if (created.every((id) => S.doc?.pages[id]?.db === db.id && (!S.team || S.base?.pages[id]?.db === db.id)))
+      toast(L("\u5DF2\u586B\u5165 3 \u6761\u793A\u4F8B\u6570\u636E\uFF0C\u53EF\u5207\u5230\u6570\u636E\u8868\u4FEE\u6539", "Added 3 sample rows. Edit them in the table view."));
   });
-  toast(L("\u5DF2\u586B\u5165 3 \u6761\u793A\u4F8B\u6570\u636E\uFF0C\u53EF\u5207\u5230\u6570\u636E\u8868\u4FEE\u6539", "Added 3 sample rows \u2014 edit them in the table view"));
 }
 function chart(ctx) {
   const { rows, v, db } = ctx;
@@ -1136,11 +1148,12 @@ function chart(ctx) {
   if (!rows.length) {
     const hasAny = db.order.length > 0;
     const canTable = ctx.b.views.some((x) => x.layout === "table") || !ctx.configLocked;
-    const actions = !hasAny && !ctx.locked ? div(
+    const canAppend = !ctx.locked && !ctx.orderLocked;
+    const actions = !hasAny && (canAppend || canTable) ? div(
       "chart-empty-actions",
       canTable ? btn("table", L("\u5207\u5230\u6570\u636E\u8868\u5F55\u5165", "Edit in table"), () => openChartTable(ctx), "btn primary small") : null,
-      btn("plus", L("\u65B0\u5EFA\u8BB0\u5F55", "New record"), () => ctx.add(), "btn border small"),
-      btn("chart", L("\u586B\u5165\u793A\u4F8B\u6570\u636E", "Fill sample data"), () => seedChartSample(ctx), "btn subtle small")
+      canAppend ? btn("plus", L("\u65B0\u5EFA\u8BB0\u5F55", "New record"), () => ctx.add(), "btn border small") : null,
+      canAppend ? btn("chart", L("\u586B\u5165\u793A\u4F8B\u6570\u636E", "Fill sample data"), () => seedChartSample(ctx), "btn subtle small") : null
     ) : null;
     panel.append(div(
       "empty-state chart-empty",
@@ -1236,7 +1249,7 @@ function formChoices(c, selected = []) {
     const ids = c.target ? S.doc?.dbs[c.target]?.order || [] : [];
     const shown = new Set(ids.slice(0, FORM_RELATION_CAP));
     for (const id of selected) if (ids.includes(id)) shown.add(id);
-    const items = [...shown].map((id) => S.doc?.pages[id]).filter((p) => !!p && !p.trash && p.db === c.target).map((p) => [p.id, title(p)]);
+    const items = [...shown].map((id) => S.doc?.pages[id]).filter((p) => !!p && !p.trash && p.db === c.target && !!S.doc && canEditMirror(S.doc, c, p.id)).map((p) => [p.id, title(p)]);
     return { items, total: ids.length };
   }
 }
@@ -1246,7 +1259,9 @@ function clearMountedForms() {
 }
 function form(ctx) {
   const { doc, team } = S;
-  const formCols = ctx.cols.filter((c) => !readOnly.includes(c.type));
+  const formCols = ctx.cols.filter((c) => !readOnly.includes(c.type) && !team?.columnLocked(ctx, c));
+  const heading = formCols.find((c) => c.type === "title");
+  const unavailable = !!(ctx.locked || ctx.orderLocked || !heading);
   const key = JSON.stringify([
     pref.lang,
     ctx.locked,
@@ -1384,11 +1399,17 @@ function form(ctx) {
     }, { type: ["number", "date", "email", "url"].includes(c.type) ? c.type : "text", step: c.type === "number" ? "any" : null, required: c.type === "title" ? "" : null });
     controls.append(div("form-field", div("form-title", typeIcon(c), c.name, c.type === "title" ? span("danger", "*") : null), fieldNode, errEl));
   }
-  const submit = h("button", { type: "submit", class: "btn primary", disabled: ctx.locked }, L("\u63D0\u4EA4", "Submit"));
+  const submit = h("button", { type: "submit", class: "btn primary", disabled: unavailable }, L("\u63D0\u4EA4", "Submit"));
   root.append(banner, controls, submit);
   root.onsubmit = (e) => {
     stop(e);
-    if (ctx.locked || ctx.root && !root.isConnected) return;
+    if (ctx.root && !root.isConnected) return;
+    if (ctx.locked || ctx.orderLocked || !heading || team && formCols.some((c) => team.columnLocked(ctx, c))) {
+      banner.hidden = false;
+      banner.className = "form-feedback error";
+      banner.replaceChildren(icon("alert", 15), span("", L("\u586B\u5199\u6743\u9650\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u6838\u5BF9\u8868\u5355\u540E\u91CD\u8BD5\u3002", "Field access changed. Review the form and try again.")));
+      return;
+    }
     let valid = true;
     for (const c of formCols) {
       if (["title", "number", "email", "url"].includes(c.type)) {
@@ -1404,9 +1425,9 @@ function form(ctx) {
       banner.replaceChildren(icon("alert", 15), span("", L("\u8BF7\u5148\u4FEE\u6B63\u6807\u7EA2\u5B57\u6BB5\u540E\u518D\u63D0\u4EA4", "Please fix the highlighted fields before submitting")));
       return;
     }
-    const name = String(props.title || "").trim();
+    const name = String(props[heading.id] || "").trim();
     const payload = { ...props };
-    delete payload.title;
+    delete payload[heading.id];
     const p = ctx.add({ title: name, props: payload, template: null, silent: true });
     if (!p) {
       banner.hidden = false;
@@ -1429,7 +1450,7 @@ function form(ctx) {
     banner.replaceChildren(icon("check", 15), span("", L("\u8BB0\u5F55\u5DF2\u63D0\u4EA4\uFF1A", "Submitted: ") + name), grow(), btn(null, L("\u6253\u5F00\u8BB0\u5F55", "Open"), () => ctx.open(p), "btn small"));
     toast(L("\u8BB0\u5F55\u5DF2\u6DFB\u52A0", "Page added"), L("\u6253\u5F00", "Open"), () => ctx.open(p));
   };
-  if (ctx.locked) root.querySelectorAll("input,button,textarea,select").forEach((t) => t.disabled = true);
+  if (unavailable) root.querySelectorAll("input,button,textarea,select").forEach((t) => t.disabled = true);
   return root;
 }
 function renderLayout(ctx) {
@@ -1447,4 +1468,4 @@ function renderLayout(ctx) {
       return cards(ctx);
   }
 }
-export {applyRegroup, clearMountedForms, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, renderLayout, toastReadOnlyGroup, toastSortOrder}
+export {applyRegroup, canAddInGroup, clearMountedForms, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, renderLayout, toastReadOnlyGroup, toastSortOrder}

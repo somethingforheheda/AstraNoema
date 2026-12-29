@@ -443,7 +443,7 @@ function run(p:Page,items:Block[],command:BlockCommand){
   let after:[Block,Block|undefined]|undefined,chosen=items
   change(title(p),()=>{
     if(command==='duplicate'&&doc){
-      chosen=duplicateTrees(doc,p,tree,L(' 副本',' copy'))
+      chosen=duplicateTrees(doc,p,tree,L(' 副本',' copy'),S.team?.info)
       after=[chosen[0],chosen.at(-1)]
     }else if(command==='indent'||command==='outdent'){
       indentTrees(p.blocks,tree,command==='outdent'?-1:1)

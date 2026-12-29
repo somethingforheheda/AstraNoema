@@ -469,7 +469,7 @@ function run(p, items, command) {
   let after, chosen = items;
   change(title(p), () => {
     if (command === "duplicate" && doc) {
-      chosen = duplicateTrees(doc, p, tree, L(" \u526F\u672C", " copy"));
+      chosen = duplicateTrees(doc, p, tree, L(" \u526F\u672C", " copy"), S.team?.info);
       after = [chosen[0], chosen.at(-1)];
     } else if (command === "indent" || command === "outdent") {
       indentTrees(p.blocks, tree, command === "outdent" ? -1 : 1);

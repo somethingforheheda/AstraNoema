@@ -55,6 +55,32 @@ await withWorkspace(async (base, browser) => {
   await p.goto(base+'/#/rest')
   await waitForEditor(p,'rest')
   await delay(1200)
+  if (process.argv.includes('--hover')) {
+    // Cross the article boundary, since moving between two blocks within
+    // it keeps the same data-over-content flag. Record style time only.
+    await p.emulateMedia({reducedMotion:'reduce'})
+    for (const id of ids) {
+      await visit(id)
+      const doc = p.locator('#scroll .doc')
+      const text = doc.locator('.b-text .rich').first()
+      const outside = p.locator('#sidebar .side-page[data-page="rest"] .page-open').first()
+      const controls = await doc.locator('button').count()
+      await outside.hover()
+      for (let run=0; run<count; run++) for (const enter of [true,false]) {
+        const before = await style()
+        await (enter ? text : outside).hover()
+        const active = await doc.evaluate(el => {
+          void el.offsetHeight
+          return el.hasAttribute('data-over-content')
+        })
+        assert.equal(active,enter)
+        const styleMs = +(await style()-before).toFixed(3)
+        console.log(JSON.stringify({type:'hover',id,controls,run,enter,styleMs}))
+      }
+    }
+    assert.deepEqual(errors,[])
+    return
+  }
   if (process.argv.includes('--typing')) {
     await p.emulateMedia({reducedMotion:'no-preference'})
     await visit('open2000')

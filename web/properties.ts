@@ -2,7 +2,7 @@ import type {Anchor,DatabaseContext,DatabaseView,PropertyContext,RecordContext,V
 import type {Column,ColumnOption,Database,MediaRef,NotebookDoc,Page} from './types.js'
 import type {CellOrigin,ChildNodeInput,ElementProps,RectLike,UIElement} from './ui.js'
 import {S,change,title,viewOwner,afterPageSave} from './state.js'
-import {cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
+import {assignablePerson,cell,value,display,col,column,readOnly,tagTypes,colors,empty,uid,stringify,types,parseCell,setCell,renameOption,removeColumn,allViews,dayRange,dayKey,plusDays,safeURL,clone,clamp,trashed,sourceBlock,row,filterLeaves,pruneFilters,insertColumn,invalidateDB,same,applyMultiDelta,reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart,reversedRange} from './calendar-range.js'
@@ -74,7 +74,8 @@ function canConfigure(db:Database|undefined){
 }
 // A record editor may update properties but not the linked views in its body.
 // Never send a partial conversion of a column with protected values.
-function schemaScope(db:Database,c:Column|null,mode:string){
+type SchemaEdit=string|{option:string}
+function schemaScope(db:Database,c:Column|null,mode:SchemaEdit){
   // In a restricted linked view, keep string equality filters intact for
   // select-to-text conversions. Other type changes can invalidate its rules.
   const pages:Record<string,Page>=Object.create(null)
@@ -89,7 +90,10 @@ function schemaScope(db:Database,c:Column|null,mode:string){
     }
     if(p.db===db.id){
       if(writable)pages[p.id]={...p,blocks:[]}
-      else if(replace){
+      else if(replace&&typeof mode==='object'){
+        const value=p.props[c.id]
+        if(value===mode.option||Array.isArray(value)&&value.includes(mode.option))return null
+      }else if(replace){
         const value=p.props[c.id]
         const blankDate=c.type==='date'&&typeof value==='object'&&(!value||!('start' in value&&value.start)&&!('end' in value&&value.end))
         if(!empty(value)&&!blankDate&&!(c.type==='check'&&value===false))return null
@@ -102,6 +106,12 @@ function schemaScope(db:Database,c:Column|null,mode:string){
       // view keeps the rule as unavailable; we never rewrite that host.
       if(mode==='remove'&&b.linked&&S.team&&S.team.role(p)<4)continue
       for(const v of b.views||[]){
+        if(typeof mode==='object'){
+          // Only predicates that actually name this option need a rewrite.
+          const predicates=[...filterLeaves(v.filters),...(v.colors||[])]
+          if(predicates.some(f=>f.col===c.id&&f.value===mode.option))return null
+          continue
+        }
         if([v.group,v.subGroup,v.date,v.chartValue,v.preview].includes(c.id)||v.sorts?.some(s=>s.col===c.id))return null
         const rules=[...filterLeaves(v.filters),...(v.colors||[])]
         if(rules.some(f=>f.col===c.id&&!(mode==='text'&&['select','status'].includes(c.type)&&['eq','neq','empty','notEmpty'].includes(f.op||''))))return null
@@ -169,7 +179,7 @@ export function addChartMeasure(edit:ReturnType<typeof viewEditor>){
 type Mounted<C>=C extends RecordContext?RecordContext:DatabaseContext
 type ConfigColumn<I>=I extends string?Column:null
 type ConfigDocument<M>=M extends ''?'':NotebookDoc
-function runConfig<C extends ViewConfig|RecordContext,I extends string|null,M extends string=''>(
+function runConfig<C extends ViewConfig|RecordContext,I extends string|null,M extends SchemaEdit=''>(
   ctx:C,colId:I,fn:(live:Mounted<C>,col:ConfigColumn<I>,scoped:ConfigDocument<M>)=>void,mode?:M){
   const resolved=liveConfig(ctx,colId),before=colId!=null?column(ctx.db,colId):null
   const liveCol=resolved?.c??null
@@ -179,7 +189,9 @@ function runConfig<C extends ViewConfig|RecordContext,I extends string|null,M ex
   }
   const scoped=mode?schemaScope(resolved.ctx.db,resolved.c,mode):''
   if(mode&&!scoped){
-    toast(L('无法完整更新此属性，请检查权限和视图设置','Check permissions and view settings before changing this property.'))
+    toast(typeof mode==='object'
+      ?L('只读记录或筛选条件仍在使用这个选项，未修改。','A read-only record or filter still uses this option. Nothing changed.')
+      :L('无法完整更新此属性，请检查权限和视图设置','Check permissions and view settings before changing this property.'))
     return null
   }
   viewChange(resolved.ctx,()=>fn(resolved.ctx as Mounted<C>,resolved.c as ConfigColumn<I>,scoped as ConfigDocument<M>))
@@ -308,6 +320,29 @@ function writableSource(doc:NotebookDoc,db:Database){
   return role>=3&&(team.info.dbRoles[db.id]??(team.public||S.base?.dbs[db.id]?0:5))>=3&&
     !(source.locked&&(role>=4||team.info.pageLocks?.[source.id]))
 }
+// Mirror edits write to both databases. A one-way relation only needs
+// read access to its destination, and unchanged reverse links are not edits.
+export function canEditMirror(doc:NotebookDoc,c:Column,id?:string){
+  if(c.type!=='relation'||!c.mirror)return true
+  const db=c.target?doc.dbs[c.target]:undefined
+  const back=column(db,c.mirror)
+  if(!db||back?.type!=='relation'||!writableSource(doc,db)||S.team?.columnLocked({db},back))return false
+  if(id===undefined)return true
+  const target=doc.pages[id]
+  return !!target&&target.db===db.id&&!target.template&&!target.locked&&!trashed(doc,target)&&
+    (!S.team||S.team.canEdit(target))
+}
+export function canSetRelation(doc:NotebookDoc,c:Column,record:Page|undefined,value:unknown){
+  if(c.type!=='relation'||!c.mirror)return true
+  if(!canEditMirror(doc,c))return false
+  const prev=record?.props[c.id],after=new Set<string>(Array.isArray(value)?value:[])
+  for(const id of new Set<string>([...(Array.isArray(prev)?prev:[]),...after])){
+    const linked=doc.pages[id]?.props[c.mirror]
+    const has=!!record&&Array.isArray(linked)&&linked.includes(record.id)
+    if(after.has(id)!==has&&!canEditMirror(doc,c,id))return false
+  }
+  return true
+}
 function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>void)|null){
   if(ctx.locked||readOnly.includes(c.type)||S.team?.columnLocked(ctx,c))return
   // A remote patch can replace a record while the picker stays mounted.
@@ -316,7 +351,7 @@ function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>v
   const db=doc.dbs[ctx.db.id],current=column(db,c.id)
   if(!db||!current||current.type!==c.type||!writableSource(doc,db))return selectionChanged()
   rows=rows.map(r=>doc.pages[r.id])
-  if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)))return selectionChanged()
+  if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)||!canSetRelation(doc,current,r,v)))return selectionChanged()
   c=current
   const hint={type:'db',db:ctx.db.id,kind:'cell',rows,colId:c.id,delta:!after&&rows.length===1&&c.type!=='relation',multiDelta:!after&&rows.length<=200&&c.type!=='relation'}
   change(c.name,()=>{
@@ -357,6 +392,7 @@ function commitMulti(ctx:PropertyContext,rows:Page[],c:Column,added:string[]=[],
     const existing=cell(doc,rec,current)||[]
     if(!stringValues(existing))return selectionChanged()
     const next=applyMultiDelta(existing,added,removed)
+    if(!canSetRelation(doc,current,rec,next))return selectionChanged()
     if(!same(existing,next))edits.push({rec,next})
   }
   if(!before&&!edits.length)return
@@ -366,24 +402,31 @@ function commitMulti(ctx:PropertyContext,rows:Page[],c:Column,added:string[]=[],
   },'db:'+db.id,records[0])
 }
 function optionEdit(ctx:PropertyContext,c:ChoiceColumn,option:ColumnOption,target:Target,back?:()=>void){
-  const r=pos(target)
-  const name=input(option.name,L('选项名称','Option name'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);save()}}})
-  const save=()=>{
-    const next=name.value.trim()
-    if(!next)return
-    if(c.options.some(o=>o!==option&&o.name===next))return toast(L('已有相同名称','Name already exists'))
+  const r=pos(target),owns=viewOwner(),original=clone(option)
+  const name=input(original.name,L('选项名称','Option name'),null,{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Enter'){stop(e);save()}}})
+  const apply=(next:string,color?:string)=>{
+    const current=owns()?liveConfig(ctx,c.id)?.c:null
+    const found=current?.options?.find(o=>o.name===original.name)
+    if(!current||!found||!same(found,original))return selectionChanged()
+    if(next&&next!==original.name&&current.options?.some(o=>o.name===next))return toast(L('已有相同名称','Name already exists'))
     dismiss()
-    viewChange(ctx,()=>{if(S.doc)renameOption(S.doc,ctx.db,c,option.name,next)})
+    if(next===original.name){
+      if(color)runConfig(ctx,c.id,()=>{found.color=color})
+    }else{
+      const applied=runConfig(ctx,c.id,(live,col,scoped)=>{
+        if(color)found.color=color
+        renameOption(scoped,live.db,col,original.name,next)
+      },{option:original.name})
+      if(!applied)return
+    }
     back?.()
   }
+  const save=()=>{if(name.value.trim())apply(name.value.trim())}
   pop(r,[div('pad row',name,ib('check',L('保存','Save'),save)),line(),label(L('颜色','Color')),
-    colors.map((color,i)=>item(span('swatch color-'+color),L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'][i],color[0].toUpperCase()+color.slice(1)),()=>{
-      viewChange(ctx,()=>{option.color=color;if(S.doc&&name.value.trim())renameOption(S.doc,ctx.db,c,option.name,name.value.trim())})
-      back?.()
-    },option.color===color?icon('check',15):null)),line(),
-    item('trash',L('删除选项','Delete option'),()=>confirmAction(L('删除选项？','Delete option?'),L('所有使用此选项的记录都会更新。','This will update every page using this option.'),()=>{
-      viewChange(ctx,()=>{if(S.doc)renameOption(S.doc,ctx.db,c,option.name,'')});back?.()
-    },L('删除','Delete'),true),null,'danger')],{width:214,focus:name,select:true})
+    colors.map((color,i)=>item(span('swatch color-'+color),L(['灰色','棕色','橙色','黄色','绿色','蓝色','紫色','粉色','红色'][i],color[0].toUpperCase()+color.slice(1)),
+      ()=>apply(name.value.trim()||original.name,color),original.color===color?icon('check',15):null)),line(),
+    item('trash',L('删除选项','Delete option'),()=>confirmAction(L('删除选项？','Delete option?'),L('所有使用此选项的记录都会更新。','This will update every page using this option.'),
+      ()=>apply(''),L('删除','Delete'),true),null,'danger')],{width:214,focus:name,select:true})
 }
 // Virtual rows are recycled. The picker belongs to a logical cell, never
 // to whichever record occupies its old screen position after a refresh.
@@ -469,7 +512,8 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
     if(!live||live.current.target!==destId)return null
     const dest=live.doc.dbs[destId]
     if(!dest||dest.trash||trashed(live.doc,live.doc.pages[dest.page]))return null
-    const canCreate=!dest.locked&&writableSource(live.doc,dest)
+    const canCreate=!dest.locked&&writableSource(live.doc,dest)&&canEditMirror(live.doc,live.current)&&
+      (!live.current.single||live.records.every(p=>canSetRelation(live.doc,live.current,p,[])))
     return {...live,dest,canCreate}
   }
   const list=div('menu-scroll'),query=input('',L('搜索或新建页面…','Search or create page…'),draw,{onkeydown:(e:KeyboardEvent)=>{
@@ -484,11 +528,16 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
     const selectedSet=new Set(selected)
     const term=query.value.trim(),lower=term.toLowerCase()
     list.replaceChildren(label(dest.title||title(doc.pages[dest.page])))
+    const canClear=records.every(p=>canSetRelation(doc,current,p,[]))
+    if(!canEditMirror(doc,current)||current.single&&!canClear){
+      list.append(note(L('修改双向关联需要能编辑对方的关联字段。','Editing a two-way relation requires write access to the reverse field.')))
+      return
+    }
     const MAX_SHOWN=80
     let shown=0,totalMatches=0
     const appendCandidate=(id: string)=>{
       const p=doc.pages[id]
-      if(!p||p.db!==dest.id||trashed(doc,p))return
+      if(!p||p.db!==dest.id||trashed(doc,p)||!canEditMirror(doc,current,id))return
       if(lower&&!title(p).toLowerCase().includes(lower))return
       totalMatches++
       if(shown>=MAX_SHOWN)return
@@ -496,7 +545,7 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
       list.append(item(pageIcon(p),title(p),()=>{
         const latest=resolve()
         const target=latest?.doc.pages[id]
-        if(!latest||!target||target.db!==destId||trashed(latest.doc,target)){
+        if(!latest||!target||target.db!==destId||trashed(latest.doc,target)||!canEditMirror(latest.doc,latest.current,id)){
           draw()
           return selectionChanged()
         }
@@ -524,7 +573,7 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
       // Allocate and link in one change, using the same live document for
       // both the new page and the target database's order and sequence.
       change(current.name,()=>{
-        const p=row(doc,dest,term)
+        const p=row(doc,dest,term,{},{},S.team?.info)
         for(const rec of records){
           const existing=cell(doc,rec,current)||[]
           if(stringValues(existing))setCell(doc,rec,current,current.single?[p.id]:applyMultiDelta(existing,[p.id]))
@@ -532,7 +581,7 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
       },'db:'+db.id,records[0])
       if(current.single)dismiss();else{query.value='';draw();query.focus()}
     },null,'keep'))
-    if(selected.length)list.append(item('x',L('清除关联','Clear relations'),()=>{
+    if(selected.length&&canClear)list.append(item('x',L('清除关联','Clear relations'),()=>{
       const latest=resolve()
       if(!latest)return selectionChanged()
       commit(ctx,rows,latest.current,[])
@@ -1310,7 +1359,15 @@ export function columnMenu(ctx:PropertyContext,c:Column,target:Target){
         const next={...clone(liveCol),id:uid(),name:uniqueName(live.db,liveCol.name)}
         delete next.mirror
         insertColumnWritable(scoped,live.db,next,liveCol.id)
-        for(const p of Object.values(scoped.pages))if(p.db===live.db.id&&p.props[liveCol.id]!=null)p.props[next.id]=clone(p.props[liveCol.id])
+        const active=next.type==='person'&&S.team?new Set((S.team.info.people||[]).filter(assignablePerson).map(p=>p.id)):null
+        for(const p of Object.values(scoped.pages)){
+          const value=p.props[liveCol.id]
+          if(p.db!==live.db.id||value==null)continue
+          if(active){
+            const ids=Array.isArray(value)?value.filter(id=>active.has(id)):[]
+            if(ids.length)p.props[next.id]=ids
+          }else p.props[next.id]=clone(value)
+        }
       },'insert')),item('trash',L('删除属性','Delete property'),()=>confirmAction(L('删除属性？','Delete property?'),
         L('所有视图都会移除「','All views will lose “')+c.name+L('」及该列中的内容。其他页面中依赖此列的筛选可能需要重新设置。','” and its values. Filters on other pages may need a new property.'),()=>runConfig(ctx,c.id,(live,liveCol,scoped)=>{
           removeColumn(scoped,live.db,liveCol)

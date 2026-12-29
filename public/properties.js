@@ -1,6 +1,6 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, viewOwner, afterPageSave} from './state.js'
-import {cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {assignablePerson, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart, reversedRange} from './calendar-range.js'
@@ -64,7 +64,10 @@ function schemaScope(db, c, mode) {
     }
     if (p.db === db.id) {
       if (writable) pages[p.id] = { ...p, blocks: [] };
-      else if (replace) {
+      else if (replace && typeof mode === "object") {
+        const value2 = p.props[c.id];
+        if (value2 === mode.option || Array.isArray(value2) && value2.includes(mode.option)) return null;
+      } else if (replace) {
         const value2 = p.props[c.id];
         const blankDate = c.type === "date" && typeof value2 === "object" && (!value2 || !("start" in value2 && value2.start) && !("end" in value2 && value2.end));
         if (!empty(value2) && !blankDate && !(c.type === "check" && value2 === false)) return null;
@@ -74,6 +77,11 @@ function schemaScope(db, c, mode) {
       if (b.db !== db.id) continue;
       if (mode === "remove" && b.linked && S.team && S.team.role(p) < 4) continue;
       for (const v of b.views || []) {
+        if (typeof mode === "object") {
+          const predicates = [...filterLeaves(v.filters), ...v.colors || []];
+          if (predicates.some((f) => f.col === c.id && f.value === mode.option)) return null;
+          continue;
+        }
         if ([v.group, v.subGroup, v.date, v.chartValue, v.preview].includes(c.id) || v.sorts?.some((s) => s.col === c.id)) return null;
         const rules = [...filterLeaves(v.filters), ...v.colors || []];
         if (rules.some((f) => f.col === c.id && !(mode === "text" && ["select", "status"].includes(c.type) && ["eq", "neq", "empty", "notEmpty"].includes(f.op || "")))) return null;
@@ -143,7 +151,7 @@ function runConfig(ctx, colId, fn, mode) {
   }
   const scoped = mode ? schemaScope(resolved.ctx.db, resolved.c, mode) : "";
   if (mode && !scoped) {
-    toast(L("\u65E0\u6CD5\u5B8C\u6574\u66F4\u65B0\u6B64\u5C5E\u6027\uFF0C\u8BF7\u68C0\u67E5\u6743\u9650\u548C\u89C6\u56FE\u8BBE\u7F6E", "Check permissions and view settings before changing this property."));
+    toast(typeof mode === "object" ? L("\u53EA\u8BFB\u8BB0\u5F55\u6216\u7B5B\u9009\u6761\u4EF6\u4ECD\u5728\u4F7F\u7528\u8FD9\u4E2A\u9009\u9879\uFF0C\u672A\u4FEE\u6539\u3002", "A read-only record or filter still uses this option. Nothing changed.") : L("\u65E0\u6CD5\u5B8C\u6574\u66F4\u65B0\u6B64\u5C5E\u6027\uFF0C\u8BF7\u68C0\u67E5\u6743\u9650\u548C\u89C6\u56FE\u8BBE\u7F6E", "Check permissions and view settings before changing this property."));
     return null;
   }
   viewChange(resolved.ctx, () => fn(resolved.ctx, resolved.c, scoped));
@@ -272,6 +280,26 @@ function writableSource(doc, db) {
   const role = team.role(source);
   return role >= 3 && (team.info.dbRoles[db.id] ?? (team.public || S.base?.dbs[db.id] ? 0 : 5)) >= 3 && !(source.locked && (role >= 4 || team.info.pageLocks?.[source.id]));
 }
+function canEditMirror(doc, c, id) {
+  if (c.type !== "relation" || !c.mirror) return true;
+  const db = c.target ? doc.dbs[c.target] : void 0;
+  const back = column(db, c.mirror);
+  if (!db || back?.type !== "relation" || !writableSource(doc, db) || S.team?.columnLocked({ db }, back)) return false;
+  if (id === void 0) return true;
+  const target = doc.pages[id];
+  return !!target && target.db === db.id && !target.template && !target.locked && !trashed(doc, target) && (!S.team || S.team.canEdit(target));
+}
+function canSetRelation(doc, c, record, value2) {
+  if (c.type !== "relation" || !c.mirror) return true;
+  if (!canEditMirror(doc, c)) return false;
+  const prev = record?.props[c.id], after = new Set(Array.isArray(value2) ? value2 : []);
+  for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...after])) {
+    const linked = doc.pages[id]?.props[c.mirror];
+    const has = !!record && Array.isArray(linked) && linked.includes(record.id);
+    if (after.has(id) !== has && !canEditMirror(doc, c, id)) return false;
+  }
+  return true;
+}
 function commit(ctx, rows, c, v, after) {
   if (ctx.locked || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) return;
   const doc = S.doc;
@@ -279,7 +307,7 @@ function commit(ctx, rows, c, v, after) {
   const db = doc.dbs[ctx.db.id], current = column(db, c.id);
   if (!db || !current || current.type !== c.type || !writableSource(doc, db)) return selectionChanged();
   rows = rows.map((r) => doc.pages[r.id]);
-  if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r))) return selectionChanged();
+  if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r) || !canSetRelation(doc, current, r, v))) return selectionChanged();
   c = current;
   const hint = { type: "db", db: ctx.db.id, kind: "cell", rows, colId: c.id, delta: !after && rows.length === 1 && c.type !== "relation", multiDelta: !after && rows.length <= 200 && c.type !== "relation" };
   change(c.name, () => {
@@ -313,6 +341,7 @@ function commitMulti(ctx, rows, c, added = [], removed = [], before) {
     const existing = cell(doc, rec, current) || [];
     if (!stringValues(existing)) return selectionChanged();
     const next = applyMultiDelta(existing, added, removed);
+    if (!canSetRelation(doc, current, rec, next)) return selectionChanged();
     if (!same(existing, next)) edits.push({ rec, next });
   }
   if (!before && !edits.length) return;
@@ -322,41 +351,53 @@ function commitMulti(ctx, rows, c, added = [], removed = [], before) {
   }, "db:" + db.id, records[0]);
 }
 function optionEdit(ctx, c, option, target, back) {
-  const r = pos(target);
-  const name = input(option.name, L("\u9009\u9879\u540D\u79F0", "Option name"), null, { onkeydown: (e) => {
+  const r = pos(target), owns = viewOwner(), original = clone(option);
+  const name = input(original.name, L("\u9009\u9879\u540D\u79F0", "Option name"), null, { onkeydown: (e) => {
     if (e.key === "Enter") {
       stop(e);
       save();
     }
   } });
-  const save = () => {
-    const next = name.value.trim();
-    if (!next) return;
-    if (c.options.some((o) => o !== option && o.name === next)) return toast(L("\u5DF2\u6709\u76F8\u540C\u540D\u79F0", "Name already exists"));
+  const apply = (next, color) => {
+    const current = owns() ? liveConfig(ctx, c.id)?.c : null;
+    const found = current?.options?.find((o) => o.name === original.name);
+    if (!current || !found || !same(found, original)) return selectionChanged();
+    if (next && next !== original.name && current.options?.some((o) => o.name === next)) return toast(L("\u5DF2\u6709\u76F8\u540C\u540D\u79F0", "Name already exists"));
     dismiss();
-    viewChange(ctx, () => {
-      if (S.doc) renameOption(S.doc, ctx.db, c, option.name, next);
-    });
+    if (next === original.name) {
+      if (color) runConfig(ctx, c.id, () => {
+        found.color = color;
+      });
+    } else {
+      const applied = runConfig(ctx, c.id, (live, col2, scoped) => {
+        if (color) found.color = color;
+        renameOption(scoped, live.db, col2, original.name, next);
+      }, { option: original.name });
+      if (!applied) return;
+    }
     back?.();
+  };
+  const save = () => {
+    if (name.value.trim()) apply(name.value.trim());
   };
   pop(r, [
     div("pad row", name, ib("check", L("\u4FDD\u5B58", "Save"), save)),
     line(),
     label(L("\u989C\u8272", "Color")),
-    colors.map((color, i) => item(span("swatch color-" + color), L(["\u7070\u8272", "\u68D5\u8272", "\u6A59\u8272", "\u9EC4\u8272", "\u7EFF\u8272", "\u84DD\u8272", "\u7D2B\u8272", "\u7C89\u8272", "\u7EA2\u8272"][i], color[0].toUpperCase() + color.slice(1)), () => {
-      viewChange(ctx, () => {
-        option.color = color;
-        if (S.doc && name.value.trim()) renameOption(S.doc, ctx.db, c, option.name, name.value.trim());
-      });
-      back?.();
-    }, option.color === color ? icon("check", 15) : null)),
+    colors.map((color, i) => item(
+      span("swatch color-" + color),
+      L(["\u7070\u8272", "\u68D5\u8272", "\u6A59\u8272", "\u9EC4\u8272", "\u7EFF\u8272", "\u84DD\u8272", "\u7D2B\u8272", "\u7C89\u8272", "\u7EA2\u8272"][i], color[0].toUpperCase() + color.slice(1)),
+      () => apply(name.value.trim() || original.name, color),
+      original.color === color ? icon("check", 15) : null
+    )),
     line(),
-    item("trash", L("\u5220\u9664\u9009\u9879", "Delete option"), () => confirmAction(L("\u5220\u9664\u9009\u9879\uFF1F", "Delete option?"), L("\u6240\u6709\u4F7F\u7528\u6B64\u9009\u9879\u7684\u8BB0\u5F55\u90FD\u4F1A\u66F4\u65B0\u3002", "This will update every page using this option."), () => {
-      viewChange(ctx, () => {
-        if (S.doc) renameOption(S.doc, ctx.db, c, option.name, "");
-      });
-      back?.();
-    }, L("\u5220\u9664", "Delete"), true), null, "danger")
+    item("trash", L("\u5220\u9664\u9009\u9879", "Delete option"), () => confirmAction(
+      L("\u5220\u9664\u9009\u9879\uFF1F", "Delete option?"),
+      L("\u6240\u6709\u4F7F\u7528\u6B64\u9009\u9879\u7684\u8BB0\u5F55\u90FD\u4F1A\u66F4\u65B0\u3002", "This will update every page using this option."),
+      () => apply(""),
+      L("\u5220\u9664", "Delete"),
+      true
+    ), null, "danger")
   ], { width: 214, focus: name, select: true });
 }
 function bindCellPicker(panel, ctx, rows, c) {
@@ -448,7 +489,7 @@ function relationPicker(ctx, rows, c, target) {
     if (!live || live.current.target !== destId) return null;
     const dest = live.doc.dbs[destId];
     if (!dest || dest.trash || trashed(live.doc, live.doc.pages[dest.page])) return null;
-    const canCreate = !dest.locked && writableSource(live.doc, dest);
+    const canCreate = !dest.locked && writableSource(live.doc, dest) && canEditMirror(live.doc, live.current) && (!live.current.single || live.records.every((p) => canSetRelation(live.doc, live.current, p, [])));
     return { ...live, dest, canCreate };
   };
   const list = div("menu-scroll"), query = input("", L("\u641C\u7D22\u6216\u65B0\u5EFA\u9875\u9762\u2026", "Search or create page\u2026"), draw, { onkeydown: (e) => {
@@ -469,11 +510,16 @@ function relationPicker(ctx, rows, c, target) {
     const selectedSet = new Set(selected);
     const term = query.value.trim(), lower = term.toLowerCase();
     list.replaceChildren(label(dest.title || title(doc.pages[dest.page])));
+    const canClear = records.every((p) => canSetRelation(doc, current, p, []));
+    if (!canEditMirror(doc, current) || current.single && !canClear) {
+      list.append(note(L("\u4FEE\u6539\u53CC\u5411\u5173\u8054\u9700\u8981\u80FD\u7F16\u8F91\u5BF9\u65B9\u7684\u5173\u8054\u5B57\u6BB5\u3002", "Editing a two-way relation requires write access to the reverse field.")));
+      return;
+    }
     const MAX_SHOWN = 80;
     let shown = 0, totalMatches = 0;
     const appendCandidate = (id) => {
       const p = doc.pages[id];
-      if (!p || p.db !== dest.id || trashed(doc, p)) return;
+      if (!p || p.db !== dest.id || trashed(doc, p) || !canEditMirror(doc, current, id)) return;
       if (lower && !title(p).toLowerCase().includes(lower)) return;
       totalMatches++;
       if (shown >= MAX_SHOWN) return;
@@ -481,7 +527,7 @@ function relationPicker(ctx, rows, c, target) {
       list.append(item(pageIcon(p), title(p), () => {
         const latest = resolve();
         const target2 = latest?.doc.pages[id];
-        if (!latest || !target2 || target2.db !== destId || trashed(latest.doc, target2)) {
+        if (!latest || !target2 || target2.db !== destId || trashed(latest.doc, target2) || !canEditMirror(latest.doc, latest.current, id)) {
           draw();
           return selectionChanged();
         }
@@ -514,7 +560,7 @@ function relationPicker(ctx, rows, c, target) {
       if (!latest?.canCreate) return selectionChanged();
       const { doc: doc2, db, records: records2, current: current2, dest: dest2 } = latest;
       change(current2.name, () => {
-        const p = row(doc2, dest2, term);
+        const p = row(doc2, dest2, term, {}, {}, S.team?.info);
         for (const rec of records2) {
           const existing = cell(doc2, rec, current2) || [];
           if (stringValues(existing)) setCell(doc2, rec, current2, current2.single ? [p.id] : applyMultiDelta(existing, [p.id]));
@@ -527,7 +573,7 @@ function relationPicker(ctx, rows, c, target) {
         query.focus();
       }
     }, null, "keep"));
-    if (selected.length) list.append(item("x", L("\u6E05\u9664\u5173\u8054", "Clear relations"), () => {
+    if (selected.length && canClear) list.append(item("x", L("\u6E05\u9664\u5173\u8054", "Clear relations"), () => {
       const latest = resolve();
       if (!latest) return selectionChanged();
       commit(ctx, rows, latest.current, []);
@@ -1578,7 +1624,15 @@ function columnMenu(ctx, c, target) {
         const next = { ...clone(liveCol), id: uid(), name: uniqueName(live.db, liveCol.name) };
         delete next.mirror;
         insertColumnWritable(scoped, live.db, next, liveCol.id);
-        for (const p of Object.values(scoped.pages)) if (p.db === live.db.id && p.props[liveCol.id] != null) p.props[next.id] = clone(p.props[liveCol.id]);
+        const active = next.type === "person" && S.team ? new Set((S.team.info.people || []).filter(assignablePerson).map((p) => p.id)) : null;
+        for (const p of Object.values(scoped.pages)) {
+          const value2 = p.props[liveCol.id];
+          if (p.db !== live.db.id || value2 == null) continue;
+          if (active) {
+            const ids = Array.isArray(value2) ? value2.filter((id) => active.has(id)) : [];
+            if (ids.length) p.props[next.id] = ids;
+          } else p.props[next.id] = clone(value2);
+        }
       }, "insert")), item("trash", L("\u5220\u9664\u5C5E\u6027", "Delete property"), () => confirmAction(
         L("\u5220\u9664\u5C5E\u6027\uFF1F", "Delete property?"),
         L("\u6240\u6709\u89C6\u56FE\u90FD\u4F1A\u79FB\u9664\u300C", "All views will lose \u201C") + c.name + L("\u300D\u53CA\u8BE5\u5217\u4E2D\u7684\u5185\u5BB9\u3002\u5176\u4ED6\u9875\u9762\u4E2D\u4F9D\u8D56\u6B64\u5217\u7684\u7B5B\u9009\u53EF\u80FD\u9700\u8981\u91CD\u65B0\u8BBE\u7F6E\u3002", "\u201D and its values. Filters on other pages may need a new property."),
@@ -1674,4 +1728,4 @@ function rowProperties(p, db) {
   if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (_e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }
-export {addChartMeasure, aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, viewEditor, weekLabels}
+export {addChartMeasure, aggLabel, aggOptions, calcMenu, calendarGrid, canEditMirror, canSetRelation, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, viewEditor, weekLabels}

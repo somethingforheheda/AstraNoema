@@ -131,7 +131,7 @@ function createEditorStructure(host) {
     if (!doc || !host.blockEditable(p, b) || !canEditBlockTree(p, [b])) return;
     let copy;
     change(title(p), () => {
-      copy = duplicateTrees(doc, p, host.subtree(p, b), L(" \u526F\u672C", " copy"))[0];
+      copy = duplicateTrees(doc, p, host.subtree(p, b), L(" \u526F\u672C", " copy"), S.team?.info)[0];
     }, true, p);
     if (copy) host.focusBlock(p, copy);
   }

@@ -7,7 +7,7 @@ import type {Block,Column,Database,Page,View} from './types.js'
 import {S,typing,title,undo,canDescribeDatabase} from './state.js'
 import {query,visibleCols,cell,display,col,parseCell,setCell,parseDelimited,delimited,row,moveTo,copyPage,clone,trashPage,seedForView,readOnly,trashed,ancestors,invalidateDB,consumeCellEdits,needsTableRefresh} from './model.js'
 import {h,div,span,append,icon,btn,ib,item,label,pop,pos,hasPop,isModal,pref,L,toast,copyText,stop,fail,rebindMenu} from './ui.js'
-import {editCell,viewChange,recordChange,typeIcon,rowProperties,uniqueName} from './properties.js'
+import {canSetRelation,editCell,viewChange,recordChange,typeIcon,rowProperties,uniqueName} from './properties.js'
 import {toolbar,settings,setupViews,openSource,renderRules} from './views.js'
 import {renderLayout,destroyLayout,clearMountedForms} from './layouts.js'
 import {viewBefore,viewAfter,revealSearch} from './motion.js'
@@ -115,7 +115,7 @@ const selectionStore=new DatabaseSelectionController<DatabaseContext>({
   displayCell:(doc,p,c)=>display(doc,p,c),
   formatTsv:rows=>delimited(rows,'\t'),
   ancestorsOf:(doc,parentId)=>ancestors(doc,parentId),
-  copyPageRow:(doc,p,patch)=>copyPage(doc,p,patch),
+  copyPageRow:(doc,p,patch)=>copyPage(doc,p,patch,true,S.team?.info),
   moveOrder:(order,id,targetId,after)=>moveTo(order,id,targetId,after),
   invalidateDb:db=>invalidateDB(db),
   trashPageRow:(doc,p)=>trashPage(doc,p),
@@ -144,10 +144,11 @@ const gridOps=new TableGridOpsController<DatabaseContext>(selectionStore,{
   canEditPage:canEditRecord,
   isReadOnlyType:type=>readOnly.includes(type),
   isColumnLocked:(ctx,c)=>!!S.team?.columnLocked(ctx,c),
-  getTeamPeople:()=>S.team?.info?.people||[],
+  getTeamPeople:()=>S.team ? S.team.info.people||[] : undefined,
   readCell:(doc,p,c)=>cell(doc,p,c),
   displayCell:(doc,p,c)=>display(doc,p,c),
   parseCellValue:(doc,c,raw,opts)=>parseCell(doc,c,raw,opts),
+  canSetRelation,
   writeCell:(doc,p,c,val)=>setCell(doc,p,c,val),
   parseTsv:text=>parseDelimited(text,'\t'),
   formatTsv:rows=>delimited(rows,'\t'),
@@ -155,7 +156,7 @@ const gridOps=new TableGridOpsController<DatabaseContext>(selectionStore,{
   createTextColumn:name=>col('text',name),
   uniqueColumnName:(db,base)=>uniqueName(db,base),
   seedRowForView:(doc,db,ctx)=>seedForView(doc,db,filteredView(ctx)),
-  createRow:(doc,db,name,props)=>row(doc,db,name,props),
+  createRow:(doc,db,name,props)=>row(doc,db,name,props,{},S.team?.info),
   changeRecords,
   editCell:(ctx,p,c,target,opts)=>editCell(ctx,p,c,target,opts),
   undo:()=>undo(),

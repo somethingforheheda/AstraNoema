@@ -131,12 +131,35 @@ function createDB(doc, page, title = "\u65B0\u6570\u636E\u5E93", columns = [col(
   doc.dbs[db.id] = db;
   return block("database", "", { db: db.id, views });
 }
+function assignablePerson(p) {
+  return !!p?.id && !p.disabled && p.kind !== "anonymous" && p.role !== "anonymous";
+}
+function prepareNewRecords(access) {
+  if (!access) return;
+  let active;
+  return (db, props) => {
+    for (const key of access.readOnly?.[db.id] || []) delete props[key];
+    for (const c of db.columns) {
+      if (c.type !== "person" || !Object.hasOwn(props, c.id)) continue;
+      const raw = props[c.id];
+      if (access.public || !Array.isArray(raw)) {
+        delete props[c.id];
+        continue;
+      }
+      const idsAvailable = active ??= new Set((access.people || []).filter(assignablePerson).map((p) => p.id));
+      const ids = raw.filter((id) => idsAvailable.has(id));
+      if (ids.length) props[c.id] = ids;
+      else delete props[c.id];
+    }
+  };
+}
 function statusDefaults(db, props) {
   for (const c of db.columns) if (c.type === "status" && props[c.id] == null && c.options?.length) props[c.id] = c.options[0].name;
 }
-function row(doc, db, title = "", props = {}, extra = {}) {
+function row(doc, db, title = "", props = {}, extra = {}, access) {
   const p = newPage(title, db.page, { db: db.id, props, ...extra });
-  statusDefaults(db, props);
+  statusDefaults(db, p.props);
+  prepareNewRecords(access)?.(db, p.props);
   if (p.template) db.templates.push(p.id);
   else {
     p.num = ++db.seq;
@@ -813,7 +836,8 @@ function purgeDatabase(doc, db) {
   }
   delete doc.dbs[db.id];
 }
-function copyGraph(doc, withChildren, fromTemplate = false) {
+function copyGraph(doc, withChildren, fromTemplate = false, access) {
+  const prepare = prepareNewRecords(access);
   const mapping = /* @__PURE__ */ new Map(), dbmap = /* @__PURE__ */ new Map(), copiedDbs = /* @__PURE__ */ new Set(), made = [];
   function copy(original, override) {
     const p = { ...clone(original), id: uid(), updated: Date.now(), created: Date.now(), ...override };
@@ -824,6 +848,7 @@ function copyGraph(doc, withChildren, fromTemplate = false) {
     doc.pages[p.id] = p;
     if (p.db) {
       const db = doc.dbs[p.db];
+      prepare?.(db, p.props);
       if (p.template) db.templates.push(p.id);
       else {
         p.num = ++db.seq;
@@ -922,8 +947,8 @@ function copyGraph(doc, withChildren, fromTemplate = false) {
   }
   return { copy, copyContents, remap, finish };
 }
-function copyPage(doc, source, extra = {}, withChildren = true) {
-  const graph = copyGraph(doc, withChildren, !!source.template);
+function copyPage(doc, source, extra = {}, withChildren = true, access) {
+  const graph = copyGraph(doc, withChildren, !!source.template, access);
   const result = graph.copy(source, extra);
   graph.finish();
   return result;
@@ -933,11 +958,11 @@ function partialColumnGroups(blocks, selected) {
   for (const b of blocks) if (b.columns && !selected.has(b)) partial.add(b.columns);
   return partial;
 }
-function duplicateTrees(doc, page, tree, suffix) {
+function duplicateTrees(doc, page, tree, suffix, access) {
   if (!tree.length) return [];
   const selected = new Set(tree), partial = partialColumnGroups(page.blocks, selected);
   const groups = /* @__PURE__ */ new Map(), copies = clone(tree);
-  const graph = copyGraph(doc, true);
+  const graph = copyGraph(doc, true, false, access);
   graph.copyContents(page.id, page.id, copies, suffix);
   graph.finish();
   graph.remap(copies);
@@ -1151,12 +1176,13 @@ function setCell(doc, p, c, v) {
   if (c.type === "title") p.title = stringify(v);
   else {
     if (c.type === "relation" && c.mirror) {
-      const prev = p.props[c.id], nextIds = Array.isArray(v) ? v : [];
+      const prev = p.props[c.id], nextIds = new Set(Array.isArray(v) ? v : []);
       for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...nextIds])) {
         const target = doc.pages[id];
         if (!target) continue;
         const linked = target.props[c.mirror], next = new Set(Array.isArray(linked) ? linked : []);
-        if (nextIds.includes(id)) next.add(p.id);
+        if (nextIds.has(id) === next.has(p.id)) continue;
+        if (nextIds.has(id)) next.add(p.id);
         else next.delete(p.id);
         target.props[c.mirror] = [...next];
         target.updated = Date.now();
@@ -1199,7 +1225,7 @@ function normalizeDateText(raw) {
 function parsePersonCell(raw, people = []) {
   const s = stringify(raw).trim();
   if (!s || !Array.isArray(people) || !people.length) return [];
-  const eligible = people.filter((p) => p && p.id && p.role !== "anonymous");
+  const eligible = people.filter(assignablePerson);
   const out = [];
   for (const token of s.split(/[,，、;；]/).map((x) => x.trim()).filter(Boolean)) {
     const lower = token.toLowerCase();
@@ -1660,4 +1686,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, plusDays, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, workspace, workspaceName}

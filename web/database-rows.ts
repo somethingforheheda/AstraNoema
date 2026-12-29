@@ -6,9 +6,9 @@ import {findMountedCellElement} from './database-selection.js'
 import {S, title, pageURL, viewOwner, canDescribeDatabase} from './state.js'
 import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB, sourceBlock} from './model.js'
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
-import {editCell, viewChange, recordChange} from './properties.js'
+import {canSetRelation, editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
-import {groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
+import {canAddInGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {touchMove, markEdge, animateUI} from './motion.js'
 import {filteredView} from './view-filters.js'
 
@@ -233,18 +233,11 @@ export function parentPicker(ctx: ParentContext, p: Page, r: Anchor): void {
     {width:300,focus:find})
 }
 
-export function subitemTools(ctx: DatabaseRowsContext, p: Page, r: Anchor): HTMLElement[] | null {
-  if(ctx.configLocked||p.locked)return null
-  return [
-    item('plus',L('添加子项目','Add sub-item'),()=>ctx.add({parent:p,inline:true})),
-    item('arrowUpRight',L('更改父项目','Change parent item'),()=>parentPicker(ctx,p,r)),
-  ]
-}
-
 export function moveGroup(ctx: DatabaseRowsContext, p: Page, key: string, c: Column | undefined=column(ctx.db,ctx.v.group)): void {
   const doc=S.doc
-  if(!doc||!c||p.locked||groupLocked(ctx,c)||!isRegroup(p,c,key))return
-  setCell(doc,p,c,groupValue(doc,c,key))
+  if(!doc||!c||p.locked||groupLocked(ctx,c,key)||!isRegroup(p,c,key))return
+  const next=groupValue(doc,c,key)
+  if(canSetRelation(doc,c,p,next))setCell(doc,p,c,next)
 }
 
 export function buildTableFlatItems(
@@ -311,7 +304,7 @@ export function buildTableFlatItems(
     }else{
       pushRowList(rows,key)
     }
-    if(!ctx.locked&&!ctx.orderLocked){
+    if(!ctx.locked&&!ctx.orderLocked&&canAddInGroup(ctx,prop,key)){
       // Pure visual guides. No blank records in counts, filters, exports or sync.
       if(!db.order.length&&!ctx.p.database&&!ctx.expanded&&!ctx.b.linked&&!prop&&
          !S.query[ctx.b.id]&&!filteredView(ctx).filters?.length){
@@ -354,26 +347,52 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
   }
 
   rowMenu(ctx: Ctx, p: Page, r: Anchor): void {
-    const isPicked=this.host.hasSelectedRow(ctx.b.id,p.id)
-    const selection=isPicked?this.host.selectedRows(ctx):[p]
+    const owns=viewOwner(),blockId=ctx.b.id,hostId=ctx.p.id,viewId=ctx.v.id,dbId=ctx.db.id
+    const {access,filterUser,locked,configLocked,orderLocked}=ctx
+    const isPicked=this.host.hasSelectedRow(blockId,p.id)
+    const selected=isPicked?this.host.selectedRows(ctx):[p]
+    const ids=selected.map(rec=>rec.id)
     const titleCol=ctx.db.columns.find(c=>c.type==='title')
+    const changed=()=>toast(L('记录、视图或权限已变化，请重新打开行菜单。','Records, view or permissions changed. Reopen the row menu.'))
+    // A peer edit may replace the host DOM while the menu remains open.
+    // Use the original IDs with the current view, never a recycled row node.
+    const action=(run:(live:Ctx,rec:Page,rows:Page[])=>unknown)=>()=>{
+      const doc=S.doc,live=this.host.getContext(blockId),rec=doc?.pages[p.id]
+      if(!owns()||!doc||!live?.root.isConnected||live.p.id!==hostId||live.p!==doc.pages[hostId]||
+        live.db.id!==dbId||live.db!==doc.dbs[dbId]||live.db.trash||live.v.id!==viewId||
+        live.filterUser!==filterUser||live.access!==access||access!==S.team?.access||
+        locked!==live.locked||configLocked!==live.configLocked||orderLocked!==live.orderLocked||
+        !rec||rec.db!==dbId||rec.template||rec.parent!==p.parent||!!rec.locked!==!!p.locked||
+        trashed(doc,rec)||!live.rows.includes(rec)||this.host.hasSelectedRow(blockId,rec.id)!==isPicked)return changed()
+      const picked=isPicked?this.host.selectedRows(live):[rec]
+      if(!ids.length||picked.length!==ids.length||picked.some((row,i)=>
+        row.id!==ids[i]||row!==doc.pages[row.id]||row.db!==dbId||row.trash||
+        !!row.locked!==!!selected[i].locked))return changed()
+      return run(live,rec,picked)
+    }
     pop(r,[
-      item('panelRight',L('侧边打开','Open in side peek'),()=>ctx.open(p,{mode:'side'})),
-      item('maximize',L('整页打开','Open as page'),()=>S.navigate(p)),
-      item('link',L('复制链接','Copy link'),()=>copyText(pageURL(p))),
-      item('duplicate',L('复制表格内容','Copy cells'),()=>{
-        const doc=S.doc
-        if(!doc)return
-        copyText(delimited(selection.map(rec=>ctx.cols.map(c=>display(doc,rec,c))),'\t'))
-      }),
-      !ctx.locked&&!p.locked&&titleCol?item('pen',L('编辑标题','Edit title'),()=>editCell(ctx,p,titleCol,r)):null,
-      !ctx.locked?[
+      item('panelRight',L('侧边打开','Open in side peek'),action((live,rec)=>live.open(rec,{mode:'side'}))),
+      item('maximize',L('整页打开','Open as page'),action((_,rec)=>S.navigate(rec))),
+      item('link',L('复制链接','Copy link'),action((_,rec)=>copyText(pageURL(rec)))),
+      item('duplicate',L('复制表格内容','Copy cells'),action((live,_,rows)=>{
+        const doc=requireDoc()
+        copyText(delimited(rows.map(rec=>live.cols.map(c=>display(doc,rec,c))),'\t'))
+      })),
+      !locked&&!p.locked&&titleCol?item('pen',L('编辑标题','Edit title'),action((live,rec)=>{
+        const col=column(live.db,titleCol.id)
+        if(col?.type!=='title'||S.team?.columnLocked(live,col))return changed()
+        editCell(live,rec,col,r)
+      })):null,
+      !locked?[
         line(),
-        item('checkSquare',isPicked?L('取消选择此行','Deselect row'):L('选择记录','Select row'),()=>ctx.select(p)),
-        !ctx.orderLocked?item('plus',L('在下方插入','Insert below'),()=>ctx.add({after:p,inline:true})):null,
-        subitemTools(ctx,p,r),
-        !ctx.orderLocked?item('duplicate',L('创建副本','Duplicate'),()=>this.host.duplicateRows(ctx,selection)):null,
-        !p.locked&&!S.team?.public?item('trash',L('移到回收站','Move to trash'),()=>this.host.removeRows(ctx,selection),null,'danger'):null,
+        item('checkSquare',isPicked?L('取消选择此行','Deselect row'):L('选择记录','Select row'),action((live,rec)=>live.select(rec))),
+        !orderLocked?item('plus',L('在下方插入','Insert below'),action((live,rec)=>live.add({after:rec,inline:true}))):null,
+        !configLocked&&!p.locked?[
+          item('plus',L('添加子项目','Add sub-item'),action((live,rec)=>live.add({parent:rec,inline:true}))),
+          item('arrowUpRight',L('更改父项目','Change parent item'),action((live,rec)=>parentPicker(live,rec,r))),
+        ]:null,
+        !orderLocked?item('duplicate',L('创建副本','Duplicate'),action((live,_,rows)=>this.host.duplicateRows(live,rows))):null,
+        !p.locked&&!S.team?.public?item('trash',L('移到回收站','Move to trash'),action((live,_,rows)=>this.host.removeRows(live,rows)),null,'danger'):null,
       ]:null,
     ],{width:230,sheet:true})
   }
@@ -381,6 +400,15 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
   addRow(ctx: Ctx | null | undefined, options: AddRowOptions = {}): Page | undefined {
     if(!ctx?.db||ctx.locked||ctx.orderLocked||!S.doc)return
     const {db,v}=ctx
+    if(!canAddInGroup(ctx,column(db,v.group),options.group)){
+      toast(L('这个分组为只读或已不可用，请选择其他分组。','Choose another group. This group is read-only or unavailable.'))
+      return
+    }
+    const doc=S.doc,values=options.props
+    if(values&&db.columns.some(c=>Object.hasOwn(values,c.id)&&!canSetRelation(doc,c,undefined,values[c.id]))){
+      toast(L('关联记录不可编辑，已保留填写内容。','The related record is not editable. Your entries were kept.'))
+      return
+    }
     const requested=options.template
     const id=requested===undefined?db.default:typeof requested==='string'?requested:requested?.id
     const template: Page | null=id&&db.templates.includes(id)?recordTemplate(db,id):null
@@ -395,12 +423,10 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
       const props=seedForView(doc,db,filteredView(ctx),options.group,options.day,template?.props,name)
       if(options.props)Object.assign(props,clone(options.props))
       const nextPage: Page=template
-        ?copyPage(doc,template,{title:name,template:false,locked:false,props})
-        :row(doc,db,name,props)
+        ?copyPage(doc,template,{title:name,template:false,locked:false,props},true,S.team?.info)
+        :row(doc,db,name,props,{},S.team?.info)
       if(template)invalidateDB(db,doc)
       created.page=nextPage
-      // View seeds and template defaults cannot grant access to protected fields.
-      for(const c of db.columns)if(S.team?.columnLocked(ctx,c))delete nextPage.props[c.id]
       const afterParentId=options.after?.parent
       const afterParent=afterParentId?doc.pages[afterParentId]:undefined
       const parent=options.parent||(afterParent?.db===db.id?afterParent:null)
@@ -408,7 +434,10 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
         if(!setRecordParent(doc,nextPage,parent))throw Error(L('无法更改父项目','Unable to change the parent item'))
         S.collapsed.delete(foldedKey(ctx,parent))
       }
-      for(const c of db.columns.filter(x=>x.type==='relation'&&x.mirror))if(nextPage.props[c.id])setCell(doc,nextPage,c,nextPage.props[c.id])
+      for(const c of db.columns)if(c.type==='relation'&&c.mirror&&nextPage.props[c.id]){
+        if(canSetRelation(doc,c,nextPage,nextPage.props[c.id]))setCell(doc,nextPage,c,nextPage.props[c.id])
+        else delete nextPage.props[c.id]
+      }
       if(options.after){moveTo(db.order,nextPage.id,options.after.id,true);invalidateDB(db)}
       if(!options.keepSearch)delete S.query[ctx.b.id]
       this.host.clearSelectedRows(ctx)
@@ -589,7 +618,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
       },'btn group-label','',14)
       lbl.dataset.groupKey=groupUid
       lbl.setAttribute('aria-expanded',String(!item.closed))
-      el.append(div('group-heading',lbl,!ctx.locked&&!ctx.orderLocked?ib('plus',L('在此组新建','New page in group'),()=>ctx.add({group:item.groupKey,inline:true}),'tiny',16):null))
+      el.append(div('group-heading',lbl,!ctx.locked&&!ctx.orderLocked&&canAddInGroup(ctx,item.prop,item.groupKey)?ib('plus',L('在此组新建','New page in group'),()=>ctx.add({group:item.groupKey,inline:true}),'tiny',16):null))
       if(!ctx.locked&&item.prop){
         el.ondragover=e=>{
           const drag=S.drag,doc=S.doc
@@ -598,7 +627,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
           if(!source||source.locked)return
           stop(e)
           const regroup=isRegroup(source,item.prop,item.groupKey)
-          el.classList.toggle('drop-over',regroup&&!groupLocked(liveCtx,item.prop))
+          el.classList.toggle('drop-over',regroup&&!groupLocked(liveCtx,item.prop,item.groupKey))
         }
         el.ondragleave=e=>{if(!isContainedNode(el,e.relatedTarget))el.classList.remove('drop-over')}
         el.ondrop=e=>{
@@ -608,7 +637,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
           const liveCtx=this.host.getContext(ctx.b.id)||ctx,source=doc.pages[drag.row];S.drag=null
           if(!source||source.locked)return
           if(!isRegroup(source,item.prop,item.groupKey))return
-          if(groupLocked(liveCtx,item.prop))return toastReadOnlyGroup()
+          if(groupLocked(liveCtx,item.prop,item.groupKey))return toastReadOnlyGroup()
           recordChange(liveCtx,source,false,()=>moveGroup(liveCtx,source,item.groupKey))
         }
       }
