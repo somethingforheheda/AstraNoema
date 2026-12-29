@@ -897,10 +897,11 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
 
     // Decompression may take more than one frame under parallel test load.
     // Abort at the intended upload boundary, never before the first read.
-    async function waitForSecondUpload() {
+    async function waitForUploadState(calls: number, active: number) {
       const deadline = Date.now() + 2000
-      while (uploadCalls < 2 && Date.now() < deadline) await waitTick(5)
-      assert.equal(uploadCalls, 2)
+      while ((uploadCalls < calls || S.uploads !== active) && Date.now() < deadline) await waitTick(5)
+      assert.equal(uploadCalls, calls)
+      assert.equal(S.uploads, active)
     }
     // 2) Mid-upload Cancel button click after 1st attachment -> stops remaining uploads, 0 writes
     resetState()
@@ -915,11 +916,11 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitForSecondUpload()
+    await waitForUploadState(2, 1)
     findModalBtn('取消')!.click()
     await waitTick()
     releaseSecond?.()
-    await waitTick()
+    await waitForUploadState(2, 0)
     assert.equal(uploadCalls, 2, 'third upload must never start after user cancel')
     assert.equal(changeCalls, 0)
     assert.equal(S.uploads, 0)
@@ -936,9 +937,9 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitForSecondUpload()
+    await waitForUploadState(2, 1)
     dispatchWinEvent('bl:end')
-    await waitTick()
+    await waitForUploadState(2, 0)
     assert.equal(uploadCalls, 2)
     assert.equal(changeCalls, 0)
     assert.equal(S.uploads, 0)
@@ -953,7 +954,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([oneFileZip])
     findModalBtn('导入')!.click()
-    await waitTick()
+    await waitForUploadState(1, 0)
     assert.equal(uploadCalls, 1)
     assert.equal(changeCalls, 0, 'upload=false revoked during final attachment upload must block S.doc write')
     assert.equal(S.uploads, 0)
@@ -968,7 +969,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitTick()
+    await waitForUploadState(1, 0)
     assert.equal(uploadCalls, 1)
     assert.equal(changeCalls, 0)
     assert.equal(S.uploads, 0)
@@ -983,7 +984,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitTick()
+    await waitForUploadState(1, 0)
     assert.equal(uploadCalls, 1)
     assert.equal(changeCalls, 0)
     assert.equal(S.uploads, 0)
@@ -998,7 +999,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitTick()
+    await waitForUploadState(1, 0)
     assert.equal(uploadCalls, 1)
     assert.equal(changeCalls, 0)
     assert.equal(S.uploads, 0)
@@ -1013,7 +1014,7 @@ test('Boundary #6b: frontend ZIP/folder import cancel and revocation matrix (pre
     }
     await S.importDrop([twoFileZip])
     findModalBtn('导入')!.click()
-    await waitTick()
+    await waitForUploadState(1, 0)
     assert.equal(uploadCalls, 1)
     assert.equal(changeCalls, 0)
     assert.equal(S.uploads, 0)
