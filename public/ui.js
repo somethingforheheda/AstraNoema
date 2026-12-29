@@ -1075,39 +1075,53 @@ async function copyText(text) {
 function dragResize(event, update, done, rollback) {
   stop(event);
   const x = event.clientX, y = event.clientY, id = "pointerId" in event ? event.pointerId : void 0;
+  const handle = event.currentTarget instanceof Element ? event.currentTarget : null;
   const ctrl = new AbortController();
-  const options = { signal: ctrl.signal };
+  const options = { signal: ctrl.signal, capture: true };
   const matches = (e) => id == null || e.pointerId == null || e.pointerId === id;
+  let lastX = x, lastY = y;
   const move = (e) => {
-    if (matches(e)) update(e.clientX - x, e.clientY - y, e);
+    if (!matches(e) || ctrl.signal.aborted) return;
+    if (handle && !handle.isConnected) return abort();
+    if (e.clientX === lastX && e.clientY === lastY) return;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    update(lastX - x, lastY - y, e);
   };
-  const finish = (e, cancel = false) => {
-    if (ctrl.signal.aborted || !matches(e)) return;
+  const finish = (e) => {
+    if (ctrl.signal.aborted) return;
     ctrl.abort();
     document.body.classList.remove("resizing");
-    if (cancel && rollback) rollback();
-    else done?.(e);
+    if (e) done?.(e);
+    else rollback?.();
   };
-  const abort = () => finish({}, true);
+  const abort = () => finish();
   document.body.classList.add("resizing");
   window.addEventListener("pointermove", move, options);
-  window.addEventListener("pointerup", (e) => finish(e), options);
-  window.addEventListener("pointercancel", (e) => finish(e, true), options);
-  if (rollback) {
-    window.addEventListener("blur", abort, options);
-    window.addEventListener("pointerdown", abort, { capture: true, ...options });
-    window.addEventListener("bl:end", abort, options);
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) abort();
-    }, options);
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        abort();
-      }
-    }, { capture: true, ...options });
-  }
+  window.addEventListener("pointerup", (e) => {
+    if (!matches(e)) return;
+    move(e);
+    finish(e);
+  }, options);
+  window.addEventListener("pointercancel", (e) => {
+    if (matches(e)) abort();
+  }, options);
+  window.addEventListener("lostpointercapture", (e) => {
+    if (matches(e) && e.target === handle) abort();
+  }, options);
+  window.addEventListener("blur", abort, { signal: ctrl.signal });
+  window.addEventListener("pointerdown", abort, options);
+  window.addEventListener("bl:end", abort, options);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) abort();
+  }, options);
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      abort();
+    }
+  }, options);
   return abort;
 }
 function prettyTime(stamp, clock = false) {

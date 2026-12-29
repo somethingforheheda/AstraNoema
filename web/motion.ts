@@ -756,6 +756,8 @@ function holdToMove(source:HTMLElement,kind:DragKind,begin:(t:Touch)=>boolean,mo
       window.addEventListener(type,fn,{capture:true,passive,signal})
     listen('touchstart',abort)
     listen('touchcancel',abort)
+    listen('keydown',e=>{if(held&&e.key==='Escape'){e.preventDefault();abort()}},false)
+    window.addEventListener('bl:end',abort,{signal})
     window.addEventListener('visibilitychange',abort,{capture:true,passive:true,signal})
     listen('blur',abort)
     listen('scroll',()=>{if(!held)abort()})
@@ -793,12 +795,15 @@ function holdToMove(source:HTMLElement,kind:DragKind,begin:(t:Touch)=>boolean,mo
 export function touchMove(handle:HTMLElement,source:HTMLElement,kind:DragKind,start:()=>void,stop:()=>void,
   selector:string,menu?:(t:Touch)=>void){
   let down:{x:number;y:number;id:number|null}|null,mark:Target,last:Target,ghost:HTMLElement|null
+  let session:AbortController|null=null
   let dragged=false,dragTime=0,frame=0,pan:Pan|null
   const clear=()=>{
     mark?.classList.remove('drop-before','drop-after','drop-over','drop-left','drop-right')
     mark=null
   }
   const finish=()=>{
+    session?.abort();session=null
+    if(down?.id!=null&&handle.hasPointerCapture(down.id))handle.releasePointerCapture(down.id)
     cancelAnimationFrame(frame);frame=0;pan=null
     clear();ghost?.remove();ghost=null;last=null;down=null
     if(dragged){dragTime=performance.now();source.classList.remove('motion-drag');stop()}
@@ -813,6 +818,14 @@ export function touchMove(handle:HTMLElement,source:HTMLElement,kind:DragKind,st
     if(e.pointerType==='mouse')return
     down={x:e.clientX,y:e.clientY,id:e.pointerId}
     if(e.isTrusted)handle.setPointerCapture(e.pointerId)
+    session=new AbortController()
+    const {signal}=session
+    window.addEventListener('keydown',ev=>{
+      if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();finish()}
+    },{capture:true,signal})
+    window.addEventListener('blur',finish,{signal})
+    window.addEventListener('bl:end',finish,{signal})
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)finish()},{signal})
   })
   function move(e:Point){
     if(!dragged){

@@ -322,9 +322,18 @@ function renderPeek(){
   const resize:HTMLElement=div('peek-resize')
   resize.onpointerdown=e=>{
     const panelEl=$('.peek-panel')
-    if(!panelEl)return
+    if(!panelEl||e.button!==0||!e.isPrimary)return
     const start=panelEl.offsetWidth
-    dragResize(e,(dx:number)=>{pref.resizedPeek=true;pref.width=clamp(start-dx,380,Math.min(innerWidth*.95,1300));document.documentElement.style.setProperty('--peek',pref.width+'px')},preferences)
+    const style=document.documentElement.style,original=style.getPropertyValue('--peek')
+    const reset=()=>style.setProperty('--peek',original)
+    let next=start
+    dragResize(e,dx=>{
+      next=clamp(start-dx,380,Math.min(innerWidth*.95,1300))
+      style.setProperty('--peek',next+'px')
+    },()=>{
+      if(next===start||S.peekId!==p.id||!panelEl.isConnected)return reset()
+      pref.resizedPeek=true;pref.width=next;preferences()
+    },reset)
   }
   const panel=div('peek-panel',center?null:resize,bar,div('scroller peek-scroll',documentView(p,true)))
   panel.setAttribute('role','dialog')

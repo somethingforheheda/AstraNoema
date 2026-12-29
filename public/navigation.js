@@ -1573,11 +1573,20 @@ function renderSidebar() {
   const oldSpaces = sectionEvent?.kind === "space" ? positions(root, ".bl-space[data-space]", "space") : null;
   const size = div("sidebar-resize");
   size.onpointerdown = (e) => {
+    if (e.button !== 0 || !e.isPrimary) return;
     const start = pref.sidebar;
+    const show = (value) => document.documentElement.style.setProperty("--sidebar", value + "px");
+    let next = start;
     dragResize(e, (dx) => {
-      pref.sidebar = Math.round(Math.min(480, Math.max(204, start + dx)));
-      document.documentElement.style.setProperty("--sidebar", pref.sidebar + "px");
-    }, preferences);
+      next = Math.round(Math.min(480, Math.max(204, start + dx)));
+      show(next);
+    }, () => {
+      if (pref.sidebar !== start) return show(pref.sidebar);
+      if (next !== start) {
+        pref.sidebar = next;
+        preferences();
+      }
+    }, () => show(pref.sidebar));
   };
   const favorites = doc.favorites.map((id) => doc.pages[id]).filter((p) => !trashed(doc, p));
   const recentPages = recent();

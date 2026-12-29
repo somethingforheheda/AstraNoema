@@ -1,7 +1,7 @@
 import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,activeWorkspaceName,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
 import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
-import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,isComposingInput} from './ui.js'
+import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,dragResize,isComposingInput} from './ui.js'
 import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
@@ -792,33 +792,25 @@ function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:numb
   }
   handle.onpointerdown=e=>{
     if(e.button!==0||!e.isPrimary)return
-    stop(e)
-    const start=e.clientX, width=Array.from(grid.children).reduce((sum,n)=>sum+n.getBoundingClientRect().width,0)
+    const width=Array.from(grid.children).reduce((sum,n)=>sum+n.getBoundingClientRect().width,0)
     if(!width)return
+    const current=editablePageTarget(p)
     const pointer=e.pointerId
-    handle.setPointerCapture(pointer)
+    if(e.isTrusted)handle.setPointerCapture(pointer)
     handle.classList.add('dragging')
     let next=g.weights
-    const finish=(save:boolean)=>{
-      handle.onpointermove=handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=null
-      window.removeEventListener('keydown',cancel,true)
-      window.removeEventListener('blur',reset)
+    const reset=()=>{
       if(handle.hasPointerCapture(pointer))handle.releasePointerCapture(pointer)
       handle.classList.remove('dragging')
       show(g.weights)
-      if(save&&next!==g.weights)commit(next)
     }
-    const reset=()=>finish(false)
-    const cancel=(ev:KeyboardEvent)=>{if(ev.key==='Escape'){stop(ev);reset()}}
-    window.addEventListener('keydown',cancel,true)
-    window.addEventListener('blur',reset)
-    handle.onpointermove=ev=>{
-      if(ev.pointerId!==pointer)return
-      next=Math.abs(ev.clientX-start)<1?g.weights:resizePair(g.weights,index,(ev.clientX-start)/width)
+    dragResize(e,dx=>{
+      next=Math.abs(dx)<1?g.weights:resizePair(g.weights,index,dx/width)
       show(next)
-    }
-    handle.onpointerup=ev=>{if(ev.pointerId===pointer)finish(true)}
-    handle.onpointercancel=handle.onlostpointercapture=reset
+    },()=>{
+      reset()
+      if(next!==g.weights&&current()===p)commit(next)
+    },reset)
   }
   return handle
 }

@@ -670,11 +670,28 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
   function dragBlock(p: EditorPage, b: Block, el: HTMLElement, grip?: HTMLElement | null): void {
     if(grip){
       grip.draggable = true
-      touchMove(grip, el, 'block', () => {dismiss(); S.drag = {type: 'block', page: p.id, id: b.id}}, () => S.drag = null, '.block[data-bid]', (t: Touch) => blockMenu(p, b, t))
+      const begin = () => {
+        dismiss()
+        return S.drag = {type: 'block', page: p.id, id: b.id, source: el, owner: b}
+      }
+      const clearSource = () => {if(S.drag?.source === el)S.drag = null}
+      touchMove(grip, el, 'block', begin, clearSource, '.block[data-bid]', (t: Touch) => blockMenu(p, b, t))
       grip.ondragstart = (e: DragEvent) => {
         e.stopPropagation()
-        dismiss()
-        const drag = S.drag = {type: 'block', page: p.id, id: b.id}
+        const drag = begin()
+        const controller = new AbortController(), {signal} = controller
+        const finish = () => {
+          controller.abort()
+          el.classList.remove('drag-source')
+          if(S.drag && S.drag !== drag)return
+          clearSource()
+          $$('.drop-before,.drop-after,.drop-left,.drop-right').forEach(mark => markEdge(mark))
+        }
+        grip.addEventListener('dragend', finish, {signal})
+        window.addEventListener('blur', finish, {signal})
+        window.addEventListener('bl:end', finish, {signal})
+        window.addEventListener('keydown', ev => {if(ev.key === 'Escape')finish()}, {capture: true, signal})
+        document.addEventListener('visibilitychange', () => {if(document.hidden)finish()}, {signal})
         if(e.dataTransfer){
           e.dataTransfer.effectAllowed = 'move'
           e.dataTransfer.setData('text/plain', plain(b.html) || b.type)
@@ -682,30 +699,32 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         }
         requestAnimationFrame(() => {if(S.drag === drag && el.isConnected)el.classList.add('drag-source')})
       }
-      grip.ondragend = () => {
-        S.drag = null
-        el.classList.remove('drag-source')
-        $$('.drop-before,.drop-after,.drop-left,.drop-right').forEach((n: Element) => n.classList.remove('drop-before', 'drop-after', 'drop-left', 'drop-right'))
-      }
     }
     if(p.database)return
     const clear = () => markEdge(el)
+    const edge = (e: DragEvent, file: boolean) => {
+      const r = pos(el)
+      // Touch drops are vertical. Native drags can also create a column.
+      if(!file && e.dataTransfer && !b.columns && !b.depth && b.type !== 'database'){
+        if(e.clientX < r.left + 26)return 'left'
+        if(e.clientX > r.right - 30)return 'right'
+      }
+      return e.clientY < r.top + r.height / 2 ? 'before' : 'after'
+    }
     el.ondragover = (e: DragEvent) => {
       const dt = e.dataTransfer
       if(!dt)return
       const file = dt.types.includes('Files')
       if(!file && (S.drag?.type !== 'block' || S.drag.page !== p.id || S.drag.id === b.id))return
       stop(e)
-      const r = pos(el)
-      // A column group starts a top-level run. A nested drop must stay in its branch.
-      const side = !file && !b.columns && !b.depth && b.type !== 'database' && (e.clientX < r.left + 26 ? 'left' : e.clientX > r.right - 30 ? 'right' : '')
-      markEdge(el, side || (e.clientY < r.top + r.height / 2 ? 'before' : 'after'))
+      markEdge(el, edge(e, file))
       dt.dropEffect = file ? 'copy' : 'move'
     }
     el.ondragleave = (e: DragEvent) => {if(!(e.relatedTarget instanceof Node) || !el.contains(e.relatedTarget))clear()}
     el.ondrop = (e: DragEvent) => {
-      const before = el.classList.contains('drop-before')
-      const side = el.classList.contains('drop-left') ? 'left' : el.classList.contains('drop-right') ? 'right' : ''
+      const destination = edge(e, !!e.dataTransfer?.files.length)
+      const before = destination === 'before'
+      const side = destination === 'left' || destination === 'right' ? destination : ''
       clear()
       if(e.dataTransfer?.files.length){
         stop(e)
@@ -714,9 +733,10 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       }
       if(S.drag?.type !== 'block' || p.id !== S.drag.page)return
       stop(e)
-      const source = host.byId(p, S.drag.id)
+      const drag = S.drag, source = host.byId(p, drag.id)
       S.drag = null
-      if(!source || !host.blockEditable(p, b) || !host.blockEditable(p, source))return
+      if(!el.isConnected || !drag.source?.isConnected || drag.source.closest('[data-doc]') !== el.closest('[data-doc]') ||
+         !source || source !== drag.owner || !host.blockEditable(p, b) || !host.blockEditable(p, source))return
       const items = host.subtree(p, source)
       if(items.includes(b))return
       if(!canArrangeBlocks(p,items) || (side && !canEditBlockTree(p,[b])) ||

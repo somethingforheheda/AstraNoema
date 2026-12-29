@@ -637,16 +637,22 @@ function mediaBlock(p, b, locked = false) {
     if (!locked && kind !== "audio") for (const side of [-1, 1]) {
       const handle = div("media-handle " + (side === 1 ? "right" : "left"));
       handle.onpointerdown = (e) => {
+        if (e.button !== 0 || !e.isPrimary) return;
         const w = pos(figure).width, container = pos(view).width;
         if (!container) return;
+        const current = editablePageTarget(p);
+        const reset = () => {
+          figure.style.width = clamp(Number(b.width) || 100, 12, 100) + "%";
+        };
         const initial = b.width || 100;
         let next = initial;
         dragResize(e, (dx) => {
-          next = clamp(Math.round((w + dx * side * ((b.align || "center") === "center" ? 2 : 1)) * 100 / container), Math.min(100, 12e3 / container), 100);
+          next = dx === 0 ? initial : clamp(Math.round((w + dx * side * ((b.align || "center") === "center" ? 2 : 1)) * 100 / container), Math.min(100, 12e3 / container), 100);
           figure.style.width = next + "%";
         }, () => {
-          if (next !== initial) change(title(p), () => b.width = next, false, p);
-        });
+          if (next === initial || !figure.isConnected || current() !== p || !p.blocks.includes(b) || b.media !== m || (b.width || 100) !== initial) return reset();
+          change(title(p), () => b.width = next, false, p);
+        }, reset);
       };
       handle.ondblclick = () => change(title(p), () => b.width = 100, true, p);
       figure.append(handle);

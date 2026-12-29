@@ -246,26 +246,41 @@ test('Copying a new inline database while its first save is queued keeps a linke
     const host = {id:'host',title:'Host',parent:null,blocks,props:{},created:Date.now(),updated:Date.now()}
     await commitDelta(api, {pages:{host},dbs:{}})
     const p = await openPage(browser, base, cookie)
-    const resume = Promise.withResolvers()
     try {
       await p.goto(base + '/#/host')
       await waitForEditor(p, 'host')
-      // Install the route after the media worker takes control. Chromium can
-      // otherwise deliver the first commit without the page route seeing it.
       await p.waitForFunction(() => !!navigator.serviceWorker.controller)
-      const creates = req => {
-        if (req.url()!==base+'/api/team'||req.method()!=='POST') return false
-        const data = req.postDataJSON()
-        return data?.action==='commit' && Object.keys(data.delta?.dbs||{}).length>0
-      }
-      await p.route('**/api/team', async route => {
-        if (creates(route.request())) await resume.promise
-        await route.continue()
+      // The media service worker can hide both the route and page request
+      // events. Hold the first actual database commit before fetch, then
+      // observe successful responses from the real server in this document.
+      await p.evaluate(() => {
+        const send = window.fetch, waiting = Promise.withResolvers()
+        const test = window.inlineSave = {release:waiting.resolve, queued:false, receipts:[]}
+        window.fetch = async function(url, init) {
+          if (!String(url).endsWith('/api/team') || typeof init?.body !== 'string')
+            return send.call(window,url,init)
+          const body = JSON.parse(init.body)
+          if (body.action !== 'commit') return send.call(window,url,init)
+          if (!test.queued && Object.keys(body.delta?.dbs || {}).length) {
+            test.queued = true
+            await waiting.promise
+          }
+          const response = await send.call(window,url,init)
+          if (test.queued) test.receipts.push({status:response.status,body})
+          return response
+        }
       })
+      let index = 0
+      const receipt = async () => {
+        const record = await p.waitForFunction(i => window.inlineSave.receipts[i],index++,{timeout:15000})
+        const {status,body} = await record.jsonValue()
+        assert.equal(status,200)
+        return body
+      }
       const row = id => p.locator('#scroll .block[data-bid="'+id+'"]')
       await row('start').locator('.rich').click()
       await Promise.all([
-        p.waitForRequest(creates,{timeout:10000}),
+        p.waitForFunction(() => window.inlineSave.queued,undefined,{timeout:10000}),
         (async () => {
           await row('start').locator('.rich').fill('/database')
           await p.locator('#pop .slash-item.current[data-command="database"]').waitFor({ timeout: 5000 })
@@ -291,17 +306,16 @@ test('Copying a new inline database while its first save is queued keeps a linke
         },contents)
       }
       await paste('early')
-      const earlySaved = waitTeamAction(p,base,'commit',b=>changedPages(b)?.host?.blocks?.some(v=>v.type==='database'&&v.linked))
-      resume.resolve()
-      await earlySaved
-      const lateSaved = waitTeamAction(p,base,'commit')
+      assert.equal(Object.keys((await api('sync')).doc.dbs).length,0,'creation was not held')
+      await p.evaluate(() => window.inlineSave.release())
+      assert.equal(Object.keys((await receipt()).delta.dbs).length,1)
+      assert.ok(changedPages(await receipt())?.host?.blocks?.some(v=>v.type==='database'&&v.linked))
       await paste('late')
-      await lateSaved
+      await receipt()
       const mime = 'application/x-boundless-blocks'
       const foreign = {...JSON.parse(clip[mime]),workspace:'elsewhere'}
-      const unrelatedSaved = waitTeamAction(p,base,'commit')
       await paste('unrelated',{...clip,[mime]:JSON.stringify(foreign)})
-      await unrelatedSaved
+      await receipt()
       const stored = (await api('sync')).doc.pages.host.blocks
       assert.equal(stored.at(-1).type,'text')
       assert.ok(!stored.at(-1).db)
@@ -314,7 +328,7 @@ test('Copying a new inline database while its first save is queued keeps a linke
       assert.equal(new Set(result.map(b=>b.views[0].id)).size,3)
       assert.equal(await p.locator('#scroll .block.b-database').count(),3)
     } finally {
-      resume.resolve()
+      await p.evaluate(() => window.inlineSave?.release()).catch(()=>{})
       await p.context().close()
     }
   })
