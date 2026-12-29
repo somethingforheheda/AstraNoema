@@ -1,4 +1,4 @@
-name: Boundless checks
+name: AstraNoema checks
 
 'on':
   pull_request:

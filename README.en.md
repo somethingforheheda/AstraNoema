@@ -27,6 +27,8 @@
 
 [Copy an AI deployment prompt](#deploy-to-your-server-with-an-ai-agent) · [Run locally](#rust-team) · [Switch from the Python team server](docs/rust-team.md)
 
+Guides in Chinese · [Page outline and search](docs/reading-and-recovery.md) · [Web clips and highlights](docs/migrate.md#网页剪藏与读书摘录) · [Read-only calendars](docs/migrate.md#只读日历同步) · [PDF and OCR](docs/reading-and-recovery.md#从回答核对-pdf-原文) · [Typst preview](docs/reading-and-recovery.md#预览-typst-技术文档) · [Storage details](docs/reading-and-recovery.md#核对附件占用)
+
 ## 45-Second Product Demo
 
 > Click the animated preview below to open the full 45-second HD video with audio ([`docs/assets/boundless-demo.mp4`](docs/assets/boundless-demo.mp4), 1280×720).

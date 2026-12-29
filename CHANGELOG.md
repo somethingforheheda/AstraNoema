@@ -1,5 +1,14 @@
 # 版本记录
 
+## 2026-12-29 · 星念笔记 · AstraNoema
+
+- [项目仓库](https://github.com/somethingforheheda/AstraNoema)与中英文界面启用新名称。已安装的目录、数据格式、MCP 服务标识与既有笔记内容继续沿用。
+- [长文目录与段落定位](docs/reading-and-recovery.md)支持分栏与折叠标题。页尾回车和空行合并可保留未变的上一段。协作时合并不同段落的输入，减少重复测量光标位置。选区评论可随普通段落无损拆合。
+- [团队同步](docs/yjs-sync.md)缩小长段增量日志。多个标签可共享实时连接，各自保留草稿、光标与撤销。大工作区按需加载正文，中文搜索可复用未修改页面的位置索引。
+- [网页剪藏与书摘](docs/migrate.md#网页剪藏与读书摘录)分开保存原文、出处和个人批注。再次导入时可以核对版本，按回执继续。支持手动更新[只读日历](docs/migrate.md#只读日历同步)。
+- [资料问答](docs/reading-and-recovery.md#仅检索相关片段)结合中文关键词和本地词向量。在已选资料中按编号、角色和原文定位引用。可按页查看 PDF 并在浏览器识别扫描文字。
+- 团队版可预览和打印 [Typst 技术文档](docs/reading-and-recovery.md#预览-typst-技术文档)，也能核对[附件空间](docs/reading-and-recovery.md#核对附件占用)。
+
 ## 2026-12-27 · 团队版写入与部署
 
 - 新增[团队版容器](docs/team-container.md)，可选择纯 Rust 或附带 AI Worker 的镜像。单人版沿用原入口和卷。

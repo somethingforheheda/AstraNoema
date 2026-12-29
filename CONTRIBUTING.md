@@ -93,7 +93,7 @@ cargo test --locked --manifest-path rust/Cargo.toml --workspace
 
 ## 发布前验证
 
-在 Actions 中为已通过常规检查的同一提交手动运行 **Boundless checks**。手动任务补跑下列发行版检查，不执行部署。工作流只读仓库，缓存依赖下载，使用临时账号、合成页面和本地模拟模型。真实 Codex CLI 登录测试需单独选择。测试不需要模型密钥或远程工作区。
+在 Actions 中为已通过常规检查的同一提交手动运行 **AstraNoema checks**。手动任务补跑下列发行版检查，不执行部署。工作流只读仓库，缓存依赖下载，使用临时账号、合成页面和本地模拟模型。真实 Codex CLI 登录测试需单独选择。测试不需要模型密钥或远程工作区。
 
 在本机复跑时，沿用相同的网页构建、Python 环境和时区。进程恢复用例需要 `pgrep`，Linux 上由 `procps` 提供。保持 Python 断言开启。
 

@@ -2,6 +2,8 @@
 
 [返回项目首页](../README.md) · [部署与备份](deploy.md) · [给 AI 的接口](agents.md)
 
+[长文目录、选区评论与中文搜索](reading-and-recovery.md) · [网页剪藏与书摘](migrate.md#网页剪藏与读书摘录) · [PDF 与 OCR](reading-and-recovery.md#从回答核对-pdf-原文) · [Typst 排版](reading-and-recovery.md#预览-typst-技术文档)
+
 ## 一分钟试用
 
 1. 打开「收藏的文章与资料」。在「阅读状态」列里，将一条「待读」改为「已读」。

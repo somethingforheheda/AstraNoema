@@ -27,6 +27,8 @@
 
 [复制 AI 部署提示词](#复制给-ai一键部署到你的服务器) · [在本机运行](#rust-team) · [从 Python 团队版切换](docs/rust-team.md)
 
+[长文目录与搜索](docs/reading-and-recovery.md) · [网页剪藏与书摘](docs/migrate.md#网页剪藏与读书摘录) · [只读日历](docs/migrate.md#只读日历同步) · [PDF 与扫描件](docs/reading-and-recovery.md#从回答核对-pdf-原文) · [Typst 预览](docs/reading-and-recovery.md#预览-typst-技术文档) · [附件占用](docs/reading-and-recovery.md#核对附件占用)
+
 ## 45 秒产品演示
 
 > 点击下方动图可直接打开带配乐的完整版演示视频（[`docs/assets/boundless-demo.mp4`](docs/assets/boundless-demo.mp4)，1280×720 · 45 秒）。
