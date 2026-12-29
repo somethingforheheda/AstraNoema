@@ -611,6 +611,7 @@ class Team extends Sync {
       this.rosters.set(bar, key)
       bar.replaceChildren()
     }
+    if (!updateBar && !users.length) return
     $$('.bl-location').forEach((node: HTMLElement) => node.remove())
     const viewport: HTMLElement | null = $(S.peekId ? '#peek .peek-scroll' : '#scroll')
     const doc = viewport?.querySelector('[data-doc="' + p.id + '"]')

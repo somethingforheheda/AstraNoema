@@ -45,7 +45,9 @@ export const workspaceSwitcherMenu = (target: HTMLElement, above = true) =>
 
 const conversation = async () => (loadedChat ??= await import('./chat'))
 export const warmChat = () => { if (!S.team?.public) void conversation().catch(() => {}) }
-export const inChatPage = () => loadedChat?.inChatPage() ?? !!document.querySelector('#main > .bl-chat-page')
+// Presence runs while typing. Only the direct children of main can be a
+// conversation, so do not walk the entire article looking for a missing one.
+export const inChatPage = () => Array.from($('#main')?.children ?? []).some(el => el.classList.contains('bl-chat-page'))
 export function leaveChatPage() {
   ++loadId
   loadedChat?.leaveChatPage()

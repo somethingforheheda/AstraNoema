@@ -489,15 +489,15 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
 }
 function keys(e:KeyboardEvent){
   if(!sessionActive()||!S.doc||e.defaultPrevented||e.isComposing||e.keyCode===229||isComposingInput(e.target??undefined))return
-  if(isModal()||hasPop()||$('.pick-layer:not(.pick-leaving)'))return
   const mod=(e.metaKey||e.ctrlKey)&&!e.altKey,key=e.key.toLowerCase()
+  if(!mod&&key!=='escape')return
+  if(isModal()||hasPop()||$('.pick-layer:not(.pick-leaving)'))return
   if(key==='escape'){
     if(S.peekId){stop(e);closePeek()}
     else if(S.expanded){stop(e);navigate(page(),{block:S.expanded.id})}
     else if(small())sidebarClosed(true)
     return
   }
-  if(!mod)return
   if(key==='p'&&!e.shiftKey||key==='k'&&!e.shiftKey){stop(e);search();return}
   if(key==='n'&&!e.shiftKey){stop(e);S.newPage();return}
   if(key===','&&!e.shiftKey&&S.team&&!S.team.public){stop(e);S.team.settings();return}

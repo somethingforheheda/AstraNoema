@@ -1498,3 +1498,54 @@ test('a peer replacing one copy of a repeated anchor cannot redirect an edit to 
     }
   }
 })
+
+test('a long-page receipt preserves a typing run without mutating its submitted snapshot', async t => {
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const p = doc.pages.current
+  p.blocks = Array.from({ length: 200 }, (_, i) => ({ id: 'b' + i, type: 'text', html: 'base' }))
+  S.base = structuredClone(doc)
+  const block = p.blocks.at(-1)
+  const type = html => typing(p, block.id, {block, html})
+  const calls = []
+  const receipt = pendingResponse()
+  team.transport.exchange = async (_cursor, request) => {
+    const body = request.body
+    calls.push(body)
+    if (calls.length === 1) await receipt.promise
+    return syncAck(doc, body, 1 + calls.length)
+  }
+  type('first')
+  const run = team.typingRun
+  assert.ok(run)
+  team.syncHint()
+  assert.equal(calls.length, 0)
+  const scheduled = team.run(false)
+  assert.equal(calls.length, 1)
+  type('second')
+  team.syncHint()
+  assert.equal(calls[0].delta.pages.current.blocks.at(-1).html, 'first')
+  receipt.resolve(new Response())
+  await scheduled
+  await Promise.resolve()
+  assert.equal(calls.length, 1, 'an echo waits for the scheduled write')
+  assert.equal(S.base.pages.current.blocks.at(-1).html, 'first')
+  assert.equal(team.typingRun, run)
+  type('third')
+  await team.flush()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].delta.pages.current.blocks.at(-1).html, 'third')
+  assert.equal(S.base.pages.current.blocks.at(-1).html, 'third')
+  assert.equal(run.entry.a.pages.current.blocks.at(-1).html, 'base')
+  assert.equal(run.entry.b.pages.current.blocks.at(-1).html, 'third')
+  assert.equal(team.undoStack.length, 1)
+  const remote = structuredClone(p)
+  remote.blocks[0].html = 'peer'
+  team.apply(syncAck(doc, {delta:{pages:{current:remote}},access:team.access}, 4))
+  assert.equal(team.typingRun, undefined)
+  assert.equal(doc.pages.current.blocks[0].html, 'peer')
+  type('fourth')
+  assert.notEqual(team.typingRun, run)
+  await team.flush()
+  assert.equal(calls[2].delta.pages.current.blocks[0].html, 'peer')
+})

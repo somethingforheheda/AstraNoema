@@ -774,7 +774,24 @@ export class Sync {
     const was = this.dirty
     this.dirty = true
     this.queueDraft()
-    if (!was || !this.timer) this.timer = window.setTimeout(() => this.flush(), 155)
+    if (!was || !this.timer) this.timer = window.setTimeout(() => {
+      this.timer = 0
+      // Do one automatic exchange per window. An explicit flush still drains
+      // the queue before navigation, export, or closing a tab.
+      if (this.busy) this.extra = true
+      else if (this.dirty) void this.run(false)
+    }, 155)
+  }
+
+  private queuedInput() {
+    return this.dirty && !!this.timer && !this.pending && !this.paused && !S.disconnected &&
+      !!this.typingRun && this.typingRun.page.blocks.length >= 120
+  }
+
+  private syncHint() {
+    // A scheduled commit also pulls the current projection. Socket echoes
+    // during a typing run must not turn it into one save per keystroke.
+    if (!this.queuedInput()) void this.refresh()
   }
   private rebaseConflict(was: Notebook, head: FullSnapshot, reset: ReturnType<typeof assessSecurityReset>, sent?: Commit) {
     const result = planPageRebase({
@@ -834,6 +851,7 @@ export class Sync {
     const retry = this.pending
     const dirty = this.dirty || !!retry
     if (this.compose || !this.session.live || this.paused || (!dirty && !pull)) return
+    clearTimeout(this.timer)
     this.timer = 0
     const delta: Changes = {}
     let createInSpace: CreateInSpace | undefined
@@ -1057,6 +1075,7 @@ export class Sync {
     }
   }
   apply(data: Snapshot, sent: Changes = {}, reset = false, keepChat = false, restoreLocal?: () => void) {
+    const run = this.typingRun
     this.typingRun = undefined
     if (!this.session.live) return
     const restoreCell = rememberTableCaret()
@@ -1159,6 +1178,11 @@ export class Sync {
     } else {
       for (const id of touchedDbs) invalidateDB(doc.dbs[id], doc)
     }
+    // An unchanged acknowledgement leaves both the live block and its
+    // detached undo record intact. Never continue through a remote edit.
+    if (run && !this.typingRun && !fresh && !reset && !accessChanged && !render && !affected.size &&
+        !conflicts.length && !metadataChanged && doc.pages[run.page.id] === run.page &&
+        run.entry === this.undoStack.at(-1) && run.serial === S.editSerial) this.typingRun = run
     if (this.pages) {
       if (fresh) {
         const queue = this.pages
@@ -1335,7 +1359,7 @@ export class Sync {
       this.busy = undefined
       if (this.extra && !this.paused && this.session.live) {
         this.extra = false
-        queueMicrotask(() => void this.refresh())
+        queueMicrotask(() => this.syncHint())
       }
     }
   }
@@ -1384,7 +1408,7 @@ export class Sync {
         void this.refresh()
       },
       onPacket: (packet) => {
-        if (packet.events.includes('sync')) void this.refresh()
+        if (packet.events.includes('sync')) this.syncHint()
         if (packet.events.includes('portraits') && !this.public) {
           void this.currentIdentity('portraits')
             .then((me) => {

@@ -75,8 +75,12 @@ export function updateCounts(p: Page, items: readonly Anchor[]) {
     if (item.bid && !item.resolved && !item.parent)
       byBlock.set(item.bid, (byBlock.get(item.bid) || 0) + 1)
   }
-  const valid = new Set(p.blocks.map((b) => b.id))
   const prefix = p.id + '/'
+  if (!byBlock.size) {
+    for (const key of counts.keys()) if (key.startsWith(prefix)) counts.delete(key)
+    return byBlock
+  }
+  const valid = new Set(p.blocks.map((b) => b.id))
   for (const key of Array.from(counts.keys())) {
     if (key.startsWith(prefix)) {
       const bid = key.slice(prefix.length)
