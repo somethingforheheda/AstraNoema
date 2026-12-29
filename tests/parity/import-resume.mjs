@@ -288,6 +288,11 @@ async function importRows(p){
   const [response]=await Promise.all([ack(p),submit(p)])
   assert.equal(response.status(),200)
   await sheet(p).waitFor({state:'detached'})
+  // Only a new CSV has a host in the same delta. Navigation waits for the
+  // local receipt after the HTTP response; merging keeps the current editor.
+  const {delta}=response.request().postDataJSON()
+  const host=Object.values(delta.dbs||{}).find(db=>db?.page&&delta.pages?.[db.page])
+  if(host)await waitForEditor(p,host.page)
 }
 test('a single text file keeps the fast path, preserves manual edits and requires an explicit duplicate or same-name copy',async()=>withWorkspace(async(base,browser)=>{
   const {page:p,start,sync,receipts,authenticated,errors}=await fixture(base,browser)
@@ -298,6 +303,7 @@ test('a single text file keeps the fast path, preserves manual edits and require
   const head=await sync()
   const original=Object.values(head.doc.pages).find(v=>v.title==='field-note')
   assert.equal(original.blocks[2].html,'  保留下一行缩进')
+  await waitForEditor(p,original.id)
   await edit(base,authenticated,head,{...original,title:'我的修改'})
   await p.reload()
   await waitForEditor(p,original.id)
@@ -475,9 +481,28 @@ test('reselecting CSV after a missed acknowledgement opens the original table, e
 
 test('a missing CSV target or receipt cannot silently re-create an edited table',async()=>withWorkspace(async(base,browser)=>{
   const {page:p,sync,authenticated,receipts,errors}=await fixture(base,browser)
+  // The server can acknowledge the write and the preview can close before
+  // the browser finishes recording the receipt. Delay just that callback.
+  await p.evaluate(()=>{
+    const put=IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put=function(value,...args){
+      if(this.name==='imports'&&value?.phase==='committed'){
+        IDBObjectStore.prototype.put=put
+        const tx=this.transaction,done=tx.oncomplete
+        tx.oncomplete=event=>{window.finishCSV=()=>done.call(tx,event)}
+      }
+      return put.call(this,value,...args)
+    }
+  })
   await chooseDocument(p,'daily.csv',csv)
-  await importRows(p)
+  let landed=false
+  const importing=importRows(p).then(()=>{landed=true})
+  await p.waitForFunction(()=>!!window.finishCSV)
   const first=await sync(),db=Object.values(first.doc.dbs).find(d=>d.title==='daily')
+  assert.equal(landed,false,'an acknowledged commit is not yet a mounted editor')
+  await p.evaluate(()=>window.finishCSV())
+  await importing
+  assert.equal(new URL(p.url()).hash,'#/'+db.page)
   const last=first.doc.pages[db.order.at(-1)]
   await edit(base,authenticated,first,{...last,trash:Date.now(),removedAt:Date.now()})
   await p.reload()

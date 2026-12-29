@@ -160,7 +160,8 @@ test('a PDF answer opens physical page 3 across an empty page and checks reselec
   })
 
 // Embed synthetic pixels without a text layer. Page 2 is intentionally blank.
-// Use the app's local font to keep the Chinese sample reproducible on Linux.
+// Use one bundled face for every line. Host fallback fonts can change how
+// the OCR engine segments even the adjacent Chinese lines in this scan.
 async function scannedFile(tab, mixed = false, width = 1100) {
   const jpeg = await tab.evaluate(async () => {
     const font = await new FontFace('ScanFixture', 'url(/bn-rounded.woff2)').load()
@@ -172,10 +173,10 @@ async function scannedFile(tab, mixed = false, width = 1100) {
     ctx.fillStyle = 'white'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.fillStyle = 'black'
-    ctx.font = '66px ScanFixture'
+    ctx.font = '50px ScanFixture'
     ctx.fillText('星念测试文件', 85, 170)
     ctx.fillText('长江大桥欢迎您', 85, 390)
-    ctx.font = 'bold 64px sans-serif'
+    ctx.font = 'bold 48px ScanFixture'
     ctx.fillText('HELLO WORLD 2048', 85, 280)
     return canvas.toDataURL('image/jpeg', 0.96).split(',')[1]
   })
