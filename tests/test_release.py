@@ -187,6 +187,8 @@ class TestRelease(unittest.TestCase):
             static = root / 'team/static'
             self.assertTrue((static / 'team.js').stat().st_size)
             spec = json.loads((static / 'chunks.json').read_text())
+            self.assertEqual(set(spec), {'files', 'preload'})
+            self.assertLessEqual((static / 'chunks.json').stat().st_size, 8192)
             parts = set(spec['files'])
             self.assertEqual(len(parts), len(spec['files']))
             self.assertTrue(0 < len(parts) <= 64)
@@ -194,6 +196,7 @@ class TestRelease(unittest.TestCase):
             self.assertEqual(parts, {file.name for file in static.glob('bl-*.js')})
             referenced = set()
             for file in ['team.js', 'math.js', *parts]:
+                self.assertTrue(0 < (static / file).stat().st_size <= 8 * 1024 * 1024)
                 text = (static / file).read_text()
                 self.assertNotIn('__BOUNDLESS_EDITOR_PARTS__', text)
                 self.assertNotIn('__BL_SEARCH_MODULE__', text)

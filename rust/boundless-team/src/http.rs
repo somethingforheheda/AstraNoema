@@ -13,7 +13,7 @@ struct Asset {
     tag: String,
 }
 #[derive(Clone)]
-struct OcrModule;
+struct OfflineModule;
 pub struct App {
     pub cfg: Config,
     pub reg: Registry,
@@ -22,7 +22,7 @@ pub struct App {
     pub proposals: Arc<Semaphore>,
     entry: String,
     files: HashMap<String, Asset>,
-    ocr_worker: Option<String>,
+    offline_workers: HashSet<String>,
     fonts: HashMap<String, OnceCell<Asset>>,
     limits: Mutex<HashMap<String, VecDeque<Instant>>>,
     auth: Arc<Semaphore>,
@@ -60,12 +60,11 @@ impl App {
                     && chunks.insert(file),
             )?;
         }
-        let ocr = modules["ocrWorker"].as_str();
-        need(modules["ocrWorker"].is_null() || ocr.is_some_and(|file| chunks.contains(file)))?;
+        let mut preloads = HashSet::new();
         let mut links = String::new();
         for name in modules["preload"].items() {
             let file = name.s();
-            need(chunks.contains(file) && Some(file) != ocr)?;
+            need(chunks.contains(file) && preloads.insert(file))?;
             links += &format!(r#"<link rel="modulepreload" href="/{file}">"#);
         }
         let entry = std::fs::read_to_string(cfg.base.join("public/index.html"))?
@@ -77,6 +76,8 @@ impl App {
                 "<link rel=\"stylesheet\" href=\"/team.css\"></head>",
             );
         let mut files = HashMap::new();
+        let mut offline_workers = HashSet::new();
+        let mut registered = HashSet::new();
         for file in [
             "team.css",
             "team.js",
@@ -102,6 +103,19 @@ impl App {
             let path = cfg.base.join(base).join(file);
             need(!path.is_symlink())?;
             let data = Bytes::from(std::fs::read(&path)?);
+            // Only trust the build banner on an actual manifest entry, never
+            // a request parameter, filename hint or a reference in another module.
+            if chunks.contains(file) {
+                for banner in [
+                    b"/*! bl-wasm-worker-v1:ocr */\n".as_slice(),
+                    b"/*! bl-wasm-worker-v1:typst */\n",
+                ] {
+                    if data.starts_with(banner) {
+                        need(!preloads.contains(file) && registered.insert(banner))?;
+                        offline_workers.insert(format!("/{file}"));
+                    }
+                }
+            }
             let mime = match file.split('.').next_back() {
                 Some("css") => "text/css; charset=utf-8",
                 Some("js") => "text/javascript; charset=utf-8",
@@ -133,7 +147,7 @@ impl App {
             cfg,
             entry,
             files,
-            ocr_worker: ocr.map(|name| format!("/{name}")),
+            offline_workers,
             fonts,
             reg: Registry::new(site),
             live: live::Hub::new(),
@@ -204,8 +218,8 @@ impl App {
         } else {
             (head, [("content-type", a.mime)], a.data.clone()).into_response()
         };
-        if self.ocr_worker.as_deref() == Some(path) {
-            response.extensions_mut().insert(OcrModule);
+        if self.offline_workers.contains(path) {
+            response.extensions_mut().insert(OfflineModule);
         }
         Some(response)
     }
@@ -234,7 +248,7 @@ fn home(app: &App, r: &Route, h: &HeaderMap) -> Result<Response> {
     Ok(out)
 }
 pub fn protect(cfg: &Config, mut r: Response) -> Response {
-    let ocr = r.extensions().get::<OcrModule>().is_some();
+    let offline = r.extensions().get::<OfflineModule>().is_some();
     let h = r.headers_mut();
     h.entry("cache-control")
         .or_insert(axum::http::HeaderValue::from_static("no-store"));
@@ -248,8 +262,8 @@ pub fn protect(cfg: &Config, mut r: Response) -> Response {
         h.insert(k, axum::http::HeaderValue::from_static(v));
     }
     let csp=format!("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' {}; img-src 'self' blob: data: https:; media-src 'self' blob: https:; frame-src https:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",cfg.origin.replacen("http","ws",1));
-    if ocr {
-        // Only the manifest's static OCR module may instantiate WASM. No fetches.
+    if offline {
+        // Only isolated local workers may instantiate WASM. No fetches.
         h.insert(
             "content-security-policy",
             axum::http::HeaderValue::from_static(

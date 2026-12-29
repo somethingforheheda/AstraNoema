@@ -43,7 +43,7 @@ async function pdfWorker(name: 'pdf' | 'ocr') {
     entryNames: 'bl-[hash]', bundle: true, write: false, format: 'esm',
     target: ['es2022', 'safari16.4'], minify: true,
     loader: { '.gz': 'binary' }, define: { process: 'undefined' }, external: ['fs', 'crypto'],
-    banner: { js: '/*!\n' + notice + '\n*/' },
+    banner: { js: (name === 'ocr' ? '/*! bl-wasm-worker-v1:ocr */\n' : '') + '/*!\n' + notice + '\n*/' },
   })).outputFiles[0]
   if (!chunk.test(basename(output.path))) throw Error('Unexpected ' + name + ' worker filename')
   return output
@@ -131,7 +131,18 @@ for (const output of built.outputFiles) {
     await writeFile(output.path, output.contents)
   }
 }
-await writeFile(resolve(outdir,'chunks.json'), JSON.stringify({ files: parts, preload, ocrWorker })+'\n')
+// Public and private release readers share the two-field module manifest.
+// Check sizes and references locally before starting a deployment.
+const refs = new Set<string>()
+for (const name of ['team.js','math.js',...parts]) {
+  const data = await readFile(resolve(outdir, name))
+  if (!data.byteLength || data.byteLength > 8 * 1024 * 1024) throw Error('Unexpected module size: ' + name)
+  for (const [ref] of data.toString('latin1').matchAll(/bl-[A-Z0-9]{8}\.js/g)) refs.add(ref)
+}
+if (refs.size !== parts.length || parts.some(name => !refs.has(name))) throw Error('Unexpected module references')
+const manifest = JSON.stringify({ files: parts, preload })+'\n'
+if (manifest.length > 8192) throw Error('Oversized team manifest')
+await writeFile(resolve(outdir,'chunks.json'), manifest)
 // Remove only our obsolete generated chunks. Never ship unrelated files.
 for (const name of await readdir(outdir)) {
   if (chunk.test(name) && !parts.includes(name)) await unlink(resolve(outdir,name))

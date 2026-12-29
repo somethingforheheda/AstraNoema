@@ -212,7 +212,14 @@ test('offline rendering and opt-in OCR preserve native pages, byte identity and 
       const page = await context.newPage()
       page.setDefaultTimeout(15000)
       const errors = [], outside = [], sent = [], extracts = []
-      const ocr = '/' + manifest.ocrWorker
+      const ocrFiles = []
+      for (const file of manifest.files) {
+        const data = await readFile(new URL('../../team/static/' + file, import.meta.url))
+        if (data.subarray(0, 48).toString().startsWith('/*! bl-wasm-worker-v1:ocr */\n')) ocrFiles.push(file)
+      }
+      assert.equal(ocrFiles.length, 1)
+      assert.ok(!manifest.preload.includes(ocrFiles[0]))
+      const ocr = '/' + ocrFiles[0]
       page.on('pageerror', error => errors.push(error.message))
       await context.route('**/*', route => {
         const request = route.request()

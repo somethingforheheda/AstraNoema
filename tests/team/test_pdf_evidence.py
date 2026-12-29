@@ -80,7 +80,13 @@ def test_only_registered_offline_ocr_worker_can_instantiate_wasm(server):
     _, c, _ = server
     folder = Path(__file__).resolve().parents[2] / "team" / "static"
     manifest = json.loads((folder / "chunks.json").read_bytes())
-    worker = manifest["ocrWorker"]
+    assert set(manifest) == {"files", "preload"}
+    workers = []
+    for name in manifest["files"]:
+        with (folder / name).open("rb") as stream:
+            if stream.readline(48) == b"/*! bl-wasm-worker-v1:ocr */\n":
+                workers.append(name)
+    [worker] = workers
     assert worker in manifest["files"] and worker not in manifest["preload"]
     for path in ["/", "/team.js", "/" + manifest["preload"][0], "/bl-FAKE0000.js"]:
         csp = c.get(path + "?worker=" + worker).headers["content-security-policy"]
