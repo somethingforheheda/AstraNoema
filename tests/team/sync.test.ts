@@ -1485,3 +1485,16 @@ test('repeated fragments cannot choose between duplicate paragraphs or replay ov
   const run = '＿'.repeat(18)
   assert.throws(() => reconcile({ title: run }, { title: run + '乙' }, { title: '＿' + run }), /已保留共享内容/)
 })
+
+test('a peer replacing one copy of a repeated anchor cannot redirect an edit to the survivor', () => {
+  for (const repeated of ['＿', 'a', '🌊', 'e\u0301', '👩🏽‍💻']) {
+    const many = repeated.repeat(16), one = repeated.repeat(Math.ceil(10 / repeated.length))
+    for (const [base, local, peer] of [
+      ['行尾' + many, '行尾' + many + '本地', '行尾' + one + '他人'],
+      [many + '行首', '本地' + many + '行首', '他人' + one + '行首'],
+    ]) {
+      assert.throws(() => reconcile({ html: base }, { html: local }, { html: peer }), /已保留共享内容/)
+      assert.throws(() => reconcile({ title: base }, { title: local }, { title: peer }), /已保留共享内容/)
+    }
+  }
+})

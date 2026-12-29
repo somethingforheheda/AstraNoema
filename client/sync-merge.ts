@@ -73,7 +73,11 @@ function rebaseText(from: string, to: string, current: string) {
   const match = left + removed + right,
     offset = current.indexOf(match)
   if (!match || offset < 0) return
-  if (current.indexOf(match, offset + 1) !== -1) {
+  // Test both versions. A collaborator can delete all but one occurrence,
+  // leaving a unique match that now points to the wrong location.
+  const origin = l - left.length
+  if (from.indexOf(match) !== origin || from.indexOf(match, origin + 1) !== -1 ||
+      current.indexOf(match, offset + 1) !== -1) {
     // A fill-in line can end in many identical characters. Only widen the
     // anchor when the entire original is still unique and a peer added text
     // solely on the opposite side of the edit. Never pick a repeated span.
