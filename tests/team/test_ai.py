@@ -259,17 +259,17 @@ def test_search_fragments_and_private_ai(models):
     result = request(c, "generate", pages=[pid], prompt="蓝鸟计划", search=True)
     card = result[-1]["finished"]
     assert card["citations"] == [{"page": pid, "block": note["id"], "number": 1}]
-    payload = site.mock.calls[-1][3].decode()
+    payload = model_requests(site)[-1].decode()
     assert "周四交付" in payload and "阔叶树" not in payload and "欢迎使用" not in payload
     post(c, "ai-policy", page=pid, deny=True)
     assert post(c, "sync")["aiBlocked"][child["id"]]
     request(c, "generate", 403, originPage=child["id"], prompt="test")
     request(c, "generate", 403, pages=[pid], prompt="test")
     request(c, "generate", 403, pages=[child["id"]], prompt="test", mode="agent")
-    assert len(site.mock.calls) == 1
+    assert len(model_requests(site)) == 1
     post(c, "ai-policy", page=pid, deny=False)
     request(c, "generate", 422, pages=[pid], search=True, prompt="MISSINGTOKEN")
-    assert len(site.mock.calls) == 1
+    assert len(model_requests(site)) == 1
 
 
 def test_shared_skill_personal_usage_and_revoke(models):

@@ -203,6 +203,7 @@ if __name__ == "__main__":
         selected = [
             "tests/team/rust_wire.py",
             "tests/team/test_retrieval.py",
+            "tests/team/test_ai.py::test_search_fragments_and_private_ai",
             "tests/team/test_pdf_evidence.py",
             "tests/team/test_proposal_contract.py",
             "tests/team/test_page_layout.py::test_menu_native_agent_multi_step_dashboard",
