@@ -1,7 +1,7 @@
 // Auto-generated from web/rich.ts by ops/web-build.ts. Do not edit directly.
 import {inlineMarkup, markdownCells} from './markdown-inline.js'
-import {S, title} from './state.js'
-import {block, escapeText, safeURL, colors, markdownFence} from './model.js'
+import {S, title, viewOwner} from './state.js'
+import {block, escapeText, safeURL, colors, markdownFence, trashed} from './model.js'
 import {$, $$, h, div, span, btn, ib, icon, item, input, grow, pos, pop, dismiss, tip, L, pref, preferences, stop, toast, copyText, inputSession} from './ui.js'
 const allowed = /* @__PURE__ */ new Set(["B", "I", "STRONG", "EM", "S", "DEL", "STRIKE", "U", "CODE", "MARK", "A", "SPAN", "BR", "SUB", "SUP", "FONT", "KBD"]);
 const skip = /* @__PURE__ */ new Set(["SCRIPT", "STYLE", "META", "FORM", "BUTTON", "OBJECT", "SVG", "IFRAME", "TEMPLATE", "LINK", "HEAD", "IMG", "VIDEO", "MATH", "NOSCRIPT"]);
@@ -499,27 +499,55 @@ function returnToSelection(el, range, p, b) {
 }
 function linkPrompt(el, range, anchor, close) {
   if (!range) return;
-  if (!anchor && !close) {
-    const docId = el.closest("[data-doc]")?.dataset.doc;
-    const p = docId ? S.doc?.pages[docId] : void 0;
-    const bid = el.closest("[data-bid]")?.dataset.bid;
-    close = returnToSelection(el, range, p, p?.blocks.find((x) => x.id === bid));
-  }
+  const docId = el.closest("[data-doc]")?.dataset.doc;
+  const p = docId ? S.doc?.pages[docId] : void 0;
+  const bid = el.closest("[data-bid]")?.dataset.bid;
+  const block2 = p?.blocks.find((x) => x.id === bid);
+  if (!anchor && !close) close = returnToSelection(el, range, p, block2);
   const selected = range.toString(), r = anchor || pos(range);
   const startNode = range.startContainer;
   const old = (startNode.nodeType === 1 ? startNode : startNode.parentElement)?.closest("a") || null;
+  const ownsView = viewOwner(), peek = !!el.closest("#peek"), markup = el.innerHTML;
+  const source = block2?.html, kind = block2?.type, cell = tableCell(el), cells = cell ? JSON.stringify(block2?.cells) : void 0;
+  const linkIndex = old ? [...el.querySelectorAll("a")].indexOf(old) : -1;
+  const start = pointOffset(el, range.startContainer, range.startOffset);
+  const end = pointOffset(el, range.endContainer, range.endOffset);
+  const right = range.startContainer.nodeType === 3 && !range.startOffset;
+  const resolve = () => {
+    const doc = S.doc, page = docId ? doc?.pages[docId] : void 0, b = page?.blocks.find((x) => x.id === bid);
+    if (!ownsView() || !doc || !page || !b || !bid || !docId || page.locked || trashed(doc, page) || S.team && !S.team.canEdit(page) || b.type !== kind || b.html !== source || cell && JSON.stringify(b.cells) !== cells) return;
+    const area = $(peek ? "#peek [data-doc]" : "#scroll [data-doc]");
+    if (area?.dataset.doc !== docId) return;
+    const selector = cell ? '.simple-edit[data-coord="' + cell.coord + '"]' : ".rich";
+    const host = $('[data-bid="' + CSS.escape(bid) + '"] ' + selector, area);
+    if (!host?.isContentEditable || host.innerHTML !== markup || host.closest("[hidden],[inert],[aria-hidden=true]")) return;
+    const link = linkIndex >= 0 ? host.querySelectorAll("a")[linkIndex] : void 0;
+    if (old && !link) return;
+    const current = document.createRange();
+    if (link) current.selectNodeContents(link);
+    else {
+      current.setStart(...textPoint(host, start, right));
+      current.setEnd(...textPoint(host, end));
+      if (current.toString() !== selected) return;
+    }
+    return { host, link, current };
+  };
+  const changed = () => toast(L("\u9009\u533A\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u6587\u5B57\u3002", "The selection or its permissions changed. Select the text again."));
   const save = () => {
     const url = safeURL(urlInput.value);
     if (!url) return toast(L("\u8BF7\u8F93\u5165\u6709\u6548\u7F51\u5740", "Enter a valid URL"));
+    const live = resolve();
+    if (!live) return changed();
+    const { host, link, current } = live;
     dismiss();
-    if (old && el.contains(old)) {
-      old.href = url;
-      old.target = "_blank";
-      old.rel = "noopener noreferrer";
-      old.textContent = textField.value || url;
-      el.dispatchEvent(new Event("input"));
-    } else wrapRange(el, range, "a", { href: url, target: "_blank", rel: "noopener noreferrer" }, textField.value || url);
-    el.focus();
+    if (link) {
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = textField.value || url;
+      host.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "format" }));
+    } else wrapRange(host, current, "a", { href: url, target: "_blank", rel: "noopener noreferrer" }, textField.value || url);
+    host.focus();
   };
   const textField = input(selected || old?.textContent || "", L("\u663E\u793A\u6587\u5B57", "Text"));
   const urlInput = input(old?.getAttribute("href") || "", L("\u7C98\u8D34\u7F51\u5740", "Paste link"), null, { onkeydown: (e) => {
@@ -529,9 +557,11 @@ function linkPrompt(el, range, anchor, close) {
     }
   } });
   pop(r, [div("pad stack", textField, urlInput, div("row", old && btn("unlink", L("\u79FB\u9664\u94FE\u63A5", "Unlink"), () => {
+    const live = resolve();
+    if (!live?.link) return changed();
     dismiss();
-    old.replaceWith(...old.childNodes);
-    el.dispatchEvent(new Event("input"));
+    live.link.replaceWith(...live.link.childNodes);
+    live.host.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "format" }));
   }, "btn small"), grow(), btn("link", L("\u5B8C\u6210", "Done"), save, "btn primary")))], { focus: urlInput, width: 310, close });
 }
 function colorList(callback, { fg, bg, reset = L("\u9ED8\u8BA4\u989C\u8272", "Default color"), format = false } = {}) {

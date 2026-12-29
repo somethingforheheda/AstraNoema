@@ -1,6 +1,6 @@
 import {inlineMarkup, markdownCells} from './markdown-inline.js'
-import {S,title} from './state.js'
-import {block,escapeText,safeURL,colors,markdownFence} from './model.js'
+import {S,title,viewOwner} from './state.js'
+import {block,escapeText,safeURL,colors,markdownFence,trashed} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,item,input,grow,pos,pop,dismiss,tip,L,pref,preferences,stop,toast,copyText,inputSession} from './ui.js'
 import type {Block,Page} from './types.js'
 import type {ElementProps,PosTarget,UIElement} from './ui.js'
@@ -498,27 +498,63 @@ function returnToSelection(el: HTMLElement, range: Range, p: Page | undefined, b
 }
 export function linkPrompt(el: HTMLElement, range: Range | null, anchor?: PosTarget, close?: (reason: string) => void): void {
   if(!range)return
-  if(!anchor&&!close){
-    const docId=el.closest<HTMLElement>('[data-doc]')?.dataset.doc
-    const p=docId?S.doc?.pages[docId]:undefined
-    const bid=el.closest<HTMLElement>('[data-bid]')?.dataset.bid
-    close=returnToSelection(el,range,p,p?.blocks.find(x=>x.id===bid))
-  }
+  const docId=el.closest<HTMLElement>('[data-doc]')?.dataset.doc
+  const p=docId?S.doc?.pages[docId]:undefined
+  const bid=el.closest<HTMLElement>('[data-bid]')?.dataset.bid
+  const block=p?.blocks.find(x=>x.id===bid)
+  if(!anchor&&!close)close=returnToSelection(el,range,p,block)
   const selected=range.toString(),r=anchor||pos(range)
   const startNode=range.startContainer
   const old=(startNode.nodeType===1?(startNode as Element):startNode.parentElement)?.closest('a')||null
+  // Range objects are live: replacing the article collapses a saved range
+  // into its old parent. Recreate it only over exactly the original markup.
+  const ownsView=viewOwner(),peek=!!el.closest('#peek'),markup=el.innerHTML
+  const source=block?.html,kind=block?.type,cell=tableCell(el),cells=cell?JSON.stringify(block?.cells):undefined
+  const linkIndex=old?[...el.querySelectorAll('a')].indexOf(old):-1
+  const start=pointOffset(el,range.startContainer,range.startOffset)
+  const end=pointOffset(el,range.endContainer,range.endOffset)
+  const right=range.startContainer.nodeType===3&&!range.startOffset
+  const resolve=()=>{
+    const doc=S.doc,page=docId?doc?.pages[docId]:undefined,b=page?.blocks.find(x=>x.id===bid)
+    if(!ownsView()||!doc||!page||!b||!bid||!docId||page.locked||trashed(doc,page)||
+       S.team&&!S.team.canEdit(page)||b.type!==kind||b.html!==source||cell&&JSON.stringify(b.cells)!==cells)return
+    const area=$(peek?'#peek [data-doc]':'#scroll [data-doc]')
+    if(area?.dataset.doc!==docId)return
+    const selector=cell?'.simple-edit[data-coord="'+cell.coord+'"]':'.rich'
+    const host=$('[data-bid="'+CSS.escape(bid)+'"] '+selector,area)
+    if(!host?.isContentEditable||host.innerHTML!==markup||host.closest('[hidden],[inert],[aria-hidden=true]'))return
+    const link=linkIndex>=0?host.querySelectorAll('a')[linkIndex]:undefined
+    if(old&&!link)return
+    const current=document.createRange()
+    if(link)current.selectNodeContents(link)
+    else{
+      current.setStart(...textPoint(host,start,right))
+      current.setEnd(...textPoint(host,end))
+      if(current.toString()!==selected)return
+    }
+    return {host,link,current}
+  }
+  const changed=()=>toast(L('选区或权限已变化，请重新选择文字。','The selection or its permissions changed. Select the text again.'))
   const save=()=>{
     const url=safeURL(urlInput.value)
     if(!url)return toast(L('请输入有效网址','Enter a valid URL'))
+    const live=resolve()
+    if(!live)return changed()
+    const {host,link,current}=live
     dismiss()
-    if(old&&el.contains(old)){old.href=url;old.target='_blank';old.rel='noopener noreferrer';old.textContent=textField.value||url;el.dispatchEvent(new Event('input'))}
-    else wrapRange(el,range,'a',{href:url,target:'_blank',rel:'noopener noreferrer'},textField.value||url)
-    el.focus()
+    if(link){
+      link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.textContent=textField.value||url
+      host.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'format'}))
+    }else wrapRange(host,current,'a',{href:url,target:'_blank',rel:'noopener noreferrer'},textField.value||url)
+    host.focus()
   }
   const textField=input(selected||old?.textContent||'',L('显示文字','Text'))
   const urlInput=input(old?.getAttribute('href')||'',L('粘贴网址','Paste link'),null,{onkeydown:e=>{if(e.key==='Enter'){stop(e);save()}}})
   pop(r,[div('pad stack',textField,urlInput,div('row',old&&btn('unlink',L('移除链接','Unlink'),()=>{
-    dismiss();old.replaceWith(...old.childNodes);el.dispatchEvent(new Event('input'))
+    const live=resolve()
+    if(!live?.link)return changed()
+    dismiss();live.link.replaceWith(...live.link.childNodes)
+    live.host.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'format'}))
   },'btn small'),grow(),btn('link',L('完成','Done'),save,'btn primary')))],{focus:urlInput,width:310,close})
 }
 export function colorList(callback: (color: string, background: boolean) => unknown, {fg,bg,reset=L('默认颜色','Default color'),format=false}: ColorListOptions = {}): UIElement {

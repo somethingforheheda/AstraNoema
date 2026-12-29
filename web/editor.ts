@@ -623,7 +623,16 @@ function renderRich(p:EditorPage,b:Block,i:number,num:number):HTMLElement{
     marker.setAttribute('aria-expanded',String(!closed))
     return div('rich-wrap',marker,el)
   }
-  if(b.type==='callout')return div('callout-wrap',btn(null,b.emoji==='✦'&&(b.aiSpec||b.agentId)?icon('sparkles',18):b.emoji||icon('bulb',18),(_e:MouseEvent,t:HTMLElement)=>{if(!p.locked)emojiPicker(t,(x:string)=>change(title(p),()=>b.emoji=x,true,p))},'callout-icon'),el)
+  if(b.type==='callout')return div('callout-wrap',btn(null,b.emoji==='✦'&&(b.aiSpec||b.agentId)?icon('sparkles',18):b.emoji||icon('bulb',18),(_e:MouseEvent,t:HTMLElement)=>{
+    if(!blockEditable(p,b))return
+    const ownsView=viewOwner(),before=b.emoji
+    emojiPicker(t,(x:string)=>{
+      const doc=S.doc,page=doc?.pages[p.id],target=page&&byId(page,b.id)
+      if(!ownsView()||!doc||!page||!target||trashed(doc,page)||target.type!=='callout'||target.emoji!==before||
+         !blockEditable(page,target)||!element(page,target))return toast(L('标注或权限已变化，请重新选择。','The callout or its permissions changed. Select it again.'))
+      change(title(page),()=>target.emoji=x,true,page,'','page')
+    })
+  },'callout-icon'),el)
   if(b.type==='code')return codeBlock(p,b,el)
   return el
 }

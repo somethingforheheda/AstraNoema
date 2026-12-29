@@ -596,3 +596,106 @@ test('editing at the end of a long note retains the article through deletion, un
     } finally { await p.context().close() }
   })
 })
+
+test('open edit menus follow the original block and refuse to overwrite concurrent changes', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'live_actions'
+    await seed(admin, [note(id, [
+      text('word', '相同<br>相同'), { ...text('call', '标注'), type: 'callout', emoji: '💡' }, text('source', '待复制'),
+    ])])
+    await grant(id, 4)
+    const p = await open(id)
+    try {
+      const read = async () => (await admin('sync')).doc.pages[id]
+      const peer = async (bid, change = () => {}) => {
+        const current = await read()
+        change(current.blocks)
+        current.blocks.unshift(text(bid, bid))
+        await seed(admin, [current])
+        await p.locator('[data-bid="' + bid + '"]').waitFor()
+      }
+      const word = p.locator('[data-bid=word] .rich')
+      await word.evaluate(el => {
+        el.focus()
+        getSelection().setBaseAndExtent(el.lastChild, 2, el.lastChild, 0)
+      })
+      await p.keyboard.press('ControlOrMeta+k')
+      const url = p.locator('#pop input').nth(1)
+      await url.fill('https://example.com/live')
+      await peer('link_peer')
+      await Promise.all([saved(p), url.press('Enter')])
+      const linked = (await read()).blocks.find(x => x.id === 'word').html
+      assert.match(linked, /^相同<br><a [^>]*example\.com\/live[^>]*>相同<\/a>$/)
+      await p.locator('[data-bid=call] .callout-icon').click()
+      await peer('emoji_peer', list => { list.find(x => x.id === 'call').html = '同事修改' })
+      await Promise.all([saved(p), p.locator('#pop .emoji-btn', { hasText: '🔥' }).first().click()])
+      const callout = (await read()).blocks.find(x => x.id === 'call')
+      assert.equal(callout.emoji, '🔥')
+      assert.equal(callout.html, '同事修改')
+      const menu = async () => {
+        await p.locator('[data-bid=source]').hover()
+        await p.locator('[data-bid=source] .grip').click()
+      }
+      const item = label => p.locator('#pop .item', {hasText: label}).first()
+      await menu()
+      await peer('menu_peer')
+      await Promise.all([saved(p), item('创建副本').click()])
+      assert.equal((await read()).blocks.filter(x => x.html === '待复制').length, 2)
+      await menu()
+      await peer('edit_peer', list => { list.find(x => x.id === 'source').html = '已更新' })
+      await item('删除区块').click()
+      await p.locator('#toast').getByText(/区块或权限已变化/).waitFor()
+      assert.equal((await read()).blocks.find(x => x.id === 'source').html, '已更新')
+      await word.locator('a').click()
+      await item('编辑链接').click()
+      await url.fill('https://example.com/old')
+      await peer('changed', list => { list.find(x => x.id === 'word').html = '被替换的文字' })
+      await url.press('Enter')
+      await p.locator('#toast').getByText(/选区或权限已变化/).waitFor()
+      assert.equal(await url.inputValue(), 'https://example.com/old')
+      assert.equal((await read()).blocks.find(x => x.id === 'word').html, '被替换的文字')
+    } finally { await p.context().close() }
+  })
+})
+
+test('a hidden reference cannot be deleted or moved, and a copy contains just its visible label', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, grant, open } = await setup(base, browser)
+    const id = 'private_actions'
+    const original = '内容<a class="mention" data-ref="hidden" href="#/hidden">隐藏原文</a>结尾'
+    await seed(admin, [note('hidden'), note(id, [text('protected', original)])])
+    await grant(id, 4)
+    const p = await open(id)
+    try {
+      const read = async () => (await admin('sync')).doc.pages[id].blocks
+      const row = p.locator('[data-bid=protected]')
+      const label = await row.locator('[data-bl-private]').textContent()
+      const openMenu = async () => {
+        await row.hover()
+        await row.locator('.grip').click()
+      }
+      const item = title => p.locator('#pop .item', {hasText: title}).first()
+      const writes = []
+      p.on('request', req => {
+        if (req.url().endsWith('/api/team') && req.postDataJSON()?.action === 'commit') writes.push(req)
+      })
+      for (const label of ['删除区块', '移动到', '子页面']) {
+        await openMenu()
+        if (label === '子页面') await item('转换为').hover()
+        await item(label).click()
+        await p.locator('#toast').getByText(/受保护的引用需要保留/).waitFor()
+        assert.equal(await p.locator('#dialog .modal').count(), 0)
+        assert.equal((await read())[0].html, original)
+      }
+      await openMenu()
+      await Promise.all([saved(p), item('创建副本').click()])
+      const after = await read()
+      assert.equal(after.length, 2)
+      assert.equal(after[0].html, original)
+      assert.equal(after[1].html, '内容' + label + '结尾')
+      assert.equal(writes.length, 1)
+      assert.equal(await p.locator('#dialog .modal').count(), 0)
+    } finally { await p.context().close() }
+  })
+})

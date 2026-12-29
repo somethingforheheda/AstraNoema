@@ -712,7 +712,13 @@ function renderRich(p, b, i, num) {
     return div("rich-wrap", marker, el);
   }
   if (b.type === "callout") return div("callout-wrap", btn(null, b.emoji === "\u2726" && (b.aiSpec || b.agentId) ? icon("sparkles", 18) : b.emoji || icon("bulb", 18), (_e, t) => {
-    if (!p.locked) emojiPicker(t, (x) => change(title(p), () => b.emoji = x, true, p));
+    if (!blockEditable(p, b)) return;
+    const ownsView = viewOwner(), before = b.emoji;
+    emojiPicker(t, (x) => {
+      const doc = S.doc, page = doc?.pages[p.id], target = page && byId(page, b.id);
+      if (!ownsView() || !doc || !page || !target || trashed(doc, page) || target.type !== "callout" || target.emoji !== before || !blockEditable(page, target) || !element(page, target)) return toast(L("\u6807\u6CE8\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "The callout or its permissions changed. Select it again."));
+      change(title(page), () => target.emoji = x, true, page, "", "page");
+    });
   }, "callout-icon"), el);
   if (b.type === "code") return codeBlock(p, b, el);
   return el;

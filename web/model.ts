@@ -837,9 +837,15 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false){
     copyContents(original.id,p.id,p.blocks,'')
     return p
   }
+  // A projected label carries a slot number known only to its original
+  // block. Copies keep the visible label as text, never the private slot.
+  const visibleLabel=(html:string)=>typeof html==='string'&&html.includes('data-bl-private')?
+    html.replace(/<span\b[^>]*\sdata-bl-private=["']\d+["'][^>]*>([^<]*)<\/span>/gi,'$1'):html
   function copyContents(sourceId:string,parent:string,blocks:Block[],suffix:string){
     for(const b of blocks){
       b.id=uid()
+      if(b.html)b.html=visibleLabel(b.html)
+      if(b.type==='table'&&b.cells)b.cells=b.cells.map(row=>row.map(visibleLabel))
       if(b.type==='page'&&b.page&&doc.pages[b.page]&&withChildren&&!mapping.has(b.page)){
         const child=doc.pages[b.page]
         if(child.parent===sourceId&&!child.trash)b.page=copy(child,{parent}).id

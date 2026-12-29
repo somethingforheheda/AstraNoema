@@ -335,6 +335,12 @@ const protectedBlock = (b) => ["database", "page", "link"].includes(b.type);
 function canEditBlockTree(p, roots) {
   return canEditStructure(p) || !blockTrees(p.blocks, roots).some(protectedBlock);
 }
+const protectedRef = (b) => !!(privateRefs(b.html) || b.cells?.some((row) => row.some((cell) => privateRefs(cell))));
+function requiresOriginal(blocks) {
+  if (!S.team || !blocks.some(protectedRef)) return false;
+  toast(L("\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u9700\u8981\u4FDD\u7559\u5728\u539F\u533A\u5757\u3002\u53EF\u590D\u5236\u53EF\u89C1\u6587\u5B57\u3002", "Protected references must stay in the original block. You can copy the visible text."));
+  return true;
+}
 const mountedBlocks = /* @__PURE__ */ new WeakMap();
 function plainParagraph(b) {
   return !!b && (b.type === "text" || b.type === "quote") && !b.depth && !privateRefs(b.html) && Object.keys(b).every((key) => ["id", "type", "html", "depth"].includes(key));
@@ -366,7 +372,7 @@ function removeBlocks(p, roots, focus = false) {
   if (!roots.length || p.locked || p.database || !S.doc) return;
   const plan = blockRemoval(S.doc, p, roots);
   const { items, children: pages, detached, sources } = plan;
-  if (!items.length || !canEditStructure(p) && items.some(protectedBlock)) return;
+  if (!items.length || !canEditStructure(p) && items.some(protectedBlock) || requiresOriginal(items)) return;
   const retainParent = () => !!S.team && S.team.info.areas?.[p.id] !== "mine";
   const keepParent = retainParent();
   const team = S.team;
@@ -393,6 +399,7 @@ function removeBlocks(p, roots, focus = false) {
       release();
       return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "The page changed. Select the blocks again."));
     }
+    if (requiresOriginal(items)) return;
     release();
     const index = p.blocks.indexOf(items[0]);
     const local = !pages.length && !detached.length && !sources.length && !plan.orphans.length && items.every((b, i) => b === p.blocks[index + i]) && paragraphNodes(p, index, items.length);
@@ -602,7 +609,6 @@ function editSelection(e) {
   }
 }
 function canCutTree(p, tree) {
-  const protectedRef = (b) => /data-bl-private=/i.test(b.html || "") || b.cells?.some((row) => row.some((cell) => /data-bl-private=/i.test(cell)));
   const selected = new Set(tree);
   const remains = S.team && !ownsHistory(p) ? new Set(p.blocks.filter((b) => !selected.has(b)).map((b) => b.media?.asset)) : null;
   return tree.every((b) => {
@@ -822,4 +828,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockHits, canEditBlockTree, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockHits, canEditBlockTree, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, requiresOriginal, selectBlocks, setupSelection}

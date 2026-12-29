@@ -7,7 +7,7 @@ import {clearSlot, inheritSlot, slotOf, MAX_LEVELS, nestedSlots, levelOf, remove
 import {plain, colorList} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canEditBlockTree} from './blocks.js'
+import {canEditBlockTree, requiresOriginal} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 const isElement = (v) => v instanceof HTMLElement;
@@ -159,7 +159,7 @@ function createEditorStructure(host) {
     const list = roots.filter((b) => host.blockEditable(p, b));
     if (!list.length || list.length !== roots.length || !canEditBlockTree(p, list)) return;
     const run = blockTrees(p.blocks, list);
-    if (!canRelocate(p, run)) return;
+    if (requiresOriginal(run) || !canRelocate(p, run)) return;
     const ownsView = viewOwner();
     const canMoveTo = (dest, batch) => {
       const doc = S.doc;
@@ -174,7 +174,7 @@ function createEditorStructure(host) {
         toast(L("\u533A\u5757\u6216\u76EE\u6807\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "The blocks or destination changed. Select them again."));
         return;
       }
-      if (!canRelocate(p, liveRun)) return;
+      if (requiresOriginal(liveRun) || !canRelocate(p, liveRun)) return;
       S.releaseBlocks?.();
       change(title(dest), () => {
         const doc = S.doc;
@@ -204,7 +204,7 @@ function createEditorStructure(host) {
     if (!host.blockEditable(p, b) || !host.richTypes.includes(b.type) || !canEditStructure(p)) return;
     if (S.team && !S.team.canNew(p)) return;
     const run = host.subtree(p, b);
-    if (!canEditBlockTree(p, [b]) || !canRelocate(p, run)) return;
+    if (!canEditBlockTree(p, [b]) || requiresOriginal(run) || !canRelocate(p, run)) return;
     const baseDepth = b.depth || 0;
     const child = newPage(plain(b.html).trim(), p.id);
     if (pref.defaultFull) child.full = true;
@@ -258,13 +258,26 @@ function createEditorStructure(host) {
       }
     }, true, p);
   }
-  function typeActions(p, b) {
+  function bindBlockAction(p, b) {
+    const ownsView = viewOwner();
+    const snapshot = JSON.stringify(host.subtree(p, b));
+    return (apply) => {
+      const doc = S.doc, live = doc?.pages[p.id], target = live && host.byId(live, b.id);
+      if (!ownsView() || !doc || !live || !target || trashed(doc, live) || !host.blockEditable(live, target) || !host.element(live, target)?.isConnected || JSON.stringify(host.subtree(live, target)) !== snapshot) {
+        toast(L("\u533A\u5757\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "The block or its permissions changed. Select it again."));
+        return false;
+      }
+      apply(live, target);
+      return true;
+    };
+  }
+  function typeActions(p, b, act = bindBlockAction(p, b)) {
     return [
       ...host.richTypes.map((type) => {
         const [ic, zh, en] = host.blockTypes[type];
-        return item(ic, L(zh, en), () => asType(p, b, type), b.type === type ? icon("check", 16) : null);
+        return item(ic, L(zh, en), () => act((page, block2) => asType(page, block2, type)), b.type === type ? icon("check", 16) : null);
       }),
-      ...canEditStructure(p) ? [line(), item("addPage", L("\u5B50\u9875\u9762", "Page"), () => turnIntoPage(p, b), "\u2318 \u2325 9")] : []
+      ...canEditStructure(p) ? [line(), item("addPage", L("\u5B50\u9875\u9762", "Page"), () => act(turnIntoPage), "\u2318 \u2325 9")] : []
     ];
   }
   function convert(p, b, target, close) {
@@ -282,22 +295,22 @@ function createEditorStructure(host) {
   function blockMenu(p, b, target, options = {}) {
     const editable = host.blockEditable(p, b);
     const editTree = editable && canEditBlockTree(p, [b]);
+    const act = bindBlockAction(p, b);
     const text = plain(b.html || "") || (b.cells || []).flat().map(plain).join(" ");
     const quoted = options.selection;
     const team = S.team?.blockItems(p, b, quoted);
     const kind = host.blockTypes[b.type];
     const presentation = editable && host.richTypes.includes(b.type) ? [
-      submenu("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), () => typeActions(p, b)),
-      submenu("palette", L("\u533A\u5757\u989C\u8272", "Block color"), () => colorList((c, bg) => {
-        if (!host.blockEditable(p, b)) return false;
-        change(title(p), () => {
-          b.color = c;
-          b.bg = !!c && bg;
-        }, true, p);
-      }, { fg: b.bg ? "" : b.color || "", bg: b.bg ? b.color || "" : "" }), { mobileSheet: true })
+      submenu("refresh", L("\u8F6C\u6362\u4E3A", "Turn into"), () => typeActions(p, b, act)),
+      submenu("palette", L("\u533A\u5757\u989C\u8272", "Block color"), () => colorList((c, bg) => act((page, block2) => {
+        change(title(page), () => {
+          block2.color = c;
+          block2.bg = !!c && bg;
+        }, true, page);
+      }), { fg: b.bg ? "" : b.color || "", bg: b.bg ? b.color || "" : "" }), { mobileSheet: true })
     ] : [];
     if (editable && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS - 1) {
-      presentation.push(submenu("panel", L("\u5D4C\u5957\u5206\u680F", "Nest columns"), () => [2, 3, 4, 5, 6].map((count) => item("panel", L(count + " \u680F", count + " columns"), () => nestColumns(p, b, count))), { mobileSheet: true }));
+      presentation.push(submenu("panel", L("\u5D4C\u5957\u5206\u680F", "Nest columns"), () => [2, 3, 4, 5, 6].map((count) => item("panel", L(count + " \u680F", count + " columns"), () => act((page, block2) => nestColumns(page, block2, count)))), { mobileSheet: true }));
     }
     const docWidth = editable ? host.element(p, b)?.closest(".doc")?.clientWidth ?? 0 : 0;
     const compact = matchMedia("(max-width:680px), (hover:none), (pointer:coarse)").matches || docWidth > 0 && docWidth <= 600;
@@ -311,11 +324,9 @@ function createEditorStructure(host) {
     editingActions.push(item("link", L("\u590D\u5236\u533A\u5757\u94FE\u63A5", "Copy block link"), () => copyText(pageURL(p, { block: b.id }))));
     if (editTree) {
       editingActions.push(
-        item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => duplicateBlock(p, b)),
-        item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => moveBlock(p, b)),
-        item("trash", L("\u5220\u9664\u533A\u5757", "Delete block"), () => {
-          if (host.blockEditable(p, b)) host.removeBlock(p, b);
-        }, null, "danger")
+        item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => act(duplicateBlock)),
+        item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => act(moveBlock)),
+        item("trash", L("\u5220\u9664\u533A\u5757", "Delete block"), () => act(host.removeBlock), null, "danger")
       );
     }
     const collaboration = team?.collaboration ? team.collaboration.filter(isElement) : [item("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => host.openComments(p, b, quoted?.text))];

@@ -12,7 +12,7 @@ import {clearSlot,inheritSlot,slotOf,MAX_LEVELS,nestedSlots,levelOf,removeLevel}
 import {plain, colorList} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canEditBlockTree} from './blocks.js'
+import {canEditBlockTree, requiresOriginal} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 
@@ -264,7 +264,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     const list = roots.filter(b => host.blockEditable(p, b))
     if(!list.length || list.length !== roots.length || !canEditBlockTree(p, list))return
     const run: Block[] = blockTrees(p.blocks, list)
-    if(!canRelocate(p, run))return
+    if(requiresOriginal(run) || !canRelocate(p, run))return
     const ownsView = viewOwner()
     const canMoveTo = (dest: EditorPage | null | undefined, batch: readonly Block[]): boolean => {
       const doc = S.doc
@@ -282,7 +282,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         toast(L('区块或目标页面已变化，请重新选择。','The blocks or destination changed. Select them again.'))
         return
       }
-      if(!canRelocate(p, liveRun))return
+      if(requiresOriginal(liveRun) || !canRelocate(p, liveRun))return
       S.releaseBlocks?.()
       change(title(dest), () => {
         const doc = S.doc
@@ -315,7 +315,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     if(!host.blockEditable(p, b) || !host.richTypes.includes(b.type) || !canEditStructure(p))return
     if(S.team && !S.team.canNew(p))return
     const run = host.subtree(p, b)
-    if(!canEditBlockTree(p, [b]) || !canRelocate(p, run))return
+    if(!canEditBlockTree(p, [b]) || requiresOriginal(run) || !canRelocate(p, run))return
     const baseDepth = b.depth || 0
     const child: EditorPage = newPage(plain(b.html).trim(), p.id)
     if(pref.defaultFull)child.full = true
@@ -370,13 +370,31 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     }, true, p)
   }
 
-  function typeActions(p: EditorPage, b: Block): HTMLElement[] {
+  // Popovers outlive a peer's page reorder. Resolve the intended tree again
+  // before acting, and reject stale selections, changed descendants or roles.
+  function bindBlockAction(p: EditorPage, b: Block) {
+    const ownsView = viewOwner()
+    const snapshot = JSON.stringify(host.subtree(p, b))
+    return (apply: (page: EditorPage, block: Block) => void) => {
+      const doc = S.doc, live = doc?.pages[p.id], target = live && host.byId(live, b.id)
+      if(!ownsView() || !doc || !live || !target || trashed(doc, live) ||
+          !host.blockEditable(live, target) || !host.element(live, target)?.isConnected ||
+          JSON.stringify(host.subtree(live, target)) !== snapshot) {
+        toast(L('区块或权限已变化，请重新选择。', 'The block or its permissions changed. Select it again.'))
+        return false
+      }
+      apply(live, target)
+      return true
+    }
+  }
+
+  function typeActions(p: EditorPage, b: Block, act = bindBlockAction(p,b)): HTMLElement[] {
     return [
       ...host.richTypes.map(type => {
         const [ic, zh, en] = host.blockTypes[type]
-        return item(ic, L(zh, en), () => asType(p, b, type), b.type === type ? icon('check', 16) : null)
+        return item(ic, L(zh, en), () => act((page, block) => asType(page, block, type)), b.type === type ? icon('check', 16) : null)
       }),
-      ...(canEditStructure(p) ? [line(), item('addPage', L('子页面', 'Page'), () => turnIntoPage(p, b), '⌘ ⌥ 9')] : []),
+      ...(canEditStructure(p) ? [line(), item('addPage', L('子页面', 'Page'), () => act(turnIntoPage), '⌘ ⌥ 9')] : []),
     ]
   }
 
@@ -397,20 +415,20 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
   function blockMenu(p: EditorPage, b: Block, target: PopTarget, options: BlockMenuOptions = {}): void {
     const editable = host.blockEditable(p, b)
     const editTree = editable && canEditBlockTree(p, [b])
+    const act = bindBlockAction(p,b)
     const text = plain(b.html || '') || (b.cells || []).flat().map(plain).join(' ')
     const quoted = options.selection
     const team = S.team?.blockItems(p, b, quoted)
     const kind = host.blockTypes[b.type]
     const presentation: HTMLElement[] = editable && host.richTypes.includes(b.type) ? [
-      submenu('refresh', L('转换为', 'Turn into'), () => typeActions(p, b)),
-      submenu('palette', L('区块颜色', 'Block color'), () => colorList((c: string, bg: boolean) => {
-        if(!host.blockEditable(p, b))return false
-        change(title(p), () => {b.color = c; b.bg = !!c && bg}, true, p)
-      }, {fg: b.bg ? '' : b.color || '', bg: b.bg ? b.color || '' : ''}), {mobileSheet: true}),
+      submenu('refresh', L('转换为', 'Turn into'), () => typeActions(p, b, act)),
+      submenu('palette', L('区块颜色', 'Block color'), () => colorList((c: string, bg: boolean) => act((page,block) => {
+        change(title(page), () => {block.color = c; block.bg = !!c && bg}, true, page)
+      }), {fg: b.bg ? '' : b.color || '', bg: b.bg ? b.color || '' : ''}), {mobileSheet: true}),
     ] : []
     if(editable && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS-1){
       presentation.push(submenu('panel',L('嵌套分栏','Nest columns'),()=>[2,3,4,5,6].map(count=>
-        item('panel',L(count+' 栏',count+' columns'),()=>nestColumns(p,b,count))),{mobileSheet:true}))
+        item('panel',L(count+' 栏',count+' columns'),()=>act((page,block)=>nestColumns(page,block,count)))),{mobileSheet:true}))
     }
     const docWidth = editable ? (host.element(p, b)?.closest('.doc')?.clientWidth ?? 0) : 0
     const compact = matchMedia('(max-width:680px), (hover:none), (pointer:coarse)').matches || docWidth > 0 && docWidth <= 600
@@ -424,9 +442,9 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     editingActions.push(item('link', L('复制区块链接', 'Copy block link'), () => copyText(pageURL(p, {block: b.id}))))
     if(editTree){
       editingActions.push(
-        item('duplicate', L('创建副本', 'Duplicate'), () => duplicateBlock(p, b)),
-        item('corner', L('移动到', 'Move to'), () => moveBlock(p, b)),
-        item('trash', L('删除区块', 'Delete block'), () => {if(host.blockEditable(p, b))host.removeBlock(p, b)}, null, 'danger'),
+        item('duplicate', L('创建副本', 'Duplicate'), () => act(duplicateBlock)),
+        item('corner', L('移动到', 'Move to'), () => act(moveBlock)),
+        item('trash', L('删除区块', 'Delete block'), () => act(host.removeBlock), null, 'danger'),
       )
     }
     const collaboration: HTMLElement[] = team?.collaboration ? team.collaboration.filter(isElement) : [item('comment', L('添加评论', 'Comment'), () => host.openComments(p, b, quoted?.text))]

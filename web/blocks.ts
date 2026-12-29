@@ -302,6 +302,12 @@ const protectedBlock=(b:Block)=>['database','page','link'].includes(b.type)
 export function canEditBlockTree(p:Page,roots:Block[]){
   return canEditStructure(p)||!blockTrees(p.blocks,roots).some(protectedBlock)
 }
+const protectedRef=(b:Block)=>!!(privateRefs(b.html)||b.cells?.some(row=>row.some(cell=>privateRefs(cell))))
+export function requiresOriginal(blocks:readonly Block[]):boolean{
+  if(!S.team||!blocks.some(protectedRef))return false
+  toast(L('受保护的引用需要保留在原区块。可复制可见文字。','Protected references must stay in the original block. You can copy the visible text.'))
+  return true
+}
 // Limit local patches to a contiguous set of independent paragraphs. A
 // list counter, fold boundary, database or column can affect other nodes.
 export const mountedBlocks=new WeakMap<HTMLElement,Page>()
@@ -337,7 +343,7 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
   if(!roots.length||p.locked||p.database||!S.doc)return
   const plan:Removal=blockRemoval(S.doc,p,roots)
   const {items,children:pages,detached,sources}=plan
-  if(!items.length||!canEditStructure(p)&&items.some(protectedBlock))return
+  if(!items.length||!canEditStructure(p)&&items.some(protectedBlock)||requiresOriginal(items))return
   // A child on a shared page can depend on the parent for its readers'
   // permissions. Removing a block must not revoke their access.
   const retainParent=()=>!!S.team&&S.team.info.areas?.[p.id]!=='mine'
@@ -369,6 +375,7 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
       release()
       return toast(L('页面已变化，请重新选择','The page changed. Select the blocks again.'))
     }
+    if(requiresOriginal(items))return
     release()
     const index=p.blocks.indexOf(items[0])
     const local=!pages.length&&!detached.length&&!sources.length&&!plan.orphans.length&&
@@ -532,7 +539,6 @@ function editSelection(e:KeyboardEvent){
 }
 // Preserve originals when paste can only reconstruct a reference or visible text.
 function canCutTree(p:Page,tree:Block[]){
-  const protectedRef=(b:Block)=>/data-bl-private=/i.test(b.html||'')||b.cells?.some(row=>row.some(cell=>/data-bl-private=/i.test(cell)))
   const selected=new Set(tree)
   const remains=S.team&&!ownsHistory(p)?new Set(p.blocks.filter(b=>!selected.has(b)).map(b=>b.media?.asset)):null
   return tree.every(b=>{
