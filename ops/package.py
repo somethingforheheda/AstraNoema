@@ -82,7 +82,7 @@ calendar-range.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mj
 teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
-block-workflows.mjs page-layout.mjs page-outline.mjs collections.mjs import-resume.mjs pdf-evidence.mjs staged-pages.mjs shared-index.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
+block-workflows.mjs page-layout.mjs page-outline.mjs collections.mjs import-resume.mjs pdf-evidence.mjs staged-pages.mjs page-demand.mjs shared-index.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
 stage4_load_benchmark.py browser.mjs search-index.mjs search-persistence.mjs source-import.mjs shared-database.mjs workspace-features.mjs motion.mjs motion-fixture.mjs ai-chart.mjs app-lifecycle.mjs source-chooser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
 """.split()
 SOURCE.update('tests/parity/'+name for name in PARITY)
@@ -114,7 +114,7 @@ boundless-team/src/column_guard_tests.rs boundless-team/src/common.rs boundless-
 boundless-team/src/files.rs boundless-team/src/files_tests.rs boundless-team/src/grants.rs boundless-team/src/http.rs
 boundless-team/src/live.rs boundless-team/src/main.rs boundless-team/src/markdown.rs boundless-team/src/markdown_tests.rs
 boundless-team/src/mcp.rs boundless-team/src/missing.html boundless-team/src/oauth.rs
-boundless-team/src/overlay.rs boundless-team/src/preferences.rs boundless-team/src/projection.rs
+boundless-team/src/overlay.rs boundless-team/src/page_search.rs boundless-team/src/preferences.rs boundless-team/src/projection.rs
 boundless-team/src/reach.rs boundless-team/src/refs.rs boundless-team/src/review.rs
 boundless-team/src/rich.rs boundless-team/src/y_document.rs boundless-team/src/schema.rs boundless-team/src/schema.sql boundless-team/src/general_access.sql
 boundless-team/src/scope.rs boundless-team/src/sharing.rs boundless-team/src/site.rs

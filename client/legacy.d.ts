@@ -68,7 +68,7 @@ declare module '*/public/state.js' {
   }
   export interface TeamSession extends Readonly<Pick<Team,
     | 'admin' | 'public' | 'logout' | 'access' | 'ended' | 'role' | 'canEdit' | 'canNew' | 'currentIdentity'
-    | 'createPageInSpace' | 'pageArea'
+    | 'createPageInSpace' | 'pageArea' | 'bodyPending'
     | 'refresh' | 'saveCacheMeta' | 'flush' | 'undo' | 'signal' | 'updated' | 'resetUI' | 'refreshPlanAccess'
     | 'paint' | 'repaintQuotes' | 'commentReveals' | 'countCurrent' | 'socialEvent'
     | 'columnLocked' | 'settings' | 'refreshSidebar' | 'stopFollowing' | 'cachedFile'

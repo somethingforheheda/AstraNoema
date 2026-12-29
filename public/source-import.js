@@ -23,8 +23,8 @@ function sourcePages(key) {
   }
   return pages.sort((a, b) => a.id.localeCompare(b.id));
 }
-async function completePages(check) {
-  const ready = S.team?.waitForPages?.();
+async function completePages(check, ids) {
+  const ready = S.team?.waitForPages?.(ids);
   if (ready && !await ready) throw notReady();
   check();
 }
@@ -32,10 +32,7 @@ async function previewSource(source, check, citation) {
   const key = await sourceKey(sourcePath(), source);
   check();
   const pending = Object.keys(S.doc.pages).filter((id) => sourceRole(id, key) && S.team?.bodyPending?.(id));
-  if (pending.length) {
-    for (const id of pending) S.team?.requestPage?.(id);
-    await completePages(check);
-  }
+  if (pending.length) await completePages(check, pending);
   const pages = sourcePages(key), before = JSON.stringify(pages);
   const plan = await planSource(source, key, pages, citation);
   check();
@@ -77,6 +74,8 @@ async function commitSource(preview, check) {
     if (!existing && Object.hasOwn(S.doc.pages, notebook.id)) throw sourceConflict();
     await receipt?.prepare(notebook.id);
     assertCurrent();
+    const added = [...existing ? [] : [notebook.id], ...snapshot ? [snapshot.id] : []];
+    const scope2 = !S.doc.home ? "workspace" : added.length ? { create: added } : "page";
     let applied = false;
     change(L("\u526A\u85CF\u4E0E\u6279\u6CE8", "Capture source and notes"), () => {
       const doc = S.doc;
@@ -88,7 +87,7 @@ async function commitSource(preview, check) {
       if (snapshot) doc.pages[snapshot.id] = snapshot;
       if (!doc.home) doc.home = notebook.id;
       applied = true;
-    }, false, null);
+    }, false, existing || null, "", scope2);
     if (!applied) throw notReady();
     const ids = [notebook.id, ...pages.filter((p) => p.id !== notebook.id).map((p) => p.id), ...snapshot ? [snapshot.id] : []];
     try {
@@ -232,7 +231,7 @@ function openSourceImport(file) {
     }
   };
   async function versions() {
-    await completePages(check);
+    await completePages(check, Object.keys(S.doc.pages).filter((id) => /^sv1[a-f0-9]{32}/.test(id)));
     const current = S.pageId || "";
     const family = current.match(/^s[nv]1([a-f0-9]{32})/)?.[1];
     const related = (id) => Number(!!family && id.startsWith("sv1" + family));
@@ -359,7 +358,7 @@ function openSourceImport(file) {
         form();
       }, "btn border"),
       btn(null, writes ? L("\u786E\u8BA4\u5BFC\u5165", "Import") : L("\u6253\u5F00\u6279\u6CE8", "Open notes"), () => task(async () => {
-        await completePages(check);
+        if (!S.doc?.home) await completePages(check);
         await flush();
         check();
         if (S.team && !await S.team.connected()) throw notReady();

@@ -1,9 +1,9 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
-import {S, activeWorkspaceName, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, canEditStructure, canDescribeDatabase, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
+import {S, copyAccess, activeWorkspaceName, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, canEditStructure, canDescribeDatabase, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection, currentCollection, watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
-import {phraseWeight} from './search-rank.js'
+import {phraseWeight, matchWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
@@ -76,7 +76,7 @@ function newNote(parent = null, database = false, kind = "", initialTitle = "") 
       p.icon = "\u{1F4D4}";
       p.blocks = [block("h2", L("\u4ECA\u5929\u7684\u91CD\u70B9", "Focus")), block("todo"), block("h2", L("\u968F\u60F3", "Thoughts")), block(), block("h2", L("\u4ECA\u5929\u7684\u6536\u83B7", "Reflections")), block()];
     }
-  }, false, parent, "", database ? "workspace" : { create: p.id });
+  }, false, parent, "", database ? "loaded" : { create: p.id });
   if (S.doc.pages[p.id] !== p) return;
   S.navigate(p, { focus: true });
   return p;
@@ -128,9 +128,27 @@ function duplicate(p) {
   if (S.doc.pages[p.id] !== p || trashed(S.doc, p)) {
     return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u8981\u590D\u5236\u7684\u9875\u9762\u3002", "The page changed. Select it again to duplicate it."));
   }
-  if (S.team?.waitForPages?.()) {
-    toast(L("\u8BF7\u7B49\u5176\u4F59\u9875\u9762\u52A0\u8F7D\u5B8C\u6210\u540E\u518D\u521B\u5EFA\u526F\u672C", "Please wait for all pages to load before duplicating."));
-    return;
+  if (S.team?.bodyPending) {
+    const children2 = /* @__PURE__ */ new Map();
+    for (const row of Object.values(S.doc.pages)) {
+      if (!row.parent || row.trash) continue;
+      let items = children2.get(row.parent);
+      if (!items) children2.set(row.parent, items = []);
+      items.push(row.id);
+    }
+    const branch = /* @__PURE__ */ new Set([p.id]);
+    for (const id of branch) for (const child of children2.get(id) || []) branch.add(child);
+    if (p.parent) branch.add(p.parent);
+    const pending = Array.from(branch).filter((id) => S.team?.bodyPending?.(id));
+    if (pending.length) {
+      const current = viewOwner(), rev = S.rev, serial = S.editSerial;
+      void S.team.waitForPages?.(pending)?.then((ok) => {
+        if (!current()) return;
+        if (ok && S.rev === rev && S.editSerial === serial && S.doc?.pages[p.id] === p && pending.every((id) => !S.team?.bodyPending?.(id))) duplicate(p);
+        else toast(L("\u9875\u9762\u5DF2\u53D8\u5316\u6216\u672A\u5B8C\u5168\u8F7D\u5165\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "Page changed or could not load. Select it again."));
+      }).catch(fail);
+      return;
+    }
   }
   if (p.db) {
     const { doc, team } = S;
@@ -141,11 +159,11 @@ function duplicate(p) {
     }
     let created = "";
     change(L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => {
-      const next = copyPage(doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false }, true, team?.info);
+      const next = copyPage(doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false }, true, copyAccess());
       created = next.id;
       if (!next.template) moveTo(db.order, next.id, p.id, true);
       invalidateDB(db, doc);
-    }, "db:" + db.id, null);
+    }, "db:" + db.id, null, "", "loaded");
     if (created) afterPageSave(created, (entry) => entry.db === db.id && entry.parent === parent.id, (entry) => S.navigate(entry));
     return;
   }
@@ -156,14 +174,14 @@ function duplicate(p) {
   let copy;
   change(L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => {
     if (!S.doc) return;
-    const next = copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false, ...targetParent ? {} : { parent: null } }, true, S.team?.info);
+    const next = copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false, ...targetParent ? {} : { parent: null } }, true, copyAccess());
     copy = next;
     if (targetParent) {
       const blocks = targetParent.blocks;
       const idx = blocks.findIndex((b) => b.page === p.id);
       blocks.splice(idx < 0 ? blocks.length : idx + 1, 0, block("page", "", { page: next.id }));
     }
-  }, false, null);
+  }, false, null, "", "loaded");
   if (copy) S.navigate(copy);
 }
 function movablePage(p) {
@@ -665,6 +683,17 @@ function searchBatch(candidates, q, order, sort) {
 function contents(p) {
   return S.doc ? pageSearchText(S.doc, p) : "";
 }
+function sourceOffset(text, lower, at, end = false) {
+  if (text.length === lower.length) return at;
+  let units = 0, visible = 0;
+  for (const char of text) {
+    if (units === at) return visible;
+    units += char.toLowerCase().length;
+    if (at < units) return visible + (end ? char.length : 0);
+    visible += char.length;
+  }
+  return visible;
+}
 function highlightText(source, q) {
   if (!q) return source;
   const text = String(source || "");
@@ -674,16 +703,18 @@ function highlightText(source, q) {
   const parts = [];
   let pos2 = 0, found = idx;
   while (found >= 0 && parts.length < 12) {
-    if (found > pos2) parts.push(text.slice(pos2, found));
-    parts.push(h("mark", "search-hit", text.slice(found, found + term.length)));
-    pos2 = found + term.length;
-    found = lower.indexOf(term, pos2);
+    const start = sourceOffset(text, lower, found);
+    const stop2 = sourceOffset(text, lower, found + term.length, true);
+    if (start > pos2) parts.push(text.slice(pos2, start));
+    if (stop2 > pos2) parts.push(h("mark", "search-hit", text.slice(Math.max(pos2, start), stop2)));
+    pos2 = stop2;
+    found = lower.indexOf(term, found + term.length);
   }
   if (pos2 < text.length) parts.push(text.slice(pos2));
   return parts;
 }
 function search(initial = "", opts = {}) {
-  const belongs = viewOwner(), index = S.team?.searchIndex;
+  const belongs = viewOwner(), index = S.team?.searchIndex, team = S.team;
   const headline = opts.title || (opts.library ? L("\u9875\u9762\u5E93", "Library") : L("\u641C\u7D22", "Search"));
   const rule = opts.collection;
   const allowed = () => {
@@ -759,6 +790,7 @@ function search(initial = "", opts = {}) {
     openWhenReady = 0;
     drawnKey = "";
     S.team?.searchIndex?.cancel?.();
+    team?.cancelPageSearch?.();
     results.setAttribute("aria-busy", "false");
     results.replaceChildren();
     askAI?.classList.remove("current");
@@ -813,15 +845,23 @@ function search(initial = "", opts = {}) {
     const rawQ = box.value.trim(), q = searchTerm(rawQ);
     if (!q) S.team?.searchIndex?.cancel?.();
     const ranked = sort.value === "relevance";
-    const bodies = q ? S.team?.waitForPages?.() : void 0;
-    const work = q && (bodies ? bodies.then(async (ok) => {
+    const filter = kind.value;
+    const favorites = filter === "fav" ? new Set(S.doc?.favorites) : null;
+    const candidates = filter === "all" ? all : all.filter((p) => matchesKind(p, filter, favorites));
+    team?.cancelPageSearch?.();
+    let remote = null;
+    const query = q && team?.matchPages?.(q, candidates);
+    const missing = query ? new Set(candidates.filter((p) => team?.bodyPending?.(p.id)).map((p) => p.id)) : void 0;
+    const bodies = q && !query ? team?.waitForPages?.() : void 0;
+    const work = q && (query ? Promise.all([query, index?.find(q)]).then(([rows, hits]) => {
+      remote = rows;
+      return hits ?? null;
+    }) : bodies ? bodies.then(async (ok) => {
       await Promise.resolve();
       if (!ok || id !== sequence || !box.isConnected || !usable() || stale()) return null;
       return S.team?.searchIndex?.find(q, ranked) ?? null;
     }) : S.team?.searchIndex?.find(q, ranked));
-    const filter = kind.value;
-    const favorites = filter === "fav" ? new Set(S.doc?.favorites) : null;
-    const candidates = filter === "all" ? all : all.filter((p) => matchesKind(p, filter, favorites));
+    const pendingHit = (p) => remote && team?.bodyPending?.(p.id) ? remote.get(p.id) : void 0;
     const batch = searchBatch(candidates, q, order, sort.value);
     const { matches } = batch;
     let count = 0, limit = 80;
@@ -849,10 +889,14 @@ function search(initial = "", opts = {}) {
       const fragment = document.createDocumentFragment();
       while (count < Math.min(limit, matches.length)) {
         const { p, at } = matches[count++];
-        let detail = "";
-        if (at >= 0) {
+        let detail = pendingHit(p)?.detail || "";
+        if (at >= 0 && !detail) {
           const s = textById.get(p.id) ?? contents(p);
-          detail = (at > 20 ? "\u2026" : "") + s.slice(Math.max(0, at - 20), at + 80);
+          const visible = sourceOffset(s, s.toLowerCase(), at);
+          let start = Math.max(0, visible - 20), stop2 = visible + 80;
+          if (/[\uDC00-\uDFFF]/.test(s.charAt(start))) start++;
+          if (/[\uDC00-\uDFFF]/.test(s.charAt(stop2))) stop2--;
+          detail = (start ? "\u2026" : "") + s.slice(start, stop2);
         }
         const trailParts = ancestors(S.doc, p.id).slice(0, -1).filter(hasPageAccess).map(title);
         if (p.db && S.doc?.dbs[p.db]) trailParts.push(S.doc.dbs[p.db].title || L("\u672A\u547D\u540D\u6570\u636E\u5E93", "Untitled database"));
@@ -865,7 +909,11 @@ function search(initial = "", opts = {}) {
           (e) => {
             const live = resolveHit(p);
             if (!live || !S.doc) return;
-            const hit = at >= 0 && !opts.pick ? searchTarget(S.doc, live, q) : {};
+            if (stale() && pendingHit(live)) {
+              draw(void 0, void 0, true);
+              return;
+            }
+            const hit = at >= 0 && !opts.pick ? pendingHit(live) ?? searchTarget(S.doc, live, q) : {};
             if (!hit && !title(live).toLowerCase().includes(q)) {
               toast(L("\u5185\u5BB9\u5DF2\u66F4\u65B0\uFF0C\u641C\u7D22\u7ED3\u679C\u5DF2\u5237\u65B0", "Content changed. Search results refreshed."));
               draw(void 0, void 0, true);
@@ -874,6 +922,18 @@ function search(initial = "", opts = {}) {
             const block2 = hit?.block;
             if (!opts.pick && (e.ctrlKey || e.metaKey)) {
               window.open(pageURL(live, block2 ? { block: block2 } : {}), "_blank", "noopener");
+              return;
+            }
+            if (opts.pick && team?.bodyPending?.(live.id)) {
+              void team.waitForPages?.([live.id])?.then((ok) => {
+                if (id !== sequence || !box.isConnected || !usable()) return;
+                if (!ok || stale() || team.bodyPending?.(live.id)) return draw(void 0, void 0, true);
+                const verified = resolveHit(live);
+                if (verified) {
+                  closeModal();
+                  opts.pick?.(verified);
+                }
+              }).catch(fail);
               return;
             }
             closeModal();
@@ -895,16 +955,24 @@ function search(initial = "", opts = {}) {
     function finish(hits) {
       const initial2 = !waiting || !count;
       waiting = false;
-      const weights = ranked && hits ? new Map(Array.from(hits.keys(), (key, i) => [key, hits.size - i])) : null;
+      const weights = ranked && hits && !query ? new Map(Array.from(hits.keys(), (key, i) => [key, hits.size - i])) : null;
       batch.appendBody((p) => {
-        if (hits) return hits.get(p.id) ?? -1;
+        if (remote && team?.bodyPending?.(p.id)) return remote.get(p.id)?.at ?? -1;
+        if (hits && !missing?.has(p.id)) return hits.get(p.id) ?? -1;
         let text = textById.get(p.id);
         if (text === void 0) {
           text = contents(p);
           textById.set(p.id, text);
         }
         return text.toLowerCase().indexOf(q);
-      }, ranked ? (p, at) => weights?.get(p.id) ?? phraseWeight(textById.get(p.id)?.toLowerCase() ?? "", q, at) : void 0);
+      }, ranked ? (p, at) => {
+        const hit = pendingHit(p);
+        if (hit) return matchWeight(hit.length, hit.count, at);
+        if (weights) return weights.get(p.id) ?? 0;
+        const text = textById.get(p.id) ?? contents(p);
+        textById.set(p.id, text);
+        return phraseWeight(text.toLowerCase(), q, at);
+      } : void 0);
       results.setAttribute("aria-busy", "false");
       appendRows();
       const matchedActions = q && quickActions.length ? quickActions.filter((a) => (a.name + " " + a.keys).toLowerCase().includes(q)).slice(0, 5) : [];
@@ -936,7 +1004,13 @@ function search(initial = "", opts = {}) {
     results.append(busy);
     void work.then((hits) => {
       if (id !== sequence || !box.isConnected || !usable() || searchTerm(box.value) !== q) return;
-      if (stale()) return draw(void 0, void 0, true);
+      if (stale() || query && remote === null) {
+        const open = openWhenReady === id;
+        draw(void 0, void 0, true);
+        if (open && waiting) openWhenReady = sequence;
+        else if (open && usable()) $(".search-item.current", results)?.click();
+        return;
+      }
       busy.remove();
       finish(hits);
     });
@@ -955,6 +1029,7 @@ function search(initial = "", opts = {}) {
     waiting = false;
     openWhenReady = 0;
     index?.cancel?.();
+    team?.cancelPageSearch?.();
   } });
   if (rule) {
     let day = dayKey();

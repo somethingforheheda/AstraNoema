@@ -2,7 +2,7 @@
 import {DatabaseSelectionController, findMountedCellElement, reconcileRange} from './database-selection.js'
 import {TableGridOpsController} from './database-grid-ops.js'
 import {DatabaseRowsController, moveGroup, parentPicker} from './database-rows.js'
-import {S, typing, title, undo, canDescribeDatabase} from './state.js'
+import {S, copyAccess, typing, title, undo, canDescribeDatabase} from './state.js'
 import {query, visibleCols, cell, display, col, parseCell, setCell, parseDelimited, delimited, row, moveTo, copyPage, clone, trashPage, seedForView, readOnly, trashed, ancestors, invalidateDB, consumeCellEdits, needsTableRefresh} from './model.js'
 import {h, div, span, append, icon, btn, ib, item, label, pop, pos, hasPop, isModal, pref, L, toast, copyText, stop, fail, rebindMenu} from './ui.js'
 import {canSetRelation, editCell, viewChange, recordChange, typeIcon, rowProperties, uniqueName} from './properties.js'
@@ -70,7 +70,7 @@ const selectionStore = new DatabaseSelectionController({
   displayCell: (doc, p, c) => display(doc, p, c),
   formatTsv: (rows) => delimited(rows, "	"),
   ancestorsOf: (doc, parentId) => ancestors(doc, parentId),
-  copyPageRow: (doc, p, patch) => copyPage(doc, p, patch, true, S.team?.info),
+  copyPageRow: (doc, p, patch) => copyPage(doc, p, patch, true, copyAccess()),
   moveOrder: (order, id, targetId, after) => moveTo(order, id, targetId, after),
   invalidateDb: (db) => invalidateDB(db),
   trashPageRow: (doc, p) => trashPage(doc, p),

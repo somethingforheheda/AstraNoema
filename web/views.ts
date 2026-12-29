@@ -1,7 +1,7 @@
 import type {Anchor,DatabaseContext,DatabaseView,FilterState,Person,Rule,Sort} from './database-types.js'
 import type {Column,Database,Page,TeamDatabaseTools,View} from './types.js'
 import type {ElementProps,PopoverElement,RectLike,UIElement} from './ui.js'
-import {S,change,title,pageURL,viewOwner} from './state.js'
+import {S,copyAccess,change,title,pageURL,viewOwner} from './state.js'
 import {column,viewDateColumn,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
 import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,item,line,label,note,pop,dismiss,pos,toast,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
 import {typeIcon,typeName,viewChange,viewEditor,addChartMeasure,recordChange,propertySettings,chooseColumnType} from './properties.js'
@@ -1021,7 +1021,7 @@ export function newOptions(ctx:DatabaseContext,target:Target){
       item('check',db.default===p.id?L('取消默认','Remove default'):L('设为默认','Set as default'),
         withTemplate(live=>recordChange(live,null,true,()=>db.default=db.default===p.id?'':p.id))),
       item('duplicate',L('创建副本','Duplicate'),withTemplate(live=>recordChange(live,null,true,
-        ()=>{if(S.doc)copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false},true,S.team?.info)}))),
+        ()=>{if(S.doc)copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false},true,copyAccess())}))),
       !p.locked?item('trash',L('删除模板','Delete template'),withTemplate(live=>{
         recordChange(live,p,true,()=>{if(S.doc)trashPage(S.doc,p)})
         if(p.trash&&S.peekId===p.id)S.closePeek?.()

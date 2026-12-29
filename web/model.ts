@@ -138,7 +138,7 @@ export function createDB(doc:NotebookDoc,page:Page,title='新数据库',columns:
   doc.dbs[db.id]=db
   return block('database','',{db:db.id,views})
 }
-type NewRecordAccess=Pick<TeamSessionInfo,'readOnly'|'people'|'public'>
+type NewRecordAccess=Pick<TeamSessionInfo,'readOnly'|'people'|'public'>&{requireBody?:(id:string)=>void}
 export function assignablePerson(p:ChoicePerson){
   return !!p?.id&&!p.disabled&&p.kind!=='anonymous'&&p.role!=='anonymous'
 }
@@ -878,6 +878,7 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false,a
   const prepare=prepareNewRecords(access)
   const mapping=new Map<string,string>(),dbmap=new Map<string,string>(),copiedDbs=new Set<string>(),made:Page[]=[]
   function copy(original:Page,override:Partial<Page>):Page{
+    access?.requireBody?.(original.id)
     const p={...clone(original),id:uid(),updated:Date.now(),created:Date.now(),...override}
     delete p.trash
     if(fromTemplate)delete p.comments

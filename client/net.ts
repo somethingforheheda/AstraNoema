@@ -118,6 +118,7 @@ export const isPublicPath = Boolean(shareBase)
 type RuntimeConfig = import('../public/storage.js').NotebookStore['config'] & {
   yProtocol?: number
   stagedPages?: number
+  bodySearch?: number
   actor?: Readonly<Person> | null
   lab?: boolean
   public?: boolean

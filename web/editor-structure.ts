@@ -5,7 +5,7 @@
 import type {Block, Column, Database, MediaRef, Page, View} from './types.js'
 import type {ChildContent, ColumnPlacementResult, InsertKindOptions, PopoverBox, RectLike} from './editor-commands.js'
 import {commandQuery} from './editor-commands.js'
-import {S, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave, editablePageTarget} from './state.js'
+import {S,copyAccess, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave, editablePageTarget} from './state.js'
 import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, sameBlockSlot, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot,inheritSlot,slotOf,MAX_LEVELS,nestedSlots,levelOf,removeLevel} from './page-layout.js'
@@ -234,7 +234,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     const tree = host.subtree(p, b)
     let copy: Block | undefined
     const duplicate = () => {
-      copy = duplicateTrees(doc, p, tree, L(' 副本', ' copy'), S.team?.info)[0]
+      copy = duplicateTrees(doc, p, tree, L(' 副本', ' copy'), copyAccess())[0]
       return copy
     }
     if(tree.length === 1 && host.duplicateLeaf)host.duplicateLeaf(p, b, duplicate)

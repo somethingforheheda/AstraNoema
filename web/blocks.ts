@@ -1,5 +1,5 @@
 import type {Block,Database,MediaRef,Page,TeamSession,View} from './types.js'
-import {S,change,title,undo,viewOwner,canEditStructure,canArrangeDatabase} from './state.js'
+import {S,copyAccess,change,title,undo,viewOwner,canEditStructure,canArrangeDatabase} from './state.js'
 import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp,clone,same,uid,colors,safeURL,sameBlockSlot,newView} from './model.js'
 import {$,$$,div,span,btn,ib,stop,toast,hasPop,isModal,L,copyText,confirmAction,pop} from './ui.js'
 import {plain,textHTML,cleanHTML,attachmentURL,colorList,privateRefs} from './rich.js'
@@ -554,7 +554,7 @@ function run(p:Page,items:Block[],command:BlockCommand){
   let after:[Block,Block|undefined]|undefined,chosen=items
   change(title(p),()=>{
     if(command==='duplicate'&&doc){
-      chosen=duplicateTrees(doc,p,tree,L(' 副本',' copy'),S.team?.info)
+      chosen=duplicateTrees(doc,p,tree,L(' 副本',' copy'),copyAccess())
       after=[chosen[0],chosen.at(-1)]
     }else if(command==='indent'||command==='outdent'){
       indentTrees(p.blocks,tree,command==='outdent'?-1:1)

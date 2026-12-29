@@ -101,6 +101,16 @@ const title = (p) => p?.title || L("\u672A\u547D\u540D", "Untitled");
 const locked = (p) => !!p?.locked;
 const canManagePage = (p) => !S.team || !!p && !S.team.ended && !S.team.public && S.team.role(p) === 5;
 const canEditStructure = (p) => !S.team || !!p && !S.team.ended && !S.team.public && S.team.role(p) >= 4;
+function copyAccess() {
+  const team = S.team;
+  if (!team?.info) return;
+  const { readOnly, people, public: shared } = team.info;
+  return { readOnly, people, public: shared, requireBody(id) {
+    if (!team.bodyPending?.(id)) return;
+    void team.waitForPages?.([id]);
+    throw Error(L("\u6B63\u5728\u52A0\u8F7D\u5B50\u9875\u9762\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5", "Loading a subpage. Try again shortly."));
+  } };
+}
 function sessionOwner() {
   const { store, team } = S;
   const user = team?.info?.user?.id, space = team?.info?.workspace?.id;
@@ -660,10 +670,15 @@ async function initialize() {
 }
 async function exportAll(doc = S.doc) {
   const { store, team } = S;
-  if (team?.waitForPages?.()) return toast(L("\u9875\u9762\u8FD8\u5728\u52A0\u8F7D\uFF0C\u7A0D\u540E\u53EF\u4EE5\u5907\u4EFD", "Please wait for pages to load before backing up."));
   const { signal } = lifetime;
   if (!store || !doc || team?.ended || !team && signal.aborted) return;
   const valid = currentView();
+  const ready = team?.waitForPages?.();
+  if (ready) {
+    toast(L("\u6B63\u5728\u8BFB\u53D6\u5907\u4EFD\u6240\u9700\u7684\u9875\u9762\u2026", "Loading all pages for backup\u2026"));
+    if (!await ready || !valid() || team?.waitForPages?.())
+      return toast(L("\u5185\u5BB9\u5DF2\u53D8\u5316\u6216\u672A\u52A0\u8F7D\u5B8C\uFF0C\u8BF7\u91CD\u65B0\u5907\u4EFD", "Content changed or is unavailable. Back up again."));
+  }
   const result = await store.backup(clone(doc), (n, total) => {
     if (valid()) toast(L("\u6B63\u5728\u6253\u5305\u9644\u4EF6 ", "Packing files ") + (n + 1) + " / " + total);
   });
@@ -762,4 +777,4 @@ async function showHistory() {
     if (available()) fail(err);
   }
 }
-export {S, activatePage, activeWorkspaceName, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, editablePageTarget, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}
+export {S, activatePage, activeWorkspaceName, afterPageSave, attachTeam, canArrangeDatabase, canDescribeDatabase, canEditStructure, canManagePage, canRedo, canUndo, change, checkConnection, continuedInput, copyAccess, editablePageTarget, editing, exportAll, finishUpload, flush, hasPageAccess, historySelection, initialize, locationFor, locked, page, pageURL, replaceWorkspace, resetPageView, sessionOwner, setPeek, showHistory, statusText, syncOwner, title, typing, undo, viewOwner}

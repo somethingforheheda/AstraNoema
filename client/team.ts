@@ -247,10 +247,8 @@ class Team extends Sync {
     })
     if (!this.public) {
       this.ai.ready()
-      if (!this.waitForPages()) {
-        this.startSearch()
-        void this.checkDrafts().catch(fail)
-      }
+      this.startSearch()
+      void this.checkDrafts().catch(fail)
     }
     if (
       /^[\w-]+$/.test(requested) &&
@@ -339,7 +337,7 @@ class Team extends Sync {
     refresh: import('../public/state.js').Refresh,
     p?: Page,
     group = '',
-    scope: 'page' | 'workspace' | { create: string } = 'workspace',
+    scope: import('./sync-history').EditScope = 'workspace',
     marks?: import('./sync-history').TypingMarks,
     typed?: import('./sync-history').TextEdit,
   ) {

@@ -345,11 +345,30 @@ pub fn page_bodies(s: &Scope, m: &J) -> Result<J> {
     let ids = m["pages"]
         .as_object()
         .ok_or_else(|| err(422, "页面列表格式不正确"))?;
-    need(!s.u.public() && !ids.is_empty() && ids.len() <= 2048)?;
+    let search = m["action"] == "page-matches";
+    // Search transmits clock pairs and small excerpts, never all bodies.
+    need(!s.u.public() && !ids.is_empty() && ids.len() <= if search { 8192 } else { 2048 })?;
     if m["user"] != s.u.id || m["workspace"] != s.site.id || m["access"] != s.cat.epoch {
         return Err(err(409, "工作区已变化，请重新同步"));
     }
+    let term = if search {
+        Some(text(&m["query"], 512, false)?)
+    } else {
+        None
+    };
+    let limit = if term.is_some() {
+        16 * 1024 * 1024
+    } else if m["prefetch"] == true {
+        96 * 1024
+    } else {
+        4 * 1024 * 1024
+    };
+    let literal = term.filter(|q| {
+        q.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c,'一'..='龿'|'㐀'..='䶿'))
+    });
     let mut blocks = Map::new();
+    let mut through = "";
     let mut size = 0;
     let mut st = s.db.prepare_cached("SELECT data FROM pages WHERE id=?")?;
     for (id, version) in ids {
@@ -357,7 +376,10 @@ pub fn page_bodies(s: &Scope, m: &J) -> Result<J> {
             return Err(err(409, "页面已变化，请重新同步"));
         }
         let body: String = st.query_row([id], |r| r.get(0))?;
-        if size > 0 && size + body.len() > 4 * 1024 * 1024 {
+        if term.is_none() && m["prefetch"] == true && body.len() > limit {
+            continue;
+        }
+        if size > 0 && size + body.len() > limit {
             break;
         }
         size += body.len();
@@ -365,10 +387,35 @@ pub fn page_bodies(s: &Scope, m: &J) -> Result<J> {
         if !independent_body(&page) {
             return Err(err(409, "页面已变化，请重新同步"));
         }
-        blocks.insert(id.clone(), page["blocks"].take());
+        through = id;
+        if let Some(term) = term {
+            // A continuous Han/digit phrase cannot be created by inserting
+            // spaces for HTML tags, decoding punctuation or folding case.
+            // A raw candidate still requires an exact match on visible text.
+            if let Some(needle) = literal {
+                if !page["blocks"].items().iter().any(|b| {
+                    b["cells"].yes()
+                        || ["html", "caption", "name", "url"]
+                            .iter()
+                            .any(|key| b[*key].s().contains(needle))
+                }) {
+                    continue;
+                }
+            }
+            if let Some(hit) = crate::page_search::hit(&page, term) {
+                blocks.insert(id.clone(), hit);
+            }
+        } else {
+            blocks.insert(id.clone(), page["blocks"].take());
+        }
     }
     let mut result = json!({"user":s.u.id, "workspace":s.site.id, "access":s.cat.epoch});
-    result["blocks"] = J::Object(blocks);
+    if term.is_some() {
+        result["matches"] = J::Object(blocks);
+        result["through"] = through.into();
+    } else {
+        result["blocks"] = J::Object(blocks);
+    }
     Ok(result)
 }
 

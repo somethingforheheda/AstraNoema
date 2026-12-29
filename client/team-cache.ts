@@ -23,9 +23,13 @@ function cacheFields(info: CacheInfo): CacheInfo {
 }
 
 type Stamp = { rev: number; access: number }
-type Confirmed = Stamp & { doc: Notebook; versions: Version; info: State }
+type Confirmed = Stamp & { doc: Notebook; versions: Version; info: State; deferred?: ReadonlySet<string> }
+// Directory entries are never stored in the page store. Version 2 clients
+// ignore this checkpoint and cold start instead of editing an empty body.
+type DirectoryEntry = { id: string; version: number; header: Page }
 type Manifest = Stamp & {
-  format: 2
+  format: 2 | 3
+  directory?: DirectoryEntry[]
   scopeKey: string
   generation: string
   checkpoint: string
@@ -35,7 +39,7 @@ type Manifest = Stamp & {
   info: CacheInfo
 }
 type Row<T> = { id: string; version: number; value: T; positions?: string }
-export type Cached = Stamp & { pages: Notebook['pages']; dbs: Notebook['dbs']; versions: Version; info: CacheInfo }
+export type Cached = Stamp & { deferredBodies?: string[]; pages: Notebook['pages']; dbs: Notebook['dbs']; versions: Version; info: CacheInfo }
 
 function read<T>(req: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
@@ -76,6 +80,32 @@ export function unpackRows<T extends {id:string}>(ids: string[], versions: Recor
   }
   capture?.(byId)
   return result
+}
+
+function isHeader(page: Page) {
+  return page && !page.db && !page.database && !page.template && !page.trash &&
+    Array.isArray(page.blocks) && page.blocks.length === 0
+}
+
+// Check the disjoint union of stored pages and directory entries, including
+// the clock of each. Losing a directory entry must invalidate the checkpoint.
+export function unpackPages(meta: Pick<Manifest, 'format'|'directory'|'pageOrder'|'versions'|'rev'>, rows: Row<Page>[],
+  capture?: (byId: Map<string, Row<Page>>) => void) {
+  const directory = meta.directory
+  assertValid(meta.format === 2 ? directory === undefined :
+    meta.format === 3 && Array.isArray(directory) && directory.length > 0)
+  const deferredBodies: string[] = []
+  const combined = directory ? rows.slice() : rows
+  for (const {id, version, header} of directory ?? []) {
+    assertValid(isHeader(header) && header.id === id)
+    deferredBodies.push(id)
+    combined.push({id,version,value:header})
+  }
+  const pages = unpackRows(meta.pageOrder, meta.versions.pages, combined, meta.rev, byId => {
+    for (const id of deferredBodies) byId.delete(id)
+    capture?.(byId)
+  })
+  return directory ? {pages, deferredBodies} : {pages}
 }
 
 export class TeamCache {
@@ -286,7 +316,7 @@ export class TeamCache {
     }
   }
 
-  async load(onStamp?: (stamp: Stamp & { sidebarVersion: number }) => void): Promise<Cached | null> {
+  async load(onStamp?: (stamp: Stamp & { sidebarVersion: number }) => void, allowDirectory = false): Promise<Cached | null> {
     try {
       if (!active(this.token)) return null
       const db = await openDb()
@@ -297,7 +327,7 @@ export class TeamCache {
         read(tx.objectStore('meta').get(this.key)).then((header: Manifest | undefined) => {
           // Let the origin check the revision while IndexedDB is cloning page
           // bodies. A failed integrity check still requires a new full sync.
-          if (header?.format === 2 && header.generation === this.token && header.scopeKey === this.key &&
+          if ((header?.format === 2 || allowDirectory && header?.format === 3) && header.generation === this.token && header.scopeKey === this.key &&
               Number.isSafeInteger(header.rev) && header.rev > 0 && Number.isSafeInteger(header.access) &&
               active(this.token)) {
             const version = header.info?.sidebar?.version ?? 0
@@ -311,7 +341,7 @@ export class TeamCache {
       ])
       if (!meta || !active(this.token)) return null
       assertValid(
-        meta.format === 2 && meta.scopeKey === this.key && meta.generation === this.token && meta.checkpoint,
+        (meta.format === 2 || allowDirectory && meta.format === 3) && meta.scopeKey === this.key && meta.generation === this.token && meta.checkpoint,
       )
       assertValid(Number.isSafeInteger(meta.rev) && meta.rev > 0 && Number.isSafeInteger(meta.access))
       const result: Cached = {
@@ -319,8 +349,8 @@ export class TeamCache {
         access: meta.access,
         info: meta.info,
         versions: meta.versions,
-        pages: unpackRows(meta.pageOrder, meta.versions.pages, pages, meta.rev, rows => {
-          if (pages.length >= 350) this.loaded = { access: meta.access, rows }
+        ...unpackPages(meta, pages, rows => {
+          if (meta.pageOrder.length >= 350) this.loaded = { access: meta.access, rows }
         }),
         dbs: unpackRows(meta.dbIds, meta.versions.dbs, dbs, meta.rev),
       }
@@ -367,28 +397,40 @@ export class TeamCache {
       const next = state()
       if (!next || next.info.public || next.info.user.id !== this.user) return
       const { rev, access, doc, versions, info } = next
-      const trusted = previous?.format === 2 && previous.generation === this.token
+      const trusted = (previous?.format === 2 || previous?.format === 3) &&
+        previous.scopeKey === this.key && previous.generation === this.token
       // A server restore can legitimately invalidate the exact checkpoint
       // we read. A late tab may never replace a newer tab's checkpoint.
       const replacingOwn = this.rebuild && previous?.checkpoint === this.checkpoint && !!this.checkpoint
       if (trusted && !replacingOwn && (previous.rev > rev || previous.access > access)) return
-      // If another tab already committed this revision, adopt its durable
-      // checkpoint without rewriting thousands of unchanged records.
+      // Two tabs can have different complete pages at the same revision.
+      // Keep the union only within the same generation, access and page clocks.
+      const reuse = trusted && !this.rebuild && previous.access === access
+      const missing = new Set(reuse ? previous.directory?.map(row => row.id) : undefined)
+      const gained = reuse && previous.directory?.some(row => !next.deferred?.has(row.id))
       if (
         trusted &&
-        !this.rebuild &&
-        previous.access === access &&
+        reuse && !gained &&
         previous.rev === rev &&
         (previous.info.sidebar?.version || 0) >= (info.sidebar?.version || 0)
       ) {
         this.checkpoint = previous.checkpoint
         return
       }
-      const replace =
-        this.rebuild || !trusted || previous.checkpoint !== this.checkpoint || previous.access !== access
+      const replace = !reuse || previous.checkpoint !== this.checkpoint && previous.rev !== rev
       if (replace) removeScope(tx, this.key)
+      const directory: DirectoryEntry[] = []
+      for (const id of next.deferred ?? []) {
+        const header = doc.pages[id], version = versions.pages[id]
+        assertValid(header?.id === id && isHeader(header))
+        // Never replace a confirmed, equally current page from another tab
+        // with a header. Incremental writes below leave its row untouched.
+        if (!replace && !missing.has(id) && previous.versions.pages[id] === version) continue
+        directory.push({id,version,header})
+      }
       const meta: Manifest = {
-        format: 2,
+        format: directory.length ? 3 : 2,
+        ...(directory.length ? { directory } : {}),
         scopeKey: this.key,
         generation: this.token,
         checkpoint: crypto.randomUUID(),
@@ -415,7 +457,12 @@ export class TeamCache {
           const version = versions[k][id]
           const value = doc[k][id]
           assertValid(value?.id === id && Number.isSafeInteger(version) && version > 0 && version <= rev)
-          if (replace || previous.versions[k][id] !== version) {
+          if (k === 'pages' && next.deferred?.has(id)) {
+            if (!replace && previous.versions.pages[id] !== version && !missing.has(id))
+              table.delete(this.key + '\0' + id)
+            continue
+          }
+          if (replace || previous.versions[k][id] !== version || k === 'pages' && missing.has(id)) {
             let positions: string | undefined
             if (withPositions && k === 'pages' && ids.length >= 350 && info.roles[id]) {
               if (prepared && first?.access === access && first.rev === rev)
@@ -502,6 +549,8 @@ export function restoreSnapshot(cached: Cached, delta: Increment, me: Identity):
     Object.assign(doc[k], delta.doc[k])
     Object.assign(result.versions[k], delta.versions[k])
   }
+  const deferred = cached.deferredBodies?.filter(id => !Object.hasOwn(delta.doc.pages, id))
+  if (deferred?.length) result.deferredBodies = deferred
   mergeAccess(result, delta)
   return result
 }

@@ -3,7 +3,7 @@ import type {Block,Column,Database,MediaRef,NotebookDoc,Page,View} from './types
 import type {DirectoryFileLike} from './archive.js'
 import {pageFont, type PageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
+import {S,sessionOwner,activeWorkspaceName,title,change,replaceWorkspace,exportAll,flush,pageURL,hasPageAccess,editablePageTarget,afterPageSave} from './state.js'
 import {importFingerprint,openReceipt} from './import-receipt.js'
 import {openSourceImport} from './source-import.js'
 import type {ImportReceipt} from './import-receipt.js'
@@ -204,16 +204,22 @@ function collectSubpages(root: Page,seen: Set<string>=new Set()): Page[]{
   const doc=S.doc
   if(!doc)return out
   seen.add(root.id)
-  const visit=(parent: Page): void=>{
-    const direct=Object.values(doc.pages)
-      .filter(x=>x&&!x.db&&!x.template&&!trashed(doc,x)&&x.parent===parent.id&&!seen.has(x.id))
-    for(const child of direct){
-      seen.add(child.id)
-      out.push(child)
-      visit(child)
-    }
+  const children=new Map<string,Page[]>()
+  for(const row of Object.values(doc.pages)){
+    if(!row?.parent||row.db||row.template||row.trash)continue
+    let group=children.get(row.parent)
+    if(!group)children.set(row.parent,group=[])
+    group.push(row)
   }
-  visit(root)
+  const stack=[...(children.get(root.id)||[])].reverse()
+  while(stack.length){
+    const child=stack.pop()!
+    if(seen.has(child.id)||trashed(doc,child))continue
+    seen.add(child.id)
+    out.push(child)
+    const items=children.get(child.id)
+    if(items)for(let i=items.length-1;i>=0;i--)stack.push(items[i])
+  }
   return out
 }
 function escHTML(s: unknown): string{
@@ -353,11 +359,16 @@ function exportCSV(ctx: ExportContext): void{
   saveText((live.db.title||'Database')+' - '+live.v.name+'.csv','\ufeff'+formatSafeCSV(matrix(live),','),'text/csv')
 }
 function exportMenu(p: Page): void{
-  if(S.team?.waitForPages?.()){
-    toast(L('正在载入其余页面，完成后可以导出','Pages are still loading. Export will be available shortly.'))
+  const current=sessionOwner(),doc=S.doc,access=S.team?.access
+  const valid=()=>current()&&S.doc===doc&&S.team?.access===access&&doc?.pages[p.id]===p&&hasPageAccess(p)
+  if(!valid())return
+  if(S.team?.bodyPending?.(p.id)){
+    void S.team.waitForPages?.([p.id])?.then(ok=>{
+      if(ok&&valid()&&!S.team?.bodyPending?.(p.id))exportMenu(p)
+      else if(current())toast(L('页面已变化，请重新打开','Page changed. Open it again.'))
+    }).catch(reportTransferError)
     return
   }
-  const doc=S.doc
   const dbs=p.blocks.filter((b): b is TransferBlock & {db: string}=>b.type==='database'&&Boolean(b.db&&doc?.dbs[b.db]))
   const subs=collectSubpages(p)
   let fmt='md'
@@ -399,7 +410,24 @@ function exportMenu(p: Page): void{
   }
   const picker=select(options,fmt,(v: string)=>{fmt=v;refreshUI()},'input',{label:L('导出格式','Export format')})
   refreshUI()
-  const runExport=(): void=>{
+  const runExport=async()=>{
+    const whole=fmt==='ink'||fmt==='zip'
+    const ids=!whole&&includeSubs&&(fmt==='md'||fmt==='html')?[p.id,...subs.map(page=>page.id)]:[p.id]
+    const ready=whole?S.team?.waitForPages?.():ids.some(id=>S.team?.bodyPending?.(id))?S.team?.waitForPages?.(ids):undefined
+    const rev=S.rev,edit=S.editSerial
+    if(ready){
+      submit.disabled=true
+      picker.disabled=true
+      descEl.textContent=L('正在读取导出所需的页面…','Loading the pages to export…')
+      const ok=await ready
+      if(!submit.isConnected)return
+      if(!ok||rev!==S.rev||edit!==S.editSerial||ids.some(id=>S.team?.bodyPending?.(id))||
+          whole&&S.team?.waitForPages?.()){
+        closeModal()
+        return toast(L('内容已变化或加载中断，请重新导出','Content changed or could not load. Export again.'))
+      }
+    }
+    if(!valid())return closeModal()
     closeModal()
     if(fmt==='md'){
       saveText(title(p)+'.md',toMarkdownBundle(p,includeSubs),'text/markdown')
@@ -418,10 +446,11 @@ function exportMenu(p: Page): void{
       void exportAll().catch(reportTransferError)
     }
   }
+  const submit=btn('download',L('导出','Export'),()=>void runExport().catch(reportTransferError),'btn primary')
   modal([
     modalHead(L('导出','Export')+' · '+title(p)),
     div('modal-body stack export-form',field(L('导出格式','Export format'),picker),subWrap,descEl),
-    div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),btn('download',L('导出','Export'),runExport,'btn primary')),
+    div('modal-foot',btn(null,L('取消','Cancel'),closeModal,'btn border'),submit),
   ],{width:480})
 }
 function requireImportReady(){

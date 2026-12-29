@@ -500,6 +500,7 @@ export interface TeamAIExtension {
   [key: string]: unknown
 }
 
+export type DeferredHit = {at:number; length:number; count:number; detail:string; block:string}
 export interface TeamSearchIndex {
   incoming: (pageId: string) => Page[] | undefined
   cancel?: () => void
@@ -511,7 +512,9 @@ export interface TeamSearchIndex {
 export interface TeamSession {
   bodyPending?: (id: string) => boolean
   requestPage?: (id: string) => void
-  waitForPages?: () => Promise<boolean> | undefined
+  matchPages?: (query:string, eligible:readonly Page[]) => Promise<Map<string,DeferredHit>|null> | undefined
+  cancelPageSearch?: () => void
+  waitForPages?: (ids?: readonly string[]) => Promise<boolean> | undefined
   importScope?: () => Promise<import('./import-receipt.js').ReceiptScope|undefined> | undefined
   readonly public: boolean
   readonly ended?: boolean

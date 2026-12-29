@@ -1,5 +1,6 @@
 import { WorkspaceSearch } from './search'
 import { PageQueue } from './page-queue'
+import { isRecord } from './values'
 import {
   buildCommitBody, emptyDelta, isId, mergeAccess, type Changes, type Commit, type CreateInSpace, type Cursor,
   type FullSnapshot, type Identity, type PresencePeer, type PresenceSignal, type Snapshot,
@@ -178,19 +179,24 @@ export class Sync {
   set ended(value: boolean) { if (value) this.session.end() }
 
   protected startSearch() {
-    const scope = !this.dirty && !this.pending && !this.paused && !this.pages
+    if (this.pages && config.bodySearch !== 1) return
+    const scope = !this.dirty && !this.pending && !this.paused
       ? this.cache?.searchScope(S.rev, this.access) : undefined
-    this.searchIndex.start(scope)
+    this.searchIndex.start(scope, !!this.pages)
   }
 
   private pages?: PageQueue
   private awaitingBodies = false
   bodyPending(id: string) { return this.pages?.has(id) === true }
-  waitForPages() { return this.pages?.ready }
+  waitForPages(ids?: readonly string[]) { return ids ? this.pages?.ensure(ids) : this.pages?.drain() }
+  matchPages(query: string, eligible: readonly Page[]) {
+    return this.pages?.search(query, new Set(eligible.map(page => page.id)))
+  }
+  cancelPageSearch() { this.pages?.cancelSearch() }
   importScope() { return this.public || !this.session.live ? undefined : this.cache?.importScope() }
   requestPage(id: string) { this.pages?.prioritize(id) }
 
-  private startBodies(ids: string[]) {
+  private startBodies(ids: string[], restored: boolean) {
     const session = this.session
     const user = this.info.user.id, workspace = this.info.workspace?.id ?? '', access = this.access
     const current = () => session.live && this.pages === queue && this.access === access &&
@@ -222,10 +228,14 @@ export class Sync {
         this.apply(head)
       },
       retrying: () => toast('其余页面加载中断，联网后将继续'),
+      progress: (ids, draining) => {
+        this.searchIndex.invalidate(ids)
+        if (!draining) this.scheduleCacheWrite()
+      },
       done: () => this.completeBodies(queue),
-    })
+    }, config.bodySearch === 1)
     this.pages = queue
-    queue.wake()
+    queue.start(restored)
   }
 
   private renderLoaded(id: string) {
@@ -348,6 +358,19 @@ export class Sync {
     const epoch = this.session.epoch
     const drafts = await cache.recoverable(this.access, S.rev, registryFloor(this.info))
     for (const edit of drafts) {
+      if (this.pages) {
+        if (!cache.valid() || !this.session.live || this.session.epoch !== epoch || isModal()) return
+        // Only a simple journal can be replayed without the workspace graph.
+        // In particular, never compare an empty placeholder with a real edit.
+        const pages = edit.delta?.pages
+        const ids = Object.keys(pages ?? {})
+        if (ids.length !== 1 || Object.keys(edit.delta ?? {}).length !== 1 || !S.doc.pages[ids[0]] ||
+            S.doc.pages[ids[0]].database || S.doc.pages[ids[0]].db || !isRecord(pages) || !pages[ids[0]]) {
+          void this.pages.drain()
+          return
+        }
+        if (!await this.pages.ensure(ids) || this.bodyPending(ids[0])) return
+      }
       if (!cache.valid() || !this.session.live || this.session.epoch !== epoch || this.dirty || this.pending || this.paused || isModal()) return
       const plan = () => planDraft(edit, S.doc, this.versions, this.info, S.rev, this.access)
       let candidate
@@ -383,7 +406,8 @@ export class Sync {
         this.recovered = edit
         const restoredSpaces = next.createSpaces ? Object.entries(next.createSpaces) : []
         for (const [pid, sid] of restoredSpaces) this.pendingSpaces.set(pid, sid)
-        this.change('恢复本机草稿', () => applyChanges(S.doc, next.delta!), true)
+        const target = this.pages && S.doc.pages[Object.keys(next.delta!.pages ?? {})[0]]
+        this.change('恢复本机草稿', () => applyChanges(S.doc, next.delta!), true, target, '', target ? 'page' : 'workspace')
         for (const [pid] of restoredSpaces) {
           if (!Object.hasOwn(S.doc.pages, pid)) this.pendingSpaces.delete(pid)
         }
@@ -428,9 +452,10 @@ export class Sync {
     }
   }
   private scheduleCacheWrite(full = false, urgent = false) {
-    if (this.pages) return
-    this.cache?.schedule(() => !!this.pages || !this.session.live || !S.base || this.public ? null : {
+    if (this.pages && config.bodySearch !== 1) return
+    this.cache?.schedule(() => !this.session.live || !S.base || this.public ? null : {
       rev: S.rev, access: this.access, doc: S.base, versions: this.versions, info: this.info,
+      deferred: this.pages?.missing(),
     }, full, urgent)
   }
   saveCacheMeta() {
@@ -516,7 +541,7 @@ export class Sync {
       sync = Promise.all([this.transport.pull({ since: rev, access, sidebarVersion }), this.transport.readIdentity()])
       // A corrupt local entry will abandon this speculative response.
       void sync.catch(() => {})
-    })
+    }, config.bodySearch === 1 && config.stagedPages === 1)
     if (!current()) return
     let head: FullSnapshot | undefined
     let restored = false
@@ -557,7 +582,7 @@ export class Sync {
     this.pruneWorkspaces(head)
     synchronizeAssets(head, undefined, membershipAsOf(head))
     this.cache?.beginJournal(S.store.tab)
-    if (deferred?.length) this.startBodies(deferred)
+    if (deferred?.length) this.startBodies(deferred, restored)
     if (!restored || head.rev !== cached?.rev || head.sidebar?.version !== cached?.info.sidebar?.version)
       this.scheduleCacheWrite(!restored, !!cached && !restored)
     this.status('saved')
@@ -633,6 +658,7 @@ export class Sync {
     if (p && S.doc.pages[p.id] !== p) return
     if (this.pages && (p && this.pages.has(p.id) || !p && scope === 'workspace')) {
       if (p) this.requestPage(p.id)
+      else void this.pages.drain()
       toast('正在载入页面内容，请稍后重试')
       return
     }
@@ -662,8 +688,10 @@ export class Sync {
     else if (this.baseShallow) edit.detach(S.base)
     try {
       fn()
-      if (this.pages && !edit.ids && edit.changedWhere(S.doc, id => this.bodyPending(id)))
+      if (this.pages && !edit.ids && edit.changedWhere(S.doc, id => this.bodyPending(id))) {
+        void this.pages.drain()
         throw Error('其他页面还在加载，请稍后重试')
+      }
     } catch (error) {
       if (!this.session.live) return
       syncOwner.install(edit.rollback(S.doc))
@@ -871,7 +899,7 @@ export class Sync {
       toast('等待页面正文加载后再保存')
       if (!this.awaitingBodies) {
         this.awaitingBodies = true
-        void this.pages.ready.then(ok => { if (ok && this.session.live) void this.flush() })
+        void this.pages.drain().then(ok => { if (ok && this.session.live) void this.flush() })
       }
       return
     }

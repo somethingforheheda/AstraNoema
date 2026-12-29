@@ -9,7 +9,10 @@ import type { Data, Notebook, Page, State, Version } from './net'
 
 type Point = { page: string; bid?: string; anchor: number; focus: number; peek?: boolean }
 export type TypingMarks = { before: Point; after: Point; session?: number }
-export type EditScope = 'page' | 'workspace' | { create: string }
+// loaded uses the full history snapshot, but only for commands that know
+// their read set and have already hydrated it. changedWhere still fences
+// every pending page against any attempted modification.
+export type EditScope = 'page' | 'workspace' | 'loaded' | { create: string | readonly string[] }
 export type HistoryEntry = {
   a: Changes
   b: Changes
@@ -72,8 +75,13 @@ function singleCell(doc: Notebook, page: Page, hint: unknown) {
 function affectedPages(doc: Notebook, page: Page | undefined, scope: EditScope, hint: unknown) {
   if (page && (page.database || page !== doc.pages[page.id])) return
   if (page && (scope === 'page' || singleCell(doc, page, hint))) return [page.id]
-  if (typeof scope === 'object' && scope?.create && !doc.pages[scope.create])
-    return page ? [page.id, scope.create] : [scope.create]
+  if (typeof scope === 'object' && scope?.create) {
+    // A clip creates a snapshot and possibly its notes page atomically.
+    // A collision cannot turn a new ID into an implicit edit target.
+    const added = typeof scope.create === 'string' ? [scope.create] : scope.create
+    if (added.length && new Set(added).size === added.length && added.every(id => id && !doc.pages[id]))
+      return page ? [page.id, ...added] : [...added]
+  }
 }
 
 function projection(doc: Notebook, ids?: string[]): Notebook {

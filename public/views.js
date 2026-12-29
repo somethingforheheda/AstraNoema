@@ -1,5 +1,5 @@
 // Auto-generated from web/views.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title, pageURL, viewOwner} from './state.js'
+import {S, copyAccess, change, title, pageURL, viewOwner} from './state.js'
 import {column, viewDateColumn, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
 import {$, $$, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu, pageIcon} from './ui.js'
 import {typeIcon, typeName, viewChange, viewEditor, addChartMeasure, recordChange, propertySettings, chooseColumnType} from './properties.js'
@@ -1269,7 +1269,7 @@ function newOptions(ctx, target) {
         null,
         true,
         () => {
-          if (S.doc) copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false }, true, S.team?.info);
+          if (S.doc) copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false }, true, copyAccess());
         }
       ))),
       !p.locked ? item("trash", L("\u5220\u9664\u6A21\u677F", "Delete template"), withTemplate((live) => {

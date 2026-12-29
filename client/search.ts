@@ -43,13 +43,15 @@ export class WorkspaceSearch {
   private records = false
   private closed = false
 
-  start(snapshot?: SearchSnapshot) {
+  start(snapshot?: SearchSnapshot, partial = false) {
     if (this.worker || this.closed || typeof __BL_SEARCH_MODULE__ === 'undefined' || typeof Worker === 'undefined' ||
         !S.doc || !S.team || S.team.public || S.team.ended || Object.keys(S.doc.pages).length < 350) return
     try {
       this.snapshot = snapshot
       this.access = snapshot ? S.team.access : undefined
-      if (snapshot && typeof SharedWorker === 'function') {
+      // Two partially hydrated views at the same revision may have different
+      // sets of loaded pages. Their workers must never publish a full index.
+      if (snapshot && !partial && typeof SharedWorker === 'function') {
         try {
           this.shared = new SharedWorker(__BL_SEARCH_MODULE__, { type: 'module', name: snapshot.name })
           this.phase = 'opening'
@@ -352,7 +354,7 @@ export class WorkspaceSearch {
       const db = databaseId(live)
       this.track(id, p)
       this.links.index(id, live, db ? S.doc.dbs[db] : undefined)
-      if (this.phase !== 'reuse') {
+      if (this.phase !== 'reuse' && !S.team.bodyPending?.(id)) {
         const plain = live && plainText(live)
         if (plain !== undefined) batch.push([id, plain])
         else {

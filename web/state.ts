@@ -69,6 +69,18 @@ export const canEditStructure=(p?:Page|null)=>!S.team||!!p&&!S.team.ended&&!S.te
 type PageLink = Pick<Page,'id'>
 // A search, a picker or a backlink menu belongs to one mounted view.
 // Edits within that view are allowed, but permissions must be rechecked.
+// Duplicating a block, database or template can recursively copy a child
+// note. Never let a directory-only page become an empty, writable copy.
+export function copyAccess(){
+  const team=S.team
+  if(!team?.info)return
+  const {readOnly,people,public:shared}=team.info
+  return {readOnly,people,public:shared,requireBody(id:string){
+    if(!team.bodyPending?.(id))return
+    void team.waitForPages?.([id])
+    throw Error(L('正在加载子页面，请稍后重试','Loading a subpage. Try again shortly.'))
+  }}
+}
 export function sessionOwner(){
   const {store,team}=S
   const user=team?.info?.user?.id,space=team?.info?.workspace?.id
@@ -255,7 +267,7 @@ function keepDraft(){
   store.draft({base:S.rev,doc,label:reason}).catch(()=>{})
 }
 
-type EditScope='page'|'workspace'|{create:string}
+type EditScope='page'|'workspace'|'loaded'|{create:string|readonly string[]}
 export function change(label:string|undefined,fn:()=>void,refresh:Refresh=true,p:Page|null|undefined=editing(),
                        group='',scope:EditScope='workspace',marks?:TypingMarks){
   return applyChange(label,fn,refresh,p,group,scope,marks)
@@ -613,10 +625,15 @@ export async function initialize(){
 
 export async function exportAll(doc=S.doc){
   const {store,team}=S
-  if(team?.waitForPages?.())return toast(L('页面还在加载，稍后可以备份','Please wait for pages to load before backing up.'))
   const {signal}=lifetime
   if(!store||!doc||team?.ended||(!team&&signal.aborted))return
   const valid=currentView()
+  const ready=team?.waitForPages?.()
+  if(ready){
+    toast(L('正在读取备份所需的页面…','Loading all pages for backup…'))
+    if(!await ready||!valid()||team?.waitForPages?.())
+      return toast(L('内容已变化或未加载完，请重新备份','Content changed or is unavailable. Back up again.'))
+  }
   const result=await store.backup(clone(doc),(n,total)=>{
     if(valid())toast(L('正在打包附件 ','Packing files ')+(n+1)+' / '+total)
   })

@@ -1,9 +1,9 @@
-import {S,activeWorkspaceName,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,canDescribeDatabase,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
+import {S,copyAccess,activeWorkspaceName,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,canDescribeDatabase,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection,currentCollection,watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
 import type {CollectionRule} from './collection-schema.js'
-import {phraseWeight} from './search-rank.js'
+import {phraseWeight,matchWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
@@ -12,7 +12,7 @@ import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,i
 import {plain} from './rich.js'
 
 import {setupSideMotion,slideSidebar,pulse,flashCopied,positions,reorder,motionPreference,reveal,animateUI} from './motion.js'
-import type {Column,Database,NotebookDoc,Page,View} from './types.js'
+import type {Column,Database,DeferredHit,NotebookDoc,Page,View} from './types.js'
 
 type MenuAnchor=Element|MouseEvent|Pick<DOMRect,'top'|'left'|'right'|'bottom'|'height'|'width'>
 type SearchOptions={
@@ -74,7 +74,7 @@ function newNote(parent:Page|null=null,database=false,kind='',initialTitle=''){
       p.title=dayKey();p.icon='📔'
       p.blocks=[block('h2',L('今天的重点','Focus')),block('todo'),block('h2',L('随想','Thoughts')),block(),block('h2',L('今天的收获','Reflections')),block()]
     }
-  },false,parent,'',database?'workspace':{create:p.id})
+  },false,parent,'',database?'loaded':{create:p.id})
   if(S.doc.pages[p.id]!==p)return
   S.navigate(p,{focus:true})
   return p
@@ -122,9 +122,28 @@ function duplicate(p:Page){
   if(S.doc.pages[p.id]!==p||trashed(S.doc,p)){
     return toast(L('页面已变化，请重新选择要复制的页面。','The page changed. Select it again to duplicate it.'))
   }
-  if(S.team?.waitForPages?.()){
-    toast(L('请等其余页面加载完成后再创建副本','Please wait for all pages to load before duplicating.'))
-    return
+  if(S.team?.bodyPending){
+    const children=new Map<string,string[]>()
+    for(const row of Object.values(S.doc.pages)){
+      if(!row.parent||row.trash)continue
+      let items=children.get(row.parent)
+      if(!items)children.set(row.parent,items=[])
+      items.push(row.id)
+    }
+    const branch=new Set([p.id])
+    for(const id of branch)for(const child of children.get(id)||[])branch.add(child)
+    if(p.parent)branch.add(p.parent)
+    const pending=Array.from(branch).filter(id=>S.team?.bodyPending?.(id))
+    if(pending.length){
+      const current=viewOwner(),rev=S.rev,serial=S.editSerial
+      void S.team.waitForPages?.(pending)?.then(ok=>{
+        if(!current())return
+        if(ok&&S.rev===rev&&S.editSerial===serial&&S.doc?.pages[p.id]===p&&
+           pending.every(id=>!S.team?.bodyPending?.(id)))duplicate(p)
+        else toast(L('页面已变化或未完全载入，请重新选择','Page changed or could not load. Select it again.'))
+      }).catch(fail)
+      return
+    }
   }
   // A record belongs to its source database even when the detail page
   // was opened directly. Subitems keep their original record parent.
@@ -140,11 +159,11 @@ function duplicate(p:Page){
     }
     let created=''
     change(L('创建副本','Duplicate'),()=>{
-      const next=copyPage(doc,p,{title:title(p)+L(' 副本',' copy'),locked:false},true,team?.info)
+      const next=copyPage(doc,p,{title:title(p)+L(' 副本',' copy'),locked:false},true,copyAccess())
       created=next.id
       if(!next.template)moveTo(db.order,next.id,p.id,true)
       invalidateDB(db,doc)
-    },'db:'+db.id,null)
+    },'db:'+db.id,null,'','loaded')
     if(created)afterPageSave(created,entry=>entry.db===db.id&&entry.parent===parent.id,entry=>S.navigate(entry))
     return
   }
@@ -155,14 +174,14 @@ function duplicate(p:Page){
   let copy:Page|undefined
   change(L('创建副本','Duplicate'),()=>{
     if(!S.doc)return
-    const next:Page=copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false,...(targetParent?{}:{parent:null})},true,S.team?.info)
+    const next:Page=copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false,...(targetParent?{}:{parent:null})},true,copyAccess())
     copy=next
     if(targetParent){
       const blocks=targetParent.blocks
       const idx=blocks.findIndex(b=>b.page===p.id)
       blocks.splice(idx<0?blocks.length:idx+1,0,block('page','',{page:next.id}))
     }
-  },false,null)
+  },false,null,'','loaded')
   if(copy)S.navigate(copy)
 }
 function movablePage(p:Page){
@@ -571,6 +590,19 @@ export function searchBatch(candidates:readonly Page[],q:string,order:ReadonlyMa
 function contents(p:Page){
   return S.doc?pageSearchText(S.doc,p):''
 }
+// Lowercasing can expand a scalar (e.g. İ). Keep relevance offsets in
+// folded UTF-16 units and convert only the few visible display ranges.
+function sourceOffset(text:string,lower:string,at:number,end=false){
+  if(text.length===lower.length)return at
+  let units=0,visible=0
+  for(const char of text){
+    if(units===at)return visible
+    units+=char.toLowerCase().length
+    if(at<units)return visible+(end?char.length:0)
+    visible+=char.length
+  }
+  return visible
+}
 function highlightText(source:string, q:string){
   if(!q)return source
   const text=String(source||'')
@@ -580,17 +612,19 @@ function highlightText(source:string, q:string){
   const parts: (string|HTMLElement)[]=[]
   let pos=0, found=idx
   while(found>=0&&parts.length<12){
-    if(found>pos)parts.push(text.slice(pos,found))
-    parts.push(h('mark','search-hit',text.slice(found,found+term.length)))
-    pos=found+term.length
-    found=lower.indexOf(term,pos)
+    const start=sourceOffset(text,lower,found)
+    const stop=sourceOffset(text,lower,found+term.length,true)
+    if(start>pos)parts.push(text.slice(pos,start))
+    if(stop>pos)parts.push(h('mark','search-hit',text.slice(Math.max(pos,start),stop)))
+    pos=stop
+    found=lower.indexOf(term,found+term.length)
   }
   if(pos<text.length)parts.push(text.slice(pos))
   return parts
 }
 export {hasPageAccess}
 export function search(initial='',opts:SearchOptions = {}){
-  const belongs=viewOwner(),index=S.team?.searchIndex
+  const belongs=viewOwner(),index=S.team?.searchIndex,team=S.team
   const headline=opts.title|| (opts.library?L('页面库','Library'):L('搜索','Search'))
   const rule=opts.collection
   const allowed=()=>{
@@ -662,6 +696,7 @@ export function search(initial='',opts:SearchOptions = {}){
     openWhenReady=0
     drawnKey=''
     S.team?.searchIndex?.cancel?.()
+    team?.cancelPageSearch?.()
     results.setAttribute('aria-busy','false')
     results.replaceChildren()
     askAI?.classList.remove('current')
@@ -717,17 +752,29 @@ export function search(initial='',opts:SearchOptions = {}){
     const rawQ=box.value.trim(), q=searchTerm(rawQ)
     if(!q)S.team?.searchIndex?.cancel?.()
     const ranked=sort.value==='relevance'
-    const bodies=q?S.team?.waitForPages?.():undefined
-    const work=q&&(bodies?bodies.then(async ok=>{
+    const filter=kind.value
+    const favorites=filter==='fav'?new Set(S.doc?.favorites):null
+    const candidates=filter==='all'?all:all.filter(p=>matchesKind(p,filter,favorites))
+    team?.cancelPageSearch?.()
+    // Unloaded independent notes have no links, databases or unresolved
+    // properties. Keep title hits instant and fetch only matching snippets.
+    let remote:Map<string,DeferredHit>|null=null
+    const query=q&&team?.matchPages?.(q,candidates)
+    // A body can arrive between the worker reply and a slower page search.
+    // Recheck those pages locally even if the worker started before arrival.
+    const missing=query?new Set(candidates.filter(p=>team?.bodyPending?.(p.id)).map(p=>p.id)):undefined
+    const bodies=q&&!query?team?.waitForPages?.():undefined
+    const work=q&&(query?Promise.all([query,index?.find(q)]).then(([rows,hits])=>{
+      remote=rows
+      return hits??null
+    }):bodies?bodies.then(async ok=>{
       // Wait for indexing to start after the last batch. A superseded query
       // must not cancel the query that replaced it, or inherit its Enter.
       await Promise.resolve()
       if(!ok||id!==sequence||!box.isConnected||!usable()||stale())return null
       return S.team?.searchIndex?.find(q,ranked)??null
     }):S.team?.searchIndex?.find(q,ranked))
-    const filter=kind.value
-    const favorites=filter==='fav'?new Set(S.doc?.favorites):null
-    const candidates=filter==='all'?all:all.filter(p=>matchesKind(p,filter,favorites))
+    const pendingHit=(p:Page)=>remote&&team?.bodyPending?.(p.id)?remote.get(p.id):undefined
     const batch=searchBatch(candidates,q,order,sort.value)
     const {matches}=batch
     let count=0,limit=80
@@ -750,10 +797,14 @@ export function search(initial='',opts:SearchOptions = {}){
       const fragment=document.createDocumentFragment()
       while(count<Math.min(limit,matches.length)){
         const {p,at}=matches[count++]
-        let detail=''
-        if(at>=0){
+        let detail=pendingHit(p)?.detail||''
+        if(at>=0&&!detail){
           const s=textById.get(p.id)??contents(p)
-          detail=(at>20?'…':'')+s.slice(Math.max(0,at-20),at+80)
+          const visible=sourceOffset(s,s.toLowerCase(),at)
+          let start=Math.max(0,visible-20),stop=visible+80
+          if(/[\uDC00-\uDFFF]/.test(s.charAt(start)))start++
+          if(/[\uDC00-\uDFFF]/.test(s.charAt(stop)))stop--
+          detail=(start?'…':'')+s.slice(start,stop)
         }
         const trailParts=ancestors(S.doc,p.id).slice(0,-1).filter(hasPageAccess).map(title)
         if(p.db&&S.doc?.dbs[p.db])trailParts.push(S.doc.dbs[p.db].title||L('未命名数据库','Untitled database'))
@@ -764,7 +815,11 @@ export function search(initial='',opts:SearchOptions = {}){
           (e:MouseEvent)=>{
             const live=resolveHit(p)
             if(!live||!S.doc)return
-            const hit=at>=0&&!opts.pick?searchTarget(S.doc,live,q):{}
+            if(stale()&&pendingHit(live)){
+              draw(undefined,undefined,true)
+              return
+            }
+            const hit=at>=0&&!opts.pick?(pendingHit(live)??searchTarget(S.doc,live,q)):{}
             if(!hit&&!title(live).toLowerCase().includes(q)){
               toast(L('内容已更新，搜索结果已刷新','Content changed. Search results refreshed.'))
               draw(undefined,undefined,true)
@@ -773,6 +828,15 @@ export function search(initial='',opts:SearchOptions = {}){
             const block=hit?.block
             if(!opts.pick&&(e.ctrlKey||e.metaKey)){
               window.open(pageURL(live,block?{block}:{}),'_blank','noopener')
+              return
+            }
+            if(opts.pick&&team?.bodyPending?.(live.id)){
+              void team.waitForPages?.([live.id])?.then(ok=>{
+                if(id!==sequence||!box.isConnected||!usable())return
+                if(!ok||stale()||team.bodyPending?.(live.id))return draw(undefined,undefined,true)
+                const verified=resolveHit(live)
+                if(verified){closeModal();opts.pick?.(verified)}
+              }).catch(fail)
               return
             }
             closeModal()
@@ -790,13 +854,21 @@ export function search(initial='',opts:SearchOptions = {}){
     function finish(hits?:Map<string,number>|null){
       const initial=!waiting||!count
       waiting=false
-      const weights=ranked&&hits?new Map(Array.from(hits.keys(),(key,i)=>[key,hits.size-i] as const)):null
+      const weights=ranked&&hits&&!query?new Map(Array.from(hits.keys(),(key,i)=>[key,hits.size-i] as const)):null
       batch.appendBody(p=>{
-        if(hits)return hits.get(p.id)??-1
+        if(remote&&team?.bodyPending?.(p.id))return remote.get(p.id)?.at??-1
+        if(hits&&!missing?.has(p.id))return hits.get(p.id)??-1
         let text=textById.get(p.id)
         if(text===undefined){text=contents(p);textById.set(p.id,text)}
         return text.toLowerCase().indexOf(q)
-      },ranked?(p,at)=>weights?.get(p.id)??phraseWeight(textById.get(p.id)?.toLowerCase()??'',q,at):undefined)
+      },ranked?(p,at)=>{
+        const hit=pendingHit(p)
+        if(hit)return matchWeight(hit.length,hit.count,at)
+        if(weights)return weights.get(p.id)??0
+        const text=textById.get(p.id)??contents(p)
+        textById.set(p.id,text)
+        return phraseWeight(text.toLowerCase(),q,at)
+      }:undefined)
       results.setAttribute('aria-busy','false')
       appendRows()
       const matchedActions=q&&quickActions.length?quickActions.filter(a=>(a.name+' '+a.keys).toLowerCase().includes(q)).slice(0,5):[]
@@ -822,7 +894,15 @@ export function search(initial='',opts:SearchOptions = {}){
     results.append(busy)
     void work.then(hits=>{
       if(id!==sequence||!box.isConnected||!usable()||searchTerm(box.value)!==q)return
-      if(stale())return draw(undefined,undefined,true)
+      // Full recovery after a server downgrade replaces the placeholders
+      // without necessarily advancing the workspace revision.
+      if(stale()||query&&remote===null){
+        const open=openWhenReady===id
+        draw(undefined,undefined,true)
+        if(open&&waiting)openWhenReady=sequence
+        else if(open&&usable())$('.search-item.current',results)?.click()
+        return
+      }
       busy.remove()
       finish(hits)
     })
@@ -839,6 +919,7 @@ export function search(initial='',opts:SearchOptions = {}){
     waiting=false
     openWhenReady=0
     index?.cancel?.()
+    team?.cancelPageSearch?.()
   }})
   if(rule){
     let day=dayKey()

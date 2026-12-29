@@ -2,7 +2,7 @@
 import {codeSpan, encodeTableCell} from './markdown-inline.js'
 import {pageFont} from './page-fonts.js'
 import {cancelUpload} from './storage.js'
-import {S, activeWorkspaceName, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
+import {S, sessionOwner, activeWorkspaceName, title, change, replaceWorkspace, exportAll, flush, pageURL, hasPageAccess, editablePageTarget, afterPageSave} from './state.js'
 import {importFingerprint, openReceipt} from './import-receipt.js'
 import {openSourceImport} from './source-import.js'
 import {clone, col, createDB, block, newPage, row, types, readOnly, display, visibleCols, delimited, setCell, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
@@ -235,15 +235,22 @@ function collectSubpages(root, seen = /* @__PURE__ */ new Set()) {
   const doc = S.doc;
   if (!doc) return out;
   seen.add(root.id);
-  const visit = (parent) => {
-    const direct = Object.values(doc.pages).filter((x) => x && !x.db && !x.template && !trashed(doc, x) && x.parent === parent.id && !seen.has(x.id));
-    for (const child of direct) {
-      seen.add(child.id);
-      out.push(child);
-      visit(child);
-    }
-  };
-  visit(root);
+  const children = /* @__PURE__ */ new Map();
+  for (const row2 of Object.values(doc.pages)) {
+    if (!row2?.parent || row2.db || row2.template || row2.trash) continue;
+    let group = children.get(row2.parent);
+    if (!group) children.set(row2.parent, group = []);
+    group.push(row2);
+  }
+  const stack = [...children.get(root.id) || []].reverse();
+  while (stack.length) {
+    const child = stack.pop();
+    if (seen.has(child.id) || trashed(doc, child)) continue;
+    seen.add(child.id);
+    out.push(child);
+    const items = children.get(child.id);
+    if (items) for (let i = items.length - 1; i >= 0; i--) stack.push(items[i]);
+  }
   return out;
 }
 function escHTML(s) {
@@ -411,11 +418,16 @@ function exportCSV(ctx) {
   saveText((live.db.title || "Database") + " - " + live.v.name + ".csv", "\uFEFF" + formatSafeCSV(matrix(live), ","), "text/csv");
 }
 function exportMenu(p) {
-  if (S.team?.waitForPages?.()) {
-    toast(L("\u6B63\u5728\u8F7D\u5165\u5176\u4F59\u9875\u9762\uFF0C\u5B8C\u6210\u540E\u53EF\u4EE5\u5BFC\u51FA", "Pages are still loading. Export will be available shortly."));
+  const current = sessionOwner(), doc = S.doc, access = S.team?.access;
+  const valid = () => current() && S.doc === doc && S.team?.access === access && doc?.pages[p.id] === p && hasPageAccess(p);
+  if (!valid()) return;
+  if (S.team?.bodyPending?.(p.id)) {
+    void S.team.waitForPages?.([p.id])?.then((ok) => {
+      if (ok && valid() && !S.team?.bodyPending?.(p.id)) exportMenu(p);
+      else if (current()) toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00", "Page changed. Open it again."));
+    }).catch(reportTransferError);
     return;
   }
-  const doc = S.doc;
   const dbs = p.blocks.filter((b) => b.type === "database" && Boolean(b.db && doc?.dbs[b.db]));
   const subs = collectSubpages(p);
   let fmt = "md";
@@ -460,7 +472,23 @@ function exportMenu(p) {
     refreshUI();
   }, "input", { label: L("\u5BFC\u51FA\u683C\u5F0F", "Export format") });
   refreshUI();
-  const runExport = () => {
+  const runExport = async () => {
+    const whole = fmt === "ink" || fmt === "zip";
+    const ids = !whole && includeSubs && (fmt === "md" || fmt === "html") ? [p.id, ...subs.map((page) => page.id)] : [p.id];
+    const ready = whole ? S.team?.waitForPages?.() : ids.some((id) => S.team?.bodyPending?.(id)) ? S.team?.waitForPages?.(ids) : void 0;
+    const rev = S.rev, edit = S.editSerial;
+    if (ready) {
+      submit.disabled = true;
+      picker.disabled = true;
+      descEl.textContent = L("\u6B63\u5728\u8BFB\u53D6\u5BFC\u51FA\u6240\u9700\u7684\u9875\u9762\u2026", "Loading the pages to export\u2026");
+      const ok = await ready;
+      if (!submit.isConnected) return;
+      if (!ok || rev !== S.rev || edit !== S.editSerial || ids.some((id) => S.team?.bodyPending?.(id)) || whole && S.team?.waitForPages?.()) {
+        closeModal();
+        return toast(L("\u5185\u5BB9\u5DF2\u53D8\u5316\u6216\u52A0\u8F7D\u4E2D\u65AD\uFF0C\u8BF7\u91CD\u65B0\u5BFC\u51FA", "Content changed or could not load. Export again."));
+      }
+    }
+    if (!valid()) return closeModal();
     closeModal();
     if (fmt === "md") {
       saveText(title(p) + ".md", toMarkdownBundle(p, includeSubs), "text/markdown");
@@ -479,10 +507,11 @@ function exportMenu(p) {
       void exportAll().catch(reportTransferError);
     }
   };
+  const submit = btn("download", L("\u5BFC\u51FA", "Export"), () => void runExport().catch(reportTransferError), "btn primary");
   modal([
     modalHead(L("\u5BFC\u51FA", "Export") + " \xB7 " + title(p)),
     div("modal-body stack export-form", field(L("\u5BFC\u51FA\u683C\u5F0F", "Export format"), picker), subWrap, descEl),
-    div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), btn("download", L("\u5BFC\u51FA", "Export"), runExport, "btn primary"))
+    div("modal-foot", btn(null, L("\u53D6\u6D88", "Cancel"), closeModal, "btn border"), submit)
   ], { width: 480 });
 }
 function requireImportReady() {

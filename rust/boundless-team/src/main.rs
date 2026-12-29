@@ -20,6 +20,7 @@ mod markdown;
 mod mcp;
 mod oauth;
 mod overlay;
+mod page_search;
 mod preferences;
 mod projection;
 mod reach;

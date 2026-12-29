@@ -30,8 +30,8 @@ function sourcePages(key:string){
   }
   return pages.sort((a,b)=>a.id.localeCompare(b.id))
 }
-async function completePages(check:Check){
-  const ready=S.team?.waitForPages?.()
+async function completePages(check:Check,ids?:readonly string[]){
+  const ready=S.team?.waitForPages?.(ids)
   if(ready&&!await ready)throw notReady()
   check()
 }
@@ -39,10 +39,7 @@ async function previewSource(source:Source,check:Check,citation?:Citation):Promi
   const key=await sourceKey(sourcePath(),source)
   check()
   const pending=Object.keys(S.doc!.pages).filter(id=>sourceRole(id,key)&&S.team?.bodyPending?.(id))
-  if(pending.length){
-    for(const id of pending)S.team?.requestPage?.(id)
-    await completePages(check)
-  }
+  if(pending.length)await completePages(check,pending)
   const pages=sourcePages(key),before=JSON.stringify(pages)
   const plan=await planSource(source,key,pages,citation)
   check()
@@ -84,6 +81,8 @@ async function commitSource(preview:Preview,check:Check){
     if(!existing&&Object.hasOwn(S.doc!.pages,notebook.id))throw sourceConflict()
     await receipt?.prepare(notebook.id)
     assertCurrent()
+    const added=[...(existing?[]:[notebook.id]),...(snapshot?[snapshot.id]:[])]
+    const scope=!S.doc!.home?'workspace':added.length?{create:added}:'page'
     let applied=false
     change(L('剪藏与批注','Capture source and notes'),()=>{
       const doc=S.doc!
@@ -97,7 +96,7 @@ async function commitSource(preview:Preview,check:Check){
       if(snapshot)doc.pages[snapshot.id]=snapshot
       if(!doc.home)doc.home=notebook.id
       applied=true
-    },false,null)
+    },false,existing||null,'',scope)
     if(!applied)throw notReady()
     const ids=[notebook.id,...pages.filter(p=>p.id!==notebook.id).map(p=>p.id),...(snapshot?[snapshot.id]:[])]
     try{await receipt?.submitted(ids)}finally{await flush()}
@@ -224,7 +223,7 @@ export function openSourceImport(file?:File){
   }
 
   async function versions(){
-    await completePages(check)
+    await completePages(check,Object.keys(S.doc!.pages).filter(id=>/^sv1[a-f0-9]{32}/.test(id)))
     const current=S.pageId||''
     const family=current.match(/^s[nv]1([a-f0-9]{32})/)?.[1]
     const related=(id:string)=>Number(!!family&&id.startsWith('sv1'+family))
@@ -319,7 +318,9 @@ export function openSourceImport(file?:File){
     body.scrollTop=0
     footer.replaceChildren(status,grow(),btn(null,L('返回','Back'),()=>{message('');form()},'btn border'),
       btn(null,writes?L('确认导入','Import'):L('打开批注','Open notes'),()=>task(async()=>{
-        await completePages(check)
+        // The first-ever note also initializes home. Other imports are
+        // limited to verified pages from this particular source family.
+        if(!S.doc?.home)await completePages(check)
         await flush()
         check()
         if(S.team&&!await S.team.connected())throw notReady()

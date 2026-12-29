@@ -3,7 +3,7 @@ import type {Anchor, DatabaseBlock, DatabaseContext as SharedDatabaseContext, Da
 import type {SummaryColumnMetrics, SummaryItem} from './database-summary.js'
 import {SUMMARY_GROUP_HEIGHT, hasActiveSummary} from './database-summary.js'
 import {findMountedCellElement} from './database-selection.js'
-import {S, title, pageURL, viewOwner, canDescribeDatabase} from './state.js'
+import {S,copyAccess, title, pageURL, viewOwner, canDescribeDatabase} from './state.js'
 import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB, sourceBlock} from './model.js'
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
 import {canSetRelation, editCell, viewChange, recordChange} from './properties.js'
@@ -423,7 +423,7 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
       const props=seedForView(doc,db,filteredView(ctx),options.group,options.day,template?.props,name)
       if(options.props)Object.assign(props,clone(options.props))
       const nextPage: Page=template
-        ?copyPage(doc,template,{title:name,template:false,locked:false,props},true,S.team?.info)
+        ?copyPage(doc,template,{title:name,template:false,locked:false,props},true,copyAccess())
         :row(doc,db,name,props,{},S.team?.info)
       if(template)invalidateDB(db,doc)
       created.page=nextPage

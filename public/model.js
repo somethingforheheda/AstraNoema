@@ -859,6 +859,7 @@ function copyGraph(doc, withChildren, fromTemplate = false, access) {
   const prepare = prepareNewRecords(access);
   const mapping = /* @__PURE__ */ new Map(), dbmap = /* @__PURE__ */ new Map(), copiedDbs = /* @__PURE__ */ new Set(), made = [];
   function copy(original, override) {
+    access?.requireBody?.(original.id);
     const p = { ...clone(original), id: uid(), updated: Date.now(), created: Date.now(), ...override };
     delete p.trash;
     if (fromTemplate) delete p.comments;

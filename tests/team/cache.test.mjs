@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   write: false,
   format: 'esm',
 })
-const { unpackRows, restoreSnapshot } = await import(
+const { unpackRows, unpackPages, restoreSnapshot } = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')
 )
 const makeRow = (id, version) => ({ id, version, value: { id, title: 'Note ' + id } })
@@ -65,6 +65,37 @@ test('hydration applies both maps and the fresh identity but keeps unchanged ite
   assert.equal(result.versions.dbs.tasks, 6)
   assert.equal(result.user.id, 'owner')
 })
+test('directory headers are disjoint from editable rows and carry an independent page clock', () => {
+  const meta = {format:3, rev:4, versions:state().versions, pageOrder:['a','b'],
+    directory:[{id:'a',version:3,header:{id:'a',blocks:[]}}]}
+  const b = makeRow('b',4)
+  let cached
+  const entries = unpackPages(meta,[b], rows => { cached = [...rows.keys()] })
+  assert.deepEqual(cached,['b'])
+  assert.deepEqual(entries.deferredBodies,['a'])
+  assert.deepEqual(Object.keys(entries.pages),['a','b'])
+  assert.equal(unpackPages({...meta,format:2,directory:undefined},[makeRow('a',3),b]).deferredBodies,undefined)
+  for (const patch of [
+    m=>{m.format=2},m=>{m.directory=[]},m=>{m.directory[0].version++},
+    m=>{m.directory[0].header.blocks=[{id:'text'}]},m=>{m.directory[0].header.db='tasks'},
+    m=>{m.directory[0].header.id='b'},m=>{m.directory[0].header.trash=1},
+  ]) {
+    const bad = structuredClone(meta)
+    patch(bad)
+    assert.throws(()=>unpackPages(bad,[b]))
+  }
+  assert.throws(()=>unpackPages(meta,[makeRow('a',3)]))
+  assert.throws(()=>unpackPages(meta,[makeRow('a',3),b]))
+})
+
+test('warm server increments materialize only changed directory entries', () => {
+  const cached = {...state(),deferredBodies:['a','b']}
+  const current = restoreSnapshot(cached,changes(),user)
+  assert.equal(current.doc.pages.a.title,'After')
+  assert.deepEqual(current.deferredBodies,['b'])
+  assert.equal(restoreSnapshot({...state(),deferredBodies:['a']},changes(),user).deferredBodies,undefined)
+})
+
 test('a stale, anonymous, mismatched or partial delta cannot be used to prime a write', () => {
   assert.throws(() => restoreSnapshot(state(), changes(), { ...user, public: true }))
   for (const patch of [
