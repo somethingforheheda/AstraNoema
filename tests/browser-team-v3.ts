@@ -65,16 +65,12 @@ try {
       const panel = page.locator('.bl-settings-inner')
       const setup = panel.locator('.mc-setup')
       await setup.waitFor()
-      assert.equal(await setup.locator('[aria-pressed=true]').innerText(), '桌面端')
+      assert.equal(await setup.locator('strong').innerText(), '连接 AI 客户端')
       assert.ok(!(await panel.innerText()).includes('/mcp'))
       assert.equal(await panel.locator('input[readonly]').count(), 0)
-      for (const [width, mode] of [
-        [1440, 'desktop'],
-        [375, 'cli'],
-        [375, 'desktop'],
-      ]) {
+      let prompt = ''
+      for (const width of [1440, 375]) {
         await page.setViewportSize({ width, height: 800 })
-        await setup.locator('[data-mode=' + mode + ']').click()
         await page.evaluate(() => {
           window.copiedPrompt = ''
         })
@@ -82,15 +78,16 @@ try {
         const text = await page.evaluate(() => window.copiedPrompt)
         assert.ok(text.includes(origin) && text.includes('workspace_info'))
         assert.ok(!text.includes(origin + '/mcp') && !text.includes('codex mcp add'))
-        assert.equal(text.includes('--enable secret_auth_storage'), mode === 'desktop')
-        assert.equal(await setup.locator('[aria-pressed=true]').getAttribute('data-mode'), mode)
+        assert.ok(text.includes('OAuth') && !text.includes('--enable secret_auth_storage'))
+        if (prompt) assert.equal(text, prompt)
+        prompt = text
         assert.ok(await setup.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
       }
       const tokenButton = panel.getByText('创建个人令牌', { exact: true })
       assert.equal(await tokenButton.isVisible(), false)
       await panel.locator('.mc-advanced summary').click()
       assert.equal(await tokenButton.isVisible(), true)
-      console.log('PASS desktop and CLI prompts on desktop and mobile, hidden endpoint and advanced tokens')
+      console.log('PASS shared client setup prompt on desktop and mobile, hidden endpoint and advanced tokens')
     } finally {
       await page.context().close()
     }
