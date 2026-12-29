@@ -349,11 +349,12 @@ def merge(base, mine, theirs, path=()):
         if key in ("order", "templates", "favorites", "columnOrder", "hidden") and all(
             isinstance(z, str) for a in (base, mine, theirs) for z in a
         ):
-            keep = set(base) & set(mine) & set(theirs)
+            base_ids = set(base)
+            keep = base_ids & set(mine) & set(theirs)
             return _with_path(
                 path,
                 order_merge,
-                *[[i for i in a if i not in base or i in keep] for a in (base, mine, theirs)],
+                *[[i for i in a if i not in base_ids or i in keep] for a in (base, mine, theirs)],
             )
     raise Problem("这里也被其他人改过，请对照后再保存", 409, path=".".join(path))
 

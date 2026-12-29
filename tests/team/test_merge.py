@@ -115,3 +115,25 @@ def test_inline_math_remains_atomic_between_two_independent_edits():
     assert concurrent(base, "A" + base, base + "B") == "A" + base + "B"
     plain = Runs('<span contenteditable="false">ordinary</span>')
     assert "contenteditable" not in str(plain.attrs)
+
+
+@pytest.mark.parametrize("field", ["order", "templates", "favorites", "hidden", "columnOrder"])
+def test_large_order_reuses_base_membership_and_keeps_independent_insertions(field):
+    class Order(list):
+        scanned = 0
+
+        def __contains__(self, item):
+            self.scanned += 1
+            return super().__contains__(item)
+
+    base = Order(f"row{i}" for i in range(2048))
+    left = [base[0], "after-first", *base[1:]]
+    right = [*base[:-1], "before-last", base[-1]]
+    want = [base[0], "after-first", *base[1:-1], "before-last", base[-1]]
+    assert merge({field: base}, {field: left}, {field: right}) == {field: want}
+    assert base.scanned == 0
+
+    # A removed row cannot be restored by a concurrent insertion.
+    left = [*base[:5], *base[6:]]
+    assert merge({field: base}, {field: left}, {field: right})[field] == [*left[:-1], "before-last", left[-1]]
+    assert base.scanned == 0
