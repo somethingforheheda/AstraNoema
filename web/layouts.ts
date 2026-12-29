@@ -1084,8 +1084,26 @@ function chart(ctx:DatabaseContext){
   const groups:Groups=entries.map(e=>[e.key,e.items])
   const values=entries.map(e=>e.value)
   const fmtVal=(val:unknown)=>val===''||val==null?'—':formatNumber(val,data)
-  const max=Math.max(1,...values.map(x=>Math.abs(Number(x)||0)))
-  const total=values.reduce<number>((s,x)=>s+Math.abs(Number(x)||0),0)
+  const nums=values.map(x=>Number.isFinite(Number(x))?Number(x):0)
+  const low=Math.min(0,...nums),high=Math.max(0,...nums)
+  const signed=low<0
+  // Scale the endpoints first so equal and opposite large values cannot
+  // overflow the range. Each group uses the same zero and the same unit.
+  const unit=Math.max(-low,high)||1
+  const extent=high/unit-low/unit||1
+  const percent=(n:number)=>n/unit/extent*100+'%'
+  const zero=percent(-low)
+  const bar=(i:number,vertical=false)=>{
+    const n=nums[i]
+    const length=percent(Math.abs(n))
+    const origin=percent(Math.min(n,0)-low)
+    const prefix=vertical?'col':'bar'
+    const fill=h('div',{class:prefix+'-fill'+(n<0?' negative':''),
+      style:vertical?{height:length,bottom:origin,background:palette[i]}:{width:length,left:origin,background:palette[i]}})
+    const space=div(prefix+'-space',fill)
+    if(signed)space.style.setProperty('--chart-zero',zero)
+    return space
+  }
   const palette=groups.map(([key],i)=>'var(--t-'+(prop?.options?.find(o=>o.name===key)?.color||['blue','green','orange','purple','yellow','pink','red','brown','gray'][i%9])+')')
   const panel=div('chart-panel')
   const measureTitle=data?(chartAggLabel(aggMode)+' · '+data.name):L('记录数','Count')
@@ -1116,23 +1134,24 @@ function chart(ctx:DatabaseContext){
     return it
   }))
   if(v.chart==='donut'){
-    const sum=formatNumber(values.reduce<number>((a,b)=>a+(Number(b)||0),0),data)
+    const total=nums.reduce((a,b)=>a+b,0)
+    const sum=formatNumber(total,data)
     const amount=span('donut-num',sum)
     amount.style.setProperty('--digits',String(Math.max(1,sum.length)))
     const disk=div('donut',div('donut-core',amount,span('muted',L('合计','Total'))))
     let offset=0
-    const stops=values.map((n,i)=>{
-      const previous=offset;offset+=Math.abs(Number(n)||0)/(total||1)*100
+    const stops=signed?[]:nums.map((n,i)=>{
+      const previous=offset;offset+=n/(total||1)*100
       return palette[i]+' '+previous+'% '+offset+'%'
     })
-    disk.style.background=total?'conic-gradient('+stops.join(',')+')':'var(--hover)'
+    disk.style.background=!signed&&total?'conic-gradient('+stops.join(',')+')':'var(--hover)'
+    if(signed)panel.append(div('chart-note muted',L('数据含负数，仅显示合计和各组数值。切换到条形图可查看正负方向。','Negative values are present. Showing totals and values only. Use bars to compare directions.')))
     panel.append(div('donut-view',disk,legend))
   }else if(v.chart==='line'){
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
     svg.setAttribute('class','line-chart')
     const make=(name:'text'|'line'|'circle'|'polyline',attrs:Record<string,string|number>)=>{const node=document.createElementNS('http://www.w3.org/2000/svg',name);for(const [k,val] of Object.entries(attrs))node.setAttribute(k,String(val));svg.append(node);return node}
-    const nums=values.map(x=>Number(x)||0)
-    const lo=Math.min(...nums,0),hi=Math.max(...nums,1)
+    const lo=low,hi=Math.max(high,1)
     // Leave space for long axis labels without measuring a detached SVG.
     let extraLeft=0
     for(let i=0;i<5;i++){
@@ -1153,18 +1172,18 @@ function chart(ctx:DatabaseContext){
     })
     panel.append(svg,legend)
   }else if(v.chart==='column'){
-    panel.append(div('column-chart',groups.map(([key],i)=>{
+    panel.append(div('column-chart'+(signed?' signed':''),groups.map(([key],i)=>{
       const it=btn(null,[
         span('col-val',fmtVal(values[i])),
-        div('col-space',h('div',{class:'col-fill',style:{height:Math.max(2,Math.abs(Number(values[i])||0)/max*100)+'%',background:palette[i]}})),
+        bar(i,true),
         div('col-name',groupLabel(ctx,prop,key))
       ],(_e:MouseEvent,t:HTMLButtonElement)=>show(i,t),'col-item')
       it.style.setProperty('--i',String(Math.min(i,10)))
       return it
     })))
   }else{
-    panel.append(div('bar-chart',groups.map(([key],i)=>{
-      const it=btn(null,[div('bar-name',groupLabel(ctx,prop,key)),div('bar-space',h('div',{class:'bar-fill',style:{width:Math.abs(Number(values[i])||0)/max*100+'%',background:palette[i]}})),span('bar-value',fmtVal(values[i]))],(_e:MouseEvent,t:HTMLButtonElement)=>show(i,t),'bar-item')
+    panel.append(div('bar-chart'+(signed?' signed':''),groups.map(([key],i)=>{
+      const it=btn(null,[div('bar-name',groupLabel(ctx,prop,key)),bar(i),span('bar-value',fmtVal(values[i]))],(_e:MouseEvent,t:HTMLButtonElement)=>show(i,t),'bar-item')
       it.style.setProperty('--i',String(Math.min(i,10)))
       return it
     })))
@@ -1180,14 +1199,18 @@ function validateFormField(c:Column,raw:unknown){
   if(c.type==='url'&&!safeURL(s))return L('请输入有效的网址（如 https://…）','Enter a valid URL')
   return ''
 }
-function formChoices(c:Column){
+function formChoices(c:Column,selected:string[]=[]){
   if(c.type==='multi')return {items:(c.options||[]).map(o=>[o.name,o.name])}
   if(c.type==='person'&&S.team?.info.people){
     return {items:S.team.info.people.filter((u:Person)=>!u.disabled&&u.kind!=='anonymous').map((u:Person)=>[u.id,u.name])}
   }
   if(c.type==='relation'){
     const ids=c.target?S.doc?.dbs[c.target]?.order||[]:[]
-    const items=ids.slice(0,FORM_RELATION_CAP).map(id=>S.doc?.pages[id]).filter((p):p is Page=>!!p&&!p.trash).map(p=>[p.id,title(p)])
+    // A peer inserting a record at the top should not evict a choice just
+    // because it moved past the list cap. Only keep still-accessible IDs.
+    const shown=new Set(ids.slice(0,FORM_RELATION_CAP))
+    for(const id of selected)if(ids.includes(id))shown.add(id)
+    const items=[...shown].map(id=>S.doc?.pages[id]).filter((p):p is Page=>!!p&&!p.trash&&p.db===c.target).map(p=>[p.id,title(p)])
     return {items,total:ids.length}
   }
 }
@@ -1199,12 +1222,14 @@ export function clearMountedForms(){mountedForms=new WeakMap()}
 function form(ctx:DatabaseContext){
   const {doc,team}=S
   const formCols=ctx.cols.filter(c=>!readOnly.includes(c.type))
-  const fields=formCols.map(c=>({c,choices:formChoices(c)}))
-  const key=JSON.stringify([pref.lang,ctx.access,ctx.locked,ctx.orderLocked,ctx.configLocked,ctx.expanded,
-    team?.info.user?.id,team?.info.readOnly?.[ctx.db.id],ctx.db.id,ctx.db.page,ctx.v,fields])
+  // A new access revision elsewhere, host text edits and refreshed relation
+  // choices preserve the draft. Changes of identity or write scope do not.
+  const key=JSON.stringify([pref.lang,ctx.locked,ctx.orderLocked,ctx.expanded,
+    team?.info.workspace?.id,team?.info.user?.id,team?.info.readOnly?.[ctx.db.id],
+    ctx.p.id,ctx.b.id,ctx.db.id,ctx.db.page,ctx.v.id,ctx.v.layout,formCols])
   const prior=ctx.root?.ownerDocument.querySelector<HTMLFormElement>('.database[data-block="'+CSS.escape(ctx.b.id)+'"] > .db-canvas > form.data-form')
+  const focused=document.activeElement
   if(prior&&mountedForms.get(prior)?.(ctx,key)){
-    const focused=document.activeElement
     if(focused instanceof HTMLElement&&prior.contains(focused))queueMicrotask(()=>{
       if(focused.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true})
     })
@@ -1215,8 +1240,10 @@ function form(ctx:DatabaseContext){
   const banner=div('form-feedback')
   banner.hidden=true
   let submitted:Page|undefined
+  const refreshChoices:(()=>void)[]=[]
   mountedForms.set(root,(next,nextKey)=>{
-    if(key!==nextKey||S.doc!==doc||S.team!==team||ctx.p!==next.p||ctx.b!==next.b||ctx.v!==next.v)return false
+    if(key!==nextKey||S.doc!==doc||S.team!==team)return false
+    for(const refresh of refreshChoices)refresh()
     if(submitted&&(doc?.pages[submitted.id]!==submitted||submitted.trash)){
       banner.hidden=true
       banner.replaceChildren()
@@ -1226,7 +1253,8 @@ function form(ctx:DatabaseContext){
     return true
   })
   const controls=div('stack form-fields')
-  for(const {c,choices} of fields){
+  for(const c of formCols){
+    const choices=formChoices(c)
     let fieldNode:HTMLElement
     const errEl=div('form-error')
     errEl.hidden=true
@@ -1253,15 +1281,45 @@ function form(ctx:DatabaseContext){
       resetters.push(draw)
     }else if(c.type==='check')fieldNode=checkbox(false,write,c.name)
     else if(choices){
-      const {items,total}=choices
-      fieldNode=div('form-multi',items.map(([k,text])=>h('label','row',checkbox(false,(on:boolean)=>{
-        const existing=props[c.id]
-        const arr=Array.isArray(existing)?existing.filter((x):x is string=>typeof x==='string'):[]
-        write(on?[...arr,k]:arr.filter(x=>x!==k))
-      },text),c.type==='multi'?labelFor(c,k):c.type==='person'?span('row',icon('person',14),text):text)))
-      if(total!==undefined&&total>FORM_RELATION_CAP){
-        fieldNode.append(note(L('已显示前 '+FORM_RELATION_CAP+' 条，共 '+total+' 条记录','Showing first '+FORM_RELATION_CAP+' of '+total+' records')))
+      fieldNode=div('form-multi')
+      const selected=()=>{
+        const current=props[c.id]
+        return Array.isArray(current)?current.filter((x):x is string=>typeof x==='string'):[]
       }
+      let previous=''
+      const nodes=new Map<string,HTMLElement>()
+      const renderChoices=(list:typeof choices)=>{
+        const signature=JSON.stringify(list)
+        if(signature===previous)return
+        previous=signature
+        const {items,total}=list
+        const available=new Set(items.map(([k])=>k))
+        const old=selected(),kept=old.filter(k=>available.has(k))
+        if(kept.length!==old.length){
+          write(kept)
+          errEl.textContent=L('有选项已失效并移除，请核对其余选择。','Some choices are no longer available and were removed. Review your selection.')
+          errEl.hidden=false
+        }
+        const rows=items.map(([k,text])=>{
+          const existing=nodes.get(k)
+          if(existing&&existing.querySelector('input')?.getAttribute('aria-label')===text)return existing
+          const tick=checkbox(kept.includes(k),(on:boolean)=>{
+            const arr=selected()
+            write(on?[...arr,k]:arr.filter(x=>x!==k))
+            errEl.hidden=true
+          },text)
+          const option=h('label','row',tick,c.type==='multi'?labelFor(c,k):c.type==='person'?span('row',icon('person',14),text):text)
+          nodes.set(k,option)
+          return option
+        })
+        for(const k of nodes.keys())if(!available.has(k))nodes.delete(k)
+        fieldNode.replaceChildren(...rows)
+        if(total!==undefined&&total>FORM_RELATION_CAP){
+          fieldNode.append(note(L('已显示 '+items.length+' 条，共 '+total+' 条记录','Showing '+items.length+' of '+total+' records')))
+        }
+      }
+      renderChoices(choices)
+      if(c.type!=='multi')refreshChoices.push(()=>renderChoices(formChoices(c,selected())||{items:[]}))
     }else if(tagTypes.includes(c.type)){
       const picker=select([['',L('选择选项…','Select…'),{placeholder:true}],...(c.options||[]).map(o=>[o.name,o.name,{color:o.color}])],'',write,'input',{label:c.name})
       fieldNode=picker
@@ -1310,6 +1368,7 @@ function form(ctx:DatabaseContext){
     for(const k of Object.keys(rawInputs))delete rawInputs[k]
     for(const el of Object.values(errors)){el.textContent='';el.hidden=true}
     for(const reset of resetters)reset()
+    for(const refresh of refreshChoices)refresh()
     banner.hidden=false
     submitted=p
     banner.className='form-feedback success'

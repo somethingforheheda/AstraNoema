@@ -392,6 +392,20 @@
 .col-val{min-width:44px;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;line-height:1.2}
 .col-space{width:100%;height:176px;display:flex;align-items:flex-end;justify-content:center}
 .col-fill{width:min(44px,74%);border-radius:5px 5px 0 0;transition:height .2s ease}
+.chart-note{font-size:13px;line-height:1.6;margin-bottom:14px}
+.bar-space,.col-space{position:relative}
+.bar-space{height:22px;min-width:0}
+.bar-fill,.col-fill{position:absolute}
+.signed .bar-space::after,.signed .col-space::after{content:"";position:absolute;pointer-events:none;background:var(--muted);opacity:.72}
+.signed .bar-space::after{left:var(--chart-zero);top:-4px;bottom:-4px;width:1px}
+.signed .col-space::after{bottom:var(--chart-zero);left:0;right:0;height:1px}
+.signed .bar-fill.negative{border-radius:4px 0 0 4px;transform-origin:right}
+.signed .col-fill.negative{border-radius:0 0 5px 5px;transform-origin:top}
+@supports(grid-template-columns:subgrid){
+  .bar-chart.signed{display:grid;grid-template-columns:minmax(0,22%) minmax(0,1fr) minmax(48px,max-content);column-gap:12px}
+  .bar-chart.signed .bar-item{display:grid;grid-template-columns:subgrid;grid-column:1/-1;column-gap:inherit}
+  .bar-chart.signed .bar-name{width:100%;min-width:0}
+}
 .col-name{contain:inline-size;width:100%;text-align:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .donut-view{display:flex;align-items:center;gap:14px 7%;justify-content:center;flex-wrap:wrap}.donut{aspect-ratio:1;width:min(214px,100%);border-radius:50%;display:grid;place-items:center}
 .donut-core{container-type:inline-size;width:65%;height:65%;border-radius:50%;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center}

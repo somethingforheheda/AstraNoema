@@ -989,3 +989,193 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
     }
   })
 })
+
+test('a live form keeps compatible drafts and drops only unavailable choices before submission', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { authenticated } = await newOwner(base)
+    const admin = await apiClient(base, authenticated)
+    const member = await joinMember(base, admin, 'form_writer', 'Writer')
+    const grant = (page, role) => admin('grant', { page, target: member.id, role })
+    const update = async patch => {
+      const { rev, access, versions, doc } = await admin('sync')
+      await admin('commit', { since: rev, access, versions, request: randomUUID(), delta: patch(doc) })
+    }
+    const host = (id, name, db, layout) => mkPage(id, name, null, [{
+      id: 'block_' + id, type: 'database', html: '', db, views: [mkView('view_' + id, name, layout)],
+    }])
+    const title = mkCol('title', 'title', 'Subject')
+    const project = (id, name, num) => mkPage(id, name, 'projects', [], { db: 'projects_db', num })
+    await update(() => ({
+      pages: {
+        intake: host('intake', 'Intake', 'issues', 'form'),
+        projects: host('projects', 'Projects', 'projects_db', 'table'),
+        alpha: project('alpha', 'Alpha', 1),
+        extra: mkPage('extra', 'Separate material', null, [{ id: 'text_extra', type: 'text', html: 'Elsewhere' }]),
+      },
+      dbs: {
+        issues: { id: 'issues', page: 'intake', title: 'Issues', seq: 0, order: [], templates: [], columns: [
+          title, mkCol('detail', 'text', 'Details'), mkCol('project', 'relation', 'Project', { target: 'projects_db' }),
+        ] },
+        projects_db: { id: 'projects_db', page: 'projects', title: 'Projects', seq: 1, order: ['alpha'], templates: [], columns: [title] },
+      },
+    }))
+    await grant('projects', 4)
+    await grant('intake', 4)
+    const p = await openPage(browser, base, member.cookie)
+    const errors = []
+    p.on('pageerror', e => errors.push(e.message))
+    p.setDefaultTimeout(8000)
+    await p.emulateMedia({ reducedMotion: 'reduce' })
+    await p.goto(base + '/#/intake')
+    await waitForEditor(p, 'intake')
+    const form = p.locator('form.data-form')
+    const subject = form.locator('input[required]')
+    const description = form.locator('textarea')
+    const alpha = form.getByRole('checkbox', { name: 'Alpha', exact: true })
+    await subject.fill('Keep this title')
+    await alpha.check()
+    await description.fill('Keep the description')
+    const assertDraft = async () => {
+      assert.equal(await subject.inputValue(), 'Keep this title')
+      assert.equal(await description.inputValue(), 'Keep the description')
+      assert.equal(await alpha.isChecked(), true)
+    }
+    const linked = p.waitForResponse(async r => r.url() === base + '/api/team' &&
+      r.request().postDataJSON()?.action === 'sync' && !!(await r.json()).doc?.pages?.extra)
+    await grant('extra', 4)
+    await linked
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await assertDraft()
+    await update(doc => {
+      const intake = doc.pages.intake
+      intake.blocks.unshift({ id: 'info', type: 'text', html: 'Added by a peer' })
+      return { pages: { intake } }
+    })
+    await p.getByText('Added by a peer', { exact: true }).first().waitFor()
+    await assertDraft()
+    assert.equal(await description.evaluate(el => document.activeElement === el), true)
+    await update(doc => {
+      const db = doc.dbs.projects_db
+      const pages = {}
+      for (let n = 2; n <= 121; n++) {
+        const id = 'project_' + n
+        db.order.unshift(id)
+        pages[id] = project(id, 'Project ' + n, n)
+      }
+      db.seq = 121
+      return { pages, dbs: { projects_db: db } }
+    })
+    const added = form.getByRole('checkbox', { name: 'Project 121', exact: true })
+    await added.waitFor()
+    await assertDraft()
+    await added.check()
+    await update(doc => ({ pages: { alpha: { ...doc.pages.alpha, trash: Date.now(), removedAt: Date.now() } } }))
+    await alpha.waitFor({ state: 'detached' })
+    await form.locator('.form-error:visible').waitFor()
+    assert.equal(await added.isChecked(), true)
+    assert.equal(await description.inputValue(), 'Keep the description')
+    await waitCommit(p, base, () => form.locator('button[type=submit]').click())
+    await form.locator('.form-feedback.success').waitFor()
+    const { doc } = await admin('sync')
+    const order = doc.dbs.issues.order
+    assert.equal(order.length, 1)
+    assert.equal(doc.pages[order[0]].title, 'Keep this title')
+    assert.equal(doc.pages[order[0]].props.detail, 'Keep the description')
+    assert.deepEqual(doc.pages[order[0]].props.project, ['project_121'])
+    assert.equal(await added.isChecked(), false)
+    assert.equal(await subject.inputValue(), '')
+    await subject.fill('This must not transfer to another access scope')
+    await grant('intake', 1)
+    await form.locator('button[type=submit]:disabled').waitFor()
+    assert.equal(await subject.inputValue(), '')
+    await grant('intake', 4)
+    await form.locator('button[type=submit]:enabled').waitFor()
+    assert.equal(await subject.inputValue(), '')
+    assert.deepEqual(errors, [])
+    await p.context().close()
+  })
+})
+
+test('signed charts share a zero axis and never turn losses into positive donut sectors', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { cookie, authenticated } = await newOwner(base)
+    const owner = await apiClient(base, authenticated)
+    const { rev, access } = await owner('sync')
+    const dbs = {}, pages = {}
+    const cases = { both: [100, 0, -50, -10000], debit: [-12, -6], small: [0, 0.25, -0.5], none: [0, 0] }
+    for (const [id, values] of Object.entries(cases)) {
+      const db = 'db_' + id
+      const views = ['bar', 'column', 'donut'].map(chart => mkView(id + chart, chart, 'chart', {
+        chart, group: 'title', chartValue: 'amount', chartAgg: 'sum',
+      }))
+      pages[id] = mkPage(id, '收支统计', null, [{ id: 'block_' + id, type: 'database', db, views }])
+      const order = values.map((_, i) => id + '_' + i)
+      order.forEach((row, i) => {
+        pages[row] = mkPage(row, '第 ' + (i + 1) + ' 组', id, [], { db, num: i + 1, props: { amount: values[i] } })
+      })
+      dbs[db] = { id: db, page: id, title: '月报', seq: values.length, templates: [], order, columns: [
+        mkCol('title', 'title', '分组'), mkCol('amount', 'number', '净值'),
+      ] }
+    }
+    await owner('commit', { since: rev, access, versions: { pages: {}, dbs: {} }, request: randomUUID(), delta: { pages, dbs } })
+    const page = await openPage(browser, base, cookie)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    page.setDefaultTimeout(6500)
+    const panel = page.locator('.chart-panel')
+    const chooseChart = async type => {
+      const picker = page.locator('.database .mobile-view:visible')
+      if (!await picker.count()) return switchView(page, type)
+      await picker.click()
+      await page.locator('#pop .item').filter({ hasText: type }).first().click()
+    }
+    for (const [id, values] of Object.entries(cases)) {
+      await page.goto(base + '/#/' + id)
+      await waitForEditor(page, id)
+      await panel.waitFor()
+      const low = Math.min(0, ...values), high = Math.max(0, ...values)
+      const range = high - low || 1
+      for (const type of ['bar', 'column']) {
+        await chooseChart(type)
+        const prefix = type === 'bar' ? 'bar' : 'col'
+        const tracks = panel.locator('.' + prefix + '-space')
+        await tracks.first().waitFor()
+        for (const width of [1360, 390]) {
+          await page.setViewportSize({ width, height: 830 })
+          const sizes = await tracks.evaluateAll((elements, horizontal) => elements.map(el => {
+            const box = el.getBoundingClientRect(), fill = el.firstElementChild.getBoundingClientRect()
+            const value = Number(el.parentElement.querySelector(horizontal ? '.bar-value' : '.col-val').textContent.replaceAll(',', ''))
+            const start = horizontal ? fill.left - box.left : box.bottom - fill.bottom
+            const available = horizontal ? box.width : box.height
+            const length = horizontal ? fill.width : fill.height
+            const axis = horizontal ? (value < 0 ? fill.right : fill.left) : (value < 0 ? fill.top : fill.bottom)
+            return { start, available, length, axis, value }
+          }), type === 'bar')
+          assert.equal(sizes.length, values.length)
+          for (const { available, start, length, axis, value } of sizes) {
+            assert.ok(available > 30 && Number.isFinite(value), JSON.stringify(sizes))
+            assert.ok(Math.abs(length - available * Math.abs(value) / range) < 1, JSON.stringify(sizes))
+            assert.ok(Math.abs(start - available * (Math.min(0, value) - low) / range) < 1, JSON.stringify(sizes))
+            assert.ok(Math.abs(axis - sizes[0].axis) < 1, JSON.stringify(sizes))
+          }
+          if (process.env.BN_SHOTS && id === 'small')
+            await panel.screenshot({ path: process.env.BN_SHOTS + '/signed-' + type + '-' + width + '.png' })
+        }
+      }
+      await chooseChart('donut')
+      await panel.locator('.donut').waitFor()
+      assert.equal(await panel.locator('.chart-note').count(), low < 0 ? 1 : 0)
+      assert.equal(await panel.locator('.donut').evaluate(el => getComputedStyle(el).backgroundImage), 'none')
+      assert.equal(await panel.locator('.legend-item').count(), values.length)
+      assert.equal(Number((await panel.locator('.donut-num').innerText()).replaceAll(',', '')), values.reduce((a, b) => a + b, 0))
+      if (process.env.BN_SHOTS && id === 'small')
+        await panel.screenshot({ path: process.env.BN_SHOTS + '/signed-donut-390.png' })
+      await panel.locator('.legend-item').first().click()
+      await page.locator('#pop .item').first().waitFor()
+      await page.keyboard.press('Escape')
+    }
+    assert.deepEqual(errors, [])
+    await page.context().close()
+  })
+})
