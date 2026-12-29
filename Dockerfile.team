@@ -44,7 +44,7 @@ RUN --mount=type=bind,source=requirements-team.txt,target=/requirements-team.txt
     python -m pip install --disable-pip-version-check --only-binary=:all: -r /requirements-team.txt && python -m pip check
 COPY --chmod=0444 server.py media_store.py web_access.py notebook_api.py ./
 COPY --chmod=0444 ops/__init__.py ops/standalone.py ./ops/
-COPY --chmod=0444 team/*.py ./team/
+COPY --chmod=0444 team/*.py team/zh_vectors.bin ./team/
 COPY --from=app /usr/local/bin/ /usr/local/bin/
 COPY --from=app /srv/boundless/ /srv/boundless/
 # COPY --chmod may also set the mode of newly created parent directories.

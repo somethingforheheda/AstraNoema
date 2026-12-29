@@ -31,3 +31,15 @@
 - 按需加载由 Rust 团队服务在首次同步时协商，默认从 1,000 个可见页面开始。服务端可设置 `BOUNDLESS_STAGED_PAGES=0` 关闭。后台读取附带账号、权限和页面版本，完成后才发布完整缓存。
 - 支持 SharedWorker 的浏览器可共享同一登录、账号、工作空间、权限和版本下的已确认搜索索引。未保存修改、光标、撤销记录留在各自标签。不支持时使用独立线程。
 - 测试入口见 `tests/parity/layouts-and-inbox.mjs`。长文输入和首屏对照分别使用 `bench/long-document.mjs --typing` 和 `bench/priority-open.mjs`。仅在隔离环境用合成数据测量。
+
+## 仅检索相关片段
+
+在对话里选择资料，再选「仅检索相关片段」。搜索范围限于本次勾选且允许 AI 阅读的页面和记录。中文问题会同时做文字检索和本地语义匹配，再按两边的名次合并。找专有名词、编号或已经记住的句子时，尽量输入原词。命中原句时，优先保留直接证据。点击回答下方的来源可定位到对应页面或区块。
+
+词向量随团队版提供，加载和检索均在运行无界笔记的服务器上完成。每次查询只在内存里计算所选片段的向量。没有额外的在线嵌入请求。对话仍会按当前设置把选中的证据发送给配置好的回答模型。模型文件不可用时，关键词检索继续工作。每次搜索最多对前 100 万字符左右的中文候选内容计算语义相似度，更多内容仍参与文字检索。
+
+### 维护词向量
+
+`team/zh_vectors.bin` 来自 [MinishLab 的静态多语言模型](https://huggingface.co/minishlab/potion-multilingual-128M/tree/73908c3438cf03b6a01bcb9611d62b23d0726f08)。保留 17,423 个中文词元，256 维，使用统一比例量化为八位整数。文件头包含来源和 MIT 许可。生成时从上述固定版本取得 `tokenizer.json` 与 `model.safetensors`，放在本地同一目录，运行 `python3 ops/zh-vectors.py /path/to/model`。脚本先校验两个源文件的 SHA-256，再生成查表数据。运行时也校验生成物。替换数据时需同时检查模型版本、许可、摘要和部署清单。
+
+检索借鉴了 [AFFiNE 对词项和向量检索名次的合并方式](https://github.com/toeverything/AFFiNE/blob/c74befc12203a9655b3317c75fb497005a045254/packages/backend/server/src/plugins/copilot/retrieval/document.ts)。本项目在调用方已过滤的资料上独立实现分段、排序、重复片段去除和引用定位。用 `python3 bench/semantic-retrieval.py` 运行合成数据对照，分别查看精确问题、改写问题和资料中缺少答案的问题。

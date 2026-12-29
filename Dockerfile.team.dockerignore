@@ -91,6 +91,8 @@
 !team/providers.py
 !team/remote_mcp.py
 !team/retrieval.py
+!team/semantic.py
+!team/zh_vectors.bin
 !team/rich.py
 !team/schema.py
 !team/shared_agents.py

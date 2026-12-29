@@ -53,7 +53,7 @@ SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','op
 TEAM = """
 site_registry.py site_accounts.py site_verification.py site_admin.py storage_quota.py
 __init__.py __main__.py skills.py skill_files.py connections.py conflicts.py oauth.py remote_mcp.py shared_agents.py tool_policy.py access.py agent_graph.py agent_model.py agents.py anchors.py ai.py ai_edits.py ai_review.py automation.py chat_trace.py conversation.py core.py extraction.py files.py
-http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py portraits.py providers.py retrieval.py rich.py schema.py sidebar.py social.py
+http.py worker.py inline_refs.py maintenance.py page_design.py permissions.py portraits.py providers.py retrieval.py semantic.py zh_vectors.bin rich.py schema.py sidebar.py social.py
 tools.py usage.py workspace.py workspaces.py
 """.split()
 TEAM_UI = """
@@ -75,7 +75,7 @@ headless.test.mjs logout.test.mjs workspace-cache.test.mjs social-data.test.mjs 
 test_skills.py test_skill_files.py skills.test.mjs database-summary.test.mjs test_proposal_contract.py test_agent_handoff.py test_restore_roundtrip.py restore.test.mjs
 test_workspace_jobs.py test_workspace_usage.py test_workspace_lifecycle.py test_concurrent_order.py test_http_consistency.py tasks.test.mjs
 test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts editor-fixture.ts widget-behavior.ts test_parity_harness.py cache.test.mjs interactions.test.mjs
-client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_page_layout.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
+client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_page_layout.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_retrieval.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
 calendar-range.mjs database-fixture.mjs database-edits.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
@@ -126,7 +126,7 @@ boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/wo
 """.split()
 SOURCE.update({'ops/diagram/'+name for name in ('package.json','package-lock.json','tsconfig.json','worker.ts','build.mjs')})
 SOURCE.update({'tsconfig.media.json','workers/asset-worker.ts'})
-SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/long-document.mjs','bench/priority-open.mjs','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
+SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/long-document.mjs','bench/priority-open.mjs','bench/semantic-retrieval.py','ops/zh-vectors.py','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
                'requirements-team.txt','requirements-team-dev.txt','docs/team.md','docs/team-validation.md'})
 for prefix,names in [('team/',TEAM),('client/',TEAM_UI),('web/',WEB_TS),('tests/team/',TEAM_TESTS),('lab/',TEAM_LAB),('rust/',RUST_CORE)]:
     SOURCE.update(prefix+name for name in names)

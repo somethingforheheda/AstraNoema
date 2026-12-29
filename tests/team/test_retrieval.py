@@ -1,0 +1,100 @@
+"""Synthetic Team search. No model requests leave the disposable worker."""
+
+import hashlib
+import json
+
+import notebook_api as api
+from conftest import commit, post, request
+from team import retrieval, semantic
+
+
+def fixture():
+    doc = api.new_doc()
+    for pid, body in (("plants", "阳台植物浇水以盆土表层干燥为准，雨天减少频次。"),
+                      ("music", "音乐节的第一场排练在周六。"),
+                      ("private", "花盆什么时候该补水，不能随笔记发出的其他内容。")):
+        doc["pages"][pid] = dict(id=pid, title="记录", blocks=[dict(id=pid + "1", html=body)])
+    return doc
+
+
+def test_quantized_model_is_local_and_can_match_without_common_bigrams():
+    data = semantic.MODEL.read_bytes()
+    assert len(data) < 5 * 1024 * 1024 and hashlib.sha256(data).hexdigest() == semantic.CHECKSUM
+    assert b"MIT License" in data[:2048] and len(semantic.vocabulary()) > 16000
+    question = "花盆什么时候该补水"
+    doc = fixture()
+    statement = doc["pages"]["plants"]["blocks"][0]["html"]
+    assert not set(retrieval.tokens(question)).intersection(retrieval.tokens(statement))
+    hits = retrieval.excerpts(doc, ["music", "plants"], question)
+    assert hits == [dict(page="plants", block="plants1", number=1, text=statement, title="记录")]
+    assert not retrieval.excerpts(doc, ["music"], question)
+    assert not retrieval.excerpts(doc, ["plants", "music"], "月球探测器何时返航")
+    assert not retrieval.excerpts(doc, ["plants"], "", limit=3)
+
+
+def test_exact_chinese_single_character_normalization_and_codes():
+    doc = fixture()
+    doc["pages"]["music"]["blocks"] += [
+        dict(id="a", html="项目 ＡＢ－１２ 在一号楼。"),
+        dict(id="b", html="项目 AB-123 在二号楼。"),
+    ]
+    assert [x["block"] for x in retrieval.excerpts(doc, ["music"], "ab-12")] == ["a"]
+    assert [x["block"] for x in retrieval.excerpts(doc, ["music"], "节")] == ["music1"]
+    assert not retrieval.excerpts(doc, ["music"], "AB-13 项目在什么地方")
+    assert not retrieval.excerpts(doc, ["music"], "项目", limit=0)
+    assert len(retrieval.excerpts(doc, ["music"], "项目", limit=1)) == 1
+
+
+def test_stale_model_falls_back_to_scope_checked_keyword_search(monkeypatch, tmp_path):
+    doc = fixture()
+    semantic.vocabulary.cache_clear()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(semantic, "MODEL", tmp_path / "not-installed")
+            assert not semantic.vocabulary()
+            semantic.vocabulary.cache_clear()
+            semantic.MODEL.write_bytes(b"damaged dictionary")
+            assert not semantic.vocabulary()
+            assert [x["block"] for x in retrieval.excerpts(doc, ["music"], "音乐节")] == ["music1"]
+            assert not retrieval.excerpts(doc, ["plants"], "花盆什么时候该补水")
+    finally:
+        semantic.vocabulary.cache_clear()
+
+
+def test_fusion_deduplicates_blocks_and_never_reloads_unselected_text():
+    doc = fixture()
+    match = "从旧仓库找到了一张蓝玻璃邮票。"
+    selected = dict(id="music", title="手记", blocks=[
+        dict(id="piece", html="背景" * 424 + match + "日历" * 480 + match),
+        dict(id="same", html=match),
+        dict(id="again", html=match),
+    ])
+    result = retrieval.excerpts(doc, [], "蓝玻璃邮票", rows=iter([selected]))
+    assert {r["block"] for r in result} == {"piece", "same"}
+    assert [r["number"] for r in result] == [1, 2]
+    assert all(r["page"] == "music" and "蓝玻璃邮票" in r["text"] for r in result)
+    selected["blocks"] = [dict(id="title", html="未选入的正文")]
+    assert retrieval.excerpts(doc, [], "手记", rows=[selected]) == [
+        dict(page="music", block="", title="手记", text="手记", number=1)
+    ]
+    assert retrieval._merge(["a", "b"], ["c", "b"], set(), 3)[0] == "b"
+
+
+def test_semantic_search_in_chat_cites_only_selected_block_and_rechecks_policy(models):
+    _, c, site, _ = models
+    snapshot = post(c, "sync")
+    pid = snapshot["doc"]["home"]
+    p = snapshot["doc"]["pages"][pid]
+    evidence = api.make_block("text", "阳台植物浇水以盆土表层干燥为准，雨天减少频次。")
+    p["blocks"] = [api.make_block("text", "这行单独记了虚构的手写信。"), evidence]
+    hidden = api.make_page("另一页", markdown="花盆什么时候该补水？这是另外一个房间的说明。")
+    commit(c, snapshot, {pid: p, hidden["id"]: hidden})
+    args = dict(search=True, pages=[pid], prompt="花盆什么时候该补水")
+    answer = request(c, "generate", **args)[-1]["finished"]
+    assert answer["citations"] == [dict(page=pid, block=evidence["id"], number=1)]
+    calls = site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+    payload = json.dumps(json.loads(calls[-1]), ensure_ascii=False)
+    assert "盆土表层" in payload and "虚构的手写信" not in payload and "另外一个房间" not in payload
+    request(c, "generate", 422, search=True, pages=[pid], prompt="火星探测器计划去哪里")
+    post(c, "ai-policy", page=pid, deny=True)
+    request(c, "generate", 403, **args)
