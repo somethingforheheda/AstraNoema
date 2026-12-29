@@ -32,6 +32,24 @@ def test_quantized_model_is_local_and_can_match_without_common_bigrams():
     assert not retrieval.excerpts(doc, ["plants"], "", limit=3)
 
 
+def test_local_vocabulary_only_skips_impossible_lengths_and_preserves_ties():
+    words = semantic._Vocabulary({
+        "星": (-1, 1), "念": (-1, 2), "笔记": (-2, 4),
+        "念笔记": (-3, 8), "星念笔记": (-4, 16), "日记": (-1, 32),
+        "中国天文笔记": (-3, 64),
+    })
+    assert tuple(semantic._tokens("中国天文笔记", words)) == (64,)
+    assert tuple(semantic._tokens("星念笔记", words)) == (16,)
+    assert tuple(semantic._tokens("念笔记", words)) == (8,)
+    assert tuple(semantic._tokens("笔记", words)) == (4,)
+    assert tuple(semantic._tokens("星甲念笔记", words)) == (8, 1)
+    assert tuple(semantic._tokens("星·日记", words)) == (1, 32)
+    assert tuple(semantic._tokens("星星星念笔记", words)) == (16, 1, 1)
+    assert tuple(semantic._tokens("甲乙", words)) == ()
+    assert tuple(semantic._tokens("星念", words)) == (2, 1)
+    assert not semantic._Vocabulary({"笔记": (-2, 4)}).widths
+
+
 def test_exact_chinese_single_character_normalization_and_codes():
     doc = fixture()
     doc["pages"]["music"]["blocks"] += [

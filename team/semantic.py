@@ -8,15 +8,28 @@ import hashlib
 import math
 import re
 import struct
-from functools import lru_cache
+from functools import cached_property, lru_cache
+from itertools import repeat
+from operator import mul, sub
 from pathlib import Path
-
 
 MODEL = Path(__file__).with_name("zh_vectors.bin")
 CHECKSUM = "4c48ae1f2ecd95aa9a72bc3c89f1c3d8938b02fd7057789ce88b05457d8b19ee"
 CJK = re.compile(r"[\u3400-\u9fff]+")
 _VECTOR = struct.Struct("<256H")
 _ENTRY = struct.Struct("<Bf")
+
+
+class _Vocabulary(dict):
+    @cached_property
+    def widths(self):
+        # A piece longer than two characters must have a known suffix.
+        # Try longest first to preserve the original Viterbi tie break.
+        widths = {}
+        for word in self:
+            if 2 < len(word) <= 6:
+                widths.setdefault(word[-2:], {2, 1}).add(len(word))
+        return {suffix: tuple(sorted(sizes, reverse=True)) for suffix, sizes in widths.items()}
 
 
 @lru_cache(maxsize=1)
@@ -27,7 +40,7 @@ def vocabulary():
         return {}
     if hashlib.sha256(data).hexdigest() != CHECKSUM:
         return {}
-    words = {}
+    words = _Vocabulary()
     cursor = data.index(b"\0") + 1
     lanes = bytearray(_VECTOR.size)
     while cursor < len(data):
@@ -46,13 +59,18 @@ def vocabulary():
 def _tokens(text, words):
     # Viterbi over the retained Unigram pieces. Unknown characters break a
     # token instead of dropping the rest of a word or borrowing a nearby ID.
+    widths = words.widths
     for run in CJK.findall(text):
         values = [0.0]
         steps = []
         for end in range(1, len(run) + 1):
             best = values[-1] - 30.0
             start, vector = end - 1, 0
-            for pos in range(max(0, end - 6), end):
+            sizes = widths.get(run[end - 2:end], (2, 1)) if end > 1 else (1,)
+            for size in sizes:
+                pos = end - size
+                if pos < 0:
+                    continue
                 piece = words.get(run[pos:end])
                 if piece and (score := values[pos] + piece[0]) > best:
                     best, start, vector = score, pos, piece[1]
@@ -68,7 +86,7 @@ def _tokens(text, words):
 def _dot(a, b):
     if hasattr(math, "sumprod"):
         return math.sumprod(a, b)
-    return sum(x * y for x, y in zip(a, b))
+    return sum(map(mul, a, b))
 
 
 def encode(text, *, characters=False):
@@ -86,7 +104,8 @@ def encode(text, *, characters=False):
     if not count:
         return None
     bias = 128 * count
-    coords = tuple(value - bias for value in _VECTOR.unpack(packed.to_bytes(_VECTOR.size, "little")))
+    lanes = _VECTOR.unpack(packed.to_bytes(_VECTOR.size, "little"))
+    coords = tuple(map(sub, lanes, repeat(bias)))
     length = math.sqrt(_dot(coords, coords))
     return (coords, length) if length else None
 
