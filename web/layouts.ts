@@ -347,6 +347,25 @@ function cropOptions(ctx:DatabaseContext,p:Page,node:HTMLElement,target:HTMLElem
     item('undo',L('跟随视图','Use view defaults'),()=>save(true)),item('check',L('保存焦点','Save focus'),()=>save())],
     {width:235,close:()=>{if(!saved)area.style.setProperty('--card-focus',initial)}})
 }
+function excerpt(p:Page){
+  const lines:HTMLElement[]=[]
+  for(const b of p.blocks){
+    if(!b.html)continue
+    lines.push(h('div',{class:'excerpt-'+b.type},b.type==='todo'?[icon(b.checked?'checkSquare':'square',13),' ']:'',plain(b.html)))
+    if(lines.length===5)break
+  }
+  return div('card-excerpt',lines)
+}
+// Only content previews without an image depend on the edited paragraphs.
+// The same record may be visible in more than one linked view or group.
+export function refreshRecordExcerpts(p:Page){
+  if(!p.db)return
+  const selector='.database[data-db="'+CSS.escape(p.db)+'"] .record-card[data-row="'+CSS.escape(p.id)+'"] .card-excerpt'
+  for(const previous of document.querySelectorAll<HTMLElement>(selector)){
+    const next=excerpt(p)
+    if(!previous.isEqualNode(next))previous.replaceWith(next)
+  }
+}
 function preview(ctx:DatabaseContext,p:Page){
   const v=ctx.v,mode=v.preview??(v.layout==='gallery'?'content':'none')
   if(mode==='none')return null
@@ -379,10 +398,8 @@ function preview(ctx:DatabaseContext,p:Page){
     const candidate=node.tagName==='IMG'?node:$('img',node)
     if(candidate instanceof HTMLImageElement){candidate.loading='lazy';candidate.decoding='async'}
     area.append(node)
-  }else if(mode==='content'){
-    const data=p.blocks.filter(b=>b.html).slice(0,5)
-    area.append(div('card-excerpt',data.map(b=>h('div',{class:'excerpt-'+b.type},b.type==='todo'?[icon(b.checked?'checkSquare':'square',13),' ']:'',plain(b.html)))))
-  }else if(p.cover)append(area,S.coverView?.(p,true))
+  }else if(mode==='content')area.append(excerpt(p))
+  else if(p.cover)append(area,S.coverView?.(p,true))
   return area
 }
 function syncedCalendar(ctx:DatabaseContext){

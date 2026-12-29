@@ -583,3 +583,147 @@ test('record covers fill the banner by default, keep the gallery crop independen
     }
   })
 })
+
+test('record paragraphs keep a mounted gallery and update only the matching content previews', async () => {
+  await withWorkspace(async (base, browser) => {
+    const {page, api, errors} = await fixture(base, browser, pages => {
+      const rows=Array.from({length:38}, (_,i)=>block('line'+i,'text',{html:'咖啡 '+i}))
+      Object.assign(pages.drink0,{notionLayout:true,blocks:rows})
+      const view=(id,preview,peek)=>({...gallery(id,{preview,peek,cardSize:'small'}),...(id==='source'?{}:{linked:true})})
+      pages.cafe.blocks=[view('one','content','side'),view('two','content','side'),view('source','cover','center')]
+    })
+    try {
+      await page.emulateMedia({reducedMotion:'reduce'})
+      await page.setViewportSize({width:1350,height:770})
+      const card=id=>page.locator('#scroll .database[data-block="'+id+'"] .record-card[data-row="drink0"]')
+      const field=id=>page.locator('#peek [data-bid="'+id+'"] .rich')
+      const commit=key=>saved(page,()=>page.keyboard.press(key))
+      const previews=()=>page.locator('#scroll [data-row="drink0"] .card-excerpt').evaluateAll(nodes=>
+        nodes.map(el=>Array.from(el.children,n=>n.textContent)))
+      const close=()=>page.locator('#peek .peek-close,#peek .peek-close-x').click()
+      const first=Array.from({length:5},(_,i)=>'咖啡 '+i)
+      const remember=async(id,offset)=>{
+        await field(id).evaluate((el,offset)=>{
+          el.scrollIntoView({block:'center',behavior:'instant'})
+          el.focus({preventScroll:true})
+          getSelection().collapse(el.firstChild,offset)
+          const nodes=selectors=>selectors.map(s=>document.querySelector(s))
+          window.frameNodes=nodes(['#scroll .database','#scroll [data-row="drink0"]',
+            '#scroll [data-block="source"] [data-row="drink0"] img',
+            '#peek .peek-panel','#peek [data-doc="drink0"]','#peek [data-bid="line8"]'])
+          window.positions=nodes(['#scroll','#peek .peek-scroll']).map(el=>[el,el.scrollTop])
+        },offset)
+      }
+      const retained=async(inside=true)=>assert.ok(await page.evaluate(inside=>
+        window.frameNodes.slice(0,inside?6:3).every(n=>n?.isConnected)&&
+        window.positions.slice(0,inside?2:1).every(([el,top])=>el.isConnected&&el.scrollTop===top),inside))
+      await card('source').click()
+      await remember('line37',5)
+      assert.ok(await page.evaluate(()=>window.positions.every(([,n])=>n>0)))
+      await commit('Enter')
+      await retained()
+      assert.equal(await page.locator('#peek .blocks>.block').count(),39)
+      assert.ok(await page.locator('#peek .block:last-child .rich').evaluate(el=>el===document.activeElement))
+      await commit('ControlOrMeta+z')
+      await retained()
+      assert.ok(await field('line37').evaluate(el=>el===document.activeElement&&getSelection().focusOffset===5))
+      await commit('ControlOrMeta+Shift+z')
+      await retained()
+      await commit('Backspace')
+      await retained()
+      assert.equal((await api('sync')).doc.pages.drink0.blocks.length,38)
+      await close()
+      await retained(false)
+      await card('one').click()
+      await remember('line1',2)
+      await commit('Enter')
+      await retained()
+      const split=['咖啡 0','咖啡',' 1','咖啡 2','咖啡 3']
+      assert.deepEqual(await previews(),[split,split])
+      await commit('Backspace')
+      await retained()
+      assert.deepEqual(await previews(),[first,first])
+      const cdp=await page.context().newCDPSession(page)
+      await cdp.send('Input.imeSetComposition',{text:'dou',selectionStart:3,selectionEnd:3})
+      assert.match(await field('line1').textContent(),/dou/)
+      assert.deepEqual(await previews(),[first,first])
+      await saved(page,()=>cdp.send('Input.insertText',{text:'豆'}))
+      const composed=[...first]
+      composed[1]='咖啡豆 1'
+      assert.deepEqual(await previews(),[composed,composed])
+      await commit('ControlOrMeta+z')
+      await retained()
+      assert.deepEqual(await previews(),[first,first])
+      await close()
+      await retained(false)
+      assert.deepEqual(errors,[])
+    } finally {
+      await page.close()
+    }
+  })
+})
+
+test('template edits, last-edited sorting and a remote lock do not reuse stale gallery state', async ()=>{
+  await withWorkspace(async(base,browser)=>{
+    const {page,api,errors}=await fixture(base,browser,(pages,db)=>{
+      db.templates=['sample']
+      pages.sample=p('sample','示例',[block('only','text',{html:'第一行'})],{db:db.id,parent:'cafe',template:true})
+      pages.drink0.blocks=[block('a1','text',{html:'本页'})]
+      pages.cafe.blocks=[gallery('menu',{preview:'content',peek:'side'})]
+    })
+    try {
+      await page.emulateMedia({reducedMotion:'reduce'})
+      const root=page.locator('#scroll [data-block="menu"]')
+      const close=()=>page.locator('#peek .peek-close,#peek .peek-close-x').click()
+      const edit=async id=>{
+        const field=page.locator('#peek [data-bid="'+id+'"] .rich')
+        await field.evaluate(el=>{
+          el.focus()
+          getSelection().collapse(el.firstChild,el.firstChild.length)
+          window.gallery=document.querySelector('#scroll .database')
+        })
+        await saved(page,()=>page.keyboard.press('Enter'))
+      }
+      const change=async fn=>{
+        const {doc,rev,access,versions}=await api('sync')
+        const delta=fn(doc)
+        await api('commit',{since:rev,access,versions,request:randomUUID(),delta})
+      }
+      await root.locator('.new-arrow').click()
+      await page.locator('#pop button[data-template="sample"]').last().click()
+      await page.getByText('编辑模板',{exact:true}).click()
+      await page.locator('#peek .template-banner').waitFor()
+      await edit('only')
+      assert.ok(await page.evaluate(()=>window.gallery.isConnected))
+      assert.equal(await page.locator('#peek .rich.first').count(),0)
+      await saved(page,()=>page.keyboard.press('ControlOrMeta+z'))
+      assert.equal(await page.locator('#peek .rich.first').count(),1)
+      await saved(page,()=>page.keyboard.press('ControlOrMeta+Shift+z'))
+      await close()
+      const {doc}=await api('sync')
+      assert.equal(doc.pages.sample.blocks.length,2)
+      assert.deepEqual(doc.dbs.drinks.templates,['sample'])
+      assert.equal(doc.pages.drink0.blocks.length,1)
+      await change(doc=>{
+        doc.dbs.drinks.columns.push({id:'stamp',name:'更新',type:'updated',options:[],width:150})
+        doc.pages.cafe.blocks[0].views[0].sorts=[{col:'stamp',desc:true}]
+        doc.pages.drink0.updated=Date.now()-86400000
+        return {pages:{cafe:doc.pages.cafe,drink0:doc.pages.drink0},dbs:{drinks:doc.dbs.drinks}}
+      })
+      const row=root.locator('.record-card[data-row="drink0"]')
+      await root.locator('.record-card[data-row="drink0"]:last-of-type').waitFor()
+      await row.click()
+      await edit('a1')
+      await close()
+      assert.equal(await root.locator('.record-card').first().getAttribute('data-row'),'drink0')
+      await row.click()
+      await page.locator('#peek [data-bid=a1] .rich[contenteditable=true]').waitFor()
+      await change(doc=>({pages:{drink0:{...doc.pages.drink0,locked:true,updated:Date.now()}}}))
+      await page.locator('#peek [data-bid=a1] .rich[contenteditable=false]').waitFor()
+      assert.equal((await api('sync')).doc.pages.drink0.blocks.length,2)
+      assert.deepEqual(errors,[])
+    } finally {
+      await page.close()
+    }
+  })
+})

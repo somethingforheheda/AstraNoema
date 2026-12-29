@@ -143,6 +143,7 @@ const tableEnvironment = {
   }
 };
 import {frozenColumns, cellScrollLeft} from './database-table.js'
+import {refreshRecordExcerpts} from './layouts.js'
 function addRow(ctx, options = {}) {
   return rowsController.addRow(ctx, options);
 }
@@ -443,4 +444,4 @@ function setupDB() {
     }
   });
 }
-export {addRow, cellScrollLeft, frozenColumns, reconcileRange, refreshDatabase, renderDatabase, setupDB}
+export {addRow, cellScrollLeft, frozenColumns, reconcileRange, refreshDatabase, refreshRecordExcerpts, renderDatabase, setupDB}

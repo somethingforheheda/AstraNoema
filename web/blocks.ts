@@ -387,6 +387,7 @@ export function changeBlockAttributes(p:Page,items:Block[],patch:BlockColor|{che
   else change(title(p),apply,true,p)
   if(!changed||S.doc?.pages[p.id]!==p)return false
   paint?.()
+  if(paint&&p.db)S.recordBodyChanged?.(p,true)
   return true
 }
 export function sameBlockAttributes(a:Block,b:Block){
@@ -488,10 +489,17 @@ function columnPatch(view:Mounted,body:HTMLElement,index:number,count:number,ite
 }
 export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]){
   if(index<0||index+count>p.blocks.length||count>24||items.length>24||
-     p.locked||p.database||p.db||p.notionLayout||p.id!==S.pageId||S.peekId||S.expanded)return
+     p.locked||p.database||p.id!==(S.peekId||S.pageId)||S.expanded&&!S.peekId)return
+  const record=!!p.db
+  const ordinary=!record&&!p.notionLayout
+  const size=p.blocks.length,proposed=size-count+items.length
+  // Imported paragraphs can also be the previous image's caption. A
+  // standalone empty page has starter choices outside the block list.
+  if(!ordinary&&(!proposed||!record&&Math.min(size,proposed)<=1||S.team&&!S.team.canEdit(p)||
+      p.notionLayout&&p.blocks[index-1]?.media))return
   // One paragraph can fill many screens even on a short page. Enter at
   // its end and joining the empty last row need not lay it out again.
-  const short=p.blocks.length<120
+  const short=ordinary&&p.blocks.length<120
   if(short){
     const tail=p.blocks[index]
     const empty=count===1&&items.length===2?items[1]:count===2&&items.length===1?p.blocks[index+1]:null
@@ -499,7 +507,7 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
        !tail||tail!==items[0]||tail.type!=='text'||tail.depth||tail.columns||
        !empty||empty.type!=='text'||empty.depth||empty.columns||empty.html)return
   }
-  const body=$('[data-doc="'+p.id+'"] .blocks')
+  const body=$((S.peekId?'#peek ':'#scroll ')+'[data-doc="'+p.id+'"] .blocks')
   const view=body&&mountedBlocks.get(body)
   if(!body||!view||view.page!==p)return
   const prior=p.blocks.slice(index,index+count)
@@ -510,11 +518,19 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
   // Joins and removals can also normalize a malformed column layout elsewhere.
   const otherColumns=count>items.length?p.blocks.filter(b=>b.columns&&b.columns!==group):[]
   const slots=otherColumns.map(slotOf)
-  const unchanged=()=>p.blocks.length===preserved+items.length&&(p.blocks.length<120)===short&&
+  const unchanged=()=>p.blocks.length===preserved+items.length&&(!ordinary||(p.blocks.length<120)===short)&&
     otherColumns.every((b,i)=>same(slots[i],slotOf(b)))
+  const painted=()=>{
+    if(record){
+      if((size===1)!==(p.blocks.length===1)&&canPatchParagraph(p.blocks[0]))
+        node(p,p.blocks[0])?.querySelector('.rich')?.classList.toggle('first',p.blocks.length===1)
+      S.recordBodyChanged?.(p,true)
+    }
+    return true
+  }
   if(typeof group==='string'&&group){
     const repaint=columnPatch(view,body,index,count,items,group)
-    if(repaint)return ()=>unchanged()&&repaint()
+    if(repaint)return ()=>unchanged()&&repaint()&&painted()
     return
   }
   if(after?.columns||prior.some(b=>b.columns)||items.some(b=>b.columns))return
@@ -557,7 +573,7 @@ export function paragraphNodes(p:Page,index:number,count:number,items:Block[]=[]
       else previous[0].replaceWith(...next)
     }else for(const el of next)body.insertBefore(el,anchor)
     if(refreshOutline)body.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
-    return true
+    return painted()
   }
 }
 // Most key presses only need the adjacent row. When a scan continues
@@ -622,7 +638,7 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
     const local=!pages.length&&!detached.length&&!sources.length&&!plan.orphans.length&&
       items.every((b,i)=>b===p.blocks[index+i])&&paragraphNodes(p,index,items.length)
     let removed=false
-    change(title(p),()=>{
+    const remove=()=>{
       for(const page of pages){
         page.removedAt=index
         trashPage(doc,page)
@@ -634,7 +650,9 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
       normalizeColumnGroups(p.blocks)
       if(!p.blocks.length)p.blocks.push(block())
       removed=true
-    },!local,p,'',local?'page':'workspace')
+    }
+    if(local&&(p.db||p.notionLayout))changeSinglePage(p,remove)
+    else change(title(p),remove,!local,p,'',local?'page':'workspace')
     if(!removed||S.doc?.pages[p.id]!==p)return
     if(local&&!local())S.render()
     if(focus){

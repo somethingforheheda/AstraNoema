@@ -794,7 +794,8 @@ export class Sync {
     try {
       // Only a single-page replay may reuse the existing article. Access,
       // conflicts and document validity are still checked by replayEdit.
-      const prior = entry.ids?.length === 1 && entry.ids[0] === pageId && !S.peekId ? S.doc.pages[pageId] : undefined
+      const prior = current && entry.ids?.length === 1 && entry.ids[0] === current &&
+        (!S.peekId || entry.host === current) ? S.doc.pages[current] : undefined
       const { doc, selection } = replayEdit(S.doc, this, entry, redo, this.pending?.body.delta)
       syncOwner.install(doc)
       stack.pop()
@@ -1248,6 +1249,14 @@ export class Sync {
       data.access === this.access && sent.pages?.[id] && doc.pages[id] && this.canEdit(doc.pages[id]) &&
       this.info.areas[id] === data.areas?.[id] && this.info.owners[id] === data.owners?.[id] &&
       !this.info.records[id] && !this.info.aiBlocked[id] ? id : undefined
+    // A clean incremental pull can reuse the mounted view. An access
+    // change or a write acknowledgement must follow its own reconciliation.
+    const peer = !fresh && !reset && !restoreLocal && !this.pending && !this.dirty && !this.compose &&
+      !this.paused && !this.public && !visibleRoleChange && data.access === this.access && !data.duplicate &&
+      !S.peekId && !Object.keys(data.doc.dbs).length && Object.keys(data.doc.pages).every(id =>
+        data.roles?.[id] === this.info.roles[id] && data.owners?.[id] === this.info.owners[id] &&
+        data.areas?.[id] === this.info.areas[id] && !!data.records?.[id] === !!this.info.records[id] &&
+        !!data.aiBlocked?.[id] === !!this.info.aiBlocked[id] && !!data.pageLocks?.[id] === !!this.info.pageLocks?.[id])
     this.updateInfo(data)
     if (accessChanged || fullSync) this.rejectedEdits.clear()
     for (const id of this.rejectedEdits.keys()) {
@@ -1285,6 +1294,7 @@ export class Sync {
 
     let render = visibleRoleChange || accessChanged || removed || schemaChanged
     let nav = fresh || metadataChanged || schemaChanged || confirmedSpace
+    const previews = new Map<string, Page[]>()
     for (const [id, live] of affected) {
       const next = doc.pages[id]
       if (live && this.paintText(live, next)) {
@@ -1292,12 +1302,20 @@ export class Sync {
           nav = true
           if (next.db || (S.pageId && doc.pages[S.pageId]?.blocks.some(block => block.page === id))) render = true
         }
-        let headings = false
+        let headings = false, body = false
         for (let i = 0; i < live.blocks.length; i++) {
           const block = live.blocks[i]
           if (block.html === next.blocks[i].html) continue
           block.html = next.blocks[i].html
+          body = true
           if (/^h[123]$/.test(block.type)) headings = true
+        }
+        // A gallery shows a record's first paragraphs even when its own
+        // editor is not mounted. Keep only the already projected page.
+        if (body && live.db) {
+          const rows = previews.get(live.db)
+          if (rows) rows.push(live)
+          else previews.set(live.db, [live])
         }
         live.title = next.title
         live.updated = next.updated
@@ -1343,8 +1361,18 @@ export class Sync {
     if (keepEditor) S.render('nav')
     else if (render) {
       const editingPop = !fullSync && document.querySelector('#pop .cell-input')
+      const incremental = peer && !removed && !schemaChanged && !metadataChanged && !conflicts.length &&
+        current && !current.db && !this.bodyPending(current.id)
+      // Changes limited to the properties of unopened records can reuse the
+      // existing database refresh, including filters and dependent rollups.
+      const properties = incremental && affected.size > 0 && [...affected].every(([id, before]) => {
+        const record = doc.pages[id]
+        return id !== current.id && before?.db && record?.db === before.db && doc.dbs[before.db] &&
+          !record.trash && !record.template && this.role(record) > 0 &&
+          same({ ...before, props: null, updated: 0 }, { ...record, props: null, updated: 0 })
+      })
       const onlyDbPages =
-        editingPop &&
+        (editingPop || properties) &&
         !visibleRoleChange &&
         !accessChanged &&
         affected.size > 0 &&
@@ -1357,7 +1385,8 @@ export class Sync {
       } else {
         const keepPosition = !fullSync && !accessChanged && !visibleRoleChange &&
           (affected.has(S.pageId || '') || affected.has(S.peekId || ''))
-        S.render(keepPosition ? 'peer' : true)
+        const prior = incremental && !current.database && affected.size === 1 ? affected.get(current.id) : undefined
+        S.render(keepPosition ? 'peer' : true, undefined, prior)
       }
     } else if (nav) {
       renderSidebar()
@@ -1366,6 +1395,7 @@ export class Sync {
       // Home, favorites or workspace name changes already took the nav path.
       sidebar.dataset.structKey = sidebarStructureKey()
     }
+    if (!render) for (const [db, rows] of previews) S.render({ type: 'db', kind: 'peer-body', db, rows })
     if (!keepEditor && (affected.size || render)) {
       restore(saved)
       if (!fullSync && !visibleRoleChange) restoreField?.()

@@ -663,6 +663,7 @@ export interface EditorState {
   collapsed: Set<string>
   pageLocked: boolean
   context?: Function
+  recordBodyChanged?: (page: Page, structural?: boolean) => void
   coverView?: (page: Page, mini?: boolean) => HTMLElement | null
   comments?: (page: Page, block?: Block | null, quote?: string) => unknown
   focusBlock?: (...args: unknown[]) => unknown

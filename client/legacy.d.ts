@@ -193,6 +193,7 @@ declare module '*/public/database.js' {
   export function setupDB(): void
   export function renderDatabase(page: Page, block: Block, expanded?: boolean): HTMLElement
   export function refreshDatabase(id: string, hint?: RefreshHint | null): void
+  export function refreshRecordExcerpts(page: Page): void
 }
 
 declare module '*/public/formula.js' {

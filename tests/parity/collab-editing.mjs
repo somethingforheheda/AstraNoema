@@ -747,6 +747,46 @@ test('a hidden reference cannot be deleted or moved, and a copy contains just it
   })
 })
 
+test('typing in a record on another client refreshes linked content previews without replacing their cards',
+  async()=>withWorkspace(async(base,browser)=>{
+    const {admin,grant,open}=await setup(base,browser)
+    const gallery=(id,linked)=>({id,type:'database',db:'meals',linked,views:[{id:'v'+id,name:'画廊',layout:'gallery',
+      preview:'content',calc:{},sorts:[],filters:[],hidden:[],widths:{},wrap:{}}]})
+    const home=note('board_home',[gallery('grid',false),gallery('linked',true),text('last','末段文字')])
+    const meals={id:'meals',page:home.id,title:'清单',order:['entry1'],seq:1,templates:[],
+      columns:[{id:'title',name:'名称',type:'title',options:[],width:180}]}
+    const entry={...note('entry1',[text('description','旧内容')]),parent:home.id,db:meals.id,num:1}
+    const {rev,access,versions}=await admin('sync')
+    await admin('commit',{since:rev,access,versions,request:crypto.randomUUID(),
+      delta:{pages:{[home.id]:home,[entry.id]:entry},dbs:{meals}}})
+    await grant(home.id,4)
+    const writer=await open(entry.id,true)
+    const reader=await open(home.id)
+    try{
+      const excerpts=reader.locator('#scroll .record-card[data-row=entry1] .card-excerpt')
+      await excerpts.nth(1).waitFor()
+      assert.deepEqual(await excerpts.allTextContents(),['旧内容','旧内容'])
+      const last=reader.locator('#scroll [data-bid=last] .rich')
+      await last.evaluate(el=>{
+        el.focus()
+        getSelection().setBaseAndExtent(el.firstChild,3,el.firstChild,1)
+        window.liveCards=[el,...document.querySelectorAll('#scroll .record-card[data-row=entry1]')]
+      })
+      const field=writer.locator('#scroll [data-bid=description] .rich')
+      for(const value of ['新内容','再次编辑']){
+        await field.evaluate(el=>{el.focus();getSelection().selectAllChildren(el)})
+        await Promise.all([saved(writer),writer.keyboard.insertText(value)])
+        await soon(async()=>await excerpts.evaluateAll((els,s)=>els.length===2&&els.every(el=>el.textContent===s),value),
+          'the visible excerpts did not follow the remote editor')
+        assert.ok(await last.evaluate(el=>window.liveCards.every(n=>n.isConnected)&&document.activeElement===el&&
+          getSelection().anchorOffset===3&&getSelection().focusOffset===1))
+      }
+    } finally {
+      await writer.context().close()
+      await reader.context().close()
+    }
+  }))
+
 test('a peer sees the caret and reverse selection after hard breaks on the same line', async () => {
   await withWorkspace(async (base, browser) => {
     const { admin, grant, seed, open } = await setup(base, browser)
@@ -1480,5 +1520,88 @@ test('return and empty join preserve the first-row placeholder and long-prose bo
         await check(n)
         assert.equal(await entries.last().textContent(), '段落 ' + (n - 1))
       } finally { await p.context().close() }
+    }
+  }))
+
+test('ordinary peer edits retain selection, images and table scroll while projected totals and access stay current',
+  {timeout:60000}, () => withWorkspace(async (base, browser) => {
+    const {admin, editor, grant, open} = await setup(base, browser)
+    const id = 'peer_article'
+    const blocks = Array.from({length:180}, (_,i)=>text('line'+i, '协作记录 '+i))
+    Object.assign(blocks[3], {type:'todo', checked:false})
+    blocks[10] = {id:'photo',type:'image',media:{url:base+'/boundless.svg',name:'示意.svg',mime:'image/svg+xml'}}
+    blocks[11] = text('masked','受限 <a class="mention" data-ref="private_page" href="#/private_page">私有标题</a>')
+    const view = {id:'by_score',name:'清单',layout:'table',calc:{score:'sum'},sorts:[{col:'score',desc:false}],
+      filters:[],hidden:[],widths:{},wrap:{}}
+    blocks[12] = {id:'grid',type:'database',db:'work',views:[view]}
+    const work = {id:'work',page:id,title:'任务',order:['task1','task2'],seq:2,templates:[],columns:[
+      {id:'title',name:'名称',type:'title',width:180,options:[]},
+      {id:'score',name:'分数',type:'number',width:150,options:[]},
+    ]}
+    const task = n=>({...note('task'+n),db:work.id,parent:id,num:n,props:{score:n*10}})
+    const pages = {[id]:note(id,blocks),private_page:note('private_page'),task1:task(1),task2:task(2)}
+    const {rev,access,versions} = await admin('sync')
+    await admin('commit',{since:rev,access,versions,request:crypto.randomUUID(),delta:{pages,dbs:{work}}})
+    await grant(id,4)
+    const writer = await open(id,true)
+    const reader = await open(id)
+    const errors = []
+    for(const tab of [reader,writer])tab.on('pageerror',e=>errors.push(e.message))
+    const field = (tab,i)=>tab.locator('#scroll [data-bid=line'+i+'] .rich')
+    const cell = tab=>tab.locator('#scroll .db-row[data-row=task1] .db-cell[data-col=score]')
+    const tail = field(reader,179)
+    try {
+      await cell(reader).waitFor({state:'attached'})
+      await reader.locator('#scroll [data-bid=masked] [data-bl-private]').waitFor({state:'attached'})
+      await tail.evaluate(el=>{
+        el.scrollIntoView({block:'center',behavior:'instant'})
+        el.focus({preventScroll:true})
+        getSelection().setBaseAndExtent(el.firstChild,4,el.firstChild,1)
+        window.peerNodes=[el,...['.doc','.blocks','[data-bid=line1]','[data-bid=masked] [data-bl-private]',
+          '[data-bid=photo] img','.database','.db-vscroll'].map(s=>document.querySelector('#scroll '+s))]
+      })
+      const changed = async (action,ready)=>{
+        await Promise.all([saved(writer),action()])
+        await ready()
+        assert.ok(await tail.evaluate(el=>{
+          const sel=getSelection()
+          return el===document.activeElement&&window.peerNodes.every(n=>n?.isConnected)&&
+            sel.anchorNode===el.firstChild&&sel.focusNode===el.firstChild&&sel.anchorOffset===4&&sel.focusOffset===1
+        }))
+      }
+      const shows = s=>()=>reader.locator('#scroll '+s).waitFor({state:'attached'})
+      const key = k=>()=>writer.keyboard.press(k)
+      await changed(()=>writer.locator('#scroll [data-bid=line3] input.tick').click(),shows('[data-bid=line3] .rich.done'))
+      const grip = writer.locator('#scroll [data-bid=line3] .grip')
+      await grip.hover()
+      await grip.click()
+      await writer.locator('#pop .submenu-trigger').filter({hasText:'区块颜色'}).hover()
+      await changed(()=>writer.locator('#pop .palette-row[aria-label="蓝色背景"]').click(),shows('[data-bid=line3].color-blue.bg-mark'))
+      await field(writer,4).focus()
+      await changed(key('Tab'),()=>reader.waitForFunction(()=>
+        document.querySelector('#scroll [data-bid=line4]').style.getPropertyValue('--indent')==='25px'))
+      await field(writer,7).evaluate(el=>{el.focus();getSelection().collapse(el.firstChild,el.firstChild.length)})
+      const size = n=>()=>reader.waitForFunction(count=>document.querySelectorAll('#scroll .blocks>.block').length===count,n)
+      await changed(key('Enter'),size(181))
+      await changed(key('Backspace'),size(180))
+      await cell(writer).click()
+      await cell(writer).press('F2')
+      const input=writer.locator('#pop .cell-input')
+      await input.fill('37')
+      await changed(()=>input.press('Enter'),()=>soon(async()=>await cell(reader).innerText()==='37','peer property'))
+      assert.match(await reader.locator('#scroll .db-vfooter').innerText(),/57/)
+      assert.equal(await reader.locator('#scroll .db-row[data-row]').first().getAttribute('data-row'),'task2')
+      await Promise.all([saved(reader),reader.keyboard.insertText('共写')])
+      await soon(async()=>(await field(writer,179).textContent()).includes('共写'),'peer selection')
+      const live = (await admin('sync')).doc.pages[id]
+      assert.equal(live.blocks[11].html,blocks[11].html)
+      assert.doesNotMatch(JSON.stringify((await editor('sync')).doc.pages[id]),/private_page|私有标题/)
+      await grant(id,1)
+      await reader.waitForFunction(()=>!document.querySelector('#scroll [data-bid=line179] .rich')?.isContentEditable)
+      assert.ok(await tail.evaluate(el=>!el.isContentEditable&&!window.peerNodes[0].isConnected))
+      assert.deepEqual(errors,[])
+    } finally {
+      await reader.context().close()
+      await writer.context().close()
     }
   }))

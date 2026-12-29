@@ -62,6 +62,11 @@ export function refreshDatabase(id: string, hint?: Data) {
   engine?.refreshDatabase(id, hint)
 }
 
+// No gallery is mounted until the database module has loaded.
+export function refreshRecordExcerpts(page: Page) {
+  engine?.refreshRecordExcerpts(page)
+}
+
 export function setupDB() {
   if (engine) return
   Object.assign(S, {

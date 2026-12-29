@@ -1,5 +1,5 @@
 // Auto-generated from web/editor.ts by ops/web-build.ts. Do not edit directly.
-import {S, activeWorkspaceName, change, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner, editablePageTarget} from './state.js'
+import {S, activeWorkspaceName, change, changeSinglePage, typing, title, editing, locationFor, canEditStructure, canDescribeDatabase, hasPageAccess, viewOwner, sessionOwner, editablePageTarget} from './state.js'
 import {windowTitle, block, canMergeBlocks, normalizeColumnGroups, shiftBlockSubtree, splicePastedBlocks, pages, trashed, blockSubtreeEnd, indentTrees, newView, createDB, col, uid, clamp, safeURL, same, parseDelimited, importedCaption} from './model.js'
 import {$, $$, h, div, span, grow, append, btn, ib, icon, input, toggle, label, item, line, note, checkbox, pageIcon, pop, hasPop, dismiss, pos, modal, modalHead, closeModal, toast, tip, L, stop, dragResize, isComposingInput} from './ui.js'
 import {cleanHTML, typedHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRange, insertRich, wrapRange, splitAt, caret, editorText, offsetOf, inlineMarkdown, parseMarkdown, linkPrompt, setupRich, typingMarks, editorMark} from './rich.js'
@@ -205,6 +205,7 @@ function editInput(e, p, b, el) {
     return;
   }
   if (settled && html === (b.html || "")) return;
+  const serial = S.editSerial;
   const prior = p.notionLayout && b.type === "text" && !b.mediaCaption ? p.blocks[p.blocks.indexOf(b) - 1] : void 0;
   if (prior && importedCaption(prior, b) === "paragraph") {
     typing(p, b.id, () => {
@@ -213,6 +214,7 @@ function editInput(e, p, b, el) {
       b.html = html;
     }, "page", marks);
   } else typing(p, b.id, { block: b, html }, "page", marks);
+  if (p.db && serial !== S.editSerial && !e.isComposing) S.recordBodyChanged?.(p);
   if (!e.bubbles && /^h[123]$/.test(b.type)) el.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
   if (e.isComposing || b.type === "code" || settled && el !== document.activeElement) return;
   if (S.team?.onText(p, b, el)) return;
@@ -279,10 +281,12 @@ function editParagraphs(p, index, count, items, apply, marks) {
   const paint = paragraphNodes(p, index, count, items);
   if (!paint) return change(title(p), apply, true, p, "", "workspace", marks);
   let applied = false;
-  change(title(p), () => {
+  const update = () => {
     apply();
     applied = true;
-  }, false, p, "", "page", marks);
+  };
+  if (p.db || p.notionLayout) changeSinglePage(p, update, marks);
+  else change(title(p), update, false, p, "", "page", marks);
   if (applied && S.doc?.pages[p.id] === p) {
     S.releaseBlocks?.();
     if (!paint()) S.render();
@@ -299,7 +303,7 @@ function repaintParagraphHistory(prior) {
   const remove = old.length - index - tail, add = fresh.length - index - tail;
   if (!remove && !add) return false;
   const attributes = remove === add && old[index].id === fresh[index].id && !sameBlockAttributes(old[index], fresh[index]);
-  if (!attributes && (old.length < 120 || Math.max(remove, add) > 24)) return false;
+  if (!attributes && (old.length < 120 && !prior.db && !prior.notionLayout || Math.max(remove, add) > 24)) return false;
   const changed = fresh.slice(index, index + add);
   if (!same(old.slice(0, index), fresh.slice(0, index)) || !same(old.slice(index + remove), fresh.slice(index + add))) return false;
   if (attributes) {
@@ -307,6 +311,7 @@ function repaintParagraphHistory(prior) {
     prior.updated = next.updated;
     doc.pages[prior.id] = prior;
     S.releaseBlocks?.();
+    if (prior.db) S.recordBodyChanged?.(prior, true);
     return true;
   }
   const paint = paragraphNodes(prior, index, remove, changed);

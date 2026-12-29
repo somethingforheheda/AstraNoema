@@ -1,8 +1,8 @@
 import {S,initialize,activatePage,setPeek,title,page,editing,undo,flush,pageURL,locationFor} from './state.js'
-import {pages,trashed,clamp} from './model.js'
+import {pages,trashed,clamp,invalidateDB} from './model.js'
 import {$,$$,h,div,span,btn,ib,icon,grow,pref,preferences,initUI,onBackdrop,fail,copyText,closeModal,isModal,hasPop,dismiss,stop,dragResize,tip,L,captureFocusHint,restoreFocus,isFocusableVisible,isComposingInput,rebindMenuIn} from './ui.js'
 import {setupNav,renderSidebar,syncSidebarActive,revealSidebarPage,renderBar,syncWindowTitle,topActions,sidebarClosed,search,recordVisit,hasPageAccess} from './navigation.js'
-import {setupDB,renderDatabase,refreshDatabase} from './database.js'
+import {setupDB,renderDatabase,refreshDatabase,refreshRecordExcerpts} from './database.js'
 import {setupEditor,documentView,jumpTo,resetJumpReveals,repaintParagraphHistory} from './editor.js'
 import {mountOutline} from './page-outline.js'
 import {caret,editorMark,restoreEditorMark} from './rich.js'
@@ -211,6 +211,22 @@ function restorePeekOrigin(origin:Element|null,hint:PeekHint|null){
   }
   restoreFocus(origin,hint)
 }
+function recordBodyChanged(p:Page,structural=false){
+  if(!sessionActive()||!p.db||p.id!==(S.peekId||S.pageId)||S.doc?.pages[p.id]!==p||!isAccessible(p))return
+  const db=S.doc.dbs[p.db]
+  if(!db||db.trash)return
+  // Updated time can affect sorting, filters, formulas and rollups in other
+  // views. Invalidate their indexes before rendering, including on close.
+  const timed=db.columns.some(c=>c.type==='updated')
+  if(timed){
+    invalidateDB(db,S.doc)
+    if(structural){refreshDatabase(db.id);return}
+  }
+  refreshRecordExcerpts(p)
+  // Only an unbroken sequence of known body edits can skip the normal
+  // refresh on close. A property or title change leaves a serial gap.
+  if(S.peekId&&!timed&&peekRevision+1===S.editSerial)peekRevision=S.editSerial
+}
 function closePeek(){
   if(!sessionActive()||!S.peekId)return
   dismiss('close')
@@ -406,6 +422,14 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
     refreshDatabase(mode.slice(3));return
   }
   if(mode&&typeof mode==='object'&&mode.type==='db'){
+    if(mode.kind==='peer-body'&&mode.rows?.length===1){
+      const p=mode.rows[0],db=S.doc.dbs[mode.db]
+      if(db&&!db.trash&&p.db===db.id&&S.doc.pages[p.id]===p&&isAccessible(p)&&
+         !db.columns.some(c=>c.type==='updated')){
+        refreshRecordExcerpts(p)
+        return
+      }
+    }
     refreshDatabase(mode.db,mode);return
   }
   let mark=mode==='history'?editorMark(document.activeElement,true):undefined
@@ -422,6 +446,10 @@ function render(mode:boolean|string|DatabaseUpdate=true,target?:string|null|Sele
       if(from.bid===mark.bid&&(unchanged||to.bid===mark.bid&&to.anchor===to.focus))mark=to
     }
   }
+  // Only the projection changed. Reuse the same verified paragraph paint
+  // as local history, leaving selection restoration to the sync adapter.
+  if(mode==='peer'&&prior&&prior.id===S.pageId&&!S.peekId&&!S.expanded&&isAccessible(S.doc.pages[prior.id])&&
+     repaintParagraphHistory(prior))return
   if(mode==='history'){
     $('#format')?.replaceChildren()
     if(prior&&repaintParagraphHistory(prior)){
@@ -545,7 +573,7 @@ async function start(){
     peekOrigin=null;peekOriginHint=null
   },{once:true})
   initUI()
-  Object.assign(S,{render,navigate,openRow,expandDB,closePeek})
+  Object.assign(S,{render,navigate,openRow,expandDB,closePeek,recordBodyChanged})
   await initialize()
   if(!sessionActive())return
   setupNav();setupDB();setupEditor();setupTransfer()

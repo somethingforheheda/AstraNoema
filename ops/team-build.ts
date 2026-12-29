@@ -129,6 +129,13 @@ function graph(entry: string) {
 }
 const entry = graph('client/entry.ts')
 const editor = graph('client/workspace.ts').filter(k => !entry.includes(k))
+// A preview update on a record must not load database layouts for users
+// opening an ordinary note. Keep both behind the existing lazy adapter.
+for (const key of [...entry, ...editor]) {
+  for (const name of ['public/database.js', 'public/layouts.js']) {
+    if (name in files[key].inputs) throw Error('Unexpected eager database dependency: ' + name)
+  }
+}
 const preload = entry.map(basenameOnly).filter(name => chunk.test(name)).sort()
 const editorParts = editor.map(k => '/' + basename(k)).sort()
 if (!editorParts.length || !parts.length || parts.length > 64) throw Error('Unexpected module graph')

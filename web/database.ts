@@ -185,6 +185,7 @@ const tableEnvironment:TableEnvironment={
 
 export {reconcileRange}
 export {frozenColumns,cellScrollLeft} from './database-table.js'
+export {refreshRecordExcerpts} from './layouts.js'
 
 export function addRow(ctx: DatabaseContext | null | undefined, options: AddRowOptions = {}): Page | undefined {
   return rowsController.addRow(ctx,options)

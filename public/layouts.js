@@ -317,6 +317,23 @@ function cropOptions(ctx, p, node, target) {
     } }
   );
 }
+function excerpt(p) {
+  const lines = [];
+  for (const b of p.blocks) {
+    if (!b.html) continue;
+    lines.push(h("div", { class: "excerpt-" + b.type }, b.type === "todo" ? [icon(b.checked ? "checkSquare" : "square", 13), " "] : "", plain(b.html)));
+    if (lines.length === 5) break;
+  }
+  return div("card-excerpt", lines);
+}
+function refreshRecordExcerpts(p) {
+  if (!p.db) return;
+  const selector = '.database[data-db="' + CSS.escape(p.db) + '"] .record-card[data-row="' + CSS.escape(p.id) + '"] .card-excerpt';
+  for (const previous of document.querySelectorAll(selector)) {
+    const next = excerpt(p);
+    if (!previous.isEqualNode(next)) previous.replaceWith(next);
+  }
+}
 function preview(ctx, p) {
   const v = ctx.v, mode = v.preview ?? (v.layout === "gallery" ? "content" : "none");
   if (mode === "none") return null;
@@ -353,10 +370,8 @@ function preview(ctx, p) {
       candidate.decoding = "async";
     }
     area.append(node);
-  } else if (mode === "content") {
-    const data = p.blocks.filter((b) => b.html).slice(0, 5);
-    area.append(div("card-excerpt", data.map((b) => h("div", { class: "excerpt-" + b.type }, b.type === "todo" ? [icon(b.checked ? "checkSquare" : "square", 13), " "] : "", plain(b.html)))));
-  } else if (p.cover) append(area, S.coverView?.(p, true));
+  } else if (mode === "content") area.append(excerpt(p));
+  else if (p.cover) append(area, S.coverView?.(p, true));
   return area;
 }
 function syncedCalendar(ctx) {
@@ -1477,4 +1492,4 @@ function renderLayout(ctx) {
       return cards(ctx);
   }
 }
-export {applyRegroup, canAddInGroup, clearMountedForms, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, renderLayout, toastReadOnlyGroup, toastSortOrder}
+export {applyRegroup, canAddInGroup, clearMountedForms, destroyLayout, groupDropInfo, groupLabel, groupLocked, isRegroup, refreshRecordExcerpts, renderLayout, toastReadOnlyGroup, toastSortOrder}

@@ -412,6 +412,7 @@ function changeBlockAttributes(p, items, patch) {
   else change(title(p), apply, true, p);
   if (!changed || S.doc?.pages[p.id] !== p) return false;
   paint?.();
+  if (paint && p.db) S.recordBodyChanged?.(p, true);
   return true;
 }
 function sameBlockAttributes(a, b) {
@@ -506,14 +507,18 @@ function columnPatch(view, body, index, count, items, group) {
   };
 }
 function paragraphNodes(p, index, count, items = []) {
-  if (index < 0 || index + count > p.blocks.length || count > 24 || items.length > 24 || p.locked || p.database || p.db || p.notionLayout || p.id !== S.pageId || S.peekId || S.expanded) return;
-  const short = p.blocks.length < 120;
+  if (index < 0 || index + count > p.blocks.length || count > 24 || items.length > 24 || p.locked || p.database || p.id !== (S.peekId || S.pageId) || S.expanded && !S.peekId) return;
+  const record2 = !!p.db;
+  const ordinary = !record2 && !p.notionLayout;
+  const size = p.blocks.length, proposed = size - count + items.length;
+  if (!ordinary && (!proposed || !record2 && Math.min(size, proposed) <= 1 || S.team && !S.team.canEdit(p) || p.notionLayout && p.blocks[index - 1]?.media)) return;
+  const short = ordinary && p.blocks.length < 120;
   if (short) {
     const tail = p.blocks[index];
     const empty = count === 1 && items.length === 2 ? items[1] : count === 2 && items.length === 1 ? p.blocks[index + 1] : null;
     if (!index || index + count !== p.blocks.length || index + items.length >= 120 || !tail || tail !== items[0] || tail.type !== "text" || tail.depth || tail.columns || !empty || empty.type !== "text" || empty.depth || empty.columns || empty.html) return;
   }
-  const body = $('[data-doc="' + p.id + '"] .blocks');
+  const body = $((S.peekId ? "#peek " : "#scroll ") + '[data-doc="' + p.id + '"] .blocks');
   const view = body && mountedBlocks.get(body);
   if (!body || !view || view.page !== p) return;
   const prior = p.blocks.slice(index, index + count);
@@ -523,10 +528,18 @@ function paragraphNodes(p, index, count, items = []) {
   const preserved = p.blocks.length - count;
   const otherColumns = count > items.length ? p.blocks.filter((b) => b.columns && b.columns !== group) : [];
   const slots = otherColumns.map(slotOf);
-  const unchanged = () => p.blocks.length === preserved + items.length && p.blocks.length < 120 === short && otherColumns.every((b, i) => same(slots[i], slotOf(b)));
+  const unchanged = () => p.blocks.length === preserved + items.length && (!ordinary || p.blocks.length < 120 === short) && otherColumns.every((b, i) => same(slots[i], slotOf(b)));
+  const painted = () => {
+    if (record2) {
+      if (size === 1 !== (p.blocks.length === 1) && canPatchParagraph(p.blocks[0]))
+        node(p, p.blocks[0])?.querySelector(".rich")?.classList.toggle("first", p.blocks.length === 1);
+      S.recordBodyChanged?.(p, true);
+    }
+    return true;
+  };
   if (typeof group === "string" && group) {
     const repaint = columnPatch(view, body, index, count, items, group);
-    if (repaint) return () => unchanged() && repaint();
+    if (repaint) return () => unchanged() && repaint() && painted();
     return;
   }
   if (after?.columns || prior.some((b) => b.columns) || items.some((b) => b.columns)) return;
@@ -566,7 +579,7 @@ function paragraphNodes(p, index, count, items = []) {
       else previous[0].replaceWith(...next);
     } else for (const el of next) body.insertBefore(el, anchor);
     if (refreshOutline) body.dispatchEvent(new CustomEvent("ink:outline-sync", { bubbles: true }));
-    return true;
+    return painted();
   };
 }
 function rowLookup(p) {
@@ -622,7 +635,7 @@ function removeBlocks(p, roots, focus = false) {
     const index = p.blocks.indexOf(items[0]);
     const local = !pages.length && !detached.length && !sources.length && !plan.orphans.length && items.every((b, i) => b === p.blocks[index + i]) && paragraphNodes(p, index, items.length);
     let removed = false;
-    change(title(p), () => {
+    const remove = () => {
       for (const page of pages) {
         page.removedAt = index;
         trashPage(doc, page);
@@ -634,7 +647,9 @@ function removeBlocks(p, roots, focus = false) {
       normalizeColumnGroups(p.blocks);
       if (!p.blocks.length) p.blocks.push(block());
       removed = true;
-    }, !local, p, "", local ? "page" : "workspace");
+    };
+    if (local && (p.db || p.notionLayout)) changeSinglePage(p, remove);
+    else change(title(p), remove, !local, p, "", local ? "page" : "workspace");
     if (!removed || S.doc?.pages[p.id] !== p) return;
     if (local && !local()) S.render();
     if (focus) {
