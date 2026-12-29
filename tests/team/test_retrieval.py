@@ -656,3 +656,121 @@ def test_card_scope_stops_on_a_new_record_unrelated_block_heading_or_column():
     assert "b_3" not in _blocks([source, {**card, "blocks": card["blocks"][1:]}], q)
     card["blocks"][2].update(columns="outer", side=1)
     assert "b_3" not in _blocks([source, card], q)
+
+
+def test_related_material_needs_the_asked_object_and_an_unambiguous_property():
+    q = "青溪花园使用的填料渗透系数是多少？"
+    source = _page("a", "青溪花园", "填料采用海浪砂。")
+    material = _page("b", "海浪砂", "渗透系数为 0.36。")
+    other = _page("c", "海浪砂岩", "渗透系数为 0.81。")
+    for rows in ([source, material, other], [other, material, source]):
+        hits = retrieval.excerpts({"dbs": {}}, (), q, limit=5, rows=iter(rows))
+        assert [h["block"] for h in hits] == ["a_1", "b_1"]
+        assert retrieval.materials(hits, q)["片段"][1]["title"] == "海浪砂"
+    for unrelated in ("填料不能使用海浪砂。", "地基采用海浪砂。", "填料采用红土，地基采用海浪砂。"):
+        assert "b_1" not in _blocks([_page("a", source["title"], unrelated), material], q)
+    twin = _page("c", "海浪砂", "渗透系数为 0.83。")
+    assert not set(_blocks([source, material, twin], q)).intersection({"b_1", "c_1"})
+
+
+def test_model_number_can_connect_two_distinct_properties_in_a_projected_stream(monkeypatch):
+    source = _page("a", "石堤养护队", "选用水泵型号为 GQ-72。")
+    power = _page("b", "机械手册", "GQ-72 额定功率为 200 瓦。", "GQ-720 额定功率为 800 瓦。")
+    cycle = _page("c", "维修台账", "GQ-72 保养周期为六个月。")
+    q = "石堤养护队使用的水泵型号、额定功率和保养周期分别是什么？"
+    for enabled in (True, False):
+        if not enabled:
+            monkeypatch.setattr(semantic, "encode", lambda *_: None)
+        for rows in ([source, cycle, power], [power, cycle, source]):
+            assert set(_blocks(rows, q, 3)) == {"a_1", "b_1", "c_1"}
+        assert not {"b_1", "c_1"}.intersection(_blocks([source], q))
+
+
+def test_explicit_paragraph_reference_does_not_broaden_partial_selection_or_follow_a_namesake():
+    q = "竹苑学校参考的安全手册规定的集合地点在哪里？"
+    source = _page("a", "竹苑学校", '参考<a href="#/b?block=b_2" class="mention" data-ref="b">安全手册</a>。')
+    target = _page("b", "安全手册", "集合地点为长廊。", "集合地点为东侧操场。")
+    twin = _page("c", "安全手册", "集合地点为停车场。")
+    assert _blocks([target, source, twin], q, 2) == ["a_1", "b_2"]
+    doc = {"pages": {"b": target}, "dbs": {}}
+    partial = {**target, "blocks": target["blocks"][:1]}
+    hits = retrieval.excerpts(doc, ["b"], q, rows=iter([source, partial, twin]))
+    assert all(hit["page"] == "a" for hit in hits)
+    assert "c_1" not in _blocks([source, twin], q)
+
+
+def test_two_pages_on_the_same_subject_can_each_supply_a_distinct_attribute():
+    pages = [
+        _page("a", "榕树艺术节购票", "儿童票价为 46 元。"),
+        _page("b", "榕树艺术节参观须知", "寄存地点在二层。"),
+        _page("c", "榕树艺术街参观须知", "寄存地点在五层。"),
+    ]
+    q = "榕树艺术节的儿童票价和寄存地点分别是什么？"
+    assert _blocks(pages, q, 2) == ["a_1", "b_1"]
+    assert _blocks(pages[::-1], q, 2) == ["a_1", "b_1"]
+
+
+def test_cross_reference_requires_the_asked_object_and_a_current_statement():
+    q = "山谷工厂指定的加热器额定功率是多少？"
+    manual = _page("b", "BB-49", "额定功率为 34 瓦。")
+    for text in ('除湿设备说明见<a href="#/b">除湿器手册</a>。', "已经撤回加热器型号 BB-49。"):
+        assert "b_1" not in _blocks([_page("a", "山谷工厂", text), manual], q)
+    wrong = _page("a", "山谷工厂", "山谷工厂指定的除湿器型号为 BB-49。")
+    assert "b_1" not in _blocks([wrong, manual], q.replace("额定", "型号和额定"))
+    source = _page("a", "山谷工厂", "加热器使用 BB-49。")
+    for value in ("BB-48 的额定功率为 65 瓦。", "另一套设备的额定功率为 65 瓦。", "额定功率没有记录。"):
+        assert "b_1" not in _blocks([source, _page("b", manual["title"], value)], q)
+
+
+def test_projected_stream_filters_noise_before_budgeting_but_retains_late_conflicts(monkeypatch):
+    monkeypatch.setattr(semantic, "encode", lambda *_: None)
+    q = "山谷工厂采用的加热器额定功率是多少？"
+    source = _page("a", "山谷工厂", "加热器采用火山炉。")
+    manual = _page("b", "火山炉", "额定功率为 34 瓦。")
+    bulk = _page("d", "公告", *["明天采用新的工作流程。", "架子高度是多少？", "访客登记簿。"] * 360)
+    for rows in ([source, bulk, manual], [manual, bulk, source]):
+        assert _blocks(rows, q, 2) == ["a_1", "b_1"]
+    combined = {**source, "blocks": bulk["blocks"] + source["blocks"]}
+    assert _blocks([manual, combined], q, 2) == ["a_1", "b_1"]
+    for other in (
+        _page("c", "火山炉", "额定功率为 82 瓦。"),
+        _page("c", "火山炉", "使用说明另附。"),
+        _page("c", "山谷工厂", "加热器采用棕榈炉。"),
+    ):
+        assert "b_1" not in _blocks([manual, source, bulk, other], q, 2)
+    # More matches than the budget can prove. Defer to ordinary ranking,
+    # instead of trusting the first entries and missing a late conflict.
+    dense = _page("d", "新机型", *[f"额定功率为 {i} 瓦。" for i in range(275)])
+    rows = [source, manual, dense, _page("c", "火山炉", "额定功率为 42 瓦。")]
+    result = _blocks(rows, q, 2)
+    monkeypatch.setattr(retrieval.Complement, "start", lambda *_: None)
+    assert result == _blocks(rows, q, 2)
+
+
+def test_material_search_in_chat_only_uses_a_projected_reference_and_rechecks_revocation(models):
+    _, client, site, _ = models
+    state = post(client, "sync")
+    pid = state["doc"]["home"]
+    page = state["doc"]["pages"][pid]
+    page["title"] = "小岛课堂"
+    manual = api.make_page("入场须知")
+    target = api.make_block("text", "集合地点为西侧回廊。")
+    manual["blocks"] = [api.make_block("text", "集合地点为私人书房。"), target]
+    link = f'<a href="#/{manual["id"]}?block={target["id"]}">入场须知</a>'
+    page["blocks"] = [api.make_block("text", "详细要求请参考" + link + "。")]
+    commit(client, state, {pid: page, manual["id"]: manual})
+    args = {"prompt": "小岛课堂参考的入场须知规定的集合地点在哪里？", "search": True}
+    both = [manual["id"], pid]
+    result = request(client, "generate", pages=both, **args)[-1]["finished"]
+    assert [h["block"] for h in result["citations"]] == [page["blocks"][0]["id"], target["id"]]
+
+    def model_requests():
+        return site.test_model_requests() if hasattr(site, "test_model_requests") else [r[3] for r in site.mock.calls]
+
+    calls = model_requests()
+    payload = json.dumps(json.loads(calls[-1]), ensure_ascii=False)
+    assert "西侧回廊" in payload and "私人书房" not in payload
+    request(client, "generate", 422, pages=[pid], **args)
+    post(client, "ai-policy", page=manual["id"], deny=True)
+    request(client, "generate", 403, pages=both, **args)
+    assert model_requests() == calls

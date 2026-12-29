@@ -11,7 +11,7 @@ from itertools import pairwise
 import notebook_api as api
 
 from . import semantic
-from .retrieval_query import EvidencePair, Query
+from .retrieval_query import Complement, EvidencePair, Query
 
 
 def normalized(s):
@@ -502,6 +502,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         request = re.sub(r"分别|原文|请问|内容|相关|详细|详情|各自", " ", _FOCUS.sub(" ", _CODE.sub(" ", core)))
         aspects = {token for token in tokens(request) if len(token) > 1 and token not in _COMMON}
     link = None if source_only or notes_only or limit < 2 else EvidencePair.start(constraints, _CODE)
+    extra_facts = None if source_only or notes_only or limit < 2 else Complement.start(constraints, _CODE, groups)
     effective = {}
     terms = set(_LATIN.findall(core)) - {term for _, term in groups}
     chars = set("".join(semantic.CJK.findall(core))) - _PARTICLES
@@ -557,6 +558,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             # A requested identifier constrains the assignment, not a contact
             # card. Observe the already projected fragment before the code gate.
             link.observe(key, title, name, excerpt, value, page["blocks"], index)
+        if extra_facts and extra_facts.rows is not None and block and not role:
+            extra_facts.observe(key, title, name, excerpt, value, page["blocks"][index].get("html", ""))
         if codes:
             qualified, direct = scope.advance(block, pos, value)
             if not qualified:
@@ -664,6 +667,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         if (role == "sn1" and source_only) or (role == "sv1" and notes_only):
             continue
         name = normalized(title)
+        if extra_facts and extra_facts.rows is not None and not role:
+            extra_facts.page(name)
         if constraints.selecting:
             constraints.add_title(name)
         title_codes = codes.intersection(_CODE.findall(name)) if codes else set()
@@ -716,6 +721,15 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         pair, ordered = link.rerank(ordered, limit)
     else:
         pair = []
+    if not pair and not exact and extra_facts and not (link and link.overflow):
+        related = extra_facts.match()
+        if 1 < len(related) <= limit:
+            # A fully attributed answer supersedes field-only semantic
+            # neighbours, including a similarly named manual or model number.
+            pair = related
+            ordered = [key for key in ordered if key[0] == related[0].key[0]]
+        elif extra_facts.unbound or extra_facts.target:
+            ordered = [key for key in ordered if not extra_facts.detached(key, normalized(candidates[key]["title"]))]
     if pair:
         # Keep all required locators. Budget optional windows per document
         # only after a verified join, leaving the ordinary RRF fallback intact.
@@ -757,6 +771,8 @@ def materials(hits, question):
     words = set(tokens(phrase))
     link = EvidencePair.start(intent, _CODE)
     reference = None
+    lead = normalized(hits[0]["text"]) if len(hits) > 1 and Complement.start(intent, _CODE) else ""
+    lead_codes = set(_CODE.findall(lead))
     if link and len(hits) >= 2:
         source = hits[0]["page"]
         anchor = " ".join(normalized(hit["text"]) for hit in hits[:2] if hit["page"] == source)
@@ -769,6 +785,7 @@ def materials(hits, question):
         if name and hit["title"] != part["text"] and (
             phrase in name or codes.intersection(_CODE.findall(name)) or
             reference and hit["page"] != source and link.identifies(name, reference) or
+            lead and hit["number"] > 1 and (len(name) >= 3 and name in lead or lead_codes.intersection(_CODE.findall(name))) or
             len(name) >= 3 and name in phrase or
             (intent.slots or intent.period or intent.revision) and len(words.intersection(tokens(name))) >= 2 or
             _SOURCE_PAGE.fullmatch(hit["page"]) and hit["block"] and

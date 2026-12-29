@@ -50,7 +50,7 @@ _ABBREVIATION = re.compile(
     r"(?:$|[^\u3400-\u9fff]|项目|工程|模组|产品|计划|版本|方案|系列|评审|复核|修订|纪要|周报|更正|变更|定型|定版|调整|更新|公告|通知)"
 )
 _SUPERSEDED = re.compile(r"旧版|旧稿|原版|初稿|草案|草稿|原定|原计划|暂定|此前|作废|废止")
-_ALTERNATE = re.compile(r"备选|替补|候补|备用|备援|替代|第二家|第二位")
+_ALTERNATE = re.compile(r"备选|替补|候补|(?<!设)备用|备援|替代|第二家|第二位")
 _UNAVAILABLE = re.compile(
     r"(?:尚未|未|不|没有|暂无|无)(?:向.{1,8})?(?:公布|公开|公示|披露|记录|登记|记载|确认|提供|提及|说明|确定|标明|收录|发布|签订|采购|到货|设立|设点)"
     r"|待定|暂无数据|无从查证|保密"
@@ -676,3 +676,208 @@ class EvidencePair:
             pages = {row.key[0] for row in pair}
             ordered = [key for key in ordered if key[0] in pages]
         return pair, ordered
+
+
+# A second vote needs an explicit subject AND a requested property. Candidate
+# keys are always locators in the caller's single pass, never a lookup request.
+_LINK = re.compile(r"""<a\b[^<>]{0,512}\shref=["']#/([A-Za-z0-9_-]+)(?:\?block=([A-Za-z0-9_-]+))?["']""")
+_RELATION = re.compile(r"采用|使用|用的|选[定用购]|指定|配备|购[买入]|采购|订购|预订|预约|参[见照考]|提到|引用|依据|按照|目的地|教[材具]|型号|批号|要求")
+_BINDING = re.compile(r"(?:^.{1,28}?(?:是|为|:)|采用|使用|选[定用购]|配备|指定|是|为|:)\s*([\u3400-\u9fff]{3,16})[。.]?$")
+_LABEL = re.compile(r"^([\u3400-\u9fff]{2,12}?)(?:\s*(?:是|为|:|在|不超过|不少于|需要|应当)\s*|\s+|(?=\d))(\S.{0,120})")
+_TIME_ACTION = re.compile(r"^([\u3400-\u9fff]{2,8}?(?:后|时))(?:需要|应当|先|必须|请)")
+_GENERIC_LABEL = re.compile(r"^(?:是的|计划|资料|情况|型号|编号|名称|项目|内容|信息|详情|活动|说明|记录|时间|要求|条件|位置)$")
+_UNCERTAIN = re.compile(
+    r"参考用|仅供参考|已取消|已撤销|无关|以往|此前|未定|待核实|不清楚|未知|过期|原方案|旧(?:工程|计划|项目)|暂未|尚未|错误|示例"
+    r"|不(?:能|可|得|应|用|采用|建议)|是否|[?？]|禁止|撤回|过时|取消|避免|没有|未(?:采用|使用|指定)"
+)
+
+
+class Complement:
+    """An exact page reference, identifier or named object can reserve a second result."""
+
+    @classmethod
+    def start(cls, intent, code, groups=()):
+        q = intent.text
+        if (intent.selecting or intent.revision or intent.alternate or _LIMITED.search(q)
+                or _LINK_ROLE.search(q) or len(q) < 8 or not (_RELATION.search(q) or re.search("分别|[和与及,]", q))):
+            return None
+        values = set(code.findall(q))
+        if len(values) > 1 or any(re.fullmatch(r"q[1-4]|v\d+", value) for value in values):
+            return None
+        prefix = re.sub(r"^(?:麻烦|请问|请|帮我|查一下|关于|哪个.{1,6}是给)+", "", q)
+        return cls(q, code, values.pop() if values else "", prefix, groups)
+
+    def __init__(self, q, code, identifier, prefix, groups):
+        self.q, self.code, self.identifier, self.prefix = q, code, identifier, prefix
+        self.groups = groups
+        self.rows = []
+        self.left = 300_000
+        self.unbound = set()
+        self.target = None
+        self.titles = {}
+
+    def page(self, name):
+        self.topic = self.subject(name, "")
+        self.probes = self._terms(self.topic) if self.topic else ()
+        if 2 <= len(name) <= 32:
+            # A namesake with no matching field still makes a name ambiguous.
+            self.left -= 16 + len(name)
+            if self.left < 0:
+                self.rows = None
+                return
+            self.titles[name] = self.titles.get(name, 0) + 1
+
+    def observe(self, key, title, name, text, value, html):
+        topic_in_text = self.identifier in value if self.identifier else value.startswith(self.prefix[:3])
+        # A later subject may name this page, a code in the text or the
+        # block itself. Check every admissible form before discarding it.
+        if (
+            not topic_in_text
+            and not (self.topic and any(pair in value for pair in self.probes))
+            and not self.attribute(value, "")
+            and not (self.topic and self.attribute(value, self.topic))
+            and not (name and value.startswith(name) and self.attribute(value, name))
+        ):
+            code = self.code.match(value)
+            if not code or not self.attribute(value, code[0]):
+                return
+        self.left -= len(value) + len(name)
+        if (self.left < 0 or len(self.rows) >= 255 or key[2] or len(html) > 8192
+                or "#/" in html and len(html) > 930):
+            self.rows = None
+            return
+        refs = _LINK.findall(html) if "#/" in html else []
+        self.rows.append((_Fragment(key, title, text), name, value, refs))
+
+    def subject(self, name, value):
+        if self.identifier:
+            return self.identifier if self.identifier in self.code.findall(name + " " + value) else ""
+        best = ""
+        if 4 <= len(name) <= 24 and name in self.q and not _GENERIC_LABEL.fullmatch(name):
+            best = name
+        for part in (name, value):
+            length = 0
+            for x, y in zip(self.prefix[:24], part):
+                if x != y or not "\u3400" <= x <= "\u9fff":
+                    break
+                length += 1
+            for n in range(length, max(2, len(best)), -1):
+                rest = self.prefix[n:]
+                if not rest or rest[0] in "的所在和与及, " or _RELATION.match(rest):
+                    best = part[:n]
+                    break
+        return best
+
+    def attribute(self, text, term):
+        if text.startswith(term):
+            text = text[len(term):].lstrip(" 的:")
+        text = text.removeprefix("每日")
+        # Every accepted label begins with a query pair or uses an alias.
+        if not self.groups and text[:2] not in self.q:
+            return ""
+        if match := _LABEL.match(text):
+            label = match[1]
+            if _GENERIC_LABEL.fullmatch(label):
+                return ""
+            if label in self.q or len(label) == 4 and label[:2] in self.q and label[2:] in self.q:
+                return label
+            for group, replacement in self.groups:
+                if group.search(label) and (alternative := group.sub(replacement, label)) in self.q:
+                    return alternative
+            if len(label) >= 4 and label[:-2] in self.q and (
+                label.endswith("要求") and _YES_NO.search(self.q)
+                or label.endswith(("地址", "位置", "地点")) and re.search("哪里|何处|在哪", self.q)
+            ):
+                return label[:-2]
+        if (action := _TIME_ACTION.match(text)) and action[1] in self.q:
+            return action[1]
+        return ""
+
+    def _terms(self, subject):
+        question = self.q.replace(subject, " ")
+        question = re.sub(r"采用|使用|指定|参考|购买|引用|要求|什么|哪种|哪个|多少|分别|(?<=[\u3400-\u9fff])(?<!的)型号", " ", question)
+        return tuple(pair for i in range(len(question) - 1) if (pair := question[i:i + 2]).isalnum())
+
+    def _supported(self, subject, value):
+        # A page can describe several objects. A shared verb alone cannot
+        # assign an unrelated product, reference number or destination.
+        if subject[-2:] in value and subject not in value and not value.startswith(("本", "该", "这")):
+            return False
+        return any(pair in value for pair in self._terms(subject))
+
+    def match(self):
+        if not self.rows:
+            return []
+        safe = [row for row in self.rows if not any(
+            rule.search(row[1] + " " + row[2]) for rule in (_UNAVAILABLE, _UNASSIGNED, _UNCERTAIN, _SUPERSEDED, _ALTERNATE)
+        )]
+        subjects = [(self.subject(name, value), row, value, refs) for row, name, value, refs in safe]
+        subject = min(
+            (item[0] for item in subjects if item[0]),
+            key=lambda term: (self.q.find(term), -len(term)),
+            default="",
+        )
+        if _RELATION.search(self.q):
+            self.unbound = {
+                row.key for topic, row, value, _ in subjects if (not topic or topic != subject) and self.attribute(value, "")
+            }
+        if not subject:
+            return []
+        direct, links = {}, []
+        for topic, row, value, refs in subjects:
+            if topic != subject:
+                continue
+            if prop := self.attribute(value, subject):
+                direct.setdefault(prop, []).append(row)
+            if len([part for part in _CLAUSE.split(value) if part.strip()]) != 1:
+                continue
+            if not self._supported(subject, value):
+                continue
+            if refs:
+                if len(refs) == 1:
+                    links.append((row, *refs[0], ""))
+                continue
+            if not _RELATION.search(self.q):
+                continue
+            codes = set(self.code.findall(value)) - {self.identifier}
+            books = re.findall(r"《([^》]{2,32})》", value)
+            if codes or books:
+                if len(codes) + len(books) == 1:
+                    links.append((row, "", "", (codes or books).pop()))
+            elif (target := _BINDING.search(value)) and target[1] != subject:
+                links.append((row, "", "", target[1]))
+        if len(direct) >= 2 and all(len(entries) == 1 for entries in direct.values()):
+            rows = [direct[label][0] for label in sorted(direct, key=lambda field: self.q.find(field))]
+            if len({r.key[0] for r in rows}) > 1:
+                return rows
+        if len(links) != 1:
+            return []
+        source, pid, bid, term = links[0]
+        self.target = source.key[0], pid, term
+        if term and not self.code.fullmatch(term) and self.titles.get(term) != 1:
+            return []
+        fields = {}
+        for row, name, value, _ in safe:
+            if row.key[0] == source.key[0]:
+                continue
+            if pid:
+                if row.key[0] != pid or bid and row.key[1] != bid:
+                    continue
+            elif self.code.fullmatch(term):
+                if set(self.code.findall(name + " " + value)) != {term}:
+                    continue
+            elif name != term:
+                continue
+            if label := self.attribute(value, term):
+                if label in fields:
+                    return []
+                fields[label] = row
+        return [source, *(fields[label] for label in sorted(fields, key=self.q.find))] if fields else []
+
+    def detached(self, key, name):
+        if key in self.unbound:
+            return True
+        if not self.target or self.target[0] == key[0]:
+            return False
+        _, pid, term = self.target
+        return key[0] == pid if pid else term == name or term in self.code.findall(name)
