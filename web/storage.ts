@@ -1,4 +1,5 @@
 import type {
+  Block,
   CommitResult,
   Database,
   DraftEntry,
@@ -16,6 +17,7 @@ import type {
 } from './types.js'
 import type { BackupPlan, StoreConfigLike } from './backup.js'
 import { uid, clone, same, safeURL, has, validateDoc } from './model.js'
+import { levelOf, MAX_LEVELS, removeLevel } from './page-layout.js'
 import { readInkEnvelope, isRecord, isBlob, isSafeIdentifier, FORBIDDEN_KEYS, TransferError } from './backup.js'
 
 export function validateInkEnvelope(
@@ -1137,6 +1139,47 @@ const isStringArray = (x: unknown): x is string[] =>
 const isIdRecordArray = (x: unknown): x is IdRecord[] =>
   Array.isArray(x) && x.every((y): y is IdRecord => isRecord(y) && typeof y.id === 'string')
 
+// Only clean up groups that lost a side in this merge. Reuse the renderer's
+// level removal to promote surviving nested columns and preserve their widths.
+function collapseMergedLanes(before: IdRecord[], merged: IdRecord[]) {
+  const hasLanes = (b: IdRecord): b is IdRecord & Pick<Block, 'columns' | 'columnPath' | 'side' | 'columnWidths'> =>
+    typeof b.columns === 'string' && !!b.columns
+  const mask = (items: IdRecord[]) => {
+    const groups = new Map<string, number>()
+    for (const b of items) {
+      if (!hasLanes(b)) continue
+      for (let depth = 0; depth < MAX_LEVELS; depth++) {
+        const level = levelOf(b, depth)
+        if (!level) break
+        groups.set(level.id, (groups.get(level.id) || 0) | (1 << level.side))
+      }
+    }
+    return groups
+  }
+  const prior = mask(before)
+  if (!prior.size) return
+  const collapsed = new Set<string>()
+  for (const [id, current] of mask(merged)) {
+    const old = prior.get(id) || 0
+    if ((old & (old - 1)) !== 0 && (current & (current - 1)) === 0) collapsed.add(id)
+  }
+  if (!collapsed.size) return
+  for (const b of merged) {
+    if (!hasLanes(b)) continue
+    for (let depth = MAX_LEVELS - 1; depth >= 0; depth--) {
+      const slot = levelOf(b, depth)
+      if (slot && collapsed.has(slot.id)) removeLevel(b, depth)
+    }
+  }
+}
+
+function sameTableGrid(a: unknown, b: unknown, c: unknown): a is string[][] {
+  if (!Array.isArray(a) || !a.length || !isStringArray(a[0]) || !a[0].length) return false
+  const width = a[0].length
+  return [a, b, c].every(grid => Array.isArray(grid) && grid.length === a.length &&
+    grid.every(row => isStringArray(row) && row.length === width))
+}
+
 // Merge non-overlapping edits from other tabs, preserving order for ID-addressed lists.
 export function mergeChanges<T extends NotebookDoc = NotebookDoc>(base: T, mine: T, theirs: T): MergeResult<T> {
   const conflicts: string[] = []
@@ -1180,8 +1223,17 @@ export function mergeChanges<T extends NotebookDoc = NotebookDoc>(base: T, mine:
         return clone(b)
       }
       const out = Object.create(null) as Record<string, unknown>
+      const table = path.at(-3) === 'blocks' && path.at(-2) === 'items' &&
+        a.type === 'table' && b.type === 'table' && c.type === 'table'
       for (const k of new Set([...Object.keys(a), ...Object.keys(b), ...Object.keys(c)])) {
         if (FORBIDDEN_KEYS.has(k)) continue
+        if (table && k === 'cells' && same(a.merges ?? [], b.merges ?? []) && same(a.merges ?? [], c.merges ?? []) &&
+          sameTableGrid(a.cells, b.cells, c.cells)) {
+          const left = b.cells as string[][], right = c.cells as string[][]
+          out.cells = a.cells.map((row, y) => row.map((value, x) =>
+            merge(value, left[y][x], right[y][x], [...path, 'cells', String(y), String(x)])))
+          continue
+        }
         const v = merge(has(a, k) ? a[k] : undefined, has(b, k) ? b[k] : undefined, has(c, k) ? c[k] : undefined, [...path, k])
         if (v !== undefined) out[k] = v
       }
@@ -1213,7 +1265,9 @@ export function mergeChanges<T extends NotebookDoc = NotebookDoc>(base: T, mine:
           arr.splice(prev + 1, 0, order[i])
         }
       }
-      return arr.map((id) => byId[id])
+      const ordered = arr.map((id) => byId[id])
+      if (leafKey === 'blocks') collapseMergedLanes(a, ordered)
+      return ordered
     }
     conflicts.push(path.join('.'))
     return clone(b)

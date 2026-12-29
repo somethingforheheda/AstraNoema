@@ -119,7 +119,16 @@ export function reconcile<T extends object>(from: T, to: T, current: T, unresolv
 
 type Collection = 'pages' | 'dbs'
 export type SyncItem = Notebook[Collection][string]
-export type ConflictChoices = { local: SyncItem; remote: SyncItem; both?: SyncItem }
+export function cellGrid(value: unknown): value is string[][] {
+  return Array.isArray(value) && value.every(row => Array.isArray(row) && row.every(cell => typeof cell === 'string'))
+}
+
+export type ConflictChoices = {
+  local: SyncItem
+  remote: SyncItem
+  both?: SyncItem
+  cells?: { block: number; row: number; column: number }[]
+}
 
 export function conflictChoices(k: Collection, previous: SyncItem, live: SyncItem, server: SyncItem): ConflictChoices {
   const whole = { local: live, remote: server }
@@ -136,12 +145,32 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
     const ids = new Set(local.blocks.map((b: Block) => b.id))
     const remote = { ...local, blocks: [...local.blocks] }
     const both = { ...local, blocks: [...local.blocks] }
+    const cells: NonNullable<ConflictChoices['cells']> = []
     const rich = ['text', 'h1', 'h2', 'h3', 'todo', 'bullet', 'number', 'toggle', 'quote', 'callout', 'code']
     // Walking backwards puts child copies inside the original subtree before
     // inserting the parent's sibling. Existing comments keep their shared ID.
     for (let i = local.blocks.length - 1; i >= 0; i--) {
       const b: Block = local.blocks[i], shared = peer.get(b.id)
-      const path = 'item.blocks.items.' + b.id + '.html'
+      const prefix = 'item.blocks.items.' + b.id
+      if (b.type === 'table' && shared?.type === b.type && cellGrid(b.cells) && cellGrid(shared.cells)) {
+        // Each choice keeps the independent cell edits from both writers.
+        // Structural conflicts lack coordinates and still require a full review.
+        const grid = b.cells.map(row => row.slice())
+        for (const key of unresolved) {
+          if (!key.startsWith(prefix + '.cells.')) continue
+          const position = key.slice(prefix.length + 7)
+          if (!/^\d+\.\d+$/.test(position)) continue
+          const [row, column] = position.split('.').map(Number)
+          const value = shared.cells[row]?.[column]
+          if (typeof value !== 'string' || typeof grid[row]?.[column] !== 'string') continue
+          grid[row][column] = value
+          cells.push({ block: i, row, column })
+          unresolved.delete(key)
+        }
+        remote.blocks[i] = { ...b, cells: grid }
+        continue
+      }
+      const path = prefix + '.html'
       if (!unresolved.has(path) || shared?.type !== b.type || !rich.includes(b.type) ||
           b.db || b.page || b.media || b.linked || b.views || b.cells ||
           typeof b.html !== 'string' || typeof shared.html !== 'string') continue
@@ -152,7 +181,11 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
       ids.add(id)
       both.blocks.splice(blockSubtreeEnd(both.blocks, i), 0, { ...b, id })
     }
-    if (!unresolved.size) return { local, remote, both }
+    if (!unresolved.size) {
+      if (!cells.length) return { local, remote, both }
+      // Show both complete versions when prose is disputed as well.
+      return both.blocks.length === local.blocks.length ? { local, remote, cells } : { local, remote }
+    }
   }
   return whole
 }

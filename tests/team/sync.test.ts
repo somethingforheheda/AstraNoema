@@ -1353,3 +1353,38 @@ test('a changed block slot or page title cannot corrupt the previous typing chec
   assert.equal(team.undoStack.at(-1).b.pages.current.title,'标题二')
   assert.equal(team.undoStack.at(-1).a.pages.current.title,'current')
 })
+
+test('table conflicts retain independent cells in either choice and identify the exact position', () => {
+  const table = (cells, extra = {}) => ({
+    id: 'page', title: 'Records', props: {}, blocks: [{ id: 'sheet', type: 'table', cells, ...extra }],
+  })
+  const base = table([['a', 'b'], ['c', 'd']])
+  const local = table([['one', 'b'], ['c', 'last']])
+  const peer = table([['a', 'two'], ['c', 'd']])
+  assert.deepEqual(reconcile({ item: base }, { item: local }, { item: peer }).item.blocks[0].cells,
+    [['one', 'two'], ['c', 'last']])
+  const conflict = table([['a', 'two'], ['c', 'other']])
+  const result = conflictChoices('pages', base, local, conflict)
+  assert.deepEqual(result.cells, [{ block: 0, row: 1, column: 1 }])
+  assert.deepEqual(result.local.blocks[0].cells, [['one', 'two'], ['c', 'last']])
+  assert.deepEqual(result.remote.blocks[0].cells, [['one', 'two'], ['c', 'other']])
+  assert.equal(result.both, undefined)
+  assert.equal(base.blocks[0].cells[0][0], 'a')
+  assert.throws(() => reconcile({ item: base }, { item: local }, { item: table([['a', 'b']]) }))
+  assert.throws(() => reconcile({ item: base }, { item: local }, {
+    item: table([['a', 'two'], ['c', 'd']], { merges: [{ top: 0, bottom: 0, left: 0, right: 1 }] }),
+  }))
+})
+
+test('a concurrent insert loses its obsolete column level while nested widths survive', () => {
+  const left = { id: 'left', columns: 'outer', side: 0 }
+  const right = { id: 'right', columns: 'outer', side: 1 }
+  const base = { item: { blocks: [left, right] } }
+  const single = { item: { blocks: [{ id: 'left' }] } }
+  const sub = ['d','e'].map((id, side) => ({ id, columns: 'outer', side: 0, columnPath: [{ id: 'nested', side, widths: [2, 1] }] }))
+  const more = { item: { blocks: [left, { id: 'next', html: 'keep', columns: 'outer', side: 0, columnRatio: 33 }, ...sub, right] } }
+  const merged = reconcile(base, single, more).item.blocks
+  assert.deepEqual(merged.map(b => ({ ...b })), [{ id: 'left' }, { id: 'next', html: 'keep' },
+    { id: 'd', columns: 'nested', side: 0, columnWidths: [2, 1] }, { id: 'e', columns: 'nested', side: 1, columnWidths: [2, 1] }])
+  assert.equal(sub[0].columns, 'outer')
+})

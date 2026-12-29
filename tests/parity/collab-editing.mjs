@@ -280,3 +280,65 @@ test('Table input after local commands', async (t) =>
         }
       })
   }))
+
+test('two contributors can save different table cells and compare a same-cell conflict', { timeout: 50000 }, async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, editor, grant, seed, open } = await setup(base, browser)
+    for (const conflict of [false, true]) {
+      const id = conflict ? 'same_cell' : 'different_cells'
+      await seed(admin, [note(id, [{ id: 'grid', type: 'table', widths: [150, 150], cells: [['A', 'B'], ['C', 'D']] }])])
+      await grant(id, 4)
+      const page = await open(id, true)
+      const errors = []
+      page.on('pageerror', e => errors.push(e.message))
+      const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+      let hold = true
+      await page.route('**/api/team', async route => {
+        if (hold && route.request().postDataJSON()?.action === 'commit') {
+          hold = false
+          entered.resolve()
+          await resume.promise
+        }
+        await route.continue().catch(() => {})
+      })
+      try {
+        const result = saved(page, conflict ? 409 : 200)
+        const field = page.locator('.simple-edit[data-coord="0-1"]')
+        await field.fill('Local entry')
+        await Promise.race([entered.promise, delay(5000, null, { ref: false }).then(() => { throw Error('No local save') })])
+        const remote = (await editor('sync')).doc.pages[id]
+        remote.blocks[0].cells[1][0] = 'Peer entry'
+        if (conflict) remote.blocks[0].cells[0][1] = '<b>Second version</b>'
+        await seed(editor, [remote])
+        resume.resolve()
+        await result
+        const modal = page.locator('#dialog .bl-merge')
+        if (conflict) {
+          await modal.waitFor()
+          const local = await modal.locator('.bl-conflict').first().innerText()
+          const shared = await modal.locator('.bl-conflict').last().innerText()
+          assert.match(local, /第 1 行第 2 列/)
+          assert.match(local, /Local entry/)
+          assert.match(shared, /Second version/)
+          assert.doesNotMatch(shared, /<b>|\[table\]/)
+          assert.equal(await modal.getByRole('button', { name: '保留两边内容' }).count(), 0)
+          if (process.env.BN_SHOTS) await modal.screenshot({ path: process.env.BN_SHOTS + '/cell-conflict.png' })
+          const committed = saved(page)
+          await modal.getByRole('button', { name: '采用我的版本' }).click()
+          await committed
+        }
+        assert.equal(await modal.count(), 0)
+        const checked = (await admin('sync')).doc.pages[id]
+        assert.deepEqual(checked.blocks[0].cells, [['A', 'Local entry'], ['Peer entry', 'D']])
+        await page.reload()
+        await waitForEditor(page, id)
+        assert.equal(await field.innerText(), 'Local entry')
+        assert.equal(await page.locator('.simple-edit[data-coord="1-0"]').innerText(), 'Peer entry')
+        assert.deepEqual(errors, [])
+      } finally {
+        resume.resolve()
+        await page.context().close()
+      }
+    }
+  })
+})
