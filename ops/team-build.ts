@@ -51,10 +51,35 @@ async function pdfWorker(name: 'pdf' | 'ocr') {
 const pdf = await pdfWorker('pdf')
 const ocr = await pdfWorker('ocr')
 const ocrWorker = basename(ocr.path)
+// Keep the compiler behind the explicit preview action. Data chunks are
+// never imported as code and are checked again inside the isolated worker.
+const wasm = await readFile(resolve(root, 'client/vendor/typst/compiler.wasm.gz'))
+const digest = createHash('sha256').update(wasm).digest('hex')
+const cut = Math.ceil(wasm.length / 2)
+const typstParts = [wasm.subarray(0, cut), wasm.subarray(cut)].map(part => {
+  const data = 'export default "' + part.toString('base64') + '";\n'
+  if (data.length > 8 << 20) throw Error('Oversized Typst asset')
+  const name = 'bl-' + createHash('sha256').update(data).digest('hex').slice(0, 8).toUpperCase() + '.js'
+  return { data, name }
+})
+const typstNotice = await readFile(resolve(root, 'client/vendor/typst/NOTICE.typst'), 'utf8')
+const typst = (await build({
+  absWorkingDir: root, entryPoints: ['client/typst-worker.ts'], outdir,
+  entryNames: 'bl-[hash]', bundle: true, write: false, format: 'esm',
+  target: ['es2022', 'safari16.4'], minify: true,
+  loader: { '.gz': 'binary' }, define: { __BL_TYPST_SHA256__: JSON.stringify(digest) },
+  banner: { js: '/*! bl-wasm-worker-v1:typst */\n/*!\n' + typstNotice + '\n*/' },
+})).outputFiles[0]
+const typstWorker = basename(typst.path)
+if (!chunk.test(typstWorker)) throw Error('Unexpected Typst worker filename')
 const diagram = await readFile(resolve(root, 'public/diagram-worker.js'))
 const diagramName = 'bl-' + createHash('sha256').update(diagram).digest('hex').slice(0, 8).toUpperCase() + '.js'
 const built = await build({
   define: {
+    __BL_TYPST_WORKER__: JSON.stringify('/' + typstWorker),
+    // Scalar defines stay in the lazy preview chunk. An array define
+    // causes esbuild to emit an extra preloaded module for every page.
+    __BL_TYPST_PARTS__: JSON.stringify(typstParts.map(part => '/' + part.name).join(',')),
     __BL_PDF_WORKER__: JSON.stringify('/' + basename(pdf.path)),
     __BL_OCR_WORKER__: JSON.stringify('/' + ocrWorker),
     __BL_MEDIA_WORKER__: JSON.stringify('/' + mediaWorkerName + '?bn=media-v1'),
@@ -87,7 +112,7 @@ const built = await build({
 })
 
 const files = built.metafile.outputs
-const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName, liveWorkerName, diagramName, mediaWorkerName, basename(pdf.path), ocrWorker).sort()
+const parts = Object.keys(files).map(basenameOnly).filter(name => chunk.test(name)).concat(workerName, liveWorkerName, diagramName, mediaWorkerName, basename(pdf.path), ocrWorker, typstWorker, ...typstParts.map(part => part.name)).sort()
 function basenameOnly(key: string) { return basename(key) }
 function graph(entry: string) {
   const visited = new Set<string>()
@@ -121,6 +146,8 @@ await writeFile(mediaWorker.path, mediaWorker.contents)
 await writeFile(liveWorker.path, liveWorker.contents)
 await writeFile(pdf.path, pdf.contents)
 await writeFile(ocr.path, ocr.contents)
+await writeFile(typst.path, typst.contents)
+for (const part of typstParts) await writeFile(resolve(outdir, part.name), part.data)
 await writeFile(resolve(outdir, diagramName), diagram)
 for (const output of built.outputFiles) {
   const name = basename(output.path)

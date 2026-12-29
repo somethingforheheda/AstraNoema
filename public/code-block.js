@@ -1,5 +1,5 @@
 // Auto-generated from web/code-block.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title} from './state.js'
+import {S, change, title, viewOwner} from './state.js'
 import {btn, copyText, div, grow, h, L, pref, preferences, select} from './ui.js'
 import {plain} from './rich.js'
 import {flashCopied} from './motion.js'
@@ -7,6 +7,7 @@ import {renderDiagram} from './diagram-renderer.js'
 const names = [
   "Plain text",
   "Mermaid",
+  "Typst",
   "JavaScript",
   "TypeScript",
   "Python",
@@ -66,6 +67,7 @@ const names = [
 const keywords = {
   "Plain text": "\u7EAF\u6587\u672C txt",
   Mermaid: "mmd diagram flowchart sequence \u6D41\u7A0B\u56FE \u65F6\u5E8F\u56FE \u7518\u7279\u56FE \u56FE\u8868",
+  Typst: "typ \u6280\u672F\u6587\u6863 \u6570\u5B66 \u516C\u5F0F \u6392\u7248",
   JavaScript: "js",
   TypeScript: "ts",
   Python: "py",
@@ -295,6 +297,68 @@ function addPreview({ root, header, source, editor, wrap, key, block, current, r
     });
   });
 }
+let closeTypeset;
+function addTypeset(root, header, wrap, editor, block, current) {
+  const label = L("\u6392\u7248\u9884\u89C8", "Preview");
+  const button = btn(
+    null,
+    label,
+    toggle,
+    "btn small subtle typst-toggle",
+    L("\u5728\u672C\u673A\u6392\u7248\u3002\u9996\u6B21\u6700\u591A\u52A0\u8F7D\u7EA6 22 MB", "Typeset locally. Up to about 22 MB on first use.")
+  );
+  button.setAttribute("aria-expanded", "false");
+  header.insertBefore(button, wrap);
+  let close;
+  function toggle() {
+    if (close) return close();
+    if (!current() || !S.team?.previewTypst) return;
+    closeTypeset?.();
+    const html = block.html, language = block.language, owner = viewOwner(), access = S.team.access;
+    const panel = h("figure", { class: "typst-preview", "aria-label": L("Typst \u6392\u7248\u9884\u89C8", "Typst preview"), "aria-live": "polite" });
+    panel.textContent = L("\u6B63\u5728\u52A0\u8F7D\u9884\u89C8\u2026", "Loading preview\u2026");
+    const controller = new AbortController(), { signal } = controller;
+    function live() {
+      return !signal.aborted && panel.isConnected && owner() && S.team?.access === access && current() && block.language === language && block.html === html;
+    }
+    function dismiss() {
+      if (signal.aborted) return;
+      controller.abort();
+      clearInterval(check);
+      edits.disconnect();
+      mounted.delete(root);
+      if (!mounted.size) {
+        detach?.disconnect();
+        detach = void 0;
+      }
+      panel.replaceChildren();
+      panel.remove();
+      button.textContent = label;
+      button.setAttribute("aria-label", label);
+      button.setAttribute("aria-expanded", "false");
+      if (closeTypeset === dismiss) closeTypeset = void 0;
+      close = void 0;
+    }
+    close = closeTypeset = dismiss;
+    const edits = new MutationObserver(dismiss);
+    edits.observe(editor, { characterData: true, childList: true, subtree: true });
+    editor.addEventListener("beforeinput", dismiss, { signal });
+    editor.addEventListener("input", dismiss, { signal });
+    window.addEventListener("pagehide", dismiss, { signal });
+    const check = setInterval(() => {
+      if (!live()) dismiss();
+    }, 400);
+    onRemoval(root, dismiss);
+    header.after(panel);
+    const active = L("\u5173\u95ED\u9884\u89C8", "Close preview");
+    button.textContent = active;
+    button.setAttribute("aria-label", active);
+    button.setAttribute("aria-expanded", "true");
+    void S.team.previewTypst(panel, { source: codeText(html), signal, live }).catch(() => {
+      if (live()) panel.textContent = L("\u6682\u65F6\u65E0\u6CD5\u6253\u5F00\u6392\u7248\u9884\u89C8\u3002", "Preview is currently unavailable.");
+    });
+  }
+}
 function codeBlock(page, block, editor, render = renderDiagram) {
   const root = div("code-block");
   const current = () => root.isConnected && S.doc?.pages[page.id] === page && page.blocks.includes(block) && block.type === "code" && (!S.team || !S.team.ended && S.team.role(page) >= 1);
@@ -359,6 +423,7 @@ function codeBlock(page, block, editor, render = renderDiagram) {
     current,
     render
   });
+  if (normalized === "typst" && S.team?.previewTypst) addTypeset(root, header, wrap, editor, block, current);
   header.insertBefore(grow(), wrap);
   return root;
 }

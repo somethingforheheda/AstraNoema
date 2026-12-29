@@ -30,10 +30,12 @@ class TeamContainerConfig(unittest.TestCase):
                      'client/entry.ts', 'engine/query.ts', 'ops/web-build.ts', 'ops/team-container.sh',
                      'team/worker.py', 'server.py', 'ops/standalone.py', 'requirements-team.txt']:
             self.assertIn(name, files)
-        from ops.package import PDF_VENDOR, RUST_CORE, TEAM
+        from ops.package import PDF_VENDOR, RUST_CORE, TEAM, TYPST_VENDOR
 
         self.assertEqual({name for name in files if name.startswith('client/vendor/pdf/')},
                          {'client/vendor/pdf/' + name for name in PDF_VENDOR})
+        self.assertEqual({name for name in files if name.startswith('client/vendor/typst/')},
+                         {'client/vendor/typst/' + name for name in TYPST_VENDOR})
 
         # The native binary embeds its migrations and error pages at build time.
         # Derive these inputs from the release inventory so new files cannot be lost.

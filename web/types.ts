@@ -510,6 +510,7 @@ export interface TeamSearchIndex {
 // The team bridge is attached at bootstrap. Permissions always come from
 // the active projection, never from the last rendered controls.
 export interface TeamSession {
+  previewTypst?(panel: HTMLElement, session: { source: string; signal: AbortSignal; live: () => boolean }): Promise<void>
   bodyPending?: (id: string) => boolean
   requestPage?: (id: string) => void
   matchPages?: (query:string, eligible:readonly Page[]) => Promise<Map<string,DeferredHit>|null> | undefined

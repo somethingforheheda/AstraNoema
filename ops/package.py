@@ -41,7 +41,7 @@ view-filters.test.ts view-filters.test.js virtual-engine.test.ts virtual-engine.
 containers_check.py test_api.py test_team_container.py test_backup.py test_media_store.py test_release.py test_server.py test_tunnel.py test_web_access.py
 """.split()
 RUNTIME={'server.py','web_access.py','access.html','access.js','media_store.py','notebook_api.py','boundless.py','ops/__init__.py','ops/linux.py','ops/tunnel.py','ops/backup.py','ops/standalone.py','LICENSE'}
-SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','ops/team-container.sh','ops/font-subsets.py',
+SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','ops/team-container.sh','ops/font-subsets.py','ops/typst-assets.py',
         '.github/workflows/ci.yml','README.md','README.en.md','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md','.gitignore',
         '.dockerignore','package.json','Dockerfile','compose.yaml','ops/package.py','ops/deploy.py',
         'ops/verify.py','ops/backup.py','ops/standalone.py','ops/boundless-private.service','ops/boundless-browser.service',
@@ -65,10 +65,11 @@ cache-panel.ts cache-panel-contract.ts cache-panel.css database-style.ts
 chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
 sync-session.ts sync-rebase.ts teamspace-recovery.ts sync-teamspace.ts sync-merge.ts sync-transport.ts live-pool.ts live-worker.ts y-document.ts sync-history.ts
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts cache-access.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts page-queue.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-cache.ts search-positions.ts search-core.ts search-worker.ts search.ts
-mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts ocr-worker.ts pdf-libs.d.ts pdf-render.ts pdf-worker.ts pdf-evidence.ts pdf-reader.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
+mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts ocr-worker.ts typst-worker.ts typst-preview.ts typst-libs.d.ts pdf-libs.d.ts pdf-render.ts pdf-worker.ts pdf-evidence.ts pdf-reader.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts member-data.ts page-history.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css social-data.ts writing-answer.ts values.ts sidebar-layout.ts sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
+typst-worker.test.mjs
 test_site_verification.py site_upgrade.py site_rollback_membership.py test_site_admin_ai.py test_site_scheduler.py test_site_accounts.py test_site_admin.py test_storage_quota.py teamspace-create.test.mjs site-accounts.test.mjs upload-cancel.test.mjs test_create_in_space.py sidebar-space-drop.test.mjs
 test_asset_stream.py asset-http.test.mjs asset-worker.test.mjs asset-pump.test.mjs asset-session.test.mjs
 headless.test.mjs live-pool.test.mjs search-positions.test.mjs logout.test.mjs workspace-cache.test.mjs social-data.test.mjs database-selection.test.mjs templates.test.mjs chat-behavior.test.ts form.test.mjs
@@ -82,7 +83,7 @@ calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs pic
 teamspace-create.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs
 cache-settings.mjs asset-db.mjs media-cache.mjs media-network.mjs media-membership.mjs workspace-deletion.mjs media-playback.mjs asset-contract.mjs
 __init__.py client.py run_parity.py stage1_core_auth_api.py stage2_realtime_share_mcp.py stage3_ai_service.py
-block-workflows.mjs page-layout.mjs page-outline.mjs collections.mjs import-resume.mjs pdf-evidence.mjs staged-pages.mjs page-demand.mjs shared-index.mjs shared-live.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
+block-workflows.mjs page-layout.mjs page-outline.mjs collections.mjs import-resume.mjs pdf-evidence.mjs typst-preview.mjs staged-pages.mjs page-demand.mjs shared-index.mjs shared-live.mjs table-and-sidebar.mjs layouts-and-inbox.mjs workspace-social.mjs
 stage4_load_benchmark.py browser.mjs search-index.mjs search-persistence.mjs source-import.mjs shared-database.mjs workspace-features.mjs motion.mjs motion-fixture.mjs ai-chart.mjs app-lifecycle.mjs source-chooser.mjs backup-import.mjs sync-contract.mjs bench_frontend.mjs verify_cache_and_sidebar.mjs
 """.split()
 SOURCE.update('tests/parity/'+name for name in PARITY)
@@ -126,6 +127,11 @@ boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/wo
 """.split()
 SOURCE.update({'ops/diagram/'+name for name in ('package.json','package-lock.json','tsconfig.json','worker.ts','build.mjs')})
 SOURCE.update({'tsconfig.media.json','workers/asset-worker.ts'})
+TYPST_VENDOR = '''
+NOTICE.typst README.md compiler.mjs compiler.wasm.gz kai.cmap.gz kai.ttf.gz
+LibertinusSerif-Regular.otf.gz LibertinusSerif-Bold.otf.gz LibertinusSerif-Italic.otf.gz NewCMMath-Regular.otf.gz
+'''.split()
+SOURCE.update('client/vendor/typst/'+filename for filename in TYPST_VENDOR)
 PDF_VENDOR = '''
 LICENSE.cmaps LICENSE.corejs LICENSE.pdfjs LICENSE.tessdata LICENSE.tesseract NOTICE.ocr NOTICE.pdf README.md
 chi_sim.traineddata.gz cmaps.json.gz eng.traineddata.gz pdf.min.mjs pdf.worker.min.mjs

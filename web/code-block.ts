@@ -1,5 +1,5 @@
 import type { Block, Page } from './types.js'
-import { S, change, title } from './state.js'
+import { S, change, title, viewOwner } from './state.js'
 import { btn, copyText, div, grow, h, L, pref, preferences, select } from './ui.js'
 import { plain } from './rich.js'
 import { flashCopied } from './motion.js'
@@ -8,7 +8,7 @@ import { renderDiagram } from './diagram-renderer.js'
 type Mode = 'code' | 'preview' | 'split'
 
 const names = [
-  'Plain text', 'Mermaid', 'JavaScript', 'TypeScript', 'Python', 'SQL', 'Shell', 'JSON', 'HTML', 'CSS',
+  'Plain text', 'Mermaid', 'Typst', 'JavaScript', 'TypeScript', 'Python', 'SQL', 'Shell', 'JSON', 'HTML', 'CSS',
   'Go', 'Java', 'C', 'C++', 'C#', 'Rust', 'Markdown', 'Formula', 'Assembly', 'Bash', 'Clojure', 'Dart',
   'Diff', 'Dockerfile', 'Elixir', 'Erlang', 'F#', 'GraphQL', 'Groovy', 'Haskell', 'INI', 'JSX', 'Julia',
   'Kotlin', 'LaTeX', 'Less', 'Lua', 'Makefile', 'MATLAB', 'Nginx', 'Objective-C', 'Perl', 'PHP',
@@ -17,7 +17,7 @@ const names = [
 ]
 const keywords: Record<string, string> = {
   'Plain text': '纯文本 txt', Mermaid: 'mmd diagram flowchart sequence 流程图 时序图 甘特图 图表',
-  JavaScript: 'js', TypeScript: 'ts', Python: 'py', Go: 'golang', 'C++': 'cpp', 'C#': 'csharp',
+  Typst: 'typ 技术文档 数学 公式 排版', JavaScript: 'js', TypeScript: 'ts', Python: 'py', Go: 'golang', 'C++': 'cpp', 'C#': 'csharp',
   Markdown: 'md', PowerShell: 'pwsh ps1', Shell: 'sh zsh', YAML: 'yml', Rust: 'rs', Ruby: 'rb',
 }
 const languages = names.map(name => [name, name, { keywords: keywords[name], icon: 'code', menuOnly: true }])
@@ -255,6 +255,67 @@ function addPreview({ root, header, source, editor, wrap, key, block, current, r
   })
 }
 
+// Typst is user-initiated even when an untrusted shared page contains code.
+// Allow one preview at a time. A new projection, edit or view drops the old
+// preview, including any compilation or pagination still in flight.
+let closeTypeset: (() => void) | undefined
+function addTypeset(root: HTMLElement, header: HTMLElement, wrap: HTMLButtonElement,
+    editor: HTMLElement, block: Block, current: () => boolean) {
+  const label = L('排版预览', 'Preview')
+  const button = btn(null, label, toggle, 'btn small subtle typst-toggle',
+    L('在本机排版。首次最多加载约 22 MB', 'Typeset locally. Up to about 22 MB on first use.'))
+  button.setAttribute('aria-expanded', 'false')
+  header.insertBefore(button, wrap)
+  let close: (() => void) | undefined
+  function toggle() {
+    if (close) return close()
+    if (!current() || !S.team?.previewTypst) return
+    closeTypeset?.()
+    const html = block.html, language = block.language, owner = viewOwner(), access = S.team.access
+    const panel = h('figure', { class: 'typst-preview', 'aria-label': L('Typst 排版预览', 'Typst preview'), 'aria-live': 'polite' })
+    panel.textContent = L('正在加载预览…', 'Loading preview…')
+    const controller = new AbortController(), { signal } = controller
+    function live() {
+      return !signal.aborted && panel.isConnected && owner() && S.team?.access === access &&
+        current() && block.language === language && block.html === html
+    }
+    function dismiss() {
+      if (signal.aborted) return
+      controller.abort()
+      clearInterval(check)
+      edits.disconnect()
+      mounted.delete(root)
+      if (!mounted.size) {
+        detach?.disconnect()
+        detach = undefined
+      }
+      panel.replaceChildren()
+      panel.remove()
+      button.textContent = label
+      button.setAttribute('aria-label', label)
+      button.setAttribute('aria-expanded', 'false')
+      if (closeTypeset === dismiss) closeTypeset = undefined
+      close = undefined
+    }
+    close = closeTypeset = dismiss
+    const edits = new MutationObserver(dismiss)
+    edits.observe(editor, { characterData: true, childList: true, subtree: true })
+    editor.addEventListener('beforeinput', dismiss, { signal })
+    editor.addEventListener('input', dismiss, { signal })
+    window.addEventListener('pagehide', dismiss, { signal })
+    const check = setInterval(() => { if (!live()) dismiss() }, 400)
+    onRemoval(root, dismiss)
+    header.after(panel)
+    const active = L('关闭预览', 'Close preview')
+    button.textContent = active
+    button.setAttribute('aria-label', active)
+    button.setAttribute('aria-expanded', 'true')
+    void S.team.previewTypst(panel, { source: codeText(html), signal, live }).catch(() => {
+      if (live()) panel.textContent = L('暂时无法打开排版预览。', 'Preview is currently unavailable.')
+    })
+  }
+}
+
 export function codeBlock(page: Page, block: Block, editor: HTMLElement, render = renderDiagram): HTMLElement {
   const root: HTMLElement = div('code-block')
   const current = () => root.isConnected && S.doc?.pages[page.id] === page && page.blocks.includes(block) &&
@@ -306,6 +367,7 @@ export function codeBlock(page: Page, block: Block, editor: HTMLElement, render 
   if (isDiagram(raw)) addPreview({
     root, header, source, editor, wrap, key: JSON.stringify([page.id, block.id]), block, current, render,
   })
+  if (normalized === 'typst' && S.team?.previewTypst) addTypeset(root, header, wrap, editor, block, current)
   header.insertBefore(grow(), wrap)
   return root
 }

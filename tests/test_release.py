@@ -203,6 +203,16 @@ class TestRelease(unittest.TestCase):
                 referenced.update(re.findall(r'bl-[A-Z0-9]{8}\.js', text))
             self.assertEqual(referenced, parts)
 
+    def test_typst_worker_is_source_only_and_rebuildable(self):
+        from ops.package import TYPST_VENDOR
+
+        expected = {'client/vendor/typst/' + filename for filename in TYPST_VENDOR} | {
+            'ops/typst-assets.py', 'client/typst-preview.ts', 'client/typst-worker.ts',
+            'client/typst-libs.d.ts', 'tests/parity/typst-preview.mjs', 'tests/team/typst-worker.test.mjs',
+        }
+        self.assertTrue(expected <= dict(manifest()).keys())
+        self.assertFalse(expected & dict(manifest(runtime=True)).keys())
+
     def test_unlisted_files_stay_private(self):
         expected=dict(manifest())
         with TemporaryDirectory() as temp:

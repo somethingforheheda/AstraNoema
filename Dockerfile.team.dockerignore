@@ -35,6 +35,16 @@
 !client/vendor/pdf/pdf.worker.min.mjs
 !client/vendor/pdf/tesseract-core-lstm.cjs
 !client/vendor/pdf/tesseract-core-lstm.wasm.gz
+!client/vendor/typst/NOTICE.typst
+!client/vendor/typst/README.md
+!client/vendor/typst/compiler.mjs
+!client/vendor/typst/compiler.wasm.gz
+!client/vendor/typst/kai.cmap.gz
+!client/vendor/typst/kai.ttf.gz
+!client/vendor/typst/LibertinusSerif-Regular.otf.gz
+!client/vendor/typst/LibertinusSerif-Bold.otf.gz
+!client/vendor/typst/LibertinusSerif-Italic.otf.gz
+!client/vendor/typst/NewCMMath-Regular.otf.gz
 !public/index.html
 !public/diagram-worker.js
 !public/base.css

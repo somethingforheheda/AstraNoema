@@ -91,6 +91,11 @@ type EditRequest = {
 }
 
 class Team extends Sync {
+  async previewTypst(panel: HTMLElement, session: { source: string; signal: AbortSignal; live: () => boolean }) {
+    if (!session.live()) return
+    const preview = await import('./typst-preview')
+    if (session.live()) await preview.previewTypst(panel, session)
+  }
   async cachedFile(id: string) {
     if (this.public || this.ended || !['member', 'admin', 'owner'].includes(this.info.user.kind)) return null
     const module = await import('./asset-client').catch(() => null)

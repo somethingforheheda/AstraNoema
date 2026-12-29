@@ -36,25 +36,28 @@ class LocalMaps {
   }
 }
 
+async function open(bytes: ArrayBuffer) {
+  if (pdf || !bytes.byteLength || bytes.byteLength > 15 << 20) throw Error()
+  pdf = await getDocument({
+    data: bytes,
+    ownerDocument: {
+      fonts: (self as unknown as { fonts: FontFaceSet }).fonts,
+      createElement(name: string) {
+        if (name !== 'canvas') throw Error()
+        return new OffscreenCanvas(1, 1)
+      },
+    },
+    BinaryDataFactory: LocalMaps, useWorkerFetch: false, useWasm: false, isEvalSupported: false,
+    disableRange: true, disableStream: true, disableAutoFetch: true, enableXfa: false, verbosity: 0,
+    stopAtErrors: true, maxImageSize: 16 << 20, canvasMaxAreaInBytes: 32 << 20,
+  }).promise
+  return pdf.numPages
+}
+
 async function render({ id, bytes, page, count }: Request) {
   if (!Number.isInteger(count) || count < 1 || count > 300 ||
       !Number.isInteger(page) || page < 1 || page > count) throw Error()
-  if (bytes) {
-    if (pdf || !bytes.byteLength || bytes.byteLength > 15 << 20) throw Error()
-    pdf = await getDocument({
-      data: bytes,
-      ownerDocument: {
-        fonts: (self as unknown as { fonts: FontFaceSet }).fonts,
-        createElement(name: string) {
-          if (name !== 'canvas') throw Error()
-          return new OffscreenCanvas(1, 1)
-        },
-      },
-      BinaryDataFactory: LocalMaps, useWorkerFetch: false, useWasm: false, isEvalSupported: false,
-      disableRange: true, disableStream: true, disableAutoFetch: true, enableXfa: false, verbosity: 0,
-      stopAtErrors: true, maxImageSize: 16 << 20, canvasMaxAreaInBytes: 32 << 20,
-    }).promise
-  }
+  if (bytes) await open(bytes)
   if (!pdf || pdf.numPages !== count || cancelled === id) throw Error()
   const source = await pdf.getPage(page)
   try {
@@ -79,13 +82,21 @@ async function render({ id, bytes, page, count }: Request) {
   }
 }
 
-self.addEventListener('message', async ({ data }: MessageEvent<Request & { cancel?: number }>) => {
+self.addEventListener('message', async ({ data }: MessageEvent<Request & { cancel?: number; preview?: boolean }>) => {
   if (data.cancel) {
     cancelled = data.cancel
     rendering?.cancel()
     return
   }
   try {
+    if (data.preview) {
+      // A generated in-memory PDF has no saved attachment metadata. Establish
+      // its physical page count once, before accepting any rendering request.
+      if (!data.bytes || data.bytes.byteLength > 4 << 20) throw Error()
+      const result = await open(data.bytes)
+      port.postMessage({ id: data.id, result })
+      return
+    }
     const result = await render(data)
     port.postMessage({ id: data.id, result }, [result.image])
   } catch {

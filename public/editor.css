@@ -151,6 +151,29 @@
 }
 @media(hover:none){.code-head .btn,.code-head .code-lang.picker{min-height:34px}}
 @media print{.code-block{container-type:normal}.code-head{display:none}.code-preview{overflow:visible}}
+/* Local Typst preview. Source stays in the editor for editing and copy. */
+.code-head>.btn.typst-toggle{opacity:1;color:var(--blue-txt)}
+.typst-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;margin:0;background:var(--bg);border-block:1px solid var(--border2);font:13px/1.5 var(--sans);text-align:center;color:var(--muted);overflow-wrap:anywhere}
+.typst-nav{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px;user-select:none}
+.typst-nav .btn{min-height:30px}.typst-nav [role=status]{font-variant-numeric:tabular-nums}
+.typst-warning:empty{display:none}
+.typst-sheet{max-height:65vh;overflow:auto;overscroll-behavior:contain;border:1px solid var(--border);background:#fff}
+.typst-sheet canvas{display:block;width:100%;height:auto}
+.typst-sheet.enlarged canvas{width:160%;min-width:760px}
+.typst-print{display:none}
+@container code-block (max-width:440px){
+  .typst-preview{padding:6px}
+  .typst-nav .btn{padding:4px 6px;min-height:34px}
+}
+@media print{
+  .typst-preview{display:none}
+  body:has(>.typst-print)>:not(.typst-print){display:none!important}
+  body:has(>.typst-print)>#workspace{display:none!important}
+  .typst-print{display:block}
+  .typst-print img{display:block;width:100%;height:auto;max-height:240mm;object-fit:contain;break-inside:avoid}
+  .typst-print img:not(:last-child){break-after:page}
+}
+
 .page-link{display:flex;align-items:center;gap:8px;border-radius:5px;width:100%;padding:4px 4px;margin:-3px 0;font-weight:510}
 .page-link:hover,.toc-row:hover,.bookmark:hover{background:var(--hover)}
 .page-link .ic{color:var(--muted)}.page-link-name{text-decoration:underline;text-decoration-color:var(--border2);text-underline-offset:4px;overflow-wrap:anywhere}

@@ -59,7 +59,26 @@ function workerPort(path: string) {
 }
 
 export function pdfRenderer(verified: ArrayBuffer, count: number) {
+  return frames(workerPort(__BL_PDF_WORKER__), count, verified)
+}
+
+export async function typesetRenderer(bytes: ArrayBuffer, signal: AbortSignal) {
   const worker = workerPort(__BL_PDF_WORKER__)
+  signal.addEventListener('abort', worker.close, { once: true })
+  try {
+    const count = await worker.send<number>({ bytes, preview: true }, [bytes], 15000, signal)
+    if (signal.aborted || !Number.isInteger(count) || count < 1) throw Error()
+    if (count > 12) throw RangeError()
+    return { count, ...frames(worker, count) }
+  } catch (error) {
+    worker.close()
+    throw error
+  } finally {
+    signal.removeEventListener('abort', worker.close)
+  }
+}
+
+function frames(worker: ReturnType<typeof workerPort>, count: number, verified?: ArrayBuffer) {
   type Frame = { image: ImageBitmap; blank: boolean }
   const cache = new Map<number, Frame>()
   let closed = false, first = true
