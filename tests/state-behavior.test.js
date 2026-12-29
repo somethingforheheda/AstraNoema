@@ -726,6 +726,27 @@ test('a stale connection probe cannot mark the next store as disconnected', asyn
   assert.equal(reconnected.length,0)
 })
 
+test('an unchanged local page command preserves redo, the timestamp and the save queue', async t => {
+  const { m, a, log } = await setup(t)
+  m.changeSinglePage(a, () => { a.blocks[0].html = 'a real edit' })
+  await m.flush()
+  m.undo()
+  await m.flush()
+  const page = m.page()
+  const serial = m.S.editSerial, stamp = page.updated
+  const writes = [log.drafts.length, log.commits.length]
+  assert.equal(m.canRedo(), true)
+  t.mock.timers.tick(5)
+  m.changeSinglePage(page, () => { page.blocks[0].html = 'v0' })
+  await m.flush()
+  assert.deepEqual([m.S.editSerial, page.updated], [serial, stamp])
+  assert.deepEqual([log.drafts.length, log.commits.length], writes)
+  assert.equal(m.canUndo(), false)
+  assert.equal(m.canRedo(), true)
+  m.undo(true)
+  assert.equal(m.page().blocks[0].html, 'a real edit')
+})
+
 test('grouped text and title input does not revisit unrelated blocks between checkpoints', async t => {
   const {m, a, log, renders} = await setup(t)
   const b = a.blocks[0]

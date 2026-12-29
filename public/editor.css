@@ -444,7 +444,8 @@
    paragraph. Record popovers and phone layouts retain their own insets. */
 @container (max-width:820px){
   .doc:not(.peek-doc) .page-content{margin-inline:56px}
-  .doc.full:where(.peek-doc) .page-content{--inset:56px}
+  .doc.full:where(.peek-doc) .page-content{--inset:48px}
+  .doc.full:where(.peek-doc.showcase) .page-content{--inset:42px}
   .page-title{font-size:36px}
 }
 @container (max-width:600px){
@@ -508,6 +509,7 @@
 }
 .doc.peek-doc.notion-layout{--measure:680px}
 .peek-panel .doc.peek-doc.notion-layout .page-content{--inset:max(36px,calc((100% - 680px)/2));padding-top:36px}
+.peek-panel .doc.peek-doc.notion-layout:where(.full) .page-content{--inset:36px}
 .peek-panel .doc.peek-doc.notion-layout .doc-options{position:absolute;top:-34px;left:0;margin:0}
 .peek-panel .doc.peek-doc.notion-layout .page-title{font-size:32px;line-height:1.2}
 .peek-panel .doc.peek-doc.notion-layout .page-header{margin:0 0 6px}
@@ -518,7 +520,7 @@
 .notion-layout.record-doc .record-discussion{display:grid;gap:6px;justify-items:start;border-bottom:1px solid var(--border);margin-bottom:16px;padding:8px 8px 14px;color:var(--muted);font-size:14px}
 .notion-layout.record-doc:not(.with-icon) .record-discussion{padding-block:12px 18px}
 .notion-layout .record-discussion .btn{font-weight:400;padding:0;color:var(--hint)}
-@media(max-width:680px){.peek-panel .doc.peek-doc.notion-layout .page-content{--inset:26px}}
+@media(max-width:680px){.peek-panel .doc.peek-doc:is(.notion-layout,.full) .page-content{--inset:26px}}
 
 .block-marquee::before{content:'';position:fixed;inset:0;pointer-events:auto;cursor:default;user-select:none;-webkit-user-select:none}
 .block-marquee{position:fixed;pointer-events:none;z-index:55;background:color-mix(in srgb,var(--line-blue) 10%,transparent);border:1px solid color-mix(in srgb,var(--line-blue) 60%,transparent);border-radius:3px}
@@ -671,7 +673,7 @@
 @media (min-width:681px){
   .center .peek-panel:has(.peek-doc.showcase){height:84.5dvh;width:min(92vw,960px);border-radius:12px}
   .center .peek-panel .peek-doc.showcase .cover:not(.cover-fit,.record-cover){height:clamp(128px,20vh,225px)}
-  .center .peek-panel .peek-doc.showcase .page-content{--inset:max(42px,calc((100% - 692px) / 2))}
+  .center .peek-panel .peek-doc.showcase:not(.full) .page-content{--inset:max(42px,calc((100% - 692px) / 2))}
   .center .peek-panel .peek-doc.showcase .page-title{font-size:40px}
 }
 @container (max-width:600px){

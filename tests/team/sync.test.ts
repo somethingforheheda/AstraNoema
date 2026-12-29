@@ -1011,6 +1011,41 @@ test('profile reads and full snapshots apply the same metadata checks, increment
     assert.throws(() => decodeSnapshot({ ...delta, ...identityField }, cursor), /同步数据/)
 })
 
+test('an unchanged edit preserves the timestamp and history, while a real edit stamps the captured page', t => {
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const page = Object.assign(doc.pages.current, { updated: 7 })
+  for (const scope of ['page', 'workspace']) {
+    const entry = captureEdit(doc, page, scope, false)
+    const stack = []
+    assert.equal(entry.record(doc, stack, page.id, ''), false)
+    assert.equal(page.updated, 7)
+    assert.equal(stack.length, 0)
+  }
+  const edit = captureEdit(doc, page, 'page', false)
+  const undo = []
+  page.blocks[0].html = 'typed'
+  assert.equal(edit.record(doc, undo, page.id, ''), true)
+  assert.ok(page.updated > 7)
+  assert.equal(undo[0].a.pages.current.updated, 7)
+  assert.equal(undo[0].b.pages.current.updated, page.updated)
+  page.blocks[0].html = 'changed later'
+  assert.equal(undo[0].b.pages.current.blocks[0].html, 'typed')
+})
+
+test('recording an edit to a child still timestamps the owning page', t => {
+  const { team, doc } = twoPages()
+  t.after(() => { team.ended = true })
+  const owner = Object.assign(doc.pages.current, { updated: 5 })
+  const edit = captureEdit(doc, owner, 'workspace', false)
+  doc.pages.secondary.title = 'new title'
+  const undo = []
+  assert.equal(edit.record(doc, undo, owner.id, ''), true)
+  assert.equal(undo[0].b.pages.secondary.title, 'new title')
+  assert.equal(undo[0].a.pages.current.updated, 5)
+  assert.equal(undo[0].b.pages.current.updated, owner.updated)
+})
+
 test('rolling back a failed child creation restores the parent object and detaches its confirmed baseline', t => {
   const { team, doc } = twoPages()
   t.after(() => { team.ended = true })

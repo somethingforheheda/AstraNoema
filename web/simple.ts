@@ -142,7 +142,9 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
   function clearText(r:CellRange,refocus=false){
     flushActive()
     if(blocked((y,x)=>intersects(r,rectangle(y,x))))return
-    editTable(p,b,root,()=>eachCell(r,(i:number,j:number)=>b.cells[i][j]=''))
+    let any=false
+    eachCell(r,(i:number,j:number)=>{if(b.cells[i][j])any=true})
+    if(any)editTable(p,b,root,()=>eachCell(r,(i:number,j:number)=>b.cells[i][j]=''))
     if(refocus)focus(r.top,r.left)
   }
   // Popovers live outside the editor. After a peer inserts a paragraph the
@@ -234,8 +236,10 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
     const whole=(fn?: (p:Page,b:TableBlock)=>void)=>()=>run(({p,b})=>protectedCells.length?warnProtected():fn?.(p,b))
     pop(target,[toggle(L('标题行','Header row'),b.header,(v:boolean)=>run(({p,b,root})=>editTable(p,b,root,()=>b.header=v)),'table'),
       toggle(L('标题列','Header column'),b.first,(v:boolean)=>run(({p,b,root})=>editTable(p,b,root,()=>b.first=v)),'panel'),
-      line(),item('maximize',L('适应页面宽度','Fit to page width'),()=>run(({p,b,root})=>
-        editTable(p,b,root,()=>b.widths.fill(Math.max(70,Math.floor((root.clientWidth-4)/n)))))),
+      line(),item('maximize',L('适应页面宽度','Fit to page width'),()=>run(({p,b,root})=>{
+        const target=Math.max(70,Math.floor((root.clientWidth-4)/n))
+        if(b.widths.some(w=>w!==target))editTable(p,b,root,()=>b.widths.fill(target))
+      })),
       canEditStructure(p)?item('table',L('转换为数据库','Turn into database'),whole(convert)):null,
       item('duplicate',L('创建副本','Duplicate'),whole(S.duplicateBlock)),
       item('trash',L('删除表格','Delete table'),whole(S.removeBlock),null,'danger')])

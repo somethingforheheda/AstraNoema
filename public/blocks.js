@@ -1,7 +1,7 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
 import {S, copyAccess, change, changeSinglePage, title, undo, viewOwner, canEditStructure, canArrangeDatabase} from './state.js'
 import {pageFont, pageFonts} from './page-fonts.js'
-import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, same, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
+import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, canIndentTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, same, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {plain, textHTML, cleanHTML, attachmentURL, colorList, privateRefs} from './rich.js'
 import {toMarkdown} from './transfer.js'
@@ -403,6 +403,7 @@ function changeBlockAttributes(p, items, patch) {
   if (!items.length || p.locked || p.database || S.doc?.pages[p.id] !== p || p.id !== (S.peekId || S.pageId) || S.expanded && !S.peekId || S.team && !S.team.canEdit(p) || !canArrangeBlocks(p, items)) return false;
   const owned = items.length > 1 ? new Set(p.blocks) : null;
   if (items.some((b) => !(owned ? owned.has(b) : p.blocks.includes(b)) || "checked" in patch && b.type !== "todo")) return false;
+  if (items.every((b) => "checked" in patch ? Boolean(b.checked) === Boolean(patch.checked) : (b.color || "") === (patch.color || "") && Boolean(b.color && b.bg) === Boolean(patch.color && patch.bg))) return true;
   const paint = attributePainter(p, items);
   let changed = false;
   const apply = () => {
@@ -812,6 +813,7 @@ function run(p, items, command) {
     ordered = p.blocks.slice();
     if (!shiftSelectedBlocks(ordered, items, command === "up" ? -1 : 1) || !canReorderBlocks(p, ordered)) return;
   } else if (!canArrangeBlocks(p, typeof command === "object" ? items : tree)) return;
+  if ((command === "indent" || command === "outdent") && !canIndentTrees(p.blocks, tree, command === "outdent" ? -1 : 1)) return;
   release();
   if (typeof command === "object") {
     changeBlockAttributes(p, items, command);

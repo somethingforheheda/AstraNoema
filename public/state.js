@@ -317,6 +317,7 @@ function applyChange(label2, fn, refresh, p, group, scope, marks, rollback, type
     console.error(err);
     return;
   }
+  if (typeof before !== "function" && before.delta && Object.entries(before.delta.pages).every(([id, v]) => same(v, doc.pages[id] ?? null)) && Object.entries(before.delta.dbs).every(([id, v]) => same(v, doc.dbs[id] ?? null))) return;
   commitTrack();
   if (continuing && prior) {
     if (prior.marks && marks) prior.marks = { ...marks, before: prior.marks.before };

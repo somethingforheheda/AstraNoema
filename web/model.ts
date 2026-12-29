@@ -348,7 +348,7 @@ export function blockSubtreeEnd(blocks:Block[],start:number){
   return end
 }
 
-export function indentTrees(blocks:Block[],tree:Block[],by:-1|1):boolean{
+export function canIndentTrees(blocks:Block[],tree:Block[],by:-1|1):boolean{
   if(!tree.length)return false
   const selection=new Set(tree)
   // A range can start in one column and continue into the next. Validate
@@ -361,6 +361,10 @@ export function indentTrees(blocks:Block[],tree:Block[],by:-1|1):boolean{
     if(depth>=8||!sameBlockSlot(b,prev))return false
     if(!selection.has(prev)&&depth>(prev.depth||0))return false
   }
+  return true
+}
+export function indentTrees(blocks:Block[],tree:Block[],by:-1|1):boolean{
+  if(!canIndentTrees(blocks,tree,by))return false
   for(const b of tree)b.depth=(b.depth||0)+by
   return true
 }

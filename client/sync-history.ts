@@ -152,11 +152,18 @@ export function captureEdit(doc: Notebook, page: Page | undefined, scope: EditSc
       return current
     },
     record(current: Notebook, undo: HistoryEntry[], host: string | null, group: string, marks?: TypingMarks) {
-      const time = Date.now()
-      if (page && current.pages[page.id] === page) page.updated = time
+      // Timestamp only real changes. Stamping first makes an ignored command
+      // look like a write, which also consumes the user's redo stack.
       const after = projection(current, ids)
-      const b = editDelta(before, after, ids)
+      let b = editDelta(before, after, ids)
       if (!Object.keys(b).length) return false
+      const time = Date.now()
+      if (page && current.pages[page.id] === page) {
+        page.updated = time
+        const recorded = b.pages?.[page.id]
+        if (recorded) recorded.updated = time
+        else b = editDelta(before, after, ids)
+      }
       const a = editDelta(after, before, ids)
       push(undo, { a, b, host, group, time, ids, marks })
       return true

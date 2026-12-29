@@ -119,7 +119,11 @@ function simpleTable(p, b, locked) {
   function clearText(r, refocus = false) {
     flushActive();
     if (blocked((y, x) => intersects(r, rectangle(y, x)))) return;
-    editTable(p, b, root, () => eachCell(r, (i, j) => b.cells[i][j] = ""));
+    let any = false;
+    eachCell(r, (i, j) => {
+      if (b.cells[i][j]) any = true;
+    });
+    if (any) editTable(p, b, root, () => eachCell(r, (i, j) => b.cells[i][j] = ""));
     if (refocus) focus(r.top, r.left);
   }
   function menuAction() {
@@ -229,7 +233,10 @@ function simpleTable(p, b, locked) {
       toggle(L("\u6807\u9898\u884C", "Header row"), b.header, (v) => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2.header = v)), "table"),
       toggle(L("\u6807\u9898\u5217", "Header column"), b.first, (v) => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2.first = v)), "panel"),
       line(),
-      item("maximize", L("\u9002\u5E94\u9875\u9762\u5BBD\u5EA6", "Fit to page width"), () => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2.widths.fill(Math.max(70, Math.floor((root2.clientWidth - 4) / n)))))),
+      item("maximize", L("\u9002\u5E94\u9875\u9762\u5BBD\u5EA6", "Fit to page width"), () => run(({ p: p2, b: b2, root: root2 }) => {
+        const target2 = Math.max(70, Math.floor((root2.clientWidth - 4) / n));
+        if (b2.widths.some((w) => w !== target2)) editTable(p2, b2, root2, () => b2.widths.fill(target2));
+      })),
       canEditStructure(p) ? item("table", L("\u8F6C\u6362\u4E3A\u6570\u636E\u5E93", "Turn into database"), whole(convert)) : null,
       item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), whole(S.duplicateBlock)),
       item("trash", L("\u5220\u9664\u8868\u683C", "Delete table"), whole(S.removeBlock), null, "danger")

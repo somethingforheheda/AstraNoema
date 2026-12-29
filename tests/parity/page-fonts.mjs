@@ -1,4 +1,5 @@
 import './page-appearance-and-history.mjs'
+import './noop-history-and-peek-margins.mjs'
 import { changedPages } from './changed-pages.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'

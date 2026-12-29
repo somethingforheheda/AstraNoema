@@ -1,6 +1,6 @@
 import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,activeWorkspaceName,change,changeSinglePage,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
-import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,parseDelimited,importedCaption} from './model.js'
+import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,canIndentTrees,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,dragResize,isComposingInput} from './ui.js'
 import {cleanHTML,typedHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
@@ -334,6 +334,7 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
 function indentBlocks(p:EditorPage,b:Block,direction:-1|1):void{
   if(!canEditBlockTree(p,[b]))return
   const run=subtree(p,b)
+  if(!canIndentTrees(p.blocks,run,direction))return
   const apply=()=>indentTrees(p.blocks,run,direction)
   editParagraphs(p,p.blocks.indexOf(b),run.length,run,apply)
   focusBlock(p,b)
@@ -942,6 +943,7 @@ function renderRich(p:EditorPage,b:Block,i:number,num:number):HTMLElement{
       const doc=S.doc,page=doc?.pages[p.id],target=page&&byId(page,b.id)
       if(!ownsView()||!doc||!page||!target||trashed(doc,page)||target.type!=='callout'||target.emoji!==before||
          !blockEditable(page,target)||!element(page,target))return toast(L('标注或权限已变化，请重新选择。','The callout or its permissions changed. Select it again.'))
+      if(x===target.emoji)return
       editParagraphs(page,page.blocks.indexOf(target),1,[target],()=>{target.emoji=x})
     })
   },'callout-icon'),el)
@@ -1038,6 +1040,8 @@ function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:numb
     if(!grid.isConnected||!blockEditable(p,g.items[0])||!canEditStructure(p)||!canArrangeBlocks(p,g.items))return
     const at=p.blocks.indexOf(g.items[0])
     if(g.items.some((b,i)=>p.blocks[at+i]!==b))return
+    const sumA=g.weights.reduce((a,b)=>a+b,0),sumB=weights.reduce((a,b)=>a+b,0)
+    if(sumA>0&&sumB>0&&g.weights.length===weights.length&&g.weights.every((w,i)=>Math.abs(w/sumA-weights[i]/sumB)<1e-6))return
     change(title(p),()=>{for(const b of g.items)setWeights(b,g.depth,weights)},true,p,'','page')
   }
   handle.ondblclick=e=>{stop(e);commit(g.weights.map(()=>1))}
