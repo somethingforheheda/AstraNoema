@@ -210,7 +210,7 @@ function statusText() {
     offline: L("\u5C1A\u672A\u540C\u6B65\uFF0C\u6B63\u5728\u91CD\u8BD5", "Waiting to sync, retrying"),
     conflict: L("\u9700\u8981\u5408\u5E76\u66F4\u6539", "Resolve changes")
   };
-  return labels[S.status] || "";
+  return labels[S.disconnected && S.status === "saving" ? "offline" : S.status] || "";
 }
 function historySelection(marks, redo) {
   if (marks) return redo ? { from: marks.before, to: marks.after } : { from: marks.after, to: marks.before };

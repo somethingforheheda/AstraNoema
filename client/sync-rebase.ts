@@ -1,7 +1,7 @@
 // Pure conflict planning shared by ordinary edits and atomic teamspace
 // creation. Only the Sync adapter is allowed to install a new baseline.
 import { same } from '../public/model.js'
-import { mergeChanges } from '../public/storage.js'
+import { reconcile } from './sync-merge'
 import type { Notebook, Version } from './net'
 import type { Changes, CreateInSpace, FullSnapshot } from './sync-contract'
 import { rebasableConflictPageIds } from './sync-session'
@@ -35,8 +35,11 @@ export function planPageRebase({ was, base, head, versions, changes, pending, cr
   if (create && !advanced) return
   const plans = ids.map(id => {
     const previous = base.pages[id], live = was.pages[id], server = head.doc.pages[id]
-    const result = mergeChanges({ page: previous }, { page: live }, { page: server })
-    return { id, previous, live, server, merged: result.doc.page, review: result.conflicts.length > 0 }
+    // Resolve independent text changes before publishing the draft or asking
+    // for a decision. Use the same merge as live projection and conflict choices.
+    const unresolved = new Set<string>()
+    const { page: merged } = reconcile({ page: previous }, { page: live }, { page: server }, unresolved)
+    return { id, previous, live, server, merged, review: unresolved.size > 0 }
   })
   return { ids, plans, advanced, local }
 }

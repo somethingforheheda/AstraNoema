@@ -184,7 +184,7 @@ export function statusText(){
     saved:S.store?.private?L('已保存到服务器','Saved to server'):L('已保存到此浏览器','Saved in this browser'),
     offline:L('尚未同步，正在重试','Waiting to sync, retrying'),conflict:L('需要合并更改','Resolve changes')
   }
-  return labels[S.status]||''
+  return labels[S.disconnected&&S.status==='saving'?'offline':S.status]||''
 }
 
 export function historySelection(marks:TypingMarks|undefined,redo:boolean){

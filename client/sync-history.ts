@@ -184,6 +184,21 @@ export function canReplayRecords(
   return same(shape(prior), shape(next))
 }
 
+// Splitting a previously joined paragraph must not strand a peer's new
+// suffix on the left. Refuse an ambiguous undo without changing either block.
+function checkRestoredParagraphs(joined: Page, split: Page, live: Page) {
+  if (split.blocks.length <= joined.blocks.length) return
+  const original = new Map(joined.blocks.map(block => [block.id, block]))
+  for (let i = 1; i < split.blocks.length; i++) {
+    const left = split.blocks[i - 1], right = split.blocks[i]
+    if (!right.html || original.has(right.id)) continue
+    const combined = original.get(left.id)
+    if (!combined || combined.html !== (left.html || '') + right.html) continue
+    const current = live.blocks.find(block => block.id === left.id)
+    if (current && !current.html?.endsWith(right.html)) throw Error('其他人也改动了这里，已保留共享内容。')
+  }
+}
+
 export function replayEdit(
   doc: Notebook, access: HistoryAccess, entry: HistoryEntry, redo: boolean, pending?: Changes,
 ) {
@@ -198,6 +213,10 @@ export function replayEdit(
         if (a[kind]?.[id] === null && !same(expected[kind][id], doc[kind][id]))
           throw Error('新增内容已被更新，无法直接撤销')
       }
+    }
+    for (const id of Object.keys(a.pages || {})) {
+      if (expected.pages[id] && desired.pages[id] && current.pages[id])
+        checkRestoredParagraphs(expected.pages[id], desired.pages[id], current.pages[id])
     }
     softUndo(expected, desired, a, (kind, id) => !!(access.versions[kind][id] || pending?.[kind]?.[id]))
   }

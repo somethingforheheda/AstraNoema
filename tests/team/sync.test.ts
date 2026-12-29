@@ -15,6 +15,9 @@ const surfaces = { '#pop': { firstElementChild: null }, '#tooltip': { hidden: tr
 const built = await build({
   stdin: {
     contents: `export {Sync} from './client/sync.ts'
+      export {config as runtime} from './client/net.ts'
+      export {SyncTransport} from './client/sync-transport.ts'
+      export {statusText} from './public/state.js'
       export {decodeSnapshot, identity} from './client/sync-contract.ts'
       export {captureEdit, replayEdit} from './client/sync-history.ts'
       export {conflictChoices, mergeProjection, reconcile} from './client/sync-merge.ts'
@@ -28,7 +31,7 @@ const built = await build({
   format: 'esm',
 })
 const {
-  Sync, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
+  Sync, SyncTransport, runtime, statusText, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
   captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
@@ -1149,3 +1152,96 @@ test('an acknowledged clear of home adopts the returned default without dropping
   assert.deepEqual(S.base.favorites, [])
   assert.deepEqual(S.doc.favorites, ['current'])
 })
+
+test('a stale checkpoint replays disjoint peer and local text before saving again', async t => {
+  const { team, doc, full } = twoPages()
+  const prior = globalThis.fetch
+  t.after(() => { team.ended = true; globalThis.fetch = prior })
+  const origin = '首段文字和一个不会重复的长锚点'
+  doc.pages.current.blocks[0].html = S.base.pages.current.blocks[0].html = origin
+  const remote = structuredClone(doc)
+  remote.pages.current.blocks[0].html = '甲' + origin
+  const calls = []
+  globalThis.fetch = async (_url, init) => {
+    const payload = JSON.parse(String(init.body))
+    calls.push(payload)
+    if (calls.length === 1) return Response.json({error:'stale'}, {status:409})
+    if (payload.action === 'sync') return Response.json(full(remote.pages, 33, 2))
+    return Response.json(syncAck(doc, payload, 34))
+  }
+  typing(doc.pages.current, 'text', () => { doc.pages.current.blocks[0].html += '乙' })
+  await team.flush()
+  assert.deepEqual(calls.map(c => c.action),['commit','sync','commit'])
+  assert.equal(calls[2].delta.pages.current.blocks[0].html,'甲'+origin+'乙')
+  assert.equal(S.doc.pages.current.blocks[0].html,'甲'+origin+'乙')
+  assert.equal(team.conflictQueue.length,0)
+})
+
+test('undoing a joined paragraph cannot reattach a peer suffix to the preceding block', t => {
+  const {team,doc} = twoPages()
+  t.after(() => { team.ended = true })
+  const split = structuredClone(doc.pages.current)
+  split.blocks.push({id:'tail',type:'text',html:'正文'})
+  const joined = structuredClone(doc.pages.current)
+  joined.blocks[0].html += '正文'
+  const entry = {a:{pages:{current:split}},b:{pages:{current:joined}},ids:['current']}
+  doc.pages.current.blocks[0].html = 'base正文·同行结论'
+  assert.throws(() => replayEdit(doc,team,entry,false),/已保留共享内容/)
+  assert.equal(doc.pages.current.blocks[0].html,'base正文·同行结论')
+  assert.equal(doc.pages.current.blocks.length,1)
+})
+
+test('offline typing keeps the retry label throughout the debounce window', t => {
+  const {team} = twoPages()
+  t.after(() => { team.ended = true; S.disconnected = false; S.status = 'saved' })
+  S.disconnected = true
+  S.status = 'offline'
+  const retry = statusText()
+  S.status = 'saving'
+  assert.equal(statusText(),retry)
+  S.disconnected = false
+  assert.notEqual(statusText(),retry)
+})
+
+for (const scenario of ['legacy', 'still-native', 'wrong-actor', 'other-rejection']) {
+  test('protocol renegotiation after rejected Yjs write: ' + scenario, async t => {
+    const {team,doc}=twoPages()
+    const prior = globalThis.fetch, actor = runtime.actor, protocol = runtime.yProtocol
+    const abort = new AbortController()
+    t.after(() => {
+      abort.abort(); team.ended = true; globalThis.fetch = prior
+      runtime.actor = actor; runtime.yProtocol = protocol
+    })
+    runtime.actor = { id:'writer' }
+    runtime.yProtocol = 1
+    const body = {request:'same-id',since:1,access:1,label:'write',versions:{pages:{current:1},dbs:{}},
+      delta:{pages:{current:{...doc.pages.current,title:'updated'}}}}
+    const writes = []
+    let probes = 0
+    globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith('/mode.json')) {
+        probes++
+        return Response.json({app:'boundless-notes',team:true,public:false,authenticated:true,
+          actor:{id:scenario==='wrong-actor'?'new-user':'writer'},yProtocol:scenario==='still-native'?1:undefined})
+      }
+      const data = JSON.parse(String(init.body))
+      writes.push(data)
+      if (writes.length===1) return Response.json({error:scenario==='other-rejection'?'无效字段':'ID 不匹配'}, {status:422})
+      return Response.json(syncAck(doc,data,2))
+    }
+    const transport = new SyncTransport(abort.signal)
+    const call = transport.exchange({since:1,access:1},{body},()=>true,{pages:doc.pages,versions:body.versions})
+    if (scenario === 'legacy') {
+      assert.equal((await call).commit,2)
+      assert.equal(writes.length,2)
+      assert.deepEqual(writes[1],{...body,action:'commit'})
+      assert.equal(runtime.yProtocol,undefined)
+    } else {
+      await assert.rejects(call, { status:422 })
+      assert.equal(writes.length,1)
+      assert.equal(runtime.yProtocol,1)
+    }
+    assert.ok(writes[0].yjs.current)
+    assert.equal(probes,scenario==='other-rejection'?0:1)
+  })
+}

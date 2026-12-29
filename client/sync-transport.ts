@@ -1,5 +1,5 @@
 import { validateDoc } from '../public/model.js'
-import { base, send, type IDMap, type Page, type Version } from './net'
+import { base, config, Issue, send, type IDMap, type Page, type Version } from './net'
 import { ActiveDocuments, encodeCommit, expandUpdates, type YCommit } from './y-document'
 import {
   checkCursor, decodeLivePacket, decodeSnapshot, encodePresenceSignal, identity,
@@ -43,6 +43,19 @@ export class SyncTransport {
 
   private send(action: 'me' | 'sync' | 'commit', body?: Cursor | Commit) {
     return send<unknown>(action, body, undefined, this.signal)
+  }
+
+  private async confirmsLegacyServer(current: () => boolean) {
+    const owner = config.actor
+    if (!current() || !owner?.id || config.public) return false
+    const response = await fetch(base + '/mode.json', {
+      cache: 'no-store', signal: this.signal, redirect: 'error',
+    })
+    if (!response.ok || !current()) return false
+    const mode = await response.json()
+    return current() && config.actor === owner && mode?.app === 'boundless-notes' &&
+      mode.team === true && mode.authenticated === true && mode.public === false &&
+      mode.actor?.id === owner.id && mode.yProtocol == null
   }
 
   async readIdentity() {
@@ -92,7 +105,21 @@ export class SyncTransport {
         encoded = checkpoint ? encodeCommit(body, checkpoint.pages, this.documents) : body
         this.wire.set(body, encoded)
       }
-      const receipt = checked(decodeSnapshot(await request('commit', encoded), body, true), started)
+      let raw: unknown
+      try {
+        raw = await request('commit', encoded)
+      } catch (error) {
+        // Older services reject the Yjs page marker before writing. Only
+        // retry that explicit refusal after checking this very same session.
+        if (!encoded.yjs || !(error instanceof Issue) || error.status !== 422 ||
+            error.data.error !== 'ID 不匹配' || !await this.confirmsLegacyServer(current)) throw error
+        if (!current()) return
+        config.yProtocol = undefined
+        this.documents.clear()
+        this.wire.set(body, body)
+        raw = await this.send('commit', body)
+      }
+      const receipt = checked(decodeSnapshot(raw, body, true), started)
       if (!current()) return
       if (!receipt.duplicate || receipt.rev !== receipt.commit) return receipt
       // A cached acknowledgement can predate peer edits. On a failed
