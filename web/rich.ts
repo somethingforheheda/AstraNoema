@@ -350,7 +350,7 @@ function shiftedPoint(before: string | null | undefined, after: string, point: n
 }
 const isAtomicSpan=(node: Node | null | undefined): boolean =>
   node instanceof HTMLElement&&(node.getAttribute('contenteditable')==='false'||node.dataset.blEquation==='1'||!!node.dataset.person||!!node.dataset.blPrivate)
-function textPoint(root: Node, at: number, right=false): [Node,number] {
+export function textPoint(root: Node, at: number, right=false): [Node,number] {
   const walk=(parent: Node): [Node,number]|null => {
     for(let i=0;i<parent.childNodes.length;i++){
       const node=parent.childNodes[i]

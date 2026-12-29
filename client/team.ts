@@ -53,7 +53,7 @@ import { sidebar, pinViewItem, refreshSidebar, customizeSidebar, saveCollections
 import { assistant } from './assistant'
 import { cfg } from './ai-config'
 import { label } from '../public/ui.js'
-import { plain } from '../public/rich.js'
+import { plain, textPoint } from '../public/rich.js'
 import type { Selection } from './inline'
 
 function openRegistration() {
@@ -62,22 +62,9 @@ function openRegistration() {
 }
 
 function cursorRects(field: HTMLElement, start: number, end: number) {
-  const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT)
-  const point = (offset: number): [Node, number] => {
-    walker.currentNode = field
-    let last: [Node, number] = [field, 0]
-    let found: Node | null
-    while ((found = walker.nextNode())) {
-      const text = found as Text
-      if (offset <= text.length) return [text, offset]
-      offset -= text.length
-      last = [text, text.length]
-    }
-    return last
-  }
   const range = document.createRange()
-  const from = point(Math.min(start, end))
-  const to = point(Math.max(start, end))
+  const from = textPoint(field, Math.min(start, end))
+  const to = start === end ? from : textPoint(field, Math.max(start, end))
   range.setStart(...from)
   range.setEnd(...to)
   const selection = start === end ? [] : Array.from(range.getClientRects()).filter(rect => rect.height && rect.width)

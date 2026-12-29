@@ -699,3 +699,44 @@ test('a hidden reference cannot be deleted or moved, and a copy contains just it
     } finally { await p.context().close() }
   })
 })
+
+test('a peer sees the caret and reverse selection after hard breaks on the same line', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, grant, seed, open } = await setup(base, browser)
+    const id = 'presence_breaks'
+    await seed(admin, [note(id, [text('lines', '第一行<br>第二行<br>ABCDEF')])])
+    await grant(id, 4)
+    const viewer = await open(id, true)
+    const writer = await open(id)
+    try {
+      const block = viewer.locator('[data-bid=lines]')
+      const target = writer.locator('[data-bid=lines] .rich')
+      await writer.bringToFront()
+      await target.evaluate(el => {
+        el.focus()
+        getSelection().collapse(el.lastChild, 1)
+      })
+      const expected = await block.locator('.rich').evaluate(el => {
+        const r = document.createRange()
+        r.setStart(el.lastChild, 1)
+        r.setEnd(el.lastChild, 4)
+        const { left, top, width } = r.getBoundingClientRect()
+        return { left, top, width }
+      })
+      const near = (a, b) => Math.abs(a - b) < 2
+      const caret = block.locator('.bl-caret')
+      await soon(async () => {
+        const rect = await caret.boundingBox({ timeout: 600 }).catch(() => null)
+        return rect && near(rect.x, expected.left) && near(rect.y, expected.top)
+      }, 'remote caret has drifted past B')
+      await target.evaluate(el => getSelection().setBaseAndExtent(el.lastChild, 4, el.lastChild, 1))
+      const selection = block.locator('.bl-selection-range')
+      await selection.waitFor()
+      const rect = await selection.boundingBox()
+      assert.ok(near(rect.x, expected.left) && near(rect.width, expected.width))
+    } finally {
+      await writer.context().close()
+      await viewer.context().close()
+    }
+  })
+})

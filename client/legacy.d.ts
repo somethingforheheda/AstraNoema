@@ -315,6 +315,8 @@ declare module '*/public/rich.js' {
   export function fillRich<T extends HTMLElement>(el: T, html: string): T
   export function editorText(el: Element): string
   export function offsetOf(el: Element): number
+  export function pointOffset(root: Node, node: Node, offset: number): number
+  export function textPoint(root: Node, offset: number): [Node, number]
   export function editorMark(el: Element): {page: string; bid: string; peek: boolean; anchor: number; focus: number; anchorRight: boolean; focusRight: boolean} | undefined
   export function restoreEditorMark(mark: NonNullable<ReturnType<typeof editorMark>>): void
   export function rememberTableCaret(): (() => void) | undefined

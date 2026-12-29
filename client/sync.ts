@@ -21,7 +21,7 @@ import { S, editing, resetPageView, syncOwner } from '../public/state.js'
 import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { applyUploads } from '../public/uploads.js'
 import { validateDoc, clone, same, uid, types, invalidateDB } from '../public/model.js'
-import { plain, offsetOf, editorText, editorMark, restoreEditorMark, caret, fillRich, rememberTableCaret } from '../public/rich.js'
+import { plain, offsetOf, pointOffset, editorText, editorMark, restoreEditorMark, caret, fillRich, rememberTableCaret } from '../public/rich.js'
 import { $, pref, toast, fail, dismiss, modal, modalHead, closeModal, div, h, btn, download, isModal, confirmAction, isComposingInput } from '../public/ui.js'
 import { renderSidebar, renderBar, sidebarStructureKey } from '../public/navigation.js'
 import {
@@ -1383,12 +1383,9 @@ export class Sync {
         document.hasFocus() && c && c.id === msg.page && active?.isContentEditable &&
         sel?.focusNode && active.contains(sel.anchorNode) && active.contains(sel.focusNode)
       ) {
-        const range = document.createRange()
-        range.selectNodeContents(active)
-        range.setEnd(sel.focusNode, sel.focusOffset)
         msg.block = c.block || '_title'
         msg.start = c.index
-        msg.end = range.toString().length
+        msg.end = sel.isCollapsed ? c.index : pointOffset(active, sel.focusNode, sel.focusOffset)
       }
       const row = active?.closest<HTMLElement>('.db-row[data-row]')?.dataset.row ||
         (active?.closest('#pop .cell-input') ? S.cell?.p : undefined)
