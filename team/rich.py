@@ -58,6 +58,8 @@ class Runs(HTMLParser):
                 or (k == "style" and re.fullmatch(r"[-a-zA-Z0-9#%(), .:;]+", v) and "url" not in v.lower())
             ):
                 data += " " + k + '="' + escape(v, quote=True) + '"'
+                if tag == "span" and k == "data-bl-equation" and v == "1":
+                    data += ' contenteditable="false"'
         self.stacks.setdefault(tag, []).append(data or " ")
 
     def handle_endtag(self, tag):
@@ -155,8 +157,8 @@ def concurrent(base, local, remote, plain=False):
     # edits. Stop for a choice when both writers replace the same original text.
     def spans(target):
         return [
-            (l, r, target.content[i:j])
-            for tag, l, r, i, j in SequenceMatcher(
+            (start, end, target.content[i:j])
+            for tag, start, end, i, j in SequenceMatcher(
                 None, before.content, target.content, autojunk=len(before.content) > 2000
             ).get_opcodes()
             if tag in ("replace", "delete")
@@ -221,6 +223,79 @@ def _date_value(value):
             and value.keys() <= {"start", "end"})
 
 
+def _table_cells(blocks, path):
+    """Only unambiguous positions in an unchanged rectangular grid can merge."""
+    def conflict(suffix=()):
+        raise Problem("这里也被其他人改过，请对照后再保存", 409, path=".".join((*path, *suffix)))
+
+    grids = [b.get("cells") for b in blocks]
+    if (not all(isinstance(grid, list) and grid for grid in grids)
+            or not all(same_json(b.get("merges", []), blocks[0].get("merges", [])) for b in blocks)
+            or not isinstance(grids[0][0], list) or not grids[0][0]):
+        conflict()
+    height, width = len(grids[0]), len(grids[0][0])
+    for grid in grids:
+        if len(grid) != height or any(not isinstance(row, list) or len(row) != width
+                                      or not all(isinstance(cell, str) for cell in row) for row in grid):
+            conflict()
+    result = []
+    for y, rows in enumerate(zip(*grids)):
+        merged = []
+        for x, (base, local, remote) in enumerate(zip(*rows)):
+            if local != remote and local != base and remote != base:
+                conflict((str(y), str(x)))
+            merged.append(remote if local == base else local)
+        result.append(merged)
+    return result
+
+
+def _collapse_lanes(before, blocks):
+    """A peer can add a block to a column whose other side was just removed."""
+    def sides(items):
+        groups = {}
+        for b in items:
+            if not isinstance(b.get("columns"), str):
+                continue
+            path = b.get("columnPath", [])
+            slots = [(b["columns"], b.get("side", 0))]
+            if isinstance(path, list):
+                slots.extend((p.get("id"), p.get("side", 0)) for p in path if isinstance(p, dict))
+            for key, side in slots:
+                if isinstance(key, str) and key and type(side) is int and 0 <= side < 6:
+                    groups.setdefault(key, set()).add(side)
+        return groups
+
+    original = sides(before)
+    if not original:
+        return blocks
+    collapsed = {key for key, lanes in sides(blocks).items() if len(lanes) == 1 and len(original.get(key, ())) > 1}
+    if not collapsed:
+        return blocks
+    for i, b in enumerate(blocks):
+        if not isinstance(b.get("columns"), str):
+            continue
+        path = b.get("columnPath", [])
+        if not isinstance(path, list) or not all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in path):
+            continue
+        kept = [p for p in path if p["id"] not in collapsed]
+        if b["columns"] not in collapsed and len(kept) == len(path):
+            continue
+        current = dict(b)
+        current.pop("columnPath", None)
+        if b["columns"] in collapsed:
+            for key in ("columns", "side", "columnWidths", "columnCount", "columnRatio"):
+                current.pop(key, None)
+            if kept:
+                slot = kept.pop(0)
+                current.update(columns=slot["id"], side=slot.get("side", 0))
+                if "widths" in slot:
+                    current["columnWidths"] = slot["widths"]
+        if kept:
+            current["columnPath"] = kept
+        blocks[i] = current
+    return blocks
+
+
 def merge(base, mine, theirs, path=()):
     if same_json(mine, theirs) or same_json(base, theirs):
         return mine
@@ -237,7 +312,13 @@ def merge(base, mine, theirs, path=()):
         if len(path) >= 2 and path[-2] == "props" and all(map(_date_value, (base, mine, theirs))):
             raise Problem("这里也被其他人改过，请对照后再保存", 409, path=".".join(path))
         result = {}
+        blocks = (base, mine, theirs)
+        table = len(path) == 3 and path[:2] == ("blocks", "items") and all(b.get("type") == "table" for b in blocks)
         for k in dict.fromkeys([*theirs, *mine, *base]):
+            if (table and k == "cells" and not same_json(base.get(k), mine.get(k))
+                    and not same_json(base.get(k), theirs.get(k)) and not same_json(mine.get(k), theirs.get(k))):
+                result[k] = _table_cells(blocks, (*path, k))
+                continue
             v = merge(base.get(k, MISSING), mine.get(k, MISSING), theirs.get(k, MISSING), (*path, k))
             if v is not MISSING:
                 result[k] = v
@@ -263,7 +344,8 @@ def merge(base, mine, theirs, path=()):
                 409,
                 path=".".join(path),
             )
-            return [obj[i] for i in order]
+            ordered = [obj[i] for i in order]
+            return _collapse_lanes(base, ordered) if path == ("blocks",) else ordered
         if key in ("order", "templates", "favorites", "columnOrder", "hidden") and all(
             isinstance(z, str) for a in (base, mine, theirs) for z in a
         ):

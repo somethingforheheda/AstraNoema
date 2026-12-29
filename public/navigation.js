@@ -1,5 +1,5 @@
 // Auto-generated from web/navigation.ts by ops/web-build.ts. Do not edit directly.
-import {S, hasPageAccess, viewOwner, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
+import {S, hasPageAccess, viewOwner, afterPageSave, setPeek, change, undo, canUndo, canRedo, title, editing, page, pageURL, canManagePage, showHistory, exportAll, flush, statusText, checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection, currentCollection, watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
@@ -7,7 +7,7 @@ import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
-import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
+import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, moveTo, invalidateDB, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput, captureFocusHint, restoreFocus, isFocusableVisible, rebindMenuIn, menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 import {setupSideMotion, slideSidebar, pulse, flashCopied, positions, reorder, motionPreference, reveal, animateUI} from './motion.js'
@@ -125,11 +125,36 @@ function trash(p) {
 }
 function duplicate(p) {
   if (!S.doc) return;
+  if (S.doc.pages[p.id] !== p || trashed(S.doc, p)) {
+    return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u8981\u590D\u5236\u7684\u9875\u9762\u3002", "The page changed. Select it again to duplicate it."));
+  }
   if (S.team?.waitForPages?.()) {
     toast(L("\u8BF7\u7B49\u5176\u4F59\u9875\u9762\u52A0\u8F7D\u5B8C\u6210\u540E\u518D\u521B\u5EFA\u526F\u672C", "Please wait for all pages to load before duplicating."));
     return;
   }
-  const rawParent = p.parent && !p.db ? S.doc.pages[p.parent] : null;
+  if (p.db) {
+    const { doc, team } = S;
+    const db = doc.dbs[p.db], source = db && doc.pages[db.page], parent = p.parent ? doc.pages[p.parent] : null;
+    const role = team?.info.dbRoles[p.db] ?? (team && (team.public || S.base?.dbs[p.db]) ? 0 : 5);
+    if (!db || !source || !parent || db.trash || trashed(doc, source) || role < (p.template ? 4 : 3) || team?.public || !(p.template ? db.templates : db.order).includes(p.id) || db.locked && (!team || role < 5) || source.locked && (!team || team.role(source) >= 4 || team.info.pageLocks?.[source.id]) || parent !== source && (parent.db !== db.id || parent.locked || team && team.role(parent) < 3)) {
+      return toast(L("\u6570\u636E\u5E93\u6216\u7236\u9879\u76EE\u5DF2\u9501\u5B9A\uFF0C\u6216\u5F53\u524D\u6743\u9650\u4E0D\u5141\u8BB8\u521B\u5EFA\u526F\u672C\u3002", "Check the database, parent item and your permissions before duplicating."));
+    }
+    const protectedFields = team?.info.readOnly[db.id] || [];
+    let created = "";
+    change(L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => {
+      const start = db.order.length;
+      const next = copyPage(doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false });
+      created = next.id;
+      for (const id of p.template ? [next.id] : db.order.slice(start)) {
+        for (const key of protectedFields) delete doc.pages[id].props[key];
+      }
+      if (!next.template) moveTo(db.order, next.id, p.id, true);
+      invalidateDB(db, doc);
+    }, "db:" + db.id, null);
+    if (created) afterPageSave(created, (entry) => entry.db === db.id && entry.parent === parent.id, (entry) => S.navigate(entry));
+    return;
+  }
+  const rawParent = p.parent ? S.doc.pages[p.parent] : null;
   const canPlaceInParent = !!rawParent && !rawParent.locked && !rawParent.database && (!S.team || S.team.canEdit(rawParent));
   const targetParent = canPlaceInParent ? rawParent : null;
   if (S.team && !S.team.canNew(targetParent)) return;

@@ -2,7 +2,7 @@
 // explicit, optimistic and uses the same server permission checks as editing.
 import type { Data, Notebook, Page, State, Version } from './net'
 import { registryFloor, sameCacheAccess } from './cache-access.ts'
-import { isRecord } from './values.ts'
+import { isRecord, isStringList } from './values.ts'
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
 const kinds = ['pages', 'dbs'] as const
@@ -52,6 +52,49 @@ export function draftOf(
     : { delta, versions: affected, before, rev, access, ai, at: Date.now() }
 }
 
+// A content editor may insert records even when the database schema is
+// read-only. Only replay an order/sequence change backed by these new rows.
+// Existing order, schema, version and permission checks still apply.
+function insertsOnly(id: string, value: unknown, edit: PendingEdit, doc: Notebook, info: State) {
+  const db = doc.dbs[id]
+  const role = info.dbRoles[id] ?? 0
+  if (!db || db.trash || role < 3 || db.locked && role < 5 || !isRecord(value)) return false
+  const source = doc.pages[db.page]
+  if (!source || source.trash || !(info.roles[source.id] >= 3) ||
+      source.locked && (info.roles[source.id] >= 4 || info.pageLocks?.[source.id])) return false
+  for (const key of new Set([...Object.keys(db), ...Object.keys(value)])) {
+    if (key !== 'order' && key !== 'seq' && !same(db[key], value[key])) return false
+  }
+  const pages = edit.delta.pages
+  if (!isRecord(pages) || !isStringList(db.order) || !isStringList(value.order) ||
+      !Number.isSafeInteger(db.seq) || !Number.isSafeInteger(value.seq)) return false
+  const added = value.order.length - db.order.length
+  if (added <= 0 || value.seq !== Number(db.seq) + added) return false
+  const seen = new Set<string>(), numbers = new Set<number>()
+  const protectedFields = info.readOnly?.[id] || []
+  let at = 0
+  for (const key of value.order) {
+    if (!isSafeId(key) || seen.has(key)) return false
+    seen.add(key)
+    if (key === db.order[at]) {
+      at++
+      continue
+    }
+    const row = pages[key]
+    if (doc.pages[key] || edit.versions.pages?.[key] !== 0 || !isRecord(row) ||
+        row.id !== key || row.db !== id || row.trash || row.locked || row.template || !isRecord(row.props)) return false
+    const number = row.num
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || numbers.has(number)
+        || number <= Number(db.seq) || number > Number(value.seq)) return false
+    numbers.add(number)
+    const parent = row.parent
+    if (parent !== source.id && (typeof parent !== 'string' || doc.pages[parent]?.db !== id ||
+        doc.pages[parent].trash || !(info.roles[parent] >= 3))) return false
+    for (const field of protectedFields) if (Object.hasOwn(row.props, field)) return false
+  }
+  return at === db.order.length
+}
+
 // No automatic replay. A changed server record can be exported for comparison,
 // but it cannot be overwritten by accepting a recovery prompt.
 export function planDraft(
@@ -99,7 +142,8 @@ export function planDraft(
       if (value === null || (previous !== (versions[k][id] || 0) && !ownCreation)) conflict = true
       if (k === 'pages' && current &&
           (current.locked || info.roles[id] < (current.db || info.records[id] ? 3 : 4))) conflict = true
-      if (k === 'dbs' && current && (info.dbRoles[id] < 4 || info.schemaLocked[id])) conflict = true
+      if (k === 'dbs' && current && (info.dbRoles[id] < 4 || info.schemaLocked[id]) &&
+          !insertsOnly(id, value, edit, doc, info)) conflict = true
       if (edit.ai && info.aiBlocked[id]) return reject
       updates[id] = value
     }

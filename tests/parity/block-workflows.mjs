@@ -1065,3 +1065,87 @@ test('Block workflows and persisted page structure', async (t) => {
     assert.deepEqual(pageErrors, [], 'no uncaught browser errors expected during Wave 5 flows')
   })
 })
+
+test('team moves check the entire subtree and report success only after the destination is saved', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { cookie, authenticated } = await newOwner(base)
+    const admin = makeApi(base, authenticated)
+    const editor = await joinMember(base, admin, 'block_writer', 'Writer')
+    const grid = { id: 'grid', type: 'database', db: 'tasks', views: [mkTableView('list')], depth: 1 }
+    await commitDelta(admin, {
+      dbs: { tasks: { id: 'tasks', title: 'Tasks', page: 'source', columns: [
+        { id: 'title', name: 'Name', type: 'title', options: [] },
+      ], order: [], templates: [], seq: 0 } },
+      pages: {
+        source: mkPage('source', 'Original', [
+          { id: 'section', type: 'toggle', html: 'Group', closed: false, depth: 0 }, grid,
+          { id: 'child_link', type: 'page', page: 'child', depth: 0 },
+          { id: 'paragraph', type: 'text', html: 'Keep this here', depth: 0 },
+        ]),
+        child: mkPage('child', 'Nested page', [], { parent: 'source' }),
+        destination: mkPage('destination', 'Destination', [{ id: 'intro', type: 'text', html: 'Intro' }]),
+      },
+    })
+    for (const id of ['source', 'destination']) await admin('grant', { page: id, target: editor.id, role: 4 })
+    const original = (await admin('sync')).doc
+    const errors = [], requests = []
+    const open = async cookie => {
+      const page = await openCleanPage(browser, base, cookie, errors)
+      page.setDefaultTimeout(7500)
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      page.on('request', request => {
+        if (request.url() === base + '/api/team' && request.postDataJSON()?.action === 'commit') requests.push(request)
+      })
+      await page.goto(base + '/#/source')
+      await waitForEditor(page, 'source')
+      return page
+    }
+    const menu = async (page, id) => {
+      const block = page.locator('#scroll .block[data-bid="' + id + '"]')
+      await block.hover({ position: { x: 8, y: 12 } })
+      await block.locator(':scope > .block-handle > .grip').click()
+    }
+    const owner = await open(cookie), writer = await open(editor.cookie)
+    try {
+      for (const [page, id] of [[owner, 'grid'], [owner, 'section'], [writer, 'child_link']]) {
+        await menu(page, id)
+        if (id === 'section') {
+          await page.locator('#pop .submenu-trigger', { hasText: '转换为' }).click()
+          await page.locator('#pop .item', { hasText: '子页面' }).click()
+        } else await page.locator('#pop .item', { hasText: '移动到' }).click()
+        await page.locator('#toast').getByText(id === 'child_link' ? /完全访问权限/ : /内嵌数据库需保留/).first().waitFor()
+        assert.equal(await page.locator('#dialog .modal').count(), 0)
+        assert.doesNotMatch(await page.locator('#toast').innerText(), /已移动到|已转换为/)
+      }
+      assert.deepEqual((await admin('sync')).doc, original)
+      assert.equal(requests.length, 0)
+      await menu(owner, 'child_link')
+      await owner.locator('#pop .item', { hasText: '移动到' }).click()
+      const dialog = owner.locator('#dialog .modal')
+      await dialog.locator('input').fill('Destination')
+      const gate = Promise.withResolvers()
+      await owner.route('**/api/team', async route => {
+        if (route.request().postDataJSON()?.action === 'commit') await gate.promise
+        await route.continue().catch(() => {})
+      })
+      const submitted = owner.waitForRequest(r => r.url() === base + '/api/team' && r.postDataJSON()?.action === 'commit')
+      const persisted = waitTeamAction(owner, base, 'commit')
+      try {
+        await dialog.locator('.item', { hasText: 'Destination' }).first().click()
+        await submitted
+        assert.doesNotMatch(await owner.locator('#toast').innerText(), /已移动到/)
+      } finally { gate.resolve() }
+      await persisted
+      await owner.locator('#toast').getByText(/已移动到/).waitFor()
+      const latest = (await admin('sync')).doc
+      assert.equal(latest.pages.child.parent, 'destination')
+      assert.equal(latest.pages.destination.blocks.at(-1).page, 'child')
+      assert.equal(latest.dbs.tasks.page, 'source')
+      assert.equal(requests.length, 1)
+      assert.deepEqual(errors, [])
+    } finally {
+      await owner.context().close()
+      await writer.context().close()
+    }
+  })
+})

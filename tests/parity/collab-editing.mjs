@@ -280,3 +280,100 @@ test('Table input after local commands', async (t) =>
         }
       })
   }))
+
+test('two contributors can save different table cells and compare a same-cell conflict', { timeout: 50000 }, async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, editor, grant, seed, open } = await setup(base, browser)
+    for (const conflict of [false, true]) {
+      const id = conflict ? 'same_cell' : 'different_cells'
+      await seed(admin, [note(id, [{ id: 'grid', type: 'table', widths: [150, 150], cells: [['A', 'B'], ['C', 'D']] }])])
+      await grant(id, 4)
+      const page = await open(id, true)
+      const errors = []
+      page.on('pageerror', e => errors.push(e.message))
+      const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+      let hold = true
+      await page.route('**/api/team', async route => {
+        if (hold && route.request().postDataJSON()?.action === 'commit') {
+          hold = false
+          entered.resolve()
+          await resume.promise
+        }
+        await route.continue().catch(() => {})
+      })
+      try {
+        const result = saved(page, conflict ? 409 : 200)
+        const field = page.locator('.simple-edit[data-coord="0-1"]')
+        await field.fill('Local entry')
+        await Promise.race([entered.promise, delay(5000, null, { ref: false }).then(() => { throw Error('No local save') })])
+        const remote = (await editor('sync')).doc.pages[id]
+        remote.blocks[0].cells[1][0] = 'Peer entry'
+        if (conflict) remote.blocks[0].cells[0][1] = '<b>Second version</b>'
+        await seed(editor, [remote])
+        resume.resolve()
+        await result
+        const modal = page.locator('#dialog .bl-merge')
+        if (conflict) {
+          await modal.waitFor()
+          const local = await modal.locator('.bl-conflict').first().innerText()
+          const shared = await modal.locator('.bl-conflict').last().innerText()
+          assert.match(local, /第 1 行第 2 列/)
+          assert.match(local, /Local entry/)
+          assert.match(shared, /Second version/)
+          assert.doesNotMatch(shared, /<b>|\[table\]/)
+          assert.equal(await modal.getByRole('button', { name: '保留两边内容' }).count(), 0)
+          if (process.env.BN_SHOTS) await modal.screenshot({ path: process.env.BN_SHOTS + '/cell-conflict.png' })
+          const committed = saved(page)
+          await modal.getByRole('button', { name: '采用我的版本' }).click()
+          await committed
+        }
+        assert.equal(await modal.count(), 0)
+        const checked = (await admin('sync')).doc.pages[id]
+        assert.deepEqual(checked.blocks[0].cells, [['A', 'Local entry'], ['Peer entry', 'D']])
+        await page.reload()
+        await waitForEditor(page, id)
+        assert.equal(await field.innerText(), 'Local entry')
+        assert.equal(await page.locator('.simple-edit[data-coord="1-0"]').innerText(), 'Peer entry')
+        assert.deepEqual(errors, [])
+      } finally {
+        resume.resolve()
+        await page.context().close()
+      }
+    }
+  })
+})
+
+test('an open simple table menu follows a moved table but refuses to delete changed cells', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, editor, grant, seed, open } = await setup(base, browser)
+    const id = 'table_menu'
+    await seed(admin, [note(id, [{ id: 'grid', type: 'table', header: false, widths: [150, 150], cells: [['A', 'B'], ['C', 'D']] }])])
+    await grant(id, 4)
+    const page = await open(id)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    const tools = page.locator('[data-bid=grid] .simple-tools')
+    const choice = name => page.locator('#pop .item, #pop label').filter({ hasText: name }).first()
+    try {
+      await tools.click({ force: true })
+      await choice('标题行').waitFor()
+      const before = (await admin('sync')).doc.pages[id]
+      before.blocks.unshift(text('added', 'Other paragraph'))
+      await seed(admin, [before])
+      await page.locator('[data-bid=added]').waitFor()
+      await Promise.all([saved(page), choice('标题行').click()])
+      const current = (await editor('sync')).doc.pages[id]
+      assert.equal(current.blocks[0].html, 'Other paragraph')
+      assert.equal(current.blocks[1].header, true)
+      await tools.click({ force: true })
+      await choice('删除表格').waitFor()
+      current.blocks[1].cells[0][1] = 'New value'
+      await seed(admin, [current])
+      await page.locator('[data-bid=grid]').getByText('New value', { exact: true }).waitFor()
+      await choice('删除表格').click()
+      await page.locator('#toast').getByText(/表格或权限已变化/).waitFor()
+      assert.equal((await admin('sync')).doc.pages[id].blocks[1].cells[0][1], 'New value')
+      assert.deepEqual(errors, [])
+    } finally { await page.context().close() }
+  })
+})

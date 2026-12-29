@@ -70,3 +70,48 @@ def test_counter_merge_does_not_treat_booleans_as_integers(key):
     with pytest.raises(Problem) as conflict:
         merge({key: 0}, {key: 1}, {key: False})
     assert conflict.value.status == 409
+
+
+def test_simple_tables_merge_independent_cells_only_with_the_same_layout():
+    def page(cells, **kwargs):
+        return {"blocks": [dict(id="t", type="table", cells=cells, **kwargs)]}
+
+    base = page([["X", "Y"], ["A", "B"]])
+    left = page([["<b>First</b>", "Y"], ["A", "B"]])
+    right = page([["X", "Y"], ["A", "Last"]])
+    expected = page([["<b>First</b>", "Y"], ["A", "Last"]])
+    assert merge(base, left, right) == merge(base, right, left) == expected
+    for other, path in [
+        (page([["Other", "Y"], ["A", "B"]]), "cells.0.0"),
+        (page([["X", "Y"]]), "cells"),
+        (page([["X", "Y"], ["A", "Last"]], merges=[dict(top=0, bottom=0, left=0, right=1)]), "cells"),
+    ]:
+        with pytest.raises(Problem) as conflict:
+            merge(base, left, other)
+        assert conflict.value.status == 409
+        assert conflict.value.details["path"] == "blocks.items.t." + path
+
+
+def test_newly_collapsed_lane_promotes_nested_columns_and_preserves_inserts():
+    original = [dict(id="a", columns="outer", side=0), dict(id="b", columns="outer", side=1)]
+    base = dict(blocks=original)
+    left = dict(blocks=[dict(id="a")])
+    new = dict(id="c", columns="outer", side=0, columnRatio=25, html="keep")
+    inner = [dict(id=bid, columns="outer", side=0, columnPath=[dict(id="inner", side=i, widths=[1, 2])])
+             for i, bid in enumerate(("d", "e"))]
+    right = dict(blocks=[original[0], new, *inner, original[1]])
+    expected = dict(blocks=[dict(id="a"), dict(id="c", html="keep"),
+                            dict(id="d", columns="inner", side=0, columnWidths=[1, 2]),
+                            dict(id="e", columns="inner", side=1, columnWidths=[1, 2])])
+    assert merge(base, left, right) == merge(base, right, left) == expected
+    assert new["columns"] == "outer" and inner[0]["columnPath"][0]["side"] == 0
+
+
+def test_inline_math_remains_atomic_between_two_independent_edits():
+    from team.rich import Runs, concurrent
+
+    equation = r'<span data-bl-equation="1" contenteditable="false">\frac{a}{b}</span>'
+    base = "left " + equation + " right"
+    assert concurrent(base, "A" + base, base + "B") == "A" + base + "B"
+    plain = Runs('<span contenteditable="false">ordinary</span>')
+    assert "contenteditable" not in str(plain.attrs)

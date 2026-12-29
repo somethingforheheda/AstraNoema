@@ -196,3 +196,31 @@ def test_short_question_can_match_a_title_and_a_later_authorized_block():
     doc["pages"]["travel"] = travel
     selected = dict(travel, blocks=[dict(id="allowed", html="图片要求是白底免冠证件照。")])
     assert not retrieval.excerpts(doc, ["travel"], "银行流水覆盖多少个月？", rows=[selected])
+
+
+def test_exact_topic_retains_the_rule_after_an_intro_and_not_just_a_cross_reference():
+    rows = [
+        dict(id="manual", title="出差流程", blocks=[
+            dict(id="intro", html="适用于各地办事处员工。"),
+            dict(id="rule", html="每周二提交审批，单次超过 2000 元须申请复核。"),
+        ]),
+        dict(id="link", title="指南", blocks=[dict(id="ref", html="请查看出差流程。")]),
+    ]
+    hits = retrieval.excerpts(fixture(), [], "出差流程", rows=iter(rows), limit=2)
+    assert [h["block"] for h in hits] == ["intro", "rule"]
+    # Never follow the title back into an unprojected page.
+    selected = [dict(rows[0], blocks=rows[0]["blocks"][:1])]
+    assert [h["block"] for h in retrieval.excerpts(fixture(), [], "出差流程", rows=selected)] == ["intro"]
+
+
+def test_distinct_rows_after_vector_budget_can_still_match_by_meaning(monkeypatch):
+    monkeypatch.setattr(retrieval, "_VECTOR_CHARS", 1)
+    rule = dict(id="taxi", html="夜间十点之后搭乘网约车返家可凭电子行程单据实报销，无需提前走特批流程。")
+    intro = dict(id="intro", html="本周例会调整至周四上午，请各组代表准时参会。")
+    for n in (0, 4):
+        padding = [dict(id=f"filler-{j}", html=f"第{j}天，日常巡检会议已安排至下午，参会人下班前完成签到。" * 14)
+                   for j in range(n)]
+        rows = [dict(id="notice", title="通知汇总", blocks=[intro, *padding, rule])]
+        hits = retrieval.excerpts(fixture(), [], "半夜打滴滴回家要找领导审批吗？", rows=iter(rows))
+        assert hits and hits[0]["block"] == "taxi"
+        assert not retrieval.excerpts(fixture(), [], "杭州苏州之间的列车票多少钱？", rows=iter(rows))

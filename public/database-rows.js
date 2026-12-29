@@ -1,8 +1,8 @@
 // Auto-generated from web/database-rows.ts by ops/web-build.ts. Do not edit directly.
 import {SUMMARY_GROUP_HEIGHT, hasActiveSummary} from './database-summary.js'
 import {findMountedCellElement} from './database-selection.js'
-import {S, title, pageURL} from './state.js'
-import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB} from './model.js'
+import {S, title, pageURL, viewOwner, canDescribeDatabase} from './state.js'
+import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB, sourceBlock} from './model.js'
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
 import {editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
@@ -21,11 +21,39 @@ function foldedKey(ctx, p) {
 }
 function parentPicker(ctx, p, r) {
   if (ctx.configLocked || p.locked || !S.doc || !ctx.v) return;
-  const choose = (next) => {
+  const ownsView = viewOwner(), previous = p.parent, sourceId = ctx.db.page;
+  const live = () => {
+    const doc = S.doc;
+    if (!doc || !ownsView()) return null;
+    const db = doc.dbs[ctx.db.id], record = doc.pages[p.id], host = doc.pages[ctx.p.id];
+    const source = db && doc.pages[db.page];
+    if (!db || db.trash || db.page !== sourceId || !source || trashed(doc, source) || !canDescribeDatabase(source, db) || !record || record.db !== db.id || record.template || record.locked || record.parent !== previous || trashed(doc, record) || !db.order.includes(record.id) || !host || host.locked || trashed(doc, host) || S.team && !S.team.canEdit(record)) return null;
+    if (ctx.detail) {
+      if (host !== record || sourceBlock(doc, db)?.id !== ctx.b.id) return null;
+    } else {
+      const current = S.context?.(ctx.b.id);
+      if (!current?.root.isConnected || current.p !== host || current.db !== db || current.v.id !== ctx.v.id || current.filterUser !== ctx.filterUser || current.configLocked || current.locked) return null;
+    }
+    return { doc, db, record, host };
+  };
+  const eligible = (doc, db, x) => !!x && x.db === db.id && !x.template && !x.locked && !trashed(doc, x) && !ancestors(doc, x.id).some((a) => a.id === p.id);
+  const changed = () => toast(L("\u7236\u9879\u76EE\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672C\u6B21\u672A\u4FDD\u5B58\u3002\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "The parent or permissions changed. Select a parent again."));
+  const choose = (id) => {
     dismiss();
-    viewChange(ctx, () => {
-      const doc = requireDoc();
-      if (!setRecordParent(doc, p, next)) throw Error(L("\u65E0\u6CD5\u66F4\u6539\u7236\u9879\u76EE", "Unable to change the parent item"));
+    const target = live();
+    if (!target) {
+      changed();
+      return;
+    }
+    const { doc, db, record, host } = target;
+    const next = id ? doc.pages[id] : null;
+    if (id && (!db.order.includes(id) || !eligible(doc, db, next))) {
+      changed();
+      return;
+    }
+    if (record.parent === (next?.id || db.page)) return;
+    viewChange({ p: host, db, v: ctx.v }, () => {
+      if (!setRecordParent(doc, record, next)) throw Error(L("\u65E0\u6CD5\u66F4\u6539\u7236\u9879\u76EE", "Unable to change the parent item"));
       if (next) S.collapsed.delete(foldedKey(ctx, next));
     });
     if (S.peekId) S.render();
@@ -33,11 +61,15 @@ function parentPicker(ctx, p, r) {
   const choices = div("menu-scroll");
   const find = input("", L("\u67E5\u627E\u7236\u9879\u76EE\u2026", "Find parent item\u2026"), draw);
   function draw() {
-    const doc = S.doc;
-    if (!doc) return;
+    const target = live();
+    if (!target) {
+      choices.replaceChildren(note(L("\u7236\u9879\u76EE\u6216\u6743\u9650\u5DF2\u53D8\u5316", "The parent or permissions changed")));
+      return;
+    }
+    const { doc, db } = target;
     const q = find.value.toLowerCase();
-    const results = ctx.db.order.map((id) => doc.pages[id]).filter((x) => Boolean(x) && !x.locked && !trashed(doc, x) && title(x).toLowerCase().includes(q) && !ancestors(doc, x.id).some((a) => a.id === p.id)).slice(0, 80);
-    choices.replaceChildren(...results.map((x) => item("page", title(x), () => choose(x), p.parent === x.id ? icon("check", 15) : null)));
+    const results = db.order.map((id) => doc.pages[id]).filter((x) => eligible(doc, db, x) && title(x).toLowerCase().includes(q)).slice(0, 80);
+    choices.replaceChildren(...results.map((x) => item("page", title(x), () => choose(x.id), previous === x.id ? icon("check", 15) : null)));
     if (!results.length) choices.append(note(L("\u6CA1\u6709\u53EF\u9009\u7684\u7236\u9879\u76EE", "No parent items available")));
   }
   draw();

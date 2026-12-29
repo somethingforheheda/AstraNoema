@@ -16,7 +16,7 @@ import {
   canReplayRecords, captureEdit, continueText, type TextRun, type TextEdit, editDelta, historyUpload, replayEdit,
   type EditScope, type HistoryEntry, type TypingMarks, type UploadResult,
 } from './sync-history'
-import { applyChanges, caretAfterMerge, conflictChoices, mergeProjection, touchesRestrictedContent, type ConflictChoices, type SyncItem } from './sync-merge'
+import { applyChanges, caretAfterMerge, cellGrid, conflictChoices, mergeProjection, touchesRestrictedContent, type ConflictChoices, type SyncItem } from './sync-merge'
 import { S, editing, resetPageView, syncOwner } from '../public/state.js'
 import { NotebookStore, workspaceDelta } from '../public/storage.js'
 import { applyUploads } from '../public/uploads.js'
@@ -98,9 +98,13 @@ function readableDraft(doc: SyncItem) {
   if (!Array.isArray(doc.blocks)) return JSON.stringify(doc, null, 2)
   return [
     doc.title,
-    ...doc.blocks.map((b: Block) =>
-      b.html ? plain(b.html) : b.caption || b.media?.name || '[' + b.type + ']',
-    ),
+    ...doc.blocks.map((b: Block) => {
+      if (b.type === 'table' && cellGrid(b.cells)) {
+        return b.cells.map((row, i) => '第 ' + (i + 1) + ' 行　' +
+          row.map((cell, j) => (j + 1) + ' 列　' + plain(cell)).join('　│　')).join('\n')
+      }
+      return b.html ? plain(b.html) : b.caption || b.media?.name || '[' + b.type + ']'
+    }),
     Object.keys(doc.props || {}).length ? JSON.stringify(doc.props, null, 2) : '',
   ].join('\n')
 }
@@ -1194,7 +1198,7 @@ export class Sync {
     this.typingRun = undefined
     const plan = this.conflictQueue[0]
     if (!plan || !this.session.live) return
-    const { k, id, values: { local, remote, both } } = plan
+    const { k, id, values: { local, remote, both, cells } } = plan
     this.paused = true
     this.dirty = true
     this.status('conflict')
@@ -1211,9 +1215,20 @@ export class Sync {
       else this.schedule('合并改动')
       S.render()
     }
-    const note = both
-      ? '两边都改了同一段。保留两边会把你的版本放在共享段落及其子项后面。'
-      : '请对比两个版本，选择要保留的内容。你可以先下载草稿。'
+    const note = cells?.length
+      ? '有 ' + cells.length + ' 个单元格被同时编辑。其他单元格的改动已合并。'
+      : both
+        ? '两边都改了同一段。保留两边会把你的版本放在共享段落及其子项后面。'
+        : '请对比两个版本，选择要保留的内容。你可以先下载草稿。'
+    const preview = (p: SyncItem) => {
+      const blocks = p.blocks
+      if (!cells?.length || !Array.isArray(blocks)) return readableDraft(p)
+      const conflicts = cells.map(({ block, row, column }) => {
+        const value = blocks[block]?.cells?.[row]?.[column] || ''
+        return '区块 ' + (block + 1) + ' · 第 ' + (row + 1) + ' 行第 ' + (column + 1) + ' 列\n' + (plain(value) || '（空白）')
+      })
+      return conflicts.join('\n\n')
+    }
     const heading = '同一处内容有其他修改'
     modal(
       [
@@ -1224,7 +1239,7 @@ export class Sync {
           div(
             'bl-compare',
             ...[local, remote].map((p, i) =>
-              div('bl-conflict', i ? '共享版本' : '我的版本', div('bl-quote', readableDraft(p))),
+              div('bl-conflict', i ? '共享版本' : '我的版本', div('bl-quote', preview(p))),
             ),
           ),
         ),

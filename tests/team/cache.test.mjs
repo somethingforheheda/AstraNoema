@@ -168,3 +168,41 @@ test('only the verified primary snapshot can bridge an uninterrupted workspace-r
   assert.equal(restoreSnapshot(cached, changes(), info).registryAccessFloor, undefined)
   assert.equal(restoreSnapshot(state(), { ...changes(), registryAccessFloor: 5 }, user).registryAccessFloor, 5)
 })
+
+test('content editors recover only compatible new database rows, never schema changes or lost permissions', () => {
+  const { pages, versions } = state()
+  const db = { id: 'tasks', page: 'a', seq: 1, order: ['b'], columns: [{ id: 'title', type: 'title' }] }
+  const doc = { pages, dbs: { tasks: db }, name: 'Home', favorites: [], home: 'a' }
+  const info = { ...user, roles: { a: 3, b: 3 }, dbRoles: { tasks: 3 }, readOnly: { tasks: ['private'] },
+    records: {}, aiBlocked: {}, schemaLocked: { tasks: true }, canCreate: true }
+  const create = () => ({
+    dbs: { tasks: { ...db, seq: 2, order: ['new', 'b'] } },
+    pages: { new: { id: 'new', db: 'tasks', parent: 'a', num: 2, title: 'Draft', props: {} } },
+  })
+  const plan = (delta, actor = info, current = doc, tags = versions) =>
+    planDraft(draftOf(delta, doc, versions, 4, 7, false), current, tags, actor, 8, 7).status
+  assert.equal(plan(create()), 'ready')
+  assert.equal(plan(create(), { ...info, dbRoles: { tasks: 4 } }), 'ready')
+  for (const edit of [
+    d => { d.dbs.tasks.columns = [] },
+    d => { d.dbs.tasks.seq = 900 },
+    d => { d.dbs.tasks.order = ['new'] },
+    d => { d.dbs.tasks.order = ['b', 'b'] },
+    d => { d.pages.new.props.private = 'not writable' },
+    d => { d.pages.new.db = 'different' },
+    d => { d.pages.new.num = 1 },
+    d => { d.pages.new.parent = 'missing' },
+    d => { delete d.pages.new },
+  ]) {
+    const delta = create()
+    edit(delta)
+    assert.equal(plan(delta), 'review')
+  }
+  assert.equal(plan(create(), { ...info, dbRoles: { tasks: 1 } }), 'review')
+  assert.equal(plan(create(), { ...info, roles: { ...info.roles, a: 1 } }), 'review')
+  assert.equal(plan(create(), info, doc, { ...versions, dbs: { tasks: 6 } }), 'review')
+  const locked = { ...doc, pages: { ...pages, a: { ...pages.a, locked: true } } }
+  assert.equal(plan(create(), info, locked), 'ready')
+  assert.equal(plan(create(), { ...info, pageLocks: { a: true } }, locked), 'review')
+  assert.equal(plan(create(), info, { ...doc, dbs: { tasks: { ...db, locked: true } } }), 'review')
+})

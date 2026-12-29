@@ -107,6 +107,9 @@ impl Runs {
                                 && !v.to_ascii_lowercase().contains("url");
                         if safe {
                             attrs += &format!(" {k}=\"{}\"", quoted(v));
+                            if tag == "span" && k == "data-bl-equation" && v == "1" {
+                                attrs += " contenteditable=\"false\"";
+                            }
                         }
                     }
                     if attrs.is_empty() {
@@ -486,6 +489,125 @@ fn date_value(v: &J) -> bool {
             .keys()
             .all(|k| matches!(k.as_str(), "start" | "end"))
 }
+// Simple table cells have coordinates but no independent IDs. Keep edits
+// to different cells only when all three grids have the same shape and spans.
+fn table_cells(blocks: [&J; 3], path: &[&str]) -> Result<J> {
+    let [base, mine, theirs] = blocks.map(|b| &b["cells"]);
+    let height = base.items().len();
+    let width = base[0].items().len();
+    if height == 0
+        || width == 0
+        || blocks.iter().any(|b| {
+            let rows = b["cells"].items();
+            b["merges"].items() != blocks[0]["merges"].items()
+                || rows.len() != height
+                || rows
+                    .iter()
+                    .any(|r| r.items().len() != width || !r.items().iter().all(J::is_string))
+        })
+    {
+        return Err(conflict_at(path));
+    }
+    let mut cells = theirs.clone();
+    for (y, row) in mine.items().iter().enumerate() {
+        for (x, local) in row.items().iter().enumerate() {
+            let old = &base[y][x];
+            let other = &theirs[y][x];
+            if local != old && local != other {
+                if other != old {
+                    let (r, c) = (y.to_string(), x.to_string());
+                    let mut location = path.to_vec();
+                    location.extend([r.as_str(), c.as_str()]);
+                    return Err(conflict_at(&location));
+                }
+                cells[y][x] = local.clone();
+            }
+        }
+    }
+    Ok(cells)
+}
+
+fn column_sides(blocks: &[J]) -> HashMap<&str, u8> {
+    let mut sides = HashMap::new();
+    for block in blocks.iter().filter(|b| b["columns"].is_string()) {
+        let top = (block["columns"].s(), &block["side"]);
+        let nested = block["columnPath"]
+            .items()
+            .iter()
+            .map(|p| (p["id"].s(), &p["side"]));
+        for (id, side) in std::iter::once(top).chain(nested) {
+            let n = if side.is_null() {
+                0
+            } else {
+                side.as_i64().unwrap_or(-1)
+            };
+            if !id.is_empty() && (0..6).contains(&n) {
+                *sides.entry(id).or_default() |= 1u8 << n;
+            }
+        }
+    }
+    sides
+}
+
+// A concurrent insert can retain the ID of a lane the other editor removed.
+// Collapse only newly one-sided groups and promote surviving nested levels.
+fn collapse_lanes(original: &[J], blocks: &mut [J]) {
+    let old = column_sides(original);
+    if old.is_empty() {
+        return;
+    }
+    let sides = column_sides(blocks);
+    let mut collapsed = HashSet::new();
+    for (id, mask) in old {
+        if mask.count_ones() > 1 && sides.get(id).is_some_and(|s| s.count_ones() == 1) {
+            collapsed.insert(id);
+        }
+    }
+    if collapsed.is_empty() {
+        return;
+    }
+    for block in blocks.iter_mut().filter(|b| b["columns"].is_string()) {
+        if block
+            .get("columnPath")
+            .is_some_and(|p| !p.is_array() || p.items().iter().any(|s| !s["id"].is_string()))
+        {
+            continue;
+        }
+        let outer = collapsed.contains(block["columns"].s());
+        let nested = block["columnPath"].items();
+        if !outer && !nested.iter().any(|slot| collapsed.contains(slot["id"].s())) {
+            continue;
+        }
+        let mut kept: Vec<J> = nested
+            .iter()
+            .filter(|slot| !collapsed.contains(slot["id"].s()))
+            .cloned()
+            .collect();
+        block.drop_key("columnPath");
+        if outer {
+            for k in [
+                "columns",
+                "side",
+                "columnWidths",
+                "columnCount",
+                "columnRatio",
+            ] {
+                block.drop_key(k);
+            }
+            if !kept.is_empty() {
+                let slot = kept.remove(0);
+                block["columns"] = slot["id"].clone();
+                block["side"] = slot.get("side").cloned().unwrap_or_else(|| json!(0));
+                if let Some(widths) = slot.get("widths") {
+                    block["columnWidths"] = widths.clone();
+                }
+            }
+        }
+        if !kept.is_empty() {
+            block["columnPath"] = J::Array(kept);
+        }
+    }
+}
 fn combine<'a>(
     base: Option<&'a J>,
     mine: Option<&'a J>,
@@ -523,12 +645,23 @@ fn combine<'a>(
         if matches!(path.as_slice(), [.., "props", _]) && values.into_iter().all(date_value) {
             return Err(conflict_at(path));
         }
+        let table = matches!(path.as_slice(), ["blocks", "items", _])
+            && values.iter().all(|b| b["type"] == "table");
         let mut out = json!({});
         let mut seen = HashSet::new();
         for k in [c, b, a].iter().flat_map(|v| v.entries().keys()) {
             if seen.insert(k) {
                 path.push(k.as_str());
-                let res = combine(a.get(k), b.get(k), c.get(k), path, depth + 1);
+                let res = if table
+                    && k == "cells"
+                    && a.get(k) != b.get(k)
+                    && a.get(k) != c.get(k)
+                    && b.get(k) != c.get(k)
+                {
+                    table_cells(values, path).map(Some)
+                } else {
+                    combine(a.get(k), b.get(k), c.get(k), path, depth + 1)
+                };
                 path.pop();
                 if let Some(v) = res? {
                     out[k] = v;
@@ -583,11 +716,14 @@ fn combine<'a>(
             let ids = order(&a, &b, &c).map_err(|p| with_path(path, p))?;
             ensure(ids.len() == merged.len(), 409, "内容顺序同时被修改")
                 .map_err(|p| with_path(path, p))?;
-            return Ok(Some(J::Array(
-                ids.iter()
-                    .map(|k| merged.remove(k.as_str()).ok_or_else(|| conflict_at(path)))
-                    .collect::<Result<_>>()?,
-            )));
+            let mut ordered = ids
+                .iter()
+                .map(|k| merged.remove(k.as_str()).ok_or_else(|| conflict_at(path)))
+                .collect::<Result<Vec<_>>>()?;
+            if path.as_slice() == ["blocks"] {
+                collapse_lanes(values[0].items(), &mut ordered);
+            }
+            return Ok(Some(J::Array(ordered)));
         }
         if matches!(
             key,
@@ -619,6 +755,58 @@ pub fn merge(a: &J, b: &J, c: &J) -> Result<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn table_merges_by_coordinate_only_for_unchanged_structure() {
+        let page = |rows: J| json!({"blocks":[{"id":"t","type":"table","cells":rows}]});
+        let a = page(json!([["x", "y"], ["a", "b"]]));
+        let b = page(json!([["<b>L</b>", "y"], ["a", "b"]]));
+        let c = page(json!([["x", "y"], ["a", "R"]]));
+        let expected = page(json!([["<b>L</b>", "y"], ["a", "R"]]));
+        assert_eq!(merge(&a, &b, &c).unwrap(), expected);
+        assert_eq!(merge(&a, &c, &b).unwrap(), expected);
+        let both = page(json!([["R", "y"], ["a", "b"]]));
+        assert_eq!(
+            merge(&a, &b, &both).unwrap_err().1["path"],
+            "blocks.items.t.cells.0.0"
+        );
+        let resized = page(json!([["x", "y"]]));
+        assert_eq!(
+            merge(&a, &b, &resized).unwrap_err().1["path"],
+            "blocks.items.t.cells"
+        );
+        let mut merged = c.clone();
+        merged["blocks"][0]["merges"] = json!([{"top":0,"bottom":0,"left":0,"right":1}]);
+        assert_eq!(merge(&a, &b, &merged).unwrap_err().0, 409);
+    }
+
+    #[test]
+    fn flatten_only_newly_orphaned_lanes_and_keep_nested_widths() {
+        let a = json!({"blocks":[{"id":"a","columns":"outer","side":0},{"id":"b","columns":"outer","side":1}]});
+        let b = json!({"blocks":[{"id":"a"}]});
+        let c = json!({"blocks":[a["blocks"][0],
+            {"id":"c","columns":"outer","side":0,"columnRatio":25,"html":"keep"},
+            {"id":"d","columns":"outer","side":0,"columnPath":[{"id":"inner","side":0,"widths":[1,2]}]},
+            {"id":"e","columns":"outer","side":0,"columnPath":[{"id":"inner","side":1,"widths":[1,2]}]},
+            a["blocks"][1]]});
+        let expected = json!({"blocks":[{"id":"a"},{"id":"c","html":"keep"},
+            {"id":"d","columns":"inner","side":0,"columnWidths":[1,2]},
+            {"id":"e","columns":"inner","side":1,"columnWidths":[1,2]}]});
+        assert_eq!(merge(&a, &b, &c).unwrap(), expected);
+        assert_eq!(merge(&a, &c, &b).unwrap(), expected);
+    }
+
+    #[test]
+    fn equation_boundary_survives_a_concurrent_text_edit() {
+        let eq = r#"<span data-bl-equation="1" contenteditable="false">\frac{a}{b}</span>"#;
+        let base = format!("left {eq} right");
+        let next = concurrent(&base, &format!("A{base}"), &format!("{base}B"), false).unwrap();
+        assert_eq!(next, format!("A{base}B"));
+        let plain = Runs::new(r#"<span contenteditable="false">ordinary</span>"#, false)
+            .unwrap()
+            .render();
+        assert!(!plain.contains("contenteditable"));
+    }
+
     #[test]
     fn opposing_date_edits_conflict_without_blocking_independent_columns() {
         let base = json!({"props":{"due":{"start":"2026-06-10","end":"2026-06-15"},"note":""}});

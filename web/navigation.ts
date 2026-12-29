@@ -1,4 +1,4 @@
-import {S,hasPageAccess,viewOwner,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
+import {S,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection,currentCollection,watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
@@ -7,7 +7,7 @@ import {phraseWeight} from './search-rank.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
-import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
+import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,moveTo,invalidateDB,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 
@@ -119,11 +119,42 @@ export function trash(p:Page){
 }
 function duplicate(p:Page){
   if(!S.doc)return
+  if(S.doc.pages[p.id]!==p||trashed(S.doc,p)){
+    return toast(L('页面已变化，请重新选择要复制的页面。','The page changed. Select it again to duplicate it.'))
+  }
   if(S.team?.waitForPages?.()){
     toast(L('请等其余页面加载完成后再创建副本','Please wait for all pages to load before duplicating.'))
     return
   }
-  const rawParent=p.parent&&!p.db?S.doc.pages[p.parent]:null
+  // A record belongs to its source database even when the detail page
+  // was opened directly. Subitems keep their original record parent.
+  if(p.db){
+    const {doc,team}=S
+    const db=doc.dbs[p.db],source=db&&doc.pages[db.page],parent=p.parent?doc.pages[p.parent]:null
+    const role=team?.info.dbRoles[p.db]??(team&&(team.public||S.base?.dbs[p.db])?0:5)
+    if(!db||!source||!parent||db.trash||trashed(doc,source)||role<(p.template?4:3)||team?.public||
+        !(p.template?db.templates:db.order).includes(p.id)||
+        db.locked&&(!team||role<5)||source.locked&&(!team||team.role(source)>=4||team.info.pageLocks?.[source.id])||
+        parent!==source&&(parent.db!==db.id||parent.locked||team&&team.role(parent)<3)){
+      return toast(L('数据库或父项目已锁定，或当前权限不允许创建副本。','Check the database, parent item and your permissions before duplicating.'))
+    }
+    const protectedFields=team?.info.readOnly[db.id]||[]
+    let created=''
+    change(L('创建副本','Duplicate'),()=>{
+      const start=db.order.length
+      const next=copyPage(doc,p,{title:title(p)+L(' 副本',' copy'),locked:false})
+      created=next.id
+      // Subitems copied with the parent also receive fresh record numbers.
+      for(const id of p.template?[next.id]:db.order.slice(start)){
+        for(const key of protectedFields)delete doc.pages[id].props[key]
+      }
+      if(!next.template)moveTo(db.order,next.id,p.id,true)
+      invalidateDB(db,doc)
+    },'db:'+db.id,null)
+    if(created)afterPageSave(created,entry=>entry.db===db.id&&entry.parent===parent.id,entry=>S.navigate(entry))
+    return
+  }
+  const rawParent=p.parent?S.doc.pages[p.parent]:null
   const canPlaceInParent=!!rawParent&&!rawParent.locked&&!rawParent.database&&(!S.team||S.team.canEdit(rawParent))
   const targetParent=canPlaceInParent?rawParent:null
   if(S.team&&!S.team.canNew(targetParent))return

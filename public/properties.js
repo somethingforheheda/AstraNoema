@@ -1,5 +1,5 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title} from './state.js'
+import {S, change, title, viewOwner, afterPageSave} from './state.js'
 import {cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
@@ -98,6 +98,41 @@ function liveConfig(ctx, colId) {
   const c = colId != null ? column(db, colId) ?? null : null;
   if (colId != null && (!c || S.team?.columnLocked(mounted, c))) return null;
   return { ctx: { ...mounted, p, db }, c };
+}
+function viewEditor(ctx) {
+  const ownsView = viewOwner();
+  return (update) => {
+    const live = ownsView() && !ctx.configLocked ? liveConfig(ctx, null)?.ctx : null;
+    if (!live || live.detail || live.configLocked || live.b.hideTitle !== ctx.b.hideTitle || live.db.page !== ctx.db.page || live.db.subitems !== ctx.db.subitems || live.v !== ctx.v && !same(live.v, ctx.v) || live.db.columns !== ctx.db.columns && !same(live.db.columns, ctx.db.columns)) {
+      dismiss();
+      toast(L("\u89C6\u56FE\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u672C\u6B21\u672A\u4FDD\u5B58\u3002\u8BF7\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u3002", "The view or permissions changed. Reopen settings and try again."));
+      return;
+    }
+    let applied = false;
+    viewChange(live, () => {
+      update(live);
+      applied = true;
+    });
+    if (!applied) return;
+    ctx = live;
+    return live;
+  };
+}
+function addChartMeasure(edit) {
+  let created = "";
+  const live = edit(({ db, v }) => {
+    const next = col("number", uniqueName(db, L("\u6570\u503C", "Value")));
+    db.columns.push(next);
+    created = v.chartValue = next.id;
+    v.chartAgg = "sum";
+  });
+  if (!live || !created) return;
+  afterPageSave(
+    live.p.id,
+    (p) => !!p.blocks.find((block) => block.id === live.b.id && block.db === live.db.id)?.views?.some((view) => view.id === live.v.id && view.chartValue === created),
+    () => toast(L("\u5DF2\u65B0\u5EFA\u6570\u503C\u5217\u5E76\u8BBE\u4E3A\u7EDF\u8BA1\u503C", "Added number property for chart"))
+  );
+  return live;
 }
 function runConfig(ctx, colId, fn, mode) {
   const resolved = liveConfig(ctx, colId), before = colId != null ? column(ctx.db, colId) : null;
@@ -230,12 +265,19 @@ function cellContent(ctx, p, c, options = {}) {
 function selectionChanged() {
   toast(L("\u6240\u9009\u8BB0\u5F55\u5DF2\u53D8\u66F4\uFF0C\u672C\u6B21\u672A\u4FDD\u5B58\u3002\u8BF7\u91CD\u65B0\u9009\u62E9\u8BB0\u5F55\u3002", "The selection changed. Nothing was saved. Select the records again."));
 }
+function writableSource(doc, db) {
+  const source = doc.pages[db.page], team = S.team;
+  if (!source || db.trash || trashed(doc, source)) return false;
+  if (!team) return !source.locked;
+  const role = team.role(source);
+  return role >= 3 && (team.info.dbRoles[db.id] ?? (team.public || S.base?.dbs[db.id] ? 0 : 5)) >= 3 && !(source.locked && (role >= 4 || team.info.pageLocks?.[source.id]));
+}
 function commit(ctx, rows, c, v, after) {
   if (ctx.locked || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) return;
   const doc = S.doc;
   if (!doc) return;
   const db = doc.dbs[ctx.db.id], current = column(db, c.id);
-  if (!db || db.trash || !current || current.type !== c.type) return;
+  if (!db || !current || current.type !== c.type || !writableSource(doc, db)) return selectionChanged();
   rows = rows.map((r) => doc.pages[r.id]);
   if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r))) return selectionChanged();
   c = current;
@@ -245,22 +287,39 @@ function commit(ctx, rows, c, v, after) {
     after?.();
   }, hint, rows[0]);
 }
+function pickerCells(ctx, rows, c) {
+  const { doc, team } = S;
+  if (!doc || !rows.length || ctx.locked) return null;
+  const db = doc.dbs[ctx.db.id], host = doc.pages[ctx.p.id], current = column(db, c.id);
+  if (!db || trashed(doc, host) || !writableSource(doc, db) || !current || current.type !== c.type || current.target !== c.target || current.mirror !== c.mirror || current.single !== c.single || team?.columnLocked(ctx, current)) return null;
+  if (ctx.detail) {
+    if (host.db !== db.id || host.id !== S.pageId && host.id !== S.peekId) return null;
+  } else {
+    const mounted = S.context?.(ctx.b.id);
+    if (!mounted?.root.isConnected || mounted.p !== host || mounted.db !== db || mounted.locked || mounted.v.id !== ctx.v.id || mounted.filterUser !== ctx.filterUser) return null;
+  }
+  if (team && team.role(host) < (!ctx.detail && ctx.b.linked ? 1 : 3)) return null;
+  const records = rows.map((r) => doc.pages[r.id]);
+  if (records.some((p) => !p || p.db !== db.id || trashed(doc, p) || p.locked || team && !team.canEdit(p))) return null;
+  return { doc, db, records, current };
+}
 function commitMulti(ctx, rows, c, added = [], removed = [], before) {
-  const doc = S.doc;
-  if (!doc) return;
-  const db = doc.dbs[ctx.db.id], current = column(db, c.id);
-  if (!db || db.trash || ctx.locked || doc.pages[db.page]?.locked || !current || current.type !== c.type || S.team?.columnLocked(ctx, c)) return;
-  rows = rows.map((r) => doc.pages[r.id]);
-  if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r))) return selectionChanged();
-  c = current;
-  viewChange({ ...ctx, db }, () => {
+  const live = pickerCells(ctx, rows, c);
+  if (!live) return selectionChanged();
+  const { doc, db, records, current } = live;
+  if (current.type === "person" && S.team && added.some((id) => !S.team?.info.people?.some((u) => u.id === id && !u.disabled && u.kind !== "anonymous"))) return selectionChanged();
+  const edits = [];
+  for (const rec of records) {
+    const existing = cell(doc, rec, current) || [];
+    if (!stringValues(existing)) return selectionChanged();
+    const next = applyMultiDelta(existing, added, removed);
+    if (!same(existing, next)) edits.push({ rec, next });
+  }
+  if (!before && !edits.length) return;
+  change(current.name, () => {
     before?.();
-    for (const rec of rows) {
-      if (rec.locked) continue;
-      const existing = cell(doc, rec, c) || [];
-      if (stringValues(existing)) setCell(doc, rec, c, applyMultiDelta(existing, added, removed));
-    }
-  });
+    for (const { rec, next } of edits) setCell(doc, rec, current, next);
+  }, "db:" + db.id, records[0]);
 }
 function optionEdit(ctx, c, option, target, back) {
   const r = pos(target);
@@ -310,7 +369,8 @@ function bindCellPicker(panel, ctx, rows, c) {
 function tagsPicker(ctx, rows, c, target, initial = "") {
   const r = pos(target), multi = c.type === "multi";
   const selected = () => {
-    const value2 = S.doc && cell(S.doc, rows[0], c);
+    const live = pickerCells(ctx, rows, c);
+    const value2 = live && cell(live.doc, live.records[0], live.current);
     if (multi) return stringValues(value2) ? [...value2] : [];
     return typeof value2 === "string" && value2 ? [value2] : [];
   };
@@ -331,34 +391,46 @@ function tagsPicker(ctx, rows, c, target, initial = "") {
   } });
   const reopen = () => tagsPicker(ctx, rows, c, r);
   function choose(name, remove = false, newName = false) {
-    const prev = selected();
-    const addOption2 = newName ? () => c.options.push({ name, color: colors[(c.options.length + 4) % colors.length] }) : null;
+    const live = pickerCells(ctx, rows, c);
+    if (!live || !isChoiceColumn(live.current)) return selectionChanged();
+    const current = live.current;
+    const found = current.options.find((o) => newName ? o.name.toLowerCase() === name.toLowerCase() : o.name === name);
+    if (newName && found) name = found.name;
+    if (newName && !found && (ctx.configLocked || !liveConfig(ctx, c.id))) return selectionChanged();
+    if (!newName && name && !remove && !found) return selectionChanged();
+    const addOption2 = newName && !found ? () => {
+      current.options.push({ name, color: colors[(current.options.length + 4) % colors.length] });
+      invalidateDB(live.db, live.doc);
+    } : null;
     if (!multi) {
       dismiss();
       commit(ctx, rows, c, remove ? "" : name, addOption2);
       return;
     }
-    const removing = remove || prev.includes(name);
-    commitMulti(ctx, rows, c, removing ? [] : [name], removing ? [name] : [], addOption2);
+    commitMulti(ctx, rows, c, remove ? [] : [name], remove ? [name] : [], addOption2);
     text.value = "";
     draw();
     text.focus();
   }
   function draw() {
+    const live = pickerCells(ctx, rows, c);
+    if (!live || !isChoiceColumn(live.current)) return;
+    const current = live.current;
     const q = text.value.trim().toLowerCase(), items = selected();
     chips.replaceChildren(...items.map((name) => {
-      const chip = labelFor(c, name);
+      const chip = labelFor(current, name);
       chip.append(ib("x", L("\u79FB\u9664", "Remove"), () => choose(name, true), "tiny", 12));
       return chip;
     }));
     results.replaceChildren(label(L("\u9009\u62E9\u9009\u9879\u6216\u521B\u5EFA\u4E00\u4E2A", "Select an option or create one")));
-    for (const o of c.options.filter((o2) => o2.name.toLowerCase().includes(q))) {
-      const option = item(null, labelFor(c, o.name), () => choose(o.name), items.includes(o.name) ? icon("check", 15) : null, "tag-option keep");
-      const handle = ib("more", L("\u7F16\u8F91\u9009\u9879", "Edit option"), (_e, t) => optionEdit(ctx, c, o, t, reopen), "tiny", 16);
+    for (const o of current.options.filter((o2) => o2.name.toLowerCase().includes(q))) {
+      const checked = items.includes(o.name);
+      const option = item(null, labelFor(current, o.name), () => choose(o.name, multi && checked), checked ? icon("check", 15) : null, "tag-option keep");
+      const handle = ib("more", L("\u7F16\u8F91\u9009\u9879", "Edit option"), (_e, t) => optionEdit(ctx, current, o, t, reopen), "tiny", 16);
       results.append(div("option-line", option, !ctx.configLocked ? handle : null));
     }
-    if (q && !c.options.some((o) => o.name.toLowerCase() === q) && !ctx.configLocked) {
-      results.append(item("plus", [span("", L("\u65B0\u5EFA", "Create")), tag(text.value.trim(), colors[(c.options.length + 4) % colors.length])], () => choose(text.value.trim(), false, true), null, "tag-option keep"));
+    if (q && !current.options.some((o) => o.name.toLowerCase() === q) && !ctx.configLocked) {
+      results.append(item("plus", [span("", L("\u65B0\u5EFA", "Create")), tag(text.value.trim(), colors[(current.options.length + 4) % colors.length])], () => choose(text.value.trim(), false, true), null, "tag-option keep"));
     }
     if (!multi && items.length) results.append(item("x", L("\u6E05\u7A7A", "Clear"), () => choose("", true), null, "keep"));
     $(".tag-option", results)?.classList.add("current");
@@ -370,8 +442,15 @@ function tagsPicker(ctx, rows, c, target, initial = "") {
 function relationPicker(ctx, rows, c, target) {
   const r = pos(target), destination = c.target && S.doc?.dbs[c.target];
   if (!destination) return toast(L("\u8BF7\u5728\u5C5E\u6027\u8BBE\u7F6E\u4E2D\u9009\u62E9\u76EE\u6807\u6570\u636E\u5E93\u3002", "Choose a database in property settings."));
-  const dest = destination;
-  const canCreateInDest = !dest.locked && !S.doc?.pages[dest.page]?.locked && (!S.team || (S.team.info?.dbRoles?.[dest.id] ?? 5) >= 3);
+  const destId = destination.id;
+  const resolve = () => {
+    const live = pickerCells(ctx, rows, c);
+    if (!live || live.current.target !== destId) return null;
+    const dest = live.doc.dbs[destId];
+    if (!dest || dest.trash || trashed(live.doc, live.doc.pages[dest.page])) return null;
+    const canCreate = !dest.locked && writableSource(live.doc, dest);
+    return { ...live, dest, canCreate };
+  };
   const list = div("menu-scroll"), query = input("", L("\u641C\u7D22\u6216\u65B0\u5EFA\u9875\u9762\u2026", "Search or create page\u2026"), draw, { onkeydown: (e) => {
     if (e.key === "Enter" && !e.isComposing) {
       stop(e);
@@ -379,9 +458,13 @@ function relationPicker(ctx, rows, c, target) {
     }
   } });
   function draw() {
-    const doc = S.doc;
-    if (!doc) return;
-    const selected = cell(doc, rows[0], c);
+    const live = resolve();
+    if (!live) {
+      list.replaceChildren(note(L("\u5173\u8054\u6216\u6743\u9650\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u3002", "The relation or access changed. Reopen the picker.")));
+      return;
+    }
+    const { doc, dest, current, records } = live;
+    const selected = cell(doc, records[0], current);
     if (!stringValues(selected)) return;
     const selectedSet = new Set(selected);
     const term = query.value.trim(), lower = term.toLowerCase();
@@ -390,16 +473,22 @@ function relationPicker(ctx, rows, c, target) {
     let shown = 0, totalMatches = 0;
     const appendCandidate = (id) => {
       const p = doc.pages[id];
-      if (trashed(S.doc, p)) return;
+      if (!p || p.db !== dest.id || trashed(doc, p)) return;
       if (lower && !title(p).toLowerCase().includes(lower)) return;
       totalMatches++;
       if (shown >= MAX_SHOWN) return;
       shown++;
       list.append(item(pageIcon(p), title(p), () => {
-        const removing = selected.includes(id);
-        if (c.single) commit(ctx, rows, c, removing ? [] : [id]);
-        else commitMulti(ctx, rows, c, removing ? [] : [id], removing ? [id] : []);
-        if (c.single) dismiss();
+        const latest = resolve();
+        const target2 = latest?.doc.pages[id];
+        if (!latest || !target2 || target2.db !== destId || trashed(latest.doc, target2)) {
+          draw();
+          return selectionChanged();
+        }
+        const removing = selectedSet.has(id);
+        if (latest.current.single) commit(ctx, rows, latest.current, removing ? [] : [id]);
+        else commitMulti(ctx, rows, latest.current, removing ? [] : [id], removing ? [id] : []);
+        if (latest.current.single) dismiss();
         else {
           query.value = "";
           draw();
@@ -420,25 +509,29 @@ function relationPicker(ctx, rows, c, target) {
     if (totalMatches > shown) {
       list.append(note(L("\u5DF2\u663E\u793A\u524D " + shown + " \u6761\uFF0C\u5171 " + totalMatches + " \u6761\uFF1B\u8F93\u5165\u5173\u952E\u8BCD\u7CBE\u786E\u5B9A\u4F4D", "Showing first " + shown + " of " + totalMatches + "; type to filter")));
     }
-    if (term && canCreateInDest) list.append(item("plus", L("\u65B0\u5EFA ", "Create ") + term, () => {
-      viewChange(ctx, () => {
-        if (!S.doc) return;
-        const p = row(S.doc, dest, term);
-        for (const rec of rows) {
-          if (rec.locked) continue;
-          const existing = cell(S.doc, rec, c) || [];
-          if (!stringValues(existing)) continue;
-          setCell(S.doc, rec, c, c.single ? [p.id] : [.../* @__PURE__ */ new Set([...existing, p.id])]);
+    if (term && live.canCreate) list.append(item("plus", L("\u65B0\u5EFA ", "Create ") + term, () => {
+      const latest = resolve();
+      if (!latest?.canCreate) return selectionChanged();
+      const { doc: doc2, db, records: records2, current: current2, dest: dest2 } = latest;
+      change(current2.name, () => {
+        const p = row(doc2, dest2, term);
+        for (const rec of records2) {
+          const existing = cell(doc2, rec, current2) || [];
+          if (stringValues(existing)) setCell(doc2, rec, current2, current2.single ? [p.id] : applyMultiDelta(existing, [p.id]));
         }
-      });
-      if (c.single) dismiss();
+      }, "db:" + db.id, records2[0]);
+      if (current2.single) dismiss();
       else {
         query.value = "";
         draw();
         query.focus();
       }
     }, null, "keep"));
-    if (selected.length) list.append(item("x", L("\u6E05\u9664\u5173\u8054", "Clear relations"), () => commit(ctx, rows, c, [])));
+    if (selected.length) list.append(item("x", L("\u6E05\u9664\u5173\u8054", "Clear relations"), () => {
+      const latest = resolve();
+      if (!latest) return selectionChanged();
+      commit(ctx, rows, latest.current, []);
+    }));
     $(".item", list)?.classList.add("current");
   }
   draw();
@@ -1581,4 +1674,4 @@ function rowProperties(p, db) {
   if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (_e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }
-export {aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, weekLabels}
+export {addChartMeasure, aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, viewEditor, weekLabels}

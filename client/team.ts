@@ -796,7 +796,8 @@ class Team extends Sync {
             return item(
               avatar(u),
               u.name,
-              () => cb(rows.length > 1 ? (has ? { remove: [u.id] } : { add: [u.id] }) : (has ? selected.filter((x: string) => x !== u.id) : [...selected, u.id])),
+              // Apply only the clicked membership to the latest record.
+              () => cb(has ? { remove: [u.id] } : { add: [u.id] }),
               has ? icon('check', 15) : null,
             )
           }),

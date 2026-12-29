@@ -1,5 +1,6 @@
 // Auto-generated from web/storage.ts by ops/web-build.ts. Do not edit directly.
 import {uid, clone, same, safeURL, has, validateDoc} from './model.js'
+import {levelOf, MAX_LEVELS, removeLevel} from './page-layout.js'
 import {readInkEnvelope, isRecord, isBlob, isSafeIdentifier, FORBIDDEN_KEYS, TransferError} from './backup.js'
 function validateInkEnvelope(file, config = {}, signal, localize) {
   return readInkEnvelope((value) => checkBackupDoc(value, localize), file, config, signal, localize);
@@ -910,6 +911,41 @@ function collectMedia(doc) {
 }
 const isStringArray = (x) => Array.isArray(x) && x.every((id) => typeof id === "string");
 const isIdRecordArray = (x) => Array.isArray(x) && x.every((y) => isRecord(y) && typeof y.id === "string");
+function collapseMergedLanes(before, merged) {
+  const hasLanes = (b) => typeof b.columns === "string" && !!b.columns;
+  const mask = (items) => {
+    const groups = /* @__PURE__ */ new Map();
+    for (const b of items) {
+      if (!hasLanes(b)) continue;
+      for (let depth = 0; depth < MAX_LEVELS; depth++) {
+        const level = levelOf(b, depth);
+        if (!level) break;
+        groups.set(level.id, (groups.get(level.id) || 0) | 1 << level.side);
+      }
+    }
+    return groups;
+  };
+  const prior = mask(before);
+  if (!prior.size) return;
+  const collapsed = /* @__PURE__ */ new Set();
+  for (const [id, current] of mask(merged)) {
+    const old = prior.get(id) || 0;
+    if ((old & old - 1) !== 0 && (current & current - 1) === 0) collapsed.add(id);
+  }
+  if (!collapsed.size) return;
+  for (const b of merged) {
+    if (!hasLanes(b)) continue;
+    for (let depth = MAX_LEVELS - 1; depth >= 0; depth--) {
+      const slot = levelOf(b, depth);
+      if (slot && collapsed.has(slot.id)) removeLevel(b, depth);
+    }
+  }
+}
+function sameTableGrid(a, b, c) {
+  if (!Array.isArray(a) || !a.length || !isStringArray(a[0]) || !a[0].length) return false;
+  const width = a[0].length;
+  return [a, b, c].every((grid) => Array.isArray(grid) && grid.length === a.length && grid.every((row) => isStringArray(row) && row.length === width));
+}
 function mergeChanges(base, mine, theirs) {
   const conflicts = [];
   function merge(a, b, c, path) {
@@ -944,8 +980,14 @@ function mergeChanges(base, mine, theirs) {
         return clone(b);
       }
       const out = /* @__PURE__ */ Object.create(null);
+      const table = path.at(-3) === "blocks" && path.at(-2) === "items" && a.type === "table" && b.type === "table" && c.type === "table";
       for (const k of /* @__PURE__ */ new Set([...Object.keys(a), ...Object.keys(b), ...Object.keys(c)])) {
         if (FORBIDDEN_KEYS.has(k)) continue;
+        if (table && k === "cells" && same(a.merges ?? [], b.merges ?? []) && same(a.merges ?? [], c.merges ?? []) && sameTableGrid(a.cells, b.cells, c.cells)) {
+          const left = b.cells, right = c.cells;
+          out.cells = a.cells.map((row, y) => row.map((value, x) => merge(value, left[y][x], right[y][x], [...path, "cells", String(y), String(x)])));
+          continue;
+        }
         const v = merge(has(a, k) ? a[k] : void 0, has(b, k) ? b[k] : void 0, has(c, k) ? c[k] : void 0, [...path, k]);
         if (v !== void 0) out[k] = v;
       }
@@ -977,7 +1019,9 @@ function mergeChanges(base, mine, theirs) {
           arr.splice(prev + 1, 0, order[i]);
         }
       }
-      return arr.map((id) => byId[id]);
+      const ordered = arr.map((id) => byId[id]);
+      if (leafKey === "blocks") collapseMergedLanes(a, ordered);
+      return ordered;
     }
     conflicts.push(path.join("."));
     return clone(b);

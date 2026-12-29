@@ -29,8 +29,8 @@ const { outputFiles } = await build({
       const page=newPage('合成',null,{id:'p',blocks:[block('text','正文',{id:'first'})]})
       const changes=[]
       const team={
-        info:{aiBlocked:{},dbRoles:{},schemaLocked:{},user:{id:'writer',kind:'member'},people:[],canCreate:true},
-        role:()=>5, canEdit:()=>true, columnLocked:()=>false, flush:async()=>{}, public:false,
+        info:{aiBlocked:{},roles:{p:5},dbRoles:{},schemaLocked:{},user:{id:'writer',kind:'member'},people:[],canCreate:true},
+        role:()=>5, canEdit:()=>true, configureDB(){}, columnLocked:()=>false, flush:async()=>{}, public:false,
         change(label,mutate){ changes.push(label);mutate() },
       }
       Object.assign(S,{configureView,doc:{...workspace(),pages:{p:page}},pageId:'p',team,status:'saved',render(){}})

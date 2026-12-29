@@ -232,6 +232,48 @@ function checkRestoredParagraphs(joined: Page, split: Page, live: Page) {
   }
 }
 
+// Validate the complete patch before installing any of it. Unrelated locked
+// pages can share a workspace with the affected pages. A record also depends
+// on the current source lock, independent of which linked view was edited.
+function checkReplayAccess(doc: Notebook, result: Notebook, access: HistoryAccess, entry: HistoryEntry) {
+  const { info, versions } = access
+  const { a, b } = entry
+  const deny = () => { throw Error('访问权限已变化，未应用此次修改') }
+  const database = (id: string, structural: boolean) => {
+    const db = doc.dbs[id]
+    const role = info.dbRoles[id] ?? (versions.dbs[id] ? 0 : 5)
+    // An individual record grant can permit editing a row in a view-only
+    // database. Changing order, schema or adding rows still needs DB access.
+    if (role < (structural ? 3 : 1) || (!db && versions.dbs[id])) deny()
+    if (!db) return // Restoring an uncommitted addition.
+    const source = doc.pages[db.page]
+    if (!source || source.locked && (access.role(source) >= 4 || info.pageLocks?.[source.id])) deny()
+    if (!structural) return
+    const next = result.dbs[id]
+    if (db.locked && role < 5 || next && db.page !== next.page) deny()
+    if (role < 4 || info.public || info.schemaLocked[id]) {
+      const shape = (value: Data) => ({ ...value, order: [], seq: 0 })
+      if (!next || !same(shape(db), shape(next))) deny()
+    }
+  }
+  const pages = entry.ids ?? new Set([...Object.keys(a.pages || {}), ...Object.keys(b.pages || {})])
+  for (const id of pages) {
+    const page = doc.pages[id], next = result.pages[id]
+    if (info.roles[id] === 0 || page && !access.canEdit(page)) deny()
+    if (!page && next && versions.pages[id]) throw Error('页面已从工作区移除')
+    if (page && next && !page.db && page.parent !== next.parent && access.role(page) < 5) deny()
+    const db = page?.db || next?.db
+    if (db) {
+      database(db, !page)
+      if (!fieldsEditable(info, db, page, next)) deny()
+    }
+  }
+  if (entry.ids) return
+  for (const id of new Set([...Object.keys(a.dbs || {}), ...Object.keys(b.dbs || {})])) {
+    if (!same(doc.dbs[id], result.dbs[id])) database(id, true)
+  }
+}
+
 export function replayEdit(
   doc: Notebook, access: HistoryAccess, entry: HistoryEntry, redo: boolean, pending?: Changes,
 ) {
@@ -259,21 +301,8 @@ export function replayEdit(
     selection.from = rebaseMark(selection.from, expected, current)
     selection.to = rebaseMark(selection.to, desired, result)
   }
-  if (ids) {
-    // No part of a multi-page undo is visible until every target passes.
-    validateDoc(result)
-    for (const id of ids) {
-      const page = current.pages[id]
-      if (access.info.roles[id] === 0 || (page && !access.canEdit(page)) ||
-          (page?.db && !fieldsEditable(access.info, page.db, a.pages?.[id], b.pages?.[id])))
-        throw Error('访问权限已变化')
-      if (!page && result.pages[id] && access.versions.pages[id]) throw Error('页面已从工作区移除')
-    }
-  } else {
-    for (const id in result.pages) if (access.info.roles[id] === 0) throw Error('访问权限已变化')
-    for (const id in result.dbs) if (access.info.dbRoles[id] === 0) throw Error('访问权限已变化')
-    validateDoc(result)
-  }
+  checkReplayAccess(doc, result, access, entry)
+  validateDoc(result)
   if (!redo) entry.a = editDelta(expected, desired, ids)
   if (!ids) return { doc: result, selection }
   for (const id of ids) {

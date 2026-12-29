@@ -265,7 +265,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     remaining = _VECTOR_CHARS if embedding else 0
     df = Counter()
     candidates, lexical, vectors, exact = {}, {}, {}, set()
-    title_hits, support = set(), {}
+    title_hits, opening_hits, support = set(), set(), {}
     total = 0
     if rows is None:
         rows = (doc["pages"][pid] for pid in sorted(ids))
@@ -276,9 +276,12 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         if not embedding or not semantic.CJK.search(value):
             return 0.0
         if remaining <= 0:
-            # Every selected page still gets a title and opening window.
-            # Repetitive paragraphs do not consume other pages' allowance.
-            return semantic.similarity(embedding, value[:216]) if reserve else 0.0
+            # Protect each page's opening section. Elsewhere use cheaper
+            # character averages instead of dropping every late paragraph.
+            if reserve:
+                return semantic.similarity(embedding, value[:216])
+            return max(semantic.similarity(embedding, value[offset:offset + 240], characters=True)
+                       for offset in range(0, len(value), 216) if offset == 0 or offset + 24 < len(value))
         remaining -= len(value)
         return _similarity(embedding, value)
 
@@ -292,7 +295,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         covered = len(chars.intersection(context)) / len(chars)
         return .50 * similarity(context[:240], reserve) + .30 * covered + .20 * pairs
 
-    def consider(source, block, pos, excerpt, strength, first):
+    def consider(source, block, pos, excerpt, strength, first, opening):
         nonlocal total
         pid, title, name, title_codes, title_score, title_words = source
         value = normalized(excerpt)
@@ -302,13 +305,13 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             return False
         total += 1
         key = pid, block, pos
-        score = similarity(value, first)
+        score = similarity(value, opening)
         words = Counter(t for t in tokens(value) if t in query)
         literal = phrase in value
         matches = [(g, word) for g, word in groups if g.search(value)]
         aliases = {g for g, word in matches if word not in value}
         overlap = len(words)
-        title_match = first and not heading and len(phrase) >= 3 and phrase == name
+        title_match = opening and not heading and len(phrase) >= 3 and phrase == name
         # An exact code in the title also qualifies relevant paragraphs.
         # Independent alternatives (e.g. P0 and P1) may occur in separate blocks.
         if codes:
@@ -334,6 +337,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
                 lexical_hit = True
         if title_match:
             title_hits.add(key)
+            if first:
+                opening_hits.add(key)
             lexical_hit = True
         if not heading and not codes and not long_query:
             # A compact question often has its subject in the page name and
@@ -374,11 +379,12 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             if long_query and embedding:
                 context = name[:90] + " " + " ".join(normalized(v) for _, _, v in section)
                 strength = context_strength(context, first)
+            opening = first
             for block, pos, excerpt in section:
-                body |= consider(source, block, pos, excerpt, strength, first)
+                body |= consider(source, block, pos, excerpt, strength, first, opening)
                 first = False
         if title and not body and (first or phrase in name):
-            consider(source, "", -1, title, context_strength(name, True), True)
+            consider(source, "", -1, title, context_strength(name, True), True, True)
 
     def score(key):
         scale = 1 + len(candidates[key]["text"]) / 1200
@@ -386,7 +392,7 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             (v * 2.2 / (v + scale)) * math.log(1 + (total + .5) / (df[k] + .5))
             for k, v in lexical[key].items()
         )
-        return key in title_hits, key in exact, weight * (1 + support[key])
+        return key in opening_hits, key in title_hits, key in exact, weight * (1 + support[key])
 
     budget = max(36, limit * 5)
     text_order = heapq.nlargest(budget, (k for k in lexical if not exact or k in exact), key=score)
@@ -395,7 +401,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     seen = set()
     occupied = set()
     ordered = _merge(text_order, vector_order, exact, budget)
-    ordered.sort(key=lambda k: k in title_hits and k in exact, reverse=True)
+    # Give each namesake page one slot before adjoining paragraphs.
+    ordered.sort(key=lambda k: (k in opening_hits, k in title_hits), reverse=True)
     for key in ordered:
         hit = candidates[key]
         loc = hit["page"], hit["block"]

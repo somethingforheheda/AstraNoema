@@ -79,6 +79,18 @@ export function viewOwner(){
   const current=sessionOwner(),generation=viewGeneration
   return ()=>current()&&generation===viewGeneration&&S.pageId===pageId&&S.peekId===peekId
 }
+// Optimistic changes can still be rejected. A success message or automatic
+// navigation must reflect the acknowledged document in this workspace.
+export function afterPageSave(id:string,applied:(page:Page)=>boolean,show:(page:Page)=>void){
+  const ownsView=viewOwner()
+  const saved=()=>{
+    if(!ownsView())return
+    const page=S.doc?.pages[id],base=S.base?.pages[id]
+    if(page&&applied(page)&&(!S.team||base&&applied(base)))show(page)
+  }
+  if(S.team)void S.team.flush().then(saved).catch(fail)
+  else saved()
+}
 export function hasPageAccess(p:Page){
   if(!S.team)return true
   if(S.team.ended||!S.doc||!Object.hasOwn(S.doc.pages,p.id))return false

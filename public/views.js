@@ -1,8 +1,8 @@
 // Auto-generated from web/views.ts by ops/web-build.ts. Do not edit directly.
-import {S, change, title, pageURL} from './state.js'
-import {column, viewDateColumn, col, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
+import {S, change, title, pageURL, viewOwner} from './state.js'
+import {column, viewDateColumn, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
 import {$, $$, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu, pageIcon} from './ui.js'
-import {typeIcon, typeName, viewChange, recordChange, propertySettings, chooseColumnType} from './properties.js'
+import {typeIcon, typeName, viewChange, viewEditor, addChartMeasure, recordChange, propertySettings, chooseColumnType} from './properties.js'
 import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters, canBrowse} from './view-filters.js'
 import {animateUI} from './motion.js'
 import {validCardRatio} from './page-layout.js'
@@ -487,6 +487,7 @@ function quickFilter(ctx, target, c, index) {
 function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepared = null) {
   if (!canBrowse(ctx) || ctx.configLocked && mode === "colors") return;
   const { v, db } = ctx, r = pos(target), color = mode === "colors";
+  const edit = viewEditor(ctx);
   const root = color ? { filters: clone(v.colors || []), logic: "and" } : clone(prepared || filterState(filteredView(ctx)));
   function add(prop, group = root) {
     group.filters.push({ col: prop.id, op: operators(prop)[0], value: "", ...color ? { color: colors[(group.filters.length + 4) % colors.length] } : {} });
@@ -557,7 +558,7 @@ function advancedFilters(ctx, target, c, mode = "filters", adding = false, prepa
   function save() {
     dismiss();
     const rules = activeFilters(root.filters);
-    if (color) viewChange(ctx, () => v.colors = rules);
+    if (color) edit(({ v: v2 }) => v2.colors = rules);
     else if (applyRules(ctx, { filters: rules, logic: root.logic }) && !rules.length) focusFilter(ctx);
   }
   draw();
@@ -631,20 +632,19 @@ function sorts(ctx, target, c) {
 }
 function groups(ctx, target, callback) {
   const r = pos(target), { v, db } = ctx;
+  const edit = viewEditor(ctx);
   const set = (id) => {
-    viewChange(ctx, () => {
-      v.group = id;
-      if (!id || v.subGroup === id) delete v.subGroup;
-      v.collapsed = [];
-    });
-    callback?.();
+    if (edit(({ v: v2 }) => {
+      v2.group = id;
+      if (!id || v2.subGroup === id) delete v2.subGroup;
+      v2.collapsed = [];
+    })) callback?.();
   };
   const setSub = (id) => {
-    viewChange(ctx, () => {
-      if (!id) delete v.subGroup;
-      else v.subGroup = id;
-    });
-    callback?.();
+    if (edit(({ v: v2 }) => {
+      if (!id) delete v2.subGroup;
+      else v2.subGroup = id;
+    })) callback?.();
   };
   const allowSub = Boolean(v.group && ["table", "board"].includes(v.layout));
   const subMenu = () => {
@@ -661,24 +661,28 @@ function groups(ctx, target, callback) {
     db.columns.filter((c) => !["file"].includes(c.type)).map((c) => item(typeIcon(c), c.name, () => set(c.id), c.id === v.group ? icon("check", 15) : null)),
     allowSub ? [line(), viewItem("group", L("\u5B50\u5206\u7EC4", "Sub-group"), subMenu, column(db, v.subGroup)?.name || L("\u65E0", "None"))] : null,
     line(),
-    toggle(L("\u9690\u85CF\u7A7A\u767D\u5206\u7EC4", "Hide empty groups"), v.hideEmpty ?? v.layout !== "board", (x) => viewChange(ctx, () => v.hideEmpty = x))
+    toggle(L("\u9690\u85CF\u7A7A\u767D\u5206\u7EC4", "Hide empty groups"), v.hideEmpty ?? v.layout !== "board", (x) => edit(({ v: v2 }) => v2.hideEmpty = x))
   ], { align: "right", width: 252 });
 }
 function properties(ctx, target, mode = "visibility") {
-  const r = pos(target), { db, v } = ctx;
+  const r = pos(target), { db } = ctx, apply = viewEditor(ctx);
+  let v = ctx.v;
   const edit = mode === "edit";
   const cols = edit ? db.columns : [...visibleCols(db, v), ...db.columns.filter((c) => v.hidden.includes(c.id) && c.type !== "title")];
   const list = div("menu-scroll");
   const search = input("", L("\u641C\u7D22\u5C5E\u6027\u2026", "Find properties\u2026"), draw);
   function updateInPlace(fn) {
     const scrollTop = list.scrollTop;
-    viewChange(ctx, fn);
+    const live = apply(({ v: v2 }) => fn(v2));
+    if (!live) return;
+    ctx = live;
+    v = live.v;
     draw();
     list.scrollTop = scrollTop;
   }
   function toggleCol(c) {
-    updateInPlace(() => {
-      v.hidden = v.hidden.includes(c.id) ? v.hidden.filter((id) => id !== c.id) : [...v.hidden, c.id];
+    updateInPlace((v2) => {
+      v2.hidden = v2.hidden.includes(c.id) ? v2.hidden.filter((id) => id !== c.id) : [...v2.hidden, c.id];
     });
   }
   function draw() {
@@ -704,12 +708,12 @@ function properties(ctx, target, mode = "visibility") {
     div("pad", search),
     !edit ? div(
       "row",
-      btn(null, L("\u5168\u90E8\u663E\u793A", "Show all"), () => updateInPlace(() => {
-        v.hidden = [];
+      btn(null, L("\u5168\u90E8\u663E\u793A", "Show all"), () => updateInPlace((v2) => {
+        v2.hidden = [];
       }), "btn small subtle"),
       grow(),
-      btn(null, L("\u5168\u90E8\u9690\u85CF", "Hide all"), () => updateInPlace(() => {
-        v.hidden = db.columns.filter((c) => c.type !== "title").map((c) => c.id);
+      btn(null, L("\u5168\u90E8\u9690\u85CF", "Hide all"), () => updateInPlace((v2) => {
+        v2.hidden = db.columns.filter((c) => c.type !== "title").map((c) => c.id);
       }), "btn small subtle")
     ) : null,
     list,
@@ -720,13 +724,14 @@ function properties(ctx, target, mode = "visibility") {
 function layoutOptions(ctx) {
   const { db, v, b } = ctx;
   const options = [];
-  const save = (key, value) => viewChange(ctx, () => v[key] = value);
+  const edit = viewEditor(ctx);
+  const save = (key, value) => edit(({ v: v2 }) => v2[key] = value);
   options.push(field(L("\u6253\u5F00\u9875\u9762\u7684\u65B9\u5F0F", "Open pages in"), select([["side", L("\u4FA7\u8FB9\u9884\u89C8", "Side peek"), { icon: "panelRight" }], ["center", L("\u5C45\u4E2D\u9884\u89C8", "Center peek"), { icon: "minimize" }], ["full", L("\u6574\u9875", "Full page"), { icon: "maximize" }]], v.peek || "side", (x) => save("peek", x))));
   if (["table", "list", "board", "gallery"].includes(v.layout)) options.push(toggle(L("\u663E\u793A\u9875\u9762\u56FE\u6807", "Show page icon"), v.showPageIcon !== false, (x) => save("showPageIcon", x), "smile"));
   if (v.layout === "table") options.push(
-    toggle(L("\u5168\u90E8\u5217\u81EA\u52A8\u6362\u884C", "Wrap all columns"), v.wrapAll, (x) => viewChange(ctx, () => {
-      v.wrapAll = x;
-      v.wrap = {};
+    toggle(L("\u5168\u90E8\u5217\u81EA\u52A8\u6362\u884C", "Wrap all columns"), v.wrapAll, (x) => edit(({ v: v2 }) => {
+      v2.wrapAll = x;
+      v2.wrap = {};
     }), "wrap"),
     toggle(L("\u5782\u76F4\u5206\u9694\u7EBF", "Vertical lines"), v.lines !== false, (x) => save("lines", x), "panel"),
     toggle(L("\u663E\u793A\u884C\u53F7", "Show row numbers"), v.rowNumbers, (x) => save("rowNumbers", x), "hash"),
@@ -750,9 +755,9 @@ function layoutOptions(ctx) {
       promptText(L("\u6C34\u5E73\u548C\u5782\u76F4\u7126\u70B9\uFF080\u2013100\uFF09", "X and Y focus (0\u2013100)"), (v.focusX ?? 50) + "," + (v.focusY ?? 50), (value) => {
         const coords = value.trim().split(/[,， ]+/);
         if (coords.length !== 2 || !coords.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 100)) return toast(L("\u8BF7\u8F93\u5165\u4E24\u4E2A 0 \u5230 100 \u7684\u6574\u6570", "Enter two values from 0 to 100"));
-        viewChange(ctx, () => {
-          v.focusX = Number(coords[0]);
-          v.focusY = Number(coords[1]);
+        edit(({ v: v2 }) => {
+          v2.focusX = Number(coords[0]);
+          v2.focusY = Number(coords[1]);
         });
       }, "50,50");
     }, span("muted", (v.focusX ?? 50) + "% \xB7 " + (v.focusY ?? 50) + "%")));
@@ -778,16 +783,16 @@ function layoutOptions(ctx) {
       field(L("\u56FE\u8868\u7C7B\u578B", "Chart type"), select([["bar", L("\u6761\u5F62\u56FE", "Horizontal bar")], ["column", L("\u67F1\u72B6\u56FE", "Vertical bar")], ["line", L("\u6298\u7EBF\u56FE", "Line")], ["donut", L("\u73AF\u5F62\u56FE", "Donut")]], v.chart || "bar", (x) => save("chart", x))),
       field(L("\u7EDF\u8BA1\u503C", "Measure"), select([["", L("\u8BB0\u5F55\u6570", "Count")], ...db.columns.filter((c) => ["number", "formula", "rollup"].includes(c.type)).map((c) => [c.id, c.name])], v.chartValue || "", (x) => save("chartValue", x))),
       ...v.chartValue ? [field(L("\u805A\u5408\u65B9\u5F0F", "Aggregation"), select([["sum", L("\u6C42\u548C", "Sum")], ["avg", L("\u5E73\u5747\u503C", "Average")], ["median", L("\u4E2D\u4F4D\u6570", "Median")], ["min", L("\u6700\u5C0F\u503C", "Min")], ["max", L("\u6700\u5927\u503C", "Max")]], v.chartAgg || "sum", (x) => save("chartAgg", x)))] : [],
-      field(L("\u6392\u5E8F\u65B9\u5F0F", "Sort"), select([["default", L("\u9ED8\u8BA4\u987A\u5E8F", "Default")], ["value_desc", L("\u6309\u6570\u503C\u964D\u5E8F", "Value desc")], ["value_asc", L("\u6309\u6570\u503C\u5347\u5E8F", "Value asc")], ["label_asc", L("\u6309\u540D\u79F0", "Label A\u2013Z")]], v.chartSort || "default", (x) => viewChange(ctx, () => {
-        if (x === "default") delete v.chartSort;
-        else v.chartSort = x;
+      field(L("\u6392\u5E8F\u65B9\u5F0F", "Sort"), select([["default", L("\u9ED8\u8BA4\u987A\u5E8F", "Default")], ["value_desc", L("\u6309\u6570\u503C\u964D\u5E8F", "Value desc")], ["value_asc", L("\u6309\u6570\u503C\u5347\u5E8F", "Value asc")], ["label_asc", L("\u6309\u540D\u79F0", "Label A\u2013Z")]], v.chartSort || "default", (x) => edit(({ v: v2 }) => {
+        if (x === "default") delete v2.chartSort;
+        else v2.chartSort = x;
       })))
     );
   }
   if (["gallery", "board", "list"].includes(v.layout)) {
-    options.push(line(), toggle(L("\u5C55\u793A\u6A21\u5F0F", "Presentation mode"), v.presentation, (on) => viewChange(ctx, () => {
-      v.presentation = on;
-      for (const key of ["showNew", "showEdit", "showCardAdd", "showToolbar", "showTabs"]) delete v[key];
+    options.push(line(), toggle(L("\u5C55\u793A\u6A21\u5F0F", "Presentation mode"), v.presentation, (on) => edit(({ v: v2 }) => {
+      v2.presentation = on;
+      for (const key of ["showNew", "showEdit", "showCardAdd", "showToolbar", "showTabs"]) delete v2[key];
     }), "image"));
     for (const [key, zh, en] of [
       ["showToolbar", "\u5DE5\u5177\u680F", "Toolbar"],
@@ -797,40 +802,36 @@ function layoutOptions(ctx) {
       ["showEdit", "\u5361\u7247\u7F16\u8F91\u64CD\u4F5C", "Card editing controls"]
     ]) options.push(toggle(L(zh, en), v[key] ?? !v.presentation, (on) => save(key, on)));
   }
-  if (!ctx.p.database && !ctx.expanded) options.push(toggle(L("\u663E\u793A\u6570\u636E\u5E93\u6807\u9898", "Show database title"), !(b.hideTitle ?? v.presentation), (x) => viewChange(ctx, () => b.hideTitle = !x)));
+  if (!ctx.p.database && !ctx.expanded) options.push(toggle(L("\u663E\u793A\u6570\u636E\u5E93\u6807\u9898", "Show database title"), !(b.hideTitle ?? v.presentation), (x) => edit(({ b: b2 }) => b2.hideTitle = !x)));
   return options;
 }
 function hasViewState(v) {
   return !!(v.filters && v.sorts && v.hidden && v.widths && v.wrap && v.calc);
 }
 function layoutsMenu(ctx, target, adding = false) {
-  const r = pos(target), { v, b, db } = ctx;
-  const choose = (kind) => {
+  const r = pos(target), { v } = ctx, edit = viewEditor(ctx);
+  const choose = (kind) => edit(({ b, v: v2, db }) => {
     if (adding) {
       let name = layoutName(kind);
-      for (let i = 2; b.views.some((v2) => v2.name === name); i++) name = layoutName(kind) + " " + i;
-      viewChange(ctx, () => {
-        const next = S.configureView?.(db, kind, name);
-        if (!next || !hasViewState(next)) return;
-        b.views.push(next);
-        pref.views[b.id] = next.id;
-        preferences();
-      });
+      for (let i = 2; b.views.some((v3) => v3.name === name); i++) name = layoutName(kind) + " " + i;
+      const next = S.configureView?.(db, kind, name);
+      if (!next || !hasViewState(next)) return;
+      b.views.push(next);
+      pref.views[b.id] = next.id;
+      preferences();
     } else {
-      viewChange(ctx, () => {
-        const config = S.configureView?.(db, kind);
-        if (!config) return;
-        if (!v.group && config.group) v.group = config.group;
-        if (!v.date && config.date) v.date = config.date;
-        if (kind === "chart") {
-          if (!v.chart && config.chart) v.chart = config.chart;
-          if (v.chartValue === void 0 && config.chartValue) v.chartValue = config.chartValue;
-        }
-        S.rows.delete(b.id);
-        v.layout = kind;
-      });
+      const config = S.configureView?.(db, kind);
+      if (!config) return;
+      if (!v2.group && config.group) v2.group = config.group;
+      if (!v2.date && config.date) v2.date = config.date;
+      if (kind === "chart") {
+        if (!v2.chart && config.chart) v2.chart = config.chart;
+        if (v2.chartValue === void 0 && config.chartValue) v2.chartValue = config.chartValue;
+      }
+      S.rows.delete(b.id);
+      v2.layout = kind;
     }
-  };
+  });
   pop(r, [
     head(adding ? L("\u6DFB\u52A0\u89C6\u56FE", "New view") : L("\u5E03\u5C40", "Layout"), adding ? null : () => settings(ctx, r)),
     div("layout-choices", Object.keys(layouts).map((k) => btn(k, layoutName(k), () => {
@@ -858,7 +859,7 @@ const displayOptions = (ctx) => [
   S.render("db:" + ctx.db.id);
 }, tabStyle(ctx) === mode ? icon("check", 15) : null));
 function viewIdentity(ctx) {
-  const { v } = ctx, locked = ctx.configLocked;
+  const { v } = ctx, locked = ctx.configLocked, edit = viewEditor(ctx);
   const original = { name: v.name, description: v.description || "", glyph: v.glyph || "" };
   let glyph = original.glyph;
   const name = input(original.name, L("\u89C6\u56FE\u540D\u79F0", "View name"), null, {
@@ -947,12 +948,10 @@ function viewIdentity(ctx) {
     if (description.value !== original.description) update.description = description.value.trim();
     if (glyph !== original.glyph) update.glyph = glyph;
     if (!Object.keys(update).length) return;
-    const live = currentView(ctx);
-    if (!live.root.isConnected || live.configLocked || live.v !== v || live.p !== S.doc?.pages[live.p.id]) return;
-    viewChange(live, () => {
+    edit(({ v: v2 }) => {
       for (const [key, value] of Object.entries(update)) {
-        if (value) v[key] = value;
-        else delete v[key];
+        if (value) v2[key] = value;
+        else delete v2[key];
       }
     });
   }
@@ -963,7 +962,7 @@ function dbSourceTitle(ctx) {
   return host ? title(host) : ctx.db.title;
 }
 function viewOptions(ctx, target) {
-  const r = pos(target), { p, b, v } = ctx;
+  const r = pos(target), { p, b, v } = ctx, edit = viewEditor(ctx);
   pop(r, [
     b.linked ? item("arrowUpRight", L("\u524D\u5F80\u6570\u636E\u6E90", "Open source"), () => openSource(ctx), dbSourceTitle(ctx)) : null,
     item("database", L("\u7BA1\u7406\u6570\u636E\u6E90", "Manage data sources"), () => sourceMenu(ctx, r)),
@@ -971,13 +970,13 @@ function viewOptions(ctx, target) {
     submenu("eye", L("\u663E\u793A\u65B9\u5F0F", "Display as"), () => displayOptions(ctx)),
     !ctx.configLocked ? [
       item("pen", L("\u91CD\u547D\u540D", "Rename"), () => promptText(L("\u89C6\u56FE\u540D\u79F0", "View name"), v.name, (name) => {
-        if (name.trim()) viewChange(ctx, () => v.name = name.trim());
+        if (name.trim()) edit(({ v: v2 }) => v2.name = name.trim());
       })),
       item("duplicate", L("\u590D\u5236\u89C6\u56FE", "Duplicate view"), () => {
-        viewChange(ctx, () => {
-          const other = { ...clone(v), id: uid(), name: v.name + L(" \u526F\u672C", " copy") };
-          b.views.splice(b.views.indexOf(v) + 1, 0, other);
-          pref.views[b.id] = other.id;
+        edit(({ b: b2, v: v2 }) => {
+          const other = { ...clone(v2), id: uid(), name: v2.name + L(" \u526F\u672C", " copy") };
+          b2.views.splice(b2.views.indexOf(v2) + 1, 0, other);
+          pref.views[b2.id] = other.id;
           preferences();
         });
       })
@@ -988,9 +987,10 @@ function viewOptions(ctx, target) {
     !ctx.configLocked && b.views.length > 1 ? [line(), item("trash", L("\u5220\u9664\u89C6\u56FE", "Delete view"), () => confirmAction(
       L("\u5220\u9664\u89C6\u56FE\uFF1F", "Delete view?"),
       L("\u8BB0\u5F55\u4F1A\u4FDD\u7559\u5728\u5176\u4ED6\u89C6\u56FE\u4E2D\u3002", "Records will stay available in other views."),
-      () => viewChange(ctx, () => {
-        b.views = b.views.filter((x) => x.id !== v.id);
-        pref.views[b.id] = b.views[0].id;
+      () => edit(({ b: b2, v: v2 }) => {
+        if (b2.views.length < 2) return;
+        b2.views = b2.views.filter((x) => x.id !== v2.id);
+        pref.views[b2.id] = b2.views[0].id;
         preferences();
       }),
       L("\u5220\u9664", "Delete"),
@@ -999,7 +999,7 @@ function viewOptions(ctx, target) {
   ], { width: 220, sheet: true });
 }
 function subitems(ctx, r) {
-  const { db, v } = ctx;
+  const { db, v } = ctx, edit = viewEditor(ctx);
   const nested = ["table", "list"].includes(v.layout);
   const options = [
     ...nested ? [["nested", L("\u6298\u53E0\u5D4C\u5957", "Nested in toggle")]] : [],
@@ -1016,9 +1016,9 @@ function subitems(ctx, r) {
       options.map(([id, text]) => item(
         "list",
         text,
-        () => viewChange(ctx, () => {
-          db.subitems = true;
-          v.subitems = id;
+        () => edit(({ db: db2, v: v2 }) => {
+          db2.subitems = true;
+          v2.subitems = id;
         }),
         db.subitems && id === (!nested && current === "nested" ? "flat" : current) ? icon("check", 15) : null
       )),
@@ -1061,7 +1061,7 @@ function sourceMenu(ctx, r) {
   ], { width: 286, align: "right", sheet: true });
 }
 function extraSettings(ctx, r) {
-  const { b, v } = ctx;
+  const { b, v } = ctx, edit = viewEditor(ctx);
   pop(r, [
     head(L("\u66F4\u591A\u8BBE\u7F6E", "More settings"), () => settings(ctx, r)),
     !ctx.configLocked ? [
@@ -1069,11 +1069,13 @@ function extraSettings(ctx, r) {
       viewItem(viewIcon(v), L("\u5F53\u524D\u89C6\u56FE\u9009\u9879", "Current view options"), () => viewOptions(ctx, r), v.name),
       !ctx.p.database && !ctx.expanded ? toggle(L("\u663E\u793A\u6570\u636E\u5E93\u6807\u9898", "Show database title"), !b.hideTitle, (x) => {
         dismiss();
-        viewChange(ctx, () => b.hideTitle = !x);
+        edit(({ b: b2 }) => b2.hideTitle = !x);
       }, "type") : null,
       toggle(L("\u663E\u793A\u7B5B\u9009\u548C\u6392\u5E8F\u680F", "Show filter and sort bar"), v.showRules, (value) => {
-        S.showFilters.delete(filterKey(ctx));
-        viewChange(ctx, () => v.showRules = value);
+        edit((live) => {
+          S.showFilters.delete(filterKey(live));
+          live.v.showRules = value;
+        });
       }, "filter"),
       viewItem("list", L("\u5B50\u9879\u76EE", "Sub-items"), () => subitems(ctx, r))
     ] : null,
@@ -1108,8 +1110,13 @@ function settings(ctx, target) {
   ctx = currentView(ctx);
   const r = pos(target), { b, v, db } = ctx, source = sourceBlock(S.doc, db);
   const page = S.doc.pages[db.page];
-  const identity = viewIdentity(ctx), effective = filteredView(ctx), tools = toolsFor(ctx);
+  const identity = viewIdentity(ctx), effective = filteredView(ctx), tools = toolsFor(ctx), ownsView = viewOwner();
   const back = () => settings(ctx, r);
+  const edit = viewEditor(ctx);
+  const chartChange = (apply) => {
+    const live = edit(({ v: v2 }) => apply(v2));
+    if (live) settings(live, r);
+  };
   const linked = b.linked && page && (source || !ctx.expanded);
   const origin = item(
     "source",
@@ -1126,12 +1133,9 @@ function settings(ctx, target) {
     const cur = v.chart || "bar";
     pop(r, [
       head(L("\u56FE\u8868\u7C7B\u578B", "Chart type"), back),
-      ...[["column", L("\u67F1\u72B6\u56FE", "Vertical bar")], ["bar", L("\u6761\u5F62\u56FE", "Horizontal bar")], ["line", L("\u6298\u7EBF\u56FE", "Line")], ["donut", L("\u73AF\u5F62\u56FE", "Donut")]].map(([id, txt]) => item("chart", txt, () => {
-        viewChange(ctx, () => {
-          v.chart = id;
-        });
-        back();
-      }, cur === id ? icon("check", 15) : null))
+      ...[["column", L("\u67F1\u72B6\u56FE", "Vertical bar")], ["bar", L("\u6761\u5F62\u56FE", "Horizontal bar")], ["line", L("\u6298\u7EBF\u56FE", "Line")], ["donut", L("\u73AF\u5F62\u56FE", "Donut")]].map(([id, txt]) => item("chart", txt, () => chartChange((v2) => {
+        v2.chart = id;
+      }), cur === id ? icon("check", 15) : null))
     ], { width: 252, align: "right", sheet: true });
   };
   const chartMeasureMenu = () => {
@@ -1140,42 +1144,25 @@ function settings(ctx, target) {
     const aggLabels = { sum: L("\u6C42\u548C", "Sum"), avg: L("\u5E73\u5747\u503C", "Average"), median: L("\u4E2D\u4F4D\u6570", "Median"), min: L("\u6700\u5C0F\u503C", "Min"), max: L("\u6700\u5927\u503C", "Max") };
     pop(r, [
       head(L("\u7EDF\u8BA1\u503C", "Measure"), back),
-      item("hash", L("\u8BB0\u5F55\u6570", "Count"), () => {
-        viewChange(ctx, () => {
-          v.chartValue = "";
-          delete v.chartAgg;
-        });
-        back();
-      }, !v.chartValue ? icon("check", 15) : null),
-      ...numeric.map((c) => item("hash", (aggLabels[curAgg] || aggLabels.sum) + " \xB7 " + c.name, () => {
-        viewChange(ctx, () => {
-          v.chartValue = c.id;
-          if (!v.chartAgg) v.chartAgg = "sum";
-        });
-        back();
-      }, v.chartValue === c.id ? icon("check", 15) : null)),
+      item("hash", L("\u8BB0\u5F55\u6570", "Count"), () => chartChange((v2) => {
+        v2.chartValue = "";
+        delete v2.chartAgg;
+      }), !v.chartValue ? icon("check", 15) : null),
+      ...numeric.map((c) => item("hash", (aggLabels[curAgg] || aggLabels.sum) + " \xB7 " + c.name, () => chartChange((v2) => {
+        v2.chartValue = c.id;
+        if (!v2.chartAgg) v2.chartAgg = "sum";
+      }), v.chartValue === c.id ? icon("check", 15) : null)),
       ...v.chartValue ? [
         line(),
         label(L("\u805A\u5408\u65B9\u5F0F", "Aggregation")),
-        ...Object.entries(aggLabels).map(([id, txt]) => item("sigma", txt, () => {
-          viewChange(ctx, () => {
-            v.chartAgg = id;
-          });
-          back();
-        }, curAgg === id ? icon("check", 15) : null))
+        ...Object.entries(aggLabels).map(([id, txt]) => item("sigma", txt, () => chartChange((v2) => {
+          v2.chartAgg = id;
+        }), curAgg === id ? icon("check", 15) : null))
       ] : [],
       line(),
       item("plus", L("\u65B0\u5EFA\u6570\u503C\u5217", "New number property"), () => {
-        let name = L("\u6570\u503C", "Value");
-        for (let i = 2; db.columns.some((c) => c.name === name); i++) name = L("\u6570\u503C ", "Value ") + i;
-        viewChange(ctx, () => {
-          const created = col("number", name);
-          db.columns.push(created);
-          v.chartValue = created.id;
-          v.chartAgg = "sum";
-        });
-        toast(L("\u5DF2\u65B0\u5EFA\u6570\u503C\u5217\u5E76\u8BBE\u4E3A\u7EDF\u8BA1\u503C", "Added number property for chart"));
-        back();
+        const live = addChartMeasure(edit);
+        if (live) settings(live, r);
       })
     ], { width: 262, align: "right", sheet: true });
   };
@@ -1207,7 +1194,9 @@ function settings(ctx, target) {
     viewItem("database", L("\u7BA1\u7406\u6570\u636E\u6E90", "Manage data sources"), () => sourceMenu(currentView(ctx), r)),
     canLock(ctx) ? toggle(L("\u9501\u5B9A\u6570\u636E\u5E93", "Lock database"), db.locked, (x) => {
       dismiss();
-      viewChange(ctx, () => db.locked = x);
+      const live = S.context?.(b.id);
+      if (!ownsView() || !live?.root.isConnected || live.p.id !== ctx.p.id || live.db.id !== db.id || live.v.id !== v.id || !canLock(live)) return toast(L("\u89C6\u56FE\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u3002", "The view or permissions changed. Reopen settings."));
+      if (!!live.db.locked !== x) viewChange(live, () => live.db.locked = x);
     }, db.locked ? "lock" : "unlock") : null
   ], { width: 282, sheet: true, align: "right", cls: "view-settings-pop", alignRow: $(".view-identity", identity.field), focus: identity.focus, close: identity.save });
   panel.setAttribute("aria-label", L("\u89C6\u56FE\u8BBE\u7F6E", "View settings"));
@@ -1216,7 +1205,7 @@ function canLock(ctx) {
   const { db, locked } = ctx;
   if (locked || !S.doc || S.doc.pages[db.page]?.locked) return false;
   if (!S.team) return true;
-  return !S.team.public && (S.team.info.dbRoles[db.id] ?? 5) >= 4 && !S.team.info.schemaLocked[db.id];
+  return !S.team.public && S.team.canEdit(ctx.p) && (S.team.info.dbRoles[db.id] ?? (S.base?.dbs[db.id] ? 0 : 5)) >= (db.locked ? 5 : 4) && !S.team.info.schemaLocked[db.id];
 }
 function recordTemplate(db, id) {
   const p = S.doc?.pages[id];
