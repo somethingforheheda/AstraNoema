@@ -694,6 +694,33 @@ export function renderBlocks(p:EditorPage):HTMLElement{
   draw(p.blocks,root,0)
   return root
 }
+// A jump through thousands of blocks can take most of the highlight's
+// lifetime. Start its clock when the destination actually enters the viewport.
+let cancelHighlight:(()=>void)|undefined
+function highlightJump(target:HTMLElement,smooth:boolean){
+  cancelHighlight?.()
+  let observer:IntersectionObserver|undefined,timer=0
+  const clear=()=>{
+    clearTimeout(timer)
+    observer?.disconnect()
+    target.classList.remove('flash')
+    if(cancelHighlight===clear)cancelHighlight=undefined
+  }
+  cancelHighlight=clear
+  const paint=()=>{
+    if(cancelHighlight!==clear)return
+    observer?.disconnect()
+    clearTimeout(timer)
+    target.classList.add('flash')
+    timer=window.setTimeout(clear,1650)
+  }
+  if(!smooth||typeof IntersectionObserver==='undefined')return paint()
+  observer=new IntersectionObserver(entries=>{
+    if(entries.some(entry=>entry.isIntersecting))paint()
+  })
+  observer.observe(target)
+  timer=window.setTimeout(clear,4000)
+}
 export function jumpTo(p:EditorPage,id:string,reveal?:WeakSet<object>,align:ScrollLogicalPosition='center'):void{
   let target=element(p,id)
   if(!target&&byId(p,id)){
@@ -704,10 +731,10 @@ export function jumpTo(p:EditorPage,id:string,reveal?:WeakSet<object>,align:Scro
     S.render();target=element(p,id)
   }
   if(!target)return
-  target.scrollIntoView({behavior:moving()?'smooth':'instant',block:align})
+  const smooth=moving()
+  target.scrollIntoView({behavior:smooth?'smooth':'instant',block:align})
   if(align==='start')target.dispatchEvent(new CustomEvent('ink:outline-jump',{bubbles:true,detail:id}))
-  target.classList.add('flash')
-  setTimeout(()=>target.classList.remove('flash'),1600)
+  highlightJump(target,smooth)
 }
 function comments(p:EditorPage,b?:Block|null,quote?:string):unknown{
   if(S.team)return S.team.comments(p,b,quote)

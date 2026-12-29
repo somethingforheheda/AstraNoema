@@ -41,7 +41,7 @@ const long=sample('long','长文索引',[
   b('toggle','toggle','收起的章节',{closed:true}),
   b('fold','h3','第三部分',{depth:1}),
   b('passage','text','这一段有一枚「青屿信标」',{depth:1}),
-  ...Array.from({length:30},(_,i)=>b('p'+i,'text','第二部分正文 '+i)),
+  ...Array.from({length:900},(_,i)=>b('p'+i,'text','第二部分正文 '+i)),
   b('e','h1','第一部分'),
   ...Array.from({length:10},(_,i)=>b('z'+i,'text','末尾 '+i)),
 ])
@@ -162,6 +162,21 @@ test('page outline follows scroll, opens collapsed headings locally, and release
   await heading.fill('新的小标题')
   await show()
   assert.equal(await rows.nth(1).innerText(),'新的小标题')
+  await p.emulateMedia({reducedMotion:'no-preference'})
+  await p.evaluate(()=>{
+    const target=document.querySelector('#scroll [data-bid=e]')
+    const observer=new MutationObserver(()=>{
+      if(!target.classList.contains('flash'))return
+      observer.disconnect()
+      window.firstHighlightTop=target.getBoundingClientRect().top
+    })
+    observer.observe(target,{attributeFilter:['class']})
+  })
+  await rows.last().click()
+  await p.waitForFunction(()=>Number.isFinite(window.firstHighlightTop))
+  assert.ok(await p.evaluate(()=>window.firstHighlightTop<=innerHeight+2&&window.firstHighlightTop>=-2))
+  await p.waitForFunction(()=>document.querySelector('#scroll [data-bid=e]').getBoundingClientRect().top<innerHeight-15)
+  await p.emulateMedia({reducedMotion:'reduce'})
   await p.mouse.move(20,5)
   await panel.waitFor({state:'hidden'})
   await p.setViewportSize({width:390,height:844})

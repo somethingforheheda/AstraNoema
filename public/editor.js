@@ -813,6 +813,31 @@ function renderBlocks(p) {
   draw(p.blocks, root, 0);
   return root;
 }
+let cancelHighlight;
+function highlightJump(target, smooth) {
+  cancelHighlight?.();
+  let observer, timer = 0;
+  const clear = () => {
+    clearTimeout(timer);
+    observer?.disconnect();
+    target.classList.remove("flash");
+    if (cancelHighlight === clear) cancelHighlight = void 0;
+  };
+  cancelHighlight = clear;
+  const paint = () => {
+    if (cancelHighlight !== clear) return;
+    observer?.disconnect();
+    clearTimeout(timer);
+    target.classList.add("flash");
+    timer = window.setTimeout(clear, 1650);
+  };
+  if (!smooth || typeof IntersectionObserver === "undefined") return paint();
+  observer = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) paint();
+  });
+  observer.observe(target);
+  timer = window.setTimeout(clear, 4e3);
+}
 function jumpTo(p, id, reveal, align = "center") {
   let target = element(p, id);
   if (!target && byId(p, id)) {
@@ -824,10 +849,10 @@ function jumpTo(p, id, reveal, align = "center") {
     target = element(p, id);
   }
   if (!target) return;
-  target.scrollIntoView({ behavior: moving() ? "smooth" : "instant", block: align });
+  const smooth = moving();
+  target.scrollIntoView({ behavior: smooth ? "smooth" : "instant", block: align });
   if (align === "start") target.dispatchEvent(new CustomEvent("ink:outline-jump", { bubbles: true, detail: id }));
-  target.classList.add("flash");
-  setTimeout(() => target.classList.remove("flash"), 1600);
+  highlightJump(target, smooth);
 }
 function comments(p, b, quote) {
   if (S.team) return S.team.comments(p, b, quote);
