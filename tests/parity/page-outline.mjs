@@ -246,3 +246,48 @@ test('inline and floating outlines track folded changes without displacing a lon
     assert.equal((await admin('sync')).doc.pages[id].blocks[2].closed,true)
   } finally { await p.context().close() }
 }))
+
+test('typing in one of 205 headings updates the existing outline rows and preserves the caret',async()=>withWorkspace(async(base,browser)=>{
+  const {admin,seed,open}=await setup(base,browser)
+  const id='indexTyping'
+  const list=Array.from({length:2048},(_,i)=>b('r'+i,i%10===1?'h2':'text','第 '+i+' 段'))
+  list[0]=b('before','toc','')
+  list[2047]=b('after','toc','')
+  await seed(admin,[sample(id,'长文目录',list)])
+  const p=await open(id,true)
+  try{
+    const field=p.locator('#scroll [data-bid=r1021] .rich')
+    const rows=p.locator('#scroll .toc-row')
+    const links=p.locator('#scroll [data-toc-bid=r1021]')
+    const rail=p.locator('.outline-rail')
+    await rail.click()
+    assert.equal(await rows.count(),410)
+    await p.keyboard.press('Escape')
+    await field.evaluate(el=>{
+      el.scrollIntoView({block:'center'})
+      el.focus({preventScroll:true})
+      getSelection().collapse(el.firstChild,el.textContent.length)
+      window.kept=[el,...document.querySelectorAll('.toc-row,.outline-row,.outline-rail i')]
+    })
+    const changed=saved(p)
+    const ending='春夏秋冬晨昏晴雨'
+    for(const letter of ending)await p.keyboard.insertText(letter)
+    await changed
+    const label='第 1021 段'+ending
+    assert.deepEqual(await links.allTextContents(),[label,label])
+    const panel=p.locator('.outline-row[data-heading=r1021]')
+    assert.equal(await panel.count(),1)
+    assert.equal(await panel.textContent(),label)
+    assert.equal(await panel.getAttribute('title'),label)
+    assert.ok(await field.evaluate(el=>el===document.activeElement&&getSelection().anchorNode===el.firstChild&&
+      getSelection().anchorOffset===el.textContent.length&&window.kept.every(node=>node.isConnected)))
+    await Promise.all([saved(p),field.fill('')])
+    assert.equal(await rows.count(),408)
+    await Promise.all([saved(p),field.fill('回到湖岸')])
+    assert.deepEqual(await links.allTextContents(),['回到湖岸','回到湖岸'])
+    await rail.click()
+    await panel.click()
+    assert.ok(await field.evaluate(el=>el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().top<innerHeight))
+    assert.equal((await admin('sync')).doc.pages[id].blocks[1021].html,'回到湖岸')
+  }finally{await p.context().close()}
+}))

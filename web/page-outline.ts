@@ -2,7 +2,7 @@ import type { Page } from './types.js'
 import { L } from './ui.js'
 import { plain } from './rich.js'
 
-type Heading = { id: string; level: number; title: string; node?: HTMLElement }
+type Heading = { id: string; level: number; title: string; node?: HTMLElement; links: HTMLButtonElement[] }
 type Position = { index: number; y: number }
 
 // Position is independent of reading order: two columns can start on the same line.
@@ -25,8 +25,22 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
   if (!(content instanceof HTMLElement) || content.dataset.doc !== page.id || page.database) return
   const article = content
   const floating = !scroll.classList.contains('peek-scroll') || !!page.showcase
-  const contents = article.querySelectorAll<HTMLElement>('.b-toc > .toc')
-  if ((!floating && !contents.length) || !page.blocks.some(b => /^h[123]$/.test(b.type))) return
+  // A paragraph can become the first heading without replacing its article.
+  // Keep one listener on a heading-free page until a local change needs it.
+  if (!page.blocks.some(b => /^h[123]$/.test(b.type))) {
+    let dispose: (() => void) | undefined
+    const activate = () => {
+      if (!article.isConnected || !page.blocks.some(b => /^h[123]$/.test(b.type))) return
+      scroll.removeEventListener('ink:outline-sync', activate)
+      dispose = mountOutline(scroll, page, jump)
+    }
+    scroll.addEventListener('ink:outline-sync', activate)
+    return () => {
+      scroll.removeEventListener('ink:outline-sync', activate)
+      dispose?.()
+    }
+  }
+  const byId = new Map<string, Heading>()
   const nav = document.createElement('nav')
   const rail = document.createElement('button')
   const list = document.createElement('div')
@@ -123,6 +137,7 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
         row.type = 'button'
         row.className = 'outline-row'
         row.dataset.heading = h.id
+        h.links.push(row)
         row.textContent = row.title = h.title
         row.style.paddingInlineStart = 5 + (h.level - min) * 13 + 'px'
         row.onclick = () => {
@@ -143,7 +158,8 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
   }
   function collect() {
     const all = page.blocks.filter(b => /^h[123]$/.test(b.type))
-    if (!all.length) return
+    const contents = article.querySelectorAll<HTMLElement>('.b-toc > .toc')
+    byId.clear()
     const nodes = new Map<string, HTMLElement>()
     for (const node of article.querySelectorAll<HTMLElement>('.block:is(.b-h1,.b-h2,.b-h3)[data-bid]'))
       nodes.set(node.dataset.bid!, node)
@@ -151,7 +167,11 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
     for (const b of all) {
       const node = nodes.get(b.id)
       const title = (node?.querySelector('.rich')?.textContent ?? plain(b.html)).trim()
-      if (title) next.push({ id: b.id, level: Number(b.type[1]), title, node })
+      if (title) {
+        const heading = { id: b.id, level: Number(b.type[1]), title, node, links: [] }
+        next.push(heading)
+        byId.set(b.id, heading)
+      }
     }
     for (const toc of contents) {
       const focused = toc.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.tocBid : undefined
@@ -160,6 +180,7 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
         link.type = 'button'
         link.className = 'toc-row'
         link.dataset.tocBid = h.id
+        h.links.push(link)
         link.style.paddingLeft = 12 * (h.level - 1) + 'px'
         link.textContent = h.title
         link.onclick = () => { if (article.isConnected) jump(h.id) }
@@ -181,20 +202,18 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
     rows = []
     list.replaceChildren()
     headings = next
+    observer?.disconnect()
+    marks.length = 0
+    requested = lastStart = selected = -1
     if (next.length < 2) {
-      observer?.disconnect()
       nav.remove()
       return
     }
-    if (!nav.isConnected) {
-      scroll.after(nav)
-      observer?.observe(scroll)
-      observer?.observe(article)
-    }
-    marks.length = 0
+    if (!nav.isConnected) scroll.after(nav)
+    observer?.observe(scroll)
+    observer?.observe(article)
     for (let i = 0; i < Math.min(24, next.length); i++) marks.push(document.createElement('i'))
     rail.replaceChildren(...marks)
-    requested = lastStart = selected = -1
     select(Math.max(0, next.findIndex(h => h.id === current)))
     if (open) {
       pinned = wasPinned
@@ -206,11 +225,27 @@ export function mountOutline(scroll: HTMLElement, page: Page, jump: (id: string)
     schedule()
   }
 
-  // Listen to heading edits only. A normal keystroke must not scan a long document.
+  // Title-only edits retain the rail and all links. A change in membership,
+  // order, level or visibility still rebuilds the structural index.
   const edited = (e: Event) => {
-    if (e.target instanceof Element && e.target.closest('.b-h1,.b-h2,.b-h3')) collect()
+    const node = e.target instanceof Element && e.target.closest<HTMLElement>('.b-h1,.b-h2,.b-h3')
+    if (!node) {
+      if (e.type === 'ink:outline-sync') collect()
+      return
+    }
+    const h = byId.get(node.dataset.bid ?? '')
+    const title = node.querySelector('.rich')?.textContent?.trim()
+    if (!h || h.node !== node || !title) return collect()
+    if (h.title === title) return
+    h.title = title
+    for (const link of h.links) {
+      link.textContent = title
+      if (link.dataset.heading) link.title = title
+    }
+    // A wrap inside a shorter column need not resize the whole article.
+    if (nav.isConnected) observer?.observe(node)
   }
-  scroll.addEventListener('ink:outline-sync', collect, {signal})
+  scroll.addEventListener('ink:outline-sync', edited, {signal})
   scroll.addEventListener('input', edited, {signal})
   scroll.addEventListener('compositionend', edited, {signal})
   scroll.addEventListener('ink:outline-jump', e => {

@@ -17,8 +17,20 @@ function mountOutline(scroll, page, jump) {
   if (!(content instanceof HTMLElement) || content.dataset.doc !== page.id || page.database) return;
   const article = content;
   const floating = !scroll.classList.contains("peek-scroll") || !!page.showcase;
-  const contents = article.querySelectorAll(".b-toc > .toc");
-  if (!floating && !contents.length || !page.blocks.some((b) => /^h[123]$/.test(b.type))) return;
+  if (!page.blocks.some((b) => /^h[123]$/.test(b.type))) {
+    let dispose;
+    const activate = () => {
+      if (!article.isConnected || !page.blocks.some((b) => /^h[123]$/.test(b.type))) return;
+      scroll.removeEventListener("ink:outline-sync", activate);
+      dispose = mountOutline(scroll, page, jump);
+    };
+    scroll.addEventListener("ink:outline-sync", activate);
+    return () => {
+      scroll.removeEventListener("ink:outline-sync", activate);
+      dispose?.();
+    };
+  }
+  const byId = /* @__PURE__ */ new Map();
   const nav = document.createElement("nav");
   const rail = document.createElement("button");
   const list = document.createElement("div");
@@ -111,6 +123,7 @@ function mountOutline(scroll, page, jump) {
         row2.type = "button";
         row2.className = "outline-row";
         row2.dataset.heading = h.id;
+        h.links.push(row2);
         row2.textContent = row2.title = h.title;
         row2.style.paddingInlineStart = 5 + (h.level - min) * 13 + "px";
         row2.onclick = () => {
@@ -131,7 +144,8 @@ function mountOutline(scroll, page, jump) {
   }
   function collect() {
     const all = page.blocks.filter((b) => /^h[123]$/.test(b.type));
-    if (!all.length) return;
+    const contents = article.querySelectorAll(".b-toc > .toc");
+    byId.clear();
     const nodes = /* @__PURE__ */ new Map();
     for (const node of article.querySelectorAll(".block:is(.b-h1,.b-h2,.b-h3)[data-bid]"))
       nodes.set(node.dataset.bid, node);
@@ -139,7 +153,11 @@ function mountOutline(scroll, page, jump) {
     for (const b of all) {
       const node = nodes.get(b.id);
       const title = (node?.querySelector(".rich")?.textContent ?? plain(b.html)).trim();
-      if (title) next.push({ id: b.id, level: Number(b.type[1]), title, node });
+      if (title) {
+        const heading = { id: b.id, level: Number(b.type[1]), title, node, links: [] };
+        next.push(heading);
+        byId.set(b.id, heading);
+      }
     }
     for (const toc of contents) {
       const focused = toc.contains(document.activeElement) ? document.activeElement.dataset.tocBid : void 0;
@@ -148,6 +166,7 @@ function mountOutline(scroll, page, jump) {
         link.type = "button";
         link.className = "toc-row";
         link.dataset.tocBid = h.id;
+        h.links.push(link);
         link.style.paddingLeft = 12 * (h.level - 1) + "px";
         link.textContent = h.title;
         link.onclick = () => {
@@ -171,20 +190,18 @@ function mountOutline(scroll, page, jump) {
     rows = [];
     list.replaceChildren();
     headings = next;
+    observer?.disconnect();
+    marks.length = 0;
+    requested = lastStart = selected = -1;
     if (next.length < 2) {
-      observer?.disconnect();
       nav.remove();
       return;
     }
-    if (!nav.isConnected) {
-      scroll.after(nav);
-      observer?.observe(scroll);
-      observer?.observe(article);
-    }
-    marks.length = 0;
+    if (!nav.isConnected) scroll.after(nav);
+    observer?.observe(scroll);
+    observer?.observe(article);
     for (let i = 0; i < Math.min(24, next.length); i++) marks.push(document.createElement("i"));
     rail.replaceChildren(...marks);
-    requested = lastStart = selected = -1;
     select(Math.max(0, next.findIndex((h) => h.id === current)));
     if (open) {
       pinned = wasPinned;
@@ -196,9 +213,23 @@ function mountOutline(scroll, page, jump) {
     schedule();
   }
   const edited = (e) => {
-    if (e.target instanceof Element && e.target.closest(".b-h1,.b-h2,.b-h3")) collect();
+    const node = e.target instanceof Element && e.target.closest(".b-h1,.b-h2,.b-h3");
+    if (!node) {
+      if (e.type === "ink:outline-sync") collect();
+      return;
+    }
+    const h = byId.get(node.dataset.bid ?? "");
+    const title = node.querySelector(".rich")?.textContent?.trim();
+    if (!h || h.node !== node || !title) return collect();
+    if (h.title === title) return;
+    h.title = title;
+    for (const link of h.links) {
+      link.textContent = title;
+      if (link.dataset.heading) link.title = title;
+    }
+    if (nav.isConnected) observer?.observe(node);
   };
-  scroll.addEventListener("ink:outline-sync", collect, { signal });
+  scroll.addEventListener("ink:outline-sync", edited, { signal });
   scroll.addEventListener("input", edited, { signal });
   scroll.addEventListener("compositionend", edited, { signal });
   scroll.addEventListener("ink:outline-jump", (e) => {
