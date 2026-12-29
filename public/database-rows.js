@@ -232,10 +232,9 @@ class DatabaseRowsController {
       const name = options.title ?? template?.title ?? "";
       const props = seedForView(doc, db, filteredView(ctx), options.group, options.day, template?.props, name);
       if (options.props) Object.assign(props, clone(options.props));
-      const nextPage = template ? copyPage(doc, template, { title: name, template: false, locked: false, props }) : row(doc, db, name, props);
+      const nextPage = template ? copyPage(doc, template, { title: name, template: false, locked: false, props }, true, S.team?.info) : row(doc, db, name, props, {}, S.team?.info);
       if (template) invalidateDB(db, doc);
       created.page = nextPage;
-      for (const c of db.columns) if (S.team?.columnLocked(ctx, c)) delete nextPage.props[c.id];
       const afterParentId = options.after?.parent;
       const afterParent = afterParentId ? doc.pages[afterParentId] : void 0;
       const parent = options.parent || (afterParent?.db === db.id ? afterParent : null);

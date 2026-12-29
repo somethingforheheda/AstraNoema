@@ -1,4 +1,5 @@
 import type {Column, Database, NotebookDoc, Page, TeamPerson} from './types.js'
+import {assignablePerson} from './model.js'
 import {EdgeAutoScroller, computeFillSeries} from './db-interact.js'
 import {computeFillDragTarget, findMountedCellElement, isCellInFillPreview, isMultiCellSelection} from './database-selection.js'
 import type {ActiveCell, CellCoord, CellRect, DatabaseSelectionContext, DatabaseSelectionController, FillDragAxis, SelectionBounds} from './database-selection.js'
@@ -56,7 +57,7 @@ export interface GridOpsHost<Ctx extends DatabaseSelectionContext = DatabaseSele
   canEditPage(page: Page): boolean
   isReadOnlyType(type: string): boolean
   isColumnLocked(ctx: Ctx, col: Column): boolean
-  getTeamPeople(): TeamPerson[]
+  getTeamPeople(): TeamPerson[] | undefined
   readCell(doc: NotebookDoc, page: Page, col: Column): unknown
   displayCell(doc: NotebookDoc, page: Page, col: Column): string
   parseCellValue(
@@ -299,54 +300,83 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     }
     const rows = new Set(destinations.filter(rec => rec.db === ctx.db.id && this.host.canEditPage(rec)))
     if (!rows.size) return
-    const applied = this.host.changeRecords(
-      ctx, rows,
-      () => {
-        if (vertical) {
-          for (const col of columns) {
-            if (!this.writable(ctx, col)) continue
-            const srcVals: unknown[] = []
-            for (let y = s.top; y <= s.bottom; y++) {
-              const srcRow = ctx.drawn[y]
-              srcVals.push(srcRow ? this.host.readCell(doc, srcRow, col) : undefined)
-            }
-            const filled: unknown[] = computeFillSeries(srcVals, destinations.length, col.type, {
-              reverse: slice.reverse,
-              forceStep: altKey,
-            })
-            for (let i = 0; i < destinations.length; i++) {
-              const targetRow = destinations[i]
-              if (rows.has(targetRow)) {
-                this.host.writeCell(doc, targetRow, col, this.host.cloneValue(filled[i]))
-              }
-            }
+    // A former member can remain visible on an old record. Do not assign
+    // them to a new one, or turn an unresolvable name into a clear action.
+    const host = this.host
+    const people = columns.some(c => c.type === 'person') ? host.getTeamPeople() : undefined
+    const assignable = people && new Set(people.filter(assignablePerson).map(p => p.id))
+    let skipped = false
+    const writable = (c?: Column): c is Column => this.writable(ctx, c)
+    type Write = {rec: Page; col: Column; raw: unknown; copy: boolean}
+    const plan = (rec: Page, col: Column, raw: unknown, copy: boolean): Write | undefined => {
+      if (col.type !== 'person' || !assignable) return {rec, col, raw, copy}
+      const ids = Array.isArray(raw)
+        ? raw.filter(id => assignable.has(id))
+        : host.parseCellValue(doc, col, raw, {people})
+      if (Array.isArray(raw) && Array.isArray(ids) && ids.length !== raw.length) skipped = true
+      if (Array.isArray(ids) && !ids.length && (Array.isArray(raw) ? raw.length : String(raw ?? '').trim())) {
+        skipped = true
+        return
+      }
+      return {rec, col, raw: ids, copy: true}
+    }
+    // Start the history entry only once a cell can be written. Stream one
+    // series at a time rather than staging a second copy of the entire grid.
+    const writes = function* () {
+      if (vertical) {
+        for (const col of columns) {
+          if (!writable(col)) continue
+          const srcVals: unknown[] = []
+          for (let y = s.top; y <= s.bottom; y++) {
+            const srcRow = ctx.drawn[y]
+            srcVals.push(srcRow ? host.readCell(doc, srcRow, col) : undefined)
           }
-        } else {
-          const refCol = ctx.cols[s.left]
-          const refType = refCol?.type ?? 'text'
-          const people = this.host.getTeamPeople()
-          for (const rec of rows) {
-            const srcVals: unknown[] = []
-            for (let x = s.left; x <= s.right; x++) {
-              const srcCol = ctx.cols[x]
-              srcVals.push(srcCol ? this.host.readCell(doc, rec, srcCol) : undefined)
-            }
-            const filled: unknown[] = computeFillSeries(srcVals, slice.count, refType, {
-              reverse: slice.reverse,
-              forceStep: altKey,
-            })
-            for (let i = 0; i < slice.count; i++) {
-              const destCol = ctx.cols[slice.reverse ? slice.end - i : slice.start + i]
-              if (!this.writable(ctx, destCol)) continue
-              const raw = filled[i]
-              const val =
-                destCol.type === refCol?.type
-                  ? this.host.cloneValue(raw)
-                  : this.host.parseCellValue(doc, destCol, raw, {add: !ctx.configLocked, people})
-              this.host.writeCell(doc, rec, destCol, val)
-            }
+          const filled = computeFillSeries(srcVals, destinations.length, col.type, {
+            reverse: slice.reverse,
+            forceStep: altKey,
+          })
+          for (let i = 0; i < destinations.length; i++) {
+            const rec = destinations[i]
+            if (!rows.has(rec)) continue
+            const cell = plan(rec, col, filled[i], true)
+            if (cell) yield cell
           }
         }
+      } else {
+        const refType = ctx.cols[s.left]?.type ?? 'text'
+        for (const rec of rows) {
+          const srcVals: unknown[] = []
+          for (let x = s.left; x <= s.right; x++) {
+            const srcCol = ctx.cols[x]
+            srcVals.push(srcCol ? host.readCell(doc, rec, srcCol) : undefined)
+          }
+          const filled = computeFillSeries(srcVals, slice.count, refType, {
+            reverse: slice.reverse,
+            forceStep: altKey,
+          })
+          for (let i = 0; i < slice.count; i++) {
+            const col = ctx.cols[slice.reverse ? slice.end - i : slice.start + i]
+            if (!writable(col)) continue
+            const cell = plan(rec, col, filled[i], col.type === refType)
+            if (cell) yield cell
+          }
+        }
+      }
+    }()
+    const first = writes.next()
+    if (first.done) {
+      if (skipped) host.toast(host.L('成员不可用，已保留原值', 'Person unavailable. Original values kept.'))
+      return
+    }
+    const write = ({rec, col, raw, copy}: Write) => {
+      const value = copy ? host.cloneValue(raw) : host.parseCellValue(doc, col, raw, {add: !ctx.configLocked, people})
+      host.writeCell(doc, rec, col, value)
+    }
+    const applied = host.changeRecords(
+      ctx, rows,
+      () => {
+        write(first.value)
+        for (const cell of writes) write(cell)
         // Publish the expanded range before the redraw. If sorting or filtering
         // moves its cells, the table can reconcile it against the active ID.
         // Keep the keyboard cursor on the cell that still owns DOM focus.
@@ -358,7 +388,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     )
     if (!applied) return
     this.selection.syncSelectionDOM(this.host.getContext(drag.block))
-    this.host.toast(this.host.L('已填充序列', 'Filled series'), this.host.L('撤销', 'Undo'), () => this.host.undo())
+    host.toast(skipped ? host.L('已填充，已跳过不可用的成员', 'Filled cells. Unavailable people skipped.')
+      : host.L('已填充序列', 'Filled series'), host.L('撤销', 'Undo'), () => host.undo())
   }
 
   stepCell(
@@ -412,14 +443,18 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     let required = cols.length
     const fill = hasMulti && data.length === 1 && data[0].length === 1
 
-    // Count invalid numbers while planning the writable rows. An entirely
-    // skipped row never reaches write(), nor may it cause schema expansion.
-    let skipped = 0
+    // Plan skipped cells before expanding the schema or creating rows.
+    const people = this.host.getTeamPeople()
+    let skipped = 0, skippedPeople = 0
+    const invalidPerson = (prop: Column, txt: string, v: unknown) =>
+      prop.type === 'person' && !!txt.trim() && Array.isArray(v) && !v.length
     const accepts = (prop: Column | undefined, txt: string) => {
       if (!this.writable(ctx, prop)) return false
-      if (prop.type !== 'number' || !txt.trim() ||
-          !isInvalidNumericPaste(prop, txt, this.host.parseCellValue(doc, prop, txt))) return true
-      skipped++
+      if (!txt.trim() || (prop.type !== 'number' && prop.type !== 'person')) return true
+      const parsed = this.host.parseCellValue(doc, prop, txt, {people, add: false})
+      if (invalidPerson(prop, txt, parsed)) skippedPeople++
+      else if (isInvalidNumericPaste(prop, txt, parsed)) skipped++
+      else return true
       return false
     }
     const rows = new Set<Page>()
@@ -444,17 +479,17 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       })
     }
     if (!rows.size && !append.size) {
-      if (skipped) this.host.toast(this.host.L('数字格式无效，已保留原值', 'Invalid number. Original values kept.'))
+      if (skippedPeople) this.host.toast(this.host.L('无法识别可用成员，已保留原值', 'No available people matched. Original values kept.'))
+      else if (skipped) this.host.toast(this.host.L('数字格式无效，已保留原值', 'Invalid number. Original values kept.'))
       return
     }
-    const people = this.host.getTeamPeople()
     const applied = this.host.changeRecords(
       ctx, rows,
       () => {
         const write = (record: Page | undefined, prop: Column | undefined, txt: string): void => {
           if (!record || !rows.has(record) || !this.writable(ctx, prop)) return
           const parsed = this.host.parseCellValue(doc, prop, txt, {add: !ctx.configLocked, people})
-          if (isInvalidNumericPaste(prop, txt, parsed)) return
+          if (invalidPerson(prop, txt, parsed) || isInvalidNumericPaste(prop, txt, parsed)) return
           this.host.writeCell(doc, record, prop, parsed)
         }
         if (fill) {
@@ -483,8 +518,10 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       this.host.L('粘贴表格', 'Paste cells'), append.size > 0, true,
     )
     if (!applied) return
-    const message = skipped
-      ? this.host.L(
+    const message = skippedPeople
+      ? this.host.L('已跳过 ' + (skippedPeople + skipped) + ' 个无法识别的单元格，原值不变',
+          'Skipped ' + (skippedPeople + skipped) + ' unrecognized cells. Original values kept.')
+      : skipped ? this.host.L(
           '已跳过 ' + skipped + ' 个无效数字，原值不变',
           'Skipped ' + skipped + ' invalid numeric cells. Original values kept.',
         )

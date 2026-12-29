@@ -139,15 +139,10 @@ function duplicate(p) {
     if (!db || !source || !parent || db.trash || trashed(doc, source) || role < (p.template ? 4 : 3) || team?.public || !(p.template ? db.templates : db.order).includes(p.id) || db.locked && (!team || role < 5) || source.locked && (!team || team.role(source) >= 4 || team.info.pageLocks?.[source.id]) || parent !== source && (parent.db !== db.id || parent.locked || team && team.role(parent) < 3)) {
       return toast(L("\u6570\u636E\u5E93\u6216\u7236\u9879\u76EE\u5DF2\u9501\u5B9A\uFF0C\u6216\u5F53\u524D\u6743\u9650\u4E0D\u5141\u8BB8\u521B\u5EFA\u526F\u672C\u3002", "Check the database, parent item and your permissions before duplicating."));
     }
-    const protectedFields = team?.info.readOnly[db.id] || [];
     let created = "";
     change(L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => {
-      const start = db.order.length;
-      const next = copyPage(doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false });
+      const next = copyPage(doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false }, true, team?.info);
       created = next.id;
-      for (const id of p.template ? [next.id] : db.order.slice(start)) {
-        for (const key of protectedFields) delete doc.pages[id].props[key];
-      }
       if (!next.template) moveTo(db.order, next.id, p.id, true);
       invalidateDB(db, doc);
     }, "db:" + db.id, null);
@@ -161,7 +156,7 @@ function duplicate(p) {
   let copy;
   change(L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => {
     if (!S.doc) return;
-    const next = copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false, ...targetParent ? {} : { parent: null } });
+    const next = copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false, ...targetParent ? {} : { parent: null } }, true, S.team?.info);
     copy = next;
     if (targetParent) {
       const blocks = targetParent.blocks;

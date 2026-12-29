@@ -524,7 +524,7 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
       // Allocate and link in one change, using the same live document for
       // both the new page and the target database's order and sequence.
       change(current.name,()=>{
-        const p=row(doc,dest,term)
+        const p=row(doc,dest,term,{},{},S.team?.info)
         for(const rec of records){
           const existing=cell(doc,rec,current)||[]
           if(stringValues(existing))setCell(doc,rec,current,current.single?[p.id]:applyMultiDelta(existing,[p.id]))

@@ -1,4 +1,5 @@
 // Auto-generated from web/database-grid-ops.ts by ops/web-build.ts. Do not edit directly.
+import {assignablePerson} from './model.js'
 import {EdgeAutoScroller, computeFillSeries} from './db-interact.js'
 import {computeFillDragTarget, findMountedCellElement, isCellInFillPreview, isMultiCellSelection} from './database-selection.js'
 const ARRAY_EMPTY_TYPES = /* @__PURE__ */ new Set(["person", "relation", "multi", "file"]);
@@ -163,52 +164,77 @@ class TableGridOpsController {
     }
     const rows = new Set(destinations.filter((rec) => rec.db === ctx.db.id && this.host.canEditPage(rec)));
     if (!rows.size) return;
-    const applied = this.host.changeRecords(
+    const host = this.host;
+    const people = columns.some((c) => c.type === "person") ? host.getTeamPeople() : void 0;
+    const assignable = people && new Set(people.filter(assignablePerson).map((p) => p.id));
+    let skipped = false;
+    const writable = (c) => this.writable(ctx, c);
+    const plan = (rec, col, raw, copy) => {
+      if (col.type !== "person" || !assignable) return { rec, col, raw, copy };
+      const ids = Array.isArray(raw) ? raw.filter((id) => assignable.has(id)) : host.parseCellValue(doc, col, raw, { people });
+      if (Array.isArray(raw) && Array.isArray(ids) && ids.length !== raw.length) skipped = true;
+      if (Array.isArray(ids) && !ids.length && (Array.isArray(raw) ? raw.length : String(raw ?? "").trim())) {
+        skipped = true;
+        return;
+      }
+      return { rec, col, raw: ids, copy: true };
+    };
+    const writes = (function* () {
+      if (vertical) {
+        for (const col of columns) {
+          if (!writable(col)) continue;
+          const srcVals = [];
+          for (let y = s.top; y <= s.bottom; y++) {
+            const srcRow = ctx.drawn[y];
+            srcVals.push(srcRow ? host.readCell(doc, srcRow, col) : void 0);
+          }
+          const filled = computeFillSeries(srcVals, destinations.length, col.type, {
+            reverse: slice.reverse,
+            forceStep: altKey
+          });
+          for (let i = 0; i < destinations.length; i++) {
+            const rec = destinations[i];
+            if (!rows.has(rec)) continue;
+            const cell = plan(rec, col, filled[i], true);
+            if (cell) yield cell;
+          }
+        }
+      } else {
+        const refType = ctx.cols[s.left]?.type ?? "text";
+        for (const rec of rows) {
+          const srcVals = [];
+          for (let x = s.left; x <= s.right; x++) {
+            const srcCol = ctx.cols[x];
+            srcVals.push(srcCol ? host.readCell(doc, rec, srcCol) : void 0);
+          }
+          const filled = computeFillSeries(srcVals, slice.count, refType, {
+            reverse: slice.reverse,
+            forceStep: altKey
+          });
+          for (let i = 0; i < slice.count; i++) {
+            const col = ctx.cols[slice.reverse ? slice.end - i : slice.start + i];
+            if (!writable(col)) continue;
+            const cell = plan(rec, col, filled[i], col.type === refType);
+            if (cell) yield cell;
+          }
+        }
+      }
+    })();
+    const first = writes.next();
+    if (first.done) {
+      if (skipped) host.toast(host.L("\u6210\u5458\u4E0D\u53EF\u7528\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Person unavailable. Original values kept."));
+      return;
+    }
+    const write = ({ rec, col, raw, copy }) => {
+      const value = copy ? host.cloneValue(raw) : host.parseCellValue(doc, col, raw, { add: !ctx.configLocked, people });
+      host.writeCell(doc, rec, col, value);
+    };
+    const applied = host.changeRecords(
       ctx,
       rows,
       () => {
-        if (vertical) {
-          for (const col of columns) {
-            if (!this.writable(ctx, col)) continue;
-            const srcVals = [];
-            for (let y = s.top; y <= s.bottom; y++) {
-              const srcRow = ctx.drawn[y];
-              srcVals.push(srcRow ? this.host.readCell(doc, srcRow, col) : void 0);
-            }
-            const filled = computeFillSeries(srcVals, destinations.length, col.type, {
-              reverse: slice.reverse,
-              forceStep: altKey
-            });
-            for (let i = 0; i < destinations.length; i++) {
-              const targetRow = destinations[i];
-              if (rows.has(targetRow)) {
-                this.host.writeCell(doc, targetRow, col, this.host.cloneValue(filled[i]));
-              }
-            }
-          }
-        } else {
-          const refCol = ctx.cols[s.left];
-          const refType = refCol?.type ?? "text";
-          const people = this.host.getTeamPeople();
-          for (const rec of rows) {
-            const srcVals = [];
-            for (let x = s.left; x <= s.right; x++) {
-              const srcCol = ctx.cols[x];
-              srcVals.push(srcCol ? this.host.readCell(doc, rec, srcCol) : void 0);
-            }
-            const filled = computeFillSeries(srcVals, slice.count, refType, {
-              reverse: slice.reverse,
-              forceStep: altKey
-            });
-            for (let i = 0; i < slice.count; i++) {
-              const destCol = ctx.cols[slice.reverse ? slice.end - i : slice.start + i];
-              if (!this.writable(ctx, destCol)) continue;
-              const raw = filled[i];
-              const val = destCol.type === refCol?.type ? this.host.cloneValue(raw) : this.host.parseCellValue(doc, destCol, raw, { add: !ctx.configLocked, people });
-              this.host.writeCell(doc, rec, destCol, val);
-            }
-          }
-        }
+        write(first.value);
+        for (const cell of writes) write(cell);
         const sel = this.selection.selectionFor(ctx.b.id);
         sel.ranges = [{ ...t }];
         sel.anchor = { row: t.top, col: t.left };
@@ -219,7 +245,7 @@ class TableGridOpsController {
     );
     if (!applied) return;
     this.selection.syncSelectionDOM(this.host.getContext(drag.block));
-    this.host.toast(this.host.L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), this.host.L("\u64A4\u9500", "Undo"), () => this.host.undo());
+    host.toast(skipped ? host.L("\u5DF2\u586B\u5145\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7528\u7684\u6210\u5458", "Filled cells. Unavailable people skipped.") : host.L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), host.L("\u64A4\u9500", "Undo"), () => host.undo());
   }
   stepCell(ctx, pageOrId, colOrId, dy, dx, extend = false) {
     const active = this.host.getContext(ctx.b.id) ?? ctx;
@@ -261,11 +287,16 @@ class TableGridOpsController {
     const cols = [...ctx.cols];
     let required = cols.length;
     const fill = hasMulti && data.length === 1 && data[0].length === 1;
-    let skipped = 0;
+    const people = this.host.getTeamPeople();
+    let skipped = 0, skippedPeople = 0;
+    const invalidPerson = (prop, txt, v) => prop.type === "person" && !!txt.trim() && Array.isArray(v) && !v.length;
     const accepts = (prop, txt) => {
       if (!this.writable(ctx, prop)) return false;
-      if (prop.type !== "number" || !txt.trim() || !isInvalidNumericPaste(prop, txt, this.host.parseCellValue(doc, prop, txt))) return true;
-      skipped++;
+      if (!txt.trim() || prop.type !== "number" && prop.type !== "person") return true;
+      const parsed = this.host.parseCellValue(doc, prop, txt, { people, add: false });
+      if (invalidPerson(prop, txt, parsed)) skippedPeople++;
+      else if (isInvalidNumericPaste(prop, txt, parsed)) skipped++;
+      else return true;
       return false;
     };
     const rows = /* @__PURE__ */ new Set();
@@ -290,10 +321,10 @@ class TableGridOpsController {
       });
     }
     if (!rows.size && !append.size) {
-      if (skipped) this.host.toast(this.host.L("\u6570\u5B57\u683C\u5F0F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid number. Original values kept."));
+      if (skippedPeople) this.host.toast(this.host.L("\u65E0\u6CD5\u8BC6\u522B\u53EF\u7528\u6210\u5458\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "No available people matched. Original values kept."));
+      else if (skipped) this.host.toast(this.host.L("\u6570\u5B57\u683C\u5F0F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid number. Original values kept."));
       return;
     }
-    const people = this.host.getTeamPeople();
     const applied = this.host.changeRecords(
       ctx,
       rows,
@@ -301,7 +332,7 @@ class TableGridOpsController {
         const write = (record, prop, txt) => {
           if (!record || !rows.has(record) || !this.writable(ctx, prop)) return;
           const parsed = this.host.parseCellValue(doc, prop, txt, { add: !ctx.configLocked, people });
-          if (isInvalidNumericPaste(prop, txt, parsed)) return;
+          if (invalidPerson(prop, txt, parsed) || isInvalidNumericPaste(prop, txt, parsed)) return;
           this.host.writeCell(doc, record, prop, parsed);
         };
         if (fill) {
@@ -332,7 +363,10 @@ class TableGridOpsController {
       true
     );
     if (!applied) return;
-    const message = skipped ? this.host.L(
+    const message = skippedPeople ? this.host.L(
+      "\u5DF2\u8DF3\u8FC7 " + (skippedPeople + skipped) + " \u4E2A\u65E0\u6CD5\u8BC6\u522B\u7684\u5355\u5143\u683C\uFF0C\u539F\u503C\u4E0D\u53D8",
+      "Skipped " + (skippedPeople + skipped) + " unrecognized cells. Original values kept."
+    ) : skipped ? this.host.L(
       "\u5DF2\u8DF3\u8FC7 " + skipped + " \u4E2A\u65E0\u6548\u6570\u5B57\uFF0C\u539F\u503C\u4E0D\u53D8",
       "Skipped " + skipped + " invalid numeric cells. Original values kept."
     ) : this.host.L("\u5DF2\u7C98\u8D34 ", "Pasted ") + (fill ? 1 : rows.size) + this.host.L(" \u884C", " rows");

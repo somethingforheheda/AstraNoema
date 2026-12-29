@@ -1,4 +1,4 @@
-import type {Block,Column,Database,FilterRule,MediaRef,NotebookDoc,Page,PageProps,RemovedSlot,View} from './types.js'
+import type {Block,Column,Database,FilterRule,MediaRef,NotebookDoc,Page,PageProps,RemovedSlot,TeamSessionInfo,View} from './types.js'
 import type {FormulaDependencyGraph,FormulaRunner,PageRef} from '../engine/formula-engine.js'
 import type {QueryOptions} from '../engine/query.js'
 import {compileFormula,executeBytecode,pageReference,getFormulaGraph,getCachedComputed,setCachedComputed,invalidateFormulaRecord,invalidateFormulaDatabase,invalidateCrossDatabaseDependents} from './formula.js'
@@ -13,7 +13,7 @@ type Removal={items:Block[],children:Page[],detached:Page[],sources:DatabaseBloc
 type DateInput=Date|number|string|null
 type DateRange={start:string,end?:string}
 type ParsedCell=string|number|boolean|string[]|DateRange
-type ChoicePerson={id:string,name?:string,email?:string,role?:string}
+type ChoicePerson={id:string,name?:string,email?:string,role?:string,kind?:string,disabled?:boolean}
 type FormulaStack=Set<string>&{budget?:{left:number}}
 type RowGroup={key:string,rows:Page[],subGroups?:{key:string,rows:Page[]}[]}
 type DirtyCells={rows:Set<Page>,cols:Set<string>}
@@ -131,12 +131,39 @@ export function createDB(doc:NotebookDoc,page:Page,title='新数据库',columns:
   doc.dbs[db.id]=db
   return block('database','',{db:db.id,views})
 }
+type NewRecordAccess=Pick<TeamSessionInfo,'readOnly'|'people'|'public'>
+export function assignablePerson(p:ChoicePerson){
+  return !!p?.id&&!p.disabled&&p.kind!=='anonymous'&&p.role!=='anonymous'
+}
+
+// Apply only to newly allocated records. A historical assignment must remain
+// intact on the source row, even after a member leaves the workspace.
+function prepareNewRecords(access?:NewRecordAccess){
+  if(!access)return
+  let active:Set<string>|undefined
+  return (db:Database,props:PageProps)=>{
+    for(const key of access.readOnly?.[db.id]||[])delete props[key]
+    for(const c of db.columns){
+      if(c.type!=='person'||!Object.hasOwn(props,c.id))continue
+      const raw=props[c.id]
+      if(access.public||!Array.isArray(raw)){
+        delete props[c.id]
+        continue
+      }
+      const idsAvailable=active??=new Set((access.people||[]).filter(assignablePerson).map(p=>p.id))
+      const ids=raw.filter(id=>idsAvailable.has(id))
+      if(ids.length)props[c.id]=ids
+      else delete props[c.id]
+    }
+  }
+}
 function statusDefaults(db:Database,props:PageProps){
   for(const c of db.columns)if(c.type==='status'&&props[c.id]==null&&c.options?.length)props[c.id]=c.options[0].name
 }
-export function row(doc:NotebookDoc,db:Database,title='',props:PageProps={},extra:Partial<Page>={}):Page{
+export function row(doc:NotebookDoc,db:Database,title='',props:PageProps={},extra:Partial<Page>={},access?:NewRecordAccess):Page{
   const p=newPage(title,db.page,{db:db.id,props, ...extra})
-  statusDefaults(db,props)
+  statusDefaults(db,p.props)
+  prepareNewRecords(access)?.(db,p.props)
   if(p.template)db.templates.push(p.id)
   else {p.num=++db.seq;db.order.push(p.id)}
   doc.pages[p.id]=p
@@ -818,7 +845,8 @@ export function purgeDatabase(doc: NotebookDoc, db:Database): void {
 }
 // Copy one graph per action so references between multiple selected roots,
 // views, records and their children resolve within the same copy.
-function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false){
+function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false,access?:NewRecordAccess){
+  const prepare=prepareNewRecords(access)
   const mapping=new Map<string,string>(),dbmap=new Map<string,string>(),copiedDbs=new Set<string>(),made:Page[]=[]
   function copy(original:Page,override:Partial<Page>):Page{
     const p={...clone(original),id:uid(),updated:Date.now(),created:Date.now(),...override}
@@ -827,6 +855,7 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false){
     made.push(p);mapping.set(original.id,p.id);doc.pages[p.id]=p
     if(p.db){
       const db=doc.dbs[p.db]
+      prepare?.(db,p.props)
       if(p.template)db.templates.push(p.id)
       else{p.num=++db.seq;db.order.push(p.id)}
       if(withChildren&&db.subitems&&!p.template&&p.db===original.db){
@@ -925,8 +954,8 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false){
   }
   return {copy,copyContents,remap,finish}
 }
-export function copyPage(doc:NotebookDoc,source:Page,extra:Partial<Page>={},withChildren=true):Page{
-  const graph=copyGraph(doc,withChildren,!!source.template)
+export function copyPage(doc:NotebookDoc,source:Page,extra:Partial<Page>={},withChildren=true,access?:NewRecordAccess):Page{
+  const graph=copyGraph(doc,withChildren,!!source.template,access)
   const result=graph.copy(source,extra)
   graph.finish()
   return result
@@ -938,11 +967,11 @@ function partialColumnGroups(blocks:Block[],selected:ReadonlySet<Block>){
 }
 // Insert each partial selection next to its siblings, never under a
 // different parent. A complete grid instead gets a single new group ID.
-export function duplicateTrees(doc:NotebookDoc,page:Page,tree:Block[],suffix:string){
+export function duplicateTrees(doc:NotebookDoc,page:Page,tree:Block[],suffix:string,access?:NewRecordAccess){
   if(!tree.length)return []
   const selected=new Set(tree),partial=partialColumnGroups(page.blocks,selected)
   const groups=new Map<GroupId,string>(),copies=clone(tree)
-  const graph=copyGraph(doc,true)
+  const graph=copyGraph(doc,true,false,access)
   graph.copyContents(page.id,page.id,copies,suffix)
   graph.finish()
   graph.remap(copies)
@@ -1203,7 +1232,7 @@ export function normalizeDateText(raw:unknown): string {
 export function parsePersonCell(raw:unknown,people:readonly ChoicePerson[]=[]):string[]{
   const s=stringify(raw).trim()
   if(!s||!Array.isArray(people)||!people.length)return []
-  const eligible=people.filter(p=>p&&p.id&&p.role!=='anonymous')
+  const eligible=people.filter(assignablePerson)
   const out: string[]=[]
   for(const token of s.split(/[,，、;；]/).map(x=>x.trim()).filter(Boolean)){
     const lower=token.toLowerCase()

@@ -514,7 +514,7 @@ function relationPicker(ctx, rows, c, target) {
       if (!latest?.canCreate) return selectionChanged();
       const { doc: doc2, db, records: records2, current: current2, dest: dest2 } = latest;
       change(current2.name, () => {
-        const p = row(doc2, dest2, term);
+        const p = row(doc2, dest2, term, {}, {}, S.team?.info);
         for (const rec of records2) {
           const existing = cell(doc2, rec, current2) || [];
           if (stringValues(existing)) setCell(doc2, rec, current2, current2.single ? [p.id] : applyMultiDelta(existing, [p.id]));

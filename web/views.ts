@@ -1021,7 +1021,7 @@ export function newOptions(ctx:DatabaseContext,target:Target){
       item('check',db.default===p.id?L('取消默认','Remove default'):L('设为默认','Set as default'),
         withTemplate(live=>recordChange(live,null,true,()=>db.default=db.default===p.id?'':p.id))),
       item('duplicate',L('创建副本','Duplicate'),withTemplate(live=>recordChange(live,null,true,
-        ()=>{if(S.doc)copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false})}))),
+        ()=>{if(S.doc)copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false},true,S.team?.info)}))),
       !p.locked?item('trash',L('删除模板','Delete template'),withTemplate(live=>{
         recordChange(live,p,true,()=>{if(S.doc)trashPage(S.doc,p)})
         if(p.trash&&S.peekId===p.id)S.closePeek?.()
@@ -1057,7 +1057,7 @@ export function newOptions(ctx:DatabaseContext,target:Target){
       const live=manage()
       if(!live)return
       let p:Page|undefined
-      recordChange(live,null,true,()=>{if(S.doc)p=row(S.doc,db,'',{}, {template:true})})
+      recordChange(live,null,true,()=>{if(S.doc)p=row(S.doc,db,'',{}, {template:true},S.team?.info)})
       if(p&&S.doc?.pages[p.id]===p)live.open(p,{focus:true})
     }):null],{width:280,sheet:true,align:'right'})
 }

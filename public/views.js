@@ -1269,7 +1269,7 @@ function newOptions(ctx, target) {
         null,
         true,
         () => {
-          if (S.doc) copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false });
+          if (S.doc) copyPage(S.doc, p, { title: title(p) + L(" \u526F\u672C", " copy"), locked: false }, true, S.team?.info);
         }
       ))),
       !p.locked ? item("trash", L("\u5220\u9664\u6A21\u677F", "Delete template"), withTemplate((live) => {
@@ -1314,7 +1314,7 @@ function newOptions(ctx, target) {
       if (!live) return;
       let p;
       recordChange(live, null, true, () => {
-        if (S.doc) p = row(S.doc, db, "", {}, { template: true });
+        if (S.doc) p = row(S.doc, db, "", {}, { template: true }, S.team?.info);
       });
       if (p && S.doc?.pages[p.id] === p) live.open(p, { focus: true });
     }) : null

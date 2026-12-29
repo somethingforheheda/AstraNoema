@@ -1062,7 +1062,7 @@ function seedChartSample(ctx) {
         props[prop.id] = prop.type === "multi" ? [keys[i]] : keys[i];
       }
       if (data && data.type === "number" && data.id !== prop?.id) props[data.id] = nums[i];
-      row(S.doc, db, prop?.id === "title" ? String(keys[i]) : L("\u793A\u4F8B ", "Sample ") + (i + 1), props);
+      row(S.doc, db, prop?.id === "title" ? String(keys[i]) : L("\u793A\u4F8B ", "Sample ") + (i + 1), props, {}, S.team?.info);
     }
   });
   toast(L("\u5DF2\u586B\u5165 3 \u6761\u793A\u4F8B\u6570\u636E\uFF0C\u53EF\u5207\u5230\u6570\u636E\u8868\u4FEE\u6539", "Added 3 sample rows \u2014 edit them in the table view"));

@@ -395,12 +395,10 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
       const props=seedForView(doc,db,filteredView(ctx),options.group,options.day,template?.props,name)
       if(options.props)Object.assign(props,clone(options.props))
       const nextPage: Page=template
-        ?copyPage(doc,template,{title:name,template:false,locked:false,props})
-        :row(doc,db,name,props)
+        ?copyPage(doc,template,{title:name,template:false,locked:false,props},true,S.team?.info)
+        :row(doc,db,name,props,{},S.team?.info)
       if(template)invalidateDB(db,doc)
       created.page=nextPage
-      // View seeds and template defaults cannot grant access to protected fields.
-      for(const c of db.columns)if(S.team?.columnLocked(ctx,c))delete nextPage.props[c.id]
       const afterParentId=options.after?.parent
       const afterParent=afterParentId?doc.pages[afterParentId]:undefined
       const parent=options.parent||(afterParent?.db===db.id?afterParent:null)

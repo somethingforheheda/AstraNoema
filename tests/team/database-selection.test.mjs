@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSelectionController } from '../../public/database-selection.js'
 import { TableGridOpsController } from '../../public/database-grid-ops.js'
-import { col, createDB, delimited, display, newPage, row, workspace, cell, setCell, parseCell, parseDelimited, trashPage } from '../../public/model.js'
+import { col, copyPage, createDB, delimited, display, newPage, row, workspace, cell, setCell, parseCell, parseDelimited, trashPage } from '../../public/model.js'
 
 function fixture() {
   const doc = workspace()
@@ -40,7 +40,10 @@ function fixture() {
     canEditPage: p => !p.locked && p !== actions.revoked,
     getContext: id => id === ctx.b.id ? ctx : undefined,
     readCell: cell, writeCell: setCell,
-    cloneValue: structuredClone, getTeamPeople: () => [], seedRowForView: () => ({}),
+    cloneValue: structuredClone, getTeamPeople: () => actions.people, seedRowForView: () => actions.seed||{},
+    createRow: (doc, db, title, props) => row(doc,db,title,props,{},{
+      people:actions.people, readOnly:{[db.id]:[cols[2].id]},
+    }),
     parseTsv: text => parseDelimited(text, '\t'), parseCellValue: parseCell, trashPageRow: trashPage,
     canRestorePage: () => actions.full, toast: (message, label) => { actions.toast = [message,label] },
     changeRecords: (_ctx, records, apply) => {
@@ -71,8 +74,115 @@ function fixture() {
   }
   const selection = new DatabaseSelectionController(host)
   const grid = new TableGridOpsController(selection, host)
-  return { ctx, selection, grid, actions, control: name => bar.buttons.find(b => b.text === name) }
+  return { ctx, selection, grid, actions, doc, control: name => bar.buttons.find(b => b.text === name) }
 }
+
+const people = [
+  {id:'h', name:'Harper'}, {id:'s', name:'Sam'},
+  {id:'d', name:'Deactivated', disabled:true}, {id:'guest', name:'Visitor', kind:'anonymous'},
+]
+
+test('an append strips restricted defaults after row construction and leaves source properties intact', () => {
+  const {ctx,grid,selection,actions,doc}=fixture()
+  const [titleCol,,ro]=ctx.cols
+  Object.assign(ro,{type:'status',options:[{name:'In review'}]})
+  const st=col('status','Progress')
+  ctx.db.columns.push(st)
+  actions.people=people
+  actions.seed={[ro.id]:'Approved'}
+  const last=ctx.drawn.at(-1)
+  last.props[ro.id]='Original'
+  selection.selectionFor(ctx.b.id).selectSingle(1,0)
+  grid.pasteGrid(ctx,last,titleCol,'Edited\nNew one\nNew two')
+  const added=ctx.db.order.slice(3).map(id=>doc.pages[id])
+  assert.equal(last.title,'Edited')
+  assert.equal(last.props[ro.id],'Original')
+  assert.deepEqual(added.map(p=>p.title),['New one','New two'])
+  for(const p of added){
+    assert.equal(Object.hasOwn(p.props,ro.id),false)
+    assert.equal(p.props[st.id],st.options[0].name)
+  }
+  assert.equal(actions.seed[ro.id],'Approved')
+  assert.equal(actions.mutations,1)
+})
+
+test('drag skips inactive assignments without opening undo or clearing a populated destination', () => {
+  for (const axis of ['vertical','horizontal']) {
+    const {ctx,grid,actions}=fixture()
+    actions.people=people
+    ctx.cols[1].type='person'
+    const source=ctx.drawn[0], id=ctx.cols[1].id
+    const dest=axis==='vertical'?ctx.drawn[1]:source
+    const target=axis==='vertical'?1:ctx.cols.push(col('person','Backup'))-1
+    const key=ctx.cols[target].id
+    dest.props[key]=['s']
+    source.props[id]=['d','guest','absent']
+    const drag={block:ctx.b.id,drawn:ctx.drawn,cols:ctx.cols,axis,
+      source:{top:0,bottom:0,left:1,right:1},target:{top:0,bottom:axis==='vertical'?1:0,left:1,right:target}}
+    grid.applyFillDrag(drag,false)
+    assert.equal(actions.mutations,undefined)
+    assert.match(actions.toast[0],/unavailable/)
+    assert.deepEqual(dest.props[key],['s'])
+    source.props[id]=['h','d','guest','absent']
+    grid.applyFillDrag(drag,false)
+    assert.deepEqual(source.props[id],['h','d','guest','absent'])
+    assert.deepEqual(dest.props[key],['h'])
+    assert.equal(actions.mutations,1)
+    source.props[id]=[]
+    grid.applyFillDrag(drag,false)
+    assert.deepEqual(dest.props[key]||[],[])
+    assert.equal(actions.mutations,2)
+  }
+})
+
+test('pasting missing member names keeps assignees and only appends usable rows', () => {
+  const {ctx,grid,selection,actions,doc}=fixture()
+  actions.people=people
+  const prop=ctx.cols[1]
+  prop.type='person'
+  const first=ctx.drawn[0],last=ctx.drawn[1]
+  first.props[prop.id]=['s']
+  selection.selectionFor(ctx.b.id).selectSingle(0,1)
+  grid.pasteGrid(ctx,first,prop,'Deactivated\nVisitor\nMissing')
+  assert.equal(actions.mutations,undefined)
+  assert.deepEqual(first.props[prop.id],['s'])
+  assert.equal(ctx.db.order.length,3)
+  grid.pasteGrid(ctx,first,prop,'Unknown\nHarper\nDeactivated\nSam')
+  assert.equal(actions.mutations,1)
+  assert.deepEqual(first.props[prop.id],['s'])
+  assert.deepEqual(last.props[prop.id],['h'])
+  assert.equal(ctx.db.order.length,4)
+  assert.deepEqual(doc.pages[ctx.db.order.at(-1)].props[prop.id],['s'])
+})
+
+test('record copies, subitems and templates inherit only writable, assignable values', () => {
+  const {ctx,doc}=fixture()
+  const {db,cols}=ctx
+  const [,who,restricted]=cols
+  who.type='person'
+  const [parent,child]=ctx.drawn
+  db.subitems=true
+  child.parent=parent.id
+  const props={[who.id]:['s','d','guest','unknown'],[restricted.id]:'Source'}
+  for (const page of [parent,child]) page.props=structuredClone(props)
+  const access={readOnly:{[db.id]:[restricted.id]},people}
+  const start=db.order.length
+  const result=copyPage(doc,parent,{},true,access)
+  const nested=doc.pages[db.order[start+1]]
+  assert.equal(nested.parent,result.id)
+  assert.deepEqual(result.props,{[who.id]:['s']})
+  assert.deepEqual(nested.props,result.props)
+  assert.deepEqual(parent.props,props)
+  assert.deepEqual(child.props,props)
+  const template=row(doc,db,'Template',structuredClone(props),{template:true})
+  const fromTemplate=copyPage(doc,template,{template:false},true,access)
+  assert.deepEqual(fromTemplate.props,result.props)
+  assert.deepEqual(template.props,props)
+  const anonymous=copyPage(doc,template,{template:false},true,{...access,public:true})
+  assert.deepEqual(anonymous.props,{})
+  const local=copyPage(doc,template,{template:false})
+  assert.deepEqual(local.props,props)
+})
 
 test('clearing only protected or empty cells preserves redo and creates no write', () => {
   const { ctx, grid, actions } = fixture()

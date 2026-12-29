@@ -1043,7 +1043,7 @@ function seedChartSample(ctx:DatabaseContext){
         props[prop.id]=prop.type==='multi'?[keys[i]]:keys[i]
       }
       if(data&&data.type==='number'&&data.id!==prop?.id)props[data.id]=nums[i]
-      row(S.doc,db,prop?.id==='title'?String(keys[i]):L('示例 ','Sample ')+(i+1),props)
+      row(S.doc,db,prop?.id==='title'?String(keys[i]):L('示例 ','Sample ')+(i+1),props,{},S.team?.info)
     }
   })
   toast(L('已填入 3 条示例数据，可切到数据表修改','Added 3 sample rows — edit them in the table view'))

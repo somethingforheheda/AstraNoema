@@ -232,7 +232,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     if(!doc || !host.blockEditable(p, b) || !canEditBlockTree(p, [b]))return
     let copy: Block | undefined
     change(title(p), () => {
-      copy = duplicateTrees(doc, p, host.subtree(p, b), L(' 副本', ' copy'))[0]
+      copy = duplicateTrees(doc, p, host.subtree(p, b), L(' 副本', ' copy'), S.team?.info)[0]
     }, true, p)
     if(copy)host.focusBlock(p, copy)
   }

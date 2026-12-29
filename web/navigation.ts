@@ -138,16 +138,10 @@ function duplicate(p:Page){
         parent!==source&&(parent.db!==db.id||parent.locked||team&&team.role(parent)<3)){
       return toast(L('数据库或父项目已锁定，或当前权限不允许创建副本。','Check the database, parent item and your permissions before duplicating.'))
     }
-    const protectedFields=team?.info.readOnly[db.id]||[]
     let created=''
     change(L('创建副本','Duplicate'),()=>{
-      const start=db.order.length
-      const next=copyPage(doc,p,{title:title(p)+L(' 副本',' copy'),locked:false})
+      const next=copyPage(doc,p,{title:title(p)+L(' 副本',' copy'),locked:false},true,team?.info)
       created=next.id
-      // Subitems copied with the parent also receive fresh record numbers.
-      for(const id of p.template?[next.id]:db.order.slice(start)){
-        for(const key of protectedFields)delete doc.pages[id].props[key]
-      }
       if(!next.template)moveTo(db.order,next.id,p.id,true)
       invalidateDB(db,doc)
     },'db:'+db.id,null)
@@ -161,7 +155,7 @@ function duplicate(p:Page){
   let copy:Page|undefined
   change(L('创建副本','Duplicate'),()=>{
     if(!S.doc)return
-    const next:Page=copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false,...(targetParent?{}:{parent:null})})
+    const next:Page=copyPage(S.doc,p,{title:title(p)+L(' 副本',' copy'),locked:false,...(targetParent?{}:{parent:null})},true,S.team?.info)
     copy=next
     if(targetParent){
       const blocks=targetParent.blocks
