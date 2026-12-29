@@ -1454,11 +1454,18 @@ function renderSidebar() {
     appendSidebarPages(box, items, "tree", (p, one) => sidePage(p, "tree", 0, true, "", one), void 0, true);
     return box;
   }
+  const collections = () => collectionSection({
+    open: (r) => search("", { library: true, title: r.name, collection: r }),
+    pick: (accept) => search("", { title: L("\u9009\u62E9\u4E0A\u7EA7\u9875\u9762", "Choose a parent page"), pick: accept, stack: true }),
+    section,
+    redraw: renderSidebar
+  });
   const list = custom?.list || div(
     "side-list",
     btn("edit", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => newNote(), "nav-btn", "", 19),
     btn("table", L("\u65B0\u5EFA\u6570\u636E\u5E93", "New database"), () => newNote(null, true), "nav-btn", "", 19),
     btn("library", L("\u9875\u9762\u5E93", "Library"), () => search("", { library: true }), "nav-btn", "", 19),
+    !S.team?.public ? collections() : null,
     section("recent", L("\u6700\u8FD1\u8BBF\u95EE", "Recents"), [h("div", { class: "recent-pages", "data-limit": "9" }, recentPages.slice(0, 9).map((p) => sidePage(p, "recent"))), btn("more", L("\u67E5\u770B\u5168\u90E8", "View all"), () => search(), "nav-btn dim-text")]),
     section("favorite", L("\u6536\u85CF", "Favorites"), favorites.length ? favorites.map((p) => sidePage(p, "favorite")) : div("side-empty", L("\u70B9\u51FB\u9875\u9762\u53F3\u4E0A\u89D2\u7684\u661F\u6807\u6536\u85CF", "Star a page to add it here"))),
     section("private", L("\u6211\u7684\u9875\u9762", "Private"), renderChunkedTree(tree), [ib("plus", L("\u65B0\u5EFA\u9875\u9762", "New page"), () => newNote(), "tiny")]),
@@ -1466,15 +1473,8 @@ function renderSidebar() {
     btn("trash", L("\u56DE\u6536\u7AD9", "Trash"), () => trashView(), "nav-btn")
   );
   activeChildIndex = null;
-  if (!S.team?.public && (!custom || list.dataset.collections === "true")) {
-    const collections = collectionSection({
-      open: (r) => search("", { library: true, title: r.name, collection: r }),
-      pick: (accept) => search("", { title: L("\u9009\u62E9\u4E0A\u7EA7\u9875\u9762", "Choose a parent page"), pick: accept, stack: true }),
-      section,
-      redraw: renderSidebar
-    });
-    list.insertBefore(collections, list.querySelector(":scope > .side-section,:scope > .bl-side-utility"));
-  }
+  if (custom && !S.team?.public && list.dataset.collections === "true")
+    list.insertBefore(collections(), list.querySelector(":scope > .side-section,:scope > .bl-side-utility"));
   const versions = ib("history", L("\u7248\u672C\u8BB0\u5F55", "Version history"), showHistory, "side-history", 19);
   versions.hidden = !canManagePage(page());
   root.replaceChildren(...[

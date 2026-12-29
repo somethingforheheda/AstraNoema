@@ -1270,23 +1270,23 @@ export function renderSidebar(){
     appendSidebarPages(box,items,'tree',(p,one)=>sidePage(p,'tree',0,true,'',one),undefined,true)
     return box
   }
+  const collections=()=>collectionSection({
+    open:r=>search('',{library:true,title:r.name,collection:r}),
+    pick:accept=>search('',{title:L('选择上级页面','Choose a parent page'),pick:accept,stack:true}),
+    section,redraw:renderSidebar
+  })
   const list=custom?.list||div('side-list',
     btn('edit',L('新建页面','New page'),()=>newNote(),'nav-btn','',19),
     btn('table',L('新建数据库','New database'),()=>newNote(null,true),'nav-btn','',19),
     btn('library',L('页面库','Library'),()=>search('',{library:true}),'nav-btn','',19),
+    !S.team?.public?collections():null,
     section('recent',L('最近访问','Recents'),[h('div',{class:'recent-pages','data-limit':'9'},recentPages.slice(0,9).map(p=>sidePage(p,'recent'))),btn('more',L('查看全部','View all'),()=>search(),'nav-btn dim-text')]),
     section('favorite',L('收藏','Favorites'),favorites.length?favorites.map(p=>sidePage(p,'favorite')):div('side-empty',L('点击页面右上角的星标收藏','Star a page to add it here'))),
     section('private',L('我的页面','Private'),renderChunkedTree(tree),[ib('plus',L('新建页面','New page'),()=>newNote(),'tiny')]),
     div('spacer'),btn('trash',L('回收站','Trash'),()=>trashView(),'nav-btn'))
   activeChildIndex=null
-  if(!S.team?.public&&(!custom||list.dataset.collections==='true')){
-    const collections=collectionSection({
-      open:r=>search('',{library:true,title:r.name,collection:r}),
-      pick:accept=>search('',{title:L('选择上级页面','Choose a parent page'),pick:accept,stack:true}),
-      section,redraw:renderSidebar
-    })
-    list.insertBefore(collections,list.querySelector(':scope > .side-section,:scope > .bl-side-utility'))
-  }
+  if(custom&&!S.team?.public&&list.dataset.collections==='true')
+    list.insertBefore(collections(),list.querySelector(':scope > .side-section,:scope > .bl-side-utility'))
   const versions=ib('history',L('版本记录','Version history'),showHistory,'side-history',19)
   versions.hidden=!canManagePage(page())
   root.replaceChildren(...[
