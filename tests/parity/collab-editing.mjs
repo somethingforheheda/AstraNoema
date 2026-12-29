@@ -342,3 +342,38 @@ test('two contributors can save different table cells and compare a same-cell co
     }
   })
 })
+
+test('an open simple table menu follows a moved table but refuses to delete changed cells', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, editor, grant, seed, open } = await setup(base, browser)
+    const id = 'table_menu'
+    await seed(admin, [note(id, [{ id: 'grid', type: 'table', header: false, widths: [150, 150], cells: [['A', 'B'], ['C', 'D']] }])])
+    await grant(id, 4)
+    const page = await open(id)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    const tools = page.locator('[data-bid=grid] .simple-tools')
+    const choice = name => page.locator('#pop .item, #pop label').filter({ hasText: name }).first()
+    try {
+      await tools.click({ force: true })
+      await choice('标题行').waitFor()
+      const before = (await admin('sync')).doc.pages[id]
+      before.blocks.unshift(text('added', 'Other paragraph'))
+      await seed(admin, [before])
+      await page.locator('[data-bid=added]').waitFor()
+      await Promise.all([saved(page), choice('标题行').click()])
+      const current = (await editor('sync')).doc.pages[id]
+      assert.equal(current.blocks[0].html, 'Other paragraph')
+      assert.equal(current.blocks[1].header, true)
+      await tools.click({ force: true })
+      await choice('删除表格').waitFor()
+      current.blocks[1].cells[0][1] = 'New value'
+      await seed(admin, [current])
+      await page.locator('[data-bid=grid]').getByText('New value', { exact: true }).waitFor()
+      await choice('删除表格').click()
+      await page.locator('#toast').getByText(/表格或权限已变化/).waitFor()
+      assert.equal((await admin('sync')).doc.pages[id].blocks[1].cells[0][1], 'New value')
+      assert.deepEqual(errors, [])
+    } finally { await page.context().close() }
+  })
+})
