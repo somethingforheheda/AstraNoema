@@ -453,9 +453,15 @@ export function item(name: IconInput, text: ChildNodeInput, fn?: ButtonAction | 
     const prevOpener=opener,prevHint=openerHint
     if(!keep)dismiss('select')
     ;(fn as ((ev: MouseEvent, btnEl: UIButtonElement) => unknown) | null | undefined)?.(e,b)
-    if(!keep&&(prevOpener||prevHint)&&!hasPop()&&!isModal()&&(!document.activeElement||document.activeElement===document.body||!document.activeElement.isConnected)){
-      restoreFocus(prevOpener,prevHint)
+    if(keep||!prevOpener&&!prevHint)return
+    const restore=()=>{
+      const active=document.activeElement
+      if(!hasPop()&&!isModal()&&(!active||active===document.body||!active.isConnected))restoreFocus(prevOpener,prevHint)
     }
+    // Removing a block queues the new caret. Let it win over a fallback
+    // focus on a handle that has just been removed.
+    if(prevHint?.handle&&!prevOpener?.isConnected)queueMicrotask(restore)
+    else restore()
   },'item '+extra)
   if(unavailable){
     el.disabled=true
@@ -526,6 +532,7 @@ export type FocusHint={
   scope?:'bar'|'peek'|'sidebar'|'dialog'|'scroll'
   menuAction?:string
   table?:{page?:string,db?:string,block?:string}
+  handle?:{page:string,block:string,grip:boolean}
   aria?:string
   cls?:string
   page?:string
@@ -573,6 +580,11 @@ export function captureFocusHint(el: unknown): FocusHint|null {
   if(typeof HTMLElement==='undefined'||!(el instanceof HTMLElement))return null
   const hint: FocusHint={}
   if(el.dataset.menuAction)hint.menuAction=el.dataset.menuAction
+  if(el.parentElement?.classList.contains('block-handle')){
+    const page=el.closest<HTMLElement>('[data-doc]')?.dataset.doc
+    const block=el.closest<HTMLElement>('[data-bid]')?.dataset.bid
+    if(page&&block)hint.handle={page,block,grip:el.classList.contains('grip')}
+  }
   const table=el.closest<HTMLElement>('.database[data-block]')
   if(table)hint.table={page:table.closest<HTMLElement>('[data-doc]')?.dataset.doc,db:table.dataset.db,block:table.dataset.block}
   const aria=el.getAttribute('aria-label')
@@ -598,6 +610,12 @@ export function captureFocusHint(el: unknown): FocusHint|null {
 }
 function findByHint(root: Element|null, hint: FocusHint): HTMLElement|null {
   if(!root)return null
+  if(hint.handle){
+    const {page,block,grip}=hint.handle
+    const row='[data-doc="'+CSS.escape(page)+'"] .block[data-bid="'+CSS.escape(block)+'"]'
+    const button=root.querySelector(row+' > .block-handle > button'+(grip?'.grip':':not(.grip)'))
+    return isFocusableVisible(button)?button:null
+  }
   if(hint.table){
     const {page,block,db}=hint.table
     const match=(el:HTMLElement)=>el.dataset.block===block&&el.dataset.db===db&&el.closest<HTMLElement>('[data-doc]')?.dataset.doc===page

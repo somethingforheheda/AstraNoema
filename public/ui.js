@@ -136,9 +136,13 @@ function item(name, text, fn, after, extra = "") {
     const prevOpener = opener, prevHint = openerHint;
     if (!keep) dismiss("select");
     fn?.(e, b);
-    if (!keep && (prevOpener || prevHint) && !hasPop() && !isModal() && (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected)) {
-      restoreFocus(prevOpener, prevHint);
-    }
+    if (keep || !prevOpener && !prevHint) return;
+    const restore = () => {
+      const active = document.activeElement;
+      if (!hasPop() && !isModal() && (!active || active === document.body || !active.isConnected)) restoreFocus(prevOpener, prevHint);
+    };
+    if (prevHint?.handle && !prevOpener?.isConnected) queueMicrotask(restore);
+    else restore();
   }, "item " + extra);
   if (unavailable) {
     el.disabled = true;
@@ -245,6 +249,11 @@ function captureFocusHint(el) {
   if (typeof HTMLElement === "undefined" || !(el instanceof HTMLElement)) return null;
   const hint = {};
   if (el.dataset.menuAction) hint.menuAction = el.dataset.menuAction;
+  if (el.parentElement?.classList.contains("block-handle")) {
+    const page = el.closest("[data-doc]")?.dataset.doc;
+    const block = el.closest("[data-bid]")?.dataset.bid;
+    if (page && block) hint.handle = { page, block, grip: el.classList.contains("grip") };
+  }
   const table = el.closest(".database[data-block]");
   if (table) hint.table = { page: table.closest("[data-doc]")?.dataset.doc, db: table.dataset.db, block: table.dataset.block };
   const aria = el.getAttribute("aria-label");
@@ -270,6 +279,12 @@ function captureFocusHint(el) {
 }
 function findByHint(root, hint) {
   if (!root) return null;
+  if (hint.handle) {
+    const { page, block, grip } = hint.handle;
+    const row = '[data-doc="' + CSS.escape(page) + '"] .block[data-bid="' + CSS.escape(block) + '"]';
+    const button = root.querySelector(row + " > .block-handle > button" + (grip ? ".grip" : ":not(.grip)"));
+    return isFocusableVisible(button) ? button : null;
+  }
   if (hint.table) {
     const { page, block, db } = hint.table;
     const match = (el) => el.dataset.block === block && el.dataset.db === db && el.closest("[data-doc]")?.dataset.doc === page;

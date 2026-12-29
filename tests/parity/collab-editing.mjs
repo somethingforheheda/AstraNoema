@@ -572,7 +572,17 @@ test('editing at the end of a long note retains the article through deletion, un
       assert.deepEqual(await read(), original)
       await p.locator('[data-bid=end]').hover()
       await p.locator('[data-bid=end] .grip').click()
+      await p.evaluate(() => {
+        window.focusedRows = []
+        document.addEventListener('focusin', e => {
+          const id = e.target.closest('[data-bid]')?.dataset.bid
+          if (id) window.focusedRows.push(id)
+        })
+      })
       await submit(() => p.locator('#pop .item', { hasText: '删除区块' }).click())
+      const focused = await p.evaluate(() => window.focusedRows)
+      assert.equal(focused.at(-1), 'quote')
+      assert.ok(focused.every(id => id === 'end' || id === 'quote'), 'focus briefly jumped to another section')
       await submit(() => p.locator('#toast .toast-link').click())
       assert.deepEqual(await read(), original)
       await last.evaluate(el => { el.focus(); getSelection().collapse(el, 0) })
