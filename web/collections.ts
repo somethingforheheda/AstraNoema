@@ -59,7 +59,7 @@ export function collectionSection(actions:CollectionActions){
   const heading=L('动态集合','Smart collections')
   function edit(original?:CollectionRule){
     const rules=savedRules(),base=Number(S.team?.info.sidebar?.version)||0
-    const owns=viewOwner(),access=S.team?.access
+    const owns=viewOwner()
     if(!owns()||!S.doc||S.team?.public||original&&!currentCollection(original))return
     if(!original&&rules.length>=32)return toast(L('最多可保存 32 个动态集合','You can save up to 32 collections'))
     const draft:CollectionRule=original?{...original}:{id:uid(),name:'',term:'',days:0,scope:'all',files:'any',parent:'',favorite:false}
@@ -88,9 +88,24 @@ export function collectionSection(actions:CollectionActions){
       draft.days=Number(days.value) as CollectionRule['days']
       draft.files=files.value as CollectionRule['files']
     }
-    function valid(){return !closed&&owns()&&access===S.team?.access}
+    // An unrelated new grant changes the workspace access epoch. Re-read
+    // visibility and the private layout instead of invalidating every draft.
+    function valid(){return !closed&&owns()&&!!S.doc&&!S.team?.public}
+    function editable(){
+      return valid()&&(Number(S.team?.info.sidebar?.version)||0)===base&&
+        (!original||currentCollection(original))
+    }
     function update(){
-      if(!valid()||!S.doc){count.textContent='';save.disabled=true;return}
+      clearTimeout(pending)
+      if(!editable()){
+        count.textContent=L('集合已变化，请重新打开','Collection changed. Reopen to edit.')
+        parent.textContent=''
+        save.disabled=body.inert=true
+        if(remove)remove.disabled=true
+        return
+      }
+      body.inert=busy
+      if(remove)remove.disabled=busy
       read()
       source.hidden=draft.scope!=='tree'
       const p=visibleParent(draft.parent)
@@ -98,10 +113,9 @@ export function collectionSection(actions:CollectionActions){
       parent.setAttribute('aria-label',L('选择上级页面','Choose a parent page'))
       const invalid=!source.hidden&&!p
       save.disabled=busy||invalid
-      clearTimeout(pending)
       if(invalid){count.textContent='';return}
       pending=window.setTimeout(()=>{
-        if(!valid()||!S.doc)return
+        if(!editable()||!S.doc)return
         const matches=collectionFilter(S.doc,draft)
         const n=pages(S.doc).filter(p=>hasPageAccess(p)&&matches(p)).length
         count.textContent=L(n+' 个页面',n+' matching pages')
@@ -109,6 +123,8 @@ export function collectionSection(actions:CollectionActions){
     }
     async function submit(deleting:boolean){
       if(busy||!valid())return
+      if(!editable())return update()
+      const rules=savedRules()
       read()
       if(!deleting){
         if(!draft.name){name.focus();return toast(L('请填写集合名称','Enter a collection name'))}
@@ -122,7 +138,10 @@ export function collectionSection(actions:CollectionActions){
       body.inert=true
       try{
         if(S.team){
-          if(!S.team.saveCollections||!await S.team.saveCollections(next,base))return
+          if(!S.team.saveCollections||!await S.team.saveCollections(next,base)){
+            if(valid())toast(L('访问范围已更新，请重新核对集合','Access changed. Review the collection.'))
+            return
+          }
         }else{
           pref.collections=next
           preferences()

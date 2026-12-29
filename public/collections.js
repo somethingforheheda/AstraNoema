@@ -56,7 +56,7 @@ function collectionSection(actions) {
   const heading = L("\u52A8\u6001\u96C6\u5408", "Smart collections");
   function edit(original) {
     const rules2 = savedRules(), base = Number(S.team?.info.sidebar?.version) || 0;
-    const owns = viewOwner(), access = S.team?.access;
+    const owns = viewOwner();
     if (!owns() || !S.doc || S.team?.public || original && !currentCollection(original)) return;
     if (!original && rules2.length >= 32) return toast(L("\u6700\u591A\u53EF\u4FDD\u5B58 32 \u4E2A\u52A8\u6001\u96C6\u5408", "You can save up to 32 collections"));
     const draft = original ? { ...original } : { id: uid(), name: "", term: "", days: 0, scope: "all", files: "any", parent: "", favorite: false };
@@ -96,14 +96,22 @@ function collectionSection(actions) {
       draft.files = files.value;
     }
     function valid() {
-      return !closed && owns() && access === S.team?.access;
+      return !closed && owns() && !!S.doc && !S.team?.public;
+    }
+    function editable() {
+      return valid() && (Number(S.team?.info.sidebar?.version) || 0) === base && (!original || currentCollection(original));
     }
     function update() {
-      if (!valid() || !S.doc) {
-        count.textContent = "";
-        save.disabled = true;
+      clearTimeout(pending);
+      if (!editable()) {
+        count.textContent = L("\u96C6\u5408\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00", "Collection changed. Reopen to edit.");
+        parent.textContent = "";
+        save.disabled = body.inert = true;
+        if (remove) remove.disabled = true;
         return;
       }
+      body.inert = busy;
+      if (remove) remove.disabled = busy;
       read();
       source.hidden = draft.scope !== "tree";
       const p = visibleParent(draft.parent);
@@ -111,13 +119,12 @@ function collectionSection(actions) {
       parent.setAttribute("aria-label", L("\u9009\u62E9\u4E0A\u7EA7\u9875\u9762", "Choose a parent page"));
       const invalid = !source.hidden && !p;
       save.disabled = busy || invalid;
-      clearTimeout(pending);
       if (invalid) {
         count.textContent = "";
         return;
       }
       pending = window.setTimeout(() => {
-        if (!valid() || !S.doc) return;
+        if (!editable() || !S.doc) return;
         const matches = collectionFilter(S.doc, draft);
         const n = pages(S.doc).filter((p2) => hasPageAccess(p2) && matches(p2)).length;
         count.textContent = L(n + " \u4E2A\u9875\u9762", n + " matching pages");
@@ -125,6 +132,8 @@ function collectionSection(actions) {
     }
     async function submit(deleting) {
       if (busy || !valid()) return;
+      if (!editable()) return update();
+      const rules3 = savedRules();
       read();
       if (!deleting) {
         if (!draft.name) {
@@ -134,14 +143,17 @@ function collectionSection(actions) {
         if (draft.scope !== "tree") draft.parent = "";
         if (draft.parent && !visibleParent(draft.parent) || draft.scope === "tree" && !draft.parent) return update();
       }
-      const next = deleting ? rules2.filter((r) => r.id !== draft.id) : original ? rules2.map((r) => r.id === draft.id ? { ...draft } : r) : [...rules2, { ...draft }];
+      const next = deleting ? rules3.filter((r) => r.id !== draft.id) : original ? rules3.map((r) => r.id === draft.id ? { ...draft } : r) : [...rules3, { ...draft }];
       if (!isCollectionList(next)) return toast(L("\u8BF7\u68C0\u67E5\u96C6\u5408\u8BBE\u7F6E", "Check the collection settings"));
       busy = save.disabled = true;
       if (remove) remove.disabled = true;
       body.inert = true;
       try {
         if (S.team) {
-          if (!S.team.saveCollections || !await S.team.saveCollections(next, base)) return;
+          if (!S.team.saveCollections || !await S.team.saveCollections(next, base)) {
+            if (valid()) toast(L("\u8BBF\u95EE\u8303\u56F4\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9\u96C6\u5408", "Access changed. Review the collection."));
+            return;
+          }
         } else {
           pref.collections = next;
           preferences();

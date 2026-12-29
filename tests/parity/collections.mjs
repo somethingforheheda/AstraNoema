@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { withWorkspace, newOwner, openPage, waitForEditor } from './browser.mjs'
 import { collectionFilter } from '../../public/collection-rules.js'
+import { setup, note } from './collab-fixture.mjs'
 import { isCollectionList } from '../../public/collection-schema.js'
 
 const mk=(id,title,parent=null)=>({id,title,parent,props:{},created:Date.now(),updated:Date.now(),blocks:[{id:id+'Text',type:'text',html:'内容 '+title}]})
@@ -106,4 +107,26 @@ test('personal collection previews, survives a reload, refreshes in place and re
   assert.deepEqual(after.doc.pages,latest.doc.pages)
   assert.equal(after.rev,latest.rev)
   assert.deepEqual(errors,[])
+}))
+
+test('an unrelated grant updates the collection count without stranding the open editor',async()=>withWorkspace(async(base,browser)=>{
+  const {admin,editor,seed,grant,open}=await setup(base,browser)
+  await seed(admin,[note('reportA'),note('reportB')])
+  await grant('reportA',4)
+  const tabs=[{id:'home',name:'主页',shortcuts:['library'],sections:['shared'],options:{}}]
+  await editor('sidebar-save',{version:0,tabs,collections:[{...rule,parent:'',scope:'all',term:'report',days:0}]})
+  const p=await open('reportA')
+  await p.locator('.collection-row .icon-btn').click()
+  const edit=p.locator('.collection-edit'),count=edit.locator('.collection-count')
+  await count.filter({hasText:'1 个页面'}).waitFor()
+  await edit.getByPlaceholder('集合名称').fill('通讯')
+  await grant('reportB',1)
+  await count.filter({hasText:'2 个页面'}).waitFor()
+  assert.ok(await edit.getByRole('button',{name:'删除',exact:true}).isEnabled())
+  await edit.getByRole('button',{name:'保存',exact:true}).click()
+  await p.locator('.search-item[data-hit=reportB]').waitFor()
+  assert.equal((await editor('sync')).sidebar.collections[0].name,'通讯')
+  await grant('reportB',0)
+  await p.locator('.search-item[data-hit=reportB]').waitFor({state:'detached'})
+  assert.ok(!(await editor('sync')).doc.pages.reportB)
 }))
