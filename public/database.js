@@ -5,7 +5,7 @@ import {DatabaseRowsController, moveGroup, parentPicker} from './database-rows.j
 import {S, typing, title, undo, canDescribeDatabase} from './state.js'
 import {query, visibleCols, cell, display, col, parseCell, setCell, parseDelimited, delimited, row, moveTo, copyPage, clone, trashPage, seedForView, readOnly, trashed, ancestors, invalidateDB, consumeCellEdits, needsTableRefresh} from './model.js'
 import {h, div, span, append, icon, btn, ib, item, label, pop, pos, hasPop, isModal, pref, L, toast, copyText, stop, fail, rebindMenu} from './ui.js'
-import {editCell, viewChange, recordChange, typeIcon, rowProperties, uniqueName} from './properties.js'
+import {canSetRelation, editCell, viewChange, recordChange, typeIcon, rowProperties, uniqueName} from './properties.js'
 import {toolbar, settings, setupViews, openSource, renderRules} from './views.js'
 import {renderLayout, destroyLayout, clearMountedForms} from './layouts.js'
 import {viewBefore, viewAfter, revealSearch} from './motion.js'
@@ -102,6 +102,7 @@ const gridOps = new TableGridOpsController(selectionStore, {
   readCell: (doc, p, c) => cell(doc, p, c),
   displayCell: (doc, p, c) => display(doc, p, c),
   parseCellValue: (doc, c, raw, opts) => parseCell(doc, c, raw, opts),
+  canSetRelation,
   writeCell: (doc, p, c, val) => setCell(doc, p, c, val),
   parseTsv: (text) => parseDelimited(text, "	"),
   formatTsv: (rows) => delimited(rows, "	"),

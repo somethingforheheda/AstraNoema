@@ -551,3 +551,70 @@ test('chart samples use record permissions and leave member groups unassigned', 
     assert.equal(await page.locator('#dialog .modal').count(),0)
   })
 })
+
+test('two-way relation writes require access on the reverse field, including when clearing or refreshing the picker', async () => {
+  await run(async ({ page, open, cell, update, grant, read, save }) => {
+    await update(({dbs})=>{
+      const {source,projects}=dbs
+      source.columns.find(c=>c.id==='project').mirror='issues'
+      projects.columns.push({id:'issues',name:'Issues',type:'relation',target:'source',mirror:'project',options:[]})
+      return {dbs:{source,projects}}
+    })
+    await grant('target',1)
+    await open('host')
+    const choose = page.locator('#pop .item').filter({hasText:'Original project'})
+    const notice = page.locator('#pop').getByText(/双向关联需要|two-way relation requires/i)
+    const writes=[]
+    page.on('request', r=>{
+      if(r.url().endsWith('/api/team') && r.postDataJSON()?.action==='commit') writes.push(r.method())
+    })
+    await cell('project').click()
+    await notice.waitFor()
+    assert.equal(await choose.count(),0)
+    await page.keyboard.press('Escape')
+    assert.equal(writes.length,0)
+    const role = async level=>{
+      const pending=page.waitForResponse(async r=>r.url().endsWith('/api/team')&&
+        r.request().postDataJSON()?.action==='sync' && (await r.json()).dbRoles?.projects===level)
+      await grant('target',level)
+      await pending
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    }
+    await role(4)
+    await cell('project').click()
+    const old=await choose.elementHandle()
+    await role(1)
+    if(await old.evaluate(el=>el.isConnected))await old.click()
+    await page.keyboard.press('Escape')
+    assert.equal(writes.length,0)
+    assert.deepEqual((await read()).pages.ticket.props.project||[],[])
+    await role(4)
+    await cell('project').click()
+    const linked=await save(()=>choose.click())
+    assert.deepEqual(linked.pages.ticket.props.project,['first'])
+    assert.deepEqual(linked.pages.first.props.issues,['ticket'])
+    await page.keyboard.press('Escape')
+    await role(1)
+    await cell('project').focus()
+    await page.keyboard.press('Delete')
+    await cell('project').click({position:{x:3,y:5}})
+    await notice.waitFor()
+    assert.equal(await page.locator('#pop .item').count(),0)
+    const unchanged=await read()
+    assert.equal(writes.length,1)
+    assert.deepEqual(unchanged.pages.first.props.issues,['ticket'])
+    assert.deepEqual(unchanged.pages.ticket.props.project,['first'])
+  })
+})
+
+test('a one-way relation can link a readable destination without writing back', async () => {
+  await run(async ({ page, open, cell, grant, save, read }) => {
+    await grant('target',1)
+    await open('host')
+    const original=(await read()).pages.first
+    await cell('project').click()
+    const linked=await save(()=>page.locator('#pop .item').filter({hasText:'Original project'}).click())
+    assert.deepEqual(linked.pages.ticket.props.project,['first'])
+    assert.deepEqual(linked.pages.first,original)
+  })
+})

@@ -6,7 +6,7 @@ import {findMountedCellElement} from './database-selection.js'
 import {S, title, pageURL, viewOwner, canDescribeDatabase} from './state.js'
 import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB, sourceBlock} from './model.js'
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
-import {editCell, viewChange, recordChange} from './properties.js'
+import {canSetRelation, editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
 import {canAddInGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {touchMove, markEdge, animateUI} from './motion.js'
@@ -236,7 +236,8 @@ export function parentPicker(ctx: ParentContext, p: Page, r: Anchor): void {
 export function moveGroup(ctx: DatabaseRowsContext, p: Page, key: string, c: Column | undefined=column(ctx.db,ctx.v.group)): void {
   const doc=S.doc
   if(!doc||!c||p.locked||groupLocked(ctx,c,key)||!isRegroup(p,c,key))return
-  setCell(doc,p,c,groupValue(doc,c,key))
+  const next=groupValue(doc,c,key)
+  if(canSetRelation(doc,c,p,next))setCell(doc,p,c,next)
 }
 
 export function buildTableFlatItems(
@@ -403,6 +404,11 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
       toast(L('这个分组为只读或已不可用，请选择其他分组。','Choose another group. This group is read-only or unavailable.'))
       return
     }
+    const doc=S.doc,values=options.props
+    if(values&&db.columns.some(c=>Object.hasOwn(values,c.id)&&!canSetRelation(doc,c,undefined,values[c.id]))){
+      toast(L('关联记录不可编辑，已保留填写内容。','The related record is not editable. Your entries were kept.'))
+      return
+    }
     const requested=options.template
     const id=requested===undefined?db.default:typeof requested==='string'?requested:requested?.id
     const template: Page | null=id&&db.templates.includes(id)?recordTemplate(db,id):null
@@ -428,7 +434,10 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
         if(!setRecordParent(doc,nextPage,parent))throw Error(L('无法更改父项目','Unable to change the parent item'))
         S.collapsed.delete(foldedKey(ctx,parent))
       }
-      for(const c of db.columns.filter(x=>x.type==='relation'&&x.mirror))if(nextPage.props[c.id])setCell(doc,nextPage,c,nextPage.props[c.id])
+      for(const c of db.columns)if(c.type==='relation'&&c.mirror&&nextPage.props[c.id]){
+        if(canSetRelation(doc,c,nextPage,nextPage.props[c.id]))setCell(doc,nextPage,c,nextPage.props[c.id])
+        else delete nextPage.props[c.id]
+      }
       if(options.after){moveTo(db.order,nextPage.id,options.after.id,true);invalidateDB(db)}
       if(!options.keepSearch)delete S.query[ctx.b.id]
       this.host.clearSelectedRows(ctx)

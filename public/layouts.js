@@ -6,7 +6,7 @@ import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
 import {assignablePerson, cell, column, viewDateColumn, empty, groupBy, dayKey, dayRange, plusDays, tagTypes, newView, readOnly, row, parseCell, groupValue, calculateColumn, colors, matches, moveTo, recordTree, safeURL, invalidateDB} from './model.js'
 import {$, h, div, span, grow, append, btn, ib, icon, item, checkbox, pageIcon, label, input, select, line, note, pop, pos, toast, L, pref, preferences, stop} from './ui.js'
-import {viewChange, viewEditor, addChartMeasure, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
+import {canEditMirror, viewChange, viewEditor, addChartMeasure, recordChange, cellContent, editCell, monthText, labelFor, typeIcon, fileDrop, dateLabel, formatNumber} from './properties.js'
 import {mediaKind, previewNode, mediaPicker, fileList} from './media.js'
 import {plain} from './rich.js'
 import {filteredView} from './view-filters.js'
@@ -217,7 +217,7 @@ class VirtualLayoutHost {
 }
 function canAddInGroup(ctx, c, key) {
   if (!c || key === void 0) return true;
-  if (S.team?.columnLocked(ctx, c)) return false;
+  if (S.team?.columnLocked(ctx, c) || key && S.doc && !canEditMirror(S.doc, c, key)) return false;
   return c.type !== "person" || !key || !S.team || !!S.team.info.people?.some((p) => p.id === key && assignablePerson(p));
 }
 function groupLocked(ctx, c, key) {
@@ -1249,7 +1249,7 @@ function formChoices(c, selected = []) {
     const ids = c.target ? S.doc?.dbs[c.target]?.order || [] : [];
     const shown = new Set(ids.slice(0, FORM_RELATION_CAP));
     for (const id of selected) if (ids.includes(id)) shown.add(id);
-    const items = [...shown].map((id) => S.doc?.pages[id]).filter((p) => !!p && !p.trash && p.db === c.target).map((p) => [p.id, title(p)]);
+    const items = [...shown].map((id) => S.doc?.pages[id]).filter((p) => !!p && !p.trash && p.db === c.target && !!S.doc && canEditMirror(S.doc, c, p.id)).map((p) => [p.id, title(p)]);
     return { items, total: ids.length };
   }
 }

@@ -308,6 +308,29 @@ function writableSource(doc:NotebookDoc,db:Database){
   return role>=3&&(team.info.dbRoles[db.id]??(team.public||S.base?.dbs[db.id]?0:5))>=3&&
     !(source.locked&&(role>=4||team.info.pageLocks?.[source.id]))
 }
+// Mirror edits write to both databases. A one-way relation only needs
+// read access to its destination, and unchanged reverse links are not edits.
+export function canEditMirror(doc:NotebookDoc,c:Column,id?:string){
+  if(c.type!=='relation'||!c.mirror)return true
+  const db=c.target?doc.dbs[c.target]:undefined
+  const back=column(db,c.mirror)
+  if(!db||back?.type!=='relation'||!writableSource(doc,db)||S.team?.columnLocked({db},back))return false
+  if(id===undefined)return true
+  const target=doc.pages[id]
+  return !!target&&target.db===db.id&&!target.template&&!target.locked&&!trashed(doc,target)&&
+    (!S.team||S.team.canEdit(target))
+}
+export function canSetRelation(doc:NotebookDoc,c:Column,record:Page|undefined,value:unknown){
+  if(c.type!=='relation'||!c.mirror)return true
+  if(!canEditMirror(doc,c))return false
+  const prev=record?.props[c.id],after=new Set<string>(Array.isArray(value)?value:[])
+  for(const id of new Set<string>([...(Array.isArray(prev)?prev:[]),...after])){
+    const linked=doc.pages[id]?.props[c.mirror]
+    const has=!!record&&Array.isArray(linked)&&linked.includes(record.id)
+    if(after.has(id)!==has&&!canEditMirror(doc,c,id))return false
+  }
+  return true
+}
 function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>void)|null){
   if(ctx.locked||readOnly.includes(c.type)||S.team?.columnLocked(ctx,c))return
   // A remote patch can replace a record while the picker stays mounted.
@@ -316,7 +339,7 @@ function commit(ctx:PropertyContext,rows:Page[],c:Column,v:unknown,after?:(()=>v
   const db=doc.dbs[ctx.db.id],current=column(db,c.id)
   if(!db||!current||current.type!==c.type||!writableSource(doc,db))return selectionChanged()
   rows=rows.map(r=>doc.pages[r.id])
-  if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)))return selectionChanged()
+  if(rows.some(r=>!r||r.db!==db.id||trashed(doc,r)||!canSetRelation(doc,current,r,v)))return selectionChanged()
   c=current
   const hint={type:'db',db:ctx.db.id,kind:'cell',rows,colId:c.id,delta:!after&&rows.length===1&&c.type!=='relation',multiDelta:!after&&rows.length<=200&&c.type!=='relation'}
   change(c.name,()=>{
@@ -357,6 +380,7 @@ function commitMulti(ctx:PropertyContext,rows:Page[],c:Column,added:string[]=[],
     const existing=cell(doc,rec,current)||[]
     if(!stringValues(existing))return selectionChanged()
     const next=applyMultiDelta(existing,added,removed)
+    if(!canSetRelation(doc,current,rec,next))return selectionChanged()
     if(!same(existing,next))edits.push({rec,next})
   }
   if(!before&&!edits.length)return
@@ -469,7 +493,8 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
     if(!live||live.current.target!==destId)return null
     const dest=live.doc.dbs[destId]
     if(!dest||dest.trash||trashed(live.doc,live.doc.pages[dest.page]))return null
-    const canCreate=!dest.locked&&writableSource(live.doc,dest)
+    const canCreate=!dest.locked&&writableSource(live.doc,dest)&&canEditMirror(live.doc,live.current)&&
+      (!live.current.single||live.records.every(p=>canSetRelation(live.doc,live.current,p,[])))
     return {...live,dest,canCreate}
   }
   const list=div('menu-scroll'),query=input('',L('搜索或新建页面…','Search or create page…'),draw,{onkeydown:(e:KeyboardEvent)=>{
@@ -484,11 +509,16 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
     const selectedSet=new Set(selected)
     const term=query.value.trim(),lower=term.toLowerCase()
     list.replaceChildren(label(dest.title||title(doc.pages[dest.page])))
+    const canClear=records.every(p=>canSetRelation(doc,current,p,[]))
+    if(!canEditMirror(doc,current)||current.single&&!canClear){
+      list.append(note(L('修改双向关联需要能编辑对方的关联字段。','Editing a two-way relation requires write access to the reverse field.')))
+      return
+    }
     const MAX_SHOWN=80
     let shown=0,totalMatches=0
     const appendCandidate=(id: string)=>{
       const p=doc.pages[id]
-      if(!p||p.db!==dest.id||trashed(doc,p))return
+      if(!p||p.db!==dest.id||trashed(doc,p)||!canEditMirror(doc,current,id))return
       if(lower&&!title(p).toLowerCase().includes(lower))return
       totalMatches++
       if(shown>=MAX_SHOWN)return
@@ -496,7 +526,7 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
       list.append(item(pageIcon(p),title(p),()=>{
         const latest=resolve()
         const target=latest?.doc.pages[id]
-        if(!latest||!target||target.db!==destId||trashed(latest.doc,target)){
+        if(!latest||!target||target.db!==destId||trashed(latest.doc,target)||!canEditMirror(latest.doc,latest.current,id)){
           draw()
           return selectionChanged()
         }
@@ -532,7 +562,7 @@ function relationPicker(ctx:PropertyContext,rows:Page[],c:Column,target:Target){
       },'db:'+db.id,records[0])
       if(current.single)dismiss();else{query.value='';draw();query.focus()}
     },null,'keep'))
-    if(selected.length)list.append(item('x',L('清除关联','Clear relations'),()=>{
+    if(selected.length&&canClear)list.append(item('x',L('清除关联','Clear relations'),()=>{
       const latest=resolve()
       if(!latest)return selectionChanged()
       commit(ctx,rows,latest.current,[])

@@ -66,6 +66,7 @@ export interface GridOpsHost<Ctx extends DatabaseSelectionContext = DatabaseSele
     raw: unknown,
     opts?: {add?: boolean; people?: TeamPerson[]},
   ): unknown
+  canSetRelation(doc: NotebookDoc, col: Column, page: Page | undefined, val: unknown): boolean
   writeCell(doc: NotebookDoc, page: Page, col: Column, val: unknown): void
   parseTsv(text: string): string[][]
   formatTsv(rows: readonly (readonly string[])[]): string
@@ -305,10 +306,18 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const host = this.host
     const people = columns.some(c => c.type === 'person') ? host.getTeamPeople() : undefined
     const assignable = people && new Set(people.filter(assignablePerson).map(p => p.id))
-    let skipped = false
+    let skipped = false, skippedLink = false
     const writable = (c?: Column): c is Column => this.writable(ctx, c)
     type Write = {rec: Page; col: Column; raw: unknown; copy: boolean}
     const plan = (rec: Page, col: Column, raw: unknown, copy: boolean): Write | undefined => {
+      if (col.type === 'relation') {
+        const value = copy ? raw : host.parseCellValue(doc, col, raw, {add:false})
+        if (!host.canSetRelation(doc, col, rec, value)) {
+          skippedLink = true
+          return
+        }
+        return {rec, col, raw:value, copy:true}
+      }
       if (col.type !== 'person' || !assignable) return {rec, col, raw, copy}
       const ids = Array.isArray(raw)
         ? raw.filter(id => assignable.has(id))
@@ -365,7 +374,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     }()
     const first = writes.next()
     if (first.done) {
-      if (skipped) host.toast(host.L('成员不可用，已保留原值', 'Person unavailable. Original values kept.'))
+      if (skippedLink) host.toast(host.L('关联不可编辑，已保留原值', 'Relation is not editable. Original values kept.'))
+      else if (skipped) host.toast(host.L('成员不可用，已保留原值', 'Person unavailable. Original values kept.'))
       return
     }
     const write = ({rec, col, raw, copy}: Write) => {
@@ -388,7 +398,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     )
     if (!applied) return
     this.selection.syncSelectionDOM(this.host.getContext(drag.block))
-    host.toast(skipped ? host.L('已填充，已跳过不可用的成员', 'Filled cells. Unavailable people skipped.')
+    host.toast(skippedLink ? host.L('已跳过不可编辑的关联', 'Skipped read-only relations.')
+      : skipped ? host.L('已填充，已跳过不可用的成员', 'Filled cells. Unavailable people skipped.')
       : host.L('已填充序列', 'Filled series'), host.L('撤销', 'Undo'), () => host.undo())
   }
 
@@ -445,11 +456,16 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
 
     // Plan skipped cells before expanding the schema or creating rows.
     const people = this.host.getTeamPeople()
-    let skipped = 0, skippedPeople = 0
+    let skipped = 0, skippedPeople = 0, skippedLinks = 0
     const invalidPerson = (prop: Column, txt: string, v: unknown) =>
       prop.type === 'person' && !!txt.trim() && Array.isArray(v) && !v.length
-    const accepts = (prop: Column | undefined, txt: string) => {
+    const accepts = (rec: Page | undefined, prop: Column | undefined, txt: string) => {
       if (!this.writable(ctx, prop)) return false
+      if (prop.type === 'relation' && prop.mirror) {
+        if (this.host.canSetRelation(doc, prop, rec, this.host.parseCellValue(doc, prop, txt))) return true
+        skippedLinks++
+        return false
+      }
       if (!txt.trim() || (prop.type !== 'number' && prop.type !== 'person')) return true
       const parsed = this.host.parseCellValue(doc, prop, txt, {people, add: false})
       if (invalidPerson(prop, txt, parsed)) skippedPeople++
@@ -461,7 +477,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const append = new Set<number>()
     if (fill) {
       this.visitSelectedCells(ctx, null, (rec, prop) => {
-        if (rec && rec.db === ctx.db.id && this.host.canEditPage(rec) && accepts(prop, data[0][0])) rows.add(rec)
+        if (rec && rec.db === ctx.db.id && this.host.canEditPage(rec) && accepts(rec, prop, data[0][0])) rows.add(rec)
       })
     } else {
       data.forEach((line, i) => {
@@ -470,7 +486,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
         let usable = false
         line.forEach((txt, j) => {
           const prop = cols[left + j]
-          if (prop ? accepts(prop, txt) : !ctx.configLocked) usable = true
+          if (prop ? accepts(rec, prop, txt) : !ctx.configLocked) usable = true
         })
         if (!usable) return
         required = Math.max(required, left + line.length)
@@ -479,7 +495,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       })
     }
     if (!rows.size && !append.size) {
-      if (skippedPeople) this.host.toast(this.host.L('无法识别可用成员，已保留原值', 'No available people matched. Original values kept.'))
+      if (skippedLinks) this.host.toast(this.host.L('关联不可编辑，已保留原值', 'Relation is not editable. Original values kept.'))
+      else if (skippedPeople) this.host.toast(this.host.L('无法识别可用成员，已保留原值', 'No available people matched. Original values kept.'))
       else if (skipped) this.host.toast(this.host.L('数字格式无效，已保留原值', 'Invalid number. Original values kept.'))
       return
     }
@@ -489,7 +506,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
         const write = (record: Page | undefined, prop: Column | undefined, txt: string): void => {
           if (!record || !rows.has(record) || !this.writable(ctx, prop)) return
           const parsed = this.host.parseCellValue(doc, prop, txt, {add: !ctx.configLocked, people})
-          if (invalidPerson(prop, txt, parsed) || isInvalidNumericPaste(prop, txt, parsed)) return
+          if (invalidPerson(prop, txt, parsed) || isInvalidNumericPaste(prop, txt, parsed) ||
+              prop.type === 'relation' && !this.host.canSetRelation(doc, prop, record, parsed)) return
           this.host.writeCell(doc, record, prop, parsed)
         }
         if (fill) {
@@ -518,7 +536,9 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       this.host.L('粘贴表格', 'Paste cells'), append.size > 0, true,
     )
     if (!applied) return
-    const message = skippedPeople
+    const message = skippedLinks
+      ? this.host.L('已粘贴可写单元格，已跳过不可编辑的关联', 'Pasted writable cells. Skipped read-only relations.')
+      : skippedPeople
       ? this.host.L('已跳过 ' + (skippedPeople + skipped) + ' 个无法识别的单元格，原值不变',
           'Skipped ' + (skippedPeople + skipped) + ' unrecognized cells. Original values kept.')
       : skipped ? this.host.L(
@@ -540,6 +560,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
         prop, type => this.host.isReadOnlyType(type),
         prop ? this.host.isColumnLocked(ctx, prop) : false, true,
       )) return false
+      if (prop.type === 'relation' && !this.host.canSetRelation(doc, prop, rec, [])) return false
       const value = this.host.readCell(doc, rec, prop)
       return value != null && value !== '' && !(prop.type === 'check' && value === false) &&
         !(Array.isArray(value) && value.length === 0)

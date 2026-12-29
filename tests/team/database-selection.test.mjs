@@ -40,6 +40,7 @@ function fixture() {
     canEditPage: p => !p.locked && p !== actions.revoked,
     getContext: id => id === ctx.b.id ? ctx : undefined,
     readCell: cell, writeCell: setCell,
+    canSetRelation: (_doc, _col, _p, _v) => !actions.readOnlyMirror,
     cloneValue: structuredClone, getTeamPeople: () => actions.people, seedRowForView: () => actions.seed||{},
     createRow: (doc, db, title, props) => row(doc,db,title,props,{},{
       people:actions.people, readOnly:{[db.id]:[cols[2].id]},
@@ -366,4 +367,46 @@ test('range starts at the clicked occurrence and bulk edits only include distinc
   ctx.v.layout = 'board'
   selection.updateSelected(ctx)
   assert.equal(selection.selectedCount(ctx.b.id), 0)
+})
+
+test('a read-only reverse relation is not cleared, filled, or overwritten by multi-column paste', () => {
+  const {ctx,grid,selection,actions}=fixture()
+  const [src,dest]=ctx.drawn
+  const link=ctx.cols[1]
+  Object.assign(link,{type:'relation',mirror:'back',target:'other'})
+  actions.active={block:ctx.b.id,p:dest.id,c:link.id}
+  actions.readOnlyMirror=true
+  src.props[link.id]=['one']
+  dest.props[link.id]=['two']
+  grid.clearCells(ctx,[1,1,1,1])
+  assert.deepEqual(dest.props[link.id],['two'])
+  const drag={block:ctx.b.id,drawn:ctx.drawn,cols:ctx.cols,axis:'vertical',
+    source:{top:0,bottom:0,left:1,right:1},target:{top:0,bottom:1,left:1,right:1}}
+  grid.applyFillDrag(drag,false)
+  assert.deepEqual(dest.props[link.id],['two'])
+  assert.equal(actions.mutations,undefined)
+  selection.selectionFor(ctx.b.id).selectSingle(1,0)
+  grid.pasteGrid(ctx,dest,ctx.cols[0],'Edited\tone')
+  assert.equal(dest.title,'Edited')
+  assert.deepEqual(dest.props[link.id],['two'])
+  assert.equal(actions.mutations,1)
+  assert.match(actions.toast[0],/read-only relations/)
+})
+
+test('adding a second two-way link does not stamp a retained read-only row', () => {
+  const {ctx,doc}=fixture()
+  const [source,first,second]=ctx.rows
+  const link=ctx.cols[1]
+  Object.assign(link,{type:'relation',mirror:'back',target:ctx.db.id})
+  first.props.back=[source.id]
+  first.updated=123
+  first.locked=true
+  source.props[link.id]=[first.id]
+  const before=structuredClone(first)
+  setCell(doc,source,link,[first.id,second.id])
+  assert.deepEqual(first,before)
+  assert.deepEqual(second.props.back,[source.id])
+  setCell(doc,source,link,[first.id])
+  assert.deepEqual(first,before)
+  assert.deepEqual(second.props.back,[])
 })

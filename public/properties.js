@@ -272,6 +272,26 @@ function writableSource(doc, db) {
   const role = team.role(source);
   return role >= 3 && (team.info.dbRoles[db.id] ?? (team.public || S.base?.dbs[db.id] ? 0 : 5)) >= 3 && !(source.locked && (role >= 4 || team.info.pageLocks?.[source.id]));
 }
+function canEditMirror(doc, c, id) {
+  if (c.type !== "relation" || !c.mirror) return true;
+  const db = c.target ? doc.dbs[c.target] : void 0;
+  const back = column(db, c.mirror);
+  if (!db || back?.type !== "relation" || !writableSource(doc, db) || S.team?.columnLocked({ db }, back)) return false;
+  if (id === void 0) return true;
+  const target = doc.pages[id];
+  return !!target && target.db === db.id && !target.template && !target.locked && !trashed(doc, target) && (!S.team || S.team.canEdit(target));
+}
+function canSetRelation(doc, c, record, value2) {
+  if (c.type !== "relation" || !c.mirror) return true;
+  if (!canEditMirror(doc, c)) return false;
+  const prev = record?.props[c.id], after = new Set(Array.isArray(value2) ? value2 : []);
+  for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...after])) {
+    const linked = doc.pages[id]?.props[c.mirror];
+    const has = !!record && Array.isArray(linked) && linked.includes(record.id);
+    if (after.has(id) !== has && !canEditMirror(doc, c, id)) return false;
+  }
+  return true;
+}
 function commit(ctx, rows, c, v, after) {
   if (ctx.locked || readOnly.includes(c.type) || S.team?.columnLocked(ctx, c)) return;
   const doc = S.doc;
@@ -279,7 +299,7 @@ function commit(ctx, rows, c, v, after) {
   const db = doc.dbs[ctx.db.id], current = column(db, c.id);
   if (!db || !current || current.type !== c.type || !writableSource(doc, db)) return selectionChanged();
   rows = rows.map((r) => doc.pages[r.id]);
-  if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r))) return selectionChanged();
+  if (rows.some((r) => !r || r.db !== db.id || trashed(doc, r) || !canSetRelation(doc, current, r, v))) return selectionChanged();
   c = current;
   const hint = { type: "db", db: ctx.db.id, kind: "cell", rows, colId: c.id, delta: !after && rows.length === 1 && c.type !== "relation", multiDelta: !after && rows.length <= 200 && c.type !== "relation" };
   change(c.name, () => {
@@ -313,6 +333,7 @@ function commitMulti(ctx, rows, c, added = [], removed = [], before) {
     const existing = cell(doc, rec, current) || [];
     if (!stringValues(existing)) return selectionChanged();
     const next = applyMultiDelta(existing, added, removed);
+    if (!canSetRelation(doc, current, rec, next)) return selectionChanged();
     if (!same(existing, next)) edits.push({ rec, next });
   }
   if (!before && !edits.length) return;
@@ -448,7 +469,7 @@ function relationPicker(ctx, rows, c, target) {
     if (!live || live.current.target !== destId) return null;
     const dest = live.doc.dbs[destId];
     if (!dest || dest.trash || trashed(live.doc, live.doc.pages[dest.page])) return null;
-    const canCreate = !dest.locked && writableSource(live.doc, dest);
+    const canCreate = !dest.locked && writableSource(live.doc, dest) && canEditMirror(live.doc, live.current) && (!live.current.single || live.records.every((p) => canSetRelation(live.doc, live.current, p, [])));
     return { ...live, dest, canCreate };
   };
   const list = div("menu-scroll"), query = input("", L("\u641C\u7D22\u6216\u65B0\u5EFA\u9875\u9762\u2026", "Search or create page\u2026"), draw, { onkeydown: (e) => {
@@ -469,11 +490,16 @@ function relationPicker(ctx, rows, c, target) {
     const selectedSet = new Set(selected);
     const term = query.value.trim(), lower = term.toLowerCase();
     list.replaceChildren(label(dest.title || title(doc.pages[dest.page])));
+    const canClear = records.every((p) => canSetRelation(doc, current, p, []));
+    if (!canEditMirror(doc, current) || current.single && !canClear) {
+      list.append(note(L("\u4FEE\u6539\u53CC\u5411\u5173\u8054\u9700\u8981\u80FD\u7F16\u8F91\u5BF9\u65B9\u7684\u5173\u8054\u5B57\u6BB5\u3002", "Editing a two-way relation requires write access to the reverse field.")));
+      return;
+    }
     const MAX_SHOWN = 80;
     let shown = 0, totalMatches = 0;
     const appendCandidate = (id) => {
       const p = doc.pages[id];
-      if (!p || p.db !== dest.id || trashed(doc, p)) return;
+      if (!p || p.db !== dest.id || trashed(doc, p) || !canEditMirror(doc, current, id)) return;
       if (lower && !title(p).toLowerCase().includes(lower)) return;
       totalMatches++;
       if (shown >= MAX_SHOWN) return;
@@ -481,7 +507,7 @@ function relationPicker(ctx, rows, c, target) {
       list.append(item(pageIcon(p), title(p), () => {
         const latest = resolve();
         const target2 = latest?.doc.pages[id];
-        if (!latest || !target2 || target2.db !== destId || trashed(latest.doc, target2)) {
+        if (!latest || !target2 || target2.db !== destId || trashed(latest.doc, target2) || !canEditMirror(latest.doc, latest.current, id)) {
           draw();
           return selectionChanged();
         }
@@ -527,7 +553,7 @@ function relationPicker(ctx, rows, c, target) {
         query.focus();
       }
     }, null, "keep"));
-    if (selected.length) list.append(item("x", L("\u6E05\u9664\u5173\u8054", "Clear relations"), () => {
+    if (selected.length && canClear) list.append(item("x", L("\u6E05\u9664\u5173\u8054", "Clear relations"), () => {
       const latest = resolve();
       if (!latest) return selectionChanged();
       commit(ctx, rows, latest.current, []);
@@ -1674,4 +1700,4 @@ function rowProperties(p, db) {
   if (!ctx.configLocked) root.append(btn("plus", L("\u6DFB\u52A0\u5C5E\u6027", "Add a property"), (_e, t) => chooseColumnType(ctx, t), "btn subtle add-prop"));
   return root;
 }
-export {addChartMeasure, aggLabel, aggOptions, calcMenu, calendarGrid, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, viewEditor, weekLabels}
+export {addChartMeasure, aggLabel, aggOptions, calcMenu, calendarGrid, canEditMirror, canSetRelation, cellContent, chooseColumnType, columnMenu, dateLabel, editCell, fileDrop, formatNumber, labelFor, monthText, propertySettings, recordChange, rowProperties, typeIcon, typeName, uniqueName, uploadCellFiles, viewChange, viewEditor, weekLabels}

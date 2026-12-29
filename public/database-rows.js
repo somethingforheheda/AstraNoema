@@ -4,7 +4,7 @@ import {findMountedCellElement} from './database-selection.js'
 import {S, title, pageURL, viewOwner, canDescribeDatabase} from './state.js'
 import {groupBy, groupByNested, column, display, setCell, delimited, row, moveTo, copyPage, clone, seedForView, groupValue, trashed, recordTree, setRecordParent, ancestors, invalidateDB, sourceBlock} from './model.js'
 import {h, div, span, icon, btn, ib, item, label, line, note, pop, pos, dismiss, checkbox, L, toast, copyText, stop, input} from './ui.js'
-import {editCell, viewChange, recordChange} from './properties.js'
+import {canSetRelation, editCell, viewChange, recordChange} from './properties.js'
 import {recordTemplate} from './views.js'
 import {canAddInGroup, groupLabel, groupLocked, isRegroup, groupDropInfo, applyRegroup, toastReadOnlyGroup, toastSortOrder} from './layouts.js'
 import {touchMove, markEdge, animateUI} from './motion.js'
@@ -88,7 +88,8 @@ function parentPicker(ctx, p, r) {
 function moveGroup(ctx, p, key, c = column(ctx.db, ctx.v.group)) {
   const doc = S.doc;
   if (!doc || !c || p.locked || groupLocked(ctx, c, key) || !isRegroup(p, c, key)) return;
-  setCell(doc, p, c, groupValue(doc, c, key));
+  const next = groupValue(doc, c, key);
+  if (canSetRelation(doc, c, p, next)) setCell(doc, p, c, next);
 }
 function buildTableFlatItems(doc, ctx, baseHeight, hasWrapColumns, estimateWrappedHeight) {
   const { db, v } = ctx;
@@ -233,6 +234,11 @@ class DatabaseRowsController {
       toast(L("\u8FD9\u4E2A\u5206\u7EC4\u4E3A\u53EA\u8BFB\u6216\u5DF2\u4E0D\u53EF\u7528\uFF0C\u8BF7\u9009\u62E9\u5176\u4ED6\u5206\u7EC4\u3002", "Choose another group. This group is read-only or unavailable."));
       return;
     }
+    const doc = S.doc, values = options.props;
+    if (values && db.columns.some((c) => Object.hasOwn(values, c.id) && !canSetRelation(doc, c, void 0, values[c.id]))) {
+      toast(L("\u5173\u8054\u8BB0\u5F55\u4E0D\u53EF\u7F16\u8F91\uFF0C\u5DF2\u4FDD\u7559\u586B\u5199\u5185\u5BB9\u3002", "The related record is not editable. Your entries were kept."));
+      return;
+    }
     const requested = options.template;
     const id = requested === void 0 ? db.default : typeof requested === "string" ? requested : requested?.id;
     const template = id && db.templates.includes(id) ? recordTemplate(db, id) : null;
@@ -242,21 +248,24 @@ class DatabaseRowsController {
     }
     const created = { page: void 0 };
     recordChange(ctx, null, true, () => {
-      const doc = requireDoc();
+      const doc2 = requireDoc();
       const name = options.title ?? template?.title ?? "";
-      const props = seedForView(doc, db, filteredView(ctx), options.group, options.day, template?.props, name);
+      const props = seedForView(doc2, db, filteredView(ctx), options.group, options.day, template?.props, name);
       if (options.props) Object.assign(props, clone(options.props));
-      const nextPage = template ? copyPage(doc, template, { title: name, template: false, locked: false, props }, true, S.team?.info) : row(doc, db, name, props, {}, S.team?.info);
-      if (template) invalidateDB(db, doc);
+      const nextPage = template ? copyPage(doc2, template, { title: name, template: false, locked: false, props }, true, S.team?.info) : row(doc2, db, name, props, {}, S.team?.info);
+      if (template) invalidateDB(db, doc2);
       created.page = nextPage;
       const afterParentId = options.after?.parent;
-      const afterParent = afterParentId ? doc.pages[afterParentId] : void 0;
+      const afterParent = afterParentId ? doc2.pages[afterParentId] : void 0;
       const parent = options.parent || (afterParent?.db === db.id ? afterParent : null);
       if (parent && !ctx.configLocked) {
-        if (!setRecordParent(doc, nextPage, parent)) throw Error(L("\u65E0\u6CD5\u66F4\u6539\u7236\u9879\u76EE", "Unable to change the parent item"));
+        if (!setRecordParent(doc2, nextPage, parent)) throw Error(L("\u65E0\u6CD5\u66F4\u6539\u7236\u9879\u76EE", "Unable to change the parent item"));
         S.collapsed.delete(foldedKey(ctx, parent));
       }
-      for (const c of db.columns.filter((x) => x.type === "relation" && x.mirror)) if (nextPage.props[c.id]) setCell(doc, nextPage, c, nextPage.props[c.id]);
+      for (const c of db.columns) if (c.type === "relation" && c.mirror && nextPage.props[c.id]) {
+        if (canSetRelation(doc2, c, nextPage, nextPage.props[c.id])) setCell(doc2, nextPage, c, nextPage.props[c.id]);
+        else delete nextPage.props[c.id];
+      }
       if (options.after) {
         moveTo(db.order, nextPage.id, options.after.id, true);
         invalidateDB(db);

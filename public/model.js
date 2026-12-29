@@ -1176,12 +1176,13 @@ function setCell(doc, p, c, v) {
   if (c.type === "title") p.title = stringify(v);
   else {
     if (c.type === "relation" && c.mirror) {
-      const prev = p.props[c.id], nextIds = Array.isArray(v) ? v : [];
+      const prev = p.props[c.id], nextIds = new Set(Array.isArray(v) ? v : []);
       for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...nextIds])) {
         const target = doc.pages[id];
         if (!target) continue;
         const linked = target.props[c.mirror], next = new Set(Array.isArray(linked) ? linked : []);
-        if (nextIds.includes(id)) next.add(p.id);
+        if (nextIds.has(id) === next.has(p.id)) continue;
+        if (nextIds.has(id)) next.add(p.id);
         else next.delete(p.id);
         target.props[c.mirror] = [...next];
         target.updated = Date.now();
