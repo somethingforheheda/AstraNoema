@@ -33,7 +33,8 @@ export interface ColorListOptions {
   format?: boolean
 }
 
-const allowed=new Set(['B','I','STRONG','EM','S','DEL','STRIKE','U','CODE','MARK','A','SPAN','BR','SUB','SUP','FONT','KBD'])
+const basicTags=new Set(['B','I','STRONG','EM','S','DEL','STRIKE','U','CODE','MARK','BR','SUB','SUP','KBD'])
+const allowed=new Set([...basicTags,'A','SPAN','FONT'])
 const skip=new Set(['SCRIPT','STYLE','META','FORM','BUTTON','OBJECT','SVG','IFRAME','TEMPLATE','LINK','HEAD','IMG','VIDEO','MATH','NOSCRIPT'])
 export function cleanHTML(html?: string | null): string {
   if(!html||html==='<br>')return ''
@@ -64,14 +65,15 @@ export function cleanHTML(html?: string | null): string {
           else{anchorEl.target='_blank';anchorEl.rel='noopener noreferrer'}
         }
       }
-      const color=src.getAttribute('color')||src.style?.color||''
-      const bg=src.style?.backgroundColor||''
+      const style=src.hasAttribute('style')?src.style:undefined
+      const color=src.getAttribute('color')||style?.color||''
+      const bg=style?.backgroundColor||''
       const safeColor=(v: string): boolean => /^(?:#[0-9a-fA-F]{3,8}|rgba?\([\d., %]+\)|var\(--t?-[a-z]+\))$/.test(v)
       if(safeColor(color))el.style.color=color
       if(safeColor(bg))el.style.backgroundColor=bg
-      if(['bold','600','700','800','900'].includes(src.style?.fontWeight))el.style.fontWeight='bold'
-      if(src.style?.fontStyle==='italic')el.style.fontStyle='italic'
-      if(['underline','line-through'].includes(src.style?.textDecorationLine))el.style.textDecorationLine=src.style.textDecorationLine
+      if(style&&['bold','600','700','800','900'].includes(style.fontWeight))el.style.fontWeight='bold'
+      if(style?.fontStyle==='italic')el.style.fontStyle='italic'
+      if(style&&['underline','line-through'].includes(style.textDecorationLine))el.style.textDecorationLine=style.textDecorationLine
       if(S.team&&name==='SPAN'&&src.dataset.blEquation==='1'){
         el.dataset.blEquation='1';el.setAttribute('contenteditable','false')
         el.textContent=src.textContent
@@ -97,7 +99,42 @@ export function cleanHTML(html?: string | null): string {
     for(const child of src.childNodes)visit(child,dst,depth+1)
   }
   for(const child of template.content.childNodes)visit(child,out)
-  return out.innerHTML==='<br>'?'':out.innerHTML
+  const result=out.innerHTML
+  return result==='<br>'?'':result
+}
+// For a typing event the browser already has a DOM. Serialize only simple,
+// attribute-free formatting. The normalizer still owns links, spans, styles,
+// embedded content, imports, and any shape that cannot be proved equivalent.
+export function typedHTML(el: HTMLElement): string {
+  if(el.childElementCount<32)return cleanHTML(el.innerHTML)
+  const chunks:string[]=[]
+  function read(parent:Node,depth:number):boolean{
+    for(let n=parent.firstChild;n;n=n.nextSibling){
+      if(depth>50)return false
+      if(n.nodeType===3){
+        const data=(n as Text).data
+        if(/[\r\0]/.test(data))return false
+        chunks.push(/[&<>\u00a0]/.test(data)
+          ? data.replace(/&/g,'&amp;').replace(/\u00a0/g,'&nbsp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+          : data)
+        continue
+      }
+      if(n.nodeType!==1)return false
+      const tag=n as HTMLElement
+      if(tag.namespaceURI!=='http://www.w3.org/1999/xhtml'||tag.hasAttributes()||!basicTags.has(tag.tagName))return false
+      if(tag.tagName==='BR'){
+        if(tag.firstChild)return false
+        chunks.push('<br>')
+        continue
+      }
+      const name=tag.tagName.toLowerCase()
+      chunks.push('<'+name+'>')
+      if(!read(tag,depth+1))return false
+      chunks.push('</'+name+'>')
+    }
+    return true
+  }
+  return read(el,0)?chunks.join(''):cleanHTML(el.innerHTML)
 }
 export function fillRich<T extends HTMLElement>(el: T, html?: string | null): T {
   el.innerHTML=cleanHTML(html)

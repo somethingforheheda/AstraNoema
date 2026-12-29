@@ -79,6 +79,56 @@ test('IME replaces the first marked range once, retains emphasis, and preserves 
   })
 })
 
+test('typing through dense inline formatting preserves text, breaks and the original link rules', async () => {
+  await withWorkspace(async (base, browser) => {
+    const prefix = '<b>图 &amp; 文&nbsp;🌳</b><mark><em>蓝</em>色<br>文字</mark>'.repeat(90)
+    const tail = '<strong>一&lt;二&gt;零</strong>'
+    const body = prefix + tail
+    const { tab, content } = await paper(base, browser, [text('formatted', body)])
+    const field = rich(tab, 'formatted')
+    const { compose, insert } = await ime(tab)
+    await place(field, 5, 5, 'strong')
+    await compose('xin')
+    await delay(340)
+    assert.deepEqual(await content(), [body])
+    await Promise.all([saved(tab), insert('新')])
+    const changed = prefix + '<strong>一&lt;二&gt;零新</strong>'
+    assert.deepEqual(await content(), [changed])
+    await Promise.all([saved(tab), tab.keyboard.press('ControlOrMeta+z')])
+    assert.deepEqual(await content(), [body])
+    await Promise.all([saved(tab), tab.keyboard.press('ControlOrMeta+Shift+z')])
+    assert.deepEqual(await content(), [changed])
+    // A single attributed element must still go through the complete normalizer,
+    // even after hundreds of simple siblings have already been visited.
+    await field.evaluate(el => {
+      const link = document.createElement('a')
+      link.setAttribute('href', 'https://example.invalid/report')
+      link.setAttribute('data-temporary', 'drop')
+      link.textContent = '来源'
+      const b = el.lastElementChild
+      b.before(link)
+      b.style.fontWeight = '700'
+      b.setAttribute('data-temporary', 'drop')
+      b.append(document.createComment('temporary'))
+      b.firstChild.appendData('好')
+      getSelection().collapse(b.firstChild, b.firstChild.length)
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '好' }))
+    })
+    await soon(async () => (await content())[0].includes('新好'))
+    const [persisted] = await content()
+    assert.ok(persisted.startsWith(prefix))
+    assert.ok(persisted.includes('href="https://example.invalid/report"'))
+    assert.ok(persisted.includes('rel="noopener noreferrer"'))
+    assert.ok(persisted.includes('font-weight: bold'))
+    assert.ok(!persisted.includes('temporary'))
+    await tab.reload()
+    await waitForEditor(tab, 'paper')
+    assert.equal(await field.locator('strong').textContent(), '一<二>零新好')
+    assert.equal(await field.locator('mark').count(), 90)
+    assert.deepEqual(await content(), [persisted])
+  })
+})
+
 test('IME cancellation leaves title, text, undo and revision alone, clearing a marked word is a deletion', async () => {
   await withWorkspace(async (base, browser) => {
     const { tab, content, admin } = await paper(base, browser, [text('line', '春夏秋冬')])

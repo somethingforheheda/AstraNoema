@@ -2,7 +2,7 @@ import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,activeWorkspaceName,change,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
 import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,colors,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,dragResize,isComposingInput} from './ui.js'
-import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
+import {cleanHTML,typedHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
@@ -195,7 +195,8 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   if(isComposingInput(el)&&(e.isComposing||/composition/i.test(e.inputType||'')))return
   const settled=e.type==='compositionend'||e.type==='ink:composition-recovered'
   const marks=typingMarks(el)
-  let html=cleanHTML(el.innerHTML)
+  const typed=settled||e.inputType==='insertText'||e.inputType==='deleteContentBackward'||e.inputType==='deleteContentForward'
+  let html=typed?typedHTML(el):cleanHTML(el.innerHTML)
   const existing=privateRefs(b.html),incoming=privateRefs(html)
   if(!existing&&incoming){
     // A foreign slot has no backing reference on this block. Drop that
