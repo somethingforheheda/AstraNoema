@@ -207,3 +207,66 @@ test('visible tag actions merge peer values and create options on the current sc
     assert.deepEqual((await read()).pages.ticket.props.tags, doc.pages.ticket.props.tags)
   })
 })
+
+test('a content editor can restore an offline row exactly once without touching the schema', async () => {
+  await run(async ({ page, open, grant, read }) => {
+    await grant('host', 3)
+    await open('host')
+    const initial = await read()
+    const row = page.locator('[data-block=grid] .db-row[data-row=ticket]')
+    await row.waitFor()
+    // Fail this document's network calls through pagehide, including its
+    // last save. Browser routing can detach before that final fetch.
+    await page.evaluate(() => {
+      const send = window.fetch.bind(window)
+      window.fetch = async (url, options) => {
+        if (String(url).endsWith('/api/team')) {
+          if (JSON.parse(options.body).action === 'commit') document.body.dataset.offlineSave = 'yes'
+          throw new TypeError('Failed to fetch')
+        }
+        return send(url, options)
+      }
+    })
+    await page.locator('[data-block=grid] .new-record').first().click()
+    await page.keyboard.insertText('Offline ticket')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.body.dataset.offlineSave === 'yes')
+    const recorded = await page.evaluate(async () => {
+      const read = request => new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const db = await read(indexedDB.open('boundless-team-cache-v1'))
+      try {
+        const deadline = Date.now() + 5000
+        while (Date.now() < deadline) {
+          const edits = await read(db.transaction('drafts').objectStore('drafts').getAll())
+          if (edits.some(edit => edit.delta.dbs?.source?.order?.length === 2 &&
+              Object.values(edit.delta.pages || {}).some(row => row?.title === 'Offline ticket'))) return true
+          await new Promise(requestAnimationFrame)
+        }
+        return false
+      } finally { db.close() }
+    })
+    assert.equal(recorded, true)
+    assert.deepEqual((await read()).dbs.source.order, initial.dbs.source.order)
+    await page.reload()
+    const restore = page.getByRole('button', { name: '恢复修改', exact: true })
+    await restore.waitFor()
+    assert.deepEqual((await read()).dbs.source.order, initial.dbs.source.order)
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/team') && r.request().postDataJSON()?.action === 'commit')
+    await restore.click()
+    assert.equal((await saved).status(), 200)
+    const restored = await read()
+    const order = restored.dbs.source.order
+    assert.equal(order.length, 2)
+    const added = restored.pages[order.find(id => id !== 'ticket')]
+    assert.equal(added.db, 'source')
+    assert.equal(added.title, 'Offline ticket')
+    assert.deepEqual(restored.dbs.source.columns, initial.dbs.source.columns)
+    await page.reload()
+    await row.waitFor()
+    assert.equal(await restore.count(), 0)
+    assert.deepEqual((await read()).dbs.source.order, order)
+  })
+})
