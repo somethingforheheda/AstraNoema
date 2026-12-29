@@ -2,7 +2,7 @@
 import {inlineMarkup, markdownCells} from './markdown-inline.js'
 import {S, title, viewOwner} from './state.js'
 import {block, escapeText, safeURL, colors, markdownFence, trashed} from './model.js'
-import {$, $$, h, div, span, btn, ib, icon, item, input, grow, pos, pop, dismiss, tip, L, pref, preferences, stop, toast, copyText, inputSession} from './ui.js'
+import {$, $$, h, div, span, btn, ib, icon, item, input, grow, pos, pop, dismiss, tip, L, pref, preferences, stop, toast, copyText, inputSession, isComposingInput} from './ui.js'
 const basicTags = /* @__PURE__ */ new Set(["B", "I", "STRONG", "EM", "S", "DEL", "STRIKE", "U", "CODE", "MARK", "BR", "SUB", "SUP", "KBD"]);
 const allowed = /* @__PURE__ */ new Set([...basicTags, "A", "SPAN", "FONT"]);
 const skip = /* @__PURE__ */ new Set(["SCRIPT", "STYLE", "META", "FORM", "BUTTON", "OBJECT", "SVG", "IFRAME", "TEMPLATE", "LINK", "HEAD", "IMG", "VIDEO", "MATH", "NOSCRIPT"]);
@@ -173,13 +173,15 @@ function parseMarkdown(source, mode = "markdown") {
     const marker = markdownFence(line, code?.marker);
     if (code) {
       if (marker) {
-        result.push(block("code", "", { language: code.lang, html: textHTML(code.lines.join("\n")) }));
+        result.push(block("code", "", { language: code.lang, html: textHTML(code.lines.join("\n")), depth: code.depth }));
         code = null;
-      } else code.lines.push(line);
+      } else code.lines.push(code.indent && line.startsWith(code.indent) ? line.slice(code.indent.length) : line);
       continue;
     }
     if (marker) {
-      code = { marker, lang: line.trim().slice(marker.length).trim() || "Plain text", lines: [] };
+      const indent = line.match(/^\s*/)?.[0] || "";
+      const depth2 = Math.min(8, Math.floor(indent.replace(/\t/g, "  ").length / 2));
+      code = { marker, lang: line.trim().slice(marker.length).trim() || "Plain text", indent, depth: depth2, lines: [] };
       continue;
     }
     if (!keepLines && !line.trim()) continue;
@@ -262,7 +264,7 @@ function parseMarkdown(source, mode = "markdown") {
       breakChars = n % 2;
     }
   }
-  if (code) result.push(block("code", "", { language: code.lang, html: textHTML(code.lines.join("\n")) }));
+  if (code) result.push(block("code", "", { language: code.lang, html: textHTML(code.lines.join("\n")), depth: code.depth }));
   return result;
 }
 function offsetOf(el) {
@@ -490,9 +492,13 @@ function splitAt(el) {
 function insertRich(html) {
   document.execCommand("insertHTML", false, cleanHTML(html));
 }
+const backwardRanges = /* @__PURE__ */ new WeakSet();
 function saveRange() {
   const s = getSelection();
-  return s && s.rangeCount ? s.getRangeAt(0).cloneRange() : null;
+  if (!s?.rangeCount) return null;
+  const r = s.getRangeAt(0).cloneRange();
+  if (!r.collapsed && s.anchorNode === r.endContainer && s.anchorOffset === r.endOffset) backwardRanges.add(r);
+  return r;
 }
 function restoreRange(range) {
   if (!range?.startContainer?.isConnected) return false;
@@ -502,25 +508,170 @@ function restoreRange(range) {
   s.addRange(range);
   return true;
 }
+const inlineToken = 'a[data-ref],[data-bl-private],[data-person],[data-bl-equation],[contenteditable="false"]';
+function isProtectedInline(node) {
+  return node.tagName === "A" || isAtomicSpan(node);
+}
+function isClearableFormat(node) {
+  return !isProtectedInline(node) && (basicTags.has(node.tagName) && node.tagName !== "BR" || node.tagName === "FONT" || node.tagName === "SPAN" && (node.hasAttribute("data-mark") || node.hasAttribute("style")));
+}
+function hasInlineContent(node) {
+  if (node.nodeType === 3) return Boolean(node.data.length);
+  if (node.nodeType === 1) {
+    const el = node;
+    if (el.nodeName === "BR" || isProtectedInline(el)) return true;
+  }
+  for (const child of node.childNodes) if (hasInlineContent(child)) return true;
+  return false;
+}
+function outermostMatch(el, node, match) {
+  let top = null;
+  for (let cur = node?.nodeType === 1 ? node : node?.parentNode ?? null; cur && cur !== el; cur = cur.parentNode) {
+    if (cur instanceof HTMLElement && match(cur)) top = cur;
+  }
+  return top;
+}
+function extractSplitRange(el, startOff, endOff, match) {
+  const point = (at, start) => {
+    const [node, off] = textPoint(el, at, start);
+    const ref = (node.nodeType === 1 ? node : node.parentElement)?.closest("a");
+    if (!ref?.parentNode || !el.contains(ref) || pointOffset(el, ref, start ? 0 : ref.childNodes.length) !== at) return [node, off];
+    const index = Array.prototype.indexOf.call(ref.parentNode.childNodes, ref);
+    return [ref.parentNode, start ? index : index + 1];
+  };
+  const splitAtEdge = (at, side) => {
+    const [ptNode, ptOff] = point(at, side === "start");
+    const top = outermostMatch(el, ptNode, match);
+    if (!top) return;
+    const edge = document.createRange();
+    if (side === "end") {
+      edge.setStart(ptNode, ptOff);
+      edge.setEnd(top, top.childNodes.length);
+    } else {
+      edge.setStart(top, 0);
+      edge.setEnd(ptNode, ptOff);
+    }
+    const piece = edge.extractContents();
+    if (hasInlineContent(piece)) {
+      const sibling = top.cloneNode(false);
+      sibling.append(piece);
+      if (side === "end") top.after(sibling);
+      else top.before(sibling);
+    }
+  };
+  splitAtEdge(endOff, "end");
+  splitAtEdge(startOff, "start");
+  const r = document.createRange();
+  const [sn, sp] = point(startOff, true);
+  const [en, ep] = point(endOff, false);
+  r.setStart(sn, sp);
+  r.setEnd(en, ep);
+  const first = outermostMatch(el, sn, match), last = outermostMatch(el, en, match);
+  if (first) r.setStartBefore(first);
+  if (last) r.setEndAfter(last);
+  return { range: r, frag: r.extractContents() };
+}
+function selectOffsets(el, startOff, endOff, backwards) {
+  const sel = getSelection();
+  if (!sel) return;
+  const [sn, sp] = textPoint(el, startOff, true);
+  const [en, ep] = textPoint(el, endOff, false);
+  if (backwards) sel.setBaseAndExtent(en, ep, sn, sp);
+  else sel.setBaseAndExtent(sn, sp, en, ep);
+}
+function isRangeInCode(el, range) {
+  if (!range || range.collapsed || !el.contains(range.commonAncestorContainer)) return false;
+  const anc = range.commonAncestorContainer;
+  const direct = (anc.nodeType === 1 ? anc : anc.parentElement)?.closest("code");
+  if (direct && el.contains(direct)) return true;
+  if (anc.nodeType === 3) return false;
+  const walker = document.createTreeWalker(anc, NodeFilter.SHOW_TEXT);
+  let found = false, node;
+  while (node = walker.nextNode()) {
+    const text = node;
+    if (!text.data.length || !range.intersectsNode(text)) continue;
+    const from = text === range.startContainer ? range.startOffset : 0;
+    const to = text === range.endContainer ? range.endOffset : text.data.length;
+    if (from >= to) continue;
+    found = true;
+    const code = text.parentElement?.closest("code");
+    if (!code || !el.contains(code)) return false;
+  }
+  return found;
+}
+function formatEdge(el, node, offset, end) {
+  const at = pointOffset(el, node, offset);
+  const token = (node.nodeType === 1 ? node : node.parentElement)?.closest(inlineToken);
+  if (!token || !el.contains(token)) return at;
+  const first = pointOffset(el, token, 0), last = pointOffset(el, token, token.childNodes.length);
+  return at > first && at < last ? end ? last : first : at;
+}
+const formatCommands = /* @__PURE__ */ new WeakSet();
+function dispatchFormatInput(el, inputType) {
+  const event = new InputEvent("input", { bubbles: true, inputType });
+  formatCommands.add(event);
+  el.dispatchEvent(event);
+}
+function isFormatInput(e) {
+  return formatCommands.has(e) || !!e.inputType?.startsWith("format");
+}
+function editFormat(el, range, mode, wrap) {
+  if (range.collapsed || !el.isConnected || !el.isContentEditable || isComposingInput(el) || !el.contains(range.commonAncestorContainer) || el.closest(".code-block")) return;
+  const startOff = formatEdge(el, range.startContainer, range.startOffset, false);
+  const endOff = formatEdge(el, range.endContainer, range.endOffset, true);
+  if (startOff >= endOff) return;
+  const backwards = backwardRanges.has(range);
+  const match = (n) => mode === "clear" ? isClearableFormat(n) : mode === "code" ? n.tagName === "CODE" : n.tagName === "SPAN" && n.hasAttribute("data-mark") && n.classList.contains(mode) && !isAtomicSpan(n);
+  if (wrap?.dataset.mark) {
+    const anc = range.commonAncestorContainer;
+    const mark = (anc.nodeType === 1 ? anc : anc.parentElement)?.closest("span[data-mark]." + mode);
+    if (mark?.dataset.mark === wrap.dataset.mark && !mark.querySelector("span[data-mark]." + mode)) return;
+  }
+  if (mode === "clear" && !outermostMatch(el, range.commonAncestorContainer, match) && !Array.from(range.cloneContents().querySelectorAll("*")).some((n) => match(n) || n.matches("a[style]"))) return;
+  selectOffsets(el, startOff, endOff, backwards);
+  const inputType = mode === "clear" ? "formatRemove" : mode === "code" ? "formatFontName" : mode === "bg-mark" ? "formatBackColor" : "formatFontColor";
+  if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType })) || !el.isConnected || !el.isContentEditable) return;
+  const before = el.innerHTML;
+  const { range: target, frag } = extractSplitRange(el, startOff, endOff, match);
+  for (const n of Array.from(frag.querySelectorAll("*")).reverse()) {
+    if (n.closest('[contenteditable="false"]')) continue;
+    if (match(n)) n.replaceWith(...n.childNodes);
+    else if (mode === "clear" && n.tagName === "A") n.removeAttribute("style");
+    else if ((mode === "fg-mark" || mode === "bg-mark") && n.matches("[style],font[color]")) {
+      n.style.removeProperty(mode === "bg-mark" ? "background-color" : "color");
+      if (mode === "fg-mark") n.removeAttribute("color");
+      if (!n.getAttribute("style")) n.removeAttribute("style");
+    }
+  }
+  if (wrap) wrap.append(frag);
+  target.insertNode(wrap || frag);
+  for (const n of Array.from(el.querySelectorAll("span,b,strong,i,em,u,s,strike,del,code,mark,sub,sup,kbd,font")).reverse()) {
+    if (!n.closest(inlineToken) && !hasInlineContent(n)) n.remove();
+  }
+  el.normalize();
+  if (wrap?.dataset.mark) {
+    const after = document.createRange();
+    after.setStartAfter(wrap);
+    after.collapse(true);
+    restoreRange(after);
+  } else selectOffsets(el, startOff, endOff, backwards);
+  if (el.innerHTML !== before) dispatchFormatInput(el, inputType);
+  else beforeTyping.delete(el);
+}
+function toggleInlineCode(el, range) {
+  if (range) editFormat(el, range, "code", isRangeInCode(el, range) ? void 0 : h("code"));
+}
 function wrapRange(el, range, tag, attrs = {}, text) {
   if (!range || !restoreRange(range)) return;
   const wrap = h(tag, attrs);
+  if (attrs["data-mark"]) {
+    editFormat(el, range, wrap.classList.contains("bg-mark") ? "bg-mark" : "fg-mark", wrap);
+    return;
+  }
   if (text != null) {
     range.deleteContents();
     wrap.textContent = text;
   } else wrap.append(range.extractContents());
-  if (attrs["data-mark"]) {
-    const background = wrap.classList.contains("bg-mark");
-    const mode = background ? "bg-mark" : "fg-mark";
-    for (const node of $$("[data-mark],[style],font[color]", wrap)) {
-      if (node.hasAttribute("data-mark") && node.classList.contains(mode)) {
-        node.classList.remove(mode, "color-" + node.dataset.mark);
-        node.removeAttribute("data-mark");
-      }
-      node.style?.removeProperty(background ? "background-color" : "color");
-      if (!background) node.removeAttribute("color");
-    }
-  }
   range.insertNode(wrap);
   range.setStartAfter(wrap);
   range.collapse(true);
@@ -530,7 +681,11 @@ function wrapRange(el, range, tag, attrs = {}, text) {
 function command(el, range, name, value) {
   if (!restoreRange(range)) return;
   if (name === "code") {
-    wrapRange(el, range, "code");
+    toggleInlineCode(el, range);
+    return;
+  }
+  if (name === "removeFormat") {
+    editFormat(el, range, "clear");
     return;
   }
   document.execCommand(name, false, value);
@@ -712,8 +867,7 @@ function selectionUI() {
     root.replaceChildren();
     S.convert?.(p, b, r, restoreBody);
   }, "btn small"));
-  const anc = range.commonAncestorContainer;
-  const inCode = !!(anc.nodeType === 1 ? anc : anc.parentElement)?.closest("code");
+  const inCode = isRangeInCode(el, range);
   for (const [name, caption, key] of [["bold", L("\u52A0\u7C97", "Bold"), "B"], ["italic", L("\u659C\u4F53", "Italic"), "I"], ["underline", L("\u4E0B\u5212\u7EBF", "Underline"), "U"], ["strikeThrough", L("\u5220\u9664\u7EBF", "Strikethrough"), "\u21E7 S"], ["code", L("\u884C\u5185\u4EE3\u7801", "Inline code"), "E"]]) {
     const on = name === "code" ? inCode : document.queryCommandState(name);
     bar.append(ib(name, tip(caption, "\u2318 " + key), () => command(el, range, name), on ? "blue" : "", 17));
@@ -822,4 +976,4 @@ function setupRich() {
     }
   }, { signal });
 }
-export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, editorMark, editorText, fillRich, inlineMarkdown, insertRich, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, privateRefs, rememberFieldCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, textPoint, typedHTML, typingMarks, wrapRange}
+export {attachmentURL, caret, characterBoundary, cleanHTML, colorList, dispatchFormatInput, editorMark, editorText, fillRich, inlineMarkdown, insertRich, isFormatInput, linkPrompt, offsetOf, parseMarkdown, plain, pointOffset, privateRefs, rememberFieldCaret, restoreEditorMark, restoreRange, saveRange, setupRich, splitAt, textHTML, textPoint, toggleInlineCode, typedHTML, typingMarks, wrapRange}

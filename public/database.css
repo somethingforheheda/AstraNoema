@@ -627,6 +627,7 @@
 .board-lane{border-top:1px solid var(--border);padding-top:6px}
 .board-lane-head{position:sticky;left:0;display:flex;align-items:center;min-height:32px;margin-bottom:6px;width:max-content}
 .board-lane .cards-view.board{margin-top:0;padding-bottom:6px}
+.board-lane .card-section.folded{padding:0 6px;background:transparent}
 .timeline-vscroll{overflow:auto;max-height:min(68dvh,660px)}
 .timeline-vscroll.full-vscroll{max-height:none;flex:1 0 0px;min-height:min(240px,42dvh)}
 .timeline-vgrid{width:max-content;min-width:100%}

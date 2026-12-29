@@ -3,7 +3,7 @@ import type {RectLike} from './ui.js'
 import {S,change,changeSinglePage,typing,title,canEditStructure,viewOwner} from './state.js'
 import {col,createDB,row,clamp,colors,same,trashed} from './model.js'
 import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,isComposingInput,submenu,closeFlyout,input,note,toast} from './ui.js'
-import {cleanHTML,fillRich,plain,caret,textHTML,colorList,privateRefs} from './rich.js'
+import {cleanHTML,fillRich,plain,caret,textHTML,colorList,privateRefs,isFormatInput} from './rich.js'
 import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand,serializeTableRange,parseTableClipboard,pasteTouches} from './cells.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis,tableHandles} from './table-drag.js'
@@ -248,7 +248,7 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
   const interactive=()=>current()&&!isComposingInput()&&!isModal()&&!hasPop()&&!root.closest('.leaving,[inert]')
   // fillRich resolves mention titles and normalizes markup. Only user edits are writes.
   const rendered=new WeakMap<HTMLElement,string>()
-  function syncCell(edit:HTMLElement,y:number,x:number){
+  function syncCell(edit:HTMLElement,y:number,x:number,format=false){
     if(!edit?.isConnected||!current()||isComposingInput(edit))return
     const html=edit.innerHTML,original=b.cells[y]?.[x]
     if(html===rendered.get(edit)||original==null)return
@@ -259,7 +259,7 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
       return warnProtected()
     }
     rendered.set(edit,html)
-    if(original!==next)typing(p,b.id+'-'+y+'-'+x,()=>b.cells[y][x]=next)
+    if(original!==next)typing(p,format?'':b.id+'-'+y+'-'+x,()=>b.cells[y][x]=next)
   }
   const isHTMLEl=(v:unknown):v is HTMLElement=>!!v&&typeof v==='object'&&'classList' in v&&'blur' in v&&typeof v.blur==='function'
   function flushActive(){
@@ -450,7 +450,7 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
       const edit:HTMLElement=fillRich(h('div',{class:'simple-edit','data-coord':y+'-'+x,contenteditable:!locked,role:'textbox','aria-label':L('第 '+(y+1)+' 行，第 '+(x+1)+' 列','Row '+(y+1)+', column '+(x+1)),
         onkeydown:(e:KeyboardEvent)=>key(e,y,x,edit),onpaste:(e:ClipboardEvent)=>paste(e,y,x),
         onblur:()=>syncCell(edit,y,x),onfocusout:()=>syncCell(edit,y,x),
-        oncompositionend:()=>syncCell(edit,y,x),oninput:()=>syncCell(edit,y,x)}),value)
+        oncompositionend:()=>syncCell(edit,y,x),oninput:(e:InputEvent)=>syncCell(edit,y,x,isFormatInput(e))}),value)
       td.append(edit)
       if(!locked){
         rendered.set(edit,edit.innerHTML)

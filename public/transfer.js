@@ -7,7 +7,8 @@ import {importFingerprint, openReceipt, receiptDigest} from './import-receipt.js
 import {applyCSV, checkMarkdown, issueLabels, mappingProof, outputProof, planCSV} from './import-plan.js'
 import {openSourceImport} from './source-import.js'
 import {openCalendarImport} from './calendar-import.js'
-import {clone, block, newPage, types, readOnly, display, visibleCols, delimited, query, trashed, safeURL, pages, validateDoc, markdownFence} from './model.js'
+import {clone, block, newPage, types, readOnly, display, visibleCols, delimited, query, trashed, safeURL, pages, validateDoc, markdownFence, sameBlockSlot, colors} from './model.js'
+import {cellKey, spanIndex} from './cells.js'
 import {plain, cleanHTML, parseMarkdown} from './rich.js'
 import {$, h, div, span, btn, ib, icon, item, field, label, line, note, input, select, toggle, modal, modalHead, closeModal, promptEdit, pickFiles, toast, L, download, fail, grow, copyText, sizeText, pref} from './ui.js'
 import {typeName} from './properties.js'
@@ -122,6 +123,18 @@ function resolveContext(b) {
   const live = S.context?.(b.id);
   return live || contextFor(b);
 }
+function listCounter() {
+  const nums = [];
+  let previous;
+  return (b) => {
+    if (previous && !sameBlockSlot(previous, b)) nums.length = 0;
+    previous = b;
+    const depth = b.depth || 0;
+    nums.length = depth + 1;
+    nums[depth] = b.type === "number" ? (nums[depth] || 0) + 1 : 0;
+    return nums[depth];
+  };
+}
 function toMarkdown(p, options = {}) {
   const out = ["# " + title(p)];
   if (!options.archive) out.push("");
@@ -130,10 +143,10 @@ function toMarkdown(p, options = {}) {
     const record = { ...p, db: p.db };
     for (const c of doc.dbs[p.db]?.columns.slice(1) || []) out.push("- **" + c.name + "** " + display(doc, record, c));
   }
-  let n = 0, previousText = false, previousTable = false;
+  const count = listCounter();
+  let previousText = false, previousTable = false;
   for (const b of p.blocks) {
-    const txt = md(b.html || "", options), pad = "  ".repeat(b.depth || 0);
-    if (b.type !== "number") n = 0;
+    const txt = md(b.html || "", options), pad = "  ".repeat(b.depth || 0), itemNum = count(b);
     let raw = txt;
     switch (b.type) {
       case "h1":
@@ -148,7 +161,7 @@ function toMarkdown(p, options = {}) {
         raw = "- " + txt;
         break;
       case "number":
-        raw = ++n + ". " + txt;
+        raw = itemNum + ". " + txt;
         break;
       case "quote":
         raw = "> " + txt;
@@ -219,9 +232,11 @@ function toMarkdown(p, options = {}) {
       raw = raw.replaceAll("\n", "  \n" + pad + "> ");
       if (b.type === "callout") raw = "> [!NOTE]\n" + pad + raw;
     } else if (["bullet", "number", "todo", "toggle"].includes(b.type)) {
-      const indent = b.type === "number" ? " ".repeat(String(n).length + 2) : "  ";
+      const indent = b.type === "number" ? " ".repeat(String(itemNum).length + 2) : "  ";
       raw = raw.replaceAll("\n", "  \n" + pad + indent);
-    } else if ((options.archive || b.type === "text") && b.type !== "code" && b.type !== "table") {
+    } else if (b.type === "code") {
+      if (pad) raw = raw.replace(/\n(?=[^\n])/g, "\n" + pad);
+    } else if ((options.archive || b.type === "text") && b.type !== "table") {
       raw = raw.replaceAll("\n", "\n" + pad);
     }
     const paragraph = b.type === "text" && !!raw.trim();
@@ -258,12 +273,48 @@ function collectSubpages(root, seen = /* @__PURE__ */ new Set()) {
 function escHTML(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-function htmlTable(rows, rawHTML = false) {
+function htmlTable(rows) {
   if (!rows.length) return "";
-  const fmt = (v) => rawHTML ? cleanHTML(v || "") : escHTML(v);
-  const head = "<thead><tr>" + rows[0].map((v) => "<th>" + fmt(v) + "</th>").join("") + "</tr></thead>";
-  const body = "<tbody>" + rows.slice(1).map((r) => "<tr>" + r.map((v) => "<td>" + fmt(v) + "</td>").join("") + "</tr>").join("") + "</tbody>";
+  const head = "<thead><tr>" + rows[0].map((v) => "<th>" + escHTML(v) + "</th>").join("") + "</tr></thead>";
+  const body = "<tbody>" + rows.slice(1).map((r) => "<tr>" + r.map((v) => "<td>" + escHTML(v) + "</td>").join("") + "</tr>").join("") + "</tbody>";
   return "<table>" + head + body + "</table>";
+}
+function htmlSimpleTable(b) {
+  const rows = b.cells || [];
+  if (!rows.length || !rows[0]?.length) return "";
+  let spans = /* @__PURE__ */ new Map();
+  if (b.merges?.length) {
+    try {
+      spans = spanIndex({ cells: rows, merges: b.merges });
+    } catch {
+    }
+  }
+  const hasHeader = !!b.header;
+  const hasFirst = !!b.first;
+  const headerSpansDown = spans.size && b.merges?.some((s) => s.top === 0 && s.bottom > 0);
+  const cellMarkup = (y, x, raw) => {
+    const key = cellKey(y, x), region = spans.get(key);
+    if (region && (region.top !== y || region.left !== x)) return "";
+    const tag = hasHeader && y === 0 || hasFirst && x === 0 ? "th" : "td";
+    const attrs = [];
+    if (region) {
+      const rs = region.bottom - y + 1, cs = region.right - x + 1;
+      if (rs > 1) attrs.push('rowspan="' + rs + '"');
+      if (cs > 1) attrs.push('colspan="' + cs + '"');
+    }
+    const tint = b.cellColors?.[key];
+    const cls = [];
+    if (tint?.fg && colors.includes(tint.fg)) cls.push("t-fg-" + tint.fg);
+    if (tint?.bg && colors.includes(tint.bg)) cls.push("t-bg-" + tint.bg);
+    if (cls.length) attrs.push('class="' + cls.join(" ") + '"');
+    const attrStr = attrs.length ? " " + attrs.join(" ") : "";
+    return "<" + tag + attrStr + ">" + cleanHTML(raw || "") + "</" + tag + ">";
+  };
+  const renderRow = (r, y) => "<tr>" + r.map((v, x) => cellMarkup(y, x, v)).join("") + "</tr>";
+  if (hasHeader && !headerSpansDown) {
+    return "<table><thead>" + renderRow(rows[0], 0) + "</thead><tbody>" + rows.slice(1).map((r, i) => renderRow(r, i + 1)).join("") + "</tbody></table>";
+  }
+  return "<table><tbody>" + rows.map((r, y) => renderRow(r, y)).join("") + "</tbody></table>";
 }
 function mediaHref(m) {
   if (!m) return "";
@@ -280,11 +331,11 @@ function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set(
   }
   const renderBlocks = (blocks) => {
     const out = [];
-    let numIdx = 0;
+    const count = listCounter();
     for (const b of blocks) {
-      if (b.type !== "number") numIdx = 0;
+      const depth = b.depth || 0, itemNum = count(b);
       const html = cleanHTML(b.html || "");
-      const indent = b.depth ? ' style="margin-left:' + b.depth * 20 + 'px"' : "";
+      const indent = depth ? ' style="margin-left:' + depth * 20 + 'px"' : "";
       switch (b.type) {
         case "h1":
         case "h2":
@@ -298,7 +349,7 @@ function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set(
           out.push('<div class="bullet"' + indent + ">\u2022 " + html + "</div>");
           break;
         case "number":
-          out.push('<div class="bullet"' + indent + ">" + ++numIdx + ". " + html + "</div>");
+          out.push('<div class="bullet"' + indent + ">" + itemNum + ". " + html + "</div>");
           break;
         case "toggle":
           out.push('<details open class="toggle"' + indent + "><summary>" + html + "</summary></details>");
@@ -313,10 +364,10 @@ function pageHTMLSection(p, headingTag = "h1", subIds = /* @__PURE__ */ new Set(
           out.push("<hr>");
           break;
         case "code":
-          out.push("<pre><code>" + escHTML(plain(b.html || "")) + "</code></pre>");
+          out.push("<pre" + indent + "><code>" + escHTML(b.html === "<br>" ? "\n" : plain(b.html)) + "</code></pre>");
           break;
         case "table":
-          out.push(htmlTable(b.cells || [], true));
+          out.push(htmlSimpleTable(b));
           break;
         case "page":
         case "link": {
@@ -406,8 +457,20 @@ function toHTML(p, includeSubpages = false) {
     '<article class="font-' + pageFont(p.font) + '">' + pageHTMLSection(p, "h1", subIds) + "</article>",
     ...subs.map((sub) => '<section id="sub-' + escHTML(sub.id) + '" class="subpage font-' + pageFont(sub.font) + '">' + pageHTMLSection(sub, "h2", subIds) + "</section>")
   ];
-  const css = ':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr!important}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}';
-  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escHTML(title(p)) + "</title><style>" + css + fontCSS + "</style></head><body>" + sections.join("\n") + "</body></html>";
+  const palette = [
+    ["gray", "#787774", "#aaa8a4"],
+    ["brown", "#9f6b53", "#ca9275"],
+    ["orange", "#d9730d", "#ef914d"],
+    ["yellow", "#bf8c12", "#dcae51"],
+    ["green", "#328566", "#72bd96"],
+    ["blue", "#2376b7", "#6eaded"],
+    ["purple", "#8659b2", "#b788e3"],
+    ["pink", "#b8407a", "#df83ad"],
+    ["red", "#ca453d", "#f3726a"]
+  ];
+  const cellCSS = palette.map(([name, light, dark]) => ".t-fg-" + name + "{color:" + light + "}.t-bg-" + name + "{background:" + light + "24}@media(prefers-color-scheme:dark){.t-fg-" + name + "{color:" + dark + "}.t-bg-" + name + "{background:" + dark + "32}}").join("");
+  const css = ':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}th{background:#f6f8fa;font-weight:600}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr!important}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}th{background:#222}}';
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escHTML(title(p)) + "</title><style>" + css + cellCSS + fontCSS + "</style></head><body>" + sections.join("\n") + "</body></html>";
 }
 function toMarkdownBundle(p, includeSubpages = false) {
   if (!includeSubpages) return toMarkdown(p);

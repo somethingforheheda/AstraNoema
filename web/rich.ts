@@ -1,7 +1,7 @@
 import {inlineMarkup, markdownCells} from './markdown-inline.js'
 import {S,title,viewOwner} from './state.js'
 import {block,escapeText,safeURL,colors,markdownFence,trashed} from './model.js'
-import {$,$$,h,div,span,btn,ib,icon,item,input,grow,pos,pop,dismiss,tip,L,pref,preferences,stop,toast,copyText,inputSession} from './ui.js'
+import {$,$$,h,div,span,btn,ib,icon,item,input,grow,pos,pop,dismiss,tip,L,pref,preferences,stop,toast,copyText,inputSession,isComposingInput} from './ui.js'
 import type {Block,Page} from './types.js'
 import type {ElementProps,PosTarget,UIElement} from './ui.js'
 
@@ -190,7 +190,7 @@ export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='
     /^\s*(?:#{1,6}\s|[-*+]\s|\[[ xX]\]|\d+[.)]\s|>|`{3,}|~{3,}|(?:-{3,}|\*{3,}|_{3,})\s*$|\|.+\|\s*$|!?\[[^\]]*\]\()/.test(line))
   if(!keepLines&&lines.at(-1)==='')lines.pop()
   const result: Block[]=[]
-  let code: {marker: string; lang: string; lines: string[]} | null = null
+  let code: {marker: string; lang: string; indent: string; depth: number; lines: string[]} | null = null
   let paragraph: Block | null = null
   let breakChars=0
   for(let i=0;i<lines.length;i++){
@@ -200,11 +200,16 @@ export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='
     paragraph=null
     const marker=markdownFence(line,code?.marker)
     if(code){
-      if(marker){result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n'))}));code=null}
-      else code.lines.push(line)
+      if(marker){result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n')),depth:code.depth}));code=null}
+      else code.lines.push(code.indent&&line.startsWith(code.indent)?line.slice(code.indent.length):line)
       continue
     }
-    if(marker){code={marker,lang:line.trim().slice(marker.length).trim()||'Plain text',lines:[]};continue}
+    if(marker){
+      const indent=line.match(/^\s*/)?.[0]||''
+      const depth=Math.min(8,Math.floor(indent.replace(/\t/g,'  ').length/2))
+      code={marker,lang:line.trim().slice(marker.length).trim()||'Plain text',indent,depth,lines:[]}
+      continue
+    }
     if(!keepLines&&!line.trim())continue
     if(/^\s*\|.+\|\s*$/.test(line)&&/^\s*\|[\s:|-]+\|\s*$/.test(lines[i+1]||'')){
       const parse=(rowLine: string): string[] => markdownCells(rowLine).map(x=>inlineMarkdown(x).replaceAll('\n','<br>'))
@@ -266,7 +271,7 @@ export function parseMarkdown(source: string, mode: 'markdown'|'paste'|'lines'='
       breakChars=n%2
     }
   }
-  if(code)result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n'))}))
+  if(code)result.push(block('code','',{language:code.lang,html:textHTML(code.lines.join('\n')),depth:code.depth}))
   return result
 }
 export function offsetOf(el: Element): number {
@@ -502,9 +507,13 @@ export function splitAt(el: HTMLElement): [string,string] {
 export function insertRich(html?: string | null): void {
   document.execCommand('insertHTML',false,cleanHTML(html))
 }
+const backwardRanges=new WeakSet<Range>()
 export function saveRange(): Range | null {
   const s=getSelection()
-  return s&&s.rangeCount?s.getRangeAt(0).cloneRange():null
+  if(!s?.rangeCount)return null
+  const r=s.getRangeAt(0).cloneRange()
+  if(!r.collapsed&&s.anchorNode===r.endContainer&&s.anchorOffset===r.endOffset)backwardRanges.add(r)
+  return r
 }
 export function restoreRange(range: Range | null | undefined): boolean {
   if(!range?.startContainer?.isConnected)return false
@@ -512,23 +521,180 @@ export function restoreRange(range: Range | null | undefined): boolean {
   if(!s)return false
   s.removeAllRanges();s.addRange(range);return true
 }
+const inlineToken='a[data-ref],[data-bl-private],[data-person],[data-bl-equation],[contenteditable="false"]'
+function isProtectedInline(node: Element): boolean {
+  return node.tagName==='A'||isAtomicSpan(node)
+}
+function isClearableFormat(node: HTMLElement): boolean {
+  return !isProtectedInline(node)&&((basicTags.has(node.tagName)&&node.tagName!=='BR')||
+    node.tagName==='FONT'||(node.tagName==='SPAN'&&(node.hasAttribute('data-mark')||node.hasAttribute('style'))))
+}
+function hasInlineContent(node: Node): boolean {
+  if(node.nodeType===3)return Boolean((node as Text).data.length)
+  if(node.nodeType===1){
+    const el=node as Element
+    if(el.nodeName==='BR'||isProtectedInline(el))return true
+  }
+  for(const child of node.childNodes)if(hasInlineContent(child))return true
+  return false
+}
+function outermostMatch(el: HTMLElement, node: Node | null, match: (node: HTMLElement) => boolean): HTMLElement | null {
+  let top: HTMLElement | null = null
+  for(let cur: Node | null = node?.nodeType===1?node:node?.parentNode??null;cur&&cur!==el;cur=cur.parentNode){
+    if(cur instanceof HTMLElement&&match(cur))top=cur
+  }
+  return top
+}
+function extractSplitRange(el: HTMLElement, startOff: number, endOff: number, match: (node: HTMLElement) => boolean): {range: Range; frag: DocumentFragment} {
+  const point=(at:number,start:boolean):[Node,number]=>{
+    const [node,off]=textPoint(el,at,start)
+    const ref=(node.nodeType===1?node as Element:node.parentElement)?.closest('a')
+    // Lifting a boundary at the start or end of a link prevents extractContents
+    // from leaving a focusable, empty clone. Interior text remains selectable.
+    if(!ref?.parentNode||!el.contains(ref)||pointOffset(el,ref,start?0:ref.childNodes.length)!==at)return [node,off]
+    const index=Array.prototype.indexOf.call(ref.parentNode.childNodes,ref)
+    return [ref.parentNode,start?index:index+1]
+  }
+  const splitAtEdge=(at: number, side: 'start'|'end')=>{
+    const [ptNode,ptOff]=point(at,side==='start')
+    const top=outermostMatch(el,ptNode,match)
+    if(!top)return
+    const edge=document.createRange()
+    if(side==='end'){
+      edge.setStart(ptNode,ptOff)
+      edge.setEnd(top,top.childNodes.length)
+    }else{
+      edge.setStart(top,0)
+      edge.setEnd(ptNode,ptOff)
+    }
+    const piece=edge.extractContents()
+    if(hasInlineContent(piece)){
+      const sibling=top.cloneNode(false) as HTMLElement
+      sibling.append(piece)
+      if(side==='end')top.after(sibling)
+      else top.before(sibling)
+    }
+  }
+  splitAtEdge(endOff,'end')
+  splitAtEdge(startOff,'start')
+  const r=document.createRange()
+  const [sn,sp]=point(startOff,true)
+  const [en,ep]=point(endOff,false)
+  r.setStart(sn,sp)
+  r.setEnd(en,ep)
+  // Both outside pieces now live in siblings. Include the matching wrapper
+  // itself, even when one edge is inside another style or an entire link.
+  const first=outermostMatch(el,sn,match),last=outermostMatch(el,en,match)
+  if(first)r.setStartBefore(first)
+  if(last)r.setEndAfter(last)
+  return {range:r,frag:r.extractContents()}
+}
+function selectOffsets(el: HTMLElement, startOff: number, endOff: number, backwards: boolean): void {
+  const sel=getSelection()
+  if(!sel)return
+  const [sn,sp]=textPoint(el,startOff,true)
+  const [en,ep]=textPoint(el,endOff,false)
+  if(backwards)sel.setBaseAndExtent(en,ep,sn,sp)
+  else sel.setBaseAndExtent(sn,sp,en,ep)
+}
+function isRangeInCode(el: HTMLElement, range: Range | null | undefined): boolean {
+  if(!range||range.collapsed||!el.contains(range.commonAncestorContainer))return false
+  const anc=range.commonAncestorContainer
+  const direct=(anc.nodeType===1?(anc as Element):anc.parentElement)?.closest('code')
+  if(direct&&el.contains(direct))return true
+  if(anc.nodeType===3)return false
+  const walker=document.createTreeWalker(anc,NodeFilter.SHOW_TEXT)
+  let found=false,node: Node | null
+  while((node=walker.nextNode())){
+    const text=node as Text
+    if(!text.data.length||!range.intersectsNode(text))continue
+    const from=text===range.startContainer?range.startOffset:0
+    const to=text===range.endContainer?range.endOffset:text.data.length
+    if(from>=to)continue
+    found=true
+    const code=text.parentElement?.closest('code')
+    if(!code||!el.contains(code))return false
+  }
+  return found
+}
+// Mentions are re-labelled on every render. Splitting one link at a
+// formatting boundary would repeat the full title on the next load.
+function formatEdge(el: HTMLElement, node: Node, offset: number, end: boolean): number {
+  const at=pointOffset(el,node,offset)
+  const token=(node.nodeType===1?node as Element:node.parentElement)?.closest(inlineToken)
+  if(!token||!el.contains(token))return at
+  const first=pointOffset(el,token,0),last=pointOffset(el,token,token.childNodes.length)
+  return at>first&&at<last?(end?last:first):at
+}
+// Some engines erase unsupported InputEvent names (e.g. formatFontName).
+// Keep the command boundary independent of the browser's inputType list.
+const formatCommands=new WeakSet<Event>()
+export function dispatchFormatInput(el: HTMLElement, inputType: string): void {
+  const event=new InputEvent('input',{bubbles:true,inputType})
+  formatCommands.add(event)
+  el.dispatchEvent(event)
+}
+export function isFormatInput(e: Event & {readonly inputType?:string}): boolean {
+  return formatCommands.has(e)||!!e.inputType?.startsWith('format')
+}
+function editFormat(el: HTMLElement, range: Range, mode: 'clear'|'code'|'fg-mark'|'bg-mark', wrap?: HTMLElement): void {
+  if(range.collapsed||!el.isConnected||!el.isContentEditable||isComposingInput(el)||
+      !el.contains(range.commonAncestorContainer)||el.closest('.code-block'))return
+  const startOff=formatEdge(el,range.startContainer,range.startOffset,false)
+  const endOff=formatEdge(el,range.endContainer,range.endOffset,true)
+  if(startOff>=endOff)return
+  const backwards=backwardRanges.has(range)
+  const match=(n: HTMLElement)=>mode==='clear'?isClearableFormat(n):mode==='code'?n.tagName==='CODE':
+    n.tagName==='SPAN'&&n.hasAttribute('data-mark')&&n.classList.contains(mode)&&!isAtomicSpan(n)
+  if(wrap?.dataset.mark){
+    const anc=range.commonAncestorContainer
+    const mark=(anc.nodeType===1?anc as Element:anc.parentElement)?.closest<HTMLElement>('span[data-mark].'+mode)
+    if(mark?.dataset.mark===wrap.dataset.mark&&!mark.querySelector('span[data-mark].'+mode))return
+  }
+  if(mode==='clear'&&!outermostMatch(el,range.commonAncestorContainer,match)&&
+     !Array.from(range.cloneContents().querySelectorAll<HTMLElement>('*')).some(n=>match(n)||n.matches('a[style]')))return
+  selectOffsets(el,startOff,endOff,backwards)
+  const inputType=mode==='clear'?'formatRemove':mode==='code'?'formatFontName':mode==='bg-mark'?'formatBackColor':'formatFontColor'
+  if(!el.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType}))||
+      !el.isConnected||!el.isContentEditable)return
+  const before=el.innerHTML
+  const {range:target,frag}=extractSplitRange(el,startOff,endOff,match)
+  for(const n of Array.from(frag.querySelectorAll<HTMLElement>('*')).reverse()){
+    if(n.closest('[contenteditable="false"]'))continue
+    if(match(n))n.replaceWith(...n.childNodes)
+    else if(mode==='clear'&&n.tagName==='A')n.removeAttribute('style')
+    else if((mode==='fg-mark'||mode==='bg-mark')&&n.matches('[style],font[color]')){
+      n.style.removeProperty(mode==='bg-mark'?'background-color':'color')
+      if(mode==='fg-mark')n.removeAttribute('color')
+      if(!n.getAttribute('style'))n.removeAttribute('style')
+    }
+  }
+  if(wrap)wrap.append(frag)
+  target.insertNode(wrap||frag)
+  for(const n of Array.from(el.querySelectorAll<HTMLElement>('span,b,strong,i,em,u,s,strike,del,code,mark,sub,sup,kbd,font')).reverse()){
+    if(!n.closest(inlineToken)&&!hasInlineContent(n))n.remove()
+  }
+  el.normalize()
+  if(wrap?.dataset.mark){
+    const after=document.createRange()
+    after.setStartAfter(wrap);after.collapse(true)
+    restoreRange(after)
+  }else selectOffsets(el,startOff,endOff,backwards)
+  if(el.innerHTML!==before)dispatchFormatInput(el,inputType)
+  else beforeTyping.delete(el)
+}
+export function toggleInlineCode(el: HTMLElement, range: Range | null | undefined): void {
+  if(range)editFormat(el,range,'code',isRangeInCode(el,range)?undefined:h('code'))
+}
 export function wrapRange(el: HTMLElement, range: Range | null | undefined, tag: string, attrs: ElementProps = {}, text?: string | null): void {
   if(!range||!restoreRange(range))return
   const wrap=h(tag,attrs)
+  if(attrs['data-mark']){
+    editFormat(el,range,wrap.classList.contains('bg-mark')?'bg-mark':'fg-mark',wrap)
+    return
+  }
   if(text!=null){range.deleteContents();wrap.textContent=text}
   else wrap.append(range.extractContents())
-  if(attrs['data-mark']){
-    const background=wrap.classList.contains('bg-mark')
-    const mode=background?'bg-mark':'fg-mark'
-    for(const node of $$('[data-mark],[style],font[color]',wrap)){
-      if(node.hasAttribute('data-mark')&&node.classList.contains(mode)){
-        node.classList.remove(mode,'color-'+node.dataset.mark)
-        node.removeAttribute('data-mark')
-      }
-      node.style?.removeProperty(background?'background-color':'color')
-      if(!background)node.removeAttribute('color')
-    }
-  }
   range.insertNode(wrap)
   range.setStartAfter(wrap);range.collapse(true)
   restoreRange(range)
@@ -536,7 +702,8 @@ export function wrapRange(el: HTMLElement, range: Range | null | undefined, tag:
 }
 function command(el: HTMLElement, range: Range, name: string, value?: string): void {
   if(!restoreRange(range))return
-  if(name==='code'){wrapRange(el,range,'code');return}
+  if(name==='code'){toggleInlineCode(el,range);return}
+  if(name==='removeFormat'){editFormat(el,range,'clear');return}
   document.execCommand(name,false,value)
 }
 // A format-bar trigger disappears when its popover opens. Only Escape
@@ -696,8 +863,7 @@ function selectionUI(): void {
   if(p&&b&&b.type!=='table')bar.append(btn('paragraph',L('转换','Turn into'),(_e,t)=>{
     const r=pos(t);root.replaceChildren();S.convert?.(p,b,r,restoreBody)
   },'btn small'))
-  const anc=range.commonAncestorContainer
-  const inCode=!!(anc.nodeType===1?(anc as Element):anc.parentElement)?.closest('code')
+  const inCode=isRangeInCode(el,range)
   for(const [name,caption,key] of [['bold',L('加粗','Bold'),'B'],['italic',L('斜体','Italic'),'I'],['underline',L('下划线','Underline'),'U'],['strikeThrough',L('删除线','Strikethrough'),'⇧ S'],['code',L('行内代码','Inline code'),'E']]){
     const on=name==='code'?inCode:document.queryCommandState(name)
     bar.append(ib(name,tip(caption,'⌘ '+key),()=>command(el,range,name),on?'blue':'',17))

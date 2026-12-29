@@ -774,7 +774,7 @@ function renderGalleryView(ctx:DatabaseContext){
 
 function renderBoardColumn(ctx:DatabaseContext,c:GroupColumn,key:string,items:Page[],subCol?:GroupColumn,subKey?:string){
   const {v}=ctx
-  const closed=!subCol&&c&&S.collapsed.has(v.id+':'+key)
+  const closed=!!c&&S.collapsed.has(v.id+':'+key)
   const section=div('card-section'+(closed?' folded':''))
   const extraProps=S.doc&&subCol&&subKey!==undefined&&!readOnly.includes(subCol.type)&&subCol.type!=='title'
     ?{[subCol.id]:groupValue(S.doc,subCol,subKey)}
@@ -830,7 +830,8 @@ function renderBoardView(ctx:DatabaseContext){
     // Shared sticky column header bar
     const colHead=div('cards-view board board-lane-headers')
     for(const [key,items] of groups){
-      const colBox=div('card-section board-head-col',groupHeader(ctx,c,key,items))
+      const closed=!!c&&S.collapsed.has(v.id+':'+key)
+      const colBox=div('card-section board-head-col'+(closed?' folded':''),groupHeader(ctx,c,key,items))
       colHead.append(colBox)
     }
     wrap.append(colHead)

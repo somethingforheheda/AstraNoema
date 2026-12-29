@@ -2,7 +2,7 @@
 import {S, change, changeSinglePage, typing, title, canEditStructure, viewOwner} from './state.js'
 import {col, createDB, row, clamp, colors, same, trashed} from './model.js'
 import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, isComposingInput, submenu, closeFlyout, input, note, toast} from './ui.js'
-import {cleanHTML, fillRich, plain, caret, textHTML, colorList, privateRefs} from './rich.js'
+import {cleanHTML, fillRich, plain, caret, textHTML, colorList, privateRefs, isFormatInput} from './rich.js'
 import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis, moveAxisBand, serializeTableRange, parseTableClipboard, pasteTouches} from './cells.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis, tableHandles} from './table-drag.js'
@@ -245,7 +245,7 @@ function simpleTable(p, b, locked) {
   const current = () => S.doc?.pages[p.id] === p && p.blocks.includes(b) && !locked && !p.locked && (!S.team || S.team.canEdit(p));
   const interactive = () => current() && !isComposingInput() && !isModal() && !hasPop() && !root.closest(".leaving,[inert]");
   const rendered = /* @__PURE__ */ new WeakMap();
-  function syncCell(edit, y, x) {
+  function syncCell(edit, y, x, format = false) {
     if (!edit?.isConnected || !current() || isComposingInput(edit)) return;
     const html = edit.innerHTML, original = b.cells[y]?.[x];
     if (html === rendered.get(edit) || original == null) return;
@@ -256,7 +256,7 @@ function simpleTable(p, b, locked) {
       return warnProtected();
     }
     rendered.set(edit, html);
-    if (original !== next) typing(p, b.id + "-" + y + "-" + x, () => b.cells[y][x] = next);
+    if (original !== next) typing(p, format ? "" : b.id + "-" + y + "-" + x, () => b.cells[y][x] = next);
   }
   const isHTMLEl = (v) => !!v && typeof v === "object" && "classList" in v && "blur" in v && typeof v.blur === "function";
   function flushActive() {
@@ -483,7 +483,7 @@ function simpleTable(p, b, locked) {
         onblur: () => syncCell(edit, y, x),
         onfocusout: () => syncCell(edit, y, x),
         oncompositionend: () => syncCell(edit, y, x),
-        oninput: () => syncCell(edit, y, x)
+        oninput: (e) => syncCell(edit, y, x, isFormatInput(e))
       }), value);
       td.append(edit);
       if (!locked) {

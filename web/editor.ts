@@ -2,7 +2,7 @@ import type {Block,MediaRef,Page,PageComment,PageCover} from './types.js'
 import {S,activeWorkspaceName,change,changeSinglePage,typing,title,editing,locationFor,canEditStructure,canDescribeDatabase,hasPageAccess,viewOwner,sessionOwner,editablePageTarget} from './state.js'
 import {windowTitle,block,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,pages,trashed,blockSubtreeEnd,canIndentTrees,indentTrees,newView,createDB,col,uid,clamp,safeURL,same,parseDelimited,importedCaption} from './model.js'
 import {$,$$,h,div,span,grow,append,btn,ib,icon,input,toggle,label,item,line,note,checkbox,pageIcon,pop,hasPop,dismiss,pos,modal,modalHead,closeModal,toast,tip,L,stop,dragResize,isComposingInput} from './ui.js'
-import {cleanHTML,typedHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,splitAt,caret,editorText,offsetOf,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
+import {cleanHTML,typedHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,insertRich,wrapRange,toggleInlineCode,isFormatInput,dispatchFormatInput,splitAt,caret,editorText,offsetOf,pointOffset,textPoint,inlineMarkdown,parseMarkdown,linkPrompt,setupRich,typingMarks,editorMark,type TypingMarks} from './rich.js'
 import {simpleTable} from './simple.js'
 import {pageWidget,widgetSettings} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
@@ -13,7 +13,7 @@ import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWei
 import type {LaneGroup} from './page-layout.js'
 import type {DatabaseContext} from './database-types.js'
 import {moving,animateUI,positions,reorder} from './motion.js'
-import {codeBlock} from './code-block.js'
+import {codeBlock,indentCodeText} from './code-block.js'
 import {templateGallery} from './templates.js'
 import {bindCommandSearch,createEditorCommands} from './editor-commands.js'
 import {chartTerms,chartTypeForQuery,columnPlacement,configureView,createEditorStructure,databaseCommand,placeBlocks,structureCommand} from './editor-structure.js'
@@ -292,10 +292,13 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   }
   if(settled&&html===(b.html||''))return
   const serial=S.editSerial
+  // Explicit formatting commands are independent undo steps, including
+  // consecutive indent / outdent operations with the same selection.
+  const group=isFormatInput(e)?'':b.id
   const prior=p.notionLayout&&b.type==='text'&&!b.mediaCaption?p.blocks[p.blocks.indexOf(b)-1]:undefined
   if(prior&&importedCaption(prior,b)==='paragraph'){
-    typing(p,b.id,()=>{prior.caption='';b.mediaCaption=true;b.html=html},'page',marks)
-  }else typing(p,b.id,{block:b,html},'page',marks)
+    typing(p,group,()=>{prior.caption='';b.mediaCaption=true;b.html=html},'page',marks)
+  }else typing(p,group,{block:b,html},'page',marks)
   if(p.db&&serial!==S.editSerial&&!e.isComposing)S.recordBodyChanged?.(p)
   if(!e.bubbles&&/^h[123]$/.test(b.type))el.dispatchEvent(new CustomEvent('ink:outline-sync',{bubbles:true}))
   // A late IME commit still updates its original block, never the new menu.
@@ -330,6 +333,28 @@ function editInput(e:BlockInputEvent,p:EditorPage,b:Block,el:HTMLElement):void{
       }
     }
   }
+}
+function indentCodeBlock(el: HTMLElement, text: string, outdent: boolean): void {
+  const s=getSelection()
+  if(!el.isConnected||!el.isContentEditable||isComposingInput(el)||
+     !s?.anchorNode||!s.focusNode||!el.contains(s.anchorNode)||!el.contains(s.focusNode))return
+  // A pasted reference must never be flattened into its displayed label.
+  if(el.querySelector('a,[contenteditable="false"],[data-bl-private],[data-person],[data-bl-equation]')){
+    warnReference()
+    return
+  }
+  const anchor=pointOffset(el,s.anchorNode,s.anchorOffset)
+  const focus=s.isCollapsed?anchor:pointOffset(el,s.focusNode,s.focusOffset)
+  const res=indentCodeText(text,anchor,focus,outdent)
+  if(!res)return
+  const inputType=outdent?'formatOutdent':'formatIndent'
+  if(!el.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType}))||
+     !el.isConnected||!el.isContentEditable)return
+  el.innerHTML=textHTML(res.text)
+  const [sn,sp]=textPoint(el,res.anchor,res.anchor>res.focus)
+  const [en,ep]=textPoint(el,res.focus,res.focus>res.anchor)
+  s.setBaseAndExtent(sn,sp,en,ep)
+  dispatchFormatInput(el,inputType)
 }
 function indentBlocks(p:EditorPage,b:Block,direction:-1|1):void{
   if(!canEditBlockTree(p,[b]))return
@@ -516,9 +541,13 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
       stop(e);S.selectBlocks?.(p,p.blocks[0],p.blocks.at(-1));return
     }
     if(lower==='d'){stop(e);duplicateBlock(p,b);return}
-    if(lower==='k'&&!collapsed){stop(e);linkPrompt(el,saveRange());return}
-    if(lower==='e'&&!collapsed){stop(e);wrapRange(el,saveRange(),'code');return}
-    if(lower==='s'&&e.shiftKey){stop(e);document.execCommand('strikeThrough');return}
+    if(b.type==='code'){
+      if(['b','i','u','e','k'].includes(lower)||(lower==='s'&&e.shiftKey)){stop(e);return}
+    }else{
+      if(lower==='k'&&!collapsed){stop(e);linkPrompt(el,saveRange());return}
+      if(lower==='e'&&!collapsed){stop(e);toggleInlineCode(el,saveRange());return}
+      if(lower==='s'&&e.shiftKey){stop(e);document.execCommand('strikeThrough');return}
+    }
     if(key==='Enter'&&['todo','toggle'].includes(b.type)){
       if(!el.isConnected||isComposingInput(el))return
       stop(e)
@@ -557,7 +586,9 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
   }
   if(key==='Tab'){
     stop(e)
-    if(b.type==='code')document.execCommand('insertText',false,'  ')
+    if(b.type==='code'){
+      if(blockEditable(p,b))indentCodeBlock(el,text,e.shiftKey)
+    }
     else indentBlocks(p,b,e.shiftKey?-1:1)
     return
   }

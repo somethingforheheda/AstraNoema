@@ -11,6 +11,7 @@ import {
 import { safeFilename, parseImportedNote, parseCSV, setupTransfer } from '../public/transfer.js'
 import { codeSpan, inlineMarkup, encodeTableCell, markdownCells } from '../public/markdown-inline.js'
 import { parseMarkdown } from '../public/rich.js'
+import { indentCodeText } from '../public/code-block.js'
 import { prepareMigration, saveMigration, exportEntries, relativePath } from '../public/migration.js'
 import { workspace, newPage, block, createDB, col, row, display, delimited, pages, validateDoc } from '../public/model.js'
 import { NotebookStore, validateInkEnvelope } from '../public/storage.js'
@@ -86,6 +87,19 @@ test('Markdown joins prose inside paragraphs and keeps structured blocks separat
   assert.deepEqual(parseMarkdown('# Title\n\n' + text, 'paste').map(b => b.html), ['Title', 'one<br>two', 'three'])
 })
 
+test('code indentation maps both selection endpoints across blank lines, tabs and partial prefixes', () => {
+  const indent = (s: string, a: number, b: number, out = false) => indentCodeText(s, a, b, out)
+  assert.deepEqual(indent('ab', 1, 1), { text: 'a  b', anchor: 3, focus: 3 })
+  assert.equal(indent('\n  x', 0, 0, true), undefined)
+  assert.equal(indent('\n\n', 0, 2), undefined)
+  assert.deepEqual(indent('\n😀\n\n汉\nx', 7, 0), { text: '\n  😀\n\n  汉\nx', anchor: 11, focus: 0 })
+  assert.deepEqual(indent('  a\n  b', 0, 5, true), { text: 'a\nb', anchor: 0, focus: 2 })
+  assert.deepEqual(indent('  a\n  b', 5, 1, true), { text: 'a\nb', anchor: 2, focus: 0 })
+  assert.deepEqual(indent('  a\n  b', 1, 1, true), { text: 'a\n  b', anchor: 0, focus: 0 })
+  assert.deepEqual(indent('\te\n f\n\u00a0\u00a0g', 9, 0, true), { text: 'e\nf\ng', anchor: 5, focus: 0 })
+  assert.deepEqual(indent('ab\ncd', 1, 3), { text: '  ab\ncd', anchor: 3, focus: 5 })
+})
+
 test('Markdown ignores empty paragraphs and preserves blank lines and literal markers in fenced code', () => {
   for (const source of ['', '\n', '\r\n \t\r\n\n', '　\r\r']) assert.deepEqual(parseMarkdown(source), [])
   for (const marker of ['```', '~~~']) {
@@ -98,6 +112,10 @@ test('Markdown ignores empty paragraphs and preserves blank lines and literal ma
     assert.equal(blocks[0].language, 'js')
     assert.equal(blocks[0].html, body.join('<br>').replace('<a>&', '&lt;a&gt;&amp;'))
     assert.equal(parseMarkdown(marker + '\nA\n\nB')[0].html, 'A<br><br>B')
+    const indented = parseMarkdown(['  ' + marker + 'rust', '    fn f() {}', '', '  end', '  ' + marker].join('\n'))[0]
+    assert.deepEqual([indented.depth, indented.language, indented.html], [1, 'rust', '  fn f() {}<br><br>end'])
+    const open = parseMarkdown('\t' + marker + '\n\t  one\n\t two')[0]
+    assert.deepEqual([open.depth, open.html], [1, '  one<br> two'])
   }
   assert.deepEqual(parseImportedNote('# Title\n\n  - Nested', 'note.md'), { title: 'Title', body: '  - Nested' })
 })

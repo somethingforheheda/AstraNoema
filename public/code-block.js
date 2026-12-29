@@ -4,6 +4,27 @@ import {btn, copyText, div, grow, h, L, pref, preferences, select} from './ui.js
 import {plain} from './rich.js'
 import {flashCopied} from './motion.js'
 import {renderDiagram} from './diagram-renderer.js'
+function indentCodeText(text, anchor, focus, outdent) {
+  const start = Math.min(anchor, focus), end = Math.max(anchor, focus);
+  if (start === end && !outdent) {
+    return { text: text.slice(0, start) + "  " + text.slice(start), anchor: start + 2, focus: start + 2 };
+  }
+  const from = start ? text.lastIndexOf("\n", start - 1) + 1 : 0;
+  const br = text.indexOf("\n", end === start ? end : end - 1);
+  const to = br < 0 ? text.length : br;
+  let at = from, nextAnchor = anchor, nextFocus = focus;
+  const lines = text.slice(from, to).split("\n").map((line) => {
+    const remove = outdent ? line.match(/^(?:[ \u00a0]{1,2}|\t)/)?.[0].length ?? 0 : 0;
+    const prefix = !outdent && line ? "  " : "";
+    const shift = (pos) => pos <= at ? 0 : prefix.length - Math.min(remove, pos - at);
+    nextAnchor += shift(anchor);
+    nextFocus += shift(focus);
+    at += line.length + 1;
+    return prefix + line.slice(remove);
+  });
+  const next = text.slice(0, from) + lines.join("\n") + text.slice(to);
+  if (next !== text) return { text: next, anchor: nextAnchor, focus: nextFocus };
+}
 const names = [
   "Plain text",
   "Mermaid",
@@ -429,4 +450,4 @@ function codeBlock(page, block, editor, render = renderDiagram) {
   header.insertBefore(grow(), wrap);
   return root;
 }
-export {codeBlock}
+export {codeBlock, indentCodeText}
