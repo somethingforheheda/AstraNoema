@@ -1,4 +1,4 @@
-import {S,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
+import {S,hasPageAccess,viewOwner,afterPageSave,setPeek,change,undo,canUndo,canRedo,title,editing,page,pageURL,canManagePage,canEditStructure,canDescribeDatabase,showHistory,exportAll,flush,statusText,checkConnection} from './state.js'
 import {pageHistory} from './history.js'
 import {collectionSection,currentCollection,watchCollection} from './collections.js'
 import {collectionFilter} from './collection-rules.js'
@@ -198,7 +198,7 @@ function rename(p:Page,anchor?:MenuAnchor|null){
     change(title(current),()=>{
       current.title=v.trim()
       const id=current.blocks[0]?.db,db=current.database&&!S.team?.public&&id&&S.doc?.dbs[id]
-      if(db)db.title=current.title
+      if(db&&db.page===current.id&&canDescribeDatabase(current,db))db.title=current.title
     },true,current)
   }
   if(!anchor)return promptText(name,original,save)

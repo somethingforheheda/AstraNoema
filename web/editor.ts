@@ -895,10 +895,25 @@ function emojiPicker(target:PopTarget,apply:(value:string)=>void,removable=false
     {width:346,focus:custom,arrows:false})
 }
 const canStylePage=(p:EditorPage):boolean=>!p.locked&&(!S.team||!S.team.public&&S.team.canEdit(p))
+// A content edit may replace the page while a style picker remains open.
+// Apply to that live page only if the same setting has not also changed.
+function styleTarget(p:EditorPage,field:'icon'|'cover'){
+  const ownsView=viewOwner()
+  const value=(page:Page)=>field==='icon'?page.icon:[page.cover,page.coverMode,page.position]
+  const initial=structuredClone(value(p))
+  return (notify=true)=>{
+    const live=S.doc?.pages[p.id]
+    if(!ownsView())return
+    if(live&&!trashed(S.doc,live)&&canStylePage(live)&&same(value(live),initial))return live
+    if(notify)toast(L('页面样式或权限已变化，请重新选择。','The page style or access changed. Choose again.'))
+  }
+}
 function emoji(p:EditorPage,target:PopTarget):void{
   if(!canStylePage(p))return
+  const current=styleTarget(p,'icon')
   emojiPicker(target,(value:string)=>{
-    if(S.doc?.pages[p.id]===p&&canStylePage(p))change(title(p),()=>p.icon=value,true,p)
+    const live=current()
+    if(live&&live.icon!==value)change(title(live),()=>live.icon=value,true,live)
   },true)
 }
 const covers:readonly string[]=['#34554e','#7b5360','#354560','#b89560','#58545d','#8d5541',
@@ -912,9 +927,11 @@ function coverMenu(p:EditorPage,target:PopTarget):void{
     ?r
     :{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height,x:r.left,y:r.top,
       toJSON:()=>({left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height,x:r.left,y:r.top})}
+  const current=styleTarget(p,'cover')
   const save=(v:PageCover|null):void=>{
-    if(S.doc?.pages[p.id]!==p||!canStylePage(p))return
-    dismiss();change(title(p),()=>{p.cover=v;p.position=50;if(!v||v.preset!=null)delete p.coverMode},true,p)
+    const live=current()
+    if(!live)return
+    dismiss();change(title(live),()=>{live.cover=v;live.position=50;if(!v||v.preset!=null)delete live.coverMode},true,live)
   }
   pop(r,[div('row pad',btn('upload',L('上传图片','Upload image'),()=>mediaPicker(pickerTarget,'image',([m]:MediaRef[])=>{if(m)save(m)}),'btn'),
     btn('link',L('链接','Link'),()=>mediaPicker(pickerTarget,'image',([m]:MediaRef[])=>{if(m)save(m)},{tab:'url'}),'btn'),grow(),
@@ -939,12 +956,16 @@ function coverTone(wrap:HTMLElement,img:HTMLImageElement):void{
 }
 function adjustCover(p:EditorPage,wrap:HTMLElement,button:HTMLElement):void{
   let mode=p.coverMode
+  const current=styleTarget(p,'cover')
+  const container=wrap.closest('#scroll,#peek')
   const show=(fit:boolean,position:number)=>{
-    wrap.classList.toggle('cover-fit',fit)
-    const img=wrap.querySelector('img')
+    const banner=wrap.isConnected?wrap:current(false)&&container?.querySelector<HTMLElement>('[data-doc="'+p.id+'"] > .cover')
+    if(!banner)return
+    banner.classList.toggle('cover-fit',fit)
+    const img=banner.querySelector('img')
     if(img){
       img.style.objectPosition='center '+position+'%'
-      if(fit)coverTone(wrap,img)
+      if(fit)coverTone(banner,img)
     }
   }
   const text=L('垂直位置','Vertical position')
@@ -966,13 +987,14 @@ function adjustCover(p:EditorPage,wrap:HTMLElement,button:HTMLElement):void{
   }
   sync()
   pop(pos(button),[label(L('封面显示','Page cover')),choices,controls,btn(null,L('保存位置','Save position'),()=>{
+    const live=current()
+    if(!live)return
     dismiss()
-    if(S.doc?.pages[p.id]!==p||!canStylePage(p))return
-    change(title(p),()=>{
-      if(mode!=='fit')p.position=Number(slider.value)
-      if(mode)p.coverMode=mode
-      else delete p.coverMode
-    },true,p)
+    change(title(live),()=>{
+      if(mode!=='fit')live.position=Number(slider.value)
+      if(mode)live.coverMode=mode
+      else delete live.coverMode
+    },true,live)
   },'btn primary wide-btn')],{width:292,align:'center',close:()=>show(p.coverMode==='fit',p.position??50)})
 }
 export function coverView(p:EditorPage,mini=false):HTMLElement|null{

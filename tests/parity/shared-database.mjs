@@ -153,6 +153,18 @@ await withWorkspace(async (origin, browser) => {
     assert.ok(changed.pages[id])
     assert.equal((await owner('sync')).doc.pages[id].title, next)
     await verify(id, next, id)
+    // The sidebar, like the header, may edit the page title without
+    // changing a locked database or a schema the user cannot configure.
+    const row = tab.locator('#sidebar .side-page[data-page="' + id + '"]').first()
+    await row.hover()
+    await row.locator('.side-actions button[aria-label="更多操作"]').click()
+    await tab.locator('#pop .item').filter({ hasText: '重命名' }).first().click()
+    const name = tab.locator('#pop .side-rename input')
+    await name.fill('Side ' + id)
+    const sidebar = await save(tab, () => name.press('Enter'))
+    assert.ok(sidebar.pages[id])
+    assert.equal(sidebar.dbs?.['db_' + id], undefined)
+    await verify(id, 'Side ' + id, id)
     await tab.close()
   }
 

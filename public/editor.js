@@ -1057,10 +1057,23 @@ function emojiPicker(target, apply, removable = false) {
   );
 }
 const canStylePage = (p) => !p.locked && (!S.team || !S.team.public && S.team.canEdit(p));
+function styleTarget(p, field) {
+  const ownsView = viewOwner();
+  const value = (page) => field === "icon" ? page.icon : [page.cover, page.coverMode, page.position];
+  const initial = structuredClone(value(p));
+  return (notify = true) => {
+    const live = S.doc?.pages[p.id];
+    if (!ownsView()) return;
+    if (live && !trashed(S.doc, live) && canStylePage(live) && same(value(live), initial)) return live;
+    if (notify) toast(L("\u9875\u9762\u6837\u5F0F\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "The page style or access changed. Choose again."));
+  };
+}
 function emoji(p, target) {
   if (!canStylePage(p)) return;
+  const current = styleTarget(p, "icon");
   emojiPicker(target, (value) => {
-    if (S.doc?.pages[p.id] === p && canStylePage(p)) change(title(p), () => p.icon = value, true, p);
+    const live = current();
+    if (live && live.icon !== value) change(title(live), () => live.icon = value, true, live);
   }, true);
 }
 const covers = [
@@ -1091,14 +1104,16 @@ function coverMenu(p, target) {
     y: r.top,
     toJSON: () => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, x: r.left, y: r.top })
   };
+  const current = styleTarget(p, "cover");
   const save = (v) => {
-    if (S.doc?.pages[p.id] !== p || !canStylePage(p)) return;
+    const live = current();
+    if (!live) return;
     dismiss();
-    change(title(p), () => {
-      p.cover = v;
-      p.position = 50;
-      if (!v || v.preset != null) delete p.coverMode;
-    }, true, p);
+    change(title(live), () => {
+      live.cover = v;
+      live.position = 50;
+      if (!v || v.preset != null) delete live.coverMode;
+    }, true, live);
   };
   pop(r, [
     div(
@@ -1133,12 +1148,16 @@ function coverTone(wrap, img) {
 }
 function adjustCover(p, wrap, button) {
   let mode = p.coverMode;
+  const current = styleTarget(p, "cover");
+  const container = wrap.closest("#scroll,#peek");
   const show = (fit, position) => {
-    wrap.classList.toggle("cover-fit", fit);
-    const img = wrap.querySelector("img");
+    const banner = wrap.isConnected ? wrap : current(false) && container?.querySelector('[data-doc="' + p.id + '"] > .cover');
+    if (!banner) return;
+    banner.classList.toggle("cover-fit", fit);
+    const img = banner.querySelector("img");
     if (img) {
       img.style.objectPosition = "center " + position + "%";
-      if (fit) coverTone(wrap, img);
+      if (fit) coverTone(banner, img);
     }
   };
   const text = L("\u5782\u76F4\u4F4D\u7F6E", "Vertical position");
@@ -1163,13 +1182,14 @@ function adjustCover(p, wrap, button) {
   }
   sync();
   pop(pos(button), [label(L("\u5C01\u9762\u663E\u793A", "Page cover")), choices, controls, btn(null, L("\u4FDD\u5B58\u4F4D\u7F6E", "Save position"), () => {
+    const live = current();
+    if (!live) return;
     dismiss();
-    if (S.doc?.pages[p.id] !== p || !canStylePage(p)) return;
-    change(title(p), () => {
-      if (mode !== "fit") p.position = Number(slider.value);
-      if (mode) p.coverMode = mode;
-      else delete p.coverMode;
-    }, true, p);
+    change(title(live), () => {
+      if (mode !== "fit") live.position = Number(slider.value);
+      if (mode) live.coverMode = mode;
+      else delete live.coverMode;
+    }, true, live);
   }, "btn primary wide-btn")], { width: 292, align: "center", close: () => show(p.coverMode === "fit", p.position ?? 50) });
 }
 function coverView(p, mini = false) {

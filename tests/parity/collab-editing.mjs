@@ -873,3 +873,49 @@ test('keyboard block removal returns the caret past folded descendants and divid
     } finally { await p.context().close() }
   })
 })
+
+test('cover display, replacement and icon apply to the same page after peer layout changes', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { admin, seed, open, grant } = await setup(base, browser)
+    const id = 'cover_dialog'
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    await seed(admin, [{ ...note(id), icon: '📝', position: 50, cover: { url: png, name: 'demo.png', mime: 'image/png' } }])
+    await grant(id, 4)
+    const p = await open(id)
+    const read = async () => (await admin('sync')).doc.pages[id]
+    const peer = async (name, change = {}) => {
+      const current = await read()
+      current.blocks.push(text(name, name))
+      await seed(admin, [{ ...current, ...change }])
+      await p.locator('[data-bid="' + name + '"]').waitFor()
+    }
+    const cover = p.locator('#scroll .cover')
+    const action = async name => {
+      await cover.hover()
+      await cover.getByRole('button', { name }).click()
+    }
+    try {
+      await action('调整位置')
+      await p.locator('#pop [data-mode=fit]').click()
+      await peer('above')
+      await Promise.all([saved(p), p.locator('#pop button').filter({ hasText: '保存位置' }).click()])
+      assert.equal((await read()).coverMode, 'fit')
+      await action('更换封面')
+      await peer('middle')
+      await Promise.all([saved(p), p.locator('#pop .cover-grid button').nth(2).click()])
+      assert.equal((await read()).cover.preset, 2)
+      assert.equal((await read()).coverMode, undefined)
+      await p.locator('button.page-emoji').first().click()
+      await peer('below')
+      await Promise.all([saved(p), p.locator('#pop .emoji-btn').filter({ hasText: '🔥' }).first().click()])
+      const result = await read()
+      assert.equal(result.icon, '🔥')
+      assert.deepEqual(result.blocks.slice(-3).map(b => b.id), ['above', 'middle', 'below'])
+      await action('更换封面')
+      await peer('conflict', { cover: { preset: 4 } })
+      await p.locator('#pop .cover-grid button').nth(1).click()
+      await p.locator('#toast').getByText(/页面样式或权限已变化/).waitFor()
+      assert.equal((await read()).cover.preset, 4)
+    } finally { await p.context().close() }
+  })
+})
