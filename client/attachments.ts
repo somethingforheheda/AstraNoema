@@ -1,7 +1,9 @@
 import { div, h, btn, closeModal, grow, ib, icon, pickFiles, sizeText, span, stop, toast } from '../public/ui.js'
 import { box, quiet, sub } from './widgets'
-import { readTextResult } from './net'
-import { readPDFMetadata, type PDFMetadata, type PDFSource } from './pdf-evidence'
+import { Issue, readTextResult } from './net'
+import { emptyPDF, readPDFMetadata, type PDFMetadata, type PDFSource } from './pdf-evidence'
+import { previewPDF } from './pdf-reader'
+import { canRecognizePDF } from './pdf-render'
 
 const supported = '.md,.txt,.csv,.json,.pdf,.docx,.png,.jpg,.jpeg,.gif,.webp'
 const isImage = (file: File) => /^image\/(jpeg|png|webp|gif)$/.test(file.type)
@@ -32,11 +34,20 @@ async function extract(file: File, signal: AbortSignal) {
   if (/\.(pdf|docx)$/i.test(file.name)) {
     if (file.size > 15 << 20) throw Error('文档超过 15 MB，请拆分后再试')
     let pdf: PDFMetadata | undefined
-    const text = await readTextResult('/api/extract', file, signal, {
-      'Content-Type': 'application/octet-stream',
-      'X-Document-Type': /\.pdf$/i.test(file.name) ? 'pdf' : 'docx',
-    }, (data, body) => { pdf = readPDFMetadata(data.pdf, body) })
-    return { text, pdf }
+    const isPDF = /\.pdf$/i.test(file.name)
+    try {
+      const text = await readTextResult('/api/extract', file, signal, {
+        'Content-Type': 'application/octet-stream',
+        'X-Document-Type': isPDF ? 'pdf' : 'docx',
+      }, (data, body) => { pdf = readPDFMetadata(data.pdf, body) })
+      return { text, pdf }
+    } catch (error) {
+      if (isPDF && error instanceof Issue && error.status === 422 && canRecognizePDF()) {
+        const scan = emptyPDF(error.data.scan)
+        if (scan) return scan
+      }
+      throw error
+    }
   }
   if (!/\.(md|txt|csv|json)$/i.test(file.name)) throw Error('支持 PDF、Word、图片和文本文件')
   if (file.size > 600000) throw Error('文本过长，请分段添加')
@@ -90,6 +101,19 @@ export function attachFiles(
   }
   function preview(item: Attachment) {
     if (closed || item.pending || item.error) return
+    if (item.pdf && item.text !== undefined && globalThis.crypto?.subtle) {
+      const original = item.pdf
+      return previewPDF(item.file, item.text, original, item.abort.signal, {
+        apply(text, pageLengths) {
+          if (closed || busy() || !entries.includes(item)) return false
+          item.pdf = { digest: original.digest, pageLengths }
+          item.text = text
+          draw()
+          return true
+        },
+        remove() { if (!busy()) remove(item) },
+      })
+    }
     const body = item.image
       ? h('img', { class: 'bl-file-picture', src: item.image, alt: item.file.name })
       : div('bl-file-extract', item.text)
@@ -118,7 +142,8 @@ export function attachFiles(
         const file = item.file
         const status =
           item.error ||
-          (item.pending ? '正在读取…' : sizeText(file.size) + (item.text ? ' · ' + item.text.length + ' 字' : ''))
+          (item.pending ? '正在读取…' : item.pdf && !item.text?.trim() ? '扫描件 · 点击识别文字' :
+            sizeText(file.size) + (item.text ? ' · ' + item.text.length + ' 字' : ''))
         const view = btn(
           null,
           [
@@ -183,6 +208,7 @@ export function attachFiles(
   function problem() {
     if (entries.some((x) => x.pending)) return '请等待文件读取完成'
     if (entries.some((x) => x.error)) return '请重试或移除未能读取的文件'
+    if (entries.some(x => x.pdf && !x.text?.trim())) return '请点开扫描件，识别并采用文字后再发送'
     if (entries.reduce((n, x) => n + (x.text?.length || 0), 0) > 180000)
       return '文件文字合计超过 18 万字，请移除部分附件'
     return ''
@@ -234,7 +260,7 @@ export function attachFiles(
     snapshot() {
       // A request owns this batch even after its composer has been cleared.
       const batch = entries.slice()
-      const inputs = batch.filter(x => x.text)
+      const inputs = batch.filter(x => x.text && (!x.pdf || x.text.trim()))
       const pdfs: PDFSource[] = inputs.flatMap((x, slot) =>
         x.pdf && x.text ? [{ ...x.pdf, slot, file: x.file, text: x.text }] : [])
       return {

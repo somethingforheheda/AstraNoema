@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+from pathlib import Path
 
 import pytest
 from conftest import request
@@ -49,7 +50,48 @@ def test_extract_keeps_blank_page_and_raw_file_identity(models):
     }}
     other = c.post("/api/extract", headers=headers, content=document("Harbour west"))
     assert other.json()["pdf"]["digest"] != result.json()["pdf"]["digest"]
-    assert c.post("/api/extract", headers=headers, content=b"broken").status_code == 422
+    bad = c.post("/api/extract", headers=headers, content=b"broken")
+    assert bad.status_code == 422 and "scan" not in bad.json()
+
+
+def test_ocr_eligibility_requires_valid_unencrypted_bounded_pdf(models):
+    _, c, _, _ = models
+    headers = {"Content-Type": "application/octet-stream", "X-Document-Type": "pdf"}
+    for count, encrypted, status in [(2, False, 422), (1, True, 422), (301, False, 413)]:
+        writer = PdfWriter()
+        for _ in range(count):
+            writer.add_blank_page(width=400, height=300)
+        if encrypted:
+            writer.encrypt("example")
+        out = io.BytesIO()
+        writer.write(out)
+        raw = out.getvalue()
+        res = c.post("/api/extract", headers=headers, content=raw)
+        assert res.status_code == status
+        if count == 2:
+            assert res.json()["scan"] == {
+                "digest": hashlib.sha256(raw).hexdigest(), "pageLengths": [0, 0]
+            }
+        else:
+            assert "scan" not in res.json()
+
+
+def test_only_registered_offline_ocr_worker_can_instantiate_wasm(server):
+    _, c, _ = server
+    folder = Path(__file__).resolve().parents[2] / "team" / "static"
+    manifest = json.loads((folder / "chunks.json").read_bytes())
+    worker = manifest["ocrWorker"]
+    assert worker in manifest["files"] and worker not in manifest["preload"]
+    for path in ["/", "/team.js", "/" + manifest["preload"][0], "/bl-FAKE0000.js"]:
+        csp = c.get(path + "?worker=" + worker).headers["content-security-policy"]
+        assert "script-src 'self';" in csp and "unsafe-eval" not in csp
+    response = c.get("/" + worker)
+    assert response.status_code == 200
+    policy = response.headers["content-security-policy"]
+    assert "default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'none'" in policy
+    assert "'unsafe-eval'" not in policy and "'self'" not in policy
+    cached = c.get("/" + worker, headers={"If-None-Match": response.headers["etag"]})
+    assert cached.status_code == 304 and cached.headers["content-security-policy"] == policy
 
 
 def test_multiple_pdfs_unicode_offsets_labels_and_ambiguous_quotes():

@@ -30,6 +30,30 @@ export function readPDFMetadata(data: unknown, text: string): PDFMetadata | unde
   throw Error('未收到有效的 PDF 页码信息，请重新添加文件')
 }
 
+export function emptyPDF(data: unknown) {
+  if (!isRecord(data) || !fingerprint(data.digest) || !Array.isArray(data.pageLengths) ||
+      !validPage(data.pageLengths.length) || !data.pageLengths.every(n => n === 0)) return
+  return {
+    pdf: { digest: data.digest, pageLengths: data.pageLengths as number[] },
+    text: '\n'.repeat(data.pageLengths.length - 1),
+  }
+}
+
+// Keep the OCR qualifier in the actual page text seen by the user and the
+// model. Existing extracted text, physical page numbers and byte digest stay put.
+export function applyPDFScans(pages: readonly string[], scans: ReadonlyMap<number, string>) {
+  const result = pages.slice()
+  for (const [page, text] of scans) {
+    if (!validPage(page) || page > pages.length || pages[page - 1].trim() || !text.trim() || text.includes('\0'))
+      throw Error('识别页与原文件不匹配')
+    result[page - 1] = '【本地 OCR 识别，可能有误，请核对原件】\n' + text.trim()
+  }
+  const pageLengths = result.map(text => Array.from(text).length)
+  if (pageLengths.reduce((total, size) => total + size, 0) >= 170000)
+    throw Error('识别后文字超过 17 万字，请拆分 PDF 或减少页数')
+  return { pages: result, text: result.join('\n'), pageLengths }
+}
+
 // Python counts code points. A surrogate pair must not shift a later page.
 export function splitPDFPages(text: string, lengths: number[]) {
   const chars = Array.from(text)

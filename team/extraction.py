@@ -34,6 +34,13 @@ def extract_text(kind, raw, metadata=None):
                     "digest": hashlib.sha256(raw).hexdigest(),
                     "pageLengths": [len(page) for page in chunks],
                 }
+                # Keep the legacy failure for text-only clients. An interactive
+                # client may offer local OCR for a valid, entirely textless PDF.
+                if chunks and not out.strip():
+                    raise Problem(
+                        "未提取到文本，扫描件可改用图片", 422,
+                        scan={"digest": metadata["pdf"]["digest"], "pageLengths": [0] * len(chunks)},
+                    )
         elif kind == "docx":
             from xml.etree import ElementTree
 

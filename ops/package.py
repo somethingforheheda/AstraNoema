@@ -65,7 +65,7 @@ cache-panel.ts cache-panel-contract.ts cache-panel.css database-style.ts
 chat-api.ts chat-feed.ts chat-history.ts chat-input.ts chat-picker.ts chat-plan-actions.ts chat-plan-details.ts chat-plans.ts chat-toolbar.ts
 sync-session.ts sync-rebase.ts teamspace-recovery.ts sync-teamspace.ts sync-merge.ts sync-transport.ts y-document.ts sync-history.ts
 ai-skills.ts skill-model.ts skill-editor.ts skill-order.ts chat-requests.ts chat-session.ts chat-sources.ts cache-session.ts cache-access.ts indexed-db.ts team-cache.ts recovery.ts mount.ts workspace.ts page-queue.ts features.ts lazy-database.ts chat-view.ts chat-drafts.ts search-cache.ts search-positions.ts search-core.ts search-worker.ts search.ts
-mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts pdf-evidence.ts pdf-reader.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
+mcp-setup.ts connections.css connections.ts mcp-approval.ts ai-config.ts ai-settings-state.ts ai-sources.ts agent-ui.ts answer.ts assistant.ts attachments.ts ocr-worker.ts pdf-libs.d.ts pdf-render.ts pdf-worker.ts pdf-evidence.ts pdf-reader.ts changes.ts chat.ts composer.ts entry.ts equations.ts inline.ts legacy.d.ts login.ts math.ts
 draft.ts draft-model.ts trace.ts mentions.ts agent.css append-preview.ts general-access.ts members.ts member-data.ts page-history.ts net.ts panels.ts page-context.ts portraits.ts portrait-variants.ts portrait-editor.ts portrait.css settings.ts settings.css social-data.ts writing-answer.ts values.ts sidebar-layout.ts sidebar.ts sidebar.css social.ts sync-contract.ts sync.ts tasks.ts team.css team.ts widgets.ts
 """.split()
 TEAM_TESTS = """
@@ -126,6 +126,12 @@ boundless-team/src/tools.json boundless-team/src/worker.rs boundless-team/src/wo
 """.split()
 SOURCE.update({'ops/diagram/'+name for name in ('package.json','package-lock.json','tsconfig.json','worker.ts','build.mjs')})
 SOURCE.update({'tsconfig.media.json','workers/asset-worker.ts'})
+PDF_VENDOR = '''
+LICENSE.cmaps LICENSE.corejs LICENSE.pdfjs LICENSE.tessdata LICENSE.tesseract NOTICE.ocr NOTICE.pdf README.md
+chi_sim.traineddata.gz cmaps.json.gz eng.traineddata.gz pdf.min.mjs pdf.worker.min.mjs
+tesseract-core-lstm.cjs tesseract-core-lstm.wasm.gz
+'''.split()
+SOURCE.update('client/vendor/pdf/'+filename for filename in PDF_VENDOR)
 SOURCE.update({'package-lock.json','ops/team-build.mjs','ops/team-build.ts','ops/engine-build.mjs','ops/engine-build.ts','ops/web-build.ts','tsconfig.json','tsconfig.engine.json','tsconfig.web.json','tsconfig.scripts.json','engine/formula-engine.ts','engine/query.ts','engine/table-interaction.ts','engine/virtual.ts','bench/dataset.ts','bench/team-interactions.mjs','bench/long-document.mjs','bench/priority-open.mjs','bench/semantic-retrieval.py','ops/zh-vectors.py','bench/run-bench.ts','bench/prototypes-compare.ts','pytest.ini','requirements-team.in',
                'requirements-team.txt','requirements-team-dev.txt','docs/team.md','docs/team-validation.md'})
 for prefix,names in [('team/',TEAM),('client/',TEAM_UI),('web/',WEB_TS),('tests/team/',TEAM_TESTS),('lab/',TEAM_LAB),('rust/',RUST_CORE)]:

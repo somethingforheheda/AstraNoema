@@ -64,7 +64,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 def _modules():
     manifest = STATIC / "chunks.json"
     if not manifest.is_file():  # Source-only commands also import the server.
-        return frozenset(), ""
+        return frozenset(), "", None
     if manifest.is_symlink():
         raise RuntimeError("Unexpected team module manifest")
     spec = json.loads(manifest.read_text())
@@ -75,7 +75,10 @@ def _modules():
     if len(modules) != len(entries) or not set(spec["preload"]).issubset(modules):
         raise RuntimeError("Invalid team preloads")
     links = "".join(f'<link rel="modulepreload" href="/{n}">' for n in spec["preload"])
-    return modules, links
+    ocr = spec.get("ocrWorker")
+    if ocr is not None and (not isinstance(ocr, str) or ocr not in modules or ocr in spec["preload"]):
+        raise RuntimeError("Invalid OCR worker")
+    return modules, links, ocr
 
 
 _STATIC_ETAGS = {}
@@ -91,7 +94,11 @@ def _static_etag(path):
     return tag
 
 
-MODULES, PRELOAD = _modules()
+MODULES, PRELOAD, OCR_WORKER = _modules()
+OCR_POLICY = (
+    "default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'none'; "
+    "base-uri 'none'; frame-ancestors 'none'"
+)
 DB_STYLE = _static_etag(WEB / "database.css").strip('"')
 ENTRY = (
     (WEB / "index.html")
@@ -1071,6 +1078,8 @@ async def static(r):
     etag = _static_etag(path)
     policy = "public, max-age=31536000, immutable" if name in MODULES else "public, max-age=0, must-revalidate"
     headers = {"Cache-Control": policy, "ETag": etag}
+    if name == OCR_WORKER and r.scope.get("raw_path") == ("/" + name).encode():
+        r.state.ocr_module = True
     inm = r.headers.get("if-none-match", "")
     if any(t.strip().removeprefix("W/") == etag for t in inm.split(",")):
         return Response(status_code=304, headers=headers)
@@ -1158,6 +1167,9 @@ def app_for(site, *, live_factory=Live, ai_only=False):
                 + "; img-src 'self' blob: data: https:; media-src 'self' blob: https:; frame-src https:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
             }
         )
+        if getattr(request.state, "ocr_module", False) and res.status_code in (200, 206, 304):
+            # Only this static worker can instantiate WASM. It cannot fetch any code or data.
+            res.headers["Content-Security-Policy"] = OCR_POLICY
         return res
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=protect)
