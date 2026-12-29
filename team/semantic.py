@@ -71,11 +71,16 @@ def _dot(a, b):
     return sum(x * y for x, y in zip(a, b))
 
 
-def encode(text):
+def encode(text, *, characters=False):
     if not CJK.search(text) or not (words := vocabulary()):
         return None
     count = packed = 0
-    for token in _tokens(text[:240], words):
+    # A character-only pass avoids full token segmentation work on
+    # a long selection's tail. Both encodings use the same frozen weights.
+    fragment = text[:240]
+    stream = ((piece[1] for ch in fragment if (piece := words.get(ch))) if characters
+              else _tokens(fragment, words))
+    for token in stream:
         packed += token
         count += 1
     if not count:
@@ -86,8 +91,8 @@ def encode(text):
     return (coords, length) if length else None
 
 
-def similarity(query, text):
-    vector = encode(text)
+def similarity(query, text, *, characters=False):
+    vector = encode(text, characters=characters)
     if not vector:
         return 0.0
     return _dot(query[0], vector[0]) / (query[1] * vector[1])
