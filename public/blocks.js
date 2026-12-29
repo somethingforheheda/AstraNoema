@@ -1,6 +1,6 @@
 // Auto-generated from web/blocks.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, undo, canEditStructure, canArrangeDatabase} from './state.js'
-import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
+import {block, blockTrees, blockRemoval, normalizeColumnGroups, duplicateTrees, indentTrees, shiftSelectedBlocks, trashPage, trashDatabase, trashDetachedTable, clamp, clone, same, uid, colors, safeURL, sameBlockSlot, newView} from './model.js'
 import {$, $$, div, span, btn, ib, stop, toast, hasPop, isModal, L, copyText, confirmAction, pop} from './ui.js'
 import {plain, textHTML, cleanHTML, attachmentURL, colorList, privateRefs} from './rich.js'
 import {toMarkdown} from './transfer.js'
@@ -324,9 +324,40 @@ function readBlockClipboard(clip, p) {
   for (const item of out) if (!item.columns) delete item.columnCount;
   return out;
 }
-const protectedBlock = (b) => ["database", "page", "link"].includes(b.type);
+const protectedTypes = ["database", "page", "link"];
+const protectedBlock = (b) => protectedTypes.includes(b.type);
+function fixedBlock(p, b) {
+  return protectedBlock(b) && (!canEditStructure(p) || b.type === "database" && !canArrangeDatabase(b.db, p));
+}
+function canArrangeBlocks(p, blocks) {
+  return !S.team || !blocks.some((b) => fixedBlock(p, b));
+}
 function canEditBlockTree(p, roots) {
+  return !S.team || canArrangeBlocks(p, blockTrees(p.blocks, roots));
+}
+function canRemoveBlockTree(p, roots) {
   return canEditStructure(p) || !blockTrees(p.blocks, roots).some(protectedBlock);
+}
+function canReorderBlocks(p, ordered) {
+  if (canEditStructure(p)) return true;
+  return protectedTypes.every((type) => {
+    const prior = p.blocks.filter((b) => b.type === type);
+    let index = 0;
+    return ordered.every((b) => b.type !== type || b === prior[index++]) && index === prior.length;
+  });
+}
+function canDetachColumns(p, items, keepRatio = true) {
+  if (!S.team || !items.some((b) => b.columns)) return true;
+  const affected = new Set(items.map((b) => b.columns).filter(Boolean)), removed = new Set(items);
+  const others = p.blocks.filter((b) => b.columns && affected.has(b.columns) && !removed.has(b));
+  if (canArrangeBlocks(p, others)) return true;
+  const ratios = /* @__PURE__ */ new Map();
+  if (keepRatio) for (const b of p.blocks) {
+    if (b.columns && typeof b.columnRatio === "number" && !ratios.has(b.columns)) ratios.set(b.columns, b.columnRatio);
+  }
+  const next = others.map((b) => ({ ...b }));
+  normalizeColumnGroups(next, ratios);
+  return others.every((b, i) => !fixedBlock(p, b) || same(b, next[i]));
 }
 const protectedRef = (b) => !!(privateRefs(b.html) || b.cells?.some((row) => row.some((cell) => privateRefs(cell))));
 function requiresOriginal(blocks) {
@@ -366,6 +397,7 @@ function removeBlocks(p, roots, focus = false) {
   const plan = blockRemoval(S.doc, p, roots);
   const { items, children: pages, detached, sources } = plan;
   if (!items.length || !canEditStructure(p) && items.some(protectedBlock) || requiresOriginal(items)) return;
+  if (!canDetachColumns(p, items, false)) return toast(L("\u8BF7\u4FDD\u7559\u53D7\u4FDD\u62A4\u533A\u5757\u6240\u5728\u7684\u5206\u680F", "Keep the columns containing protected blocks."));
   const retainParent = () => !!S.team && S.team.info.areas?.[p.id] !== "mine";
   const keepParent = retainParent();
   const team = S.team;
@@ -388,7 +420,7 @@ function removeBlocks(p, roots, focus = false) {
   const run2 = () => {
     const doc = S.doc;
     const live = doc && blockRemoval(doc, p, roots);
-    if (!doc || !live || doc.pages[p.id] !== p || p.locked || !canEditBlockTree(p, roots) || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || dbs.some((b) => !eligible(doc.dbs[b.db], true)) || removalKeys.some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
+    if (!doc || !live || doc.pages[p.id] !== p || p.locked || S.team && !S.team.canEdit(p) || !canRemoveBlockTree(p, roots) || !canDetachColumns(p, live.items, false) || retainParent() !== keepParent || orphans.some((d) => !eligible(d)) || dbs.some((b) => !eligible(doc.dbs[b.db], true)) || removalKeys.some((k) => live[k].length !== plan[k].length || live[k].some((b, i) => b !== plan[k][i]))) {
       release();
       return toast(L("\u9875\u9762\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "The page changed. Select the blocks again."));
     }
@@ -453,11 +485,15 @@ function run(p, items, command) {
     copyText(markdown(p, tree));
     return;
   }
-  if (p.locked) return;
-  if (command !== "up" && command !== "down" && !canEditStructure(p) && (typeof command === "function" ? items : tree).some(protectedBlock)) return;
+  if (p.locked || S.team && !S.team.canEdit(p)) return;
   if (command === "delete") return removeBlocks(p, items);
   const doc = S.doc;
   if (command === "duplicate" && !doc) return;
+  let ordered;
+  if (command === "up" || command === "down") {
+    ordered = p.blocks.slice();
+    if (!shiftSelectedBlocks(ordered, items, command === "up" ? -1 : 1) || !canReorderBlocks(p, ordered)) return;
+  } else if (!canArrangeBlocks(p, typeof command === "function" ? items : tree)) return;
   release();
   let after, chosen = items;
   change(title(p), () => {
@@ -467,8 +503,8 @@ function run(p, items, command) {
     } else if (command === "indent" || command === "outdent") {
       indentTrees(p.blocks, tree, command === "outdent" ? -1 : 1);
       after = [items[0], items.at(-1)];
-    } else if (command === "up" || command === "down") {
-      shiftSelectedBlocks(p.blocks, items, command === "up" ? -1 : 1);
+    } else if (ordered) {
+      p.blocks = ordered;
       after = [items[0], items.at(-1)];
     } else if (typeof command === "function") {
       for (const b of items) command(b);
@@ -504,9 +540,9 @@ function selectBlocks(p, first, last = first, ids = null) {
     !editTree ? null : ib("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => run(p, items, "duplicate")),
     ib("code", L("\u590D\u5236\u4E3A Markdown", "Copy as Markdown"), () => run(p, items, "copy")),
     p.locked ? null : [
-      !canEditStructure(p) && items.some(protectedBlock) ? null : ib("palette", L("\u989C\u8272", "Color"), (_e, t) => {
-        const first2 = items[0], same = items.every((b) => b.color === first2.color && !!b.bg === !!first2.bg);
-        const active2 = same ? { fg: first2.bg ? "" : first2.color || "", bg: first2.bg ? first2.color || "" : "" } : void 0;
+      !canArrangeBlocks(p, items) ? null : ib("palette", L("\u989C\u8272", "Color"), (_e, t) => {
+        const first2 = items[0], same2 = items.every((b) => b.color === first2.color && !!b.bg === !!first2.bg);
+        const active2 = same2 ? { fg: first2.bg ? "" : first2.color || "", bg: first2.bg ? first2.color || "" : "" } : void 0;
         pop(
           t,
           colorList((color2, bg) => run(p, items, (b) => {
@@ -518,7 +554,7 @@ function selectBlocks(p, first, last = first, ids = null) {
       }),
       ib("sortUp", L("\u4E0A\u79FB", "Move up"), () => run(p, items, "up")),
       ib("sortDown", L("\u4E0B\u79FB", "Move down"), () => run(p, items, "down")),
-      editTree ? ib("trash", L("\u5220\u9664", "Delete"), () => run(p, items, "delete")) : null
+      canRemoveBlockTree(p, items) ? ib("trash", L("\u5220\u9664", "Delete"), () => run(p, items, "delete")) : null
     ],
     ib("x", L("\u53D6\u6D88\u9009\u62E9", "Deselect"), release)
   );
@@ -821,4 +857,4 @@ function beginMarquee(e) {
     }
   });
 }
-export {BLOCK_CLIP, blockHits, canEditBlockTree, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, requiresOriginal, selectBlocks, setupSelection}
+export {BLOCK_CLIP, blockHits, canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, canReorderBlocks, copiedHTML, mountedBlocks, paragraphNodes, plainParagraph, readBlockClipboard, removeBlocks, requiresOriginal, selectBlocks, setupSelection}

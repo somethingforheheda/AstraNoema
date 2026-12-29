@@ -1,13 +1,13 @@
 // Auto-generated from web/editor-structure.ts by ops/web-build.ts. Do not edit directly.
 import {commandQuery} from './editor-commands.js'
-import {S, change, title, pageURL, canEditStructure, viewOwner, afterPageSave} from './state.js'
-import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
+import {S, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave} from './state.js'
+import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, sameBlockSlot, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot, inheritSlot, slotOf, MAX_LEVELS, nestedSlots, levelOf, removeLevel} from './page-layout.js'
 import {plain, colorList} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canEditBlockTree, requiresOriginal} from './blocks.js'
+import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 const isElement = (v) => v instanceof HTMLElement;
@@ -137,7 +137,7 @@ function createEditorStructure(host) {
   }
   function canRelocate(p, blocks) {
     const { doc, team } = S;
-    if (!doc || doc.pages[p.id] !== p || trashed(doc, p)) return false;
+    if (!doc || doc.pages[p.id] !== p || trashed(doc, p) || !canDetachColumns(p, blocks)) return false;
     for (const node of blocks) {
       if (node.type === "database" && !node.linked && node.db) {
         if (team) {
@@ -309,7 +309,7 @@ function createEditorStructure(host) {
         }, true, page);
       }), { fg: b.bg ? "" : b.color || "", bg: b.bg ? b.color || "" : "" }), { mobileSheet: true })
     ] : [];
-    if (editable && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS - 1) {
+    if (editTree && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS - 1) {
       presentation.push(submenu("panel", L("\u5D4C\u5957\u5206\u680F", "Nest columns"), () => [2, 3, 4, 5, 6].map((count) => item("panel", L(count + " \u680F", count + " columns"), () => act((page, block2) => nestColumns(page, block2, count)))), { mobileSheet: true }));
     }
     const docWidth = editable ? host.element(p, b)?.closest(".doc")?.clientWidth ?? 0 : 0;
@@ -325,10 +325,11 @@ function createEditorStructure(host) {
     if (editTree) {
       editingActions.push(
         item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => act(duplicateBlock)),
-        item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => act(moveBlock)),
-        item("trash", L("\u5220\u9664\u533A\u5757", "Delete block"), () => act(host.removeBlock), null, "danger")
+        item("corner", L("\u79FB\u52A8\u5230", "Move to"), () => act(moveBlock))
       );
     }
+    if (editable && canRemoveBlockTree(p, [b]))
+      editingActions.push(item("trash", L("\u5220\u9664\u533A\u5757", "Delete block"), () => act(host.removeBlock), null, "danger"));
     const collaboration = team?.collaboration ? team.collaboration.filter(isElement) : [item("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => host.openComments(p, b, quoted?.text))];
     const ai = (team?.ai ?? []).filter(isElement);
     const extra = [
@@ -338,8 +339,10 @@ function createEditorStructure(host) {
       editable && b.columns ? item("text", L("\u53D6\u6D88\u5206\u680F", "Remove columns"), () => {
         const depth = nestedSlots(b).length;
         const group = levelOf(b, depth)?.id;
-        if (group && host.blockEditable(p, b)) change(title(p), () => {
-          const targets = p.blocks.filter((x) => x.columns === b.columns && levelOf(x, depth)?.id === group);
+        if (!group || !host.blockEditable(p, b)) return;
+        const targets = p.blocks.filter((x) => x.columns === b.columns && levelOf(x, depth)?.id === group);
+        if (!canArrangeBlocks(p, targets)) return toast(L("\u8BF7\u4FDD\u7559\u53D7\u4FDD\u62A4\u533A\u5757\u6240\u5728\u7684\u5206\u680F", "Keep the columns containing protected blocks."));
+        change(title(p), () => {
           for (const x of targets) removeLevel(x, depth);
         }, true, p);
       }) : null
@@ -429,22 +432,31 @@ function createEditorStructure(host) {
   }
   function linkDatabase(p, b, opts = {}) {
     const doc = S.doc;
-    if (!doc) return;
-    const dbs = Object.values(doc.dbs).filter((db) => !db.trash && !trashed(doc, doc.pages[db.page]));
+    if (!doc || !canEditStructure(p) || !canInsertAt(p, b, opts.source)) return;
+    const ownsView = viewOwner();
+    const available = (db) => {
+      const current = S.doc, source = current?.pages[db.page];
+      return !!current && !!source && !db.trash && !trashed(current, source) && canArrangeDatabase(db.id, source);
+    };
+    const dbs = Object.values(doc.dbs).filter(available);
     modal([
       modalHead(L("\u9009\u62E9\u6570\u636E\u6E90", "Select a data source")),
       div("modal-body", dbs.length ? dbs.map((db) => item("table", db.title || title(doc.pages[db.page]), () => {
+        if (!ownsView()) return;
+        const liveDoc = S.doc, current = liveDoc?.dbs[db.id];
+        if (!liveDoc || !current || !available(current) || !canEditStructure(p) || !canInsertAt(p, b, opts.source)) {
+          toast(L("\u63D2\u5165\u4F4D\u7F6E\u6216\u6570\u636E\u6E90\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9", "The insertion point or source access changed. Choose again."));
+          return;
+        }
         closeModal();
-        const liveDoc = S.doc;
-        if (!liveDoc) return;
-        const view = clone(sourceBlock(liveDoc, db)?.views?.[0] || newView());
+        const view = clone(sourceBlock(liveDoc, current)?.views?.[0] || newView());
         view.id = uid();
-        putBlock(p, b, block("database", "", { db: db.id, linked: true, views: [view] }), opts);
-      }, title(doc.pages[db.page]))) : note(L("\u8BF7\u5148\u65B0\u5EFA\u4E00\u4E2A\u6570\u636E\u5E93\u3002", "Create a database first.")))
+        putBlock(p, b, block("database", "", { db: current.id, linked: true, views: [view] }), opts);
+      }, title(doc.pages[db.page]))) : note(L("\u6682\u65E0\u53EF\u5173\u8054\u7684\u6570\u636E\u6E90\uFF0C\u8BF7\u5148\u65B0\u5EFA\u6570\u636E\u5E93\u6216\u53D6\u5F97\u7F16\u8F91\u6743\u9650\u3002", "No available sources. Create a database or request edit access.")))
     ], { width: 470 });
   }
   function nestColumns(p, b, count) {
-    if (!host.blockEditable(p, b) || !b.columns || b.depth || nestedSlots(b).length >= MAX_LEVELS - 1) return;
+    if (!host.blockEditable(p, b) || !b.columns || b.depth || nestedSlots(b).length >= MAX_LEVELS - 1 || !canEditBlockTree(p, [b])) return;
     const run = host.subtree(p, b);
     const path = nestedSlots(b), id = uid(), widths = Array(count).fill(1);
     const created = Array.from({ length: count - 1 }, (_, i) => block("text", "", { ...slotOf(b), columnPath: [...path, { id, side: i + 1, widths }] }));
@@ -575,9 +587,13 @@ function createEditorStructure(host) {
       stop(e);
       const source = host.byId(p, S.drag.id);
       S.drag = null;
-      if (!source || !host.blockEditable(p, b)) return;
+      if (!source || !host.blockEditable(p, b) || !host.blockEditable(p, source)) return;
       const items = host.subtree(p, source);
       if (items.includes(b)) return;
+      if (!canArrangeBlocks(p, items) || side && !canEditBlockTree(p, [b]) || (side || !sameBlockSlot(source, b)) && !canDetachColumns(p, items)) {
+        toast(L("\u6B64\u64CD\u4F5C\u4F1A\u6539\u53D8\u53D7\u4FDD\u62A4\u7684\u533A\u5757\uFF0C\u5DF2\u4FDD\u7559\u539F\u4F4D\u7F6E", "This would change protected blocks. Kept the original position."));
+        return;
+      }
       const shift = (b.depth || 0) - (source.depth || 0);
       if (items.some((x) => (x.depth || 0) + shift > 8)) {
         toast(L("\u6B64\u5904\u7F29\u8FDB\u8FC7\u6DF1\uFF0C\u5DF2\u4FDD\u7559\u539F\u4F4D\u7F6E", "Too deeply nested. Blocks left in place."));

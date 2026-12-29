@@ -1,6 +1,6 @@
 import type {Block,Database,MediaRef,Page,TeamSession,View} from './types.js'
 import {S,change,title,undo,canEditStructure,canArrangeDatabase} from './state.js'
-import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp,clone,uid,colors,safeURL,sameBlockSlot,newView} from './model.js'
+import {block,blockTrees,blockRemoval,normalizeColumnGroups,duplicateTrees,indentTrees,shiftSelectedBlocks,trashPage,trashDatabase,trashDetachedTable,clamp,clone,same,uid,colors,safeURL,sameBlockSlot,newView} from './model.js'
 import {$,$$,div,span,btn,ib,stop,toast,hasPop,isModal,L,copyText,confirmAction,pop} from './ui.js'
 import {plain,textHTML,cleanHTML,attachmentURL,colorList,privateRefs} from './rich.js'
 import {toMarkdown} from './transfer.js'
@@ -285,11 +285,45 @@ export function readBlockClipboard(clip:DataTransfer|null,p:Page|null|undefined)
   for(const item of out)if(!item.columns)delete item.columnCount
   return out
 }
-// A public or content-only editor must preserve database, page and link
-// blocks, including any nested under the selected roots.
-const protectedBlock=(b:Block)=>['database','page','link'].includes(b.type)
+// Page access covers reordering and removing local links. Changing a
+// database block's contents or layout also needs access to its source.
+const protectedTypes=['database','page','link']
+const protectedBlock=(b:Block)=>protectedTypes.includes(b.type)
+function fixedBlock(p:Page,b:Block){
+  return protectedBlock(b)&&(!canEditStructure(p)||b.type==='database'&&!canArrangeDatabase(b.db,p))
+}
+export function canArrangeBlocks(p:Page,blocks:readonly Block[]){
+  return !S.team||!blocks.some(b=>fixedBlock(p,b))
+}
 export function canEditBlockTree(p:Page,roots:Block[]){
+  return !S.team||canArrangeBlocks(p,blockTrees(p.blocks,roots))
+}
+export function canRemoveBlockTree(p:Page,roots:Block[]){
   return canEditStructure(p)||!blockTrees(p.blocks,roots).some(protectedBlock)
+}
+// A content-only writer can move ordinary prose across a protected item.
+// The server compares each kind of protected block in its original order.
+export function canReorderBlocks(p:Page,ordered:readonly Block[]){
+  if(canEditStructure(p))return true
+  return protectedTypes.every(type=>{
+    const prior=p.blocks.filter(b=>b.type===type)
+    let index=0
+    return ordered.every(b=>b.type!==type||b===prior[index++])&&index===prior.length
+  })
+}
+// Detaching the last item in a lane can also reformat a protected sibling.
+export function canDetachColumns(p:Page,items:readonly Block[],keepRatio=true){
+  if(!S.team||!items.some(b=>b.columns))return true
+  const affected=new Set(items.map(b=>b.columns).filter(Boolean)),removed=new Set(items)
+  const others=p.blocks.filter(b=>b.columns&&affected.has(b.columns)&&!removed.has(b))
+  if(canArrangeBlocks(p,others))return true
+  const ratios=new Map<NonNullable<Block['columns']>,number>()
+  if(keepRatio)for(const b of p.blocks){
+    if(b.columns&&typeof b.columnRatio==='number'&&!ratios.has(b.columns))ratios.set(b.columns,b.columnRatio)
+  }
+  const next=others.map(b=>({...b}))
+  normalizeColumnGroups(next,ratios)
+  return others.every((b,i)=>!fixedBlock(p,b)||same(b,next[i]))
 }
 const protectedRef=(b:Block)=>!!(privateRefs(b.html)||b.cells?.some(row=>row.some(cell=>privateRefs(cell))))
 export function requiresOriginal(blocks:readonly Block[]):boolean{
@@ -333,6 +367,7 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
   const plan:Removal=blockRemoval(S.doc,p,roots)
   const {items,children:pages,detached,sources}=plan
   if(!items.length||!canEditStructure(p)&&items.some(protectedBlock)||requiresOriginal(items))return
+  if(!canDetachColumns(p,items,false))return toast(L('请保留受保护区块所在的分栏','Keep the columns containing protected blocks.'))
   // A child on a shared page can depend on the parent for its readers'
   // permissions. Removing a block must not revoke their access.
   const retainParent=()=>!!S.team&&S.team.info.areas?.[p.id]!=='mine'
@@ -358,7 +393,8 @@ export function removeBlocks(p:Page,roots:Block[],focus=false){
   const run=()=>{
     const doc=S.doc
     const live:Removal|null=doc&&blockRemoval(doc,p,roots)
-    if(!doc||!live||doc.pages[p.id]!==p||p.locked||!canEditBlockTree(p,roots)||retainParent()!==keepParent||orphans.some(d=>!eligible(d))||
+    if(!doc||!live||doc.pages[p.id]!==p||p.locked||S.team&&!S.team.canEdit(p)||!canRemoveBlockTree(p,roots)||
+      !canDetachColumns(p,live.items,false)||retainParent()!==keepParent||orphans.some(d=>!eligible(d))||
       dbs.some(b=>!eligible(doc.dbs[b.db],true))||removalKeys.some(k=>
       live[k].length!==plan[k].length||live[k].some((b,i)=>b!==plan[k][i]))){
       release()
@@ -422,12 +458,15 @@ function run(p:Page,items:Block[],command:BlockCommand){
   const start=p.blocks.indexOf(tree[0]),last=p.blocks.indexOf(tail)
   if(start<0||last<0)return release()
   if(command==='copy'){copyText(markdown(p,tree));return}
-  if(p.locked)return
-  if(command!=='up'&&command!=='down'&&!canEditStructure(p)&&
-    (typeof command==='function'?items:tree).some(protectedBlock))return
+  if(p.locked||S.team&&!S.team.canEdit(p))return
   if(command==='delete')return removeBlocks(p,items)
   const doc=S.doc
   if(command==='duplicate'&&!doc)return
+  let ordered:Block[]|undefined
+  if(command==='up'||command==='down'){
+    ordered=p.blocks.slice()
+    if(!shiftSelectedBlocks(ordered,items,command==='up'?-1:1)||!canReorderBlocks(p,ordered))return
+  }else if(!canArrangeBlocks(p,typeof command==='function'?items:tree))return
   release()
   let after:[Block,Block|undefined]|undefined,chosen=items
   change(title(p),()=>{
@@ -437,8 +476,8 @@ function run(p:Page,items:Block[],command:BlockCommand){
     }else if(command==='indent'||command==='outdent'){
       indentTrees(p.blocks,tree,command==='outdent'?-1:1)
       after=[items[0],items.at(-1)]
-    }else if(command==='up'||command==='down'){
-      shiftSelectedBlocks(p.blocks,items,command==='up'?-1:1)
+    }else if(ordered){
+      p.blocks=ordered
       after=[items[0],items.at(-1)]
     }else if(typeof command==='function'){
       for(const b of items)command(b)
@@ -472,7 +511,7 @@ export function selectBlocks(p:Page,first:Block|undefined,last=first,ids:Iterabl
     !editTree?null:ib('corner',L('移动到','Move to'),()=>S.moveBlocks?.(p,items)),
     !editTree?null:ib('duplicate',L('创建副本','Duplicate'),()=>run(p,items,'duplicate')),
     ib('code',L('复制为 Markdown','Copy as Markdown'),()=>run(p,items,'copy')),
-    p.locked?null:[!canEditStructure(p)&&items.some(protectedBlock)?null:ib('palette',L('颜色','Color'),(_e:MouseEvent,t:HTMLButtonElement)=>{
+    p.locked?null:[!canArrangeBlocks(p,items)?null:ib('palette',L('颜色','Color'),(_e:MouseEvent,t:HTMLButtonElement)=>{
       const first=items[0],same=items.every(b=>b.color===first.color&&!!b.bg===!!first.bg)
       const active=same?{fg:first.bg?'':first.color||'',bg:first.bg?first.color||'':''}:undefined
       pop(t,colorList((color:string,bg:boolean)=>run(p,items,b=>{b.color=color;b.bg=!!color&&bg}),active),
@@ -480,7 +519,7 @@ export function selectBlocks(p:Page,first:Block|undefined,last=first,ids:Iterabl
     }),
     ib('sortUp',L('上移','Move up'),()=>run(p,items,'up')),
     ib('sortDown',L('下移','Move down'),()=>run(p,items,'down')),
-    editTree?ib('trash',L('删除','Delete'),()=>run(p,items,'delete')):null],
+    canRemoveBlockTree(p,items)?ib('trash',L('删除','Delete'),()=>run(p,items,'delete')):null],
     ib('x',L('取消选择','Deselect'),release))
   document.body.append(bar)
   const rect=node(p,items[0])?.closest('.scroller')?.getBoundingClientRect()

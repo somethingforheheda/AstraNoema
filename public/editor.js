@@ -6,7 +6,7 @@ import {cleanHTML, fillRich, plain, privateRefs, textHTML, saveRange, restoreRan
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection, removeBlocks, canEditBlockTree, readBlockClipboard, copiedHTML, mountedBlocks, plainParagraph, paragraphNodes} from './blocks.js'
+import {setupSelection, removeBlocks, canEditBlockTree, canArrangeBlocks, canReorderBlocks, readBlockClipboard, copiedHTML, mountedBlocks, plainParagraph, paragraphNodes} from './blocks.js'
 import {mediaBlock, mediaPicker, previewNode, lightbox, insertMedia, mediaKind, linkMedia, embedURL} from './media.js'
 import {clearSlot, inheritSlot, slotOf, sameLane, partition, resizePair, tracks, setWeights} from './page-layout.js'
 import {moving, animateUI} from './motion.js'
@@ -354,7 +354,7 @@ function blockKey(e, p, b, el) {
     if (e.shiftKey && ["ArrowUp", "ArrowDown"].includes(key)) {
       stop(e);
       const ordered = p.blocks.slice();
-      if (!shiftBlockSubtree(ordered, index, key === "ArrowUp" ? -1 : 1)) return;
+      if (!shiftBlockSubtree(ordered, index, key === "ArrowUp" ? -1 : 1) || !canReorderBlocks(p, ordered)) return;
       change(title(p), () => {
         p.blocks = ordered;
       }, true, p);
@@ -818,7 +818,7 @@ function laneDivider(p, grid, g, index) {
   };
   show(g.weights);
   const commit = (weights) => {
-    if (!grid.isConnected || !blockEditable(p, g.items[0]) || !canEditStructure(p)) return;
+    if (!grid.isConnected || !blockEditable(p, g.items[0]) || !canEditStructure(p) || !canArrangeBlocks(p, g.items)) return;
     const at = p.blocks.indexOf(g.items[0]);
     if (g.items.some((b, i) => p.blocks[at + i] !== b)) return;
     change(title(p), () => {
@@ -905,11 +905,12 @@ function renderBlocks(p) {
       const grid = div("columns columns-" + group.lanes.length);
       grid.dataset.level = String(depth);
       grid.style.gridTemplateColumns = tracks(group.weights);
+      const resizable = !p.locked && canEditStructure(p) && canArrangeBlocks(p, group.items);
       group.lanes.forEach((lane, i) => {
         const column = div("column");
         draw(lane, column, depth + 1);
         grid.append(column);
-        if (i < group.lanes.length - 1 && !p.locked && canEditStructure(p))
+        if (i < group.lanes.length - 1 && resizable)
           column.append(laneDivider(p, grid, group, i));
       });
       parent.append(grid);

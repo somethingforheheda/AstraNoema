@@ -796,3 +796,100 @@ test('history preserves live private slots and restricted views, waits for save 
     assert.equal(undone.coverMode, 'fill')
   })
 })
+
+test('link picker and block operations respect the source even when the host is fully editable', async () => {
+  await run(async ({ page, open, update, grant, read, save }) => {
+    await update(({ pages: { mirror } }) => {
+      mirror.blocks = [
+        { id: 'intro', type: 'text', html: 'Original' },
+        { id: 'fold', type: 'toggle', html: 'Parent' },
+        { ...mirror.blocks[0], depth: 1 },
+        { id: 'blank', type: 'text', html: '' },
+      ]
+      return { pages: { mirror } }
+    })
+    await grant('mirror', 5)
+    await grant('host', 3)
+    await open('mirror')
+    const view = page.locator('[data-bid=mirror_grid]')
+    await view.hover({ position: { x: 2, y: 2 } })
+    await view.locator(':scope > .block-handle .grip').click()
+    const menu = page.locator('#pop .block-menu-actions .item')
+    await menu.filter({ hasText: '删除区块' }).waitFor()
+    assert.equal(await menu.filter({ hasText: /创建副本|移动到/ }).count(), 0)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-bid=fold] .rich').press('Tab')
+    await page.locator('[data-bid=blank] .rich').click()
+    await page.keyboard.insertText('/关联数据库')
+    await page.locator('#pop .item').filter({ hasText: '关联数据库视图' }).click()
+    const sources = page.locator('#dialog .modal .item')
+    await sources.filter({ hasText: 'Projects' }).waitFor()
+    assert.equal(await sources.filter({ hasText: 'Tickets' }).count(), 0)
+    // The selected source loses its structure permission with the picker open.
+    const changed = page.waitForResponse(async r => r.url().endsWith('/api/team') &&
+      r.request().postDataJSON()?.action === 'sync' && (await r.json()).dbRoles?.projects === 3)
+    await grant('target', 3)
+    await changed
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const choice = sources.filter({ hasText: 'Projects' })
+    if (await choice.isVisible()) {
+      await choice.click()
+      await page.locator('#toast').getByText(/权限已变化/).waitFor()
+    }
+    await page.keyboard.press('Escape')
+    const current = (await read()).pages.mirror
+    assert.equal(current.blocks[2].depth, 1)
+    assert.deepEqual(current.blocks.filter(b => b.type === 'database').map(b => b.db), ['source'])
+    await view.hover({ position: { x: 2, y: 2 } })
+    await view.locator(':scope > .block-handle .grip').click()
+    const removed = await save(() => menu.filter({ hasText: '删除区块' }).click())
+    assert.ok(!removed.pages.mirror.blocks.some(b => b.db === 'source'))
+    assert.equal(removed.dbs.source.trash, undefined)
+    assert.equal(removed.pages.host.blocks[0].db, 'source')
+  })
+})
+
+test('a content-only writer may move paragraphs but cannot reorder nested links or split their columns', async () => {
+  await run(async ({ page, open, grant, update, save, read }) => {
+    await update(({ pages: { ticket } }) => {
+      ticket.blocks.push(
+        { id: 'link', type: 'link', page: 'target', html: '' },
+        { id: 'first', type: 'toggle', html: 'First' },
+        { id: 'a', depth: 1, type: 'link', page: 'target', html: '' },
+        { id: 'second', type: 'toggle', html: 'Second' },
+        { id: 'b', depth: 1, type: 'link', page: 'target', html: '' },
+      )
+      return { pages: { ticket } }
+    })
+    await grant('host', 3)
+    await open('ticket')
+    const ids = () => page.locator('#scroll .block[data-bid]').evaluateAll(els => els.map(el => el.dataset.bid))
+    const original = await ids()
+    const attempts = []
+    page.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') attempts.push(r.method())
+    })
+    const first = page.locator('[data-bid=first] .rich')
+    await first.press('Meta+Shift+ArrowDown')
+    assert.deepEqual(await ids(), original)
+    await first.press('Escape')
+    await page.locator('.block-toolbar [aria-label="下移"]').click()
+    assert.deepEqual(await ids(), original)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-bid=content] .grip').evaluate(grip => {
+      const target = document.querySelector('[data-bid=link]')
+      const rect = target.getBoundingClientRect()
+      const init = { bubbles: true, cancelable: true, dataTransfer: new DataTransfer(), clientX: rect.left + 4, clientY: rect.top + 10 }
+      grip.dispatchEvent(new DragEvent('dragstart', init))
+      target.dispatchEvent(new DragEvent('dragover', init))
+      target.dispatchEvent(new DragEvent('drop', init))
+      grip.dispatchEvent(new DragEvent('dragend', init))
+    })
+    await page.locator('#toast').getByText(/已保留原位置/).waitFor()
+    assert.equal(await page.locator('#scroll .columns').count(), 0)
+    assert.deepEqual((await read()).pages.ticket.blocks.map(b => b.id), original)
+    assert.deepEqual(attempts, [])
+    const permitted = await save(() => page.locator('[data-bid=content] .rich').press('Meta+Shift+ArrowDown'))
+    assert.deepEqual(permitted.pages.ticket.blocks.map(b => b.id), ['link', 'content', 'first', 'a', 'second', 'b'])
+  })
+})

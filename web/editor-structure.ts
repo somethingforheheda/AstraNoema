@@ -5,14 +5,14 @@
 import type {Block, Column, Database, MediaRef, Page, View} from './types.js'
 import type {ChildContent, ColumnPlacementResult, InsertKindOptions, PopoverBox, RectLike} from './editor-commands.js'
 import {commandQuery} from './editor-commands.js'
-import {S, change, title, pageURL, canEditStructure, viewOwner, afterPageSave} from './state.js'
-import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, dayKey, uid, clone, safeURL} from './model.js'
+import {S, change, title, pageURL, canEditStructure, canArrangeDatabase, viewOwner, afterPageSave} from './state.js'
+import {newPage, block, blockTrees, normalizeColumnGroups, ancestors, trashed, blockSubtreeEnd, extractTrees, duplicateTrees, newView, createDB, col, layouts, sourceBlock, sameBlockSlot, dayKey, uid, clone, safeURL} from './model.js'
 import {$$, div, span, append, icon, input, label, item, line, note, pop, submenu, closeFlyout, pos, modal, modalHead, closeModal, promptText, copyText, toast, L, pref, preferences, stop, prettyTime, dismiss} from './ui.js'
 import {clearSlot,inheritSlot,slotOf,MAX_LEVELS,nestedSlots,levelOf,removeLevel} from './page-layout.js'
 import {plain, colorList} from './rich.js'
 import {widgetSettings} from './page-widgets.js'
 import {simpleData} from './simple.js'
-import {canEditBlockTree, requiresOriginal} from './blocks.js'
+import {canArrangeBlocks, canDetachColumns, canEditBlockTree, canRemoveBlockTree, requiresOriginal} from './blocks.js'
 import {pickBlockMedia, insertMedia} from './media.js'
 import {touchMove, markEdge} from './motion.js'
 
@@ -241,7 +241,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
   // inherited access, so the whole subtree must be eligible before moving it.
   function canRelocate(p: EditorPage, blocks: readonly Block[]): boolean {
     const {doc,team} = S
-    if(!doc || doc.pages[p.id] !== p || trashed(doc,p))return false
+    if(!doc || doc.pages[p.id] !== p || trashed(doc,p) || !canDetachColumns(p,blocks))return false
     for(const node of blocks){
       if(node.type === 'database' && !node.linked && node.db){
         if(team){
@@ -426,7 +426,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
         change(title(page), () => {block.color = c; block.bg = !!c && bg}, true, page)
       }), {fg: b.bg ? '' : b.color || '', bg: b.bg ? b.color || '' : ''}), {mobileSheet: true}),
     ] : []
-    if(editable && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS-1){
+    if(editTree && b.columns && !b.depth && nestedSlots(b).length < MAX_LEVELS-1){
       presentation.push(submenu('panel',L('嵌套分栏','Nest columns'),()=>[2,3,4,5,6].map(count=>
         item('panel',L(count+' 栏',count+' columns'),()=>act((page,block)=>nestColumns(page,block,count)))),{mobileSheet:true}))
     }
@@ -444,9 +444,10 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       editingActions.push(
         item('duplicate', L('创建副本', 'Duplicate'), () => act(duplicateBlock)),
         item('corner', L('移动到', 'Move to'), () => act(moveBlock)),
-        item('trash', L('删除区块', 'Delete block'), () => act(host.removeBlock), null, 'danger'),
       )
     }
+    if(editable && canRemoveBlockTree(p,[b]))
+      editingActions.push(item('trash', L('删除区块', 'Delete block'), () => act(host.removeBlock), null, 'danger'))
     const collaboration: HTMLElement[] = team?.collaboration ? team.collaboration.filter(isElement) : [item('comment', L('添加评论', 'Comment'), () => host.openComments(p, b, quoted?.text))]
     const ai: HTMLElement[] = (team?.ai ?? []).filter(isElement)
     const extra: HTMLElement[] = [
@@ -456,10 +457,10 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       editable && b.columns ? item('text', L('取消分栏', 'Remove columns'), () => {
         const depth=nestedSlots(b).length
         const group=levelOf(b,depth)?.id
-        if(group && host.blockEditable(p,b))change(title(p), () => {
-          const targets=p.blocks.filter(x=>x.columns===b.columns&&levelOf(x,depth)?.id===group)
-          for(const x of targets)removeLevel(x,depth)
-        },true,p)
+        if(!group || !host.blockEditable(p,b))return
+        const targets=p.blocks.filter(x=>x.columns===b.columns&&levelOf(x,depth)?.id===group)
+        if(!canArrangeBlocks(p,targets))return toast(L('请保留受保护区块所在的分栏','Keep the columns containing protected blocks.'))
+        change(title(p), () => {for(const x of targets)removeLevel(x,depth)},true,p)
       }) : null,
     ].filter(isElement)
     const groups: HTMLElement[][] = [presentation, editingActions, collaboration, ai].filter(items => items.length > 0)
@@ -553,23 +554,32 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
 
   function linkDatabase(p: EditorPage, b: Block, opts: InsertBlockOptions = {}): void {
     const doc = S.doc
-    if(!doc)return
-    const dbs = Object.values(doc.dbs).filter(db => !db.trash && !trashed(doc, doc.pages[db.page]))
+    if(!doc || !canEditStructure(p) || !canInsertAt(p,b,opts.source))return
+    const ownsView = viewOwner()
+    const available = (db: Database) => {
+      const current = S.doc, source = current?.pages[db.page]
+      return !!current && !!source && !db.trash && !trashed(current,source) && canArrangeDatabase(db.id,source)
+    }
+    const dbs = Object.values(doc.dbs).filter(available)
     modal([
       modalHead(L('选择数据源', 'Select a data source')),
       div('modal-body', dbs.length ? dbs.map(db => item('table', db.title || title(doc.pages[db.page]), () => {
+        if(!ownsView())return
+        const liveDoc = S.doc, current = liveDoc?.dbs[db.id]
+        if(!liveDoc || !current || !available(current) || !canEditStructure(p) || !canInsertAt(p,b,opts.source)){
+          toast(L('插入位置或数据源权限已变化，请重新选择', 'The insertion point or source access changed. Choose again.'))
+          return
+        }
         closeModal()
-        const liveDoc = S.doc
-        if(!liveDoc)return
-        const view: View = clone(sourceBlock(liveDoc, db)?.views?.[0] || newView())
+        const view: View = clone(sourceBlock(liveDoc,current)?.views?.[0] || newView())
         view.id = uid()
-        putBlock(p, b, block('database', '', {db: db.id, linked: true, views: [view]}), opts)
-      }, title(doc.pages[db.page]))) : note(L('请先新建一个数据库。', 'Create a database first.'))),
+        putBlock(p, b, block('database', '', {db: current.id, linked: true, views: [view]}), opts)
+      }, title(doc.pages[db.page]))) : note(L('暂无可关联的数据源，请先新建数据库或取得编辑权限。', 'No available sources. Create a database or request edit access.'))),
     ], {width: 470})
   }
 
   function nestColumns(p:EditorPage,b:Block,count:number):void{
-    if(!host.blockEditable(p,b)||!b.columns||b.depth||nestedSlots(b).length>=MAX_LEVELS-1)return
+    if(!host.blockEditable(p,b)||!b.columns||b.depth||nestedSlots(b).length>=MAX_LEVELS-1||!canEditBlockTree(p,[b]))return
     const run=host.subtree(p,b)
     const path=nestedSlots(b),id=uid(),widths=Array<number>(count).fill(1)
     const created=Array.from({length:count-1},(_,i)=>
@@ -690,9 +700,14 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       stop(e)
       const source = host.byId(p, S.drag.id)
       S.drag = null
-      if(!source || !host.blockEditable(p, b))return
+      if(!source || !host.blockEditable(p, b) || !host.blockEditable(p, source))return
       const items = host.subtree(p, source)
       if(items.includes(b))return
+      if(!canArrangeBlocks(p,items) || (side && !canEditBlockTree(p,[b])) ||
+         ((side || !sameBlockSlot(source,b)) && !canDetachColumns(p,items))){
+        toast(L('此操作会改变受保护的区块，已保留原位置', 'This would change protected blocks. Kept the original position.'))
+        return
+      }
       const shift = (b.depth || 0) - (source.depth || 0)
       if(items.some(x => (x.depth || 0) + shift > 8)){
         toast(L('此处缩进过深，已保留原位置', 'Too deeply nested. Blocks left in place.'))

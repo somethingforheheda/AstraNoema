@@ -6,7 +6,7 @@ import {cleanHTML,fillRich,plain,privateRefs,textHTML,saveRange,restoreRange,ins
 import {simpleTable} from './simple.js'
 import {pageWidget} from './page-widgets.js'
 import {pageFont} from './page-fonts.js'
-import {setupSelection,removeBlocks,canEditBlockTree,readBlockClipboard,copiedHTML,mountedBlocks,plainParagraph,paragraphNodes} from './blocks.js'
+import {setupSelection,removeBlocks,canEditBlockTree,canArrangeBlocks,canReorderBlocks,readBlockClipboard,copiedHTML,mountedBlocks,plainParagraph,paragraphNodes} from './blocks.js'
 import {mediaBlock,mediaPicker,previewNode,lightbox,insertMedia,mediaKind,linkMedia,embedURL} from './media.js'
 import {clearSlot,inheritSlot,slotOf,sameLane,partition,resizePair,tracks,setWeights} from './page-layout.js'
 import type {LaneGroup} from './page-layout.js'
@@ -354,7 +354,7 @@ function blockKey(e:KeyboardEvent,p:EditorPage,b:Block,el:HTMLElement):void{
     if(e.shiftKey&&['ArrowUp','ArrowDown'].includes(key)){
       stop(e)
       const ordered=p.blocks.slice()
-      if(!shiftBlockSubtree(ordered,index,key==='ArrowUp'?-1:1))return
+      if(!shiftBlockSubtree(ordered,index,key==='ArrowUp'?-1:1)||!canReorderBlocks(p,ordered))return
       change(title(p),()=>{p.blocks=ordered},true,p)
       focusBlock(p,b,offset)
       return
@@ -718,7 +718,7 @@ function laneDivider(p:EditorPage,grid:HTMLElement,g:LaneGroup<Block>,index:numb
   }
   show(g.weights)
   const commit=(weights:number[])=>{
-    if(!grid.isConnected||!blockEditable(p,g.items[0])||!canEditStructure(p))return
+    if(!grid.isConnected||!blockEditable(p,g.items[0])||!canEditStructure(p)||!canArrangeBlocks(p,g.items))return
     const at=p.blocks.indexOf(g.items[0])
     if(g.items.some((b,i)=>p.blocks[at+i]!==b))return
     change(title(p),()=>{for(const b of g.items)setWeights(b,g.depth,weights)},true,p)
@@ -794,11 +794,12 @@ export function renderBlocks(p:EditorPage):HTMLElement{
       const grid=div('columns columns-'+group.lanes.length)
       grid.dataset.level=String(depth)
       grid.style.gridTemplateColumns=tracks(group.weights)
+      const resizable=!p.locked&&canEditStructure(p)&&canArrangeBlocks(p,group.items)
       group.lanes.forEach((lane,i)=>{
         const column=div('column')
         draw(lane,column,depth+1)
         grid.append(column)
-        if(i<group.lanes.length-1&&!p.locked&&canEditStructure(p))
+        if(i<group.lanes.length-1&&resizable)
           column.append(laneDivider(p,grid,group,i))
       })
       parent.append(grid)
