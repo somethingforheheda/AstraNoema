@@ -99,6 +99,18 @@ export async function openPage(browser, url, cookie) {
   return context.newPage()
 }
 
+// Await the read itself on every attempt. An asynchronous page predicate can
+// return a truthy Promise before the underlying IndexedDB request completes.
+export async function waitForReadback(read, matches, message, timeout = 6000) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    const value = await read()
+    if (matches(value)) return value
+    assert.ok(Date.now() < deadline, message)
+    await delay(50)
+  }
+}
+
 export function waitForEditor(page, id) {
   return page.waitForFunction(
     (expected) => {

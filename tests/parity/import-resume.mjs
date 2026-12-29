@@ -9,8 +9,17 @@ import { importFingerprint } from '../../public/import-receipt.js'
 import { checkMarkdown, planCSV } from '../../public/import-plan.js'
 import { parseCSVTable } from '../../public/migration.js'
 import { col } from '../../public/model.js'
-import { withWorkspace, newOwner, waitForEditor } from './browser.mjs'
+import { withWorkspace, newOwner, waitForEditor, waitForReadback } from './browser.mjs'
 import { setup } from './collab-fixture.mjs'
+
+function cacheRecords(page,store){
+  return page.evaluate(async name=>{
+    const read=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})
+    const db=await read(indexedDB.open('boundless-team-cache-v1'))
+    try{return await read(db.transaction(name).objectStore(name).getAll())}
+    finally{db.close()}
+  },store)
+}
 
 const pack=async (first='first')=>Buffer.from(await (await writeZip([
   {path:'notes.md',data:'# 笔记\n\n[甲](a.bin)\n\n[乙](b.bin)\n\n导入中断后继续'},
@@ -84,12 +93,7 @@ async function fixture(base,browser,large=false){
     await select.setFiles({name,mimeType:'application/zip',buffer})
     await p.locator('#dialog .modal-foot .primary').last().waitFor()
   }
-  const receipts=async p=>p.evaluate(async()=>{
-    const read=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})
-    const db=await read(indexedDB.open('boundless-team-cache-v1'))
-    try{return await read(db.transaction('imports').objectStore('imports').getAll())}
-    finally{db.close()}
-  })
+  const receipts=p=>cacheRecords(p,'imports')
   return {page,sync,start,load,choose,receipts,errors,authenticated,batches,writes}
 }
 // A page route may disappear before pagehide retries a pending commit.
@@ -154,15 +158,14 @@ test('ZIP resumes verified attachments after a reload and stale windows cannot d
   assert.deepEqual(sent,['first','second','second'])
   assert.equal(heads.length,1)
   const current=await sync()
-  await p.waitForFunction(async()=>{
-    const read=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)})
-    const db=await read(indexedDB.open('boundless-team-cache-v1'))
-    try{return (await read(db.transaction('imports').objectStore('imports').getAll())).some(r=>r.phase==='committed')}
-    finally{db.close()}
-  })
-  const values=await receipts(p)
-  const [header]=values.filter(r=>r.phase==='committed')
-  const targets=values.find(r=>r.ids)?.ids
+  // The HTTP response can arrive before the local receipt is finalized.
+  // Use the header and target list from the same completed transaction.
+  const attempt=partial.find(r=>r.phase==='preparing').attempt
+  const committed=r=>r.phase==='committed'&&r.attempt===attempt
+  const values=await waitForReadback(()=>receipts(p),rows=>rows.some(committed),'ZIP receipt was not confirmed')
+  const header=values.find(committed)
+  const targets=values.find(r=>r.attempt===attempt&&r.ids)?.ids
+  assert.ok(targets,'ZIP receipt is missing its list of pages')
   assert.equal(targets.length,1)
   assert.equal(current.doc.pages[targets[0]].parent,header.root)
   assert.ok(current.doc.pages[header.root])
@@ -641,14 +644,9 @@ for(const acknowledged of [false,true])test(
     await sheet(p).waitFor()
     await submit(p)
     await stopped()
-    await p.waitForFunction(async()=>{
-      const read=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
-      const db=await read(indexedDB.open('boundless-team-cache-v1'))
-      try{
-        const list=await read(db.transaction('drafts').objectStore('drafts').getAll())
-        return list.some(item=>item.delta?.dbs&&Object.keys(item.delta.pages||{}).length===2)
-      }finally{db.close()}
-    })
+    await waitForReadback(()=>cacheRecords(p,'drafts'),
+      list=>list.some(item=>item.delta?.dbs&&Object.keys(item.delta.pages||{}).length===2),
+      'the two pending CSV rows were not stored')
     const context=p.context()
     await p.close()
     const before=await sync()
@@ -750,15 +748,9 @@ test('revoking a database removes a stale CSV draft before a collaborator reopen
   await chooseDocument(p,'protected.csv','名称,数量\n旧草稿不应恢复,7',true)
   await sheet(p).waitFor()
   await submit(p)
-  const hasDraft=async()=>{
-    const read=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
-    const db=await read(indexedDB.open('boundless-team-cache-v1'))
-    try{
-      return JSON.stringify(await read(db.transaction('drafts').objectStore('drafts').getAll())).includes('旧草稿不应恢复')
-    }finally{db.close()}
-  }
+  const hasDraft=rows=>JSON.stringify(rows).includes('旧草稿不应恢复')
   await stopped()
-  await p.waitForFunction(hasDraft)
+  await waitForReadback(()=>cacheRecords(p,'drafts'),hasDraft,'CSV draft was not stored before closing')
   const context=p.context()
   await p.close()
   assert.deepEqual((await admin('sync')).doc.dbs[db.id],db)
@@ -773,13 +765,7 @@ test('revoking a database removes a stale CSV draft before a collaborator reopen
   restored.setDefaultTimeout(7000)
   await restored.goto(base+'/#/local25')
   await waitForEditor(restored,'local25')
-  await restored.waitForFunction(async()=>{
-    const read=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
-    const db=await read(indexedDB.open('boundless-team-cache-v1'))
-    try{
-      return !JSON.stringify(await read(db.transaction('drafts').objectStore('drafts').getAll())).includes('旧草稿不应恢复')
-    }finally{db.close()}
-  })
+  await waitForReadback(()=>cacheRecords(restored,'drafts'),rows=>!hasDraft(rows),'revoked CSV draft remained cached')
   assert.equal(await restored.getByRole('dialog',{name:'发现未同步的修改'}).count(),0)
   assert.deepEqual(writes,[])
   assert.deepEqual((await admin('sync')).doc.dbs[db.id],db)

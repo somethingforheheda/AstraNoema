@@ -12,7 +12,7 @@ import './slash-and-bulk-local-edits.mjs'
 import './table-and-media-local-edits.mjs'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { newOwner, openPage, waitForEditor, withWorkspace } from './browser.mjs'
+import { newOwner, openPage, waitForEditor, waitForReadback, withWorkspace } from './browser.mjs'
 
 function makeApi(baseUrl, headers) {
   return async function api(action, fields = {}, expectStatus = 200) {
@@ -1037,15 +1037,22 @@ test('Block workflows and persisted page structure', async (t) => {
           assert.equal(await grid.locator(':scope > .column').count(), 3)
 
           const texts = ['左栏内容', '中栏内容', '右栏内容']
+          const savedColumn = (side, text) => waitForReadback(
+            () => ownerApi('sync'),
+            state => state.doc.pages[pid]?.blocks.some(b => b.columns && b.side === side && b.html === text),
+            'column ' + side + ' was not saved', 15000,
+          )
           for (let i = 0; i < 3; i++) {
             const colRich = grid.locator(':scope > .column').nth(i).locator('.rich').first()
             await colRich.click()
-            await Promise.all([
-              waitTeamAction(page, baseUrl, 'commit', (body) =>
-                JSON.stringify(changedPages(body)?.[pid]?.blocks || '').includes(texts[i]),
-              ),
-              page.keyboard.type(texts[i]),
-            ])
+            // A Yjs commit may contain only an inserted fragment. Exercise
+            // two separate commits in the first column, even on a fast host.
+            if (i === 0) {
+              await page.keyboard.type(texts[i].slice(0, 2))
+              await savedColumn(i, texts[i].slice(0, 2))
+              await page.keyboard.type(texts[i].slice(2))
+            } else await page.keyboard.type(texts[i])
+            await savedColumn(i, texts[i])
           }
 
           // Verify server persisted 3 blocks sharing one column group with side 0, 1, 2

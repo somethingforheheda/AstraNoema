@@ -2,7 +2,7 @@
 // accounts. No existing service, profile, password or notebook is used.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { withWorkspace, waitForEditor } from './browser.mjs'
+import { withWorkspace, waitForEditor, waitForReadback } from './browser.mjs'
 
 assert.ok(process.env.BOUNDLESS_TEAM_BIN, 'Set the test Rust Team binary')
 const button = (host, name) => host.getByRole('button', { name, exact: true })
@@ -50,7 +50,7 @@ async function editorNote(page, title, body) {
 }
 
 async function checkCache(page, current, forbidden = []) {
-  await page.waitForFunction(async ({ current, forbidden }) => {
+  await waitForReadback(() => page.evaluate(async ({ current, forbidden }) => {
     if (!(await indexedDB.databases()).some(db => db.name === 'boundless-team-cache-v1')) return !current
     const value = request => new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result)
@@ -65,7 +65,7 @@ async function checkCache(page, current, forbidden = []) {
       const has = id => keys.some(key => key.split('\0')[0].endsWith('|' + id))
       return (current ? has(current) : keys.length === 0) && forbidden.every(id => !has(id))
     } finally { db.close() }
-  }, { current, forbidden }, { polling: 100 })
+  }, { current, forbidden }), Boolean, 'cache did not reflect the active account')
 }
 
 async function fillAccount(page, who) {
