@@ -6,7 +6,7 @@ import {mergeChanges,collectMedia} from '../public/storage.js'
 import {clockPart,readSpan,resizeSpan,spanValue} from '../public/calendar-range.js'
 import {cell,query,col,column,renameOption,removeColumn,groupBy,calculate,parseCell,delimited,parseDelimited,
   newView,visibleCols,validateDoc,clone,value,movePage,trashPage,trashDatabase,purgePage,purgeDatabase,restorePage,trashed,copyPage,dayKey,
-  safeURL,newPage,createDB,workspace,workspaceName,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,inferType,normalizeDateText,parsePersonCell} from '../public/model.js'
+  safeURL,newPage,createDB,workspace,workspaceName,row,setCell,canMergeBlocks,normalizeColumnGroups,shiftBlockSubtree,splicePastedBlocks,applyMultiDelta,reorderList,pageSearchText,searchTarget,inferType,normalizeDateText,parsePersonCell} from '../public/model.js'
 function fixture(){
   const d=validateDoc(exampleWorkspace()),p=d.pages.library,b=p.blocks[1],db=d.dbs[b.db],v=b.views[0]
   return {d,p,b,db,v,first:d.pages[db.order[0]]}
@@ -801,4 +801,31 @@ test('table currency and percentage display round-trips in both languages and hi
       }
     }
   }finally{pref.lang=lang}
+})
+
+test('search resolves the live block boundary with normalized spacing and single-pass entities', () => {
+  const doc = workspace()
+  const p = newPage('Test')
+  p.blocks = [
+    {id:'first',type:'text',html:'İstanbul &amp;lt;beta&amp;gt; 🙂'},
+    {id:'second',type:'text',html:'O&#x27;Brien<br>海　边'},
+    {id:'empty',type:'text',html:'<br>'},
+    {id:'grid',type:'table',cells:[['<strong>格子甲</strong>', '新词']]},
+    {id:'bookmark',type:'bookmark',name:'站点乙',url:'https://example.test/'},
+  ]
+  assert.equal(pageSearchText(doc,p),"İstanbul &lt;beta&gt; 🙂 O'Brien 海 边 格子甲 新词 站点乙 https://example.test/")
+  assert.equal(searchTarget(doc,p,'<beta>'),null)
+  assert.deepEqual(searchTarget(doc,p,'&lt;beta&gt;'),{block:'first'})
+  assert.deepEqual(searchTarget(doc,p,"o'brien"),{block:'second'})
+  assert.deepEqual(searchTarget(doc,p,'边 格子甲'),{block:'second'})
+  assert.deepEqual(searchTarget(doc,p,'新词'),{block:'grid'})
+  assert.deepEqual(searchTarget(doc,p,'example.test'),{block:'bookmark'})
+  p.blocks.reverse()
+  assert.deepEqual(searchTarget(doc,p,'海 边'),{block:'second'})
+  for (const space of ['\t','\n','　','\u00a0','\u202f','\u2028','&nbsp;']) {
+    p.blocks=[{id:'solo',type:'text',html:' 甲'+space+'乙 '}]
+    assert.equal(pageSearchText(doc,p),'甲 乙')
+    p.blocks.push({id:'tail',type:'text',html:''})
+    assert.equal(pageSearchText(doc,p),'甲 乙')
+  }
 })

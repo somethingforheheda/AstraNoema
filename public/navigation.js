@@ -4,7 +4,7 @@ import {pageHistory} from './history.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker, moveRecent} from './recents.js'
-import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText} from './model.js'
+import {workspaceName, pages, ancestors, children, orderChildren, trashed, referencedTables, blockingDatabase, trashPage, restorePage, restoreDatabase, purgePage, purgeDatabase, movePage, copyPage, newPage, block, createDB, dayKey, pageSearchText, searchTarget} from './model.js'
 import {$, $$, h, div, span, btn, ib, grow, line, icon, pageIcon, tip, toggle, input, select, item, label, note, L, pref, preferences, pop, submenu, closeFlyout, dismiss, toast, fail, modal, modalHead, closeModal, confirmAction, promptText, copyText, dragResize, prettyTime, stop, pos, append, isComposingInput, captureFocusHint, restoreFocus, isFocusableVisible, rebindMenuIn, menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 import {setupSideMotion, slideSidebar, pulse, flashCopied, positions, reorder, motionPreference, reveal, animateUI} from './motion.js'
@@ -802,14 +802,21 @@ function search(initial = "", opts = {}) {
           div("grow", div("truncate result-name", highlightText(title(p), q)), div("truncate result-sub", sub)),
           (e) => {
             const live = resolveHit(p);
-            if (!live) return;
+            if (!live || !S.doc) return;
+            const hit = at >= 0 && !opts.pick ? searchTarget(S.doc, live, q) : {};
+            if (!hit && !title(live).toLowerCase().includes(q)) {
+              toast(L("\u5185\u5BB9\u5DF2\u66F4\u65B0\uFF0C\u641C\u7D22\u7ED3\u679C\u5DF2\u5237\u65B0", "Content changed. Search results refreshed."));
+              draw(void 0, void 0, true);
+              return;
+            }
+            const block2 = hit?.block;
             if (!opts.pick && (e.ctrlKey || e.metaKey)) {
-              window.open(pageURL(live), "_blank", "noopener");
+              window.open(pageURL(live, block2 ? { block: block2 } : {}), "_blank", "noopener");
               return;
             }
             closeModal();
             if (opts.pick) opts.pick(live);
-            else S.navigate(live, { focusPage: true });
+            else S.navigate(live, { focusPage: true, block: block2 });
           },
           prettyTime(p.updated),
           "search-item"

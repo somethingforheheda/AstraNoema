@@ -28,6 +28,8 @@ export class WorkspaceSearch {
   private pending = new Set<string>()
   private ticket = 0
   private idle = false
+  private channel?: MessageChannel
+  private channelQueued = false
   private deadline = 0
   private dirty = true
   private records = false
@@ -105,6 +107,7 @@ export class WorkspaceSearch {
   }
 
   private clearTicket() {
+    this.channelQueued = false
     if (!this.ticket) return
     if (this.idle && typeof cancelIdleCallback === 'function') cancelIdleCallback(this.ticket)
     else clearTimeout(this.ticket)
@@ -129,6 +132,12 @@ export class WorkspaceSearch {
   stop() {
     this.closed = true
     this.clearTicket()
+    if (this.channel) {
+      this.channel.port1.onmessage = null
+      this.channel.port1.close()
+      this.channel.port2.close()
+      this.channel = undefined
+    }
     this.worker?.terminate()
     this.worker = undefined
     this.scope = undefined
@@ -176,18 +185,27 @@ export class WorkspaceSearch {
 
   private queue() {
     if (this.closed) return
-    if (this.ticket) {
+    if (this.ticket || this.channelQueued) {
       if (this.job && this.idle) this.clearTicket()
       else return
     }
     const run = () => {
       this.ticket = 0
       this.idle = false
+      this.channelQueued = false
       try { this.slice() } catch { this.stop() }
     }
     if (!this.job && typeof requestIdleCallback === 'function') {
       this.idle = true
       this.ticket = requestIdleCallback(run, { timeout: 120 })
+    } else if (this.job && typeof MessageChannel !== 'undefined') {
+      if (!this.channel) this.channel = new MessageChannel()
+      this.channel.port1.onmessage = () => {
+        if (!this.channelQueued || this.closed) return
+        run()
+      }
+      this.channelQueued = true
+      this.channel.port2.postMessage(0)
     } else {
       this.idle = false
       this.ticket = window.setTimeout(run, 0)
@@ -205,6 +223,10 @@ export class WorkspaceSearch {
     }
     const start = performance.now()
     const batch: [string, string | null][] = []
+    const maxRows = this.job ? 1500 : 200
+    // Yield between foreground batches too, so a second query or cancellation
+    // can pre-empt a long initial crawl without waiting for clamped timers.
+    const maxMs = this.job ? 8 : 4
     for (const id of this.pending) {
       const p = S.doc.pages[id]
       this.pending.delete(id)
@@ -213,7 +235,7 @@ export class WorkspaceSearch {
       this.track(id, p)
       this.links.index(id, live, db ? S.doc.dbs[db] : undefined)
       batch.push([id, live ? pageSearchText(S.doc, live) : null])
-      if (batch.length >= 200 || performance.now() - start >= 4) break
+      if (batch.length >= maxRows || performance.now() - start >= maxMs) break
     }
     if (batch.length) worker.postMessage({rows: batch})
     if (this.pending.size) {

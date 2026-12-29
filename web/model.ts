@@ -470,30 +470,53 @@ export function reorderList<T>(list: T[], source: T, target: T): boolean {
   list.splice(list.indexOf(target),0,source)
   return true
 }
+const HTML_ENTITY_RE=/&(?:#x27|#39|nbsp|amp|lt|gt|quot);/gi
+const HTML_ENTITIES:Record<string,string>={'&nbsp;':' ','&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&#x27;':"'"}
 export function stripHtmlToText(html:unknown): string {
   if(!html)return ''
-  return String(html)
-    .replace(/<br\s*\/?>/gi,' ')
-    .replace(/<[^>]*>/g,' ')
-    .replace(/&nbsp;/gi,' ')
-    .replace(/&amp;/gi,'&')
-    .replace(/&lt;/gi,'<')
-    .replace(/&gt;/gi,'>')
-    .replace(/&quot;/gi,'"')
-    .replace(/&#39;/gi,"'")
+  const s=typeof html==='string'?html:String(html)
+  if(!s.includes('<')&&!s.includes('&'))return s
+  const noTags=s.includes('<')?s.replace(/<br\s*\/?>/gi,' ').replace(/<[^>]*>/g,' '):s
+  return noTags.includes('&')?noTags.replace(HTML_ENTITY_RE,m=>HTML_ENTITIES[m.toLowerCase()]??m):noTags
 }
+function searchableBlock(doc:NotebookDoc,b:Block):string{
+  const html=stripHtmlToText(b.html)
+  if(!b.caption&&!b.name&&!b.url&&!b.cells&&!b.media?.name&&!b.db)return html
+  return [html,b.caption,b.name,b.url,b.cells?.flat().map(stripHtmlToText).join(' '),
+    b.media?.name,b.db&&doc.dbs[b.db]?.title].filter(Boolean).join(' ')
+}
+const normalizeSearch=(s:string)=>s.replace(/\s+/g,' ').trim()
 export function pageSearchText(doc:NotebookDoc,p:Page):string{
-  const fields=(p.blocks||[]).map(b=>[
-    stripHtmlToText(b.html),
-    b.caption,
-    b.name,
-    b.url,
-    b.cells?.flat().map(stripHtmlToText).join(' '),
-    b.media?.name,
-    b.db&&doc.dbs[b.db]?.title,
-  ].filter(Boolean).join(' '))
-  if(p.db)fields.push(...(doc.dbs[p.db]?.columns||[]).map(c=>display(doc,p,c)))
-  return fields.join(' ').replace(/\s+/g,' ').trim()
+  const blocks=p.blocks||[]
+  if(!p.db&&blocks.length===1)return normalizeSearch(searchableBlock(doc,blocks[0]))
+  const fields:string[]=[]
+  for(const b of blocks){
+    const value=searchableBlock(doc,b)
+    if(value)fields.push(value)
+  }
+  if(p.db)for(const c of doc.dbs[p.db]?.columns||[]){
+    const v=display(doc,p,c)
+    if(v)fields.push(v)
+  }
+  return normalizeSearch(fields.join(' '))
+}
+// Resolve the starting block only when opening a current, visible hit. Looking it
+// up in the live page handles reordered blocks and a query spanning two blocks.
+// Derived record properties belong to the page and have no block address.
+export function searchTarget(doc:NotebookDoc,p:Page,term:string):{block?:string}|null{
+  const q=term.toLowerCase()
+  if(!q)return {}
+  const at=pageSearchText(doc,p).toLowerCase().indexOf(q)
+  if(at<0)return null
+  let start=0
+  for(const b of p.blocks||[]){
+    const field=normalizeSearch(searchableBlock(doc,b))
+    if(!field)continue
+    const end=start+field.toLowerCase().length
+    if(at<end)return {block:b.id}
+    start=end+1
+  }
+  return {}
 }
 // Selected roots include hidden children in their own column only.
 export function blockTrees(blocks:readonly Block[],roots:readonly Block[]){

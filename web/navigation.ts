@@ -3,7 +3,7 @@ import {pageHistory} from './history.js'
 import {pageFontPicker} from './font-picker.js'
 import {skinPicker} from './skin.js'
 import {recentTracker,moveRecent} from './recents.js'
-import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,dayKey,pageSearchText} from './model.js'
+import {workspaceName,pages,ancestors,children,orderChildren,trashed,referencedTables,blockingDatabase,trashPage,restorePage,restoreDatabase,purgePage,purgeDatabase,movePage,copyPage,newPage,block,createDB,dayKey,pageSearchText,searchTarget} from './model.js'
 import {$,$$,h,div,span,btn,ib,grow,line,icon,pageIcon,tip,toggle,input,select,item,label,note,L,pref,preferences,pop,submenu,closeFlyout,dismiss,toast,fail,modal,modalHead,closeModal,confirmAction,promptText,copyText,dragResize,prettyTime,stop,pos,append,isComposingInput,captureFocusHint,restoreFocus,isFocusableVisible,rebindMenuIn,menuAnchoredIn} from './ui.js'
 import {plain} from './rich.js'
 
@@ -692,13 +692,20 @@ export function search(initial='',opts:SearchOptions = {}){
         const row=item(pageIcon(p,20),div('grow',div('truncate result-name',highlightText(title(p),q)),div('truncate result-sub',sub)),
           (e:MouseEvent)=>{
             const live=resolveHit(p)
-            if(!live)return
+            if(!live||!S.doc)return
+            const hit=at>=0&&!opts.pick?searchTarget(S.doc,live,q):{}
+            if(!hit&&!title(live).toLowerCase().includes(q)){
+              toast(L('内容已更新，搜索结果已刷新','Content changed. Search results refreshed.'))
+              draw(undefined,undefined,true)
+              return
+            }
+            const block=hit?.block
             if(!opts.pick&&(e.ctrlKey||e.metaKey)){
-              window.open(pageURL(live),'_blank','noopener')
+              window.open(pageURL(live,block?{block}:{}),'_blank','noopener')
               return
             }
             closeModal()
-            if(opts.pick)opts.pick(live);else S.navigate(live,{focusPage:true})
+            if(opts.pick)opts.pick(live);else S.navigate(live,{focusPage:true,block})
           },prettyTime(p.updated),'search-item')
         row.dataset.hit=p.id
         fragment.append(row)
