@@ -233,14 +233,6 @@ export function parentPicker(ctx: ParentContext, p: Page, r: Anchor): void {
     {width:300,focus:find})
 }
 
-export function subitemTools(ctx: DatabaseRowsContext, p: Page, r: Anchor): HTMLElement[] | null {
-  if(ctx.configLocked||p.locked)return null
-  return [
-    item('plus',L('添加子项目','Add sub-item'),()=>ctx.add({parent:p,inline:true})),
-    item('arrowUpRight',L('更改父项目','Change parent item'),()=>parentPicker(ctx,p,r)),
-  ]
-}
-
 export function moveGroup(ctx: DatabaseRowsContext, p: Page, key: string, c: Column | undefined=column(ctx.db,ctx.v.group)): void {
   const doc=S.doc
   if(!doc||!c||p.locked||groupLocked(ctx,c)||!isRegroup(p,c,key))return
@@ -354,26 +346,52 @@ export class DatabaseRowsController<Ctx extends DatabaseRowsContext = DatabaseRo
   }
 
   rowMenu(ctx: Ctx, p: Page, r: Anchor): void {
-    const isPicked=this.host.hasSelectedRow(ctx.b.id,p.id)
-    const selection=isPicked?this.host.selectedRows(ctx):[p]
+    const owns=viewOwner(),blockId=ctx.b.id,hostId=ctx.p.id,viewId=ctx.v.id,dbId=ctx.db.id
+    const {access,filterUser,locked,configLocked,orderLocked}=ctx
+    const isPicked=this.host.hasSelectedRow(blockId,p.id)
+    const selected=isPicked?this.host.selectedRows(ctx):[p]
+    const ids=selected.map(rec=>rec.id)
     const titleCol=ctx.db.columns.find(c=>c.type==='title')
+    const changed=()=>toast(L('记录、视图或权限已变化，请重新打开行菜单。','Records, view or permissions changed. Reopen the row menu.'))
+    // A peer edit may replace the host DOM while the menu remains open.
+    // Use the original IDs with the current view, never a recycled row node.
+    const action=(run:(live:Ctx,rec:Page,rows:Page[])=>unknown)=>()=>{
+      const doc=S.doc,live=this.host.getContext(blockId),rec=doc?.pages[p.id]
+      if(!owns()||!doc||!live?.root.isConnected||live.p.id!==hostId||live.p!==doc.pages[hostId]||
+        live.db.id!==dbId||live.db!==doc.dbs[dbId]||live.db.trash||live.v.id!==viewId||
+        live.filterUser!==filterUser||live.access!==access||access!==S.team?.access||
+        locked!==live.locked||configLocked!==live.configLocked||orderLocked!==live.orderLocked||
+        !rec||rec.db!==dbId||rec.template||rec.parent!==p.parent||!!rec.locked!==!!p.locked||
+        trashed(doc,rec)||!live.rows.includes(rec)||this.host.hasSelectedRow(blockId,rec.id)!==isPicked)return changed()
+      const picked=isPicked?this.host.selectedRows(live):[rec]
+      if(!ids.length||picked.length!==ids.length||picked.some((row,i)=>
+        row.id!==ids[i]||row!==doc.pages[row.id]||row.db!==dbId||row.trash||
+        !!row.locked!==!!selected[i].locked))return changed()
+      return run(live,rec,picked)
+    }
     pop(r,[
-      item('panelRight',L('侧边打开','Open in side peek'),()=>ctx.open(p,{mode:'side'})),
-      item('maximize',L('整页打开','Open as page'),()=>S.navigate(p)),
-      item('link',L('复制链接','Copy link'),()=>copyText(pageURL(p))),
-      item('duplicate',L('复制表格内容','Copy cells'),()=>{
-        const doc=S.doc
-        if(!doc)return
-        copyText(delimited(selection.map(rec=>ctx.cols.map(c=>display(doc,rec,c))),'\t'))
-      }),
-      !ctx.locked&&!p.locked&&titleCol?item('pen',L('编辑标题','Edit title'),()=>editCell(ctx,p,titleCol,r)):null,
-      !ctx.locked?[
+      item('panelRight',L('侧边打开','Open in side peek'),action((live,rec)=>live.open(rec,{mode:'side'}))),
+      item('maximize',L('整页打开','Open as page'),action((_,rec)=>S.navigate(rec))),
+      item('link',L('复制链接','Copy link'),action((_,rec)=>copyText(pageURL(rec)))),
+      item('duplicate',L('复制表格内容','Copy cells'),action((live,_,rows)=>{
+        const doc=requireDoc()
+        copyText(delimited(rows.map(rec=>live.cols.map(c=>display(doc,rec,c))),'\t'))
+      })),
+      !locked&&!p.locked&&titleCol?item('pen',L('编辑标题','Edit title'),action((live,rec)=>{
+        const col=column(live.db,titleCol.id)
+        if(col?.type!=='title'||S.team?.columnLocked(live,col))return changed()
+        editCell(live,rec,col,r)
+      })):null,
+      !locked?[
         line(),
-        item('checkSquare',isPicked?L('取消选择此行','Deselect row'):L('选择记录','Select row'),()=>ctx.select(p)),
-        !ctx.orderLocked?item('plus',L('在下方插入','Insert below'),()=>ctx.add({after:p,inline:true})):null,
-        subitemTools(ctx,p,r),
-        !ctx.orderLocked?item('duplicate',L('创建副本','Duplicate'),()=>this.host.duplicateRows(ctx,selection)):null,
-        !p.locked&&!S.team?.public?item('trash',L('移到回收站','Move to trash'),()=>this.host.removeRows(ctx,selection),null,'danger'):null,
+        item('checkSquare',isPicked?L('取消选择此行','Deselect row'):L('选择记录','Select row'),action((live,rec)=>live.select(rec))),
+        !orderLocked?item('plus',L('在下方插入','Insert below'),action((live,rec)=>live.add({after:rec,inline:true}))):null,
+        !configLocked&&!p.locked?[
+          item('plus',L('添加子项目','Add sub-item'),action((live,rec)=>live.add({parent:rec,inline:true}))),
+          item('arrowUpRight',L('更改父项目','Change parent item'),action((live,rec)=>parentPicker(live,rec,r))),
+        ]:null,
+        !orderLocked?item('duplicate',L('创建副本','Duplicate'),action((live,_,rows)=>this.host.duplicateRows(live,rows))):null,
+        !p.locked&&!S.team?.public?item('trash',L('移到回收站','Move to trash'),action((live,_,rows)=>this.host.removeRows(live,rows)),null,'danger'):null,
       ]:null,
     ],{width:230,sheet:true})
   }

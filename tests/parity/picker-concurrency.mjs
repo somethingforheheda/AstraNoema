@@ -421,3 +421,67 @@ test('Delete does not lower a protected link inside a closed toggle on a content
     assert.deepEqual(after.pages.ticket.blocks.slice(1), before.blocks.slice(1))
   })
 })
+
+test('row menu follows a peer redraw and refuses the same command once the record is removed', async () => {
+  await run(async ({ page, open, cell, receive, save, read }) => {
+    await open('host')
+    const menu = async () => {
+      await cell('title').hover()
+      await page.locator('.db-row[data-row=ticket] .row-grip').click()
+    }
+    const insert = page.locator('#pop .item').filter({ hasText: /在下方插入|Insert below/ })
+    await menu()
+    await receive(doc => {
+      doc.pages.host.blocks.unshift({ id: 'peer_intro', type: 'text', html: 'Peer intro' })
+      return { pages: { host: doc.pages.host } }
+    }, doc => doc?.pages.host?.blocks[0].id === 'peer_intro')
+    const saved = await save(() => insert.click())
+    const {order} = saved.dbs.source
+    assert.equal(order.length, 2)
+    assert.equal(order[0], 'ticket')
+    assert.equal(saved.pages.host.blocks[0].id, 'peer_intro')
+    await page.keyboard.press('Escape')
+    await menu()
+    const commits = []
+    page.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') commits.push(r.method())
+    })
+    await receive(doc => {
+      doc.pages.ticket.trash = Date.now()
+      return {pages:{ticket:doc.pages.ticket}}
+    }, doc => doc && (!doc.pages.ticket || !!doc.pages.ticket.trash))
+    await cell('title').waitFor({ state: 'detached' })
+    // The host can close the menu itself when the anchor disappears.
+    if (await insert.count()) {
+      await insert.click()
+      await page.locator('.toast').filter({hasText:/行菜单|row menu/i}).waitFor()
+    }
+    assert.deepEqual(commits, [])
+    assert.deepEqual((await read()).dbs.source.order, order)
+  })
+})
+
+test('row menu refuses a stale insertion after access is reduced', async () => {
+  await run(async ({ page, open, cell, grant, read }) => {
+    await open('host')
+    await cell('title').hover()
+    await page.locator('.db-row[data-row=ticket] .row-grip').click()
+    const insert = page.locator('#pop .item').filter({hasText:/在下方插入|Insert below/})
+    const pending = await insert.elementHandle()
+    const writes = []
+    page.on('request', r => {
+      if (r.url().endsWith('/api/team') && r.postDataJSON()?.action === 'commit') writes.push(r.method())
+    })
+    const reduced = page.waitForResponse(async r => r.url().endsWith('/api/team') &&
+      r.request().postDataJSON()?.action === 'sync' && (await r.json()).dbRoles?.source === 1)
+    await grant('host',1)
+    await reduced
+    await page.evaluate(() => new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    if (await pending.evaluate(el => el.isConnected)) {
+      await pending.click()
+      await page.locator('.toast').filter({hasText:/行菜单|row menu/i}).waitFor()
+    }
+    assert.deepEqual((await read()).dbs.source.order,['ticket'])
+    assert.deepEqual(writes,[])
+  })
+})

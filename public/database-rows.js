@@ -85,13 +85,6 @@ function parentPicker(ctx, p, r) {
     { width: 300, focus: find }
   );
 }
-function subitemTools(ctx, p, r) {
-  if (ctx.configLocked || p.locked) return null;
-  return [
-    item("plus", L("\u6DFB\u52A0\u5B50\u9879\u76EE", "Add sub-item"), () => ctx.add({ parent: p, inline: true })),
-    item("arrowUpRight", L("\u66F4\u6539\u7236\u9879\u76EE", "Change parent item"), () => parentPicker(ctx, p, r))
-  ];
-}
 function moveGroup(ctx, p, key, c = column(ctx.db, ctx.v.group)) {
   const doc = S.doc;
   if (!doc || !c || p.locked || groupLocked(ctx, c) || !isRegroup(p, c, key)) return;
@@ -193,26 +186,43 @@ class DatabaseRowsController {
     this.host = host;
   }
   rowMenu(ctx, p, r) {
-    const isPicked = this.host.hasSelectedRow(ctx.b.id, p.id);
-    const selection = isPicked ? this.host.selectedRows(ctx) : [p];
+    const owns = viewOwner(), blockId = ctx.b.id, hostId = ctx.p.id, viewId = ctx.v.id, dbId = ctx.db.id;
+    const { access, filterUser, locked, configLocked, orderLocked } = ctx;
+    const isPicked = this.host.hasSelectedRow(blockId, p.id);
+    const selected = isPicked ? this.host.selectedRows(ctx) : [p];
+    const ids = selected.map((rec) => rec.id);
     const titleCol = ctx.db.columns.find((c) => c.type === "title");
+    const changed = () => toast(L("\u8BB0\u5F55\u3001\u89C6\u56FE\u6216\u6743\u9650\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u884C\u83DC\u5355\u3002", "Records, view or permissions changed. Reopen the row menu."));
+    const action = (run) => () => {
+      const doc = S.doc, live = this.host.getContext(blockId), rec = doc?.pages[p.id];
+      if (!owns() || !doc || !live?.root.isConnected || live.p.id !== hostId || live.p !== doc.pages[hostId] || live.db.id !== dbId || live.db !== doc.dbs[dbId] || live.db.trash || live.v.id !== viewId || live.filterUser !== filterUser || live.access !== access || access !== S.team?.access || locked !== live.locked || configLocked !== live.configLocked || orderLocked !== live.orderLocked || !rec || rec.db !== dbId || rec.template || rec.parent !== p.parent || !!rec.locked !== !!p.locked || trashed(doc, rec) || !live.rows.includes(rec) || this.host.hasSelectedRow(blockId, rec.id) !== isPicked) return changed();
+      const picked = isPicked ? this.host.selectedRows(live) : [rec];
+      if (!ids.length || picked.length !== ids.length || picked.some((row2, i) => row2.id !== ids[i] || row2 !== doc.pages[row2.id] || row2.db !== dbId || row2.trash || !!row2.locked !== !!selected[i].locked)) return changed();
+      return run(live, rec, picked);
+    };
     pop(r, [
-      item("panelRight", L("\u4FA7\u8FB9\u6253\u5F00", "Open in side peek"), () => ctx.open(p, { mode: "side" })),
-      item("maximize", L("\u6574\u9875\u6253\u5F00", "Open as page"), () => S.navigate(p)),
-      item("link", L("\u590D\u5236\u94FE\u63A5", "Copy link"), () => copyText(pageURL(p))),
-      item("duplicate", L("\u590D\u5236\u8868\u683C\u5185\u5BB9", "Copy cells"), () => {
-        const doc = S.doc;
-        if (!doc) return;
-        copyText(delimited(selection.map((rec) => ctx.cols.map((c) => display(doc, rec, c))), "	"));
-      }),
-      !ctx.locked && !p.locked && titleCol ? item("pen", L("\u7F16\u8F91\u6807\u9898", "Edit title"), () => editCell(ctx, p, titleCol, r)) : null,
-      !ctx.locked ? [
+      item("panelRight", L("\u4FA7\u8FB9\u6253\u5F00", "Open in side peek"), action((live, rec) => live.open(rec, { mode: "side" }))),
+      item("maximize", L("\u6574\u9875\u6253\u5F00", "Open as page"), action((_, rec) => S.navigate(rec))),
+      item("link", L("\u590D\u5236\u94FE\u63A5", "Copy link"), action((_, rec) => copyText(pageURL(rec)))),
+      item("duplicate", L("\u590D\u5236\u8868\u683C\u5185\u5BB9", "Copy cells"), action((live, _, rows) => {
+        const doc = requireDoc();
+        copyText(delimited(rows.map((rec) => live.cols.map((c) => display(doc, rec, c))), "	"));
+      })),
+      !locked && !p.locked && titleCol ? item("pen", L("\u7F16\u8F91\u6807\u9898", "Edit title"), action((live, rec) => {
+        const col = column(live.db, titleCol.id);
+        if (col?.type !== "title" || S.team?.columnLocked(live, col)) return changed();
+        editCell(live, rec, col, r);
+      })) : null,
+      !locked ? [
         line(),
-        item("checkSquare", isPicked ? L("\u53D6\u6D88\u9009\u62E9\u6B64\u884C", "Deselect row") : L("\u9009\u62E9\u8BB0\u5F55", "Select row"), () => ctx.select(p)),
-        !ctx.orderLocked ? item("plus", L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below"), () => ctx.add({ after: p, inline: true })) : null,
-        subitemTools(ctx, p, r),
-        !ctx.orderLocked ? item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), () => this.host.duplicateRows(ctx, selection)) : null,
-        !p.locked && !S.team?.public ? item("trash", L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), () => this.host.removeRows(ctx, selection), null, "danger") : null
+        item("checkSquare", isPicked ? L("\u53D6\u6D88\u9009\u62E9\u6B64\u884C", "Deselect row") : L("\u9009\u62E9\u8BB0\u5F55", "Select row"), action((live, rec) => live.select(rec))),
+        !orderLocked ? item("plus", L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below"), action((live, rec) => live.add({ after: rec, inline: true }))) : null,
+        !configLocked && !p.locked ? [
+          item("plus", L("\u6DFB\u52A0\u5B50\u9879\u76EE", "Add sub-item"), action((live, rec) => live.add({ parent: rec, inline: true }))),
+          item("arrowUpRight", L("\u66F4\u6539\u7236\u9879\u76EE", "Change parent item"), action((live, rec) => parentPicker(live, rec, r)))
+        ] : null,
+        !orderLocked ? item("duplicate", L("\u521B\u5EFA\u526F\u672C", "Duplicate"), action((live, _, rows) => this.host.duplicateRows(live, rows))) : null,
+        !p.locked && !S.team?.public ? item("trash", L("\u79FB\u5230\u56DE\u6536\u7AD9", "Move to trash"), action((live, _, rows) => this.host.removeRows(live, rows)), null, "danger") : null
       ] : null
     ], { width: 230, sheet: true });
   }
@@ -494,4 +504,4 @@ class DatabaseRowsController {
     return { el, itemKey: item2.key, item: item2, colMap: null };
   }
 }
-export {DatabaseRowsController, buildTableFlatItems, foldedKey, isContainedNode, moveGroup, parentPicker, subitemTools}
+export {DatabaseRowsController, buildTableFlatItems, foldedKey, isContainedNode, moveGroup, parentPicker}
