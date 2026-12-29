@@ -277,6 +277,33 @@ _VECTOR_CHARS = 1_000_000
 _LATIN = re.compile(r"(?<![a-z0-9_])[a-z]{3,}(?![a-z0-9_])")
 
 
+class _CodeScope:
+    """Keep a short subject only while the current projected section is unambiguous."""
+
+    def __init__(self, wanted, title, page, source):
+        self.wanted = wanted
+        self.version = source and all(re.fullmatch(r"v\d+", code) for code in wanted)
+        self.headings = {b["id"] for b in page["blocks"] if b.get("type") in ("h1", "h2", "h3")}
+        present = set(_CODE.findall(title))
+        self.active = wanted.intersection(present) if self.version or len(present) == 1 else set()
+        self.distance = None
+
+    def advance(self, block, pos, value):
+        if self.version:
+            return self.active, False
+        present = set(_CODE.findall(value))
+        if present:
+            found = self.wanted.intersection(present)
+            self.active = found if len(present) == 1 else set()
+            self.distance = 0
+            return found, True
+        if self.distance is not None and pos == 0:
+            self.distance += 1
+            if block in self.headings or self.distance >= 6:
+                self.active = set()
+        return self.active, False
+
+
 def _supported_window(important, body_chars, paired, strength, focused, aliases, matches, clue):
     """A weak vector vote requires an independent clue in the cited block."""
     common = len(important & body_chars)
@@ -287,7 +314,9 @@ def _supported_window(important, body_chars, paired, strength, focused, aliases,
     return strength >= 0.39 and common >= 2 and (focused >= 0.38 or common >= 3)
 
 
-def _refine(ordered, candidates, scores, *, intent, core, query, groups, chars, density, embedding, codes):
+def _refine(
+    ordered, candidates, scores, *, intent, core, query, groups, chars, density, embedding, codes, effective
+):
     """Rerank only the bounded RRF shortlist, never the whole document again.
 
     A matching page heading is context. The answer cue (date, amount, person,
@@ -300,16 +329,36 @@ def _refine(ordered, candidates, scores, *, intent, core, query, groups, chars, 
     target = semantic.encode(focused) if embedding else None
     long_query = len(chars) >= 10
     ranked = []
+    anchors = {}
+    amended = set()
+    proposed = set()
+    subject_name = ""
+    if (intent.revision or intent.combined) and not codes:
+        titles = {normalized(candidates[k]["title"]) for k in ordered}
+        subject_name = intent.topic(focused, titles)
     for rank, key in enumerate(ordered, 1):
         item = candidates[key]
         value, name = normalized(item["text"]), normalized(item["title"])
         if not intent.possible(name, value):
             continue
         dense, title_sim, context, matches, aliases, lexical, fused = scores[key]
+        new = intent.amended(name, value)
+        subject = 0
+        if intent.revision or new:
+            if codes:
+                subject = 1
+            else:
+                for n in range(len(subject_name), 1, -1):
+                    if subject_name[:n] in name or subject_name[:n] in value:
+                        subject = n
+                        break
+            if new and subject:
+                amended.add(key)
         # A long missing object in a dense question is not answered by a
         # familiar introductory phrase. Count aliases as supporting spans.
         if (
             density >= 10
+            and not subject
             and not codes
             and not intent.status
             and " " not in intent.text
@@ -344,8 +393,24 @@ def _refine(ordered, candidates, scores, *, intent, core, query, groups, chars, 
         evidence = 0.56 * dense + 0.28 * focused_sim + 1.15 * context + 0.18 * title_sim
         lexical_score = 0.30 * pairs + 0.35 * coverage + (0.025 if long_query else 0.13) * min(3, matches)
         score = evidence + lexical_score + 0.28 * cue + 0.29 * compound + 0.03 * fused + 0.065 / rank
+        if codes and intent.denied(value):
+            score += 0.36
+        if subject:
+            anchors[key] = subject
+            score += (0.4 + 0.1 * min(len(paired), 4)) * new - 0.32 * intent.old(name, value)
+            date_clue = intent.date_clue(value)
+            if date_clue == 2:
+                proposed.add(key)
+            if date_clue:
+                score += 0.32
         ranked.append((score, key))
 
+    # Keep the base evidence as well as a later correction. A similar
+    # title with only a partial subject must not outrank a named entity.
+    threshold = max(anchors.values(), default=0)
+    relevant = {k for k, size in anchors.items() if size >= threshold}
+    if intent.revision and relevant:
+        ranked = [(score, k) for score, k in ranked if k in relevant]
     if not ranked:
         return []
     # A second fact on the same page can have few shared terms. Keep it,
@@ -353,18 +418,41 @@ def _refine(ordered, candidates, scores, *, intent, core, query, groups, chars, 
     # and date ranges can legitimately refer to more than one window.
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     best, (pid, _, _) = ranked[0]
+    amended.intersection_update(relevant)
+    proposed.intersection_update(relevant)
     selected = [
         key
         for score, key in ranked
-        if intent.status or intent.period or score >= best * (0.5 if key[0] == pid or codes else 0.76)
+        if intent.status
+        or intent.period
+        or key in amended
+        or key in proposed
+        or score >= best * (0.50 if key[0] == pid or codes or key in relevant else 0.76)
     ]
+    if amended and intent.revision:
+        # Split corrections can each score below a superseded all-in-one
+        # answer. Reserve distinct attributes and one supporting old date.
+        front = []
+        covered = set()
+        for key in selected:
+            if key not in amended:
+                continue
+            evidence_text = normalized(candidates[key]["text"])
+            clues = query.intersection(tokens(evidence_text))
+            clues.update(pattern for pattern in intent.signals if pattern.search(evidence_text))
+            if (not front or clues - covered) and len(front) < 3:
+                front.append(key)
+                covered.update(clues)
+        prior = next((k for k in selected if k in proposed and k not in front), None)
+        if prior:
+            front.insert(1, prior)
+        selected = front + [k for k in selected if k not in front]
     if len(codes) > 1:
         # Allocate one slot per code before filling in nearby details.
         seen = set()
         leaders = []
         for _, key in ranked:
-            hit = candidates[key]
-            covered = codes.intersection(_CODE.findall(normalized(hit["title"] + " " + hit["text"])))
+            covered = effective[key]
             if covered - seen:
                 leaders.append(key)
                 seen.update(covered)
@@ -396,6 +484,10 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     if len(raw) > 2:
         query = {word for word in query if word not in _COMMON} or query
     codes = set(_CODE.findall(phrase))
+    if codes:
+        request = re.sub(r"分别|原文|请问|内容|相关|详细|详情|各自", " ", _FOCUS.sub(" ", _CODE.sub(" ", core)))
+        aspects = {token for token in tokens(request) if len(token) > 1 and token not in _COMMON}
+    effective = {}
     terms = set(_LATIN.findall(core)) - {term for _, term in groups}
     chars = set("".join(semantic.CJK.findall(core))) - _PARTICLES
     long_query = len(chars) >= 10
@@ -445,9 +537,10 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         pid, title, name, title_codes, title_score, title_words, same_title, role = source
         value = normalized(excerpt)
         heading = pos < 0
-        found = codes.intersection(_CODE.findall(value)) if codes else set()
-        if codes and not (found or title_codes):
-            return False
+        if codes:
+            qualified, direct = scope.advance(block, pos, value)
+            if not qualified:
+                return False
         if constraints.selecting and not constraints.accepts(name, value, nearby):
             return False
         total += 1
@@ -466,12 +559,23 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
             constraints.status or constraints.quotes or (constraints.period and title_words) or
             (words and title_words and (not long_query or strength >= minimum))
         )
+        if (
+            (constraints.revision or constraints.combined)
+            and (title_codes or title_words or len(words) >= 2)
+            and (constraints.date_clue(value) or constraints.amended(name, value) and (words or constraints.evidence(value)))
+        ):
+            selected = True
         if codes:
-            if not found and not (
-                words or title_match or matches or first and (metadata or not chars or constraints.evidence(value))
-            ):
-                return False
-            words.update(found or title_codes)
+            if not (metadata or title_match or literal or first and not aspects):
+                # A code alone identifies a subject, not every property asked about it.
+                clue = aspects.intersection(tokens(value)) or matches
+                direct_choice = direct and (not aspects or len(codes) > 1 and len(qualified) == 1)
+                if not (clue or direct_choice):
+                    return False
+                if not constraints.right_entity(name + " " + value):
+                    return False
+            effective[key] = frozenset(qualified)
+            words.update(qualified)
             lexical_hit = True
         else:
             strong = literal or len(chars.intersection("".join(words))) >= 4 or len(matches) >= 2 or any(
@@ -544,6 +648,8 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
         if constraints.selecting:
             constraints.add_title(name)
         title_codes = codes.intersection(_CODE.findall(name)) if codes else set()
+        if codes:
+            scope = _CodeScope(codes, name, page, role == "sv1")
         title_score = similarity(name, True) if title else 0
         title_words = set(tokens(name)).intersection(query) if name and len(chars) >= 3 else set()
         canonical = re.sub(r"[\s·]+", "", name) if name else ""
@@ -582,17 +688,17 @@ def excerpts(doc, ids, question, limit=12, *, rows=None):
     seen = set()
     occupied = set()
     ordered = _merge(text_order, vector_order, exact, budget)
-    if not exact and ordered and (embedding or codes or constraints.selecting):
+    if not exact and ordered and (embedding or codes or constraints.selecting or constraints.revision):
         ordered = _refine(
             ordered, candidates, details, intent=constraints, core=core, query=query,
-            groups=groups, chars=chars, density=density, embedding=embedding, codes=codes,
+            groups=groups, chars=chars, density=density, embedding=embedding, codes=codes, effective=effective,
         )
     # Give each namesake page one slot before adjoining paragraphs.
     ordered.sort(key=lambda k: (k in opening_hits, k in title_hits), reverse=True)
     for key in ordered:
         hit = candidates[key]
         loc = hit["page"], hit["block"]
-        signature = hit["page"], normalized(hit["text"] or hit["title"]).strip()
+        signature = hit["page"], normalized(hit["text"] or hit["title"]).strip(), effective.get(key)
         if signature in seen or loc in occupied:
             continue
         hit["number"] = len(chosen) + 1
@@ -617,7 +723,7 @@ def materials(hits, question):
         if name and hit["title"] != part["text"] and (
             phrase in name or codes.intersection(_CODE.findall(name)) or
             len(name) >= 3 and name in phrase or
-            (intent.slots or intent.period) and len(words.intersection(tokens(name))) >= 2 or
+            (intent.slots or intent.period or intent.revision) and len(words.intersection(tokens(name))) >= 2 or
             _SOURCE_PAGE.fullmatch(hit["page"]) and hit["block"] and
             (hit["page"].startswith("sn1") or _SOURCE_TEXT.fullmatch(hit["block"]))
         ):

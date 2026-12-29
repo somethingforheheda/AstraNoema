@@ -34,6 +34,22 @@ _SEPARATOR = re.compile(r"还有|这个|那个|关于|只看|请问|是不是|�
 _TOPIC = re.compile(r"[\u3400-\u9fff]{3,}")
 _SELECT = re.compile(r"哪些|哪[一个项家门处位条几]|列出|筛出|找出|只要|所有|有哪些|有几项")
 _YES_NO = re.compile(r"是不是|是否|要不要|能不能|可不可以|[吗么]\s*$")
+# A proposed date inside a confirmation question is supporting evidence,
+# not necessarily the date of the correction being requested.
+_UPDATE = re.compile(
+    r"最终|最后|最新|现行|目前|现在|如今|变化|变更|新定|修订|更正|调整后|改后|新方案|延期|改期|更新后|改到|改成|改为|改至"
+)
+_DISPUTED = re.compile(r"还是|还按|仍然|仍是|仍为|照旧|不变吗|是不是|是否|吗[?，,。]")
+_AMENDMENT = re.compile(
+    r"修订|更正|调整|变更|决议|敲定|换成|改为|改至|改到|改用|改由|改成|改在|修正|勘误|定稿|最终|确认稿|终稿|替换|取代|延期|延至|新规|补充通知|新版|不再|作废"
+)
+_SUPERSEDED = re.compile(r"旧版|旧稿|原版|初稿|草案|草稿|原定|原计划|暂定|此前|作废|废止")
+_ALTERNATE = re.compile(r"备选|替补|候补|备用|备援|替代|第二家|第二位")
+_UNAVAILABLE = re.compile(
+    r"(?:尚未|未|不|没有|暂无|无)(?:向.{1,8})?(?:公布|公开|公示|披露|记录|登记|记载|确认|提供|提及|说明|确定|标明|收录|发布|签订|采购|到货|设立|设点)"
+    r"|待定|暂无数据|无从查证|保密"
+)
+_SUBJECT = re.compile(r"[\u3400-\u9fff]{2,}")
 _POLARITY = (
     ("optional", r"无需|无须|不需要|不必|不用|(?<!避)免(?!费)"),
     ("forbid", r"禁止|严禁|不允许|不准|不可(?:以)?|不能|不得|不支持|不提供"),
@@ -50,7 +66,7 @@ _CLAUSE = re.compile(r"[,;。!?、]|但(?:是)?|不过")
 _UNIT = r"[\d一二三四五六七八九十百千万两半]"
 _COST = re.compile(r"多少钱|多少(?:万?元|块钱)|费用多少|收费标准|经费.{0,8}多少|预算.{0,8}多少|价格多少")
 _PRICE = re.compile(
-    rf"{_UNIT}\s*(?:万?元|块钱?|万|人民币)|[¥$￥]|免费|免收|实报实销|按实|据实|额度|费用|收费|价格|预算"
+    rf"{_UNIT}\s*(?:万?元|块钱?|万|人民币)|[¥$￥]|免费|免收|实报实销|按实|据实|额度|费用|收费|价格|预算|报价|标价|单价|票价|售价|总价|金额"
 )
 _COUNTER = r"[个台节份件本场套张次位名人条项枚组种只辆家杯瓶支]"
 _COUNT = re.compile(
@@ -66,6 +82,7 @@ _SIGNALS = (
         r"多久|几(?:个)?(?:秒|分钟|小时|天|月|周|年)|多少(?:秒|分钟|小时|天|个月|月|周|年)",
         rf"{_UNIT}\s*(?:个)?(?:毫秒|秒|分钟|小时|天|日|工作日|自然日|月|周|年)|每日|每周|每月|提前|当天|期间|时间|即时|立即",
     ),
+    (r"哪里|在哪|何处|哪儿|地点|地址", r"地点|地址|位置|位于|场所"),
     (r"标注|注明|出处|原始来源", r"作者|页码|出处|来源|原文|引用|引文"),
     (
         r"谁|哪位|负责人|联系人|哪个团队",
@@ -78,10 +95,10 @@ _SIGNALS = ((_COST, _PRICE),) + tuple((re.compile(q), re.compile(v)) for q, v in
 # A specific requested attribute can distinguish a relevant answer from a
 # page about the right topic. Avoid treating question scaffolding as a noun.
 _OBJECT = re.compile(
-    r"(?:的|哪些)([\u3400-\u9fff]{2,10}?)(?:在哪.{0,5}|[有需]要求吗|多少钱|必须.{0,8}|怎么.{0,8}|$)$"
+    r"(?:的|哪些)([\u3400-\u9fff]{2,10}?)(?:在哪.{0,5}|[有需]要求吗|多少钱|是多少|必须.{0,8}|怎么.{0,8}|$)$"
 )
 _GENERIC = re.compile(
-    r"^(?:格式|模型|状态|结果|时候|要求|问题|原因|内容|条件|事项|文件|名字|时间|步骤|流程|作用|办法|任务|方式|协议|信息|设备|事情|情况|安排|计划|时间表|活动)$"
+    r"^(?:格式|模型|状态|结果|时候|要求|问题|原因|内容|条件|事项|文件|名字|时间|步骤|流程|作用|办法|任务|方式|协议|信息|设备|事情|情况|安排|计划|时间表|活动|日期)$"
     r"|[几谁么吗了在能是否怎什哪何先从问后]"
 )
 
@@ -180,6 +197,14 @@ class Query:
         )
         self.quotes = _QUOTES.findall(self.text)
         self.slots = _slots(self.text)
+        self.revision = bool(_UPDATE.search(self.text))
+        self.alternate = bool(_ALTERNATE.search(self.text))
+        self.contested = {}
+        if self.revision and (_DISPUTED.search(self.text) or _YES_NO.search(self.text)):
+            for field in (_YEAR, _MONTH, _DAY, _QUARTER, "weekday"):
+                if field in self.slots:
+                    self.contested[field] = self.slots.pop(field)
+        self.combined = bool(re.search(r"[\u3400-\u9fff]{2,}(?:和|与|及|、|以及)[\u3400-\u9fff]{2,}", self.text))
         # Space-separated keyword lists can ask for several facts, not
         # every block has to repeat every field of the request.
         self.keywords = len([p for p in self.text.split() if _TOPIC.search(p)]) >= 3
@@ -203,14 +228,18 @@ class Query:
         self.selecting = bool(self.excluded or self.period or self.slots or self.quotes or self.status)
         self.money = "," not in self.text and _COST.search(self.text)
         self.clock = "," not in self.text and re.search(r"几点|几时", self.text)
-        self.quantity = _COUNT.search(self.text) if not self.status and "," not in self.text else None
+        self.quantity = (
+            _COUNT.search(self.text) if not self.status and not self.money and "," not in self.text else None
+        )
         self.object = ""
         if not self.status and "," not in self.text and (match := _OBJECT.search(self.text)):
             part = re.split(r"的|哪些", match[1])[-1]
+            if self.revision:
+                part = _UPDATE.sub("", part)
             # In “有哪些清洁安排”, the activity is required, the word 安排 is optional.
             if len(part) >= 4:
-                part = re.sub(r"(?:安排|计划|事项|情况|信息|记录|要求|条件)$", "", part)
-            if 2 <= len(part) <= 6 and not _GENERIC.search(part) and not part.startswith("时候"):
+                part = re.sub(r"(?:安排|计划|事项|情况|信息|记录|要求|条件|总共|合计)$", "", part)
+            if 2 <= len(part) <= 6 and not _GENERIC.search(part) and not re.search("时候|[和与及]|分别", part):
                 self.object = part
         self.aliases = [g for g in groups if self.object and g.search(self.object)]
         self.mentions = set()
@@ -232,7 +261,7 @@ class Query:
     def possible(self, name, value):
         """Require support for the named object, question or unit on the shortlist."""
         pair = name + " " + value
-        if self.alternatives and not any(part[-2:] in pair for part in self.alternatives):
+        if self.alternatives and not self.revision and not any(part[-2:] in pair for part in self.alternatives):
             return False
         if self.mentions and not any(part in pair for part in self.mentions):
             return False
@@ -240,9 +269,9 @@ class Query:
             r"[0-9一二三四五六七八九十]\s*(?:[点时]|:\d)|早上|上午|下午|晚上|深夜|午间|凌晨|营业时间", value
         ):
             return False
-        if self.money and not _PRICE.search(value):
+        if self.money and not _PRICE.search(value) and not self.denied(value):
             return False
-        if self.quantity:
+        if self.quantity and not self.denied(value):
             unit = self.quantity[1]
             if unit and unit not in value and not re.search(r"没有|无剩余|全部|已用完", value):
                 return False
@@ -274,6 +303,45 @@ class Query:
                 for clause in _CLAUSE.split(value)
             )
         return True
+
+    def topic(self, focused, titles):
+        """Prefer the first named subject over a shared attribute or question preface."""
+        corpus = " ".join(titles)
+        fallback = ""
+        for part in _SUBJECT.findall(_UPDATE.sub(" ", focused)):
+            for pos in range(len(part) - 1):
+                if part[pos : pos + 2] not in corpus:
+                    continue
+                end = pos + 2
+                while end < len(part) and part[pos : end + 1] in corpus:
+                    end += 1
+                if end - pos >= 3:
+                    return part[pos : min(end, pos + 4)]
+                if not fallback:
+                    fallback = part[pos:end]
+        return fallback
+
+    def amended(self, name, value):
+        return bool((self.revision or self.combined) and (_AMENDMENT.search(name) or _AMENDMENT.search(value)))
+
+    def old(self, name, value):
+        return bool((self.revision or self.combined) and (_SUPERSEDED.search(name) or _SUPERSEDED.search(value)))
+
+    def date_clue(self, value):
+        if not self.contested:
+            return 0
+        actual = _slots(value)
+        common = self.contested.keys() & actual.keys()
+        if not common:
+            return 0
+        # Distinguish the proposed date (2) from a different decision (1).
+        return 2 if all(actual[k] & self.contested[k] for k in common) else 1
+
+    def denied(self, value):
+        return bool(_UNAVAILABLE.search(value))
+
+    def right_entity(self, value):
+        return bool(not self.alternate or _ALTERNATE.search(value) or self.denied(value))
 
     def evidence(self, body):
         return any(pattern.search(body) for pattern in self.signals)

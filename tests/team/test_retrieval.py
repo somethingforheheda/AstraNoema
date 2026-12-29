@@ -355,3 +355,68 @@ def test_source_selection_in_chat_omits_headers_and_rejects_another_version(mode
     assert page["title"] in payload and "浅绿色" in payload
     assert "书签标记" not in payload and "冬季覆盖薄雪" not in payload and "2026-12-01" not in payload
     request(c, "generate", 422, prompt="v3 原文针叶什么颜色", **args)
+
+
+def test_split_corrections_outweigh_an_old_combined_statement_and_keep_their_own_citations():
+    old = _page(
+        "a",
+        "绣川剧社 · 旧版演出手册",
+        "绣川剧社年度演出的进场口为西门，集合地点为云棚。",
+        "年度演出的进场口和集合地点按原计划沿用。",
+    )
+    new = _page("b", "绣川剧社 · 调整通知", "进场口改为东门。", "后勤备餐数量不变。", "集合地点调整到银杏林。")
+    unrelated = _page("c", "碧潮剧社 · 最新演出手册", "进场口为北门。", "集合地点调整到樱花园。")
+    query = "绣川剧社演出最终的进场口和集合地点分别在哪？"
+    for pages in ([old, new, unrelated], [unrelated, new, old]):
+        hits = retrieval.excerpts({"dbs": {}}, (), query, limit=2, rows=iter(pages))
+        assert {x["block"] for x in hits} == {"b_1", "b_3"}
+        assert all(h["page"] == "b" for h in hits)
+        material = retrieval.materials(hits, query)["片段"]
+        assert {m["text"] for m in material} == {"进场口改为东门。", "集合地点调整到银杏林。"}
+        assert all(m["title"] == new["title"] for m in material)
+    visible = {**new, "blocks": new["blocks"][:1]}
+    assert _blocks([visible], query) == ["b_1"]
+
+
+def test_dates_under_review_are_hints_but_explicit_date_lookups_stay_strict():
+    pages = [
+        _page("a", "望江自行车赛旧日程", "望江自行车赛报名截止日期是 2026 年 4 月 6 日。"),
+        _page("b", "望江自行车赛更正公告", "考虑场地维护，报名截止时间调整为 4 月 12 日。"),
+        _page("c", "望江马拉松更正公告", "报名截止时间调整为 4 月 7 日。"),
+    ]
+    assert _blocks(pages, "望江自行车赛报名截止日期是否仍为 2026 年 4 月 6 日？现在改到哪天？") == ["b_1", "a_1"]
+    assert _blocks(pages, "望江自行车赛 4月6日的报名截止时间") == ["a_1"]
+    assert not _blocks(pages, "望江自行车赛 4月21日的报名截止时间")
+    assert not _blocks(pages[1:], "望江自行车赛 4月6日的报名截止时间")
+
+
+def test_single_code_can_support_following_facts_or_an_explicit_denial_but_never_other_entities():
+    stock = _page(
+        "a",
+        "南区耗材清单",
+        "MK-19 标记纸的默认产地为海港。",
+        "替补厂家的地址是新丰街 31 号。",
+        "批发价未公示，运输费用另询。",
+        "MK-20 另有约定。",
+        "替补厂家批发价是每包 2 元。",
+    )
+    other = _page("b", "化验记录", "MK-19 的样品需以清水稀释。", "化验费用由值班人员垫付。")
+    prompt = "MK-19 的替补厂家批发价是多少？"
+    assert _blocks([stock, other], prompt) == ["a_3", "a_2"]
+    assert _blocks([stock, other], "MK-20 的替补厂家批发价是多少？") == ["a_5"]
+    assert not _blocks([{**stock, "blocks": stock["blocks"][1:]}], prompt)
+    assert not _blocks([other], prompt)
+    assert not _blocks([stock], "MK-19 的发电机多少钱？")
+
+
+def test_identifier_context_stops_at_headings_ambiguous_codes_and_page_boundaries():
+    rows = [
+        _page("a", "收费说明", "WT-22 是大教室。", "其他教室", "票价为每人 40 元。"),
+        _page("b", "团体票", "WT-22 和 WT-23 均可使用。", "票价为每人 20 元。"),
+        _page("c", "收费说明", "票价为每人 10 元。"),
+    ]
+    rows[0]["blocks"][1]["type"] = "h2"
+    assert not _blocks(rows, "WT-22 的票价是多少？")
+    price = _page("d", "单人票", "WT-21 大厅。", "票价是每人 30 元。", "WT-22 展厅。", "票价是每人 30 元。")
+    assert _blocks([price], "WT-22 的票价？") == ["d_4"]
+    assert set(_blocks([price], "WT-22 和 WT-21 的票价分别是多少？", 2)) == {"d_2", "d_4"}
