@@ -228,7 +228,7 @@ function preferencesPanel(refresh: TabRefresh, isAlive: () => boolean): TabPanel
         setRow(
           L('外观主题', 'Theme'),
           L(
-            '在此设备上选择星念的外观，切换工作空间时自动保持一致。',
+            '在此设备上选择星念笔记的外观，切换工作空间时自动保持一致。',
             'Choose how AstraNoema looks on this device. Applies across workspaces.',
           ),
           theme,

@@ -468,7 +468,7 @@ class WorkspaceManager:
 
     def update(self, site: Site, db, u: Actor, name=None, icon=None) -> dict:
         need(not u.public and u.admin, "仅管理员可修改工作空间设置", 403)
-        cur_name = _meta_opt(db, "name", "星念 · AstraNoema")
+        cur_name = _meta_opt(db, "name", "星念笔记 · AstraNoema")
         cur_icon = _meta_opt(db, "icon", "")
         next_name = cur_name if name is None else text(name, 65).strip()
         need(not any(c in next_name for c in "\n\r"), "工作空间名称格式无效", 422)

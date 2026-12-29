@@ -224,7 +224,7 @@ function openCalendarImport(file, target) {
       if (selected) await reread(selected);
     }), "btn border") : null;
     body.replaceChildren(
-      note(L("\u4ECE\u65E5\u5386\u5E94\u7528\u6216\u516C\u5F00\u8BA2\u9605\u9875\u4E0B\u8F7D .ics\u3002\u661F\u5FF5\u53EA\u8BFB\u53D6\u4F60\u9009\u62E9\u7684\u6587\u4EF6\uFF0C\u786E\u8BA4\u540E\u4FDD\u5B58\u5230\u79C1\u6709\u65E5\u5386\u3002", "Download an .ics file from your calendar app or a public feed. Review it before saving to a private calendar.")),
+      note(L("\u4ECE\u65E5\u5386\u5E94\u7528\u6216\u516C\u5F00\u8BA2\u9605\u9875\u4E0B\u8F7D .ics\u3002\u661F\u5FF5\u7B14\u8BB0\u53EA\u8BFB\u53D6\u4F60\u9009\u62E9\u7684\u6587\u4EF6\uFF0C\u786E\u8BA4\u540E\u4FDD\u5B58\u5230\u79C1\u6709\u65E5\u5386\u3002", "Download an .ics file from your calendar app or a public feed. Review it before saving to a private calendar.")),
       div(
         "calendar-import-tools",
         selectFile,

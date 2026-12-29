@@ -104,7 +104,7 @@ class Actor:
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
-INSERT OR IGNORE INTO meta VALUES ('access','1'),('name','星念 · AstraNoema');
+INSERT OR IGNORE INTO meta VALUES ('access','1'),('name','星念笔记 · AstraNoema');
 CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
  salt BLOB, verifier BLOB, scheme TEXT, disabled INTEGER DEFAULT 0, created INTEGER,
@@ -247,8 +247,8 @@ def meta(db, k):
 def workspace_display_name(db, name):
     # Alias the old primary default when reading. Never rename stored data
     # or the names chosen when creating a separate workspace.
-    if not name or (not db.site.workspace_id and name in ("墨页", "无界笔记")):
-        return "星念 · AstraNoema"
+    if not name or (not db.site.workspace_id and name in ("墨页", "无界笔记", "星念 · AstraNoema")):
+        return "星念笔记 · AstraNoema"
     return name
 
 

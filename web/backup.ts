@@ -167,7 +167,7 @@ export async function readInkEnvelope(
   if (!isBlob(file) || file.size < 21)
     throw new TransferError(
       'corrupt-source',
-      L('请使用星念导出的 .ink 备份', 'Choose a valid .ink backup'),
+      L('请使用星念笔记导出的 .ink 备份', 'Choose a valid .ink backup'),
     )
   let header: string
   try {
@@ -179,7 +179,7 @@ export async function readInkEnvelope(
     if (cause instanceof TransferError) throw cause
     throw new TransferError(
       'corrupt-source',
-      L('请使用星念导出的 .ink 备份', 'Choose a valid .ink backup'),
+      L('请使用星念笔记导出的 .ink 备份', 'Choose a valid .ink backup'),
       { cause },
     )
   }
@@ -187,7 +187,7 @@ export async function readInkEnvelope(
   if (!/^INKSTONE1\n\d{10}\n$/.test(header))
     throw new TransferError(
       'corrupt-source',
-      L('请使用星念导出的 .ink 备份', 'Choose a valid .ink backup'),
+      L('请使用星念笔记导出的 .ink 备份', 'Choose a valid .ink backup'),
     )
   const len = Number(header.slice(10, 20))
   if (!Number.isSafeInteger(len) || len < 2 || len > file.size - 21)

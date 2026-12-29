@@ -10,7 +10,7 @@ import threading
 import unittest
 
 from boundless import Client, RequestError, Bridge, MODERN
-from notebook_api import READS, SPEC
+from notebook_api import READS, SPEC, new_doc, read_note
 import server
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -39,6 +39,15 @@ class TestNoteAPI(unittest.TestCase):
         with self.assertRaises(RequestError) as catch:
             self.call(tool,**args)
         self.assertEqual(code,catch.exception.result['error'])
+
+    def test_workspace_info_uses_current_display_name_without_overwriting_data(self):
+        brand='星念笔记 · AstraNoema'
+        self.assertEqual(self.call('workspace_info')['name'],brand)
+        aliases=('墨页','无界笔记','星念 · AstraNoema')
+        for stored in (*aliases,'星念','自己的星念笔记'):
+            doc=dict(new_doc(),name=stored)
+            self.assertEqual(read_note(doc,'workspace_info',{})['name'],brand if stored in aliases else stored)
+            self.assertEqual(doc['name'],stored)
 
     def test_crud_markdown_and_formatting(self):
         self.assertEqual(self.call('workspace_info')['revision'],0)
@@ -214,7 +223,7 @@ class TestNoteAPI(unittest.TestCase):
         self.assertEqual(len(out),5)
         self.assertEqual(out[0]['protocolVersion'],'2025-11-25')
         self.assertEqual(out[0]['serverInfo']['name'],'boundless-notes')
-        self.assertEqual(out[0]['serverInfo']['title'],'星念 · AstraNoema')
+        self.assertEqual(out[0]['serverInfo']['title'],'星念笔记 · AstraNoema')
         self.assertEqual(len(out[1]['tools']),len(SPEC))
         self.assertEqual(out[3]['structuredContent']['results'][0]['title'],'created via MCP')
         self.assertTrue(out[4]['isError'])

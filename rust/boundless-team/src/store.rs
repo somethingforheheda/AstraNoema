@@ -76,7 +76,7 @@ pub fn seed(db: &Db, user: &str) -> Result<()> {
     let id = hex::encode(rand::random::<[u8; 16]>());
     let initial=[("text","在这里写下你的第一条笔记。"),("text",""),("h2","和别人一起写"),("text","点击右上角的「分享」，邀请协作者，或为这一页创建公开链接。"),("text",""),("h2","试试 AI"),("text","选中这段文字，使用 AI 校对、解释或重新组织内容。你可以在「设置 → AI 与模型」里添加自己的服务商。")];
     let blocks=initial.into_iter().map(|(typ,text)|json!({"type":typ,"html":text,"depth":0,"id":hex::encode(rand::random::<[u8;16]>())})).collect::<Vec<_>>();
-    let data = json!({"id":id,"parent":null,"title":"欢迎使用星念","icon":"🧭","created":stamp,"updated":stamp,"blocks":blocks,"props":{}});
+    let data = json!({"id":id,"parent":null,"title":"欢迎使用星念笔记","icon":"🧭","created":stamp,"updated":stamp,"blocks":blocks,"props":{}});
     let rev = event(db, user, "创建个人空间")?;
     persist(db, "pages", &id, &data, rev, user)?;
     bump(db)

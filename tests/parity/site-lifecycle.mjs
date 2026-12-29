@@ -81,7 +81,7 @@ async function register(page, who) {
   await button(page, '注册账号').click()
   // The registration chunk is loaded on demand. Wait for its own form
   // before entering anything into fields also present on the login screen.
-  await page.getByRole('heading', { name: '注册星念' }).waitFor()
+  await page.getByRole('heading', { name: '注册星念笔记' }).waitFor()
   const form = await fillAccount(page, who)
   await button(form, '使用文字题').click()
   const question = await form.locator('.bl-challenge-prompt').innerText()
@@ -147,6 +147,7 @@ await withWorkspace(async (base, browser) => {
     })
     const page = await ctx.newPage()
     await page.goto(base + '/')
+    assert.equal(await page.locator('meta[name="apple-mobile-web-app-title"]').getAttribute('content'), '星念笔记')
     return page
   }
   async function api(page, action, data = {}, path = pathname(page)) {

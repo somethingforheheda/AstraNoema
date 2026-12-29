@@ -1525,7 +1525,7 @@ export function topActions(p:Page|null|undefined){
     ib('more',L('更多操作','Actions'),(_e:MouseEvent,b:HTMLButtonElement)=>pageMenu(p,b),'',19)]
 }
 export function syncWindowTitle(p=page(),chat=!!S.team?.ai.inChatPage()){
-  const next=windowTitle(chat?L('星念 AI','AstraNoema AI'):title(p),activeWorkspaceName())
+  const next=windowTitle(chat?L('星念笔记 AI','AstraNoema AI'):title(p),activeWorkspaceName())
   if(document.title!==next)document.title=next
 }
 export function renderBar(){

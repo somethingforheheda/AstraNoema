@@ -157,4 +157,4 @@ async function boot() {
   }
   await import('./workspace')
 }
-boot().catch(() => expire('暂时无法连接星念，请检查服务后重试。', false))
+boot().catch(() => expire('暂时无法连接星念笔记，请检查服务后重试。', false))

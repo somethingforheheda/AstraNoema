@@ -1716,7 +1716,7 @@ function topActions(p) {
   ];
 }
 function syncWindowTitle(p = page(), chat = !!S.team?.ai.inChatPage()) {
-  const next = windowTitle(chat ? L("\u661F\u5FF5 AI", "AstraNoema AI") : title(p), activeWorkspaceName());
+  const next = windowTitle(chat ? L("\u661F\u5FF5\u7B14\u8BB0 AI", "AstraNoema AI") : title(p), activeWorkspaceName());
   if (document.title !== next) document.title = next;
 }
 function renderBar() {

@@ -90,7 +90,7 @@ const PROVIDER_ROLES: readonly [ProviderRole, string][] = [
   ['audio', '语音'],
 ]
 const SCENE_ROLES: readonly [ProviderRole, string][] = [
-  ['agent', '星念 AI 代理'],
+  ['agent', '星念笔记 AI 代理'],
   ['writing', '行内写作'],
   ['audio', '语音转写'],
 ]

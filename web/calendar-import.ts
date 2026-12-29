@@ -212,7 +212,7 @@ export function openCalendarImport(file?:File,target?:Page){
       if(selected)await reread(selected)
     }),'btn border'):null
     body.replaceChildren(
-      note(L('从日历应用或公开订阅页下载 .ics。星念只读取你选择的文件，确认后保存到私有日历。','Download an .ics file from your calendar app or a public feed. Review it before saving to a private calendar.')),
+      note(L('从日历应用或公开订阅页下载 .ics。星念笔记只读取你选择的文件，确认后保存到私有日历。','Download an .ics file from your calendar app or a public feed. Review it before saving to a private calendar.')),
       div('calendar-import-tools',selectFile,keep,
         saved?btn('history',L('重读文件','Read file again'),()=>task(()=>reread(saved.file)),'btn border'):null),
       fileName,field(L('日历名称','Calendar name'),label),

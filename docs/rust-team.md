@@ -25,7 +25,7 @@ cargo build --locked --release --manifest-path rust/Cargo.toml -p boundless-team
 rust/target/release/boundless-team --root "$PWD" --data "$PWD/.local/team-workspace" --port 29664
 ```
 
-在本机浏览器打开 [星念](http://127.0.0.1:29664/)。首次设置仅限本机。主工作区所有者可在「设置 → 站点管理」调整[注册方式和配额](team.md#注册与配额)。注册、笔记、协作和 MCP 均可独立于 AI 运行。
+在本机浏览器打开 [星念笔记](http://127.0.0.1:29664/)。首次设置仅限本机。主工作区所有者可在「设置 → 站点管理」调整[注册方式和配额](team.md#注册与配额)。注册、笔记、协作和 MCP 均可独立于 AI 运行。
 
 ### 启用 AI
 

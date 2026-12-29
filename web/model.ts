@@ -110,15 +110,15 @@ export function newPage(title='',parent:string|null=null,extra:Partial<Page>={})
   return {id,parent,title,created:now,updated:now,icon:'',blocks:[block()],props:{},...extra}
 }
 // Render the original default name without rewriting existing workspaces or backup contents.
-export const productName='星念 · AstraNoema'
+export const productName='星念笔记 · AstraNoema'
 // Older local notebooks keep their original name on disk. Named team
 // workspaces can use the old product name as a custom label.
 export function workspaceName(doc:Pick<NotebookDoc,'name'>|null,primary=true){
   const name=doc?.name
-  return !name||primary&&(name==='墨页'||name==='无界笔记')?productName:name
+  return !name||primary&&(name==='墨页'||name==='无界笔记'||name==='星念 · AstraNoema')?productName:name
 }
 export function windowTitle(subject:string,name:string){
-  return subject+' · '+name+(name===productName||name==='星念'||name==='AstraNoema'?'':' · '+productName)
+  return subject+' · '+name+(name===productName||name==='星念笔记'||name==='AstraNoema'?'':' · '+productName)
 }
 export function workspace(_name?:string):NotebookDoc{
   return {schema:1,name:productName,home:null,pages:{},dbs:{},favorites:[]}

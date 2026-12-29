@@ -69,7 +69,7 @@ export class ChatInput {
     if (this.sources.removed) toast('已移除不可用的 AI 来源')
     const ask = this.field = promptField(
       options.prompt || (this.sources.layoutOnly ? designPrompt : ''),
-      env.full() ? L('询问星念 AI', 'Ask AstraNoema AI') : '询问任何问题，输入 @ 引用页面',
+      env.full() ? L('询问星念笔记 AI', 'Ask AstraNoema AI') : '询问任何问题，输入 @ 引用页面',
       page => { if (this.sources.availablePage(page)) env.visit(page) },
       this.sources.availablePage,
     )

@@ -454,7 +454,7 @@ class Team extends Sync {
     if (this.public) return this.profileButton()
     const ws = this.info?.workspace
     const name = ws?.name || workspaceName(S.doc, !ws?.id)
-    const label = !ws?.id && name === productName ? L('星念', 'AstraNoema') : name
+    const label = !ws?.id && name === productName ? L('星念笔记', 'AstraNoema') : name
     return btn(
       null,
       [workspaceGlyph(ws, true), span({ class: 'truncate', title: name }, label), icon('down', 13)],

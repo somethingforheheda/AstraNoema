@@ -113,7 +113,7 @@ def test_self_registration_creates_an_isolated_owner_not_a_site_member(server):
         assert db.execute("SELECT count(*) FROM users").fetchone()[0] == 1
     report = action(admin, "admin-overview", owner)
     assert report["stats"]["users"] == report["stats"]["active"] == report["stats"]["workspaces"] == 3
-    assert not any(k in str(report) for k in ("verifier", "salt", "password", "欢迎使用星念", "欢迎使用无界笔记"))
+    assert not any(k in str(report) for k in ("verifier", "salt", "password", "欢迎使用星念笔记", "欢迎使用星念", "欢迎使用无界笔记"))
 
 
 def test_site_identity_distinguishes_self_on_invitations_without_listing_other_accounts(server):

@@ -1,6 +1,6 @@
 <div align="center">
   <img src="public/boundless.svg" alt="AstraNoema" width="76" height="76" />
-  <h1>AstraNoema · 星念</h1>
+  <h1>AstraNoema · 星念笔记</h1>
   <p><strong>A workspace that thinks.</strong></p>
   <p>An open-source, self-hosted modern Notion alternative</p>
   <p>Block Editor · 3-Column &amp; KaTeX Equations · 8-View Databases &amp; Native Charts · Multi-Workspace Real-Time Collaboration · Resumable Large Uploads · Built-in AI &amp; Remote MCP</p>

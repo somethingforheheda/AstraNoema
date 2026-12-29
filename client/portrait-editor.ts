@@ -543,7 +543,7 @@ function launchPortraitEditor({ user, agentPick }: Subject, back: () => void) {
           agentPick.onSelect('dawn')
         },
         'btn small border',
-        L('恢复默认星念 AI 头像', 'Restore the default AstraNoema AI avatar'),
+        L('恢复默认星念笔记 AI 头像', 'Restore the default AstraNoema AI avatar'),
         16,
       )
     : null

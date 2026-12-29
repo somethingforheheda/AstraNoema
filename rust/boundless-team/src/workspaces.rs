@@ -11,8 +11,10 @@ use crate::{
 // stored name intact, including same-named user-created workspaces.
 pub fn display_name(db: &Db, id: &str) -> Result<String> {
     let name = meta(db, "name")?;
-    if name.is_empty() || id.is_empty() && matches!(name.as_str(), "墨页" | "无界笔记") {
-        Ok("星念 · AstraNoema".into())
+    if name.is_empty()
+        || id.is_empty() && matches!(name.as_str(), "墨页" | "无界笔记" | "星念 · AstraNoema")
+    {
+        Ok("星念笔记 · AstraNoema".into())
     } else {
         Ok(name)
     }

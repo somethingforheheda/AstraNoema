@@ -97,7 +97,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
               )
             })
           : null,
-        item(face('dawn', 28), L('星念 AI', 'AstraNoema AI'), () => chooseAgent(), !editor.agent ? icon('check', 15) : null),
+        item(face('dawn', 28), L('星念笔记 AI', 'AstraNoema AI'), () => chooseAgent(), !editor.agent ? icon('check', 15) : null),
         ...list,
         item('plus', '新建代理', () => S.team.ai.agentEditor(undefined, chooseAgent)),
         item('settings', '管理代理', () => settings('代理与任务')),
@@ -567,7 +567,7 @@ export function chatToolbar(view: ChatPane, editor: ChatInput, { open, side, sub
       view.bottom.replaceChildren(box, optionsRow, info)
       if (blank) welcomeSide()
     }
-    const promptLabel = view.full ? L('询问星念 AI', 'Ask AstraNoema AI') : '询问任何问题，输入 @ 引用页面'
+    const promptLabel = view.full ? L('询问星念笔记 AI', 'Ask AstraNoema AI') : '询问任何问题，输入 @ 引用页面'
     ask.setAttribute('data-placeholder', promptLabel)
     ask.setAttribute('aria-label', promptLabel)
   }

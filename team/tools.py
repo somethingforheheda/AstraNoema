@@ -235,6 +235,8 @@ def call_tool(site, scope, name, args, write, policy=None):
         raise
     store.view.sanitize_results(result)
     if name == "workspace_info":
+        # The scoped projection already distinguishes the primary from named workspaces.
+        result["name"] = store.initial["name"]
         result["database_count"] = sum(
             not d.get("trash") for d in store.initial["dbs"].values()
         )

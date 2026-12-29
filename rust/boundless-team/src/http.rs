@@ -329,7 +329,7 @@ fn validate_host(
                 return Ok(Some(Json(json!({"app":"boundless-notes","team":true,"lab":false,"mode":"private","authenticated":false,"version":"2.0.0-team","origin":cfg.origin})).into_response()));
             }
         }
-        ensure(key.starts_with("Bearer "), 401, "请登录星念")?;
+        ensure(key.starts_with("Bearer "), 401, "请登录星念笔记")?;
         need(hdr(h, "x-boundless") == "1")?;
         ensure(
             path == "/mode.json"
@@ -356,7 +356,7 @@ fn validate_host(
                 !matches!(path, "/api/state" | "/api/revision" | "/api/history")
                     && !path.starts_with("/api/history/"),
                 401,
-                "请登录星念",
+                "请登录星念笔记",
             )?;
         }
     }

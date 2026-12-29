@@ -274,7 +274,7 @@ pub fn query(doc: &J, name: &str, a: &J) -> Result<J> {
                 }
             }
             return Ok(
-                json!({"name":if doc["name"]=="墨页"{"星念 · AstraNoema"}else{doc["name"].s()},"homepage":doc["home"],"page_count":pages,"record_count":records,"database_count":doc["dbs"].entries().values().filter(|d|!d["trash"].yes()).count()}),
+                json!({"name":doc["name"].s(),"homepage":doc["home"],"page_count":pages,"record_count":records,"database_count":doc["dbs"].entries().values().filter(|d|!d["trash"].yes()).count()}),
             );
         }
         "get_page" => {

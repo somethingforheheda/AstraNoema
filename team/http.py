@@ -856,11 +856,11 @@ async def home(r):
         return HTMLResponse(
             """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>工作空间不存在 · 星念 · AstraNoema</title>
+        <title>工作空间不存在 · 星念笔记 · AstraNoema</title>
         <style>:root{color-scheme:light dark}body{margin:0;display:grid;place-items:center;height:90vh;font:16px/1.6 system-ui}
         main{max-width:380px;padding:24px}p{opacity:.72}h1{font-size:24px;letter-spacing:-.02em}
         a{display:inline-block;margin-top:12px;padding:8px 14px;border-radius:8px;background:#2383e2;color:#fff;text-decoration:none;font-size:14px}</style>
-        <main><small>星念 · AstraNoema</small><h1>该工作空间不存在或已被删除</h1><p>你访问的独立工作空间已移除或链接无效。可以返回默认工作空间继续使用。</p><a href="/">返回默认工作空间</a></main></html>""",
+        <main><small>星念笔记 · AstraNoema</small><h1>该工作空间不存在或已被删除</h1><p>你访问的独立工作空间已移除或链接无效。可以返回默认工作空间继续使用。</p><a href="/">返回默认工作空间</a></main></html>""",
             status_code=404,
         )
     ws = workspace_id(r)
@@ -883,10 +883,10 @@ async def home(r):
             return HTMLResponse(
                 """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>分享已结束 · 星念 · AstraNoema</title>
+            <title>分享已结束 · 星念笔记 · AstraNoema</title>
             <style>:root{color-scheme:light dark}body{margin:0;display:grid;place-items:center;height:90vh;font:16px/1.6 system-ui}
             main{max-width:360px;padding:24px}p{opacity:.72}h1{font-size:26px;letter-spacing:-.02em}</style>
-            <main><small>星念 · AstraNoema</small><h1>这条分享链接已失效</h1><p>页面可能已被移除，或所有者已结束分享。请联系分享者获取新链接。</p></main></html>""",
+            <main><small>星念笔记 · AstraNoema</small><h1>这条分享链接已失效</h1><p>页面可能已被移除，或所有者已结束分享。请联系分享者获取新链接。</p></main></html>""",
                 status_code=410,
             )
         res = HTMLResponse(ENTRY)

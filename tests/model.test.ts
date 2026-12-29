@@ -262,18 +262,18 @@ test('sub-items stay with parents across filtering, duplicates, soft deletion an
 })
 
 test('branding keeps existing workspace data and custom names intact',()=>{
-  const product='星念 · AstraNoema'
+  const product='星念笔记 · AstraNoema'
   assert.equal(workspace().name,product)
-  for(const name of ['墨页','无界笔记']){
+  for(const name of ['墨页','无界笔记','星念 · AstraNoema']){
     const legacy=Object.freeze({name})
     assert.equal(workspaceName(legacy),product)
     assert.equal(workspaceName(legacy,false),name)
     assert.equal(legacy.name,name)
   }
-  assert.equal(workspaceName({name:'自定义空间'}),'自定义空间')
-  assert.equal(windowTitle('新页面',product),'新页面 · 星念 · AstraNoema')
-  assert.equal(windowTitle('第一篇','自定义空间'),'第一篇 · 自定义空间 · 星念 · AstraNoema')
-  assert.equal(windowTitle('星念 AI','星念'),'星念 AI · 星念')
+  for(const name of ['星念','我的星念','自定义空间'])assert.equal(workspaceName({name}),name)
+  assert.equal(windowTitle('新页面',product),'新页面 · 星念笔记 · AstraNoema')
+  assert.equal(windowTitle('第一篇','自定义空间'),'第一篇 · 自定义空间 · 星念笔记 · AstraNoema')
+  assert.equal(windowTitle('星念笔记 AI','星念笔记'),'星念笔记 AI · 星念笔记')
 })
 
 test('delete trees include every hidden descendant once and stop at the next sibling',async()=>{

@@ -10,8 +10,9 @@ after(async () => { await browser?.close() })
 test('AstraNoema labels follow the existing language preference without changing the login flow', async t => {
   const { page, go, button, field, calls, width } = await fixture(t, browser)
   for (const [lang, size, heading, tagline, title, action] of [
-    ['zh', 1280, '登录星念', '会思考的工作空间。', '星念 · AstraNoema', '登录'],
-    ['en', 320, 'Sign in to AstraNoema', 'A workspace that thinks.', 'AstraNoema · 星念', 'Sign in'],
+    ['zh', 320, '登录星念笔记', '会思考的工作空间。', '星念笔记 · AstraNoema', '登录'],
+    ['zh', 1280, '登录星念笔记', '会思考的工作空间。', '星念笔记 · AstraNoema', '登录'],
+    ['en', 320, 'Sign in to AstraNoema', 'A workspace that thinks.', 'AstraNoema · 星念笔记', 'Sign in'],
   ]) {
     await page.setViewportSize({ width: size, height: 700 })
     if (lang === 'en') await page.evaluate(() => localStorage.setItem('boundless-appearance', JSON.stringify({ lang: 'en' })))
@@ -20,7 +21,7 @@ test('AstraNoema labels follow the existing language preference without changing
     assert.equal(await page.title(), title)
     assert.equal(await page.locator('h1').innerText(), heading)
     assert.equal(await page.locator('.bl-auth > .bl-sub').innerText(), tagline)
-    assert.match(await page.locator('.bl-signature').innerText(), /星念\s*· AstraNoema/)
+    assert.match(await page.locator('.bl-signature').innerText(), /星念笔记\s*· AstraNoema/)
     assert.equal(await field('username').evaluate(el => document.activeElement === el), true)
     await page.keyboard.press('Tab')
     assert.equal(await field('password').evaluate(el => document.activeElement === el), true)

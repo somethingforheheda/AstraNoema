@@ -45,7 +45,7 @@ export function login(cfg: LoginOptions) {
     const remember = h('input', { type: 'checkbox', checked: true })
     const copy = {
       login: [
-        L('登录星念', 'Sign in to AstraNoema'),
+        L('登录星念笔记', 'Sign in to AstraNoema'),
         invite ? L('登录后可以确认是否接受邀请。', 'Sign in to review this invitation.')
           : L('会思考的工作空间。', 'A workspace that thinks.'),
         L('登录', 'Sign in'),

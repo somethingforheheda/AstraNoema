@@ -106,13 +106,13 @@ function newPage(title = "", parent = null, extra = {}) {
   const id = uid(), now = Date.now();
   return { id, parent, title, created: now, updated: now, icon: "", blocks: [block()], props: {}, ...extra };
 }
-const productName = "\u661F\u5FF5 \xB7 AstraNoema";
+const productName = "\u661F\u5FF5\u7B14\u8BB0 \xB7 AstraNoema";
 function workspaceName(doc, primary = true) {
   const name = doc?.name;
-  return !name || primary && (name === "\u58A8\u9875" || name === "\u65E0\u754C\u7B14\u8BB0") ? productName : name;
+  return !name || primary && (name === "\u58A8\u9875" || name === "\u65E0\u754C\u7B14\u8BB0" || name === "\u661F\u5FF5 \xB7 AstraNoema") ? productName : name;
 }
 function windowTitle(subject, name) {
-  return subject + " \xB7 " + name + (name === productName || name === "\u661F\u5FF5" || name === "AstraNoema" ? "" : " \xB7 " + productName);
+  return subject + " \xB7 " + name + (name === productName || name === "\u661F\u5FF5\u7B14\u8BB0" || name === "AstraNoema" ? "" : " \xB7 " + productName);
 }
 function workspace(_name) {
   return { schema: 1, name: productName, home: null, pages: {}, dbs: {}, favorites: [] };

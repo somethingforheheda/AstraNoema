@@ -69,7 +69,7 @@ export function appearance(initial = 'dawn', onCustomize?: () => void) {
     return choice
   })
   const options = div({ class: 'bl-avatar-styles', role: 'group', 'aria-label': '代理头像' }, choices)
-  const reset = btn('undo', '恢复默认', () => set('dawn'), 'btn small border', L('恢复默认星念 AI 头像', 'Restore the default AstraNoema AI avatar'), 14)
+  const reset = btn('undo', '恢复默认', () => set('dawn'), 'btn small border', L('恢复默认星念笔记 AI 头像', 'Restore the default AstraNoema AI avatar'), 14)
   reset.disabled = value === 'dawn'
   const actions = div(
     'bl-avatar-actions',

@@ -402,7 +402,7 @@ def snapshot(s, since=0, access=0, *, sidebar_version=None):
     home = visible_home(s, info)
     data = dict(
         schema=1,
-        name=workspace_display_name(db, meta(db, "name")) if u.member else "星念 · AstraNoema",
+        name=workspace_display_name(db, meta(db, "name")) if u.member else "星念笔记 · AstraNoema",
         pages={},
         dbs={},
         home=home,
@@ -518,7 +518,7 @@ def save_record(db, kind, key, d, rev, owner=None, space=None):
 
 def seed(db, u):
     a = make_page(
-        "欢迎使用星念",
+        "欢迎使用星念笔记",
         icon="🧭",
         markdown="在这里写下你的第一条笔记。\n\n## 和别人一起写\n点击右上角的「分享」，邀请协作者，或为这一页创建公开链接。\n\n## 试试 AI\n选中这段文字，使用 AI 校对、解释或重新组织内容。你可以在「设置 → AI 与模型」里添加自己的服务商。",
     )

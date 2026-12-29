@@ -451,7 +451,7 @@ pub fn snapshot(s: &Scope, reg: &Registry, m: &J, mut extra: J) -> Result<Respon
     let name = if s.u.member() {
         crate::workspaces::display_name(s.db, &s.site.id)?
     } else {
-        "星念 · AstraNoema".into()
+        "星念笔记 · AstraNoema".into()
     };
     // Serialize each visible record while the read transaction is pinned. Never
     // materialize a second full document when a workspace has many rows.

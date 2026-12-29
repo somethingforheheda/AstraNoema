@@ -301,7 +301,7 @@ const gateEnMessages: Record<string, string> = {
   '当前工作空间已不可用': 'This workspace is no longer available.',
   '工作空间不存在或已删除': 'This workspace does not exist or has been deleted.',
   '无法确认登录状态，请重试': 'Could not verify your sign-in state. Try again.',
-  '暂时无法连接星念，请检查服务后重试。': 'Unable to connect to AstraNoema. Check the service and try again.',
+  '暂时无法连接星念笔记，请检查服务后重试。': 'Unable to connect to AstraNoema. Check the service and try again.',
 }
 
 export function expire(message = '登录已过期或分享已结束', clear = true, next: 'retry' | 'primary' | 'reset' = 'retry') {
@@ -323,7 +323,7 @@ export function expire(message = '登录已过期或分享已结束', clear = tr
   }
   const en = gateEnglish()
   document.body.replaceChildren()
-  document.title = en ? 'AstraNoema · 星念' : '星念 · AstraNoema'
+  document.title = en ? 'AstraNoema · 星念笔记' : '星念笔记 · AstraNoema'
   const main = document.createElement('div')
   main.className = 'bl-gate'
   const action = document.createElement('button')

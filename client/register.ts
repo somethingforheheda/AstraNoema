@@ -131,7 +131,7 @@ export function registerPage(show: ReturnType<typeof authPage>, back: () => void
   btn(null, L('返回登录', 'Back to sign in'), () => { challenge.cancel(); back() }, 'btn border'),
   )
   show(
-    L('注册星念', 'Create an AstraNoema account'),
+    L('注册星念笔记', 'Create an AstraNoema account'),
     L('注册后将创建独立的私人工作区。使用 AI 时，请在设置中添加自己的 API Key。',
       'You’ll get your own private workspace. Add your own API key in Settings to use AI.'),
     form, user,

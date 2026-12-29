@@ -82,7 +82,7 @@ def test_ui_options_and_remote_grants_are_account_specific(server):
     init = reader.request("initialize", {"protocolVersion": "2025-11-25"})
     assert init["result"]["protocolVersion"] == "2025-11-25"
     assert init["result"]["serverInfo"]["name"] == "boundless"
-    assert init["result"]["serverInfo"]["title"] == "星念 · AstraNoema"
+    assert init["result"]["serverInfo"]["title"] == "星念笔记 · AstraNoema"
     reader.request("notifications/initialized", status=202, notification=True)
     assert "search_notes" not in reader.names() and "search_notes" in other.names()
     assert {"append_markdown", "trash_page", "upload_attachment"}.isdisjoint(reader.names())
