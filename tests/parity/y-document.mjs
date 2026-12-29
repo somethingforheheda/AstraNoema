@@ -325,3 +325,94 @@ test('a composing writer can undo and redo beside a peer prefix on a repeated fi
     }
     assert.deepEqual(errors, [])
   }))
+
+
+test('A peer edit in a delayed Yjs receipt preserves new typing and a pasted list at the end of a long page',
+  { skip: !process.env.BOUNDLESS_TEAM_BIN, timeout: 60000 },
+  () => withWorkspace(async (base, browser) => {
+    const { admin, editor, seed, open, grant } = await setup(base, browser)
+    const id = 'tailmerge'
+    const blocks = Array.from({ length: 2048 }, (_, i) =>
+      ({ ...text('line' + i, '第' + i + '段'), type: i % 32 === 0 ? 'h2' : 'text' }))
+    await seed(admin, [note(id, [...blocks, text('last', '末行')])])
+    await grant(id, 4)
+    const owner = await open(id, true), writer = await open(id)
+    const field = (tab, bid) => tab.locator('#scroll [data-bid="' + bid + '"] .rich')
+    const tail = field(writer, 'last')
+    const neighbor = field(owner, 'line2046')
+    const errors = []
+    for (const tab of [owner, writer]) tab.on('pageerror', e => errors.push(e.message))
+    const list = Array.from({ length: 128 }, (_, i) => '校验项' + i)
+    for (const paste of [false, true]) {
+      // A media service worker can hide Playwright request events. Gate the
+      // real first commit before fetch and check both receipts and server state.
+      await writer.evaluate(id => {
+        const fetch = window.fetch, gate = Promise.withResolvers()
+        const probe = window.tailProbe = { release:gate.resolve, restore:() => { window.fetch = fetch }, receipts:[] }
+        window.fetch = async (url, init) => {
+          if (!String(url).endsWith('/api/team') || typeof init?.body !== 'string')
+            return fetch.call(window,url,init)
+          const body = JSON.parse(init.body)
+          if (body.action !== 'commit') return fetch.call(window,url,init)
+          if (!probe.first && body.yjs?.[id]?.text?.['b:last']) {
+            probe.first = { base:body.yjs[id].base }
+            await gate.promise
+          }
+          const response = await fetch.call(window,url,init)
+          probe.receipts.push(response.status)
+          return response
+        }
+      }, id)
+      try {
+        await tail.evaluate(el => {
+          el.scrollIntoView({block:'center'})
+          el.focus()
+          getSelection().collapse(el.firstChild, el.textContent.length)
+        })
+        const before = paste ? '末行甲乙' : '末行'
+        await writer.keyboard.insertText(paste ? '丙' : '甲')
+        await writer.waitForFunction(() => !!window.tailProbe.first)
+        const first = await writer.evaluate(() => window.tailProbe.first)
+        assert.equal((await admin('sync')).versions.pages[id],first.base)
+        // The receipt will include a peer change while this editor has unsent work.
+        if (paste) {
+          await writer.keyboard.press('Enter')
+          await writer.evaluate(values => {
+            const clipboardData = new DataTransfer()
+            clipboardData.setData('text/plain', values.map(s => '- ' + s).join('\n'))
+            document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles:true, cancelable:true }))
+          }, list)
+        } else await writer.keyboard.insertText('乙')
+        const remote = paste ? '同伴二' : '同伴一'
+        await neighbor.fill(remote)
+        await soon(async () => (await admin('sync')).doc.pages[id].blocks[2046].html === remote, 'peer save')
+        const held = (await admin('sync')).doc.pages[id].blocks
+        assert.equal(held.length,2049)
+        assert.equal(held.at(-1).html,before)
+        await writer.evaluate(() => window.tailProbe.release())
+        await writer.waitForFunction(() => window.tailProbe.receipts.length >= 2)
+        assert.deepEqual(await writer.evaluate(() => window.tailProbe.receipts),[200,200])
+        const expected = paste ? '末行甲乙丙' : '末行甲乙'
+        await soon(async () => {
+          const rows = (await editor('sync')).doc.pages[id].blocks
+          return rows[2046].html === remote && rows[2048].html === expected &&
+            rows.length === 2049 + (paste ? list.length : 0)
+        }, 'the queued work and the peer edit must both persist')
+        const rows = (await admin('sync')).doc.pages[id].blocks
+        assert.equal(new Set(rows.map(b => b.id)).size, rows.length)
+        assert.deepEqual(rows.slice(2049).map(b => b.html),paste ? list : [])
+        for (const tab of [owner, writer]) {
+          await soon(async () => (await field(tab,'line2046').textContent()) === remote &&
+            (await field(tab,'last').textContent()) === expected, 'both editors should converge')
+          if (paste) await field(tab, rows.at(-1).id).waitFor({state:'attached'})
+        }
+      } finally {
+        await writer.evaluate(() => { window.tailProbe.release(); window.tailProbe.restore() }).catch(() => {})
+      }
+    }
+    await writer.reload()
+    await tail.waitFor({state:'attached'})
+    assert.equal(await tail.textContent(),'末行甲乙丙')
+    assert.deepEqual(await writer.locator('#scroll .b-bullet .rich').allTextContents(), list)
+    assert.deepEqual(errors,[])
+  }))
