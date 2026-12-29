@@ -81,7 +81,7 @@ BOUNDLESS_BENCH_TAIL_BYTES=65536 node bench/long-document.mjs --tail-typing
 
 默认末段为 64 KiB，允许 3 到 262,144 字节。使用项目专用测试浏览器及独立服务，模拟的是网页收到的输入事件。实际系统候选窗口不在计时范围。普通段落的回车、合并和整块删除另用 `--tail` 测试。
 
-用 `BOUNDLESS_BENCH_TAIL_MARKS` 设置末段行内元素总数。默认 0，依次交替加粗和高亮，两端及标注之间留有普通文字。至少需要 2 × 标注数 + 1 个字符。`tailBytes` 只计可见文字，`htmlBytes` 包含标签。例如 64 KiB 同一段文字加 1,800 处标注后，HTML 为 83,536 字节。
+用 `BOUNDLESS_BENCH_TAIL_MARKS` 设置末段行内元素总数。默认 0，依次交替加粗和高亮，两端及标注之间留有普通文字。至少需要 2 × 标注数 + 1 个字符。`tailBytes` 只计可见文字，`htmlBytes` 包含标签。例如 64 KiB 同一段文字加 1,800 处标注后，HTML 为 83,536 字节。设定正数标注数后加上 `--tail-colors`，可用工具栏的红色文字和黄色背景交替标注，检查带颜色段落的中文组合输入、选区、粘贴、撤销及保存后重载。
 
 ```sh
 for marks in 0 200 600 1800; do

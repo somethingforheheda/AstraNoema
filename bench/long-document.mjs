@@ -13,6 +13,8 @@ const terminal = process.argv.includes('--tail-typing')
 const tail = terminal || listKeys || process.argv.includes('--tail')
 const tailBytes = Number(process.env.BOUNDLESS_BENCH_TAIL_BYTES || 65536)
 const tailMarks = Number(process.env.BOUNDLESS_BENCH_TAIL_MARKS || 0)
+const palette = process.argv.includes('--tail-colors')
+assert.ok(!palette || terminal && tailMarks, '--tail-colors needs --tail-typing and a positive mark count')
 assert.ok(!burst || terminal, '--tail-burst requires --tail-typing')
 if (terminal) {
   assert.ok(Number.isSafeInteger(tailMarks) && tailMarks >= 0)
@@ -47,7 +49,13 @@ function tailFixture(phrase) {
   for (let i = 0; i < parts; i++) {
     const value = text.slice(Math.floor(i * text.length / parts), Math.floor((i + 1) * text.length / parts))
     const tag = i % 4 === 1 ? 'b' : 'mark'
-    html += i % 2 ? '<' + tag + '>' + value + '</' + tag + '>' : value
+    if (!(i % 2)) html += value
+    else if (!palette) html += '<' + tag + '>' + value + '</' + tag + '>'
+    else {
+      const mark = tag === 'b' ? 'red' : 'yellow'
+      const mode = tag === 'b' ? 'fg-mark' : 'bg-mark'
+      html += '<span data-mark="' + mark + '" class="color-' + mark + ' ' + mode + '">' + value + '</span>'
+    }
   }
   return {text, html}
 }
@@ -58,11 +66,11 @@ async function typeAtTail(p, cdp, base, read, fixture, call) {
   const original = await read()
   const target = p.locator('#scroll [data-bid=typing_tail] .rich')
   const {text, html} = fixture
-  const info = {tailBytes, tailMarks, htmlBytes:Buffer.byteLength(html)}
+  const info = {tailBytes, tailMarks, palette, htmlBytes:Buffer.byteLength(html)}
   assert.equal(original.length, 2049)
   assert.equal(Buffer.byteLength(text), tailBytes)
   assert.ok(original.at(-1).html === html && await target.innerHTML() === html, 'markup changed during setup')
-  assert.equal(await target.locator('b,mark').count(), tailMarks)
+  assert.equal(await target.locator(palette ? 'span[data-mark]' : 'b,mark').count(), tailMarks)
   const observed = await target.evaluate(el => {
     el.scrollIntoView({block:'end', behavior:'instant'})
     el.focus({preventScroll:true})
@@ -275,7 +283,7 @@ async function checkTail(p, target, original, read, call, key, preedit, commit, 
   await waitForEditor(p,'tail')
   assert.ok(await target.innerHTML() === html && await target.evaluate(el => !el.isContentEditable))
   assert.deepEqual(await read(),original)
-  console.log(JSON.stringify({type:'tail-checks',tailBytes,tailMarks,selection:true,paste:true,undoRedo:true,
+  console.log(JSON.stringify({type:'tail-checks',tailBytes,tailMarks,palette,selection:true,paste:true,undoRedo:true,
     splitJoin:true,locked:true,reloaded:true}))
 }
 

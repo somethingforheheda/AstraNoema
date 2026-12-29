@@ -81,7 +81,8 @@ test('IME replaces the first marked range once, retains emphasis, and preserves 
 
 test('typing through dense inline formatting preserves text, breaks and the original link rules', async () => {
   await withWorkspace(async (base, browser) => {
-    const prefix = '<b>图 &amp; 文&nbsp;🌳</b><mark><em>蓝</em>色<br>文字</mark>'.repeat(90)
+    const color = '<span data-mark="yellow" class="color-yellow bg-mark"><span data-mark="red" class="color-red fg-mark">暖</span>色</span>'
+    const prefix = ('<b>图 &amp; 文&nbsp;🌳</b><mark><em>蓝</em>色<br>文字</mark>' + color).repeat(90)
     const tail = '<strong>一&lt;二&gt;零</strong>'
     const body = prefix + tail
     const { tab, content } = await paper(base, browser, [text('formatted', body)])
@@ -98,8 +99,19 @@ test('typing through dense inline formatting preserves text, breaks and the orig
     assert.deepEqual(await content(), [body])
     await Promise.all([saved(tab), tab.keyboard.press('ControlOrMeta+Shift+z')])
     assert.deepEqual(await content(), [changed])
-    // A single attributed element must still go through the complete normalizer,
-    // even after hundreds of simple siblings have already been visited.
+    // Palette marks with extra attributes must still be normalized, even
+    // after hundreds of valid siblings have already been visited.
+    await field.evaluate(el => {
+      const span = el.querySelector('.fg-mark')
+      span.setAttribute('data-temporary', 'drop')
+      span.classList.add('unexpected')
+      const b = el.lastElementChild
+      b.firstChild.appendData('呀')
+      getSelection().collapse(b.firstChild, b.firstChild.length)
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '呀' }))
+    })
+    await soon(async () => (await content())[0] === prefix + '<strong>一&lt;二&gt;零新呀</strong>')
+    // Links and style rules still go through the complete normalizer.
     await field.evaluate(el => {
       const link = document.createElement('a')
       link.setAttribute('href', 'https://example.invalid/report')
@@ -114,7 +126,7 @@ test('typing through dense inline formatting preserves text, breaks and the orig
       getSelection().collapse(b.firstChild, b.firstChild.length)
       el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '好' }))
     })
-    await soon(async () => (await content())[0].includes('新好'))
+    await soon(async () => (await content())[0].includes('新呀好'))
     const [persisted] = await content()
     assert.ok(persisted.startsWith(prefix))
     assert.ok(persisted.includes('href="https://example.invalid/report"'))
@@ -123,8 +135,9 @@ test('typing through dense inline formatting preserves text, breaks and the orig
     assert.ok(!persisted.includes('temporary'))
     await tab.reload()
     await waitForEditor(tab, 'paper')
-    assert.equal(await field.locator('strong').textContent(), '一<二>零新好')
+    assert.equal(await field.locator('strong').textContent(), '一<二>零新呀好')
     assert.equal(await field.locator('mark').count(), 90)
+    assert.equal(await field.locator('.color-yellow.bg-mark > .color-red.fg-mark').count(), 90)
     assert.deepEqual(await content(), [persisted])
   })
 })

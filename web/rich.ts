@@ -102,9 +102,9 @@ export function cleanHTML(html?: string | null): string {
   const result=out.innerHTML
   return result==='<br>'?'':result
 }
-// For a typing event the browser already has a DOM. Serialize only simple,
-// attribute-free formatting. The normalizer still owns links, spans, styles,
-// embedded content, imports, and any shape that cannot be proved equivalent.
+// For typing we already have a DOM. Serialize simple formatting and the
+// exact marks emitted by the palette. Links, styles, embeds, imports and
+// other attributes still pass through the full normalizer.
 export function typedHTML(el: HTMLElement): string {
   if(el.childElementCount<32)return cleanHTML(el.innerHTML)
   const chunks:string[]=[]
@@ -121,7 +121,18 @@ export function typedHTML(el: HTMLElement): string {
       }
       if(n.nodeType!==1)return false
       const tag=n as HTMLElement
-      if(tag.namespaceURI!=='http://www.w3.org/1999/xhtml'||tag.hasAttributes()||!basicTags.has(tag.tagName))return false
+      if(tag.namespaceURI!=='http://www.w3.org/1999/xhtml')return false
+      if(tag.tagName==='SPAN'){
+        const mark=tag.getAttribute('data-mark')
+        if(!mark||!colors.includes(mark)||tag.attributes.length!==2)return false
+        const mode=tag.className==='color-'+mark+' bg-mark'?'bg-mark':'fg-mark'
+        if(tag.className!=='color-'+mark+' '+mode)return false
+        chunks.push('<span data-mark="'+mark+'" class="color-'+mark+' '+mode+'">')
+        if(!read(tag,depth+1))return false
+        chunks.push('</span>')
+        continue
+      }
+      if(tag.hasAttributes()||!basicTags.has(tag.tagName))return false
       if(tag.tagName==='BR'){
         if(tag.firstChild)return false
         chunks.push('<br>')

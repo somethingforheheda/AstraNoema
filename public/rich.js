@@ -100,7 +100,18 @@ function typedHTML(el) {
       }
       if (n.nodeType !== 1) return false;
       const tag = n;
-      if (tag.namespaceURI !== "http://www.w3.org/1999/xhtml" || tag.hasAttributes() || !basicTags.has(tag.tagName)) return false;
+      if (tag.namespaceURI !== "http://www.w3.org/1999/xhtml") return false;
+      if (tag.tagName === "SPAN") {
+        const mark = tag.getAttribute("data-mark");
+        if (!mark || !colors.includes(mark) || tag.attributes.length !== 2) return false;
+        const mode = tag.className === "color-" + mark + " bg-mark" ? "bg-mark" : "fg-mark";
+        if (tag.className !== "color-" + mark + " " + mode) return false;
+        chunks.push('<span data-mark="' + mark + '" class="color-' + mark + " " + mode + '">');
+        if (!read(tag, depth + 1)) return false;
+        chunks.push("</span>");
+        continue;
+      }
+      if (tag.hasAttributes() || !basicTags.has(tag.tagName)) return false;
       if (tag.tagName === "BR") {
         if (tag.firstChild) return false;
         chunks.push("<br>");
