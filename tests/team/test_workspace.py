@@ -821,7 +821,8 @@ def test_removing_shared_child_block_keeps_database_access_via_inherited_role(se
             commit(owner, state, {other["id"]: other})
         remote = Remote(app, owner, {"rights": list(RIGHTS), "all": True})
         result = remote.tool("remove_block", page_id=fid, block_id=section["id"], if_revision=post(owner, "sync")["rev"])
-        reply = post(owner, "mcp-review", id=result["approvalId"], decision="approve")
+        assert "activityId" in result and not result.get("pending")
+        reply = result
     assert gid not in str(reply)
     saved = post(owner, "sync")["doc"]
     assert saved["pages"][fid]["blocks"] == remaining

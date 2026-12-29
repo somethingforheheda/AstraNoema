@@ -27,9 +27,7 @@ def test_tools_round_trip(server):
         if "if_revision" in schema["properties"]:
             args["if_revision"] = post(browser, "sync")["rev"]
         result = remote.tool(tool, **args)
-        if result.get("pending"):
-            decision = post(browser, "mcp-review", id=result["approvalId"], decision="approve")
-            assert decision["status"] == "applied"
+        assert not result.get("pending"), tool
         return result
 
     assert use("workspace_info")["page_count"] == 1
@@ -116,8 +114,7 @@ def test_real_websocket_blocks_only_conflicting_changes(server):
                 break
         args["if_revision"] = new["rev"]
         ok = remote.tool("edit_block", **args)
-        assert ok["pending"]
-        post(owner, "mcp-review", id=ok["approvalId"], decision="approve")
+        assert "activityId" in ok and not ok.get("pending")
         assert post(owner, "sync")["doc"]["pages"][pid]["blocks"][0]["html"] == "冲突"
 
 
@@ -190,8 +187,8 @@ def test_tree_references_survive_commit_and_undo(server, linked):
     effect = remote.tool(
         "remove_block", page_id=pid, block_id=toggle["id"], if_revision=post(owner, "sync")["rev"]
     )
-    key = effect["approvalId"]
-    post(owner, "mcp-review", id=key, decision="approve")
+    key = effect["activityId"]
+    assert not effect.get("pending")
     updated = post(owner, "sync")["doc"]
     assert updated["pages"][pid]["blocks"] == [root["blocks"][-1]]
     assert (updated["pages"][child["id"]].get("parent") is None) == linked

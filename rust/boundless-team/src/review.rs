@@ -69,12 +69,32 @@ pub(crate) fn exposure(s: &Scope, delta: &J) -> Result<&'static str> {
     }
     Ok(out)
 }
-pub fn required(p: &J, tool: &str, a: &J, delta: &J, info: &J) -> bool {
-    // Trust only controls staging. Both modes still use the same checked apply.
-    if p["approval"] == "trusted" {
-        return false;
+pub fn revision_error(rev: i64, missing: bool) -> Problem {
+    let (code, message) = if missing {
+        (
+            "revision_required",
+            "请先读取最新内容并携带 if_revision 写入",
+        )
+    } else {
+        (
+            "revision_conflict",
+            "内容已更新，请重新读取并合并修改后再提交",
+        )
+    };
+    Problem(
+        409,
+        json!({"error":message,"message":message,"code":code,"revision":rev}),
+    )
+}
+
+pub fn required(p: &J, tool: &str, a: &J, delta: &J, info: &J, rev: i64) -> Result<bool> {
+    // The caller has checked the version in this same write transaction.
+    // Unscoped legacy tokens retain the old review policy.
+    let versioned = p["approval"] == "review" && !p["id"].s().starts_with("pat:");
+    if p["approval"] == "trusted" || (versioned && a.get("if_revision").is_some()) {
+        return Ok(false);
     }
-    info["audience"] != "private"
+    let review = info["audience"] != "private"
         || p["approval"] == "ask"
         || matches!(
             tool,
@@ -94,7 +114,15 @@ pub fn required(p: &J, tool: &str, a: &J, delta: &J, info: &J) -> bool {
                 || a["append_rows"].items().len() > 1
                 || a.get("merges").is_some())
         || delta["pages"].entries().len() > 2
-        || delta["dbs"].entries().len() > 1
+        || delta["dbs"].entries().len() > 1;
+    if versioned && review {
+        return Err(revision_error(rev, true));
+    }
+    Ok(review)
+}
+
+pub fn stale(data: &J, rev: i64) -> bool {
+    !data["explicit_revision"].is_null() && data["explicit_revision"] != rev
 }
 pub fn describe(
     s: &Scope,
@@ -258,6 +286,7 @@ pub fn register(s: &Scope, p: &J, tool: &str, status: &str, id: &str, mut data: 
     let db = s.db;
     data.merge(json!({"connection":p["name"],"key":p["id"],"scope":grants::fingerprint(p),"access":meta(db,"access")?.parse::<i64>().map_err(|_|internal())?}));
     if status == "pending" {
+        expire_where(s, "stale", |data| stale(data, s.cat.rev))?;
         ensure(
             scalar::<i64>(
                 db,
@@ -289,6 +318,9 @@ fn check_user(s: &Scope) -> Result<()> {
 }
 /// Mode changes must not auto-apply or revive queued proposals.
 pub fn expire_pending(s: &Scope, key: &str) -> Result<()> {
+    expire_where(s, "expired", |data| data["key"] == key)
+}
+fn expire_where(s: &Scope, state: &str, matches: impl Fn(&J) -> bool) -> Result<()> {
     let ids = {
         let mut q = s.db.prepare_cached(
             "SELECT id,data FROM mcp_actions WHERE user=? AND status='pending' AND created>?",
@@ -296,7 +328,7 @@ pub fn expire_pending(s: &Scope, key: &str) -> Result<()> {
         let mut rows = q.query(params![s.u.id, now() - TTL])?;
         let mut ids = Vec::new();
         while let Some(row) = rows.next()? {
-            if s.site.decrypt(&row.get::<_, Vec<u8>>(1)?)?["key"] == key {
+            if matches(&s.site.decrypt(&row.get::<_, Vec<u8>>(1)?)?) {
                 ids.push(row.get::<_, String>(0)?);
             }
         }
@@ -304,8 +336,8 @@ pub fn expire_pending(s: &Scope, key: &str) -> Result<()> {
     };
     for id in ids {
         s.db.execute(
-            "UPDATE mcp_actions SET status='expired',updated=? WHERE id=?",
-            params![now(), id],
+            "UPDATE mcp_actions SET status=?,updated=? WHERE id=? AND user=? AND status='pending'",
+            params![state, now(), id, s.u.id],
         )?;
     }
     Ok(())
@@ -337,10 +369,12 @@ pub fn activity(s: &Scope) -> Result<J> {
         let visible = valid && scopes[key].as_deref() == Some(data["scope"].s());
         if status == "pending" && (!visible || created + TTL <= stamp) {
             status = "expired".into();
+        } else if status == "pending" && stale(&data, s.cat.rev) {
+            status = "stale".into();
         }
         let show = visible && (status == "pending" || status == "applied" && updated + TTL > stamp);
         items.push(json!({"id":row.get::<_,String>(0)?,"created":created,"tool":row.get::<_,String>(2)?,"status":status,
- "connection":data["connection"],"targets":if visible&&status!="expired"{data["targets"].clone()}else{json!([])},"summary":data["summary"],
+ "connection":data["connection"],"targets":if visible&&status!="expired"&&status!="stale"{data["targets"].clone()}else{json!([])},"summary":data["summary"],
  "details":if show{data["details"].s()}else{""},"expires":created+TTL,"undoUntil":if valid&&status=="applied"{updated+TTL}else{0}}));
     }
     Ok(J::Array(items))
@@ -745,6 +779,9 @@ pub fn resolve(hub: &Hub, s: &Scope, m: &J) -> Result<J> {
         reply["revision"] = undo(hub, s, id, Channel::Mcp)?.into();
         "undone"
     } else {
+        if status == "stale" || (status == "pending" && stale(&data, s.cat.rev)) {
+            return Err(revision_error(s.cat.rev, false));
+        }
         ensure(status == "pending", 409, "申请已处理")?;
         if action == "approve" {
             ensure(
@@ -770,13 +807,7 @@ pub fn resolve(hub: &Hub, s: &Scope, m: &J) -> Result<J> {
                 "修改目标已超出当前授权范围",
             )?;
             check_database_sources(s, &data["message"]["delta"])?;
-            if !data["explicit_revision"].is_null() {
-                ensure(
-                    data["explicit_revision"] == current(s.db)?,
-                    409,
-                    "内容已更新，需重新预览",
-                )?;
-            } else {
+            if data["explicit_revision"].is_null() {
                 live::rebase(s, &mut data["message"])?;
             }
             reply["revision"] = apply(

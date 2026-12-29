@@ -633,8 +633,10 @@ def test_general_web_access_marks_mcp_edits_as_public(server):
     args = {"page_id": pid, "markdown": "Preview only", "dry_run": True}
     assert not call("append_markdown", **args)["requiresApproval"]
     _enable_general(owner, pid)
-    result = call("append_markdown", **args)
-    assert result["audience"] == "public" and result["requiresApproval"]
+    conflict = call("append_markdown", status=409, **args)
+    assert conflict["code"] == "revision_required"
+    result = call("append_markdown", if_revision=post(owner, "sync")["rev"], **args)
+    assert result["audience"] == "public" and not result["requiresApproval"]
     post(owner, "web-link", page=pid, role=0, access=post(owner, "public-links")["access"])
     assert not call("append_markdown", **args)["requiresApproval"]
 

@@ -141,7 +141,7 @@ def test_approval_bound_to_account_scope_and_undo(server):
     app, c, _ = server
     pid, _ = fixture(c)
     outsider = add(app, c, "other")
-    call = connect(app, c, ("read", "update", "delete"), pages=[pid], children=True)
+    call = connect(app, c, ("read", "update", "delete"), pages=[pid], children=True, approval="ask")
     page = call("get_page", page_id=pid)
     params = {
         "page_id": pid,
@@ -211,11 +211,11 @@ def test_receipts_are_per_connection_and_preview_cannot_commit(server):
     assert "preview-only" not in str(narrow("get_page", page_id=pid))
 
 
-def test_public_write_needs_review_and_only_disjoint_changes_can_rebase(server):
+def test_public_write_in_ask_mode_and_only_disjoint_changes_can_rebase(server):
     app, c, _ = server
     pid, _ = fixture(c)
     post(c, "link", page=pid, role=1)
-    call = connect(app, c, ("read", "update"), pages=[pid])
+    call = connect(app, c, ("read", "update"), pages=[pid], approval="ask")
 
     def other_edit(value):
         state = post(c, "sync")
@@ -305,7 +305,7 @@ def test_nested_restore_checks_hidden_descendant_grants(server):
     grandchild = api.make_page("inner", sub, markdown="grandchild content")
     doc["pages"][sub]["blocks"].append(api.make_block("page", page=grandchild["id"]))
     commit(c, state, {sub: doc["pages"][sub], grandchild["id"]: grandchild})
-    broad = connect(app, c, ("read", "delete"), pages=[pid], children=True)
+    broad = connect(app, c, ("read", "delete"), pages=[pid], children=True, approval="ask")
     narrow = connect(app, c, ("read", "delete"), pages=[sub])
     key = broad("trash_page", page_id=sub, if_revision=post(c, "sync")["rev"])[
         "approvalId"

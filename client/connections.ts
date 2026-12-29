@@ -13,7 +13,7 @@ import {
   toast,
   copyText,
 } from '../public/ui.js'
-import { send, type Data, type Person } from './net'
+import { Issue, send, type Data, type Person } from './net'
 import { action, badge, box, button, check, clip, flex, quiet, row, stack, sub, write } from './widgets'
 import { setupPrompt } from './mcp-setup'
 import {
@@ -212,6 +212,7 @@ const states: Record<string, string> = {
   undone: '已撤销',
   rejected: '已拒绝',
   expired: '已过期',
+  stale: '已失效 · 内容已更新',
   read: '已读取',
 }
 const pretty = (x: number) => prettyTime(x, true)
@@ -455,7 +456,19 @@ export function connections(
     )
   const queue = div('mc-log')
   const review = async (id: string, decision: ReviewDecision) => {
-    await write('mcp-review', { id, decision })
+    try {
+      await write('mcp-review', { id, decision })
+    } catch (error) {
+      // Another tab can advance the document while this dialog is open.
+      if (error instanceof Issue && [403, 409, 423].includes(error.status)) {
+        await refresh()
+        if (error.data.code === 'revision_conflict') {
+          toast('内容已更新，旧申请已失效')
+          return
+        }
+      }
+      throw error
+    }
     toast(decision === 'approve' ? '已写入笔记' : decision === 'undo' ? '已撤销修改' : '已拒绝')
     await refresh()
   }

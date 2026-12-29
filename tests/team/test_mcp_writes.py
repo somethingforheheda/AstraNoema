@@ -28,10 +28,10 @@ def blocks(owner, pid):
     return post(owner, "sync")["doc"]["pages"][pid]["blocks"]
 
 
-def test_full_rights_are_not_implicit_trust_and_an_existing_oauth_session_can_switch(server):
+def test_existing_oauth_session_can_switch_from_ask_to_trusted_to_versioned(server):
     app, owner, _ = server
     pid, hidden, ids = new_note(owner)
-    grant = {"pages": [pid], "rights": RIGHTS}
+    grant = {"pages": [pid], "rights": RIGHTS, "approval": "ask"}
     remote = Remote(app, owner, grant)
     key = post(owner, "mcp-connections")["connections"][0]["id"]
     revision = remote.tool("get_page", page_id=pid)["revision"]
@@ -43,9 +43,9 @@ def test_full_rights_are_not_implicit_trust_and_an_existing_oauth_session_can_sw
     assert remote.tool("batch", operations=safe, if_revision=revision, dry_run=True)["requiresApproval"]
     trusted = dict(grant, approval="trusted")
     post(owner, "mcp-restrict", status=403, id=key, grant=trusted)
-    post(owner, "mcp-restrict", status=409, id=key, grant=trusted, previousApproval="ask")
-    post(owner, "mcp-restrict", status=403, id=key, grant=dict(trusted, all=True), previousApproval="review")
-    post(owner, "mcp-restrict", id=key, grant=trusted, previousApproval="review")
+    post(owner, "mcp-restrict", status=409, id=key, grant=trusted, previousApproval="review")
+    post(owner, "mcp-restrict", status=403, id=key, grant=dict(trusted, all=True), previousApproval="ask")
+    post(owner, "mcp-restrict", id=key, grant=trusted, previousApproval="ask")
     assert post(owner, "mcp-connections")["connections"][0]["grant"]["approval"] == "trusted"
     assert activity(owner, proposed)["status"] == "expired"
     assert not remote.tool("remove_block", dry_run=True, **args)["requiresApproval"]
@@ -61,10 +61,10 @@ def test_full_rights_are_not_implicit_trust_and_an_existing_oauth_session_can_sw
     assert "操作参数" not in row["details"] and row["undoUntil"] > row["created"]
     post(owner, "mcp-review", id=row["id"], decision="undo")
     assert [b["id"] for b in blocks(owner, pid)] == ids
-    post(owner, "mcp-restrict", id=key, grant=grant, previousApproval="trusted")
+    post(owner, "mcp-restrict", id=key, grant=dict(grant, approval="review"), previousApproval="trusted")
     assert activity(owner, proposed)["status"] == "expired"
     args["if_revision"] = remote.tool("get_page", page_id=pid)["revision"]
-    assert remote.tool("remove_block", dry_run=True, **args)["requiresApproval"]
+    assert not remote.tool("remove_block", dry_run=True, **args)["requiresApproval"]
 
 
 @pytest.mark.parametrize("kind", ["oauth", "pat"])
@@ -86,7 +86,7 @@ def test_trusted_batch_is_atomic_includes_diff_and_undo_and_cannot_exceed_rights
         {"tool": "edit_block", "arguments": {"page_id": pid, "block_id": ids[0], "text": "Revised"}},
         {"tool": "remove_block", "arguments": {"page_id": pid, "block_id": ids[2]}},
     ])
-    assert review("batch", dry_run=True, **args)["requiresApproval"]
+    assert not review("batch", dry_run=True, **args)["requiresApproval"]
     if kind == "oauth":
         assert limited("batch", failed=True, **args)["status"] == 403
     else:
@@ -274,3 +274,78 @@ def test_markdown_readback_preserves_paragraphs_and_nested_fences(server):
         return [(b["type"], b["html"], b.get("language")) for b in blocks(owner, pid)]
 
     assert content(second) == content(first)
+
+
+@pytest.mark.parametrize("kind", ["oauth", "pat"])
+def test_default_versioned_public_batch_and_two_writers(server, kind):
+    app, owner, _ = server
+    pid, _, ids = new_note(owner)
+    post(owner, "link", page=pid, role=1)
+    spec = dict(rights=RIGHTS, pages=[pid], children=True)
+    if kind == "oauth":
+        a, b = (Remote(app, owner, spec).tool for _ in range(2))
+        fail = dict(failed=True)
+    else:
+        a, b = (connect(app, owner, **spec) for _ in range(2))
+        fail = dict(status=409)
+    rev = a("get_page", page_id=pid)["revision"]
+    assert b("get_page", page_id=pid)["revision"] == rev
+    ops = [
+        {"tool": "edit_block", "arguments": {"page_id": pid, "block_id": ids[0], "text": "A"}},
+        {"tool": "create_page", "arguments": {"parent_id": pid, "title": "Nested template"}},
+        {"tool": "create_database", "arguments": {"page_id": {"$from": "1.id"}, "title": "Gallery"}},
+        {"tool": "update_view", "arguments": {"database_id": {"$from": "2.database_id"},
+            "view_id": {"$from": "2.view_id"}, "name": "Grid", "layout": "gallery"}},
+    ]
+    args = dict(operations=ops, if_revision=rev, request_id="template-one")
+    preview = a("batch", dry_run=True, **args)
+    assert preview["audience"] == "public" and not preview["requiresApproval"]
+    assert post(owner, "sync")["rev"] == rev
+    saved = a("batch", **args)
+    assert saved["revision"] == rev + 1 and not saved.get("pending")
+    assert a("batch", **args)["replayed"]
+    assert activity(owner, saved["activityId"])["status"] == "applied"
+    request = dict(page_id=pid, block_id=ids[0], text="B", if_revision=rev)
+    conflict = b("edit_block", **request, **fail)
+    assert conflict["code"] == "revision_conflict" and conflict["revision"] == rev + 1
+    latest = b("get_page", page_id=pid)
+    assert latest["blocks"][0]["text"] == "A"
+    request.update(if_revision=latest["revision"], text=latest["blocks"][0]["text"] + " + B")
+    assert b("edit_block", **request)["revision"] == rev + 2
+    assert blocks(owner, pid)[0]["html"] == "A + B"
+    assert not any(r["status"] == "pending" for r in post(owner, "mcp-connections")["activity"])
+
+
+def test_approving_newer_plan_retires_old_preview_and_stale_receipt(server):
+    app, owner, _ = server
+    pid, _, _ = new_note(owner)
+    call = Remote(app, owner, dict(rights=RIGHTS, pages=[pid], approval="ask")).tool
+    rev = call("workspace_info")["revision"]
+    args = dict(operations=[{"tool": "append_markdown", "arguments": {"page_id": pid, "markdown": "Old"}}],
+                if_revision=rev, request_id="old-template")
+    old = call("batch", **args)["approvalId"]
+    current = call("append_markdown", page_id=pid, markdown="Complete", if_revision=rev)["approvalId"]
+    assert activity(owner, old)["status"] == "pending"
+    post(owner, "mcp-review", id=current, decision="approve")
+    row = activity(owner, old)
+    assert row["status"] == "stale" and not row["targets"] and not row["details"]
+    assert call("batch", failed=True, **args)["status"] == 409
+    post(owner, "mcp-review", 409, id=old, decision="approve")
+    assert "Old" not in str(blocks(owner, pid))
+    call("append_markdown", page_id=pid, markdown="Next", if_revision=rev + 1)
+    assert activity(owner, old)["status"] == "stale"
+
+
+def test_version_change_releases_full_manual_queue(server):
+    app, owner, _ = server
+    pid, _, _ = new_note(owner)
+    spec = dict(rights=RIGHTS, pages=[pid])
+    manual = Remote(app, owner, dict(spec, approval="ask")).tool
+    direct = Remote(app, owner, spec).tool
+    rev = direct("workspace_info")["revision"]
+    for i in range(30):
+        assert manual("append_markdown", page_id=pid, markdown=str(i), if_revision=rev)["pending"]
+    direct("append_markdown", page_id=pid, markdown="Fresh", if_revision=rev)
+    assert manual("append_markdown", page_id=pid, markdown="Next", if_revision=rev + 1)["pending"]
+    states = [row["status"] for row in post(owner, "mcp-connections")["activity"]]
+    assert states.count("pending") == 1 and states.count("stale") == 30

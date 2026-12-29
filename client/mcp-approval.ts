@@ -4,7 +4,7 @@ import { sub } from './widgets'
 type ApprovalMode = 'review' | 'ask' | 'trusted'
 
 const modes = {
-  review: { label: '风险确认', summary: '删除、批量操作和共享页修改等需要确认。' },
+  review: { label: '版本校验', summary: '版本一致时直接写入已授权内容，含批量操作、删除和公开页。版本变化时需重新读取。' },
   ask: { label: '每次确认', summary: '每次写入前都由你确认。' },
   trusted: { label: '免审批 · 完全信任', summary: '直接执行授权范围内的操作，包括删除和批量修改。' },
 } as const

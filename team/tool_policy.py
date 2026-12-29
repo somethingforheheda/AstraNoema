@@ -8,7 +8,7 @@ import json
 import notebook_api as api
 
 from .ai_review import NAMES, guard_write
-from .core import audit, current, digest, dump, meta, need, now
+from .core import Problem, audit, current, digest, dump, meta, need, now
 from .workspace import assets, columns, project, project_page, raw, save
 
 TTL = 30 * 60_000
@@ -395,7 +395,31 @@ def asset_allowed(view, key):
     )
 
 
-def review_required(policy, tool, args, delta, *, audience):
+def require_revision(revision, *, missing=False):
+    raise Problem(
+        "请先读取最新内容并携带 if_revision 写入" if missing else "内容已更新，请重新读取并合并修改后再提交",
+        409,
+        code="revision_required" if missing else "revision_conflict",
+        revision=revision,
+    )
+
+
+def stale(data, revision):
+    return data.get("explicit_revision") is not None and data["explicit_revision"] != revision
+
+
+def review_required(policy, tool, args, delta, *, audience, revision):
+    # notebook_api has already checked if_revision inside the current write transaction.
+    versioned = policy.get("approval") == "review" and not policy["id"].startswith("pat:")
+    if versioned and "if_revision" in args:
+        return False
+    review = legacy_review_required(policy, tool, args, delta, audience=audience)
+    if versioned and review:
+        require_revision(revision, missing=True)
+    return review
+
+
+def legacy_review_required(policy, tool, args, delta, *, audience):
     # The connection grant is read from the database for this request.
     # This decision controls staging only. ACLs, revisions and undo still
     # run through the same apply path for all three modes.
@@ -529,6 +553,8 @@ def register(site, s, policy, tool, status, key, data):
     if status == "applied":
         payload["details"] = applied_details(data)
     if status == "pending":
+        rev = current(db)
+        _expire_where(site, s, "stale", lambda data: stale(data, rev))
         count = db.execute(
             "SELECT COUNT(*) FROM mcp_actions WHERE user=? AND status='pending' AND created>?",
             (s.u.id, stamp - TTL),
@@ -548,13 +574,20 @@ def register(site, s, policy, tool, status, key, data):
 
 def expire_pending(site, s, key):
     """An approval mode change never applies or revives queued proposals."""
+    _expire_where(site, s, "expired", lambda data: data["key"] == key)
+
+
+def _expire_where(site, s, status, matches):
     rows = s.db.execute(
         "SELECT id,data FROM mcp_actions WHERE user=? AND status='pending' AND created>?",
         (s.u.id, now() - TTL),
     ).fetchall()
     for row in rows:
-        if site.open(row["data"])["key"] == key:
-            s.db.execute("UPDATE mcp_actions SET status='expired',updated=? WHERE id=?", (now(), row["id"]))
+        if matches(site.open(row["data"])):
+            s.db.execute(
+                "UPDATE mcp_actions SET status=?,updated=? WHERE id=? AND user=? AND status='pending'",
+                (status, now(), row["id"], s.u.id),
+            )
 
 
 def activity(site, s):
@@ -562,6 +595,7 @@ def activity(site, s):
     from .connections import policy
 
     items = []
+    rev = current(s.db)
     scopes = {}
     stamp = now()
     for r in s.db.execute(
@@ -574,11 +608,13 @@ def activity(site, s):
         valid = s.access == d["access"]
         key = d["key"]
         if valid and key not in scopes:
-            current = policy(s.db, s.u, key)
-            scopes[key] = fingerprint(current) if current else None
+            grant = policy(s.db, s.u, key)
+            scopes[key] = fingerprint(grant) if grant else None
         visible = valid and scopes[key] == d["scope"]
         if state == "pending" and (not visible or r["created"] + TTL <= stamp):
             state = "expired"
+        elif state == "pending" and stale(d, rev):
+            state = "stale"
         show = visible and (state == "pending" or state == "applied" and r["updated"] + TTL > stamp)
         items.append(
             {
@@ -587,7 +623,7 @@ def activity(site, s):
                 "tool": r["tool"],
                 "status": state,
                 "connection": d["connection"],
-                "targets": d["targets"] if visible and state != "expired" else [],
+                "targets": d["targets"] if visible and state not in ("expired", "stale") else [],
                 "summary": d["summary"],
                 "details": d["details"] if show else "",
                 "expires": r["created"] + TTL,
@@ -673,6 +709,9 @@ def resolve(site, s, id, action, lookup):
         reply["revision"] = undo(site, s, id, source="mcp")["rev"]
         state = "undone"
     else:
+        rev = current(s.db)
+        if r["status"] == "stale" or (r["status"] == "pending" and stale(data, rev)):
+            require_revision(rev)
         need(r["status"] == "pending", "申请已处理", 409)
         state = "rejected"
         if action == "approve":
@@ -696,13 +735,7 @@ def resolve(site, s, id, action, lookup):
                 "修改目标已超出当前授权范围",
             )
             _check_database_sources(s, data["message"]["delta"])
-            if data.get("explicit_revision") is not None:
-                need(
-                    data["explicit_revision"] == current(s.db),
-                    "内容已更新，需重新预览",
-                    409,
-                )
-            else:
+            if data.get("explicit_revision") is None:
                 from .ai_review import rebase_writes
 
                 rebase_writes(s, data["message"])

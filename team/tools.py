@@ -65,7 +65,7 @@ class ScopedStore:
             reply = result["reply"]
             if reply.get("pending"):
                 state = self.s.db.execute(
-                    "SELECT status,created FROM mcp_actions WHERE id=? AND user=?",
+                    "SELECT status,created,data FROM mcp_actions WHERE id=? AND user=?",
                     (reply["approvalId"], self.s.u.id),
                 ).fetchone()
                 need(
@@ -75,6 +75,8 @@ class ScopedStore:
                     "申请已处理或过期，请在修改记录中查看",
                     409,
                 )
+                if policy_ops.stale(self.site.open(state["data"]), self.head["rev"]):
+                    policy_ops.require_revision(self.head["rev"])
             return row["fingerprint"], dump(reply)
 
     def write(self, base, doc, label, memo):
@@ -131,7 +133,7 @@ class ScopedStore:
                 b["id"] for b in delta["pages"][page]["blocks"] if b["id"] not in before
             ]
         review = not self.internal and policy_ops.review_required(
-            self.policy, self.tool, self.args, delta, audience=info["audience"]
+            self.policy, self.tool, self.args, delta, audience=info["audience"], revision=base
         )
         db = self.s.db
         if review or self.args.get("dry_run"):
@@ -225,7 +227,12 @@ def call_tool(site, scope, name, args, write, policy=None):
         if dry
         else args
     )
-    result = api.operation(store, name, request, 64 << 20)
+    try:
+        result = api.operation(store, name, request, 64 << 20)
+    except api.APIError as error:
+        if error.payload.get("error") == "revision_conflict":
+            policy_ops.require_revision(error.payload["revision"])
+        raise
     store.view.sanitize_results(result)
     if name == "workspace_info":
         result["database_count"] = sum(
