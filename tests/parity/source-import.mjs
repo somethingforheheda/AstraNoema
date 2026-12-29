@@ -430,6 +430,44 @@ test('a clipped citation in the next column survives the same subtree edit via k
   assert.deepEqual(outside,[])
 },{enableMcp:true}))
 
+test('Readwise TSV preserves final empty cells and still rejects an actually short row',async()=>withWorkspace(async(base,browser)=>{
+  const {p,admin,errors,outside}=await start(base,browser)
+  const header='Book Title\tBook Author\tsource_id\tHighlight ID\tLocation\tHighlight\tNote'
+  const first='茶园\t方晴\t201\t41\t11\t"春天\t的茶"\t第一条批注'
+  const last='茶园\t方晴\t201\t42\t12\t末条摘录'
+  const source=header+'\n'+first+'\n'+last
+  await openImport(p)
+  await file(p,'readwise.tsv',source+'\t\n')
+  assert.equal(await error(p).count(),0)
+  assert.match(await inspect(p).innerText(),/新增 2 条/)
+  await confirm(p)
+  const initial=await captures(admin)
+  assert.equal(initial.notes.length,1)
+  assert.equal(initial.versions.length,1)
+  assert.match(JSON.stringify(initial.notes),/第一条批注/)
+  assert.equal(initial.notes[0].blocks.filter(b=>b.type==='quote').length,2)
+  assert.match(JSON.stringify(initial.versions),/末条摘录/)
+  // No trailing newline, Windows with BOM, and two terminal empty fields.
+  for(const data of [source+'\t','\uFEFF\r\n'+(source+'\t\n').replace(/\n/g,'\r\n'),
+      header+'\tHighlighted At\n'+first+'\t\n'+last+'\t\t\n\n']){
+    await openImport(p)
+    await file(p,'other.tsv',data)
+    assert.equal(await error(p).count(),0)
+    assert.equal(await submit(p).textContent(),'打开批注')
+    await confirm(p)
+    assert.equal((await captures(admin)).head.rev,initial.head.rev)
+  }
+  await openImport(p)
+  for(const data of [source+'\n',source+'\t\t\n',header+'\n茶园\t方晴\t201\t43\t13\t\t\n']){
+    await file(p,'missing.tsv',data)
+    await error(p).waitFor()
+    assert.equal(await inspect(p).count(),0)
+  }
+  assert.equal((await captures(admin)).head.rev,initial.head.rev)
+  assert.deepEqual(errors,[])
+  assert.deepEqual(outside,[])
+}))
+
 test('source preflight rejects missing fields, malformed and ambiguous records without a commit',async()=>withWorkspace(async(base,browser)=>{
   const {p,admin,errors,outside}=await start(base,browser)
   const startRev=(await admin('sync')).rev

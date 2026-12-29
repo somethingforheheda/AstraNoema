@@ -37,9 +37,16 @@ function bounded(s:string,max=512){
   if(!s||s.length>max||s.includes('\0'))throw invalid()
   return s
 }
-function sourceText(raw:string){
+function sourceText(raw:string,tsv=false){
   if(raw.length>sourceByteLimit||encoder.encode(raw).length>sourceByteLimit)throw limit()
-  return bounded(trim(raw.replace(/^\uFEFF/,'')),sourceByteLimit)
+  const text=raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
+  if(!tsv)return bounded(text.trim(),sourceByteLimit)
+  // A terminal tab is a real column separator, even just before CRLF.
+  // Remove surrounding whitespace only up to the first/last cell boundary.
+  let first=0,last=text.length
+  while(first<last&&text[first]!=='\t'&&!text[first].trim())first++
+  while(last>first&&text[last-1]!=='\t'&&!text[last-1].trim())last--
+  return bounded(text.slice(first,last),sourceByteLimit)
 }
 function validURL(s:string){
   try{
@@ -157,7 +164,7 @@ function csvRows(text:string,delimiter:string):Row[]{
 // Readwise export JSON, flat JSON and CSV/TSV. We never store an API token,
 // pagination URL or cursor. Earlier files can safely be submitted again.
 export function readHighlights(input:string,format:'json'|'csv'|'tsv'):Reading{
-  const text=sourceText(input),warnings=new Set<string>()
+  const text=sourceText(input,format==='tsv'),warnings=new Set<string>()
   let rows:unknown[]
   if(format==='json'){
     let parsed:unknown

@@ -12,9 +12,14 @@ function bounded(s, max = 512) {
   if (!s || s.length > max || s.includes("\0")) throw invalid();
   return s;
 }
-function sourceText(raw) {
+function sourceText(raw, tsv = false) {
   if (raw.length > sourceByteLimit || encoder.encode(raw).length > sourceByteLimit) throw limit();
-  return bounded(trim(raw.replace(/^\uFEFF/, "")), sourceByteLimit);
+  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  if (!tsv) return bounded(text.trim(), sourceByteLimit);
+  let first = 0, last = text.length;
+  while (first < last && text[first] !== "	" && !text[first].trim()) first++;
+  while (last > first && text[last - 1] !== "	" && !text[last - 1].trim()) last--;
+  return bounded(text.slice(first, last), sourceByteLimit);
 }
 function validURL(s) {
   try {
@@ -130,7 +135,7 @@ function csvRows(text, delimiter) {
   });
 }
 function readHighlights(input, format) {
-  const text = sourceText(input), warnings = /* @__PURE__ */ new Set();
+  const text = sourceText(input, format === "tsv"), warnings = /* @__PURE__ */ new Set();
   let rows;
   if (format === "json") {
     let parsed;
