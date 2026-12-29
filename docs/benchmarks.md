@@ -69,6 +69,18 @@ BOUNDLESS_BENCH_WIDTH=390 BOUNDLESS_BENCH_ROUNDS=2 node bench/long-document-stru
 
 一次只运行一组测试。要与此前整页重绘的版本对照，可在旧版的独立副本使用同一脚本并加 `--legacy`，仅放宽对旧版保留节点和增量协议的要求。用 `BOUNDLESS_BENCH_PAGES=deep,database,lane` 可只测其中三种页面。
 
+### 长文最后一段输入
+
+在同一浏览器版本、窗口和机器负载下分别运行以下命令。每页前 2,048 块相同，最后一段的长度由 UTF-8 字节数指定。每轮依次输入英文、退格、用浏览器组合事件确认中文、再退格。计时分别到第一帧和第二帧回调，另行核对光标位于末尾、组词时未提前保存、请求使用增量、无关节点仍在、服务器读回和刷新后正文一致。
+
+```sh
+BOUNDLESS_BENCH_TAIL_BYTES=4096 node bench/long-document.mjs --tail-typing
+BOUNDLESS_BENCH_TAIL_BYTES=16384 node bench/long-document.mjs --tail-typing
+BOUNDLESS_BENCH_TAIL_BYTES=65536 node bench/long-document.mjs --tail-typing
+```
+
+默认末段为 64 KiB，允许 3 到 262,144 字节。使用项目专用测试浏览器及独立服务，模拟的是网页收到的输入事件。实际系统候选窗口不在计时范围。普通段落的回车、合并和整块删除另用 `--tail` 测试。
+
 ## 十万行虚拟表格
 
 ```sh

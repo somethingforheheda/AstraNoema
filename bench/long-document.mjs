@@ -8,7 +8,13 @@ import { withWorkspace, newOwner, openPage, waitForEditor } from '../tests/parit
 const sizes = { short: 10, open400: 400, open2000: 2000, shut2000: 2000 }
 const ids = Object.keys(sizes)
 const listKeys = process.argv.includes('--tail-lists')
-const tail = listKeys || process.argv.includes('--tail')
+const terminal = process.argv.includes('--tail-typing')
+const tail = terminal || listKeys || process.argv.includes('--tail')
+const tailBytes = Number(process.env.BOUNDLESS_BENCH_TAIL_BYTES || 65536)
+if (terminal) {
+  assert.ok(!listKeys, 'run tail modes separately')
+  assert.ok(Number.isInteger(tailBytes) && tailBytes >= 3 && tailBytes <= 262144)
+}
 const legacy = process.argv.includes('--legacy')
 const count = Number(process.env.BOUNDLESS_BENCH_ROUNDS || 5)
 assert.ok(Number.isInteger(count) && count > 0 && count <= 50)
@@ -24,6 +30,82 @@ async function focusEnd(field) {
   })
   const box = await field.boundingBox()
   assert.ok(box && box.y >= 0 && box.y + box.height <= field.page().viewportSize().height)
+}
+
+// Isolate the cost of the last paragraph from the cost of the whole page.
+// A large paragraph can be taller than the viewport. Check the collapsed
+// range, not the row's bounding box. Never use the user's clipboard or IME.
+async function typeAtTail(p, cdp, base, read) {
+  const original = await read()
+  const target = p.locator('#scroll [data-bid=typing_tail] .rich')
+  const text = original.at(-1).html
+  assert.equal(original.length, 2049)
+  assert.equal(Buffer.byteLength(text), tailBytes)
+  const observed = await target.evaluate(el => {
+    el.scrollIntoView({block:'end', behavior:'instant'})
+    el.focus({preventScroll:true})
+    const selection = getSelection()
+    selection.collapse(el.lastChild, el.lastChild.length)
+    const area = document.querySelector('#scroll').getBoundingClientRect()
+    const r = selection.getRangeAt(0).getBoundingClientRect()
+    window.untouched = document.querySelector('#scroll [data-bid=paragraph100]')
+    return r.height > 0 && r.top >= area.top && r.bottom <= area.bottom + 1
+  })
+  assert.ok(observed, 'the last caret must be visible')
+  const measure = async (run, name, type, action, expected) => {
+    await p.evaluate(type => {
+      window.times = new Promise(resolve => {
+        window.addEventListener(type, () => {
+          const start = performance.now()
+          requestAnimationFrame(() => {
+            const first = performance.now() - start
+            requestAnimationFrame(() => resolve({first, second:performance.now() - start}))
+          })
+        }, {capture:true, once:true})
+      })
+    }, type)
+    const receipt = p.waitForResponse(r => r.url() === base + '/api/team' && r.request().postDataJSON()?.action === 'commit')
+    await action()
+    const {first, second} = await p.evaluate(() => window.times)
+    const response = await receipt
+    assert.equal(response.status(), 200, name)
+    await response.finished()
+    const request = response.request()
+    const yjs = !!request.postDataJSON().yjs?.tail?.text?.['b:typing_tail']
+    const state = await target.evaluate(el => {
+      const selection = getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      range.setEnd(selection.focusNode, selection.focusOffset)
+      return {
+        retained:window.untouched.isConnected,
+        focused:document.activeElement === el && selection.isCollapsed && el.contains(selection.focusNode),
+        atEnd:range.toString() === el.textContent,
+      }
+    })
+    assert.ok(state.focused && state.atEnd, name + ' lost the end caret')
+    if (!legacy) assert.ok(yjs && state.retained, name + ' fell back to the whole page')
+    assert.ok((await target.textContent()) === expected, name + ' DOM mismatch')
+    const stored = await read()
+    assert.deepEqual(stored.slice(0, -1), original.slice(0, -1))
+    assert.equal(stored.at(-1).id, 'typing_tail')
+    assert.ok(stored.at(-1).html === expected, name + ' persistence mismatch')
+    console.log(JSON.stringify({type:'tail-typing', run, name, tailBytes, first:+first.toFixed(1),
+      second:+second.toFixed(1), yjs, ...state, requestBytes:request.postDataBuffer().length}))
+  }
+  for (let run = 0; run < count; run++) {
+    await measure(run, 'latin', 'keydown', () => p.keyboard.press('a'), text + 'a')
+    await measure(run, 'delete-latin', 'keydown', () => p.keyboard.press('Backspace'), text)
+    await cdp.send('Input.imeSetComposition', {text:'xing', selectionStart:4, selectionEnd:4})
+    await delay(420)
+    assert.ok((await read()).at(-1).html === text, 'the candidate must stay local')
+    await measure(run, 'ime', 'compositionend', () => cdp.send('Input.insertText', {text:'星'}), text + '星')
+    await measure(run, 'delete-han', 'keydown', () => p.keyboard.press('Backspace'), text)
+  }
+  await p.reload()
+  await waitForEditor(p,'tail')
+  assert.ok((await target.textContent()) === text)
+  assert.deepEqual(await read(), original)
 }
 
 async function tailEdits(p, base, read) {
@@ -121,6 +203,11 @@ await withWorkspace(async (base, browser) => {
       : { id: 'paragraph' + i, type: 'text', html: phrase.repeat(4) + i })
     blocks[2046] = { id: 'quote', type: 'quote', html: '上一块是引文。' }
     blocks[2047] = { id: 'last', type: 'text', html: '这是最后一段。' }
+    if (terminal) {
+      const chars = Math.floor(tailBytes / 3)
+      const html = phrase.repeat(Math.ceil(chars / phrase.length)).slice(0, chars) + '.'.repeat(tailBytes % 3)
+      blocks.push({id:'typing_tail', type:'text', html})
+    }
     if (listKeys) {
       blocks[2036] = { id: 'tail_bullet', type: 'bullet', html: '列表末项' }
       blocks[2040] = { id: 'tail_todo', type: 'todo', html: '已经完成', checked: true }
@@ -163,9 +250,11 @@ await withWorkspace(async (base, browser) => {
     await p.goto(base + '/#/tail')
     await waitForEditor(p, 'tail')
     await p.evaluate(() => document.fonts.ready)
-    await tailEdits(p, base, async () => (await call('sync')).doc.pages.tail.blocks)
+    const read = async () => (await call('sync')).doc.pages.tail.blocks
+    if (terminal) await typeAtTail(p, cdp, base, read)
+    else await tailEdits(p, base, read)
     assert.deepEqual(errors, [])
-    console.log(JSON.stringify({ type: 'verified', browser: browser.version(), edits: (listKeys ? 10 : 6) * count, errors }))
+    console.log(JSON.stringify({ type: 'verified', browser: browser.version(), edits: (terminal ? 4 : listKeys ? 10 : 6) * count, errors }))
     return
   }
   await p.goto(base+'/#/rest')
