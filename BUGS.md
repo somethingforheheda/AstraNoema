@@ -34,22 +34,76 @@
 
 主要回归入口包括 [模型](tests/neon.test.js)、[浏览器](tests/parity/neon.mjs)、[协作](tests/team/sync.test.ts)、[共享与通知](tests/team/test_access_paths.py)、[日历](tests/parity/calendar-feed.mjs)。
 
-**Neon 独立复测（[25e0540][c-25e0540]）**　已在全新构建的前端、Python 后端与 Rust 二进制（`x-boundless-engine: rust`）及隔离 Chromium 上独立复跑 `tests/neon.test.js` 与 `tests/team/*.test.mjs`（488/488）、`boundless-formula`（5/5）、`tests/team/test_access_paths.py` + `test_mcp_writes.py` + `test_remote_mcp.py`（Python 45/45 与 Rust `rust_team_compat` 45/45）、`tests/parity/calendar-feed.mjs`（18/18）及 `tests/parity/neon.mjs`（26/26）全部通过；`BUG-001`–`BUG-076` 原路径复测通过（`BUG-067` 维持 RFC 5545 结论），但在新修复的边界路径中另发现 `BUG-081`（关联回收站占用）与 `BUG-082`（恢复隐藏固定视图突破上限）记入下方「待修复」。
+**Neon 独立复测（[25e0540][c-25e0540]）**　已在全新构建的前端、Python 后端与 Rust 二进制（`x-boundless-engine: rust`）及隔离 Chromium 上独立复跑 `tests/neon.test.js` 与 `tests/team/*.test.mjs`（488/488）、`boundless-formula`（5/5）、`tests/team/test_access_paths.py` + `test_mcp_writes.py` + `test_remote_mcp.py`（Python 45/45 与 Rust `rust_team_compat` 45/45）、`tests/parity/calendar-feed.mjs`（18/18）及 `tests/parity/neon.mjs`（26/26）全部通过；`BUG-001`–`BUG-076` 原路径复测通过（`BUG-067` 维持 RFC 5545 结论），但在新修复的边界路径中另发现 `BUG-081`（关联回收站占用）与 `BUG-082`（恢复隐藏固定视图突破上限）。
 
-## 待复测
+**Neon 独立复测（[dc1c96b][c-dc1c96b]）**　已在全新构建的前端、Python 后端与 Rust 二进制（`x-boundless-engine: rust`）及隔离 Chromium 上独立复跑 `tests/neon.test.js` 与 `tests/team/*.test.mjs`（492/492）、`tests/migration.test.ts`（32/32，含全角与半角逗号多选往返）、`boundless-formula`（5/5）、`tests/team/test_access_paths.py` + `test_site_accounts.py`（Python 32/32 与 Rust `rust_team_compat` 32/32）及 `tests/parity/neon.mjs` + `source-import.mjs`（36/36 通过、1 项用例内跳过），并在双后端 + Chromium 逐一重走 `BUG-077`–`BUG-085` 原场景全部通过（`BUG-077`–`BUG-087` **已验证**）。在 `BUG-081` 子项目随父记录恢复的边界路径中另发现 `BUG-088`，连同本轮新复现的 `BUG-089`–`BUG-091` 记入下方「待修复」。
 
-本次补充处理 BUG-077 至 BUG-087，复现步骤保留在下方，待主线独立复测。
+| 编号 | 本轮验证结果（[dc1c96b][c-dc1c96b]） | 验证范围 |
+| --- | --- | --- |
+| 077、078 | 已验证：源库、源页或其祖先移入回收站后，侧边栏固定关联视图、视图选择器、查询索引与 CSV 导出同步失效；恢复后重建 | 模型测试、双后端 + 浏览器 |
+| 079 | 已验证：成员降为访客、停用及封闭空间改为开放后自动清理 `space_requests`，不再残留幽灵申请角标或矛盾状态 | 双端权限接口、浏览器 |
+| 080 | 已验证：已有账号跨工作空间接受邀请时继承原头像、头像图片与通知偏好，新空间改开关不再反向污染原空间 | 双端站点账号测试、双后端接口 |
+| 081 | 已验证（直接删除记录原路径）：单选反向关联忽略回收站与模板记录，恢复直接删除的旧记录时清理已被接管的关联；子项目随父记录恢复边界见 `BUG-088` | 模型测试、双后端 + 浏览器 |
+| 082 | 已验证：合并隐藏项后再次校验每页签 3 视图 / 每组 25 项 / 32 动态集合上限，超限返 `422` 且不破坏原配置 | 双端侧边栏接口、双后端测试 |
+| 083–085 | 已验证：无权改架构时拒绝粘贴未定义选项，无效非空日期与回收站/超限关联均跳过并保留原值，给出准确提示 | 表格粘贴单测、双后端 + 浏览器 |
+| 086 | 已验证：网页剪藏与书摘从首块所在分栏组或缩进子树之后插入，不再撕裂原有双栏布局 | 浏览器来源导入回归 |
+| 087 | 已验证：可读 `.zip` 同时识别全角中文逗号与半角英文逗号的多选标签，往返保留完整标签名 | ZIP 迁移往返测试 |
 
-| 编号 | 修复和验证重点 |
-| --- | --- |
-| 077、078 | 源库、源页或其祖先移入回收站时，已有查询缓存、侧边栏固定项、视图选择和 CSV 导出同步失效。恢复后重建查询。 |
-| 079 | 停用、降级和空间开放方式改变时清理加入申请。旧申请只显示仍有资格的申请人。 |
-| 080 | 接受邀请时从账号所属空间复制头像、头像图片和通知偏好。保留目标空间已有成员资料，排除侧边栏等空间专属偏好。 |
-| 081 | 单选反向关联忽略回收站、模板和缺失记录。恢复旧记录时保留新分配的关联。 |
-| 082 | 合并隐藏项后再次校验每页签 3 个固定视图、每组 25 项及每账号 32 个动态集合的现有限制。超限保存失败时原配置保持不变。 |
-| 083–085 | 粘贴或填充时过滤无权新增的选项，跳过无法解析的非空日期与关联。单选关联拒绝多个目标，不清除已有值。 |
-| 086 | 网页剪藏和书摘从首个分栏组或缩进子树后插入，预览与提交共用位置。 |
-| 087 | 可读 ZIP 同时识别包含中文逗号和英文逗号的多选项，往返保留原名称。 |
+## 待修复
+
+### BUG-088 · P1 · 反向单值关联记录作为子项目随父记录移入回收站并在期间被接管后，从回收站恢复父记录时 `restorePage()` 未清理子孙记录上的失效关联（`BUG-081` 修复边界）
+
+2026-12-30 · [dc1c96b][c-dc1c96b] · 团队版（Rust / Python）· Chromium · [页面恢复与单值反向关联](web/model.ts)
+
+1. 在「任务表」与「项目表」之间建立双向关联，将「项目表」侧的「负责任务」列设为只能关联 1 条记录（`single: true`）。
+2. 在「任务表」中建立三条记录：「任务二号」（顶层）、「父任务」（顶层）与「子任务」（作为「父任务」的子项目，`parent = 父任务`），将「子任务」关联到「项目乙」（此时「项目乙」的「负责任务」为「子任务」）；另建一条顶层记录「任务一号」关联「项目甲」作为对照组。
+3. 在界面或回收站中将「任务一号」与「父任务」移入回收站（此时「子任务」自身的 `trash` 字段仍为空，但通过祖先判定处于回收站状态）。
+4. 切回「任务表」，打开「任务二号」的「所属项目」选择器，将「项目甲」与「项目乙」都关联给「任务二号」（两者均已正常显示并成功接管，「项目乙」的「负责任务」更新为「任务二号」）。
+5. 打开「回收站」，分别点击恢复「任务一号」与「父任务」，刷新同步后检查两侧关联数据与界面展示。
+
+**实际**　对照组直接删除的「任务一号」在恢复后正常清除了失效关联（`props: []`，与「项目甲」仅指向「任务二号」一致）；但「父任务」恢复后，`web/model.ts` 的 `restorePage()` 仅遍历 `ancestors(doc, p.id)` 且只处理 `a.trash && a.db` 的祖先记录，完全跳过了随「父任务」一同离开回收站的子孙记录「子任务」（`t81sub.trash` 为 `undefined`）。结果恢复后的「子任务」依然保留着 `props = ["proj81b"]` 指向「项目乙」，而「项目乙」的反向列只指向 `["t81b"]`（「任务二号」），形成不对称损坏的双向关联与两条活跃任务同时占用同一单值关联目标（Rust 与 Python 双后端完全一致）。
+
+**预期**　`restorePage()` 恢复任意记录或容器页面时，不仅应检查 `ancestors(doc, p.id)`，还应遍历所有随本次恢复同步脱离回收站的子孙数据库记录（含子项目树），统一清理已被其他活跃记录接管的单值反向关联。
+
+### BUG-089 · P1 · 个人单机模式（`server.py private`）通过「版本历史」恢复旧版本时，未重命名冲突分栏 ID、未清零追加子页缩进且漏恢复 `coverMode`，导致产生残缺半屏幽灵双栏与封面模式失效
+
+2026-12-30 · [dc1c96b][c-dc1c96b] · 单机版（`server.py private`）· Chromium · [单机版页面历史恢复](web/history.ts) · [团队版对照实现](client/page-history.ts)
+
+1. 启动个人单机模式（`server.py private`），创建页面「单机历史恢复页」并保存版本 1：包含 1 组两栏布局（`columns: "g1"`, `side: 0`「左栏 v1」与 `side: 1`「右栏 v1」）、一个收起的折叠列表块「收起折叠 v1」及其缩进正文块（`depth: 1`），且页面封面模式设为完整显示（`coverMode: "fit"`）。
+2. 在版本 2 中，向该页右侧栏（同一 `columns: "g1", side: 1`）添加一个子页面「新增分栏子页 A」，在页面末尾新增一个折叠块并在其下缩进（`depth: 1`）添加子页面「新增缩进子页 B」，同时将封面模式改为填充裁切（`coverMode: "fill"`）并保存。
+3. 打开顶部栏「更多 → 版本历史」，选中版本 1，点击「恢复本页 → 恢复」，等待保存完成后检查页面排版与持久化数据。
+
+**实际**　团队版 `client/page-history.ts` 的 `restoredBlocks()` 与 `pageFields` 已专门处理以下三点，但单机版 `web/history.ts` 的 `restoreContent()` 全部遗漏：1）版本 1 之后新增的「新增分栏子页 A」被原样追加在普通块末尾，但仍保留了与顶部双栏冲突的 `columns: "g1", side: 1`，导致 `normalizeColumnGroups()` 判定 `g1` 仍有双边而不拆解，页面底部渲染出 **第 2 组**仅剩右半屏的残缺 `.columns.columns-2` 幽灵分栏；2）「新增缩进子页 B」被追加到末尾时未将 `depth` 重置为 `0`，持久化保留了孤立缩进 `depth: 1`（紧跟在收起折叠块后还会被意外归属并隐藏）；3）恢复字段白名单 `['title','icon','cover','position','small','full','font']` 漏掉了 `'coverMode'`，导致恢复版本 1 后 `coverMode` 仍停留在 `"fill"` 无法还原为 `"fit"`。
+
+**预期**　单机版 `web/history.ts` 的 `restoreContent()` 应与团队版 `client/page-history.ts` 对齐：对版本快照之后保留追加的容器块清零 `depth`、重命名与历史分栏冲突的 `columns` 分组后再执行分栏归一化，并将 `'coverMode'` 纳入恢复字段列表。
+
+### BUG-090 · P1 · 协同编辑冲突发生在页面图标或区块属性（如标注 emoji）时，`conflictChoices()` 回退到整页替换，点击「采用我的版本」会静默覆盖并丢失协作者在无关段落中的修改（`BUG-017` 修复边界）
+
+2026-12-30 · [dc1c96b][c-dc1c96b] · 团队版（Rust / Python）· Chromium · [冲突合并候选构造](client/sync-merge.ts)
+
+1. 成员「Alice」创建共享页面「图标冲突页」（图标 `📝`，正文含两个独立段落「甲段初始」「乙段初始」）与「标注图标冲突页」（含两个独立段落与一个标注块 `💡`），均以可编辑（`role: 4`）共享给成员「Bob」；另建含数值属性的对照记录「标量属性冲突对照记录」（对照组）。
+2. 「Bob」打开页面后断网（离线），仅修改乙段正文（追加「+ Bob 珍贵乙段」）并将页面图标改为 `🔥`（在标注页将标注块 emoji 改为 `🔥`；对照组修改数值属性为 `22`）。
+3. 同一时间，「Alice」在线仅修改甲段正文（改为「Alice 珍贵甲段」）并将页面图标改为 `⭐`（在标注页将标注块 emoji 改为 `⭐`；对照组修改数值属性为 `99`）并保存。
+4. 「Bob」恢复网络连接，页面弹出冲突处理弹窗（含「备份草稿 / 采用共享版本 / 采用我的版本」），点击「采用我的版本」并等待同步完成，核对服务端最终保存的两个段落。
+
+**实际**　对照组（数值属性冲突）点击「采用我的版本」后，`bt1` 正确保留了「Alice 改甲段」且 `bt2` 保留了「Bob 乙段保留」，仅数值属性采用了 Bob 的值；但在页面图标冲突与标注块 emoji 冲突中，`client/sync-merge.ts` 的 `conflictChoices()` 仅针对 `item.title` 与 `/^item\.props\.[\w-]+$/` 解除了 `unresolved` 路径，未处理其他页面外观字段（`icon`、`cover`、`coverMode`、`position`、`small`、`full`、`font`、`showcase`）和区块属性（如 `emoji`、`color`、`checked`、`lang`、`caption`），导致 `unresolved.size > 0` 直接回退到整页替换 `finalize({ local: live, remote: server })`。结果「Bob」点击「采用我的版本」后，服务端中「Alice」在完全无冲突的甲段写下的「Alice 珍贵甲段」与「Alice 标注页甲段」被静默覆盖还原为初始内容并永久丢失（Rust 与 Python 双后端完全一致）。
+
+**预期**　`conflictChoices()` 在已经通过 `reconcile()` 完成非冲突段落无损合并后，对于非结构性的页面元数据字段冲突与单个区块标量属性冲突，应仅在 `local` / `remote` 间切换争议字段本身，保留双方在无关段落上的所有非冲突编辑。
+
+### BUG-091 · P1 · 具备共享页 / 共享库编辑权限的访客账号离线新建子页面，或在离线新增记录期间恰有协作者新增记录时，重开页面后 `planDraft()` 直接返回 `discard` 并静默销毁本机草稿
+
+2026-12-30 · [dc1c96b][c-dc1c96b] · 团队版（Rust / Python）· Chromium · [本机草稿恢复策略](client/recovery.ts) · [草稿检查入口](client/sync.ts)
+
+1. 成员「Alice」创建共享页面「访客共享父页」与含数据库的「访客共享库页」，通过访客邀请（`kind: "guest"`，`canCreate: false`）邀请外部访客「Carol」并授予两页可编辑权限（`role: 4`）；确认「Carol」在线时可通过侧边栏「添加子页面」在「访客共享父页」下正常创建子页面并保存 `200`（在线对照组），且离线向无并发改动的数据库插入新行后重开可正常弹出「发现未同步的修改 → 恢复修改」并保存（无冲突对照组）。
+2. **场景 A（离线新建子页面）**：「Carol」打开「访客共享父页」后断网，点击「添加子页面」并输入标题与正文，确认 IndexedDB 已写入 1 条待恢复草稿；随后关闭标签页，恢复网络并重新打开该页。
+3. **场景 B（离线新增数据库记录遇并发新增）**：「Carol」打开「访客共享库页」后断网，点击「新建页面」新增一条记录并输入标题，确认 IndexedDB 已写入 1 条草稿后关闭标签页；期间「Alice」在线向同一数据库新增另一条记录；随后「Carol」恢复网络并重新打开该库页。
+4. 对照组：由普通成员「Bob」（`canCreate: true`）执行完全相同的场景 A 与场景 B。
+
+**实际**　普通成员「Bob」在场景 A 重开后正常弹出恢复弹窗并保存子页面，在场景 B 重开后正常弹出「相关内容已变化，无法直接恢复。可以下载草稿，与当前版本对比」弹窗并完整保留草稿；而访客「Carol」在 Rust 与 Python 双后端上均发生静默丢稿：1）场景 A 中，`client/recovery.ts` 的 `planDraft()` 仅对 `!info.canCreate` 放行了数据库记录插入（要求 `value.db` 为字符串），未考虑访客在拥有 `role >= 4` 的共享父页下合法创建子页面的权限，直接返回 `{ status: 'discard' }`；2）场景 B 中，`insertsOnly()` 要求 `value.order.length - db.order.length > 0` 且本地 `order` 必须包含服务端当前 `db.order` 全部 ID，一旦协作者并发新增 1 条记录即返回 `false`，`planDraft()` 未降级为 `review`（允许下载草稿），而是同样返回 `{ status: 'discard' }`。`client/sync.ts` 收到 `discard` 后直接清空 IndexedDB 草稿，不弹任何提示也不提供「下载草稿」，访客的离线子页与离线记录永久丢失。
+
+**预期**　1）`planDraft()` 对 `!info.canCreate` 的新增页面应允许挂在具备编辑权限（`role >= 4`）的现有共享父页下的子页面进入恢复或 `review` 流程；2）访客离线插入数据库记录因协作者并发修改导致无法直接自动重放时，应与普通成员一致返回 `review` 状态并弹出「下载草稿」窗口，禁止静默销毁本机草稿。
+
+## 原始复现记录
 
 ### BUG-077 · P1 · 关联数据库的源库或源宿主页移入回收站后，侧边栏固定视图仍展示并列出已删记录，且「自定义侧边栏」仍可固定该失效视图
 
@@ -189,7 +243,7 @@
 
 **预期**　`exportEntries()` 在决定是否为多选列写出选项 `schema` 时应与导入分隔符保持一致，同时检测半角与全角逗号（`/[,，]/`），确保含中文逗号的多选标签往返不拆分。
 
-## 原始复现记录
+## 原始复现记录（BUG-001 至 BUG-076）
 
 ### BUG-001 · P1 · 复制记录后，另一张表的关联计数没有增加
 
@@ -1125,3 +1179,4 @@
 [c-c94a17c]: https://github.com/somethingforheheda/AstraNoema/commit/c94a17c8503cb0a4cd3e46dac4caae5d3821e09d
 [c-3110bf8]: https://github.com/somethingforheheda/AstraNoema/commit/3110bf8ef37ecb359cf0acd2ef18dae6f7ac60c6
 [c-25e0540]: https://github.com/somethingforheheda/AstraNoema/commit/25e0540deaa15fa93c556e566a8d36a6dc7c743b
+[c-dc1c96b]: https://github.com/somethingforheheda/AstraNoema/commit/dc1c96b6d3139fc2245aa6b3ac78ff8146a76608
