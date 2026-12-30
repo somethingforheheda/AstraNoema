@@ -1,5 +1,5 @@
 import type {Column, Database, NotebookDoc, Page, TeamPerson} from './types.js'
-import {assignablePerson} from './model.js'
+import {assignablePerson, empty, tagTypes} from './model.js'
 import {EdgeAutoScroller, computeFillSeries} from './db-interact.js'
 import {computeFillDragTarget, findMountedCellElement, isCellInFillPreview, isMultiCellSelection} from './database-selection.js'
 import type {ActiveCell, CellCoord, CellRect, DatabaseSelectionContext, DatabaseSelectionController, FillDragAxis, SelectionBounds} from './database-selection.js'
@@ -189,6 +189,12 @@ export function isInvalidNumericPaste(
   return col?.type === 'number' && rawText.trim().length > 0 && parsedValue === ''
 }
 
+// A non-empty paste that cannot resolve a value must never act like Delete.
+function allowedOption(col: Column, value: unknown) {
+  const matches = (name: unknown) => col.options?.some(o => o.name === name)
+  return Array.isArray(value) ? value.filter(matches) : matches(value) ? value : ''
+}
+
 /**
  * Single-responsibility controller for table clipboard (TSV copy/cut/paste),
  * fill-handle & drag-selection writes, bulk cell clearing, and spreadsheet keyboard navigation.
@@ -306,14 +312,23 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const host = this.host
     const people = columns.some(c => c.type === 'person') ? host.getTeamPeople() : undefined
     const assignable = people && new Set(people.filter(assignablePerson).map(p => p.id))
-    let skipped = false, skippedLink = false
+    let skipped = false, skippedLink = false, skippedValue = false
     const writable = (c?: Column): c is Column => this.writable(ctx, c)
     type Write = {rec: Page; col: Column; raw: unknown; copy: boolean}
     const plan = (rec: Page, col: Column, raw: unknown, copy: boolean): Write | undefined => {
       if (col.type === 'relation') {
         const value = copy ? raw : host.parseCellValue(doc, col, raw, {add:false})
-        if (!host.canSetRelation(doc, col, rec, value)) {
+        if ((!empty(raw) && empty(value)) || !host.canSetRelation(doc, col, rec, value)) {
           skippedLink = true
+          return
+        }
+        return {rec, col, raw:value, copy:true}
+      }
+      if (ctx.configLocked && tagTypes.includes(col.type) || col.type === 'date') {
+        let value = copy ? raw : host.parseCellValue(doc, col, raw, {add: false})
+        if (col.type !== 'date') value = allowedOption(col, value)
+        if (!empty(raw) && empty(value)) {
+          skippedValue = true
           return
         }
         return {rec, col, raw:value, copy:true}
@@ -375,6 +390,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     const first = writes.next()
     if (first.done) {
       if (skippedLink) host.toast(host.L('关联不可编辑，已保留原值', 'Relation is not editable. Original values kept.'))
+      else if (skippedValue) host.toast(host.L('选项或日期无效，已保留原值', 'Invalid option or date. Original values kept.'))
       else if (skipped) host.toast(host.L('成员不可用，已保留原值', 'Person unavailable. Original values kept.'))
       return
     }
@@ -399,6 +415,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (!applied) return
     this.selection.syncSelectionDOM(this.host.getContext(drag.block))
     host.toast(skippedLink ? host.L('已跳过不可编辑的关联', 'Skipped read-only relations.')
+      : skippedValue ? host.L('已跳过无效选项或日期', 'Skipped invalid options or dates.')
       : skipped ? host.L('已填充，已跳过不可用的成员', 'Filled cells. Unavailable people skipped.')
       : host.L('已填充序列', 'Filled series'), host.L('撤销', 'Undo'), () => host.undo())
   }
@@ -456,23 +473,25 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
 
     // Plan skipped cells before expanding the schema or creating rows.
     const people = this.host.getTeamPeople()
-    let skipped = 0, skippedPeople = 0, skippedLinks = 0
-    const invalidPerson = (prop: Column, txt: string, v: unknown) =>
-      prop.type === 'person' && !!txt.trim() && Array.isArray(v) && !v.length
-    const accepts = (rec: Page | undefined, prop: Column | undefined, txt: string) => {
-      if (!this.writable(ctx, prop)) return false
-      if (prop.type === 'relation' && prop.mirror) {
-        if (this.host.canSetRelation(doc, prop, rec, this.host.parseCellValue(doc, prop, txt))) return true
-        skippedLinks++
-        return false
-      }
-      if (!txt.trim() || (prop.type !== 'number' && prop.type !== 'person')) return true
-      const parsed = this.host.parseCellValue(doc, prop, txt, {people, add: false})
-      if (invalidPerson(prop, txt, parsed)) skippedPeople++
-      else if (isInvalidNumericPaste(prop, txt, parsed)) skipped++
-      else return true
-      return false
+    let skipped = 0, skippedPeople = 0, skippedLinks = 0, skippedValues = 0
+    const parse = (rec: Page | undefined, prop: Column, txt: string, write: boolean) => {
+      const raw = this.host.parseCellValue(doc, prop, txt, {people, add: write && !ctx.configLocked})
+      const restricted = ctx.configLocked && tagTypes.includes(prop.type)
+      const value = restricted ? allowedOption(prop, raw) : raw
+      const invalid = !!txt.trim() && empty(value)
+      if (prop.type === 'relation' && (invalid || !this.host.canSetRelation(doc, prop, rec, value))) {
+        if (!write) skippedLinks++
+      } else if (invalid && prop.type === 'person') {
+        if (!write) skippedPeople++
+      } else if (invalid && (prop.type === 'date' || restricted)) {
+        if (!write) skippedValues++
+      } else if (isInvalidNumericPaste(prop, txt, value)) {
+        if (!write) skipped++
+      } else return value
+      return undefined
     }
+    const accepts = (rec: Page | undefined, prop: Column | undefined, txt: string) =>
+      this.writable(ctx, prop) && parse(rec, prop, txt, false) !== undefined
     const rows = new Set<Page>()
     const append = new Set<number>()
     if (fill) {
@@ -497,6 +516,7 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (!rows.size && !append.size) {
       if (skippedLinks) this.host.toast(this.host.L('关联不可编辑，已保留原值', 'Relation is not editable. Original values kept.'))
       else if (skippedPeople) this.host.toast(this.host.L('无法识别可用成员，已保留原值', 'No available people matched. Original values kept.'))
+      else if (skippedValues) this.host.toast(this.host.L('选项或日期格式无效，已保留原值', 'Invalid option or date. Original values kept.'))
       else if (skipped) this.host.toast(this.host.L('数字格式无效，已保留原值', 'Invalid number. Original values kept.'))
       return
     }
@@ -505,10 +525,8 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
       () => {
         const write = (record: Page | undefined, prop: Column | undefined, txt: string): void => {
           if (!record || !rows.has(record) || !this.writable(ctx, prop)) return
-          const parsed = this.host.parseCellValue(doc, prop, txt, {add: !ctx.configLocked, people})
-          if (invalidPerson(prop, txt, parsed) || isInvalidNumericPaste(prop, txt, parsed) ||
-              prop.type === 'relation' && !this.host.canSetRelation(doc, prop, record, parsed)) return
-          this.host.writeCell(doc, record, prop, parsed)
+          const parsed = parse(record, prop, txt, true)
+          if (parsed !== undefined) this.host.writeCell(doc, record, prop, parsed)
         }
         if (fill) {
           this.visitSelectedCells(ctx, null, (record, prop) => write(record, prop, data[0][0]))
@@ -538,9 +556,9 @@ export class TableGridOpsController<Ctx extends DatabaseSelectionContext = Datab
     if (!applied) return
     const message = skippedLinks
       ? this.host.L('已粘贴可写单元格，已跳过不可编辑的关联', 'Pasted writable cells. Skipped read-only relations.')
-      : skippedPeople
-      ? this.host.L('已跳过 ' + (skippedPeople + skipped) + ' 个无法识别的单元格，原值不变',
-          'Skipped ' + (skippedPeople + skipped) + ' unrecognized cells. Original values kept.')
+      : skippedPeople || skippedValues
+      ? this.host.L('已跳过 ' + (skippedPeople + skippedValues + skipped) + ' 个无法识别的单元格，原值不变',
+          'Skipped ' + (skippedPeople + skippedValues + skipped) + ' unrecognized cells. Original values kept.')
       : skipped ? this.host.L(
           '已跳过 ' + skipped + ' 个无效数字，原值不变',
           'Skipped ' + skipped + ' invalid numeric cells. Original values kept.',

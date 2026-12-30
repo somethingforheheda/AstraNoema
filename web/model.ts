@@ -244,6 +244,10 @@ export const visibleCols=(db:Database,v:View):Column[]=>{const cols=db.columns.f
   if(!order)return cols
   return [...order.map(id=>cols.find(c=>c.id===id)).filter(c=>c!==undefined),...cols.filter(c=>!order.includes(c.id))]
 }
+export function activeDatabase(doc:NotebookDoc|null|undefined,id:string|undefined):Database|undefined{
+  const db=id&&doc?.dbs[id]
+  return db&&!db.trash&&!trashed(doc,doc?.pages[db.page])?db:undefined
+}
 export const sourceBlock=(doc:NotebookDoc,db:Database|null|undefined)=>db?doc.pages[db.page]?.blocks.find(b=>b.type==='database'&&b.db===db.id&&!b.linked):undefined
 export function allViews(doc: NotebookDoc, db:Database) {
   return Object.values(doc.pages).flatMap(p=>p.blocks.filter(b=>b.db===db.id&&b.views).flatMap(b=>b.views||[]))
@@ -779,6 +783,14 @@ export function restoreParent(doc:NotebookDoc,p:Page){
 export function restorePage(doc:NotebookDoc,p:Page|null|undefined){
   if(!p||doc.pages[p.id]!==p||blockingDatabase(doc,p))return false
   for(const a of ancestors(doc,p.id)){
+    if(a.trash&&a.db&&!a.template){
+      // A single reverse slot can be reassigned while its original row is away.
+      for(const c of doc.dbs[a.db]?.columns||[]){
+        if(c.type!=='relation'||!c.mirror)continue
+        const links=a.props[c.id]
+        if(Array.isArray(links))a.props[c.id]=links.filter(id=>!mirrorOccupied(doc,c,id,a.id))
+      }
+    }
     delete a.trash
     const parent=restoreParent(doc,a)
     if(parent){
@@ -1245,7 +1257,7 @@ export function display(doc:NotebookDoc,p:CellRow,c:Column|null|undefined):strin
 export function mirrorOccupied(doc:NotebookDoc,c:Column,id:string,source?:string){
   if(!c.mirror||!c.target||!column(doc.dbs[c.target],c.mirror)?.single)return false
   const links=doc.pages[id]?.props[c.mirror]
-  return Array.isArray(links)&&links.some(other=>other!==source&&!doc.pages[other]?.template)
+  return Array.isArray(links)&&links.some(other=>other!==source&&!doc.pages[other]?.template&&!trashed(doc,doc.pages[other]))
 }
 export function setCell(doc:NotebookDoc,p:Page,c:Column,v:unknown){
   if(!p||!c||readOnly.includes(c.type))return
@@ -1258,7 +1270,10 @@ export function setCell(doc:NotebookDoc,p:Page,c:Column,v:unknown){
       for(const id of new Set<string>([...(Array.isArray(prev)?prev:[]),...nextIds])){
         const target=doc.pages[id]
         if(!target)continue
-        const linked=target.props[c.mirror],next=new Set<string>(Array.isArray(linked)?linked.filter(id=>!doc.pages[id]?.template):[])
+        const single=!!c.target&&column(doc.dbs[c.target],c.mirror)?.single
+        const linked=target.props[c.mirror]
+        const next=new Set<string>(Array.isArray(linked)?linked.filter(key=>
+          !doc.pages[key]?.template&&(!single||!nextIds.has(id)||!trashed(doc,doc.pages[key]))):[])
         if(nextIds.has(id)===next.has(p.id))continue
         if(nextIds.has(id))next.add(p.id);else next.delete(p.id)
         target.props[c.mirror]=[...next]
@@ -1377,8 +1392,12 @@ export function parseCell(doc:NotebookDoc,c:Pick<Column,'type'|'target'|'options
   }
   if(c.type==='relation'){
     const db=c.target&&doc.dbs[c.target]
-    if(!db)return []
-    return s.split(/[,，]/).map(t=>db.order.find(id=>id===t.trim()||doc.pages[id]?.title===t.trim())).filter(id=>id!==undefined)
+    if(!db||db.trash)return []
+    const names=s.split(/[,，]/).map(t=>t.trim()).filter(Boolean)
+    return [...new Set(names.map(name=>db.order.find(id=>{
+      const p=doc.pages[id]
+      return p&&!p.template&&(id===name||p.title===name)&&!trashed(doc,p)
+    })).filter(id=>id!==undefined))]
   }
   if(c.type==='file')return []
   if(c.type==='person')return parsePersonCell(s,people||[])

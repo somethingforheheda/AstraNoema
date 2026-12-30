@@ -243,6 +243,7 @@ var TableIndex = class {
   docRef = null;
   orderedIds = null;
   parentPage = "";
+  sourceHidden = false;
   nested = false;
   schemaSig = "";
   activeRecords = [];
@@ -297,7 +298,10 @@ var TableIndex = class {
   }
   ensureSynced(doc, evaluator) {
     const sSig = this.computeSchemaSig();
-    const orderChanged = this.docRef !== doc || !this.sameOrder();
+    const host = doc.pages[this.db.page];
+    const hidden = !!this.db.trash || !!host && (evaluator.trashed || defaultTrashed)(doc, host);
+    const orderChanged = this.docRef !== doc || this.sourceHidden !== hidden || !this.sameOrder();
+    this.sourceHidden = hidden;
     const schemaChanged = sSig !== this.schemaSig;
     if (!orderChanged && !schemaChanged) return;
     this.docRef = doc;
@@ -320,7 +324,7 @@ var TableIndex = class {
   }
   rebuildActiveRecords(doc, evaluator) {
     const trashedFn = evaluator.trashed || defaultTrashed;
-    const order = this.db.order;
+    const order = this.sourceHidden ? [] : this.db.order;
     const pageId = this.db.page;
     const active = [];
     const posMap = /* @__PURE__ */ new Map();

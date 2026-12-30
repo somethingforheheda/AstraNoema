@@ -439,3 +439,32 @@ check('BUG-070: a deleted pinned view can be removed from sidebar customization'
   assert.equal(res.status(),200)
   assert.deepEqual((await res.json()).tabs[0].sections,['private'])
 })
+
+check('BUG-077/078: linked views of trashed sources are unavailable in sidebar and CSV export',()=>{
+  const fixture=reporting()
+  fixture.delta.pages.linked=page('linked',[{...source('linkeddb','db',[view('linkedview','table')]),linked:true}])
+  fixture.route='linked'
+  return fixture
+},async(p,update,_read,api)=>{
+  await api('sidebar-save',{version:0,tabs:[{id:'home',name:'Home',sections:['view:linked:linkeddb:linkedview'],shortcuts:[]}]})
+  await p.reload()
+  await p.locator('#sidebar').getByText(/Issues · linkedview/).first().waitFor()
+  const link=p.url()
+  await p.goto('about:blank')
+  await update(doc=>({pages:{linked:{...doc.pages.linked,trash:Date.now()}}}))
+  await update(doc=>({pages:{inputs:{...doc.pages.inputs,trash:Date.now()}}}))
+  await update(doc=>{
+    const linked=doc.pages.linked
+    delete linked.trash
+    return {pages:{linked}}
+  })
+  await p.goto(link)
+  await waitForEditor(p,'linked')
+  await p.locator('#scroll').getByText(/数据源已移至回收站/).first().waitFor()
+  assert.equal(await p.locator('#sidebar').getByText(/Issues · linkedview/).count(),0)
+  await p.locator('#bar [aria-label="更多操作"]').click()
+  await p.locator('#pop .item',{hasText:'导出页面'}).click()
+  await p.locator('#dialog .export-form button.picker').click()
+  await p.locator('[role="option"]',{hasText:'HTML'}).first().waitFor()
+  assert.equal(await p.locator('[role="option"]',{hasText:'CSV · Issues'}).count(),0)
+})

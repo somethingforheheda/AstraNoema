@@ -166,3 +166,35 @@ test('BUG-037: download-only SVG uploads are files while normal image uploads re
   assert.equal(mediaKind({name:'sample.SVG',asset:'a'}),'file')
   assert.equal(mediaKind({name:'image.png',asset:'a',mime:'image/png'}),'image')
 })
+
+import {restorePage,mirrorOccupied} from '../public/model.js'
+test('BUG-077: a warm query follows the source database and its ancestor into and out of trash',()=>{
+  const {doc,host,tasks}=pair()
+  const note=newPage('Parent')
+  doc.pages[note.id]=note
+  host.parent=note.id
+  row(doc,tasks,'Project')
+  const v=newView('table','Search')
+  const count=()=>query(doc,tasks,v).length
+  assert.equal(count(),1)
+  for(const target of [tasks,host,note]){
+    target.trash=123
+    assert.equal(count(),0)
+    delete target.trash
+    assert.equal(count(),1)
+  }
+})
+test('BUG-081: a retired single link can be claimed without a second owner on restore',()=>{
+  const {doc,tasks,project,back,item}=pair()
+  back.single=true
+  const old=row(doc,tasks,'Old'),next=row(doc,tasks,'Next')
+  setCell(doc,old,project,[item.id])
+  trashPage(doc,old)
+  assert.equal(mirrorOccupied(doc,project,item.id,next.id),false)
+  setCell(doc,next,project,[item.id])
+  assert.deepEqual(item.props.tasks,[next.id])
+  restorePage(doc,old)
+  assert.deepEqual(cell(doc,old,project),[])
+  assert.deepEqual(item.props.tasks,[next.id])
+  assert.equal(mirrorOccupied(doc,project,item.id,old.id),true)
+})

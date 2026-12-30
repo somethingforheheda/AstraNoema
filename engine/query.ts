@@ -434,6 +434,7 @@ export class TableIndex {
   private docRef: WorkspaceDoc | null = null
   private orderedIds: string[] | null = null
   private parentPage = ''
+  private sourceHidden = false
   private nested = false
   private schemaSig = ''
   private activeRecords: DatabaseRecord[] = []
@@ -494,7 +495,10 @@ export class TableIndex {
 
   ensureSynced(doc: WorkspaceDoc, evaluator: CellEvaluator): void {
     const sSig = this.computeSchemaSig()
-    const orderChanged = this.docRef !== doc || !this.sameOrder()
+    const host = doc.pages[this.db.page]
+    const hidden = !!this.db.trash || !!host && (evaluator.trashed || defaultTrashed)(doc, host)
+    const orderChanged = this.docRef !== doc || this.sourceHidden !== hidden || !this.sameOrder()
+    this.sourceHidden = hidden
     const schemaChanged = sSig !== this.schemaSig
 
     if (!orderChanged && !schemaChanged) return
@@ -521,7 +525,7 @@ export class TableIndex {
 
   private rebuildActiveRecords(doc: WorkspaceDoc, evaluator: CellEvaluator): void {
     const trashedFn = evaluator.trashed || defaultTrashed
-    const order = this.db.order
+    const order = this.sourceHidden ? [] : this.db.order
     const pageId = this.db.page
     const active: DatabaseRecord[] = []
     const posMap = new Map<string, number>()

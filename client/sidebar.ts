@@ -1,5 +1,5 @@
 import { S, editing, title } from '../public/state.js'
-import { newPage, pages, query, trashed, uid, type ModelView } from '../public/model.js'
+import { activeDatabase, newPage, pages, query, trashed, uid, type ModelView } from '../public/model.js'
 import { attachFilters, filteredView } from '../public/view-filters.js'
 import { appendSidebarPages, markSectionToggle, renderSidebar, search } from '../public/navigation.js'
 import {
@@ -309,7 +309,7 @@ function shortcutRow(key: string, choice: Choice) {
 type TableBlock = Block & { db: string; views: unknown[] }
 type PinnedView = ModelView & { id: string; name: string }
 function tableBlock(b: Block): b is TableBlock {
-  return b.type === 'database' && typeof b.db === 'string' && Array.isArray(b.views) && !!S.doc.dbs[b.db]
+  return b.type === 'database' && typeof b.db === 'string' && Array.isArray(b.views) && !!activeDatabase(S.doc, b.db)
 }
 function usableView(view: unknown): view is PinnedView {
   return !!view && typeof view === 'object' && 'id' in view && typeof view.id === 'string' &&

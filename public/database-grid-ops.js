@@ -1,5 +1,5 @@
 // Auto-generated from web/database-grid-ops.ts by ops/web-build.ts. Do not edit directly.
-import {assignablePerson} from './model.js'
+import {assignablePerson, empty, tagTypes} from './model.js'
 import {EdgeAutoScroller, computeFillSeries} from './db-interact.js'
 import {computeFillDragTarget, findMountedCellElement, isCellInFillPreview, isMultiCellSelection} from './database-selection.js'
 const ARRAY_EMPTY_TYPES = /* @__PURE__ */ new Set(["person", "relation", "multi", "file"]);
@@ -66,6 +66,10 @@ function resolveArrowDelta(key) {
 }
 function isInvalidNumericPaste(col, rawText, parsedValue) {
   return col?.type === "number" && rawText.trim().length > 0 && parsedValue === "";
+}
+function allowedOption(col, value) {
+  const matches = (name) => col.options?.some((o) => o.name === name);
+  return Array.isArray(value) ? value.filter(matches) : matches(value) ? value : "";
 }
 class TableGridOpsController {
   selection;
@@ -167,13 +171,22 @@ class TableGridOpsController {
     const host = this.host;
     const people = columns.some((c) => c.type === "person") ? host.getTeamPeople() : void 0;
     const assignable = people && new Set(people.filter(assignablePerson).map((p) => p.id));
-    let skipped = false, skippedLink = false;
+    let skipped = false, skippedLink = false, skippedValue = false;
     const writable = (c) => this.writable(ctx, c);
     const plan = (rec, col, raw, copy) => {
       if (col.type === "relation") {
         const value = copy ? raw : host.parseCellValue(doc, col, raw, { add: false });
-        if (!host.canSetRelation(doc, col, rec, value)) {
+        if (!empty(raw) && empty(value) || !host.canSetRelation(doc, col, rec, value)) {
           skippedLink = true;
+          return;
+        }
+        return { rec, col, raw: value, copy: true };
+      }
+      if (ctx.configLocked && tagTypes.includes(col.type) || col.type === "date") {
+        let value = copy ? raw : host.parseCellValue(doc, col, raw, { add: false });
+        if (col.type !== "date") value = allowedOption(col, value);
+        if (!empty(raw) && empty(value)) {
+          skippedValue = true;
           return;
         }
         return { rec, col, raw: value, copy: true };
@@ -231,6 +244,7 @@ class TableGridOpsController {
     const first = writes.next();
     if (first.done) {
       if (skippedLink) host.toast(host.L("\u5173\u8054\u4E0D\u53EF\u7F16\u8F91\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Relation is not editable. Original values kept."));
+      else if (skippedValue) host.toast(host.L("\u9009\u9879\u6216\u65E5\u671F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid option or date. Original values kept."));
       else if (skipped) host.toast(host.L("\u6210\u5458\u4E0D\u53EF\u7528\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Person unavailable. Original values kept."));
       return;
     }
@@ -254,7 +268,7 @@ class TableGridOpsController {
     );
     if (!applied) return;
     this.selection.syncSelectionDOM(this.host.getContext(drag.block));
-    host.toast(skippedLink ? host.L("\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Skipped read-only relations.") : skipped ? host.L("\u5DF2\u586B\u5145\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7528\u7684\u6210\u5458", "Filled cells. Unavailable people skipped.") : host.L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), host.L("\u64A4\u9500", "Undo"), () => host.undo());
+    host.toast(skippedLink ? host.L("\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Skipped read-only relations.") : skippedValue ? host.L("\u5DF2\u8DF3\u8FC7\u65E0\u6548\u9009\u9879\u6216\u65E5\u671F", "Skipped invalid options or dates.") : skipped ? host.L("\u5DF2\u586B\u5145\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7528\u7684\u6210\u5458", "Filled cells. Unavailable people skipped.") : host.L("\u5DF2\u586B\u5145\u5E8F\u5217", "Filled series"), host.L("\u64A4\u9500", "Undo"), () => host.undo());
   }
   stepCell(ctx, pageOrId, colOrId, dy, dx, extend = false) {
     const active = this.host.getContext(ctx.b.id) ?? ctx;
@@ -297,22 +311,24 @@ class TableGridOpsController {
     let required = cols.length;
     const fill = hasMulti && data.length === 1 && data[0].length === 1;
     const people = this.host.getTeamPeople();
-    let skipped = 0, skippedPeople = 0, skippedLinks = 0;
-    const invalidPerson = (prop, txt, v) => prop.type === "person" && !!txt.trim() && Array.isArray(v) && !v.length;
-    const accepts = (rec, prop, txt) => {
-      if (!this.writable(ctx, prop)) return false;
-      if (prop.type === "relation" && prop.mirror) {
-        if (this.host.canSetRelation(doc, prop, rec, this.host.parseCellValue(doc, prop, txt))) return true;
-        skippedLinks++;
-        return false;
-      }
-      if (!txt.trim() || prop.type !== "number" && prop.type !== "person") return true;
-      const parsed = this.host.parseCellValue(doc, prop, txt, { people, add: false });
-      if (invalidPerson(prop, txt, parsed)) skippedPeople++;
-      else if (isInvalidNumericPaste(prop, txt, parsed)) skipped++;
-      else return true;
-      return false;
+    let skipped = 0, skippedPeople = 0, skippedLinks = 0, skippedValues = 0;
+    const parse = (rec, prop, txt, write) => {
+      const raw = this.host.parseCellValue(doc, prop, txt, { people, add: write && !ctx.configLocked });
+      const restricted = ctx.configLocked && tagTypes.includes(prop.type);
+      const value = restricted ? allowedOption(prop, raw) : raw;
+      const invalid = !!txt.trim() && empty(value);
+      if (prop.type === "relation" && (invalid || !this.host.canSetRelation(doc, prop, rec, value))) {
+        if (!write) skippedLinks++;
+      } else if (invalid && prop.type === "person") {
+        if (!write) skippedPeople++;
+      } else if (invalid && (prop.type === "date" || restricted)) {
+        if (!write) skippedValues++;
+      } else if (isInvalidNumericPaste(prop, txt, value)) {
+        if (!write) skipped++;
+      } else return value;
+      return void 0;
     };
+    const accepts = (rec, prop, txt) => this.writable(ctx, prop) && parse(rec, prop, txt, false) !== void 0;
     const rows = /* @__PURE__ */ new Set();
     const append = /* @__PURE__ */ new Set();
     if (fill) {
@@ -337,6 +353,7 @@ class TableGridOpsController {
     if (!rows.size && !append.size) {
       if (skippedLinks) this.host.toast(this.host.L("\u5173\u8054\u4E0D\u53EF\u7F16\u8F91\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Relation is not editable. Original values kept."));
       else if (skippedPeople) this.host.toast(this.host.L("\u65E0\u6CD5\u8BC6\u522B\u53EF\u7528\u6210\u5458\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "No available people matched. Original values kept."));
+      else if (skippedValues) this.host.toast(this.host.L("\u9009\u9879\u6216\u65E5\u671F\u683C\u5F0F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid option or date. Original values kept."));
       else if (skipped) this.host.toast(this.host.L("\u6570\u5B57\u683C\u5F0F\u65E0\u6548\uFF0C\u5DF2\u4FDD\u7559\u539F\u503C", "Invalid number. Original values kept."));
       return;
     }
@@ -346,9 +363,8 @@ class TableGridOpsController {
       () => {
         const write = (record, prop, txt) => {
           if (!record || !rows.has(record) || !this.writable(ctx, prop)) return;
-          const parsed = this.host.parseCellValue(doc, prop, txt, { add: !ctx.configLocked, people });
-          if (invalidPerson(prop, txt, parsed) || isInvalidNumericPaste(prop, txt, parsed) || prop.type === "relation" && !this.host.canSetRelation(doc, prop, record, parsed)) return;
-          this.host.writeCell(doc, record, prop, parsed);
+          const parsed = parse(record, prop, txt, true);
+          if (parsed !== void 0) this.host.writeCell(doc, record, prop, parsed);
         };
         if (fill) {
           this.visitSelectedCells(ctx, null, (record, prop) => write(record, prop, data[0][0]));
@@ -378,9 +394,9 @@ class TableGridOpsController {
       true
     );
     if (!applied) return;
-    const message = skippedLinks ? this.host.L("\u5DF2\u7C98\u8D34\u53EF\u5199\u5355\u5143\u683C\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Pasted writable cells. Skipped read-only relations.") : skippedPeople ? this.host.L(
-      "\u5DF2\u8DF3\u8FC7 " + (skippedPeople + skipped) + " \u4E2A\u65E0\u6CD5\u8BC6\u522B\u7684\u5355\u5143\u683C\uFF0C\u539F\u503C\u4E0D\u53D8",
-      "Skipped " + (skippedPeople + skipped) + " unrecognized cells. Original values kept."
+    const message = skippedLinks ? this.host.L("\u5DF2\u7C98\u8D34\u53EF\u5199\u5355\u5143\u683C\uFF0C\u5DF2\u8DF3\u8FC7\u4E0D\u53EF\u7F16\u8F91\u7684\u5173\u8054", "Pasted writable cells. Skipped read-only relations.") : skippedPeople || skippedValues ? this.host.L(
+      "\u5DF2\u8DF3\u8FC7 " + (skippedPeople + skippedValues + skipped) + " \u4E2A\u65E0\u6CD5\u8BC6\u522B\u7684\u5355\u5143\u683C\uFF0C\u539F\u503C\u4E0D\u53D8",
+      "Skipped " + (skippedPeople + skippedValues + skipped) + " unrecognized cells. Original values kept."
     ) : skipped ? this.host.L(
       "\u5DF2\u8DF3\u8FC7 " + skipped + " \u4E2A\u65E0\u6548\u6570\u5B57\uFF0C\u539F\u503C\u4E0D\u53D8",
       "Skipped " + skipped + " invalid numeric cells. Original values kept."

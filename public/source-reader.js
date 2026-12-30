@@ -1,5 +1,5 @@
 // Auto-generated from web/source-reader.ts by ops/web-build.ts. Do not edit directly.
-import {block, newPage, parseDelimited, uid} from './model.js'
+import {block, blockSubtreeEnd, newPage, parseDelimited, uid} from './model.js'
 import {parseMarkdown, plain, textHTML} from './rich.js'
 import {L} from './ui.js'
 const sourceByteLimit = 2 * 1024 * 1024;
@@ -343,9 +343,13 @@ async function planSource(source, key, pages, citation) {
     citations++;
   }
   if (!opening) throw invalid();
-  const result = sections.length ? { ...notebook, blocks: [notebook.blocks[0], ...sections, ...notebook.blocks.slice(1)] } : notebook;
+  const { blocks } = notebook;
+  let insertAt = blockSubtreeEnd(blocks, 0);
+  if (blocks[0].columns) while (blocks[insertAt]?.columns === blocks[0].columns) insertAt = blockSubtreeEnd(blocks, insertAt);
+  const result = sections.length ? { ...notebook, blocks: [...blocks.slice(0, insertAt), ...sections, ...blocks.slice(insertAt)] } : notebook;
   return {
     notebook: result,
+    insertAt,
     snapshot,
     opening,
     citations,

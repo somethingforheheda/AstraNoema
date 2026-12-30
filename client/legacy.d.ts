@@ -258,6 +258,7 @@ declare module '*/public/model.js' {
   export function normalizeColumnGroups(blocks: Block[], ratios?: Map<string, number>): void
   export function visibleLabel(html: string): string
   export function ancestors(doc: Pages | undefined | null, id: string | null | undefined): Page[]
+  export function activeDatabase(doc: Notebook | null | undefined, id: string | undefined): ModelDatabase | undefined
   export function trashed(doc: Pages | undefined | null, page: Page | undefined | null): boolean
   export function pages(doc: Pages, withRows?: boolean): Page[]
   export function pageSearchText(doc: TableDocument, page: Page): string

@@ -1,6 +1,7 @@
 // Dedicated browser, temporary Rust/Python service, synthetic reading material.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {randomUUID} from 'node:crypto'
 import { withWorkspace, waitForEditor, waitForReadback, cacheRecords } from './browser.mjs'
 import { setup, saved, soon } from './collab-fixture.mjs'
 
@@ -582,3 +583,21 @@ test('a cold version picker skips deferred reading highlights and a book preview
       await tab.context().close()
     }
   }))
+
+test('BUG-086: a new web clip citation cannot split the opening column group',async()=>withWorkspace(async(base,browser)=>{
+  const {admin,p}=await start(base,browser)
+  await article(p)
+  await confirm(p)
+  const {head,notes:[note]}=await captures(admin)
+  for(const i of [0,1])Object.assign(note.blocks[i],{columns:'clipColumns',side:i,columnWidths:[2,1]})
+  const {rev,access,versions}=head
+  await admin('commit',{since:rev,access,versions,request:randomUUID(),delta:{pages:{[note.id]:note}}})
+  await p.reload()
+  await waitForEditor(p,note.id)
+  await article(p,'新版本','第二条批注')
+  await confirm(p)
+  const {notes:[next]}=await captures(admin)
+  assert.deepEqual(next.blocks.slice(0,2),note.blocks.slice(0,2))
+  assert.equal(next.blocks[2].columns,undefined)
+  assert.ok(next.blocks.some(b=>b.html==='第二条批注'))
+}))

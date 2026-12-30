@@ -40,7 +40,7 @@ function fixture() {
     canEditPage: p => !p.locked && p !== actions.revoked,
     getContext: id => id === ctx.b.id ? ctx : undefined,
     readCell: cell, writeCell: setCell,
-    canSetRelation: (_doc, _col, _p, _v) => !actions.readOnlyMirror,
+    canSetRelation: (_doc, col, _p, value) => !actions.readOnlyMirror && (!col.single || value.length <= 1),
     cloneValue: structuredClone, getTeamPeople: () => actions.people, seedRowForView: () => actions.seed||{},
     createRow: (doc, db, title, props) => row(doc,db,title,props,{},{
       people:actions.people, readOnly:{[db.id]:[cols[2].id]},
@@ -409,4 +409,50 @@ test('adding a second two-way link does not stamp a retained read-only row', () 
   setCell(doc,source,link,[first.id])
   assert.deepEqual(first,before)
   assert.deepEqual(second.props.back,[])
+})
+
+test('BUG-083: locked schemas filter invalid options for both paste and fill without clearing existing values',()=>{
+  for(const type of ['select','status','multi']){
+    const {ctx,grid,selection,actions}=fixture()
+    ctx.configLocked=true
+    const [first,second]=ctx.drawn, c=ctx.cols[1]
+    c.type=type
+    c.options=[{name:'Open'},{name:'Done'}]
+    const previous=type==='multi'?['Open']:'Open'
+    first.props[c.id]=previous
+    selection.selectionFor(ctx.b.id).selectSingle(0,1)
+    grid.pasteGrid(ctx,first,c,'Unknown')
+    assert.equal(actions.mutations,undefined)
+    assert.deepEqual(first.props[c.id],previous)
+    grid.pasteGrid(ctx,first,c,type==='multi'?'Done,Unknown':'Done')
+    assert.deepEqual(first.props[c.id],type==='multi'?['Done']:'Done')
+    first.props[c.id]=type==='multi'?['Legacy']:'Legacy'
+    second.props[c.id]=previous
+    grid.applyFillDrag({block:ctx.b.id,drawn:ctx.drawn,cols:ctx.cols,axis:'vertical',
+      source:{top:0,bottom:0,left:1,right:1},target:{top:0,bottom:1,left:1,right:1}},false)
+    assert.deepEqual(second.props[c.id],previous)
+    assert.equal(c.options.length,2)
+  }
+})
+test('BUG-084/085: invalid dates, trashed rows and multi-target single links are skipped before writing',()=>{
+  const {ctx,grid,selection,actions,doc}=fixture()
+  const [first]=ctx.drawn,c=ctx.cols[1]
+  selection.selectionFor(ctx.b.id).selectSingle(0,1)
+  c.type='date'
+  first.props[c.id]='2026-05-01'
+  grid.pasteGrid(ctx,first,c,'not a date')
+  assert.equal(first.props[c.id],'2026-05-01')
+  assert.match(actions.toast[0],/Invalid option or date/)
+  const linked=createDB(doc,ctx.p,'Projects',[col('title','Name')])
+  const db=doc.dbs[linked.db], a=row(doc,db,'A'), b=row(doc,db,'B'), retired=row(doc,db,'Old')
+  trashPage(doc,retired)
+  Object.assign(c,{type:'relation',single:true,target:db.id})
+  first.props[c.id]=[a.id]
+  for(const txt of ['Old','A,B']){
+    grid.pasteGrid(ctx,first,c,txt)
+    assert.deepEqual(first.props[c.id],[a.id])
+    assert.equal(actions.mutations,undefined)
+  }
+  grid.pasteGrid(ctx,first,c,'B')
+  assert.deepEqual(first.props[c.id],[b.id])
 })

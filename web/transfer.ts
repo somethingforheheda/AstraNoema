@@ -11,7 +11,7 @@ import type {CsvOrigin} from './migration.js'
 import {openSourceImport} from './source-import.js'
 import {openCalendarImport} from './calendar-import.js'
 import type {ImportReceipt} from './import-receipt.js'
-import {clone,block,newPage,types,readOnly,display,visibleCols,delimited,query,trashed,safeURL,pages,validateDoc,markdownFence,sameBlockSlot,colors} from './model.js'
+import {clone,block,newPage,types,readOnly,display,visibleCols,delimited,query,trashed,activeDatabase,safeURL,pages,validateDoc,markdownFence,sameBlockSlot,colors} from './model.js'
 import {cellKey,spanIndex} from './cells.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptEdit,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
@@ -431,6 +431,7 @@ function toMarkdownBundle(p: Page,includeSubpages=false): string{
   return [toMarkdown(p),...subs.map(sub=>'---\n\n'+toMarkdown(sub))].join('\n\n')
 }
 function exportCSV(ctx: ExportContext): void{
+  if(!activeDatabase(S.doc,ctx.db.id))return toast(L('数据源已移除，无法导出','Data source is unavailable'))
   const live=liveContext(ctx)
   saveText((live.db.title||'Database')+' - '+live.v.name+'.csv','\ufeff'+formatSafeCSV(matrix(live),','),'text/csv')
 }
@@ -445,7 +446,7 @@ function exportMenu(p: Page): void{
     }).catch(reportTransferError)
     return
   }
-  const dbs=p.blocks.filter((b): b is TransferBlock & {db: string}=>b.type==='database'&&Boolean(b.db&&doc?.dbs[b.db]))
+  const dbs=p.blocks.filter((b): b is TransferBlock & {db: string}=>b.type==='database'&&Boolean(activeDatabase(doc,b.db)))
   const subs=collectSubpages(p)
   let fmt='md'
   let includeSubs=false

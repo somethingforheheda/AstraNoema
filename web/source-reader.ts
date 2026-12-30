@@ -1,7 +1,7 @@
 // Local input only. Keep source paragraphs, citation targets and personal
 // annotations separate. Only escaped text is ever sent to the editor.
 import type {Block,Page} from './types.js'
-import {block,newPage,parseDelimited,uid} from './model.js'
+import {block,blockSubtreeEnd,newPage,parseDelimited,uid} from './model.js'
 import {parseMarkdown,plain,textHTML} from './rich.js'
 import {L} from './ui.js'
 
@@ -235,6 +235,7 @@ function deletedWarning(){
 }
 
 export type SourcePlan={
+  insertAt:number
   notebook:Page
   snapshot?:Page
   opening:{page:string,block:string}
@@ -397,7 +398,10 @@ export async function planSource(source:Source,key:string,pages:Page[],citation?
   }
   if(!opening)throw invalid()
   // Reuse every personal block, including manually inserted and edited text.
-  const result=sections.length?{...notebook,blocks:[notebook.blocks[0],...sections,...notebook.blocks.slice(1)]}:notebook
-  return {notebook:result,snapshot,opening,citations,corrections,
+  const {blocks}=notebook
+  let insertAt=blockSubtreeEnd(blocks,0)
+  if(blocks[0].columns)while(blocks[insertAt]?.columns===blocks[0].columns)insertAt=blockSubtreeEnd(blocks,insertAt)
+  const result=sections.length?{...notebook,blocks:[...blocks.slice(0,insertAt),...sections,...blocks.slice(insertAt)]}:notebook
+  return {notebook:result,insertAt,snapshot,opening,citations,corrections,
     additions:snapshot?changed.length-corrections:0,seen:snapshot?parts.length-changed.length:parts.length}
 }

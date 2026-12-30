@@ -1158,7 +1158,7 @@ export function exportEntries(
   for(const db of Object.values(doc.dbs)){
     if(db.trash||!ids.has(db.page))continue
     const path=tablePath(db)
-    const multi=db.columns.filter(c=>c.type==='multi'&&c.options?.some(o=>o.name.includes(',')))
+    const multi=db.columns.filter(c=>c.type==='multi'&&c.options?.some(o=>/[,，]/.test(o.name)))
     if(multi.length)layouts[archiveKey(path)]={schema:Object.fromEntries(multi.map(c=>[c.name,{type:'multi_select',options:c.options}]))}
     const keys:string[]=[]
     const matrix: string[][]=[db.columns.map(c=>c.name)]

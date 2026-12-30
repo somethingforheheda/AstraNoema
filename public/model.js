@@ -246,6 +246,10 @@ const visibleCols = (db, v) => {
   if (!order) return cols;
   return [...order.map((id) => cols.find((c) => c.id === id)).filter((c) => c !== void 0), ...cols.filter((c) => !order.includes(c.id))];
 };
+function activeDatabase(doc, id) {
+  const db = id && doc?.dbs[id];
+  return db && !db.trash && !trashed(doc, doc?.pages[db.page]) ? db : void 0;
+}
 const sourceBlock = (doc, db) => db ? doc.pages[db.page]?.blocks.find((b) => b.type === "database" && b.db === db.id && !b.linked) : void 0;
 function allViews(doc, db) {
   return Object.values(doc.pages).flatMap((p) => p.blocks.filter((b) => b.db === db.id && b.views).flatMap((b) => b.views || []));
@@ -765,6 +769,13 @@ function restoreParent(doc, p) {
 function restorePage(doc, p) {
   if (!p || doc.pages[p.id] !== p || blockingDatabase(doc, p)) return false;
   for (const a of ancestors(doc, p.id)) {
+    if (a.trash && a.db && !a.template) {
+      for (const c of doc.dbs[a.db]?.columns || []) {
+        if (c.type !== "relation" || !c.mirror) continue;
+        const links = a.props[c.id];
+        if (Array.isArray(links)) a.props[c.id] = links.filter((id) => !mirrorOccupied(doc, c, id, a.id));
+      }
+    }
     delete a.trash;
     const parent = restoreParent(doc, a);
     if (parent) {
@@ -1230,7 +1241,7 @@ function display(doc, p, c) {
 function mirrorOccupied(doc, c, id, source) {
   if (!c.mirror || !c.target || !column(doc.dbs[c.target], c.mirror)?.single) return false;
   const links = doc.pages[id]?.props[c.mirror];
-  return Array.isArray(links) && links.some((other) => other !== source && !doc.pages[other]?.template);
+  return Array.isArray(links) && links.some((other) => other !== source && !doc.pages[other]?.template && !trashed(doc, doc.pages[other]));
 }
 function setCell(doc, p, c, v) {
   if (!p || !c || readOnly.includes(c.type)) return;
@@ -1243,7 +1254,9 @@ function setCell(doc, p, c, v) {
       for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...nextIds])) {
         const target = doc.pages[id];
         if (!target) continue;
-        const linked = target.props[c.mirror], next = new Set(Array.isArray(linked) ? linked.filter((id2) => !doc.pages[id2]?.template) : []);
+        const single = !!c.target && column(doc.dbs[c.target], c.mirror)?.single;
+        const linked = target.props[c.mirror];
+        const next = new Set(Array.isArray(linked) ? linked.filter((key) => !doc.pages[key]?.template && (!single || !nextIds.has(id) || !trashed(doc, doc.pages[key]))) : []);
         if (nextIds.has(id) === next.has(p.id)) continue;
         if (nextIds.has(id)) next.add(p.id);
         else next.delete(p.id);
@@ -1352,8 +1365,12 @@ function parseCell(doc, c, raw, { add = true, people = null } = {}) {
   }
   if (c.type === "relation") {
     const db = c.target && doc.dbs[c.target];
-    if (!db) return [];
-    return s.split(/[,，]/).map((t) => db.order.find((id) => id === t.trim() || doc.pages[id]?.title === t.trim())).filter((id) => id !== void 0);
+    if (!db || db.trash) return [];
+    const names = s.split(/[,，]/).map((t) => t.trim()).filter(Boolean);
+    return [...new Set(names.map((name) => db.order.find((id) => {
+      const p = doc.pages[id];
+      return p && !p.template && (id === name || p.title === name) && !trashed(doc, p);
+    })).filter((id) => id !== void 0))];
   }
   if (c.type === "file") return [];
   if (c.type === "person") return parsePersonCell(s, people || []);
@@ -1782,4 +1799,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, mirrorOccupied, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}
+export {activeDatabase, activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, mirrorOccupied, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}

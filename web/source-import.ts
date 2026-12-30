@@ -64,7 +64,7 @@ async function previewSource(source:Source,key:string,check:Check,citation?:Cita
 }
 
 async function commitSource(preview:Preview,check:Check){
-  const {key,before,plan:{notebook,snapshot,citations}}=preview
+  const {key,before,plan:{notebook,snapshot,citations,insertAt}}=preview
   const assertCurrent=()=>{
     check()
     if(S.status!=='saved'||S.disconnected)throw notReady()
@@ -107,7 +107,7 @@ async function commitSource(preview:Preview,check:Check){
         // Only prepend new entries. Preserve title, layout, inline changes,
         // comments and the identity of every existing annotation block.
         const count=notebook.blocks.length-live.blocks.length
-        live.blocks.splice(1,0,...notebook.blocks.slice(1,count+1))
+        live.blocks.splice(insertAt,0,...notebook.blocks.slice(insertAt,insertAt+count))
       }else doc.pages[notebook.id]=notebook
       if(snapshot)doc.pages[snapshot.id]=snapshot
       if(!doc.home)doc.home=notebook.id

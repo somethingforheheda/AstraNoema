@@ -555,12 +555,12 @@ test('workspace ZIP handles old ambiguous guard',async()=>{
   }
 })
 
-test('BUG-029: a comma inside a multi-select option survives a readable ZIP roundtrip',async()=>{
+for(const label of ['北京，上海','AI, ML'])test('BUG-029/087: ZIP preserves multi-select option '+label,async()=>{
   const source=workspace()
   const host=newPage('Tags')
   source.pages[host.id]=host
   source.home=host.id
-  const labels=['AI, ML','Other']
+  const labels=[label,'Other']
   const multi=col('multi','Labels',160,{id:'labels',options:labels.map(name=>({name,color:'red'}))})
   const grid=createDB(source,host,'Data',[col('title','Name'),multi])
   host.blocks=[grid]
