@@ -42,7 +42,7 @@ containers_check.py test_api.py test_team_container.py test_backup.py test_media
 """.split()
 RUNTIME={'server.py','web_access.py','access.html','access.js','media_store.py','notebook_api.py','boundless.py','ops/__init__.py','ops/linux.py','ops/tunnel.py','ops/backup.py','ops/standalone.py','LICENSE'}
 SOURCE={'Dockerfile.team','Dockerfile.team.dockerignore','compose.team.yaml','ops/team-container.sh','ops/font-subsets.py','ops/typst-assets.py',
-        '.github/workflows/ci.yml','README.md','README.en.md','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md','.gitignore',
+        '.github/workflows/ci.yml','README.md','README.en.md','BUGS.md','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md','.gitignore',
         '.dockerignore','package.json','Dockerfile','compose.yaml','ops/package.py','ops/deploy.py',
         'ops/verify.py','ops/backup.py','ops/standalone.py','ops/boundless-private.service','ops/boundless-browser.service',
         'ops/boundless-nginx.conf.example','ops/boundless-notes-private.service'}

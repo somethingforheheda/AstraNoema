@@ -330,13 +330,18 @@ export async function membershipChecks({ base, browser, headers, owner, upload, 
     spaceImg.asset,
     { polling: 100 },
   )
-  assert.equal(
-    await leavePage.evaluate(
-      async (id) => (await fetch('/api/assets/' + id, { cache: 'no-store' })).status,
-      spaceImg.asset,
-    ),
-    404,
-  )
+  // IDB deletion commits before reconcile() cancels the retired reads.
+  // A worker handshake racing that cancellation can reject the first fetch.
+  // Never retry a real HTTP response (in particular a stale cache hit).
+  const status = await leavePage.evaluate(async id => {
+    const read = () => fetch('/api/assets/' + id, { cache: 'no-store' })
+    const response = await read().catch(error => {
+      if (!(error instanceof TypeError) || error.message !== 'Failed to fetch') throw error
+      return read()
+    })
+    return response.status
+  }, spaceImg.asset)
+  assert.equal(status, 404)
 
   // 7. Live disable while viewing '/' triggers 401 -> full media IDB wipe.
   await leavePage.goto(base + '/#/shared')
