@@ -3,7 +3,7 @@ import * as Y from 'yjs'
 import { blockSubtreeEnd, clone, same, uid, visibleLabel } from '../public/model.js'
 import { plain } from '../public/rich.js'
 import { mergeChanges } from '../public/storage.js'
-import type { Block, Notebook, Page } from './net'
+import type { Block, Data, Notebook, Page } from './net'
 import { isId, type Changes, type Snapshot } from './sync-contract'
 
 function minimalDiff(a: string, b: string) {
@@ -241,16 +241,20 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
     const remote = { ...local, blocks: [...local.blocks] } as Page
     const sharedPage = server as Page
     let fieldConflict = false
+    function takeField(target: Data, source: Data, key: string) {
+      if (Object.hasOwn(source, key)) target[key] = source[key]
+      else delete target[key]
+      fieldConflict = true
+    }
     for (const path of unresolved) {
-      if (path === 'item.title') remote.title = sharedPage.title
+      const field = path.slice('item.'.length)
+      if (['title','icon','coverMode','position','font','small','full'].includes(field)) takeField(remote,sharedPage,field)
       else if (/^item\.props\.[\w-]+$/.test(path)) {
         const key = path.slice('item.props.'.length)
         remote.props = { ...remote.props }
-        if (Object.hasOwn(sharedPage.props, key)) remote.props[key] = sharedPage.props[key]
-        else delete remote.props[key]
+        takeField(remote.props,sharedPage.props,key)
       } else continue
       unresolved.delete(path)
-      fieldConflict = true
     }
     const both = { ...local, blocks: [...local.blocks] }
     const cells: NonNullable<ConflictChoices['cells']> = []
@@ -260,6 +264,13 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
     for (let i = local.blocks.length - 1; i >= 0; i--) {
       const b: Block = local.blocks[i], shared = peer.get(b.id)
       const prefix = 'item.blocks.items.' + b.id
+      if (shared?.type === b.type) {
+        for (const field of ['emoji','checked','color','bg','closed','caption','language','align','width','height','tone']) {
+          if (!unresolved.delete(prefix + '.' + field)) continue
+          if (remote.blocks[i] === b) remote.blocks[i] = { ...b }
+          takeField(remote.blocks[i],shared,field)
+        }
+      }
       if (b.type === 'table' && shared?.type === b.type && cellGrid(b.cells) && cellGrid(shared.cells)) {
         // Each choice keeps the independent cell edits from both writers.
         // Structural conflicts lack coordinates and still require a full review.
@@ -275,7 +286,7 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
           cells.push({ block: i, row, column })
           unresolved.delete(key)
         }
-        remote.blocks[i] = { ...b, cells: grid }
+        remote.blocks[i] = { ...remote.blocks[i], cells: grid }
         continue
       }
       const path = prefix + '.html'
@@ -283,7 +294,7 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
           b.db || b.page || b.media || b.linked || b.views || b.cells ||
           typeof b.html !== 'string' || typeof shared.html !== 'string') continue
       unresolved.delete(path)
-      remote.blocks[i] = both.blocks[i] = { ...b, html: shared.html }
+      remote.blocks[i] = both.blocks[i] = { ...remote.blocks[i], html: shared.html }
       let id = uid()
       while (ids.has(id)) id = uid()
       ids.add(id)

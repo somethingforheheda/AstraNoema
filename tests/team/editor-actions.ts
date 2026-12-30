@@ -303,6 +303,27 @@ export async function pageActions(t: TestContext, dom: ComponentDOM) {
     const first = page.blocks[0]
     assert.deepEqual([first.id, first.columns, first.side], ['kept', undefined, undefined])
   })
+  await t.test('BUG-089: restoring history isolates retained containers and restores cover mode', async () => {
+    const { S, page, doc, pageHistory } = ui.fixture()
+    const old = structuredClone(doc)
+    old.pages[page.id].blocks = [0,1].map(side=>({id:'old'+side,type:'text',html:'History',columns:'split',side}))
+    old.pages[page.id].coverMode='fit'
+    page.coverMode='fill'
+    page.blocks=[
+      {id:'a',type:'page',page:'new-a',columns:'split',side:1},
+      {id:'b',type:'page',page:'new-b',depth:1},
+    ]
+    S.team=undefined
+    S.store={history:async()=>[{rev:1,edited:1}],load:async()=>({doc:old})}
+    await pageHistory(page)
+    button('恢复本页').click()
+    button('恢复').click()
+    assert.equal(page.coverMode,'fit')
+    assert.equal(page.blocks.length,4)
+    assert.equal(page.blocks[0].columns,'split')
+    assert.equal(page.blocks[2].columns,undefined)
+    assert.equal(page.blocks[3].depth,0)
+  })
   await t.test('restoring only discarded containers leaves one editable paragraph', async () => {
     const { S, page, doc, pageHistory } = ui.fixture()
     const old = structuredClone(doc)

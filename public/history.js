@@ -1,7 +1,8 @@
 // Auto-generated from web/history.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, flush, title, showHistory, undo} from './state.js'
 import {h, div, span, btn, grow, icon, note, modal, modalHead, toast, copyText, confirmAction, fail, L} from './ui.js'
-import {clone, block, normalizeColumnGroups} from './model.js'
+import {clone, block, normalizeColumnGroups, remapLanes} from './model.js'
+import {inheritSlot} from './page-layout.js'
 import {plain} from './rich.js'
 import {animateUI, flashCopied} from './motion.js'
 const plainSpan = /<span(?: data-mark(?:="[a-z]*")? class="color-[a-z]+ (?:fg|bg)-mark"| class="color-[a-z]+ (?:fg|bg)-mark" data-mark(?:="[a-z]*")?)>([^<]*)<\/span>/g;
@@ -67,24 +68,32 @@ function restoreContent(p, old) {
   for (const b of old.blocks) {
     if (container(b)) {
       const match = stillPresent.get(b.id);
-      if (match) {
-        next.push(match);
+      if (match && b.type === match.type && b.db === match.db && b.page === match.page) {
+        const copy = clone(match);
+        inheritSlot(copy, b);
+        copy.depth = b.depth || 0;
+        next.push(copy);
         stillPresent.delete(b.id);
       }
     } else next.push(clone(b));
   }
-  next.push(...stillPresent.values());
+  normalizeColumnGroups(next);
+  const extras = Array.from(stillPresent.values(), (b) => clone(b));
+  const used = new Set(next.map((b) => b.columns).filter(Boolean)), renamed = /* @__PURE__ */ new Map();
+  for (const b of extras) {
+    if (b.depth) b.depth = 0;
+    if (b.columns && used.has(b.columns)) remapLanes(b, renamed);
+  }
+  normalizeColumnGroups(extras);
+  next.push(...extras);
   if (!next.length) next.push(block());
   change(L("\u6062\u590D\u9875\u9762 \xB7 ", "Restored page \xB7 ") + title(old), () => {
     function restoreKey(k) {
       if (Object.hasOwn(old, k)) p[k] = clone(old[k]);
       else delete p[k];
     }
-    for (const k of ["title", "icon", "cover", "position", "small", "full", "font"]) restoreKey(k);
-    if (!p.database) {
-      normalizeColumnGroups(next);
-      p.blocks = next;
-    }
+    for (const k of ["title", "icon", "cover", "coverMode", "position", "small", "full", "font"]) restoreKey(k);
+    if (!p.database) p.blocks = next;
     const dbId = p.database && p.blocks[0]?.db;
     const db = dbId && S.doc?.dbs[dbId];
     if (db) db.title = p.title;

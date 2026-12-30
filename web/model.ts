@@ -780,17 +780,30 @@ export function restoreParent(doc:NotebookDoc,p:Page){
   const parent=!p.db&&p.parent&&doc.pages[p.parent]
   return parent&&!parent.blocks.some(b=>b.type==='page'&&b.page===p.id)?parent:undefined
 }
-export function restorePage(doc:NotebookDoc,p:Page|null|undefined){
-  if(!p||doc.pages[p.id]!==p||blockingDatabase(doc,p))return false
-  for(const a of ancestors(doc,p.id)){
-    if(a.trash&&a.db&&!a.template){
-      // A single reverse slot can be reassigned while its original row is away.
-      for(const c of doc.dbs[a.db]?.columns||[]){
-        if(c.type!=='relation'||!c.mirror)continue
-        const links=a.props[c.id]
-        if(Array.isArray(links))a.props[c.id]=links.filter(id=>!mirrorOccupied(doc,c,id,a.id))
+// A single reverse slot may be claimed while a record or any ancestor is away.
+function reconcileRestoredLinks(doc:NotebookDoc,roots:Set<string>){
+  if(!roots.size)return
+  for(const db of Object.values(doc.dbs)){
+    if(db.trash)continue
+    const links=db.columns.filter(c=>c.type==='relation'&&c.mirror&&c.target&&column(doc.dbs[c.target],c.mirror)?.single)
+    if(!links.length)continue
+    for(const id of db.order){
+      const record=doc.pages[id]
+      if(!record||record.template||record.trash||!links.some(c=>Array.isArray(record.props[c.id])))continue
+      const path=ancestors(doc,id)
+      if(path.some(a=>a.trash)||!path.some(a=>roots.has(a.id)))continue
+      for(const c of links){
+        const ids=record.props[c.id]
+        if(Array.isArray(ids))record.props[c.id]=ids.filter(key=>!mirrorOccupied(doc,c,key,id))
       }
     }
+  }
+}
+export function restorePage(doc:NotebookDoc,p:Page|null|undefined){
+  if(!p||doc.pages[p.id]!==p||blockingDatabase(doc,p))return false
+  const roots=new Set<string>()
+  for(const a of ancestors(doc,p.id)){
+    if(a.trash)roots.add(a.id)
     delete a.trash
     const parent=restoreParent(doc,a)
     if(parent){
@@ -801,6 +814,7 @@ export function restorePage(doc:NotebookDoc,p:Page|null|undefined){
     delete a.removedAt;delete a.removedSlot
     if(a.db&&doc.dbs[a.db])invalidateDatabaseIndex(doc.dbs[a.db])
   }
+  reconcileRestoredLinks(doc,roots)
   for(const db of Object.values(doc.dbs))invalidateDB(db)
   return true
 }
@@ -837,6 +851,7 @@ export function restoreDatabase(doc:NotebookDoc,db:Database){
     if(record?.db===db.id&&record.trash===db.trash)delete record.trash
   }
   delete db.trash;delete db.removed
+  reconcileRestoredLinks(doc,new Set(rows))
   invalidateDB(db,doc)
   return true
 }
@@ -1028,7 +1043,7 @@ function partialColumnGroups(blocks:Block[],selected:ReadonlySet<Block>){
   for(const b of blocks)if(b.columns&&!selected.has(b))partial.add(b.columns)
   return partial
 }
-function remapLanes(b:Block,ids:Map<GroupId,string>){
+export function remapLanes(b:Block,ids:Map<GroupId,string>){
   const id=(old:GroupId)=>{
     if(!ids.has(old))ids.set(old,uid())
     return ids.get(old)!

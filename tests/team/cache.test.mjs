@@ -215,6 +215,8 @@ test('content editors recover only compatible new database rows, never schema ch
   assert.equal(plan(create()), 'ready')
   // BUG-018: a guest can create records, not root pages.
   assert.equal(plan(create(), { ...info, canCreate:false }), 'ready')
+  const concurrent = {...doc, dbs:{tasks:{...db,seq:2,order:['b','peer']}}}
+  assert.equal(plan(create(), {...info,canCreate:false}, concurrent), 'review')
   assert.notEqual(plan(create(), { ...info, canCreate:false, dbRoles:{ tasks:1 } }), 'ready')
   assert.equal(plan(create(), { ...info, dbRoles: { tasks: 4 } }), 'ready')
   for (const edit of [
@@ -239,4 +241,17 @@ test('content editors recover only compatible new database rows, never schema ch
   assert.equal(plan(create(), info, locked), 'ready')
   assert.equal(plan(create(), { ...info, pageLocks: { a: true } }, locked), 'review')
   assert.equal(plan(create(), info, { ...doc, dbs: { tasks: { ...db, locked: true } } }), 'review')
+})
+
+test('BUG-091: a guest can recover a new subpage only under the editable shared parent',()=>{
+  const {pages,dbs,versions}=state()
+  const doc={pages,dbs,name:'Home',favorites:[],home:'a'}
+  const child={id:'c',title:'Draft',parent:'a',blocks:[],props:{}}
+  const delta={pages:{c:child,a:{...pages.a,blocks:[{id:'link',type:'page',page:'c'}]}}}
+  const draft=draftOf(delta,doc,versions,4,7,false)
+  const review=role=>planDraft(draft,doc,versions,{...user,roles:{a:role},canCreate:false,records:{}},4,7)
+  assert.equal(review(4).status,'ready')
+  assert.equal(review(1).status,'discard')
+  delete child.parent
+  assert.equal(review(4).status,'discard')
 })

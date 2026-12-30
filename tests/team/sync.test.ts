@@ -1956,3 +1956,15 @@ test('BUG-019/020: favorite changes do not block conflict resolution and an owne
   head.roles.p=0
   assert.equal(planTextRecovery(was,base,head,{},1,head,was,false).rejected.size,0)
 })
+
+test('BUG-090: icon and callout conflicts preserve the independent paragraphs from both writers',()=>{
+  const page=(glyph,a,b)=>({id:'p',title:'Shared',icon:glyph,props:{},blocks:[
+    {id:'call',type:'callout',html:'Note',emoji:glyph},
+    {id:'a',type:'text',html:a}, {id:'b',type:'text',html:b}]})
+  const {local,remote}=conflictChoices('pages',page('💡','A','B'),page('🔥','A','Bob'),page('⭐','Alice','B'))
+  for(const [choice,glyph] of [[local,'🔥'],[remote,'⭐']]){
+    assert.equal(choice.icon,glyph)
+    assert.equal(choice.blocks[0].emoji,glyph)
+    assert.deepEqual(choice.blocks.map(b=>b.html),['Note','Alice','Bob'])
+  }
+})

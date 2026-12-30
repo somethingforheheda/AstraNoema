@@ -198,3 +198,18 @@ test('BUG-081: a retired single link can be claimed without a second owner on re
   assert.deepEqual(item.props.tasks,[next.id])
   assert.equal(mirrorOccupied(doc,project,item.id,old.id),true)
 })
+
+test('BUG-088: restoring an ancestor respects reclaimed mirrors across its entire subtree',()=>{
+  const {doc,tasks,project,back,item}=pair()
+  back.single=true
+  const parent=row(doc,tasks,'Parent'),child=row(doc,tasks,'Child',{},{parent:parent.id})
+  const grand=row(doc,tasks,'Grandchild',{},{parent:child.id})
+  const next=row(doc,tasks,'Live')
+  setCell(doc,grand,project,[item.id])
+  trashPage(doc,parent)
+  setCell(doc,next,project,[item.id])
+  restorePage(doc,parent)
+  assert.deepEqual(cell(doc,grand,project),[])
+  assert.deepEqual(cell(doc,next,project),[item.id])
+  assert.deepEqual(cell(doc,item,back),[next.id])
+})

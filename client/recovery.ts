@@ -120,21 +120,29 @@ export function planDraft(
     if (!isRecord(batch)) return reject
     const updates: Record<string, object | null> = {}
     for (const [id, value] of Object.entries<unknown>(batch)) {
-      if (!isSafeId(id)
-          || (value !== null && (typeof value !== 'object' || Array.isArray(value) ||
-            !('id' in value) || value.id !== id))) return reject
+      if (!isSafeId(id) || (value !== null && (!isRecord(value) || value.id !== id))) return reject
       const previous = edit.versions[k]?.[id]
       if (!Number.isSafeInteger(previous) || previous < 0) return reject
       const current = doc[k][id]
       if (previous && !current) return reject
       if (!current && (!info.canCreate || !value)) {
-        // Guests can insert into a shared database without being allowed to create root pages.
-        const db = k === 'pages' && value && 'db' in value && value.db
-        const patch = edit.delta.dbs
-        if (typeof db !== 'string' || !isRecord(patch)) return reject
-        const insert = patch[db]
-        if (!isRecord(insert) || !isStringList(insert.order) || !insert.order.includes(id) ||
-            !insertsOnly(db,insert,edit,doc,info)) return reject
+        // Guests may create under an editable shared parent, never at the root.
+        if (k !== 'pages' || !value || !isSafeId(value.parent) || value.template || value.trash) return reject
+        const parent = doc.pages[value.parent]
+        if (!parent || parent.trash) return reject
+        if (typeof value.db === 'string' && value.db) {
+          const db = doc.dbs[value.db]
+          const insert = isRecord(edit.delta.dbs) && edit.delta.dbs[value.db]
+          if (!db || db.trash || !(info.dbRoles[value.db] >= 3) || !(info.roles[db.page] >= 3) ||
+              (parent.id !== db.page && (parent.db !== value.db || !(info.roles[parent.id] >= 3))) ||
+              !isRecord(insert) || !isStringList(insert.order) || !insert.order.includes(id)) return reject
+          // Concurrent inserts can make a valid local sequence unsafe to replay.
+          // Keep a review copy while the account still has access.
+          if (!insertsOnly(value.db, insert, edit, doc, info)) conflict = true
+        } else {
+          if (!(info.roles[parent.id] >= 4) || parent.database || value.database) return reject
+          if (parent.locked || !isRecord(batch[parent.id])) conflict = true
+        }
       }
       if (current && (k === 'pages' ? !info.roles[id] : !info.dbRoles[id])) return reject
       if (same(current, value)) continue
