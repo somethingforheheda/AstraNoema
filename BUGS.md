@@ -288,8 +288,69 @@
 
 **预期**　手机窄屏（≤760px）从侧边栏抽屉打开上述弹窗时自动收起侧边栏抽屉，关闭弹窗后直接回到当前页面内容。
 
+### BUG-025 · P1 · 数据库导出 CSV 忽略当前搜索词与临时/快速筛选，始终导出未筛选的全部记录
+
+2026-12-30 · [72f44c8][c-72f44c8] · 团队版（Rust / Python）· Chromium · [CSV 导出上下文](web/transfer.ts)
+
+1. 打开含 4 条记录的数据库（如「苹果」「香蕉」「苹果派」「橘子」，其中 2 条状态为「进行中」、2 条为「待办」）。
+2. 在数据库工具栏点击搜索按钮输入「苹果」，确认界面仅展示 2 条匹配记录；分别通过「视图设置 → 更多设置 → 导出 CSV」和页面顶栏「导出页面 → CSV」导出 CSV，对照「导出页面 → Markdown」。
+3. 清空搜索后，通过工具栏筛选按钮添加快速筛选「状态 = 进行中」（确认界面仅展示 2 条），再次点击「导出 CSV」。
+
+**实际**　对照组「导出页面 → Markdown」与 HTML 均只导出当前匹配的 2 条记录；但「导出 CSV」在 `liveContext` 中调用 `query(S.doc, db, v, ctx?.search || '')`，未读取数据库搜索词 `S.query[b.id]`，也未使用 `filteredView(ctx)`，两种场景下导出的 CSV 均包含全部 4 条未筛选记录。
+
+**预期**　导出当前视图为 CSV 时与页面所见和 Markdown/HTML 导出保持一致，仅导出命中当前搜索词和临时/快速筛选的可见记录。
+
+### BUG-026 · P1 · 「合并 CSV」新增选项或新增列后按 `⌘Z` 撤销，触发服务端 `409` 强制重载弹窗且导入无法撤销
+
+2026-12-30 · [72f44c8][c-72f44c8] · 团队版（Rust / Python）· Chromium · [CSV 合并](web/transfer.ts) · [软撤销](client/changes.ts) · [后端架构校验](team/workspace.py)
+
+1. 打开已有数据库（含单选列「状态」，已有选项「待办」）。
+2. 对照组：通过「视图设置 → 更多设置 → 合并 CSV」导入仅使用已有列和「待办」选项的 CSV，保存后按 `⌘Z`（或 `Ctrl+Z`），确认可正常撤销新增行。
+3. 复现甲（新增选项）：合并包含新选项「全新状态」的 CSV，待保存完成后按 `⌘Z` 撤销。
+4. 复现乙（新增列）：合并包含新列「新增列」的 CSV，待保存完成后按 `⌘Z` 撤销。
+
+**实际**　复现甲和复现乙按 `⌘Z` 后，`softUndo` 将刚导入的记录移入回收站并保留其 `props`，同时把 `db.columns` 回退删除刚新增的选项或列；提交同步时 Rust 与 Python 后端均返回 `409`（「该属性仍有受保护或未同步的记录值，无法直接删除或更改」），客户端弹出严格弹窗「需要核对修改」，点击「重新载入」后合并导入的记录与字段仍留在数据库中，无法撤销。
+
+**预期**　「合并 CSV」新增选项或新增列后，按 `⌘Z`（或点击撤销）应能平滑撤销本次合并，不再触发 `409` 强制重载死胡同。
+
+### BUG-027 · P2 · 导出独立 HTML 网页丢失全部行内文字颜色、高亮背景色与区块颜色，且折叠列表导出为空 `<details>` 无法收起子内容
+
+2026-12-30 · [72f44c8][c-72f44c8] · 团队版（Rust / Python）· Chromium · [HTML 导出](web/transfer.ts)
+
+1. 在页面中添加带文字颜色（如红色）、高亮背景（如黄底）的富文本段落、带背景色的标注（Callout）、带单元格颜色的简单表格（对照组），以及一个含缩进子段落的折叠列表（Toggle）。
+2. 通过页面菜单点击「导出页面」，选择「HTML 网页 (.html)」并导出，检查导出的 HTML 文件源码及浏览器渲染效果。
+
+**实际**　导出正文中虽然保留了 `class="color-red fg-mark"`、`class="bg-yellow bg-mark"`（且区块级颜色未输出到块节点），但 `<style>` 仅生成了简单表格单元格用的 `.t-fg-*`/`.t-bg-*` 样式，缺少 `.color-*`/`.bg-*` 规则，导致行内文字颜色、高亮背景与区块颜色全部失效；同时折叠列表导出为 `<details open class="toggle"><summary>折叠主标题</summary></details>`，子段落 `<p style="margin-left:20px">...</p>` 被输出在 `</details>` 外部，点击折叠箭头无法隐藏任何子内容。
+
+**预期**　导出独立 HTML 时应包含对应的行内/区块配色 CSS 规则，并将折叠列表的子区块嵌套在 `<details>` 内部，使其在浏览器中可正常折叠和展开。
+
+### BUG-028 · P2 · 行内公式导出为 Markdown（`$...$`）后再导入会退化为纯文本，无法还原为公式节点
+
+2026-12-30 · [72f44c8][c-72f44c8] · 团队版（Rust / Python）· Chromium · [Markdown 导出](web/transfer.ts) · [行内 Markdown 解析](web/markdown-inline.ts)
+
+1. 在页面中插入包含行内数学公式的段落（如 `公式 <span data-bl-equation="1">a^2+b^2=c^2</span> 结束`）。
+2. 点击「导出页面 → Markdown (.md)」，确认导出文件中写为 `公式 $a^2+b^2=c^2$ 结束`。
+3. 通过「导入 → Markdown 或纯文本」重新导入刚刚导出的 `.md` 文件。
+
+**实际**　重新导入后公式退化为字面纯文本 `公式 $a^2+b^2=c^2$ 结束`，丢失 `data-bl-equation="1"` 属性，不再以数学公式渲染。
+
+**预期**　导入包含 `$...$` 行内公式的 Markdown 文件时应能还原为行内公式节点，保证导出再导入的往返一致。
+
+### BUG-029 · P2 · 导出工作区可读 ZIP 再重新导入时，含逗号的多选标签选项会被拆分成多个错误标签
+
+2026-12-30 · [72f44c8][c-72f44c8] · 团队版（Rust / Python）· Chromium · [工作区 ZIP 导出与迁移](web/migration.ts)
+
+1. 在数据库的多选列「标签」中创建含逗号的选项（如 `前端, 后端`），并给记录「苹果」同时打上 `前端, 后端` 和 `紧急` 两个标签。
+2. 通过「导出页面 → 工作区 Markdown、CSV 和附件 (.zip)」导出工作区压缩包。
+3. 通过「导入 → Notion 导出包 (.zip)」重新导入该压缩包，查看新数据库中「苹果」的「标签」列。
+
+**实际**　工作区 ZIP 导出的 `boundless-layout.json` 中 `pages` 为空、未携带列选项定义；重新导入时 `parseCSVCellValue` 没有已知含逗号选项表可匹配，把原标签 `["前端, 后端", "紧急"]` 错误拆分为 3 个标签 `["前端", "后端", "紧急"]`（对照：将该库 CSV 通过「合并 CSV」导回原库时，已有 `commaOpts` 可正确保留 `["前端, 后端", "紧急"]`）。
+
+**预期**　工作区可读 ZIP 导出再导入时，应保留含逗号的多选选项完整性，不拆分原标签名。
+
 [baseline]: https://github.com/somethingforheheda/AstraNoema/commit/2966c687062e23b7d79c3ec14e6a4b88c01b452c
 [c-0061c88]: https://github.com/somethingforheheda/AstraNoema/commit/0061c88d289f28405f6b5833c754829b31b3cbb8
 [c-4d3dd37]: https://github.com/somethingforheheda/AstraNoema/commit/4d3dd37615782793db05c5334d19accd197c00aa
 [c-d59b371]: https://github.com/somethingforheheda/AstraNoema/commit/d59b37116638da6fd4f564d404870388221c1ca1
 [c-5c5d12b]: https://github.com/somethingforheheda/AstraNoema/commit/5c5d12b31ec62c9646c7f8fe5ac5402a41b5e7dc
+[c-72f44c8]: https://github.com/somethingforheheda/AstraNoema/commit/72f44c8a92cb7d3f373e2778209cf3e9e18d7122
