@@ -546,6 +546,10 @@ test('Markdown and HTML export preserve nested numbering, indented code fences, 
         clipped: [...el.querySelectorAll('.record-card')].filter(card => card.scrollHeight > card.clientHeight + 1).length,
       }))
       assert.deepEqual(heights, { scrollable: true, cards: 18, clipped: 0 })
+      await page.setViewportSize({ width: 390, height: 205 })
+      await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--vvh') === '205px')
+      assert.ok(await column.evaluate(el => el.clientHeight >= 120 && el.scrollHeight > el.clientHeight))
+      await page.setViewportSize({ width: 1376, height: 900 })
       const readSwim = () => page.evaluate(() => {
         const heads = Array.from(document.querySelectorAll('.board-lane-headers .board-head-col'))
         const btn0 = heads[0].querySelector('.group-label')

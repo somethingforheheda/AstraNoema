@@ -274,6 +274,7 @@
 .card-section{min-width:0}.board .card-section{width:var(--card-width);border-radius:10px;padding:0 6px 6px;background:color-mix(in srgb,var(--fg) 2.4%,var(--bg))}
 .board .group-heading{width:100%;margin:0;height:41px}.group-heading .tag{font-size:13px}.board .group-label{min-width:0}
 .cards{display:flex;flex-direction:column;gap:7px}.gallery .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--card-width)),1fr));gap:12px}
+.cards>:is(.record-card,.record-list,.card-add){flex-shrink:0}
 .record-card,.record-list,.record-calendar{position:relative;cursor:pointer;min-width:0;background:var(--row-color,transparent);outline:none}
 .record-card{border-radius:8px;box-shadow:0 0 0 1px var(--border),0 1.5px 3px #0002;overflow:hidden;transition:background-color .12s;background-color:var(--row-color,var(--pop))}
 .record-card:hover,.record-calendar:hover{background-color:color-mix(in srgb,var(--fg) 4%,var(--pop))}.record-list:hover{background:var(--hover)}
@@ -311,15 +312,15 @@
 .card-add:hover{background:var(--hover);color:var(--fg)}.gallery .card-add{border:1px solid var(--border2);justify-content:center}
 .board .new-group{flex:none;margin-top:5px}.cards-view.list .cards{gap:0}
 .record-list{display:flex;align-items:center;gap:9px;padding:5px 8px;min-height:38px;border-radius:5px;border-bottom:1px solid var(--border)}
-.record-list .card-fields{flex-wrap:nowrap;max-width:62%;overflow:hidden;gap:12px;margin-top:0}.record-list .card-name{align-items:center;flex:1}.record-list .card-prop{flex:none;max-width:170px}
-/* Inline list fields can flow below the title. Windowed rows keep their measured layout. */
-.cards-view.list:not(.vlayout-body)>.card-section{container:inline-list / inline-size}
-@container inline-list (max-width:300px){
+.record-list .card-fields{max-width:62%;gap:3px 12px;margin-top:0}.record-list .card-name{align-items:center;flex:1}.record-list .card-prop{flex:none;max-width:min(100%,170px)}
+/* Both list renderers use the available column width, including split panes. */
+.cards-view.list:not(.vlayout-body)>.card-section,.cards-view.list.vlayout-body{container:inline-list / inline-size}
+.list-vscroll .group-heading{margin-top:0;padding-top:8px;min-height:44px}
+@container inline-list (max-width:380px){
   .record-list{flex-wrap:wrap;gap:3px 6px}
   .record-list .card-name{flex:1 0 80%}
   .record-list .card-name .truncate{white-space:normal;overflow-wrap:anywhere}
-  .record-list .card-fields:not(:empty){flex:1 0 100%;max-width:100%;flex-wrap:wrap;gap:3px 8px}
-  .record-list .card-prop{max-width:min(100%,170px)}
+  .record-list .card-fields:not(:empty){flex:1 0 100%;max-width:100%;gap:3px 8px}
 }
 .calendar-layout{min-width:610px}.calendar-controls{display:flex;align-items:center;margin:7px 0;gap:4px}.month-title{font-size:16px;font-weight:590}
 /* Only the seven day columns need to scroll. Keep Today and the month
@@ -610,8 +611,7 @@
 .fill-handle:hover{scale:1.25}
 .db-cell.in-fill-preview{background:color-mix(in srgb,var(--blue) 14%,transparent);box-shadow:inset 0 0 0 1px dashed var(--line-blue)}
 /* Board column scrolling, Calendar spans, Timeline scaling/resize, Form validation */
-.board-cards-scroll{max-height:calc(100dvh - 240px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:2px 1px}
-.board-cards-scroll>.record-card{flex-shrink:0}
+.board-cards-scroll{--board-reserve:240px;max-height:max(120px,var(--vvh,100dvh) - var(--board-reserve));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:2px 1px}
 .board-cards-scroll.board-vscroll{display:block;position:relative;min-height:120px}
 .vlayout-scroll{position:relative;overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch;width:100%}
 .list-vscroll{padding-left:var(--bleed);margin-left:calc(-1 * var(--bleed));width:calc(100% + var(--bleed));box-sizing:border-box}
@@ -662,16 +662,16 @@
 }
 @media screen and (max-width:1024px){
   .board .card-section{width:min(76vw,var(--card-width))}
-  .board-cards-scroll{max-height:calc(var(--vvh,100dvh) - 220px);-webkit-overflow-scrolling:touch}
+  .board-cards-scroll{--board-reserve:220px;-webkit-overflow-scrolling:touch}
   .timeline-view .time-row{grid-template-columns:150px repeat(var(--days),minmax(var(--day-col,33px),1fr))}
   .calendar-layout{overflow-x:auto;-webkit-overflow-scrolling:touch}
 }
 @media screen and (max-width:680px){
-  .db-vscroll.inline-vscroll{max-height:min(62dvh,calc(var(--vvh,100dvh) - 180px))}
+  .db-vscroll.inline-vscroll{max-height:clamp(120px,var(--vvh,100dvh) - 180px,62dvh)}
   .db-v-gutter .row-tools,.record-list .row-tools{width:26px;padding:0;justify-content:center}
   .db-v-gutter .row-no{width:32px}
   .board .card-section{width:min(82vw,290px)}
-  .board-cards-scroll{max-height:calc(var(--vvh,100dvh) - 210px - env(safe-area-inset-bottom))}
+  .board-cards-scroll{--board-reserve:calc(210px + env(safe-area-inset-bottom))}
   .calendar-layout{min-width:520px}
   .calendar-layout:not(.timeline-view){min-width:560px}
   .calendar-grid{--day-height:86px}
