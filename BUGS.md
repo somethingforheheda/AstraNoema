@@ -693,6 +693,77 @@
 
 **预期**　删除供应商时应清理（或前端在识别到 `provider` 已不存在时置空）失效的供应商引用；未重新选择可用模型直接勾选启用时，应给出明确的「请先选择可用模型」校验提示而非报 `403`。
 
+### BUG-058 · P1 · 简单表格首行横向合并或首列纵向合并后，被跨过的列/行操作手柄彻底消失
+
+2026-12-30 · [4f5ca00][c-4f5ca00] · 团队版（Rust / Python）· Chromium · [简单表格](web/simple.ts)
+
+1. 新建一个 3 × 3 的简单表格（确认初始有 3 个列手柄 `0/1/2` 与 3 个行手柄 `0/1/2`）。
+2. 选中首行全部单元格 `(0,0)–(0,2)`，在单元格菜单点击「合并单元格」并确认，观察顶部列操作手柄。
+3. 取消合并后，改为选中首列全部单元格 `(0,0)–(2,0)` 并合并，观察左侧行操作手柄。
+
+**实际**　`web/simple.ts` 仅在渲染非被跨过的 `(0,x)` 与 `(y,0)` `<td>` 时附加 `handle('col', x)` 和 `handle('row', y)`（被合并覆盖的格子直接 `return` 跳过）。首行横向合并 `(0,0)–(0,2)` 后，第 2、3 列的列手柄 `.simple-grip.col` 从 DOM 彻底消失（仅剩 `data-track="0"`），无法打开对应列菜单执行删除列、复制列、着色或拖拽重排；首列纵向合并 `(0,0)–(2,0)` 后，第 2、3 行的行手柄 `.simple-grip.row` 同样全部消失（仅剩 `data-track="0"`）；对照组取消合并后全部 3 个手柄立即恢复。
+
+**预期**　首行存在横向合并或首列存在纵向合并时，被跨过的列/行仍应保留可访问的列/行操作手柄（或以轴向覆盖层独立挂载于表格边缘），不因常见表头/分组行合并而丧失整列/整行操作能力。
+
+### BUG-059 · P1 · 简单表格「复制行 / 复制列」跨越合并单元格时静默破坏原合并区域，且复制行不保留同行横向合并
+
+2026-12-30 · [4f5ca00][c-4f5ca00] · 团队版（Rust / Python）· Chromium · [简单表格变换](web/cells.ts) · [简单表格](web/simple.ts)
+
+1. 在 3 × 3 简单表格中纵向合并 `(0,0)–(1,0)`（内容为 `GroupA`），打开第 1 行手柄菜单点击「复制行」。
+2. 另建表格横向合并 `(0,0)–(0,1)`（内容为 `Banner`），分别测试第 1 行手柄「复制行」与第 1 列手柄「复制列」。
+
+**实际**　`web/cells.ts` 的 `editAxis()` 在 `duplicate` 分支中对被插行/插列切开的原合并区域直接执行 `continue` 丢弃：对纵向合并 `(0,0)–(1,0)` 的第 1 行执行「复制行」后，`merges` 被静默清空为 `[]`，原合并格被拆散为未合并的普通单元格（对照组：对同一行点「在下方插入」会正常将合并区域扩展为 `(0,0)–(2,0)`）；对横向合并 `(0,0)–(0,1)` 的第 1 列执行「复制列」同样清空 `merges` 破坏原合并；对第 1 行执行「复制行」虽保留了第 1 行的合并，但新复制出的第 2 行完全丢失横向合并结构。
+
+**预期**　「复制行 / 复制列」应保留原合并区域（或整体复制跨合并行组/列组，并在复制单行/单列时同步复制同行横向合并或同列纵向合并），不应静默破坏已有合并单元格。
+
+### BUG-060 · P1 · 分栏或折叠列表内的简单表格「转换为数据库」丢失布局槽位与缩进，并在原分栏遗留半屏空白幽灵列
+
+2026-12-30 · [4f5ca00][c-4f5ca00] · 团队版（Rust / Python）· Chromium · [简单表格转换](web/simple.ts)
+
+1. 创建两栏布局：左栏放置一个带标题行的简单表格，右栏放置段落「右栏内容」。
+2. 点击简单表格右上角「表格选项 → 转换为数据库」。
+3. 另在展开的折叠列表下放一个缩进简单表格（`depth: 1`），执行同样的「转换为数据库」。
+
+**实际**　`web/simple.ts` 的 `convert()` 用 `p.blocks.splice(index, 1, next)` 替换原简单表格时，既未将原块的 `columns`/`side`/`columnWidths`/`columnPath` 与 `depth` 继承到新数据库块，也未调用 `normalizeColumnGroups()`。左栏表格转换后直接弹出到分栏外部，右栏段落仍残留 `columns` 与 `side: 1`，页面渲染出一个左侧 50% 永久空白、右侧仅放原右栏段落的残缺 `.columns-2` 幽灵双栏；折叠列表内的简单表格转换后也丢失 `depth: 1` 直接脱离折叠列表（对照组：在左栏通过 `/database` 新建内嵌数据库会正确保留 `columns` 与 `side: 0`）。
+
+**预期**　简单表格转换为数据库时应保留原分栏槽位（`slotOf(b)`）与缩进层级（`depth`）；若有意移出分栏则应同步执行 `normalizeColumnGroups()` 清理孤立单边分栏。
+
+### BUG-061 · P1 · 多选「创建副本」或跨页「移动到」嵌套分栏布局时未重映射内层分栏 ID，导致原布局与副本互相串扰
+
+2026-12-30 · [4f5ca00][c-4f5ca00] · 团队版（Rust / Python）· Chromium · [区块复制与提取](web/model.ts) · [区块操作](web/editor-structure.ts)
+
+1. 创建两栏布局（左栏 `左栏A`、右栏 `嵌套B`），打开 `嵌套B` 的区块菜单点击「嵌套分栏 → 2 栏」并填写 `嵌套C`。
+2. 全选该布局全部 3 个区块，点击底部多选工具栏「创建副本」。
+3. 分别对原布局 `左栏A` 和副本 `左栏A` 打开区块菜单执行「更多区块选项 → 取消分栏」，将两组内层分栏提升至顶层，再仅对原布局 `嵌套B` 执行「取消分栏」。
+
+**实际**　`web/model.ts` 的 `duplicateTrees()` 仅重映射了外层 `columns` ID，未重映射 `columnPath` 数组中各内层分栏的 `id`（`origPathId === dupPathId`）。两组外层取消分栏后，原布局与副本的内层分栏拥有完全相同的顶层 `columns` ID；仅对原布局 `嵌套B` 点击「取消分栏」时，副本的 `嵌套B` / `嵌套C` 分栏也被一并销毁（全部 6 个块均失去分栏）。`extractTrees()`（跨页「移动到」）存在同一遗漏：将嵌套分栏移至已有同名组 ID 的页面时仅重映射外层 `columns`，保留碰撞的 `columnPath[0].id`（对照组：使用 `⌘C`/`⌘V` 通过 `web/blocks.ts` 的 `readBlockClipboard()` 粘贴同一嵌套分栏会正确重映射 `columnPath` 内层 ID）。
+
+**预期**　`duplicateTrees()` 与 `extractTrees()` 在生成或重映射外层分栏组 ID 时，应同步为 `columnPath` 中的每一层嵌套分栏分配独立新 ID，避免原布局与副本（或跨页目标）互相串扰。
+
+### BUG-062 · P1 · 工具/MCP 接口 `remove_block` 或 `update_page` 移除某分栏最后一区块后未清理单边分栏，导致页面渲染半屏空白幽灵列
+
+2026-12-30 · [4f5ca00][c-4f5ca00] · 团队版（Rust / Python `/api/v1/tools/*`）与个人私有版（`server.py private` `/api/v1/tools/*`）· Chromium · [工具写入（Python）](notebook_api.py) · [工具写入（Rust）](rust/boundless-team/src/tool_write.rs)
+
+1. 在页面上建立两栏布局：左栏放唯一文本块（`side: 0`），右栏放文本块（`side: 1`）；或在另一页建立两栏，左栏放文本块、右栏放子页面块。
+2. 通过团队版 MCP / 个人令牌调用 `/api/v1/tools/remove_block` 删除左栏唯一块；或调用 `/api/v1/tools/update_page`（`parent_id: ""`）将位于分栏内的子页面移出到顶层（个人私有版 `server.py private` 同样复现）。
+3. 在浏览器中打开该页面查看保存后的区块与渲染布局。
+
+**实际**　`notebook_api.py` 的 `remove_tree()` / `move_page()` 与 `rust/boundless-team/src/tool_write.rs` 的 `remove_tree()` / `move_page()` 移除区块后均未执行分栏归一化（`normalizeLanes`）。接口返回 `200` 后，剩余唯一区块仍保留 `columns` 与 `side: 1`（或 `side: 0`），前端 `partition()` 按双栏渲染出一个宽约半屏（321px）的永久空白幽灵列，且正文被挤压在单侧半宽内（对照组：在网页端通过区块菜单「删除区块」移除左栏唯一块会调用 `normalizeColumnGroups()`，剩余区块自动恢复整行宽度）。
+
+**预期**　工具/MCP 接口执行 `remove_block`、`update_page`（移走子页面块）等会移除区块的写操作后，应与网页端一致归一化分栏组，自动拆解仅剩单侧的分栏并重排剩余栏位索引与栏宽。
+
+### BUG-063 · P2 · 目录跳转展开双层折叠列表后收起再手动展开外层，已折叠的内层折叠列表被残留 `jumpReveals` 强制展开
+
+2026-12-30 · [4f5ca00][c-4f5ca00] · 团队版（Rust / Python）· Chromium · [折叠块与跳转](web/editor.ts)
+
+1. 在页面中放入一个「目录」块和双层收起的折叠列表：`外层折叠`（`closed: true`）→ `内层折叠`（`depth: 1, closed: true`）→ 二级标题「深层标题目标」（`depth: 2`）。
+2. 在目录块中点击「深层标题目标」，两层折叠临时展开并定位到标题。
+3. 点击 `外层折叠` 箭头将其收起，随后再手动点击 `外层折叠` 箭头展开外层。
+
+**实际**　目录跳转时 `web/editor.ts` 的 `jumpTo()` 将 `外层折叠` 与 `内层折叠` 一并加入了临时集合 `jumpReveals`；但收起 `外层折叠` 时 `markClosed()` 仅执行 `jumpReveals.delete(b)` 清理了外层自身，未清理子级 `内层折叠` 的临时展开标记。因此当用户随后手动重新展开 `外层折叠` 时，`内层折叠` 仍被强制渲染为展开状态（`aria-expanded="true"`、内部标题直接露出），与模型中保留的 `内层折叠.closed === true` 矛盾。
+
+**预期**　收起某个折叠列表时，应同时清理其子树内所有后代折叠块在 `jumpReveals` 中的临时展开记录，确保重新展开外层时内层恢复其真实的收起状态。
+
 [baseline]: https://github.com/somethingforheheda/AstraNoema/commit/2966c687062e23b7d79c3ec14e6a4b88c01b452c
 [c-0061c88]: https://github.com/somethingforheheda/AstraNoema/commit/0061c88d289f28405f6b5833c754829b31b3cbb8
 [c-4d3dd37]: https://github.com/somethingforheheda/AstraNoema/commit/4d3dd37615782793db05c5334d19accd197c00aa
@@ -704,3 +775,4 @@
 [c-33137f4]: https://github.com/somethingforheheda/AstraNoema/commit/33137f45277d9a9a3c090dabe5c2cc97e2b6b94b
 [c-9030e3b]: https://github.com/somethingforheheda/AstraNoema/commit/9030e3b22c6eb9a02fc86b1f50d197c4ab26af8b
 [c-3c94b03]: https://github.com/somethingforheheda/AstraNoema/commit/3c94b030ebe04a9c1191f6a00ed3011acd82ad2b
+[c-4f5ca00]: https://github.com/somethingforheheda/AstraNoema/commit/4f5ca0070db6ac4faa5a4dff4577de3a40426c48
