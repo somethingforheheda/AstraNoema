@@ -190,10 +190,11 @@ class VirtualLayoutHost {
     for(const [idx,el] of this.pendingMeasure){
       const cur=this.mounted.get(idx)
       if(!cur||cur.el!==el||!el.isConnected)continue
-      const hVal=Math.ceil(el.getBoundingClientRect().height)
+      // Measure layout, independent of hover and entrance transforms.
+      const hVal=el.offsetHeight
       if(hVal<=0)continue
       const target=hVal+this.gap
-      if(Math.abs(target-cur.height)>=2){
+      if(target!==cur.height){
         cur.height=target
         const {delta,scrollAdjust}=this.virtualizer.updateHeight(idx,target,this.lastAnchor)
         if(delta!==0){changed=true;totalAdjust+=scrollAdjust}
@@ -613,14 +614,14 @@ function renderListView(ctx:DatabaseContext){
   const heights=new Int32Array(flat.length)
   for(let i=0;i<flat.length;i++){
     const it=flat[i]
-    heights[i]=it.kind==='group'?44:it.kind==='add'?36:39
+    heights[i]=it.kind==='group'?44:it.kind==='add'?36:38
   }
   new VirtualLayoutHost({
     blockId:ctx.b.id,
     scroller,
     body,
     heights,
-    measureDynamic:false,
+    measureDynamic:true,
     fallbackHeight:fullPage?Math.max(480,(window.innerHeight||900)-180):560,
     scrollKey:'list:'+ctx.b.id+':'+v.id,
     renderOne:idx=>{
@@ -969,7 +970,7 @@ function calendar(ctx:DatabaseContext,timeline=false){
       grid.append(axis,body)
       scroller.append(grid)
       const heights=new Int32Array(visibleRows.length)
-      heights.fill(38)
+      heights.fill(39) // 38px track plus the row's top border
       new VirtualLayoutHost({
         blockId:ctx.b.id,
         scroller,

@@ -313,6 +313,8 @@ test('narrow dashboard lanes keep calendar controls, list fields and clock marks
       const grid = page.locator('#scroll .columns-3')
       const calendar = grid.locator('.mini-month')
       await calendar.waitFor()
+      // The calendar can paint before the linked records have loaded.
+      await grid.locator('.record-list').first().locator('.card-prop').nth(2).waitFor()
       const month = calendar.locator('.calendar-today')
       const label = await month.innerText()
       for (const width of [1440, 1120, 880, 680, 390, 1440]) {
@@ -337,6 +339,52 @@ test('narrow dashboard lanes keep calendar controls, list fields and clock marks
           await month.click()
           assert.equal(await month.innerText(), label)
         }
+      }
+      assert.deepEqual(errors, [])
+    } finally {
+      await page.context().close()
+    }
+  })
+})
+
+test('windowed lists reflow fields and keep neighbouring rows separate across resizes', async () => {
+  await withWorkspace(async (base, browser) => {
+    const { page, errors } = await fixture(base, browser, (pages, db) => {
+      db.columns.push(
+        { id: 'category', name: '归类', type: 'text', width: 110, options: [] },
+        { id: 'stock', name: '状态', type: 'text', width: 110, options: [] },
+        { id: 'due', name: '补货日期', type: 'date', width: 120, options: [] },
+      )
+      db.seq = 60
+      const now = new Date()
+      const due = new Date(now.getFullYear(), now.getMonth(), 15).toISOString().slice(0, 10)
+      db.order = Array.from({ length: db.seq }, (_, i) => {
+        const id = 'drink' + i
+        pages[id] = p(id, '需要完整展示的饮品配方和采购注意事项 ' + i, [block('body' + i, 'text')], {
+          db: db.id, parent: 'cafe', num: i + 1,
+          props: { category: '咖啡豆与牛奶', stock: '周末前需要补货', due },
+        })
+        return id
+      })
+      pages.cafe.blocks = [
+        { ...gallery('stockList', { layout: 'list' }), columns: 'pair', side: 0, columnWidths: [1, 2] },
+        block('aside', 'text', { html: '备注', columns: 'pair', side: 1, columnWidths: [1, 2] }),
+        { ...gallery('stockTime', { layout: 'timeline', date: 'due' }), linked: true },
+      ]
+    })
+    try {
+      await page.locator('.list-vscroll .record-list').first().waitFor()
+      await page.locator('.timeline-vbody .time-row').first().waitFor()
+      for (const width of [1120, 390, 1440]) {
+        await page.setViewportSize({ width, height: 840 })
+        await page.waitForFunction(() => {
+          for (const body of document.querySelectorAll('.vlayout-body')) {
+            const rows = [...body.children].map(row => row.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+            if (rows.length < 2 || rows.some((row, i) => i && row.top < rows[i-1].bottom - 0.5)) return false
+          }
+          const fields = [...document.querySelectorAll('.list-vscroll .card-fields')]
+          return fields.length && fields.every(el => el.children.length === 3 && el.scrollWidth <= el.clientWidth + 1)
+        })
       }
       assert.deepEqual(errors, [])
     } finally {
