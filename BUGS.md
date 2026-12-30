@@ -34,6 +34,87 @@
 
 主要回归入口包括 [模型](tests/neon.test.js)、[浏览器](tests/parity/neon.mjs)、[协作](tests/team/sync.test.ts)、[共享与通知](tests/team/test_access_paths.py)、[日历](tests/parity/calendar-feed.mjs)。
 
+**Neon 独立复测（[25e0540][c-25e0540]）**　已在全新构建的前端、Python 后端与 Rust 二进制（`x-boundless-engine: rust`）及隔离 Chromium 上独立复跑 `tests/neon.test.js` 与 `tests/team/*.test.mjs`（488/488）、`boundless-formula`（5/5）、`tests/team/test_access_paths.py` + `test_mcp_writes.py` + `test_remote_mcp.py`（Python 45/45 与 Rust `rust_team_compat` 45/45）、`tests/parity/calendar-feed.mjs`（18/18）及 `tests/parity/neon.mjs`（26/26）全部通过；`BUG-001`–`BUG-076` 原路径复测通过（`BUG-067` 维持 RFC 5545 结论），但在新修复的边界路径中另发现 `BUG-081`（关联回收站占用）与 `BUG-082`（恢复隐藏固定视图突破上限）记入下方「待修复」。
+
+## 待修复
+
+### BUG-077 · P1 · 关联数据库的源库或源宿主页移入回收站后，侧边栏固定视图仍展示并列出已删记录，且「自定义侧边栏」仍可固定该失效视图
+
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [侧边栏固定视图](client/sidebar.ts) · [数据库查询索引](engine/query.ts)
+
+1. 新建源页面「源库页」并在其中创建「源数据库」（含 2 条记录「源记录 Alpha」「源记录 Beta」）；另建页面「关联宿主页」，插入指向该源库的关联数据库视图「关联视图 1」。
+2. 将「源数据库 · 主视图」与「关联宿主页」上的「关联视图 1」均固定到侧边栏，确认此时两者均正常列出记录。
+3. 将「关联宿主页」移入回收站，再将「源库页」（或直接将「源数据库」自身）移入回收站，然后恢复「关联宿主页」。
+4. 刷新并打开「关联宿主页」，观察主编辑区与左侧边栏，点击侧边栏中列出的记录；另在「设置 → 侧边栏 → 进入自定义模式 → 添加版块 → 固定数据库视图」中查看可选页面列表。
+
+**实际**　「关联宿主页」正文正确显示「数据源已移至回收站」，直接固定在「源库页」的对照视图也已从侧边栏隐藏；但已固定的关联视图「源数据库 · 关联视图 1」在源宿主页移入回收站和源库自身 `db.trash` 两种场景下均继续显示在侧边栏，并把两条已删记录（「源记录 Alpha」「源记录 Beta」）作为可点击条目列出（点击后被跳回工作区首页）；同时「自定义侧边栏 → 固定数据库视图」仍把「关联宿主页」列为可固定目标。根因是 `client/sidebar.ts` 的 `tableBlock()` 与 `chooseView()` 仅校验 `!!S.doc.dbs[b.db]` 而未校验 `!db.trash && !trashed(S.doc, S.doc.pages[db.page])`，且 `engine/query.ts` 的 `TableIndex.rebuildActiveRecords()` 在 `p.parent === db.page` 时跳过了 `trashedFn(doc, p)` 检查。
+
+**预期**　源数据库或源宿主页进入回收站后，指向该库的关联视图应与直连视图一致从侧边栏正常视图与「固定数据库视图」选择器中排除（或在「自定义侧边栏」中标为不可用并允许移除），且数据库查询索引不得返回位于回收站源库/源页下的记录。
+
+### BUG-078 · P2 · 关联数据库的源库或源宿主页移入回收站后，宿主页「导出页面」仍提供该库 CSV 选项并导出全部已删记录
+
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [页面导出菜单](web/transfer.ts)
+
+1. 按 `BUG-077` 步骤构造处于活跃状态的「关联宿主页」，确认其正文中的关联数据库已显示「数据源已移至回收站」。
+2. 点击顶部栏「更多 → 导出页面」，展开导出格式下拉列表。
+3. 选择列表中的「CSV · 源数据库 (.csv)」并点击导出，检查下载的 CSV 内容。
+
+**实际**　`web/transfer.ts` 的 `exportMenu()` 仅按 `b.type === 'database' && Boolean(b.db && doc?.dbs[b.db])` 过滤数据库（未像 `toMarkdown()` 与 `toHTML()` 一样检查 `!db.trash && !trashed(doc, doc.pages[db.page])`）。导出菜单仍列出「CSV · 源数据库 (.csv)」，执行导出后会成功下载包含全部已删记录的 CSV（含「源记录 Alpha」「源记录 Beta」与数值列内容）。
+
+**预期**　「导出页面」的 CSV 候选列表应与 Markdown / HTML 导出一致，跳过处于回收站或其源页在回收站中的数据库。
+
+### BUG-079 · P1 · 成员被降为访客、停用或封闭团队空间改为开放后，未清理 `space_requests`，导致团队空间卡片永久残留无法消除的「管理 · 1 个申请」角标及状态矛盾
+
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [团队空间设置](client/teamspace-settings.ts) · [Python 成员与空间管理](team/access.py) · [Rust 成员与空间管理](rust/boundless-team/src/admin.rs)
+
+1. 管理员创建三个「需申请加入（`closed`）」的团队空间：「封闭降权测试区」「封闭停用测试区」「封闭转开放测试区」。
+2. 成员甲、乙、丙分别向上述三个空间提交加入申请；管理员在「设置 → 团队空间」确认三个空间均显示「管理 · 1 个申请」，点击管理弹窗可见「待审批加入申请」及「允许 / 拒绝」按钮（对照组）。
+3. 管理员在「设置 → 成员」中将甲降级为访客（`guest`）、将乙停用（`disabled`），并在「设置 → 团队空间」将「封闭转开放测试区」的加入方式改为「可自行加入（`open`）」。
+4. 刷新并查看管理员和丙的「设置 → 团队空间」卡片与管理弹窗。
+
+**实际**　Python（`team/access.py`）与 Rust（`rust/boundless-team/src/admin.rs`）在降级为访客、停用账号或将空间改为非 `closed` 时均未清理 `space_requests`，且 `groups()` 继续返回残留的申请人 ID。结果：1）「封闭降权测试区」与「封闭停用测试区」卡片永久显示「管理 · 1 个申请」，但点开管理弹窗因前端 `eligible(p)` 过滤已无「待审批加入申请」区块与任何「允许 / 拒绝」按钮，该幽灵申请角标无法通过界面消除；2）「封闭转开放测试区」改为开放后，丙的卡片同时显示矛盾的「加入方式：可自行加入」与「当前状态：已申请加入（待审批）」，按钮仅有「加入」而无撤回申请入口，管理员卡片仍挂着「管理 · 1 个申请」。
+
+**预期**　成员被停用或降级为访客时应删除其全部 `space_requests` 记录（或 `groups()` 仅统计有效成员申请）；团队空间从「需申请加入」改为「可自行加入」或「私密」时应清理挂起申请，避免残留不可处理的角标与矛盾状态。
+
+### BUG-080 · P1 · 已有账号跨工作空间接受邀请后，新空间丢失自定义头像与通知偏好；在新空间修改任一无关通知开关还会覆盖污染原工作空间的通知偏好
+
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [Python 跨空间接受邀请](team/site_accounts.py) · [Python 成员加入](team/access.py) · [Rust 跨空间接受邀请](rust/boundless-team/src/site_accounts.rs) · [Rust 成员加入](rust/boundless-team/src/auth.rs)
+
+1. 成员在主工作空间设置自定义头像（矢量头像或上传图片头像）并在「设置 → 通知」关闭「提及（`mentions: false`）」与「回复（`replies: false`）」。
+2. 另一成员创建第二个工作空间并生成邀请链接（对照组：工作空间创建者自己的头像与通知偏好在新工作空间均完整保留）。
+3. 该成员在已登录状态下打开邀请链接并点击「使用当前账号接受邀请」（`POST /api/site` `accept`），进入新工作空间查看账号头像与「设置 → 通知」。
+4. 接着在新工作空间「设置 → 通知」中仅关闭一个无关开关（如「评论 `comments: false`」），切回主工作空间检查原通知偏好。
+
+**实际**　Python（`team/site_accounts.py` / `team/access.py` `accept_site_user`）与 Rust（`rust/boundless-team/src/site_accounts.rs` / `auth.rs` `accept_site_user`）向目标工作空间写入新成员记录时仅插入空 `prefs = '{}'`，未复制账号已有的 `portrait`、头像图片文件及 `notify` 偏好。进入新工作空间后，用户头像退化为默认首字母，通知偏好全部被重置为开启（`mentions: true, replies: true`）。更严重的是，用户只要在新工作空间切换任意一个无关通知开关，`sync_account` 就会将这份被重置的通知配置广播回主工作空间，导致主工作空间原本关闭的「提及」和「回复」通知被静默改回 `true`（双后端完全一致）。
+
+**预期**　已有账号通过站点邀请加入新工作空间时，应与创建新工作空间一致，从源工作空间继承账号的 `portrait`（含对应头像图片）、`notify` 偏好等跨空间账号资料，避免重置与反向覆盖污染原工作空间设置。
+
+### BUG-081 · P1 · 反向关联列设为单条限制时，原关联记录移入回收站后目标单元格已显示空白，但 `mirrorOccupied()` 未排除回收站记录，导致目标记录永久从关联选择器与表单消失
+
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [反向单值占用判定](web/model.ts) · [关联选择器](web/properties.ts) · [表单视图](web/layouts.ts)
+
+1. 在「任务表」与「项目表」之间建立双向关联，将「项目表」侧的「负责任务」列设为只能关联 1 条记录（`single: true`）。
+2. 将「任务一号」关联到「项目甲」，确认「项目表」中「项目甲」的「负责任务」显示「任务一号」；「项目乙」保持未关联（对照组）。
+3. 将「任务一号」移入回收站，刷新查看「项目表」中「项目甲」的「负责任务」列。
+4. 切换到「任务表」，点击「任务二号」的「所属项目」关联单元格打开关联选择器，再切换到「任务表」的表单视图查看「所属项目」可选项。
+
+**实际**　「任务一号」移入回收站后，「项目表」中「项目甲」的「负责任务」单元格已显示为空白（`value()` 过滤了回收站目标）；但由于 `trashPage()` 不清理反向 `props`，而 `web/model.ts` 新增的 `mirrorOccupied()` 仅检查 `links.some(other => other !== source && !doc.pages[other]?.template)`、未排除已移入回收站的记录（`trashed(doc, doc.pages[other])`），导致「项目甲」在「任务表」的表格关联选择器与表单视图中均彻底消失（仅剩对照「项目乙」可选），除非到回收站永久删除「任务一号」，否则这个看似空白的「项目甲」无法再关联任何任务。
+
+**预期**　`mirrorOccupied()` 判定单条反向关联是否已被占用时，应忽略不存在或已移入回收站的关联记录（并在新记录接管时清理失效的回收站引用，或给出明确提示），不得让显示为空白的记录从关联选择器与表单中静默消失。
+
+### BUG-082 · P1 · 侧边栏固定视图的页面移入回收站期间，再固定 3 个新视图后恢复原页面，双后端 `_restore_hidden` 绕过 3 视图上限产生 4 个固定视图，此后任何无关侧边栏修改均报 `422`
+
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [Python 侧边栏隐藏项恢复](team/sidebar.py) · [Rust 侧边栏隐藏项恢复](rust/boundless-team/src/preferences.rs)
+
+1. 准备 4 个含数据库的页面「上限页 1」至「上限页 4」，先将「上限页 1」的视图固定到侧边栏默认选项卡。
+2. 将「上限页 1」移入回收站（侧边栏中该固定视图自动隐藏）。
+3. 在同一选项卡中依次固定「上限页 2」「上限页 3」「上限页 4」的视图（当前可见固定视图为 3 个，保存均返回 `200`）。
+4. 从回收站恢复「上限页 1」并刷新页面，查看侧边栏显示的固定视图数量；随后打开「设置 → 侧边栏 → 进入自定义模式」，执行任意无关修改（例如「添加快捷方式 → 模板中心」或重命名选项卡）。
+
+**实际**　Python（`team/sidebar.py` `_restore_hidden`）与 Rust（`rust/boundless-team/src/preferences.rs` `restore_hidden`）均在校验每选项卡最多 3 个视图之后才把回收站中的隐藏 `view:` 键插回存储，未做数量上限控制。恢复「上限页 1」后，侧边栏同一选项卡出现 **4 个**可见固定视图；此后用户在界面执行任意无关的侧边栏编辑（如新增快捷方式、改名、排序），`sidebar-save` 都会把全部 4 个可见视图一并提交并被双后端直接以 **`422`（`每个选项卡最多固定三个视图`）** 拒绝，所有侧边栏保存均失败（同理也存在于每选项卡 25 项及动态集合 12 项上限）。
+
+**预期**　保留隐藏固定项或动态集合时应结合可见项与隐藏项共同维护上限（或在恢复后超出上限时允许用户保存非视图类改动并引导裁剪多余固定视图），避免恢复回收站页面后把整个侧边栏持久化锁死在 `422` 不可保存状态。
+
 ## 原始复现记录
 
 ### BUG-001 · P1 · 复制记录后，另一张表的关联计数没有增加
@@ -969,3 +1050,4 @@
 [c-8795c75]: https://github.com/somethingforheheda/AstraNoema/commit/8795c75a4a8b709c4e5a9dc3f0412c59c771cc88
 [c-c94a17c]: https://github.com/somethingforheheda/AstraNoema/commit/c94a17c8503cb0a4cd3e46dac4caae5d3821e09d
 [c-3110bf8]: https://github.com/somethingforheheda/AstraNoema/commit/3110bf8ef37ecb359cf0acd2ef18dae6f7ac60c6
+[c-25e0540]: https://github.com/somethingforheheda/AstraNoema/commit/25e0540deaa15fa93c556e566a8d36a6dc7c743b
