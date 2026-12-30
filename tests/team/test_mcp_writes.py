@@ -442,3 +442,26 @@ def test_version_change_releases_full_manual_queue(server):
     assert manual("append_markdown", page_id=pid, markdown="Next", if_revision=rev + 1)["pending"]
     states = [row["status"] for row in post(owner, "mcp-connections")["activity"]]
     assert states.count("pending") == 1 and states.count("stale") == 30
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_neon_removing_a_lane_promotes_nested_columns(server, move):
+    app, owner, _ = server
+    page = api.make_page("Parent")
+    pid = page["id"]
+    child = api.make_page("Child", pid)
+    left = api.make_block("page", page=child["id"]) if move else api.make_block("text", "Left")
+    page["blocks"] = [dict(left, columns="outer", side=0)]
+    for i in (0, 1):
+        page["blocks"].append(dict(api.make_block("text", str(i)), columns="outer", side=1,
+                                   columnPath=[dict(id="inside", side=i, widths=[2, 3])]))
+    commit(owner, post(owner, "sync"), {pid: page, child["id"]: child})
+    remote = Remote(app, owner, dict(all=True, rights=RIGHTS, approval="trusted"))
+    target = child["id"] if move else pid
+    rev = remote.tool("get_page", page_id=target)["revision"]
+    if move:
+        remote.tool("update_page", page_id=target, parent_id="", if_revision=rev)
+    else:
+        remote.tool("remove_block", page_id=pid, block_id=left["id"], if_revision=rev)
+    assert [(b["columns"], b["side"], b["columnWidths"]) for b in blocks(owner, pid)] == [
+        ("inside", 0, [2, 3]), ("inside", 1, [2, 3])]

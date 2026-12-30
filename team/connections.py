@@ -42,9 +42,9 @@ def normalize(s, spec, *, previous=None):
         grant[kind] = [] if grant["all"] else list(dict.fromkeys(ids))
     need(grant["all"] or grant["pages"] or grant["dbs"], "请至少选择一个页面或数据库", 422)
     # Users must be able to turn trust off after a source disappears.
-    # A stricter mode may retain old IDs but cannot add any new targets.
+    # Scope and rights are checked against the old grant before saving.
     retaining = previous and not previous["all"] and (
-        approval == "ask" or previous["approval"] == "trusted" and approval == "review"
+        approval == previous["approval"] or approval == "ask" or previous["approval"] == "trusted" and approval == "review"
     )
     for p in grant["pages"]:
         if not retaining or p not in previous["pages"]:

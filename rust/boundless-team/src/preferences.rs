@@ -152,6 +152,38 @@ fn collections(s: &Scope, rules: &J) -> Result<J> {
     Ok(J::Array(clean))
 }
 
+// Save the visible edits without deleting pins omitted by the access projection.
+fn restore_hidden(s: &Scope, old: &J, tabs: &mut [J], rules: Option<&mut J>) -> Result<()> {
+    let hidden = |pid: &str| s.cat.pages.contains_key(pid) && (s.role(pid) == 0 || s.hidden(pid));
+    for tab in tabs {
+        let Some(previous) = old["tabs"].items().iter().find(|t| t["id"] == tab["id"]) else {
+            continue;
+        };
+        for group in ["sections", "shortcuts"] {
+            for (index, key) in map_strings(&previous[group]).enumerate() {
+                if !(key.starts_with("view:") || key.starts_with("page:"))
+                    || !hidden(key.split(':').nth(1).unwrap_or("")) {
+                    continue;
+                }
+                let entries = tab[group].list_mut()?;
+                entries.insert(index.min(entries.len()), key.into());
+                if let Some(options) = previous["options"].get(key) {
+                    tab["options"][key] = options.clone();
+                }
+            }
+        }
+    }
+    if let Some(rules) = rules {
+        let entries = rules.list_mut()?;
+        for (index, rule) in old["collections"].items().iter().enumerate() {
+            if hidden(rule["parent"].s()) && !entries.iter().any(|r| r["id"] == rule["id"]) {
+                entries.insert(index.min(entries.len()), rule.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn sidebar(s: &Scope, m: &J) -> Result<J> {
     need(!s.u.public())?;
     let tabs = m["tabs"].items();
@@ -248,11 +280,12 @@ pub fn sidebar(s: &Scope, m: &J) -> Result<J> {
         return Err(conflict);
     }
     // Older clients only edit tabs. Preserve this account's saved rules.
-    let rules = if m.get("collections").is_some() {
+    let mut rules = if m.get("collections").is_some() {
         collections(s, &m["collections"])?
     } else {
         p["sidebar"]["collections"].clone()
     };
+    restore_hidden(s, &p["sidebar"], &mut clean, m.get("collections").map(|_| &mut rules))?;
     p["sidebar"] = json!({"version":v+1,"tabs":clean});
     if rules.is_array() {
         p["sidebar"]["collections"] = rules;

@@ -991,6 +991,8 @@ def save(s, m, *, strict=False, inline_site=None):
                 if base != cur:
                     need(not strict, "内容已变化，请重新预览", 409)
                     previous = project(s, kind, historical(db, kind, key, base))
+                    if kind == "pages":
+                        need(not view.get("trash") or previous.get("trash"), "页面已移入回收站", 409)
                     d = merge(previous, d, view)
                 if kind == "pages":
                     validate_page(d)
@@ -1070,7 +1072,8 @@ def save(s, m, *, strict=False, inline_site=None):
                 rule = s.rules.get(did, {})
                 if rule.get("person") and rule["person"] != "@creator":
                     need(types.get(rule["person"]) == "person", "需要先解除人员权限规则", 409)
-                need(set(rule.get("columns", {})) <= types.keys(), "需要先解除列权限规则", 409)
+                need(all(k in types or spec == {"default": EDIT, "grants": {}}
+                         for k, spec in rule.get("columns", {}).items()), "需要先解除列权限规则", 409)
                 _check_column_changes(s, db, did, old, d, pending["pages"], creating["pages"], page_db)
         need(not list(assets(d)), "附件应放在实际页面或记录中", 422)
     for key, d in pending["pages"].items():

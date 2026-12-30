@@ -13,7 +13,10 @@ fn extract(html: &str) -> std::borrow::Cow<'_, str> {
     static ESCAPE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i-u)&(?:#x27|#39|nbsp|amp|lt|gt|quot);").unwrap());
     let text = if html.contains('<') {
-        TAG.replace_all(html, " ")
+        static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)^</?(br|div|p|li|tr|td|th|h[1-6])\b").unwrap()
+        });
+        TAG.replace_all(html, |caps: &regex::Captures| if BLOCK.is_match(&caps[0]) { " " } else { "" })
     } else {
         Cow::Borrowed(html)
     };

@@ -56,10 +56,10 @@ fn normalize_grant(s: &Scope, spec: &J, previous: Option<&J>) -> Result<J> {
         "请至少选择一个页面或数据库",
     )?;
     // A revoked source cannot prevent an owner from turning trust off.
-    // Only existing, explicitly selected IDs can be retained in a stricter mode.
+    // Only existing IDs in the same or stricter mode. Saving also checks the rights and scope subsets.
     let keep = previous.filter(|old| {
         !old["all"].yes()
-            && (approval == "ask" || old["approval"] == "trusted" && approval == "review")
+            && (old["approval"] == approval || approval == "ask" || old["approval"] == "trusted" && approval == "review")
     });
     let retained =
         |kind: &str, id: &str| keep.is_some_and(|old| map_strings(&old[kind]).any(|v| v == id));

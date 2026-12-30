@@ -365,11 +365,12 @@ pub fn date_shift_str(raw: &Value, amount: f64, unit: &str, tz_offset_min: i32) 
 }
 
 pub fn date_between(x: &Value, y: &Value, unit: &str, tz_offset_min: i32) -> FResult<f64> {
+    let unit = unit.strip_suffix('s').unwrap_or(unit);
     let a = parse_date_value(x, tz_offset_min)?;
     let b = parse_date_value(y, tz_offset_min)?;
     let delta = ((a.year - b.year) as i64) * 12 + (a.month as i64) - (b.month as i64);
-    if matches!(unit, "years" | "quarters" | "months") {
-        let shifted = date_shift_dt(b, delta as f64, "months", tz_offset_min)?;
+    if matches!(unit, "year" | "quarter" | "month") {
+        let shifted = date_shift_dt(b, delta as f64, "month", tz_offset_min)?;
         let a_ms = a.to_epoch_ms(tz_offset_min);
         let s_ms = shifted.to_epoch_ms(tz_offset_min);
         let adjust = if delta > 0 && a_ms < s_ms {
@@ -381,19 +382,20 @@ pub fn date_between(x: &Value, y: &Value, unit: &str, tz_offset_min: i32) -> FRe
         };
         let months = delta - adjust;
         let div = match unit {
-            "years" => 12,
-            "quarters" => 3,
+            "year" => 12,
+            "quarter" => 3,
             _ => 1,
         };
         return Ok((months / div) as f64);
     }
     let ms = a.to_epoch_ms(tz_offset_min) - b.to_epoch_ms(tz_offset_min);
     let div = match unit {
-        "seconds" => 1_000,
-        "minutes" => 60_000,
-        "hours" => 3_600_000,
-        "weeks" => 604_800_000,
-        _ => 86_400_000,
+        "second" => 1_000,
+        "minute" => 60_000,
+        "hour" => 3_600_000,
+        "week" => 604_800_000,
+        "day" => 86_400_000,
+        _ => return Err(FormulaError::runtime("日期单位无效")),
     };
     Ok((ms / div) as f64)
 }

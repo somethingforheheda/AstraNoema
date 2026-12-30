@@ -179,3 +179,19 @@ def test_upload_and_attach_are_bound_to_granted_page_and_connection(server):
     assert browser.get("/api/assets/" + asset["asset_id"]).content == body
     post(browser, "mcp-review", id=queued["approvalId"], decision="undo")
     assert "example.txt" not in str(post(browser, "sync")["doc"])
+
+
+def test_neon_restrict_after_source_trashed(server):
+    app, owner, _ = server
+    retired, live = pages(owner)
+    grant = {"rights": ["read", "search", "update"], "pages": [retired, live], "approval": "review"}
+    Remote(app, owner, grant)
+    key = post(owner, "mcp-connections")["connections"][0]["id"]
+    state = post(owner, "sync")
+    commit(owner, state, {retired: dict(state["doc"]["pages"][retired], trash=123)})
+    assert retired not in str(post(owner, "mcp-options"))
+    readonly = dict(grant, rights=["read"])
+    post(owner, "mcp-restrict", id=key, grant=readonly)
+    post(owner, "mcp-restrict", 403, id=key, grant=grant)
+    post(owner, "mcp-restrict", id=key, grant=dict(readonly, pages=[live]))
+    post(owner, "mcp-restrict", 403, id=key, grant=readonly)

@@ -273,3 +273,135 @@ def test_effective_access_preview_does_not_apply_or_replace_another_managers_gra
     preview = post(owner, "preview", page=first, target=user, proposedRole=0)
     assert preview["role"] == 3 and preview["afterRole"] == 0
     assert post(member, "my-access", page=first)["role"] == 3
+
+
+@pytest.mark.parametrize("command", ["role", "disable"])
+def test_neon_orphaned_teamspace_can_be_transferred_only_by_workspace_owner(server, command):
+    app, owner, _ = server
+    old, peer = add(app, owner, "prior"), add(app, owner, "successor")
+    old_id, peer_id = [post(c, "me")["user"]["id"] for c in (old, peer)]
+    sid = post(old, "space", name="Archive", visibility="private")["id"]
+    post(old, "membership", id=sid, user=peer_id, role=4)
+    post(owner, "transfer-space", 403, id=sid, user=peer_id)
+    post(owner, command, user=old_id, **({"kind": "guest"} if command == "role" else {"disabled": True}))
+    assert any(g["id"] == sid and g["admin"] for g in post(owner, "members")["spaces"])
+    post(peer, "remove-space", 403, id=sid)
+    post(owner, "transfer-space", id=sid, user=peer_id)
+    assert next(g for g in post(peer, "members")["spaces"] if g["id"] == sid)["owner"] == peer_id
+    post(peer, "remove-space", id=sid)
+
+
+def test_neon_private_location_and_inherited_guest_preview(server):
+    app, owner, _ = server
+    writer = add(app, owner, "writer")
+    uid = post(writer, "me")["user"]["id"]
+    sid = post(owner, "space", name="Archive", visibility="private")["id"]
+    post(owner, "membership", id=sid, user=uid, role=4)
+    root = make_page("Root")
+    pid = root["id"]
+    child = make_page("Child", pid)
+    commit(writer, post(writer, "sync"), {pid: root, child["id"]: child})
+    post(writer, "move-space", page=pid, space=sid)
+    post(writer, "leave", id=sid)
+    assert post(writer, "sharing", page=pid)["spaceName"] == "Archive"
+    move = post(writer, "move-preview", page=pid, space="")
+    post(writer, "move-space", page=pid, space="", access=move["access"])
+    assert not post(writer, "sharing", page=pid)["space"]
+    guest = add(app, writer, "reader", "guest", page=pid, role=1)
+    reader = post(guest, "me")["user"]["id"]
+    post(guest, "request", page=child["id"], edit=True)
+    assert post(writer, "preview", page=child["id"], target=reader)["role"] == 1
+    unrelated = make_page("Unshared")
+    commit(writer, post(writer, "sync"), {unrelated["id"]: unrelated})
+    post(writer, "preview", 403, page=unrelated["id"], target=reader)
+
+
+def test_neon_unrestricted_columns_are_removable(server):
+    _, owner, _ = server
+    pid, did, *_ = group_db(owner, post(owner, "me")["user"]["id"])
+    for role in (1, 4):
+        rules = dict(columns={"media": {"default": role, "grants": {}}, "body": {"default": 4}})
+        post(owner, "rules", page=pid, db=did, rules=rules)
+        state = post(owner, "sync")
+        db = state["doc"]["dbs"][did]
+        db["columns"] = [c for c in db["columns"] if c["id"] != "media"]
+        commit(owner, state, dbs={did: db}, status=409 if role == 1 else 200)
+
+
+def test_neon_stale_edit_cannot_silently_merge_into_trash(server):
+    _, owner, _ = server
+    page = make_page("Draft")
+    pid = page["id"]
+    commit(owner, post(owner, "sync"), {pid: page})
+    snap = post(owner, "sync")
+    commit(owner, snap, {pid: dict(page, trash=123)})
+    commit(owner, snap, {pid: dict(page, title="Offline")}, status=409)
+    assert post(owner, "sync")["doc"]["pages"][pid]["title"] == "Draft"
+
+
+def test_neon_preserve_hidden_sidebar_items_on_other_edits(server):
+    app, owner, _ = server
+    member = add(app, owner, "sidebar")
+    uid = post(member, "me")["user"]["id"]
+    pid, did, *_ = group_db(owner, uid)
+    block = next(b for b in post(owner, "sync")["doc"]["pages"][pid]["blocks"] if b.get("db") == did)
+    key = f'view:{pid}:{block["id"]}:{block["views"][0]["id"]}'
+    tab = dict(id="home", name="Home", shortcuts=["page:" + pid], sections=[key], options={key: {"limit": 5}})
+    rule = dict(id="r", name="Reports", scope="tree", parent=pid, days=0, term="", files="any", favorite=False)
+    post(owner, "grant", page=pid, target=uid, role=1)
+    post(member, "sidebar-save", version=0, tabs=[tab], collections=[rule])
+    post(owner, "grant", page=pid, target=uid, role=0)
+    projected = post(member, "sync")["sidebar"]
+    assert pid not in str(projected)
+    projected["tabs"][0]["name"] = "Renamed"
+    result = post(member, "sidebar-save", **projected)
+    assert pid not in str(result)
+    post(owner, "grant", page=pid, target=uid, role=1)
+    restored = post(member, "sync")["sidebar"]
+    assert restored["collections"] == [rule]
+    tab = restored["tabs"][0]
+    assert tab["name"] == "Renamed" and tab["shortcuts"] == ["page:" + pid]
+    assert tab["sections"] == [key] and tab["options"][key]["limit"] == 5
+
+
+def test_neon_table_and_edited_comment_mentions(server):
+    app, owner, _ = server
+    reader = add(app, owner, "reader")
+    uid = post(reader, "me")["user"]["id"]
+    root = make_page("Table")
+    pid = root["id"]
+    commit(owner, post(owner, "sync"), {pid: root})
+    post(owner, "grant", page=pid, target=uid, role=2)
+    html = f'<span data-person="{uid}" class="bl-user-mention">@reader</span>'
+    root["blocks"] = [make_block("table", cells=[[html]], widths=[200])]
+    commit(owner, post(owner, "sync"), {pid: root})
+    def notices():
+        return [r for r in post(reader, "feed")["inbox"] if r["kind"] == "mention"]
+    assert len(notices()) == 1
+    cid = post(owner, "comment", page=pid, body="check")["id"]
+    post(owner, "edit-comment", page=pid, id=cid, body="check @reader")
+    post(owner, "edit-comment", page=pid, id=cid, body="please check @reader")
+    assert len(notices()) == 2
+
+
+def test_neon_public_page_owner_actions_hidden_ancestors_and_transfer(server):
+    app, owner, _ = server
+    peer = add(app, owner, "helper")
+    uid = post(peer, "me")["user"]["id"]
+    post(owner, "role", user=uid, kind="admin")
+    root = make_page("parent")
+    pid = root["id"]
+    child = make_page("child", pid)
+    cid = child["id"]
+    commit(owner, post(owner, "sync"), {pid: root, cid: child})
+    for page in (pid, cid):
+        post(owner, "grant", page=page, target=uid, role=5)
+    publish(owner, cid, 1)
+    assert not next(x for x in post(peer, "public-links")["links"] if x["page"] == cid)["canManage"]
+    commit(owner, post(owner, "sync"), {pid: dict(root, trash=123)})
+    assert all(x["page"] != cid for x in post(owner, "public-links")["links"])
+    commit(owner, post(owner, "sync"), {pid: root})
+    post(owner, "transfer", page=pid, target=uid)
+    for page in (pid, cid):
+        sharing = post(peer, "sharing", page=page)
+        assert sharing["owner"] == uid and uid not in sharing["grants"] and uid not in sharing["requests"]

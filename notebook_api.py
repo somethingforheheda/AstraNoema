@@ -879,6 +879,43 @@ def add_blocks(page,blocks,after=None):
     page['updated']=timestamp()
 
 
+def compact_columns(blocks,removed):
+    """Compact just the lanes whose content was removed, promoting surviving nested lanes."""
+    def path(b):
+        if not isinstance(b.get('columns'),str):return []
+        return [dict(id=b['columns'],side=b.get('side',0),widths=b.get('columnWidths')),*b.get('columnPath',[])]
+    affected={slot['id']:set() for b in removed for slot in path(b)}
+    if not affected:return
+    for b in blocks:
+        for slot in path(b):
+            if slot['id'] in affected:affected[slot['id']].add(slot['side'])
+    sides={k:sorted(values) for k,values in affected.items()}
+    for b in blocks:
+        levels=path(b)
+        if not any(s['id'] in sides for s in levels):continue
+        kept=[]
+        for slot in levels:
+            active=sides.get(slot['id'])
+            if active is None:
+                kept.append(slot)
+                continue
+            if len(active)<2:continue
+            updated=dict(slot,side=active.index(slot['side']))
+            if slot.get('widths'):
+                w=slot['widths']
+                updated['widths']=[w[i] if i<len(w) else 1 for i in active]
+            kept.append(updated)
+        if not kept or kept[0]['id']!=b['columns']:
+            for k in _COLUMN_SLOT:b.pop(k,None)
+        if kept:
+            first=kept[0]
+            b.update(columns=first['id'],side=first['side'])
+            if first.get('widths'):b['columnWidths']=first['widths']
+            if 'columnCount' in b and first['id'] in sides:b['columnCount']=len(sides[first['id']])
+            if len(kept)>1:b['columnPath']=kept[1:]
+            else:b.pop('columnPath',None)
+
+
 def move_page(doc,p,pid):
     require(not p.get('db'),'A record belongs to its database')
     if pid:
@@ -891,7 +928,9 @@ def move_page(doc,p,pid):
     old=doc['pages'].get(p.get('parent'))
     if old:
         require(not old.get('locked'),'Parent page is locked',423,'locked')
+        removed=[b for b in old['blocks'] if b['type']=='page' and b.get('page')==p['id']]
         old['blocks']=[b for b in old['blocks'] if not (b['type']=='page' and b.get('page')==p['id'])] or [make_block()]
+        compact_columns(old['blocks'],removed)
         old['updated']=timestamp()
     if pid:
         add_blocks(parent,[make_block('page',page=p['id'])])
@@ -1328,6 +1367,7 @@ def remove_tree(doc,p,index,stamp,keep_parent=False):
     end=block_subtree_end(entries,index)
     run=entries[index:end]
     del entries[index:end]
+    compact_columns(entries,run)
     if not entries:entries.append(make_block())
     pages,dbs=doc['pages'],doc['dbs']
     children={b['page'] for b in run if b['type']=='page' and not b.get('linked') and pages.get(b['page'],{}).get('parent')==p['id']}

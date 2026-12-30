@@ -207,13 +207,16 @@ pub fn visit(
 pub fn eligible(db: &Db) -> Result<bool> {
     Ok(!found(db, "SELECT 1 FROM users WHERE kind='owner'", [])?)
 }
+pub fn can_transfer_space(db: &Db, u: &Actor, owner: &str) -> Result<bool> {
+    Ok(owner == u.id || u.kind == "owner" && !found(db,
+        "SELECT 1 FROM users WHERE id=? AND disabled=0 AND kind IN ('member','admin','owner')", [owner])?)
+}
 pub fn manage_space(db: &Db, u: &Actor, id: &str) -> Result<bool> {
-    Ok(u.member()
-        && found(
-            db,
-            "SELECT 1 FROM spaces WHERE id=? AND (owner=? OR (? AND visibility!='private'))",
-            params![id, u.id, u.admin()],
-        )?)
+    let Some(space) = one(db, "SELECT owner,visibility FROM spaces WHERE id=?", [id])? else {
+        return Ok(false);
+    };
+    Ok(u.member() && (can_transfer_space(db, u, space["owner"].s())?
+        || u.admin() && space["visibility"] != "private"))
 }
 fn invitation(site: &Site, db: &Db, code: &J) -> Result<J> {
     let key = digest(text(code, 90, false)?);

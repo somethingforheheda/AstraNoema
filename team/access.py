@@ -146,11 +146,11 @@ def public_links(site, scope):
         if row["ptrash"]:
             continue
         pid = row["pid"]
-        if pid not in scope.pages:
+        if pid not in scope.pages or scope.hidden(pid):
             continue
         if row["general"] and row["powner"] != u.id:
             continue
-        can_manage = row["powner"] == u.id or (u.admin and scope.role(pid) == FULL)
+        can_manage = row["powner"] == u.id
         if not can_manage and scope.role(pid) != FULL:
             continue
         pdata = load(row["pdata"]) or {}
@@ -379,9 +379,15 @@ def invite(db, u, m, scope):
     return dict(code=raw)
 
 
+def can_transfer_space(db, u, owner):
+    return owner == u.id or u.kind == "owner" and not db.execute(
+        "SELECT 1 FROM users WHERE id=? AND disabled=0 AND kind IN ('member','admin','owner')", (owner,)
+    ).fetchone()
+
+
 def manage_space(db, u, key):
     row = db.execute("SELECT owner,visibility FROM spaces WHERE id=?", (key,)).fetchone()
-    return row and u.member and (row["owner"] == u.id or u.admin and row["visibility"] != "private")
+    return row and u.member and (can_transfer_space(db, u, row["owner"]) or u.admin and row["visibility"] != "private")
 
 
 def groups(db, u):
@@ -492,10 +498,10 @@ def manage(db, u, cmd, m):
             need(manage_space(db, u, sid) or u.id == target)
             db.execute("DELETE FROM space_requests WHERE space=? AND user=?", (sid, target))
         else:
-            need(space["owner"] == u.id)
+            need(can_transfer_space(db, u, space["owner"]))
             if cmd == "transfer-space":
                 need(
-                    target != u.id
+                    target != space["owner"]
                     and account(db, target).member
                     and db.execute(
                         "SELECT 1 FROM membership WHERE space=? AND user=?", (sid, target)
@@ -503,7 +509,7 @@ def manage(db, u, cmd, m):
                 )
                 db.execute("UPDATE spaces SET owner=? WHERE id=?", (target, sid))
                 db.execute("UPDATE membership SET role=? WHERE space=? AND user=?", (FULL, sid, target))
-                db.execute("UPDATE membership SET role=? WHERE space=? AND user=?", (EDIT, sid, u.id))
+                db.execute("UPDATE membership SET role=? WHERE space=? AND user=?", (EDIT, sid, space["owner"]))
             else:
                 db.execute("UPDATE pages SET space=NULL WHERE space=?", (sid,))
                 db.execute("DELETE FROM invites WHERE team=?", (sid,))
@@ -897,6 +903,8 @@ def sharing(site, scope, cmd, m):
             general=general,
             inherit=bool(row["inherit"]),
             space=None if row["parent"] else row["space"],
+            spaceName=db.execute("SELECT name FROM spaces WHERE id=?", (row["space"],)).fetchone()[0]
+            if not row["parent"] and row["space"] and row["owner"] == u.id else None,
             people=people,
             requests=requests,
             editRequests=[
@@ -1033,6 +1041,8 @@ def sharing(site, scope, cmd, m):
         ).fetchall()
         for (item,) in owned:
             db.execute("UPDATE pages SET owner=? WHERE id=?", (target.id, item))
+            db.execute("DELETE FROM acl WHERE pid=? AND subject=?", (item, target.id))
+            db.execute("DELETE FROM requests WHERE pid=? AND user=?", (item, target.id))
             revoke_links(db, page=item)
         db.execute("INSERT OR REPLACE INTO acl VALUES(?,?,?)", (pid, u.id, EDIT))
     elif cmd == "rules":
@@ -1060,10 +1070,12 @@ def sharing(site, scope, cmd, m):
                 and isinstance(r.get("grants", {}), dict)
                 and "default" in r
             )
-            clean["columns"][k] = dict(
+            rule = dict(
                 default=level(r["default"], EDIT),
                 grants={t: level(v, EDIT) for t, v in r.get("grants", {}).items() if ident(t)},
             )
+            if rule["default"] != EDIT or rule["grants"]:
+                clean["columns"][k] = rule
         db.execute("INSERT OR REPLACE INTO rules VALUES(?,?)", (did, dump(clean)))
     else:
         raise Problem("未知分享操作", 400)

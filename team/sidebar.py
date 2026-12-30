@@ -67,6 +67,28 @@ def _collections(scope, rules):
     return clean
 
 
+def _restore_hidden(scope, old, tabs, rules):
+    # The client can only edit its projection. Keep inaccessible pins private,
+    # keyed by the original tab. Explicitly deleting a tab also deletes its pins.
+    def hidden(pid):
+        return pid in scope.pages and (not scope.role(pid) or scope.hidden(pid))
+
+    by_id = {row["id"]: row for row in old.get("tabs", [])}
+    for tab in tabs:
+        previous = by_id.get(tab["id"], {})
+        for group in ("sections", "shortcuts"):
+            for index, key in enumerate(previous.get(group, [])):
+                if key.startswith(("view:", "page:")) and hidden(key.split(":")[1]):
+                    tab[group].insert(index, key)
+                    if key in previous.get("options", {}):
+                        tab["options"][key] = previous["options"][key]
+    if rules is not None:
+        ids = {r["id"] for r in rules}
+        for index, rule in enumerate(old.get("collections", [])):
+            if rule["id"] not in ids and hidden(rule.get("parent")):
+                rules.insert(index, rule)
+
+
 def save_layout(scope, msg):
     db, user = scope.db, scope.u
     need(not user.public)
@@ -112,6 +134,7 @@ def save_layout(scope, msg):
         raise Problem("侧边栏已在其他窗口更新，请核对后重试", 409,
                       sidebar=visible_layout(scope, prefs.get("sidebar")), access=scope.access)
     rules = _collections(scope, msg["collections"]) if "collections" in msg else prefs.get("sidebar", {}).get("collections")
+    _restore_hidden(scope, prefs.get("sidebar", {}), clean, rules if "collections" in msg else None)
     prefs["sidebar"] = dict(tabs=clean, version=version + 1)
     if rules is not None:
         prefs["sidebar"]["collections"] = rules

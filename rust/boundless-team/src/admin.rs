@@ -1,5 +1,5 @@
 use crate::{
-    auth::{account, manage_space},
+    auth::{account, can_transfer_space, manage_space},
     common::*,
     scope::Scope,
     site::Registry,
@@ -200,8 +200,8 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 }
                 "transfer-space" => {
                     need(
-                        sp["owner"] == u.id
-                            && target != u.id
+                        can_transfer_space(db, u, sp["owner"].s())?
+                            && target != sp["owner"].s()
                             && account(db, target)?.member()
                             && found(
                                 db,
@@ -216,11 +216,11 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                     )?;
                     db.execute(
                         "UPDATE membership SET role=? WHERE space=? AND user=?",
-                        params![EDIT, id, u.id],
+                        params![EDIT, id, sp["owner"].s()],
                     )?;
                 }
                 "remove-space" => {
-                    need(sp["owner"] == u.id)?;
+                    need(can_transfer_space(db, u, sp["owner"].s())?)?;
                     for sql in [
                         "UPDATE pages SET space=NULL WHERE space=?",
                         "DELETE FROM invites WHERE team=?",

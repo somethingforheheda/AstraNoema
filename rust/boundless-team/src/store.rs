@@ -246,6 +246,7 @@ fn stage(s: &Scope, m: &J, strict: bool, created: &J) -> Result<(J, J, bool)> {
                     ensure(!strict, 409, "内容已变化，请重新预览")?;
                     let prev =
                         projection::project(s, kind, historical(s.db, kind, id, base, 64 << 20)?)?;
+                    ensure(!page || !view["trash"].yes() || prev["trash"].yes(), 409, "页面已移入回收站")?;
                     d = crate::rich::merge(&prev, &d, &view)?;
                 }
                 schema::record(kind, &d)?;
@@ -615,8 +616,9 @@ fn validate_dbs(s: &Scope, pending: &mut J, created: &J, parents: &Parents) -> R
                     ensure(
                         rule["columns"]
                             .entries()
-                            .keys()
-                            .all(|k| types.contains_key(k.as_str())),
+                            .iter()
+                            .all(|(k, spec)| types.contains_key(k.as_str())
+                                || *spec == json!({"default":EDIT,"grants":{}})),
                         409,
                         "需要先解除列权限规则",
                     )?;

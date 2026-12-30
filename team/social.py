@@ -250,6 +250,26 @@ def discussion(s, pid):
     return dict(items=data, watch=watch[0] if watch else "mentions", people=people)
 
 
+def comment_mentions(s, pid, body):
+    mentions = set()
+    if not s.u.public and "@" in body:
+        taken = []
+        people_sorted = sorted(discussion(s, pid)["people"], key=lambda r: len(r["name"]), reverse=True)
+        for r in people_sorted:
+            name = r["name"]
+            if not name:
+                continue
+            pat = re.compile(r"(?<![A-Za-z0-9._%+-])@" + re.escape(name))
+            for match in pat.finditer(body):
+                a, b_end = match.span()
+                if any(a < end and start < b_end for start, end in taken):
+                    continue
+                taken.append((a, b_end))
+                mentions.add(r["id"])
+                break
+    return mentions
+
+
 def comments(s, cmd, m):
     pid = m.get("page")
     db, u = s.db, s.u
@@ -316,22 +336,7 @@ def comments(s, cmd, m):
             create_anchor(s, cid, pid, bid, quote, m.get("offset"), b)
         if link:
             db.execute("INSERT INTO public_discussions VALUES(?,?)", (cid, link))
-        mentions = set()
-        if not u.public:
-            taken = []
-            people_sorted = sorted(discussion(s, pid)["people"], key=lambda r: len(r["name"]), reverse=True)
-            for r in people_sorted:
-                name = r["name"]
-                if not name:
-                    continue
-                pat = re.compile(r"(?<![A-Za-z0-9._%+-])@" + re.escape(name))
-                for match in pat.finditer(body):
-                    a, b_end = match.span()
-                    if any(a < end and start < b_end for start, end in taken):
-                        continue
-                    taken.append((a, b_end))
-                    mentions.add(r["id"])
-                    break
+        mentions = comment_mentions(s, pid, body)
         watchers = {
             r[0]
             for r in db.execute("SELECT user FROM watch WHERE pid=? AND mode IN ('all','comments')", (pid,))
@@ -370,7 +375,10 @@ def comments(s, cmd, m):
         db.execute("UPDATE discussion SET reactions=? WHERE id=?", (dump(items), cid))
     elif cmd == "edit-comment":
         need(c["author"] == u.id)
-        db.execute("UPDATE discussion SET body=?,updated=? WHERE id=?", (text(m.get("body"), 6000), now(), cid))
+        body = text(m.get("body"), 6000)
+        added = comment_mentions(s, pid, body) - comment_mentions(s, pid, c["body"])
+        db.execute("UPDATE discussion SET body=?,updated=? WHERE id=?", (body, now(), cid))
+        notify(db, pid, u.id, added, "mention", cid)
     elif cmd == "delete-comment":
         need(s.role(pid) == FULL or c["author"] == u.id)
         if s.role(pid) != FULL and db.execute("SELECT 1 FROM discussion WHERE parent=?", (cid,)).fetchone():
@@ -401,7 +409,14 @@ def notify_edits(previous, pages, before):
     pattern = re.compile(r'<span\b[^>]*\bdata-person=["\']([a-f0-9]{24})["\']', re.I)
 
     def mentions(p):
-        return {tag for b in p.get("blocks", []) for tag in pattern.findall(b.get("html", ""))}
+        found = set()
+        for b in p.get("blocks", []):
+            found.update(pattern.findall(b.get("html", "")))
+            if b.get("type") == "table":
+                for row in b.get("cells", []):
+                    for cell in row:
+                        found.update(pattern.findall(cell))
+        return found
 
     db = previous.db
     current = None

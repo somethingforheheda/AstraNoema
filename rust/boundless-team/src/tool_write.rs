@@ -97,6 +97,80 @@ pub fn add(p: &mut J, mut blocks: Vec<J>, after: &str) -> Result<()> {
     p["updated"] = now().into();
     Ok(())
 }
+// Mirrors notebook_api.compact_columns. Leave groups outside the removal alone.
+fn compact_columns(blocks: &mut [J], removed: &[J]) {
+    fn levels(b: &J) -> Vec<J> {
+        if !b["columns"].is_string() {
+            return vec![];
+        }
+        let mut outer = json!({"id":b["columns"],"side":b["side"].n()});
+        if b["columnWidths"].is_array() {
+            outer["widths"] = b["columnWidths"].clone();
+        }
+        let mut slots = vec![outer];
+        slots.extend_from_slice(b["columnPath"].items());
+        slots
+    }
+    let mut sides: HashMap<String, Vec<i64>> = HashMap::new();
+    for slot in removed.iter().flat_map(levels) {
+        sides.entry(slot["id"].s().to_owned()).or_default();
+    }
+    if sides.is_empty() {
+        return;
+    }
+    for slot in blocks.iter().flat_map(levels) {
+        if let Some(active) = sides.get_mut(slot["id"].s()) {
+            let side = slot["side"].n();
+            if !active.contains(&side) {
+                active.push(side);
+            }
+        }
+    }
+    for active in sides.values_mut() {
+        active.sort_unstable();
+    }
+    for b in blocks {
+        let mut path = levels(b);
+        if !path.iter().any(|s| sides.contains_key(s["id"].s())) {
+            continue;
+        }
+        path.retain_mut(|slot| {
+            let Some(active) = sides.get(slot["id"].s()) else { return true };
+            if active.len() < 2 {
+                return false;
+            }
+            slot["side"] = active.binary_search(&slot["side"].n()).unwrap().into();
+            if let Some(weights) = slot["widths"].as_array() {
+                slot["widths"] = J::Array(active.iter().map(|i|
+                    weights.get(*i as usize).cloned().unwrap_or(json!(1))).collect());
+            }
+            true
+        });
+        if path.first().is_none_or(|s| s["id"] != b["columns"]) {
+            for key in ["columns", "side", "columnCount", "columnRatio", "columnWidths"] {
+                b.drop_key(key);
+            }
+        }
+        b.drop_key("columnPath");
+        if !path.is_empty() {
+            let outer = path.remove(0);
+            b["columns"] = outer["id"].clone();
+            b["side"] = outer["side"].clone();
+            if outer["widths"].is_array() {
+                b["columnWidths"] = outer["widths"].clone();
+            }
+            if b.get("columnCount").is_some() {
+                if let Some(active) = sides.get(outer["id"].s()) {
+                    b["columnCount"] = active.len().into();
+                }
+            }
+            if !path.is_empty() {
+                b["columnPath"] = J::Array(path);
+            }
+        }
+    }
+}
+
 fn move_to(doc: &mut J, id: &str, parent: &str) -> Result<()> {
     require(
         !doc["pages"][id]["db"].yes(),
@@ -119,7 +193,10 @@ fn move_to(doc: &mut J, id: &str, parent: &str) -> Result<()> {
     if let Some(p) = doc["pages"].get_mut(&old) {
         ensure(!p["locked"].yes(), 423, "Parent page is locked")?;
         let list = p["blocks"].list_mut()?;
-        list.retain(|b| b["type"] != "page" || b["page"] != id);
+        let moved = |b: &J| b["type"] == "page" && b["page"] == id;
+        let removed: Vec<_> = list.iter().filter(|b| moved(b)).cloned().collect();
+        list.retain(|b| !moved(b));
+        compact_columns(list, &removed);
         if list.is_empty() {
             list.push(block("text", ""));
         }
@@ -149,6 +226,7 @@ fn remove_tree(doc: &mut J, pid: &str, idx: usize, stamp: i64, keep_parent: bool
     )?;
     let end = subtree_end(entries, idx);
     let run = entries.drain(idx..end).collect::<Vec<_>>();
+    compact_columns(entries, &run);
     if entries.is_empty() {
         entries.push(block("text", ""));
     }

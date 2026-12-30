@@ -31,15 +31,16 @@ def preview(s, m):
     pid = m["page"]
     need(s.u.member and s.role(pid) == FULL)
     target = sharing_target(db, m["target"])
+    view = Scope(db, target, s)
+    role = view.role(pid)
     need(
         not target.public
         and (
-            target.member
+            target.member or role
+            or db.execute("SELECT 1 FROM requests WHERE pid=? AND user=?", (pid, target.id)).fetchone()
             or db.execute("SELECT 1 FROM acl WHERE pid=? AND subject=?", (pid, target.id)).fetchone()
         )
     )
-    view = Scope(db, target, s)
-    role = view.role(pid)
     result = dict(
         role=role, name=target.name, why=describe(view, pid) if role else [], tables=[], childCount=0
     )

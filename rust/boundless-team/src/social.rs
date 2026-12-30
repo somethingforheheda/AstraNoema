@@ -146,7 +146,13 @@ fn mentions(p: &J) -> HashSet<String> {
     p["blocks"]
         .items()
         .iter()
-        .flat_map(|b| PAT.captures_iter(b["html"].s()))
+        .flat_map(|b| {
+            let cells = b["cells"].items().iter()
+                .filter(|_| b["type"] == "table")
+                .flat_map(|row| row.items().iter().map(|cell| cell.s()));
+            std::iter::once(b["html"].s()).chain(cells)
+        })
+        .flat_map(|html| PAT.captures_iter(html))
         .map(|m| m[1].to_owned())
         .collect()
 }
@@ -382,6 +388,37 @@ fn discussion(s: &Scope, pid: &str) -> Result<J> {
     .unwrap_or_else(|| "mentions".into());
     Ok(json!({"items":data,"people":people(s,pid)?,"watch":watch}))
 }
+fn comment_mentions(s: &Scope, pid: &str, body: &str) -> Result<HashSet<String>> {
+    let mut mentioned = HashSet::new();
+    if !s.u.public() && body.contains('@') {
+        let mut people = people(s, pid)?;
+        people.sort_by_key(|r| std::cmp::Reverse(r["name"].s().chars().count()));
+        let mut taken = vec![];
+        for r in people {
+            let name = r["name"].s();
+            if name.is_empty() {
+                continue;
+            }
+            for (pos, t) in body.match_indices(&format!("@{name}")) {
+                if body.as_bytes()[..pos]
+                    .last()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || b"._%+-".contains(c))
+                {
+                    continue;
+                }
+                let end = pos + t.len();
+                if taken.iter().any(|&(a, b)| pos < b && a < end) {
+                    continue;
+                }
+                taken.push((pos, end));
+                mentioned.insert(r["id"].s().into());
+                break;
+            }
+        }
+    }
+    Ok(mentioned)
+}
+
 fn new_comment(s: &Scope, pid: &str, m: &J) -> Result<J> {
     let db = s.db;
     let u = &s.u;
@@ -493,31 +530,8 @@ fn new_comment(s: &Scope, pid: &str, m: &J) -> Result<J> {
             recipients.insert(r["author"].s().into(), "reply");
         }
     }
-    if !u.public() && body.contains('@') {
-        let mut people = people(s, pid)?;
-        people.sort_by_key(|r| std::cmp::Reverse(r["name"].s().chars().count()));
-        let mut taken = vec![];
-        for r in people {
-            let name = r["name"].s();
-            if name.is_empty() {
-                continue;
-            }
-            for (pos, t) in body.match_indices(&format!("@{name}")) {
-                if body.as_bytes()[..pos]
-                    .last()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || b"._%+-".contains(c))
-                {
-                    continue;
-                }
-                let end = pos + t.len();
-                if taken.iter().any(|&(a, b)| pos < b && a < end) {
-                    continue;
-                }
-                taken.push((pos, end));
-                recipients.insert(r["id"].s().into(), "mention");
-                break;
-            }
-        }
+    for who in comment_mentions(s, pid, body)? {
+        recipients.insert(who, "mention");
     }
     for (id, typ) in recipients {
         notify(s, pid, &id, typ, Some(&cid), "", 0)?;
@@ -700,10 +714,16 @@ pub fn comments(s: &Scope, cmd: &str, m: &J) -> Result<J> {
         }
         "edit-comment" => {
             need(c["author"] == u.id)?;
+            let body = text(&m["body"], 6000, false)?;
+            let old = comment_mentions(s, pid, c["body"].s())?;
+            let mentions = comment_mentions(s, pid, body)?;
             db.execute(
                 "UPDATE discussion SET body=?,updated=? WHERE id=?",
-                params![text(&m["body"], 6000, false)?, now(), id],
+                params![body, now(), id],
             )?;
+            for who in mentions.difference(&old) {
+                notify(s, pid, who, "mention", Some(id), "", 0)?;
+            }
         }
         "delete-comment" => {
             need(s.role(pid) == FULL || c["author"] == u.id)?;

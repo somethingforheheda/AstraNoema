@@ -423,12 +423,12 @@ pub fn page_bodies(s: &Scope, m: &J) -> Result<J> {
         }
         through = id;
         if let Some(term) = term {
-            // A continuous Han/digit phrase cannot be created by inserting
-            // spaces for HTML tags, decoding punctuation or folding case.
+            // An inline mark can split a continuous Han/digit phrase.
             // A raw candidate still requires an exact match on visible text.
             if let Some(needle) = literal {
                 if !page["blocks"].items().iter().any(|b| {
                     b["cells"].yes()
+                        || b["html"].s().contains('<')
                         || ["html", "caption", "name", "url"]
                             .iter()
                             .any(|key| b[*key].s().contains(needle))

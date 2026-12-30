@@ -42,17 +42,18 @@ fn describe(s: &Scope, pid: &str) -> Result<J> {
 }
 fn preview(s: &Scope, pid: &str, target: &str, proposed_role: Option<&J>) -> Result<J> {
     let u = sharing_target(s.db, target)?;
+    let view = s.for_user(u)?;
+    let role = view.role(pid);
     need(
-        !u.public()
-            && (u.member()
+        !view.u.public()
+            && (view.u.member() || role > 0
+                || found(s.db, "SELECT 1 FROM requests WHERE pid=? AND user=?", [pid, target])?
                 || found(
                     s.db,
                     "SELECT 1 FROM acl WHERE pid=? AND subject=?",
                     [pid, target],
                 )?),
     )?;
-    let view = s.for_user(u)?;
-    let role = view.role(pid);
     let mut out = json!({"role":role,"name":view.u.name,"why":if role>0{describe(&view,pid)?}else{json!([])},"tables":[],"childCount":0});
     if let Some(value) = proposed_role {
         // A fresh resolver keeps the current role cache and stored ACL intact.
@@ -236,8 +237,8 @@ pub fn links(s: &Scope) -> Result<J> {
     let mut items = vec![];
     for row in all(s.db,"SELECT l.general,l.pid,l.role,l.expires,l.children,l.records,l.uploads,p.data AS body,p.owner AS owner,u.name AS ownerName FROM access_links l JOIN pages p ON p.id=l.pid LEFT JOIN users u ON u.id=p.owner WHERE p.trash=0 ORDER BY l.created DESC",[])?{
  let id=row["pid"].s();let general=row["general"].yes();
- if general&&row["owner"]!=s.u.id {continue;}
- let can=row["owner"]==s.u.id||s.u.admin()&&s.role(id)==FULL;
+ if s.hidden(id) || general && row["owner"] != s.u.id {continue;}
+ let can=row["owner"]==s.u.id;
  if !can&&s.role(id)!=FULL{continue;}
  let p=parse(row["body"].s())?;
  items.push(json!({"page":id,"title":if p["title"].yes(){p["title"].s()}else{"未命名"},"icon":p["icon"].s(),"general":general,"code":if general {J::from("")} else {code(s,id,false)?},
@@ -329,6 +330,9 @@ fn settings(s: &Scope, pid: &str) -> Result<J> {
         )?
         .unwrap_or(J::Null);
     }
+    let space_name: Option<String> = if row.owner == s.u.id && !row.space.is_empty() {
+        scalar(db,"SELECT (SELECT name FROM spaces WHERE id=?)",[&row.space])?
+    } else { None };
     let mut grants = json!({});
     for g in all(db,"SELECT a.subject,a.role FROM acl a WHERE a.pid=? AND (a.subject='members' OR EXISTS(SELECT 1 FROM users u WHERE u.id=a.subject AND u.disabled=0 AND u.kind!='anonymous') OR EXISTS(SELECT 1 FROM spaces t WHERE t.id=a.subject))",[pid])?{grants[g["subject"].s()]=g["role"].clone();}
     let requests=all(db,"SELECT r.user FROM requests r JOIN users u ON u.id=r.user WHERE r.pid=? AND u.disabled=0 AND u.kind!='anonymous'",[pid])?.into_iter().map(|v|v["user"].s().to_string()).collect::<Vec<_>>();
@@ -341,7 +345,7 @@ fn settings(s: &Scope, pid: &str) -> Result<J> {
  }
     Ok(
         json!({"grants":grants,"why":describe(s,pid)?,"paths":public_paths(s,pid)?,"hasInvites":found(db,"SELECT 1 FROM invites WHERE pid=? AND expires>?",params![pid,now()])?,
- "access":s.cat.epoch,"aiPrivate":s.cat.ai_private.contains(pid),"owner":row.owner,"public":public,"general":general,"inherit":row.inherit,"space":if row.space.is_empty(){J::Null}else{J::from(row.space.as_str())},"people":people,"requests":requests,"editRequests":edits}),
+ "access":s.cat.epoch,"aiPrivate":s.cat.ai_private.contains(pid),"owner":row.owner,"public":public,"general":general,"inherit":row.inherit,"spaceName":space_name,"space":if row.space.is_empty(){J::Null}else{J::from(row.space.as_str())},"people":people,"requests":requests,"editRequests":edits}),
     )
 }
 fn publish(s: &Scope, pid: &str, m: &J, general: bool) -> Result<()> {
@@ -456,7 +460,10 @@ fn set_rules(s: &Scope, pid: &str, m: &J) -> Result<()> {
                 grants[t] = level(v, EDIT)?.into();
             }
         }
-        clean["columns"][k] = json!({"default":level(&spec["default"],EDIT)?,"grants":grants});
+        let default = level(&spec["default"], EDIT)?;
+        if default != EDIT || !grants.entries().is_empty() {
+            clean["columns"][k] = json!({"default":default,"grants":grants});
+        }
     }
     s.db.execute(
         "INSERT OR REPLACE INTO rules VALUES(?,?)",
@@ -611,6 +618,8 @@ pub fn handle(s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for item in owned {
                 db.execute("UPDATE pages SET owner=? WHERE id=?", [target, &item])?;
+                db.execute("DELETE FROM acl WHERE pid=? AND subject=?", [&item, target])?;
+                db.execute("DELETE FROM requests WHERE pid=? AND user=?", [&item, target])?;
                 db.execute(
                     "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE pid=?)",
                     [&item],
