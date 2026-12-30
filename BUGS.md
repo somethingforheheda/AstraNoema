@@ -876,6 +876,54 @@
 
 **预期**　编辑评论补充新的 `@成员` 提及时，应与编辑页面正文保持一致，计算新增提及集合并向新被提及的协作者发送收件箱 `mention` 通知（避免重复通知原评论已提及成员）。
 
+### BUG-073 · P1 · 「设置 → 公共页面」向拥有完全权限的工作区管理员展示「停止公开」与「设置」按钮，但点击「停止公开」双后端报 `403` 且「设置」无发布页签
+
+2026-12-30 · [3110bf8][c-3110bf8] · 团队版（Rust / Python）· Chromium · [公共页面面板](client/settings.ts) · [分享弹窗](client/members.ts) · [Python 共享接口](team/access.py) · [Rust 共享接口](rust/boundless-team/src/sharing.rs)
+
+1. 成员「Bob」新建页面「Bob公开页面」，将其以「完全权限」（`role: 5`）共享给工作区所有者/管理员「Alice」，并点击「共享 → 发布」发布为公开链接。
+2. 切换至「Alice」账号，打开侧边栏「设置 → 公共页面」，查看「Bob公开页面」行上的操作按钮。
+3. 点击该行的「停止公开」并确认，随后再点击该行的「设置」。
+
+**实际**　Python（`team/access.py` `public_links()`）与 Rust（`rust/boundless-team/src/sharing.rs` `links()`）均按 `row["owner"] == u.id || (u.admin && scope.role(pid) == FULL)` 计算 `canManage: true`，导致前端 `client/settings.ts` 为「Alice」渲染了红色「停止公开」按钮与「设置」按钮；但点击「停止公开 → 确认」调用 `action: "link", role: 0` 时，双后端 `link` 处理器严格校验 `row["owner"] == u.id`，统一返回 **`403`（`仅页面所有者可以发布公开链接`）**（对照：由实际页面所有者「Bob」点击「停止公开」正常返回 `200`）。同时点击「设置」调用 `share(p, '', '发布')`，因 `client/members.ts` 仅在 `own` 时构建 `publishPanel`，弹窗静默回退到仅含「共享」单页签的界面，无任何发布管理入口。
+
+**预期**　`public-links` 的 `canManage` 判定应与 `link` 接口及共享弹窗的真实权限保持一致：要么明确允许具备完全权限的工作区管理员在 `link` 中停用公开链接，要么仅对页面所有者返回 `canManage: true` 并隐藏不可执行的「停止公开」与「设置」按钮。
+
+### BUG-074 · P1 · 父页面移入回收站后，子页面的独立发布链接与通用访问链接已失效，但「设置 → 公共页面」仍显示为「在线」且点击「设置」无响应
+
+2026-12-30 · [3110bf8][c-3110bf8] · 团队版（Rust / Python）· Chromium · [公共页面面板](client/settings.ts) · [Python 公共链接列表](team/access.py) · [Rust 公共链接列表](rust/boundless-team/src/sharing.rs)
+
+1. 创建父页面「待删公开父页」及其两个子页面「独立发布子页」与「通用访问子页」；另建一个根页面「直接删除对照公开页」。
+2. 为「独立发布子页」与「直接删除对照公开页」开启「发布到网络」，为「通用访问子页」开启「通用访问权限（网络上拥有该链接的任何人）」，确认独立发布链接初始访问返回 `200`。
+3. 将「待删公开父页」与「直接删除对照公开页」移入回收站（两个子页面自身的 `trash` 字段仍为 `0`），分别测试原链接访问并打开「设置 → 公共页面」。
+
+**实际**　父页面移入回收站后，「独立发布子页」的公开链接已返回 `410`（「链接已失效或已过期」），「通用访问子页」的游客引导接口返回 `401`（均已不可访问）；但 Python（`team/access.py` `public_links()` 仅判断 `row["ptrash"]`）与 Rust（`rust/boundless-team/src/sharing.rs` `links()` 仅过滤 `WHERE p.trash=0`）均未检查 `scope.hidden(pid)`，导致「设置 → 公共页面」依然将两页显示为 **`2 个在线`**（`live: true`）并展示「复制链接 / 打开 / 设置 / 停止公开」按钮；点击「设置」因 `activeRead()` 判定 `!trashed(S.doc, target)` 失败而完全无响应（对照：直接移入回收站的「直接删除对照公开页」会立即从「公共页面」列表中隐藏）。
+
+**预期**　`public-links` 在列出公开链接时应校验 `not scope.hidden(pid)`，祖先页面在回收站中的子页面应与直接删除的页面一致从「在线」公开列表中过滤或明确标为不可访问。
+
+### BUG-075 · P1 · 将已预先共享给某成员的页面「移交页面」给该成员后，原直接授权未清理，新所有者在共享列表中重复出现且移除报 `422`
+
+2026-12-30 · [3110bf8][c-3110bf8] · 团队版（Rust / Python）· Chromium · [分享弹窗](client/members.ts) · [Python 移交接口](team/access.py) · [Rust 移交接口](rust/boundless-team/src/sharing.rs)
+
+1. 成员「Alice」新建页面「预授权后移交页」，先通过「共享」将该页以「可编辑」（`role: 4`）直接授权给成员「Bob」。
+2. 随后「Alice」打开「共享 → 高阶 → 移交页面给…」，选择「Bob」并点击「移交 → 确认移交」。
+3. 切换至新所有者「Bob」账号打开该页的「共享」弹窗查看成员列表，尝试对重复出现的「Bob」行下拉选择「移除 → 确认调整」。
+
+**实际**　Python（`team/access.py` `transfer`）与 Rust（`rust/boundless-team/src/sharing.rs` `transfer`）均将 `pages.owner` 改为 `target` 并为原所有者写入 `acl(pid, u.id, EDIT)`，但从未清理 `acl` 中新所有者原有的直接授权记录 `acl(item, target, ...)`。结果新所有者「Bob」在「共享」列表中重复出现两次（顶部「Bob（你） · 页面所有者 · 完全权限」与下方「Bob · 直接授权 · 可编辑」并带权限下拉框）；点击该重复行选择「移除」时，双后端 `grant` 命中 `subject != row["owner"]` 保护并直接返回 **`422`（`无法移除页面所有者`）**，该多余授权行永久卡死在列表中（对照：移交未预先直接授权给「Bob」的页面时，「Bob」仅作为所有者出现一次）。
+
+**预期**　`transfer` 将页面及其名下子页/记录移交给新所有者时，应同时从 `acl`（及 `requests`）中删除这些页面上指向新所有者的冗余直接授权记录。
+
+### BUG-076 · P1 · 团队版导入 `.ink` 工作区备份（`privateCopy`）过滤失效页面/数据库引用块时未归一化分栏，导致导入后残留半屏空白幽灵列
+
+2026-12-30 · [3110bf8][c-3110bf8] · 团队版（Rust / Python）· Chromium · [备份个人副本重映射](client/changes.ts) · [导入入口](web/transfer.ts)
+
+1. 准备包含两栏布局的 `.ink` 工作区备份：某页左栏为指向已清理或不在备份集内页面的 `link`（页面链接）块（例如单机版中先对目标页执行回收站「永久删除」——`purgePage()` 仅清理 `type: "page"` 而保留 `type: "link"`——再导出 `.ink` 备份），右栏为普通文本块「右栏正文保留」。
+2. 在团队版中打开「更多操作 → 导入 → 恢复 `.ink` 工作区备份」，选择该 `.ink` 文件并点击「导入副本」。
+3. 打开导入后的「备份双栏缺链页」查看排版与区块数据。
+
+**实际**　`client/changes.ts` 的 `privateCopy()` 在重映射块列表时执行 `p.blocks.filter(remap)` 移除目标页或目标数据库缺失的 `page` / `link` / `database` 块，但既未对过滤后的 `blocks` 调用 `normalizeColumnGroups()`，也未在非数据库页被滤空时补回空文本块。结果该备份成功导入（「已将备份导入为个人副本」），但右栏文本块仍携带孤立的 `columns` 与 `side: 1` 持久化进团队数据库，页面渲染出左侧宽 321px、0 个区块的空白左栏幽灵双栏（Rust 与 Python 双后端均复现）。
+
+**预期**　`privateCopy()` 过滤失效引用块后应对每个页面的 `blocks` 执行 `normalizeColumnGroups()` 拆解单边分栏，并在普通页面 `blocks` 为空时补回默认空文本块。
+
 [baseline]: https://github.com/somethingforheheda/AstraNoema/commit/2966c687062e23b7d79c3ec14e6a4b88c01b452c
 [c-0061c88]: https://github.com/somethingforheheda/AstraNoema/commit/0061c88d289f28405f6b5833c754829b31b3cbb8
 [c-4d3dd37]: https://github.com/somethingforheheda/AstraNoema/commit/4d3dd37615782793db05c5334d19accd197c00aa
@@ -890,3 +938,4 @@
 [c-4f5ca00]: https://github.com/somethingforheheda/AstraNoema/commit/4f5ca0070db6ac4faa5a4dff4577de3a40426c48
 [c-8795c75]: https://github.com/somethingforheheda/AstraNoema/commit/8795c75a4a8b709c4e5a9dc3f0412c59c771cc88
 [c-c94a17c]: https://github.com/somethingforheheda/AstraNoema/commit/c94a17c8503cb0a4cd3e46dac4caae5d3821e09d
+[c-3110bf8]: https://github.com/somethingforheheda/AstraNoema/commit/3110bf8ef37ecb359cf0acd2ef18dae6f7ac60c6
