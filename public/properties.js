@@ -1,6 +1,6 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, viewOwner, afterPageSave} from './state.js'
-import {assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, mirrorOccupied, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, mirrorOccupied, renameOption, removeColumn, reconcileViewColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart, reversedRange} from './calendar-range.js'
@@ -70,7 +70,8 @@ function schemaScope(db, c, mode) {
       } else if (replace) {
         const value2 = p.props[c.id];
         const blankDate = c.type === "date" && typeof value2 === "object" && (!value2 || !("start" in value2 && value2.start) && !("end" in value2 && value2.end));
-        if (!empty(value2) && !blankDate && !(c.type === "check" && value2 === false)) return null;
+        const retired = mode === "person" && (p.template || trashed(S.doc, p));
+        if (!retired && !empty(value2) && !blankDate && !(c.type === "check" && value2 === false)) return null;
       }
     }
     if (replace) for (const b of p.blocks) {
@@ -1004,6 +1005,7 @@ function changeType(ctx, colItem, type, target) {
       const match = personMatcher(S.team?.info.people);
       for (const p of Object.values(doc2.pages)) if (p.db === live.ctx.db.id) {
         const result = match(display(doc2, p, live.c));
+        if (result.unmatched && (p.template || trashed(doc2, p))) continue;
         if (result.unmatched) return toast(L("\u6709\u6210\u5458\u65E0\u6CD5\u552F\u4E00\u5339\u914D\uFF0C\u8BF7\u68C0\u67E5\u59D3\u540D\u6216\u4F7F\u7528\u6210\u5458 ID\u3002\u539F\u5217\u5DF2\u4FDD\u7559\u3002", "Some people could not be matched uniquely. Check names or use member IDs. The column was kept."));
         assignments.set(p.id, result.ids);
       }
@@ -1025,6 +1027,7 @@ function changeType(ctx, colItem, type, target) {
       }
       for (const v of allViews(scoped, live.db)) {
         delete v.calc[c.id];
+        reconcileViewColumn(v, c.id, type);
         v.filters = pruneFilters(v.filters, c.id);
         if (v.colors) v.colors = v.colors.filter((f) => f.col !== c.id);
       }
@@ -1446,10 +1449,11 @@ function relationSettings(ctx, c, again) {
     const { doc: doc2, dest: dest2, live } = current;
     const reverse = /* @__PURE__ */ new Map();
     for (const row2 of links(doc2)) {
-      if (doc2.pages[row2.id].template) continue;
+      if (doc2.pages[row2.id].template || trashed(doc2, doc2.pages[row2.id])) continue;
       for (const id of row2.ids) {
         const target = doc2.pages[id];
-        if (!target || target.db !== dest2.id || trashed(doc2, target) || !canWritePage(target)) return selectionChanged();
+        if (!target || target.template || trashed(doc2, target)) continue;
+        if (target.db !== dest2.id || !canWritePage(target)) return selectionChanged();
         const ids = reverse.get(target) || /* @__PURE__ */ new Set();
         ids.add(row2.id);
         reverse.set(target, ids);

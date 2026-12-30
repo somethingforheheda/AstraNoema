@@ -213,3 +213,21 @@ test('BUG-088: restoring an ancestor respects reclaimed mirrors across its entir
   assert.deepEqual(cell(doc,next,project),[item.id])
   assert.deepEqual(cell(doc,item,back),[next.id])
 })
+
+import {removeColumn,reconcileViewColumn} from '../public/model.js'
+test('BUG-095: property changes clear only incompatible bindings and remove linked references on deletion',()=>{
+  const {doc,host,tasks}=pair()
+  const cover=col('file','Cover',180,{id:'preview_file'})
+  tasks.columns.push(cover)
+  const v=newView('gallery','Linked',{preview:cover.id,chartValue:'amount',chartAgg:'avg',group:'status',subGroup:'status',date:'date'})
+  host.blocks.push({id:'linked',type:'database',db:tasks.id,linked:true,views:[v]})
+  reconcileViewColumn(v,'amount','formula')
+  assert.equal(v.chartAgg,'avg')
+  reconcileViewColumn(v,'amount','text')
+  reconcileViewColumn(v,'status','file')
+  reconcileViewColumn(v,'date','number')
+  assert.equal(v.preview,cover.id)
+  for(const field of ['group','subGroup','date','chartValue','chartAgg'])assert.ok(!(field in v))
+  removeColumn(doc,tasks,cover)
+  assert.ok(!('preview' in v))
+})

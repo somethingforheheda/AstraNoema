@@ -255,3 +255,25 @@ test('BUG-091: a guest can recover a new subpage only under the editable shared 
   delete child.parent
   assert.equal(review(4).status,'discard')
 })
+
+test('BUG-092: nested guest drafts and inline databases must trace back to a currently editable host',()=>{
+  const {pages,dbs,versions}=state()
+  const doc={pages,dbs,name:'Home',favorites:[],home:'a'}
+  const delta={pages:{
+    a:{...pages.a,blocks:[{id:'link',type:'page',page:'sub'}]},
+    sub:{id:'sub',parent:'a',blocks:[{id:'child',type:'page',page:'nested'}]},
+    nested:{id:'nested',parent:'sub',blocks:[{id:'grid',type:'database',db:'inline'}]},
+    row:{id:'row',parent:'nested',db:'inline',props:{}}
+  },dbs:{inline:{id:'inline',page:'nested',order:['row'],seq:1}}}
+  const check=(edit,role=4)=>planDraft(draftOf(edit,doc,versions,4,7,false),doc,versions,
+    {...user,roles:{a:role},records:{},canCreate:false},4,7).status
+  assert.equal(check(delta),'ready')
+  assert.equal(check(delta,1),'discard')
+  const detached=structuredClone(delta)
+  detached.pages.sub.parent='nested'
+  assert.equal(check(detached),'discard')
+  const inline={pages:{a:{...pages.a,blocks:delta.pages.nested.blocks}},dbs:{inline:{id:'inline',page:'a',order:[],seq:0}}}
+  assert.equal(check(inline),'ready')
+  inline.dbs.inline.page='missing'
+  assert.equal(check(inline),'discard')
+})

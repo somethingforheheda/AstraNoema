@@ -95,6 +95,42 @@ function insertsOnly(id: string, value: unknown, edit: PendingEdit, doc: Noteboo
   return at === db.order.length
 }
 
+// Check a new draft's ownership chain, not its references. Guests can create
+// inside a writable shared page, but cannot create a standalone root.
+function guestCreation(kind: typeof kinds[number], id: string, value: Data, edit: PendingEdit, doc: Notebook, info: State) {
+  const pages = edit.delta.pages, dbs = edit.delta.dbs
+  if (!isRecord(pages) || value.trash || value.template) return 'discard'
+  let host = kind === 'pages' ? value.parent : value.page
+  if (kind === 'pages' && value.db) {
+    const dbId = value.db
+    if (!isSafeId(dbId) || !isRecord(dbs)) return 'discard'
+    const insert = dbs[dbId]
+    if (!isRecord(insert) || !isStringList(insert.order) || !insert.order.includes(id)) return 'discard'
+    const db = doc.dbs[dbId]
+    if (db) {
+      const parent = isSafeId(host) ? doc.pages[host] : undefined
+      if (!parent || parent.trash || db.trash || !(info.dbRoles[dbId] >= 3) || !(info.roles[db.page] >= 3) ||
+          (parent.id !== db.page && (parent.db !== dbId || !(info.roles[parent.id] >= 3)))) return 'discard'
+      return insertsOnly(dbId, insert, edit, doc, info) ? 'ready' : 'review'
+    }
+    if (insert.page !== host || edit.versions.dbs[dbId] !== 0) return 'discard'
+  }
+  const seen = new Set<string>()
+  while (isSafeId(host) && !seen.has(host)) {
+    const existing = doc.pages[host]
+    if (existing) {
+      if (existing.trash || existing.database || !(info.roles[host] >= 4)) return 'discard'
+      return existing.locked || !isRecord(pages[host]) ? 'review' : 'ready'
+    }
+    const next = pages[host]
+    if (!isRecord(next) || next.id !== host || next.trash || next.template || next.db || edit.versions.pages[host] !== 0)
+      return 'discard'
+    seen.add(host)
+    host = next.parent
+  }
+  return 'discard'
+}
+
 // No automatic replay. A changed server record can be exported for comparison,
 // but it cannot be overwritten by accepting a recovery prompt.
 export function planDraft(
@@ -125,23 +161,12 @@ export function planDraft(
       if (!Number.isSafeInteger(previous) || previous < 0) return reject
       const current = doc[k][id]
       if (previous && !current) return reject
-      if (!current && (!info.canCreate || !value)) {
-        // Guests may create under an editable shared parent, never at the root.
-        if (k !== 'pages' || !value || !isSafeId(value.parent) || value.template || value.trash) return reject
-        const parent = doc.pages[value.parent]
-        if (!parent || parent.trash) return reject
-        if (typeof value.db === 'string' && value.db) {
-          const db = doc.dbs[value.db]
-          const insert = isRecord(edit.delta.dbs) && edit.delta.dbs[value.db]
-          if (!db || db.trash || !(info.dbRoles[value.db] >= 3) || !(info.roles[db.page] >= 3) ||
-              (parent.id !== db.page && (parent.db !== value.db || !(info.roles[parent.id] >= 3))) ||
-              !isRecord(insert) || !isStringList(insert.order) || !insert.order.includes(id)) return reject
-          // Concurrent inserts can make a valid local sequence unsafe to replay.
-          // Keep a review copy while the account still has access.
-          if (!insertsOnly(value.db, insert, edit, doc, info)) conflict = true
-        } else {
-          if (!(info.roles[parent.id] >= 4) || parent.database || value.database) return reject
-          if (parent.locked || !isRecord(batch[parent.id])) conflict = true
+      if (!current) {
+        if (!value) return reject
+        if (!info.canCreate) {
+          const status = guestCreation(k, id, value, edit, doc, info)
+          if (status === 'discard') return reject
+          if (status === 'review') conflict = true
         }
       }
       if (current && (k === 'pages' ? !info.roles[id] : !info.dbRoles[id])) return reject

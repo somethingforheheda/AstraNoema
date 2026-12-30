@@ -468,3 +468,48 @@ check('BUG-077/078: linked views of trashed sources are unavailable in sidebar a
   await p.locator('[role="option"]',{hasText:'HTML'}).first().waitFor()
   assert.equal(await p.locator('[role="option"]',{hasText:'CSV · Issues'}).count(),0)
 })
+
+function maintenance(){
+  const data=reporting()
+  data.delta.pages.inputs.blocks[0].views.unshift(view('grid','table'))
+  data.route='inputs?block=f&view=grid'
+  return data
+}
+
+check('BUG-093: making a relation reciprocal skips deleted sources and destinations',maintenance,async(p,update,read)=>{
+  await update(({pages})=>{
+    pages.entry0.props.target=['Alpha']
+    pages.entry1.props.target=['Beta']
+    pages.entry2.props.target=['Beta']
+    return {pages:{entry0:pages.entry0,entry1:pages.entry1,entry2:pages.entry2}}
+  })
+  await update(({pages})=>({pages:{Alpha:{...pages.Alpha,trash:Date.now()},entry1:{...pages.entry1,trash:Date.now()}}}))
+  await p.reload()
+  await p.locator('.head-cell[data-col=target] .head-name').click()
+  await p.locator('#pop .item',{hasText:'编辑属性'}).first().click()
+  const [res]=await Promise.all([save(p),p.locator('#pop .item',{hasText:'创建双向关联'}).first().click()])
+  assert.equal(res.status(),200)
+  const doc=await read()
+  const key=doc.dbs.db.columns.find(c=>c.id==='target').mirror
+  assert.ok(key)
+  assert.deepEqual(doc.pages.Beta.props[key],['entry2'])
+  assert.equal(doc.pages.Alpha.props[key],undefined)
+})
+check('BUG-094: an unmatched name in trash does not block conversion to people',maintenance,async(p,update,read,api)=>{
+  const uid=(await api('me')).user.id
+  await update(({pages})=>{
+    pages.entry0.props.note=uid
+    pages.entry1.props.note='unmatchable former user'
+    return {pages:{entry0:pages.entry0,entry1:pages.entry1}}
+  })
+  await update(({pages})=>({pages:{entry1:{...pages.entry1,trash:Date.now()}}}))
+  await p.reload()
+  await p.locator('.head-cell[data-col=note] .head-name').click()
+  await p.locator('#pop .item',{hasText:'更改类型'}).first().click()
+  await p.locator('#pop .item',{hasText:'人员'}).first().click()
+  const [res]=await Promise.all([save(p),p.locator('#dialog .modal button',{hasText:/^更改$/}).click()])
+  assert.equal(res.status(),200)
+  const doc=await read()
+  assert.equal(doc.dbs.db.columns.find(c=>c.id==='note').type,'person')
+  assert.deepEqual(doc.pages.entry0.props.note,[uid])
+})

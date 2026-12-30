@@ -1461,6 +1461,18 @@ export function renameOption(doc:NotebookDoc,db:Database,c:Column,old:string,nex
   invalidateDB(db,doc)
   return true
 }
+export function reconcileViewColumn(v:View,id:string,type?:string){
+  if(v.chartValue===id&&(!type||!['number','formula','rollup'].includes(type))){
+    delete v.chartValue
+    delete v.chartAgg
+  }
+  if(!type||type==='file'){
+    if(v.group===id)delete v.group
+    if(v.subGroup===id)delete v.subGroup
+  }
+  if(v.date===id&&type!=='date')delete v.date
+  if(v.preview===id&&type!=='file')delete v.preview
+}
 export function removeColumn(doc:NotebookDoc,db:Database,c:Column){
   if(c.type==='title')return
   db.columns=db.columns.filter(x=>x.id!==c.id)
@@ -1476,7 +1488,8 @@ export function removeColumn(doc:NotebookDoc,db:Database,c:Column){
     v.hidden=(v.hidden||[]).filter(id=>id!==c.id)
     if(v.columnOrder)v.columnOrder=v.columnOrder.filter(id=>id!==c.id)
     for(const k of ['widths','wrap','calc'] as const)delete v[k]?.[c.id]
-    for(const k of ['freeze','group','subGroup','date','chartValue'] as const)if(v[k]===c.id)delete v[k]
+    if(v.freeze===c.id)delete v.freeze
+    reconcileViewColumn(v,c.id)
   }
   invalidateDB(db,doc)
 }

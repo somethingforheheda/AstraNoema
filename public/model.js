@@ -1434,6 +1434,18 @@ function renameOption(doc, db, c, old, next) {
   invalidateDB(db, doc);
   return true;
 }
+function reconcileViewColumn(v, id, type) {
+  if (v.chartValue === id && (!type || !["number", "formula", "rollup"].includes(type))) {
+    delete v.chartValue;
+    delete v.chartAgg;
+  }
+  if (!type || type === "file") {
+    if (v.group === id) delete v.group;
+    if (v.subGroup === id) delete v.subGroup;
+  }
+  if (v.date === id && type !== "date") delete v.date;
+  if (v.preview === id && type !== "file") delete v.preview;
+}
 function removeColumn(doc, db, c) {
   if (c.type === "title") return;
   db.columns = db.columns.filter((x) => x.id !== c.id);
@@ -1449,7 +1461,8 @@ function removeColumn(doc, db, c) {
     v.hidden = (v.hidden || []).filter((id) => id !== c.id);
     if (v.columnOrder) v.columnOrder = v.columnOrder.filter((id) => id !== c.id);
     for (const k of ["widths", "wrap", "calc"]) delete v[k]?.[c.id];
-    for (const k of ["freeze", "group", "subGroup", "date", "chartValue"]) if (v[k] === c.id) delete v[k];
+    if (v.freeze === c.id) delete v.freeze;
+    reconcileViewColumn(v, c.id);
   }
   invalidateDB(db, doc);
 }
@@ -1814,4 +1827,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeDatabase, activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, mirrorOccupied, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, remapLanes, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}
+export {activeDatabase, activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, mirrorOccupied, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, reconcileViewColumn, recordTree, referencedTables, remapLanes, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}
