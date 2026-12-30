@@ -18,46 +18,44 @@ async function callApi(base, headers, action, fields = {}) {
 }
 
 async function selectIn(page, selector, needle) {
-  const ok = await page.evaluate(({ selector, needle }) => {
-    const el = document.querySelector(selector)
-    if (!el) return false
-    el.focus({ preventScroll: true })
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-    let node
-    while ((node = walker.nextNode())) {
-      const idx = node.data.indexOf(needle)
-      if (idx >= 0) {
-        const r = document.createRange()
-        r.setStart(node, idx)
-        r.setEnd(node, idx + needle.length)
-        const s = getSelection()
-        s.removeAllRanges()
-        s.addRange(r)
-        document.dispatchEvent(new Event('selectionchange'))
-        return true
+  // selectionchange is debounced. The previous toolbar can still be visible
+  // while the new selection is already in the DOM, especially on a busy runner.
+  const previous = await page.evaluateHandle(() => document.querySelector('#format .format-bar'))
+  try {
+    const selection = await page.evaluate(({ selector, needle }) => {
+      const el = document.querySelector(selector)
+      if (!el) return
+      el.focus({ preventScroll: true })
+      const r = document.createRange()
+      if (needle === undefined) r.selectNodeContents(el)
+      else {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        let node
+        while ((node = walker.nextNode())) {
+          const idx = node.data.indexOf(needle)
+          if (idx < 0) continue
+          r.setStart(node, idx)
+          r.setEnd(node, idx + needle.length)
+          break
+        }
+        if (!node) return
       }
+      const s = getSelection()
+      s.removeAllRanges()
+      s.addRange(r)
+      document.dispatchEvent(new Event('selectionchange'))
+      return el.closest('.code-block') ? 'code' : 'rich'
+    }, { selector, needle })
+    assert.ok(selection, `unable to select "${needle ?? 'all'}" inside ${selector}`)
+    if (selection === 'rich') {
+      await page.waitForFunction(old => {
+        const bar = document.querySelector('#format .format-bar')
+        return !!bar && bar !== old
+      }, previous)
     }
-    return false
-  }, { selector, needle })
-  assert.equal(ok, true, `unable to select "${needle}" inside ${selector}`)
-  await delay(130)
-}
-
-async function selectWholeElement(page, selector) {
-  const ok = await page.evaluate((selector) => {
-    const el = document.querySelector(selector)
-    if (!el) return false
-    el.focus({ preventScroll: true })
-    const r = document.createRange()
-    r.selectNodeContents(el)
-    const s = getSelection()
-    s.removeAllRanges()
-    s.addRange(r)
-    document.dispatchEvent(new Event('selectionchange'))
-    return true
-  }, selector)
-  assert.equal(ok, true, `unable to select all inside ${selector}`)
-  await delay(130)
+  } finally {
+    await previous.dispose()
+  }
 }
 
 test('inline color clearing, partial mark splitting, inline-code toggling, and protected spans work across paragraphs and simple tables', { timeout: 60000 }, async () => {
@@ -185,7 +183,7 @@ test('inline color clearing, partial mark splitting, inline-code toggling, and p
       await page.locator('#format .format-bar button[aria-label="颜色"]').click()
       await saved(() => page.locator('#pop .palette-row[aria-label="蓝色文字"]').click())
       assert.deepEqual(await links.allTextContents(), ['KeepLink'], 'no empty link clones at either boundary')
-      await selectWholeElement(page, '[data-bid="f_protect"] .rich')
+      await selectIn(page, '[data-bid="f_protect"] .rich')
       await page.locator('#format .format-bar button[aria-label="颜色"]').click()
       await saved(() => page.locator('#pop .palette-reset button').click())
       const protectHtml = await page.locator('[data-bid="f_protect"] .rich').innerHTML()
@@ -366,7 +364,7 @@ test('code blocks outdent on Shift+Tab, indent multi-line selections without wip
       await saved(() => page.keyboard.press(`${modKey}+z`))
 
       // 3. Multi-line select all -> Tab indents every line without wiping code; immediate Shift+Tab reverses it.
-      await selectWholeElement(page, '[data-bid="c_blk"] .rich')
+      await selectIn(page, '[data-bid="c_blk"] .rich')
       await saved(() => page.keyboard.press('Tab'))
       assert.equal(await code.innerHTML(), '  function demo() {<br>      return 1<br>    }')
       await saved(() => page.keyboard.press('Shift+Tab'))
