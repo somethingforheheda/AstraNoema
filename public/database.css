@@ -611,6 +611,7 @@
 .db-cell.in-fill-preview{background:color-mix(in srgb,var(--blue) 14%,transparent);box-shadow:inset 0 0 0 1px dashed var(--line-blue)}
 /* Board column scrolling, Calendar spans, Timeline scaling/resize, Form validation */
 .board-cards-scroll{max-height:calc(100dvh - 240px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:2px 1px}
+.board-cards-scroll>.record-card{flex-shrink:0}
 .board-cards-scroll.board-vscroll{display:block;position:relative;min-height:120px}
 .vlayout-scroll{position:relative;overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch;width:100%}
 .list-vscroll{padding-left:var(--bleed);margin-left:calc(-1 * var(--bleed));width:calc(100% + var(--bleed));box-sizing:border-box}

@@ -401,6 +401,11 @@ test('Markdown and HTML export preserve nested numbering, indented code fences, 
     const now = Date.now()
     const head = (await callApi(base, authenticated, 'sync')).json
     const dbId = 'db_swim'
+    const extra = Array.from({ length: 17 }, (_, i) => ({
+      id: 'task_' + i, title: '需要换行的长标题，确认图标、文字和属性都不会被卡片底部裁掉 ' + i,
+      parent: 'swim_pg', db: dbId, props: { c_st: '进行中', c_pr: 'P0' },
+      blocks: [{ id: 'body_' + i, type: 'text', html: '' }], created: now, updated: now,
+    }))
     await callApi(base, authenticated, 'commit', {
       since: head.rev,
       access: head.access,
@@ -417,12 +422,13 @@ test('Markdown and HTML export preserve nested numbering, indented code fences, 
               { id: 'c_st', type: 'status', name: '状态', width: 130, options: [{ name: '待处理', color: 'red' }, { name: '进行中', color: 'blue' }] },
               { id: 'c_pr', type: 'select', name: '优先级', width: 120, options: [{ name: 'P0', color: 'red' }, { name: 'P1', color: 'orange' }] },
             ],
-            order: ['sr1', 'sr2', 'sr3'],
+            order: ['sr1', 'sr2', 'sr3', ...extra.map(p => p.id)],
             templates: [],
-            seq: 3,
+            seq: 3 + extra.length,
           },
         },
         pages: {
+          ...Object.fromEntries(extra.map(p => [p.id, p])),
           exp_pg: {
             id: 'exp_pg',
             title: '导出回归',
@@ -533,6 +539,13 @@ test('Markdown and HTML export preserve nested numbering, indented code fences, 
       // Board view with subGroup: clicking primary column header folds/unfolds every swimlane column cleanly.
       await page.goto(base + '/#/swim_pg')
       await page.locator('.board-swimlanes').waitFor({ state: 'visible' })
+      const column = page.locator('.board-cards-scroll').filter({ has: page.locator('[data-row="sr2"]') })
+      const heights = await column.evaluate(el => ({
+        scrollable: el.scrollHeight > el.clientHeight,
+        cards: el.querySelectorAll('.record-card').length,
+        clipped: [...el.querySelectorAll('.record-card')].filter(card => card.scrollHeight > card.clientHeight + 1).length,
+      }))
+      assert.deepEqual(heights, { scrollable: true, cards: 18, clipped: 0 })
       const readSwim = () => page.evaluate(() => {
         const heads = Array.from(document.querySelectorAll('.board-lane-headers .board-head-col'))
         const btn0 = heads[0].querySelector('.group-label')
