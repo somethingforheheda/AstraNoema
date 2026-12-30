@@ -813,6 +813,69 @@
 
 **预期**　`FREQ=YEARLY` 搭配 `BYMONTHDAY` 且未指定 `BYMONTH` 时，应按 RFC 5545 默认继承 `DTSTART` 所在月份（3 月），仅在每年 3 月 15 日生成 1 条日程。
 
+### BUG-068 · P1 · 个人单机模式通过「页面历史」恢复版本时未归一化分栏，导致残留半屏空白幽灵列
+
+2026-12-30 · [c94a17c][c-c94a17c] · 单机私有模式（`server.py private`）/ 单机浏览器模式（`server.py browser`）· Chromium · [单机页面历史](web/history.ts) · [团队页面历史](client/page-history.ts)
+
+1. 在个人单机模式（`private` 或 `browser`）新建页面，使用 `/columns` 建立两栏布局：左栏创建或转为子页面「左栏子页待转」，右栏输入文本「右栏保留正文V1」，等待自动保存为历史版本 v1。
+2. 通过左栏子页面块的区块菜单点击「删除 → 移到回收站」删除该子页，确认页面拆解分栏并恢复整行宽度（保存为 v2，DOM 中无 `.columns-2`）。
+3. 打开「更多操作 → 页面历史」，选中 v1，点击「恢复本页 → 恢复」。
+
+**实际**　`web/history.ts` 的 `restoreContent()` 在恢复旧快照时仅跳过已不在当前页的 `page` / `database` 块（并将新增保留块直接 `next.push(...stillPresent.values())`），全程未调用 `normalizeColumnGroups(next)`。恢复 v1 后，右栏文本块仍携带着孤立的 `columns` 与 `side: 1` 写回文档，在 `private` 与 `browser` 两种单机模式下均持久化并渲染出左侧宽 321px、0 个区块的空白左栏幽灵双栏（对照：团队版 `client/page-history.ts` 在恢复前后均调用 `normalizeColumnGroups()`，相同场景下 Rust / Python 双后端均正确拆解分栏、`.columns-2` 为 `0`）。
+
+**预期**　单机模式的 `restoreContent()` 应在重建区块列表后与团队版一致执行 `normalizeColumnGroups()`（并对合并后的单侧保留块清理残留分栏字段），避免恢复历史版本产生空白幽灵列。
+
+### BUG-069 · P1 · 关联页面移入回收站期间保存任意无关侧边栏或动态集合设置后，原动态集合、固定页面与固定数据库视图被永久清除
+
+2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [侧边栏逻辑](client/sidebar.ts) · [动态集合](web/collections.ts) · [Python 侧边栏](team/sidebar.py) · [Rust 偏好投影](rust/boundless-team/src/projection.rs) · [Rust 侧边栏保存](rust/boundless-team/src/preferences.rs)
+
+1. 准备三个页面并分别建立侧边栏引用：新建基于「待测集合父页」的动态集合「待测树集合」（范围选「指定页面下的内容」）；将「待测固定页」固定为侧边栏快捷方式；将「待测视图库页」中的数据库视图「待测表格」固定到侧边栏。
+2. 对照组：将另三页（含对应的「对照树集合」、固定页与固定视图）移入回收站后不改动侧边栏，直接从回收站恢复三页——此时「对照树集合」、固定页快捷方式与固定视图全部完整恢复。
+3. 触发组：将「待测集合父页」「待测固定页」「待测视图库页」移入回收站；期间仅在侧边栏点击「新建动态集合」创建一个完全无关的「新全部集合」（范围「全部页面」）并保存（或在「自定义侧边栏」执行任意无关调整后点「完成」）。
+4. 从回收站恢复「待测集合父页」「待测固定页」「待测视图库页」，刷新后查看侧边栏与动态集合。
+
+**实际**　页面在回收站期间（或协作者暂时撤权/误删共享页期间），服务端 `visible_layout()` 会把引用了不可见页面的动态集合、`page:` 快捷方式与 `view:` 固定视图从下发给前端的 `sidebar` 中剔除；随后前端无论是保存一个无关动态集合（`client/sidebar.ts` 的 `saveCollections()` 会同时把已剔除的 `tabs: currentTabs()` 与 `collections` 一并提交 `sidebar-save`），还是自定义侧边栏保存任意修改，Python（`team/sidebar.py` `save_layout()`）与 Rust（`rust/boundless-team/src/preferences.rs` `sidebar()`）均用前端提交的过滤结果整份覆盖数据库中的 `users.prefs.sidebar`。结果从回收站恢复三页后，「待测树集合」、固定页与固定数据库视图在双后端均被静默永久清除（对照：个人单机模式 `web/collections.ts` 读取未过滤的 `pref.collections`，同样在回收站期间新建无关动态集合并恢复原父页后，「单机树集合」完整保留）。
+
+**预期**　当侧边栏配置或动态集合仅因目标页面暂时进入回收站或临时权限变动而被投影隐藏时，保存其他无关的动态集合或侧边栏布局不应覆盖删除这些被隐藏的条目，原页面恢复后应可重新显示。
+
+### BUG-070 · P1 · 侧边栏已固定的数据库视图被删除后残留不可见幽灵项，无法清理并永久占满选项卡的 3 个固定视图配额
+
+2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [侧边栏逻辑](client/sidebar.ts) · [Python 侧边栏](team/sidebar.py) · [Rust 偏好投影](rust/boundless-team/src/projection.rs) · [Rust 侧边栏保存](rust/boundless-team/src/preferences.rs)
+
+1. 在活跃页面「配额页」建立一个含 5 个视图（「视图一」「视图二」「视图三」「保留视图四」「备用视图五」）的内嵌数据库。
+2. 切到侧边栏「日程」选项卡（初始有 0 个固定视图），将「视图一」「视图二」「视图三」全部通过视图菜单「固定到侧边栏」固定至该选项卡（侧边栏显示 3 个固定视图）。
+3. 保持「配额页」活跃不删除，通过数据库视图标签菜单依次点击「删除视图」删除「视图一」「视图二」「视图三」，刷新页面。
+4. 打开「自定义侧边栏」检查「日程」选项卡下是否可移除旧项；退出后右键/点击「保留视图四」标签菜单，点击「固定到侧边栏」。
+
+**实际**　删除这 3 个视图后：1）刷新前侧边栏未及时重绘仍短暂残留 3 个失效区块；2）刷新后正常侧边栏显示 0 个固定视图，进入「自定义侧边栏」时 `editGroup()` 跳过 `sectionInfo(key)` 返回空的项，同样显示 **0 个**固定视图且界面中没有任何移除入口；3）但服务端 `visible_layout()` 仅检查页面 ID 是否可见（`scope.role(pid) && !scope.hidden(pid)`）而不检查数据库块或视图是否存在，因此 `tabs[agenda].sections` 永久残留 3 条失效 `view:<pid>:<bid>:<vid>` 键；4）此时点击「保留视图四 → 固定到侧边栏」在前端被立即拦截并弹出提示「每个选项卡最多固定三个数据库视图」（直接调用 `sidebar-save` 在 Rust 与 Python 双后端也均返回 `422 每个选项卡最多固定三个视图`），导致该选项卡在表面空无一物的情况下永久无法再固定任何数据库视图（对照：切到干净的「对话」选项卡固定「保留视图四」立即成功）。
+
+**预期**　删除数据库视图（或删除内嵌数据库块）后，对应失效的 `view:` 固定键应被自动清理、不计入 3 个固定视图配额，或在「自定义侧边栏」中展示为失效占位项允许用户移除。
+
+### BUG-071 · P1 · 简单表格单元格内键入 `@` 无法唤起提及菜单，且表格内的 `@成员` 提及在双后端均不会触发收件箱通知
+
+2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [简单表格](web/simple.ts) · [编辑器命令](web/editor.ts) · [Python 讨论与通知](team/social.py) · [Rust 讨论与通知](rust/boundless-team/src/social.rs)
+
+1. 创建包含简单表格块的页面「表格提及页」和包含普通文本块的对照页「段落提及页」，均以编辑权限（`role: 4`）共享给成员「Bob」。
+2. 在「段落提及页」正文末尾键入 ` @`，观察弹出菜单并点选「Bob」保存（对照）。
+3. 在「表格提及页」点击简单表格数据单元格（`data-coord="1-1"`）并在末尾键入 ` @`，观察是否弹出提及菜单。
+4. 再通过协作接口向该单元格写入合法的成员提及节点 `<span data-person="<Bob ID>" class="bl-user-mention" contenteditable="false">@Bob</span>`，刷新查看表格渲染效果，并检查「Bob」的收件箱通知。
+
+**实际**　1）前端交互：`web/simple.ts` 未接入 `editorCommands.mention`，在简单表格单元格内键入 `@` 完全不会弹出提及菜单（无法 `@成员`、`@页面` 或 `@今天`），而对照普通段落立即弹出成员列表并可插入提及胶囊；2）后端通知：即便表格单元格内已写入标准 `data-person` 节点且浏览器正常渲染为 `@Bob` 提及胶囊（`team/inline_refs.py` 与 `rust/boundless-team/src/refs.rs` 亦会处理表格单元格中的 `data-person`），Python（`team/social.py` `notify_edits()`）与 Rust（`rust/boundless-team/src/social.rs` `mentions()`）均只扫描 `b["html"]` 而忽略 `b["cells"]`，导致「Bob」收到 `0` 条表格提及通知（对照普通段落收到 `1` 条 `mention` 通知）。
+
+**预期**　简单表格单元格（`.simple-edit`）作为富文本编辑区应与普通段落一致支持键入 `@` 唤起提及菜单；同时 Rust 与 Python 后端的 `notify_edits()` 应扫描简单表格 `b["cells"]` 中的 `data-person` 提及并向被提及协作者发送收件箱通知。
+
+### BUG-072 · P2 · 通过「编辑评论」向已有评论补充 `@成员` 提及后，被提及协作者不会收到收件箱通知
+
+2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [评论面板](client/social.ts) · [Python 评论接口](team/social.py) · [Rust 评论接口](rust/boundless-team/src/social.rs)
+
+1. 将页面以编辑权限（`role: 4`）共享给成员「Bob」，打开页面右侧「讨论」面板，先发送一条不含提及的评论「初版无提及评论」。
+2. 点击该评论右上角「评论操作 → 编辑评论」，将内容修改为「补充提及 @Bob 请查看」并保存，随后检查「Bob」的收件箱通知。
+3. 对照组：在同页讨论框直接新建并发送一条含 `@Bob` 的评论「新建评论通知 @Bob」，再次检查「Bob」的收件箱。
+
+**实际**　通过「编辑评论」补充 `@Bob` 后评论正文更新成功（返回 `200`），但 Python（`team/social.py` `edit-comment`）与 Rust（`rust/boundless-team/src/social.rs` `edit-comment`）仅执行 `UPDATE discussion SET body=?, updated=?`，未解析编辑后新增的 `@成员` 提及，导致「Bob」在双后端均收到 `0` 条 `mention` 通知（对照直接新建评论立即送达 `1` 条 `mention` 通知，且编辑页面正文补充 `@成员` 时 `notify_edits` 也会补发新增提及通知）。
+
+**预期**　编辑评论补充新的 `@成员` 提及时，应与编辑页面正文保持一致，计算新增提及集合并向新被提及的协作者发送收件箱 `mention` 通知（避免重复通知原评论已提及成员）。
+
 [baseline]: https://github.com/somethingforheheda/AstraNoema/commit/2966c687062e23b7d79c3ec14e6a4b88c01b452c
 [c-0061c88]: https://github.com/somethingforheheda/AstraNoema/commit/0061c88d289f28405f6b5833c754829b31b3cbb8
 [c-4d3dd37]: https://github.com/somethingforheheda/AstraNoema/commit/4d3dd37615782793db05c5334d19accd197c00aa
@@ -826,3 +889,4 @@
 [c-3c94b03]: https://github.com/somethingforheheda/AstraNoema/commit/3c94b030ebe04a9c1191f6a00ed3011acd82ad2b
 [c-4f5ca00]: https://github.com/somethingforheheda/AstraNoema/commit/4f5ca0070db6ac4faa5a4dff4577de3a40426c48
 [c-8795c75]: https://github.com/somethingforheheda/AstraNoema/commit/8795c75a4a8b709c4e5a9dc3f0412c59c771cc88
+[c-c94a17c]: https://github.com/somethingforheheda/AstraNoema/commit/c94a17c8503cb0a4cd3e46dac4caae5d3821e09d
