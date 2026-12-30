@@ -348,9 +348,94 @@
 
 **预期**　工作区可读 ZIP 导出再导入时，应保留含逗号的多选选项完整性，不拆分原标签名。
 
+### BUG-030 · P1 · 词组中局部加粗、设色、行内代码或加链接后，全局搜索 `⌘K` 漏搜整词且摘要插入多余空格
+
+2026-12-30 · [3c4835d][c-3c4835d] · 团队版（Rust / Python）· Chromium · [正文提取](web/model.ts) · [服务端延迟搜索](rust/boundless-team/src/page_search.rs)
+
+1. 在页面正文输入连续词组「前端架构评审文档」，选中中间两字「架构」按 `⌘B` 加粗（保存为 `前端<b>架构</b>评审文档`，界面渲染无任何空格）；另加包含局部设色（`Java<span class="color-red">Script</span>Guide`）、局部行内代码（`第<code>1</code>章`）或局部链接（`<a href="https://example.com">星念</a>笔记`）的段落。
+2. 按 `⌘K` 打开全局搜索，分别搜索整词「前端架构评审文档」「JavaScriptGuide」「第1章」「星念笔记」。
+3. 再搜索子词「架构」，观察结果摘要文本。（同样可在 1000+ 页 Rust 延迟加载工作区的未加载页上触发 `page-matches` 验证。）
+
+**实际**　`stripHtmlToText`（`web/model.ts`）和 Rust 延迟检索 `extract`（`page_search.rs`）均将所有 HTML 标签替换为空格 `' '`，把无空格的行内格式词组拆成 `前端 架构 评审文档`、`Java Script Guide`、`第 1 章`、`星念 笔记`。搜索完整词组全部返回 0 结果，搜索子词时摘要也插入了原本不存在的多余空格。
+
+**预期**　仅 `<br>` 等换行标签转为空格，行内格式标签（`<b>`/`<span>`/`<code>`/`<a>` 等）剥离时不插入空格；局部设置样式后仍能搜到完整词组且摘要不出现多余空格。
+
+### BUG-031 · P1 · `@mention` 提及的目标页面改名后，全局搜索 `⌘K` 按新标题搜不到引用页，反而仍按旧标题误命中并展示过期摘要
+
+2026-12-30 · [3c4835d][c-3c4835d] · 团队版（Rust / Python）· Chromium · [搜索文本提取](web/model.ts) · [富文本引用渲染](web/rich.ts)
+
+1. 新建页面「旧项目代号Alpha」；在另一页面「提及引用源页」中通过 `@` 提及该页（正文显示「详见 旧项目代号Alpha 排期」）。
+2. 打开「旧项目代号Alpha」，将页面标题改为「新项目代号Beta」并保存；回到「提及引用源页」确认正文已实时更新显示为「详见 新项目代号Beta 排期」。
+3. 按 `⌘K` 打开全局搜索，分别搜索「新项目代号Beta」和「旧项目代号Alpha」。
+
+**实际**　搜索「新项目代号Beta」仅命中目标页本身，漏掉了视觉上明确显示该新标题的「提及引用源页」；而搜索已不存在的「旧项目代号Alpha」反而命中「提及引用源页」，并展示过期摘要「详见 旧项目代号Alpha 排期」。原因是 `pageSearchText` 直接提取存储 HTML 文本，未像 `fillRich` 一样按 `a[data-ref]` 解析目标页当前标题。
+
+**预期**　提取搜索文本与摘要时应按当前目标页标题解析 `a[data-ref]` 提及标签，改名后按新标题可搜到全部引用页，且不再按旧标题误命中。
+
+### BUG-032 · P1 · 数据库「关联」目标记录移入回收站后，单元格已隐藏该项，但库内搜索、全局搜索 `⌘K` 与无障碍标签仍继续匹配并暴露已删记录标题
+
+2026-12-30 · [3c4835d][c-3c4835d] · 团队版（Rust / Python）· Chromium · [库内搜索](engine/query.ts) · [属性展示](web/model.ts) · [表格单元格](web/database-cells.ts)
+
+1. 建立「任务库」关联「项目库」，让记录「发布引擎」同时关联「在线项目Omega」和「已删项目Zeta」。
+2. 将「已删项目Zeta」移入回收站，回到「任务库」表格查看「发布引擎」的关联单元格（界面仅显示「在线项目Omega」，公式中 `prop("关联项目")` 也已自动过滤已删记录）。
+3. 在「任务库」工具栏搜索框输入「已删项目Zeta」，并按 `⌘K` 全局搜索「已删项目Zeta」（在小工作区与 350+ 页 Worker 索引下均执行），同时检查单元格 `aria-label`。
+
+**实际**　单元格视觉上已隐藏「已删项目Zeta」，但 `engine/query.ts`、`display()`（`web/model.ts`）和 `formatAriaCellValue`（`web/database-cells.ts`）均未过滤 `trashed(doc, target)`：库内搜索与全局搜索 `⌘K` 仍命中「发布引擎」（摘要直接暴露 `在线项目Omega, 已删项目Zeta`），单元格 `aria-label` 也仍保留「已删项目Zeta」。
+
+**预期**　移入回收站的关联目标记录在库内搜索、全局搜索 `⌘K`、摘要与无障碍标签中均应与界面显示和公式求值保持一致，不再被匹配或暴露。
+
+### BUG-033 · P1 · 数据库「汇总（Rollup）」对人员列或关联列选择「显示原始值/显示唯一值」时，界面、库内搜索与全局搜索 `⌘K` 全部暴露内部 ID，导致按成员名或页面标题搜不到
+
+2026-12-30 · [3c4835d][c-3c4835d] · 团队版（Rust / Python）· Chromium · [汇总求值与展示](web/model.ts) · [库内搜索](engine/query.ts)
+
+1. 建立三级关联数据库：「团队库」（记录「核心研发组AlphaTeam」）←「项目库」（记录「在线项目Omega」，含人员列「负责人 = Contributor」与关联列「归属团队 = 核心研发组AlphaTeam」）←「任务库」（记录「发布引擎」，关联「在线项目Omega」）。
+2. 在「任务库」新建两个汇总列（聚合方式选「显示原始值」或「显示唯一值」）：分别汇总「项目库」的「负责人」（人员列）和「归属团队」（关联列）。
+3. 查看「任务库」表格显示，并在库内搜索框及全局搜索 `⌘K` 中分别搜索「Contributor」「AlphaTeam」以及对应的内部 ID。
+
+**实际**　两个汇总列在界面上直接显示原始内部 ID（如 24 位用户 ID 与页面 ID `r_team_1`），而不是「Contributor」与「核心研发组AlphaTeam」；在库内搜索和全局搜索 `⌘K` 中搜成员名「Contributor」或团队名「AlphaTeam」均无法命中「发布引擎」，只有输入内部 ID 才能命中且摘要暴露原始 ID。
+
+**预期**　对人员列与关联列执行「显示原始值/显示唯一值」汇总时，界面展示、无障碍文本、库内搜索与全局搜索 `⌘K` 都应解析为成员显示名与目标页面标题（同时过滤已移入回收站的页面）。
+
+### BUG-034 · P2 · 简单表格单元格内的内部页面链接/`@mention` 不计入目标页的「反向链接」
+
+2026-12-30 · [3c4835d][c-3c4835d] · 团队版（Rust / Python）· Chromium · [反向链接统计](web/editor.ts) · [Worker 反链索引](client/search-core.ts)
+
+1. 新建目标页面「表格反链目标页」并复制其页面链接（`.../#/目标页ID`）。
+2. 在「段落对照链接页」的正文段落中插入指向该页的链接；在「含简单表格链接页」的简单表格单元格中选中文字，通过悬浮格式栏「链接」按钮填入同一页面链接并保存（或导入含内部页面链接的 Markdown 表格）。
+3. 打开「表格反链目标页」，查看页头「反向链接」计数及展开列表（分别在常规工作区与 350+ 页 Worker 工作区验证）。
+
+**实际**　目标页仅显示「1 个反向链接」（「段落对照链接页」），完全漏掉了在简单表格单元格内链接到它的「含简单表格链接页」（350+ 页 Worker 场景下若仅有表格链接则显示 0 个反向链接）。`web/editor.ts` 与 `IncomingLinks.index`（`client/search-core.ts`）均只扫描 `b.page` 与 `b.html`，未扫描 `b.cells`。
+
+**预期**　常规扫描与 Worker 反链索引都应同步扫描简单表格 `b.cells` 中的内部链接与 `data-ref` 提及，计入目标页的「反向链接」。
+
+### BUG-035 · P2 · 数据库列表、看板等非表格视图在库内搜索框输入时，协作者修改该库任意记录会重建视图并踢掉搜索框焦点
+
+2026-12-30 · [3c4835d][c-3c4835d] · 团队版（Rust / Python）· Chromium · [数据库增量刷新](web/database.ts)
+
+1. 打开包含「表格」「列表」「看板」三个视图的共享数据库。
+2. 对照组：在「表格」视图点击搜索按钮，输入关键词「发布」并保持光标停留在搜索框中；另一端协作者修改该库任意一条记录的任意字段并保存。确认同步到达后搜索框仍保持焦点。
+3. 切换到「列表」视图（或「看板」视图），同样打开库内搜索框输入「发布」并保持光标聚焦；协作者再次修改该库任意一条记录的任意字段并保存。
+
+**实际**　同步到达时，`web/database.ts` 仅对 `v.layout === 'table'` 走了原地保留工具栏的快速路径；「列表」「看板」等非表格视图会执行 `root.replaceWith(next)` 整块替换 DOM，搜索框焦点立即丢失并掉回 `BODY`，打断正在进行的搜索输入。
+
+**预期**　协作者更新记录数据时，列表、看板、画廊等非表格视图也应保留库内搜索框焦点与光标位置，仅刷新匹配结果区域。
+
+### BUG-036 · P2 · 数据库库内搜索框在中文输入法（IME）合成期未暂停筛选，键入拼音即刻误筛空表格
+
+2026-12-30 · [3c4835d][c-3c4835d] · 团队版（Rust / Python）· Chromium · [数据库搜索框](web/views.ts)
+
+1. 打开包含中文记录（如「发布引擎」）的数据库，点击工具栏搜索按钮。
+2. 对照组：按 `⌘K` 打开全局搜索并用中文输入法键入拼音 `fabu`（不选词上屏），确认全局搜索会在合成期暂停，不以原始拼音误筛。
+3. 回到数据库工具栏搜索框，用中文输入法触发合成态（`compositionstart`）并键入拼音 `fabu`（尚未选词上屏），停顿 150ms 观察列表变化，再确认上屏「发布」。
+
+**实际**　`web/views.ts` 中库内搜索框的 `oninput` 回调未检查 `event.isComposing` / `isComposingInput`，键入拼音 `fabu` 约 20ms 后立即以 `fabu` 重绘表格，把原本匹配的记录瞬间清空为 0 条并闪出空状态，选词上屏后才重新出现。
+
+**预期**　数据库工具栏搜索框应与全局搜索 `⌘K` 一致，在输入法合成期间跳过筛选重绘，待 `compositionend` 确认上屏后再执行查询。
+
 [baseline]: https://github.com/somethingforheheda/AstraNoema/commit/2966c687062e23b7d79c3ec14e6a4b88c01b452c
 [c-0061c88]: https://github.com/somethingforheheda/AstraNoema/commit/0061c88d289f28405f6b5833c754829b31b3cbb8
 [c-4d3dd37]: https://github.com/somethingforheheda/AstraNoema/commit/4d3dd37615782793db05c5334d19accd197c00aa
 [c-d59b371]: https://github.com/somethingforheheda/AstraNoema/commit/d59b37116638da6fd4f564d404870388221c1ca1
 [c-5c5d12b]: https://github.com/somethingforheheda/AstraNoema/commit/5c5d12b31ec62c9646c7f8fe5ac5402a41b5e7dc
 [c-72f44c8]: https://github.com/somethingforheheda/AstraNoema/commit/72f44c8a92cb7d3f373e2778209cf3e9e18d7122
+[c-3c4835d]: https://github.com/somethingforheheda/AstraNoema/commit/3c4835d3a13c5c16b5a45aa881260b3d71f8ee7d
