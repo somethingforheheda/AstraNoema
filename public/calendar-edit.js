@@ -22,7 +22,8 @@ function dateHandle(ctx, page, range, edge, cls, save) {
   const handle = span(cls + " " + edge);
   handle.dataset.tip = "";
   handle.tabIndex = 0;
-  handle.onclick = handle.ondblclick = stop;
+  handle.draggable = false;
+  handle.onclick = handle.ondblclick = handle.ondragstart = stop;
   const label = start ? L("\u8C03\u6574\u5F00\u59CB\u65E5\u671F", "Resize start date") : L("\u8C03\u6574\u7ED3\u675F\u65E5\u671F", "Resize end date");
   handle.setAttribute("aria-label", label + " \xB7 " + title(page));
   handle.setAttribute("role", "slider");

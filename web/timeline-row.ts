@@ -96,7 +96,7 @@ export function timelineRows(
     let anchor: number | undefined
     bar.addEventListener('pointerdown', ev => { anchor = columnAt(track, ev) })
     bar.addEventListener('dragstart', ev => {
-      if (!current(page, range)) { stop(ev); S.drag = null; return }
+      if (root.classList.contains('is-resizing') || !current(page, range)) { stop(ev); S.drag = null; return }
       move = { page, range, anchor: anchor ?? columnAt(track, ev) }
     })
     bar.addEventListener('dragend', () => { move = undefined; anchor = undefined })
@@ -110,6 +110,7 @@ export function timelineRows(
         const tip = span('timeline-resize-tip', '')
         tip.hidden = true
         bar.append(tip)
+        root.classList.add('is-resizing')
         const preview = (ev: PointerEvent) => {
           const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.time-track,.time-entry')
           if (!under || !root.contains(under) || !dayAt(track, ev)) {
@@ -127,6 +128,7 @@ export function timelineRows(
           return next
         }
         captureDateResize(handle, e, () => current(page, range), preview, () => {
+          root.classList.remove('is-resizing')
           tip.remove()
           place(bar, range)
         }, next => save(page, range, next))

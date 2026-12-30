@@ -12,7 +12,7 @@
   }
   .item,.side-page,.page-open,.nav-btn,.record-list,.record-card,.page-link,.upload-btn,.card-add{--press:.988}
   .icon-btn,.page-emoji,.side-ico,.emoji-btn,.tick,.marker{--press:.9}
-  :is(.record-card,.record-list):has(:is(button,input,.card-prop):active),.side-page:has(button:active){--press:1}
+  :is(.record-card,.record-list):has(:is(button,input,.card-prop):active),.side-page:has(button:active),.time-entry:has(.time-handle:active),.record-calendar:has(.calendar-resize:active){--press:1}
   .knob{transition:transform 225ms var(--release),width 150ms var(--settle)}
   .switch{transition:background-color 180ms ease,box-shadow 170ms var(--settle)}
   [role=switch]:not(:disabled):hover .switch{box-shadow:0 0 0 3px color-mix(in srgb,var(--text) 8%,transparent)}

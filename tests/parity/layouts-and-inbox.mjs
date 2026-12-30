@@ -576,9 +576,34 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
         const bar = page.locator(`.database .time-row[data-row="${rOwner}"] .time-entry`)
         const rightHandle = bar.locator('.time-handle.right')
         await rightHandle.waitFor({ state: 'visible' })
-        // The view slides further than half the width of a resize handle.
-        // Resolve the pointer target after the canvas settles, before reading its coordinates.
-        await rightHandle.hover()
+        // Wait for the .db-canvas entrance slide and any CSS transitions to finish before
+        // measuring the 7px handle; Playwright's 2-rAF stability check can return while a
+        // compositor-driven WAAPI animation is still pending its first frame, or retry into
+        // inline:'start' and scroll the handle behind the sticky .time-name column.
+        const settledHandleCenter = async () => {
+          await rightHandle.evaluate(async (el) => {
+            const scope = el.closest('.database') || document.body
+            for (let pass = 0; pass < 4; pass++) {
+              const running = scope
+                .getAnimations({ subtree: true })
+                .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+              if (!running.length) break
+              await Promise.all(running.map((a) => a.finished.catch(() => {})))
+            }
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          })
+          await rightHandle.scrollIntoViewIfNeeded()
+          const box = await rightHandle.boundingBox()
+          assert.ok(box && box.width > 0 && box.height > 0, 'right resize handle must have bounding box')
+          const x = box.x + box.width / 2
+          const y = box.y + box.height / 2
+          const hit = await rightHandle.evaluate((el, pt) => {
+            const target = document.elementFromPoint(pt.x, pt.y)
+            return target === el || el.contains(target)
+          }, { x, y })
+          assert.ok(hit, 'right resize handle center must receive pointer events')
+          return { x, y }
+        }
 
         const origGridCol = await bar.evaluate((el) => el.style.gridColumn)
         let cancelCommits = 0
@@ -590,11 +615,9 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
           }
         }
         page.on('request', trackCommit)
+        let pressed = false
         try {
-          const box = await rightHandle.boundingBox()
-          assert.ok(box, 'right resize handle must have bounding box')
-          const startX = box.x + box.width / 2
-          const startY = box.y + box.height / 2
+          const { x: startX, y: startY } = await settledHandleCenter()
 
           // Real input creates an active primary pointer eligible for capture.
           // Keep its id for the cancellation event the browser API cannot send.
@@ -603,6 +626,7 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
           })
           await page.mouse.move(startX, startY)
           await page.mouse.down()
+          pressed = true
           await page.mouse.move(startX + 100, startY, { steps: 5 })
 
           // Preview tooltip and extended span must appear while dragging.
@@ -618,11 +642,13 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
           })
           await page.mouse.move(startX + 220, startY, { steps: 4 })
           await page.mouse.up()
+          pressed = false
 
           assert.equal(await page.locator('.database .timeline-resize-tip').count(), 0)
           assert.equal(await bar.evaluate((el) => el.style.gridColumn), origGridCol)
           assert.equal(cancelCommits, 0, 'pointercancel must never trigger a commit')
         } finally {
+          if (pressed) await page.mouse.up().catch(() => {})
           page.off('request', trackCommit)
         }
 
@@ -630,14 +656,19 @@ test('Board, form, timeline, rich links and notifications', async (t) => {
         assert.deepEqual(afterCancel.doc.pages[rOwner].props.due, { start: day05, end: day07 })
 
         // Positive control: normal pointerdown -> pointermove -> pointerup commits and survives reload.
-        const box2 = await rightHandle.boundingBox()
-        assert.ok(box2)
+        const { x, y } = await settledHandleCenter()
         await waitCommit(page, baseUrl, async () => {
-          const x = box2.x + box2.width / 2, y = box2.y + box2.height / 2
-          await page.mouse.move(x, y)
-          await page.mouse.down()
-          await page.mouse.move(x + 80, y, { steps: 6 })
-          await page.mouse.up()
+          let down = false
+          try {
+            await page.mouse.move(x, y)
+            await page.mouse.down()
+            down = true
+            await page.mouse.move(x + 80, y, { steps: 6 })
+            await page.mouse.up()
+            down = false
+          } finally {
+            if (down) await page.mouse.up().catch(() => {})
+          }
         })
         await page.reload({ waitUntil: 'domcontentloaded' })
         await waitForEditor(page, mainId)

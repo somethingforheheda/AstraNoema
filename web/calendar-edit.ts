@@ -39,7 +39,8 @@ export function dateHandle(
   const handle = span(cls + ' ' + edge)
   handle.dataset.tip = ''
   handle.tabIndex = 0
-  handle.onclick = handle.ondblclick = stop
+  handle.draggable = false
+  handle.onclick = handle.ondblclick = handle.ondragstart = stop
   const label = start ? L('调整开始日期', 'Resize start date') : L('调整结束日期', 'Resize end date')
   handle.setAttribute('aria-label', label + ' · ' + title(page))
   handle.setAttribute('role', 'slider')

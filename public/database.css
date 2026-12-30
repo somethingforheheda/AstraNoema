@@ -645,12 +645,13 @@
 .timeline-view .time-row{grid-template-columns:180px repeat(var(--days),minmax(var(--day-col,33px),1fr))}
 /* A one-day title must not resize every grid column underneath a drag. */
 .time-entry{position:relative;user-select:none;contain:inline-size}
+.timeline-view.is-resizing,.timeline-view.is-resizing *{cursor:ew-resize;user-select:none}
 .time-handle{touch-action:none;position:absolute;top:0;bottom:0;width:7px;cursor:ew-resize;z-index:3}
 .time-handle.left{left:0;border-radius:4px 0 0 4px}
 .time-handle.right{right:0;border-radius:0 4px 4px 0}
 .time-handle:hover{background:color-mix(in srgb,var(--blue) 45%,transparent)}
 .time-handle:focus-visible{outline:2px solid var(--line-blue);outline-offset:1px;background:color-mix(in srgb,var(--blue) 45%,transparent)}
-.timeline-resize-tip{position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);white-space:nowrap;padding:2px 7px;border-radius:4px;background:var(--pop);color:var(--fg);border:1px solid var(--border2);font-size:11px;box-shadow:var(--shadow);z-index:12}
+.timeline-resize-tip{position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);white-space:nowrap;padding:2px 7px;border-radius:4px;background:var(--pop);color:var(--fg);border:1px solid var(--border2);font-size:11px;box-shadow:var(--shadow);z-index:12;pointer-events:none}
 .chart-total{font-size:12px;font-weight:450;color:var(--muted)}
 .form-error{color:var(--red);font-size:12px;margin-top:4px}
 .form-feedback{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:7px;margin-bottom:14px;font-size:13px}
