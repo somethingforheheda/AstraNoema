@@ -2,7 +2,8 @@
 
 from . import site_admin, site_registry as registry, site_verification, storage_audit
 from .access import accept_site_user, credentials, eligible, identify, issue, username, verify
-from .core import Actor, ident, need, now, text, uid
+from .core import Actor, dump, ident, need, now, text, uid
+from .workspaces import portable_preferences
 
 
 def require_open(db, token):
@@ -76,12 +77,22 @@ def join(primary, m, token, actor_id):
     need(wid == "" or ident(wid), "请选择工作空间", 400)
     code = text(m.get("invite"), 90)
     with primary.db() as db:
-        registry.assert_actor(db, token, actor_id)
+        home = registry.assert_actor(db, token, actor_id)["home"] or ""
     target = primary.manager.resolve(wid)
+    # Resolve the authenticated account's home before entering the enrollment transaction.
+    with primary.manager.resolve(home).db() as db:
+        row = db.execute("SELECT prefs FROM users WHERE id=?", (actor_id,)).fetchone()
+        profile = portable_preferences(row[0]) if row else {}
+        photo = db.execute("SELECT version,png FROM portrait_images WHERE user=?", (actor_id,)).fetchone()
 
     def accept(db, main):
         u = registry.assert_actor(main, token, actor_id)
         result = accept_site_user(db, u["id"], u["username"], u["name"], code)
+        if result["created"]:
+            db.execute("UPDATE users SET prefs=? WHERE id=?", (dump(profile), actor_id))
+            if photo:
+                db.execute("INSERT OR REPLACE INTO portrait_images(user,version,png) VALUES(?,?,?)",
+                           (actor_id, photo["version"], photo["png"]))
         if wid:
             registry.index(main, u["id"], wid)
         redirect = f"/w/{wid}/" if wid else "/"

@@ -401,7 +401,11 @@ def groups(db, u):
             continue
         pending = [
             r[0]
-            for r in db.execute("SELECT user FROM space_requests WHERE space=? ORDER BY created", (s["id"],))
+            for r in db.execute(
+                "SELECT r.user FROM space_requests r JOIN users u ON r.user=u.id "
+                "WHERE r.space=? AND u.disabled=0 AND u.kind IN ('owner','admin','member') ORDER BY r.created",
+                (s["id"],),
+            ) if s["visibility"] == "closed" and r[0] not in users
         ]
         data.append(
             dict(
@@ -451,12 +455,14 @@ def manage(db, u, cmd, m):
             if disabled:
                 db.execute("DELETE FROM acl WHERE subject=?", (target,))
                 db.execute("DELETE FROM requests WHERE user=?", (target,))
+                db.execute("DELETE FROM space_requests WHERE user=?", (target,))
         else:
             kind = m.get("kind")
             need(u.kind == "owner" and kind in ("admin", "member", "guest"))
             db.execute("UPDATE users SET kind=? WHERE id=?", (kind, target))
             if kind == "guest":
                 db.execute("DELETE FROM membership WHERE user=?", (target,))
+                db.execute("DELETE FROM space_requests WHERE user=?", (target,))
                 revoke_links(db, creator=target)
                 db.execute("DELETE FROM invites WHERE creator=?", (target,))
         if cmd=="disable" or m.get("kind")=="guest":
@@ -476,6 +482,8 @@ def manage(db, u, cmd, m):
             db.execute(
                 "UPDATE spaces SET name=?,visibility=?,default_role=? WHERE id=?", (title, mode, role, sid)
             )
+            if mode != "closed":
+                db.execute("DELETE FROM space_requests WHERE space=?", (sid,))
         else:
             sid = uid()
             db.execute("INSERT INTO spaces VALUES(?,?,?,?,?,?)", (sid, title, u.id, mode, kind, role))

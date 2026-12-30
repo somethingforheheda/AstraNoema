@@ -286,6 +286,13 @@ pub fn sidebar(s: &Scope, m: &J) -> Result<J> {
         p["sidebar"]["collections"].clone()
     };
     restore_hidden(s, &p["sidebar"], &mut clean, m.get("collections").map(|_| &mut rules))?;
+    for tab in &clean {
+        ensure(tab["shortcuts"].items().len() <= 25 && tab["sections"].items().len() <= 25,
+               422, "含暂时隐藏的项目，每组最多 25 项")?;
+        ensure(map_strings(&tab["sections"]).filter(|k| k.starts_with("view:")).count() <= 3,
+               422, "含暂时隐藏的视图，每个选项卡最多固定三个视图")?;
+    }
+    ensure(rules.items().len() <= 32, 422, "含暂时隐藏的集合，最多 32 个动态集合")?;
     p["sidebar"] = json!({"version":v+1,"tabs":clean});
     if rules.is_array() {
         p["sidebar"]["collections"] = rules;

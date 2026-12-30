@@ -131,7 +131,12 @@ pub fn list(reg: &Registry, s: &Scope) -> Result<J> {
     }
     Ok(J::Array(items))
 }
-fn photo(db: &Db, id: &str) -> Result<Option<(String, Vec<u8>)>> {
+pub(crate) fn portable_preferences(db: &Db, id: &str) -> Result<J> {
+    let mut portable = prefs(db, id)?;
+    portable.map_mut()?.retain(|k, _| matches!(k.as_str(), "portrait" | "notify"));
+    Ok(portable)
+}
+pub(crate) fn photo(db: &Db, id: &str) -> Result<Option<(String, Vec<u8>)>> {
     Ok(db
         .query_row(
             "SELECT version,png FROM portrait_images WHERE user=?",
@@ -369,10 +374,7 @@ pub fn create(reg: &Registry, s: &Scope, m: &J) -> Result<J> {
         "SELECT username,salt,verifier,scheme FROM users WHERE id=? AND disabled=0 AND kind!='anonymous'",
         [&u.id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<Vec<u8>>>(1)?,
           r.get::<_,Option<Vec<u8>>>(2)?,r.get::<_,Option<String>>(3)?)))?;
-    let mut portable = prefs(s.db, &u.id)?;
-    portable
-        .map_mut()?
-        .retain(|k, _| matches!(k.as_str(), "portrait" | "notify"));
+    let portable = portable_preferences(s.db, &u.id)?;
     let home = PendingHome::new(&reg.primary)?;
     home.initialize(|db|{
         db.execute("INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,prefs,created) VALUES(?,?,?,'owner',?,?,?,0,?,?)",params![u.id,user,u.name,salt,ver,scheme,dump(&portable),now()])?;

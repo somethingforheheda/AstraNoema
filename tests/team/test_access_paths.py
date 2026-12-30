@@ -405,3 +405,39 @@ def test_neon_public_page_owner_actions_hidden_ancestors_and_transfer(server):
     for page in (pid, cid):
         sharing = post(peer, "sharing", page=page)
         assert sharing["owner"] == uid and uid not in sharing["grants"] and uid not in sharing["requests"]
+
+
+def test_neon_space_requests_expire_when_eligibility_changes(server):
+    app, owner, _ = server
+    first, second, third = [add(app, owner, name) for name in ("first", "second", "third")]
+    sid = post(owner, "space", name="Review", visibility="closed")["id"]
+    for user in (first, second, third):
+        post(user, "request-space", id=sid)
+    post(owner, "disable", user=post(first, "me")["user"]["id"], disabled=True)
+    post(owner, "role", user=post(second, "me")["user"]["id"], kind="guest")
+    requests = lambda: next(s for s in post(owner, "members")["spaces"] if s["id"] == sid)["requests"]
+    assert requests() == [post(third, "me")["user"]["id"]]
+    for visibility in ("open", "closed"):
+        post(owner, "space", id=sid, name="Review", visibility=visibility)
+        assert not requests()
+
+
+def test_neon_hidden_views_still_count_towards_pin_limit(server):
+    app, owner, _ = server
+    peer = add(app, owner, "pin.reader")
+    uid = post(peer, "me")["user"]["id"]
+    hidden = post(owner, "sync")["doc"]["home"]
+    other = post(peer, "sync")["doc"]["home"]
+    post(owner, "grant", page=hidden, target=uid, role=1)
+    tab = dict(id="home", name="Home", sections=[f"view:{hidden}:db:one"], shortcuts=[])
+    post(peer, "sidebar-save", version=0, tabs=[tab])
+    post(owner, "grant", page=hidden, target=uid, role=0)
+    choices = [f"view:{other}:db:v{i}" for i in range(3)]
+    post(peer, "sidebar-save", 422, version=1, tabs=[dict(tab, sections=choices)])
+    saved = post(peer, "sidebar-save", version=1, tabs=[dict(tab, sections=choices[:2])])
+    assert saved["tabs"][0]["sections"] == choices[:2]
+    post(owner, "grant", page=hidden, target=uid, role=1)
+    layout = post(peer, "sync")["sidebar"]
+    assert len(layout["tabs"][0]["sections"]) == 3
+    layout["tabs"][0]["name"] = "Renamed"
+    post(peer, "sidebar-save", **layout)

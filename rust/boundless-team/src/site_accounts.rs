@@ -172,8 +172,14 @@ fn accept(app: &App, h: &HeaderMap, m: &J) -> Result<J> {
     let wid = m["workspace"].as_str().ok_or_else(invalid)?;
     let invite = text(&m["invite"], 90, false)?;
     let mut p = app.reg.primary.db()?;
-    identity::assert_actor(&p, &app.cfg, h)?;
+    let actor = identity::assert_actor(&p, &app.cfg, h)?;
     let target = app.reg.resolve(wid)?;
+    let uid = actor["id"].s();
+    let home = app.reg.resolve(actor["home"].s())?;
+    let (profile, photo) = {
+        let source = home.db()?;
+        (workspaces::portable_preferences(&source, uid)?, workspaces::photo(&source, uid)?)
+    };
     let apply = |db: &Db, principal: &J| {
         let row = auth::accept_site_user(
             &target,
@@ -183,6 +189,15 @@ fn accept(app: &App, h: &HeaderMap, m: &J) -> Result<J> {
             principal["name"].s(),
             invite,
         )?;
+        if row["created"].yes() {
+            set_prefs(db, uid, &profile)?;
+            if let Some((version, png)) = &photo {
+                db.execute(
+                    "INSERT OR REPLACE INTO portrait_images(user,version,png) VALUES(?,?,?)",
+                    params![uid, version, png],
+                )?;
+            }
+        }
         let root = if wid.is_empty() {
             "/".to_string()
         } else {

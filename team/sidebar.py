@@ -135,6 +135,11 @@ def save_layout(scope, msg):
                       sidebar=visible_layout(scope, prefs.get("sidebar")), access=scope.access)
     rules = _collections(scope, msg["collections"]) if "collections" in msg else prefs.get("sidebar", {}).get("collections")
     _restore_hidden(scope, prefs.get("sidebar", {}), clean, rules if "collections" in msg else None)
+    for entry in clean:
+        need(len(entry["shortcuts"]) <= 25 and len(entry["sections"]) <= 25, "含暂时隐藏的项目，每组最多 25 项", 422)
+        need(sum(k.startswith("view:") for k in entry["sections"]) <= 3,
+             "含暂时隐藏的视图，每个选项卡最多固定三个视图", 422)
+    need(not rules or len(rules) <= 32, "含暂时隐藏的集合，最多 32 个动态集合", 422)
     prefs["sidebar"] = dict(tabs=clean, version=version + 1)
     if rules is not None:
         prefs["sidebar"]["collections"] = rules

@@ -20,6 +20,11 @@ from .core import (
 from .workspace import seed
 
 
+def portable_preferences(raw):
+    prefs = load(raw) if raw else {}
+    return {k: prefs[k] for k in ("portrait", "notify") if k in prefs}
+
+
 def _meta_opt(db, key, default=""):
     row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
     return row[0] if row and row[0] is not None else default
@@ -300,8 +305,7 @@ class WorkspaceManager:
 
     def initialize_home(self, folder, owner, creator, name, icon="", portrait=None):
         child = Site(folder, origin=self.primary.origin, lab=self.primary.lab, master_key=self.primary._master_key)
-        raw_prefs = load(creator["prefs"]) if creator["prefs"] else {}
-        portable = {k: raw_prefs[k] for k in ("portrait", "notify") if k in raw_prefs}
+        portable = portable_preferences(creator["prefs"])
         with child.db(True) as db:
             db.execute(
                 "INSERT INTO users(id,username,name,kind,salt,verifier,scheme,disabled,prefs,created) "

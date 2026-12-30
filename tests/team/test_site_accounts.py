@@ -309,3 +309,29 @@ def test_management_checks_session_switch_before_authorization(server):
         assert "账号已切换" in data["error"]
     action(account, "admin-overview", actor, 403)
     action(admin, "admin-overview", owner)
+
+
+def test_neon_accept_copies_only_portable_profile_and_keeps_notification_choices(server):
+    import base64
+    from team.portraits import RGB_BYTES
+
+    app, admin, _ = server
+    peer = add(app, admin, "profile.member")
+    ident = mode(peer)["actor"]["id"]
+    photo = post(peer, "portrait-save", previous="", portrait="photo",
+                 pixels=base64.b64encode(bytes([42]) * RGB_BYTES).decode())["portrait"]
+    post(peer, "notify-prefs", prefs={"mentions": False, "replies": False})
+    post(peer, "sidebar-save", version=0, tabs=[dict(id="private", name="Mine", sections=[], shortcuts=[])])
+    ws = post(admin, "workspace-create", name="Shared")["id"]
+    path = "/w/" + ws
+    invite = post(admin, "invite", path=path, kind="member")["code"]
+    action(peer, "accept", ident, workspace=ws, invite=invite)
+    profile = post(peer, "me", path=path)
+    assert profile["user"]["portrait"] == photo
+    image = dict(user=ident, portrait=photo)
+    assert post(peer, "portrait-photo", path=path, **image) == post(peer, "portrait-photo", **image)
+    assert not post(peer, "sync", path=path)["sidebar"]
+    assert not profile["notifyPrefs"]["mentions"] and not profile["notifyPrefs"]["replies"]
+    post(peer, "notify-prefs", path=path, prefs={"comments": False})
+    prefs = post(peer, "me")["notifyPrefs"]
+    assert not any(prefs[key] for key in ("mentions", "replies", "comments"))

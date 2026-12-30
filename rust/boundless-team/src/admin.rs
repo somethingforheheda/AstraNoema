@@ -46,10 +46,12 @@ pub fn groups(s: &Scope) -> Result<J> {
         }
         let pending = all(
             db,
-            "SELECT user FROM space_requests WHERE space=? ORDER BY created",
+            "SELECT r.user FROM space_requests r JOIN users u ON r.user=u.id
+             WHERE r.space=? AND u.disabled=0 AND u.kind IN ('owner','admin','member') ORDER BY r.created",
             [id],
         )?
         .into_iter()
+        .filter(|r| group["visibility"] == "closed" && !users[r["user"].s()].yes())
         .map(|r| r["user"].clone())
         .collect::<Vec<_>>();
         group.merge(json!({"admin":can,"role":users[&u.id].n(),"users":if can{users}else{json!({})},"requested":pending.iter().any(|x|x==&u.id),"requests":if can{pending}else{vec![]}}));
@@ -124,6 +126,7 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 if off {
                     db.execute("DELETE FROM acl WHERE subject=?", [target])?;
                     db.execute("DELETE FROM requests WHERE user=?", [target])?;
+                    db.execute("DELETE FROM space_requests WHERE user=?", [target])?;
                 }
             } else {
                 let kind = m["kind"].s();
@@ -132,6 +135,7 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                 if kind == "guest" {
                     for sql in [
                         "DELETE FROM membership WHERE user=?",
+                        "DELETE FROM space_requests WHERE user=?",
                         "DELETE FROM sessions WHERE share IN (SELECT id FROM access_links WHERE creator=?)",
                     "DELETE FROM links WHERE creator=?",
                     "DELETE FROM web_links WHERE creator=?",
@@ -163,6 +167,9 @@ pub fn manage(reg: &Registry, s: &Scope, cmd: &str, m: &J) -> Result<J> {
                     "UPDATE spaces SET name=?,visibility=?,default_role=? WHERE id=?",
                     params![title, mode, role, id],
                 )?;
+                if mode != "closed" {
+                    db.execute("DELETE FROM space_requests WHERE space=?", [id])?;
+                }
                 id.to_owned()
             } else {
                 let key = uid();
