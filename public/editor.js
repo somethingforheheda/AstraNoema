@@ -488,6 +488,7 @@ function exitListOrQuote(p, b, index, at = "end") {
   editParagraphs(p, index, 1, [b], () => {
     b.type = "text";
     delete b.checked;
+    delete b.closed;
   });
   focusBlock(p, b, at);
 }
@@ -973,6 +974,10 @@ function markClosed(p, b, trigger) {
   const host = trigger?.closest("#peek,#scroll") || document;
   const refocus = trigger === document.activeElement;
   const opened = toggleClosed(p, b);
+  if (!opened) {
+    const start = p.blocks.indexOf(b), end = blockSubtreeEnd(p.blocks, start);
+    for (let i = start + 1; i < end; i++) jumpReveals.delete(p.blocks[i]);
+  }
   if (jumpReveals.has(b) || S.team?.commentReveals?.has(b)) {
     jumpReveals.delete(b);
     S.team?.commentReveals?.delete(b);
@@ -1035,7 +1040,7 @@ function renderRich(p, b, i, num) {
 function blockContents(p, b, i, num) {
   if (richTypes.includes(b.type)) return renderRich(p, b, i, num);
   if (b.type === "divider") return div("divider-block", h("hr"));
-  if (b.type === "table") return isTableBlock(b) ? simpleTable(p, b, !!readingOnly(p)) : null;
+  if (b.type === "table") return isTableBlock(b) ? simpleTable(p, b, !!readingOnly(p), editorCommands) : null;
   if (b.type === "database") {
     const node = S.database?.(p, b);
     return node instanceof Node ? node : null;
@@ -1521,7 +1526,7 @@ function adjustCover(p, wrap, button) {
 }
 function coverView(p, mini = false) {
   const cover = p.cover;
-  if (!cover) return null;
+  if (!cover || cover.asset && mediaKind(cover) === "file") return null;
   const wrap = div(mini ? "mini-cover" : "cover");
   if (cover.preset != null) wrap.style.background = covers[cover.preset] || covers[0];
   else {
@@ -1561,7 +1566,8 @@ function backlinks(p) {
   if (indexed) return indexed.filter((other) => doc.pages[other.id] === other && hasPageAccess(other));
   return pages(doc).filter((other) => {
     if (other.id === p.id || !hasPageAccess(other)) return false;
-    if (other.blocks.some((b) => b.page === p.id || b.html?.includes("#/" + p.id) && [...b.html.matchAll(/#\/([\w-]+)/g)].some((hit) => hit[1] === p.id) || b.html?.includes('data-ref="' + p.id + '"'))) return true;
+    const refers = (html) => !!html && (html.includes("#/" + p.id) || html.includes("data-ref=")) && [...html.matchAll(/(?:#\/|data-ref=["'])([\w-]+)/g)].some((hit) => hit[1] === p.id);
+    if (other.blocks.some((b) => b.page === p.id || refers(b.html) || b.cells?.some((row) => row.some(refers)))) return true;
     const db = other.db ? doc.dbs[other.db] : void 0;
     return Boolean(db?.columns.some((c) => {
       if (c.type !== "relation") return false;
@@ -1690,19 +1696,21 @@ function pageHeader(p, _options = {}) {
   const db = p.database && dbId ? S.doc?.dbs[dbId] : void 0;
   if (db?.description) {
     const editable2 = () => db.page === p.id && canDescribeDatabase(p, db);
+    const sync = (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement) || isComposingInput(target) || target.innerText === db.description) return;
+      if (!editable2()) {
+        target.textContent = db.description || "";
+        return;
+      }
+      typing(p, db.id + "-description", () => db.description = target.innerText, "workspace");
+    };
     root.append(h("div", {
       class: "db-description",
       "data-description-db": db.id,
       contenteditable: editable2() ? "plaintext-only" : "false",
-      oninput: (e) => {
-        const target = e.target;
-        if (!(target instanceof HTMLElement)) return;
-        if (!editable2()) {
-          target.textContent = db.description || "";
-          return;
-        }
-        typing(p, db.id + "-description", () => db.description = target.innerText, "workspace");
-      }
+      oninput: sync,
+      oncompositionend: sync
     }, db.description));
   }
   const existing = p.comments?.filter((c) => !c.resolved && !c.block);

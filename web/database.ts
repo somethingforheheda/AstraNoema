@@ -437,12 +437,20 @@ function refreshOneDatabase(id: string, hint: DatabaseRefreshHint=null): void {
     // Fallback: view layout switched or non-table layout -> full mount with motion transition
     const x=root.querySelector<HTMLElement>('.db-canvas')?.scrollLeft??0
     const tabs=root.querySelector<HTMLElement>('.db-tabs')?.scrollLeft??0
+    const activeSearch=root.querySelector<HTMLInputElement>('.db-search input:focus')
     const previous=viewBefore(root)
     ctrl?.destroy()
     controllers.delete(blockId)
     destroyLayout(blockId)
     const next=renderDatabase(current,b,prevCtx.expanded)
     root.replaceWith(next)
+    if(activeSearch&&prevCtx.v.id===v.id){
+      const search=next.querySelector<HTMLInputElement>('.db-search input')
+      if(search){
+        search.focus({preventScroll:true})
+        search.setSelectionRange(activeSearch.selectionStart,activeSearch.selectionEnd)
+      }
+    }
     rebindMenu(root,next)
     const nextCanvas=next.querySelector<HTMLElement>('.db-canvas')
     if(nextCanvas)nextCanvas.scrollLeft=x

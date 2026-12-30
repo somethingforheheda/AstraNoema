@@ -563,7 +563,7 @@ async function prepareMigration(sources, title, parse, signal, notify) {
   const paths = new Set(documents.map((f) => f.path));
   const aliases = /* @__PURE__ */ new Map(), views = /* @__PURE__ */ new Map();
   const settings = (path) => {
-    const id = notionId(path);
+    const id = notionId(path) || archiveKey(path);
     return id && layout[id] || {};
   };
   for (const f of documents) {
@@ -1008,6 +1008,7 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
   }
   const out = [];
   const records = {};
+  const layouts = {};
   for (const p of active) {
     if (p.database) continue;
     const path = notePath(p);
@@ -1025,6 +1026,8 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
   for (const db of Object.values(doc.dbs)) {
     if (db.trash || !ids.has(db.page)) continue;
     const path = tablePath(db);
+    const multi = db.columns.filter((c) => c.type === "multi" && c.options?.some((o) => o.name.includes(",")));
+    if (multi.length) layouts[archiveKey(path)] = { schema: Object.fromEntries(multi.map((c) => [c.name, { type: "multi_select", options: c.options }])) };
     const keys = [];
     const matrix = [db.columns.map((c) => c.name)];
     for (const id of db.order) {
@@ -1059,7 +1062,7 @@ function exportEntries(doc, active, render, display, encodeRows, loadFile) {
     out.push({ path, data: "\uFEFF" + csvBody });
   }
   for (const [id, path] of assets) out.push({ path, data: (signal) => loadFile(id, signal) });
-  if (assets.size || Object.keys(records).length) out.push({ path: "boundless-layout.json", data: JSON.stringify({ format: "boundless-layout-v1", pages: {}, assets: assetNames, records }) });
+  if (assets.size || Object.keys(records).length || Object.keys(layouts).length) out.push({ path: "boundless-layout.json", data: JSON.stringify({ format: "boundless-layout-v1", pages: layouts, assets: assetNames, records }) });
   return out;
 }
 export {archiveRecordIndex, detectCSVDelimiter, exportEntries, formatSafeCSV, inferCSVColumnType, markdownLoss, parseCSVCellValue, parseCSVRows, parseCSVTable, prepareMigration, relativePath, resolveLink, saveMigration}

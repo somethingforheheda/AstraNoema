@@ -34,10 +34,11 @@ test('derived positions are bounded and tied to the saved page, revision, user, 
 
 test('only self-contained confirmed prose contributes positions', () => {
   const page = { id:'p', blocks:[{html:'  <b>第一</b>行  '},{html:'末章',caption:'注释'}] }
-  assert.equal(openPositions(decode(pagePositions(scope, page, 4))).bytes, positions('第一 行 末章 注释'))
+  assert.equal(openPositions(decode(pagePositions(scope, page, 4))).bytes, positions('第一行 末章 注释'))
   for (const fields of [
     { db:'source' }, { database:true }, { template:true }, { trash:123 },
     { blocks:[] }, { blocks:[{db:'source',html:'link'}] }, { blocks:[{cells:[['Cell']]}] },
+    { blocks:[{html:'<a data-ref="other">Rename me</a>'}] },
     { blocks:[{html:'<span data-bl-private="0">Hidden</span>'}] },
   ]) assert.equal(pagePositions(scope, {...page,...fields}, 4), undefined)
   const hidden={id:'parent',trash:1}

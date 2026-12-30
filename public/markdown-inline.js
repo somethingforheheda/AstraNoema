@@ -51,8 +51,11 @@ function linkTarget(text, start) {
 function inlineMarkup(raw) {
   const tokens = [];
   const protect = (html) => "\0" + (tokens.push(html) - 1) + "\0";
-  const format = (text2) => escapeText(text2).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/~~([^~]+)~~/g, "<s>$1</s>").replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>").replace(/\0(\d+)\0/g, (_, i) => tokens[Number(i)]);
-  const text = codeTokens(raw.replaceAll("\0", "\uFFFD"), protect);
+  const format = (text2) => escapeText(text2).replace(/(^|[^*])\*(?![\s*])([^*]*?[^\s*])\*(?!\*)/g, "$1<em>$2</em>").replace(/\*\*(?!\s)([^*]*?[^\s*])\*\*/g, "<strong>$1</strong>").replace(/~~([^~]+)~~/g, "<s>$1</s>").replace(/\0(\d+)\0/g, (_, i) => tokens[Number(i)]);
+  const text = codeTokens(raw.replaceAll("\0", "\uFFFD"), protect).replace(
+    /(?<![\\$])\$(?![\s$])([^$\n\0]*?[^$\s\0])\$(?![\d$])/g,
+    (_, formula) => protect('<span data-bl-equation="1">' + escapeText(formula) + "</span>")
+  );
   const brackets = [];
   let out = "", start = 0;
   for (let i = 0; i < text.length; i++) {

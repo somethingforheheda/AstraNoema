@@ -287,6 +287,22 @@ export async function pageActions(t: TestContext, dom: ComponentDOM) {
     search('needle')
     assert.ok(allNodes(dialog).some((node) => node.dataset?.hit === page.id))
   })
+  await t.test('BUG-068: history compacting a stale container also removes the blank column', async () => {
+    const { S, page, doc, pageHistory } = ui.fixture()
+    const old = structuredClone(doc)
+    old.pages[page.id].blocks = [
+      { id: 'gone', type: 'page', page: 'gone', columns:'split', side:0 },
+      { id: 'kept', type: 'text', html: 'Survived', columns:'split', side:1 },
+    ]
+    S.team = undefined
+    S.store = { history: async () => [{rev:1,edited:1}], load: async () => ({doc:old}) }
+    await pageHistory(page)
+    button('恢复本页').click()
+    button('恢复').click()
+    assert.equal(page.blocks.length, 1)
+    const first = page.blocks[0]
+    assert.deepEqual([first.id, first.columns, first.side], ['kept', undefined, undefined])
+  })
   await t.test('restoring only discarded containers leaves one editable paragraph', async () => {
     const { S, page, doc, pageHistory } = ui.fixture()
     const old = structuredClone(doc)

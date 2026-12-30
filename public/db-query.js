@@ -172,7 +172,7 @@ function compileFilterNode(node, colMap, dayCtx) {
   };
 }
 __name(compileFilterNode, "compileFilterNode");
-var INDEXABLE_COL_TYPES = /* @__PURE__ */ new Set(["select", "status", "multi", "check", "person", "relation"]);
+var INDEXABLE_COL_TYPES = /* @__PURE__ */ new Set(["select", "status", "multi", "check", "person"]);
 var INVERTED_INDEX_MIN_ROWS = 256;
 var LRU_CAPACITY = 32;
 function intersectSorted(a, b) {
@@ -401,6 +401,7 @@ var TableIndex = class {
     return this.activeRecords;
   }
   readCellFast(doc, pos, col, evaluator) {
+    if (col.type === "relation") return evaluator.cell(doc, this.activeRecords[pos], col);
     if (!COMPUTED_TYPES.has(col.type)) {
       return readDirectCell(this.activeRecords[pos], col);
     }
@@ -537,7 +538,9 @@ var TableIndex = class {
         }
       } else if (t === "relation") {
         for (let j = 0; j < raw.length; j++) {
-          const relTitle = doc.pages[String(raw[j])]?.title;
+          const related = doc.pages[String(raw[j])];
+          if (!related || related.trash || related.template || evaluator.trashed?.(doc, related)) continue;
+          const relTitle = related.title;
           if (relTitle && (hasCase ? relTitle.toLowerCase().includes(q) : relTitle.includes(q))) return true;
         }
       } else if (t === "file") {
@@ -1354,8 +1357,14 @@ function aggregateValues(values, mode = "count") {
   switch (mode) {
     case "all":
       return valid.flat();
-    case "uniqueValues":
-      return [...new Set(valid.flat())];
+    case "uniqueValues": {
+      const unique = /* @__PURE__ */ new Map();
+      for (const item of valid.flat()) {
+        const key = stringifyValue(item);
+        if (!unique.has(key)) unique.set(key, item);
+      }
+      return [...unique.values()];
+    }
     case "empty":
       return n - valid.length;
     case "filled":
@@ -1403,7 +1412,7 @@ function groupRows(doc, rows, c, evaluator, showEmpty = false) {
     groups.set("true", []);
   }
   const isDate = DATE_TYPES.has(c.type);
-  const isComputed = COMPUTED_TYPES.has(c.type);
+  const isComputed = c.type === "relation" || COMPUTED_TYPES.has(c.type);
   for (let i = 0; i < rows.length; i++) {
     const p = rows[i];
     const v = isComputed ? evaluator.cell(doc, p, c) : readDirectCell(p, c);

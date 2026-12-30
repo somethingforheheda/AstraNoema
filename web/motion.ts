@@ -736,9 +736,10 @@ function holdToMove(source:HTMLElement,kind:DragKind,begin:(t:Touch)=>boolean,mo
   release:(t:Touch)=>void,cancel:()=>void,menu:(t:Touch)=>void){
   source.addEventListener('touchstart',event=>{
     const target=event.target as HTMLElement
-    if(event.touches.length!==1||target.closest('a,input,select,textarea,video,audio,.touch-grip,.col-resize,.media-tools,.media-handle,.card-prop,.simple-table'))return
-    if(target.closest('button:not(.row-icon,.page-link)')||target.closest('.selecting-rows'))return
-    if(kind==='block'&&(target.closest('.database,.code-block')||target.isContentEditable&&source.contains(document.activeElement)))return
+    if(event.touches.length!==1||target.closest('a:not(.bookmark),input,select,textarea,video,audio,.touch-grip,.col-resize,.media-tools,.media-handle,.card-prop,.simple-table'))return
+    if(target.closest('button:not(.row-icon,.page-link,.toc-row,.db-title-link)')||target.closest('.selecting-rows'))return
+    if(kind==='block'&&(target.closest('.db-row,.record-card,.record-list,.record-calendar,.time-entry,.db-head,.time-track')||
+       target.isContentEditable&&target.contains(document.activeElement)))return
     if(!getSelection()?.isCollapsed)return
     const finger=event.touches[0],x=finger.clientX,y=finger.clientY
     const controller=new AbortController(),signal=controller.signal
@@ -790,6 +791,9 @@ function holdToMove(source:HTMLElement,kind:DragKind,begin:(t:Touch)=>boolean,mo
       else{cancel();menu(t)}
     },false)
   },{passive:true})
+}
+export function holdCardMenu(card:HTMLElement,menu:(finger:Touch)=>void){
+  holdToMove(card,'card',()=>true,()=>false,()=>{},()=>{},menu)
 }
 // Both direct holds and the explicit handles reuse the normal drop handlers.
 export function touchMove(handle:HTMLElement,source:HTMLElement,kind:DragKind,start:()=>void,stop:()=>void,

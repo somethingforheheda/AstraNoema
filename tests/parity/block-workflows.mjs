@@ -6,6 +6,7 @@ import { changedPages } from './changed-pages.mjs'
 // 4. Turn-into-page (child page creation + nested block migration) and inline data-ref mentions/backlinks
 // 5. Three-column layout creation (/columns3 -> .columns.columns-3) and reload persistence
 import assert from 'node:assert/strict'
+import './neon.mjs'
 import './toggle-branches.mjs'
 import './long-doc-local-edits.mjs'
 import './slash-and-bulk-local-edits.mjs'

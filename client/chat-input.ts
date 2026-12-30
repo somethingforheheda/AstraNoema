@@ -275,7 +275,9 @@ export class ChatInput {
     else put()
   }
 
-  schedule = () => {
+  schedule = () => this.openSchedule()
+
+  private openSchedule(sendOnce?: () => void) {
     if (!this.session.editable) return
     if (!S.team.info.canCreate) return toast('定时任务仅限成员使用')
     const text = this.field.value.trim()
@@ -291,10 +293,10 @@ export class ChatInput {
       needsInterval: timing.needsInterval,
       enabled: false,
       ...this.sources.schedule(text, this.field.snapshot(), !!this.files.names().length),
-    })
+    }, undefined, sendOnce)
   }
 
-  prepare(forced: QuickTask = this.quickTask) {
+  prepare(forced: QuickTask = this.quickTask, sendOnce?: () => void) {
     const { session, field, files, sources, skill } = this
     if (!session.editable || field.disabled) return
     if (files.problem()) {
@@ -302,8 +304,11 @@ export class ChatInput {
       return
     }
     const task = field.value.trim()
-    if (!forced && !this.quickTask && S.team.info.canCreate && routineTime(task).requested) {
-      this.schedule()
+    if (sendOnce && !forced && !this.quickTask && S.team.info.canCreate && routineTime(task).requested) {
+      const edits = this.edits
+      this.openSchedule(() => {
+        if (session.live && this.edits === edits && field.value.trim() === task) sendOnce()
+      })
       return
     }
     if (!task && !(sources.ctx?.text && skill)) return field.focus()

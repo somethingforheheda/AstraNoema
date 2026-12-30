@@ -63,7 +63,7 @@ export class TextIndex {
 }
 
 type LinkPage = {
-  readonly blocks?: readonly { readonly page?: string; readonly html?: string }[]
+  readonly blocks?: readonly { readonly page?: string; readonly html?: string; readonly cells?: readonly (readonly string[])[] }[]
   readonly props?: Readonly<Record<string, unknown>>
 }
 type LinkDatabase = { readonly columns?: readonly { readonly type: string; readonly id: string }[] }
@@ -100,8 +100,10 @@ export class IncomingLinks {
     }
     for (const b of page.blocks || []) {
       if (b.page) add(b.page)
-      if (typeof b.html === 'string' && (b.html.includes('#/') || b.html.includes('data-ref="')))
-        for (const hit of b.html.matchAll(/(?:#\/|data-ref=")([\w-]+)/g)) add(hit[1])
+      for (const html of [b.html, ...(b.cells?.flat() || [])]) {
+        if (typeof html === 'string' && (html.includes('#/') || html.includes('data-ref=')))
+          for (const hit of html.matchAll(/(?:#\/|data-ref=["'])([\w-]+)/g)) add(hit[1])
+      }
     }
     for (const col of db?.columns || []) {
       if (col.type !== 'relation') continue

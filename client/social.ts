@@ -1,3 +1,4 @@
+import { cleanHTML } from '../public/rich.js'
 import { S, title, editing } from '../public/state.js'
 import { sameBlockSlot, trashed } from '../public/model.js'
 import { formatLocalDateTimeInput, parseLocalDateTime, validScheduleTime } from './page-context'
@@ -392,7 +393,52 @@ function blockNode(p: Page, id: string) {
     document.querySelector<HTMLElement>(expr)
   )
 }
-function quoteRange(block: Element, quote: string, offset?: number) {
+// Page mentions are atomic. Comments use the persisted label on the wire,
+// while the editor always paints the latest name. Both offsets count Unicode points.
+export function mentionQuote(b: Block, quote: string, offset?: number, display = false) {
+  const unchanged = { quote, offset }
+  if (!quote || !b.html?.includes('data-ref')) return unchanged
+  const root = document.createElement('template')
+  root.innerHTML = cleanHTML(b.html).replace(/<br\s*\/?>/gi, '\n')
+  let source = '', target = ''
+  const shifts: { start: number; end: number; delta: number }[] = []
+  const walk = (node: Node) => {
+    const id = node instanceof HTMLElement && node.dataset.ref
+    const page = id && S.doc.pages[id]
+    if (!page && node.nodeType !== Node.TEXT_NODE) {
+      for (const child of node.childNodes) walk(child)
+      return
+    }
+    const saved = node.textContent || ''
+    const shown = page ? title(page) : saved
+    source += display ? saved : shown
+    target += display ? shown : saved
+    if (shown !== saved) {
+      const len = (display ? saved : shown).length
+      shifts.push({ start: source.length - len, end: source.length, delta: target.length - source.length })
+    }
+  }
+  walk(root.content)
+  if (!shifts.length) return unchanged
+  const start = offset === undefined ? source.indexOf(quote) : Array.from(source).slice(0, offset).join('').length
+  if (start < 0 || (offset === undefined && source.lastIndexOf(quote) !== start) || !source.startsWith(quote, start)) return unchanged
+  const end = start + quote.length
+  const map = (pos: number) => {
+    let shift = 0
+    for (const change of shifts) {
+      if (pos <= change.start) break
+      if (pos < change.end) return undefined
+      shift = change.delta
+    }
+    return pos + shift
+  }
+  const from = map(start), to = map(end)
+  if (from === undefined || to === undefined) return unchanged
+  return { quote: target.slice(from, to), offset: Array.from(target.slice(0, from)).length }
+}
+
+function quoteRange(block: Element, b: Block, text: string, at?: number) {
+  const { quote, offset } = mentionQuote(b, text, at, true)
   const rich = block.querySelector('.rich')
   if (!rich) return
   const nodes: { node: Text; pos: number }[] = []
@@ -436,7 +482,7 @@ function quoteRanges(block: Element, p: Page, thread: Anchor, lookup: (id: strin
   const index = p.blocks[anchor.index]?.id === thread.bid ? anchor.index : p.blocks.findIndex(b => b.id === thread.bid)
   if (index < 0 || p.blocks[index].html !== anchor.html[0]) return []
   if (!parts) {
-    const range = quoteRange(block, quote, offset ?? undefined)
+    const range = quoteRange(block, p.blocks[index], quote, offset ?? undefined)
     return range ? [range] : []
   }
   const chars = Array.from(quote)
@@ -448,7 +494,7 @@ function quoteRanges(block: Element, p: Page, thread: Anchor, lookup: (id: strin
         (b.depth || 0) !== (p.blocks[index].depth || 0) || !sameBlockSlot(b, p.blocks[index])) return []
     const row = i === 0 ? block : lookup(part.bid)
     if (!row || row.closest('[data-doc]') !== block.closest('[data-doc]')) return []
-    const range = quoteRange(row, chars.slice(consumed, consumed + part.length).join(''), part.offset)
+    const range = quoteRange(row, b, chars.slice(consumed, consumed + part.length).join(''), part.offset)
     if (!range) return []
     ranges.push(range)
     consumed += part.length
@@ -583,8 +629,7 @@ export async function comments(
         page: id,
         body,
         block: b?.id,
-        quote,
-        offset: quote ? offset : undefined,
+        ...(b && quote ? mentionQuote(b, quote, offset) : { quote }),
         parent,
         replacement: suggest ? replacement.value : undefined,
       }

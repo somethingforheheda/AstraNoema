@@ -534,7 +534,7 @@ export function agentChat(id: string) {
     reasoningEffort: a.reasoningEffort,
   })
 }
-export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Persona) => void) {
+export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Persona) => void, sendOnce?: () => void) {
   // A feed refresh can mutate the card in place while this editor remains open.
   const a: AgentDraft | undefined = initial ? normalizeAgentDraft(initial) : undefined
   const routine = a?.trigger === 'schedule' && (!a?.id || a.routine === true)
@@ -732,8 +732,11 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
       existing || a?.provider
         ? { provider: a?.provider ?? null, model: a?.model ?? null, reasoningEffort: a?.reasoningEffort }
         : active('agent')
-  const members = new Set<string>(a?.members || [])
-  const editors = new Set<string>(a?.editors || (a?.fixed ? [] : a?.members || []))
+  const memberIds = new Set((S.team.info.people || []).filter((p: Person) =>
+    !p.disabled && ['owner', 'admin', 'member'].includes(p.kind) && p.id !== S.team.info.user.id).map((p: Person) => p.id))
+  const removed = (a?.members || []).filter(id => !memberIds.has(id))
+  const members = new Set<string>((a?.members || []).filter(id => memberIds.has(id)))
+  const editors = new Set<string>((a?.editors || (a?.fixed ? [] : a?.members || [])).filter(id => members.has(id)))
   const events = new Set<string>(a?.events || [])
   let fixed = !!a?.fixed
   let allowEdits = a?.allowEdits !== false
@@ -757,10 +760,7 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
         drawPermissions()
       }),
     )
-    const others = (S.team?.info?.people ?? []).filter(
-      (u: Person) =>
-        ['owner', 'admin', 'member'].includes(u.kind) && u.id !== S.team?.info?.user?.id && !u.disabled,
-    )
+    const others = (S.team.info.people || []).filter((p: Person) => memberIds.has(p.id))
     const heading = h('summary', '', '共享代理 · ' + members.size)
     const choices: Option[] = [
       ['none', '不共享'],
@@ -770,6 +770,7 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
     sharing.replaceChildren(
       heading,
       sub('成员可查看指令，使用自己的模型和额度。你只能查看成员的运行状态。请勿在指令中填写密钥。'),
+      ...(removed.length ? [sub(removed.length + ' 名成员已停用或不再可共享，保存时将移除。')] : []),
       ...others.map((u: Person) =>
         row(
           flex(u.name),
@@ -837,6 +838,10 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
       interval.focus()
       return toast('请先选择重复频率')
     }
+    if (when !== 'manual' && isEnabled() && !active('agent', profile)) {
+      modelSection.open = true
+      return toast('请先选择可用模型')
+    }
     const scheduledNext = when === 'schedule' ? resolvedNext() : parseLocalDateTime(next.value)
     if (when !== 'manual' || fixed) {
       if (when === 'schedule' && !zoneAvailable) return toast('此设备无法识别任务时区')
@@ -894,7 +899,7 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
       allowEdits,
       editors: allowEdits ? [...editors] : [],
       events: when === 'manual' || routine ? [] : [...events].filter((id) => id !== when),
-      ...profile,
+      ...(profile && !active('agent', profile) ? { provider: null, model: null } : profile),
       trigger: when,
       routine,
       dailyLimit,
@@ -1050,6 +1055,7 @@ export function agentEditor(initial?: AgentDraft | Data, activate?: (agent?: Per
       ],
       [
         a?.id ? quiet('删除', deleteAgent) : null,
+        sendOnce ? quiet('直接按普通对话发送', () => { closeModal(); sendOnce() }) : null,
         grow(),
         activate
           ? quiet('取消', () => closeModal())

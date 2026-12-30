@@ -712,7 +712,7 @@ export async function prepareMigration(
   // Notion may keep the 32-character identifier on files only. Never
   // guess between different documents that share a shortened folder name.
   const aliases=new Map<string, string | null>(),views=new Map<string, string>()
-  const settings=(path: string): LayoutPageSettings=>{const id=notionId(path);return (id&&layout[id])||{}}
+  const settings=(path: string): LayoutPageSettings=>{const id=notionId(path)||archiveKey(path);return (id&&layout[id])||{}}
   for(const f of documents){
     const key=stem(f.path),short=folderName(f.path)
     if(short===key)continue
@@ -1145,6 +1145,7 @@ export function exportEntries(
   }
   const out: ZipEntry[]=[]
   const records: Record<string,RecordIndex>={}
+  const layouts:Record<string,LayoutPageSettings>={}
   for(const p of active){
     if(p.database)continue
     const path=notePath(p)
@@ -1157,6 +1158,8 @@ export function exportEntries(
   for(const db of Object.values(doc.dbs)){
     if(db.trash||!ids.has(db.page))continue
     const path=tablePath(db)
+    const multi=db.columns.filter(c=>c.type==='multi'&&c.options?.some(o=>o.name.includes(',')))
+    if(multi.length)layouts[archiveKey(path)]={schema:Object.fromEntries(multi.map(c=>[c.name,{type:'multi_select',options:c.options}]))}
     const keys:string[]=[]
     const matrix: string[][]=[db.columns.map(c=>c.name)]
     for(const id of db.order){
@@ -1193,6 +1196,6 @@ export function exportEntries(
     out.push({path,data:'\ufeff'+csvBody})
   }
   for(const [id,path] of assets)out.push({path,data:(signal?: AbortSignal)=>loadFile(id,signal)})
-  if(assets.size||Object.keys(records).length)out.push({path:'boundless-layout.json',data:JSON.stringify({format:'boundless-layout-v1',pages:{},assets:assetNames,records})})
+  if(assets.size||Object.keys(records).length||Object.keys(layouts).length)out.push({path:'boundless-layout.json',data:JSON.stringify({format:'boundless-layout-v1',pages:layouts,assets:assetNames,records})})
   return out
 }

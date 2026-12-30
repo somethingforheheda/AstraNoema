@@ -1,7 +1,7 @@
 // Auto-generated from web/history.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, flush, title, showHistory, undo} from './state.js'
 import {h, div, span, btn, grow, icon, note, modal, modalHead, toast, copyText, confirmAction, fail, L} from './ui.js'
-import {clone, block} from './model.js'
+import {clone, block, normalizeColumnGroups} from './model.js'
 import {plain} from './rich.js'
 import {animateUI, flashCopied} from './motion.js'
 const plainSpan = /<span(?: data-mark(?:="[a-z]*")? class="color-[a-z]+ (?:fg|bg)-mark"| class="color-[a-z]+ (?:fg|bg)-mark" data-mark(?:="[a-z]*")?)>([^<]*)<\/span>/g;
@@ -81,7 +81,10 @@ function restoreContent(p, old) {
       else delete p[k];
     }
     for (const k of ["title", "icon", "cover", "position", "small", "full", "font"]) restoreKey(k);
-    if (!p.database) p.blocks = next;
+    if (!p.database) {
+      normalizeColumnGroups(next);
+      p.blocks = next;
+    }
     const dbId = p.database && p.blocks[0]?.db;
     const db = dbId && S.doc?.dbs[dbId];
     if (db) db.title = p.title;

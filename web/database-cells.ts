@@ -6,7 +6,7 @@ import type {DatabaseRowsContext as DatabaseContext,RecordTreeNode} from './data
 import type {Column,NotebookDoc,Page} from './types.js'
 import type {CellOrigin,PopoverElement} from './ui.js'
 import {S} from './state.js'
-import {column,cell,display,tagTypes,readOnly} from './model.js'
+import {column,cell,display,trashed,tagTypes,readOnly} from './model.js'
 import {h,span,append,icon,ib,item,line,pop,pos,dismiss,L,copyText,stop} from './ui.js'
 import {cellContent,editCell,fileDrop,uploadCellFiles} from './properties.js'
 
@@ -47,7 +47,7 @@ function formatAriaCellValue(doc: NotebookDoc, col: Column, rawVal: unknown): st
     return Array.isArray(rawVal)?rawVal.map(id=>globalThis.boundlessName?.(String(id))||String(id)).join(', '):''
   }
   if(col.type==='relation'){
-    return Array.isArray(rawVal)?rawVal.map(id=>doc.pages[String(id)]?.title||'').join(', '):''
+    return Array.isArray(rawVal)?rawVal.filter(id=>!trashed(doc,doc.pages[String(id)])).map(id=>doc.pages[String(id)]?.title||'').join(', '):''
   }
   if(rawVal==null)return ''
   if(Array.isArray(rawVal))return rawVal.join(', ')

@@ -138,7 +138,7 @@ export function createDB(doc:NotebookDoc,page:Page,title='新数据库',columns:
   doc.dbs[db.id]=db
   return block('database','',{db:db.id,views})
 }
-type NewRecordAccess=Pick<TeamSessionInfo,'readOnly'|'people'|'public'>&{requireBody?:(id:string)=>void}
+type NewRecordAccess=Pick<TeamSessionInfo,'readOnly'|'people'|'public'>&{requireBody?:(id:string)=>void;canMirror?:(page:Page,db:Database,c:Column)=>boolean}
 export function assignablePerson(p:ChoicePerson){
   return !!p?.id&&!p.disabled&&p.kind!=='anonymous'&&p.role!=='anonymous'
 }
@@ -514,13 +514,18 @@ export function stripHtmlToText(html:unknown): string {
   if(!html)return ''
   const s=typeof html==='string'?html:String(html)
   if(!s.includes('<')&&!s.includes('&'))return s
-  const noTags=s.includes('<')?s.replace(/<br\s*\/?>/gi,' ').replace(/<[^>]*>/g,' '):s
+  const noTags=s.includes('<')?s.replace(/<\/?(?:br|div|p|li|tr|td|th|h[1-6])\b[^>]*>/gi,' ').replace(/<[^>]*>/g,''):s
   return noTags.includes('&')?noTags.replace(HTML_ENTITY_RE,m=>HTML_ENTITIES[m.toLowerCase()]??m):noTags
 }
 function searchableBlock(doc:NotebookDoc,b:Block):string{
-  const html=stripHtmlToText(b.html)
+  const visible=(text:string='')=>stripHtmlToText(text.includes('data-ref')?
+    text.replace(/<a\b[^>]*?\sdata-ref=["']([\w-]+)["'][^>]*>[\s\S]*?<\/a>/gi,(_,id)=>{
+      const target=doc.pages[id]
+      return target&&!trashed(doc,target)?escapeText(target.title||'未命名'):''
+    }):text)
+  const html=visible(b.html)
   if(!b.caption&&!b.name&&!b.url&&!b.cells&&!b.media?.name&&!b.db)return html
-  return [html,b.caption,b.name,b.url,b.cells?.flat().map(stripHtmlToText).join(' '),
+  return [html,b.caption,b.name,b.url,b.cells?.flat().map(visible).join(' '),
     b.media?.name,b.db&&doc.dbs[b.db]?.title].filter(Boolean).join(' ')
 }
 const normalizeSearch=(s:string)=>s.replace(/\s+/g,' ').trim()
@@ -824,6 +829,11 @@ export function restoreDatabase(doc:NotebookDoc,db:Database){
   return true
 }
 type CanCleanReference=(page:Page,column?:Column)=>boolean
+function removeReferences(page:Page,refers:(b:Block)=>boolean){
+  page.blocks=page.blocks.filter(b=>!refers(b))
+  normalizeColumnGroups(page.blocks)
+  if(!page.database&&!page.blocks.length)page.blocks.push(block())
+}
 export function purgePage(doc:NotebookDoc,p:Page|null|undefined,seen=new Set<string>(),canClean?:CanCleanReference):void{
   if(!p||seen.has(p.id))return
   seen.add(p.id)
@@ -839,7 +849,7 @@ export function purgePage(doc:NotebookDoc,p:Page|null|undefined,seen=new Set<str
   const refers=(b:Block)=>b.type==='page'&&b.page===p.id
   const changed=new Set<Database>()
   for(const other of Object.values(doc.pages)){
-    if(other.blocks.some(refers)&&(!canClean||canClean(other)))other.blocks=other.blocks.filter(b=>!refers(b))
+    if(other.blocks.some(refers)&&(!canClean||canClean(other)))removeReferences(other,refers)
     const source=other.db&&doc.dbs[other.db]
     if(!source)continue
     for(const c of source.columns){
@@ -867,7 +877,7 @@ export function purgeDatabase(doc:NotebookDoc,db:Database,canClean?:CanCleanRefe
   }
   const refers=(b:Block)=>b.type==='database'&&b.db===db.id
   for(const other of Object.values(doc.pages)){
-    if(other.blocks.some(refers)&&(!canClean||canClean(other)))other.blocks=other.blocks.filter(b=>!refers(b))
+    if(other.blocks.some(refers)&&(!canClean||canClean(other)))removeReferences(other,refers)
   }
   delete doc.dbs[db.id]
 }
@@ -979,6 +989,17 @@ function copyGraph(doc: NotebookDoc, withChildren: boolean, fromTemplate=false,a
         // A deleted target was skipped. Do not point the new database back into its source.
         const values=ids.map((id:string)=>mapping.get(id)||id)
         p.props[c.id]=c.target&&copiedDbs.has(c.target)?values.filter(id=>doc.pages[id]?.db===c.target):values
+        if(!c.mirror||!c.target||p.template||!p.db||copiedDbs.has(p.db))continue
+        // Copies inside the same database are new records on the reverse side too.
+        const dest=doc.dbs[c.target],back=column(dest,c.mirror)
+        const links=values.filter(id=>{
+          const target=doc.pages[id]
+          return back?.type==='relation'&&target?.db===c.target&&!target.template&&!target.locked&&
+            !trashed(doc,target)&&!mirrorOccupied(doc,c,id,p.id)&&
+            (access?.canMirror?.(target,dest,back)??!doc.pages[dest.page]?.locked)
+        })
+        delete p.props[c.id]
+        if(links.length)setCell(doc,p,c,links)
       }
     }
   }
@@ -994,6 +1015,14 @@ function partialColumnGroups(blocks:Block[],selected:ReadonlySet<Block>){
   const partial=new Set<GroupId>()
   for(const b of blocks)if(b.columns&&!selected.has(b))partial.add(b.columns)
   return partial
+}
+function remapLanes(b:Block,ids:Map<GroupId,string>){
+  const id=(old:GroupId)=>{
+    if(!ids.has(old))ids.set(old,uid())
+    return ids.get(old)!
+  }
+  if(b.columns)b.columns=id(b.columns)
+  if(b.columnPath)b.columnPath=b.columnPath.map(slot=>({...slot,id:id(slot.id)}))
 }
 // Insert each partial selection next to its siblings, never under a
 // different parent. A complete grid instead gets a single new group ID.
@@ -1019,10 +1048,7 @@ export function duplicateTrees(doc:NotebookDoc,page:Page,tree:Block[],suffix:str
     out.push(b)
     if(!selected.has(b))continue
     if(!anchor)anchor=b
-    if(whole&&b.columns){
-      if(!groups.has(b.columns))groups.set(b.columns,uid())
-      copies[next].columns=groups.get(b.columns)
-    }
+    if(whole)remapLanes(copies[next],groups)
     next++
   }
   flush()
@@ -1031,7 +1057,13 @@ export function duplicateTrees(doc:NotebookDoc,page:Page,tree:Block[],suffix:str
 }
 export function extractTrees(page:Page,tree:Block[],destination?:Page){
   const selected=new Set(tree),partial=partialColumnGroups(page.blocks,selected)
-  const existing=new Set((destination?.blocks||[]).map(b=>b.columns).filter(Boolean))
+  const existing=new Set<GroupId>()
+  for(const b of destination?.blocks||[]){
+    if(b.columns)existing.add(b.columns)
+    for(const slot of b.columnPath||[])existing.add(slot.id)
+  }
+  const collisions=new Set<GroupId>()
+  for(const b of tree)if(b.columns&&(existing.has(b.columns)||b.columnPath?.some(s=>existing.has(s.id))))collisions.add(b.columns)
   const remap=new Map<GroupId,string>()
   const ratios=new Map<GroupId,number>()
   let anchor:(LayoutSlot&{depth:number})|null=null
@@ -1042,10 +1074,7 @@ export function extractTrees(page:Page,tree:Block[],destination?:Page){
     if(!anchor||!sameBlockSlot(anchor,b)||depth<=anchor.depth)anchor={...slotOf(b),depth}
     b.depth=depth-anchor.depth
     if(b.columns&&partial.has(b.columns))clearSlot(b)
-    else if(b.columns&&existing.has(b.columns)){
-      if(!remap.has(b.columns))remap.set(b.columns,uid())
-      b.columns=remap.get(b.columns)
-    }
+    else if(b.columns&&collisions.has(b.columns))remapLanes(b,remap)
   }
   page.blocks=page.blocks.filter(x=>!selected.has(x))
   normalizeColumnGroups(page.blocks,ratios)
@@ -1178,11 +1207,15 @@ export function value(doc:NotebookDoc,p:CellRow,c:Column|null|undefined,stack:Fo
             const vals:unknown[]=[]
             for(let i=0;i<ids.length;i++){
               const x=doc.pages[ids[i]]
-              if(!x||x.trash)continue
+              if(!x||x.trash||x.template)continue
               if(x.parent===dest.page?!destAlive:trashed(doc,x))continue
               vals.push(value(doc,x,prop,stack,null))
             }
             out=calculate(vals,c.aggregation||'count')
+            if(Array.isArray(out)){
+              if(prop.type==='relation')out=out.map(id=>doc.pages[id]?.title||'')
+              else if(prop.type==='person')out=out.map(id=>globalThis.boundlessName?.(id)||'成员')
+            }
           }
         }
       }
@@ -1194,6 +1227,10 @@ export function value(doc:NotebookDoc,p:CellRow,c:Column|null|undefined,stack:Fo
     }finally{stack.delete(entryKey)}
   }
   const v=p.props[c.id]
+  if(t==='relation'&&Array.isArray(v))return v.filter(id=>{
+    const target=doc.pages[id]
+    return target&&!target.template&&!trashed(doc,target)
+  })
   return v??(['multi','file','relation','person'].includes(t)?[]:'')
 }
 export function cell(doc:NotebookDoc,p:CellRow,c:Column|null|undefined):unknown{
@@ -1205,16 +1242,23 @@ export function display(doc:NotebookDoc,p:CellRow,c:Column|null|undefined):strin
   if(c?.type==='relation'&&Array.isArray(v))return v.map((id:string)=>doc.pages[id]?.title||'').join(', ')
   return stringify(v)
 }
+export function mirrorOccupied(doc:NotebookDoc,c:Column,id:string,source?:string){
+  if(!c.mirror||!c.target||!column(doc.dbs[c.target],c.mirror)?.single)return false
+  const links=doc.pages[id]?.props[c.mirror]
+  return Array.isArray(links)&&links.some(other=>other!==source&&!doc.pages[other]?.template)
+}
 export function setCell(doc:NotebookDoc,p:Page,c:Column,v:unknown){
   if(!p||!c||readOnly.includes(c.type))return
   if(c.type==='title')p.title=stringify(v)
   else{
-    if(c.type==='relation'&&c.mirror){
+    if(c.type==='relation'&&Array.isArray(v)&&c.single&&v.length>1)return
+    if(c.type==='relation'&&c.mirror&&!p.template){
+      if(Array.isArray(v)&&v.some(id=>mirrorOccupied(doc,c,id,p.id)))return
       const prev=p.props[c.id],nextIds=new Set<string>(Array.isArray(v)?v:[])
       for(const id of new Set<string>([...(Array.isArray(prev)?prev:[]),...nextIds])){
         const target=doc.pages[id]
         if(!target)continue
-        const linked=target.props[c.mirror],next=new Set<string>(Array.isArray(linked)?linked:[])
+        const linked=target.props[c.mirror],next=new Set<string>(Array.isArray(linked)?linked.filter(id=>!doc.pages[id]?.template):[])
         if(nextIds.has(id)===next.has(p.id))continue
         if(nextIds.has(id))next.add(p.id);else next.delete(p.id)
         target.props[c.mirror]=[...next]
@@ -1359,8 +1403,26 @@ export function renameOption(doc:NotebookDoc,db:Database,c:Column,old:string,nex
     if(c.type==='multi'&&Array.isArray(v))p.props[c.id]=v.map(x=>x===old?next:x).filter(Boolean)
     else if(v===old)p.props[c.id]=next
   }
+  function update(rules:FilterRule[]):FilterRule[]{
+    return rules.filter(rule=>{
+      if(rule.filters){
+        rule.filters=update(rule.filters)
+        return rule.filters.length>0
+      }
+      if(rule.col!==c.id)return true
+      if(Array.isArray(rule.value)&&rule.value.includes(old)){
+        rule.value=rule.value.map(x=>x===old?next:x).filter(Boolean)
+        return (rule.value as unknown[]).length>0
+      }
+      if(rule.value!==old)return true
+      if(!next)return false
+      rule.value=next
+      return true
+    })
+  }
   for(const v of allViews(doc,db)){
-    for(const f of [...filterLeaves(v.filters),...(v.colors||[])])if(f.col===c.id&&f.value===old)f.value=next
+    v.filters=update(v.filters||[])
+    if(v.colors)v.colors=update(v.colors)
   }
   invalidateDB(db,doc)
   return true

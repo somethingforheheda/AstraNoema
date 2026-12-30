@@ -193,7 +193,7 @@ function fieldsEditable(info: State, db: string, before?: Page | null, after?: P
 
 // A content editor may edit records on the source page itself. A linked
 // view can expose the same writable records on another read-only page.
-// Only that table and the original host can participate in this replay.
+// Secondary tables may participate only through a reverse relation changed by the same edit.
 export function canReplayRecords(
   doc: Notebook, access: HistoryAccess, host: Page, entry: HistoryEntry | undefined, redo: boolean,
 ) {
@@ -216,11 +216,38 @@ export function canReplayRecords(
     if (!fieldsEditable(info, db, prev, next)) return false
     sources.add(db)
   }
-  if (sources.size !== 1) return false
-  const [id] = sources, db = doc.dbs[id], role = info.dbRoles[id] ?? 0
-  if (!db || db.trash || role < 3 ||
-      !host.blocks.some(block => block.type === 'database' && block.db === id &&
-        (block.linked || (hostRole === 3 && db.page === host.id)))) return false
+  const id = [...sources].find(key => host.blocks.some(block => block.type === 'database' && block.db === key &&
+    (block.linked || (hostRole === 3 && doc.dbs[key]?.page === host.id))))
+  if (!id) return false
+  const db = doc.dbs[id], role = info.dbRoles[id] ?? 0
+  if (!db || db.trash || role < 3) return false
+  for (const target of sources) {
+    if (target === id) continue
+    const other = doc.dbs[target]
+    if (!other || other.trash || !(info.dbRoles[target] >= 3) || a.dbs?.[target] || b.dbs?.[target]) return false
+    const owner = doc.pages[other.page]
+    if (!owner || owner.locked && (access.role(owner) >= 4 || info.pageLocks?.[owner.id])) return false
+    for (const key of rows) {
+      const before = a.pages?.[key], after = b.pages?.[key]
+      if ((before?.db || after?.db) !== target) continue
+      if (!before || !after || !same({...before,props:null,updated:0}, {...after,props:null,updated:0})) return false
+      for (const col of new Set([...Object.keys(before.props), ...Object.keys(after.props)])) {
+        if (same(before.props[col], after.props[col])) continue
+        const mirror: Data | undefined = other.columns.find((c: Data) => c.id === col && c.type === 'relation' && c.target === id)
+        if (typeof mirror?.mirror !== "string" || !db.columns.some((c: Data) => c.id === mirror.mirror && c.target === target && c.mirror === col)) return false
+        const links = (page: Page | undefined, field: string): string[] => {
+          const value = page?.props[field]
+          return Array.isArray(value) ? value : []
+        }
+        const oldIds = new Set(links(before,col)), newIds = new Set(links(after,col))
+        for (const row of new Set([...oldIds,...newIds])) {
+          if (oldIds.has(row) === newIds.has(row)) continue
+          if (!rows.has(row) || links(a.pages?.[row] ?? undefined,mirror.mirror).includes(key) !== oldIds.has(row) ||
+              links(b.pages?.[row] ?? undefined,mirror.mirror).includes(key) !== newIds.has(row)) return false
+        }
+      }
+    }
+  }
   const source = doc.pages[db.page]
   if (source?.locked && (access.role(source) >= 4 || access.info.pageLocks?.[source.id])) return false
   const prior = a.dbs?.[id], next = b.dbs?.[id]

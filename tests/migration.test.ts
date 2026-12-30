@@ -554,3 +554,20 @@ test('workspace ZIP handles old ambiguous guard',async()=>{
     assert.deepEqual(result.extra.sort(),[["'@ticket","body1"],["@ticket","body0"]].sort())
   }
 })
+
+test('BUG-029: a comma inside a multi-select option survives a readable ZIP roundtrip',async()=>{
+  const source=workspace()
+  const host=newPage('Tags')
+  source.pages[host.id]=host
+  source.home=host.id
+  const labels=['AI, ML','Other']
+  const multi=col('multi','Labels',160,{id:'labels',options:labels.map(name=>({name,color:'red'}))})
+  const grid=createDB(source,host,'Data',[col('title','Name'),multi])
+  host.blocks=[grid]
+  row(source,source.dbs[grid.db],'Row',{labels})
+  const entries=exportEntries(source,pages(source),p=>'# '+p.title,display,delimited,()=>null)
+  const {doc}=await stage(entries)
+  const db=Object.values<any>(doc.dbs)[0], column=db.columns.find(c=>c.name==='Labels')
+  assert.equal(column.type,'multi')
+  assert.deepEqual(doc.pages[db.order[0]].props[column.id],labels)
+})

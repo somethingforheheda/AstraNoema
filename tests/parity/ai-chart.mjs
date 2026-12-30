@@ -176,6 +176,11 @@ test('model search can recover from no matches and invalid personal limits never
       .getByText(/请求上限需要/)
       .waitFor()
   }
+  await limit.fill('')
+  await limit.pressSequentially('--5')
+  assert.equal(await limit.evaluate(el=>el.validity.badInput), true)
+  await button('保存').click()
+  await page.locator('#toast').getByText(/请求上限需要/).last().waitFor()
   assert.deepEqual(calls, [])
   await limit.fill('100000')
   await button('保存').click()
@@ -649,4 +654,24 @@ test('only complete, unanchored appends to one page render inline and mark the s
   })
   assert.deepEqual(result, [true, true, '新段落', true, 2, 0, ['正文'], []])
   assert.deepEqual(calls, [])
+})
+
+test('BUG-053: saving a shared agent prunes only unavailable readers and editors',async t=>{
+  const {page,button,calls}=await fixture(t,()=>({json:{id:'a',agents:[{id:'a',name:'Agent',owner:true}],jobs:[],runs:[]}}))
+  await page.evaluate(()=>{
+    app.team.info.people=[{id:'valid',kind:'member',name:'V'},{id:'gone',kind:'guest',name:'G'}]
+    app.assistant.agentEditor({id:'a',name:'Agent',instruction:'Draft',trigger:'manual',members:['valid','gone'],editors:['valid','gone']},()=>{})
+  })
+  await Promise.all([page.waitForResponse(res=>res.url().endsWith('/api/ai')),button('保存代理').click()])
+  assert.deepEqual(calls[0].members,['valid'])
+  assert.deepEqual(calls[0].editors,['valid'])
+})
+test('BUG-057: tasks with a missing provider require a model before enabling',async t=>{
+  const {page,button,calls}=await fixture(t)
+  await page.evaluate(()=>app.assistant.agentEditor({id:'a',name:'Routine',instruction:'Draft',trigger:'schedule',
+    provider:'deleted',model:'old',routine:true,enabled:false,interval:1440,next:Date.now()+86400000,pages:['p']}))
+  await page.getByText('启用自动运行',{exact:false}).first().click()
+  await button('保存并启用').click()
+  await page.locator('#toast').getByText(/请先选择可用模型/).waitFor()
+  assert.deepEqual(calls,[])
 })

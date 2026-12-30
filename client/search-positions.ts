@@ -3,7 +3,7 @@
 // adjacent pair of bytes represents a folded UTF-16 bigram, including across
 // Han, ASCII and punctuation boundaries. A single unit works the same way.
 // Ambiguous hits always require current page text before they can be shown.
-export const searchFormat = 2
+export const searchFormat = 3
 export const positionLimit = 256 * 1024
 const dictionaryLimit = 64
 const repeated = 0x20000

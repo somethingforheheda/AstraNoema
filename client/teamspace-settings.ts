@@ -305,7 +305,8 @@ function memberControls(rows: HTMLElement, space: Space, people: Person[], membe
   } else rows.append(sub(L('暂无可添加的成员', 'No other members available')))
   if (S.team.admin)
     rows.append(button(L('通过邀请链接添加新成员', 'Add new member via invite link'), () => invite(undefined, space)))
-  if (owner !== S.team.info.user.id) return
+  const orphan = S.team.info.user.kind === 'owner' && ownerUser && !eligible(ownerUser)
+  if (owner !== S.team.info.user.id && !orphan) return
 
   rows.append(line())
   if (members.length) {
@@ -318,6 +319,7 @@ function memberControls(rows: HTMLElement, space: Space, people: Person[], membe
         const who = personLabel(target)
         confirmAction(
           L('移交管理权', 'Transfer ownership'),
+          orphan ? L(who + ' 将成为新的所有者。', who + ' will become the new owner.') :
           L(who + ' 将成为所有者，原所有者保留编辑权限。', who + ' will become the owner. You will retain edit access.'),
           () => update({ action: 'transfer-space', data: { user: id } }), L('移交', 'Transfer'))
       }

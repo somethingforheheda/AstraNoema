@@ -6,13 +6,13 @@ import {timelineRows} from './timeline-row.js'
 import {monthView} from './month-view.js'
 import {calendarDay} from './calendar-range.js'
 import {openCalendarImport} from './calendar-import.js'
-import {assignablePerson,cell,column,viewDateColumn,empty,groupBy,dayKey,dayRange,plusDays,tagTypes,newView,readOnly,row,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
+import {assignablePerson,cell,column,mirrorOccupied,viewDateColumn,empty,groupBy,dayKey,dayRange,plusDays,tagTypes,newView,readOnly,row,parseCell,groupValue,calculateColumn,colors,matches,moveTo,recordTree,safeURL,invalidateDB} from './model.js'
 import {$,h,div,span,grow,append,btn,ib,icon,item,checkbox,pageIcon,label,input,select,line,note,pop,pos,toast,L,pref,preferences,stop} from './ui.js'
 import {canEditMirror,viewChange,viewEditor,addChartMeasure,recordChange,cellContent,editCell,monthText,labelFor,typeIcon,fileDrop,dateLabel,formatNumber} from './properties.js'
 import {mediaKind,previewNode,mediaPicker,fileList} from './media.js'
 import {plain} from './rich.js'
 import {filteredView} from './view-filters.js'
-import {touchMove,markEdge,animateUI} from './motion.js'
+import {holdCardMenu,touchMove,markEdge,animateUI} from './motion.js'
 import {AdaptiveVirtualizer,toVisualTop,computeGridMetrics} from './db-virtual.js'
 
 
@@ -437,6 +437,7 @@ function card(ctx:DatabaseContext,p:Page,kind='card',extraCls='',boardGroup?:Boa
     if(!list&&!banner&&!ctx.v.fit&&node.querySelector('.card-preview')&&(p.cover||p.blocks.some(b=>b.type==='image')||ctx.v.preview))
       tools.prepend(ib('image',L('调整卡片焦点','Adjust card focus'),(_e:MouseEvent,t:HTMLButtonElement)=>cropOptions(ctx,p,node,t),'tiny',16))
     ctx.drag(p,node)
+    if(ctx.v.layout==='gallery')holdCardMenu(node,t=>ctx.menu(p,t))
     if(ctx.v.layout==='board'){
       const grip=ib('grip',L('拖动卡片','Drag card'),null,'tiny card-grip',16)
       tools.prepend(grip)
@@ -901,8 +902,10 @@ function calendar(ctx:DatabaseContext,timeline=false){
   const date=S.month[v.id]||new Date()
   const scaleKey=scaleState.get(v.id)||'month'
   const move=(n:number)=>{
-    const step=timeline&&scaleKey==='quarter'?n*3:n
-    S.month[v.id]=step?new Date(date.getFullYear(),date.getMonth()+step,1):new Date()
+    const rolling=timeline&&(scaleKey==='day'||scaleKey==='week')
+    S.month[v.id]=!n?new Date():rolling
+      ?new Date(date.getFullYear(),date.getMonth(),date.getDate()+n*(scaleKey==='day'?1:7),12)
+      :new Date(date.getFullYear(),date.getMonth()+n*(timeline&&scaleKey==='quarter'?3:1),1,12)
     S.render('db:'+db.id)
   }
   const missing:Page[]=[]
@@ -928,8 +931,10 @@ function calendar(ctx:DatabaseContext,timeline=false){
 
   if(timeline){
     const cfg=timelineScales[scaleKey]||timelineScales.month
-    const firstDate=new Date(date.getFullYear(),date.getMonth(),1,12)
-    const days=cfg.days||new Date(date.getFullYear(),date.getMonth()+1,0).getDate()
+    const start=scaleKey==='day'?date.getDate()-10:scaleKey==='week'?date.getDate()-(date.getDay()-weekStart+7)%7-7:1
+    const firstDate=new Date(date.getFullYear(),date.getMonth(),start,12)
+    const days=scaleKey==='quarter'?Math.round((+new Date(date.getFullYear(),date.getMonth()+3,1,12)-+firstDate)/86400000):
+      cfg.days||new Date(date.getFullYear(),date.getMonth()+1,0).getDate()
     const dayKeys=Array.from({length:days},(_,idx)=>plusDays(idx,firstDate))
     const first=dayKeys[0],lastDayKey=dayKeys[days-1],todayStr=dayKey()
     const todayIdx=dayKeys.indexOf(todayStr)
@@ -1181,10 +1186,10 @@ function chart(ctx:DatabaseContext){
   }))
   if(v.chart==='donut'){
     const total=nums.reduce((a,b)=>a+b,0)
-    const sum=formatNumber(total,data)
+    const sum=fmtVal(data?calculateColumn(doc,db,rows,data,aggMode):rows.length)
     const amount=span('donut-num',sum)
     amount.style.setProperty('--digits',String(Math.max(1,sum.length)))
-    const disk=div('donut',div('donut-core',amount,span('muted',L('合计','Total'))))
+    const disk=div('donut',div('donut-core',amount,span('muted',data?chartAggLabel(aggMode):L('记录数','Count'))))
     let offset=0
     const stops=signed?[]:nums.map((n,i)=>{
       const previous=offset;offset+=n/(total||1)*100
@@ -1256,7 +1261,7 @@ function formChoices(c:Column,selected:string[]=[]){
     // because it moved past the list cap. Only keep still-accessible IDs.
     const shown=new Set(ids.slice(0,FORM_RELATION_CAP))
     for(const id of selected)if(ids.includes(id))shown.add(id)
-    const items=[...shown].map(id=>S.doc?.pages[id]).filter((p):p is Page=>!!p&&!p.trash&&p.db===c.target&&!!S.doc&&canEditMirror(S.doc,c,p.id)).map(p=>[p.id,title(p)])
+    const items=[...shown].map(id=>S.doc?.pages[id]).filter((p):p is Page=>!!p&&!p.trash&&p.db===c.target&&!!S.doc&&canEditMirror(S.doc,c,p.id)&&!mirrorOccupied(S.doc,c,p.id)).map(p=>[p.id,title(p)])
     return {items,total:ids.length}
   }
 }
@@ -1274,7 +1279,7 @@ function form(ctx:DatabaseContext){
   // choices preserve the draft. Changes of identity or write scope do not.
   const key=JSON.stringify([pref.lang,ctx.locked,ctx.orderLocked,ctx.expanded,
     team?.info.workspace?.id,team?.info.user?.id,team?.info.readOnly?.[ctx.db.id],
-    ctx.p.id,ctx.b.id,ctx.db.id,ctx.db.page,ctx.v.id,ctx.v.layout,formCols])
+    ctx.p.id,ctx.b.id,ctx.db.id,ctx.db.page,ctx.v.id,ctx.v.layout,formCols.map(({options:_,...field})=>field)])
   const prior=ctx.root?.ownerDocument.querySelector<HTMLFormElement>('.database[data-block="'+CSS.escape(ctx.b.id)+'"] > .db-canvas > form.data-form')
   const focused=document.activeElement
   if(prior&&mountedForms.get(prior)?.(ctx,key)){
@@ -1288,10 +1293,10 @@ function form(ctx:DatabaseContext){
   const banner=div('form-feedback')
   banner.hidden=true
   let submitted:Page|undefined
-  const refreshChoices:(()=>void)[]=[]
+  const refreshChoices:((cols:Column[])=>void)[]=[]
   mountedForms.set(root,(next,nextKey)=>{
     if(key!==nextKey||S.doc!==doc||S.team!==team)return false
-    for(const refresh of refreshChoices)refresh()
+    for(const refresh of refreshChoices)refresh(next.cols)
     if(submitted&&(doc?.pages[submitted.id]!==submitted||submitted.trash)){
       banner.hidden=true
       banner.replaceChildren()
@@ -1301,7 +1306,10 @@ function form(ctx:DatabaseContext){
     return true
   })
   const controls=div('stack form-fields')
-  for(const c of formCols){
+  const inputs=new Map<string,HTMLInputElement>()
+  for(const initial of formCols){
+    let c=initial
+    refreshChoices.push(cols=>{c=cols.find(field=>field.id===initial.id)??initial})
     const choices=formChoices(c)
     let fieldNode:HTMLElement
     const errEl=div('form-error')
@@ -1337,7 +1345,7 @@ function form(ctx:DatabaseContext){
       let previous=''
       const nodes=new Map<string,HTMLElement>()
       const renderChoices=(list:typeof choices)=>{
-        const signature=JSON.stringify(list)
+        const signature=JSON.stringify([list,c.options])
         if(signature===previous)return
         previous=signature
         const {items,total}=list
@@ -1350,10 +1358,13 @@ function form(ctx:DatabaseContext){
         }
         const rows=items.map(([k,text])=>{
           const existing=nodes.get(k)
-          if(existing&&existing.querySelector('input')?.getAttribute('aria-label')===text)return existing
+          if(c.type!=='multi'&&existing&&existing.querySelector('input')?.getAttribute('aria-label')===text)return existing
           const tick=checkbox(kept.includes(k),(on:boolean)=>{
             const arr=selected()
-            write(on?[...arr,k]:arr.filter(x=>x!==k))
+            if(on&&c.type==='relation'&&c.single){
+              for(const other of fieldNode.querySelectorAll('input:checked'))if(other!==tick)(other as HTMLInputElement).checked=false
+              write([k])
+            }else write(on?[...arr,k]:arr.filter(x=>x!==k))
             errEl.hidden=true
           },text)
           const option=h('label','row',tick,c.type==='multi'?labelFor(c,k):c.type==='person'?span('row',icon('person',14),text):text)
@@ -1367,17 +1378,34 @@ function form(ctx:DatabaseContext){
         }
       }
       renderChoices(choices)
-      if(c.type!=='multi')refreshChoices.push(()=>renderChoices(formChoices(c,selected())||{items:[]}))
+      refreshChoices.push(()=>renderChoices(formChoices(c,selected())||{items:[]}))
     }else if(tagTypes.includes(c.type)){
-      const picker=select([['',L('选择选项…','Select…'),{placeholder:true}],...(c.options||[]).map(o=>[o.name,o.name,{color:o.color}])],'',write,'input',{label:c.name})
-      fieldNode=picker
-      resetters.push(()=>{picker.value=''})
+      const picker=()=>select([['',L('选择选项…','Select…'),{placeholder:true}],...(c.options||[]).map(o=>[o.name,o.name,{color:o.color}])],props[c.id]??'',write,'input',{label:c.name})
+      let options=JSON.stringify(c.options)
+      let button=picker()
+      fieldNode=button
+      refreshChoices.push(()=>{
+        const signature=JSON.stringify(c.options)
+        if(options===signature)return
+        options=signature
+        if(props[c.id]&&!c.options?.some(o=>o.name===props[c.id])){
+          delete props[c.id]
+          errEl.textContent=L('选项已移除，请重新选择。','This option was removed. Choose again.')
+          errEl.hidden=false
+        }
+        const fresh=picker()
+        button.replaceWith(fresh)
+        button=fresh
+        button.disabled=unavailable
+      })
+      resetters.push(()=>{button.value=''})
     }
     else if(c.type==='text')fieldNode=h('textarea',{class:'input',rows:3,oninput:(e:Event)=>{if(e.target instanceof HTMLTextAreaElement){write(e.target.value);check(e.target.value)}}})
     else fieldNode=input('',c.type==='date'?'':c.name,(val:string)=>{
       check(val)
       if(S.doc)write(parseCell(S.doc,c,val))
     },{type:['number','date','email','url'].includes(c.type)?c.type:'text',step:c.type==='number'?'any':null,required:c.type==='title'?'':null})
+    if(fieldNode.tagName==='INPUT')inputs.set(c.id,fieldNode as HTMLInputElement)
     controls.append(div('form-field',div('form-title',typeIcon(c),c.name,c.type==='title'?span('danger','*'):null),fieldNode,errEl))
   }
   const submit=h('button',{type:'submit',class:'btn primary',disabled:unavailable},L('提交','Submit'))
@@ -1393,8 +1421,9 @@ function form(ctx:DatabaseContext){
     }
     let valid=true
     for(const c of formCols){
-      if(['title','number','email','url'].includes(c.type)){
-        const msg=validateFormField(c,rawInputs[c.id]??props[c.id]??'')
+      if(['title','number','date','email','url'].includes(c.type)){
+        const control=inputs.get(c.id)
+        const msg=control?.validity.badInput?control.validationMessage:validateFormField(c,rawInputs[c.id]??props[c.id]??'')
         errors[c.id].textContent=msg
         errors[c.id].hidden=!msg
         if(msg)valid=false
@@ -1422,7 +1451,7 @@ function form(ctx:DatabaseContext){
     for(const k of Object.keys(rawInputs))delete rawInputs[k]
     for(const el of Object.values(errors)){el.textContent='';el.hidden=true}
     for(const reset of resetters)reset()
-    for(const refresh of refreshChoices)refresh()
+    for(const refresh of refreshChoices)refresh(ctx.cols)
     banner.hidden=false
     submitted=p
     banner.className='form-feedback success'

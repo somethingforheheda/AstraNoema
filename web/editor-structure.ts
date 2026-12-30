@@ -347,8 +347,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       if(nested.length){
         child.blocks = nested.map((x: Block): Block => {
           const copy: Block = {...x, depth: Math.max(0, (x.depth || 0) - baseDepth - 1)}
-          delete copy.columns
-          delete copy.side
+          clearSlot(copy)
           if(copy.type === 'page' && copy.page && doc.pages[copy.page]?.parent === p.id)doc.pages[copy.page].parent = child.id
           if(copy.type === 'database' && !copy.linked && copy.db && doc.dbs[copy.db]?.page === p.id){
             const db = doc.dbs[copy.db]
@@ -394,6 +393,7 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
     changeRows(p, paint, () => {
       for(const b of targets){
         b.type = type
+        delete b.closed
         if(type === 'todo')b.checked = false
         else delete b.checked
         if(type === 'callout')b.emoji = b.emoji || '💡'
@@ -489,14 +489,14 @@ export function createEditorStructure(host: EditorStructureHost): EditorStructur
       ...(options.format ?? []),
       !p.database ? item('checkSquare', L('选择内容块', 'Select block'), () => S.selectBlocks?.(p, b)) : null,
       S.store?.private ? item('id', L('复制内容块 ID', 'Copy block ID'), () => copyText(b.id)) : null,
-      editable && b.columns ? item('text', L('取消分栏', 'Remove columns'), () => {
+      editable && b.columns ? item('text', L('取消分栏', 'Remove columns'), () => act((p,b) => {
         const depth=nestedSlots(b).length
         const group=levelOf(b,depth)?.id
         if(!group || !host.blockEditable(p,b))return
         const targets=p.blocks.filter(x=>x.columns===b.columns&&levelOf(x,depth)?.id===group)
         if(!canArrangeBlocks(p,targets))return toast(L('请保留受保护区块所在的分栏','Keep the columns containing protected blocks.'))
         change(title(p), () => {for(const x of targets)removeLevel(x,depth)},true,p,'','page')
-      }) : null,
+      })) : null,
     ].filter(isElement)
     const groups: HTMLElement[][] = [presentation, editingActions, collaboration, ai].filter(items => items.length > 0)
     const actions: HTMLElement[] = [...groups.flat(), ...extra]

@@ -1,10 +1,10 @@
 // Auto-generated from web/properties.ts by ops/web-build.ts. Do not edit directly.
 import {S, change, title, viewOwner, afterPageSave} from './state.js'
-import {assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
+import {assignablePerson, personMatcher, cell, value, display, col, column, readOnly, tagTypes, colors, empty, uid, stringify, types, parseCell, setCell, mirrorOccupied, renameOption, removeColumn, allViews, dayRange, dayKey, plusDays, safeURL, clone, clamp, trashed, sourceBlock, row, filterLeaves, pruneFilters, insertColumn, invalidateDB, same, applyMultiDelta, reorderList} from './model.js'
 import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {clockPart, reversedRange} from './calendar-range.js'
-import {compileFormula, analyzeFormula, tokenizeFormula, functionCatalog, inspectFormulaCaret} from './formula.js'
+import {compileFormula, analyzeFormula, renameFormulaReferences, functionCatalog, inspectFormulaCaret} from './formula.js'
 import {$, h, div, span, btn, ib, grow, icon, input, field, select, checkbox, pageIcon, tag, item, label, line, note, toggle, modal, modalHead, closeModal, pop, dismiss, pos, confirmAction, toast, copyText, L, pref, stop, submenu} from './ui.js'
 import {mediaPicker, mediaKind, previewNode, fileList, lightbox, sendFiles} from './media.js'
 function makeTextarea(props) {
@@ -291,12 +291,15 @@ function canEditMirror(doc, c, id) {
   return !!target && target.db === db.id && !target.template && !target.locked && !trashed(doc, target) && (!S.team || S.team.canEdit(target));
 }
 function canSetRelation(doc, c, record, value2) {
-  if (c.type !== "relation" || !c.mirror) return true;
+  if (c.type !== "relation") return true;
+  if (c.single && Array.isArray(value2) && value2.length > 1) return false;
+  if (!c.mirror || record?.template) return true;
   if (!canEditMirror(doc, c)) return false;
   const prev = record?.props[c.id], after = new Set(Array.isArray(value2) ? value2 : []);
   for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...after])) {
     const linked = doc.pages[id]?.props[c.mirror];
     const has = !!record && Array.isArray(linked) && linked.includes(record.id);
+    if (after.has(id) && !has && mirrorOccupied(doc, c, id, record?.id)) return false;
     if (after.has(id) !== has && !canEditMirror(doc, c, id)) return false;
   }
   return true;
@@ -490,7 +493,8 @@ function relationPicker(ctx, rows, c, target) {
     if (!live || live.current.target !== destId) return null;
     const dest = live.doc.dbs[destId];
     if (!dest || dest.trash || trashed(live.doc, live.doc.pages[dest.page])) return null;
-    const canCreate = !dest.locked && writableSource(live.doc, dest) && canEditMirror(live.doc, live.current) && (!live.current.single || live.records.every((p) => canSetRelation(live.doc, live.current, p, [])));
+    const exclusive = !!live.current.mirror && column(dest, live.current.mirror)?.single;
+    const canCreate = (!exclusive || live.records.length === 1) && !dest.locked && writableSource(live.doc, dest) && canEditMirror(live.doc, live.current) && (!live.current.single || live.records.every((p) => canSetRelation(live.doc, live.current, p, [])));
     return { ...live, dest, canCreate };
   };
   const list = div("menu-scroll"), query = input("", L("\u641C\u7D22\u6216\u65B0\u5EFA\u9875\u9762\u2026", "Search or create page\u2026"), draw, { onkeydown: (e) => {
@@ -521,6 +525,7 @@ function relationPicker(ctx, rows, c, target) {
     const appendCandidate = (id) => {
       const p = doc.pages[id];
       if (!p || p.db !== dest.id || trashed(doc, p) || !canEditMirror(doc, current, id)) return;
+      if (!selectedSet.has(id) && current.mirror && column(dest, current.mirror)?.single && (records.length > 1 || mirrorOccupied(doc, current, id, records[0]?.id))) return;
       if (lower && !title(p).toLowerCase().includes(lower)) return;
       totalMatches++;
       if (shown >= MAX_SHOWN) return;
@@ -1092,25 +1097,15 @@ function updateName(ctx, c, desired, metadata) {
       else delete liveCol[k];
     }
     if (liveCol.name === next) return;
-    for (const f of live.db.columns.filter((o) => o.type === "formula" && !!o.formula)) {
-      try {
-        const toks = tokenizeFormula(f.formula);
-        const edits = [];
-        for (let i = 0; i < toks.length; i++) {
-          if (toks[i].raw === "prop" && toks[i + 1]?.raw === "(" && toks[i + 2]?.kind === "string" && toks[i + 2].value === liveCol.name && toks[i + 3]?.raw === ")") {
-            edits.push({ start: toks[i + 2].start, end: toks[i + 2].end, text: JSON.stringify(next) });
-          }
-        }
-        if (edits.length) {
-          let updated = f.formula;
-          for (let k = edits.length - 1; k >= 0; k--) {
-            updated = updated.slice(0, edits[k].start) + edits[k].text + updated.slice(edits[k].end);
-          }
-          f.formula = updated;
-        }
-      } catch {
-        for (const quoted of [JSON.stringify(liveCol.name), "'" + liveCol.name.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'"]) {
-          f.formula = f.formula.replaceAll("prop(" + quoted + ")", () => "prop(" + JSON.stringify(next) + ")");
+    const doc = S.doc;
+    for (const db of Object.values(doc.dbs)) {
+      if (db !== live.db && !canConfigure(db)) continue;
+      for (const f of db.columns) {
+        if (f.type !== "formula" || !f.formula) continue;
+        const source = renameFormulaReferences(f.formula, doc.dbs, db, live.db, liveCol.name, next);
+        if (source !== f.formula) {
+          f.formula = source;
+          if (db !== live.db) invalidateDB(db, doc);
         }
       }
     }

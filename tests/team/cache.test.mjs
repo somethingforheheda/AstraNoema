@@ -213,6 +213,9 @@ test('content editors recover only compatible new database rows, never schema ch
   const plan = (delta, actor = info, current = doc, tags = versions) =>
     planDraft(draftOf(delta, doc, versions, 4, 7, false), current, tags, actor, 8, 7).status
   assert.equal(plan(create()), 'ready')
+  // BUG-018: a guest can create records, not root pages.
+  assert.equal(plan(create(), { ...info, canCreate:false }), 'ready')
+  assert.notEqual(plan(create(), { ...info, canCreate:false, dbRoles:{ tasks:1 } }), 'ready')
   assert.equal(plan(create(), { ...info, dbRoles: { tasks: 4 } }), 'ready')
   for (const edit of [
     d => { d.dbs.tasks.columns = [] },

@@ -392,7 +392,7 @@ const fns: Record<string, (...args: unknown[]) => unknown> = {
   dateBetween: (x, y, u = 'days') => {
     const a = dateValue(x)
     const b = dateValue(y)
-    const unit = String(u)
+    const unit = String(u).replace(/s$/, '') + 's'
     const delta = (a.getFullYear() - b.getFullYear()) * 12 + a.getMonth() - b.getMonth()
     if (unit === 'years' || unit === 'quarters' || unit === 'months') {
       const shifted = dateValue(dateShift(b, delta, 'months'))
@@ -410,7 +410,8 @@ const fns: Record<string, (...args: unknown[]) => unknown> = {
       days: 86400000,
       weeks: 604800000,
     }
-    return Math.trunc(ms / (div[unit] || 86400000)) || 0
+    if (!Object.hasOwn(div, unit)) throw Error('日期单位无效')
+    return Math.trunc(ms / div[unit]) || 0
   },
   formatDate: (x, fmt = 'YYYY-MM-DD') => {
     const d = dateValue(x)

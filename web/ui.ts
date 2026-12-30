@@ -1162,6 +1162,8 @@ export function onBackdrop(layer: Element, close: () => void): void {
 }
 export function modal(children: ChildNodeInput, opts: ModalOptions = {}): ModalElement {
   pruneModals()
+  if(!modalStack.length&&window.matchMedia?.('(max-width:760px)').matches)
+    document.dispatchEvent(new Event('ink:modal-open'))
   const stack=!!opts.stack&&modalStack.length>0
   const topBefore=modalStack.at(-1)
   const prior=!stack&&topBefore?surfaceState(topBefore.box):null

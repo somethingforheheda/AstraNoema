@@ -337,7 +337,10 @@
 .simple-table :is(.simple-add-row,.simple-add-col,.simple-tools):is(:hover,:focus-visible){opacity:1}
 .simple-table .simple-cell-menu{pointer-events:none}
 .simple-table:not(.axis-dragging):not(:has(.handle-hot,.simple-band)) td:hover .simple-cell-menu,.simple-cell-menu:focus-visible{opacity:1;pointer-events:auto}
-:root .simple-table:is(.axis-dragging,:has(.simple-band,.handle-hot)) :is(.simple-cell-menu,.simple-add-row,.simple-add-col,.simple-tools){opacity:0;pointer-events:none;transition:none}
+:root .simple-table:is(.axis-dragging,:has(.simple-band)) :is(.simple-cell-menu,.simple-add-row,.simple-add-col,.simple-tools){opacity:0;pointer-events:none;transition:none}
+@media(hover:hover) and (pointer:fine){
+  :root .simple-table:has(.handle-hot) :is(.simple-cell-menu,.simple-add-row,.simple-add-col,.simple-tools){opacity:0;pointer-events:none;transition:none}
+}
 :root:not([data-grip-keys]) .doc .b-table:is([data-over-grid],:has(.simple-band,.handle-hot))>.table-handle{opacity:0;pointer-events:none;transition:none}
 .simple-table.axis-dragging,.simple-table.axis-dragging *{cursor:grabbing!important;user-select:none}
 .simple-table.axis-dragging .simple-resize{visibility:hidden}
@@ -357,10 +360,10 @@
 :root:not([data-still]) .simple-table .simple-grip{transition:color 100ms,background-color 110ms}
 :root:not([data-still]) .simple-table .simple-cell-menu{transition:background-color 90ms}
 @media(hover:none){
-  .simple-table:not(:has(.handle-hot,.simple-band)) td:focus-within .simple-cell-menu,
-  .simple-table:focus-within:not(:has(.handle-hot,.simple-band)) .simple-tools{opacity:1;pointer-events:auto}
+  .simple-table:not(:has(.simple-band)) td:focus-within .simple-cell-menu,
+  .simple-table:focus-within:not(:has(.simple-band)) .simple-tools{opacity:1;pointer-events:auto}
   .simple-table .simple-grip:after{content:'';position:absolute;inset:-6px}
-  .simple-table:focus-within:not(:has(.handle-hot,.simple-band)) :is(.simple-add-col,.simple-add-row){opacity:1}
+  .simple-table:focus-within:not(:has(.simple-band)) :is(.simple-add-col,.simple-add-row){opacity:1}
 }
 .simple-add-row{bottom:-19px;left:0;width:100%;height:17px}.simple-add-col{top:0;right:-18px;height:100%;width:16px}
 .simple-resize{position:absolute;touch-action:none;right:-3px;top:0;width:6px;height:100%;cursor:col-resize;z-index:3}

@@ -462,6 +462,10 @@ test('a literal request prefills a local routine, questions and cancellations do
   }
   assert.equal(routineTime('每小时检查一次进度', friday).needsInterval, false)
   for (const text of [
+    '帮我把每周复盘记录整理成表格',
+    '请分析每天的销售记录并列出重点',
+    '把每天早上9点总结的会议纪要翻译成英文',
+    '帮我写一份每周五复盘的模板',
     '怎么安排任务',
     '请暂停每天的提醒',
     '总结一下这页',
@@ -3214,4 +3218,24 @@ test('pending gallery, note and widget IDs survive layout projection without usi
   assert.ok(!Object.hasOwn(model.blocks[3],'url'))
   assert.equal(layoutModel(model,ops).blocks.length,4)
   assert.deepEqual(page.blocks,[{id:'a',type:'text',html:'Intro'}])
+})
+
+test('BUG-026: undo of an imported record drops columns and option names absent from the old schema',()=>{
+  const before:any={pages:{},dbs:{d:{seq:1,order:[],columns:[{id:'tags',type:'multi',options:[{name:'A'}]}]}}}
+  const after:any={pages:{p:{id:'p',db:'d',props:{tags:['A','B'],extra:'X'}}},dbs:{d:{seq:2,order:['p'],columns:[
+    {id:'tags',type:'multi',options:[{name:'A'},{name:'B'}]}, {id:'extra',type:'text'}]}}}
+  softUndo(after,before,{pages:{p:null}},()=>true)
+  assert.deepEqual(before.pages.p.props,{tags:['A']})
+  assert.deepEqual(after.pages.p.props,{tags:['A','B'],extra:'X'})
+})
+
+test('BUG-076: private imports compact lanes and restore editing when a dangling link is removed',()=>{
+  const source={pages:{
+    p:{id:'p',blocks:[{type:'page',id:'a',page:'gone',side:0,columns:'lanes'},{type:'text',id:'b',html:'keep',side:1,columns:'lanes'}]},
+    q:{id:'q',blocks:[{id:'c',type:'database',db:'gone'}]}
+  },dbs:{}}
+  let n=0
+  const {pages}=privateCopy(source,()=> 'id'+(++n))
+  assert.deepEqual(pages.id1.blocks.map(b=>[b.html,b.columns]),[['keep',undefined]])
+  assert.deepEqual(pages.id2.blocks.map(b=>[b.type,b.html]),[['text','']])
 })

@@ -238,7 +238,20 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
   if (Array.isArray(local.blocks) && Array.isArray(server.blocks)) {
     const peer = new Map<string, Block>(server.blocks.map((b: Block) => [b.id, b]))
     const ids = new Set(local.blocks.map((b: Block) => b.id))
-    const remote = { ...local, blocks: [...local.blocks] }
+    const remote = { ...local, blocks: [...local.blocks] } as Page
+    const sharedPage = server as Page
+    let fieldConflict = false
+    for (const path of unresolved) {
+      if (path === 'item.title') remote.title = sharedPage.title
+      else if (/^item\.props\.[\w-]+$/.test(path)) {
+        const key = path.slice('item.props.'.length)
+        remote.props = { ...remote.props }
+        if (Object.hasOwn(sharedPage.props, key)) remote.props[key] = sharedPage.props[key]
+        else delete remote.props[key]
+      } else continue
+      unresolved.delete(path)
+      fieldConflict = true
+    }
     const both = { ...local, blocks: [...local.blocks] }
     const cells: NonNullable<ConflictChoices['cells']> = []
     const rich = ['text', 'h1', 'h2', 'h3', 'todo', 'bullet', 'number', 'toggle', 'quote', 'callout', 'code']
@@ -279,6 +292,7 @@ export function conflictChoices(k: Collection, previous: SyncItem, live: SyncIte
       both.blocks.splice(blockSubtreeEnd(both.blocks, i), 0, { ...b, id, html: visibleLabel(b.html) })
     }
     if (!unresolved.size) {
+      if (fieldConflict) return finalize({local, remote})
       if (!cells.length) return finalize({ local, remote, both })
       // Show both complete versions when prose is disputed as well.
       return finalize(both.blocks.length === local.blocks.length ? { local, remote, cells } : { local, remote })

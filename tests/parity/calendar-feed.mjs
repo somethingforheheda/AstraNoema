@@ -489,3 +489,17 @@ test('browser creates and refreshes a calendar without fetching the rest of a 1,
   assert.ok(originals.length<=16,'Unexpected read of '+originals.length+' unrelated pages')
   assert.deepEqual(errors,[])
 }))
+
+test('BUG-066: timed milestones accept equal endpoints and explicit zero, but reject malformed or negative spans',()=>{
+  const at='DTSTART:20260601T090000Z'
+  const timed=(...end)=>read([event('milestone',[at,...end])]).items[0]
+  for(const line of ['DTEND:20260601T090000Z','DURATION:PT0S','DURATION:PT0M'])assert.deepEqual(timed(line),timed())
+  for(const line of ['DTEND:20260601T085959Z','DURATION:PT','DURATION:P','DURATION:-PT1S'])assert.throws(()=>timed(line),CalendarError)
+})
+test('BUG-067: yearly BYMONTHDAY expands in every month unless BYMONTH limits it (RFC 5545 section 3.3.10)',()=>{
+  const at='DTSTART;VALUE=DATE:20260315'
+  const events=rule=>starts(series(at,'FREQ=YEARLY'+rule))
+  assert.deepEqual(events(''),['2026-03-15'])
+  assert.deepEqual(events(';BYMONTH=3;BYMONTHDAY=15'),events(''))
+  assert.deepEqual(events(';BYMONTHDAY=15'),Array.from({length:10},(_,i)=>'2026-'+String(i+3).padStart(2,'0')+'-15'))
+})

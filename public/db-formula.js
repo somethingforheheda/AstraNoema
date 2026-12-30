@@ -276,7 +276,7 @@ var fns = {
   dateBetween: /* @__PURE__ */ __name((x, y, u = "days") => {
     const a = dateValue(x);
     const b = dateValue(y);
-    const unit = String(u);
+    const unit = String(u).replace(/s$/, "") + "s";
     const delta = (a.getFullYear() - b.getFullYear()) * 12 + a.getMonth() - b.getMonth();
     if (unit === "years" || unit === "quarters" || unit === "months") {
       const shifted = dateValue(dateShift(b, delta, "months"));
@@ -291,7 +291,8 @@ var fns = {
       days: 864e5,
       weeks: 6048e5
     };
-    return Math.trunc(ms / (div[unit] || 864e5)) || 0;
+    if (!Object.hasOwn(div, unit)) throw Error("\u65E5\u671F\u5355\u4F4D\u65E0\u6548");
+    return Math.trunc(ms / div[unit]) || 0;
   }, "dateBetween"),
   formatDate: /* @__PURE__ */ __name((x, fmt = "YYYY-MM-DD") => {
     const d = dateValue(x);

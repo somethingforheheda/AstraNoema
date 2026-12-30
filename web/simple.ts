@@ -1,10 +1,12 @@
+import type {EditorCommandsController} from './editor-commands.js'
 import type {Block,Page} from './types.js'
 import type {RectLike} from './ui.js'
 import {S,change,changeSinglePage,typing,title,canEditStructure,viewOwner} from './state.js'
 import {col,createDB,row,clamp,colors,same,trashed} from './model.js'
 import {$,$$,h,div,ib,item,line,toggle,pop,label,L,stop,pos,dragResize,confirmAction,copyText,dismiss,isModal,hasPop,isComposingInput,submenu,closeFlyout,input,note,toast} from './ui.js'
-import {cleanHTML,fillRich,plain,caret,textHTML,colorList,privateRefs,isFormatInput} from './rich.js'
+import {cleanHTML,fillRich,plain,caret,offsetOf,pointOffset,editorText,textHTML,colorList,privateRefs,isFormatInput} from './rich.js'
 import {cellKey,rectangle,multipleCells,intersects,eachCell,spanIndex,includeSpans,mergeCells,unmergeCells,colorCells,transformAxis,moveAxisBand,serializeTableRange,parseTableClipboard,pasteTouches} from './cells.js'
+import {inheritSlot} from './page-layout.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis,tableHandles} from './table-drag.js'
 
@@ -40,6 +42,8 @@ function convert(p:Page,b:TableBlock){
     const headers=b.header?b.cells[0]:[]
     const cols=b.cells[0].map((_x,i)=>col(i?'text':'title',plain(headers[i])||(i?L('列 ','Column ')+(i+1):L('名称','Name')),b.widths[i]))
     const next=createDB(doc,p,L('新数据库','New database'),cols)
+    inheritSlot(next,b)
+    if(b.depth)next.depth=b.depth
     const db=doc.dbs[next.db]
     for(const cells of b.cells.slice(b.header?1:0)){
       const props:Record<string,string>={}
@@ -54,6 +58,11 @@ function warnProtected(){
 }
 // Keep the outer block mounted. The grid owns the cell and resize handlers,
 // so rebuild it on shape changes and keep the already resized grid on release.
+function paintCells(p:Page,b:TableBlock,root:HTMLElement,range:CellRange,color:string,bg:boolean){
+  const next={cells:b.cells,cellColors:b.cellColors&&structuredClone(b.cellColors)}
+  colorCells(next,range,color,bg)
+  if(!same(next.cellColors,b.cellColors))editTable(p,b,root,()=>{b.cellColors=next.cellColors})
+}
 function editTable(p:Page,b:TableBlock,root:HTMLElement,mutate:()=>void,repaint=true){
   if(!root.isConnected||p.locked||S.team&&!S.team.canEdit(p)||!p.blocks.includes(b))return
   const row=root.parentElement
@@ -75,7 +84,7 @@ function editTable(p:Page,b:TableBlock,root:HTMLElement,mutate:()=>void,repaint=
   }
   if(p.db)S.recordBodyChanged?.(p,true)
 }
-export function simpleTable(p:Page,b:TableBlock,locked:boolean){
+export function simpleTable(p:Page,b:TableBlock,locked:boolean,commands?:EditorCommandsController<Block,Page>){
   const root:HTMLElement=div('simple-table')
   root.dataset.scrollKey='simple:'+p.id+':'+b.id
   const n=b.cells[0].length,m=b.cells.length
@@ -184,7 +193,7 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
     const tint=()=>{
       const current=b.cellColors?.[cellKey(r.top,r.left)]
       const active=multipleCells(r)?undefined:{fg:current?.fg||'',bg:current?.bg||''}
-      pop(anchor,colorList((color:string,bg:boolean)=>run(({p,b,root})=>editTable(p,b,root,()=>colorCells(b,r,color,bg))),active),
+      pop(anchor,colorList((color:string,bg:boolean)=>run(({p,b,root})=>paintCells(p,b,root,r,color,bg)),active),
         {width:242,sheet:true,cls:'palette-pop'})
     }
     pop(anchor,[label((r.bottom-r.top+1)+' × '+(r.right-r.left+1)),
@@ -260,6 +269,11 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
     }
     rendered.set(edit,html)
     if(original!==next)typing(p,format?'':b.id+'-'+y+'-'+x,()=>b.cells[y][x]=next)
+    if(commands&&edit===document.activeElement&&!format){
+      const match=editorText(edit).slice(0,offsetOf(edit)).match(/[@＠]([^@＠\s]{0,36})$/)
+      if(match)commands.mention(p,b,edit,match)
+      else commands.dismissIfFor(edit)
+    }
   }
   const isHTMLEl=(v:unknown):v is HTMLElement=>!!v&&typeof v==='object'&&'classList' in v&&'blur' in v&&typeof v.blur==='function'
   function flushActive(){
@@ -283,7 +297,7 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
         run(({p,b,root})=>editTable(p,b,root,()=>b[header]=v))
       },row?'table':'panel')]:[]),
       submenu('paint',L('颜色','Color'),()=>colorList((color:string,bg:boolean)=>{
-        run(({p,b,root})=>editTable(p,b,root,()=>colorCells(b,range,color,bg)))
+        run(({p,b,root})=>paintCells(p,b,root,range,color,bg))
       }),{mobileSheet:true}),
       item(row?'up':'insertLeft',row?L('在上方插入','Insert above'):L('在左侧插入','Insert left'),act(t=>t.insert(axis,i))),
       item(row?'down':'insertRight',row?L('在下方插入','Insert below'):L('在右侧插入','Insert right'),act(t=>t.insert(axis,i+1))),
@@ -319,7 +333,7 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
     return el
   }
   function key(event:KeyboardEvent,y:number,x:number,el:HTMLElement){
-    if(event.isComposing||locked||hasPop()||isModal()||root.classList.contains('axis-dragging'))return
+    if(event.isComposing||locked||commands?.commandKeys(event,el)||hasPop()||isModal()||root.classList.contains('axis-dragging'))return
     const d=event.shiftKey?-1:1,k=event.key
     if(event.shiftKey&&k==='F10'){stop(event);cellMenu(y,x,pos(el));return}
     if((event.metaKey||event.ctrlKey)&&!event.altKey&&k.toLowerCase()==='a'){
@@ -349,15 +363,23 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
       while(yy>=0&&yy<m&&get(yy,xx)===el)
     }
     else if(k==='Enter'&&!event.shiftKey)yy=(region?.bottom??y)+1
-    else if(k==='ArrowUp'||k==='ArrowDown')yy=k==='ArrowUp'?y-1:(region?.bottom??y)+1
-    else if(['ArrowLeft','ArrowRight'].includes(k)){
+    else if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(k)){
       const s=getSelection()
       if(!s?.isCollapsed||!s.rangeCount||!s.anchorNode)return
-      const r=s.getRangeAt(0).cloneRange()
-      r.selectNodeContents(el);r.setEnd(s.anchorNode,s.anchorOffset)
-      if(k==='ArrowLeft'&&!r.toString())xx--
-      else if(k==='ArrowRight'&&r.toString().length===el.textContent.length)xx=(region?.right??x)+1
-      else return
+      const pos=pointOffset(el,s.anchorNode,s.anchorOffset)
+      const content=editorText(el).replace(/\n$/,'')
+      if(k==='ArrowLeft'&&pos===0)xx--
+      else if(k==='ArrowRight'&&pos>=content.length)xx=(region?.right??x)+1
+      else if(k==='ArrowUp'||k==='ArrowDown'){
+        const up=k==='ArrowUp'
+        if((up?content.slice(0,pos):content.slice(pos)).includes('\n'))return
+        const range=s.getRangeAt(0), box=range.getBoundingClientRect()
+        const all=range.cloneRange()
+        all.selectNodeContents(el)
+        const lines=all.getBoundingClientRect()
+        if(box.height&&(up?box.top-lines.top:lines.bottom-box.bottom)>box.height/2)return
+        yy=up?y-1:(region?.bottom??y)+1
+      }else return
     }else if(k==='Escape'){
       stop(event)
       const panel=el.closest<HTMLElement>('.peek-panel')
@@ -459,8 +481,22 @@ export function simpleTable(p:Page,b:TableBlock,locked:boolean){
         const more:HTMLButtonElement=ib('more',L('单元格菜单','Cell options'),(_e:MouseEvent,button:HTMLButtonElement)=>cellMenu(y,x,pos(button)),'simple-cell-menu tiny',13)
         more.onpointerdown=e=>e.preventDefault()
         td.append(more)
-        if(!y)td.append(handle('col',x))
-        if(!x)td.append(handle('row',y))
+        if(!y){
+          const end=region?.right??x
+          const total=b.widths.slice(x,end+1).reduce((sum,w)=>sum+w,0)
+          let left=0
+          for(let i=x;i<=end;i++){
+            const grip=handle('col',i)
+            if(end>x)grip.style.left='calc('+(left+b.widths[i]/2)/total*100+'% - 11px)'
+            left+=b.widths[i]
+            td.append(grip)
+          }
+        }
+        if(!x)for(let i=y;i<=(region?.bottom??y);i++){
+          const grip=handle('row',i)
+          if(td.rowSpan>1)grip.style.top='calc('+(i-y+.5)/td.rowSpan*100+'% - 11px)'
+          td.append(grip)
+        }
         const grip:HTMLElement=div('simple-resize')
         grip.onpointerdown=e=>{
           if(e.button!==0||e.isPrimary===false||!interactive()||!root.isConnected)return

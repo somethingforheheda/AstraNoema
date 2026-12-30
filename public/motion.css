@@ -116,6 +116,9 @@
 .move-preview{pointer-events:none;position:fixed;inset:0 auto auto 0;max-width:65vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;padding:9px 15px;background:var(--pop);color:var(--fg);border:1px solid var(--border2);box-shadow:var(--big-shadow);border-radius:10px;z-index:145}
 @media(hover:none),(pointer:coarse){
   .board .card-actions:has(.card-grip){display:none}
+  .gallery .record-card{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+  .gallery .record-card .card-actions{display:flex}
+  .bookmark,.toc-row{-webkit-touch-callout:none}
 }
 @media(prefers-reduced-motion:no-preference){
   .bar-fill{animation:grow-bar .34s var(--settle) backwards;animation-delay:calc(var(--i,0) * 26ms);transform-origin:left}

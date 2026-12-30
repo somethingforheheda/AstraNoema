@@ -1,4 +1,4 @@
-import type {AppState,Block,Database,NotebookDoc,Page,UploadResult,VersionEntry,DraftEntry,CommitResult} from './types.js'
+import type {AppState,Block,Column,Database,NotebookDoc,Page,UploadResult,VersionEntry,DraftEntry,CommitResult} from './types.js'
 import type {TypingMarks} from './rich.js'
 import {LocalChanges,editHint,snapshotFor,replayDelta,confirmDelta} from './local-edits.js'
 import type {LocalEdit,Refresh} from './local-edits.js'
@@ -75,7 +75,12 @@ export function copyAccess(){
   const team=S.team
   if(!team?.info)return
   const {readOnly,people,public:shared}=team.info
-  return {readOnly,people,public:shared,requireBody(id:string){
+  return {readOnly,people,public:shared,canMirror(page:Page,db:Database,c:Column){
+    const source=S.doc?.pages[db.page]
+    return !!source&&team.role(source)>=3&&(team.info.dbRoles[db.id]??0)>=3&&
+      !(source.locked&&(team.role(source)>=4||team.info.pageLocks?.[source.id]))&&
+      team.canEdit(page)&&!team.columnLocked({db},c)
+  },requireBody(id:string){
     if(!team.bodyPending?.(id))return
     void team.waitForPages?.([id])
     throw Error(L('正在加载子页面，请稍后重试','Loading a subpage. Try again shortly.'))

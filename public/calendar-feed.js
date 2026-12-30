@@ -74,15 +74,15 @@ function duration(start, end, period) {
   if (end) {
     const finish = parseStamp(end, start.zone);
     const length = instant(finish) - instant(start);
-    if (start.allDay !== finish.allDay || length <= 0) throw invalidDate();
+    if (start.allDay !== finish.allDay || length < 0 || start.allDay && length === 0) throw invalidDate();
     return start.allDay ? { days: length / day, exact: 0 } : { days: 0, exact: length };
   }
   if (!period) return;
   const m = period.match(/^\+?P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/);
-  if (!m) throw invalidDate();
+  if (!m || !m.slice(1).some(Boolean) || period.endsWith("T")) throw invalidDate();
   const [weeks, days, hours, minutes, seconds] = m.slice(1).map((n) => Number(n || 0));
   const span = { days: weeks * 7 + days, exact: ((hours * 60 + minutes) * 60 + seconds) * 1e3 };
-  if (!span.days && !span.exact || span.days > 36600 || span.exact > 36600 * day || start.allDay && span.exact) throw invalidDate();
+  if (start.allDay && !span.days || span.days > 36600 || span.exact > 36600 * day || start.allDay && span.exact) throw invalidDate();
   return span;
 }
 function integer(v, min, max, zero = false) {

@@ -22,6 +22,7 @@ const built = await build({
       export {decodeSnapshot, identity} from './client/sync-contract.ts'
       export {captureEdit, replayEdit} from './client/sync-history.ts'
       export {conflictChoices, mergeProjection, reconcile, touchesRestrictedContent} from './client/sync-merge.ts'
+      export {planTextRecovery, rebasableConflictPageIds} from './client/sync-session.ts'
       export {planPageRebase} from './client/sync-rebase.ts'
       export {workspaceDelta} from './public/storage.js'
       export {S, change, typing, finishUpload} from './public/state.js'
@@ -35,7 +36,7 @@ const built = await build({
 })
 const {
   PageQueue, Sync, SyncTransport, retryDelay, runtime, statusText, S, change, typing, finishUpload, sidebarStructureKey, setCell, query, cell, decodeSnapshot, identity,
-  captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile, touchesRestrictedContent, planPageRebase, workspaceDelta,
+  captureEdit, replayEdit, conflictChoices, mergeProjection, reconcile, touchesRestrictedContent, planPageRebase, planTextRecovery, rebasableConflictPageIds, workspaceDelta,
 } = await import(
   'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
 )
@@ -1900,4 +1901,58 @@ test('planPageRebase preserves uncommitted private and child pages alongside a 4
   const branch = planPageRebase({was:nested,base:baseDoc,head:makeHead(),versions,
     changes:workspaceDelta(baseDoc,nested),pending:new Map()})
   assert.deepEqual([...branch.local.pages].sort(), ['child','grand','priv'])
+})
+
+test('BUG-009: linked content editors replay reciprocal rows atomically, including both column locks', t => {
+  const { team, doc, db, record } = sample()
+  t.after(() => { team.ended = true; clearTimeout(team.timer) })
+  const host = doc.pages['view-host'] = { id:'view-host', title:'Linked', props:{}, locked:true,
+    blocks:[{id:'view',type:'database',linked:true,db:db.id,views:[{id:'table',layout:'table',filters:[],hidden:[],sorts:[]}]}] }
+  const source = doc.pages[db.page]
+  const other = doc.pages.other = {...source, id:'other', blocks:[], locked:true}
+  const target = doc.pages.project = {id:'project', title:'Project', parent:other.id, db:'projects', props:{}, blocks:[]}
+  doc.dbs.projects = {id:'projects',page:other.id,templates:[],columns:[
+    {id:'title',name:'Title',type:'title',options:[]},
+    {id:'tasks',name:'Tasks',type:'relation',options:[],target:db.id,mirror:'project'}],order:[target.id]}
+  const relation = {id:'project',name:'Project',options:[],type:'relation',target:'projects',mirror:'tasks'}
+  db.columns.push(relation)
+  source.locked = true
+  Object.assign(team.info.roles, {[host.id]:1,[source.id]:3,[record.id]:3,other:3,project:3})
+  Object.assign(team.info.dbRoles,{[db.id]:3,projects:3})
+  Object.assign(S, {pageId:host.id,peekId:null,base:structuredClone(doc)})
+  change('Link rows', () => setCell(doc, record, relation, [target.id]), 'db:'+db.id, null)
+  assert.deepEqual(doc.pages[target.id].props.tasks,[record.id])
+  assert.ok(team.canReplayRecords(host,false))
+  team.info.readOnly.projects=['tasks']
+  assert.equal(team.canReplayRecords(host,false),false)
+  team.info.readOnly.projects=[]
+  team.undo(false,true)
+  assert.equal(S.doc.pages.project.props.tasks,undefined)
+  assert.equal(S.doc.pages[record.id].props.project,undefined)
+  team.undo(true)
+  assert.deepEqual(S.doc.pages.project.props.tasks,[record.id])
+})
+
+test('BUG-017: either choice keeps independent properties and text when titles and fields conflict',()=>{
+  const base={id:'p',title:'Base',props:{cost:1},blocks:[{id:'b',type:'text',html:'text'}]}
+  const mine={...base,title:'Me',props:{cost:2,amount:3}}
+  const peer={...base,title:'Peer',props:{cost:3,size:4},blocks:[{...base.blocks[0],html:'new'}]}
+  const {local,remote}=conflictChoices('pages',base,mine,peer)
+  for (const [p,title,cost] of [[local,'Me',2],[remote,'Peer',3]]){
+    assert.equal(p.title,title)
+    assert.deepEqual({...p.props},{cost,amount:3,size:4})
+    assert.equal(p.blocks[0].html,'new')
+  }
+})
+
+test('BUG-019/020: favorite changes do not block conflict resolution and an owner retains trashed drafts',()=>{
+  const p={id:'p',title:'Base',props:{},blocks:[]}
+  const base={pages:{p},favorites:[]}, was={pages:{p:{...p,title:'Offline'}},favorites:['p']}
+  const head={user:{id:'owner'},doc:structuredClone(base),roles:{p:5},records:{}}
+  assert.deepEqual(rebasableConflictPageIds(409,was,was,base,head),['p'])
+  Object.assign(head.doc.pages.p,{trash:123})
+  const {rejected}=planTextRecovery(was,base,head,{},1,head,was,false)
+  assert.equal(rejected.get('p'),'Offline')
+  head.roles.p=0
+  assert.equal(planTextRecovery(was,base,head,{},1,head,was,false).rejected.size,0)
 })

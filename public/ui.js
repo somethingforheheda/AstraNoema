@@ -841,6 +841,8 @@ function onBackdrop(layer, close) {
 }
 function modal(children, opts = {}) {
   pruneModals();
+  if (!modalStack.length && window.matchMedia?.("(max-width:760px)").matches)
+    document.dispatchEvent(new Event("ink:modal-open"));
   const stack = !!opts.stack && modalStack.length > 0;
   const topBefore = modalStack.at(-1);
   const prior = !stack && topBefore ? surfaceState(topBefore.box) : null;

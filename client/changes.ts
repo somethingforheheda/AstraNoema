@@ -1,5 +1,6 @@
 import { isRecord } from './values.ts'
-import type { Data, IDMap } from './net'
+import { normalizeColumnGroups } from '../public/model.js'
+import type { Block, Data, IDMap } from './net'
 
 type UnknownRecord = Record<string, unknown>
 
@@ -103,6 +104,23 @@ export function softUndo(
     if (!dbId || !before.dbs[dbId]) continue
     const db = before.dbs[dbId],
       next = after.dbs[dbId]
+    // A soft-deleted import must also fit the restored schema. Redo still
+    // has the original values in the history entry.
+    const props = before.pages[id].props
+    if (isRecord(props) && isArray(db.columns) && isArray(next?.columns)) {
+      const columns = new Map(db.columns.filter(isRecord).map(c=>[c.id,c]))
+      for (const c of next.columns.filter(isRecord)) {
+        if (typeof c.id !== 'string' || !Object.hasOwn(props,c.id)) continue
+        const previous = columns.get(c.id)
+        if (!previous) { delete props[c.id]; continue }
+        if (!Array.isArray(previous.options) || !Array.isArray(c.options)) continue
+        const allowed = new Set(previous.options.map(o=>o.name))
+        const removed = new Set(c.options.map(o=>o.name).filter(name=>!allowed.has(name)))
+        const value = props[c.id]
+        if (Array.isArray(value)) props[c.id] = value.filter(x=>!removed.has(x))
+        else if (removed.has(value)) delete props[c.id]
+      }
+    }
     // Record numbers are monotonic. Keep the reserved number and original position.
     const dbSeq = typeof db.seq === 'number' && Number.isFinite(db.seq) ? db.seq : 0
     const nextSeq = typeof next?.seq === 'number' && Number.isFinite(next.seq) && next.seq ? next.seq : 0
@@ -262,7 +280,9 @@ export function privateCopy(source: PrivateCopySource | Data, fresh: () => strin
     if (!nextId || !isRecord(val)) continue
     const p = structuredClone(val)
     const parent = (typeof p.parent === 'string' ? pids.get(p.parent) : undefined) || null
-    const blocks = isArray(p.blocks) ? p.blocks.filter(remap) : []
+    const blocks = (isArray(p.blocks) ? p.blocks.filter(remap) : []) as Block[]
+    normalizeColumnGroups(blocks)
+    if (!p.database && !blocks.length) blocks.push({id:fresh(),type:'text',html:''})
     if (typeof p.db === 'string' && p.db) {
       const nextDb = dids.get(p.db)
       if (!nextDb || !dbs[nextDb]) throw Error('备份缺少记录所属的数据库')

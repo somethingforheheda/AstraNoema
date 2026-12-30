@@ -55,11 +55,13 @@ export function inlineMarkup(raw: string): string {
   const tokens: string[] = []
   const protect: Protect = html => '\0' + (tokens.push(html) - 1) + '\0'
   const format = (text: string) => escapeText(text)
-    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+    .replace(/(^|[^*])\*(?![\s*])([^*]*?[^\s*])\*(?!\*)/g,'$1<em>$2</em>')
+    .replace(/\*\*(?!\s)([^*]*?[^\s*])\*\*/g,'<strong>$1</strong>')
     .replace(/~~([^~]+)~~/g,'<s>$1</s>')
-    .replace(/(^|[^*])\*([^*]+)\*/g,'$1<em>$2</em>')
     .replace(/\0(\d+)\0/g, (_, i: string) => tokens[Number(i)])
   const text = codeTokens(raw.replaceAll('\0', '\uFFFD'), protect)
+    .replace(/(?<![\\$])\$(?![\s$])([^$\n\0]*?[^$\s\0])\$(?![\d$])/g,
+      (_, formula: string) => protect('<span data-bl-equation="1">'+escapeText(formula)+'</span>'))
   const brackets: number[] = []
   let out = '', start = 0
   for (let i = 0; i < text.length; i++) {

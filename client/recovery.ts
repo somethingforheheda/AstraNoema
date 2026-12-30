@@ -127,7 +127,15 @@ export function planDraft(
       if (!Number.isSafeInteger(previous) || previous < 0) return reject
       const current = doc[k][id]
       if (previous && !current) return reject
-      if (!current && (!info.canCreate || !value)) return reject
+      if (!current && (!info.canCreate || !value)) {
+        // Guests can insert into a shared database without being allowed to create root pages.
+        const db = k === 'pages' && value && 'db' in value && value.db
+        const patch = edit.delta.dbs
+        if (typeof db !== 'string' || !isRecord(patch)) return reject
+        const insert = patch[db]
+        if (!isRecord(insert) || !isStringList(insert.order) || !insert.order.includes(id) ||
+            !insertsOnly(db,insert,edit,doc,info)) return reject
+      }
       if (current && (k === 'pages' ? !info.roles[id] : !info.dbRoles[id])) return reject
       if (same(current, value)) continue
       // A create may have committed before its response was lost. Only

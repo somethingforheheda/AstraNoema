@@ -234,9 +234,9 @@ export function planTextRecovery(
   for (const id of Object.keys(was.pages)) {
     const page = was.pages[id], origin = base.pages[id], live = head.doc.pages[id]
     if (!origin || !live || !head.roles[id] || (info.roles[id] ?? 0) < 4 || origin.locked ||
-        page.locked || page.trash || live.trash || page.db || page.database || page.template ||
+        page.locked || page.trash || page.db || page.database || page.template ||
         same(page, origin)) continue
-    if (head.roles[id] < 4 || live.locked) {
+    if (live.trash || head.roles[id] < 4 || live.locked) {
       const readable = same(live.blocks, origin.blocks) && live.title === origin.title
       rejected.set(id, readable ? changedText(page, origin) : '')
       continue
@@ -275,7 +275,7 @@ export function hasVisibleRoleChange(
 export function rebasableConflictPageIds(
   status: number, changes: Changes, was: Notebook, base: Notebook, head: FullSnapshot,
 ) {
-  if (status !== 409 || !changes.pages || Object.keys(changes).length !== 1) return
+  if (status !== 409 || !changes.pages || Object.keys(changes).some(key => key !== 'pages' && key !== 'favorites')) return
   const ids = Object.keys(changes.pages)
   if (!ids.length) return
   const eligible = ids.every(id => {

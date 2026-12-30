@@ -1973,7 +1973,12 @@ function updateStatus() {
     reveal(status, 0, -3, 155);
   }
 }
+function closeDrawerForModal() {
+  if (small() && $("#workspace:not(.closed)")) sidebarClosed(true, true);
+}
 function setupNav() {
+  document.addEventListener("ink:modal-open", closeDrawerForModal);
+  window.addEventListener("bl:end", () => document.removeEventListener("ink:modal-open", closeDrawerForModal), { once: true });
   Object.assign(S, {
     search,
     newPage: newNote,

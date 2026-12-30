@@ -327,9 +327,9 @@ export async function chat(sel?: Selection, options: ChatOptions = {}) {
       }).catch(() => {})
     },
   })
-  async function submit(forced?: QuickTask) {
+  async function submit(forced?: QuickTask, direct = false) {
     try {
-      const submission = editor.prepare(forced)
+      const submission = editor.prepare(forced, direct ? undefined : () => { void submit(undefined, true) })
       if (!submission) return
       if (submission === 'choose') return toolbar.choose()
       await session.submit(submission.turn, chatTransport, current => messages.start(submission, current), draw)

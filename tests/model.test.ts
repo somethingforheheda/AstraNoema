@@ -329,7 +329,7 @@ test('purgeDatabase removes trashed database, its rows and linked blocks',()=>{
   assert.equal(doc.dbs[db.id],undefined)
   assert.equal(doc.pages[r1.id],undefined)
   assert.equal(doc.pages[r2.id],undefined)
-  assert.equal(doc.pages[other.id].blocks.length,0)
+  assert.deepEqual(doc.pages[other.id].blocks.map(b=>[b.type,b.html]),[['text','']])
 })
 
 test('Iter 1 (Wave 8): shiftBlockSubtree jumps whole sibling subtrees without splitting children', () => {

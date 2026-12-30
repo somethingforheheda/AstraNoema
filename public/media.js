@@ -3,7 +3,7 @@ import {S, change, changeSinglePage, typing, title, finishUpload, checkConnectio
 import {cancelUpload} from './storage.js'
 import {safeURL, clamp, importedCaption} from './model.js'
 import {placeUploads, uploadEntry, findUploads} from './uploads.js'
-import {$, $$, h, div, span, btn, ib, item, note, line, grow, icon, input, pop, pos, modal, dismiss, closeModal, promptEdit, toast, fail, L, stop, download, pickFiles, dragResize, sizeText, focusSoon} from './ui.js'
+import {$, $$, h, div, span, btn, ib, item, note, line, grow, icon, input, pop, pos, modal, dismiss, closeModal, promptEdit, toast, fail, L, stop, download, pickFiles, dragResize, sizeText, focusSoon, isComposingInput} from './ui.js'
 import {zoomImage, reveal, animateUI} from './motion.js'
 import {setMediaPreloadPolicy, getMediaPreloadPolicy} from './media-preload.js'
 import {mountMedia, watchImage, claimLiveMedia, bindMediaState, warmMediaUrl, requestVideoPreview, activateMediaPlayback, retryMedia, isMediaReleased, releaseMediaIn, sweepDetachedMedia} from './media-lifecycle.js'
@@ -14,6 +14,7 @@ function toMediaKind(type) {
   return type === "image" || type === "video" || type === "audio" || type === "file" ? type : "file";
 }
 function mediaKind(m) {
+  if (!m?.url && (/image\/svg\+xml/i.test(m?.mime || m?.type || "") || /\.svg$/i.test(m?.name || ""))) return "file";
   const type = m?.mime?.split("/")[0] || m?.type?.split("/")[0];
   if (type === "video" || type === "image" || type === "audio") return type;
   const source = m?.url || m?.name || "";
@@ -100,7 +101,11 @@ const uploadsDisabled = () => S.store?.config.team && !S.store.config.upload;
 const uploadNotice = () => L("\u6B64\u9875\u9762\u672A\u5F00\u653E\u9644\u4EF6\u4E0A\u4F20", "File uploads are disabled on this page.");
 function mediaPicker(target, kind, callback, opts = {}) {
   const r = pos(target);
-  const receive = (files) => opts.onFiles ? opts.onFiles(files) : sendFiles(files, callback);
+  const receive = (files) => {
+    if (kind === "image" && !opts.onFiles && files.some((file) => mediaKind(file) === "file"))
+      return toast(L("\u8BF7\u9009\u62E9 PNG\u3001JPEG \u6216 WebP \u7B49\u4F4D\u56FE\u3002", "Choose a raster image such as PNG, JPEG or WebP."));
+    return opts.onFiles ? opts.onFiles(files) : sendFiles(files, callback);
+  };
   const disabled = uploadsDisabled();
   let tab = disabled ? "url" : opts.tab || "upload";
   function show() {
@@ -571,7 +576,7 @@ function editBlockLabel(p, b, key, heading) {
   });
 }
 function mediaBlock(p, b, locked = false) {
-  const m = b.media, kind = toMediaKind(b.type);
+  const m = b.media, kind = m?.asset && mediaKind(m) === "file" ? "file" : toMediaKind(b.type);
   if (b.upload) return uploadSlot(p, b, locked, b.upload);
   const replace = (target) => pickBlockMedia(target, p, b);
   if (!m) return btn(fileIcon(kind), L("\u6DFB\u52A0", "Add ") + kindName(kind), (_e, t) => !locked && replace(t), "upload-btn");
@@ -579,11 +584,15 @@ function mediaBlock(p, b, locked = false) {
   const figure = h("figure", { class: "media-figure media-" + kind, style: { width: clamp(Number(b.width) || 100, 12, 100) + "%" } });
   const following = p.blocks[p.blocks.indexOf(b) + 1];
   const generated = p.notionLayout && importedCaption(b, following);
+  const syncCaption = () => {
+    if (!isComposingInput(caption) && caption.innerText !== b.caption) typing(p, b.id + "caption", () => b.caption = caption.innerText);
+  };
   let caption = h("figcaption", {
     contenteditable: locked ? "false" : "plaintext-only",
     "data-placeholder": L("\u6DFB\u52A0\u8BF4\u660E\u2026", "Write a caption\u2026"),
     hidden: !b.caption || !!generated,
-    oninput: () => typing(p, b.id + "caption", () => b.caption = caption.innerText),
+    oninput: syncCaption,
+    oncompositionend: syncCaption,
     onkeydown: (e) => {
       if (!e.isComposing && e.key === "Enter" && !e.shiftKey) {
         stop(e);

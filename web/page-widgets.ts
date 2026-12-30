@@ -53,7 +53,7 @@ export function widgetSettings(src: Partial<Block>, onSave: (next: Partial<Block
       url.focus()
       return
     }
-    if (height.value && !height.checkValidity()) {
+    if (!height.checkValidity()) {
       toast(L('高度需要在 120 到 1200 像素之间', 'Choose a height between 120 and 1200 px'))
       height.focus()
       return

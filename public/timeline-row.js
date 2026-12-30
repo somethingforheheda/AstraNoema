@@ -1,7 +1,7 @@
 // Auto-generated from web/timeline-row.ts by ops/web-build.ts. Do not edit directly.
 import {captureDateResize, dateEditor, dateHandle} from './calendar-edit.js'
 import {moveSpan, readSpan, resizeSpan} from './calendar-range.js'
-import {cell, clamp, plusDays} from './model.js'
+import {cell, clamp, column, matches, plusDays} from './model.js'
 import {dateLabel} from './properties.js'
 import {S, title} from './state.js'
 import {btn, div, h, pageIcon, span, stop} from './ui.js'
@@ -50,6 +50,8 @@ function timelineRows(ctx, doc, c, root, days, today) {
     const raw = cell(doc, page, c), range = readSpan(raw);
     const row = div("time-row", btn(pageIcon(page, 16), title(page), () => ctx.open(page), "time-name"));
     row.dataset.row = page.id;
+    const color = ctx.v.colors?.find((f) => matches(doc, page, column(ctx.db, f.col), f));
+    if (color) row.classList.add("tinted", "color-" + color.color);
     const track = div("time-track");
     track.style.gridColumn = "2 / " + (days.length + 2);
     track.onclick = (ev) => {

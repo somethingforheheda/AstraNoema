@@ -186,7 +186,7 @@ export function textHTML(text?: string | null): string {
 export function inlineMarkdown(text?: string | null): string {
   const raw=text??''
   // Plain text does not need DOM normalization.
-  if(!/[`*~\[\r\0\u00a0&<>"]/.test(raw))return raw
+  if(!/[$`*~\[\r\0\u00a0&<>"]/.test(raw))return raw
   return cleanHTML(inlineMarkup(raw))
 }
 // Markdown copied without the structured clipboard has no account or workspace identity.
@@ -688,12 +688,32 @@ function editFormat(el: HTMLElement, range: Range, mode: 'clear'|'code'|'fg-mark
     const after=document.createRange()
     after.setStartAfter(wrap);after.collapse(true)
     restoreRange(after)
+    formattingEnd.set(el,wrap)
   }else selectOffsets(el,startOff,endOff,backwards)
   if(el.innerHTML!==before)dispatchFormatInput(el,inputType)
   else beforeTyping.delete(el)
 }
 export function toggleInlineCode(el: HTMLElement, range: Range | null | undefined): void {
   if(range)editFormat(el,range,'code',isRangeInCode(el,range)?undefined:h('code'))
+}
+// Chromium can place the next insertion back inside the just-closed inline
+// element even when the collapsed range is after it. Only own that one edge.
+const formattingEnd=new WeakMap<HTMLElement,HTMLElement>()
+function typeAfterFormat(el:HTMLElement,e:InputEvent){
+  const mark=formattingEnd.get(el)
+  if(!mark)return
+  formattingEnd.delete(el)
+  const s=getSelection()
+  if(!e.cancelable||e.inputType!=='insertText'||!e.data||e.isComposing||!s?.isCollapsed||
+     !s.anchorNode||!el.contains(mark)||!el.contains(s.anchorNode))return
+  const parent=mark.parentNode
+  if(!parent||pointOffset(el,s.anchorNode,s.anchorOffset)!==
+      pointOffset(el,parent,Array.prototype.indexOf.call(parent.childNodes,mark)+1))return
+  e.preventDefault()
+  const text=document.createTextNode(e.data)
+  mark.after(text)
+  s.collapse(text,text.length)
+  el.dispatchEvent(new InputEvent('input',{inputType:'insertText',data:e.data,bubbles:true}))
 }
 export function wrapRange(el: HTMLElement, range: Range | null | undefined, tag: string, attrs: ElementProps = {}, text?: string | null): void {
   if(!range||!restoreRange(range))return
@@ -707,6 +727,7 @@ export function wrapRange(el: HTMLElement, range: Range | null | undefined, tag:
   range.insertNode(wrap)
   range.setStartAfter(wrap);range.collapse(true)
   restoreRange(range)
+  if(text!=null&&['strong','s','code','em'].includes(tag))formattingEnd.set(el,wrap)
   el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'format'}))
 }
 function command(el: HTMLElement, range: Range, name: string, value?: string): void {
@@ -890,10 +911,10 @@ function selectionUI(): void {
       },{fg:mark('fg-mark'),bg:mark('bg-mark'),reset:L('清除格式','Clear formatting'),format:true}),
       {width:242,sheet:true,cls:'palette-pop',close:restoreBody})
     }),
-    p&&b?ib('comment',L('添加评论','Comment'),()=>{root.replaceChildren();S.comments?.(p,b,range.toString())}):null)
+    p&&b&&b.type!=='table'?ib('comment',L('添加评论','Comment'),()=>{root.replaceChildren();S.comments?.(p,b,range.toString())}):null)
   if(S.team?.selectionMenu({root,bar,p,b,el,range,rect,restoreBody})||!el.isContentEditable)return
   if(p&&b)bar.append(ib('more',L('区块操作','Block actions'),(_e,t)=>S.blockMenu?.(p,b,t,{
-    selection:{text:range.toString()},
+    selection:b.type==='table'?undefined:{text:range.toString()},
     close:restoreBody
   })))
   root.append(bar)
@@ -917,6 +938,7 @@ export function setupRich(): void {
     const before=editorMark(e.target)
     if(before&&!e.defaultPrevented)beforeTyping.set(e.target,{before,session})
     else beforeTyping.delete(e.target)
+    if(e.target instanceof HTMLElement&&!e.defaultPrevented)typeAfterFormat(e.target,e as InputEvent)
   },{signal})
   document.addEventListener('focusout',e=>{if(e.target)beforeTyping.delete(e.target)},{signal})
   document.addEventListener('selectionchange',()=>{clearTimeout(timer);timer=setTimeout(selectionUI,90)},{signal})

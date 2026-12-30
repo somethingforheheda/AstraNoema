@@ -221,6 +221,13 @@ function scopeForm(items: McpOption[], previous?: McpGrant) {
   const enabled = (r: string) => !previous || (previous.rights || []).includes(r)
   const selected = new Set<string>()
   for (const kind of ['pages', 'dbs'] as const) for (const id of previous?.[kind] || []) selected.add(kind + '/' + id)
+  // Keep retired grants visible and removable without disclosing old titles.
+  const available = new Set(items.map(x => x.kind + '/' + x.id))
+  const missing: McpOption[] = []
+  for (const kind of ['pages', 'dbs'] as const) for (const id of previous?.[kind] || []) {
+    if (!available.has(kind + '/' + id)) missing.push({ kind, id, title: '已移除或不可用 · ' + id })
+  }
+  items = [...missing, ...items]
   let all = previous?.all === true,
     children = previous?.children === true
   const buttons = div('mc-segment'),
@@ -272,6 +279,7 @@ function scopeForm(items: McpOption[], previous?: McpGrant) {
     children = yes
   })
   if (previous && !previous.all && !previous.children) kids.hidden = true
+  if (missing.length) source.append(sub('取消勾选可移除失效授权。保留时，内容恢复可用后仍受原授权范围限制。'))
   source.append(search, list, row(flex(kids), count))
   const allHint = sub('允许访问账号当前及以后可访问的内容，仍受页面 AI 限制。')
   function choose(value: boolean) {

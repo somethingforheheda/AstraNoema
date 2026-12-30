@@ -863,6 +863,7 @@ export class Sync {
       pending: this.pendingSpaces, create: sent?.createInSpace,
     })
     if (!result) return false
+    const originalFavorites = S.base.favorites
     const { ids, plans, advanced, local } = result
     if (reset.securityReset && plans.some(p => touchesRestrictedContent(p.id, p.live, reset))) return false
     if (local) {
@@ -911,6 +912,11 @@ export class Sync {
         for (const id of local.pages) S.doc.pages[id] = clone(was.pages[id])
         for (const id of local.dbs) S.doc.dbs[id] = clone(was.dbs[id])
         for (const [id, space] of spaces) this.pendingSpaces.set(id, space)
+      }
+      if (!same(was.favorites, originalFavorites)) {
+        const removed = new Set(originalFavorites.filter(id => !was.favorites.includes(id)))
+        S.doc.favorites = [...new Set([...head.doc.favorites.filter(id => !removed.has(id)),
+          ...was.favorites.filter(id => !originalFavorites.includes(id) && head.roles[id] && !head.doc.pages[id]?.trash)])]
       }
       for (const p of plans) S.doc.pages[p.id] = p.merged
       this.fullCheck = true

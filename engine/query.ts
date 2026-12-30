@@ -365,7 +365,7 @@ interface InvertedColIndex {
   emptyPos: number[]
 }
 
-const INDEXABLE_COL_TYPES = new Set<string>(['select', 'status', 'multi', 'check', 'person', 'relation'])
+const INDEXABLE_COL_TYPES = new Set<string>(['select', 'status', 'multi', 'check', 'person'])
 const INVERTED_INDEX_MIN_ROWS = 256
 const LRU_CAPACITY = 32
 
@@ -616,6 +616,7 @@ export class TableIndex {
   }
 
   private readCellFast(doc: WorkspaceDoc, pos: number, col: DatabaseColumn, evaluator: CellEvaluator): unknown {
+    if (col.type === 'relation') return evaluator.cell(doc, this.activeRecords[pos], col)
     if (!COMPUTED_TYPES.has(col.type)) {
       return readDirectCell(this.activeRecords[pos], col)
     }
@@ -787,7 +788,9 @@ export class TableIndex {
         }
       } else if (t === 'relation') {
         for (let j = 0; j < raw.length; j++) {
-          const relTitle = doc.pages[String(raw[j])]?.title
+          const related = doc.pages[String(raw[j])]
+          if (!related || related.trash || related.template || evaluator.trashed?.(doc, related)) continue
+          const relTitle = related.title
           if (relTitle && (hasCase ? relTitle.toLowerCase().includes(q) : relTitle.includes(q))) return true
         }
       } else if (t === 'file') {
@@ -1668,7 +1671,14 @@ export function aggregateValues(values: unknown[], mode = 'count'): unknown {
 
   switch (mode) {
     case 'all': return valid.flat()
-    case 'uniqueValues': return [...new Set(valid.flat())]
+    case 'uniqueValues': {
+      const unique = new Map<string, unknown>()
+      for (const item of valid.flat()) {
+        const key = stringifyValue(item)
+        if (!unique.has(key)) unique.set(key, item)
+      }
+      return [...unique.values()]
+    }
     case 'empty': return n - valid.length
     case 'filled': return valid.length
     case 'unique': {
@@ -1718,7 +1728,7 @@ export function groupRows(
     groups.set('true', [])
   }
   const isDate = DATE_TYPES.has(c.type)
-  const isComputed = COMPUTED_TYPES.has(c.type)
+  const isComputed = c.type === 'relation' || COMPUTED_TYPES.has(c.type)
   for (let i = 0; i < rows.length; i++) {
     const p = rows[i]
     const v = isComputed ? evaluator.cell(doc, p, c) : readDirectCell(p, c)

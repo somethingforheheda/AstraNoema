@@ -464,16 +464,18 @@ async function openShare(p: Page, selected: string, initial: string, activeRead:
       sub(L('开启后，允许包含子页的上级发布链接也能访问本页。关闭继承会切断这些入口，保留本页的直接授权和独立链接。',
         'Inheritance also admits parent links that include children. Turning it off keeps direct grants and this page’s own links.')))
   }
-  if (own && !p.parent && !p.db && groups.some((g) => g.kind === 'space' && g.role >= 4)) {
+  const destinations = groups.filter(g => g.kind === 'space' && g.role >= 4)
+  if (own && !p.parent && !p.db && (meta.space || destinations.length)) {
     common.append(
       row(
         flex(L('页面归属', 'Page location')),
         chooser(
           [
             ['', L('个人空间', 'Private'), { icon: 'lock' }],
-            ...groups
-              .filter((g) => g.kind === 'space' && g.role >= 4)
-              .map<Option>((g) => [g.id, g.name, { icon: 'home' }]),
+            ...(meta.space && !destinations.some(g => g.id === meta.space)
+              ? [[meta.space, meta.spaceName || groups.find(g => g.id === meta.space)?.name || L('原团队空间', 'Current teamspace'), { icon: 'home' }] as Option]
+              : []),
+            ...destinations.map<Option>((g) => [g.id, g.name, { icon: 'home' }]),
           ],
           meta.space || '',
           async (space: string) => {
@@ -752,6 +754,8 @@ function rules(p: Page, id: string) {
           db: id,
           rules: {
             ...cfg,
+            columns: Object.fromEntries(Object.entries(cfg.columns).filter(([, rule]) =>
+              rule.default !== 4 || Object.keys(rule.grants).length)),
             person: who.value,
             assigned: +assigned.value,
             onlyAssigned: !!who.value && !!only.querySelector('input')?.checked,

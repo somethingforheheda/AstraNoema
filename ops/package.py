@@ -32,6 +32,7 @@ assets/shot-workspace.png assets/shot-charts.png assets/shot-slash-chart.png
 assets/shot-settings.png assets/shot-ai.png assets/shot-mcp.png
 """.split()
 TESTS = """
+neon.test.js
 ambient.d.ts headless.mjs browser-e2e-v3.ts browser-team-v3.ts browser-storage.ts browser-storage.js browser-uploads.ts browser-uploads.js browser-motion.ts browser-motion.js browser_check.py rust_core_check.py rust_team_check.py rust_team_compat.py formula_parity_check.mjs
 cells.test.ts cells.test.js client.test.ts client.test.js formula-engine.test.ts formula-engine.test.js formulas.test.ts formulas.test.js
 interaction.test.ts interaction.test.js large_upload.py migration.test.ts migration.test.js model.test.ts model.test.js
@@ -79,6 +80,7 @@ test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-actions.ts edit
 client.test.ts client.test.mjs sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py test_tool_policy.py test_ai.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_merge.py test_policies.py test_access_paths.py test_transport.py test_workspace.py test_workspaces.py
 """.split()
 PARITY = """
+neon.mjs
 ime-composition.mjs markdown-shortcuts.mjs block-attributes.mjs
 calendar-range.mjs calendar-feed.mjs database-fixture.mjs database-edits.mjs picker-concurrency.mjs database-dates.mjs transfer-roundtrip.mjs collab-fixture.mjs changed-pages.mjs y-document.mjs page-fonts.mjs collab-editing.mjs collab-protected-conflict-and-offline-rebase.mjs collab-attachments.mjs collab-access.mjs chat-resume.mjs plan-review.mjs
 teamspace-create.mjs unload-last-save.mjs teamspace-draft.mjs teamspace-queued.mjs teamspace-link.mjs teamspace-drag.mjs teamspace-settings.mjs site-accounts.mjs site-fixture.mjs site-lifecycle.mjs share-panel.mjs access-paths.mjs publish-preview.mjs guest-navigation.mjs share-invite.mjs share-invite-live.mjs

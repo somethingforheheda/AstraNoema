@@ -1,7 +1,7 @@
 // Auto-generated from web/views.ts by ops/web-build.ts. Do not edit directly.
 import {S, copyAccess, change, title, pageURL, viewOwner} from './state.js'
 import {column, viewDateColumn, types, visibleCols, tagTypes, colors, readOnly, layouts, clone, uid, moveTo, trashed, sourceBlock, copyPage, trashPage, row, activeFilters, filterLeaves, unaryFilters, empty, display, stripHtmlToText} from './model.js'
-import {$, $$, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu, pageIcon} from './ui.js'
+import {$, $$, isComposingInput, h, div, span, append, grow, icon, btn, ib, input, select, field, toggle, tag, item, line, label, note, pop, dismiss, pos, toast, copyText, promptText, confirmAction, stop, L, pref, preferences, submenu, pageIcon} from './ui.js'
 import {typeIcon, typeName, viewChange, viewEditor, addChartMeasure, recordChange, propertySettings, chooseColumnType} from './properties.js'
 import {choiceFilter, singleProperty, choiceValues, filterState, filteredView, filterKey, keepFilters, canBrowse} from './view-filters.js'
 import {animateUI} from './motion.js'
@@ -1321,6 +1321,12 @@ function newOptions(ctx, target) {
   ], { width: 280, sheet: true, align: "right" });
 }
 function selectView(ctx, view) {
+  const [path, query] = location.hash.split("?");
+  const params = new URLSearchParams(query);
+  if (path === "#/" + ctx.p.id && params.get("block") === ctx.b.id && params.has("view")) {
+    params.set("view", view.id);
+    history.replaceState(history.state, "", path + "?" + params);
+  }
   pref.views[ctx.b.id] = view.id;
   preferences();
   S.cell = null;
@@ -1416,7 +1422,7 @@ function toolbar(ctx, inlineTitle = null) {
           $(".db-toolbar .search-action", root)?.focus({ preventScroll: true });
       });
     };
-    const field2 = input(S.query[b.id], compact ? L("\u8F93\u5165\u5E76\u641C\u7D22\u2026", "Type to search\u2026") : L("\u641C\u7D22\u2026", "Search\u2026"), (txt) => {
+    const searchText = (txt) => {
       S.query[b.id] = txt;
       const session = searchSessionFor(b.id);
       const delay = ctx.db.order.length > 2e3 ? 85 : 20;
@@ -1425,12 +1431,20 @@ function toolbar(ctx, inlineTitle = null) {
         const live = S.context?.(b.id) || ctx;
         if (live.root?.isConnected) S.redrawRows?.(live);
       });
-    }, { onkeydown: (e) => {
-      if (e.key === "Escape") {
-        stop(e);
-        close();
-      }
-    }, class: "plain-input" });
+    };
+    const field2 = input(S.query[b.id], compact ? L("\u8F93\u5165\u5E76\u641C\u7D22\u2026", "Type to search\u2026") : L("\u641C\u7D22\u2026", "Search\u2026"), (txt, e) => {
+      if (!isComposingInput(e.target) && !e.isComposing) searchText(txt);
+    }, {
+      oncompositionstart: () => searchSessionFor(b.id).cancel(),
+      oncompositionend: () => searchText(field2.value),
+      onkeydown: (e) => {
+        if (e.key === "Escape" && !e.isComposing) {
+          stop(e);
+          close();
+        }
+      },
+      class: "plain-input"
+    });
     searchBox = div("db-search", icon("search", 16), field2, ib("x", L("\u5173\u95ED\u641C\u7D22", "Close search"), close, "tiny", 14));
     if (!compact) actions.append(searchBox);
   }

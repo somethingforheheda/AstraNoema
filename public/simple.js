@@ -2,8 +2,9 @@
 import {S, change, changeSinglePage, typing, title, canEditStructure, viewOwner} from './state.js'
 import {col, createDB, row, clamp, colors, same, trashed} from './model.js'
 import {$, $$, h, div, ib, item, line, toggle, pop, label, L, stop, pos, dragResize, confirmAction, copyText, dismiss, isModal, hasPop, isComposingInput, submenu, closeFlyout, input, note, toast} from './ui.js'
-import {cleanHTML, fillRich, plain, caret, textHTML, colorList, privateRefs, isFormatInput} from './rich.js'
+import {cleanHTML, fillRich, plain, caret, offsetOf, pointOffset, editorText, textHTML, colorList, privateRefs, isFormatInput} from './rich.js'
 import {cellKey, rectangle, multipleCells, intersects, eachCell, spanIndex, includeSpans, mergeCells, unmergeCells, colorCells, transformAxis, moveAxisBand, serializeTableRange, parseTableClipboard, pasteTouches} from './cells.js'
+import {inheritSlot} from './page-layout.js'
 import {tableEdit} from './motion.js'
 import {showTableAxis, tableHandles} from './table-drag.js'
 const mountedTables = /* @__PURE__ */ new WeakMap();
@@ -17,6 +18,8 @@ function convert(p, b) {
     const headers = b.header ? b.cells[0] : [];
     const cols = b.cells[0].map((_x, i) => col(i ? "text" : "title", plain(headers[i]) || (i ? L("\u5217 ", "Column ") + (i + 1) : L("\u540D\u79F0", "Name")), b.widths[i]));
     const next = createDB(doc, p, L("\u65B0\u6570\u636E\u5E93", "New database"), cols);
+    inheritSlot(next, b);
+    if (b.depth) next.depth = b.depth;
     const db = doc.dbs[next.db];
     for (const cells of b.cells.slice(b.header ? 1 : 0)) {
       const props = {};
@@ -28,6 +31,13 @@ function convert(p, b) {
 }
 function warnProtected() {
   toast(L("\u53D7\u4FDD\u62A4\u7684\u5F15\u7528\u9700\u8981\u4FDD\u7559\u5728\u539F\u5355\u5143\u683C\uFF0C\u672A\u5E94\u7528\u672C\u6B21\u64CD\u4F5C", "Protected references must stay in their original cells. No changes made."));
+}
+function paintCells(p, b, root, range, color, bg) {
+  const next = { cells: b.cells, cellColors: b.cellColors && structuredClone(b.cellColors) };
+  colorCells(next, range, color, bg);
+  if (!same(next.cellColors, b.cellColors)) editTable(p, b, root, () => {
+    b.cellColors = next.cellColors;
+  });
 }
 function editTable(p, b, root, mutate, repaint = true) {
   if (!root.isConnected || p.locked || S.team && !S.team.canEdit(p) || !p.blocks.includes(b)) return;
@@ -52,7 +62,7 @@ function editTable(p, b, root, mutate, repaint = true) {
   }
   if (p.db) S.recordBodyChanged?.(p, true);
 }
-function simpleTable(p, b, locked) {
+function simpleTable(p, b, locked, commands) {
   const root = div("simple-table");
   root.dataset.scrollKey = "simple:" + p.id + ":" + b.id;
   const n = b.cells[0].length, m = b.cells.length;
@@ -165,7 +175,7 @@ function simpleTable(p, b, locked) {
       const active = multipleCells(r) ? void 0 : { fg: current2?.fg || "", bg: current2?.bg || "" };
       pop(
         anchor,
-        colorList((color, bg) => run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => colorCells(b2, r, color, bg))), active),
+        colorList((color, bg) => run(({ p: p2, b: b2, root: root2 }) => paintCells(p2, b2, root2, r, color, bg)), active),
         { width: 242, sheet: true, cls: "palette-pop" }
       );
     };
@@ -257,6 +267,11 @@ function simpleTable(p, b, locked) {
     }
     rendered.set(edit, html);
     if (original !== next) typing(p, format ? "" : b.id + "-" + y + "-" + x, () => b.cells[y][x] = next);
+    if (commands && edit === document.activeElement && !format) {
+      const match = editorText(edit).slice(0, offsetOf(edit)).match(/[@＠]([^@＠\s]{0,36})$/);
+      if (match) commands.mention(p, b, edit, match);
+      else commands.dismissIfFor(edit);
+    }
   }
   const isHTMLEl = (v) => !!v && typeof v === "object" && "classList" in v && "blur" in v && typeof v.blur === "function";
   function flushActive() {
@@ -280,7 +295,7 @@ function simpleTable(p, b, locked) {
         run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => b2[header] = v));
       }, row2 ? "table" : "panel")] : [],
       submenu("paint", L("\u989C\u8272", "Color"), () => colorList((color, bg) => {
-        run(({ p: p2, b: b2, root: root2 }) => editTable(p2, b2, root2, () => colorCells(b2, range, color, bg)));
+        run(({ p: p2, b: b2, root: root2 }) => paintCells(p2, b2, root2, range, color, bg));
       }), { mobileSheet: true }),
       item(row2 ? "up" : "insertLeft", row2 ? L("\u5728\u4E0A\u65B9\u63D2\u5165", "Insert above") : L("\u5728\u5DE6\u4FA7\u63D2\u5165", "Insert left"), act((t) => t.insert(axis, i))),
       item(row2 ? "down" : "insertRight", row2 ? L("\u5728\u4E0B\u65B9\u63D2\u5165", "Insert below") : L("\u5728\u53F3\u4FA7\u63D2\u5165", "Insert right"), act((t) => t.insert(axis, i + 1))),
@@ -319,7 +334,7 @@ function simpleTable(p, b, locked) {
     return el;
   }
   function key(event, y, x, el) {
-    if (event.isComposing || locked || hasPop() || isModal() || root.classList.contains("axis-dragging")) return;
+    if (event.isComposing || locked || commands?.commandKeys(event, el) || hasPop() || isModal() || root.classList.contains("axis-dragging")) return;
     const d = event.shiftKey ? -1 : 1, k = event.key;
     if (event.shiftKey && k === "F10") {
       stop(event);
@@ -369,16 +384,23 @@ function simpleTable(p, b, locked) {
         }
       } while (yy >= 0 && yy < m && get(yy, xx) === el);
     } else if (k === "Enter" && !event.shiftKey) yy = (region?.bottom ?? y) + 1;
-    else if (k === "ArrowUp" || k === "ArrowDown") yy = k === "ArrowUp" ? y - 1 : (region?.bottom ?? y) + 1;
-    else if (["ArrowLeft", "ArrowRight"].includes(k)) {
+    else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(k)) {
       const s = getSelection();
       if (!s?.isCollapsed || !s.rangeCount || !s.anchorNode) return;
-      const r = s.getRangeAt(0).cloneRange();
-      r.selectNodeContents(el);
-      r.setEnd(s.anchorNode, s.anchorOffset);
-      if (k === "ArrowLeft" && !r.toString()) xx--;
-      else if (k === "ArrowRight" && r.toString().length === el.textContent.length) xx = (region?.right ?? x) + 1;
-      else return;
+      const pos2 = pointOffset(el, s.anchorNode, s.anchorOffset);
+      const content = editorText(el).replace(/\n$/, "");
+      if (k === "ArrowLeft" && pos2 === 0) xx--;
+      else if (k === "ArrowRight" && pos2 >= content.length) xx = (region?.right ?? x) + 1;
+      else if (k === "ArrowUp" || k === "ArrowDown") {
+        const up = k === "ArrowUp";
+        if ((up ? content.slice(0, pos2) : content.slice(pos2)).includes("\n")) return;
+        const range = s.getRangeAt(0), box = range.getBoundingClientRect();
+        const all = range.cloneRange();
+        all.selectNodeContents(el);
+        const lines = all.getBoundingClientRect();
+        if (box.height && (up ? box.top - lines.top : lines.bottom - box.bottom) > box.height / 2) return;
+        yy = up ? y - 1 : (region?.bottom ?? y) + 1;
+      } else return;
     } else if (k === "Escape") {
       stop(event);
       const panel = el.closest(".peek-panel");
@@ -497,8 +519,22 @@ function simpleTable(p, b, locked) {
         const more = ib("more", L("\u5355\u5143\u683C\u83DC\u5355", "Cell options"), (_e, button) => cellMenu(y, x, pos(button)), "simple-cell-menu tiny", 13);
         more.onpointerdown = (e) => e.preventDefault();
         td.append(more);
-        if (!y) td.append(handle("col", x));
-        if (!x) td.append(handle("row", y));
+        if (!y) {
+          const end2 = region?.right ?? x;
+          const total = b.widths.slice(x, end2 + 1).reduce((sum, w) => sum + w, 0);
+          let left = 0;
+          for (let i = x; i <= end2; i++) {
+            const grip2 = handle("col", i);
+            if (end2 > x) grip2.style.left = "calc(" + (left + b.widths[i] / 2) / total * 100 + "% - 11px)";
+            left += b.widths[i];
+            td.append(grip2);
+          }
+        }
+        if (!x) for (let i = y; i <= (region?.bottom ?? y); i++) {
+          const grip2 = handle("row", i);
+          if (td.rowSpan > 1) grip2.style.top = "calc(" + (i - y + 0.5) / td.rowSpan * 100 + "% - 11px)";
+          td.append(grip2);
+        }
         const grip = div("simple-resize");
         grip.onpointerdown = (e) => {
           if (e.button !== 0 || e.isPrimary === false || !interactive() || !root.isConnected) return;

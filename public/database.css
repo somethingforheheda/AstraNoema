@@ -370,6 +370,8 @@
 .time-name{padding:0 9px;font-size:13px;font-weight:500;position:sticky;left:0;z-index:2;background:var(--bg)}
 .time-day{justify-content:center;color:var(--muted)}.time-day:hover{background:var(--hover)}
 .time-day.current-day{box-shadow:inset 1px 0 var(--red);color:var(--red)}.time-top{background:var(--hover)}
+.time-row.tinted,.time-row.tinted .time-name{background:var(--row-color)}
+.time-row.tinted .time-entry{background:var(--tag)}
 .time-entry{grid-row:1;align-self:center;min-width:0;height:24px;border-radius:4px;display:flex;align-items:center;padding:0 6px;background:var(--blue-tag);z-index:1;font-size:12px;cursor:grab;margin:0 1px}
 /* A chart follows its heading. Only the plot may scroll past the text column. */
 .b-database:has(>.database.layout-chart){margin-inline-start:var(--indent,0px)}

@@ -62,6 +62,7 @@ export function mergeCells(b:Table,box:Range){
   ;(b.merges??=[]).push(r)
 }
 export function colorCells(b:Table,box:Range,color:string,bg=false){
+  if(!color&&!b.cellColors)return
   const colors=b.cellColors??={}
   eachCell(box,(y,x)=>{
     const key=cellKey(y,x)
@@ -135,7 +136,8 @@ function editAxis(b:EditableTable,axis:Axis,action:Action,index:number,from:numb
     const kept=map.slice(start,end+1).filter(i=>i>=0)
     if(!kept.length)continue
     const min=Math.min(...kept),max=Math.max(...kept)
-    if((action==='move'||duplicate)&&kept.some((i,k)=>i!==min+k))continue
+    if(action==='move'&&kept.some((i,k)=>i!==min+k))continue
+    if(duplicate&&start===from&&end===from)merges.push({...span,[lo]:index,[hi]:index})
     const next={...span,[lo]:min,[hi]:max}
     if(multipleCells(next))merges.push(next)
   }
@@ -143,6 +145,14 @@ function editAxis(b:EditableTable,axis:Axis,action:Action,index:number,from:numb
   else{
     b.widths=indices.map(i=>i>=0?b.widths[i]:b.widths[duplicate?from:Math.max(0,index-1)]||160)
     b.cells=b.cells.map(r=>indices.map(i=>i>=0?r[i]:duplicate?r[from]:''))
+  }
+  // A cloned axis inside a span extends the original. Never leave a second
+  // copy of its anchor text hidden behind the merge.
+  if(duplicate)for(const span of merges){
+    if(span[lo]<index&&index<span[hi]){
+      if(row)b.cells[index].fill('',span.left,span.right+1)
+      else for(let y=span.top;y<=span.bottom;y++)b.cells[y][index]=''
+    }
   }
   b.merges=merges;b.cellColors=colors
 }

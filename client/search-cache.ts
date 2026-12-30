@@ -20,7 +20,7 @@ export function canIndex(page: Page) {
     return false
   let size = 0
   for (const block of page.blocks) {
-    if (block.db || block.cells || block.html?.includes('data-bl-private')) return false
+    if (block.db || block.cells || block.html?.includes('data-bl-private') || block.html?.includes('data-ref')) return false
     size += block.html?.length ?? 0
     if (size > positionLimit) return false
   }

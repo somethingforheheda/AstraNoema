@@ -116,11 +116,7 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block:Table
     const horizontal=dy>=-16&&(dy<=15||y===0&&dy<=26)&&dx>=0&&dx<=rect.width
     const vertical=dx>=-16&&dx<=19&&dy>=0&&dy<=rect.height
     if(horizontal&&(!vertical||Math.abs(dy)<=Math.abs(dx))){
-      if(x>=0)return highlight(cols.get(x))
-      for(const [,g] of cols){
-        const r=g.parentElement?.getBoundingClientRect()
-        if(r&&r.width>0&&e.clientX>=r.left&&e.clientX<=r.right)return highlight(g)
-      }
+      if(x>=0&&td?.colSpan===1)return highlight(cols.get(x))
       const tracks=table.querySelectorAll('colgroup col')
       for(const [i,g] of cols){
         const r=tracks[i]?.getBoundingClientRect()
@@ -133,14 +129,14 @@ export function tableHandles(root:HTMLElement,table:HTMLTableElement,block:Table
         }
       }
     }else if(vertical){
-      if(y>=0)return highlight(rows.get(y))
-      for(const [,g] of rows){
-        const r=g.parentElement?.getBoundingClientRect()
-        if(r&&r.height>0&&e.clientY>=r.top&&e.clientY<=r.bottom)return highlight(g)
-      }
+      if(y>=0&&td?.rowSpan===1)return highlight(rows.get(y))
       for(const [i,g] of rows){
         const r=table.rows[i]?.getBoundingClientRect()
-        if(r&&r.height>0&&e.clientY>=r.top&&e.clientY<=r.bottom)return highlight(g)
+        if(r&&r.height>0&&e.clientY>=r.top&&e.clientY<=r.bottom){
+          const cell=g.closest('td')
+          if(cell&&cell.rowSpan>1)g.style.top=(r.top+r.height/2-cell.getBoundingClientRect().top-11)+'px'
+          return highlight(g)
+        }
       }
     }
     highlight()

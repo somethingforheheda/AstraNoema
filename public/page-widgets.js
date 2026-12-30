@@ -44,7 +44,7 @@ function widgetSettings(src, onSave) {
       url.focus();
       return;
     }
-    if (height.value && !height.checkValidity()) {
+    if (!height.checkValidity()) {
       toast(L("\u9AD8\u5EA6\u9700\u8981\u5728 120 \u5230 1200 \u50CF\u7D20\u4E4B\u95F4", "Choose a height between 120 and 1200 px"));
       height.focus();
       return;

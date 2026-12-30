@@ -20,7 +20,7 @@ import {
   modal,
   closeModal,
 } from '../public/ui.js'
-import { cleanHTML, plain, inlineMarkdown, parseMarkdown, restoreRange } from '../public/rich.js'
+import { cleanHTML, fillRich, plain, inlineMarkdown, parseMarkdown, restoreRange } from '../public/rich.js'
 import { block, blockSubtreeEnd } from '../public/model.js'
 import { availableSource } from './ai-sources'
 import { send, type Block, type Page, checkAiWrite } from './net'
@@ -40,7 +40,7 @@ import {
   chooser,
 } from './widgets'
 import { aiFailure, active, picker, skills, cfg, stream, settings, effortPicker } from './ai-config'
-import { comments } from './social'
+import { comments, mentionQuote } from './social'
 import { textDifference } from './changes'
 import { face } from './agent-ui'
 import { mention } from './mentions'
@@ -178,11 +178,10 @@ export async function applyResult(
       await import('./net')
     ).send('comment', {
       page: p.id,
-      quote: sel.text,
+      ...(items.length === 1 ? mentionQuote(first, sel.text, sel.offset) : { quote: sel.text, offset: sel.offset }),
       block: first.id,
       body,
       replacement: result,
-      offset: sel.offset,
     })
     dismissWriter()
     toast('已提交修改建议')
@@ -847,7 +846,7 @@ export function selection({ root, bar, p, b, el, range, rect, restoreBody }: Sel
             dismiss()
             reset()
             await clean()
-            await send('comment', { page: p.id, block: b.id, quote: sel.text, offset: sel.offset, body: key })
+            await send('comment', { page: p.id, block: b.id, ...mentionQuote(b, sel.text, sel.offset), body: key })
             toast('已添加回应')
           }),
         ),
@@ -1131,7 +1130,7 @@ function removeCommand(p: Page, b: Block, el: HTMLElement, cut: number) {
     if (cut <= 0) break
   }
   change('移除命令', () => (b.html = cleanHTML(tmp.innerHTML)), false, p)
-  el.innerHTML = b.html
+  fillRich(el, b.html)
 }
 // The editor lays out and filters all commands together. Team-only actions
 // keep their permission checks and side effects here.

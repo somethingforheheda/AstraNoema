@@ -105,7 +105,10 @@ function copyAccess() {
   const team = S.team;
   if (!team?.info) return;
   const { readOnly, people, public: shared } = team.info;
-  return { readOnly, people, public: shared, requireBody(id) {
+  return { readOnly, people, public: shared, canMirror(page2, db, c) {
+    const source = S.doc?.pages[db.page];
+    return !!source && team.role(source) >= 3 && (team.info.dbRoles[db.id] ?? 0) >= 3 && !(source.locked && (team.role(source) >= 4 || team.info.pageLocks?.[source.id])) && team.canEdit(page2) && !team.columnLocked({ db }, c);
+  }, requireBody(id) {
     if (!team.bodyPending?.(id)) return;
     void team.waitForPages?.([id]);
     throw Error(L("\u6B63\u5728\u52A0\u8F7D\u5B50\u9875\u9762\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5", "Loading a subpage. Try again shortly."));

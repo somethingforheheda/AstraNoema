@@ -427,9 +427,9 @@ export function routineTime(input: string, now = new Date()) {
   const requested =
     !!explicit &&
     !/不要|别再|删除|取消|暂停|如何|怎么|为什么|什么是|[？?]|停止|\b(?:do not|don't|cancel|stop|pause)\b/i.test(input) &&
-    /定时任务|安排任务|定期执行|提醒|每(?:天|个?周|日|早|晚|个?小时|个?星期|礼拜|个?工作日).{0,18}(?:总结|整理|检查|汇总|复盘|生成|推送|分析|发送|执行|列出|记录|统计|提醒)|schedule a (?:task|routine)/i.test(
-      input,
-    )
+    (/定时任务|安排任务|定期执行|提醒我|schedule a (?:task|routine)/i.test(input) ||
+      /^(?:请|麻烦|帮我|替我|给我|自动|安排|你|为我|\s)*每(?:天|个?周|日|早|晚|个?小时|个?星期|礼拜|个?工作日)(?!的).{0,18}(?:总结|整理|检查|汇总|复盘|生成|推送|分析|发送|执行|列出|记录|统计|提醒)(?!的|模板)/.test(input) &&
+      !/模板|记录整理成|的.{0,8}(?:翻译|改写|整理成)/.test(input))
   // Do not preselect daily for a one-off reminder or a calendar recurrence we can't run.
   const needsInterval =
     (!hour && !isWeekly && !day && !!explicit) ||

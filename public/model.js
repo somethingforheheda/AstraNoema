@@ -509,18 +509,22 @@ function stripHtmlToText(html) {
   if (!html) return "";
   const s = typeof html === "string" ? html : String(html);
   if (!s.includes("<") && !s.includes("&")) return s;
-  const noTags = s.includes("<") ? s.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, " ") : s;
+  const noTags = s.includes("<") ? s.replace(/<\/?(?:br|div|p|li|tr|td|th|h[1-6])\b[^>]*>/gi, " ").replace(/<[^>]*>/g, "") : s;
   return noTags.includes("&") ? noTags.replace(HTML_ENTITY_RE, (m) => HTML_ENTITIES[m.toLowerCase()] ?? m) : noTags;
 }
 function searchableBlock(doc, b) {
-  const html = stripHtmlToText(b.html);
+  const visible = (text = "") => stripHtmlToText(text.includes("data-ref") ? text.replace(/<a\b[^>]*?\sdata-ref=["']([\w-]+)["'][^>]*>[\s\S]*?<\/a>/gi, (_, id) => {
+    const target = doc.pages[id];
+    return target && !trashed(doc, target) ? escapeText(target.title || "\u672A\u547D\u540D") : "";
+  }) : text);
+  const html = visible(b.html);
   if (!b.caption && !b.name && !b.url && !b.cells && !b.media?.name && !b.db) return html;
   return [
     html,
     b.caption,
     b.name,
     b.url,
-    b.cells?.flat().map(stripHtmlToText).join(" "),
+    b.cells?.flat().map(visible).join(" "),
     b.media?.name,
     b.db && doc.dbs[b.db]?.title
   ].filter(Boolean).join(" ");
@@ -813,6 +817,11 @@ function restoreDatabase(doc, db) {
   invalidateDB(db, doc);
   return true;
 }
+function removeReferences(page, refers) {
+  page.blocks = page.blocks.filter((b) => !refers(b));
+  normalizeColumnGroups(page.blocks);
+  if (!page.database && !page.blocks.length) page.blocks.push(block());
+}
 function purgePage(doc, p, seen = /* @__PURE__ */ new Set(), canClean) {
   if (!p || seen.has(p.id)) return;
   seen.add(p.id);
@@ -826,7 +835,7 @@ function purgePage(doc, p, seen = /* @__PURE__ */ new Set(), canClean) {
   const refers = (b) => b.type === "page" && b.page === p.id;
   const changed = /* @__PURE__ */ new Set();
   for (const other of Object.values(doc.pages)) {
-    if (other.blocks.some(refers) && (!canClean || canClean(other))) other.blocks = other.blocks.filter((b) => !refers(b));
+    if (other.blocks.some(refers) && (!canClean || canClean(other))) removeReferences(other, refers);
     const source = other.db && doc.dbs[other.db];
     if (!source) continue;
     for (const c of source.columns) {
@@ -854,7 +863,7 @@ function purgeDatabase(doc, db, canClean) {
   }
   const refers = (b) => b.type === "database" && b.db === db.id;
   for (const other of Object.values(doc.pages)) {
-    if (other.blocks.some(refers) && (!canClean || canClean(other))) other.blocks = other.blocks.filter((b) => !refers(b));
+    if (other.blocks.some(refers) && (!canClean || canClean(other))) removeReferences(other, refers);
   }
   delete doc.dbs[db.id];
 }
@@ -965,6 +974,14 @@ function copyGraph(doc, withChildren, fromTemplate = false, access) {
         if (c.type !== "relation" || !Array.isArray(ids)) continue;
         const values = ids.map((id) => mapping.get(id) || id);
         p.props[c.id] = c.target && copiedDbs.has(c.target) ? values.filter((id) => doc.pages[id]?.db === c.target) : values;
+        if (!c.mirror || !c.target || p.template || !p.db || copiedDbs.has(p.db)) continue;
+        const dest = doc.dbs[c.target], back = column(dest, c.mirror);
+        const links = values.filter((id) => {
+          const target = doc.pages[id];
+          return back?.type === "relation" && target?.db === c.target && !target.template && !target.locked && !trashed(doc, target) && !mirrorOccupied(doc, c, id, p.id) && (access?.canMirror?.(target, dest, back) ?? !doc.pages[dest.page]?.locked);
+        });
+        delete p.props[c.id];
+        if (links.length) setCell(doc, p, c, links);
       }
     }
   }
@@ -980,6 +997,14 @@ function partialColumnGroups(blocks, selected) {
   const partial = /* @__PURE__ */ new Set();
   for (const b of blocks) if (b.columns && !selected.has(b)) partial.add(b.columns);
   return partial;
+}
+function remapLanes(b, ids) {
+  const id = (old) => {
+    if (!ids.has(old)) ids.set(old, uid());
+    return ids.get(old);
+  };
+  if (b.columns) b.columns = id(b.columns);
+  if (b.columnPath) b.columnPath = b.columnPath.map((slot) => ({ ...slot, id: id(slot.id) }));
 }
 function duplicateTrees(doc, page, tree, suffix, access) {
   if (!tree.length) return [];
@@ -1001,10 +1026,7 @@ function duplicateTrees(doc, page, tree, suffix, access) {
     out.push(b);
     if (!selected.has(b)) continue;
     if (!anchor) anchor = b;
-    if (whole && b.columns) {
-      if (!groups.has(b.columns)) groups.set(b.columns, uid());
-      copies[next].columns = groups.get(b.columns);
-    }
+    if (whole) remapLanes(copies[next], groups);
     next++;
   }
   flush();
@@ -1013,7 +1035,13 @@ function duplicateTrees(doc, page, tree, suffix, access) {
 }
 function extractTrees(page, tree, destination) {
   const selected = new Set(tree), partial = partialColumnGroups(page.blocks, selected);
-  const existing = new Set((destination?.blocks || []).map((b) => b.columns).filter(Boolean));
+  const existing = /* @__PURE__ */ new Set();
+  for (const b of destination?.blocks || []) {
+    if (b.columns) existing.add(b.columns);
+    for (const slot of b.columnPath || []) existing.add(slot.id);
+  }
+  const collisions = /* @__PURE__ */ new Set();
+  for (const b of tree) if (b.columns && (existing.has(b.columns) || b.columnPath?.some((s) => existing.has(s.id)))) collisions.add(b.columns);
   const remap = /* @__PURE__ */ new Map();
   const ratios = /* @__PURE__ */ new Map();
   let anchor = null;
@@ -1027,10 +1055,7 @@ function extractTrees(page, tree, destination) {
     if (!anchor || !sameBlockSlot(anchor, b) || depth <= anchor.depth) anchor = { ...slotOf(b), depth };
     b.depth = depth - anchor.depth;
     if (b.columns && partial.has(b.columns)) clearSlot(b);
-    else if (b.columns && existing.has(b.columns)) {
-      if (!remap.has(b.columns)) remap.set(b.columns, uid());
-      b.columns = remap.get(b.columns);
-    }
+    else if (b.columns && collisions.has(b.columns)) remapLanes(b, remap);
   }
   page.blocks = page.blocks.filter((x) => !selected.has(x));
   normalizeColumnGroups(page.blocks, ratios);
@@ -1161,11 +1186,15 @@ function value(doc, p, c, stack = null, knownGraph = null) {
             const vals = [];
             for (let i = 0; i < ids.length; i++) {
               const x = doc.pages[ids[i]];
-              if (!x || x.trash) continue;
+              if (!x || x.trash || x.template) continue;
               if (x.parent === dest.page ? !destAlive : trashed(doc, x)) continue;
               vals.push(value(doc, x, prop, stack, null));
             }
             out = calculate(vals, c.aggregation || "count");
+            if (Array.isArray(out)) {
+              if (prop.type === "relation") out = out.map((id) => doc.pages[id]?.title || "");
+              else if (prop.type === "person") out = out.map((id) => globalThis.boundlessName?.(id) || "\u6210\u5458");
+            }
           }
         }
       }
@@ -1179,6 +1208,10 @@ function value(doc, p, c, stack = null, knownGraph = null) {
     }
   }
   const v = p.props[c.id];
+  if (t === "relation" && Array.isArray(v)) return v.filter((id) => {
+    const target = doc.pages[id];
+    return target && !target.template && !trashed(doc, target);
+  });
   return v ?? (["multi", "file", "relation", "person"].includes(t) ? [] : "");
 }
 function cell(doc, p, c) {
@@ -1194,16 +1227,23 @@ function display(doc, p, c) {
   if (c?.type === "relation" && Array.isArray(v)) return v.map((id) => doc.pages[id]?.title || "").join(", ");
   return stringify(v);
 }
+function mirrorOccupied(doc, c, id, source) {
+  if (!c.mirror || !c.target || !column(doc.dbs[c.target], c.mirror)?.single) return false;
+  const links = doc.pages[id]?.props[c.mirror];
+  return Array.isArray(links) && links.some((other) => other !== source && !doc.pages[other]?.template);
+}
 function setCell(doc, p, c, v) {
   if (!p || !c || readOnly.includes(c.type)) return;
   if (c.type === "title") p.title = stringify(v);
   else {
-    if (c.type === "relation" && c.mirror) {
+    if (c.type === "relation" && Array.isArray(v) && c.single && v.length > 1) return;
+    if (c.type === "relation" && c.mirror && !p.template) {
+      if (Array.isArray(v) && v.some((id) => mirrorOccupied(doc, c, id, p.id))) return;
       const prev = p.props[c.id], nextIds = new Set(Array.isArray(v) ? v : []);
       for (const id of /* @__PURE__ */ new Set([...Array.isArray(prev) ? prev : [], ...nextIds])) {
         const target = doc.pages[id];
         if (!target) continue;
-        const linked = target.props[c.mirror], next = new Set(Array.isArray(linked) ? linked : []);
+        const linked = target.props[c.mirror], next = new Set(Array.isArray(linked) ? linked.filter((id2) => !doc.pages[id2]?.template) : []);
         if (nextIds.has(id) === next.has(p.id)) continue;
         if (nextIds.has(id)) next.add(p.id);
         else next.delete(p.id);
@@ -1338,8 +1378,26 @@ function renameOption(doc, db, c, old, next) {
     if (c.type === "multi" && Array.isArray(v)) p.props[c.id] = v.map((x) => x === old ? next : x).filter(Boolean);
     else if (v === old) p.props[c.id] = next;
   }
+  function update(rules) {
+    return rules.filter((rule) => {
+      if (rule.filters) {
+        rule.filters = update(rule.filters);
+        return rule.filters.length > 0;
+      }
+      if (rule.col !== c.id) return true;
+      if (Array.isArray(rule.value) && rule.value.includes(old)) {
+        rule.value = rule.value.map((x) => x === old ? next : x).filter(Boolean);
+        return rule.value.length > 0;
+      }
+      if (rule.value !== old) return true;
+      if (!next) return false;
+      rule.value = next;
+      return true;
+    });
+  }
   for (const v of allViews(doc, db)) {
-    for (const f of [...filterLeaves(v.filters), ...v.colors || []]) if (f.col === c.id && f.value === old) f.value = next;
+    v.filters = update(v.filters || []);
+    if (v.colors) v.colors = update(v.colors);
   }
   invalidateDB(db, doc);
   return true;
@@ -1724,4 +1782,4 @@ function validateDoc(input) {
   }
   return doc;
 }
-export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}
+export {activeFilters, allViews, ancestors, applyMultiDelta, assignablePerson, block, blockRemoval, blockSubtreeEnd, blockTrees, blockingDatabase, calculate, calculateColumn, canIndentTrees, canMergeBlocks, cell, children, clamp, clockPart, clone, col, colors, column, consumeCellEdits, copyPage, createDB, crossesMidnight, dayKey, dayRange, delimited, display, duplicateTrees, empty, escapeText, extractTrees, filterLeaves, getCachedColumnAggregate, groupBy, groupByNested, groupValue, has, importedCaption, indentTrees, inferType, insertColumn, invalidateDB, layouts, markdownFence, matches, mirrorOccupied, movePage, moveTo, needsTableRefresh, newPage, newView, normalizeColumnGroups, normalizeDateText, orderChildren, pageSearchText, pages, parseCell, parseDelimited, parsePersonCell, personMatcher, plusDays, productName, pruneFilters, purgeDatabase, purgePage, query, readOnly, recordTree, referencedTables, removeColumn, renameOption, reorderList, restoreDatabase, restorePage, restoreParent, reversedRange, row, safeURL, same, sameBlockSlot, searchTarget, seedForView, setCachedColumnAggregate, setCell, setRecordParent, shiftBlockSubtree, shiftSelectedBlocks, sourceBlock, splicePastedBlocks, stringify, stripHtmlToText, tagTypes, trashDatabase, trashDetachedTable, trashPage, trashed, types, uid, unaryFilters, validateDoc, value, viewDateColumn, visibleCols, visibleLabel, windowTitle, workspace, workspaceName}

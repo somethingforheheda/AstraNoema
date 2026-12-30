@@ -1,7 +1,7 @@
 import type {Block,NotebookDoc,Page} from './types.js'
 import {S,change,flush,title,showHistory,undo} from './state.js'
 import {h,div,span,btn,grow,icon,note,modal,modalHead,toast,copyText,confirmAction,fail,L} from './ui.js'
-import {clone,block} from './model.js'
+import {clone,block,normalizeColumnGroups} from './model.js'
 import {plain} from './rich.js'
 import {animateUI,flashCopied} from './motion.js'
 
@@ -89,7 +89,10 @@ function restoreContent(p:Page,old:Page){
       if(Object.hasOwn(old,k))p[k]=clone(old[k]);else delete p[k]
     }
     for(const k of ['title','icon','cover','position','small','full','font'] as const)restoreKey(k)
-    if(!p.database)p.blocks=next
+    if(!p.database){
+      normalizeColumnGroups(next)
+      p.blocks=next
+    }
     const dbId=p.database&&p.blocks[0]?.db
     const db=dbId&&S.doc?.dbs[dbId]
     if(db)db.title=p.title

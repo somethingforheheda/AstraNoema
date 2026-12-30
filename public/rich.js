@@ -160,7 +160,7 @@ function textHTML(text) {
 }
 function inlineMarkdown(text) {
   const raw = text ?? "";
-  if (!/[`*~\[\r\0\u00a0&<>"]/.test(raw)) return raw;
+  if (!/[$`*~\[\r\0\u00a0&<>"]/.test(raw)) return raw;
   return cleanHTML(inlineMarkup(raw));
 }
 const attachmentURL = (url) => /\/api\/assets\/[a-f0-9]{64}(?:[?#]|$)/i.test(url || "");
@@ -661,12 +661,28 @@ function editFormat(el, range, mode, wrap) {
     after.setStartAfter(wrap);
     after.collapse(true);
     restoreRange(after);
+    formattingEnd.set(el, wrap);
   } else selectOffsets(el, startOff, endOff, backwards);
   if (el.innerHTML !== before) dispatchFormatInput(el, inputType);
   else beforeTyping.delete(el);
 }
 function toggleInlineCode(el, range) {
   if (range) editFormat(el, range, "code", isRangeInCode(el, range) ? void 0 : h("code"));
+}
+const formattingEnd = /* @__PURE__ */ new WeakMap();
+function typeAfterFormat(el, e) {
+  const mark = formattingEnd.get(el);
+  if (!mark) return;
+  formattingEnd.delete(el);
+  const s = getSelection();
+  if (!e.cancelable || e.inputType !== "insertText" || !e.data || e.isComposing || !s?.isCollapsed || !s.anchorNode || !el.contains(mark) || !el.contains(s.anchorNode)) return;
+  const parent = mark.parentNode;
+  if (!parent || pointOffset(el, s.anchorNode, s.anchorOffset) !== pointOffset(el, parent, Array.prototype.indexOf.call(parent.childNodes, mark) + 1)) return;
+  e.preventDefault();
+  const text = document.createTextNode(e.data);
+  mark.after(text);
+  s.collapse(text, text.length);
+  el.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: e.data, bubbles: true }));
 }
 function wrapRange(el, range, tag, attrs = {}, text) {
   if (!range || !restoreRange(range)) return;
@@ -683,6 +699,7 @@ function wrapRange(el, range, tag, attrs = {}, text) {
   range.setStartAfter(wrap);
   range.collapse(true);
   restoreRange(range);
+  if (text != null && ["strong", "s", "code", "em"].includes(tag)) formattingEnd.set(el, wrap);
   el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "format" }));
 }
 function command(el, range, name, value) {
@@ -904,14 +921,14 @@ function selectionUI() {
         { width: 242, sheet: true, cls: "palette-pop", close: restoreBody }
       );
     }),
-    p && b ? ib("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => {
+    p && b && b.type !== "table" ? ib("comment", L("\u6DFB\u52A0\u8BC4\u8BBA", "Comment"), () => {
       root.replaceChildren();
       S.comments?.(p, b, range.toString());
     }) : null
   );
   if (S.team?.selectionMenu({ root, bar, p, b, el, range, rect, restoreBody }) || !el.isContentEditable) return;
   if (p && b) bar.append(ib("more", L("\u533A\u5757\u64CD\u4F5C", "Block actions"), (_e, t) => S.blockMenu?.(p, b, t, {
-    selection: { text: range.toString() },
+    selection: b.type === "table" ? void 0 : { text: range.toString() },
     close: restoreBody
   })));
   root.append(bar);
@@ -934,6 +951,7 @@ function setupRich() {
     const before = editorMark(e.target);
     if (before && !e.defaultPrevented) beforeTyping.set(e.target, { before, session });
     else beforeTyping.delete(e.target);
+    if (e.target instanceof HTMLElement && !e.defaultPrevented) typeAfterFormat(e.target, e);
   }, { signal });
   document.addEventListener("focusout", (e) => {
     if (e.target) beforeTyping.delete(e.target);

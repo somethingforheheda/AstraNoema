@@ -50,6 +50,7 @@ export type SharingResponse = {
   general: SharingGeneralGrant | null
   inherit: boolean
   space: string | null
+  spaceName?: string | null
   people: Person[]
   requests: string[]
   editRequests: string[]

@@ -3,7 +3,7 @@ import type {Column,Database,Page,TeamDatabaseTools,View} from './types.js'
 import type {ElementProps,PopoverElement,RectLike,UIElement} from './ui.js'
 import {S,copyAccess,change,title,pageURL,viewOwner} from './state.js'
 import {column,viewDateColumn,types,visibleCols,tagTypes,colors,readOnly,layouts,clone,uid,moveTo,trashed,sourceBlock,copyPage,trashPage,row,activeFilters,filterLeaves,unaryFilters,empty,display,stripHtmlToText} from './model.js'
-import {$,$$,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,item,line,label,note,pop,dismiss,pos,toast,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
+import {$,$$,isComposingInput,h,div,span,append,grow,icon,btn,ib,input,select,field,toggle,tag,item,line,label,note,pop,dismiss,pos,toast,copyText,promptText,confirmAction,stop,L,pref,preferences,submenu,pageIcon} from './ui.js'
 import {typeIcon,typeName,viewChange,viewEditor,addChartMeasure,recordChange,propertySettings,chooseColumnType} from './properties.js'
 import {choiceFilter,singleProperty,choiceValues,filterState,filteredView,filterKey,keepFilters,canBrowse} from './view-filters.js'
 import {animateUI} from './motion.js'
@@ -1062,6 +1062,12 @@ export function newOptions(ctx:DatabaseContext,target:Target){
     }):null],{width:280,sheet:true,align:'right'})
 }
 function selectView(ctx:DatabaseContext,view:DatabaseView){
+  const [path,query]=location.hash.split('?')
+  const params=new URLSearchParams(query)
+  if(path==='#/'+ctx.p.id&&params.get('block')===ctx.b.id&&params.has('view')){
+    params.set('view',view.id)
+    history.replaceState(history.state,'',path+'?'+params)
+  }
   pref.views[ctx.b.id]=view.id;preferences();S.cell=null;S.rows.delete(ctx.b.id)
   S.render('db:'+ctx.db.id)
 }
@@ -1125,7 +1131,7 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
           $('.db-toolbar .search-action',root)?.focus({preventScroll:true})
       })
     }
-    const field=input(S.query[b.id],compact?L('输入并搜索…','Type to search…'):L('搜索…','Search…'),(txt:string)=>{
+    const searchText=(txt:string)=>{
       S.query[b.id]=txt
       const session=searchSessionFor(b.id)
       const delay=ctx.db.order.length>2000?85:20
@@ -1134,7 +1140,11 @@ export function toolbar(ctx:DatabaseContext,inlineTitle:HTMLElement|null=null){
         const live=S.context?.(b.id)||ctx
         if(live.root?.isConnected)S.redrawRows?.(live)
       })
-    },{onkeydown:(e:KeyboardEvent)=>{if(e.key==='Escape'){stop(e);close()}},class:'plain-input'})
+    }
+    const field=input(S.query[b.id],compact?L('输入并搜索…','Type to search…'):L('搜索…','Search…'),(txt,e)=>{
+      if(!isComposingInput(e.target)&&!(e as InputEvent).isComposing)searchText(txt)
+    },{oncompositionstart:()=>searchSessionFor(b.id).cancel(),oncompositionend:()=>searchText(field.value),
+      onkeydown:(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.isComposing){stop(e);close()}},class:'plain-input'})
     searchBox=div('db-search',icon('search',16),field,ib('x',L('关闭搜索','Close search'),close,'tiny',14))
     if(!compact)actions.append(searchBox)
   }

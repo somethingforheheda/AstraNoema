@@ -380,7 +380,7 @@ function settingsPanel(tab: string, refresh: TabRefresh) {
           !!team && S.team === team && !team.ended && team.info?.user?.id === actor && team.info?.workspace?.id === workspace
         const rawLimit = allowance.value.trim()
         const dailyLimit = rawLimit === '' ? 0 : Number(rawLimit)
-        if (!Number.isInteger(dailyLimit) || dailyLimit < 0 || dailyLimit > 100000)
+        if (!allowance.checkValidity() || !Number.isInteger(dailyLimit) || dailyLimit < 0 || dailyLimit > 100000)
           throw Error('请求上限需要是 0 至 100000 的整数')
         await update('prefs', {
           defaults: {

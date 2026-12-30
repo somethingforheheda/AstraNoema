@@ -255,6 +255,7 @@ export class WorkspaceSearch {
       let records = false
       for (const id of ids) {
         this.pending.add(id)
+        for (const source of this.links.get(id)) this.pending.add(source)
         const page = S.doc.pages[id]
         if (!this.dirty && this.track(id, page) && this.children.has(id)) changed.add(id)
         if (databaseId(page)) records = true

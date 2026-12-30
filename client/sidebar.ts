@@ -483,7 +483,8 @@ function grip(group: Group, key: string, name: string, tab: Tab) {
 function editGroup(tab: Tab, group: Group) {
   const choices = shortcuts()
   const children = tab[group].map(key => {
-    const meta = group === 'sections' ? sectionInfo(key) : null
+    const meta = group === 'sections' ? sectionInfo(key) ??
+      (key.startsWith('view:') ? [L('视图不可用，可移除', 'Unavailable view · remove'), 'table'] as const : null) : null
     const choice = group === 'shortcuts' ? shortcut(key, choices) : null
     if (!meta && !choice) return null
     const name = choice?.name || meta![0]

@@ -232,8 +232,7 @@ function createEditorStructure(host) {
       if (nested.length) {
         child.blocks = nested.map((x) => {
           const copy = { ...x, depth: Math.max(0, (x.depth || 0) - baseDepth - 1) };
-          delete copy.columns;
-          delete copy.side;
+          clearSlot(copy);
           if (copy.type === "page" && copy.page && doc.pages[copy.page]?.parent === p.id) doc.pages[copy.page].parent = child.id;
           if (copy.type === "database" && !copy.linked && copy.db && doc.dbs[copy.db]?.page === p.id) {
             const db = doc.dbs[copy.db];
@@ -281,6 +280,7 @@ function createEditorStructure(host) {
     changeRows(p, paint, () => {
       for (const b of targets) {
         b.type = type;
+        delete b.closed;
         if (type === "todo") b.checked = false;
         else delete b.checked;
         if (type === "callout") b.emoji = b.emoji || "\u{1F4A1}";
@@ -365,16 +365,16 @@ function createEditorStructure(host) {
       ...options.format ?? [],
       !p.database ? item("checkSquare", L("\u9009\u62E9\u5185\u5BB9\u5757", "Select block"), () => S.selectBlocks?.(p, b)) : null,
       S.store?.private ? item("id", L("\u590D\u5236\u5185\u5BB9\u5757 ID", "Copy block ID"), () => copyText(b.id)) : null,
-      editable && b.columns ? item("text", L("\u53D6\u6D88\u5206\u680F", "Remove columns"), () => {
-        const depth = nestedSlots(b).length;
-        const group = levelOf(b, depth)?.id;
-        if (!group || !host.blockEditable(p, b)) return;
-        const targets = p.blocks.filter((x) => x.columns === b.columns && levelOf(x, depth)?.id === group);
-        if (!canArrangeBlocks(p, targets)) return toast(L("\u8BF7\u4FDD\u7559\u53D7\u4FDD\u62A4\u533A\u5757\u6240\u5728\u7684\u5206\u680F", "Keep the columns containing protected blocks."));
-        change(title(p), () => {
+      editable && b.columns ? item("text", L("\u53D6\u6D88\u5206\u680F", "Remove columns"), () => act((p2, b2) => {
+        const depth = nestedSlots(b2).length;
+        const group = levelOf(b2, depth)?.id;
+        if (!group || !host.blockEditable(p2, b2)) return;
+        const targets = p2.blocks.filter((x) => x.columns === b2.columns && levelOf(x, depth)?.id === group);
+        if (!canArrangeBlocks(p2, targets)) return toast(L("\u8BF7\u4FDD\u7559\u53D7\u4FDD\u62A4\u533A\u5757\u6240\u5728\u7684\u5206\u680F", "Keep the columns containing protected blocks."));
+        change(title(p2), () => {
           for (const x of targets) removeLevel(x, depth);
-        }, true, p, "", "page");
-      }) : null
+        }, true, p2, "", "page");
+      })) : null
     ].filter(isElement);
     const groups = [presentation, editingActions, collaboration, ai].filter((items) => items.length > 0);
     const actions = [...groups.flat(), ...extra];

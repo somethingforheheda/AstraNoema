@@ -790,9 +790,9 @@ function zoomImage(box, img, origin) {
 function holdToMove(source, kind, begin, move, release, cancel, menu) {
   source.addEventListener("touchstart", (event) => {
     const target = event.target;
-    if (event.touches.length !== 1 || target.closest("a,input,select,textarea,video,audio,.touch-grip,.col-resize,.media-tools,.media-handle,.card-prop,.simple-table")) return;
-    if (target.closest("button:not(.row-icon,.page-link)") || target.closest(".selecting-rows")) return;
-    if (kind === "block" && (target.closest(".database,.code-block") || target.isContentEditable && source.contains(document.activeElement))) return;
+    if (event.touches.length !== 1 || target.closest("a:not(.bookmark),input,select,textarea,video,audio,.touch-grip,.col-resize,.media-tools,.media-handle,.card-prop,.simple-table")) return;
+    if (target.closest("button:not(.row-icon,.page-link,.toc-row,.db-title-link)") || target.closest(".selecting-rows")) return;
+    if (kind === "block" && (target.closest(".db-row,.record-card,.record-list,.record-calendar,.time-entry,.db-head,.time-track") || target.isContentEditable && target.contains(document.activeElement))) return;
     if (!getSelection()?.isCollapsed) return;
     const finger = event.touches[0], x = finger.clientX, y = finger.clientY;
     const controller = new AbortController(), signal = controller.signal;
@@ -859,6 +859,11 @@ function holdToMove(source, kind, begin, move, release, cancel, menu) {
       }
     }, false);
   }, { passive: true });
+}
+function holdCardMenu(card, menu) {
+  holdToMove(card, "card", () => true, () => false, () => {
+  }, () => {
+  }, menu);
 }
 function touchMove(handle, source, kind, start, stop, selector, menu) {
   let down, mark, last, ghost;
@@ -1053,4 +1058,4 @@ function setupBack(canGo, go) {
     else if (distance) animateUI(scroll, [{ translate: distance + "px 0" }, { translate: "0 0" }], 215);
   });
 }
-export {animateUI, bindSheet, cancelRetired, databaseAfter, databaseBefore, dragAxis, editorMove, editorPositions, flashCopied, initMotion, markEdge, menuIn, modalIn, morphSurface, motionPreference, moving, peekIn, peekOut, positions, pulse, reorder, retire, reveal, revealSearch, setupBack, setupSideMotion, slideSidebar, spring, springStep, surfaceEase, surfaceFrames, surfaceState, tableEdit, touchMove, viewAfter, viewBefore, zoomImage}
+export {animateUI, bindSheet, cancelRetired, databaseAfter, databaseBefore, dragAxis, editorMove, editorPositions, flashCopied, holdCardMenu, initMotion, markEdge, menuIn, modalIn, morphSurface, motionPreference, moving, peekIn, peekOut, positions, pulse, reorder, retire, reveal, revealSearch, setupBack, setupSideMotion, slideSidebar, spring, springStep, surfaceEase, surfaceFrames, surfaceState, tableEdit, touchMove, viewAfter, viewBefore, zoomImage}

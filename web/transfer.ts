@@ -15,6 +15,7 @@ import {clone,block,newPage,types,readOnly,display,visibleCols,delimited,query,t
 import {cellKey,spanIndex} from './cells.js'
 import {plain,cleanHTML,parseMarkdown} from './rich.js'
 import {$,h,div,span,btn,ib,icon,item,field,label,line,note,input,select,toggle,modal,modalHead,closeModal,promptEdit,pickFiles,toast,L,download,fail,grow,copyText,sizeText,pref} from './ui.js'
+import {filteredView} from './view-filters.js'
 import {typeName} from './properties.js'
 import {readZip,writeZip,directoryFiles} from './archive.js'
 import {prepareMigration,saveMigration,exportEntries,parseCSVTable,inferCSVColumnType,formatSafeCSV} from './migration.js'
@@ -114,7 +115,10 @@ function liveContext(ctx: ExportContext): ExportContext{
   const b=(p?.blocks?.find(x=>x.id===ctx?.b?.id) as TransferBlock|undefined)||ctx?.b
   const v=b?.views?.find(x=>x.id===ctx?.v?.id)||ctx?.v||b?.views?.[0]
   if(!db||!v||S.doc?.dbs?.[db.id]!==db)return ctx
-  return {...ctx,db,p,b,v,cols:visibleCols(db,v),rows:query(S.doc,db,v,ctx?.search||'')}
+  const active=b&&S.context?.(b.id)
+  const effective=active&&active.v.id===v.id?filteredView(active):v
+  const search=(b&&S.query[b.id])??ctx.search??''
+  return {...ctx,db,p,b,v,cols:visibleCols(db,v),rows:query(S.doc,db,effective,search)}
 }
 function contextFor(b: TransferBlock): ExportContext|null{
   if(!S.doc||!b.db)return null
@@ -304,8 +308,11 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
   const renderBlocks=(blocks: TransferBlock[]): string=>{
     const out: string[]=[]
     const count=listCounter()
+    const toggles:number[]=[]
     for(const b of blocks){
       const depth=b.depth||0,itemNum=count(b)
+      while(toggles.length&&toggles[toggles.length-1]>=depth){out.push('</details>');toggles.pop()}
+      const at=out.length
       const html=cleanHTML(b.html||'')
       const indent=depth?' style="margin-left:'+(depth*20)+'px"':''
       switch(b.type){
@@ -313,7 +320,7 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
         case 'todo':out.push('<div class="todo"'+indent+'><input type="checkbox" disabled'+(b.checked?' checked':'')+'> <span>'+html+'</span></div>');break
         case 'bullet':out.push('<div class="bullet"'+indent+'>• '+html+'</div>');break
         case 'number':out.push('<div class="bullet"'+indent+'>'+itemNum+'. '+html+'</div>');break
-        case 'toggle':out.push('<details open class="toggle"'+indent+'><summary>'+html+'</summary></details>');break
+        case 'toggle':out.push('<details'+(b.closed?'':' open')+' class="toggle"'+indent+'><summary>'+html+'</summary>');toggles.push(depth);break
         case 'quote':out.push('<blockquote'+indent+'>'+html+'</blockquote>');break
         case 'callout':out.push('<div class="callout"'+indent+'>'+(b.emoji?'<span>'+escHTML(b.emoji)+'</span> ':'')+html+'</div>');break
         case 'divider':out.push('<hr>');break
@@ -359,7 +366,12 @@ function pageHTMLSection(p: Page, headingTag = 'h1', subIds: Set<string> = new S
         }
         default:if(html)out.push('<p'+indent+'>'+html+'</p>');break
       }
+      if(b.color&&colors.includes(b.color)&&out.length>at){
+        const cls='color-'+b.color+' '+(b.bg?'bg-mark':'fg-mark')
+        out[at]=out[at].replace(/^<([\w]+)( class=")?/,(_,tag,attr)=>'<'+tag+' class="'+cls+(attr?' ':'"'))
+      }
     }
+    for(const _ of toggles)out.push('</details>')
     return out.join('\n')
   }
   const renderLanes=(blocks:TransferBlock[],depth:number):string=>{
@@ -407,8 +419,8 @@ export function toHTML(p: Page, includeSubpages = false): string{
     ['purple','#8659b2','#b788e3'],['pink','#b8407a','#df83ad'],['red','#ca453d','#f3726a']
   ]
   const cellCSS=palette.map(([name,light,dark])=>
-    '.t-fg-'+name+'{color:'+light+'}.t-bg-'+name+'{background:'+light+'24}'+
-    '@media(prefers-color-scheme:dark){.t-fg-'+name+'{color:'+dark+'}.t-bg-'+name+'{background:'+dark+'32}}').join('')
+    '.t-fg-'+name+',.color-'+name+'.fg-mark{color:'+light+'}.t-bg-'+name+',.color-'+name+'.bg-mark{background:'+light+'24}'+
+    '@media(prefers-color-scheme:dark){.t-fg-'+name+',.color-'+name+'.fg-mark{color:'+dark+'}.t-bg-'+name+',.color-'+name+'.bg-mark{background:'+dark+'32}}').join('')
   const css=':root{color-scheme:light dark}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:820px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1f2328;background:#fff}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #888;margin:12px 0;padding:6px 14px;background:#f6f8fa}.callout{padding:12px 14px;border-radius:8px;background:#f6f8fa;margin:12px 0}pre{padding:12px 14px;border-radius:8px;overflow:auto;background:#f6f8fa}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d0d7de;padding:7px 10px;text-align:left}th{background:#f6f8fa;font-weight:600}img{max-width:100%;border-radius:8px}figcaption{font-size:13px;color:#666;margin-top:4px}.subpage{margin-top:40px;padding-top:24px;border-top:1px solid #d0d7de}.todo{display:flex;gap:8px;align-items:center;margin:4px 0}.toggle{margin:6px 0}.page-ref a,.attachment a{color:#2f81f7;text-decoration:none}.page-ref a:hover,.attachment a:hover{text-decoration:underline}.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:12px 0}.columns-3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:680px){.columns,.columns-3{grid-template-columns:1fr!important}}span[data-bl-equation="1"]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.12)}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#191919}blockquote,.callout,pre{background:#242424}th,td{border-color:#333}th{background:#222}}'
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escHTML(title(p))+'</title><style>'+css+cellCSS+fontCSS+'</style></head><body>'+sections.join('\n')+'</body></html>'
 }
