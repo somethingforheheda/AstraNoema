@@ -90,7 +90,7 @@ export function exampleWorkspace():NotebookDoc{
     block('number','按 ⌘ K 或 Ctrl K 搜索整个工作区。用 @ 提及其他页面。'),
     block('h2','进阶使用'),child(media),child(info),block('h2','数据保存'),
     block('text','浏览器版存储在当前设备的当前浏览器中。清除网站数据或结束无痕会话前，请先导出备份。'),
-    block('text','私有版通过 SSH 连接服务器。两个入口互相独立，可以用完整备份迁移页面和附件。'),
+    block('text','需要多设备同步或邀请别人协作时，可以在星念笔记站点登录，用完整备份导入页面和附件。'),
     block('divider'),block('link','',{page:library.id}),block()]
   media.blocks=[block('text','把图片或视频拖进正文，或输入 /图片、/视频 选择本机文件。截图可以直接粘贴。'),block('h2','整理素材'),
     block('bullet','点击图片查看原图。拖动边缘改变宽度，在下方添加说明。'),

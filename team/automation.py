@@ -8,13 +8,12 @@ from datetime import datetime, timedelta
 from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from server import SQLiteFile
 
 from . import shared_agents
 from .access import Scope, account
 from .agents import Proposal, run_agent
 from .chat_trace import RETENTION, expire
-from .core import FULL, Problem, audit, digest, dump, ident, load, need, now, text, uid
+from .core import SQLiteFile, FULL, Problem, audit, digest, dump, ident, load, need, now, text, uid
 from .portraits import RECIPE
 from .providers import gateway, reasoning_effort
 from .social import notify
@@ -73,7 +72,7 @@ def _candidate(site, wid, stamp, *, boot=False, timeout=0):
     need(ident(wid) and not folder.parent.is_symlink() and not folder.is_symlink(), "工作空间不存在", 404)
     # Reuse the team's non-creating, inode-checked handle. query_only avoids
     # taking a writer lock while SQLite manages its own transient WAL files.
-    file = SQLiteFile(folder / "team.sqlite3", create=False)
+    file = SQLiteFile(folder / "team.sqlite3")
     with file.connect(timeout=timeout, isolation_level=None) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")

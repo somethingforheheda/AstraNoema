@@ -1,9 +1,9 @@
 """Tests for multi-workspace lifecycle, isolation, federated auth, and public-links listing."""
 
-from starlette.testclient import TestClient
+from native import TestClient
 
-from team.core import Site
-from team.http import app_for
+from native import Site
+from native import app_for
 
 
 def _setup_owner(client, username="owner", name="Owner", password="password123456"):
@@ -316,7 +316,6 @@ def test_workspace_update_bumps_access_and_deleted_workspace_returns_html_404_an
 
 def test_iter7_workspace_create_isolates_prefs_password_revokes_child_sessions_and_delete_bumps_primary_access(tmp_path):
     from team.core import dump, load
-    from team.sidebar import visible_layout
 
     site = Site(tmp_path / "team", origin="http://testserver", lab=True)
     app = app_for(site)
@@ -369,16 +368,6 @@ def test_iter7_workspace_create_isolates_prefs_password_revokes_child_sessions_a
     p_after = _api(owner, "sync").json()["access"]
     assert p_after > p_before
     assert not (tmp_path / "team" / "workspaces" / wid).exists()
-
-    # visible_layout must not mutate caller dict
-    class FakeScope:
-        def role(self, pid): return 0
-        def hidden(self, pid): return False
-    orig = {"tabs": [{"id": "home", "shortcuts": ["add", "page:secret123"], "sections": ["private"], "options": {"private": {"limit": 0}}}]}
-    filtered = visible_layout(FakeScope(), orig)
-    assert "page:secret123" in orig["tabs"][0]["shortcuts"]
-    assert "page:secret123" not in filtered["tabs"][0]["shortcuts"]
-
 
 def test_independent_invites_with_same_name_are_distinct(server):
     from conftest import PW, add, connect, post
@@ -694,7 +683,6 @@ def test_primary_sync_distinguishes_registry_removals(server):
     from team.access import Scope, identify
     from team.core import uid
     from team.http import cookie
-    from team.workspace import snapshot
 
     app, owner, site = server
     first, second, third = [
@@ -714,8 +702,8 @@ def test_primary_sync_distinguishes_registry_removals(server):
         pinned = Scope(db, identify(db, owner.cookies.get(cookie(site, ""))))
         post(owner, "workspace-delete", path=first, confirm="Alpha")
         assert ws.receive_json() == {"events": ["sync"]}
-        old = snapshot(pinned)
-        assert old["access"] == before["access"] and "registryAccessFloor" not in old
+        assert pinned.access == before["access"]
+        assert not db.execute("SELECT 1 FROM meta WHERE k='registry_access_span'").fetchone()
     after = post(guest, "sync", since=before["rev"], access=before["access"])
     assert after["full"] and after["rev"] == before["rev"]
     assert after["access"] == before["access"] + 1 and after["registryAccessFloor"] == before["access"]

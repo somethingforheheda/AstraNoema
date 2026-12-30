@@ -12,8 +12,9 @@ from contextlib import closing
 
 from team import automation
 from team.chat_trace import RETENTION
-from team.core import Actor, Site, dump
-from team.http import app_for
+from native import Site
+from team.core import dump
+from native import app_for
 from team.worker import worker_app
 
 CLOCK = 1_900_000_000_000
@@ -38,14 +39,23 @@ def setup(tmp_path, count):
                 "VALUES(?,?,?,randomblob(16),randomblob(32),'test',?,?)",
                 (user, user, user, wid, CLOCK + i),
             )
-            actor = Actor(user, user, "owner")
-            primary.manager.initialize_home(
-                primary.root / "workspaces" / wid,
-                actor,
-                {"username": user, "prefs": "{}", "salt": None, "verifier": None, "scheme": None},
-                "Synthetic",
-            )
-            primary.manager.publish_home(db, wid, actor, "Synthetic")
+            folder = primary.root / "workspaces" / wid
+            folder.mkdir(parents=True)
+            # Clone the empty, Rust-initialized schema for this large synthetic fixture.
+            with sqlite3.connect(folder / "team.sqlite3") as child:
+                with sqlite3.connect(primary.path) as template:
+                    template.backup(child)
+                child.execute("INSERT INTO users(id,username,name,kind) VALUES(?,?,?,'owner')", (user,user,user))
+                child.execute("INSERT INTO meta VALUES(?,?)", (automation.SECONDARY_READY_KEY, str(CLOCK)))
+                from notebook_api import make_page
+                page = make_page("Synthetic")
+                child.execute("INSERT INTO pages(id,owner,sort,rev,data) VALUES(?,?,1,1,?)",
+                              (page["id"], user, dump(page)))
+            (folder / "files").mkdir()
+            with sqlite3.connect(folder / "files/notebook.sqlite3") as index:
+                with sqlite3.connect(primary.attachments.path) as template:
+                    template.backup(index)
+            db.execute("INSERT INTO workspaces(id,name,owner,created) VALUES(?,?,?,?)", (wid,"Synthetic",user,CLOCK+i))
     return primary.root
 
 

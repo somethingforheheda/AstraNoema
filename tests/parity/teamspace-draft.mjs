@@ -56,7 +56,7 @@ test('teamspace reload after losing a create receipt', { timeout: 45000 }, async
     let blocked = true
     try {
       page.on('dialog', d => d.accept())
-      await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
+      await context.route(url => url.origin !== base, route => route.abort())
       await page.goto(base + '/')
       await waitForEditor(page)
       await page.route('**/api/team', async route => {

@@ -15,20 +15,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @contextmanager
 def running(folder, port, *, binary=None, mock=False):
-    """Start either backend as a separate process so the load driver has its own GIL."""
+    """Start the native server with a disposable workspace on loopback."""
     data = Path(folder).resolve()
     args = ["--data", str(data), "--port", str(port)]
     env = dict(os.environ)
     for key in ("BOUNDLESS_AI_URL", "BOUNDLESS_VAULT_KEY", "BOUNDLESS_REMOTE_MCP"):
         env.pop(key, None)
-    if binary:
-        cmd = [str(Path(binary).resolve()), "--root", str(ROOT), *args, "--lab"]
-        if mock:
-            cmd.extend(["--ai-python", sys.executable])
-    else:
-        if mock:
-            raise ValueError("Use lab/qa_team.py for the ASGI fake model")
-        cmd = [sys.executable, "-B", "-m", "team", *args]
+    binary = binary or os.environ.get("BOUNDLESS_TEAM_BIN") or ROOT / "rust/target/release/boundless-team"
+    if not Path(binary).is_file():
+        raise FileNotFoundError(f"Build boundless-team first: {binary}")
+    cmd = [str(Path(binary).resolve()), "--root", str(ROOT), *args, "--lab"]
+    if mock:
+        cmd.extend(["--ai-python", sys.executable])
     proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 20
@@ -52,3 +50,15 @@ def running(folder, port, *, binary=None, mock=False):
                 proc.kill()
                 proc.wait()
                 raise
+
+
+def fixture_site(folder, *, origin, lab=True, create=True, binary=None):
+    """Only Rust may create a workspace, even in a disposable test fixture."""
+    from team.core import Site
+    if create and not (folder / "team.sqlite3").exists() and not (folder / "BACKUP").exists():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        with running(folder, port, binary=binary):
+            pass
+    return Site(folder, origin=origin, lab=lab)

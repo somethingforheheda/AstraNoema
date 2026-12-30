@@ -1,96 +1,11 @@
-import json
-import subprocess
-from io import BytesIO
-
 import pytest
-from conftest import ORIGIN, PW, add, commit, connect, post
+from conftest import ORIGIN, PW, connect, post
+from native import app_for
+from team.maintenance import copy_site
 
 from lab.fake_provider import Fake
-from notebook_api import make_block
-from server import Store
-from team.access import credentials
-from team.core import Problem, Site
-from team.http import app_for
-from team.maintenance import copy_site, inspect, migrate
-from web_access import Access
-
-
-def legacy(src, login=True):
-    store = Store(src)
-    script = (
-        "import {exampleWorkspace} from './public/seed.js';console.log(JSON.stringify(exampleWorkspace()))"
-    )
-    doc = json.loads(subprocess.check_output(["node", "--input-type=module", "-e", script]))
-    if login:
-        old = Access(src, "test.example")
-        with old.connection() as db:
-            db.execute("INSERT INTO owner VALUES (1,?,?,?)", credentials(PW))
-    asset = store.add_asset(BytesIO(b"demo media"), 10, "video/mp4")
-    page = doc["pages"][doc["home"]]
-    page["comments"] = [dict(id="thread", text="旧评论")]
-    page["blocks"].append(
-        make_block("video", media={"name": "media.mp4", "asset": asset, "mime": "video/mp4"})
-    )
-    store.write(0, doc, "历史版本")
-    page["title"] = "改过的标题"
-    store.write(1, doc, "最新版")
-    return doc, asset
-
-
-def test_conversion_claim_and_history(tmp_path):
-    src, dst = tmp_path / "personal", tmp_path / "team"
-    original, asset = legacy(src)
-    info = inspect(src)
-    assert info["versions"] == 2 and info["pages"] == len(original["pages"]) and info["existing_password"]
-    assert migrate(src, dst)["verified"]
-    assert not (dst / "vault.key").exists()
-    assert inspect(src) == info and Store(src).current() == 2
-    site = Site(dst, origin=ORIGIN)
-    app = app_for(site)
-    with connect(app) as c:
-        cfg = c.get("/mode.json").json()
-        assert cfg["claim"] and cfg["hasPassword"]
-        post(c, "setup", 409, username="sample", password=PW)
-        post(c, "claim", 401, username="sample", password="incorrect password")
-        post(c, "claim", username="sample", password=PW)
-        post(c, "claim", 409, username="other", password=PW)
-        a = post(c, "sync")
-        assert a["doc"] == original
-        assert c.get("/api/assets/" + asset).content == b"demo media"
-        pid = original["home"]
-        assert len(post(c, "history", page=pid)["history"]) == 2
-        assert post(c, "history", page=pid, rev=1)["history"]["title"] != "改过的标题"
-        assert post(c, "discussion", page=pid)["items"][0]["body"] == "旧评论"
-        m = add(app, c, "other")
-        assert pid not in str(post(m, "sync"))
-        assert m.get("/api/assets/" + asset).status_code == 404
-        p = a["doc"]["pages"][pid]
-        p["blocks"].pop()
-        commit(c, a, {pid: p})
-        assert c.head("/api/assets/" + asset).status_code == 200
-        post(c, "logout")
-        post(c, "login", username="sample", password=PW)
-        assert pid in post(c, "sync")["doc"]["pages"]
-
-
-def test_corrupted_backup_aborts_before_new_directory(tmp_path):
-    src, dst = tmp_path / "v1", tmp_path / "v2"
-    _, asset = legacy(src, False)
-    with pytest.raises(Problem):
-        migrate(src, dst)
-    assert not dst.exists()
-    migrate(src, dst, allow_unclaimed=True)
-    with pytest.raises(Problem):
-        migrate(src, dst, allow_unclaimed=True)
-    with connect(app_for(Site(dst, origin=ORIGIN))) as c:
-        assert not c.get("/mode.json").json()["hasPassword"]
-        post(c, "claim", username="test", password=PW)
-    file = next((src / "videos").glob(asset + ".*"))
-    file.write_bytes(b"wrong data")
-    out = tmp_path / "corrupt"
-    with pytest.raises(ValueError):
-        migrate(src, out, allow_unclaimed=True)
-    assert not out.exists()
+from native import Site
+from team.core import Problem
 
 
 def test_team_backup_is_independent_and_revokes_capabilities(server, tmp_path):
@@ -171,3 +86,71 @@ def test_legacy_tool_receipt_stays_bound_to_its_activity(server):
     request(browser, "undo", 409, id=key)
     assert post(browser, "mcp-review", id=key, decision="undo")["status"] == "undone"
     assert "old activity" not in tool("get_page", page_id=pid)["markdown"]
+
+
+def test_backup_includes_child_attachments_and_uses_each_workspaces_key(server, tmp_path):
+    import shutil
+
+    _, owner, site = server
+    child = post(owner, "workspace-create", name="Research")
+    wid = child["id"]
+    prefix = "/w/" + wid
+    state = post(owner, "sync", path=prefix)
+    post(owner, "link", path=prefix, page=state["doc"]["home"], role=1)
+    data = b"file in separate workspace"
+    response = owner.post(prefix + "/api/assets", content=data, headers={"Content-Type": "text/plain"})
+    assert response.status_code == 200
+    asset = response.json()["id"]
+    backup = tmp_path / "backup"
+    summary = copy_site(site.root, backup)
+    assert summary["workspaces"] == 2 and summary["files"] == 1
+    assert not list(backup.rglob("vault.key"))
+    vault = tmp_path / "keys"
+    location = vault / "workspaces" / wid
+    location.mkdir(parents=True)
+    with pytest.raises(Problem):
+        copy_site(backup, tmp_path / "bad", restore=True, vault=vault)
+    assert not (tmp_path / "bad").exists()
+    shutil.copyfile(site.root / "workspaces" / wid / "vault.key", location / "vault.key")
+    if site.keyfile.exists():
+        shutil.copyfile(site.keyfile, vault / "vault.key")
+    restored = tmp_path / "restored"
+    copy_site(backup, restored, restore=True, vault=vault)
+    import subprocess
+    from native import EXE
+
+    check = subprocess.run([EXE, "--verify-copy", restored], timeout=20, capture_output=True, check=True)
+    assert b"verified 2 workspaces" in check.stdout
+    assert (restored / "workspaces" / wid / "vault.key").read_bytes() == (location / "vault.key").read_bytes()
+    with connect(app_for(Site(restored, origin=ORIGIN))) as other:
+        post(other, "login", username="owner", password=PW)
+        assert post(other, "sync", path=prefix)["doc"] == state["doc"]
+    files = backup / "workspaces" / wid / "files"
+    stored = next(files.glob("*/*" + asset + "*"))
+    stored.write_bytes(b"wrong data")
+    with pytest.raises(ValueError):
+        copy_site(backup, tmp_path / "corrupt", restore=True, vault=vault)
+    assert not (tmp_path / "corrupt").exists()
+
+
+def test_worker_exposes_only_ai_routes_in_existing_workspaces(server, tmp_path):
+    from team.worker import worker_app
+
+    _, _, site = server
+    app = worker_app(site, tmp_path / "unused.sock")
+    assert {route.path for route in app.routes} == {
+        prefix + "/api/" + action
+        for prefix in ("", "/w/{ws}") for action in ("ai", "extract", "transcribe")
+    }
+    assert all(route.methods == {"POST"} for route in app.routes)
+
+
+def test_service_refuses_partial_workspaces(tmp_path):
+    import subprocess
+    from native import EXE, ROOT
+
+    data = tmp_path / "incomplete"
+    data.mkdir()
+    (data / "vault.key").write_bytes(b"synthetic key")
+    result = subprocess.run([EXE, "--root", ROOT, "--data", data], timeout=10)
+    assert result.returncode != 0 and set(data.iterdir()) == {data / "vault.key"}

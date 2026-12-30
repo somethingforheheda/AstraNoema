@@ -1,13 +1,13 @@
 """Additional synthetic cases for MCP trust boundaries and result retention."""
 
 import pytest
-from starlette.testclient import TestClient
+from native import TestClient
 
 from conftest import add, commit, post
 from test_mcp_writes import RIGHTS, activity, blocks, new_note
 from test_remote_mcp import Remote
 from test_tool_policy import connect
-from team.tool_policy import TTL
+TTL = 30 * 60_000
 
 import notebook_api as api
 

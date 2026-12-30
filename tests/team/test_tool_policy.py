@@ -1,7 +1,7 @@
 """Scoped MCP reads, mutations and browser-only approval, against disposable workspaces."""
 
 from conftest import add, commit, post
-from starlette.testclient import TestClient
+from native import TestClient
 
 import notebook_api as api
 from team.core import uid
@@ -240,43 +240,6 @@ def test_public_write_in_ask_mode_and_only_disjoint_changes_can_rebase(server):
     other_edit("latest revision")
     post(c, "mcp-review", 409, id=explicit["approvalId"], decision="approve")
     assert "stale" not in call("get_page", page_id=pid)["markdown"]
-
-
-def test_active_collaborator_blocks_conflicting_edits(server, monkeypatch):
-    from types import SimpleNamespace
-
-    import pytest
-
-    from team.access import Scope, account
-    from team.core import Problem
-    from team.tools import call_tool
-
-    _, c, site = server
-    pid, _ = fixture(c)
-    state = post(c, "sync")
-    bid = state["doc"]["pages"][pid]["blocks"][0]["id"]
-    other = {"u": SimpleNamespace(id=uid()), "page": pid, "pos": {"block": bid}}
-    monkeypatch.setattr(site.live, "peers", {object(): other})
-    with site.db(True) as db:
-        s = Scope(db, account(db, state["user"]["id"]))
-        policy = {
-            "id": uid(),
-            "name": "connection",
-            "pages": [pid],
-            "rights": ["read", "update"],
-        }
-        args = {
-            "page_id": pid,
-            "block_id": bid,
-            "text": "concurrent",
-            "if_revision": state["rev"],
-        }
-        with pytest.raises(Problem, match="协作者"):
-            call_tool(site, s, "edit_block", args, True, policy=policy)
-        other["pos"]["block"] = "other"
-        assert "activityId" in call_tool(
-            site, s, "edit_block", args, True, policy=policy
-        )
 
 
 def test_staged_assets_are_bound_to_the_authorized_connection(server):

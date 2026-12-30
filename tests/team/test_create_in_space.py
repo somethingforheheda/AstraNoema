@@ -1,10 +1,9 @@
-"""Atomic commit.createInSpace contract tests (shared across Python ASGI and Rust wire compat)."""
+"""Atomic commit.createInSpace contract tests."""
 
 from __future__ import annotations
 
 import copy
 
-import pytest
 from conftest import ORIGIN, add, commit, post, public
 
 import notebook_api as api

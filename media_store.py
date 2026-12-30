@@ -1,8 +1,6 @@
 """Content-addressed attachments and verified, independent notebook snapshots."""
 import contextlib
-import gzip
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -92,36 +90,8 @@ def references(data):
             yield from references(child)
 
 
-def copy_parts(source, target):
-    if source.is_symlink():
-        raise ValueError('Unexpected linked upload directory')
-    count = 0
-    for path in source.glob('*.part'):
-        if path.is_symlink() or not path.is_file() or not re.fullmatch(r'[a-f0-9]{64}\.part', path.name):
-            raise ValueError('Invalid partial upload')
-        dest = target / path.name
-        before = path.stat()
-        shutil.copy2(path, dest)
-        if checksum(path) != checksum(dest) or before.st_mtime_ns != path.stat().st_mtime_ns:
-            raise ValueError('Upload changed while copying. Retry when idle.')
-        count += 1
-    return count
-
-
-def extract(db, key, size, dest):
-    with dest.open('xb') as out:
-        rows = db.execute('SELECT n,content FROM chunks WHERE id=? ORDER BY n', (key,))
-        for expected, (index, block) in enumerate(rows):
-            if expected != index or not block:
-                raise ValueError('Invalid chunk sequence')
-            out.write(block)
-        out.flush()
-        os.fsync(out.fileno())
-    verify(dest, key, size)
-
-
-def snapshot(database, output, *, parts=False, reserve=0):
-    """Copy into a fresh destination. Convert legacy blobs only on this copy."""
+def snapshot(database, output, *, reserve=0):
+    """Copy into a fresh destination. Verify each stored file by size and digest."""
     if output.exists() or output.is_symlink() or database.is_symlink() or not database.is_file():
         raise ValueError('Expected an existing source and an unused output path')
     root = output.parent
@@ -135,57 +105,28 @@ def snapshot(database, output, *, parts=False, reserve=0):
         tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {'versions', 'assets'}.issubset(tables):
             raise ValueError('Not an AstraNoema database')
-        legacy = 'chunks' in tables
         total = src.execute('SELECT coalesce(sum(size),0) FROM assets').fetchone()[0]
-        required = total + database.stat().st_size * (3 if legacy else 1) + reserve
-        if parts:
-            required += sum(f.stat().st_size for f in (database.parent/'uploads').glob('*.part'))
+        required = total + database.stat().st_size + reserve
         if shutil.disk_usage(root).free < required:
             raise OSError('Not enough disk space for a verified snapshot')
         with contextlib.closing(sqlite3.connect(output)) as db:
             src.backup(db)
             if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                 raise ValueError('Invalid SQLite database')
-            if legacy:
-                if db.execute('SELECT 1 FROM chunks LEFT JOIN assets USING(id) WHERE assets.id IS NULL LIMIT 1').fetchone():
-                    raise ValueError('Unindexed legacy chunks')
-                db.execute('ALTER TABLE assets ADD COLUMN path TEXT')
             assets = {r[0]:r[1:] for r in db.execute('SELECT id,size,media,path FROM assets')}
-            types = {}
-            versions = 0
-            for content, in db.execute('SELECT content FROM versions ORDER BY rev'):
-                versions += 1
-                for ref in references(json.loads(gzip.decompress(content))):
-                    key = ref['asset']
-                    if key not in assets:
-                        raise ValueError('Missing attachment referenced by notebook history')
-                    if isinstance(ref.get('mime'), str):
-                        types[key] = ref['mime']
             if 'completed' in tables and db.execute(
                     'SELECT 1 FROM completed LEFT JOIN assets ON assets.id=completed.asset_id WHERE assets.id IS NULL LIMIT 1').fetchone():
                 raise ValueError('Missing completed upload')
             for key, (size, media, path) in assets.items():
-                if legacy:
-                    mime = types.get(key, media) if media == 'application/octet-stream' else media
-                    path = relative(key, mime)
-                    dest = location(root, key, path)
-                    extract(db, key, size, dest)
-                    db.execute('UPDATE assets SET path=? WHERE id=?', (path, key))
-                else:
-                    dest = location(root, key, path)
-                    with location(database.parent, key, path).open('rb') as stream, dest.open('xb') as out:
-                        shutil.copyfileobj(stream, out, CHUNK)
-                        out.flush()
-                        os.fsync(out.fileno())
-                    verify(dest, key, size)
+                dest = location(root, key, path)
+                with location(database.parent, key, path).open('rb') as stream, dest.open('xb') as out:
+                    shutil.copyfileobj(stream, out, CHUNK)
+                    out.flush()
+                    os.fsync(out.fileno())
+                verify(dest, key, size)
             for name in FOLDERS[:3]:
                 sync_dir(root / name)
-            if legacy:
-                db.execute('DROP TABLE chunks')
-                db.commit()
-                db.execute('VACUUM')
             if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or db.execute('PRAGMA foreign_key_check').fetchone():
                 raise ValueError('Snapshot integrity check failed')
-    partials = copy_parts(database.parent/'uploads', root/'uploads') if parts else 0
     sync_dir(root)
-    return dict(versions=versions, files=len(assets), bytes=total, partials=partials, converted=legacy)
+    return dict(files=len(assets), bytes=total)

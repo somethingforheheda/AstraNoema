@@ -40,7 +40,7 @@ test('newly typed mention on an existing note during revocation', { timeout: 400
   const writes = [], statuses = []
   try {
     page.on('dialog', d => d.accept())
-    await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
+    await context.route(url => url.origin !== base, route => route.abort())
     await page.goto(base + '/#/personal')
     await waitForEditor(page, 'personal')
     await page.route('**/api/team', async route => {

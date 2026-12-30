@@ -96,9 +96,7 @@ pub fn password(
 
 fn open(db: &Db, cfg: &Config, h: &HeaderMap) -> Result<()> {
     ensure(
-        identity::registration(db)? == "open"
-            && !auth::eligible(db)?
-            && meta(db, "claim")?.is_empty(),
+        identity::registration(db)? == "open" && !auth::eligible(db)?,
         403,
         "此站点未开放自主注册",
     )?;

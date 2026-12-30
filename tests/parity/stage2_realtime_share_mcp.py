@@ -272,7 +272,11 @@ def run_stage2(
         )
         _, disc2 = owner.team("discussion", expected=200, page=soc_p["id"])
         item2 = next(x for x in disc2["items"] if x["id"] == cid)
-        assert item2["proposal"]["status"] == "accepted" and bool(item2["resolved"]) is True
+        # Replacing the quoted range detaches the anchor. Do not expose stale text.
+        assert item2["resolved"] and item2["proposal"] is None and item2["offset"] is None
+        assert item2["quote"] != "Original target"
+        _, decisions = member.team("feed", expected=200)
+        assert any(item.get("kind") == "accepted" and item.get("cid") == cid for item in decisions["inbox"])
 
         # Reminder + notify-prefs + admin activity log
         due_ms = int(time.time() * 1000) + 3_600_000

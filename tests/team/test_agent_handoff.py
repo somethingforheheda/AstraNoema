@@ -1,7 +1,6 @@
-"""Dual-engine handoff, isolation, legacy compatibility, and worker guard tests.
+"""Proposal persistence, isolation and worker guard tests.
 
-Complements ``tests/team/test_proposal_contract.py`` across Python ASGI and the
-Rust loopback wire adapter (``BOUNDLESS_TEST_AI=1 tests/rust_team_compat.py``).
+Complements ``tests/team/test_proposal_contract.py`` on the Rust loopback listener (``BOUNDLESS_TEST_AI=1 tests/rust_team_compat.py``).
 """
 
 from __future__ import annotations
@@ -29,7 +28,10 @@ def _seed_plan(site, user_id, pid, markdown, *, whole, drop=(), with_chat=False)
         scope = Scope(db, account(db, user_id))
         plan = Proposal(scope, [pid], [], True, whole=whole)
         plan.prepare("append_markdown", {"page_id": pid, "markdown": markdown})
-        card = plan.persist(site, scope)
+        draft = plan.draft_change(scope)
+        stamp = now()
+        card = dict(plan.card(draft), id=uid(), expires=stamp + 1800000)
+        db.execute("INSERT INTO plans VALUES(?,?,?,?)", (card["id"], user_id, stamp, site.seal(draft)))
         if drop:
             raw = site.open(db.execute("SELECT data FROM plans WHERE id=?", (card["id"],)).fetchone()[0])
             for key in drop:

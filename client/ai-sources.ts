@@ -15,7 +15,7 @@ function visibleSource(p: unknown): p is Page {
   if (!p || typeof p !== 'object' || !('id' in p) || typeof p.id !== 'string' ||
       !S.doc || !Object.hasOwn(S.doc.pages, p.id)) return false
   const live = S.doc.pages[p.id]
-  return !!live && p === live && !!S.team && !S.team.ended && !S.team.public &&
+  return !!live && p === live && !!S.team && !S.team.ended && !S.team.public && S.team.aiEnabled !== false &&
     S.team.role(live) >= 1 && readableSource(S.doc, S.team.info.aiBlocked, p.id)
 }
 export function availableDatabase(id: string) {

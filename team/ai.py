@@ -15,13 +15,10 @@ from . import shared_agents, skills
 from .access import Scope
 from .agents import (
     Proposal,
-    approve,
     context,
     projected_rows,
-    remove_saved_line,
     run_agent,
     sources,
-    undo,
 )
 from .ai_edits import allow_chat_edit, allow_reuse, chat_consent, permissions, request_kind, rewrite_request
 from .ai_review import mode_for, review_reason
@@ -212,21 +209,6 @@ def local(site, db, u, cmd, m):
             )
     if cmd in ("agents", "agent-save", "agent-delete", "agent-run", "agent-pause"):
         return manage(site, Scope(db, u), cmd, m)
-    if cmd == "remove-saved-line":
-        return remove_saved_line(site, Scope(db, u), m)
-    if cmd == "undo":
-        return undo(site, Scope(db, u), m.get("id"))
-    if cmd in ("approve", "discard"):
-        return approve(
-            site,
-            Scope(db, u),
-            m.get("id"),
-            cmd == "approve",
-            m.get("selected"),
-            m.get("shared") is True,
-            remember=cmd == "approve" and m.get("rememberPage") is True,
-            remember_chat=m.get("rememberChat") if cmd == "approve" else None,
-        )
     need(
         cmd
         in (
@@ -523,7 +505,6 @@ async def execute(
 ):
     answer = ""
     token = None
-    applied = False
     activity = []
     reported = False
 
@@ -629,7 +610,6 @@ async def execute(
                     yield packet("text", delta)
         # The private worker stages a candidate in the current snapshot. The
         # supervisor performs the only write, after the snapshot has closed.
-        submit = getattr(site.live, "submit_plan", None)
         pending = None
         # No-op plans can still store a conversational reply.
         need(_site_active(site), "工作空间不存在", 404)
@@ -680,13 +660,10 @@ async def execute(
                 policy = mode_for(m, u, settings(db, u.id), s)
                 if policy == "readonly":
                     need(not plan.operations, "当前账号已切换为只读")
-                if submit:
-                    draft = plan.draft_change(s)
-                    card = plan.card(draft) if draft else None
-                    if draft:
-                        pending = {"draft": draft, "decision": "ask"}
-                else:
-                    card = plan.persist(site, s)
+                draft = plan.draft_change(s)
+                card = plan.card(draft) if draft else None
+                if draft:
+                    pending = {"draft": draft, "decision": "ask"}
                 result["plan"] = card
                 if card:
                     card["approval"] = plan.approval
@@ -712,35 +689,7 @@ async def execute(
                         if reason:
                             card["reviewReason"] = reason
                         else:
-                            if pending is not None:
-                                pending["decision"] = "chat" if use_chat else "page" if use_page else "review"
-                            else:
-                                if m.get("runId"):
-                                    need(not reviewed(db, u, m["runId"]), "任务已完成，未重复写入", 409)
-                                    db.execute(
-                                        "INSERT INTO receipts VALUES(?,?,?,?)",
-                                        (u.id, "ai:" + m["runId"], card["id"], "{}"),
-                                    )
-                                ack = approve(
-                                    site,
-                                    s,
-                                    card["id"],
-                                    True,
-                                    automatic=review and not use_chat,
-                                    using_chat=m.get("chat") if use_page else None,
-                                    chat_request=m if use_chat else None,
-                                )
-                                card.update(
-                                    status="已执行",
-                                    automatic=True,
-                                    undoUntil=ack["undoUntil"],
-                                    revision=ack["rev"],
-                                )
-                                if use_page:
-                                    card["usedPageConsent"] = True
-                                if use_chat:
-                                    card["usedChatConsent"] = True
-                                applied = True
+                            pending["decision"] = "chat" if use_chat else "page" if use_page else "review"
                     elif policy == "page":
                         card["reviewReason"] = (
                             "本页权限已变化，请重新核对"
@@ -789,10 +738,6 @@ async def execute(
                     result["chat"] = store_chat(
                         site, db, u, m.get("chat"), query or "AI 编辑", reply, new_id=attempt.chat if attempt else None
                     )
-                    if result.get("plan"):
-                        db.execute(
-                            "INSERT INTO plan_chat VALUES(?,?,?)", (result["plan"]["id"], u.id, result["chat"])
-                        )
             if pending is not None:
                 pending["agentRun"] = agent_run
                 pending["approval"] = card["approval"]
@@ -805,7 +750,7 @@ async def execute(
             if site.workspace_id:
                 need(_site_active(site), "工作空间不存在", 404)
         if pending is not None:
-            ack = await asyncio.to_thread(submit, r.headers.get("x-boundless-run"), pending)
+            ack = await asyncio.to_thread(site.live.submit_plan, r.headers.get("x-boundless-run"), pending)
             result["plan"].update(ack["card"])
             if "chat" in ack:
                 result["chat"] = ack["chat"]
@@ -814,8 +759,6 @@ async def execute(
         if site.workspace_id:
             need(_site_active(site), "工作空间不存在", 404)
         reported = True
-        if applied:
-            site.live.broadcast()
         yield packet("finished", result)
     except Problem as error:
         failed("error", error.status)
@@ -838,9 +781,8 @@ async def endpoint(r):
     check(site, r, True)
     m = await payload(r, 26 << 20)
     cmd = m.get("action")
-    if hasattr(site.live, "submit_plan"):
-        # Only the authenticated Rust listener may resolve an immutable proposal.
-        need(cmd not in ("approve", "discard", "undo", "remove-saved-line"))
+    # Only Rust may resolve a proposal, undo a change or edit notebook content.
+    need(cmd not in ("approve", "discard", "undo", "remove-saved-line"))
     with site.db(True) as db:
         u = who(db, r)
         need(not u.public and not u.sid.startswith("api:"))
@@ -896,8 +838,6 @@ async def endpoint(r):
             )
         else:
             result = local(site, db, u, cmd, m)
-            if cmd in ("approve", "undo", "remove-saved-line"):
-                site.live.broadcast()
             return JSONResponse(result)
     async with site.model_slots:
         if cmd == "models":

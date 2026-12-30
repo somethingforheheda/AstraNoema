@@ -4,15 +4,13 @@ import { send, workspaceBase } from './net'
 import { homeVisit, inviteTarget, siteHome, type Registration, type SiteActor } from './site-route'
 
 type LoginOptions = {
-  claim?: boolean
   ready?: boolean
-  hasPassword?: boolean
   lab?: boolean
   siteActor?: SiteActor
   registration?: Registration
 }
 
-type Mode = 'login' | 'join' | 'claim' | 'setup'
+type Mode = 'login' | 'join' | 'setup'
 
 function labAccounts(signIn: (username: string) => void) {
   return div(
@@ -33,15 +31,14 @@ export function login(cfg: LoginOptions) {
   const route = location.hash
   const invite = new URLSearchParams(route.slice(1)).get('join') || ''
   const closed = cfg.registration === 'closed'
-  const canRegister = !invite && !cfg.siteActor && cfg.ready && !cfg.claim && cfg.registration === 'open'
-  const initial: Mode = cfg.claim ? 'claim' : invite && !closed ? 'join' : cfg.ready ? 'login' : 'setup'
+  const canRegister = !invite && !cfg.siteActor && cfg.ready && cfg.registration === 'open'
+  const initial: Mode = invite && !closed ? 'join' : cfg.ready ? 'login' : 'setup'
 
   function render(mode: Mode, notice = '') {
     const signingIn = mode === 'login'
-    const current = signingIn || (mode === 'claim' && !!cfg.hasPassword)
     const user = accountName()
     const name = displayName()
-    const pass = password(current)
+    const pass = password(signingIn)
     const remember = h('input', { type: 'checkbox', checked: true })
     const copy = {
       login: [
@@ -54,13 +51,6 @@ export function login(cfg: LoginOptions) {
         L('接受邀请', 'Accept invitation'),
         L('填写新账号，邀请仅可使用一次。', 'Create a new account with this single-use invitation.'),
         L('加入工作区', 'Join workspace'),
-      ],
-      claim: [
-        L('认领旧工作区', 'Claim your workspace'),
-        cfg.hasPassword
-          ? L('选一个账号名，并用原工作区密码验证。原有笔记仍然只对你可见。', 'Choose a username and verify your original workspace password. Your notes stay private.')
-          : L('原工作区没有设置密码。请在本机创建所有者账号。', 'Create an owner account on this device for the workspace without a password.'),
-        L('认领并进入', 'Claim and continue'),
       ],
       setup: [
         L('创建你的工作区', 'Create your workspace'),
@@ -89,7 +79,7 @@ export function login(cfg: LoginOptions) {
     }),
     field(L('账号', 'Username'), user),
     !signingIn && field(L('显示名称', 'Display name'), name),
-    field(current ? signingIn ? L('密码', 'Password') : L('原工作区密码', 'Original password')
+    field(signingIn ? L('密码', 'Password')
       : L('密码 · 至少 12 个字符', 'Password · at least 12 characters'), pass),
     signingIn && h('label', 'bl-inline', remember, L('在此设备上保持登录', 'Stay signed in on this device')),
     authSubmit(copy[2]),

@@ -1,8 +1,7 @@
 """End-to-end behavior contracts for restore & roundtrip integrity across
 page references, related databases, attachments, and role boundaries.
 
-Shared by Python ASGI (`pytest`) and the native Rust wire adapter
-(`tests/rust_team_compat.py`). Uses only disposable in-memory/tmp fixtures.
+Uses only disposable workspaces on the Rust listener.
 """
 
 from __future__ import annotations
@@ -12,8 +11,9 @@ from copy import deepcopy
 from conftest import ORIGIN, PW, add, commit, connect, post
 
 import notebook_api as api
-from team.core import Site, uid
-from team.http import app_for
+from native import Site
+from team.core import uid
+from native import app_for
 from team.maintenance import copy_site
 
 
@@ -719,7 +719,6 @@ def test_import_copy_role_boundaries_and_private_isolation(server):
         commit(actor, snap, {imported["id"]: imported}, path=prefix, status=403)
 
     # Member cannot smuggle forged data-bl-private placeholders or unowned assets during import.
-    # (Python ASGI returns 409 via restore_refs; Rust wire returns 403 via validate_pages.)
     m_snap = post(member, "sync")
     bad_ref_page = api.make_page("Forged Ref Import")
     bad_ref_page["blocks"] = [api.make_block("text", '<span data-bl-private="0">无权限的页面</span>')]

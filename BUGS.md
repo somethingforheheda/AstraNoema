@@ -279,7 +279,7 @@
 
 ### BUG-080 · P1 · 已有账号跨工作空间接受邀请后，新空间丢失自定义头像与通知偏好；在新空间修改任一无关通知开关还会覆盖污染原工作空间的通知偏好
 
-2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [Python 跨空间接受邀请](team/site_accounts.py) · [Python 成员加入](team/access.py) · [Rust 跨空间接受邀请](rust/boundless-team/src/site_accounts.rs) · [Rust 成员加入](rust/boundless-team/src/auth.rs)
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [Python 跨空间接受邀请](https://github.com/somethingforheheda/AstraNoema/blob/e43083f21c83b71db6e05e6141e71f58862f3378/team/site_accounts.py) · [Python 成员加入](team/access.py) · [Rust 跨空间接受邀请](rust/boundless-team/src/site_accounts.rs) · [Rust 成员加入](rust/boundless-team/src/auth.rs)
 
 1. 成员在主工作空间设置自定义头像（矢量头像或上传图片头像）并在「设置 → 通知」关闭「提及（`mentions: false`）」与「回复（`replies: false`）」。
 2. 另一成员创建第二个工作空间并生成邀请链接（对照组：工作空间创建者自己的头像与通知偏好在新工作空间均完整保留）。
@@ -305,7 +305,7 @@
 
 ### BUG-082 · P1 · 侧边栏固定视图的页面移入回收站期间，再固定 3 个新视图后恢复原页面，双后端 `_restore_hidden` 绕过 3 视图上限产生 4 个固定视图，此后任何无关侧边栏修改均报 `422`
 
-2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [Python 侧边栏隐藏项恢复](team/sidebar.py) · [Rust 侧边栏隐藏项恢复](rust/boundless-team/src/preferences.rs)
+2026-12-30 · [25e0540][c-25e0540] · 团队版（Rust / Python）· Chromium · [Python 侧边栏隐藏项恢复](https://github.com/somethingforheheda/AstraNoema/blob/e43083f21c83b71db6e05e6141e71f58862f3378/team/sidebar.py) · [Rust 侧边栏隐藏项恢复](rust/boundless-team/src/preferences.rs)
 
 1. 准备 4 个含数据库的页面「上限页 1」至「上限页 4」，先将「上限页 1」的视图固定到侧边栏默认选项卡。
 2. 将「上限页 1」移入回收站（侧边栏中该固定视图自动隐藏）。
@@ -807,7 +807,7 @@
 
 ### BUG-037 · P1 · 上传 SVG 矢量图作为图片块、页面封面或数据库附件时，上传成功并计入空间，但预览永久失败并反复重试
 
-2026-12-30 · [1be312a][c-1be312a] · 团队版（Rust / Python）· Chromium · [媒体类型判定](web/media.ts) · [Rust 附件下发](rust/boundless-team/src/files.rs) · [Python 附件下发](server.py)
+2026-12-30 · [1be312a][c-1be312a] · 团队版（Rust / Python）· Chromium · [媒体类型判定](web/media.ts) · [Rust 附件下发](rust/boundless-team/src/files.rs) · [Python 附件下发](https://github.com/somethingforheheda/AstraNoema/blob/e43083f21c83b71db6e05e6141e71f58862f3378/server.py)
 
 1. 对照组：在页面插入图片块并上传普通 PNG 图片，确认图片正常渲染。
 2. 在同一页面的图片块上传 `.svg`（`image/svg+xml`）文件；再点击页头「添加封面 → 上传图片」上传 `.svg` 文件；另在数据库「文件与媒体」列上传 `.svg` 文件并点击打开灯箱。
@@ -880,7 +880,7 @@
 
 ### BUG-043 · P1 · 在继承权限的子页上，「以成员身份预览可见范围」选择已申请编辑权限的访客报 403 失败
 
-2026-12-30 · [33137f4][c-33137f4] · 团队版（Rust / Python） · Chromium · [Rust 共享预览](rust/boundless-team/src/sharing.rs) · [Python 共享预览](team/permissions.py)
+2026-12-30 · [33137f4][c-33137f4] · 团队版（Rust / Python） · Chromium · [Rust 共享预览](rust/boundless-team/src/sharing.rs) · [Python 共享预览](https://github.com/somethingforheheda/AstraNoema/blob/e43083f21c83b71db6e05e6141e71f58862f3378/team/permissions.py)
 
 1. 所有者创建父页面及默认开启「继承父页面的访问权限」的子页面，并仅在父页面将访客甲设为「仅查看」（子页面无对访客甲的直接授权）。
 2. 访客甲打开该子页面，点击「申请编辑权限」。
@@ -992,7 +992,7 @@
 
 ### BUG-052 · P1 · MCP 个人令牌已授权页面移入回收站后，调整权限界面隐藏该项且无法收窄权限（双后端 `403`）
 
-2026-12-30 · [3c94b03][c-3c94b03] · 团队版（Rust / Python） · Chromium · [MCP 连接管理](client/connections.ts) · [Rust 授权校验](rust/boundless-team/src/grants.rs) · [Python 授权校验](team/connections.py)
+2026-12-30 · [3c94b03][c-3c94b03] · 团队版（Rust / Python） · Chromium · [MCP 连接管理](client/connections.ts) · [Rust 授权校验](rust/boundless-team/src/grants.rs) · [Python 授权校验](https://github.com/somethingforheheda/AstraNoema/blob/e43083f21c83b71db6e05e6141e71f58862f3378/team/connections.py)
 
 1. 打开「设置 → MCP → 高级选项 · 个人令牌 → 创建个人令牌」，授权范围选「指定页面或数据库」，勾选页面甲和页面乙，权限勾选「读取内容」「搜索笔记」「编辑已有内容」，审批模式保持「版本校验」，创建令牌。
 2. 将页面甲移到回收站（对照：另建一条仅授权活跃页面乙的令牌）。
@@ -1200,7 +1200,7 @@
 
 ### BUG-069 · P1 · 关联页面移入回收站期间保存任意无关侧边栏或动态集合设置后，原动态集合、固定页面与固定数据库视图被永久清除
 
-2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [侧边栏逻辑](client/sidebar.ts) · [动态集合](web/collections.ts) · [Python 侧边栏](team/sidebar.py) · [Rust 偏好投影](rust/boundless-team/src/projection.rs) · [Rust 侧边栏保存](rust/boundless-team/src/preferences.rs)
+2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [侧边栏逻辑](client/sidebar.ts) · [动态集合](web/collections.ts) · [Python 侧边栏](https://github.com/somethingforheheda/AstraNoema/blob/e43083f21c83b71db6e05e6141e71f58862f3378/team/sidebar.py) · [Rust 偏好投影](rust/boundless-team/src/projection.rs) · [Rust 侧边栏保存](rust/boundless-team/src/preferences.rs)
 
 1. 准备三个页面并分别建立侧边栏引用：新建基于「待测集合父页」的动态集合「待测树集合」（范围选「指定页面下的内容」）；将「待测固定页」固定为侧边栏快捷方式；将「待测视图库页」中的数据库视图「待测表格」固定到侧边栏。
 2. 对照组：将另三页（含对应的「对照树集合」、固定页与固定视图）移入回收站后不改动侧边栏，直接从回收站恢复三页——此时「对照树集合」、固定页快捷方式与固定视图全部完整恢复。
@@ -1213,7 +1213,7 @@
 
 ### BUG-070 · P1 · 侧边栏已固定的数据库视图被删除后残留不可见幽灵项，无法清理并永久占满选项卡的 3 个固定视图配额
 
-2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [侧边栏逻辑](client/sidebar.ts) · [Python 侧边栏](team/sidebar.py) · [Rust 偏好投影](rust/boundless-team/src/projection.rs) · [Rust 侧边栏保存](rust/boundless-team/src/preferences.rs)
+2026-12-30 · [c94a17c][c-c94a17c] · 团队版（Rust / Python）· Chromium · [侧边栏逻辑](client/sidebar.ts) · [Python 侧边栏](https://github.com/somethingforheheda/AstraNoema/blob/e43083f21c83b71db6e05e6141e71f58862f3378/team/sidebar.py) · [Rust 偏好投影](rust/boundless-team/src/projection.rs) · [Rust 侧边栏保存](rust/boundless-team/src/preferences.rs)
 
 1. 在活跃页面「配额页」建立一个含 5 个视图（「视图一」「视图二」「视图三」「保留视图四」「备用视图五」）的内嵌数据库。
 2. 切到侧边栏「日程」选项卡（初始有 0 个固定视图），将「视图一」「视图二」「视图三」全部通过视图菜单「固定到侧边栏」固定至该选项卡（侧边栏显示 3 个固定视图）。

@@ -1,4 +1,4 @@
-"""Check old/new/old service handoff using only disposable SQLite and HTTP."""
+"""Check worker enable/disable and restart using only disposable SQLite and HTTP."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from notebook_api import make_block, make_page
 from team.core import uid
 
 BIN = Path(os.environ.get("BOUNDLESS_TEAM_BIN", ROOT / "rust/target/release/boundless-team")).resolve()
+PRIOR = Path(os.environ.get('BOUNDLESS_PRIOR_BIN', BIN)).resolve()
 PART = 4194304
 
 
@@ -94,21 +95,12 @@ def integrity(data):
 
 def ai_handoff(data):
     """Exercise sealed pending plans and undo receipts in both directions."""
-    from starlette.testclient import TestClient
-
     from conftest import request
-    from lab.fake_provider import Fake
     from team.core import Site
-    from team.http import app_for
 
     p = port()
     origin = f"http://127.0.0.1:{p}"
     headers = {"Origin": origin, "X-Boundless": "1"}
-
-    def asgi():
-        site = Site(data, origin=origin, lab=True)
-        site.mock = Fake()
-        return TestClient(app_for(site), base_url=origin, headers=headers), site
 
     def proposal(client, pid):
         packets = request(client, "generate", mode="agent", pages=[pid], prompt="追加一段文字", remember=True)
@@ -122,8 +114,10 @@ def ai_handoff(data):
         card = messages[-1]["plan"]
         assert card["id"] == key and card.get("status") == status
 
-    browser, site = asgi()
-    with browser:
+    with running(data, p, binary=BIN, mock=True), httpx.Client(
+        base_url=origin, headers=headers, trust_env=False, timeout=30
+    ) as browser:
+        site = Site(data, origin=origin, lab=True)
         post(browser, "setup", username="migration", password=PW)
         request(browser, "provider", name="Local fixture", base="https://provider.example/v1",
                 secret="demo-writing", models=["quill"], defaults={"agent": {"model": "quill"}})
@@ -164,8 +158,9 @@ def ai_handoff(data):
         assert "追加的内容" in str(after["doc"]["pages"][pid])
         cookies = dict(user.cookies)
 
-    browser, _ = asgi()
-    with browser:
+    with running(data, p, binary=BIN, mock=True), httpx.Client(
+        base_url=origin, headers=headers, trust_env=False, timeout=30
+    ) as browser:
         browser.cookies.update(cookies)
         assert post(browser, "sync")["doc"] == after["doc"]
         request(browser, "undo", id=older[1])
@@ -262,7 +257,7 @@ def handoff(data):
         httpx.Client(base_url=origin, trust_env=False, timeout=25) as mcp,
         httpx.Client(base_url=origin, headers=headers, trust_env=False, timeout=25) as visitor,
     ):
-        with running(data, p):
+        with running(data, p, binary=PRIOR):
             post(user, "setup", username="handoff", password=PW)
             state = post(user, "sync")
             pid = state["doc"]["home"]
@@ -302,7 +297,7 @@ def handoff(data):
             ack = post(user, "commit", **req)
             before = post(user, "sync")
         integrity(data)
-        print("PASS Python baseline, private and published pages, PAT, OAuth, multipart prefix")
+        print("PASS Without AI, private and published pages, PAT, OAuth, multipart prefix")
         with running(data, p, binary=BIN, mock=True):
             assert user.get("/").headers["x-boundless-engine"] == "rust"
             new = post(user, "sync")
@@ -334,8 +329,8 @@ def handoff(data):
             before = post(user, "sync")
             assert user.post("/api/ai", json={"action": "settings"}).status_code == 200
         integrity(data)
-        print("PASS Rust consumes Python sessions, grants, editor and MCP receipts, completes upload")
-        with running(data, p):
+        print("PASS Rust reopens sessions, grants, editor and MCP receipts, completes upload")
+        with running(data, p, binary=PRIOR):
             new = post(user, "sync")
             for field in ("doc", "access", "rev", "user", "versions", "roles", "owners", "published"):
                 assert before[field] == new[field], field
@@ -352,7 +347,7 @@ def handoff(data):
             post(user, "link", page=pid, role=0)
             post(visitor, "sync", 410, path=path)
         integrity(data)
-        print("PASS Python rollback, sessions, OAuth refresh, attachments and exactly-once retries")
+        print("PASS Without AI again, sessions, OAuth refresh, attachments and exactly-once retries")
     return api_token
 
 
@@ -463,5 +458,6 @@ if __name__ == "__main__":
         folder = Path(tmp)
         ai_handoff(folder / "handoff-ai")
         workspace_job_handoff(folder / "jobs")
-        token = handoff(folder)
-        production_contract(folder, token)
+        data = folder / "workspace"
+        token = handoff(data)
+        production_contract(data, token)

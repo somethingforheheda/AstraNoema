@@ -7,16 +7,6 @@ STALE = "代理配置或授权已变更，请重新选择代理"
 DENIED = "所选来源不在此代理的授权范围内"
 
 
-def init(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS agent_runs (
-        id TEXT PRIMARY KEY, agent TEXT NOT NULL, runner TEXT NOT NULL,
-        started INTEGER NOT NULL, status TEXT NOT NULL, done INTEGER, chat TEXT, plan TEXT
-    )""")
-    db.execute("CREATE INDEX IF NOT EXISTS runs_agent ON agent_runs(agent,started)")
-    db.execute("CREATE INDEX IF NOT EXISTS runs_runner ON agent_runs(runner,started)")
-    db.execute("CREATE INDEX IF NOT EXISTS runs_plan ON agent_runs(plan)")
-
-
 def authorize(db, u, key):
     need(u.member and ident(key))
     row = db.execute(

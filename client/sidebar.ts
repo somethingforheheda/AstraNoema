@@ -68,7 +68,9 @@ const sectionLabel = (key: string): [string, string] | undefined => {
   return pair ? [L(pair[0], pair[1]), pair[2]] : undefined
 }
 const memberItems = new Set(['add', 'database', 'private', 'spaces'])
-const available = (key: string) => S.team.info.canCreate || !memberItems.has(key)
+const aiItems = new Set(['chat', 'history', 'meeting', 'agent', 'chats', 'agents'])
+const available = (key: string) => (S.team.aiEnabled !== false || !aiItems.has(key)) &&
+  (S.team.info.canCreate || !memberItems.has(key))
 const unlimitedSections = new Set(['private', 'shared', 'favorite', 'spaces'])
 export const defaultSectionLimit = (key: string) => (unlimitedSections.has(key) ? 0 : 10)
 const limitOptions = [5, 10, 15, 20, 0]
@@ -110,7 +112,7 @@ function sidebarSession() {
 
 function currentTabs(): Tab[] {
   sidebarSession()
-  return draft || pending || S.team.info.sidebar?.tabs || Object.values(presets)
+  return draft || pending || S.team.info.sidebar?.tabs || Object.values(presets).filter(tab => available(tab.id))
 }
 function currentTab(tabs: Tab[]) {
   return tabs.find((tab) => tab.id === pref.sidebarTab) || tabs[0]
@@ -303,7 +305,7 @@ function shortcut(key: string, choices: Record<string, Choice>): Choice | undefi
 function shortcutRow(key: string, choice: Choice) {
   const action = btn(choice.glyph, choice.name, choice.run, 'nav-btn' + (key === 'chat' ? ' bl-new-chat' : ''), '', 18)
   const extra = key === 'chat' ? ib('history', L('对话历史', 'Chat history'), () => S.team.ai.historyChat(), 'tiny')
-    : key === 'database' ? btn('sparkles', 'AI', () => S.team.ai.build(), 'btn small bl-ai-new', L('AI 创建数据库', 'Create database with AI'), 14) : null
+    : key === 'database' && S.team.aiEnabled !== false ? btn('sparkles', 'AI', () => S.team.ai.build(), 'btn small bl-ai-new', L('AI 创建数据库', 'Create database with AI'), 14) : null
   return div('bl-row bl-shortcut', action, extra)
 }
 type TableBlock = Block & { db: string; views: unknown[] }

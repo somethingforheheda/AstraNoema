@@ -1,4 +1,4 @@
--- Mirrors the existing Python team schema. No migration needed.
+-- Shared by initialization and additive upgrades of existing workspaces.
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 INSERT OR IGNORE INTO meta VALUES ('access','1'),('name','星念笔记 · AstraNoema');

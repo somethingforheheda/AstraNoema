@@ -51,8 +51,7 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
         let u = match who(cfg, &app.reg, r, h, db) {
             Ok(user) => user,
             Err(Problem(401 | 403, _)) if r.link.is_empty() => {
-                let pending=maybe::<bool>(db,"SELECT verifier IS NOT NULL FROM users WHERE id=(SELECT v FROM meta WHERE k='claim')",[])?;
-                let mut result = json!({"ready":!auth::eligible(db)?,"team":true,"lab":cfg.lab,"claim":pending.is_some(),"hasPassword":pending.unwrap_or(false)});
+                let mut result = json!({"ready": !auth::eligible(db)?, "team": true, "lab": cfg.lab});
                 crate::site_identity::mode(app, r, h, None, &mut result)?;
                 if ordinary {
                     guest_page(&site, db, open, &mut result)?;
@@ -62,6 +61,7 @@ pub fn mode(app: &App, r: &Route, h: &HeaderMap, target: &str) -> Result<Respons
             Err(e) => return Err(e),
         };
         let mut result = json!({"app":"boundless-notes","mode":"private","authenticated":true,"team":true,"version":"2.0.0-local","partBytes":PART,"maxFile":cfg.max_file,"delta":true,"actor":u.info(),"public":u.public(),"lab":cfg.lab});
+        result["aiEnabled"] = (cfg.socket.is_some() && !u.public()).into();
         if !u.public() && std::env::var("BOUNDLESS_YJS").as_deref() != Ok("0") {
             result["yProtocol"] = 1.into();
         }
@@ -140,7 +140,7 @@ pub fn read(cmd: &str) -> bool {
     )
 }
 pub fn auth_cmd(cmd: &str) -> bool {
-    matches!(cmd, "login" | "setup" | "claim" | "join" | "password")
+    matches!(cmd, "login" | "setup" | "join" | "password")
 }
 fn social_cmd(cmd: &str) -> bool {
     matches!(

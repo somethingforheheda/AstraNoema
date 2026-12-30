@@ -3,11 +3,10 @@ name = "boundless-team"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Team server for AstraNoema. Native SQLite, collaboration and OAuth with a private AI worker."
+description = "Main server for AstraNoema. Native SQLite, collaboration and OAuth with a private AI worker."
 
 [dependencies]
 boundless-formula = {path = "../boundless-formula"}
-boundless-core = {path = "../boundless-core"}
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "io-util", "process", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }

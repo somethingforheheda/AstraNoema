@@ -10,7 +10,8 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from team import automation
-from team.core import Actor, Problem, Site, load
+from native import Site
+from team.core import Actor, Problem, load
 
 
 def instant(local, zone="America/New_York", fold=0):

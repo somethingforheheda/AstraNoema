@@ -185,13 +185,14 @@ class Team extends Sync {
     }
     const tools = [
       ...agents.map(a => item('bulb', a.name, () => select({ run: () => this.ai.agentChat(a.id) }))),
-      match('ai 询问助手 ask assistant') ? item('bulb', L('询问 AI', 'Ask AI'), () => select({ run: () => this.ai.chat() })) : null,
+      this.aiEnabled && match('ai 询问助手 ask assistant') ? item('bulb', L('询问 AI', 'Ask AI'), () => select({ run: () => this.ai.chat() })) : null,
       match('提醒 reminder') ? item('clock', L('提醒我', 'Remind me'), () => select({ run: () => reminder(p) })) : null,
     ].filter(Boolean)
     if (tools.length) extra.push(label(L('代理与提醒', 'Agents and reminders')), ...tools)
     return extra
   }
   comments = comments
+  get aiEnabled() { return !this.public && config.aiEnabled !== false }
   ai = assistant
   accountItems() {
     if (this.public) return []
@@ -252,7 +253,7 @@ class Team extends Sync {
       if (!document.hidden && this.deferredSocial) this.socialEvent()
     })
     if (!this.public) {
-      this.ai.ready()
+      if (this.aiEnabled) this.ai.ready()
       this.startSearch()
       void this.checkDrafts().catch(fail)
     }

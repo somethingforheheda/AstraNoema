@@ -1,8 +1,7 @@
 """Black-box contract tests for AI proposal lifecycle, concurrency, locks, undo, and atomicity.
 
 Uses only public HTTP/WebSocket interfaces and the built-in local lab fake provider
-(no ASGI monkeypatching or internal mock replacement), so every test executes
-identically under Python ASGI pytest and the Rust loopback wire adapter
+on the Rust loopback listener
 (`tests/rust_team_compat.py` with `BOUNDLESS_TEST_AI=1`).
 
 Existing coverage referenced (not duplicated here):
@@ -32,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from conftest import ORIGIN, PW, add, commit, connect, post, request
-from starlette.testclient import TestClient
+from native import TestClient
 
 import notebook_api as api
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-from .conflicts import guard_write as guard_write, rebase_writes as rebase_writes
 from .core import FULL, dump, need, now
 
 NAMES = {

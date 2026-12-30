@@ -42,7 +42,7 @@ test('collaboration creates a private root and sharing works on that page only',
       page.setDefaultTimeout(6500)
       page.on('pageerror', error => errors.push(error.message))
       page.on('request', r => { if (r.method() === 'POST' && r.url() === endpoint) actions.push(r.postDataJSON()) })
-      await page.context().route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort())
+      await page.context().route(url => url.origin !== base, route => route.abort())
       try {
         await page.goto(base + '/#/' + target)
         await waitForEditor(page, target)

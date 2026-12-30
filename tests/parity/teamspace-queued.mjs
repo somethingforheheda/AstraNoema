@@ -38,7 +38,7 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
     const kept = spaces.filter(([, label]) => !backupOnly(label))
     try {
       page.on('dialog', d => d.accept())
-      await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
+      await context.route(url => url.origin !== base, route => route.abort())
       // At this height both new-page buttons can be scrolled to one spot.
       if (denied === 'PA') {
         await page.setViewportSize({ width: 1280, height: 536 })
@@ -130,6 +130,7 @@ test('queued teamspace drafts during revocation', { timeout: 60000 }, async t =>
     } finally {
       release.resolve(false)
       await page.unrouteAll({ behavior: 'wait' })
+      await context.unrouteAll({ behavior: 'wait' })
       await context.close()
     }
   })

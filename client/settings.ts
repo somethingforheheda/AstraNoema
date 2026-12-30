@@ -1548,6 +1548,10 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
     }
     if (tab === '活动') return memberPanel('活动', {}, await activityRead(fresh), undefined, () => refresh(true))
     if (tab === 'AI 与模型') {
+      if (config.aiEnabled === false) return { content: sub(L(
+        '此站点未启用 AI。管理员可以在原工作区启用 AI 进程，已有笔记和协作不受影响。',
+        'AI is disabled on this site. An administrator can enable the AI worker for this workspace.',
+      )) }
       const subTabs = ['模型服务', '技能', '个人指令']
       if (t.info.canCreate) subTabs.push('代理与任务')
       if (!subTabs.includes(currentAiTab)) currentAiTab = subTabs[0]
@@ -1651,7 +1655,7 @@ export function openSettings(initialTab?: string, options: SettingsOptions = {})
   void infoRead().catch(() => {})
   if (!workspaceBase && entries.some((e) => e.id === 'MCP')) void connectionsRead().catch(() => {})
   if (entries.some((e) => e.id === '活动')) void activityRead().catch(() => {})
-  void aiConfigRead().catch(() => {})
+  if (config.aiEnabled !== false) void aiConfigRead().catch(() => {})
   void publicLinksRead().catch(() => {})
 
   return show(currentTab)

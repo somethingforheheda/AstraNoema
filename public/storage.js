@@ -370,18 +370,9 @@ class NotebookStore {
   local = null;
   tab = "";
   static async open() {
-    const config=await fetch('/mode.json',{cache:'no-store'}).then(r=>r.json())
-    if (!isRecord(config) || typeof config.app !== "string" || typeof config.mode !== "string" || !["boundless-notes", "inkstone-notes"].includes(config.app) || !["private", "browser"].includes(config.mode)) {
-      throw Error("\u5DE5\u4F5C\u533A\u5165\u53E3\u4E0D\u53EF\u7528");
-    }
     const s = new NotebookStore();
-    s.config = config;
-    s.private = config.mode === "private";
-    try {
-      s.local = await localDatabase();
-    } catch (e) {
-      if (!s.private) throw e;
-    }
+    s.config = { app: "boundless-notes", mode: "browser", maxFile: 0, maxDocument: 0, partBytes: 0, version: "1.4.0" };
+    s.local = await localDatabase();
     s.tab = uid();
     return s;
   }
@@ -413,7 +404,6 @@ class NotebookStore {
     return { rev: meta.rev, edited: meta.edited, label: meta.label || "", doc };
   }
   async load(rev) {
-    if (this.private) return parseNotebookHead(await api(rev ? "history/" + rev : "state"));
     if (!rev) {
       const sharded = await this.loadShardedHead();
       if (sharded) return sharded;
@@ -461,23 +451,11 @@ class NotebookStore {
       doc
     };
   }
-  async revision(signal) {
-    if (this.private) {
-      const data = await api("revision", { signal });
-      if (!isRecord(data) || typeof data.rev !== "number" || !Number.isSafeInteger(data.rev) || data.rev < 0) {
-        throw Error("\u8FD4\u56DE\u6570\u636E\u65E0\u6548");
-      }
-      return data.rev;
-    }
+  async revision(_signal) {
     const rev = await this.readStore("workspace", "rev");
     return typeof rev === "number" && Number.isSafeInteger(rev) && rev >= 0 ? rev : 0;
   }
   async history() {
-    if (this.private) {
-      const list2 = await api("history");
-      if (!Array.isArray(list2)) throw Error("\u8FD4\u56DE\u6570\u636E\u65E0\u6548");
-      return list2;
-    }
     const list = await this.readStore("workspace", "history");
     return Array.isArray(list) ? list : [];
   }
@@ -487,22 +465,6 @@ class NotebookStore {
     }
     if (!isRecord(doc) || !isRecord(doc.pages) || !isRecord(doc.dbs)) {
       throw Error("\u5DE5\u4F5C\u533A\u6587\u4EF6\u683C\u5F0F\u4E0D\u6B63\u786E");
-    }
-    if (this.private) {
-      const data = previous && base && this.config.delta ? { base, delta: workspaceDelta(previous, doc), label } : { base, doc, label };
-      const res = await api("state", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data)
-      });
-      if (!isRecord(res)) throw Error("\u8FD4\u56DE\u6570\u636E\u65E0\u6548");
-      if (res.conflict === true) {
-        return typeof res.rev === "number" && Number.isSafeInteger(res.rev) ? { conflict: true, rev: res.rev } : { conflict: true };
-      }
-      if (typeof res.rev !== "number" || !Number.isSafeInteger(res.rev) || res.rev < 0) {
-        throw Error("\u8FD4\u56DE\u6570\u636E\u65E0\u6548");
-      }
-      return { rev: res.rev };
     }
     const tx = this.requireLocal().transaction(["workspace", "versions", "pages", "dbs"], "readwrite");
     const end = finished(tx);

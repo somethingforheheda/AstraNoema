@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class TeamContainerConfig(unittest.TestCase):
     def test_context_only_includes_build_inputs(self):
-        rules = [line for line in (ROOT / 'Dockerfile.team.dockerignore').read_text().splitlines()
+        rules = [line for line in (ROOT / '.dockerignore').read_text().splitlines()
                  if line and not line.startswith('#')]
         self.assertEqual(rules[0], '**')
         files = set()
@@ -28,9 +28,9 @@ class TeamContainerConfig(unittest.TestCase):
                      'rust/boundless-team/src/general_access.sql', 'rust/boundless-team/src/site_registry.sql',
                      'workers/asset-worker.ts', 'tsconfig.media.json',
                      'client/entry.ts', 'engine/query.ts', 'ops/web-build.ts', 'ops/team-container.sh',
-                     'team/worker.py', 'server.py', 'ops/standalone.py', 'requirements-team.txt']:
+                     'team/worker.py', 'team/core.py', 'notebook_api.py', 'requirements-team.txt']:
             self.assertIn(name, files)
-        from ops.package import PDF_VENDOR, RUST_CORE, TEAM, TYPST_VENDOR
+        from ops.package import PDF_VENDOR, RUST_SOURCES, TEAM, TYPST_VENDOR
 
         self.assertEqual({name for name in files if name.startswith('client/vendor/pdf/')},
                          {'client/vendor/pdf/' + name for name in PDF_VENDOR})
@@ -39,11 +39,11 @@ class TeamContainerConfig(unittest.TestCase):
 
         # The native binary embeds its migrations and error pages at build time.
         # Derive these inputs from the release inventory so new files cannot be lost.
-        embedded = {'rust/' + n for n in RUST_CORE if n.startswith('boundless-team/src/') and not n.endswith('.rs')}
+        embedded = {'rust/' + n for n in RUST_SOURCES if n.startswith('boundless-team/src/') and not n.endswith('.rs')}
         self.assertTrue(embedded <= files, sorted(embedded - files))
 
         # The AI sidecar excludes the administrative and server CLI entrypoints.
-        worker = set(TEAM) - {'__main__.py', 'maintenance.py'}
+        worker = set(TEAM) - {'schema.py', 'maintenance.py'}
         self.assertEqual({name for name in files if name.startswith('team/')},
                          {'team/' + name for name in worker})
         self.assertEqual({name for name in files if name.endswith('.js')}, {'public/diagram-worker.js'})
@@ -58,7 +58,7 @@ class TeamContainerConfig(unittest.TestCase):
             env = {k: os.environ[k] for k in ('PATH', 'HOME', 'DOCKER_CONFIG') if k in os.environ}
             if target == 'team-ai':
                 env.update(BOUNDLESS_TEAM_TARGET=target, BOUNDLESS_TEAM_PORT=str(port))
-            cmd = ['docker', 'compose', '--env-file', os.devnull, '-f', 'compose.team.yaml', 'config', '--format', 'json']
+            cmd = ['docker', 'compose', '--env-file', os.devnull, '-f', 'compose.yaml', 'config', '--format', 'json']
             result = subprocess.run(cmd, env=env, cwd=ROOT, capture_output=True, text=True, timeout=20)
             if result.returncode and 'compose' in result.stderr and 'not a docker command' in result.stderr:
                 self.skipTest('Docker Compose CLI required')
@@ -67,7 +67,7 @@ class TeamContainerConfig(unittest.TestCase):
             self.assertEqual(set(config['services']), {'team'})
             self.assertEqual(config['volumes']['team-data']['name'], 'boundless-team_team-data')
             service = config['services']['team']
-            self.assertEqual(service['build']['dockerfile'], 'Dockerfile.team')
+            self.assertEqual(service['build']['dockerfile'], 'Dockerfile')
             self.assertEqual(service['build']['target'], target)
             self.assertNotIn('network_mode', service)
             endpoint, = service['ports']
@@ -141,7 +141,7 @@ class TeamContainerEntry(unittest.TestCase):
     @unittest.skipUnless(shutil.which('jq'), 'jq required')
     def test_health_rejects_pending_or_disconnected_worker(self):
         self.mock('curl', 'printf "%s" "$MODE"')
-        data = dict(ready=True, team=True, lab=False, claim=False)
+        data = dict(ready=True, team=True, lab=False)
         self.assertEqual(self.call('health', MODE=json.dumps(data)).returncode, 0)
         for key in data:
             changed = {**data, key: not data[key]}
@@ -167,7 +167,7 @@ case "$*" in
     */mode.json)
         ready=false
         if test -f request; then ready=true; fi
-        printf '{"team":true,"lab":false,"claim":false,"ready":%s}' "$ready" ;;
+        printf '{"team":true,"lab":false,"ready":%s}' "$ready" ;;
     */api/team) cat >request; echo '{"ok":true}' ;;
     *) exit 1 ;;
 esac""")

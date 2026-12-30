@@ -14,17 +14,12 @@ import notebook_api as api
 from . import shared_agents
 from .access import Scope, account
 from .ai_edits import (
-    appended_ids,
-    chat_consent,
     chat_target,
-    permissions,
     rememberable,
-    stored_card,
-    undo_later_append,
     unreferenced,
 )
-from .ai_review import NAMES, guard_write, operation_info, rebase_writes
-from .core import Problem, dump, ident, load, need, now, uid
+from .ai_review import NAMES, operation_info
+from .core import Problem, dump, ident, load, need, now
 from .page_design import (
     change_selection,
     edit_blocks,
@@ -35,8 +30,7 @@ from .page_design import (
     selected_doc,
     update_block,
 )
-from .tools import diff
-from .workspace import project_db, project_page, raw, save
+from .workspace import project_db, project_page, raw
 
 ALLOWED = {
     "create_page",
@@ -234,6 +228,19 @@ def record_slice(doc, did, query="", offset=0, cap=20000):
         total=result["total"],
         next_offset=next_offset if next_offset < result["total"] else None,
     )
+
+
+def diff(old, new):
+    delta = {}
+    for k in ("pages", "dbs"):
+        items = {id: item for id, item in new[k].items() if old[k].get(id) != item}
+        items.update({id: None for id in old[k] if id not in new[k]})
+        if items:
+            delta[k] = items
+    for k in ("favorites", "home", "name"):
+        if old.get(k) != new.get(k):
+            delta[k] = new.get(k)
+    return delta
 
 
 class Proposal:
@@ -707,368 +714,6 @@ class Proposal:
             ],
         )
 
-    def persist(self, site, s):
-        """Standalone Python compatibility backend only. Native workers never save a draft here."""
-        data = self.draft_change(s)
-        if not data:
-            return None
-        db, payload = s.db, data["message"]
-        rebase_writes(s, payload)
-        guard_write(site, s, payload["delta"], self.whole)
-        db.execute("SAVEPOINT preview")
-        try:
-            # save overlays hidden fields. Keep those out of the reviewed payload.
-            save(s, copy.deepcopy(payload), strict=True)
-        finally:
-            db.execute("ROLLBACK TO preview")
-            db.execute("RELEASE preview")
-        token, stamp = uid(), now()
-        db.execute("DELETE FROM plans WHERE created<?", (stamp - 1800000,))
-        db.execute("INSERT INTO plans VALUES(?,?,?,?)", (token, s.u.id, stamp, site.seal(data)))
-        if data.get("chatTarget"):
-            db.execute("INSERT INTO ai_chat_offers(plan) VALUES(?)", (token,))
-        return {**self.card(data), "id": token, "expires": stamp + 1800000}
-
-
-def plan_state(site, s, key, status, deadline=0, omitted=()):
-    shared_agents.outcome(
-        s, key, {"已放弃": "discarded", "已执行": "applied", "已撤销": "undone"}.get(status, status)
-    )
-    db = s.db
-    chat = db.execute(
-        "SELECT c.id,c.data FROM chats c JOIN plan_chat p ON c.id=p.chat WHERE p.id=? AND c.user=?",
-        (key, s.u.id),
-    ).fetchone()
-    if not chat:
-        return
-    messages = site.open(chat["data"])
-    for m in messages:
-        if (m.get("plan") or {}).get("id") == key:
-            m["plan"].update(status=status, undoUntil=deadline)
-            if omitted:
-                m["plan"]["operations"] = [
-                    op for op in m["plan"]["operations"] if op.get("record") not in omitted
-                ]
-                m["plan"]["targets"] = [p for p in m["plan"]["targets"] if p["id"] not in omitted]
-            db.execute("UPDATE chats SET data=? WHERE id=?", (site.seal(messages), chat["id"]))
-            break
-
-
-def approve(
-    site, s, id, accept, selected=None, confirmed=False, *, automatic=False, remember=False, using_chat=None,
-    remember_chat=None, chat_request=None,
-):
-    from .core import audit, meta
-    from .providers import settings
-
-    db = s.db
-    row = db.execute(
-        "SELECT * FROM plans WHERE id=? AND user=? AND created>?", (id, s.u.id, now() - 1800000)
-    ).fetchone()
-    need(row, "这个计划已处理或已过期", 409)
-    # Switching to manual review may reach us before the in-flight approval.
-    # Keep that one write but never re-enable the revoked conversation grant.
-    can_grant = remember_chat is not None and db.execute(
-        "SELECT 1 FROM ai_chat_offers WHERE plan=?", (id,)
-    ).fetchone() is not None
-    db.execute("DELETE FROM plans WHERE id=?", (id,))
-    if not accept:
-        plan_state(site, s, id, "已放弃")
-        return {}
-    need(not s.u.public and settings(db, s.u.id).get("approval") != "readonly", "当前设置只允许代理读取")
-    data = site.open(row["data"])
-    need(s.access == data["access"], "权限已变化，请重新生成", 409)
-    msg = data["message"]
-    audience = exposure(s, msg["delta"])
-    need(data.get("audience", "private") == audience, "共享范围已变化，请重新预览", 409)
-    data["audience"] = audience
-    shared_agents.recheck(s, data.get("agent_binding"), write=True)
-    if not s.u.member:
-        target = data.get("whole")
-        databases = msg["delta"].get("dbs", {})
-        need(
-            s.u.kind == "guest"
-            and target
-            and not (automatic or using_chat or remember or remember_chat or chat_request)
-            and all(d and d["page"] == target for d in databases.values())
-            and all(
-                pid == target or (p and p.get("db") in databases)
-                for pid, p in msg["delta"].get("pages", {}).items()
-            )
-            and s.can_write(target),
-            "只能确认当前可编辑页的修改",
-        )
-    for target, ids in data.get("removed", {}).items():
-        unreferenced(db, target, set(ids))
-    rebase_writes(s, msg)
-    guard_write(site, s, msg["delta"], data.get("whole"))
-    pid = data.get("rememberPage")
-    if remember_chat is not None:
-        need(s.u.member)
-        need(ident(remember_chat), "只能在当前对话记住授权", 409)
-    if remember_chat or chat_request:
-        target = data.get("chatTarget")
-        need(
-            s.u.member and not (automatic or using_chat or remember or data.get("agent_binding"))
-            and target and s.can_write(target) and s.ai_ok(target) and len(data["ops"]) == 1,
-            "本次修改不能使用对话授权", 409,
-        )
-        if remember_chat:
-            need(not chat_request and db.execute(
-                """SELECT 1 FROM plan_chat p JOIN chats c ON c.id=p.chat AND c.user=p.user
-                   WHERE p.id=? AND p.user=? AND p.chat=?""",
-                (id, s.u.id, remember_chat),
-            ).fetchone(), "只能在当前对话记住授权", 409)
-        else:
-            need(chat_request.get("chatGrant") and chat_consent(s, chat_request.get("chat")) == chat_request["chatGrant"],
-                 "本次对话授权已改变", 409)
-            confirmed = True
-            msg["label"] = "AI · 本次对话内编辑"
-    if using_chat:
-        need(
-            not automatic
-            and not remember
-            and pid
-            and len(data["ops"]) == 1
-            and permissions(s, using_chat).get(pid) == data["audience"],
-            "本页的授权已改变",
-            409,
-        )
-        confirmed = True
-        msg["label"] = "AI · 本次对话内编辑"
-    if remember:
-        need(
-            not using_chat and not automatic and pid and s.can_write(pid) and s.ai_ok(pid),
-            "本次修改不能记住授权",
-            409,
-        )
-        linked = db.execute("SELECT chat FROM plan_chat WHERE id=? AND user=?", (id, s.u.id)).fetchone()
-        need(linked, "只能在当前会话记住授权", 409)
-    if automatic:
-        need(
-            data["audience"] == "private"
-            and len(data["ops"]) == 1
-            and data["ops"][0]["tool"] != "rewrite_page"
-        )
-        msg["label"] = "AI · 已审核并新增"
-    need(confirmed or data.get("audience", "private") == "private", "请确认目标页面的共享范围", 409)
-    omitted = choose_records(data, selected) if selected is not None else set()
-    rollback = {"pages": {}, "dbs": {}}
-    for kind, tbl in [("pages", s.pages), ("dbs", s.dbs)]:
-        for key, rev in msg["versions"][kind].items():
-            need(key in tbl and tbl[key]["rev"] == rev, "原文已改变，请重新生成并确认", 409)
-        for key in msg["delta"].get(kind, {}):
-            if key not in tbl:
-                rollback[kind][key] = None
-            else:
-                project = project_page if kind == "pages" else project_db
-                rollback[kind][key] = project(s, raw(db, kind, key))
-    need(all(s.ai_ok(pid) for pid in msg["versions"]["pages"]), "所选来源已不可用于 AI，请重新选择", 409)
-    result = save(s, msg, strict=True)
-    stamp = now()
-    db.execute("DELETE FROM ai_undo WHERE created<?", (stamp - 1800000,))
-    encrypted = site.seal(
-        dict(
-            before=rollback,
-            access=int(meta(db, "access")),
-            rev=result["rev"],
-            appendStarts=appended_ids(data["ops"]),
-            source="agent",
-        )
-    )
-    db.execute("INSERT INTO ai_undo VALUES(?,?,?,?)", (id, s.u.id, stamp, encrypted))
-    if remember:
-        db.execute(
-            "INSERT OR REPLACE INTO ai_page_consent VALUES(?,?,?,?,?)",
-            (s.u.id, linked["chat"], pid, s.access, data["audience"]),
-        )
-    if can_grant:
-        db.execute("INSERT OR REPLACE INTO ai_chat_consent(user,chat,revision) VALUES(?,?,?)",
-                   (s.u.id, remember_chat, id))
-    audit(db, s.u, "ai-session-edit" if using_chat or chat_request else "ai-review-add" if automatic else "ai-approve", id)
-    plan_state(site, s, id, "已执行", stamp + 1800000, omitted)
-    return result | dict(undoUntil=stamp + 1800000, rememberPage=pid if remember else None,
-                         chatGrant=id if can_grant else None)
-
-
-def remove_saved_line(site, s, request):
-    """A new user-confirmed edit on the current version, never a replay of an expired undo."""
-    from .core import audit
-    from .providers import settings
-
-    key, pid, revision = request.get("id"), request.get("page"), request.get("revision")
-    need(
-        ident(key) and ident(pid) and type(revision) is int and request.get("confirmed") is True,
-        "请核对本次要移除的内容",
-        422,
-    )
-    need(
-        s.u.member
-        and s.can_write(pid)
-        and s.ai_ok(pid)
-        and settings(s.db, s.u.id).get("approval") != "readonly"
-    )
-    card = stored_card(site, s, key)
-    need(
-        card and card.get("status") == "已执行" and 0 < card.get("undoUntil", 0) <= now(),
-        "这条记录已变化，请重新打开会话",
-        409,
-    )
-    operations = card["operations"]
-    need(len(operations) == 1 and appended_ids(operations) and operations[0]["target"] == pid)
-    op = operations[0]
-    bid = op["block"]
-    need(bid == request.get("block") and op.get("blocks", [bid]) == [bid])
-    md = op["arguments"]["markdown"]
-    need(len(md) <= 2000 and len(md.splitlines()) == 1)
-    expected = api.markdown_blocks(md)
-    need(len(expected) == 1 and expected[0]["type"] == "text" and not expected[0].get("depth"))
-    expected[0]["id"] = bid
-    need(s.pages[pid]["rev"] == revision, "页面有新改动，请重新核对这一行", 409)
-    page = project_page(s, raw(s.db, "pages", pid))
-    need(not any(page.get(k) for k in ("trash", "db", "database", "locked")))
-    delta = {"pages": {pid: page}}
-    need(exposure(s, delta) == card["audience"], "共享范围已变化，请在原页面核对", 409)
-    blocks = page["blocks"]
-    pos = next((i for i, b in enumerate(blocks) if b["id"] == bid), -1)
-    need(pos >= 0 and blocks[pos] == expected[0], "新增的这一行已被修改或移除，已保留当前内容", 409)
-    need(
-        pos + 1 == len(blocks) or not blocks[pos + 1].get("depth"), "这行下方已有子内容，已保留当前内容", 409
-    )
-    unreferenced(s.db, pid, {bid})
-    blocks.pop(pos)
-    guard_write(site, s, delta)
-    if not blocks:
-        blocks.append(api.make_block())
-    result = save(
-        s,
-        dict(delta=delta, versions={"pages": {pid: revision}, "dbs": {}}, label="移除 AI 追加的一行"),
-        strict=True,
-    )
-    audit(s.db, s.u, "ai-remove-line", key)
-    plan_state(site, s, key, "已撤销")
-    return result
-
-
-def _undo_new_row_fields(props, original):
-    # Only rows created by this action can lose values from the temporary
-    # schema. Keep all other fields and original multi-select choices in Trash.
-    for cid, value in list(props.items()):
-        col = original.get(cid)
-        if not col:
-            del props[cid]
-        elif col["type"] in ("select", "status", "multi"):
-            choices = {o["name"] for o in col["options"]}
-            if isinstance(value, list):
-                props[cid] = [v for v in value if v in choices]
-            elif value and value not in choices:
-                del props[cid]
-
-
-def undo(site, s, id, *, source="agent"):
-    """Revert a single accepted plan. Later edits always take precedence."""
-    from .core import audit
-
-    db = s.db
-    stored = db.execute(
-        "SELECT * FROM ai_undo WHERE id=? AND user=? AND created>?", (id, s.u.id, now() - 1800000)
-    ).fetchone()
-    need(stored, "撤销已完成或过期", 409)
-    data = site.open(stored["data"])
-    # Legacy envelopes predate the channel marker. An MCP activity stays
-    # in the same workspace for at least the lifetime of the undo image.
-    owner = data.get("source")
-    if owner is None:
-        external = db.execute(
-            "SELECT 1 FROM mcp_actions WHERE user=? AND id=?", (s.u.id, id)
-        ).fetchone()
-        owner = "mcp" if external else "agent"
-    need(owner == source, "请从原连接查看操作记录", 409)
-    issue = "内容或权限已有变化，已保留最新版本"
-    need(s.access == data["access"], issue, 409)
-    versions = {"pages": {}, "dbs": {}}
-    delta = data["before"]
-    created = {k for k, v in delta["pages"].items() if v is None}
-    old_columns = {
-        did: {c["id"]: c for c in old["columns"]}
-        for did, old in delta["dbs"].items() if old is not None
-    }
-    inline = []
-    for kind, tbl in [("pages", s.pages), ("dbs", s.dbs)]:
-        for key in delta[kind]:
-            need(key in tbl, issue, 409)
-            if tbl[key]["rev"] != data["rev"]:
-                need(kind == "pages" and len(delta["pages"]) == 1 and not delta["dbs"], issue, 409)
-                delta[kind][key] = undo_later_append(site, s, id, data, key, delta[kind][key])
-            if kind == "pages" and delta[kind][key] is not None:
-                current = project_page(s, raw(db, "pages", key))
-                retained = {b["id"] for b in delta[kind][key]["blocks"]}
-                removed = {b["id"] for b in current["blocks"]} - retained
-                if removed:
-                    unreferenced(db, key, removed)
-            versions[kind][key] = tbl[key]["rev"]
-    stamp = now()
-    for key in created:
-        need(
-            not db.execute(
-                "SELECT 1 FROM discussion WHERE pid=? AND created>?", (key, stored["created"])
-            ).fetchone(),
-            issue,
-            409,
-        )
-        need(all(k in created for k, r in s.pages.items() if r["parent"] == key), issue, 409)
-        page = project_page(s, raw(db, "pages", key))
-        page["trash"] = stamp
-        if page.get("db") in old_columns:
-            _undo_new_row_fields(page["props"], old_columns[page["db"]])
-        delta["pages"][key] = page
-    for did, old in delta["dbs"].items():
-        db_now = project_db(s, raw(db, "dbs", did))
-        if old is None:
-            parent = raw(db, "pages", db_now["page"])
-            match = next(
-                (
-                    (i, b)
-                    for i, b in enumerate(parent["blocks"])
-                    if b.get("db") == did and not b.get("linked")
-                ),
-                None,
-            )
-            need(match, issue, 409)
-            idx, block = match
-            if db_now["page"] in created:
-                # A full-page database survives in its parent in Trash.
-                for k in db_now["order"] + db_now["templates"]:
-                    if k in created:
-                        delta["pages"][k].pop("trash", None)
-                del versions["dbs"][did]
-                delta["dbs"][did] = db_now
-            else:
-                db_now.update(
-                    trash=stamp,
-                    removed=dict(index=idx, block=block, rows=db_now["order"] + db_now["templates"]),
-                )
-                inline.append(did)
-                delta["dbs"][did] = db_now
-        else:
-            old["seq"] = max(old["seq"], db_now["seq"])
-            for field in ("order", "templates"):
-                old[field].extend(k for k in db_now[field] if k in created and k not in old[field])
-    for did in list(delta["dbs"]):
-        if did not in versions["dbs"]:
-            del delta["dbs"][did]
-    guard_write(site, s, delta)
-    result = save(s, dict(delta=delta, versions=versions, label="撤销 AI 修改"), strict=True)
-    # Normal block deletion keeps referenced data. Undo of a creation must
-    # instead be all-or-nothing. Abort before the enclosing transaction commits.
-    for did in inline:
-        need(raw(db, "dbs", did).get("trash"), "新建数据库已被引用，请先移除引用再撤销", 409)
-    db.execute("DELETE FROM ai_undo WHERE id=?", (id,))
-    audit(db, s.u, "ai-undo", id)
-    plan_state(site, s, id, "已撤销")
-    return result
-
-
 async def run_agent(
     gw, plan, prompt, instructions="", status=None, *, stream_text=False, conversation=None, research=False
 ):
@@ -1330,24 +975,3 @@ def exposure(s, delta):
         if record["inherit"] and record["parent"]:
             ids.add(record["parent"])
     return result
-
-
-def choose_records(data, selected):
-    need(
-        data.get("independent")
-        and isinstance(selected, list)
-        and selected
-        and all(ident(x) for x in selected),
-        "没有可单独执行的记录",
-        422,
-    )
-    offered = {op["record"] for op in data["ops"]}
-    need(set(selected) <= offered and len(selected) == len(set(selected)), "记录不属于本次计划", 422)
-    omitted = offered - set(selected)
-    delta = data["message"]["delta"]
-    for key in omitted:
-        del delta["pages"][key]
-    table = delta["dbs"][data["ops"][0]["arguments"]["database_id"]]
-    table["order"] = [key for key in table["order"] if key not in omitted]
-    table["seq"] -= len(omitted)
-    return omitted

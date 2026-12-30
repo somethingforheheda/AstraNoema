@@ -4,20 +4,17 @@ deletion/revocation safety, and universal trigger requestId idempotency."""
 from __future__ import annotations
 
 import asyncio
-import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-from starlette.testclient import TestClient
+from native import TestClient
 
 from lab.fake_provider import Fake
 from team import automation
 from team.access import Scope, account
-from team.core import Site, dump, load, now, uid
-from team.http import app_for
+from native import Site
+from team.core import dump, load, now, uid
+from native import app_for
 
 ORIGIN = "http://testserver"
 PW = "sample-only-local"
@@ -779,7 +776,6 @@ def test_deletion_and_revocation_safety_during_poll_and_execution(tmp_path, monk
     assert picked_live and picked_live["agent"] == live_agent
 
     # 2e. Ownership change of agent between pickup and work -> zero model calls!
-    owner_id_sec = _team(owner, "sync", prefix=prefix_sec)["user"]["id"]
     inv_carol = _team(owner, "invite", prefix=prefix_sec, kind="member", role=4)["code"]
     carol = _connect(app)
     _team(carol, "join", prefix=prefix_sec, username="carol", name="Carol", password=PW, invite=inv_carol)

@@ -13,7 +13,7 @@ fail() {
     exit 1
 }
 
-[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail '请检查团队版端口。'
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail '请检查站点端口。'
 local_host=127.0.0.1:$port
 url=http://$local_host
 host=$local_host
@@ -26,7 +26,7 @@ fi
 mode() {
     curl -q --noproxy '*' -fs --max-time 3 -H "Host: $1" "$url/mode.json" |
         jq -se --argjson ready "$2" 'length == 1 and (.[0] |
-            .team == true and .lab == false and .claim == false and .ready == $ready)' >/dev/null
+            .team == true and .lab == false and .ready == $ready)' >/dev/null
 }
 
 (( $# <= 1 )) || fail '只支持 init、serve 和 health。'
@@ -48,15 +48,15 @@ case ${1:-serve} in
 esac
 
 # Keep the descriptor open across exec so only one main service can own a volume.
-[[ -w $volume && ! -L $volume ]] && mountpoint -q "$volume" || fail '请挂载可写的团队版专用卷。'
+[[ -w $volume && ! -L $volume ]] && mountpoint -q "$volume" || fail '请挂载可写的工作区专用卷。'
 exec 9<"$volume"
-flock -n 9 || fail '团队数据卷已有进程在使用。'
+flock -n 9 || fail '工作区数据卷已有进程在使用。'
 
 check_workspace() {
     [[ -d $1 && ! -L $1 && -d $1/files && ! -L $1/files ]] ||
-        fail '未找到团队工作区。请先核对卷名，只有新卷才需要执行 init。'
+        fail '未找到工作区。请先核对卷名，只有新卷才需要执行 init。'
     for db in "$1/team.sqlite3" "$1/files/notebook.sqlite3"; do
-        [[ -f $db && -s $db && ! -L $db ]] || fail '团队数据库不完整，请核对挂载和备份。'
+        [[ -f $db && -s $db && ! -L $db ]] || fail '工作区数据库不完整，请核对挂载和备份。'
     done
 }
 
@@ -131,4 +131,4 @@ check_workspace "$staging"
 mv -nT -- "$staging" "$workspace"
 [[ ! -e $staging ]] || fail '工作区已存在。'
 staging=
-printf '%s\n' '团队工作区已创建。'
+printf '%s\n' '工作区已创建。'

@@ -1,4 +1,4 @@
-"""Real ASGI sessions with two independent identities on one origin."""
+"""Real WebSocket sessions with two independent identities on one origin."""
 
 import pytest
 from conftest import ORIGIN, add, commit, post, public
@@ -94,7 +94,7 @@ def test_same_account_device_revoke_and_token_cannot_change_password(server):
     post(c, "revoke-session", id=key)
     post(second, "sync", 401)
     token = post(c, "api-create", name="demo", write=True)["token"]
-    from starlette.testclient import TestClient
+    from native import TestClient
 
     bearer = TestClient(app, headers={"Authorization": "Bearer " + token, "X-Boundless": "1"})
     post(bearer, "password", 403, old=PW, password="temporary-test-password")
@@ -118,54 +118,6 @@ def test_private_history_cannot_be_revealed_by_stale_link(server):
     commit(c, a, {pid: p})
     assert g.get(path + "/").status_code == 410
     post(g, "sync", 410, path)
-
-
-def test_proxy_origin_is_optional_and_browser_auth_remains_separate(server):
-    import argparse
-
-    from conftest import PW
-    from starlette.testclient import TestClient
-
-    from team.__main__ import served_origin
-
-    for url in [
-        "http://demo.example",
-        "https://demo.example/private",
-        "https://a@b.example",
-        "https://a.example:70000",
-        "https://example.org?token=abc",
-    ]:
-        with pytest.raises(argparse.ArgumentTypeError):
-            served_origin(url)
-    origin = served_origin("https://Demo.example:443/")
-    assert origin == "https://demo.example"
-    app, owner, site = server
-    key = post(owner, "api-create", name="local tool")["token"]
-    site.origin = origin
-    site.secure = True
-    site.cli_host = "127.0.0.1:29664"
-    cli = TestClient(
-        app, client=("127.0.0.1", 123), base_url="http://127.0.0.1:29664", headers={"X-Boundless": "1"}
-    )
-    assert cli.get("/mode.json").json()["team"]
-    assert cli.get("/").status_code == 403
-    assert cli.get("/api/v1/tools").status_code == 403
-    assert cli.get("/api/v1/tools", headers={"Authorization": "Bearer " + key}).status_code == 200
-    post(cli, "login", 403, username="owner", password=PW)
-    proxy = TestClient(app, base_url=origin, headers={"X-Boundless": "1", "Origin": origin})
-    res = proxy.post("/api/team", json=dict(action="login", username="owner", password=PW))
-    assert (
-        res.status_code == 200
-        and "Secure" in res.headers["set-cookie"]
-        and "HttpOnly" in res.headers["set-cookie"]
-    )
-    assert post(proxy, "sync")["user"]["kind"] == "owner"
-    assert (
-        proxy.post(
-            "/api/team", json={"action": "me"}, headers={"Origin": "https://else.example"}
-        ).status_code
-        == 403
-    )
 
 
 def test_static_assets_use_etag_revalidation_while_api_stays_no_store(server):

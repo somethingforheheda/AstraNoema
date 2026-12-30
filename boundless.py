@@ -30,7 +30,7 @@ class RequestError(Exception):
 
 
 class Client:
-    def __init__(self, port=18644, read_only=False):
+    def __init__(self, port=29664, read_only=False):
         if not 1<=port<=65535:
             raise ValueError('Port out of range')
         self.port=port
@@ -38,15 +38,13 @@ class Client:
         self.team_token=None
         token=os.environ.get('BOUNDLESS_TEAM_TOKEN')
         team_port=os.environ.get('BOUNDLESS_TEAM_PORT')
-        if token or team_port:
-            if not token or team_port!=str(port):
-                raise ValueError('Specify a team token and a matching BOUNDLESS_TEAM_PORT and --port.')
-            # Never send the team token to a single-user or unrelated local service.
-            if self.request('GET','/mode.json').get('team') is not True:
-                raise ValueError('This port does not serve AstraNoema Team.')
-            self.team_token=token
-            allowed={spec['name'] for spec in self.request('GET','/api/v1/tools')['tools']}
-            self.read_only=read_only or not (allowed-READS)
+        if not token or team_port != str(port):
+            raise ValueError('Set BOUNDLESS_TEAM_TOKEN and a matching BOUNDLESS_TEAM_PORT for the local client.')
+        if self.request('GET','/mode.json').get('team') is not True:
+            raise ValueError('This port does not serve AstraNoema.')
+        self.team_token=token
+        allowed={spec['name'] for spec in self.request('GET','/api/v1/tools')['tools']}
+        self.read_only=read_only or not (allowed-READS)
 
     def request(self,method,url,data=None,media='application/json',length=None,content_range=None):
         headers={'X-Boundless':'1','Content-Type':media}
@@ -86,7 +84,7 @@ class Client:
             raise ValueError('Select a non-empty regular file')
         mime=mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
         settings=self.request('GET','/mode.json')
-        if settings.get('app')!='boundless-notes' or settings.get('mode')!='private':
+        if settings.get('team') is not True:
             raise ValueError('A private AstraNoema endpoint is required')
         part=settings.get('partBytes',0)
         with path.open('rb') as source:
@@ -231,7 +229,7 @@ class Bridge:
 
 def command_parser():
     parser=argparse.ArgumentParser(description='AstraNoema · local CLI & MCP',allow_abbrev=False)
-    parser.add_argument('--port',type=int,default=int(os.environ.get('BOUNDLESS_PORT',os.environ.get('INKSTONE_PORT','18644'))),
+    parser.add_argument('--port',type=int,default=int(os.environ.get('BOUNDLESS_TEAM_PORT','29664')),
                         help='Loopback port of the private server or SSH tunnel')
     parser.add_argument('--read-only',action='store_true',help='List and expose only read operations')
     sub=parser.add_subparsers(dest='command',required=True)
@@ -300,14 +298,6 @@ def command_parser():
 
 def command(client,opts):
     kind=opts.command
-    if kind=='tools':
-        return tools(client.read_only)
-    if kind=='openapi':
-        descriptor=openapi()
-        if client.read_only:
-            descriptor['paths']={p:value for p,value in descriptor['paths'].items() if p.split('/')[-1] in READS}
-        descriptor['servers'][0]['url']='http://127.0.0.1:'+str(client.port)
-        return descriptor
     if kind=='call':
         return client.call(opts.tool,json.loads(sys.stdin.read() if opts.arguments=='-' else opts.arguments))
     if kind=='info':
@@ -369,6 +359,16 @@ def command(client,opts):
 def main():
     opts=command_parser().parse_args()
     try:
+        if opts.command in ('tools', 'openapi'):
+            if opts.command == 'tools':
+                send_message(tools(opts.read_only))
+            else:
+                descriptor = openapi()
+                if opts.read_only:
+                    descriptor['paths']={p:v for p,v in descriptor['paths'].items() if p.split('/')[-1] in READS}
+                descriptor['servers'][0]['url']='http://127.0.0.1:'+str(opts.port)
+                send_message(descriptor)
+            return 0
         client=Client(opts.port,opts.read_only)
         if opts.command=='mcp':
             Bridge(client).serve()

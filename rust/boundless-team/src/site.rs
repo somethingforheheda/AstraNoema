@@ -107,7 +107,13 @@ impl Site {
             new_db(&files.join("notebook.sqlite3"), FILES_SQL)?;
             new_db(&file, include_str!("schema.sql"))?
         } else {
-            connect(&file)?
+            let index = files.join("notebook.sqlite3").symlink_metadata()?;
+            need(index.is_file() && index.len() > 0)?;
+            let db = connect(&file)?;
+            // Only upgrade a known workspace. The AI worker no longer runs DDL.
+            need(found(&db, "SELECT 1 FROM meta WHERE k='access'", [])?)?;
+            db.execute_batch(include_str!("schema.sql"))?;
+            db
         };
         // Additive, also for existing workspaces. No page or publish grants are rewritten.
         db.execute_batch(include_str!("general_access.sql"))?;
@@ -179,6 +185,15 @@ impl Site {
             db: Some(db),
         })
     }
+    fn verify_databases(&self) -> Result<()> {
+        for path in ["team.sqlite3", "files/notebook.sqlite3"] {
+            let db = connect(&self.root.join(path))?;
+            need(scalar::<String>(&db, "PRAGMA integrity_check", [])? == "ok")?;
+            need(!found(&db, "PRAGMA foreign_key_check", [])?)?;
+        }
+        Ok(())
+    }
+
     fn cipher(&self, create: bool) -> Result<Fernet> {
         if let Ok(key) = std::env::var("BOUNDLESS_VAULT_KEY") {
             return Fernet::new(&key).ok_or_else(internal);
@@ -223,6 +238,24 @@ impl Registry {
             children: Mutex::default(),
         }
     }
+    // The scheduler may inspect a registered workspace before its first web
+    // request. Prepare its schema without keeping every workspace open.
+    pub fn prepare_children(&self, verify: bool) -> Result<usize> {
+        let children = all(&*self.primary.db()?, "SELECT id FROM workspaces", [])?;
+        if verify {
+            self.primary.verify_databases()?;
+        }
+        for row in &children {
+            let id = row["id"].s();
+            let child = self.resolve(id)?;
+            if verify {
+                child.verify_databases()?;
+            }
+            self.remove(id)?;
+        }
+        Ok(children.len() + 1)
+    }
+
     pub fn resolve(&self, w: &str) -> Result<Arc<Site>> {
         if w.is_empty() {
             return Ok(self.primary.clone());

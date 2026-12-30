@@ -1,9 +1,8 @@
 import pytest
 from conftest import PW, add, commit, connect, post, public
-from starlette.testclient import TestClient
+from native import TestClient
 
 import notebook_api as api
-from team.rich import concurrent
 
 
 def test_login_and_single_invitation(server):
@@ -173,7 +172,6 @@ def test_concurrent(server):
     assert len(rows) == 3
     assert post(c, "history", page=pid, latest=True)["history"] == rows[:1]
     assert post(c, "history", page=pid, rev=rows[-1]["rev"])["history"]["blocks"][0]["html"] == body
-    assert concurrent("中文", "<b>中文</b>", "中文啊").startswith("<b>中")
 
 
 def test_suggest_reply_notify(server):
@@ -404,10 +402,9 @@ def test_remove_tree_keeps_referenced_pages_and_database_records():
 
 
 def test_mcp_nested_delete_preview_commit_and_recover(server):
-    from team.access import Scope, account
-    from team.tools import call_tool
+    from test_tool_policy import connect as tool_client
 
-    _, c, site = server
+    app, c, site = server
     state = post(c, "sync")
     pid = state["doc"]["home"]
     page = state["doc"]["pages"][pid]
@@ -423,44 +420,18 @@ def test_mcp_nested_delete_preview_commit_and_recover(server):
     commit(c, state, {pid: page, child["id"]: child})
     before = post(c, "sync")
     args = {"page_id": pid, "block_id": toggle["id"], "if_revision": before["rev"]}
-    with site.db(True) as db:
-
-        def remove(**options):
-            return call_tool(
-                site, Scope(db, account(db, state["user"]["id"])), "remove_block", {**args, **options}, True
-            )
-
-        assert remove(dry_run=True)["preview"]["removed_blocks"] == 3
-        assert api.get_page(before["doc"], pid)["blocks"] == page["blocks"]
-        assert remove()["removed_blocks"] == 3
+    tool = tool_client(app, c, ("read", "delete", "update"), all=True)
+    assert tool("remove_block", dry_run=True, **args)["preview"]["removed_blocks"] == 3
+    assert post(c, "sync")["doc"]["pages"][pid]["blocks"] == page["blocks"]
+    assert tool("remove_block", **args)["removed_blocks"] == 3
     after = post(c, "sync")
     assert after["doc"]["pages"][child["id"]]["trash"]
     assert after["doc"]["pages"][pid]["blocks"] == [page["blocks"][0], page["blocks"][-1]]
     assert post(c, "history", page=pid, rev=before["rev"])["history"]["blocks"] == page["blocks"]
 
 
-def test_iter6_nested_span_merge_revise_and_safe_view_chart_value():
-    from team.rich import concurrent, revise
+def test_safe_view_chart_value():
     from team.workspace import safe_view
-
-    base = '<span data-mark="red" class="color-red fg-mark">外层 <span data-mark="yellow" class="color-yellow bg-mark">内层</span> 后半段</span>'
-    local = '<span data-mark="red" class="color-red fg-mark">外层A <span data-mark="yellow" class="color-yellow bg-mark">内层</span> 后半段</span>'
-    remote = '<span data-mark="red" class="color-red fg-mark">外层 <span data-mark="yellow" class="color-yellow bg-mark">内层</span> 后半段B</span>'
-    merged = concurrent(base, local, remote)
-    assert '外层A ' in merged
-    assert '后半段B</span>' in merged
-    assert merged.count('color-red fg-mark') >= 2
-    assert 'color-yellow bg-mark' in merged
-
-    revised = revise(base, [("内层", "新内层")])
-    assert 'color-red fg-mark' in revised
-    assert 'color-yellow bg-mark' in revised
-    assert '后半段</span>' in revised
-
-    cross = revise(base, [("外层 内层", "合并词")])
-    assert cross.startswith('<span') and 'color-red fg-mark' in cross
-    assert '合并词' in cross and '后半段' in cross
-
     view = {"id": "v1", "layout": "chart", "group": "c_pub", "subGroup": "c_secret", "chartValue": "c_secret", "chartAgg": "avg", "widths": {"c_secret": 120}}
     safe_view(view, {"c_secret"})
     assert "chartValue" not in view
@@ -472,8 +443,7 @@ def test_iter6_nested_span_merge_revise_and_safe_view_chart_value():
 
 def test_iter9_comment_mentions_boundaries_delete_cleanup_and_pageless_agent_inbox(server):
     import re
-    from team.access import Scope, account
-    from team.social import inbox, notify
+    from team.social import notify
 
     app, c, site = server
     al = add(app, c, "al")
@@ -511,7 +481,7 @@ def test_iter9_comment_mentions_boundaries_delete_cleanup_and_pageless_agent_inb
     with site.db(True) as db:
         db.execute("INSERT INTO chats VALUES('chat_iter9',?,'Agent Digest',0,?,?)", (uid_owner, site.seal([]), 1000))
         notify(db, "", None, [uid_owner], "agent", msg="每日简报已生成", chat="chat_iter9")
-        items = inbox(Scope(db, account(db, uid_owner)))
+    items = post(c, "feed")["inbox"]
     assert any(i.get("chat") == "chat_iter9" for i in items)
 
     # Missing text on reminder / body on edit-comment return clean 422 instead of 500
@@ -812,7 +782,7 @@ def test_removing_shared_child_block_keeps_database_access_via_inherited_role(se
     if route == "editor":
         reply = commit(owner, state, {fid: dict(folder, blocks=remaining), pid: dict(host, trash=111, removedAt=0)})
     else:
-        from team.connections import RIGHTS
+        RIGHTS = ("read", "search", "create", "update", "delete", "upload")
         from test_remote_mcp import Remote
 
         if route == "mcp-visible":

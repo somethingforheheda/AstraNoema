@@ -116,6 +116,7 @@ export const shareBase = location.pathname.match(/^(?:\/w\/[\w-]+)?(\/s\/[\w-]+)
 export const base = workspaceBase + shareBase
 export const isPublicPath = Boolean(shareBase)
 type RuntimeConfig = import('../public/storage.js').NotebookStore['config'] & {
+  aiEnabled?: boolean
   yProtocol?: number
   stagedPages?: number
   bodySearch?: number

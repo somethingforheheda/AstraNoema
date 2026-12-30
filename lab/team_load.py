@@ -1,4 +1,4 @@
-"""Loopback integration benchmark. Runs an isolated, disposable Python or Rust service.
+"""Loopback integration benchmark. Runs an isolated, disposable Rust service.
 Usage: python lab/team_load.py --clients 10 --pages 1000 --rounds 12
 """
 
@@ -22,11 +22,12 @@ from websockets.asyncio.client import connect
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from notebook_api import make_block, make_page
-from team.access import issue
-from team.core import Site, event, now, uid
+import secrets
+import zlib
+from team.core import digest, dump, now, uid
 from team.http import cookie
-from lab.team_process import running
-from team.workspace import save_record
+from lab.team_process import running, fixture_site
+
 
 
 def populate(site, n, pages):
@@ -38,15 +39,27 @@ def populate(site, n, pages):
                 "INSERT INTO users(id,username,name,kind,created) VALUES(?,?,?,?,?)",
                 (user, "test" + str(i), "样例" + str(i), "member" if i else "owner", now()),
             )
-            sessions.append(issue(db, user, "local integration")[0])
-        rev = event(db, ids[0], "样例数据")
+            token = secrets.token_urlsafe(32)
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?)",
+                       (digest(token), user, now() + 3600000, now(), "", "load test"))
+            sessions.append(token)
+        rev = db.execute("INSERT INTO events(uid,stamp,label) VALUES(?,?,?)",
+                         (ids[0], now(), "样例数据")).lastrowid
+
+        def insert(page, rank):
+            raw = dump(page)
+            db.execute("INSERT INTO pages(id,parent,owner,sort,rev,data) VALUES(?,?,?,?,?,?)",
+                       (page["id"], page.get("parent"), ids[0], rank, rev, raw))
+            db.execute("INSERT INTO creators VALUES(?,?)", (page["id"], ids[0]))
+            db.execute("INSERT INTO versions VALUES(?,?,?,?)", ("pages", page["id"], rev, zlib.compress(raw.encode())))
+
         page = make_page("共同编辑")
         page["blocks"] = [make_block("text", str(i)) for i in range(n)]
-        save_record(db, "pages", page["id"], page, rev, ids[0])
+        insert(page, 1)
         db.execute("INSERT INTO acl VALUES(?,?,?)", (page["id"], "members", 4))
         for i in range(pages - 1):
             p = make_page("样本" + str(i), page["id"], markdown="演示笔记 " + str(i) + "。" * 130)
-            save_record(db, "pages", p["id"], p, rev, ids[0])
+            insert(p, i + 2)
         return ids, sessions, page["id"]
 
 
@@ -96,8 +109,7 @@ async def run(site, n, page_count, rounds, binary):
             first = await clients[0].post("/api/team", json={"action": "sync"})
             first.raise_for_status()
             initial_ms = round((time.perf_counter() - started)*1000, 2)
-            if binary:
-                assert first.headers["x-boundless-engine"] == "rust"
+            assert first.headers["x-boundless-engine"] == "rust"
             state, size = first.json(), len(first.content)
             assert len(state["doc"]["pages"]) == page_count
             for j in range(rounds):
@@ -149,7 +161,7 @@ async def run(site, n, page_count, rounds, binary):
             print(
                 json.dumps(
                     dict(
-                        backend="rust" if binary else "python",
+                        backend="rust",
                         initial_sync_ms=initial_ms,
                         server_peak_rss_kib=peak,
                         clients=n,
@@ -177,7 +189,7 @@ def main():
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix="team-load-") as folder:
-        site = Site(Path(folder), origin="http://127.0.0.1:" + str(port), lab=True)
+        site = fixture_site(Path(folder), binary=args.rust, origin="http://127.0.0.1:" + str(port), lab=True)
         asyncio.run(run(site, args.clients, args.pages, args.rounds, args.rust))
 
 

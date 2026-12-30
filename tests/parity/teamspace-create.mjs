@@ -45,7 +45,7 @@ test('sidebar creation keeps team pages out of Private', { timeout: 50000 }, asy
     const page = await openPage(browser, base, token)
     page.setDefaultTimeout(8000)
     page.on('pageerror', error => errors.push(error.message))
-    await page.context().route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
+    await page.context().route(url => url.origin !== base, route => route.abort())
     await page.context().routeWebSocket('**/*', socket => {
       if (new URL(socket.url()).origin === base.replace('http:', 'ws:')) return socket.connectToServer()
       void socket.close()
@@ -187,3 +187,23 @@ test('sidebar creation keeps team pages out of Private', { timeout: 50000 }, asy
   })
   assert.deepEqual(errors, [])
 }))
+
+test('a new workspace without an AI worker opens without requests to AI', async () => withWorkspace(async (base, browser) => {
+  const { cookie, authenticated } = await newOwner(base)
+  const mode = await fetch(base + '/mode.json', { headers: authenticated })
+  assert.equal((await mode.json()).aiEnabled, false)
+  const p = await openPage(browser, base, cookie)
+  const requests = []
+  p.on('request', r => { if (r.url() === base + '/api/ai') requests.push(r.url()) })
+  try {
+    await p.goto(base)
+    await waitForEditor(p)
+    await p.locator('#sidebar .bl-side-settings').click()
+    await p.getByText('AI 与模型', { exact: true }).first().click()
+    await p.getByText(/此站点未启用 AI/).waitFor()
+    assert.equal(await p.locator('.bl-floating-ai, #bl-home-ai, .bl-new-chat').count(), 0)
+    assert.deepEqual(requests, [])
+  } finally {
+    await p.context().close()
+  }
+}, { enableAI: false }))

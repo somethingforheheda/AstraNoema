@@ -358,7 +358,10 @@ def test_select_independent_records_and_confirm_audience(models):
         plan = Proposal(scope, [], [did])
         one = plan.prepare("create_record", dict(database_id=did, title="保留"))
         two = plan.prepare("create_record", dict(database_id=did, title="不选择"))
-        card = plan.persist(site, scope)
+        from team.core import now, uid
+        draft = plan.draft_change(scope)
+        card = dict(plan.card(draft), id=uid())
+        db.execute("INSERT INTO plans VALUES(?,?,?,?)", (card["id"], owner, now(), site.seal(draft)))
     assert card["independent"] and card["audience"] == "shared"
     request(c, "approve", 409, id=card["id"])
     request(c, "approve", 422, id=card["id"], selected=[pid], shared=True)
@@ -689,10 +692,10 @@ def test_only_plain_private_additions_are_eligible(models):
         ):
             plan = Proposal(scope, [pid], [])
             plan.prepare("append_markdown", {"page_id": pid, "markdown": body})
-            assert review_reason(scope, plan, plan.persist(site, scope), {"prompt": "追加一段"})
+            assert review_reason(scope, plan, plan.card(plan.draft_change(scope)), {"prompt": "追加一段"})
         plan = Proposal(scope, [pid], [])
         plan.prepare("append_markdown", {"page_id": pid, "markdown": "下一步"})
-        card = plan.persist(site, scope)
+        card = plan.card(plan.draft_change(scope))
         assert not review_reason(scope, plan, card, {"prompt": "追加一段"})
         for value in ("看看这段内容", "不要追加到页面", "请帮我看看需要新增吗？", "do not add anything"):
             assert review_reason(scope, plan, card, {"prompt": value})
@@ -848,39 +851,6 @@ def test_review_rechecks_account_policy_between_preview_and_commit(models, monke
     assert post(c, "sync")["doc"] == before["doc"]
     assert request(c, "review-result", runId="queuedDemo123") == {"applied": False}
     assert not request(c, "settings")["chats"]
-
-
-def test_review_concurrent_duplicate_is_applied_once(models, monkeypatch):
-    import team.ai as endpoint
-    from team.access import Scope, account
-    from team.agents import Proposal, approve
-    from team.core import uid
-
-    _app, c, site, _ = models
-    snap = post(c, "sync")
-    first_result = uid()
-    run = endpoint.run_agent
-
-    async def finish_original(*args, **kwargs):
-        output = await run(*args, **kwargs)
-        with site.db(True) as db:
-            user = account(db, snap["user"]["id"])
-            scope = Scope(db, user)
-            original = Proposal(scope, [], [])
-            original.prepare("create_page", {"title": "仅一页"})
-            card = original.persist(site, scope)
-            db.execute(
-                "INSERT INTO receipts VALUES(?,?,?,?)", (user.id, "ai:" + first_result, card["id"], "{}")
-            )
-            approve(site, scope, card["id"], True, automatic=True)
-        return output
-
-    monkeypatch.setattr(endpoint, "run_agent", finish_original)
-    result = request(c, "generate", mode="agent", approval="review", runId=first_result, prompt="新建一页")
-    assert "error" in result[-1] and "未重复" in result[-1]["error"]
-    current = post(c, "sync")["doc"]
-    assert len(current["pages"]) == len(snap["doc"]["pages"]) + 1
-    assert sum(p["title"] == "仅一页" for p in current["pages"].values()) == 1
 
 
 def test_history_remembers_readonly_but_not_automatic_permission(models):
@@ -1738,7 +1708,7 @@ def test_iter8_delete_chat_cleans_page_consent_invalid_chat_id_and_silent_transc
         assert db.execute("SELECT COUNT(*) FROM ai_page_consent WHERE chat=?", (cid,)).fetchone()[0] == 0
 
     # Silent/empty audio transcription with uppercase/spaced Content-Type succeeds with empty text instead of 422
-    import asyncio, contextlib, httpcore
+    import contextlib, httpcore
     orig_mock = site.mock
     @contextlib.asynccontextmanager
     async def silent_mock(method, url, headers, content):
@@ -1752,12 +1722,14 @@ def test_iter8_delete_chat_cleans_page_consent_invalid_chat_id_and_silent_transc
         tr = c.post(
             "/api/transcribe",
             content=b"RIFF0000WAVEfmt ",
-            headers={"Origin": "http://testserver", "X-Boundless": "1", "Content-Type": " AUDIO/WAV ; charset=binary"},
+            headers={"Origin": "http://testserver", "X-Boundless": "1", "Content-Type": "AUDIO/WAV ; charset=binary"},
         )
         assert tr.status_code == 200, tr.text
         assert tr.json() == {"text": ""}
     finally:
         site.mock = orig_mock
+
+
 def test_wave18_ai_sse_null_error_trailing_chunk_and_responses_fallback(models):
     _, c, site, pid = models
     import asyncio, contextlib, httpcore

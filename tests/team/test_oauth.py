@@ -1,4 +1,4 @@
-"""Remote MCP OAuth on the same ASGI application as the browser UI."""
+"""Remote MCP OAuth on the same Rust listener as the browser UI."""
 
 import base64
 import hashlib
@@ -9,7 +9,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from conftest import ORIGIN, PW, add, connect, post
 
-from team import oauth
+from team.access import account
+from team.core import digest, need, now
 from team.core import Problem
 
 RESOURCE = ORIGIN + "/mcp"
@@ -103,7 +104,13 @@ def refresh(c, client, token, status=200):
 
 def principal(site, token):
     with site.db() as db:
-        return oauth.authenticate(site, db, token)
+        row = db.execute(
+            "SELECT t.user,t.connection FROM oauth_tokens t JOIN mcp_grants g ON g.id=t.connection "
+            "WHERE t.access=? AND t.used=0 AND t.resource=? AND t.expires>? AND t.deadline>?",
+            (digest(token), RESOURCE, now(), now()),
+        ).fetchone()
+        need(row)
+        return account(db, row["user"]), row["connection"]
 
 
 def test_discovery_and_native_login(server):
@@ -137,8 +144,7 @@ def test_discovery_and_native_login(server):
         assert row["access"] != data["access_token"] and row["refresh"] != data["refresh_token"]
     with pytest.raises(Problem):
         principal(site, data["refresh_token"])
-    with site.db(True) as db:
-        oauth.disconnect(db, connection)
+    post(c, "mcp-disconnect", id=connection)
     with pytest.raises(Problem):
         principal(site, data["access_token"])
     assert refresh(native, client, data["refresh_token"], 400)["error"] == "invalid_grant"
@@ -198,16 +204,16 @@ def test_code_and_refresh_are_one_time_and_client_bound(server):
         principal(site, last["access_token"])
 
 
-def test_revocation_and_expiration(server, monkeypatch):
+def test_revocation_and_expiration(server):
     _, c, site = server
     client = register(c)
-    clock = oauth.now()
-    monkeypatch.setattr(oauth, "now", lambda: clock)
     code = approve(c, authorize(c, client))["code"][0]
-    clock += 91_000
+    with site.db(True) as db:
+        db.execute("UPDATE oauth_codes SET expires=0")
     exchange(c, client, code, status=400)
     credentials = exchange(c, client, approve(c, authorize(c, client))["code"][0])
-    clock += 3601_000
+    with site.db(True) as db:
+        db.execute("UPDATE oauth_tokens SET expires=0")
     with pytest.raises(Problem):
         principal(site, credentials["access_token"])
     refreshed = refresh(c, client, credentials["refresh_token"])
@@ -232,30 +238,29 @@ def test_connection_identity_is_not_shared_between_users(server):
     first, one = principal(site, owner["access_token"])
     second, two = principal(site, member["access_token"])
     assert first.id != second.id and one != two
-    with site.db(True) as db:
-        oauth.disconnect(db, one)
+    post(c, "mcp-disconnect", id=one)
     with pytest.raises(Problem):
         principal(site, owner["access_token"])
     assert principal(site, member["access_token"])[0].id == second.id
 
 
-def test_expired_pending_grants_removed_without_affecting_active_users(server, monkeypatch):
+def test_expired_pending_grants_removed_without_affecting_active_users(server):
     _, c, site = server
     client = register(c, "http://localhost/callback")
-    clock = oauth.now()
-    monkeypatch.setattr(oauth, "now", lambda: clock)
     loopback = "http://localhost:33001/callback"
     authorize(c, client, "http://localhost:33001/elsewhere", 400)
     authorize(c, client, "http://localhost:33001/callback?extra=true", 400)
     first = approve(c, authorize(c, client, loopback), loopback)
     credentials = exchange(c, client, first["code"][0], loopback)
     approve(c, authorize(c, client, loopback), loopback)
-    clock += 601_000
+    with site.db(True) as db:
+        db.execute("UPDATE oauth_codes SET expires=0")
     authorize(c, client, loopback)
     with site.db() as db:
         assert db.execute("SELECT count(*) FROM mcp_grants WHERE token_hash IS NULL").fetchone()[0] == 1
     principal(site, credentials["access_token"])
-    clock += 31 * oauth.DAY
+    with site.db(True) as db:
+        db.execute("UPDATE oauth_tokens SET deadline=0")
     authorize(c, client, loopback)
     with site.db() as db:
         assert db.execute("SELECT count(*) FROM mcp_grants WHERE token_hash IS NULL").fetchone()[0] == 0
@@ -301,14 +306,12 @@ def test_codex_mcp_login(tmp_path, desktop):
     import socket
     import subprocess
     import tempfile
-    import threading
     import time
 
     import httpx
-    import uvicorn
 
-    from team.core import Site
-    from team.http import app_for
+    from native import Site
+    from lab.team_process import running
 
     codex = shutil.which("codex")
     assert codex is not None, "Codex CLI required for this opt-in test"
@@ -317,29 +320,8 @@ def test_codex_mcp_login(tmp_path, desktop):
         port = sock.getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         site = Site(Path(scratch) / "workspace", origin=origin, lab=True)
-        if binary := os.environ.get("BOUNDLESS_TEAM_BIN"):
-            from lab.team_process import running
-
-            sock.close()
-            stack.enter_context(running(site.root, port, binary=binary))
-        else:
-            app = app_for(site)
-            server = uvicorn.Server(
-                uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="error")
-            )
-            thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-            thread.start()
-
-            def stop():
-                server.should_exit = True
-                thread.join(timeout=5)
-
-            stack.callback(stop)
-            for _ in range(100):
-                if server.started:
-                    break
-                time.sleep(0.05)
-            assert server.started
+        sock.close()
+        stack.enter_context(running(site.root, port))
         config = Path(scratch) / "client"
         config.mkdir()
         (config / "config.toml").write_text(

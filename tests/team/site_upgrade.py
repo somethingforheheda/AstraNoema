@@ -1,8 +1,7 @@
 """Run disposable HTTP upgrade, restart, rollback and re-upgrade acceptance.
 
 Use the project Python environment. --legacy-root must be a separate pre-registry
-source checkout. Pass a built team executable for either side to test native
-deployments. The command always creates its own data directory on loopback.
+source checkout. Supply Rust executables for both revisions. The command always creates its own data directory on loopback.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ import secrets
 import socket
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import ExitStack, closing, contextmanager
@@ -43,7 +41,7 @@ def port_number():
 @contextmanager
 def running(root, native, directory, port):
     data = directory / "team"
-    cmd = [str(native), "--root", str(root), "--lab"] if native else [sys.executable, "-B", "-m", "team"]
+    cmd = [str(native), "--root", str(root), "--lab"]
     env = {
         "HOME": str(directory),
         "TMPDIR": str(directory),
@@ -343,8 +341,8 @@ def scenario(legacy, legacy_bin, current_bin, folder):
         print(
             json.dumps(
                 {
-                    "legacy": "native" if legacy_bin else "python",
-                    "current": "native" if current_bin else "python",
+                    "legacy": "rust",
+                    "current": "rust",
                     "workspaces": 5,
                     "distinctAccounts": 6,
                     "oldAndNewFiles": 7,
@@ -359,16 +357,16 @@ def scenario(legacy, legacy_bin, current_bin, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-root", type=Path, required=True)
-    parser.add_argument("--legacy-bin", type=Path)
-    parser.add_argument("--current-bin", type=Path)
+    parser.add_argument("--legacy-bin", type=Path, required=True)
+    parser.add_argument("--current-bin", type=Path, required=True)
     args = parser.parse_args()
     old = args.legacy_root.resolve()
     check(old != CURRENT and (old / "team/__main__.py").is_file(), "provide a separate legacy checkout")
     with tempfile.TemporaryDirectory(prefix="boundless-upgrade-") as tmp:
         scenario(
             old,
-            args.legacy_bin.resolve() if args.legacy_bin else None,
-            args.current_bin.resolve() if args.current_bin else None,
+            args.legacy_bin.resolve(),
+            args.current_bin.resolve(),
             Path(tmp).resolve(),
         )
 

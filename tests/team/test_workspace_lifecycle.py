@@ -7,8 +7,10 @@ import sqlite3
 import pytest
 
 from team import automation
-from team.core import Problem, Site
-from team.http import app_for
+from native import Site
+from team.core import Site as WorkerSite
+from team.core import Problem
+from native import app_for
 from team.worker import worker_app
 from test_workspace_usage import ORIGIN, _env, _post, _prov, _save
 
@@ -44,7 +46,7 @@ def test_cold_open_during_workspace_deletion_never_creates_storage(tmp_path, mon
         _post(owner, "/api/team", "workspace-delete", prefix=prefix, confirm="副空间")
         assert not folder.exists()
         opens.append(path)
-        return Site(path, **options)
+        return WorkerSite(path, **options)
 
     monkeypatch.setattr(workspaces, "Site", delete_before_open)
     with pytest.raises(Problem) as denied:
@@ -87,7 +89,7 @@ def test_worker_evicts_removed_secondary_without_touching_other_workspaces(tmp_p
 def test_retained_handle_cannot_recreate_a_removed_database(tmp_path, kind):
     site, _, _, wid, _, _, _ = _env(tmp_path)
     child = site.manager.resolve(wid)
-    path = child.path if kind == "team" else child.store.path
+    path = child.path if kind == "team" else child.attachments.path
     path.unlink()
     if kind == "team":
         with pytest.raises(Problem) as denied:
@@ -96,7 +98,7 @@ def test_retained_handle_cannot_recreate_a_removed_database(tmp_path, kind):
         assert denied.value.status == 404
     else:
         with pytest.raises((OSError, sqlite3.OperationalError, Problem)):
-            child.store.current()
+            child.attachments.check()
     assert not path.exists()
 
 
@@ -140,8 +142,14 @@ def test_existing_workspace_migrates_known_older_schema_without_creating_new_fil
     child = site.manager.resolve(wid)
     with child.db(True) as db:
         db.execute("DROP TABLE agent_runs")
+    from native import clean
+    from conftest import connect, post, PW
+
+    clean()
     other = Site(site.root, origin=ORIGIN, lab=True)
-    app_for(other)
+    with connect(app_for(other)) as owner:
+        post(owner, "login", username="owner", password=PW)
+        post(owner, "sync", path=f"/w/{wid}")
     with other.manager.resolve(wid).db() as db:
         assert not db.execute("SELECT 1 FROM agent_runs").fetchone()
 
@@ -150,7 +158,7 @@ def test_existing_workspace_migrates_known_older_schema_without_creating_new_fil
 def test_remove_between_file_check_and_sqlite_open(tmp_path, monkeypatch, kind):
     site, _, _, wid, *_ = _env(tmp_path)
     child = site.manager.resolve(wid)
-    path = child.path if kind == "team" else child.store.path
+    path = child.path if kind == "team" else child.attachments.path
     connect = sqlite3.connect
 
     def remove_then_connect(database, *args, **kwargs):
@@ -161,7 +169,8 @@ def test_remove_between_file_check_and_sqlite_open(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(sqlite3, "connect", remove_then_connect)
     if kind == "media":
         with pytest.raises((sqlite3.OperationalError, OSError)):
-            child.store.current()
+            with child.attachments.connect():
+                pytest.fail("deleted attachment index opened")
     else:
         with pytest.raises(Problem) as denied:
             with child.db(True):
@@ -178,7 +187,7 @@ def test_cold_open_rechecks_registration_after_open(tmp_path, monkeypatch):
     worker_app(worker, tmp_path / "live.sock", mock=True)
 
     def detach_after_open(*args, **options):
-        child = Site(*args, **options)
+        child = WorkerSite(*args, **options)
         with site.db(True) as db:
             assert db.execute("DELETE FROM workspaces WHERE id=?", (wid,)).rowcount == 1
         return child
@@ -194,7 +203,7 @@ def test_workspace_detach_before_final_stream_packet(tmp_path, monkeypatch, phas
     from team import ai
 
     site, _, owner, wid, prefix, _, page = _env(tmp_path)
-    child = site.manager.resolve(wid)
+    child = site.test_worker.manager.resolve(wid)
     start = child.db
     removed = []
 
@@ -261,7 +270,7 @@ def test_reopen_existing_store_with_uri_delimiters(tmp_path):
     root = tmp_path / "合成测试 #1 %3Fv=2 & 50%"
     site = Site(root, origin=ORIGIN, lab=True)
     reopened = Site(root, origin=ORIGIN, lab=True, create=False)
-    assert site.store.current() == reopened.store.current() == 0
+    assert site.attachments.current() and reopened.attachments.current()
     with reopened.db() as db:
         assert db.execute("SELECT v FROM meta WHERE k='access'").fetchone()[0] == "1"
     assert sorted(tmp_path.iterdir()) == [root]

@@ -13,7 +13,7 @@ import { launchIsolated } from '../headless.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
-export async function withWorkspace(test, { enableMcp = false, mockAI = false } = {}) {
+export async function withWorkspace(test, { enableMcp = false, mockAI = false, enableAI = true } = {}) {
   const probe = net.createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const { port } = probe.address()
@@ -23,10 +23,10 @@ export async function withWorkspace(test, { enableMcp = false, mockAI = false } 
   const env = { ...process.env }
   for (const key of ['BOUNDLESS_VAULT_KEY', 'BOUNDLESS_AI_URL', 'BOUNDLESS_REMOTE_MCP']) delete env[key]
   if (enableMcp) env.BOUNDLESS_REMOTE_MCP = '1'
-  const bin = env.BOUNDLESS_TEAM_BIN
-  const app = bin ? [path.resolve(bin), '--root', root, '--ai-python', env.PYTHON || 'python3'] : [env.PYTHON || 'python3', '-B', '-m', 'team']
+  const bin = env.BOUNDLESS_TEAM_BIN || path.join(root, "rust/target/release/boundless-team")
+  const app = [path.resolve(bin), '--root', root]
+  if (enableAI) app.push('--ai-python', env.PYTHON || 'python3')
   if (mockAI) {
-    assert.ok(bin, 'the in-process fake model requires the loopback Rust lab service')
     app.push('--lab')
   }
   const child = spawn(app[0], [...app.slice(1), '--data', dir, '--port', String(port)], {
@@ -46,7 +46,7 @@ export async function withWorkspace(test, { enableMcp = false, mockAI = false } 
       assert.equal(child.exitCode, null, 'test server exited')
       const res = await fetch(url + '/mode.json', { signal: AbortSignal.timeout(1500) }).catch(() => null)
       if (res?.ok) {
-        if (bin) assert.equal(res.headers.get('x-boundless-engine'), 'rust')
+        assert.equal(res.headers.get('x-boundless-engine'), 'rust')
         const mode = await res.json()
         assert.ok(mode.team && mode.ready === false, 'test service must be empty')
         ready = true

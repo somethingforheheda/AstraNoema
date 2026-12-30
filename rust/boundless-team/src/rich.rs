@@ -641,7 +641,7 @@ fn order(old: &[String], mine: &[String], theirs: &[String]) -> Result<Vec<Strin
     fn shape(v: &[String]) -> J {
         json!({"blocks":v.iter().map(|id|json!({"id":id})).collect::<Vec<_>>()})
     }
-    let (v, _) = boundless_core::ai_boundary::merge_page_three_way(
+    let (v, _) = crate::merge::merge_page_three_way(
         "",
         &shape(old),
         &shape(theirs),

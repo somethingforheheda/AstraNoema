@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from conftest import ORIGIN, PW, add, commit, connect, post, public
-from starlette.testclient import TestClient
+from conftest import ORIGIN, PW, add, commit, post, public
+from native import TestClient
 from test_oauth import authorize, exchange, register
 
 import notebook_api as api
-from team import http as team_http
 
 BROWSER_HEADERS = {"Origin": ORIGIN, "X-Boundless": "1"}
 
@@ -504,9 +502,6 @@ def test_mcp_dry_run_never_broadcasts_ws_sync_while_real_write_does(server):
 
 
 def test_readonly_mcp_oauth_actions_use_read_lane_and_no_write_tx(server):
-    """oauth-info, mcp-options, mcp-connections are in READ, stay read-only, and skip write_lane."""
-    assert {"oauth-info", "mcp-options", "mcp-connections"} <= team_http.READ
-
     app, owner, site = server
     state = post(owner, "sync")
     root = state["doc"]["home"]
@@ -529,75 +524,28 @@ def test_readonly_mcp_oauth_actions_use_read_lane_and_no_write_tx(server):
 
     probe = owner.post("/api/team", json={"action": "me"})
     assert probe.status_code == 200
-    is_rust = probe.headers.get("x-boundless-engine") == "rust"
+    assert probe.headers.get("x-boundless-engine") == "rust"
 
     rev_before = post(owner, "sync")["rev"]
     uid = probe.json()["user"]["id"]
     bid = allowed["blocks"][0]["id"]
 
-    # Record DB transaction mode, write rate-limit bucket, and read/write lane usage on Python ASGI.
-    db_writes = []
-    lane_hits = []
-    writes_bucket_before = 0
-    orig_db = site.db
-    orig_read_lanes = site.read_lanes
-    orig_write_lane = site.write_lane
+    with owner.websocket_connect("/live", headers={"origin": ORIGIN}) as ws:
+        ws.send_json({"page": allowed["id"], "user": uid, "block": bid, "start": 0, "end": 1})
+        assert "presence" in ws.receive_json().get("events", [])
 
-    class _TrackedLane:
-        def __init__(self, inner, label):
-            self._inner = inner
-            self._label = label
+        info = post(owner, "oauth-info", id=pending_key)
+        assert info["name"] == "Codex" and info["scope"] == "mcp" and info["expires"] > 0
 
-        async def __aenter__(self):
-            lane_hits.append(self._label)
-            return await self._inner.__aenter__()
+        opts = post(owner, "mcp-options")["items"]
+        opt_ids = {item["id"] for item in opts}
+        assert allowed["id"] in opt_ids and blocked["id"] not in opt_ids
 
-        async def __aexit__(self, *exc):
-            return await self._inner.__aexit__(*exc)
+        conns = post(owner, "mcp-connections")
+        assert len(conns["connections"]) == 1
+        assert conns["connections"][0]["name"] == "Codex"
+        assert isinstance(conns["activity"], list) and isinstance(conns["legacy"], list)
 
-    @contextlib.contextmanager
-    def _tracked_db(write=False):
-        db_writes.append(bool(write))
-        with orig_db(write) as db:
-            yield db
-
-    if not is_rust:
-        writes_bucket_before = sum(len(q) for k, q in site.limits.log.items() if k[0] == "writes")
-        site.db = _tracked_db
-        site.read_lanes = _TrackedLane(orig_read_lanes, "read")
-        site.write_lane = _TrackedLane(orig_write_lane, "write")
-
-    try:
-        with owner.websocket_connect("/live", headers={"origin": ORIGIN}) as ws:
-            ws.send_json({"page": allowed["id"], "user": uid, "block": bid, "start": 0, "end": 1})
-            assert "presence" in ws.receive_json().get("events", [])
-            db_writes.clear()
-            lane_hits.clear()
-
-            info = post(owner, "oauth-info", id=pending_key)
-            assert info["name"] == "Codex" and info["scope"] == "mcp" and info["expires"] > 0
-
-            opts = post(owner, "mcp-options")["items"]
-            opt_ids = {item["id"] for item in opts}
-            assert allowed["id"] in opt_ids and blocked["id"] not in opt_ids
-
-            conns = post(owner, "mcp-connections")
-            assert len(conns["connections"]) == 1
-            assert conns["connections"][0]["name"] == "Codex"
-            assert isinstance(conns["activity"], list) and isinstance(conns["legacy"], list)
-
-            if not is_rust:
-                assert db_writes and all(w is False for w in db_writes), db_writes
-                assert lane_hits == ["read", "read", "read"], lane_hits
-                writes_bucket_after = sum(len(q) for k, q in site.limits.log.items() if k[0] == "writes")
-                assert writes_bucket_after == writes_bucket_before
-
-            # None of the three pure-read actions may emit a WS sync broadcast.
-            _drain_sentinel_no_sync(ws, user_id=uid, page_id=allowed["id"], block_id=bid, step=1)
-    finally:
-        if not is_rust:
-            site.db = orig_db
-            site.read_lanes = orig_read_lanes
-            site.write_lane = orig_write_lane
-
+        # None of the three pure-read actions may emit a WS sync broadcast.
+        _drain_sentinel_no_sync(ws, user_id=uid, page_id=allowed["id"], block_id=bid, step=1)
     assert post(owner, "sync")["rev"] == rev_before

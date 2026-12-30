@@ -10,7 +10,6 @@ anyio==4.16.0
     #   httpx
     #   httpx2
     #   langsmith
-    #   pycrdt
     #   starlette
 bracex==3.4
     # via wcmatch
@@ -139,8 +138,6 @@ pyasn1-modules==0.4.2
     # via google-auth
 pycparser==3.12
     # via cffi
-pycrdt==0.14.13
-    # via -r requirements-team.in
 pydantic==2.14.4
     # via
     #   -r requirements-team.in

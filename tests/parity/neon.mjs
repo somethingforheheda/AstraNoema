@@ -23,7 +23,7 @@ function check(name,fixture,run,mobile=false){
       const {rev,versions,access,doc}=await api('sync')
       return api('commit',{since:rev,access,versions,delta:fn(doc),request:randomUUID()})
     }
-    const {route,delta}=fixture()
+    const {route,delta,usesSkills}=fixture()
     await update(()=>delta)
     let p
     if(mobile){
@@ -37,8 +37,12 @@ function check(name,fixture,run,mobile=false){
     p.on('pageerror',e=>errors.push(e.message))
     await p.emulateMedia({reducedMotion:'reduce'})
     try{
+      // Skill items are populated asynchronously, after the document is editable.
+      const skills = usesSkills && p.waitForResponse(res =>
+        res.url() === base + '/api/ai' && res.request().postDataJSON()?.action === 'settings')
       await p.goto(base+'/#/'+route)
       await waitForEditor(p,route.split('?')[0])
+      if(skills) assert.ok((await (await skills).json()).skills.length)
       await run(p,update,async()=>(await api('sync')).doc,api)
       assert.deepEqual(errors,[])
     }finally{await p.context().close()}
@@ -410,7 +414,7 @@ check('BUG-071: a table cell offers page mentions and keeps them after saving',(
 check('BUG-056: removing a skill command repaints inline math and its click handler',()=>{
   const data=prose()
   data.delta.pages.sample.blocks[0].html='Before <span data-bl-equation="1" contenteditable="false">x^2</span> after '
-  return data
+  return {...data,usesSkills:true}
 },async p=>{
   const line=p.locator('#scroll [data-bid="intro"] .rich')
   await line.evaluate(el=>{

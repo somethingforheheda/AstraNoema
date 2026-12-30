@@ -522,7 +522,7 @@ pub fn authenticate(
                 issue(d, &u.id, h, false, "")
             })?
         }
-        "claim" | "setup" | "join" => {
+        "setup" | "join" => {
             if cmd != "join" {
                 ensure(!cfg.secure, 403, "请从本机进行初始化")?;
             }
@@ -537,72 +537,42 @@ pub fn authenticate(
                 400,
                 "显示名称不可包含 @ 或换行",
             )?;
-            if cmd == "claim" {
-                let id = meta(&db, "claim")?;
-                ensure(
-                    found(
-                        &db,
-                        "SELECT 1 FROM users WHERE id=? AND kind='owner'",
-                        [&id],
-                    )?,
-                    409,
-                    "此账号已完成认领",
-                )?;
-                let c = if creds(&db, &id)?.is_some() {
-                    verify(&db, &id, &m["password"])?
+            let c = credentials(&m["password"])?;
+            tx(&mut db, true, |d| {
+                let inv = if cmd == "setup" {
+                    ensure(eligible(d)?, 409, "已完成初始化")?;
+                    None
                 } else {
-                    credentials(&m["password"])?
-                };
-                tx(&mut db, true, |d| {
-                    ensure(
-                        d.execute("DELETE FROM meta WHERE k='claim' AND v=?", [&id])? == 1,
-                        409,
-                        "此账号已完成认领",
-                    )?;
-                    d.execute(
-                        "UPDATE users SET username=?,name=?,salt=?,verifier=?,scheme=? WHERE id=?",
-                        params![login, display, c.0, c.1, c.2, id],
-                    )?;
-                    issue(d, &id, h, false, "")
-                })?
-            } else {
-                let c = credentials(&m["password"])?;
-                tx(&mut db, true, |d| {
-                    let inv = if cmd == "setup" {
-                        ensure(eligible(d)?, 409, "已完成初始化")?;
-                        None
+                    if r.primary() {
+                        crate::site_identity::allow_join(d, &login)?;
                     } else {
-                        if r.primary() {
-                            crate::site_identity::allow_join(d, &login)?;
-                        } else {
-                            crate::site_identity::allow_join(&*reg.primary.db()?, &login)?;
-                        }
-                        Some(invitation(site, d, &m["invite"])?)
-                    };
-                    let kind = inv.as_ref().map_or("owner", |v| v["kind"].s());
-                    let id = uid();
-                    ensure(
-                        !found(d, "SELECT 1 FROM users WHERE username=?", [&login])?,
-                        409,
-                        "账号已经存在",
-                    )?;
-                    d.execute("INSERT INTO users(id,username,name,kind,salt,verifier,scheme,created) VALUES(?,?,?,?,?,?,?,?)",params![id,login,display,kind,c.0,c.1,c.2,now()])?;
-                    if let Some(i) = &inv {
-                        apply_invite(d, i, &id)?;
-                        if !r.ws.is_empty() {
-                            tx(&mut *reg.primary.db()?, true, |p| {
-                                crate::site_identity::allow_join(p, &login)?;
-                                crate::site_accounts::index(p, &id, &r.ws)
-                            })?;
-                        }
+                        crate::site_identity::allow_join(&*reg.primary.db()?, &login)?;
                     }
-                    bump(d)?;
-                    if member(kind) {
-                        crate::store::seed(d, &id)?;
+                    Some(invitation(site, d, &m["invite"])?)
+                };
+                let kind = inv.as_ref().map_or("owner", |v| v["kind"].s());
+                let id = uid();
+                ensure(
+                    !found(d, "SELECT 1 FROM users WHERE username=?", [&login])?,
+                    409,
+                    "账号已经存在",
+                )?;
+                d.execute("INSERT INTO users(id,username,name,kind,salt,verifier,scheme,created) VALUES(?,?,?,?,?,?,?,?)",params![id,login,display,kind,c.0,c.1,c.2,now()])?;
+                if let Some(i) = &inv {
+                    apply_invite(d, i, &id)?;
+                    if !r.ws.is_empty() {
+                        tx(&mut *reg.primary.db()?, true, |p| {
+                            crate::site_identity::allow_join(p, &login)?;
+                            crate::site_accounts::index(p, &id, &r.ws)
+                        })?;
                     }
-                    issue(d, &id, h, false, "")
-                })?
-            }
+                }
+                bump(d)?;
+                if member(kind) {
+                    crate::store::seed(d, &id)?;
+                }
+                issue(d, &id, h, false, "")
+            })?
         }
         _ => return Err(invalid()),
     };

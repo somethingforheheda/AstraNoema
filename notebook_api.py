@@ -1,11 +1,9 @@
-"""Typed, versioned operations for humans, local agents and MCP clients.
+"""Tool schemas and pure in-memory projections for AI proposals and CLI clients.
 
-The browser and these operations commit the same document. Every change is applied
-to a private copy, then atomically committed only if the revision still matches.
+Only the Rust server commits notebook changes.
 """
 import copy
 import datetime as dt
-import hashlib
 import html
 from html.parser import HTMLParser
 import json
@@ -229,7 +227,7 @@ def openapi():
                          '422':{'description':'Incorrect arguments'},
                          '423':{'description':'Page or database is locked'}}}}
     return {'openapi':'3.1.0','info':{'title':'AstraNoema (loopback)','version':'1.4.0'},
-            'servers':[{'url':'http://127.0.0.1:18644'}],'paths':paths}
+            'servers':[{'url':'http://127.0.0.1:29664'}],'paths':paths}
 
 
 class APIError(Exception):
@@ -1580,41 +1578,3 @@ def write_note(doc,name,a,store):
         raise APIError('Unknown operation',404,'unknown_tool')
     p['updated']=now
     return {**page_meta(p),**result}
-
-def operation(store, name, args, max_document):
-    require(name in TOOL_MAP, 'Unknown tool',404,'unknown_tool')
-    check_schema(args,TOOL_MAP[name]['inputSchema'])
-    request_id=args.get('request_id')
-    def receipt():
-        item=store.receipt(request_id)
-        if item is not None:
-            require(item[0]==fingerprint,'This request_id was already used with different arguments.',409,'idempotency_conflict')
-            return {**json.loads(item[1]),'replayed':True}
-        return None
-    if request_id and not args.get('dry_run'):
-        fingerprint=hashlib.sha256(json.dumps([name,args],sort_keys=True,allow_nan=False).encode()).hexdigest()
-        previous=receipt()
-        if previous is not None:
-            return previous
-    head=json.loads(store.read())
-    rev,doc=head['rev'],head['doc'] or new_doc()
-    if name in READS:
-        return {'revision':rev,**read_note(doc,name,args)}
-    require(args.get('if_revision',rev)==rev,'Read the page again before applying this change.',409,'revision_conflict',revision=rev)
-    result=write_note(doc,name,args,store)
-    if max_document:
-        size=len(json.dumps(doc,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode())
-        require(size+1024<max_document,'Workspace metadata is too large',413,'document_limit')
-    if args.get('dry_run'):
-        return {'revision':rev,'dry_run':True,'preview':result}
-    response={'revision':rev+1,**result}
-    memo=(request_id,fingerprint,response) if request_id else None
-    label='API · '+name+(' · '+str(result['title']) if result.get('title') else '')
-    saved,actual=store.write(rev,doc,label,memo)
-    if not saved and request_id:
-        previous=receipt()
-        if previous is not None:
-            return previous
-    require(saved,'Another editor saved a new version. Read again.',409,'revision_conflict',revision=actual)
-    response['revision']=actual
-    return response

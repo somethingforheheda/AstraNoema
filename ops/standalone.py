@@ -23,7 +23,7 @@ EXPORT=re.compile(r'^export (?:async )?(?:function|class|const) ([$\w]+)',re.M)
 REEXPORT=re.compile(r'^export \{([^{}]+)\}[ \t]*$',re.M)
 
 
-def link(settings=None):
+def link():
     done={}
     pending=set()
     output=['"use strict";\nconst modules = Object.create(null);']
@@ -48,13 +48,6 @@ def link(settings=None):
         src=re.sub(r'^export (?=(?:async )?(?:function|class|const) )','',src,flags=re.M)
         if re.search(r'^(import|export) ',src,re.M):
             raise ValueError('Unsupported import or export in '+name)
-        if name=='storage.js':
-            config=settings or {'app':'boundless-notes','mode':'browser','maxFile':0,'maxDocument':0,
-                                'partBytes':0,'delta':False,'version':'1.4.0'}
-            line="const config=await fetch('/mode.json',{cache:'no-store'}).then(r=>r.json())"
-            if src.count(line)!=1:
-                raise ValueError('Mode configuration changed')
-            src=src.replace(line,'const config='+json.dumps(config,sort_keys=True))
         output.extend(['modules['+json.dumps(name)+']=(()=>{',*dependencies,src,'return {'+','.join(sorted(exports))+'};\n})();'])
         done[name]=exports
         pending.remove(name)
@@ -62,9 +55,9 @@ def link(settings=None):
     return '\n'.join(output)
 
 
-def assets(settings=None):
+def assets():
     html=(WEB/'index.html').read_text(encoding='utf-8')
-    script=link(settings)
+    script=link()
     stylesheet='\n'.join((WEB/file).read_text(encoding='utf-8') for file in re.findall(r'<link rel="stylesheet" href="\./([^"]+)">',html))
     if '</script' in script.lower() or '</style' in stylesheet.lower():
         raise ValueError('Unexpected HTML closing tag')
@@ -73,25 +66,6 @@ def assets(settings=None):
         logo='data:'+mime+';base64,'+base64.b64encode((WEB/filename).read_bytes()).decode()
         html=html.replace('href="/'+filename+'?v=2"','href="'+logo+'"').replace('src="./'+filename+'?v=2"','src="'+logo+'"')
     return html,script,stylesheet
-
-
-def web_assets(settings):
-    """Avoid serial module requests on high-latency links. Only public settings are bundled."""
-    html,script,css=assets(settings)
-    files={}
-    def resource(text,suffix):
-        raw=text.encode('utf-8')
-        url='/static/'+hashlib.sha256(raw).hexdigest()[:24]+suffix
-        files[url]=raw
-        return url
-    worker=resource((WEB/'diagram-worker.js').read_text(encoding='utf-8'),'.js')
-    script_url=resource(script.replace("'/diagram-worker.js'", repr(worker)).replace('"/diagram-worker.js"',json.dumps(worker)),'.js')
-    css_url=resource(css,'.css')
-    html=html.replace('<script type="module" src="./app.js"></script>','')
-    html=html.replace('</head>', '  <link rel="stylesheet" href="'+css_url+'">\n'
-                                '  <script defer src="'+script_url+'"></script>\n</head>')
-    files['/']=html.encode('utf-8')
-    return files
 
 
 def generate():

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Rust HTTP server for the existing AstraNoema team database.
+//! AstraNoema server for personal and shared workspaces.
 mod admin;
 mod agent;
 mod agent_bridge;
@@ -18,6 +18,7 @@ mod http;
 mod live;
 mod markdown;
 mod mcp;
+mod merge;
 mod oauth;
 mod overlay;
 mod page_search;
@@ -64,12 +65,21 @@ fn main() {
         .build()
         .expect("runtime");
     if let Err(Problem(code, _)) = rt.block_on(run()) {
-        eprintln!("Team startup or service failure ({code}). Check arguments, paths, assets, worker status and database.");
+        eprintln!("AstraNoema startup or service failure ({code}). Check arguments, paths, assets, worker status and database.");
         std::process::exit(1);
     }
 }
 async fn run() -> Result<()> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--verify-copy") {
+        args.next();
+        let copy = PathBuf::from(args.next().ok_or_else(invalid)?);
+        need(args.next().is_none())?;
+        let registry = site::Registry::new(Site::open(copy, String::new(), false)?);
+        let total = registry.prepare_children(true)?;
+        println!("AstraNoema: verified {total} workspaces");
+        return Ok(());
+    }
     let mut web = 29664u16;
     let mut cli = None;
     let mut origin = String::new();
@@ -149,9 +159,13 @@ async fn run() -> Result<()> {
         socket,
     };
     // A container port is reachable from the bridge even when the published
-    // host port is loopback. Never bootstrap or claim a workspace on this socket.
+    // host port is loopback. Never bootstrap a workspace on this socket.
     let existing_only = secure || container_web;
-    let site = Site::open(data, String::new(), !existing_only)?;
+    // Initialize only an absent or empty directory. A missing database in a
+    // populated volume must never be replaced by a fresh workspace.
+    let initialize = !existing_only
+        && (!data.try_exists()? || std::fs::read_dir(&data)?.next().is_none());
+    let site = Site::open(data, String::new(), initialize)?;
     if existing_only {
         let db = site.db()?;
         need(
@@ -159,10 +173,13 @@ async fn run() -> Result<()> {
                 &db,
                 "SELECT 1 FROM users WHERE kind='owner' AND disabled=0 AND verifier IS NOT NULL",
                 [],
-            )? && !found(&db, "SELECT 1 FROM meta WHERE k='claim'", [])?,
+            )?,
         )?;
     }
     let app = http::App::init(cfg, site)?;
+    if service.is_some() {
+        app.reg.prepare_children(false)?;
+    }
     let stop = tokio_util::sync::CancellationToken::new();
     let web_bind = if container_web {
         "0.0.0.0"
@@ -193,7 +210,7 @@ async fn run() -> Result<()> {
             });
         }
     }
-    println!("AstraNoema Team · Rust · ready");
+    println!("AstraNoema · Rust · ready");
     tokio::select! {_=term.recv()=>(),_=int.recv()=>(),_=tasks.join_next()=>return Err(internal())}
     stop.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(15), async {

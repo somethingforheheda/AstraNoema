@@ -2,12 +2,10 @@
 
 import re
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from threading import Barrier
 
 from conftest import PW, add, connect, post, public
 
-from team import site_registry
 
 DEFAULTS = dict(storageBytes=500 << 20, fileBytes=100 << 20, workspaceLimit=3)
 
@@ -42,11 +40,6 @@ def signup(client, login):
     assert result["ok"] is True
     assert re.fullmatch(r"/w/[a-z0-9]+/", result["redirect"])
     return result["redirect"][:-1]
-
-
-def test_registry_migrations_match():
-    sql = Path(__file__).resolve().parents[2] / "rust/boundless-team/src/site_registry.sql"
-    assert sql.read_text().strip() == site_registry.SCHEMA.strip()
 
 
 def test_default_policy_and_single_use_questions(server):

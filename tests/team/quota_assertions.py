@@ -1,23 +1,13 @@
-"""Team attachment quotas, shared on disk with the Rust server.
-
-Each workspace has its own content store. Charge indexed assets once in that
-store (also if retained for history) and incomplete parts at their actual size.
-A separate owner lock serializes only local file writes, never HTTP streams or
-team database writes. It also works when MCP already holds the team writer.
-"""
+"""Independent fixture checks for persisted attachment usage and owner locks."""
 from __future__ import annotations
 
-import hashlib
-import io
 import re
 import sqlite3
 import stat
 import time
 from contextlib import closing, contextmanager
 
-from server import PART
-
-from .core import Problem, digest, ident, need
+from team.core import Problem, digest, ident, need
 
 _PART = re.compile(r"[a-f0-9]{64}\.part")
 _MAX_AGE = 7 * 86400
@@ -87,25 +77,6 @@ def _indexed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='quota_parts'").fetchone()
 
 
-def _prepare(folder, db):
-    if _indexed(db):
-        return
-    # Keep the counter and the asset row in the very same transaction. Even
-    # compatible older publishers and offline maintenance update the counter.
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("CREATE TABLE quota_parts (uploader TEXT, fp TEXT, PRIMARY KEY(uploader,fp))")
-        db.executemany("INSERT INTO quota_parts VALUES(?,?)", _legacy_parts(folder))
-        db.execute("CREATE TABLE quota_total (bytes INTEGER NOT NULL)")
-        db.execute("INSERT INTO quota_total SELECT COALESCE(SUM(size),0) FROM assets")
-        for action, delta in (("INSERT", "+NEW.size"), ("DELETE", "-OLD.size"),
-                              ("UPDATE OF size", "+NEW.size-OLD.size")):
-            db.execute(
-                f"CREATE TRIGGER quota_{action.split()[0]} AFTER {action} ON assets "
-                f"BEGIN UPDATE quota_total SET bytes=bytes{delta}; END"
-            )
-
-
 def _measure(folder, db, current=None, *, sweep=False):
     if _indexed(db):
         used = db.execute("SELECT bytes FROM quota_total").fetchone()[0]
@@ -170,93 +141,4 @@ def _locked(site, validate):
             guard.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as exc:
             raise Problem("工作区正在更新，请稍后重试", 503) from exc
-        if validate:
-            validate()
-        with primary.db() as db:
-            need(_owner(db, site.workspace_id) == owner, "工作空间已变更", 409)
-            storage, single = _limits(db, owner)
-            folders = [folder for _, folder in _stores(primary, db, owner)] if storage else []
-        with closing(_index(site.store.path.parent)) as index:
-            _prepare(site.store.path.parent, index)
-            yield index, storage, single, folders
-
-
-def _check(site, index, storage, single, folders, total, path=None, data=None):
-    need(not single or total <= single, "单个附件超过此工作空间的大小上限", 413)
-    if not storage:
-        if path is not None and not path.exists():
-            _measure(site.store.path.parent, index, path, sweep=True)
-        return
-    used = 0
-    for folder in folders:
-        if folder == site.store.path.parent:
-            used += sum(_measure(folder, index, path, sweep=True))
-        else:
-            with closing(_index(folder)) as other:
-                _prepare(folder, other)
-                used += sum(_measure(folder, other, path, sweep=True))
-    if used + total > storage:
-        # A small upload has already proved possession of all bytes. Never
-        # trust a chunk fingerprint alone to assert access to an existing file.
-        duplicate = data is not None and index.execute(
-            "SELECT 1 FROM assets WHERE id=? AND size=?",
-            (hashlib.sha256(data).hexdigest(), total),
-        ).fetchone()
-        need(duplicate, "工作空间所有者的附件存储配额不足", 413)
-
-
-def single(site, store, data, mime, validate=None):
-    with _locked(site, validate) as limits:
-        _check(site, *limits, len(data), data=data)
-        store.parts.mkdir(parents=True, exist_ok=True)
-        asset = store.add_asset(io.BytesIO(data), len(data), mime)
-        if len(data) > PART:
-            # MCP may upload more than one browser chunk. A subsequent browser
-            # upload by the same principal can use the normal resume protocol.
-            tree = hashlib.sha256()
-            view = memoryview(data)
-            for off in range(0, len(data), PART):
-                tree.update(hashlib.sha256(view[off:off + PART]).digest())
-            index = limits[0]
-            with index:
-                index.execute("INSERT OR IGNORE INTO completed VALUES(?,?)", (tree.hexdigest(), asset))
-        return asset
-
-
-def _path(site, store, fp):
-    need(store.parts.parent == site.store.parts and ident(store.parts.name)
-         and not store.parts.is_symlink() and _PART.fullmatch(fp + ".part"), "上传目录无效", 400)
-    return store.parts / (fp + ".part")
-
-
-def partial(site, store, fp, start, total, data, mime, validate):
-    path = _path(site, store, fp)
-    with _locked(site, validate) as limits:
-        index = limits[0]
-        need(not path.is_symlink(), "上传目录无效", 400)
-        state = store.partial_info(fp)
-        if state.get("id"):
-            return state
-        whole = data if len(data) == total and not path.exists() else None
-        _check(site, *limits, total, path=path, data=whole)
-        # Track the path before append. If the process stops between fsync and
-        # the response the next check measures the actual on-disk length.
-        key = (store.parts.name, fp)
-        with index:
-            index.execute("INSERT OR IGNORE INTO quota_parts VALUES(?,?)", key)
-        try:
-            return store.partial(fp, start, total, data, mime)
-        finally:
-            if not path.exists():
-                with index:
-                    index.execute("DELETE FROM quota_parts WHERE uploader=? AND fp=?", key)
-
-
-def cancel(site, store, fp, validate):
-    path = _path(site, store, fp)
-    with _locked(site, validate) as (index, *_):
-        need(not path.is_symlink(), "上传目录无效", 400)
-        path.unlink(missing_ok=True)
-        with index:
-            index.execute("DELETE FROM quota_parts WHERE uploader=? AND fp=?", (store.parts.name, fp))
-        return {"offset": 0}
+        yield

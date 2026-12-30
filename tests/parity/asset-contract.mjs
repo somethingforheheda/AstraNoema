@@ -42,8 +42,8 @@ async function startServer() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'boundless-asset-contract-'))
   const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
   for (const k of ['BOUNDLESS_VAULT_KEY', 'BOUNDLESS_AI_URL', 'BOUNDLESS_REMOTE_MCP']) delete env[k]
-  const bin = env.BOUNDLESS_TEAM_BIN
-  const cmd = bin ? [path.resolve(bin), '--root', root, '--lab'] : [env.PYTHON || 'python3', '-B', '-m', 'team']
+  const bin = env.BOUNDLESS_TEAM_BIN || path.join(root, 'rust/target/release/boundless-team')
+  const cmd = [path.resolve(bin), '--root', root, '--lab']
   const child = spawn(cmd[0], [...cmd.slice(1), '--data', dir, '--port', String(port)], {
     env,
     cwd: root,
@@ -72,9 +72,9 @@ async function startServer() {
       assert.equal(child.exitCode, null, 'backend exited early')
       const res = await fetch(origin + '/mode.json', { signal: AbortSignal.timeout(1500) }).catch(() => null)
       if (!res?.ok) continue
-      if (bin) assert.equal(res.headers.get('x-boundless-engine'), 'rust')
+      assert.equal(res.headers.get('x-boundless-engine'), 'rust')
       assert.equal((await res.json()).ready, false)
-      return { origin, dir, isRust: Boolean(bin), stop }
+      return { origin, dir, stop }
     }
     throw new Error('backend unavailable')
   } catch (e) {
@@ -83,7 +83,7 @@ async function startServer() {
   }
 }
 
-function client(origin, isRust) {
+function client(origin) {
   const jar = new Map()
   const raw = async (method, p, { headers = {}, body, expect } = {}) => {
     const reqHeaders = { Origin: origin, 'X-Boundless': '1', ...headers }
@@ -102,7 +102,7 @@ function client(origin, isRust) {
       if (!value || attrs.some((a) => /^max-age=0$/i.test(a))) jar.delete(name)
       else jar.set(name, { value, path: cp })
     }
-    if (isRust) assert.equal(res.headers.get('x-boundless-engine'), 'rust')
+    assert.equal(res.headers.get('x-boundless-engine'), 'rust')
     if (expect !== undefined) assert.equal(res.status, expect, `${method} ${p} -> ${res.status}`)
     const buf = Buffer.from(await res.arrayBuffer())
     return {
@@ -180,7 +180,7 @@ async function checkRejected(cli, url, headers, expect, forbid) {
 test('asset-contract validates HTTP caching, conditional, Range, scope, share and disk guards', async (t) => {
   const srv = await startServer()
   t.after(() => srv.stop())
-  const [owner, member, guest, anon] = Array.from({ length: 4 }, () => client(srv.origin, srv.isRust))
+  const [owner, member, guest, anon] = Array.from({ length: 4 }, () => client(srv.origin))
   const join = async (c, username, inv) => {
     await c.post('join', {
       username,

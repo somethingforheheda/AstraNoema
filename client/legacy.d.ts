@@ -67,7 +67,7 @@ declare module '*/public/state.js' {
     sidebar?: import('./sidebar-layout').Layout
   }
   export interface TeamSession extends Readonly<Pick<Team,
-    | 'admin' | 'public' | 'logout' | 'access' | 'ended' | 'role' | 'canEdit' | 'canNew' | 'currentIdentity'
+    | 'admin' | 'public' | 'aiEnabled' | 'logout' | 'access' | 'ended' | 'role' | 'canEdit' | 'canNew' | 'currentIdentity'
     | 'createPageInSpace' | 'pageArea' | 'bodyPending'
     | 'refresh' | 'saveCacheMeta' | 'flush' | 'undo' | 'signal' | 'updated' | 'resetUI' | 'refreshPlanAccess'
     | 'paint' | 'repaintQuotes' | 'commentReveals' | 'countCurrent' | 'socialEvent'

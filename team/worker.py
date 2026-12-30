@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import uvicorn
 
 from .core import Problem, Site, dump, need
-from .http import app_for
+from .http import worker_routes
 
 
 class Presence:
@@ -142,7 +142,7 @@ def worker_app(site, events, *, mock=False):
         from lab.fake_provider import Fake
 
         site.mock = Fake(step_delay=0.015)
-    return app_for(site, live_factory=lambda ws: Presence(ws, events), ai_only=True)
+    return worker_routes(site, lambda ws: Presence(ws, events))
 
 
 async def serve(args):

@@ -7,13 +7,13 @@ from tests.parity.run_parity import CONTRACT, compare
 
 def runs():
     first = {
-        "label": "python",
+        "label": "first run",
         "cases": [
             {"id": key, "status": "PASS", "detail": dict.fromkeys(fields, True)}
             for key, fields in CONTRACT.items()
         ],
     }
-    return [first, {**deepcopy(first), "label": "rust"}]
+    return [first, {**deepcopy(first), "label": "repeat"}]
 
 
 def test_parity_validates_both_case_sets_and_stable_values():

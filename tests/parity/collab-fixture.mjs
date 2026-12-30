@@ -63,7 +63,7 @@ async function setup(base, browser) {
     await p.emulateMedia({ reducedMotion: 'reduce' })
     await p
       .context()
-      .route('**/*', (r) => (new URL(r.request().url()).origin === base ? r.continue() : r.abort()))
+      .route(url => url.origin !== base, route => route.abort())
     await p.goto(base + '/#/' + id)
     await waitForEditor(p, id)
     return p

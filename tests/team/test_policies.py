@@ -8,7 +8,7 @@ import pytest
 from conftest import add, commit, post, public
 
 from notebook_api import make_block, make_page, text_of
-from server import PART
+PART = 4 * 1024 * 1024
 from team.core import uid
 
 

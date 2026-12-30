@@ -127,9 +127,9 @@ async function boot() {
       const home = siteHome(cfg.siteHome) ? cfg.siteHome : '/'
       // A primary account may still have a separate, pre-registry login
       // in the destination workspace. Never assume the two are the same.
-      const local = workspaceBase && !cfg.siteHome && cfg.ready && !cfg.claim ? () => login(cfg) : undefined
+      const local = workspaceBase && !cfg.siteHome && cfg.ready ? () => login(cfg) : undefined
       if (page) return sharedPageAccess(page, cfg.siteActor, { home, local })
-      if (workspaceBase && home !== workspaceBase + '/' && homeVisit(firstRoute) && !cfg.claim && cfg.ready)
+      if (workspaceBase && home !== workspaceBase + '/' && homeVisit(firstRoute) && cfg.ready)
         return workspaceAccess(cfg.siteActor, { home, local })
     }
     return login(cfg)

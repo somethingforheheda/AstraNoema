@@ -114,7 +114,7 @@ test('2,048-block long document patches paste, type conversion, keyboard move, d
     page.on('pageerror', e => errors.push(e.message))
     await page.setViewportSize({ width: 1376, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.context().route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort())
+    await page.context().route(url => url.origin !== base, route => route.abort())
     try {
       await page.goto(base + '/#/long2048')
       await waitForEditor(page, 'long2048')
@@ -237,7 +237,7 @@ test('short pages (<120), 119->120->119 boundary, and blocks adjacent to columns
     page.on('pageerror', e => errors.push(e.message))
     await page.setViewportSize({ width: 1376, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.context().route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort())
+    await page.context().route(url => url.origin !== base, route => route.abort())
     try {
       // A) Short page + adjacent-to-columns local patching
       await page.goto(base + '/#/short_pg')
@@ -318,7 +318,7 @@ test('2,049-block marquee, drag hit areas and comment pane retain layout and rep
     page.on('pageerror', e => errors.push(e.message))
     await page.setViewportSize({ width: 1376, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.context().route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort())
+    await page.context().route(url => url.origin !== base, route => route.abort())
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Performance.enable')
     const snap = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]))

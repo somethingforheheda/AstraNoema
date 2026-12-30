@@ -4,12 +4,13 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node --test tests/*.test.js && python3 -m unittest discover -s tests",
-    "start": "python3 server.py private --port 18644",
+    "test": "node --test tests/*.test.js tests/team/*.test.mjs && python3 -m pytest -q tests/test_*.py",
+    "start": "rust/target/release/boundless-team",
     "build:engine": "tsc -p tsconfig.engine.json && node ops/engine-build.mjs",
     "build:team": "tsc -p tsconfig.json && tsc -p tsconfig.media.json && node ops/team-build.mjs",
-    "team": "python3 -m team",
-    "test:team": "npm run build:team && node --test tests/team/*.test.mjs && python3 -m pytest -q tests/team",
+    "start:ai": "rust/target/release/boundless-team --ai-python .local/ai/bin/python",
+    "build": "npm run build:engine && npm run build:team && cargo build --release --locked --manifest-path rust/Cargo.toml -p boundless-team",
+    "test:team": "python3 tests/rust_team_compat.py && python3 tests/rust_team_compat.py --ai",
     "test:browser": "node --test --test-concurrency=2 tests/storage-indexeddb.mjs tests/parity/app-lifecycle.mjs tests/parity/search-index.mjs tests/parity/search-persistence.mjs tests/parity/shared-live.mjs tests/parity/page-demand.mjs tests/parity/source-import.mjs tests/parity/workspace-features.mjs tests/parity/typst-preview.mjs tests/parity/site-accounts.mjs tests/parity/publish-preview.mjs tests/parity/guest-navigation.mjs tests/parity/share-invite.mjs tests/parity/share-panel.mjs tests/parity/teamspace-create.mjs tests/parity/teamspace-draft.mjs tests/parity/teamspace-queued.mjs tests/parity/teamspace-link.mjs tests/parity/teamspace-drag.mjs tests/parity/teamspace-settings.mjs tests/parity/source-chooser.mjs tests/parity/ai-chart.mjs tests/parity/motion.mjs tests/parity/shared-database.mjs tests/parity/block-workflows.mjs tests/parity/gesture-final.mjs tests/parity/table-and-sidebar.mjs tests/parity/calendar-range.mjs tests/parity/calendar-feed.mjs tests/parity/database-edits.mjs tests/parity/database-dates.mjs tests/parity/transfer-roundtrip.mjs tests/parity/page-fonts.mjs tests/parity/y-document.mjs tests/parity/collab-editing.mjs tests/parity/collab-attachments.mjs tests/parity/collab-access.mjs tests/parity/chat-resume.mjs tests/parity/plan-review.mjs tests/parity/layouts-and-inbox.mjs tests/parity/workspace-social.mjs tests/parity/comment-spans.mjs tests/parity/workspace-deletion.mjs tests/parity/asset-db.mjs tests/parity/cache-settings.mjs tests/parity/media-cache.mjs tests/parity/media-network.mjs",
     "lab:team": "python3 lab/qa_team.py",
     "bench:team": "python3 lab/team_load.py"

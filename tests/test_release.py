@@ -90,9 +90,6 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(source_artifacts(),[
             f'boundless-notes-{version}.zip', f'boundless-notes-{version}.tar.gz', 'boundless.html',
         ])
-        images=re.findall(r'(?m)^\s*image:\s*boundless-notes:([^\s]+)',source['compose.yaml'].decode())
-        self.assertEqual(images,[version,version])
-
     def test_archive_name_uses_only_a_valid_version(self):
         with TemporaryDirectory() as tmp, patch('ops.package.ROOT', Path(tmp).resolve()):
             path=Path(tmp)/'package.json'
@@ -117,13 +114,13 @@ class TestRelease(unittest.TestCase):
             'rust/Cargo.toml', 'rust/Cargo.lock',
             'tests/containers_check.py', 'tests/team/test_proposal_contract.py',
             'tests/team/test_restore_roundtrip.py', 'tests/team/restore.test.mjs',
-            'Dockerfile.team', 'Dockerfile.team.dockerignore', 'compose.team.yaml',
+            'Dockerfile', '.dockerignore', 'compose.yaml',
             'ops/team-container.sh', 'docs/team-container.md', 'tests/test_team_container.py',
             '.github/workflows/ci.yml', 'docs/benchmarks.md', 'tests/team/test_schedule_contract.py',
             'rust/boundless-team/src/agent.rs', 'rust/boundless-team/src/agent_guard.rs',
             'rust/boundless-team/src/agent_bridge.rs', 'rust/boundless-team/src/agent_history.rs',
             'client/chat-sources.ts', 'client/chat-requests.ts', 'client/chat-session.ts', 'tests/team/chat.test.mjs',
-            'rust/boundless-core/tests/merge_regression.rs',
+            'rust/boundless-team/src/merge.rs',
             'rust/boundless-team/Cargo.toml', 'rust/boundless-team/src/main.rs',
             'rust/boundless-team/src/column_guard_tests.rs', 'rust/boundless-team/src/agent_tests.rs',
             'rust/boundless-team/src/worker_tests.rs', 'tests/team/test_mcp_writes.py', 'tests/team/test_mcp_history.py',
@@ -140,7 +137,7 @@ class TestRelease(unittest.TestCase):
             'rust/boundless-team/src/schema.sql', 'rust/boundless-team/src/tools.json',
             'rust/boundless-team/src/general_access.sql', 'tsconfig.media.json', 'workers/asset-worker.ts',
             'tests/typecheck/check.ts', 'tests/typecheck/client.ts', 'tests/typecheck/editor.ts',
-            'tests/parity/asset-contract.mjs', 'tests/team/test_asset_stream.py',
+            'tests/parity/asset-contract.mjs', 'tests/team/native.py',
             'team/worker.py', 'tests/rust_team_compat.py', 'tests/rust_team_check.py',
             'client/team-cache.ts', 'tests/team/cache.test.mjs', 'tests/team/test_parity_harness.py',
             'tests/parity/__init__.py', 'tests/parity/client.py', 'tests/parity/run_parity.py',
@@ -149,10 +146,10 @@ class TestRelease(unittest.TestCase):
             'tests/parity/browser.mjs', 'tests/parity/bench_frontend.mjs', 'tests/parity/verify_cache_and_sidebar.mjs',
             'tests/team/rust_wire.py', 'lab/team_process.py', 'docs/rust-team.md',
             'rust/boundless-formula/examples/diff_eval.rs',
-            'tests/formula_parity_check.mjs', 'tests/rust_core_check.py',
+            'tests/formula_parity_check.mjs', 'tests/team/worker_fixture.py',
         }
         self.assertEqual(required.difference(dict(manifest())),set())
-        self.assertEqual(required.intersection(dict(manifest(runtime=True))),set())
+        self.assertEqual(required.intersection(dict(manifest(runtime=True))),{"team/worker.py"})
 
     def test_source_archives_match(self):
         source={'boundless-notes/'+name:data for name,data in manifest()}
@@ -233,26 +230,15 @@ class TestRelease(unittest.TestCase):
         build.update({'web/code-block.ts','web/diagram-renderer.ts'})
         assets={'public/code-block.js','public/diagram-renderer.js','public/diagram-worker.js'}
         self.assertEqual((build|assets)-source,set())
-        self.assertEqual(assets-runtime,set())
+        # The Rust browser bundle serves a hashed copy. Offline HTML embeds the renderer.
+        self.assertFalse(assets & runtime)
+        self.assertIn("public/diagram-worker.js", dict(manifest())["ops/team-build.ts"].decode())
         self.assertEqual(build&runtime,set())
-
-    def test_single_user_docker_context_includes_public_assets(self):
-        root = Path(__file__).resolve().parents[1]
-        rules = [r for r in (root / '.dockerignore').read_text().splitlines() if r and not r.startswith('#')]
-        self.assertEqual(rules[0], '**')
-        included = set()
-        for rule in rules[1:]:
-            self.assertTrue(rule.startswith('!') and '**' not in rule)
-            for f in root.glob(rule[1:]):
-                if f.is_file():
-                    included.add(f.relative_to(root).as_posix())
-        assets = {name for name, _ in manifest(runtime=True) if name.startswith('public/')}
-        self.assertEqual(assets - included, set())
 
     def test_runtime_and_static_file(self):
         runtime=dict(manifest(runtime=True))
-        for key in ['server.py','notebook_api.py','ops/standalone.py','ops/__init__.py',
-                    'public/index.html','public/app.js','public/boundless.svg','public/favicon.ico','public/apple-touch-icon.png','LICENSE']:
+        for key in ['team/worker.py','notebook_api.py','team/core.py','requirements-team.txt',
+                    'public/index.html','public/boundless.svg','public/favicon.ico','public/apple-touch-icon.png','LICENSE']:
             self.assertIn(key,runtime)
         self.assertFalse(any(k.startswith(('tests/','docs/')) for k in runtime))
         self.assertEqual(bundle(runtime=True),bundle(runtime=True))
@@ -261,16 +247,16 @@ class TestRelease(unittest.TestCase):
         html=generate()
         self.assertIn('Content-Security-Policy',html)
         self.assertIn("connect-src 'none'",html)
-        self.assertEqual(html.count(runtime['public/diagram-worker.js'].decode('utf-8')),1)
+        self.assertEqual(html.count(dict(manifest())['public/diagram-worker.js'].decode('utf-8')),1)
         for mime in ('image/svg+xml','image/x-icon','image/png'):
             self.assertIn('href="data:'+mime+';base64,',html)
         self.assertNotIn('href="/boundless.svg',html)
         self.assertIn('src="data:image/svg+xml;base64,',html)
         self.assertNotRegex(html,r'<script\s+src=|<link rel="stylesheet"')
-        self.assertIn('"mode": "browser"',html)
-        config,_=json.JSONDecoder().raw_decode(html.split('const config=',1)[1])
-        self.assertEqual(config['version'],boundless.VERSION)
-        self.assertNotIn('"mode": "private"',html)
+        self.assertNotIn("fetch('/mode.json'", html)
+        self.assertNotIn('fetch("/mode.json"', html)
+        self.assertNotIn("team/maintenance.py", runtime)
+        self.assertNotIn("server.py", runtime)
 
     def test_documentation_and_tool_schema(self):
         source=dict(manifest())

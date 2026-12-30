@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [OpenAPI 3.1 定义](openapi.json) · [部署](deploy.md)
 
-在 AI 客户端连接团队版，请先看[远程 MCP 配置提示词与浏览器授权](remote-mcp.md)。
+在 AI 客户端连接站点，请先看[远程 MCP 配置提示词与浏览器授权](remote-mcp.md)。
 
 星念笔记提供命令行、HTTP 工具接口和 MCP。MCP 是 AI 客户端发现和调用工具的协议。此处使用标准输入输出通信。三个入口共用同一套操作和版本检查。
 
@@ -10,10 +10,9 @@
 
 ## 准备
 
-1. 启动私有站点。服务器在远端时，先建立 SSH 本地转发。
-2. 在源码目录执行 `python3 -B boundless.py info`。如果网页尚未打开且库是空的，第一条创建指令可以直接初始化工作区。
-3. 在网页右上角「更多操作」里复制页面 ID。数据库设置与内容块菜单也提供各自的 ID。
-4. 先用只读客户端试运行。浏览器版可通过工作区菜单复制和追加 Markdown，也能用 `.ink` 迁移到私有版。
+1. 登录星念笔记，确认自己在工作区的权限。优先使用[远程 MCP](remote-mcp.md)和浏览器授权。
+2. 本地 CLI 和 stdio 客户端通过回环接口访问 Rust。由客户端的私密环境注入 `BOUNDLESS_TEAM_TOKEN` 和匹配的 `BOUNDLESS_TEAM_PORT`，不要写入仓库。默认本机端口为 29664。启用 HTTPS 时请使用单独的 CLI 端口。
+3. 在源码目录执行 `python3 -B boundless.py info`。在页面右上角复制页面 ID，先用只读操作检查授权范围。
 
 ## 配置 MCP 客户端
 
@@ -22,9 +21,9 @@
 ```json
 {
   "mcpServers": {
-    "boundless": {
+    "astranoema": {
       "command": "python3",
-      "args": ["-B", "/absolute/path/boundless-notes/boundless.py", "--port", "18644", "--read-only", "mcp"]
+      "args": ["-B", "/absolute/path/AstraNoema/boundless.py", "--port", "29664", "--read-only", "mcp"]
     }
   }
 }
@@ -68,7 +67,7 @@ python3 -B boundless.py trash PAGE_ID --rev 18 --dry-run
 python3 -B boundless.py list --trash
 ```
 
-`boundless.py call TOOL JSON` 可以调用全部工具。JSON 为 `-` 时读取标准输入。客户端只连接本机回环地址。端口可以用 `--port` 或 `BOUNDLESS_PORT` 调整。
+`boundless.py call TOOL JSON` 可以调用全部工具。JSON 为 `-` 时读取标准输入。客户端只连接本机回环地址。`--port` 必须与 `BOUNDLESS_TEAM_PORT` 一致。
 
 ## 操作清单
 
@@ -99,22 +98,13 @@ python3 -B boundless.py list --trash
 | `attach_asset` | 将已上传的文件挂到页面或记录的文件列 |
 | `batch` | 在一个版本内提交一组操作。任一步失败则整组取消 |
 
-只读模式提供上表前六个工具。`--read-only` 约束这个客户端进程。能直接访问私有 HTTP 端口的程序仍可调用写入接口。
+只读模式提供上表前六个工具。`--read-only` 约束这个客户端进程。实际的读写权限以服务器上该连接的授权为准。
 
 ## HTTP 接口
 
 所有工具都使用 JSON。请求包含固定的 `X-Boundless: 1` 标头。它用来识别应用请求，不承担身份认证。不要直接把私有端口转发给公网。
 
-```sh
-curl -fsS -H 'X-Boundless: 1' http://127.0.0.1:18644/api/v1/info
-curl -fsS -H 'X-Boundless: 1' http://127.0.0.1:18644/api/v1/tools
-curl -fsS -H 'X-Boundless: 1' http://127.0.0.1:18644/api/v1/openapi.json
-curl -fsS -H 'X-Boundless: 1' -H 'Content-Type: application/json' \
-  --data '{"query":"资料","limit":10}' \
-  http://127.0.0.1:18644/api/v1/tools/search_notes
-```
-
-使用 `POST /api/v1/tools/<tool>` 调用工具。工具的 JSON Schema 也可以用 `python3 -B boundless.py tools` 查看。`python3 -B boundless.py openapi` 可离线输出 OpenAPI 定义。
+对本机令牌接口使用 `Authorization: Bearer` 授权。使用 `POST /api/v1/tools/<tool>` 调用工具。工具的 JSON Schema 也可以用 `python3 -B boundless.py tools` 查看。`python3 -B boundless.py openapi` 可离线输出 OpenAPI 定义。
 
 ### 原子批量写入
 

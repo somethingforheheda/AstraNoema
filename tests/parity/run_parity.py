@@ -1,6 +1,6 @@
-"""Check the public HTTP/WS contracts using isolated Python and Rust services.
+"""Check the public HTTP/WS contracts using the isolated Rust server and AI worker.
 
-python -m tests.parity.run_parity --spawn-both --scale-pages 5000 --out .local/parity.json
+python -m tests.parity.run_parity --spawn --scale-pages 5000 --out .local/parity.json
 External targets must be fresh disposable loopback services. The suite writes test data.
 """
 
@@ -71,7 +71,7 @@ def compare(runs, stages, allow_no_mcp=False):
             if key not in expected or key in seen:
                 reason = "unexpected or duplicate case"
             elif status == "SKIP" and key == "S2-04" and allow_no_mcp:
-                pass  # Both backends must still agree.
+                pass
             elif status != "PASS":
                 reason = status
             elif not all(field in case["detail"] for field in CONTRACT[key]):
@@ -93,11 +93,8 @@ def ephemeral(backend: str, data_dir: Path):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    if backend == "rust":
-        binary = Path(os.environ.get("BOUNDLESS_TEAM_BIN", ROOT / "rust/target/release/boundless-team"))
-        cmd = [str(binary.resolve()), "--root", str(ROOT), "--ai-python", sys.executable]
-    else:
-        cmd = [sys.executable, "-B", "-m", "team"]
+    binary = Path(os.environ.get("BOUNDLESS_TEAM_BIN", ROOT / "rust/target/release/boundless-team"))
+    cmd = [str(binary.resolve()), "--root", str(ROOT), "--ai-python", sys.executable]
     env = os.environ.copy()
     for k in ("BOUNDLESS_VAULT_KEY", "BOUNDLESS_AI_URL", "BOUNDLESS_REMOTE_MCP"):
         env.pop(k, None)
@@ -113,8 +110,7 @@ def ephemeral(backend: str, data_dir: Path):
                 try:
                     res = client.get(url + "/mode.json")
                     if res.status_code == 200:
-                        if backend == "rust":
-                            assert res.headers.get("X-Boundless-Engine") == "rust"
+                        assert res.headers.get("X-Boundless-Engine") == "rust"
                         break
                 except httpx.ConnectError:
                     pass
@@ -208,22 +204,17 @@ def check_restart(url, size, clients, rounds):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--spawn-python", action="store_true")
-    group.add_argument("--spawn-both", action="store_true")
+    group.add_argument("--spawn", action="store_true")
     group.add_argument("--target")
-    group.add_argument("--py")
-    parser.add_argument("--rs")
     parser.add_argument("--stages", default="1,2,3,4")
     parser.add_argument("--scale-pages", type=int, default=1000)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--rounds", type=int, default=10)
-    parser.add_argument("--allow-no-mcp", action="store_true", help="Allow S2-04 skipped on both targets")
+    parser.add_argument("--allow-no-mcp", action="store_true", help="Allow S2-04 skipped")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if not __debug__:
         parser.error("Assertions are required. Do not run with -O.")
-    if bool(args.py) != bool(args.rs):
-        parser.error("Use --py and --rs together.")
     if min(args.scale_pages, args.clients, args.rounds) < 1:
         parser.error("Specify positive counts.")
     selected = args.stages.split(",")
@@ -245,32 +236,31 @@ def main() -> int:
         runs.append(result)
         return result
 
-    if args.spawn_python or args.spawn_both:
-        for label in ["python", "rust"] if args.spawn_both else ["python"]:
-            with tempfile.TemporaryDirectory(prefix="team-parity-") as tmp:
-                path = Path(tmp)
+    if args.spawn:
+        label = "rust"
+        with tempfile.TemporaryDirectory(prefix="team-parity-") as tmp:
+            path = Path(tmp)
+            with ephemeral(label, path) as url:
+                result = run(label, url)
+            if 4 in stages and not result["summary"]["failed"]:
                 with ephemeral(label, path) as url:
-                    result = run(label, url)
-                if 4 in stages and not result["summary"]["failed"]:
-                    with ephemeral(label, path) as url:
-                        check_restart(url, args.scale_pages, args.clients, args.rounds)
-                    result["restart"] = "PASS"
+                    check_restart(url, args.scale_pages, args.clients, args.rounds)
+                result["restart"] = "PASS"
     else:
-        targets = [("target", args.target)] if args.target else [("python", args.py), ("rust", args.rs)]
-        for label, url in targets:
-            parsed = urlsplit(url)
-            if (
-                parsed.scheme != "http"
-                or parsed.hostname not in {"127.0.0.1", "localhost"}
-                or parsed.path not in {"", "/"}
-                or parsed.query
-                or parsed.fragment
-                or parsed.username
-                or parsed.password
-                or not parsed.port
-            ):
-                parser.error("Use a fresh loopback instance with an explicit port.")
-            run(label, url.rstrip("/"))
+        url = args.target
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"127.0.0.1", "localhost"}
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or parsed.username
+            or parsed.password
+            or not parsed.port
+        ):
+            parser.error("Use a fresh loopback instance with an explicit port.")
+        run("target", url.rstrip("/"))
     issues = compare(runs, stages, args.allow_no_mcp)
     for issue in issues:
         print("DIFF", issue)

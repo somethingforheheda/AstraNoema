@@ -1,78 +1,31 @@
-"""Read-only release checks for the configured application endpoints."""
+"""Read the public readiness indicator without credentials or note content."""
+
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import http.client
 import json
-from pathlib import Path
-import sys
 from urllib.parse import urlsplit
-if __package__:
-    from .standalone import web_assets
-else:
-    from standalone import web_assets
+from urllib.request import ProxyHandler, build_opener
 
 
-def verify(url, expected, assets=False):
-    site=urlsplit(url)
-    if site.scheme not in ('https','http') or not site.hostname or site.path not in ('','/') or site.username:
-        raise ValueError('Pass the base URL of this AstraNoema site')
-    if expected=='private' and site.hostname not in ('localhost','127.0.0.1'):
-        raise ValueError('Use the local address of the private service or SSH tunnel')
-    base=Path(__file__).resolve().parents[1]/'public'
-    def get(path,status=200):
-        conn=(http.client.HTTPSConnection if site.scheme=='https' else http.client.HTTPConnection)(
-            site.hostname,site.port,timeout=15)
-        try:
-            conn.request('GET',path,headers={'X-Boundless':'1'})
-            response=conn.getresponse()
-            body=response.read()
-            if response.status!=status:
-                raise ValueError('%s: unexpected HTTP %d' % (path,response.status))
-            return body
-        finally:
-            conn.close()
-    settings=json.loads(get('/mode.json'))
-    if settings.get('app')!='boundless-notes' or settings['mode']!=expected:
-        raise ValueError('Unexpected mode')
-    if expected=='private':
-        rev=json.loads(get('/api/revision'))['rev']
-        schema=json.loads(get('/api/v1/tools'))['tools']
-        if not any(t['name']=='create_page' for t in schema):
-            raise ValueError('Missing note operations')
-        print('private revision',rev,'tools',len(schema))
-    else:
-        for path in ['/api/state','/api/v1/tools','/api/revision','/api/history','/server.py','/data/notebook.sqlite3']:
-            get(path,404)
-        print('browser-only: state, tools, history, source and SQLite routes are absent')
-    bundles=web_assets(settings)
-    if get('/')!=bundles.pop('/'):
-        raise ValueError('App shell differs from local version')
-    for path,contents in bundles.items():
-        if get(path)!=contents:
-            raise ValueError('Bundle mismatch: '+path)
-    print('HTML, CSS and JavaScript bundles verified')
-    if assets:
-        files=sorted(f for f in base.iterdir() if f.suffix in ('.js','.css','.svg','.html','.woff2') and not f.name.startswith('.'))
-        files.append(base/'font-licenses.txt')
-        def identical(f):
-            data=get('/'+f.name)
-            if hashlib.sha256(data).digest()!=hashlib.sha256(f.read_bytes()).digest():
-                raise ValueError('Release mismatch: '+f.name)
-        with ThreadPoolExecutor(4) as pool:
-            list(pool.map(identical,files))
-        print(len(files),'frontend assets match local release')
-    print(expected,settings['version'],'OK')
+def verify(origin):
+    url = urlsplit(origin)
+    if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+            or url.path not in ("", "/") or url.query or url.fragment):
+        raise ValueError("Expected one site origin")
+    endpoint = origin.rstrip("/") + "/mode.json"
+    with build_opener(ProxyHandler({})).open(endpoint, timeout=10) as response:
+        if response.geturl() != endpoint or response.headers.get("X-Boundless-Engine") != "rust":
+            raise ValueError("Unexpected service or redirect")
+        mode = json.load(response)
+    if mode.get("team") is not True or mode.get("ready") is not True or mode.get("lab") is not False:
+        raise ValueError("Workspace not initialized or in lab mode")
+    print("AstraNoema ready (Rust)")
 
 
-if __name__=='__main__':
-    ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--private',help='Private URL on localhost')
-    ap.add_argument('--browser',help='Static-only website URL')
-    ap.add_argument('--assets',action='store_true')
-    args=ap.parse_args()
-    if not args.private and not args.browser:
-        ap.error('Provide --browser and/or --private')
-    for mode in ('private','browser'):
-        if getattr(args,mode):
-            verify(getattr(args,mode),mode,args.assets)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("origin", nargs="?", default="http://127.0.0.1:29664")
+    verify(parser.parse_args().origin)
+
+
+if __name__ == "__main__":
+    main()

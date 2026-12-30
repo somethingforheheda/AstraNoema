@@ -5,7 +5,7 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 from conftest import add, commit, post
-from starlette.testclient import TestClient
+from native import TestClient
 from test_oauth import authorize, exchange, refresh, register
 
 import notebook_api as api

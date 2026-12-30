@@ -12,8 +12,8 @@ from test_remote_mcp import Remote, pages
 from test_site_accounts import action, mode, policy, signup
 
 import notebook_api as api
-from server import PART
-from team.storage_quota import _limits, file_limit, usage
+PART = 4 * 1024 * 1024
+from quota_assertions import _limits, file_limit, usage
 
 
 def owner_id(site):
@@ -81,7 +81,7 @@ def test_single_file_limits_dedupe_and_lowering_preserve_existing(server):
     assert c.post(url, content=b"x").status_code == 413
     assert c.get(url + "/" + a).content == b"12345"
     assert totals(site) == (8, 0)
-    with site.store.connect() as db:
+    with site.attachments.connect() as db:
         assert db.execute("SELECT COUNT(*),SUM(size) FROM assets").fetchone() == (2, 8)
 
 
@@ -146,7 +146,7 @@ def test_chunk_corruption_and_expiry_release_only_temporary_bytes(server):
     assert put(c, url, b"z", total, PART).status_code == 422
     assert totals(site) == (0, 0)
     assert put(c, url, chunk, total).status_code == 200
-    path = site.store.parts / owner_id(site) / (url.rsplit("/", 1)[1] + ".part")
+    path = (site.root / "files/uploads") / owner_id(site) / (url.rsplit("/", 1)[1] + ".part")
     then = time.time() - 8 * 86400
     os.utime(path, (then, then))
     assert c.post("/api/assets", content=b"new").status_code == 200
@@ -188,16 +188,20 @@ def test_concurrent_last_bytes_across_two_owned_stores(server):
 
 
 def test_legacy_store_migrates_bytes_without_touching_existing_files(server):
-    from io import BytesIO
+    import media_store
 
     _, c, site = server
     # Seed the old format before the first metered write, including an
     # interrupted transfer that has no entry in the new parts table.
     original = b"historic"
-    asset = site.store.add_asset(BytesIO(original), len(original), "text/plain")
+    asset = hashlib.sha256(original).hexdigest()
+    relative = media_store.relative(asset, "text/plain")
+    (site.root / "files" / relative).write_bytes(original)
+    with site.attachments.connect() as db, db:
+        db.execute("INSERT INTO assets VALUES(?,?,?,?,?)", (asset, "text/plain", 1, len(original), relative))
     data, tail = b"d" * PART, b"ok"
     url = parts(data, tail)
-    piece = site.store.parts / owner_id(site) / (url.rsplit("/", 1)[1] + ".part")
+    piece = (site.root / "files/uploads") / owner_id(site) / (url.rsplit("/", 1)[1] + ".part")
     piece.parent.mkdir(exist_ok=True)
     piece.write_bytes(data)
     limit = len(original) + PART + len(tail)
@@ -207,7 +211,7 @@ def test_legacy_store_migrates_bytes_without_touching_existing_files(server):
     assert put(c, url, tail, PART + len(tail), PART).status_code == 200
     assert not piece.exists()
     assert totals(site) == (limit, 0)
-    assert b"".join(site.store.segments(asset, 0, len(original) - 1)) == original
+    assert (site.root / "files" / relative).read_bytes() == original
 
 
 def test_owner_default_and_override_are_independent_from_uploader(server):
@@ -268,9 +272,8 @@ def test_two_uploaders_same_fingerprint_cancel_and_revoke_independently(server):
 
 
 def test_http_competes_with_an_independent_store_writer(server):
-    """The native adapter runs HTTP in another process while Python owns the other store."""
-    from team.core import Problem
-    from team.storage_quota import single, usage_all
+    """Two workspaces share one storage quota, even across concurrent requests."""
+    from quota_assertions import usage_all
 
     _, c, site = server
     child = post(c, "workspace-create", name="Other store")["url"]
@@ -281,11 +284,7 @@ def test_http_competes_with_an_independent_store_writer(server):
 
         def local():
             gate.wait(timeout=5)
-            try:
-                single(site, site.store, f"disk{i}".encode(), "text/plain")
-                return 200
-            except Problem as exc:
-                return exc.status
+            return c.post("/api/assets", content=f"disk{i}".encode()).status_code
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             writer = pool.submit(local)
@@ -297,7 +296,7 @@ def test_http_competes_with_an_independent_store_writer(server):
 
 
 def test_public_revocation_while_waiting_on_owner_lock_prevents_publication(server):
-    from team.storage_quota import _locked
+    from quota_assertions import _locked
 
     app, owner, site = server
     pid = post(owner, "sync")["doc"]["home"]
@@ -318,7 +317,7 @@ def test_public_revocation_while_waiting_on_owner_lock_prevents_publication(serv
             post(owner, "link", page=pid, role=0)
         assert incoming.result(timeout=5).status_code in (401, 403, 410)
     assert totals(site) == (0, 0)
-    with site.store.connect() as db:
+    with site.attachments.connect() as db:
         assert not db.execute("SELECT 1 FROM assets").fetchone()
 
 
@@ -433,7 +432,7 @@ def test_storage_audit_deduplication_history_trash_restore_and_permanent_page_de
     commit(client, post(client, "sync"), {a: {**page, "trash": 125}})
     commit(client, post(client, "sync"), {a: None, b: None})
     verify(0, 0, 0, 12)
-    with site.store.connect() as db:
+    with site.attachments.connect() as db:
         assert db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 3
 
 
@@ -511,7 +510,7 @@ def test_storage_audit_neither_sweeps_expired_uploads_nor_counts_published_hardl
     total = PART + len(tail)
     url = parts(chunk, tail)
     fp = url.rsplit("/", 1)[1]
-    path = site.store.parts / owner / (fp + ".part")
+    path = (site.root / "files/uploads") / owner / (fp + ".part")
     assert put(client, url, chunk, total).status_code == 200
     past = time.time() - 8 * 86400
     os.utime(path, (past, past))
@@ -519,9 +518,9 @@ def test_storage_audit_neither_sweeps_expired_uploads_nor_counts_published_hardl
     assert not report["usedBytes"] and report["partialBytes"] == PART
     assert path.stat().st_size == PART
     completed = put(client, url, tail, total, PART).json()["id"]
-    with site.store.connect() as db:
+    with site.attachments.connect() as db:
         relative = db.execute("SELECT path FROM assets WHERE id=?", (completed,)).fetchone()[0]
-        os.link(site.store.path.parent / relative, path)
+        os.link(site.attachments.path.parent / relative, path)
         db.execute("INSERT INTO quota_parts VALUES (?,?)", (owner, fp))
     report = _audit(client, owner)
     assert (report["usedBytes"], report["partialBytes"]) == (total, 0)
@@ -550,12 +549,12 @@ def test_storage_audit_unverified_edges_and_unknown_versions_are_not_repaired(se
     with site.db(True) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 900
         db.execute("PRAGMA user_version=0")
-    with site.store.connect() as index:
+    with site.attachments.connect() as index, index:
         path = index.execute("SELECT path FROM assets WHERE id=?", (attachment,)).fetchone()[0]
         index.execute("UPDATE assets SET path=? WHERE id=?", ("files/inconsistent.bin", attachment))
     uncertain = _audit(client, owner)
     assert uncertain["unverifiedBytes"] == 4 and uncertain["incompleteWorkspaces"] == 1
-    with site.store.connect() as index:
+    with site.attachments.connect() as index, index:
         index.execute("UPDATE assets SET path=? WHERE id=?", (path, attachment))
         index.execute("UPDATE quota_total SET bytes=8")
     uncertain = _audit(client, owner)

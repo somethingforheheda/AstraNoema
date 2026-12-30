@@ -31,9 +31,8 @@ async function startServer() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'boundless-sync-contract-'))
   const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
   for (const k of ['BOUNDLESS_VAULT_KEY', 'BOUNDLESS_AI_URL', 'BOUNDLESS_REMOTE_MCP']) delete env[k]
-  const bin = env.BOUNDLESS_TEAM_BIN
-  const py = env.PYTHON || 'python3'
-  const cmd = bin ? [path.resolve(bin), '--root', root, '--lab'] : [py, '-B', '-m', 'team']
+  const bin = env.BOUNDLESS_TEAM_BIN || path.join(root, 'rust/target/release/boundless-team')
+  const cmd = [path.resolve(bin), '--root', root, '--lab']
   const child = spawn(cmd[0], [...cmd.slice(1), '--data', dir, '--port', String(port)], {
     env,
     cwd: root,
@@ -62,7 +61,7 @@ async function startServer() {
       assert.equal(child.exitCode, null, 'backend exited early')
       const res = await fetch(origin + '/mode.json', { signal: AbortSignal.timeout(1500) }).catch(() => null)
       if (!res?.ok) continue
-      if (bin) assert.equal(res.headers.get('x-boundless-engine'), 'rust')
+      assert.equal(res.headers.get('x-boundless-engine'), 'rust')
       assert.equal((await res.json()).ready, false)
       return { origin, stop }
     }

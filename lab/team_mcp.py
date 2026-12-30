@@ -65,7 +65,7 @@ def test(folder):
 
     with (
         subprocess.Popen(
-            [sys.executable, "-B", "-m", "team", "--port", str(port), "--data", folder],
+            [os.environ.get("BOUNDLESS_TEAM_BIN") or str(ROOT / "rust/target/release/boundless-team"), "--root", str(ROOT), "--port", str(port), "--data", folder],
             cwd=ROOT,
             env={k: v for k, v in os.environ.items() if not k.startswith("BOUNDLESS_")},
             stdout=subprocess.DEVNULL,

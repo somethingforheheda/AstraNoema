@@ -9,8 +9,9 @@ from conftest import ORIGIN, PW, add, connect, post
 from lab.fake_provider import Fake
 from team import automation
 from team.access import account
-from team.core import Actor, Problem, Site, now
-from team.http import app_for
+from native import Site
+from team.core import Actor, Problem, now
+from native import app_for
 from team.usage import guard
 
 

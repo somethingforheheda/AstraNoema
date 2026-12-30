@@ -141,7 +141,7 @@ def inspect_chat(folder, chat):
         raise ValueError("会话 ID 应为 24 位小写十六进制字符")
     file = Path(folder).resolve() / "team.sqlite3"
     if not file.is_file() or file.is_symlink():
-        raise ValueError("没有找到团队版数据文件")
+        raise ValueError("没有找到工作区数据文件")
     db = sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)
     try:
         saved = db.execute("SELECT edited FROM chats WHERE id=?", (chat,)).fetchone()

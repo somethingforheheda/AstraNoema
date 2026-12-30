@@ -9,8 +9,22 @@ from test_oauth import approve, authorize, exchange, refresh, register
 from test_remote_mcp import Remote
 
 import notebook_api as api
-from team.connections import RIGHTS
-from team.remote_mcp import UPLOAD
+RIGHTS = ("read", "search", "create", "update", "delete", "upload")
+UPLOAD = {
+    "name": "upload_attachment",
+    "description": "Upload up to 8 MiB as base64 for an authorized page. Use the returned asset_id in attach_asset to add it to the page. No filesystem access.",
+    "inputSchema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["page_id", "base64", "mime"],
+        "properties": {
+            "page_id": api.IDENT,
+            "base64": {"type": "string"},
+            "mime": {"type": "string", "maxLength": 120},
+        },
+    },
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+}
 
 
 def test_tools_round_trip(server):

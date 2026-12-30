@@ -95,7 +95,7 @@ def check(team, ai):
     with tempfile.TemporaryDirectory(prefix="boundless-container-") as tmp:
         override = Path(tmp) / "test.json"
         command = ["docker", "compose", "-p", name, "--env-file", os.devnull,
-                   "-f", str(ROOT / "compose.team.yaml"), "-f", str(override)]
+                   "-f", str(ROOT / "compose.yaml"), "-f", str(override)]
         def compose(*args, ok=True, timeout=90):
             res = subprocess.run([*command, *args], env=env, capture_output=True, timeout=timeout)
             assert (res.returncode == 0) == ok, (args, res.returncode, res.stderr.decode(errors="replace")[-440:])
@@ -123,7 +123,7 @@ def check(team, ai):
             if cookie:
                 assert mode["authenticated"] and mode["actor"]["kind"] == "owner"
             else:
-                assert mode["ready"] and not mode["claim"]
+                assert mode["ready"]
             assert compose("port", "team", str(port)).strip() == f"127.0.0.1:{port}"
 
         switch(team, "team")

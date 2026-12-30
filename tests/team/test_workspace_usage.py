@@ -8,13 +8,13 @@ import json
 import sqlite3
 
 import pytest
-import starlette.testclient as stc
+import native as stc
 
 from lab.fake_provider import Fake
 from team import automation
-from team.core import Problem, Site, load, now
-from team.http import app_for
-from team.worker import worker_app
+from native import Site
+from team.core import load, now
+from native import app_for
 
 ORIGIN, PW = "http://testserver", "sample-only-local"
 
@@ -160,18 +160,10 @@ def test_legacy_secondary_commit_quarantine_and_post_quarantine_fire(tmp_path):
 
 def test_worker_receipts_authorizer_guard_and_bg_work(tmp_path, monkeypatch):
     site, _app, owner, wid, pfx, prov, page = _env(tmp_path)
-    p_home, p_prov, sdb, native = (
-        _post(owner, "/api/team", "sync")["doc"]["home"],
-        _prov(owner),
-        site.root / "workspaces" / wid / "team.sqlite3",
-        stc.TestClient.__name__ == "Native",
-    )
-    wsite = None if native else Site(site.root, origin=ORIGIN, lab=True)
-    ai_cli = (
-        owner
-        if native
-        else _cli(worker_app(wsite, tmp_path / "live.sock", mock=True), cookies=owner.cookies)
-    )
+    p_home = _post(owner, "/api/team", "sync")["doc"]["home"]
+    p_prov = _prov(owner)
+    sdb = site.root / "workspaces" / wid / "team.sqlite3"
+    ai_cli = owner
     uid_owner = _post(owner, "/api/team", "sync", prefix=pfx)["user"]["id"]
     with sqlite3.connect(sdb) as db:
         db.execute(
@@ -215,56 +207,7 @@ def test_worker_receipts_authorizer_guard_and_bg_work(tmp_path, monkeypatch):
                 "SELECT request FROM receipts WHERE request IN ('tool:keep','ai:keep','edKeep')"
             )
         } == {"tool:keep", "ai:keep", "edKeep"}
-    if native:
-        return
-    child = wsite.manager.resolve(wid)
-    with child.db(True) as db:
-        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
-            db.execute("INSERT INTO receipts VALUES(?,'evil:1','f','{}')", (uid_owner,))
-        with child.live.task_receipts(db), pytest.raises(sqlite3.DatabaseError, match="not authorized"):
-            db.execute("UPDATE receipts SET fingerprint='x' WHERE uid=?", (uid_owner,))
-    aid = _save(ai_cli, pfx, page, prov, "BgWorker")["id"]
-    _post(ai_cli, "/api/ai", "agent-run", prefix=pfx, id=aid)
-    job = automation.pickup(wsite)
-    assert job and job["workspace_id"] == wid
-    # The ASGI fixture has no native supervisor. It must fail closed before
-    # reserving model quota, then send just the job reference for a new run.
-    asyncio.run(automation.work(wsite, job))
-    with child.db() as db:
-        assert db.execute("SELECT status FROM jobs WHERE id=?", (job["id"],)).fetchone()[0] == "failed"
-        assert not db.execute("SELECT 1 FROM model_usage").fetchone()
-        assert not db.execute("SELECT 1 FROM chats").fetchone()
-    with pytest.raises(Problem):
-        child.live.authorize_model(run="unexpected", job=job["id"], version=job["updated"], access=0)
-
-    checks = []
-    def reply(operation, **payload):
-        if operation == "model-access":
-            checks.append(payload)
-            return {"status": 200}
-        return []
-
-    monkeypatch.setattr(child.live, "exchange", reply)
-    _post(ai_cli, "/api/ai", "agent-run", prefix=pfx, id=aid)
-    retry = automation.pickup(wsite)
-    assert retry and retry["id"] != job["id"] and retry["workspace_id"] == wid
-    asyncio.run(automation.work(wsite, retry))
-    assert checks
-    for gate in checks:
-        assert set(gate) == {"run", "job", "version", "access"}
-        assert not gate["run"] and gate["job"] == retry["id"]
-        assert gate["version"] == retry["updated"] and isinstance(gate["access"], int)
-    with child.db() as db:
-        assert (
-            db.execute("SELECT status FROM jobs WHERE id=?", (retry["id"],)).fetchone()[0] == "done"
-            and db.execute("SELECT COUNT(*) FROM chats").fetchone()[0] == 1
-            and db.execute("SELECT COUNT(*) FROM job_notices").fetchone()[0] == 1
-        )
-
-
 def test_slot_wait_and_midflight_pause_reconfig_and_revocation(tmp_path, monkeypatch):
-    if stc.TestClient.__name__ == "Native":
-        pytest.skip("in-process semaphore race test")
     site, app, owner, wid, pfx, prov, page = _env(tmp_path)
     child = site.manager.resolve(wid)
     bob, bob_id, bob_prov = _join_bob(app, owner, pfx, page, role=5)
@@ -407,8 +350,6 @@ def test_secondary_federated_ai_quota_and_billing_isolation(tmp_path):
         _post(bob, "/api/ai", "settings", prefix=pfx)["usage"] >= 1
         and _post(owner, "/api/ai", "settings", prefix=pfx)["usage"] == owner_u
     )
-    if stc.TestClient.__name__ != "Native":
-        assert site.mock.calls[-1][2]["Authorization"] == "Bearer demo-research"
     _commit_home(bob, pfx, "Bob编辑不触发Owner代理")
     _post(bob, "/api/team", "comment", prefix=pfx, page=page, body="@共享代理 请看")
     assert _post(owner, "/api/ai", "agents", prefix=pfx)["jobs"] == []
@@ -548,7 +489,7 @@ def test_primary_reply_ignores_only_registry_removal(tmp_path, permission_change
 
 def test_detach_while_waiting_for_supervisor_stops_model_call(tmp_path, monkeypatch):
     site, _, owner, wid, prefix, _, page = _env(tmp_path)
-    child = site.manager.resolve(wid)
+    child = site.test_worker.manager.resolve(wid)
     removed = []
 
     def detach(**kw):
@@ -561,7 +502,7 @@ def test_detach_while_waiting_for_supervisor_stops_model_call(tmp_path, monkeypa
                     prompt="总结", pages=[page], remember=True)
     assert removed == [1] and "error" in packets[-1]
     assert not site.mock.calls, "detached workspace must not reach the provider"
-    assert child._deleted and wid not in site.manager.sites
+    assert child._deleted and wid not in site.test_worker.manager.sites
     with contextlib.closing(sqlite3.connect(child.path.as_uri() + "?mode=ro", uri=True)) as db:
         assert not db.execute("SELECT 1 FROM model_usage").fetchone()
 
@@ -650,7 +591,7 @@ def test_sourceless_edit_rechecks_while_waiting_for_model(tmp_path, event):
     @asynccontextmanager
     async def slot():
         if event in ("readonly", "read-only-question"):
-            _post(bob, "/api/ai", "prefs", prefix=prefix, defaults={"approval": "readonly"})
+            await asyncio.to_thread(_post, bob, "/api/ai", "prefs", prefix=prefix, defaults={"approval": "readonly"})
         elif event == "demote":
             _post(owner, "/api/team", "role", prefix=prefix, user=user_id, kind="guest")
         elif event == "delete-chat":
@@ -658,7 +599,7 @@ def test_sourceless_edit_rechecks_while_waiting_for_model(tmp_path, event):
                 chat, = db.execute(
                     "SELECT chat FROM ai_attempts WHERE user=? AND status='running'", (user_id,)
                 ).fetchone()
-            _post(bob, "/api/ai", "delete-chat", prefix=prefix, id=chat)
+            await asyncio.to_thread(_post, bob, "/api/ai", "delete-chat", prefix=prefix, id=chat)
         elif event == "grant-change":
             # A change to the access epoch would invalidate a write at submission.
             _post(owner, "/api/team", "grant", prefix=prefix, target=user_id, page=page, role=1)

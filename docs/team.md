@@ -1,27 +1,11 @@
-# 星念笔记 · AstraNoema 团队版部署与使用
+# 星念笔记 · 协作与 AI
 
-原有网址、页面链接、账号和自定义工作空间名称保持不变。主工作空间沿用「墨页」「无界笔记」或「星念 · AstraNoema」默认名称时，界面会显示「星念笔记 · AstraNoema」。旧笔记的标题和正文仍为原文，新空间的欢迎页使用新名称。已安装的目录、数据文件和命令继续使用原有标识。
+在[本机](rust-team.md)或 [Docker](team-container.md) 上启动星念笔记，创建所有者账号即可开始使用。私人页面只向有访问权限的人开放。需要协作时，在页面右上角「分享」中选择成员和权限，或在「设置 → 成员」创建邀请。加入后直接在原工作区编辑。
 
-团队版沿用原编辑器和数据库视图。新增账号、页面授权、实时协作、个人模型与代理。单人服务、离线 HTML 和团队版使用不同的数据入口。单人版的安装、升级和容器脚本仍指向单人版。
+## 先试试示例
 
-Linux 和 macOS 推荐使用 [Rust 团队版](rust-team.md)，也可以[用 Docker 启动团队版](team-container.md)。下面的启动命令面向 Python 团队版。两种服务使用相同的团队数据格式，每份数据只运行一个主服务。
+按[开发指南](../CONTRIBUTING.md)准备好主程序和 Python 测试环境。示例命令会启动 Rust 和模拟模型。
 
-## 从源码运行 Python 团队版
-
-建议使用 Python 3.12、Node.js 24 和 npm。以下命令在源码根目录执行，使用独立环境。
-
-```sh
-python3.12 -m venv .local/venv
-. .local/venv/bin/activate
-python -m pip install -r requirements-team.txt
-npm ci
-npm run build:team
-python -m team --data .local/team-workspace --port 29664
-```
-
-在本机打开 [持久工作区](http://127.0.0.1:29664/)。首次使用时，在本机设置主工作区所有者的账号、显示名和至少 12 个字符的密码。初始设置前请确保只有自己能使用这台机器。不同设备通过 HTTPS 访问的安装需要单独准备反向代理和域名。服务只监听本机回环地址。
-
-### 先试试示例
 
 ```sh
 python lab/qa_team.py --guided --port 29665
@@ -203,60 +187,24 @@ description: 整理周报中的进展和后续行动
 
 ### MCP
 
-团队版沿用 [星念笔记工具](agents.md)。在「设置 → MCP 与连接」点击「复制配置提示词」，发给正在使用的 AI。每位成员用自己的账号登录，选择可用页面、数据库和操作权限。授权按连接独立管理，支持查看最近操作、校验版本、按需确认写入、撤销修改与断开连接。详见[远程 MCP 指南](remote-mcp.md)。
+站点支持 [星念笔记工具](agents.md)。在「设置 → MCP 与连接」点击「复制配置提示词」，发给正在使用的 AI。每位成员用自己的账号登录，选择可用页面、数据库和操作权限。授权按连接独立管理，支持查看最近操作、校验版本、按需确认写入、撤销修改与断开连接。详见[远程 MCP 指南](remote-mcp.md)。
 
-本机或 SSH 脚本可在「高级选项」创建个人令牌，90 天有效。把令牌放进调用进程的安全环境变量 BOUNDLESS_TEAM_TOKEN，把 BOUNDLESS_TEAM_PORT 设为本地团队服务端口，启动命令的端口必须相同。不要把令牌写进仓库。每次调用都会按该账号的最新权限过滤。原单人 MCP 与此服务相互独立。
+本机或 SSH 脚本可在「高级选项」创建个人令牌，90 天有效。把令牌放进调用进程的安全环境变量 BOUNDLESS_TEAM_TOKEN，把 BOUNDLESS_TEAM_PORT 设为本地 CLI 端口，启动命令的端口必须相同。不要把令牌写进仓库。每次调用都会按该账号的最新权限过滤。原单人 MCP 与此服务相互独立。
 
-## 旧数据和备份
 
-网页导入 .ink 会创建独立的个人副本，重新映射页面和数据库 ID，人员与共享权限需要重新分配。要保留原始 ID、旧密码验证器和历史，使用离线迁移工具。在已备份、停止写入的副本上进行。请用自己的路径替换命令中的示例目录。
+## 备份和升级
 
-```sh
-python -m team.maintenance inspect ./old-copy
-python -m team.maintenance migrate ./old-copy ./new-team
-python -m team --data ./new-team --port 29664
-```
-
-工具检查原有笔记、历史版本和附件，目标必须是一个新目录。若登录数据库单独保存，在 inspect 和 migrate 时增加 --access 指向旧 web-access.sqlite3 的安全副本。只有确认旧库从未设置登录密码时才使用 --allow-unclaimed。第一次登录在本机填写新账号名并用原密码认领。原始 gzip 版本仍保留在复制出的附件库里，当前页面的旧版本也会进入逐页历史。历史不赋予新成员额外的阅读权。
-
-团队数据目录中，team.sqlite3 保存页面、授权与版本，files/ 保存附件索引和按内容哈希命名的文件，vault.key 在首次加密写入时生成。可由环境变量 BOUNDLESS_VAULT_KEY 提供经过管理的 Fernet 密钥。**另存加密密钥的安全副本**，缺少它会无法恢复供应商凭据和对话。
-
-```sh
-python -m team.maintenance backup ./new-team ./team-copy
-python -m team.maintenance restore ./team-copy ./recovered-team --vault ./secure-copy/vault.key
-```
-
-备份与恢复使用独立目录，备份不含 vault.key。若从未保存加密的供应商和对话，恢复时可以省略 --vault。恢复后会话、邀请、公开链接、个人 API 令牌及待确认计划失效，自动任务暂停。请保留源数据直到完成核验。
-
-## 需要 HTTPS 时
-
-Rust 团队版请使用[双端口启动参数](rust-team.md)，只将 Web 端口交给反向代理。下方单端口命令适用于 Python 团队版。
-
-此项仅用于完成验收后准备独立站点。先在本机初始化或认领账号。启用 HTTPS 时可为团队服务加上 `--origin https://notes.example.org`，服务仍只监听 127.0.0.1。反向代理需要保留原 Host，支持 /live 和公开链接下的 WebSocket 升级，并对流式响应关闭缓冲。附件上传接口应支持完整的 4 MiB 分片，大文件会分多次上传。代理缓冲上传请求时，建议按分片大小限制单次请求。同步、转写和导入需分别设置合适的请求体上限和超时。日志中不要记录公开链接、认证信息和正文。启用该参数不会自动配置域名、代理、证书或系统服务。
+按[维护指南](deploy.md)保留整个数据目录及各工作区原有密钥。升级沿用原路径。请先在副本上验证恢复。
 
 ## 本地验证
 
-```sh
-python -m pip install -r requirements-team-dev.txt
-npm test
-npm run test:team
-python lab/team_mcp.py
-python lab/team_load.py --clients 10 --pages 1000 --rounds 30
-python lab/team_load.py --clients 10 --pages 10000 --rounds 16
-python lab/qa_team.py --guided --measure --port 29668
-```
-
-并发脚本启动临时回环服务，模拟多个独立账号在同一页面写入并等待所有会话收到授权增量。测量页面在前台键入时显示从输入事件到下一帧回调后的时间。两者分别测网络同步和前端输入，实际体验还受网络、浏览器和页面复杂度影响。
-
-[完整本地验证记录](team-validation.md)包含验收范围、实测延迟和已知限制。
-
-[Agent 选型实测](../lab/agent-bench/README.md)使用四个真实框架和统一模拟上游。需要工具的任务使用 LangGraph 和 Deep Agents。两种团队服务都使用 SQLite WAL，浏览器使用 TypeScript 和 Yjs。Rust 服务通过 Yrs 处理并发富文本修改，Python 服务使用 pycrdt。
+见[测试清单](team-validation.md)。
 
 ### AI 对话排障
 
 在 AI 对话顶部点击「⋯ → 复制会话 ID」。也可以在「对话历史」的更多菜单选择「复制会话 ID」。服务器接收首条请求后就会返回编号。首轮模型调用失败时，在当前窗口重试会沿用编号。全屏、浮窗与侧栏之间切换也会保留编号。新对话使用独立编号。
 
-运维人员在部署目录使用团队版 Python 环境运行以下只读命令，将示例路径与编号换成目标值。
+运维人员在部署目录使用AI 进程的 Python 环境运行以下只读命令，将示例路径与编号换成目标值。
 
 ```sh
 python -m team.chat_trace --data .local/team-workspace 0123456789abcdef01234567

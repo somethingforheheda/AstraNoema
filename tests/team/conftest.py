@@ -4,11 +4,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import pytest
-from starlette.testclient import TestClient
+from native import TestClient
 
 from lab.fake_provider import Fake
-from team.core import Site
-from team.http import app_for
+from native import Site
+from native import app_for
 
 ORIGIN = "http://testserver"
 PW = "sample-only-local"
@@ -88,3 +88,10 @@ def models(server):
     )
     result = request(c, "provider", **cfg)
     return app, c, site, result["providers"][0]["id"]
+
+
+@pytest.fixture(autouse=True)
+def shutdown_native_servers():
+    from native import clean
+    yield
+    clean()

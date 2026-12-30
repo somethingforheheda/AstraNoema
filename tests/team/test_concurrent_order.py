@@ -1,6 +1,6 @@
 """HTTP compatibility for concurrent block edits.
 
-Verifies Python ASGI and Rust boundless-team produce identical behavior on:
+Verifies the native HTTP contract for
 - strict broken-anchor 409 rejection & surviving content protection,
   plus intact-anchor concurrent auto-merges.
 - deterministic same-slot concurrent insertion ordering (theirs before mine)

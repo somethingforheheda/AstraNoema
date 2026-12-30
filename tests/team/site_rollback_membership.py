@@ -63,8 +63,8 @@ def scenario(legacy, legacy_bin, current_bin, folder):
             print(
                 json.dumps(
                     {
-                        "legacy": "native" if legacy_bin else "python",
-                        "current": "native" if current_bin else "python",
+                        "legacy": "rust",
+                        "current": "rust",
                         "rollbackCounts": [2, 2],
                         "afterCounts": [len(seen_from_shared), len(seen_from_private)],
                     }
@@ -77,13 +77,13 @@ def scenario(legacy, legacy_bin, current_bin, folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-root", type=Path, required=True)
-    parser.add_argument("--legacy-bin", type=Path)
-    parser.add_argument("--current-bin", type=Path)
+    parser.add_argument("--legacy-bin", type=Path, required=True)
+    parser.add_argument("--current-bin", type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="boundless-membership-") as tmp:
         scenario(
             args.legacy_root.resolve(),
-            args.legacy_bin.resolve() if args.legacy_bin else None,
-            args.current_bin.resolve() if args.current_bin else None,
+            args.legacy_bin.resolve(),
+            args.current_bin.resolve(),
             Path(tmp).resolve(),
         )

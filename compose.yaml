@@ -1,40 +1,32 @@
-name: boundless-notes
+# Retain the deployed project and volume names when enabling or disabling AI.
+name: boundless-team
 services:
-  private:
-    image: boundless-notes:1.4.0
-    build: .
-    # Linux only. The private application binds to host loopback exclusively.
-    network_mode: host
-    command: ["private", "--port", "18644"]
-    restart: unless-stopped
-    read_only: true
-    cap_drop: ["ALL"]
-    environment:
-      INK_MAX_FILE_BYTES: "${INK_MAX_FILE_BYTES:-0}"
-      INK_MAX_WORKSPACE_BYTES: "${INK_MAX_WORKSPACE_BYTES:-67108864}"
-      INK_DISK_RESERVE_BYTES: "${INK_DISK_RESERVE_BYTES:-134217728}"
-    volumes:
-      - notebook:/srv/boundless/data
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:18644/mode.json', timeout=4).read()"]
-      interval: 40s
-      timeout: 6s
-      retries: 3
-  browser:
-    image: boundless-notes:1.4.0
-    build: .
-    profiles: ["browser"]
-    command: ["browser", "--port", "18643", "--public-bind", "0.0.0.0"]
+  team:
+    image: "${COMPOSE_PROJECT_NAME:-boundless-team}-app:${BOUNDLESS_TEAM_TARGET:-team}"
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: "${BOUNDLESS_TEAM_TARGET:-team}"
     ports:
-      - "${INK_BROWSER_BIND:-127.0.0.1}:${INK_BROWSER_PORT:-18643}:18643"
-    restart: unless-stopped
+      - host_ip: "127.0.0.1"
+        published: "${BOUNDLESS_TEAM_PORT:-29664}"
+        target: ${BOUNDLESS_TEAM_PORT:-29664}
+    environment:
+      BOUNDLESS_TEAM_PORT: "${BOUNDLESS_TEAM_PORT:-29664}"
+      BOUNDLESS_TEAM_ORIGIN: "${BOUNDLESS_TEAM_ORIGIN:-}"
+      BOUNDLESS_REMOTE_MCP: "${BOUNDLESS_REMOTE_MCP:-1}"
+      INK_MAX_FILE_BYTES: "${INK_MAX_FILE_BYTES:-0}"
+      INK_DISK_RESERVE_BYTES: "${INK_DISK_RESERVE_BYTES:-134217728}"
+    user: "65532:65532"
     read_only: true
     cap_drop: ["ALL"]
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:18643/mode.json', timeout=4).read()"]
-      interval: 40s
-      timeout: 6s
-      retries: 3
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+    volumes:
+      - team-data:/var/lib/boundless-team
+    restart: unless-stopped
+    stop_grace_period: 35s
 volumes:
-  notebook:
-
+  team-data:

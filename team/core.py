@@ -1,8 +1,10 @@
-"""Core storage for the opt-in team server. Never opens the legacy data directory."""
+"""Workspace handles for the private AI worker. Rust owns schema creation and upgrades."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import stat
 import json
 import os
 import re
@@ -16,7 +18,37 @@ from threading import Lock
 
 from cryptography.fernet import Fernet
 
-from server import SQLiteFile, Store
+
+class SQLiteFile:
+    """Bind all connections to the original file, including after a lock wait."""
+    def __init__(self, path):
+        self.path = path.absolute()
+        self.identity = self.path.lstat()
+        if not stat.S_ISREG(self.identity.st_mode):
+            raise OSError('Expected a regular database file')
+        # Never let a late read or write create a new database.
+        self.uri = self.path.as_uri() + '?mode=rw'
+
+    def current(self):
+        try:
+            return os.path.samestat(self.identity, self.path.lstat())
+        except OSError:
+            return False
+
+    def check(self):
+        if not self.current():
+            raise FileNotFoundError('Database removed or replaced')
+
+    @contextlib.contextmanager
+    def connect(self, **options):
+        self.check()
+        with contextlib.closing(sqlite3.connect(self.uri, uri=True, **options)) as db:
+            self.check()
+            yield db
+
+
+
+
 
 VIEW, COMMENT, CONTENT, EDIT, FULL = range(1, 6)
 KEY = re.compile(r"^[a-zA-Z0-9_-]{1,120}$")
@@ -101,161 +133,12 @@ class Actor:
         return data
 
 
-SCHEMA = """
-PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
-INSERT OR IGNORE INTO meta VALUES ('access','1'),('name','星念笔记 · AstraNoema');
-CREATE TABLE IF NOT EXISTS users (
- id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
- salt BLOB, verifier BLOB, scheme TEXT, disabled INTEGER DEFAULT 0, created INTEGER,
- prefs TEXT DEFAULT '{}');
-CREATE TABLE IF NOT EXISTS sessions (
- sid TEXT PRIMARY KEY, user TEXT, expires INTEGER, issued INTEGER, share TEXT DEFAULT '', agent TEXT);
-CREATE INDEX IF NOT EXISTS sess_owner ON sessions(user);
-CREATE TABLE IF NOT EXISTS invites (
- hash TEXT PRIMARY KEY, creator TEXT, pid TEXT, kind TEXT, role INTEGER, expires INTEGER, created INTEGER, team TEXT);
-CREATE TABLE IF NOT EXISTS spaces (
- id TEXT PRIMARY KEY, name TEXT, owner TEXT, visibility TEXT, kind TEXT, default_role INTEGER);
-CREATE TABLE IF NOT EXISTS membership (space TEXT,user TEXT,role INTEGER,PRIMARY KEY(space,user));
-CREATE TABLE IF NOT EXISTS space_requests (space TEXT,user TEXT,created INTEGER,PRIMARY KEY(space,user));
-CREATE TABLE IF NOT EXISTS creators (pid TEXT PRIMARY KEY,user TEXT);
-CREATE TABLE IF NOT EXISTS public_discussions (cid TEXT PRIMARY KEY,link TEXT);
-CREATE TABLE IF NOT EXISTS acl (pid TEXT, subject TEXT, role INTEGER, PRIMARY KEY(pid,subject));
-CREATE TABLE IF NOT EXISTS links (
- id TEXT PRIMARY KEY, hash TEXT UNIQUE, creator TEXT, pid TEXT UNIQUE, role INTEGER,
- children INTEGER, records INTEGER, uploads INTEGER, expires INTEGER, created INTEGER, url BLOB);
-CREATE TABLE IF NOT EXISTS web_links (
- id TEXT PRIMARY KEY, hash TEXT UNIQUE, creator TEXT, pid TEXT UNIQUE, role INTEGER NOT NULL CHECK(role=1),
- children INTEGER NOT NULL CHECK(children=0), records INTEGER NOT NULL CHECK(records IN (0,1)),
- uploads INTEGER NOT NULL CHECK(uploads=0), expires INTEGER, created INTEGER, url BLOB);
-CREATE VIEW IF NOT EXISTS access_links AS
- SELECT *, 0 AS general FROM links UNION ALL SELECT *, 1 AS general FROM web_links;
-CREATE TABLE IF NOT EXISTS requests (pid TEXT,user TEXT,created INTEGER,PRIMARY KEY(pid,user));
-CREATE TABLE IF NOT EXISTS pages (
- id TEXT PRIMARY KEY, parent TEXT, dbid TEXT, owner TEXT, space TEXT, inherit INTEGER DEFAULT 1,
- trash INTEGER DEFAULT 0, sort INTEGER, rev INTEGER, data TEXT);
-CREATE INDEX IF NOT EXISTS parent_index ON pages(parent);
-CREATE INDEX IF NOT EXISTS row_index ON pages(dbid);
-CREATE INDEX IF NOT EXISTS sort_index ON pages(sort);
-CREATE INDEX IF NOT EXISTS rev_page_index ON pages(rev);
-CREATE TABLE IF NOT EXISTS dbs (id TEXT PRIMARY KEY, page TEXT, rev INTEGER, data TEXT);
-CREATE INDEX IF NOT EXISTS rev_db_index ON dbs(rev);
-CREATE TABLE IF NOT EXISTS rules (dbid TEXT PRIMARY KEY, data TEXT);
-CREATE TABLE IF NOT EXISTS events (
- rev INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT, stamp INTEGER, label TEXT);
-CREATE TABLE IF NOT EXISTS versions (
- kind TEXT, id TEXT, rev INTEGER, data BLOB, PRIMARY KEY(kind,id,rev));
-CREATE TABLE IF NOT EXISTS rich (
- pid TEXT,bid TEXT,rev INTEGER,epoch INTEGER,state BLOB, PRIMARY KEY(pid,bid,rev));
-CREATE TABLE IF NOT EXISTS receipts (uid TEXT, request TEXT, fingerprint TEXT, result TEXT, PRIMARY KEY(uid,request));
-CREATE TABLE IF NOT EXISTS public_usage (link TEXT,size INTEGER,stamp INTEGER);
-CREATE INDEX IF NOT EXISTS link_usage ON public_usage(link,stamp);
-CREATE INDEX IF NOT EXISTS expired_usage ON public_usage(stamp);
-CREATE TABLE IF NOT EXISTS job_notices (notice TEXT PRIMARY KEY,chat TEXT);
-CREATE TABLE IF NOT EXISTS media (asset TEXT, user TEXT, stamp INTEGER, PRIMARY KEY(asset,user));
-CREATE TABLE IF NOT EXISTS refs (pid TEXT,asset TEXT,PRIMARY KEY(pid,asset));
-CREATE INDEX IF NOT EXISTS asset_index ON refs(asset);
-CREATE TABLE IF NOT EXISTS version_refs (pid TEXT,asset TEXT,rev INTEGER,PRIMARY KEY(pid,asset,rev));
-CREATE INDEX IF NOT EXISTS version_asset_index ON version_refs(asset);
-CREATE TABLE IF NOT EXISTS discussion (
- id TEXT PRIMARY KEY,pid TEXT,author TEXT,bid TEXT,quote TEXT,body TEXT,created INTEGER,
- updated INTEGER,parent TEXT,resolved INTEGER DEFAULT 0,reactions TEXT DEFAULT '{}',proposal TEXT);
-CREATE INDEX IF NOT EXISTS thread_index ON discussion(pid);
-CREATE TABLE IF NOT EXISTS anchors (cid TEXT PRIMARY KEY,pid TEXT,bid TEXT,pos INTEGER);
-CREATE INDEX IF NOT EXISTS anchor_blocks ON anchors(pid,bid);
-CREATE TRIGGER IF NOT EXISTS anchor_cleanup AFTER DELETE ON discussion BEGIN
-    DELETE FROM anchors WHERE cid=OLD.id;
-    DELETE FROM public_discussions WHERE cid=OLD.id;
-END;
-CREATE TABLE IF NOT EXISTS watch (pid TEXT, user TEXT, mode TEXT, PRIMARY KEY(pid,user));
-CREATE TABLE IF NOT EXISTS inbox (
- id TEXT PRIMARY KEY, user TEXT, pid TEXT, cid TEXT, sender TEXT, kind TEXT, created INTEGER,
- seen INTEGER DEFAULT 0, archived INTEGER DEFAULT 0, due INTEGER DEFAULT 0, msg TEXT);
-CREATE INDEX IF NOT EXISTS notify_index ON inbox(user,created);
-CREATE TRIGGER IF NOT EXISTS job_notice_cleanup AFTER DELETE ON inbox BEGIN
-    DELETE FROM job_notices WHERE notice=OLD.id;
-END;
-CREATE TABLE IF NOT EXISTS apikeys (hash TEXT PRIMARY KEY,user TEXT,name TEXT,scope INTEGER,created INTEGER,expires INTEGER);
-CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY,user TEXT,name TEXT,base TEXT,secret BLOB,models TEXT,updated INTEGER);
-CREATE TABLE IF NOT EXISTS ai_prefs (user TEXT PRIMARY KEY,data TEXT);
-CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY,user TEXT,name TEXT,prompt TEXT,options TEXT,edited INTEGER);
-CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY,user TEXT,name TEXT,pinned INTEGER DEFAULT 0,data BLOB,edited INTEGER);
-CREATE TABLE IF NOT EXISTS portrait_images (
-    user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    version TEXT NOT NULL, png BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS ai_page_consent (
-    user TEXT NOT NULL, chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-    pid TEXT NOT NULL, access INTEGER NOT NULL, audience TEXT NOT NULL,
-    PRIMARY KEY(user,chat,pid)
-);
-CREATE TABLE IF NOT EXISTS ai_chat_consent (
-    user TEXT NOT NULL, chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-    revision TEXT NOT NULL, PRIMARY KEY(user,chat)
-);
-CREATE TABLE IF NOT EXISTS ai_attempts (
-    id TEXT PRIMARY KEY, user TEXT NOT NULL, chat TEXT NOT NULL, started INTEGER NOT NULL,
-    mode TEXT NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ai_attempt_chat ON ai_attempts(chat,started);
-CREATE INDEX IF NOT EXISTS ai_attempt_expiry ON ai_attempts(started);
-CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY,user TEXT,created INTEGER,data BLOB);
-CREATE TABLE IF NOT EXISTS ai_chat_offers (plan TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS model_usage (user TEXT,agent TEXT,category TEXT,stamp INTEGER);
-CREATE INDEX IF NOT EXISTS usage_user_index ON model_usage(user,stamp);
-CREATE INDEX IF NOT EXISTS usage_expiry_index ON model_usage(stamp);
-CREATE TABLE IF NOT EXISTS ai_undo (id TEXT PRIMARY KEY,user TEXT,created INTEGER,data BLOB);
-CREATE TABLE IF NOT EXISTS plan_chat (id TEXT PRIMARY KEY,user TEXT,chat TEXT);
-CREATE TABLE IF NOT EXISTS ai_private (pid TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY,user TEXT,name TEXT,settings TEXT,updated INTEGER);
-CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY,agent TEXT,created INTEGER,status TEXT,info TEXT,done INTEGER);
-CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY,user TEXT,action TEXT,target TEXT,stamp INTEGER);
-CREATE TABLE IF NOT EXISTS workspaces (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  icon TEXT DEFAULT '',
-  owner TEXT NOT NULL,
-  created INTEGER NOT NULL
-);
-"""
-
-
 def audit(db, u, action, target):
     db.execute("INSERT INTO log(user,action,target,stamp) VALUES(?,?,?,?)", (u.id, action, target, now()))
 
 
-def registry_access_floor(db, access: int) -> int:
-    """Earliest access before consecutive directory-only changes ending at access."""
-    row = db.execute(
-        "SELECT v FROM meta WHERE k='registry_access_span' AND typeof(v)='text' AND length(v)<=33"
-    ).fetchone()
-    if row and 0 < access < 2**53:
-        start, _, end = row[0].partition(":")
-        if end == str(access) and re.fullmatch("[1-9][0-9]{0,15}", start) and int(start) < access:
-            return int(start)
-    return access
-
-
-def access_changed(db):
-    db.execute("UPDATE meta SET v=CAST(v AS INTEGER)+1 WHERE k='access'")
-
-
 def meta(db, k):
     return db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()[0]
-
-
-def workspace_display_name(db, name):
-    # Alias the old primary default when reading. Never rename stored data
-    # or the names chosen when creating a separate workspace.
-    if not name or (not db.site.workspace_id and name in ("墨页", "无界笔记", "星念 · AstraNoema")):
-        return "星念笔记 · AstraNoema"
-    return name
-
-
-def event(db, user, label):
-    return db.execute(
-        "INSERT INTO events(uid,stamp,label) VALUES(?,?,?)", (user, now(), label[:150])
-    ).lastrowid
 
 
 def current(db):
@@ -267,7 +150,7 @@ class Connection(sqlite3.Connection):
 
 
 class Site:
-    def __init__(self, folder: Path, *, origin: str, lab=False, master_key=None, create=True):
+    def __init__(self, folder: Path, *, origin: str, lab=False, master_key=None):
         self.origin = origin
         self.secure = origin.startswith("https://")
         self.lab = lab
@@ -275,23 +158,17 @@ class Site:
         self.workspace_id = ""
         self.primary = self
         self.manager = None
-        self.remote_mcp = os.environ.get("BOUNDLESS_REMOTE_MCP", "1") != "0" and (
-            lab or self.secure or origin.startswith(("http://127.0.0.1:", "http://localhost:"))
-        )
         self.root = folder
         self.catalog = None
         self.catalog_lock = Lock()
         self._deleted = False
-        if create:
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        else:
-            need(folder.is_dir(), "工作空间不存在", 404)
+        need(folder.is_dir(), "工作空间不存在", 404)
         need(
             not folder.is_symlink()
             and not (folder / "BACKUP").exists()
             and not (folder / "notebook.sqlite3").exists()
             and not (folder / "web-access.sqlite3").exists(),
-            "请指定独立的团队版目录",
+            "请指定独立的工作区目录",
             400,
         )
         self.path = folder / "team.sqlite3"
@@ -299,21 +176,14 @@ class Site:
             not self.path.is_symlink()
             and not (folder / "files").is_symlink()
             and not (folder / "files" / "notebook.sqlite3").is_symlink(),
-            "团队数据必须保存在独立目录中",
+            "工作区数据必须保存在独立目录中",
             400,
         )
-        self.file = SQLiteFile(self.path, create=create)
-        self.store = Store(folder / "files", create=create)
+        self.file = SQLiteFile(self.path)
+        self.attachments = SQLiteFile(folder / "files" / "notebook.sqlite3")
         with self.db() as db:
-            from . import oauth, connections, shared_agents, tool_policy
-
-            if not create:
-                # Only migrate a known team database. Never turn an empty
-                # file left by an interrupted removal into a new workspace.
-                need(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone(),
-                     "工作空间不存在", 404)
-            db.executescript(SCHEMA + oauth.SCHEMA + connections.SCHEMA + tool_policy.SCHEMA)
-            shared_agents.init(db)
+            need(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone(),
+                 "工作空间不存在", 404)
         # The local key is separate from the SQLite database. Deployments may supply a managed secret.
         self.key_lock = Lock()
         self.keyfile = folder / "vault.key"
@@ -333,7 +203,7 @@ class Site:
             ]:
                 row = db.execute("SELECT " + col + " FROM " + name + " LIMIT 1").fetchone()
                 if row:
-                    need(self._box, "需要原密钥才能打开现有团队数据", 400)
+                    need(self._box, "需要原密钥才能打开现有工作区数据", 400)
                     self._box.decrypt(row[0])
 
     @property
@@ -375,8 +245,8 @@ class Site:
             not self._deleted
             and not self.root.is_symlink()
             and self.file.current()
-            and not self.store.path.parent.is_symlink()
-            and self.store.file.current()
+            and not self.attachments.path.parent.is_symlink()
+            and self.attachments.current()
         )
 
     @contextmanager

@@ -1,4 +1,4 @@
-"""Detect explicit notebook edits, bound per-chat consent and preserve unrelated changes on undo."""
+"""Detect explicit notebook edits, bound per-chat consent."""
 
 from __future__ import annotations
 
@@ -6,28 +6,6 @@ import re
 
 from .ai_review import before_append, plain_addition
 from .core import need
-from .workspace import historical, project_page, raw
-
-
-def appended_ids(ops):
-    if not ops or not all(
-        op.get("tool") == "append_markdown" and not op["arguments"].get("after_block_id") for op in ops
-    ):
-        return []
-    return [block for op in ops for block in (op.get("blocks") or [op["block"]])]
-
-
-def stored_card(site, scope, plan_id):
-    # A conversation belongs to exactly one account, even if a page has a public link.
-    row = scope.db.execute(
-        """SELECT c.data FROM plan_chat p JOIN chats c ON c.id=p.chat AND c.user=p.user
-           WHERE p.id=? AND p.user=?""",
-        (plan_id, scope.u.id),
-    ).fetchone()
-    if row:
-        return next(
-            (m["plan"] for m in site.open(row["data"]) if (m.get("plan") or {}).get("id") == plan_id), None
-        )
 
 
 def unreferenced(db, pid, inserted_ids):
@@ -35,69 +13,6 @@ def unreferenced(db, pid, inserted_ids):
         "SELECT bid FROM discussion WHERE pid=? UNION ALL SELECT bid FROM anchors WHERE pid=?", (pid, pid)
     )
     need(not any(r[0] in inserted_ids for r in anchors), "区块已有评论，已保留原内容", 409)
-
-
-def undo_later_append(site, scope, plan_id, data, pid, before):
-    """Subtract an unchanged AI insertion from today's page, never restore a stale page."""
-    problem = "内容或权限已有变化，已保留最新版本"
-    need(
-        before and scope.can_write(pid) and not before.get("db") and not before.get("database"), problem, 409
-    )
-    db = scope.db
-    ids = data.get("appendStarts")
-    if ids is None:
-        # For old receipts the encrypted conversation is the authoritative operation record.
-        card = stored_card(site, scope, plan_id)
-        need(card and card.get("status") == "已执行", problem, 409)
-        ids = appended_ids(card["operations"])
-    need(ids, problem, 409)
-    applied = project_page(scope, historical(db, "pages", pid, data["rev"]))
-    live = project_page(scope, raw(db, "pages", pid))
-    need(
-        not live.get("locked")
-        and not live.get("trash")
-        and all(live.get(k) == applied.get(k) for k in ("title", "parent", "db", "database")),
-        problem,
-        409,
-    )
-    old = before["blocks"]
-    split = next((i for i, b in enumerate(applied["blocks"]) if b["id"] == ids[0]), -1)
-    need(split >= 0 and applied["blocks"][:split] == old[:split], problem, 409)
-    # add_blocks may replace a single empty trailing paragraph.
-    placeholder = old[split:]
-    need(
-        not placeholder
-        or (
-            len(placeholder) == 1
-            and placeholder[0]["type"] == "text"
-            and not placeholder[0].get("html")
-            and not placeholder[0].get("columns")
-        ),
-        problem,
-        409,
-    )
-    inserted = applied["blocks"][split:]
-    inserted_ids = {block["id"] for block in inserted}
-    need(
-        inserted and not inserted_ids.intersection(b["id"] for b in old) and set(ids) <= inserted_ids,
-        problem,
-        409,
-    )
-    blocks = live["blocks"]
-    at = next((i for i, b in enumerate(blocks) if b["id"] == ids[0]), -1)
-    stop = at + len(inserted)
-    need(at >= 0 and blocks[at:stop] == inserted, "AI 新增的区块已有改动，未撤销，已保留最新内容", 409)
-    need(stop == len(blocks) or not blocks[stop].get("depth"), "新增区块下已有子内容，未撤销", 409)
-    unreferenced(db, pid, inserted_ids)
-    # Preserve all later blocks and edits. Don't introduce a second empty paragraph.
-    restore = (
-        placeholder
-        if not (stop < len(blocks) and blocks[stop]["type"] == "text" and not blocks[stop].get("html"))
-        else []
-    )
-    blocks[at:stop] = restore
-    need(blocks, problem, 409)
-    return live
 
 
 # Only the latest request may cause a write. A retry is restricted to a failed

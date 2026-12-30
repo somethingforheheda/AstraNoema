@@ -536,24 +536,10 @@ export class NotebookStore {
   local: IDBDatabase | null = null
   tab: string = ''
   static async open(): Promise<NotebookStore> {
-    const config: unknown = await fetch('/mode.json', { cache: 'no-store' }).then((r) => r.json())
-    if (
-      !isRecord(config) ||
-      typeof config.app !== 'string' ||
-      typeof config.mode !== 'string' ||
-      !['boundless-notes', 'inkstone-notes'].includes(config.app) ||
-      !['private', 'browser'].includes(config.mode)
-    ) {
-      throw Error('工作区入口不可用')
-    }
+    // The browser entrypoint is fully offline. Authenticated workspaces use client/sync.ts.
     const s = new NotebookStore()
-    s.config = config as StoreConfig
-    s.private = config.mode === 'private'
-    try {
-      s.local = await localDatabase()
-    } catch (e) {
-      if (!s.private) throw e
-    }
+    s.config = { app: 'boundless-notes', mode: 'browser', maxFile: 0, maxDocument: 0, partBytes: 0, version: '1.4.0' }
+    s.local = await localDatabase()
     s.tab = uid() as string
     return s
   }
@@ -585,7 +571,6 @@ export class NotebookStore {
     return { rev: meta.rev, edited: meta.edited, label: meta.label || '', doc }
   }
   async load(rev?: number): Promise<NotebookHead> {
-    if (this.private) return parseNotebookHead(await api(rev ? 'history/' + rev : 'state'))
     if (!rev) {
       const sharded = await this.loadShardedHead()
       if (sharded) return sharded
@@ -637,23 +622,11 @@ export class NotebookStore {
       doc,
     }
   }
-  async revision(signal?: AbortSignal): Promise<number> {
-    if (this.private) {
-      const data = await api('revision', { signal })
-      if (!isRecord(data) || typeof data.rev !== 'number' || !Number.isSafeInteger(data.rev) || data.rev < 0) {
-        throw Error('返回数据无效')
-      }
-      return data.rev
-    }
+  async revision(_signal?: AbortSignal): Promise<number> {
     const rev = await this.readStore<unknown>('workspace', 'rev')
     return typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : 0
   }
   async history(): Promise<VersionEntry[]> {
-    if (this.private) {
-      const list = await api('history')
-      if (!Array.isArray(list)) throw Error('返回数据无效')
-      return list as VersionEntry[]
-    }
     const list = await this.readStore<unknown>('workspace', 'history')
     return Array.isArray(list) ? (list as VersionEntry[]) : []
   }
@@ -669,25 +642,6 @@ export class NotebookStore {
     }
     if (!isRecord(doc) || !isRecord(doc.pages) || !isRecord(doc.dbs)) {
       throw Error('工作区文件格式不正确')
-    }
-    if (this.private) {
-      const data =
-        previous && base && this.config.delta ? { base, delta: workspaceDelta(previous, doc), label } : { base, doc, label }
-      const res = await api('state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      })
-      if (!isRecord(res)) throw Error('返回数据无效')
-      if (res.conflict === true) {
-        return typeof res.rev === 'number' && Number.isSafeInteger(res.rev)
-          ? { conflict: true, rev: res.rev }
-          : { conflict: true }
-      }
-      if (typeof res.rev !== 'number' || !Number.isSafeInteger(res.rev) || res.rev < 0) {
-        throw Error('返回数据无效')
-      }
-      return { rev: res.rev }
     }
     const tx = this.requireLocal().transaction(['workspace', 'versions', 'pages', 'dbs'], 'readwrite')
     const end = finished(tx)
