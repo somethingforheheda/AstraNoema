@@ -432,6 +432,55 @@
 
 **预期**　数据库工具栏搜索框应与全局搜索 `⌘K` 一致，在输入法合成期间跳过筛选重绘，待 `compositionend` 确认上屏后再执行查询。
 
+### BUG-037 · P1 · 上传 SVG 矢量图作为图片块、页面封面或数据库附件时，上传成功并计入空间，但预览永久失败并反复重试
+
+2026-12-30 · [1be312a][c-1be312a] · 团队版（Rust / Python）· Chromium · [媒体类型判定](web/media.ts) · [Rust 附件下发](rust/boundless-team/src/files.rs) · [Python 附件下发](server.py)
+
+1. 对照组：在页面插入图片块并上传普通 PNG 图片，确认图片正常渲染。
+2. 在同一页面的图片块上传 `.svg`（`image/svg+xml`）文件；再点击页头「添加封面 → 上传图片」上传 `.svg` 文件；另在数据库「文件与媒体」列上传 `.svg` 文件并点击打开灯箱。
+3. 观察各处的渲染状态、网络响应头及账号附件用量统计。
+
+**实际**　三处上传均返回 `200` 并成功写入页面与计入空间用量，但 Rust 与 Python 后端为防 SVG 脚本执行均将 `/api/assets/<id>` 降级为 `Content-Type: application/octet-stream`、`Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`，导致 Chromium 拒绝在 `<img>` 中解码。而前端 `mediaKind`（`web/media.ts`）仍把 `image/svg+xml` 和 `.svg` 归类为可内联预览的 `image`：图片块、页面封面、数据库缩略图与灯箱均立即报错并进入「正在重试加载 → 预览加载失败」。
+
+**预期**　保持服务端安全降级不变，前端不应把服务端禁止内联渲染的 SVG 当作 `<img>` 渲染；上传至正文或数据库附件列时应自动降级为可下载的文件卡片（`file`），仅接受位图的封面上传入口应提前限制或提示不支持 SVG。
+
+### BUG-038 · P1 · 简单表格单元格内选中文本点击悬浮栏「添加评论」或「建议编辑」，提交必然报 `409`
+
+2026-12-30 · [1be312a][c-1be312a] · 团队版（Rust / Python）· Chromium · [悬浮格式栏](web/rich.ts) · [评论锚定](client/social.ts) · [Rust 讨论校验](rust/boundless-team/src/social.rs) · [Python 讨论校验](team/social.py)
+
+1. 在页面中新建一个普通段落（如「对照组普通段落文本」）和一个 2×2 简单表格（在单元格中输入「单元格评审内容」）。
+2. 对照组：选中普通段落中的「普通段落」，点击悬浮格式栏「添加评论」，输入评论内容并发送，确认返回 `200` 并成功创建引用评论。
+3. 选中简单表格单元格中的「单元格评审内容」，点击悬浮格式栏显示的「添加评论」，在右侧讨论面板输入内容点击「发送」；另一次在面板中切换「建议编辑」并填写替换内容后点击「提交建议」。
+
+**实际**　悬浮栏对 `.simple-edit` 单元格展示「添加评论」按钮，讨论面板也正常打开并提供「建议编辑」入口，但提交评论或建议编辑时 Rust 与 Python 后端均返回 `409`（`选区已更新，请重新选择`）并弹出报错提示。原因是 `table` 区块正文存储在 `b.cells` 而 `b.html` 为空，两端校验均只检索 `b.html`（客户端 `quoteRange` 也仅查询 `.rich`）。
+
+**预期**　要么完整支持简单表格单元格的引用定位与高亮（服务端与客户端均识别单元格坐标和 `b.cells`），要么不在简单表格悬浮栏暴露不可用的带引用评论/建议编辑入口。
+
+### BUG-039 · P1 · `@mention` 提及的目标页面改名后，跨提及文本的引用评论、建议编辑与快捷回应必然报 `409`，且原有引用高亮失效
+
+2026-12-30 · [1be312a][c-1be312a] · 团队版（Rust / Python）· Chromium · [富文本引用渲染](web/rich.ts) · [评论高亮](client/social.ts) · [Rust 讨论校验](rust/boundless-team/src/social.rs) · [Python 讨论校验](team/social.py)
+
+1. 新建页面「旧方案名称Alpha」；在另一页面正文插入包含该页提及的段落「请评审 @旧方案名称Alpha 核心结论」。
+2. 改名前选中整段添加一条引用评论，确认返回 `200` 且正文出现引用高亮（`bl-discussion`）。
+3. 将目标页面重命名为「新方案名称Beta」，刷新引用页，确认正文已自动显示为「请评审 新方案名称Beta 核心结论」。
+4. 检查原有引用评论的正文高亮，再重新选中整段文字分别尝试点击悬浮栏「评论」发送、「添加表情回应」点选表情；对照选中同段未跨提及的尾部文字「核心结论」添加评论。
+
+**实际**　目标页改名后引用页本身未经任何编辑，但原有引用评论的正文高亮立即消失（`CSS.highlights` `bl-discussion` 归零）；随后对包含新标题的选区发起引用评论、建议编辑或快捷表情回应，Rust 与 Python 后端均返回 `409`（`选区已更新，请重新选择`），而同段未跨提及的「核心结论」可正常返回 `200`。原因是前端 `fillRich` 渲染实时目标标题并被 `range.toString()` 采集，而后端仍按存储 `b.html` 里的旧标题做子串校验。
+
+**预期**　服务端校验与客户端高亮锚定应对 `a[data-ref]` 解析目标页当前标题（或按稳定的引用标记对齐），目标页改名后原有引用高亮保持有效，且可正常对包含提及的选区发表引用评论、建议与回应。
+
+### BUG-040 · P2 · 页面小组件设置弹窗中在高度输入框键入非法字符后保存，跳过校验并静默清空原有自定义高度
+
+2026-12-30 · [1be312a][c-1be312a] · 团队版（Rust / Python）· Chromium · [页面小组件设置](web/page-widgets.ts)
+
+1. 在页面插入「时钟」（或「迷你月历」「嵌入网页」）小组件，打开小组件设置弹窗将高度设为 `400` 并保存，确认组件高度生效为 `400px`。
+2. 对照组：再次打开设置弹窗，在高度框输入超出范围的合法数字 `50` 并点击「保存」，确认弹出提示「高度需要在 120 到 1200 像素之间」且弹窗保持打开。
+3. 清空高度框，逐键输入非法数字串 `--5`（此时浏览器将输入框标记为 `validity.badInput = true` 且 `value = ""`），点击「保存」。
+
+**实际**　`web/page-widgets.ts` 使用 `if (height.value && !height.checkValidity())` 校验，`badInput` 时因 `height.value` 为空字符串而直接绕过校验；弹窗静默关闭且无任何错误提示，原有的 `400px` 自定义高度被清空回「自动」并写入服务端。
+
+**预期**　高度校验应同时检查 `height.validity.badInput`（或直接校验 `!height.checkValidity()`），输入无效字符时阻止保存、提示高度范围并保留原配置与当前弹窗。
+
 [baseline]: https://github.com/somethingforheheda/AstraNoema/commit/2966c687062e23b7d79c3ec14e6a4b88c01b452c
 [c-0061c88]: https://github.com/somethingforheheda/AstraNoema/commit/0061c88d289f28405f6b5833c754829b31b3cbb8
 [c-4d3dd37]: https://github.com/somethingforheheda/AstraNoema/commit/4d3dd37615782793db05c5334d19accd197c00aa
@@ -439,3 +488,4 @@
 [c-5c5d12b]: https://github.com/somethingforheheda/AstraNoema/commit/5c5d12b31ec62c9646c7f8fe5ac5402a41b5e7dc
 [c-72f44c8]: https://github.com/somethingforheheda/AstraNoema/commit/72f44c8a92cb7d3f373e2778209cf3e9e18d7122
 [c-3c4835d]: https://github.com/somethingforheheda/AstraNoema/commit/3c4835d3a13c5c16b5a45aa881260b3d71f8ee7d
+[c-1be312a]: https://github.com/somethingforheheda/AstraNoema/commit/1be312af4c423ac67469bb90885b3465d354a94b
