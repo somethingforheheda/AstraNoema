@@ -764,6 +764,55 @@
 
 **预期**　收起某个折叠列表时，应同时清理其子树内所有后代折叠块在 `jumpReveals` 中的临时展开记录，确保重新展开外层时内层恢复其真实的收起状态。
 
+### BUG-064 · P1 · 数据库模板设置双向关联时，模板页自身被写入目标表反向关联并计入汇总与公式
+
+2026-12-30 · [8795c75][c-8795c75] · 团队版（Rust / Python）· Chromium · [单元格写入](web/model.ts) · [关联选择器](web/properties.ts)
+
+1. 建立「项目库」与「任务库」并配置双向关联列（「关联任务」↔「所属项目」）；在项目库中为「关联任务」添加汇总列「任务数」（计数）与公式列 `prop("关联任务").length()`，新建一条空白记录「项目Alpha」（此时关联为空、任务数与公式均为 `0`）。
+2. 在「任务库」点击「新建」右侧下拉箭头 →「新建模板」，命名为「周报模板」，在模板属性栏点击「所属项目」选择「项目Alpha」并关闭侧边预览。
+3. 查看「项目Alpha」的反向关联列、汇总列与公式列，并点击该关联标签；随后再从「周报模板」新建 1 条真实记录「真实任务1」再次查看。
+
+**实际**　`web/model.ts` 的 `setCell()` 同步双向关联镜像时未判断 `!p.template`，编辑模板属性即把模板页自身的 ID 写入 `项目Alpha.props[mirror]`：在任务库尚无任何关联记录时，「项目Alpha」的「关联任务」列就立刻显示标签「周报模板」，「任务数」汇总与公式全部跳变为 `1`，点击标签会直接打开数据库模板页（出现模板编辑横幅）；从该模板新建 1 条真实任务后，「项目Alpha」显示「周报模板」和「真实任务1」共 2 项，汇总与公式均虚高为 `2`。
+
+**预期**　数据库模板仅保存创建新记录时的默认属性预设，在模板上设置双向关联时不应将模板页自身写入目标记录的反向关联列，也不应被目标表的关联展示、汇总或公式计入；仅在依据该模板真正新建记录时才建立双向链接。
+
+### BUG-065 · P1 · 从回收站永久删除子页面后，原父页未补空段落且未归一化分栏，导致父页变为零区块或残留半屏空白幽灵列
+
+2026-12-30 · [8795c75][c-8795c75] · 团队版（Rust / Python）· Chromium · [回收站清理](web/model.ts) · [回收站界面](web/navigation.ts)
+
+1. 场景甲（唯一子页块）：新建父页，使其正文仅含 1 个子页面块「唯一子页」（例如将唯一段落「转换为 → 子页面」）。进入该子页（或从侧边栏菜单）点击「移到回收站」，再打开「工作区工具 → 回收站」对其点击「永久删除」并确认，刷新后回到原父页。
+2. 场景乙（分栏内子页块）：新建父页并建立两栏布局，左栏放子页面块「左栏子页」，右栏放文本块「右栏保留正文」。同样通过子页菜单/侧边栏移到回收站，再在回收站中「永久删除」该子页，刷新后回到原父页。
+
+**实际**　`web/model.ts` 的 `purgePage()` 仅执行 `other.blocks = other.blocks.filter(b => !refers(b))`，既未在 `blocks` 被清空时补回默认空文本块，也未调用 `normalizeColumnGroups()`：场景甲中服务器持久化了 `blocks: []`（长度 `0`），刷新后原父页正文区高度为 `0`、DOM 中无任何 `.block` 与可编辑区域；场景乙中（子页在回收站时左栏已为空白占位）永久删除后剩余右栏文本块永久残留 `columns` 与 `side: 1`，页面渲染出一个左侧宽 321px 空白、右侧 321px 放正文的残缺 `.columns-2` 幽灵双栏（对照组：在父页编辑器中通过区块菜单「删除 → 移到回收站」删除同样的唯一子页或左栏子页时，`web/blocks.ts` 的 `removeBlocks()` 会自动补入空文本块并拆解单边分栏）。`purgeDatabase()` 移除引用块时存在相同遗漏。
+
+**预期**　`purgePage()` 与 `purgeDatabase()` 清理其他页面上的失效引用块后，应与编辑器删块逻辑保持一致：执行 `normalizeColumnGroups(other.blocks)` 拆解单边分栏，且在普通页面 `blocks` 为空时自动补回一个空文本块。
+
+### BUG-066 · P1 · 只读日历同步（`.ics`）拒绝合法的零时长活动（`DTEND` 等于 `DTSTART` 或 `DURATION:PT0S`），与省略 `DTEND` 行为不一致
+
+2026-12-30 · [8795c75][c-8795c75] · 团队版（Rust / Python）· Chromium · [日历解析](web/calendar-feed.ts)
+
+1. 准备包含零时长里程碑/提醒活动的标准 iCalendar 文件（`.ics`）：
+   - 文件甲：同一活动包含 `DTSTART:20260601T090000Z` 与 `DTEND:20260601T090000Z`（许多日历导出器对 0 分钟提醒/截止点使用该格式）。
+   - 文件乙：同一活动包含 `DTSTART:20260601T090000Z` 与 `DURATION:PT0S`。
+   - 对照文件丙：完全相同的活动但省略 `DTEND` 与 `DURATION`，仅保留 `DTSTART:20260601T090000Z`。
+2. 依次打开「更多操作 → 导入 → 只读日历同步」，选择上述文件并点击「预览同步」。
+
+**实际**　`web/calendar-feed.ts` 的 `duration()` 对显式 `DTEND` 要求 `length > 0`、对 `DURATION` 要求 `!span.days && !span.exact` 抛错；文件甲与文件乙均直接报错「活动的日期、时区或结束时间无效。」导致整份日历无法导入。而对照文件丙（省略 `DTEND`）能正常通过预览并生成 1 条 `start === end` 的零时长日程（`instance()` 本身已支持 `last === first` 的零时长活动）。
+
+**预期**　对于带时间的零时长活动，显式 `DTEND == DTSTART` 与 `DURATION:PT0S` 应与省略 `DTEND` 一致被视为合法的零时长日程正常导入，而不应整份拒绝 `.ics` 文件。
+
+### BUG-067 · P1 · 只读日历同步（`.ics`）解析省略 `BYMONTH` 的年度重复规则（`RRULE:FREQ=YEARLY;BYMONTHDAY=N`）时误展开为全年每月重复
+
+2026-12-30 · [8795c75][c-8795c75] · 团队版（Rust / Python）· Chromium · [日历重复规则](web/calendar-feed.ts)
+
+1. 准备一份包含年度全天重复活动的 `.ics` 文件：`DTSTART;VALUE=DATE:20260315`、`DTEND;VALUE=DATE:20260316`、`RRULE:FREQ=YEARLY;BYMONTHDAY=15`（依据 RFC 5545 §3.3.10，未显式指定 `BYMONTH` 时默认沿用 `DTSTART` 的月份 3 月）。
+2. 打开「更多操作 → 导入 → 只读日历同步」，将日期范围设为 `2026-01-01` 至 `2026-12-31`，点击「预览同步」。
+3. 作为对照，分别用 `RRULE:FREQ=YEARLY` 与 `RRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15` 重复预览。
+
+**实际**　`web/calendar-feed.ts` 的 `repeats()` 中判断 `frequency === 'YEARLY' && !months.length && !monthDays.length && !weekdays.length && m !== month` 过滤月份时，因 `monthDays` 非空而跳过了月份限制，遍历全年 12 个月并在每个月的 15 日均产出实例：2026 年内预览生成了 **`新增 10`** 条日程（`2026-03-15`、`2026-04-15`、……直至 `2026-12-15`），把一年一次的纪念日错误展开为每月重复。对照组 `RRULE:FREQ=YEARLY` 与显式 `BYMONTH=3;BYMONTHDAY=15` 均正常仅预览 **`新增 1`** 条（`2026-03-15`）。
+
+**预期**　`FREQ=YEARLY` 搭配 `BYMONTHDAY` 且未指定 `BYMONTH` 时，应按 RFC 5545 默认继承 `DTSTART` 所在月份（3 月），仅在每年 3 月 15 日生成 1 条日程。
+
 [baseline]: https://github.com/somethingforheheda/AstraNoema/commit/2966c687062e23b7d79c3ec14e6a4b88c01b452c
 [c-0061c88]: https://github.com/somethingforheheda/AstraNoema/commit/0061c88d289f28405f6b5833c754829b31b3cbb8
 [c-4d3dd37]: https://github.com/somethingforheheda/AstraNoema/commit/4d3dd37615782793db05c5334d19accd197c00aa
@@ -776,3 +825,4 @@
 [c-9030e3b]: https://github.com/somethingforheheda/AstraNoema/commit/9030e3b22c6eb9a02fc86b1f50d197c4ab26af8b
 [c-3c94b03]: https://github.com/somethingforheheda/AstraNoema/commit/3c94b030ebe04a9c1191f6a00ed3011acd82ad2b
 [c-4f5ca00]: https://github.com/somethingforheheda/AstraNoema/commit/4f5ca0070db6ac4faa5a4dff4577de3a40426c48
+[c-8795c75]: https://github.com/somethingforheheda/AstraNoema/commit/8795c75a4a8b709c4e5a9dc3f0412c59c771cc88
