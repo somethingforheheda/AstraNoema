@@ -137,8 +137,9 @@ await withWorkspace(async (url, browser) => {
     })
     try {
       await page.emulateMedia({ reducedMotion: 'reduce' })
-      await page.context().route('**/*', route => {
-        if (new URL(route.request().url()).origin === url) return route.continue()
+      // Only intercept off-site requests here. Native same-origin requests can
+      // be cancelled during a page switch while a move response is held.
+      await page.context().route(target => target.origin !== url, route => {
         errors.push('external request')
         return route.abort()
       })
