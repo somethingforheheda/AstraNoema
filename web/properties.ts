@@ -7,7 +7,7 @@ import {resolveFileDestination} from './uploads.js'
 import {filteredView} from './view-filters.js'
 import {formattedDate,numberLabel} from './db-query.js'
 import {clockPart,reversedRange} from './calendar-range.js'
-import {compileFormula,analyzeFormula,renameFormulaReferences,functionCatalog,inspectFormulaCaret} from './formula.js'
+import {isStyledText,compileFormula,analyzeFormula,renameFormulaReferences,functionCatalog,inspectFormulaCaret} from './formula.js'
 import {$,h,div,span,btn,ib,grow,icon,input,field,select,checkbox,pageIcon,tag,item,label,line,note,toggle,modal,modalHead,closeModal,pop,dismiss,pos,confirmAction,toast,copyText,L,pref,stop,submenu} from './ui.js'
 import {mediaPicker,mediaKind,previewNode,fileList,lightbox,sendFiles} from './media.js'
 
@@ -247,6 +247,28 @@ export function formatNumber(v:unknown,c?:Column){
 }
 const stringValues=(v:unknown):v is string[]=>Array.isArray(v)&&v.every(x=>typeof x==='string')
 const mediaValues=(v:unknown):v is MediaRef[]=>Array.isArray(v)&&v.every(x=>x&&typeof x==='object')
+// Build only known elements. Formula text is never parsed as markup.
+function formulaOutput(value:unknown):ChildNodeInput{
+  if(Array.isArray(value))return value.map((item,i)=>[i?', ':'',formulaOutput(item)])
+  if(!isStyledText(value))return stringify(value)
+  return value.runs.map(run=>{
+    let node=span('',run.text)
+    for(const key of run.styles){
+      switch(key){
+        case 'b': node=h('strong','',node);break
+        case 'i': node=h('em','',node);break
+        case 'u': node=h('u','',node);break
+        case 's': node=h('s','',node);break
+        case 'c': node=h('code','formula-code',node);break
+        default: {
+          const color=key.split('_')[0]
+          if(colors.includes(color))node=span('color-'+color+(key.endsWith('_background')?' bg-mark':' fg-mark'),node)
+        }
+      }
+    }
+    return node
+  })
+}
 export function cellContent(ctx:PropertyContext,p:Page,c:Column,options:CellOptions = {}){
   const doc=S.doc
   if(!doc)return null
@@ -285,6 +307,8 @@ export function cellContent(ctx:PropertyContext,p:Page,c:Column,options:CellOpti
     return num
   }
   if(typeof v==='boolean')return icon(v?'checkSquare':'square',16)
+  if((c.type==='formula'||c.type==='rollup')&&(isStyledText(v)||Array.isArray(v)))
+    return span('cell-text',formulaOutput(v))
   const text=stringify(v)
   if(['formula','rollup'].includes(c.type)&&text.startsWith('⚠ '))return span('cell-text danger',icon('alert',15),' ',text.slice(2))
   return span('cell-text',text)
@@ -1122,7 +1146,8 @@ function formulaDialog(ctx:PropertyContext,c:Column){
     try{
       const v=preview&&S.doc?value(S.doc,preview,{...c,formula:src}):''
       const warn=analysis.diagnostics.find(d=>d.severity==='warning')
-      result.textContent=(preview?L('预览 · ','Preview · ')+title(preview)+' → '+(stringify(v)||L('空','Empty')):L('语法检查通过','Valid expression'))+(warn?'  ·  ⚠ '+warn.message:'')
+      result.replaceChildren(span('',preview?[L('预览 · ','Preview · ')+title(preview)+' → ',
+        stringify(v)?formulaOutput(v):L('空','Empty')]:L('语法检查通过','Valid expression'),warn?'  ·  ⚠ '+warn.message:''))
     }catch(e){
       result.classList.add('danger')
       result.textContent=title(preview)+' · '+(e instanceof Error?e.message:String(e))

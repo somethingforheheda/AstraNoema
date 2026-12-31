@@ -127,7 +127,8 @@ jobs:
             tests/team/test_tool_policy.py::test_revocation_narrowing_and_batch_escape \
             tests/team/rust_wire.py::test_real_websocket_blocks_only_conflicting_changes
           BOUNDLESS_TEST_AI=1 python tests/rust_team_compat.py \
-            tests/team/test_maintenance.py::test_worker_exposes_only_ai_routes_in_existing_workspaces \
+            tests/team/test_maintenance.py::test_worker_exposes_only_expected_routes_in_existing_workspaces \
+            tests/team/test_calendar_feed.py \
             tests/team/rust_wire.py::test_worker_sees_live_edits_and_notifies_on_commit \
             tests/team/test_ai.py::test_plan_undo_cannot_overwrite_a_later_edit \
             tests/team/test_proposal_contract.py::test_two_tabs_concurrent_approve_same_plan_applies_once

@@ -612,7 +612,14 @@ export class Sync {
     document.body.classList.add('bl-team')
     if (this.public) document.body.classList.add('bl-anon')
     if (!this.info.canCreate) document.body.classList.add('bl-limited')
-    window.boundlessName = (id) => this.info.people.find((p) => p.id === id)?.name || '成员'
+    window.boundlessPerson = (id) => {
+      if (!this.session.live || this.public) return
+      const entry = this.info.people.find(person => person.id === id)
+      if (!entry) return
+      const email = entry.email || entry.username || ''
+      return { name: entry.name, email: /^[^\s@]+@[^\s@]+$/.test(email) ? email : '' }
+    }
+    window.boundlessName = (id) => window.boundlessPerson?.(id)?.name || '成员'
     window.addEventListener('beforeunload', (e) => {
       if (this.session.live && (this.dirty || this.pending || S.uploads)) {
         this.saveDraft(true)
@@ -657,10 +664,16 @@ export class Sync {
     const list = head.workspaces
     void this.cache?.prune(list, () => this.session.live && this.info.workspaces === list, membershipAsOf(head))
   }
+  private invalidatePeople() {
+    for (const db of Object.values(S.doc.dbs)) {
+      if (db.columns.some(c => c.type === 'person')) invalidateDB(db, S.doc)
+    }
+  }
   updateInfo(data: Snapshot) {
     if (!this.session.live) return
     syncOwner.acknowledge(data.rev)
     if (data.full) {
+      if (this.info && !same(this.info.people, data.people)) this.invalidatePeople()
       if (config.sharedLive === 1 && this.access !== data.access && this.socket) {
         const previous = this.socket
         previous.close()
@@ -1666,6 +1679,7 @@ export class Sync {
               const { user, people } = me
               const changed = this.info.user.portrait !== user.portrait
               this.info.user = user
+              if (!same(this.info.people, people)) this.invalidatePeople()
               this.info.people = people
               this.searchIndex.invalidate()
               if (changed) S.render('nav')

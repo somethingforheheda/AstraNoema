@@ -153,14 +153,14 @@ def test_backup_includes_child_attachments_and_uses_each_workspaces_key(server, 
     assert not (tmp_path / "corrupt").exists()
 
 
-def test_worker_exposes_only_ai_routes_in_existing_workspaces(server, tmp_path):
+def test_worker_exposes_only_expected_routes_in_existing_workspaces(server, tmp_path):
     from team.worker import worker_app
 
     _, _, site = server
     app = worker_app(site, tmp_path / "unused.sock")
     assert {route.path for route in app.routes} == {
         prefix + "/api/" + action
-        for prefix in ("", "/w/{ws}") for action in ("ai", "extract", "transcribe")
+        for prefix in ("", "/w/{ws}") for action in ("ai", "extract", "transcribe", "calendar")
     }
     assert all(route.methods == {"POST"} for route in app.routes)
 

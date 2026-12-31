@@ -493,7 +493,7 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
         64 << 20
     } else if r.path.starts_with("/api/assets") || r.path.starts_with("/api/uploads/") {
         PART
-    } else if r.path.starts_with("/oauth/") {
+    } else if r.path.starts_with("/oauth/") || r.path == "/api/calendar" {
         16384
     } else if matches!(
         r.path.as_str(),
@@ -544,7 +544,7 @@ async fn handle(app: Arc<App>, cli: bool, req: Request) -> Result<Response> {
     }
     if matches!(
         r.path.as_str(),
-        "/api/ai" | "/api/transcribe" | "/api/extract"
+        "/api/ai" | "/api/transcribe" | "/api/extract" | "/api/calendar"
     ) {
         if !post {
             return Err(bad_method());

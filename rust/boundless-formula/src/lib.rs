@@ -10,6 +10,7 @@ pub mod eval;
 pub mod graph;
 pub mod lexer;
 pub mod parser;
+mod text;
 pub mod value;
 
 #[cfg(test)]

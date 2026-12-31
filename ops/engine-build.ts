@@ -70,14 +70,16 @@ async function main(): Promise<void> {
       write: false,
       format: 'esm',
       target: ['es2022', 'safari16.4'],
-      external: ['./*.js'],
       minify: false,
       keepNames: true,
       legalComments: 'none',
     })
     const raw = result.outputFiles[0].text
     const banner = `// Auto-generated from ${item.in} by ops/engine-build.ts. Do not edit directly.\n`
-    const normalized = banner + normalizeForStandalone(raw, item.out)
+    const notice = item.out === 'public/db-formula.js'
+      ? '/* RE2JS\n' + fs.readFileSync(path.join(ROOT, 'node_modules/re2js/LICENSE'), 'utf8').trim() + '\n*/\n'
+      : ''
+    const normalized = banner + notice + normalizeForStandalone(raw, item.out)
     fs.writeFileSync(path.join(ROOT, item.out), normalized, 'utf-8')
     console.log(`built ${item.out} (${(Buffer.byteLength(normalized) / 1024).toFixed(1)} KB)`)
   }

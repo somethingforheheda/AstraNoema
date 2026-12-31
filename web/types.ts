@@ -390,6 +390,7 @@ declare global {
   var boundlessActor: string | undefined
   var boundlessPref: string | undefined
   var boundlessName: ((id: string) => string) | undefined
+  var boundlessPerson: ((id: string) => {name:string,email?:string} | undefined) | undefined
 }
 
 // Document changes go through change/undo/replaceWorkspace or a validated
@@ -526,6 +527,7 @@ export interface TeamSession {
   readonly access: number
   readonly info: TeamSessionInfo
   readonly aiEnabled?: boolean
+  readCalendarFeed?(url: string, signal: AbortSignal): Promise<string>
   readonly ai: TeamAIExtension
   readonly searchIndex?: TeamSearchIndex
   cachedFile?(id: string): Promise<{ blob: Blob; signal: AbortSignal } | null>

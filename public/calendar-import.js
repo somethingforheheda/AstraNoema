@@ -12,7 +12,10 @@ function handles() {
   if (!owner) throw notReady();
   let map = sessions.get(owner);
   if (!map) sessions.set(owner, map = /* @__PURE__ */ new Map());
-  for (const [id, saved] of map) if (!saved.owns()) map.delete(id);
+  for (const [id, saved] of map) if (!saved.owns()) {
+    saved.stop();
+    map.delete(id);
+  }
   return map;
 }
 const scope = () => JSON.stringify([location.origin, S.team ? ["team", S.team.info.workspace?.id || "", S.team.info.user.id] : [S.store?.private ? "server" : "browser", window.boundlessPath || ""]]);
@@ -110,6 +113,96 @@ async function save(preview, check) {
   if (receipt) await receipt.exclusive(apply);
   else await apply();
 }
+const refreshInterval = 15 * 60 * 1e3;
+function remember(id, file, auto, whole) {
+  const map = handles();
+  map.get(id)?.stop();
+  map.delete(id);
+  if (!file) return;
+  const owns = sessionOwner(), controller = new AbortController();
+  const { signal } = controller;
+  let timer = 0, running = false, next = Date.now() + refreshInterval;
+  const stop = () => {
+    controller.abort();
+    window.clearInterval(timer);
+    entry.active = false;
+  };
+  const entry = { file, owns, whole, active: auto, stop };
+  map.set(id, entry);
+  const forget = () => {
+    stop();
+    if (map.get(id) === entry) map.delete(id);
+  };
+  window.addEventListener("bl:end", forget, { once: true, signal });
+  if (!auto) return;
+  function check() {
+    if (signal.aborted || !owns() || !S.doc || map.get(id) !== entry || S.team?.public || S.team?.paused) throw notReady();
+  }
+  async function refresh() {
+    if (!owns()) {
+      forget();
+      return;
+    }
+    if (running || signal.aborted || document.hidden || Date.now() < next || S.disconnected || S.status !== "saved" || document.querySelector("#dialog > *") || navigator.onLine === false) return;
+    running = true;
+    try {
+      check();
+      const host = S.doc.pages[id];
+      if (!host || host.trash) {
+        forget();
+        return;
+      }
+      const { key, active, from, to, zone } = calendarDetails(host);
+      if (!active) {
+        forget();
+        return;
+      }
+      const prior = await complete(key, check);
+      if (!prior || prior.host.id !== id) throw calendarConflict();
+      const before = snapshot(prior);
+      const latest = await entry.file.getFile(signal);
+      check();
+      const text = await readUtf8Text(latest, "", calendarBytes);
+      check();
+      const feed = readCalendar(text, { from, to, zone });
+      const name = prior.db.title;
+      if (await calendarKey(scope(), feed.identity, name, feed.name) !== key) throw calendarMismatch();
+      check();
+      const plan = await planCalendar(key, name, prior, feed, whole, L);
+      check();
+      if (snapshot(current(key)) !== before) throw calendarConflict();
+      if (!plan.changed) return;
+      if (S.status !== "saved" || document.querySelector("#dialog > *")) return;
+      await save({ plan, key, before, disconnect: false }, check);
+      if (S.pageId === id && !S.peekId) S.render();
+      toast(L("\u65E5\u5386\u81EA\u52A8\u66F4\u65B0", "Calendar refreshed") + " \xB7 " + summary(plan));
+    } catch {
+      if (!owns()) {
+        forget();
+        return;
+      }
+      if (signal.aborted) return;
+      stop();
+      toast(L("\u5DF2\u6682\u505C\u65E5\u5386\u81EA\u52A8\u66F4\u65B0\uFF0C\u8BF7\u5728\u300C\u66F4\u65B0\u65E5\u5386\u300D\u4E2D\u6838\u5BF9\u6765\u6E90\u4E0E\u6743\u9650\u3002", "Automatic calendar updates paused. Check the source and access in Update calendar."));
+    } finally {
+      running = false;
+      next = Date.now() + refreshInterval;
+    }
+  }
+  timer = window.setInterval(() => void refresh(), 6e4);
+  document.addEventListener("visibilitychange", () => void refresh(), { signal });
+  window.addEventListener("online", () => void refresh(), { signal });
+}
+function subscription(address) {
+  const url = address.trim();
+  if (!/^(https|webcal):\/\//i.test(url)) throw Error(L("\u8BF7\u586B\u5199 HTTPS \u6216 webcal \u65E5\u5386\u76F4\u94FE\u3002", "Enter an HTTPS or webcal calendar URL."));
+  const team = S.team;
+  return { remote: true, async getFile(signal) {
+    if (!team?.readCalendarFeed || team !== S.team) throw notReady();
+    const text = await team.readCalendarFeed(url, signal || new AbortController().signal);
+    return new File([text], "calendar.ics", { type: "text/calendar" });
+  } };
+}
 function summary(plan) {
   const { added, updated, cancelled, removed, stale } = plan;
   return [
@@ -153,11 +246,27 @@ function openCalendarImport(file, target) {
   const from = input(details?.from || year + "-01-01", L("\u5F00\u59CB\u65E5\u671F", "Start date"), null, { type: "date" });
   const to = input(details?.to || year + 1 + "-12-31", L("\u7ED3\u675F\u65E5\u671F", "End date"), null, { type: "date" });
   const whole = h("input", { type: "checkbox" });
+  const automatic = h("input", { type: "checkbox" });
+  const autoRow = h(
+    "label",
+    "calendar-import-check",
+    automatic,
+    L("\u672C\u6B21\u4F1A\u8BDD\u81EA\u52A8\u66F4\u65B0\uFF08\u9875\u9762\u53EF\u89C1\u65F6\u6BCF 15 \u5206\u949F\uFF09", "Auto-update every 15 minutes while this tab is visible")
+  );
+  autoRow.hidden = true;
+  const address = input(
+    "",
+    L("\u65E5\u5386\u8BA2\u9605\u5730\u5740", "Calendar feed URL"),
+    null,
+    { type: "password", autocomplete: "off", spellcheck: false, placeholder: "https://\u2026 / webcal://\u2026", maxlength: 4096 }
+  );
+  const controller = new AbortController();
   const fileName = div("calendar-import-source");
   const picker = window;
   let busy = false, cancelled = false, raw = "", handle;
   const dialog = modal([modalHead(caption), body, footer], { title: caption, cls: "calendar-import", width: 550, close: () => {
     cancelled = true;
+    controller.abort();
   } });
   function check() {
     if (cancelled || !owns() || !dialog.isConnected) throw new DOMException("Cancelled", "AbortError");
@@ -195,18 +304,28 @@ function openCalendarImport(file, target) {
     check();
     raw = "";
     handle = void 0;
+    autoRow.hidden = true;
+    automatic.checked = false;
     fileName.textContent = "";
     const text = await readUtf8Text(file2, file2.name, calendarBytes);
     check();
     const info = calendarInfo(text);
     if (!target) label.value = safeLabel(info.name || file2.name.replace(/\.ics$/i, ""));
-    fileName.textContent = file2.name + (info.name ? " \xB7 " + info.name : "");
+    fileName.textContent = (capability?.remote ? L("\u5DF2\u8BFB\u53D6\u8BA2\u9605", "Feed loaded") : file2.name) + (info.name ? " \xB7 " + info.name : "");
     raw = text;
     handle = capability;
+    address.value = "";
+    autoRow.hidden = !handle;
+    const saved = target && handles().get(target.id);
+    if (saved && saved.file === handle) {
+      automatic.checked = saved.active;
+      whole.checked = saved.whole;
+    }
   }
   async function reread(selected) {
     let latest;
-    try {
+    if (selected.remote) latest = await selected.getFile(controller.signal);
+    else try {
       latest = await selected.getFile();
     } catch {
       throw Error(L("\u6587\u4EF6\u5DF2\u79FB\u52A8\u6216\u8BFB\u53D6\u6743\u9650\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002", "File moved or access expired. Select it again."));
@@ -223,18 +342,33 @@ function openCalendarImport(file, target) {
       const [selected] = await picker.showOpenFilePicker({ multiple: false, types: [{ description: "iCalendar", accept: { "text/calendar": [".ics"] } }] });
       if (selected) await reread(selected);
     }), "btn border") : null;
+    const online = S.team?.readCalendarFeed && S.team.aiEnabled !== false;
+    const urlTools = online ? div(
+      "calendar-import-link",
+      field(L("\u65E5\u5386\u8BA2\u9605\u5730\u5740", "Calendar feed URL"), address),
+      btn("link", L("\u8BFB\u53D6\u8BA2\u9605", "Read feed"), () => task(() => reread(subscription(address.value))), "btn border")
+    ) : null;
+    const pause = saved?.active ? btn("pause", L("\u6682\u505C\u81EA\u52A8\u66F4\u65B0", "Pause auto-update"), () => {
+      remember(target.id, saved.file, false, saved.whole);
+      automatic.checked = false;
+      form();
+      message(L("\u81EA\u52A8\u66F4\u65B0\u5DF2\u6682\u505C\u3002", "Automatic updates paused."));
+    }, "btn border") : null;
     body.replaceChildren(
-      note(L("\u4ECE\u65E5\u5386\u5E94\u7528\u6216\u516C\u5F00\u8BA2\u9605\u9875\u4E0B\u8F7D .ics\u3002\u661F\u5FF5\u7B14\u8BB0\u53EA\u8BFB\u53D6\u4F60\u9009\u62E9\u7684\u6587\u4EF6\uFF0C\u786E\u8BA4\u540E\u4FDD\u5B58\u5230\u79C1\u6709\u65E5\u5386\u3002", "Download an .ics file from your calendar app or a public feed. Review it before saving to a private calendar.")),
+      note(online ? L("\u8BFB\u53D6\u8BA2\u9605\u6216\u9009\u62E9 .ics \u6587\u4EF6\uFF0C\u9884\u89C8\u540E\u4FDD\u5B58\u5230\u79C1\u6709\u65E5\u5386\u3002", "Read a feed or choose an .ics file, then preview and save to a private calendar.") : L("\u9009\u62E9 .ics \u6587\u4EF6\uFF0C\u9884\u89C8\u5E76\u786E\u8BA4\u540E\u4FDD\u5B58\u5230\u79C1\u6709\u65E5\u5386\u3002", "Choose an .ics file, then review and save to a private calendar.")),
+      ...urlTools ? [urlTools, note(L("\u5DE5\u4F5C\u533A\u670D\u52A1\u5668\u901A\u8FC7 HTTPS \u8BFB\u53D6\u65E5\u5386\u3002\u5730\u5740\u53EA\u4FDD\u7559\u5230\u6B64\u6807\u7B7E\u9875\u5237\u65B0\u6216\u5173\u95ED\u3002", "The workspace server reads an HTTPS feed. The address is held only in this tab until reload."))] : [],
       div(
         "calendar-import-tools",
         selectFile,
         keep,
-        saved ? btn("history", L("\u91CD\u8BFB\u6587\u4EF6", "Read file again"), () => task(() => reread(saved.file)), "btn border") : null
+        saved ? btn("history", saved.file.remote ? L("\u91CD\u8BFB\u8BA2\u9605", "Read feed again") : L("\u91CD\u8BFB\u6587\u4EF6", "Read file again"), () => task(() => reread(saved.file)), "btn border") : null,
+        pause
       ),
       fileName,
+      autoRow,
       field(L("\u65E5\u5386\u540D\u79F0", "Calendar name"), label),
       field(L("\u663E\u793A\u65F6\u533A", "Display time zone"), zone),
-      note(L("\u4F7F\u7528 IANA \u65F6\u533A\uFF0C\u4F8B\u5982 Asia/Shanghai\u3002\u5168\u5929\u6D3B\u52A8\u6309\u539F\u59CB\u65E5\u671F\u663E\u793A\u3002", "Use an IANA time zone such as Asia/Shanghai. All-day events keep their dates.")),
+      note(L("\u4F8B\u5982 Asia/Shanghai \u6216 UTC+08:00\u3002\u5168\u5929\u6D3B\u52A8\u4FDD\u7559\u539F\u65E5\u671F\u3002", "Use a zone like Asia/Shanghai or UTC+08:00. All-day events keep their dates.")),
       div("calendar-import-range", field(L("\u5F00\u59CB\u65E5\u671F", "Start date"), from), field(L("\u7ED3\u675F\u65E5\u671F", "End date"), to)),
       h("label", "calendar-import-check", whole, L("\u8FD9\u662F\u5B8C\u6574\u5BFC\u51FA\uFF0C\u5C06\u8303\u56F4\u5185\u7F3A\u5C11\u7684\u6D3B\u52A8\u6807\u4E3A\u5DF2\u79FB\u9664", "Full export. Mark missing events in this range as removed.")),
       note(L("\u9ED8\u8BA4\u589E\u91CF\u66F4\u65B0\u3002\u53D6\u6D88\u6216\u79FB\u9664\u7684\u6D3B\u52A8\u4ECD\u53EF\u5728\u5386\u53F2\u8868\u4E2D\u67E5\u770B\u3002", "Updates are incremental by default. Cancelled and removed events remain in history."))
@@ -249,6 +383,7 @@ function openCalendarImport(file, target) {
     body.scrollTop = 0;
   }
   async function review(disconnect) {
+    if (!disconnect && address.value.trim()) await reread(subscription(address.value));
     if (!disconnect && !raw) throw Error(L("\u8BF7\u5148\u9009\u62E9\u65E5\u5386\u6587\u4EF6\u3002", "Choose a calendar file first."));
     const name = safeLabel(label.value);
     const feed = disconnect ? void 0 : readCalendar(raw, { zone: zone.value.trim(), from: from.value, to: to.value });
@@ -289,6 +424,7 @@ function openCalendarImport(file, target) {
       if (entries.length > 80) body.append(note(L("\u9884\u89C8\u524D 80 \u6761\u3002", "Showing the first 80 entries.")));
       if (feed.warnings.includes("dedup")) body.append(note(L("\u5DF2\u6309\u6807\u8BC6\u548C\u7248\u672C\u5408\u5E76\u91CD\u590D\u6D3B\u52A8\u3002", "Duplicate entries were merged by ID and revision.")));
       if (feed.warnings.includes("components")) body.append(note(L("\u5FFD\u7565\u4E86\u5F85\u529E\u4E8B\u9879\u7B49\u975E\u6D3B\u52A8\u5185\u5BB9\u3002", "Non-event components, such as to-dos, were skipped.")));
+      if (handle && automatic.checked) body.append(note(L("\u786E\u8BA4\u540E\uFF0C\u6B64\u6807\u7B7E\u9875\u5C06\u5728\u53EF\u89C1\u65F6\u6BCF 15 \u5206\u949F\u6309\u5F53\u524D\u8303\u56F4\u81EA\u52A8\u540C\u6B65\u3002", "After confirmation, this tab will sync this range every 15 minutes while visible.")));
       if (whole.checked) body.append(note(L("\u5DF2\u9009\u62E9\u5B8C\u6574\u5BFC\u51FA\u3002\u4EC5\u6807\u8BB0\u6B64\u65E5\u671F\u8303\u56F4\u5185\u7684\u7F3A\u5931\u6D3B\u52A8\u3002", "Full export selected. Missing entries will be marked only within these dates.")));
       body.append(note(L("\u53EA\u4FDD\u5B58\u65E5\u7A0B\u3001\u65F6\u95F4\u3001\u5730\u70B9\u548C\u63CF\u8FF0\u3002\u9644\u4EF6\u3001\u53C2\u4E0E\u8005\u548C\u63D0\u9192\u4E0D\u4F1A\u5BFC\u5165\u3002", "Save event details, times, locations and descriptions. Skip attachments, attendees and alarms.")));
     }
@@ -305,8 +441,7 @@ function openCalendarImport(file, target) {
         check();
         const data = current(key);
         if (!data || data.host.id !== plan.host.id) throw calendarConflict();
-        if (disconnect || !handle) handles().delete(data.host.id);
-        else handles().set(data.host.id, { file: handle, owns });
+        remember(data.host.id, disconnect ? void 0 : handle, automatic.checked, whole.checked);
         const view = data.host.blocks[1].views?.find((v) => v.layout === "calendar");
         const start = String(first?.props.icalStart || dayKey());
         if (view && (!before || plan.write.length)) S.month[view.id] = /* @__PURE__ */ new Date(start.slice(0, 7) + "-01T12:00:00");

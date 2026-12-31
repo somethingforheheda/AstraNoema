@@ -11,6 +11,7 @@ export type Person = {
   name: string
   kind: string
   username?: string
+  email?: string
   disabled?: boolean
 }
 export type Space = {
@@ -174,7 +175,7 @@ function headers(id?: string) {
   if (id) result['X-Actor'] = id
   return result
 }
-type JsonRoute = '/api/team' | '/api/ai' | '/api/site'
+type JsonRoute = '/api/team' | '/api/ai' | '/api/site' | '/api/calendar'
 type TextRoute = '/api/extract' | '/api/transcribe'
 
 type SharedRead = (text: string, signal?: AbortSignal) => Promise<Response | undefined> | undefined

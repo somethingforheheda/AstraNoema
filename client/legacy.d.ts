@@ -578,6 +578,7 @@ interface Window {
   boundlessActor?: string
   boundlessPref: string
   boundlessName: (id: string) => string
+  boundlessPerson?: (id: string) => {name: string; email?: string} | undefined
 }
 declare module '*.css'
 declare module '*/public/search-rank.js' {

@@ -1,3 +1,4 @@
+.formula-code{font-family:var(--mono);background:var(--hover);padding:1px 4px;border-radius:4px}
 /* Embedded views use the reading column. Full database pages own their viewport. */
 .b-database{margin-top:7px;margin-inline:0;padding:0;font:14px/1.45 var(--sans);--overshoot:max(0px,calc((100cqw - var(--measure))/2 - 38px))}
 .full .b-database,.column .b-database{--overshoot:0px}

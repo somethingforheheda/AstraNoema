@@ -72,6 +72,12 @@ pub fn is_known_builtin(name: &str) -> bool {
             | "trim"
             | "substring"
             | "slice"
+            | "test"
+            | "match"
+            | "style"
+            | "unstyle"
+            | "name"
+            | "email"
             | "replace"
             | "replaceAll"
             | "contains"
@@ -302,21 +308,27 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
             let (a, b) = slice_bounds(args, s.chars().count(), name == "substring");
             Ok(Value::Str(s.chars().skip(a).take(b - a).collect()))
         }
-        "replace" => {
-            let s = arg_or_null(args, 0).scalar();
-            let from = arg_or_null(args, 1).scalar();
-            let to = arg_or_null(args, 2).scalar();
-            Ok(Value::Str(s.replacen(&from, &to, 1)))
-        }
-        "replaceAll" => {
-            let s = arg_or_null(args, 0).scalar();
-            let from = arg_or_null(args, 1).scalar();
-            let to = arg_or_null(args, 2).scalar();
-            if s.encode_utf16().count().saturating_mul(to.encode_utf16().count()) > 1_000_000 {
-                return Err(FormulaError::runtime("结果过长"));
-            }
-            Ok(Value::Str(s.replace(&from, &to)))
-        }
+        "name" | "email" => match arg_or_null(args, 0) {
+            Value::Person {
+                name: label, email, ..
+            } => Ok(Value::Str(
+                if name == "name" { label } else { email }.clone(),
+            )),
+            Value::Null => Ok(Value::Str(String::new())),
+            Value::Str(s) if s.is_empty() => Ok(Value::Str(String::new())),
+            _ => Err(FormulaError::runtime("需要人员")),
+        },
+        "style" | "unstyle" => crate::text::style(
+            arg_or_null(args, 0),
+            args.get(1..).unwrap_or_default(),
+            name == "unstyle",
+        ),
+        "test" | "match" | "replace" | "replaceAll" => crate::text::regex_fn(
+            name,
+            &arg_or_null(args, 0).scalar(),
+            &arg_or_null(args, 1).scalar(),
+            &arg_or_null(args, 2).scalar(),
+        ),
         "contains" => {
             let s = arg_or_null(args, 0).scalar();
             let sub = arg_or_null(args, 1).scalar();
@@ -351,11 +363,7 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
                 }
                 Ok(Value::List(out.into()))
             } else {
-                let mut out = String::new();
-                for a in args {
-                    out.push_str(&a.scalar());
-                }
-                Ok(Value::Str(out))
+                crate::text::combine(args, "")
             }
         }
         "split" => {
@@ -379,9 +387,7 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
             if list.len().saturating_sub(1).saturating_mul(sep_len) > 30000 {
                 return Err(FormulaError::runtime("结果过长"));
             }
-            Ok(Value::Str(
-                list.iter().map(Value::scalar).collect::<Vec<_>>().join(&sep),
-            ))
+            crate::text::combine(&list, &sep)
         }
         "at" => {
             let list = arg_or_null(args, 0).as_list();
@@ -444,7 +450,10 @@ pub fn call_builtin(name: &str, args: &[Value], ctx: RuntimeContext) -> FResult<
             let mut out = Vec::new();
             for item in &list {
                 let key = match item {
-                    Value::PageRef { id, .. } | Value::Str(id) => Key::Text(id),
+                    Value::PageRef { id, .. }
+                    | Value::Person { id, .. }
+                    | Value::Styled { name: id, .. }
+                    | Value::Str(id) => Key::Text(id),
                     Value::Number(n) => Key::Num(if *n == 0.0 { 0 } else { n.to_bits() }),
                     Value::Bool(b) => Key::Bool(*b),
                     Value::Null => Key::Null,

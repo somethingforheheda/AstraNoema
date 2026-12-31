@@ -26,12 +26,33 @@ function dayValue(value) {
   if (!Number.isFinite(n) || dayKey(n) !== value || value < "1000-01-01" || value > "9998-12-31") throw invalidDate();
   return n;
 }
+const zoneNames = /* @__PURE__ */ new Map([
+  ["China Standard Time", "Asia/Shanghai"],
+  ["Taipei Standard Time", "Asia/Taipei"],
+  ["Singapore Standard Time", "Asia/Singapore"],
+  ["Tokyo Standard Time", "Asia/Tokyo"],
+  ["India Standard Time", "Asia/Kolkata"],
+  ["Eastern Standard Time", "America/New_York"],
+  ["Central Standard Time", "America/Chicago"],
+  ["Mountain Standard Time", "America/Denver"],
+  ["Pacific Standard Time", "America/Los_Angeles"],
+  ["GMT Standard Time", "Europe/London"],
+  ["W. Europe Standard Time", "Europe/Berlin"],
+  ["Romance Standard Time", "Europe/Paris"],
+  ["AUS Eastern Standard Time", "Australia/Sydney"],
+  ["New Zealand Standard Time", "Pacific/Auckland"]
+]);
 const formats = /* @__PURE__ */ new Map();
 function formatter(zone) {
   let fmt = formats.get(zone);
-  if (fmt) return fmt;
+  if (fmt !== void 0) return fmt;
   if (!zone || zone.length > 128) throw invalidDate();
-  try {
+  const offset = zone.match(/^(?:GMT|UTC)?([+-])(\d{1,2})(?::?(\d{2}))?$/i);
+  if (offset) {
+    const hours = Number(offset[2]), minutes = Number(offset[3] || 0);
+    if (hours > 23 || minutes > 59) throw invalidDate();
+    fmt = (offset[1] === "-" ? -1 : 1) * (hours * 60 + minutes) * 6e4;
+  } else try {
     fmt = new Intl.DateTimeFormat("en-GB", { timeZone: zone, calendar: "gregory", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
   } catch {
     throw new CalendarError("\u65E0\u6CD5\u8BC6\u522B\u65F6\u533A\uFF0C\u8BF7\u7528 IANA \u65F6\u533A\u6216 UTC \u91CD\u65B0\u5BFC\u51FA\u3002", "Unknown time zone. Re-export using an IANA zone or UTC.");
@@ -42,8 +63,10 @@ function formatter(zone) {
 }
 function wallAt(time, zone) {
   if (zone === "UTC") return time;
+  const fmt = formatter(zone);
+  if (typeof fmt === "number") return time + fmt;
   const n = {};
-  for (const part of formatter(zone).formatToParts(time)) if (part.type !== "literal") n[part.type] = Number(part.value);
+  for (const part of fmt.formatToParts(time)) if (part.type !== "literal") n[part.type] = Number(part.value);
   return Date.UTC(n.year, n.month - 1, n.day, n.hour, n.minute, n.second);
 }
 function instant(value, generated = false) {
@@ -95,11 +118,11 @@ function rule(raw, start) {
   for (const part of raw.toUpperCase().replace(/;+$/, "").split(";")) {
     const [k, v, extra] = part.split("=");
     if (!v || extra !== void 0 || items.has(k) || v.length > 2048) throw malformed();
-    if (!["FREQ", "COUNT", "UNTIL", "INTERVAL", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST"].includes(k)) throw unsupported(k);
+    if (!["FREQ", "COUNT", "UNTIL", "INTERVAL", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS", "WKST", "BYHOUR", "BYMINUTE", "BYSECOND", "BYYEARDAY", "BYWEEKNO"].includes(k)) throw unsupported(k);
     items.set(k, v);
   }
   const frequency = items.get("FREQ") || "";
-  if (!["DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(frequency)) throw unsupported("FREQ=" + frequency);
+  if (!["SECONDLY", "MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(frequency)) throw unsupported("FREQ=" + frequency);
   if (items.has("COUNT") && items.has("UNTIL")) throw malformed();
   const interval = integer(items.get("INTERVAL") || "1", 1, 1e4);
   const count = items.has("COUNT") ? integer(items.get("COUNT"), 1, 2147483647) : Infinity;
@@ -120,40 +143,78 @@ function rule(raw, start) {
   const monthDays = values("BYMONTHDAY").map((v) => integer(v, -31, 31));
   const months = values("BYMONTH").map((v) => integer(v, 1, 12));
   const positions = values("BYSETPOS").map((v) => integer(v, -366, 366));
-  if (monthDays.length && frequency === "WEEKLY" || positions.length && !weekdays.length && !months.length && !monthDays.length) throw malformed();
-  if (weekdays.length > 64 || monthDays.length > 62 || months.length > 12) throw overflow();
-  return { frequency, weekdays, monthDays, months, positions, weekStart: getWeekday(items.get("WKST") || "MO"), interval, count, until };
+  const yearDays = values("BYYEARDAY").map((v) => integer(v, -366, 366));
+  const weeks = values("BYWEEKNO").map((v) => integer(v, -53, 53));
+  const times = (key, max) => [...new Set(values(key).map((v) => integer(v, 0, max, true)))].sort((a, b) => a - b);
+  const hours = times("BYHOUR", 23), minutes = times("BYMINUTE", 59), seconds = times("BYSECOND", 59);
+  const hasTime = hours.length || minutes.length || seconds.length;
+  if (start.allDay && (hasTime || unitOf(frequency) < day) || monthDays.length && frequency === "WEEKLY" || yearDays.length && ["DAILY", "WEEKLY", "MONTHLY"].includes(frequency) || weeks.length && (frequency !== "YEARLY" || weekdays.some((v) => v.ordinal)) || positions.length && !hasTime && !weekdays.length && !months.length && !monthDays.length && !weeks.length && !yearDays.length) throw malformed();
+  if (weekdays.length > 64 || monthDays.length > 62 || months.length > 12 || positions.length > 732) throw overflow();
+  return {
+    frequency,
+    weekdays,
+    monthDays,
+    months,
+    positions,
+    weekStart: getWeekday(items.get("WKST") || "MO"),
+    interval,
+    count,
+    until,
+    hours,
+    minutes,
+    seconds,
+    yearDays,
+    weeks
+  };
+}
+const hour = 36e5, minute = 6e4;
+const unitOf = (f) => f === "SECONDLY" ? 1e3 : f === "MINUTELY" ? minute : f === "HOURLY" ? hour : f === "DAILY" ? day : f === "WEEKLY" ? 7 * day : Infinity;
+function firstWeek(year, wkst) {
+  const fourth = Date.UTC(year, 0, 4);
+  return fourth - (new Date(fourth).getUTCDay() - wkst + 7) % 7 * day;
 }
 function* repeats(start, rule2, from, through, budget) {
-  const { frequency, weekdays, monthDays, months, positions, weekStart, count, until, interval } = rule2;
+  const { frequency, weekdays, monthDays, months, positions, weekStart, count, until, interval, yearDays, weeks } = rule2;
   const initial = new Date(start.wall), year = initial.getUTCFullYear(), month = initial.getUTCMonth();
-  const base = Math.floor(start.wall / day) * day, clock = start.wall - base;
-  const period = (i) => {
-    const step = interval * i;
-    if (frequency === "DAILY") return base + step * day;
+  const unit = unitOf(frequency);
+  const base = Math.floor(start.wall / Math.min(day, unit)) * Math.min(day, unit);
+  const period = (step) => {
+    if (unit <= day) return base + step * unit;
     if (frequency === "WEEKLY") return base + day * (step * 7 - (initial.getUTCDay() - weekStart + 7) % 7);
-    return frequency === "MONTHLY" ? Date.UTC(year, month + step, 1) : Date.UTC(year + step, 0, 1);
+    if (frequency === "MONTHLY") return Date.UTC(year, month + step, 1);
+    return weeks.length ? firstWeek(year + step, weekStart) : Date.UTC(year + step, 0, 1);
   };
-  const first = instant(start);
-  if (first > until) throw invalidDate();
+  if (instant(start) > until) throw invalidDate();
   let begin = 0, generated = 1;
   if (!Number.isFinite(count) && from > base) {
     const cursor = new Date(from);
-    const offset = frequency === "DAILY" ? (from - base) / day : frequency === "WEEKLY" ? (from - base) / (day * 7) : frequency === "MONTHLY" ? (cursor.getUTCFullYear() - year) * 12 + cursor.getUTCMonth() - month : cursor.getUTCFullYear() - year;
+    const offset = Number.isFinite(unit) ? (from - base) / unit : frequency === "MONTHLY" ? (cursor.getUTCFullYear() - year) * 12 + cursor.getUTCMonth() - month : cursor.getUTCFullYear() - year;
     begin = Math.max(0, Math.floor(offset / interval) - 1);
   }
+  const times = (values, field, original, at) => unit > field ? values.length ? values : [original] : !values.length || values.includes(at) ? [at] : [];
   for (let i = begin; generated < count; i++) {
-    const boundary = period(i);
+    const step = i * interval, boundary = period(step);
     if (!Number.isFinite(boundary) || boundary > through || boundary > until + day * 2) break;
-    const end = frequency === "DAILY" ? boundary + day : frequency === "WEEKLY" ? boundary + day * 7 : frequency === "MONTHLY" ? Date.UTC(year, month + i * interval + 1, 1) : Date.UTC(year + i * interval + 1, 0, 1);
+    const end = unit <= day ? boundary + unit : period(step + 1);
+    const clock = new Date(boundary);
+    const hours = times(rule2.hours, hour, initial.getUTCHours(), clock.getUTCHours());
+    const minutes = times(rule2.minutes, minute, initial.getUTCMinutes(), clock.getUTCMinutes());
+    const seconds = times(rule2.seconds, 1e3, initial.getUTCSeconds(), clock.getUTCSeconds());
     const candidates = [];
-    for (let date = boundary; date < end; date += day) {
+    for (let date = Math.floor(boundary / day) * day; date < end; date += day) {
       if (--budget.days < 0) throw overflow();
+      if (!hours.length || !minutes.length || !seconds.length) continue;
       const d = new Date(date), y = d.getUTCFullYear(), m = d.getUTCMonth(), dom = d.getUTCDate(), weekday = d.getUTCDay();
       if (months.length && !months.includes(m + 1)) continue;
-      if (frequency === "YEARLY" && !months.length && !monthDays.length && !weekdays.length && m !== month) continue;
+      if (weeks.length) {
+        const n = Math.floor((date - boundary) / (7 * day));
+        if (!weeks.includes(n + 1) && !weeks.includes(n - (end - boundary) / (7 * day))) continue;
+      }
+      if (yearDays.length && !yearDays.includes((date - Date.UTC(y, 0, 1)) / day + 1) && !yearDays.includes((date - Date.UTC(y + 1, 0, 1)) / day)) continue;
+      const defaultDay = !monthDays.length && !weekdays.length && !weeks.length && !yearDays.length;
+      if (frequency === "YEARLY" && !months.length && defaultDay && m !== month) continue;
       if (frequency === "WEEKLY" && !weekdays.length && weekday !== initial.getUTCDay()) continue;
-      if ((frequency === "MONTHLY" || frequency === "YEARLY") && !monthDays.length && !weekdays.length && dom !== initial.getUTCDate()) continue;
+      if ((frequency === "MONTHLY" || frequency === "YEARLY") && defaultDay && dom !== initial.getUTCDate()) continue;
       const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
       if (monthDays.length && !monthDays.includes(dom) && !monthDays.includes(dom - last - 1)) continue;
       if (weekdays.length) {
@@ -162,13 +223,17 @@ function* repeats(start, rule2, from, through, budget) {
         const back = byYear ? (Date.UTC(y + 1, 0, 1) - date) / day - 1 : last - dom;
         if (!weekdays.some((v) => v.weekday === weekday && (!v.ordinal || v.ordinal === Math.floor(front / 7) + 1 || v.ordinal === -Math.floor(back / 7) - 1))) continue;
       }
-      candidates.push(date + clock);
+      for (const h of hours) for (const m2 of minutes) for (const s of seconds) {
+        if (--budget.times < 0) throw overflow();
+        const wall = date + h * hour + m2 * minute + s * 1e3;
+        if (positions.length && !Number.isFinite(instant({ ...start, wall }, true))) continue;
+        candidates.push(wall);
+      }
     }
     const wanted = positions.length ? Array.from(new Set(positions.map((n) => candidates[n > 0 ? n - 1 : candidates.length + n]).filter(Number.isFinite))).sort((a, b) => a - b) : candidates;
     for (const wall of wanted) {
       if (wall <= start.wall) continue;
       if (wall > through || generated >= count) return;
-      if (--budget.times < 0) throw overflow();
       const item = { ...start, wall };
       const time = instant(item, true);
       if (!Number.isFinite(time)) continue;
@@ -214,9 +279,19 @@ function readDateList(properties, name, zone, first) {
   const dates = [];
   if (!first) return dates;
   for (const p of properties.filter((p2) => p2.name === name)) {
-    if (p.params.get("VALUE") === "PERIOD") throw unsupported("RDATE PERIOD");
+    const period = p.params.get("VALUE")?.toUpperCase() === "PERIOD";
+    if (period && (name !== "RDATE" || first.allDay)) throw invalidDate();
+    const params = new Map(p.params);
+    if (period) params.delete("VALUE");
     for (const value of p.value.split(",")) {
-      const s = parseStamp({ ...p, value }, zone);
+      const parts = value.split("/");
+      if (parts.length !== (period ? 2 : 1)) throw invalidDate();
+      const s = parseStamp({ ...p, params, value: parts[0] }, zone);
+      if (period) {
+        const end = parts[1];
+        s.span = /^\+?P/.test(end) ? duration(s, void 0, end) : duration(s, { ...p, params, value: end }, "");
+        if (!s.span || !s.span.days && !s.span.exact) throw invalidDate();
+      }
       if (first.allDay !== s.allDay) throw invalidDate();
       dates.push(s);
       if (dates.length > 5e3) throw overflow();
@@ -224,7 +299,7 @@ function readDateList(properties, name, zone, first) {
   }
   return dates;
 }
-function readEvent(props, zone, cancel) {
+function readEvent(props, zone, cancel, masterZone) {
   const uid = get(props, "UID"), title = compact(get(props, "SUMMARY")), location = compact(get(props, "LOCATION"));
   const description = unescapeText(get(props, "DESCRIPTION"));
   if (!uid || uid.length > 1024 || title.length > 1500 || location.length > 2048 || description.length > 1e5) throw malformed();
@@ -236,7 +311,7 @@ function readEvent(props, zone, cancel) {
   if (!start && !cancelled) throw invalidDate();
   const rid = getLine(props, "RECURRENCE-ID");
   if (rid?.params.has("RANGE")) throw unsupported("RANGE");
-  const original = rid ? parseStamp(rid, start?.zone || zone) : void 0;
+  const original = rid ? parseStamp(rid, masterZone || start?.zone || zone) : void 0;
   const length = start ? duration(start, getLine(props, "DTEND"), get(props, "DURATION")) : void 0;
   const rules = get(props, "RRULE");
   if (rules && rid || get(props, "EXRULE")) throw unsupported("EXRULE / RECURRENCE-ID");
@@ -265,6 +340,8 @@ function calendarEvents(text) {
   if (text.length > calendarBytes || new TextEncoder().encode(text).byteLength > calendarBytes) throw overflow();
   if (text.includes("\0")) throw malformed();
   const stack = [], headers = [], events = [];
+  const aliases = /* @__PURE__ */ new Map();
+  let timezone;
   let part, ended = false, ignored = 0;
   for (const raw of text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").replace(/\n[ \t]/g, "").split("\n")) {
     if (!raw.trim()) continue;
@@ -277,7 +354,8 @@ function calendarEvents(text) {
         if (type === "VEVENT") {
           if (stack.length !== 1 || part) throw malformed();
           part = [];
-        } else if (stack.length === 1 && type !== "VTIMEZONE") ignored++;
+        } else if (stack.length === 1 && type === "VTIMEZONE") timezone = [];
+        else if (stack.length === 1) ignored++;
         stack.push(type);
       } else {
         if (stack.pop() !== type) throw malformed();
@@ -287,6 +365,14 @@ function calendarEvents(text) {
           if (events.length > 2500) throw overflow();
           part = void 0;
         }
+        if (type === "VTIMEZONE" && timezone) {
+          const id = get(timezone, "TZID"), location = get(timezone, "X-LIC-LOCATION");
+          if (id && location) {
+            if (aliases.has(id) && aliases.get(id) !== location) throw invalidDate();
+            aliases.set(id, location);
+          }
+          timezone = void 0;
+        }
         if (!stack.length) ended = true;
       }
       continue;
@@ -294,12 +380,22 @@ function calendarEvents(text) {
     if (!stack.length) throw malformed();
     if (stack.length === 1) headers.push(property(raw));
     if (stack.length === 2 && part) part.push(property(raw));
+    if (stack.length === 2 && timezone) timezone.push(property(raw));
   }
   if (!ended || stack.length || !events.length && get(headers, "VERSION") !== "2.0") throw malformed();
+  const resolveZone = (value) => {
+    const name = aliases.get(value) || value;
+    return zoneNames.get(name) || name.replace(/^\//, "");
+  };
+  for (const row of events) for (const prop of row) {
+    const zone = prop.params.get("TZID");
+    if (zone) prop.params.set("TZID", resolveZone(zone));
+  }
+  for (const prop of headers) if (prop.name === "X-WR-TIMEZONE") prop.value = resolveZone(prop.value.trim());
   return { headers, events, ignored };
 }
 function instance(event, start, occurrence, zone, base) {
-  const span = event.duration || base?.duration || { days: Number(start.allDay), exact: 0 };
+  const span = start.span || event.duration || base?.duration || { days: Number(start.allDay), exact: 0 };
   const first = instant(start);
   const last = instant({ ...start, wall: start.wall + span.days * day }) + span.exact;
   if (!Number.isFinite(last) || last < first) throw invalidDate();
@@ -346,20 +442,27 @@ function readCalendar(text, range) {
   const warnings = /* @__PURE__ */ new Set();
   if (ignored) warnings.add("components");
   const groups = /* @__PURE__ */ new Map();
-  for (const props of events) {
-    const event = readEvent(props, defaultZone, method === "CANCEL");
+  const detached = [];
+  function collect(props) {
+    const uid = get(props, "UID");
+    const group = groups.get(uid) || /* @__PURE__ */ new Map();
+    const event = readEvent(props, defaultZone, method === "CANCEL", group.get("*")?.start?.zone);
     const key = event.original ? stampKey(event.original) : "*";
-    const group = groups.get(event.uid) || /* @__PURE__ */ new Map();
     const prior = group.get(key);
     if (prior) {
       const delta = compareRevision(event, prior);
       if (!delta && JSON.stringify(prior) !== JSON.stringify(event)) throw collision();
       warnings.add("dedup");
-      if (delta <= 0) continue;
+      if (delta <= 0) return;
     }
     group.set(key, event);
-    groups.set(event.uid, group);
+    groups.set(uid, group);
   }
+  for (const props of events) {
+    if (getLine(props, "RECURRENCE-ID")) detached.push(props);
+    else collect(props);
+  }
+  for (const props of detached) collect(props);
   const items = [], masters = [], cancelled = [], outside = [];
   const budget = { days: 15e5, times: 8e4 };
   let weight = 0;
@@ -400,11 +503,12 @@ function readCalendar(text, range) {
         }
         add(master, s, occurrence);
       };
+      for (const s of master.include) if (s.span) apply(s);
       apply(first);
       const duration2 = master.duration;
       const from = lower - day * 3 - (duration2 ? duration2.days * day + duration2.exact : 0);
       if (master.repeat) for (const s of repeats(first, master.repeat, from, upper + day * 3, budget)) apply(s);
-      for (const s of master.include) apply(s);
+      for (const s of master.include) if (!s.span) apply(s);
     }
     for (const [occurrence, event] of group) {
       if (master && (master.sequence > event.sequence || master.cancelled && compareRevision(master, event) >= 0)) continue;

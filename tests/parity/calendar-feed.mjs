@@ -518,3 +518,114 @@ test('calendar accepts a trailing RRULE separator and cancellations with no star
   assert.throws(() => read([event('bird', extras)]), CalendarError)
   assert.throws(() => read([event('bird', [begin, 'EXDATE:20260602'])]), CalendarError)
 })
+
+test('timed rules expand, filter and de-duplicate before applying positions and counts',()=>{
+  const at='DTSTART:20260101T090000Z'
+  const times=rule=>starts(series(at,rule))
+  assert.deepEqual(times('FREQ=DAILY;BYHOUR=16,9,9;BYMINUTE=30,0;BYSETPOS=1,-1;COUNT=4'),[
+    '2026-01-01T09:00:00','2026-01-01T16:30:00','2026-01-02T09:00:00','2026-01-02T16:30:00'])
+  assert.deepEqual(times('FREQ=HOURLY;BYHOUR=9,11;BYMINUTE=0,30;COUNT=4'),[
+    '2026-01-01T09:00:00','2026-01-01T09:30:00','2026-01-01T11:00:00','2026-01-01T11:30:00'])
+  assert.deepEqual(times('FREQ=MINUTELY;INTERVAL=10;BYSECOND=0,15;COUNT=3'),[
+    '2026-01-01T09:00:00','2026-01-01T09:00:15','2026-01-01T09:10:00'])
+  assert.deepEqual(times('FREQ=SECONDLY;INTERVAL=20;UNTIL=20260101T090040Z'),[
+    '2026-01-01T09:00:00','2026-01-01T09:00:20','2026-01-01T09:00:40'])
+  assert.deepEqual(times('FREQ=YEARLY;BYYEARDAY=1,60,-1'),[
+    '2026-01-01T09:00:00','2026-03-01T09:00:00','2026-12-31T09:00:00'])
+  assert.deepEqual(times('FREQ=YEARLY;BYWEEKNO=1,-1;BYDAY=TH'),['2026-01-01T09:00:00','2026-12-31T09:00:00'])
+  for(const rule of ['DAILY;BYSECOND=61','DAILY;BYMINUTE=60','MINUTELY;BYHOUR=24','DAILY;BYWEEKNO=2',
+    'MONTHLY;BYYEARDAY=5','YEARLY;BYWEEKNO=1;BYDAY=1MO','YEARLY;BYYEARDAY=0','SECONDLY'])
+    assert.throws(()=>times('FREQ='+rule),CalendarError,rule)
+})
+
+test('calendar fixed offsets cross midnight, preserve all-day dates and reject malformed offsets',()=>{
+  const fields=[series('DTSTART;TZID="UTC+05:45":20260102T001500','FREQ=DAILY;COUNT=2'),
+    event('day',['DTSTART;VALUE=DATE:20260102'])]
+  assert.deepEqual(starts(...fields),['2026-01-01T18:30:00','2026-01-02','2026-01-02T18:30:00'])
+  assert.deepEqual(read(fields,{...year,zone:'GMT-0330'}).items.map(e=>e.start),
+    ['2026-01-01T15:00:00','2026-01-02','2026-01-02T15:00:00'])
+  assert.throws(()=>read(fields,{...year,zone:'UTC+29:00'}),CalendarError)
+  assert.throws(()=>read(fields,{...year,zone:'-0860'}),CalendarError)
+})
+
+test('timezone aliases, DST position filters, floating overrides and PERIOD exceptions retain the source instant',()=>{
+  const alias=['BEGIN:VTIMEZONE','TZID:Vendor/Local','X-LIC-LOCATION:America/New_York','END:VTIMEZONE']
+  const source=series('DTSTART;TZID=Vendor/Local:20260307T023000','FREQ=DAILY;BYHOUR=2,3;BYSETPOS=1;COUNT=3')
+  const eventSet=readCalendar(ics([source,...alias]),{...year,zone:'Asia/Kolkata'})
+  assert.deepEqual(eventSet.items.map(e=>e.start),['2026-03-07T13:00:00','2026-03-08T13:00:00','2026-03-09T12:00:00'])
+  const moved=event('bird',['RECURRENCE-ID:20260308T090000','DTSTART;TZID=China Standard Time:20260308T090000'])
+  const expected=['2026-03-01T14:00:00','2026-03-08T01:00:00','2026-03-15T13:00:00']
+  assert.deepEqual(starts(moved,weekly),expected)
+  const older=weekly.replace('America/New_York','Asia/Shanghai')
+  const updated=e=>e.replace('UID:bird','UID:bird\r\nSEQUENCE:2')
+  assert.deepEqual(starts(updated(moved),updated(weekly),older),expected)
+  const rdates=series('DTSTART:20260101T080000Z','FREQ=DAILY;COUNT=2',[
+    'DURATION:PT1H','RDATE;VALUE=PERIOD:20260102T080000Z/PT2H,20260103T090000Z/20260103T093000Z'])
+  assert.deepEqual(read([rdates]).items.map(r=>r.end),['2026-01-01T09:00:00','2026-01-02T10:00:00','2026-01-03T09:30:00'])
+  assert.throws(()=>read([rdates.replace('PT2H','PT0S')]),CalendarError)
+})
+
+test('browser auto-updates a confirmed subscription in place and stops on pause',async()=>withWorkspace(async(base,browser)=>{
+  const {p,inspect,errors,outside}=await start(base,browser)
+  const address='webcal://calendar.example/public/demo.ics?example=synthetic'
+  let reads=0
+  await p.route('**/api/calendar',async route=>{
+    assert.equal(route.request().postDataJSON().url,address)
+    reads++
+    const text=ics([event('monthly',['DTSTART:20260610T120000Z','SEQUENCE:'+reads,'SUMMARY:会议 '+reads])])
+    await route.fulfill({json:{text}})
+  })
+  await p.clock.install()
+  await openImport(p)
+  await dialog(p).getByLabel('日历订阅地址').fill(address)
+  await action(p,'读取订阅').click()
+  await dialog(p).getByLabel(/本次会话自动更新/).check()
+  await review(p,null,true)
+  assert.equal(reads,1)
+  await save(p)
+  const before=await inspect()
+  assert.equal(before.rows[0].title,'会议 1')
+  assert.ok(!JSON.stringify(before).includes('calendar.example'))
+  await p.clock.fastForward(14*60000)
+  assert.equal(reads,1)
+  const updated=p.waitForResponse(r=>r.url().endsWith('/api/team')&&r.request().postDataJSON()?.action==='commit')
+  await p.clock.fastForward(61000)
+  await updated
+  const after=await inspect()
+  assert.equal(after.rows[0].title,'会议 2')
+  assert.equal(after.rows[0].id,before.rows[0].id)
+  assert.equal(after.host.id,before.host.id)
+  await refresh(p).click()
+  await action(p,'暂停自动更新').click()
+  await action(p,'取消').click()
+  await p.clock.fastForward(16*60000)
+  assert.equal(reads,2)
+  assert.deepEqual(outside,[])
+  assert.deepEqual(errors,[])
+}))
+
+test('a remembered file never auto-applies another calendar or continues polling after a mismatch',async()=>withWorkspace(async(base,browser)=>{
+  const {p,inspect,errors}=await start(base,browser)
+  const original=ics([event('event1',['DTSTART:20260202T090000Z','SUMMARY:原日程'])])
+  await p.clock.install()
+  await p.evaluate(text=>{
+    window.timesRead=0
+    window.showOpenFilePicker=async()=>[{async getFile(){
+      window.timesRead++
+      const raw=window.timesRead===1?text:text.replace('calendar-example','another-feed').replace('原日程','不应导入')
+      return new File([raw],'test.ics',{type:'text/calendar'})
+    }}]
+  },original)
+  await openImport(p)
+  await action(p,'本次会话记住文件').click()
+  await dialog(p).getByLabel(/本次会话自动更新/).check()
+  await review(p,null,true)
+  await save(p)
+  const before=await inspect()
+  await p.clock.fastForward(16*60000)
+  await p.getByText(/已暂停日历自动更新/).first().waitFor()
+  await p.clock.fastForward(16*60000)
+  assert.equal(await p.evaluate(()=>window.timesRead),2)
+  assert.deepEqual((await inspect()).rows,before.rows)
+  assert.deepEqual(errors,[])
+}))

@@ -5,6 +5,12 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextRun {
+    pub styles: Vec<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", content = "v")]
 pub enum Value {
     Null,
@@ -12,8 +18,23 @@ pub enum Value {
     Number(f64),
     Str(String),
     // Clones retain object identity for JS list equality and Map keys.
-    DateRange { start: Arc<str>, end: Option<String> },
-    PageRef { id: String, name: String },
+    DateRange {
+        start: Arc<str>,
+        end: Option<String>,
+    },
+    PageRef {
+        id: String,
+        name: String,
+    },
+    Person {
+        id: String,
+        name: String,
+        email: String,
+    },
+    Styled {
+        name: String,
+        runs: Arc<[TextRun]>,
+    },
     List(Arc<[Value]>),
 }
 
@@ -72,6 +93,19 @@ impl Value {
             serde_json::Value::String(s) => Value::Str(s.clone()),
             serde_json::Value::Array(arr) => Value::List(arr.iter().map(Value::from_json).collect()),
             serde_json::Value::Object(map) => {
+                if map.get("__personRef").and_then(|x| x.as_bool()) == Some(true) {
+                    let field = |key: &str| {
+                        map.get(key)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned()
+                    };
+                    return Value::Person {
+                        id: field("id"),
+                        name: field("name"),
+                        email: field("email"),
+                    };
+                }
                 if let Some(true) = map.get("__pageRef").and_then(|x| x.as_bool()) {
                     let id = map.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
                     let name = map.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -116,6 +150,10 @@ impl Value {
                 }
                 serde_json::Value::Object(m)
             }
+            Value::Person { email, id, name } => {
+                serde_json::json!({"email":email, "id":id, "name":name})
+            }
+            Value::Styled { name, runs } => serde_json::json!({"name":name, "runs":runs}),
             Value::PageRef { id, name } => serde_json::json!({
                 "__pageRef": true,
                 "id": id,
@@ -131,8 +169,11 @@ impl Value {
             Value::Null => false,
             Value::Bool(b) => *b,
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
-            Value::Str(s) => !s.is_empty(),
-            Value::DateRange { .. } | Value::PageRef { .. } | Value::List(_) => true,
+            Value::Str(s) | Value::Styled { name: s, .. } => !s.is_empty(),
+            Value::DateRange { .. }
+            | Value::PageRef { .. }
+            | Value::Person { .. }
+            | Value::List(_) => true,
         }
     }
 
@@ -142,9 +183,9 @@ impl Value {
             Value::Null => true,
             Value::Bool(b) => !*b,
             Value::Number(n) => *n == 0.0,
-            Value::Str(s) => s.is_empty(),
+            Value::Str(s) | Value::Styled { name: s, .. } => s.is_empty(),
             Value::List(items) => items.is_empty(),
-            Value::DateRange { .. } | Value::PageRef { .. } => false,
+            Value::DateRange { .. } | Value::PageRef { .. } | Value::Person { .. } => false,
         }
     }
 
@@ -163,8 +204,14 @@ impl Value {
                 }
                 start.to_string()
             }
-            Value::PageRef { name, .. } => name.clone(),
-            Value::List(items) => items.iter().map(Value::scalar).collect::<Vec<_>>().join(", "),
+            Value::PageRef { name, .. }
+            | Value::Person { name, .. }
+            | Value::Styled { name, .. } => name.clone(),
+            Value::List(items) => items
+                .iter()
+                .map(Value::scalar)
+                .collect::<Vec<_>>()
+                .join(", "),
         }
     }
 
@@ -185,9 +232,9 @@ impl Value {
             Value::Null => Some(0.0),
             Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
             Value::Number(n) => Some(*n),
-            Value::Str(s) => parse_js_number_str(s),
+            Value::Str(s) | Value::Styled { name: s, .. } => parse_js_number_str(s),
             Value::List(items) => Self::list_number(items),
-            Value::DateRange { .. } | Value::PageRef { .. } => None,
+            Value::DateRange { .. } | Value::PageRef { .. } | Value::Person { .. } => None,
         }
     }
 
@@ -205,7 +252,9 @@ impl Value {
     }
 
     pub fn equal_values(&self, other: &Value) -> bool {
-        if let (Value::PageRef { id: a, .. }, Value::PageRef { id: b, .. }) = (self, other) {
+        if let (Value::PageRef { id: a, .. }, Value::PageRef { id: b, .. })
+        | (Value::Person { id: a, .. }, Value::Person { id: b, .. }) = (self, other)
+        {
             return a == b;
         }
         let a = self.compare_key();
@@ -241,7 +290,9 @@ impl Value {
             Value::Number(n) => CompareKey::Num(*n),
             Value::Str(s) => CompareKey::Str(s.clone()),
             Value::DateRange { start, .. } => CompareKey::Str(start.to_string()),
-            Value::PageRef { name, .. } => CompareKey::Str(name.clone()),
+            Value::PageRef { name, .. }
+            | Value::Person { name, .. }
+            | Value::Styled { name, .. } => CompareKey::Str(name.clone()),
             Value::List(items) => CompareKey::List(items.clone()),
         }
     }
@@ -281,7 +332,7 @@ fn measure_value(v: &Value, capacity: &mut i64) -> FResult<()> {
             }
             *capacity -= 1;
         }
-        Value::Str(s) => {
+        Value::Str(s) | Value::Styled { name: s, .. } => {
             *capacity -= (s.encode_utf16().count() as i64) + 1;
         }
         Value::List(items) => {
@@ -294,7 +345,7 @@ fn measure_value(v: &Value, capacity: &mut i64) -> FResult<()> {
             }
             return Ok(());
         }
-        Value::PageRef { name, .. } => {
+        Value::PageRef { name, .. } | Value::Person { name, .. } => {
             *capacity -= 1;
             *capacity -= (name.encode_utf16().count() as i64) + 1;
         }

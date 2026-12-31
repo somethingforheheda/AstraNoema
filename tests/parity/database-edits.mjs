@@ -286,3 +286,36 @@ test('database search matches the rendered date, money, percentage and calculati
       await p.close()
     }
   }))
+
+test('formula cells and previews render only the selected marks, with plain searchable text', async () =>
+  withWorkspace(async (base, browser) => {
+    const formula = 'style(match(prop("note"), "[0-9]+").first(), "b", "red", "yellow_background") + " 号"'
+    const { p, cell, errors, reload } = await tableFixture(base, browser, {
+      fields: [['note', 'text'], ['result', 'formula', [], { formula }]],
+      rows: [{ note: '项目42' }, { note: '项目71' }],
+    })
+    try {
+      const result = cell(0, 'result')
+      assert.equal(await result.innerText(), '42 号')
+      assert.equal(await result.locator('.color-red strong').textContent(), '42')
+      assert.equal(await result.locator('.color-yellow.bg-mark').textContent(), '42')
+      assert.equal(await result.getAttribute('aria-label'), 'result 42 号')
+      await p.locator('.head-cell[data-col=result] .head-name').first().click()
+      await p.locator('#pop .item').filter({hasText:'编辑属性'}).first().click()
+      await p.locator('#pop .item').filter({hasText:'编辑公式'}).first().click()
+      const draft = p.locator('#dialog .formula-textarea')
+      await draft.fill('style("<em>只显示原文</em>", "c", "blue")')
+      const preview = p.locator('#dialog .formula-result')
+      assert.equal(await preview.locator('code').textContent(), '<em>只显示原文</em>')
+      assert.equal(await preview.locator('em').count(), 0)
+      await p.keyboard.press('Escape')
+      await reload()
+      await p.locator('.database .search-action').first().click()
+      await p.locator('.db-search input').fill('42 号')
+      await cell(1, 'result').waitFor({state:'hidden'})
+      assert.equal(await result.innerText(), '42 号')
+      assert.deepEqual(errors, [])
+    } finally {
+      await p.context().close()
+    }
+  }))

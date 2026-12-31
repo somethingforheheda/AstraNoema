@@ -1,7 +1,7 @@
 // Compatibility facade delegating to the TypeScript-compiled Formula 2.0 engine (db-formula.js).
-import {pageReference, functionNames, compileFormula, compileFormulaAstOnly, executeBytecode, parseFormulaAst, tokenizeFormula, analyzeFormula, functionCatalog, getFunctionMeta, registerFormulaFunction, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents, inspectFormulaCaret} from './db-formula.js'
+import {pageReference, personReference, isStyledText, functionNames, compileFormula, compileFormulaAstOnly, executeBytecode, parseFormulaAst, tokenizeFormula, analyzeFormula, functionCatalog, getFunctionMeta, registerFormulaFunction, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents, inspectFormulaCaret} from './db-formula.js'
 
-export {pageReference, functionNames, compileFormula, compileFormulaAstOnly, executeBytecode, parseFormulaAst, tokenizeFormula, analyzeFormula, functionCatalog, getFunctionMeta, registerFormulaFunction, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents, inspectFormulaCaret}
+export {pageReference, personReference, isStyledText, functionNames, compileFormula, compileFormulaAstOnly, executeBytecode, parseFormulaAst, tokenizeFormula, analyzeFormula, functionCatalog, getFunctionMeta, registerFormulaFunction, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents, inspectFormulaCaret}
 
 import type { Database } from './types.js'
 

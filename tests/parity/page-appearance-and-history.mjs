@@ -47,6 +47,15 @@ async function waitSaved(check, why) {
   }
 }
 
+// An earlier undo can have exactly the same values as the final redo.
+// Check the editor's acknowledgement before taking a fresh server snapshot.
+async function settled(page) {
+  await page.waitForFunction(
+    () => /^(已保存到服务器|Saved to server)/.test(document.querySelector('.save-indicator .edit-state')?.dataset.tip || ''),
+    undefined, { timeout: 8000 },
+  )
+}
+
 async function openAppearanceSubmenu(page, opener) {
   await page.locator(opener).click()
   const trigger = page.locator('#pop [aria-label="外观和布局"]')
@@ -105,7 +114,11 @@ test('2,049-block color page keeps DOM identity on appearance toggle/undo/redo a
     page.on('pageerror', e => errors.push(e.message))
     await page.setViewportSize({ width: 1376, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.context().route('**/*', r => {
+    const resume = Promise.withResolvers()
+    let holdUndo = false
+    const isCommit = r => r.url() === base + '/api/team' && r.postDataJSON()?.action === 'commit'
+    await page.context().route('**/*', async r => {
+      if (holdUndo && isCommit(r.request())) await resume.promise
       if (new URL(r.request().url()).origin === base) return r.continue()
       externalRequests++
       return r.abort()
@@ -142,6 +155,7 @@ test('2,049-block color page keeps DOM identity on appearance toggle/undo/redo a
         sameDoc: true, sameB0: true, sameB1500: true, full: true, compact: true, serif: true,
       })
 
+      await settled(page)
       await waitSaved(async () => {
         const p = (await syncDoc(base, authenticated)).doc.pages.long_color
         return p.full === true && p.small === true && p.font === 'serif'
@@ -151,7 +165,17 @@ test('2,049-block color page keeps DOM identity on appearance toggle/undo/redo a
       await page.locator('#scroll .block[data-bid="cb_0"] .rich').click()
       await page.keyboard.press(`${modKey}+z`)
       await page.keyboard.press(`${modKey}+z`)
+      await settled(page)
+      const matchesRedo = p => p.full === true && !p.small && (!p.font || p.font === 'default')
+      const middle = await syncDoc(base, authenticated)
+      assert.ok(matchesRedo(middle.doc.pages.long_color))
+
+      // Hold the third undo until the redo is already in the editor. A
+      // server-only check would pass here, two commits too early.
+      holdUndo = true
+      const held = page.waitForRequest(isCommit, { timeout: 8000 })
       await page.keyboard.press(`${modKey}+z`)
+      await held
       const afterUndo = await page.evaluate(() => {
         const doc = document.querySelector('#scroll .doc[data-doc="long_color"]')
         return {
@@ -182,19 +206,27 @@ test('2,049-block color page keeps DOM identity on appearance toggle/undo/redo a
         sameDoc: true, sameB0: true, sameB1500: true, full: true, compact: false,
       })
 
-      await waitSaved(async () => {
-        const p = (await syncDoc(base, authenticated)).doc.pages.long_color
-        return p.full === true && !p.small && (!p.font || p.font === 'default')
-      }, 'undo/redo appearance state should persist')
+      assert.ok(matchesRedo((await syncDoc(base, authenticated)).doc.pages.long_color))
+      assert.match(await page.locator('.save-indicator .edit-state').getAttribute('data-tip'), /正在保存|Saving/)
+      holdUndo = false
+      resume.resolve()
+      await settled(page)
+      const final = await syncDoc(base, authenticated)
+      assert.ok(final.versions.pages.long_color > middle.versions.pages.long_color)
+      assert.ok(matchesRedo(final.doc.pages.long_color), 'undo/redo appearance state should persist')
 
       await page.reload()
       await waitForEditor(page, 'long_color')
-      await page.locator('#scroll .doc[data-doc="long_color"].full').waitFor()
+      await page.locator('#scroll .doc[data-doc="long_color"]').waitFor({ state: 'visible' })
+      await page.locator('#scroll .doc[data-doc="long_color"] [data-bid="cb_2048"]').waitFor({ state: 'attached' })
       const afterReload = await page.evaluate(() => {
         const doc = document.querySelector('#scroll .doc[data-doc="long_color"]')
-        return { full: doc?.classList.contains('full'), compact: doc?.classList.contains('compact') }
+        return {
+          full: doc?.classList.contains('full'), compact: doc?.classList.contains('compact'),
+          defFont: doc?.classList.contains('font-default'), count: doc?.querySelectorAll('.block[data-bid]').length,
+        }
       })
-      assert.deepEqual(afterReload, { full: true, compact: false })
+      assert.deepEqual(afterReload, { full: true, compact: false, defFont: true, count: 2049 })
 
       // 5) Page menu character count & Version History preview render exact plain text without raw HTML spans.
       await page.locator('#bar [aria-label="更多操作"]').click()
@@ -219,6 +251,7 @@ test('2,049-block color page keeps DOM identity on appearance toggle/undo/redo a
       assert.equal(externalRequests, 0)
       assert.deepEqual(errors, [])
     } finally {
+      resume.resolve()
       await page.context().close()
     }
   }))

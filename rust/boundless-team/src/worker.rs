@@ -221,11 +221,14 @@ pub async fn forward(
         route.link.is_empty()
             && matches!(
                 route.path.as_str(),
-                "/api/ai" | "/api/extract" | "/api/transcribe"
+                "/api/ai" | "/api/extract" | "/api/transcribe" | "/api/calendar"
             )
             && !headers.contains_key("authorization"),
     )?;
     let Some(path) = app.cfg.socket.clone() else {
+        if route.path == "/api/calendar" {
+            return Err(err(503, "此服务器未启用日历订阅，请改用日历文件"));
+        }
         return Err(err(503, "此服务器未启用 AI 服务"));
     };
     let a = app.clone();
@@ -243,6 +246,10 @@ pub async fn forward(
     })
     .await?;
     let cap = match route.path.as_str() {
+        "/api/calendar" => {
+            http::require_json(&headers)?;
+            16 << 10
+        }
         "/api/extract" => 15 << 20,
         "/api/transcribe" => 25 << 20,
         _ => {

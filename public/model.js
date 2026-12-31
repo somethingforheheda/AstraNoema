@@ -1,5 +1,5 @@
 // Auto-generated from web/model.ts by ops/web-build.ts. Do not edit directly.
-import {compileFormula, executeBytecode, pageReference, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents} from './formula.js'
+import {compileFormula, executeBytecode, pageReference, personReference, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents} from './formula.js'
 import {clearSlot, inheritSlot, normalizeLanes, sameLane, slotOf} from './page-layout.js'
 import {spanIndex} from './cells.js'
 import {clockPart, activeFilterNodes, UNARY_FILTERS, queryDatabase, groupRows, groupRowsNested, aggregateValues, evaluateFilterMatch, getTableIndex, invalidateDatabaseIndex, invalidateRecordIndex} from './db-query.js'
@@ -1104,6 +1104,13 @@ function stringify(v) {
 function calculate(values, mode = "count") {
   return aggregateValues(values, mode);
 }
+function formulaPeople(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((id) => typeof id === "string").map((id) => {
+    const person = globalThis.boundlessPerson?.(id);
+    return personReference(id, person?.name || globalThis.boundlessName?.(id) || "\u6210\u5458", person?.email || "");
+  });
+}
 const fastBudget = { left: 3e4 };
 function readBoundDep(doc, p, dep, stack, graph) {
   const t = dep.type;
@@ -1128,7 +1135,8 @@ function readBoundDep(doc, p, dep, stack, graph) {
     return out;
   }
   const v = p.props[dep.id];
-  return v ?? (t === "multi" || t === "file" || t === "person" ? [] : "");
+  if (t === "person") return formulaPeople(v);
+  return v ?? (t === "multi" || t === "file" ? [] : "");
 }
 function value(doc, p, c, stack = null, knownGraph = null) {
   if (!c || !p) return "";
@@ -1200,6 +1208,7 @@ function value(doc, p, c, stack = null, knownGraph = null) {
             if (!dep) throw Error("\u627E\u4E0D\u5230\u5C5E\u6027 " + name);
             const val = value(doc, record, dep, stack, recDb === db ? graph : null);
             if (dep.type === "relation") return (Array.isArray(val) ? val : []).map((id) => doc.pages[id]).filter((r) => r && !trashed(doc, r)).map((r) => pageReference(r.id, r.title));
+            if (dep.type === "person") return formulaPeople(val);
             if (dep.type === "number" && empty(val)) return 0;
             return val;
           }, p.id, stack.budget);

@@ -165,7 +165,12 @@ pub fn apply_binary(op: &str, a: Value, b: Value) -> FResult<Value> {
                 out.extend(lb.iter().cloned());
                 Ok(Value::List(out.into()))
             }
-            (Value::Str(_), _) | (_, Value::Str(_)) => Ok(Value::Str(format!("{}{}", a.scalar(), b.scalar()))),
+            (Value::Styled { .. }, _) | (_, Value::Styled { .. }) => {
+                crate::text::combine(&[a, b], "")
+            }
+            (Value::Str(_), _) | (_, Value::Str(_)) => {
+                Ok(Value::Str(format!("{}{}", a.scalar(), b.scalar())))
+            }
             _ => Ok(Value::Number(a.to_num()? + b.to_num()?)),
         },
         "-" => Ok(Value::Number(a.to_num()? - b.to_num()?)),
@@ -262,7 +267,7 @@ pub fn eval_ast(
                     Ok(Value::Str(resolver.current_id().unwrap_or("").to_string()))
                 } else {
                     match eval_ast(&args[0], resolver, scopes, budget, ctx)? {
-                        Value::PageRef { id, .. } => Ok(Value::Str(id)),
+                        Value::PageRef { id, .. } | Value::Person { id, .. } => Ok(Value::Str(id)),
                         _ => Ok(Value::Str(String::new())),
                     }
                 }
@@ -348,7 +353,9 @@ pub fn eval_ast(
                     let v = r?;
                     if name == "map" {
                         size_acc += match &v {
-                            Value::Str(s) => s.encode_utf16().count() + 1,
+                            Value::Str(s) | Value::Styled { name: s, .. } => {
+                                s.encode_utf16().count() + 1
+                            }
                             Value::List(l) => l.len() + 1,
                             _ => 1,
                         };

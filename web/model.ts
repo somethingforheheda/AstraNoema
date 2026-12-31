@@ -1,7 +1,7 @@
 import type {Block,Column,Database,FilterRule,MediaRef,NotebookDoc,Page,PageProps,RemovedSlot,TeamSessionInfo,View} from './types.js'
 import type {FormulaDependencyGraph,FormulaRunner,PageRef} from '../engine/formula-engine.js'
 import type {QueryOptions} from '../engine/query.js'
-import {compileFormula,executeBytecode,pageReference,getFormulaGraph,getCachedComputed,setCachedComputed,invalidateFormulaRecord,invalidateFormulaDatabase,invalidateCrossDatabaseDependents} from './formula.js'
+import {compileFormula,executeBytecode,pageReference,personReference,getFormulaGraph,getCachedComputed,setCachedComputed,invalidateFormulaRecord,invalidateFormulaDatabase,invalidateCrossDatabaseDependents} from './formula.js'
 import {clearSlot,inheritSlot,normalizeLanes,sameLane,slotOf} from './page-layout.js'
 import {spanIndex} from './cells.js'
 import {clockPart,activeFilterNodes,UNARY_FILTERS,queryDatabase,groupRows,groupRowsNested,aggregateValues,evaluateFilterMatch,getTableIndex,invalidateDatabaseIndex,invalidateRecordIndex} from './db-query.js'
@@ -1123,6 +1123,15 @@ export function stringify(v:unknown):string{
 export function calculate(values:readonly unknown[],mode='count'):unknown{
   return aggregateValues(values,mode)
 }
+// Only formula dependencies are hydrated. The property editor, filters
+// and sync continue to exchange the original list of member IDs.
+function formulaPeople(raw:unknown){
+  if(!Array.isArray(raw))return []
+  return raw.filter((id):id is string=>typeof id==='string').map(id=>{
+    const person=globalThis.boundlessPerson?.(id)
+    return personReference(id,person?.name||globalThis.boundlessName?.(id)||'成员',person?.email||'')
+  })
+}
 const fastBudget={left:30000}
 function readBoundDep(doc:NotebookDoc,p:CellRow,dep:Column,stack:FormulaStack|null,graph:FormulaDependencyGraph|null):unknown{
   const t=dep.type
@@ -1147,7 +1156,8 @@ function readBoundDep(doc:NotebookDoc,p:CellRow,dep:Column,stack:FormulaStack|nu
     return out
   }
   const v=p.props[dep.id]
-  return v??(t==='multi'||t==='file'||t==='person'?[]:'')
+  if(t==='person')return formulaPeople(v)
+  return v??(t==='multi'||t==='file'?[]:'')
 }
 export function value(doc:NotebookDoc,p:CellRow,c:Column|null|undefined,stack:FormulaStack|null=null,
   knownGraph:FormulaDependencyGraph|null=null):unknown{
@@ -1221,6 +1231,7 @@ export function value(doc:NotebookDoc,p:CellRow,c:Column|null|undefined,stack:Fo
             if(!dep)throw Error('找不到属性 '+name)
             const val=value(doc,record,dep,stack,recDb===db?graph:null)
             if(dep.type==='relation')return (Array.isArray(val)?val:[]).map((id:string)=>doc.pages[id]).filter(r=>r&&!trashed(doc,r)).map(r=>pageReference(r.id,r.title))
+            if(dep.type==='person')return formulaPeople(val)
             if(dep.type==='number'&&empty(val))return 0
             return val
           },p.id,stack.budget)

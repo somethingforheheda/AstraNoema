@@ -11,18 +11,19 @@ import {btn,closeModal,div,field,grow,h,input,L,modal,modalHead,note,pickFiles,t
 
 type Check=()=>void
 type Preview={plan:CalendarPlan,key:string,before:string,disconnect:boolean}
-type ReadHandle={getFile:()=>Promise<File>}
+type ReadHandle={getFile:(signal?:AbortSignal)=>Promise<File>,remote?:boolean}
+type Subscription={file:ReadHandle,owns:CheckOwner,whole:boolean,active:boolean,stop:()=>void}
 type Picker=Window&{showOpenFilePicker?:(options:object)=>Promise<ReadHandle[]>}
 // Never persist a file capability. A tab switch to another account or
 // workspace invalidates handles, even if it later returns to this page.
-const sessions=new WeakMap<object,Map<string,{file:ReadHandle,owns:CheckOwner}>>()
+const sessions=new WeakMap<object,Map<string,Subscription>>()
 type CheckOwner=()=>boolean
 function handles(){
   const owner=S.team||S.store
   if(!owner)throw notReady()
   let map=sessions.get(owner)
   if(!map)sessions.set(owner,map=new Map())
-  for(const [id,saved] of map)if(!saved.owns())map.delete(id)
+  for(const [id,saved] of map)if(!saved.owns()){saved.stop();map.delete(id)}
   return map
 }
 const scope=()=>JSON.stringify([location.origin,S.team?['team',S.team.info.workspace?.id||'',S.team.info.user.id]:
@@ -118,6 +119,85 @@ async function save(preview:Preview,check:Check){
   else await apply()
 }
 
+// An opt-in timer belongs to this tab and login. Always use the same
+// projection and conflict checks as a manual preview, including after I/O.
+const refreshInterval=15*60*1000
+function remember(id:string,file:ReadHandle|undefined,auto:boolean,whole:boolean){
+  const map=handles()
+  map.get(id)?.stop()
+  map.delete(id)
+  if(!file)return
+  const owns=sessionOwner(),controller=new AbortController()
+  const {signal}=controller
+  let timer=0,running=false,next=Date.now()+refreshInterval
+  const stop=()=>{
+    controller.abort()
+    window.clearInterval(timer)
+    entry.active=false
+  }
+  const entry:Subscription={file,owns,whole,active:auto,stop}
+  map.set(id,entry)
+  const forget=()=>{stop();if(map.get(id)===entry)map.delete(id)}
+  window.addEventListener('bl:end',forget,{once:true,signal})
+  if(!auto)return
+  function check(){
+    if(signal.aborted||!owns()||!S.doc||map.get(id)!==entry||S.team?.public||S.team?.paused)throw notReady()
+  }
+  async function refresh(){
+    if(!owns()){forget();return}
+    if(running||signal.aborted||document.hidden||Date.now()<next||S.disconnected||S.status!=='saved'||
+       document.querySelector('#dialog > *')||navigator.onLine===false)return
+    running=true
+    try{
+      check()
+      const host=S.doc!.pages[id]
+      if(!host||host.trash){forget();return}
+      const {key,active,from,to,zone}=calendarDetails(host)
+      if(!active){forget();return}
+      const prior=await complete(key,check)
+      if(!prior||prior.host.id!==id)throw calendarConflict()
+      const before=snapshot(prior)
+      const latest=await entry.file.getFile(signal)
+      check()
+      const text=await readUtf8Text(latest,'',calendarBytes)
+      check()
+      const feed=readCalendar(text,{from,to,zone})
+      const name=prior.db.title
+      if(await calendarKey(scope(),feed.identity,name,feed.name)!==key)throw calendarMismatch()
+      check()
+      const plan=await planCalendar(key,name,prior,feed,whole,L)
+      check()
+      if(snapshot(current(key))!==before)throw calendarConflict()
+      if(!plan.changed)return
+      if(S.status!=='saved'||document.querySelector('#dialog > *'))return
+      await save({plan,key,before,disconnect:false},check)
+      if(S.pageId===id&&!S.peekId)S.render()
+      toast(L('日历自动更新','Calendar refreshed')+' · '+summary(plan))
+    }catch{
+      if(!owns()){forget();return}
+      if(signal.aborted)return
+      stop()
+      toast(L('已暂停日历自动更新，请在「更新日历」中核对来源与权限。','Automatic calendar updates paused. Check the source and access in Update calendar.'))
+    }finally{
+      running=false
+      next=Date.now()+refreshInterval
+    }
+  }
+  timer=window.setInterval(()=>void refresh(),60000)
+  document.addEventListener('visibilitychange',()=>void refresh(),{signal})
+  window.addEventListener('online',()=>void refresh(),{signal})
+}
+function subscription(address:string):ReadHandle{
+  const url=address.trim()
+  if(!/^(https|webcal):\/\//i.test(url))throw Error(L('请填写 HTTPS 或 webcal 日历直链。','Enter an HTTPS or webcal calendar URL.'))
+  const team=S.team
+  return {remote:true,async getFile(signal){
+    if(!team?.readCalendarFeed||team!==S.team)throw notReady()
+    const text=await team.readCalendarFeed(url,signal||new AbortController().signal)
+    return new File([text],'calendar.ics',{type:'text/calendar'})
+  }}
+}
+
 function summary(plan:CalendarPlan){
   const {added,updated,cancelled,removed,stale}=plan
   return [L('新增 '+added,added+' new'),L('更新 '+updated,updated+' updated'),L('取消 '+cancelled,cancelled+' cancelled'),
@@ -150,10 +230,17 @@ export function openCalendarImport(file?:File,target?:Page){
   const from=input(details?.from||year+'-01-01',L('开始日期','Start date'),null,{type:'date'})
   const to=input(details?.to||(year+1)+'-12-31',L('结束日期','End date'),null,{type:'date'})
   const whole=h('input',{type:'checkbox'})
+  const automatic=h('input',{type:'checkbox'})
+  const autoRow=h('label','calendar-import-check',automatic,
+    L('本次会话自动更新（页面可见时每 15 分钟）','Auto-update every 15 minutes while this tab is visible'))
+  autoRow.hidden=true
+  const address=input('',L('日历订阅地址','Calendar feed URL'),null,
+    {type:'password',autocomplete:'off',spellcheck:false,placeholder:'https://… / webcal://…',maxlength:4096})
+  const controller=new AbortController()
   const fileName=div('calendar-import-source')
   const picker=window as Picker
   let busy=false,cancelled=false,raw='',handle:ReadHandle|undefined
-  const dialog=modal([modalHead(caption),body,footer],{title:caption,cls:'calendar-import',width:550,close:()=>{cancelled=true}})
+  const dialog=modal([modalHead(caption),body,footer],{title:caption,cls:'calendar-import',width:550,close:()=>{cancelled=true;controller.abort()}})
   function check(){
     if(cancelled||!owns()||!dialog.isConnected)throw new DOMException('Cancelled','AbortError')
     if(!S.doc||S.team&&(S.team.paused||S.team.public||!S.team.canNew(null)))throw notReady()
@@ -186,18 +273,28 @@ export function openCalendarImport(file?:File,target?:Page){
     check()
     raw=''
     handle=undefined
+    autoRow.hidden=true
+    automatic.checked=false
     fileName.textContent=''
     const text=await readUtf8Text(file,file.name,calendarBytes)
     check()
     const info=calendarInfo(text)
     if(!target)label.value=safeLabel(info.name||file.name.replace(/\.ics$/i,''))
-    fileName.textContent=file.name+(info.name?' · '+info.name:'')
+    fileName.textContent=(capability?.remote?L('已读取订阅','Feed loaded'):file.name)+(info.name?' · '+info.name:'')
     raw=text
     handle=capability
+    address.value=''
+    autoRow.hidden=!handle
+    const saved=target&&handles().get(target.id)
+    if(saved&&saved.file===handle){
+      automatic.checked=saved.active
+      whole.checked=saved.whole
+    }
   }
   async function reread(selected:ReadHandle){
     let latest:File
-    try{latest=await selected.getFile()}
+    if(selected.remote)latest=await selected.getFile(controller.signal)
+    else try{latest=await selected.getFile()}
     catch{throw Error(L('文件已移动或读取权限失效，请重新选择。','File moved or access expired. Select it again.'))}
     await pick(latest,selected)
   }
@@ -211,13 +308,24 @@ export function openCalendarImport(file?:File,target?:Page){
       const [selected]=await picker.showOpenFilePicker!({multiple:false,types:[{description:'iCalendar',accept:{'text/calendar':['.ics']}}]})
       if(selected)await reread(selected)
     }),'btn border'):null
+    const online=S.team?.readCalendarFeed&&S.team.aiEnabled!==false
+    const urlTools=online?div('calendar-import-link',field(L('日历订阅地址','Calendar feed URL'),address),
+      btn('link',L('读取订阅','Read feed'),()=>task(()=>reread(subscription(address.value))),'btn border')):null
+    const pause=saved?.active?btn('pause',L('暂停自动更新','Pause auto-update'),()=>{
+      remember(target!.id,saved.file,false,saved.whole)
+      automatic.checked=false
+      form()
+      message(L('自动更新已暂停。','Automatic updates paused.'))
+    },'btn border'):null
     body.replaceChildren(
-      note(L('从日历应用或公开订阅页下载 .ics。星念笔记只读取你选择的文件，确认后保存到私有日历。','Download an .ics file from your calendar app or a public feed. Review it before saving to a private calendar.')),
+      note(online?L('读取订阅或选择 .ics 文件，预览后保存到私有日历。','Read a feed or choose an .ics file, then preview and save to a private calendar.'):
+        L('选择 .ics 文件，预览并确认后保存到私有日历。','Choose an .ics file, then review and save to a private calendar.')),
+      ...(urlTools?[urlTools,note(L('工作区服务器通过 HTTPS 读取日历。地址只保留到此标签页刷新或关闭。','The workspace server reads an HTTPS feed. The address is held only in this tab until reload.'))]:[]),
       div('calendar-import-tools',selectFile,keep,
-        saved?btn('history',L('重读文件','Read file again'),()=>task(()=>reread(saved.file)),'btn border'):null),
-      fileName,field(L('日历名称','Calendar name'),label),
+        saved?btn('history',saved.file.remote?L('重读订阅','Read feed again'):L('重读文件','Read file again'),()=>task(()=>reread(saved.file)),'btn border'):null,pause),
+      fileName,autoRow,field(L('日历名称','Calendar name'),label),
       field(L('显示时区','Display time zone'),zone),
-      note(L('使用 IANA 时区，例如 Asia/Shanghai。全天活动按原始日期显示。','Use an IANA time zone such as Asia/Shanghai. All-day events keep their dates.')),
+      note(L('例如 Asia/Shanghai 或 UTC+08:00。全天活动保留原日期。','Use a zone like Asia/Shanghai or UTC+08:00. All-day events keep their dates.')),
       div('calendar-import-range',field(L('开始日期','Start date'),from),field(L('结束日期','End date'),to)),
       h('label','calendar-import-check',whole,L('这是完整导出，将范围内缺少的活动标为已移除','Full export. Mark missing events in this range as removed.')),
       note(L('默认增量更新。取消或移除的活动仍可在历史表中查看。','Updates are incremental by default. Cancelled and removed events remain in history.')))
@@ -226,6 +334,7 @@ export function openCalendarImport(file?:File,target?:Page){
     body.scrollTop=0
   }
   async function review(disconnect:boolean){
+    if(!disconnect&&address.value.trim())await reread(subscription(address.value))
     if(!disconnect&&!raw)throw Error(L('请先选择日历文件。','Choose a calendar file first.'))
     const name=safeLabel(label.value)
     const feed=disconnect?undefined:readCalendar(raw,{zone:zone.value.trim(),from:from.value,to:to.value})
@@ -271,6 +380,7 @@ export function openCalendarImport(file?:File,target?:Page){
       if(entries.length>80)body.append(note(L('预览前 80 条。','Showing the first 80 entries.')))
       if(feed.warnings.includes('dedup'))body.append(note(L('已按标识和版本合并重复活动。','Duplicate entries were merged by ID and revision.')))
       if(feed.warnings.includes('components'))body.append(note(L('忽略了待办事项等非活动内容。','Non-event components, such as to-dos, were skipped.')))
+      if(handle&&automatic.checked)body.append(note(L('确认后，此标签页将在可见时每 15 分钟按当前范围自动同步。','After confirmation, this tab will sync this range every 15 minutes while visible.')))
       if(whole.checked)body.append(note(L('已选择完整导出。仅标记此日期范围内的缺失活动。','Full export selected. Missing entries will be marked only within these dates.')))
       body.append(note(L('只保存日程、时间、地点和描述。附件、参与者和提醒不会导入。','Save event details, times, locations and descriptions. Skip attachments, attendees and alarms.')))
     }
@@ -281,8 +391,7 @@ export function openCalendarImport(file?:File,target?:Page){
         check()
         const data=current(key)
         if(!data||data.host.id!==plan.host.id)throw calendarConflict()
-        if(disconnect||!handle)handles().delete(data.host.id)
-        else handles().set(data.host.id,{file:handle,owns})
+        remember(data.host.id,disconnect?undefined:handle,automatic.checked,whole.checked)
         const view=data.host.blocks[1].views?.find(v=>v.layout==='calendar')
         const start=String(first?.props.icalStart||dayKey())
         if(view&&(!before||plan.write.length))S.month[view.id]=new Date(start.slice(0,7)+'-01T12:00:00')

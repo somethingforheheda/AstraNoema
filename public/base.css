@@ -588,6 +588,9 @@ button.picker:disabled{cursor:not-allowed}
 .source-import-status.failure{flex-basis:100%;color:var(--red)}
 @media(max-width:430px){.source-import-files .btn{font-size:13px;padding-inline:5px}.source-import-files .btn .ic{display:none}}
 .calendar-import-body,.calendar-import-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.calendar-import-link{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.calendar-import-link .btn{height:34px;margin:0 3px 4px 0}
+.calendar-import-link input{width:100%}
 .calendar-import-tools,.calendar-import .modal-foot{display:flex;flex-wrap:wrap;gap:8px}
 .calendar-import-tools .btn{height:36px;flex:1 1 auto}
 .calendar-import-source,.calendar-import-status{font-size:13px;color:var(--muted);overflow-wrap:anywhere}

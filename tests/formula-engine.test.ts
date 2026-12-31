@@ -328,3 +328,50 @@ test('unified formula edge-case semantics (Unicode codepoints, strict dates, hex
   assert.deepEqual(evalBoth('toNumber("0x100000000000000000000000000000000")'), { ok: true, value: 3.402823669209385e38 })
   assert.deepEqual(evalBoth('trim("\u0085abc")'), { ok: true, value: '\u0085abc' })
 })
+
+test('people stay as IDs on records but formulas read only directory fields available to the viewer', () => {
+  const doc = workspace(), home = newPage('人员测试')
+  doc.pages[home.id] = home
+  const people = col('person', '负责人', 150, { id: 'staff' })
+  const expression = col('formula', '结果', 180, { id: 'label', formula: 'prop("负责人").first().email()' })
+  const db = doc.dbs[createDB(doc, home, 'D', [col('title'), people, expression]).db]
+  const entry = row(doc, db, '任务', { staff: ['a', 'b', 'gone'] })
+  const prior = globalThis.boundlessPerson
+  try {
+    globalThis.boundlessPerson = id => id === 'a' ? { name:'李夏', email:'xia@example.org' } :
+      id === 'b' ? { name:'周南' } : undefined
+    assert.equal(cell(doc, entry, expression), 'xia@example.org')
+    expression.formula = 'prop("负责人").map(current.name()).join("、")'
+    assert.equal(cell(doc, entry, expression), '李夏、周南、成员')
+    expression.formula = 'prop("负责人").at(1).email()'
+    assert.equal(cell(doc, entry, expression), '')
+    expression.formula = 'prop("负责人").last().id()'
+    assert.equal(cell(doc, entry, expression), 'gone')
+    assert.deepEqual(cell(doc, entry, people), ['a', 'b', 'gone'])
+    assert.deepEqual(entry.props.staff, ['a', 'b', 'gone'])
+    setCell(doc, entry, people, [])
+    assert.equal(cell(doc, entry, expression), '')
+  } finally {
+    globalThis.boundlessPerson = prior
+  }
+})
+
+test('regex and rich value results are bounded and available through formula discovery', () => {
+  for (const name of ['name', 'email', 'test', 'match', 'style', 'unstyle'])
+    assert.ok(functionCatalog.find(f => f.name === name)?.example)
+  assert.equal(analyzeFormula('test("a", "a")').inferredType, 'boolean')
+  assert.equal(analyzeFormula('match("a", "a")').inferredType, 'list')
+  for (const compile of [compileFormula, compileFormulaAstOnly]) {
+    const run = source => compile(source)(() => '')
+    assert.equal(run('test("abc12", "[0-9]+$")'), true)
+    assert.deepEqual(run('match("ab", "")'), ['', '', ''])
+    assert.deepEqual(run('match("🐱12兔34", "[0-9]+")'), ['12','34'])
+    assert.equal(run('replaceAll("X12 X34","X([0-9]+)","no.$1")'), 'no.12 no.34')
+    assert.throws(() => run('test("x", "(")'), /正则表达式无效/)
+    assert.throws(() => run('replaceAll(repeat("a", 1000), "a", repeat("b", 40))'), /结果过长/)
+    assert.throws(() => run('style("文字", "not-a-color")'), /无效的文字样式/)
+    assert.throws(() => run('style(repeat("a", 15000), "b") + repeat("b", 15000)'), /结果过长/)
+    assert.equal(run('unstyle(style("🌸","c"))'), '🌸')
+    assert.equal(run('length(style("🌸","b"))'), 1)
+  }
+})

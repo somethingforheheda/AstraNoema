@@ -24,6 +24,7 @@ import {
   compileFormula,
   compileFormulaAstOnly,
   pageReference,
+  personReference,
 } from '../public/db-formula.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -137,6 +138,40 @@ const orig69 = [
 // Boundary cases with explicit expectations:
 // [id, source, { ok: true, value } | { ok: false }]
 const parityCases = [
+  ['regex_word', 'match("中文ab_2字", "\\\\b\\\\w+\\\\b")', { ok: true, value: ['ab_2'] }],
+  ['regex_digit_class', 'match("３2a", "[\\\\d]+")', { ok: true, value: ['2'] }],
+  ['regex_space', 'match("日　A B", "\\\\s")', { ok: true, value: [' '] }],
+  ['regex_empty_tail', 'replaceAll("abc", ".*", "ok")', { ok: true, value: 'ok' }],
+  ['person_name', 'prop("人员").first().name()', { ok: true, value: '小周' }],
+  ['person_email', 'email(prop("人员").at(0))', { ok: true, value: 'zhou@example.org' }],
+  ['person_missing', 'prop("人员").last().email()', { ok: true, value: '' }],
+  ['person_empty', '[].first().name()', { ok: true, value: '' }],
+  ['person_wrong', 'email("name")', { ok: false, error: '需要人员' }],
+  ['person_distinct', 'prop("人员").unique().length()', { ok: true, value: 2 }],
+  ['person_compare', 'prop("人员").first() == prop("人员").last()', { ok: true, value: false }],
+  ['person_label', 'format(prop("人员"))', { ok: true, value: '小周, 小周' }],
+  ['regex_test', 'test("订单 42", "\\\\d+$")', { ok: true, value: true }],
+  ['regex_flags', '"Book".test("(?i)^b")', { ok: true, value: true }],
+  ['regex_match', 'match("a12b34", "[0-9]+")', { ok: true, value: ['12','34'] }],
+  ['regex_han', 'match("a🌸春日2夏天", "\\\\p{Han}+")', { ok: true, value: ['春日','夏天'] }],
+  ['regex_no_match', 'match("abc", "z")', { ok: true, value: [] }],
+  ['regex_capture', 'replace("🐱ab23cd1","([a-z]+)([0-9]+)","$2-$1")', { ok: true, value: '🐱23-abcd1' }],
+  ['regex_dollars', 'replaceAll("a1b2","[0-9]","$$$&")', { ok: true, value: 'a$1b$2' }],
+  ['regex_invalid', 'test("abc","[")', { ok: false, error: '正则表达式无效' }],
+  ['regex_limit', 'test("a",repeat("a",513))', { ok: false, error: '正则表达式过长' }],
+  ['style_label', 'style("今天","b","red","gray_background")', { ok: true, value: {
+    name: '今天', runs: [{ styles:['b','red','gray_background'], text:'今天' }] } }],
+  ['style_strip', 'unstyle(style("ok","green","i"))', { ok: true, value: 'ok' }],
+  ['style_partial', 'style(style("甲","b","blue"),"red").unstyle("b")', { ok: true, value: {
+    name: '甲', runs: [{ styles:['red'], text:'甲' }] } }],
+  ['style_combo', 'style("已","b") + "完成"', { ok: true, value: {
+    name:'已完成', runs:[{ styles:['b'], text:'已' },{ styles:[], text:'完成' }] } }],
+  ['style_join', 'join([style("左","u"),style("右","c")],"/")', { ok: true, value: {
+    name:'左/右', runs:[{styles:['u'],text:'左'},{styles:[],text:'/'},{styles:['c'],text:'右'}] } }],
+  ['style_limit', 'style(repeat("a", 15000), "b") + repeat("b", 15000)', { ok: false, error: '结果过长' }],
+  ['style_compare', 'style("文字","s") == "文字"', { ok: true, value: true }],
+  ['style_invalid', 'style("内容","font-size")', { ok: false, error: '无效的文字样式' }],
+  ['style_format', 'format(style("绿","green"))', { ok: true, value: '绿' }],
   ['round_below_half', 'round(0.49999999999999994)', { ok: true, value: 0 }],
   ['round_large_odd', 'round(4503599627370497)', { ok: true, value: 4503599627370497 }],
   ['round_negative_zero', 'formatNumber(round(-0.1),"number",0)', { ok: true, value: '-0' }],
@@ -178,6 +213,8 @@ const parityCases = [
 ]
 const edgeCasesWithExpectations = [
   ...parityCases,
+  ['person_id', 'prop("人员").at(1).id()', { ok: true, value: 'u2' }],
+  ['person_map', 'prop("人员").map(current.name()).join("/")', { ok: true, value: '小周/小周' }],
   // Round-1 26 cases
   ['r1_01', 'length(split("🐱",""))', { ok: true, value: 1 }],
   ['r1_02', 'length("🐱")', { ok: true, value: 1 }],
@@ -287,6 +324,10 @@ const cases = [
     id,
     source,
     props: {
+      人员: [
+        { __personRef: true, id: 'u1', name: '小周', email: 'zhou@example.org' },
+        { __personRef: true, id: 'u2', name: '小周' },
+      ],
       before: { __pageRef: true, id: 'page1', name: '旧标题' },
       after: { __pageRef: true, id: 'page1', name: '新标题' },
     },
@@ -302,7 +343,8 @@ function hydrateTsProps(props) {
   const out = {}
   for (const [k, v] of Object.entries(props)) {
     if (Array.isArray(v)) {
-      out[k] = v.map((it) => (it && typeof it === 'object' && it.__pageRef ? pageReference(it.id, it.name) : it))
+      out[k] = v.map(it => it?.__personRef ? personReference(it.id, it.name, it.email)
+        : it?.__pageRef ? pageReference(it.id, it.name) : it)
     } else if (v && typeof v === 'object' && v.__pageRef) {
       out[k] = pageReference(v.id, v.name)
     } else {

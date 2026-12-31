@@ -149,7 +149,31 @@ let(tags, prop("标签"), tags.map(format(index + 1) + ". " + current).join("、
 dateBetween(prop("排期").dateEnd(), prop("排期").dateStart(), "days") + 1
 ```
 
-支持四则运算、幂、比较、逻辑条件、变量、列表操作、字符串和日期计算。支持的函数见 [formula.js](../public/formula.js)。表达式解释器限制长度和计算次数。富文本样式、正则表达式、人员对象和部分高级函数尚未实现。用到复杂公式时请对照样本核对结果。函数设计参考 [Notion 公式说明](https://www.notion.com/help/formula-syntax)。
+支持四则运算、幂、比较、逻辑条件、变量、列表、日期、人员、正则表达式和文字样式。编辑公式时可查看函数签名、示例和计算结果。语法参考 [Notion 公式说明](https://www.notion.com/help/formula-syntax)。
+
+### 人员、正则与文字样式
+
+人员属性返回列表。`name()` 取姓名，`id()` 取成员 ID，`email()` 取当前账号可见的邮箱。目录未提供邮箱时返回空文本。下面两行分别列出所有负责人的姓名和第一位负责人的邮箱。
+
+```text
+prop("负责人").map(current.name()).join("、")
+prop("负责人").first().email()
+```
+
+`test` 判断是否匹配，`match` 返回全部匹配项。`replace` 和 `replaceAll` 分别替换首次或全部正则匹配，`$1` 引用第一组。正则表达式最多 512 个 UTF-16 代码单元，不支持前后查找或模式中的反向引用。旧公式若按字面替换点号等特殊字符，请使用 `[.]` 或 `"\\."`。公式字符串中的反斜杠需要写两次。
+
+```text
+test(prop("编号"), "^A[0-9]+$")
+match("A12 B34", "\\d+")
+replaceAll("第12项", "([0-9]+)", "[$1]")
+```
+
+`style` 可叠加加粗 `b`、斜体 `i`、下划线 `u`、删除线 `s`、行内代码 `c`，以及灰、棕、橙、黄、绿、蓝、紫、粉、红九种颜色。颜色名加 `_background` 表示底色。`unstyle` 可去掉指定样式，省略样式时全部清除。搜索和纯文本导出使用可见文字。
+
+```text
+if(prop("完成"), style("已完成", "b", "green"), style("待办", "orange_background"))
+unstyle(style("需要复核", "red", "u"), "u")
+```
 
 ## 媒体
 

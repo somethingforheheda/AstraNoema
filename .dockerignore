@@ -92,6 +92,7 @@
 !team/ai_edits.py
 !team/ai_review.py
 !team/automation.py
+!team/calendar_feed.py
 !team/chat_trace.py
 !team/conversation.py
 !team/core.py

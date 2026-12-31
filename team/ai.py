@@ -948,12 +948,15 @@ async def transcribe(r):
 
 
 def install(site, paths):
+    from .calendar_feed import read_feed
     from .extraction import extract
 
+    site.calendar_slots = asyncio.Semaphore(3)
     site.model_slots = asyncio.Semaphore(6)
     for prefix in ("", "/w/{ws}"):
         paths.extend(
             [
+                Route(prefix + "/api/calendar", read_feed, methods=["POST"]),
                 Route(prefix + "/api/extract", extract, methods=["POST"]),
                 Route(prefix + "/api/ai", endpoint, methods=["POST"]),
                 Route(prefix + "/api/transcribe", transcribe, methods=["POST"]),

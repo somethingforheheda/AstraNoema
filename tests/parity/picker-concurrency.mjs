@@ -1188,3 +1188,26 @@ test('database description keeps its caret and reversed selection across peer ro
     assert.equal(doc.pages.host.title, first.pages.host.title)
   })
 })
+
+test('people formulas read the live directory while preserving the stored member IDs', async () => {
+  await run(async ({ owner, update, page, cell, open, read }) => {
+    const { people } = await owner('sync')
+    const writer = people.find(p => p.name === 'Writer')
+    await update(({ dbs: { source }, pages: { ticket } }) => {
+      source.columns = [source.columns[0], source.columns.find(c => c.id === 'staff'),
+        { id: 'display', name: 'Display', type: 'formula', width: 190, options: [],
+          formula: 'prop("Staff").map(current.name()).join(", ")' },
+        { id: 'address', name: 'Address', type: 'formula', width: 190, options: [],
+          formula: 'if(empty(prop("Staff").first().email()), "未提供", "有邮箱")' }]
+      ticket.props = { staff: [writer.id] }
+      return { pages: { ticket }, dbs: { source } }
+    })
+    await open('host')
+    assert.equal(await cell('display').innerText(), 'Writer')
+    assert.equal(await cell('address').innerText(), '未提供')
+    assert.deepEqual((await read()).pages.ticket.props.staff, [writer.id])
+    await page.reload()
+    await waitForEditor(page, 'host')
+    assert.equal(await cell('display').innerText(), 'Writer')
+  })
+})

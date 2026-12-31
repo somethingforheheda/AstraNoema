@@ -2,6 +2,8 @@
 // cycle detection, function registry, type inference, and memoized incremental evaluation).
 // Strictly zero eval / new Function; compiled to public/db-formula.js.
 
+import { RE2JS } from 're2js'
+
 export type FormulaValueType =
   | 'number'
   | 'string'
@@ -114,6 +116,121 @@ function isPageRef(v: unknown): v is PageRef {
   return typeof v === 'object' && v !== null && REFERENCE_SYM in v
 }
 
+const PERSON = Symbol('person')
+export function personReference(id: string, name: string, email = '') {
+  return { [PERSON]: true, email, id, name }
+}
+function isPerson(v: unknown): v is ReturnType<typeof personReference> {
+  return !!v && typeof v === 'object' && PERSON in v
+}
+function personField(v: unknown, field: 'name' | 'email'): string {
+  if (v == null || v === '') return ''
+  if (!isPerson(v)) throw Error('需要人员')
+  return v[field]
+}
+
+const STYLED = Symbol('styled text')
+type TextRun = { styles: string[]; text: string }
+type Styled = { [STYLED]: true; name: string; runs: TextRun[] }
+export function isStyledText(v: unknown): v is Styled {
+  return !!v && typeof v === 'object' && STYLED in v
+}
+const marks = new Set(['b', 'i', 'u', 's', 'c'])
+const colorName = /^(?:gray|brown|orange|yellow|green|blue|purple|pink|red)(?:_background)?$/
+function styledText(runs: TextRun[]): Styled | string {
+  if (runs.length > 1024) throw Error('结果过长')
+  const name = runs.map(run => run.text).join('')
+  return name && runs.some(run => run.styles.length) ? { [STYLED]: true, name, runs } : name
+}
+function changeStyles(value: unknown, args: unknown[], remove: boolean) {
+  if (remove && !args.length) return scalar(value)
+  const keys = args.map(scalar)
+  if (keys.some(k => !marks.has(k) && !colorName.test(k))) throw Error('无效的文字样式')
+  const runs = isStyledText(value) ? value.runs : [{ styles: [], text: scalar(value) }]
+  return styledText(runs.map(run => {
+    let styles = run.styles.slice()
+    for (const key of keys) {
+      if (remove) styles = styles.filter(s => s !== key)
+      else if (!styles.includes(key)) {
+        if (!marks.has(key))
+          styles = styles.filter(s => marks.has(s) || s.endsWith('_background') !== key.endsWith('_background'))
+        styles.push(key)
+      }
+    }
+    return { styles, text: run.text }
+  }))
+}
+function combineText(values: unknown[], sep = '') {
+  if (!values.some(isStyledText)) return values.map(scalar).join(sep)
+  const runs: TextRun[] = []
+  for (let i = 0; i < values.length; i++) {
+    if (i && sep) runs.push({ styles: [], text: sep })
+    const value = values[i]
+    if (isStyledText(value)) runs.push(...value.runs)
+    else runs.push({ styles: [], text: scalar(value) })
+    if (runs.length > 1024) throw Error('结果过长')
+  }
+  return styledText(runs)
+}
+
+// Share a small set of compiled patterns across rows. Never run a
+// formula-supplied pattern through the browser's backtracking RegExp.
+const patterns = new Map<string, RE2JS>()
+function pattern(raw: unknown) {
+  const source = scalar(raw)
+  const cached = patterns.get(source)
+  if (cached) return cached
+  if (source.length > 512) throw Error('正则表达式过长')
+  try {
+    const re = RE2JS.compile(source)
+    if (patterns.size >= 32) patterns.delete(patterns.keys().next().value!)
+    patterns.set(source, re)
+    return re
+  } catch {
+    throw Error('正则表达式无效')
+  }
+}
+// RE2 ignores an empty match adjacent to the preceding non-empty match.
+function* regexHits(text: string, raw: unknown) {
+  let lastEnd = -1
+  for (const hit of pattern(raw).matchAll(text)) {
+    if (!hit[0] && hit.index === lastEnd) continue
+    lastEnd = hit.index! + hit[0].length
+    yield hit
+  }
+}
+function regexMatches(value: unknown, raw: unknown) {
+  const out: string[] = []
+  let total = 1
+  for (const hit of regexHits(scalar(value), raw)) {
+    total += hit[0].length + 1
+    if (total > 30000) throw Error('结果过长')
+    out.push(hit[0])
+  }
+  return out
+}
+function regexReplace(value: unknown, raw: unknown, to: unknown, all: boolean) {
+  const text = scalar(value), replacement = scalar(to)
+  let result = '', cursor = 0
+  for (const hit of regexHits(text, raw)) {
+    const start = hit.index!
+    result += text.slice(cursor, start)
+    cursor = start + hit[0].length
+    let pos = 0
+    for (const token of replacement.matchAll(/\$(\$|&|[0-9]{1,2})/g)) {
+      const group = token[1]
+      result += replacement.slice(pos, token.index)
+      result += group === '$' ? '$' : group === '&' ? hit[0] : +group < hit.length ? hit[+group] || '' : token[0]
+      if (result.length >= 30000) throw Error('结果过长')
+      pos = token.index + token[0].length
+    }
+    result += replacement.slice(pos)
+    if (result.length >= 30000) throw Error('结果过长')
+    if (!all) break
+  }
+  return result + text.slice(cursor)
+}
+
 function scalar(x: unknown): string {
   if (x == null) return ''
   if (Array.isArray(x)) return x.map(scalar).join(', ')
@@ -125,7 +242,7 @@ function scalar(x: unknown): string {
 }
 
 function compareValue(x: unknown): unknown {
-  if (isPageRef(x)) return x.name
+  if (isPageRef(x) || isPerson(x) || isStyledText(x)) return x.name
   if (typeof x === 'object' && x !== null && 'start' in x) {
     return (x as { start?: unknown }).start
   }
@@ -133,12 +250,12 @@ function compareValue(x: unknown): unknown {
 }
 
 function equalValues(x: unknown, y: unknown): boolean {
-  if (isPageRef(x) && isPageRef(y)) return x.id === y.id
+  if ((isPageRef(x) && isPageRef(y)) || (isPerson(x) && isPerson(y))) return x.id === y.id
   return compareValue(x) === compareValue(y)
 }
 
 function toNum(x: unknown): number {
-  const n = Number(x)
+  const n = Number(isStyledText(x) ? x.name : x)
   if (!Number.isFinite(n)) throw Error('需要数字')
   return n
 }
@@ -273,11 +390,11 @@ function textSlice(text: string, a: unknown, b: unknown, substring: boolean): st
   return chars.slice(Math.min(left, right), Math.max(left, right)).join('')
 }
 
-function joinValues(a: unknown, sep: unknown = ','): string {
+function joinValues(a: unknown, sep: unknown = ',') {
   const s = scalar(sep)
   const list = asList(a)
   if (Math.max(list.length - 1, 0) * s.length > 30000) throw Error('结果过长')
-  return list.map(scalar).join(s)
+  return combineText(list, s)
 }
 
 const sortList = (a: unknown): unknown[] =>
@@ -310,18 +427,14 @@ const fns: Record<string, (...args: unknown[]) => unknown> = {
   slice: (x, a, b) => Array.isArray(x)
     ? x.slice(Number(a), b === undefined ? undefined : Number(b))
     : textSlice(scalar(x), a, b, false),
-  replace: (x, a, b) => scalar(x).replace(scalar(a), () => scalar(b)),
-  replaceAll: (x, a, b) => {
-    const sx = scalar(x)
-    const sa = scalar(a)
-    const sb = scalar(b)
-    if (sx.length * sb.length > 1000000) throw Error('结果过长')
-    if (sa === '') {
-      const cps = [...sx]
-      return cps.length ? sb + cps.join(sb) + sb : sb
-    }
-    return sx.replaceAll(sa, () => sb)
-  },
+  name: x => personField(x, 'name'),
+  email: x => personField(x, 'email'),
+  style: (x, ...keys) => changeStyles(x, keys, false),
+  unstyle: (x, ...keys) => changeStyles(x, keys, true),
+  test: (x, re) => pattern(re).test(scalar(x)),
+  match: regexMatches,
+  replace: (x, re, to) => regexReplace(x, re, to, false),
+  replaceAll: (x, re, to) => regexReplace(x, re, to, true),
   contains: (x, a) => scalar(x).includes(scalar(a)),
   includes: (x, a) => (Array.isArray(x) ? x.some((y) => equalValues(y, a)) : scalar(x).includes(scalar(a))),
   equal: equalValues,
@@ -332,7 +445,7 @@ const fns: Record<string, (...args: unknown[]) => unknown> = {
     if (count < 0 || count > 30000 || count * s.length > 30000) throw Error('结果过长')
     return s.repeat(count)
   },
-  concat: (...a) => (a.some(Array.isArray) ? a.flat() : a.map(scalar).join('')),
+  concat: (...a) => (a.some(Array.isArray) ? a.flat() : combineText(a)),
   split: (x, sep) => {
     const s = scalar(x)
     const d = scalar(sep)
@@ -345,7 +458,7 @@ const fns: Record<string, (...args: unknown[]) => unknown> = {
   flat: (a) => asList(a).flat(),
   first: (a) => asList(a)[0],
   last: (a) => asList(a).at(-1),
-  unique: (a) => [...new Map(asList(a).map((x) => [isPageRef(x) ? x.id : x, x])).values()],
+  unique: (a) => [...new Map(asList(a).map((x) => [isPageRef(x) || isPerson(x) ? x.id : isStyledText(x) ? x.name : x, x])).values()],
   sign: (x) => Math.sign(toNum(x)),
   cbrt: (x) => Math.cbrt(toNum(x)),
   pi: () => Math.PI,
@@ -477,7 +590,7 @@ const fns: Record<string, (...args: unknown[]) => unknown> = {
 // Rich metadata catalog for Notion Formula 2.0-style editor (signature, category, examples, return types)
 const FUNCTION_CATALOG_LIST: FunctionMeta[] = [
   { name: 'prop', category: 'property', signature: 'prop("属性名") 或 prop(关联页面, "属性名")', description: '读取当前记录或关联页面的属性值', example: 'prop("工时") * prop("单价")', minArgs: 1, maxArgs: 2, returnType: 'any' },
-  { name: 'id', category: 'property', signature: 'id([页面])', description: '返回当前记录或指定页面的唯一 ID', example: 'id()', minArgs: 0, maxArgs: 1, returnType: 'string' },
+  { name: 'id', category: 'property', signature: 'id([页面或人员])', description: '返回当前记录、指定页面或人员的唯一 ID', example: 'id()', minArgs: 0, maxArgs: 1, returnType: 'string' },
   { name: 'let', category: 'logic', signature: 'let(变量, 值, 表达式)', description: '定义单个局部变量并求值', example: 'let(total, prop("工时") * prop("单价"), round(total, 2))', minArgs: 3, maxArgs: 3, returnType: 'any' },
   { name: 'lets', category: 'logic', signature: 'lets(变量1, 值1, 变量2, 值2, …, 表达式)', description: '依次定义多个局部变量并求值', example: 'lets(a, 10, b, a * 2, a + b)', minArgs: 3, returnType: 'any' },
   { name: 'if', category: 'logic', signature: 'if(条件, 为真结果, 为假结果)', description: '按条件惰性返回两个分支之一', example: 'if(prop("完成"), "已达标", "进行中")', minArgs: 3, maxArgs: 3, returnType: 'any' },
@@ -506,8 +619,14 @@ const FUNCTION_CATALOG_LIST: FunctionMeta[] = [
   { name: 'concat', category: 'text', signature: 'concat(项1, 项2, …)', description: '拼接字符串或合并列表', example: 'concat(prop("编号"), " - ", prop("任务名称"))', returnType: 'any' },
   { name: 'length', category: 'text', signature: 'length(文本或列表)', description: '返回字符数或列表元素数', example: 'length(prop("标签"))', minArgs: 1, maxArgs: 1, returnType: 'number' },
   { name: 'contains', category: 'text', signature: 'contains(文本, 子串)', description: '判断文本是否包含指定子串', example: 'contains(prop("任务名称"), "引擎")', minArgs: 2, maxArgs: 2, returnType: 'boolean' },
-  { name: 'replace', category: 'text', signature: 'replace(文本, 查找, 替换)', description: '替换首个匹配子串', example: 'replace(prop("任务名称"), "旧", "新")', minArgs: 3, maxArgs: 3, returnType: 'string' },
-  { name: 'replaceAll', category: 'text', signature: 'replaceAll(文本, 查找, 替换)', description: '替换全部匹配子串', example: 'replaceAll("a-b-c", "-", "_")', minArgs: 3, maxArgs: 3, returnType: 'string' },
+  { name: 'name', category: 'property', signature: 'name(人员)', description: '读取工作区可见的人员姓名', example: 'prop("负责人").map(current.name())', minArgs: 1, maxArgs: 1, returnType: 'string' },
+  { name: 'email', category: 'property', signature: 'email(人员)', description: '读取可见邮箱，未提供时返回空文本', example: 'prop("负责人").first().email()', minArgs: 1, maxArgs: 1, returnType: 'string' },
+  { name: 'style', category: 'text', signature: 'style(文本, 样式, …)', description: 'b 加粗、i 斜体、u 下划线、s 删除线、c 代码，支持颜色与 _background 背景', example: 'style("重要", "b", "red", "yellow_background")', minArgs: 2, returnType: 'string' },
+  { name: 'unstyle', category: 'text', signature: 'unstyle(文本, [样式], …)', description: '移除指定样式，未指定时清除全部样式', example: 'unstyle(style("重要", "b", "red"), "b")', minArgs: 1, returnType: 'string' },
+  { name: 'test', category: 'text', signature: 'test(文本, 正则)', description: '判断是否存在正则匹配', example: 'test("A12", "[0-9]+")', minArgs: 2, maxArgs: 2, returnType: 'boolean' },
+  { name: 'match', category: 'text', signature: 'match(文本, 正则)', description: '按出现顺序提取全部匹配项', example: 'match("A12 B34", "[0-9]+")', minArgs: 2, maxArgs: 2, returnType: 'list' },
+  { name: 'replace', category: 'text', signature: 'replace(文本, 正则, 替换)', description: '替换首个正则匹配，$1 表示第一组', example: 'replace(prop("任务名称"), "旧", "新")', minArgs: 3, maxArgs: 3, returnType: 'string' },
+  { name: 'replaceAll', category: 'text', signature: 'replaceAll(文本, 正则, 替换)', description: '替换全部正则匹配，$1 表示第一组', example: 'replaceAll("a-b-c", "-", "_")', minArgs: 3, maxArgs: 3, returnType: 'string' },
   { name: 'lower', category: 'text', signature: 'lower(文本)', description: '转换为小写', example: 'lower("AstraNoema")', minArgs: 1, maxArgs: 1, returnType: 'string' },
   { name: 'upper', category: 'text', signature: 'upper(文本)', description: '转换为大写', example: 'upper("v3")', minArgs: 1, maxArgs: 1, returnType: 'string' },
   { name: 'trim', category: 'text', signature: 'trim(文本)', description: '去除首尾空白字符', example: 'trim(prop("备注"))', minArgs: 1, maxArgs: 1, returnType: 'string' },
@@ -793,7 +912,10 @@ function checkResult(result: unknown): unknown {
     if (capacity < 0) throw Error('结果过长')
     if (Array.isArray(v)) {
       for (let i = 0; i < v.length; i++) measure(v[i])
-    } else if (isPageRef(v)) {
+    } else if (isStyledText(v)) {
+      capacity -= v.name.length
+      if (capacity < 0) throw Error('结果过长')
+    } else if (isPageRef(v) || isPerson(v)) {
       measure(v.name)
     } else if (v && typeof v === 'object') {
       const obj = v as { start?: unknown; end?: unknown }
@@ -825,6 +947,7 @@ function applyBinary(op: string, a: unknown, b: unknown): unknown {
     case '+':
       return Array.isArray(a) && Array.isArray(b)
         ? [...a, ...b]
+        : isStyledText(a) || isStyledText(b) ? combineText([a, b])
         : typeof a === 'string' || typeof b === 'string'
           ? scalar(a) + scalar(b)
           : toNum(a) + toNum(b)
@@ -910,7 +1033,7 @@ function compileNode(node: AstNode, source: string): CompiledFn {
         return (env) => {
           if (!compiledArgs.length) return env.id || ''
           const v = compiledArgs[0](env)
-          return isPageRef(v) ? v.id : ''
+          return isPageRef(v) || isPerson(v) ? v.id : ''
         }
       }
       if (name === 'prop') {
@@ -965,7 +1088,7 @@ function compileNode(node: AstNode, source: string): CompiledFn {
           const iterFn = (current: unknown, index: number) => {
             tickBudget(env)
             const v = compiledArgs[1](createScope(env, { current, index }))
-            if (name === 'map' && (size += typeof v === 'string' || Array.isArray(v) ? v.length + 1 : 1) > 30000) {
+            if (name === 'map' && (size += typeof v === 'string' || Array.isArray(v) ? v.length + 1 : isStyledText(v) ? v.name.length + 1 : 1) > 30000) {
               throw Error('结果过长')
             }
             return v
@@ -1355,6 +1478,8 @@ export function executeBytecode(
             if (!Number.isFinite(res as number)) throw Error('计算结果无效')
           } else if (Array.isArray(a) && Array.isArray(b)) {
             res = checkResult([...a, ...b])
+          } else if (isStyledText(a) || isStyledText(b)) {
+            res = checkResult(combineText([a, b]))
           } else if (typeof a === 'string' || typeof b === 'string') {
             res = scalar(a) + scalar(b)
             if ((res as string).length >= 30000) throw Error('结果过长')

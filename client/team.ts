@@ -193,6 +193,10 @@ class Team extends Sync {
   }
   comments = comments
   get aiEnabled() { return !this.public && config.aiEnabled !== false }
+  async readCalendarFeed(url: string, signal: AbortSignal) {
+    const reply = await send<{ text: string }>('read', { url }, '/api/calendar', signal)
+    return reply.text
+  }
   ai = assistant
   accountItems() {
     if (this.public) return []

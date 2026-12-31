@@ -1,5 +1,5 @@
 // Auto-generated from web/formula.ts by ops/web-build.ts. Do not edit directly.
-import {pageReference, functionNames, compileFormula, compileFormulaAstOnly, executeBytecode, parseFormulaAst, tokenizeFormula, analyzeFormula, functionCatalog, getFunctionMeta, registerFormulaFunction, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents, inspectFormulaCaret} from './db-formula.js'
+import {pageReference, personReference, isStyledText, functionNames, compileFormula, compileFormulaAstOnly, executeBytecode, parseFormulaAst, tokenizeFormula, analyzeFormula, functionCatalog, getFunctionMeta, registerFormulaFunction, getFormulaGraph, getCachedComputed, setCachedComputed, invalidateFormulaRecord, invalidateFormulaDatabase, invalidateCrossDatabaseDependents, inspectFormulaCaret} from './db-formula.js'
 function renameFormulaReferences(source, tables, host, target, old, next) {
   if (!source.includes(old) && !source.includes("\\")) return source;
   let parsed;
@@ -49,4 +49,4 @@ function renameFormulaReferences(source, tables, host, target, old, next) {
   for (const e of edits.sort((a, b) => b.start - a.start)) source = source.slice(0, e.start) + e.text + source.slice(e.end);
   return source;
 }
-export {analyzeFormula, compileFormula, compileFormulaAstOnly, executeBytecode, functionCatalog, functionNames, getCachedComputed, getFormulaGraph, getFunctionMeta, inspectFormulaCaret, invalidateCrossDatabaseDependents, invalidateFormulaDatabase, invalidateFormulaRecord, pageReference, parseFormulaAst, registerFormulaFunction, renameFormulaReferences, setCachedComputed, tokenizeFormula}
+export {analyzeFormula, compileFormula, compileFormulaAstOnly, executeBytecode, functionCatalog, functionNames, getCachedComputed, getFormulaGraph, getFunctionMeta, inspectFormulaCaret, invalidateCrossDatabaseDependents, invalidateFormulaDatabase, invalidateFormulaRecord, isStyledText, pageReference, parseFormulaAst, personReference, registerFormulaFunction, renameFormulaReferences, setCachedComputed, tokenizeFormula}

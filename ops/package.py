@@ -52,7 +52,7 @@ SOURCE = {'.github/workflows/ci.yml', 'README.md', 'README.en.md', 'CHANGELOG.md
 
 TEAM = """
 site_registry.py __init__.py skills.py skill_files.py shared_agents.py access.py agent_graph.py agent_model.py
-agents.py ai.py ai_edits.py ai_review.py automation.py chat_trace.py conversation.py core.py extraction.py http.py
+agents.py ai.py ai_edits.py ai_review.py automation.py calendar_feed.py chat_trace.py conversation.py core.py extraction.py http.py
 worker.py inline_refs.py maintenance.py page_design.py pdf_evidence.py portraits.py providers.py retrieval.py
 retrieval_query.py semantic.py zh_vectors.bin schema.py social.py usage.py workspace.py workspaces.py
 """.split()
@@ -81,7 +81,7 @@ tasks.test.mjs test_schedule_contract.py chat.test.mjs ai-chart.test.mjs editor-
 widget-behavior.ts test_parity_harness.py cache.test.mjs interactions.test.mjs client.test.ts client.test.mjs
 sync.test.ts sync.test.mjs y-document.test.mjs conftest.py rust_wire.py test_oauth.py test_remote_mcp.py
 test_mcp_writes.py test_page_layout.py test_gallery_covers.py test_mcp_history.py test_shared_agents.py
-test_tool_policy.py test_ai.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py
+test_tool_policy.py test_ai.py test_calendar_feed.py test_retrieval.py test_pdf_evidence.py test_agent_graph.py test_chat_trace.py
 test_ai_insert.py test_portraits.py test_maintenance.py test_live.py test_policies.py test_access_paths.py
 test_transport.py test_workspace.py test_workspaces.py native.py quota_assertions.py worker_fixture.py
 """.split()
@@ -115,7 +115,7 @@ uploads.ts view-filters.ts views.ts skin.ts source-reader.ts source-import.ts
 """.split()
 RUST_SOURCES = """
 Cargo.toml Cargo.lock boundless-formula/Cargo.toml boundless-formula/examples/diff_eval.rs
-boundless-formula/src/lib.rs boundless-formula/src/builtins.rs boundless-formula/src/bytecode.rs
+boundless-formula/src/lib.rs boundless-formula/src/text.rs boundless-formula/src/builtins.rs boundless-formula/src/bytecode.rs
 boundless-formula/src/date.rs boundless-formula/src/eval.rs boundless-formula/src/graph.rs
 boundless-formula/src/lexer.rs boundless-formula/src/parser.rs boundless-formula/src/value.rs
 boundless-team/Cargo.toml boundless-team/src/admin.rs boundless-team/src/agent.rs
